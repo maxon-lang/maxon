@@ -1,0 +1,72 @@
+// The verifier's rules of the addresses of elements (verifyaddresses.maxon): an entry that finds an element of an array says how wide it is,
+// and the units of a buffer of groups say nothing, by themselves or as the ElemAddr that both are expanded to.
+
+// StepTrial is a function of a project in the narrow layout that has an array and an index, and the address that is found with them.
+type StepTrial
+	var p as ast.Project
+	var numbers as NarrowNumbers
+	var fn as BpFn
+	var array as Reg
+	var index as Reg
+	var address as Reg
+
+	static function make() returns Self
+		var p = irProject()
+		p.switches.emittedLayout = ast.LayoutPurpose.numeric
+		let numbers = NarrowNumbers.of(p)
+		var fn = BpFn.new(p)
+		let entry = fn.block()
+		let array = fn.b.f.newReg(IrKind.kindManaged)
+		fn.b.emit(entry, i: newConst(array, value: 0))
+		let index = fn.konst(entry, value: 0)
+		let address = fn.b.f.newReg(IrKind.kindScalar)
+		return Self{p: p, numbers: numbers, fn: fn, array: array, index: index, address: address}
+	end 'make'
+
+	static function byEntry(symbol Rt) returns Self
+		var t = Self.make()
+		let call = t.fn.b.callRuntime(t.address, symbol: symbol, args: regs2(t.array, b: t.index), routine: ast.noFunc, proven: true)
+		t.fn.b.emit(block(0), i: call)
+		return t
+	end 'byEntry'
+
+	static function byShift(shift Count) returns Self
+		var t = Self.make()
+		t.fn.b.emit(block(0), i: newElemAddr(t.address, arr: t.array, index: t.index, shift: shift))
+		return t
+	end 'byShift'
+
+	// numberProblem is what the verifier says of a read of a whole number of 4 bytes through the address, or nothing.
+	function numberProblem(mutates self) returns String
+		let place = StoragePlace.make(StoragePlaceKind.whole, owner: numbers.wide, holding: ast.HoldingKind.word)
+		return self.problem(placedAt(fn.b.placeNumber(place), access: scalarAccess(4, signed: false)))
+	end 'numberProblem'
+
+	function problem(mutates self, at Placed) returns String
+		let into = fn.b.f.newReg(IrKind.kindScalar)
+		fn.b.emit(block(0), i: newLoadAt(into, addr: address, filled: false, place: at))
+		fn.returnsConstant(block(0), value: 0)
+		return bpProblems(p, f: fn.b.clone().finish()).joined(separator: "\n")
+	end 'problem'
+end 'StepTrial'
+
+test 'a number of four bytes is no element of an array of words, and any unit of a buffer of groups may begin one'
+	var words = StepTrial.byEntry(Rt.rtArrayElem)
+	let said = words.numberProblem()
+	if not table.contains(said, fragment: "goes through the address of an element of 8 bytes to a whole Wide, of which one takes 4") then panic("a number of 4 bytes in an array of words: the verifier says `{said}`")
+	for symbol in [Rt.rtGroupsByte, Rt.rtGroupsQuarter, Rt.rtGroupsHalf, Rt.rtGroupsWord] 'units'
+		var unit = StepTrial.byEntry(symbol)
+		table.assertEqStr(unit.numberProblem(), expected: "", label: "a number of 4 bytes at {rtSymbol(symbol)}")
+		var expanded = StepTrial.byShift(elementShiftOf(groupUnitBytes(symbol)))
+		table.assertEqStr(expanded.numberProblem(), expected: "", label: "a number of 4 bytes at {rtSymbol(symbol)}, expanded")
+	end 'units'
+	var texts = StepTrial.byShift(stringElementShift)
+	if not table.contains(texts.numberProblem(), fragment: "an element of 16 bytes to a whole Wide") then panic("a number of 4 bytes is read of an array of Strings")
+end 'a number of four bytes is no element of an array of words, and any unit of a buffer of groups may begin one'
+
+test 'a word of raw memory lies at a unit of any width'
+	for shift in 0 to wordElementShift 'units'
+		var unit = StepTrial.byShift(shift)
+		table.assertEqStr(unit.problem(rawAccess()), expected: "", label: "a control word at a unit of 1 shl {shift} bytes")
+	end 'units'
+end 'a word of raw memory lies at a unit of any width'

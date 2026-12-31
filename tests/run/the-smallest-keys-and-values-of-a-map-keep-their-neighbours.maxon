@@ -1,0 +1,119 @@
+// The smallest pairs, of a byte or a bool on either side, a table that is a constant, and the entries that a walk reads beside its own.
+typealias U8 = int(0 to 255)
+
+typealias I8 = int(-128 to 127)
+
+typealias I16 = int(-32768 to 32767)
+
+typealias Sum = int(0 to u64.max)
+
+typealias ByteSet = Set with U8
+
+typealias BoolSet = Set with bool
+
+typealias Named = Map with (I8, String)
+
+typealias Halves = Map with (bool, I16)
+
+typealias Numbers = Map with (U8, I16)
+
+typealias I32 = int(-2147483648 to 2147483647)
+
+typealias Pool = SlotMap with I8
+
+typealias PoolKey = SlotKey with I8
+
+typealias Kept = Array with PoolKey
+
+extension bool implements Hashable
+	function hash() returns HashValue
+		return 1 if self else 0
+	end 'hash'
+end 'bool'
+
+let names = [-1: "one below", 0: "none", 127: "the most"] as Named
+
+function byteSets()
+	var all = ByteSet.create()
+	for i in 0 upto 256 'fill'
+		all.insert(i as U8)
+	end 'fill'
+	for i in 0 upto 256 'thin'
+		if i mod 7 != 0 then all.remove(i as U8)
+	end 'thin'
+	var held = 0 as Sum
+	for i in 0 upto 256 'read'
+		if all.contains(i as U8) != (i mod 7 == 0) then print("the set is wrong of {i}\n")
+	end 'read'
+	for b in all 'sum'
+		held = try held + (b as Sum) otherwise 0
+	end 'sum'
+	print("{all.count()} {held}\n")
+end 'byteSets'
+
+function bools()
+	var flags = BoolSet.create()
+	flags.insert(false)
+	print("{flags.contains(false)} {flags.contains(true)} ")
+	flags.insert(true)
+	flags.remove(false)
+	print("{flags.contains(false)} {flags.contains(true)} {flags.count()}\n")
+	var halves = Halves.create()
+	halves.upsert(true, value: -1)
+	halves.upsert(false, value: 32767)
+	halves.upsert(true, value: -32768)
+	print("{try halves.get(true) otherwise 0} {try halves.get(false) otherwise 0}\n")
+end 'bools'
+
+function add(mutates to I16, by I16)
+	to = try to + by otherwise 0
+end 'add'
+
+function walks()
+	var numbers = Numbers.create()
+	for i in 0 upto 200 'fill'
+		numbers.upsert(i as U8, value: -i)
+	end 'fill'
+	var right = 0 as Sum
+	for (k, v) in numbers 'walk'
+		let other = try (199 - (k as I16)) as U8 otherwise panic("no number beside")
+		let beside = try numbers.get(other) otherwise panic("no entry beside")
+		if (beside as I16) + (v as I16) == -199 then right = try right + 1 otherwise 0
+	end 'walk'
+	add(try numbers.get(77) otherwise panic("no 77"), by: -1000)
+	print("{right} {try numbers.get(76) otherwise 0} {try numbers.get(77) otherwise 0} {try numbers.get(78) otherwise 0}\n")
+end 'walks'
+
+function slots()
+	var pool = Pool.create()
+	var kept = Kept.create(0)
+	for i in 0 upto 40 'fill'
+		kept.push(pool.insert((-i - 1) as I8))
+	end 'fill'
+	for (i, key) in kept.enumerated() 'thin'
+		if i mod 3 == 0 then _ = try pool.remove(key) otherwise 0
+	end 'thin'
+	_ = pool.insert(127)
+	var sum = 0 as I32
+	for n in pool 'read'
+		sum = try sum + (n as I32) otherwise 0
+	end 'read'
+	print("{sum} {pool.count()}\n")
+end 'slots'
+
+function main() returns ExitCode
+	byteSets()
+	bools()
+	walks()
+	slots()
+	let copy = names.clone()
+	print("{try names.get(-1) otherwise "missing"}, {try copy.get(127) otherwise "missing"}, {try names.get(1) otherwise "missing"}\n")
+	return 0
+end 'main'
+
+//> 37 4662
+//> true false false true 1
+//> -32768 32767
+//> 200 -76 -1077 -78
+//> -406 27
+//> one below, the most, missing

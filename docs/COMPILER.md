@@ -6922,6 +6922,14 @@ may not write it, as the optimizer's, asks by the same walk (`ast.emittedPlaces`
 the rest for that answer alone. A record held in place is laid out among its owner's bytes as it is alone,
 and one in a box is a reference, which no layout looks into, so a recursive type ends at its box.
 
+**A buffer of groups** (`__GroupMemory`, the slots of a `Map` and of a `Set`, which is a map to `bool`) is laid out by `ast.emittedGroups`: a control word
+of 8 bytes, then `ast.groupPairs` pairs, each a key and its value as a tuple of the two would have them, padded so that the next pair keeps their
+alignment (`ast.GroupLayout`). A half is held in the form of its type, so a record is a reference there. The buffer is an array box
+that counts units, the widest steps of 8, 4, 2 or 1 bytes that find every half of every group: a word where every scalar takes one, and a byte for a set of bytes, whose
+group takes 24. Lowering (`ir/groups.maxon`), the drop and copy routines (`ArrayColumns`) and the interpreter, which refuses an access of a unit that
+another value reaches (`takeUnits`), go by that one layout, and the runtime's entries are given the unit as they are given an element's bytes. How many entries a table
+holds and in what order a walk meets them follow the hashes and the control words alone.
+
 A part of a generic type is laid out as what the owner's arguments make it: a part declared as a type parameter as its
 argument (`ast.boundType`), and a union over one (`Maybe with T`) by the form that the argument gives its payload
 (`ast.unionForm`, asked with the owner), which interns no instance, so that a holder of a slot it may not write asks it too.
@@ -7178,7 +7186,9 @@ It also follows the addresses (`ir.addressFaults`, `maxon-bin/ir/verifyaddresses
 read and written in the bytes and the extension of what lies there, a raw access of it staying inside, and an element that is found by a
 number of bytes (`rt.recs.elem`, `ElemAddr`) is accessed as a type whose layout takes as many. The addresses that edges join in a block's parameter
 say together what each says, so an access through a parameter that is on one way the address of two bytes and on another of one is refused.
-An element found by its word says nothing of a whole value, since a half of a pair in a buffer of groups is found so whatever it takes.
+The units of a buffer of groups (`rt.groups.word` to `rt.groups.byte`, `ast.GroupLayout`) are no values of their own, so their entries say
+nothing of what begins there, and neither does an `ElemAddr` that steps a word or less, which the expansion makes of those entries and of an
+array's alike.
 `ir.slotFaults` refuses a narrow slot of a kind that owns a value or is a vector, one that an operation other than a
 load, a store or an `addr` names, and an access through a slot's address that goes past the slot's bytes.
 
@@ -7320,7 +7330,8 @@ runtime each implement the entries. The element is always visible in the call:
   optimizer, instruction selection and the register allocator see loads and no call: `length.array %a` and `length.string
   %s` read the count (`rt.array.len`, `rt.bytes.len`, `rt.str.len`), `bounds %i, %n else b7` goes to `b7` unless `%i` is
   below `%n` (unsigned, so a negative index is past every length), `elemaddr %a, %i shl 3` is the address of the element of an
-  array of words (`rt.array.elem`), `elemaddr %a, %i shl 4` of an array of Strings (`rt.strs.elem`) and `elemaddr %a, %i shl 0`
+  array of words (`rt.array.elem`) or of what begins at a unit of a buffer of groups (`rt.groups.word`; `rt.groups.half`, `quarter` and
+  `byte` shift by 2, 1 and 0), `elemaddr %a, %i shl 4` of an array of Strings (`rt.strs.elem`) and `elemaddr %a, %i shl 0`
   of a byte array (`rt.bytes.elem`), `elem %a, %i shl s`
   reads it where only the `loadat` right after the call reads the address (a scalar, or a managed element or a String lent
   as `loadat` lends it), and `byte.array %a, %i` and `byte.string %s, %i` read a byte
@@ -7401,7 +7412,7 @@ runtime each implement the entries. The element is always visible in the call:
 `bytes.maxon`, `os.maxon`, `subprocess.maxon`) that the program links like any other function. An array is a box of three
 words, the length, the capacity and the address of its elements, which are 8-byte words; `rt.array.insert` grows it by the growth policy
 (see "Text" in SUBSET.md) and shifts what follows, and frees the buffer it leaves (the elements moved to the new one, so only the buffer goes), and
-`rt.array.remove` hands the element it removes to the caller, who owns it. `rt.array.fill` appends a number of copies of a word that needs no copy of its own, and `rt.bytes.fill` of a byte, each making the room once and writing it in one pass, sixteen bytes to a store: an array of a scalar that `create(n)`, `resize`, `filled`, `growFilled` or an `Array`'s `refill` makes or grows, and the words of a buffer of groups, are that one call (a `FixedArray`'s `refill` grows nothing and writes each element where it lies, `ir.arrayPlaceMoving`), and so are the zeroed elements of an array of Strings (`rt.strs.fill`) or of records held in place (`rt.recs.fill`), whose zero is all zero bytes too (`ir.arrayFillZero`). A scalar held as a word in under a word's bytes, and a record held in place whose bytes are no whole words, are given room by the entries that take the element's bytes and write no byte beside it (`rt.array.insertSized`, `rt.array.fillSized`, `rt.recs.openSized`, `rt.recs.fillSized`), and are found, removed and reserved by `rt.recs.elem`, `rt.recs.close` and `rt.recs.reserve` (`ir.elementRoom`); no element is of either kind in the current layout. Only an element that has a copy of its own (a String, a record, anything managed) is filled one copy at a time. `rt.array.shrink` sets the length of an array or a byte array and keeps the buffer: `clear` and `truncate` of an element that needs no drop are that one call, and of an element that owns something they drop each element in place, last first, in one loop in the IR (`arrayShrinkTo`), and then call it. A byte array has the same three words, with a buffer
+`rt.array.remove` hands the element it removes to the caller, who owns it. `rt.array.fill` appends a number of copies of a word that needs no copy of its own, and `rt.bytes.fill` of a byte, each making the room once and writing it in one pass, sixteen bytes to a store: an array of a scalar that `create(n)`, `resize`, `filled`, `growFilled` or an `Array`'s `refill` makes or grows, and the words of a buffer of groups (its units, by `rt.array.fillSized`, where they are no words), are that one call (a `FixedArray`'s `refill` grows nothing and writes each element where it lies, `ir.arrayPlaceMoving`), and so are the zeroed elements of an array of Strings (`rt.strs.fill`) or of records held in place (`rt.recs.fill`), whose zero is all zero bytes too (`ir.arrayFillZero`). A scalar held as a word in under a word's bytes, and a record held in place whose bytes are no whole words, are given room by the entries that take the element's bytes and write no byte beside it (`rt.array.insertSized`, `rt.array.fillSized`, `rt.recs.openSized`, `rt.recs.fillSized`), and are found, removed and reserved by `rt.recs.elem`, `rt.recs.close` and `rt.recs.reserve` (`ir.elementRoom`); no element is of either kind in the current layout. Only an element that has a copy of its own (a String, a record, anything managed) is filled one copy at a time. `rt.array.shrink` sets the length of an array or a byte array and keeps the buffer: `clear` and `truncate` of an element that needs no drop are that one call, and of an element that owns something they drop each element in place, last first, in one loop in the IR (`arrayShrinkTo`), and then call it. A byte array has the same three words, with a buffer
 of one byte to an element; its copy and drop routines copy and free the buffer whole.
 
 **Co-allocated buffers.** An array or a byte array made for a count it is told, `create(n)`, `create(n, zeroed: false)`,

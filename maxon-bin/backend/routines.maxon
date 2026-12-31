@@ -1308,51 +1308,44 @@ function elementWay(p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID) re
 	return ast.holdingKind(ms.types, reads: p.types, b: p.builtins, t: elementType(ms.types, reads: p.types, array: ty), holder: ast.Holder.inElement)
 end 'elementWay'
 
-// wordAddress leaves in second the address of what lies at an offset in bytes from the word whose index the local at indexDisp holds,
-// in the buffer of the array box at boxDisp.
-function wordAddress(mutates u CodeUnit, a ast.TargetArch, boxDisp Imm32, indexDisp Imm32, offset Count)
+// unitAddress leaves in second the address of what lies at an offset in bytes from the unit of unit bytes whose index the local at
+// indexDisp holds, in the buffer of the array box at boxDisp.
+function unitAddress(mutates u CodeUnit, a ast.TargetArch, boxDisp Imm32, indexDisp Imm32, unit Count, offset Count)
 	RoutineOp.load(rSecond, base: rFrame, disp: boxDisp).emit(u, a: a)
 	RoutineOp.load(rWork, base: rFrame, disp: indexDisp).emit(u, a: a)
 	RoutineOp.load(rSecond, base: rSecond, disp: arrayDataOffset).emit(u, a: a)
-	scaleBy(u, a: a, value: rWork, scratch: rThird, factor: wordBytes)
+	scaleBy(u, a: a, value: rWork, scratch: rThird, factor: unit)
 	RoutineOp.add(rSecond, src: rWork).emit(u, a: a)
 	if offset != 0 then RoutineOp.addImm(rSecond, imm: imm32Of(offset)).emit(u, a: a)
-end 'wordAddress'
+end 'unitAddress'
 
 // ArrayColumn is a value that a copy or a drop of an array box goes through one by one: its type, the byte where it starts in its element or
-// group, and whether it holds something to drop and to copy by a routine.
+// group, the bytes it takes, and whether it holds something to drop and to copy by a routine.
 type ArrayColumn
 	var ty as ast.TypeID
 	var start as Count
+	var bytes as Count
 	var managed as bool
 
-	static function make(ty ast.TypeID, start Count, managed bool) returns ArrayColumn
-		return ArrayColumn{ty: ty, start: start, managed: managed}
+	static function make(ty ast.TypeID, start Count, bytes Count, managed bool) returns ArrayColumn
+		return ArrayColumn{ty: ty, start: start, bytes: bytes, managed: managed}
 	end 'make'
 end 'ArrayColumn'
 
 // ArrayColumns is what an array box's buffer repeats: an array's element, or a group of a buffer of groups, its control word and the two
-// halves of each of its pairs (ir/groups.maxon); and the bytes from one element or group to the next.
+// halves of each of its pairs (ast.GroupLayout); the bytes from one element or group to the next; the bytes that one of the box's length
+// counts, an element's or those of a unit of a group; and those of a unit, by which the loops over the buffer index it: a group's, or the
+// words of an element.
 type ArrayColumns
 	var columns as Array with ArrayColumn
 	var stride as Count
-	var isGroups as bool
+	var lengthBytes as Count
+	var unit as Count
 
 	static function make(p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID) returns ArrayColumns
+		if ast.typeKind(ms.types, reads: p.types, t: ty) == ast.TypeKind.builtinGroups then return ArrayColumns.ofGroups(p, ms: ms, ty: ty)
 		var columns as Array with ArrayColumn
 		columns = Array.create(0)
-		if ast.typeKind(ms.types, reads: p.types, t: ty) == ast.TypeKind.builtinGroups 'groups'
-			var at = ir.wordBytes
-			columns.push(ArrayColumn.make(p.builtins.countTy, start: 0, managed: false))
-			for _ in 0 upto ir.groupPairs as Count 'pairs'
-				for k in 0 upto 2 'halves'
-					let half = ast.typeEntry(ms.types, reads: p.types, t: ty).typeArgAt(k)
-					columns.push(ArrayColumn.make(half, start: at, managed: ast.holdsManaged(ms.types, reads: p.types, t: half)))
-					at = placeAfter(at, bytes: ir.halfRoom(p, ms: ms, t: half))
-				end 'halves'
-			end 'pairs'
-			return ArrayColumns{columns: columns, stride: at, isGroups: true}
-		end 'groups'
 		let element = elementType(ms.types, reads: p.types, array: ty)
 		let way = elementWay(p, ms: ms, ty: ty)
 		let managed = match way 'way'
@@ -1365,9 +1358,25 @@ type ArrayColumns
 			tagged gives true
 			address gives panic("backend: an element held as the address of words elsewhere")
 		end 'way'
-		columns.push(ArrayColumn.make(element, start: 0, managed: managed))
-		return ArrayColumns{columns: columns, stride: ast.emittedStride(p, tt: ms.types, t: element, holding: way), isGroups: false}
+		let stride = ast.emittedStride(p, tt: ms.types, t: element, holding: way)
+		columns.push(ArrayColumn.make(element, start: 0, bytes: stride, managed: managed))
+		return ArrayColumns{columns: columns, stride: stride, lengthBytes: stride, unit: ast.stepOf(stride)}
 	end 'make'
+
+	static function ofGroups(p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID) returns ArrayColumns
+		let layout = ast.emittedGroups(p, tt: ms.types, t: ty)
+		var columns as Array with ArrayColumn
+		columns = Array.create(0)
+		columns.push(ArrayColumn.make(p.builtins.countTy, start: 0, bytes: wordBytes, managed: false))
+		for pair in 0 upto ast.groupPairs 'pairs'
+			for k in 0 upto 2 'halves'
+				let half = ast.typeArgAt(ms.types, reads: p.types, t: ty, index: k)
+				let (bytes, _) = ast.emittedBytes(p, tt: ms.types, t: half, holding: ast.formKind(ms.types, reads: p.types, t: half), within: ast.noType)
+				columns.push(ArrayColumn.make(half, start: layout.halfAt(pair, half: k), bytes: bytes, managed: ast.holdsManaged(ms.types, reads: p.types, t: half)))
+			end 'halves'
+		end 'pairs'
+		return ArrayColumns{columns: columns, stride: layout.groupBytes(), lengthBytes: layout.unit, unit: layout.unit}
+	end 'ofGroups'
 
 	function anyManaged() returns bool
 		for column in columns 'each'
@@ -1376,23 +1385,18 @@ type ArrayColumns
 		return false
 	end 'anyManaged'
 
-	// strideWords is the stride in the words that the loops over a buffer index it by, which hold one element or group after another: a
-	// reference and a String take whole words, and an element of any other bytes is copied with the buffer's.
-	function strideWords() returns Count
-		if stride mod wordBytes != 0 then panic("routines: a loop over the words of elements of {stride} bytes")
-		return stride / wordBytes
-	end 'strideWords'
+	// strideUnits is the stride in units, and lengthUnits how many one of the box's length is.
+	function strideUnits() returns Count
+		return unitsOf(stride)
+	end 'strideUnits'
 
-	// lengthBytes is how many bytes of the buffer one of an array box's length counts: an element's, or a word's for a buffer of
-	// groups, whose length counts words.
-	function lengthBytes() returns Count
-		return wordBytes if isGroups else stride
-	end 'lengthBytes'
+	function lengthUnits() returns Count
+		return unitsOf(lengthBytes)
+	end 'lengthUnits'
 
-	// lengthWords is lengthBytes in the words of strideWords.
-	function lengthWords() returns Count
-		return 1 as Count if isGroups else self.strideWords()
-	end 'lengthWords'
+	function unitsOf(bytes Count) returns Count
+		return try bytes / unit otherwise panic("routines: a buffer of units of no bytes")
+	end 'unitsOf'
 end 'ArrayColumns'
 
 // loadArgumentWord loads into dst the word at offset of the box that the argument is, whose address it leaves in rSecond.
@@ -1401,12 +1405,12 @@ function loadArgumentWord(mutates u CodeUnit, a ast.TargetArch, dst RoutineReg, 
 	RoutineOp.load(dst, base: rSecond, disp: imm32Of(offset)).emit(u, a: a)
 end 'loadArgumentWord'
 
-// loadWordsLimit leaves in rThird the number of words of the buffer of the array box that the argument is.
-function loadWordsLimit(mutates u CodeUnit, a ast.TargetArch, perLength Count)
+// loadUnitsLimit leaves in rThird the number of units of the buffer of the array box that the argument is.
+function loadUnitsLimit(mutates u CodeUnit, a ast.TargetArch, perLength Count)
 	RoutineOp.load(rSecond, base: rFrame, disp: routineArg).emit(u, a: a)
 	RoutineOp.load(rThird, base: rSecond, disp: arrayLengthOffset).emit(u, a: a)
 	scaleBy(u, a: a, value: rThird, scratch: rWork, factor: perLength)
-end 'loadWordsLimit'
+end 'loadUnitsLimit'
 
 // scaleBy multiplies the value register by a factor, through the scratch register, which it leaves as it is where the
 // factor is 1.
@@ -1416,16 +1420,16 @@ function scaleBy(mutates u CodeUnit, a ast.TargetArch, value RoutineReg, scratch
 	RoutineOp.mul(value, src: scratch).emit(u, a: a)
 end 'scaleBy'
 
-// beginIndexLoop starts a loop over the words of the buffer of the array box that the argument is, perLength of them for
+// beginIndexLoop starts a loop over the units of the buffer of the array box that the argument is, perLength of them for
 // each one its length counts, by the index at indexDisp from 0: each trip starts at the label it gives, with the index in
-// the work register, the box in the second and the number of words in the third, and goes to out once the index reaches
+// the work register, the box in the second and the number of units in the third, and goes to out once the index reaches
 // that number.
 function beginIndexLoop(mutates u CodeUnit, a ast.TargetArch, indexDisp Imm32, perLength Count, out LabelID) returns LabelID
 	let top = u.asm.newLabel()
 	RoutineOp.zero(rWork).emit(u, a: a)
 	RoutineOp.store(rFrame, disp: indexDisp, src: rWork).emit(u, a: a)
 	RoutineOp.bind(top).emit(u, a: a)
-	loadWordsLimit(u, a: a, perLength: perLength)
+	loadUnitsLimit(u, a: a, perLength: perLength)
 	RoutineOp.load(rWork, base: rFrame, disp: indexDisp).emit(u, a: a)
 	RoutineOp.branchCompare(MCond.aboveEqual, left: rWork, right: rThird, label: out).emit(u, a: a)
 	return top
@@ -1474,7 +1478,7 @@ function endArrayCopy(mutates u CodeUnit, a ast.TargetArch, headerDisp Imm32, do
 	routineReturn(u, a: a)
 end 'endArrayCopy'
 
-// dropArray drops each element of an array, or each word of a buffer of groups, by its type, and then the
+// dropArray drops each element of an array, or each half of a buffer of groups, by its type, and then the
 // buffer and the header.
 function dropArray(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
 	let done = beginArrayDrop(u, a: a, locals: 1)
@@ -1483,13 +1487,13 @@ function dropArray(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates 
 	if columns.anyManaged() 'managed'
 		testElementsFreed(u, a: a, sanitizes: p.switches.sanitizes, first: FirstRead.word)
 		let out = u.asm.newLabel()
-		let top = beginIndexLoop(u, a: a, indexDisp: routineLocal0, perLength: columns.lengthWords(), out: out)
+		let top = beginIndexLoop(u, a: a, indexDisp: routineLocal0, perLength: columns.lengthUnits(), out: out)
 		for column in columns.columns 'columns'
 			if not column.managed then continue 'columns'
-			wordAddress(u, a: a, boxDisp: routineArg, indexDisp: routineLocal0, offset: column.start)
+			unitAddress(u, a: a, boxDisp: routineArg, indexDisp: routineLocal0, unit: columns.unit, offset: column.start)
 			dropValueAt(u, a: a, p: p, ms: ms, base: rSecond, offset: 0, ty: column.ty)
 		end 'columns'
-		nextIndex(u, a: a, indexDisp: routineLocal0, stride: columns.strideWords(), top: top)
+		nextIndex(u, a: a, indexDisp: routineLocal0, stride: columns.strideUnits(), top: top)
 		RoutineOp.bind(out).emit(u, a: a)
 	end 'managed'
 	freeBuffer(u, a: a)
@@ -2965,11 +2969,11 @@ end 'copyForwards'
 // copyElementInto copies the element of the type ty at offset from the index into its slot of the new buffer by its
 // copy-into routine, which stores the 0 of an empty slot too. The source word is kept in the local at keptDisp while the
 // slot's address is found.
-function copyElementInto(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, header Imm32, index Imm32, offset Count, keptDisp Imm32)
-	wordAddress(u, a: a, boxDisp: routineArg, indexDisp: index, offset: offset)
+function copyElementInto(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, header Imm32, index Imm32, unit Count, offset Count, keptDisp Imm32)
+	unitAddress(u, a: a, boxDisp: routineArg, indexDisp: index, unit: unit, offset: offset)
 	RoutineOp.load(rWork, base: rSecond, disp: 0).emit(u, a: a)
 	RoutineOp.store(rFrame, disp: keptDisp, src: rWork).emit(u, a: a)
-	wordAddress(u, a: a, boxDisp: header, indexDisp: index, offset: offset)
+	unitAddress(u, a: a, boxDisp: header, indexDisp: index, unit: unit, offset: offset)
 	let symbol = u.needed.symbol(p, ms: ms, kind: RoutineKind.copyIntoRoutine, ty: ty)
 	RoutineOp.move(rArgWord, src: rSecond).emit(u, a: a)
 	RoutineOp.load(rArg, base: rFrame, disp: keptDisp).emit(u, a: a)
@@ -2977,29 +2981,47 @@ function copyElementInto(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mu
 	RoutineOp.callSymbol(symbol).emit(u, a: a)
 end 'copyElementInto'
 
+// loadPiece loads into dst the bytes at base that a scalar of bytes bytes takes, or the first word of any wider value, and storePiece
+// stores as many of src there.
+function loadPiece(mutates u CodeUnit, a ast.TargetArch, dst RoutineReg, base RoutineReg, bytes Count)
+	if bytes >= wordBytes 'word'
+		RoutineOp.load(dst, base: base, disp: 0).emit(u, a: a)
+	end 'word' else 'narrow'
+		RoutineOp.loadNarrow(dst, base: base, disp: 0, width: ir.rawWidthOfBytes(bytes), signed: false).emit(u, a: a)
+	end 'narrow'
+end 'loadPiece'
+
+function storePiece(mutates u CodeUnit, a ast.TargetArch, base RoutineReg, src RoutineReg, bytes Count)
+	if bytes >= wordBytes 'word'
+		RoutineOp.store(base, disp: 0, src: src).emit(u, a: a)
+	end 'word' else 'narrow'
+		RoutineOp.storeNarrow(base, disp: 0, src: src, width: ir.rawWidthOfBytes(bytes)).emit(u, a: a)
+	end 'narrow'
+end 'storePiece'
+
 // copyArray makes a box with room for exactly the length (beginArrayCopy) and writes into it a copy of each element of an
-// array, or of each word of a buffer of groups, by its type: every word of the room, an empty managed slot as 0. A buffer of
-// groups is a whole number of groups (ir.lowerGroupsCreate makes the only one, and nothing changes its length), so the trips
-// of a group's stride cover its words exactly.
+// array, or of each value of a buffer of groups, by its type: every value of the room, an empty managed slot as 0, and nothing between
+// two values. A buffer of groups is a whole number of groups (ir.lowerGroupsCreate makes the only one, and nothing changes its length),
+// so the trips of a group's stride cover its units exactly.
 function copyArray(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
 	let header = routineLocal0
 	let index = routineLocal1
 	let done = u.asm.newLabel()
 	let columns = ArrayColumns.make(p, ms: ms, ty: ty)
-	beginArrayCopy(u, a: a, sanitizes: p.switches.sanitizes, locals: 4, elementBytes: columns.lengthBytes(), headerDisp: header, first: FirstRead.word)
-	let top = beginIndexLoop(u, a: a, indexDisp: index, perLength: columns.lengthWords(), out: done)
+	beginArrayCopy(u, a: a, sanitizes: p.switches.sanitizes, locals: 4, elementBytes: columns.lengthBytes, headerDisp: header, first: FirstRead.word)
+	let top = beginIndexLoop(u, a: a, indexDisp: index, perLength: columns.lengthUnits(), out: done)
 	for column in columns.columns 'columns'
 		if copyForwards(u, p: p, ms: ms, ty: column.ty) 'forwards'
-			copyElementInto(u, a: a, p: p, ms: ms, ty: column.ty, header: header, index: index, offset: column.start, keptDisp: routineLocal2)
+			copyElementInto(u, a: a, p: p, ms: ms, ty: column.ty, header: header, index: index, unit: columns.unit, offset: column.start, keptDisp: routineLocal2)
 			continue 'columns'
 		end 'forwards'
-		wordAddress(u, a: a, boxDisp: routineArg, indexDisp: index, offset: column.start)
+		unitAddress(u, a: a, boxDisp: routineArg, indexDisp: index, unit: columns.unit, offset: column.start)
 		// An empty slot of a managed element, 0, stays empty in the copy (ir.SlotRead), as a String's 0 and 0 does.
 		let empty = u.asm.newLabel()
 		if ast.heldAsString(ms.types, reads: p.types, t: column.ty) 'string'
 			copyValueInto(u, a: a, p: p, ms: ms, offset: 0, ty: column.ty)
 		end 'string' else 'word'
-			RoutineOp.load(rWork, base: rSecond, disp: 0).emit(u, a: a)
+			loadPiece(u, a: a, dst: rWork, base: rSecond, bytes: column.bytes)
 			if column.managed 'managed'
 				RoutineOp.branchTest(MCond.equal, left: rWork, right: rWork, label: empty).emit(u, a: a)
 				routineCall(u, a: a, p: p, ms: ms, kind: RoutineKind.copyRoutine, ty: column.ty)
@@ -3008,15 +3030,15 @@ function copyArray(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates 
 		RoutineOp.bind(empty).emit(u, a: a)
 		RoutineOp.store(rFrame, disp: routineLocal2, src: rWork).emit(u, a: a)
 		RoutineOp.store(rFrame, disp: routineLocal3, src: rResultWord).emit(u, a: a)
-		wordAddress(u, a: a, boxDisp: header, indexDisp: index, offset: column.start)
+		unitAddress(u, a: a, boxDisp: header, indexDisp: index, unit: columns.unit, offset: column.start)
 		RoutineOp.load(rWork, base: rFrame, disp: routineLocal2).emit(u, a: a)
-		RoutineOp.store(rSecond, disp: 0, src: rWork).emit(u, a: a)
+		storePiece(u, a: a, base: rSecond, src: rWork, bytes: column.bytes)
 		if ast.heldAsString(ms.types, reads: p.types, t: column.ty) 'second'
 			RoutineOp.load(rWork, base: rFrame, disp: routineLocal3).emit(u, a: a)
 			RoutineOp.store(rSecond, disp: imm32Of(stringWordOffset), src: rWork).emit(u, a: a)
 		end 'second'
 	end 'columns'
-	nextIndex(u, a: a, indexDisp: index, stride: columns.strideWords(), top: top)
+	nextIndex(u, a: a, indexDisp: index, stride: columns.strideUnits(), top: top)
 	endArrayCopy(u, a: a, headerDisp: header, done: done)
 end 'copyArray'
 

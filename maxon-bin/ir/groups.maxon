@@ -1,12 +1,9 @@
 // A buffer of groups, `__GroupMemory with (A, B)`, is the slots of a swiss table laid out as Go's map lays them out: each
-// group is its control word and then groupPairs pairs, the first half of a pair before the second, so a group is
-// groupWords words. The buffer is an array box of those words, so its length, its growth while it is made and the address of
-// a word are an array's entries, which the expansion of the primitives writes as loads; only its drop and its copy, which
-// go through each half by its own type (backend.ArrayColumns), are its own. A managed half that holds nothing is 0, as an
-// empty slot of an array is.
-
-// groupPairs is the number of pairs of a group: one for each byte of its control word.
-export let groupPairs = 8 as Word
+// group is its control word and then ast.groupPairs pairs, the first half of a pair before the second (ast.GroupLayout). The
+// buffer is an array box whose elements are the units of that layout, words where every value lies at one, so its length, its
+// growth while it is made and the address of a unit are an array's entries, which the expansion of the primitives writes as
+// loads; only its drop and its copy, which go through each half by its own type (backend.ArrayColumns), are its own. A managed
+// half that holds nothing is 0, as an empty slot of an array is.
 
 let pairInGroupMask = 7 as Word
 
@@ -20,33 +17,34 @@ let firstHalf = 1 as Word
 
 let secondHalf = 2 as Word
 
-// Groups is the buffer a call is on, with the types of the two halves of its pairs and the words each takes: a group is
-// its control word and then its pairs, the first half of each before the second.
+// Groups is the buffer a call is on, with the types of the two halves of its pairs and the layout of its groups, whose places it
+// gives in the units of the buffer.
 type Groups
 	var site as diag.Site
 	var first as ast.TypeID
 	var second as ast.TypeID
-	var firstWords as Word
-	var secondWords as Word
+	var layout as ast.GroupLayout
 
-	static function make(consumes site diag.Site, first ast.TypeID, second ast.TypeID, firstWords Word, secondWords Word) returns Groups
-		return Groups{site: site, first: first, second: second, firstWords: firstWords, secondWords: secondWords}
+	static function make(consumes site diag.Site, first ast.TypeID, second ast.TypeID, consumes layout ast.GroupLayout) returns Groups
+		return Groups{site: site, first: first, second: second, layout: layout}
 	end 'make'
 
-	// pairWords is the number of words of a pair.
-	function pairWords() returns Word
-		return try firstWords + secondWords otherwise panic("ir: a pair past memory")
-	end 'pairWords'
+	// units is how many units of the buffer bytes of the layout are.
+	function units(bytes Count) returns Word
+		return try (bytes / layout.unit) as Word otherwise panic("ir: a group past memory")
+	end 'units'
 
-	// groupWords is the number of words of a group: the control word and its pairs.
-	function groupWords() returns Word
-		return try 1 + groupPairs * self.pairWords() otherwise panic("ir: a group past memory")
-	end 'groupWords'
+	function pairUnits() returns Word
+		return self.units(layout.pairBytes)
+	end 'pairUnits'
+
+	function groupUnits() returns Word
+		return self.units(layout.groupBytes())
+	end 'groupUnits'
 
 	// halfOffset is where a half is from the start of its pair's place in the group, which the control word comes before.
 	function halfOffset(index Word) returns Word
-		if index == firstHalf then return 1
-		return try 1 + firstWords otherwise panic("ir: a pair past memory")
+		return self.units(layout.halfAt(0, half: 0 if index == firstHalf else 1))
 	end 'halfOffset'
 
 	// half is the type of a pair's first half or its second.
@@ -66,54 +64,60 @@ function groupsOfCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	end 'notGroups'
 	let first = ast.typeArgAt(ms.types, reads: p.types, t: bt, index: 0)
 	let second = ast.typeArgAt(ms.types, reads: p.types, t: bt, index: 1)
-	let firstWords = halfWords(p, ms: ms, t: first)
-	let secondWords = halfWords(p, ms: ms, t: second)
-	return Groups.make(siteOf(l, p: p, node: c.node), first: first, second: second, firstWords: firstWords, secondWords: secondWords)
+	return Groups.make(siteOf(l, p: p, node: c.node), first: first, second: second, layout: ast.emittedGroups(p, tt: ms.types, t: bt))
 end 'groupsOfCall'
-
-// halfRoom is the room of a half of a pair of the type t: whole words, since a buffer of groups is found by words, of which a half of
-// fewer bytes than a word takes the first of one.
-export function halfRoom(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns Count
-	let form = ast.formKind(ms.types, reads: p.types, t: t)
-	return table.alignUp(ast.emittedStride(p, tt: ms.types, t: t, holding: form), alignment: wordBytes)
-end 'halfRoom'
-
-function halfWords(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns Word
-	return countWord(halfRoom(p, ms: ms, t: t) / wordBytes)
-end 'halfWords'
 
 // groupCount is the number of whole groups of the buffer arr.
 function groupCount(mutates l Lowerer, p ast.Project, g Groups, arr Reg) returns Reg
-	let words = entry(l, p: p, site: g.site, symbol: Rt.rtArrayLen, kind: IrKind.kindScalar, args: argsOf1(arr))
-	return binConst(l, op: BinOp.binDiv, a: words, value: g.groupWords(), unsigned: true)
+	let units = entry(l, p: p, site: g.site, symbol: Rt.rtArrayLen, kind: IrKind.kindScalar, args: argsOf1(arr))
+	return binConst(l, op: BinOp.binDiv, a: units, value: g.groupUnits(), unsigned: true)
 end 'groupCount'
 
-// groupsWord is the address of the word at index in the buffer arr, which is checked below the buffer's length in words.
-// A buffer holds whole groups and every word an access names is inside its group, so the word is inside the buffer
+// groupsUnit is the address of what begins at the unit at index in the buffer arr, which is checked below the buffer's length.
+// A buffer holds whole groups and every unit an access names is inside its group, so the unit is inside the buffer
 // exactly when its group is one of the buffer's: the check needs no count of groups, which is a division of the length,
 // and the length it reads is the one every other access of the buffer reads, which the optimizer reads once.
-function groupsWord(mutates l Lowerer, p ast.Project, g Groups, arr Reg, index Reg) returns Reg
-	let words = entry(l, p: p, site: g.site, symbol: Rt.rtArrayLen, kind: IrKind.kindScalar, args: argsOf1(arr))
-	let inside = compare(l, op: CmpOp.cmpLt, a: index, b: words, unsigned: true)
+function groupsUnit(mutates l Lowerer, p ast.Project, g Groups, arr Reg, index Reg) returns Reg
+	let units = entry(l, p: p, site: g.site, symbol: Rt.rtArrayLen, kind: IrKind.kindScalar, args: argsOf1(arr))
+	let inside = compare(l, op: CmpOp.cmpLt, a: index, b: units, unsigned: true)
 	requireOrTrap(l, cond: inside, message: groupsOutOfRange)
-	return elementEntry(l, p: p, site: g.site, symbol: Rt.rtArrayElem, args: argsOf2(arr, b: index), checked: false)
-end 'groupsWord'
+	return elementEntry(l, p: p, site: g.site, symbol: unitEntry(g.layout.unit), args: argsOf2(arr, b: index), checked: false)
+end 'groupsUnit'
+
+// unitEntry is the entry that finds a unit of unit bytes of a buffer of groups.
+function unitEntry(unit Count) returns Rt
+	return match unit 'unit'
+		1 gives Rt.rtGroupsByte
+		2 gives Rt.rtGroupsQuarter
+		4 gives Rt.rtGroupsHalf
+		8 gives Rt.rtGroupsWord
+		default panic("ir: a buffer of groups of units of {unit} bytes")
+	end 'unit'
+end 'unitEntry'
+
+// groupUnitBytes is the bytes of the unit of a buffer of groups that the entry symbol finds (unitEntry), and 0 for any other entry.
+export function groupUnitBytes(symbol Rt) returns Count
+	if symbol == Rt.rtGroupsWord then return wordBytes
+	if symbol == Rt.rtGroupsHalf then return 4
+	if symbol == Rt.rtGroupsQuarter then return 2
+	return 1 if symbol == Rt.rtGroupsByte else 0
+end 'groupUnitBytes'
 
 // controlWord is the address of the control word of a group.
 function controlWord(mutates l Lowerer, p ast.Project, g Groups, arr Reg, group Reg) returns Reg
-	let index = binConst(l, op: BinOp.binMul, a: group, value: g.groupWords(), unsigned: true)
-	return groupsWord(l, p: p, g: g, arr: arr, index: index)
+	let index = binConst(l, op: BinOp.binMul, a: group, value: g.groupUnits(), unsigned: true)
+	return groupsUnit(l, p: p, g: g, arr: arr, index: index)
 end 'controlWord'
 
 // pairHalf is the address of a half of the pair at an index over every group.
 function pairHalf(mutates l Lowerer, p ast.Project, g Groups, arr Reg, at Reg, half Word) returns Reg
 	let group = binConst(l, op: BinOp.binShr, a: at, value: groupOfPairShift, unsigned: true)
-	let start = binConst(l, op: BinOp.binMul, a: group, value: g.groupWords(), unsigned: true)
+	let start = binConst(l, op: BinOp.binMul, a: group, value: g.groupUnits(), unsigned: true)
 	let inGroup = binConst(l, op: BinOp.binAnd, a: at, value: pairInGroupMask, unsigned: true)
-	let offset = binConst(l, op: BinOp.binMul, a: inGroup, value: g.pairWords(), unsigned: true)
+	let offset = binConst(l, op: BinOp.binMul, a: inGroup, value: g.pairUnits(), unsigned: true)
 	let pair = wrappingBin(l, op: BinOp.binAdd, a: start, b: offset, unsigned: true)
 	let index = binConst(l, op: BinOp.binAdd, a: pair, value: g.halfOffset(half), unsigned: true)
-	return groupsWord(l, p: p, g: g, arr: arr, index: index)
+	return groupsUnit(l, p: p, g: g, arr: arr, index: index)
 end 'pairHalf'
 
 // lowerTrailingZeros is __Builtins.trailingZeros, by which a set of matches of a control word names its first slot.
@@ -143,18 +147,24 @@ function lowerLeadingZeros(mutates l Lowerer, p ast.Project, ms ast.ModuleState,
 	return wrappingBin(l, op: BinOp.binSub, a: width, b: held, unsigned: true)
 end 'lowerLeadingZeros'
 
-// lowerGroupsCreate is a buffer of a count of groups, each the control word given and empty pairs: every word is filled
-// with 0, and then each group's first word with the control word.
+// lowerGroupsCreate is a buffer of a count of groups, each the control word given and empty pairs: every unit is filled
+// with 0, and then the control word is written at each group's start.
 function lowerGroupsCreate(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let g = groupsOfCall(l, p: p, ms: ms, c: c)
-	let words = binConst(l, op: BinOp.binMul, a: argAt(args, index: 0), value: g.groupWords(), unsigned: true)
-	let out = newArrayOf(l, p: p, site: g.site, count: words, bytes: wordBytes as Word)
+	let units = binConst(l, op: BinOp.binMul, a: argAt(args, index: 0), value: g.groupUnits(), unsigned: true)
+	let unitBytes = countWord(g.layout.unit)
+	let out = newArrayOf(l, p: p, site: g.site, count: units, bytes: unitBytes)
 	let empty = konst(l, value: 0 as Word)
-	entryVoid(l, p: p, site: g.site, symbol: Rt.rtArrayFill, args: argsOf3(out, b: words, c: empty))
+	if g.layout.unit == wordBytes 'words'
+		entryVoid(l, p: p, site: g.site, symbol: Rt.rtArrayFill, args: argsOf3(out, b: units, c: empty))
+	end 'words' else 'sized'
+		let size = konst(l, value: unitBytes)
+		entryVoid(l, p: p, site: g.site, symbol: Rt.rtArrayFillSized, args: argsOf4(out, b: units, c: empty, d: size))
+	end 'sized'
 	let groups = countedLoopBegin(l, limit: argAt(args, index: 0))
 	let group = countedLoopIndex(l, loop: groups)
-	let index = binConst(l, op: BinOp.binMul, a: group, value: g.groupWords(), unsigned: true)
-	let addr = elementEntry(l, p: p, site: g.site, symbol: Rt.rtArrayElem, args: argsOf2(out, b: index), checked: false)
+	let index = binConst(l, op: BinOp.binMul, a: group, value: g.groupUnits(), unsigned: true)
+	let addr = elementEntry(l, p: p, site: g.site, symbol: unitEntry(g.layout.unit), args: argsOf2(out, b: index), checked: false)
 	emit(l, i: newStoreAt(addr, src: argAt(args, index: 1), place: rawAccess()))
 	countedLoopEnd(l, loop: groups)
 	return out

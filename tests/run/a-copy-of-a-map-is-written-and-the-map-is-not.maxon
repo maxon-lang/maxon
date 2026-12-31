@@ -1,0 +1,125 @@
+// A copy of a map has pairs of its own, whatever bytes its keys and its values take: the copy is written, thinned and grown, and the map
+// that it was made of prints as before.
+typealias U8 = int(0 to 255)
+
+typealias I8 = int(-128 to 127)
+
+typealias I16 = int(-32768 to 32767)
+
+typealias I32 = int(-2147483648 to 2147483647)
+
+typealias At = int(0 to 15)
+
+typealias Bytes = Array with U8
+
+typealias Halves = Array with I16
+
+typealias Words = Array with I32
+
+typealias Texts = Array with String
+
+typealias Set8 = Set with I8
+
+function write(mutates place V, consumes by V) uses V where V implements Droppable
+	place = by
+end 'write'
+
+// Row is keys, and the value of each.
+type Row uses K, V where K implements Hashable and Equatable and Copyable and Droppable and Stringable, V implements Equatable and Copyable and Droppable and Stringable
+	typealias Table = Map with (K, V)
+	typealias Keys = Array with K
+	typealias Values = Array with V
+	var keys as Keys
+	var values as Values
+
+	static function make(consumes keys Keys, consumes values Values) returns Self
+		return Self{keys: keys, values: values}
+	end 'make'
+
+	function key(i At) returns K
+		return (try keys.get(i as ElementIndex) otherwise panic("no key")).clone()
+	end 'key'
+
+	function value(i At) returns V
+		return (try values.get(i as ElementIndex) otherwise panic("no value")).clone()
+	end 'value'
+
+	// told prints a map of the first count entries after a copy of it was written with other values, grew by the rest and lost a key.
+	function told(count At)
+		var table = Table.create()
+		for i in 0 upto count 'fill'
+			table.upsert(self.key(i), value: self.value(i))
+		end 'fill'
+		var copy = table.clone()
+		for i in 0 upto count 'write'
+			write(try copy.get(self.key(i)) otherwise panic("no key in the copy"), by: self.value((i + 7) mod 15))
+		end 'write'
+		for i in count upto 15 'grow'
+			copy.upsert(self.key(i), value: self.value((i + 7) mod 15))
+		end 'grow'
+		if not copy.remove(self.key(0)) then panic("no key to remove")
+		for i in 0 upto count 'original'
+			print("{self.key(i)}={try table.get(self.key(i)) otherwise panic("a key is lost")} ")
+		end 'original'
+		print("of {table.count()}, ")
+		for i in 1 upto 15 'copied'
+			if (try copy.get(self.key(i)) otherwise panic("a key of the copy is lost")) != self.value((i + 7) mod 15) then print("wrong of {self.key(i)}, ")
+		end 'copied'
+		print("copy {copy.count()}\n")
+	end 'told'
+end 'Row'
+
+function row(keys Array with K, values Array with V, count At) uses K, V where K implements Hashable and Equatable and Copyable and Droppable and Stringable, V implements Equatable and Copyable and Droppable and Stringable
+	Row.make(keys.clone(), values: values.clone()).told(count)
+end 'row'
+
+function rows(keys Array with K, count At, bytes Bytes, halves Halves, words Words, texts Texts) uses K where K implements Hashable and Equatable and Copyable and Droppable and Stringable
+	row(keys, values: bytes, count: count)
+	row(keys, values: halves, count: count)
+	row(keys, values: words, count: count)
+	row(keys, values: texts, count: count)
+end 'rows'
+
+function main() returns ExitCode
+	var bytes = Bytes.create(0)
+	var halves = Halves.create(0)
+	var words = Words.create(0)
+	var texts = Texts.create(0)
+	for i in 0 upto 15 'fill'
+		bytes.push((255 - i) as U8)
+		halves.push((-1 - i * 2000) as I16)
+		words.push((-1 - i * 140000000) as I32)
+		texts.push("t{i}")
+	end 'fill'
+	rows(bytes, count: 1, bytes: bytes, halves: halves, words: words, texts: texts)
+	rows(halves, count: 3, bytes: bytes, halves: halves, words: words, texts: texts)
+	rows(words, count: 7, bytes: bytes, halves: halves, words: words, texts: texts)
+	rows(texts, count: 5, bytes: bytes, halves: halves, words: words, texts: texts)
+	var few = Set8.create()
+	for i in 0 upto 9 'signed'
+		few.insert((-1 - i) as I8)
+	end 'signed'
+	var more = few.clone()
+	more.insert(127)
+	more.remove(-1)
+	print("{few.count()} {few.contains(-1)} {few.contains(127)} {more.count()} {more.contains(-1)} {more.contains(127)}\n")
+	return 0
+end 'main'
+
+//> 255=255 of 1, copy 14
+//> 255=-1 of 1, copy 14
+//> 255=-1 of 1, copy 14
+//> 255=t0 of 1, copy 14
+//> -1=255 -2001=254 -4001=253 of 3, copy 14
+//> -1=-1 -2001=-2001 -4001=-4001 of 3, copy 14
+//> -1=-1 -2001=-140000001 -4001=-280000001 of 3, copy 14
+//> -1=t0 -2001=t1 -4001=t2 of 3, copy 14
+//> -1=255 -140000001=254 -280000001=253 -420000001=252 -560000001=251 -700000001=250 -840000001=249 of 7, copy 14
+//> -1=-1 -140000001=-2001 -280000001=-4001 -420000001=-6001 -560000001=-8001 -700000001=-10001 -840000001=-12001 of 7, copy 14
+//> -1=-1 -140000001=-140000001 -280000001=-280000001 -420000001=-420000001 -560000001=-560000001 -700000001=-700000001 -840000001=-840000001 of 7, copy 14
+//> -1=t0 -140000001=t1 -280000001=t2 -420000001=t3 -560000001=t4 -700000001=t5 -840000001=t6 of 7, copy 14
+//> t0=255 t1=254 t2=253 t3=252 t4=251 of 5, copy 14
+//> t0=-1 t1=-2001 t2=-4001 t3=-6001 t4=-8001 of 5, copy 14
+//> t0=-1 t1=-140000001 t2=-280000001 t3=-420000001 t4=-560000001 of 5, copy 14
+//> t0=t0 t1=t1 t2=t2 t3=t3 t4=t4 of 5, copy 14
+//> 9 true false 9 false true

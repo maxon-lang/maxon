@@ -92,6 +92,18 @@ type Laid
 		b.emit(ir.newStoreField(obj, offset: offset, src: v, borrow: false, place: place))
 	end 'put'
 
+	// putNumber stores the number n at the address at, and takeNumber is the one there.
+	function putNumber(mutates self, at ir.Reg, n ir.Word, place ir.Placed)
+		let v = b.konst(n)
+		b.emit(ir.newStoreAt(at, src: v, place: place))
+	end 'putNumber'
+
+	function takeNumber(mutates self, at ir.Reg, place ir.Placed) returns ir.Reg
+		let v = b.reg(ir.IrKind.kindScalar)
+		b.emit(ir.newLoadAt(v, addr: at, filled: false, place: place))
+		return v
+	end 'takeNumber'
+
 	function take(mutates self, obj ir.Reg, offset Count, place ir.Placed, kind ir.IrKind = ir.IrKind.kindScalar) returns ir.Reg
 		let v = b.reg(kind)
 		b.emit(ir.newLoadField(v, obj: obj, offset: offset, place: place))
@@ -789,6 +801,50 @@ test 'an element is moved in the bytes of its array'
 	sized(past.b, symbol: ir.Rt.rtArrayInsertSized, a: c, first: 0, second: 70000, bytes: 2)
 	past.expectRefused("an insert puts 70000 in an element of 2 bytes", holds: "")
 end 'an element is moved in the bytes of its array'
+
+// unitAt is the address of the unit at index at of the buffer of groups a, whose units are of 1 shl shift bytes, and units a new such buffer of sixteen.
+function unitAt(mutates t Laid, a ir.Reg, at ir.Word, shift Count) returns ir.Reg
+	let index = t.b.konst(at)
+	let place = t.b.reg(ir.IrKind.kindScalar)
+	t.b.emit(ir.newElemAddr(place, arr: a, index: index, shift: shift))
+	return place
+end 'unitAt'
+
+function units(mutates t Laid, bytes ir.Word) returns ir.Reg
+	let a = t.b.newArray()
+	sized(t.b, symbol: ir.Rt.rtArrayFillSized, a: a, first: 16, second: 0, bytes: bytes)
+	return a
+end 'units'
+
+test 'a value of a buffer of groups takes the units past the one that it begins at, and no two take one'
+	var apart = Laid.start()
+	let a = units(apart, bytes: 2)
+	let first = unitAt(apart, a: a, at: 0, shift: 1)
+	let second = unitAt(apart, a: a, at: 2, shift: 1)
+	let third = unitAt(apart, a: a, at: 3, shift: 1)
+	apart.putNumber(first, n: 70000, place: ir.rawScalar(4))
+	apart.putNumber(second, n: 255, place: ir.rawScalar(1))
+	apart.putNumber(third, n: 65535, place: ir.rawScalar(2))
+	for (place, bytes) in [(first, 4), (second, 1), (third, 2)] 'read'
+		let v = apart.takeNumber(place, place: ir.rawScalar(bytes as Count))
+		writeWhole(apart.b, v: v)
+	end 'read'
+	apart.expect("three values at units of 2 bytes", obj: a, wanted: "70000 255 65535 ")
+	var over = Laid.start()
+	let b = units(over, bytes: 2)
+	let past = unitAt(over, a: b, at: 1, shift: 1)
+	over.putNumber(past, n: 9, place: ir.rawScalar(1))
+	let from = unitAt(over, a: b, at: 0, shift: 1)
+	over.putNumber(from, n: 1, place: ir.rawAccess())
+	over.expectRefused("moves 8 bytes at", holds: "over the value at")
+	var inside = Laid.start()
+	let c = units(inside, bytes: 1)
+	let start = unitAt(inside, a: c, at: 0, shift: 0)
+	inside.putNumber(start, n: 1, place: ir.rawAccess())
+	let middle = unitAt(inside, a: c, at: 3, shift: 0)
+	_ = inside.takeNumber(middle, place: ir.rawScalar(1))
+	inside.expectRefused("moves 1 unsigned byte at", holds: "inside a value that begins before it")
+end 'a value of a buffer of groups takes the units past the one that it begins at, and no two take one'
 
 test 'an entry that writes whole words makes no element of twelve bytes'
 	var fill = Laid.start()

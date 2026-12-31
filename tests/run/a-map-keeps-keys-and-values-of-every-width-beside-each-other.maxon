@@ -1,0 +1,206 @@
+// A map keeps each key beside its value whatever each of them takes, one byte or two words, below 0 or a reference: through three
+// growths, removals and slots taken again, a value lent to be written, a walk that reads other entries, a copy and a drop.
+typealias U8 = int(0 to 255)
+
+typealias I8 = int(-128 to 127)
+
+typealias I16 = int(-32768 to 32767)
+
+typealias I32 = int(-2147483648 to 2147483647)
+
+typealias U64 = int(0 to u64.max)
+
+// The number of an entry, and how far a value lies past the one that the entry was first given.
+typealias At = int(0 to 62)
+
+typealias Later = int(0 to 2)
+
+typealias Told = int(0 to u64.max)
+
+let entries = 60
+
+// 12 bytes, which a table holds in a box.
+type Trio implements Hashable, Equatable
+	export var a as U8
+	export var b as I32
+	export var c as I8
+
+	static function make(i I16) returns Trio
+		return Trio{a: (i and 255) as U8, b: -1 - (i as I32), c: -1}
+	end 'make'
+
+	function hash() returns HashValue
+		return a.hash() xor b.hash() xor c.hash()
+	end 'hash'
+
+	function equals(other Trio) returns bool
+		return a == other.a and b == other.b and c == other.c
+	end 'equals'
+end 'Trio'
+
+// A byte of which every value is one, and an empty case: 2 bytes of an alignment of 1.
+union MaybeByte implements Equatable
+	none
+	some(byte U8)
+
+	function equals(other MaybeByte) returns bool
+		return match self 'one'
+			none gives match other 'none'
+				none gives true
+				some(_) gives false
+			end 'none'
+			some(byte) gives match other 'some'
+				none gives false
+				some(also) gives byte == also
+			end 'some'
+		end 'one'
+	end 'equals'
+end 'MaybeByte'
+
+// Trial is a map from keys of a type to values of another, keys[i] to values[i], and two values more, to write over them.
+type Trial uses K, V where K implements Hashable and Equatable and Copyable, V implements Equatable and Copyable
+	typealias Table = Map with (K, V)
+	typealias Keys = Array with K
+	typealias Values = Array with V
+	var keys as Keys
+	var values as Values
+	var table as Table
+
+	static function make(consumes keys Keys, consumes values Values) returns Self
+		return Self{keys: keys, values: values, table: Table.create()}
+	end 'make'
+
+	function value(i At) returns V
+		return (try values.get(i as ElementIndex) otherwise panic("no value")).clone()
+	end 'value'
+
+	function key(i At) returns K
+		return (try keys.get(i as ElementIndex) otherwise panic("no key")).clone()
+	end 'key'
+
+	// holds is whether the table holds the value from later + i of each key i, or, where it is thinned, of all but each third of them.
+	function holds(later Later, thinned bool) returns bool
+		for i in 0 upto entries 'keys'
+			let kept = not thinned or i mod 3 != 1
+			let held = try table.get(self.key(i)) otherwise 'missing'
+				if kept then return false
+				continue 'keys'
+			end 'missing'
+			if not kept or held != self.value(i + later) then return false
+		end 'keys'
+		return true
+	end 'holds'
+
+	// told is how many entries the table ends with and a walk of its copy met, or what went wrong.
+	function told(mutates self) returns String where K implements Droppable, V implements Droppable
+		for i in 0 upto entries 'fill'
+			table.upsert(self.key(i), value: self.value(i))
+		end 'fill'
+		let filled = holds(0, thinned: false)
+		for i in 0 upto entries 'remove'
+			if i mod 3 == 1 and not table.remove(self.key(i)) then return "a key to remove is missing"
+		end 'remove'
+		let thinned = holds(0, thinned: true)
+		for i in 0 upto entries 'again'
+			table.upsert(self.key(i), value: self.value(i + 1))
+		end 'again'
+		let replaced = holds(1, thinned: false)
+		let copy = table.clone()
+		var walked = 0 as Told
+		for (k, v) in copy 'walk'
+			if (try table.get(k) otherwise panic("a key of the copy is missing")) == v then walked = try walked + 1 otherwise 0
+		end 'walk'
+		for i in 0 upto entries 'write'
+			if i mod 2 == 0 then write(try table.get(self.key(i)) otherwise panic("a key to write is missing"), by: self.value(i + 2))
+		end 'write'
+		var written = true
+		for i in 0 upto entries 'read'
+			if (try table.get(self.key(i)) otherwise panic("a key written is missing")) != self.value(i + (2 if i mod 2 == 0 else 1)) then written = false
+		end 'read'
+		if filled and thinned and replaced and written then return "{table.count()}/{walked}"
+		return "{table.count()} filled {filled} thinned {thinned} replaced {replaced} walked {walked} written {written}"
+	end 'told'
+end 'Trial'
+
+function write(mutates place V, consumes by V) uses V where V implements Droppable
+	place = by
+end 'write'
+
+typealias Bytes = Array with U8
+
+typealias Signed = Array with I8
+
+typealias Halves = Array with I16
+
+typealias Words32 = Array with I32
+
+typealias Words = Array with U64
+
+typealias Flags = Array with bool
+
+typealias Trios = Array with Trio
+
+typealias Texts = Array with String
+
+typealias Maybes = Array with MaybeByte
+
+type Given
+	var bytes as Bytes
+	var signed as Signed
+	var halves as Halves
+	var words32 as Words32
+	var words as Words
+	var flags as Flags
+	var trios as Trios
+	var texts as Texts
+	var maybes as Maybes
+
+	static function make() returns Given
+		var g = Given{bytes: Bytes.create(0), signed: Signed.create(0), halves: Halves.create(0), words32: Words32.create(0), words: Words.create(0), flags: Flags.create(0), trios: Trios.create(0), texts: Texts.create(0), maybes: Maybes.create(0)}
+		for i in 0 upto entries + 2 'each'
+			let half = i as I16
+			g.bytes.push((255 - i) as U8)
+			g.signed.push((-1 - i) as I8)
+			g.halves.push((-1 - i * 500) as I16)
+			g.words32.push((-1 - i * 30000000) as I32)
+			g.words.push(18446744073709551615 - (i as U64) * 1000000007)
+			g.flags.push(i mod 3 != 0)
+			g.trios.push(Trio.make(half))
+			g.texts.push("a text of more than fifteen bytes {i}" if i mod 2 == 0 else "{i}")
+			g.maybes.push(MaybeByte.none if i mod 5 == 0 else MaybeByte.some((255 - i) as U8))
+		end 'each'
+		return g
+	end 'make'
+
+	// rows are the maps from the keys keys to values of every width.
+	function rows(name String, keys Array with K) uses K where K implements Hashable and Equatable and Copyable and Droppable
+		let narrow = "{row(keys, values: bytes)} {row(keys, values: signed)} {row(keys, values: halves)} {row(keys, values: words32)}"
+		let wide = "{row(keys, values: words)} {row(keys, values: flags)} {row(keys, values: trios)} {row(keys, values: texts)} {row(keys, values: maybes)}"
+		print("{name}: {narrow} {wide}\n")
+	end 'rows'
+end 'Given'
+
+function row(keys Array with K, values Array with V) uses K, V returns String where K implements Hashable and Equatable and Copyable and Droppable, V implements Equatable and Copyable and Droppable
+	var trial = Trial.make(keys.clone(), values: values.clone())
+	return trial.told()
+end 'row'
+
+function main() returns ExitCode
+	let given = Given.make()
+	given.rows("u8", keys: given.bytes)
+	given.rows("i8", keys: given.signed)
+	given.rows("i16", keys: given.halves)
+	given.rows("i32", keys: given.words32)
+	given.rows("u64", keys: given.words)
+	given.rows("record", keys: given.trios)
+	given.rows("String", keys: given.texts)
+	return 0
+end 'main'
+
+//> u8: 60/60 60/60 60/60 60/60 60/60 60/60 60/60 60/60 60/60
+//> i8: 60/60 60/60 60/60 60/60 60/60 60/60 60/60 60/60 60/60
+//> i16: 60/60 60/60 60/60 60/60 60/60 60/60 60/60 60/60 60/60
+//> i32: 60/60 60/60 60/60 60/60 60/60 60/60 60/60 60/60 60/60
+//> u64: 60/60 60/60 60/60 60/60 60/60 60/60 60/60 60/60 60/60
+//> record: 60/60 60/60 60/60 60/60 60/60 60/60 60/60 60/60 60/60
+//> String: 60/60 60/60 60/60 60/60 60/60 60/60 60/60 60/60 60/60

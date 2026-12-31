@@ -393,6 +393,55 @@ export function emittedStrideRead(p Project, tt TypeSlot, t TypeID, holding Hold
 	return contentsIn(view, tt: tt, reads: p.types, t: t).room().stride()
 end 'emittedStrideRead'
 
+// groupPairs is the number of pairs of a group of a table's slots: one for each byte of its control word.
+export let groupPairs = 8 as Count
+
+// stepOf is the widest step of 1, 2, 4 or 8 bytes, a word's, that a place at offset bytes is a whole number of.
+export function stepOf(offset Count) returns Count
+	var step = wordBytes
+	while table.alignUp(offset, alignment: step) != offset 'finer'
+		step = step / 2
+	end 'finer'
+	return step
+end 'stepOf'
+
+// GroupLayout is where the values of a buffer of groups lie (ir/groups.maxon): each group is its control word and then groupPairs pairs, a
+// pair the first half and then the second as a tuple of the two would have them, padded so that the next pair keeps their alignment.
+export type GroupLayout
+	// second is where the second half lies from the start of its pair, whose first half lies there, and pairBytes how far the next pair is.
+	export let second as Count
+	export let pairBytes as Count
+	// unit is the widest step of 1, 2, 4 or 8 bytes that finds every value of the buffer, whose elements are units.
+	export let unit as Count
+
+	static function make(second Count, pairBytes Count) returns GroupLayout
+		let half = stepOf(second)
+		let pair = stepOf(pairBytes)
+		return GroupLayout{second: second, pairBytes: pairBytes, unit: half if half < pair else pair}
+	end 'make'
+
+	export function groupBytes() returns Count
+		return self.halfAt(groupPairs, half: 0)
+	end 'groupBytes'
+
+	// halfAt is where the half, 0 or 1, of the pair at index lies from the start of its group.
+	export function halfAt(pair Count, half Count) returns Count
+		let start = second if half != 0 else 0 as Count
+		return try wordBytes + pair * pairBytes + start otherwise panic("ast: a group past memory")
+	end 'halfAt'
+end 'GroupLayout'
+
+// emittedGroups is the layout of a buffer of groups of the type t in the code that p is compiled to.
+export function emittedGroups(p Project, tt TypeSlot, t TypeID) returns GroupLayout
+	var pair = PartReach.from(0)
+	var second = 0 as Count
+	for half in 0 upto 2 'halves'
+		let ty = typeArgAt(tt, reads: p.types, t: t, index: half)
+		second = pair.place(wordRoom(tt, reads: p.types, t: ty, holding: formKind(tt, reads: p.types, t: ty), target: p.layoutTarget(), purpose: p.layoutPurpose()))
+	end 'halves'
+	return GroupLayout.make(second, pairBytes: pair.room().bytes)
+end 'emittedGroups'
+
 // emittedBytes is how the code that p is compiled to reads and writes a value of the type t that its holder keeps as holding, any way
 // but in place: how many bytes it takes, and whether a read of fewer than a word's extends its sign. within is as unionForm
 // takes it.

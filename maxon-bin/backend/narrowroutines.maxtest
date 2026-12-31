@@ -1,5 +1,5 @@
 // The routines that copy and drop values of the proposed layout, which keeps a number in the bytes that its range takes: a copy moves each
-// byte of the parts and none past the box, and a drop goes to the references alone, where the layout has them.
+// byte of the parts and none past the box, and a drop goes to the references alone, where the layout has them. A map's groups are gone through by where the layout has the halves of their pairs.
 
 // NarrowOwners are the types of the routines: a record of a number of 2 bytes, a String and three of 1, one of a reference between two
 // numbers, and a union of a case with each number.
@@ -73,3 +73,35 @@ test 'a routine stores as many of the low bits of a register as its width says'
 	table.assertEqStr(narrowStores(ast.TargetArch.x64), expected: "4588530366458953064589530c", label: "x64")
 	table.assertEqStr(narrowStores(ast.TargetArch.arm64), expected: "ae0d0039ae0d0079ae0d00b9", label: "arm64")
 end 'a routine stores as many of the low bits of a register as its width says'
+
+// groupsText is how the routines go through a buffer of groups of the types first and second of p: the bytes of a group and of the unit
+// that counts them, and of each half of the first two pairs where it lies, its bytes, and * where it is dropped.
+function groupsText(mutates p ast.Project, first ast.TypeID, second ast.TypeID) returns String
+	let ty = instanceType(p, origin: p.builtins.groupMemoryOrigin, args: ast.TypeIDList from [first, second])
+	var ms = ast.lendProject(p)
+	let columns = ArrayColumns.make(p, ms: ms, ty: ty)
+	ast.giveBack(p, ms: ms)
+	var told = ast.StringList from ["{columns.stride} by {columns.unit}:"]
+	for i in 1 upto 5 'halves'
+		let column = table.itemAt(columns.columns, at: i as Count).clone()
+		told.push("{column.start}+{column.bytes}{"*" if column.managed else ""}")
+	end 'halves'
+	if columns.columns.count() != 17 or columns.columns.get(0).bytes != wordBytes then panic("a group is no word and eight pairs")
+	return told.joined(separator: " ")
+end 'groupsText'
+
+test 'the halves of a pair lie as those of a tuple do, and a group counts the widest units that find them'
+	var p = ir.irProject(target: ast.Target.linuxX64())
+	let numbers = ir.NarrowNumbers.of(p)
+	let byte = numbers.small
+	let text = p.builtins.stringTy
+	table.assertEqStr(groupsText(p, first: byte, second: byte), expected: "136 by 8: 8+8 16+8 24+8 32+8", label: "bytes in today's layout")
+	p.switches.emittedLayout = ast.LayoutPurpose.numeric
+	let spared = ir.unionOf(p, name: "MaybeByte", cases: ast.CaseInfoList from [ir.caseOf("none", payload: ast.TypeIDList.create(0)), ir.caseOf("some", payload: ast.TypeIDList from [byte])], noncopyable: false)
+	table.assertEqStr(groupsText(p, first: byte, second: byte), expected: "24 by 1: 8+1 9+1 10+1 11+1", label: "two bytes")
+	table.assertEqStr(groupsText(p, first: byte, second: numbers.wide), expected: "72 by 4: 8+1 12+4 16+1 20+4", label: "a byte and 4")
+	table.assertEqStr(groupsText(p, first: numbers.signed, second: byte), expected: "40 by 2: 8+2 10+1 12+2 14+1", label: "2 bytes and one")
+	table.assertEqStr(groupsText(p, first: spared, second: byte), expected: "32 by 1: 8+2 10+1 11+2 13+1", label: "2 bytes of an alignment of 1, and one")
+	table.assertEqStr(groupsText(p, first: byte, second: text), expected: "200 by 8: 8+1 16+16* 32+1 40+16*", label: "a byte and a String")
+	table.assertEqStr(groupsText(p, first: text, second: numbers.signed), expected: "200 by 8: 8+16* 24+2 32+16* 48+2", label: "a String and 2 bytes")
+end 'the halves of a pair lie as those of a tuple do, and a group counts the widest units that find them'

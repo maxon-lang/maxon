@@ -323,6 +323,10 @@ function requireElementMoved(mutates vm Vm, c Count, moved ir.AccessCode, raw bo
 	let m = vm.h.oTypeAt(a)
 	// The address of an element held in place is that of its box.
 	if vm.h.refOf(c) != 0 and vm.h.oKindAt(vm.h.refOf(c)) == kindBox and not vm.prog.places.boxedAt(m) then return
+	if vm.h.holdsUnits(a) 'units'
+		try takeUnits(vm, a: a, c: c, moved: moved, what: what)
+		return
+	end 'units'
 	let wide = raw and ir.accessBytes(moved) == ir.wordBytes
 	var held = vm.h.elementBytes(a)
 	if m != untyped 'typed'
@@ -334,11 +338,30 @@ function requireElementMoved(mutates vm Vm, c Count, moved ir.AccessCode, raw bo
 		end 'extension'
 	end 'typed'
 	if held == 0 or held == ir.accessBytes(moved) or (wide and held > ir.wordBytes) then return
-	// The words of a buffer of groups hold the halves of its pairs, each from the start of a word (ir.halfRoom), and nothing of the array
-	// tells it from one of words.
+	// A buffer of groups whose units are words holds a narrower value from the start of one, and nothing of the array tells it from one of
+	// words.
 	if m == untyped and held == ir.wordBytes then return
 	throw violation(vm, kind: mistypedPlace, message: "{what} moves {movedText(moved)} at an element of {objectText(vm, o: a)}, whose elements take {held}")
 end 'requireElementMoved'
+
+// takeUnits goes on when an access of the bytes moved, which begins at the unit c of the buffer of groups a, reaches no other value: a
+// value lies in the cell of the unit that it begins at, and the units that it reaches past that one hold nothing from then on.
+function takeUnits(mutates vm Vm, a Count, c Count, moved ir.AccessCode, what String) throws Halt
+	let unit = vm.h.elementBytes(a)
+	if vm.h.cellWords.unwrittenAt(c) then throw violation(vm, kind: mistypedPlace, message: "{what} moves {movedText(moved)} at {cellText(vm, c: c)}, inside a value that begins before it")
+	var reached = unit
+	if ir.accessBytes(moved) <= reached then return
+	let data = vm.h.oDataAt(a)
+	var i = try indexInHolder(vm, o: a, c: c) otherwise panic("interp: a unit that its buffer does not hold")
+	while reached < ir.accessBytes(moved) 'past'
+		i = table.successor(i)
+		if i >= vm.h.elementCountAt(data) then throw violation(vm, kind: mistypedPlace, message: "{what} moves {movedText(moved)} past the end of {objectText(vm, o: a)}")
+		let next = vm.h.onePlaceAt(data, i: i)
+		if vm.h.cellWords.nAt(next) != 0 or vm.h.cellWords.rAt(next) != 0 then throw violation(vm, kind: mistypedPlace, message: "{what} moves {movedText(moved)} at {cellText(vm, c: c)}, over the value at {cellText(vm, c: next)}")
+		vm.h.cellWords.leaveUnwritten(next)
+		reached = byteAfter(reached, bytes: unit)
+	end 'past'
+end 'takeUnits'
 
 // partsOf is, in a narrow heap, the first cell of the parts of the element c of an array, where the element is a value of parts.
 function partsOf(vm Vm, c Count) returns Count throws Miss
@@ -368,14 +391,14 @@ function readsElement(mutates vm Vm, f ir.IrFunction, dst ir.Reg, c Count, moved
 end 'readsElement'
 
 // noteElementBytes holds the array a to elements of the bytes that a runtime entry is given for one, which the first such entry says.
-// parts is whether the entry makes a box for each.
-function noteElementBytes(mutates vm Vm, a Count, bytes Count, parts bool = false, what String) throws Halt
+// holds is what the access says that they are, where it says more than how wide.
+function noteElementBytes(mutates vm Vm, a Count, bytes Count, holds ElementHeld = ElementHeld.value, what String) throws Halt
 	if not vm.h.narrow then return
 	var known = vm.h.elementBytes(a)
 	let m = vm.h.oTypeAt(a)
 	if m != untyped then known = vm.prog.places.sizeAt(m)
 	if known != 0 and known != bytes then throw violation(vm, kind: mistypedPlace, message: "{what} is of elements of {bytes} bytes, and those of {objectText(vm, o: a)} take {known}")
-	vm.h.noteElements(a, given: bytes, parts: parts or vm.h.holdsParts(a))
+	vm.h.noteElements(a, given: bytes, holds: vm.h.elementHeld(a) if holds == ElementHeld.value else holds)
 end 'noteElementBytes'
 
 // requireWordIn goes on when an element of bytes bytes holds the word n, by its sign or without one.

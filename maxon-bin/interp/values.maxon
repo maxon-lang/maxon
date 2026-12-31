@@ -394,6 +394,18 @@ function isSharedKind(kind Count) returns bool
 	return kind == kindFrozen or kind == kindService or kind == kindClosure
 end 'isSharedKind'
 
+// ElementHeld is what an element of an array is: a value by itself, a value of parts, whose cell owns a box of them, or a unit of a
+// buffer of groups (ast.GroupLayout), at which a value of any size may begin.
+enum ElementHeld
+	value
+	parts
+	unit
+end 'ElementHeld'
+
+let elementHeldBits = 2 as Count
+
+let elementHeldMask = 3 as Count
+
 // Heap is every cell and every object of the program, in columns, so that a handle is an index. A freed object keeps its row,
 // for the report of a use after the free, until reclaim gives it back, for an object that nothing names. A cell of a row
 // that was not given back is taken again only where an address of it is found stale all the same, and names the right object:
@@ -1199,19 +1211,33 @@ type Heap
 		return try oShape.get(at) otherwise panic("Heap.oShape: an index past the end")
 	end 'oShapeAt'
 
-	// noteElements says that each element of the array a takes so many bytes, and whether it is a value of parts, whose cell owns a box of
-	// them. elementBytes and holdsParts read it, 0 and false where no one said.
-	function noteElements(mutates self, a Count, given Count, parts bool)
-		table.setItemAt(oShape, at: a, value: (((given as Word64) shl 1) as Count) or (1 if parts else 0))
+	// noteElements says that each element of the array a takes so many bytes, and what it is. elementBytes and elementHeld read it, 0
+	// and a value where no one said.
+	function noteElements(mutates self, a Count, given Count, holds ElementHeld)
+		table.setItemAt(oShape, at: a, value: (((given as Word64) shl elementHeldBits) as Count) or holds.ordinal)
 	end 'noteElements'
 
 	function elementBytes(a Count) returns Count
-		return self.oShapeAt(a) shr 1
+		return self.oShapeAt(a) shr elementHeldBits
 	end 'elementBytes'
 
+	// holdsParts is whether an element of the array a is a value of parts, and holdsUnits whether it is a unit of a buffer of groups.
 	function holdsParts(a Count) returns bool
-		return (self.oShapeAt(a) and 1) != 0
+		return self.elementHeld(a) == ElementHeld.parts
 	end 'holdsParts'
+
+	function holdsUnits(a Count) returns bool
+		return self.elementHeld(a) == ElementHeld.unit
+	end 'holdsUnits'
+
+	function elementHeld(a Count) returns ElementHeld
+		return match self.oShapeAt(a) and elementHeldMask 'held'
+			0 gives ElementHeld.value
+			1 gives ElementHeld.parts
+			2 gives ElementHeld.unit
+			default panic("interp: an array of elements of no kind")
+		end 'held'
+	end 'elementHeld'
 
 	function setType(mutates self, o Count, m Count)
 		try oType.set(o, value: m) otherwise panic("Heap.oType: an index past the end")

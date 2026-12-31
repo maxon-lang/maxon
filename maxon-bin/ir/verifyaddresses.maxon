@@ -1,8 +1,9 @@
 // The verifier's rules of the addresses that accesses go through. The address of a typed place or of a slot is read and written as what
 // lies there is, in bytes and extension, and the address of an element steps as many bytes from one element to the next as the layout
 // gives the type that is accessed there. The addresses that join in a block's parameter keep both, so an access through it is held to each.
-// An element found by its word (byWords) may be a half of a pair of a buffer of groups, which is found so whatever it takes (halfRoom), so it
-// says nothing of a whole value.
+// The entries that find an element say what they step by, and those of a buffer of groups, whose units are no values of their own
+// (ast.GroupLayout), say nothing. The expansion writes both as one ElemAddr, whose step of a word or less may so be a unit's (inUnits),
+// which says nothing of a whole value.
 
 // LieKind is what an address says of what lies there: as what it moves (movedBits), or how far the next element is.
 enum LieKind
@@ -11,7 +12,7 @@ enum LieKind
 end 'LieKind'
 
 // Lies is what the addresses in a function's registers say, by register: untold where nothing is said, disputed where the addresses that
-// join there say two things, and for a stride byWords where the element is found by its word.
+// join there say two things, and for a stride inUnits where the step may be a unit's.
 type Lies
 	var moved as Array with Count
 	var stride as Array with Count
@@ -34,13 +35,13 @@ type Lies
 		end 'kind'
 	end 'put'
 
-	// join adds what arg says to what param says, and is whether that changed it. byWords adds nothing to a step in
-	// bytes.
+	// join adds what arg says to what param says, and is whether that changed it. A step that may be a unit's adds nothing to one that
+	// is an element's.
 	function join(mutates self, param Reg, arg Reg, kind LieKind) returns bool
 		let said = self.of(param, kind: kind)
 		let given = self.of(arg, kind: kind)
-		if given == untold or given == said or said == disputed or (given == byWords and said != untold) then return false
-		self.put(param, kind: kind, said: given if said == untold or said == byWords else disputed)
+		if given == untold or given == said or said == disputed or (given == inUnits and said != untold) then return false
+		self.put(param, kind: kind, said: given if said == untold or said == inUnits else disputed)
 		return true
 	end 'join'
 end 'Lies'
@@ -49,7 +50,7 @@ let untold = noBinding
 
 let disputed = 4294967294 as Count
 
-let byWords = 4294967293 as Count
+let inUnits = 4294967293 as Count
 
 // addressFaults adds to problems what f, the function name, breaks of them.
 function addressFaults(p ast.Project, tt ast.TypeSlot, name String, f IrFunction, mutates problems ast.StringList)
@@ -117,8 +118,8 @@ function strideOf(f IrFunction, x Instr, constants Array with Count) returns Cou
 	if x.op == Opcode.opElemAddrAt then return strideOfShift(elemAddrAtShift(x))
 	if x.op != Opcode.opCallRuntime then return untold
 	let symbol = callRuntimeSymbol(x)
-	if symbol == Rt.rtArrayElem then return byWords
-	if symbol == Rt.rtStrsElem then return strideOfShift(stringElementShift)
+	if symbol == Rt.rtArrayElem then return wordBytes
+	if symbol == Rt.rtStrsElem then return stringValueBytes
 	if symbol != Rt.rtRecsElem and symbol != Rt.rtRecsOpen and symbol != Rt.rtRecsOpenSized then return untold
 	let at = table.itemAt(constants, at: regIndex(callRuntimeArg(f, x: x, i: elementBytesOperand)))
 	if at == notConstant or f.constantAt(at).op != Opcode.opConst then return untold
@@ -129,8 +130,8 @@ end 'strideOf'
 let elementBytesOperand = 2 as Count
 
 function strideOfShift(shift Count) returns Count
-	if shift == wordElementShift then return byWords
-	return try (1 as Count) shl shift otherwise panic("ir: an element past memory")
+	let step = try (1 as Count) shl shift otherwise panic("ir: an element past memory")
+	return inUnits if step <= wordBytes else step
 end 'strideOfShift'
 
 // holdMoved holds the access x of f to said, what the address it goes through says of what lies there. An access of raw memory moves a part
@@ -159,9 +160,9 @@ end 'movesLentByte'
 
 // holdStride holds the access x of f to said, how many bytes the address it goes through steps from one element to the next.
 function holdStride(p ast.Project, tt ast.TypeSlot, f IrFunction, x Instr, said Count) throws PlaceFault
-	let step = wordBytes if said == byWords else said
 	if said == untold then return
 	if said == disputed then throw PlaceFault.broken("goes through an address that is one of elements of two sizes")
+	let step = wordBytes if said == inUnits else said
 	if x.place() == rawPlace 'raw'
 		// A buffer of bytes is written by words too (rt.bytes.writeWord).
 		if step == 1 then return
@@ -172,7 +173,7 @@ function holdStride(p ast.Project, tt ast.TypeSlot, f IrFunction, x Instr, said 
 	end 'raw'
 	let place = f.placeAt(x.place()).clone()
 	let laid = try laidStride(p, tt: tt, place: place) otherwise return
-	if step == laid or (said == byWords and place.kind == StoragePlaceKind.whole) then return
+	if step == laid or (said == inUnits and place.kind == StoragePlaceKind.whole) then return
 	throw PlaceFault.broken("goes through the address of an element of {step} bytes to {placeWords(p, tt: tt, place: place)}, of which one takes {laid}")
 end 'holdStride'
 
