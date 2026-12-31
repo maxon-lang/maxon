@@ -48,14 +48,14 @@ function journalOf(staged harness.CommandCase) returns FilePath
 end 'journalOf'
 
 // runJournaled runs the compiler in directory of the case's tree with an empty journal, and with value under AskedVariable.
-function runJournaled(staged harness.CommandCase, directory String, arguments StringArray, value String = "", marks String = "") returns MxCollectedOutput
+function runJournaled(staged harness.CommandCase, directory String, arguments StringArray, value String = "", marks String = "", binary FilePath = harness.testedCompilerPath()) returns MxCollectedOutput
 	harness.writeStagedFile(journalOf(staged), content: "")
 	var overrides = EnvMap.create()
 	overrides.upsert(JournalVariable, value: "{journalOf(staged).path}")
 	overrides.upsert(AskedVariable, value: value.clone())
 	overrides.upsert(AreaVariable, value: "{staged.temporaryArea.path}")
 	overrides.upsert(EnclosingRunsVariable, value: marks.clone())
-	return harness.spawnCompiler(arguments, staged: staged.tree.join(directory), environment: staged.environmentWith(overrides))
+	return harness.spawnCompiler(arguments, staged: staged.tree.join(directory), binary: binary, environment: staged.environmentWith(overrides))
 end 'runJournaled'
 
 function expectJournal(staged harness.CommandCase, runs String, what String) throws TestFailure
@@ -90,7 +90,8 @@ test 'a command that a target runs on its own project is refused where it would 
 	let staged = harness.CommandCase.stagedIn(EveryCommandCaseDirName, files: files)
 	for asked in ["build", "build .", "check .", "check main.maxtest", "lint", "test", "test .", "fix .", "qualify .", "rename Vector=Array .", "interp .", "safeffi check"] 'commands'
 		let what = "`maxon build` of a project whose target runs `maxon {asked}`"
-		let ran = runJournaled(staged, directory: "", arguments: [harness.BuildCommandName], value: asked)
+		let running = harness.testedOrDevelopmentCompiler(asked.split(" "))
+		let ran = runJournaled(staged, directory: "", arguments: [harness.BuildCommandName], value: asked, binary: running)
 		try expectJournal(staged, runs: "build\n", what: what)
 		try Expect.equal(harness.normalizedOutput(ran.stderr, staged: staged.tree), expected: "{refusalOf(harness.StagedProjectFileName, target: "build")}{OuterEnd}", message: "{what} wrote another standard error.")
 		try Expect.isTrue(ran.status.exitedWith(InnerFailedExit), message: "{what} {ran.status.description()}.")

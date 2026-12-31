@@ -2370,7 +2370,7 @@ names the type and the function. Every copy decision goes through it:
   conformance. Which value an argument may be the whole of one function says (`check.wholePlaces`): through a cast that
   changes nothing, a `try` that gives a place, and a call that lends one whose type may be the lender's. A closure of
   generic code is judged at each instance that is lowered (`ir.requireLentStays`). A `foreign pointer` has no worker and
-  is under no such rule. `maxon interp` stops at `open`, so no run of it sees a value replaced under a call.
+  is under no such rule. `maxon-dev interp` stops at `open`, so no run of it sees a value replaced under a call.
 - **Closures.** A closure drops what it owns with its last copy, so a value it owns must be `Droppable` (`E3919`); what it
   borrows it does not drop.
 - A message that would have the reader write `.clone()` suggests it only for a type that has `Copyable`; for another it
@@ -4446,7 +4446,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   its owners (`o.stop()`, which waits; `serving.stop(deadlineMs)` for a server) and awaits its
   promises before it returns. Every spawn gives an owner or is a one-shot, and both waits are in a task, so once `main` has
   stopped every owner it holds, the services they own have ended too. `Process.exit`, a panic and a failed test, which leaves
-  the owners it held, cut services off, and `maxon interp` reports a service that has not ended as `main` returns. The `finish` of a service still live does not run, and
+  the owners it held, cut services off, and `maxon-dev interp` reports a service that has not ended as `main` returns. The `finish` of a service still live does not run, and
   nothing that it, a queued message or a green thread holds is dropped or ended, a value with a destructor included; the system
   closes the files and sockets. Every write has reached standard output and error
   already, since they are unbuffered (a program's own buffer that a service holds is lost with it). The exit code is `main`'s,

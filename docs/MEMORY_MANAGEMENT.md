@@ -354,7 +354,7 @@ As in Go, the process exits as soon as `main` returns; `stop()` waits, so the se
 
 ### Counting allocations
 
-`--count-allocations` builds an executable whose entry stub passes `main`'s exit code to the runtime's leak check. The runtime counts the heap boxes that are allocated and not freed (each heap counts the slots it carves and the large boxes it holds, less those it frees). When the count is not 0 after `main` returns, the executable writes `leaked allocations: N` to standard error, then a line for each heap with the figures its count is made of (`out`, `stacked`, `live`) and a line of the threads (`others`, `parked`) and the sum read as signed, and exits with **99**, in place of `main`'s own exit code; an executable that left behaviours or green threads live says how many and exits with 99 as well, once each green thread that ran or was in a blocking call as `main` returned has finished or parked; while a blocking call lasts, events and timers still wake the others. A message still queued as `main` returns never starts, and the program exits with 99. A literal is not a box. A panic and a trap exit at once and skip the check. `maxon corpus` and the gate's test runs always count.
+`--count-allocations` builds an executable whose entry stub passes `main`'s exit code to the runtime's leak check. The runtime counts the heap boxes that are allocated and not freed (each heap counts the slots it carves and the large boxes it holds, less those it frees). When the count is not 0 after `main` returns, the executable writes `leaked allocations: N` to standard error, then a line for each heap with the figures its count is made of (`out`, `stacked`, `live`) and a line of the threads (`others`, `parked`) and the sum read as signed, and exits with **99**, in place of `main`'s own exit code; an executable that left behaviours or green threads live says how many and exits with 99 as well, once each green thread that ran or was in a blocking call as `main` returned has finished or parked; while a blocking call lasts, events and timers still wake the others. A message still queued as `main` returns never starts, and the program exits with 99. A literal is not a box. A panic and a trap exit at once and skip the check. `maxon-dev corpus` and the gate's test runs always count.
 
 `HeapStats` reads the counts at run time. The runtime's own records, which the program never allocated (a message's record, a timer, a socket), are left out.
 
@@ -370,7 +370,7 @@ As in Go, the process exits as soon as `main` returns; `stop()` waits, so the se
 
 ### What is not provided
 
-There is no per-allocation trace: the debug stream carries the log family, and the scheduler's in a build given `--async-trace`. `--poison-freed` fills every box a program frees with `0x3F`, so that a read after a free shows in what it reads (CLI_REFERENCE.md), and `maxon spec-test` builds every case with it. Ownership makes the faults these catch compile-time errors: a use after a move is `E3102`, and a borrow that outlives its lender is `E3186`.
+There is no per-allocation trace: the debug stream carries the log family, and the scheduler's in a build given `--async-trace`. `--poison-freed` fills every box a program frees with `0x3F`, so that a read after a free shows in what it reads (CLI_REFERENCE.md), and `maxon-dev spec-test` builds every case with it. Ownership makes the faults these catch compile-time errors: a use after a move is `E3102`, and a borrow that outlives its lender is `E3186`.
 
 ## Summary of Invariants
 

@@ -101,10 +101,10 @@ maxon's `docs/SPECS.md`.
 no step of the gate converts or rewrites a spec file. A language change
 that makes a listed test wrong edits that test in its file, never a skip line (the runner reads none but
 one that names the filed issue a case waits on) and never
-`specs/passed.txt`, which `.\tools\gate.ps1 specs --record` writes again. `maxon.exe spec-test specs` runs them
+`specs/passed.txt`, which `.\tools\gate.ps1 specs --record` writes again. `maxon-dev.exe spec-test specs` runs them
 (docs/COMPILER.md "Tests"). The runner holds a `maxoncstderr` block to the compiler's diagnostics exactly, so a block
 of maxon's text stays until it is minted: `maxon fix` writes the compiler's text into the block of a test whose fixed program reports its
-codes in order, and `maxon spec-test <file.md> --update-errors` does the same for any test that fails only for the text; a block
+codes in order, and `maxon-dev spec-test <file.md> --update-errors` does the same for any test that fails only for the text; a block
 that lists other codes is fixed in the program, and no line marks its positions as moved.
 
 

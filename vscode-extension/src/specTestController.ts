@@ -4,7 +4,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { NoCompilerMessage } from './compilerLocator';
 import { log } from './logger';
-import { SessionCompilerSource } from './sessionCompiler';
+import { SessionCompilerSource, specTestProgram } from './sessionCompiler';
 import {
 	ListedSpecTest,
 	parseSpecListDocument,
@@ -41,7 +41,7 @@ export interface SpecTestController {
 	discover(): Promise<void>;
 }
 
-/** The language spec suite of the checkout `maxon/compiler` names, listed and run by the compiler it names. */
+/** The language spec suite of the checkout `maxon/compiler` names, listed and run by the maxon-dev it names. */
 export function registerSpecTestController(checkout: string, sessionCompiler: SessionCompilerSource): SpecTestController & { registration: vscode.Disposable; } {
 	const controller = vscode.tests.createTestController('maxonSpecTests', 'Maxon Spec Suite');
 
@@ -62,7 +62,7 @@ export function registerSpecTestController(checkout: string, sessionCompiler: Se
 			throw new Error(`The language server's session is for ${session.checkout ?? 'no checkout'}, not ${checkout}.`);
 		}
 
-		return { binary: session.path, cwd: checkout };
+		return { binary: specTestProgram(session, fs.existsSync), cwd: checkout };
 	}
 
 	async function listSuite(compiler: SpecRunCompiler, only: string[]): Promise<SpecListDocument> {

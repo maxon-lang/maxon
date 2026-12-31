@@ -8,6 +8,9 @@ let writesExtension = ".writes"
 
 let standInDirectory = "stand-ins"
 
+// The end of the name of the file beside a compiler that names the directory its home is found from.
+let homeStartSuffix = ".home"
+
 // StandInPair are the absolute paths of the stand-ins for maxon and maxon-dev of a tree.
 export type StandInPair
 	export var maxon as String
@@ -40,21 +43,55 @@ export type StandInPair
 	end 'writes'
 end 'StandInPair'
 
-// stageStandIns has the compiler build the stand-ins of the tree at root, an absolute path, and stamps them as a pair, so that
-// maxon-dev of the one for maxon is the other. The tree gets a file in each of the compiler's trees, which the stamp is of.
-export function stageStandIns(root String, compiler String) returns StandInPair throws sys.Failure
+// pairOfTree writes into the tree at root, an absolute path, a file in each of the compiler's trees, which the stamp of a pair
+// is of, and gives where the tree's pair lies.
+function pairOfTree(root String) returns StandInPair throws sys.Failure
 	for tree in compilerTrees() 'trees'
 		try sys.writeBelow(root, path: "{tree}/a.maxon", text: "")
 	end 'trees'
 	let directory = FilePath.joinedSpelling(root, name: standInDirectory)
 	let maxon = try sys.absolute(root, path: executableIn(directory, name: compilerName))
-	try buildStandIn(compiler, at: maxon)
 	let beside = try developmentBeside(maxon)
-	let development = try beside.get(0) otherwise panic("gate: no maxon-dev beside {maxon}")
-	try sys.copyFile(maxon, to: development)
-	try Builder.make(root).stampPair(maxon, development: development, stampAt: try beside.get(1) otherwise panic("gate: no stamp beside {maxon}"))
-	return StandInPair.make(maxon.clone(), development: development.clone())
+	return StandInPair.make(maxon.clone(), development: (try beside.get(0) otherwise panic("gate: no maxon-dev beside {maxon}")).clone())
+end 'pairOfTree'
+
+// stampPairOfTree stamps the two programs of the pair as of the tree at root, so that maxon-dev of the one for maxon is the
+// other.
+function stampPairOfTree(root String, pair StandInPair) throws sys.Failure
+	let beside = try developmentBeside(pair.maxon)
+	try Builder.make(root).stampPair(pair.maxon, development: pair.development, stampAt: try beside.get(1) otherwise panic("gate: no stamp beside {pair.maxon}"))
+end 'stampPairOfTree'
+
+// stageStandIns has the compiler build the stand-ins of the tree at root, an absolute path, and stamps them as a pair.
+export function stageStandIns(root String, compiler String) returns StandInPair throws sys.Failure
+	let pair = try pairOfTree(root)
+	try buildStandIn(compiler, at: pair.maxon)
+	try sys.copyFile(pair.maxon, to: pair.development)
+	try stampPairOfTree(root, pair: pair)
+	return pair
 end 'stageStandIns'
+
+// stagePairWithDevelopmentCompiler copies the compiler under test and the maxon-dev that the variable names to the tree at
+// root, an absolute path, stamps them as a pair and gives the path of the copy of the compiler. Each copy finds its home where
+// its original does.
+export function stagePairWithDevelopmentCompiler(root String, compiler String) returns String throws sys.Failure
+	let development = try Process.environmentVariable(developmentCompilerVariable) otherwise panic("{developmentCompilerVariable} names no maxon-dev: the gate sets it, and a run by hand names one")
+	let pair = try pairOfTree(root)
+	try copyWithHome(compiler, to: pair.maxon)
+	try copyWithHome(development, to: pair.development)
+	try stampPairOfTree(root, pair: pair)
+	return pair.maxon.clone()
+end 'stagePairWithDevelopmentCompiler'
+
+// copyWithHome copies the compiler, and names to the copy the directory that the original's home is found from: what the file
+// of homeStartSuffix beside the original says, or else its own.
+function copyWithHome(compiler String, to String) throws sys.Failure
+	let named = "{compiler}{homeStartSuffix}"
+	let home = try sys.readText(named) if File.exists(try sys.pathOf(named)) else try sys.directoryOf(compiler)
+	try sys.makeDirectories(try sys.directoryOf(to))
+	try sys.writeText("{to}{homeStartSuffix}", text: home)
+	try sys.copyFile(compiler, to: to)
+end 'copyWithHome'
 
 function standInSource() returns String
 	var source = StringArray.create(0)

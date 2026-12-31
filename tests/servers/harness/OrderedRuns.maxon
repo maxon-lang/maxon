@@ -176,7 +176,7 @@ let WorksOnMs = 300 as Milliseconds
 
 // endedWhileItsProgramSleeps runs the compiler on arguments, in staged's temporary area, waits for its sleeping program to tell
 // its identity at meeting, ends the compiler by ending and is how it ended. The program is gone when this returns.
-public function endedWhileItsProgramSleeps(staged CommandCase, arguments StringArray, ending CompilerEnding, consumes meeting Rendezvous, what String) returns EndedCompiler
+public function endedWhileItsProgramSleeps(staged CommandCase, arguments StringArray, ending CompilerEnding, consumes meeting Rendezvous, what String, binary FilePath = testedCompilerPath()) returns EndedCompiler
 	var words = StringArray.create(0)
 	match ending 'flag'
 		inputClosed then words.push(ExitOnStdinEofFlag)
@@ -185,7 +185,7 @@ public function endedWhileItsProgramSleeps(staged CommandCase, arguments StringA
 		signalledAfter(_, _) then break
 	end 'flag'
 	words.append(arguments.clone())
-	var compiler = spawnedToEnd(words, staged: staged, what: what)
+	var compiler = spawnedToEnd(words, staged: staged, what: what, binary: binary)
 	match ending 'typing'
 		byItself(typed) then typeLines(compiler, lines: typed, what: what)
 		signalledAfter(typed, _) then typeLines(compiler, lines: typed, what: what)
@@ -259,13 +259,13 @@ end 'sendCompilerSignal'
 
 // spawnedToEnd starts the compiler in the tree of staged, where a command with no path finds its files, as the leader of a group that a
 // Windows console gives a Ctrl-Break to alone, with overrides over the case's environment.
-public function spawnedToEnd(words StringArray, staged CommandCase, what String, overrides EnvMap = EnvMap.create()) returns StreamingSubprocess
+public function spawnedToEnd(words StringArray, staged CommandCase, what String, overrides EnvMap = EnvMap.create(), binary FilePath = testedCompilerPath()) returns StreamingSubprocess
 	var options = PlatformOptions.defaults()
 	options.windowsCreateNewProcessGroup = true
 	#if not os(Windows)
 		var watch = watchedToStart([Signal.interrupt, Signal.terminate, Signal.hangup])
 	#endif
-	let compiler = try StreamingSubprocess.spawnTraceable(Executable.path(testedCompilerPath()), arguments: words, workingDirectory: WorkingDirectory.at(staged.tree.clone()), environment: staged.environmentWith(overrides), traced: false, platformOptions: options) otherwise (e) 'spawnFailed'
+	let compiler = try StreamingSubprocess.spawnTraceable(Executable.path(binary.clone()), arguments: words, workingDirectory: WorkingDirectory.at(staged.tree.clone()), environment: staged.environmentWith(overrides), traced: false, platformOptions: options) otherwise (e) 'spawnFailed'
 		panic("{spawnFailureMessage(what, failure: e)}")
 	end 'spawnFailed'
 	#if not os(Windows)

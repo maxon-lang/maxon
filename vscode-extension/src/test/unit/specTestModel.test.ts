@@ -4,7 +4,7 @@ import { parseSpecListDocument, parseSpecResults, specFilters } from '../../spec
 
 const ROOT = path.resolve('/checkout', 'specs');
 
-// What `maxon spec-test --only=bool-type.md --only=ranged-typealias.md --only=inline-allocation-under-preemption.md
+// What `maxon-dev spec-test --only=bool-type.md --only=ranged-typealias.md --only=inline-allocation-under-preemption.md
 // --only=register-spill.md --list --json` printed for some of its tests, with the root written for this host. A file whose front
 // matter names no feature (register-spill.md) lists its tests with none.
 const LISTING = `{"root":${JSON.stringify(ROOT)},"tests":[`

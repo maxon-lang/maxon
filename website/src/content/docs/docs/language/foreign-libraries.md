@@ -2169,7 +2169,7 @@ stack.
 A foreign type is for x64-windows, x64-linux, arm64-linux and arm64-macos. Declaring one in a program for any other
 target is **E3104**, so a program that is built for more targets declares it, and uses it, inside
 `#if os(Windows) or os(Linux) or os(macOS)`. A [`foreign pointer`](#foreign-pointers) and `ForeignPointer` may be named
-on every target. `maxon interp` runs no C: a program it runs stops at `open`.
+on every target. `maxon-dev interp` runs no C: a program it runs stops at `open`.
 
 | Target | Dynamic libraries | [Static libraries](#static-libraries) |
 |--------|-------------------|------------------------------------|
@@ -2422,4 +2422,4 @@ end 'main'
 
 The interface bounds a type parameter, and is not the type of a parameter here: a foreign value passed where a parameter's
 type is the interface itself is **E3005**. Only the foreign type and its extension stand inside `#if`, so the code under
-test and the stand-in compile on every target, and `maxon interp` runs them, since they call no C.
+test and the stand-in compile on every target, and `maxon-dev interp` runs them, since they call no C.

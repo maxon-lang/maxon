@@ -179,11 +179,12 @@ step-by-step walkthrough.
 The gate (`.\tools\gate.ps1 check`, `./tools/gate.sh check`) runs the compiler's own tests, the corpus of whole programs, diagnostics and claims
 about the optimized IR under [`tests/`](tests/), and every spec test of [`specs/`](specs/) (see
 [docs/SPECS.md](docs/SPECS.md)); [docs/COMPILER.md](docs/COMPILER.md) ("Tests") lists them. Run one program or directory of
-the corpus with the compiler you built:
+the corpus with the compiler you built; the spec tests are run by `maxon-dev`, the development program, which
+`gate build --dev` builds beside it ([docs/MAXON_DEV.md](docs/MAXON_DEV.md)):
 
 ```bash
 maxon-bin/.maxon/maxon test maxon-bin/check
-maxon-bin/.maxon/maxon spec-test specs/<file>.md
+maxon-bin/.maxon/maxon-dev spec-test specs/<file>.md
 ```
 
 When you change behaviour, add the case that covers it and make sure the gate passes.

@@ -92,7 +92,7 @@ let realGitTests = "tools/gate/land/landing.manual.maxtest tools/gate/land/follo
 
 // wasmRunTests are the compiler's tests that run a component through wasmtime, a manual file, since `selftest` runs on hosts
 // that have fetched none.
-let wasmRunTests = "maxon-bin/driver/wasmrun.manual.maxtest"
+let wasmRunTests = "maxon-bin/dev/wasmrun.manual.maxtest"
 
 export let partMain = "main"
 
@@ -681,7 +681,7 @@ function shardedEnvironment(env EnvMap, out String) returns EnvMap
 	return sharded
 end 'shardedEnvironment'
 
-// Suite is one run of the suites: the repository's root, the host, the compiler, the arguments for `maxon corpus`, and how the run
+// Suite is one run of the suites: the repository's root, the host, the compiler, the arguments for `maxon-dev corpus`, and how the run
 // goes. Every program of a run starts in the root, where the repository-relative paths of the steps and of the arguments hold.
 export type Suite
 	export var root as String
@@ -952,7 +952,7 @@ export type Suite
 		return out.standardOutput.clone()
 	end 'output'
 
-	// withTestArgs are the arguments followed by the run's arguments for `maxon corpus`.
+	// withTestArgs are the arguments followed by the run's arguments for `maxon-dev corpus`.
 	function withTestArgs(args StringArray) returns StringArray
 		var all = args.clone()
 		all.append(testArgs.clone())
@@ -995,7 +995,7 @@ export type Suite
 			built then try self.buildTree(tree)
 			seedBuiltAndTested then try self.seedBuildAndTest(tree)
 			tested then try self.testTree(tree)
-			testedAndTimed then try timedTests(root, compiler: compiler, env: env, args: tree.command(testVerb, flags: StringArray.create(0)))
+			testedAndTimed then try timedTests(root, compiler: compiler, env: try self.treeTestsEnvironment(tree), args: tree.command(testVerb, flags: StringArray.create(0)))
 			probed then try compileStressPrograms(self, verb: buildVerb)
 		end 'upkeep'
 	end 'compileTree'
@@ -1007,12 +1007,17 @@ export type Suite
 		end 'runs'
 	end 'selfTests'
 
-	// testTree runs the tree's tests. The server tests have maxon-dev named for those that run a command of it.
+	// testTree runs the tree's tests.
 	function testTree(tree Tree) throws sys.Failure
-		var runEnv = env.clone()
-		if tree.root == serverTestsSource then runEnv.upsert(developmentCompilerVariable.clone(), value: try self.launcher().executable(compilers.Program.maxonDev))
-		_ = try compilers.checked(root, env: runEnv, name: compiler, args: tree.command(testVerb, flags: StringArray.create(0)))
+		_ = try compilers.checked(root, env: try self.treeTestsEnvironment(tree), name: compiler, args: tree.command(testVerb, flags: StringArray.create(0)))
 	end 'testTree'
+
+	// treeTestsEnvironment is the environment of the tree's tests: the trees told of maxon-dev have it named to them.
+	function treeTestsEnvironment(tree Tree) returns EnvMap throws sys.Failure
+		var runEnv = env.clone()
+		if treesToldOfDevelopment().contains(tree.root) then runEnv.upsert(compilers.developmentCompilerVariable.clone(), value: try self.launcher().executable(compilers.Program.maxonDev))
+		return runEnv
+	end 'treeTestsEnvironment'
 
 	function buildTree(tree Tree) throws sys.Failure
 		_ = try programs.program(root, compiler: compiler, source: tree.root)

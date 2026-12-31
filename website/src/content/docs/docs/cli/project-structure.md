@@ -59,9 +59,9 @@ maxon test src --program=dev
 maxon qualify src --program=dev
 ```
 
-`build`, `check`, `execute`, `fix`, `interp`, `lint`, `qualify`, `rename`, `run`, `safeffi check` and `test` take
+`build`, `check`, `execute`, `fix`, `maxon-dev interp`, `lint`, `qualify`, `rename`, `run`, `safeffi check` and `test` take
 `--program`, and compile the shared sources with that program. With `run` it selects the program of the build that the
-task describes. `fix` refuses it for a spec file.
+task describes. `maxon-dev fix` refuses it for a spec file.
 
 The first build skips `dev`. The second adds its modules and starts at its `main`. The default output gains
 `-dev` before the target extension, so on Windows the builds write `src/src.exe` and `src/src-dev.exe`.
@@ -72,7 +72,7 @@ Name one immediate child of the source directory, excluding dot names, `bin` and
 ones, stay out of the build. If the only `main` is in a marked child, a plain build suggests the option to select it.
 
 `test --program=dev` runs the tests below `src/dev`, compiled with the shared sources; a plain `test` runs the others.
-When a `.maxproj` target names `src` as its source root, `check`, `lint`, `test`, `fix`, `interp`, `rewrite --services`
+When a `.maxproj` target names `src` as its source root, `check`, `lint`, `test`, `fix`, `maxon-dev interp`, `rewrite --services`
 and the language server can infer the program from a path in a marked child of `src`. For example, `maxon check src/dev/Main.maxon` checks the tool with the shared modules.
 `lint --fix` and `fix` restrict their edits to the named file or directory.
 
@@ -141,7 +141,7 @@ before any target of it runs, whether `build` or the language server reads it.
 The standard library and the runtime are part of every compilation. The compiler finds its `stdlib/` and `runtime/`
 directories by walking up from its own executable, so nothing in the project refers to them: an installed compiler is
 `maxon` with both beside it or above it, and the installed directory is kept together. Where either is not found, every
-command that compiles (`build`, `check`, `lint`, `fix`, `execute`, `interp`, `run`, `test`, `corpus`, `spec-test`,
+command that compiles (`build`, `check`, `lint`, `fix`, `execute`, `maxon-dev interp`, `run`, `test`, `maxon-dev corpus`, `maxon-dev spec-test`,
 `selftest`, `qualify`, `rename`, `rewrite --services` and `--owners`, and `safeffi`) is refused before it starts with one
 error that names the directory that is missing, where it was looked for and how to install again, and exits with `1`
 (`test`: `2`); `maxon lsp` answers `initialize` and each request after it with that error (code `-32002`), and ends on
@@ -229,7 +229,7 @@ and macOS); the compiler creates the output directory if it is missing. The keys
 | `target` | string | With `directory`, which of the delegated project's targets to build, as `maxon build` spells it; without it, its sole one. An empty string is refused, and so is any where the directory holds no `.maxproj` file. |
 | `debug_info` | `true` or `false` | Whether the description allows the `.mxdbg` sidecar (default `true`); it is written unless the command line gives `--no-debug-info`. |
 | `version` | string | A dotted version stamped into the binary: a `VS_VERSIONINFO` resource on Windows and `LC_SOURCE_VERSION` on macOS. Linux binaries carry no product version. Without it, the binary reports `0.0.0.0`, and a missing component is 0. A component that is not a number is refused on every target, and one the target's field cannot hold is refused too: each Windows component holds 0 to 65535 (four at most); on macOS the first holds 0 to 16777215 and the next four 0 to 1023. |
-| `defines` | list of `name=value` strings | The same as `--define=` on the command line, for every command that compiles the root: `build`, `execute` of the directory, `check`, `lint`, `fix`, `safeffi check`, `test`, `interp`, `rename` and `rewrite --services` of it, and of a file of tests in it, and the language server's checks of it and its `maxon/generateIR` of a file in it. |
+| `defines` | list of `name=value` strings | The same as `--define=` on the command line, for every command that compiles the root: `build`, `execute` of the directory, `check`, `lint`, `fix`, `safeffi check`, `test`, `maxon-dev interp`, `rename` and `rewrite --services` of it, and of a file of tests in it, and the language server's checks of it and its `maxon/generateIR` of a file in it. |
 | `rebuild_with_output` | `true` or `false` | Run the written program with this command's own arguments once the build succeeds (default `false`). See [Building again with the written program](#building-again-with-the-written-program). |
 | `inputs` | list of strings | Files besides `sources` whose contents the description depends on, resolved against the project file's directory. A build checks them and nothing else; `maxon lsp` runs the project file again when one of them appears, disappears or changes its bytes (see [The language server](/docs/cli/#the-language-server)). A directory is refused: ``error: myapp.maxproj's `inputs` holds `<entry>`, which is a directory, not a file``. |
 | `foreign_libraries` | list of objects | The [C libraries](#c-libraries) whose declarations the build writes, each with `name`, `header`, `library` and `output` (strings), and optionally `only`, `includes` and `macros` (lists of strings) and `target`. Stating it alongside `directory` is refused. |
@@ -534,7 +534,7 @@ same project. So what a target of a project may ask of its own project follows f
 |---|---|
 | `build`, `lint`, `test` and `safeffi check` with no path, `build <directory>` of the directory that holds the project file | the project's one target |
 | `build <target>`, `lint <target>`, `test <target>`, `safeffi check <target>` | that target |
-| `check`, `lint`, `test`, `fix`, `qualify`, `rename`, `interp` and `safeffi check` of a path below the project file, `build <path>` of a file or a directory below it, `execute <path>` of it or of anything below it, and `rewrite --owners` and `rewrite --services` of one that holds a `spawn` | every target, to find the root that holds the path and its settings |
+| `check`, `lint`, `test`, `fix`, `qualify`, `rename`, `maxon-dev interp` and `safeffi check` of a path below the project file, `build <path>` of a file or a directory below it, `execute <path>` of it or of anything below it, and `rewrite --owners` and `rewrite --services` of one that holds a `spawn` | every target, to find the root that holds the path and its settings |
 | `safeffi generate` where the file of `--output=` is there already | every target, for the check it then makes in place of writing |
 | `lsp`, for a project that it serves | the targets that it checks |
 | `run <task>` | none; the task, and the targets of the directory that it delegates to |
@@ -629,7 +629,7 @@ error: the compiler-version record <path> holds 'banana', which is not a release
 ## Which project a path is in
 
 A directory given to `maxon test`, and a file of tests (`.maxtest`) given to `maxon test`, `maxon check`, `maxon lint`,
-`maxon fix`, `maxon qualify`, `maxon rename`, `maxon rewrite --owners`, `maxon rewrite --services` or `maxon interp`, is part
+`maxon fix`, `maxon qualify`, `maxon rename`, `maxon rewrite --owners`, `maxon rewrite --services` or `maxon-dev interp`, is part
 of a project, and is compiled from that project's root, so its tests name the project's modules as the project's build names
 them. `build`, `execute`, `debug` and `profile` refuse a file of tests, naming `maxon test`. The compiler finds the root the
 same way for each of them:
@@ -658,7 +658,7 @@ same way for each of them:
   library module, and they may name a sibling module (`net.NoDeadlineMs`) as the library's own code does. This is decided
   before any project file is looked for, and for every command that takes a program, whatever the path names: the library,
   the runtime and the scriptlib are part of every program and never one program's source, and `maxon-bin/` is a program.
-  - `build`, `execute`, `interp`, `debug` and `profile` refuse a path in the library, the runtime or the scriptlib, under
+  - `build`, `execute`, `maxon-dev interp`, `debug` and `profile` refuse a path in the library, the runtime or the scriptlib, under
     every spelling, before they load anything, with one `error:` line that names the path, the tier and the command that
     checks it, and exit 1 (the debug adapter's launch answers with the same words):
 
@@ -713,7 +713,7 @@ fixtures/sample.maxon` compiles that file, and so does `maxon build fixtures` wh
 marker *below* the path you named can exclude anything. `maxon test` of a directory or a file of tests below its project's root
 compiles the source of the walk from the root, which goes into each directory from the root to the path named whatever it holds,
 so `maxon test app/fixtures` runs the tests of `fixtures/` with its source where it holds the marker, which keeps it out of
-`maxon test app`. `maxon corpus`, `maxon fmt`, `maxon rewrite` (both its file and program walks), `maxon dupescan` and `maxon-dev waitscan` walk a directory they are given by the same rule: they skip these
+`maxon test app`. `maxon-dev corpus`, `maxon fmt`, `maxon rewrite` (both its file and program walks), `maxon dupescan` and `maxon-dev waitscan` walk a directory they are given by the same rule: they skip these
 directories below it, so the staged sources of a `.maxon/` products directory and a checkout kept under a dot directory are
 read by none of them, and they read a file or a directory they are given whatever its name.
 

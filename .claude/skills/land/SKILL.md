@@ -355,7 +355,7 @@ A newer undecided verdict gets its own NOTE. A red verdict or a failed inquiry i
   or a timeout. A report is a defect of the compiler or of the program, or a false positive of the pass, and the change that
   meets it fixes it. The run is native, so compute-heavy library code needs no marker for it.
 - **A bug in what a program does is a gap in the oracles too.** For a wrong value, a memory error, a leak, a hang or a
-  race that the compiler let through, run the failing program under `maxon interp` with the fix undone. If the
+  race that the compiler let through, run the failing program under `maxon-dev interp` with the fix undone. If the
   interpreter reports it, no program had the shape: the fix's test is one, and `fuzz` gets the shape, shown by a run of its
   lane that finds the hole with the fix undone. A mended hole of the ownership rules fills its row in the tables of forms
   (`maxon-bin/dev/fuzz/heldforms.maxon`), and those of its neighbours, the cells that differ from it in one member. A shape that no

@@ -6,7 +6,7 @@ sidebar:
   order: 5
 ---
 
-`--target=<arch>-<os>` (on `build`, `run`, `check`, `test` and the runners `corpus` and `spec-test`; `execute` takes none) names what a compile is for: `x64-windows`, a PE
+`--target=<arch>-<os>` (on `build`, `run`, `check`, `test` and the runners `maxon-dev corpus` and `maxon-dev spec-test`; `execute` takes none) names what a compile is for: `x64-windows`, a PE
 executable that imports kernel32 (the one it makes for a program that runs a child process needs Windows 10 or later, whose ntdll
 has the wait completion packets that the run watches the child's exit with: `NtCreateWaitCompletionPacket`,
 `NtAssociateWaitCompletionPacket` and `NtCancelWaitCompletionPacket`; on a system without either, as Wine can be, the run stops with a
@@ -31,7 +31,7 @@ system call conventions (`x64HostArg(system, index:)`), and the read of a thread
 `x64.rules` reads; on arm64-linux `tpidr_el0` holds the context itself). The runtime's Linux source is one for both
 architectures: the arm64 kernel's numbers and layouts that differ are `layout_gen.maxon`'s rows under `#if arch(arm64)`, and
 the few calls that arm64's kernel lacks (`mkdir`, `unlink`, `rename`, `epoll_wait`) are made by the one relative to a
-directory or with a signal mask in an `#if arch(arm64)` at their place. `maxon corpus --target=x64-linux` on Windows
+directory or with a signal mask in an `#if arch(arm64)` at their place. `maxon-dev corpus --target=x64-linux` on Windows
 compiles each test for Linux and runs its executable through WSL as the library's `Wsl.maxonRun` does (`wsl.exe --exec /bin/sh -c "exec '<launcher under /mnt/>' \"$(printf '\001maxon-launch-deadline')\" '<token>' <deadline ms> <dump grace ms> '<path under /mnt/>' '<argument>'..."`
 in the default distribution, each argument in POSIX single quotes so that an empty one, which `wsl.exe` refuses, reaches
 the executable, and `exec` leaving no shell in its process tree). WSL counts as that runner only once a probe has run a program in its default distribution (`Wsl.requireReady`, asked once by a run that starts executables and never by `--compile-only`): a host whose `wsl.exe` starts and runs nothing, as one with no distribution installed, has no runner for `x64-linux`, and the run is refused as for any target with no runner, naming why and the fix (`test: no runner on x64-windows starts the executables of x64-linux: WSL's default distribution did not run a program (wsl.exe exited with <code>): install one (wsl --install -d Ubuntu) and start it once`). And `--target=arm64-linux` on a host that is not arm64 Linux refuses, as a target with no runner does
@@ -40,7 +40,7 @@ the executable, and `exec` leaving no shell in its process tree). WSL counts as 
 `test` runs module tests only on the host target. For another target, pass `--compile-only`
 with `--target=<arch>-<os>` to build the tests without running them.
 
-To run `corpus` or `spec-test` with `--target=wasm32-wasi`, install Wasmtime 27.0.0 or later and put
+To run `maxon-dev corpus` or `maxon-dev spec-test` with `--target=wasm32-wasi`, install Wasmtime 27.0.0 or later and put
 `wasmtime` on `PATH`. A compiler running from a checkout looks first in the checkout's `vendor/wasmtime/`
 and falls back to `PATH`. When the checkout compiler finds no runner, it suggests building the release program
 with `./tools/gate.sh program tools/release` (Windows `.\tools\gate.ps1 program tools/release`) and running
@@ -50,7 +50,7 @@ Maxon checks the version of `wasmtime` found on `PATH` and reports both the vers
 if the tool is too old for `-S cli-exit-with-code=y`. It calls `wasmtime run -S cli-exit-with-code=y` with
 one `--env NAME=VALUE` for each variable the run gives the program, then the component and its arguments.
 Wasmtime passes the program none of its own variables. Maxon replaces the module's path in a trap report with
-`<module>`. `spec-test --target=wasm32-wasi` checks the tests against `specs/passed.wasm32-wasi.txt`, the
+`<module>`. `maxon-dev spec-test --target=wasm32-wasi` checks the tests against `specs/passed.wasm32-wasi.txt`, the
 target's own list of unscoped rows, which `--record-passed` writes on any host that runs the target.
 
 Under WSL each executable starts under a launcher.
@@ -140,7 +140,7 @@ own. `writeImage` signs a Mach-O image under its file's name, as ld64 does (`cod
 (version 0x20400, its executable segment `__TEXT`) of the SHA-256 of each 4 KB page of the file before the signature, hashed
 by the library's `sha256` (`crypto/sha2`), as the build id of the code and the parts of a sharded spec run are. The output of
 `build` (and of the build tasks of `run`) is linker-signed and carries no entitlement. An image the compiler builds to run
-itself, in its temporary directory (`execute`, `maxon <file>.maxon`, `test`, `corpus`, `spec-test` and `maxon-dev fuzz
+itself, in its temporary directory (`execute`, `maxon <file>.maxon`, `test`, `maxon-dev corpus`, `maxon-dev spec-test` and `maxon-dev fuzz
 --native`), is plain ad-hoc instead and carries the `get-task-allow` entitlement, as a plist blob and a DER blob in the
 CodeDirectory's special slots 5 and 7, so that another process of the same user may take its task, as a debugger does; macOS
 takes no entitlement from a linker-signed signature. The tests of `maxon-bin/backend` build an executable that calls
@@ -169,4 +169,4 @@ implementation of, or where that code names as a value a function of the library
 directories, standard input, process identity and the path of the executable, `Subprocess`, sockets (`TcpClient`, `TcpListener` and what is built on them, TLS and HTTP), shared memory, the processor count and the
 threads' clocks, and the scheduler: green threads, `async`, `parallel` loops, `spawn`, services and their messages, behaviours and the scheduler's queries. The runtime's own source, which shares its files with the other systems, is not refused; a call there of what the target
 does not lower is a trap where it is reached. A program that drops or clones a type that leads back to itself (a linked list) uses WebAssembly's tail calls (`return_call`), so an engine without them cannot run it. To run a component directly, use `wasmtime run -S cli-exit-with-code=y <file>.wasm`, as the
-runner of `corpus` and `spec-test` does (above).
+runner of `maxon-dev corpus` and `maxon-dev spec-test` does (above).

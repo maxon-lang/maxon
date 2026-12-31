@@ -17,7 +17,7 @@ The runner reads a file strictly: a comment line or a block it does not read is 
 
 The runner holds a ```` ```maxoncstderr ```` block to the compiler's diagnostics exactly, trimmed: the lines that `maxon` prints for them, in
 the order it prints them, with the file made `<fragment>`. The message, the notes, the lines that continue a message, the place
-(`<fragment>:line:column`) and the count of errors all match. `maxon spec-test --update-errors` writes the compiler's text into a block that
+(`<fragment>:line:column`) and the count of errors all match. `maxon-dev spec-test --update-errors` writes the compiler's text into a block that
 lists the compiler's codes in order and words or places them otherwise, and counts the test as passed; a block that lists other codes
 fails and is not rewritten. The command updates the default unless the target has its own block.
 Add a ```` ```Maxoncstderr:<target> ```` block only for a diagnostic that differs on that target.
@@ -37,7 +37,7 @@ the fix turns the trap into the panic of a `try`. Prose and expectation blocks a
 
 ## The list of passed tests
 
-`maxon spec-test specs` runs every spec test. The count of passed tests is the measure of progress: each feature that
+`maxon-dev spec-test specs` runs every spec test. The count of passed tests is the measure of progress: each feature that
 lands fixes tests, so it only goes up.
 
 `passed.txt` lists the tests that pass, one `file.md: test name` per line, sorted. Only the runner writes it. Until the

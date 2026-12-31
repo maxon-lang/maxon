@@ -94,14 +94,19 @@ end 'copyTestedCompilerTo'
 // The variable by which the gate names maxon-dev of the sources that the compiler under test is built from.
 let DevelopmentCompilerVariable = "MAXON_DEV_COMPILER"
 
-let DevelopmentSlotStem = "maxon-dev"
+public let DevelopmentProgramName = "maxon-dev"
+
+// The commands that maxon-dev has and maxon has not (docs/MAXON_DEV.md).
+let developmentCommandWords = ["corpus", "fuzz", "interp", "ircount", "spec-test", "waitscan"]
+
+let CommandFlagPrefix = "--"
 
 // The suffix of the file beside a compiler that names the directory its home is found from.
 let HomeStartSuffix = ".home"
 
 // copyDevelopmentCompiler writes a copy of maxon-dev into directory, with no home of its own, and is the copy.
 public function copyDevelopmentCompiler(directory FilePath) returns FilePath
-	let slot = executableIn(directory, stem: DevelopmentSlotStem)
+	let slot = executableIn(directory, stem: DevelopmentProgramName)
 	writeStagedBytes(slot, content: fileBytes(builtDevelopmentCompiler()), mode: FilePermission.executable)
 	return slot
 end 'copyDevelopmentCompiler'
@@ -111,12 +116,34 @@ end 'copyDevelopmentCompiler'
 public function installDevelopmentCompiler(caseDirName String) returns FilePath
 	let built = builtDevelopmentCompiler()
 	let home = try built.parent() otherwise panic("the gate could not run — {DevelopmentCompilerVariable} names no file in a directory: {built.path}")
-	let slot = copyDevelopmentCompiler(stagingDir("{runDirectory().join(caseDirName).path}"))
-	writeStagedFile(spelledPath("{slot.path}{HomeStartSuffix}"), content: home.path)
-	return slot
+	return installHomedDevelopmentCompiler(stagingDir("{runDirectory().join(caseDirName).path}"), homeStart: home)
 end 'installDevelopmentCompiler'
 
-function builtDevelopmentCompiler() returns FilePath
+// installHomedDevelopmentCompiler writes a copy of maxon-dev into directory, whose home is found from homeStart, and is the copy.
+public function installHomedDevelopmentCompiler(directory FilePath, homeStart FilePath) returns FilePath
+	let slot = copyDevelopmentCompiler(directory)
+	writeStagedFile(spelledPath("{slot.path}{HomeStartSuffix}"), content: homeStart.path)
+	return slot
+end 'installHomedDevelopmentCompiler'
+
+// isRunByDevelopmentCompiler is whether the command line is one of a command that maxon-dev alone has, which its first word
+// that is no flag of the process names.
+public function isRunByDevelopmentCompiler(arguments StringArray) returns bool
+	for argument in arguments 'eachArgument'
+		if not argument.startsWith(CommandFlagPrefix) then return developmentCommandWords.contains(argument)
+	end 'eachArgument'
+	return false
+end 'isRunByDevelopmentCompiler'
+
+// testedOrDevelopmentCompiler is the program that runs the command line: maxon-dev as the gate built it for a command it alone
+// has, and else the compiler under test.
+public function testedOrDevelopmentCompiler(arguments StringArray) returns FilePath
+	if isRunByDevelopmentCompiler(arguments) then return builtDevelopmentCompiler()
+	return testedCompilerPath()
+end 'testedOrDevelopmentCompiler'
+
+// builtDevelopmentCompiler is maxon-dev as the gate built it, in whose directory the maxon of the same build stands.
+public function builtDevelopmentCompiler() returns FilePath
 	let named = try Process.environmentVariable(DevelopmentCompilerVariable) otherwise panic("the gate could not run — {DevelopmentCompilerVariable} names no maxon-dev: run these tests through the gate, or set it to a maxon-dev built from these sources (`gate build --dev`)")
 	return spelledPath(named)
 end 'builtDevelopmentCompiler'

@@ -845,7 +845,7 @@ The compiler reports it as:
 
 The result of a call of a function that has no effect is discarded, by a bare call statement, by '\_ =' or by the '\_' of 'if let \_ = try': the call does nothing. Delete the call, or use its result.
 
-A lint rule: `maxon lint`, `maxon spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.
+A lint rule: `maxon lint`, `maxon-dev spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.
 
 Where `maxon lint` checks a program for several targets, it reports this only where every target that compiles the place does.
 
@@ -857,7 +857,7 @@ The compiler reports it as:
 
 The result of a call of a function that has an effect is dropped by a bare call statement. Use the result, or discard it explicitly with '\_ = f()'.
 
-A lint rule: `maxon lint`, `maxon spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.
+A lint rule: `maxon lint`, `maxon-dev spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.
 
 The compiler reports it as:
 
@@ -945,7 +945,7 @@ The compiler reports it as:
 
 An 'export' declaration is named by no file outside its directory, nor by the signature or fields of a declaration that is used from outside it. Remove 'export', or use it from outside the directory.
 
-A lint rule: `maxon lint`, `maxon spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.
+A lint rule: `maxon lint`, `maxon-dev spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.
 
 Where `maxon lint` checks a program for several targets, it reports this only where every target that compiles the place does.
 
@@ -1339,7 +1339,7 @@ The compiler reports it as:
 
 An unexported top-level declaration that nothing live in its directory names, or a local 'let' or 'var' that nothing reads. The files of tests and, in the library, the spec cases and the tests of the library (`tests/library`) that a tier line stages in a module count as users. Delete it, or use it; a name of a tuple taken apart is written '\_' instead. A local that holds a value which cannot be dropped, such as the owner of a service or a value of a type with a destructor, cannot be bound to '\_' either: end the value, or move it on.
 
-A lint rule: `maxon lint`, `maxon spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.
+A lint rule: `maxon lint`, `maxon-dev spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.
 
 Where `maxon lint` checks a program for several targets, it reports this only where every target that compiles the place does.
 
@@ -1384,7 +1384,7 @@ Two `foreign function`s of one `foreign type` call the same C function: each has
 
 A statement can never run, because an earlier statement of its block always leaves: a call of a function that never returns or that always throws, an `if`, `match` or `try` whose every branch leaves, or a `while true` that no `break` leaves. Delete the statement and those after it, or change the one that leaves so that a run can get past it. `maxon lint --fix` deletes them, to the end of their block, where no comment or `#if` stands among their lines.
 
-A lint rule: `maxon lint`, `maxon spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.
+A lint rule: `maxon lint`, `maxon-dev spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.
 
 Where `maxon lint` checks a program for several targets, it reports this only where every target that compiles the place does.
 
@@ -1496,7 +1496,7 @@ A value of a type with destructors is taken apart outside them.
 
 An array of bytes is given a String's bytes by way of an array made for the call alone, `bytes.append(text.toByteArray())`. Write `bytes.appendString(text)`, which appends the same bytes; `maxon lint --fix` writes it.
 
-A lint rule: `maxon lint`, `maxon spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.
+A lint rule: `maxon lint`, `maxon-dev spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.
 
 ### E3925 — `closureBorrow`
 

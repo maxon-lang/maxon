@@ -217,7 +217,7 @@ Maxon's tests are of four kinds, all run by the gate:
   claims about the optimized IR (`tests/ir/`) and multi-module projects (`tests/modules/`). When the same code and position
   could mean another error, use `containing` to pin the part of the message that distinguishes them.
 - **Spec tests** in [`specs/`](specs/) — each language feature's documentation and its executable cases together (see
-  [`docs/SPECS.md`](docs/SPECS.md) for the format). `maxon spec-test` runs them, and the count that passes may only go up.
+  [`docs/SPECS.md`](docs/SPECS.md) for the format). `maxon-dev spec-test` runs them, and the count that passes may only go up.
 - **Fuzz** — `maxon-dev fuzz` ([docs/MAXON_DEV.md](docs/MAXON_DEV.md)).
 
 When you change behaviour, add the case that covers it (a test is added when a bug would otherwise come back, or nothing in the

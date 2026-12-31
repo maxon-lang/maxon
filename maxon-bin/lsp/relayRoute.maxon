@@ -40,6 +40,8 @@ let CompilerPathKey = "path"
 
 let CompilerCheckoutKey = "checkout"
 
+let CompilerDevelopmentKey = "development"
+
 typealias ClientRoots = Array with FilePath
 
 // ChildSource is where the compilers that answer a session come from, decided once, from its `initialize`: the slot of the first
@@ -66,8 +68,8 @@ union ChildSource
 
 	function compilerNode(mutates doc JsonDoc) returns JsonNodeId
 		return match self 'source'
-			slot(root, path) gives compilerNodeOf(doc, path: jsonrpc.textNode(path.path), root: jsonrpc.textNode(root.path))
-			image(path) gives compilerNodeOf(doc, path: jsonrpc.textNode(path.path), root: JsonNode.nullNode())
+			slot(root, path) gives compilerNodeOf(doc, path: jsonrpc.textNode(path.path), root: jsonrpc.textNode(root.path), development: jsonrpc.textNode(developmentBeside(path).path))
+			image(path) gives compilerNodeOf(doc, path: jsonrpc.textNode(path.path), root: JsonNode.nullNode(), development: JsonNode.nullNode())
 		end 'source'
 	end 'compilerNode'
 end 'ChildSource'
@@ -94,13 +96,20 @@ end 'childSourceOf'
 // A missing image leaves the client without a compiler to run.
 function runningCompilerNode(mutates doc JsonDoc) returns JsonNodeId
 	let path = try jsonrpc.textNode(Process.executablePath().path) otherwise JsonNode.nullNode()
-	return compilerNodeOf(doc, path: path, root: JsonNode.nullNode())
+	return compilerNodeOf(doc, path: path, root: JsonNode.nullNode(), development: JsonNode.nullNode())
 end 'runningCompilerNode'
 
-function compilerNodeOf(mutates doc JsonDoc, consumes path JsonNode, consumes root JsonNode) returns JsonNodeId
+// developmentBeside is where `gate build --dev` writes a checkout's development program: beside the compiler in its slot.
+function developmentBeside(slot FilePath) returns FilePath
+	let directory = try slot.parent() otherwise panic("lsp: the slot of a checkout lies in no directory")
+	return directory.join("{commandline.developmentName}{ast.executableSuffix(ast.Target.host().system)}")
+end 'developmentBeside'
+
+function compilerNodeOf(mutates doc JsonDoc, consumes path JsonNode, consumes root JsonNode, consumes development JsonNode) returns JsonNodeId
 	var object = jsonrpc.ObjectBuilder.create()
 	object.put(doc, key: CompilerPathKey, node: path)
 	object.put(doc, key: CompilerCheckoutKey, node: root)
+	object.put(doc, key: CompilerDevelopmentKey, node: development)
 	return object.finish(doc)
 end 'compilerNodeOf'
 

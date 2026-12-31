@@ -2556,7 +2556,7 @@
   is empty` for maxon's `Slot`); a bound that the compiler checks itself, a String's slice, panics with the runtime's
   message (`panic: string slice out of bounds`) where maxon's library names its precondition. The spec runner leaves the
   line number out of a panic line that names a file other than one of the test's own program (`withoutLibraryPanicLines`
-  in `maxon-bin/driver/spec.maxon`), so a test whose report differs from maxon's only in that line passes.
+  in `maxon-bin/dev/spec.maxon`), so a test whose report differs from maxon's only in that line passes.
 - **maxon's `Slot` is `Cell`.** The library type that holds one value or none (`fill`, `replace`, `held`, `take`) is
   `Cell with T` (`stdlib/collections/cell`, converted from maxon's `Slot.maxon` and graduated), which holds its value in
   an array of none or one, as maxon's does, so the count is whether it is full and a value 0 is a value: `fill` and

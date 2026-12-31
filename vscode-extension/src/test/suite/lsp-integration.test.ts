@@ -13,6 +13,8 @@ import {
     stageProject
 } from './fixtures';
 
+const developmentBinaryName = process.platform === 'win32' ? 'maxon-dev.exe' : 'maxon-dev';
+
 /**
  * The language server, driven.
  *
@@ -76,6 +78,11 @@ suite('Language Server Integration', () => {
         assert.strictEqual(
             pathKey(answer.path),
             pathKey(path.join(folder.uri.fsPath, 'maxon-bin', '.maxon', compilerBinaryName))
+        );
+        assert.ok(answer.development !== null, `the answer names no maxon-dev for the checkout: ${JSON.stringify(answer)}`);
+        assert.strictEqual(
+            pathKey(answer.development),
+            pathKey(path.join(folder.uri.fsPath, 'maxon-bin', '.maxon', developmentBinaryName))
         );
     });
 

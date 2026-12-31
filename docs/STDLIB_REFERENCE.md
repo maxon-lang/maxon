@@ -9427,7 +9427,7 @@ The promise ends there. None of the following is cleared:
 - **The library's portable code**, whose stack frames keep what it computed with: the bitsliced AES and GHASH, the portable
   ChaCha20 and SHA rounds (which run where the CPU lacks the instructions), Poly1305, the elliptic curves, RSA, DER and PEM
   reading, and TLS's key schedule and PRF.
-- **A program run by `maxon interp` or built for `wasm32-wasi`**, which run the portable code alone.
+- **A program run by `maxon-dev interp` or built for `wasm32-wasi`**, which run the portable code alone.
 - **A process that a panic ends**, which stops before anything is cleared.
 
 ## Sha2
@@ -10835,7 +10835,7 @@ own: the runtime's scratch for a call (a system call's buffers, a float's format
 not counted.
 
 The counts are an executable's: the optimizer decides which values are boxes at all and the runtime how
-large each is and how an array grows, so a reading of any of them under `maxon interp`, which runs neither,
+large each is and how an array grows, so a reading of any of them under `maxon-dev interp`, which runs neither,
 halts the run with the reason `heapCounts` (exit 6). Run a program that reads them as an executable
 (`maxon execute`).
 
@@ -11617,7 +11617,7 @@ as `12 rewritten: expected answers changed by rewriteTexts`.
 [Saved specs in a test run](CLI_REFERENCE.md#saved-specs-in-a-test-run) says what else a run reports of its specs, and how
 `--vector=<id>` asks one vector alone. That flag and the parts of a spec reach a check in the variables `MAXON_TEST_VECTOR`
 and `MAXON_SPEC_PART`, which `check` reads only in a program that a runner started with its token, a test of `maxon test` or a
-case of `maxon spec-test` with a `vectors:` line: a program run otherwise asks every vector.
+case of `maxon-dev spec-test` with a `vectors:` line: a program run otherwise asks every vector.
 
 A check that does not hold fails at the line of `check`, as a matcher of `Expect` does. Without its last `leaveOut` line,
 the file above fails so:

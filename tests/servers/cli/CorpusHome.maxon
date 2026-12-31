@@ -36,6 +36,14 @@ public type CorpusHomeCase
 		return self.commands.runWithEnvironment(arguments, overrides: overrides, binary: self.compiler)
 	end 'run'
 
+	// runByTestedOrDevelopmentCompiler is run by the program that has the command: a maxon-dev of this home where maxon has not.
+	public function runByTestedOrDevelopmentCompiler(arguments StringArray, overrides EnvMap = EnvMap.create()) returns MxCollectedOutput
+		if not harness.isRunByDevelopmentCompiler(arguments) then return self.run(arguments, overrides: overrides)
+		let directory = self.commands.root.join(HomedCompilerDirName)
+		let development = harness.installHomedDevelopmentCompiler(directory, homeStart: self.commands.tree)
+		return self.commands.runWithEnvironment(arguments, overrides: overrides, binary: development)
+	end 'runByTestedOrDevelopmentCompiler'
+
 	// discard removes the links to the checkout's runtime and library, and not what they name, and then the tree.
 	public function discard()
 		if self.linksSpecs then harness.removeFile(specsIn(self.commands.tree))
@@ -136,9 +144,9 @@ function namedTemporaryArea(area FilePath) returns EnvMap
 	return overrides
 end 'namedTemporaryArea'
 
-// homedSpecRun is harness.ranSpecTest in a home with a corpus: the spec files are the home's own, below its `specs/`, and its
+// homedSpecRunByDevelopmentCompiler is harness.ranSpecTestByDevelopmentCompiler in a home with a corpus: the spec files are the home's own, below its `specs/`, and its
 // `tests/` is the checkout's. The run takes the staged files alone (`--only=`) and leaves the specs as they were.
-function homedSpecRun(caseDirName String, files harness.TreeFileArray, linksSpecs bool = false, temporaryAreaNamed TemporaryArea = TemporaryArea.inherited, reach SpecsReach = SpecsReach.direct, options StringArray = StringArray.create(0)) returns HomedSpecRun
+function homedSpecRunByDevelopmentCompiler(caseDirName String, files harness.TreeFileArray, linksSpecs bool = false, temporaryAreaNamed TemporaryArea = TemporaryArea.inherited, reach SpecsReach = SpecsReach.direct, options StringArray = StringArray.create(0)) returns HomedSpecRun
 	var placed = files.clone()
 	if reach == SpecsReach.linkedOut then placed = filesMovedTo(files, dir: OutsideSpecsDirName)
 	let home = CorpusHomeCase.staged(caseDirName, files: placed, linksTests: true, linksSpecs: linksSpecs)
@@ -153,12 +161,12 @@ function homedSpecRun(caseDirName String, files harness.TreeFileArray, linksSpec
 	copiedTierSpecs(specs)
 	let before = specsSnapshot(specs)
 	arguments.append(options.clone())
-	let ran = home.run(arguments, overrides: overrides)
+	let ran = home.runByTestedOrDevelopmentCompiler(arguments, overrides: overrides)
 	harness.expectTree(specs, tree: before, what: "the spec-test run in a home with a corpus")
 	if reach != SpecsReach.direct then harness.removeFile(over)
 	home.discard()
 	return HomedSpecRun.of(ran, tree: tree)
-end 'homedSpecRun'
+end 'homedSpecRunByDevelopmentCompiler'
 
 // SpecsReach is the way a run of spec-test reaches the specs of a home: by their own directory, by a link of the home's tree to
 // them, or by a link inside them to a directory of the tree that is not below them (which holds the spec files then).
@@ -189,19 +197,19 @@ function plantedLink(link FilePath, target FilePath) returns FilePath
 	return link.clone()
 end 'plantedLink'
 
-// homedSpecReadRefused is harness.specReadRefused in a home with a corpus (homedSpecRun): the strict read refuses the spec file at
+// homedSpecReadRefusedByDevelopmentCompiler is harness.specReadRefusedByDevelopmentCompiler in a home with a corpus (homedSpecRunByDevelopmentCompiler): the strict read refuses the spec file at
 // the line of at with the reason, which only a file the home grants staging can reach for a directive that stages a case.
-function homedSpecReadRefused(caseDirName String, spec harness.TreeFile, at String, reason String)
-	let run = homedSpecRun(caseDirName, files: [spec.clone()])
+function homedSpecReadRefusedByDevelopmentCompiler(caseDirName String, spec harness.TreeFile, at String, reason String)
+	let run = homedSpecRunByDevelopmentCompiler(caseDirName, files: [spec.clone()])
 	let line = harness.specLineOf(spec, text: at, occurrence: 1)
 	let found = harness.normalizedOutput(run.ran.stderr, staged: run.tree)
 	let expected = "{harness.specReadRefusalHead(spec, line: line)}{reason}\n"
 	if not run.ran.status.exitedWith(harness.SpecReadRefusalExitCode) or not run.ran.stdout.isEmpty() or found != expected then panic("the spec-test run in a home with a corpus did not refuse the spec file at line {line} as it should, with {expected}. {run.said()}")
-end 'homedSpecReadRefused'
+end 'homedSpecReadRefusedByDevelopmentCompiler'
 
-// homedSpecRunEnds is harness.specRunEnds in a home with a corpus (homedSpecRun).
-function homedSpecRunEnds(caseDirName String, files harness.TreeFileArray, exitCode ExitInt, stdout String, linksSpecs bool = false, temporaryAreaNamed TemporaryArea = TemporaryArea.inherited, reach SpecsReach = SpecsReach.direct, options StringArray = StringArray.create(0))
-	let run = homedSpecRun(caseDirName, files: files, linksSpecs: linksSpecs, temporaryAreaNamed: temporaryAreaNamed, reach: reach, options: options)
+// homedSpecRunEndsByDevelopmentCompiler is harness.specRunEndsByDevelopmentCompiler in a home with a corpus (homedSpecRunByDevelopmentCompiler).
+function homedSpecRunEndsByDevelopmentCompiler(caseDirName String, files harness.TreeFileArray, exitCode ExitInt, stdout String, linksSpecs bool = false, temporaryAreaNamed TemporaryArea = TemporaryArea.inherited, reach SpecsReach = SpecsReach.direct, options StringArray = StringArray.create(0))
+	let run = homedSpecRunByDevelopmentCompiler(caseDirName, files: files, linksSpecs: linksSpecs, temporaryAreaNamed: temporaryAreaNamed, reach: reach, options: options)
 	if not run.ran.status.exitedWith(exitCode) then panic("the spec-test run in a home with a corpus {run.ran.status.description()}, expected {exitCode}. {run.said()}")
 	if run.ran.stdout != stdout or not run.ran.stderr.isEmpty() then panic("the spec-test run in a home with a corpus did not write what it should, {stdout}, and nothing on standard error. {run.said()}")
-end 'homedSpecRunEnds'
+end 'homedSpecRunEndsByDevelopmentCompiler'

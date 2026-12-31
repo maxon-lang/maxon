@@ -27,8 +27,10 @@ public let PinnedHashSeed = "0123456789abcdef"
 
 public let PinnedHashTier = "software"
 
-public function pinnedCompiler() returns String
-	return "maxon --hash-seed={PinnedHashSeed} --hash-tier={PinnedHashTier}"
+public let CompilerProgramName = "maxon"
+
+public function pinnedCompiler(program String = CompilerProgramName) returns String
+	return "{program} --hash-seed={PinnedHashSeed} --hash-tier={PinnedHashTier}"
 end 'pinnedCompiler'
 
 public function rerunPath(path String) returns String
@@ -182,13 +184,13 @@ end 'StagedSpecs'
 // DeadlineMsFlag gives every case of a run the deadline its value names, in milliseconds, in place of the one its link calls for.
 public let DeadlineMsFlag = "--deadline-ms="
 
-// ranSpecTest runs `spec-test` over the staged specs with the arguments, under the environment, which names the hash pair
+// ranSpecTestByDevelopmentCompiler runs `spec-test` over the staged specs with the arguments, under the environment, which names the hash pair
 // a failure line ends with unless a case needs to name more, with the standard input of the run itself.
-public function ranSpecTest(staged StagedSpecs, arguments StringArray, environment Environment = pinnedHashEnvironment(), standardInput InputSource = InputSource.none, binary FilePath = testedCompilerPath(), deadline WaitDeadlineMs = ChildRunDeadlineMs) returns MxCollectedOutput
+public function ranSpecTestByDevelopmentCompiler(staged StagedSpecs, arguments StringArray, environment Environment = pinnedHashEnvironment(), standardInput InputSource = InputSource.none, binary FilePath = builtDevelopmentCompiler(), deadline WaitDeadlineMs = ChildRunDeadlineMs) returns MxCollectedOutput
 	var command = [SpecTestCommandWord, "{staged.specs.path}"]
 	command.append(arguments.clone())
-	return spawnCompiler(command, staged: staged.dir, what: "`maxon {joined(command, separator: Space)}`", binary: binary, environment: environment, standardInput: standardInput, deadline: deadline)
-end 'ranSpecTest'
+	return spawnCompiler(command, staged: staged.dir, what: "`{DevelopmentProgramName} {joined(command, separator: Space)}`", binary: binary, environment: environment, standardInput: standardInput, deadline: deadline)
+end 'ranSpecTestByDevelopmentCompiler'
 
 // expectSpecRun holds a run to its exit code and both streams, and the case's directory to the spec files it was staged
 // with.
@@ -196,28 +198,28 @@ public function expectSpecRun(staged StagedSpecs, ran MxCollectedOutput, exitCod
 	expectRun(ran, staged: staged.dir, exitCode: exitCode, stdout: stdout, stderr: stderr, tree: staged.files, what: "the spec-test run over {staged.specs.path}")
 end 'expectSpecRun'
 
-// specRunEnds stages the spec files, runs `spec-test` over them with the arguments, holds the run to its exit code and
+// specRunEndsByDevelopmentCompiler stages the spec files, runs `spec-test` over them with the arguments, holds the run to its exit code and
 // standard output with nothing on standard error, and removes what it staged.
-public function specRunEnds(caseDirName String, files TreeFileArray, arguments StringArray, exitCode Count, stdout String)
+public function specRunEndsByDevelopmentCompiler(caseDirName String, files TreeFileArray, arguments StringArray, exitCode Count, stdout String)
 	let staged = StagedSpecs.stage(caseDirName, files: files)
-	expectSpecRun(staged, ran: ranSpecTest(staged, arguments: arguments), exitCode: exitCode, stdout: stdout, stderr: "")
+	expectSpecRun(staged, ran: ranSpecTestByDevelopmentCompiler(staged, arguments: arguments), exitCode: exitCode, stdout: stdout, stderr: "")
 	staged.discard()
-end 'specRunEnds'
+end 'specRunEndsByDevelopmentCompiler'
 
-// specRunOfDeathsEnds is specRunEnds of a run whose report quotes the traces of cases that died.
-public function specRunOfDeathsEnds(caseDirName String, files TreeFileArray, arguments StringArray, exitCode Count, stdout String)
+// specRunOfDeathsEndsByDevelopmentCompiler is specRunEndsByDevelopmentCompiler of a run whose report quotes the traces of cases that died.
+public function specRunOfDeathsEndsByDevelopmentCompiler(caseDirName String, files TreeFileArray, arguments StringArray, exitCode Count, stdout String)
 	let staged = StagedSpecs.stage(caseDirName, files: files)
-	var ran = ranSpecTest(staged, arguments: arguments)
+	var ran = ranSpecTestByDevelopmentCompiler(staged, arguments: arguments)
 	ran.stdout = withTracesAsForm(ran.stdout)
 	expectSpecRun(staged, ran: ran, exitCode: exitCode, stdout: stdout, stderr: "")
 	staged.discard()
-end 'specRunOfDeathsEnds'
+end 'specRunOfDeathsEndsByDevelopmentCompiler'
 
-// laneRunEnds stages the spec files, runs `spec-test` over them for LaneWithRunner and holds the run to passing every one of its
+// laneRunEndsByDevelopmentCompiler stages the spec files, runs `spec-test` over them for LaneWithRunner and holds the run to passing every one of its
 // cases, and ending with hostStarts (hostProcessStarts, or nothing), or, where the host's runner for the lane runs no program, to
 // spec-test's refusal of a lane with no runner, which names why; then it removes what it staged.
-public function laneRunEnds(staged StagedSpecs, cases Count, hostStarts String, refusedExitCode Count)
-	let ran = ranSpecTest(staged, arguments: ["--target={LaneWithRunner}"])
+public function laneRunEndsByDevelopmentCompiler(staged StagedSpecs, cases Count, hostStarts String, refusedExitCode Count)
+	let ran = ranSpecTestByDevelopmentCompiler(staged, arguments: ["--target={LaneWithRunner}"])
 	var exitCode = 0 as Count
 	var stdout = "{passedSummary(cases)}{hostStarts}"
 	var stderr = ""
@@ -230,15 +232,15 @@ public function laneRunEnds(staged StagedSpecs, cases Count, hostStarts String, 
 	#endif
 	expectSpecRun(staged, ran: ran, exitCode: exitCode, stdout: stdout, stderr: stderr)
 	staged.discard()
-end 'laneRunEnds'
+end 'laneRunEndsByDevelopmentCompiler'
 
-// specRunRefused is specRunEnds for a run that is refused: it prints nothing on standard output and says why on standard
+// specRunRefusedByDevelopmentCompiler is specRunEndsByDevelopmentCompiler for a run that is refused: it prints nothing on standard output and says why on standard
 // error.
-public function specRunRefused(caseDirName String, files TreeFileArray, arguments StringArray, exitCode Count, stderr String)
+public function specRunRefusedByDevelopmentCompiler(caseDirName String, files TreeFileArray, arguments StringArray, exitCode Count, stderr String)
 	let staged = StagedSpecs.stage(caseDirName, files: files)
-	expectSpecRun(staged, ran: ranSpecTest(staged, arguments: arguments), exitCode: exitCode, stdout: "", stderr: stderr)
+	expectSpecRun(staged, ran: ranSpecTestByDevelopmentCompiler(staged, arguments: arguments), exitCode: exitCode, stdout: "", stderr: stderr)
 	staged.discard()
-end 'specRunRefused'
+end 'specRunRefusedByDevelopmentCompiler'
 
 let SpecReadRefusalSubject = "test"
 
@@ -256,16 +258,16 @@ public function specLineOf(spec TreeFile, text String, occurrence Count) returns
 	panic("the gate could not run — the spec file {spec.path} holds no line {text} that many times: {occurrence}")
 end 'specLineOf'
 
-// specReadRefused stages the spec file, runs `spec-test` over it and holds the run to the strict read's refusal: exit 1, nothing
+// specReadRefusedByDevelopmentCompiler stages the spec file, runs `spec-test` over it and holds the run to the strict read's refusal: exit 1, nothing
 // on standard output, `<file>:<line>: <reason>` on standard error, where the line is the `occurrence`th line of exactly `at`, and
 // the directory as it was staged.
-public function specReadRefused(caseDirName String, spec TreeFile, at String, reason String, occurrence Count = 1)
+public function specReadRefusedByDevelopmentCompiler(caseDirName String, spec TreeFile, at String, reason String, occurrence Count = 1)
 	let staged = StagedSpecs.stage(caseDirName, files: [spec.clone()])
-	let ran = ranSpecTest(staged, arguments: StringArray.create(0))
+	let ran = ranSpecTestByDevelopmentCompiler(staged, arguments: StringArray.create(0))
 	let line = specLineOf(spec, text: at, occurrence: occurrence)
 	expectSpecRun(staged, ran: ran, exitCode: SpecReadRefusalExitCode, stdout: "", stderr: "{specReadRefusalHead(spec, line: line)}{reason}\n")
 	staged.discard()
-end 'specReadRefused'
+end 'specReadRefusedByDevelopmentCompiler'
 
 public function specReadRefusalHead(spec TreeFile, line Count) returns String
 	return "{SpecReadRefusalSubject}: {TreePlaceholder}/{spec.path}:{line}: "
@@ -273,12 +275,12 @@ end 'specReadRefusalHead'
 
 let RefusalListSeparator = ", "
 
-// specReadRefusedListing is specReadRefused for a refusal whose reason ends in a list of keys that the compiler's own table of
+// specReadRefusedListingByDevelopmentCompiler is specReadRefusedByDevelopmentCompiler for a refusal whose reason ends in a list of keys that the compiler's own table of
 // directives owns: the reason is `lead` and then the list, which names every key of `required` once and may name more, in any
 // order, so that a directive added to the table does not break the case.
-public function specReadRefusedListing(caseDirName String, spec TreeFile, at String, lead String, required StringArray, occurrence Count = 1)
+public function specReadRefusedListingByDevelopmentCompiler(caseDirName String, spec TreeFile, at String, lead String, required StringArray, occurrence Count = 1)
 	let staged = StagedSpecs.stage(caseDirName, files: [spec.clone()])
-	let ran = ranSpecTest(staged, arguments: StringArray.create(0))
+	let ran = ranSpecTestByDevelopmentCompiler(staged, arguments: StringArray.create(0))
 	let line = specLineOf(spec, text: at, occurrence: occurrence)
 	let head = "{specReadRefusalHead(spec, line: line)}{lead}"
 	let found = normalizedOutput(ran.stderr, staged: staged.dir)
@@ -295,7 +297,7 @@ public function specReadRefusedListing(caseDirName String, spec TreeFile, at Str
 		if not seen.contains(key) then panic("the refusal at {at} lists {listed}, which leaves out {key}")
 	end 'eachRequired'
 	staged.discard()
-end 'specReadRefusedListing'
+end 'specReadRefusedListingByDevelopmentCompiler'
 
 // failedLine is the record of a case whose program ran and failed, in a run of the staged specs with no argument that the rerun
 // command takes: the line, and the command that runs the case again under the run's pins.
@@ -306,7 +308,7 @@ end 'failedLine'
 
 // rerunRecordLine is the line of a failed case's record that runs the case again, under the pins of pinnedHashEnvironment.
 public function rerunRecordLine(specName String, testName String) returns String
-	return "    rerun: {pinnedCompiler()} spec-test --filter={specName}/{testName} {rerunPath("{TreePlaceholder}/{SpecsDirName}/{specName}{SpecFileExtension}")}"
+	return "    rerun: {pinnedCompiler(DevelopmentProgramName)} spec-test --filter={specName}/{testName} {rerunPath("{TreePlaceholder}/{SpecsDirName}/{specName}{SpecFileExtension}")}"
 end 'rerunRecordLine'
 
 // A compile that fails has no run, so its line carries no pair: the pins are the run's.
@@ -342,7 +344,7 @@ public function passedSummary(passed Count) returns String
 end 'passedSummary'
 
 // The line a run ends with of the runs of its passing cases that start a process of the host, in their order (toolRunsPrefix in
-// maxon-bin/driver/spec.maxon): each run is its case's key and its time, which normalizedOutput spells as RunTimePlaceholder.
+// maxon-bin/dev/spec.maxon): each run is its case's key and its time, which normalizedOutput spells as RunTimePlaceholder.
 public let HostProcessStartsPrefix = "Host process starts: "
 
 public let RunTimePlaceholder = "<MS>"

@@ -421,7 +421,7 @@ own: the runtime's scratch for a call (a system call's buffers, a float's format
 not counted.
 
 The counts are an executable's: the optimizer decides which values are boxes at all and the runtime how
-large each is and how an array grows, so a reading of any of them under `maxon interp`, which runs neither,
+large each is and how an array grows, so a reading of any of them under `maxon-dev interp`, which runs neither,
 halts the run with the reason `heapCounts` (exit 6). Run a program that reads them as an executable
 (`maxon execute`).
 

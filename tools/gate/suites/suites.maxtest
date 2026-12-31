@@ -460,24 +460,36 @@ test 'the step of the scheduler lane is the one the table of fuzz lanes names fo
 	if not fuzzRunNamed(schedulerFuzzStep).flags.contains("--scheduler") then panic("{schedulerFuzzStep} runs another lane")
 end 'the step of the scheduler lane is the one the table of fuzz lanes names for it'
 
-// The compiler is given by a name that no file has, so a step that runs it builds nothing.
-test 'the fuzz steps, the waits ledger and the comparison of the two compilers alone run the development program'
-	var developed = [waitsLedgerStep.clone(), sameCompilerStep.clone()]
+// The commands of the table of programs that the step starts, by its name.
+function commandsStartedBy(step String) returns StringArray
+	if step == waitsLedgerStep then return [compilers.waitscanCommand.clone()]
 	for run in fuzzRuns() 'runs'
-		developed.push(run.step.clone())
+		if step == run.step then return [compilers.fuzzCommand.clone()]
 	end 'runs'
+	if step.startsWith("compiles for ") then return [compilers.corpusCommand.clone(), compilers.specTestCommand.clone()]
+	if step == "specs" or step == specsUnsharedStep or step == specsOnWasmStep then return [compilers.specTestCommand.clone()]
+	let corpusSteps = ["corpus", "behaviours", "benchmarks compile", movedStacksStep, corpusOnWasmStep]
+	if corpusSteps.contains(step) or step.startsWith("corpus on ") or step.startsWith("behaviours on ") then return [compilers.corpusCommand.clone()]
+	return StringArray.create(0)
+end 'commandsStartedBy'
+
+// The compiler is given by a name that no file has, so a step that runs it builds nothing.
+test 'a step takes maxon-dev where it compares the two compilers or starts a command that the table gives maxon-dev'
 	for h in hostsOf(hosts.fixtureTargets()) 'hosts'
 		let suite = Suite.make(repositoryRoot, host: h.clone(), compiler: "maxon")
 		for s in suite.steps() 'steps'
 			let program = s.program(suite.commands)
-			let development = program == compilers.Program.maxonDev
-			if development != developed.contains(s.name) then panic("{h.target}: the step {s.name} runs the wrong program")
+			var development = s.name == sameCompilerStep
+			for command in commandsStartedBy(s.name) 'commands'
+				if suite.commands.programOf(command) == compilers.Program.maxonDev then development = true
+			end 'commands'
+			if development != (program == compilers.Program.maxonDev) then panic("{h.target}: the step {s.name} runs the wrong program")
 			if development then continue 'steps'
 			let runner = try suite.launcher().executable(program) otherwise panic("{s.name} has no runner")
 			if runner != "maxon" then panic("{h.target}: the step {s.name} is run by {runner}")
 		end 'steps'
 	end 'hosts'
-end 'the fuzz steps, the waits ledger and the comparison of the two compilers alone run the development program'
+end 'a step takes maxon-dev where it compares the two compilers or starts a command that the table gives maxon-dev'
 
 // A check of the compiler's tree meets every module of it only as the development program's compile.
 test 'every step that compiles or lints the compiler\'s tree takes the development program'
@@ -514,7 +526,7 @@ test 'a program the host skips is found by its line'
 	if corpusUnit("modules/case/a/b.maxon") != "modules/case" or corpusUnit("run/a.maxon") != "run/a.maxon" then panic("a unit is misread")
 end 'a program the host skips is found by its line'
 
-// No flag of the gate reaches a step as an argument of `maxon corpus`: each is taken by the gate.
+// No flag of the gate reaches a step as an argument of `maxon-dev corpus`: each is taken by the gate.
 test 'no flag of the gate is an argument of a step'
 	for flag in [hostOnlyFlag, "{partFlag}main"] 'taken'
 		var args = words("maxon")
@@ -612,13 +624,21 @@ function scheduledProgram(expected String) returns String
 	return ["//> {expected}", "function main() returns ExitCode", "\tsleep(1)", "\tprint(\"slept\\n\")", "\treturn 0", "end 'main'", ""].joined(separator: "\n")
 end 'scheduledProgram'
 
-// corpusSuite is a suite over a tree whose corpus is the program.
-function corpusSuite(program String) returns Suite
-	let root = plainTree(["tests/run/a-sleeper.maxon"], texts: [program.clone()])
-	var suite = suiteAt(root, hostOnly: true)
-	// The compiler under test is a copy outside any checkout, so the corpus it is to run is named.
+// runnerSuite is a suite over the tree whose maxon and maxon-dev are copies of those under test, which run its corpus. The
+// copies lie outside any checkout's compiler, so the corpus they are to run is named.
+function runnerSuite(root String) returns Suite
+	let compiler = try TestCompiler.path() otherwise panic("the test runs under no maxon test")
+	let staged = try compilers.stagePairWithDevelopmentCompiler(root, compiler: compiler.path) otherwise (error) 'failed'
+		panic("{error.text()}")
+	end 'failed'
+	var suite = Suite.make(root, host: Host.of(hosts.target(), table: hosts.fixtureTargets(), hostOnly: true, part: Part.every), compiler: staged)
 	suite.testArgs.push("{root}/tests")
 	return suite
+end 'runnerSuite'
+
+// corpusSuite is a suite over a tree whose corpus is the program.
+function corpusSuite(program String) returns Suite
+	return runnerSuite(plainTree(["tests/run/a-sleeper.maxon"], texts: [program.clone()]))
 end 'corpusSuite'
 
 test 'the behaviours step runs from the directory that the corpus step kept, and removes it'
@@ -642,9 +662,8 @@ end 'a corpus step that fails keeps no directory'
 test 'a corpus step of one shard runs its cases alone and keeps no directory'
 	let root = plainTree(["tests/run/a-sleeper.maxon", "tests/run/b.maxon"], texts: [scheduledProgram("slept"), scheduledProgram("slept")])
 	for part in corpusParts() 'parts'
-		var suite = suiteAt(root, hostOnly: true)
+		var suite = runnerSuite(root)
 		suite.host = Host.of(hosts.target(), table: hosts.fixtureTargets(), hostOnly: true, part: Part.selected("servers+{part}"))
-		suite.testArgs.push("{root}/tests")
 		if not verdictOfStep(suite, name: "corpus").isPassed() then panic("the corpus step of {part} failed")
 		if suite.scheduled.count() != 0 then panic("the corpus step of {part} kept a directory")
 	end 'parts'
@@ -727,19 +746,19 @@ end 'the compiler\'s tests of the shared modules are run by maxon, and those of 
 // A checkout with a file of tests of the development program, one of the shared modules and two of the server tests.
 function testFilesCheckout() returns String
 	let root = try sys.temporaryDirectory("maxon-testfiles-") otherwise panic("no directory")
-	for made in ["maxon-bin/dev", "maxon-bin/driver", "tests/servers/cli"] 'made'
+	for made in ["maxon-bin/dev", "maxon-bin/driver", "tests/servers/cli", "tools/gate/suites"] 'made'
 		try sys.makeDirectories(FilePath.joinedSpelling(root, name: made)) otherwise panic("no {made}")
 	end 'made'
-	for (path, text) in [("tests/servers/servers.maxproj", ""), ("tests/servers/cli/dev.maxtest", "harness.installDevelopmentCompiler(case)"), ("tests/servers/cli/copy.maxtest", "harness.copyDevelopmentCompiler(directory)"), ("tests/servers/cli/own.maxtest", "harness.installTestedCompiler(case)")] 'files'
+	for (path, text) in [("tests/servers/servers.maxproj", ""), ("tests/servers/cli/dev.maxtest", "harness.installDevelopmentCompiler(case)"), ("tests/servers/cli/copy.maxtest", "harness.copyDevelopmentCompiler(directory)"), ("tests/servers/cli/own.maxtest", "harness.installTestedCompiler(case)"), ("tools/gate/suites/dev.maxtest", "compilers.stagePairWithDevelopmentCompiler(root, compiler: compiler)"), ("tools/gate/suites/own.maxtest", "compilers.stageStandIns(root, compiler: compiler)")] 'files'
 		try sys.writeText(FilePath.joinedSpelling(root, name: path), text: text) otherwise panic("{path} was not written")
 	end 'files'
 	return root
 end 'testFilesCheckout'
 
-test 'the runs of named files take maxon-dev for the development program\'s tests and for a server test that installs it, and no other'
+test 'the runs of named files take maxon-dev for the development program\'s tests and for a test that asks for it, and no other'
 	let root = testFilesCheckout()
 	var needing = StringArray.create(0)
-	for file in ["maxon-bin/dev/a.maxtest", "maxon-bin/driver/a.maxtest", "tests/servers/cli/dev.maxtest", "tests/servers/cli/copy.maxtest", "tests/servers/cli/own.maxtest"] 'files'
+	for file in ["maxon-bin/dev/a.maxtest", "maxon-bin/driver/a.maxtest", "tests/servers/cli/dev.maxtest", "tests/servers/cli/copy.maxtest", "tests/servers/cli/own.maxtest", "tools/gate/suites/dev.maxtest", "tools/gate/suites/own.maxtest"] 'files'
 		let needed = try needsDevelopment(root, files: [file.clone()], chosen: ChosenTests.none()) otherwise (error) 'failed'
 			panic("{error.text()}")
 		end 'failed'
@@ -752,9 +771,9 @@ test 'the runs of named files take maxon-dev for the development program\'s test
 		by.push(try named.compilerOf(args) otherwise panic("no compiler"))
 	end 'runs'
 	sys.removeTree(root)
-	if needing.joined(separator: " ") != "maxon-bin/dev/a.maxtest tests/servers/cli/dev.maxtest tests/servers/cli/copy.maxtest" then panic("maxon-dev is taken for {needing.joined(separator: " ")}")
+	if needing.joined(separator: " ") != "maxon-bin/dev/a.maxtest tests/servers/cli/dev.maxtest tests/servers/cli/copy.maxtest tools/gate/suites/dev.maxtest" then panic("maxon-dev is taken for {needing.joined(separator: " ")}")
 	if by.joined(separator: " ") != "maxon-dev maxon" then panic("the runs are of {by.joined(separator: " ")}")
-end 'the runs of named files take maxon-dev for the development program\'s tests and for a server test that installs it, and no other'
+end 'the runs of named files take maxon-dev for the development program\'s tests and for a test that asks for it, and no other'
 
 // The server tests take maxon-dev by the door and the variable that the gate names.
 test 'the harness of the server tests installs maxon-dev under the names the gate gives'
@@ -768,7 +787,7 @@ test 'the harness of the server tests installs maxon-dev under the names the gat
 		doors.push(name)
 	end 'functions'
 	if doors.isEmpty() then panic("the harness has no function that gives maxon-dev")
-	if not harness.contains("\"{developmentCompilerVariable}\"") then panic("the harness reads no {developmentCompilerVariable}")
+	if not harness.contains("\"{compilers.developmentCompilerVariable}\"") then panic("the harness reads no {compilers.developmentCompilerVariable}")
 end 'the harness of the server tests installs maxon-dev under the names the gate gives'
 
 // standInSuite is a suite over a tree of its own whose maxon and maxon-dev are stand-ins that record what they are started with.
@@ -787,37 +806,49 @@ type StandInSuite
 		return StandInSuite{suite: Suite.make(root, host: host, compiler: pair.maxon), pair: pair}
 	end 'staged'
 
-	// startsOfStep runs the step, which must pass, and gives the command lines that the stand-in for maxon was given.
-	function startsOfStep(mutates self, name String) returns StringArray
+	// startsOfStep runs the step, which must pass, and gives the command lines that the stand-in for maxon was given, and those
+	// that the stand-in for maxon-dev was given.
+	function startsOfStep(mutates self, name String) returns (StringArray, StringArray)
 		self.pair.forget()
 		let verdict = verdictOfStep(self.suite, name: name)
 		if not verdict.isPassed() then panic("the step {name} failed: {verdict}")
-		let starts = try self.pair.startsOf(self.pair.maxon) otherwise panic("no record of the stand-in")
+		let shipped = try self.pair.startsOf(self.pair.maxon) otherwise panic("no record of the stand-in")
+		let developed = try self.pair.startsOf(self.pair.development) otherwise panic("no record of the stand-in")
 		self.suite.removeScheduled()
-		return starts
+		return (shipped, developed)
 	end 'startsOfStep'
+
+	// startsARunner is whether a command line that the step gave the program starts a case runner. Each that does must be of a
+	// command that the table gives that program, and must be given `--compiler=` of the suite's maxon.
+	function startsARunner(lines StringArray, of compilers.Program, step String) returns bool
+		let given = "--compiler={self.pair.maxon}"
+		var found = false
+		for line in lines 'starts'
+			let words = line.split("\t")
+			let command = try words.get(0) otherwise panic("{step} starts the compiler with no word")
+			if command == compilers.corpusCommand or command == compilers.specTestCommand 'runner'
+				found = true
+				if self.suite.commands.programOf(command) != of then panic("{step}: {command} is run by the other program: {line}")
+				if (try words.get(1) otherwise "") != given then panic("{step}: {command} is started with {line}")
+				continue 'starts'
+			end 'runner'
+			for word in words 'words'
+				if word.startsWith("--compiler=") then panic("{step}: {command} is given {word}")
+			end 'words'
+		end 'starts'
+		return found
+	end 'startsARunner'
 end 'StandInSuite'
 
 test 'every start of a case runner passes --compiler= of the suite\'s maxon'
 	var stood = StandInSuite.staged()
-	let given = "--compiler={stood.pair.maxon}"
 	let foreign = foreignTargets(stood.suite.host)
 	let other = try foreign.get(0) otherwise panic("this host runs every target")
 	for name in ["corpus", "behaviours", movedStacksStep, "benchmarks compile", "compiles for {other}", "specs unshared"] 'named'
-		var runners = 0 as Count
-		for line in stood.startsOfStep(name) 'starts'
-			let words = line.split("\t")
-			let command = try words.get(0) otherwise panic("{name} starts the compiler with no word")
-			if command == compilers.corpusCommand or command == compilers.specTestCommand 'runner'
-				runners = runners + 1
-				if (try words.get(1) otherwise "") != given then panic("{name}: {command} is started with {line}")
-				continue 'starts'
-			end 'runner'
-			for word in words 'words'
-				if word.startsWith("--compiler=") then panic("{name}: {command} is given {word}")
-			end 'words'
-		end 'starts'
-		if runners == 0 then panic("{name} starts no case runner")
+		let (shipped, developed) = stood.startsOfStep(name)
+		let shippedRuns = stood.startsARunner(shipped, of: compilers.Program.maxon, step: name)
+		let developedRuns = stood.startsARunner(developed, of: compilers.Program.maxonDev, step: name)
+		if not shippedRuns and not developedRuns then panic("{name} starts no case runner")
 	end 'named'
 	sys.removeTree(stood.suite.root)
 end 'every start of a case runner passes --compiler= of the suite\'s maxon'
@@ -850,7 +881,9 @@ end 'the comparison of the two compilers fails on builds that differ by one byte
 
 test 'a host whose compilers are built elsewhere compares nothing'
 	var stood = StandInSuite.staged(tableCrossBuilding([hosts.target()]))
-	let starts = stood.startsOfStep(sameCompilerStep)
+	let (shipped, developed) = stood.startsOfStep(sameCompilerStep)
+	var starts = shipped.clone()
+	starts.append(developed.clone())
 	if not starts.isEmpty() then panic("the step starts {starts.joined(separator: "; ")}")
 	sys.removeTree(stood.suite.root)
 end 'a host whose compilers are built elsewhere compares nothing'

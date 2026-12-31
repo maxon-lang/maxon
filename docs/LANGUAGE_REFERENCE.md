@@ -8333,7 +8333,7 @@ compiler or its runtime, worth reporting with the program that produced it. Exit
 `fatal error: cannot open standard fds` is the start-up check described under [Entry Point](#entry-point). Exit code 2 with
 `fatal error: runtime: out of memory` is the system refusing the runtime the address space or the memory it asked for, as Go's runtime
 throws it, and a program asking for one block of more than 2^48 bytes (an array's room, a `ByteArray.create(n)`), which no
-system gives, gets it at once, in `maxon interp` as in an executable. On Linux and
+system gives, gets it at once, in `maxon-dev interp` as in an executable. On Linux and
 macOS, SIGQUIT ends a program that runs the scheduler with exit code 2, after the dump of its runtime's state on stderr,
 unless the program watches `quit`; on Windows the event `Local\maxon-dump-<pid>` does (the [CLI reference](CLI_REFERENCE.md)
 describes the dump).
@@ -12266,7 +12266,7 @@ stack.
 A foreign type is for x64-windows, x64-linux, arm64-linux and arm64-macos. Declaring one in a program for any other
 target is **E3104**, so a program that is built for more targets declares it, and uses it, inside
 `#if os(Windows) or os(Linux) or os(macOS)`. A [`foreign pointer`](#foreign-pointers) and `ForeignPointer` may be named
-on every target. `maxon interp` runs no C: a program it runs stops at `open`.
+on every target. `maxon-dev interp` runs no C: a program it runs stops at `open`.
 
 | Target | Dynamic libraries | [Static libraries](#static-libraries) |
 |--------|-------------------|------------------------------------|
@@ -12531,7 +12531,7 @@ end 'main'
 
 The interface bounds a type parameter, and is not the type of a parameter here: a foreign value passed where a parameter's
 type is the interface itself is **E3005**. Only the foreign type and its extension stand inside `#if`, so the code under
-test and the stand-in compile on every target, and `maxon interp` runs them, since they call no C.
+test and the stand-in compile on every target, and `maxon-dev interp` runs them, since they call no C.
 
 ---
 

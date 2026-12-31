@@ -353,7 +353,7 @@ suite('Spec suite through the compiler', () => {
     const NamedFeature = 'Ranged Typealias';
 
     let specTests: SpecTestController;
-    let compiler: string;
+    let development: string;
 
     suiteSetup(async function () {
         this.timeout(DiscoveryDeadlineMs);
@@ -363,7 +363,7 @@ suite('Spec suite through the compiler', () => {
 
         const client = api.getClient();
         assert.ok(client, 'the extension activated without a language client');
-        compiler = (await client.sendRequest<{ path: string; }>('maxon/compiler')).path;
+        development = (await client.sendRequest<{ development: string; }>('maxon/compiler')).development;
 
         const started = Date.now();
         let registered = api.getSpecTests();
@@ -402,7 +402,7 @@ suite('Spec suite through the compiler', () => {
         const run = await runOnce(specTests.controller, specTests.runProfile, [item]);
 
         assert.strictEqual(run.commands.length, 1, describe(run));
-        const args = argumentsOf(run.commands[0], compiler);
+        const args = argumentsOf(run.commands[0], development);
         assert.match(args, /^spec-test --filter=bool-type\/ --save-results=.+$/, `the run was not filtered to ${SpecFile}: ${describe(run)}`);
 
         for (const child of children(item)) {
@@ -416,7 +416,7 @@ suite('Spec suite through the compiler', () => {
         const test = childNamed(specFileItem(), SpecTests[0]);
         const run = await runOnce(specTests.controller, specTests.runProfile, [test]);
 
-        assert.match(argumentsOf(run.commands[0], compiler), /^spec-test --filter=bool-type\/basic-bool --save-results=.+$/, describe(run));
+        assert.match(argumentsOf(run.commands[0], development), /^spec-test --filter=bool-type\/basic-bool --save-results=.+$/, describe(run));
         assert.deepStrictEqual([...run.outcomes.keys()], [test.id], describe(run));
         assert.strictEqual(run.outcomes.get(test.id)?.state, 'passed', describe(run));
     });

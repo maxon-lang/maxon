@@ -67,14 +67,19 @@ function watchOf(capabilities String) returns WatchSupport
 	return watchSupportOf(initializeDocOf("\{\"capabilities\":{capabilities}\}"))
 end 'watchOf'
 
+function pathOrNone(doc JsonDoc, of JsonNodeId, key String) returns String
+	let member = try doc.getChild(of, key: key) otherwise panic("the answer holds no {key} member")
+	if doc.get(member).kind == JsonKind.jsonNull then return "none"
+	return try doc.getString(of, key: key) otherwise panic("the {key} member is neither a path nor null")
+end 'pathOrNone'
+
 function compilerAnswerText(source ChildSource) returns String
 	var doc = JsonDoc.create()
 	let answer = source.compilerNode(doc)
 	let path = try doc.getString(answer, key: CompilerPathKey) otherwise panic("the answer names no path")
-	let named = try doc.getChild(answer, key: CompilerCheckoutKey) otherwise panic("the answer holds no checkout member")
-	if doc.get(named).kind == JsonKind.jsonNull then return "{path} for no checkout"
-	let root = try doc.getString(answer, key: CompilerCheckoutKey) otherwise panic("the checkout is neither a path nor null")
-	return "{path} for {root}"
+	let root = pathOrNone(doc, of: answer, key: CompilerCheckoutKey)
+	let development = pathOrNone(doc, of: answer, key: CompilerDevelopmentKey)
+	return "{path}, checkout {root}, development {development}"
 end 'compilerAnswerText'
 
 test 'a trusted workspace whose root is a checkout is served from the checkout slot'
@@ -115,8 +120,10 @@ test 'the compiler answer names the executable a source runs, and its checkout o
 	let root = try ast.outputPathOf(try ast.temporaryPath("lsp-compiler-answer")) otherwise panic("the scratch path is not a path")
 	let slot = checkout.slotOf(root)
 	let running = runningImage()
-	expectText(compilerAnswerText(ChildSource.image(running.clone())), expected: "{running.path} for no checkout", what: "a session served from the image")
-	expectText(compilerAnswerText(ChildSource.slot(root.clone(), path: slot.clone())), expected: "{slot.path} for {root.path}", what: "a session served from a slot")
+	let slotDirectory = try slot.parent() otherwise panic("the slot lies in no directory")
+	let development = slotDirectory.join("maxon-dev{ast.executableSuffix(ast.Target.host().system)}")
+	expectText(compilerAnswerText(ChildSource.image(running.clone())), expected: "{running.path}, checkout none, development none", what: "a session served from the image")
+	expectText(compilerAnswerText(ChildSource.slot(root.clone(), path: slot.clone())), expected: "{slot.path}, checkout {root.path}, development {development.path}", what: "a session served from a slot")
 end 'the compiler answer names the executable a source runs, and its checkout or null'
 
 test 'a file uri encodes what a uri path cannot hold'

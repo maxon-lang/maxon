@@ -167,7 +167,7 @@ git worktree add --detach .claude/worktrees/<task> HEAD
 
 ## Parallel agents and the corpus
 
-- Each run of `maxon corpus` has its own scratch directory under `%TEMP%\maxon-tmp` on Windows.
+- Each run of `maxon-dev corpus` has its own scratch directory under `%TEMP%\maxon-tmp` on Windows.
 - Two parallel tasks must not both restructure the same logic. When one task moves code (a pass, a check) and another
   edits inside it, the second's brief names that code as off limits or the tasks run in sequence; a three-way apply
   only merges edits on different lines.

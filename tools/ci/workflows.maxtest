@@ -61,14 +61,18 @@ function expectWorkflowRefused(jobs StringArray, needs StringArray, refusal Stri
 	removeRoot(root)
 end 'expectWorkflowRefused'
 
-test 'workflows that hold the rule are accepted'
+function expectWorkflowsAccepted(jobs StringArray) throws TestFailure
 	let root = temporaryRoot()
-	writeRepository(root, jobs: ["  build:", "    runs-on: ubuntu-latest"], needs: ["build"])
+	writeRepository(root, jobs: jobs, needs: ["build"])
 	let findings = workflowsFindings(root.path, args: [workflowDirectory.clone()])
-	Expect.equal(findings.complaints.joined(separator: "\n"), expected: "")
-	Expect.equal(findings.said.joined(separator: "\n"), expected: "ci workflows: 2 workflows hold the rule")
-	Expect.equal(findings.status, expected: 0)
+	try Expect.equal(findings.complaints.joined(separator: "\n"), expected: "")
+	try Expect.equal(findings.said.joined(separator: "\n"), expected: "ci workflows: 2 workflows hold the rule")
+	try Expect.equal(findings.status, expected: 0)
 	removeRoot(root)
+end 'expectWorkflowsAccepted'
+
+test 'workflows that hold the rule are accepted'
+	try expectWorkflowsAccepted(["  build:", "    runs-on: ubuntu-latest"])
 end 'workflows that hold the rule are accepted'
 
 test 'the main CI and its release dispatcher hold the workflow rule'
@@ -226,6 +230,61 @@ test 'a failure of git is a failure of the check'
 	try expectRun(root, status: 1, naming: "git ls-files cannot give the mode of {testScript}")
 	removeRoot(root)
 end 'a failure of git is a failure of the check'
+
+test 'the repository\'s workflows have maxon-dev run each command of its own'
+	var findings = Findings.empty()
+	let names = try entryNames(checkoutRoot, directory: workflowDirectory, endingIn: ".yml") otherwise (halt) 'unlisted'
+		panic("{halt.text()}")
+	end 'unlisted'
+	for name in names 'workflows'
+		let path = "{workflowDirectory}/{name}"
+		let workflow = try readWorkflow(checkoutRoot, path: path) otherwise (halt) 'unread'
+			panic("{halt.text()}")
+		end 'unread'
+		checkDevelopmentCommands(workflow, path: path, findings: findings)
+	end 'workflows'
+	try Expect.equal(findings.complaints.joined(separator: "\n"), expected: "")
+end 'the repository\'s workflows have maxon-dev run each command of its own'
+
+// The job `build` whose one step runs the line.
+function jobRunning(line String) returns StringArray
+	return ["  build:", "    runs-on: ubuntu-latest", "    steps:", "      - run: {line}"]
+end 'jobRunning'
+
+test 'a job that has maxon run a command of maxon-dev is refused'
+	let refused = "the job build has maxon run"
+	try expectWorkflowRefused(jobRunning("'\"$LANE_COMPILER\" corpus tests/run'"), needs: ["build"], refusal: "{refused} `corpus`, which is a command of maxon-dev alone")
+	try expectWorkflowRefused(jobRunning("\"$\{LANE_COMPILER\}\" --exit-on-stdin-eof fuzz"), needs: ["build"], refusal: "{refused} `fuzz`")
+	try expectWorkflowRefused(jobRunning("maxon-bin/.maxon/maxon spec-test specs"), needs: ["build"], refusal: "{refused} `spec-test`")
+	try expectWorkflowRefused(jobRunning("maxon-bin/.maxon/maxon.exe ircount a.maxon"), needs: ["build"], refusal: "{refused} `ircount`")
+	try expectWorkflowRefused(jobRunning("bin/ci compare-alone \"$NIGHT_DAY\" \"$LANE_COMPILER\""), needs: ["build"], refusal: "{refused} `compare-alone`")
+end 'a job that has maxon run a command of maxon-dev is refused'
+
+test 'a job that reads the path of maxon-dev and does not ask for maxon-dev is refused'
+	let refusal = "the job build reads DEVELOPMENT_COMPILER and does not ask the action nightly-fuzz-compiler for maxon-dev"
+	try expectWorkflowRefused(jobRunning("'\"$DEVELOPMENT_COMPILER\" corpus tests/run'"), needs: ["build"], refusal: refusal)
+	var declining = jobRunning("'\"$DEVELOPMENT_COMPILER\" corpus tests/run'")
+	declining.append(["        with:", "          development: \"false\""])
+	try expectWorkflowRefused(declining, needs: ["build"], refusal: refusal)
+end 'a job that reads the path of maxon-dev and does not ask for maxon-dev is refused'
+
+test 'a job that asks for maxon-dev and has each compiler run its own commands is accepted'
+	try expectWorkflowsAccepted(["  build:", "    runs-on: ubuntu-latest", "    steps:", "      - uses: ./.github/actions/nightly-fuzz-compiler", "        with:", "          development: \"true\"", "      - run: '\"$DEVELOPMENT_COMPILER\" corpus tests/run'", "      - run: '\"$LANE_COMPILER\" build tools/reach'", "      - run: bin/ci compare-alone \"$NIGHT_DAY\" \"$DEVELOPMENT_COMPILER\""])
+end 'a job that asks for maxon-dev and has each compiler run its own commands is accepted'
+
+test 'the commands that are maxon-dev\'s alone are the rows of the Commands table of its reference'
+	var documented = StringArray.create(0)
+	var inTable = false
+	for line in textUnder(checkoutRoot, name: "docs/MAXON_DEV.md").lines() 'lines'
+		if line.startsWith("## ") then inTable = line == "## Commands"
+		if not inTable then continue 'lines'
+		let cell = try line.cutPrefix("| `maxon-dev ") otherwise continue 'lines'
+		let word = firstPiece(cell, delimiter: " ").replace("`", with: "")
+		if not documented.contains(word) then documented.push(word.clone())
+	end 'lines'
+	documented.sort()
+	try Expect.equal(developmentCommands().joined(separator: " "), expected: documented.joined(separator: " "))
+end 'the commands that are maxon-dev\'s alone are the rows of the Commands table of its reference'
 
 // lanesRefusal is why the lanes of the workflow at path cannot be read, empty where they can.
 function lanesRefusal(root String, path String) returns String

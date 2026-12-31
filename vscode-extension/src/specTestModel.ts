@@ -1,10 +1,10 @@
 import { absoluteRoot, isLineNumber, isObject, parseDocumentObject } from './jsonDocument';
 
-// Everything the spec suite decides about `maxon spec-test` that does not need VS Code, so it runs under
+// Everything the spec suite decides about `maxon-dev spec-test` that does not need VS Code, so it runs under
 // plain mocha. The tests are `--list --json`'s, and the results the `--save-results` file's, read in the
 // format `specresults` writes and the MCP server reads.
 
-const ListCommand = 'maxon spec-test --list --json';
+const ListCommand = 'maxon-dev spec-test --list --json';
 
 export interface ListedSpecTest {
 	/** The spec file's name, as `--only=` names it. */
@@ -28,7 +28,7 @@ export interface SpecListDocument {
 	tests: ListedSpecTest[];
 }
 
-/** The one JSON document `maxon spec-test --list --json` prints on stdout. Throws on anything else. */
+/** The one JSON document `maxon-dev spec-test --list --json` prints on stdout. Throws on anything else. */
 export function parseSpecListDocument(stdout: string): SpecListDocument {
 	const parsed = parseDocumentObject(stdout, ListCommand);
 	if (!Array.isArray(parsed.tests)) {

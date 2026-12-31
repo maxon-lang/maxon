@@ -43,6 +43,24 @@ let rerunTrigger = "workflow_run"
 
 let calledTrigger = "workflow_call"
 
+// The variables that the action of the nightly's compiler gives a job's steps: the path of maxon, and that of maxon-dev where
+// the job asks the action for it.
+let shippedVariables = ["$LANE_COMPILER", "$\{LANE_COMPILER\}"]
+
+let developmentVariable = "DEVELOPMENT_COMPILER"
+
+let developmentAsked = "development: "
+
+let developmentDeclined = "development: \"false\""
+
+// The step of tools/ci that runs a command of maxon-dev with the compiler it is given.
+let compareAloneWord = "compare-alone"
+
+// The commands that maxon-dev alone has, held to the Commands table of docs/MAXON_DEV.md.
+function developmentCommands() returns StringArray
+	return ["corpus", "fuzz", "interp", "ircount", "spec-test", "waitscan"]
+end 'developmentCommands'
+
 // The events that the publication of a seed is, besides the push of its tag.
 function seedTriggers() returns StringArray
 	return ["release", "create"]
@@ -397,6 +415,48 @@ function checkPause(ci Workflow, mutates findings Findings)
 	requireBlock(verdict, wanted: ["      - name: Open the issue of a lane near its time limit", "        if: $\{\{ !cancelled() && {mainPushOrResume} && steps.verdict.outputs.near-limit != '' \}\}"], refusal: "{ciWorkflow} must check main's time limits on resume", findings: findings)
 end 'checkPause'
 
+// Whether the word of a command line names maxon, by the variable that holds its path or by its file.
+function namesShippedCompiler(word String) returns bool
+	return shippedVariables.contains(word) or word.endsWith("/maxon") or word.endsWith("/maxon.exe")
+end 'namesShippedCompiler'
+
+// The command of maxon-dev that the line has maxon run, or has compare-alone run with maxon.
+function developmentCommandOfMaxon(line String) returns String throws Miss
+	var words = StringArray.create(0)
+	for word in line.split(" ") 'spelled'
+		words.push(word.replace("\"", with: "").replace("'", with: ""))
+	end 'spelled'
+	var afterCompiler = false
+	for word in words 'words'
+		if namesShippedCompiler(word) 'compiler'
+			if words.contains(compareAloneWord) then return compareAloneWord.clone()
+			afterCompiler = true
+			continue 'words'
+		end 'compiler'
+		if not afterCompiler or word.startsWith("-") then continue 'words'
+		if developmentCommands().contains(word) then return word.clone()
+		afterCompiler = false
+	end 'words'
+	throw Miss.notFound
+end 'developmentCommandOfMaxon'
+
+// checkDevelopmentCommands holds each job to running a command of maxon-dev with maxon-dev, and one that reads maxon-dev's path
+// to asking the action of the nightly's compiler for it.
+function checkDevelopmentCommands(workflow Workflow, path String, mutates findings Findings)
+	for job in workflow.jobIds() 'jobs'
+		var reads = false
+		var asks = false
+		for line in workflow.jobBody(job) 'lines'
+			if line.startsWith("#") then continue 'lines'
+			if line.contains(developmentVariable) then reads = true
+			if line.startsWith(developmentAsked) and line != developmentDeclined then asks = true
+			let command = try developmentCommandOfMaxon(line) otherwise continue 'lines'
+			findings.fail("{path}: the job {job} has maxon run `{command}`, which is a command of maxon-dev alone (docs/MAXON_DEV.md): give it \"${developmentVariable}\"")
+		end 'lines'
+		if reads and not asks then findings.fail("{path}: the job {job} reads {developmentVariable} and does not ask the action {nightlyCompilerAction} for maxon-dev: give the action `{developmentAsked}\"true\"`")
+	end 'jobs'
+end 'checkDevelopmentCommands'
+
 function checkWorkflow(root String, path String, runner String, mutates gathered Gathered, mutates findings Findings) throws CheckHalt
 	let workflow = try readWorkflow(root, path: path)
 	for problem in workflow.problems 'problems'
@@ -405,6 +465,7 @@ function checkWorkflow(root String, path String, runner String, mutates gathered
 	if not workflow.name.isGiven() then findings.fail("{path} has no name: at its top level")
 	if workflow.triggers.count() == 0 then findings.fail("{path} has no event under on:")
 	checkSeedStarts(workflow, path: path, findings: findings)
+	checkDevelopmentCommands(workflow, path: path, findings: findings)
 	let jobs = workflow.jobIds()
 	if jobs.count() == 0 then findings.fail("{path} has no job under jobs:")
 	for use in workflow.actionUses 'uses'
@@ -602,7 +663,7 @@ function checkActions(root String, mutates findings Findings) throws CheckHalt
 end 'checkActions'
 
 // checkCrossBuilt holds the compiler that one job cross-builds, and each that takes it, to maxon-dev going with it: a job that
-// took maxon alone would have none for a step that fuzzes, or build one of a compiler of its own.
+// took maxon alone would have none for a step that runs a command of maxon-dev, or build one of a compiler of its own.
 function checkCrossBuilt(root String, mutates findings Findings) throws CheckHalt
 	let built = "{workflowDirectory}/{crossBuiltWorkflow}"
 	let build = try readWorkflow(root, path: built)

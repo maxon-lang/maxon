@@ -1907,7 +1907,7 @@ maxon test [dir]             # Run a PROJECT's unit tests (its *.maxtest files)
 maxon test <file>.maxtest    # Run one test file's tests alone
 maxon fmt <file|dir>...      # Re-print sources in canonical layout, in place
 maxon init [dir]             # Scaffold a new project
-maxon spec-test              # Run spec fragment tests (the COMPILER's own suite)
+maxon-dev spec-test              # Run spec fragment tests (the COMPILER's own suite)
 ```
 
 `maxon lsp` serves the Language Server Protocol on standard input and output, `maxon dap` the Debug Adapter Protocol,

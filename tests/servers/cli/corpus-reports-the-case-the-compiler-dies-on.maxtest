@@ -1,8 +1,8 @@
 let DeathVariable = "MAXON_WORKER_DEATH"
 
-function deathNote(arguments String) returns String
+function deathNote(arguments String, program String = harness.DevelopmentProgramName) returns String
 	let pins = "{harness.HashSeedVariable}={harness.PinnedHashSeed} {harness.HashTierVariable}={harness.PinnedHashTier}"
-	return "({pins}; rerun: {harness.pinnedCompiler()} {arguments})"
+	return "({pins}; rerun: {harness.pinnedCompiler(program)} {arguments})"
 end 'deathNote'
 
 // The full path in the command starts in the staged checkout.
@@ -18,7 +18,7 @@ let PanicText = "the death of a case that MAXON_WORKER_DEATH plants"
 let PanicDeath = "the compiler died (exited with 2)\npanic at "
 
 // The staged programs must pass on their own so only a planted compiler death can fail the run.
-function ranWithDeaths(caseDirName String, tier String, programs StringArray, flags StringArray, deaths String, lanes String, alone StringArray = StringArray.create(0)) returns MxCollectedOutput
+function ranWithDeathsByDevelopmentCompiler(caseDirName String, tier String, programs StringArray, flags StringArray, deaths String, lanes String, alone StringArray = StringArray.create(0)) returns MxCollectedOutput
 	var files = harness.TreeFileArray.create(0)
 	let program = harness.sourceText(["function main() returns ExitCode", "\treturn 0", "end 'main'", ""])
 	for name in programs 'programs'
@@ -32,10 +32,10 @@ function ranWithDeaths(caseDirName String, tier String, programs StringArray, fl
 	var command = [CorpusWord]
 	command.append(flags.clone())
 	command.push("tests")
-	let ran = home.run(command, overrides: overrides)
+	let ran = home.runByTestedOrDevelopmentCompiler(command, overrides: overrides)
 	home.discard()
 	return ran
-end 'ranWithDeaths'
+end 'ranWithDeathsByDevelopmentCompiler'
 
 // verdictsOf are the PASS and FAIL lines of the output, in their order.
 function verdictsOf(output String) returns String
@@ -60,12 +60,12 @@ function expectRun(ran MxCollectedOutput, verdicts String, holding StringArray)
 end 'expectRun'
 
 test 'a case on which the compiler dies fails with the death and its rerun line'
-	let ran = ranWithDeaths("cli-corpus-death-one", tier: "check", programs: ["a"], flags: hostFlags(), deaths: "check/a.maxon=panic", lanes: "1")
-	expectRun(ran, verdicts: "FAIL  check/a.maxon", holding: ["{harness.pinnedCompiler()} corpus --target={harness.hostTarget()} ", "{caseEnding("check/a.maxon")}: {PanicDeath}", PanicText, "\n0 passed, 1 failed, 0 unsupported on this target\n"])
+	let ran = ranWithDeathsByDevelopmentCompiler("cli-corpus-death-one", tier: "check", programs: ["a"], flags: hostFlags(), deaths: "check/a.maxon=panic", lanes: "1")
+	expectRun(ran, verdicts: "FAIL  check/a.maxon", holding: ["{harness.pinnedCompiler(harness.DevelopmentProgramName)} corpus --target={harness.hostTarget()} ", "{caseEnding("check/a.maxon")}: {PanicDeath}", PanicText, "\n0 passed, 1 failed, 0 unsupported on this target\n"])
 end 'a case on which the compiler dies fails with the death and its rerun line'
 
 test 'a death as the paths are read fails the run with its text'
-	let ran = ranWithDeaths("cli-corpus-death-reading", tier: "check", programs: ["a"], flags: hostFlags(), deaths: "=panic", lanes: "1")
+	let ran = ranWithDeathsByDevelopmentCompiler("cli-corpus-death-reading", tier: "check", programs: ["a"], flags: hostFlags(), deaths: "=panic", lanes: "1")
 	if not ran.status.exitedWith(1) or not ran.stdout.isEmpty() then panic("the run did not fail with nothing run. It {ran.status.description()} and wrote: {ran.stdout}")
 	if not ran.stderr.startsWith("corpus: the compiler died (exited with 2) {deathNote("corpus --target={harness.hostTarget()} tests")}\npanic at ") or not ran.stderr.contains(PanicText) then panic("the run does not say what died: {ran.stderr}")
 end 'a death as the paths are read fails the run with its text'
@@ -74,14 +74,14 @@ test 'a path that the corpus refuses is refused once, by the worker that reads i
 	var files = harness.TreeFileArray.create(0)
 	files.push(harness.TreeFile.make("tests/support/held.maxon", content: ""))
 	let home = CorpusHomeCase.staged("cli-corpus-death-refused", files: files)
-	let ran = home.run([CorpusWord, "tests/support"], overrides: harness.pinnedHashOverrides())
+	let ran = home.runByTestedOrDevelopmentCompiler([CorpusWord, "tests/support"], overrides: harness.pinnedHashOverrides())
 	home.discard()
 	let said = ran.stderr.split("is of the support files").count() - 1
 	if not ran.status.exitedWith(1) or not ran.stdout.isEmpty() or said != 1 then panic("the run {ran.status.description()}, wrote: {ran.stdout} and to stderr: {ran.stderr}")
 end 'a path that the corpus refuses is refused once, by the worker that reads it'
 
 test 'a run with no death prints what a run of the corpus prints, and nothing of its worker'
-	let ran = ranWithDeaths("cli-corpus-death-none", tier: "run", programs: ["a", "b", "c"], flags: hostFlags(), deaths: "", lanes: "4")
+	let ran = ranWithDeathsByDevelopmentCompiler("cli-corpus-death-none", tier: "run", programs: ["a", "b", "c"], flags: hostFlags(), deaths: "", lanes: "4")
 	if not ran.succeeded() then panic("the corpus failed: {ran.stdout}{ran.stderr}")
 	let expected = "PASS  run/a.maxon\nPASS  run/b.maxon\nPASS  run/c.maxon\n\n3 passed, 0 failed, 0 unsupported on this target\n"
 	if FilePath.toSlash(ran.stdout) != expected or not ran.stderr.isEmpty() then panic("a run with no death wrote: {ran.stdout} and to stderr: {ran.stderr}")

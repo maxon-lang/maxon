@@ -430,7 +430,7 @@ prefix of each file ahead of the name (`app/specs/arrays/push.maxon:10:13`).
 
 The block is the compiler's diagnostics exactly, trimmed: the lines `maxon` prints for them in the order it prints them, so the message,
 every note and continuation line, the place and the count of errors all match. A text that differs on one target is a block qualified for
-it, ` ```Maxoncstderr:<target> `, which holds on that target alone. `maxon spec-test --update-errors` writes the compiler's text into the block of a test that
+it, ` ```Maxoncstderr:<target> `, which holds on that target alone. `maxon-dev spec-test --update-errors` writes the compiler's text into the block of a test that
 fails only for its text, one that lists the compiler's codes in order. A block that lists other codes fails and is not rewritten.
 The command updates the target's existing block if it has one. Otherwise it updates the default, even on a different host
 from the one that wrote it. Add a qualified block by hand only when the diagnostic depends on the target.
@@ -477,7 +477,7 @@ while the program is its parent, and not once its parent has ended.
 
 Every program a run starts is handed the run's drawn `MAXON_HASH_SEED` and its `MAXON_HASH_TIER`, the build with
 `--sanitize` of a case included, unless the run or the case names one. The report of a case that fails after its program has run ends with the pair the program ran under (a compile failure has
-run nothing and names none; [`maxon spec-test`](CLI_REFERENCE.md#commands)), and its record goes on with a `rerun:`
+run nothing and names none; [`maxon-dev spec-test`](CLI_REFERENCE.md#commands)), and its record goes on with a `rerun:`
 line that runs the case again under that pair. The report of a wrong exit code, a crash or a timeout shows each
 stream, and of a long one its first 20 lines and its last 20, each part at most 2000 bytes, with `...` between them. A case whose output follows a hash, such as a map's
 iteration order, differs from run to run; a case whose subject is one seed or one tier pins it with
@@ -496,22 +496,22 @@ case runs in a process of its own.
 
 ```bash
 # Run only tests matching a pattern
-./maxon-bin/.maxon/maxon.exe spec-test --filter=arithmetic
+./maxon-bin/.maxon/maxon-dev.exe spec-test --filter=arithmetic
 
 # Run several specs in one run: every case any pattern selects
-./maxon-bin/.maxon/maxon.exe spec-test --filter=arithmetic/ --filter=tuples/
+./maxon-bin/.maxon/maxon-dev.exe spec-test --filter=arithmetic/ --filter=tuples/
 
 # Compile every case of one lane without running it
-./maxon-bin/.maxon/maxon.exe spec-test --target=arm64-macos --compile-only --filter=arithmetic/
+./maxon-bin/.maxon/maxon-dev.exe spec-test --target=arm64-macos --compile-only --filter=arithmetic/
 
 # Only the tests that specs/passed.txt does not list, and record the new passes
-./maxon-bin/.maxon/maxon.exe spec-test --skip-passed --record-passed
+./maxon-bin/.maxon/maxon-dev.exe spec-test --skip-passed --record-passed
 
 # Only two spec files, held to their rows of specs/passed.txt; the record rewrites their rows and writes every other row back
-./maxon-bin/.maxon/maxon.exe spec-test specs --only=strings.md --only=arrays.md --require-passed --record-passed
+./maxon-bin/.maxon/maxon-dev.exe spec-test specs --only=strings.md --only=arrays.md --require-passed --record-passed
 
 # Every case that passes is built again with --sanitize and run again: it fails for a `sanitizer:` report or a timeout alone
-./maxon-bin/.maxon/maxon.exe spec-test --sanitize --filter=arithmetic/
+./maxon-bin/.maxon/maxon-dev.exe spec-test --sanitize --filter=arithmetic/
 ```
 
 #### Adding Tests

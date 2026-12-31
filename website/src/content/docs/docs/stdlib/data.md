@@ -1554,7 +1554,7 @@ The promise ends there. None of the following is cleared:
 - **The library's portable code**, whose stack frames keep what it computed with: the bitsliced AES and GHASH, the portable
   ChaCha20 and SHA rounds (which run where the CPU lacks the instructions), Poly1305, the elliptic curves, RSA, DER and PEM
   reading, and TLS's key schedule and PRF.
-- **A program run by `maxon interp` or built for `wasm32-wasi`**, which run the portable code alone.
+- **A program run by `maxon-dev interp` or built for `wasm32-wasi`**, which run the portable code alone.
 - **A process that a panic ends**, which stops before anything is cleared.
 
 ## Sha2

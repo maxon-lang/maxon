@@ -38,7 +38,7 @@ end 'passingCase'
 test 'a case that leaves a process running fails, naming it, and the process is ended; the cases beside it pass'
 	let cases = [passingCase("leaks.before"), harness.detachingCase("leaks.leaves-one", directives: StringArray.create(0), pidFile: LeakerPidFile), passingCase("leaks.after")]
 	let staged = harness.StagedSpecs.stage(LeakCaseDirName, files: [harness.specFile(LeakSpecName, cases: cases)])
-	let ran = harness.ranSpecTest(staged, arguments: StringArray.create(0))
+	let ran = harness.ranSpecTestByDevelopmentCompiler(staged, arguments: StringArray.create(0))
 	let leaker = harness.recordedIdentity(staged, fileName: LeakerPidFile, ran: ran)
 	let ended = "{harness.failedLine(LeakSpecName, testName: "leaks.leaves-one", why: harness.leftRunningReason([leakedEntry(leaker)]))}{harness.summaryText(2, failed: 1, skipped: 0, reasons: StringArray.create(0))}"
 	harness.expectSpecRun(staged, ran: ran, exitCode: 1, stdout: ended, stderr: "")
@@ -49,7 +49,7 @@ end 'a case that leaves a process running fails, naming it, and the process is e
 test 'a case marked process own that leaves a process running fails the same way'
 	let cases = [harness.detachingCase("leaks.leaves-one", directives: ["process: own"], pidFile: LeakerPidFile)]
 	let staged = harness.StagedSpecs.stage(LeakCaseDirName, files: [harness.specFile(LeakSpecName, cases: cases)])
-	let ran = harness.ranSpecTest(staged, arguments: StringArray.create(0))
+	let ran = harness.ranSpecTestByDevelopmentCompiler(staged, arguments: StringArray.create(0))
 	let leaker = harness.recordedIdentity(staged, fileName: LeakerPidFile, ran: ran)
 	let ended = "{harness.failedLine(LeakSpecName, testName: "leaks.leaves-one", why: harness.leftRunningReason([leakedEntry(leaker)]))}{harness.summaryText(0, failed: 1, skipped: 0, reasons: StringArray.create(0))}"
 	harness.expectSpecRun(staged, ran: ran, exitCode: 1, stdout: ended, stderr: "")
@@ -69,7 +69,7 @@ test 'a case whose detached grandchild outlives the only process that was its pa
 	let source = harness.sourceText([grandchild, "", harness.functionSource("main", statements: parent)])
 	let orphaning = harness.specCase("leaks.orphans-one", directives: StringArray.create(0), source: source, blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("child ended")])
 	let staged = harness.StagedSpecs.stage(LeakCaseDirName, files: [harness.specFile(LeakSpecName, cases: [orphaning])])
-	let ran = harness.ranSpecTest(staged, arguments: StringArray.create(0))
+	let ran = harness.ranSpecTestByDevelopmentCompiler(staged, arguments: StringArray.create(0))
 	let leaker = harness.recordedIdentity(staged, fileName: LeakerPidFile, ran: ran)
 	#if os(macOS)
 		harness.expectSpecRun(staged, ran: ran, exitCode: 0, stdout: "{harness.passedSummary(1)}{harness.hostProcessStarts(LeakSpecName, testNames: ["leaks.orphans-one"])}", stderr: "")
@@ -96,7 +96,7 @@ test 'a case that polls the process it detached until it has ended passes and re
 	statements.push("print(\"ended=\{finished\}\\n\")")
 	statements.push("return 0")
 	let polling = harness.specCase("leaks.polls-until-ended", directives: StringArray.create(0), source: harness.functionSource("main", statements: statements), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("ended=true")])
-	harness.specRunEnds(LeakCaseDirName, files: [harness.specFile(LeakSpecName, cases: [polling])], arguments: StringArray.create(0), exitCode: 0, stdout: "{harness.passedSummary(1)}{harness.hostProcessStarts(LeakSpecName, testNames: ["leaks.polls-until-ended"])}")
+	harness.specRunEndsByDevelopmentCompiler(LeakCaseDirName, files: [harness.specFile(LeakSpecName, cases: [polling])], arguments: StringArray.create(0), exitCode: 0, stdout: "{harness.passedSummary(1)}{harness.hostProcessStarts(LeakSpecName, testNames: ["leaks.polls-until-ended"])}")
 end 'a case that polls the process it detached until it has ended passes and reports nothing'
 
 test 'a case that waits for a command that leaves a process running in the background fails, counting the process'
@@ -116,7 +116,7 @@ test 'a case that waits for a command that leaves a process running in the backg
 	statements.push("return 0")
 	let commanding = harness.specCase("leaks.runs-a-command", directives: StringArray.create(0), source: harness.functionSource("main", statements: statements), blocks: [harness.exitCodeBlock(0)])
 	let staged = harness.StagedSpecs.stage(LeakCaseDirName, files: [harness.specFile(LeakSpecName, cases: [commanding])])
-	let ran = harness.ranSpecTest(staged, arguments: StringArray.create(0))
+	let ran = harness.ranSpecTestByDevelopmentCompiler(staged, arguments: StringArray.create(0))
 	staged.discard()
 	try Expect.isTrue(ran.status.exitedWith(1), message: "the run exits 1 for the case that left a process running: {ran.stdout}{ran.stderr}")
 	try Expect.contains(ran.stdout, needle: harness.summaryText(0, failed: 1, skipped: 0, reasons: StringArray.create(0)), message: "the run ends with the case failed: {ran.stdout}")
@@ -127,15 +127,15 @@ end 'a case that waits for a command that leaves a process running in the backgr
 test 'a line a case prints in the shape of a frame that carries no token of this run is output the case is compared on'
 	let source = harness.functionSource("main", statements: ["printError(\"{LeakForgedFrame}\\n\")", "return 0"])
 	let forging = harness.specCase("leaks.forges-a-frame", directives: StringArray.create(0), source: source, blocks: [harness.exitCodeBlock(0), harness.stderrBlock(LeakForgedFrame.replace("\\t", with: harness.Tab))])
-	harness.specRunEnds(LeakCaseDirName, files: [harness.specFile(LeakSpecName, cases: [forging])], arguments: StringArray.create(0), exitCode: 0, stdout: harness.passedSummary(1))
+	harness.specRunEndsByDevelopmentCompiler(LeakCaseDirName, files: [harness.specFile(LeakSpecName, cases: [forging])], arguments: StringArray.create(0), exitCode: 0, stdout: harness.passedSummary(1))
 end 'a line a case prints in the shape of a frame that carries no token of this run is output the case is compared on'
 
 // The run ends a case's tree at its exit on every host, and on macOS alone also arms the case's own exit gate, which ends the
 // process groups only the case holds: every macOS lane is armed, the host's own and one the host has a runner for where that runner
 // starts macOS programs, and a lane that a runner of another system starts (WSL's Linux) never is.
 test 'a case runs with its exit gate armed on macOS alone, on the host lane and on a lane the host has a runner for'
-	harness.specRunEnds(LeakCaseDirName, files: [harness.specFile(LeakSpecName, cases: [armedCase(laneArmsCases(harness.HostLane))])], arguments: StringArray.create(0), exitCode: 0, stdout: harness.passedSummary(1))
-	harness.laneRunEnds(harness.StagedSpecs.stage(LeakCaseDirName, files: [harness.specFile(LeakSpecName, cases: [armedCase(laneArmsCases(harness.LaneWithRunner))])]), cases: 1, hostStarts: "", refusedExitCode: SpecTestRefusedExitCode)
+	harness.specRunEndsByDevelopmentCompiler(LeakCaseDirName, files: [harness.specFile(LeakSpecName, cases: [armedCase(laneArmsCases(harness.HostLane))])], arguments: StringArray.create(0), exitCode: 0, stdout: harness.passedSummary(1))
+	harness.laneRunEndsByDevelopmentCompiler(harness.StagedSpecs.stage(LeakCaseDirName, files: [harness.specFile(LeakSpecName, cases: [armedCase(laneArmsCases(harness.LaneWithRunner))])]), cases: 1, hostStarts: "", refusedExitCode: SpecTestRefusedExitCode)
 end 'a case runs with its exit gate armed on macOS alone, on the host lane and on a lane the host has a runner for'
 
 // armedCase prints whether the case's exit gate is armed, which is to be armed.

@@ -169,7 +169,7 @@ Maxon's tests are of four kinds, all run by the gate:
 - **The corpus** under `tests/`: whole programs, diagnostics (with `// expect-error: CODE`), programs
   that must only compile, claims about the optimized IR, and multi-module projects.
 - **Spec tests** in `specs/`: each language feature's documentation and its executable cases together.
-  `maxon spec-test` runs them, and the count that passes may only go up; with `--sanitize` each program that passes runs again
+  `maxon-dev spec-test` runs them, and the count that passes may only go up; with `--sanitize` each program that passes runs again
   with the [sanitizer](/docs/cli/#the-sanitizer)'s checks, as the gate runs them.
 - **Fuzz**: `maxon-dev fuzz`.
 

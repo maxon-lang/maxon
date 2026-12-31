@@ -86,7 +86,8 @@ session over to the new compiler, with no restart of the server or of VS Code.
 that compiler is the checkout's own build, `maxon-bin/.maxon/maxon`, and the session is passed again
 whenever that build is replaced, so the checkout is served by the compiler built from it. That is the
 compiler's decision, not the extension's: the extension asks the server which compiler answers the
-session (the `maxon/compiler` request) and runs `maxon test` and `maxon spec-test` with that one. See
+session (the `maxon/compiler` request): `maxon test` is run by that one, and the spec tests by the checkout's
+`maxon-dev`, which the answer names. See
 [The language server](https://maxon.dev/docs/cli/#the-language-server).
 
 ### From source (for working on the extension)
@@ -288,20 +289,23 @@ files, so a test that is not saved yet is not in it.
 ### The spec suite
 
 When the language server's session is for a Maxon compiler checkout (`maxon/compiler` names one), a
-second controller, **Maxon Spec Suite**, shows that checkout's spec tests as its own build lists them,
+second controller, **Maxon Spec Suite**, shows that checkout's spec tests as its `maxon-dev` lists them,
 
 ```text
-maxon spec-test --list --json
+maxon-dev spec-test --list --json
 ```
 
 one node per spec file (`file`), described by the `feature` its front matter names, with its tests
 (`name`, at their marker's `line`) beneath it. A test a run leaves out is shown with the reason (`leftOut`, such as `run by hand`). The listing's `root`, the
 spec directory, is watched, and a spec file changed there is listed again with `--only=<file>`.
 
-A run is one process of `spec-test` of the compiler the server names, in the checkout:
+`maxon-dev` is the compiler's development program, which `gate build --dev` builds beside the checkout's `maxon`.
+Where it is not built, the suite is not listed and a run says to build it.
+
+A run is one process of `spec-test` of that `maxon-dev`, in the checkout:
 
 ```text
-maxon spec-test [--filter=<pattern>]... --save-results=<scratch file>
+maxon-dev spec-test [--filter=<pattern>]... --save-results=<scratch file>
 ```
 
 A run of every spec passes no filter; otherwise each whole spec file adds `--filter=<spec>/`, the part of

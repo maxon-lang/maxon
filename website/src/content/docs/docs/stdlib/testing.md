@@ -194,7 +194,7 @@ as `12 rewritten: expected answers changed by rewriteTexts`.
 [Saved specs in a test run](/docs/cli/#saved-specs-in-a-test-run) says what else a run reports of its specs, and how
 `--vector=<id>` asks one vector alone. That flag and the parts of a spec reach a check in the variables `MAXON_TEST_VECTOR`
 and `MAXON_SPEC_PART`, which `check` reads only in a program that a runner started with its token, a test of `maxon test` or a
-case of `maxon spec-test` with a `vectors:` line: a program run otherwise asks every vector.
+case of `maxon-dev spec-test` with a `vectors:` line: a program run otherwise asks every vector.
 
 A check that does not hold fails at the line of `check`, as a matcher of `Expect` does. Without its last `leaveOut` line,
 the file above fails so:

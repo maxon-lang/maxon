@@ -23,16 +23,20 @@ function stagedPrograms(name String, project String = ProgramTargets, prefix Str
 end 'stagedPrograms'
 
 function expectProgramSuccess(staged harness.CommandCase, words StringArray) returns MxCollectedOutput throws TestFailure
-	let ran = staged.run(words)
+	let ran = staged.run(words, binary: harness.testedOrDevelopmentCompiler(words))
 	try Expect.isTrue(ran.succeeded(), message: "maxon {harness.joined(words, separator: " ")} {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
 	return ran
 end 'expectProgramSuccess'
 
 function expectProgramRefusal(staged harness.CommandCase, words StringArray, reason String) throws TestFailure
-	let ran = staged.run(words)
+	try expectProgramRefusalBy(harness.testedOrDevelopmentCompiler(words), staged: staged, words: words, reason: reason)
+end 'expectProgramRefusal'
+
+function expectProgramRefusalBy(binary FilePath, staged harness.CommandCase, words StringArray, reason String) throws TestFailure
+	let ran = staged.run(words, binary: binary)
 	let diagnostic = ran.stderr
 	try Expect.isTrue(ran.status.exitedWith(1) and diagnostic.contains(reason), message: "maxon {harness.joined(words, separator: " ")} expected {reason}, got {ran.status.description()}:\n{ran.stdout}{diagnostic}")
-end 'expectProgramRefusal'
+end 'expectProgramRefusalBy'
 
 function expectProgramPair(staged harness.CommandCase, ordinaryBuild StringArray, programBuild StringArray, shipped String, developer String, mode String) throws TestFailure
 	_ = try expectProgramSuccess(staged, words: ordinaryBuild)
@@ -164,7 +168,7 @@ test 'every command that compiles a program takes the program flag'
 		try expectProgramRefusal(staged, words: words, reason: "program 'absent': no such directory under '")
 	end 'commands'
 	try expectProgramRefusal(staged, words: ["--program=absent", "run", "ship"], reason: "program 'absent': no such directory under '")
-	try expectProgramRefusal(staged, words: ["fix", "spec.md", DevelopmentFlag], reason: "--program=dev selects a program of a source root, and `spec.md` is a spec file")
+	try expectProgramRefusalBy(harness.builtDevelopmentCompiler(), staged: staged, words: ["fix", "spec.md", DevelopmentFlag], reason: "--program=dev selects a program of a source root, and `spec.md` is a spec file")
 	try expectProgramRefusal(staged, words: ["safeffi", "generate", "library.h", DevelopmentFlag], reason: "--program=dev: only `safeffi check` takes it")
 	staged.discard()
 end 'every command that compiles a program takes the program flag'

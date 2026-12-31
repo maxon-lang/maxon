@@ -22,6 +22,6 @@ case did BEFORE the fix, and what it does now.
 
 ## Checks
 
-- [ ] `./maxon-bin/.maxon/maxon spec-test` — 0 failed
+- [ ] `./maxon-bin/.maxon/maxon-dev spec-test` — 0 failed
 - [ ] A change to code that a Canra spec covers (a `covers:` line in `specs/`) says `Canra: none`, `awaiting`, `suggested` or `published` in its commit message
 - [ ] New or changed comments describe the PRESENT, with no history in them
