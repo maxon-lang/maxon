@@ -7,6 +7,10 @@
 //> scalars of 2 bytes: ok
 //> scalars of 4 bytes: ok
 //> scalars of 8 bytes: ok
+//> edges of 1 bytes: ok
+//> edges of 2 bytes: ok
+//> edges of 4 bytes: ok
+//> edges of 8 bytes: ok
 //> records of 1 bytes: ok
 //> records of 2 bytes: ok
 //> records of 3 bytes: ok
@@ -40,6 +44,9 @@ function main() returns ExitCode
 	for bytes in [1, 2, 4, 8] 'scalars'
 		print("scalars of {bytes} bytes: {scalars(bytes as Count)}\n")
 	end 'scalars'
+	for bytes in [1, 2, 4, 8] 'edges'
+		print("edges of {bytes} bytes: {edges(bytes as Count)}\n")
+	end 'edges'
 	for bytes in [1, 2, 3, 4, 6, 8, 12, 16] 'records'
 		print("records of {bytes} bytes: {records(bytes as Count)}\n")
 	end 'records'
@@ -183,6 +190,36 @@ function scalars(bytes Count) returns String
 	array.release()
 	return reserved
 end 'scalars'
+
+// edges fills with every count that ends at each place in two words, of 0, of the least and the greatest value that the bytes
+// hold, signed and not, and of -1: from the start of the room and after one element, which an insert then moves up.
+function edges(bytes Count) returns String
+	let everyBit = __Raw.wrappingSub(0, right: 1)
+	let unsignedGreatest = everyBit shr times(__Raw.wrappingSub(wordBytes, right: bytes), b: 8)
+	let greatest = unsignedGreatest shr 1
+	let least = __Raw.wrappingSub(greatest, right: unsignedGreatest)
+	for value in [0 as Count, everyBit, least, greatest, unsignedGreatest] 'values'
+		for count in 0 to 17 'counts'
+			for before in 0 to 1 'befores'
+				var array = Fenced.make(bytes, record: false)
+				if before == 1 'one'
+					arrayInsertSized(array.box, index: 0, word: testValue, bytes: bytes)
+					arrayInsert(array.model, index: 0, element: testValue)
+				end 'one'
+				arrayFillSized(array.box, count: count as Count, word: value, bytes: bytes)
+				arrayFill(array.model, count: count as Count, word: value)
+				let result = array.check("fill of {count} of {value} after {before}")
+				if result != "ok" then return result
+				arrayInsertSized(array.box, index: before as Count, word: value, bytes: bytes)
+				arrayInsert(array.model, index: before as Count, element: value)
+				let inserted = array.check("insert of {value} before {count}")
+				if inserted != "ok" then return inserted
+				array.release()
+			end 'befores'
+		end 'counts'
+	end 'values'
+	return "ok"
+end 'edges'
 
 function records(bytes Count) returns String
 	var array = Fenced.make(bytes, record: true)

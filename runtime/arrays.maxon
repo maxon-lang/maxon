@@ -432,7 +432,17 @@ end 'copyBackward'
 // length, after what follows moves up by one.
 function arrayInsertSized(array Count, index Count, word Count, bytes Count)
 	let at = collectionOpenGap(array, index: index, elementBytes: bytes)
-	writePattern(at, total: bytes, word: word, bytes: bytes)
+	if bytes == halfWordBytes 'half'
+		__Raw.storeWord32(at, offset: 0, value: word)
+	end 'half' else if bytes == quarterWordBytes 'quarter'
+		__Raw.storeWord16(at, offset: 0, value: word)
+	end 'quarter' else if bytes == byteBytes 'byte'
+		__Raw.storeByte(at, offset: 0, value: (word and byteMask) as Byte)
+	end 'byte' else if bytes == wordBytes 'word'
+		__Raw.storeWord(at, offset: 0, value: word)
+	end 'word' else 'other'
+		panicElementBytes()
+	end 'other'
 end 'arrayInsertSized'
 
 // arrayFillSized appends count elements of bytes bytes, 1, 2, 4 or 8, each the low bytes of word.
@@ -477,23 +487,27 @@ end 'writePattern'
 
 let quarterWordBytes = 2 as Count
 
-// PatternWord is a word of bytes, whose shifts drop what passes its top.
-typealias PatternWord = bits(64)
-
 // spreadOverWord is the low bytes of word, 1, 2, 4 or 8 of them, repeated through a word, so that the word's bytes from any
-// element's start within it are that element's.
+// element's start within it are that element's. Those bytes alone are multiplied by a 1 in each element, which cannot
+// overflow: the bytes above them, all set in a negative value, would add into the next element.
 function spreadOverWord(word Count, bytes Count) returns Count
-	if bytes == 0 or bytes > wordBytes or wordBytes mod bytes != 0 then panic("an element written from a word is of 1, 2, 4 or 8 bytes")
-	var pattern = word as PatternWord
-	var held = bytes
-	while held < wordBytes 'doublings'
-		let shift = held * patternByteBits
-		let low = (pattern shl (wordBits - shift)) shr (wordBits - shift)
-		pattern = low or (low shl shift)
-		held = held * 2
-	end 'doublings'
-	return pattern as Count
+	if word == 0 then return 0
+	if bytes == halfWordBytes then return (word and lowHalfMask) * lowBitOfHalves
+	if bytes == quarterWordBytes then return (word and lowQuarterMask) * lowBitOfQuarters
+	if bytes == byteBytes then return (word and byteMask) * lowBits
+	if bytes != wordBytes then panicElementBytes()
+	return word
 end 'spreadOverWord'
+
+function panicElementBytes()
+	panic("an element written from a word is of 1, 2, 4 or 8 bytes")
+end 'panicElementBytes'
+
+let lowQuarterMask = 0xFFFF as Count
+
+let lowBitOfHalves = 0x0000000100000001 as Count
+
+let lowBitOfQuarters = 0x0001000100010001 as Count
 
 let patternByteBits = 8 as Count
 
