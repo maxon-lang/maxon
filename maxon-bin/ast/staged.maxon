@@ -1,0 +1,44 @@
+// A stage shares only the completed prefix it waited on. Only the holder writes the suffix.
+type StagedParts uses P where P implements Droppable
+	var sealed as Array with frozen with P
+	var open as Array with P
+
+	static function new() returns Self
+		return Self{sealed: Array.create(0), open: Array.create(0)}
+	end 'new'
+
+	function count() returns Count
+		return sealed.count() + open.count()
+	end 'count'
+
+	function part(at Count) returns borrowed P
+		let n = sealed.count()
+		if at < n then return sealed.get(at)
+		return try open.get(at - n) otherwise panic("ast: a part past the end of the open parts")
+	end 'part'
+
+	function openAt(at Count) returns borrowed P
+		return try open.get(at) otherwise panic("ast: a write past the end of the open parts")
+	end 'openAt'
+
+	function fill(mutates self, upTo Count, consumes empty P) where P implements Copyable
+		let n = sealed.count()
+		if upTo > n then open.growFilled(upTo - n, value: empty)
+	end 'fill'
+
+	function seal(mutates self, upTo Count, consumes empty P)
+		while sealed.count() < upTo and open.count() > 0 'complete'
+			sealed.push(freeze(open.remove(0)))
+		end 'complete'
+		if sealed.count() < upTo then sealed.growFilled(upTo, value: freeze(empty))
+	end 'seal'
+
+	function shared(upTo Count, from Count = 0) returns Array with frozen with P
+		var parts as Array with frozen with P
+		parts = Array.create(0)
+		for i in from upto upTo 'parts'
+			parts.push(share(try sealed.get(i) otherwise panic("ast: an open part is shared")))
+		end 'parts'
+		return parts
+	end 'shared'
+end 'StagedParts'

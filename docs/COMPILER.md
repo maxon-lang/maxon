@@ -2544,7 +2544,7 @@ tests`.
 | `tools/gen/unicode` | `runtime/ucd/*.txt` (Unicode 16.0.0) and `runtime/unicode.tsv`, the grapheme cluster classes and maxon's numbers of the General_Category values | `runtime/unicode_gen.maxon`, `maxon-bin/interp/unicode_gen.maxon`, `maxon-bin/syntax/unicode_gen.maxon` (the grapheme table), `runtime/ucdtables_gen.maxon` and `maxon-bin/interp/ucdtables_gen.maxon` (the two tables `__Builtins.ucdByteAt` and `ucdI64At` read, which the parser does not), `apps/maxgrep/regex/unicode_gen.maxon` (the properties and the case pairs of maxgrep's patterns) |
 | `tools/gen/floatpowers` | nothing but its own constants: it computes each power of ten that scales a double with whole numbers and holds its logarithm estimates to them over every exponent | `runtime/floatpowers_gen.maxon`, `maxon-bin/ast/floatpowers_gen.maxon` (the powers of ten and the constants that `runtime/floatdigits.maxon` and its copy use) |
 | `tools/gen/syscalls` | `maxon-bin/model/syscalls.tsv` and `maxon-bin/model/imports.tsv`, the Linux calls and Windows imports held to the ABI table, and `maxon-bin/model/cfunctions.tsv`, the C library of a foreign library's worker held to that table's `workerImport` rows | `maxon-bin/model/syscalls_gen.maxon`, `imports_gen.maxon` and `cfunctions_gen.maxon` supply the call dispatch, gap kinds and policy columns the model reads ("The machine model") |
-| `tools/gen/cache` | the `type`, `union`, `enum` and `typealias` declarations of `table`, `ast`, `ir`, `opt`, `check`, `safeffigen`, `model`, `projectfile`, `driver` and `dev` themselves, from what a worker of `fuzz --scheduler` records of a seed (`SeedRun`) and the types the build cache stores of a module's checked state (`ast.TypeSlot`, `FuncSlot`, `ModuleTables`, `Tree`, `Typing`, `ir.IrFunction`, `opt.Leaves`, `check.ModuleChecked`) through every type their fields reach; a field of a type it cannot store fails generation, naming it | `maxon-bin/<module>/cache_gen.maxon` of each of those modules (the stored types and the fields they leave out are `maxon-bin/driver/cache.tsv`), and, where a root row is written `module/stem` (`dev/fuzzseedrun`, for `SeedRun`), `<stem>_gen.maxon` of that module for what only such rows reach: `store<T>` and, for a record, a `cacheLoad` that an extension adds (only a record's own methods make one), for a union or an array `load<T>` |
+| `tools/gen/cache` | The generator follows the fields of the types in `maxon-bin/driver/cache.tsv` through the `type`, `union`, `enum` and `typealias` declarations they reach. These include a scheduler fuzz run (`SeedRun`), a module's checked state (`ast.ModuleLater`, `check.ModuleChecked`, `opt.Leaves`), its basis (`ast.ModuleBasis`) and the language server's records for judging places (`ast.WholeHome`, `ast.TypedHome`). Generation fails with the name of any field it cannot store. | Each module's `cache_gen.maxon` holds the writers, readers and digests. For a root written `module/stem`, the code unique to those roots goes in `<stem>_gen.maxon` (`dev/fuzzseedrun` for `SeedRun`). A stored type has a writer `store<T>`. A record's reader is `cacheLoad` in an extension so it can construct the record. A union or array has a reader `load<T>`. |
 
 **The grammar.** `Maxon.g4` is a subset of ANTLR 4 notation that its header explains. It says how each construct is written
 and which AST node it builds: a label such as `cond=expr` is a field of the node, `@ast::Node { ... }` adds the fields later
@@ -3153,23 +3153,31 @@ module's last task before them gives them its home (and the emit its unit), and 
 module's emit. The code of the stages of the project is `orderTask`, `holdProgram` and `linkUnits` in
 `maxon-bin/driver/tasks.maxon`, and of the stages of a module `moduleTask`, which both executors run.
 
-**What a stage makes.** Each stage's product is a set of values that are complete when its task ends and that no later
-task writes, and each is frozen then, so that a task that waited on the stage shares it. A slot's entries are kept by segment
-(`ast.Phase`: one for each stage of a module, at the phase's ordinal; in slot 0 the built-ins' and, from `Phase.project` on,
-one for each task of the project that made entries): a list of the nominal types, one of the shapes and one of the functions
-whose entries the stage completes, which a handle names in its bits 48-55. The lists of the segments that are complete are
-frozen (`TypeSlot.sealed`, `FuncSlot.sealed`): a slot is sealed up to the segment its task writes when it is lent, and up to
-the end of that segment when it is given back (`returnTypeSlot`, `returnFuncSlot`), and a compile seals slot 0, the standard
-library's tables and the slots and tables of the modules an earlier compile compiled when it begins (`ast.sealProject`); the
-lists after them (`lists`) are the ones the holder may still write. A stage makes its entries in its own segment, except the
+**What a stage makes.** When a task ends, it freezes its stage's products so that tasks that waited on it can share
+them. `ast.TypeSlot`, `ast.FuncSlot` and `ast.ModuleTables` each keep their parts in `StagedParts with P`. The
+`sealed` prefix holds frozen parts. Only the holder may write the `open` suffix. A part keeps its index when the holder
+seals it, so readers can borrow it by index on either side of the boundary.
+
+A module has one segment per stage, at the ordinal of its `ast.Phase`. Slot 0 has a segment for the built-ins and,
+from `Phase.project` on, one for each project task that made entries. Each segment has two `TypeEntryList` parts in
+the type slot (nominal types and shapes) and one `FuncEntryList` in the function slot. A nominal type or function
+handle names its list in bits 48-55. When a task takes a slot, the lists before its segment are sealed. When it returns
+the slot, it seals its segment too (`returnTypeSlot`, `returnFuncSlot`). At the start of a compile, `ast.sealProject`
+seals slot 0, the standard library's tables and the slots and tables of modules compiled earlier.
+
+A stage makes its entries in its own segment, except the
 parse, which makes the shell of a declared type, and of its type parameters, in the segment of the stage that fills it in
 (`ast.allocShell`: the declare, or the aliases for a ranged, bits or float alias), so that no write reaches an entry of a
 segment whose stage has ended (`requireOpen`, an internal error). What the parse leaves of those later segments is its
 product too: at the end of each task the slot keeps a frozen copy of each later list as the task left it (`ast.Shell`,
 `returnTypeSlot`), which a task that waited on the parse and not on the declare reads in its place, as the aliases of a module
-read the shells of the generics of the modules it names. A module's `ModuleTables` are kept by part, one for each stage at the
-phase's ordinal, which only that stage writes and which is frozen when it ends (`ModuleTables.sealed`, `sealWritten`), and a
-read finds the latest part that holds the entry. The parse's product is the module's files, tree, declarations, their names
+read the shells of the generics of the modules it names.
+
+`ModuleTables` keeps one `TablesPart` per stage at the phase's ordinal. Only that stage writes the part and
+`sealWritten` freezes it when the stage ends. A lookup searches the visible parts from newest to oldest and returns
+the first entry it finds. A refusal in any visible part counts.
+
+The parse's product is the module's files, tree, declarations, their names
 and nested typealiases (`Module.takeParsed`), the resolve's its resolution and the tree it rewrote, the bodies' the tree they
 desugared, each frozen in the module's record (`ast.Module`: `files`, `tree`, `decls`, `names` and `nested` are `frozen with`);
 the typing is the verify's, which its task makes its home's when the module's check ends (`check.endModule`, which also gives
@@ -4445,15 +4453,17 @@ or changes a record without naming the store's layout. None of the four makes a 
   check ends where its constants did, which gives the entry function and the tests), and its emit links the entry's unit.
 - **The checked state** of a module (a record of kind `checked`) is what its stages after its constants made, as its inline left
   them (`ast.ModuleLater`): the segments of its slots of the type and function tables from the bodies' on, with the shells
-  the bodies and later stages left and the instances of generics they made, the parts of its `ModuleTables` from the bodies'
+  the bodies and later stages left, the parts of its `ModuleTables` from the bodies'
   on, its tree as the bodies desugared it, its `Typing`, its `check.ModuleChecked`, and its leaves with their IR (a function
   of its code that is no leaf is kept as its handle, since what reads the code of a module it names reads its leaves alone,
   and a stored function leaves out its lazy regions, which every stored function holds empty), with no part that no later
-  compile reads: not the functions and callers of its check, the typing's discards, the instances its later stages made, nor
-  the tree's lines. It is the module's export data, as Go's is (`exportBody`): of the bodies of its functions its tree and
-  typing hold only those the stages of other modules read (`ast.readsBodyAcross`: a generic function, a method of a generic
-  type among them, whose instances are lowered where they are called; an expanded one, which each call copies; and one of the
-  shape of a literal factory, which the check and the lower of another module's constant read), with the closures inside them.
+  compile reads. `ModuleLater` keeps the sealed and open lists and table parts in separate fields, with the phase of each
+  slot and of the tables. The cache omits the functions and callers of the check, the typing's discards, the index of
+  generic instances made by the later stages and the tree's lines. The checked state serves as the module's export data,
+  as in Go (`exportBody`). Its tree and typing keep only the function bodies other modules read
+  (`ast.readsBodyAcross`) and the closures inside them. The caller lowers instances of generic functions, including
+  methods of generic types, and copies the body of an expanded function at each call. Checking and lowering a constant
+  can also read a function with the shape of a literal factory in another module.
   Every other body is a hole (`ast.KeptParts`): its records, list words, strings, node types, locals and the typing's entries
   keyed by its nodes are stored as runs of the places kept, and load as empty values at every other place, so every node keeps
   its place, which is its handle. What lies outside every body (a constant's value, a parameter's or a field's default, a

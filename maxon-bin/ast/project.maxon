@@ -252,10 +252,7 @@ end 'TableRefusal'
 // that module's stages write them, and a stage of another module reads the parts of the stages it waited on. A read finds
 // the latest part that holds the entry, as a stage after another overrides what it decided.
 export type ModuleTables
-	// sealed are the parts of the stages that ended, frozen, which a task that waited on them shares; open are the parts after
-	// them, the one at k being open[k - sealed.count()], which the holder may still write.
-	var sealed as Array with frozen with TablesPart
-	var open as Array with TablesPart
+	var parts as StagedParts with TablesPart
 	// phase is the part that the task holding the tables writes.
 	var phase as Count
 	// lent is whether these are the tables a project holds while a task of the module holds the module's own: no stage reads
@@ -268,7 +265,7 @@ export type ModuleTables
 	var scratchCleared as bool
 
 	export static function new() returns Self
-		return Self{sealed: Array.create(0), open: Array.create(0), phase: Phase.builtins.ordinal, lent: false, composedAt: table.IntMap.new(), scratchCleared: false}
+		return Self{parts: StagedParts.new(), phase: Phase.builtins.ordinal, lent: false, composedAt: table.IntMap.new(), scratchCleared: false}
 	end 'new'
 
 	function clearScratch(mutates self)
@@ -305,43 +302,20 @@ export type ModuleTables
 		end 'refused'
 	end 'requireHeld'
 
-	// written is the index in open of the part the holder writes, made with the parts before it where the tables have none yet.
-	function written(mutates self) returns Count
-		while partCount() <= phase 'room'
-			open.push(TablesPart.new())
-		end 'room'
-		return try phase - sealed.count() otherwise panic("part {phase} of a module's tables is written after it was sealed")
+	function written(mutates self) returns borrowed TablesPart
+		if parts.count() <= phase then parts.fill(table.successor(phase), empty: TablesPart.new())
+		let at = try phase - parts.sealed.count() otherwise panic("part {phase} of a module's tables is written after it was sealed")
+		return parts.openAt(at)
 	end 'written'
 
 	// partCount is how many parts the tables have, which is how many a read looks through.
 	export function partCount() returns Count
-		return sealed.count() + open.count()
+		return parts.count()
 	end 'partCount'
-
-	// part is the part at k, sealed or open.
-	function part(k Count) returns borrowed TablesPart
-		let n = sealed.count()
-		if k < n then return sealed.get(k)
-		return try open.get(k - n) otherwise panic("open: index out of range")
-	end 'part'
 
 	// seal freezes the parts before upTo, whose stages ended, making the ones the tables have none of yet.
 	export function seal(mutates self, upTo Count)
-		if upTo <= sealed.count() then return
-		let n = upTo - sealed.count()
-		var rest = TablesParts.create(0)
-		for i in 0 upto open.count() 'open'
-			let part = exchange(open.get(i), value: TablesPart.new())
-			if i < n 'complete'
-				sealed.push(freeze(part))
-			end 'complete' else 'later'
-				rest.push(part)
-			end 'later'
-		end 'open'
-		while sealed.count() < upTo 'empty'
-			sealed.push(freeze(TablesPart.new()))
-		end 'empty'
-		open = rest
+		if upTo > parts.sealed.count() then parts.seal(upTo, empty: TablesPart.new())
 	end 'seal'
 
 	// viewOf is the tables as a task that waited on the stages of the first count parts reads them: those parts, shared. The
@@ -349,11 +323,9 @@ export type ModuleTables
 	export function viewOf(count Count) returns ModuleTables
 		if lent then return ModuleTables.lentOut()
 		var view = ModuleTables.new()
-		var n = sealed.count()
+		var n = parts.sealed.count()
 		if count < n then n = count
-		for k in 0 upto n 'parts'
-			view.sealed.push(share(sealed.get(k)))
-		end 'parts'
+		view.parts.sealed = parts.shared(n)
 		return view
 	end 'viewOf'
 
@@ -369,133 +341,93 @@ export type ModuleTables
 		seal(n)
 	end 'sealAll'
 
-	export function declType(ord DeclOrdinal) returns TypeID throws Miss
-		let i = ord as Count
-		var k = partCount()
-		while k > 0 'parts'
+	function latest(column C, key Count) uses C, V returns borrowed V throws Miss where C implements TableColumn with V
+		var k = parts.count()
+		while k > 0 'search'
 			k = k - 1
-			if part(k).typesDecl(i) then return part(k).declTypeAt(i)
-		end 'parts'
+			return try column.value(parts.part(k), at: key) otherwise continue 'search'
+		end 'search'
 		throw Miss.notFound
+	end 'latest'
+
+	function anyPart(test PartTest) returns bool
+		for k in 0 upto parts.count() 'search'
+			if test(parts.part(k)) then return true
+		end 'search'
+		return false
+	end 'anyPart'
+
+	export function declType(ord DeclOrdinal) returns TypeID throws Miss
+		return try latest(DeclTypesColumn.field, key: ord as Count)
 	end 'declType'
 
 	export function hasDeclType(ord DeclOrdinal) returns bool
-		for k in 0 upto partCount() 'parts'
-			if part(k).typesDecl(ord as Count) then return true
-		end 'parts'
-		return false
+		return anyPart(function(part TablesPart) gives part.typesDecl(ord as Count))
 	end 'hasDeclType'
 
 	export function setDeclType(mutates self, ord DeclOrdinal, t TypeID)
-		let k = written()
-		(try open.get(k) otherwise panic("open: index out of range")).setDeclType(ord, t: t)
+		written().setDeclType(ord, t: t)
 	end 'setDeclType'
 
 	export function paramType(node NodeID) returns TypeID throws Miss
-		var k = partCount()
-		while k > 0 'parts'
-			k = k - 1
-			if part(k).paramTypes.isEmpty() then continue 'parts'
-			if let slot = try part(k).paramTypes.find(node as Count) 'held'
-				return part(k).paramTypes.valueAt(slot)
-			end 'held'
-		end 'parts'
-		throw Miss.notFound
+		return try latest(ParamTypesColumn.field, key: node as Count)
 	end 'paramType'
 
 	export function setParamType(mutates self, node NodeID, t TypeID)
-		let k = written()
-		(try open.get(k) otherwise panic("open: index out of range")).paramTypes.insert(node as Count, value: t)
+		written().paramTypes.insert(node as Count, value: t)
 	end 'setParamType'
 
 	export function declFunc(ord DeclOrdinal) returns FuncID throws Miss
-		let i = ord as Count
-		var k = partCount()
-		while k > 0 'parts'
-			k = k - 1
-			if part(k).makesFunc(i) then return part(k).declFuncAt(i)
-		end 'parts'
-		throw Miss.notFound
+		return try latest(DeclFuncsColumn.field, key: ord as Count)
 	end 'declFunc'
 
 	export function hasDeclFunc(ord DeclOrdinal) returns bool
-		for k in 0 upto partCount() 'parts'
-			if part(k).makesFunc(ord as Count) then return true
-		end 'parts'
-		return false
+		return anyPart(function(part TablesPart) gives part.makesFunc(ord as Count))
 	end 'hasDeclFunc'
 
 	export function setDeclFunc(mutates self, ord DeclOrdinal, f FuncID)
-		let k = written()
-		(try open.get(k) otherwise panic("open: index out of range")).setDeclFunc(ord, f: f)
+		written().setDeclFunc(ord, f: f)
 	end 'setDeclFunc'
 
 	export function nodeFunc(node NodeID) returns FuncID throws Miss
-		var k = partCount()
-		while k > 0 'parts'
-			k = k - 1
-			if part(k).nodeFuncs.isEmpty() then continue 'parts'
-			if let slot = try part(k).nodeFuncs.find(node as Count) 'held'
-				return part(k).nodeFuncs.valueAt(slot)
-			end 'held'
-		end 'parts'
-		throw Miss.notFound
+		return try latest(NodeFuncsColumn.field, key: node as Count)
 	end 'nodeFunc'
 
 	export function setNodeFunc(mutates self, node NodeID, f FuncID)
-		let k = written()
-		(try open.get(k) otherwise panic("open: index out of range")).nodeFuncs.insert(node as Count, value: f)
+		written().nodeFuncs.insert(node as Count, value: f)
 	end 'setNodeFunc'
 
 	// lentConst lends the value of the constant ord where it lies, and fails where it has none.
 	export function lentConst(ord DeclOrdinal) returns borrowed ConstValue throws table.MapMiss
-		var k = partCount()
-		while k > 0 'parts'
-			k = k - 1
-			return try part(k).declConsts.get(ord as Count) otherwise continue 'parts'
-		end 'parts'
-		throw table.MapMiss.keyNotFound
+		return try latest(DeclConstsColumn.field, key: ord as Count) otherwise throw table.MapMiss.keyNotFound
 	end 'lentConst'
 
 	export function setDeclConst(mutates self, ord DeclOrdinal, consumes value ConstValue)
-		let k = written()
-		(try open.get(k) otherwise panic("open: index out of range")).declConsts.insert(ord as Count, value: value)
+		written().declConsts.insert(ord as Count, value: value)
 	end 'setDeclConst'
 
 	export function declRefused(ord DeclOrdinal) returns bool
-		for k in 0 upto partCount() 'parts'
-			if part(k).refusedDecls.contains(ord) then return true
-		end 'parts'
-		return false
+		return anyPart(function(part TablesPart) gives part.refusedDecls.contains(ord))
 	end 'declRefused'
 
 	export function refuseDecl(mutates self, ord DeclOrdinal)
-		let k = written()
-		if not (try open.get(k) otherwise panic("open: index out of range")).refusedDecls.contains(ord) then (try open.get(k) otherwise panic("open: index out of range")).refusedDecls.push(ord)
+		if not written().refusedDecls.contains(ord) then written().refusedDecls.push(ord)
 	end 'refuseDecl'
 
 	export function rawRefused(t TypeID) returns bool
-		for k in 0 upto partCount() 'parts'
-			if part(k).refusedRaws.contains(t) then return true
-		end 'parts'
-		return false
+		return anyPart(function(part TablesPart) gives part.refusedRaws.contains(t))
 	end 'rawRefused'
 
 	export function refuseRaw(mutates self, t TypeID)
-		let k = written()
-		(try open.get(k) otherwise panic("open: index out of range")).refusedRaws.push(t)
+		written().refusedRaws.push(t)
 	end 'refuseRaw'
 
 	export function memberRefused(node NodeID) returns bool
-		for k in 0 upto partCount() 'parts'
-			if part(k).refusedMembers.contains(node) then return true
-		end 'parts'
-		return false
+		return anyPart(function(part TablesPart) gives part.refusedMembers.contains(node))
 	end 'memberRefused'
 
 	export function refuseMember(mutates self, node NodeID)
-		let k = written()
-		(try open.get(k) otherwise panic("open: index out of range")).refusedMembers.push(node)
+		written().refusedMembers.push(node)
 	end 'refuseMember'
 
 	// phaseName names the stage whose part the holder writes, which an internal error of the order of the stages names.
@@ -508,32 +440,15 @@ export type ModuleTables
 	end 'typesConstants'
 
 	export function rawType(t TypeID) returns TypeID
-		var k = partCount()
-		while k > 0 'parts'
-			k = k - 1
-			if part(k).rawTypes.isEmpty() then continue 'parts'
-			if let slot = try part(k).rawTypes.find(t as Count) 'held'
-				return part(k).rawTypes.valueAt(slot)
-			end 'held'
-		end 'parts'
-		return noType
+		return try latest(RawTypesColumn.field, key: t as Count) otherwise noType
 	end 'rawType'
 
 	export function setRawType(mutates self, t TypeID, raw TypeID)
-		let k = written()
-		(try open.get(k) otherwise panic("open: index out of range")).rawTypes.insert(t as Count, value: raw)
+		written().rawTypes.insert(t as Count, value: raw)
 	end 'setRawType'
 
 	function rawFold(t TypeID) returns borrowed RawFold throws Miss
-		var k = partCount()
-		while k > 0 'parts'
-			k = k - 1
-			if part(k).rawFolds.isEmpty() then continue 'parts'
-			if let slot = try part(k).rawFolds.find(t as Count) 'held'
-				return part(k).rawFolds.valueAt(slot)
-			end 'held'
-		end 'parts'
-		throw Miss.notFound
+		return try latest(RawFoldsColumn.field, key: t as Count)
 	end 'rawFold'
 
 	export function rawFoldKind(t TypeID) returns RawKind throws Miss
@@ -560,19 +475,11 @@ export type ModuleTables
 	end 'rawFoldRuns'
 
 	export function setRawFold(mutates self, t TypeID, consumes fold RawFold)
-		let k = written()
-		(try open.get(k) otherwise panic("open: index out of range")).rawFolds.insert(t as Count, value: fold)
+		written().rawFolds.insert(t as Count, value: fold)
 	end 'setRawFold'
 
 	function boundLocals(f FuncID) returns borrowed FuncLocals throws Miss
-		var k = partCount()
-		while k > 0 'parts'
-			k = k - 1
-			if part(k).localsAt.isEmpty() then continue 'parts'
-			let at = try part(k).localsAt.get(f as Count) otherwise continue 'parts'
-			return part(k).funcLocalAt(at)
-		end 'parts'
-		throw Miss.notFound
+		return try latest(BoundLocalsColumn.field, key: f as Count)
 	end 'boundLocals'
 
 	export function receiverLocal(f FuncID) returns LocalID
@@ -584,65 +491,46 @@ export type ModuleTables
 	end 'paramLocal'
 
 	export function setReceiverLocal(mutates self, f FuncID, l LocalID)
-		let k = written()
-		let at = (try open.get(k) otherwise panic("open: index out of range")).localsFor(f)
-		(try open.get(k) otherwise panic("open: index out of range")).funcLocalAt(at).receiver = l
+		written().localBindings(f).receiver = l
 	end 'setReceiverLocal'
 
 	export function pushParamLocal(mutates self, f FuncID, l LocalID)
-		let k = written()
-		let at = (try open.get(k) otherwise panic("open: index out of range")).localsFor(f)
-		(try open.get(k) otherwise panic("open: index out of range")).funcLocalAt(at).params.push(l)
+		written().localBindings(f).params.push(l)
 	end 'pushParamLocal'
 
 	// forgetLocals drops the locals bound to the function f, whose body is to be checked again.
 	export function forgetLocals(mutates self, f FuncID)
-		let k = written()
-		let at = (try open.get(k) otherwise panic("open: index out of range")).localsFor(f)
-		(try open.get(k) otherwise panic("open: index out of range")).funcLocalAt(at).clear()
+		written().localBindings(f).clear()
 	end 'forgetLocals'
 
 	// memberDecl is the typealias that a check stage bound the type written Owner.member at node to, or the static let that an
 	// extension adds that it bound the value written so to.
 	export function memberDecl(node Count) returns DeclRef throws Miss
-		var k = partCount()
-		while k > 0 'parts'
-			k = k - 1
-			if part(k).memberDecls.isEmpty() then continue 'parts'
-			let declared = try part(k).memberDecls.copied(node) otherwise continue 'parts'
-			return declared
-		end 'parts'
-		throw Miss.notFound
+		return try latest(MemberDeclsColumn.field, key: node).clone()
 	end 'memberDecl'
 
 	export function hasMemberDecl(node Count) returns bool
-		var k = partCount()
-		while k > 0 'parts'
-			k = k - 1
-			if part(k).memberDecls.has(node) then return true
-		end 'parts'
-		return false
+		return anyPart(function(part TablesPart) gives part.memberDecls.has(node))
 	end 'hasMemberDecl'
 
 	export function bindMemberDecl(mutates self, node NodeID, consumes d DeclRef)
-		let k = written()
-		(try open.get(k) otherwise panic("open: index out of range")).memberDecls.insert(node as Count, value: d)
+		written().memberDecls.insert(node as Count, value: d)
 	end 'bindMemberDecl'
 
-	// composeParts is the node number of the composed parts whose brands are parts, adding them where the tables hold none
+	// composeParts is the node number of the composed parts whose brands are given, adding them where the tables hold none
 	// alike (composedIndex).
-	export function composeParts(mutates self, consumes parts BrandColumn) returns NodeID
+	export function composeParts(mutates self, consumes brands BrandColumn) returns NodeID
 		requireScratch("composedAt")
-		var hash = brandsHash(parts)
+		var hash = brandsHash(brands)
 		while true 'probe'
 			let slot = try composedAt.find(hash) otherwise break 'probe'
 			let held = composedAt.valueAt(slot)
-			if sameBrandings(self.composedBrands(held), b: parts) then return composedNode(held)
+			if sameBrandings(self.composedBrands(held), b: brands) then return composedNode(held)
 			hash = table.successor(hash)
 		end 'probe'
-		let k = written()
-		let number = composedNumber(phase, at: (try open.get(k) otherwise panic("open: index out of range")).composedParts.count())
-		(try open.get(k) otherwise panic("open: index out of range")).composedParts.push(parts)
+		let at = written().composedParts.count()
+		let number = composedNumber(phase, at: at)
+		written().composedParts.push(brands)
 		composedAt.insert(hash, value: number)
 		return composedNode(number)
 	end 'composeParts'
@@ -650,7 +538,7 @@ export type ModuleTables
 	// composedBrands are the brands of the composed parts of number (composedNumber).
 	function composedBrands(number Count) returns borrowed BrandColumn
 		if composedStage(number) >= partCount() then panic("ast: a read of the brands that a stage composes before it ran")
-		return part(composedStage(number)).composedPartsAt(composedPlace(number))
+		return parts.part(composedStage(number)).composedPartsAt(composedPlace(number))
 	end 'composedBrands'
 
 	export function partBrand(node NodeID, index Count) returns Brand throws Miss
@@ -659,25 +547,18 @@ export type ModuleTables
 			return try held.brand()
 		end 'composed'
 		let key = nodeWideKey(node as Count, low: index)
-		var k = partCount()
-		while k > 0 'parts'
-			k = k - 1
-			if part(k).partBrands.isEmpty() then continue 'parts'
-			return try part(k).partBrands.get(key) otherwise continue 'parts'
-		end 'parts'
-		throw Miss.notFound
+		return try latest(PartBrandsColumn.field, key: key)
 	end 'partBrand'
 
 	// setHomes is the list of the module's homes (ExtensionHome), in the order of the modules, which its aliases stage makes.
 	function setHomes(mutates self, consumes homes ExtensionHomeList)
-		let k = written()
-		(try open.get(k) otherwise panic("open: index out of range")).homes = homes
+		written().homes = homes
 	end 'setHomes'
 
 	// homeCount is how many homes the module has, and homeAt the one at index: none before its aliases stage made them.
 	export function homeCount() returns Count
 		if partCount() <= Phase.aliases.ordinal then return 0
-		return part(Phase.aliases.ordinal).homes.count()
+		return parts.part(Phase.aliases.ordinal).homes.count()
 	end 'homeCount'
 
 	export function hasHome(module diag.ModuleID) returns bool
@@ -695,57 +576,50 @@ export type ModuleTables
 	end 'homeIndex'
 
 	export function homeAt(index Count) returns borrowed ExtensionHome
-		return try part(Phase.aliases.ordinal).homes.get(index) otherwise panic("ModuleTables.homes: an index past the end")
+		return try parts.part(Phase.aliases.ordinal).homes.get(index) otherwise panic("ModuleTables.homes: an index past the end")
 	end 'homeAt'
 
 	// refuseExtension files what an extension of the module that an error refused may have given.
 	export function refuseExtension(mutates self, consumes refused RefusedExtension)
-		let k = written()
-		(try open.get(k) otherwise panic("open: index out of range")).refusedExtensions.push(refused)
+		written().refusedExtensions.push(refused)
 	end 'refuseExtension'
 
 	export function setPartBrand(mutates self, node NodeID, index Count, b Brand)
-		let k = written()
-		(try open.get(k) otherwise panic("open: index out of range")).partBrands.insert(nodeWideKey(node as Count, low: index), value: b)
+		written().partBrands.insert(nodeWideKey(node as Count, low: index), value: b)
 	end 'setPartBrand'
 
 	// forgetPartBrand drops the brand recorded for the part at index at node (setPartBrand).
 	export function forgetPartBrand(mutates self, node NodeID, index Count)
-		let k = written()
-		try (try open.get(k) otherwise panic("open: index out of range")).partBrands.remove(nodeWideKey(node as Count, low: index)) otherwise ignore
+		try written().partBrands.remove(nodeWideKey(node as Count, low: index)) otherwise ignore
 	end 'forgetPartBrand'
 
 	export function pushExtMethod(mutates self, consumes e ExtMethod)
-		let k = written()
-		(try open.get(k) otherwise panic("open: index out of range")).extMethods.push(e)
+		written().extMethods.push(e)
 	end 'pushExtMethod'
 
 	export function pushExtAlias(mutates self, consumes e ExtAlias)
-		let k = written()
-		(try open.get(k) otherwise panic("open: index out of range")).extAliases.push(e)
+		written().extAliases.push(e)
 	end 'pushExtAlias'
 
 	export function pushExtConform(mutates self, consumes e ExtConform)
-		let k = written()
-		(try open.get(k) otherwise panic("open: index out of range")).extConforms.push(e)
+		written().extConforms.push(e)
 	end 'pushExtConform'
 
 	export function pushExtGuard(mutates self, consumes g ExtGuard)
-		let k = written()
-		(try open.get(k) otherwise panic("open: index out of range")).extGuards.push(g)
+		written().extGuards.push(g)
 	end 'pushExtGuard'
 
 	export function extGuardCount() returns Count
 		var count = 0 as Count
 		for k in 0 upto partCount() 'parts'
-			count = try count + part(k).extGuards.count() otherwise panic("too many extensions")
+			count = try count + parts.part(k).extGuards.count() otherwise panic("too many extensions")
 		end 'parts'
 		return count
 	end 'extGuardCount'
 
 	export function extGuardAt(site NodeID) returns FuncID throws Miss
 		for k in 0 upto partCount() 'parts'
-			for guard in part(k).extGuards 'guards'
+			for guard in parts.part(k).extGuards 'guards'
 				if guard.site == site then return guard.fn
 			end 'guards'
 		end 'parts'
@@ -753,32 +627,26 @@ export type ModuleTables
 	end 'extGuardAt'
 
 	export function pushMemberNeedingWhere(mutates self, ord DeclOrdinal)
-		let k = written()
-		(try open.get(k) otherwise panic("open: index out of range")).membersNeedingWhere.push(ord)
+		written().membersNeedingWhere.push(ord)
 	end 'pushMemberNeedingWhere'
 
 	export function memberNeedsWhere(ord DeclOrdinal) returns bool
-		for k in 0 upto partCount() 'parts'
-			if part(k).membersNeedingWhere.contains(ord) then return true
-		end 'parts'
-		return false
+		return anyPart(function(part TablesPart) gives part.membersNeedingWhere.contains(ord))
 	end 'memberNeedsWhere'
 
 	export function pushAssociatedBound(mutates self, consumes b AssociatedRegionBound)
-		let k = written()
-		(try open.get(k) otherwise panic("open: index out of range")).associatedBounds.push(b)
+		written().associatedBounds.push(b)
 	end 'pushAssociatedBound'
 
 	export function pushMemberBound(mutates self, consumes b MemberRegionBound)
-		let k = written()
-		(try open.get(k) otherwise panic("open: index out of range")).pushMemberBound(b)
+		written().pushMemberBound(b)
 	end 'pushMemberBound'
 
 	// appendMemberBounds appends to out the region bounds that a call of method holds.
 	export function appendMemberBounds(method FuncID, mutates out MemberRegionBoundList)
 		for k in 0 upto partCount() 'parts'
-			if let slot = try part(k).memberBounds.find(method as Count) 'held'
-				out.append(part(k).memberBounds.valueAt(slot).clone())
+			if let slot = try parts.part(k).memberBounds.find(method as Count) 'held'
+				out.append(parts.part(k).memberBounds.valueAt(slot).clone())
 			end 'held'
 		end 'parts'
 	end 'appendMemberBounds'
@@ -786,8 +654,8 @@ export type ModuleTables
 	// holdsMemberBound is whether a call of method holds the bound that held writes at arg.
 	export function holdsMemberBound(method FuncID, arg TypeID, held MemberRegionBound) returns bool
 		for k in 0 upto partCount() 'parts'
-			let slot = try part(k).memberBounds.find(method as Count) otherwise continue 'parts'
-			for known in part(k).memberBounds.valueAt(slot) 'known'
+			let slot = try parts.part(k).memberBounds.find(method as Count) otherwise continue 'parts'
+			for known in parts.part(k).memberBounds.valueAt(slot) 'known'
 				if known.arg == arg and known.writesAs(held) then return true
 			end 'known'
 		end 'parts'
@@ -798,44 +666,41 @@ export type ModuleTables
 	// and each part's list, never an index running through every part, which would walk the parts for each entry: the lookups
 	// of every module that names this one read these lists.
 	export function extMethodsAt(k Count) returns borrowed ExtMethodList
-		return part(k).extMethods
+		return parts.part(k).extMethods
 	end 'extMethodsAt'
 
 	export function refusedExtensionsAt(k Count) returns borrowed RefusedExtensionList
-		return part(k).refusedExtensions
+		return parts.part(k).refusedExtensions
 	end 'refusedExtensionsAt'
 
 	export function extAliasesAt(k Count) returns borrowed ExtAliasList
-		return part(k).extAliases
+		return parts.part(k).extAliases
 	end 'extAliasesAt'
 
 	export function extConformsAt(k Count) returns borrowed ExtConformList
-		return part(k).extConforms
+		return parts.part(k).extConforms
 	end 'extConformsAt'
 
 	// memberDeclsAt are the declarations that the types and the values written Owner.member are bound to (memberDecl) that the
 	// part k holds, by node.
 	export function memberDeclsAt(k Count) returns borrowed NodeDeclMap
-		return part(k).memberDecls
+		return parts.part(k).memberDecls
 	end 'memberDeclsAt'
 
 	export function associatedBoundsAt(k Count) returns borrowed AssociatedRegionBoundList
-		return part(k).associatedBounds
+		return parts.part(k).associatedBounds
 	end 'associatedBoundsAt'
 
 	// holdsAssociatedBounds is whether a part holds an associated bound (associatedBoundsAt).
 	export function holdsAssociatedBounds() returns bool
-		for k in 0 upto partCount() 'parts'
-			if part(k).associatedBounds.count() > 0 then return true
-		end 'parts'
-		return false
+		return anyPart(function(part TablesPart) gives part.associatedBounds.count() > 0)
 	end 'holdsAssociatedBounds'
 
 	// conformanceHead is the head of the conformance of the type declared at ord to the interface iface that the aliases stage
 	// typed (ConformanceHead).
 	export function conformanceHead(ord DeclOrdinal, iface TypeID) returns TypeID throws Miss
 		for k in 0 upto partCount() 'parts'
-			for entry in part(k).heads 'heads'
+			for entry in parts.part(k).heads 'heads'
 				if entry.isOf(ord, asked: iface) then return entry.head
 			end 'heads'
 		end 'parts'
@@ -843,29 +708,21 @@ export type ModuleTables
 	end 'conformanceHead'
 
 	export function hasConformanceHead(ord DeclOrdinal, iface TypeID) returns bool
-		for k in 0 upto partCount() 'parts'
-			if part(k).heads.containsWhere(function(entry ConformanceHead) gives entry.isOf(ord, asked: iface)) then return true
-		end 'parts'
-		return false
+		return anyPart(function(part TablesPart) gives part.heads.containsWhere(function(entry ConformanceHead) gives entry.isOf(ord, asked: iface)))
 	end 'hasConformanceHead'
 
 	export function pushConformanceHead(mutates self, consumes h ConformanceHead)
-		let k = written()
-		(try open.get(k) otherwise panic("open: index out of range")).heads.push(h)
+		written().heads.push(h)
 	end 'pushConformanceHead'
 
 	// sendIsGeneric is whether the error of the send of the message of the service declared at service is generic.
 	export function sendIsGeneric(service DeclOrdinal, message String) returns bool
 		let key = genericSendKey(service, message: message)
-		for k in 0 upto partCount() 'parts'
-			if part(k).genericSends.has(key) then return true
-		end 'parts'
-		return false
+		return anyPart(function(part TablesPart) gives part.genericSends.has(key))
 	end 'sendIsGeneric'
 
 	export function noteGenericSend(mutates self, service DeclOrdinal, message String)
-		let k = written()
-		(try open.get(k) otherwise panic("open: index out of range")).genericSends.insert(genericSendKey(service, message: message), value: true)
+		written().genericSends.insert(genericSendKey(service, message: message), value: true)
 	end 'noteGenericSend'
 end 'ModuleTables'
 
@@ -881,6 +738,8 @@ function genericSendKey(service DeclOrdinal, message String) returns String
 end 'genericSendKey'
 
 typealias GenericSends = table.StringMap with bool
+
+typealias PartTest = function(TablesPart) returns bool
 
 typealias TablesParts = Array with TablesPart
 
@@ -974,11 +833,11 @@ type TablesPart
 		table.setPadded(declFuncs, at: ord as Count, value: f, filler: noFunc)
 	end 'setDeclFunc'
 
-	function localsFor(mutates self, f FuncID) returns Count
+	function localBindings(mutates self, f FuncID) returns borrowed FuncLocals
 		let at = table.placeFor(localsAt, key: f as Count, fresh: funcLocals.count())
 		if at == funcLocals.count() then funcLocals.push(FuncLocals.new())
-		return at
-	end 'localsFor'
+		return funcLocalAt(at)
+	end 'localBindings'
 
 	// typesDecl and makesFunc are whether the part records a type or a function for the declaration at the ordinal at.
 	function typesDecl(at Count) returns bool

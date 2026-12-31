@@ -1,0 +1,44 @@
+test 'module columns override the visible value and keep refusals from any visible stage'
+	let node = 1 as NodeID
+	let ordinal = 0 as DeclOrdinal
+	let first = 1 as TypeID
+	let later = 2 as TypeID
+	var tables = ModuleTables.new()
+	tables.phase = Phase.declare.ordinal
+	tables.setParamType(node, t: first)
+	tables.refuseDecl(ordinal)
+	tables.refuseDecl(ordinal)
+	tables.phase = Phase.bodies.ordinal
+	tables.setParamType(node, t: later)
+	tables.seal(Phase.bodies.ordinal)
+	tables.refuseMember(node)
+	let early = tables.viewOf(Phase.verify.ordinal)
+	if (try early.paramType(node) otherwise panic("the declaration is missing")) != first then panic("an open part was shared")
+	if early.memberRefused(node) then panic("a refusal from an open part was shared")
+	if not early.declRefused(ordinal) then panic("a refusal from a sealed part is missing")
+	expectCount(early.parts.part(Phase.declare.ordinal).refusedDecls.count(), expected: 1, label: "declaration refusals")
+	if (try tables.paramType(node) otherwise panic("the override is missing")) != later then panic("an override was ignored")
+	tables.sealWritten()
+	let full = tables.viewOf(Phase.verify.ordinal)
+	if (try full.paramType(node) otherwise panic("the sealed value is missing")) != later then panic("the first value won")
+	if not full.declRefused(ordinal) or not full.memberRefused(node) then panic("a refusal was lost")
+end 'module columns override the visible value and keep refusals from any visible stage'
+
+test 'a function slot keeps later lists writable while sharing the stages waited on'
+	let module = 0 as diag.ModuleID
+	let slot = moduleSlot(module)
+	var funcs = FuncSlot.make(slot)
+	funcs.phase = Phase.declare.ordinal
+	let first = allocFunc(funcs, module: module, f: FuncEntry.make("first", visibility: "", module: module, nodeID: 0 as NodeID))
+	funcs.phase = Phase.bodies.ordinal
+	let later = allocFunc(funcs, module: module, f: FuncEntry.make("later", visibility: "", module: module, nodeID: 0 as NodeID))
+	funcs.seal(Phase.bodies.ordinal)
+	let seen = FuncSlot.seen(slot, lists: funcListsSeen(funcs, waited: Phase.bodies.ordinal))
+	let beside = funcs.beside()
+	replaceFunc(funcs, f: later, entry: FuncEntry.make("replacement", visibility: "", module: module, nodeID: 0 as NodeID))
+	expectCount(seen.listLength(Phase.bodies.ordinal), expected: 0, label: "unwaited functions")
+	expectCount(seen.listLength(Phase.constants.ordinal), expected: 0, label: "empty stage")
+	table.assertEqStr(seen.entryIn(Phase.declare.ordinal, index: handleIndex(first as Count)).name, expected: "first", label: "shared declaration")
+	table.assertEqStr(beside.entryIn(Phase.bodies.ordinal, index: handleIndex(later as Count)).name, expected: "later", label: "frozen copy")
+	table.assertEqStr(funcs.openEntry(later).name, expected: "replacement", label: "holder's list")
+end 'a function slot keeps later lists writable while sharing the stages waited on'

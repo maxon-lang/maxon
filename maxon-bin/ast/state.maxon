@@ -281,16 +281,16 @@ export type ModuleHome
 		var later = ModuleLater.cacheLoad(r)
 		if not later.basis.equals(basis) then throw BasisFault.otherBasis(record.path.clone(), key: key.hex())
 		holdToBasisEnd(self)
-		types.sealed.append(exchange(later.typeSealed, value: SealedTypeLists.create(0)))
-		types.lists = exchange(later.typeOpen, value: TypeEntryLists.create(0))
+		types.parts.sealed.append(exchange(later.typeSealed, value: SealedTypeLists.create(0)))
+		types.parts.open = exchange(later.typeOpen, value: TypeEntryLists.create(0))
 		types.shells.append(exchange(later.shells, value: ShellList.create(0)))
 		types.phase = later.typePhase
 		indexOwnShapes(types, first: basisEnd.ordinal)
-		funcs.sealed.append(exchange(later.funcSealed, value: SealedFuncLists.create(0)))
-		funcs.lists = exchange(later.funcOpen, value: FuncEntryLists.create(0))
+		funcs.parts.sealed.append(exchange(later.funcSealed, value: SealedFuncLists.create(0)))
+		funcs.parts.open = exchange(later.funcOpen, value: FuncEntryLists.create(0))
 		funcs.phase = later.funcPhase
-		tables.sealed.append(exchange(later.tablesSealed, value: SealedTablesParts.create(0)))
-		tables.open = exchange(later.tablesOpen, value: TablesParts.create(0))
+		tables.parts.sealed.append(exchange(later.tablesSealed, value: SealedTablesParts.create(0)))
+		tables.parts.open = exchange(later.tablesOpen, value: TablesParts.create(0))
 		tables.phase = later.tablesPhase
 		var tree = exchange(later.tree, value: Tree.new(module, text: "", lineTable: LineTable.empty()))
 		tree.text = record.tree.text.clone()
@@ -309,13 +309,13 @@ export type ModuleHome
 		if entries.isEmpty() then return
 		types.requireScratch("shapeIndex")
 		let list = segmentList(basisEnd.ordinal, kind: shapeTypes)
-		if list >= types.sealed.count() then panic("ast: module {module} takes types of other modules before its bodies ended")
-		var grown = thaw(share(types.sealed.get(list)))
+		let original = try types.parts.sealed.get(list) otherwise panic("ast: module {module} takes types of other modules before its bodies ended")
+		var grown = thaw(share(original))
 		for entry in entries 'entries'
 			types.shapeIndex.repoint(entry.id as Count, place: handleWord(types.slot, list: list, index: grown.count()))
 			grown.push(entry.clone())
 		end 'entries'
-		types.sealed.set(list, value: freeze(grown))
+		table.setItemAt(types.parts.sealed, at: list, value: freeze(grown))
 	end 'holdShapes'
 
 	// adoptShapes has the module's slot hold every type that the home names, and those that held took of what else is kept with it,
@@ -355,9 +355,9 @@ end 'BasisFault'
 // holdToBasisEnd stops the compile where the sealed lists and parts of home are not those of its stages up to its constants,
 // the one boundary at which a checked state is split from its basis.
 function holdToBasisEnd(home ModuleHome)
-	holdSealedCount(home.types.sealed.count(), boundary: segmentList(basisEnd.ordinal, kind: nominalTypes), what: "type lists")
-	holdSealedCount(home.funcs.sealed.count(), boundary: basisEnd.ordinal, what: "function lists")
-	holdSealedCount(home.tables.sealed.count(), boundary: basisEnd.ordinal, what: "parts of the tables")
+	holdSealedCount(home.types.parts.sealed.count(), boundary: segmentList(basisEnd.ordinal, kind: nominalTypes), what: "type lists")
+	holdSealedCount(home.funcs.parts.sealed.count(), boundary: basisEnd.ordinal, what: "function lists")
+	holdSealedCount(home.tables.parts.sealed.count(), boundary: basisEnd.ordinal, what: "parts of the tables")
 end 'holdToBasisEnd'
 
 function holdSealedCount(count Count, boundary Count, what String)
@@ -411,7 +411,7 @@ type ModuleBasis
 		for shell in home.types.shells 'shells'
 			if shell.stage < basisEnd.ordinal then shells.push(shell.clone())
 		end 'shells'
-		return ModuleBasis{typeLists: home.types.sealed.clone(), shells: shells, funcLists: home.funcs.sealed.clone(), instances: instancesOf(home.funcs, first: basisEnd.ordinal), tables: home.tables.sealed.clone(), tree: share(home.record.tree)}
+		return ModuleBasis{typeLists: home.types.parts.sealed.clone(), shells: shells, funcLists: home.funcs.parts.sealed.clone(), instances: instancesOf(home.funcs, first: basisEnd.ordinal), tables: home.tables.parts.sealed.clone(), tree: share(home.record.tree)}
 	end 'of'
 end 'ModuleBasis'
 
@@ -450,22 +450,16 @@ export type ModuleLater
 		home.types.requireScratch("shells")
 		let typeLists = segmentList(basisEnd.ordinal, kind: nominalTypes)
 		var typeSealed = SealedTypeLists.create(0)
-		for l in typeLists upto home.types.sealed.count() 'typeSealed'
-			typeSealed.push(freeze(TypeEntryList.create(0)) if l mod listsPerSegment == shapeTypes else share(home.types.sealed.get(l)))
+		for l in typeLists upto home.types.parts.sealed.count() 'typeSealed'
+			typeSealed.push(freeze(TypeEntryList.create(0)) if l mod listsPerSegment == shapeTypes else share(table.itemAt(home.types.parts.sealed, at: l)))
 		end 'typeSealed'
 		var shells = ShellList.create(0)
 		for shell in home.types.shells 'shells'
 			if shell.stage >= basisEnd.ordinal then shells.push(shell.clone())
 		end 'shells'
-		var funcSealed = SealedFuncLists.create(0)
-		for l in basisEnd.ordinal upto home.funcs.sealed.count() 'funcSealed'
-			funcSealed.push(share(home.funcs.sealed.get(l)))
-		end 'funcSealed'
-		var tablesSealed = SealedTablesParts.create(0)
-		for k in basisEnd.ordinal upto home.tables.sealed.count() 'tablesSealed'
-			tablesSealed.push(share(home.tables.sealed.get(k)))
-		end 'tablesSealed'
-		return ModuleLater{typeSealed: typeSealed, typeOpen: home.types.lists.clone(), shells: shells, typePhase: home.types.phase, funcSealed: funcSealed, funcOpen: home.funcs.lists.clone(), instances: FuncInstances.create(0), funcPhase: home.funcs.phase, tablesSealed: tablesSealed, tablesOpen: home.tables.open.clone(), tablesPhase: home.tables.phase, tree: thaw(home.record.tree), typing: share(home.typing), basis: basis.clone(), kept: KeptParts.of(home, reads: reads), targetReads: home.record.targetReads.clone()}
+		let funcSealed = home.funcs.parts.shared(home.funcs.parts.sealed.count(), from: basisEnd.ordinal)
+		let tablesSealed = home.tables.parts.shared(home.tables.parts.sealed.count(), from: basisEnd.ordinal)
+		return ModuleLater{typeSealed: typeSealed, typeOpen: home.types.parts.open.clone(), shells: shells, typePhase: home.types.phase, funcSealed: funcSealed, funcOpen: home.funcs.parts.open.clone(), instances: FuncInstances.create(0), funcPhase: home.funcs.phase, tablesSealed: tablesSealed, tablesOpen: home.tables.parts.open.clone(), tablesPhase: home.tables.phase, tree: thaw(home.record.tree), typing: share(home.typing), basis: basis.clone(), kept: KeptParts.of(home, reads: reads), targetReads: home.record.targetReads.clone()}
 	end 'of'
 end 'ModuleLater'
 
@@ -488,7 +482,7 @@ type WholeHome
 
 	static function of(home ModuleHome) returns WholeHome
 		home.types.requireScratch("shells")
-		return WholeHome{typeSealed: home.types.sealed.clone(), typeOpen: home.types.lists.clone(), shells: home.types.shells.clone(), funcSealed: home.funcs.sealed.clone(), funcOpen: home.funcs.lists.clone(), instances: instancesOf(home.funcs, first: Phase.project.ordinal), tablesSealed: home.tables.sealed.clone(), tablesOpen: home.tables.open.clone(), resolution: share(home.resolution), tree: share(home.record.tree), typing: share(home.typing), causes: home.typing.partyCauses.clone()}
+		return WholeHome{typeSealed: home.types.parts.sealed.clone(), typeOpen: home.types.parts.open.clone(), shells: home.types.shells.clone(), funcSealed: home.funcs.parts.sealed.clone(), funcOpen: home.funcs.parts.open.clone(), instances: instancesOf(home.funcs, first: Phase.project.ordinal), tablesSealed: home.tables.parts.sealed.clone(), tablesOpen: home.tables.parts.open.clone(), resolution: share(home.resolution), tree: share(home.record.tree), typing: share(home.typing), causes: home.typing.partyCauses.clone()}
 	end 'of'
 end 'WholeHome'
 
@@ -506,7 +500,7 @@ type TypedHome
 
 	static function of(home ModuleHome) returns TypedHome
 		home.types.requireScratch("shells")
-		return TypedHome{typeSealed: home.types.sealed.clone(), typeOpen: home.types.lists.clone(), shells: home.types.shells.clone(), funcSealed: home.funcs.sealed.clone(), funcOpen: home.funcs.lists.clone(), tablesSealed: home.tables.sealed.clone(), tablesOpen: home.tables.open.clone(), typing: share(home.typing), causes: home.typing.partyCauses.clone()}
+		return TypedHome{typeSealed: home.types.parts.sealed.clone(), typeOpen: home.types.parts.open.clone(), shells: home.types.shells.clone(), funcSealed: home.funcs.parts.sealed.clone(), funcOpen: home.funcs.parts.open.clone(), tablesSealed: home.tables.parts.sealed.clone(), tablesOpen: home.tables.parts.open.clone(), typing: share(home.typing), causes: home.typing.partyCauses.clone()}
 	end 'of'
 end 'TypedHome'
 
@@ -547,8 +541,8 @@ export function putHome(mutates p Project, consumes home ModuleHome)
 	var record = exchange(held.record, value: Module.new(held.module, path: "", files: FileSpanList.create(0)))
 	record.tables = exchange(held.tables, value: ModuleTables.lentOut())
 	p.setModule(m, record: record)
-	p.types.setSlot(slot, slot: exchange(held.types, value: TypeSlot.none()))
-	p.funcs.setSlot(slot, slot: exchange(held.funcs, value: FuncSlot.none()))
+	_ = exchange(p.types.slotToChange(slot), value: exchange(held.types, value: TypeSlot.none()))
+	_ = exchange(p.funcs.slotToChange(slot), value: exchange(held.funcs, value: FuncSlot.none()))
 	p.setResolution(m, resolution: exchange(held.resolution, value: freeze(Resolution.new(held.module))))
 	p.placeTyping(m, typing: exchange(held.typing, value: freeze(Typing.new(held.module))))
 end 'putHome'
@@ -1016,9 +1010,13 @@ type TaskView
 		end 'from'
 	end 'typingAt'
 
+	function slotPlace(slot Count) returns borrowed ViewPlace
+		if mixesVersions() then panic("ast: {reader} reads a slot of a compile that holds two versions of a module")
+		return placeOf(self, slot: slot)
+	end 'slotPlace'
+
 	function typeSlotAt(slot Count) returns borrowed TypeSlot
-		if mixesVersions() then panic("ast: {reader} reads a type of a compile that holds two versions of a module")
-		let place = placeOf(self, slot: slot)
+		let place = slotPlace(slot)
 		match place.from 'from'
 			kept then return base.project.types.slotAt(place.at)
 			held then return base.noTypes
@@ -1027,8 +1025,7 @@ type TaskView
 	end 'typeSlotAt'
 
 	function funcSlotAt(slot Count) returns borrowed FuncSlot
-		if mixesVersions() then panic("ast: {reader} reads a function of a compile that holds two versions of a module")
-		let place = placeOf(self, slot: slot)
+		let place = slotPlace(slot)
 		match place.from 'from'
 			kept then return base.project.funcs.slotAt(place.at)
 			held then return base.noFuncs
@@ -1216,7 +1213,7 @@ end 'lendProject'
 function indexShapes(mutates p Project)
 	var shared = exchange(p.types.slotToChange(sharedSlot), value: TypeSlot.none())
 	importEveryShape(shared, reads: p.types, inputs: Inputs.new())
-	p.types.setSlot(sharedSlot, slot: shared)
+	_ = exchange(p.types.slotToChange(sharedSlot), value: shared)
 end 'indexShapes'
 
 // makeType makes a nominal type that module declares from work outside the tasks of a compile, which holds no slot of the
@@ -1278,43 +1275,27 @@ export function freezePrefix(mutates p Project)
 		typings.push(t)
 	end 'typings'
 	p.prefix = freeze(ProjectPrefix.make(modules, resolutions: resolutions, typings: typings))
-	freezeTypePrefix(p.types)
-	freezeFuncPrefix(p.funcs)
+	freezeSlots(p.types.slots, prefix: p.types.prefix)
+	freezeSlots(p.funcs.slots, prefix: p.funcs.prefix)
 end 'freezePrefix'
 
-function freezeTypePrefix(mutates tt TypeTable)
-	var kept = TypeSlots.create(0)
-	if tt.prefix.count() > 0 then kept = thaw(exchange(tt.prefix, value: freeze(TypeSlots.create(0))))
-	var shared = exchange(try tt.slots.get(0) otherwise panic("TypeTable.slots: sharedSlot missing"), value: TypeSlot.none())
+function freezeSlots(mutates slots Array with S, mutates prefix frozen with (Array with S)) uses S where S implements SealedSlot and Copyable and Droppable
+	var kept as Array with S
+	kept = Array.create(0)
+	if prefix.count() > 0 then kept = thaw(exchange(prefix, value: freeze(Array.create(0))))
+	var shared = try slots.remove(sharedSlot) otherwise panic("ast: sharedSlot missing")
 	shared.seal(shared.listCount())
-	for i in 1 upto tt.slots.count() 'slots'
-		var s = exchange(tt.slots.get(i), value: TypeSlot.none())
-		s.seal(s.listCount())
-		s.clearScratch()
-		kept.push(s)
+	for i in 0 upto slots.count() 'slots'
+		let n = slots.get(i).listCount()
+		slots.get(i).seal(n)
+		slots.get(i).clearScratch()
 	end 'slots'
-	var next = TypeSlots.create(0)
+	var next as Array with S
+	next = Array.create(0)
 	next.push(shared)
-	tt.slots = next
-	tt.prefix = freeze(kept)
-end 'freezeTypePrefix'
-
-function freezeFuncPrefix(mutates ft FuncTable)
-	var kept = FuncSlots.create(0)
-	if ft.prefix.count() > 0 then kept = thaw(exchange(ft.prefix, value: freeze(FuncSlots.create(0))))
-	var shared = exchange(try ft.slots.get(0) otherwise panic("FuncTable.slots: sharedSlot missing"), value: FuncSlot.none())
-	shared.seal(shared.listCount())
-	for i in 1 upto ft.slots.count() 'slots'
-		var s = exchange(ft.slots.get(i), value: FuncSlot.none())
-		s.seal(s.listCount())
-		s.clearScratch()
-		kept.push(s)
-	end 'slots'
-	var next = FuncSlots.create(0)
-	next.push(shared)
-	ft.slots = next
-	ft.prefix = freeze(kept)
-end 'freezeFuncPrefix'
+	kept.append(exchange(slots, value: next))
+	prefix = freeze(kept)
+end 'freezeSlots'
 
 // mergePrefix replaces each module in p's frozen prefix where keeps holds true with the matching module from from, leaving
 // the combined prefix frozen. Used when a later target's check keeps target-invariant shared library modules from the first target.

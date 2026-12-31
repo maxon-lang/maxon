@@ -1566,11 +1566,8 @@ export type TypeSlot implements SealedSlot
 	var slot as Count
 	// The entries are by segment: at the list nominalTypes of a segment the nominal types whose entries its stage completes,
 	// in the order they were made, and at shapeTypes the structural types its stage made or took from a slot it read
-	// (segmentList). sealed are the lists of the segments that are complete, frozen when their stage ended, so that a task
-	// that waited on the stage shares them; lists are the ones after them, which the task holding the slot may still write:
-	// the list at l is lists[l - sealed.count()].
-	var sealed as Array with frozen with TypeEntryList
-	var lists as TypeEntryLists
+	// (segmentList). A task shares the lists of the stages it waited on.
+	var parts as StagedParts with TypeEntryList
 	// phase is the segment the task that holds the slot writes: the segments before it are complete.
 	var phase as Count
 	// shapeIndex finds, by handle, the shapes of the slot and those of the slots it reads that the stages its tasks waited
@@ -1595,16 +1592,17 @@ export type TypeSlot implements SealedSlot
 	var scratchCleared as bool
 
 	static function make(slot Count) returns TypeSlot
-		var lists = TypeEntryLists.create(0)
-		lists.push(TypeEntryList.create(0))
-		lists.push(TypeEntryList.create(0))
-		return TypeSlot{slot: slot, sealed: Array.create(0), lists: lists, phase: Phase.builtins.ordinal, shapeIndex: ShapeIndex.new(), reads: SlotList.create(0), imported: SlotList.create(0), shells: ShellList.create(0), layouts: LayoutViews.create(0), carriesFunctionCache: table.IntMap.new(), holdsBorrowCache: table.IntMap.new(), scratchCleared: false}
+		var held = TypeSlot.none()
+		held.slot = slot
+		held.shapeIndex = ShapeIndex.new()
+		held.parts.fill(listsPerSegment, empty: TypeEntryList.create(0))
+		return held
 	end 'make'
 
 	// none is the slot of no module: what the project's table holds in place of a slot that a task holds, and what work that
 	// makes no type holds, which reads every slot in the project's table.
 	export static function none() returns TypeSlot
-		return TypeSlot{slot: noneSlot, sealed: Array.create(0), lists: TypeEntryLists.create(0), phase: Phase.builtins.ordinal, shapeIndex: ShapeIndex.empty(), reads: SlotList.create(0), imported: SlotList.create(0), shells: ShellList.create(0), layouts: LayoutViews.create(0), carriesFunctionCache: table.IntMap.new(), holdsBorrowCache: table.IntMap.new(), scratchCleared: false}
+		return TypeSlot{slot: noneSlot, parts: StagedParts.new(), phase: Phase.builtins.ordinal, shapeIndex: ShapeIndex.empty(), reads: SlotList.create(0), imported: SlotList.create(0), shells: ShellList.create(0), layouts: LayoutViews.create(0), carriesFunctionCache: table.IntMap.new(), holdsBorrowCache: table.IntMap.new(), scratchCleared: false}
 	end 'none'
 
 	function clearScratch(mutates self)
@@ -1639,7 +1637,7 @@ export type TypeSlot implements SealedSlot
 	static function seen(slot Count, consumes lists Array with frozen with TypeEntryList) returns TypeSlot
 		var view = TypeSlot.none()
 		view.slot = slot
-		view.sealed = lists
+		view.parts.sealed = lists
 		return view
 	end 'seen'
 
@@ -1647,7 +1645,7 @@ export type TypeSlot implements SealedSlot
 	// what it makes and measures is its own.
 	function beside() returns TypeSlot
 		requireScratch("shapeIndex")
-		return TypeSlot{slot: slot, sealed: sealed.clone(), lists: lists.clone(), phase: phase, shapeIndex: shapeIndex.clone(), reads: reads.clone(), imported: imported.clone(), shells: ShellList.create(0), layouts: LayoutViews.create(0), carriesFunctionCache: table.IntMap.new(), holdsBorrowCache: table.IntMap.new(), scratchCleared: false}
+		return TypeSlot{slot: slot, parts: parts.clone(), phase: phase, shapeIndex: shapeIndex.clone(), reads: reads.clone(), imported: imported.clone(), shells: ShellList.create(0), layouts: LayoutViews.create(0), carriesFunctionCache: table.IntMap.new(), holdsBorrowCache: table.IntMap.new(), scratchCleared: false}
 	end 'beside'
 
 	// readFrom makes slots the slots the slot reads besides its own and sharedSlot: what its index found of the slots that
@@ -1667,41 +1665,21 @@ export type TypeSlot implements SealedSlot
 
 	// listCount is how many lists the slot has, sealed and open.
 	function listCount() returns Count
-		return sealed.count() + lists.count()
+		return parts.count()
 	end 'listCount'
 
 	// listLength is how many entries the list l holds, none for a list past the slot's.
 	function listLength(l Count) returns Count
-		let n = sealed.count()
-		if l < n then return sealed.get(l).count()
 		if l >= listCount() then return 0
-		return (try lists.get(l - n) otherwise panic("lists: index out of range")).count()
+		return parts.part(l).count()
 	end 'listLength'
 
-	// entryIn is the entry at index of the list l.
 	function entryIn(l Count, index Count) returns borrowed TypeEntry
-		let n = sealed.count()
-		if l < n then return try sealed.get(l).get(index) otherwise panic("sealed: index out of range")
-		return try lists.get(l - n).get(index) otherwise panic("lists: index out of range")
+		return try parts.part(l).get(index) otherwise panic("ast: an entry past the end of a type list")
 	end 'entryIn'
 
-	// seal freezes the lists before upTo, which are complete, making the lists before it that the slot has none of yet.
 	function seal(mutates self, upTo Count)
-		if upTo <= sealed.count() then return
-		let n = upTo - sealed.count()
-		var rest = TypeEntryLists.create(0)
-		for i in 0 upto lists.count() 'lists'
-			let entries = exchange(lists.get(i), value: TypeEntryList.create(0))
-			if i < n 'complete'
-				sealed.push(freeze(entries))
-			end 'complete' else 'open'
-				rest.push(entries)
-			end 'open'
-		end 'lists'
-		while sealed.count() < upTo 'empty'
-			sealed.push(freeze(TypeEntryList.create(0)))
-		end 'empty'
-		lists = rest
+		parts.seal(upTo, empty: TypeEntryList.create(0))
 	end 'seal'
 
 	// openEntry is the entry of the type t, which a task writes: one of the slot it holds, of the segment it writes or of a
@@ -1710,16 +1688,9 @@ export type TypeSlot implements SealedSlot
 	export function openEntry(t TypeID) returns borrowed TypeEntry
 		var h = t as Count
 		if (h and structuralBit) != 0 then h = heldShapePlace(self, word: h)
-		requireHeld(slot, slot: handleSlot(h))
-		let list = handleList(h)
-		requireOpen(slot, phase: phase, segment: list / listsPerSegment)
-		let open = try list - sealed.count() otherwise panic("an entry of list {list} of slot {slot} is written after its segment was sealed")
-		return try lists.get(open).get(handleIndex(h)) otherwise panic("the entry of a type is not in its slot's open list {open}")
+		let open = writableList(h, slot: slot, phase: phase, segment: handleList(h) / listsPerSegment, sealed: parts.sealed.count())
+		return try parts.openAt(open).get(handleIndex(h)) otherwise panic("the entry of a type is not in its slot's open list {open}")
 	end 'openEntry'
-
-	function listAt(at Count) returns borrowed TypeEntryList
-		return try lists.get(at) otherwise panic("TypeSlot.lists: an index past the end")
-	end 'listAt'
 
 	function layoutView(at Count) returns borrowed LayoutView
 		return try layouts.get(at) otherwise panic("TypeSlot.layouts: an index past the end")
@@ -1754,6 +1725,25 @@ end 'Shell'
 
 typealias ShellList = Array with Shell
 
+function storedSlot(slots Array with S, prefix frozen with (Array with S), at Count) uses S returns borrowed S
+	if at == sharedSlot then return table.itemAt(slots, at: sharedSlot)
+	let n = prefix.count()
+	if at <= n then return prefix.get(at - 1)
+	return table.itemAt(slots, at: at - n)
+end 'storedSlot'
+
+function writableSlot(at Count, views TaskViews, prefixCount Count) returns Count
+	if views.count() > 0 then panic("ast: a task's view of the tables was asked to change slot {at}")
+	if at == sharedSlot then return sharedSlot
+	if at <= prefixCount then panic("ast: slot {at} is in the frozen prefix")
+	return at - prefixCount
+end 'writableSlot'
+
+function visibleSlotCount(views TaskViews, stored Count) returns Count
+	if views.count() > 0 then return viewSlots(views.get(0).base.compiled)
+	return stored
+end 'visibleSlotCount'
+
 export type TypeTable
 	// prefix holds the frozen read-only slots 1 ..< 1 + prefix.count() of kept modules.
 	var prefix as frozen with TypeSlots
@@ -1765,7 +1755,7 @@ export type TypeTable
 
 	export static function new() returns TypeTable
 		var shared = TypeSlot.make(sharedSlot)
-		shared.listAt(nominalTypes).push(TypeEntry.make(TypeKind.invalid, name: "<invalid>"))
+		shared.parts.openAt(nominalTypes).push(TypeEntry.make(TypeKind.invalid, name: "<invalid>"))
 		var slots = TypeSlots.create(0)
 		slots.push(shared)
 		return TypeTable{prefix: freeze(TypeSlots.create(0)), slots: slots, kinds: TypeKind.allCases, views: TaskViews.create(0)}
@@ -1781,35 +1771,16 @@ export type TypeTable
 
 	function slotAt(at Count) returns borrowed TypeSlot
 		if views.count() > 0 then return views.get(0).typeSlotAt(at)
-		if at == sharedSlot then return try slots.get(0) otherwise panic("TypeTable.slots: an index past the end")
-		let n = prefix.count()
-		if at <= n then return prefix.get(at - 1)
-		return try slots.get(at - n) otherwise panic("TypeTable.slots: an index past the end")
+		return storedSlot(slots, prefix: prefix, at: at)
 	end 'slotAt'
 
-	// slotToChange is the one write path to a slot: a task's view reads its slots out of frozen products.
 	function slotToChange(mutates self, at Count) returns borrowed TypeSlot
-		if views.count() > 0 then panic("TypeTable.slotToChange: a task's view of the tables was asked to change slot {at}")
-		if at == sharedSlot then return try slots.get(0) otherwise panic("TypeTable.slots: an index past the end")
-		let n = prefix.count()
-		if at <= n then panic("TypeTable.slotToChange: slot {at} is in the frozen prefix")
-		return try slots.get(at - n) otherwise panic("TypeTable.slots: an index past the end")
+		let i = writableSlot(at, views: views, prefixCount: prefix.count())
+		return try slots.get(i) otherwise panic("TypeTable.slots: an index past the end")
 	end 'slotToChange'
 
-	function setSlot(mutates self, at Count, consumes slot TypeSlot)
-		if views.count() > 0 then panic("TypeTable.setSlot: a task's view of the tables was asked to change slot {at}")
-		if at == sharedSlot 'shared'
-			try slots.set(0, value: slot) otherwise panic("TypeTable.slots: an index past the end")
-			return
-		end 'shared'
-		let n = prefix.count()
-		if at <= n then panic("TypeTable.setSlot: slot {at} is in the frozen prefix")
-		try slots.set(at - n, value: slot) otherwise panic("TypeTable.slots: an index past the end")
-	end 'setSlot'
-
 	function slotCount() returns Count
-		if views.count() > 0 then return viewSlots(views.get(0).base.compiled)
-		return slots.count() + prefix.count()
+		return visibleSlotCount(views, stored: slots.count() + prefix.count())
 	end 'slotCount'
 end 'TypeTable'
 
@@ -1908,6 +1879,13 @@ function requireOpen(slot Count, phase Count, segment Count)
 		panic("an entry of segment {segment} of slot {slot} is written by the task of segment {phase}, after the stage that completes it ended")
 	end 'complete'
 end 'requireOpen'
+
+function writableList(h Count, slot Count, phase Count, segment Count, sealed Count) returns Count
+	requireHeld(slot, slot: handleSlot(h))
+	requireOpen(slot, phase: phase, segment: segment)
+	let list = handleList(h)
+	return try list - sealed otherwise panic("an entry of list {list} of slot {slot} is written after its segment was sealed")
+end 'writableList'
 
 // visibleRefusal is why reader may not read the entry at index of list of slot, which the view of the products of the stages
 // it waited on holds count of. It returns where reader may: an entry past them is one that a stage it did not wait on made.
@@ -2068,21 +2046,19 @@ function shapePlace(tt TypeSlot, reads TypeTable, word Count) returns Count
 	return try findShape(tt, reads: reads, word: word) otherwise panic("the structural type {word} is in none of the slots that slot {tt.slot} reads")
 end 'shapePlace'
 
-// openList is the index in tt.lists of the list of kind of segment of the slot tt, made with the lists before it where the
+// openList is the index in tt.parts.open of the list of kind of segment of the slot tt, made with the lists before it where the
 // slot has none yet.
 function openList(mutates tt TypeSlot, segment Count, kind Count) returns Count
 	requireOpen(tt.slot, phase: tt.phase, segment: segment)
 	let whole = segmentList(table.successor(segment), kind: nominalTypes)
-	while tt.listCount() < whole 'room'
-		tt.lists.push(TypeEntryList.create(0))
-	end 'room'
-	return try segmentList(segment, kind: kind) - tt.sealed.count() otherwise panic("a list of slot {tt.slot} is written after its segment was sealed")
+	if tt.listCount() < whole then tt.parts.fill(whole, empty: TypeEntryList.create(0))
+	return try segmentList(segment, kind: kind) - tt.parts.sealed.count() otherwise panic("a list of slot {tt.slot} is written after its segment was sealed")
 end 'openList'
 
-// openHandle is the handle of the next entry of the list at open in tt.lists.
+// openHandle is the handle of the next entry of the list at open in tt.parts.open.
 function openHandle(tt TypeSlot, open Count) returns Count
-	let list = try tt.sealed.count() + open otherwise panic("more lists than memory")
-	return handleWord(tt.slot, list: list, index: tt.listAt(open).count())
+	let list = try tt.parts.sealed.count() + open otherwise panic("more lists than memory")
+	return handleWord(tt.slot, list: list, index: tt.parts.openAt(open).count())
 end 'openHandle'
 
 // allocType makes a nominal type that module declares, in the slot tt, which is its module's, and in the segment its task
@@ -2110,7 +2086,7 @@ end 'allocTypeIn'
 function pushEntry(mutates tt TypeSlot, open Count, consumes e TypeEntry, id TypeID)
 	var copyE = e
 	copyE.id = id
-	tt.listAt(open).push(copyE)
+	tt.parts.openAt(open).push(copyE)
 end 'pushEntry'
 
 // allocShape makes the structural type of word in the shapes of the slot tt, which no slot it reads holds.
@@ -2141,7 +2117,7 @@ function holdShape(mutates tt TypeSlot, consumes e TypeEntry, word Count)
 	let segment = tt.phase
 	let open = openList(tt, segment: segment, kind: shapeTypes)
 	let own = openHandle(tt, open: open)
-	tt.listAt(open).push(e)
+	tt.parts.openAt(open).push(e)
 	tt.shapeIndex.repoint(word, place: own)
 end 'holdShape'
 
@@ -2278,7 +2254,7 @@ function returnTypeSlot(mutates tt TypeTable, consumes held TypeSlot)
 	var back = held
 	endTypeSegment(back)
 	let s = back.slot
-	tt.setSlot(s, slot: back)
+	_ = exchange(tt.slotToChange(s), value: back)
 end 'returnTypeSlot'
 
 // endTypeSegment completes the segment that the task holding the slot wrote, once its stage ended, so the slot seals it, with
@@ -2288,11 +2264,11 @@ function endTypeSegment(mutates back TypeSlot)
 	back.requireScratch("shells")
 	let phase = back.phase
 	let later = segmentList(table.successor(phase), kind: nominalTypes)
-	let n = back.sealed.count()
-	for open in 0 upto back.lists.count() 'later'
+	let n = back.parts.sealed.count()
+	for open in 0 upto back.parts.open.count() 'later'
 		let l = n + open
-		if l >= later and back.lists.get(open).count() > 0 'shells'
-			back.shells.push(Shell.make(phase, list: l, entries: freeze(back.lists.get(open).clone())))
+		if l >= later and back.parts.open.get(open).count() > 0 'shells'
+			back.shells.push(Shell.make(phase, list: l, entries: freeze(back.parts.open.get(open).clone())))
 		end 'shells'
 	end 'later'
 	back.seal(later)
@@ -2302,7 +2278,7 @@ end 'endTypeSegment'
 // (outsideSegment), so it stays open.
 export function keepTypeSlot(mutates tt TypeTable, consumes held TypeSlot)
 	let s = held.slot
-	tt.setSlot(s, slot: held)
+	_ = exchange(tt.slotToChange(s), value: held)
 end 'keepTypeSlot'
 
 // sealTables seals every list of sharedSlot and of the slots of the kept modules, which a compile of the modules compiled
@@ -2314,9 +2290,10 @@ function sealTables(mutates tt TypeTable, mutates ft FuncTable, compiled Compile
 end 'sealTables'
 
 // SealedSlot is a slot of a table whose lists are sealed as the stages that write them end.
-export interface SealedSlot
+export interface SealedSlot requires service
 	function listCount() returns Count
 	function seal(mutates self, upTo Count)
+	function clearScratch(mutates self)
 end 'SealedSlot'
 
 // sealKept seals every list of the kept slots among slots, as sealTables does.
@@ -2351,18 +2328,10 @@ end 'viewSlots'
 // it waited on, shared, and of each later list the shell that the last of those stages left, or an empty list, so that what
 // a stage it did not wait on made is never seen.
 function typeListsSeen(slot TypeSlot, waited Count) returns Array with frozen with TypeEntryList
-	var segments = waited
-	if segments > slot.segments() then segments = slot.segments()
+	let segments = waited if waited < slot.segments() else slot.segments()
 	let shared = segmentList(segments, kind: nominalTypes)
-	if shared > slot.sealed.count() 'open'
-		panic("a task waited on {segments} segments of slot {slot.slot}, of which only {slot.sealed.count()} lists are sealed")
-	end 'open'
 	let empty = freeze(TypeEntryList.create(0))
-	var lists as Array with frozen with TypeEntryList
-	lists = Array.create(0)
-	for l in 0 upto shared 'complete'
-		lists.push(share(slot.sealed.get(l)))
-	end 'complete'
+	var lists = slot.parts.shared(shared)
 	for l in shared upto slot.listCount() 'later'
 		if let shell = try latestShell(slot, list: l, before: segments) 'shell'
 			lists.push(share(slot.shellAt(shell).entries))
@@ -2392,17 +2361,7 @@ end 'latestShell'
 
 // funcListsSeen are the lists of the function slot that a task that waited on its first waited segments reads, shared.
 function funcListsSeen(slot FuncSlot, waited Count) returns Array with frozen with FuncEntryList
-	var segments = waited
-	if segments > slot.listCount() then segments = slot.listCount()
-	if segments > slot.sealed.count() 'open'
-		panic("a task waited on {segments} segments of function slot {slot.slot}, of which only {slot.sealed.count()} are sealed")
-	end 'open'
-	var lists as Array with frozen with FuncEntryList
-	lists = Array.create(0)
-	for l in 0 upto segments 'complete'
-		lists.push(share(slot.sealed.get(l)))
-	end 'complete'
-	return lists
+	return slot.parts.shared(waited if waited < slot.listCount() else slot.listCount())
 end 'funcListsSeen'
 
 // baseTypes is the type table of the work that ran before a compile of the modules compiled, which every task of the
@@ -2444,7 +2403,7 @@ export function outsideSegment(tt TypeTable, ft FuncTable, module diag.ModuleID)
 	if later > Phase.project.ordinal 'after'
 		let last = later - 1
 		let slot = moduleSlot(module)
-		if tt.slotAt(slot).sealed.count() <= segmentList(last, kind: nominalTypes) and ft.slotAt(slot).sealed.count() <= last 'open'
+		if tt.slotAt(slot).parts.sealed.count() <= segmentList(last, kind: nominalTypes) and ft.slotAt(slot).parts.sealed.count() <= last 'open'
 			return last
 		end 'open'
 	end 'after'
@@ -4268,11 +4227,7 @@ end 'writeNamePart'
 export type FuncSlot implements SealedSlot
 	// slot is the slot these are, by which a handle names them.
 	var slot as Count
-	// The functions are by segment (Phase), each in the order its stage made them: sealed are the lists of the segments that
-	// are complete, frozen when their stage ended, and lists the ones after them, the list at l being lists[l -
-	// sealed.count()], as TypeSlot keeps its lists.
-	var sealed as Array with frozen with FuncEntryList
-	var lists as FuncEntryLists
+	var parts as StagedParts with FuncEntryList
 	// phase is the segment the task that holds the slot writes: the segments before it are complete.
 	var phase as Count
 	// instCache are the instances of generic functions that the stages of the slot's module made, by their key.
@@ -4284,14 +4239,15 @@ export type FuncSlot implements SealedSlot
 	var scratchCleared as bool
 
 	static function make(slot Count) returns FuncSlot
-		var lists = FuncEntryLists.create(0)
-		lists.push(FuncEntryList.create(0))
-		return FuncSlot{slot: slot, sealed: Array.create(0), lists: lists, phase: Phase.builtins.ordinal, instCache: FuncInternMap.new(), compared: 0, scratchCleared: false}
+		var held = FuncSlot.none()
+		held.slot = slot
+		held.parts.open.push(FuncEntryList.create(0))
+		return held
 	end 'make'
 
 	// none is the slot of no module, as TypeSlot.none is.
 	export static function none() returns FuncSlot
-		return FuncSlot{slot: noneSlot, sealed: Array.create(0), lists: FuncEntryLists.create(0), phase: Phase.builtins.ordinal, instCache: FuncInternMap.new(), compared: 0, scratchCleared: false}
+		return FuncSlot{slot: noneSlot, parts: StagedParts.new(), phase: Phase.builtins.ordinal, instCache: FuncInternMap.new(), compared: 0, scratchCleared: false}
 	end 'none'
 
 	function clearScratch(mutates self)
@@ -4312,8 +4268,8 @@ export type FuncSlot implements SealedSlot
 
 	// beside is the slot as a worker that shares the work of the task holding it reads it (stateBeside), which makes no function.
 	function beside() returns FuncSlot
-		var complete = sealed.clone()
-		for entries in lists 'open'
+		var complete = parts.sealed.clone()
+		for entries in parts.open 'open'
 			complete.push(freeze(entries.clone()))
 		end 'open'
 		return FuncSlot.seen(slot, lists: complete)
@@ -4327,62 +4283,35 @@ export type FuncSlot implements SealedSlot
 	static function seen(slot Count, consumes lists Array with frozen with FuncEntryList) returns FuncSlot
 		var view = FuncSlot.none()
 		view.slot = slot
-		view.sealed = lists
+		view.parts.sealed = lists
 		return view
 	end 'seen'
 
 	// listCount is how many lists the slot has, sealed and open.
 	function listCount() returns Count
-		return sealed.count() + lists.count()
+		return parts.count()
 	end 'listCount'
 
 	// listLength is how many entries the list l holds, none for a list past the slot's.
 	function listLength(l Count) returns Count
-		let n = sealed.count()
-		if l < n then return sealed.get(l).count()
 		if l >= listCount() then return 0
-		return (try lists.get(l - n) otherwise panic("lists: index out of range")).count()
+		return parts.part(l).count()
 	end 'listLength'
 
-	// entryIn is the entry at index of the list l.
 	function entryIn(l Count, index Count) returns borrowed FuncEntry
-		let n = sealed.count()
-		if l < n then return try sealed.get(l).get(index) otherwise panic("sealed: index out of range")
-		return try lists.get(l - n).get(index) otherwise panic("lists: index out of range")
+		return try parts.part(l).get(index) otherwise panic("ast: an entry past the end of a function list")
 	end 'entryIn'
 
-	// seal freezes the lists before upTo, which are complete, as TypeSlot.seal does.
 	function seal(mutates self, upTo Count)
-		if upTo <= sealed.count() then return
-		let n = upTo - sealed.count()
-		var rest = FuncEntryLists.create(0)
-		for i in 0 upto lists.count() 'lists'
-			let entries = exchange(lists.get(i), value: FuncEntryList.create(0))
-			if i < n 'complete'
-				sealed.push(freeze(entries))
-			end 'complete' else 'open'
-				rest.push(entries)
-			end 'open'
-		end 'lists'
-		while sealed.count() < upTo 'empty'
-			sealed.push(freeze(FuncEntryList.create(0)))
-		end 'empty'
-		lists = rest
+		parts.seal(upTo, empty: FuncEntryList.create(0))
 	end 'seal'
 
 	// openEntry is the entry of the function f, which a task writes, checked as TypeSlot.openEntry checks a type's.
 	export function openEntry(f FuncID) returns borrowed FuncEntry
 		let h = f as Count
-		requireHeld(slot, slot: handleSlot(h))
-		let list = handleList(h)
-		requireOpen(slot, phase: phase, segment: list)
-		let open = try list - sealed.count() otherwise panic("a function of list {list} of slot {slot} is written after its segment was sealed")
-		return try lists.get(open).get(handleIndex(h)) otherwise panic("the entry of a function is not in its slot's open list {open}")
+		let open = writableList(h, slot: slot, phase: phase, segment: handleList(h), sealed: parts.sealed.count())
+		return try parts.openAt(open).get(handleIndex(h)) otherwise panic("the entry of a function is not in its slot's open list {open}")
 	end 'openEntry'
-
-	function listAt(at Count) returns borrowed Array with FuncEntry
-		return try lists.get(at) otherwise panic("FuncSlot.lists: an index past the end")
-	end 'listAt'
 end 'FuncSlot'
 
 typealias FuncSlots = Array with FuncSlot
@@ -4396,7 +4325,7 @@ export type FuncTable
 
 	export static function new() returns FuncTable
 		var shared = FuncSlot.make(sharedSlot)
-		shared.listAt(0).push(FuncEntry.make("<invalid>", visibility: "", module: 0 as diag.ModuleID, nodeID: 0 as NodeID))
+		shared.parts.openAt(0).push(FuncEntry.make("<invalid>", visibility: "", module: 0 as diag.ModuleID, nodeID: 0 as NodeID))
 		var slots = FuncSlots.create(0)
 		slots.push(shared)
 		return FuncTable{prefix: freeze(FuncSlots.create(0)), slots: slots, views: TaskViews.create(0)}
@@ -4431,35 +4360,16 @@ export type FuncTable
 
 	function slotAt(at Count) returns borrowed FuncSlot
 		if views.count() > 0 then return views.get(0).funcSlotAt(at)
-		if at == sharedSlot then return try slots.get(0) otherwise panic("FuncTable.slots: an index past the end")
-		let n = prefix.count()
-		if at <= n then return prefix.get(at - 1)
-		return try slots.get(at - n) otherwise panic("FuncTable.slots: an index past the end")
+		return storedSlot(slots, prefix: prefix, at: at)
 	end 'slotAt'
 
-	// slotToChange is the one write path to a slot: a task's view reads its slots out of frozen products.
 	function slotToChange(mutates self, at Count) returns borrowed FuncSlot
-		if views.count() > 0 then panic("FuncTable.slotToChange: a task's view of the tables was asked to change slot {at}")
-		if at == sharedSlot then return try slots.get(0) otherwise panic("FuncTable.slots: an index past the end")
-		let n = prefix.count()
-		if at <= n then panic("FuncTable.slotToChange: slot {at} is in the frozen prefix")
-		return try slots.get(at - n) otherwise panic("FuncTable.slots: an index past the end")
+		let i = writableSlot(at, views: views, prefixCount: prefix.count())
+		return try slots.get(i) otherwise panic("FuncTable.slots: an index past the end")
 	end 'slotToChange'
 
-	function setSlot(mutates self, at Count, consumes slot FuncSlot)
-		if views.count() > 0 then panic("FuncTable.setSlot: a task's view of the tables was asked to change slot {at}")
-		if at == sharedSlot 'shared'
-			try slots.set(0, value: slot) otherwise panic("FuncTable.slots: an index past the end")
-			return
-		end 'shared'
-		let n = prefix.count()
-		if at <= n then panic("FuncTable.setSlot: slot {at} is in the frozen prefix")
-		try slots.set(at - n, value: slot) otherwise panic("FuncTable.slots: an index past the end")
-	end 'setSlot'
-
 	function slotCount() returns Count
-		if views.count() > 0 then return viewSlots(views.get(0).base.compiled)
-		return slots.count() + prefix.count()
+		return visibleSlotCount(views, stored: slots.count() + prefix.count())
 	end 'slotCount'
 end 'FuncTable'
 
@@ -4578,26 +4488,20 @@ end 'allocFunc'
 
 function allocFuncIn(mutates ft FuncSlot, consumes f FuncEntry) returns FuncID
 	let list = ft.phase
-	while ft.listCount() <= list 'room'
-		ft.lists.push(FuncEntryList.create(0))
-	end 'room'
-	let open = try list - ft.sealed.count() otherwise panic("a function is made in list {list} of slot {ft.slot} after its segment was sealed")
-	let id = try handleWord(ft.slot, list: list, index: ft.listAt(open).count()) as FuncID otherwise panic("a function handle past its bits")
+	if ft.listCount() <= list then ft.parts.fill(table.successor(list), empty: FuncEntryList.create(0))
+	let open = try list - ft.parts.sealed.count() otherwise panic("a function is made in list {list} of slot {ft.slot} after its segment was sealed")
+	let id = try handleWord(ft.slot, list: list, index: ft.parts.openAt(open).count()) as FuncID otherwise panic("a function handle past its bits")
 	var copyF = f
 	copyF.id = id
-	ft.listAt(open).push(copyF)
+	ft.parts.openAt(open).push(copyF)
 	return id
 end 'allocFuncIn'
 
 // replaceFunc makes entry the entry of the function f, which the task that holds ft made and which keeps its handle.
 export function replaceFunc(mutates ft FuncSlot, f FuncID, consumes entry FuncEntry)
-	let h = f as Count
-	requireHeld(ft.slot, slot: handleSlot(h))
-	requireOpen(ft.slot, phase: ft.phase, segment: handleList(h))
-	let open = try handleList(h) - ft.sealed.count() otherwise panic("a function of slot {ft.slot} is replaced after its segment was sealed")
 	var made = entry
 	made.id = f
-	try ft.listAt(open).set(handleIndex(h), value: made) otherwise panic("the entry of a function is not in its slot's open list {open}")
+	_ = exchange(ft.openEntry(f), value: made)
 end 'replaceFunc'
 
 // lendFuncSlot takes the slot of module out of the table for its task, which writes segment: the segments before it are
@@ -4620,7 +4524,7 @@ function returnFuncSlot(mutates ft FuncTable, consumes held FuncSlot)
 	var back = held
 	endFuncSegment(back)
 	let s = back.slot
-	ft.setSlot(s, slot: back)
+	_ = exchange(ft.slotToChange(s), value: back)
 end 'returnFuncSlot'
 
 // endFuncSegment seals the segment that the task holding the slot wrote, once its stage ended.
@@ -4632,7 +4536,7 @@ end 'endFuncSegment'
 // keepFuncSlot puts back a slot that work outside the tasks lent, which stays open, as keepTypeSlot does.
 function keepFuncSlot(mutates ft FuncTable, consumes held FuncSlot)
 	let s = held.slot
-	ft.setSlot(s, slot: held)
+	_ = exchange(ft.slotToChange(s), value: held)
 end 'keepFuncSlot'
 
 // A bound has a declaring type or function. A synthesized parameter in a signature need not have either.
