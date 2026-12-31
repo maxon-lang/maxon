@@ -1,0 +1,261 @@
+// The constants of madeconstants.maxon that a tree of factories makes of one value. The factory of the root takes a record and
+// uses it any number of times up to madeUses: it hands it on to the factory of another record, which does the same, or puts a
+// clone of it in a field, a union, a tuple or an array, or reads a number of it, or does not use it; and a field of the record
+// may be left to a default beside. The constant, a function that makes the same at run time and a clone of the constant are
+// printed beside what the generator computed, so that a constant evaluator that takes a value used twice for one used once, or
+// lays one out otherwise, fails to build or prints another value.
+
+// madeShares is how many such constants a program has.
+let madeShares = 3 as Count
+
+// madeUses is how often a factory uses its parameter at most, and madeDepth how many factories hand a value on one after another.
+let madeUses = 3 as Count
+
+let madeDepth = 2 as Count
+
+let madeSparePercent = 30 as Count
+
+// madeNoUse is in how many factories one uses its parameter not at all.
+let madeNoUse = 8 as Count
+
+// madeDraws are the uses a factory draws from, those that hand the value on and those that hold it in place more often.
+function madeDraws() returns MadeUseList
+	return [MadeUse.handed, MadeUse.handed, MadeUse.handed, MadeUse.handed, MadeUse.owned, MadeUse.owned, MadeUse.unioned, MadeUse.tupled, MadeUse.listed, MadeUse.listedTwice, MadeUse.read, MadeUse.unused]
+end 'madeDraws'
+
+typealias MadeUseList = Array with MadeUse
+
+// MadeShared is the record that the tree is made of: one to four words, narrow numbers, or a number beside a String.
+enum MadeShared
+	word
+	twoWords
+	threeWords
+	fourWords
+	byte
+	bytes
+	tiny
+	named
+
+	function typeName() returns String
+		return "MadeShared{self.ordinal}"
+	end 'typeName'
+
+	// parts are the fields of the record, each a name and its type.
+	function parts() returns StringList
+		return match self 'record'
+			word gives ["f0 MadeBig"]
+			twoWords gives ["f0 MadeBig", "f1 MadeBig"]
+			threeWords gives ["f0 MadeBig", "f1 MadeBig", "f2 MadeBig"]
+			fourWords gives ["f0 MadeBig", "f1 MadeBig", "f2 MadeBig", "f3 MadeBig"]
+			byte gives ["f0 MadeFull"]
+			bytes gives ["f0 MadeFull", "f1 MadeHalf", "f2 MadeFull"]
+			tiny gives ["f0 MadeTiny"]
+			named gives ["f0 MadeTiny", "f1 String"]
+		end 'record'
+	end 'parts'
+
+	// values are what the fields hold, as the constant writes each and as it is shown.
+	function values() returns MadeValueList
+		return match self 'record'
+			word gives [MadeValue.of("-9000000000", shown: "-9000000000")]
+			twoWords gives [MadeValue.of("9000000001", shown: "9000000001"), MadeValue.of("-1", shown: "-1")]
+			threeWords gives [MadeValue.of("1", shown: "1"), MadeValue.of("-2", shown: "-2"), MadeValue.of("3000000000", shown: "3000000000")]
+			fourWords gives [MadeValue.of("4", shown: "4"), MadeValue.of("-5", shown: "-5"), MadeValue.of("6", shown: "6"), MadeValue.of("-7", shown: "-7")]
+			byte gives [MadeValue.of("255", shown: "255")]
+			bytes gives [MadeValue.of("200", shown: "200"), MadeValue.of("-30000", shown: "-30000"), MadeValue.of("7", shown: "7")]
+			tiny gives [MadeValue.of("9", shown: "9")]
+			named gives [MadeValue.of("9", shown: "9"), MadeValue.of("\"ada\"", shown: "ada")]
+		end 'record'
+	end 'values'
+
+	// written is the call that makes the record.
+	function written() returns String
+		var arguments = StringList.create(0)
+		for (i, value) in self.values().enumerated() 'values'
+			arguments.push(value.written.clone() if i == 0 else "f{i}: {value.written}")
+		end 'values'
+		return "{self.typeName()}.of({arguments.joined(separator: ", ")})"
+	end 'written'
+
+	function shown() returns String
+		var texts = StringList.create(0)
+		for value in self.values() 'values'
+			texts.push(value.shown.clone())
+		end 'values'
+		return texts.joined(separator: ",")
+	end 'shown'
+
+	// readField is a field that holds the number of the record's first field, which a factory reads of it.
+	function readField(named String) returns MadeField
+		let fields = self.parts()
+		let declared = try fields.get(0) otherwise panic("fuzz: a record of no field")
+		let split = declared.split(" ")
+		let typed = try split.get(1) otherwise panic("fuzz: a field of no type")
+		let held = self.values()
+		let first = try held.get(0) otherwise panic("fuzz: a record of no value")
+		return MadeField.of(typed.clone(), stored: "at.f0", shown: braced("v.{named}"), wanted: first.shown.clone())
+	end 'readField'
+
+	// declarations are the record, its factory and the function that shows it.
+	function declarations() returns StringList
+		var members = StringList.create(0)
+		var parameters = StringList.create(0)
+		var stored = StringList.create(0)
+		var shown = StringList.create(0)
+		for (i, declared) in self.parts().enumerated() 'parts'
+			let split = declared.split(" ")
+			let typed = try split.get(1) otherwise panic("fuzz: a field of no type")
+			members.push("{kwExport} {kwVar} f{i} {kwAs} {typed}")
+			parameters.push("f{i} {typed}")
+			stored.push("f{i}: f{i}.clone()" if typed == "String" else "f{i}: f{i}")
+			shown.push(braced("v.f{i}"))
+		end 'parts'
+		members.push("")
+		members.append(block("{kwStatic} {kwFunction} of({parameters.joined(separator: ", ")}) {kwReturns} Self", label: "of", body: ["{kwReturn} Self{openBrace}{stored.joined(separator: ", ")}{closeBrace}"]))
+		var out = block("{kwType} {self.typeName()}", label: self.typeName(), body: members)
+		out.push("")
+		out.append(block("{kwFunction} madeShow{self.typeName()}(v {self.typeName()}) {kwReturns} String", label: "madeShow{self.typeName()}", body: ["{kwReturn} \"{shown.joined(separator: ",")}\""]))
+		out.push("")
+		return out
+	end 'declarations'
+end 'MadeShared'
+
+typealias MadeValueList = Array with MadeValue
+
+typealias MadeSharedList = Array with MadeShared
+
+// MadeUse is one use of a factory's parameter, or a field that uses none.
+enum MadeUse
+	handed
+	owned
+	unioned
+	tupled
+	listed
+	listedTwice
+	read
+	unused
+end 'MadeUse'
+
+// MadeField is a field of a factory's record: its type, what the factory stores in it, the interpolation that shows it and
+// what that gives.
+type MadeField
+	var typed as String
+	var stored as String
+	var shown as String
+	var wanted as String
+
+	static function of(consumes typed String, consumes stored String, consumes shown String, consumes wanted String) returns MadeField
+		return MadeField{typed: typed, stored: stored, shown: shown, wanted: wanted}
+	end 'of'
+end 'MadeField'
+
+// MadeNode is the record of one factory of a tree: its name and what its show function gives of it.
+type MadeNode
+	var name as String
+	var wanted as String
+
+	static function of(consumes name String, consumes wanted String) returns MadeNode
+		return MadeNode{name: name, wanted: wanted}
+	end 'of'
+end 'MadeNode'
+
+// MadeTree is the tree of one constant: the record it is made of and the declarations of the factories so far.
+type MadeTree
+	var shared as MadeShared
+	var number as Count
+	var declarations as StringList
+	var nodes as Count
+
+	static function make(shared MadeShared, number Count) returns MadeTree
+		return MadeTree{shared: shared, number: number, declarations: StringList.create(0), nodes: 0}
+	end 'make'
+
+	// node declares a record with its factory, which uses the parameter at, and those it hands it on to, deeper below the root.
+	function node(mutates self, mutates rng Rand, depth Count) returns MadeNode
+		let name = "MadeNode{self.number}x{self.nodes}"
+		self.nodes = table.successor(self.nodes)
+		let of = self.shared.typeName()
+		let count = 0 as Count if rng.pick(madeNoUse) == 0 else table.successor(rng.pick(madeUses))
+		var members = ["{kwExport} {kwVar} mark {kwAs} MadeTiny"] as StringList
+		var stored = ["mark: {name.byteLength()}"] as StringList
+		var shown = [braced("v.mark")] as StringList
+		var wanted = ["{name.byteLength()}"] as StringList
+		for i in 0 upto count 'taken'
+			let drawn = madeDraws()
+			var taken = try drawn.get(rng.pick(drawn.count())) otherwise panic("fuzz: a use past the last")
+			if taken == MadeUse.handed and depth == madeDepth then taken = MadeUse.owned
+			let named = "f{i}"
+			let made = self.field(rng, taken: taken, named: named, depth: depth)
+			members.push("{kwExport} {kwVar} {named} {kwAs} {made.typed}")
+			stored.push("{named}: {made.stored}")
+			shown.push(made.shown.clone())
+			wanted.push(made.wanted.clone())
+		end 'taken'
+		if rng.chance(madeSparePercent) 'spare'
+			members.push("{kwExport} {kwVar} spare = {self.shared.written()}")
+			shown.push(braced("madeShow{of}(v.spare)"))
+			wanted.push(self.shared.shown())
+		end 'spare'
+		members.push("")
+		members.append(block("{kwStatic} {kwFunction} of(at {of}) {kwReturns} Self", label: "of", body: ["{kwReturn} Self{openBrace}{stored.joined(separator: ", ")}{closeBrace}"]))
+		self.declarations.append(block("{kwType} {name}", label: name, body: members))
+		self.declarations.push("")
+		self.declarations.append(block("{kwFunction} madeShow{name}(v {name}) {kwReturns} String", label: "madeShow{name}", body: ["{kwReturn} \"{shown.joined(separator: "|")}\""]))
+		self.declarations.push("")
+		return MadeNode.of(name, wanted: wanted.joined(separator: "|"))
+	end 'node'
+
+	// field is the field named named of a factory's record, which uses the parameter as taken says.
+	function field(mutates self, mutates rng Rand, taken MadeUse, named String, depth Count) returns MadeField
+		let of = self.shared.typeName()
+		let held = self.shared.shown()
+		let first = braced("madeShow{of}(try v.{named}.get(0) {kwOtherwise} panic(\"empty\"))")
+		return match taken 'use'
+			handed gives self.handedField(rng, named: named, depth: depth)
+			owned gives MadeField.of(of.clone(), stored: "at.clone()", shown: braced("madeShow{of}(v.{named})"), wanted: held)
+			unioned gives MadeField.of("MadeShareOf{self.number}", stored: "MadeShare.some(at.clone())", shown: braced("madeShowShare{self.number}(v.{named})"), wanted: held)
+			tupled gives MadeField.of("(MadeTiny, {of})", stored: "(3, at.clone())", shown: "{braced("v.{named}.0")}:{braced("madeShow{of}(v.{named}.1)")}", wanted: "3:{held}")
+			listed gives MadeField.of("Array {kwWith} {of}", stored: "[at.clone()]", shown: first, wanted: held)
+			listedTwice gives MadeField.of("Array {kwWith} {of}", stored: "[at.clone(), at.clone()]", shown: "{first};{braced("madeShow{of}(try v.{named}.get(1) {kwOtherwise} panic(\"empty\"))")}", wanted: "{held};{held}")
+			read gives self.shared.readField(named)
+			unused gives MadeField.of("MadeTiny", stored: "4", shown: braced("v.{named}"), wanted: "4")
+		end 'use'
+	end 'field'
+
+	// handedField hands the parameter on to the factory of another record.
+	function handedField(mutates self, mutates rng Rand, named String, depth Count) returns MadeField
+		let below = self.node(rng, depth: table.successor(depth))
+		return MadeField.of(below.name.clone(), stored: "{below.name}.of(at)", shown: braced("madeShow{below.name}(v.{named})"), wanted: below.wanted.clone())
+	end 'handedField'
+
+	// lines are the declarations of the tree and the statements of main that print its constant.
+	function lines(mutates self, mutates rng Rand, mutates declared StringList, mutates runs StringList)
+		let n = self.number
+		let of = self.shared.typeName()
+		let root = self.node(rng, depth: 0)
+		declared.push("{kwTypealias} MadeShareOf{n} = MadeShare {kwWith} {of}")
+		declared.push("")
+		let arms = block("{kwReturn} {kwMatch} v 'v'", label: "v", body: ["some(x) {kwGives} \"{braced("madeShow{of}(x)")}\"", "none {kwGives} \"none\""])
+		declared.append(block("{kwFunction} madeShowShare{n}(v MadeShareOf{n}) {kwReturns} String", label: "madeShowShare{n}", body: arms))
+		declared.push("")
+		declared.append(self.declarations.clone())
+		madeHeld("Share{n}", instance: root.name.clone(), written: "{root.name}.of({self.shared.written()})", rebuilt: "{root.name}.of({self.shared.written()})", shows: "madeShow{root.name}", wanted: root.wanted.clone(), declared: declared, runs: runs)
+	end 'lines'
+end 'MadeTree'
+
+// madeSharing are the declarations and the statements of main of the constants that trees of factories make of one value.
+function madeSharing(mutates rng Rand, mutates declared StringList, mutates runs StringList)
+	let records = MadeShared.allCases.clone()
+	var declaredRecords = MadeSharedList.create(0)
+	declared.push("{kwUnion} MadeShare {kwUses} T")
+	declared.append(["\tsome(at T)", "\tnone", "{kwEnd} 'MadeShare'", ""])
+	for number in 0 upto madeShares 'trees'
+		let shared = try records.get(rng.pick(records.count())) otherwise panic("fuzz: a record past the last")
+		if not declaredRecords.contains(shared) 'new'
+			declaredRecords.push(shared)
+			declared.append(shared.declarations())
+		end 'new'
+		var tree = MadeTree.make(shared, number: number)
+		tree.lines(rng, declared: declared, runs: runs)
+	end 'trees'
+end 'madeSharing'

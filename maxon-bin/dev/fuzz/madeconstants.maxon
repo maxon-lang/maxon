@@ -293,21 +293,28 @@ type MadeCase
 		declared.push("")
 		declared.append(self.shownFunctions())
 		declared.push("")
-		var members = ["{kwExport} {kwVar} first {kwAs} MadeTiny", "{kwExport} {kwVar} held = {self.made(self.argument.value().written)}", "{kwExport} {kwVar} last {kwAs} MadeLow", ""] as StringList
-		members.append(block("{kwStatic} {kwFunction} make(first MadeTiny, last MadeLow) {kwReturns} Self", label: "make", body: ["{kwReturn} Self{openBrace}first: first, last: last{closeBrace}"]))
-		declared.append(block("{kwType} MadeHolder{n}", label: "MadeHolder{n}", body: members))
-		declared.push("")
-		declared.push("{kwLet} madeConstant{n} = MadeHolder{n}.make(1, last: -1)")
-		declared.push("")
-		declared.append(block("{kwFunction} madeBuilt{n}() {kwReturns} {self.instance()}", label: "madeBuilt{n}", body: ["{kwReturn} {self.made(self.argument.atRun())}"]))
-		declared.push("")
-		let constant = "madeConstant{n}"
-		runs.append(heldToLine("1 {self.wanted()} -1", shown: [printedText("{braced("{constant}.first")} {braced("madeShown{n}({constant}.held)")} {braced("{constant}.last")}")]))
-		runs.append(heldToLine(self.wanted(), shown: [printedText(braced("madeShown{n}(madeBuilt{n}())"))]))
-		runs.push("{kwLet} madeCopy{n} = {constant}.clone()")
-		runs.append(heldToLine("1 {self.wanted()} -1", shown: [printedText("{braced("madeCopy{n}.first")} {braced("madeShown{n}(madeCopy{n}.held)")} {braced("madeCopy{n}.last")}")]))
+		madeHeld("{n}", instance: self.instance(), written: self.made(self.argument.value().written), rebuilt: self.made(self.argument.atRun()), shows: "madeShown{n}", wanted: self.wanted(), declared: declared, runs: runs)
 	end 'lines'
 end 'MadeCase'
+
+// madeHeld declares the constant of the case tag, a record of the type instance that written makes, which a holder leaves to a
+// field's default, and the function that makes it again as rebuilt does; its statements of main print both and a clone of the
+// constant beside wanted, which shows gives of each.
+function madeHeld(tag String, instance String, written String, rebuilt String, shows String, wanted String, mutates declared StringList, mutates runs StringList)
+	var members = ["{kwExport} {kwVar} first {kwAs} MadeTiny", "{kwExport} {kwVar} held = {written}", "{kwExport} {kwVar} last {kwAs} MadeLow", ""] as StringList
+	members.append(block("{kwStatic} {kwFunction} make(first MadeTiny, last MadeLow) {kwReturns} Self", label: "make", body: ["{kwReturn} Self{openBrace}first: first, last: last{closeBrace}"]))
+	declared.append(block("{kwType} MadeHolder{tag}", label: "MadeHolder{tag}", body: members))
+	declared.push("")
+	declared.push("{kwLet} madeConstant{tag} = MadeHolder{tag}.make(1, last: -1)")
+	declared.push("")
+	declared.append(block("{kwFunction} madeBuilt{tag}() {kwReturns} {instance}", label: "madeBuilt{tag}", body: ["{kwReturn} {rebuilt}"]))
+	declared.push("")
+	let constant = "madeConstant{tag}"
+	runs.append(heldToLine("1 {wanted} -1", shown: [printedText("{braced("{constant}.first")} {braced("{shows}({constant}.held)")} {braced("{constant}.last")}")]))
+	runs.append(heldToLine(wanted, shown: [printedText(braced("{shows}(madeBuilt{tag}())"))]))
+	runs.push("{kwLet} madeCopy{tag} = {constant}.clone()")
+	runs.append(heldToLine("1 {wanted} -1", shown: [printedText("{braced("madeCopy{tag}.first")} {braced("{shows}(madeCopy{tag}.held)")} {braced("madeCopy{tag}.last")}")]))
+end 'madeHeld'
 
 // madePrelude are the types that the cases of every program are made of, and the functions that show a value of each.
 function madePrelude() returns String
@@ -365,13 +372,14 @@ function madeShow(of String, shown String) returns StringList
 	return lines
 end 'madeShow'
 
-// madeProgram is the program of the cases.
-function madeProgram(cases MadeCaseList) returns String
+// madeProgram is the program of the cases, and of the constants that trees of factories make (madeshared.maxon).
+function madeProgram(cases MadeCaseList, mutates rng Rand) returns String
 	var declared = StringList.create(0)
 	var runs = StringList.create(0)
 	for each in cases 'cases'
 		each.lines(declared, runs: runs)
 	end 'cases'
+	madeSharing(rng, declared: declared, runs: runs)
 	runs.push("{kwReturn} 0")
 	declared.append(block("{kwFunction} main() {kwReturns} ExitCode", label: "main", body: runs))
 	return "{madePrelude()}{declared.joined(separator: "\n")}\n"
@@ -391,5 +399,5 @@ export function generateMadeConstants(seed Count) returns GeneratedProgram throw
 		let argument = try arguments.get(rng.pick(arguments.count())) otherwise panic("fuzz: a type past the last")
 		cases.push(MadeCase.make(shape, argument: argument, number: number))
 	end 'constants'
-	return GeneratedProgram.oneFile(madeProgram(cases))
+	return GeneratedProgram.oneFile(madeProgram(cases, rng: rng))
 end 'generateMadeConstants'
