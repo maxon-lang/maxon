@@ -16,6 +16,36 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+#### Concurrency
+
+- Timers due at the same moment fire in the order they were armed, a reset or a rearm of a `Timer` and a cancel that ends
+  a sleep counting as arms. 0.8.0 could fire the last before the second.
+  Fix: nothing, for a program that orders its work by its own awaits and messages; one that relied on the old order orders
+  that work itself.
+
+- With `MAXON_PREEMPT=off`, the monitor still takes the processor of a green thread that stays in a blocking call, and hands
+  it to the green threads queued behind it, as Go does under `GODEBUG=asyncpreemptoff=1`; only its asks to stop a green
+  thread are off. In 0.8.0 the variable turned that off too, so a green thread in a blocking call kept its processor until
+  the call returned, and a program on one processor stood still while one call blocked.
+  Fix: a program that needs work to wait for a blocking call says so with an `await` or a message, not by holding the
+  processor through the call.
+
+#### Collections
+
+- An `Array` or `ByteArray` that grows takes all the room of the memory block it is given, so `capacity()` answers
+  other numbers than in 0.8.0 as it grows: an array of integers pushed to 833 elements has room for 896 where it had 1232,
+  one pushed to 513 has 896 where it had 832, and a byte array's first growth has room for 16 bytes where it had 4.
+  `create(n)`, `create(n, zeroed: false)` and `reserve(n)` give exactly the room asked for.
+  Fix: take `capacity()` for how many elements fit before the array grows, and state a count with `create` or `reserve`
+  where the program depends on it.
+
+## 0.8.0 — 2026-12-31
+
+Maxon programs can now call C libraries, make and extract archives, and profile themselves. Green threads start small, so
+a program can hold hundreds of thousands of them, and several faults that gave wrong results or read freed memory are fixed.
+
+### Breaking changes
+
 #### Syntax
 
 - The parameter convention `sets` is removed. `sets` is an ordinary name, and a declaration that writes it before a
@@ -1425,16 +1455,8 @@ release's version as its heading when the release is cut.
   room of their processor's run queue: 256 slots less what the queue already holds. Beyond that the order is the run
   queue's, as in Go. Timer messages (`Timer.notifyAfter`, `Ticker`) that fall due together reach their service in
   deadline order. 0.7.0 resumed the earliest and then the rest latest first, and delivered such messages latest first.
-  Timers due at the same moment fire in the order they were armed, a reset or a rearm of a `Timer` and a cancel that ends
-  a sleep counting as arms; 0.7.0 could fire the last before the second.
   Fix: nothing, for a program that orders its work by its own awaits and messages; one that relied on the old order orders
   that work itself.
-- With `MAXON_PREEMPT=off`, the monitor still takes the processor of a green thread that stays in a blocking call, and hands
-  it to the green threads queued behind it, as Go does under `GODEBUG=asyncpreemptoff=1`; only its asks to stop a green
-  thread are off. In 0.7.0 the variable turned that off too, so a green thread in a blocking call kept its processor until
-  the call returned, and a program on one processor stood still while one call blocked.
-  Fix: a program that needs work to wait for a blocking call says so with an `await` or a message, not by holding the
-  processor through the call.
 
 #### Logging
 
@@ -1502,414 +1524,193 @@ release's version as its heading when the release is cut.
   had already found free, so memory freed just before a call waited for a second one.
   Fix: drop the second call. A program that adds the two answers, or takes the first to be 0, reads the first call's alone.
 
-- An `Array` or `ByteArray` that grows takes all the room of the memory block it is given, so `capacity()` answers
-  other numbers than in 0.7.0 as it grows: an array of integers pushed to 833 elements has room for 896 where it had 1232, one pushed to 513 has 896
-  where it had 832, and a byte array's first growth has room for 16 bytes where it had 4. `create(n)`,
-  `create(n, zeroed: false)` and `reserve(n)` give exactly the room asked for.
-  Fix: take `capacity()` for how many elements fit before the array grows, and state a count with `create` or `reserve`
-  where the program depends on it.
-
 ### Added
 
-- `String.padStart` and `String.padEnd` pad by grapheme count with spaces or a nonempty fill string.
-- **C libraries (`foreign type` and `foreign pointer`)**: call dynamic or statically linked (`.lib`/`.a`) C libraries on
-  x64 Windows, x64 and arm64 Linux, and arm64 macOS without a C compiler or system linker. C code runs in an isolated
-  worker process so a crash or exit in C becomes a typed Maxon error. Supports C scalars, structs by value, arrays,
-  strings, `mutates`/`consumes` parameters, a C function called by another name (`has symbol`), what C gives or takes as null (`returns ForeignMaybeNull with File`,
-  while a null where the declaration has a plain type, as `returns String`, throws `nullPointer`), `taking` for an
-  address that C set, `uses` with per-instance lifecycle, worker memory (`allocate`, `ForeignBlock`, `readMemory`),
-  pointer constants (`ForeignPointer.constant`), one-shot and retained Maxon callbacks (including C background threads
-  answered during calls or via `serve`), per-call deadlines (`setDeadline`), and cross-thread cancellation (`ender()` /
-  `ForeignEnder`).
-- **`maxon safeffi check` and `maxon safeffi generate`**: check `foreign` declarations against C headers and libraries, or
-  generate declarations (and starter tests with `--tests`) from C headers. `maxon build`, `run`, and `test` keep C library
-  declarations declared in a project file up to date, while `check`, `lint`, `safeffi check`, and the language server report
-  drift without writing files. An entry's `hints:` (`ForeignHint`) have the build write a method that returns what a C
-  function writes through its parameters, throws for a status that means no success and ends what a failed call gave.
-- **Byte streams, compression, and checksums**: added `ByteSink`, `ByteStore`, `BytesSource`, `BytesSink`, `FileSink`,
-  hardware-accelerated `Crc32`, `DeflateReader`/`DeflateWriter`, and `GzipReader`/`GzipWriter`/`Gzip`.
-- **HTTP redirects, proxies, and streaming**: `HttpClient.send` follows redirects (up to 10 by default, stripping
-  cross-origin credentials, with `HttpResponse.answerer()`, which says whether the program or a server at a URL made the
-  response, and 303/307/308 status codes) and supports HTTP/HTTPS proxies via
-  `HttpProxy` (`fromEnvironment`, `through`, `direct`) and `HttpProxyServer`. `HttpResponder.openStream` (`HttpStream`)
-  streams responses and reports client disconnects.
-- **In-process CPU profiling (`MAXON_CPU_PROFILE`)**: any ordinary build can profile itself from startup on Windows, Linux,
-  and macOS by setting `MAXON_CPU_PROFILE=<rate>:<path>`, writing a `.mxcpu` profile file, which
-  `maxon profile report --data=<path> <exe>` reads.
-- **`CpuProfile`**: a program starts and stops a CPU profile of a part of its run with `CpuProfile.start(path)` and `CpuProfile.stop()`.
-- **Canra specifications (`maxon spec`)**: added `maxon spec search`, `add`, `outdated`, and `update` to save and update
-  Canra specifications, `maxon spec-test` to run saved spec vectors on every target, and matching `spec_*` tools in
-  `maxon mcp`. `maxon init` also writes a project `AGENTS.md`.
-- **Fast I/O, search, and encoding helpers**: added `ByteSearch` and `ByteNeedles` for fast single- and multi-needle byte
-  search, `ByteCopy`, `Bits` (`leadingZeros`, `trailingZeros`, `ones`, `rotateLeft`), `Directory.entries` (with entry kinds),
-  `File.openPlain`, `File.device`, `FileSource.readInto`/`readIntoAt`/`openedSize`/`isAtEnd`, `Console.kind` (terminal, file,
-  pipe, or socket) and `Console.write`, `PercentEncoding`, `Strconv.appendInt`/`appendUint`, and public UTF-8 byte helpers
-  (`utf8DecodeBytes`, `utf8SubpartWidth`, `utf8CharacterStart`, `utf8IsWellFormed`).
-- **`TreeLeft` for process-tree termination**: `ProcessHandle.killTree()`, `StreamingSubprocess.endTree()`, and
-  `treeNotEnded` errors report `TreeLeft` to distinguish processes confirmed still running (`survived`), refused by the OS
-  (`refused`), or unconfirmed (`unconfirmed`).
-- **Process, signal, promise, and certificate additions**: added `Process.idForName` and `Process.idFromName`,
-  `InterruptWatch.cancel()` returning pending untaken signals, public `requestCancel()` on promises, and `acceptUnsupported`
-  opt-in on `X509` and TLS root/client-certificate APIs for SHA-1 and unsupported algorithms.
-- `maxon lsp` now supports call hierarchy, go-to-implementation, and workspace symbol search, and completes, shows hover
-  details for, and jumps to compiler-supplied members (`handle`, `owner`, `Message`, `request`, `name`, `ordinal`,
-  `rawValue`, `fromName`, `fromRawValue`, `allCases`, `allCaseNames`, and `clone`).
-- `Link` handles links in the file system. `Link.create(path, target: text)` makes a symbolic link that holds `text` as
-  written, and `Link.createJunction(path, target: directory)` a junction on Windows, which takes no privilege (`unsupported` on
-  Linux and macOS). `Link.target(path)` gives the text a link holds, `Link.exists(path)` whether the path itself is a link,
-  broken or not, and `Link.delete(path)` deletes the link and never what it leads to. A name that is taken is `alreadyExists`
-  in their `LinkCreateError`, a file system without links `unsupported`, and a target that no link holds `invalidTarget`. On
-  Windows each `/` of a symbolic link's target is written `\`; the link is a directory link where the target names a directory
-  as it is made, or where `directoryIfMissing: true` is given and nothing is there, and making one needs an elevated process or
-  Developer Mode (`notPermitted`). On `wasm32-wasi` a call of any of them is `E3104`.
-- `TarReader with Source` reads a tar archive from any `ByteSource`, a `.tar.gz` file through a `GzipReader`, and
-  `TarWriter with Sink` writes one to any `ByteSink`. Their entries are `ArchiveEntry` values whose names are
-  `ArchivePath`s, and their faults `ArchiveError`.
-- `ZipReader with Store` reads a zip archive from any `ByteStore`, an open file or bytes in memory, and `ZipWriter with Sink`
-  writes one to any `ByteSink`, with the same entries and faults. An archive that two readers could take for two different
-  ones is refused: a local header that differs from the directory, entries that share bytes, a second end record.
-- `Archive` handles the tar, tar.gz and zip files on the disk: `Archive.open(path)` reads one, its format told by its
-  first bytes, `Archive.list(path)` gives its entries, and `Archive.create(path, format: ArchiveFormat.zip)` writes a new
-  one (`ArchiveFormat.tar`, `tarGzip` or `zip`) from files, bytes and the tree of a directory, under a name (`addTree`)
-  or at the top of the archive (`addContents`), the same input giving the same bytes on every host. A file on the disk
-  that cannot be opened, made, listed or read is `ArchiveError.file(path, failure)`: `create` over a file that is there
-  fails with `FileFailure.alreadyExists`.
-- `Archive.extract(path, into: directory, limits: ArchiveLimits.create(bytes))` unpacks an archive file, and
-  `Archive.extractFrom(reader, ...)` any `ArchiveReader`. The whole archive is read and judged before the directory
-  changes, nothing is written through a link or outside the directory, and `existing:` says what becomes of a file that
-  is there: `ExistingFiles.refuse` (the default), `replace` or `keep`. A failure is an `ExtractError`.
-- `SeededRandom` gives numbers that a seed decides, the same on every target and in every release, for simulations, tests
-  and games, never for keys: `SeededRandom.create(seed)`, or `SeededRandom.fromState(high, low: low)`. Its `split()`
-  gives a `RandomStreams` whose `at(i)` is the generator of index `i`, so a parallel loop gets the same results on any
-  number of processors.
-- `RandomSource` is what `Random` and `SeededRandom` implement, and a program's own type may: a type gives `draw` and
-  `bytes`, and has `below`, `between`, `fraction`, `choose` and `shuffle` from them. `random.choose(items)` lends an element.
-- **`async f(x)` starts whatever `f(x)` calls**: a method of a value, a closure or another function value, a call through an interface,
-  a built-in (`async xs.count()`), and a function that returns a float, takes a `lazy` parameter (`async log.info("x = {n}")`)
-  or throws an error that holds a borrow; each but the last two was `E2015`. A coroutine makes the argument of a lazy parameter
-  itself, and only where the function reads it. An argument may lie in a value that the statement makes, or borrow one
-  (`async show(rows().get(0))`, `E3901` and `E3927` before), which then moves into the coroutine, as a fallback that a
-  `try` of the argument makes does (`async show((try rows.get(i) otherwise Row.make(5)).label)`); a `mutates` parameter takes an
-  element or a field of `self`; and a `let` parameter takes a promise. `await async f(x)` takes every argument that `f(x)` takes, one that is
-  not `Droppable` too (`await async conn.close()`, `E2015` before). A promise of a place that is lent through a temporary iterator, or a
-  record or tuple that holds nothing but one, is kept as any is (`let p = async nameOf(try names.createIterator() otherwise return)`,
-  `E3927` before). An `await` or a `.cancel()` written over a conditional or a `match` is the conditional or the `match` of the
-  awaits or cancels, so each branch's call takes what it takes where it is awaited at once
-  (`await (async one(a) if c else async two(b))`; `E2015`, `E2028`, `E3141` or `E3212` before).
-  A coroutine that read what a lazy parameter gave read freed memory, as one did that took a number, a case of an enum
-  or a String literal at a parameter of an interface type and outlived the function that started it, and one given
-  `freeze(value)` at a parameter that reads the contents leaked it.
-- `File.replace(path, content: bytes, guarantee: FileGuarantee.atomic, sweep: BesideSweep.byWriter)` creates or replaces
-  a file in one rename. On Linux and macOS the new file keeps the old one's owner and group where the system lets the
-  process give them, and never its set-user-ID or set-group-ID bit. Choose `FileGuarantee.durable` to request persistence as well. With `BesideSweep.byWriter` the call
-  first removes the temporary files that ended writers left beside the path, and with `byDirectoryOwner` it leaves them to
-  the directory's owner. `FileWriter.openNew` accepts an optional `mode:`.
-- A `match` arm can change a payload in place: `port(mutates p) then p.wait()` binds the payload where it lies in the subject,
-  and `p = value` writes it. The subject is a place the function may change, and is not used in that arm.
-- A program that ends by a panic, a fault or a fatal error names its own calls, with their files and lines, where its `.mxdbg`
-  file is beside it: `maxon build` leaves it there, `maxon execute` and `maxon test` run their programs with one, and the
-  programs of tasks and project files are built with one unless `--no-debug-info`. Without it the program writes offsets
-  alone.
-- A service's stop policy, `has stopPolicy Drain` or `has stopPolicy Discard`, says what a stop does with the messages
-  still queued. A program writes its own as a type that implements `StopPolicy with Store.Message`, named as
-  `has stopPolicy SavesOnly` or held in a field, `has stopPolicy self.field`: its `atStop` says of each queued message
-  whether it runs or is dropped. An owner's `stop()` ends the service: in `main` or a test it returns once the service has ended, so what a
-  service with `Drain` was sent has run before `main` returns; in a message, factory or `finish` it returns at once, and the stopping service ends
-  only after the child.
-- `requestStop()`, on every handle and owner, asks a service to stop and waits for nothing; a message asks for its own
-  service's end with `self.handle.requestStop()`.
-- A message that takes a value that cannot be dropped, such as a `TcpClient`, of a service whose stop policy may drop it
-  (`Discard`, or the program's own) has a second body,
-  `end 'greet' unrun 'dropped'` through `end 'dropped'`, which runs where a stop drops the message and ends the value.
+#### C libraries
+
+- **Call C libraries from Maxon**, dynamic or static (`.lib`, `.a`), on x64 Windows, x64 and arm64 Linux and arm64 macOS,
+  with no C compiler or system linker. You declare a `foreign type` with its `foreign function`s. The C code runs in a worker
+  process of its own, so a crash or an exit in C becomes a typed Maxon error.
+- The declarations cover C scalars, structs by value, arrays and strings, a C function called by another name (`has symbol`),
+  what may be null (`ForeignMaybeNull`), an address that C sets (`taking`), a lifecycle for each instance (`uses`), memory in
+  the worker (`ForeignBlock`) and pointer constants (`ForeignPointer.constant`).
+- **Callbacks**: C can call your Maxon functions, for one call or kept, from its own threads too (answered during a call or
+  by `serve`). A call can have a deadline (`setDeadline`), and another green thread can end the worker (`ender()`).
+- **`maxon safeffi generate`** writes the declarations from a C header, with starter tests under `--tests`, and
+  **`maxon safeffi check`** compares declarations with the header and the library. `build`, `run` and `test` keep the
+  declarations that a project file lists up to date; `check`, `lint` and the language server report drift and write
+  nothing. A `hints:` entry has the build write a method that returns what a C function writes through its parameters.
+
+#### Archives, streams and files
+
+- **Archives**: `Archive` lists, creates and extracts tar, tar.gz and zip files. `TarReader`, `TarWriter`, `ZipReader` and
+  `ZipWriter` work over any source or sink. Extraction reads and judges the whole archive before it changes anything, writes
+  nothing through a link or outside the target directory, and takes size limits.
+- **Streams and compression**: `ByteSink`, `ByteStore`, `BytesSource`, `BytesSink`, `FileSink`, `Crc32`, `DeflateReader`,
+  `DeflateWriter`, `Gzip`, `GzipReader` and `GzipWriter`.
+- **Links**: `Link` makes, reads and deletes symbolic links, and junctions on Windows.
+  `File.createHardLink` makes a hard link, and `File.isSameFile` tells whether two paths lead to one file.
+- `File.replace` creates or replaces a file in one rename, with `FileGuarantee.durable` to ask for persistence.
+- `Directory.entries` gives each entry with its kind, and `OpenDirectory` holds a directory open to open its files by name.
+
+#### Network, numbers and text
+
+- `HttpClient` follows redirects and uses HTTP and HTTPS proxies (`HttpProxy`, from the environment or named).
+  `HttpResponse.answerer()` says who made a response. `HttpResponder.openStream` streams a response and reports a client
+  that has gone.
+- `SeededRandom` gives numbers that a seed decides, the same on every target, with `split()` for parallel loops. `Random`
+  and `SeededRandom` implement `RandomSource`, which your own type may too.
+- `String.padStart` and `String.padEnd` pad a text to a number of characters.
+- Byte search (`ByteSearch`, `ByteNeedles`, `LineHits`), `ByteCopy`, `Bits`, `PercentEncoding`, `Strconv.appendInt` and
+  `appendUint`, public UTF-8 helpers, `ByteArray.appendString`, `File.openPlain`, `Console.kind` and `Console.write`.
+
+#### Language and concurrency
+
+- **`async` starts any call**: a method, a closure or other function value, a call through an interface, a built-in, and
+  a function that returns a float or takes a `lazy` parameter. `await` and `.cancel()` work over a conditional or a `match`
+  of `async` calls.
+- **Services say how they stop**: `has stopPolicy Drain`, `Discard` or a policy of your own says what becomes of queued
+  messages. An owner's `stop()` ends the service, `requestStop()` asks for the end and waits for nothing, and a message
+  that holds a value which cannot be dropped has an `unrun` body.
+- A `match` arm can change a payload in place: `port(mutates p)`.
+- `requestCancel()` on a promise asks a program's coroutine to stop, and its outcome is still awaited.
+- `ProcessHandle.killTree()` and `StreamingSubprocess.endTree()` report what was left (`TreeLeft`). Also new:
+  `Process.idForName`, `Process.idFromName`, and `acceptUnsupported` to take a certificate with SHA-1 or an unknown
+  algorithm.
+
+#### Tools
+
+- **A CPU profiler inside every program**: set `MAXON_CPU_PROFILE=<rate>:<path>`, or call `CpuProfile.start(path)` and
+  `CpuProfile.stop()`, on Windows, Linux and macOS. `maxon profile report` reads the file.
+- **Crash reports name your code**: a panic or a fault lists its calls with files and lines where the `.mxdbg` file is
+  beside the program.
+- **Canra specs**: `maxon spec search`, `add`, `outdated` and `update`, run by `maxon spec-test` and by tests
+  (`maxon test --vector=<id>` runs one vector). `maxon mcp` has `spec_*` tools. `maxon init` writes an `AGENTS.md`.
+- **Several programs in one source root**: `--program=<name>` builds, runs, checks or tests a program in a directory of
+  its own beside the shared modules.
+- **Coverage of many processes**: a coverage build writes one file for each process where `MAXON_COVERAGE_DIR` is set, and
+  `maxon coverage` adds them up.
+- The language server answers callers and callees, implementations and workspace symbols, and knows the members that the
+  compiler gives a type.
 
 ### Changed
 
-- A green thread starts on a stack of 2 KiB (8 KiB on Windows, 16 KiB where Windows saves AMX tile registers) that
-  grows as its calls need, up to 256 MiB, and gives back what it does not use as the green thread waits, where 0.7.0
-  reserved 256 MiB of address space and a guard page for each.
-  With Linux's default limits hundreds of thousands of coroutines can wait at once, where 0.7.0 ended near 32,000
-  (`cannot guard a green thread's stack`); ones that wait after deep calls hold far less memory; and starting many is faster.
-  In return a build takes about 5% longer, and a coroutine that calls some 50 KiB deep at once and then ends takes about 14 µs, where it
-  took 7.5.
-  Nothing is to be set. A green thread that outgrows its stack ends the program with `panic: stack overflow`, with no
-  `at rip=0x… diag_base=0x…` after it. Where Windows writes more at a fault than it told the program at
-  its start, a fault on a small stack ends the program with
-  `fatal error: exception dispatched below green thread stack bottom` in place of the panic and its trace.
-- `Array.sort` and `Array.sortBy` move records that the array holds by pointer instead of copying them: sorting 100 or more
-  such records that are in no order takes a fifth to two fifths of the time. No sort allocates a merge buffer for input
-  that is in order already.
-- `Map` and `Set` lookups and inserts with `String` keys are faster.
-- A `TcpListener` queues as many connections not yet accepted as the system allows (Linux's `somaxconn`, macOS's
-  `kern.ipc.somaxconn`, `SOMAXCONN` on Windows), as Go's does, where 0.7.0 queued 128.
-- An empty `Array` or `ByteArray` allocates nothing until something is put in it, a copy of an empty one included, so
-  `HeapStats` counts fewer allocations.
-- A program that hashes draws its hash seed before `main`: where the system gives it no random bytes, it ends there, not at
-  its first hash.
-- `maxon debug --symbolize` takes a quoted stack trace, and refuses the `.mxdbg` file of another build, naming both builds.
-- With `--target=wasm32-wasi`, `corpus` and `spec-test` use the checkout's `vendor/wasmtime/` when available, otherwise Wasmtime
-  27.0.0 or later on `PATH`. `test` and `selftest` require `--compile-only` for this target.
-- `HttpServer` and `parseRequestHead` join a folded header line (obs-fold) in a request or its chunked trailers with one
-  space before reading and judging its value, as Go's server and `HttpClient` do; a fold as the first line stays a 400.
-- The stack trace of a panic in the value of a constant that another constant, a raw value or a default reads lists a call for each
-  constant or case between it and the function that runs them, `export::limit value`, where it listed the function alone. So
-  does that of a panic in a default that gives its value and that another default, a constant or a raw value leaves out:
-  `export::connect.port value` for the default of the parameter `port` of `connect`, and `export::Point.x value` for that of a
-  field.
-- Uncached `maxon check`, `maxon build`, and `maxon lint` on small programs are faster, and incremental builds recompile
-  fewer modules and use idle CPU cores.
-- After an edit in a large project, the language server responds faster by reusing its library index.
-- Executables are smaller: small programs include less of the runtime, and arm64 binaries are smaller.
-- Programs start faster on Linux.
-- Workloads with many concurrent tasks and services run faster.
-- Float reading, `Crc32`, `Gzip`, short byte copies, string search, and HTTP header parsing are faster.
-- Closures that do not escape and non-capturing function values avoid heap allocation, and calls with up to three `mutates`
-  parameters run with less overhead.
-- An `extension` declared in the same module as its type or interface is visible wherever that type or interface is used,
-  without importing that module separately.
+- **Green threads start small and grow**: 2 KiB (8 KiB on Windows) that grows up to 256 MiB, where 0.7.0 reserved 256 MiB
+  of address space for each. Hundreds of thousands of coroutines can wait at once on Linux, where 0.7.0 ended near 32,000.
+  A build takes about 5% longer.
+- **Faster**: `String` keys of `Map` and `Set`, sorting arrays of records, reading floats, CRC-32 and gzip, string search
+  and HTTP headers, workloads with many tasks and services, and program start on Linux. Closures that do not escape and
+  function values that capture nothing allocate nothing, as an empty `Array` does.
+- **Faster builds and editing**: small uncached `check`, `build` and `lint` runs, incremental builds (which use idle
+  cores), and the language server after an edit in a large project. Executables are smaller.
+- A `TcpListener` queues as many connections as the system allows, where 0.7.0 queued 128.
+- `HttpServer` joins a folded header line with one space before it reads the value.
+- An `extension` in the module of its type or interface is visible wherever that type or interface is.
 - `if`/`else` expressions can choose between two owned promises, as `match` does.
-- A `maxon lsp` editor session survives a compiler crash or upgrade by restarting the compiler and replaying open
-  documents.
-- `maxon mcp` serves stateless MCP `2026-07-28` over HTTP and stdio, with explicit debug session handles (up to eight
-  concurrent sessions), streaming progress updates over HTTP, and cancellation when a client disconnects.
-- `maxon debug`, `maxon dap`, and `maxon monitor` wait on OS events instead of polling, DAP "Debug Test" applies the same
-  exit, signal, and leftover-process checks as `maxon test`, and `maxon interp` reuses freed memory.
+- `maxon lint` asks for `bytes.appendString(text)` in place of `bytes.append(text.toByteArray())` (`E3923`), and `--fix`
+  writes it.
+- An editor session survives a crash or an upgrade of the compiler behind `maxon lsp`.
+- `maxon mcp` speaks MCP `2026-07-28`, with debug session handles, progress over HTTP and cancellation when a client goes.
+- The debugger and `maxon monitor` wait on the system instead of polling, a value that is gone reads `optimized out`, and
+  Debug Test judges a test as `maxon test` does.
 
 ### Fixed
 
-- On x64, a call that passes arguments on the stack could give, in place of its result, another value that its caller held,
-  with no error: a wrong number, or a `String` that printed as empty. An argument goes on the stack past the sixth that is
-  not a float (a method's receiver is one of them, a `String` is two) or past the sixth float. The call had to be on a path
-  that runs straight into a `panic`, or into a call of a function that never returns, with no branch between, and its
-  caller had to hold values over it. 0.7.0 has the fault; arm64 does not.
-- `Directory.removeTree` on Linux and macOS could descend into a volume mounted inside the directory and delete files on
-  that volume. It now stays on the directory's own device.
-- A read of an array element at an index that does not change inside two nested loops could run before the check of that
-  index, and so reach outside the array: a program that should panic in its `otherwise panic(...)` ended in an invalid
-  memory access. A read after an inner loop that never ends could run before that loop. 0.7.0 has both faults.
-- 0.7.0 accepts a program that keeps a borrow of the value of a `lazy` parameter past the statement that reads the parameter,
-  and the program then reads freed memory where the caller's argument made that value. Such a program is `E3927`.
-- A function value bound from the fallback of a lent `try` could be freed while its name still stood for it, where a cast or
-  a conditional gave it on, as in `let r = try same(m) otherwise lend((function() gives count(a)) as Reader)`, or where a
-  call left out a default so written: calling `r` read freed memory, and could crash or give a wrong result. It now lives as
-  long as `r` does. 0.7.0 has the fault.
-- A coroutine could read freed memory, and give a wrong text or crash, where the function value whose call had given it a
-  view was called again before the `await` and replaced what the view reads. Such a call is now refused ("Breaking changes",
-  `E3943`). 0.7.0 has the fault.
-- In the body of a `for` over `drain()`, a function value that reads the array found the slots empty that the walk had
-  passed: it gave a wrong value, such as a length of 0. Such a call is now refused ("Breaking changes", `E3186`). 0.7.0 has
-  the fault.
-- A read proven inside its collection and written in a map literal before a key that empties the collection
-  (`["a": texts.get(0).clone(), cleared(texts): "second"]`) ran after that key, unchecked, and could panic or read past
-  the end.
-- An access in a branch that can never run was refused (`E3057`) with a message that asked for the guard that was there:
-  `if xs.count() > 0 then return xs.get(0)` past an `if` that always holds and returns, or `xs.get(i)` under `if level > 2` in a loop
-  over the indexes of `xs`, where `level` is always 0. 0.7.0 has the fault.
-- A `try` that covers nothing that can fail, whose handler reads an element, was refused for that read (`E3057`) and not for the
-  `try` (`E3944`), so that `maxon fix` left it. 0.7.0 has the fault.
-- An index proven from a variable or a count that its own expression then changed was read with no check:
-  `xs.get(last)` after `let last = xs.count() - (1 if emptied(xs) else 1)` gave a value out of an array that was empty. Such a
-  read is now refused ("Breaking changes", `E3057`). 0.7.0 has the fault.
-- An `exchange` whose value takes what its place reads, or changes the index that names its place
-  (`exchange(names.get(i), value: moved(i))`), read what had been moved, or swapped a value past the end with no check.
-- A `let` bound to a tuple constant that has to be built because of a field's default, or of a value that another module
-  makes (`let one = (Rec.of(1), 2)`), freed an address that the heap never gave when its block ended, so the program could
-  crash, as in a loop.
-- `maxon interp` stopped a program with a memory-model violation where a function lent a part of a tuple that another call
-  lent out of a temporary: `print("{pairItems(lentPair(made(4), d: 7)).count()}")`.
-- Assigning to a field with an invalid default could make the compiler panic. It reports the invalid default and any independent error in the assigned value.
-- A `var` bound to what a call lends, of a type that holds a borrow, such as a record with an `ArrayView`, may be given again what the
-  same call lends, or what a cursor's `current()` does after an `advance()`: each was `E3927`.
-- A streaming child that exited while its input was being queued could leave the payload marked as pending
-  after the pipe closed. A later attempt to queue input reports the closed pipe.
-- A function that reads a `lazy` parameter in the fallback of a `try` that lends a place, as in
-  `print("{try names.get(i) otherwise spare}")`, could stop the compiler with a panic (`virtual register ... is live into
-  block 0`) where the caller's argument made a value. 0.7.0 has the fault.
-- In 0.7.0, `trunc` of NaN, infinity or a double outside [−2⁶³, 2⁶³) could return different integers depending
-  on the processor and whether the compiler folded the expression. All targets report overflow.
-- A tuple cast could reject NaN or infinity in a full-range float because another element needed a range check.
-- On Linux a program could die by SIGSEGV, with nothing said, when several signals came at once, of those that it watches
-  (`InterruptWatch`) or of those that end it with a report (`SIGABRT` and the like): each one's handler let the next in on
-  top of it, on a stack that holds few (seven watched ones did it on arm64). 0.7.0 has the fault.
-- `TcpClient.connect` to a port of this machine that nobody listens at could succeed, connected to itself, and read back what it
-  sent: the system may give the socket that very port. It now dials again, and fails `connectFailed`. 0.7.0 has the fault.
-- On macOS and Windows the lookup of a host's name held every coroutine of its green thread, and no deadline or cancel ended it:
-  `TcpClient.connect`, `HttpClient` and all that connects by a name waited until the system gave up, past `deadlineMs`. 0.7.0
-  has the fault too.
-- A shift by a count of 2^63 or more, which an unsigned type holds, was made by the count's low bits on x64 and arm64: `1 shl n`
-  gave a number where it should fail, and `x shr n` was not 0.
-- An `if` whose body only adds, subtracts, `or`s or `xor`s constants could lose a checked operation whose result went unused,
-  so a program that should take its `otherwise` went on with a wrong value; two checks there could also fail in the wrong
-  order.
-- A loop whose bound is a checked operation that fails into the code after the loop, as
-  `while i < (try xs.count() - 1 otherwise 0) and more`, could end the build in an internal compiler error.
-- A build did not end where a constant condition skips a loop that turns a `bool` over (`v = not v`, `v = v == false`) and the
-  code after it tests the `bool` with `not`, as in a function that returns first `if skips` over a `let skips = true`, or
-  in one that calls itself, once its copy in a caller knows the argument. 0.7.0 has the fault too.
-- A `try` over one awaited send takes the send's failure and the reply's as one error. `try await` of a conditional or a
-  `match` of sends, and `if let v = try await h.load() 'got' ... else (e) 'failed'`, were `E3991`: they take one error too.
-- `if let _ = try h.save() 'sent'` was `E3213`. The `_` drops the reply, as `_ =` does.
-- A branch of a conditional, or an arm of a `match`, whose value is a `panic` ends its path: what another branch moves or
-  awaits is owed nothing there. `take(conn) if c else panic("no")` was `E3919`, and `await p if c else panic("no")` `E3213`.
-- `maxon lint --fix` and `maxon fix` write the missing `try` of `await async f(x)`, where `f` throws.
-- A literal argument of a generic call takes the type that a declared value or the place of the result gives, whichever
-  is written first. `later(("food", 12), b: stock())` over a `stock()` that returns `(String, Amount)`,
-  `take(later(("food", 12), b: ("coal", 3)))` over a `take(s Stock)`, and `(Box.Message.put(5), 14)` beside a message of
-  a named instance were `E3005`, and compiled only with the arguments the other way round or not at all. So were two
-  literals whose numbers differ, `later(("a", 1), b: ("b", 2))`, and a value before an interface it implements,
-  `later(Quiet.of(), b: told())`. The payloads of a message and of a case made by `fromName` were `E3005` with the
-  literal first or last: `Either.fromName("both", first: ("a", 1), second: stock())`. A call that a literal array of
-  bare numbers alone fixes, `firstOf([1, 2])` over a `firstOf(a Array with T)`, was `E3179`.
-- A generic call joins what all the arguments of one type parameter give at once, so these compile in every order of the
-  arguments. Function values join at what each of them takes (`function(int(0 to 10))`, `function(int(5 to 20))` and
-  `function(int(6 to 8))` at the last), an enum goes into an alias that holds its numbers (`both(Level.low, b: amount())`),
-  two literals whose numbers need different 64-bit words take the word that holds them
-  (`both([(true, 1)], b: [(false, u64.max)])`), and a conditional or a `match` of float literals, or one whose arm reads a
-  `let` of bare numbers, goes where its values do (`takePrice(3.5 if c else 1.0)`, `both(p if c else [500], b: [600])`).
-  A frozen value given to a `let` parameter beside an owned one, or beside a literal, is lent as the owned type, whichever
-  parameter takes which: over a `peek(a T, b T)` with `let f = freeze(Held.make(4))`, `peek(f, b: held)` was `E3005`
-  where `peek(held, b: f)` compiled, and `peek(frozenNumbers, b: [2])` was `E3005` in either order.
-- So does a generic call, a case of a generic union or a message given as the argument, where only literals fixed its type:
-  `later(Slot.full(5), b: slot())` over a `union Slot uses T` and a `slot()` that returns a `Slot with Amount`,
-  `later(Box.create(5), b: wordBox())` and `take(same(Slot.full(5)))` were `E3005` in either order.
-- `maxon lint --fix` and `maxon fix` deleted statements that do something: a discarded call in a generic function whose
-  method has an effect only at a type that another module gives, an unread value whose `try` leaves the function or the loop
-  (`let a = try n / z otherwise return 5`), and one that reads a `lazy` parameter. They keep them now.
-- An integer written as a payload of a generic case that is a float there held another number: `Slot.full(1)` as a
-  `Slot with Price`, and `Two.both(1, b: price())`, a message of a generic service and a thrown case alike, read as
-  `5e-324` where it is `1.0`. A named instance, `Prices.full(1)`, was right. A program needs no change.
-- `_ = "{x}"` and `_ = a == b` were `E3067`, which says that they do nothing, though they run a method of the program.
-- `Array.sortUnstable` and `Array.sortUnstableBy` left an array of more than 32 elements out of order where values repeat.
-  `sort` and `sortBy` were right.
-- A `.maxonignore` that is a symbolic link to a file did not mark its directory, whose files were compiled. One that leads
-  nowhere is `E1908`, as a source file's link is.
-- On a file system that ignores case, opening `Main.maxon` as `main.maxon` could make the language server count
-  the same file twice and panic. The server now applies edits and closes to the same document under either spelling.
-- `HttpClientLimits.timeoutMs` ends an exchange also where the server never stops sending, and so does the read deadline of a
-  `TlsStream` a read whose records carry no data.
-- A read of a `TlsStream` whose reply to a peer's KeyUpdate could not be sent threw that failure. The read goes on, and the
-  next write throws it.
-- `HttpServer` wrote to a connection over TLS after a send on it had failed part of the way, which reached the client as
-  records it could not open.
-- `HttpExchange.respondFile` sends exactly the length that its head states where the file changes while it is sent, and ends the
-  connection where the file no longer has that many bytes. A file whose size the system gives as 0, as those of Linux's `/proc`,
-  is answered with an empty body: read such a file and answer with `respondWith`.
-- `HttpServer` reads `Expect` as the list it is: `100-continue` with an empty member beside it is no longer answered 417.
-- `URL.resolve` gives a URL whose text parses to it: a path that starts with two slashes, where there is no authority, has `/.`
-  written before it.
-- Where the system refuses `Random` its random bytes, the panic that ends the program says so, where it spoke of a hash
-  seed.
-- On Linux and macOS a program that read its terminal and that another program had started stopped for good: `maxon execute`
-  and `maxon run` of such a program, and a program's own runs, hung at the first read.
-- `maxon coverage` named each branch of a module that a `--coverage` build took from the build cache at line 1, column 1, and not where
-  its `if` or `match` is.
-- `maxon build` panicked where a call through an interface left out a parameter whose requirement writes a default, which `E2015`
-  refuses.
-- A type that meets a bound of a library by an extension of the program (`extension My implements lib.Tap`) panicked the compiler, or
-  was `E3221` in a message, where a conditional conformance of the library asks the bound of its type argument and runs a
-  method that an extension of an interface adds. The same program in one module compiled.
-- Where extensions of one module gave a type two interfaces that extend a third, each under a condition of its own, a bound by the
-  third was `E3017` where the first of the two asked what the type argument did not meet, though the other held.
-- A key checked in a call's own argument, `t.get(try t.check(k) otherwise panic("no"))`, was `E3057` where the same key bound by
-  a `let` before the call compiled. What a conditional expression written as an argument has proven by its arms
-  (`xs.get(a if a > b else b)`) is known too.
-- A `break` in the handler of a `try` that left a `match` whose arms all return or panic
-  (`default then return f(try g() otherwise break 'which')`) skipped the statements after the `match`, and a function that
-  returns a value returned zero without running them.
-- A call written in a parallel loop's worker setting (`has workers cap()`) was `E3004`, "call to undefined function".
-- A `var` of an enum or a union that was given another case read the raw value of the case it was declared with, where the
-  raw values are records with a field that has to be computed (`Info{n: 3 if base > 2 else 4}`).
-- An assignment whose value takes what the call in its target reads, `board.at(length(name)).n = keep(name)`, was `E3102`.
-- A default that a message or a `consumes` parameter owns leaked where the call was never made: a send that its service refused,
-  or a later argument that threw, `try joined(n: given(3)) otherwise 0` with the first argument left out.
-- A raw value read from a part of a constant whose type is an alias was `E2045`: with `let pair = (7 as Small, 1)`,
-  `first = pair.0 as Small`, and so an element of a tuple inside one, a field of a record that a literal factory fills
-  (`first = Info.of(7 as Small).n`), and the same of a static or of another module's constant. The range analysis knows
-  these numbers too, so a cast, an index or a `requires` that such a part meets needs no `try`.
-- A `Map` or `Set` holding about 900 or more keys that all gave one `hash()` value, or a handful of values, took memory
-  without bound until the program ended with `out of memory`, and keys whose hashes were much alike left empty tables
-  behind. Such keys now share a table that grows in place. A program needs no change.
-- A chain of defaults that each give a value and leave out the one before twice (`function f2(x Num = add(f1(), b: f1()))`)
-  doubled the time and the memory of the build at every link: 18 ran out of memory.
-- `maxon check` of a chain of defaults that each lend a value and leave out the one before twice (a parameter `x Nums = longer(f1(), b: f1())`
-  of a function that `returns borrowed Nums`, or one that holds an iterator) doubled its time and its memory at every link: 16 did
-  not end in 20 seconds. The build of such a chain still doubles at every link.
-- A default of a `consumes` parameter written with a cast to its own type, `consumes items Tags = made(1) as Tags`, leaked its value.
-- An interface value, or a value that is `is noncopyable`, that a default gives a coroutine that its statement does not await, a
-  message or the factory of a service ended the build with a panic. So did one that such a default only lends there, as a
-  parameter `t Token = pick(a(), b: b())` of a function `pick` that `returns borrowed Token` does: that is `E3901` at the call.
-- A service that stopped itself just as a message of another ended it as its owner could corrupt memory or hang the program.
-- A value that a `var` bound to a borrowed result was given in a loop (`x = try rows.get(9) otherwise lent()`, where `lent`
-  lends its own default) leaked where a later pass left by a `return`, a `throw`, a `break` or a `continue` written above
-  that statement.
-- A program that opened more than about a million log sinks in its life, by `LogRoot.addFile` and `addWriter`, ended with
-  `fatal error: more log sinks than the table of log sinks holds`, though it had ended them, and each took memory until the
-  program ended. A sink's memory is now freed with the last logger that writes to it.
-- On Linux and macOS a time of `File.info` could hold a second or more of nanoseconds, past what `NanosOfSecond` says, where
-  the file system holds such a time, as a damaged or crafted one can: an index computed from them could be out of range with
-  no check. The whole seconds of them are now in the `seconds` of the time. A program needs no change.
-- A build from the build cache could accept a program that `maxon check` refuses, after two modules were edited together and
-  the edit of one of them was taken back.
-- A build from the build cache that refused an edited module could leave out the errors of another module that names it, and
-  give them only once the first was put right.
-- A build whose cache held a damaged record of a module could be refused with a false `E3104`. It now makes the module again.
-- 46 powers of two, and their negatives, printed one digit more than they need: `{1.0 / 16777216.0}` was
-  `0.000000059604644775390625` and is `0.00000005960464477539063`. What was printed always read back as the same value.
-- Reading a float took time that grew with the square of its digits, so one number of a few hundred thousand digits, in
-  input or in a literal, held `float.fromString`, `Json.parse` or a build for seconds or minutes. It takes time in
-  proportion to the digits. `float.fromString` also read a wrong value where many digits and a large exponent cancel
-  (`0.`, 1,500,000 zeros and `1e1500001` read as 0, not 1), and refused a number of more than 2,000,000 digits as
-  `invalidFormat`.
-- On Windows, `Process.removeEnvironmentVariable` left a variable set and inherited by child processes when the program's
-  initial environment held that name more than once.
-- A failing program could hang instead of exiting when two threads failed at once, or after writing a crash report on a
-  single processor.
-- `maxon check` and `maxon lint` panicked when a union and a service in the same module shared a name and code referenced
-  `Name.Message`.
-- On x64, a runnable task could miss a wake-up when a processor went idle, delaying execution even with a processor free.
-- On Linux and macOS, an invalid memory access on a green thread's stack could be reported as a stack overflow when the OS
-  placed that stack near another thread's guard page.
-- The shell and PowerShell installers (`install.sh`, `install.ps1`) did not time out and retry a download that stalled;
-  both now stop and retry after 30 seconds without progress (`MAXON_DOWNLOAD_STALL_SECONDS`).
-- On Linux, the debugger could leave exited threads in its thread list, hang when the main thread exited alone, or crash
-  when resuming or detaching a stopped thread killed from outside; on all systems, a debug session whose program is killed
-  from outside while stopped now reports that it ended.
-- `maxon build`, `check`, `test`, `lint`, `fmt`, and `maxon lsp` hung when a project directory held a named pipe, socket,
-  or device with a source extension; non-regular files are now skipped.
-- `maxon profile run` charged CPU samples to functions where a thread was sleeping or waiting, and many to the runtime
-  that did not belong there, so the shares of the functions that ran were too low. The program now takes the samples
-  itself, each for CPU time that a thread has used.
-- A breakpoint on a line now stops once per run of the statement (including in short loops) and no longer stops before
-  parameters are ready at the start of a function.
-- `finish`, `frame`, and DAP `stackTrace` now work on call stacks deeper than 100 calls, closure captures show their real
-  values, stepping over deep recursion no longer times out, and stepping on Windows no longer deadlocks with preemption.
-- Crash reports now mark where a caller frame may be missing instead of silently omitting it.
-- Damaged `.mxdbg`, `.mxheap`, and profile files are refused with an error naming what is damaged instead of panicking.
-- Heap profiles and sanitizer reports no longer include internal allocator frames that split one allocation site across
-  multiple stacks.
-- `maxon mcp`'s `execute` no longer misreports a program exiting with status 7 as a failed process-tree cleanup.
-- `maxon test`, `spec-test`, `dap`, `profile run`, and `maxon mcp` no longer misreport a lost exit code as a launch
-  failure, and `maxon debug`, `dap`, `profile`, and `monitor` no longer exit 0 while leaving a debuggee running.
-- macOS executables now record the real SDK version instead of 0, preventing macOS 13–15 system and C libraries from
-  falling back to 10.16 compatibility behavior.
-- On Linux and macOS, interrupted system calls (`EINTR`) no longer cut sleeps, timed polls, or file operations short.
-- Concurrent `print` and `printError` calls no longer interleave large writes across threads.
-- `FileLock.acquire` self-deadlocks and deadlocks behind an already-met deadline are reported instead of hanging.
-- On Linux kernels older than 5.17, a subprocess whose main thread exited via `pthread_exit` while another thread failed no
-  longer reports exit code 0.
-- `Json.getInt` no longer loses precision past 2^53 or returns `i64.min` on overflow, and `Json.parse` no longer overflows
-  the stack on deeply nested input.
-- `URL.parse` rejects control bytes and malformed IPv6 literals.
-- `HttpClient` reads an early server response (such as 413, 401, or 407) when the server closes before a request body
-  finishes sending, and prevents header injection.
-- `TlsStream` no longer sends duplicate `close_notify` alerts.
-- A custom `LogWriter` no longer deadlocks when sending a message to a service that logs through the same sink.
-- Source-rewriting commands (`fmt`, `fix`, `lint --fix`, `qualify`, `rename`, `rewrite`) no longer leave a file truncated
-  if writing fails.
-- A `mutates self` method on an empty `Array` or `FixedArray` could see stale elements in a closure or when growing `self`
-  from a call on `self`.
-- A `try` handler that threw to an outer `try` could drop in-flight arguments of an enclosing call too early.
-- Valid loops that passed many arguments or followed another loop in the same function could be refused with a false
-  `E5001`.
+#### Wrong results, memory corruption and crashes
+
+- On x64, a call with arguments on the stack on a path into a `panic` could give a wrong number or an empty `String` in
+  place of its result, with no error.
+- A constant whose value comes from a default that calls a static function of a generic type could hold a wrong value,
+  mostly with no message, where that type keeps a record or tuple of plain values in a field of a type parameter, or writes
+  an optional or an array of records over its parameter. The same value made at run time was right.
+- On Linux and macOS, `Directory.removeTree` deleted the files of a volume mounted inside the tree. It now stays on the
+  directory's own device.
+- Reads past the end of an array with no check, or a crash where a panic was due: an element read at a fixed index in
+  nested loops; an index or a table key proven from a value that its own expression then changed; a map literal whose later
+  key empties the collection that an earlier value reads.
+- Reads of freed memory: a borrow of a `lazy` parameter's value kept past its statement; a function value from the fallback
+  of a `try`; a view replaced before the `await` of the coroutine that reads it; some `async` calls with an interface
+  value, a literal or a frozen value; a function value that reads an array during a `for` over `drain()`. Some of these
+  programs are now refused (see "Breaking changes").
+- `exchange` could read a value already moved, or swap past the end with no check.
+- A `let` bound to a tuple constant that has to be built could crash the program.
+- `Array.sortUnstable` and `sortUnstableBy` left arrays of more than 32 elements out of order where values repeat.
+- An integer written where a generic case holds a float was read as another number.
+- A `var` of an enum or union given another case read the raw value of its first case.
+- A `break` in a `try` handler inside a `match` could skip the statements after the `match`, so that a function returned
+  zero.
+- A shift by 2^63 or more used the low bits of the count. An `if` whose body only did constant arithmetic could lose a
+  failing check. `trunc` of NaN, infinity or a huge value gave a result that depended on the processor.
+- A service that stopped itself as its owner ended it could corrupt memory or hang.
+- A `Map` or `Set` with many keys of one hash took memory until the program ran out.
+
+#### Hangs, leaks and failures at run time
+
+- On Linux, a program could die silently when several signals came at once.
+- A program that failed on two threads at once, or on a single processor, could hang instead of ending.
+- On x64 a ready task could wait although a processor was idle.
+- On Linux and macOS, a program that read its terminal and was started by another stopped for good, and an interrupted
+  system call could cut a sleep, a poll or a file operation short.
+- On macOS and Windows, a host name lookup held up the coroutines beside it and ignored deadlines and cancel.
+- `TcpClient.connect` to a local port with no listener could connect to itself.
+- On Linux, a child killed after its first thread had left could be reported as exit code 0 (kernels before 5.17), and a
+  detached start panicked on a system with no `pidfd_open`.
+- Defaults that a refused or failed call never used, and some borrowed results in loops, leaked memory.
+- A program could not open more than about a million log sinks in its life.
+- Large writes of `print` and `printError` from several threads could mix.
+- A `FileLock` wait that could never end is now reported.
+- A custom `LogWriter` could deadlock with a service that logs through the same sink.
+
+#### Network, text and the library
+
+- `HttpClient` reads an early answer such as 401 or 413, and no text from outside reaches a request head unchecked.
+- `HttpClientLimits.timeoutMs` and a `TlsStream` read deadline end an exchange with a server that never stops sending.
+- `TlsStream` handles a failed KeyUpdate reply and a failed send correctly, and sends `close_notify` once.
+- `HttpServer` accepts `Expect` as a list, and `respondFile` sends exactly the length it announced.
+- `URL.parse` refuses control bytes and bad IPv6 literals, and `URL.resolve` gives a URL that parses back to itself.
+- `Json.getInt` keeps every digit of large integers, and `Json.parse` no longer overflows the stack on deep input.
+- Long numbers are read in linear time, `float.fromString` reads extreme forms correctly, and some powers of two no longer
+  print an extra digit.
+- On Windows, `Process.removeEnvironmentVariable` removes every copy of a name, and system libraries are loaded from
+  System32 alone, never from a file of that name beside the program.
+- AES-GCM key material that a signal had saved is now wiped.
+
+#### Compiler, build and editor
+
+- Compiler panics, internal errors and builds that never ended on valid or nearly valid code: some loops over a `bool` or
+  with a checked bound, a `lazy` parameter read in a `try` fallback, a union and a service of one name, interface defaults,
+  extensions that meet a library's bound, and long chains of defaults.
+- Valid programs were refused: a `try` over several awaited sends, `if let _ = try`, literals in generic calls whose order
+  mattered, a checked key passed straight as an argument, code in a branch that can never run, a `var` given again what a
+  call lends, and `E5001` on some loops.
+- The build cache could accept a program that `check` refuses, hide errors, or give a false `E3104`.
+- `maxon fix` and `lint --fix` deleted some statements that have an effect, and code after an `#if` that returns, which runs
+  on the other targets.
+- `maxon build`, `check`, `test`, `lint`, `fmt` and `lsp` hung on a named pipe or socket with a source file's name, and a
+  command that rewrites a source could leave it truncated when the write failed.
+- On a file system that ignores case, the language server could panic on one file opened under two spellings.
+- On arm64, a program with more than 128 MB of code did not link.
+- macOS executables record the real SDK version, so system libraries no longer behave as for an old system.
+
+#### Debugger, profiler and installers
+
+- `maxon profile run` charged time to sleeping and waiting threads. The program now takes the samples itself.
+- A breakpoint stops once for each run of its statement, and not before the parameters are ready.
+- The debugger handles stacks deeper than 100 calls, shows closure captures correctly, and no longer hangs or crashes on
+  threads that end or are killed. Damaged `.mxdbg`, heap and profile files are refused with an error.
+- `maxon coverage` placed branches of cached modules at line 1.
+- A lost exit code is no longer reported as a failed launch.
+- The install scripts time out a stalled download and try again.
+
+### Removed
+
+Each of the first three breaks source code; "Breaking changes" has the fix.
+
+- `Option`. A lookup that can miss now throws.
+- The parameter convention `sets`. Return the value.
+- The library's `Sampler`, which looked at a running program from outside. Use the in-program CPU profiler.
+- `maxon fuzz`, a tool for work on the compiler. It is a command of `maxon-dev`, which is built from the repository.
+- `maxon rewrite --attributes`.
 
 ## 0.7.0 — 2026-12-23
 

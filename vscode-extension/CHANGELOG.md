@@ -2,6 +2,20 @@
 
 Versions are `YEAR.MONTH.PATCH`, the month a release shipped, and are independent of the compiler's.
 
+## 2026.12.1
+
+This version goes with the Maxon compiler 0.8.0: its spec suite reads the results that this release writes.
+
+### Added
+
+- Colours for the new syntax: `has stopPolicy`, `has backlogPolicy`, `has workers` and `unrun` of services, and `foreign type`,
+  `foreign function`, `foreign pointer`, `has library` and `has symbol` of calls to C.
+- A test whose verdict comes from a run of it alone says so in the Test Explorer.
+
+### Changed
+
+- The `sets` parameter word and attributes, which are no longer in the language, have no colour.
+
 ## 2026.12.0
 
 This version needs the Maxon compiler of the release it ships with: it starts `maxon lsp` and
