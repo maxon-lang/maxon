@@ -997,19 +997,19 @@ export type Conformance
 	export var conditions as ParamBoundList
 	export var reached as TypeID
 	export var head as TypeID
-	export var headBrand as Brand
+	export var headBrand as Branding
 
-	export static function make(module diag.ModuleID, inBody bool, consumes conditions ParamBoundList, reached TypeID, head TypeID = noType, headBrand Brand = noBrand) returns Conformance
-		return Conformance{module: module, inBody: inBody, conditions: conditions, reached: reached, head: head, headBrand: headBrand}
+	export static function make(module diag.ModuleID, inBody bool, consumes conditions ParamBoundList, reached TypeID, head TypeID = noType, headBrand Branding = Branding.unbranded) returns Conformance
+		return Conformance{module: module, inBody: inBody, conditions: conditions, reached: reached, head: head, headBrand: headBrand.clone()}
 	end 'make'
 end 'Conformance'
 
 // headBrandAt is the brand of the parts that the declaration of the type or interface origin writes of the interface at place
 // among those it says it implements or extends.
-export function headBrandAt(p Project, ms ModuleState, origin TypeID, place Count) returns Brand
-	if not typeEntry(ms.types, reads: p.types, t: origin).hasDecl then return noBrand
+export function headBrandAt(p Project, ms ModuleState, origin TypeID, place Count) returns Brand throws Miss
+	if not typeEntry(ms.types, reads: p.types, t: origin).hasDecl then throw Miss.notFound
 	let decl = typeEntry(ms.types, reads: p.types, t: origin).decl.clone()
-	return recordedPartBrand(p, ms: ms, module: decl.module, node: declNodeID(p, ref: decl), index: place)
+	return try recordedPartBrand(p, ms: ms, module: decl.module, node: declNodeID(p, ref: decl), index: place)
 end 'headBrandAt'
 
 export typealias ConformanceList = Array with Conformance
@@ -1102,7 +1102,11 @@ export function conformancesSeen(p Project, mutates ms ModuleState, from diag.Mo
 	var seen = ConformanceList.create(0)
 	if let at = try declaredHead(p, ms: ms, t: t, iface: iface) 'body'
 		let origin = originOf(ms.types, reads: p.types, t: t)
-		seen.push(Conformance.make(declaringModuleIn(ms.types, reads: p.types, t: t), inBody: true, conditions: ParamBoundList.create(0), reached: reachedInstance(p, ms: ms, t: t, written: declaredInterfaces(p, ms: ms, t: t), iface: iface), head: typeEntry(ms.types, reads: p.types, t: origin).conformAt(at), headBrand: headBrandAt(p, ms: ms, origin: origin, place: at)))
+		var headBrand = Branding.unbranded
+		if let written = try headBrandAt(p, ms: ms, origin: origin, place: at) 'written'
+			headBrand = Branding.branded(written)
+		end 'written'
+		seen.push(Conformance.make(declaringModuleIn(ms.types, reads: p.types, t: t), inBody: true, conditions: ParamBoundList.create(0), reached: reachedInstance(p, ms: ms, t: t, written: declaredInterfaces(p, ms: ms, t: t), iface: iface), head: typeEntry(ms.types, reads: p.types, t: origin).conformAt(at), headBrand: headBrand))
 	end 'body'
 	for entry in conformsSeen(p, ms: ms, from: from, t: t, orphans: false) 'extensions'
 		if not conformanceHolds(p, ms: ms, from: from, conform: entry.conform, t: t, iface: iface, asked: asked) then continue 'extensions'
@@ -1682,11 +1686,11 @@ export type RequirementAt
 	export var specs as ParamSpecList
 	export var result as TypeID
 	export var thrown as TypeID
-	export var resultBrand as Brand
-	export var thrownBrand as Brand
+	export var resultBrand as Branding
+	export var thrownBrand as Branding
 
-	static function make(consumes specs ParamSpecList, result TypeID, thrown TypeID, resultBrand Brand, thrownBrand Brand) returns Self
-		return Self{specs: specs, result: result, thrown: thrown, resultBrand: resultBrand, thrownBrand: thrownBrand}
+	static function make(consumes specs ParamSpecList, result TypeID, thrown TypeID, resultBrand Branding, thrownBrand Branding) returns Self
+		return Self{specs: specs, result: result, thrown: thrown, resultBrand: resultBrand.clone(), thrownBrand: thrownBrand.clone()}
 	end 'make'
 end 'RequirementAt'
 

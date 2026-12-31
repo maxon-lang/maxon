@@ -9,7 +9,7 @@ type LiteralColumn
 	var ty as ast.TypeID
 	var label as String
 	// brand is the brand of the place each element goes to, which a refusal names it by.
-	var brand as ast.Brand
+	var brand as ast.Branding
 	var place as JoinPlace
 	var values as JoinedValues
 	var nodes as ast.NodeIDList
@@ -17,11 +17,11 @@ type LiteralColumn
 	// make is the column of a place that expects want of each value, a column of the brand brand, or none where want is
 	// noType. hinted is whether want is the type of a sibling (Checker.expectIsHint), which one that holds messages takes for a
 	// hint alone.
-	static function make(p ast.Project, mutates ms ast.ModuleState, want ast.TypeID, hinted bool, brand ast.Brand, noun String, consumes label String) returns Self
+	static function make(p ast.Project, mutates ms ast.ModuleState, want ast.TypeID, hinted bool, brand ast.Branding, noun String, consumes label String) returns Self
 		let isHint = hinted and want != ast.noType and holdsMessages(p, ms: ms, t: want)
 		let stated = want != ast.noType and not isHint
 		let place = JoinPlace.make(JoinSite.elements(noun.clone()), hint: want if isHint else ast.noType)
-		return Self{stated: stated, ty: want if stated else ast.noType, label: label, brand: brand if stated else ast.noBrand, place: place, values: JoinedValues.new(), nodes: ast.NodeIDList.create(0)}
+		return Self{stated: stated, ty: want if stated else ast.noType, label: label, brand: brand.clone() if stated else ast.Branding.unbranded, place: place, values: JoinedValues.new(), nodes: ast.NodeIDList.create(0)}
 	end 'make'
 
 	// closed is the column as the values that go into it at its type and how one that does not is refused.
@@ -123,8 +123,8 @@ function checkMapLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		given = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: want).typeArgs)
 	end 'expected'
 	let stated = given.count() == 2 and given.get(0) != ast.noType and given.get(1) != ast.noType
-	var keys = LiteralColumn.make(p, ms: ms, want: table.itemAt(given, at: 0) if stated else ast.noType, hinted: c.expectIsHint, brand: ast.noBrand, noun: "keys", label: "'key'")
-	var values = LiteralColumn.make(p, ms: ms, want: table.itemAt(given, at: 1) if stated else ast.noType, hinted: c.expectIsHint, brand: ast.noBrand, noun: "values", label: "'value'")
+	var keys = LiteralColumn.make(p, ms: ms, want: table.itemAt(given, at: 0) if stated else ast.noType, hinted: c.expectIsHint, brand: ast.Branding.unbranded, noun: "keys", label: "'key'")
+	var values = LiteralColumn.make(p, ms: ms, want: table.itemAt(given, at: 1) if stated else ast.noType, hinted: c.expectIsHint, brand: ast.Branding.unbranded, noun: "values", label: "'value'")
 	var slot = 0 as Count
 	for i in 0 upto ms.tree().listLen(keysRef) 'each'
 		let key = ms.tree().listAt(keysRef, index: i) as ast.NodeID
@@ -224,7 +224,7 @@ end 'checkRangeExpr'
 
 // checkElementValue types an element of a tuple or of a literal, which holds a value: it is noType, with an error, for an
 // element that has none. noun is the tuple or the literal.
-function checkElementValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, wanted ast.TypeID, noun String, mutates errs diag.ErrorList, brand ast.Brand = ast.noBrand, isHint bool = false) returns ast.TypeID
+function checkElementValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, wanted ast.TypeID, noun String, mutates errs diag.ErrorList, brand ast.Branding = ast.Branding.unbranded, isHint bool = false) returns ast.TypeID
 	let t = checkExpecting(c, p: p, ms: ms, e: node, want: wanted, errs: errs, brand: brand, isHint: isHint)
 	if t == ast.failedType then return ast.failedType
 	return ast.failedType if refusesVoidElement(c, p: p, ms: ms, node: node, t: t, noun: noun, errs: errs) else t

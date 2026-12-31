@@ -45,7 +45,7 @@ end 'checkContent'
 // particular. The expectation reaches only the expression itself, and the branches that give its value. isHint is whether
 // want is that of a sibling the value joins (Checker.expectIsHint), which counts only where it holds messages, and returned
 // whether e is what a return of a borrowed place gives (Checker.returned).
-function checkExpecting(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, want ast.TypeID, mutates errs diag.ErrorList, brand ast.Brand = ast.noBrand, isHint bool = false, returned bool = false) returns ast.TypeID
+function checkExpecting(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, want ast.TypeID, mutates errs diag.ErrorList, brand ast.Branding = ast.Branding.unbranded, isHint bool = false, returned bool = false) returns ast.TypeID
 	if not c.partsKnown.isEmpty() 'known'
 		if let part = try c.partsKnown.remove(e as Count) 'part'
 			return readStated(c, p: p, ms: ms, part: part, errs: errs)
@@ -53,11 +53,11 @@ function checkExpecting(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	end 'known'
 	c.typing.readings = table.successor(c.typing.readings)
 	let outer = c.expect
-	let outerBrand = c.expectBrand
+	let outerBrand = c.expectBrand.clone()
 	let outerIsHint = c.expectIsHint
 	let outerReturned = c.returned
 	c.expect = want
-	c.expectBrand = brand
+	c.expectBrand = brand.clone()
 	c.returned = returned
 	let hinted = isHint and holdsMessages(p, ms: ms, t: want)
 	c.expectIsHint = hinted
@@ -90,7 +90,7 @@ end 'checkExpecting'
 // is expected, or a sibling's where hinted (Checker.expectIsHint). A part of what a return gives is returned by itself, as of
 // the brand that the return needs.
 function checkPart(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, want ast.TypeID, hinted bool, mutates errs diag.ErrorList) returns ast.TypeID
-	return checkExpecting(c, p: p, ms: ms, e: value, want: want, errs: errs, brand: c.expectBrand if c.returned else ast.noBrand, isHint: hinted, returned: c.returned)
+	return checkExpecting(c, p: p, ms: ms, e: value, want: want, errs: errs, brand: c.expectBrand.clone() if c.returned else ast.Branding.unbranded, isHint: hinted, returned: c.returned)
 end 'checkPart'
 
 // recordType keeps the type of an expression that has one. One that has none was refused, by an error of its body or by one
@@ -1306,7 +1306,7 @@ end 'CastSite'
 // castOperand types the value of operand cast to target, the node half of every cast, refusing at at: an element of a tuple
 // literal is cast to its column here as `element as T` is. brand is the one that target is written with, and queue says the
 // cast is checked for the first time.
-function castOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, cast CastSite, operand ast.NodeID, at diag.U32, target ast.TypeID, brand ast.Brand, queue bool, mutates errs diag.ErrorList) returns ast.TypeID
+function castOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, cast CastSite, operand ast.NodeID, at diag.U32, target ast.TypeID, brand ast.Branding, queue bool, mutates errs diag.ErrorList) returns ast.TypeID
 	if writesTupleLiteral(p, ms: ms, operand: operand, target: target) then return castTupleLiteral(c, p: p, ms: ms, cast: cast, literal: operand, at: at, target: target, brand: brand, queue: queue, errs: errs)
 	let toFloat = typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.floatRange)
 	let toInt = typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.intRange)
@@ -1408,7 +1408,7 @@ end 'writesTupleLiteral'
 
 // castTupleLiteral types a tuple literal cast to the tuple type target: each element is cast to its column, so that it is
 // written for the column's type, and the literal is built at target, which the cast then rebrands.
-function castTupleLiteral(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, cast CastSite, literal ast.NodeID, at diag.U32, target ast.TypeID, brand ast.Brand, queue bool, mutates errs diag.ErrorList) returns ast.TypeID
+function castTupleLiteral(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, cast CastSite, literal ast.NodeID, at diag.U32, target ast.TypeID, brand ast.Branding, queue bool, mutates errs diag.ErrorList) returns ast.TypeID
 	let elemsRef = ast.tupleExprElemsRef(ms.tree(), id: literal)
 	var ordered = ast.NodeIDList.create(0)
 	for i in 0 upto ms.tree().listLen(elemsRef) 'each'
@@ -1435,7 +1435,7 @@ end 'castTupleLiteral'
 // every cast, which a tuple cast applies to each pair of its elements, node being the value the cast is written for. A value put
 // in an interface value or an interface handle, or taken out of an interface value, has its conformance checked at at, queued
 // where queue says so.
-function castBetween(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, at diag.U32, src ast.TypeID, target ast.TypeID, brand ast.Brand, queue bool, mutates errs diag.ErrorList) returns bool
+function castBetween(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, at diag.U32, src ast.TypeID, target ast.TypeID, brand ast.Branding, queue bool, mutates errs diag.ErrorList) returns bool
 	if ast.retags(ms.types, reads: p.types, a: src, b: target) then return true
 	if refusesFreezing(c, p: p, ms: ms, at: at, src: src, target: target, errs: errs) then return false
 	let family = ast.familyOfSelf(ms.types, reads: p.types, t: target)
@@ -1531,7 +1531,7 @@ function checkTupleCast(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	for i in 0 upto n 'each'
 		let a = ast.typeEntry(ms.types, reads: p.types, t: src).typeArgAt(i)
 		let b = ast.typeEntry(ms.types, reads: p.types, t: target).typeArgAt(i)
-		if not castBetween(c, p: p, ms: ms, node: node, at: at, src: a, target: b, brand: ast.noBrand, queue: queue, errs: errs) then return false
+		if not castBetween(c, p: p, ms: ms, node: node, at: at, src: a, target: b, brand: ast.Branding.unbranded, queue: queue, errs: errs) then return false
 	end 'each'
 	return true
 end 'checkTupleCast'
@@ -1737,7 +1737,7 @@ function checkTryHandler(mutates c Checker, p ast.Project, mutates ms ast.Module
 		return failWith(nodeError(c, p: p, ms: ms, node: e, code: diag.errUnexpectedToken, msg: "a constant or a default is in no function to run a handler block in: give 'otherwise' the value to use"), errs: errs)
 	end 'noFunction'
 	let want = c.expect
-	let wantBrand = c.expectBrand
+	let wantBrand = c.expectBrand.clone()
 	let statement = c.statement
 	let body = ast.handlerBlockBodyRef(ms.tree(), id: handler)
 	let binding = try HandlerName.named(ast.tryBinding(ms.tree(), e: e)) otherwise HandlerName.unnamed

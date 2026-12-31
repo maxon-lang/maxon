@@ -229,7 +229,7 @@ type CrossingSource
 	function result(mutates self, p ast.Project, ms ast.ModuleState, f ast.FuncID) returns Crossing throws Miss
 		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)
 		let ty = entry.retTy
-		let brand = entry.retBrand
+		let brand = entry.retBrand.clone()
 		let crossing = try ast.foreignResult(p, ms: ms, from: from, name: entry.name, t: ty) otherwise throw Miss.notFound
 		return Crossing.make("", text: crossingTypeText(p, ms: ms, t: ty, brand: brand), form: self.form(p, ms: ms, crossing: crossing, t: ty, conv: ast.Convention.convConsumes))
 	end 'result'
@@ -261,7 +261,7 @@ type CrossingSource
 	function value(mutates self, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns CrossingValue
 		let held = ast.valueInC(p, ms: ms, from: from, t: t)
 		var parts = CrossingParts.create(0)
-		addCrossingParts(parts, p: p, ms: ms, from: from, t: t, at: CrossingPart.whole(crossingTypeText(p, ms: ms, t: t, brand: ast.noBrand)))
+		addCrossingParts(parts, p: p, ms: ms, from: from, t: t, at: CrossingPart.whole(crossingTypeText(p, ms: ms, t: t, brand: ast.Branding.unbranded)))
 		return CrossingValue.make(self.identityOf(t), name: ast.typeName(ms.types, reads: p.types, t: t), declared: try CrossingDeclaration.named(placedType(p, ms: ms, t: t)) otherwise CrossingDeclaration.unnamed, value: held, parts: parts)
 	end 'value'
 
@@ -269,9 +269,9 @@ type CrossingSource
 		let layout = ast.CallbackLayout.of(p, ms: ms, t: t, reads: reads)
 		var parameters = Crossings.create(0)
 		for argument in layout.arguments 'arguments'
-			parameters.push(Crossing.make("", text: crossingTypeText(p, ms: ms, t: argument.ty, brand: ast.noBrand), form: self.form(p, ms: ms, crossing: argument.crossing, t: argument.ty, conv: argument.conv)))
+			parameters.push(Crossing.make("", text: crossingTypeText(p, ms: ms, t: argument.ty, brand: ast.Branding.unbranded), form: self.form(p, ms: ms, crossing: argument.crossing, t: argument.ty, conv: argument.conv)))
 		end 'arguments'
-		let resultText = crossingTypeText(p, ms: ms, t: layout.resultTy, brand: ast.noBrand)
+		let resultText = crossingTypeText(p, ms: ms, t: layout.resultTy, brand: ast.Branding.unbranded)
 		var result as CrossingResult
 		result = match layout.result 'result'
 			value(crossing) gives CrossingResult.returned(Crossing.make("", text: resultText, form: self.form(p, ms: ms, crossing: crossing, t: layout.resultTy, conv: ast.Convention.convConsumes)))
@@ -313,13 +313,14 @@ end 'conventionText'
 
 // crossingTypeText is the type t as the source writes it, a typealias of the program's with what it stands for after it: `Volume
 // (CInt)`, `Ints (Array with CInt)`.
-function crossingTypeText(p ast.Project, ms ast.ModuleState, t ast.TypeID, brand ast.Brand) returns String
+function crossingTypeText(p ast.Project, ms ast.ModuleState, t ast.TypeID, brand ast.Branding) returns String
 	let name = ast.typeName(ms.types, reads: p.types, t: t)
 	if let cName = try ast.foreignScalarName(p, ms: ms, t: t) 'number'
 		return name if name == cName else "{name} ({cName})"
 	end 'number'
-	if brand == ast.noBrand or ast.isPartsBrand(brand) or ast.isOwnerBrand(brand) or ast.isMemberBrand(brand) then return name
-	let alias = ast.declName(p, ref: ast.brandDecl(brand))
+	let carried = try brand.brand() otherwise return name
+	if ast.isPartsBrand(carried) or ast.isOwnerBrand(carried) or ast.isMemberBrand(carried) then return name
+	let alias = ast.declName(p, ref: ast.brandDecl(carried))
 	return name if alias == name else "{alias} ({name})"
 end 'crossingTypeText'
 

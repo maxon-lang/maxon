@@ -27,23 +27,23 @@ extension ArithInfo
 	end 'cacheLoad'
 end 'ArithInfo'
 
-function storeArrayOfArrayOfBrand(mutates w table.CacheWriter, mutates held HeldPlaces, v Array with (Array with Brand), field String)
+function storeArrayOfArrayOfBranding(mutates w table.CacheWriter, mutates held HeldPlaces, v Array with (Array with Branding))
 	w.word64(v.count() as Word64)
 	for item in v 'items'
-		storeArrayOfBrand(w, held: held, v: item, field: field)
+		storeArrayOfBranding(w, held: held, v: item)
 	end 'items'
-end 'storeArrayOfArrayOfBrand'
+end 'storeArrayOfArrayOfBranding'
 
-function loadArrayOfArrayOfBrand(mutates r table.CacheReader) returns Array with (Array with Brand)
+function loadArrayOfArrayOfBranding(mutates r table.CacheReader) returns Array with (Array with Branding)
 	let n = r.items()
-	var a as Array with (Array with Brand)
+	var a as Array with (Array with Branding)
 	a = Array.create(0)
 	a.reserve(n)
 	for _ in 0 upto n 'items'
-		a.push(loadArrayOfBrand(r))
+		a.push(loadArrayOfBranding(r))
 	end 'items'
 	return a
-end 'loadArrayOfArrayOfBrand'
+end 'loadArrayOfArrayOfBranding'
 
 function storeArrayOfArrayOfFuncEntry(mutates w table.CacheWriter, mutates held HeldPlaces, v Array with (Array with FuncEntry))
 	w.word64(v.count() as Word64)
@@ -123,26 +123,26 @@ function loadArrayOfBoundCall(mutates r table.CacheReader) returns Array with Bo
 	return a
 end 'loadArrayOfBoundCall'
 
-function storeArrayOfBrand(mutates w table.CacheWriter, mutates held HeldPlaces, v Array with Brand, field String)
+function storeArrayOfBranding(mutates w table.CacheWriter, mutates held HeldPlaces, v Array with Branding)
 	w.word64(v.count() as Word64)
 	for item in v 'items'
-		storeBrandPlace(w, held: held, v: item, field: field)
+		storeBranding(w, held: held, v: item)
 	end 'items'
-end 'storeArrayOfBrand'
+end 'storeArrayOfBranding'
 
-function loadArrayOfBrand(mutates r table.CacheReader) returns Array with Brand
+function loadArrayOfBranding(mutates r table.CacheReader) returns Array with Branding
 	let n = r.items()
-	var a as Array with Brand
+	var a as Array with Branding
 	a = Array.create(0)
 	a.reserve(n)
-	let first = r.block(8, count: n)
+	let first = r.block(9, count: n)
 	if r.broken then return a
 	for i in 0 upto n 'items'
-		let at = try first + i * 8 otherwise panic("cache: a place past memory")
-		a.push(r.word64At(at, offset: 0) as Brand)
+		let at = try first + i * 9 otherwise panic("cache: a place past memory")
+		a.push(loadBrandingAt(r, at: at))
 	end 'items'
 	return a
-end 'loadArrayOfBrand'
+end 'loadArrayOfBranding'
 
 function storeArrayOfCapture(mutates w table.CacheWriter, mutates held HeldPlaces, v Array with Capture)
 	w.word64(v.count() as Word64)
@@ -872,10 +872,10 @@ function loadArrayOfParamBound(mutates r table.CacheReader) returns Array with P
 	var a as Array with ParamBound
 	a = Array.create(0)
 	a.reserve(n)
-	let first = r.block(24, count: n)
+	let first = r.block(25, count: n)
 	if r.broken then return a
 	for i in 0 upto n 'items'
-		let at = try first + i * 24 otherwise panic("cache: a place past memory")
+		let at = try first + i * 25 otherwise panic("cache: a place past memory")
 		a.push(ParamBound.cacheLoadAt(r, at: at))
 	end 'items'
 	return a
@@ -1281,6 +1281,43 @@ function loadBoundRoleAt(r table.CacheReader, at Count) returns BoundRole
 	panic("cache: a stored BoundRole has no case {tag}")
 end 'loadBoundRoleAt'
 
+function storeBranding(mutates w table.CacheWriter, mutates held HeldPlaces, v Branding)
+	let start = w.length()
+	match v 'v'
+		unbranded then w.word8(0 as Word64)
+		branded(p0) then storeBrandingBranded(w, held: held, p0: p0)
+	end 'v'
+	w.fill(start, size: 9)
+end 'storeBranding'
+
+function storeBrandingBranded(mutates w table.CacheWriter, mutates held HeldPlaces, p0 Brand)
+	w.word8(1 as Word64)
+	storeBrandPlace(w, held: held, v: p0, field: "ast.Branding.branded.brand")
+end 'storeBrandingBranded'
+
+function loadBranding(mutates r table.CacheReader) returns Branding
+	let tag = r.word8()
+	if tag == 0 'unbranded'
+		r.skip(8)
+		return Branding.unbranded
+	end 'unbranded'
+	if tag == 1 'branded'
+		let theBrand = try (r.word64() as Brand) otherwise panic("cache: a stored Brand is out of its range")
+		return Branding.branded(theBrand)
+	end 'branded'
+	panic("cache: a stored Branding has no case {tag}")
+end 'loadBranding'
+
+function loadBrandingAt(r table.CacheReader, at Count) returns Branding
+	let tag = r.word8At(at, offset: 0)
+	if tag == 0 then return Branding.unbranded
+	if tag == 1 'branded'
+		let theBrand = try (r.word64At(at, offset: 1) as Brand) otherwise panic("cache: a stored Brand is out of its range")
+		return Branding.branded(theBrand)
+	end 'branded'
+	panic("cache: a stored Branding has no case {tag}")
+end 'loadBrandingAt'
+
 function storeCallDepth(mutates w table.CacheWriter, mutates held HeldPlaces, v CallDepth)
 	let start = w.length()
 	match v 'v'
@@ -1431,14 +1468,14 @@ end 'Capture'
 function storeCaseFieldInfo(mutates w table.CacheWriter, mutates held HeldPlaces, v CaseFieldInfo)
 	w.text(v.name)
 	storeTypePlace(w, held: held, v: v.ty, field: "ast.CaseFieldInfo.ty")
-	storeBrandPlace(w, held: held, v: v.brand, field: "ast.CaseFieldInfo.brand")
+	storeBranding(w, held: held, v: v.brand)
 end 'storeCaseFieldInfo'
 
 extension CaseFieldInfo
 	static function cacheLoad(mutates r table.CacheReader) returns CaseFieldInfo
 		let theName = r.text()
 		let theTy = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
-		let theBrand = r.word64() as Brand
+		let theBrand = loadBranding(r)
 		return CaseFieldInfo{name: theName, ty: theTy, brand: theBrand}
 	end 'cacheLoad'
 end 'CaseFieldInfo'
@@ -1576,7 +1613,7 @@ function storeConstValue(mutates w table.CacheWriter, mutates held HeldPlaces, v
 	storeArrayOfConstPart(w, held: held, v: v.parts)
 	w.flag(v.namesCase)
 	w.word64(v.caseIndex as Word64)
-	storeBrandPlace(w, held: held, v: v.brand, field: "ast.ConstValue.brand")
+	storeBranding(w, held: held, v: v.brand)
 	storeFuncPlace(w, held: held, v: v.fn, field: "ast.ConstValue.fn")
 end 'storeConstValue'
 
@@ -1596,7 +1633,7 @@ extension ConstValue
 		let theParts = loadArrayOfConstPart(r)
 		let theNamesCase = r.flag()
 		let theCaseIndex = r.word64() as Count
-		let theBrand = r.word64() as Brand
+		let theBrand = loadBranding(r)
 		let theFn = try (r.word64() as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
 		return ConstValue{ty: theTy, number: theNumber, hasFolded: theHasFolded, folded: theFolded, instanceOf: theInstanceOf, form: theForm, data: theData, runsCode: theRunsCode, runsWhereRead: theRunsWhereRead, known: theKnown, inPlaceSize: theInPlaceSize, parts: theParts, namesCase: theNamesCase, caseIndex: theCaseIndex, brand: theBrand, fn: theFn}
 	end 'cacheLoad'
@@ -1803,7 +1840,7 @@ function storeExtConform(mutates w table.CacheWriter, mutates held HeldPlaces, v
 	storeTypePlace(w, held: held, v: v.iface, field: "ast.ExtConform.iface")
 	storePlace(w, held: held, v: v.site as Count, field: "ast.ExtConform.site")
 	storeArrayOfParamBound(w, held: held, v: v.conditions)
-	storeBrandPlace(w, held: held, v: v.brand, field: "ast.ExtConform.brand")
+	storeBranding(w, held: held, v: v.brand)
 	w.flag(v.atHome)
 end 'storeExtConform'
 
@@ -1813,7 +1850,7 @@ extension ExtConform
 		let theIface = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
 		let theSite = try (r.word32() as NodeID) otherwise panic("cache: a stored NodeID is out of its range")
 		let theConditions = loadArrayOfParamBound(r)
-		let theBrand = r.word64() as Brand
+		let theBrand = loadBranding(r)
 		let theAtHome = r.flag()
 		return ExtConform{owner: theOwner, iface: theIface, site: theSite, conditions: theConditions, brand: theBrand, atHome: theAtHome}
 	end 'cacheLoad'
@@ -1871,7 +1908,7 @@ function storeFieldInfo(mutates w table.CacheWriter, mutates held HeldPlaces, v 
 	w.flag(v.hasDefault)
 	storePlace(w, held: held, v: v.defaultExpr as Count, field: "ast.FieldInfo.defaultExpr")
 	w.word64(v.index as Word64)
-	storeBrandPlace(w, held: held, v: v.brand, field: "ast.FieldInfo.brand")
+	storeBranding(w, held: held, v: v.brand)
 end 'storeFieldInfo'
 
 extension FieldInfo
@@ -1884,7 +1921,7 @@ extension FieldInfo
 		let theHasDefault = r.flag()
 		let theDefaultExpr = try (r.word32() as NodeID) otherwise panic("cache: a stored NodeID is out of its range")
 		let theIndex = r.word64() as Count
-		let theBrand = r.word64() as Brand
+		let theBrand = loadBranding(r)
 		return FieldInfo{name: theName, ty: theTy, isVar: theIsVar, exported: theExported, level: theLevel, hasDefault: theHasDefault, defaultExpr: theDefaultExpr, index: theIndex, brand: theBrand}
 	end 'cacheLoad'
 end 'FieldInfo'
@@ -1927,11 +1964,11 @@ function storeFuncEntry(mutates w table.CacheWriter, mutates held HeldPlaces, v 
 	storeArrayOfParamSpec(w, held: held, v: v.params)
 	storeArrayOfTypeID(w, held: held, v: v.paramTypes, field: "ast.FuncEntry.paramTypes")
 	storeTypePlace(w, held: held, v: v.retTy, field: "ast.FuncEntry.retTy")
-	storeBrandPlace(w, held: held, v: v.retBrand, field: "ast.FuncEntry.retBrand")
+	storeBranding(w, held: held, v: v.retBrand)
 	w.word8(v.result.ordinal as Word64)
 	w.flag(v.lendsPlace)
 	storeTypePlace(w, held: held, v: v.errTy, field: "ast.FuncEntry.errTy")
-	storeBrandPlace(w, held: held, v: v.errBrand, field: "ast.FuncEntry.errBrand")
+	storeBranding(w, held: held, v: v.errBrand)
 	storeTypePlace(w, held: held, v: v.policy, field: "ast.FuncEntry.policy")
 	w.flag(v.policyWritten)
 	w.flag(v.policyUnsettled)
@@ -1986,11 +2023,11 @@ extension FuncEntry
 		let theParams = loadArrayOfParamSpec(r)
 		let theParamTypes = loadArrayOfTypeID(r)
 		let theRetTy = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
-		let theRetBrand = r.word64() as Brand
+		let theRetBrand = loadBranding(r)
 		let theResult = try ResultConv.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored ResultConv is out of its range")
 		let theLendsPlace = r.flag()
 		let theErrTy = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
-		let theErrBrand = r.word64() as Brand
+		let theErrBrand = loadBranding(r)
 		let thePolicy = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
 		let thePolicyWritten = r.flag()
 		let thePolicyUnsettled = r.flag()
@@ -2420,7 +2457,7 @@ function loadIntMapOfBrand(mutates r table.CacheReader) returns table.IntMap wit
 	m = table.IntMap.sized(length)
 	for i in 0 upto length 'entries'
 		let at = try first + i * 16 otherwise panic("cache: a place past memory")
-		m.insert(r.word64At(at, offset: 0) as Count, value: r.word64At(at, offset: 8) as Brand)
+		m.insert(r.word64At(at, offset: 0) as Count, value: try (r.word64At(at, offset: 8) as Brand) otherwise panic("cache: a stored Brand is out of its range"))
 	end 'entries'
 	return m
 end 'loadIntMapOfBrand'
@@ -4544,7 +4581,7 @@ function storeLocalEntry(mutates w table.CacheWriter, mutates held HeldPlaces, v
 	w.flag(v.isCapture)
 	w.word8(v.captureConv.ordinal as Word64)
 	w.word64(v.slot as Word64)
-	storeBrandPlace(w, held: held, v: v.brand, field: "ast.LocalEntry.brand")
+	storeBranding(w, held: held, v: v.brand)
 	storeFuncPlace(w, held: held, v: v.fn, field: "ast.LocalEntry.fn")
 end 'storeLocalEntry'
 
@@ -4565,7 +4602,7 @@ extension LocalEntry
 		let theIsCapture = r.flag()
 		let theCaptureConv = try Convention.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored Convention is out of its range")
 		let theSlot = try (r.int64() as SlotIndex) otherwise panic("cache: a stored SlotIndex is out of its range")
-		let theBrand = r.word64() as Brand
+		let theBrand = loadBranding(r)
 		let theFn = try (r.word64() as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
 		return LocalEntry{id: theId, name: theName, ty: theTy, isVar: theIsVar, isParam: theIsParam, isSelf: theIsSelf, projected: theProjected, paramIndex: theParamIndex, isLazy: theIsLazy, conv: theConv, definedAt: theDefinedAt, deferredField: theDeferredField, isCapture: theIsCapture, captureConv: theCaptureConv, slot: theSlot, brand: theBrand, fn: theFn}
 	end 'cacheLoad'
@@ -4761,14 +4798,14 @@ end 'loadParallelPart'
 function storeParamBound(mutates w table.CacheWriter, mutates held HeldPlaces, v ParamBound)
 	storeTypePlace(w, held: held, v: v.paramTy, field: "ast.ParamBound.paramTy")
 	storeTypePlace(w, held: held, v: v.ifaceTy, field: "ast.ParamBound.ifaceTy")
-	storeBrandPlace(w, held: held, v: v.brand, field: "ast.ParamBound.brand")
+	storeBranding(w, held: held, v: v.brand)
 end 'storeParamBound'
 
 extension ParamBound
 	static function cacheLoadAt(r table.CacheReader, at Count) returns ParamBound
 		let theParamTy = try (r.word64At(at, offset: 0) as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
 		let theIfaceTy = try (r.word64At(at, offset: 8) as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
-		let theBrand = r.word64At(at, offset: 16) as Brand
+		let theBrand = loadBrandingAt(r, at: try at + 16 otherwise panic("cache: a place past memory"))
 		return ParamBound{paramTy: theParamTy, ifaceTy: theIfaceTy, brand: theBrand}
 	end 'cacheLoadAt'
 end 'ParamBound'
@@ -4794,7 +4831,7 @@ function storeParamSpec(mutates w table.CacheWriter, mutates held HeldPlaces, v 
 	w.word8(v.callerLocation.ordinal as Word64)
 	w.word64(v.defaultCase as Word64)
 	w.word64(v.flags as Word64)
-	storeBrandPlace(w, held: held, v: v.brand, field: "ast.ParamSpec.brand")
+	storeBranding(w, held: held, v: v.brand)
 end 'storeParamSpec'
 
 extension ParamSpec
@@ -4806,7 +4843,7 @@ extension ParamSpec
 		let theCallerLocation = try CallerLocation.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored CallerLocation is out of its range")
 		let theDefaultCase = r.word64() as Count
 		let theFlags = r.word64() as ParamFlags
-		let theBrand = r.word64() as Brand
+		let theBrand = loadBranding(r)
 		return ParamSpec{name: theName, ty: theTy, conv: theConv, defaultExpr: theDefaultExpr, callerLocation: theCallerLocation, defaultCase: theDefaultCase, flags: theFlags, brand: theBrand}
 	end 'cacheLoad'
 end 'ParamSpec'
@@ -5160,7 +5197,7 @@ function storeTablesPart(mutates w table.CacheWriter, mutates held HeldPlaces, v
 	storeStringMapOfBool(w, v: v.genericSends)
 	storeIntMapOfDeclRef(w, v: v.memberDecls)
 	storeIntMapOfBrand(w, held: held, v: v.partBrands, field: "ast.TablesPart.partBrands")
-	storeArrayOfArrayOfBrand(w, held: held, v: v.composedParts, field: "ast.TablesPart.composedParts")
+	storeArrayOfArrayOfBranding(w, held: held, v: v.composedParts)
 	storeArrayOfDeclOrdinal(w, v: v.refusedDecls)
 	storeArrayOfTypeID(w, held: held, v: v.refusedRaws, field: "ast.TablesPart.refusedRaws")
 	storeArrayOfNodeID(w, held: held, v: v.refusedMembers, field: "ast.TablesPart.refusedMembers")
@@ -5190,7 +5227,7 @@ extension TablesPart
 		let theGenericSends = loadStringMapOfBool(r)
 		let theMemberDecls = loadIntMapOfDeclRef(r)
 		let thePartBrands = loadIntMapOfBrand(r)
-		let theComposedParts = loadArrayOfArrayOfBrand(r)
+		let theComposedParts = loadArrayOfArrayOfBranding(r)
 		let theRefusedDecls = loadArrayOfDeclOrdinal(r)
 		let theRefusedRaws = loadArrayOfTypeID(r)
 		let theRefusedMembers = loadArrayOfNodeID(r)

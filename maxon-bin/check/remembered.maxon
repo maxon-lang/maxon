@@ -7,11 +7,11 @@
 // of a sibling (Checker.expectIsHint).
 type Expected
 	var want as ast.TypeID
-	var brand as ast.Brand
+	var brand as ast.Branding
 	var isHint as bool
 
-	static function make(want ast.TypeID, brand ast.Brand, isHint bool) returns Self
-		return Self{want: want, brand: brand, isHint: isHint}
+	static function make(want ast.TypeID, brand ast.Branding, isHint bool) returns Self
+		return Self{want: want, brand: brand.clone(), isHint: isHint}
 	end 'make'
 end 'Expected'
 
@@ -52,7 +52,7 @@ type Surroundings
 	// areHere is whether the code being checked, about to read the expression that these are of where place expects it, reads
 	// it among them again.
 	function areHere(c Checker, p ast.Project, ms ast.ModuleState, place Expected) returns bool
-		if expected.want != place.want or expected.brand != place.brand or expected.isHint != place.isHint or isWide != c.literalWide then return false
+		if expected.want != place.want or not expected.brand.equals(place.brand) or expected.isHint != place.isHint or isWide != c.literalWide then return false
 		if result != resultAround(c, p: p, ms: ms) or resultHint != resultHintAround(c) or not changing.equals(changingAround(c)) then return false
 		for (i, name) in names.enumerated() 'names'
 			let local = lookupLocal(c, name: name)
@@ -85,7 +85,7 @@ end 'surroundingsOf'
 // readsAlike is whether a use of the variable a is typed as one of b is: a closure read again declares its variables again, so
 // the two may be one declaration's.
 function readsAlike(a ast.LocalEntry, b ast.LocalEntry) returns bool
-	if a.ty != b.ty or a.brand != b.brand or a.definedAt != b.definedAt or a.fn != b.fn or a.conv != b.conv or a.captureConv != b.captureConv then return false
+	if a.ty != b.ty or not a.brand.equals(b.brand) or a.definedAt != b.definedAt or a.fn != b.fn or a.conv != b.conv or a.captureConv != b.captureConv then return false
 	return a.isVar == b.isVar and a.isParam == b.isParam and a.isSelf == b.isSelf and a.isLazy == b.isLazy and a.isCapture == b.isCapture and a.projected == b.projected and a.deferredField == b.deferredField
 end 'readsAlike'
 
@@ -149,13 +149,13 @@ typealias FailedReadings = Remembered with bool
 
 // failedAs is whether the expression e was read where a value of want of brand brand is expected, among the surroundings it has
 // here, and found wrong, by a reading whose errors were dropped.
-function failedAs(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, want ast.TypeID, brand ast.Brand) returns bool
+function failedAs(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, want ast.TypeID, brand ast.Branding) returns bool
 	let at = try c.failedReadings.placeOf(c, p: p, ms: ms, e: e, place: Expected.make(want, brand: brand, isHint: false)) otherwise return false
 	return table.itemAt(c.failedReadings.found, at: at)
 end 'failedAs'
 
 // noteFailedAs remembers what failedAs asks. stores is as in surroundingsOf.
-function noteFailedAs(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, stores Count, want ast.TypeID, brand ast.Brand)
+function noteFailedAs(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, stores Count, want ast.TypeID, brand ast.Branding)
 	let around = surroundingsOf(c, p: p, ms: ms, e: e, stores: stores, expected: Expected.make(want, brand: brand, isHint: false))
 	c.failedReadings.note(e, around: around, what: true)
 end 'noteFailedAs'
@@ -179,7 +179,7 @@ end 'noteResultFound'
 
 // expectedOfBody is what the closure being checked, which states no result, expects of the value of its body.
 function expectedOfBody(c Checker) returns Expected
-	return Expected.make(resultHintAround(c), brand: ast.noBrand, isHint: true)
+	return Expected.make(resultHintAround(c), brand: ast.Branding.unbranded, isHint: true)
 end 'expectedOfBody'
 
 // StatedPart is a value that joins others and was read twice: node gave a value of first as it stood there, and was then read

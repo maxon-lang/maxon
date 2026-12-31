@@ -424,7 +424,7 @@ end 'checkFromString'
 // literalAdvice ends a refusal of the value of node, where a value of the type wanted and the brand brand is needed, with
 // the `from` that writes one of the literal that node is. It is empty where there is none: node writes no literal, `from`
 // refuses it for wanted, or the module has no name for wanted.
-function literalAdvice(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, wanted ast.TypeID, brand ast.Brand) returns String
+function literalAdvice(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, wanted ast.TypeID, brand ast.Branding) returns String
 	let value = ast.through(ms.tree(), e: node)
 	if wanted == ast.noType or not writesLiteral(ms, value: value) then return ""
 	if not writtenFrom(c, p: p, ms: ms, ty: wanted, value: value, brand: brand) then return ""
@@ -443,7 +443,7 @@ end 'writesLiteral'
 
 // writtenFrom is whether `Type from value` of the literal value (writesLiteral) passes, for the type ty of the brand brand,
 // what checkFromExpr holds it to.
-function writtenFrom(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, value ast.NodeID, brand ast.Brand) returns bool
+function writtenFrom(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, value ast.NodeID, brand ast.Branding) returns bool
 	// Neither has a value of its own to write, whatever it says it implements.
 	if typeHasKind(p, ms: ms, t: ty, kind: ast.TypeKind.interfaceTy) or typeHasKind(p, ms: ms, t: ty, kind: ast.TypeKind.typeParam) then return false
 	let isArray = ms.tree().kindOf(value) == ast.NodeKind.collectionLitExpr
@@ -470,7 +470,7 @@ function writtenFrom(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 end 'writtenFrom'
 
 // collectionFits is whether the array literal value writes the array ty of the brand brand, as checkFromCollection holds it.
-function collectionFits(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, ty ast.TypeID, brand ast.Brand) returns bool
+function collectionFits(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, ty ast.TypeID, brand ast.Branding) returns bool
 	let written = ms.tree().listLen(ast.collectionLitExprElemsRef(ms.tree(), id: value)) as Count
 	if ast.statesCount(ms.types, reads: p.types, t: ty) and written != ast.statedCount(ms.types, reads: p.types, t: ty) then return false
 	let elementBrand = elemBrandOf(p, ms: ms, through: Through.make(brand, ty: ty))
@@ -479,7 +479,7 @@ end 'collectionFits'
 
 // elementsFit is whether each element of the array literal value, which was read, goes into a collection of elements of the
 // type element and the brand brand.
-function elementsFit(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, element ast.TypeID, brand ast.Brand) returns bool
+function elementsFit(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, element ast.TypeID, brand ast.Branding) returns bool
 	let elems = ast.collectionLitExprElemsRef(ms.tree(), id: value)
 	for i in 0 upto ms.tree().listLen(elems) 'each'
 		if not elementFits(c, p: p, ms: ms, node: ms.tree().listAt(elems, index: i) as ast.NodeID, target: element, brand: brand) then return false
@@ -489,7 +489,7 @@ end 'elementsFit'
 
 // elementFits is elementsFit of the one element node: an array or a tuple literal there is built of the type it is given,
 // so its own elements are judged.
-function elementFits(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, target ast.TypeID, brand ast.Brand) returns bool
+function elementFits(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, target ast.TypeID, brand ast.Branding) returns bool
 	let value = ast.through(ms.tree(), e: node)
 	let kind = ms.tree().kindOf(value)
 	if kind == ast.NodeKind.collectionLitExpr and writesLiteral(ms, value: value) and ast.isLiteralCollection(ms.types, reads: p.types, t: target) then return collectionFits(c, p: p, ms: ms, value: value, ty: target, brand: brand)
@@ -497,7 +497,7 @@ function elementFits(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		let items = ast.tupleExprElemsRef(ms.tree(), id: value)
 		if ms.tree().listLen(items) != partTypeCount(p, ms: ms, t: target) then return false
 		for i in 0 upto ms.tree().listLen(items) 'items'
-			if not elementFits(c, p: p, ms: ms, node: ms.tree().listAt(items, index: i) as ast.NodeID, target: partType(p, ms: ms, t: target, index: i), brand: ast.noBrand) then return false
+			if not elementFits(c, p: p, ms: ms, node: ms.tree().listAt(items, index: i) as ast.NodeID, target: partType(p, ms: ms, t: target, index: i), brand: ast.Branding.unbranded) then return false
 		end 'items'
 		return true
 	end 'tuple'
@@ -507,12 +507,19 @@ function elementFits(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	return not brandsConflict(c, p: p, ms: ms, expected: brand, got: got)
 end 'elementFits'
 
+// typealiasOf is the brand of a typealias that brand carries.
+function typealiasOf(brand ast.Branding) returns ast.Brand throws ast.Miss
+	let carried = try brand.brand()
+	if not ast.isDeclBrand(carried) then throw ast.Miss.notFound
+	return carried
+end 'typealiasOf'
+
 // headBeforeFrom is how the code of the module being checked names the type ty, of the brand brand, before 'from'. It throws where
 // it cannot: an instance that no typealias names, a type that no declaration made, and one that the module does not see.
-function headBeforeFrom(c Checker, p ast.Project, ms ast.ModuleState, ty ast.TypeID, brand ast.Brand) returns String throws ast.Miss
+function headBeforeFrom(c Checker, p ast.Project, ms ast.ModuleState, ty ast.TypeID, brand ast.Branding) returns String throws ast.Miss
 	var ref as ast.DeclRef
-	if ast.isDeclBrand(brand) 'alias'
-		ref = ast.brandDecl(brand)
+	if let alias = try typealiasOf(brand) 'alias'
+		ref = ast.brandDecl(alias)
 	end 'alias' else 'nominal'
 		if partTypeCount(p, ms: ms, t: ty) > 0 then throw ast.Miss.notFound
 		ref = try ast.originDecl(p, ms: ms, t: ty) otherwise throw ast.Miss.notFound
@@ -542,7 +549,7 @@ function adviceBeside(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		if not brands.contains(brand) then brands.push(brand)
 	end 'brands'
 	// The type that the values joined at, which none of them has, is named by its declaration.
-	if brands.isEmpty() then brands.push(ast.noBrand)
+	if brands.isEmpty() then brands.push(ast.Branding.unbranded)
 	var best = ""
 	for (i, node) in nodes.enumerated() 'literals'
 		if table.itemAt(types, at: i as Count) != written then continue 'literals'

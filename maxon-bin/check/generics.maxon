@@ -260,7 +260,11 @@ function checkConformance(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		let iface = conforms.get(i)
 		if granted.contains(iface) then continue 'interfaces'
 		let mark = errs.count()
-		checkInterface(c, p: p, ms: ms, site: site, nt: nt, iface: iface, headBrand: ast.headBrandAt(p, ms: ms, origin: ast.originOf(ms.types, reads: p.types, t: nt), place: i), conditions: ast.ParamBoundList.create(0), lacks: lacks, errs: errs)
+		var headBrand = ast.Branding.unbranded
+		if let written = try ast.headBrandAt(p, ms: ms, origin: ast.originOf(ms.types, reads: p.types, t: nt), place: i) 'written'
+			headBrand = ast.Branding.branded(written)
+		end 'written'
+		checkInterface(c, p: p, ms: ms, site: site, nt: nt, iface: iface, headBrand: headBrand, conditions: ast.ParamBoundList.create(0), lacks: lacks, errs: errs)
 		if failedSince(errs, mark: mark) then return
 	end 'interfaces'
 	// A conformance check over a clause that an error refused in part judges what the author did not write.
@@ -333,7 +337,7 @@ end 'bulletLines'
 // checkInterface checks a type against one interface it implements, whether its body or an extension says so: each
 // requirement is met, up to the first that is not, and what is lacking is collected into missing and wrong. A conditional
 // conformance, an extension's with a 'where', is met by the methods that extensions add under that 'where'.
-function checkInterface(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, nt ast.TypeID, iface ast.TypeID, headBrand ast.Brand, conditions ast.ParamBoundList, mutates lacks Shortfall, mutates errs diag.ErrorList)
+function checkInterface(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, nt ast.TypeID, iface ast.TypeID, headBrand ast.Branding, conditions ast.ParamBoundList, mutates lacks Shortfall, mutates errs diag.ErrorList)
 	let own = ast.selfType(ms.types, reads: p.types, declTy: nt)
 	let orig = ast.originOf(ms.types, reads: p.types, t: nt)
 	if not conditionsGiveCapabilities(p, ms: ms, nt: nt, iface: iface, conditions: conditions) and not requireCapabilities(c, p: p, ms: ms, site: site, nt: nt, iface: iface, errs: errs) 'capability'
@@ -533,24 +537,24 @@ function requirementThrough(p ast.Project, mutates ms ast.ModuleState, own ast.T
 	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).params.clone()
 	for i in 0 upto want.specs.count() 'params'
 		var spec = want.specs.get(i).clone()
-		if ast.isOwnerBrand(spec.brand) then continue 'params'
+		if spec.brand.isOwner() then continue 'params'
 		let ty = (try declared.get(i) otherwise panic("check: a requirement lost a parameter")).ty
 		spec.brand = composedSeenBrand(p, ms: ms, t: ty, declared: spec.brand, through: seen)
 		want.specs.set(i, value: spec)
 	end 'params'
-	if not ast.isOwnerBrand(want.resultBrand) then want.resultBrand = composedSeenBrand(p, ms: ms, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).retTy, declared: want.resultBrand, through: seen)
-	if not ast.isOwnerBrand(want.thrownBrand) then want.thrownBrand = composedSeenBrand(p, ms: ms, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).errTy, declared: want.thrownBrand, through: seen)
+	if not want.resultBrand.isOwner() then want.resultBrand = composedSeenBrand(p, ms: ms, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).retTy, declared: want.resultBrand, through: seen)
+	if not want.thrownBrand.isOwner() then want.thrownBrand = composedSeenBrand(p, ms: ms, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).errTy, declared: want.thrownBrand, through: seen)
 	return want
 end 'requirementThrough'
 
 // brandedByHead is whether want, the requirement sig as a type meets it, carries a brand that sig does not declare itself,
 // which the head of the conformance or an 'extends' gives it.
 function brandedByHead(p ast.Project, ms ast.ModuleState, sig ast.FuncID, want ast.RequirementAt) returns bool
-	if want.resultBrand != ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).retBrand then return true
-	if want.thrownBrand != ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).errBrand then return true
+	if not want.resultBrand.equals(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).retBrand) then return true
+	if not want.thrownBrand.equals(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).errBrand) then return true
 	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).params.clone()
 	for i in 0 upto want.specs.count() 'each'
-		if want.specs.get(i).brand != (try declared.get(i) otherwise panic("check: a requirement lost a parameter")).brand then return true
+		if not want.specs.get(i).brand.equals((try declared.get(i) otherwise panic("check: a requirement lost a parameter")).brand) then return true
 	end 'each'
 	return false
 end 'brandedByHead'
@@ -659,8 +663,8 @@ function witnessSignatures(c Checker, p ast.Project, ms ast.ModuleState, m ast.F
 		return ClashNames.make("", second: wanted, apart: false)
 	end 'missing'
 	var required = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).clone()
-	required.retBrand = want.resultBrand
-	required.errBrand = want.thrownBrand
+	required.retBrand = want.resultBrand.clone()
+	required.errBrand = want.thrownBrand.clone()
 	return signaturePair(c, p: p, ms: ms, actual: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m), required: required, specs: want.specs, ret: want.result, err: want.thrown)
 end 'witnessSignatures'
 
@@ -1258,7 +1262,7 @@ function conditionsImply(mutates c Checker, p ast.Project, mutates ms ast.Module
 		let held = ast.substituteType(ms.types, reads: p.types, t: b.paramTy, params: generics, args: args)
 		let want = ast.substituteType(ms.types, reads: p.types, t: b.ifaceTy, params: generics, args: args)
 		if not ast.mentionsTypeParam(ms.types, reads: p.types, t: held) 'fixed'
-			requireConforms(c, p: p, ms: ms, off: off, arg: held, iface: want, param: b.paramTy, inFn: ast.noFunc, errs: errs, brands: BoundBrands.make(ast.noBrand, bound: b.brand))
+			requireConforms(c, p: p, ms: ms, off: off, arg: held, iface: want, param: b.paramTy, inFn: ast.noFunc, errs: errs, brands: BoundBrands.make(ast.Branding.unbranded, bound: b.brand))
 			continue 'each'
 		end 'fixed'
 		if kindOfType(p, ms: ms, t: held) != ast.TypeKind.typeParam then return false
@@ -1270,7 +1274,7 @@ end 'conditionsImply'
 
 // givesBound is whether the conditions of a conformance, or the declaration of the type parameter held, bound it by want or by what
 // extends it, and by no other brand of it than brand.
-function givesBound(c Checker, p ast.Project, mutates ms ast.ModuleState, conditions ast.ParamBoundList, held ast.TypeID, want ast.TypeID, brand ast.Brand) returns bool
+function givesBound(c Checker, p ast.Project, mutates ms ast.ModuleState, conditions ast.ParamBoundList, held ast.TypeID, want ast.TypeID, brand ast.Branding) returns bool
 	var have = ast.boundsOfParam(p, ms: ms, boundedFn: ast.noFunc, paramTy: held)
 	for condition in conditions 'given'
 		if condition.paramTy == held then have.push(condition.ifaceTy)
@@ -1378,15 +1382,15 @@ function requireConformsAsking(mutates c Checker, p ast.Project, mutates ms ast.
 	if not typeHasKind(p, ms: ms, t: arg, kind: ast.TypeKind.typeParam) and refusesLackedCapability(c, p: p, ms: ms, off: off, arg: arg, iface: iface, param: param, inFn: inFn, asked: asked, errs: errs) then return
 	let mark = errs.count()
 	requireConformance(c, p: p, ms: ms, off: off, arg: arg, iface: iface, param: param, inFn: inFn, asked: asked, errs: errs, own: brands.argument)
-	if brands.bound != ast.noBrand and not failedSince(errs, mark: mark) then refuseHeadBrand(c, p: p, ms: ms, off: off, arg: arg, own: brands.argument, iface: iface, bound: brands.bound, errs: errs)
+	if brands.bound.isBranded() and not failedSince(errs, mark: mark) then refuseHeadBrand(c, p: p, ms: ms, off: off, arg: arg, own: brands.argument, iface: iface, bound: brands.bound, errs: errs)
 end 'requireConformsAsking'
 
 // refuseHeadBrand refuses the type argument arg, of the brand own, where the head or the bound by which it meets iface writes
 // another brand than bound, that of iface.
-function refuseHeadBrand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, own ast.Brand, iface ast.TypeID, bound ast.Brand, mutates errs diag.ErrorList)
+function refuseHeadBrand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, own ast.Branding, iface ast.TypeID, bound ast.Branding, mutates errs diag.ErrorList)
 	// A frozen value meets the bounds that the type it holds meets.
 	let held = ast.contentType(ms.types, reads: p.types, t: arg) if isFrozenType(p, ms: ms, t: arg) else arg
-	var said as ast.Brand
+	var said as ast.Branding
 	if typeHasKind(p, ms: ms, t: held, kind: ast.TypeKind.typeParam) and indexesBoundsOf(c, p: p, ms: ms, t: held) 'indexed'
 		let root = ast.originOf(ms.types, reads: p.types, t: iface)
 		let bound = try c.givenAncestors.reaching(p, ms: ms, boundedFn: c.boundedFn, t: held, root: root) otherwise return
@@ -1476,7 +1480,7 @@ end 'failBound'
 
 // requireConformance is requireConforms past the capabilities, which a frozen value has whatever it holds: its contents are
 // judged by the bounds that the type they are meets.
-function requireConformance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, iface ast.TypeID, param ast.TypeID, inFn ast.FuncID, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList, own ast.Brand)
+function requireConformance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, iface ast.TypeID, param ast.TypeID, inFn ast.FuncID, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList, own ast.Branding)
 	if isFrozenType(p, ms: ms, t: arg) 'frozen'
 		// A frozen value meets the bounds that the type it holds meets, as maxon's immutable data keeps its type: a call
 		// through the bound runs that type's method on the contents (ir.resolveTarget), which only reads them.
@@ -1519,7 +1523,7 @@ function requireConformance(mutates c Checker, p ast.Project, mutates ms ast.Mod
 end 'requireConformance'
 
 // requireDeclared refuses a nominal type argument whose declaration does not say it implements the interface.
-function requireDeclared(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, iface ast.TypeID, param ast.TypeID, inFn ast.FuncID, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList, own ast.Brand)
+function requireDeclared(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, iface ast.TypeID, param ast.TypeID, inFn ast.FuncID, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList, own ast.Branding)
 	let lookup = ast.conformanceSourceAsking(p, ms: ms, from: c.modID, t: arg, iface: iface, asked: asked)
 	if not lookup.isAbsent() 'seen'
 		match consumes lookup 'source'
@@ -1554,7 +1558,7 @@ end 'requireDeclared'
 // requireBoundInstance checks the type argument arg, which a declaration says implements iface under conditions, at the instance
 // it is: where it is an integer type, the members of the extension of the integers that gives it iface meet it with their
 // `Self` bound to arg (instanceWitnessLack), and the conditions hold.
-function requireBoundInstance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, iface ast.TypeID, param ast.TypeID, conditions ast.ParamBoundList, inFn ast.FuncID, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList, own ast.Brand)
+function requireBoundInstance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, iface ast.TypeID, param ast.TypeID, conditions ast.ParamBoundList, inFn ast.FuncID, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList, own ast.Branding)
 	try instanceWitnessLack(c, p: p, ms: ms, arg: arg, iface: iface) otherwise (lack) 'lacks'
 		failBound(c, p: p, ms: ms, off: off, arg: arg, param: param, iface: iface, kind: "", why: ", but {lack.message()}", errs: errs)
 		return
@@ -1635,12 +1639,12 @@ end 'authorsModule'
 // the declaration of arg's type, which the code that wrote the type met where it saw other declarations, and the conditions,
 // which ast.conformanceSource takes a type parameter to meet. A call of a method on arg is decided where it is written, with
 // no conditions (queueInstanceBounds).
-function requireParamConditions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, conditions ast.ParamBoundList, inFn ast.FuncID, mutates errs diag.ErrorList, instanceBrand ast.Brand = ast.noBrand)
+function requireParamConditions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, conditions ast.ParamBoundList, inFn ast.FuncID, mutates errs diag.ErrorList, instanceBrand ast.Branding = ast.Branding.unbranded)
 	var asked = askedHere(c, p: p, ms: ms)
 	requireParamConditionsAsking(c, p: p, ms: ms, off: off, arg: arg, conditions: conditions, inFn: inFn, asked: asked, errs: errs, instanceBrand: instanceBrand)
 end 'requireParamConditions'
 
-function requireParamConditionsAsking(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, conditions ast.ParamBoundList, inFn ast.FuncID, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList, instanceBrand ast.Brand = ast.noBrand)
+function requireParamConditionsAsking(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, conditions ast.ParamBoundList, inFn ast.FuncID, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList, instanceBrand ast.Branding = ast.Branding.unbranded)
 	// A capability carries no conformance (ast.addCarried), so the instance is judged on each one its conditions ask.
 	for condition in conditions 'capabilities'
 		if p.builtins.isCapability(condition.ifaceTy) then requireInstanceBound(c, p: p, ms: ms, off: off, arg: arg, bound: condition, inFn: inFn, asked: asked, errs: errs, instanceBrand: instanceBrand)
@@ -1653,7 +1657,7 @@ end 'requireParamConditionsAsking'
 // requireInstanceBound holds bound, on a type parameter of the declaration of arg's type, at the instance arg. A type argument that
 // asked holds was held to it is not held again: a second refusal would say at off what the first did, of which diag.sortErrors
 // keeps one.
-function requireInstanceBound(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, bound ast.ParamBound, inFn ast.FuncID, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList, instanceBrand ast.Brand)
+function requireInstanceBound(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, bound ast.ParamBound, inFn ast.FuncID, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList, instanceBrand ast.Branding)
 	let held = ast.atInstance(ms.types, reads: p.types, instance: arg, t: bound.paramTy)
 	if held == p.builtins.erasedTy then return
 	let want = ast.atInstance(ms.types, reads: p.types, instance: arg, t: bound.ifaceTy)

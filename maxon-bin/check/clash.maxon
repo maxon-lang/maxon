@@ -21,17 +21,17 @@ end 'ClashNames'
 // that has it.
 type ClashSide
 	var t as ast.TypeID
-	var brand as ast.Brand
+	var brand as ast.Branding
 
-	static function make(t ast.TypeID, brand ast.Brand) returns ClashSide
-		return Self{t: t, brand: heldBrand(brand)}
+	static function make(t ast.TypeID, brand ast.Branding) returns ClashSide
+		return Self{t: t, brand: brand.held()}
 	end 'make'
 end 'ClashSide'
 
 // clashNames names the type a, of the brand aBrand, and the type b, of the brand bBrand, against each other. Every message
 // that names two types it holds against each other goes through it.
-function clashNames(mutates c Checker, p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID, aBrand ast.Brand = ast.noBrand, bBrand ast.Brand = ast.noBrand) returns ClashNames
-	if aBrand == ast.noBrand and bBrand == ast.noBrand and not (typeHasKind(p, ms: ms, t: a, kind: ast.TypeKind.funcTy) and typeHasKind(p, ms: ms, t: b, kind: ast.TypeKind.funcTy)) then return clashTypes(p, ms: ms, a: a, b: b)
+function clashNames(mutates c Checker, p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID, aBrand ast.Branding = ast.Branding.unbranded, bBrand ast.Branding = ast.Branding.unbranded) returns ClashNames
+	if not aBrand.isBranded() and not bBrand.isBranded() and not (typeHasKind(p, ms: ms, t: a, kind: ast.TypeKind.funcTy) and typeHasKind(p, ms: ms, t: b, kind: ast.TypeKind.funcTy)) then return clashTypes(p, ms: ms, a: a, b: b)
 	let plain = ast.Qualifiers.none()
 	let first = clashSpelling(c, p: p, ms: ms, t: a, other: b, brand: aBrand, q: plain)
 	let second = clashSpelling(c, p: p, ms: ms, t: b, other: a, brand: bBrand, q: plain)
@@ -104,11 +104,15 @@ end 'clashBrandColumns'
 // clashSpelling is how the type t, of the brand brand, is spelled against other: a function type by its shape where more than
 // the brands differs from the other function type, a handle against one of its own type by that type and the typealias it was
 // spawned through, and any other type by its name (valueName).
-function clashSpelling(mutates c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, other ast.TypeID, brand ast.Brand, q ast.Qualifiers) returns String
+function clashSpelling(mutates c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, other ast.TypeID, brand ast.Branding, q ast.Qualifiers) returns String
 	if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.funcTy) and typeHasKind(p, ms: ms, t: other, kind: ast.TypeKind.funcTy) and not sameShape(p, ms: ms, a: t, b: other, targetReads: c.reads) 'shapes'
 		return ast.funcShapeSpelling(ms.types, reads: p.types, t: t, q: q)
 	end 'shapes'
-	if ast.isHandleBrand(brand) and t == other then return "{nameOfType(p, ms: ms, t: t, q: q)} (of {brandName(p, ms: ms, b: ast.handleInstanceBrand(brand), t: t, q: q)})"
+	if t == other 'same'
+		if let handle = try brand.brand() 'branded'
+			if ast.isHandleBrand(handle) then return "{nameOfType(p, ms: ms, t: t, q: q)} (of {brandName(p, ms: ms, b: ast.handleInstanceBrand(handle), t: t, q: q)})"
+		end 'branded'
+	end 'same'
 	return valueName(c, p: p, ms: ms, t: t, b: brand, q: q)
 end 'clashSpelling'
 
@@ -129,14 +133,20 @@ end 'tellApart'
 // tellSides is tellApart of the sides at one place of each, each pair of them told once: told holds those told.
 function tellSides(c Checker, p ast.Project, ms ast.ModuleState, a ClashSide, b ClashSide, mutates q ast.Qualifiers, mutates told table.StringMap with bool)
 	if a.t == ast.noType or b.t == ast.noType then return
-	let pair = "{a.t} {a.brand} {b.t} {b.brand}"
+	let pair = "{a.t} {a.brand.word()} {b.t} {b.brand.word()}"
 	if told.has(pair) then return
 	told.insert(pair.clone(), value: true)
-	if a.brand == ast.noBrand or b.brand == ast.noBrand or a.brand == b.brand or ast.isViewBrand(a.brand) or ast.isViewBrand(b.brand) 'unbranded'
+	if not a.brand.isBranded() or not b.brand.isBranded() or a.brand.equals(b.brand) 'unbranded'
 		ast.tellTypes(p, ms: ms, a: a.t, b: b.t, q: q)
 		return
 	end 'unbranded'
-	if (mergesByParts(p, ms: ms, b: a.brand) or mergesByParts(p, ms: ms, b: b.brand)) and hasParts(p, ms: ms, b: a.brand) and hasParts(p, ms: ms, b: b.brand) 'parts'
+	let first = try a.brand.brand() otherwise panic("check: a branded side carries no brand")
+	let second = try b.brand.brand() otherwise panic("check: a branded side carries no brand")
+	if ast.isViewBrand(first) or ast.isViewBrand(second) 'views'
+		ast.tellTypes(p, ms: ms, a: a.t, b: b.t, q: q)
+		return
+	end 'views'
+	if (mergesByParts(p, ms: ms, b: first) or mergesByParts(p, ms: ms, b: second)) and hasParts(p, ms: ms, b: first) and hasParts(p, ms: ms, b: second) 'parts'
 		let items = partTypeCount(p, ms: ms, t: a.t)
 		if items == partTypeCount(p, ms: ms, t: b.t) 'same'
 			for i in 0 upto items 'items'
@@ -148,11 +158,11 @@ function tellSides(c Checker, p ast.Project, ms ast.ModuleState, a ClashSide, b 
 		end 'same'
 	end 'parts'
 	// A brand of parts names no declaration to tell apart.
-	if ast.isPartsBrand(a.brand) or ast.isPartsBrand(b.brand) 'undeclared'
+	if ast.isPartsBrand(first) or ast.isPartsBrand(second) 'undeclared'
 		ast.tellTypes(p, ms: ms, a: a.t, b: b.t, q: q)
 		return
 	end 'undeclared'
-	if brandName(p, ms: ms, b: a.brand, t: a.t) == brandName(p, ms: ms, b: b.brand, t: b.t) and not ast.brandDecl(a.brand).equals(ast.brandDecl(b.brand)) 'alike'
-		ast.tellDeclarations(p, ms: ms, a: ast.brandDecl(a.brand), b: ast.brandDecl(b.brand), q: q)
+	if brandName(p, ms: ms, b: first, t: a.t) == brandName(p, ms: ms, b: second, t: b.t) and not ast.brandDecl(first).equals(ast.brandDecl(second)) 'alike'
+		ast.tellDeclarations(p, ms: ms, a: ast.brandDecl(first), b: ast.brandDecl(second), q: q)
 	end 'alike'
 end 'tellSides'

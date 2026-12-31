@@ -84,12 +84,12 @@ export type ConstValue
 	export var namesCase as bool
 	export var caseIndex as Count
 	// brand is the brand that the value carries, which each read of the constant has.
-	export var brand as Brand
+	export var brand as Branding
 	// fn is the named function that the value is, or noFunc (bindFunction).
 	var fn as FuncID
 
 	export static function make(ty TypeID, consumes number ConstNumber) returns ConstValue
-		return ConstValue{ty: ty, number: number, hasFolded: false, folded: FoldedValue.ofInteger(I128.zero()), instanceOf: noType, form: ConstForm.built, data: ConstData.make(DataSize.counted(0), reported: false), runsCode: false, runsWhereRead: false, known: false, namesCase: false, caseIndex: 0, brand: noBrand, fn: noFunc, inPlaceSize: 0, parts: ConstPartList.create(0)}
+		return ConstValue{ty: ty, number: number, hasFolded: false, folded: FoldedValue.ofInteger(I128.zero()), instanceOf: noType, form: ConstForm.built, data: ConstData.make(DataSize.counted(0), reported: false), runsCode: false, runsWhereRead: false, known: false, namesCase: false, caseIndex: 0, brand: Branding.unbranded, fn: noFunc, inPlaceSize: 0, parts: ConstPartList.create(0)}
 	end 'make'
 
 	// mayBeBuilt is whether a read of the constant may build it, or runs code all the same.
@@ -609,7 +609,7 @@ export type ModuleTables
 		while true 'probe'
 			let slot = try composedAt.find(hash) otherwise break 'probe'
 			let held = composedAt.valueAt(slot)
-			if self.composedBrands(held).equals(parts) then return composedNode(held)
+			if sameBrandings(self.composedBrands(held), b: parts) then return composedNode(held)
 			hash = table.successor(hash)
 		end 'probe'
 		let k = written()
@@ -625,9 +625,10 @@ export type ModuleTables
 		return part(composedStage(number)).composedPartsAt(composedPlace(number))
 	end 'composedBrands'
 
-	export function partBrand(node NodeID, index Count) returns Brand
+	export function partBrand(node NodeID, index Count) returns Brand throws Miss
 		if let composed = try composedIndex(node) 'composed'
-			return try self.composedBrands(composed).get(index) otherwise noBrand
+			let held = try self.composedBrands(composed).get(index) otherwise throw Miss.notFound
+			return try held.brand()
 		end 'composed'
 		let key = nodeWideKey(node as Count, low: index)
 		var k = partCount()
@@ -636,7 +637,7 @@ export type ModuleTables
 			if part(k).partBrands.isEmpty() then continue 'parts'
 			return try part(k).partBrands.get(key) otherwise continue 'parts'
 		end 'parts'
-		return noBrand
+		throw Miss.notFound
 	end 'partBrand'
 
 	// setHomes is the list of the module's homes (ExtensionHome), in the order of the modules, which its aliases stage makes.
@@ -1008,10 +1009,10 @@ export function sendErrorIsGeneric(p Project, ms ModuleState, service DeclRef, m
 end 'sendErrorIsGeneric'
 
 // partBrandOf is the brand of the part at index of a value of the parts brand b (isPartsBrand), as its module records it
-// (ModuleTables.partBrands), and noBrand where the part carries none.
-export function partBrandOf(p Project, ms ModuleState, b Brand, index Count) returns Brand
-	if not isPartsBrand(b) then return noBrand
-	return recordedPartBrand(p, ms: ms, module: partsBrandModule(b), node: partsBrandNode(b), index: index)
+// (ModuleTables.partBrands).
+export function partBrandOf(p Project, ms ModuleState, b Brand, index Count) returns Brand throws Miss
+	if not isPartsBrand(b) then throw Miss.notFound
+	return try recordedPartBrand(p, ms: ms, module: partsBrandModule(b), node: partsBrandNode(b), index: index)
 end 'partBrandOf'
 
 // composedCountOf is how many brands the composed parts of number index of the tables of module hold.
@@ -1020,8 +1021,8 @@ export function composedCountOf(p Project, ms ModuleState, module diag.ModuleID,
 end 'composedCountOf'
 
 // recordedPartBrand is the brand that module recorded for the part at index at node (ModuleTables.partBrands).
-export function recordedPartBrand(p Project, ms ModuleState, module diag.ModuleID, node NodeID, index Count) returns Brand
-	return tablesOf(p, ms: ms, module: module).partBrand(node, index: index)
+export function recordedPartBrand(p Project, ms ModuleState, module diag.ModuleID, node NodeID, index Count) returns Brand throws Miss
+	return try tablesOf(p, ms: ms, module: module).partBrand(node, index: index)
 end 'recordedPartBrand'
 
 export function setDeclType(mutates ms ModuleState, ref DeclRef, t TypeID)
