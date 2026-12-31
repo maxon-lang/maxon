@@ -1483,6 +1483,7 @@ release's version as its heading when the release is cut.
 
 ### Added
 
+- `String.padStart` and `String.padEnd` pad by grapheme count with spaces or a nonempty fill string.
 - **C libraries (`foreign type` and `foreign pointer`)**: call dynamic or statically linked (`.lib`/`.a`) C libraries on
   x64 Windows, x64 and arm64 Linux, and arm64 macOS without a C compiler or system linker. C code runs in an isolated
   worker process so a crash or exit in C becomes a typed Maxon error. Supports C scalars, structs by value, arrays,

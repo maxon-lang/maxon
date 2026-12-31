@@ -1105,6 +1105,8 @@
   unexported, so a call from a program is `E3008` (`function 'String.byteAt' is not exported`); here `byteAt` is an operation of
   every program, with `byteLength()` and `sliceBytes(start, endPos: end)`, and `byteAtOrPanic` is `byteAt` under the name that
   maxon's library calls it by (see "Text" in SUBSET.md).
+- **`String.padStart(width, fill:)` and `String.padEnd(width, fill:)`** add grapheme clusters before or after the
+  text. Both default to spaces and panic on an empty fill.
 - **Text and number basics the library adds** (all public, each with a test in `tests/run/`): `splitOn(chars)` of a String
   (`stdlib/text/characterset`), the pieces between runs of the clusters a `CharacterSet` holds, white space and newlines
   when it is left out, none empty; `repeated(count)` and `countOccurrences(needle)` of a String (`stdlib/text/string`), the

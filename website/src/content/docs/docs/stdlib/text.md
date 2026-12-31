@@ -122,7 +122,16 @@ For example, `"Héllo".toUpper()` gives `"HéLLO"`.
 | `cutSuffix(suffix String)` | `borrowed String` | The string before `suffix`, as `strings.CutSuffix` cuts it. Throws `StringError.notFound` where the string does not end with `suffix`. |
 | `lines()` | `StringArray` | The lines as Go's `bufio.ScanLines` reads them: cut at each LF, a CR before it dropped, no line after a final LF (an empty string has none), a CR inside a line kept. Each line is a copy. |
 | `repeated(count Count)` | `String` | The string written `count` times. |
+| `padStart(width Count, fill String = " ")` | `String` | Add padding before the string. |
+| `padEnd(width Count, fill String = " ")` | `String` | Add padding after the string. |
 | `countOccurrences(needle String)` | `Count` | How many occurrences of `needle` there are that do not overlap. |
+
+Both padding methods measure `width` in grapheme clusters, as `count()` does. Terminal columns can differ.
+An empty `fill` always panics. Otherwise a string already at least `width` clusters long comes back unchanged.
+For a shorter string, the methods repeat `fill` and take only the clusters needed from its last copy.
+For example, `"山".padStart(4, fill: "ab")` gives `"aba山"` and `"山".padEnd(4, fill: "ab")` gives `"山aba"`.
+The methods count before joining. Clusters can merge at a join, so `"\n".padStart(2, fill: "\r")` gives
+`"\r\n"`, a single cluster.
 
 ### Trimming
 

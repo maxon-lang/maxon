@@ -1313,6 +1313,10 @@ end 'main'
 `"Hello, {name}!"`, and `s = "{s}{x}"` to append in place. `sliceBytes`, `slice`, `trim` and `trimStart`/`trimEnd` give views of
 the same bytes: keeping one in a field or returning it takes `.clone()`.
 
+Use `name.padEnd(width)` for trailing spaces and `code.padStart(width, fill: "0")` for leading zeros.
+The width counts grapheme clusters before joining. For a number with a fixed field width, use a format
+specifier directly, as in `"{n:04}"`.
+
 Iteration:
 
 ```maxon
