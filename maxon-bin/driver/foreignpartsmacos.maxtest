@@ -37,14 +37,19 @@ let copyGiven = "given a copy true\n"
 
 // signedChange writes an executable for macOS whose file was changed, signed again, under a name of its own: macOS keeps what it found of a file.
 function signedChange(made TestDirectory, name String, image ByteArray) returns String
-	let path = FilePath.joinedSpelling(made.path, name: name)
-	let file = match consumes target.attachableMachO(image, program: name, copy: FilePath.init(path)) 'signed'
+	let file = match consumes target.attachableMachO(image, program: name, copy: FilePath.init(FilePath.joinedSpelling(made.path, name: name))) 'signed'
 		signed(bytes) gives bytes
 		refused(reason) gives panic("foreign parts: {reason}")
 	end 'signed'
-	try File.writeBinary(FilePath.init(path), content: file, mode: FilePermission.executable) otherwise panic("foreign parts: {path} cannot be written")
-	return path
+	return writtenChange(made, name: name, image: file)
 end 'signedChange'
+
+// writtenChange writes an executable whose file was changed under a name of its own.
+function writtenChange(made TestDirectory, name String, image ByteArray) returns String
+	let path = FilePath.joinedSpelling(made.path, name: name)
+	try File.writeBinary(FilePath.init(path), content: image, mode: FilePermission.executable) otherwise panic("foreign parts: {path} cannot be written")
+	return path
+end 'writtenChange'
 
 // touchingProgram has two parts, of which the first holds something of each segment and the second no data.
 function touchingProgram(made TestDirectory, platform ast.Target) returns String
@@ -208,7 +213,7 @@ end 'placeOfDefined'
 // More memory than the image has.
 let pastTheImage = 0x10000000000 as Count
 
-// TableChange is a word to put into an image in the place of one of the table of a type's part, which macOS or C then refuses the worker something for.
+// TableChange is a word to put into an image in the place of one of the table of a type's part, which the system or C then refuses the worker something for.
 type TableChange
 	var at as Count
 	var value as Count
@@ -226,12 +231,21 @@ type TableChange
 	end 'startedBy'
 end 'TableChange'
 
-// changedRun runs an executable for macOS that has a change of a table, under a name of its own.
+// changedRun runs an executable for the host that has a change of a table, under a name of its own.
 function changedRun(made TestDirectory, name String, image ByteArray, change TableChange, arguments StringArray = StringArray.create(0)) returns ProgramOutput
 	var changed = image.clone()
 	target.writeLittle(changed, at: change.at, width: ast.wordBytes, value: change.value)
-	return imageRunOf(signedChange(made, name: name, image: changed), arguments: arguments)
+	let path = signedChange(made, name: name, image: changed) if hostTarget().system == ast.TargetSystem.macos else writtenChange(made, name: name, image: changed)
+	return imageRunOf(path, arguments: arguments)
 end 'changedRun'
+
+// requireForkedStartRefused holds what the program called early says of a start that forks and then fails. What binds the functions after a start asks too
+// whether the process was forked, so only a start that fails shows that the start is asked after. The process that was forked ends with 0.
+function requireForkedStartRefused(made TestDirectory, image ByteArray) throws TestFailure
+	let forks = changedRun(made, name: "refusing", image: image, change: TableChange.startedBy(image, owner: "export::Forks.open", routine: "early_refuse"), arguments: ["forks"])
+	try Expect.equal(forks.stdout, expected: "a process forked by a start that fails: status 0\nForks does not open: no worker: C refused to register the terminators of its static libraries\n")
+	try Expect.equal(forks.stderr, expected: "")
+end 'requireForkedStartRefused'
 
 // requireRefusalTold holds what the program called servedmacos, whose first type is Glue, says of a change that fails the open.
 function requireRefusalTold(made TestDirectory, name String, image ByteArray, change TableChange, reason String) throws TestFailure
@@ -288,12 +302,9 @@ test 'the first initializer of a part on macOS finds the other parts closed and 
 	var made = TestDirectory.make("parts", of: "early")
 	let image = try workingImage(made, name: "early", archives: ["early.a"], output: earlyOutput)
 	let without = changedRun(made, name: "unclosed", image: image, change: TableChange.oversized(image, owner: "export::Looks.open", segment: objects.PartSegment.code), arguments: ["without"])
-	// What binds the functions after a start asks too whether the process was forked, so only a start that fails shows that the start is asked after.
-	let forks = changedRun(made, name: "refusing", image: image, change: TableChange.startedBy(image, owner: "export::Forks.open", routine: "early_refuse"), arguments: ["forks"])
+	try requireForkedStartRefused(made, image: image)
 	made.ended()
 	Expect.equal(without.stdout, expected: "without a static library: no worker: the worker process exited with code 127 while it looked up a function\n")
 	Expect.equal(without.stderr, expected: closingRefused)
 	Expect.equal(target.shellExitCodeOf(without.status), expected: 0)
-	Expect.equal(forks.stdout, expected: "a process forked by a start that fails: status 0\nForks does not open: no worker: C refused to register the terminators of its static libraries\n")
-	Expect.equal(forks.stderr, expected: "")
 end 'the first initializer of a part on macOS finds the other parts closed and its constants sealed, a process that it forks serves nothing, and a type without a part opens only once the others are closed'
