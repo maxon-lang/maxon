@@ -3217,11 +3217,11 @@ The parse's product is the module's files, tree, declarations, their names
 and nested typealiases (`Module.takeParsed`), the resolve's its resolution and the tree it rewrote, the bodies' the tree they
 desugared, each frozen in the module's record (`ast.Module`: `files`, `tree`, `decls`, `names` and `nested` are `frozen with`);
 the typing is the verify's, which its task makes its home's when the module's check ends (`check.endModule`, which also gives
-the functions and the callers the lower reads, and the entry function the link reads); `p.resolutions` and `p.typings` hold
+the functions and the callers the lower reads, and the entry function the interpreter starts at); `p.resolutions` and `p.typings` hold
 frozen values, and so does `p.builtins`, which only the making of the project writes. At the end
 of each task of a module the products of its stages up to the task's are published (`ModuleWork.product`, `Product` in the
-driver: the module's `ast.ModuleProducts`, its code, leaves and function table once its inline ended, and the entry function if its check found
-it), frozen. The errors are the task's own list, which the compile's list takes in task order when the compile ends
+driver: the module's `ast.ModuleProducts`, its code, leaves and function table once its inline ended, and, where the order's plan has its
+check check the entry function, the name the link starts the program at), frozen. The errors are the task's own list, which the compile's list takes in task order when the compile ends
 (`keepEarliestErrors`), so the diagnostics do not depend on the order the tasks ran in, and a refusal of the register
 allocator that two modules' instances of one generic meet is kept once (`diag.holdsSiteError`). What a task knows (`Known` in the
 driver) is, of each module the compile compiles, the product of the latest of its stages that the task waited on, directly or
@@ -4562,8 +4562,12 @@ or changes a record without naming the store's layout. None of the four makes a 
   then has. A module that is not settled, and every module it names,
   directly or not, read what one another's check, lower and inline made, since it may instantiate a generic or inline a leaf of any
   of them: one of those that is settled and whose checked state the cache holds loads it (`Reach.restored`), and the others
-  run their check and lower; a settled module that none of them names runs nothing after its constants (`Reach.loaded`: its
-  check ends where its constants did, which gives the entry function and the tests), and its emit links the entry's unit.
+  run their check and lower. A settled module that none of them names is not checked, and its emit links the entry's unit: no
+  stage of it after the order runs but its emit (`Reach.loaded`), so a read of its declarations stops the compile, naming the
+  module (`ModuleTables.partCount`), and the link takes the entry function's name from the order's plan. Where the compile reads
+  its declarations, its check ends where its constants did (`Reach.declared`, `declarationsRead`): in a compile that makes other
+  than an executable, and for a module of the runtime or one that declares a foreign type of a library, each with the modules it
+  names.
 - **The checked state** of a module (a record of kind `checked`) is what its stages after its constants made, as its inline left
   them (`ast.ModuleLater`): the segments of its slots of the type and function tables from the bodies' on, with the shells
   the bodies and later stages left, the parts of its `ModuleTables` from the bodies'
@@ -4688,8 +4692,8 @@ or changes a record without naming the store's layout. None of the four makes a 
   byte for byte, an internal error naming the module where they differ. `tools/gate/cachetest`, the gate's cache step, holds builds of edits and of
   both tiers (the compiler's and a program's) on one cache to the uncached builds and to `--verify-cache`.
 
-What an edit costs (`build maxon-bin`, best of three, 16 cores): with an empty cache 1.9 s; nothing changed 0.38 s (the front of every
-module and the runtime, and the link); a body edited in `diag`, which every module names, 0.39 s; a body in `check` 1.35 s, as
+What an edit costs (`build maxon-bin`, best of three, 16 cores): with an empty cache 1.9 s; nothing changed 0.38 s (the parse and the resolve of
+every module, the runtime, and the link); a body edited in `diag`, which every module names, 0.39 s; a body in `check` 1.35 s, as
 `check`'s check and lower need those of `ast`, `diag` and `table` again; an export added to `diag` 1.83 s, everything. `test
 maxon-bin/ir` takes 1.1 s with an empty cache and 0.34 s warm. The language server does not read this cache: it keeps the
 checked state of its projects in memory (see "The language server").

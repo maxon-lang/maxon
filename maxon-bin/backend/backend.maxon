@@ -5,7 +5,7 @@
 typealias FunctionLists = Array with ir.IrFunctionList
 
 // buildProgram is the executable image of the functions of every module, in module order, with entry as the function
-// that main is: linkProgram of the modules' units. With mapsSymbols the result also holds the map of the code's symbols.
+// that main is: linkProgram of the modules' units, by the link name of entry. With mapsSymbols the result also holds the map of the code's symbols.
 function buildProgram(mutates p ast.Project, modules FunctionLists, ready frozen with UnitList, entry ast.FuncID, options RuntimeOptions, mapsSymbols bool) returns Linked
 	var units = UnitList.create(0)
 	var errs = diag.ErrorList.create(0)
@@ -20,14 +20,14 @@ function buildProgram(mutates p ast.Project, modules FunctionLists, ready frozen
 	end 'modules'
 	ast.giveBack(p, ms: ms)
 	if errs.count() > 0 then panic("backend: a program built without the driver is refused: {errs.get(0).message}")
-	return linkProgram(p, modules: units, ready: ready, entry: entry, options: options, mapsSymbols: mapsSymbols, describes: false, foreignParts: ForeignParts.create(0))
+	return linkProgram(p, modules: units, ready: ready, entry: ast.funcLinkName(p, fid: entry), options: options, mapsSymbols: mapsSymbols, describes: false, foreignParts: ForeignParts.create(0))
 end 'buildProgram'
 
-// linkProgram is the executable image of the units of every module, in module order, with entry as the function that main
-// is, in memory, with its parts where describes asks for them (Linked). The units are in the order the link lays them out in:
+// linkProgram is the executable image of the units of every module, in module order, with entry as the link name of the
+// function that main is, in memory, with its parts where describes asks for them (Linked). The units are in the order the link lays them out in:
 // the entry stub, the ready-made units (the ones that the build cache has, and any that are not made from IR), the modules,
 // and the routines. The ready units are frozen and only read, so that many programs, at once, can be linked with the same ones.
-export function linkProgram(mutates p ast.Project, consumes modules UnitList, ready frozen with UnitList, entry ast.FuncID, options RuntimeOptions, mapsSymbols bool, describes bool, consumes foreignParts ForeignParts) returns Linked
+export function linkProgram(mutates p ast.Project, consumes modules UnitList, ready frozen with UnitList, entry String, options RuntimeOptions, mapsSymbols bool, describes bool, consumes foreignParts ForeignParts) returns Linked
 	if p.coverage then panic("backend: a coverage build is linked by compileProgram, which names the file of its counts")
 	if p.switches.profilesHeap then panic("backend: a build given --heap-profile is linked by compileProgram, which names its .mxheap file")
 	var shares = table.Shares.make(options.forcedSharing)
@@ -35,13 +35,12 @@ export function linkProgram(mutates p ast.Project, consumes modules UnitList, re
 end 'linkProgram'
 
 // linkStamped is linkProgram of an image stamped with stamp, which lays out coverage's .mxcov image when there is one.
-function linkStamped(mutates p ast.Project, consumes modules UnitList, ready frozen with UnitList, entry ast.FuncID, options RuntimeOptions, stamp ImageStamp, consumes coverage CoveragePlan, consumes heapProfile HeapProfiling, mutates shares table.Shares, mapsSymbols bool, describes bool, consumes foreignParts ForeignParts) returns Linked
+function linkStamped(mutates p ast.Project, consumes modules UnitList, ready frozen with UnitList, entry String, options RuntimeOptions, stamp ImageStamp, consumes coverage CoveragePlan, consumes heapProfile HeapProfiling, mutates shares table.Shares, mapsSymbols bool, describes bool, consumes foreignParts ForeignParts) returns Linked
 	var ms = ast.lendProject(p)
-	let symbol = ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: entry)
 	var stub = UnitList.create(0)
 	let covers = coverage.counts()
 	var unrecorded = ast.TargetReads.none()
-	stub.push(emitRuntime(EntryCalls.make(symbol, reportsBoundsTests: options.countsBoundsTests, coverage: coverage, heapProfile: heapProfile, closesParts: foreignParts.count() > 0), options: options, target: p.targetReadBy(unrecorded)))
+	stub.push(emitRuntime(EntryCalls.make(entry.clone(), reportsBoundsTests: options.countsBoundsTests, coverage: coverage, heapProfile: heapProfile, closesParts: foreignParts.count() > 0), options: options, target: p.targetReadBy(unrecorded)))
 	var units = LinkUnits.make(share(ready), own: stub)
 	units.add(modules)
 	// Before the routines, which are made in the order the units first ask for them.
@@ -71,7 +70,7 @@ end 'linkStamped'
 // (sidecarBytes). It places nothing: it gives what the link found of it, whether it runs the scheduler, and the files to place
 // (place), and none where a source the debug info reads again is not as it was (ShellSources). An executable of tests starts
 // in the __maxon_test_main of its staged tree (driver/testrun.maxon).
-export function compileProgram(mutates p ast.Project, consumes modules UnitList, ready frozen with UnitList, entry ast.FuncID, options RuntimeOptions, delivery ast.Delivery, version project.CountList, consumes foreignParts ForeignParts) returns LinkFacts
+export function compileProgram(mutates p ast.Project, consumes modules UnitList, ready frozen with UnitList, entry String, options RuntimeOptions, delivery ast.Delivery, version project.CountList, consumes foreignParts ForeignParts) returns LinkFacts
 	// Read before the link, so that a source changed since it was read leaves nothing linked.
 	var shells = ShellSources.none()
 	if delivery.sidecar.isPlaced() 'described'

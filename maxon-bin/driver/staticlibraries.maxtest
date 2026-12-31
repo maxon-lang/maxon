@@ -118,7 +118,8 @@ test 'a foreign type with a static library that is declared twice is refused on 
 	let linuxArm64 = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)
 	let macos = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)
 	let refused = "E3006 duplicate definition of 'Strings' — already declared as `type Strings`"
-	for (target, fixture, declared) in [(ast.Target.windowsX64(), "glue_md.lib", "glue_sort"), (ast.Target.linuxX64(), "elf/x64/strings.a", "strings_sum_gcc"), (linuxArm64, "elf/arm64/strings.a", "strings_sum_gcc"), (macos, "macho/glue.a", "glue_sort")] 'targets'
+	for target in [ast.Target.windowsX64(), ast.Target.linuxX64(), linuxArm64, macos] 'targets'
+		let (fixture, declared) = staticFixtureOf(target)
 		for goal in [Goal.linted, Goal.executable] 'goals'
 			var made = TestDirectory.make("static-libraries", of: "declared-twice")
 			writeLibrary(FilePath.joinedSpelling(made.path, name: "glue.lib"), content: fileBytes("{partFixtureDirectory}/{fixture}"))
@@ -132,3 +133,13 @@ end 'a foreign type with a static library that is declared twice is refused on e
 function writeLibrary(path String, content ByteArray)
 	try File.writeBinary(try FilePath.from(path) otherwise panic("{path} is not a path"), content: content) otherwise panic("{path} cannot be written")
 end 'writeLibrary'
+
+// staticFixtureOf is a static library among the fixtures of parts whose objects are of target, and a C function that it defines.
+function staticFixtureOf(target ast.Target) returns (String, String)
+	return match target.system 'system'
+		windows gives ("glue_md.lib", "glue_sort")
+		linux gives ("elf/{ast.archName(target.arch)}/strings.a", "strings_sum_gcc")
+		macos gives ("macho/glue.a", "glue_sort")
+		wasi gives panic("test: no static library is of {target.name()}")
+	end 'system'
+end 'staticFixtureOf'

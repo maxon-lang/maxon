@@ -343,6 +343,7 @@ type ModuleWork
 		order = exchange(held.inputs.order, value: OrderInputs.none())
 		checkState.checker.tables = held.inputs.tables
 		settling = exchange(held.settling, value: HeldSettling.undecided)
+		if reach == Reach.loaded then home.leaveDeclarationsUnmade()
 	end 'startCheck'
 
 	// endCheck ends the module's check, whose last stage ran with p, and gives its typing; a compile of tests keeps the
@@ -370,30 +371,33 @@ type ModuleWork
 	// A module checked again for a later target counts as moved until settledLower proves otherwise. Where the check
 	// failed, the check may have only partial facts and modules that name it must check again too.
 	function product(segments Count) returns frozen with Product
-		return freeze(Product.make(freeze(ast.publish(home, segments: segments)), inlineSource: share(inlineSource), code: share(code), lowered: share(interpreted), refusals: share(refusals), restored: reach == Reach.restored, leaves: share(leaves), verdicts: share(verdicts), effects: share(effects), references: share(references), runtimeFacts: share(runtimeFacts), entry: checked.entry.clone(), tests: checked.tests.clone(), digests: digests.clone(), functions: share(functions), doneAgain: doneAgain(), named: named.clone(), namesRead: namesRead, words: words.clone(), qualifiers: qualifiers.clone(), statics: statics.clone(), claims: claims.clone(), parse: parse.clone(), inactive: share(inactive), moved: remade, remade: remade, remadeReason: remadeReason.clone()))
+		return freeze(Product.make(freeze(ast.publish(home, segments: segments)), inlineSource: share(inlineSource), code: share(code), lowered: share(interpreted), refusals: share(refusals), restored: reach == Reach.restored, leaves: share(leaves), verdicts: share(verdicts), effects: share(effects), references: share(references), runtimeFacts: share(runtimeFacts), start: order.programStart(home.module), digests: digests.clone(), functions: share(functions), doneAgain: doneAgain(), named: named.clone(), namesRead: namesRead, words: words.clone(), qualifiers: qualifiers.clone(), statics: statics.clone(), claims: claims.clone(), parse: parse.clone(), inactive: share(inactive), moved: remade, remade: remade, remadeReason: remadeReason.clone()))
 	end 'product'
 end 'ModuleWork'
 
-// Reach is how far the stages of a module run: every one; none after the constants, for a module whose unit the cache holds
-// that no module the compile checks reaches, whose emit links that unit; the same for one that such a module reaches and
-// whose checked state the cache holds, whose bodies, verify and lower give what that state holds instead (restored); none
+// Reach is how far the stages of a module run: every one; for a module whose unit the cache holds that no module the compile
+// checks reaches, whose emit links that unit, none after the order (loaded), or none after the constants where the compile
+// reads its declarations (declared, declarationsRead); none after the constants for one that such a module reaches and whose
+// checked state the cache holds, whose bodies, verify and lower give what that state holds instead (restored); none
 // after the resolve, for a module that a compile of tests compiles no test of and that none of the modules it tests names; or none
 // after the settle, for one that a later target's check keeps of the first one's (settleTask), each of whose stages found what it
 // found there (taken).
 enum Reach
 	whole
 	loaded
+	declared
 	restored
 	resolved
 	taken
 end 'Reach'
 
-// runs is whether a module whose stages reach as far as reach runs its stage. A module that is loaded ends its check where its
-// constants end (endUnchecked).
+// runs is whether a module whose stages reach as far as reach runs its stage. A module that is loaded or declared ends its check
+// at its bodies (endLoadedCheck).
 function runs(reach Reach, stage Stage) returns bool
 	return match reach 'r'
 		whole gives true
-		loaded or
+		loaded gives stage.ordinal <= Stage.settle.ordinal or stage == Stage.emit or stage == Stage.keep
+		declared or
 		restored gives stage.ordinal <= Stage.constants.ordinal or stage == Stage.emit or stage == Stage.keep
 		resolved or
 		taken gives stage.ordinal <= Stage.settle.ordinal
@@ -490,8 +494,7 @@ function foundFunctions(found FoundEntry) returns FunctionTable
 end 'foundFunctions'
 
 // Product is what the stages of one module that ended made, which a task that waited on the last of them shares: the model's
-// (ast.ModuleProducts), the functions its lower made and their leaves, once it ended, and the program's entry function, if
-// its check found it.
+// (ast.ModuleProducts), the functions its lower made and their leaves, once it ended, and whether the program starts in it.
 export type Product
 	var model as frozen with ast.ModuleProducts
 	// inlineSource and code are ModuleWork's.
@@ -514,9 +517,8 @@ export type Product
 	var references as frozen with check.ModuleReferences
 	// runtimeFacts are ModuleWork's.
 	var runtimeFacts as frozen with TakenFacts
-	var entry as ast.EntryFunction
-	// tests are the module's tests in a compile of tests, once its check ended.
-	var tests as ast.FuncIDList
+	// start is ModuleWork's order inputs' (OrderInputs.programStart).
+	var start as ProgramStart
 	var digests as ModuleDigests
 	var functions as frozen with FunctionTable
 	// doneAgain is ModuleWork's, as the stage that gave the product left it.
@@ -536,14 +538,14 @@ export type Product
 	var remade as bool
 	var remadeReason as String
 
-	static function make(consumes model frozen with ast.ModuleProducts, consumes inlineSource frozen with ir.IrFunctionList, consumes code frozen with ir.IrFunctionList, consumes lowered frozen with ir.IrFunctionList, consumes refusals frozen with ir.RefusalList, restored bool, consumes leaves frozen with opt.Leaves, consumes verdicts frozen with opt.InlineVerdicts, consumes effects frozen with opt.ModuleEffects, consumes references frozen with check.ModuleReferences, consumes runtimeFacts frozen with TakenFacts, consumes entry ast.EntryFunction, consumes tests ast.FuncIDList, consumes digests ModuleDigests, consumes functions frozen with FunctionTable, doneAgain bool, consumes named project.CountList, namesRead bool, consumes words ast.StringList, consumes qualifiers ast.StringList, consumes statics ast.StringList, consumes claims DefineClaims, consumes parse HeldParse, consumes inactive frozen with check.UnbuiltUses, moved bool, remade bool, consumes remadeReason String) returns Product
-		return Product{model: model, inlineSource: inlineSource, code: code, lowered: lowered, refusals: refusals, restored: restored, leaves: leaves, verdicts: verdicts, effects: effects, references: references, runtimeFacts: runtimeFacts, entry: entry, tests: tests, digests: digests, functions: functions, doneAgain: doneAgain, named: named, namesRead: namesRead, words: words, qualifiers: qualifiers, statics: statics, claims: claims, parse: parse, inactive: inactive, moved: moved, remade: remade, remadeReason: remadeReason}
+	static function make(consumes model frozen with ast.ModuleProducts, consumes inlineSource frozen with ir.IrFunctionList, consumes code frozen with ir.IrFunctionList, consumes lowered frozen with ir.IrFunctionList, consumes refusals frozen with ir.RefusalList, restored bool, consumes leaves frozen with opt.Leaves, consumes verdicts frozen with opt.InlineVerdicts, consumes effects frozen with opt.ModuleEffects, consumes references frozen with check.ModuleReferences, consumes runtimeFacts frozen with TakenFacts, consumes start ProgramStart, consumes digests ModuleDigests, consumes functions frozen with FunctionTable, doneAgain bool, consumes named project.CountList, namesRead bool, consumes words ast.StringList, consumes qualifiers ast.StringList, consumes statics ast.StringList, consumes claims DefineClaims, consumes parse HeldParse, consumes inactive frozen with check.UnbuiltUses, moved bool, remade bool, consumes remadeReason String) returns Product
+		return Product{model: model, inlineSource: inlineSource, code: code, lowered: lowered, refusals: refusals, restored: restored, leaves: leaves, verdicts: verdicts, effects: effects, references: references, runtimeFacts: runtimeFacts, start: start, digests: digests, functions: functions, doneAgain: doneAgain, named: named, namesRead: namesRead, words: words, qualifiers: qualifiers, statics: statics, claims: claims, parse: parse, inactive: inactive, moved: moved, remade: remade, remadeReason: remadeReason}
 	end 'make'
 
 	// settledAs is this, which a module that a later target's check settles gives the others, with the facts that the audits read of
 	// the module for that target.
 	function settledAs(consumes facts frozen with opt.ModuleEffects, consumes refs frozen with check.ModuleReferences, consumes leftOut frozen with check.UnbuiltUses, isMoved bool, isRemade bool, consumes reason String) returns Product
-		return Product.make(share(model), inlineSource: share(inlineSource), code: share(code), lowered: share(lowered), refusals: share(refusals), restored: restored, leaves: share(leaves), verdicts: share(verdicts), effects: facts, references: refs, runtimeFacts: share(runtimeFacts), entry: entry.clone(), tests: tests.clone(), digests: digests.clone(), functions: share(functions), doneAgain: doneAgain, named: named.clone(), namesRead: namesRead, words: words.clone(), qualifiers: qualifiers.clone(), statics: statics.clone(), claims: claims.clone(), parse: parse.clone(), inactive: leftOut, moved: isMoved, remade: isRemade, remadeReason: reason)
+		return Product.make(share(model), inlineSource: share(inlineSource), code: share(code), lowered: share(lowered), refusals: share(refusals), restored: restored, leaves: share(leaves), verdicts: share(verdicts), effects: facts, references: refs, runtimeFacts: share(runtimeFacts), start: start.clone(), digests: digests.clone(), functions: share(functions), doneAgain: doneAgain, named: named.clone(), namesRead: namesRead, words: words.clone(), qualifiers: qualifiers.clone(), statics: statics.clone(), claims: claims.clone(), parse: parse.clone(), inactive: leftOut, moved: isMoved, remade: isRemade, remadeReason: reason)
 	end 'settledAs'
 
 	function segments() returns Count
@@ -981,23 +983,17 @@ function readRule(options Options, stage Stage) returns ast.ReadRule
 	end 'stage'
 end 'readRule'
 
-// entryOf is the program's entry function as the products known hold it: the one the check of the module that checks it
-// found.
-function entryOf(known Known) returns ast.EntryFunction
+// entrySymbolOf is the link name of the program's entry function, by the module and the name that the order's entry plan gives it,
+// as the module's declarations may be unmade (Reach.loaded).
+function entrySymbolOf(p ast.Project, known Known) returns String
 	for k in 0 upto known.count() 'modules'
-		if known.at(k).entry.isDeclared() then return known.at(k).entry.clone()
+		match known.at(k).start 'start'
+			here(module, name) then return ast.qualifiedLinkName(p, modID: module, name: name)
+			elsewhere then continue 'modules'
+		end 'start'
 	end 'modules'
-	return ast.EntryFunction.noEntry
-end 'entryOf'
-
-// testsOf are the tests of a compile of tests as the products known hold them, in module order.
-function testsOf(known Known) returns ast.FuncIDList
-	var tests = ast.FuncIDList.create(0)
-	for k in 0 upto known.count() 'modules'
-		tests.append(known.at(k).tests.clone())
-	end 'modules'
-	return tests
-end 'testsOf'
+	panic("driver: a program is linked whose entry function is in none of its modules")
+end 'entrySymbolOf'
 
 // moduleTask runs the task of stage of module m on the module's work, which knows known of the other modules, and gives the
 // product of the module's stages up to it, which the tasks that wait on it read, or throws Miss when the task left the product known
@@ -1011,10 +1007,13 @@ function moduleTask(c Compile, mutates work ModuleWork, stage Stage, m Count, kn
 	end 'basis'
 	if work.reach == Reach.restored and stage == Stage.bodies and not restoreChecked(c, work: work) then work.reach = Reach.whole
 	// A module whose code this compile does not make has its facts of its entry.
-	if stage == Stage.bodies and (work.reach == Reach.loaded or work.reach == Reach.restored) then takeRuntimeFacts(work)
+	let cached = work.reach == Reach.loaded or work.reach == Reach.declared
+	if stage == Stage.bodies and (cached or work.reach == Reach.restored) then takeRuntimeFacts(work)
 	if not runs(work.reach, stage: stage) 'beyond'
 		if work.reach == Reach.taken then appendErrors(errs, found: foundBefore(c, m: m, stage: stage))
-		if work.reach == Reach.loaded and stage == Stage.bodies then return endLoadedCheck(c, work: work, known: known)
+		// The product that shows the declarations unmade, which every task that waits on a later stage of the module reads.
+		if work.reach == Reach.loaded and stage == Stage.aliases then return work.product(segmentsUpTo(stage))
+		if cached and stage == Stage.bodies then return endLoadedCheck(c, work: work)
 		if work.reach == Reach.restored then return restoredTask(c, work: work, stage: stage)
 		throw Miss.notFound
 	end 'beyond'
@@ -1544,14 +1543,12 @@ function lendCheck(c Compile, mutates work ModuleWork, stage Stage, lent ast.Len
 	return view
 end 'lendCheck'
 
-// endLoadedCheck ends the check of a module whose unit the cache holds where its constants ended: what the link reads of its
-// check, the entry function and the tests, is what its declare found; what its stages read of the target (ast.TargetReads)
-// and, in a compile that checks the lint tier, its effect facts are the entry's, or none where the entry's contents failed their
-// digest, which has the compile be done again.
-function endLoadedCheck(c Compile, mutates work ModuleWork, known Known) returns frozen with Product
-	let module = work.home.module
-	let view = lendCheck(c, work: work, stage: Stage.bodies, lent: ast.Lent.tables, known: known, reader: "the end of the check of module {module}")
-	_ = work.endCheck(view, keepsTests: c.options.runsTests)
+// endLoadedCheck stands for the bodies of a module whose unit the cache holds and that no module the compile checks reaches: it
+// lends nothing and ends no check. What the module's stages read of the target (ast.TargetReads) and, in a compile that checks the
+// lint tier, its effect facts are the entry's, or none where the entry's contents failed their digest, which has the compile be
+// done again.
+function endLoadedCheck(c Compile, mutates work ModuleWork) returns frozen with Product
+	work.checkEnded = true
 	verifyFound(work)
 	if let reads = try loadedReads(work) 'reads'
 		work.home.noteTargetReads(reads)
@@ -1565,8 +1562,7 @@ function endLoadedCheck(c Compile, mutates work ModuleWork, known Known) returns
 			work.entryFailed = true
 		end 'none'
 	end 'facts'
-	let ended = exchange(work.checkState.unit, value: ast.ModuleState.idle(module))
-	return giveTask(work, ms: ended, stage: Stage.bodies)
+	return work.product(segmentsUpTo(Stage.bodies))
 end 'endLoadedCheck'
 
 // restoredTask is the bodies, the verify, the lower or the inline of a module whose checked state the cache holds: the bodies
@@ -2837,7 +2833,7 @@ function linkUnits(c Compile, mutates p ast.Project, consumes units backend.Unit
 	end 'unnamed'
 	let delivery = c.options.deliveryTo(c.output)
 	let options = linkOptionsOf(c, p: p, units: units, known: known, reached: reached)
-	let facts = backend.compileProgram(p, modules: units, ready: ready, entry: try entryOf(known).target() otherwise ast.noFunc, options: options, delivery: delivery, version: c.options.productVersion, foreignParts: takenParts(c, statics: statics))
+	let facts = backend.compileProgram(p, modules: units, ready: ready, entry: entrySymbolOf(p, known: known), options: options, delivery: delivery, version: c.options.productVersion, foreignParts: takenParts(c, statics: statics))
 	_ = pushRefusedPart(errs, p: p, statics: statics, refused: facts.refusedPart, platform: c.options.target)
 	pushLinkRefusals(errs, refused: facts.refused)
 	for path in facts.changedSources 'changed'
@@ -2927,7 +2923,7 @@ function linkImage(c Compile, mutates p ast.Project, consumes units backend.Unit
 	if c.cache.enabled() then panic("driver: an image for the model is linked by a compile that uses the build cache, whose restored modules hold no code")
 	var options = linkOptionsOf(c, p: p, units: units, known: known, reached: reached)
 	options.forModel = true
-	let linked = backend.linkProgram(p, modules: units, ready: c.ready.units, entry: try entryOf(known).target() otherwise ast.noFunc, options: options, mapsSymbols: false, describes: true, foreignParts: takenParts(c, statics: statics))
+	let linked = backend.linkProgram(p, modules: units, ready: c.ready.units, entry: entrySymbolOf(p, known: known), options: options, mapsSymbols: false, describes: true, foreignParts: takenParts(c, statics: statics))
 	let partRefused = pushRefusedPart(errs, p: p, statics: statics, refused: linked.refusedPart, platform: c.options.target)
 	pushLinkRefusals(errs, refused: linked.refused)
 	if linked.refused.count() > 0 or partRefused then throw Miss.notFound

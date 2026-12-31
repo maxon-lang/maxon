@@ -58,7 +58,7 @@ end 'scaledSteps'
 // compilesText is how many modules each compile of a build lowered, in their order.
 function compilesText(metrics FilePath) returns String
 	var counts = ast.StringList.create(0)
-	for lowered in loweredByCompile(metrics) 'compiles'
+	for lowered in countedByCompile(metrics, name: metricsModulesLowered) 'compiles'
 		counts.push("{lowered}")
 	end 'compiles'
 	return "its compiles lowered {counts.joined(separator: ", then ")}"
@@ -260,7 +260,7 @@ function expectRedoneFinds(use String, build ProgramBuild)
 		if not built.errors.isEmpty() then panic("the build reports {joinErrors(built.errors)}")
 	end 'builds'
 	let lowered = loweredIn(program.metrics)
-	let compiles = loweredByCompile(program.metrics).count()
+	let compiles = countedByCompile(program.metrics, name: metricsModulesLowered).count()
 	let text = compilesText(program.metrics)
 	slow.stop()
 	made.ended()
@@ -603,6 +603,93 @@ test 'a method that an extension adds to one type lowers no module for an unexpo
 	let top = "export function told(n Count) returns Count\n\tprint(\"\{aside.quiet(3)\}\\n\")\n\treturn mid.held(n)\nend 'told'\n"
 	expectSteps("extension-names", modules: [BesideModule.make("low", text: low), BesideModule.make("mid", text: mid), BesideModule.make("aside", text: aside), BesideModule.make("top", text: top), toldMain(1)], steps: [KeptStep.make("a method of the name of low's unexported one, added to a type of aside", module: "aside", before: "\tfunction more()", after: "\tfunction fresh() returns Count\n\t\treturn 1\n\tend 'fresh'\n\n\tfunction more()", lowers: 3)])
 end 'a method that an extension adds to one type lowers no module for an unexported member of its name in a type of another'
+
+// privateLow is a module whose private function an edit of its body (enteredAfterPrivateEdit) changes and no other module reads.
+function privateLow() returns BesideModule
+	return BesideModule.make("low", text: "export typealias Num = int(0 to 1000)\n\nfunction hidden(n Num) returns Num\n{uncopied()}\treturn n\nend 'hidden'\n\nexport function run(n Num) returns Num\n\tlet m = hidden(n)\n\treturn m\nend 'run'\n")
+end 'privateLow'
+
+// midDeclaring is a module that calls low and declares beside that unused functions, which nothing calls.
+function midDeclaring(unused Count) returns BesideModule
+	var text = "export function told() returns Count\n{uncopied()}\treturn low.run(1) as Count\nend 'told'\n"
+	for i in 0 upto unused 'unused'
+		text = "{text}\nexport function spare{i}() returns Count\n\treturn {i}\nend 'spare{i}'\n"
+	end 'unused'
+	return BesideModule.make("mid", text: text)
+end 'midDeclaring'
+
+let toldMid = "function main() returns ExitCode\n\tprint(\"\{mid.told()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// enteredAfterPrivateEdit builds program with kept, edits the private body of its module low and builds it again with kept, on the same
+// cache. It holds that build to one module lowered, and to the answer, the executable and the sidecar of a build with anew, which keeps
+// nothing, and gives the declarations that its compile of the program entered.
+function enteredAfterPrivateEdit(program LayeredProgram, kept Options, anew Options) returns Count
+	let cold = settledBuild(program.root.path, output: program.exe, options: kept)
+	if not cold.errors.isEmpty() then panic("the cold build reports {joinErrors(cold.errors)}")
+	program.edit("low", before: "return n\nend 'hidden'", after: "return try n + 1 otherwise n\nend 'hidden'")
+	let warm = program.answerOf(settledBuild(program.root.path, output: program.exe, options: program.measured(kept)))
+	let warmBytes = fileBytes(program.exe)
+	let warmSidecar = fileBytes(mxdbg.sidecarPathOf(program.exe))
+	let lowered = loweredIn(program.metrics)
+	let entered = countedByCompile(program.metrics, name: metricsDeclarationsEntered)
+	let clean = program.answerOf(settledBuild(program.root.path, output: program.exe, options: anew))
+	if warm != clean then panic("the program built from the cache answers\n{warm}\nand one built from nothing\n{clean}")
+	if not warmBytes.equals(fileBytes(program.exe)) then panic("the executable built from the cache differs from one built from nothing")
+	if not warmSidecar.equals(fileBytes(mxdbg.sidecarPathOf(program.exe))) then panic("the sidecar built from the cache differs from one built from nothing")
+	if lowered != 1 then panic("the build after an edit of a private body of low lowered {lowered} modules, not low alone")
+	return try entered.get(entered.count() - 1) otherwise panic("the build after the edit ran no compile of the program")
+end 'enteredAfterPrivateEdit'
+
+// checkoutBuilds are the options of a build on a cache of made and of a build that keeps nothing, over the checkout's library, of
+// which a test and a foreign type take modules.
+function checkoutBuilds(made TestDirectory) returns (Options, Options)
+	var kept = made.process.options(checkoutHome(), cache: TestCache.dedicated(made.madeBelow("cache")))
+	kept.answersErrors = true
+	kept.debugInfo = true
+	var anew = made.process.options(checkoutHome(), cache: TestCache.cold)
+	anew.answersErrors = true
+	anew.verifiesReads = true
+	anew.debugInfo = true
+	return (kept, anew)
+end 'checkoutBuilds'
+
+// enteredBeside is enteredAfterPrivateEdit of a program in a directory of its own, whose module mid, which the build takes from the
+// cache, declares unused functions beside the one that the program calls, built as tests where asTests says.
+function enteredBeside(use String, unused Count, asTests bool) returns Count
+	var made = TestDirectory.make(use, of: "layered")
+	let program = LayeredProgram.of(made, modules: [privateLow(), midDeclaring(unused), BesideModule.make(layeredMain, text: toldMid)])
+	var (kept, anew) = checkoutBuilds(made)
+	if asTests 'tests'
+		try File.writeText(program.root.join("{layeredMain}{ast.testFileExtension}"), content: "test 'told'\n\tif mid.told() == 0 then panic(\"told\")\nend 'told'\n") otherwise panic("the file of tests cannot be written")
+		kept.runsTests = true
+		kept.testsUnder = program.root.path.clone()
+		anew.runsTests = true
+		anew.testsUnder = program.root.path.clone()
+	end 'tests'
+	let entered = enteredAfterPrivateEdit(program, kept: kept, anew: anew)
+	made.ended()
+	return entered
+end 'enteredBeside'
+
+test 'a build after an edit of a private body enters the declarations of no loaded module, and writes what a build that keeps nothing writes'
+	for asTests in [false, true] 'kinds'
+		let bare = enteredBeside("cache-loaded-bare", unused: 0, asTests: asTests)
+		let grown = enteredBeside("cache-loaded-grown", unused: 8, asTests: asTests)
+		if grown != bare then panic("the build after the edit entered {grown} declarations where mid declares eight functions beside its one, and {bare} where it declares none (tests: {asTests})")
+	end 'kinds'
+end 'a build after an edit of a private body enters the declarations of no loaded module, and writes what a build that keeps nothing writes'
+
+// The module of the foreign type is one that the build takes from the cache, and names a type of a module that only it names.
+test 'a build after an edit of a private body names the part of a static library by the type that it takes from the cache'
+	var made = TestDirectory.make("cache-loaded-foreign", of: "layered")
+	let (fixture, declared) = staticFixtureOf(hostTarget())
+	let glue = "{staticType("strings.a", declared: declared)}\nexport function doubled(n shared.Num) returns shared.Num\n\treturn try n + n otherwise n\nend 'doubled'\n"
+	let program = LayeredProgram.of(made, modules: [privateLow(), BesideModule.make("shared", text: "export typealias Num = int(0 to 1000)\n"), BesideModule.make("glue", text: glue), BesideModule.make(layeredMain, text: "function main() returns ExitCode\n\tprint(\"\{low.run(1)\} \{glue.doubled(2)\}\\n\")\n\treturn 0\nend 'main'\n")])
+	writeLibrary(FilePath.joinedSpelling(program.root.path, name: "glue/strings.a"), content: fileBytes("{partFixtureDirectory}/{fixture}"))
+	let (kept, anew) = checkoutBuilds(made)
+	_ = enteredAfterPrivateEdit(program, kept: kept, anew: anew)
+	made.ended()
+end 'a build after an edit of a private body names the part of a static library by the type that it takes from the cache'
 
 test 'a member that an extension adds to one type lowers no module for an unexported member of its name in another type'
 	let adding = KeptStep.make("the extension adds the name of the unexported member of Other", module: "ext", before: addedMore, after: "{freshMethod.replace("fresh", with: "spare")}{addedMore}", lowers: 3)

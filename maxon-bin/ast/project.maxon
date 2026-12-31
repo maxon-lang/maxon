@@ -341,6 +341,13 @@ export union TableRefusal implements Error
 	end 'message'
 end 'TableRefusal'
 
+// Declarations is whether the check stages of a module make its declarations in a compile: none of one whose unit the build
+// cache holds and whose declarations nothing reads (driver.Reach.loaded).
+union Declarations
+	staged
+	unmade(module String)
+end 'Declarations'
+
 // ModuleTables are what the stages of one module decide about its declarations, by the stage that decided it (Phase): each
 // stage writes only its own part, so that a part is complete, and could be frozen and shared, when its stage ends. Only
 // that module's stages write them, and a stage of another module reads the parts of the stages it waited on. A read finds
@@ -357,10 +364,24 @@ export type ModuleTables
 	var composedAt as table.IntMap with Count
 	// scratchCleared is whether this table's dead scratch maps were cleared before freezing into a shared prefix.
 	var scratchCleared as bool
+	var declarations as Declarations
 
 	export static function new() returns Self
-		return Self{parts: StagedParts.new(), phase: Phase.builtins.ordinal, lent: false, composedAt: table.IntMap.new(), scratchCleared: false}
+		return Self{parts: StagedParts.new(), phase: Phase.builtins.ordinal, lent: false, composedAt: table.IntMap.new(), scratchCleared: false, declarations: Declarations.staged}
 	end 'new'
+
+	function leaveUnmade(mutates self, consumes module String)
+		declarations = Declarations.unmade(module)
+	end 'leaveUnmade'
+
+	// segmentsMade is how many of the first segments of the module's slots of types and functions a reader may be shown: no list
+	// of a stage that did not run is complete, so none past the resolve where the declarations are unmade.
+	function segmentsMade(segments Count) returns Count
+		return match declarations 'declarations'
+			staged gives segments
+			unmade(_) gives segments if segments < Phase.aliases.ordinal else Phase.aliases.ordinal
+		end 'declarations'
+	end 'segmentsMade'
 
 	function clearScratch(mutates self)
 		composedAt = table.IntMap.new()
@@ -402,9 +423,13 @@ export type ModuleTables
 		return parts.openAt(at)
 	end 'written'
 
-	// partCount is how many parts the tables have, which is how many a read looks through.
+	// partCount is how many parts the tables have, which is how many a read looks through. Every read asks it first, so that one
+	// of declarations that no stage made stops the compile in place of answering with what the parse left.
 	export function partCount() returns Count
-		return parts.count()
+		match declarations 'declarations'
+			staged then return parts.count()
+			unmade(module) then panic("ast: a read of the declarations of module {module}, whose aliases, declare, constantOrder and constants stages did not run, as the build cache holds its unit")
+		end 'declarations'
 	end 'partCount'
 
 	// seal freezes the parts before upTo, whose stages ended, making the ones the tables have none of yet.
@@ -420,6 +445,7 @@ export type ModuleTables
 		var n = parts.sealed.count()
 		if count < n then n = count
 		view.parts.sealed = parts.shared(n)
+		view.declarations = declarations.clone()
 		return view
 	end 'viewOf'
 
@@ -431,12 +457,12 @@ export type ModuleTables
 
 	// sealAll seals every part, which work outside the tasks wrote, when a compile begins.
 	export function sealAll(mutates self)
-		let n = partCount()
+		let n = parts.count()
 		seal(n)
 	end 'sealAll'
 
 	function latest(column C, key Count) uses C, V returns borrowed V throws Miss where C implements TableColumn with V
-		var k = parts.count()
+		var k = partCount()
 		while k > 0 'search'
 			k = k - 1
 			return try column.value(parts.part(k), at: key) otherwise continue 'search'
@@ -445,7 +471,7 @@ export type ModuleTables
 	end 'latest'
 
 	function anyPart(test PartTest) returns bool
-		for k in 0 upto parts.count() 'search'
+		for k in 0 upto partCount() 'search'
 			if test(parts.part(k)) then return true
 		end 'search'
 		return false

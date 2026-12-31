@@ -913,7 +913,26 @@ type OrderInputs
 			declares(role, _) gives role
 		end 'e'
 	end 'role'
+
+	// programStart is where the program starts as far as the check of module says it: there where its declare checks the entry
+	// function, which the order's entry plan names.
+	function programStart(module diag.ModuleID) returns ProgramStart
+		return match entry 'e'
+			unrelated gives ProgramStart.elsewhere
+			declares(role, named) gives match role 'role'
+				entry gives ProgramStart.here(module, name: named.name.clone())
+				none or
+				second gives ProgramStart.elsewhere
+			end 'role'
+		end 'e'
+	end 'programStart'
 end 'OrderInputs'
+
+// ProgramStart is whether a module holds the program's entry function, and by what name.
+union ProgramStart
+	elsewhere
+	here(module diag.ModuleID, name String)
+end 'ProgramStart'
 
 // EntryPart is what a module's declare does about the program's entry function: nothing, or check its declaration of it as
 // the entry or report it as a second one, which reads the entry's name and whether it drives a build.
@@ -1190,7 +1209,7 @@ function runtimeFactsIn(entry CachedEntry) returns RuntimeFacts throws Miss
 end 'runtimeFactsIn'
 
 // loadedRuntimeFacts are the facts that the entry found for the module of work holds, of a module whose code the compile
-// does not make (Reach.loaded or restored).
+// does not make (Reach.loaded, declared or restored).
 function loadedRuntimeFacts(work ModuleWork) returns RuntimeFacts throws Miss
 	return match work.found 'f'
 		hit(entry) gives try runtimeFactsIn(entry)
@@ -1320,8 +1339,9 @@ end 'CachePlan'
 // then has. A module that is not settled, and every module it names, directly or not, read what one another's check and lower
 // made, since it may instantiate a generic or inline a leaf of any of them: a settled one among them whose checked state the
 // cache holds loads it (Reach.restored), and the others are checked and lowered. A settled module that none of them reaches
-// runs nothing after its constants, and its emit links the entry's unit (Reach.loaded). A compile that verifies the cache
-// checks and lowers every module.
+// is not checked, and its emit links the entry's unit: its declarations are not made (Reach.loaded), or, where the compile
+// reads them (declarationsRead), its check ends at its constants (Reach.declared). A compile that verifies the cache checks and
+// lowers every module.
 function planModules(c Compile, p ast.Project, order check.ModuleOrder, known Known, reached Placed, orders Array with OrderInputs) returns Array with CachePlan
 	var plans as Array with CachePlan
 	plans = Array.create(0)
@@ -1367,9 +1387,10 @@ function planModules(c Compile, p ast.Project, order check.ModuleOrder, known Kn
 		if unsettled then pending.push(c.compiled.moduleAt(slot))
 	end 'unsettled'
 	markNamedClosure(c, p: p, marked: checked, pending: pending)
+	let declares = declarationsRead(c, p: p)
 	for slot in 0 upto c.compiled.count() 'loaded'
 		if (try settled.get(slot) otherwise panic("settled: index out of range")) and not (try checked.get(slot) otherwise panic("checked: index out of range")) 'ready'
-			(try plans.get(slot) otherwise panic("plans: index out of range")).reach = Reach.loaded
+			(try plans.get(slot) otherwise panic("plans: index out of range")).reach = Reach.declared if (try declares.get(slot) otherwise panic("declares: index out of range")) else Reach.loaded
 		end 'ready' else if (try settled.get(slot) otherwise panic("settled: index out of range")) and not c.cache.verifies 'restored'
 			if let file = try findChecked(c.cache, name: (try plans.get(slot) otherwise panic("plans: index out of range")).checkedName) 'found'
 				(try plans.get(slot) otherwise panic("plans: index out of range")).checked = FoundChecked.found(file)
@@ -1379,6 +1400,24 @@ function planModules(c Compile, p ast.Project, order check.ModuleOrder, known Kn
 	end 'loaded'
 	return plans
 end 'planModules'
+
+// declarationsRead is, by place among the modules the compile compiles, whether it reads the declarations of each, whatever the
+// cache holds of its unit: of every one where it makes other than an executable, whose later compiles read them; and otherwise
+// of the runtime's modules, whose functions the program is held to (checkRuntimeFunctions), and of a module that declares a
+// foreign type of a library, by which its part is named (foreignKeyOf), each with the modules it names, directly or not,
+// whose declarations its own are made of.
+function declarationsRead(c Compile, p ast.Project) returns Placed
+	var read = Placed.create(0)
+	var pending = ast.ModuleIndexes.create(0)
+	for slot in 0 upto c.compiled.count() 'modules'
+		let m = c.compiled.moduleAt(slot)
+		let reads = c.goal != Goal.executable or p.moduleAt(m).tier.isRuntimeSource() or ast.declaresForeign(p.moduleAt(m).decls, kind: ast.ForeignKind.library)
+		read.push(reads)
+		if reads then pending.push(m)
+	end 'modules'
+	markNamedClosure(c, p: p, marked: read, pending: pending)
+	return read
+end 'declarationsRead'
 
 // markNamedClosure marks in marked, by place among the modules the compile compiles, every one of them that the modules in
 // pending name, directly or through others (ast.closeNamed), and spends pending. It reads only what each module's resolve
