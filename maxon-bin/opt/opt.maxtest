@@ -462,6 +462,12 @@ test 'a scalar slot written from or read into a register of another kind stays i
 	expectOps(f, op: ir.Opcode.opLoadSlot, count: 1, label: "the slots after construction")
 end 'a scalar slot written from or read into a register of another kind stays in the frame'
 
+function returnBin(mutates b ir.BpFn, block ir.BlockID, op ir.BinOp, left ir.Reg, right ir.Reg) returns ir.Reg
+	let result = b.bin(block, op: op, left: left, right: right, fail: ir.noBlock)
+	b.b.terminate(block, t: ir.newRet(result))
+	return result
+end 'returnBin'
+
 // The program had a variable that a call mutates in memory across the call, so register allocation may reload any
 // value of it in a hot loop with no room before E5001 is decided.
 test 'every value of a slot that takes a word a call gives back is lengthened, and no other'
@@ -483,9 +489,7 @@ test 'every value of a slot that takes a word a call gives back is lengthened, a
 	b.b.terminate(body, t: ir.newJump(head))
 	let lentLast = emitLoadedSlot(b, blk: done, slot: lent)
 	let keptLast = emitLoadedSlot(b, blk: done, slot: kept)
-	let both = b.b.f.newReg(ir.IrKind.kindScalar)
-	b.b.emit(done, i: ir.newBin(both, op: ir.BinOp.binXor, left: lentLast, right: keptLast, unsigned: false, fail: ir.noBlock))
-	b.b.terminate(done, t: ir.newRet(both))
+	_ = returnBin(b, block: done, op: ir.BinOp.binXor, left: lentLast, right: keptLast)
 	var f = b.b.clone().finish()
 	var ssa = Ssa.new()
 	ssa.construct(f)
@@ -695,8 +699,7 @@ test 'a block numbered before the block that jumps to it is absorbed in that blo
 	let x = b.loadedParam(entry, param: 0)
 	branchOnNonzero(b, block: entry, x: x, ifTrue: early, ifFalse: other)
 	b.b.terminate(early, t: ir.newJump(late))
-	let sum = b.bin(late, op: ir.BinOp.binAdd, left: x, right: x, fail: ir.noBlock)
-	b.b.terminate(late, t: ir.newRet(sum))
+	let sum = returnBin(b, block: late, op: ir.BinOp.binAdd, left: x, right: x)
 	b.b.terminate(other, t: ir.newRet(x))
 	let f = foldedBlocks(p, f: b.b.finish(), count: 3, label: "order")
 	if f.blockAt(1).term.kind != ir.TermKind.termRet or ir.retValue(f.blockAt(1).term) != sum then panic("order: b1 does not return the sum")
@@ -1427,6 +1430,15 @@ test 'a read of memory or of the depth of the calls whose value nothing reads st
 		expectOps(f, op: op, count: 1, label: ir.opcodeName(op))
 	end 'reads'
 end 'a read of memory or of the depth of the calls whose value nothing reads stays'
+
+function refinedFunction(p ast.Project, consumes input ir.IrFunction, arch ast.TargetArch) returns ir.IrFunction
+	var f = input
+	var o = Optimizer.new(false, arch: arch)
+	optimizeFunction(o, f: f)
+	let ms = ast.ModuleState.ofProject()
+	refine(o, f: f, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs)
+	return f
+end 'refinedFunction'
 
 // loopsFound finishes b's function, analyzes it and finds its loops.
 function loopsFound(mutates b ir.BpFn) returns (ir.IrFunction, Analysis, LoopFacts)

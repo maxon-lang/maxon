@@ -1,3 +1,56 @@
+function refinedWhile(bound ir.Word, dynamicStart bool = false, sums bool = false) returns ir.IrFunction
+	var p = ir.irProject()
+	var b = ir.BpFn.ofTwoWords(p) if dynamicStart else ir.BpFn.new(p)
+	let entry = b.block()
+	let head = b.block()
+	let body = b.block()
+	let exit = b.block()
+	let start = b.loadedParam(entry, param: 0) if dynamicStart else b.konst(entry, value: 1)
+	var initial = ir.regs1(start)
+	if sums then initial.push(b.konst(entry, value: 0))
+	b.jumpTo(entry, target: head, args: initial)
+	let i = b.param(head)
+	let result = b.param(head) if sums else i
+	let limit = b.konst(head, value: bound)
+	let more = b.b.f.newReg(ir.IrKind.kindScalar)
+	b.b.emit(head, i: ir.newCmp(more, op: ir.CmpOp.cmpLt, left: i, right: limit, unsigned: true))
+	b.b.terminate(head, t: ir.newBranch(more, ifTrue: body, ifFalse: exit))
+	let one = b.konst(body, value: 1)
+	let next = b.b.f.newReg(ir.IrKind.kindScalar)
+	b.b.emit(body, i: ir.newBin(next, op: ir.BinOp.binAdd, left: i, right: one, unsigned: true, fail: ir.noBlock))
+	var carried = ir.regs1(next)
+	if sums then carried.push(b.bin(body, op: ir.BinOp.binAdd, left: result, right: i, fail: ir.noBlock))
+	b.jumpTo(body, target: head, args: carried)
+	b.b.terminate(exit, t: ir.newRet(result))
+	let f = refinedFunction(p, input: b.b.finish(), arch: ast.TargetArch.x64)
+	ir.expectVerified("rotated while", p: p, f: f, optimized: true)
+	return f
+end 'refinedWhile'
+
+test 'a rotated while folds the counter and other carried constants within the unroll limit'
+	let counted = refinedWhile(9)
+	expectConstant(counted, r: ir.retValue(counted.blockAt(returningBlock(counted)).term), value: 9, label: "one to nine")
+	let summed = refinedWhile(9, sums: true)
+	expectConstant(summed, r: ir.retValue(summed.blockAt(returningBlock(summed)).term), value: 36, label: "sum of one through eight")
+	let empty = refinedWhile(1)
+	expectConstant(empty, r: ir.retValue(empty.blockAt(returningBlock(empty)).term), value: 1, label: "zero trips")
+end 'a rotated while folds the counter and other carried constants within the unroll limit'
+
+function hasNaturalLoop(f ir.IrFunction) returns bool
+	var analysis = Analysis.new()
+	analysis.dominators(f)
+	var facts = LoopFacts.new()
+	facts.find(f, flow: analysis.flow)
+	return facts.loops.loopCount() > 0
+end 'hasNaturalLoop'
+
+test 'a rotated while keeps a loop for an unknown start or too many trips'
+	if not hasNaturalLoop(refinedWhile(9, dynamicStart: true)) then panic("unrolled a loop with an unknown start")
+	if not hasNaturalLoop(refinedWhile((maxUnrolledTrips as ir.Word) + 2)) 'tooManyTrips'
+		panic("fully unrolled a loop beyond the trip limit")
+	end 'tooManyTrips'
+end 'a rotated while keeps a loop for an unknown start or too many trips'
+
 // unrolledDefs is what f's debug list says of binding in each block that says anything, in the order of the blocks.
 function unrolledDefs(f ir.IrFunction, binding Count) returns ast.StringList
 	var said = ast.StringList.create(0)
