@@ -89,6 +89,7 @@ function expectedTargetOf(said String, names FactNames, isCodeAddress bool) retu
 	if isCodeAddress and names.weakDefined.has(said) then return "{elfCallFrames}@{place}"
 	let name = said.sliceBytes(0, endPos: try said.byteLength() - place.byteLength() - 1 otherwise panic("elf facts: a target without a name"))
 	if place == "undefined" and names.weakUndefined.has(name) then return "{name}@weakExternal"
+	if place == "undefined" and name == tlsModuleBaseSymbol then return "{name}@threadBase"
 	return "{"" if name == "-" else name.clone()}@{place}"
 end 'expectedTargetOf'
 
@@ -126,14 +127,25 @@ function saidRelocationOf(raw String) returns SaidRelocation
 		"R_AARCH64_ADR_GOT_PAGE" gives ("page21", "word", 0)
 		"R_AARCH64_LD64_GOT_LO12_NC" gives ("pageOffset12/3", "word", 0)
 		"R_AARCH64_GOT_LD_PREL19" gives ("branch19", "word", 0)
+		"R_X86_64_TLSGD" gives ("pcRelative32/0", "thread pair", 4)
+		"R_X86_64_TLSLD" gives ("pcRelative32/0", "thread modulePair", 4)
+		"R_X86_64_DTPOFF32" gives ("blockOffset32", "itself", 0)
+		"R_X86_64_GOTTPOFF" gives ("pcRelative32/0", "thread offsetWord", 4)
+		"R_X86_64_TPOFF32" gives ("pointerOffset32", "itself", 0)
+		"R_X86_64_GOTPC32_TLSDESC" gives ("pcRelative32/0", "thread descriptor", 4)
 		default gives panic("elf facts: no reading of a relocation {raw}")
 	end 'name'
 end 'saidRelocationOf'
 
 // expectedSymbolOf is a fact's symbol as the model has it: what hides a name makes it the part's alone, and nothing else
-// of its visibility and binding says more.
+// of its visibility and binding says more. That a symbol is a thread's ("tls") says nothing to the model, but of the name of
+// the block's start, which the link defines.
 function expectedSymbolOf(words StringArray) returns String
 	var last = words.count()
+	if table.itemAt(words, at: try last - 1 otherwise panic("elf facts: a symbol line of no words")) == "tls" 'thread'
+		if table.itemAt(words, at: 1) == tlsModuleBaseSymbol then return "symbol {tlsModuleBaseSymbol} threadBase"
+		last = last - 1
+	end 'thread'
 	var isHidden = false
 	while last > 3 'marks'
 		let mark = table.itemAt(words, at: last - 1)
@@ -177,7 +189,8 @@ function expectedElfLines(facts ast.StringList) returns ast.StringList
 			lines.push(line.replace(" callFrames ", with: " discarded "))
 		end 'section' else if first == "reloc" 'relocation'
 			// A relocation that asks for nothing is none of the model's.
-			if table.itemAt(words, at: 2).endsWith("_NONE") then continue 'facts'
+			let asked = table.itemAt(words, at: 2)
+			if asked.endsWith("_NONE") or asked == "R_X86_64_TLSDESC_CALL" then continue 'facts'
 			let at = table.itemAt(words, at: 1)
 			if names.emptyAddresses.has("{section}:{at}") then continue 'facts'
 			let (kind, route, past) = saidRelocationOf(table.itemAt(words, at: 2))
@@ -231,7 +244,8 @@ function isCutEntry(kind SectionKind) returns bool
 		reversedInitializers or
 		terminators or
 		forwardTerminators or
-		threadLocal or
+		threadData or
+		threadZero or
 		discarded or
 		directives gives false
 	end 'kind'
@@ -414,6 +428,8 @@ function refusalGroundOf(words StringArray) returns String
 		"largeModel" gives "large model in {table.itemAt(words, at: 3)} to {table.itemAt(words, at: 5)}"
 		"smallGot" gives "small GOT in {table.itemAt(words, at: 3)} to {table.itemAt(words, at: 5)}"
 		"unknownRelocation" gives "relocation {table.itemAt(words, at: 3)} in {table.itemAt(words, at: 4)}"
+		// The section, the relocation and the symbol of a word that only a dynamic linker writes.
+		"threadLocalData" gives "thread-local data {table.itemAt(words, at: 5)} in {table.itemAt(words, at: 3)}"
 		"unboundFrame" gives "unbound frame at {table.itemAt(words, at: 5)} of {table.itemAt(words, at: 3)}"
 		default gives panic("elf facts: no reading of the reason {table.itemAt(words, at: 2)}")
 	end 'why'

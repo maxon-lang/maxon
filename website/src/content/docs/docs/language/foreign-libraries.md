@@ -1907,7 +1907,9 @@ On Linux:
 | `-fno-pic`; `-mcmodel=large`, and `-mcmodel=medium` where the data is large; x64's `-fPIE` where the C uses a variable of the C library | compile with `-fPIC`, without a code model |
 | `-fpic` on arm64 | compile with `-fPIC` |
 | `-flto`, which writes LLVM bitcode or GCC's own form | compile without it |
-| `thread_local`, `_Thread_local`, `__thread`, or `-fsanitize=memory` | take the thread-local variables out, or name a dynamic library |
+| on arm64, `thread_local`, `_Thread_local` or `__thread` | take the thread-local variables out, or name a dynamic library |
+| `-fsanitize=memory` | compile without it |
+| on x64, `-mapxf`, where the C has thread-local variables | compile without it |
 | `target_clones` or the attribute `ifunc` | compile without them |
 | a nested function of GCC whose address is taken | take no address of a nested function |
 | a section `.init` or `.fini` | give the function the attribute `constructor` or `destructor` |
@@ -1935,7 +1937,8 @@ taken is judged.
 | a file that cannot be read, or that lies outside its scriptlib package; a name that is no path of the target's system, or that rests on the working directory or the current drive | **E3932** |
 | a file that is no static library: not an archive, a thin archive, a damaged one, a linker script, as glibc's `libm.a`, a universal file of macOS in a program for another system, one with no part for arm64, an import library, where the DLL is what to name, or a whole C library, as a `libc.a` | **E3912** |
 | a member for another system or processor, or compiled for link-time optimisation (`/GL`, `-flto`) or for .NET (`/clr`) | **E3913** |
-| a member with thread-local variables (`thread_local`, `__declspec(thread)`, `__thread`) | **E3913** |
+| on Windows, macOS and arm64 Linux, a member with thread-local variables (`thread_local`, `__declspec(thread)`, `__thread`) | **E3913** |
+| on x64 Linux, a member that uses a thread-local variable of a dynamic library, as `std::call_once` of libstdc++ does, or one as though it were not thread-local, or that asks for one weakly which nothing defines, keeps an offset of one in its data, or aligns one past a page | **E3913** |
 | a member with code that may be written to, or with an address that an image which moves cannot hold, as a 32-bit one, or on Linux one compiled without `-fPIC` | **E3913** |
 | on Windows, a member with a section of functions to run as the program ends (`.CRT$XT*`), where `atexit` registers them, or one that uses a variable of a DLL of Windows without `__declspec(dllimport)` | **E3913** |
 | on Linux, a member with a function that is chosen when the program starts (`ifunc`), that asks for a stack that runs code, or with a piece of C's own start or end (`.init`, `.fini`) | **E3913** |
@@ -1950,9 +1953,13 @@ supplied: `new`, `delete`, `throw`, a virtual destructor and, unless its file is
 functions use names that neither the DLLs nor the C support library has (**E3914**). A local `static` with a constructor uses
 thread-local storage (**E3913**) unless the file is compiled with `/Zc:threadSafeInit-`. A missing function that a library
 defines as a C++ function is said to be one: declare it `extern "C"`. Other C++ goes in a dynamic library. On Linux C++ works
-where the type names its runtime, as `libstdc++.so.6`, in its array, without thread-local variables, and on macOS the same
-with `/usr/lib/libc++.1.dylib`: exceptions that are thrown and caught inside the library, virtual destructors, and a local
-`static` with a constructor.
+where the type names its runtime, as `libstdc++.so.6`, in its array, and on macOS the same with
+`/usr/lib/libc++.1.dylib`: exceptions that are thrown and caught inside the library, virtual destructors, and a local
+`static` with a constructor. On arm64 Linux and macOS its code may have no thread-local variables.
+
+On x64 Linux a static library's thread-local variables are linked: each thread that runs its code has its own copy, with the
+first values that the C gives. Where a first value is the address of a name of a dynamic library, as of `malloc`, `open` fails
+with `workerNotStarted` if a library of the type has started a thread.
 
 **Isolation.** C runs in the worker alone. On Windows a static library's code and data are sections of the executable without
 any access, which the program and every worker close as they start, before anything else of theirs runs; where Windows refuses

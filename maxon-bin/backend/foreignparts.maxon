@@ -1,6 +1,7 @@
 // The parts of the foreign types that have static libraries, as a link places them: the image has four sections for them, one for
-// each objects.PartSegment, which every part shares, and a table for each in its own read-only data. Nothing stands among the four,
-// so that one range of pages covers every part.
+// each objects.PartSegment, which every part shares, and a table for each in its own read-only data. An ELF with a template of
+// thread-local variables has a fifth before the data. Nothing else stands among them, so that one range of pages covers every
+// part.
 
 // ForeignPart is the part of one foreign type, by the type's key.
 export type ForeignPart
@@ -24,7 +25,8 @@ export type RefusedPart
 	end 'make'
 end 'RefusedPart'
 
-// SegmentSizes are what a part takes of each segment, by the segment's order, and PartShapes those of each part.
+// SegmentSizes are what a part takes of each segment, by the segment's order, and PartShapes those of each part, with what each
+// takes of its template past them, for the bound of the parts together.
 typealias SegmentSizes = Array with objects.SegmentSize
 
 typealias PartShapes = Array with SegmentSizes
@@ -51,24 +53,117 @@ function shapesOf(parts ForeignParts) returns PartShapes
 		for segment in objects.PartSegment.allCases 'segments'
 			sizes.push(part.layout.sizeOf(segment).clone())
 		end 'segments'
+		sizes.push(part.layout.threadSize().clone())
 		shapes.push(sizes)
 	end 'parts'
 	return shapes
 end 'shapesOf'
 
+// ThreadTemplate is the image's one block of thread-local variables: every part's data, then every part's zeros, then, where the
+// architecture keeps words at the thread's pointer, those words. held is how much of it the file has, size 0 where no part has a
+// template, and dataAt and zerosAt where in it each part's data and zeros stand.
+type ThreadTemplate
+	var held as Count
+	var size as Count
+	var alignment as Count
+	var dataAt as table.Places
+	var zerosAt as table.Places
+
+	static function none() returns ThreadTemplate
+		return ThreadTemplate{held: 0, size: 0, alignment: 1, dataAt: table.Places.create(0), zerosAt: table.Places.create(0)}
+	end 'none'
+
+	static function of(parts ForeignParts, arch ast.TargetArch) returns ThreadTemplate
+		var template = ThreadTemplate.none()
+		var at = 0 as Count
+		var isPresent = false
+		for part in parts 'data'
+			let size = part.layout.threadSize()
+			let alignment = part.layout.threadBlock().alignment
+			template.zerosAt.push(0)
+			if size.size == 0 'none'
+				template.dataAt.push(0)
+				continue 'data'
+			end 'none'
+			isPresent = true
+			at = table.alignUp(at, alignment: alignment)
+			template.dataAt.push(at)
+			at = target.sum(at, b: size.held)
+			if alignment > template.alignment then template.alignment = alignment
+		end 'data'
+		if not isPresent then return template
+		template.held = at
+		for (i, part) in parts.enumerated() 'zeros'
+			let size = part.layout.threadSize()
+			if size.size == 0 then continue 'zeros'
+			let block = part.layout.threadBlock()
+			at = table.alignUp(at, alignment: block.alignment)
+			table.setItemAt(template.zerosAt, at: i as Count, value: at)
+			at = target.sum(at, b: try size.size - block.zerosAt otherwise panic("link: a template that ends before its zeros"))
+		end 'zeros'
+		// The words stand right under the thread's pointer, which the block ends at where its size is a multiple of its alignment.
+		if hasThreadLocalWords(arch) 'words'
+			at = target.sum(at, b: threadPointerOffset)
+			if threadPointerOffset > template.alignment then template.alignment = threadPointerOffset
+		end 'words'
+		template.size = table.alignUp(at, alignment: template.alignment)
+		return template
+	end 'of'
+
+	// roomBytes is what the template's section takes: whole pages, since musl's loader gives its malloc what a writable segment
+	// does not fill of its pages (reclaim_gaps).
+	function roomBytes(pageBytes Count) returns Count
+		return table.alignUp(size, alignment: pageBytes)
+	end 'roomBytes'
+end 'ThreadTemplate'
+
+// ImageThreads is what an image has of its parts' thread-local variables: its block, the section that holds the template, and
+// what is added to a thread's pointer to reach the block's start. Only a format whose writer places a template has one.
+union ImageThreads
+	unplaced
+	template(block ThreadTemplate, section ImageSection, toBlock Count)
+end 'ImageThreads'
+
+// threadPlacingOf is where the part at an index has its template and its variables, in an image that places them.
+function threadPlacingOf(threads ImageThreads, part Count) returns objects.ThreadPlacing
+	return match threads 'threads'
+		unplaced gives objects.ThreadPlacing.unplaced
+		template(block, section, toBlock) gives objects.ThreadPlacing.inImage(objects.ThreadPlace.make(target.sum(section.rva, b: partTemplateOffset(block, part: part)), dataAt: partTemplateOffset(block, part: part), zerosAt: table.itemAt(block.zerosAt, at: part) if block.size > 0 else 0, toBlock: toBlock))
+	end 'threads'
+end 'threadPlacingOf'
+
+function partTemplateOffset(block ThreadTemplate, part Count) returns Count
+	return table.itemAt(block.dataAt, at: part) if block.size > 0 else 0
+end 'partTemplateOffset'
+
+// partRanges are the sections of an image that its parts take, the template's among them.
+function partRanges(image Image) returns ImageSections
+	var ranges = image.partSections.clone()
+	match image.threads 'threads'
+		template(_, section, _) then ranges.push(section.clone())
+		unplaced then break 'threads'
+	end 'threads'
+	return ranges
+end 'partRanges'
+
 // partsStartOf is where from the image's start its parts begin, on a page.
 function partsStartOf(image Image) returns Count
-	for section in image.partSections 'sections'
-		if section.size > 0 then return section.rva
+	var start = 0 as Count
+	var isFound = false
+	for section in partRanges(image) 'sections'
+		if section.size == 0 or (isFound and section.rva >= start) then continue 'sections'
+		start = section.rva
+		isFound = true
 	end 'sections'
-	panic("link: the start of the parts of an image without one")
+	if not isFound then panic("link: the start of the parts of an image without one")
+	return start
 end 'partsStartOf'
 
 // partsEndOf is the byte past the last page of the parts.
 function partsEndOf(image Image) returns Count
 	var finish = partsStartOf(image)
-	for section in image.partSections 'sections'
-		if section.size > 0 then finish = target.sum(section.rva, b: section.size)
+	for section in partRanges(image) 'sections'
+		if section.size > 0 then finish = max(finish, target.sum(section.rva, b: section.size))
 	end 'sections'
 	return table.alignUp(finish, alignment: target.segmentPageBytes(image.format))
 end 'partsEndOf'
@@ -153,11 +248,12 @@ function partTablesBytes(parts ForeignParts) returns Count
 end 'partTablesBytes'
 
 // partSectionsFrom are the places of the parts' sections past an offset of the file, in a format that maps the file as it lies, none where rooms
-// says there is no part.
-function partSectionsFrom(past Count, rooms SectionRooms, pageBytes Count) returns ImageSections
+// says there is no part. templateBytes, whole pages, are kept free before the data for a template.
+function partSectionsFrom(past Count, rooms SectionRooms, pageBytes Count, templateBytes Count = 0) returns ImageSections
 	var sections = ImageSections.create(0)
 	var at = table.alignUp(past, alignment: pageBytes)
 	for (i, room) in rooms.enumerated() 'rooms'
+		if i as Count == objects.PartSegment.data.ordinal as Count then at = target.sum(at, b: templateBytes)
 		sections.push(ImageSection.make(at, size: room.size, fileOffset: at, number: table.successor(i as Count)))
 		at = table.alignUp(target.sum(at, b: room.size), alignment: pageBytes)
 	end 'rooms'
@@ -166,7 +262,7 @@ end 'partSectionsFrom'
 
 // partPlacementOf is where the image puts the segments of the part at a place among the parts, whose addresses count from base, and its call
 // frames, where the image has them among its own.
-function partPlacementOf(rooms SectionRooms, sections ImageSections, part Count, base Count, consumes callFrames objects.CallFramesPlace) returns objects.PartPlacement
+function partPlacementOf(rooms SectionRooms, sections ImageSections, part Count, base Count, consumes callFrames objects.CallFramesPlace, consumes thread objects.ThreadPlacing = objects.ThreadPlacing.unplaced) returns objects.PartPlacement
 	var starts = table.Places.create(0)
 	var numbers = table.Places.create(0)
 	var sectionStarts = table.Places.create(0)
@@ -177,7 +273,7 @@ function partPlacementOf(rooms SectionRooms, sections ImageSections, part Count,
 		numbers.push(section.number)
 		sectionStarts.push(section.rva)
 	end 'segments'
-	return objects.PartPlacement.make(base, starts: starts, sections: numbers, sectionStarts: sectionStarts, callFrames: callFrames)
+	return objects.PartPlacement.make(base, starts: starts, sections: numbers, sectionStarts: sectionStarts, callFrames: callFrames, thread: thread)
 end 'partPlacementOf'
 
 // PlacedParts is what the link has of parts that are in the image: an ID of their bytes and their tables, or the part that cannot be placed.
@@ -199,7 +295,7 @@ function placeParts(mutates image Image, consumes parts ForeignParts, rooms Sect
 		let part = rest.pop()
 		let owner = part.owner.clone()
 		let callFrames = try objects.CallFramesPlace.inImage(image.partFramesAt(index)) otherwise objects.CallFramesPlace.inPart
-		let placement = partPlacementOf(rooms, sections: image.partSections, part: index, base: part.layout.placementBase(image.base), callFrames: callFrames.clone())
+		let placement = partPlacementOf(rooms, sections: image.partSections, part: index, base: part.layout.placementBase(image.base), callFrames: callFrames.clone(), thread: threadPlacingOf(image.threads, part: index))
 		let placed = try objects.placedPart(part.layout, placement: placement) otherwise (why) 'refused'
 			return PlacedParts.refused(RefusedPart.make(owner, why: why))
 		end 'refused'
@@ -212,6 +308,7 @@ function placeParts(mutates image Image, consumes parts ForeignParts, rooms Sect
 			target.copyInto(image.file, at: start, src: bytes)
 			ids.append(codeBuildId(bytes))
 		end 'segments'
+		writeTemplateBytes(image, part: index, bytes: placed.templateBytes(), ids: ids)
 		// They lie in a segment that the file has as the memory has it.
 		match callFrames 'frames'
 			inImage(offset) then writeFrameBytes(image.file, offset: offset, bytes: placed.callFrameBytes(), ids: ids)
@@ -229,6 +326,20 @@ function placeParts(mutates image Image, consumes parts ForeignParts, rooms Sect
 	end 'rows'
 	return PlacedParts.placed(codeBuildId(ids))
 end 'placeParts'
+
+// writeTemplateBytes writes what a part's template holds into its place in the image's.
+function writeTemplateBytes(mutates image Image, part Count, bytes ByteArray, mutates ids ByteArray)
+	if bytes.count() == 0 then return
+	target.copyInto(image.file, at: templateFileOffset(image.threads, part: part), src: bytes)
+	ids.append(codeBuildId(bytes))
+end 'writeTemplateBytes'
+
+function templateFileOffset(threads ImageThreads, part Count) returns Count
+	match threads 'threads'
+		template(block, section, _) then return target.sum(section.fileOffset, b: table.itemAt(block.dataAt, at: part))
+		unplaced then panic("link: a template in an image that places none")
+	end 'threads'
+end 'templateFileOffset'
 
 function writeFrameBytes(mutates file ByteArray, offset Count, bytes ByteArray, mutates ids ByteArray)
 	if bytes.count() == 0 then return

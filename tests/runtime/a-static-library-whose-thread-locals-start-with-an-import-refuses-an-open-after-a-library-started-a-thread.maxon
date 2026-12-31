@@ -1,0 +1,71 @@
+// A thread-local variable of a static library of Linux may start with the address of a name of a dynamic library, which the open writes into the
+// template that each thread's copy is made of. A thread that exists by then, as one that the constructor of a library of the type started, may
+// hold a copy that was made before, which nothing reaches: the open is refused. The same archive opens without such a thread, and an archive
+// whose template the open writes nothing into opens beside one.
+// with: foreigners
+// with: library_code
+// with: recorded_c
+// with: sharedobjects
+// with: library_search
+// unsupported-targets: x64-windows, arm64-linux, arm64-macos, wasm32-wasi
+// model-gap: processes library
+//> after a library started a thread: workerNotStarted(a thread that a library started before the open has the wrong first values of the thread-local variables of its static libraries)
+//> with no such thread: 7 1
+//> after a library started a thread, with nothing written into the template: 1 3
+//> left behind: 0
+
+let accessors = "../support/objects/static/elf/x64/tls.a"
+
+let threadsLibrary = "../support/objects/static/elf/x64/tls_threads.a"
+
+let starterName = "mx-starts-a-thread.so"
+
+foreign type Late has library [threadsLibrary, starterName]
+	foreign function tls_threads_number_gcc() returns CInt
+end 'Late'
+
+foreign type Alone has library threadsLibrary
+	foreign function tls_threads_number_gcc() returns CInt
+	foreign function tls_threads_allocates_gcc() returns CInt
+end 'Alone'
+
+foreign type Unwritten has library [accessors, starterName]
+	foreign function which_copy() returns CInt
+	foreign function tls_le_gcc(by CInt) returns CInt
+end 'Unwritten'
+
+function late()
+	var library = try Late.open() otherwise (e) 'refused'
+		print("after a library started a thread: {openText(e)}\n")
+		return
+	end 'refused'
+	print("after a library started a thread: opened, {try library.tls_threads_number_gcc() otherwise 0}\n")
+	library.close()
+end 'late'
+
+function alone()
+	var library = try Alone.open() otherwise (e) 'refused'
+		print("with no such thread: {openText(e)}\n")
+		return
+	end 'refused'
+	print("with no such thread: {try library.tls_threads_number_gcc() otherwise 0} {try library.tls_threads_allocates_gcc() otherwise 0}\n")
+	library.close()
+end 'alone'
+
+function unwritten()
+	var library = try Unwritten.open() otherwise (e) 'refused'
+		print("after a library started a thread, with nothing written into the template: {openText(e)}\n")
+		return
+	end 'refused'
+	print("after a library started a thread, with nothing written into the template: {try library.which_copy() otherwise 0} {try library.tls_le_gcc(2) otherwise 0}\n")
+	library.close()
+end 'unwritten'
+
+function main() returns ExitCode
+	let top = libraryPlaced(starterName, image: soOf(1, start: SoStart.startsThread))
+	late()
+	alone()
+	unwritten()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

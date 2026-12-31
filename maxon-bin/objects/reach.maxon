@@ -24,12 +24,14 @@ union LinkTarget
 	absolute(value Count)
 	common(name Count)
 	imageStart
+	// The start of the image's block of thread-local variables.
+	threadBase
 	// A name of a dynamic library: its code, by a jump of the part's own, the word that holds its address, or its address itself,
 	// which the open writes where it is asked for.
 	imported(name Count)
 	importedWord(name Count)
 	importedAddress(name Count)
-	// A word that holds the address of a target that the link itself places, by its place among the part's words.
+	// A word of the link's own, by its place among the part's words.
 	word(at Count)
 	// Where the sections of a set start and where they end, by the set's place among the part's.
 	setStart(set Count)
@@ -38,6 +40,39 @@ union LinkTarget
 end 'LinkTarget'
 
 typealias LinkTargets = Array with LinkTarget
+
+// LinkWord is what of the link's own a reference reaches in place of what it names: a word that holds the address of a target,
+// or one or two words by which a thread reaches a variable.
+union LinkWord
+	address(target LinkTarget)
+	thread(form ThreadForm, target LinkTarget)
+
+	function target() returns LinkTarget
+		return match self 'word'
+			address(held) gives held.clone()
+			thread(_, held) gives held.clone()
+		end 'word'
+	end 'target'
+
+	function bytes() returns Count
+		return match self 'word'
+			address gives ast.wordBytes
+			thread(form, _) gives threadWordBytes(form)
+		end 'word'
+	end 'bytes'
+end 'LinkWord'
+
+typealias LinkWords = Array with LinkWord
+
+function threadWordBytes(form ThreadForm) returns Count
+	return match form 'form'
+		offsetWord or
+		descriptorAddress gives ast.wordBytes
+		pair or
+		modulePair or
+		descriptor gives 2 * ast.wordBytes
+	end 'form'
+end 'threadWordBytes'
 
 // ResolveStep is a name's target, the name that stands for it, or the name whose address the word that it is holds.
 union ResolveStep
@@ -104,8 +139,8 @@ export type PartReach
 	var commonAt as table.IntMap with Count
 	var slots as ImportSlots
 	var slotAt as table.IntMap with Count
-	// What each word of the link's own holds the address of, and the place of each by its target's key.
-	var words as LinkTargets
+	// The words of the link's own, and the place of each by its key.
+	var words as LinkWords
 	var wordAt as table.StringMap with Count
 	// The sets of the members taken, and the place of each by its name.
 	var linkSets as LinkSets
@@ -122,7 +157,7 @@ export type PartReach
 		end 'names'
 		var live = Array.create(0) as Array with bool
 		live.resize(selection.names.memberOf.count())
-		var reach = PartReach{selection: selection, targets: targets, live: live, sections: table.Places.create(0), commons: table.Places.create(0), commonAt: table.IntMap.new(), slots: ImportSlots.create(0), slotAt: table.IntMap.new(), words: LinkTargets.create(0), wordAt: table.StringMap.new(), linkSets: LinkSets.create(0), setAt: table.StringMap.new(), missing: MissingNames.create(0), missingCount: 0, missed: table.IntMap.new()}
+		var reach = PartReach{selection: selection, targets: targets, live: live, sections: table.Places.create(0), commons: table.Places.create(0), commonAt: table.IntMap.new(), slots: ImportSlots.create(0), slotAt: table.IntMap.new(), words: LinkWords.create(0), wordAt: table.StringMap.new(), linkSets: LinkSets.create(0), setAt: table.StringMap.new(), missing: MissingNames.create(0), missingCount: 0, missed: table.IntMap.new()}
 		reach.gatherSets()
 		return reach
 	end 'of'
@@ -134,7 +169,9 @@ export type PartReach
 		for number in 0 upto live.count() 'sections'
 			let section = self.sectionAt(number)
 			let isSupplied = selection.request.givesReachedAlone(self.memberHolding(number).archive)
-			if isSupplied or table.itemAt(selection.names.dropped, at: number) or not isReferable(section.kind) or not namesSet(format, section: section.name) then continue 'sections'
+			// A template is no place where a program's variables are.
+			let isNoPlace = not isReferable(section.kind) or section.kind.isThreadStorage()
+			if isSupplied or table.itemAt(selection.names.dropped, at: number) or isNoPlace or not namesSet(format, section: section.name) then continue 'sections'
 			let set = self.setNamed(section.name.clone())
 			(try linkSets.get(set) otherwise panic("objects: a set past the last")).sections.push(number)
 		end 'sections'
@@ -184,10 +221,48 @@ export type PartReach
 	// holdWord makes a word for what a target is, where that is something that the link itself places.
 	function holdWord(mutates self, target LinkTarget)
 		let key = try wordKeyOf(target) otherwise return
+		self.holdKeyed(key, word: LinkWord.address(target.clone()))
+	end 'holdWord'
+
+	// holdThreadWord makes what a form of access reaches a target by, where that is something that the link itself places.
+	function holdThreadWord(mutates self, form ThreadForm, target LinkTarget)
+		if form == ThreadForm.descriptorAddress 'address'
+			self.holdWord(target)
+			return
+		end 'address'
+		let key = try wordKeyOf(target) otherwise return
+		self.holdKeyed(threadKeyOf(form, targetKey: key), word: LinkWord.thread(form, target: target.clone()))
+	end 'holdThreadWord'
+
+	function holdKeyed(mutates self, consumes key String, consumes word LinkWord)
 		if wordAt.has(key.clone()) then return
 		wordAt.insert(key, value: words.count())
-		words.push(target.clone())
-	end 'holdWord'
+		words.push(word)
+	end 'holdKeyed'
+
+	function keyedWord(key String) returns LinkTarget
+		return LinkTarget.word(try wordAt.get(key) otherwise panic("objects: a word that was never made"))
+	end 'keyedWord'
+
+	// threadWordOf is what a reference of a form of access leads to. A name of a dynamic library and one that nobody has keep
+	// their own, which checkReference refuses or names.
+	function threadWordOf(form ThreadForm, target LinkTarget) returns LinkTarget
+		if form == ThreadForm.descriptorAddress then return self.wordOf(target)
+		return match target 'target'
+			imported or
+			importedWord or
+			importedAddress or
+			missing gives target.clone()
+			section or
+			absolute or
+			common or
+			imageStart or
+			threadBase or
+			word or
+			setStart or
+			setStop gives self.keyedWord(threadKeyOf(form, targetKey: try wordKeyOf(target) otherwise panic("objects: a word of a target that no word can hold")))
+		end 'target'
+	end 'threadWordOf'
 
 	// wordOf is what a reference to the word of a target leads to, which holdWord has made where it is of the link's own.
 	function wordOf(target LinkTarget) returns LinkTarget
@@ -198,11 +273,12 @@ export type PartReach
 			absolute or
 			common or
 			imageStart or
+			threadBase or
 			importedWord or
 			importedAddress or
 			word or
 			setStart or
-			setStop gives LinkTarget.word(try wordAt.get(try wordKeyOf(target) otherwise panic("objects: a word of a target that no word can hold")) otherwise panic("objects: a word that was never made"))
+			setStop gives self.keyedWord(try wordKeyOf(target) otherwise panic("objects: a word of a target that no word can hold"))
 		end 'target'
 	end 'wordOf'
 
@@ -239,6 +315,7 @@ function wordKeyOf(target LinkTarget) returns String throws Miss
 		absolute(value) gives "absolute {value}"
 		common(name) gives "common {name}"
 		imageStart gives "image"
+		threadBase gives "thread base"
 		importedWord(name) gives "imported word {name}"
 		importedAddress(name) gives "imported address {name}"
 		word(at) gives "word {at}"
@@ -248,6 +325,11 @@ function wordKeyOf(target LinkTarget) returns String throws Miss
 		missing throws Miss.notFound
 	end 'target'
 end 'wordKeyOf'
+
+// threadKeyOf tells the words of one form of access to a target from those of another and from the word of its address.
+function threadKeyOf(form ThreadForm, targetKey String) returns String
+	return "{form.name} {targetKey}"
+end 'threadKeyOf'
 
 // reachedPart follows the references from what a part keeps for its own sake.
 export function reachedPart(consumes selection PartSelection) returns PartReach throws PartRefusal
@@ -303,6 +385,7 @@ function isPlaceable(reach PartReach, target LinkTarget) returns bool
 		absolute or
 		common or
 		imageStart or
+		threadBase or
 		imported or
 		importedWord or
 		importedAddress or
@@ -332,7 +415,8 @@ function isCarried(kind SectionKind) returns bool
 		reversedInitializers or
 		terminators or
 		forwardTerminators or
-		threadLocal gives true
+		threadData or
+		threadZero gives true
 	end 'kind'
 end 'isCarried'
 
@@ -369,6 +453,7 @@ function declaredTarget(mutates reach PartReach, name Count) returns Declared th
 		missing then break
 		common or
 		imageStart or
+		threadBase or
 		importedWord or
 		importedAddress or
 		word or
@@ -546,7 +631,8 @@ function stepToFallback(selection PartSelection, symbol Count) returns ResolveSt
 	let member = table.itemAt(selection.members, at: table.pairFirst(symbol))
 	return match symbolAt(selection.members, pair: symbol).binding 'binding'
 		local or
-		imageStart gives ResolveStep.ends(targetOfSymbol(selection, symbol: symbol))
+		imageStart or
+		threadBase gives ResolveStep.ends(targetOfSymbol(selection, symbol: symbol))
 		strong or
 		weak or
 		weakExternal or
@@ -564,6 +650,7 @@ function targetOfSymbol(selection PartSelection, symbol Count) returns LinkTarge
 		weak(place) gives targetOfPlace(place, firstSection: first)
 		local(place) gives targetOfPlace(place, firstSection: first)
 		imageStart gives LinkTarget.imageStart
+		threadBase gives LinkTarget.threadBase
 		weakExternal or
 		common or
 		undefined or
@@ -590,7 +677,13 @@ end 'symbolTarget'
 // referenceTarget is what a relocation of a member leads to.
 function referenceTarget(mutates reach PartReach, m Count, relocation Relocation) returns LinkTarget throws PartRefusal
 	let leads = try symbolTarget(reach, m: m, symbol: relocation.symbol as Count)
-	if relocation.route == ReferenceRoute.word then reach.holdWord(leads)
+	match relocation.route 'route'
+		word then reach.holdWord(leads)
+		thread(form) then reach.holdThreadWord(form, target: leads)
+		either or
+		itself or
+		code then break
+	end 'route'
 	return routedTarget(reach, leads: leads, relocation: relocation)
 end 'referenceTarget'
 
@@ -610,6 +703,7 @@ function routedTarget(reach PartReach, leads LinkTarget, relocation Relocation) 
 		code gives leads.clone()
 		word gives reach.wordOf(leads)
 		itself gives itselfOf(leads, kind: relocation.kind)
+		thread(form) gives reach.threadWordOf(form, target: leads)
 	end 'route'
 end 'routedTarget'
 
@@ -622,6 +716,7 @@ function itselfOf(leads LinkTarget, kind RelocationKind) returns LinkTarget
 		absolute or
 		common or
 		imageStart or
+		threadBase or
 		importedWord or
 		importedAddress or
 		word or
@@ -664,7 +759,7 @@ function pastWords(reach PartReach, target LinkTarget) returns LinkTarget
 	var leads = target.clone()
 	while true 'words'
 		let held = try wordPlaceOf(leads) otherwise break 'words'
-		leads = table.itemAt(reach.words, at: held).clone()
+		leads = table.itemAt(reach.words, at: held).target()
 	end 'words'
 	return leads
 end 'pastWords'
@@ -681,7 +776,8 @@ function reachTarget(mutates reach PartReach, target LinkTarget, by Asker) throw
 		setStart(set) then try askForSet(reach, set: set)
 		setStop(set) then try askForSet(reach, set: set)
 		absolute or
-		imageStart then return
+		imageStart or
+		threadBase then return
 		word then panic("objects: a word past the last of a target's")
 	end 'leads'
 end 'reachTarget'
@@ -707,6 +803,7 @@ function isWord(target LinkTarget) returns bool
 		absolute or
 		common or
 		imageStart or
+		threadBase or
 		imported or
 		importedWord or
 		importedAddress or
@@ -724,6 +821,7 @@ function wordPlaceOf(target LinkTarget) returns Count throws Miss
 		absolute or
 		common or
 		imageStart or
+		threadBase or
 		imported or
 		importedWord or
 		importedAddress or
@@ -780,7 +878,10 @@ end 'wishesOf'
 function checkShape(reach PartReach, section Count) throws PartRefusal
 	let held = reach.sectionAt(section)
 	let most = reach.selection.request.image.pageBytes
-	if held.alignment > most then throw reach.memberFault(section, why: PartFault.alignment(held.name.clone(), bytes: held.alignment, most: most))
+	if held.alignment > most 'aligned'
+		let why = PartFault.threadLocalAlignment(held.name.clone(), bytes: held.alignment, most: most) if held.kind.isThreadStorage() else PartFault.alignment(held.name.clone(), bytes: held.alignment, most: most)
+		throw reach.memberFault(section, why: why)
+	end 'aligned'
 	let bytes = try tableEntryBytes(held.kind) otherwise return
 	let whole = try held.size mod bytes == 0 otherwise panic("objects: a table of entries of no size")
 	var fits = whole and (held.size == 0 or held.contents.holdsBytes())
@@ -807,7 +908,8 @@ function isTableKind(kind SectionKind) returns bool
 		frameShared or
 		frameEntry or
 		compactRow or
-		threadLocal or
+		threadData or
+		threadZero or
 		discarded or
 		directives gives false
 	end 'kind'
@@ -836,7 +938,12 @@ function fitsTable(relocation Relocation, kind SectionKind) returns bool
 		near21 or
 		branch26 or
 		branch19 or
-		branch14 gives false
+		branch14 or
+		blockOffset32 or
+		blockOffset64 or
+		pointerOffset32 or
+		pointerOffsetHigh12 or
+		pointerOffsetLow12 gives false
 	end 'field'
 	return wanted and aligned == 0
 end 'fitsTable'
@@ -848,6 +955,7 @@ function checkReference(reach PartReach, section Count, relocation Relocation, l
 		absolute or
 		common or
 		imageStart or
+		threadBase or
 		imported or
 		importedWord or
 		importedAddress or
@@ -857,9 +965,11 @@ function checkReference(reach PartReach, section Count, relocation Relocation, l
 		missing gives true
 	end 'placed'
 	if not placed then throw reach.memberFault(section, why: PartFault.unplaced(reach.sectionAt(section).name.clone(), symbol: referenceName(reach, section: section, relocation: relocation)))
+	try checkThreadUse(reach, section: section, relocation: relocation, leads: leads)
 	let computable = match leads 'computable'
 		absolute gives isAbsolute(relocation.kind) or goesOnPast(reach, section: section, relocation: relocation) or not (reach.selection.request.image.moves or isOfSection(relocation.kind))
 		imageStart gives not isOfSection(relocation.kind)
+		threadBase or
 		section or
 		common or
 		imported or
@@ -877,6 +987,7 @@ function checkReference(reach PartReach, section Count, relocation Relocation, l
 		absolute or
 		common or
 		imageStart or
+		threadBase or
 		importedWord or
 		importedAddress or
 		word or
@@ -886,11 +997,79 @@ function checkReference(reach PartReach, section Count, relocation Relocation, l
 	end 'data'
 end 'checkReference'
 
+// ThreadUse is whether a reference reaches what it names in a way that the target has.
+enum ThreadUse
+	fits
+	// A thread's own variable of a dynamic library.
+	ofLibrary
+	// One that nobody has and that is asked for weakly.
+	ofNobody
+	notThreadLocal
+	asOneVariable
+end 'ThreadUse'
+
+// reachesThreadStorage is whether only a thread-local variable answers a reference. A Mach-O descriptor is a constant, so the
+// word that holds its address is none.
+function reachesThreadStorage(relocation Relocation) returns bool
+	return match relocation.route 'route'
+		thread(form) gives form != ThreadForm.descriptorAddress
+		either or
+		itself or
+		code or
+		word gives relocation.kind.isOfThread()
+	end 'route'
+end 'reachesThreadStorage'
+
+// threadUseOf decides once for every reference whether it may reach its target, by whether that is in the template.
+function threadUseOf(reach PartReach, section Count, relocation Relocation, leads LinkTarget) returns ThreadUse
+	let byThread = reachesThreadStorage(relocation)
+	return match pastWords(reach, target: leads) 'target'
+		section(number, _) gives useOfSection(byThread, isThreads: reach.sectionAt(number).kind.isThreadStorage(), kind: relocation.kind)
+		threadBase gives ThreadUse.fits if byThread else ThreadUse.asOneVariable
+		imported or
+		importedWord or
+		importedAddress gives ThreadUse.ofLibrary if byThread or relocation.route.isThreadOf(ThreadForm.descriptorAddress) else ThreadUse.fits
+		absolute gives useOfAbsolute(reach, section: section, relocation: relocation, byThread: byThread)
+		common or
+		imageStart or
+		setStart or
+		setStop gives ThreadUse.notThreadLocal if byThread else ThreadUse.fits
+		missing gives ThreadUse.fits
+		word gives panic("objects: a word past the last of a target's")
+	end 'target'
+end 'threadUseOf'
+
+// useOfSection allows COFF's distance from a section's start to a thread's own, which is its place in the block.
+function useOfSection(byThread bool, isThreads bool, kind RelocationKind) returns ThreadUse
+	if byThread == isThreads then return ThreadUse.fits
+	if byThread then return ThreadUse.notThreadLocal
+	return ThreadUse.fits if isOfSection(kind) and kind.width() == target.u32FieldBytes else ThreadUse.asOneVariable
+end 'useOfSection'
+
+function useOfAbsolute(reach PartReach, section Count, relocation Relocation, byThread bool) returns ThreadUse
+	if not byThread then return ThreadUse.fits
+	return ThreadUse.ofNobody if isOfNobody(reach, section: section, relocation: relocation) else ThreadUse.notThreadLocal
+end 'useOfAbsolute'
+
+function checkThreadUse(reach PartReach, section Count, relocation Relocation, leads LinkTarget) throws PartRefusal
+	let use = threadUseOf(reach, section: section, relocation: relocation, leads: leads)
+	if use == ThreadUse.fits then return
+	let held = reach.sectionAt(section).name.clone()
+	let symbol = referenceName(reach, section: section, relocation: relocation)
+	match use 'use'
+		fits then return
+		ofLibrary then throw reach.memberFault(section, why: PartFault.libraryThreadLocal(held, name: symbol))
+		ofNobody then throw reach.memberFault(section, why: PartFault.weakThreadLocal(held, symbol: symbol))
+		notThreadLocal then throw reach.memberFault(section, why: PartFault.notThreadLocal(held, symbol: symbol))
+		asOneVariable then throw reach.memberFault(section, why: PartFault.threadLocalAddress(held, symbol: symbol))
+	end 'use'
+end 'checkThreadUse'
+
 // checkImported refuses a reference to a name of a dynamic library that its jump would answer and may not: one that asks for the
 // name itself, and one to a variable, which only its word leads to.
 function checkImported(reach PartReach, section Count, name Count, route ReferenceRoute) throws PartRefusal
 	let text = reach.selection.names.at(name).text.clone()
-	if route == ReferenceRoute.itself then throw reach.memberFault(section, why: PartFault.importedDirectly(reach.sectionAt(section).name.clone(), name: text))
+	if route.kind() == RouteKind.itself then throw reach.memberFault(section, why: PartFault.importedDirectly(reach.sectionAt(section).name.clone(), name: text))
 	let place = try reach.selection.request.system.placeOf(text) otherwise return
 	if place.data then throw reach.memberFault(section, why: PartFault.importedData(reach.sectionAt(section).name.clone(), name: text, dll: table.itemAt(reach.selection.request.system.libraries, at: place.library).clone()))
 end 'checkImported'
@@ -919,7 +1098,12 @@ function isAbsolute(kind RelocationKind) returns bool
 		near21 or
 		branch26 or
 		branch19 or
-		branch14 gives false
+		branch14 or
+		blockOffset32 or
+		blockOffset64 or
+		pointerOffset32 or
+		pointerOffsetHigh12 or
+		pointerOffsetLow12 gives false
 	end 'kind'
 end 'isAbsolute'
 
@@ -937,6 +1121,11 @@ function isOfSection(kind RelocationKind) returns bool
 		near21 or
 		branch26 or
 		branch19 or
-		branch14 gives false
+		branch14 or
+		blockOffset32 or
+		blockOffset64 or
+		pointerOffset32 or
+		pointerOffsetHigh12 or
+		pointerOffsetLow12 gives false
 	end 'kind'
 end 'isOfSection'

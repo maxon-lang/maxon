@@ -41,6 +41,7 @@ function functionsOf(reach PartReach) returns PartFunctions
 			absolute or
 			common or
 			imageStart or
+			threadBase or
 			imported or
 			importedWord or
 			importedAddress or
@@ -212,6 +213,7 @@ export function partTableOf(part PlacedPart, owner String, start Count) returns 
 		routine(name) then setWord(header, at: target.partTableStartRoutineOffset, value: placeLedTo(part, leads: part.layout.reach.known(name)))
 		runtime then break
 	end 'routine'
+	setThreadWords(header, part: part)
 	setWord(header, at: target.partTableStartOffset, value: start)
 	setWord(header, at: target.partTableWordsOffset, value: part.placement.placeOf(PartAddress.make(PieceRun.relocatedConstants, at: firstWordAt(part.layout))))
 	for (i, routine) in part.layout.personalities.enumerated() 'personalities'
@@ -223,6 +225,21 @@ export function partTableOf(part PlacedPart, owner String, start Count) returns 
 	setWord(header, at: target.partTableBytesOffset, value: header.count())
 	return header
 end 'partTableOf'
+
+// setThreadWords says what a worker needs of a part's block of thread-local variables, where the part has one.
+function setThreadWords(mutates header ByteArray, part PlacedPart)
+	let size = part.layout.threadSize().clone()
+	if size.size == 0 then return
+	let block = part.layout.threadBlock()
+	let place = part.placement.threadPlace()
+	setRange(header, at: target.partTableThreadTemplateOffset, start: place.templateAt, count: size.held)
+	setWord(header, at: target.partTableThreadBlockOffset, value: size.size)
+	setWord(header, at: target.partTableThreadAlignmentOffset, value: block.alignment)
+	setWord(header, at: target.partTableThreadPlaceOffset, value: wrappingSum(place.toBlock, b: place.dataAt))
+	// Linux's loader copies a template at each thread's start, so a thread that exists keeps what the open has yet to write.
+	let isHooked = block.imports > 0 and part.layout.reach.selection.request.image.format == LinkedFormat.elf
+	setWord(header, at: target.partTableThreadHookOffset, value: 1 if isHooked else 0)
+end 'setThreadWords'
 
 // placeLedTo is where a target that the part holds is, from the image's start.
 function placeLedTo(part PlacedPart, leads LinkTarget) returns Count

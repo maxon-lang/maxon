@@ -87,6 +87,9 @@ let elfSymbolCommon = 5 as Count
 
 let elfSymbolThreadLocal = 6 as Count
 
+// The name by which code asks for the start of its module's block of thread-local variables, which the link defines.
+let tlsModuleBaseSymbol = "_TLS_MODULE_BASE_"
+
 let elfLinkTimePrefix = ".gnu.lto_"
 
 let elfCallFrames = ".eh_frame"
@@ -268,8 +271,17 @@ function elfDefinedNames(file ByteArray, image target.FileSpan, arch ast.TargetA
 	return MemberNames.names(names)
 end 'elfDefinedNames'
 
+// takesThreadStorage is whether the reader takes a processor's thread-local storage into the model, and refuses it elsewhere.
+function takesThreadStorage(arch ast.TargetArch) returns bool
+	return match arch 'arch'
+		x64 gives true
+		arm64 gives false
+		wasm32 gives panic("objects: an ELF object for WebAssembly")
+	end 'arch'
+end 'takesThreadStorage'
+
 // replacesCommon is whether GNU ld takes a member for a common symbol by its definition: one that is not weak and whose type is no
-// function's, wherever it stands. One of a thread is taken, and its member refused.
+// function's, wherever it stands. One of a thread is taken too, and a use of it as the program's one variable is refused.
 function replacesCommon(symbol ElfSymbol) returns bool
 	return symbol.binding != elfSymbolWeak and symbol.kind != elfSymbolFunction and symbol.kind != elfSymbolResolved
 end 'replacesCommon'
@@ -359,7 +371,7 @@ end 'elfFamilyOf'
 
 // elfKindOf is the kind of a section that is loaded.
 function elfKindOf(family String, section ElfSection) returns SectionKind
-	if (section.flags and elfFlagThreadLocal) != 0 then return SectionKind.threadLocal
+	if (section.flags and elfFlagThreadLocal) != 0 then return SectionKind.threadZero if section.kind == elfSectionNoBytes else SectionKind.threadData
 	if family == ".init_array" then return SectionKind.initializers
 	if family == ".ctors" then return SectionKind.reversedInitializers
 	if family == ".fini_array" then return SectionKind.terminators
@@ -387,7 +399,8 @@ function runsUnasked(kind SectionKind) returns bool
 		frameShared or
 		frameEntry or
 		compactRow or
-		threadLocal or
+		threadData or
+		threadZero or
 		discarded or
 		directives gives false
 	end 'kind'
@@ -407,7 +420,7 @@ function elfPriorityOf(name String, family String) returns Count
 end 'elfPriorityOf'
 
 // elfSectionRefusalOf throws why the object of a section is refused, and returns where the section is taken or passed over.
-function elfSectionRefusalOf(name String, role ElfRole, section ElfSection) throws MemberRefusal
+function elfSectionRefusalOf(name String, role ElfRole, section ElfSection, arch ast.TargetArch) throws MemberRefusal
 	if name == elfStackNote and (section.flags and elfFlagExecutes) != 0 then throw MemberRefusal.executableStack
 	match role 'role'
 		loaded or
@@ -418,10 +431,18 @@ function elfSectionRefusalOf(name String, role ElfRole, section ElfSection) thro
 		unreadRelocations then return
 	end 'role'
 	if (section.flags and elfFlagCompressed) != 0 then throw MemberRefusal.compressedContents(name.clone())
-	if (section.flags and elfFlagThreadLocal) != 0 then throw MemberRefusal.threadLocal(name.clone())
+	if (section.flags and elfFlagThreadLocal) != 0 and not takesThreadStorage(arch) then throw MemberRefusal.threadLocal(name.clone())
 	if (section.flags and elfFlagExecutes) != 0 and (section.flags and elfFlagWritable) != 0 then throw MemberRefusal.writableCode(name.clone())
 	if name == ".init" or name == ".fini" then throw MemberRefusal.startFragment(name.clone())
 end 'elfSectionRefusalOf'
+
+// requireThreadSection holds a loaded section of thread-local storage to a template that a loader can copy: bytes or zeros that
+// nothing runs.
+function requireThreadSection(role ElfRole, section ElfSection) throws target.FieldError
+	if (section.flags and elfFlagThreadLocal) == 0 or (role != ElfRole.loaded and role != ElfRole.callFrames) then return
+	let isStorage = section.kind == elfSectionBytesHeld or section.kind == elfSectionNoBytes
+	if role == ElfRole.callFrames or not isStorage or (section.flags and elfFlagExecutes) != 0 then throw target.FieldError.impossible("a section of thread-local storage", at: section.at)
+end 'requireThreadSection'
 
 // elfAlignmentOf holds an alignment to a power of two. Zero asks for none, as one does.
 function elfAlignmentOf(said Count, what String, at Count) returns Count throws target.FieldError
@@ -434,7 +455,7 @@ end 'elfAlignmentOf'
 function isUnfilled(role ElfRole, kind SectionKind) returns bool
 	return match role 'role'
 		callFrames gives true
-		loaded gives kind != SectionKind.zero
+		loaded gives kind != SectionKind.zero and kind != SectionKind.threadZero
 		unloaded or
 		unrelocated or
 		unreadRelocations or
@@ -457,10 +478,11 @@ function readElfSections(file ByteArray, object ElfObject, arch ast.TargetArch, 
 		try steps.charge(1, at: section.at)
 		let name = try elfSectionName(file, image: object.image, table: object.table, section: section, budget: names)
 		let role = elfRoleOf(name, section: section, arch: arch)
-		try elfSectionRefusalOf(name, role: role, section: section) otherwise (why) 'refusal'
+		try elfSectionRefusalOf(name, role: role, section: section, arch: arch) otherwise (why) 'refusal'
 			parts.refuse(why.clone())
 		end 'refusal'
 		if parts.refused() then return roles
+		try requireThreadSection(role, section: section)
 		let family = elfFamilyOf(name)
 		let kind = elfKindOf(family, section: section) if role == ElfRole.loaded else SectionKind.discarded
 		let alignment = try elfAlignmentOf(section.alignment, what: "a section's alignment", at: section.at)
@@ -487,7 +509,7 @@ function readElfSymbols(file ByteArray, object ElfObject, arch ast.TargetArch, m
 		let symbol = try object.symbolAt(file, index: i)
 		let home = try elfSymbolHomeOf(file, object: object, index: i, symbol: symbol, arch: arch)
 		let name = try elfModelNameOf(file, object: object, symbol: symbol, home: home, parts: parts, names: names)
-		match try elfBindingOf(symbol, home: home, name: name, parts: parts) 'binding'
+		match try elfBindingOf(symbol, home: home, name: name, arch: arch, parts: parts) 'binding'
 			bound(binding) then parts.symbols.push(ObjectSymbol.make(name.clone(), binding: binding.clone(), isInner: symbol.binding != elfSymbolLocal and isInnerElfSymbol(symbol)))
 			refused(why) then parts.refuse(why.clone())
 		end 'binding'
@@ -511,24 +533,37 @@ function elfModelNameOf(file ByteArray, object ElfObject, symbol ElfSymbol, home
 	return name
 end 'elfModelNameOf'
 
-function elfBindingOf(symbol ElfSymbol, home ElfSymbolHome, name String, parts ObjectParts) returns Bound throws target.FieldError
+function elfBindingOf(symbol ElfSymbol, home ElfSymbolHome, name String, arch ast.TargetArch, parts ObjectParts) returns Bound throws target.FieldError
 	let reach = try elfReachOf(symbol)
 	if reach != ElfReach.own then try requireElfLinkName(name, at: symbol.at)
-	if symbol.kind == elfSymbolThreadLocal then return Bound.refused(MemberRefusal.threadLocal(name.clone()))
+	let isThreads = symbol.kind == elfSymbolThreadLocal
+	if isThreads and not takesThreadStorage(arch) then return Bound.refused(MemberRefusal.threadLocal(name.clone()))
 	if symbol.kind == elfSymbolResolved then return Bound.refused(MemberRefusal.indirectFunction(name.clone()))
-	let known = [elfSymbolNoType, elfSymbolObject, elfSymbolFunction, elfSymbolSection, elfSymbolFile, elfSymbolCommon]
+	let known = [elfSymbolNoType, elfSymbolObject, elfSymbolFunction, elfSymbolSection, elfSymbolFile, elfSymbolCommon, elfSymbolThreadLocal]
 	if not known.contains(symbol.kind) then throw target.FieldError.impossible("a symbol's type", at: symbol.at)
 	return match home 'home'
-		undefined gives Bound.bound(try elfUndefinedBinding(reach, at: symbol.at))
-		absolute gives Bound.bound(elfPlacedBinding(reach, place: SymbolPlace.absolute(symbol.value)))
-		common gives Bound.bound(try elfCommonBinding(symbol, reach: reach))
-		section(index) gives elfBindingIn(index, symbol: symbol, reach: reach, name: name, parts: parts)
+		undefined gives Bound.bound(SymbolBinding.threadBase) if isThreads and reach == ElfReach.link and name == tlsModuleBaseSymbol else Bound.bound(try elfUndefinedBinding(reach, at: symbol.at))
+		absolute gives Bound.bound(try elfAbsoluteBinding(symbol, reach: reach))
+		common gives Bound.refused(MemberRefusal.threadLocal(name.clone())) if isThreads else Bound.bound(try elfCommonBinding(symbol, reach: reach))
+		section(index) gives try elfBindingIn(index, symbol: symbol, reach: reach, name: name, parts: parts)
 	end 'home'
 end 'elfBindingOf'
 
+// What a symbol of a thread-local variable is that is not in a template, and the reverse.
+let strayThreadSymbol = "a thread-local symbol outside thread-local storage"
+
+let strayPlainSymbol = "a symbol of thread-local storage that is not thread-local"
+
+function elfAbsoluteBinding(symbol ElfSymbol, reach ElfReach) returns SymbolBinding throws target.FieldError
+	if symbol.kind == elfSymbolThreadLocal then throw target.FieldError.impossible(strayThreadSymbol, at: symbol.at)
+	return elfPlacedBinding(reach, place: SymbolPlace.absolute(symbol.value))
+end 'elfAbsoluteBinding'
+
 // elfBindingIn binds a symbol to its place in a section, which GNU's assembler lets stand before the section or past it.
-function elfBindingIn(section SectionIndex, symbol ElfSymbol, reach ElfReach, name String, parts ObjectParts) returns Bound
+function elfBindingIn(section SectionIndex, symbol ElfSymbol, reach ElfReach, name String, parts ObjectParts) returns Bound throws target.FieldError
 	let held = table.itemAt(parts.sections, at: section as Count)
+	if symbol.kind == elfSymbolThreadLocal and not held.kind.isThreadStorage() then throw target.FieldError.impossible(strayThreadSymbol, at: symbol.at)
+	if (symbol.kind == elfSymbolObject or symbol.kind == elfSymbolFunction) and held.kind.isThreadStorage() then throw target.FieldError.impossible(strayPlainSymbol, at: symbol.at)
 	if symbol.value > held.size then return Bound.refused(MemberRefusal.symbolOutside(name.clone(), section: held.name.clone()))
 	return Bound.bound(elfPlacedBinding(reach, place: SymbolPlace.inSection(section, at: symbol.value as SectionOffset)))
 end 'elfBindingIn'
@@ -746,27 +781,35 @@ function elfRelocationOf(relocation ElfRelocation, section ObjectSection, arch a
 		largeModel gives Placed.refused(MemberRefusal.largeModel(section.name.clone(), symbol: named.name.clone()))
 		smallGot gives Placed.refused(MemberRefusal.smallGot(section.name.clone(), symbol: named.name.clone()))
 		threadLocal gives Placed.refused(MemberRefusal.threadLocal(named.name.clone()))
+		threadLocalForm gives Placed.refused(MemberRefusal.threadLocalForm(relocation.number, section: section.name.clone()))
+		threadLocalData gives Placed.refused(MemberRefusal.threadLocalData(section.name.clone(), symbol: named.name.clone()))
 		unknown gives Placed.refused(MemberRefusal.unknownRelocation(relocation.number, section: section.name.clone()))
 	end 'reference'
 end 'elfRelocationOf'
 
 // elfPlacedOf is a relocation whose number is read.
 function elfPlacedOf(relocation ElfRelocation, kind RelocationKind, route ReferenceRoute, section ObjectSection, named String, arch ast.TargetArch) returns Placed throws target.FieldError
-	// No compiler for arm64 asks for a place past a word that holds an address, and the ABIs differ in what it is.
-	if arch == ast.TargetArch.arm64 and route == ReferenceRoute.word and relocation.addend != 0 then return Placed.refused(MemberRefusal.unknownRelocation(relocation.number, section: section.name.clone()))
+	// No compiler for arm64 asks for a place past a word of the link's, and the ABIs differ in what it is.
+	let isOfWord = route.kind() == RouteKind.word or route.kind() == RouteKind.thread
+	if arch == ast.TargetArch.arm64 and isOfWord and relocation.addend != 0 then return Placed.refused(MemberRefusal.unknownRelocation(relocation.number, section: section.name.clone()))
 	if isAbsolute(kind) and section.kind == SectionKind.code then return Placed.refused(MemberRefusal.absoluteInCode(section.name.clone(), symbol: named.clone()))
 	var addend = relocation.addend
 	match kind 'kind'
 		// ELF counts from the start of the field, and the model from its end.
 		pcRelative32 then addend = try addend + (kind.width() as FullRangeInt) otherwise throw target.FieldError.impossible("the addend of a relocation", at: relocation.start)
 		absolute64 or
-		distance64 then break
+		distance64 or
+		blockOffset32 or
+		blockOffset64 or
+		pointerOffset32 then break
 		page21 or
 		pageOffset12 or
 		near21 or
 		branch26 or
 		branch19 or
-		branch14 then try requireInstruction(relocation.at, alignment: section.alignment, at: relocation.start)
+		branch14 or
+		pointerOffsetHigh12 or
+		pointerOffsetLow12 then try requireInstruction(relocation.at, alignment: section.alignment, at: relocation.start)
 		imageRelative32 or
 		sectionRelative32 or
 		sectionIndex16 or

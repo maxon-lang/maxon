@@ -752,6 +752,7 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	let frames = try ImageFrames.recorded(imageFrames(links, symbols: symbols, defined: defined, platform: platform, codeBytes: sizes.code, parts: foreignParts)) otherwise ImageFrames.frameless
 	var partRooms = SectionRooms.create(0)
 	var partUnwinds = PartUnwindPlan.omitted
+	var threadTemplate = ThreadTemplate.none()
 	if foreignParts.count() > 0 'libraries'
 		let shapes = shapesOf(foreignParts)
 		let pageBytes = target.segmentPageBytes(ast.imageFormatOf(platform.system))
@@ -762,6 +763,7 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 			return Linked.refusingPart(RefusedPart.make(table.itemAt(foreignParts, at: past).owner.clone(), why: objects.PartRefusal.tooLarge), copies: copies, format: ast.imageFormatOf(platform.system))
 		end 'past'
 		partRooms = roomsOf(shapes, pageBytes: pageBytes)
+		threadTemplate = ThreadTemplate.of(foreignParts, arch: platform.arch)
 		if ast.imageFormatOf(platform.system) == ast.ImageFormat.machO 'unwinds'
 			try firstFramesPast(callFrameSizesOf(foreignParts), frames: frames) otherwise (fault) 'tooLarge'
 				let framesPast = match fault 'part'
@@ -780,11 +782,13 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	for room in partRooms 'rooms'
 		imageBytes = target.sum(imageBytes, b: room.size)
 	end 'rooms'
+	imageBytes = target.sum(imageBytes, b: threadTemplate.size)
 	if imageBytes > imageMostBytes then return Linked.refusing([tooLargeText(imageBytes, platform: platform)], copies: copies, format: format)
 	let live = livePointers(links, units: units, defined: defined)
 	let positions = dataPositions(links, live: live)
 	var imageLayout = ImageLayout.make(sizes.code, constSize: constSize, dataSize: dataSize, entryOffset: codeOffset(links, t: start), relocated: positions.clone(), frames: frames)
 	imageLayout.partRooms = partRooms.clone()
+	imageLayout.threadTemplate = threadTemplate
 	imageLayout.partUnwinds = partUnwinds
 	var image = buildImage(platform, layout: imageLayout, imports: imports.names, stamp: stamp)
 	var code = ByteArray.create(sizes.code, zeroed: false)

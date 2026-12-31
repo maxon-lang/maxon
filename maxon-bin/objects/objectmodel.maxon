@@ -45,10 +45,36 @@ enum SectionKind
 	// keys, as an array of ELF's, and forwardTerminators from the first to the last, as GCC's `.dtors`.
 	terminators
 	forwardTerminators
-	threadLocal
+	// The template of the variables that each thread has of its own: threadData is its bytes, threadZero what starts as zeros
+	// and has none.
+	threadData
+	threadZero
 	// discarded sections are no part of an image: debug information and notes to the linker.
 	discarded
 	directives
+
+	function isThreadStorage() returns bool
+		return match self 'kind'
+			threadData or
+			threadZero gives true
+			code or
+			constants or
+			data or
+			zero or
+			unwindRows or
+			unwindData or
+			frameShared or
+			frameEntry or
+			compactRow or
+			statusInitializers or
+			initializers or
+			reversedInitializers or
+			terminators or
+			forwardTerminators or
+			discarded or
+			directives gives false
+		end 'kind'
+	end 'isThreadStorage'
 end 'SectionKind'
 
 // RelocationKind is what is written at a relocation, from the symbol's address S, the addend A and the field's address P.
@@ -67,6 +93,14 @@ union RelocationKind
 	distance64
 	// P - (S + A), by which an FDE points back at its CIE
 	behind32
+	// From here on to page21 the kinds are of thread-local storage, where a target stands in a thread's block and not in the
+	// image: S + A less the block's start.
+	blockOffset32
+	blockOffset64
+	// S + A from the thread's pointer: x64's whole field, and arm64's two halves, each the 12-bit immediate of an add.
+	pointerOffset32
+	pointerOffsetHigh12
+	pointerOffsetLow12
 	// From here on the kinds are of arm64, each some bits of the 32-bit instruction at P, whose others stay.
 	// the 4 KiB page of S + A, counted in pages from the page of P
 	page21
@@ -82,11 +116,16 @@ union RelocationKind
 	function width() returns target.FieldBytes
 		return match self 'kind'
 			absolute64 or
-			distance64 gives target.u64FieldBytes
+			distance64 or
+			blockOffset64 gives target.u64FieldBytes
 			imageRelative32 or
 			pcRelative32 or
 			sectionRelative32 or
 			behind32 or
+			blockOffset32 or
+			pointerOffset32 or
+			pointerOffsetHigh12 or
+			pointerOffsetLow12 or
 			page21 or
 			pageOffset12 or
 			near21 or
@@ -96,11 +135,59 @@ union RelocationKind
 			sectionIndex16 gives target.u16FieldBytes
 		end 'kind'
 	end 'width'
+
+	// isOfThread is whether the field holds a place in a thread's block or from its pointer, which only a thread-local variable
+	// has.
+	function isOfThread() returns bool
+		return match self 'kind'
+			blockOffset32 or
+			blockOffset64 or
+			pointerOffset32 or
+			pointerOffsetHigh12 or
+			pointerOffsetLow12 gives true
+			absolute64 or
+			imageRelative32 or
+			pcRelative32 or
+			sectionRelative32 or
+			sectionIndex16 or
+			distance64 or
+			behind32 or
+			page21 or
+			pageOffset12 or
+			near21 or
+			branch26 or
+			branch19 or
+			branch14 gives false
+		end 'kind'
+	end 'isOfThread'
 end 'RelocationKind'
+
+// ThreadForm is what a word holds by which a thread finds a variable of its own.
+enum ThreadForm
+	// What is added to the thread's pointer to reach the variable.
+	offsetWord
+	// Two words: the number of the module whose block holds it and its place in that block, which __tls_get_addr takes.
+	pair
+	// The same of the start of a module's block.
+	modulePair
+	// Two words: a routine that gives what is added to the thread's pointer, and what it gives.
+	descriptor
+	// The address of the variable's descriptor, which Mach-O's code calls through.
+	descriptorAddress
+end 'ThreadForm'
+
+// RouteKind is a ReferenceRoute without the form that a thread's has.
+enum RouteKind
+	either
+	itself
+	code
+	word
+	thread
+end 'RouteKind'
 
 // ReferenceRoute is what a relocation lets stand for the symbol that it names, where that is a name of a dynamic library or
 // the part keeps a word for it.
-enum ReferenceRoute
+union ReferenceRoute
 	// The object does not say, as none of COFF's does: a jump where the name is imported.
 	either
 	// The symbol's own address and nothing in its place.
@@ -109,6 +196,28 @@ enum ReferenceRoute
 	code
 	// The address of a word that holds the symbol's address, whoever defines it.
 	word
+	// The address of a word, or two, by which a thread reaches the symbol.
+	thread(form ThreadForm)
+
+	function kind() returns RouteKind
+		return match self 'route'
+			either gives RouteKind.either
+			itself gives RouteKind.itself
+			code gives RouteKind.code
+			word gives RouteKind.word
+			thread gives RouteKind.thread
+		end 'route'
+	end 'kind'
+
+	function isThreadOf(form ThreadForm) returns bool
+		return match self 'route'
+			thread(own) gives own == form
+			either or
+			itself or
+			code or
+			word gives false
+		end 'route'
+	end 'isThreadOf'
 end 'ReferenceRoute'
 
 // Relocation may name a symbol of a section that no image holds, a discarded one or one of directives: a link that takes the
@@ -121,7 +230,7 @@ type Relocation
 	var route as ReferenceRoute
 
 	static function make(at SectionOffset, symbol SymbolIndex, consumes kind RelocationKind, addend FullRangeInt, route ReferenceRoute) returns Relocation
-		return Relocation{at: at, symbol: symbol, kind: kind, addend: addend, route: route}
+		return Relocation{at: at, symbol: symbol, kind: kind, addend: addend, route: route.clone()}
 	end 'make'
 end 'Relocation'
 
@@ -215,6 +324,8 @@ union SymbolBinding
 	pointer(to String)
 	// The first byte of the image, which the link itself places.
 	imageStart
+	// The first byte of the image's block of thread-local variables, which the link itself places.
+	threadBase
 end 'SymbolBinding'
 
 // ObjectSymbol is a symbol of an object. isInner is whether its name is of the part alone, as one of hidden visibility: where no
@@ -345,6 +456,10 @@ export union MemberRefusal implements Error
 	// An object of an import library's tables.
 	importTable
 	threadLocal(what String)
+	// A relocation by which thread-local storage is reached that no part is linked for.
+	threadLocalForm(number Count, section String)
+	// An offset of a thread-local variable in data, which only a dynamic linker writes.
+	threadLocalData(section String, symbol String)
 	absolute32(section String, symbol String)
 	absoluteInCode(section String, symbol String)
 	unknownRelocation(number Count, section String)
@@ -406,6 +521,8 @@ export union MemberRefusal implements Error
 			importMember or
 			importTable or
 			threadLocal or
+			threadLocalForm or
+			threadLocalData or
 			absolute32 or
 			absoluteInCode or
 			unknownRelocation or
@@ -450,6 +567,8 @@ export union MemberRefusal implements Error
 			importMember(dll) gives "a member of the import library of {shownName(dll)}"
 			importTable gives "an object of an import library's tables"
 			threadLocal(what) gives "an object with thread-local storage ({shownName(what)}), which is not linked"
+			threadLocalForm(number, section) gives "an object with a relocation of type {number} in {shownName(section)}, a form of thread-local storage that is not linked"
+			threadLocalData(section, symbol) gives "an object whose section {shownName(section)} holds an offset of the thread-local variable {shownName(symbol)}, which only a dynamic linker writes"
 			absolute32(section, symbol) gives "an object with a 32-bit address of {shownName(symbol)} in {shownName(section)}, which an image that moves cannot hold"
 			absoluteInCode(section, symbol) gives "an object with an absolute address of {shownName(symbol)} in the code of {shownName(section)}"
 			unknownRelocation(number, section) gives "an object with a relocation of type {number} in {shownName(section)}, which is not known"

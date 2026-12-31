@@ -227,6 +227,100 @@ test 'the table of the frames of an ELF image with parts has the rows of all of 
 	end 'platforms'
 end 'the table of the frames of an ELF image with parts has the rows of all of them in the order of the code, each to its own entry'
 
+// threadCases are a part with a template on 16 bytes, one without any, and one whose template asks for a page.
+function threadCases() returns PartCases
+	return [PartCase.make(["tls"], functions: ["tls_next_gcc", "tls_ld_gcc"]), PartCase.make(["strings"], functions: bareFunctions.clone()), PartCase.make(["tls_threads"], functions: ["tls_threads_number_gcc"])] as PartCases
+end 'threadCases'
+
+// The two words of a running stack below a thread's pointer on x64.
+let stackWordBytes = 16 as Count
+
+test 'an ELF image has one template of all its parts in a section of its own before their data, which its PT_TLS names with the words at the thread\'s pointer'
+	let platform = table.itemAt(linuxTargets, at: 0).clone()
+	let parts = casePartsOf(threadCases(), platform: platform)
+	let linked = linkedAlone(importingUnit(platform.arch), platform: platform, foreignParts: parts)
+	let file = linked.image.file.clone()
+	let headers = programHeadersOf(file)
+	let locals = onlyHeader(headers, kind: target.elfProgramTls)
+	// The page that the last type's variable asks for is the whole block's alignment, and the block ends at the thread's pointer.
+	Expect.equal(locals.alignment, expected: 4096 as Count)
+	Expect.equal(locals.address mod target.elfPageBytes, expected: 0 as Count)
+	Expect.equal(locals.memoryBytes mod locals.alignment, expected: 0 as Count)
+	Expect.equal(elfAddress(locals.offset), expected: locals.address)
+	Expect.equal(locals.flags, expected: target.elfSegmentRead)
+	let loads = headersOfKind(headers, kind: target.elfProgramLoad)
+	let last = try loads.count() - 1 otherwise panic("parts: no segment")
+	let template = table.itemAt(loads, at: try last - 1 otherwise panic("parts: one segment"))
+	Expect.equal(template.address, expected: locals.address)
+	Expect.equal(template.flags, expected: target.elfSegmentRead or target.elfSegmentWrite)
+	Expect.equal(template.fileBytes, expected: locals.fileBytes)
+	Expect.equal(template.memoryBytes, expected: table.alignUp(locals.memoryBytes, alignment: target.elfPageBytes))
+	let data = table.itemAt(loads, at: last)
+	Expect.isTrue(data.address >= target.sum(template.address, b: template.memoryBytes), message: "the data after the template")
+	var held = 0 as Count
+	var zeros = 0 as Count
+	for (owner, alignment) in [("app::tls.open", 16 as Count), ("app::tls_threads.open", 4096 as Count)] 'types'
+		let at = tableOfOwner(file, headers: headers, owner: owner)
+		let start = target.sum(elfLoadAddress, b: fileWord64(file, at: target.sum(at, b: target.partTableThreadTemplateOffset)))
+		let bytes = fileWord64(file, at: target.sum(at, b: target.partTableThreadTemplateOffset + wordBytes))
+		let size = fileWord64(file, at: target.sum(at, b: target.partTableThreadBlockOffset))
+		let dataAt = try start - locals.address otherwise panic("parts: a template before the block")
+		Expect.equal(fileWord64(file, at: target.sum(at, b: target.partTableThreadAlignmentOffset)), expected: alignment, message: "the alignment of {owner}")
+		Expect.equal(dataAt mod alignment, expected: 0 as Count, message: "the data of {owner} on its alignment")
+		Expect.isTrue(dataAt >= held and bytes <= size, message: "the data of {owner} after what is before it")
+		held = target.sum(dataAt, b: bytes)
+		zeros = target.sum(zeros, b: try size - bytes otherwise panic("parts: more bytes than the block has"))
+		// The first byte of the type's block is as far under the thread's pointer as it is from the block's end.
+		let place = fileWord64(file, at: target.sum(at, b: target.partTableThreadPlaceOffset))
+		Expect.equal(wrappingPlace(place, size: locals.memoryBytes), expected: dataAt, message: "the place of {owner}")
+	end 'types'
+	Expect.equal(held, expected: locals.fileBytes, message: "the file holds every type's data and no more")
+	Expect.isTrue(locals.memoryBytes >= target.sum(held, b: target.sum(5000, b: stackWordBytes)), message: "the zeros and the two words past the data")
+	Expect.isTrue(zeros > 5000, message: "the zeros of the types")
+	let none = tableOfOwner(file, headers: headers, owner: "app::strings.open")
+	for word in 0 upto 6 'words'
+		Expect.equal(fileWord64(file, at: target.sum(none, b: target.sum(target.partTableThreadTemplateOffset, b: target.product(word, b: wordBytes)))), expected: 0 as Count)
+	end 'words'
+end 'an ELF image has one template of all its parts in a section of its own before their data, which its PT_TLS names with the words at the thread\'s pointer'
+
+test 'an ELF image with parts and no template has the PT_TLS of the two words alone, as one without a part has'
+	let platform = table.itemAt(linuxTargets, at: 0).clone()
+	let linked = linkedAlone(importingUnit(platform.arch), platform: platform, foreignParts: casePartsOf(elfPartCases(), platform: platform))
+	let headers = programHeadersOf(linked.image.file)
+	let locals = onlyHeader(headers, kind: target.elfProgramTls)
+	Expect.equal("{locals.fileBytes} {locals.memoryBytes} {locals.alignment}", expected: "0 16 16")
+	// Three of the program's, and one for each of the four segments that the parts fill.
+	Expect.equal(headersOfKind(headers, kind: target.elfProgramLoad).count(), expected: 7 as Count)
+end 'an ELF image with parts and no template has the PT_TLS of the two words alone, as one without a part has'
+
+// wrappingPlace is where in a block of a size the place is that is so far from the thread's pointer, as a word that goes on past
+// the last address.
+function wrappingPlace(place Count, size Count) returns Count
+	let under = 18446744073709551615 - place
+	return try size - 1 - under otherwise panic("parts: a place below the block")
+end 'wrappingPlace'
+
+// tableOfOwner is where in the file the table of the part of a type stands, found by the key that it states.
+function tableOfOwner(file ByteArray, headers ProgramHeaders, owner String) returns Count
+	for header in headers 'headers'
+		if header.kind != target.elfProgramLoad or header.flags != target.elfSegmentRead then continue 'headers'
+		var at = header.offset
+		let finish = target.sum(header.offset, b: header.fileBytes)
+		while target.sum(at, b: target.partTableHeaderBytes) < finish 'places'
+			if isTableOf(file, at: at, owner: owner) then return at
+			at = target.sum(at, b: wordBytes)
+		end 'places'
+	end 'headers'
+	panic("parts: no table of {owner}")
+end 'tableOfOwner'
+
+function isTableOf(file ByteArray, at Count, owner String) returns bool
+	let text = fileWord64(file, at: target.sum(at, b: target.partTableOwnerOffset))
+	let length = fileWord64(file, at: target.sum(at, b: target.partTableOwnerOffset + wordBytes))
+	if length != owner.byteLength() or text >= file.count() or target.sum(at, b: target.sum(text, b: length)) > file.count() then return false
+	return textAt(file, at: target.sum(at, b: text)) == owner
+end 'isTableOf'
+
 // frameFieldFrom is the address that a field of 4 signed bytes says as a distance from another.
 function frameFieldFrom(file ByteArray, at Count, address Count) returns Count
 	return target.sum(address, b: fileWord32(file, at: at)) and 0xFFFFFFFF

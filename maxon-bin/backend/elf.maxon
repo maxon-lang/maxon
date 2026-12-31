@@ -14,8 +14,9 @@
 // names.
 //
 // The parts of static libraries (foreignparts.maxon) are the last PT_LOADs, one for each of their segments that has a byte, each from a page of
-// its own in memory and in the file: a page of the file that a part shared would stay in the memory of a program that unmaps the part. None but
-// the data is writable, since musl's loader gives its malloc the ends of the pages of a writable segment that the segment does not fill
+// its own in memory and in the file: a page of the file that a part shared would stay in the memory of a program that unmaps the part. Where
+// they have thread-local variables, the template of them all is one more, before the data, and the image's PT_TLS names it: the worker's loader
+// copies it for every thread, so no worker unmaps it, and the program unmaps it with the parts. None but the template and the data is writable, since musl's loader gives its malloc the ends of the pages of a writable segment that the segment does not fill
 // (reclaim_gaps). For the same reason the data takes whole pages.
 
 // elfLoadAddress is where the image is loaded, maxon's: the address of the first byte of the file.
@@ -71,6 +72,10 @@ function buildElfImage(arch ast.TargetArch, layout ImageLayout, imports NameList
 	for room in layout.partRooms 'parts'
 		if room.size > 0 then headerCount = table.successor(headerCount)
 	end 'parts'
+	let template = layout.threadTemplate.clone()
+	let templateRoom = template.roomBytes(target.elfPageBytes)
+	// The template's own PT_LOAD, and its PT_TLS where the image has none for the words at the thread's pointer.
+	if template.size > 0 then headerCount = target.sum(headerCount, b: 1 if binds and hasThreadLocalWords(arch) else 2)
 	let headersSize = target.sum(elfHeaderBytes, b: target.product(target.elfProgramHeaderBytes, b: headerCount))
 	let codeOffset = table.alignUp(headersSize, alignment: codeBoundary(arch))
 	let codeEnd = target.sum(codeOffset, b: layout.codeSize)
@@ -96,7 +101,8 @@ function buildElfImage(arch ast.TargetArch, layout ImageLayout, imports NameList
 	let dataContent = target.sum(dynamicAt, b: dynamic.count()) if binds else layout.dataSize
 	let dataLength = dataContent if dataContent > 0 else elfEmptyDataBytes
 	let dataEnd = target.sum(dataOffset, b: dataLength)
-	let partSections = partSectionsFrom(dataEnd, rooms: layout.partRooms, pageBytes: target.elfPageBytes)
+	let partSections = partSectionsFrom(dataEnd, rooms: layout.partRooms, pageBytes: target.elfPageBytes, templateBytes: templateRoom)
+	let threadSection = templateSectionIn(partSections, bytes: templateRoom)
 	var w = ByteArray.create(0)
 	target.pushU32(w, v: target.elfMagic)
 	target.pushU8(w, v: elfClass64)
@@ -120,15 +126,19 @@ function buildElfImage(arch ast.TargetArch, layout ImageLayout, imports NameList
 	pushProgramHeader(w, kind: target.elfProgramLoad, flags: target.elfSegmentRead or target.elfSegmentExecute, fileOffset: 0, address: elfAddress(0), size: codeEnd, alignment: target.elfPageBytes)
 	pushProgramHeader(w, kind: target.elfProgramLoad, flags: target.elfSegmentRead, fileOffset: constOffset, address: elfAddress(constOffset), size: constLength, alignment: target.elfPageBytes)
 	pushProgramHeader(w, kind: target.elfProgramLoad, flags: target.elfSegmentRead or target.elfSegmentWrite, fileOffset: dataOffset, address: elfAddress(dataOffset), size: dataLength, alignment: target.elfPageBytes)
-	let fileEnd = pushPartHeaders(w, sections: partSections, rooms: layout.partRooms, dataEnd: dataEnd)
+	let fileEnd = pushPartHeaders(w, sections: partSections, rooms: layout.partRooms, dataEnd: dataEnd, template: template, templateSection: threadSection)
 	if binds 'binds'
 		pushProgramHeader(w, kind: target.elfProgramDynamic, flags: target.elfSegmentRead or target.elfSegmentWrite, fileOffset: dynamicOffset, address: elfAddress(dynamicOffset), size: dynamic.count(), alignment: wordBytes)
 		// Go's PT_GNU_STACK (cmd/link/internal/ld/elf.go): a header of no bytes whose flags are the stacks' access.
 		pushProgramHeader(w, kind: target.elfProgramGnuStack, flags: target.elfSegmentRead or target.elfSegmentWrite, fileOffset: 0, address: 0, size: 0, alignment: wordBytes)
-		// The program's block of the thread-local data ends at the thread pointer in the ABI of x64 (Drepper's variant II), which glibc and musl
-		// both have. No byte of it is in the file: the words are 0 at first.
-		if hasThreadLocalWords(arch) then pushMappedHeader(w, kind: target.elfProgramTls, flags: target.elfSegmentRead, fileOffset: dataOffset, address: elfAddress(dataOffset), fileBytes: 0, memoryBytes: threadPointerOffset, alignment: threadPointerOffset)
 	end 'binds'
+	// The program's block of the thread-local data ends at the thread pointer in the ABI of x64 (Drepper's variant II), which glibc and musl
+	// both have. No byte of the words is in the file: they are 0 at first.
+	if template.size > 0 'template'
+		pushMappedHeader(w, kind: target.elfProgramTls, flags: target.elfSegmentRead, fileOffset: threadSection.fileOffset, address: elfAddress(threadSection.rva), fileBytes: template.held, memoryBytes: template.size, alignment: template.alignment)
+	end 'template' else if binds and hasThreadLocalWords(arch) 'words'
+		pushMappedHeader(w, kind: target.elfProgramTls, flags: target.elfSegmentRead, fileOffset: dataOffset, address: elfAddress(dataOffset), fileBytes: 0, memoryBytes: threadPointerOffset, alignment: threadPointerOffset)
+	end 'words'
 	if framed then pushProgramHeader(w, kind: target.elfProgramGnuFrames, flags: target.elfSegmentRead, fileOffset: framesOffset, address: elfAddress(framesOffset), size: frames.count(), alignment: elfFramesAlignment)
 	var file = ByteArray.create(fileEnd)
 	target.copyInto(file, at: 0, src: w)
@@ -138,6 +148,10 @@ function buildElfImage(arch ast.TargetArch, layout ImageLayout, imports NameList
 		target.copyInto(file, at: dynamicOffset, src: dynamic)
 	end 'tables'
 	var image = Image.asInFile(file, format: ast.ImageFormat.elf, base: elfLoadAddress, codeOffset: codeOffset, constOffset: constOffset, dataOffset: dataOffset, iatRva: wordsOffset if binds else 0, importSlots: imports.count())
+	if not partSections.isEmpty() 'parts'
+		let toBlock = objects.threadBlockFromPointer(arch, start: elfAddress(threadSection.rva), size: template.size, alignment: template.alignment)
+		image.threads = ImageThreads.template(template, section: threadSection, toBlock: toBlock)
+	end 'parts'
 	image.partSections = partSections
 	match layout.frames 'rows'
 		recorded(rows) then image.partRows = FrameRows.recorded(FramePartRows.make(target.sum(framesOffset, b: rows.partRowsAt()), count: rows.partRows, header: framesOffset))
@@ -146,14 +160,24 @@ function buildElfImage(arch ast.TargetArch, layout ImageLayout, imports NameList
 	return image
 end 'buildElfImage'
 
-// pushPartHeaders writes the program headers of the parts' sections, and gives where the file ends, which dataEnd is without a part. The zeros
-// at the end of the data, the last section, are not in the file.
-function pushPartHeaders(mutates w ByteArray, sections ImageSections, rooms SectionRooms, dataEnd Count) returns Count
+// templateSectionIn is the section of a template among the parts', right before the data's, of bytes that are whole pages.
+function templateSectionIn(sections ImageSections, bytes Count) returns ImageSection
+	if sections.isEmpty() then return ImageSection.make(0, size: 0, fileOffset: 0, number: 0)
+	let data = table.itemAt(sections, at: objects.PartSegment.data.ordinal as Count)
+	let at = try data.rva - bytes otherwise panic("backend: a template that starts before the image does")
+	return ImageSection.make(at, size: bytes, fileOffset: at, number: 0)
+end 'templateSectionIn'
+
+// pushPartHeaders writes the program headers of the parts' sections and of their template, and gives where the file ends, which dataEnd is
+// without a part. The zeros at the end of the data, the last section, are not in the file.
+function pushPartHeaders(mutates w ByteArray, sections ImageSections, rooms SectionRooms, dataEnd Count, template ThreadTemplate, templateSection ImageSection) returns Count
 	var fileEnd = dataEnd
 	if sections.isEmpty() then return fileEnd
 	for segment in objects.PartSegment.allCases 'segments'
 		let at = segment.ordinal as Count
 		let section = table.itemAt(sections, at: at)
+		// The open writes the addresses that the template holds.
+		if segment == objects.PartSegment.data and templateSection.size > 0 then fileEnd = pushPartLoad(w, flags: target.elfSegmentRead or target.elfSegmentWrite, section: templateSection, held: template.held, memory: templateSection.size, fileEnd: fileEnd)
 		if section.size == 0 then continue 'segments'
 		let flags = match segment 'flags'
 			code gives target.elfSegmentRead or target.elfSegmentExecute
@@ -164,11 +188,17 @@ function pushPartHeaders(mutates w ByteArray, sections ImageSections, rooms Sect
 		let isData = segment == objects.PartSegment.data
 		let held = table.itemAt(rooms, at: at).held if isData else section.size
 		let memory = table.alignUp(section.size, alignment: target.elfPageBytes) if isData else section.size
-		pushMappedHeader(w, kind: target.elfProgramLoad, flags: flags, fileOffset: section.fileOffset, address: elfAddress(section.rva), fileBytes: held, memoryBytes: memory, alignment: target.elfPageBytes)
-		if held > 0 then fileEnd = target.sum(section.fileOffset, b: held)
+		fileEnd = pushPartLoad(w, flags: flags, section: section, held: held, memory: memory, fileEnd: fileEnd)
 	end 'segments'
 	return fileEnd
 end 'pushPartHeaders'
+
+// pushPartLoad writes the PT_LOAD of a section of the parts, of which the file holds held bytes, and gives where the file ends
+// with it, which is fileEnd where it holds none.
+function pushPartLoad(mutates w ByteArray, flags Count, section ImageSection, held Count, memory Count, fileEnd Count) returns Count
+	pushMappedHeader(w, kind: target.elfProgramLoad, flags: flags, fileOffset: section.fileOffset, address: elfAddress(section.rva), fileBytes: held, memoryBytes: memory, alignment: target.elfPageBytes)
+	return target.sum(section.fileOffset, b: held) if held > 0 else fileEnd
+end 'pushPartLoad'
 
 // hasThreadLocalWords is whether the words of a thread's running stack lie at its thread pointer: x64's do, and arm64 has a register for them.
 function hasThreadLocalWords(arch ast.TargetArch) returns bool

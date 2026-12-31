@@ -12097,14 +12097,16 @@ Linux and macOS have the same two kinds of file. `x64-linux-support.a` and `arm6
 sources in `linux-support/`, and `arm64-macos-support.a` of those in `macos-support/` and of the ones in `linux-support/`
 that both systems need, each by the commands of its folder's `command.txt`. A Linux archive holds what a C compiler emits a
 use of and no dynamic library of both of the system's C libraries has: `__maxon_part_start`, which runs a part's initializers
-and has its terminators run, and `__dso_handle`; `atexit`, the `stat` and `mknod` names that glibc exports only from 2.33, the
+and has its terminators run, and `__dso_handle`; `__maxon_thread_open`, which gives the thread that opens a part the
+thread-local variables whose first values the open wrote, and `__maxon_tlsdesc_static`, by which code reaches a thread-local
+variable through a descriptor; `atexit`, the `stat` and `mknod` names that glibc exports only from 2.33, the
 `64` names of the calls for large files, `strlcpy` and its kind; the helpers of 128-bit integers, of `_Complex` numbers and of
 `__builtin_popcount` and `__builtin_powi`; on arm64 the outline atomics, as load-exclusive loops for every processor, and
 `__clear_cache`; and a function for each name that glibc's headers put in place of a program's and that the two C libraries do
 not both have, as the `__*_chk` and `__isoc23_*` names, over the plain function that both have, with the bound checked as its
 caller passes it (`redirected.txt` lists them, and those that none can stand for); the `scanf` ones read themselves what
 C23 adds, `0b` numbers and the lengths `%wN` and `%wfN`, where `printf`'s are the system's. Every name is weak but
-`__maxon_part_start`, `__dso_handle` and the two helpers that end the program, so for what a library calls its own comes
+`__maxon_part_start`, `__maxon_thread_open`, `__maxon_tlsdesc_static`, `__dso_handle` and the two helpers that end the program, so for what a library calls its own comes
 first, while the archive's functions themselves call the system's; the ones that the archive defines strongly are reserved, and a member of a library that defines one is refused (`E3915`). Each function
 has a section of its own, and a part takes of a support archive of Linux or macOS only the sections that something live refers to, so an
 executable grows by what its C uses. The macOS archive has the quotients of

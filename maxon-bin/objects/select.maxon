@@ -22,6 +22,9 @@ let supportShownName = "the C support library that comes with Maxon"
 // its terminators.
 let partStartRoutine = "__maxon_part_start"
 
+// threadResolverRoutine is the routine of a support archive that a descriptor of a thread-local variable calls.
+let threadResolverRoutine = "__maxon_tlsdesc_static"
+
 // What stands between a name and its version in a symbol of ELF.
 let elfVersionMark = "@"
 
@@ -279,6 +282,14 @@ export union PartFault
 	// A distance to an absolute address, or its place in a section.
 	absoluteTarget(section String, symbol String)
 	pastReach(section String, symbol String)
+	// A thread-local variable of a dynamic library, which no form of access reaches from a static one.
+	libraryThreadLocal(section String, name String)
+	// A thread-local variable that nobody defines and that is asked for weakly, which has no address of zero.
+	weakThreadLocal(section String, symbol String)
+	// A thread-local variable used as the one variable of the program, and the reverse.
+	threadLocalAddress(section String, symbol String)
+	notThreadLocal(section String, symbol String)
+	threadLocalAlignment(section String, bytes Count, most Count)
 	tooLarge
 end 'PartFault'
 
@@ -394,7 +405,8 @@ function meaningOf(request PartRequest, members LinkMembers, names NameTable, sy
 	let isSupports = member.archive == request.supportPlace()
 	return match symbolAt(members, pair: symbol).binding 'binding'
 		local or
-		imageStart gives SymbolMeaning.placed(symbol)
+		imageStart or
+		threadBase gives SymbolMeaning.placed(symbol)
 		strong or
 		weak gives SymbolMeaning.placed(symbol) if isSupports and isKeptSymbol(members, names: names, symbol: symbol) else SymbolMeaning.named(name)
 		undefined gives suppliedMeaning(request, members: members, names: names, name: name) if isSupports else SymbolMeaning.named(name)
@@ -911,7 +923,8 @@ function definesAlone(binding SymbolBinding) returns bool
 		weakExternal or
 		undefined or
 		pointer or
-		imageStart gives false
+		imageStart or
+		threadBase gives false
 	end 'binding'
 end 'definesAlone'
 
@@ -976,7 +989,18 @@ function takeMember(request PartRequest, archive Count, at Count, mutates member
 	for directive in member.model.directives 'directives'
 		try obey(request.archives, members: members, m: m, directive: directive, names: names)
 	end 'directives'
+	if asksDescriptor(member.model) then names.include(threadResolverRoutine, asker: m)
 end 'takeMember'
+
+// asksDescriptor is whether an object reaches a thread-local variable by a descriptor, whose routine the link is then to define.
+function asksDescriptor(model ObjectFile) returns bool
+	for section in model.sections 'sections'
+		for relocation in section.relocations 'relocations'
+			if relocation.route.isThreadOf(ThreadForm.descriptor) then return true
+		end 'relocations'
+	end 'sections'
+	return false
+end 'asksDescriptor'
 
 function supplySymbols(member LinkMember, m Count, mutates names NameTable)
 	for i in 0 upto member.model.symbols.count() 'symbols'
@@ -1037,7 +1061,8 @@ function isLocal(binding SymbolBinding) returns bool
 		common or
 		undefined or
 		pointer or
-		imageStart gives false
+		imageStart or
+		threadBase gives false
 	end 'binding'
 end 'isLocal'
 
@@ -1198,7 +1223,8 @@ function bind(request PartRequest, members LinkMembers, m Count, i Count, mutate
 		undefined then names.refer(name, isLater: reachedAlone)
 		pointer(to) then names.point(name, to: to)
 		local or
-		imageStart then return
+		imageStart or
+		threadBase then return
 	end 'binding'
 end 'bind'
 

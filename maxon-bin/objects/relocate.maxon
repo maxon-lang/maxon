@@ -8,6 +8,40 @@ export union CallFramesPlace
 	inImage(at Count)
 end 'CallFramesPlace'
 
+// ThreadPlace is where the image has a part's block of thread-local variables: its template from the image's start, the part's
+// data and zeros in the image's one block, and what is added to a thread's pointer to reach that block's start.
+export type ThreadPlace
+	var templateAt as Count
+	var dataAt as Count
+	var zerosAt as Count
+	var toBlock as Count
+
+	export static function make(templateAt Count, dataAt Count, zerosAt Count, toBlock Count) returns ThreadPlace
+		return ThreadPlace{templateAt: templateAt, dataAt: dataAt, zerosAt: zerosAt, toBlock: toBlock}
+	end 'make'
+end 'ThreadPlace'
+
+// ThreadPlacing is whether the image places the templates of its parts, as its format has it.
+export union ThreadPlacing
+	unplaced
+	inImage(place ThreadPlace)
+end 'ThreadPlacing'
+
+// The two words of arm64's control block, past which the block of the program's own module starts.
+let arm64ControlBlockBytes = 16 as Count
+
+// threadBlockFromPointer is what is added to a thread's pointer, as a word that goes on from the first address past the last,
+// to reach the start of the image's block of thread-local variables, for a PT_TLS at the address start with size bytes in memory
+// on an alignment: below the pointer on x64, above it on arm64, as glibc's _dl_determine_tlsoffset and musl's __dls3 put the
+// block of the first module.
+export function threadBlockFromPointer(arch ast.TargetArch, start Count, size Count, alignment Count) returns Count
+	return match arch 'arch'
+		x64 gives wrappingDifference(start, b: table.alignUp(target.sum(start, b: size), alignment: alignment))
+		arm64 gives target.sum(arm64ControlBlockBytes, b: wrappingDifference(start, b: arm64ControlBlockBytes) and table.predecessor(alignment))
+		wasm32 gives panic("objects: thread-local storage for WebAssembly")
+	end 'arch'
+end 'threadBlockFromPointer'
+
 // PartPlacement is where the image puts each segment of a part, by the segment's order: its address from the image's start,
 // the number of the section of the image that holds it, and where that section starts, which is not the segment's own start
 // where several parts share the section. The base is the address of the image's start, 0 where the system may move it.
@@ -17,10 +51,18 @@ export type PartPlacement
 	var sections as table.Places
 	var sectionStarts as table.Places
 	var callFrames as CallFramesPlace
+	var thread as ThreadPlacing
 
-	export static function make(base Count, consumes starts table.Places, consumes sections table.Places, consumes sectionStarts table.Places, consumes callFrames CallFramesPlace = CallFramesPlace.inPart) returns PartPlacement
-		return PartPlacement{base: base, starts: starts, sections: sections, sectionStarts: sectionStarts, callFrames: callFrames}
+	export static function make(base Count, consumes starts table.Places, consumes sections table.Places, consumes sectionStarts table.Places, consumes callFrames CallFramesPlace = CallFramesPlace.inPart, consumes thread ThreadPlacing = ThreadPlacing.unplaced) returns PartPlacement
+		return PartPlacement{base: base, starts: starts, sections: sections, sectionStarts: sectionStarts, callFrames: callFrames, thread: thread}
 	end 'make'
+
+	export function threadPlace() returns borrowed ThreadPlace
+		match self.thread 'thread'
+			inImage(place) then return place
+			unplaced then panic("objects: a template in an image that places none")
+		end 'thread'
+	end 'threadPlace'
 
 	export function startOf(segment PartSegment) returns Count
 		return self.startOfRun(PieceRun.of(segment))
@@ -36,6 +78,7 @@ export type PartPlacement
 				inImage(at) gives at
 				inPart gives panic("objects: call frames in an image that leaves them in the part")
 			end 'frames'
+			threadTemplate gives self.threadPlace().templateAt
 		end 'run'
 	end 'startOfRun'
 
@@ -109,6 +152,11 @@ export type PlacedPart
 		return table.itemAt(segments, at: PieceRun.callFrames.ordinal as Count)
 	end 'callFrameBytes'
 
+	// templateBytes are the data of the part's thread-local variables.
+	export function templateBytes() returns borrowed ByteArray
+		return table.itemAt(segments, at: PieceRun.threadTemplate.ordinal as Count)
+	end 'templateBytes'
+
 	static function make(consumes layout PartLayout, consumes placement PartPlacement, consumes segments SegmentBytes) returns PlacedPart
 		return PlacedPart{layout: layout, placement: placement, segments: segments, frames: FramedCodes.create(0), addresses: table.Places.create(0), importedAddresses: Array.create(0)}
 	end 'make'
@@ -158,6 +206,12 @@ type FieldRange
 			branch26 gives FieldRange.signed(26, scale: arm64WordShift)
 			branch19 gives FieldRange.signed(19, scale: arm64WordShift)
 			branch14 gives FieldRange.signed(14, scale: arm64WordShift)
+			blockOffset32 or
+			pointerOffset32 gives FieldRange.signed(32, scale: 0)
+			blockOffset64 gives FieldRange{least: -9223372036854775808, most: 9223372036854775807, scale: 0}
+			// The high half is past 24 bits where the whole is, which arm64's ABI refuses.
+			pointerOffsetHigh12 or
+			pointerOffsetLow12 gives FieldRange{least: 0, most: arm64PageMask as FullRangeInt, scale: 0}
 		end 'kind'
 	end 'of'
 
@@ -212,7 +266,9 @@ function instructionBits(kind RelocationKind) returns BitRuns
 	return match kind 'kind'
 		page21 or
 		near21 gives [BitRun.make(0, bits: 2, at: 29), BitRun.make(2, bits: 19, at: 5)]
-		pageOffset12 gives [BitRun.make(0, bits: 12, at: 10)]
+		pageOffset12 or
+		pointerOffsetHigh12 or
+		pointerOffsetLow12 gives [BitRun.make(0, bits: 12, at: 10)]
 		branch26 gives [BitRun.make(0, bits: 26, at: 0)]
 		branch19 gives [BitRun.make(0, bits: 19, at: 5)]
 		branch14 gives [BitRun.make(0, bits: 14, at: 5)]
@@ -222,7 +278,10 @@ function instructionBits(kind RelocationKind) returns BitRuns
 		sectionRelative32 or
 		sectionIndex16 or
 		distance64 or
-		behind32 gives BitRuns.create(0)
+		behind32 or
+		blockOffset32 or
+		blockOffset64 or
+		pointerOffset32 gives BitRuns.create(0)
 	end 'kind'
 end 'instructionBits'
 
@@ -284,7 +343,8 @@ function addressOf(layout PartLayout, leads LinkTarget) returns PartAddress thro
 		setStop(set) gives setPlace(layout, set: set, isStop: true)
 		absolute or
 		importedAddress or
-		imageStart throws Miss.notFound
+		imageStart or
+		threadBase throws Miss.notFound
 		missing gives panic("objects: a missing name in a part that is laid")
 	end 'leads'
 end 'addressOf'
@@ -316,9 +376,75 @@ function valueOf(part PlacedPart, leads LinkTarget) returns Count
 		word or
 		setStart or
 		setStop or
+		threadBase or
 		missing gives panic("objects: a target without an address")
 	end 'leads'
 end 'valueOf'
+
+// blockOffsetOf is where in the image's block of thread-local variables a target of it stands.
+function blockOffsetOf(part PlacedPart, leads LinkTarget) returns Count
+	return match leads 'leads'
+		section(number, at) gives sectionBlockOffset(part, section: number, at: at)
+		threadBase gives 0
+		absolute or
+		common or
+		imageStart or
+		imported or
+		importedWord or
+		importedAddress or
+		word or
+		setStart or
+		setStop or
+		missing gives panic("objects: a place in no template")
+	end 'leads'
+end 'blockOffsetOf'
+
+function sectionBlockOffset(part PlacedPart, section Count, at Count) returns Count
+	let offset = target.sum(part.layout.offsetOf(section), b: at)
+	let place = part.placement.threadPlace()
+	return match part.layout.reach.sectionAt(section).kind 'kind'
+		threadData gives target.sum(place.dataAt, b: offset)
+		threadZero gives target.sum(place.zerosAt, b: try offset - part.layout.threadBlock().zerosAt otherwise panic("objects: a zero piece before the zeros"))
+		code or
+		constants or
+		data or
+		zero or
+		unwindRows or
+		unwindData or
+		frameShared or
+		frameEntry or
+		compactRow or
+		statusInitializers or
+		initializers or
+		reversedInitializers or
+		terminators or
+		forwardTerminators or
+		discarded or
+		directives gives panic("objects: a place in no template")
+	end 'kind'
+end 'sectionBlockOffset'
+
+// fromThreadPointer is what is added to a thread's pointer to reach a place of the image's block.
+function fromThreadPointer(part PlacedPart, blockOffset Count) returns Count
+	return wrappingSum(blockOffset, b: part.placement.threadPlace().toBlock)
+end 'fromThreadPointer'
+
+function isThreadTarget(layout PartLayout, leads LinkTarget) returns bool
+	return match leads 'leads'
+		section(number, _) gives layout.reach.sectionAt(number).kind.isThreadStorage()
+		threadBase gives true
+		absolute or
+		common or
+		imageStart or
+		imported or
+		importedWord or
+		importedAddress or
+		word or
+		setStart or
+		setStop or
+		missing gives false
+	end 'leads'
+end 'isThreadTarget'
 
 function relocateSection(mutates part PlacedPart, section Count, relocation Relocation, leads LinkTarget) throws PartRefusal
 	let place = PartAddress.make(part.layout.runOf(section), at: target.sum(part.layout.offsetOf(section), b: relocation.at as Count))
@@ -360,7 +486,7 @@ function isInstructionBranch(relocation Relocation) returns bool
 	return match relocation.kind 'kind'
 		branch26 or
 		branch19 or
-		branch14 gives relocation.route == ReferenceRoute.code
+		branch14 gives relocation.route.kind() == RouteKind.code
 		absolute64 or
 		imageRelative32 or
 		pcRelative32 or
@@ -370,7 +496,12 @@ function isInstructionBranch(relocation Relocation) returns bool
 		behind32 or
 		page21 or
 		pageOffset12 or
-		near21 gives false
+		near21 or
+		blockOffset32 or
+		blockOffset64 or
+		pointerOffset32 or
+		pointerOffsetHigh12 or
+		pointerOffsetLow12 gives false
 	end 'kind'
 end 'isInstructionBranch'
 
@@ -397,6 +528,7 @@ function isAbsoluteTarget(leads LinkTarget) returns bool
 		word or
 		setStart or
 		setStop or
+		threadBase or
 		missing gives false
 	end 'leads'
 end 'isAbsoluteTarget'
@@ -404,6 +536,8 @@ end 'isAbsoluteTarget'
 // numberOf is what a relocation computes at a place, as the processor does: in 64 bits, where a sum past the last address goes on
 // from the first.
 function numberOf(part PlacedPart, place PartAddress, kind RelocationKind, leads LinkTarget, addend FullRangeInt) returns Count
+	// What a thread has is counted in its block, not in the image: COFF's distance from a section's start too.
+	if isThreadTarget(part.layout, leads: leads) then return threadNumberOf(part, kind: kind, leads: leads, addend: addend)
 	let to = wrappingSum(valueOf(part, leads: leads), b: ast.signedToU64Bits(addend))
 	let field = part.placedAt(place)
 	return match kind 'kind'
@@ -420,8 +554,38 @@ function numberOf(part PlacedPart, place PartAddress, kind RelocationKind, leads
 		behind32 gives wrappingDifference(field, b: to)
 		page21 gives wrappingDifference(to and not arm64PageMask, b: field and not arm64PageMask)
 		pageOffset12 gives to and arm64PageMask
+		blockOffset32 or
+		blockOffset64 or
+		pointerOffset32 or
+		pointerOffsetHigh12 or
+		pointerOffsetLow12 gives panic("objects: a place in a thread's block of what is in none")
 	end 'kind'
 end 'numberOf'
+
+// threadNumberOf is what a relocation of a thread's variable computes: its place in the block, or from the thread's pointer.
+function threadNumberOf(part PlacedPart, kind RelocationKind, leads LinkTarget, addend FullRangeInt) returns Count
+	let offset = wrappingSum(blockOffsetOf(part, leads: leads), b: ast.signedToU64Bits(addend))
+	return match kind 'kind'
+		blockOffset32 or
+		blockOffset64 or
+		sectionRelative32 gives offset
+		pointerOffset32 gives fromThreadPointer(part, blockOffset: offset)
+		pointerOffsetHigh12 gives fromThreadPointer(part, blockOffset: offset) shr arm64PageShift
+		pointerOffsetLow12 gives fromThreadPointer(part, blockOffset: offset) and arm64PageMask
+		absolute64 or
+		imageRelative32 or
+		pcRelative32 or
+		sectionIndex16 or
+		distance64 or
+		behind32 or
+		page21 or
+		pageOffset12 or
+		near21 or
+		branch26 or
+		branch19 or
+		branch14 gives panic("objects: an address of a thread's variable")
+	end 'kind'
+end 'threadNumberOf'
 
 // fieldWritten writes a number into the field of a relocation, and is whether the field holds it.
 function fieldWritten(mutates part PlacedPart, place PartAddress, kind RelocationKind, number Count) returns bool
@@ -476,19 +640,43 @@ function writeJumps(mutates part PlacedPart) throws PartRefusal
 	end 'slots'
 end 'writeJumps'
 
-// writeWords writes the words of the link's own, which hold the addresses of what it places.
+// The number of the image's own module, which the loaders of glibc and musl give it.
+let imageModule = 1 as Count
+
+// writeWords writes the words of the link's own, which hold the addresses of what it places and what a thread reaches its
+// variables by.
 function writeWords(mutates part PlacedPart)
 	for i in 0 upto part.layout.reach.words.count() 'words'
-		let leads = table.itemAt(part.layout.reach.words, at: i).clone()
+		let word = table.itemAt(part.layout.reach.words, at: i).clone()
 		let place = PartAddress.make(PieceRun.relocatedConstants, at: table.itemAt(part.layout.wordOffsets, at: i))
-		writeInPart(part, place: place, width: ast.wordBytes, value: valueOf(part, leads: leads))
-		match dutyOf(part.layout.reach, leads: leads) 'duty'
+		let (first, second) = wordValues(part, word: word)
+		writeInPart(part, place: place, width: ast.wordBytes, value: first)
+		if word.bytes() > ast.wordBytes then writeInPart(part, place: PartAddress.make(place.run, at: target.sum(place.at, b: ast.wordBytes)), width: ast.wordBytes, value: second)
+		match wordDutyOf(part.layout.reach, word: word) 'duty'
 			nothing then continue 'words'
 			addsImageStart then part.addresses.push(part.placement.placeOf(place))
 			writesAddress then panic("objects: a word of the link's own that the open writes")
 		end 'duty'
 	end 'words'
 end 'writeWords'
+
+// wordValues are the two words of a word of the link's own, of which one of a single word has the first alone.
+function wordValues(part PlacedPart, word LinkWord) returns (Count, Count)
+	return match word 'word'
+		address(leads) gives (valueOf(part, leads: leads), 0 as Count)
+		thread(form, leads) gives threadWords(part, form: form, leads: leads)
+	end 'word'
+end 'wordValues'
+
+function threadWords(part PlacedPart, form ThreadForm, leads LinkTarget) returns (Count, Count)
+	match form 'form'
+		offsetWord then return (fromThreadPointer(part, blockOffset: blockOffsetOf(part, leads: leads)), 0 as Count)
+		pair then return (imageModule, blockOffsetOf(part, leads: leads))
+		modulePair then return (imageModule, 0 as Count)
+		descriptor then return (valueOf(part, leads: resolverOf(part.layout.reach)), fromThreadPointer(part, blockOffset: blockOffsetOf(part, leads: leads)))
+		descriptorAddress then panic("objects: the address of a descriptor among the words of a thread's")
+	end 'form'
+end 'threadWords'
 
 // sortRows puts the unwind rows in the order of the code that they are of, which the system searches them by.
 function sortRows(mutates part PlacedPart)

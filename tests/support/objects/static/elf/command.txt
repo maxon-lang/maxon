@@ -59,6 +59,14 @@ named() {
     members="$members $objects/$arch/$member.o"
 }
 
+# above <arch> <source> [flags]: both compilers' members of a source in the folder above, which other systems build too.
+above() {
+    arch=$1
+    common=$2
+    shift 2
+    for compiler in gcc clang; do named "$arch" "$compiler" "${common%.*}" "../$common" "$@"; done
+}
+
 # pack <arch> <name> [librarian]: the archive of the members since the last one.
 pack() {
     rm -f "$1/$2.a"
@@ -185,11 +193,23 @@ for arch in x64 arm64; do
     done
     if [ $arch = x64 ]; then
         named $arch gcc tls_desc tls_use.c -DMODEL=desc -mtls-dialect=gnu2
+        named $arch gcc tls_ld_desc tls_use.c -DMODEL=ld_desc -DOWN -ftls-model=local-dynamic -mtls-dialect=gnu2
         plain $arch gcc tls_offset.S
     else
         named $arch gcc tls_trad tls_use.c -DMODEL=trad -mtls-dialect=trad
     fi
     pack $arch tls
+
+    above $arch tls_threads.c -pthread
+    pack $arch tls_threads
+
+    above $arch tls_cxx_a.cpp -std=c++17
+    above $arch tls_cxx_b.cpp -std=c++17
+    above $arch tls_once.cpp -std=c++17
+    pack $arch tls_cxx
+
+    above $arch edge.cpp -std=c++17
+    pack $arch edge
 
     both $arch ifunc.c
     if [ $arch = x64 ]; then both $arch ifunc_clones.c; fi

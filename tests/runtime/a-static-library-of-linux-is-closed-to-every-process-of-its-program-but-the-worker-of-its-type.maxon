@@ -6,6 +6,8 @@
 // library and one with a shared object alone, has no code or constants of the first type's library and only zeros for its data.
 // None of these takes them from the worker that has them open, nor from the next one. The executable file stays readable to anyone
 // who may run it, so none of this hides what a library holds.
+// The template of the thread-local variables of a library, a segment of its own, is closed to the program as the rest is, and every worker keeps
+// it, since the C library reads it for each thread that it makes.
 // with: foreigners
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 // model-gap: processes library
@@ -45,6 +47,7 @@
 //> mapped in it: 0
 //> a worker with a static library: the code false, the constants false, the constants with addresses false, the data holds 0
 //> a worker with a shared object: the code false, the constants false, the constants with addresses false, the data holds 0
+//> wrong with the template of thread-local variables: nothing
 //> the worker still: 1104, 2
 //> the next one: 1104, 1
 
@@ -52,6 +55,19 @@
 	let placesLibrary = "../support/objects/static/elf/x64/places.a"
 #else
 	let placesLibrary = "../support/objects/static/elf/arm64/places.a"
+#endif
+
+// arm64 takes no thread-local variable of a static library, so its image has no template.
+#if arch(x64)
+	let threadedLibrary = "../support/objects/static/elf/x64/tls.a"
+
+	foreign type Threaded has library threadedLibrary
+		foreign function tls_le_gcc(by CInt) returns CInt
+	end 'Threaded'
+
+	let templates = 1
+#else
+	let templates = 0
 #endif
 
 foreign type Opened has library placesLibrary
@@ -110,6 +126,9 @@ let readRight = 4 as ImagePlace
 
 let segmentNames = ["the code", "the constants", "the constants with addresses", "the data"]
 
+// Where among the segments of the libraries the template stands, before the data.
+let templateAt = 3
+
 let actions = ["read", "write", "jump"]
 
 type Segment
@@ -129,6 +148,42 @@ end 'Segment'
 typealias Segments = Array with Segment
 
 typealias Places = Array with CSize
+
+// splitSegments are the segments of the libraries but the template, or the template alone.
+function splitSegments(all Segments, wanted bool) returns Segments
+	var parts = Segments.create(0)
+	for (i, segment) in all.enumerated() 'segments'
+		if (templates != 0 and i == templateAt) == wanted then parts.push(segment.clone())
+	end 'segments'
+	return parts
+end 'splitSegments'
+
+// templateWrong is what is not as due of the template, where the image has one.
+function templateWrong(program FilePath, all Segments, mutates beside Beside) returns String
+	#if arch(x64)
+		var threaded = try Threaded.open() otherwise panic("the library with a thread-local variable did not open")
+		if (try threaded.tls_le_gcc(2) otherwise panic("the library was not called")) != 3 then panic("the thread-local variable does not start at 1")
+		threaded.close()
+	#endif
+	var wrong = StringArray.create(0)
+	let found = splitSegments(all, wanted: true)
+	if found.count() != templates then wrong.push("{found.count()} of them")
+	for template in found 'templates'
+		if template.rights != "rw-" then wrong.push("its rights are {template.rights}")
+		for starts in ["calls", "after"] as StringArray 'starts'
+			for action in actions 'actions'
+				let due = "a fault at the byte" if action == "jump" else "a fault of the program's code"
+				let first = touched(program, starts: starts, action: action, address: template.start as Count)
+				let last = touched(program, starts: starts, action: action, address: template.last() as Count)
+				if first != due or last != due then wrong.push("{starts}, {action}: {first}, {last}")
+			end 'actions'
+		end 'starts'
+		if memoryRead(template.start as Count) != "failed" or memoryRead(template.last() as Count) != "failed" then wrong.push("read through /proc/self/mem")
+		if (try beside.places_mapped_clang(pageOf(template.start as CSize)) otherwise panic("not asked")) == 0 then wrong.push("a worker of another type lacks it")
+	end 'templates'
+	if mappedOf(found) != 0 then wrong.push("mapped in the program")
+	return "nothing" if wrong.isEmpty() else wrong.joined(separator: "; ")
+end 'templateWrong'
 
 function opened() returns Opened
 	return try Opened.open() otherwise panic("the library did not open")
@@ -261,7 +316,8 @@ end 'pageOf'
 function main() returns ExitCode
 	let arguments = CommandLine.args()
 	let program = try Process.executablePath() otherwise panic("this program's own path is unknown")
-	let segments = librarySegments(program)
+	let all = librarySegments(program)
+	let segments = splitSegments(all, wanted: false)
 	if arguments.count() > 3 'started'
 		let address = numberIn(arguments.get(3))
 		if arguments.get(1) == "after" 'after'
@@ -309,6 +365,7 @@ function main() returns ExitCode
 		end 'data'
 	end 'besides'
 	print("a worker with a static library: {said.joined(separator: ", ")}\n")
+	let template = templateWrong(program, all: all, beside: beside)
 	beside.close()
 	var loaded = try Loaded.open() otherwise panic("the shared object did not open")
 	var told = StringArray.create(0)
@@ -322,6 +379,7 @@ function main() returns ExitCode
 		end 'data'
 	end 'loads'
 	print("a worker with a shared object: {told.joined(separator: ", ")}\n")
+	print("wrong with the template of thread-local variables: {template}\n")
 	loaded.close()
 	print("the worker still: {used(library)}\n")
 	var next = opened()

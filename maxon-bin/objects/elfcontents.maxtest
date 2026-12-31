@@ -219,9 +219,10 @@ test 'each relocation is what the ABI of its processor says it computes, or is r
 	let toWord = "pcRelative32/0 far@undefined 4 word"
 	let largeOnly = "0.obj: large model in .text to far"
 	let short = "0.obj: absolute32 in .text to far"
-	let thread = "0.obj: thread-local far"
+	let toThread = "pcRelative32/0 far@undefined 4 thread"
+	let threadData = "0.obj: thread-local data far in .text"
 	let unknown = "0.obj: relocation # in .text"
-	let ofX64 = [(0 as Count, 0 as Count, "dropped"), (1, 1, "0.obj: absolute address in code .text to far"), (2, 2, "{toOwn}"), (3, 3, "{largeOnly}"), (4, 4, "pcRelative32/0 far@undefined 4 code"), (5, 8, "{unknown}"), (9, 9, "{toWord}"), (10, 12, "{short}"), (13, 13, "{unknown}"), (14, 14, "{short}"), (15, 15, "{unknown}"), (16, 23, "{thread}"), (24, 24, "distance64 far@undefined 0 itself"), (25, 31, "{largeOnly}"), (32, 33, "{unknown}"), (34, 36, "{thread}"), (37, 40, "{unknown}"), (41, 42, "{toWord}"), (43, 43, "{unknown}"), (44, 45, "{thread}"), (46, 60, "{unknown}")]
+	let ofX64 = [(0 as Count, 0 as Count, "dropped"), (1, 1, "0.obj: absolute address in code .text to far"), (2, 2, "{toOwn}"), (3, 3, "{largeOnly}"), (4, 4, "pcRelative32/0 far@undefined 4 code"), (5, 8, "{unknown}"), (9, 9, "{toWord}"), (10, 12, "{short}"), (13, 13, "{unknown}"), (14, 14, "{short}"), (15, 15, "{unknown}"), (16, 18, "{threadData}"), (19, 19, "{toThread} pair"), (20, 20, "{toThread} modulePair"), (21, 21, "blockOffset32 far@undefined 0 itself"), (22, 22, "{toThread} offsetWord"), (23, 23, "pointerOffset32 far@undefined 0 itself"), (24, 24, "distance64 far@undefined 0 itself"), (25, 31, "{largeOnly}"), (32, 33, "{unknown}"), (34, 34, "{toThread} descriptor"), (35, 35, "dropped"), (36, 36, "{threadData}"), (37, 40, "{unknown}"), (41, 42, "{toWord}"), (43, 43, "{unknown}"), (44, 45, "0.obj: thread-local form # in .text"), (46, 60, "{unknown}")]
 	try expectRelocations(ofX64, machine: target.elfMachineX64, flags: flagsCode)
 	try expectRelocations([(1 as Count, 1 as Count, "absolute64 far@undefined 0 itself")], machine: target.elfMachineX64, flags: flagsData)
 	let inCode = "0.obj: absolute address in code .text to far"
@@ -360,11 +361,37 @@ test 'what a section is for is said by its name, its type and its flags'
 end 'what a section is for is said by its name, its type and its flags'
 
 test 'a section that no part can hold refuses its object'
-	let rows = [(".note.GNU-stack", elfFlagExecutes, "executable stack"), (".data", flagsData or elfFlagCompressed, "compressed .data"), (".eh_frame", flagsConstants or elfFlagCompressed, "compressed .eh_frame"), (".tdata.x", flagsData or elfFlagThreadLocal, "thread-local .tdata.x"), (".init", flagsCode, "start fragment .init"), (".fini", flagsCode, "start fragment .fini"), (".text", 0x7 as Count, "writable code .text"), (".init_array", 0x7, "writable code .init_array"), (".ctors", 0x7, "writable code .ctors"), (".fini_array", 0x7, "writable code .fini_array"), (".eh_frame", 0x7, "writable code .eh_frame")]
+	let rows = [(".note.GNU-stack", elfFlagExecutes, "executable stack"), (".data", flagsData or elfFlagCompressed, "compressed .data"), (".eh_frame", flagsConstants or elfFlagCompressed, "compressed .eh_frame"), (".init", flagsCode, "start fragment .init"), (".fini", flagsCode, "start fragment .fini"), (".text", 0x7 as Count, "writable code .text"), (".init_array", 0x7, "writable code .init_array"), (".ctors", 0x7, "writable code .ctors"), (".fini_array", 0x7, "writable code .fini_array"), (".eh_frame", 0x7, "writable code .eh_frame")]
 	for (name, flags, said) in rows 'rows'
 		Expect.equal(alone(held(name, flags: flags)), expected: "0.obj: {said}")
 	end 'rows'
 end 'a section that no part can hold refuses its object'
+
+test 'a loaded section of thread-local storage of x64 is of the template, and of arm64 refuses its object'
+	let flags = flagsData or elfFlagThreadLocal
+	Expect.equal(alone(held(".tdata.x", flags: flags)), expected: "section 1 .tdata.x threadData align=8 size=8 contents")
+	Expect.equal(alone(CraftedElfSection.zeros(".tbss._ZGVx", flags: flags, size: 8)), expected: "section 1 .tbss._ZGVx threadZero align=8 size=8")
+	Expect.equal(alone(held("own_set", flags: flags)), expected: "section 1 own_set threadData align=8 size=8 contents")
+	Expect.equal(elfLines(CraftedElf.make([held(".tdata.x", flags: flags)], symbols: CraftedElfSymbols.create(0), machine: target.elfMachineArm64)), expected: "0.obj: thread-local .tdata.x")
+	// Nothing runs a template, and a loader copies bytes and zeros alone.
+	for (name, kind, more) in [(".tdata", 14 as Count, 0 as Count), (".tdata", kindBits, elfFlagExecutes), (".eh_frame", kindBits, 0)] 'strays'
+		try expectDamage(alone(held(name, flags: (flagsConstants or elfFlagThreadLocal) or more, kind: kind)), reason: "a section of thread-local storage")
+	end 'strays'
+end 'a loaded section of thread-local storage of x64 is of the template, and of arm64 refuses its object'
+
+test 'a symbol of a thread-local variable stands in a template, a symbol of a template is of one, and the link defines the name of its start'
+	let template = held(".tdata", flags: flagsData or elfFlagThreadLocal)
+	let lineOf = "section 1 .tdata threadData align=8 size=8 contents"
+	for kind in [elfSymbolThreadLocal, elfSymbolNoType] 'kinds'
+		Expect.equal(elfLines(CraftedElf.make([template.clone()], symbols: [CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: 1, kind: kind, value: 4)])), expected: "{lineOf} | symbol x strong s1+4")
+	end 'kinds'
+	for kind in [elfSymbolObject, elfSymbolFunction] 'plain'
+		try expectDamage(elfLines(CraftedElf.make([template.clone()], symbols: [CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: 1, kind: kind)])), reason: "a symbol of thread-local storage that is not thread-local")
+	end 'plain'
+	Expect.equal(onSymbol(CraftedElfSymbol.make(tlsModuleBaseSymbol, binding: elfSymbolGlobal, section: 0, kind: elfSymbolThreadLocal)), expected: "{dataLine} | symbol {tlsModuleBaseSymbol} threadBase")
+	Expect.equal(onSymbol(CraftedElfSymbol.make(tlsModuleBaseSymbol, binding: elfSymbolGlobal, section: 0)), expected: "{dataLine} | symbol {tlsModuleBaseSymbol} undefined")
+	Expect.equal(onSymbol(CraftedElfSymbol.make(tlsModuleBaseSymbol, binding: elfSymbolGlobal, section: 0, kind: elfSymbolThreadLocal), machine: target.elfMachineArm64), expected: "0.obj: thread-local {tlsModuleBaseSymbol}")
+end 'a symbol of a thread-local variable stands in a template, a symbol of a template is of one, and the link defines the name of its start'
 
 test 'a section without the bytes that it needs, past its file or of an impossible alignment is damage'
 	for (name, flags) in [(".text", flagsCode), (".init_array", flagsData), (".eh_frame", flagsConstants)] 'unfilled'
@@ -420,11 +447,20 @@ test 'a common symbol has the alignment that its value says'
 	try expectDamage(onSymbol(CraftedElfSymbol.make("x", binding: elfSymbolLocal, section: elfSectionCommon, value: 8, size: 8)), reason: "a common symbol of one object")
 end 'a common symbol has the alignment that its value says'
 
-test 'a symbol of a thread, one that a function gives and one that no object can have are refused'
+test 'a symbol of a thread outside a template, one that a function gives and one that no object can have are refused'
 	// What a symbol's type says is so wherever it is defined, and where it is not.
 	for section in [0 as Count, 1, elfSectionAbsolute, elfSectionCommon] 'places'
 		for binding in [elfSymbolGlobal, elfSymbolWeak] 'bindings'
-			Expect.equal(onSymbol(CraftedElfSymbol.make("x", binding: binding, section: section, kind: elfSymbolThreadLocal, value: 8)), expected: "0.obj: thread-local x")
+			let threads = CraftedElfSymbol.make("x", binding: binding, section: section, kind: elfSymbolThreadLocal, value: 8)
+			Expect.equal(onSymbol(threads.clone(), machine: target.elfMachineArm64), expected: "0.obj: thread-local x")
+			// Of x64, one that nothing defines is a name as any other, and no thread's variable stands in data or at an address.
+			if section == elfSectionCommon 'common'
+				Expect.equal(onSymbol(threads), expected: "0.obj: thread-local x")
+			end 'common' else if section == elfSectionUndefined 'undefined'
+				Expect.equal(onSymbol(threads), expected: "{dataLine} | symbol x {"weakExternal noLibrary -" if binding == elfSymbolWeak else "undefined"}")
+			end 'undefined' else 'stray'
+				try expectDamage(onSymbol(threads), reason: "a thread-local symbol outside thread-local storage")
+			end 'stray'
 			Expect.equal(onSymbol(CraftedElfSymbol.make("x", binding: binding, section: section, kind: elfSymbolResolved, value: 8)), expected: "0.obj: indirect function x")
 			for kind in [7 as Count, 13] 'kinds'
 				try expectDamage(onSymbol(CraftedElfSymbol.make("x", binding: binding, section: section, kind: kind, value: 8)), reason: "a symbol's type")
@@ -436,7 +472,7 @@ test 'a symbol of a thread, one that a function gives and one that no object can
 	for (symbol, reason) in rows 'rows'
 		try expectDamage(onSymbol(symbol.clone()), reason: reason)
 	end 'rows'
-end 'a symbol of a thread, one that a function gives and one that no object can have are refused'
+end 'a symbol of a thread outside a template, one that a function gives and one that no object can have are refused'
 
 test 'a symbol that stands before its section or past it is told apart from damage'
 	// GNU's assembler writes a negative place for `.set before, x - 8`.

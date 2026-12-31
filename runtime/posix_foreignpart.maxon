@@ -3,7 +3,7 @@
 //
 // Besides segmentClosed, segmentProtected, partSealed and partLibraryIn, the system's own file (linux_foreignpart.maxon, macos_foreignpart.maxon) defines:
 //   - otherPartsKept, which tells that the system did not close the parts of other types, and is false;
-//   - startRoutineCalled, which calls the routine that starts a part, and is whether that gave 0;
+//   - startRoutineCalled, which calls the routine that starts a part, and gives what holds the int that it gave;
 //   - writableConstants, the protection by which the open can write the part's constants, and constantsRefused, what is told of one refused.
 
 #if os(Linux) or os(macOS)
@@ -32,25 +32,51 @@
 		return true
 	end 'isPartNameUsable'
 
+	// The bits of the int that the routine that starts a part gives, and what they are where it found another thread of the process that may hold the
+	// older bytes of the template (start.c). Any other number but 0 says that the end could not be registered.
+	let partStartAnswerBits = 0xFFFFFFFF as Count
+
+	let partStartOtherThread = 0xFFFFFFFE as Count
+
 	// partStarted has the part's own routine run the initializers and register the terminators with C, which runs them in its exit. The routine
-	// takes the address of a pair of words for each of the four lists, in the order here, and gives an int.
+	// takes the address of a pair of words for each of the four lists, in the order here, followed by the words of the type's thread-local variables,
+	// and gives an int.
 	function partStarted(served Count, serving Count, table Count) returns bool
 		let base = partBase(table)
-		let lists = __Raw.frameBuffer(startListsBytes)
+		let lists = __Raw.frameBuffer(startArgumentBytes)
 		startListStored(lists, index: 0, table: table, base: base, range: partTableInitializersOffset)
 		startListStored(lists, index: 1, table: table, base: base, range: partTableReversedInitializersOffset)
 		startListStored(lists, index: 2, table: table, base: base, range: partTableTerminatorsOffset)
 		startListStored(lists, index: 3, table: table, base: base, range: partTableForwardTerminatorsOffset)
-		return startRoutineCalled(served, routine: partPlace(table, base: base, offset: partTableStartRoutineOffset), lists: lists) or partNotStarted(served, serving: serving, error: 0, refused: "C refused to register the terminators of its static libraries")
+		threadWordsStored(fieldAt(lists, offset: startListsBytes), table: table, base: base)
+		let answer = startRoutineCalled(served, routine: partPlace(table, base: base, offset: partTableStartRoutineOffset), lists: lists) and partStartAnswerBits
+		if answer == 0 then return true
+		if answer == partStartOtherThread then return partNotStarted(served, serving: serving, error: 0, refused: "a thread that a library started before the open has the wrong first values of the thread-local variables of its static libraries")
+		return partNotStarted(served, serving: serving, error: 0, refused: "C refused to register the terminators of its static libraries")
 	end 'partStarted'
 
 	let startListBytes = 2 * wordBytes
 
 	let startListsBytes = 4 * startListBytes
 
+	let startArgumentBytes = startListsBytes + 6 * wordBytes
+
 	function startListStored(lists Count, index Count, table Count, base Count, range Count)
 		let list = fieldAt(lists, offset: servedEntries(index, each: startListBytes))
 		__Raw.storeWord(list, offset: 0, value: partPlace(table, base: base, offset: range))
 		__Raw.storeWord(list, offset: wordBytes, value: wordAt(table, offset: __Raw.wrappingAdd(range, right: wordBytes)))
 	end 'startListStored'
+
+	// threadWordsStored writes the address of the template of the type's thread-local variables, 0 where it has none, and then the table's words of
+	// the bytes that the template holds, the size and the alignment of a thread's block, its place from the thread pointer, and whether the open wrote
+	// into the template.
+	function threadWordsStored(words Count, table Count, base Count)
+		let template = wordAt(table, offset: partTableThreadTemplateOffset)
+		__Raw.storeWord(words, offset: 0, value: noPartAddress if template == 0 else __Raw.wrappingAdd(base, right: template))
+		__Raw.storeWord(words, offset: wordBytes, value: wordAt(table, offset: partTableThreadTemplateOffset + wordBytes))
+		__Raw.storeWord(words, offset: 2 * wordBytes, value: wordAt(table, offset: partTableThreadBlockOffset))
+		__Raw.storeWord(words, offset: 3 * wordBytes, value: wordAt(table, offset: partTableThreadAlignmentOffset))
+		__Raw.storeWord(words, offset: 4 * wordBytes, value: wordAt(table, offset: partTableThreadPlaceOffset))
+		__Raw.storeWord(words, offset: 5 * wordBytes, value: wordAt(table, offset: partTableThreadHookOffset))
+	end 'threadWordsStored'
 #endif

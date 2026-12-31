@@ -1,0 +1,135 @@
+// Each thread that runs the code of a static library of Linux has its own copy of each thread-local variable of it, with the variable's first
+// value, at its alignment: the thread that opened the type, threads that the library makes, and such a thread that calls the program back. A
+// first value may be the address of the library's own data or of a name of a dynamic library. Every way that gcc and clang reach such a variable
+// gives the same one. Two types with such libraries each have their own.
+// with: foreigners
+// unsupported-targets: x64-windows, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> first values of gcc and clang: 7 7, 7 7, 8 8, 9 9, zeros 0 0, misaligned 0 0
+//> pointers of the opening thread: to its own data 1234 1234, to malloc 1 1
+//> added: 12 12, and read again 12 12
+//> changed and put back: 0 0
+//> wrong on eight new threads that run at once: 0 0, and the opening thread still has 12 12
+//> called back on a thread of gcc: 10012 12012 13013
+//> called back on a thread of clang: 10012 12012 13013
+//> the opening thread still has 12 12
+//> by each access of gcc: 1 12 112 1112 11112 11112, its own 3 7, through a descriptor 3 7
+//> by each access of clang: 1 12 112 1112 1112, its own 3 7
+//> each type its own: 12 12, 11113 1113
+
+let accessors = "../support/objects/static/elf/x64/tls.a"
+
+let threadsLibrary = "../support/objects/static/elf/x64/tls_threads.a"
+
+typealias OfNumber = function(mutates Threaded, CInt) returns CInt
+
+foreign type Threaded has library threadsLibrary
+	foreign function tls_threads_number_gcc() returns CInt
+	foreign function tls_threads_add_gcc(by CInt) returns CInt
+	foreign function tls_threads_wide_gcc() returns CInt
+	foreign function tls_threads_lined_gcc() returns CInt
+	foreign function tls_threads_paged_gcc() returns CInt
+	foreign function tls_threads_own_gcc() returns CInt
+	foreign function tls_threads_allocates_gcc() returns CInt
+	foreign function tls_threads_zeros_gcc() returns CInt
+	foreign function tls_threads_misaligned_gcc() returns CInt
+	foreign function tls_threads_change_gcc() returns CInt
+	foreign function tls_threads_apart_gcc() returns CInt
+	foreign function tls_threads_callback_gcc(of OfNumber, x CInt) returns CInt
+	foreign function tls_threads_number_clang() returns CInt
+	foreign function tls_threads_add_clang(by CInt) returns CInt
+	foreign function tls_threads_wide_clang() returns CInt
+	foreign function tls_threads_lined_clang() returns CInt
+	foreign function tls_threads_paged_clang() returns CInt
+	foreign function tls_threads_own_clang() returns CInt
+	foreign function tls_threads_allocates_clang() returns CInt
+	foreign function tls_threads_zeros_clang() returns CInt
+	foreign function tls_threads_misaligned_clang() returns CInt
+	foreign function tls_threads_change_clang() returns CInt
+	foreign function tls_threads_apart_clang() returns CInt
+	foreign function tls_threads_callback_clang(of OfNumber, x CInt) returns CInt
+end 'Threaded'
+
+foreign type Accessed has library accessors
+	foreign function tls_next_gcc() returns CInt
+	foreign function tls_gd_gcc(by CInt) returns CInt
+	foreign function tls_ie_gcc(by CInt) returns CInt
+	foreign function tls_le_gcc(by CInt) returns CInt
+	foreign function tls_desc_gcc(by CInt) returns CInt
+	foreign function tls_ld_gcc(by CInt) returns CInt
+	foreign function tls_ld_desc_gcc(by CInt) returns CInt
+	foreign function tls_next_clang() returns CInt
+	foreign function tls_gd_clang(by CInt) returns CInt
+	foreign function tls_ie_clang(by CInt) returns CInt
+	foreign function tls_le_clang(by CInt) returns CInt
+	foreign function tls_ld_clang(by CInt) returns CInt
+end 'Accessed'
+
+function doubled(mutates library Threaded, x CInt) returns CInt
+	return try x * 2 otherwise 0
+end 'doubled'
+
+// reads and adds run on the thread of the library that calls them, whose variable they reach.
+function readsOfGcc(mutates library Threaded, x CInt) returns CInt
+	return try library.tls_threads_number_gcc() otherwise 0
+end 'readsOfGcc'
+
+function addsOfGcc(mutates library Threaded, x CInt) returns CInt
+	return try library.tls_threads_add_gcc(1) otherwise 0
+end 'addsOfGcc'
+
+function readsOfClang(mutates library Threaded, x CInt) returns CInt
+	return try library.tls_threads_number_clang() otherwise 0
+end 'readsOfClang'
+
+function addsOfClang(mutates library Threaded, x CInt) returns CInt
+	return try library.tls_threads_add_clang(1) otherwise 0
+end 'addsOfClang'
+
+function numbers(mutates library Threaded) returns String throws ForeignError
+	return "{try library.tls_threads_number_gcc()} {try library.tls_threads_number_clang()}"
+end 'numbers'
+
+function firstValues(mutates library Threaded) throws ForeignError
+	print("first values of gcc and clang: {try numbers(library)}, {try library.tls_threads_wide_gcc()} {try library.tls_threads_wide_clang()}, {try library.tls_threads_lined_gcc()} {try library.tls_threads_lined_clang()}, {try library.tls_threads_paged_gcc()} {try library.tls_threads_paged_clang()}, zeros {try library.tls_threads_zeros_gcc()} {try library.tls_threads_zeros_clang()}, misaligned {try library.tls_threads_misaligned_gcc()} {try library.tls_threads_misaligned_clang()}\n")
+	print("pointers of the opening thread: to its own data {try library.tls_threads_own_gcc()} {try library.tls_threads_own_clang()}, to malloc {try library.tls_threads_allocates_gcc()} {try library.tls_threads_allocates_clang()}\n")
+end 'firstValues'
+
+function copies(mutates library Threaded) throws ForeignError
+	print("added: {try library.tls_threads_add_gcc(5)} {try library.tls_threads_add_clang(5)}, and read again {try numbers(library)}\n")
+	print("changed and put back: {try library.tls_threads_change_gcc()} {try library.tls_threads_change_clang()}\n")
+	print("wrong on eight new threads that run at once: {try library.tls_threads_apart_gcc()} {try library.tls_threads_apart_clang()}, and the opening thread still has {try numbers(library)}\n")
+	print("called back on a thread of gcc: {try library.tls_threads_callback_gcc(doubled, x: 5)} {try library.tls_threads_callback_gcc(readsOfGcc, x: 5)} {try library.tls_threads_callback_gcc(addsOfGcc, x: 5)}\n")
+	print("called back on a thread of clang: {try library.tls_threads_callback_clang(doubled, x: 5)} {try library.tls_threads_callback_clang(readsOfClang, x: 5)} {try library.tls_threads_callback_clang(addsOfClang, x: 5)}\n")
+	print("the opening thread still has {try numbers(library)}\n")
+end 'copies'
+
+function accessed(mutates library Accessed) throws ForeignError
+	print("by each access of gcc: {try library.tls_next_gcc()} {try library.tls_gd_gcc(10)} {try library.tls_ie_gcc(100)} {try library.tls_le_gcc(1000)} {try library.tls_desc_gcc(10000)} {try library.tls_next_gcc()}, its own {try library.tls_ld_gcc(3)} {try library.tls_ld_gcc(3)}, through a descriptor {try library.tls_ld_desc_gcc(3)} {try library.tls_ld_desc_gcc(3)}\n")
+	print("by each access of clang: {try library.tls_next_clang()} {try library.tls_gd_clang(10)} {try library.tls_ie_clang(100)} {try library.tls_le_clang(1000)} {try library.tls_next_clang()}, its own {try library.tls_ld_clang(3)} {try library.tls_ld_clang(3)}\n")
+end 'accessed'
+
+function main() returns ExitCode
+	var threaded = try Threaded.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	try firstValues(threaded) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	try copies(threaded) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	var other = try Accessed.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	try accessed(other) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	let kept = try numbers(threaded) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	print("each type its own: {kept}, {try other.tls_next_gcc() otherwise 0} {try other.tls_next_clang() otherwise 0}\n")
+	other.close()
+	threaded.close()
+	return 0
+end 'main'

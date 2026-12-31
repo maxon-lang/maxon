@@ -47,6 +47,13 @@ type ElfCrafting
 		return symbols.count()
 	end 'symbol'
 
+	function align(mutates self, section Count, alignment Count)
+		let place = table.predecessor(section)
+		var held = table.itemAt(sections, at: place).clone()
+		held.alignment = alignment
+		table.setItemAt(sections, at: place, value: held)
+	end 'align'
+
 	function defined(mutates self, name String, section Count, binding Count = elfSymbolGlobal, value Count = 0) returns Count
 		return self.symbol(CraftedElfSymbol.make(name, binding: binding, section: section, value: value))
 	end 'defined'
@@ -244,16 +251,20 @@ function leadText(reach PartReach, leads LinkTarget, named String) returns Strin
 		importedWord(name) gives "slot {reach.selection.names.at(name).text}"
 		importedAddress(name) gives "imported {reach.selection.names.at(name).text}"
 		word(at) gives wordText(reach, holds: table.itemAt(reach.words, at: at), named: named)
+		threadBase gives "block start"
 		setStart(set) gives "start {table.itemAt(reach.linkSets, at: set).name}"
 		setStop(set) gives "stop {table.itemAt(reach.linkSets, at: set).name}"
 		missing(name) gives "missing {reach.selection.names.at(name).text}"
 	end 'leads'
 end 'leadText'
 
-// wordText leaves out the word that holds zero, as the facts do.
-function wordText(reach PartReach, holds LinkTarget, named String) returns String
-	let held = leadText(reach, leads: holds, named: named)
-	return held if held == "zero" else "word {held}"
+// wordText leaves out the word that holds zero, as the facts do, and says the form of a thread's.
+function wordText(reach PartReach, holds LinkWord, named String) returns String
+	let held = leadText(reach, leads: holds.target(), named: named)
+	return match holds 'word'
+		address gives held.clone() if held == "zero" else "word {held}"
+		thread(form, _) gives "{form.name} {held}"
+	end 'word'
 end 'wordText'
 
 function pushReferences(mutates lines ast.StringList, reach PartReach, section Count)
@@ -278,6 +289,7 @@ function frameLine(reach PartReach, section Count) returns String
 		absolute or
 		common or
 		imageStart or
+		threadBase or
 		imported or
 		importedWord or
 		importedAddress or
@@ -508,7 +520,7 @@ test 'each target has one word, whatever the names and the references by which i
 	try Expect.equal(reaching.refusal, expected: "")
 	var held = ast.StringList.create(0)
 	for word in reaching.part().words 'words'
-		let text = leadText(reaching.part(), leads: word, named: "own")
+		let text = leadText(reaching.part(), leads: word.target(), named: "own")
 		if text != "support own" then held.push(text)
 	end 'words'
 	Expect.equal(held.joined(separator: "; "), expected: "in 0.obj 2 +0; in 0.obj 2 +4; common shared +0; absolute 7")
@@ -638,7 +650,9 @@ test 'a common symbol of ELF takes the member that defines its name as data, as 
 			Expect.equal("{at}: {ownMembers(reachingOf(elfRequest(apart, machine: machine)))}", expected: "{at}: a(0.obj) b(0.obj)")
 		end 'others'
 		let threads = definingC(kind: elfSymbolThreadLocal, section: ".tdata", flags: flagsData or elfFlagThreadLocal)
-		Expect.equal(leadsFrom(elfReaching([main, threads], machine: machine)), expected: "a: 1.obj: thread-local .tdata")
+		// A template is no place for the program's one variable. The reader of arm64 refuses the template itself.
+		let refused = "a(0.obj): thread-local address of c in .text" if machine == target.elfMachineX64 else "a: 1.obj: thread-local .tdata"
+		Expect.equal(leadsFrom(elfReaching([main, threads], machine: machine)), expected: refused)
 	end 'machines'
 end 'a common symbol of ELF takes the member that defines its name as data, as GNU ld does, and stands where none does'
 
@@ -659,7 +673,7 @@ test 'a common symbol of ELF asks neither the support archive nor the system, wh
 	for name in ["strlcpy", "stat", "optind", "stdout", "environ", "qsort"] as ast.StringList 'names'
 		let reaching = elfReaching([commonAsker(elfCommon(name), machine: target.elfMachineX64)])
 		Expect.equal(leadsFrom(reaching), expected: "at 0.obj 1 0 word common {name} +0")
-		Expect.equal(suppliedMembers(reaching), expected: "start.o dsohandle.o")
+		Expect.equal(suppliedMembers(reaching), expected: "start.o threads.o dsohandle.o")
 	end 'names'
 end 'a common symbol of ELF asks neither the support archive nor the system, whose variables see nothing of a part'
 
@@ -755,7 +769,7 @@ end 'an end of a set brings the sections that only a group has, and a member may
 
 test 'each part of ELF objects has the routine that starts it, whose name and three more no library defines'
 	let reaching = elfReaching([elfCaller("main", calls: ast.StringList.create(0))])
-	Expect.equal(suppliedMembers(reaching), expected: "start.o dsohandle.o")
+	Expect.equal(suppliedMembers(reaching), expected: "start.o threads.o dsohandle.o")
 	let start = reaching.part().known(try reaching.part().selection.start.routineName() otherwise panic("elf part test: the part starts at no routine of its own")).clone()
 	Expect.equal(leadText(reaching.part(), leads: start, named: partStartRoutine), expected: "support {partStartRoutine}")
 	for name in [partStartRoutine.clone(), "__dso_handle", "__maxon_past_end", "__maxon_without_mode"] as ast.StringList 'names'
@@ -776,7 +790,7 @@ test 'a library\'s own function stands before one of the support archive, whiche
 	end 'bindings'
 	Expect.equal(leadsFrom(elfReaching([main.clone(), get.clone()])), expected: "at 0.obj 1 0 support strlcat; at 0.obj 1 8 in 1.obj 1 +0; at 1.obj 1 0 support strlcpy")
 	// Where nothing else brings the support archive's member, it stays out.
-	Expect.equal(suppliedMembers(elfReaching([elfCaller("main", calls: ["strlcpy"]), elfDefiner(["strlcpy"])])), expected: "start.o dsohandle.o")
+	Expect.equal(suppliedMembers(elfReaching([elfCaller("main", calls: ["strlcpy"]), elfDefiner(["strlcpy"])])), expected: "start.o threads.o dsohandle.o")
 	// One that is brought for another name counts as much, before the support archive's and after it.
 	let brings = [main.clone(), elfDefiner(["get", "strlcpy", "strlcat"], binding: elfSymbolWeak)] as ElfCraftings
 	Expect.equal(leadsFrom(elfReaching(brings)), expected: "at 0.obj 1 0 in 1.obj 3 +0; at 0.obj 1 8 in 1.obj 1 +0")
@@ -784,6 +798,58 @@ test 'a library\'s own function stands before one of the support archive, whiche
 	let split = [elfLink("a", objects: [main]), elfLink("b", objects: [get, elfDefiner(["strlcpy"])])] as LinkArchives
 	Expect.equal(ownMembers(reachingOf(elfRequest(split, functions: ["main", "strlcpy"]))), expected: "a(0.obj) b(1.obj) b(0.obj)")
 end 'a library\'s own function stands before one of the support archive, whichever name brings a member first'
+
+// threadedObject is main's code with one relocation of a number against a symbol, among a template of its own of an
+// alignment and data. Any other symbol than own, shared and lazy is a thread-local variable that the object does not define.
+function threadedObject(number Count, symbol String, alignment Count = referenceRoom) returns ElfCrafting
+	var object = ElfCrafting.start()
+	let code = object.section(".text", flags: flagsCode)
+	let template = object.section(".tdata", flags: flagsData or elfFlagThreadLocal)
+	let data = object.section(".data", flags: flagsData)
+	object.align(template, alignment: alignment)
+	_ = object.defined("main", section: code)
+	let own = object.symbol(CraftedElfSymbol.make("own", binding: elfSymbolGlobal, section: template, kind: elfSymbolThreadLocal))
+	let shared = object.defined("shared", section: data)
+	let weak = object.symbol(CraftedElfSymbol.make("lazy", binding: elfSymbolWeak, section: elfSectionUndefined, kind: elfSymbolThreadLocal))
+	var at = own
+	match symbol 'named'
+		"own" then break
+		"shared" then at = shared
+		"lazy" then at = weak
+		default then at = object.symbol(CraftedElfSymbol.make(symbol, binding: elfSymbolGlobal, section: elfSectionUndefined, kind: elfSymbolThreadLocal))
+	end 'named'
+	object.refer(code, number: number, symbol: at)
+	return object
+end 'threadedObject'
+
+// threadedReach is where main's reference of threadedObject leads, or why there is no part.
+function threadedReach(number Count, symbol String, opens bool = false, alignment Count = referenceRoom) returns String
+	return leadsFrom(elfReaching([threadedObject(number, symbol: symbol, alignment: alignment)], opens: opens))
+end 'threadedReach'
+
+test 'a thread-local variable is reached by the ways of a thread alone, and nothing else by them'
+	let pair = 19 as Count
+	let offsetWord = 22 as Count
+	let fromPointer = 23 as Count
+	let descriptor = 34 as Count
+	Expect.equal(threadedReach(pair, symbol: "own"), expected: "at 0.obj 1 0 pair in 0.obj 2 +0")
+	Expect.equal(threadedReach(20, symbol: "own"), expected: "at 0.obj 1 0 modulePair in 0.obj 2 +0")
+	Expect.equal(threadedReach(offsetWord, symbol: "own"), expected: "at 0.obj 1 0 offsetWord in 0.obj 2 +0")
+	Expect.equal(threadedReach(descriptor, symbol: "own"), expected: "at 0.obj 1 0 descriptor in 0.obj 2 +0")
+	Expect.equal(threadedReach(fromPointer, symbol: "own"), expected: "at 0.obj 1 0 in 0.obj 2 +0")
+	Expect.equal(threadedReach(21, symbol: "own"), expected: "at 0.obj 1 0 in 0.obj 2 +0")
+	for number in [relocationPc32, relocationPlt32, relocationGot] 'program'
+		Expect.equal(threadedReach(number, symbol: "own"), expected: "a(0.obj): thread-local address of own in .text")
+	end 'program'
+	for number in [pair, offsetWord, fromPointer, descriptor] 'thread'
+		Expect.equal(threadedReach(number, symbol: "shared"), expected: "a(0.obj): not thread-local shared in .text")
+		Expect.equal(threadedReach(number, symbol: "lazy"), expected: "a(0.obj): weak thread-local lazy in .text")
+		Expect.equal(threadedReach(number, symbol: "__once", opens: true), expected: "a(0.obj): library's thread-local __once in .text")
+		Expect.equal(threadedReach(number, symbol: "__once"), expected: "1 missing: __once by a(0.obj)")
+	end 'thread'
+	Expect.equal(threadedReach(fromPointer, symbol: "own", alignment: 4096), expected: "at 0.obj 1 0 in 0.obj 2 +0")
+	Expect.equal(threadedReach(fromPointer, symbol: "own", alignment: 8192), expected: "a(0.obj): thread-local alignment 8192 of .tdata")
+end 'a thread-local variable is reached by the ways of a thread alone, and nothing else by them'
 
 function callOf(machine Count) returns Count
 	return relocationPlt32 if machine == target.elfMachineX64 else relocationCall
@@ -812,10 +878,12 @@ end 'suppliedSections'
 test 'the support archive gives a part the functions that it reaches and no other of their members'
 	for machine in [target.elfMachineX64, target.elfMachineArm64] 'machines'
 		let bare = elfReaching([elfCaller("main", calls: ast.StringList.create(0))], machine: machine)
-		try Expect.equal(suppliedSections(bare.part()), expected: ".bss .rodata .text.__maxon_part_start .text.end_part; 1 CIE 2 FDE")
+		// arm64's code of the thread count loads a constant of eight bytes that x64's holds in its instructions.
+		let constants = ".rodata" if machine == target.elfMachineX64 else ".rodata .rodata.cst8"
+		try Expect.equal(suppliedSections(bare.part()), expected: ".bss {constants} .rodata.str1.1 .text.__maxon_part_start .text.__maxon_thread_open .text.end_part; 2 CIE 3 FDE")
 		let calls = elfReaching([elfCaller("main", calls: ["__memcpy_chk"], number: callOf(machine))], machine: machine)
 		try Expect.equal(calls.refusal, expected: "")
-		try Expect.equal(suppliedSections(calls.part()), expected: ".bss .rodata .rodata.str1.1 .rodata.str1.1 .text.__maxon_part_start .text.__maxon_past_end .text.__memcpy_chk .text.end_part .text.end_program; 3 CIE 5 FDE")
+		try Expect.equal(suppliedSections(calls.part()), expected: ".bss {constants} .rodata.str1.1 .rodata.str1.1 .rodata.str1.1 .text.__maxon_part_start .text.__maxon_past_end .text.__maxon_thread_open .text.__memcpy_chk .text.end_part .text.end_program; 4 CIE 6 FDE")
 		Expect.equal(slotText(calls, name: "memcpy"), expected: "memcpy of libc.so.6 called")
 		// Its member also calls this one, in a function that nothing calls.
 		Expect.equal(slotText(calls, name: "wmemset"), expected: "no wmemset")
@@ -943,7 +1011,7 @@ end 'each function of the support archive finds what it calls'
 
 let elfDamageSeed = 1173 as Count
 
-let damagedElfArchives = ["glue.a", "weak.a", "common.a", "comdat.a", "sets.a", "frames.a", "ctors.a", "old_ctors.a", "asm.a", "legacy.a"]
+let damagedElfArchives = ["glue.a", "weak.a", "common.a", "comdat.a", "sets.a", "frames.a", "ctors.a", "old_ctors.a", "asm.a", "legacy.a", "tls.a", "tls_threads.a"]
 
 test 'every damaged copy of an ELF archive makes a part or is refused, within what its bytes allow'
 	for machine in [target.elfMachineX64, target.elfMachineArm64] 'machines'
@@ -951,6 +1019,6 @@ test 'every damaged copy of an ELF archive makes a part or is refused, within wh
 		for name in damagedElfArchives 'archives'
 			archives.push(staticFixture("elf/{elfArchName(machine)}/{name}"))
 		end 'archives'
-		try expectDamagedParts(archives, platform: platformOf(machine), support: elfSupportLink(machine), system: elfSystemIndex(machine), placement: fixedPlacement(), seed: elfDamageSeed)
+		try expectDamagedParts(archives, platform: platformOf(machine), support: elfSupportLink(machine), system: elfSystemIndex(machine), placement: threadedPlacement(), seed: elfDamageSeed)
 	end 'machines'
 end 'every damaged copy of an ELF archive makes a part or is refused, within what its bytes allow'

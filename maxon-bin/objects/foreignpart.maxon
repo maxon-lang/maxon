@@ -232,7 +232,7 @@ export function refusalFinding(refusal PartRefusal, archives ast.StringList, lin
 	let words = LibraryWords.of(platform)
 	return match refusal 'refusal'
 		archive(name, why) gives archiveFinding(name, at: placeAmong(archives, name: name), why: why, words: words)
-		member(place, why) gives LibraryFinding.make(placeAmong(archives, name: place.archive), code: diag.errStaticLibraryMember, message: "{shownPlace(place)} cannot be linked: {partFaultText(why, words: words)}")
+		member(place, why) gives LibraryFinding.make(placeAmong(archives, name: place.archive), code: diag.errStaticLibraryMember, message: "{shownPlace(place)} cannot be linked: {partFaultText(why, library: place.archive, words: words)}")
 		duplicate(name, first, second) gives LibraryFinding.make(placeAmong(archives, name: second.archive), code: diag.errStaticLibraryDuplicate, message: "'{shownName(name)}' is defined twice, by {shownPlace(first)} and by {shownPlace(second)}: take one of them out of its library")
 		reserved(name, by) gives LibraryFinding.make(placeAmong(archives, name: by.archive), code: diag.errStaticLibraryDuplicate, message: "{shownPlace(by)} defines '{shownName(name)}', a name that is reserved for Maxon: give what it defines another name")
 		fallbacks(name, first, second) gives LibraryFinding.make(placeAmong(archives, name: second.archive), code: diag.errStaticLibraryDuplicate, message: "two different names stand for '{shownName(name)}', which nothing defines: {shownPlace(first)} gives one and {shownPlace(second)} the other; define it, or have both give the same name")
@@ -307,6 +307,8 @@ function ownMemberFix(why MemberRefusal, words LibraryWords) returns String
 		importMember(dll) gives ": name {shownName(dll)} instead"
 		importTable gives ": name the DLL that it is of"
 		threadLocal(what) gives threadLocalFix(what, words: words)
+		threadLocalForm gives ": {words.threadLocalFormFix()}{orDynamic}"
+		threadLocalData gives ": take the word out of the assembly{orDynamic}"
 		absolute32 gives ": {words.absolute32Fix()}{orDynamic}"
 		absoluteInCode gives ": {words.absoluteInCodeFix()}{orDynamic}"
 		unknownDirective(word) gives directiveFix(word)
@@ -363,7 +365,7 @@ function linkTimeFix(compiler LinkTimeCompiler) returns String
 	end 'compiler'
 end 'linkTimeFix'
 
-function partFaultText(why PartFault, words LibraryWords) returns String
+function partFaultText(why PartFault, library String, words LibraryWords) returns String
 	return match why 'why'
 		alignment(section, bytes, most) gives "'{shownName(section)}' is to start at a multiple of {bytes} bytes, and {most} is the most that a part of the image gives: ask for less"
 		misshapen(section) gives "its section '{shownName(section)}' is a table that the system reads, and is not one of whole entries: compile it again{orDynamic}"
@@ -372,9 +374,20 @@ function partFaultText(why PartFault, words LibraryWords) returns String
 		unplaced(section, symbol) gives "its section '{shownName(section)}' refers to '{shownName(symbol)}' in a section that no image holds: compile it again{orDynamic}"
 		absoluteTarget(section, symbol) gives "its section '{shownName(section)}' measures from itself to '{shownName(symbol)}', a fixed address, and the image moves: read the address from a word of 64 bits{orDynamic}"
 		pastReach(section, symbol) gives "its section '{shownName(section)}' refers to '{shownName(symbol)}' {words.pastReach()}{orDynamic}"
+		libraryThreadLocal(section, name) gives "its section '{shownName(section)}' uses the thread-local variable '{shownName(name)}' of a dynamic library, which is not linked so far: {threadFaultFix("name a dynamic library made of it", library: library, words: words)}"
+		weakThreadLocal(section, symbol) gives "its section '{shownName(section)}' asks weakly for the thread-local variable '{shownName(symbol)}', which nothing defines and which can have no address of zero: {threadFaultFix("define it, or take `__attribute__((weak))` off its declaration{orDynamic}", library: library, words: words)}"
+		threadLocalAddress(section, symbol) gives "its section '{shownName(section)}' uses the thread-local variable '{shownName(symbol)}' as one variable of the whole program: {threadFaultFix("declare it {words.threadLocalSpellings()} wherever it is used{orDynamic}", library: library, words: words)}"
+		notThreadLocal(section, symbol) gives "its section '{shownName(section)}' uses '{shownName(symbol)}' as a thread-local variable, which it is not: {threadFaultFix("declare it {words.threadLocalSpellings()} where it is defined and where it is used, or in neither place{orDynamic}", library: library, words: words)}"
+		threadLocalAlignment(section, bytes, most) gives "its thread-local section '{shownName(section)}' is to start at a multiple of {bytes} bytes, and {most} is the most that a thread's variables are given: {threadFaultFix("ask for less", library: library, words: words)}"
 		tooLarge gives "it makes {tooLargeText}: name a dynamic library in its place"
 	end 'why'
 end 'partFaultText'
+
+// threadFaultFix is what to do about a fault of a member's thread-local variables: its own advice, but that a member of a
+// compiler's library for the runtime of C, which C's own variables such as errno bring here, is not to be named at all.
+function threadFaultFix(own String, library String, words LibraryWords) returns String
+	return try runtimeFix(library, words: words) otherwise own.clone()
+end 'threadFaultFix'
 
 // missingPlace is the library that wants the first of the names that nobody has.
 function missingPlace(archives ast.StringList, names MissingNames) returns Count

@@ -1,8 +1,9 @@
 /* __maxon_part_start runs what a part's C runs at its start, and has C's exit run what it runs at its end.
  *
  * The runtime calls it once for each part, when the part's words are written and its pages have their protections, from
- * the thread that opens the part. The one argument is the address of eight words, four pairs of the address of a list
- * and the count of its entries, a list's address not being read where its count is 0:
+ * the thread that opens the part. The one argument is the address of fourteen words: four pairs of the address of a list
+ * and the count of its entries, a list's address not being read where its count is 0, and then the six of the type's
+ * thread-local variables (thread_words):
  *
  *   0, 1  initializers, run first to last                           .preinit_array, .init_array
  *   2, 3  reversed initializers, run last to first, after those     .ctors
@@ -12,8 +13,9 @@
  * An entry is the address of a function; 0 and all ones are passed over. The words are not read after the call, the lists
  * of terminators are read at the end. An initializer gets the arguments that the system's loader gives it, a terminator
  * none. A part of macOS has its initializers in __mod_init_func and no terminators, so its other lists are empty.
- * The answer is 0, or not 0 where the end could not be registered, and then nothing has run. The end is registered
- * before the first initializer, so that it comes after all that the initializers register with atexit. */
+ * The answer is 0; -1 where the end could not be registered; -2, on Linux, where the template of the thread-local variables
+ * holds an address that the open wrote and another thread exists (threads.c). Where it is not 0, nothing of C has run. The end is registered before the first
+ * initializer, so that it comes after all that the initializers register with atexit. */
 
 #include "supplied.h"
 
@@ -29,6 +31,7 @@ typedef struct {
     list reversed_initializers;
     list terminators;
     list forward_terminators;
+    thread_words thread;
 } start_lists;
 
 typedef void (*terminator)(void);
@@ -93,6 +96,10 @@ int __maxon_part_start(const start_lists *lists)
 {
     list first = lists->initializers;
     list second = lists->reversed_initializers;
+
+#if !defined(__APPLE__)
+    if (lists->thread.hook != 0 && __maxon_thread_open(&lists->thread) != 0) return -2;
+#endif
 
     terminators = lists->terminators;
     forward_terminators = lists->forward_terminators;

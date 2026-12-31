@@ -1,6 +1,7 @@
 // The relocations of x64 and arm64 by the numbers that their ABIs for ELF give them. A number is read where what it computes is made
-// of the symbol's address, the addend, the field's own place and the word that holds the address, into a whole number or a field of an
-// instruction of arm64. Any other is refused, by its reason where it has one that says what to compile otherwise.
+// of the symbol's address, the addend, the field's own place, the word that holds the address and, of a thread-local variable,
+// its place in a thread's block and the words by which a thread reaches it, into a whole number or a field of an instruction of
+// arm64. Any other is refused, by its reason where it has one that says what to compile otherwise.
 
 // ElfReference is what a relocation's number asks for.
 union ElfReference
@@ -11,6 +12,10 @@ union ElfReference
 	largeModel
 	smallGot
 	threadLocal
+	// Thread-local storage in a form that no part is linked for.
+	threadLocalForm
+	// What only a dynamic linker writes of a thread-local variable.
+	threadLocalData
 	unknown
 
 	function asksNothing() returns bool
@@ -22,6 +27,8 @@ union ElfReference
 			largeModel or
 			smallGot or
 			threadLocal or
+			threadLocalForm or
+			threadLocalData or
 			unknown gives false
 		end 'reference'
 	end 'asksNothing'
@@ -54,18 +61,32 @@ function x64ReferenceOf(number Count) returns ElfReference
 		10 to 12 gives ElfReference.absolute32
 		// 8
 		14 gives ElfReference.absolute32
-		// DTPMOD64 to TPOFF32
-		16 to 23 gives ElfReference.threadLocal
+		// DTPMOD64, DTPOFF64 and TPOFF64
+		16 to 18 gives ElfReference.threadLocalData
+		// TLSGD
+		19 gives ElfReference.taken(RelocationKind.pcRelative32(0), by: ReferenceRoute.thread(ThreadForm.pair))
+		// TLSLD
+		20 gives ElfReference.taken(RelocationKind.pcRelative32(0), by: ReferenceRoute.thread(ThreadForm.modulePair))
+		// DTPOFF32
+		21 gives ElfReference.taken(RelocationKind.blockOffset32, by: ReferenceRoute.itself)
+		// GOTTPOFF
+		22 gives ElfReference.taken(RelocationKind.pcRelative32(0), by: ReferenceRoute.thread(ThreadForm.offsetWord))
+		// TPOFF32
+		23 gives ElfReference.taken(RelocationKind.pointerOffset32, by: ReferenceRoute.itself)
 		// PC64
 		24 gives ElfReference.taken(RelocationKind.distance64, by: ReferenceRoute.itself)
 		// GOTOFF64 to PLTOFF64
 		25 to 31 gives ElfReference.largeModel
-		// GOTPC32_TLSDESC to TLSDESC
-		34 to 36 gives ElfReference.threadLocal
+		// GOTPC32_TLSDESC
+		34 gives ElfReference.taken(RelocationKind.pcRelative32(0), by: ReferenceRoute.thread(ThreadForm.descriptor))
+		// TLSDESC_CALL, which marks the call for a linker that would rewrite it.
+		35 gives ElfReference.nothing
+		// TLSDESC
+		36 gives ElfReference.threadLocalData
 		// GOTPCRELX and REX_GOTPCRELX
 		41 to 42 gives ElfReference.taken(RelocationKind.pcRelative32(0), by: ReferenceRoute.word)
 		// CODE_4_GOTTPOFF and CODE_4_GOTPC32_TLSDESC
-		44 to 45 gives ElfReference.threadLocal
+		44 to 45 gives ElfReference.threadLocalForm
 		default gives ElfReference.unknown
 	end 'number'
 end 'x64ReferenceOf'
