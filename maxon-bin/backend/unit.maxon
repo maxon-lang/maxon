@@ -74,10 +74,11 @@ export enum FixupKind
 	pageOffset12Vector
 	adr21
 	tableOffset
-	// wasmIndex is a WebAssembly index or address in the five bytes of a padded LEB128, which is what a call's function, an i64.const
-	// of the address of code or data and a table slot hold: the link fills in the function index of a symbol of code, or the
-	// linear-memory address of a symbol of data.
+	// wasmIndex and wasmAddress are the five bytes of a padded LEB128 of a WebAssembly module: a code reference, the function index
+	// that a call and the value of a function hold, and a data address in linear memory. The two are numbers of different spaces,
+	// so the link refuses the one that names a symbol of the other.
 	wasmIndex
+	wasmAddress
 end 'FixupKind'
 
 // WasmSignature is the type of a function of a WebAssembly module. Every word is an i64 (a float is its bits), a String is two
@@ -405,7 +406,8 @@ function patchLabelField(mutates code ByteArray, kind FixupKind, at Count, targe
 		pageOffset12Word or
 		pageOffset12Single or
 		pageOffset12Vector or
-		wasmIndex then panic("backend: a label of the code is the target of an address's page or its low bits, which only the link fills in")
+		wasmIndex or
+		wasmAddress then panic("backend: a label of the code is the target of an address's page or its low bits, which only the link fills in")
 	end 'kind'
 end 'patchLabelField'
 
@@ -1231,8 +1233,9 @@ export type CodeUnit
 		let last = self.lastSection()
 		let sectionStart = (try sections.get(last) otherwise panic("sections: index out of range")).code
 		if wasmFunctions.count() == 0 or wasmFunctions.get(wasmFunctions.count() - 1).at < sectionStart then self.beginWasmFunction(routineSignature())
-		if let name = try routineSymbolOf(op) 'named'
-			asm.addSymbolFixup(FixupKind.wasmIndex, at: asm.pos(), symbol: name, addend: 0)
+		if let named = try routineSymbolOf(op) 'named'
+			let (name, kind) = named
+			asm.addSymbolFixup(kind, at: asm.pos(), symbol: name, addend: 0)
 		end 'named'
 		asm.code.push(wasmNop as Byte)
 	end 'wasmPlaceholder'

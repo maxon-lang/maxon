@@ -8,7 +8,8 @@
 // WasmPlan is what a translation reads of the link: the function index of each live symbol of code and the address of each of data,
 // the type of each function, and the module's types.
 type WasmPlan
-	var values as table.StringMap with Count
+	var codeIndices as table.StringMap with Count
+	var dataAddresses as table.StringMap with Count
 	// signatures hold the type of each symbol of code, as words twice and one more where it throws.
 	var signatures as table.StringMap with Count
 	// givens hold, by the same symbol, how many words the function gives back beside its result.
@@ -16,23 +17,40 @@ type WasmPlan
 	var module as WasmModuleBuilder
 
 	static function new(consumes module WasmModuleBuilder) returns WasmPlan
-		return WasmPlan{values: table.StringMap.new(), signatures: table.StringMap.new(), givens: table.StringMap.new(), module: module}
+		return WasmPlan{codeIndices: table.StringMap.new(), dataAddresses: table.StringMap.new(), signatures: table.StringMap.new(), givens: table.StringMap.new(), module: module}
 	end 'new'
 
-	function valueOf(symbol String) returns Count
-		let slot = try self.values.find(symbol) otherwise panic("link: a routine names {symbol}, which the link keeps no definition of")
-		return self.values.valueAt(slot)
-	end 'valueOf'
+	// codeIndexOf is what a code reference to symbol holds, and dataAddressOf what a data address of it does.
+	function codeIndexOf(symbol String) returns Count
+		let slot = try self.codeIndices.find(symbol) otherwise panic("{self.refusalOf(symbol, given: "a code reference")}")
+		return self.codeIndices.valueAt(slot)
+	end 'codeIndexOf'
+
+	function dataAddressOf(symbol String) returns Count
+		let slot = try self.dataAddresses.find(symbol) otherwise panic("{self.refusalOf(symbol, given: "a data address")}")
+		return self.dataAddresses.valueAt(slot)
+	end 'dataAddressOf'
+
+	// refusalOf says why symbol cannot be named as given says.
+	function refusalOf(symbol String, given String) returns String
+		if self.codeIndices.has(symbol) then return "link: '{symbol}' is named by {given}, and takes a code reference"
+		if self.dataAddresses.has(symbol) then return "link: '{symbol}' is named by {given}, and takes a data address"
+		return "link: '{symbol}' is named by {given}, and the link keeps no definition of it"
+	end 'refusalOf'
 
 	function signatureOf(symbol String) returns WasmSignature
-		let slot = try self.signatures.find(symbol) otherwise panic("link: a routine calls {symbol}, which the link keeps no code of")
+		let slot = try self.signatures.find(symbol) otherwise panic("{self.refusalOf(symbol, given: "a code reference")}")
 		let packed = self.signatures.valueAt(slot)
 		let at = try self.givens.find(symbol) otherwise panic("link: a routine calls {symbol}, which the link keeps no code of")
 		return WasmSignature.giving(packed / 2, throwing: packed mod 2 == 1, given: self.givens.valueAt(at))
 	end 'signatureOf'
 
+	function keepData(mutates self, symbol String, address Count)
+		self.dataAddresses.insert(symbol.clone(), value: address)
+	end 'keepData'
+
 	function keepCode(mutates self, symbol String, index Count, signature WasmSignature)
-		self.values.insert(symbol.clone(), value: index)
+		self.codeIndices.insert(symbol.clone(), value: index)
 		self.signatures.insert(symbol.clone(), value: target.sum(try signature.words * 2 otherwise panic("link: a function of more words than memory"), b: 1 if signature.throwing else 0))
 		self.givens.insert(symbol.clone(), value: signature.given)
 	end 'keepCode'
@@ -194,6 +212,7 @@ function stepArgumentWords(plan WasmPlan, op RoutineOp) returns Count
 		jump or
 		bind or
 		address or
+		codeAddress or
 		loadSymbol or
 		storeSymbol or
 		ret or
@@ -261,7 +280,7 @@ function stepCall(mutates b RoutineBody, plan WasmPlan, symbol String)
 	// A routine reaches a function that gives words back only through its stub.
 	if callee.given > 0 then panic("link: a routine calls {symbol}, which gives words back")
 	pushArguments(b, words: callee.words)
-	b.body.call(plan.valueOf(symbol))
+	b.body.call(plan.codeIndexOf(symbol))
 	callReturned(b, callee: callee)
 end 'stepCall'
 
@@ -280,7 +299,7 @@ end 'stepJumpSymbol'
 
 function stepTailSymbol(mutates b RoutineBody, plan WasmPlan, symbol String)
 	pushArguments(b, words: plan.signatureOf(symbol).words)
-	b.body.returnCall(plan.valueOf(symbol))
+	b.body.returnCall(plan.codeIndexOf(symbol))
 end 'stepTailSymbol'
 
 function stepCallRegister(mutates b RoutineBody, mutates plan WasmPlan, reg RoutineReg)
@@ -306,7 +325,7 @@ function stepPrologue(mutates b RoutineBody, plan WasmPlan, words Count)
 	b.body.i32LtU()
 	b.body.beginIf()
 	pushArguments(b, words: routineWords)
-	b.body.call(plan.valueOf(wasmStackOverflowSymbol))
+	b.body.call(plan.codeIndexOf(wasmStackOverflowSymbol))
 	b.body.unreachable()
 	b.body.endOp()
 	b.body.localGet(b.locals.frameLow)
@@ -396,19 +415,14 @@ function stepBranchTest(mutates b RoutineBody, cond MCond, left RoutineReg, righ
 	branchWhen(b, label: label)
 end 'stepBranchTest'
 
-function stepAddress(mutates b RoutineBody, plan WasmPlan, dst RoutineReg, symbol String)
-	b.body.i64Const(fullOf(plan.valueOf(symbol)))
-	b.set(dst)
-end 'stepAddress'
-
 function stepLoadSymbol(mutates b RoutineBody, plan WasmPlan, dst RoutineReg, symbol String)
-	b.body.i32Const(fullOf(plan.valueOf(symbol)))
+	b.body.i32Const(fullOf(plan.dataAddressOf(symbol)))
 	b.body.memory(WasmMemOp.i64Load, offset: 0)
 	b.set(dst)
 end 'stepLoadSymbol'
 
 function stepStoreSymbol(mutates b RoutineBody, plan WasmPlan, symbol String, src RoutineReg)
-	b.body.i32Const(fullOf(plan.valueOf(symbol)))
+	b.body.i32Const(fullOf(plan.dataAddressOf(symbol)))
 	b.get(src)
 	b.body.memory(WasmMemOp.i64Store, offset: 0)
 end 'stepStoreSymbol'
@@ -474,7 +488,8 @@ function stepOf(mutates b RoutineBody, mutates plan WasmPlan, op RoutineOp)
 		jumpSymbol(symbol) then stepJumpSymbol(b, plan: plan, symbol: symbol)
 		tailSymbol(symbol) then stepTailSymbol(b, plan: plan, symbol: symbol)
 		callRegister(reg) then stepCallRegister(b, plan: plan, reg: reg)
-		address(dst, symbol) then stepAddress(b, plan: plan, dst: dst, symbol: symbol)
+		address(dst, symbol) then stepMoveImm(b, dst: dst, imm: fullOf(plan.dataAddressOf(symbol)))
+		codeAddress(dst, symbol) then stepMoveImm(b, dst: dst, imm: fullOf(plan.codeIndexOf(symbol)))
 		loadSymbol(dst, symbol) then stepLoadSymbol(b, plan: plan, dst: dst, symbol: symbol)
 		storeSymbol(symbol, src) then stepStoreSymbol(b, plan: plan, symbol: symbol, src: src)
 		ret then stepReturn(b)

@@ -122,8 +122,10 @@ export union RoutineOp
 	// with tail calls, so only the routines of types on a cycle write it.
 	tailSymbol(symbol String)
 	callRegister(reg RoutineReg)
-	// address puts the address of a symbol in a register, and loadSymbol and storeSymbol read and write the word it names.
+	// address puts the address of a symbol of data in a register and codeAddress that of a symbol of code, and loadSymbol and
+	// storeSymbol read and write the word a symbol of data names.
 	address(dst RoutineReg, symbol String)
+	codeAddress(dst RoutineReg, symbol String)
 	loadSymbol(dst RoutineReg, symbol String)
 	storeSymbol(symbol String, src RoutineReg)
 	ret
@@ -191,6 +193,7 @@ export union RoutineOp
 			tailSymbol or
 			callRegister or
 			address or
+			codeAddress or
 			loadSymbol or
 			storeSymbol or
 			ret or
@@ -244,6 +247,7 @@ export union RoutineOp
 			jumpSymbol or
 			tailSymbol or
 			address or
+			codeAddress or
 			loadSymbol or
 			storeSymbol or
 			ret or
@@ -291,6 +295,7 @@ export union RoutineOp
 			tailSymbol or
 			callRegister or
 			address or
+			codeAddress or
 			loadSymbol or
 			storeSymbol or
 			ret or
@@ -327,16 +332,17 @@ export union RoutineOp
 	end 'emit'
 end 'RoutineOp'
 
-// routineSymbolOf is the symbol an op names, whose code or data the link keeps for it: that of a call, a jump, an address and a read or
-// a write of a global.
-function routineSymbolOf(op RoutineOp) returns String throws Miss
+// routineSymbolOf is the symbol an op names, whose code or data the link keeps for it, and the kind of the reference to it in
+// WebAssembly: that of a call, a jump, an address and a read or a write of a global.
+function routineSymbolOf(op RoutineOp) returns (String, FixupKind) throws Miss
 	return match op 'op'
-		callSymbol(symbol) gives symbol.clone()
-		jumpSymbol(symbol) gives symbol.clone()
-		tailSymbol(symbol) gives symbol.clone()
-		address(_, symbol) gives symbol.clone()
-		loadSymbol(_, symbol) gives symbol.clone()
-		storeSymbol(symbol, _) gives symbol.clone()
+		callSymbol(symbol) gives (symbol.clone(), FixupKind.wasmIndex)
+		jumpSymbol(symbol) gives (symbol.clone(), FixupKind.wasmIndex)
+		tailSymbol(symbol) gives (symbol.clone(), FixupKind.wasmIndex)
+		codeAddress(_, symbol) gives (symbol.clone(), FixupKind.wasmIndex)
+		address(_, symbol) gives (symbol.clone(), FixupKind.wasmAddress)
+		loadSymbol(_, symbol) gives (symbol.clone(), FixupKind.wasmAddress)
+		storeSymbol(symbol, _) gives (symbol.clone(), FixupKind.wasmAddress)
 		checkStack or
 		prologue or
 		leaveFrame or
@@ -436,6 +442,7 @@ function takesStackValue(op RoutineOp) returns bool
 		jumpSymbol or
 		tailSymbol or
 		address or
+		codeAddress or
 		loadSymbol or
 		ret or
 		trap or
@@ -486,6 +493,7 @@ function routineStackOf(op RoutineOp, a ast.TargetArch) returns (Count, Count)
 		tailSymbol or
 		callRegister or
 		address or
+		codeAddress or
 		loadSymbol or
 		storeSymbol or
 		ret or
@@ -594,6 +602,7 @@ function x64Op(mutates u CodeUnit, op RoutineOp)
 		tailSymbol(symbol) then u.asm.jmpSymbol(symbol)
 		callRegister(reg) then u.callRegister(x64RoutineRegister(reg))
 		address(dst, symbol) then u.asm.leaSymbol(x64RoutineRegister(dst), symbol: symbol)
+		codeAddress(dst, symbol) then u.asm.leaSymbol(x64RoutineRegister(dst), symbol: symbol)
 		loadSymbol(dst, symbol) then u.asm.loadSymbol(x64RoutineRegister(dst), symbol: symbol)
 		storeSymbol(symbol, src) then u.asm.storeSymbol(symbol, src: x64RoutineRegister(src))
 		ret then u.asm.ret()
@@ -644,6 +653,7 @@ function arm64Op(mutates u CodeUnit, op RoutineOp)
 		tailSymbol(symbol) then u.asm.arm64JumpSymbol(symbol)
 		callRegister(reg) then u.arm64CallRegister(arm64RoutineRegister(reg))
 		address(dst, symbol) then u.asm.arm64Address(arm64RoutineRegister(dst), symbol: symbol)
+		codeAddress(dst, symbol) then u.asm.arm64Address(arm64RoutineRegister(dst), symbol: symbol)
 		loadSymbol(dst, symbol) then u.asm.arm64LoadSymbol(arm64RoutineRegister(dst), symbol: symbol)
 		storeSymbol(symbol, src) then u.asm.arm64StoreSymbol(symbol, src: arm64RoutineRegister(src))
 		ret then u.asm.arm64Ret()

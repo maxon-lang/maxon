@@ -90,8 +90,8 @@ function emitWasmRuntime(calls EntryCalls, options RuntimeOptions, platform ast.
 	RoutineOp.trap.emit(u, a: a)
 	u.beginSection(SectionKind.routine)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtEntry))
-	RoutineOp.address(rWork, symbol: wasmStackOverflowSymbol).emit(u, a: a)
-	RoutineOp.address(rWork, symbol: wasmReallocSymbol).emit(u, a: a)
+	RoutineOp.codeAddress(rWork, symbol: wasmStackOverflowSymbol).emit(u, a: a)
+	RoutineOp.codeAddress(rWork, symbol: wasmReallocSymbol).emit(u, a: a)
 	RoutineOp.callSymbol(runMainSymbol).emit(u, a: a)
 	if count 'leaks'
 		RoutineOp.move(rArg, src: rResult).emit(u, a: a)
@@ -184,7 +184,7 @@ function wasmPointers(links LinkUnitList, places DataPlaces, plan WasmPlan, live
 		let at = try addressOfData(links, places: places, unit: word.unit, offset: word.offset) - wasmDataBase otherwise panic("link: data before its base")
 		let value = match word.reaches 'reaches'
 			data(pointer, at) gives pointedAddress(pointer, address: addressOfData(links, places: places, unit: at.unit, offset: at.offset))
-			code(named) gives plan.valueOf(named.symbol)
+			code(named) gives plan.codeIndexOf(named.symbol)
 		end 'reaches'
 		out.push(ImagePointer.make(at, rva: value))
 	end 'words'
@@ -254,11 +254,11 @@ function keepSymbols(mutates plan WasmPlan, links LinkUnitList, units LinkUnits,
 			if lookupSymbol(symbols, symbol: symbol) != mine then continue 'data'
 			let t = targetOf(defined, id: mine)
 			if t.kind != LinkTargetKind.linkData or not linkAt(links, i: t.unit).liveDataAt(t.part) then continue 'data'
-			plan.values.insert(symbol, value: addressOfData(links, places: data, unit: t.unit, offset: t.offset))
+			plan.keepData(symbol, address: addressOfData(links, places: data, unit: t.unit, offset: t.offset))
 		end 'data'
 	end 'units'
 	for special in [ir.rtSymbol(ir.Rt.rtCodeMap), ir.rtSymbol(ir.Rt.rtWaitNames), ir.rtSymbol(ir.Rt.rtCodeStart), ir.rtSymbol(ir.Rt.rtCodeEnd), ir.rtSymbol(ir.Rt.rtTraceFacts)] as ast.StringList 'special'
-		plan.values.insert(special.clone(), value: 0)
+		plan.keepData(special.clone(), address: 0)
 	end 'special'
 end 'keepSymbols'
 
@@ -318,6 +318,13 @@ function adapterBody(a Adapter) returns ByteArray
 	return body.bytes()
 end 'adapterBody'
 
+// referencedBy is what a fixup of a symbol holds: the function index of code, or the address of data.
+function referencedBy(plan WasmPlan, fixup SymbolFixup) returns Count
+	if fixup.kind == FixupKind.wasmIndex then return plan.codeIndexOf(fixup.symbol)
+	if fixup.kind == FixupKind.wasmAddress then return plan.dataAddressOf(fixup.symbol)
+	panic("link: a fixup of kind {fixup.kind.name} in a WebAssembly function names {fixup.symbol}")
+end 'referencedBy'
+
 // patchedBody is the bytes of the function at a place among a unit's, up to a code offset, with the references in them filled in:
 // each symbol's index or address, each constant of the data's address, and the type of each indirect call.
 function patchedBody(mutates plan WasmPlan, links LinkUnitList, units LinkUnits, places DataPlaces, unit Count, section Count, place Count, finish Count) returns ByteArray
@@ -331,7 +338,7 @@ function patchedBody(mutates plan WasmPlan, links LinkUnitList, units LinkUnits,
 	for j in begin.symbolFixups upto next.symbolFixups 'symbols'
 		let fixup = u.asm.symbolFixupAt(j)
 		if fixup.pos < fn.at or fixup.pos >= finish then continue 'symbols'
-		patchPaddedLeb(code, at: fixup.pos - fn.at, v: target.sum(plan.valueOf(fixup.symbol), b: fixup.addend))
+		patchPaddedLeb(code, at: fixup.pos - fn.at, v: target.sum(referencedBy(plan, fixup: fixup), b: fixup.addend))
 	end 'symbols'
 	for j in begin.dataFixups upto next.dataFixups 'data'
 		let fixup = u.asm.dataFixupAt(j)
@@ -468,8 +475,8 @@ function linkWasm(links LinkUnitList, units LinkUnits, symbols SymbolIds, define
 		let typeIndex = plan.typeOf(adapter.replaced.clone())
 		_ = plan.module.addFunction(typeIndex, localTypes: WasmTypeList.create(0), body: adapterBody(adapter), debugName: "")
 	end 'bodies'
-	let entry = plan.valueOf(ir.rtSymbol(ir.Rt.rtEntry))
-	let allocator = plan.valueOf(wasmReallocSymbol)
+	let entry = plan.codeIndexOf(ir.rtSymbol(ir.Rt.rtEntry))
+	let allocator = plan.codeIndexOf(wasmReallocSymbol)
 	if plan.signatureOf(wasmReallocSymbol).words != 4 then panic("link: {wasmReallocSymbol} takes {plan.signatureOf(wasmReallocSymbol).words} words, not the four of the allocator the host calls")
 	let runType = plan.module.internFuncType(WasmTypeList.create(0), results: singleType(WasmValType.i32))
 	let runIndex = plan.module.addFunction(runType, localTypes: WasmTypeList.create(0), body: runBody(entry), debugName: "run")

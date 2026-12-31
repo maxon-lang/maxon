@@ -397,23 +397,71 @@ test 'wasm a program is linked into a component that holds its module, which exp
 	end 'exports'
 end 'wasm a program is linked into a component that holds its module, which exports run, cabi_realloc and its memory'
 
-// wasmNamingFunction gives u a function of words, whose code takes the value of each of names, a function's index or the
-// address of data, and gives 0.
-function wasmNamingFunction(mutates u CodeUnit, symbol String, words Count, names StringArray)
+// wasmNamingFunction gives u a function of words, whose code takes the index of each function of codeNames and the address
+// of each datum of dataNames, and gives 0.
+function wasmNamingFunction(mutates u CodeUnit, symbol String, words Count, codeNames StringArray, dataNames StringArray = StringArray.create(0))
 	u.beginSection(SectionKind.compiled)
 	u.defineFunction(symbol, instance: false)
 	u.beginWasmFunction(WasmSignature.make(words, throwing: false))
-	for name in names 'names'
-		var taken = WasmBody.make()
-		let at = taken.i64ConstPadded()
-		taken.drop()
-		u.asm.addSymbolFixup(FixupKind.wasmIndex, at: target.sum(u.asm.pos(), b: at), symbol: name, addend: 0)
-		u.asm.code.append(taken.bytes())
-	end 'names'
+	for name in codeNames 'code'
+		wasmTake(u, kind: FixupKind.wasmIndex, symbol: name)
+	end 'code'
+	for name in dataNames 'data'
+		wasmTake(u, kind: FixupKind.wasmAddress, symbol: name)
+	end 'data'
 	var result = WasmBody.make()
 	result.i64Const(0)
 	u.asm.code.append(result.bytes())
 end 'wasmNamingFunction'
+
+// wasmTake writes into u the code that takes the value of symbol by a fixup of the kind, and drops it.
+function wasmTake(mutates u CodeUnit, kind FixupKind, symbol String)
+	var taken = WasmBody.make()
+	let at = taken.i64ConstPadded()
+	taken.drop()
+	u.asm.addSymbolFixup(kind, at: target.sum(u.asm.pos(), b: at), symbol: symbol, addend: 0)
+	u.asm.code.append(taken.bytes())
+end 'wasmTake'
+
+// linkNaming links a program whose entry takes each of codeNames by a code reference and each of dataNames by a data address,
+// of a unit that defines namedFunction as code, codeWord as data and interfaceTable as the table of an interface value.
+function linkNaming(codeNames StringArray, dataNames StringArray)
+	var u = CodeUnit.new()
+	var entryCode = [wasmReallocSymbol] as StringArray
+	entryCode.append(codeNames.clone())
+	wasmNamingFunction(u, symbol: ir.rtSymbol(ir.Rt.rtEntry), words: routineWords, codeNames: entryCode, dataNames: dataNames)
+	wasmNamingFunction(u, symbol: wasmReallocSymbol, words: 4, codeNames: StringArray.create(0))
+	wasmNamingFunction(u, symbol: namedFunction, words: routineWords, codeNames: StringArray.create(0))
+	u.beginSection(SectionKind.routine)
+	u.defineFunction(interfaceTable, instance: true)
+	beginTableEntry(u, a: ast.TargetArch.wasm32, signature: routineSignature())
+	RoutineOp.ret.emit(u, a: ast.TargetArch.wasm32)
+	defineCodeWord(u, symbol: codeWord, named: namedFunction, instance: false)
+	_ = linkedAlone(u, platform: ast.Target.make(ast.TargetArch.wasm32, system: ast.TargetSystem.wasi))
+end 'linkNaming'
+
+let interfaceTable = "table app::f"
+
+let dataAsCodeOption = "names-data-by-a-code-reference"
+
+let codeAsDataOption = "names-code-by-a-data-address"
+
+let tableAsDataOption = "names-an-interface-table-by-a-data-address"
+
+test 'wasm a link whose code reference names data is refused'
+	if table.startedWith(dataAsCodeOption) then linkNaming([codeWord], dataNames: StringArray.create(0))
+	table.expectPanicOfSecondRun(dataAsCodeOption, expected: "link: '{codeWord}' is named by a code reference, and takes a data address")
+end 'wasm a link whose code reference names data is refused'
+
+test 'wasm a link whose data address names code is refused'
+	if table.startedWith(codeAsDataOption) then linkNaming(StringArray.create(0), dataNames: [namedFunction])
+	table.expectPanicOfSecondRun(codeAsDataOption, expected: "link: '{namedFunction}' is named by a data address, and takes a code reference")
+end 'wasm a link whose data address names code is refused'
+
+test 'wasm a link that takes the base of an interface table as a data address is refused'
+	if table.startedWith(tableAsDataOption) then linkNaming(StringArray.create(0), dataNames: [interfaceTable])
+	table.expectPanicOfSecondRun(tableAsDataOption, expected: "link: '{interfaceTable}' is named by a data address, and takes a code reference")
+end 'wasm a link that takes the base of an interface table as a data address is refused'
 
 // wasmCodeMarker is the word before the one that names code, by which the data of a module is found.
 let wasmCodeMarker = 0x1122334455667788 as ir.Word
@@ -421,10 +469,10 @@ let wasmCodeMarker = 0x1122334455667788 as ir.Word
 test 'wasm a word of data that names code holds the function\'s index in the table, and code that only dead data names has none'
 	let entry = ir.rtSymbol(ir.Rt.rtEntry)
 	var u = CodeUnit.new()
-	wasmNamingFunction(u, symbol: entry, words: routineWords, names: [wasmReallocSymbol, codeWord, namedFunction])
-	wasmNamingFunction(u, symbol: wasmReallocSymbol, words: 4, names: StringArray.create(0))
-	wasmNamingFunction(u, symbol: unnamedFunction, words: routineWords, names: StringArray.create(0))
-	wasmNamingFunction(u, symbol: namedFunction, words: routineWords, names: StringArray.create(0))
+	wasmNamingFunction(u, symbol: entry, words: routineWords, codeNames: [wasmReallocSymbol, namedFunction], dataNames: [codeWord])
+	wasmNamingFunction(u, symbol: wasmReallocSymbol, words: 4, codeNames: StringArray.create(0))
+	wasmNamingFunction(u, symbol: unnamedFunction, words: routineWords, codeNames: StringArray.create(0))
+	wasmNamingFunction(u, symbol: namedFunction, words: routineWords, codeNames: StringArray.create(0))
 	let at = u.data.startPiece(false)
 	target.pushU64(u.data.bytes, v: ir.bitsOfWord(wasmCodeMarker))
 	pushCodePointer(u.data, symbol: namedFunction)

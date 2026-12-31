@@ -281,7 +281,7 @@ function wasmAllocBox(mutates e WasmFn, mutates u CodeUnit, p ast.Project, f ir.
 		if ty == ast.noType 'untyped'
 			e.word(0)
 		end 'untyped' else 'typed'
-			e.symbolValue(u.namedType(ty).clone(), addend: 0)
+			e.dataSymbolValue(u.namedType(ty).clone(), addend: 0)
 		end 'typed'
 		e.callSymbol(ir.rtSymbol(ir.Rt.rtAllocTyped))
 	end 'named' else 'plain'
@@ -296,7 +296,7 @@ function wasmFillBox(mutates e WasmFn, f ir.IrFunction, box ir.Reg, stores BoxSt
 		let offset = (try store.offset as FullRangeInt otherwise panic("backend: a box past memory"))
 		match store.field 'field'
 			word(value) then wasmStoreConstant(e, box: box, offset: offset, value: value)
-			address(symbol) then wasmStoreAddress(e, box: box, offset: offset, symbol: symbol)
+			codeAddress(symbol) then wasmStoreCodeAddress(e, box: box, offset: offset, symbol: symbol)
 			value(place) then wasmStoreRegister(e, f: f, box: box, offset: offset, r: try values.get(place) otherwise panic("backend: a store of a value that the box is not made from"))
 			lowBytes(place, width) then wasmStoreLowBytes(e, box: box, offset: offset, r: try values.get(place) otherwise panic("backend: a store of a value that the box is not made from"), width: width)
 		end 'field'
@@ -309,11 +309,11 @@ function wasmStoreConstant(mutates e WasmFn, box ir.Reg, offset FullRangeInt, va
 	e.body.memory(WasmMemOp.i64Store, offset: at)
 end 'wasmStoreConstant'
 
-function wasmStoreAddress(mutates e WasmFn, box ir.Reg, offset FullRangeInt, symbol String)
+function wasmStoreCodeAddress(mutates e WasmFn, box ir.Reg, offset FullRangeInt, symbol String)
 	let at = e.pushAddress(box, disp: offset)
-	e.symbolValue(symbol, addend: 0)
+	e.codeSymbolValue(symbol)
 	e.body.memory(WasmMemOp.i64Store, offset: at)
-end 'wasmStoreAddress'
+end 'wasmStoreCodeAddress'
 
 function wasmStoreRegister(mutates e WasmFn, f ir.IrFunction, box ir.Reg, offset FullRangeInt, r ir.Reg)
 	for w in 0 upto wasmKindWords(f.kindAt(r)) 'words'
@@ -822,7 +822,7 @@ end 'wasmStoreWord'
 
 // wasmGlobal pushes the address of the global of the runtime, which the entry's unit defines.
 function wasmGlobal(mutates e WasmFn, global ir.Rt)
-	e.symbolValue(ir.rtSymbol(global), addend: 0)
+	e.dataSymbolValue(ir.rtSymbol(global), addend: 0)
 end 'wasmGlobal'
 
 function wasmLoadGlobal(mutates e WasmFn, x ir.Instr)
@@ -914,7 +914,7 @@ end 'wasmCompareExchange'
 
 // wasmTally adds one to the word of a counter.
 function wasmTally(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
-	e.symbolValue(ir.tallyCounter(f, x: x), addend: try ir.tallyIndex(x) * wordBytes otherwise panic("backend: a counter's word past memory"))
+	e.dataSymbolValue(ir.tallyCounter(f, x: x), addend: try ir.tallyIndex(x) * wordBytes otherwise panic("backend: a counter's word past memory"))
 	e.body.localSet(e.tempC)
 	let at = e.pushAddressOf(e.tempC, disp: 0)
 	e.loadWordOfLocal(e.tempC, disp: 0)
@@ -1523,7 +1523,7 @@ function wasmVecMatchMask(mutates e WasmFn, p ast.Project, f ir.IrFunction, x ir
 end 'wasmVecMatchMask'
 
 function wasmDatum(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
-	e.symbolValue(f.datumAt(ir.datumItem(x)).symbol, addend: 0)
+	e.dataSymbolValue(f.datumAt(ir.datumItem(x)).symbol, addend: 0)
 	e.set(x.dst)
 end 'wasmDatum'
 
@@ -1702,7 +1702,7 @@ function wasmIsType(mutates e WasmFn, mutates u CodeUnit, f ir.IrFunction, x ir.
 	wasmEntryIndex(e, iface: ir.isTypeSrc(x), entry: tableTypeEntry)
 	e.callIndirect(routineSignature())
 	e.body.drop()
-	e.symbolValue(u.namedType(ir.isTypeTy(f, x: x)).clone(), addend: 0)
+	e.dataSymbolValue(u.namedType(ir.isTypeTy(f, x: x)).clone(), addend: 0)
 	e.body.i64Eq()
 	e.body.i64ExtendI32U()
 	e.set(x.dst)
@@ -1791,7 +1791,7 @@ end 'wasmCallWithClosure'
 
 // wasmStaticBox gives the box in the data of a function value that captures nothing and runs the code that code names.
 function wasmStaticBox(mutates e WasmFn, mutates u CodeUnit, x ir.Instr, code String)
-	e.symbolValue(u.defineStaticBox(code), addend: 0)
+	e.dataSymbolValue(u.defineStaticBox(code), addend: 0)
 	e.set(x.dst)
 end 'wasmStaticBox'
 
@@ -1844,7 +1844,7 @@ function wasmBodyAddress(mutates e WasmFn, f ir.IrFunction, x ir.Instr, symbol S
 		e.body.unreachable()
 		return
 	end 'behaviour'
-	e.symbolValue(bodySymbol(symbol, f: f, index: index), addend: 0)
+	e.codeSymbolValue(bodySymbol(symbol, f: f, index: index))
 	e.set(x.dst)
 end 'wasmBodyAddress'
 
@@ -2385,6 +2385,6 @@ function wasmCallCode(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 end 'wasmCallCode'
 
 function wasmCodeAddress(mutates e WasmFn, p ast.Project, ms ast.ModuleState, f ir.IrFunction, x ir.Instr)
-	e.symbolValue(ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: ir.codeAddressCallee(f, x: x)), addend: 0)
+	e.codeSymbolValue(ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: ir.codeAddressCallee(f, x: x)))
 	e.set(x.dst)
 end 'wasmCodeAddress'
