@@ -210,12 +210,12 @@ extension Machine
 	// waits on where its thread began the wait, whatever the process has done with their numbers since (Watched); one that looks its
 	// numbers up anew asks numbered. The objects take the clock and the thread's signals in first, so that the call sees what its file holds by then, and a queue
 	// reports expiries in the order in which they came, also where the call goes on to wait.
-	function fileNamed(mutates self, fd Count, call SystemCall, args Words) returns Opened
+	function fileNamed(mutates self, fd Count, call SystemCall, args Words, pathAllowed bool = false) returns Opened
 		self.looksAtFiles()
 		if let held = try thread.heldFile(fd) 'held'
 			return Opened.file(held)
 		end 'held'
-		return match consumes self.numbered(fd, call: call, args: args) 'number'
+		return match consumes self.numbered(fd, call: call, args: args, pathAllowed: pathAllowed) 'number'
 			file(at) gives Opened.file(at)
 			closed gives Opened.refused(failure(linuxEbadf))
 			unknown(outcome) gives Opened.refused(outcome)
@@ -245,7 +245,7 @@ extension Machine
 
 	// numbered is what a number that a call names is now, which the oracle badDescriptor is told of (numbers.maxon). A number past the most of
 	// fds Linux numbers is closed as well, but was never open to be closed. A probe can enumerate the table without naming an unknown file.
-	function numbered(mutates self, fd Count, call SystemCall, args Words) returns Numbered
+	function numbered(mutates self, fd Count, call SystemCall, args Words, pathAllowed bool = false) returns Numbered
 		if fd >= fileLimitHard then return Numbered.closed
 		let asks = asksOf(call).holds(args)
 		if call == SystemCall.close and process.fds.sweepFrom.reaches(fd) and not process.fds.isOpen(fd) 'sweep'
@@ -268,6 +268,7 @@ extension Machine
 			memory.races.numberUsed(processAt, number: fd, closes: closes)
 			if closes and self.inC() then memory.races.numberMissed(processAt, number: fd, asks: true)
 		end 'uses'
+		if not pathAllowed and (system.files.file(found.file).kept and onlyPath) != 0 then return Numbered.closed
 		return Numbered.file(found.file)
 	end 'numbered'
 
@@ -434,7 +435,7 @@ extension Machine
 	// closeCall is close(fd): the number is free, and its open file is closed where nothing else refers to it.
 	function closeCall(mutates self, args Words) returns SyscallOutcome
 		let fd = argumentAt(args, at: 0)
-		return match consumes self.fileNamed(fd, call: SystemCall.close, args: args) 'fd'
+		return match consumes self.fileNamed(fd, call: SystemCall.close, args: args, pathAllowed: true) 'fd'
 			refused(outcome) gives outcome
 			file(at) gives self.closed(fd, file: at)
 		end 'fd'
@@ -479,7 +480,7 @@ extension Machine
 		let flags = argumentAt(args, at: 2) and intArgumentMask
 		if (flags and not linuxOpenCloseOnExec) != 0 or from == to then return failure(linuxEinval)
 		if to >= table.itemAt(process.limits, at: limitsOfFiles) then return failure(linuxEbadf)
-		return match consumes self.fileNamed(from, call: SystemCall.dup3, args: args) 'from'
+		return match consumes self.fileNamed(from, call: SystemCall.dup3, args: args, pathAllowed: true) 'from'
 			refused(outcome) gives outcome
 			file(at) gives self.placed(at, number: to, flags: flags)
 		end 'from'
@@ -506,7 +507,7 @@ extension Machine
 	// fstatCall is fstat(fd, stat).
 	function fstatCall(mutates self, args Words) returns SyscallOutcome
 		let fd = argumentAt(args, at: 0)
-		return match consumes self.fileNamed(fd, call: SystemCall.fstat, args: args) 'fd'
+		return match consumes self.fileNamed(fd, call: SystemCall.fstat, args: args, pathAllowed: true) 'fd'
 			refused(outcome) gives outcome
 			file(at) gives self.statusOf(fd, file: at, address: argumentAt(args, at: 1))
 		end 'fd'
@@ -524,7 +525,7 @@ extension Machine
 	// fstatfsCall is fstatfs(fd, statfs), whose room is the model's own but in /proc, which has none.
 	function fstatfsCall(mutates self, args Words) returns SyscallOutcome
 		let fd = argumentAt(args, at: 0) and intArgumentMask
-		return match consumes self.fileNamed(fd, call: SystemCall.fstatfs, args: args) 'fd'
+		return match consumes self.fileNamed(fd, call: SystemCall.fstatfs, args: args, pathAllowed: true) 'fd'
 			refused(outcome) gives outcome
 			file(at) gives self.fileSystemOf(fd, file: at, address: argumentAt(args, at: 1))
 		end 'fd'
@@ -547,7 +548,7 @@ extension Machine
 	// file has, one more fd of that, and the seals of a file of memory.
 	function fcntlCall(mutates self, args Words) returns SyscallOutcome
 		let fd = argumentAt(args, at: 0)
-		return match consumes self.fileNamed(fd, call: SystemCall.fcntl, args: args) 'fd'
+		return match consumes self.fileNamed(fd, call: SystemCall.fcntl, args: args, pathAllowed: true) 'fd'
 			refused(outcome) gives outcome
 			file(at) gives self.fcntlOf(fd, file: at, command: argumentAt(args, at: 1), argument: argumentAt(args, at: 2))
 		end 'fd'
@@ -560,11 +561,12 @@ extension Machine
 			process.fds.put(fd, descriptor: Descriptor.make(file, closeOnExec: (argument and linuxFdCloseOnExec) != 0))
 			return SyscallOutcome.returned(0)
 		end 'closeOnExec'
+		if command == linuxFcntlDupCloseOnExec then return self.duplicated(file, from: argument)
+		if (system.files.file(file).kept and onlyPath) != 0 then return failure(linuxEbadf)
 		if command == linuxFcntlSetFlags 'status'
 			system.files.setFlags(file, flags: argument)
 			return SyscallOutcome.returned(0)
 		end 'status'
-		if command == linuxFcntlDupCloseOnExec then return self.duplicated(file, from: argument)
 		if command == linuxFcntlAddSeals or command == linuxFcntlGetSeals then return self.sealed(file, command: command, argument: argument and intArgumentMask)
 		return gapOf(casewords.GapKind.files, what: "fcntl of the command {command}")
 	end 'fcntlOf'

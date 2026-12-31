@@ -172,9 +172,7 @@ type FileTime
 end 'FileTime'
 
 // A MachineNode is a file, a directory, a symbolic link or a junction: a file's bytes, a link's target and what it was made for,
-// its permission bits, and a directory's names and the nodes they name, in the order they were made. parent is the directory that
-// holds it, 0 for the root and for a node no name holds any longer, which an open file may still write and a process may still work
-// in; removedFrom is then the directory that held it, which `..` leads to.
+// its permission bits, and a directory's names and their entries, in the order they were made.
 // A directory is open where the program may change it. A closed directory is exact where the machine holds the names it lists
 // and no other, and lacks the names that the machine is known not to hold in it.
 type MachineNode
@@ -186,8 +184,7 @@ type MachineNode
 	var open as bool
 	var exact as bool
 	var lacks as ast.StringList
-	var parent as Count
-	var removedFrom as Count
+	var volume as Count
 	var names as ast.StringList
 	var entries as project.CountList
 	var accessed as FileTime
@@ -195,16 +192,30 @@ type MachineNode
 	var created as FileTime
 
 	static function make(kind NodeKind, permissions Count, open bool, at FileTime) returns MachineNode
-		return MachineNode{kind: kind, bytes: ByteArray.create(0), target: "", leads: LinkLead.unheld, permissions: permissions, open: open, exact: false, lacks: ast.StringList.create(0), parent: 0, removedFrom: 0, names: ast.StringList.create(0), entries: project.CountList.create(0), accessed: at.clone(), modified: at.clone(), created: at.clone()}
+		return MachineNode{kind: kind, bytes: ByteArray.create(0), target: "", leads: LinkLead.unheld, permissions: permissions, open: open, exact: false, lacks: ast.StringList.create(0), volume: 0, names: ast.StringList.create(0), entries: project.CountList.create(0), accessed: at.clone(), modified: at.clone(), created: at.clone()}
 	end 'make'
 end 'MachineNode'
 
 typealias MachineNodes = Array with MachineNode
 
-// MachineFiles are the machine's nodes by their row from 1, the root first; row 0 is no node. A row is never reused, so an open
-// file's row stays its file after the last name of it is gone.
+// Hard links share a node but each name can move or disappear independently. A removed directory keeps the parent that
+// `..` leads to for a process still working there.
+type MachineEntry
+	var identity as Count
+	var parent as Count
+	var removedFrom as Count
+
+	static function make(identity Count) returns MachineEntry
+		return MachineEntry{identity: identity, parent: 0, removedFrom: 0}
+	end 'make'
+end 'MachineEntry'
+
+typealias MachineEntries = Array with MachineEntry
+
+// Paths and handles hold entry rows. Neither entry nor node rows are reused, so an open file survives unlinking every name.
 type MachineFiles
 	var nodes as MachineNodes
+	var places as MachineEntries
 	var system as ast.TargetSystem
 	var root as Count
 	var working as Count
@@ -220,8 +231,8 @@ type MachineFiles
 		let executable = windowsExecutableName if windows else posixExecutableName
 		let temporary = windowsTemporaryName if windows else posixTemporaryName
 		let working = windowsWorkingName if windows else posixWorkingName
-		var made = MachineFiles{nodes: MachineNodes.create(0), system: system, root: 0, working: 0, rootText: rootText.clone(), temporaryText: "{rootText}{temporary}", executableText: "{rootText}{executableDirectoryName}{separator}{executable}"}
-		made.nodes.push(MachineNode.make(NodeKind.directory, permissions: 0, open: false, at: imageTime()))
+		var made = MachineFiles{nodes: MachineNodes.create(0), places: MachineEntries.create(0), system: system, root: 0, working: 0, rootText: rootText.clone(), temporaryText: "{rootText}{temporary}", executableText: "{rootText}{executableDirectoryName}{separator}{executable}"}
+		_ = made.add(MachineNode.make(NodeKind.directory, permissions: 0, open: false, at: imageTime()), directory: 0)
 		let root = made.addImage(0, name: "", kind: NodeKind.directory, open: false)
 		made.root = root
 		_ = made.addImage(made.root, name: temporary, kind: NodeKind.directory, open: true)
@@ -268,13 +279,22 @@ type MachineFiles
 		end 'system'
 	end 'textTooLong'
 
+	function nameAt(n Count) returns borrowed MachineEntry
+		return try places.get(n) otherwise panic("interp: no entry {n} of the machine's files")
+	end 'nameAt'
+
+	function sameFile(n Count, other Count) returns bool
+		return self.nameAt(n).identity == self.nameAt(other).identity
+	end 'sameFile'
+
 	function nodeAt(n Count) returns borrowed MachineNode
-		return try nodes.get(n) otherwise panic("interp: no node {n} of the machine's files")
+		let identity = self.nameAt(n).identity
+		return try nodes.get(identity) otherwise panic("interp: no node {identity} of the machine's files")
 	end 'nodeAt'
 
 	// addImage makes a node of the image, at the calendar's first second, in a directory under a name: the root has neither.
 	function addImage(mutates self, directory Count, name String, kind NodeKind, open bool) returns Count
-		let n = self.add(MachineNode.make(kind, permissions: madePermissions(kind, executable: false, system: system), open: open, at: imageTime()))
+		let n = self.add(MachineNode.make(kind, permissions: madePermissions(kind, executable: false, system: system), open: open, at: imageTime()), directory: directory)
 		if directory != 0 then self.attach(directory, name: name, n: n)
 		return n
 	end 'addImage'
@@ -284,27 +304,35 @@ type MachineFiles
 		self.nodeAt(n).bytes = text.toByteArray()
 	end 'addImageFile'
 
-	function add(mutates self, consumes node MachineNode) returns Count
-		let n = nodes.count()
+	function add(mutates self, consumes node MachineNode, directory Count) returns Count
+		let identity = nodes.count()
 		nodes.push(node)
+		let n = self.addName(identity)
+		if directory != 0 then self.nodeAt(n).volume = self.nodeAt(directory).volume
 		return n
 	end 'add'
+
+	function addName(mutates self, identity Count) returns Count
+		let n = places.count()
+		places.push(MachineEntry.make(identity))
+		return n
+	end 'addName'
 
 	// attach names a node in a directory.
 	function attach(mutates self, directory Count, name String, n Count)
 		self.nodeAt(directory).names.push(name.clone())
 		self.nodeAt(directory).entries.push(n)
-		self.nodeAt(n).parent = directory
+		self.nameAt(n).parent = directory
 	end 'attach'
 
 	// detach takes the name of a node out of the directory that holds it.
 	function detach(mutates self, n Count)
-		let directory = self.nodeAt(n).parent
+		let directory = self.nameAt(n).parent
 		let place = self.placeIn(directory, n: n)
 		_ = try self.nodeAt(directory).names.remove(place) otherwise panic("interp: no name {place} of a directory")
 		_ = try self.nodeAt(directory).entries.remove(place) otherwise panic("interp: no entry {place} of a directory")
-		self.nodeAt(n).parent = 0
-		self.nodeAt(n).removedFrom = directory
+		self.nameAt(n).parent = 0
+		self.nameAt(n).removedFrom = directory
 	end 'detach'
 
 	function placeIn(directory Count, n Count) returns Count
@@ -360,9 +388,9 @@ type MachineFiles
 
 	// above is the directory that holds a node, or that held it last.
 	function above(n Count) returns Count
-		let parent = self.nodeAt(n).parent
+		let parent = self.nameAt(n).parent
 		if parent != 0 then return parent
-		return self.nodeAt(n).removedFrom
+		return self.nameAt(n).removedFrom
 	end 'above'
 
 	// changeable is whether the program may change a node: whether the directory that holds it, or held it last, is open. Windows
@@ -376,7 +404,7 @@ type MachineFiles
 
 	// removed is whether no directory holds a node any more, which the root never does.
 	function removed(n Count) returns bool
-		return n != root and self.nodeAt(n).parent == 0
+		return n != root and self.nameAt(n).parent == 0
 	end 'removed'
 
 	// within is whether a node is the directory or one of the nodes under it.
@@ -384,19 +412,18 @@ type MachineFiles
 		var at = n
 		while at != 0 'up'
 			if at == directory then return true
-			at = self.nodeAt(at).parent
+			at = self.nameAt(at).parent
 		end 'up'
 		return false
 	end 'within'
 
-	// physicalPath is the one path of a node that a name holds, from the root, as the system names an open handle's file: on Windows
-	// in GetFinalPathNameByHandleW's extended spelling.
+	// Each hard link has its own path from the root. Windows reports it in GetFinalPathNameByHandleW's extended spelling.
 	function physicalPath(n Count) returns String
 		let windows = self.windowsMachine()
 		var path = ""
 		var at = n
 		while at != root 'up'
-			let directory = self.nodeAt(at).parent
+			let directory = self.nameAt(at).parent
 			let name = try self.nodeAt(directory).names.get(self.placeIn(directory, n: at)) otherwise panic("interp: no name of a node in its directory")
 			path = "{name}{path}" if path == "" else "{name}{windowsSeparator if windows else posixSeparator}{path}"
 			at = directory
@@ -415,7 +442,7 @@ type MachineFiles
 
 	// make makes a node of a kind in an open directory under a name, at a time, which the directory was written at.
 	function make(mutates self, directory Count, name String, kind NodeKind, executable bool, at FileTime) returns Count
-		let n = self.add(MachineNode.make(kind, permissions: madePermissions(kind, executable: executable, system: system), open: kind == NodeKind.directory, at: at))
+		let n = self.add(MachineNode.make(kind, permissions: madePermissions(kind, executable: executable, system: system), open: kind == NodeKind.directory, at: at), directory: directory)
 		self.attach(directory, name: name, n: n)
 		self.nodeAt(directory).modified = at.clone()
 		return n
@@ -469,15 +496,15 @@ type MachineFiles
 		if self.within(second, directory: moving) or self.within(first, directory: returning) then panic("interp: an exchange that would put a directory inside itself")
 		try self.nodeAt(first).entries.set(firstPlace, value: returning) otherwise panic("interp: no entry {firstPlace} of a directory")
 		try self.nodeAt(second).entries.set(secondPlace, value: moving) otherwise panic("interp: no entry {secondPlace} of a directory")
-		self.nodeAt(returning).parent = first
-		self.nodeAt(moving).parent = second
+		self.nameAt(returning).parent = first
+		self.nameAt(moving).parent = second
 		self.nodeAt(first).modified = at.clone()
 		self.nodeAt(second).modified = at.clone()
 	end 'exchanged'
 
 	// remove takes a node's name out of its directory, which was written at a time.
 	function remove(mutates self, n Count, at FileTime)
-		let directory = self.nodeAt(n).parent
+		let directory = self.nameAt(n).parent
 		self.detach(n)
 		self.nodeAt(directory).modified = at.clone()
 	end 'remove'
@@ -1307,7 +1334,7 @@ end 'movedToName'
 function movedOnto(mutates vm Vm, row String, s Count, d Count, separated bool, replace bool) returns CallAnswer throws Halt
 	if not replace then return CallAnswer.refused(Refusal.exists)
 	if separated and not vm.machine.files.isDirectory(s) and (vm.machine.files.linuxMachine() or not vm.machine.files.isDirectory(d)) then return CallAnswer.refused(Refusal.notDirectory)
-	if d == s then return CallAnswer.done
+	if vm.machine.files.sameFile(d, other: s) then return CallAnswer.done
 	try nestedRefusal(vm.machine.files, source: s, dest: d) otherwise (refusal) 'refused'
 		return CallAnswer.refused(refusal)
 	end 'refused'
@@ -1316,7 +1343,7 @@ function movedOnto(mutates vm Vm, row String, s Count, d Count, separated bool, 
 	try replacing(vm.machine.files, source: s, dest: d) otherwise (refusal) 'refused'
 		return CallAnswer.refused(refusal)
 	end 'refused'
-	let into = vm.machine.files.nodeAt(d).parent
+	let into = vm.machine.files.nameAt(d).parent
 	let place = vm.machine.files.placeIn(into, n: d)
 	let name = (try vm.machine.files.nodeAt(into).names.get(place) otherwise panic("interp: no name {place} of a directory")).clone()
 	try movedInto(vm, source: s, directory: into, name: name, replaced: Displaced.node(d)) otherwise (refusal) 'refused'

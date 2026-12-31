@@ -301,6 +301,17 @@ type Node
 		return (bits and wanted) == wanted
 	end 'allows'
 
+	function privilegeBits() returns Count
+		let mask = setUserIdBit or setGroupIdBit if (permissions and groupExecuteBit) != 0 else setUserIdBit
+		return permissions and mask
+	end 'privilegeBits'
+
+	// The model runs unprivileged with fs.protected_hardlinks enabled (may_linkat).
+	function allowsHardLink() returns bool
+		if owner == modelUserId then return true
+		return body.typeBits() == linuxModeRegular and self.privilegeBits() == 0 and self.allows(mayRead or mayWrite)
+	end 'allowsHardLink'
+
 	// isGone is whether no name leads to it and nothing holds it (iput_final).
 	function isGone() returns bool
 		return links == 0 and holders == 0
@@ -829,7 +840,7 @@ type Tree
 		let slot = at as ElementIndex
 		if slot >= nodes.count() then panic("model: a file that the run has not made")
 		let had = nodes.get(slot).permissions
-		let lost = setUserIdBit or setGroupIdBit if (had and groupExecuteBit) != 0 else setUserIdBit
+		let lost = nodes.get(slot).privilegeBits()
 		nodes.get(slot).permissions = had and not lost
 	end 'losesPrivileges'
 

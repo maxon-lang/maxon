@@ -50,6 +50,8 @@
 
 	let fileInformationRename = 10 as Count
 
+	let fileInformationLink = 11 as Count
+
 	let fileInformationDisposition = 13 as Count
 
 	let fileInformationDispositionEx = 64 as Count
@@ -503,28 +505,30 @@
 	// sameFileHandles is whether two open handles are of one file.
 	function sameFileHandles(first Count, second Count) returns bool
 		if first == second then return true
-		let one = __Raw.frameBuffer(fileIdentityBytes)
-		let two = __Raw.frameBuffer(fileIdentityBytes)
-		return logFileIdentity(first, identity: one) == 0 and logFileIdentity(second, identity: two) == 0 and sameIdentity(one, second: two)
+		let (same, _) = compareFileHandles(first, second: second)
+		return same
 	end 'sameFileHandles'
 
 	function renamedTo(handle Count, root Count, name String) returns Count
 		let wide = wideOf(name)
-		let units = wideLength(wide)
-		var status = ntStatusNameTooLong
-		if units <= ntNameUnitsMost 'fits'
-			let bytes = units * wideUnitBytes
-			let length = renameInformationBytes + bytes
-			let information = allocUncounted(length)
-			__Raw.storeWord(information, offset: renameRootOffset, value: root)
-			__Raw.storeWord32(information, offset: renameNameLengthOffset, value: bytes)
-			copyBytes(wide, target: __Raw.wrappingAdd(information, right: renameNameOffset), count: bytes)
-			status = setInformation(handle, information: information, length: length, class: fileInformationRename)
-			freeUncounted(information)
-		end 'fits'
+		let status = setEntryName(handle, root: root, wide: wide, units: wideLength(wide), class: fileInformationRename)
 		freeUncounted(wide)
 		return status
 	end 'renamedTo'
+
+	// FILE_LINK_INFORMATION and FILE_RENAME_INFORMATION share a layout. ReplaceIfExists stays zero.
+	function setEntryName(handle Count, root Count, wide Count, units Count, class Count) returns Count
+		if units > ntNameUnitsMost then return ntStatusNameTooLong
+		let bytes = units * wideUnitBytes
+		let length = renameInformationBytes + bytes
+		let information = allocUncounted(length)
+		__Raw.storeWord(information, offset: renameRootOffset, value: root)
+		__Raw.storeWord32(information, offset: renameNameLengthOffset, value: bytes)
+		copyBytes(wide, target: __Raw.wrappingAdd(information, right: renameNameOffset), count: bytes)
+		let status = setInformation(handle, information: information, length: length, class: class)
+		freeUncounted(information)
+		return status
+	end 'setEntryName'
 
 	// Windows has no call that has two entries change places.
 	function atExchange(directory Count, name String, other Count, otherName String, errorAddress Count)
@@ -563,9 +567,9 @@
 	// newLinkName is ntPathOf of the path that a new link is asked for at, whose name the caller frees with freeUncounted.
 	// Where the path is none for a link it ends the entry with why and throws. A name that a separator follows is none, as
 	// POSIX's symlinkat answers, where Windows would make a directory link of it.
-	function newLinkName(path String, errorAddress Count) returns (Count, Count) throws Miss
+	function newLinkName(path String, errorAddress Count, occupied Count = heldAlreadyExists, missing Count = heldNotFound) returns (Count, Count) throws Miss
 		if endsInSeparator(path) 'separated'
-			failWith(errorAddress, errorCase: heldAlreadyExists if osEntryExists(path) else heldNotFound)
+			failWith(errorAddress, errorCase: occupied if osEntryExists(path) else missing)
 			throw Miss.notFound
 		end 'separated'
 		let wide = widePathOf(path)
@@ -574,9 +578,26 @@
 			return named
 		end 'resolved'
 		freeUncounted(wide)
-		failWith(errorAddress, errorCase: heldNotFound)
+		failWith(errorAddress, errorCase: missing)
 		throw Miss.notFound
 	end 'newLinkName'
+
+	function osCreateHardLink(path String, existing String, errorAddress Count)
+		let file = try openForIdentity(existing, errorAddress: errorAddress, table: hardLinkFailures()) otherwise return
+		let information = __Raw.frameBuffer(standardInformationBytes)
+		let win32 = standardInformation(file, information: information)
+		if win32 != 0 'refused'
+			endWithError(errorAddress, osError: win32, table: hardLinkFailures())
+		end 'refused' else if __Raw.loadByte(information, offset: standardDirectoryOffset) != 0 'directory'
+			failWith(errorAddress, errorCase: hardLinkIsDirectory)
+		end 'directory' else if let link = try newLinkName(path, errorAddress: errorAddress, occupied: hardLinkAlreadyExists, missing: hardLinkNotFound) 'placed'
+			let (name, units) = link
+			let status = setEntryName(file, root: 0, wide: name, units: units, class: fileInformationLink)
+			freeUncounted(name)
+			endWithStatus(errorAddress, status: status, errorCase: hardLinkStatusFailureOf(status))
+		end 'placed'
+		_ = closeFileHandle(file, writes: false)
+	end 'osCreateHardLink'
 
 	// osCreateJunction makes a junction to the directory that a full path names, as `mklink /J` does: a directory that carries
 	// the mount point's reparse data (linkedAt), whose name the system reads as it stands, so `.`, `..` and `/` are resolved

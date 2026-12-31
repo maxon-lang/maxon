@@ -390,7 +390,7 @@ function entryFileLock(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let row = handleArg(vm, f: f, x: x)
 	if vm.machine.locks.heldBy(vm.pid, handle: row) != LockHold.none then panic("interp: a handle that holds a lock of its file takes another")
 	let exclusive = argNum(vm, f: f, x: x, i: lockExclusiveArg) != 0
-	let node = vm.files.rowAt(row).node
+	let node = vm.machine.files.nameAt(vm.files.rowAt(row).node).identity
 	if not vm.machine.locks.conflicts(node, process: vm.pid, handle: row, exclusive: exclusive).kept() 'taken'
 		vm.machine.locks.take(vm.pid, handle: row, node: node, exclusive: exclusive)
 		vm.files.rowAt(row).asks = LockHold.none
@@ -452,13 +452,11 @@ function lockWaitOutside(vm Vm, t Count) returns bool
 	let row = vm.threadAt(t).parkSubject
 	let asks = vm.files.rowAt(row).asks
 	if asks == LockHold.none then panic("interp: a thread waits for a lock that its handle does not ask for")
-	let node = vm.files.rowAt(row).node
+	let node = vm.machine.files.nameAt(vm.files.rowAt(row).node).identity
 	return vm.machine.locks.conflicts(node, process: vm.pid, handle: row, exclusive: asks == LockHold.exclusive).outsideOnly()
 end 'lockWaitOutside'
 
-// entryDirectoryResolve is the physical path of the file or directory at a path (the runtime's directoryResolve): its one path
-// from the root, each link followed and `.` and `..` taken as the walk takes them. Linux makes a relative path whole with the
-// working directory's path before it walks it, which a removed directory has not.
+// Linux makes a relative path absolute before the walk. A removed working directory has no path for that step.
 function entryDirectoryResolve(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let path = try bytesPathArg(vm, f: f, x: x, index: 0)
 	var reach = Reach.refused(Refusal.noEntry)

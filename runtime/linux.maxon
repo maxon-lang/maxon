@@ -839,15 +839,32 @@
 	// Each of these does both, and FUSE, 9p, the network's and /proc need not. Nor does overlayfs, whose files may have the identities of its
 	// layers' files: two btrfs subvolumes as its layers give two files one, and fstatfs shows no layer.
 	function fileSystemKnown(fd Count) returns bool
+		let kind = try fileSystemType(fd) otherwise return false
+		return kind == linuxExtMagic or kind == linuxXfsMagic or kind == linuxBtrfsMagic or kind == linuxTmpfsMagic or kind == linuxF2fsMagic
+	end 'fileSystemKnown'
+
+	function fileSystemType(fd Count) returns Count throws Miss
 		let statfs = allocUncounted(linuxStatfsBytes)
 		enterBlocking()
 		let result = syscallRetrying(linuxSysFstatfs, arg1: fd, arg2: statfs)
 		exitBlocking()
 		let kind = __Raw.loadWord(statfs, offset: linuxStatfsTypeOffset)
 		freeUncounted(statfs)
-		if failed(result) then return false
-		return kind == linuxExtMagic or kind == linuxXfsMagic or kind == linuxBtrfsMagic or kind == linuxTmpfsMagic or kind == linuxF2fsMagic
-	end 'fileSystemKnown'
+		if failed(result) then throw Miss.notFound
+		return kind
+	end 'fileSystemType'
+
+	// EPERM also covers protected_hardlinks and immutable files. Only a known lack of hard links rules those out.
+	function refusesHardLinks(cPath Count) returns bool
+		let fd = openTerminated(cPath, flags: linuxOpenIdentity, mode: 0)
+		if failed(fd) then return false
+		let kind = try fileSystemType(fd) otherwise 'unknown'
+			_ = closeFileHandle(fd, writes: false)
+			return false
+		end 'unknown'
+		_ = closeFileHandle(fd, writes: false)
+		return kind == linuxMsdosMagic or kind == linuxExfatMagic
+	end 'refusesHardLinks'
 
 	// writeFile replaces a file with bytes at an address, as Go's os.WriteFile does, and gives the errno that stopped it, the
 	// write's or else the close's, or 0. The mode applies to a file that it creates; one that is there keeps its own. It is a
@@ -885,8 +902,8 @@
 		return syscallRetrying(linuxSysMkdirat, arg1: directory, arg2: cPath, arg3: mode)
 	end 'makeDirectoryAt'
 
-	function hardLink(oldPath Count, newPath Count) returns Count
-		return syscallRetrying(linuxSysLinkat, arg1: atCwd(), arg2: oldPath, arg3: atCwd(), arg4: newPath, arg5: noFlags)
+	function hardLink(oldPath Count, newPath Count, followLinks bool = false) returns Count
+		return syscallRetrying(linuxSysLinkat, arg1: atCwd(), arg2: oldPath, arg3: atCwd(), arg4: newPath, arg5: linuxAtSymlinkFollow if followLinks else noFlags)
 	end 'hardLink'
 
 	function makeLinkAt(cTarget Count, directory Count, cPath Count) returns Count

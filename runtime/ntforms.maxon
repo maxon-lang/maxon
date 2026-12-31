@@ -77,31 +77,39 @@ function createStatusFailureOf(status Count) returns Count
 	return takingStatusFailureOf(status)
 end 'createStatusFailureOf'
 
-// lacksReparsePoints is whether an NTSTATUS refuses a request about a reparse point since the file system has none, which holds
-// no link then: [MS-FSA] 2.1.5.10 has a file system that does not implement the request fail it with
-// STATUS_INVALID_DEVICE_REQUEST, and [MS-SMB2] 3.3.5.15 a server that does not take it with STATUS_NOT_SUPPORTED.
-function lacksReparsePoints(status Count) returns bool
+function unsupportedStatus(status Count) returns bool
 	return status == ntStatusInvalidDeviceRequest or status == ntStatusNotSupported
-end 'lacksReparsePoints'
+end 'unsupportedStatus'
 
-// The Win32 errors that the system makes of the two statuses of lacksReparsePoints: ERROR_INVALID_FUNCTION and
+// The Win32 errors that the system makes of the two statuses of unsupportedStatus: ERROR_INVALID_FUNCTION and
 // ERROR_NOT_SUPPORTED.
 let win32InvalidFunction = 1 as Count
 
 let win32NotSupported = 50 as Count
 
-// lacksReparsePointsByWin32 is lacksReparsePoints of the error of a Win32 call.
-function lacksReparsePointsByWin32(win32 Count) returns bool
+// unsupportedByWin32 is unsupportedStatus of the error of a Win32 call.
+function unsupportedByWin32(win32 Count) returns bool
 	return win32 == win32InvalidFunction or win32 == win32NotSupported
-end 'lacksReparsePointsByWin32'
+end 'unsupportedByWin32'
 
 // A file among the directories that a path of Link.create passes through is a path that is not there, and a file system
 // without reparse points refuses the request itself.
 function createLinkStatusFailureOf(status Count) returns Count
 	if status == ntStatusNotADirectory then return heldNotFound
-	if lacksReparsePoints(status) then return heldUnsupported
+	if unsupportedStatus(status) then return heldUnsupported
 	return createStatusFailureOf(status)
 end 'createLinkStatusFailureOf'
+
+function hardLinkStatusFailureOf(status Count) returns Count
+	if status == ntStatusNotSameDevice then return hardLinkOtherVolume
+	let failure = createLinkStatusFailureOf(status)
+	if failure == heldNotFound then return hardLinkNotFound
+	if failure == heldAccessDenied then return hardLinkAccessDenied
+	if failure == heldAlreadyExists then return hardLinkAlreadyExists
+	if failure == heldUnsupported then return hardLinkUnsupported
+	if failure == heldNotPermitted then return hardLinkNotPermitted
+	return hardLinkFailed
+end 'hardLinkStatusFailureOf'
 
 // The refusals of a move that the system or the file system cannot make in one step, and nothing has moved.
 function renameStatusFailureOf(status Count) returns Count

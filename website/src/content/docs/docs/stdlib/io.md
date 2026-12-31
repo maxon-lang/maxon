@@ -8,7 +8,7 @@ sidebar:
 
 ## File
 
-`File` reads, writes, renames, deletes and inspects files. Every method is static and takes a
+`File` reads, writes, renames, links, deletes and inspects files. Every method is static and takes a
 [FilePath](#filepath). On Windows a path of any length works, past the legacy 260-unit limit included, and `CONOUT$`
 and `CONIN$` (or `CON`) are the console, written and read as UTF-8 as standard output and standard input are ([Console](#console)).
 
@@ -24,14 +24,26 @@ and `CONIN$` (or `CON`) are the console, written and read as UTF-8 as standard o
 | `File.writeBinary(path FilePath, content ArrayView with Byte, mode FilePermission = .normal)` | — | `FileWriteError` | Create or truncate, then write. A `ByteArray` is given as a whole view, and a slice of one writes just that slice. |
 | `File.replace(path FilePath, content ArrayView with Byte, guarantee FileGuarantee, sweep BesideSweep)` | — | `FileReplaceError` | Create a missing file or replace an existing file in one rename. Choose [atomic or durable replacement](#fileguarantee), and say [who removes](#besidesweep) the files that ended writers left beside it. |
 | `File.exists(path FilePath)` | `bool` | — | True when a file or a directory exists at `path`. A link is followed, as Go's `os.Stat` follows it: one whose target is gone is false, and `File.linkMode` asks about the link itself. |
-| `File.delete(path FilePath)` | — | `FileDeleteError` | Delete a file. A link of any kind, one to a directory, a junction and one whose target is gone among them, is `isLink` and stays with what it leads to: [`Link.delete`](#link) deletes it. A directory is `isDirectory`, and so is, on Windows, a folder that a volume is mounted in, which no delete removes. A path that ends in a separator (`a/`, on Windows also `a\`) names the directory it leads to, never the file or the link before the separator, and nothing is deleted: a directory there, through a link or a junction too, is `isDirectory`; after a file, a link to one or a link whose target is gone nothing is at the path as spelled (`notFound`), so take the separator off to name the entry. Linux and macOS have no call that deletes a file and no link, so there a link that another program puts at `path` as the call looks at it is deleted, and never what it leads to. On Windows an executable that a process runs, or ran a moment ago, is `busy`: Windows releases an ended process's image a moment after the process's end, with no signal of it, so `Directory.removeTree(path, waitForBusy:)` removes one that has just run. |
+| `File.delete(path FilePath)` | — | `FileDeleteError` | Remove one name of a file, leaving its other hard links intact. A symbolic link, even a dangling one, or a junction gives `isLink` and stays in place. Use [`Link.delete`](#link) to remove it. A directory is `isDirectory`, and so is, on Windows, a folder that a volume is mounted in, which no delete removes. A path that ends in a separator (`a/`, on Windows also `a\`) names the directory it leads to, never the file or the link before the separator, and nothing is deleted: a directory there, through a link or a junction too, is `isDirectory`; after a file, a link to one or a link whose target is gone nothing is at the path as spelled (`notFound`), so take the separator off to name the entry. Linux and macOS have no call that deletes a file and no link, so there a link that another program puts at `path` as the call looks at it is deleted, and never what it leads to. On Windows an executable that a process runs, or ran a moment ago, is `busy`: Windows releases an ended process's image a moment after the process's end, with no signal of it, so `Directory.removeTree(path, waitForBusy:)` removes one that has just run. |
 | `File.rename(from FilePath, to FilePath)` | — | `FileRenameError` | Move a file, replacing any existing destination in one step, so a reader of `to` never sees a partly written file. |
 | `File.renameNew(from FilePath, to FilePath)` | — | `FileRenameError` | Move a file to a destination that must not exist. An existing `to` is `alreadyExists` and is left as it was. The check for a taken name is the system's own, so of several processes renaming onto one path exactly one succeeds. Where the file system has no exclusive rename, the move of a file is a link and an unlink, so a file that another program puts at `from` in between is removed; a directory takes no link, so there its move is `failed`, as on Linux and macOS is a move of a directory below itself. |
+| `File.createHardLink(path FilePath, existing FilePath)` | — | `FileHardLinkError` | Give the file at `existing` another name at `path` on the same volume. Follows a symbolic link at `existing`. Any entry at `path`, even a dangling link, stays in place and gives `alreadyExists`. |
+| `File.isSameFile(first FilePath, second FilePath)` | `bool` | `FileAccessError` | True if both paths lead to the same file or directory. Follows symbolic links and junctions. A missing path or dangling link throws `notFound`, even for two identical paths. |
 | `File.info(path FilePath)` | `FileInfo` | `FileAccessError` | Size, timestamps and attributes, from one OS call. |
 | `File.mode(path FilePath)` | `FileMode` | `FileAccessError` | The kind (a `FileKind`) and the permission bits (`FilePermissions`) of the file, of what a symbolic link or a junction names, as Go's `os.Stat` reads them. |
 | `File.linkMode(path FilePath)` | `FileMode` | `FileAccessError` | The same, of a symbolic link or a junction itself, as Go's `os.Lstat` reads them. |
 | `File.device(path FilePath)` | `FileDevice` | `FileAccessError` | The device that holds the file, of what a symbolic link or a junction names: `st_dev` on Linux and macOS, and on Windows the serial number of the volume. Two files with different devices are on different file systems. |
 | `File.setTimes(path FilePath, accessedTime: Timestamp, modifiedTime: Timestamp)` | — | `FileAccessError` | Set the times the file was last read and last written, to the file system's resolution, as Go's `os.Chtimes`. |
+
+### Hard links
+
+After `try File.createHardLink(alias, existing: original)`, both names refer to one file.
+Writing through either name changes what a reader sees through the other. `File.delete` removes
+just the named entry. Replacing one entry with `File.replace` leaves the other naming the original file.
+
+`try File.isSameFile(original, second: alias)` compares the two identities while both entries are open.
+Only distinct identities give `false`. If either lookup fails, the call throws, for example
+`accessDenied` when the system refuses access. Both operations require a native target.
 
 ### Types
 
@@ -90,17 +102,24 @@ file that is not there, and the file named by the bytes before the NUL is left a
 | `FileDeleteError` | `notFound`, `accessDenied`, `busy`, `isLink`, `isDirectory`, `failed` |
 | `FileWriteError` | `failed`, `notFound`, `accessDenied`, `alreadyExists`, `busy`, `partialFileLeft` |
 | `FileRenameError` | `failed`, `notFound`, `accessDenied`, `busy`, `alreadyExists` |
+| `FileHardLinkError` | `notFound`, `accessDenied`, `alreadyExists`, `isDirectory`, `otherVolume`, `unsupported`, `notPermitted`, `failed` |
 
 `alreadyExists` reports a name collision during exclusive creation or rename. `partialFileLeft` reports
 that cleanup of a file the operation created failed. `isLink` and `isDirectory` report an entry that is no file,
-which `Link.delete` or `Directory.delete` deletes. Every one of these enums has
-`failure()`, which returns the cause as a `FileFailure` — `notFound`, `accessDenied`, `alreadyExists`, `busy`
-or `failed` (`partialFileLeft`, `isLink` and `isDirectory` give `failed`) — so one `match` handles the causes of any
-file operation.
+which `Link.delete` or `Directory.delete` deletes.
+
+For a hard link, `isDirectory` means that `existing` leads to a directory, `otherVolume` that the new name
+would be on another volume, and `unsupported` that the file system lacks hard links. A policy or file
+attribute that forbids the operation gives `notPermitted`. On Linux a refusal with `EPERM` gives
+`notPermitted` unless a check after the refusal finds a directory or a file system known to lack hard links,
+such as FAT or exFAT. A concurrent rename can affect what that check finds.
+
+Each enum's `failure()` preserves `notFound`, `accessDenied`, `alreadyExists` and `busy` where present.
+Every other case gives `FileFailure.failed`, so one `match` handles the causes of any file operation.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `FileAccessError.failure()`, `FileDeleteError.failure()`, `FileWriteError.failure()`, `FileRenameError.failure()`, `FileReplaceError.failure()` | `FileFailure` | The cause of the error as a `FileFailure`. |
+| `FileAccessError.failure()`, `FileDeleteError.failure()`, `FileWriteError.failure()`, `FileRenameError.failure()`, `FileHardLinkError.failure()`, `FileReplaceError.failure()` | `FileFailure` | The cause of the error as a `FileFailure`. |
 
 ```maxon
 function main() returns ExitCode
@@ -367,8 +386,9 @@ What `FileLock.tryAcquire` found: the lock, or that another holds a lock that ke
 `Link` makes, reads, finds and deletes links in the file system. Every method is static, takes a [FilePath](#filepath) and is of
 the link itself, never of what it leads to; the `File` methods that read and write follow a link, and
 `File.linkMode` tells its kind. A link is a symbolic link, and on Windows also a junction and any other entry that stands for
-another path, such as one that WSL makes. A hard link is no link: it is a second name of a file. Nor is a folder that a volume
-is mounted in, a shortcut (`.lnk`) or an alias of Finder.
+another path, such as one that WSL makes. A [hard link](#hard-links) is another name of a file, made with
+`File.createHardLink` and removed with `File.delete`. A volume mount folder, a shortcut (`.lnk`) and a Finder
+alias also fall outside `Link`.
 
 | Method | Returns | Throws | Description |
 |--------|---------|--------|-------------|

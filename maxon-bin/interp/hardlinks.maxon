@@ -1,0 +1,52 @@
+let hardLinkRow = "rt.os.createHardLink"
+
+let sameFileRow = "rt.os.isSameFile"
+
+function entryOsCreateHardLink(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let path = try pathArg(vm, f: f, x: x, index: 0)
+	let existing = try pathArg(vm, f: f, x: x, index: 1)
+	let word = try createdHardLink(vm, path: path, existing: existing)
+	try errorWord(vm, f: f, x: x, word: word)
+end 'entryOsCreateHardLink'
+
+function hardLinkCases() returns FailureCases
+	return FailureCases.make(ast.errorFileHardLinkNotFound, accessDenied: ast.errorFileHardLinkAccessDenied, busy: ast.errorFileHardLinkFailed, alreadyExists: ast.errorFileHardLinkAlreadyExists, other: ast.errorFileHardLinkFailed)
+end 'hardLinkCases'
+
+function createdHardLink(mutates vm Vm, path String, existing String) returns ir.Word throws Halt
+	match consumes try reached(vm, row: hardLinkRow, text: existing) 'source'
+		refused(refusal) then return hardLinkCases().refusedWord(refusal)
+		node(source) then return try hardLinkAt(vm, path: path, source: source)
+	end 'source'
+end 'createdHardLink'
+
+function hardLinkAt(mutates vm Vm, path String, source Count) returns ir.Word throws Halt
+	match consumes try linkName(vm, row: hardLinkRow, path: path) 'destination'
+		refused(refusal) then return hardLinkCases().refusedWord(refusal)
+		at(directory, name) then return hardLinkIn(vm, directory: directory, name: name, source: source)
+	end 'destination'
+end 'hardLinkAt'
+
+function hardLinkIn(mutates vm Vm, directory Count, name String, source Count) returns ir.Word
+	try makingRefusal(vm, directory: directory, name: name) otherwise (refusal) 'refused'
+		return hardLinkCases().refusedWord(refusal)
+	end 'refused'
+	if vm.machine.files.nodeAt(directory).volume != vm.machine.files.nodeAt(source).volume then return caseWord(ast.errorFileHardLinkOtherVolume)
+	if vm.machine.files.isDirectory(source) then return caseWord(ast.errorFileHardLinkIsDirectory)
+	// An alias in an open directory must not make the protected files of the image writable.
+	if not vm.machine.files.changeable(source) then return caseWord(ast.errorFileHardLinkNotPermitted)
+	let identity = vm.machine.files.nameAt(source).identity
+	let entry = vm.machine.files.addName(identity)
+	vm.machine.files.attach(directory, name: name, n: entry)
+	let at = calendarReading(vm)
+	vm.machine.files.nodeAt(directory).modified = at
+	return 0
+end 'hardLinkIn'
+
+function entryOsIsSameFile(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let first = try pathNode(vm, f: f, x: x, row: sameFileRow)
+	let one = try first.foundNode() otherwise return
+	let second = try pathNode(vm, f: f, x: x, row: sameFileRow, index: 1)
+	let two = try second.foundNode() otherwise return
+	giveFlag(vm, x: x, b: vm.machine.files.sameFile(one, other: two))
+end 'entryOsIsSameFile'

@@ -9004,8 +9004,11 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   machine it is `unsupported`. There
   `exchange` is `unsupported`, and `moveNew` of a directory below which the process holds a file or a directory open, as
   `File.rename` of one, is `accessDenied`. No program is loaded from a file of the machine and its handles share every access,
-  so `requireReplaceable` refuses only what a move would. On every machine a node's identity is its row, which is never reused,
-  and `isWritableByThisUserAlone` asks a POSIX machine's mode alone, since its processes are one user who owns every node.
+  so `requireReplaceable` refuses only what a move would. On every machine a directory entry holds the identity of its node,
+  a row that is never reused. `File.createHardLink` adds an entry for the same node, so the names share bytes and metadata
+  and either can be removed independently. The machine refuses a hard link to a protected image file with `notPermitted`.
+  `File.isSameFile` follows both paths and compares the node identities.
+  `isWritableByThisUserAlone` asks a POSIX machine's mode alone, since its processes are one user who owns every node.
   What it holds open is one table of descriptors (`maxon-bin/interp/descriptors.maxon`), shared by its files, its held
   directories and its loopback sockets: a word is a row from 1 that is never given again, `descriptorOf(vm, word, kind)` is the one check of every word an entry is
   handed, and a word of the other kind or of a closed socket is an interpreter panic. Its environment is the run's own table

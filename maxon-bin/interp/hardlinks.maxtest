@@ -1,0 +1,52 @@
+function expectHardLink(mutates vm Vm, path String, existing String, wanted ir.Word = 0)
+	let word = try createdHardLink(vm, path: path, existing: existing) otherwise (halt) 'halted'
+		let reason = match vm.halted 'reason'
+			met(what) gives what.text.clone()
+			unmet gives halt.name
+		end 'reason'
+		panic("a hard link at {path} to {existing} halted: {reason}")
+	end 'halted'
+	if word != wanted then panic("a hard link at {path} to {existing} gave {word}, expected {wanted}")
+end 'expectHardLink'
+
+test 'hard links share file rows while names move and disappear independently'
+	var vm = vmOfSeed(0)
+	written(vm, path: "file", content: "one")
+	let file = nodeOf(vm, path: "file")
+	let target = vm.machine.files.plainPath(file)
+	if vm.machine.files.windowsMachine() 'windows'
+		windowsLinked(vm, name: "through", target: target, leads: LinkLead.file)
+	end 'windows' else 'posix'
+		linked(vm, directory: ".", name: "through", target: target)
+	end 'posix'
+	expectHardLink(vm, path: "alias", existing: "through")
+	let alias = nodeOf(vm, path: "alias")
+	if not vm.machine.files.sameFile(file, other: alias) then panic("a hard link made a distinct file")
+	let row = sharedFileRow(vm, node: file)
+	if sharedFileRow(vm, node: alias) != row then panic("two log sinks for one file")
+	expectDone(movedTo(vm, source: "alias", dest: "renamed"), what: "a rename of a hard link")
+	written(vm, path: "renamed", content: "two")
+	expectText(vm, path: "file", wanted: "two")
+	expectDone(fileDeleted(vm, path: "file"), what: "a delete of the first name")
+	expectText(vm, path: "renamed", wanted: "two")
+	expectHardLink(vm, path: "file", existing: "through", wanted: caseWord(ast.errorFileHardLinkNotFound))
+	written(vm, path: "file", content: "three")
+	let fresh = nodeOf(vm, path: "file")
+	if vm.machine.files.sameFile(fresh, other: alias) then panic("the new file reused a live identity")
+	expectText(vm, path: "renamed", wanted: "two")
+end 'hard links share file rows while names move and disappear independently'
+
+test 'hard links refuse an existing name, a directory or another virtual volume'
+	var vm = vmOfSeed(0)
+	written(vm, path: "file", content: "one")
+	madeAt(vm, path: "dir")
+	expectHardLink(vm, path: "file", existing: "file", wanted: caseWord(ast.errorFileHardLinkAlreadyExists))
+	expectHardLink(vm, path: "alias", existing: "dir", wanted: caseWord(ast.errorFileHardLinkIsDirectory))
+	let directory = nodeOf(vm, path: "dir")
+	vm.machine.files.nodeAt(directory).volume = directory
+	let path = "dir{FilePath.separator()}alias"
+	expectHardLink(vm, path: path, existing: "file", wanted: caseWord(ast.errorFileHardLinkOtherVolume))
+	expectReach(lookedAt(vm, path: path), wanted: Refusal.noEntry, what: "a refused cross-volume link")
+	written(vm, path: path, content: "two")
+	expectHardLink(vm, path: "alias", existing: path, wanted: caseWord(ast.errorFileHardLinkOtherVolume))
+end 'hard links refuse an existing name, a directory or another virtual volume'

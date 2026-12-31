@@ -11,10 +11,12 @@ let coarseTickNanos = 4000000 as Count
 // onlyDirectory is O_DIRECTORY.
 let onlyDirectory = linuxOpenDirectory and not linuxOpenCloseOnExec
 
+let onlyPath = linuxOpenIdentity and not linuxOpenCloseOnExec
+
 // What a program asks faccessat2 of a file by, all of R_OK, W_OK and X_OK, and what of an open the model has a meaning for.
 let accessModes = mayRead or mayWrite or mayExecute
 
-let knownOpenFlags = accessModeMask or onlyDirectory or linuxOpenNonblock or linuxOpenCloseOnExec or linuxOpenLargeFile or linuxOpenCreate or linuxOpenTruncate or linuxOpenExclusive or linuxOpenNoFollow or linuxOpenAppending
+let knownOpenFlags = accessModeMask or onlyDirectory or onlyPath or linuxOpenNonblock or linuxOpenCloseOnExec or linuxOpenLargeFile or linuxOpenCreate or linuxOpenTruncate or linuxOpenExclusive or linuxOpenNoFollow or linuxOpenAppending
 
 // directoryPermissions are the bits of its mode that a mkdir sets (S_IRWXUGO and S_ISVTX).
 let directoryPermissions = everyonesMode or stickyBit
@@ -42,7 +44,8 @@ end 'Placed'
 
 // keptOfOpen are the flags of an open of a path that F_GETFL gives as long as the file is open.
 function keptOfOpen(flags Count) returns Count
-	return linuxOpenLargeFile or (flags and (linuxOpenNoFollow or onlyDirectory))
+	let kind = onlyPath if (flags and onlyPath) != 0 else linuxOpenLargeFile
+	return kind or (flags and (linuxOpenNoFollow or onlyDirectory))
 end 'keptOfOpen'
 
 // isCurrentDirectory is whether an fd of a call is AT_FDCWD, an int.
@@ -75,7 +78,7 @@ extension Machine
 	function startOf(mutates self, fd Count, path String, call SystemCall, args Words) returns Start
 		if path.startsWith("/") then return Start.directory(rootEntry)
 		if isCurrentDirectory(fd) then return Start.directory(process.working)
-		return match consumes self.fileNamed(fd and intArgumentMask, call: call, args: args) 'fd'
+		return match consumes self.fileNamed(fd and intArgumentMask, call: call, args: args, pathAllowed: true) 'fd'
 			refused(outcome) gives Start.refused(outcome)
 			file(at) gives startAt(system.files.file(at).entry, tree: system.tree)
 		end 'fd'
@@ -129,7 +132,7 @@ extension Machine
 			let fd = argumentAt(args, at: 0)
 			let address = argumentAt(args, at: 2)
 			if isCurrentDirectory(fd) then return self.nodeStatus(process.working, address: address, call: SystemCall.newfstatat)
-			return match consumes self.fileNamed(fd, call: SystemCall.newfstatat, args: args) 'file'
+			return match consumes self.fileNamed(fd, call: SystemCall.newfstatat, args: args, pathAllowed: true) 'file'
 				refused(outcome) gives outcome
 				file(at) gives self.statusOf(fd, file: at, address: address)
 			end 'file'
@@ -188,7 +191,7 @@ extension Machine
 	end 'faccessat2Call'
 
 	// readlinkatCall is readlinkat(directory, path, buffer, size), whose size is an int that the system looks at first. An empty path is that of
-	// the fd itself, which is no link.
+	// the fd itself, which can name a link with O_PATH and O_NOFOLLOW.
 	function readlinkatCall(mutates self, args Words) returns SyscallOutcome
 		let size = argumentAt(args, at: 3) and intArgumentMask
 		if size == 0 or isNegativeInt(size) then return failure(linuxEinval)
@@ -197,16 +200,20 @@ extension Machine
 			refused(outcome) then return outcome
 			path(read) then path = read
 		end 'path'
-		if path == "" then return self.ownFileRead(argumentAt(args, at: 0), args: args)
+		if path == "" then return self.ownFileRead(argumentAt(args, at: 0), args: args, size: size)
 		return self.linkRead(self.nodeNamed(path, call: SystemCall.readlinkat, args: args, follows: false), address: argumentAt(args, at: 2), most: size)
 	end 'readlinkatCall'
 
-	function ownFileRead(mutates self, fd Count, args Words) returns SyscallOutcome
+	function ownFileRead(mutates self, fd Count, args Words, size Count) returns SyscallOutcome
 		if isCurrentDirectory(fd) then return failure(linuxEnoent)
-		return match consumes self.fileNamed(fd and intArgumentMask, call: SystemCall.readlinkat, args: args) 'fd'
-			refused(outcome) gives outcome
-			file(_) gives failure(linuxEnoent)
+		var file as OpenFileIndex
+		match consumes self.fileNamed(fd and intArgumentMask, call: SystemCall.readlinkat, args: args, pathAllowed: true) 'fd'
+			refused(outcome) then return outcome
+			file(opened) then file = opened
 		end 'fd'
+		let at = try system.files.file(file).entry.index() otherwise return failure(linuxEnoent)
+		if not system.tree.isLink(at) then return failure(linuxEnoent)
+		return self.linkRead(Found.entry(at), address: argumentAt(args, at: 2), most: size)
 	end 'ownFileRead'
 
 	function linkRead(mutates self, consumes found Found, address Count, most Count) returns SyscallOutcome
@@ -371,9 +378,9 @@ extension Machine
 	// linkatCall is linkat(old directory, old path, directory, path, flags), one more name for a file, or for a link itself.
 	function linkatCall(mutates self, args Words) returns SyscallOutcome
 		let flags = argumentAt(args, at: 4) and intArgumentMask
-		if flags != 0 then return gapOf(casewords.GapKind.unmodelled, what: "linkat with the flags {flags:x}")
+		if (flags and not linuxAtSymlinkFollow) != 0 then return gapOf(casewords.GapKind.unmodelled, what: "linkat with the flags {flags:x}")
 		var file as EntryIndex
-		match consumes self.nodeAsked(SystemCall.linkat, args: args, follows: false) 'old'
+		match consumes self.nodeAsked(SystemCall.linkat, args: args, follows: (flags and linuxAtSymlinkFollow) != 0) 'old'
 			refused(outcome) then return outcome
 			entry(at) then file = at
 		end 'old'
@@ -390,7 +397,7 @@ extension Machine
 		end 'refused'
 		let node = system.tree.nodeAt(file)
 		if node.system != system.tree.nodeAt(walk.at).system then return failure(linuxExdev)
-		if node.owner != modelUserId and not system.tree.isDirectory(file) then return gapOf(casewords.GapKind.files, what: "linkat of a file of another user's")
+		if not node.allowsHardLink() then return failure(linuxEperm)
 		try self.requireCreatableIn(walk.at) otherwise (refusalThere) 'refused'
 			return refusalThere
 		end 'refused'
@@ -454,7 +461,8 @@ extension Machine
 	// openatCall is openat(directory, path, flags, mode), which looks at its flags before the path (build_open_flags). One that waits for the
 	// other end of a FIFO is made again.
 	function openatCall(mutates self, args Words) returns SyscallOutcome
-		let flags = argumentAt(args, at: openFlagsArg) and intArgumentMask
+		let asked = argumentAt(args, at: openFlagsArg) and intArgumentMask
+		let flags = asked and (linuxOpenIdentity or onlyDirectory or linuxOpenNoFollow) if (asked and onlyPath) != 0 else asked
 		match thread.midway() 'midway'
 			opening(number, others) then return self.openingAgain(number, others: others, flags: flags)
 			start then break
@@ -540,6 +548,7 @@ extension Machine
 		let isDirectory = system.tree.isDirectory(at)
 		if creates and isDirectory then return failure(linuxEisdir)
 		if (walk.toDirectory or (flags and onlyDirectory) != 0) and not isDirectory then return failure(linuxEnotdir)
+		if (flags and onlyPath) != 0 then return self.treeOpened(PathFile.new(), entry: at, flags: flags)
 		if system.tree.isLink(at) then return failure(linuxEloop)
 		let access = flags and accessModeMask
 		var wanted = mayWrite if access == linuxAccessWriteOnly else mayRead

@@ -82,10 +82,9 @@ test 'a name that the system may have and the model does not is a gap'
 	Expect.equal(errnoOfStat(m, path: "/usr/bin/none", flags: 0), expected: linuxEnoent)
 end 'a name that the system may have and the model does not is a gap'
 
-// openedPath is the fd of an open of a path for reading and writing.
-function openedPath(mutates m Machine, path String) returns Count
+function openedPath(mutates m Machine, path String, flags Count = linuxOpenReadWrite) returns Count
 	putTreePath(m, path: path)
-	return callOn(m, number: linuxSysOpenat, args: [currentDirectory, treePath, linuxOpenReadWrite, 0] as Words)
+	return callOn(m, number: linuxSysOpenat, args: [currentDirectory, treePath, flags, 0] as Words)
 end 'openedPath'
 
 // statWord is a word of the status that the last newfstatat left.
@@ -210,11 +209,95 @@ function expectFreed(m Machine, system FileSystem, count Count, message String) 
 end 'expectFreed'
 
 // linksAgain gives the file at a path another name.
-function linksAgain(mutates m Machine, path String, second String) throws TestFailure
+function linksAgain(mutates m Machine, path String, second String, flags Count = 0, errno Count = noErrno) throws TestFailure
 	putTreePath(m, path: path)
 	putBytes(m, address: treeBuffer, text: "{second}\0".toByteArray())
-	try expectDone(m, number: linuxSysLinkat, args: [currentDirectory, treePath, currentDirectory, treeBuffer, 0] as Words, expected: 0)
+	let args = [currentDirectory, treePath, currentDirectory, treeBuffer, flags] as Words
+	try Expect.equal(failedWith(m, number: linuxSysLinkat, args: args), expected: errno)
 end 'linksAgain'
+
+test 'a hard link follows its source on request and shares changes across names'
+	var m = try treeRig()
+	let first = fileMade(m, path: "/tmp/source")
+	let holder = entryAt(m, path: "/tmp")
+	let original = inodeAt(m, path: "/tmp/source")
+	linkMade(m, holder: holder, name: "symbolic", path: "source")
+	try linksAgain(m, path: "/tmp/symbolic", second: "/tmp/alias", flags: linuxAtSymlinkFollow)
+	try linksAgain(m, path: "/tmp/symbolic", second: "/tmp/alias", flags: linuxAtSymlinkFollow, errno: linuxEexist)
+	let second = openedPath(m, path: "/tmp/alias")
+	try unnames(m, path: "/tmp/source")
+	try linksAgain(m, path: "/tmp/symbolic", second: "/tmp/missing", flags: linuxAtSymlinkFollow, errno: linuxEnoent)
+	putWords(m, address: treeBuffer, words: [42] as Words)
+	try expectDone(m, number: linuxSysWrite, args: [first, treeBuffer, bytesPerWord] as Words, expected: bytesPerWord)
+	putWords(m, address: treeBuffer, words: [0] as Words)
+	try expectDone(m, number: linuxSysRead, args: [second, treeBuffer, bytesPerWord] as Words, expected: bytesPerWord)
+	Expect.equal(storedWord(m, address: treeBuffer), expected: 42)
+	Expect.equal(errnoOfStat(m, path: "/tmp/alias", flags: linuxAtSymlinkNoFollow), expected: noErrno)
+	Expect.equal(statWord(m, offset: linuxStatLinksOffset), expected: 1)
+	Expect.equal(statWord(m, offset: linuxStatInodeOffset), expected: original)
+end 'a hard link follows its source on request and shares changes across names'
+
+test 'a hard link cannot span file systems or name a directory'
+	var m = try treeRig()
+	_ = fileMade(m, path: "/tmp/source")
+	try linksAgain(m, path: "/tmp/source", second: "/dev/shm/alias", flags: linuxAtSymlinkFollow, errno: linuxExdev)
+	try linksAgain(m, path: "/tmp/shut", second: "/tmp/alias", flags: linuxAtSymlinkFollow, errno: linuxEperm)
+	Expect.equal(errnoOfStat(m, path: "/dev/shm/alias", flags: 0), expected: linuxEnoent)
+	Expect.equal(errnoOfStat(m, path: "/tmp/alias", flags: 0), expected: linuxEnoent)
+end 'a hard link cannot span file systems or name a directory'
+
+test 'a hard link to a file of another user needs safe permissions and read and write access'
+	var m = newRig()
+	let holder = entryAt(m, path: "/tmp")
+	for (name, mode, errno) in [("readable", readableMode, linuxEperm), ("setuid", everyReadWriteMode or setUserIdBit, linuxEperm), ("setgid", everyReadWriteMode or setGroupIdBit or groupExecuteBit, linuxEperm), ("plain", everyReadWriteMode, noErrno), ("noexecute", everyReadWriteMode or setGroupIdBit, noErrno)] 'modes'
+		let contents = m.memory.contentsMade(Seals.onDisk)
+		_ = m.system.tree.madeIn(holder, name: name, body: NodeBody.regular(contents), permissions: mode, owner: rootUserId, now: systemMadeAt)
+		try linksAgain(m, path: "/tmp/{name}", second: "/tmp/{name}-alias", flags: linuxAtSymlinkFollow, errno: errno)
+	end 'modes'
+end 'a hard link to a file of another user needs safe permissions and read and write access'
+
+function openedIdentity(mutates m Machine, path String, follows bool = true) returns Count throws TestFailure
+	let flags = onlyPath if follows else onlyPath or linuxOpenNoFollow
+	let fd = openedPath(m, path: path, flags: flags or linuxOpenCloseOnExec)
+	let kept = callOn(m, number: linuxSysFcntl, args: [fd, linuxFcntlGetFlags, 0] as Words)
+	try Expect.equal(kept, expected: flags)
+	try expectErrno(m, number: linuxSysRead, args: [fd, treeBuffer, 1] as Words, errno: linuxEbadf)
+	return fd
+end 'openedIdentity'
+
+function expectHeldIdentity(mutates m Machine, fd Count, inode Count) throws TestFailure
+	try expectDone(m, number: linuxSysFstat, args: [fd, treeBuffer] as Words, expected: 0)
+	try Expect.equal(statWord(m, offset: linuxStatDeviceOffset), expected: FileSystem.temporary.device())
+	try Expect.equal(statWord(m, offset: linuxStatInodeOffset), expected: inode)
+end 'expectHeldIdentity'
+
+test 'a hard link identity stays pinned by O_PATH without opening the FIFO for reading'
+	var m = try treeRig()
+	let inode = inodeAt(m, path: "/tmp/f")
+	let fd = try openedIdentity(m, path: "/tmp/l0")
+	try unnames(m, path: "/tmp/f")
+	_ = fileMade(m, path: "/tmp/f")
+	try expectHeldIdentity(m, fd: fd, inode: inode)
+	Expect.equal(statWord(m, offset: linuxStatLinksOffset), expected: 0)
+	Expect.isTrue(inodeAt(m, path: "/tmp/f") != inode, message: "an open path lost its inode")
+	try closeFd(m, fd: fd)
+end 'a hard link identity stays pinned by O_PATH without opening the FIFO for reading'
+
+test 'a hard link identity can be held without read permission and O_NOFOLLOW pins a link itself'
+	var m = try treeRig()
+	let made = openedPath(m, path: "/tmp/private", flags: linuxOpenCreate)
+	try closeFd(m, fd: made)
+	putTreePath(m, path: "/tmp/private")
+	try expectErrno(m, number: linuxSysOpenat, args: [currentDirectory, treePath, 0, 0] as Words, errno: linuxEacces)
+	let fd = try openedIdentity(m, path: "/tmp/private")
+	let inode = inodeAt(m, path: "/tmp/private")
+	try expectHeldIdentity(m, fd: fd, inode: inode)
+	let link = try openedIdentity(m, path: "/tmp/to-none", follows: false)
+	putTreePath(m, path: "")
+	try expectDone(m, number: linuxSysReadlinkat, args: [link, treePath, treeBuffer, bytesPerWord] as Words, expected: 4)
+	try closeFd(m, fd: link)
+	try closeFd(m, fd: fd)
+end 'a hard link identity can be held without read permission and O_NOFOLLOW pins a link itself'
 
 test 'the number of a file is free again once its last name and its last open file are gone, in its own file system alone'
 	var m = breakingRig("", seed: 0)

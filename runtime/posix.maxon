@@ -644,6 +644,20 @@
 		return osErrorOf(statted)
 	end 'logFileIdentity'
 
+	function openForIdentity(path String, errorAddress Count) returns Count throws Miss
+		#if os(Linux)
+			let flags = linuxOpenIdentity
+		#else
+			let flags = macosOpenIdentity
+		#endif
+		let fd = openPath(path, flags: flags, mode: 0)
+		if failed(fd) 'refused'
+			endWithError(errorAddress, osError: errnoOf(fd), table: fileAccessFailures())
+			throw Miss.notFound
+		end 'refused'
+		return fd
+	end 'openForIdentity'
+
 	// fileIdentityAt is logFileIdentity of the file that a zero-terminated path names, every link followed, and is whether it
 	// could be read.
 	function fileIdentityAt(cPath Count, identity Count) returns bool
@@ -1049,6 +1063,32 @@
 		if errno == eloop then return heldFailed
 		return heldFailureOf(errno)
 	end 'createLinkFailureOf'
+
+	function osCreateHardLink(path String, existing String, errorAddress Count)
+		let oldPath = cPathOf(existing)
+		let newPath = cPathOf(path)
+		enterBlocking()
+		let errno = osErrorOf(hardLink(oldPath, newPath: newPath, followLinks: true))
+		exitBlocking()
+		freeUncounted(newPath)
+		if errno == exdev 'volume'
+			failWith(errorAddress, errorCase: hardLinkOtherVolume)
+		end 'volume' else if errno == enotsup or errno == eopnotsupp or errno == enosys 'unsupported'
+			failWith(errorAddress, errorCase: hardLinkUnsupported)
+		end 'unsupported' else if errno == eisdir or (errno == eperm and directoryAt(oldPath)) 'directory'
+			failWith(errorAddress, errorCase: hardLinkIsDirectory)
+		end 'directory' else if errno == eperm 'refused'
+			#if os(Linux)
+				let failure = hardLinkUnsupported if refusesHardLinks(oldPath) else hardLinkNotPermitted
+			#else
+				let failure = hardLinkNotPermitted
+			#endif
+			failWith(errorAddress, errorCase: failure)
+		end 'refused' else 'ordinary'
+			endWithError(errorAddress, osError: errno, table: hardLinkFailures())
+		end 'ordinary'
+		freeUncounted(oldPath)
+	end 'osCreateHardLink'
 
 	// A directory that holds an entry is EEXIST to rmdir on some file systems.
 	function deleteDirectoryFailureOf(errno Count) returns Count

@@ -213,6 +213,23 @@ let linkBusy = 3
 
 let linkFailed = 4
 
+// The cases of FileHardLinkError, by their position in the enum.
+let hardLinkNotFound = 0
+
+let hardLinkAccessDenied = 1
+
+let hardLinkAlreadyExists = 2
+
+let hardLinkIsDirectory = 3
+
+let hardLinkOtherVolume = 4
+
+let hardLinkUnsupported = 5
+
+let hardLinkNotPermitted = 6
+
+let hardLinkFailed = 7
+
 // The cases of __HeldDirectoryError, by their position in the enum.
 let heldNotFound = 0
 
@@ -723,6 +740,10 @@ function fileAccessFailures() returns Count
 	return failureCases(fileAccessNotFound, accessDenied: fileAccessDenied, busy: fileAccessBusy, alreadyExists: fileAccessFailed, other: fileAccessFailed)
 end 'fileAccessFailures'
 
+function hardLinkFailures() returns Count
+	return failureCases(hardLinkNotFound, accessDenied: hardLinkAccessDenied, busy: hardLinkFailed, alreadyExists: hardLinkAlreadyExists, other: hardLinkFailed)
+end 'hardLinkFailures'
+
 function fileDeleteFailures() returns Count
 	return failureCases(fileDeleteNotFound, accessDenied: fileDeleteAccessDenied, busy: fileDeleteBusy, alreadyExists: fileDeleteFailed, other: fileDeleteFailed)
 end 'fileDeleteFailures'
@@ -1046,6 +1067,40 @@ let fileIdentityBytes = 24 as Count
 function sameIdentity(first Count, second Count) returns bool
 	return bytesEqual(first, other: second, count: fileIdentityBytes)
 end 'sameIdentity'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	function compareFileHandles(first Count, second Count) returns (bool, Count)
+		let one = __Raw.frameBuffer(fileIdentityBytes)
+		let two = __Raw.frameBuffer(fileIdentityBytes)
+		#if os(Windows)
+			var osError = fullFileIdentity(first, identity: one)
+			if osError == 0 then osError = fullFileIdentity(second, identity: two)
+			// A volume's serial number and a file's ID may differ in width between the two classes.
+			if osError == errorInvalidParameter or unsupportedByWin32(osError) 'indices'
+				osError = indexedFileIdentity(first, identity: one)
+				if osError == 0 then osError = indexedFileIdentity(second, identity: two)
+			end 'indices'
+		#else
+			var osError = logFileIdentity(first, identity: one)
+			if osError == 0 then osError = logFileIdentity(second, identity: two)
+		#endif
+		return (osError == 0 and sameIdentity(one, second: two), osError)
+	end 'compareFileHandles'
+
+	function osIsSameFile(first String, second String, errorAddress Count) returns bool
+		let one = try openForIdentity(first, errorAddress: errorAddress) otherwise return false
+		let two = try openForIdentity(second, errorAddress: errorAddress) otherwise 'refused'
+			_ = closeFileHandle(one, writes: false)
+			return false
+		end 'refused'
+		// The first identity can be reused as soon as its handle closes.
+		let (same, osError) = compareFileHandles(one, second: two)
+		_ = closeFileHandle(two, writes: false)
+		_ = closeFileHandle(one, writes: false)
+		endWithError(errorAddress, osError: osError, table: fileAccessFailures())
+		return same
+	end 'osIsSameFile'
+#endif
 
 // storeJoined writes at a target the bytes of a directory, a separator where separate is set and the bytes of a name.
 function storeJoined(target Count, directory Count, directoryLength Count, name Count, nameLength Count, separate bool)
@@ -1691,20 +1746,30 @@ let nanosPerFileTimeStep = 100 as Count
 	// exitBlocking, or 0. It takes the file id of FileIdInfo, which is 128 bits on ReFS, and where the file system gives
 	// none, the file index of GetFileInformationByHandle.
 	function logFileIdentity(file Count, identity Count) returns Count
-		let info = allocUncounted(byHandleInformationBytes)
+		let win32 = fullFileIdentity(file, identity: identity)
+		if win32 != 0 then return indexedFileIdentity(file, identity: identity)
+		return win32
+	end 'logFileIdentity'
+
+	function fullFileIdentity(file Count, identity Count) returns Count
 		enterBlocking()
-		var win32 = win32ErrorUnless(__Raw.callImport4("GetFileInformationByHandleEx", arg1: file, arg2: fileIdInfo, arg3: identity, arg4: fileIdentityBytes))
-		let indexed = win32 != 0
-		if indexed then win32 = handleInformation(file, information: info)
+		let win32 = win32ErrorUnless(__Raw.callImport4("GetFileInformationByHandleEx", arg1: file, arg2: fileIdInfo, arg3: identity, arg4: fileIdentityBytes))
 		exitBlocking()
-		if indexed 'index'
+		return win32
+	end 'fullFileIdentity'
+
+	function indexedFileIdentity(file Count, identity Count) returns Count
+		let info = __Raw.frameBuffer(byHandleInformationBytes)
+		enterBlocking()
+		let win32 = handleInformation(file, information: info)
+		exitBlocking()
+		if win32 == 0 'index'
 			__Raw.storeWord(identity, offset: identityDeviceOffset, value: __Raw.loadWord32(info, offset: byHandleVolumeSerialOffset))
 			__Raw.storeWord(identity, offset: identityInodeOffset, value: (((__Raw.loadWord32(info, offset: byHandleFileIndexHighOffset) as Word64) shl 32) as Count) or __Raw.loadWord32(info, offset: byHandleFileIndexLowOffset))
 			__Raw.storeWord(identity, offset: identityInodeHighOffset, value: 0)
 		end 'index'
-		freeUncounted(info)
 		return win32
-	end 'logFileIdentity'
+	end 'indexedFileIdentity'
 
 	// fileIdentityAt is logFileIdentity of the file that a zero-terminated path names, every link followed, and is whether it
 	// could be read.
@@ -2717,17 +2782,22 @@ end 'osPathFrom'
 		return ((recordKind(record) as Count) shl modeKindShift) or modeNoPermissionsFlag
 	end 'recordModeWord'
 
+	function openForIdentity(path String, errorAddress Count, table Count = fileAccessFailures()) returns Count throws Miss
+		var win32 = 0 as Count
+		let file = openLinkTarget(systemWidePath(spelledWidePath(path)), win32Address: __Raw.addressOf(win32))
+		if file == invalidHandle 'refused'
+			endWithError(errorAddress, osError: win32, table: table)
+			throw Miss.notFound
+		end 'refused'
+		return file
+	end 'openForIdentity'
+
 	// osFileDevice is the serial number of the volume that holds what a path names, every link followed, as the identity of a
 	// file has it (logFileIdentity).
 	function osFileDevice(path String, errorAddress Count) returns Count
-		var win32 = 0 as Count
-		let file = openLinkTarget(widePathOf(path), win32Address: __Raw.addressOf(win32))
-		if file == invalidHandle 'refused'
-			endWithError(errorAddress, osError: win32, table: fileAccessFailures())
-			return 0
-		end 'refused'
+		let file = try openForIdentity(path, errorAddress: errorAddress) otherwise return 0
 		let identity = __Raw.frameBuffer(fileIdentityBytes)
-		win32 = logFileIdentity(file, identity: identity)
+		let win32 = logFileIdentity(file, identity: identity)
 		_ = closeFileHandle(file, writes: false)
 		endWithError(errorAddress, osError: win32, table: fileAccessFailures())
 		if win32 != 0 then return 0
@@ -2838,7 +2908,7 @@ end 'osPathFrom'
 			closeHandle(event)
 		end 'waitable'
 		exitBlocking()
-		return win32NotAReparsePoint if lacksReparsePointsByWin32(win32) else win32
+		return win32NotAReparsePoint if unsupportedByWin32(win32) else win32
 	end 'reparseDataOfHandle'
 
 	// findFirst is the search handle of the first file a zero-terminated UTF-16 pattern names, its record at findData, or
