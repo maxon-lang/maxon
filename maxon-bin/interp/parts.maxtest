@@ -654,6 +654,186 @@ test 'a constant array of a case index and a payload to each element has the wor
 	expectOutput("a constant of options", out: t.out(), wanted: "65280 1 0 ")
 end 'a constant array of a case index and a payload to each element has the word of each'
 
+typealias SmallCount = int(0 to 100)
+
+// Cut is a record of numbers and an option after them, which begins at no multiple of its bytes, so that it lies across two of the pieces that
+// a swap of the record moves (ir.pieceAt). leads are how many numbers come first, each of the type lead in leadBytes bytes.
+type Cut
+	let ty as ast.TypeID
+	let leads as SmallCount
+	let leadBytes as SmallCount
+	let held as SmallCount
+
+	static function make(mutates t Laid, lead ast.TypeID, leads SmallCount, leadBytes SmallCount, payload ast.TypeID, held SmallCount) returns Self
+		var fields = ast.TypeIDList.filled(leads as ElementIndex, value: lead)
+		let last = option(t, ty: payload)
+		fields.push(last)
+		return Self{ty: t.record("Cut", fields: fields), leads: leads, leadBytes: leadBytes, held: held}
+	end 'make'
+
+	// optionAt is the byte at which the option begins.
+	function optionAt() returns Count
+		return leads * leadBytes
+	end 'optionAt'
+
+	function size() returns Count
+		return leads * leadBytes + held
+	end 'size'
+
+	// lay is a holder of the parts, a box of the record or an area of no type, that holds first, first + 1 and so on, and the option word.
+	function lay(mutates t Laid, typed bool, first SmallCount, word ir.Word) returns ir.Reg
+		let made = t.box(ty, bytes: self.size()) if typed else t.area(16)
+		for i in 0 upto leads 'leads'
+			t.store(made, offset: i * leadBytes, n: first + i, bytes: leadBytes as Count)
+		end 'leads'
+		t.store(made, offset: self.optionAt(), n: word, bytes: held as Count)
+		return made
+	end 'lay'
+
+	function write(mutates t Laid, obj ir.Reg)
+		for i in 0 upto leads 'leads'
+			t.write(obj, offset: i * leadBytes, bytes: leadBytes as Count)
+		end 'leads'
+		t.write(obj, offset: self.optionAt(), bytes: held as Count)
+	end 'write'
+end 'Cut'
+
+typealias Cuts = Array with Cut
+
+// cuts are records whose option of 2, 4 and 8 bytes lies across the pieces, with the option of the greatest payload.
+function cuts(mutates t Laid) returns (Cuts, ir.WordList)
+	var made = Cuts.create(0)
+	made.push(Cut.make(t, lead: t.u8, leads: 3, leadBytes: 1, payload: t.u8, held: 2))
+	made.push(Cut.make(t, lead: t.u8, leads: 7, leadBytes: 1, payload: t.u8, held: 2))
+	let half = Laid.whole(t.p, name: "U16", low: 0, high: 65535)
+	made.push(Cut.make(t, lead: half, leads: 1, leadBytes: 2, payload: t.i16, held: 4))
+	made.push(Cut.make(t, lead: t.u32, leads: 1, leadBytes: 4, payload: t.u32, held: 8))
+	return (made, [byteMost, byteMost, 2147418112, longMost])
+end 'cuts'
+
+// swapRaw exchanges the bytes bytes at a and b as a swap of two elements held in place is lowered (ir.swapPlaced), up to the byte past.
+function swapRaw(mutates t Laid, a ir.Reg, b ir.Reg, bytes Count, past Count)
+	var at = 0 as Count
+	while at < past 'pieces'
+		let piece = ir.pieceAt(at, past: bytes)
+		let first = t.take(a, offset: at, place: ir.rawScalar(piece))
+		let second = t.take(b, offset: at, place: ir.rawScalar(piece))
+		t.put(a, offset: at, v: second, place: ir.rawScalar(piece))
+		t.put(b, offset: at, v: first, place: ir.rawScalar(piece))
+		at = byteAfter(at, bytes: piece)
+	end 'pieces'
+end 'swapRaw'
+
+// numbersFrom is count numbers from first on, as Cut.write writes them.
+function numbersFrom(first SmallCount, count SmallCount) returns String
+	var told = ""
+	for i in 0 upto count 'numbers'
+		told = "{told}{first + i} "
+	end 'numbers'
+	return told
+end 'numbersFrom'
+
+test 'a swap moves a part that lies across its pieces, between boxes of the type and areas of none'
+	for typed in [true, false] 'holders'
+		for i in 0 upto 4 'cuts'
+			var t = Laid.start()
+			let (kinds, most) = cuts(t)
+			let cut = table.itemAt(kinds, at: i)
+			let word = table.itemAt(most, at: i)
+			let a = cut.lay(t, typed: typed, first: 10, word: word)
+			let b = cut.lay(t, typed: typed, first: 20, word: 1)
+			let kept = t.trio()
+			swapRaw(t, a: a, b: b, bytes: cut.size(), past: cut.size())
+			cut.write(t, obj: a)
+			cut.write(t, obj: b)
+			// An element is swapped with itself, and then again with another, whose option has some of its bytes.
+			swapRaw(t, a: b, b: b, bytes: cut.size(), past: cut.size())
+			t.store(a, offset: cut.optionAt(), n: 0, bytes: cut.held as Count)
+			swapRaw(t, a: a, b: b, bytes: cut.size(), past: cut.size())
+			cut.write(t, obj: a)
+			cut.write(t, obj: b)
+			if typed 'boxes'
+				t.b.drop(a)
+				t.b.drop(b)
+			end 'boxes'
+			let ten = numbersFrom(10, count: cut.leads)
+			let twenty = numbersFrom(20, count: cut.leads)
+			t.expect("a swap of {cut.size()} bytes, in boxes: {typed}", obj: kept, wanted: "{twenty}1 {ten}{word} {ten}{word} {twenty}0 ")
+		end 'cuts'
+	end 'holders'
+end 'a swap moves a part that lies across its pieces, between boxes of the type and areas of none'
+
+// firstCut is the first of cuts, and a holder of it that holds 10, 11, 12 and the option of 255.
+function firstCut(mutates t Laid, typed bool) returns (ir.Reg, Cut)
+	let (kinds, _) = cuts(t)
+	let cut = table.itemAt(kinds, at: 0).clone()
+	return (cut.lay(t, typed: typed, first: 10, word: byteMost), cut)
+end 'firstCut'
+
+test 'a clear of the pieces that a part lies across leaves zeros, of any kind where the box has no type'
+	for typed in [true, false] 'holders'
+		var t = Laid.start()
+		let (obj, cut) = firstCut(t, typed: typed)
+		let kept = t.trio()
+		let zero = t.b.konst(0)
+		t.put(obj, offset: 0, v: zero, place: ir.rawScalar(4))
+		t.put(obj, offset: 4, v: zero, place: ir.rawScalar(1))
+		cut.write(t, obj: obj)
+		if typed then t.b.drop(obj)
+		if not typed then t.write(obj, offset: 0, bytes: 4)
+		t.expect("a clear, in a box: {typed}", obj: kept, wanted: "0 0 0 0 " if typed else "0 0 0 0 0 ")
+	end 'holders'
+end 'a clear of the pieces that a part lies across leaves zeros, of any kind where the box has no type'
+
+// halfSwapped is a holder of the first of cuts, whose option a swap with another left written in its first byte, and what it is.
+function halfSwapped(mutates t Laid, typed bool) returns (ir.Reg, Cut)
+	let (a, cut) = firstCut(t, typed: typed)
+	let b = cut.lay(t, typed: typed, first: 20, word: 1)
+	swapRaw(t, a: a, b: b, bytes: cut.size(), past: 4)
+	return (a, cut)
+end 'halfSwapped'
+
+test 'a part that was written in some of its bytes is no value, and a copy of it whole is none'
+	let does = "a field read reaches a part of record"
+	for typed in [true, false] 'holders'
+		var t = Laid.start()
+		let (a, _) = halfSwapped(t, typed: typed)
+		t.write(a, offset: 0, bytes: 1)
+		t.write(a, offset: 3, bytes: 2)
+		t.expectRefused(does, holds: "at byte 3, of which only some bytes were written again", kind: "use of a moved value")
+		var copied = Laid.start()
+		let (from, cut) = halfSwapped(copied, typed: typed)
+		let to = cut.lay(copied, typed: typed, first: 30, word: 1)
+		let whole = copied.take(from, offset: 3, place: ir.rawScalar(2))
+		copied.put(to, offset: 3, v: whole, place: ir.rawScalar(2))
+		copied.write(to, offset: 3, bytes: 2)
+		copied.expectRefused(does, holds: "at byte 3, which nothing has written", kind: "use of a moved value")
+	end 'holders'
+end 'a part that was written in some of its bytes is no value, and a copy of it whole is none'
+
+test 'the bytes of a part go to the same bytes of such a part and to no other'
+	var other = Laid.start()
+	let (from, _) = firstCut(other, typed: true)
+	let fives = other.record("Fives", fields: ast.TypeIDList.filled(5, value: other.u8))
+	let to = other.box(fives, bytes: 5)
+	other.copyRaw(from, to: to, spans: [4, 1])
+	other.expectRefused("a field write writes a part of 2 unsigned bytes at byte 3 of record", holds: "where Fives has an integer from 0 to 255 in 1 unsigned byte")
+	var moved = Laid.start()
+	let (cut, _) = firstCut(moved, typed: true)
+	let last = moved.take(cut, offset: 4, place: ir.rawScalar(1))
+	moved.put(cut, offset: 0, v: last, place: ir.rawScalar(1))
+	moved.expectRefused("a field write writes byte 1 of a part of 2 unsigned bytes at byte 0 of record", holds: "where Cut has an integer from 0 to 255 in 1 unsigned byte")
+	var number = Laid.start()
+	let trio = number.trio()
+	let half = number.take(trio, offset: 4, place: ir.rawScalar(2))
+	_ = number.b.binary(ir.BinOp.binAdd, left: half, right: half, fail: ir.noBlock)
+	number.expectRefused("an operation takes the bytes of parts of a box for a number", holds: "")
+	var typed = Laid.start()
+	let (held, _) = firstCut(typed, typed: true)
+	typed.write(held, offset: 4, bytes: 1)
+	typed.expectRefused("a field read reads 1 unsigned byte at byte 4 of record", holds: "in 2 unsigned bytes from byte 3 on")
+end 'the bytes of a part go to the same bytes of such a part and to no other'
+
 // expectUnread requires that a read of a trio at the byte offset is refused.
 function expectUnread(offset Count, place ir.Placed, does String, holds String)
 	var t = Laid.start()
@@ -684,7 +864,6 @@ test 'an access where no part begins is refused, whatever it covers'
 	expectUnread(6, place: ir.scalarPlaced(2), does: "a field read reaches at byte 6 of record", holds: "where Trio has an integer from 0 to 4294967295 in 4 unsigned bytes from byte 4 on")
 	expectUnread(2, place: ir.scalarPlaced(2), does: "a field read reaches at byte 2 of record", holds: "where Trio has no value")
 	expectUnread(8, place: ir.rawAccess(), does: "a field read reads 8 bytes at byte 12 of record", holds: "where Trio has 12 bytes")
-	expectUnread(4, place: ir.rawScalar(2), does: "a field read reads 2 unsigned bytes at byte 4 of record", holds: "an integer from 0 to 4294967295 in 4 unsigned bytes")
 	var spans = Laid.start()
 	let ty = spans.record("Bytes", fields: ast.TypeIDList from [spans.u8, spans.u8])
 	let pair = spans.box(ty, bytes: 2)

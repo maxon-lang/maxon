@@ -8787,17 +8787,20 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   part of a parallel loop), an array that no typed place has held, a scalar that a call passes by value, and a declared type that names a type parameter (a
   closure's in the body of an instance) or an erased argument. The IR says nothing of integers against floats where a value is
   read, so an integer place read as a float is not seen.
-- **Parts under a word** (`shapes.maxon`, `parts.maxon`). A box has a cell for each part that its type holds and one at each word, and its
+- **Parts under a word** (`shapes.maxon`, `parts.maxon`). A box has a cell for each part that its type holds and one at each piece that a move of it goes in, and its
   shape says at which byte each begins. A program with a part or an access of fewer bytes than a word, or a call of an entry for elements of
   given bytes, is run with a stricter judge (`Heap.narrow`); any other has a cell to a word and pays nothing for it. There an access of a
   place must have its first byte, its bytes and its extension, by the type of the box, or by the last write where the box has none, and any
   other is a mistyped place whose message says what the access moves and what lies at the byte. The scalar that a write gives must come
   back from the bytes as it is, and a part that nothing wrote since its `alloc` is read by no typed access. A write gives its own cells and no
   neighbour's, so ownership, races, seals and versions are those of a part.
-  A swap of values held in place names no part (`ir.rawPlace`), nor does a copy routine: it moves a word or less at a time, and so the bytes of several parts in one
-  register, which then holds a number of those bits and the pieces they are of (`Pieces`): of each byte, the access of the part that begins there, padding, or
-  that nothing wrote it. Its write gives each part to a place of the same bytes and extension, or, in a box of no type, says what lies there; a
-  piece that meets another part, a padding or half a part is a mistyped place, and so is an instruction that takes the register for a number. A
+  A swap of values held in place names no part (`ir.rawPlace`), nor does a clear: it moves a word or less at a time (`ir.pieceAt`), and so the bytes of several parts in one
+  register, or some of the bytes of a part that lies across two pieces (a union that is its case index and then a payload begins at a multiple of its payload's bytes, not of its own). The
+  register then holds a number of those bits and the pieces they are of (`Pieces`): of each byte, which byte of a part of which access it is, padding, a zero of no part, or
+  that nothing wrote it. Its write gives each byte to the same byte of a part of the same bytes and extension, or, in a box of no type, says what lies there; a
+  byte that meets another part, another byte of one or a padding is a mistyped place, and so is an instruction that takes the register for a number. A part that was
+  written in only some of its bytes is torn (`Torn`): it is no value until each of its bytes was written, from the first on, so a read of it is refused as one of a part that nothing
+  wrote, but the bytes that are still the old value's may be moved away, as the second half of a swap does. A
   reference and a String's word are copied alone, in a register of their own.
   The entries of the runtime for elements of given bytes (`rt.array.insertSized` and the others) hold an array to the bytes that the first
   such entry gave, or that its type has, and the word that each puts in to what those bytes hold; `rt.recs.open` and `rt.recs.fill`, which

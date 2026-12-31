@@ -1,10 +1,14 @@
 // Hold is what a cell has of the value its second word names: it owns it, it lends it, or a TakeAt took it, after which
-// nothing may read the cell before the write that fills it again. An unwritten cell is one of a new box that no write has reached.
+// nothing may read the cell before the write that fills it again. An unwritten cell is one of a new box that no write has reached, and
+// a torn one is one that writes have reached only in some of its bytes, which its holder keeps elsewhere. A touched one is a value that it owns,
+// some of whose bytes were written again as they were.
 enum Hold
 	owns
 	lends
 	taken
 	unwritten
+	torn
+	touched
 end 'Hold'
 
 typealias Holds = Array with Hold
@@ -51,25 +55,49 @@ export type Words
 		return self.holdAt(at) == Hold.taken
 	end 'takenAt'
 
+	// unwrittenAt is whether no write of the whole cell has reached it, and tornAt whether writes of some of its bytes have.
 	export function unwrittenAt(at Count) returns bool
-		return self.holdAt(at) == Hold.unwritten
+		return self.holdAt(at) == Hold.unwritten or self.tornAt(at)
 	end 'unwrittenAt'
+
+	export function tornAt(at Count) returns bool
+		return self.holdAt(at) == Hold.torn
+	end 'tornAt'
+
+	export function touchedAt(at Count) returns bool
+		return self.holdAt(at) == Hold.touched
+	end 'touchedAt'
 
 	export function set(mutates self, at Count, n ir.Word, r ir.Word, lent bool)
 		try numbers.set(at, value: n) otherwise panic("Heap.cellN: an index past the end")
 		try refs.set(at, value: r) otherwise panic("Heap.cellR: an index past the end")
-		try holds.set(at, value: Hold.lends if lent else Hold.owns) otherwise panic("Heap.cellHolds: an index past the end")
+		self.keep(at, how: Hold.lends if lent else Hold.owns)
 	end 'set'
+
+	function keep(mutates self, at Count, how Hold)
+		try holds.set(at, value: how) otherwise panic("Heap.cellHolds: an index past the end")
+	end 'keep'
 
 	// take leaves a cell, whose value a TakeAt gave away, holding nothing that may be read.
 	export function take(mutates self, at Count)
 		self.set(at, n: 0, r: 0, lent: false)
-		try holds.set(at, value: Hold.taken) otherwise panic("Heap.cellHolds: an index past the end")
+		self.keep(at, how: Hold.taken)
 	end 'take'
 
 	// leaveUnwritten leaves a cell as one of a new box that no write has reached.
 	export function leaveUnwritten(mutates self, at Count)
 		self.set(at, n: 0, r: 0, lent: false)
-		try holds.set(at, value: Hold.unwritten) otherwise panic("Heap.cellHolds: an index past the end")
+		self.keep(at, how: Hold.unwritten)
 	end 'leaveUnwritten'
+
+	// tear leaves a cell as one that writes have reached only in some of its bytes.
+	export function tear(mutates self, at Count)
+		self.leaveUnwritten(at)
+		self.keep(at, how: Hold.torn)
+	end 'tear'
+
+	// touch says of a cell that was just set that some of its bytes were written again as they were.
+	export function touch(mutates self, at Count)
+		self.keep(at, how: Hold.touched)
+	end 'touch'
 end 'Words'
