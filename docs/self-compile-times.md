@@ -2424,6 +2424,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 10:27:49 | 1611e5d2 | Start corpus, spec-test, interp and ircount by maxon-dev outside maxon-bin | 538415 | 10572 | 10615 | 9400 | 21748672 | 1563.7 | 1611.1 | eric-pc x64-windows | Instructions +1.36% since 42c4ee71 | 5474 | 126308 | 20.9 | 5.2 | 1.0 | 31179 | — | 253829304636 (index 92.173991, aeb347fe) |
 | 2026-12-31 11:07:29 | dc2a9867 | The range walk, the walk of key owners and the fuzzer number no group, field or home that means none (#723) | 538639 | 9581 | 10409 | 10003 | 21749696 | 1542.8 | 1590.1 | eric-pc x64-windows | busy machine | 5279 | 126308 | 13.2 | 1.7 | 0.7 | 29549 | — | 254177960660 (index 92.019853, aeb347fe) |
 | 2026-12-31 11:21:28 | 0b0c4892 | A fill of narrow elements spreads its value by one product, and one of 0 by nothing | 538770 | 9078 | 9458 | 8740 | 21757696 | 1558.3 | 1607.3 | eric-pc x64-windows | Instructions +0.79% since 42c4ee71 | 5259 | 126319 | 3.9 | 3.0 | 0.2 | 29384 | — | 252896920367 (index 91.657781, aeb347fe) |
+| 2026-12-31 11:32:55 | 1b086231 | A loop over records of 1, 2 or 4 bytes names its record where the record has been found (#1217) | 538770 | 9622 | 10613 | 8816 | 21757376 | 1550.8 | 1596.6 | eric-pc x64-windows | Instructions +0.86% since 42c4ee71 | 5253 | 126319 | 3.4 | 1.1 | 0.5 | 29452 | — | 253400699770 (index 91.719150, aeb347fe) |
 
 ## Accepted rises
 
@@ -2455,6 +2456,7 @@ its row by hand.
 | 2026-12-31 10:21:17 | 5ff393c5 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 | 2026-12-31 10:27:49 | 1611e5d2 | eric-pc x64-windows | Peak MB | a gain that 2 quiet rows in turn show |
 | 2026-12-31 11:21:28 | 0b0c4892 | eric-pc x64-windows | Instructions | numbers kept in the bytes that hold their values (maxon#1217) and small steps before it, for 23% less peak memory |
+| 2026-12-31 11:32:55 | 1b086231 | eric-pc x64-windows | C2, Cached, Lint | a gain that 2 quiet rows in turn show |
 
 ## Controls
 
@@ -4025,6 +4027,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 10:27:49 | 1611e5d2 | eric-pc x64-windows | 6 | 50969447 | 9243.9 | 64187 | 1002.3 | 1.994 | 5.94 | 4.38 | — | 31440749 | 2.001 |
 | 2026-12-31 11:07:29 | dc2a9867 | eric-pc x64-windows | 6 | 50871409 | 9241.5 | 63093 | 1003.2 | 1.994 | 5.74 | 4.28 | — | 31363338 | 2.001 |
 | 2026-12-31 11:21:28 | 0b0c4892 | eric-pc x64-windows | 6 | 50872736 | 9241.7 | 64671 | 1002.0 | 1.994 | 6.42 | 4.43 | — | 31363338 | 2.001 |
+| 2026-12-31 11:32:55 | 1b086231 | eric-pc x64-windows | 6 | 50872736 | 9241.7 | 63359 | 1000.1 | 1.994 | 5.62 | 4.25 | — | 31363338 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
