@@ -2420,6 +2420,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 09:38:16 | a09302e9 | A test of static libraries on Linux reads the signal of a wait status, not whether the host wrote a core | 547428 | 10122 | 9689 | 9354 | 24742720 | 2034.7 | 2133.1 | eric-pc x64-windows | Instructions +1.02% since 42c4ee71 | 5490 | 126239 | 1.6 | 1.5 | 1.4 | 32437 | — | 258332984359 (index 91.865759, aeb347fe) |
 | 2026-12-31 09:49:29 | 94193945 | The model, the reader of C headers and four chains say absence without a number (#723) | 547643 | 9760 | 9630 | 9322 | 24745600 | 2042.8 | 2136.4 | eric-pc x64-windows | Lint +3.1%, Instructions +0.96% since 42c4ee71 | 5565 | 126239 | 2.1 | 5.1 | 1.2 | 33450 | — | 258770189243 (index 91.811978, aeb347fe) |
 | 2026-12-31 10:12:29 | 672fd98c | The count of the leaks stops the monitor between two of its rounds, whose boxes it took for leaks | 547644 | 10316 | 10678 | 9287 | 24745920 | 2035.6 | 2132.8 | eric-pc x64-windows | Instructions +1.13% since 42c4ee71 | 5483 | 126308 | 2.7 | 1.7 | 1.9 | 32196 | — | 258314012588 (index 91.959881, aeb347fe) |
+| 2026-12-31 10:21:17 | 5ff393c5 | A number is kept in the bytes that hold its values, in every place and in what sizeof gives (#1217) | 547645 | 9465 | 9560 | 9148 | 24766592 | 1573.5 | 1622.0 | eric-pc x64-windows | Instructions +1.42% since 42c4ee71 | 5397 | 126308 | 1.3 | 1.9 | 0.7 | 31594 | — | 259281823729 (index 92.229477, aeb347fe) |
 
 ## Accepted rises
 
@@ -2448,6 +2449,7 @@ its row by hand.
 | 2026-12-31 05:12:35 | edf804e2 | eric-pc x64-windows | Peak MB | a gain that 2 quiet rows in turn show |
 | 2026-12-31 06:12:44 | eb50f6bc | eric-pc x64-windows | Lint | three runs each in alternation give +2.1% over 03768bd0 and an exact count +1.7%, with 0.7% more lines and no one commit; the base was one row at the fast end of its compiler |
 | 2026-12-31 07:37:46 | bff29de4 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
+| 2026-12-31 10:21:17 | 5ff393c5 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 
 ## Controls
 
@@ -4014,6 +4016,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 09:38:16 | a09302e9 | eric-pc x64-windows | 6 | 51157580 | 12046.0 | 67890 | 1301.1 | 1.994 | 6.01 | 4.41 | — | 31505843 | 2.001 |
 | 2026-12-31 09:49:29 | 94193945 | eric-pc x64-windows | 6 | 51157580 | 12046.0 | 66937 | 1321.7 | 1.994 | 5.75 | 4.29 | — | 31505843 | 2.001 |
 | 2026-12-31 10:12:29 | 672fd98c | eric-pc x64-windows | 6 | 51164623 | 12047.1 | 66328 | 1349.3 | 1.994 | 5.92 | 4.35 | — | 31505843 | 2.001 |
+| 2026-12-31 10:21:17 | 5ff393c5 | eric-pc x64-windows | 6 | 50969573 | 9243.9 | 63281 | 1001.5 | 1.994 | 5.87 | 4.33 | — | 31440875 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
