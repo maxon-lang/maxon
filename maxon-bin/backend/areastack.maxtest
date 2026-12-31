@@ -43,6 +43,9 @@ let movStore = 0x89 as Count
 
 let xorRegisters = 0x31 as Count
 
+// The prefix of a 32-bit instruction that names registers past the first eight in both its fields.
+let bothHighFields = 0x45 as Count
+
 let subImm8 = 0x83 as Count
 
 let subImm32 = 0x81 as Count
@@ -127,9 +130,17 @@ type WrapperReading
 			self.call()
 			return true
 		end 'call'
+		if first == xorRegisters 'zeroes'
+			self.zeroRegister(self.take(1), high: 0)
+			return true
+		end 'zeroes'
 		let second = self.take(1)
 		let operands = self.take(1)
 		let register = (operands shr 3) and 7
+		if first == bothHighFields and second == xorRegisters 'zeroesHigh'
+			self.zeroRegister(operands, high: 8)
+			return true
+		end 'zeroesHigh'
 		if first == twoByteEscape and (second == movupsStore or second == movupsLoad) 'vector'
 			let word = self.stackOperand(operands)
 			if second == movupsStore 'stores'
@@ -146,10 +157,6 @@ type WrapperReading
 		end 'room'
 		// The registers past the first eight are named by a bit of the prefix, for a register that is stored or that another is stored at.
 		let high = 8 as Count if (first and 4) != 0 else 0 as Count
-		if (first and 0xFA) == wideRex and second == xorRegisters and operands >= 0xC0 and register == (operands and 7) and (high != 0) == ((first and 1) != 0) 'zeroes'
-			zeroed = zeroed or maskOfCount(target.sum(high, b: register))
-			return true
-		end 'zeroes'
 		if (first and 0xFB) == wideRex and second == movStore 'store'
 			if (zeroed and maskOfCount(target.sum(high, b: register))) == 0 then panic("{what} stores register {target.sum(high, b: register)}, which it has not zeroed")
 			self.storeZero(self.stackOperand(operands))
@@ -157,6 +164,13 @@ type WrapperReading
 		end 'store'
 		panic("{self.unknown(operands)}")
 	end 'stepX64'
+
+	// zeroRegister records the register that an xor of a register with itself clears, named by the operand byte.
+	function zeroRegister(mutates self, operands Count, high Count)
+		let register = (operands shr 3) and 7
+		if operands < 0xC0 or register != (operands and 7) then panic("{self.unknown(operands)}")
+		zeroed = zeroed or maskOfCount(target.sum(high, b: register))
+	end 'zeroRegister'
 
 	// stackOperand reads the rest of a memory operand at the stack pointer and gives the word of the frame that it names.
 	function stackOperand(mutates self, operands Count) returns Count

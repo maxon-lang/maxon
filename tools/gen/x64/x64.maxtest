@@ -9,7 +9,7 @@ let wideForm = "form\tMovRegImm64\tmov\t-\tB8\t-\t-\trexW\t-\t-\t-\t-\tnone\nope
 
 test 'an indexed operand with no scale, and a choice that holds every value before its last alternative, are refused'
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "operand\tMovRegReg\tdest\treg\trm\twrite\t-", new: "operand\tMovRegReg\tdest\tmemIndex\trm\t-\t-")), expected: "maxon-bin/backend/x64.tsv:18: an indexed operand has no scale")
-	let wide = fixture.replacedOnce(smallTable(), old: "twins\n", new: "{wideForm}twins\n")
+	let wide = withRows(wideForm)
 	Expect.equal(tableProblem("{wide}choice\tMovRegImm\tMovRegImm64 MovRegImm64\n"), expected: "maxon-bin/backend/x64.tsv:45: choice MovRegImm: MovRegImm64 holds every value, and only its last alternative may")
 end 'an indexed operand with no scale, and a choice that holds every value before its last alternative, are refused'
 
@@ -31,8 +31,18 @@ function tableProblem(src String) returns String
 	panic("the table was accepted, where a test expects a refusal: it generated {taken.count()} files")
 end 'tableProblem'
 
+// generatedFrom is what a table generates, which a test expects taken.
+function generatedFrom(src String) returns output.Outputs
+	return try outputs(src, file: registers()) otherwise panic("the table is refused: {tableProblem(src)}")
+end 'generatedFrom'
+
+// withRows is the small table with rows before its twins.
+function withRows(rows String) returns String
+	return fixture.replacedOnce(smallTable(), old: "twins\n", new: "{rows}twins\n")
+end 'withRows'
+
 test 'the small table generates its encoders, its twins, its choice and its sequence'
-	let outs = try outputs(smallTable(), file: registers()) otherwise panic("the small table is refused: {tableProblem(smallTable())}")
+	let outs = generatedFrom(smallTable())
 	let code = fixture.outputCode(outs, path: outputPath)
 	Expect.contains(code, needle: "let rexBase = 0x40\n")
 	Expect.contains(code, needle: "// mov dest, src: REX.W 89 /r.\nfunction encodeMovRegReg(mutates code ByteArray, dest target.X64Register, src target.X64Register)\n")
@@ -49,14 +59,28 @@ test 'the small table generates its encoders, its twins, its choice and its sequ
 end 'the small table generates its encoders, its twins, its choice and its sequence'
 
 test 'a form that is given one register twice encodes it in both fields, and its twin in vvvv too'
-	let doubled = fixture.replacedOnce(smallTable(), old: "twins\n", new: "form\tXorpsReg\txorps\t-\t0F 57\t/r\t-\t-\t-\t-\t-\t-\tnone\noperand\tXorpsReg\tdest\txmm\tboth\twrite\t-\ntwins\n")
-	let outs = try outputs(doubled, file: registers()) otherwise panic("the table is refused: {tableProblem(doubled)}")
+	let doubled = withRows("form\tXorpsReg\txorps\t-\t0F 57\t/r\t-\t-\t-\t-\t-\t-\tnone\noperand\tXorpsReg\tdest\txmm\tboth\twrite\t-\n")
+	let outs = generatedFrom(doubled)
 	let code = fixture.outputCode(outs, path: outputPath)
 	Expect.contains(code, needle: "function encodeXorpsReg(mutates code ByteArray, dest target.X64Register)\n")
 	Expect.contains(code, needle: "\twriteModRmReg(code, regBits: regLow3(dest), rm: dest)\n")
 	Expect.contains(code, needle: "regField: dest, indexField: target.X64Register.rax, rmField: dest, vvvvField: dest)\n")
 	Expect.contains(fixture.outputCode(outs, path: goldenPath), needle: "\tout.push(\"XorpsReg VxorpsReg merges\")\n")
 end 'a form that is given one register twice encodes it in both fields, and its twin in vvvv too'
+
+// selfXorForm is a form whose flag leaves REX.W out where its two registers are one.
+let selfXorForm = "form\tXorRegReg\txor\t-\t31\t/r\t-\trexW narrowsSelf\tsetsFlags\t-\t-\t-\tmixes\noperand\tXorRegReg\tdest\treg\trm\treadWrite\t-\noperand\tXorRegReg\tsrc\treg\treg\tread\t-\n"
+
+test 'a form that narrows one register given twice leaves REX.W out of that alone, and takes REX.W and two registers'
+	let table = withRows(selfXorForm)
+	let outs = generatedFrom(table)
+	let code = fixture.outputCode(outs, path: outputPath)
+	Expect.contains(code, needle: "// xor dest, src: REX.W 31 /r, without REX.W where src is dest.\n")
+	Expect.contains(code, needle: "\temitRex(code, wide: src != dest, regField: src, indexField: target.X64Register.rax, rmField: dest, force: false)\n")
+	let says = "narrows where its two registers are one, which takes REX.W and two general registers in its ModRM byte"
+	Expect.equal(tableProblem(fixture.replacedOnce(table, old: "rexW narrowsSelf", new: "narrowsSelf")), expected: "maxon-bin/backend/x64.tsv:36: XorRegReg {says}")
+	Expect.equal(tableProblem(fixture.replacedOnce(table, old: "XorRegReg\tdest\treg\trm", new: "XorRegReg\tdest\tbyteReg\trm")), expected: "maxon-bin/backend/x64.tsv:36: XorRegReg {says}")
+end 'a form that narrows one register given twice leaves REX.W out of that alone, and takes REX.W and two registers'
 
 test 'a row the reader cannot read is refused at its line'
 	Expect.equal(tableProblem("{smallTable()}bogus\tx\n"), expected: "maxon-bin/backend/x64.tsv:42: \"bogus\" is none of its column's words: write const, cond, form, operand, twins, named, wide, choice, sequence or step")
@@ -68,7 +92,7 @@ test 'a row the reader cannot read is refused at its line'
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "dest\treg\trm\twrite", new: "dest\treg\tmodrm\twrite")), expected: "maxon-bin/backend/x64.tsv:19: \"modrm\" is none of its column's words: write reg, rm, both, opcode or vvvv")
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "dest\treg\trm\twrite", new: "dest\treg\trm\twrote")), expected: "maxon-bin/backend/x64.tsv:19: \"wrote\" is none of its column's words: write read, write or readWrite")
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "imm\timm8\t-\t-\t-", new: "imm\timm8\t-\t-\tx")), expected: "maxon-bin/backend/x64.tsv:23: \"x\" is no number")
-	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\tC3\t-\t-\tret", new: "\tC3\t-\t-\treturn")), expected: "maxon-bin/backend/x64.tsv:27: \"return\" is none of its column's words: write rexW, commutes, merges, legacyOnly, call or ret")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\tC3\t-\t-\tret", new: "\tC3\t-\t-\treturn")), expected: "maxon-bin/backend/x64.tsv:27: \"return\" is none of its column's words: write rexW, commutes, merges, legacyOnly, narrowsSelf, call or ret")
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\t83\t/0\t-\trexW\tsetsFlags", new: "\t83\t/0\t-\trexW\tsetFlags")), expected: "maxon-bin/backend/x64.tsv:21: \"setFlags\" is none of its column's words: write setsFlags, readsFlags, readsMemory or writesMemory")
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\t0F 57\t/r\t-\t", new: "\t0F 57\t/r\t67 0F\t")), expected: "maxon-bin/backend/x64.tsv:33: \"67\" is none of its column's words: write np, 66, F3 or F2")
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\t0F 57\t/r\t-\t", new: "\t0F 57\t/r\t66 0F39\t")), expected: "maxon-bin/backend/x64.tsv:33: \"0F39\" is none of its column's words: write 0F, 0F38 or 0F3A")
@@ -96,7 +120,7 @@ test 'a form addresses memory by a displacement alone from the segment that its 
 	let stores = fixture.replacedOnce(plain, old: "\trexW\t-\t-\t-\t-\tmoves", new: "\trexW\twritesMemory\t-\t-\t-\tnone")
 	Expect.equal(tableProblem(stores), expected: "maxon-bin/backend/x64.tsv:18: MovRegReg addresses memory by a displacement alone, and its prefix names no segment")
 	let table = fixture.replacedOnce(stores, old: "\tMovRegReg\tmov\t-\t", new: "\tMovRegReg\tmov\t64\t")
-	let outs = try outputs(table, file: registers()) otherwise panic("the table is refused: {tableProblem(table)}")
+	let outs = generatedFrom(table)
 	let code = fixture.outputCode(outs, path: outputPath)
 	Expect.contains(code, needle: "// mov [disp], src: 64 REX.W 89 /r.\nfunction encodeMovRegReg(mutates code ByteArray, disp Imm32, src target.X64Register)\n\tcode.push(0x64)\n")
 	Expect.contains(code, needle: "\twriteModRmAbsolute(code, regBits: regLow3(src))\n\twriteImm32(code, value: disp)\n")
