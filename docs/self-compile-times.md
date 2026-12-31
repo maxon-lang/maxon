@@ -2483,6 +2483,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 23:27:09 | 0867f890 | The tasks that a service slows take short turns, and run before it lets more of them go | 490427 | 8601 | 8616 | 7590 | 21841280 | 1468.4 | 1504.7 | eric-pc x64-windows | Peak MB +3.8% since a7af4157 | 5060 | 127712 | 1.5 | 1.6 | 0.1 | 29029 | — | 229223253501 (index 88.207777, f9abec09) |
 | 2026-12-31 23:30:26 | 9cf87afb | The layouts of C records are read from the DWARF of Mach-O files (#1251) | 490640 | 8355 | 8980 | 7552 | 21841280 | 1466.9 | 1504.9 | eric-pc x64-windows | Peak MB +3.7% since a7af4157 | 5055 | 127712 | 6.7 | 2.4 | 0.1 | 28968 | — | 229463683301 (index 88.364580, f9abec09) |
 | 2026-12-31 23:34:16 | 5b7650c5 | Work on no module's slot finds a structural type in a task's view | 490654 | 8441 | 9135 | 7600 | 21842112 | 1471.0 | 1508.9 | eric-pc x64-windows | Peak MB +4.0% since a7af4157 | 5084 | 127712 | 2.3 | 1.3 | 0.3 | 28941 | — | 229642523430 (index 88.360371, f9abec09) |
+| 2026-12-31 23:39:56 | 596baf45 | The layouts of C records are read from CodeView and PDB files (#1251) | 492618 | 8557 | 8978 | 7600 | 21842816 | 1475.5 | 1513.1 | eric-pc x64-windows | Peak MB +4.0% since a7af4157 | 5046 | 127712 | 0.3 | 1.9 | 0.3 | 29009 | — | 229793895920 (index 88.265115, f9abec09) |
 
 ## Accepted rises
 
@@ -4156,6 +4157,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 23:27:09 | 0867f890 | eric-pc x64-windows | 6 | 50773849 | 9245.6 | 64546 | 1007.6 | 1.994 | 5.68 | 4.30 | — | 31394974 | 2.001 |
 | 2026-12-31 23:30:26 | 9cf87afb | eric-pc x64-windows | 6 | 50773849 | 9245.6 | 62765 | 1009.6 | 1.994 | 6.05 | 4.37 | — | 31394974 | 2.001 |
 | 2026-12-31 23:34:16 | 5b7650c5 | eric-pc x64-windows | 6 | 50773849 | 9245.6 | 65531 | 1008.9 | 1.994 | 6.14 | 4.40 | — | 31394974 | 2.001 |
+| 2026-12-31 23:39:56 | 596baf45 | eric-pc x64-windows | 6 | 50773849 | 9245.6 | 64656 | 1009.4 | 1.994 | 6.04 | 4.44 | — | 31394974 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
