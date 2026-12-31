@@ -154,19 +154,25 @@ end 'the walk of a constant reads what generic code makes once at equal type arg
 // a parameter: each compiles, and has no end as it runs.
 let endlessForms = "type Loop uses T\n\texport var next = Maybe.some(Loop.of()) as Maybe with (Loop with T)\n\texport var n = -5 as Low\n\n\tstatic function of() returns Self\n\t\treturn Self\{\}\n\tend 'of'\nend 'Loop'\n\ntype Swap uses A, B\n\ttypealias Next = Swap with (B, A)\n\texport var next = Maybe.some(Next.of()) as Maybe with Next\n\texport var n = -5 as Low\n\n\tstatic function of() returns Self\n\t\treturn Self\{\}\n\tend 'of'\nend 'Swap'\n\ntype Taken uses T\n\texport var next as Maybe with (Taken with T)\n\texport var n as Low\n\n\tstatic function of(n Low) returns Self\n\t\treturn Self\{next: Maybe.some(Taken.of(n)), n: n\}\n\tend 'of'\nend 'Taken'\n\ntypealias TextLoop = Loop with String\n\ntypealias TextSwap = Swap with (String, Tiny)\n\ntypealias TextTaken = Taken with String\n\nfunction main() returns ExitCode\n\tprint(\"\{loop.v.n\} \{swap.v.n\} \{taken.v.n\}\\n\")\n\treturn 0\nend 'main'\n"
 
-test 'the walk of a constant of a generic type that holds itself ends, and the constant is built'
+function loweredConstants(path String, text String) returns (ast.Project, ast.ModuleState, ast.DeclRefList)
 	var p = ast.Project.new("", home: checkoutHome(), target: ast.Target.host())
-	var ms = lentLowered(p, path: "constantendless.maxon", text: "{genericHead}{heldConstant("loop", call: "TextLoop.of()")}{heldConstant("swap", call: "TextSwap.of()")}{heldConstant("taken", call: "TextTaken.of(3)")}{endlessForms}")
+	let ms = lentLowered(p, path: path, text: text)
 	let module = p.moduleAt(modulePlace(p, path: ""))
-	var walked = 0 as Count
+	var constants = ast.DeclRefList.create(0)
 	for (ord, decl) in module.decls.enumerated() 'decls'
 		if not decl.isConst() then continue 'decls'
-		let ref = ast.DeclRef.make(module.id, ordinal: try ord as ast.DeclOrdinal otherwise panic("too many declarations"))
-		if ast.constantForm(p, ms: ms, ref: ref).form != ast.ConstForm.built then panic("constantsizes: the constant {decl.name()}, which has no end, is not built")
-		walked = table.successor(walked)
+		constants.push(ast.DeclRef.make(module.id, ordinal: try ord as ast.DeclOrdinal otherwise panic("too many declarations")))
+	end 'decls'
+	return (p, ms, constants)
+end 'loweredConstants'
+
+test 'the walk of a constant of a generic type that holds itself ends, and the constant is built'
+	var (p, ms, constants) = loweredConstants("constantendless.maxon", text: "{genericHead}{heldConstant("loop", call: "TextLoop.of()")}{heldConstant("swap", call: "TextSwap.of()")}{heldConstant("taken", call: "TextTaken.of(3)")}{endlessForms}")
+	for ref in constants 'decls'
+		if ast.constantForm(p, ms: ms, ref: ref).form != ast.ConstForm.built then panic("constantsizes: the constant {ast.declName(p, ref: ref)}, which has no end, is not built")
 	end 'decls'
 	ast.giveBack(p, ms: ms)
-	table.assertEqStr("{walked}", expected: "3", label: "the constants of the program")
+	table.assertEqStr("{constants.count()}", expected: "3", label: "the constants of the program")
 end 'the walk of a constant of a generic type that holds itself ends, and the constant is built'
 
 let assumedForms = "typealias Whole = int(0 to i64.max)\n\ntype Point\n\texport var x = 1 as Whole\n\texport var y = 2 as Whole\n\n\tstatic function make(x Whole) returns Self\n\t\treturn Self\{x: x\}\n\tend 'make'\n\n\tstatic let zero = Self\{\}\nend 'Point'\n\ntype Blank\n\texport var at = Point.make(1)\n\n\tstatic let inPlaceOnly = Self\{\}\nend 'Blank'\n\ntype Named\n\texport var name = \"a name\"\n\texport var at = Point.make(3)\n\texport var n as Whole\n\n\tstatic let textAndPlace = Self\{n: 1\}\nend 'Named'\n\ntype Line\n\texport var from as Point\n\texport var to = Point.make(2)\n\n\tstatic let halfSeen = Self\{from: Point.zero\}\n\n\tstatic let calls = Self\{from: Point.make(9)\}\nend 'Line'\n\nfunction main() returns ExitCode\n\tprint(\"\{Point.zero.x\} \{Blank.inPlaceOnly.at.x\} \{Named.textAndPlace.n\} \{Line.halfSeen.from.x\} \{Line.calls.to.x\}\\n\")\n\treturn 0\nend 'main'\n"
@@ -180,19 +186,116 @@ function expectAssumed(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, name 
 end 'expectAssumed'
 
 test 'the walk of a constant at check counts a part it does not see as the address of it'
-	var p = ast.Project.new("", home: checkoutHome(), target: ast.Target.host())
-	var ms = lentLowered(p, path: "assumedsizes.maxon", text: assumedForms)
-	let module = p.moduleAt(modulePlace(p, path: ""))
-	var compared = 0 as Count
-	for (ord, decl) in module.decls.enumerated() 'decls'
-		if not decl.isConst() then continue 'decls'
-		let ref = ast.DeclRef.make(module.id, ordinal: try ord as ast.DeclOrdinal otherwise panic("too many declarations"))
-		let name = decl.name()
+	var (p, ms, constants) = loweredConstants("assumedsizes.maxon", text: assumedForms)
+	for ref in constants 'decls'
+		let name = ast.declName(p, ref: ref)
 		var bytes = "16"
 		if name.endsWith("inPlaceOnly") or name.endsWith("calls") then bytes = "8"
 		expectAssumed(p, ms: ms, ref: ref, name: name, bytes: bytes)
-		compared = table.successor(compared)
 	end 'decls'
 	ast.giveBack(p, ms: ms)
-	table.assertEqStr("{compared}", expected: "5", label: "the constants of the program")
+	table.assertEqStr("{constants.count()}", expected: "5", label: "the constants of the program")
 end 'the walk of a constant at check counts a part it does not see as the address of it'
+
+// The first pair of each chain is in another module. Each declaration above it doubles the occurrences of the leaves.
+let constantLeaves = "export typealias Whole = int(0 to i64.max)\n\nexport type Point\n\texport var x as Whole\n\n\texport static function make(x Whole) returns Self\n\t\treturn Self\{x: x\}\n\tend 'make'\nend 'Point'\n\nexport type Pair1\n\texport var left as Point\n\texport var right as Point\n\n\tstatic function make(consumes left Point, consumes right Point) returns Self\n\t\treturn Self\{left: left, right: right\}\n\tend 'make'\nend 'Pair1'\n\nexport let ints1 = (7 as Whole, 8 as Whole)\n\nexport let points1 = (Point.make(9), Point.make(10))\n\nexport let records1 = Pair1.make(Point.make(11), right: Point.make(12))\n"
+
+function constantBranches(depth Count) returns String
+	var source = ""
+	for i in 2 to depth 'levels'
+		let below = i - 1
+		let owner = "low." if below == 1 else ""
+		let previous = "{owner}Pair{below}"
+		source = "{source}type Pair{i}\n\texport var left as {previous}\n\texport var right as {previous}\n\n\tstatic function make(consumes left {previous}, consumes right {previous}) returns Self\n\t\treturn Self\{left: left, right: right\}\n\tend 'make'\nend 'Pair{i}'\n\n"
+		for name in ["ints", "points"] 'tuples'
+			let value = "{owner}{name}{below}"
+			source = "{source}let {name}{i} = ({value}, {value})\n\n"
+		end 'tuples'
+		let prior = "{owner}records{below}"
+		source = "{source}let records{i} = Pair{i}.make({prior}, right: {prior})\n\n"
+	end 'levels'
+	return source
+end 'constantBranches'
+
+function writeConstantModules(work TestDirectory, low String, main String)
+	writeSource(FilePath.joinedSpelling(work.madeBelow("low"), name: "low.maxon"), text: low)
+	writeSource(FilePath.joinedSpelling(work.path, name: "main.maxon"), text: main)
+end 'writeConstantModules'
+
+function chosenParts(depth Count) returns String
+	let pair = "(points{depth}, points{depth})"
+	return "let picked = {pair} if true else {pair}\n\n"
+end 'chosenParts'
+
+test 'shared constant parts keep their values through a module and a conditional'
+	var work = TestDirectory.make("constantsizes", of: "read")
+	let main = "{constantBranches(8)}{chosenParts(8)}let first = ints4.1.0.1.0\n\nlet second = picked.1.0.0.1.1.0.1.0.1.x\n\nlet third = records6.right.left.right.left.right.left.x\n\nfunction main() returns ExitCode\n\tprint(\"\{low.ints1.1\} \{first\} \{second\} \{third\} \{records8.left.right.left.right.left.right.left.right.x\}\\n\")\n\treturn 0\nend 'main'\n"
+	writeConstantModules(work, low: constantLeaves, main: main)
+	let exe = stagedExecutable(work.path, name: "read", target: hostTarget())
+	_ = allocationsOf(work, dir: work.path, output: exe)
+	let ran = ranProgram(exe, environment: StringArray.create(0), arguments: StringArray.create(0), what: "constant chains")
+	work.ended()
+	expectClean(ran, name: "constant fields at different depths", printed: "8 7 10 11 12\n")
+end 'shared constant parts keep their values through a module and a conditional'
+
+let constantMain = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+test 'shared constant parts keep each earlier agreement in a chain of conditionals'
+	var source = "typealias Whole = int(0 to i64.max)\n\nlet a0 = 1 as Whole\n\n"
+	let depth = 8 as Count
+	for i in 1 to depth 'levels'
+		let pair = "(a{i - 1}, a{i - 1})"
+		source = "{source}let a{i} = {pair} if true else {pair}\n\n"
+	end 'levels'
+	var (p, ms, constants) = loweredConstants("constantagreements.maxon", text: "{source}{constantMain}")
+	table.assertEqStr("{constants.count()}", expected: "{depth + 1}", label: "the constants of the chain")
+	var prior = ast.ConstParts.none()
+	for i in 1 to depth 'groups'
+		let ref = try constants.get(i) otherwise panic("a{i} missing")
+		table.assertEqStr(ast.declName(p, ref: ref), expected: "a{i}", label: "constant at depth {i}")
+		let value = try ast.lentDeclConst(p, ms: ms, ref: ref) otherwise panic("a{i} has no value")
+		for field in 0 upto 2 'children'
+			let child = try value.parts.at(p, ms: ms, index: field) otherwise panic("a{i} lacks field {field}")
+			table.assertEqStr(child.parts.key(p, ms: ms), expected: prior.key(p, ms: ms), label: "a{i}.{field} shares a{i - 1}")
+		end 'children'
+		prior = value.parts.clone()
+	end 'groups'
+	ast.giveBack(p, ms: ms)
+end 'shared constant parts keep each earlier agreement in a chain of conditionals'
+
+function branchAllocations(work TestDirectory, depth Count) returns FullRangeFloat
+	writeConstantModules(work, low: constantLeaves, main: "{constantBranches(depth)}{chosenParts(depth)}{constantMain}")
+	return allocationsOf(work, dir: work.path, output: "") as FullRangeFloat
+end 'branchAllocations'
+
+test 'shared constant parts cost by the level through the first oversized constant'
+	var work = TestDirectory.make("constantsizes", of: "growth")
+	_ = branchAllocations(work, depth: 8)
+	let shallow = branchAllocations(work, depth: 8)
+	let middle = branchAllocations(work, depth: 10)
+	let deep = branchAllocations(work, depth: 12)
+	requireByTheLevel(shallow, middle: middle, deep: deep, figure: "constant part allocations")
+	writeConstantModules(work, low: constantLeaves, main: "{constantBranches(22)}{constantMain}")
+	var errs = diag.ErrorList.create(0)
+	let refused = allocationsMadeBy(work, dir: work.path, output: "", errs: errs)
+	work.ended()
+	if (refused as FullRangeFloat) > 2 * deep then panic("refusing the constant chains took {refused} allocations after {deep} at depth 12")
+	let oversized = ["ints21", "points20", "records21"]
+	if errs.count() != oversized.count() then panic("expected one refusal per constant chain: {joinErrors(errs)}")
+	for name in oversized 'names'
+		for err in errs 'errors'
+			if err.code == diag.errConstantTooLarge and err.message.startsWith("constant '{name}' ") then continue 'names'
+		end 'errors'
+		panic("missing the size refusal at {name}: {joinErrors(errs)}")
+	end 'names'
+end 'shared constant parts cost by the level through the first oversized constant'
+
+test 'shared constant parts preserve the cause of a refused constant in another module'
+	for (decls, code, reason) in [("let x = y\nlet y = x", diag.errDependsOnItself, "x, y"), ("let x = absent", diag.errExpressionError, "'absent'")] 'examples'
+		var work = TestDirectory.make("constantsizes", of: code)
+		writeConstantModules(work, low: "{decls}\nexport let pair = (x, x)\n", main: "let copy = (low.pair, low.pair)\n{constantMain}")
+		let errs = checkedErrors(work.path)
+		work.ended()
+		if errs.count() != 1 or errs.get(0).code != code or not errs.get(0).message.contains(reason) then panic("expected only {code} naming {reason}: {joinErrors(errs)}")
+	end 'examples'
+end 'shared constant parts preserve the cause of a refused constant in another module'

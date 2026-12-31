@@ -22,6 +22,7 @@ export enum AnchorKind
 	staticLetAnchor
 	memberAliasAnchor
 	requirementAnchor
+	wholeAnchor
 end 'AnchorKind'
 
 // AnchorIndex is the place of an anchor among those of its module.
@@ -82,14 +83,19 @@ export type AnchorTable
 		return AnchorTable.placed(U32List.create(0))
 	end 'empty'
 
-	// whole are the anchors of a module whose places no digest keys: the one that stands for the module, which holds all of its
-	// text, so that a span is as far from its anchor as it is from the text's start.
+	// Even at byte zero a declaration must have a different anchor from the code of an undeclared function.
 	export static function whole() returns AnchorTable
-		var made = AnchorTable.placed(U32List.create(0))
+		var made = AnchorTable.empty()
+		made.startModule()
 		made.starts.push(0)
-		made.anchors.push(Anchor.make(AnchorKind.moduleAnchor, name: "", extent: Extent.make(0, until: wholeExtent)))
+		made.anchors.push(Anchor.make(AnchorKind.wholeAnchor, name: "", extent: Extent.make(0, until: wholeExtent)))
 		return made
 	end 'whole'
+
+	function startModule(mutates self)
+		starts.push(0)
+		anchors.push(Anchor.make(AnchorKind.moduleAnchor, name: "", extent: Extent.make(0, until: 0)))
+	end 'startModule'
 
 	// placed are the anchors that start at starts, of which nothing more is known.
 	export static function placed(consumes starts U32List) returns AnchorTable
@@ -104,7 +110,7 @@ export type AnchorTable
 		end 'decls'
 		var declared = exchange(made.anchors, value: AnchorList.create(0))
 		declared.sortBy(function(a Anchor, b Anchor) gives table.countOrder(a.extent.begin as Count, b: b.extent.begin as Count))
-		made.anchors.push(Anchor.make(AnchorKind.moduleAnchor, name: "", extent: Extent.make(0, until: 0)))
+		made.startModule()
 		made.anchors.append(declared)
 		made.close(m.files)
 		return made
@@ -192,7 +198,6 @@ export type AnchorTable
 	// the end of its text where no `end` gives it: where the next anchor starts, or what holds it ends.
 	function close(mutates self, files FileSpanList)
 		var held = Enclosing.topLevel
-		starts.push(self.anchorAt(moduleTextAnchor).extent.begin)
 		self.fileName(anchorIndex(moduleTextAnchor))
 		for at in table.successor(moduleTextAnchor) upto anchors.count() 'anchors'
 			let begin = self.anchorAt(at).extent.begin
@@ -268,8 +273,8 @@ export type AnchorTable
 	// anchorOf is the innermost anchor whose text holds offset. A position that none holds would be keyed by no declaration, and an
 	// edit anywhere above it would leave it wrong in the code of another module.
 	export function anchorOf(offset diag.U32) returns Count
-		// The one anchor of a table holds all of its module's text (whole).
-		if anchors.count() == 1 then return moduleTextAnchor
+		// Only whole omits the index of names, including that of the module itself.
+		if firsts.isEmpty() and not anchors.isEmpty() then return table.successor(moduleTextAnchor)
 		let (after, _) = starts.binarySearchBy(function(start diag.U32) gives Ordering.lessThan if start <= offset else Ordering.greaterThan)
 		let started = Enclosing.topLevel if after == 0 else Enclosing.within(anchorIndex(table.predecessor(after as Count)))
 		return try self.holderPast(started, offset: offset) otherwise panic("ast: the position {offset} of a module's text is in none of its declarations")

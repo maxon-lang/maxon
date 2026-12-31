@@ -4981,13 +4981,14 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   function's origins (`IrFunction.origins`), each a module, an *anchor* of it and an inline site, 0 for the function's own body, so
   neither the modules, the anchors nor the sites have a count a span cannot name. The anchors of a module (`ast.AnchorTable`) are its
   declarations and their members, made by its parse in a compile that digests the places each module shows (one that uses the
-  cache, or a check of several targets, `keysShown`); any other compile that keeps spans gives each module one anchor, which holds
-  all of its text (`AnchorTable.whole`), so a span is as far from its anchor as from the text's start. An anchor's key is its kind,
+  cache, or a check of several targets, `keysShown`). Any other compile that keeps spans shares one anchor across all declarations
+  of a module (`AnchorTable.whole`), so a span is as far from its anchor as from the text's start. An anchor's key is its kind,
   its name, a member's behind its owner's, and its ordinal among those of one kind and name in the order of the text; its text
   starts at its line's start, and a place is of the innermost anchor that holds it. So the span of code that another module
   copied names the same statement after any edit that leaves the declaration itself alone, and `ir.spanPlace` gives where that is
   in the module's text of this compile. A position in no declaration stops the compile (`AnchorTable.anchorOf`); the code of a
-  function that no declaration stands for is at the start of its module's text. The code unit and the description of the link number their own origins the same way. The passes carry the
+  function that no declaration stands for has its own module anchor at the start of the text, distinct from a declaration at
+  that same position. The code unit and the description of the link number their own origins the same way. The passes carry the
   column where they lay instructions out again (`ir.keepSpan`, `ir.takeSpans`): SSA construction, whose zeros of slots have
   no span; the fold, whose rewrites keep the slot and whose instructions put before another take that one's span; the
   expansion of the primitives, whose operations and trap block take the call's; leaf inlining; and the `opt.Editor` that
@@ -7247,8 +7248,12 @@ the check knows what the read gives, is asked of a constant of any type (`ConstV
 runs only where something in it does (`ast.ConstantRuns`), and a part of a pair or a record that has to be built, `pair.0`,
 builds it.
 
-The constants stage also records what it knows of each part of a tuple or a record (`ConstValue.parts`, `check/constparts.maxon`),
-which every read of a part takes as a name of a constant takes the whole (`ast.constantHeld`).
+The constants stage records what it knows of the fields of a tuple or record as a group in the module's tables
+(`TablesPart.constantGroups`). Each field can refer to a group of its own through `ConstParts`, just as the whole
+value does through `ConstValue.parts`. In `(a, a)` both elements share the group for `a`, so the checker and the
+build cache store its fields once. A private edit can change group indices without invalidating a reader in another
+module. For a read across modules, `ConstParts` keeps the declaration the reader named and the path of field indices
+from it. `ast.constantHeld` follows that path through the current tables, even when a field comes from a third module.
 
 The stub of a default has the type of the parameter or the field that the default goes to, and gives a value as any function does.
 So a default has one only where making it gives a value that its reader may own (`ast.givesOwn`), of a type that borrows nothing,

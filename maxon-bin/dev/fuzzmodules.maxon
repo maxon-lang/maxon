@@ -165,9 +165,9 @@ type WarmDirectory
 		return FilePath.joinedSpelling(directory, name: driver.executableName("fuzz.maxon", suffix: driver.executableExtension(driver.hostTarget())))
 	end 'executable'
 
-	// keptClean moves the executable at exe and its sidecar out of the way of the next build, and gives where the executable is.
-	function keptClean(exe String) returns String
-		let kept = self.executable(cleanBuildName)
+	// Windows may still hold the previous edit's image against replacement after it exits.
+	function keptClean(exe String, edit Count) returns String
+		let kept = self.executable("{cleanBuildName}-{edit}")
 		moveFile(exe, place: kept)
 		moveFile(mxdbg.sidecarPathOf(exe), place: mxdbg.sidecarPathOf(kept))
 		return kept
@@ -185,7 +185,9 @@ type WarmDirectory
 end 'WarmDirectory'
 
 function moveFile(made String, place String)
-	try File.rename(FilePath.init(made), to: FilePath.init(place)) otherwise panic("fuzz: {made} cannot be moved to {place}")
+	try File.renameNew(FilePath.init(made), to: FilePath.init(place)) otherwise (error) 'failed'
+		panic("fuzz: {made} cannot be moved to {place}: {error.name}")
+	end 'failed'
 end 'moveFile'
 
 // moduleCount is how many modules the program of files has: one for each directory that holds a file of it.
@@ -298,7 +300,7 @@ function judgeWarmBuild(options FuzzOptions, edited EditedProgram, number Count,
 	if cleanErrs.count() > 0 'refused'
 		return try endingFault("the {named} is refused where the {splitForm} is accepted: {driver.joinErrors(cleanErrs)}", faults: faults)
 	end 'refused'
-	let clean = directory.keptClean(warm)
+	let clean = directory.keptClean(warm, edit: number)
 	var warmOptions = nativeOptions(shared, lane: options.lane)
 	driver.takeCache(warmOptions, dir: directory.cache(), compiler: driver.compilerIdentity())
 	warmOptions.metrics = directory.emptiedMetrics()

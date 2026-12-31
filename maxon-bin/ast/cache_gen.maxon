@@ -45,6 +45,24 @@ function loadArrayOfArrayOfBranding(mutates r table.CacheReader) returns Array w
 	return a
 end 'loadArrayOfArrayOfBranding'
 
+function storeArrayOfArrayOfConstPart(mutates w table.CacheWriter, mutates held HeldPlaces, v Array with (Array with ConstPart))
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeArrayOfConstPart(w, held: held, v: item)
+	end 'items'
+end 'storeArrayOfArrayOfConstPart'
+
+function loadArrayOfArrayOfConstPart(mutates r table.CacheReader) returns Array with (Array with ConstPart)
+	let n = r.items()
+	var a as Array with (Array with ConstPart)
+	a = Array.create(0)
+	a.reserve(n)
+	for _ in 0 upto n 'items'
+		a.push(loadArrayOfConstPart(r))
+	end 'items'
+	return a
+end 'loadArrayOfArrayOfConstPart'
+
 function storeArrayOfArrayOfFuncEntry(mutates w table.CacheWriter, mutates held HeldPlaces, v Array with (Array with FuncEntry))
 	w.word64(v.count() as Word64)
 	for item in v 'items'
@@ -1660,7 +1678,7 @@ function storeConstPart(mutates w table.CacheWriter, mutates held HeldPlaces, v 
 	storeConstNumber(w, v: v.number)
 	w.flag(v.hasFolded)
 	storeFoldedValue(w, held: held, v: v.folded)
-	storeArrayOfConstPart(w, held: held, v: v.parts)
+	storeConstParts(w, v: v.parts)
 end 'storeConstPart'
 
 extension ConstPart
@@ -1668,10 +1686,61 @@ extension ConstPart
 		let theNumber = loadConstNumber(r)
 		let theHasFolded = r.flag()
 		let theFolded = FoldedValue.cacheLoad(r)
-		let theParts = loadArrayOfConstPart(r)
+		let theParts = ConstParts.cacheLoad(r)
 		return ConstPart{number: theNumber, hasFolded: theHasFolded, folded: theFolded, parts: theParts}
 	end 'cacheLoad'
 end 'ConstPart'
+
+function storeConstPartSource(mutates w table.CacheWriter, v ConstPartSource)
+	match v 'v'
+		empty then w.word8(0 as Word64)
+		group(p0, p1) then storeConstPartSourceGroup(w, p0: p0, p1: p1)
+		named(p0, p1) then storeConstPartSourceNamed(w, p0: p0, p1: p1)
+	end 'v'
+end 'storeConstPartSource'
+
+function storeConstPartSourceGroup(mutates w table.CacheWriter, p0 diag.ModuleID, p1 Count)
+	w.word8(1 as Word64)
+	w.word64(p0 as Word64)
+	w.word64(p1 as Word64)
+end 'storeConstPartSourceGroup'
+
+function storeConstPartSourceNamed(mutates w table.CacheWriter, p0 DeclRef, p1 Array with Count)
+	w.word8(2 as Word64)
+	storeDeclRef(w, v: p0)
+	storeArrayOfCount(w, v: p1)
+end 'storeConstPartSourceNamed'
+
+function loadConstPartSource(mutates r table.CacheReader) returns ConstPartSource
+	let tag = r.word8()
+	if tag == 0 then return ConstPartSource.empty
+	if tag == 1 'group'
+		let theModule = try (r.int64() as diag.ModuleID) otherwise panic("cache: a stored diag.ModuleID is out of its range")
+		let theIndex = r.word64() as Count
+		return ConstPartSource.group(theModule, index: theIndex)
+	end 'group'
+	if tag == 2 'named'
+		let theRef = DeclRef.cacheLoad(r)
+		let thePath = loadArrayOfCount(r)
+		return ConstPartSource.named(theRef, path: thePath)
+	end 'named'
+	panic("cache: a stored ConstPartSource has no case {tag}")
+end 'loadConstPartSource'
+
+function storeConstParts(mutates w table.CacheWriter, v ConstParts)
+	storeConstPartSource(w, v: v.source)
+	w.flag(v.withoutFolds)
+	w.flag(v.shallow)
+end 'storeConstParts'
+
+extension ConstParts
+	static function cacheLoad(mutates r table.CacheReader) returns ConstParts
+		let theSource = loadConstPartSource(r)
+		let theWithoutFolds = r.flag()
+		let theShallow = r.flag()
+		return ConstParts{source: theSource, withoutFolds: theWithoutFolds, shallow: theShallow}
+	end 'cacheLoad'
+end 'ConstParts'
 
 function storeConstValue(mutates w table.CacheWriter, mutates held HeldPlaces, v ConstValue)
 	storeTypePlace(w, held: held, v: v.ty, field: "ast.ConstValue.ty")
@@ -1685,7 +1754,7 @@ function storeConstValue(mutates w table.CacheWriter, mutates held HeldPlaces, v
 	w.flag(v.runsWhereRead)
 	w.flag(v.known)
 	w.word64(v.inPlaceSize as Word64)
-	storeArrayOfConstPart(w, held: held, v: v.parts)
+	storeConstParts(w, v: v.parts)
 	w.flag(v.namesCase)
 	w.word64(v.caseIndex as Word64)
 	storeBranding(w, held: held, v: v.brand)
@@ -1705,7 +1774,7 @@ extension ConstValue
 		let theRunsWhereRead = r.flag()
 		let theKnown = r.flag()
 		let theInPlaceSize = r.word64() as Count
-		let theParts = loadArrayOfConstPart(r)
+		let theParts = ConstParts.cacheLoad(r)
 		let theNamesCase = r.flag()
 		let theCaseIndex = r.word64() as Count
 		let theBrand = loadBranding(r)
@@ -5574,6 +5643,7 @@ function storeTablesPart(mutates w table.CacheWriter, mutates held HeldPlaces, v
 	storeArrayOfFuncID(w, held: held, v: v.declFuncs, field: "ast.TablesPart.declFuncs")
 	storeIntMapOfFuncID(w, held: held, v: v.nodeFuncs, field: "ast.TablesPart.nodeFuncs")
 	storeIntMapOfConstValue(w, held: held, v: v.declConsts)
+	storeArrayOfArrayOfConstPart(w, held: held, v: v.constantGroups)
 	storeIntMapOfTypeID(w, held: held, v: v.rawTypes, field: "ast.TablesPart.rawTypes")
 	judgeTypeKeys(v.rawTypes, held: held, field: "ast.TablesPart.rawTypes")
 	storeIntMapOfRawFold(w, held: held, v: v.rawFolds)
@@ -5608,6 +5678,7 @@ extension TablesPart
 		let theDeclFuncs = loadArrayOfFuncID(r)
 		let theNodeFuncs = loadIntMapOfFuncID(r)
 		let theDeclConsts = loadIntMapOfConstValue(r)
+		let theConstantGroups = loadArrayOfArrayOfConstPart(r)
 		let theRawTypes = loadIntMapOfTypeID(r)
 		let theRawFolds = loadIntMapOfRawFold(r)
 		let theLocalsAt = loadIntMapOfCount(r)
@@ -5629,7 +5700,7 @@ extension TablesPart
 		let theRefusedMembers = loadArrayOfNodeID(r)
 		let theRefusedExtensions = loadArrayOfRefusedExtension(r)
 		let theHomes = loadArrayOfExtensionHome(r)
-		return TablesPart{declTypes: theDeclTypes, paramTypes: theParamTypes, declFuncs: theDeclFuncs, nodeFuncs: theNodeFuncs, declConsts: theDeclConsts, rawTypes: theRawTypes, rawFolds: theRawFolds, localsAt: theLocalsAt, funcLocals: theFuncLocals, extMethods: theExtMethods, extAliases: theExtAliases, extConforms: theExtConforms, extGuards: theExtGuards, membersNeedingWhere: theMembersNeedingWhere, associatedBounds: theAssociatedBounds, memberBounds: theMemberBounds, heads: theHeads, genericSends: theGenericSends, memberDecls: theMemberDecls, partBrands: thePartBrands, composedParts: theComposedParts, refusedDecls: theRefusedDecls, refusedRaws: theRefusedRaws, refusedMembers: theRefusedMembers, refusedExtensions: theRefusedExtensions, homes: theHomes}
+		return TablesPart{declTypes: theDeclTypes, paramTypes: theParamTypes, declFuncs: theDeclFuncs, nodeFuncs: theNodeFuncs, declConsts: theDeclConsts, constantGroups: theConstantGroups, rawTypes: theRawTypes, rawFolds: theRawFolds, localsAt: theLocalsAt, funcLocals: theFuncLocals, extMethods: theExtMethods, extAliases: theExtAliases, extConforms: theExtConforms, extGuards: theExtGuards, membersNeedingWhere: theMembersNeedingWhere, associatedBounds: theAssociatedBounds, memberBounds: theMemberBounds, heads: theHeads, genericSends: theGenericSends, memberDecls: theMemberDecls, partBrands: thePartBrands, composedParts: theComposedParts, refusedDecls: theRefusedDecls, refusedRaws: theRefusedRaws, refusedMembers: theRefusedMembers, refusedExtensions: theRefusedExtensions, homes: theHomes}
 	end 'cacheLoad'
 end 'TablesPart'
 

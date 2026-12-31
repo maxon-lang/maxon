@@ -1,0 +1,128 @@
+typealias ConstantGroups = Array with ConstPartList
+
+typealias FieldPath = Array with Count
+
+union ConstPartSource
+	empty
+	group(module diag.ModuleID, index Count)
+	named(ref DeclRef, path FieldPath)
+
+	function isEmpty() returns bool
+		return match self 'source'
+			empty gives true
+			group(_, _) gives false
+			named(_, _) gives false
+		end 'source'
+	end 'isEmpty'
+end 'ConstPartSource'
+
+// A private edit can renumber another module's groups without invalidating its readers. A read across
+// modules therefore keeps the declaration and the path from it, even where the group is a third module's.
+export type ConstParts
+	var source as ConstPartSource
+	var withoutFolds as bool
+	var shallow as bool
+
+	export static function none() returns Self
+		return Self{source: ConstPartSource.empty, withoutFolds: false, shallow: false}
+	end 'none'
+
+	static function group(module diag.ModuleID, index Count) returns Self
+		return Self{source: ConstPartSource.group(module, index: index), withoutFolds: false, shallow: false}
+	end 'group'
+
+	function fromName(ref DeclRef, reader diag.ModuleID) returns Self
+		if reader == ref.module or source.isEmpty() then return self.clone()
+		return Self{source: ConstPartSource.named(ref.clone(), path: FieldPath.create(0)), withoutFolds: false, shallow: false}
+	end 'fromName'
+
+	export function unfolded() returns Self
+		return Self{source: source.clone(), withoutFolds: true, shallow: shallow}
+	end 'unfolded'
+
+	export function top() returns Self
+		return Self{source: source.clone(), withoutFolds: withoutFolds, shallow: true}
+	end 'top'
+
+	// A name is anchored only after its value was checked. The declaration's own module
+	// has checked the visibility of every name below it.
+	function located(p Project, ms ModuleState) returns LocatedParts throws Miss
+		match source 'source'
+			empty then throw Miss.notFound
+			group(module, index) then return LocatedParts.make(module, index: index, withoutFolds: withoutFolds, shallow: shallow)
+			named(ref, path) then return try self.follow(p, ms: ms, ref: ref, path: path)
+		end 'source'
+	end 'located'
+
+	function follow(p Project, ms ModuleState, ref DeclRef, path FieldPath) returns LocatedParts throws Miss
+		let value = try tablesOf(p, ms: ms, module: ref.module).lentConst(ref.ordinal) otherwise throw Miss.notFound
+		var here = try value.parts.located(p, ms: ms)
+		for field in path 'path'
+			if here.shallow then throw Miss.notFound
+			let child = try constantItems(p, ms: ms, group: here).get(field) otherwise throw Miss.notFound
+			let suppress = here.withoutFolds
+			here = try child.parts.located(p, ms: ms)
+			if suppress then here.withoutFolds = true
+		end 'path'
+		if withoutFolds then here.withoutFolds = true
+		if shallow then here.shallow = true
+		return here
+	end 'follow'
+
+	export function count(p Project, ms ModuleState) returns Count
+		let here = try self.located(p, ms: ms) otherwise return 0
+		return constantItems(p, ms: ms, group: here).count()
+	end 'count'
+
+	// Different paths can reach the same group. Only a single check can use its place as a key.
+	export function key(p Project, ms ModuleState) returns String
+		let here = try self.located(p, ms: ms) otherwise return "empty"
+		return "{here.module}:{here.index}:{here.withoutFolds}:{here.shallow}"
+	end 'key'
+
+	export function at(p Project, ms ModuleState, index Count) returns ConstPart throws Miss
+		let here = try self.located(p, ms: ms)
+		var part = (try constantItems(p, ms: ms, group: here).get(index) otherwise throw Miss.notFound).clone()
+		if here.shallow 'shallow'
+			part.parts = ConstParts.none()
+		end 'shallow' else if not part.parts.source.isEmpty() 'children'
+			match source 'source'
+				empty then panic("ast: a part of an empty group")
+				group(_, _) then break
+				named(ref, path) then part.parts.source = projectedSource(ref, path: path, index: index)
+			end 'source'
+		end 'children'
+		if here.withoutFolds then part.unfold()
+		return part
+	end 'at'
+end 'ConstParts'
+
+function projectedSource(ref DeclRef, path FieldPath, index Count) returns ConstPartSource
+	var projected = path.clone()
+	projected.push(index)
+	return ConstPartSource.named(ref.clone(), path: projected)
+end 'projectedSource'
+
+type LocatedParts
+	var module as diag.ModuleID
+	var index as Count
+	var withoutFolds as bool
+	var shallow as bool
+
+	static function make(module diag.ModuleID, index Count, withoutFolds bool, shallow bool) returns Self
+		return Self{module: module, index: index, withoutFolds: withoutFolds, shallow: shallow}
+	end 'make'
+end 'LocatedParts'
+
+function constantItems(p Project, ms ModuleState, group LocatedParts) returns borrowed ConstPartList
+	let tables = tablesOf(p, ms: ms, module: group.module)
+	return try tables.parts.part(Phase.constants.ordinal).constantGroups.get(group.index) otherwise panic("ast: a constant part group past its module's groups")
+end 'constantItems'
+
+export function keepParts(mutates ms ModuleState, consumes parts ConstPartList) returns ConstParts
+	if parts.isEmpty() then return ConstParts.none()
+	if not ms.tables.typesConstants() then panic("ast: constant parts outside the constants stage")
+	let index = ms.tables.written().constantGroups.count()
+	ms.tables.written().constantGroups.push(parts)
+	return ConstParts.group(ms.module, index: index)
+end 'keepParts'

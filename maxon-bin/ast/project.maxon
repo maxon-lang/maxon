@@ -34,16 +34,21 @@ export type ConstPart
 	export var number as ConstNumber
 	export var hasFolded as bool
 	export var folded as FoldedValue
-	export var parts as ConstPartList
+	export var parts as ConstParts
 
-	export static function make(consumes number ConstNumber, hasFolded bool, consumes folded FoldedValue, consumes parts ConstPartList) returns ConstPart
+	export static function make(consumes number ConstNumber, hasFolded bool, consumes folded FoldedValue, consumes parts ConstParts) returns ConstPart
 		return ConstPart{number: number, hasFolded: hasFolded, folded: folded, parts: parts}
 	end 'make'
 
 	// unknown is a part that nothing is known of.
 	export static function unknown() returns ConstPart
-		return ConstPart{number: ConstNumber.noNumber, hasFolded: false, folded: FoldedValue.ofInteger(I128.zero()), parts: ConstPartList.create(0)}
+		return ConstPart{number: ConstNumber.noNumber, hasFolded: false, folded: FoldedValue.ofInteger(I128.zero()), parts: ConstParts.none()}
 	end 'unknown'
+
+	export function unfold(mutates self)
+		hasFolded = false
+		parts = parts.unfolded()
+	end 'unfold'
 end 'ConstPart'
 
 export typealias ConstPartList = Array with ConstPart
@@ -126,7 +131,7 @@ export type ConstValue
 	export var inPlaceSize as Count
 	// parts are what the check knows of the elements of a tuple or the fields of a record that the value is, by the field's
 	// index, and none where it is neither or the check cannot tell what made it.
-	export var parts as ConstPartList
+	export var parts as ConstParts
 	// caseIndex, where namesCase, is the case of an enum or a union that the value names (namedCase).
 	export var namesCase as bool
 	export var caseIndex as Count
@@ -136,7 +141,7 @@ export type ConstValue
 	var fn as BoundFunction
 
 	export static function make(ty TypeID, consumes number ConstNumber) returns ConstValue
-		return ConstValue{ty: ty, number: number, hasFolded: false, folded: FoldedValue.ofInteger(I128.zero()), instancing: ConstInstancing.single, form: ConstForm.built, data: ConstData.make(DataSize.counted(0), reported: false), runsCode: false, runsWhereRead: false, known: false, namesCase: false, caseIndex: 0, brand: Branding.unbranded, fn: BoundFunction.unbound, inPlaceSize: 0, parts: ConstPartList.create(0)}
+		return ConstValue{ty: ty, number: number, hasFolded: false, folded: FoldedValue.ofInteger(I128.zero()), instancing: ConstInstancing.single, form: ConstForm.built, data: ConstData.make(DataSize.counted(0), reported: false), runsCode: false, runsWhereRead: false, known: false, namesCase: false, caseIndex: 0, brand: Branding.unbranded, fn: BoundFunction.unbound, inPlaceSize: 0, parts: ConstParts.none()}
 	end 'make'
 
 	// mayBeBuilt is whether a read of the constant may build it, or runs code all the same.
@@ -162,8 +167,8 @@ export type ConstValue
 	end 'heldForm'
 
 	// asPart is what the check knows of the constant, as of a part of one.
-	function asPart() returns ConstPart
-		return ConstPart.make(number.clone(), hasFolded: hasFolded, folded: folded.clone(), parts: parts.clone())
+	function asPart(ref DeclRef, reader diag.ModuleID) returns ConstPart
+		return ConstPart.make(number.clone(), hasFolded: hasFolded, folded: folded.clone(), parts: parts.fromName(ref, reader: reader))
 	end 'asPart'
 
 	function namedCaseIndex() returns Count throws Miss
@@ -802,6 +807,7 @@ type TablesPart
 	var nodeFuncs as NodeFuncMap
 	// declConsts is the value of each constant, by its ordinal.
 	var declConsts as OrdinalConstMap
+	var constantGroups as ConstantGroups
 	// rawTypes is the type of the raw values of each enum and union the module declares whose cases write values that are no
 	// literals, by the type's handle, once the constants stage has typed them all.
 	var rawTypes as TypeRawMap
@@ -859,7 +865,7 @@ type TablesPart
 	var homes as ExtensionHomeList
 
 	static function new() returns Self
-		return Self{declTypes: TypeIDList.create(0), paramTypes: NodeTypeMap.new(), declFuncs: FuncIDList.create(0), nodeFuncs: NodeFuncMap.new(), declConsts: OrdinalConstMap.new(), rawTypes: TypeRawMap.new(), rawFolds: RawFoldMap.new(), localsAt: FuncLocalsMap.new(), funcLocals: FuncLocalsList.create(0), extMethods: ExtMethodList.create(0), extAliases: ExtAliasList.create(0), extConforms: ExtConformList.create(0), extGuards: ExtGuardList.create(0), membersNeedingWhere: OrdinalList.create(0), associatedBounds: AssociatedRegionBoundList.create(0), memberBounds: MethodBoundsMap.new(), heads: ConformanceHeadList.create(0), genericSends: GenericSends.new(), memberDecls: NodeDeclMap.new(), partBrands: OrdinalBrandMap.new(), composedParts: BrandColumnList.create(0), refusedDecls: OrdinalList.create(0), refusedRaws: TypeIDList.create(0), refusedMembers: NodeIDList.create(0), refusedExtensions: RefusedExtensionList.create(0), homes: ExtensionHomeList.create(0)}
+		return Self{declTypes: TypeIDList.create(0), paramTypes: NodeTypeMap.new(), declFuncs: FuncIDList.create(0), nodeFuncs: NodeFuncMap.new(), declConsts: OrdinalConstMap.new(), constantGroups: ConstantGroups.create(0), rawTypes: TypeRawMap.new(), rawFolds: RawFoldMap.new(), localsAt: FuncLocalsMap.new(), funcLocals: FuncLocalsList.create(0), extMethods: ExtMethodList.create(0), extAliases: ExtAliasList.create(0), extConforms: ExtConformList.create(0), extGuards: ExtGuardList.create(0), membersNeedingWhere: OrdinalList.create(0), associatedBounds: AssociatedRegionBoundList.create(0), memberBounds: MethodBoundsMap.new(), heads: ConformanceHeadList.create(0), genericSends: GenericSends.new(), memberDecls: NodeDeclMap.new(), partBrands: OrdinalBrandMap.new(), composedParts: BrandColumnList.create(0), refusedDecls: OrdinalList.create(0), refusedRaws: TypeIDList.create(0), refusedMembers: NodeIDList.create(0), refusedExtensions: RefusedExtensionList.create(0), homes: ExtensionHomeList.create(0)}
 	end 'new'
 
 	function pushMemberBound(mutates self, consumes b MemberRegionBound)
