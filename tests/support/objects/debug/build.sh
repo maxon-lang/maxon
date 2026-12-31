@@ -92,6 +92,20 @@ done
 ld64.lld-18 -dylib -arch arm64 -platform_version macos 13.0 13.0 -oso_prefix . -all_load \
   -install_name @rpath/from-a.dylib -o $M/from-a.dylib $M/dw4.a
 
+# a universal archive and the DWARF file of a universal dSYM, of arm64 and x86_64, and an object whose names in the debug
+# information are not those that C asks for
+MX="$CLANG --target=x86_64-apple-macos13 -gdwarf-5"
+$MX -c shapes.c -o $M/x64-shapes.o
+$MX -c shapes_other.c -o $M/x64-other.o
+llvm-ar --format=darwin rcsD $M/x64.a $M/x64-shapes.o $M/x64-other.o
+llvm-lipo-18 -create $M/x64.a $M/dw5.a -output $M/universal.a
+ld64.lld-18 -dylib -arch x86_64 -platform_version macos 13.0 13.0 -oso_prefix . \
+  -install_name @rpath/x64.dylib -o $M/x64.dylib $M/x64-shapes.o $M/x64-other.o
+dsymutil --oso-prepend-path=. $M/x64.dylib -o $M/x64.dylib.dSYM
+llvm-lipo-18 -create $M/x64.dylib.dSYM/Contents/Resources/DWARF/x64.dylib $M/dw5.dylib.dSYM/Contents/Resources/DWARF/dw5.dylib \
+  -output $M/universal-dsym
+clang -Qunused-arguments -O0 -ffreestanding -ffile-compilation-dir=. --target=arm64-apple-macos13 -gdwarf-5 -c names.cpp -o $M/names.o
+
 # ---- COFF x86_64: CodeView objects, static library, DLL and PDB
 W=out/coff
 WC="$CLANG --target=x86_64-pc-windows-msvc -gcodeview -g -mno-incremental-linker-compatible"

@@ -115,8 +115,12 @@ type DwarfDamageTally
 	// placeless are the faults of damage that do not say where.
 	var placeless as ast.StringList
 
+	static function empty() returns DwarfDamageTally
+		return DwarfDamageTally{read: 0, damaged: 0, unread: 0, walked: 0, placeless: ast.StringList.create(0)}
+	end 'empty'
+
 	static function of(fixtures ast.StringList) returns DwarfDamageTally
-		var tally = DwarfDamageTally{read: 0, damaged: 0, unread: 0, walked: 0, placeless: ast.StringList.create(0)}
+		var tally = DwarfDamageTally.empty()
 		var random = table.DamageRandom.seeded(dwarfDamageSeed)
 		for name in fixtures 'fixtures'
 			let file = debugFixture(name)
@@ -130,20 +134,28 @@ type DwarfDamageTally
 
 	function take(mutates self, copy ByteArray, name String)
 		let types = try elfDebugTypes(copy) otherwise (fault) 'refused'
-			let said = fault.describe()
-			match fault 'fault'
-				damaged(_, _) then damaged = target.sum(damaged, b: 1)
-				unread then unread = target.sum(unread, b: 1)
-			end 'fault'
-			match fault 'where'
-				damaged(_, _) then self.expectPlaced(said, name: name)
-				unread then return
-			end 'where'
+			self.refused(fault, name: name)
 			return
 		end 'refused'
+		self.modelRead(types)
+	end 'take'
+
+	function modelRead(mutates self, types DebugTypes)
 		read = target.sum(read, b: 1)
 		walked = target.sum(walked, b: walkedTypes(types))
-	end 'take'
+	end 'modelRead'
+
+	function refused(mutates self, fault DebugFault, name String)
+		let said = fault.describe()
+		match fault 'fault'
+			damaged(_, _) then damaged = target.sum(damaged, b: 1)
+			unread then unread = target.sum(unread, b: 1)
+		end 'fault'
+		match fault 'where'
+			damaged(_, _) then self.expectPlaced(said, name: name)
+			unread then return
+		end 'where'
+	end 'refused'
 
 	function expectPlaced(mutates self, said String, name String)
 		if not said.startsWith("at offset ") or not said.contains(" of ") then placeless.push("{name}: {said}")

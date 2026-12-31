@@ -42,6 +42,8 @@ end 'DebugSection'
 
 typealias DebugSections = Array with DebugSection
 
+typealias DwarfSectionKinds = Array with DwarfSectionKind
+
 // DwarfStringBase is where a unit's offsets of texts start, by which it names one by its number.
 union DwarfStringBase implements Cloneable
 	unstated
@@ -116,6 +118,47 @@ function indexedString(sections DwarfSections, index Count, base DwarfStringBase
 	return try cursor.number(sections.stringOffsets, width: offsetBytes, what: what)
 end 'indexedString'
 
+// DwarfSectionKind is which of the sections that DWARF is read from one is.
+enum DwarfSectionKind
+	entries
+	abbreviations
+	strings
+	lineStrings
+	stringOffsets
+	lines
+end 'DwarfSectionKind'
+
+// DwarfSymbolNaming is what a format's linkage names are beside the names that C asks for: Mach-O's symbols have an
+// underscore before them.
+enum DwarfSymbolNaming
+	plain
+	underscored
+end 'DwarfSymbolNaming'
+
+// sectionKindAt is the kind that a format's name of a section is of: the names and the kinds are in one order.
+function sectionKindAt(names ast.StringList, kinds DwarfSectionKinds, name String) returns DwarfSectionKind throws Miss
+	for (at, held) in names.enumerated() 'names'
+		if held == name then return table.itemAt(kinds, at: at as Count)
+	end 'names'
+	throw Miss.notFound
+end 'sectionKindAt'
+
+// SectionBudget is how many more bytes of an image its sections may take, which sections that lie apart never pass.
+type SectionBudget
+	var left as Count
+
+	static function forImage(image target.FileSpan) returns SectionBudget
+		return SectionBudget{left: image.length}
+	end 'forImage'
+
+	// take is the span of bytes at an offset of the image that a header at holder states.
+	function take(mutates self, image target.FileSpan, at Count, length Count, holder Count) returns target.FileSpan throws target.FieldError
+		let span = try target.spanWithin(image, at: at, length: length, what: "a section of debug information")
+		left = try left - span.length otherwise throw target.FieldError.impossible("sections that lie on each other", at: holder)
+		return span
+	end 'take'
+end 'SectionBudget'
+
 // DwarfSections are the sections that the reader of DWARF reads. There are several of the first only where an object has
 // groups of them.
 type DwarfSections
@@ -125,11 +168,30 @@ type DwarfSections
 	var lineStrings as DebugSection
 	var stringOffsets as DebugSection
 	var lines as DebugSection
+	var naming as DwarfSymbolNaming
+	// taken are the kinds that the file has given, but the entries'.
+	var taken as DwarfSectionKinds
 
 	// withoutContent are the sections of the names, of a file that has none of them.
-	static function withoutContent(consumes abbreviations String, consumes strings String, consumes lineStrings String, consumes stringOffsets String, consumes lines String) returns DwarfSections
-		return DwarfSections{infos: DebugSections.create(0), abbreviations: DebugSection.absent(abbreviations), strings: DebugSection.absent(strings), lineStrings: DebugSection.absent(lineStrings), stringOffsets: DebugSection.absent(stringOffsets), lines: DebugSection.absent(lines)}
+	static function withoutContent(consumes abbreviations String, consumes strings String, consumes lineStrings String, consumes stringOffsets String, consumes lines String, naming DwarfSymbolNaming) returns DwarfSections
+		return DwarfSections{infos: DebugSections.create(0), abbreviations: DebugSection.absent(abbreviations), strings: DebugSection.absent(strings), lineStrings: DebugSection.absent(lineStrings), stringOffsets: DebugSection.absent(stringOffsets), lines: DebugSection.absent(lines), naming: naming, taken: DwarfSectionKinds.create(0)}
 	end 'withoutContent'
+
+	// take puts the content of a section of the file in its place, by the name that the file has for it.
+	function take(mutates self, kind DwarfSectionKind, name String, consumes content DebugSection) throws DebugFault
+		if kind != DwarfSectionKind.entries 'single'
+			if taken.contains(kind) then throw DebugFault.unread("it has two sections {name}, which Maxon does not read")
+			taken.push(kind)
+		end 'single'
+		match kind 'kind'
+			entries then infos.push(content)
+			abbreviations then self.abbreviations = content
+			strings then self.strings = content
+			lineStrings then self.lineStrings = content
+			stringOffsets then self.stringOffsets = content
+			lines then self.lines = content
+		end 'kind'
+	end 'take'
 
 	function bytes() returns Count
 		var total = target.sum(abbreviations.count(), b: strings.count())

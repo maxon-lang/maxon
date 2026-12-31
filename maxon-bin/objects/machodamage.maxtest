@@ -1,0 +1,102 @@
+// Damaged copies of the Mach-O fixtures that hold debug information or a debug map: whatever a file holds, reading it ends
+// with a model that can be walked, with a fault that names the section and the offset, or with a form that is not read. The
+// damage comes from a fixed seed, so every run reads the same copies.
+
+let damagedMachoObjects = ["macho/dw4-shapes.o", "macho/dw4-other.o", "macho/dw5-shapes.o", "macho/names.o", "macho/dw4.a"]
+
+let damagedMachoLinked = ["macho/dw5.dylib.dSYM/Contents/Resources/DWARF/dw5.dylib", "macho/dw4.dylib", "macho/dw5.dylib", "macho/from-a.dylib"]
+
+let damagedMachoUniversal = ["macho/universal-dsym", "macho/universal.a"]
+
+let machoDebugDamageSeed = 1033 as Count
+
+// machoImagesOf are where the thin files of a fixture stand: itself, its members, or the slices of a universal file.
+function machoImagesOf(file ByteArray) returns DebugSpans
+	var images = DebugSpans.create(0)
+	var wholes = DebugSpans.create(0)
+	let magic = try target.readNumber(file, at: 0, width: target.u32FieldBytes, order: target.ByteOrder.big, what: "a magic number") otherwise panic("mach-o damage test: a file without a magic number")
+	if magic == fatMagic 'universal'
+		match consumes try machoSlicesOf(file, wide: false) otherwise panic("mach-o damage test: slices that do not read") 'held'
+			universal(slices) then pushSlices(wholes, slices: slices)
+			classFile then panic("mach-o damage test: a class file")
+		end 'held'
+	end 'universal' else 'thin'
+		wholes.push(target.wholeFile(file))
+	end 'thin'
+	for whole in wholes 'wholes'
+		if not isArchive(file, image: whole) 'one'
+			images.push(whole.clone())
+			continue 'wholes'
+		end 'one'
+		var budget = NameBudget.forObjects(whole.length)
+		for member in try archiveMembersOf(file, image: whole, budget: budget) otherwise panic("mach-o damage test: an archive that does not read") 'members'
+			images.push(member.span.clone())
+		end 'members'
+	end 'wholes'
+	return images
+end 'machoImagesOf'
+
+function pushSlices(mutates spans DebugSpans, slices MachoSlices)
+	for slice in slices 'slices'
+		spans.push(slice.span.clone())
+	end 'slices'
+end 'pushSlices'
+
+// machoSpansOf are the parts of a fixture that the reader takes, at which damage is aimed: the header and the load commands of
+// each thin file, its sections of DWARF, and its symbols.
+function machoSpansOf(file ByteArray) returns DebugSpans
+	var spans = DebugSpans.create(0)
+	for image in machoImagesOf(file) 'images'
+		let commands = try target.machoLoadCommands(file, image: image) otherwise panic("mach-o damage test: commands that do not read")
+		let header = try machoHeaderOf(file, image: image) otherwise panic("mach-o damage test: a header that does not read")
+		spans.push(try target.spanWithin(image, at: 0, length: target.sum(target.machHeaderSize, b: header.commandBytes), what: "the commands") otherwise panic("mach-o damage test: commands past the file"))
+		for section in (try machoLayoutOf(file, commands: commands) otherwise panic("mach-o damage test: segments that do not read")).sections 'sections'
+			if section.segment != machoDebugSegment or section.size < 16 then continue 'sections'
+			spans.push(try target.spanWithin(image, at: section.offset, length: section.size, what: "a section") otherwise panic("mach-o damage test: a section past its file"))
+		end 'sections'
+		if let command = try target.machoFindCommand(commands, kind: lcSymtab) 'symbols'
+			let symbols = try machoSymbolTableAt(file, image: image, command: command) otherwise panic("mach-o damage test: symbols that do not read")
+			if symbols.entries.length >= machoSymbolBytes then spans.push(symbols.entries.clone())
+		end 'symbols'
+	end 'images'
+	return spans
+end 'machoSpansOf'
+
+// machoDamaged tallies the copies of some fixtures, each read for one processor and the other in turn.
+function machoDamaged(fixtures ast.StringList) returns DwarfDamageTally
+	var tally = DwarfDamageTally.empty()
+	var random = table.DamageRandom.seeded(machoDebugDamageSeed)
+	for name in fixtures 'fixtures'
+		let file = debugFixture(name)
+		let spans = machoSpansOf(file)
+		for turn in 0 upto damagedCopiesPerFixture 'copies'
+			let copy = damagedDebugCopy(file, spans: spans, turn: turn, random: random)
+			let arch = ast.TargetArch.arm64 if turn mod 12 < 6 else ast.TargetArch.x64
+			let types = try machoDebugTypes(copy, arch: arch) otherwise (fault) 'refused'
+				tally.refused(fault, name: "{name} {turn}")
+				continue 'copies'
+			end 'refused'
+			tally.modelRead(types)
+		end 'copies'
+	end 'fixtures'
+	return tally
+end 'machoDamaged'
+
+function expectMachoDamaged(fixtures ast.StringList, ends String) throws TestFailure
+	let tally = machoDamaged(fixtures)
+	try Expect.equal(tally.placeless.joined(separator: "\n"), expected: "")
+	try Expect.equal(target.sum(tally.read, b: target.sum(tally.damaged, b: tally.unread)), expected: target.product(damagedCopiesPerFixture, b: fixtures.count()))
+	try Expect.equal(tally.ends(), expected: ends)
+end 'expectMachoDamaged'
+
+test 'every damaged copy of a Mach-O object and of an archive gives a model or a fault that says where'
+	try expectMachoDamaged(damagedMachoObjects, ends: "read damaged unread")
+end 'every damaged copy of a Mach-O object and of an archive gives a model or a fault that says where'
+
+test 'every damaged copy of a dSYM and of a dylib with a debug map gives a model or a fault that says where'
+	try expectMachoDamaged(damagedMachoLinked, ends: "read damaged unread")
+end 'every damaged copy of a dSYM and of a dylib with a debug map gives a model or a fault that says where'
+
+test 'every damaged copy of a universal file gives a model or a fault that says where'
+	try expectMachoDamaged(damagedMachoUniversal, ends: "read damaged unread")
+end 'every damaged copy of a universal file gives a model or a fault that says where'

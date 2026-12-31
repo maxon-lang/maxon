@@ -1,0 +1,167 @@
+// What the reader of Mach-O gives for the fixtures under tests/support/objects/debug/macho, held to layouts.tsv as the reader
+// of DWARF is.
+
+let macosArm64 = "macos-arm64"
+
+let dsymFixture = "macho/dw5.dylib.dSYM/Contents/Resources/DWARF/dw5.dylib"
+
+function machoTypesOf(file ByteArray, name String, arch ast.TargetArch) returns DebugTypes throws TestFailure
+	let types = try machoDebugTypes(file, arch: arch) otherwise (fault) 'refused'
+		try Expect.equal(fault.describe(), expected: "read", message: name)
+		throw TestFailure.assertion
+	end 'refused'
+	return types
+end 'machoTypesOf'
+
+function expectMachoLayouts(name String, arch ast.TargetArch, platform String, sources ast.StringList) throws TestFailure
+	try expectLayoutsOf(try machoTypesOf(debugFixture(name), name: name, arch: arch), name: name, platform: platform, sources: sources)
+end 'expectMachoLayouts'
+
+function machoRefusalOf(file ByteArray) returns String
+	let types = try machoDebugTypes(file, arch: ast.TargetArch.arm64) otherwise (fault) 'refused'
+		return fault.describe()
+	end 'refused'
+	return "read, {types.unitCount()} units"
+end 'machoRefusalOf'
+
+test 'the layouts of Mach-O objects, of the members of an archive and of a dSYM'
+	try expectMachoLayouts("macho/dw4.a", arch: ast.TargetArch.arm64, platform: macosArm64, sources: bothSources)
+	try expectMachoLayouts("macho/dw4-shapes.o", arch: ast.TargetArch.arm64, platform: macosArm64, sources: firstSource)
+	try expectMachoLayouts("macho/dw5-shapes.o", arch: ast.TargetArch.arm64, platform: macosArm64, sources: firstSource)
+	try expectMachoLayouts(dsymFixture, arch: ast.TargetArch.arm64, platform: macosArm64, sources: bothSources)
+end 'the layouts of Mach-O objects, of the members of an archive and of a dSYM'
+
+// macOS lays a record out for x86_64 as Linux does.
+test 'a universal file is read in the slice for the processor, a dSYM or an archive'
+	for universal in ["macho/universal-dsym", "macho/universal.a"] 'universal'
+		try expectMachoLayouts(universal, arch: ast.TargetArch.arm64, platform: macosArm64, sources: bothSources)
+		try expectMachoLayouts(universal, arch: ast.TargetArch.x64, platform: linuxX64, sources: bothSources)
+	end 'universal'
+end 'a universal file is read in the slice for the processor, a dSYM or an archive'
+
+test 'in a Mach-O archive a function is found in its member'
+	let types = try machoTypesOf(debugFixture("macho/dw4.a"), name: "macho/dw4.a", arch: ast.TargetArch.arm64)
+	try Expect.equal(unitText(types, name: "use_twin"), expected: "member 0, shapes.c of shapes.c")
+	try Expect.equal(unitText(types, name: "use_other_twin"), expected: "member 1, shapes_other.c of shapes_other.c")
+	try Expect.equal(passedText(types, name: "use_elsewhere"), expected: "elsewhere, declared, defined as: 8 bytes at shapes_other.c:14")
+end 'in a Mach-O archive a function is found in its member'
+
+function debugMapRefusal(library String) returns String
+	return "its debug map names object files; make a dSYM beside it with `dsymutil {library}`"
+end 'debugMapRefusal'
+
+test 'a dylib that holds a debug map is refused with the command that makes a dSYM of it'
+	try Expect.equal(machoRefusalOf(debugFixture("macho/dw4.dylib")), expected: debugMapRefusal("dw4.dylib"))
+	try Expect.equal(machoRefusalOf(debugFixture("macho/dw5.dylib")), expected: debugMapRefusal("dw5.dylib"))
+	try Expect.equal(machoRefusalOf(debugFixture("macho/from-a.dylib")), expected: debugMapRefusal("from-a.dylib"))
+end 'a dylib that holds a debug map is refused with the command that makes a dSYM of it'
+
+// layoutOf is the layout of a fixture that the test changes.
+function layoutOf(file ByteArray) returns MachoLayout
+	let commands = try target.machoLoadCommands(file, image: target.wholeFile(file)) otherwise panic("test: load commands that do not read")
+	return try machoLayoutOf(file, commands: commands) otherwise panic("test: segments that do not read")
+end 'layoutOf'
+
+// commandAt is where the first load command of a kind starts in a thin file.
+function commandAt(file ByteArray, kind Count) returns Count throws TestFailure
+	for command in try target.machoLoadCommands(file, image: target.wholeFile(file)) otherwise panic("test: load commands that do not read") 'commands'
+		if command.kind == kind then return command.start
+	end 'commands'
+	throw TestFailure.assertion
+end 'commandAt'
+
+test 'a linked file without DWARF and without a debug map has no debug information'
+	var file = debugFixture("macho/dw4.dylib")
+	// The count of the symbols, among which the debug map's stand.
+	target.writeLittle(file, at: target.sum(try commandAt(file, kind: 2), b: 12), width: 4, value: 0)
+	try Expect.equal(machoRefusalOf(file), expected: "read, 0 units")
+end 'a linked file without DWARF and without a debug map has no debug information'
+
+function uuidText(name String, arch ast.TargetArch) returns String
+	let uuid = try machoUuidOf(debugFixture(name), arch: arch) otherwise (fault) 'refused'
+		return fault.describe()
+	end 'refused'
+	return match uuid 'uuid'
+		unstated gives "none"
+		stated(bytes) gives Hex.encode(bytes)
+	end 'uuid'
+end 'uuidText'
+
+test 'a dylib and its dSYM state one LC_UUID, and an object states none'
+	let library = uuidText("macho/dw5.dylib", arch: ast.TargetArch.arm64)
+	try Expect.equal(uuidText(dsymFixture, arch: ast.TargetArch.arm64), expected: library)
+	try Expect.equal(uuidText("macho/universal-dsym", arch: ast.TargetArch.arm64), expected: library)
+	try Expect.equal(library == "none" or library == uuidText("macho/universal-dsym", arch: ast.TargetArch.x64), expected: false)
+	try Expect.equal(uuidText("macho/dw5-shapes.o", arch: ast.TargetArch.arm64), expected: "none")
+end 'a dylib and its dSYM state one LC_UUID, and an object states none'
+
+test 'a function is filed under the name that C asks for, and one that C cannot name is not'
+	let types = try machoTypesOf(debugFixture("macho/names.o"), name: "macho/names.o", arch: ast.TargetArch.arm64)
+	var found = ast.StringList.create(0)
+	for name in ["plain_name", "renamed", "_Z7mangledi", "_renamed", "labelled", "bare", "no_underscore", "mangled", "Z7mangledi"] 'names'
+		if not types.functionsNamed(name).isEmpty() then found.push(name.clone())
+	end 'names'
+	try Expect.equal(found.joined(separator: " "), expected: "plain_name renamed _Z7mangledi")
+end 'a function is filed under the name that C asks for, and one that C cannot name is not'
+
+// The sections of debug information by the names that Mach-O has for them, and those that Go gives the ones it compresses.
+let plainMachoNames = ["__debug_info", "__debug_abbrev", "__debug_str", "__debug_line_str", "__debug_str_offs", "__debug_line"]
+
+let compressedMachoNames = ["__zdebug_info", "__zdebug_abbrev", "__zdebug_str", "__zdebug_line_st", "__zdebug_str_off", "__zdebug_line"]
+
+// zlibStored is a zlib stream that holds bytes in blocks that compress nothing, as GNU's and Go's compressed sections start.
+function zlibStored(content ByteArray) returns ByteArray
+	var stream = "ZLIB".toByteArray()
+	pushBig(stream, value: content.count(), width: 8)
+	stream.append([0x78 as Byte, 0x01])
+	let mostInBlock = 65535 as Count
+	var at = 0 as Count
+	while at < content.count() 'blocks'
+		let left = content.count() - at
+		let length = left if left < mostInBlock else mostInBlock
+		// Whether the block is the last.
+		stream.push(1 if length == left else 0)
+		target.pushU16(stream, v: length)
+		target.pushU16(stream, v: mostInBlock - length)
+		stream.append(spanBytes(content, span: try target.spanWithin(target.wholeFile(content), at: at, length: length, what: "a block") otherwise panic("test: a block past the content")))
+		at = target.sum(at, b: length)
+	end 'blocks'
+	pushBig(stream, value: adler32(content), width: 4)
+	return stream
+end 'zlibStored'
+
+// compressed is an object whose sections of debug information stand compressed past its end.
+function compressed(file ByteArray) returns ByteArray
+	var changed = file.clone()
+	for section in layoutOf(file).sections 'sections'
+		var named = 0 as Count
+		while named < plainMachoNames.count() and table.itemAt(plainMachoNames, at: named) != section.name 'names'
+			named = table.successor(named)
+		end 'names'
+		if named == plainMachoNames.count() then continue 'sections'
+		let stream = zlibStored(spanBytes(file, span: try target.spanWithin(target.wholeFile(file), at: section.offset, length: section.size, what: "a section") otherwise panic("test: a section past its file")))
+		var header = table.itemAt(compressedMachoNames, at: named).toByteArray()
+		header.resize(16)
+		target.copyInto(changed, at: section.start, src: header)
+		target.writeLittle(changed, at: target.sum(section.start, b: target.sectSizeField), width: 8, value: stream.count())
+		target.writeLittle(changed, at: target.sum(section.start, b: target.sectOffsetField), width: 4, value: changed.count())
+		changed.append(stream)
+	end 'sections'
+	return changed
+end 'compressed'
+
+test 'the compressed sections that Go writes in Mach-O files are read'
+	let changed = compressed(debugFixture("macho/dw5-shapes.o"))
+	try expectLayoutsOf(try machoTypesOf(changed, name: "compressed", arch: ast.TargetArch.arm64), name: "compressed", platform: macosArm64, sources: firstSource)
+end 'the compressed sections that Go writes in Mach-O files are read'
+
+test 'type units in a Mach-O object are refused by name'
+	var file = debugFixture("macho/dw5-shapes.o")
+	for section in layoutOf(file).sections 'sections'
+		if section.name != "__debug_frame" then continue 'sections'
+		var header = "__debug_types".toByteArray()
+		header.resize(16)
+		target.copyInto(file, at: section.start, src: header)
+	end 'sections'
+	try Expect.equal(machoRefusalOf(file), expected: "it has type units, which Maxon does not read")
+end 'type units in a Mach-O object are refused by name'

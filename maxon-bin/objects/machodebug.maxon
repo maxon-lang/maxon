@@ -1,0 +1,191 @@
+// The debug information of Mach-O files: DWARF in the __DWARF segment of an object, of a member of an archive, of a dSYM's
+// file and of an image that keeps its own. No relocation of it is applied, since its offsets are stored as they are. An image
+// that Apple's linker made holds none, only a map of the objects that do.
+
+let machoDebugSegment = "__DWARF"
+
+// The sections that DWARF is read from, by the names that their headers hold, which are 16 bytes long at the most, and by
+// those that Go gives the ones it compresses as GNU did.
+let machoReadSections = ["__debug_info", "__debug_abbrev", "__debug_str", "__debug_line_str", "__debug_str_offs", "__debug_line"]
+
+let machoCompressedSections = ["__zdebug_info", "__zdebug_abbrev", "__zdebug_str", "__zdebug_line_st", "__zdebug_str_off", "__zdebug_line"]
+
+// What each of those names is of.
+let machoSectionKinds = [DwarfSectionKind.entries, DwarfSectionKind.abbreviations, DwarfSectionKind.strings, DwarfSectionKind.lineStrings, DwarfSectionKind.stringOffsets, DwarfSectionKind.lines]
+
+let machoTypeUnitsSection = "__debug_types"
+
+// N_OSO, the symbol of a linked image that names an object which holds its debug information.
+let machoObjectStab = 0x66 as Count
+
+// How the mangled names of C++ and of Rust start, which stand in a linkage name without the underscore of their symbols.
+let mangledNameStarts = ["_Z", "_R"]
+
+// MachoUuid is the identity that a linked image and the dSYM made from it share.
+union MachoUuid
+	unstated
+	stated(bytes ByteArray)
+end 'MachoUuid'
+
+// MachoPart is the file that a link for a processor takes: a universal file's slice, or a whole file.
+union MachoPart
+	noSlice
+	slice(span target.FileSpan)
+end 'MachoPart'
+
+// machoDebugTypes are the types of the debug information of a Mach-O file for a processor, or of the members of an archive,
+// each by its place among them. A file without debug information, and a universal file without a part for the processor, has
+// no unit.
+function machoDebugTypes(file ByteArray, arch ast.TargetArch) returns DebugTypes throws DebugFault
+	var types = DebugTypes.empty()
+	match try machoPartOf(file, arch: arch) 'part'
+		noSlice then break
+		slice(part) then try readMachoPart(file, part: part, types: types)
+	end 'part'
+	types.index()
+	return types
+end 'machoDebugTypes'
+
+// machoUuidOf is the LC_UUID of the file for a processor, which an object, an archive and a file without a part for it have
+// none of.
+function machoUuidOf(file ByteArray, arch ast.TargetArch) returns MachoUuid throws DebugFault
+	return match try machoPartOf(file, arch: arch) 'part'
+		noSlice gives MachoUuid.unstated
+		slice(part) gives try uuidWithin(file, part: part)
+	end 'part'
+end 'machoUuidOf'
+
+function uuidWithin(file ByteArray, part target.FileSpan) returns MachoUuid throws DebugFault
+	if not isThinMacho(file, image: part) then return MachoUuid.unstated
+	let commands = try target.machoLoadCommands(file, image: part) otherwise (fault) 'damaged'
+		throw DebugFault.damaged(fault, section: "the file")
+	end 'damaged'
+	let command = try target.machoFindCommand(commands, kind: target.lcUuid) otherwise return MachoUuid.unstated
+	let held = try identityOf(file, command: command) otherwise (fault) 'short'
+		throw DebugFault.damaged(fault, section: "the file")
+	end 'short'
+	return MachoUuid.stated(spanBytes(file, span: held))
+end 'uuidWithin'
+
+// identityOf are the bytes of the identity that an LC_UUID command holds.
+function identityOf(file ByteArray, command target.MachOCommand) returns target.FileSpan throws target.FieldError
+	let what = "the identity of the file"
+	let body = try target.spanWithin(target.wholeFile(file), at: command.start, length: command.size, what: what)
+	return try target.spanWithin(body, at: target.uuidField, length: target.machoUuidBytes, what: what)
+end 'identityOf'
+
+// machoPartOf is the part of a file for a processor, the one that a link for it takes.
+function machoPartOf(file ByteArray, arch ast.TargetArch) returns MachoPart throws DebugFault
+	let part = try linkedPartOf(file, linked: LinkedFormat.macho, arch: arch) otherwise (refusal) 'refused'
+		return match refusal 'refusal'
+			damaged(fault) throws DebugFault.damaged(fault.clone(), section: "the file")
+			// A universal file without a part for the processor, and a class file of Java, which starts as one does.
+			otherProcessors or
+			notAnArchive gives MachoPart.noSlice
+			thinArchive or
+			linkerScript or
+			cLibrary or
+			importLibrary or
+			staleSymbolMap or
+			universal or
+			member gives panic("objects: the part of a Mach-O file is not refused as {refusal.describe()}")
+		end 'refusal'
+	end 'refused'
+	return MachoPart.slice(part)
+end 'machoPartOf'
+
+function readMachoPart(file ByteArray, part target.FileSpan, mutates types DebugTypes) throws DebugFault
+	if not isArchive(file, image: part) 'image'
+		try readMachoImage(file, image: part, within: "", member: 0, types: types)
+		return
+	end 'image'
+	var budget = NameBudget.forObjects(part.length)
+	let members = try archiveMembersOf(file, image: part, budget: budget) otherwise (fault) 'damaged'
+		throw DebugFault.damaged(fault, section: "the archive")
+	end 'damaged'
+	for (at, member) in members.enumerated() 'members'
+		try readMachoImage(file, image: member.span, within: " in {member.name}", member: at as Count, types: types)
+	end 'members'
+end 'readMachoPart'
+
+// isThinMacho is whether a span holds a 64-bit little-endian Mach-O file, the one form whose debug information is read.
+function isThinMacho(file ByteArray, image target.FileSpan) returns bool
+	return image.length >= magicBytes and target.readLittle(file, at: image.start, width: magicBytes) == target.mhMagic64
+end 'isThinMacho'
+
+function readMachoImage(file ByteArray, image target.FileSpan, within String, member Count, mutates types DebugTypes) throws DebugFault
+	if not isThinMacho(file, image: image) then return
+	let commands = try target.machoLoadCommands(file, image: image) otherwise (fault) 'damaged'
+		throw DebugFault.damaged(fault, section: "the file{within}")
+	end 'damaged'
+	let layout = try machoLayoutOf(file, commands: commands) otherwise (fault) 'unlaid'
+		throw DebugFault.damaged(fault, section: "the file{within}")
+	end 'unlaid'
+	var sections = DwarfSections.withoutContent("__debug_abbrev{within}", strings: "__debug_str{within}", lineStrings: "__debug_line_str{within}", stringOffsets: "__debug_str_offs{within}", lines: "__debug_line{within}", naming: DwarfSymbolNaming.underscored)
+	var budget = SectionBudget.forImage(image)
+	var isHeld = false
+	for section in layout.sections 'sections'
+		if section.segment != machoDebugSegment then continue 'sections'
+		if section.name == machoTypeUnitsSection then throw DebugFault.unread(typeUnitsRefusal.clone())
+		if not machoReadSections.contains(section.name) and not machoCompressedSections.contains(section.name) then continue 'sections'
+		let span = try budget.take(image, at: section.offset, length: section.size, holder: section.start) otherwise (fault) 'outside'
+			throw DebugFault.damaged(fault, section: "the file{within}")
+		end 'outside'
+		var content = DebugSection.make("{section.name}{within}", bytes: spanBytes(file, span: span))
+		var names = machoReadSections.clone()
+		if machoCompressedSections.contains(section.name) 'compressed'
+			names = machoCompressedSections.clone()
+			content = try inflatedByGnu(content)
+		end 'compressed'
+		let kind = try sectionKindAt(names, kinds: machoSectionKinds, name: section.name) otherwise panic("objects: a section that is read is of no kind")
+		try sections.take(kind, name: section.name, content: content)
+		isHeld = true
+	end 'sections'
+	if isHeld 'dwarf'
+		try addDwarf(sections, member: member, types: types)
+		return
+	end 'dwarf'
+	try refuseDebugMap(file, image: image, commands: commands, within: within)
+end 'readMachoImage'
+
+// refuseDebugMap refuses an image without DWARF that names the objects which have it, with what makes a dSYM of the image.
+function refuseDebugMap(file ByteArray, image target.FileSpan, commands target.MachOCommands, within String) throws DebugFault
+	let isMapped = try namesObjects(file, image: image, commands: commands) otherwise (fault) 'damaged'
+		throw DebugFault.damaged(fault, section: "the file{within}")
+	end 'damaged'
+	if not isMapped then return
+	let library = try installedName(file, commands: commands) otherwise (fault) 'unnamed'
+		throw DebugFault.damaged(fault, section: "the file{within}")
+	end 'unnamed'
+	let subject = "" if library.isEmpty() else " {shownName(library)}"
+	throw DebugFault.unread("its debug map names object files; make a dSYM beside it with `dsymutil{subject}`")
+end 'refuseDebugMap'
+
+function namesObjects(file ByteArray, image target.FileSpan, commands target.MachOCommands) returns bool throws target.FieldError
+	let command = try target.machoFindCommand(commands, kind: lcSymtab) otherwise return false
+	let symbols = try machoSymbolTableAt(file, image: image, command: command)
+	for i in 0 upto symbols.entries.length / machoSymbolBytes 'symbols'
+		let symbol = try target.entryWithin(symbols.entries, index: i, entryBytes: machoSymbolBytes, what: "a symbol")
+		if (try littleWithin(file, span: symbol, at: machoSymbolTypeAt, width: target.u8FieldBytes, what: "a symbol's type")) == machoObjectStab then return true
+	end 'symbols'
+	return false
+end 'namesObjects'
+
+// installedName is the file's name in the name that a dylib gives itself, empty for an image that gives none.
+function installedName(file ByteArray, commands target.MachOCommands) returns String throws target.FieldError
+	let command = try target.machoFindCommand(commands, kind: lcIdDylib) otherwise return ""
+	var budget = NameBudget.forFile(command.size)
+	let path = try machoDylibName(file, command: command, budget: budget)
+	let parts = path.split("/")
+	return (try parts.last() otherwise panic("objects: a path of no parts")).clone()
+end 'installedName'
+
+// cNameOfMachoLinkage is the name by which C asks for a function whose entry states a linkage name. Clang writes an
+// assembler label as the symbol itself, and a mangled name without the underscore that its symbol has before it.
+function cNameOfMachoLinkage(linkage String, name String) returns String throws Miss
+	if linkage == name then return name.clone()
+	for start in mangledNameStarts 'mangled'
+		if linkage.startsWith(start) then return linkage.clone()
+	end 'mangled'
+	return try machoNameInC(linkage)
+end 'cNameOfMachoLinkage'

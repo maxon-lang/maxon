@@ -16,6 +16,9 @@ let elfLinesName = ".debug_line"
 
 let elfReadSections = [elfDebugInfoName, elfAbbreviationsName, elfStringsName, elfLineStringsName, elfStringOffsetsName, elfLinesName]
 
+// What each of those names is of.
+let elfSectionKinds = [DwarfSectionKind.entries, DwarfSectionKind.abbreviations, DwarfSectionKind.strings, DwarfSectionKind.lineStrings, DwarfSectionKind.stringOffsets, DwarfSectionKind.lines]
+
 // The sections of type units, and how the sections of the file that holds what a split unit does not end.
 let elfTypeUnitsName = ".debug_types"
 
@@ -109,8 +112,7 @@ type ElfDebugFile
 	var within as String
 	// relocations are the numbers of the tables of relocations, by the number of the section that each relocates.
 	var relocations as table.IntMap with Count
-	// left is how many more bytes of the file may be taken, which sections that lie apart never pass.
-	var left as Count
+	var budget as SectionBudget
 
 	static function read(file ByteArray, image target.FileSpan, within String) returns ElfDebugFile throws DebugFault
 		let identity = try elfIdentityOf(file, image: image) otherwise (fault) 'damaged'
@@ -120,12 +122,12 @@ type ElfDebugFile
 		let object = try ElfObject.read(file, image: image) otherwise (fault) 'unreadable'
 			throw DebugFault.damaged(fault, section: "the file{within}")
 		end 'unreadable'
-		return ElfDebugFile{object: object, kind: identity.kind, machine: identity.machine, within: within.clone(), relocations: table.IntMap.new(), left: image.length}
+		return ElfDebugFile{object: object, kind: identity.kind, machine: identity.machine, within: within.clone(), relocations: table.IntMap.new(), budget: SectionBudget.forImage(image)}
 	end 'read'
 
 	// sectionName is a section's name, taken from the budget.
-	function sectionName(file ByteArray, section ElfSection, mutates budget NameBudget) returns String throws DebugFault
-		let name = try elfSectionName(file, image: object.image, table: object.table, section: section, budget: budget) otherwise (fault) 'damaged'
+	function sectionName(file ByteArray, section ElfSection, mutates names NameBudget) returns String throws DebugFault
+		let name = try elfSectionName(file, image: object.image, table: object.table, section: section, budget: names) otherwise (fault) 'damaged'
 			throw DebugFault.damaged(fault, section: "the file{within}")
 		end 'damaged'
 		return name
@@ -147,12 +149,11 @@ type ElfDebugFile
 		return DebugFault.damaged(target.FieldError.impossible(what.clone(), at: at), section: "the file{within}")
 	end 'damaged'
 
-	// take is the span of a section's bytes, which are held to what no other section has taken.
-	function take(mutates self, offset Count, length Count, at Count, what String) returns target.FileSpan throws DebugFault
-		let span = try target.spanWithin(object.image, at: offset, length: length, what: what) otherwise (fault) 'outside'
+	// take is the span of a section's bytes.
+	function take(mutates self, offset Count, length Count, at Count) returns target.FileSpan throws DebugFault
+		let span = try budget.take(object.image, at: offset, length: length, holder: at) otherwise (fault) 'outside'
 			throw DebugFault.damaged(fault, section: "the file{within}")
 		end 'outside'
-		left = try left - span.length otherwise throw self.damaged("sections that lie on each other", at: at)
 		return span
 	end 'take'
 
@@ -161,7 +162,7 @@ type ElfDebugFile
 		let section = table.itemAt(object.table.sections, at: number).clone()
 		let said = "{name}{within}"
 		if section.kind == elfSectionNoBytes then return DebugSection.absent(said)
-		let span = try self.take(section.offset, length: section.size, at: section.at, what: "a section of debug information")
+		let span = try self.take(section.offset, length: section.size, at: section.at)
 		var content = DebugSection.make(said, bytes: spanBytes(file, span: span))
 		if (section.flags and elfFlagCompressed) != 0 'compressed'
 			content = try inflatedByElf(content)
@@ -179,7 +180,7 @@ type ElfDebugFile
 		let arch = try target.elfArchOf(machine) otherwise throw DebugFault.unread("it is for a processor whose relocations Maxon does not read")
 		if not object.hasSymbolTable(header.link) then throw self.damaged("the symbols of a table of relocations", at: header.at)
 		if header.entryBytes != target.elfRelocationBytes or header.size mod target.elfRelocationBytes != 0 then throw self.damaged(what, at: header.at)
-		let entries = try self.take(header.offset, length: header.size, at: header.at, what: what)
+		let entries = try self.take(header.offset, length: header.size, at: header.at)
 		for n in 0 upto entries.length / target.elfRelocationBytes 'relocations'
 			try self.applyRelocation(file, entries: entries, n: n, arch: arch, content: content)
 		end 'relocations'
@@ -299,13 +300,13 @@ end 'wordWidth'
 // elfDwarfSections are the sections of the file at a span that DWARF is read from.
 function elfDwarfSections(file ByteArray, image target.FileSpan, within String) returns DwarfSections throws DebugFault
 	var debug = try ElfDebugFile.read(file, image: image, within: within)
-	var budget = NameBudget.forObjects(image.length)
+	var nameBudget = NameBudget.forObjects(image.length)
 	var names = ast.StringList.create(0)
 	var numbers = Array.create(0) as Array with Count
 	var wanted = table.IntMap.new() as table.IntMap with bool
 	for (at, section) in debug.object.table.sections.enumerated() 'sections'
 		if at == 0 then continue 'sections'
-		let name = try debug.sectionName(file, section: section, budget: budget)
+		let name = try debug.sectionName(file, section: section, names: nameBudget)
 		if name == elfTypeUnitsName or name == ".zdebug_types" then throw DebugFault.unread(typeUnitsRefusal.clone())
 		if name.startsWith(elfDebugPrefix) and name.endsWith(elfSplitSuffix) then throw DebugFault.unread(splitDwarfRefusal.clone())
 		let plain = plainDebugName(name)
@@ -315,28 +316,11 @@ function elfDwarfSections(file ByteArray, image target.FileSpan, within String) 
 		wanted.insert(at as Count, value: true)
 	end 'sections'
 	try debug.findRelocations(wanted)
-	var sections = DwarfSections.withoutContent("{elfAbbreviationsName}{within}", strings: "{elfStringsName}{within}", lineStrings: "{elfLineStringsName}{within}", stringOffsets: "{elfStringOffsetsName}{within}", lines: "{elfLinesName}{within}")
-	var seen = table.StringMap.new() as table.StringMap with bool
+	var sections = DwarfSections.withoutContent("{elfAbbreviationsName}{within}", strings: "{elfStringsName}{within}", lineStrings: "{elfLineStringsName}{within}", stringOffsets: "{elfStringOffsetsName}{within}", lines: "{elfLinesName}{within}", naming: DwarfSymbolNaming.plain)
 	for (i, name) in names.enumerated() 'taken'
-		let plain = plainDebugName(name)
 		let content = try debug.contentOf(file, number: table.itemAt(numbers, at: i as Count), name: name)
-		if plain == elfDebugInfoName 'entries'
-			sections.infos.push(content)
-			continue 'taken'
-		end 'entries'
-		if seen.has(plain) then throw DebugFault.unread("it has two sections {plain}, which Maxon does not read")
-		seen.insert(plain.clone(), value: true)
-		if plain == elfAbbreviationsName 'abbreviations'
-			sections.abbreviations = content
-		end 'abbreviations' else if plain == elfStringsName 'strings'
-			sections.strings = content
-		end 'strings' else if plain == elfLineStringsName 'lineStrings'
-			sections.lineStrings = content
-		end 'lineStrings' else if plain == elfStringOffsetsName 'offsets'
-			sections.stringOffsets = content
-		end 'offsets' else 'lines'
-			sections.lines = content
-		end 'lines'
+		let kind = try sectionKindAt(elfReadSections, kinds: elfSectionKinds, name: plainDebugName(name)) otherwise panic("objects: a section that is read is of no kind")
+		try sections.take(kind, name: plainDebugName(name), content: content)
 	end 'taken'
 	return sections
 end 'elfDwarfSections'
