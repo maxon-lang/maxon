@@ -1,0 +1,361 @@
+// Damaged copies of the objects, libraries, PDBs and DLLs under tests/support/objects/debug: whatever a copy holds, reading
+// it ends in types or in a refusal that names its part and the offset. Each kind of damage falls on one part of the file, is
+// counted, and is shown to reach the reader of that part by refusals that name it. The damage comes from a fixed seed.
+
+let copiesOfEachFile = 2000 as Count
+
+let cvDamageSeed = 1031 as Count
+
+let mostBytesChanged = 8 as Count
+
+// A GUID as text: its thirty-two digits, four dashes and two braces.
+let guidTextBytes = 38 as Count
+
+// CvDamagePart is one part of a file that copies damage: what a refusal of it says, empty for any, and where it is.
+type CvDamagePart
+	var name as String
+	var said as String
+	var spans as CvSpans
+
+	static function make(consumes name String, consumes said String, consumes spans CvSpans) returns CvDamagePart
+		return CvDamagePart{name: name, said: said, spans: spans}
+	end 'make'
+end 'CvDamagePart'
+
+typealias CvDamageParts = Array with CvDamagePart
+
+// CvDamageTally is what the copies that damaged one part ended in.
+type CvDamageTally
+	var copies as Count
+	var read as Count
+	var refused as Count
+	var reached as Count
+
+	static function none() returns CvDamageTally
+		return CvDamageTally{copies: 0, read: 0, refused: 0, reached: 0}
+	end 'none'
+end 'CvDamageTally'
+
+typealias CvDamageTallies = Array with CvDamageTally
+
+// CvCopyOutcome is what the reading of a copy ended in.
+union CvCopyOutcome
+	read(outgrew bool)
+	refused(why String)
+end 'CvCopyOutcome'
+
+// cvOutgrows is whether types hold more than the bytes of the file that they were read from allow.
+function cvOutgrows(types DebugTypes, bytes Count) returns bool
+	var names = 0 as Count
+	for name in types.names.list 'names'
+		names = target.sum(names, b: name.byteLength())
+	end 'names'
+	return types.typeCount() > bytes or types.fields.count() > target.product(bytes, b: 2) or names > target.product(bytes, b: 16)
+end 'cvOutgrows'
+
+// cvPlaceIn is a place of the bytes of a part.
+function cvPlaceIn(part CvDamagePart, mutates random table.DamageRandom) returns Count
+	var total = 0 as Count
+	for span in part.spans 'spans'
+		total = target.sum(total, b: span.length)
+	end 'spans'
+	var left = random.below(total)
+	for span in part.spans 'spans'
+		if left < span.length then return target.sum(span.start, b: left)
+		left = left - span.length
+	end 'spans'
+	panic("damage test: a place past the part {part.name}")
+end 'cvPlaceIn'
+
+// cvDamaged is a copy with a part damaged: a few of its bytes changed, or a field of it set to an extreme.
+function cvDamaged(file ByteArray, part CvDamagePart, mutates random table.DamageRandom) returns ByteArray
+	var copy = file.clone()
+	if random.below(2) == 0 'bytes'
+		for _ in 0 upto table.successor(random.below(mostBytesChanged)) 'changes'
+			target.writeLittle(copy, at: cvPlaceIn(part, random: random), width: 1, value: random.below(256))
+		end 'changes'
+		return copy
+	end 'bytes'
+	let widths = [2 as Count, 4]
+	let width = try widths.get(random.below(widths.count())) otherwise panic("damage test: no such width")
+	var at = cvPlaceIn(part, random: random)
+	at = try at - at mod 2 otherwise panic("damage test: a place before the file")
+	let last = try file.count() - width otherwise panic("damage test: a file shorter than a field")
+	if at > last then at = last
+	let held = target.readLittle(file, at: at, width: width)
+	let extremes = [0 as Count, 1, 0x7FFF, 0x8000, 0xFFFF, 0x1000, target.sum(held, b: 1), 0x7FFFFFFF, 0xFFFFFFFF, file.count()]
+	let extreme = try extremes.get(random.below(extremes.count())) otherwise panic("damage test: no such extreme")
+	target.writeLittle(copy, at: at, width: width, value: extreme)
+	return copy
+end 'cvDamaged'
+
+// CvReading reads one copy.
+union CvReading
+	pdb
+	object
+	library(server ast.StringList)
+	image
+
+	function read(file ByteArray) returns CvCopyOutcome
+		return match self 'reading'
+			pdb gives cvReadPdbCopy(file)
+			object gives cvReadObjectCopy(file)
+			library(server) gives cvReadLibraryCopy(file, server: server)
+			image gives cvReadImageCopy(file)
+		end 'reading'
+	end 'read'
+end 'CvReading'
+
+function cvReadPdbCopy(file ByteArray) returns CvCopyOutcome
+	var identity = try pdbIdentityOf(file) otherwise (fault) 'identity'
+		return CvCopyOutcome.refused(fault.describe())
+	end 'identity'
+	var types = try pdbDebugTypes(file) otherwise (fault) 'refused'
+		return CvCopyOutcome.refused(fault.describe())
+	end 'refused'
+	return CvCopyOutcome.read(cvOutgrows(types, bytes: file.count()) or identity.guid.text().byteLength() != guidTextBytes)
+end 'cvReadPdbCopy'
+
+function cvReadObjectCopy(file ByteArray) returns CvCopyOutcome
+	var reader = CodeViewReader.new()
+	try addCodeViewObject(reader, servers: CvTypeServers.new(), file: file, image: target.wholeFile(file), member: 0) otherwise (fault) 'refused'
+		return CvCopyOutcome.refused(fault.describe())
+	end 'refused'
+	let types = reader.finished()
+	return CvCopyOutcome.read(cvOutgrows(types, bytes: file.count()))
+end 'cvReadObjectCopy'
+
+function cvReadLibraryCopy(file ByteArray, server ast.StringList) returns CvCopyOutcome
+	return match readLibraryMembers(file, server: server) 'read'
+		types(held) gives CvCopyOutcome.read(cvOutgrows(held, bytes: file.count()))
+		refused(why) gives CvCopyOutcome.refused(why.clone())
+	end 'read'
+end 'cvReadLibraryCopy'
+
+function cvReadImageCopy(file ByteArray) returns CvCopyOutcome
+	var link = try peDebugLinkOf(file) otherwise (fault) 'refused'
+		return CvCopyOutcome.refused(fault.describe())
+	end 'refused'
+	return match link 'link'
+		unlinked gives CvCopyOutcome.read(false)
+		linked(_, _, path) gives CvCopyOutcome.read(path.byteLength() > file.count())
+	end 'link'
+end 'cvReadImageCopy'
+
+// cvNamesItsPlace is whether a refusal is an ordinary one: of damage at an offset, or of a form that is not read.
+function cvNamesItsPlace(why String) returns bool
+	return why.contains("at offset ") or why.contains("does not read") or why.contains("public PDB") or why.contains("in the type server")
+end 'cvNamesItsPlace'
+
+// cvExpectDamageHeld damages a file, each part in turn and also cut short, and holds every copy to an ordinary answer that
+// its bytes allow, and every part to a refusal that names it.
+function cvExpectDamageHeld(file ByteArray, parts CvDamageParts, reading CvReading) throws TestFailure
+	var random = table.DamageRandom.seeded(cvDamageSeed)
+	var tallies = CvDamageTallies.create(0)
+	for _ in 0 upto table.successor(parts.count()) 'tallies'
+		tallies.push(CvDamageTally.none())
+	end 'tallies'
+	var outgrown = 0 as Count
+	var unplaced = ""
+	for i in 0 upto copiesOfEachFile 'copies'
+		let kind = try i mod table.successor(parts.count()) otherwise panic("damage test: no kind of damage")
+		var copy = table.cutShort(file, random: random) if kind == parts.count() else cvDamaged(file, part: table.itemAt(parts, at: kind), random: random)
+		var tally = table.itemAt(tallies, at: kind).clone()
+		tally.copies = table.successor(tally.copies)
+		match reading.read(copy) 'outcome'
+			read(outgrew) then cvTallyRead(tally, outgrew: outgrew, outgrown: outgrown)
+			refused(why) then cvTallyRefused(tally, why: why, said: table.itemAt(parts, at: kind).said.clone() if kind < parts.count() else "", unplaced: unplaced)
+		end 'outcome'
+		table.setItemAt(tallies, at: kind, value: tally)
+	end 'copies'
+	try Expect.equal(outgrown, expected: 0)
+	try Expect.equal(unplaced, expected: "")
+	var total = 0 as Count
+	var unreached = ast.StringList.create(0)
+	for (at, tally) in tallies.enumerated() 'kinds'
+		total = target.sum(total, b: tally.copies)
+		let name = table.itemAt(parts, at: at as Count).name.clone() if (at as Count) < parts.count() else "cut short"
+		if tally.reached == 0 then unreached.push("{name}: {tally.copies} copies, {tally.read} read, {tally.refused} refused")
+	end 'kinds'
+	try Expect.equal(total, expected: copiesOfEachFile)
+	try Expect.equal(unreached.joined(separator: "; "), expected: "")
+end 'cvExpectDamageHeld'
+
+function cvTallyRead(mutates tally CvDamageTally, outgrew bool, mutates outgrown Count)
+	tally.read = table.successor(tally.read)
+	if outgrew then outgrown = table.successor(outgrown)
+end 'cvTallyRead'
+
+function cvTallyRefused(mutates tally CvDamageTally, why String, said String, mutates unplaced String)
+	tally.refused = table.successor(tally.refused)
+	if why.contains(said) then tally.reached = table.successor(tally.reached)
+	if not cvNamesItsPlace(why) then unplaced = why.clone()
+end 'cvTallyRefused'
+
+function cvSpan(file ByteArray, start Count, length Count) returns target.FileSpan
+	return try target.spanWithin(target.wholeFile(file), at: start, length: length, what: "a part") otherwise panic("damage test: a part past the file")
+end 'cvSpan'
+
+function cvOneSpan(file ByteArray, start Count, length Count) returns CvSpans
+	var spans = CvSpans.create(0)
+	spans.push(cvSpan(file, start: start, length: length))
+	return spans
+end 'cvOneSpan'
+
+// cvBlockSpans are where the bytes are that the blocks of a list hold from a place on, a size of them.
+function cvBlockSpans(file ByteArray, blocks table.Places, first Count, size Count, blockBytes Count) returns CvSpans
+	var spans = CvSpans.create(0)
+	var at = 0 as Count
+	while at < size 'blocks'
+		let length = blockBytes if size - at > blockBytes else size - at
+		let start = target.product(table.itemAt(blocks, at: target.sum(first, b: spans.count())), b: blockBytes)
+		spans.push(cvSpan(file, start: start, length: length))
+		at = target.sum(at, b: length)
+	end 'blocks'
+	return spans
+end 'cvBlockSpans'
+
+function cvStreamSpans(file ByteArray, msf MsfFile, stream Count) returns CvSpans
+	let held = table.itemAt(msf.streams, at: stream)
+	return cvBlockSpans(file, blocks: msf.blocks, first: held.first, size: held.size, blockBytes: msf.blockBytes)
+end 'cvStreamSpans'
+
+// cvPdbParts are the parts of a PDB: its first block, the map and the blocks of its stream directory, and each stream that is
+// read.
+function cvPdbParts(file ByteArray) returns CvDamageParts
+	var msf = try MsfFile.open(file) otherwise panic("damage test: a PDB is not read")
+	let directoryBytes = target.readLittle(file, at: msfDirectoryBytesAt, width: 4)
+	let mapAt = target.product(target.readLittle(file, at: msfBlockMapAt, width: 4), b: msf.blockBytes)
+	let directoryBlocks = try target.alignDown(target.sum(directoryBytes, b: table.predecessor(msf.blockBytes)), alignment: msf.blockBytes) / msf.blockBytes otherwise panic("damage test: blocks of no bytes")
+	var listed = table.Places.create(0)
+	for i in 0 upto directoryBlocks 'blocks'
+		listed.push(target.readLittle(file, at: target.sum(mapAt, b: target.product(i, b: 4)), width: 4))
+	end 'blocks'
+	let directory = cvBlockSpans(file, blocks: listed, first: 0, size: directoryBytes, blockBytes: msf.blockBytes)
+	var parts = CvDamageParts.create(0)
+	parts.push(CvDamagePart.make("the first block", said: "of the first block", spans: cvOneSpan(file, start: 0, length: msfSuperblockBytes)))
+	parts.push(CvDamagePart.make("the block map", said: "of the block map", spans: cvOneSpan(file, start: mapAt, length: target.product(directoryBlocks, b: 4))))
+	parts.push(CvDamagePart.make("the stream directory", said: "of the stream directory", spans: directory))
+	parts.push(CvDamagePart.make("the information stream", said: "of the information stream", spans: cvStreamSpans(file, msf: msf, stream: pdbInfoStream)))
+	parts.push(CvDamagePart.make("the type records", said: "of the stream of types", spans: cvStreamSpans(file, msf: msf, stream: pdbTypeStream)))
+	parts.push(CvDamagePart.make("the id records", said: "of the stream of ids", spans: cvStreamSpans(file, msf: msf, stream: pdbIdStream)))
+	cvAddModuleParts(parts, file: file, msf: msf)
+	return parts
+end 'cvPdbParts'
+
+// cvAddModuleParts adds the parts that a PDB of a linker has beside what a type server has: the stream of modules, the
+// modules' streams and the table of names.
+function cvAddModuleParts(mutates parts CvDamageParts, file ByteArray, msf MsfFile)
+	let modules = try pdbModulesOf(msf, file: file) otherwise panic("damage test: modules are not read")
+	if modules.count() == 0 then return
+	parts.push(CvDamagePart.make("the stream of modules", said: "of the stream of modules", spans: cvStreamSpans(file, msf: msf, stream: pdbModuleStream)))
+	var streams = CvSpans.create(0)
+	for module in modules.withStreams() 'modules'
+		for span in cvStreamSpans(file, msf: msf, stream: module.stream) 'spans'
+			streams.push(span.clone())
+		end 'spans'
+	end 'modules'
+	parts.push(CvDamagePart.make("the module streams", said: "of the stream of the module", spans: streams))
+	let info = try pdbInfoOf(msf, file: file) otherwise panic("damage test: the information is not read")
+	match info.names 'names'
+		unnamed then return
+		stream(number) then parts.push(CvDamagePart.make("the table of names", said: "of the table of names", spans: cvStreamSpans(file, msf: msf, stream: number)))
+	end 'names'
+end 'cvAddModuleParts'
+
+// cvObjectParts are the parts of the objects of an image: their headers, their types and their symbols, and all of it.
+function cvObjectParts(file ByteArray, images CvSpans) returns CvDamageParts
+	var headers = CvSpans.create(0)
+	var types = CvSpans.create(0)
+	var symbols = CvSpans.create(0)
+	for image in images 'images'
+		let header = try coffHeaderOf(file, at: image) otherwise panic("damage test: a header is not read")
+		headers.push(cvSpan(file, start: image.start, length: target.sum(header.sectionsAt, b: target.product(header.sectionCount, b: target.peSectionHeaderSize))))
+		let sections = try cvObjectSectionsOf(file, image: image) otherwise panic("damage test: sections are not read")
+		for span in sections.types 'types'
+			types.push(span.clone())
+		end 'types'
+		for span in sections.symbols 'symbols'
+			symbols.push(span.clone())
+		end 'symbols'
+	end 'images'
+	var parts = CvDamageParts.create(0)
+	parts.push(CvDamagePart.make("the headers", said: "of the object", spans: headers))
+	if not types.isEmpty() then parts.push(CvDamagePart.make("the types", said: "of .debug$T", spans: types))
+	parts.push(CvDamagePart.make("the symbols", said: "of .debug$S", spans: symbols))
+	parts.push(CvDamagePart.make("any byte", said: "at offset ", spans: cvOneSpan(file, start: 0, length: file.count())))
+	return parts
+end 'cvObjectParts'
+
+function cvMemberImages(file ByteArray) returns CvSpans
+	var budget = NameBudget.forFile(file.count())
+	var images = CvSpans.create(0)
+	for member in try archiveMembersOf(file, image: target.wholeFile(file), budget: budget) otherwise panic("damage test: an archive is not read") 'members'
+		images.push(member.span.clone())
+	end 'members'
+	return images
+end 'cvMemberImages'
+
+function cvExpectPdbDamageHeld(name String) throws TestFailure
+	let file = debugFixture(name)
+	try cvExpectDamageHeld(file, parts: cvPdbParts(file), reading: CvReading.pdb)
+end 'cvExpectPdbDamageHeld'
+
+function cvExpectObjectDamageHeld(name String) throws TestFailure
+	let file = debugFixture(name)
+	var images = CvSpans.create(0)
+	images.push(target.wholeFile(file))
+	try cvExpectDamageHeld(file, parts: cvObjectParts(file, images: images), reading: CvReading.object)
+end 'cvExpectObjectDamageHeld'
+
+function cvExpectLibraryDamageHeld(name String, server ast.StringList) throws TestFailure
+	let file = debugFixture(name)
+	var parts = cvObjectParts(file, images: cvMemberImages(file))
+	// A member's header that no reader of objects looks at is the archive's.
+	parts.push(CvDamagePart.make("the archive", said: "the archive", spans: cvOneSpan(file, start: 0, length: 68)))
+	try cvExpectDamageHeld(file, parts: parts, reading: CvReading.library(server.clone()))
+end 'cvExpectLibraryDamageHeld'
+
+test 'every damaged copy of a PDB of lld ends in types or a refusal, each of its parts reached'
+	try cvExpectPdbDamageHeld("coff/shapes.pdb")
+end 'every damaged copy of a PDB of lld ends in types or a refusal, each of its parts reached'
+
+test 'every damaged copy of a PDB of MSVC ends in types or a refusal, each of its parts reached'
+	try cvExpectPdbDamageHeld("msvc/x64/z7/shapes.pdb")
+end 'every damaged copy of a PDB of MSVC ends in types or a refusal, each of its parts reached'
+
+test 'every damaged copy of a PDB of MSVC /Zi ends in types or a refusal, each of its parts reached'
+	try cvExpectPdbDamageHeld("msvc/x64/zi/shapes.pdb")
+end 'every damaged copy of a PDB of MSVC /Zi ends in types or a refusal, each of its parts reached'
+
+test 'every damaged copy of a type server ends in types or a refusal, each of its parts reached'
+	try cvExpectPdbDamageHeld("msvc/x64/zi/compiler.pdb")
+end 'every damaged copy of a type server ends in types or a refusal, each of its parts reached'
+
+test 'every damaged copy of an object of clang ends in types or a refusal'
+	try cvExpectObjectDamageHeld("coff/shapes.obj")
+end 'every damaged copy of an object of clang ends in types or a refusal'
+
+test 'every damaged copy of an object of MSVC ends in types or a refusal'
+	try cvExpectObjectDamageHeld("msvc/x64/z7/shapes.obj")
+end 'every damaged copy of an object of MSVC ends in types or a refusal'
+
+test 'every damaged copy of an object of MSVC with continued field lists ends in types or a refusal'
+	try cvExpectObjectDamageHeld("msvc/x64/z7/big.obj")
+end 'every damaged copy of an object of MSVC with continued field lists ends in types or a refusal'
+
+test 'every damaged copy of a library of clang ends in types or a refusal'
+	try cvExpectLibraryDamageHeld("coff/shapes.lib", server: ast.StringList.create(0))
+end 'every damaged copy of a library of clang ends in types or a refusal'
+
+test 'every damaged copy of a library of MSVC /Zi ends in types or a refusal'
+	try cvExpectLibraryDamageHeld("msvc/x64/zi/shapes.lib", server: [ziServer])
+end 'every damaged copy of a library of MSVC /Zi ends in types or a refusal'
+
+test 'every damaged copy of a DLL names a PDB, names none or is refused'
+	let file = debugFixture("msvc/x64/z7/shapes.dll")
+	var parts = CvDamageParts.create(0)
+	// The headers, and the debug directory with the record that it leads to.
+	parts.push(CvDamagePart.make("the headers", said: "of the PE image", spans: cvOneSpan(file, start: 0, length: 0x400)))
+	try cvExpectDamageHeld(file, parts: parts, reading: CvReading.image)
+end 'every damaged copy of a DLL names a PDB, names none or is refused'

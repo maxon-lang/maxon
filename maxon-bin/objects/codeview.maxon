@@ -1,0 +1,256 @@
+// CodeView's containers, as a COFF object's .debug$T and a PDB's type streams hold its types: records one after another,
+// each named by its index, from the first of its stream on. An index below the first of any stream is a type that CodeView
+// has built in. Every offset is one of the bytes of a section or of a stream, which are read apart.
+
+// The signature that starts the sections of a COFF object and a module's stream of a PDB, of CodeView as it is written now.
+let cvSignature = 4 as Count
+
+// The first index that a record of a stream may have.
+let cvFirstRecordIndex = 0x1000 as Count
+
+// The index that names no type, which also ends the arguments of a variadic function.
+let cvNoType = 0 as Count
+
+let cvLengthBytes = 2 as Count
+
+let cvLeafBytes = 2 as Count
+
+// A byte of at least this is padding, and its low bits say how many bytes it and what follows it take.
+let cvPadding = 0xF0 as Count
+
+let cvPaddingCount = 0x0F as Count
+
+// A number of at least this is the form of the number that follows it.
+let cvNumberForm = 0x8000 as Count
+
+// The leaves of the records and of the members of a field list that are read.
+enum CvLeaf
+	endPrecompiled = 0x0014
+	modifier = 0x1001
+	pointer = 0x1002
+	procedure = 0x1008
+	memberFunction = 0x1009
+	argumentList = 0x1201
+	fieldList = 0x1203
+	bitField = 0x1205
+	baseClass = 0x1400
+	virtualBaseClass = 0x1401
+	indirectVirtualBaseClass = 0x1402
+	listContinuation = 0x1404
+	virtualTable = 0x1409
+	enumerator = 0x1502
+	array = 0x1503
+	classRecord = 0x1504
+	structure = 0x1505
+	unionRecord = 0x1506
+	enumeration = 0x1507
+	precompiled = 0x1509
+	member = 0x150D
+	staticMember = 0x150E
+	overloadedMethod = 0x150F
+	nestedType = 0x1510
+	oneMethod = 0x1511
+	typeServer = 0x1515
+	interfaceRecord = 0x1519
+	interfaceBase = 0x151A
+	functionId = 0x1601
+	memberFunctionId = 0x1602
+	stringList = 0x1604
+	stringId = 0x1605
+	udtSourceLine = 0x1606
+	udtModuleSourceLine = 0x1607
+end 'CvLeaf'
+
+// CvNumberKind is a form that a number is written in after the word that names it.
+enum CvNumberKind
+	signed8 = 0x8000
+	signed16 = 0x8001
+	unsigned16 = 0x8002
+	signed32 = 0x8003
+	unsigned32 = 0x8004
+	signed64 = 0x8009
+	unsigned64 = 0x800A
+
+	function width() returns target.FieldBytes
+		return match self 'kind'
+			signed8 gives target.u8FieldBytes
+			signed16 or
+			unsigned16 gives target.u16FieldBytes
+			signed32 or
+			unsigned32 gives target.u32FieldBytes
+			signed64 or
+			unsigned64 gives target.u64FieldBytes
+		end 'kind'
+	end 'width'
+
+	function isSigned() returns bool
+		return match self 'kind'
+			signed8 or
+			signed16 or
+			signed32 or
+			signed64 gives true
+			unsigned16 or
+			unsigned32 or
+			unsigned64 gives false
+		end 'kind'
+	end 'isSigned'
+end 'CvNumberKind'
+
+// CvNumber is a number of a record, in the 64 bits of its two's complement.
+type CvNumber
+	var bits as Count
+	var isNegative as bool
+
+	static function make(bits Count, isNegative bool) returns CvNumber
+		return CvNumber{bits: bits, isNegative: isNegative}
+	end 'make'
+
+	// magnitude is the number where it can only be at least zero, as a size or an offset.
+	function magnitude(what String, at Count) returns Count throws target.FieldError
+		if isNegative then throw target.FieldError.impossible(what.clone(), at: at)
+		return bits
+	end 'magnitude'
+end 'CvNumber'
+
+// CvCursor walks the fields of one record, each held to the record.
+type CvCursor
+	var span as target.FileSpan
+	var at as Count
+
+	static function over(consumes span target.FileSpan) returns CvCursor
+		let start = span.start
+		return CvCursor{span: span, at: start}
+	end 'over'
+
+	function atEnd() returns bool
+		return at >= span.finish()
+	end 'atEnd'
+
+	function place() returns Count
+		return at
+	end 'place'
+
+	function number(mutates self, bytes ByteArray, width target.FieldBytes, what String) returns Count throws target.FieldError
+		let within = try at - span.start otherwise panic("objects: a cursor before its record")
+		let value = try littleWithin(bytes, span: span, at: within, width: width, what: what)
+		at = target.sum(at, b: width as Count)
+		return value
+	end 'number'
+
+	function u16(mutates self, bytes ByteArray, what String) returns Count throws target.FieldError
+		return try self.number(bytes, width: target.u16FieldBytes, what: what)
+	end 'u16'
+
+	function u32(mutates self, bytes ByteArray, what String) returns Count throws target.FieldError
+		return try self.number(bytes, width: target.u32FieldBytes, what: what)
+	end 'u32'
+
+	function skip(mutates self, count Count, what String) throws target.FieldError
+		let within = try at - span.start otherwise panic("objects: a cursor before its record")
+		let skipped = try target.spanWithin(span, at: within, length: count, what: what)
+		at = skipped.finish()
+	end 'skip'
+
+	// text is the text up to a NUL, taken from the budget of names.
+	function text(mutates self, bytes ByteArray, what String, mutates budget NameBudget) returns String throws target.FieldError
+		let name = try target.readText(bytes, at: at, bound: span.finish(), what: what)
+		try budget.charge(name, at: at)
+		at = target.sum(at, b: target.sum(name.byteLength(), b: 1))
+		return name
+	end 'text'
+
+	// numeric is a number of a form that its first word says, or that word itself.
+	function numeric(mutates self, bytes ByteArray, what String) returns CvNumber throws target.FieldError
+		let start = at
+		let first = try self.u16(bytes, what: what)
+		if first < cvNumberForm then return CvNumber.make(first, isNegative: false)
+		let kind = try CvNumberKind.fromRawValue(first) otherwise throw target.FieldError.impossible(what.clone(), at: start)
+		let value = try self.number(bytes, width: kind.width(), what: what)
+		if not kind.isSigned() then return CvNumber.make(value, isNegative: false)
+		let extended = target.signExtended(value, bits: target.product(kind.width() as Count, b: target.bitsPerByte))
+		return CvNumber.make(extended, isNegative: (extended shr cvSignShift) != 0)
+	end 'numeric'
+
+	// unsigned is a numeric that can only be at least zero.
+	function unsigned(mutates self, bytes ByteArray, what String) returns Count throws target.FieldError
+		let start = at
+		let read = try self.numeric(bytes, what: what)
+		return try read.magnitude(what, at: start)
+	end 'unsigned'
+
+	// padding skips the padding at the cursor, and is false where there is none.
+	function padding(mutates self, bytes ByteArray) returns bool throws target.FieldError
+		let first = (try bytes.get(at) otherwise throw target.FieldError.pastEnd("the padding of a record", at: at)) as Count
+		if first < cvPadding then return false
+		var count = first and cvPaddingCount
+		if count == 0 then count = 1
+		try self.skip(count, what: "the padding of a record")
+		return true
+	end 'padding'
+end 'CvCursor'
+
+let cvSignShift = 63 as Count
+
+typealias CvSpans = Array with target.FileSpan
+
+// CvStream is the records of a stream of types or of ids: its bytes, what a fault calls them, and each record by its place,
+// as its leaf and what follows it.
+type CvStream
+	var bytes as ByteArray
+	var section as String
+	var firstIndex as Count
+	var records as CvSpans
+
+	static function empty(consumes section String) returns CvStream
+		return CvStream{bytes: ByteArray.create(0), section: section, firstIndex: cvFirstRecordIndex, records: CvSpans.create(0)}
+	end 'empty'
+
+	// of finds the records that fill a span of the bytes.
+	static function of(consumes bytes ByteArray, consumes section String, span target.FileSpan, firstIndex Count) returns CvStream throws target.FieldError
+		var records = CvSpans.create(0)
+		var at = span.start
+		while at < span.finish() 'records'
+			let within = try at - span.start otherwise panic("objects: a record before its stream")
+			let length = try littleWithin(bytes, span: span, at: within, width: target.u16FieldBytes, what: "the length of a record")
+			if length < cvLeafBytes then throw target.FieldError.impossible("the length of a record", at: at)
+			let record = try target.spanWithin(span, at: target.sum(within, b: cvLengthBytes), length: length, what: "a record")
+			at = record.finish()
+			records.push(record)
+		end 'records'
+		return CvStream{bytes: bytes, section: section, firstIndex: firstIndex, records: records}
+	end 'of'
+
+	function count() returns Count
+		return records.count()
+	end 'count'
+
+	function holds(index Count) returns bool
+		let place = try index - firstIndex otherwise return false
+		return place < records.count()
+	end 'holds'
+
+	// placeOf is the place among the records of an index that a field names, at a place of the stream.
+	function placeOf(index Count, at Count) returns Count throws target.FieldError
+		if not self.holds(index) then throw target.FieldError.impossible("an index that no record of the stream has", at: at)
+		return try index - firstIndex otherwise panic("objects: a record before the first")
+	end 'placeOf'
+
+	function leafAt(place Count) returns Count throws target.FieldError
+		let record = table.itemAt(records, at: place)
+		return try littleWithin(bytes, span: record, at: 0, width: target.u16FieldBytes, what: "the leaf of a record")
+	end 'leafAt'
+
+	// bodyAt is a cursor on what follows the leaf of a record.
+	function bodyAt(place Count) returns CvCursor throws target.FieldError
+		var cursor = CvCursor.over(table.itemAt(records, at: place).clone())
+		try cursor.skip(cvLeafBytes, what: "the leaf of a record")
+		return cursor
+	end 'bodyAt'
+
+	// named is a cursor on the body of the record that an index names, which is of the leaf that the field asks for.
+	function named(index Count, leaf CvLeaf, what String, at Count) returns CvCursor throws target.FieldError
+		let place = try self.placeOf(index, at: at)
+		if (try self.leafAt(place)) != leaf.rawValue as Count then throw target.FieldError.impossible(what.clone(), at: at)
+		return try self.bodyAt(place)
+	end 'named'
+end 'CvStream'

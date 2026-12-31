@@ -1,0 +1,120 @@
+// What the reader of PDB files gives of the PDBs under tests/support/objects/debug, linked by lld and by MSVC: the layouts
+// of Windows x64 in layouts.tsv, the identity that their DLLs name them by, and what it refuses.
+
+let linkedPdbs = ["coff/shapes.pdb", "msvc/x64/z7/shapes.pdb", "msvc/x64/zi/shapes.pdb"]
+
+function readPdb(file ByteArray) returns DebugTypes
+	return try pdbDebugTypes(file) otherwise (fault) 'refused'
+		panic("{fault.describe()}")
+	end 'refused'
+end 'readPdb'
+
+test 'a PDB of lld and of MSVC gives the layouts of Windows x64 and every external function'
+	for name in linkedPdbs 'pdbs'
+		var types = readPdb(debugFixture(name))
+		try expectNamedLayouts(types, sources: bothSources)
+		Expect.equal(functionCount(types), expected: 38)
+		Expect.equal(functionText(types, name: "use_padded"), expected: "(*struct padded) signed4")
+		Expect.equal(functionText(types, name: "use_pointers"), expected: "(*struct pointers) signed4")
+		Expect.equal(functionText(types, name: "use_other_twin"), expected: "(*struct twin) signed4")
+		Expect.equal(definedFieldTypes(types, name: "data_model"), expected: "c plainChar1; l signed4; ul unsigned4; p *void; ll signed8")
+		Expect.equal(baseNames(types, name: "data_model"), expected: "c char; l long; ul unsigned long; ll long long")
+	end 'pdbs'
+end 'a PDB of lld and of MSVC gives the layouts of Windows x64 and every external function'
+
+// A PDB holds one forward reference for both definitions of `twin`, so only the files of a module's code tell them apart.
+test 'in a PDB the files of a module say which of two definitions its functions pass'
+	for name in linkedPdbs 'pdbs'
+		var types = readPdb(debugFixture(name))
+		Expect.equal(definitionsOf(types, name: "twin").count(), expected: 2)
+		Expect.equal(narrowedLayouts(types, taking: "use_twin", record: "twin"), expected: "struct (8): a at byte 0, b at byte 4")
+		Expect.equal(narrowedLayouts(types, taking: "use_other_twin", record: "twin"), expected: "struct (16): wide at byte 0, b at byte 8, a at byte 12")
+	end 'pdbs'
+end 'in a PDB the files of a module say which of two definitions its functions pass'
+
+test 'a module of a PDB names the files of its code and those that its records name'
+	Expect.equal(sourcesText(readPdb(debugFixture("msvc/x64/z7/shapes.pdb"))), expected: "member 0, C:\\fixtures\\x64\\z7\\shapes.obj of C:\\fixtures\\shapes.c; member 0, C:\\fixtures\\x64\\z7\\shapes_other.obj of C:\\fixtures\\shapes_other.c; member 0, C:\\fixtures\\x64\\z7\\import.exp of ; member 0, * Linker * of ")
+	// lld makes a module's paths absolute and leaves the records' relative, which the module then names too.
+	Expect.equal(sourcesText(readPdb(debugFixture("coff/shapes.pdb"))), expected: "member 0, C:\\fixtures\\out\\coff\\shapes.obj of C:\\fixtures\\shapes.c shapes.c; member 0, C:\\fixtures\\out\\coff\\shapes_other.obj of C:\\fixtures\\shapes_other.c shapes_other.c; member 0, * Linker * of ")
+end 'a module of a PDB names the files of its code and those that its records name'
+
+function identityText(file ByteArray) returns String
+	var identity = try pdbIdentityOf(file) otherwise (fault) 'refused'
+		return fault.describe()
+	end 'refused'
+	let modules = match identity.dbiAge 'age'
+		noModules gives "no modules"
+		aged(age) gives "modules of age {age}"
+	end 'age'
+	return "{identity.guid.text()} age {identity.age}, {modules}"
+end 'identityText'
+
+function linkText(file ByteArray) returns String
+	var link = try peDebugLinkOf(file) otherwise (fault) 'refused'
+		return fault.describe()
+	end 'refused'
+	return match link 'link'
+		unlinked gives "no PDB"
+		linked(guid, age, path) gives "{guid.text()} age {age} {path}"
+	end 'link'
+end 'linkText'
+
+test 'a PDB says the GUID and the ages that its DLL names it by'
+	Expect.equal(identityText(debugFixture("msvc/x64/z7/shapes.pdb")), expected: "\{5F94B707-ED71-3CFA-E71B-629E91D76051\} age 1, modules of age 1")
+	Expect.equal(linkText(debugFixture("msvc/x64/z7/shapes.dll")), expected: "\{5F94B707-ED71-3CFA-E71B-629E91D76051\} age 1 shapes.pdb")
+	Expect.equal(identityText(debugFixture("coff/shapes.pdb")), expected: "\{3F8B2859-3CF2-5875-4C4C-44205044422E\} age 1, modules of age 1")
+	Expect.equal(linkText(debugFixture("coff/shapes.dll")), expected: "\{3F8B2859-3CF2-5875-4C4C-44205044422E\} age 1 shapes.pdb")
+	// The PDB of another build of a DLL of the same name has another GUID.
+	Expect.equal(identityText(debugFixture("msvc/x64/other/shapes.pdb")), expected: "\{F2758E43-1E70-6569-0A48-F784DF843112\} age 1, modules of age 1")
+	Expect.equal(linkText(debugFixture("msvc/x64/other/shapes.dll")), expected: "\{F2758E43-1E70-6569-0A48-F784DF843112\} age 1 shapes.pdb")
+	Expect.equal(identityText(debugFixture("coff/other-build/shapes.pdb")), expected: "\{4321ACBC-80CD-6552-4C4C-44205044422E\} age 1, modules of age 1")
+	// A type server has no modules, and its age counts the compilations into it.
+	Expect.equal(identityText(debugFixture("msvc/x64/zi/compiler.pdb")), expected: "\{FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF\} age 3, no modules")
+end 'a PDB says the GUID and the ages that its DLL names it by'
+
+function pdbRefusalOf(file ByteArray) returns String
+	try pdbDebugTypes(file) otherwise (fault) 'refused'
+		return fault.describe()
+	end 'refused'
+	return "read"
+end 'pdbRefusalOf'
+
+// streamAt is where the bytes of a stream that one block holds are in the file.
+function streamAt(file ByteArray, stream Count) returns Count
+	var msf = try MsfFile.open(file) otherwise panic("a PDB is not read")
+	let held = table.itemAt(msf.streams, at: stream)
+	return target.product(table.itemAt(msf.blocks, at: held.first), b: msf.blockBytes)
+end 'streamAt'
+
+function streamBytes(file ByteArray, stream Count) returns Count
+	var msf = try MsfFile.open(file) otherwise panic("a PDB is not read")
+	return table.itemAt(msf.streams, at: stream).size
+end 'streamBytes'
+
+let publicRefusal = "it is a public PDB, with no types"
+
+test 'a public PDB, a PDB of FASTLINK and one of format 2.00 are refused'
+	let whole = debugFixture("msvc/x64/z7/shapes.pdb")
+	// The flag of the stream of modules that says that what is private was stripped.
+	let flags = target.sum(streamAt(whole, stream: pdbModuleStream), b: dbiFlagsAt)
+	Expect.equal(pdbRefusalOf(patched(whole, at: flags, width: 2, value: dbiStripped)), expected: publicRefusal)
+	// A PDB of objects without debug information: a stream of types that holds none.
+	let types = streamAt(whole, stream: pdbTypeStream)
+	var empty = patched(whole, at: target.sum(types, b: 12), width: 4, value: cvFirstRecordIndex)
+	target.writeLittle(empty, at: target.sum(types, b: 16), width: 4, value: 0)
+	Expect.equal(pdbRefusalOf(empty), expected: publicRefusal)
+	// The information stream ends with the features, of which "MINI" is what FASTLINK says.
+	let features = target.sum(streamAt(whole, stream: pdbInfoStream), b: table.predecessor(table.predecessor(table.predecessor(table.predecessor(streamBytes(whole, stream: pdbInfoStream))))))
+	Expect.equal(pdbRefusalOf(patched(whole, at: features, width: 4, value: pdbFastLinkFeature)), expected: "it is a PDB of /DEBUG:FASTLINK, which Maxon does not read")
+	var old = msf2Magic.toByteArray()
+	old.resize(1024)
+	Expect.equal(pdbRefusalOf(old), expected: "it is a PDB of format 2.00, which Maxon does not read")
+end 'a public PDB, a PDB of FASTLINK and one of format 2.00 are refused'
+
+test 'a damaged PDB names its part and the offset in it'
+	let whole = debugFixture("msvc/x64/z7/shapes.pdb")
+	Expect.equal(pdbRefusalOf(patched(whole, at: msfBlockMapAt, width: 4, value: 0xFFFF)), expected: "at offset 0 of the block map, not as a file can have it: a block past the last one")
+	Expect.equal(pdbRefusalOf(patched(whole, at: msfBlockMapAt, width: 4, value: 0)), expected: "at offset 0 of the block map, not as a file can have it: a block that two streams hold")
+	let types = streamAt(whole, stream: pdbTypeStream)
+	Expect.equal(pdbRefusalOf(patched(whole, at: target.sum(types, b: 56), width: 2, value: 0xFFFF)), expected: "at offset 58 of the stream of types, past the end of what holds it: a record")
+end 'a damaged PDB names its part and the offset in it'

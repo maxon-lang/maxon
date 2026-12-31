@@ -7,13 +7,24 @@ let stepsPerMemberByte = 2 as Count
 // StepBudget is how many more headers, records and bytes of a member may be taken into its model.
 type StepBudget
 	var left as Count
+	// exceeded is what a fault says where the bytes allow no more.
+	var exceeded as String
 
 	static function forMember(bytes Count) returns StepBudget
-		return StepBudget{left: try bytes * stepsPerMemberByte otherwise panic("objects: a member too long to hold in memory")}
+		return StepBudget.of(bytes, exceeded: "more records than the member's bytes allow")
 	end 'forMember'
 
+	// forTypes is the budget of a stream of types, whose records may share a list of members or of arguments.
+	static function forTypes(bytes Count) returns StepBudget
+		return StepBudget.of(bytes, exceeded: "more members and arguments than the bytes of the types allow")
+	end 'forTypes'
+
+	static function of(bytes Count, consumes exceeded String) returns StepBudget
+		return StepBudget{left: try bytes * stepsPerMemberByte otherwise panic("objects: a member too long to hold in memory"), exceeded: exceeded}
+	end 'of'
+
 	function charge(mutates self, steps Count, at Count) throws target.FieldError
-		if steps > left then throw target.FieldError.impossible("more records than the member's bytes allow", at: at)
+		if steps > left then throw target.FieldError.impossible(exceeded.clone(), at: at)
 		left = left - steps
 	end 'charge'
 end 'StepBudget'

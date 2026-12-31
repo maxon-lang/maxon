@@ -1,0 +1,208 @@
+// MSF 7.00, the container of a PDB: blocks of one size, and streams that are lists of them. The first block says where the
+// map of the stream directory is, which lists the blocks of the directory, which says each stream's size and blocks. A block
+// belongs to one of these at most, so the streams together are no longer than the file.
+
+let msfMagic = "Microsoft C/C++ MSF 7.00\r\n"
+
+let msfMagicTail = [0x1A as Byte, 0x44, 0x53, 0, 0, 0]
+
+let msf2Magic = "Microsoft C/C++ program database 2.00\r\n"
+
+// The fields of the first block, after its magic.
+let msfSuperblockBytes = 56 as Count
+
+let msfBlockBytesAt = 32 as Count
+
+let msfFreeMapAt = 36 as Count
+
+let msfBlockCountAt = 40 as Count
+
+let msfDirectoryBytesAt = 44 as Count
+
+let msfBlockMapAt = 52 as Count
+
+let msfSmallestBlock = 512 as Count
+
+let msfLargestBlock = 32768 as Count
+
+// The size of a stream that there is none of.
+let msfNoStream = 0xFFFFFFFF as Count
+
+let msfWordBytes = 4 as Count
+
+let msfOldDirectory = 0 as Count
+
+// MsfStream is a stream's size and the place of its first block in the list of them.
+type MsfStream
+	var size as Count
+	var first as Count
+
+	static function make(size Count, first Count) returns MsfStream
+		return MsfStream{size: size, first: first}
+	end 'make'
+end 'MsfStream'
+
+typealias MsfStreams = Array with MsfStream
+
+// MsfFile is the streams of a file, whose bytes are read from it one at a time.
+type MsfFile
+	var blockBytes as Count
+	var streams as MsfStreams
+	var blocks as table.Places
+
+	static function make(blockBytes Count, consumes streams MsfStreams, consumes blocks table.Places) returns MsfFile
+		return MsfFile{blockBytes: blockBytes, streams: streams, blocks: blocks}
+	end 'make'
+
+	static function open(file ByteArray) returns MsfFile throws DebugFault
+		let shape = try msfShapeOf(file)
+		var used = MsfBlocks.of(shape.blockCount)
+		let map = try msfDirectoryMap(file, shape: shape, used: used) otherwise (fault) 'map'
+			throw DebugFault.damaged(fault, section: "the block map")
+		end 'map'
+		let directory = msfJoined(file, blocks: map, first: 0, size: shape.directoryBytes, blockBytes: shape.blockBytes)
+		return try msfStreamsOf(directory, shape: shape, used: used) otherwise (fault) 'directory'
+			throw DebugFault.damaged(fault, section: "the stream directory")
+		end 'directory'
+	end 'open'
+
+	function streamCount() returns Count
+		return streams.count()
+	end 'streamCount'
+
+	// holds is whether there is a stream of a number that has bytes.
+	function holds(stream Count) returns bool
+		if stream >= streams.count() then return false
+		return table.itemAt(streams, at: stream).size > 0
+	end 'holds'
+
+	// bytesOf are the bytes of a stream that there is, its blocks joined.
+	function bytesOf(file ByteArray, stream Count) returns ByteArray
+		let held = table.itemAt(streams, at: stream)
+		return msfJoined(file, blocks: blocks, first: held.first, size: held.size, blockBytes: blockBytes)
+	end 'bytesOf'
+end 'MsfFile'
+
+// MsfShape is what the first block says of the file's blocks.
+type MsfShape
+	var blockBytes as Count
+	var blockCount as Count
+	var directoryBytes as Count
+	var blockMap as Count
+
+	static function make(blockBytes Count, blockCount Count, directoryBytes Count, blockMap Count) returns MsfShape
+		return MsfShape{blockBytes: blockBytes, blockCount: blockCount, directoryBytes: directoryBytes, blockMap: blockMap}
+	end 'make'
+
+	// blocksOf is how many blocks some bytes take.
+	function blocksOf(bytes Count) returns Count
+		return try target.alignDown(target.sum(bytes, b: table.predecessor(blockBytes)), alignment: blockBytes) / blockBytes otherwise panic("objects: blocks of no bytes")
+	end 'blocksOf'
+end 'MsfShape'
+
+// MsfBlocks are the blocks of a file that something has been found to hold.
+type MsfBlocks
+	var held as Array with bool
+
+	// of has the first block held, which says what the others are.
+	static function of(count Count) returns MsfBlocks
+		var held = Array.create(0) as Array with bool
+		held.resize(count)
+		if count > 0 then table.setItemAt(held, at: 0, value: true)
+		return MsfBlocks{held: held}
+	end 'of'
+
+	function take(mutates self, block Count, at Count) throws target.FieldError
+		if block >= held.count() then throw target.FieldError.impossible("a block past the last one", at: at)
+		if table.itemAt(held, at: block) then throw target.FieldError.impossible("a block that two streams hold", at: at)
+		table.setItemAt(held, at: block, value: true)
+	end 'take'
+end 'MsfBlocks'
+
+function msfShapeOf(file ByteArray) returns MsfShape throws DebugFault
+	if startsAt(file, span: target.wholeFile(file), at: 0, prefix: msf2Magic) then throw DebugFault.unread("it is a PDB of format 2.00, which Maxon does not read")
+	return try readMsfShape(file) otherwise (fault) 'damaged'
+		throw DebugFault.damaged(fault, section: "the first block of the PDB")
+	end 'damaged'
+end 'msfShapeOf'
+
+function readMsfShape(file ByteArray) returns MsfShape throws target.FieldError
+	let header = try target.spanWithin(target.wholeFile(file), at: 0, length: msfSuperblockBytes, what: "the first block")
+	if not startsAt(file, span: header, at: 0, prefix: msfMagic) then throw target.FieldError.impossible("the magic number of a PDB", at: 0)
+	for (i, byte) in msfMagicTail.enumerated() 'magic'
+		let at = target.sum(msfMagic.byteLength(), b: i as Count)
+		if target.readLittle(file, at: at, width: 1) != byte as Count then throw target.FieldError.impossible("the magic number of a PDB", at: 0)
+	end 'magic'
+	let blockBytes = target.readLittle(file, at: msfBlockBytesAt, width: 4)
+	if blockBytes < msfSmallestBlock or blockBytes > msfLargestBlock or (blockBytes and table.predecessor(blockBytes)) != 0 then throw target.FieldError.impossible("the size of a block", at: msfBlockBytesAt)
+	let freeMap = target.readLittle(file, at: msfFreeMapAt, width: 4)
+	if freeMap != 1 and freeMap != 2 then throw target.FieldError.impossible("the block of the map of free blocks", at: msfFreeMapAt)
+	let blockCount = target.readLittle(file, at: msfBlockCountAt, width: 4)
+	if target.product(blockCount, b: blockBytes) > file.count() then throw target.FieldError.pastEnd("the blocks of the file", at: msfBlockCountAt)
+	let directoryBytes = target.readLittle(file, at: msfDirectoryBytesAt, width: 4)
+	if directoryBytes mod msfWordBytes != 0 then throw target.FieldError.impossible("the size of the stream directory", at: msfDirectoryBytesAt)
+	return MsfShape.make(blockBytes, blockCount: blockCount, directoryBytes: directoryBytes, blockMap: target.readLittle(file, at: msfBlockMapAt, width: 4))
+end 'readMsfShape'
+
+// msfJoined are the bytes that the blocks of a list hold from a place on, a size of them, joined in order.
+function msfJoined(file ByteArray, blocks table.Places, first Count, size Count, blockBytes Count) returns ByteArray
+	var bytes = ByteArray.create(0)
+	bytes.resize(size)
+	var at = 0 as Count
+	var next = first
+	while at < size 'blocks'
+		let start = target.product(table.itemAt(blocks, at: next), b: blockBytes)
+		var length = size - at
+		if length > blockBytes then length = blockBytes
+		target.copyRange(bytes, at: at, src: file, begin: start, finish: target.sum(start, b: length))
+		at = target.sum(at, b: length)
+		next = table.successor(next)
+	end 'blocks'
+	return bytes
+end 'msfJoined'
+
+// msfTakeListed adds to a list the blocks that a span lists, each taken, the span standing at a place of what holds it.
+function msfTakeListed(bytes ByteArray, listed target.FileSpan, at Count, mutates used MsfBlocks, mutates blocks table.Places) throws target.FieldError
+	for i in 0 upto listed.length / msfWordBytes 'blocks'
+		let place = target.product(i, b: msfWordBytes)
+		let block = try littleWithin(bytes, span: listed, at: place, width: target.u32FieldBytes, what: "a block of a list")
+		try used.take(block, at: target.sum(at, b: place))
+		blocks.push(block)
+	end 'blocks'
+end 'msfTakeListed'
+
+// msfDirectoryMap is the list of the directory's blocks, which one block holds.
+function msfDirectoryMap(file ByteArray, shape MsfShape, mutates used MsfBlocks) returns table.Places throws target.FieldError
+	let count = shape.blocksOf(shape.directoryBytes)
+	if target.product(count, b: msfWordBytes) > shape.blockBytes then throw target.FieldError.impossible("a stream directory too long for one block to list", at: 0)
+	try used.take(shape.blockMap, at: 0)
+	let map = try target.tableWithin(target.wholeFile(file), at: target.product(shape.blockMap, b: shape.blockBytes), count: count, entryBytes: msfWordBytes, what: "a block of the stream directory")
+	var blocks = table.Places.create(0)
+	try msfTakeListed(file, listed: map, at: 0, used: used, blocks: blocks)
+	return blocks
+end 'msfDirectoryMap'
+
+function msfStreamsOf(directory ByteArray, shape MsfShape, mutates used MsfBlocks) returns MsfFile throws target.FieldError
+	let whole = target.wholeFile(directory)
+	let count = try littleWithin(directory, span: whole, at: 0, width: target.u32FieldBytes, what: "the count of the streams")
+	let sizes = try target.tableWithin(whole, at: msfWordBytes, count: count, entryBytes: msfWordBytes, what: "the sizes of the streams")
+	var streams = MsfStreams.create(0)
+	var blocks = table.Places.create(0)
+	var at = target.sum(msfWordBytes, b: sizes.length)
+	for i in 0 upto count 'streams'
+		var size = try littleWithin(directory, span: sizes, at: target.product(i, b: msfWordBytes), width: target.u32FieldBytes, what: "the size of a stream")
+		if size == msfNoStream then size = 0
+		let held = shape.blocksOf(size)
+		let listed = try target.tableWithin(whole, at: at, count: held, entryBytes: msfWordBytes, what: "the blocks of a stream")
+		// The first stream is the directory before the last write, which nothing reads and whose blocks may hold other things
+		// since.
+		if i == msfOldDirectory 'old'
+			streams.push(MsfStream.make(0, first: blocks.count()))
+		end 'old' else 'read'
+			streams.push(MsfStream.make(size, first: blocks.count()))
+			try msfTakeListed(directory, listed: listed, at: at, used: used, blocks: blocks)
+		end 'read'
+		at = target.sum(at, b: listed.length)
+	end 'streams'
+	return MsfFile.make(shape.blockBytes, streams: streams, blocks: blocks)
+end 'msfStreamsOf'

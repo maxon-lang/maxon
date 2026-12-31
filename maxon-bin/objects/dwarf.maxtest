@@ -1,19 +1,6 @@
 // The layouts that the reader of DWARF gives for the fixtures under tests/support/objects/debug, held to layouts.tsv, which
 // the C compilers that made the fixtures gave. Every build of the fixtures is in build.sh there.
 
-let linuxX64 = "linux-x86_64"
-
-let linuxArm64 = "linux-aarch64"
-
-// The sources of the fixtures: a fixture of an object holds the first alone.
-let bothSources = ["shapes.c", "shapes_other.c"]
-
-let firstSource = ["shapes.c"]
-
-function debugFixture(name String) returns ByteArray
-	return table.supportFile("objects/debug/{name}")
-end 'debugFixture'
-
 function typesOf(name String) returns DebugTypes throws TestFailure
 	let types = try elfDebugTypes(debugFixture(name)) otherwise (fault) 'refused'
 		try Expect.equal(fault.describe(), expected: "read", message: name)
@@ -29,185 +16,10 @@ function refusalOf(name String) returns String
 	return "read, {types.unitCount()} units"
 end 'refusalOf'
 
-// LayoutRow is a line of layouts.tsv: a field of a record, or an unnamed member of one.
-type LayoutRow
-	var unit as String
-	var kind as String
-	var record as String
-	var size as String
-	var alignment as String
-	var field as String
-	var byteOffset as String
-	var bitOffset as String
-	var width as String
-
-	static function of(cells StringArray) returns LayoutRow
-		return LayoutRow{unit: cellOf(cells, at: 1), kind: cellOf(cells, at: 2), record: cellOf(cells, at: 3), size: cellOf(cells, at: 4), alignment: cellOf(cells, at: 5), field: cellOf(cells, at: 6), byteOffset: cellOf(cells, at: 7), bitOffset: cellOf(cells, at: 8), width: cellOf(cells, at: 9)}
-	end 'of'
-
-	// line is what the model is to say of the field: the record, its size, and where the field stands.
-	function line() returns String
-		let place = "byte {byteOffset}" if width.isEmpty() else "bits {bitOffset}+{width}"
-		return "{unit} {kind} {record} ({size}): {field} at {place}"
-	end 'line'
-end 'LayoutRow'
-
-typealias LayoutRows = Array with LayoutRow
-
-function cellOf(cells StringArray, at Count) returns String
-	return table.itemAt(cells, at: at).clone()
-end 'cellOf'
-
-function partOf(text String, separator String, at Count) returns String
-	return cellOf(text.split(separator), at: at)
-end 'partOf'
-
-// layoutRows are the rows of a target and of some sources, without those of unnamed bit fields, which no format records.
-function layoutRows(platform String, sources ast.StringList) returns LayoutRows
-	let text = String.from(debugFixture("layouts.tsv"))
-	var rows = LayoutRows.create(0)
-	for line in text.split("\n") 'lines'
-		let cells = line.split("\t")
-		if cells.count() < 10 or cellOf(cells, at: 0) != platform then continue 'lines'
-		let row = LayoutRow.of(cells)
-		if row.field == "<unnamed>" or not sources.contains(row.unit) then continue 'lines'
-		rows.push(row)
-	end 'lines'
-	return rows
-end 'layoutRows'
-
-function fileOf(types DebugTypes, place DebugPlace) returns String
-	return match place 'place'
-		unplaced gives ""
-		line(file, _) gives types.fileText(file)
-	end 'place'
-end 'fileOf'
-
-function lineOf(place DebugPlace) returns Count
-	return match place 'place'
-		unplaced gives 0
-		line(_, line) gives line
-	end 'place'
-end 'lineOf'
-
-// recordNamedBy is the definition that a row's name says, in the row's source: by its tag, by the typedef that names it, or
-// an unnamed one by its kind and its line.
-function recordNamedBy(types DebugTypes, name String, unit String) returns Count throws TestFailure
-	var candidates = Array.create(0) as Array with Count
-	if name.contains("::<") 'unnamed'
-		// `outer::<struct@54:9>`: the kind, then the line.
-		let kind = partOf(name, separator: "::<", at: 1)
-		let isUnion = kind.startsWith("union")
-		let wanted = partOf(partOf(kind, separator: "@", at: 1), separator: ":", at: 0)
-		for at in 0 upto types.recordCount() 'records'
-			let record = types.recordAt(at as DebugRecordID)
-			if record.isDefinition and record.isUnion == isUnion and record.name == debugNoName and "{lineOf(record.place)}" == wanted then candidates.push(at)
-		end 'records'
-	end 'unnamed' else 'named'
-		var plain = name.clone()
-		if name.startsWith("<unnamed:") then plain = name.sliceBytes(9, endPos: name.byteLength() - 1).clone()
-		let id = try types.names.find(plain) otherwise throw TestFailure.assertion
-		candidates = types.recordsNamed(id as DebugNameID)
-	end 'named'
-	for at in candidates 'candidates'
-		if fileOf(types, place: types.recordAt(at as DebugRecordID).place) == unit then return at
-	end 'candidates'
-	print("no definition of {name} in {unit}\n")
-	throw TestFailure.assertion
-end 'recordNamedBy'
-
-// fieldOf is the field of a record that a row's name says: by its name, or an unnamed member by the kind and the line of its
-// type.
-function fieldOf(types DebugTypes, record DebugRecord, name String) returns DebugField throws TestFailure
-	for k in 0 upto record.fieldCount 'fields'
-		let field = types.fieldAt(target.sum(record.firstField, b: k))
-		var said = types.nameText(field.name)
-		if said.isEmpty() 'member'
-			match types.typeAt(field.typeId) 'form'
-				record(id) then said = unnamedMemberName(types.recordAt(id))
-				void or
-				base or
-				pointer or
-				array or
-				enumeration or
-				typedef or
-				qualified or
-				function or
-				other then said = "an unnamed field of no record"
-			end 'form'
-		end 'member'
-		if said == name or (name.startsWith(said) and name.contains("@")) then return field.clone()
-	end 'fields'
-	print("no field {name}\n")
-	throw TestFailure.assertion
-end 'fieldOf'
-
-// unnamedMemberName is how layouts.tsv names an unnamed member, up to its column.
-function unnamedMemberName(record DebugRecord) returns String
-	let kind = "union" if record.isUnion else "struct"
-	return "<anonymous {kind}@{lineOf(record.place)}:"
-end 'unnamedMemberName'
-
-function fieldPlaceText(at DebugFieldPlace) returns String
-	return match at 'place'
-		byte(offset) gives "byte {offset}"
-		bits(first, width) gives "bits {first}+{width}"
-	end 'place'
-end 'fieldPlaceText'
-
-function statedBytes(alignment DebugAlignment) returns Count
-	return match alignment 'alignment'
-		stated(bytes) gives bytes
-		unstated gives 0
-	end 'alignment'
-end 'statedBytes'
-
-// askedAlignment is the greatest alignment that is stated of a record or of one of its fields, 0 where none is.
-function askedAlignment(types DebugTypes, record DebugRecord) returns Count
-	var asked = statedBytes(record.alignment)
-	for k in 0 upto record.fieldCount 'fields'
-		let bytes = statedBytes(types.fieldAt(target.sum(record.firstField, b: k)).alignment)
-		if bytes > asked then asked = bytes
-	end 'fields'
-	return asked
-end 'askedAlignment'
-
-// expectLayouts holds every row of a target and of the sources to the model, and each record to the alignment that the
-// source asks of it, which GCC states on the record and Clang may state on a member alone.
+// expectLayouts holds the model of an ELF fixture to the rows of a target and of its sources.
 function expectLayouts(name String, platform String, sources ast.StringList) throws TestFailure
 	try expectLayoutsOf(try typesOf(name), name: name, platform: platform, sources: sources)
 end 'expectLayouts'
-
-function expectLayoutsOf(types DebugTypes, name String, platform String, sources ast.StringList) throws TestFailure
-	var expected = ast.StringList.create(0)
-	var actual = ast.StringList.create(0)
-	var records = table.StringMap.new() as table.StringMap with bool
-	var fieldCounts = table.IntMap.new() as table.IntMap with Count
-	var stated = ast.StringList.create(0)
-	for row in layoutRows(platform, sources: sources) 'rows'
-		let id = try recordNamedBy(types, name: row.record, unit: row.unit)
-		let record = types.recordAt(id as DebugRecordID)
-		let field = try fieldOf(types, record: record, name: row.field)
-		expected.push(row.line())
-		let kind = "union" if record.isUnion else "struct"
-		actual.push("{row.unit} {kind} {row.record} ({record.bytes}): {row.field} at {fieldPlaceText(field.at)}")
-		if not records.has("{row.unit} {row.record}") 'met'
-			records.insert("{row.unit} {row.record}", value: true)
-			fieldCounts.insert(id, value: record.fieldCount)
-			let asked = askedAlignment(types, record: record)
-			if asked > 0 then stated.push("{row.record} {asked} of {row.alignment}")
-		end 'met'
-	end 'rows'
-	try Expect.equal(actual.joined(separator: "\n"), expected: expected.joined(separator: "\n"), message: name)
-	// The records have no field that a row does not name.
-	var fields = 0 as Count
-	for slot in fieldCounts.inTableOrder() 'records'
-		fields = target.sum(fields, b: fieldCounts.valueAt(slot))
-	end 'records'
-	try Expect.equal(fields, expected: expected.count(), message: name)
-	stated.sortBy(function(a String, b String) gives a.compare(b))
-	try Expect.equal(stated.joined(separator: ", "), expected: "holds_over_aligned 32 of 32, member_aligned 16 of 16, over_aligned 32 of 32", message: name)
-end 'expectLayoutsOf'
 
 // LayoutCase is a fixture, the target whose rows it is held to and the sources that it was made from.
 type LayoutCase
@@ -304,101 +116,9 @@ test 'a stripped library has no debug information'
 	try Expect.equal(types.unitCount(), expected: 0)
 end 'a stripped library has no debug information'
 
-// typeText is a type as it is written, down to the records, which it names alone.
-function typeText(types DebugTypes, id DebugTypeID) returns String
-	return match types.typeAt(id) 'form'
-		void gives "void"
-		base(encoding, bytes, _) gives "{encoding}{bytes}"
-		pointer(to, _) gives "*{typeText(types, id: to)}"
-		array(element, extent) gives "[{extentText(extent)}]{typeText(types, id: element)}"
-		record(held) gives recordText(types, id: held)
-		enumeration(held) gives enumText(types, id: held)
-		typedef(held) gives "{types.nameText(types.typedefAt(held).name)}={typeText(types, id: types.typedefAt(held).to)}"
-		qualified gives qualifiedText(types, id: id)
-		function(held) gives signatureText(types, id: held)
-		other(what) gives "({what})"
-	end 'form'
-end 'typeText'
-
-// qualifiedText is a run of qualifiers, which compilers write in either order, before the type that they qualify.
-function qualifiedText(types DebugTypes, id DebugTypeID) returns String
-	var qualifiers = ast.StringList.create(0)
-	var at = id
-	while true 'qualifiers'
-		match types.typeAt(at) 'form'
-			qualified(qualifier, _) then qualifiers.push("{qualifier}")
-			void or
-			base or
-			pointer or
-			array or
-			record or
-			enumeration or
-			typedef or
-			function or
-			other then break 'qualifiers'
-		end 'form'
-		at = unqualified(types, id: at)
-	end 'qualifiers'
-	qualifiers.sortBy(function(a String, b String) gives a.compare(b))
-	return "{qualifiers.joined(separator: " ")} {typeText(types, id: at)}"
-end 'qualifiedText'
-
-function unqualified(types DebugTypes, id DebugTypeID) returns DebugTypeID
-	return match types.typeAt(id) 'form'
-		qualified(_, to) gives to
-		void or
-		base or
-		pointer or
-		array or
-		record or
-		enumeration or
-		typedef or
-		function or
-		other gives id
-	end 'form'
-end 'unqualified'
-
-function extentText(extent DebugExtent) returns String
-	return match extent 'extent'
-		elements(count) gives "{count}"
-		unstated gives ""
-		bytes(size) gives "{size} bytes"
-	end 'extent'
-end 'extentText'
-
-function recordText(types DebugTypes, id DebugRecordID) returns String
-	let held = types.recordAt(id)
-	let kind = "union" if held.isUnion else "struct"
-	let name = types.nameText(held.name)
-	return kind if name.isEmpty() else "{kind} {name}"
-end 'recordText'
-
-function enumText(types DebugTypes, id DebugEnumID) returns String
-	let held = types.enumAt(id)
-	let sign = "signed" if held.isSigned else "unsigned"
-	let either = " either" if held.fitsBothSigns else ""
-	return "enum {types.nameText(held.name)}:{sign}{held.bytes}{either}"
-end 'enumText'
-
-function signatureText(types DebugTypes, id DebugSignatureID) returns String
-	let held = types.signatureAt(id)
-	var taken = ast.StringList.create(0)
-	for k in 0 upto held.parameterCount 'parameters'
-		taken.push(typeText(types, id: types.parameterAt(target.sum(held.firstParameter, b: k)).typeId))
-	end 'parameters'
-	if held.isVariadic then taken.push("...")
-	return "({taken.joined(separator: ", ")}) {typeText(types, id: held.result)}"
-end 'signatureText'
-
 // fieldTypes is each field of the record that a function passes, with its type.
 function fieldTypes(types DebugTypes, function_ String) returns String throws TestFailure
-	let record = try recordPassed(types, name: function_)
-	var said = ast.StringList.create(0)
-	for k in 0 upto record.fieldCount 'fields'
-		let field = types.fieldAt(target.sum(record.firstField, b: k))
-		said.push("{types.nameText(field.name)} {typeText(types, id: field.typeId)}")
-	end 'fields'
-	return said.joined(separator: "; ")
+	return recordFieldTypes(types, record: try recordPassed(types, name: function_))
 end 'fieldTypes'
 
 function definitionText(types DebugTypes, name String) returns String throws TestFailure
@@ -421,17 +141,11 @@ test 'types are read as they are written'
 	end 'fixtures'
 end 'types are read as they are written'
 
-// unitText is where a function is defined: the member of an archive, the unit and the files that its code is of.
+// unitText is where a function is defined.
 function unitText(types DebugTypes, name String) returns String throws TestFailure
 	let definitions = types.functionsNamed(name)
 	try Expect.equal(definitions.count(), expected: 1)
-	let unit = types.unitAt(types.functionAt(table.itemAt(definitions, at: 0) as DebugFunctionID).unit)
-	var sources = ast.StringList.create(0)
-	for file in unit.sources 'sources'
-		let path = types.fileText(file)
-		if not sources.contains(path) then sources.push(path)
-	end 'sources'
-	return "member {unit.member}, {types.nameText(unit.name)} of {sources.joined(separator: " ")}"
+	return describedUnit(types, id: types.functionAt(table.itemAt(definitions, at: 0) as DebugFunctionID).unit)
 end 'unitText'
 
 function versionOf(name String) returns Count throws TestFailure

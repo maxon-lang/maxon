@@ -1,0 +1,367 @@
+// A PDB's streams: its own information, the types and the ids of CodeView, the table of names that they name files in, and
+// the list of modules, each with a stream of its symbols. No hash of any stream is read: the records are walked in turn.
+
+let pdbInfoStream = 1 as Count
+
+let pdbTypeStream = 2 as Count
+
+let pdbModuleStream = 3 as Count
+
+let pdbIdStream = 4 as Count
+
+// The oldest version of the information stream that has a GUID.
+let pdbInfoVersion = 20000404 as Count
+
+let pdbNamesKey = "/names"
+
+// The feature that a PDB of /DEBUG:FASTLINK says, "MINI" read little-endian.
+let pdbFastLinkFeature = 0x494E494D as Count
+
+let pdbNamesSignature = 0xEFFEEFFE as Count
+
+let pdbNamesHeaderBytes = 12 as Count
+
+let pdbTypeStreamVersion = 20040203 as Count
+
+let pdbTypeStreamHeaderBytes = 56 as Count
+
+// The stream of modules: its header, whose flags say that what is private was stripped, and the entry of a module before its
+// two names.
+let dbiHeaderBytes = 64 as Count
+
+let dbiSignature = 0xFFFFFFFF as Count
+
+let dbiAgeAt = 8 as Count
+
+let dbiModuleBytesAt = 24 as Count
+
+let dbiFlagsAt = 56 as Count
+
+let dbiStripped = 0x2 as Count
+
+let dbiEntryBytes = 64 as Count
+
+let dbiEntryStreamAt = 34 as Count
+
+let dbiEntrySymbolBytesAt = 36 as Count
+
+let dbiEntryOldLineBytesAt = 40 as Count
+
+let dbiEntryLineBytesAt = 44 as Count
+
+// The number of the stream of a module that has none.
+let dbiNoStream = 0xFFFF as Count
+
+// What refuses a PDB that has no types, and one of /DEBUG:FASTLINK.
+let pdbPublic = "it is a public PDB, with no types"
+
+let pdbFastLink = "it is a PDB of /DEBUG:FASTLINK, which Maxon does not read"
+
+// PdbNamesAt is where a PDB's table of names is.
+union PdbNamesAt
+	unnamed
+	stream(number Count)
+end 'PdbNamesAt'
+
+// PdbInfo is what the information stream says.
+type PdbInfo
+	var guid as PdbGuid
+	var age as Count
+	var names as PdbNamesAt
+	var isFastLink as bool
+
+	static function make(consumes guid PdbGuid, age Count, consumes names PdbNamesAt, isFastLink bool) returns PdbInfo
+		return PdbInfo{guid: guid, age: age, names: names, isFastLink: isFastLink}
+	end 'make'
+end 'PdbInfo'
+
+function pdbInfoOf(msf MsfFile, file ByteArray) returns PdbInfo throws DebugFault
+	let section = "the information stream of the PDB"
+	if not msf.holds(pdbInfoStream) then throw DebugFault.damaged(target.FieldError.impossible("a PDB without its information", at: 0), section: section)
+	let bytes = msf.bytesOf(file, stream: pdbInfoStream)
+	let version = try littleWithin(bytes, span: target.wholeFile(bytes), at: 0, width: target.u32FieldBytes, what: "the version of the PDB") otherwise (fault) 'short'
+		throw DebugFault.damaged(fault, section: section)
+	end 'short'
+	if version < pdbInfoVersion then throw DebugFault.unread("its information stream has the version {version}, which Maxon does not read")
+	return try readPdbInfo(bytes) otherwise (fault) 'damaged'
+		throw DebugFault.damaged(fault, section: section)
+	end 'damaged'
+end 'pdbInfoOf'
+
+// readPdbInfo reads the information stream: the PDB's signature, age and GUID, a map of the names of streams, and the
+// features that follow it.
+function readPdbInfo(bytes ByteArray) returns PdbInfo throws target.FieldError
+	let whole = target.wholeFile(bytes)
+	var cursor = CvCursor.over(whole.clone())
+	let what = "the information of the PDB"
+	try cursor.skip(8, what: what)
+	let age = try cursor.u32(bytes, what: what)
+	let guid = try PdbGuid.at(bytes, span: whole, offset: cursor.place(), what: what)
+	try cursor.skip(guidBytes, what: what)
+	let namesBytes = try cursor.u32(bytes, what: what)
+	let strings = try target.spanWithin(whole, at: cursor.place(), length: namesBytes, what: "the names of the streams")
+	try cursor.skip(namesBytes, what: what)
+	let count = try cursor.u32(bytes, what: what)
+	// The capacity of the hash table, and its bits of what is present and of what was deleted.
+	_ = try cursor.u32(bytes, what: what)
+	for _ in 0 upto 2 'bits'
+		let words = try cursor.u32(bytes, what: what)
+		try cursor.skip(target.product(words, b: msfWordBytes), what: what)
+	end 'bits'
+	var names = PdbNamesAt.unnamed
+	var budget = NameBudget.forFile(bytes.count())
+	for _ in 0 upto count 'names'
+		let key = try cursor.u32(bytes, what: what)
+		let stream = try cursor.u32(bytes, what: what)
+		if (try stringTableName(bytes, strings: strings, at: key, budget: budget)) == pdbNamesKey then names = PdbNamesAt.stream(stream)
+	end 'names'
+	var isFastLink = false
+	while not cursor.atEnd() 'features'
+		if (try cursor.u32(bytes, what: "a feature of the PDB")) == pdbFastLinkFeature then isFastLink = true
+	end 'features'
+	return PdbInfo.make(guid, age: age, names: names, isFastLink: isFastLink)
+end 'readPdbInfo'
+
+// PdbModule is a module that has a stream: the stream, the bytes of its symbols and of its two forms of lines, and the name
+// of the object that it was made of.
+type PdbModule
+	var number as Count
+	var stream as Count
+	var symbolBytes as Count
+	var oldLineBytes as Count
+	var lineBytes as Count
+	var name as String
+
+	static function make(number Count, stream Count, symbolBytes Count, oldLineBytes Count, lineBytes Count, consumes name String) returns PdbModule
+		return PdbModule{number: number, stream: stream, symbolBytes: symbolBytes, oldLineBytes: oldLineBytes, lineBytes: lineBytes, name: name}
+	end 'make'
+end 'PdbModule'
+
+typealias PdbModuleList = Array with PdbModule
+
+// PdbModules is what the stream of modules says, which a type server has not.
+union PdbModules
+	noModules
+	listed(age Count, isStripped bool, moduleCount Count, modules PdbModuleList)
+
+	function isStripped() returns bool
+		return match self 'modules'
+			noModules gives false
+			listed(_, stripped, _, _) gives stripped
+		end 'modules'
+	end 'isStripped'
+
+	// count is how many modules there are, those without a stream among them.
+	function count() returns Count
+		return match self 'modules'
+			noModules gives 0
+			listed(_, _, held, _) gives held
+		end 'modules'
+	end 'count'
+
+	function withStreams() returns PdbModuleList
+		return match self 'modules'
+			noModules gives PdbModuleList.create(0)
+			listed(_, _, _, held) gives held.clone()
+		end 'modules'
+	end 'withStreams'
+end 'PdbModules'
+
+function pdbModulesOf(msf MsfFile, file ByteArray) returns PdbModules throws DebugFault
+	if not msf.holds(pdbModuleStream) then return PdbModules.noModules
+	return try readPdbModules(msf.bytesOf(file, stream: pdbModuleStream)) otherwise (fault) 'damaged'
+		throw DebugFault.damaged(fault, section: "the stream of modules")
+	end 'damaged'
+end 'pdbModulesOf'
+
+function readPdbModules(bytes ByteArray) returns PdbModules throws target.FieldError
+	let header = try pdbHeaderOf(bytes, length: dbiHeaderBytes, signature: dbiSignature, what: "the header of the stream of modules")
+	let age = target.readLittle(bytes, at: dbiAgeAt, width: 4)
+	let flags = target.readLittle(bytes, at: dbiFlagsAt, width: 2)
+	let entries = try target.spanWithin(target.wholeFile(bytes), at: header.finish(), length: target.readLittle(bytes, at: dbiModuleBytesAt, width: 4), what: "the list of modules")
+	var modules = PdbModuleList.create(0)
+	var at = 0 as Count
+	var number = 0 as Count
+	var budget = NameBudget.forFile(entries.length)
+	while at < entries.length 'modules'
+		let entry = try target.spanWithin(entries, at: at, length: dbiEntryBytes, what: "a module")
+		let name = try target.readText(bytes, at: entry.finish(), bound: entries.finish(), what: "a module's name")
+		try budget.charge(name, at: entry.finish())
+		let objectAt = target.sum(entry.finish(), b: target.sum(name.byteLength(), b: 1))
+		let object = try target.readText(bytes, at: objectAt, bound: entries.finish(), what: "a module's object")
+		let past = try target.sum(objectAt, b: target.sum(object.byteLength(), b: 1)) - entries.start otherwise panic("objects: a module before its list")
+		at = cvAligned(past)
+		number = table.successor(number)
+		let stream = target.readLittle(bytes, at: target.sum(entry.start, b: dbiEntryStreamAt), width: 2)
+		if stream == dbiNoStream then continue 'modules'
+		let symbolBytes = target.readLittle(bytes, at: target.sum(entry.start, b: dbiEntrySymbolBytesAt), width: 4)
+		let oldLineBytes = target.readLittle(bytes, at: target.sum(entry.start, b: dbiEntryOldLineBytesAt), width: 4)
+		let lineBytes = target.readLittle(bytes, at: target.sum(entry.start, b: dbiEntryLineBytesAt), width: 4)
+		modules.push(PdbModule.make(number, stream: stream, symbolBytes: symbolBytes, oldLineBytes: oldLineBytes, lineBytes: lineBytes, name: name))
+	end 'modules'
+	return PdbModules.listed(age, isStripped: (flags and dbiStripped) != 0, moduleCount: number, modules: modules)
+end 'readPdbModules'
+
+// pdbHeaderOf is the header that starts a stream, whose first word says what the stream is.
+function pdbHeaderOf(bytes ByteArray, length Count, signature Count, what String) returns target.FileSpan throws target.FieldError
+	let header = try target.spanWithin(target.wholeFile(bytes), at: 0, length: length, what: what)
+	if (try littleWithin(bytes, span: header, at: 0, width: target.u32FieldBytes, what: what)) != signature then throw target.FieldError.impossible(what.clone(), at: 0)
+	return header
+end 'pdbHeaderOf'
+
+// pdbTypeStreamOf are the records of a stream of types or of ids, none where there is no such stream.
+function pdbTypeStreamOf(msf MsfFile, file ByteArray, number Count, section String) returns CvStream throws DebugFault
+	if not msf.holds(number) then return CvStream.empty(section.clone())
+	let bytes = msf.bytesOf(file, stream: number)
+	let version = try littleWithin(bytes, span: target.wholeFile(bytes), at: 0, width: target.u32FieldBytes, what: "the version of a stream of types") otherwise (fault) 'short'
+		throw DebugFault.damaged(fault, section: section.clone())
+	end 'short'
+	if version != pdbTypeStreamVersion then throw DebugFault.unread("its stream of types has the version {version}, which Maxon does not read")
+	return try readPdbTypeStream(bytes, section: section) otherwise (fault) 'damaged'
+		throw DebugFault.damaged(fault, section: section.clone())
+	end 'damaged'
+end 'pdbTypeStreamOf'
+
+function readPdbTypeStream(consumes bytes ByteArray, section String) returns CvStream throws target.FieldError
+	let whole = target.wholeFile(bytes)
+	let header = try target.spanWithin(whole, at: 0, length: pdbTypeStreamHeaderBytes, what: "the header of a stream of types")
+	let headerBytes = target.readLittle(bytes, at: 4, width: 4)
+	let first = target.readLittle(bytes, at: 8, width: 4)
+	let past = target.readLittle(bytes, at: 12, width: 4)
+	if headerBytes < header.length then throw target.FieldError.impossible("the size of the header of a stream of types", at: 4)
+	if first < cvFirstRecordIndex or past < first then throw target.FieldError.impossible("the indexes of a stream of types", at: 8)
+	let records = try target.spanWithin(whole, at: headerBytes, length: target.readLittle(bytes, at: 16, width: 4), what: "the records of a stream of types")
+	let stream = try CvStream.of(bytes, section: section.clone(), span: records, firstIndex: first)
+	if stream.count() != past - first then throw target.FieldError.impossible("the count of the records of a stream of types", at: 12)
+	return stream
+end 'readPdbTypeStream'
+
+// pdbContextOf are the two streams of types of a PDB.
+function pdbContextOf(msf MsfFile, file ByteArray) returns CvContext throws DebugFault
+	let types = try pdbTypeStreamOf(msf, file: file, number: pdbTypeStream, section: "the stream of types")
+	let ids = try pdbTypeStreamOf(msf, file: file, number: pdbIdStream, section: "the stream of ids")
+	return CvContext.apart(types, ids: ids)
+end 'pdbContextOf'
+
+// pdbNameTableOf is the table of names that a PDB's records name files in.
+function pdbNameTableOf(msf MsfFile, file ByteArray, info PdbInfo) returns CvNameTable throws DebugFault
+	var number = 0 as Count
+	match info.names 'names'
+		unnamed then return CvNameTable.untabled
+		stream(held) then number = held
+	end 'names'
+	if not msf.holds(number) then return CvNameTable.untabled
+	return try readPdbNames(msf.bytesOf(file, stream: number)) otherwise (fault) 'damaged'
+		throw DebugFault.damaged(fault, section: "the table of names")
+	end 'damaged'
+end 'pdbNameTableOf'
+
+function readPdbNames(bytes ByteArray) returns CvNameTable throws target.FieldError
+	let header = try pdbHeaderOf(bytes, length: pdbNamesHeaderBytes, signature: pdbNamesSignature, what: "the header of the table of names")
+	let names = try target.spanWithin(target.wholeFile(bytes), at: header.finish(), length: target.readLittle(bytes, at: 8, width: 4), what: "the names of the table")
+	return CvNameTable.tabled(cvBytesOf(bytes, span: names))
+end 'readPdbNames'
+
+// addPdbContext adds the types of a PDB's two streams of types, and returns them with where its records were written.
+function addPdbContext(mutates reader CodeViewReader, msf MsfFile, file ByteArray, info PdbInfo, consumes context CvContext, mutates sources CvUdtSources) returns CvContext throws DebugFault
+	let names = try pdbNameTableOf(msf, file: file, info: info)
+	sources = try reader.udtSources(context, names: names) otherwise (fault) 'damaged'
+		throw DebugFault.damaged(fault, section: context.ids().section.clone())
+	end 'damaged'
+	return try reader.addContext(context, sources: sources)
+end 'addPdbContext'
+
+// pdbDebugTypes reads the types and the functions of a PDB, indexed.
+function pdbDebugTypes(file ByteArray) returns DebugTypes throws DebugFault
+	let msf = try MsfFile.open(file)
+	let info = try pdbInfoOf(msf, file: file)
+	if info.isFastLink then throw DebugFault.unread(pdbFastLink)
+	let modules = try pdbModulesOf(msf, file: file)
+	if modules.isStripped() then throw DebugFault.unread(pdbPublic)
+	let streams = try pdbContextOf(msf, file: file)
+	if streams.types().count() == 0 then throw DebugFault.unread(pdbPublic)
+	var reader = CodeViewReader.new()
+	var sources = CvUdtSources.none()
+	let context = try addPdbContext(reader, msf: msf, file: file, info: info, context: streams, sources: sources)
+	let pdb = PdbModuleRead.of(reader, sources: sources, names: try pdbNameTableOf(msf, file: file, info: info), moduleCount: modules.count())
+	for module in modules.withStreams() 'each'
+		try addPdbModule(reader, context: context, msf: msf, file: file, module: module, read: pdb)
+	end 'each'
+	return reader.finished()
+end 'pdbDebugTypes'
+
+// PdbModuleRead is what the reading of every module takes: the files that records name, by the module that each names, and
+// the table of names.
+type PdbModuleRead
+	var names as CvNameTable
+	var tails as CvRelativeTails
+	var moduleFiles as table.Csr
+
+	static function of(reader CodeViewReader, sources CvUdtSources, consumes names CvNameTable, moduleCount Count) returns PdbModuleRead
+		var modules = table.Places.create(0)
+		var files = table.Places.create(0)
+		for source in sources.modules 'sources'
+			if source.module > moduleCount then continue 'sources'
+			modules.push(source.module)
+			files.push(source.file as Count)
+		end 'sources'
+		var moduleFiles = table.Csr.new()
+		moduleFiles.build(modules, targets: files, nodes: table.successor(moduleCount))
+		return PdbModuleRead{names: names, tails: CvRelativeTails.of(reader, sources: sources), moduleFiles: moduleFiles}
+	end 'of'
+end 'PdbModuleRead'
+
+function addPdbModule(mutates reader CodeViewReader, context CvContext, msf MsfFile, file ByteArray, module PdbModule, read PdbModuleRead) throws DebugFault
+	let section = "the stream of the module {module.name}"
+	if not msf.holds(module.stream) then throw DebugFault.damaged(target.FieldError.impossible("a module's stream that there is none of", at: 0), section: section)
+	let bytes = msf.bytesOf(file, stream: module.stream)
+	try readPdbModule(reader, context: context, bytes: bytes, module: module, read: read) otherwise (fault) 'damaged'
+		throw DebugFault.damaged(fault, section: section)
+	end 'damaged'
+end 'addPdbModule'
+
+function readPdbModule(mutates reader CodeViewReader, context CvContext, bytes ByteArray, module PdbModule, read PdbModuleRead) throws target.FieldError
+	let whole = target.wholeFile(bytes)
+	var budget = NameBudget.forFile(bytes.count())
+	var symbols = CvSymbols.create(0)
+	if module.symbolBytes > 0 'symbols'
+		let held = try pdbHeaderOf(bytes, length: module.symbolBytes, signature: cvSignature, what: "the symbols of a module")
+		symbols = try cvSymbolsOf(bytes, span: try spanFrom(held, at: 4, what: "the symbols of a module"))
+	end 'symbols'
+	let lines = try target.spanWithin(whole, at: target.sum(module.symbolBytes, b: module.oldLineBytes), length: module.lineBytes, what: "the lines of a module")
+	var files = DebugFileIDs.create(0)
+	for subsection in try cvSubsectionsOf(bytes, span: lines) 'subsections'
+		if subsection.kind != cvChecksumsSubsection then continue 'subsections'
+		for offset in try cvFileNamesOf(bytes, span: subsection.span) 'names'
+			let path = try read.names.textAt(offset, at: subsection.span.start, budget: budget)
+			files.push(cvFileOf(reader.types, path: path))
+		end 'names'
+	end 'subsections'
+	for slot in read.moduleFiles.rowStart(module.number) upto read.moduleFiles.rowEnd(module.number) 'records'
+		files.push(read.moduleFiles.entryAt(slot) as DebugFileID)
+	end 'records'
+	let name = reader.types.nameId(module.name)
+	let unit = addCvUnit(reader, module: CvModule.make(name, files: files), tails: read.tails, member: 0)
+	try addCvProcedures(reader, context: context, bytes: bytes, symbols: symbols, unit: unit, budget: budget)
+end 'readPdbModule'
+
+// pdbIdentityOf says which PDB a file is.
+function pdbIdentityOf(file ByteArray) returns PdbIdentity throws DebugFault
+	let msf = try MsfFile.open(file)
+	let info = try pdbInfoOf(msf, file: file)
+	let dbiAge = match try pdbModulesOf(msf, file: file) 'modules'
+		noModules gives PdbDbiAge.noModules
+		listed(age, _, _, _) gives PdbDbiAge.aged(age)
+	end 'modules'
+	return PdbIdentity.make(info.guid.clone(), age: info.age, dbiAge: dbiAge)
+end 'pdbIdentityOf'
+
+// addCodeViewTypeServer adds the types of a PDB that objects compiled with /Zi name, by the path given, as their type
+// server.
+function addCodeViewTypeServer(mutates reader CodeViewReader, mutates servers CvTypeServers, file ByteArray, path String) throws DebugFault
+	let msf = try MsfFile.open(file)
+	let info = try pdbInfoOf(msf, file: file)
+	var sources = CvUdtSources.none()
+	let context = try addPdbContext(reader, msf: msf, file: file, info: info, context: try pdbContextOf(msf, file: file), sources: sources)
+	servers.add(CvTypeServer.make(info.guid.clone(), path: path.clone(), context: context))
+end 'addCodeViewTypeServer'

@@ -1,0 +1,524 @@
+// What the reader of CodeView gives of the C fixtures under tests/support/objects/debug, compiled by clang and by MSVC
+// (msvc/x64/log.txt says how), held to the Windows x64 rows of layouts.tsv, and what it refuses of them.
+
+let layoutsTarget = "windows-x86_64"
+
+// Records whose fields CodeView states as their outer record's, where the table has each as a record of its own.
+let flattenedRecords = ["with_anonymous: struct (24): kind at byte 0, as_integer at byte 8, low at byte 8, high at byte 12, b0 at bits 64+8, b1 at bits 72+8, first at byte 16, second at byte 17, last at byte 20"]
+
+typealias TestLayoutTexts = table.StringMap with ast.StringList
+
+// linesOf are the layouts of each name, the distinct ones sorted, in the order of the names.
+function linesOf(layouts TestLayoutTexts) returns String
+	var lines = ast.StringList.create(0)
+	for slot in layouts.inKeyOrder() 'names'
+		var texts = layouts.valueAt(slot).clone()
+		texts.sort()
+		lines.push("{layouts.keyAt(slot)}: {texts.joined(separator: " | ")}")
+	end 'names'
+	return lines.joined(separator: "\n")
+end 'linesOf'
+
+function addLayout(mutates layouts TestLayoutTexts, name String, layout String)
+	var texts = ast.StringList.create(0)
+	if let found = try layouts.find(name) 'met'
+		texts = layouts.valueAt(found).clone()
+	end 'met'
+	if not texts.contains(layout) then texts.push(layout.clone())
+	layouts.insert(name.clone(), value: texts)
+end 'addLayout'
+
+// expectedLayouts are the layouts that the table gives each name in the sources, but of the records that another holds
+// unnamed, whose rows stand together.
+function expectedLayouts(sources ast.StringList) returns TestLayoutTexts
+	var layouts = table.StringMap.new() as TestLayoutTexts
+	let rows = layoutRows(layoutsTarget, sources: sources)
+	var at = 0 as Count
+	while at < rows.count() 'records'
+		let first = table.itemAt(rows, at: at).clone()
+		var fields = ast.StringList.create(0)
+		while at < rows.count() 'fields'
+			let row = table.itemAt(rows, at: at)
+			if row.unit != first.unit or row.kind != first.kind or row.record != first.record then break 'fields'
+			fields.push("{row.field} at {row.place()}")
+			at = table.successor(at)
+		end 'fields'
+		if first.record.contains("::") then continue 'records'
+		let name = plainRecordName(first.record)
+		var layout = layoutText(first.kind, size: first.size, fields: fields)
+		for line in flattenedRecords 'flattened'
+			if line.startsWith("{name}: ") then layout = line.sliceBytes(name.byteLength() + 2, endPos: line.byteLength()).clone()
+		end 'flattened'
+		addLayout(layouts, name: name, layout: layout)
+	end 'records'
+	return layouts
+end 'expectedLayouts'
+
+// readLines are the layouts that the definitions of the types give the names of expected.
+function readLines(mutates types DebugTypes, expected TestLayoutTexts) returns String
+	var layouts = table.StringMap.new() as TestLayoutTexts
+	for slot in expected.inKeyOrder() 'names'
+		let name = expected.keyAt(slot).clone()
+		for record in definitionsOf(types, name: name) 'definitions'
+			addLayout(layouts, name: name, layout: modelLayout(types, id: record as DebugRecordID))
+		end 'definitions'
+	end 'names'
+	return linesOf(layouts)
+end 'readLines'
+
+// expectNamedLayouts holds the definitions of each name to the layouts that the table gives it in any of the sources: one
+// that a PDB or a linker holds once stands for every unit.
+function expectNamedLayouts(mutates types DebugTypes, sources ast.StringList) throws TestFailure
+	let expected = expectedLayouts(sources)
+	try Expect.equal(readLines(types, expected: expected), expected: linesOf(expected))
+end 'expectNamedLayouts'
+
+function objectTypes(file ByteArray) returns DebugTypes
+	var reader = CodeViewReader.new()
+	try addCodeViewObject(reader, servers: CvTypeServers.new(), file: file, image: target.wholeFile(file), member: 0) otherwise (fault) 'refused'
+		panic("{fault.describe()}")
+	end 'refused'
+	return reader.finished()
+end 'objectTypes'
+
+// The path by which the objects of msvc/x64/zi name their type server, which is checked in beside them.
+let ziServerPath = "C:\\fixtures\\x64\\zi\\compiler.pdb"
+
+let ziServer = "msvc/x64/zi/compiler.pdb"
+
+// CvLibraryRead is what the reading of the members of an archive ended in.
+union CvLibraryRead
+	types(held DebugTypes)
+	refused(why String)
+end 'CvLibraryRead'
+
+// readLibraryMembers reads every member of an archive into one set of types, after the type servers that they name.
+function readLibraryMembers(file ByteArray, server ast.StringList) returns CvLibraryRead
+	var reader = CodeViewReader.new()
+	var servers = CvTypeServers.new()
+	for name in server 'servers'
+		try addCodeViewTypeServer(reader, servers: servers, file: debugFixture(name), path: ziServerPath) otherwise (fault) 'server'
+			return CvLibraryRead.refused(fault.describe())
+		end 'server'
+	end 'servers'
+	var budget = NameBudget.forFile(file.count())
+	let members = try archiveMembersOf(file, image: target.wholeFile(file), budget: budget) otherwise (fault) 'archive'
+		return CvLibraryRead.refused("the archive: {fault.describe()}")
+	end 'archive'
+	for (at, member) in members.enumerated() 'members'
+		try addCodeViewObject(reader, servers: servers, file: file, image: member.span, member: at as Count) otherwise (fault) 'refused'
+			return CvLibraryRead.refused(fault.describe())
+		end 'refused'
+	end 'members'
+	return CvLibraryRead.types(reader.finished())
+end 'readLibraryMembers'
+
+function libraryTypes(file ByteArray, server ast.StringList) returns DebugTypes
+	match consumes readLibraryMembers(file, server: server) 'read'
+		types(held) then return held
+		refused(why) then panic("{why}")
+	end 'read'
+end 'libraryTypes'
+
+// expectLibraryHeld is what the types of both members of the shapes' library hold.
+function expectLibraryHeld(mutates types DebugTypes) throws TestFailure
+	try expectNamedLayouts(types, sources: bothSources)
+	try Expect.equal(functionCount(types), expected: 38)
+	try Expect.equal(narrowedLayouts(types, taking: "use_twin", record: "twin"), expected: "struct (8): a at byte 0, b at byte 4")
+	try Expect.equal(narrowedLayouts(types, taking: "use_other_twin", record: "twin"), expected: "struct (16): wide at byte 0, b at byte 8, a at byte 12")
+end 'expectLibraryHeld'
+
+// definitionsOf are the definitions of records that a name has.
+function definitionsOf(mutates types DebugTypes, name String) returns Array with Count
+	let id = types.nameId(name)
+	return types.recordsNamed(id)
+end 'definitionsOf'
+
+// firstDefinition is the first definition of a record of a name.
+function firstDefinition(mutates types DebugTypes, name String) returns DebugRecordID
+	return (try definitionsOf(types, name: name).get(0) otherwise panic("no definition of {name}")) as DebugRecordID
+end 'firstDefinition'
+
+// definedFieldTypes are the fields of the first definition of a name with their types.
+function definedFieldTypes(mutates types DebugTypes, name String) returns String
+	let definition = firstDefinition(types, name: name)
+	return recordFieldTypes(types, record: types.recordAt(definition))
+end 'definedFieldTypes'
+
+// baseNames are the names of the numbers that the fields of a definition, or the elements of its arrays, hold: what a
+// type's text does not say.
+function baseNames(mutates types DebugTypes, name String) returns String
+	let definition = firstDefinition(types, name: name)
+	let record = types.recordAt(definition).clone()
+	var said = ast.StringList.create(0)
+	for k in 0 upto record.fieldCount 'fields'
+		let field = types.fieldAt(target.sum(record.firstField, b: k))
+		var at = field.typeId
+		while true 'elements'
+			match types.typeAt(at) 'form'
+				array(element, _) then at = element
+				void or
+				base or
+				pointer or
+				record or
+				enumeration or
+				typedef or
+				qualified or
+				function or
+				other then break 'elements'
+			end 'form'
+		end 'elements'
+		match types.typeAt(at) 'form'
+			base(_, _, number) then said.push("{types.nameText(field.name)} {types.nameText(number)}")
+			void or
+			pointer or
+			array or
+			record or
+			enumeration or
+			typedef or
+			qualified or
+			function or
+			other then continue 'fields'
+		end 'form'
+	end 'fields'
+	return said.joined(separator: "; ")
+end 'baseNames'
+
+// functionText is each definition of a function with its type.
+function functionText(mutates types DebugTypes, name String) returns String
+	var texts = ast.StringList.create(0)
+	for definition in types.functionsNamed(name) 'functions'
+		texts.push(signatureText(types, id: types.functionAt(definition as DebugFunctionID).signature))
+	end 'functions'
+	return texts.joined(separator: " | ")
+end 'functionText'
+
+function functionCount(types DebugTypes) returns Count
+	return types.functions.count()
+end 'functionCount'
+
+// placeOfDefinition is where the first definition of a record's name was written.
+function placeOfDefinition(mutates types DebugTypes, name String) returns String
+	let definition = firstDefinition(types, name: name)
+	return try types.placeText(types.recordAt(definition).place) otherwise "unplaced"
+end 'placeOfDefinition'
+
+// narrowedLayouts are the layouts of a name whose definitions were written in a file of the unit of a function.
+function narrowedLayouts(mutates types DebugTypes, taking String, record String) returns String
+	let found = types.functionsNamed(taking)
+	let at = (try found.get(0) otherwise panic("no function {taking}")) as DebugFunctionID
+	let unit = types.unitAt(types.functionAt(at).unit).clone()
+	var layouts = ast.StringList.create(0)
+	for definition in definitionsOf(types, name: record) 'definitions'
+		if isWrittenIn(types.recordAt(definition as DebugRecordID).place, sources: unit.sources) then layouts.push(modelLayout(types, id: definition as DebugRecordID))
+	end 'definitions'
+	return layouts.joined(separator: " | ")
+end 'narrowedLayouts'
+
+function isWrittenIn(place DebugPlace, sources DebugFileIDs) returns bool
+	return match place 'place'
+		line(file, _) gives sources.contains(file)
+		unplaced gives false
+	end 'place'
+end 'isWrittenIn'
+
+function sourcesText(types DebugTypes) returns String
+	var units = ast.StringList.create(0)
+	for at in 0 upto types.unitCount() 'units'
+		units.push(describedUnit(types, id: at as DebugUnitID))
+	end 'units'
+	return units.joined(separator: "; ")
+end 'sourcesText'
+
+let objectsOfOneUnit = ["coff/shapes.obj", "msvc/x64/z7/shapes.obj"]
+
+test 'an object of clang and one of MSVC give the layouts of Windows x64 and every external function'
+	for name in objectsOfOneUnit 'objects'
+		var types = objectTypes(debugFixture(name))
+		try expectNamedLayouts(types, sources: firstSource)
+		Expect.equal(functionCount(types), expected: 35)
+		Expect.equal(functionText(types, name: "use_padded"), expected: "(*struct padded) signed4")
+		Expect.equal(functionText(types, name: "use_opaque"), expected: "(*struct opaque) *struct opaque")
+		Expect.equal(functionText(types, name: "use_elsewhere"), expected: "(*struct elsewhere) *struct elsewhere")
+		Expect.equal(functionText(types, name: "use_unnamed_typedef"), expected: "(*struct unnamed_typedef) signed4")
+		Expect.equal(functionText(types, name: "use_typedef_name"), expected: "(*struct tag_name) signed4")
+		Expect.equal(functionText(types, name: "use_value"), expected: "(*union value) signed4")
+	end 'objects'
+end 'an object of clang and one of MSVC give the layouts of Windows x64 and every external function'
+
+test 'the types of fields are those of the source'
+	for name in objectsOfOneUnit 'objects'
+		var types = objectTypes(debugFixture(name))
+		Expect.equal(definedFieldTypes(types, name: "pointers"), expected: "p *signed4; text *constant plainChar1; fixed constant *plainChar1; counter volatile signed4; limit constant signed4; status constant volatile signed2; callback *(signed4, *struct pointers) void; compare *(*constant void, *constant void) signed4; handle *struct opaque; next *struct pointers; table **void; rows *[16 bytes]signed4")
+		Expect.equal(definedFieldTypes(types, name: "arrays"), expected: "name [7 bytes]plainChar1; grid [48 bytes][16 bytes]signed4; cube [24 bytes][12 bytes][4 bytes]signed2; records [24 bytes]struct inner; pointers [16 bytes]*void")
+		Expect.equal(definedFieldTypes(types, name: "data_model"), expected: "c plainChar1; l signed4; ul unsigned4; p *void; ll signed8")
+		Expect.equal(baseNames(types, name: "data_model"), expected: "c char; l long; ul unsigned long; ll long long")
+		Expect.equal(definedFieldTypes(types, name: "bits_signed"), expected: "s signed4; u unsigned4; plain signed4; sc signed1; flag boolean1")
+		Expect.equal(baseNames(types, name: "bits_signed"), expected: "s int; u unsigned int; plain int; sc signed char; flag _Bool")
+		Expect.equal(definedFieldTypes(types, name: "flexible"), expected: "count signed4; kind plainChar1; items [0 bytes]signed8")
+		Expect.equal(baseNames(types, name: "flexible"), expected: "count int; kind char; items long long")
+		// The unnamed types of named members are found by their fields.
+		let unnamed = firstDefinition(types, name: "with_unnamed_type")
+		var members = ast.StringList.create(0)
+		for i in 0 upto types.recordAt(unnamed).fieldCount 'fields'
+			match types.typeAt(types.fieldAt(target.sum(types.recordAt(unnamed).firstField, b: i)).typeId) 'form'
+				record(held) then members.push(modelLayout(types, id: held))
+				void or
+				base or
+				pointer or
+				array or
+				enumeration or
+				typedef or
+				qualified or
+				function or
+				other then panic("a member of with_unnamed_type that is no record")
+			end 'form'
+		end 'fields'
+		Expect.equal(members.joined(separator: " | "), expected: "struct (8): a at byte 0, b at byte 4 | union (4): i at byte 0, c at byte 0")
+	end 'objects'
+end 'the types of fields are those of the source'
+
+test 'an enum says its width and whether both signs of it hold its values'
+	for name in objectsOfOneUnit 'objects'
+		var types = objectTypes(debugFixture(name))
+		var enums = ast.StringList.create(0)
+		for held in types.enums 'enums'
+			if held.isDefinition then enums.push("{held.bytes} {held.isSigned} {held.fitsBothSigns}")
+		end 'enums'
+		enums.sort()
+		Expect.equal(enums.joined(separator: ", "), expected: "4 true false, 4 true true")
+	end 'objects'
+end 'an enum says its width and whether both signs of it hold its values'
+
+test 'a record is placed where its source says, and a unit names the files of its code'
+	var msvc = objectTypes(debugFixture("msvc/x64/z7/shapes.obj"))
+	Expect.equal(placeOfDefinition(msvc, name: "padded"), expected: "C:\\fixtures\\shapes.c:21")
+	Expect.equal(sourcesText(msvc), expected: "member 0, C:\\fixtures\\x64\\z7\\shapes.obj of C:\\fixtures\\shapes.c")
+	var clang = objectTypes(debugFixture("coff/shapes.obj"))
+	// A relative path is kept without the parts that lead back from where it was compiled.
+	Expect.equal(placeOfDefinition(clang, name: "padded"), expected: "shapes.c:21")
+end 'a record is placed where its source says, and a unit names the files of its code'
+
+test 'a library of clang and of MSVC gives both layouts of a tag that its members define differently'
+	for name in ["coff/shapes.lib", "msvc/x64/z7/shapes.lib"] 'libraries'
+		var types = libraryTypes(debugFixture(name), server: ast.StringList.create(0))
+		try expectLibraryHeld(types)
+	end 'libraries'
+end 'a library of clang and of MSVC gives both layouts of a tag that its members define differently'
+
+test 'the objects of MSVC /Zi take their types from their type server'
+	var types = libraryTypes(debugFixture("msvc/x64/zi/shapes.lib"), server: [ziServer])
+	try expectLibraryHeld(types)
+	Expect.equal(functionText(types, name: "use_data_model"), expected: "(*struct data_model) signed4")
+end 'the objects of MSVC /Zi take their types from their type server'
+
+test 'a field list that goes on in other lists is read whole'
+	for name in ["coff/big.obj", "msvc/x64/z7/big.obj"] 'objects'
+		var types = objectTypes(debugFixture(name))
+		let many = firstDefinition(types, name: "many_members")
+		Expect.equal(types.recordAt(many).bytes, expected: 1200)
+		Expect.equal(types.recordAt(many).fieldCount, expected: 300)
+		var misplaced = 0 as Count
+		for i in 0 upto types.recordAt(many).fieldCount 'fields'
+			let field = types.fieldAt(target.sum(types.recordAt(many).firstField, b: i))
+			let text = types.nameText(field.name)
+			let number = 100 + i
+			match field.at 'place'
+				byte(offset) then misplaced = misplaced if offset == target.product(i, b: 4) and text.endsWith("{number}") and text.byteLength() == 243 else target.sum(misplaced, b: 1)
+				bits then panic("a member of many_members is a bit field")
+			end 'place'
+		end 'fields'
+		Expect.equal(misplaced, expected: 0)
+	end 'objects'
+end 'a field list that goes on in other lists is read whole'
+
+// serverText is the type server that an object names.
+function serverText(file ByteArray) returns String
+	var found = try codeViewServerOf(file, image: target.wholeFile(file)) otherwise (fault) 'refused'
+		return fault.describe()
+	end 'refused'
+	return match found 'use'
+		ownTypes gives "its own"
+		server(name) gives "{name.guid.text()} age {name.age} {name.path}"
+	end 'use'
+end 'serverText'
+
+test 'an object of /Zi says which type server it names'
+	Expect.equal(serverText(debugFixture("msvc/x64/zi/shapes.obj")), expected: "\{FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF\} age 1 C:\\fixtures\\x64\\zi\\compiler.pdb")
+	Expect.equal(serverText(debugFixture("msvc/x64/z7/shapes.obj")), expected: "its own")
+end 'an object of /Zi says which type server it names'
+
+// objectRefusalOf is why an object is not read.
+function objectRefusalOf(file ByteArray) returns String
+	return match cvReadObjectCopy(file) 'outcome'
+		read gives "read"
+		refused(why) gives why.clone()
+	end 'outcome'
+end 'objectRefusalOf'
+
+// typesAt is where an object's section of types starts.
+function typesAt(file ByteArray) returns Count
+	let sections = try cvObjectSectionsOf(file, image: target.wholeFile(file)) otherwise panic("an object's sections are not read")
+	return (try sections.types.get(0) otherwise panic("an object without types")).start
+end 'typesAt'
+
+test 'an object of precompiled types, of an older CodeView or of a type server that is not read is refused'
+	let whole = debugFixture("msvc/x64/z7/shapes.obj")
+	let types = typesAt(whole)
+	// The leaf of the first record follows the signature and the record's length.
+	Expect.equal(objectRefusalOf(patched(whole, at: target.sum(types, b: 6), width: 2, value: CvLeaf.precompiled.rawValue as Count)), expected: "it has precompiled types (LF_PRECOMP), which Maxon does not read")
+	Expect.equal(objectRefusalOf(patched(whole, at: types, width: 4, value: 2)), expected: "its CodeView has the signature 2, which Maxon does not read")
+	Expect.equal(objectRefusalOf(debugFixture("msvc/x64/zi/shapes.obj")), expected: "its types are in the type server {ziServerPath}")
+	// An object compiled with /Yc holds its types in a section of another name.
+	let header = try coffHeaderOf(whole, at: target.wholeFile(whole)) otherwise panic("a header is not read")
+	var renamed = whole.clone()
+	for section in try coffSectionsOf(whole, image: target.wholeFile(whole), header: header) otherwise panic("sections are not read") 'sections'
+		if (try coffSectionNameField(whole, entry: section.header) otherwise panic("a name is not read")) == cvTypesSection then renamed = patched(whole, at: target.sum(section.header.start, b: 7), width: 1, value: 80)
+	end 'sections'
+	Expect.equal(objectRefusalOf(renamed), expected: "it has precompiled types (LF_PRECOMP), which Maxon does not read")
+end 'an object of precompiled types, of an older CodeView or of a type server that is not read is refused'
+
+test 'a damaged object names its section and the offset in it'
+	let whole = debugFixture("msvc/x64/z7/shapes.obj")
+	// The length of the first record of the types, past the section's signature.
+	Expect.equal(objectRefusalOf(patched(whole, at: target.sum(typesAt(whole), b: 4), width: 2, value: 0xFFFF)), expected: "at offset 6 of .debug$T, past the end of what holds it: a record")
+end 'a damaged object names its section and the offset in it'
+
+// recordSpan is where the record of a type index is in an object's file, past the record's length.
+function recordSpan(file ByteArray, index Count) returns target.FileSpan
+	let sections = try cvObjectSectionsOf(file, image: target.wholeFile(file)) otherwise panic("an object's sections are not read")
+	let section = (try sections.types.get(0) otherwise panic("an object without types")).clone()
+	let bytes = cvBytesOf(file, span: section)
+	let records = try spanFrom(target.wholeFile(bytes), at: 4, what: "the records") otherwise panic("an object without records")
+	let stream = try CvStream.of(bytes, section: cvTypesSection, span: records, firstIndex: cvFirstRecordIndex) otherwise panic("the types are not read")
+	let record = table.itemAt(stream.records, at: try stream.placeOf(index, at: 0) otherwise panic("no record {index}"))
+	return try target.spanWithin(section, at: record.start, length: record.length, what: "a record") otherwise panic("a record past its section")
+end 'recordSpan'
+
+test 'a record that holds itself and a field list that goes on in itself are damage'
+	let big = debugFixture("coff/big.obj")
+	// The list that the record names ends in the index of the list that it goes on in.
+	let list = recordSpan(big, index: 0x1005)
+	Expect.equal(objectRefusalOf(patched(big, at: try list.finish() - 4 otherwise panic("a list too short"), width: 4, value: 0x1005)).contains("a field list that goes on in itself"), expected: true)
+	// The field `p` of `holds_packed` is a `packed1`; made its own definition, the struct holds itself by value.
+	let whole = debugFixture("msvc/x64/z7/shapes.obj")
+	let fields = recordSpan(whole, index: 0x101D)
+	var made = whole.clone()
+	for at in fields.start upto try fields.finish() - 3 otherwise panic("a list too short") 'bytes'
+		if target.readLittle(whole, at: at, width: 4) == 0x100B then target.writeLittle(made, at: at, width: 4, value: 0x101E)
+	end 'bytes'
+	Expect.equal(objectRefusalOf(made).contains("a type that holds itself"), expected: true)
+end 'a record that holds itself and a field list that goes on in itself are damage'
+
+// pushNamed ends a member or a record of a crafted stream with its name of one letter.
+function pushNamed(mutates bytes ByteArray, name String)
+	bytes.appendString(name)
+	target.pushU8(bytes, v: 0)
+end 'pushNamed'
+
+function pushLeaf(mutates bytes ByteArray, length Count, leaf CvLeaf)
+	target.pushU16(bytes, v: length)
+	target.pushU16(bytes, v: leaf.rawValue as Count)
+end 'pushLeaf'
+
+// pushStruct adds a struct of four bytes, `s`, whose members the first record of the stream lists.
+function pushStruct(mutates bytes ByteArray, members Count)
+	pushLeaf(bytes, length: 22, leaf: CvLeaf.structure)
+	target.pushU16(bytes, v: members)
+	target.pushU16(bytes, v: 0)
+	target.pushU32(bytes, v: cvFirstRecordIndex)
+	target.pushZeros(bytes, n: 8)
+	target.pushU16(bytes, v: 4)
+	pushNamed(bytes, name: "s")
+end 'pushStruct'
+
+// sharedList is a stream of types of one list of members and as many structs that all name it.
+function sharedList(members Count, structs Count) returns ByteArray
+	var bytes = ByteArray.create(0)
+	pushLeaf(bytes, length: target.sum(cvLeafBytes, b: target.product(members, b: 12)), leaf: CvLeaf.fieldList)
+	for _ in 0 upto members 'members'
+		target.pushU16(bytes, v: CvLeaf.member.rawValue as Count)
+		target.pushU16(bytes, v: 3)
+		target.pushU32(bytes, v: 0x74)
+		target.pushU16(bytes, v: 0)
+		pushNamed(bytes, name: "a")
+	end 'members'
+	for _ in 0 upto structs 'structs'
+		pushStruct(bytes, members: members)
+	end 'structs'
+	return bytes
+end 'sharedList'
+
+function contextOutcome(bytes ByteArray) returns String
+	let stream = try CvStream.of(bytes.clone(), section: cvTypesSection, span: target.wholeFile(bytes), firstIndex: cvFirstRecordIndex) otherwise panic("a crafted stream is not read")
+	var reader = CodeViewReader.new()
+	try reader.addContext(CvContext.single(stream), sources: CvUdtSources.none()) otherwise (fault) 'refused'
+		return fault.describe()
+	end 'refused'
+	return "{reader.types.fields.count()} fields"
+end 'contextOutcome'
+
+test 'structs that share a list of members are read, and no more members of them than their bytes allow'
+	Expect.equal(contextOutcome(sharedList(10, structs: 10)), expected: "100 fields")
+	Expect.equal(contextOutcome(sharedList(100, structs: 100)).contains("more members and arguments than the bytes of the types allow"), expected: true)
+end 'structs that share a list of members are read, and no more members of them than their bytes allow'
+
+// classStream is a stream of types of a field list and the struct that names it, the list given past its leaf.
+function classStream(list ByteArray) returns ByteArray
+	var bytes = ByteArray.create(0)
+	pushLeaf(bytes, length: target.sum(cvLeafBytes, b: list.count()), leaf: CvLeaf.fieldList)
+	bytes.append(list.clone())
+	pushStruct(bytes, members: 1)
+	return bytes
+end 'classStream'
+
+// pushClassMember adds a member of a field list that names a type, has some bytes of zeros after it and ends with its name.
+function pushClassMember(mutates list ByteArray, leaf CvLeaf, attributes Count, zeros Count, name String)
+	target.pushU16(list, v: leaf.rawValue as Count)
+	target.pushU16(list, v: attributes)
+	target.pushU32(list, v: 0x74)
+	target.pushZeros(list, n: zeros)
+	pushNamed(list, name: name)
+end 'pushClassMember'
+
+// secondRecordText is what the second record of a crafted stream became.
+function secondRecordText(bytes ByteArray) returns String
+	let stream = try CvStream.of(bytes.clone(), section: cvTypesSection, span: target.wholeFile(bytes), firstIndex: cvFirstRecordIndex) otherwise panic("a crafted stream is not read")
+	var reader = CodeViewReader.new()
+	let added = try reader.addContext(CvContext.single(stream), sources: CvUdtSources.none()) otherwise (fault) 'refused'
+		return fault.describe()
+	end 'refused'
+	let id = added.modelOf(1)
+	return match reader.types.typeAt(id) 'form'
+		record(held) gives modelLayout(reader.types, id: held)
+		void or
+		base or
+		pointer or
+		array or
+		enumeration or
+		typedef or
+		qualified or
+		function or
+		other gives typeText(reader.types, id: id)
+	end 'form'
+end 'secondRecordText'
+
+test 'the members that a C++ class has beside its fields are passed over, and a base class leaves it without a form'
+	// A static member, a method that introduces a virtual function, the methods of one name, a nested type, padding and a field.
+	var list = ByteArray.create(0)
+	pushClassMember(list, leaf: CvLeaf.staticMember, attributes: 3, zeros: 0, name: "n")
+	pushClassMember(list, leaf: CvLeaf.oneMethod, attributes: 0x13, zeros: 4, name: "f")
+	pushClassMember(list, leaf: CvLeaf.overloadedMethod, attributes: 2, zeros: 0, name: "g")
+	pushClassMember(list, leaf: CvLeaf.nestedType, attributes: 0, zeros: 0, name: "t")
+	target.pushU8(list, v: 0xF2)
+	target.pushU8(list, v: 0xF1)
+	pushClassMember(list, leaf: CvLeaf.member, attributes: 3, zeros: 2, name: "a")
+	Expect.equal(secondRecordText(classStream(list)), expected: "struct (4): a at byte 0")
+	// A base class says its type and then its offset, here the number zero.
+	var derived = ByteArray.create(0)
+	target.pushU16(derived, v: CvLeaf.baseClass.rawValue as Count)
+	target.pushU16(derived, v: 3)
+	target.pushU32(derived, v: 0x74)
+	target.pushU16(derived, v: 0)
+	Expect.equal(secondRecordText(classStream(derived)), expected: "(a C++ class with a base class or a virtual table)")
+end 'the members that a C++ class has beside its fields are passed over, and a base class leaves it without a form'

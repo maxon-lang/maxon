@@ -1,0 +1,298 @@
+// The CodeView of a COFF object, an archive's member among them: its types in .debug$T, its symbols in .debug$S. An object
+// compiled with /Zi holds no types but the name of a type server, a PDB that holds those of every object compiled into it.
+// The relocations of .debug$S are of addresses, which are not read.
+
+let cvTypesSection = ".debug$T"
+
+// The types of an object compiled with /Yc, which other objects take as their first.
+let cvPrecompiledSection = ".debug$P"
+
+let cvSymbolsSection = ".debug$S"
+
+// CvTypeServer is a PDB whose types are in the model, which objects name by its GUID and a path. A build of /Brepro gives
+// every PDB one GUID, so the path tells two of them apart.
+type CvTypeServer
+	var guid as PdbGuid
+	var path as String
+	var context as CvContext
+
+	static function make(consumes guid PdbGuid, consumes path String, consumes context CvContext) returns CvTypeServer
+		return CvTypeServer{guid: guid, path: path, context: context}
+	end 'make'
+end 'CvTypeServer'
+
+typealias CvTypeServerList = Array with CvTypeServer
+
+// CvTypeServers are the type servers that have been read into one reader.
+type CvTypeServers
+	var servers as CvTypeServerList
+
+	static function new() returns CvTypeServers
+		return CvTypeServers{servers: CvTypeServerList.create(0)}
+	end 'new'
+
+	function add(mutates self, consumes server CvTypeServer)
+		servers.push(server)
+	end 'add'
+
+	function placeOf(name CvServerName) returns Count throws Miss
+		for (place, held) in servers.enumerated() 'servers'
+			if held.guid.bytes.equals(name.guid.bytes) and held.path == name.path then return place
+		end 'servers'
+		throw Miss.notFound
+	end 'placeOf'
+
+	function contextAt(place Count) returns borrowed CvContext
+		return table.itemAt(servers, at: place).context
+	end 'contextAt'
+end 'CvTypeServers'
+
+// CvServerName is the type server that an object names: its GUID, its age as the object knew it, and its path.
+type CvServerName
+	var guid as PdbGuid
+	var age as Count
+	var path as String
+
+	static function make(consumes guid PdbGuid, age Count, consumes path String) returns CvServerName
+		return CvServerName{guid: guid, age: age, path: path}
+	end 'make'
+end 'CvServerName'
+
+// CvObjectTypes is where an object's types are.
+union CvObjectTypes
+	untyped
+	own(stream CvStream)
+	server(name CvServerName)
+end 'CvObjectTypes'
+
+// CvObjectSections are the spans of an object's sections of CodeView.
+type CvObjectSections
+	var types as CvSpans
+	var symbols as CvSpans
+
+	static function none() returns CvObjectSections
+		return CvObjectSections{types: CvSpans.create(0), symbols: CvSpans.create(0)}
+	end 'none'
+end 'CvObjectSections'
+
+union CvSectionFault implements Error
+	precompiled
+	field(error target.FieldError)
+end 'CvSectionFault'
+
+// cvObjectSectionsOf are the sections of CodeView of an image that is a COFF object, none of any other.
+function cvObjectSectionsOf(file ByteArray, image target.FileSpan) returns CvObjectSections throws DebugFault
+	return try walkObjectSections(file, image: image) otherwise (fault) 'damaged'
+		match fault 'fault'
+			precompiled then throw DebugFault.unread(cvPrecompiledTypes)
+			field(error) then throw DebugFault.damaged(error.clone(), section: "the object")
+		end 'fault'
+	end 'damaged'
+end 'cvObjectSectionsOf'
+
+function walkObjectSections(file ByteArray, image target.FileSpan) returns CvObjectSections throws CvSectionFault
+	var found = CvObjectSections.none()
+	var header as CoffHeader
+	let form = try coffFormOf(file, image: image) otherwise (fault) 'form'
+		throw CvSectionFault.field(fault.clone())
+	end 'form'
+	match form 'form'
+		object(held) then header = held.clone()
+		shortImport or
+		linkTimeObject or
+		unknownForm or
+		notCoff then return found
+	end 'form'
+	var budget = NameBudget.forFile(image.length)
+	let sections = try coffSectionsOf(file, image: image, header: header) otherwise (fault) 'headers'
+		throw CvSectionFault.field(fault.clone())
+	end 'headers'
+	for section in sections 'sections'
+		let name = try coffSectionName(file, image: image, header: header, section: section, budget: budget) otherwise (fault) 'name'
+			throw CvSectionFault.field(fault.clone())
+		end 'name'
+		if name == cvPrecompiledSection then throw CvSectionFault.precompiled
+		if name != cvTypesSection and name != cvSymbolsSection then continue 'sections'
+		let span = try coffSectionBytes(file, image: image, section: section) otherwise (fault) 'bytes'
+			throw CvSectionFault.field(fault.clone())
+		end 'bytes'
+		if span.length == 0 then continue 'sections'
+		if name == cvTypesSection 'types'
+			found.types.push(span)
+		end 'types' else 'symbols'
+			found.symbols.push(span)
+		end 'symbols'
+	end 'sections'
+	return found
+end 'walkObjectSections'
+
+// cvBytesOf is a copy of a span of a file, whose offsets are the span's own.
+function cvBytesOf(file ByteArray, span target.FileSpan) returns ByteArray
+	var bytes = ByteArray.create(0)
+	bytes.resize(span.length)
+	target.copyRange(bytes, at: 0, src: file, begin: span.start, finish: span.finish())
+	return bytes
+end 'cvBytesOf'
+
+// cvPastSignature is what follows the signature that starts a section or a module's stream.
+function cvPastSignature(bytes ByteArray) returns target.FileSpan throws DebugFault
+	let whole = target.wholeFile(bytes)
+	let signature = try littleWithin(bytes, span: whole, at: 0, width: target.u32FieldBytes, what: "the signature of CodeView") otherwise (fault) 'short'
+		throw DebugFault.damaged(fault, section: "a section of CodeView")
+	end 'short'
+	if signature != cvSignature then throw DebugFault.unread("its CodeView has the signature {signature}, which Maxon does not read")
+	return try spanFrom(whole, at: 4, what: "the signature of CodeView") otherwise panic("objects: a section that held its signature")
+end 'cvPastSignature'
+
+// cvObjectTypesOf reads an object's section of types, or the name of the type server that it says in its stead.
+function cvObjectTypesOf(file ByteArray, sections CvObjectSections) returns CvObjectTypes throws DebugFault
+	if sections.types.isEmpty() then return CvObjectTypes.untyped
+	let bytes = cvBytesOf(file, span: sections.types.first())
+	let records = try cvPastSignature(bytes)
+	var stream = try CvStream.of(bytes, section: cvTypesSection, span: records, firstIndex: cvFirstRecordIndex) otherwise (fault) 'damaged'
+		throw DebugFault.damaged(fault, section: cvTypesSection)
+	end 'damaged'
+	let named = try cvNamesTypeServer(stream) otherwise (fault) 'short'
+		throw DebugFault.damaged(fault, section: cvTypesSection)
+	end 'short'
+	if not named then return CvObjectTypes.own(stream)
+	return CvObjectTypes.server(try cvServerNameOf(stream) otherwise (fault) 'name'
+		throw DebugFault.damaged(fault, section: cvTypesSection)
+	end 'name')
+end 'cvObjectTypesOf'
+
+// cvNamesTypeServer is whether an object's first record of types says that its types are elsewhere.
+function cvNamesTypeServer(stream CvStream) returns bool throws target.FieldError
+	if stream.count() == 0 then return false
+	return (try stream.leafAt(0)) == CvLeaf.typeServer.rawValue as Count
+end 'cvNamesTypeServer'
+
+function cvServerNameOf(stream CvStream) returns CvServerName throws target.FieldError
+	var cursor = try stream.bodyAt(0)
+	let what = "the name of a type server"
+	let guid = try PdbGuid.at(stream.bytes, span: table.itemAt(stream.records, at: 0), offset: cvLeafBytes, what: what)
+	try cursor.skip(guidBytes, what: what)
+	let age = try cursor.u32(stream.bytes, what: what)
+	var budget = NameBudget.forFile(stream.bytes.count())
+	return CvServerName.make(guid, age: age, path: try cursor.text(stream.bytes, what: what, budget: budget))
+end 'cvServerNameOf'
+
+// CvTypeServerUse is whether an object's types are in a type server, and in which.
+union CvTypeServerUse
+	ownTypes
+	server(name CvServerName)
+end 'CvTypeServerUse'
+
+// codeViewServerOf says which type server a COFF object's types are in, if any.
+function codeViewServerOf(file ByteArray, image target.FileSpan) returns CvTypeServerUse throws DebugFault
+	let types = try cvObjectTypesOf(file, sections: try cvObjectSectionsOf(file, image: image))
+	return match consumes types 'types'
+		server(name) gives CvTypeServerUse.server(name)
+		untyped or
+		own gives CvTypeServerUse.ownTypes
+	end 'types'
+end 'codeViewServerOf'
+
+// CvSymbolSection is one section of symbols: its bytes and its subsections.
+type CvSymbolSection
+	var bytes as ByteArray
+	var subsections as CvSubsections
+
+	static function make(consumes bytes ByteArray, consumes subsections CvSubsections) returns CvSymbolSection
+		return CvSymbolSection{bytes: bytes, subsections: subsections}
+	end 'make'
+end 'CvSymbolSection'
+
+typealias CvSymbolSections = Array with CvSymbolSection
+
+// addCodeViewObject adds the types and the functions of a COFF object, the member of an archive at a place, whose types may
+// be those of a type server that has been read. An image that is no COFF object, or has no CodeView, adds nothing.
+function addCodeViewObject(mutates reader CodeViewReader, servers CvTypeServers, file ByteArray, image target.FileSpan, member Count) throws DebugFault
+	let sections = try cvObjectSectionsOf(file, image: image)
+	var symbols = CvSymbolSections.create(0)
+	for span in sections.symbols 'sections'
+		let bytes = cvBytesOf(file, span: span)
+		let held = try cvPastSignature(bytes)
+		let subsections = try cvSubsectionsOf(bytes, span: held) otherwise (fault) 'damaged'
+			throw DebugFault.damaged(fault, section: cvSymbolsSection)
+		end 'damaged'
+		symbols.push(CvSymbolSection.make(bytes, subsections: subsections))
+	end 'sections'
+	let types = try cvObjectTypesOf(file, sections: sections)
+	match consumes types 'types'
+		own(stream) then try addCvObjectWith(reader, stream: stream, symbols: symbols, member: member)
+		untyped then try addCvObjectWith(reader, stream: CvStream.empty(cvTypesSection), symbols: symbols, member: member)
+		server(name) then try addCvServedObject(reader, servers: servers, name: name, symbols: symbols, member: member)
+	end 'types'
+end 'addCodeViewObject'
+
+// addCvServedObject adds an object whose types are those of a type server.
+function addCvServedObject(mutates reader CodeViewReader, servers CvTypeServers, name CvServerName, symbols CvSymbolSections, member Count) throws DebugFault
+	let place = try servers.placeOf(name) otherwise throw DebugFault.unread("its types are in the type server {name.path}")
+	try addCvObjectSymbols(reader, context: servers.contextAt(place), symbols: symbols, member: member, sources: CvUdtSources.none())
+end 'addCvServedObject'
+
+function addCvObjectWith(mutates reader CodeViewReader, consumes stream CvStream, symbols CvSymbolSections, member Count) throws DebugFault
+	if symbols.isEmpty() and stream.count() == 0 then return
+	let context = CvContext.single(stream)
+	let sources = try reader.udtSources(context, names: CvNameTable.untabled) otherwise (fault) 'damaged'
+		throw DebugFault.damaged(fault, section: cvTypesSection)
+	end 'damaged'
+	let added = try reader.addContext(context, sources: sources)
+	try addCvObjectSymbols(reader, context: added, symbols: symbols, member: member, sources: sources)
+end 'addCvObjectWith'
+
+// addCvObjectSymbols adds an object's unit and functions, whose symbols name types of a context.
+function addCvObjectSymbols(mutates reader CodeViewReader, context CvContext, symbols CvSymbolSections, member Count, sources CvUdtSources) throws DebugFault
+	if symbols.isEmpty() then return
+	try addObjectUnit(reader, context: context, symbols: symbols, member: member, sources: sources) otherwise (fault) 'damaged'
+		throw DebugFault.damaged(fault, section: cvSymbolsSection)
+	end 'damaged'
+end 'addCvObjectSymbols'
+
+function addObjectUnit(mutates reader CodeViewReader, context CvContext, symbols CvSymbolSections, member Count, sources CvUdtSources) throws target.FieldError
+	var held = 0 as Count
+	for section in symbols 'sections'
+		held = target.sum(held, b: section.bytes.count())
+	end 'sections'
+	var budget = NameBudget.forFile(held)
+	// One table of names serves the checksums of every section, so it is found first.
+	var strings = CvNameTable.untabled
+	for section in symbols 'sections'
+		for subsection in section.subsections 'subsections'
+			if subsection.kind == cvStringsSubsection then strings = CvNameTable.tabled(cvBytesOf(section.bytes, span: subsection.span))
+		end 'subsections'
+	end 'sections'
+	var files = DebugFileIDs.create(0)
+	var name = debugNoName
+	for section in symbols 'sections'
+		for subsection in section.subsections 'subsections'
+			if subsection.kind == cvChecksumsSubsection 'files'
+				for offset in try cvFileNamesOf(section.bytes, span: subsection.span) 'names'
+					let path = try strings.textAt(offset, at: subsection.span.start, budget: budget)
+					files.push(cvFileOf(reader.types, path: path))
+				end 'names'
+			end 'files' else if subsection.kind == cvSymbolsSubsection and name == debugNoName 'named'
+				name = try cvObjectNameOf(reader, bytes: section.bytes, span: subsection.span, budget: budget)
+			end 'named'
+		end 'subsections'
+	end 'sections'
+	let tails = CvRelativeTails.of(reader, sources: sources)
+	let unit = addCvUnit(reader, module: CvModule.make(name, files: files), tails: tails, member: member)
+	for section in symbols 'sections'
+		for subsection in section.subsections 'subsections'
+			if subsection.kind == cvSymbolsSubsection then try addCvProcedures(reader, context: context, bytes: section.bytes, symbols: try cvSymbolsOf(section.bytes, span: subsection.span), unit: unit, budget: budget)
+		end 'subsections'
+	end 'sections'
+end 'addObjectUnit'
+
+// cvObjectNameOf is the name of the object that a span of symbols says, or none.
+function cvObjectNameOf(mutates reader CodeViewReader, bytes ByteArray, span target.FileSpan, mutates budget NameBudget) returns DebugNameID throws target.FieldError
+	for symbol in try cvSymbolsOf(bytes, span: span) 'symbols'
+		if symbol.kind != cvObjectName then continue 'symbols'
+		var cursor = symbol.body.clone()
+		try cursor.skip(4, what: "the signature of an object")
+		return reader.types.nameId(try cursor.text(bytes, what: "the name of an object", budget: budget))
+	end 'symbols'
+	return debugNoName
+end 'cvObjectNameOf'

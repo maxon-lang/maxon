@@ -1,0 +1,107 @@
+// What says which PDB a file is, and which one a file names: a GUID and an age. A DLL names its PDB by the record "RSDS"
+// of its debug directory, and an object compiled with /Zi names the one that holds its types in its stream of types.
+
+let guidBytes = 16 as Count
+
+// The directory of a PE image that lists its debug information, the size of an entry of it, where the entry says its type,
+// its size and where it is in the file, and the type of CodeView.
+let peDebugDirectory = 6 as Count
+
+let peDebugEntryBytes = 28 as Count
+
+let peDebugTypeAt = 12 as Count
+
+let peDebugSizeAt = 16 as Count
+
+let peDebugRawAt = 24 as Count
+
+let peDebugTypeCodeview = 2 as Count
+
+// "RSDS" read little-endian.
+let rsdsSignature = 0x53445352 as Count
+
+// PdbGuid is the GUID of a PDB: its sixteen bytes.
+type PdbGuid
+	var bytes as ByteArray
+
+	static function make(consumes bytes ByteArray) returns PdbGuid
+		return PdbGuid{bytes: bytes}
+	end 'make'
+
+	// at reads the GUID at an offset into a span.
+	static function at(file ByteArray, span target.FileSpan, offset Count, what String) returns PdbGuid throws target.FieldError
+		return PdbGuid.make(cvBytesOf(file, span: try target.spanWithin(span, at: offset, length: guidBytes, what: what)))
+	end 'at'
+
+	// text is the GUID as Windows writes it: its first three parts as numbers, and the rest byte by byte.
+	function text() returns String
+		let first = target.readLittle(bytes, at: 0, width: 4)
+		let second = target.readLittle(bytes, at: 4, width: 2)
+		let third = target.readLittle(bytes, at: 6, width: 2)
+		var rest = ""
+		for i in 8 upto guidBytes 'bytes'
+			let byte = target.readLittle(bytes, at: i, width: 1)
+			rest = "{rest}-{byte:02X}" if i == 10 else "{rest}{byte:02X}"
+		end 'bytes'
+		return "\{{first:08X}-{second:04X}-{third:04X}-{rest}\}"
+	end 'text'
+end 'PdbGuid'
+
+// PdbDbiAge is the age that a PDB's stream of modules says, which a DLL's record is held to. A type server has none.
+union PdbDbiAge
+	noModules
+	aged(age Count)
+end 'PdbDbiAge'
+
+// PdbIdentity is what says which PDB a file is: its GUID, the age of its own stream and that of its modules.
+type PdbIdentity
+	var guid as PdbGuid
+	var age as Count
+	var dbiAge as PdbDbiAge
+
+	static function make(consumes guid PdbGuid, age Count, consumes dbiAge PdbDbiAge) returns PdbIdentity
+		return PdbIdentity{guid: guid, age: age, dbiAge: dbiAge}
+	end 'make'
+end 'PdbIdentity'
+
+// PeDebugLink is the PDB that a PE image says it has: none, or the one of its "RSDS" record, with the path that the linker
+// wrote.
+union PeDebugLink
+	unlinked
+	linked(guid PdbGuid, age Count, path String)
+end 'PeDebugLink'
+
+// peDebugLinkOf reads which PDB a PE image names.
+function peDebugLinkOf(file ByteArray) returns PeDebugLink throws DebugFault
+	return try readDebugLink(file) otherwise (fault) 'damaged'
+		throw DebugFault.damaged(fault, section: "the PE image")
+	end 'damaged'
+end 'peDebugLinkOf'
+
+function readDebugLink(file ByteArray) returns PeDebugLink throws target.FieldError
+	var image as PeImage
+	match consumes try peImageOf(file) 'read'
+		windows(found) then image = found
+		dosProgram then return PeDebugLink.unlinked
+	end 'read'
+	let directory = try peDirectoryOf(file, image: image, index: peDebugDirectory)
+	if directory.size == 0 then return PeDebugLink.unlinked
+	let what = "the debug directory"
+	let held = try peSpanAt(file, image: image, address: directory.address, what: what)
+	let entries = try target.spanWithin(held, at: 0, length: directory.size, what: what)
+	for i in 0 upto directory.size / peDebugEntryBytes 'entries'
+		let entry = try target.entryWithin(entries, index: i, entryBytes: peDebugEntryBytes, what: what)
+		if (try littleWithin(file, span: entry, at: peDebugTypeAt, width: target.u32FieldBytes, what: what)) != peDebugTypeCodeview then continue 'entries'
+		let size = try littleWithin(file, span: entry, at: peDebugSizeAt, width: target.u32FieldBytes, what: what)
+		let rawAt = try littleWithin(file, span: entry, at: peDebugRawAt, width: target.u32FieldBytes, what: what)
+		let record = try target.spanWithin(target.wholeFile(file), at: rawAt, length: size, what: "the record of the PDB")
+		var cursor = CvCursor.over(record.clone())
+		if (try cursor.u32(file, what: "the record of the PDB")) != rsdsSignature then continue 'entries'
+		let guid = try PdbGuid.at(file, span: record, offset: 4, what: "the GUID of the PDB")
+		try cursor.skip(guidBytes, what: "the GUID of the PDB")
+		let age = try cursor.u32(file, what: "the age of the PDB")
+		var budget = NameBudget.forFile(size)
+		return PeDebugLink.linked(guid, age: age, path: try cursor.text(file, what: "the path of the PDB", budget: budget))
+	end 'entries'
+	return PeDebugLink.unlinked
+end 'readDebugLink'

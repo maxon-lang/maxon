@@ -1,0 +1,262 @@
+// The symbols of CodeView, which a COFF object's .debug$S and a module's stream of a PDB hold as records, in subsections
+// with the names of the files that the code is of. Of the symbols only the definitions of external functions are read.
+
+let cvSubsectionHeaderBytes = 8 as Count
+
+let cvSubsectionAlignment = 4 as Count
+
+// The subsections that are read, by kind. One whose kind has the high bit set is to be passed over.
+let cvSymbolsSubsection = 0xF1 as Count
+
+let cvStringsSubsection = 0xF3 as Count
+
+let cvChecksumsSubsection = 0xF4 as Count
+
+// The records of symbols that are read, by kind: an object's name, and a function that is external, its type named by the
+// index of the type or by that of an id that names the type.
+let cvObjectName = 0x1101 as Count
+
+let cvGlobalProcedure = 0x1110 as Count
+
+let cvGlobalProcedureById = 0x1147 as Count
+
+// Before the type of a procedure's symbol stand its parent, its end, the next one, its length and where its body is.
+let cvProcedureBeforeType = 24 as Count
+
+// CvSubsection is one subsection: its kind and its bytes.
+type CvSubsection
+	var kind as Count
+	var span as target.FileSpan
+
+	static function make(kind Count, consumes span target.FileSpan) returns CvSubsection
+		return CvSubsection{kind: kind, span: span}
+	end 'make'
+end 'CvSubsection'
+
+typealias CvSubsections = Array with CvSubsection
+
+// cvSubsectionsOf are the subsections that fill a span, each starting at a multiple of four of it.
+function cvSubsectionsOf(bytes ByteArray, span target.FileSpan) returns CvSubsections throws target.FieldError
+	var subsections = CvSubsections.create(0)
+	var at = 0 as Count
+	while at < span.length 'subsections'
+		let what = "a subsection of symbols"
+		let kind = try littleWithin(bytes, span: span, at: at, width: target.u32FieldBytes, what: what)
+		let length = try littleWithin(bytes, span: span, at: target.sum(at, b: 4), width: target.u32FieldBytes, what: what)
+		let data = try target.spanWithin(span, at: target.sum(at, b: cvSubsectionHeaderBytes), length: length, what: what)
+		let past = try data.finish() - span.start otherwise panic("objects: a subsection before what holds it")
+		subsections.push(CvSubsection.make(kind, span: data))
+		at = cvAligned(past)
+	end 'subsections'
+	return subsections
+end 'cvSubsectionsOf'
+
+function cvAligned(at Count) returns Count
+	return target.alignDown(target.sum(at, b: table.predecessor(cvSubsectionAlignment)), alignment: cvSubsectionAlignment)
+end 'cvAligned'
+
+// CvSymbol is one record of symbols: its kind and a cursor on what follows it.
+type CvSymbol
+	var kind as Count
+	var body as CvCursor
+
+	static function make(kind Count, consumes body CvCursor) returns CvSymbol
+		return CvSymbol{kind: kind, body: body}
+	end 'make'
+end 'CvSymbol'
+
+typealias CvSymbols = Array with CvSymbol
+
+// cvSymbolsOf are the records that fill a span.
+function cvSymbolsOf(bytes ByteArray, span target.FileSpan) returns CvSymbols throws target.FieldError
+	var symbols = CvSymbols.create(0)
+	var at = 0 as Count
+	while at < span.length 'records'
+		let length = try littleWithin(bytes, span: span, at: at, width: target.u16FieldBytes, what: "the length of a symbol")
+		if length < cvLeafBytes then throw target.FieldError.impossible("the length of a symbol", at: target.sum(span.start, b: at))
+		let record = try target.spanWithin(span, at: target.sum(at, b: cvLengthBytes), length: length, what: "a symbol")
+		at = try record.finish() - span.start otherwise panic("objects: a symbol before what holds it")
+		var body = CvCursor.over(record)
+		let kind = try body.u16(bytes, what: "the kind of a symbol")
+		symbols.push(CvSymbol.make(kind, body: body))
+	end 'records'
+	return symbols
+end 'cvSymbolsOf'
+
+// cvFileNamesOf are the offsets into the table of names of the files that a subsection of checksums lists.
+function cvFileNamesOf(bytes ByteArray, span target.FileSpan) returns table.Places throws target.FieldError
+	var names = table.Places.create(0)
+	var at = 0 as Count
+	while at < span.length 'files'
+		let what = "the checksum of a file"
+		var cursor = CvCursor.over(try target.spanWithin(span, at: at, length: span.length - at, what: what))
+		names.push(try cursor.u32(bytes, what: what))
+		let size = try cursor.number(bytes, width: target.u8FieldBytes, what: what)
+		try cursor.skip(target.sum(size, b: 1), what: what)
+		at = cvAligned(try cursor.place() - span.start otherwise panic("objects: a checksum before what holds it"))
+	end 'files'
+	return names
+end 'cvFileNamesOf'
+
+// CvModule is what the symbols of one object, or of one module of a PDB, say of its unit: its name and the files its code
+// is of.
+type CvModule
+	var name as DebugNameID
+	var files as DebugFileIDs
+
+	static function make(name DebugNameID, consumes files DebugFileIDs) returns CvModule
+		return CvModule{name: name, files: files}
+	end 'make'
+end 'CvModule'
+
+// cvFileOf is the file of the model that a path of CodeView names. A relative one is kept as its parts, without those that
+// lead back from where it was compiled, so that it is the end of the absolute path that a linker makes of it.
+function cvFileOf(mutates types DebugTypes, path String) returns DebugFileID
+	if cvIsAbsolute(path) then return types.fileId(path)
+	var kept = ast.StringList.create(0)
+	for part in cvPartsOf(path) 'parts'
+		if kept.isEmpty() and (part == "." or part == "..") then continue 'parts'
+		kept.push(part.clone())
+	end 'parts'
+	return types.fileId(kept.joined(separator: "\\"))
+end 'cvFileOf'
+
+// cvPartEnd is where the part of a path that starts at a place ends, at a slash of either kind or at the path's end.
+function cvPartEnd(path String, at Count) returns Count
+	var past = at
+	while past < path.byteLength() 'bytes'
+		let byte = path.byteAt(past)
+		if byte == '/' or byte == '\\' then break 'bytes'
+		past = table.successor(past)
+	end 'bytes'
+	return past
+end 'cvPartEnd'
+
+// cvIsAbsolute is whether a path of Windows or of a cross compiler names its root: a drive, or a slash of either kind.
+function cvIsAbsolute(path String) returns bool
+	if path.startsWith("/") or path.startsWith("\\") then return true
+	return path.byteLength() > 1 and path.byteAt(1) == ':'
+end 'cvIsAbsolute'
+
+// cvPartsOf are the parts of a path between its slashes of either kind.
+function cvPartsOf(path String) returns ast.StringList
+	var parts = ast.StringList.create(0)
+	var at = 0 as Count
+	while at <= path.byteLength() 'parts'
+		let past = cvPartEnd(path, at: at)
+		parts.push(path.sliceBytes(at, endPos: past).clone())
+		at = table.successor(past)
+	end 'parts'
+	return parts
+end 'cvPartsOf'
+
+// CvRelativeTails are the relative files that records were written in, as a tree of their parts, the last first: a linker
+// makes the paths of a module absolute and leaves those of records as they were.
+type CvRelativeTails
+	// The node under a node by a part, keyed by both.
+	var children as table.StringMap with Count
+	// The file whose path ends at a node.
+	var ends as table.IntMap with DebugFileID
+
+	static function of(reader CodeViewReader, sources CvUdtSources) returns CvRelativeTails
+		var made = CvRelativeTails{children: table.StringMap.new(), ends: table.IntMap.new()}
+		for file in sources.files 'files'
+			let path = reader.types.fileText(file)
+			if not cvIsAbsolute(path) then made.add(cvPartsOf(path), file: file)
+		end 'files'
+		return made
+	end 'of'
+
+	function add(mutates self, parts ast.StringList, file DebugFileID)
+		var node = 0 as Count
+		var left = parts.count()
+		while left > 0 'parts'
+			left = table.predecessor(left)
+			let key = "{node}/{table.itemAt(parts, at: left)}"
+			if let found = try children.find(key) 'met'
+				node = children.valueAt(found)
+				continue 'parts'
+			end 'met'
+			node = table.successor(children.count())
+			children.insert(key, value: node)
+		end 'parts'
+		ends.insert(node, value: file)
+	end 'add'
+
+	// addTo adds to the files of a module the relative ones that one of its paths ends with.
+	function addTo(path String, mutates files DebugFileIDs, mutates listed table.IntMap with bool)
+		let parts = cvPartsOf(path)
+		var node = 0 as Count
+		var left = parts.count()
+		while left > 0 'parts'
+			left = table.predecessor(left)
+			let found = try children.find("{node}/{table.itemAt(parts, at: left)}") otherwise return
+			node = children.valueAt(found)
+			let held = try ends.find(node) otherwise continue 'parts'
+			cvListFile(ends.valueAt(held), files: files, listed: listed)
+		end 'parts'
+	end 'addTo'
+end 'CvRelativeTails'
+
+function cvListFile(file DebugFileID, mutates files DebugFileIDs, mutates listed table.IntMap with bool)
+	if listed.has(file as Count) then return
+	listed.insert(file as Count, value: true)
+	files.push(file)
+end 'cvListFile'
+
+// addCvUnit adds the unit of an object or a module, with the files of its code and those of records that they name.
+function addCvUnit(mutates reader CodeViewReader, module CvModule, tails CvRelativeTails, member Count) returns DebugUnitID
+	var sources = DebugFileIDs.create(0)
+	var listed = table.IntMap.new() as table.IntMap with bool
+	for file in module.files 'files'
+		cvListFile(file, files: sources, listed: listed)
+		tails.addTo(reader.types.fileText(file), files: sources, listed: listed)
+	end 'files'
+	reader.types.format = DebugFormat.codeview
+	return reader.types.addUnit(DebugUnit.make(module.name, member: member, sources: sources))
+end 'addCvUnit'
+
+// addCvProcedures adds the external functions that a span of records of symbols defines.
+function addCvProcedures(mutates reader CodeViewReader, context CvContext, bytes ByteArray, symbols CvSymbols, unit DebugUnitID, mutates budget NameBudget) throws target.FieldError
+	for symbol in symbols 'symbols'
+		if symbol.kind == cvGlobalProcedure or symbol.kind == cvGlobalProcedureById then try addCvProcedure(reader, context: context, bytes: bytes, symbol: symbol, unit: unit, budget: budget)
+	end 'symbols'
+end 'addCvProcedures'
+
+function addCvProcedure(mutates reader CodeViewReader, context CvContext, bytes ByteArray, symbol CvSymbol, unit DebugUnitID, mutates budget NameBudget) throws target.FieldError
+	var cursor = symbol.body.clone()
+	let start = cursor.place()
+	let what = "a function's symbol"
+	try cursor.skip(cvProcedureBeforeType, what: what)
+	var index = try cursor.u32(bytes, what: what)
+	// Where the body is, which nothing reads, and the flags.
+	try cursor.skip(7, what: what)
+	let name = try cursor.text(bytes, what: what, budget: budget)
+	if symbol.kind == cvGlobalProcedureById 'byId'
+		if index == cvNoType then return
+		let ids = context.ids()
+		let place = try ids.placeOf(index, at: start)
+		let leaf = try ids.leafAt(place)
+		// A function of a C++ class is no function of C.
+		if leaf == CvLeaf.memberFunctionId.rawValue as Count then return
+		var identified = try ids.named(index, leaf: CvLeaf.functionId, what: "a function's identifier", at: start)
+		_ = try identified.u32(ids.bytes, what: "a function's identifier")
+		index = try identified.u32(ids.bytes, what: "a function's identifier")
+	end 'byId'
+	if index == cvNoType then return
+	let typeId = try reader.typeOf(context, index: index, at: start)
+	let named = reader.types.nameId(name)
+	match reader.types.typeAt(typeId) 'form'
+		function(signature) then reader.types.addFunction(DebugFunction.make(named, signature: signature, unit: unit, place: DebugPlace.unplaced))
+		// The type of a function of a C++ class.
+		other then break
+		void or
+		base or
+		pointer or
+		array or
+		record or
+		enumeration or
+		typedef or
+		qualified then throw target.FieldError.impossible("the type of a function", at: start)
+	end 'form'
+end 'addCvProcedure'
