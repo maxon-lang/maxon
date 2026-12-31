@@ -2391,6 +2391,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 04:05:42 | b2c25245 | A sum that is read before the carry of its words is taken stays above its reader (#1217) | 542929 | 15722 | 11363 | 9931 | 24551360 | 2020.0 | 2111.6 | eric-pc x64-windows | unsettled, Lint +4.1% since 1a52e855, Instructions +1.20% | 5563 | 126143 | 5.4 | 1.6 | 1.0 | 32656 | — | 257350222893 (index 92.023949, per 1000 lines) |
 | 2026-12-31 04:29:55 | 896833e1 | A local that is not there, not bound or not placed is no LocalID (#723) | 543743 | 11025 | 11004 | 9761 | 24575296 | 2018.4 | 2113.0 | eric-pc x64-windows | Lint +4.5% since 1a52e855, Instructions +0.59% since af2ac9f9 | 5729 | 126232 | 9.8 | 4.1 | 0.4 | 32815 | — | 256144753573 (index 91.469444, per 1000 lines) |
 | 2026-12-31 04:51:35 | 179d0595 | waitscan is a command of maxon-dev, and selftest is gone | 543071 | 14205 | 12626 | 9267 | 24542336 | 2018.3 | 2111.6 | eric-pc x64-windows | busy machine | 5672 | 126244 | 3.8 | 5.5 | 1.1 | 33370 | — | 255957116921 (index 91.447319, 896833e1) |
+| 2026-12-31 05:07:10 | 8c9128bd | A test of the gate names waitscan's file where it is | 543071 | 10661 | 10692 | 9410 | 24542336 | 2044.4 | 2138.2 | eric-pc x64-windows | busy machine | 5544 | 126244 | 8.2 | 1.0 | 0.6 | 39565 | — | 255494628532 (index 91.270459, 896833e1) |
 
 ## Accepted rises
 
@@ -3953,6 +3954,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 04:05:42 | b2c25245 | eric-pc x64-windows | 6 | 50793812 | 11157.4 | 18421 | 1218.2 | 1.999 | 2.45 | 1.92 | — | 31377647 | 2.001 |
 | 2026-12-31 04:29:55 | 896833e1 | eric-pc x64-windows | 6 | 50802770 | 11167.2 | 17000 | 1224.8 | 1.999 | 2.04 | 1.82 | — | 31377647 | 2.001 |
 | 2026-12-31 04:51:35 | 179d0595 | eric-pc x64-windows | 6 | 50820494 | 11167.4 | 17140 | 1215.9 | 1.999 | 2.81 | 1.92 | — | 31376813 | 2.001 |
+| 2026-12-31 05:07:10 | 8c9128bd | eric-pc x64-windows | 6 | 50820494 | 11167.4 | 16718 | 1225.7 | 1.999 | 2.29 | 1.85 | — | 31376813 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
