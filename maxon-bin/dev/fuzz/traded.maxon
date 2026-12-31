@@ -1,0 +1,255 @@
+// The functions that swap two places they lend. Each swaps them through a helper that takes both `mutates`, an odd number of
+// times in a counted loop short enough that the unroller writes its turns out, beside one more lend to a helper that has a try,
+// and prints what its places hold after the loop beside what they have to. A compiler that takes a store that a swap ends in
+// for one that writes back what the place holds prints another value.
+
+// tradedSeedOffset keeps the draws of the program of swaps apart from those of the seed's other programs.
+let tradedSeedOffset = 2038074743 as Count
+
+// tradedSeedsIn is how many seeds take one such program.
+let tradedSeedsIn = 4 as Count
+
+// tradedElement is the element of the array that a swap takes, and tradedOtherElement the one that the lend beside it takes.
+let tradedElement = 1 as Count
+
+let tradedOtherElement = 2 as Count
+
+let tradedFewTurnsPercent = 50 as Count
+
+let tradedBesidePercent = 50 as Count
+
+// TradedPair is where the two places of a swap lie: a field of a record, an element of an array, a local, or two fields of a
+// record that a closure captured.
+enum TradedPair
+	fieldAndLocal
+	fields
+	elementAndLocal
+	elementAndField
+	locals
+	captured
+
+	function takesElement() returns bool
+		return self == TradedPair.elementAndLocal or self == TradedPair.elementAndField
+	end 'takesElement'
+
+	// one and other are the two places, each a part of what holds it: r a record, values an array, held a captured record.
+	function one() returns String
+		return match self 'pair'
+			fieldAndLocal or
+			fields gives "r.a"
+			elementAndLocal or
+			elementAndField gives "values.get({tradedElement})"
+			locals gives "kept"
+			captured gives "held.a"
+		end 'pair'
+	end 'one'
+
+	function other() returns String
+		return match self 'pair'
+			fieldAndLocal or
+			elementAndLocal or
+			locals gives "spare"
+			fields or
+			elementAndField gives "r.b"
+			captured gives "held.b"
+		end 'pair'
+	end 'other'
+end 'TradedPair'
+
+// TradedBeside is the place that the lend beside the swap takes.
+enum TradedBeside
+	field
+	local
+	element
+
+	function place() returns String
+		return match self 'beside'
+			field gives "r.c"
+			local gives "apart"
+			element gives "values.get({tradedOtherElement})"
+		end 'beside'
+	end 'place'
+end 'TradedBeside'
+
+// TradedText is one such function: the declarations it needs, and its own with those of its helpers. Its name calls it.
+type TradedText
+	var declarations as StringList
+	var functions as StringList
+	var name as String
+
+	static function make(consumes declarations StringList, consumes functions StringList, consumes name String) returns TradedText
+		return TradedText{declarations: declarations, functions: functions, name: name}
+	end 'make'
+end 'TradedText'
+
+// TradedDrawn are the numbers of one such function: what the two places hold, what the one beside them holds, what its lend
+// adds to it and what it holds where that sum is no number of its type, and the turns of the loop.
+type TradedDrawn
+	var first as NarrowValue
+	var second as NarrowValue
+	var third as NarrowValue
+	var by as NarrowValue
+	var fallback as NarrowValue
+	var turns as Count
+
+	static function of(mutates rng Rand, kind NarrowType) returns TradedDrawn
+		let first = tradedNumber(rng, kind: kind)
+		var second = tradedNumber(rng, kind: kind)
+		if second == first then second = kind.lowest() if first != kind.lowest() else kind.highest()
+		let third = tradedNumber(rng, kind: kind)
+		let by = tradedNumber(rng, kind: kind)
+		let fallback = tradedNumber(rng, kind: kind)
+		let turns = 3 as Count if rng.chance(tradedFewTurnsPercent) else 5 as Count
+		return TradedDrawn{first: first, second: second, third: third, by: by, fallback: fallback, turns: turns}
+	end 'of'
+
+	// added is what a place of kind holds after one lend beside the swap, where it held value.
+	function added(kind NarrowType, value NarrowValue) returns NarrowValue
+		let sum = try value + self.by otherwise panic("fuzz: a sum past a word")
+		if sum < kind.lowest() or sum > kind.highest() then return self.fallback
+		return sum
+	end 'added'
+end 'TradedDrawn'
+
+// tradedNumber is a number of kind at which a width or a sign changes, or an end of its range.
+function tradedNumber(mutates rng Rand, kind NarrowType) returns NarrowValue
+	var numbers = narrowBorders()
+	numbers = numbers.filter(function(value NarrowValue) gives value > kind.lowest() and value < kind.highest())
+	numbers.push(kind.lowest())
+	numbers.push(kind.highest())
+	return try numbers.get(rng.pick(numbers.count())) otherwise panic("fuzz: a number past the last")
+end 'tradedNumber'
+
+// tradedKind draws the type of the places of a function: an integer of any width.
+function tradedKind(mutates rng Rand) returns NarrowType
+	var kinds = NarrowType.allCases.clone()
+	kinds = kinds.filter(function(kind NarrowType) gives kind != NarrowType.flag)
+	return try kinds.get(rng.pick(kinds.count())) otherwise panic("fuzz: a type past the last")
+end 'tradedKind'
+
+// tradedFunction draws the function number of a program, whose places are of kind and lie as pair says.
+function tradedFunction(mutates rng Rand, kind NarrowType, pair TradedPair, number Count) returns TradedText
+	let of = kind.typeName()
+	let name = "traded{number}"
+	let record = "Traded{number}"
+	let swap = "tradedSwap{number}"
+	let bump = "tradedBump{number}"
+	let drawn = TradedDrawn.of(rng, kind: kind)
+	var members = ["{kwExport} {kwVar} a {kwAs} {of}", "{kwExport} {kwVar} b {kwAs} {of}", "{kwExport} {kwVar} c {kwAs} {of}", ""] as StringList
+	members.append(block("{kwStatic} {kwFunction} of(a {of}, b {of}, c {of}) {kwReturns} Self", label: "of", body: ["{kwReturn} Self{openBrace}a: a, b: b, c: c{closeBrace}"]))
+	var declarations = block("{kwType} {record}", label: record, body: members)
+	var functions = block("{kwFunction} {swap}({kwMutates} p {of}, {kwMutates} q {of})", label: swap, body: ["{kwLet} old = p", "p = q", "q = old"])
+	functions.push("")
+	functions.append(block("{kwFunction} {bump}({kwMutates} p {of}, by {of})", label: bump, body: ["p = {kwTry} p + by {kwOtherwise} {drawn.fallback}"]))
+	functions.push("")
+	var beside = TradedBeside.local
+	if pair != TradedPair.captured 'choose'
+		if rng.chance(tradedBesidePercent) then beside = TradedBeside.field
+		if pair.takesElement() and rng.chance(tradedBesidePercent) then beside = TradedBeside.element
+	end 'choose'
+	// What holds the places, and what each turn of the loop does with the two.
+	var body = StringList.create(0)
+	var turn = StringList.create(0)
+	if pair == TradedPair.captured 'closure'
+		let shows = "tradedShow{number}"
+		let does = "Traded{number}Does"
+		declarations.push("")
+		declarations.push("{kwTypealias} {does} = {kwFunction}() {kwReturns} String {kwMutates} {kwCaptures}")
+		functions.append(block("{kwFunction} {shows}({kwMutates} p {of}, {kwMutates} q {of}) {kwReturns} String", label: shows, body: ["{swap}(p, q: q)", "{kwReturn} \"{braced("p")} {braced("q")}\""]))
+		functions.push("")
+		body.push("{kwVar} held = {record}.of({drawn.first}, b: {drawn.second}, c: {drawn.third})")
+		body.push("{kwVar} swapping = ({kwFunction}() {kwReturns} String {kwGives} {shows}({pair.one()}, q: {pair.other()})) {kwAs} {does}")
+		body.push("{kwVar} shown = \"\"")
+		turn.push("shown = swapping()")
+	end 'closure' else 'placed'
+		turn.push("{swap}({pair.one()}, q: {pair.other()})")
+	end 'placed'
+	if pair == TradedPair.fieldAndLocal or pair == TradedPair.fields or pair == TradedPair.elementAndField or beside == TradedBeside.field then body.push("{kwVar} r = {record}.of({drawn.first}, b: {drawn.second}, c: {drawn.third})")
+	if pair == TradedPair.locals then body.push("{kwVar} kept = {drawn.first} {kwAs} {of}")
+	if pair.other() == "spare" then body.push("{kwVar} spare = {drawn.second} {kwAs} {of}")
+	if pair.takesElement() 'array'
+		let values = "Traded{number}Values"
+		let at = "tradedAt{number}"
+		declarations.push("")
+		declarations.push("{kwTypealias} {values} = Array {kwWith} {of}")
+		functions.append(block("{kwFunction} {at}(n ElementIndex) {kwReturns} ElementIndex", label: at, body: ["{kwReturn} n"]))
+		functions.push("")
+		body.push("{kwVar} values = {values} {kwFrom} [{drawn.third}, {drawn.first}, {drawn.third}]")
+	end 'array'
+	if beside == TradedBeside.local then body.push("{kwVar} apart = {drawn.third} {kwAs} {of}")
+	// The loop, with the lend beside the swap in each turn, ahead of the swap or behind it, and at times once before the loop.
+	let lend = "{bump}({beside.place()}, by: {drawn.by})"
+	var added = drawn.third
+	var lends = StringList.create(0)
+	if rng.chance(tradedBesidePercent) 'once'
+		lends.push(lend.clone())
+		added = drawn.added(kind, value: added)
+	end 'once'
+	if rng.chance(tradedBesidePercent) 'ahead'
+		var ahead = [lend.clone()] as StringList
+		ahead.append(turn)
+		turn = ahead
+	end 'ahead' else 'behind'
+		turn.push(lend.clone())
+	end 'behind'
+	for _ in 0 upto drawn.turns 'turns'
+		added = drawn.added(kind, value: added)
+	end 'turns'
+	lends.append(block("{kwFor} i {kwIn} 0 {kwUpto} {drawn.turns} 'turns'", label: "turns", body: turn))
+	if pair.takesElement() 'guarded'
+		body.append(block("{kwIf} {tradedOtherElement} < values.count() 'holds'", label: "holds", body: lends))
+	end 'guarded' else 'open'
+		body.append(lends)
+	end 'open'
+	// An odd number of swaps leaves each place what the other held.
+	var shown = StringList.create(0)
+	var wanted = "{drawn.second} {drawn.first}"
+	if pair == TradedPair.captured 'said'
+		shown.push(braced("shown"))
+	end 'said' else 'read'
+		shown.push(braced(tradedRead(pair.one(), number: number)))
+		shown.push(braced(tradedRead(pair.other(), number: number)))
+	end 'read'
+	shown.push(braced(tradedRead(beside.place(), number: number)))
+	wanted = "{wanted} {added}"
+	body.append(heldToLine(wanted, shown: [printedText(shown.joined(separator: " "))]))
+	functions.append(block("{kwFunction} {name}()", label: name, body: body))
+	functions.push("")
+	return TradedText.make(declarations, functions: functions, name: name)
+end 'tradedFunction'
+
+// tradedRead is the expression that reads a place of the function number after its loop, where an element is read at an index
+// that nothing is proven of.
+function tradedRead(place String, number Count) returns String
+	for element in [tradedElement, tradedOtherElement] 'elements'
+		if place == "values.get({element})" then return "(try values.get(tradedAt{number}({element})) otherwise panic(\"traded\"))"
+	end 'elements'
+	return place.clone()
+end 'tradedRead'
+
+// generateTraded is the program of swaps of a seed, on the seeds that take one: a function for each place a pair can lie.
+export function generateTraded(seed Count) returns GeneratedProgram throws Miss
+	var rng = Rand.new((seed mod maxWord) + tradedSeedOffset)
+	if rng.pick(tradedSeedsIn) != 0 then throw Miss.notFound
+	var declarations = StringList.create(0)
+	var functions = StringList.create(0)
+	var runs = StringList.create(0)
+	var declared = NarrowTypes.create(0)
+	for (number, pair) in TradedPair.allCases.clone().enumerated() 'pairs'
+		let kind = tradedKind(rng)
+		if not declared.contains(kind) 'new'
+			declared.push(kind)
+			declarations.push("{kwTypealias} {kind.typeName()} = int({kind.lowest()} {kwTo} {kind.highest()})")
+			declarations.push("")
+		end 'new'
+		let text = tradedFunction(rng, kind: kind, pair: pair, number: number as Count)
+		declarations.append(text.declarations.clone())
+		declarations.push("")
+		functions.append(text.functions.clone())
+		runs.push("{text.name}()")
+	end 'pairs'
+	runs.push("{kwReturn} 0")
+	declarations.append(functions)
+	declarations.append(block("{kwFunction} main() {kwReturns} ExitCode", label: "main", body: runs))
+	return GeneratedProgram.oneFile("{declarations.joined(separator: "\n")}\n")
+end 'generateTraded'
