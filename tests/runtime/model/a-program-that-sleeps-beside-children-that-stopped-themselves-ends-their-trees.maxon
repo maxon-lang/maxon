@@ -1,0 +1,56 @@
+// Each child stops itself while other threads of its process run, and the program then sleeps with nothing else of the run awake. A stopped
+// thread has written out what it stored before, on the machine model as on a processor, and the end of the tree kills it as it stands.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-harness: processors 2 3 4, steps 3159880
+// with: runtime/ends
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/members
+// with: runtime/modelcalls
+// with: runtime/rounds
+// with: runtime/runs
+// with: runtime/threads
+//> each of the 4 children stopped and was ended by its end
+
+let stopsItself = "stop"
+
+let invocationTokens = 2 as Count
+
+let childCount = 4 as Count
+
+// Against a hang alone.
+let stateWithinNanos = 60 * nanosPerSecond
+
+function main() returns ExitCode
+	if streq(ownArgument(verbArgument), right: stopsItself) 'child'
+		greenReady(greenSpawn(__Raw.codeAddress("yieldsForGood")))
+		greenSleep(20 * nanosPerMicro)
+		if failed(signalProcess(osProcessId(), signal: stopSignal)) then panic("the child was not stopped")
+		_ = yieldsForGood(noGreen)
+	end 'child'
+	let argv = bytesWithOwnBox()
+	token(argv, text: ownPath())
+	token(argv, text: stopsItself)
+	for _ in 0 upto childCount 'children'
+		let run = subprocessSpawnStreaming(programOf(argv), argv: argv, argc: invocationTokens, cwd: "", flags: 0, env: 0, envInherit: spawnEnvironmentParent)
+		if run == noHandle then panic("the child did not start")
+		// A look before the sleep would take longer than a processor holds a store.
+		greenSleep(10 * nanosPerMilli)
+		let pid = wordAt(wordAt(runWaitOf(run), offset: waitChildOffset), offset: openPidOffset)
+		if not lookUntil(UnsignalledState.stoppedNotOurs(pid), withinNanos: stateWithinNanos) then panic("the child did not stop")
+		if subprocessEndTree(run) != 0 then panic("the end left a part of the tree")
+		let answer = subprocessWaitExit(run, ms: noDeadline)
+		if answer != endWordOf(killSignal) then panic("the wait answered {answer}")
+		subprocessReleaseHandle(run)
+	end 'children'
+	dropBytes(argv)
+	print("each of the {childCount} children stopped and was ended by its end\n")
+	return 0
+end 'main'
+
+function yieldsForGood(g Count) returns Count
+	while true 'on'
+		greenYield()
+	end 'on'
+	return 0
+end 'yieldsForGood'

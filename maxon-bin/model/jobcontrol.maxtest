@@ -81,3 +81,20 @@ test 'a continue cancels an undelivered stop and only kill can end the stopped g
 	Expect.isTrue(child.step == ExitStep.stopping)
 	Expect.equal(child.status, expected: kill)
 end 'a continue cancels an undelivered stop and only kill can end the stopped group at once'
+
+test 'a stop empties the store buffer of every thread of its process and of no other'
+	var m = newRig()
+	holdsStores(m)
+	let pid = signalChild(m)
+	m.switchTo(worker)
+	let peer = placeOf(m.system.threads.count())
+	m.addThread(runner(table.successor(pid)), index: peer)
+	for thread in [mainThread, worker, peer] as ThreadIndexes 'stores'
+		write(m.memory, thread: thread, address: wordsPast(scratch, words: thread as Count), how: AccessClass.release)
+		Expect.isTrue(m.memory.stores.holdsOf(thread as Count))
+	end 'stores'
+	m.stopped(target.linuxSignalNumber("SIGSTOP"))
+	Expect.isFalse(m.memory.stores.holdsOf(worker as Count), message: "the thread that took the signal")
+	Expect.isFalse(m.memory.stores.holdsOf(peer as Count), message: "another thread of its process")
+	Expect.isTrue(m.memory.stores.holdsOf(mainThread as Count), message: "a thread of another process")
+end 'a stop empties the store buffer of every thread of its process and of no other'

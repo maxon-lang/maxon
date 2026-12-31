@@ -10597,7 +10597,7 @@ same routines and the same image.
   from there with plain stores that others may see too early.
 
   **What empties a thread's buffer** is a read-modify-write, a tally and a compare-exchange that fails among them; a signal's delivery;
-  the thread's end; a wait in the kernel; and a system call whose way through Linux is certain to run a locked instruction or an exchange
+  a stop of its process by a signal, before the parent hears of it; the thread's end; a wait in the kernel; and a system call whose way through Linux is certain to run a locked instruction or an exchange
   (the column `empties` of the table of system calls, read from Linux 6.18's x86-64 source). `syscall` and `sysret` empty nothing by themselves, so a call that only reads or
   returns early does not count: `clock_gettime`, `getpid`, `gettid`, `getpriority`, `getrandom`, `rt_sigprocmask`, `sigaltstack`,
   `setpriority`, `arch_prctl`, `rt_sigreturn`, `kill` and `tgkill` with the signal 0, and most calls that fail, but not one that makes or removes a name, which has locked the directory by then. `munmap`, `mprotect`, a
@@ -10610,7 +10610,7 @@ same routines and the same image.
   the one whose store is the oldest has all of its stores go out, as the switch that gave its processor away would. A thread that holds
   none still runs while that many hold, so it may find the stores of all of them yet to go out, which no machine shows of such a process.
   arm64 is not modelled: there a release store and a later acquiring load stay in order. What follows a finding (the dump that the
-  report asks for) holds none, and neither does a probe, which finds every thread waiting and so every buffer empty. A hold by a debugger
+  report asks for) holds none, and neither does a probe, which finds every thread waiting, stopped or ended and so every buffer empty. A hold by a debugger
   empties none, though the stop that it makes does natively, since a hold changes nothing of the run; its reads find memory
   as it is with every buffer empty.
 
