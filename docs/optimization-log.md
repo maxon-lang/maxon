@@ -3448,3 +3448,37 @@ Built from `9ea953d883` before vs after (`arm64-linux` ELF `PT_LOAD(PF_X)`):
 | `maxon-bin` | `stp d8..d15` / `ldp d8..d15` | 0 / 0 | 13 / 21 | +13 / +21 |
 
 x64 output is byte-for-byte unchanged (`tests/run/a-map-grows-and-splits-under-removals-at-every-size.maxon` on both `x64-windows` and `x64-linux`).
+
+### Result — 2026-12-31, the closing measurement of the string-keyed `Map` against Go (#82): what is left is the probe
+
+A measurement, not a change: maxon-lang/maxon#82's arms and hash rows on x64-linux, at main's 8d2984ad (before any change to how the compiler stores numbers in fewer bytes that lands after it). The host is a cloud machine of 4 cores (Xeon at 2.10 GHz, go1.27.5) with neighbours and no hardware counter, so no instruction is counted and only arms of one session are compared. ns per operation, the best of 30 interleaved rounds of 5 repeats in three sessions per tier (K in two of them, the `Count` rows' P in one). The arm64-macos rows could not be taken again: what this entry says holds for x64 alone, and the entries of 2026-12-11 stay the last reading of the M3.
+
+Two faults of the instrument went first. At `--tier=software` `benchrun maparms` took AES from Maxon's arms alone, so Go's map kept its AES hash; Go now runs with `GODEBUG=cpu.aes=off` there, as in `benchrun hash`. And `counts` has the arm **P** (its map made at its final size), without which the growth of a `Count` map could not be told from its insert.
+
+**Lookup, `String` keys**, G2 − Go:
+
+| term | 62,500 `aes` | 1,000 `aes` | 62,500 `software` | 1,000 `software` | home |
+|---|---:|---:|---:|---:|---|
+| G2 / Go / gap | 25.95 / 18.25 / 7.69 | 14.80 / 8.20 / 6.61 | 26.79 / 17.69 / 9.10 | 13.90 / 8.05 / 5.85 | |
+| the shared body (G2 − S2) | 0.04 (1%) | 0.14 (2%) | 0.21 (2%) | 0.02 (0%) | |
+| out of line (S2 − K) | 0.70 (9%) | 0.70 (11%) | 0.50 (5%) | 0.71 (12%) | #439, #120 |
+| Go finds the caller's own pointer (Go over copied keys − Go) | 1.01 (13%) | 1.22 (18%) | 1.11 (12%) | 1.57 (27%) | the Memory Model: each value has one owner (E3900) |
+| the String hash against `maphash.String` | −1.68 | −0.71 | −2.34 | −2.32 | Maxon is ahead |
+| the probe in the loop against Go's (the rest) | 7.61 (99%) | 5.26 (80%) | 9.62 (106%) | 5.87 (100%) | #635 |
+
+**Insert**, G2 − Go; a negative term is one where Maxon is ahead:
+
+| term | `String` 62,500 | `String` 1,000 | `Count` 62,500 | `Count` 1,000 | home |
+|---|---:|---:|---:|---:|---|
+| `aes`: G2 / Go / gap | 97.37 / 98.35 / −0.98 | 61.66 / 65.71 / −4.05 | 69.31 / 59.15 / 10.16 | 42.77 / 50.89 / −8.12 | |
+| growth beyond Go's ((S2 − P) − (Go − Go presized)) | −8.26 | −18.24 | −1.10 | −19.97 | |
+| the presized insert beyond Go's, less the key's clone and the hash | 7.22 | 11.47 | 10.73 | 10.43 | #635 |
+| `software`: G2 / Go / gap | 87.51 / 92.69 / −5.17 | 55.78 / 64.03 / −8.25 | 67.55 / 58.61 / 8.94 | 42.47 / 48.09 / −5.62 | |
+| growth beyond Go's | −19.98 | −20.97 | 0.17 (2%) | −17.09 | |
+| the presized insert beyond Go's, less the key's clone and the hash | 15.03 | 11.78 | 8.96 | 10.33 | #635 |
+
+Growth, the largest term of the M3's insert gap before #636, is no term here. `Count` lookup is 14.23 against 11.02 and 8.47 against 6.25 (`aes`), with the shared body within 0.1 ns of the copy: that gap is the probe too, which is spliced into its loop.
+
+**At 1,000,000 entries the terms are not split.** The lookup's loads miss the cache, and the best of one arm (S2, `aes`) moves from 52.9 to 86.5 ns between sessions, more than any term. What the rows do show is the order: `String` lookup 64.80 against 44.52, `String` insert 164.52 against 214.66, `Count` lookup 33.48 against 27.50, `Count` insert 112.64 against 91.40, where growth is 32.12 against Go's 49.49 and the presized insert 80.38 against 41.91 (#635).
+
+**The hash rows** (`benchrun hash --runs=9`, `docs/hash-benchmark-log.md`): at 1.02 or below on both tiers but `map-string-lookup` (1.79, 1.80) and `set-int-insert` (1.32, 1.37), whose terms are above, and at `aes` `string-16` (1.10), `string-64` (1.24) and `array-hash-16` (1.14).

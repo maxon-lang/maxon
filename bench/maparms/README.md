@@ -56,8 +56,9 @@ Run it from the repository's root once the compiler is built (`./tools/gate.sh b
 Windows the output is `bin\benchrun.exe`). `--arms` names the kinds to build and run (every one by default), and Go runs
 with any of them; without Go the Maxon arms run and the run says last that Go's was left out. Each process takes the best
 of `--repeats` repeats of each row, and the session the best of `--rounds` processes of each arm, interleaved. Every Maxon
-arm is built with `--hash-env`, so that `--tier` (`aes` or `software`) reaches it through `MAXON_HASH_TIER`. `--json` writes
-the ns per operation by arm and row.
+arm is built with `--hash-env`, so that `--tier` (`aes` or `software`) reaches it through `MAXON_HASH_TIER`; at `software`
+Go runs with `GODEBUG=cpu.aes=off`, as in `benchrun hash`, so both sides hash without AES. `--json` writes the ns per
+operation by arm and row.
 
 No figure is reported of a session that does not verify. Every run of every arm prints one clock line and every row that any
 arm printed, but those it has none of: a Maxon arm has its own program's rows and none of Go's `-presized` and `-copies`
