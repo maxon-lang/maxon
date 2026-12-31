@@ -136,3 +136,24 @@ test 'a refused removal counts as done where the entry is not there, and not for
 	if asFile then panic("a file is no entry")
 	if asDirectory then panic("a directory is no entry")
 end 'a refused removal counts as done where the entry is not there, and not for a file or a directory'
+
+#if os(Windows)
+	// A listing tells no kind of a mount point, so entries looks at a junction, and a refusal of that look is one of the listing:
+	// left out, the junction would leave the listing holding less than the directory does.
+	test 'entries refuses a directory holding a junction that it may not look at'
+		let root = try Directory.createTemporary("directory-unread-junction-*") otherwise panic("no temporary directory")
+		let link = root.join("unread")
+		try file.Link.createJunction(link, target: root.join("missing")) otherwise panic("no junction {link.path}")
+		tool("icacls", arguments: [link.path.clone(), "/L", "/deny", "*S-1-1-0:(S)"])
+		var refused = false
+		var listed = 0 as Count
+		if let entries = try Directory.entries(root) 'listed'
+			listed = entries.count()
+		end 'listed' else (e) 'refusal'
+			refused = e == DirectoryListError.accessDenied
+		end 'refusal'
+		tool("icacls", arguments: [link.path.clone(), "/L", "/reset"])
+		_ = Directory.removeTree(root)
+		if not refused then panic("a directory holding a junction that cannot be looked at was not refused as denied: it lists {listed} entries")
+	end 'entries refuses a directory holding a junction that it may not look at'
+#endif

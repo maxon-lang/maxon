@@ -148,7 +148,8 @@ extension Directory
 
 	/// Each entry of a directory with its kind, `.` and `..` left out, in the order the system gives. The kind is the entry's own, a
 	/// link's where it is one, as `File.linkMode` reads it, and comes from the directory itself where the system keeps it there, so
-	/// that a walk of a tree asks nothing of each file.
+	/// that a walk of a tree asks nothing of each file. Where the system does not, the entry is looked at: one gone by then is left
+	/// out, and one that may not be looked at refuses the whole listing, as `accessDenied` or `listFailed`.
 	///
 	/// `tellsPlain: true` asks for `DirectoryEntry.isPlain` too, which costs one more call into the system: for a program that then reads
 	/// the files.
@@ -167,8 +168,15 @@ extension Directory
 				entries.push(DirectoryEntry.make(name, kind: file.fileKindOf(try (kind - EntryKindZero) as Count otherwise panic("Directory.entries: a kind the runtime writes"))))
 				continue 'each'
 			end 'told'
-			// An entry that is gone by now is none of the directory's.
-			let mode = try File.linkMode(path.join(name)) otherwise continue 'each'
+			let mode = try File.linkMode(path.join(name)) otherwise (e) 'unread'
+				match e 'why'
+					// An entry that is gone by now is none of the directory's.
+					notFound then continue 'each'
+					accessDenied then throw DirectoryListError.accessDenied
+					busy or
+					failed then throw DirectoryListError.listFailed
+				end 'why'
+			end 'unread'
 			entries.push(DirectoryEntry.make(name, kind: mode.kind))
 		end 'each'
 		return entries

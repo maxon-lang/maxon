@@ -333,6 +333,43 @@ test 'an entry removed after its directory was listed is left out, and a link th
 	if danglingLink != "refused" then panic("a link that names nothing is {danglingLink}, not refused")
 end 'an entry removed after its directory was listed is left out, and a link that names nothing still refuses its listing'
 
+test 'an entry of a whole listing is taken at the kind the listing gave, and only one that may name another place is read'
+	let base = linkScratch("diskrecord-kinds")
+	let gone = base.join("Gone.maxon")
+	writtenFile(gone, text: "let a = 1\n")
+	let goneDirectory = base.join("goneDirectory")
+	table.madeDirectory(goneDirectory)
+	let goneLink = base.join("goneLink")
+	table.plantedLink(goneLink, target: goneDirectory)
+	let listed = try Directory.entries(base) otherwise panic("{base.path} cannot be listed")
+	table.removedLink(goneLink)
+	try File.delete(gone) otherwise panic("{gone.path} cannot be removed")
+	_ = Directory.removeTree(goneDirectory)
+	let names = namesListed(entriesOfKinds(base.path, listed: listed))
+	_ = Directory.removeTree(base)
+	if names.contains("goneLink") then panic("a link removed since its directory was listed is listed: '{names}'")
+	if not names.contains("Gone.maxon ") or not names.contains("goneDirectory ") then panic("an entry that names no other place was read again after its listing: '{names}'")
+end 'an entry of a whole listing is taken at the kind the listing gave, and only one that may name another place is read'
+
+test 'a listing of a directory holding a junction that may not be looked at is refused at the junction'
+	if not table.onWindows() then return
+	let base = linkScratch("diskrecord-unread-junction")
+	let link = base.join("unread")
+	table.plantedLink(link, target: base)
+	if not runAccessTool("icacls", windowsArguments: [link.path.clone(), "/L", "/deny", "*S-1-1-0:(S)"], chmodArguments: StringArray.create(0)) then panic("the look at {link.path} cannot be denied")
+	let listed = listEntries(base.path, names: EntryNames.every)
+	let reset = runAccessTool("icacls", windowsArguments: [link.path.clone(), "/L", "/reset"], chmodArguments: StringArray.create(0))
+	table.removedLink(link)
+	_ = Directory.removeTree(base)
+	if not reset then panic("the look at {link.path} cannot be given back")
+	let refusal = match consumes listed 'listed'
+		listed(found) panic("a directory holding a junction that may not be looked at lists {found.count()} entries")
+		unlistable(refused) gives refused
+	end 'listed'
+	if refusal.path != link.path then panic("the refusal names {refusal.path}, not {link.path}")
+	if refusal.reason != ListingFailure.accessDenied then panic("{link.path} is refused for another reason than accessDenied")
+end 'a listing of a directory holding a junction that may not be looked at is refused at the junction'
+
 function namedListingDigest(dir FilePath, name String) returns table.Digest
 	return try recordedListingNow(dir.path, names: EntryNames.named(name.clone())).digest.clone() otherwise panic("the directory {dir.path} cannot be listed")
 end 'namedListingDigest'

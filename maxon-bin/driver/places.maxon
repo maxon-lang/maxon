@@ -131,14 +131,15 @@ export function copySourceTree(from String, to String)
 	let target = try FilePath.from(to) otherwise panic("spec: {to} is no path")
 	try Directory.createAll(target) otherwise panic("spec: the directory {to} cannot be made")
 	let source = try FilePath.from(from) otherwise panic("spec: {from} is no path")
-	let listed = try Directory.list(source) otherwise panic("spec: the directory {from} cannot be listed")
+	let listed = try Directory.entries(source) otherwise panic("spec: the directory {from} cannot be listed")
 	for entry in listed 'entries'
-		let name = ast.lastComponent(entry.path).clone()
+		let name = entry.name.clone()
 		let full = FilePath.joinedSpelling(from, name: name)
-		if project.isDirectoryPath(full) 'directory'
+		let kind = project.namedKind(full, listed: entry.kind)
+		if kind == FileKind.directory 'directory'
 			if not project.isLeftOutDirectoryName(name) then copySourceTree(full, to: FilePath.joinedSpelling(to, name: name))
-		end 'directory' else if not project.isLeftOutFileName(name) and (name.endsWith(sourceExtension) or ast.endsWithMaxtest(name) or name == project.ignoreMarkerName) and not project.isSpecialFile(full) 'file'
-			let bytes = try File.readBinary(entry.clone()) otherwise panic("spec: {full} cannot be read")
+		end 'directory' else if not project.isLeftOutFileName(name) and (name.endsWith(sourceExtension) or ast.endsWithMaxtest(name) or name == project.ignoreMarkerName) and not project.isSpecialKind(kind) 'file'
+			let bytes = try File.readBinary(source.join(name)) otherwise panic("spec: {full} cannot be read")
 			let into = try FilePath.from(FilePath.joinedSpelling(to, name: name)) otherwise panic("spec: {to} is no path")
 			try File.writeBinary(into, content: bytes) otherwise panic("spec: the copy of {full} cannot be written")
 		end 'file'
@@ -150,14 +151,14 @@ function copyTree(from String, into String) throws CommandRefusal
 	let made = try FilePath.from(into) otherwise panic("test: {into} is not a path")
 	try Directory.createAll(made) otherwise panic("test: cannot make {into}")
 	let source = try FilePath.from(from) otherwise panic("test: {from} is not a path")
-	let listed = try Directory.list(source) otherwise throw CommandRefusal.refused("cannot read {from}: it cannot be listed")
+	let listed = try Directory.entries(source) otherwise throw CommandRefusal.refused("cannot read {from}: it cannot be listed")
 	for entry in listed 'entries'
-		let name = ast.lastComponent(entry.path).clone()
-		let held = FilePath.joinedSpelling(from, name: name)
-		let copied = FilePath.joinedSpelling(into, name: name)
-		if project.isDirectoryPath(held) 'directory'
+		let held = FilePath.joinedSpelling(from, name: entry.name)
+		let copied = FilePath.joinedSpelling(into, name: entry.name)
+		let kind = project.namedKind(held, listed: entry.kind)
+		if kind == FileKind.directory 'directory'
 			try copyTree(held, into: copied)
-		end 'directory' else if not project.isSpecialFile(held) 'file'
+		end 'directory' else if not project.isSpecialKind(kind) 'file'
 			let target = try FilePath.from(copied) otherwise panic("test: {copied} is not a path")
 			let text = try readGivenText(held)
 			try File.writeText(target, content: text) otherwise panic("test: cannot write {copied}")
