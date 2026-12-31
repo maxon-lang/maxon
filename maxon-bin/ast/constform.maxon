@@ -280,15 +280,16 @@ let unbound = 0 as Count
 // OwnTypes are none or one slot of types, which a walk has beside its module's.
 typealias OwnTypes = Array with TypeSlot
 
-// FormWalk is what the walk of a value knows. At check (whole false) it reads the module's own typing and what other
-// constants were given, and takes a literal factory's body and a field's default as assumed; whole, it reads every module's
-// typing and body, with bound the parameters of the literal factory being read; endless is whether it met an assumed constant
-// again; open are the values it is inside, a constant's, a field's default or the body of a factory; reads are those of its
-// answers that a target decides; and binding is that of the code it is in, by its place plus 1 in bindings, or unbound. What it
-// found of a value is kept in the binding, or in walked where that is unbound, so that a chain that
-// reads the one before twice is walked once a link; equal type arguments are one binding, which named finds. types holds the
-// types that the walk makes itself, of generic code read at the type arguments of a call: no type of them is part of what a
-// walk gives. used is which arguments each factory that the walk read reads.
+// FormWalk is what the walk of a value knows. At check (whole false) it reads the module's own typing and what other constants
+// were given, and takes a literal factory's body and a field's default as assumed; whole, it reads every module's typing and
+// body, with bound the parameters of the literal factory being read; endless is whether it met an assumed constant again; lost
+// is whether it met a value of a type that an error refused, which has no layout, and lostTypes finds those types; open are
+// the values it is inside, a constant's, a field's default or the body of a factory; reads are those of its answers that a
+// target decides; and binding is that of the code it is in, by its place plus 1 in bindings, or unbound. What it found of a
+// value is kept in the binding, or in walked where that is unbound, so that a chain that reads the one before twice is walked
+// once a link; equal type arguments are one binding, which named finds. types holds the types that the walk makes itself, of
+// generic code read at the type arguments of a call: no type of them is part of what a walk gives. used is which arguments
+// each factory that the walk read reads.
 export type FormWalk
 	var whole as bool
 	var bound as Arguments
@@ -301,9 +302,11 @@ export type FormWalk
 	var binding as Count
 	var types as OwnTypes
 	var used as UsedArguments
+	var lost as bool
+	var lostTypes as PartSearch
 
 	static function make(whole bool) returns FormWalk
-		return FormWalk{whole: whole, bound: Arguments.of(LocalIDList.create(0)), open: WalkedKeys.create(0), endless: false, walked: WalkedByKey.new(), reads: TargetReads.none(), bindings: Bindings.create(0), named: BindingsByName.new(), binding: unbound, types: OwnTypes.create(0), used: UsedArguments.create(0)}
+		return FormWalk{whole: whole, bound: Arguments.of(LocalIDList.create(0)), open: WalkedKeys.create(0), endless: false, walked: WalkedByKey.new(), reads: TargetReads.none(), bindings: Bindings.create(0), named: BindingsByName.new(), binding: unbound, types: OwnTypes.create(0), used: UsedArguments.create(0), lost: false, lostTypes: PartSearch.new()}
 	end 'make'
 
 	// enter goes on in code whose type parameters params stand for args, written in the code that the walk is in, and gives the
@@ -384,10 +387,11 @@ function typesOf(w FormWalk, ms ModuleState) returns borrowed TypeSlot
 end 'typesOf'
 
 // checkedForm is what the walk finds of e, the value of a constant of the module of ms, as the checker types it with typing,
-// adding to targetReads what a target decides of it.
-export function checkedForm(p Project, ms ModuleState, typing Typing, e NodeID, mutates targetReads TargetReads) returns Walked
+// adding to targetReads what a target decides of it. It misses where the value holds one of a type that an error refused.
+export function checkedForm(p Project, ms ModuleState, typing Typing, e NodeID, mutates targetReads TargetReads) returns Walked throws Miss
 	var w = FormWalk.make(false)
 	let walked = formOf(w, p: p, ms: ms, typing: typing, tree: ms.tree(), e: e)
+	if w.lost then throw Miss.notFound
 	targetReads.merge(w.reads)
 	return walked
 end 'checkedForm'
@@ -706,12 +710,24 @@ function boxWith(form ConstForm, part ConstForm) returns ConstForm
 	return ConstForm.box
 end 'boxWith'
 
+// isLost is whether the type t, which the walk read, names one that an error refused (failedType, TypeEntry.refused).
+function isLost(mutates w FormWalk, p Project, ms ModuleState, t TypeID) returns bool
+	var known = exchange(w.lostTypes, value: PartSearch.new())
+	let lost = known.reaches(typesOf(w, ms: ms), reads: p.types, t: t, sought: function(part TypeID) gives part == failedType or typeEntry(typesOf(w, ms: ms), reads: p.types, t: part).refused)
+	w.lostTypes = known
+	return lost
+end 'isLost'
+
 // formOf is what the walk finds of e, of the module whose tree and typing are given.
 function formOf(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, e NodeID) returns Walked
 	if e == 0 then return Walked.built()
 	let written = nodeType(typing, node: e)
 	if written == noType or boxedTo(typing, node: e) != noType or typing.rawReads.has(e as Count) then return Walked.built()
 	let ty = w.typeOf(p, ms: ms, t: written)
+	if ms.failedBefore and isLost(w, p: p, ms: ms, t: ty) 'lost'
+		w.lost = true
+		return Walked.built()
+	end 'lost'
 	let k = tree.kindOf(e)
 	if isNumberConstant(typesOf(w, ms: ms), reads: p.types, t: ty) then return Walked.built() if constantRuns(p, ms: ms, t: tree, typing: typing, e: e) else Walked.word()
 	if k == NodeKind.intLit or k == NodeKind.floatLit or k == NodeKind.boolLit then return Walked.word()

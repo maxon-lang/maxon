@@ -3470,7 +3470,8 @@ with the repair of E3071 (`check/fixes.maxon`, `unreachableFix`), which gives no
 After a check fails, only a compile that judges discarded results can lower functions for their effects.
 Verification records errors in function bodies in `ast.Typing.unsoundBodies`. The check before lowering
 (`ir.hasSoundBody`) follows the types, calls and stored defaults a body needs. A plain call needs the callee's
-signature. An expansion or generic instance also needs the body. A refusal in any of these inputs excludes
+signature. An expansion or generic instance also needs the body. A send or a post to a service also needs the hooks of the
+service's policies, its unrun bodies and its finish (`ir.serviceRunReachesRefused`). A refusal in any of these inputs excludes
 the caller from lowering. The effect of a function whose body did not pass the check remains unknown.
 The instance search (`ir.findSoundInstances`) runs separately for each eligible caller. If it discovers a
 refused implementation, the caller and the new instances the search found are left out. The original error
@@ -7402,7 +7403,8 @@ for the element; here the copy is the only change that keeps the meaning, since 
 says. How a constant is held is one decision, `ast.ConstForm` (built where it is read, a word, a box of the data, or
 assumed), made by one walk (`ast.checkedForm`) that the checker runs when it types each constant and keeps in
 `ConstValue.form`, so a module that reads another's constant knows it from that module's tables; lowering lays out a
-datum exactly where that form is a box (`ast.constantForm`), and its layout (`ir.datumValue`) decides nothing. A union held
+datum exactly where that form is a box (`ast.constantForm`), and its layout (`ir.datumValue`) decides nothing. A type that
+an error refused has no layout, so the walk misses at a value of one and the constant gets no value. A union held
 in no box is a word, its payload's or the word of its case (a niche, the String niche, the null form's 0), and a tagged
 word is a datum part that names the payload's box and adds the key, or holds the key alone. A field's
 default and a literal factory's body, typed later or in another module, are taken as known, and the constant's form is

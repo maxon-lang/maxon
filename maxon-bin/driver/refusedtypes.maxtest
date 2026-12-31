@@ -1,0 +1,74 @@
+// A program with a type that an error refused is refused for that error alone: no stage of the check lays out a value of the
+// type (ast.checkedForm), and a lint lowers no function that reaches it (ir.hasSoundBody).
+
+let refusedTypesMain = "\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let refusedTypesNumber = "export typealias Num = int(0 to 100)\n"
+
+let refusedTypesSlot = "\nexport union Slot\n\theld(thing Thing)\n\tlent\nend 'Slot'\n"
+
+// expectRefusedAlone holds the check and the lint of the project of main and, unless it is empty, the module lib to the errors
+// of codes.
+function expectRefusedAlone(use String, main String, codes String, lib String = "")
+	var made = TestDirectory.make("refusedtypes", of: use)
+	writeTestFile(made.root.join("main.maxon").path, text: "{refusedTypesNumber}{main}{refusedTypesMain}")
+	if lib != "" then writeTestFile(FilePath.joinedSpelling(made.madeBelow("lib"), name: "lib.maxon"), text: lib)
+	for tier in [diag.CodeTier.build, diag.CodeTier.lint] 'tiers'
+		var options = made.process.options(checkoutHome())
+		options.checkedTier = tier
+		let checked = checkedPath(made.path, options: options, shared: false, checks: Checks.first, lanes: CheckLanes.everyCore)
+		expectCodes("{use}, {tier}", errs: checked.errs, codes: codes)
+	end 'tiers'
+	made.ended()
+end 'expectRefusedAlone'
+
+// boxHolding is a record of a field s, written as field, and a number, whose factory takes params and gives s value.
+function boxHolding(field String, params String, value String) returns String
+	return "\ntype Box\n\texport var s {field}\n\texport var n as Num\n\n\tstatic function make({params}n Num) returns Self\n\t\treturn Self\{{value}n: n\}\n\tend 'make'\nend 'Box'\n"
+end 'boxHolding'
+
+test 'a constant that holds a value of a refused type is not laid out'
+	expectRefusedAlone("case", main: "{refusedTypesSlot}\nlet one = Slot.lent\n", codes: "E3011")
+	expectRefusedAlone("array", main: "{refusedTypesSlot}\ntypealias Slots = Array with Slot\n\nlet row = [Slot.lent, Slot.lent] as Slots\n", codes: "E3011")
+	expectRefusedAlone("tuple", main: "{refusedTypesSlot}\nlet pair = (Slot.lent, 2 as Num)\n", codes: "E3011")
+	expectRefusedAlone("record", main: "{refusedTypesSlot}{boxHolding("as Slot", params: "s Slot, ", value: "s: s, ")}\nlet one = Box.make(Slot.lent, n: 2)\n", codes: "E3011")
+	expectRefusedAlone("raw", main: "{refusedTypesSlot}\nenum Kind\n\tfirst = Slot.lent\nend 'Kind'\n", codes: "E3011")
+end 'a constant that holds a value of a refused type is not laid out'
+
+test 'a constant whose value alone names a refused type is not laid out'
+	let outer = "\ntype Outer\n\tvar n as Num\n\n\tstatic function make(s Slot, n Num) returns Self\n\t\treturn Self\{n: n\}\n\tend 'make'\n\n\tstatic let one = Outer.make(Slot.lent, n: 2)\nend 'Outer'\n"
+	expectRefusedAlone("argument", main: "{refusedTypesSlot}{outer}", codes: "E3011")
+end 'a constant whose value alone names a refused type is not laid out'
+
+test 'the default of a field of a refused type is not laid out'
+	expectRefusedAlone("default", main: "{refusedTypesSlot}{boxHolding("= Slot.lent", params: "", value: "")}", codes: "E3011")
+	expectRefusedAlone("defaultread", main: "{refusedTypesSlot}{boxHolding("= Slot.lent", params: "", value: "")}\nlet one = Box.make(2)\n", codes: "E3011")
+end 'the default of a field of a refused type is not laid out'
+
+test 'a constant of a type that another module declares and an error refused is not laid out'
+	let lib = "{refusedTypesNumber}{refusedTypesSlot}\nexport let one = Slot.lent\n"
+	expectRefusedAlone("imported", main: "\nlet two = lib.Slot.lent\n\nlet three = lib.one\n", codes: "E3011", lib: lib)
+end 'a constant of a type that another module declares and an error refused is not laid out'
+
+let soundStopHook = "\tfunction atStop(mutates self, message Store.Message) returns StopDecision\n\t\treturn StopDecision.run\n\tend 'atStop'\n"
+
+// storeWith is a service whose stop policy has the hook, with the members more, and a function that sends it a message.
+function storeWith(hook String, more String = "") returns String
+	return "\ntype Closing implements StopPolicy with Store.Message\n{hook}end 'Closing'\n\nservice Store has stopPolicy Closing\n\tstatic function create() returns Self\n\t\treturn Self\{\}\n\tend 'create'\n\n\texport function save(id Num)\n\t\tprint(\"\{id\}\\n\")\n\tend 'save'\n{more}end 'Store'\n\nfunction poke(s Store.handle)\n\ttry s.save(3) otherwise ignore\nend 'poke'\n\nfunction notify(s Store.handle) returns Timer\n\treturn Timer.notifyAfter(1, message: s.post(Store.Message.save(3)))\nend 'notify'\n"
+end 'storeWith'
+
+test 'a lint lowers no send to a service whose stop policy an error refused'
+	expectRefusedAlone("untyped", main: storeWith("\tfunction atStop(Message)\n\tend 'atStop'\n"), codes: "E2015")
+	expectRefusedAlone("unknown", main: storeWith("\tfunction atStop(mutates self, message Store.Message) returns Missing\n\t\treturn 1\n\tend 'atStop'\n"), codes: "E3011")
+	expectRefusedAlone("mismatched", main: storeWith("\tfunction atStop(mutates self, message Store.Message) returns bool\n\t\treturn true\n\tend 'atStop'\n"), codes: "E3016")
+end 'a lint lowers no send to a service whose stop policy an error refused'
+
+test 'a lint lowers no send to a service whose stop policy is asked about a message that an error refused'
+	expectRefusedAlone("message", main: storeWith(soundStopHook, more: "\n\texport function other(x Missing)\n\tend 'other'\n"), codes: "E3011")
+end 'a lint lowers no send to a service whose stop policy is asked about a message that an error refused'
+
+test 'a lint lowers no send to a service that sheds another message by a policy an error refused'
+	let sampler = "\ntype Sampler implements SheddingPolicy with Store.Message\n\tvar k as Num\n\n\tstatic function create() returns Self\n\t\treturn Self\{k: 0\}\n\tend 'create'\n\n\tstatic function admit(arrival Arrival, message Store.Message) returns Admission\n\t\treturn Admission.queue\n\tend 'admit'\n\n\tfunction shed(mutates self, pending Missing)\n\tend 'shed'\nend 'Sampler'\n"
+	let store = "\nservice Store has stopPolicy Drain\n\tvar sampler as Sampler\n\n\tstatic function create() returns Self\n\t\treturn Self\{sampler: Sampler.create()\}\n\tend 'create'\n\n\texport function save(id Num)\n\t\tprint(\"\{id\}\\n\")\n\tend 'save'\n\n\texport function sample(id Num) has backlogPolicy self.sampler\n\t\tprint(\"\{id\}\\n\")\n\tend 'sample'\nend 'Store'\n\nfunction poke(s Store.handle)\n\ttry s.save(3) otherwise ignore\nend 'poke'\n"
+	expectRefusedAlone("shed", main: "{sampler}{store}", codes: "E3011")
+end 'a lint lowers no send to a service that sheds another message by a policy an error refused'

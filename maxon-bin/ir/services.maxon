@@ -398,13 +398,62 @@ end 'requireSentLinears'
 // service that it spawns, or the handle or owner it is called on, and noType for any other call. A send through an interface
 // handle names no state: its stub does (noteFound).
 function actedOn(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, info ast.CallInfo, bindParams ast.TypeIDList, bindArgs ast.TypeIDList) returns ast.TypeID
-	if info.kind == ast.CallKind.callStatic and ast.isServiceFactory(ms.types, reads: p.types, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn)) then return exprType(p, module: module, node: site)
+	if spawnsService(p, ms: ms, info: info) then return exprType(p, module: module, node: site)
 	if info.receiverTy == ast.noType then return ast.noType
 	let recv = ast.substituteType(ms.types, reads: p.types, t: info.receiverTy, params: bindParams, args: bindArgs)
-	let origin = ast.originOf(ms.types, reads: p.types, t: recv)
-	if (origin != p.builtins.serviceOrigin and origin != p.builtins.serviceOwnerOrigin) or ast.isInterfaceHandle(ms.types, reads: p.types, t: recv) then return ast.noType
-	return info.receiverTy
+	return info.receiverTy if namesState(p, ms: ms, t: recv) else ast.noType
 end 'actedOn'
+
+// spawnsService is whether the call info is of a factory of a service.
+function spawnsService(p ast.Project, ms ast.ModuleState, info ast.CallInfo) returns bool
+	return info.kind == ast.CallKind.callStatic and ast.isServiceFactory(ms.types, reads: p.types, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn))
+end 'spawnsService'
+
+// namesState is whether t is a handle or an owner of a service that names the type of the service's state.
+function namesState(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	let origin = ast.originOf(ms.types, reads: p.types, t: t)
+	return (origin == p.builtins.serviceOrigin or origin == p.builtins.serviceOwnerOrigin) and not ast.isInterfaceHandle(ms.types, reads: p.types, t: t)
+end 'namesState'
+
+// serviceRunReachesRefused is whether what the call info runs besides the function it names, where it acts on a service or
+// spawns one, reaches a refused declaration: what noteServiceRuns finds the instances of, which a service that is not generic
+// runs as declared.
+function serviceRunReachesRefused(p ast.Project, ms ast.ModuleState, info ast.CallInfo, mutates walk BodyWalk, mutates reach RefusedReach) returns bool
+	let state = try calledState(p, ms: ms, info: info) otherwise return false
+	if info.kind == ast.CallKind.callSend and messageReachesRefused(p, ms: ms, handler: info.fn, walk: walk, reach: reach) then return true
+	if info.intrinsic == ast.Intrinsic.intrServicePost 'post'
+		let decl = ast.typeEntry(ms.types, reads: p.types, t: state).effectiveOrigin()
+		for handler in ast.postableMessages(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, voidTy: p.builtins.voidTy, decl: decl) 'handlers'
+			walk.need(handler)
+			if messageReachesRefused(p, ms: ms, handler: handler, walk: walk, reach: reach) then return true
+		end 'handlers'
+	end 'post'
+	match ast.endingOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, nt: state) 'ending'
+		dropped then return false
+		lacksFinish then return true
+		finished(finish) then walk.need(finish)
+	end 'ending'
+	return false
+end 'serviceRunReachesRefused'
+
+// calledState is the state type of the service that the call info spawns, or acts on through a handle or an owner. It misses
+// for any other call.
+function calledState(p ast.Project, ms ast.ModuleState, info ast.CallInfo) returns ast.TypeID throws Miss
+	if spawnsService(p, ms: ms, info: info) then return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).ownerTy
+	if info.receiverTy == ast.noType or not namesState(p, ms: ms, t: info.receiverTy) then throw Miss.notFound
+	return ast.serviceState(ms.types, reads: p.types, t: info.receiverTy)
+end 'calledState'
+
+// messageReachesRefused is whether what the start or the drop of the message handler runs besides it reaches a refused
+// declaration: the hooks of the policies of its service, each called through its policy's conformance, and its unrun body.
+function messageReachesRefused(p ast.Project, ms ast.ModuleState, handler ast.FuncID, mutates walk BodyWalk, mutates reach RefusedReach) returns bool
+	for hook in ast.sendPolicyHooks(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, handler: handler) 'hooks'
+		if reach.reaches(p, ms: ms, module: hook.home, t: hook.policy) then return true
+		walk.need(try ast.bodyMethod(p, ms: ms, t: hook.policy, name: hook.name) otherwise return true)
+	end 'hooks'
+	walk.need(try ast.unrunOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, kind: handler) otherwise return false)
+	return false
+end 'messageReachesRefused'
 
 // noteStateFinish notes the instance of the finish of the state type stateTy of a generic service, which the code that spawns,
 // stops or runs a message of the service calls or registers. The use at site has the state's type arguments by source.

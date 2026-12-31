@@ -37,6 +37,71 @@ export type TypesWalked
 	end 'follows'
 end 'TypesWalked'
 
+// pushDeclaredParts adds to parts the types that the type t names as it is written: an instance's arguments and the generic it
+// is an instance of, a declaration's fields and payloads. A walk of them expands no recursive type.
+function pushDeclaredParts(tt TypeSlot, reads TypeTable, t TypeID, mutates parts TypeIDList)
+	for arg in typeEntry(tt, reads: reads, t: t).typeArgs 'args'
+		parts.push(arg)
+	end 'args'
+	let origin = originOf(tt, reads: reads, t: t)
+	if t != origin 'instance'
+		parts.push(origin)
+		return
+	end 'instance'
+	for field in typeEntry(tt, reads: reads, t: t).fields 'fields'
+		parts.push(field.ty)
+	end 'fields'
+	for arm in typeEntry(tt, reads: reads, t: t).cases 'cases'
+		for field in arm.payload 'payload'
+			parts.push(field.ty)
+		end 'payload'
+	end 'cases'
+end 'pushDeclaredParts'
+
+// SoughtType is whether a type is one that a PartSearch looks for.
+export typealias SoughtType = function(TypeID) returns bool
+
+// PartSearch answers whether a type is, or names as it is written at any depth (pushDeclaredParts), one that a test finds. It
+// keeps each proven answer, so it is asked with one test, of types that no longer change.
+export type PartSearch
+	var found as TypeFlagMap
+
+	export static function new() returns Self
+		return Self{found: TypeFlagMap.new()}
+	end 'new'
+
+	export function reaches(mutates self, tt TypeSlot, reads TypeTable, t TypeID, sought SoughtType) returns bool
+		if let slot = try found.find(t as Count) 'held'
+			return found.valueAt(slot)
+		end 'held'
+		var walked = TypesWalked.new()
+		var parts = TypeIDList.create(0)
+		parts.push(t)
+		var next = 0 as Count
+		while next < parts.count() 'types'
+			let part = parts.get(next)
+			next = table.successor(next)
+			if part == noType or not walked.enters(part) then continue 'types'
+			if let partSlot = try found.find(part as Count) 'known'
+				if not found.valueAt(partSlot) then continue 'types'
+				found.insert(t as Count, value: true)
+				return true
+			end 'known'
+			if sought(part) 'sought'
+				found.insert(part as Count, value: true)
+				found.insert(t as Count, value: true)
+				return true
+			end 'sought'
+			pushDeclaredParts(tt, reads: reads, t: part, parts: parts)
+		end 'types'
+		// Only a walk that found none proves its parts clean, those of a cycle among them: all that each holds was walked.
+		for part in parts 'clean'
+			found.insert(part as Count, value: false)
+		end 'clean'
+		return false
+	end 'reaches'
+end 'PartSearch'
+
 // BindingsWalked are the interfaces that a walk of what an interface extends has entered, each with the types its associated
 // types stand for there, for a walk whose finding reads them; or the types that a walk of two types at once has entered, each with
 // the other's.
