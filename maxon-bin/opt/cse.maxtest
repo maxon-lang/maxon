@@ -205,7 +205,7 @@ test 'a keyed instruction hashes under the process seed, as the fold of what it 
 		if cse.computationHash(f, x: x) != fold.finish() then panic("the hash of instruction {k} is not the seeded fold of its parts")
 		fold = partsFold(cse, f: f, x: x)
 		fold.add(5 as Count)
-		let slotHash = cse.hashOf(f, x: x, v: 5)
+		let slotHash = cse.hashOf(f, x: x, reading: Reading.computation, v: 5)
 		if slotHash != fold.finish() then panic("the slot hash of instruction {k} is not the seeded fold of its parts and its version")
 		if slotHash > 4294967295 then panic("the slot hash of instruction {k} does not fit 32 bits")
 		checked = try checked + 1 otherwise panic("a count past a word")
@@ -589,3 +589,630 @@ test 'a branch back to the entry says nothing of its condition there, which the 
 	_ = eliminated(f)
 	if f.blockAt(0).term.kind != ir.TermKind.termBranch then panic("the loop never ends")
 end 'a branch back to the entry says nothing of its condition there, which the function starts at too'
+
+// Spelling is the operation that reads a field.
+enum Spelling
+	byBox
+	byAddress
+end 'Spelling'
+
+// loadsField is the field offset bytes into obj, read in block as by spells it, into a register of the kind.
+function loadsField(mutates s TwoWords, block ir.BlockID, obj ir.Reg, offset Count, at ir.Placed = ir.rawAccess(), by Spelling = Spelling.byBox, kind ir.IrKind = ir.IrKind.kindScalar) returns ir.Reg
+	let read = match by 'by'
+		byBox gives ir.newLoadField(s.b.b.f.newReg(kind), obj: obj, offset: offset, place: at)
+		byAddress gives ir.newLoadAt(s.b.b.f.newReg(kind), addr: fieldAddress(s, block: block, obj: obj, offset: offset), filled: false, place: at)
+	end 'by'
+	let word = read.dst
+	s.b.b.emit(block, i: read)
+	return word
+end 'loadsField'
+
+function fieldAddress(mutates s TwoWords, block ir.BlockID, obj ir.Reg, offset Count) returns ir.Reg
+	let address = s.b.b.f.newReg(ir.IrKind.kindScalar)
+	s.b.b.emit(block, i: ir.newFieldAddr(address, obj: obj, offset: offset, place: ir.rawAccess()))
+	return address
+end 'fieldAddress'
+
+function storesField(mutates s TwoWords, block ir.BlockID, obj ir.Reg, offset Count, src ir.Reg, at ir.Placed = ir.rawAccess())
+	s.b.b.emit(block, i: ir.newStoreField(obj, offset: offset, src: src, borrow: false, place: at))
+end 'storesField'
+
+// returnsReads ends block with the return of the sum of left and right, which it gives.
+function returnsReads(mutates s TwoWords, block ir.BlockID, left ir.Reg, right ir.Reg) returns ir.Reg
+	let sum = s.b.bin(block, op: ir.BinOp.binAdd, left: left, right: right, fail: ir.noBlock)
+	s.b.b.terminate(block, t: ir.newRet(sum))
+	return sum
+end 'returnsReads'
+
+// expectSumOf holds the function of s, once the pass ran on it, to adding wantLeft and wantRight in sum, and gives it.
+function expectSumOf(label String, consumes s TwoWords, sum ir.Reg, wantLeft ir.Reg, wantRight ir.Reg) returns ir.IrFunction
+	var ending = s
+	var f = ending.b.b.finish()
+	_ = eliminated(f)
+	let total = instrOf(f, r: sum)
+	if ir.binLeft(total) != wantLeft or ir.binRight(total) != wantRight then panic("{label}: the reads are %{ir.binLeft(total)} and %{ir.binRight(total)}, not %{wantLeft} and %{wantRight}")
+	return f
+end 'expectSumOf'
+
+// expectReadAs holds the function of s, which reads first and second last, to reading them as wantFirst and wantSecond.
+function expectReadAs(label String, consumes s TwoWords, first ir.Reg, second ir.Reg, wantFirst ir.Reg, wantSecond ir.Reg)
+	var ending = s
+	let sum = returnsReads(ending, block: ending.entry, left: first, right: second)
+	_ = expectSumOf(label, s: ending, sum: sum, wantLeft: wantFirst, wantRight: wantSecond)
+end 'expectReadAs'
+
+// expectStand holds the function of s to reading first and second last, as it was built.
+function expectStand(label String, consumes s TwoWords, first ir.Reg, second ir.Reg)
+	expectReadAs(label, s: s, first: first, second: second, wantFirst: first, wantSecond: second)
+end 'expectStand'
+
+// fieldRead is a field of the box s.x, read in the entry of s, and fieldWrite stores one there.
+function fieldRead(mutates s TwoWords, offset Count, at ir.Placed = ir.rawAccess(), by Spelling = Spelling.byBox, kind ir.IrKind = ir.IrKind.kindScalar) returns ir.Reg
+	let (entry, x) = (s.entry, s.x)
+	return loadsField(s, block: entry, obj: x, offset: offset, at: at, by: by, kind: kind)
+end 'fieldRead'
+
+function fieldWrite(mutates s TwoWords, offset Count, src ir.Reg, at ir.Placed = ir.rawAccess())
+	let (entry, x) = (s.entry, s.x)
+	storesField(s, block: entry, obj: x, offset: offset, src: src, at: at)
+end 'fieldWrite'
+
+// storesThrough stores src at address in the entry of s.
+function storesThrough(mutates s TwoWords, address ir.Reg, src ir.Reg)
+	storesField(s, block: s.entry, obj: address, offset: 0, src: src)
+end 'storesThrough'
+
+// elementAt is the element at index of the elements at s.x, read in the entry of s.
+function elementAt(mutates s TwoWords, index ir.Reg) returns ir.Reg
+	return s.b.wordElement(s.entry, data: s.x, index: index, place: ir.rawPlace)
+end 'elementAt'
+
+// strideAddress is the address of the element of stride bytes at index plus disp of the elements at s.x, made in the entry of s.
+function strideAddress(mutates s TwoWords, index ir.Reg, stride Count = ir.wordBytes, disp ir.Word = ir.noDisplacement) returns ir.Reg
+	let address = s.b.b.f.newReg(ir.IrKind.kindScalar)
+	s.b.b.emit(s.entry, i: ir.newElemAddrAt(address, data: s.x, index: index, stride: stride, disp: disp, units: false))
+	return address
+end 'strideAddress'
+
+// writer is a function that may write through the address it is given.
+let writer = 1 as ast.FuncID
+
+test 'a field read after its store is the register stored, however each spells the field'
+	var p = ir.irProject()
+	for by in Spelling.allCases 'by'
+		var s = TwoWords.start(p)
+		fieldWrite(s, offset: 8, src: s.y)
+		let read = fieldRead(s, offset: 8, by: by)
+		let (x, y) = (s.x, s.y)
+		expectReadAs(by.name, s: s, first: read, second: x, wantFirst: y, wantSecond: x)
+	end 'by'
+end 'a field read after its store is the register stored, however each spells the field'
+
+test 'a read past stores of other fields of its box is the earlier read, and a store of a byte that it reads ends it'
+	var p = ir.irProject()
+	for apart in [true, false] 'apart'
+		var s = TwoWords.start(p)
+		let first = fieldRead(s, offset: 8)
+		fieldWrite(s, offset: 0, src: s.y)
+		fieldWrite(s, offset: 16 if apart else 12, src: s.y)
+		let second = fieldRead(s, offset: 8)
+		expectReadAs("apart {apart}", s: s, first: first, second: second, wantFirst: first, wantSecond: first if apart else second)
+	end 'apart'
+end 'a read past stores of other fields of its box is the earlier read, and a store of a byte that it reads ends it'
+
+test 'a store through another address ends what is known of a field'
+	var p = ir.irProject()
+	var s = TwoWords.start(p)
+	fieldWrite(s, offset: 8, src: s.y)
+	storesThrough(s, address: s.y, src: s.x)
+	let read = fieldRead(s, offset: 8)
+	let x = s.x
+	expectStand("a store at y", s: s, first: read, second: x)
+end 'a store through another address ends what is known of a field'
+
+test 'a call ends what a store before it says of its field'
+	var p = ir.irProject()
+	var s = TwoWords.start(p)
+	fieldWrite(s, offset: 8, src: s.y)
+	emitWordCall(s.b, block: s.entry, callee: writer, args: ir.regs1(s.x))
+	let read = fieldRead(s, offset: 8)
+	let x = s.x
+	expectStand("a call", s: s, first: read, second: x)
+end 'a call ends what a store before it says of its field'
+
+test 'a narrow store gives its register to a read of the same bits of a typed place alone'
+	var p = ir.irProject()
+	let signedByte = ir.scalarPlaced(1, signed: true)
+	let byte = ir.scalarPlaced(1)
+	let rawByte = ir.rawScalar(1)
+	let stores = [signedByte, signedByte, signedByte, rawByte]
+	let reads = [signedByte, byte, ir.rawAccess(), rawByte]
+	for i in 0 upto stores.count() 'accesses'
+		var s = TwoWords.start(p)
+		_ = s.b.b.placeNumber(ir.StoragePlace.make(ir.StoragePlaceKind.part, owner: p.builtins.countTy, holding: ast.HoldingKind.word))
+		fieldWrite(s, offset: 8, src: s.y, at: table.itemAt(stores, at: i))
+		let read = fieldRead(s, offset: 8, at: table.itemAt(reads, at: i))
+		let (x, y) = (s.x, s.y)
+		expectReadAs("access {i}", s: s, first: read, second: x, wantFirst: y if i == 0 else read, wantSecond: x)
+	end 'accesses'
+end 'a narrow store gives its register to a read of the same bits of a typed place alone'
+
+test 'a store of an element answers a read at its index alone'
+	var p = ir.irProject()
+	for same in [true, false] 'same'
+		var s = TwoWords.start(p)
+		let other = loadsField(s, block: s.entry, obj: s.y, offset: 0)
+		let index = s.y
+		let address = strideAddress(s, index: index)
+		let before = elementAt(s, index: other)
+		s.b.b.emit(s.entry, i: ir.newStoreAt(address, src: other, place: ir.rawAccess()))
+		let read = elementAt(s, index: index if same else other)
+		expectReadAs("same {same}", s: s, first: before, second: read, wantFirst: before, wantSecond: other if same else read)
+	end 'same'
+end 'a store of an element answers a read at its index alone'
+
+test 'a store of an element at an index register ends a read at a constant index, and one at a constant index a read at a register'
+	var p = ir.irProject()
+	for storesFixed in [true, false] 'storesFixed'
+		var s = TwoWords.start(p)
+		let fixed = s.b.konst(s.entry, value: 1)
+		let index = s.y
+		let read = index if storesFixed else fixed
+		let address = strideAddress(s, index: fixed if storesFixed else index)
+		let first = elementAt(s, index: read)
+		storesThrough(s, address: address, src: first)
+		let second = elementAt(s, index: read)
+		expectStand("a store at a constant index {storesFixed}", s: s, first: first, second: second)
+	end 'storesFixed'
+end 'a store of an element at an index register ends a read at a constant index, and one at a constant index a read at a register'
+
+// PartRead is the read of a part of an element, against a store of the 8 bytes from the fourth on of the element at the same index.
+enum PartRead
+	same
+	// sameFromBefore finds the bytes stored from the element before.
+	sameFromBefore
+	next
+	inside
+	overlapping
+	otherStride
+end 'PartRead'
+
+test 'a store of a part of an element of any stride answers a read of the part, and leaves the other parts and the next element'
+	var p = ir.irProject()
+	for stride in [12 as Count, 24 as Count] 'stride'
+		for fixed in [true, false] 'fixed'
+			for part in PartRead.allCases 'part'
+				var s = TwoWords.start(p)
+				let index = s.b.konst(s.entry, value: 5) if fixed else s.y
+				let stored = loadsField(s, block: s.entry, obj: s.y, offset: 0)
+				let (disp, offset, step) = match part 'spelled'
+					same gives (0 as ir.Word, 4 as Count, stride)
+					sameFromBefore gives (-1 as ir.Word, stride + 4, stride)
+					next gives (1 as ir.Word, 4 as Count, stride)
+					inside or
+					overlapping gives (0 as ir.Word, 0 as Count, stride)
+					otherStride gives (0 as ir.Word, 4 as Count, 36 - stride)
+				end 'spelled'
+				let at = ir.rawScalar(4) if part == PartRead.inside else ir.rawAccess()
+				let from = strideAddress(s, index: index, stride: step, disp: disp)
+				let into = strideAddress(s, index: index, stride: stride)
+				let first = loadsField(s, block: s.entry, obj: from, offset: offset, at: at)
+				storesField(s, block: s.entry, obj: into, offset: 4, src: stored)
+				let second = loadsField(s, block: s.entry, obj: from, offset: offset, at: at)
+				let want = match part 'want'
+					same or
+					sameFromBefore gives stored
+					next or
+					inside gives first
+					overlapping gives second
+					// At a constant index the bytes of both are known, and they are apart.
+					otherStride gives first if fixed else second
+				end 'want'
+				expectReadAs("{part.name}, stride {stride}, a constant index {fixed}", s: s, first: first, second: second, wantFirst: first, wantSecond: want)
+			end 'part'
+		end 'fixed'
+	end 'stride'
+end 'a store of a part of an element of any stride answers a read of the part, and leaves the other parts and the next element'
+
+test 'a field stored on one arm of a branch is read again after it'
+	var p = ir.irProject()
+	var s = TwoWords.start(p)
+	let storing = s.b.block()
+	let joined = s.b.block()
+	let first = fieldRead(s, offset: 8)
+	s.b.branchWith(s.entry, cond: s.y, ifTrue: storing, trueArgs: ir.RegList.create(0), ifFalse: joined, falseArgs: ir.RegList.create(0))
+	storesField(s, block: storing, obj: s.x, offset: 8, src: s.y)
+	s.b.jumpTo(storing, target: joined, args: ir.RegList.create(0))
+	let second = loadsField(s, block: joined, obj: s.x, offset: 8)
+	let sum = returnsReads(s, block: joined, left: first, right: second)
+	_ = expectSumOf("after the join", s: s, sum: sum, wantLeft: first, wantRight: second)
+end 'a field stored on one arm of a branch is read again after it'
+
+test 'a field that a loop stores is read again at the start of each turn'
+	var p = ir.irProject()
+	var s = TwoWords.start(p)
+	let turn = s.b.block()
+	let done = s.b.block()
+	fieldWrite(s, offset: 8, src: s.y)
+	s.b.jumpTo(s.entry, target: turn, args: ir.RegList.create(0))
+	let read = loadsField(s, block: turn, obj: s.x, offset: 8)
+	let next = s.b.bin(turn, op: ir.BinOp.binAdd, left: read, right: s.y, fail: ir.noBlock)
+	storesField(s, block: turn, obj: s.x, offset: 8, src: next)
+	let again = loadsField(s, block: turn, obj: s.x, offset: 8)
+	s.b.branchWith(turn, cond: again, ifTrue: turn, trueArgs: ir.RegList.create(0), ifFalse: done, falseArgs: ir.RegList.create(0))
+	s.b.b.terminate(done, t: ir.newRet(s.y))
+	var f = s.b.b.finish()
+	_ = eliminated(f)
+	if ir.binLeft(instrOf(f, r: next)) != read then panic("the turn starts with a value of before the loop")
+	if ir.branchCond(f.blockAt(1).term) != next then panic("the read after the store of the turn is %{ir.branchCond(f.blockAt(1).term)}")
+end 'a field that a loop stores is read again at the start of each turn'
+
+test 'a store back of a field goes, past a check and past stores of other fields too, and leaves what is known of the box'
+	var p = ir.irProject()
+	for apart in [true, false] 'apart'
+		var s = TwoWords.start(p)
+		let after = s.b.block()
+		let other = fieldRead(s, offset: 24)
+		let word = fieldRead(s, offset: 8)
+		let sum = sumsChecked(s.b.b, block: s.entry, left: word, right: s.y, unsigned: true, checked: true)
+		fieldWrite(s, offset: 0 if apart else 4, src: sum)
+		fieldWrite(s, offset: 8, src: word)
+		s.b.jumpTo(s.entry, target: after, args: ir.RegList.create(0))
+		let again = loadsField(s, block: after, obj: s.x, offset: 24)
+		let total = returnsReads(s, block: after, left: other, right: again)
+		let f = expectSumOf("apart {apart}", s: s, sum: total, wantLeft: other, wantRight: other)
+		let stores = countOps(f, op: ir.Opcode.opStoreField)
+		if stores != (1 if apart else 2) then panic("apart {apart}: {stores} stores stand")
+	end 'apart'
+end 'a store back of a field goes, past a check and past stores of other fields too, and leaves what is known of the box'
+
+test 'a field stored twice with one value is stored once'
+	var p = ir.irProject()
+	var s = TwoWords.start(p)
+	fieldWrite(s, offset: 8, src: s.y)
+	fieldWrite(s, offset: 8, src: s.y)
+	fieldWrite(s, offset: 8, src: s.x)
+	s.returnsSum(s.x, right: s.y)
+	var f = s.b.b.finish()
+	_ = eliminated(f)
+	let stores = countOps(f, op: ir.Opcode.opStoreField)
+	if stores != 2 then panic("{stores} stores stand, not 2")
+end 'a field stored twice with one value is stored once'
+
+// Holder is where a word lies that says where a value lies, in a test of the reads around a store into that value.
+enum Holder
+	// box is a typed place that holds a box, and words that of a variable whose record of words lies elsewhere.
+	box
+	words
+	// area is a slot that holds the address of an area of the frame, and ownBox one that holds a box, whose address a call took.
+	area
+	ownBox
+end 'Holder'
+
+// held is how a typed place holds a value: the access of its word, the first place that s makes.
+function held(mutates s TwoWords, p ast.Project, kind ir.StoragePlaceKind, holding ast.HoldingKind) returns ir.Placed
+	return ir.rawAccess() or ir.placedAt(s.b.b.placeNumber(ir.StoragePlace.make(kind, owner: p.builtins.countTy, holding: holding)), access: 0)
+end 'held'
+
+// readsHolder is the word of the holder, read in the entry of s: at s.x, or in slot.
+function readsHolder(mutates s TwoWords, p ast.Project, by Holder, slot Count) returns ir.Reg
+	if by == Holder.area or by == Holder.ownBox then return loadsSlot(s, slot: slot)
+	let isBox = by == Holder.box
+	let at = held(s, p: p, kind: ir.StoragePlaceKind.part if isBox else ir.StoragePlaceKind.whole, holding: ast.HoldingKind.box if isBox else ast.HoldingKind.address)
+	return fieldRead(s, offset: 0, at: at, by: Spelling.byAddress, kind: ir.IrKind.kindManaged if isBox else ir.IrKind.kindScalar)
+end 'readsHolder'
+
+function loadsSlot(mutates s TwoWords, slot Count) returns ir.Reg
+	let word = s.b.b.f.newReg(s.b.b.f.slotAt(slot))
+	s.b.b.emit(s.entry, i: ir.newLoadSlot(word, slot: slot))
+	return word
+end 'loadsSlot'
+
+function slotAddress(mutates s TwoWords, slot Count) returns ir.Reg
+	let address = s.b.b.f.newReg(ir.IrKind.kindScalar)
+	s.b.b.emit(s.entry, i: ir.newSlotAddr(address, slot: slot))
+	return address
+end 'slotAddress'
+
+// lentSlot is a slot whose address a call takes, which may write it. An area's address is in it first.
+function lentSlot(mutates s TwoWords, by Holder) returns Count
+	var slot = 0 as Count
+	if by == Holder.area 'area'
+		let area = s.b.b.f.newReg(ir.IrKind.kindScalar)
+		s.b.b.emit(s.entry, i: ir.newFrameArea(area, bytes: 16, box: 0))
+		slot = slotOf(s.b.b, block: s.entry, src: area)
+	end 'area' else 'empty'
+		slot = s.b.b.f.newSlot(ir.IrKind.kindManaged if by == Holder.ownBox else ir.IrKind.kindScalar)
+	end 'empty'
+	let address = slotAddress(s, slot: slot)
+	emitWordCall(s.b, block: s.entry, callee: writer, args: ir.regs1(address))
+	return slot
+end 'lentSlot'
+
+// slotOf is a new slot that block stores the word src in.
+function slotOf(mutates b ir.Builder, block ir.BlockID, src ir.Reg) returns Count
+	let slot = b.f.newSlot(ir.IrKind.kindScalar)
+	b.emit(block, i: ir.newStoreSlot(slot, src: src, borrow: false))
+	return slot
+end 'slotOf'
+
+// readsAround is the word of the holder read before and after a store of s.y offset bytes into the value it says.
+function readsAround(mutates s TwoWords, p ast.Project, by Holder, slot Count, offset Count) returns (ir.Reg, ir.Reg)
+	let first = readsHolder(s, p: p, by: by, slot: slot)
+	storesField(s, block: s.entry, obj: first, offset: offset, src: s.y)
+	let again = readsHolder(s, p: p, by: by, slot: slot)
+	return (first, again)
+end 'readsAround'
+
+// ownedBox is the box that a typed place offset bytes into obj holds, read in the entry of s.
+function ownedBox(mutates s TwoWords, p ast.Project, obj ir.Reg, offset Count) returns ir.Reg
+	let owns = held(s, p: p, kind: ir.StoragePlaceKind.part, holding: ast.HoldingKind.box)
+	return loadsField(s, block: s.entry, obj: obj, offset: offset, at: owns, kind: ir.IrKind.kindManaged)
+end 'ownedBox'
+
+test 'the word that says where a value lies is read once around a store into the value, and the value s field is the register stored'
+	var p = ir.irProject()
+	for by in Holder.allCases 'by'
+		var s = TwoWords.start(p)
+		let slot = lentSlot(s, by: by)
+		let (first, again) = readsAround(s, p: p, by: by, slot: slot, offset: 8)
+		let field = loadsField(s, block: s.entry, obj: again, offset: 8)
+		let y = s.y
+		expectReadAs(by.name, s: s, first: again, second: field, wantFirst: first, wantSecond: y)
+	end 'by'
+end 'the word that says where a value lies is read once around a store into the value, and the value s field is the register stored'
+
+test 'the place of a box and a field of the box are read once around a store into a box that the field holds'
+	var p = ir.irProject()
+	var s = TwoWords.start(p)
+	let x = s.x
+	let outer = ownedBox(s, p: p, obj: x, offset: 0)
+	let inner = ownedBox(s, p: p, obj: outer, offset: 8)
+	storesThrough(s, address: inner, src: s.y)
+	let outerAgain = ownedBox(s, p: p, obj: x, offset: 0)
+	let innerAgain = ownedBox(s, p: p, obj: outerAgain, offset: 8)
+	expectReadAs("a box in a box", s: s, first: outerAgain, second: innerAgain, wantFirst: outer, wantSecond: inner)
+end 'the place of a box and a field of the box are read once around a store into a box that the field holds'
+
+test 'a store of a word leaves what is known of the box that another word holds'
+	var p = ir.irProject()
+	var s = TwoWords.start(p)
+	let x = s.x
+	let box = ownedBox(s, p: p, obj: x, offset: 0)
+	let first = loadsField(s, block: s.entry, obj: box, offset: 0)
+	fieldWrite(s, offset: 0, src: s.y)
+	let second = loadsField(s, block: s.entry, obj: box, offset: 0)
+	expectReadAs("a store of the word", s: s, first: first, second: second, wantFirst: first, wantSecond: first)
+end 'a store of a word leaves what is known of the box that another word holds'
+
+test 'a word that says of itself nothing of where a value lies is read again after a store there'
+	var p = ir.irProject()
+	let kinds = [ir.StoragePlaceKind.part, ir.StoragePlaceKind.part, ir.StoragePlaceKind.whole]
+	let holdings = [ast.HoldingKind.inPlace, ast.HoldingKind.address, ast.HoldingKind.word]
+	for i in 0 upto kinds.count() 'places'
+		var s = TwoWords.start(p)
+		let named = held(s, p: p, kind: table.itemAt(kinds, at: i), holding: table.itemAt(holdings, at: i))
+		let wide = ir.rawArea() or ir.placedAt(ir.placeOf(named), access: 0)
+		let at = wide if table.itemAt(holdings, at: i) == ast.HoldingKind.inPlace else named
+		// A read that a typed one is merged into would leave none that names the place.
+		let before = fieldRead(s, offset: 0) if at != named else s.y
+		let value = fieldRead(s, offset: 0, at: at)
+		storesThrough(s, address: value, src: s.y)
+		let again = fieldRead(s, offset: 0)
+		expectStand("place {i}", s: s, first: again, second: before)
+	end 'places'
+end 'a word that says of itself nothing of where a value lies is read again after a store there'
+
+test 'a word that holds an address of the memory it lies in is read again after a store through it'
+	var p = ir.irProject()
+	for by in Holder.allCases 'by'
+		for given in GivenAddress.allCases 'given'
+			var s = TwoWords.start(p)
+			let slot = lentSlot(s, by: by)
+			let own = slotAddress(s, slot: slot) if by == Holder.area or by == Holder.ownBox else s.x
+			let src = givenAddress(s, given: given, own: own)
+			storesThrough(s, address: own, src: src)
+			emitWordCall(s.b, block: s.entry, callee: writer, args: ir.regs1(s.x))
+			let (first, again) = readsAround(s, p: p, by: by, slot: slot, offset: 0)
+			// A box is no slot, whatever a slot holds.
+			let apart = by == Holder.ownBox
+			expectReadAs("{by.name}, {given.name}", s: s, first: first, second: again, wantFirst: first, wantSecond: first if apart else again)
+		end 'given'
+	end 'by'
+end 'a word that holds an address of the memory it lies in is read again after a store through it'
+
+// passedOn is the parameter that the entry of s passes word for to a new block, which is the entry of s from then on.
+function passedOn(mutates s TwoWords, word ir.Reg) returns ir.Reg
+	let next = s.b.block()
+	let param = s.b.param(next)
+	s.b.jumpTo(s.entry, target: next, args: ir.regs1(word))
+	s.entry = next
+	return param
+end 'passedOn'
+
+// GivenAddress is how a function comes by the word that it stores in memory that the word may be an address of.
+enum GivenAddress
+	made
+	selected
+	passed
+end 'GivenAddress'
+
+// givenAddress is own, one of own and s.y, or what the edge into a block of its own passes for own.
+function givenAddress(mutates s TwoWords, given GivenAddress, own ir.Reg) returns ir.Reg
+	return match given 'given'
+		made gives own
+		selected gives s.b.select(s.entry, cond: s.y, ifTrue: s.y, ifFalse: own)
+		passed gives passedOn(s, word: own)
+	end 'given'
+end 'givenAddress'
+
+test 'a function of more self stores than are looked at tells no word apart from what it holds'
+	var p = ir.irProject()
+	for count in [mostSelfStores, table.successor(mostSelfStores)] 'count'
+		var s = TwoWords.start(p)
+		for i in 0 upto count 'stores'
+			fieldWrite(s, offset: (try i * 8 otherwise panic("an offset past memory")) + 8, src: s.x)
+		end 'stores'
+		let (first, again) = readsAround(s, p: p, by: Holder.words, slot: 0, offset: 0)
+		expectReadAs("{count} self stores", s: s, first: first, second: again, wantFirst: first, wantSecond: first if count == mostSelfStores else again)
+	end 'count'
+end 'a function of more self stores than are looked at tells no word apart from what it holds'
+
+test 'a slot that holds the address of another says nothing of the other'
+	var p = ir.irProject()
+	var s = TwoWords.start(p)
+	let lent = lentSlot(s, by: Holder.area)
+	let other = slotOf(s.b.b, block: s.entry, src: s.y)
+	let address = loadsSlot(s, slot: lent)
+	storesThrough(s, address: address, src: s.x)
+	let read = loadsSlot(s, slot: other)
+	expectStand("the other slot", s: s, first: read, second: address)
+end 'a slot that holds the address of another says nothing of the other'
+
+test 'a read looks back past no more stores than its bound'
+	var p = ir.irProject()
+	for between in [farthestLook, table.successor(farthestLook)] 'between'
+		var s = TwoWords.start(p)
+		let first = fieldRead(s, offset: 0)
+		for i in 0 upto between 'stores'
+			fieldWrite(s, offset: (try i * 8 otherwise panic("an offset past memory")) + 8, src: s.y)
+		end 'stores'
+		let second = fieldRead(s, offset: 0)
+		expectReadAs("{between} stores", s: s, first: first, second: second, wantFirst: first, wantSecond: first if between == farthestLook else second)
+	end 'between'
+end 'a read looks back past no more stores than its bound'
+
+// Alternatives is where the two places lie that a select chooses the address of one of.
+enum Alternatives
+	slots
+	elements
+	slotAndElement
+end 'Alternatives'
+
+// alternativesWord is the word in slot, or else that of the element at index, read in the entry of s.
+function alternativesWord(mutates s TwoWords, inSlot bool, slot Count, index ir.Reg) returns ir.Reg
+	return loadsSlot(s, slot: slot) if inSlot else elementAt(s, index: index)
+end 'alternativesWord'
+
+test 'a store through one of two addresses that a select chooses ends the reads of both, and a store of either a read through it'
+	var p = ir.irProject()
+	for alternatives in Alternatives.allCases 'alternatives'
+		for through in [true, false] 'through'
+			for atFirst in [true, false] 'atFirst'
+				var s = TwoWords.start(p)
+				let slots = [s.b.b.f.newSlot(ir.IrKind.kindScalar), s.b.b.f.newSlot(ir.IrKind.kindScalar)]
+				let indexes = [s.y, s.b.konst(s.entry, value: 1)]
+				let inSlot = [alternatives != Alternatives.elements, alternatives == Alternatives.slots]
+				var addresses = ir.RegList.create(0)
+				for i in 0 upto 2 'places'
+					addresses.push(slotAddress(s, slot: table.itemAt(slots, at: i)) if table.itemAt(inSlot, at: i) else strideAddress(s, index: table.itemAt(indexes, at: i)))
+				end 'places'
+				let chosen = s.b.select(s.entry, cond: s.y, ifTrue: table.itemAt(addresses, at: 0), ifFalse: table.itemAt(addresses, at: 1))
+				let place = 0 if atFirst else 1
+				let label = "{alternatives.name}, the store through the select {through}, the first place {atFirst}"
+				if through 'throughSelect'
+					let first = alternativesWord(s, inSlot: table.itemAt(inSlot, at: place), slot: table.itemAt(slots, at: place), index: table.itemAt(indexes, at: place))
+					storesThrough(s, address: chosen, src: s.x)
+					let second = alternativesWord(s, inSlot: table.itemAt(inSlot, at: place), slot: table.itemAt(slots, at: place), index: table.itemAt(indexes, at: place))
+					expectStand(label, s: s, first: first, second: second)
+				end 'throughSelect' else 'throughPlace'
+					let first = loadsField(s, block: s.entry, obj: chosen, offset: 0)
+					storesThrough(s, address: table.itemAt(addresses, at: place), src: s.x)
+					let second = loadsField(s, block: s.entry, obj: chosen, offset: 0)
+					expectStand(label, s: s, first: first, second: second)
+				end 'throughPlace'
+			end 'atFirst'
+		end 'through'
+	end 'alternatives'
+end 'a store through one of two addresses that a select chooses ends the reads of both, and a store of either a read through it'
+
+test 'a store of an element ends a read through an address that may be of an element, by a sum too'
+	var p = ir.irProject()
+	for summed in [true, false] 'summed'
+		var s = TwoWords.start(p)
+		// A word read from memory is a box, and says nothing of what lies a sum away from it.
+		let read = loadsField(s, block: s.entry, obj: s.y, offset: 0)
+		let eight = s.b.konst(s.entry, value: 8)
+		let from = s.b.bin(s.entry, op: ir.BinOp.binAdd, left: read, right: eight, fail: ir.noBlock) if summed else passedOn(s, word: s.y)
+		let address = strideAddress(s, index: read)
+		let first = loadsField(s, block: s.entry, obj: from, offset: 8)
+		storesThrough(s, address: address, src: s.x)
+		let second = loadsField(s, block: s.entry, obj: from, offset: 8)
+		expectStand("a sum {summed}", s: s, first: first, second: second)
+	end 'summed'
+end 'a store of an element ends a read through an address that may be of an element, by a sum too'
+
+test 'a word is read again after a store a sum away from the value that it says'
+	var p = ir.irProject()
+	var s = TwoWords.start(p)
+	let first = readsHolder(s, p: p, by: Holder.words, slot: 0)
+	let eight = s.b.konst(s.entry, value: 8)
+	let address = s.b.bin(s.entry, op: ir.BinOp.binAdd, left: first, right: eight, fail: ir.noBlock)
+	storesThrough(s, address: address, src: s.y)
+	let again = readsHolder(s, p: p, by: Holder.words, slot: 0)
+	expectStand("a sum", s: s, first: first, second: again)
+end 'a word is read again after a store a sum away from the value that it says'
+
+test 'the word of a box is read again after a store into the value that a variable in the box says'
+	var p = ir.irProject()
+	var s = TwoWords.start(p)
+	let x = s.x
+	let box = ownedBox(s, p: p, obj: x, offset: 0)
+	let variable = held(s, p: p, kind: ir.StoragePlaceKind.whole, holding: ast.HoldingKind.address)
+	let value = loadsField(s, block: s.entry, obj: box, offset: 8, at: variable)
+	storesThrough(s, address: value, src: s.y)
+	let again = ownedBox(s, p: p, obj: x, offset: 0)
+	expectStand("a variable in a box", s: s, first: box, second: again)
+end 'the word of a box is read again after a store into the value that a variable in the box says'
+
+test 'a store in a slot of fewer bytes than a word gives no register to a read of the slot'
+	var p = ir.irProject()
+	for narrow in [true, false] 'narrow'
+		var s = TwoWords.start(p)
+		let slot = s.b.b.f.newSlot(ir.IrKind.kindScalar, bits: ir.slotBitsOf(ir.bitsMoved(ir.rawScalar(2))) if narrow else ir.wholeSlot)
+		s.b.b.emit(s.entry, i: ir.newStoreSlot(slot, src: s.y, borrow: false))
+		let read = loadsSlot(s, slot: slot)
+		let (x, y) = (s.x, s.y)
+		expectReadAs("narrow {narrow}", s: s, first: read, second: x, wantFirst: read if narrow else y, wantSecond: x)
+	end 'narrow'
+end 'a store in a slot of fewer bytes than a word gives no register to a read of the slot'
+
+test 'a number stored is no box to a read of a box there'
+	var p = ir.irProject()
+	var s = TwoWords.start(p)
+	fieldWrite(s, offset: 8, src: s.y)
+	let read = fieldRead(s, offset: 8, kind: ir.IrKind.kindManaged)
+	let x = s.x
+	expectStand("a read of a box", s: s, first: read, second: x)
+end 'a number stored is no box to a read of a box there'
+
+test 'two reads of one spot give one value only where they move the same bits'
+	var p = ir.irProject()
+	for signed in [true, false] 'signed'
+		var s = TwoWords.start(p)
+		let first = fieldRead(s, offset: 8, at: ir.rawScalar(1))
+		let second = fieldRead(s, offset: 8, at: ir.scalarPlaced(1, signed: signed))
+		s.returnsSum(first, right: second)
+		let f = s.b.b.finish()
+		var analysis = Analysis.new()
+		analysis.dominance(f)
+		let x = instrOf(f, r: second)
+		let spot = try spotOf(f, defs: analysis.flow.defs, x: x) otherwise panic("a read of no spot")
+		// The table compares them only where their hashes meet, so the question is asked of the comparison.
+		let same = Cse.new(ast.TargetArch.x64).sameMemory(f, a: instrOf(f, r: first), x: x, spot: spot, moved: spotBits(f, x: x, spot: spot), analysis: analysis)
+		if same == signed then panic("signed {signed}: a read of the byte without its sign answers {same}")
+	end 'signed'
+end 'two reads of one spot give one value only where they move the same bits'
+
+test 'an access that says no number of bytes may touch whatever is on its root'
+	var p = ir.irProject()
+	var s = TwoWords.start(p)
+	s.returnsSum(s.x, right: s.y)
+	let f = s.b.b.finish()
+	var analysis = Analysis.new()
+	analysis.dominance(f)
+	let wide = Spot.of(f, defs: analysis.flow.defs, address: s.x, offset: 0, bytes: ir.wideBytes)
+	let field = Spot.of(f, defs: analysis.flow.defs, address: s.x, offset: 8, bytes: ir.wordBytes)
+	if not mayTouch(f, defs: analysis.flow.defs, own: SelfStores.new(), write: wide, read: field) then panic("a store of a value held in place leaves its second word")
+	if not mayTouch(f, defs: analysis.flow.defs, own: SelfStores.new(), write: field, read: wide) then panic("a value held in place is read as before the store of its second word")
+end 'an access that says no number of bytes may touch whatever is on its root'

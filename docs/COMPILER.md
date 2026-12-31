@@ -6569,11 +6569,15 @@ what a later pass such as reference counting or an optimization changes.
     dominator tree with a scoped hash table: an operation that computes what an operation dominating it computed goes, a
     check that an identical dominating one passed goes with its failure block, and a read is merged only with one that
     sees the same version of memory, a number that changes at each clobber, at a join whose ways in disagree and at the
-    header of a loop that holds a clobber, so no read is merged across a write on any path; the memory outside the
+    header of a loop that holds a clobber; the memory outside the
     elements of arrays has versions of its own, which a store of an element does not change, and a read of no element is
-    keyed by those. A plain store of the word just read from its own place goes too, as a call gives back a word that it did not change,
-    where nothing stands between the two but constants, addresses, arithmetic, checks and reads: another store, a call, a point where the
-    thread may stop, an allocation or a read of what other threads write keeps it, and an atomic, a release or a raw store always stays. An operand that a constant
+    keyed by those. The version that a plain store makes (a store of a field, a word, a byte or a slot, `opt.plainStore`) remembers the
+    version before it and the store, so a read that finds nothing at its version looks back past the stores that cannot touch what it reads
+    (`opt.mayTouch`, below, "Accesses and places"), at most `farthestLook` of them, and any other clobber, a join whose ways in disagree and
+    the header of a loop that writes end the way back. A plain store says what it leaves: a read of the same bytes with the same extension takes the
+    register stored, where that is a scalar, however the two spell the address, and a store of the number that its place already holds goes,
+    as a call gives back a word that it did not change. A store back stays where a call, a point where the
+    thread may stop, an allocation, a read of what other threads write or a store of an element stands between, and an atomic, a release or a raw store always stays. An operand that a constant
     gives is keyed by its number, since constants are never merged and two uses of one number read two registers, and an
     operand that an address folding into its access gives is keyed by the address's computation, since such an address is
     never merged either: the reads through two equal addresses are one. A block that only one side of a branch enters knows the branch's condition everywhere it dominates, so a branch below it
@@ -7347,6 +7351,22 @@ brings the callee's places behind the caller's own, so two numbers may name one 
 their numbers. Common subexpression elimination merges two reads of one address that move the same bits in the same way, whatever
 they name (two cases of a union may keep a payload at one offset); the read that stays has no place where the two name different
 ones. A place is therefore what is known of an access, and a raw access may reach whatever a typed one does.
+
+**Whether a store may change what a read gives** has one answer, `opt.mayTouch` (`maxon-bin/opt/motion.maxon`), which common subexpression
+elimination and the verifier of the takes out of places (`opt.TakenPlaces`) ask. Each access is a `Spot` whatever operation it is: a root,
+which is a slot of the frame or the register left of the address without its constants, its fields and its element's offset, and the
+bytes from there on. Two spots are apart where they share a root and no byte (elements at two index registers may be one, and so may two at one
+register whose elements are of different bytes; an address that a `select` or a block parameter gives is a root of its own); where they are two
+slots, or a slot and what lies in a box, an array or a place that a caller lent; where one is an element and the other in no array;
+and where one is the word that says where the other lies: the word that holds a box, the word of a variable whose value is held in place
+elsewhere, or a slot that holds an address. A word that holds a box is in neither that box nor anything the box owns, so a store of a
+field leaves the words that lead to its record as they were, at every level of boxes in boxes. A word that the function itself stores an
+address of the same memory in, or a number that a `select` or a block parameter gives and that may be one, says nothing (`opt.SelfStores`). A type tells no two accesses apart, since a
+raw copy and the cases of a union reach one place under several. Everything else may touch.
+
+A thread can be preempted between any two instructions, so a value kept in a register over such a point is what the function itself last
+read or stored. That is sound because a plain place has one owner (E3186): no other task writes it meanwhile. What tasks share is
+reached raw, by ordered and atomic operations or as globals, which no pass merges or moves.
 
 An element that an `ElemLoad` or an `ElemAt` reads takes 1 shl `Shift` bytes, and the flag `Signed` (` signed` as it is printed) says that
 the read of one of fewer than a word's extends its sign. Its place (an operand of the kind `storage` in `ops.tsv`, which is the number alone) is

@@ -7,7 +7,8 @@
 // nothing between can have written what it reads. The IR keeps no types and no calling conventions, so the rule is about
 // operations, not about which box a register holds:
 //
-// - A store, a move out of a place, a drop of a place (dropslot, dropat), an atomic operation and a frame box write
+// - A plain store (plainStore) changes the bytes of its spot (Spot) and nothing else, so it ends the reads that it may touch (mayTouch).
+// - A raw or a vector store, a move out of a place, a drop of a place (dropslot, dropat), an atomic operation and a frame box write
 //   memory, and any of them may write what a read reads: an address can point into any box or slot.
 // - A call of any kind (a function, a closure, a witness, an import, a runtime entry) may write through every address it
 //   is given and every box its arguments reach. A `mutates` argument is the address of the caller's place, a
@@ -25,6 +26,25 @@
 //   write again or carry anywhere in its function, above a call too (carries.maxon). That carries it over no write, since
 //   no function holds both the load and a call that reaches the write: only program and library code holds the load, and
 //   the runtime, whose functions alone reach the write, reads the word raw (ir.verifyIr).
+// - A thread is preempted between any two instructions of a program's function, by a signal that no operation of the IR stands for, so a
+//   read that is merged, moved out of a loop or answered by a store crosses such points unseen, and a loop that keeps a value in a register
+//   never sees what another task stored since. No plain access may rest on seeing it: a place that a plain access reaches has one owner
+//   (E3186), so no other task writes it while the function may read it, and a word that tasks share is reached raw, by an ordered or an
+//   atomic operation, or as a global, none of which is merged or moved. Only a call lets a function see what another task did.
+//
+// Two accesses are told apart without types, by where their addresses come from (mayTouch). They are apart where
+// - they are on one root and share no byte: the root is a slot, or the register that is left of an address without its constants, its
+//   fields and its element's offset. Elements at two index registers may be one element, and so may two at one index register where
+//   the elements are of different bytes. Of an address that a select or an edge chooses nothing is known but that it is itself;
+// - they are in two slots, or one is in a slot and the other in a box, an array or a place that the caller lent, which no slot is;
+// - one is an element of an array and the other in no array (below);
+// - one is the word that says where the other lies (holds). A word that holds a box is not in that box, nor in what the box owns: owned
+//   places are a tree. The words of a variable held in place lie in an area, a box or a caller's area of their own, and only a variable
+//   keeps such an address, so they never hold the variable's word. A slot holds a value of its variable, and no value is the address of
+//   the slot itself. A borrowed word lies in a slot, an area, a cursor or a view, none of which is in what it borrows. The slot that a
+//   slot's word points to is another matter, so what a slot holds is told apart from that slot alone. A value held in place has no such
+//   word: the read of its place gives the place's own address. A function that stores an address into the very memory it is an address of,
+//   or a word that may be any address there (SelfStores), is taken at its word, and there the word says nothing.
 //
 // One write is narrower: a store through the address of an element (storesElement) writes inside an array's buffer, where
 // a bounds check proved the index, or the room of a word written over bytes. So it changes no word outside the elements
@@ -434,3 +454,314 @@ end 'samePlace'
 function readsLentPlace(f ir.IrFunction, defs ir.Defs, x ir.Instr) returns bool
 	return x.op == ir.Opcode.opLoadAt and definingOp(f, defs: defs, r: ir.loadAtAddr(x)) == ir.Opcode.opLoadParam
 end 'readsLentPlace'
+
+// SpotOffset is how far from its root a spot begins, which a constant below 0 may put before it.
+typealias SpotOffset = int(-1099511627776 to 1099511627776)
+
+// farthestStep is the most that one constant moves a spot. An address that a greater one is part of is a root of its own.
+let farthestStep = 4294967296 as ir.Word
+
+// Spot is the memory that an access reaches, spelled in one way whatever operation the access is: bytes bytes (ir.wideBytes
+// where the access says no number of them) from offset bytes past its root on. The root is the slot slot where inSlot says so,
+// and else the value of the register root, which no constant offset is part of; where index is a register, the offset
+// counts from the element of stride bytes at that index of the elements that root is the address of. inElement is
+// whether the address is that of an element of an array, or inside one, and summed whether a sum that is no address of the IR's own
+// (FieldAddr, ElemAddrAt) is part of it.
+type Spot
+	var inSlot as bool
+	var slot as Count
+	var root as ir.Reg
+	var index as ir.Reg
+	var stride as Count
+	var offset as SpotOffset
+	var bytes as Count
+	var inElement as bool
+	var summed as bool
+
+	static function at(root ir.Reg, bytes Count) returns Spot
+		return Spot{inSlot: false, slot: 0, root: root, index: ir.noReg, stride: 0, offset: 0, bytes: bytes, inElement: false, summed: false}
+	end 'at'
+
+	static function ofSlot(f ir.IrFunction, slot Count) returns Spot
+		var spot = Spot.at(ir.noReg, bytes: ir.wideBytes if ir.isVectorKind(f.slotAt(slot)) else f.slotBytesAt(slot))
+		spot.inSlot = true
+		spot.slot = slot
+		return spot
+	end 'ofSlot'
+
+	// of is the bytes bytes from offset past the value of address on.
+	static function of(f ir.IrFunction, defs ir.Defs, address ir.Reg, offset Count, bytes Count) returns Spot
+		var spot = Spot.at(address, bytes: bytes)
+		if not spot.moveTo(address, by: bytesIn(offset) as ir.Word) then panic("opt: a field {offset} bytes into its box")
+		spot.toRoot(f, defs: defs)
+		return spot
+	end 'of'
+
+	// element is the bytes bytes at the element index + disp, of stride bytes, of the elements at data.
+	static function element(f ir.IrFunction, defs ir.Defs, data ir.Reg, index ir.Reg, stride Count, disp ir.Word, bytes Count) returns Spot throws Miss
+		var spot = Spot.at(data, bytes: bytes)
+		if not spot.enterElement(f, defs: defs, data: data, element: index, apart: stride, disp: disp) then throw Miss.notFound
+		spot.toRoot(f, defs: defs)
+		return spot
+	end 'element'
+
+	// moveTo counts the spot from the register to, which by bytes more lead to its root from, and is whether the spot can say so.
+	function moveTo(mutates self, to ir.Reg, by ir.Word) returns bool
+		if by > farthestStep or by < 0 - farthestStep then return false
+		let moved = try (offset as ir.Word) + by otherwise return false
+		offset = try moved as SpotOffset otherwise return false
+		root = to
+		return true
+	end 'moveTo'
+
+	// enterElement counts the spot, whose root is the address of the element at index + disp of data, from data.
+	function enterElement(mutates self, f ir.IrFunction, defs ir.Defs, data ir.Reg, element ir.Reg, apart Count, disp ir.Word) returns bool
+		inElement = true
+		let unit = bytesIn(apart) as ir.Word
+		if let fixed = try constantOf(f, defOf: defs.instr, r: element) 'fixed'
+			let place = try fixed + disp otherwise return false
+			let by = try place * unit otherwise return false
+			return self.moveTo(data, by: by)
+		end 'fixed'
+		let by = try disp * unit otherwise return false
+		if index != ir.noReg or not self.moveTo(data, by: by) then return false
+		index = element
+		stride = apart
+		return true
+	end 'enterElement'
+
+	// toRoot moves the root back over the instructions that add a constant to an address, or an element's offset to that of the
+	// elements.
+	function toRoot(mutates self, f ir.IrFunction, defs ir.Defs)
+		while hasDef(defs, r: root) 'inside'
+			let x = f.instrAt(defOf(defs, r: root))
+			if x.op == ir.Opcode.opFieldAddr 'field'
+				if not self.moveTo(ir.fieldAddrObj(x), by: bytesIn(ir.fieldAddrOffset(x)) as ir.Word) then return
+			end 'field' else if x.op == ir.Opcode.opElemAddrAt 'element'
+				if not self.enterElement(f, defs: defs, data: ir.elemAddrAtData(x), element: ir.elemAddrAtIndex(x), apart: ir.elemAddrAtStride(x), disp: ir.elemAddrAtDisp(x)) then return
+			end 'element' else if x.op == ir.Opcode.opSlotAddr 'slot'
+				inSlot = true
+				slot = ir.slotAddrSlot(x)
+				root = ir.noReg
+				return
+			end 'slot' else if x.op == ir.Opcode.opElemAddr 'found'
+				inElement = true
+				return
+			end 'found' else 'sum'
+				let (base, by) = try constantSum(f, defOf: defs.instr, x: x) otherwise return
+				if not self.moveTo(base, by: by) then return
+				summed = true
+			end 'sum'
+		end 'inside'
+	end 'toRoot'
+
+	// onRootOf is whether two spots are counted from one slot or from one value.
+	function onRootOf(f ir.IrFunction, defs ir.Defs, other Spot) returns bool
+		if inSlot or other.inSlot then return inSlot and other.inSlot and slot == other.slot
+		return sameValue(f, defs: defs, a: root, b: other.root)
+	end 'onRootOf'
+
+	// alongside is whether the offsets of two spots on one root count from one address.
+	function alongside(f ir.IrFunction, defs ir.Defs, other Spot) returns bool
+		if index == ir.noReg or other.index == ir.noReg then return index == other.index
+		return stride == other.stride and sameValue(f, defs: defs, a: index, b: other.index)
+	end 'alongside'
+
+	// startsAt is whether two spots begin at one address, by the operands alone.
+	function startsAt(f ir.IrFunction, defs ir.Defs, other Spot) returns bool
+		return offset == other.offset and self.onRootOf(f, defs: defs, other: other) and self.alongside(f, defs: defs, other: other)
+	end 'startsAt'
+
+	function sameAs(f ir.IrFunction, defs ir.Defs, other Spot) returns bool
+		return bytes == other.bytes and bytes != ir.wideBytes and self.startsAt(f, defs: defs, other: other)
+	end 'sameAs'
+
+	// beyondElements is whether the spot is in no element of an array that f writes (outsideElements).
+	function beyondElements(f ir.IrFunction, defs ir.Defs) returns bool
+		return inSlot or (not inElement and not summed and outsideElements(f, defs: defs, r: root))
+	end 'beyondElements'
+
+	// chosen is whether the spot is counted from a word that a select or the edges into a block choose, which may be any address. A register
+	// that owns what it holds has a box, which owns nothing that it is in.
+	function chosen(f ir.IrFunction, defs ir.Defs) returns bool
+		if inSlot or f.kindAt(root) != ir.IrKind.kindScalar then return false
+		return not hasDef(defs, r: root) or definedBy(f, defs: defs, r: root, op: ir.Opcode.opSelect)
+	end 'chosen'
+
+	// outsideFrame is whether the spot is in no slot of the function: in a box, in an array or at an address that its caller gave it.
+	function outsideFrame(f ir.IrFunction, defs ir.Defs) returns bool
+		if inSlot then return false
+		return inElement or f.kindAt(root) != ir.IrKind.kindScalar or definedBy(f, defs: defs, r: root, op: ir.Opcode.opLoadParam)
+	end 'outsideFrame'
+end 'Spot'
+
+// spotOf is the spot that x reads, writes, moves or drops one value at, where x names it by its operands. An operation that
+// reaches an array's elements through its box, a raw one, an ordered one and one of a vector name none.
+function spotOf(f ir.IrFunction, defs ir.Defs, x ir.Instr) returns Spot throws Miss
+	if x.op == ir.Opcode.opSlotAddr then throw Miss.notFound
+	if ir.instrNamesSlot(x) then return Spot.ofSlot(f, slot: ir.instrSlot(x))
+	if x.op == ir.Opcode.opLoadField then return Spot.of(f, defs: defs, address: ir.loadFieldObj(x), offset: ir.loadFieldOffset(x), bytes: ir.placedBytes(x.placed()))
+	if x.op == ir.Opcode.opStoreField then return Spot.of(f, defs: defs, address: ir.storeFieldObj(x), offset: ir.storeFieldOffset(x), bytes: ir.placedBytes(x.placed()))
+	if x.op == ir.Opcode.opOwnAt then return Spot.of(f, defs: defs, address: ir.ownAtBase(x), offset: ir.ownAtOffset(x), bytes: ir.placedBytes(x.placed()))
+	if x.op == ir.Opcode.opElemAt then return try Spot.element(f, defs: defs, data: ir.elemAtData(x), index: ir.elemAtIndex(x), stride: ir.strideOfShift(ir.elemAtShift(x)), disp: ir.elemAtDisp(x), bytes: ir.strideOfShift(ir.elemAtShift(x)))
+	if x.op == ir.Opcode.opByteAt then return try Spot.element(f, defs: defs, data: ir.byteAtData(x), index: ir.byteAtIndex(x), stride: ir.byteStride, disp: ir.byteAtDisp(x), bytes: ir.byteStride)
+	if x.op == ir.Opcode.opWordAt then return try Spot.element(f, defs: defs, data: ir.wordAtData(x), index: ir.wordAtIndex(x), stride: ir.byteStride, disp: ir.wordAtDisp(x), bytes: ir.rawWidthBytes(ir.wordAtWidth(x)))
+	let address = try accessedAddress(x)
+	return Spot.of(f, defs: defs, address: address, offset: 0, bytes: accessBytes(f, x: x))
+end 'spotOf'
+
+// bytesIn is a number of bytes of one object, as the distance that a spot counts in.
+function bytesIn(bytes Count) returns SpotOffset
+	return try bytes as SpotOffset otherwise panic("opt: {bytes} bytes in one object")
+end 'bytesIn'
+
+// plainStore is whether x changes the bytes of its spot and nothing else that a read of the function sees.
+function plainStore(x ir.Instr) returns bool
+	return x.op == ir.Opcode.opStoreField or x.op == ir.Opcode.opStoreAt or x.op == ir.Opcode.opStoreByteAt or x.op == ir.Opcode.opStoreSlot
+end 'plainStore'
+
+// storedValue is the register that x, a plain store, writes.
+function storedValue(x ir.Instr) returns ir.Reg
+	if x.op == ir.Opcode.opStoreField then return ir.storeFieldSrc(x)
+	if x.op == ir.Opcode.opStoreAt then return ir.storeAtSrc(x)
+	if x.op == ir.Opcode.opStoreByteAt then return ir.storeByteAtSrc(x)
+	if x.op == ir.Opcode.opStoreSlot then return ir.storeSlotSrc(x)
+	panic("opt: {ir.opcodeName(x.op)} is no plain store")
+end 'storedValue'
+
+// spotBits is ir.movedBits of x, a plain store of spot or a read of it.
+function spotBits(f ir.IrFunction, x ir.Instr, spot Spot) returns ir.AccessCode
+	if ir.hasPlace(x.op) then return ir.bitsMoved(x.placed())
+	if ir.instrNamesSlot(x) and f.slotBitsAt(ir.instrSlot(x)) != ir.wholeSlot then return f.slotBitsAt(ir.instrSlot(x))
+	return ir.movedAs(spot.bytes, signed: x.op == ir.Opcode.opElemAt and ir.elemAtSigned(x))
+end 'spotBits'
+
+// forwardable is whether a read of the spot and the bits that x, a plain store, writes gives the register that x stores. A register that
+// owns what it holds is taken by its store, so only a scalar's is.
+function forwardable(f ir.IrFunction, x ir.Instr) returns bool
+	if f.kindAt(storedValue(x)) != ir.IrKind.kindScalar then return false
+	if ir.hasPlace(x.op) then return readsAsStored(x.placed())
+	return x.op == ir.Opcode.opStoreSlot and f.slotBitsAt(ir.storeSlotSlot(x)) == ir.wholeSlot
+end 'forwardable'
+
+// accessedAddress is the address that x reads, writes, moves or drops one value through.
+function accessedAddress(x ir.Instr) returns ir.Reg throws Miss
+	if x.op == ir.Opcode.opLoadAt then return ir.loadAtAddr(x)
+	if x.op == ir.Opcode.opLoadByteAt then return ir.loadByteAtAddr(x)
+	if x.op == ir.Opcode.opStoreAt then return ir.storeAtAddr(x)
+	if x.op == ir.Opcode.opStoreByteAt then return ir.storeByteAtAddr(x)
+	if x.op == ir.Opcode.opDropAt then return ir.dropAtAddr(x)
+	return try ir.movedOutOf(x) otherwise throw Miss.notFound
+end 'accessedAddress'
+
+// accessBytes is how many bytes x accesses from its address on. A drop says no kind, and two values never overlap: the
+// first word of what it drops tells it from the place.
+function accessBytes(f ir.IrFunction, x ir.Instr) returns Count
+	if ir.hasPlace(x.op) then return ir.placedBytes(x.placed())
+	return ir.bytesOfKind(ir.IrKind.kindManaged if x.op == ir.Opcode.opDropAt else f.kindAt(x.dst))
+end 'accessBytes'
+
+// farthestHolder is how many words up from a box are told apart from it: a word it is held by, the word that holds the box of that one,
+// and so on.
+let farthestHolder = 4 as Count
+
+// mostSelfStores is how many self stores of a function are looked at for each word: with more, no word is told apart from what it holds.
+let mostSelfStores = 16 as Count
+
+// SelfStores is the plain stores of a function that write an address into the memory it is an address of, or a word that may be one: which
+// address a select or an edge chose is not followed (Spot.chosen). Lowering makes few of an address, all of words that lay out one area of
+// the frame, and none of a word that a holding load reads: what a word there held would be no other object.
+type SelfStores
+	var stores as Array with Count
+
+	static function new() returns SelfStores
+		return SelfStores{stores: Array.create(0)}
+	end 'new'
+
+	function find(mutates self, f ir.IrFunction, defs ir.Defs)
+		stores.clear()
+		for k in 0 upto f.instrs.count() 'instrs'
+			if not plainStore(f.instrAt(k)) then continue 'instrs'
+			let stored = storedValue(f.instrAt(k))
+			let written = try spotOf(f, defs: defs, x: f.instrAt(k)) otherwise continue 'instrs'
+			let address = Spot.of(f, defs: defs, address: stored, offset: 0, bytes: ir.wordBytes)
+			if written.onRootOf(f, defs: defs, other: address) or (written.bytes == ir.wordBytes and address.chosen(f, defs: defs)) then stores.push(k)
+		end 'instrs'
+	end 'find'
+
+	// mayWrite is whether one of them may write into word.
+	function mayWrite(f ir.IrFunction, defs ir.Defs, word Spot) returns bool
+		if stores.count() > mostSelfStores then return true
+		for k in stores 'stores'
+			let written = try spotOf(f, defs: defs, x: f.instrAt(k)) otherwise panic("opt: a plain store of no spot")
+			if not written.onRootOf(f, defs: defs, other: word) then continue 'stores'
+			if not written.alongside(f, defs: defs, other: word) or shareByte(written.offset, aBytes: written.bytes, b: word.offset, bBytes: word.bytes) then return true
+		end 'stores'
+		return false
+	end 'mayWrite'
+end 'SelfStores'
+
+// holdingLoad is the instruction that read the word which holds where spot lies, by itself or through the buffer of the array it holds: a
+// box, the words of a variable held in place, or what a whole slot holds.
+function holdingLoad(f ir.IrFunction, defs ir.Defs, spot Spot) returns Count throws Miss
+	if spot.inSlot or spot.summed or not hasDef(defs, r: spot.root) then throw Miss.notFound
+	var at = defOf(defs, r: spot.root)
+	let array = f.instrAt(at).op == ir.Opcode.opBuffer or f.instrAt(at).op == ir.Opcode.opElemAddr
+	if array 'array'
+		let box = ir.bufferSrc(f.instrAt(at)) if f.instrAt(at).op == ir.Opcode.opBuffer else ir.elemAddrArr(f.instrAt(at))
+		if not hasDef(defs, r: box) then throw Miss.notFound
+		at = defOf(defs, r: box)
+	end 'array'
+	let x = f.instrAt(at)
+	let slotHolds = x.op == ir.Opcode.opLoadSlot and f.slotBytesAt(ir.loadSlotSlot(x)) == ir.wordBytes
+	if not slotHolds and not holdsBox(f, x: x) and not (readsPlace(x) and holdsWords(f, x: x)) then throw Miss.notFound
+	return at
+end 'holdingLoad'
+
+// holdsBox is whether x reads a word that the type which lays it out says owns or borrows a box.
+function holdsBox(f ir.IrFunction, x ir.Instr) returns bool
+	if not readsPlace(x) or ir.placedBytes(x.placed()) != ir.wordBytes or x.place() == ir.rawPlace then return false
+	return f.placeAt(x.place()).holding == ast.HoldingKind.box
+end 'holdsBox'
+
+// holdsWords is whether x, which reads a place, reads the word of a variable whose value lies in place where the word says. A part, an
+// element and a payload hold their value in place themselves, and a word that holds an address there, as a cursor's does, says nothing of
+// what lies around it.
+function holdsWords(f ir.IrFunction, x ir.Instr) returns bool
+	if ir.placedBytes(x.placed()) != ir.wordBytes or x.place() == ir.rawPlace then return false
+	let place = f.placeAt(x.place())
+	return place.kind == ir.StoragePlaceKind.whole and place.holding == ast.HoldingKind.address
+end 'holdsWords'
+
+// readsPlace is whether x reads a place whole, through its box or its address: two operations that spell one read.
+function readsPlace(x ir.Instr) returns bool
+	return x.op == ir.Opcode.opLoadField or x.op == ir.Opcode.opLoadAt
+end 'readsPlace'
+
+// holdsSpot is whether word is the word that holds where spot lies, or one above it: the word that holds the box which that one is in.
+function holdsSpot(f ir.IrFunction, defs ir.Defs, own SelfStores, word Spot, spot Spot) returns bool
+	var inside = spot.clone()
+	for _ in 0 upto farthestHolder 'up'
+		let k = try holdingLoad(f, defs: defs, spot: inside) otherwise return false
+		let holder = try spotOf(f, defs: defs, x: f.instrAt(k)) otherwise panic("opt: a holding load of no spot")
+		if own.mayWrite(f, defs: defs, word: holder) then return false
+		if word.sameAs(f, defs: defs, other: holder) then return true
+		// Only what a box holds is inside whatever owns the box.
+		if not holdsBox(f, x: f.instrAt(k)) then return false
+		inside = holder
+	end 'up'
+	return false
+end 'holdsSpot'
+
+// mayTouch is whether a write of the spot write may change what a read of the spot read gives: false only where a clause at
+// the top of this file tells the two apart. own is the self stores of f.
+function mayTouch(f ir.IrFunction, defs ir.Defs, own SelfStores, write Spot, read Spot) returns bool
+	if write.onRootOf(f, defs: defs, other: read) 'oneRoot'
+		if write.bytes == ir.wideBytes or read.bytes == ir.wideBytes or not write.alongside(f, defs: defs, other: read) then return true
+		return shareByte(write.offset, aBytes: write.bytes, b: read.offset, bBytes: read.bytes)
+	end 'oneRoot'
+	if write.inSlot and (read.inSlot or read.outsideFrame(f, defs: defs)) then return false
+	if read.inSlot and write.outsideFrame(f, defs: defs) then return false
+	if write.inElement and read.beyondElements(f, defs: defs) then return false
+	return not holdsSpot(f, defs: defs, own: own, word: read, spot: write) and not holdsSpot(f, defs: defs, own: own, word: write, spot: read)
+end 'mayTouch'

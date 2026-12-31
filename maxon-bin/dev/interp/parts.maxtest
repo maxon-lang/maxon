@@ -1301,8 +1301,7 @@ end 'mixedBox'
 
 test 'reads that the optimizer merges, and the store it drops, leave a narrow part and its neighbours as they were'
 	let half = ir.scalarPlaced(2, signed: true)
-	// The accesses of a test have one place (ir.scalarPlaced), so a store of any part keeps the second read.
-	for (stores, at, reads, wanted) in [(false, 0, 1, "-300 -300 -300 200 7 "), (true, 2, 2, "-300 -300 -300 9 7 "), (true, 0, 2, "-300 9 9 200 7 ")] 'between'
+	for (stores, at, wanted) in [(false, 0, "-300 -300 -300 200 7 "), (true, 2, "-300 -300 -300 9 7 "), (true, 0, "-300 9 9 200 7 ")] 'between'
 		var t = Laid.start()
 		let (ty, box) = mixedBox(t)
 		var given = LentBox.box(t, ty: ty)
@@ -1314,7 +1313,7 @@ test 'reads that the optimizer merges, and the store it drops, leave a narrow pa
 		let second = given.read(0, place: half)
 		writeWhole(given.body, v: first)
 		writeWhole(given.body, v: second)
-		given.expect("two reads{" with a store at {at} between" if stores else ""}", box: box, parts: mixedParts, op: ir.Opcode.opLoadField, count: reads as Count, wanted: wanted)
+		given.expect("two reads{" with a store at {at} between" if stores else ""}", box: box, parts: mixedParts, op: ir.Opcode.opLoadField, count: 1, wanted: wanted)
 	end 'between'
 	var back = Laid.start()
 	let (ty, box) = mixedBox(back)
@@ -1418,3 +1417,31 @@ test 'an area of twelve bytes has no part past them'
 	t.store(area, offset: 8, n: 1, bytes: 8)
 	t.expectRefused("a field write writes 8 bytes at byte 12", holds: "12 bytes")
 end 'an area of twelve bytes has no part past them'
+
+// neighboursStored is a trio whose middle part is stored and read past stores of the parts on both sides, with the trio's register.
+function neighboursStored() returns (Laid, ir.Reg)
+	var t = Laid.start()
+	let trio = t.trio()
+	t.store(trio, offset: 4, n: 70000, bytes: 4)
+	t.store(trio, offset: 0, n: 2, bytes: 1)
+	t.store(trio, offset: 8, n: 3, bytes: 1)
+	let middle = t.take(trio, offset: 4, place: ir.scalarPlaced(4))
+	let first = t.take(trio, offset: 0, place: ir.scalarPlaced(1))
+	writeWhole(t.b, v: middle)
+	writeWhole(t.b, v: first)
+	return (t, trio)
+end 'neighboursStored'
+
+test 'a part stored and read back past a store of its neighbour reads what was stored'
+	var (run, trio) = neighboursStored()
+	run.expect("stored among neighbours", obj: trio, wanted: "70000 2 ")
+	var (read, box) = neighboursStored()
+	read.b.drop(box)
+	let main = read.b.idle()
+	var own = read.p.clone()
+	for f in optimizedFunctions(own, main: main, others: read.others) 'functions'
+		for x in f.instrs 'instrs'
+			if x.op == ir.Opcode.opLoadField then panic("a part that was just stored is read from its box")
+		end 'instrs'
+	end 'functions'
+end 'a part stored and read back past a store of its neighbour reads what was stored'

@@ -3677,3 +3677,73 @@ The last row's functions have the same IR before and after, so 3% is what the pl
 **And the spiller.** The area that a call is given lies in the function's second stack, where an address was a base and an addition that only a register or a spill slot could keep. Each such record that a tight loop reads took a register round it, and loops that compiled were refused (`E5001`): of loops that compute n words from K records that calls made, x64 compiled n = 10 for every K of 1 to 5 before, and with the adoption alone 10, 9, 8, 7 and 6. The address is now made again before a use where registers run out, as one of the frame is, and n is 11 for each K.
 
 **Not taken.** *Views.* A built-in view bound to a local keeps its copy: with its area adopted, a loop over lent views needs more registers than x64 has (`E5001`). *An assignment.* `p = f(p)` reads the words that it would write.
+
+### Result — 2026-12-31, a load that a store before it answers takes the stored register, and a store ends only the reads it may touch (#947)
+
+Common subexpression elimination gave every store a new version of memory, so a store of a number into a record made the next access read
+again the word that says where the record is, and the field it had just stored. A version that a plain store makes now remembers the version
+before it and the store, and a read looks back past the stores that cannot touch what it reads (`opt.mayTouch`), at most 8 of them.
+
+The programs are loops of 0.3 to 1.3 thousand million turns, each written as a programmer writes it (a) and with the forwarding done by hand
+(b), on arm64-macos with a load of 6, the median of 3 runs in seconds. Every program printed the same before and after.
+
+| Loop | Record | (a) before | (a) after | (b) |
+|---|---|---|---|---|
+| a field stored, read back, the next turn on it | boxed, lent | 3.00 | 0.79 | 0.78 |
+| the same | of words, lent | 2.90 | 0.73 | 0.72 |
+| the same | of words, in the frame | 2.73 | 0.73 | 0.73 |
+| the same | boxed, held in a register | 2.84 | 0.74 | 0.77 |
+| the same | a record in another's field, boxed | 2.95 | 0.76 | 0.78 |
+| the same with another field stored between | boxed, lent | 2.20 | 0.73 | 0.72 |
+| the same, a field of one byte | boxed, lent | 3.44 | 1.12 | 1.16 |
+| the same, a float | boxed, lent | 3.21 | 1.53 | 1.52 |
+| the same, an element of an array | array | 2.78 | 0.73 | 0.73 |
+| x, y and x stored and read in a chain | boxed, lent | 4.08 | 1.79 | 1.58 |
+| a field stored and read, the turns independent | boxed, lent | 1.59 | 1.12 | 1.12 |
+| a field stored twice | boxed, lent | 2.04 | 1.50 | 1.09 |
+| a call between that may write the field | boxed, lent | 0.85 | 0.84 | 0.85 |
+
+What is left of the field stored twice is the first store, which no pass removes. Programs whose loops keep their instructions (an element
+at another index stored between, a store on one arm of a branch, two lent records of one type) moved by as much as a third either way from run
+to run, with the count of instructions unchanged.
+
+**The self compile** (the same sources by the compiler before and after, 3 pairs, a load of 7): 0.4% less processor time, 0.02% fewer
+instructions, 0.02% more peak memory, all within the noise. The compiler's own executable goes from 23,136,116 to 23,103,092 bytes. Of 52,730
+functions, 150 change in size, 129 of them to a smaller hot path, and 39 change their inline verdict: 21 become leaves, none stops being one,
+and the others are callers that now name another call as their reason.
+
+**A function of thousands of accesses on one root** (n stores and n reads of 16 fields, in a straight line and with a branch around every
+second four): 1,000, 2,000, 4,000 and 8,000 of each cost 14.43, 14.80, 15.57 and 17.12 thousand million instructions, start of the compiler
+included, against 14.46, 14.84, 15.62 and 17.18 before; the peak is the same within 2 MB. With the branches it is the same picture (17.42
+against 17.54 at 8,000).
+
+**Loops with more live values than registers.** A loop that stores 16 to 48 fields and then reads them all is 1.04 to 1.09 times faster. A
+loop that reads L fields, stores another and reads the L again now holds the L values over the store. A merged read that finds no register
+is stored to the frame and loaded from there, a store more than reading the record again, so such a loop loses. The cycles of a turn, the
+best of 7 runs on arm64-macos:
+
+| Loop | L | Before | After | |
+|---|---|---|---|---|
+| reads L fields, stores another, reads the L again, and holds L values of its own too | 8 | 11.5 | 11.9 | 4% slower |
+| the same | 12 | 16.7 | 16.7 | equal |
+| the same | 16 | 21.5 | 22.2 | 3% slower |
+| the same | 18 | 25.1 | 25.7 | 2% slower |
+| reads L fields, stores another, reads the L again | 32 | 65.0 | 65.3 | 0.4% slower |
+| the same | 48 | 97.2 | 98.0 | 0.8% slower |
+
+At 16, with values of its own, `run` has 19 stores to the frame and 24 loads from it, against 4 and 8 before, and 16 loads of the record
+against 32. The same loops with the store after the second reads, whose reads were merged before this change too, cost the same as these: the
+cost is that of any merged read that finds no register.
+
+On x64 Windows (Ryzen 7 5800X) the loss is larger. The programs hold 8 values of their own there, where those on arm64 hold L, which x64 has
+too few registers for (E5001). Picoseconds a turn, the smallest of three runs, with the stores to the frame and the loads from it in `run`:
+
+| L | Before | After | | Frame before | Frame after |
+|---|---|---|---|---|---|
+| 8 | 3559 | 4227 | 19% slower | 0, 0 | 8, 8 |
+| 12 | 4712 | 5423 | 15% slower | 0, 0 | 12, 15 |
+| 16 | 6151 | 7470 | 21% slower | 0, 0 | 16, 23 |
+| 18 | 6227 | 7287 | 17% slower | 0, 0 | 18, 27 |
+| 24 | 8188 | 11545 | 41% slower | 0, 0 | 24, 39 |
+
+The remedy, to read a value that found no register again from its own place, is maxon#1253.
