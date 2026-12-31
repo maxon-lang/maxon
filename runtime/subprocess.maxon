@@ -3786,8 +3786,8 @@
 
 		// noteDetached has the event queue reap a detached child once it has ended: a child that nothing waits for stays a zombie of
 		// this process until something does, and no thread of the runtime may wait for it, since a thread parked on a child that never
-		// ends would keep the program from ending. One that the event queue refuses to watch is kept for the passes to look at
-		// (unwatchedKept). A test has each refused with testRefuseDetachedWatch.
+		// ends would keep the program from ending. One that the event queue refuses to watch is kept for the passes to look at, and on
+		// Linux the monitor (unwatchedKept). A test has each refused with testRefuseDetachedWatch.
 		function noteDetached(pid Count)
 			let watch = noEntry if testHeld(schedulerOf(__Raw.threadContext()), bits: testRefuseDetachedWatch) else eventProcessNew(pid)
 			if watch == noEntry 'refused'
@@ -3798,9 +3798,9 @@
 		end 'noteDetached'
 
 		// The program's record of the children that nothing waits for and that the event queue refused to watch, or that a tracer held when
-		// they were to be reaped (schedUnwatchedOffset), kept for the life of the process (keptOnce): a lock, and the list of their ids,
-		// kept (keep), with its count and its room. Go has no counterpart: a child that its program does not wait for stays a zombie until
-		// the program ends.
+		// they were to be reaped (schedUnwatchedOffset), kept for the life of the process (keptOnce): a lock, the list of their ids,
+		// kept (keep), with its count and its room, and when the monitor last looked at them. Go has no counterpart: a child that its
+		// program does not wait for stays a zombie until the program ends.
 		let unwatchedLockOffset = 0 as Count
 
 		let unwatchedListOffset = 8 as Count
@@ -3809,12 +3809,15 @@
 
 		let unwatchedCapacityOffset = 24 as Count
 
-		let unwatchedRecordBytes = 32 as Count
+		// The monitor's clock at its last look (unwatchedLooked), which the monitor alone reads and writes.
+		let unwatchedLookedAtOffset = 32 as Count
+
+		let unwatchedRecordBytes = 40 as Count
 
 		// No child is left on the record of the unwatched (unwatchedTaken): no process that a program can start has the id.
 		let noUnwatched = 0 as Count
 
-		// unwatchedKept puts a child on the record of the unwatched, until a pass reaps it (unwatchedReaped).
+		// unwatchedKept puts a child on the record of the unwatched, until a pass or a look of the monitor's reaps it (unwatchedReaped).
 		function unwatchedKept(pid Count)
 			var record = __Raw.loadAcquire(onceRecord(), offset: schedUnwatchedOffset)
 			if record == 0 then record = keptOnce(schedUnwatchedOffset, made: keep(unwatchedRecordBytes), bytes: unwatchedRecordBytes)
@@ -3828,7 +3831,9 @@
 		function unwatchedReaped()
 			let record = __Raw.loadAcquire(onceRecord(), offset: schedUnwatchedOffset)
 			if record == 0 then return
-			var index = __Raw.loadAcquire(record, offset: unwatchedCountOffset)
+			lock(record, offset: unwatchedLockOffset)
+			var index = __Raw.loadWord(record, offset: unwatchedCountOffset)
+			unlock(record, offset: unwatchedLockOffset)
 			while index != 0 'unwatched'
 				index = __Raw.wrappingSub(index, right: 1)
 				let pid = unwatchedTaken(record, index: index)
@@ -3848,6 +3853,23 @@
 			unlock(record, offset: unwatchedLockOffset)
 			return pid
 		end 'unwatchedTaken'
+
+		#if os(Linux)
+			// unwatchedLooked is the monitor's look at the record of the unwatched, at most one in each scavengePeriodNanos. The passes
+			// come only with a start or an end, so a program that started a child and then did neither would keep its zombie for good,
+			// where a watched one is reaped though every processor is idle. The monitor's rest ends a period after the last release pass
+			// at the latest (monitorRest), so a look comes at most two periods after the last. Go's pidWait (os/exec_unix.go) blocks a
+			// thread in waitid for a child that its program waits for, and leaves one that nothing waits for a zombie; here the runtime
+			// owes the reap of a detached child and of a reaper let go, either of which may live as long as the program, and a thread
+			// for each would be held all that time.
+			function unwatchedLooked(now Count)
+				let record = __Raw.loadAcquire(onceRecord(), offset: schedUnwatchedOffset)
+				if record == 0 then return
+				if __Raw.wrappingSub(now, right: __Raw.loadWord(record, offset: unwatchedLookedAtOffset)) < scavengePeriodNanos then return
+				__Raw.storeWord(record, offset: unwatchedLookedAtOffset, value: now)
+				unwatchedReaped()
+			end 'unwatchedLooked'
+		#endif
 
 		// strayChildrenReaped is the pass that reaps the ended children of this process that no wait and no event of the event queue
 		// reaps: those the event queue refused to watch (unwatchedReaped), and on Linux the orphans that a subreaper adopted

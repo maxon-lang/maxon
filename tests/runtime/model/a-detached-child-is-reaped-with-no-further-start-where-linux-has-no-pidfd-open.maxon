@@ -1,0 +1,25 @@
+// Linux without pidfd_open gives the event queue no watch of a child. A detached child that has ended is reaped all the same,
+// though the program starts and ends nothing more. The filter is of the test's OS thread and is put before the program's first
+// process operation, since the runtime asks for a pidfd once and keeps the answer.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// with: runtime/denials
+// with: runtime/looks
+// with: runtime/members
+//> the system gives no pidfd: true
+//> the detached child left no zombie: true
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	let pin = schedPinToken()
+	callRefused(linuxSysPidfdOpen, errno: linuxEnosys)
+	print("the system gives no pidfd: {(pidfdProbe() and pidfdOpenRefused) != 0}\n")
+	let rendezvous = rendezvousOpen()
+	let detached = spawnMember("detached", rendezvous: rendezvous)
+	let member = heldMember(rendezvous, line: "detached", step: "the detached child")
+	if memberPid(member) != detached then panic("another child answered")
+	memberLetGo(member)
+	print("the detached child left no zombie: {lookUntil(UnsignalledState.reapedByAnother(detached), withinNanos: memberEndsWithinMs * nanosPerMilli)}\n")
+	rendezvousClose(rendezvous)
+	schedUnpinToken(pin)
+	return 0
+end 'main'

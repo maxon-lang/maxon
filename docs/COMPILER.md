@@ -12763,10 +12763,11 @@ so the code at `run` must have released and freed what the behaviour holds by th
   Windows, where it holds the two OVERLAPPEDs, and 128 on Linux and macOS, two cache lines: the `entry` rows of `maxon-bin/backend/abi.tsv`; entries are made a
   page of the page heap at a time, so each starts on a line and shares none with a record of another kind), or a process's
   (`eventProcessNew`), ready once a child the caller started has exited: its pidfd (`pidfd_open`, Linux 5.3) registered as a
-  handle on Linux, a kqueue `EVFILT_PROC` with `NOTE_EXIT` on macOS, and on Windows a wait completion packet that ties the
-  child's process handle to the completion port, keyed by the entry, as an open process's exit's does (the child's job object
-  holds its tree, and its messages, whose delivery Windows does not promise, are never the exit; the program stops on a system
-  without wait packets, as it does on a Linux without `pidfd_open`), or an open process's exit
+  handle on Linux (where the system gives none there is no entry, and a child that nothing waits for is reaped by the looks
+  at it, the monitor's among them, at most about two seconds after its end), a kqueue `EVFILT_PROC` with `NOTE_EXIT` on
+  macOS, and on Windows a wait completion packet that ties the child's process handle to the completion port, keyed by the
+  entry, as an open process's exit's does (the child's job object holds its tree, and its messages, whose delivery Windows
+  does not promise, are never the exit; the program stops on a system without wait packets), or an open process's exit
   (`eventExitNew`), one entry for each wait for the end of a process that a program opened, whoever started it: a duplicate of
   the process's pidfd registered as a handle on Linux (a wait for a run's tree on Linux has an entry of a kind of its own
   (`relayWatchNew`), so that the dump names it, over a duplicate of the relay of the run's reaper, whose event is a record or
