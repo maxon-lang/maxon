@@ -9806,7 +9806,9 @@ takes a copy. String literals with nothing interpolated are likewise bytes of th
 A constant lays out at most 16777216 bytes (2^24) in the executable: a top-level or `static let`, a case's raw value or a
 field's default that would lay out more is **E3227**, so build such a value in a function that returns it. Headers,
 elements, reserved room, text and every copy count: `Wholes.create(2097149, zeroed: true)`, whose elements take 8 bytes
-each, is the longest array of them that a constant holds.
+each, is the longest array of them that a constant holds. The default of a generic type's field in whose value a type
+parameter takes part, such as a list of `Maybe with T`, is judged at the type arguments of each constant and each other default that
+takes it, and refused there, not where it is declared: one that none of them takes is not refused.
 
 ```maxon
 let Greeting = "hello"

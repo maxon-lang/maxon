@@ -231,9 +231,10 @@ type DatumBuild
 	var bound as TypeBinding
 	// reads are what the datum's values read whose answer another target gives otherwise (ast.TargetRead), which laidDatum hands on.
 	var reads as ast.TargetReads
+	var used as ast.UsedArguments
 
 	static function make(consumes symbol String, purpose ast.LayoutPurpose) returns DatumBuild
-		return DatumBuild{d: Datum.make(symbol), purpose: purpose, params: ast.LocalIDList.create(0), args: DatumValueList.create(0), bound: TypeBinding.none(), reads: ast.TargetReads.none()}
+		return DatumBuild{d: Datum.make(symbol), purpose: purpose, params: ast.LocalIDList.create(0), args: DatumValueList.create(0), bound: TypeBinding.none(), reads: ast.TargetReads.none(), used: ast.UsedArguments.create(0)}
 	end 'make'
 
 	function argAt(at Count) returns borrowed DatumValue
@@ -374,8 +375,7 @@ typealias BoxesReached = Array with bool
 typealias BoxIndexes = Array with Count
 
 // reachedOf is d with only the boxes its root reaches, in their order, its words renumbered to them: a box whose words were
-// put among its owner's (pushInPlace) or a factory's argument that its body never names is reached by no word, and the
-// executable would hold it for nothing.
+// put among its owner's (pushInPlace) is reached by no word, and the executable would hold it for nothing.
 function reachedOf(consumes d Datum) returns Datum
 	var out = d
 	var reached = BoxesReached.create(out.boxes.count(), zeroed: true)
@@ -536,7 +536,7 @@ end 'datumCast'
 
 // datumCall is a call in a constant: a copy is the value it copies, a case of a union with a payload a box or the value of a
 // union held in no box, `create` of an array the array it makes, and a literal factory the record literal it returns with
-// the arguments written in.
+// the arguments written in. One that the literal does not read is not laid out, however big it is.
 function datumCall(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, e ast.NodeID) returns DatumValue
 	let mi = ast.modIndex(module)
 	let info = callInfoAt(p, module: module, node: e)
@@ -560,6 +560,7 @@ function datumCall(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleSta
 	var params = ast.LocalIDList.create(0)
 	var args = DatumValueList.create(0)
 	for i in 0 upto info.ordered.count() 'each'
+		if not ast.readsArgument(b.used, p: p, ms: ms, typing: p.typingAt(mi), tree: p.moduleAt(mi).tree, fn: fn, index: i) then continue 'each'
 		let a = datumValue(b, p: p, ms: ms, module: module, e: info.ordered.get(i))
 		let param = try ast.paramLocal(p, ms: ms, f: fn, index: i) otherwise continue 'each'
 		params.push(param)

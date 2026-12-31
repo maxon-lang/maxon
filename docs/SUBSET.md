@@ -5430,7 +5430,9 @@ value and a field's default may lay out at most 16777216 bytes (2^24) there. A l
 build the value in a function that returns it. Every byte that the value adds counts: each array's header and elements, the
 room of `create(n, zeroed: false)`, each String's text, and each copy, so a constant named inside another counts again there
 and `FixedArray.create(value:)` counts the value once for each element. A value built where it is read, the same `create`
-in a function's body among them, has no such limit.
+in a function's body among them, has no such limit. The default of a generic type's field in whose value a type
+parameter takes part is judged at the type arguments of each constant and each other default that takes it, and refused there,
+not where it is declared: one that none of them takes is not refused.
 
 ### Lazy parameters
 

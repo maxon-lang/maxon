@@ -60,3 +60,78 @@ export function isLiteralFactory(p Project, ms ModuleState, fn FuncID) returns b
 	let (module, literal) = try shownFactory(p, ms: ms, f: fn) otherwise return false
 	return not writesCode(treeOf(p, ms: ms, module: module), e: literal)
 end 'isLiteralFactory'
+
+typealias ReadFlags = Array with bool
+
+typealias ReadFlagsByFactory = table.IntMap with ReadFlags
+
+// ArgumentReads keeps, for each literal factory that it was asked of, which of its arguments the literal reads. One that the literal names
+// nowhere, or only in an argument that another literal factory does not read, is no part of what the call makes, so the data of a constant
+// neither lays it out nor counts it.
+export type ArgumentReads
+	var byFactory as ReadFlagsByFactory
+
+	static function none() returns Self
+		return Self{byFactory: ReadFlagsByFactory.new()}
+	end 'none'
+
+	// reads is whether the literal of the factory fn reads its argument at index, asked from the module of typing and tree. A factory whose
+	// literal calls it again makes no data, so what is answered there decides nothing.
+	function reads(mutates self, p Project, ms ModuleState, typing Typing, tree Tree, fn FuncID, index Count) returns bool
+		let key = fn as Count
+		if not byFactory.has(key) 'unread'
+			let (module, literal) = try shownFactory(p, ms: ms, f: fn) otherwise return true
+			byFactory.insert(key, value: ReadFlags.create(0))
+			let count = funcEntry(ms.funcs, funcReads: p.funcs, f: fn).params.count()
+			var params = LocalIDList.create(0)
+			for i in 0 upto count 'params'
+				params.push(try paramLocal(p, ms: ms, f: fn, index: i) otherwise noLocal)
+			end 'params'
+			var found = ReadFlags.create(count, zeroed: true)
+			if module == typing.module 'own'
+				self.follow(p, ms: ms, typing: typing, tree: tree, literal: literal, params: params, found: found)
+			end 'own' else 'other'
+				self.follow(p, ms: ms, typing: p.typingAt(modIndex(module)), tree: p.moduleAt(modIndex(module)).tree, literal: literal, params: params, found: found)
+			end 'other'
+			byFactory.insert(key, value: found)
+		end 'unread'
+		return try byFactory.expect(key, what: "ast: a factory whose literal was read").get(index) otherwise true
+	end 'reads'
+
+	// follow sets in found which of params the literal of a factory reads.
+	function follow(mutates self, p Project, ms ModuleState, typing Typing, tree Tree, literal NodeID, params LocalIDList, mutates found ReadFlags)
+		var nodes = NodeIDList.create(0)
+		nodes.push(literal)
+		var children = ChildList.create(0)
+		while nodes.count() > 0 'nodes'
+			let node = nodes.pop()
+			if typing.names.has(node as Count) 'name'
+				let name = typing.names.expect(node as Count, what: "name")
+				if name.kind != NameKind.nameLocal then continue 'nodes'
+				for (at, param) in params.enumerated() 'params'
+					if param == name.local then try found.set(at, value: true) otherwise panic("ast: a parameter past its factory's")
+				end 'params'
+				continue 'nodes'
+			end 'name'
+			if typing.calls.has(node as Count) 'call'
+				let info = typing.calls.expect(node as Count, what: "call")
+				if info.kind == CallKind.callStatic and info.fn != noFunc and funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).intrinsic == Intrinsic.intrNone 'made'
+					for (at, arg) in info.ordered.enumerated() 'arguments'
+						if arg != 0 and self.reads(p, ms: ms, typing: typing, tree: tree, fn: info.fn, index: at as Count) then nodes.push(arg)
+					end 'arguments'
+					continue 'nodes'
+				end 'made'
+			end 'call'
+			pushChildren(tree, id: node, children: children, out: nodes)
+		end 'nodes'
+	end 'follow'
+end 'ArgumentReads'
+
+// UsedArguments are none or one ArgumentReads: a constant that calls no factory with an argument makes none.
+export typealias UsedArguments = Array with ArgumentReads
+
+// readsArgument is ArgumentReads.reads of the one that used keeps.
+export function readsArgument(mutates used UsedArguments, p Project, ms ModuleState, typing Typing, tree Tree, fn FuncID, index Count) returns bool
+	if used.isEmpty() then used.push(ArgumentReads.none())
+	return used.get(0).reads(p, ms: ms, typing: typing, tree: tree, fn: fn, index: index)
+end 'readsArgument'

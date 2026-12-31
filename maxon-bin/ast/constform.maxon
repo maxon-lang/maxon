@@ -135,14 +135,18 @@ union ParamPlace
 	param(at Count)
 end 'ParamPlace'
 
-// Walked is what the walk of a value finds: its form, and its data where it is not built.
+typealias ByteCounts = Array with Count
+
+// Walked is what the walk of a value finds: its form, and its data where it is not built. copied is of the body of a literal factory
+// alone: the bytes of each argument's box that the body copies (Arguments.copied).
 export type Walked
 	export var form as ConstForm
 	export var data as ConstData
 	var argument as ParamPlace
+	var copied as ByteCounts
 
 	static function make(form ConstForm, consumes size DataSize, reported bool) returns Walked
-		return Walked{form: form, data: ConstData.make(size, reported: reported), argument: ParamPlace.notParam}
+		return Walked{form: form, data: ConstData.make(size, reported: reported), argument: ParamPlace.notParam, copied: ByteCounts.create(0)}
 	end 'make'
 
 	static function built() returns Walked
@@ -173,7 +177,7 @@ export type Walked
 	end 'isUnseen'
 
 	function copy() returns Walked
-		return Walked{form: form, data: ConstData.make(data.size.clone(), reported: data.reported), argument: argument.clone()}
+		return Walked{form: form, data: ConstData.make(data.size.clone(), reported: data.reported), argument: argument.clone(), copied: copied.clone()}
 	end 'copy'
 end 'Walked'
 
@@ -183,48 +187,75 @@ typealias WalkedKeys = Array with Count
 
 typealias WalkedByKey = table.IntMap with Walked
 
-typealias UseCounts = Array with Count
+// ParamUse is how the body of a literal factory uses one of its parameters: met is how often it names it, and inlined how often
+// of those as a field held in place, which takes the words of the argument's box, of box bytes, and not the box.
+type ParamUse
+	var met as Count
+	var inlined as Count
+	var box as Count
 
-typealias ByteCounts = Array with Count
-
-function countUse(mutates counts UseCounts, at Count)
-	let before = try counts.get(at) otherwise panic("ast: a parameter with no count of uses")
-	try counts.set(at, value: try before + 1 otherwise panic("ast: a factory past memory")) otherwise panic("ast: a parameter with no count of uses")
-end 'countUse'
-
-// Arguments are the parameters of the literal factory being read, what each argument is, how often the walk has met each
-// parameter, how often of those as a field held in place, which takes the words of the argument's box and not the box, and
-// for one met so, boxes, the bytes of that box.
-type Arguments
-	var params as LocalIDList
-	var values as WalkedList
-	var met as UseCounts
-	var inlined as UseCounts
-	var boxes as ByteCounts
-
-	static function make(consumes params LocalIDList, consumes values WalkedList) returns Arguments
-		let count = values.count()
-		return Arguments{params: params, values: values, met: UseCounts.create(count, zeroed: true), inlined: UseCounts.create(count, zeroed: true), boxes: ByteCounts.create(count, zeroed: true)}
-	end 'make'
-
-	static function none() returns Arguments
-		return Arguments.make(LocalIDList.create(0), values: WalkedList.create(0))
+	static function none() returns ParamUse
+		return ParamUse{met: 0, inlined: 0, box: 0}
 	end 'none'
 
-	// copyIn counts a use of the parameter at as a field held in place, whose box of bytes bytes the field copies, or as the
-	// argument of a factory that does nothing else with it.
-	function copyIn(mutates self, at Count, bytes Count)
-		countUse(inlined, at: at)
-		try boxes.set(at, value: bytes) otherwise panic("ast: a parameter with no box of its argument")
+	function meet(mutates self)
+		met = try met + 1 otherwise panic("ast: a factory past memory")
+	end 'meet'
+
+	// copyIn counts a use of the parameter as a field held in place, whose box of bytes bytes the field copies, or as the argument of
+	// a factory that does nothing else with it.
+	function copyIn(mutates self, bytes Count)
+		inlined = try inlined + 1 otherwise panic("ast: a factory past memory")
+		box = bytes
 	end 'copyIn'
 
-	// copiedIn is the bytes of the box of the argument at, where every use copies it into a box that holds it in place, so that
-	// no word reaches it and the data drops it, and 0 where one reaches it or nothing uses it.
-	function copiedIn(at Count) returns Count
-		let copies = try inlined.get(at) otherwise panic("ast: a parameter with no count of copies")
-		if copies == 0 or copies != (try met.get(at) otherwise panic("ast: an argument met no count of times")) then return 0
-		return try boxes.get(at) otherwise panic("ast: a parameter with no box of its argument")
-	end 'copiedIn'
+	// copied is the bytes of the argument's box where every use copies it into a box that holds it in place, so that no word
+	// reaches it and the data drops it.
+	function copied() returns Count
+		return box if inlined > 0 and inlined == met else 0
+	end 'copied'
+end 'ParamUse'
+
+typealias ParamUses = Array with ParamUse
+
+// Arguments are the parameters of the literal factory being read, noLocal for one that the body binds to none and so never
+// names, and how the walk has met each. What an argument is decides nothing of what the body makes: the data has it where the call is.
+type Arguments
+	var params as LocalIDList
+	var counted as ParamUses
+
+	static function of(consumes params LocalIDList) returns Arguments
+		let count = params.count()
+		return Arguments{params: params, counted: ParamUses.filled(count, value: ParamUse.none())}
+	end 'of'
+
+	// placeOf is which parameter the local is.
+	function placeOf(local LocalID) returns Count throws Miss
+		for (at, param) in params.enumerated() 'parameters'
+			if param == local then return at as Count
+		end 'parameters'
+		throw Miss.notFound
+	end 'placeOf'
+
+	// meet counts a use of the parameter at, and copyIn that it copies the argument's box (ParamUse.copyIn).
+	function meet(mutates self, at Count)
+		(try counted.get(at) otherwise panic("ast: a parameter met with no count of uses")).meet()
+	end 'meet'
+
+	function copyIn(mutates self, at Count, bytes Count)
+		(try counted.get(at) otherwise panic("ast: a parameter copied with no count of uses")).copyIn(bytes)
+	end 'copyIn'
+
+	// copied is ParamUse.copied of each parameter, or none where no argument is.
+	function copied() returns ByteCounts
+		var counts = ByteCounts.create(0)
+		for (at, use) in counted.enumerated() 'parameters'
+			if use.copied() == 0 then continue 'parameters'
+			if counts.isEmpty() then counts = ByteCounts.create(counted.count(), zeroed: true)
+			try counts.set(at, value: use.copied()) otherwise panic("ast: a parameter with no count of bytes")
+		end 'parameters'
+		return counts
+	end 'copied'
 end 'Arguments'
 
 // Binding is what the type parameters of generic code stand for, args[i], a type that names none of them, for params[i], and
@@ -254,10 +285,10 @@ typealias OwnTypes = Array with TypeSlot
 // typing and body, with bound the parameters of the literal factory being read; endless is whether it met an assumed constant
 // again; open are the values it is inside, a constant's, a field's default or the body of a factory; reads are those of its
 // answers that a target decides; and binding is that of the code it is in, by its place plus 1 in bindings, or unbound. What it
-// found of a value that turns on no argument is kept in the binding, or in walked where that is unbound, so that a chain that
+// found of a value is kept in the binding, or in walked where that is unbound, so that a chain that
 // reads the one before twice is walked once a link; equal type arguments are one binding, which named finds. types holds the
 // types that the walk makes itself, of generic code read at the type arguments of a call: no type of them is part of what a
-// walk gives.
+// walk gives. used is which arguments each factory that the walk read reads.
 export type FormWalk
 	var whole as bool
 	var bound as Arguments
@@ -269,9 +300,10 @@ export type FormWalk
 	var named as BindingsByName
 	var binding as Count
 	var types as OwnTypes
+	var used as UsedArguments
 
 	static function make(whole bool) returns FormWalk
-		return FormWalk{whole: whole, bound: Arguments.none(), open: WalkedKeys.create(0), endless: false, walked: WalkedByKey.new(), reads: TargetReads.none(), bindings: Bindings.create(0), named: BindingsByName.new(), binding: unbound, types: OwnTypes.create(0)}
+		return FormWalk{whole: whole, bound: Arguments.of(LocalIDList.create(0)), open: WalkedKeys.create(0), endless: false, walked: WalkedByKey.new(), reads: TargetReads.none(), bindings: Bindings.create(0), named: BindingsByName.new(), binding: unbound, types: OwnTypes.create(0), used: UsedArguments.create(0)}
 	end 'make'
 
 	// enter goes on in code whose type parameters params stand for args, written in the code that the walk is in, and gives the
@@ -322,14 +354,14 @@ export type FormWalk
 		return substituteType(types.get(0), reads: p.types, t: t, params: around.params, args: around.args)
 	end 'typeOf'
 
-	// kept is how many values the walk keeps what it found of, each once at each binding.
-	export function kept() returns Count
+	// readCount is how many values the walk read, each once at each binding: the values of constants, defaults and the bodies of factories.
+	export function readCount() returns Count
 		var count = walked.count()
 		for each in bindings 'bindings'
 			count = try count + each.walked.count() otherwise panic("ast: a walk past memory")
 		end 'bindings'
 		return count
-	end 'kept'
+	end 'readCount'
 
 	// unseen is a part that the walk does not read, which a walk at check assumes, with nothing of what it lays out. A value
 	// with such a part has the form assumed, whose count is short of its bytes, so a walk that reads whole, whose count the
@@ -400,7 +432,14 @@ end 'walkedConstant'
 // from the module of typing and tree, the size of its data past the limit or not. It is built where the walk is inside it
 // already, since such a value holds one of its own kind without end, which no datum does, so it is made where it is read.
 export function walkedExpr(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, module diag.ModuleID, e NodeID) returns Walked
-	return walkedValue(w, p: p, ms: ms, typing: typing, tree: tree, module: module, e: e, isKept: true)
+	let key = nodeWideKey(modIndex(module), low: e as Count)
+	if w.found().has(key) then return w.found().expect(key, what: "ast: a value walked before").copy()
+	if w.open.contains(key) then return Walked.built()
+	w.open.push(key)
+	let found = formIn(w, p: p, ms: ms, typing: typing, tree: tree, module: module, e: e)
+	_ = try w.open.pop() otherwise panic("ast: a walk left a value it did not enter")
+	w.found().insert(key, value: found.copy())
+	return found
 end 'walkedExpr'
 
 // walkedUnbound is walkedExpr of e as it is written, with no type parameter bound.
@@ -411,29 +450,45 @@ function walkedUnbound(mutates w FormWalk, p Project, ms ModuleState, typing Typ
 	return found
 end 'walkedUnbound'
 
-// walkedValue is walkedExpr of the value of a constant or a default, or of the body of a literal factory. What a factory with parameters
-// makes is that of its arguments, so it is not kept.
-function walkedValue(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, module diag.ModuleID, e NodeID, isKept bool) returns Walked
+// factoryBody is walkedExpr of e, the body of the literal factory fn, with what it copies of its arguments. Neither turns on what
+// they are, which the call counts, so the body is read once however often it is called.
+function factoryBody(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, fn FuncID, count Count, module diag.ModuleID, e NodeID) returns Walked
 	let key = nodeWideKey(modIndex(module), low: e as Count)
-	if isKept and w.found().has(key) then return w.found().expect(key, what: "ast: a value walked before").copy()
-	if w.open.contains(key) then return Walked.built()
-	w.open.push(key)
-	let found = formIn(w, p: p, ms: ms, typing: typing, tree: tree, module: module, e: e)
-	_ = try w.open.pop() otherwise panic("ast: a walk left a value it did not enter")
-	if isKept then w.found().insert(key, value: found.copy())
-	return found
-end 'walkedValue'
+	if w.found().has(key) then return w.found().expect(key, what: "ast: a body walked before").copy()
+	var params = LocalIDList.create(0)
+	for i in 0 upto count 'params'
+		params.push(try paramLocal(p, ms: ms, f: fn, index: i) otherwise noLocal)
+	end 'params'
+	let outer = exchange(w.bound, value: Arguments.of(params))
+	var made = walkedExpr(w, p: p, ms: ms, typing: typing, tree: tree, module: module, e: e)
+	made.copied = exchange(w.bound, value: outer).copied()
+	if not made.copied.isEmpty() then w.found().insert(key, value: made.copy())
+	return made
+end 'factoryBody'
 
-// defaultPart is walkedExpr of a field's default as the record that leaves the field out takes it. Its declaration refuses one past the
-// limit for what it is as it is written, with the type parameters of its type open, so one that passes it only at the type
-// arguments that the walk reads it at is refused where they are given.
-function defaultPart(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, module diag.ModuleID, e NodeID) returns Walked
-	var part = walkedExpr(w, p: p, ms: ms, typing: typing, tree: tree, module: module, e: e)
+// defaultPart is walkedExpr of e, the default of a field of the type origin, as the record that leaves the field out takes it, read at the
+// type arguments that the walk is in. One past the limit is refused at its declaration, or, where they may decide its size
+// (turnsOnTypeArguments), where they are given.
+function defaultPart(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, origin TypeID, e NodeID) returns Walked
+	var part = walkedExpr(w, p: p, ms: ms, typing: typing, tree: tree, module: typeEntry(ms.types, reads: p.types, t: origin).decl.module, e: e)
 	if not part.isPastLimit() then return part
-	let declared = walkedUnbound(w, p: p, ms: ms, typing: typing, tree: tree, module: module, e: e)
-	if declared.isPastLimit() then part.data.reported = true
+	if not turnsOnTypeArguments(p, ms: ms, typing: typing, tree: tree, origin: origin, e: e) then part.data.reported = true
 	return part
 end 'defaultPart'
+
+// turnsOnTypeArguments is whether what e, the default of a field of the type origin, lays out may differ with the type arguments of
+// origin: whether the type of a part of it names a type parameter. Its declaration then judges no size of it. No kind of argument gives the
+// least one, since a union is a word, two words or a box by what it carries.
+export function turnsOnTypeArguments(p Project, ms ModuleState, typing Typing, tree Tree, origin TypeID, e NodeID) returns bool
+	let module = typeEntry(ms.types, reads: p.types, t: origin).decl.module
+	if module != typing.module then return turnsOnTypeArguments(p, ms: ms, typing: p.typingAt(modIndex(module)), tree: p.moduleAt(modIndex(module)).tree, origin: origin, e: e)
+	var nodes = NodeIDList.create(0)
+	subtreeNodes(tree, root: e, out: nodes)
+	for node in nodes 'parts'
+		if mentionsTypeParam(ms.types, reads: p.types, t: nodeType(typing, node: node)) then return true
+	end 'parts'
+	return false
+end 'turnsOnTypeArguments'
 
 // RawPlace is where the raw values of the cases of an enum or a union are: each a box of the executable's data, every
 // case's built where it is read, so that a read has one owner whichever case it is, or each a box, of which one is past the
@@ -723,8 +778,8 @@ function caseRoom(p Project, tt TypeSlot, t TypeID, caseIndex Count) returns Cou
 	return datumRoom(emittedCaseBytes(p, tt: tt, t: t, caseIndex: caseIndex))
 end 'caseRoom'
 
-// nameForm is what a name in a value is: another constant, or the argument a parameter of the literal factory being read is
-// bound to, which is laid out at the call and lays out no more here. A function named as a value is a box in another piece of
+// nameForm is what a name in a value is: another constant, or a parameter of the literal factory being read, whose argument is a word or a
+// box that is laid out at the call and lays out no more here. A function named as a value is a box in another piece of
 // the data, which no constant points into, and a field of self is no constant.
 function nameForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, e NodeID) returns Walked
 	if not typing.names.has(e as Count) then return Walked.built()
@@ -734,14 +789,11 @@ function nameForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, 
 		return named.asPart()
 	end 'constant'
 	if name.kind == NameKind.nameLocal 'param'
-		for i in 0 upto w.bound.params.count() 'each'
-			if w.bound.params.get(i) != name.local then continue 'each'
-			let arg = try w.bound.values.get(i) otherwise panic("ast: a parameter of a factory bound to no argument")
-			var met = Walked.make(arg.form, size: DataSize.counted(0), reported: arg.data.reported)
-			met.argument = ParamPlace.param(i)
-			countUse(w.bound.met, at: i)
-			return met
-		end 'each'
+		let at = try w.bound.placeOf(name.local) otherwise return Walked.built()
+		var met = Walked.word()
+		met.argument = ParamPlace.param(at)
+		w.bound.meet(at)
+		return met
 	end 'param'
 	return Walked.built()
 end 'nameForm'
@@ -893,10 +945,31 @@ function countOf(v I128) returns Count throws Miss
 	return v.lo
 end 'countOf'
 
+// walkedArguments is walkedEach of the arguments of a call of a literal factory. One that the factory does not read is no part of the data,
+// so it counts nothing, nor does it use what it names; it is built where any other is, since a read of the constant then runs it.
+function walkedArguments(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, info CallInfo) returns WalkedList
+	var parts = WalkedList.create(0)
+	for (i, value) in info.ordered.enumerated() 'each'
+		var part as Walked
+		if readsArgument(w.used, p: p, ms: ms, typing: typing, tree: tree, fn: info.fn, index: i as Count) 'read'
+			part = formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: value)
+		end 'read' else 'unread'
+			let counted = w.bound.counted.clone()
+			part = formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: value)
+			w.bound.counted = counted
+			if part.form != ConstForm.built then part = Walked.word()
+		end 'unread'
+		let form = part.form
+		parts.push(part)
+		if form == ConstForm.built then break 'each'
+	end 'each'
+	return parts
+end 'walkedArguments'
+
 // factoryForm is what a call of a literal factory, a function whose body is one return of a record literal, is: built where
 // an argument is, or is an integer converted to a float parameter, which the data does not do; at check its body, which the
-// checker types after the constants, is assumed. Every argument is laid out at the call and counted there, one that the
-// literal leaves out too, but for the box that the literal copies into another and reaches no other way.
+// checker types after the constants, is assumed. Every argument that the literal reads is laid out at the call and
+// counted there, but for the box that the literal copies into another and reaches no other way.
 function factoryForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, info CallInfo) returns Walked
 	for i in 0 upto info.ordered.count() 'each'
 		let arg = info.ordered.get(i)
@@ -906,35 +979,27 @@ function factoryForm(mutates w FormWalk, p Project, ms ModuleState, typing Typin
 		let passed = w.typeOf(p, ms: ms, t: nodeType(typing, node: arg))
 		if isFloatType(typesOf(w, ms: ms), reads: p.types, t: taken) and isIntType(typesOf(w, ms: ms), reads: p.types, t: passed) then return Walked.built()
 	end 'each'
-	let args = walkedEach(w, p: p, ms: ms, typing: typing, tree: tree, values: info.ordered)
+	if not w.whole 'atCheck'
+		let parts = together(walkedEach(w, p: p, ms: ms, typing: typing, tree: tree, values: info.ordered))
+		return parts if parts.form == ConstForm.built else w.unseen()
+	end 'atCheck'
+	let args = walkedArguments(w, p: p, ms: ms, typing: typing, tree: tree, info: info)
 	let given = together(args)
 	if given.form == ConstForm.built then return given
-	if not w.whole then return w.unseen()
 	let fn = info.fn
 	let (module, value) = try shownFactory(p, ms: ms, f: fn) otherwise return Walked.built()
-	// A parameter that the factory binds to no local is named by nothing in its body.
-	var params = LocalIDList.create(0)
-	var named = WalkedList.create(0)
-	for i in 0 upto args.count() 'bind'
-		let param = try paramLocal(p, ms: ms, f: fn, index: i) otherwise continue 'bind'
-		params.push(param)
-		named.push(args.get(i).copy())
-	end 'bind'
-	let isKept = args.isEmpty()
-	let outer = exchange(w.bound, value: Arguments.make(params, values: named))
 	let around = w.enter(p, ms: ms, params: funcEntry(ms.funcs, funcReads: p.funcs, f: fn).generics, args: info.typeArgs)
-	let made = walkedValue(w, p: p, ms: ms, typing: typing, tree: tree, module: module, e: value, isKept: isKept)
+	let made = factoryBody(w, p: p, ms: ms, typing: typing, tree: tree, fn: fn, count: args.count(), module: module, e: value)
 	w.leave(around)
-	let read = exchange(w.bound, value: outer)
 	if made.form == ConstForm.built then return made
 	var size = given.data.size.plus(made.data.size)
-	for (i, value) in read.values.enumerated() 'arguments'
-		let copied = read.copiedIn(i as Count)
-		if copied == 0 then continue 'arguments'
-		match value.argument 'counted'
-			// A parameter of the factory around this call, whose argument's box is counted where that one is called.
-			param(at) then w.bound.copyIn(at, bytes: copied)
-			notParam then size = size.less(copied)
+	for i in 0 upto args.count() 'arguments'
+		let bytes = try made.copied.get(i) otherwise 0
+		if bytes == 0 then continue 'arguments'
+		match args.get(i).argument 'counted'
+			// The box is counted at the call of the factory being read, which takes it back where its every use copies it.
+			param(at) then w.bound.copyIn(at, bytes: bytes)
+			notParam then size = size.less(bytes)
 		end 'counted'
 	end 'arguments'
 	return Walked.make(made.form, size: size, reported: given.data.reported or made.data.reported)
@@ -967,7 +1032,7 @@ function literalForm(mutates w FormWalk, p Project, ms ModuleState, typing Typin
 		end 'given' else if w.whole 'default'
 			let origin = typeEntry(ms.types, reads: p.types, t: lit.ty).effectiveOrigin()
 			let around = w.enter(p, ms: ms, params: typeEntry(ms.types, reads: p.types, t: origin).typeParams, args: typeArgsOf(ms.types, reads: p.types, t: lit.ty))
-			part = defaultPart(w, p: p, ms: ms, typing: typing, tree: tree, module: typeEntry(ms.types, reads: p.types, t: origin).decl.module, e: typeEntry(ms.types, reads: p.types, t: origin).fieldAt(i).defaultExpr)
+			part = defaultPart(w, p: p, ms: ms, typing: typing, tree: tree, origin: origin, e: typeEntry(ms.types, reads: p.types, t: origin).fieldAt(i).defaultExpr)
 			w.leave(around)
 		end 'default' else 'unchecked'
 			part = w.unseen()
@@ -982,7 +1047,7 @@ function literalForm(mutates w FormWalk, p Project, ms ModuleState, typing Typin
 		end 'unseen' else if inPlace 'inline'
 			let room = boxRoom(p, tt: typesOf(w, ms: ms), t: fieldTypeIn(typesOf(w, ms: ms), reads: p.types, owner: ty, index: i))
 			match part.argument 'held'
-				// The argument's box is counted at the call, which takes it back where every use copies it (Arguments.copiedIn).
+				// The argument's box is counted at the call, which takes it back where every use copies it (Arguments.copied).
 				param(at) then w.bound.copyIn(at, bytes: room)
 				notParam then within = try within + room otherwise panic("ast: a record past memory")
 			end 'held'

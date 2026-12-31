@@ -7283,8 +7283,9 @@ other constants they name (laid out again inside this one) and calls of a litera
 parameters bound to the arguments. A default may call the factory of a generic type: each type that such a body writes is taken at the type
 arguments of the call, and one that a default writes at those of the type that declares it (`DatumBuild.typeOf`). The walk that counts
 the bytes does the same (`FormWalk.typeOf`), in types beside its module's (`TypeSlot.beside`) that end with it. It reads each default
-and each body of a factory without parameters once for equal type arguments, so a chain of generic types that each name the one below
-twice takes a walk for each. An empty or fixed-length array that a module-level or `static let` makes with `create` of an
+and each body of a factory once for equal type arguments, so a chain of types that each name the one below twice takes a walk for each.
+What a body lays out turns on no argument: the walk of one keeps beside its size, for each parameter, the bytes of the argument's box
+where the body only copies it (`ast.Walked`), and each call takes them off the argument that it counted. An empty or fixed-length array that a module-level or `static let` makes with `create` of an
 `Array` or a `FixedArray` (`Names.create(0)`, `Nums.create(3)`, `Buf.create(4)`, `Buf.create(3, value: 7)`), or with an empty
 literal (`Names{}`), and a case of a union with a payload (`Op.add(1)`, `Hold.owned(9)`) are static data too, as maxon's
 initializer may make them: neither calls a function the program or the library declares, so the array is laid out as
@@ -7358,8 +7359,11 @@ literal factory's body or a field's default takes part in, with the raw values a
 its size decides nothing of what owns a read of it. The walk marks what takes it from the constant or the field's default
 that declares it (`ast.Walked.asPart`), so that only that declaration is reported, and a lint that lowers past the failure
 builds a read of it where it is (`ir.constantDatum`). A literal factory's argument is counted where it is laid out, at the
-call: one that its literal leaves out too, since the layout lays each out before it drops what no word reaches, but not
-the box of one that the literal only copies into a box that holds it in place (`ast.Arguments`).
+call, but for the box of one that the literal only copies into a box that holds it in place (`ast.Arguments`). One that the literal does
+not read, or hands on only to factories that do not (`ast.ArgumentReads`), is neither laid out nor counted.
+The default of a generic type's field is refused where it is declared only if its size turns on no type argument: no part of it has a type
+that names a type parameter (`ast.turnsOnTypeArguments`). Any other is judged in each constant and default that takes it, at the arguments
+given there, and so one that none takes is not refused, even if it has room at no argument.
 `ir.datumOf` stops the compile on a datum larger than the walk counted.
 
 A module-level or `static let` that calls `create` of a `Set`, a `Map` or a `List` is refused with `E3220`, as maxon's
