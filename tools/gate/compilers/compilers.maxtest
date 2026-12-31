@@ -691,14 +691,22 @@ function executableOf(name String) returns String
 	return "{name}{hosts.executableSuffix()}"
 end 'executableOf'
 
-// A build of maxon passes by maxon-bin/dev/, which its marker says, and a build of maxon-dev reads it.
-test 'a change of a source of maxon-dev alone leaves the compiler current, and not maxon-dev'
+// twoProgramsCheckout is sourcesCheckout with a source that maxon and maxon-dev are both built from, and one that is maxon-dev's
+// alone below the marker by which maxon passes it by. Each source holds "one".
+function twoProgramsCheckout() returns String
 	let dir = sourcesCheckout()
-	let builder = localBuilder(dir)
-	let table = hosts.fixtureTargets()
 	try sys.makeDirectories(FilePath.joinedSpelling(dir, name: "maxon-bin/dev")) otherwise panic("no maxon-bin/dev")
+	writeIn(dir, path: "maxon-bin/a.maxon", text: "one")
 	writeIn(dir, path: "maxon-bin/dev/.maxonignore", text: "marker")
 	writeIn(dir, path: "maxon-bin/dev/runner.maxon", text: "one")
+	return dir
+end 'twoProgramsCheckout'
+
+// A build of maxon passes by maxon-bin/dev/, which its marker says, and a build of maxon-dev reads it.
+test 'a change of a source of maxon-dev alone leaves the compiler current, and not maxon-dev'
+	let dir = twoProgramsCheckout()
+	let builder = localBuilder(dir)
+	let table = hosts.fixtureTargets()
 	writeIn(dir, path: compilerStampPath(), text: try builder.compilerStamp(table, producer: chainStampLine) otherwise panic("no stamp of the compiler"))
 	let development = try builder.developmentStamp(table, maker: DevelopmentMaker.keptC1) otherwise panic("no stamp of maxon-dev")
 	writeIn(dir, path: "maxon-bin/dev/runner.maxon", text: "two")
@@ -711,6 +719,33 @@ test 'a change of a source of maxon-dev alone leaves the compiler current, and n
 	if developmentAfter == development then panic("a source of maxon-dev left maxon-dev current")
 	if currentOverMarker then panic("the marker, by which maxon passes maxon-dev by, left maxon current")
 end 'a change of a source of maxon-dev alone leaves the compiler current, and not maxon-dev'
+
+// sourcesLineOf is the line of a stamp that says the digest of the sources that maxon and maxon-dev are both built from, by which
+// a run of maxon-dev tells whether the maxon beside it is of its sources.
+function sourcesLineOf(stamp String) returns String
+	for line in stamp.split("\n") 'lines'
+		if line.startsWith("sources ") then return line.clone()
+	end 'lines'
+	panic("the stamp has no line of its sources: {stamp}")
+end 'sourcesLineOf'
+
+test 'the stamps of maxon and of a maxon-dev of the same tree say the same sources, and of a tree whose compiler changed others'
+	let dir = twoProgramsCheckout()
+	let builder = localBuilder(dir)
+	let table = hosts.fixtureTargets()
+	let shipped = sourcesLineOf(try builder.compilerStamp(table, producer: chainStampLine) otherwise panic("no stamp of the compiler"))
+	var said = StringArray.create(0)
+	for maker in [DevelopmentMaker.keptC1, DevelopmentMaker.freshC1("c1"), DevelopmentMaker.given("maxon-bin/a.maxon")] 'makers'
+		said.push(sourcesLineOf(try builder.developmentStamp(table, maker: maker) otherwise panic("no stamp of maxon-dev")))
+	end 'makers'
+	writeIn(dir, path: "maxon-bin/a.maxon", text: "two")
+	let changed = sourcesLineOf(try builder.developmentStamp(table, maker: DevelopmentMaker.keptC1) otherwise panic("no stamp of maxon-dev"))
+	sys.removeTree(dir)
+	for line in said 'each'
+		if line != shipped then panic("maxon says `{shipped}` and maxon-dev of the same tree `{line}`")
+	end 'each'
+	if changed == shipped then panic("maxon-dev of a changed compiler says the sources of the one before")
+end 'the stamps of maxon and of a maxon-dev of the same tree say the same sources, and of a tree whose compiler changed others'
 
 // heldOverEdit is whether the checkout holds the inputs of the self compile time at HEAD's while the committed file at path,
 // which holds "one", is edited.

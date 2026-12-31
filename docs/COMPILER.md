@@ -169,8 +169,9 @@ step that takes it, as that build. Where the compiler of the run has a `maxon-de
 one if `maxon-dev.stamp` beside it says it is of that compiler and of the sources as they are, and refuses it otherwise; where
 the compiler of the run was not built through C1 from the sources as they are and has none, as that of a `build --local`, that
 compiler builds `maxon-dev` itself.
-`maxon-dev.stamp` records who built it, the C1 or a run's compiler by its digest, and what from, `maxon-bin/dev/` among it, and it
-is built again only where either has changed.
+`maxon-dev.stamp` records who built it, the C1 or a run's compiler by its digest, and what from, and it is built again only where
+either has changed. Its `sources` line is that of the stamp of a `maxon` of the same sources, and a line of its own has the digest of
+`maxon-bin/dev/`: a run of `maxon-dev` that starts the `maxon` beside it refuses one whose `sources` line differs.
 
 On Windows, `gate build` refuses, before it builds, a checkout where `core.longpaths` is not true and git lists tracked files as
 deleted: git there leaves out every file whose path passes 260 characters and exits 0. The refusal names the commands that set it and

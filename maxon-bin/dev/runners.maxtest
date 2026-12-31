@@ -925,18 +925,28 @@ end '`interp` refuses the aes tier that is named for the program it runs'
 // failingBuildCaseSource is a build case whose command prints no line that it expects.
 let failingBuildCaseSource = "// maxon: version\n// expect-stdout: no version line holds this\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
 
+// printedBy is the standard output of a run of what, which must have ended by itself and printed something: a run that prints
+// nothing says why on its standard error and in how it ended.
+function printedBy(run driver.ExecutableRun, what String) returns String
+	let out = driver.outputOfRan(run, what: what)
+	if out.stdout == "" then panic("runners: {silenceReport(out, what: what)}")
+	return out.stdout.clone()
+end 'printedBy'
+
+// silenceReport is what is said of a run of what that ended as out and printed nothing.
+function silenceReport(out driver.ProgramOutput, what String) returns String
+	return "{what} printed nothing and {out.status.description()}{driver.streamsNote(out.stdout, stderr: out.stderr)}"
+end 'silenceReport'
+
+test 'what is said of a run that printed nothing names how it ended and its standard error'
+	let out = driver.ProgramOutput.make(TerminationStatus.exited(3), stdout: "", stderr: "refused: why")
+	table.assertEqStr(silenceReport(out, what: "the run"), expected: "the run printed nothing and exited with 3; stderr: refused: why", label: "a silent run's report")
+end 'what is said of a run that printed nothing names how it ended and its standard error'
+
 // compilerStdout is the standard output of the compiler given the words of a run, under the pins.
 function compilerStdout(arguments StringArray, pins driver.HashPins) returns String
 	let compiler = try TestCompiler.path() otherwise panic("runners: the test runs under no maxon test")
-	let run = compilerRun(compiler.path, directory: driver.inheritedDirectory, arguments: arguments, pins: pins, serial: 0)
-	return match consumes run 'run'
-		ran(out) gives out.stdout
-		leftRunning(out, running) gives panic("runners: {driver.endedLeavingReport("compiler", out: out, entries: running)}")
-		cannotStart(reason) gives panic("runners: the compiler did not start: {reason}")
-		timedOut(report) gives panic("runners: the compiler timed out: {report}")
-		lost(report) gives panic("runners: the compiler lost its exit code: {report}")
-		cut(report) gives panic("runners: the compiler: {report}")
-	end 'run'
+	return printedBy(compilerRun(compiler.path, directory: driver.inheritedDirectory, arguments: arguments, pins: pins, serial: 0), what: "the compiler given {arguments.joined(separator: " ")}")
 end 'compilerStdout'
 
 // rerunNoteIn is the note of the first line of stdout that has a rerun command, from its `(` to its `)`.

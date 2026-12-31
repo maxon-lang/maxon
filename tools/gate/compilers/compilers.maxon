@@ -48,6 +48,9 @@ export let crossBuildCommand = "cross-build"
 // libraryStampPrefix begins the stamp's line of the digest of the runtime/ and stdlib/ that the compiler was built against.
 let libraryStampPrefix = "library "
 
+// developmentSourcesStampPrefix begins the line of maxon-dev's stamp of the digest of the sources that are its alone.
+let developmentSourcesStampPrefix = "development sources "
+
 // definesStampPrefix begins the stamp's line of the version's defines.
 let definesStampPrefix = "defines "
 
@@ -544,14 +547,30 @@ export function sourceTrees() returns StringArray
 	return trees
 end 'sourceTrees'
 
-// sourcesDigest identifies the program that the sources of the repository at root build: the digest of the files of the
-// compiler's trees that its build reads, and of the seed. The program's stamp holds it, and so does whatever else is kept of a
-// compiler's work (the ladder of `gate scale`, tools/gate/scale).
-export function sourcesDigest(root String, table hosts.Targets, program Program) returns String throws sys.Failure
+// Readers is which programs' builds read a file of the compiler's trees: both, or maxon-dev's alone.
+enum Readers
+	both
+	maxonDevAlone
+end 'Readers'
+
+// sourcesOf are the files of the compiler's trees that the builds of these readers read.
+function sourcesOf(root String, readers Readers) returns StringArray throws sys.Failure
 	var files = StringArray.create(0)
 	for name in try stamp.namesBelow(root, paths: compilerTrees()) 'trees'
-		if program.reads(name) then files.push(sys.inRoot(root, path: name))
+		let wanted = match readers 'readers'
+			both gives Program.maxon.reads(name)
+			maxonDevAlone gives not Program.maxon.reads(name)
+		end 'readers'
+		if wanted then files.push(sys.inRoot(root, path: name))
 	end 'trees'
+	return files
+end 'sourcesOf'
+
+// sourcesDigest identifies the maxon that the sources of the repository at root build: the digest of the files of the
+// compiler's trees that its build reads, all of which a build of maxon-dev reads too, and of the seed. The stamps of both programs
+// hold it, and so does whatever else is kept of a compiler's work (the ladder of `gate scale`, tools/gate/scale).
+export function sourcesDigest(root String, table hosts.Targets) returns String throws sys.Failure
+	var files = try sourcesOf(root, readers: Readers.both)
 	files.append(try stamp.filesOf(root, paths: [try seedFor(root, tree: repositoryTree, table: table)], omit: stamp.Omitted.none()))
 	return try stamp.filesDigest(files)
 end 'sourcesDigest'
@@ -654,8 +673,8 @@ export type Builder
 	end 'make'
 
 	// compilerStamp is the stamp of a compiler of the sources as they are, producer the line that says who built it.
-	function compilerStamp(table hosts.Targets, producer String, program Program = Program.maxon) returns String throws sys.Failure
-		let sources = try sourcesDigest(root, table: table, program: program)
+	function compilerStamp(table hosts.Targets, producer String) returns String throws sys.Failure
+		let sources = try sourcesDigest(root, table: table)
 		return "{producer}\nsources {sources}\n{definesStampPrefix}{defines.joined(separator: " ")}\n{libraryStampPrefix}{try self.libraryDigest()}"
 	end 'compilerStamp'
 
@@ -674,14 +693,15 @@ export type Builder
 	end 'isCurrent'
 
 	// developmentStamp is the stamp of the maxon-dev that maker builds of the sources as they are: that of a compiler, with
-	// the program.
+	// the sources that are maxon-dev's alone and the program. The line of the sources stays the one of maxon's stamp: maxon-dev
+	// refuses to run the command cases of the corpus by a maxon beside it whose stamp says others (dev/casecompiler).
 	function developmentStamp(table hosts.Targets, maker DevelopmentMaker) returns String throws sys.Failure
 		let producer = match maker 'maker'
 			keptC1 or
 			freshC1 gives chainStampLine.clone()
 			given(compiler) gives "{givenStampPrefix}{try stamp.fileDigest(root, path: compiler)}"
 		end 'maker'
-		return "{try self.compilerStamp(table, producer: producer, program: Program.maxonDev)}\n{developmentProgramFlag}"
+		return "{try self.compilerStamp(table, producer: producer)}\n{developmentSourcesStampPrefix}{try stamp.filesDigest(try sourcesOf(root, readers: Readers.maxonDevAlone))}\n{developmentProgramFlag}"
 	end 'developmentStamp'
 
 	// pairStamp is the stamp of the maxon-dev that lies beside a compiler: of the two files and of the sources, by their content
