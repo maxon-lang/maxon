@@ -2410,6 +2410,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 07:55:23 | 6621cf8d | The language server counts what the files of tests name, and offers no unused fix another target may need | 546994 | 9616 | 9568 | 9609 | 24724288 | 2065.7 | 2167.1 | eric-pc x64-windows | Cached +4.7%, Lint +1.3%, Instructions +0.60% since af2ac9f9 | 5803 | 126211 | 2.0 | 2.9 | 2.6 | 32806 | — | 258321881768 (index 91.479709, 896833e1) |
 | 2026-12-31 08:01:37 | 43767580 | What the ownership pass and the walk of keys hold of a type says when there is none (#723) | 547201 | 10615 | 10611 | 10391 | 24726656 | 2049.7 | 2145.1 | eric-pc x64-windows | busy machine | 5992 | 126211 | 5.4 | 2.2 | 0.3 | 33738 | — | 257779166515 (index 91.479998, 896833e1) |
 | 2026-12-31 08:17:31 | 8693b1f2 | A Linux case for a static C library whose constructor forks, where the worker's start then fails | 547201 | 9720 | 10235 | 9505 | 24726656 | 2052.3 | 2145.2 | eric-pc x64-windows | busy machine | 5880 | 126211 | 4.0 | 22.9 | 1.1 | 46206 | — | 258358624642 (index 91.538754, 896833e1) |
+| 2026-12-31 08:37:42 | 99cbe550 | A CPU profile on macOS counts a tick until the system has told the time that it was for | 547202 | 10639 | 9992 | 9856 | 24726784 | 2048.6 | 2142.9 | eric-pc x64-windows | Cached +3.4% since 6621cf8d, Instructions +0.70% since af2ac9f9 | 5732 | 126239 | 2.7 | 3.0 | 0.1 | 32381 | — | 257959889317 (index 91.572734, 896833e1) |
 
 ## Accepted rises
 
@@ -3994,6 +3995,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 07:55:23 | 6621cf8d | eric-pc x64-windows | 6 | 51038032 | 12045.3 | 67593 | 1305.1 | 1.994 | 5.88 | 4.25 | — | 31410365 | 2.001 |
 | 2026-12-31 08:01:37 | 43767580 | eric-pc x64-windows | 6 | 51056432 | 12042.8 | 67375 | 1310.7 | 1.994 | 5.68 | 4.27 | — | 31428290 | 2.001 |
 | 2026-12-31 08:17:31 | 8693b1f2 | eric-pc x64-windows | 6 | 51056432 | 12042.8 | 75359 | 1312.6 | 1.994 | 6.21 | 4.54 | — | 31428290 | 2.001 |
+| 2026-12-31 08:37:42 | 99cbe550 | eric-pc x64-windows | 6 | 51059431 | 12043.2 | 67781 | 1316.8 | 1.994 | 6.12 | 4.42 | — | 31428290 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
