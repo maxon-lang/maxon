@@ -840,7 +840,7 @@ function nameReadAfter(t ast.Tree, name String, at Count, tabs Count) returns bo
 		while body < next and t.text.byteAt(body) == tabByte 'indent'
 			body = body + 1
 		end 'indent'
-		if body >= next or t.text.byteAt(body) == newlineByte or t.text.byteAt(body) == carriageReturnByte 'blank'
+		if body >= next or endsLine(t.text, at: body) 'blank'
 			line = next
 			continue 'lines'
 		end 'blank'
@@ -1249,19 +1249,31 @@ export function deletedLinesFix(module diag.ModuleID, begin diag.U32, until diag
 end 'deletedLinesFix'
 
 // unreachableFix deletes the lines of the statements of a block that never run: from the line of the statement first, the
-// first that follows a keyword terminator, to the end of the block, which the layout ends at the first line indented less. A
-// statement that shares its line with code that stays has no fix.
-function unreachableFix(t ast.Tree, first ast.NodeID) returns diag.Fix
+// first that follows a keyword terminator, to the end of the block, which the layout ends at the first line indented less, a
+// blank line being none. A statement that shares its line with code that stays has no fix, nor one that a directive stands
+// before, back to the terminator leaving, or among: under another target the lines may run.
+function unreachableFix(t ast.Tree, leaving ast.NodeID, first ast.NodeID) returns diag.Fix
 	let begin = t.startOf(first) as Count
 	let lineStart = ast.logicalLineBegin(t, at: begin)
 	let indent = tabCount(t.text, at: lineStart)
 	if indent == 0 or not isGrouping(t.text, begin: offsetPast(lineStart, by: indent), until: begin) then return diag.Fix.none()
-	var at = lineStart
-	while at < t.text.byteLength() and tabCount(t.text, at: at) >= indent 'lines'
+	var at = ast.logicalLineBegin(t, at: t.startOf(leaving) as Count)
+	var until = lineStart
+	while at < t.text.byteLength() 'lines'
+		let code = afterTabs(t.text, at: at)
+		let blank = endsLine(t.text, at: code)
+		if not blank and at >= lineStart and tabCount(t.text, at: at) < indent then break 'lines'
+		if holdsAt(t.text, at: code, word: directiveStart) then return diag.Fix.none()
 		at = ast.logicalLineAfter(t, at: at)
+		if not blank and at > lineStart then until = at
 	end 'lines'
-	return replaceFix(t, kind: diag.FixKind.unreachable, begin: ast.textOffset(lineStart), until: ast.textOffset(at), text: "")
+	return replaceFix(t, kind: diag.FixKind.unreachable, begin: ast.textOffset(lineStart), until: ast.textOffset(until), text: "")
 end 'unreachableFix'
+
+// endsLine is whether no byte of a line stands at at or after it: a line break does, or the end of the text.
+function endsLine(text String, at Count) returns bool
+	return at >= text.byteLength() or text.byteAt(at) == newlineByte or text.byteAt(at) == carriageReturnByte
+end 'endsLine'
 
 // isGrouping is whether the bytes from begin until until are opening parentheses alone, which a statement that starts with a
 // grouped expression has before its first node.
