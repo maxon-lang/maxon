@@ -776,13 +776,14 @@ type StandInSuite
 	var suite as Suite
 	var pair as compilers.StandInPair
 
-	static function staged() returns StandInSuite
+	// staged is a suite on this host, which table says the CI role of.
+	static function staged(table hosts.Targets = hosts.fixtureTargets()) returns StandInSuite
 		let root = plainTree(["tests/a.maxon", "specs/a.md"], texts: ["", ""])
 		let builder = try TestCompiler.path() otherwise panic("the test runs under no maxon test")
 		let pair = try compilers.stageStandIns(root, compiler: builder.path) otherwise (error) 'failed'
 			panic("{error.text()}")
 		end 'failed'
-		let host = Host.of(hosts.target(), table: hosts.fixtureTargets(), hostOnly: false, part: Part.every)
+		let host = Host.of(hosts.target(), table: table, hostOnly: false, part: Part.every)
 		return StandInSuite{suite: Suite.make(root, host: host, compiler: pair.maxon), pair: pair}
 	end 'staged'
 
@@ -821,8 +822,14 @@ test 'every start of a case runner passes --compiler= of the suite\'s maxon'
 	sys.removeTree(stood.suite.root)
 end 'every start of a case runner passes --compiler= of the suite\'s maxon'
 
+// tableCrossBuilding is the table of the fixture's targets, of which those of crossBuilt have their compilers built elsewhere.
+function tableCrossBuilding(consumes crossBuilt StringArray) returns hosts.Targets
+	let fixture = hosts.fixtureTargets()
+	return hosts.Targets.of(fixture.all, crossBuilt: crossBuilt, services: fixture.services, modelWindows: fixture.modelWindows)
+end 'tableCrossBuilding'
+
 test 'the comparison of the two compilers fails on builds that differ by one byte, naming both files, and passes on equal ones'
-	var stood = StandInSuite.staged()
+	var stood = StandInSuite.staged(tableCrossBuilding(StringArray.create(0)))
 	try stood.pair.writes(stood.pair.maxon, bytes: "the bytes of a build") otherwise panic("no bytes")
 	try stood.pair.writes(stood.pair.development, bytes: "the bytes of a builD") otherwise panic("no bytes")
 	let verdict = verdictOfStep(stood.suite, name: sameCompilerStep)
@@ -840,3 +847,10 @@ test 'the comparison of the two compilers fails on builds that differ by one byt
 	if not again.isPassed() then panic("equal builds fail: {again}")
 	sys.removeTree(stood.suite.root)
 end 'the comparison of the two compilers fails on builds that differ by one byte, naming both files, and passes on equal ones'
+
+test 'a host whose compilers are built elsewhere compares nothing'
+	var stood = StandInSuite.staged(tableCrossBuilding([hosts.target()]))
+	let starts = stood.startsOfStep(sameCompilerStep)
+	if not starts.isEmpty() then panic("the step starts {starts.joined(separator: "; ")}")
+	sys.removeTree(stood.suite.root)
+end 'a host whose compilers are built elsewhere compares nothing'
