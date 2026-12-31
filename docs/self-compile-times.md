@@ -2434,6 +2434,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 12:38:19 | b2cb9964 | A signal that the model's search holds back is taken by the thread's next return from a call | 542279 | 9420 | 9435 | 8581 | 21768960 | 1556.5 | 1604.1 | eric-pc x64-windows |  | 5318 | 126446 | 5.3 | 1.5 | 0.6 | 29350 | — | 254006208002 (index 91.824592, aeb347fe) |
 | 2026-12-31 13:39:27 | 37c284e3 | Mend the two failures left by moving commands from maxon to maxon-dev | 542277 | 9022 | 9437 | 8559 | 21768960 | 1560.0 | 1608.6 | eric-pc x64-windows |  | 5259 | 126446 | 1.6 | 0.9 | 1.2 | 29451 | — | 254457478043 (index 91.770772, aeb347fe) |
 | 2026-12-31 13:46:05 | 0e6531de | The machine model runs setsid, asks a poll again only where something changed, and its gaps name what is missing | 542548 | 8919 | 9220 | 8670 | 21768960 | 1560.9 | 1609.4 | eric-pc x64-windows |  | 5268 | 126446 | 6.6 | 2.0 | 0.9 | 29451 | — | 254368611132 (index 91.806364, aeb347fe) |
+| 2026-12-31 14:20:02 | f7f6ec01 | The machine model's shell reaps after a builtin and names the first word it does not know | 542716 | 9262 | 9054 | 8958 | 21768960 | 1551.6 | 1602.0 | eric-pc x64-windows | Lint +0.8% | 5219 | 126446 | 4.7 | 1.8 | 1.2 | 29711 | — | 254076125872 (index 91.710694, aeb347fe) |
 
 ## Accepted rises
 
@@ -4048,6 +4049,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 12:38:19 | b2cb9964 | eric-pc x64-windows | 6 | 50878916 | 9243.5 | 64515 | 1000.0 | 1.994 | 5.98 | 4.43 | — | 31363838 | 2.001 |
 | 2026-12-31 13:39:27 | 37c284e3 | eric-pc x64-windows | 6 | 50878916 | 9243.5 | 64390 | 1000.2 | 1.994 | 5.80 | 4.34 | — | 31363838 | 2.001 |
 | 2026-12-31 13:46:05 | 0e6531de | eric-pc x64-windows | 6 | 50878916 | 9243.5 | 64515 | 1002.5 | 1.994 | 5.83 | 4.36 | — | 31363838 | 2.001 |
+| 2026-12-31 14:20:02 | f7f6ec01 | eric-pc x64-windows | 6 | 50878916 | 9243.5 | 64875 | 1001.8 | 1.994 | 5.92 | 4.41 | — | 31363838 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
