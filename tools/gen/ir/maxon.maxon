@@ -149,12 +149,28 @@ function whatOf(o Op, x Operand) returns String
 	return "{output.lowerFirst(o.name)} {output.lowerFirst(x.name)}"
 end 'whatOf'
 
+// heldAsReg is the register that expr, read from the field f, holds: a field that pool indices share holds it as one.
+function heldAsReg(expr String, f String) returns String
+	return expr.clone() if fieldType(f) == "Reg" else "{expr} as Reg"
+end 'heldAsReg'
+
+// regHeldIn is the register expr as the field f holds it.
+function regHeldIn(expr String, f String) returns String
+	return expr.clone() if fieldType(f) == "Reg" else "{expr} as {fieldType(f)}"
+end 'regHeldIn'
+
+// renamedField is the line that renames the register that the field fld, named f, holds by the table names.
+function renamedField(fld String, f String, names String) returns String
+	let renamed = "renamedReg({names}, r: {heldAsReg(fld, f: f)})"
+	return "\t\t{fld} = {regHeldIn(renamed, f: f)}\n"
+end 'renamedField'
+
 // maxonRead is the value of an operand that is no list, read from the record and, for a pool, the function f.
 function maxonRead(o Op, x Operand) returns String
 	let fld = "{maxonVar(o)}.{fieldRead(x.required(OperandCell.field))}"
 	let what = whatOf(o, x: x)
 	return match x.kind 'kind'
-		reg or
+		reg gives heldAsReg(fld, f: x.required(OperandCell.field))
 		block or
 		word gives fld.clone()
 		int gives "{fld} as Count" if x.required(OperandCell.field) == fieldSub else toCount(fld, what: what)
@@ -404,7 +420,7 @@ function maxonSets(o Op, x Operand) returns String
 	let n = output.lowerFirst(x.name)
 	let what = "{output.lowerFirst(o.name)} {n}"
 	return match x.kind 'kind'
-		reg or
+		reg gives "\tr.{x.required(OperandCell.field)} = {regHeldIn(n, f: x.required(OperandCell.field))}\n"
 		block or
 		word or
 		text or
@@ -567,7 +583,8 @@ function emitMaxonAddresses(mutates w String, t Table)
 			makes then making.push(i)
 			keeps or
 			offsets or
-			byCase then flowing.push(i)
+			byCase or
+			chooses then flowing.push(i)
 		end 'flow'
 	end 'instrs'
 	var both = making.clone()
@@ -886,6 +903,7 @@ function emitMaxonRegisters(mutates w String, t Table)
 	emitDispatch(w, t: t, sel: "x.op", list: opsOf(t, term: false), arm: Arm.writes)
 	w = "{w}\tpanic(\"ir: an instruction has no opcode\")\nend 'instrWrites'\n\n"
 	emitMaxonRenames(w, t: t)
+	emitMaxonThirdRead(w, t: t)
 	emitMaxonPools(w, t: t)
 	emitMaxonRelocations(w, t: t)
 	emitMaxonPlaces(w, t: t)
@@ -930,7 +948,7 @@ end 'relocatedResult'
 function relocated(o Op, x Operand, v String) returns String
 	let fld = "{v}.{x.required(OperandCell.field)}"
 	return match x.kind 'kind'
-		reg gives "\t\t{fld} = renamedReg(at.names, r: {fld})\n"
+		reg gives renamedField(fld, f: x.required(OperandCell.field), names: "at.names")
 		regs or
 		edgeArgs gives shifted(fld, field: x.required(OperandCell.field), pool: "args")
 		cases gives shifted(fld, field: x.required(OperandCell.field), pool: "cases")
@@ -999,7 +1017,7 @@ function placedOperand(o Op, x Operand, v String) returns String
 	let field = x.required(OperandCell.field)
 	let fld = "{v}.{field}"
 	return match x.kind 'kind'
-		reg gives placed(fld, field: field, list: "regs", count: "1")
+		reg gives "\t\t{fld} = {regHeldIn("placedReg(at.regs, v: {heldAsReg(fld, f: field)}, count: 1)", f: field)}\n"
 		errorReg gives present(o, x: x, body: placed(fld, field: field, list: "regs", count: "1"))
 		regs or
 		edgeArgs gives placed(fld, field: field, list: "args", count: runsCount(runsOf(o), v: v, start: "{maxonGetter(o, x: x)}Start({v})"))
@@ -1039,6 +1057,19 @@ function present(o Op, x Operand, body String) returns String
 	let n = output.lowerFirst(x.name)
 	return "\t\tif {maxonPresent(o, x: x)} '{n}'\n\t{body}\t\tend '{n}'\n"
 end 'present'
+
+// emitMaxonThirdRead writes instrThirdRead, which a pass that compares two instructions by the registers in their fields a
+// and b asks too.
+function emitMaxonThirdRead(mutates w String, t Table)
+	w = "{w}// instrThirdRead is the register that x reads in its field c, beside those in a and b.\nfunction instrThirdRead(x Instr) returns Reg throws Miss\n"
+	for o in t.ops 'ops'
+		if o.term then continue 'ops'
+		for x in o.operands 'operands'
+			if x.kind == Kind.reg and x.required(OperandCell.field) == fieldC then w = "{w}\tif x.op == {maxonConst(o)} then return {maxonGetter(o, x: x)}(x)\n"
+		end 'operands'
+	end 'ops'
+	w = "{w}\tthrow Miss.notFound\nend 'instrThirdRead'\n\n"
+end 'emitMaxonThirdRead'
 
 // emitMaxonPools writes instrPool, the range of args an instruction reads its registers from, which a pass that compares
 // two instructions by their operands compares too, since their fields hold only where the range starts and how long it is.

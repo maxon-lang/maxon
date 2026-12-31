@@ -54,9 +54,11 @@ type TruthTest
 end 'TruthTest'
 
 // truthTest is the truth c, a register that holds 0 or 1, that x tests, with negated set where x is its negation: `not c`
-// is, and `c xor k`, `c == k` and `c != k` of a constant k of 0 or 1 are c or its negation where c is a truth (isTruth).
+// is, and `c xor k`, `c == k` and `c != k` of a constant k of 0 or 1 are c or its negation where c is a truth (isTruth),
+// as are a select by c of 1 and 0 and of 0 and 1.
 function truthTest(fn ir.IrFunction, defs ir.Defs, x ir.Instr) returns TruthTest throws Miss
 	if x.op == ir.Opcode.opNot then return TruthTest.of(ir.notSrc(x), negated: true)
+	if x.op == ir.Opcode.opSelect then return try selectedTruth(fn, defs: defs, x: x)
 	var truth as ir.Reg
 	var constant as ir.Reg
 	if x.op == ir.Opcode.opBin and ir.binOp(x) == ir.BinOp.binXor 'xor'
@@ -73,12 +75,29 @@ function truthTest(fn ir.IrFunction, defs ir.Defs, x ir.Instr) returns TruthTest
 		truth = constant
 		constant = other
 	end 'swapped'
-	if not isTruth(fn, defs: defs, r: truth) or not definedBy(fn, defs: defs, r: constant, op: ir.Opcode.opConst) then throw Miss.notFound
-	let value = ir.constValue(fn.instrAt(defOf(defs, r: constant)))
-	if value != 0 and value != 1 then throw Miss.notFound
+	if not isTruth(fn, defs: defs, r: truth) then throw Miss.notFound
+	let value = try truthConstant(fn, defs: defs, r: constant)
 	let isEq = x.op == ir.Opcode.opCmp and ir.cmpOp(x) == ir.CmpOp.cmpEq
 	return TruthTest.of(truth, negated: (value == 1) != isEq)
 end 'truthTest'
+
+// selectedTruth is truthTest of the select x.
+function selectedTruth(fn ir.IrFunction, defs ir.Defs, x ir.Instr) returns TruthTest throws Miss
+	let truth = ir.selectCond(x)
+	if not isTruth(fn, defs: defs, r: truth) then throw Miss.notFound
+	let first = try truthConstant(fn, defs: defs, r: ir.selectIfTrue(x))
+	let second = try truthConstant(fn, defs: defs, r: ir.selectIfFalse(x))
+	if first == second then throw Miss.notFound
+	return TruthTest.of(truth, negated: first == 0)
+end 'selectedTruth'
+
+// truthConstant is the constant 0 or 1 that r holds.
+function truthConstant(fn ir.IrFunction, defs ir.Defs, r ir.Reg) returns ir.Word throws Miss
+	if not definedBy(fn, defs: defs, r: r, op: ir.Opcode.opConst) then throw Miss.notFound
+	let value = ir.constValue(fn.instrAt(defOf(defs, r: r)))
+	if value != 0 and value != 1 then throw Miss.notFound
+	return value
+end 'truthConstant'
 
 // negationOf is c where r is the negation of a truth c: the one test of a negation that every fold makes.
 function negationOf(fn ir.IrFunction, defs ir.Defs, r ir.Reg) returns ir.Reg throws Miss

@@ -284,7 +284,10 @@ type FloatChecker
 			end 'load' else if x.op == Opcode.opBin 'word'
 				if self.evidenceOf(binLeft(x)) == FloatEvidence.unmet or self.evidenceOf(binRight(x)) == FloatEvidence.unmet then continue 'instrs'
 				self.join(regIndex(x.dst), shown: self.shownByBin(f, x: x))
-			end 'word'
+			end 'word' else if x.op == Opcode.opSelect 'chosen'
+				self.joinFrom(regIndex(x.dst), from: regIndex(selectIfTrue(x)))
+				self.joinFrom(regIndex(x.dst), from: regIndex(selectIfFalse(x)))
+			end 'chosen'
 		end 'instrs'
 		visitBlock(edges, f: f, b: b)
 		for e in 0 upto edges.out.count() 'edges'
@@ -322,7 +325,8 @@ type FloatChecker
 			opNone panic("ir: an instruction with no operation")
 			opConst or
 			opLoadSlot or
-			opBin throws Miss.notFound
+			opBin or
+			opSelect throws Miss.notFound
 			opFBin or
 			opFUnary or
 			opIntToFloat or
@@ -576,6 +580,10 @@ type FloatChecker
 			let precision = try placePrecision(p, tt: tt, f: f, x: x) otherwise return
 			try holdFloatAccess(precision, access: accessIn(x.placed()))
 		end 'load'
+		if x.op == Opcode.opSelect 'select'
+			try self.holdNoFloat(selectIfTrue(x))
+			try self.holdNoFloat(selectIfFalse(x))
+		end 'select'
 		if x.op == Opcode.opCall then try self.holdPassed(tt, reads: reads, ft: ft, funcReads: funcReads, f: f, x: x)
 		try self.holdInteger(x)
 		try self.holdMask(f, x: x)
@@ -596,6 +604,12 @@ type FloatChecker
 		end 'constant'
 		return "{self.reachOf(r)} of its bits may be set"
 	end 'passingWords'
+
+	// holdNoFloat refuses a select of a float, which the back ends would choose between in general registers.
+	function holdNoFloat(r Reg) throws PlaceFault
+		let held = self.evidenceOf(r)
+		if held == FloatEvidence.double or held == FloatEvidence.single or held == FloatEvidence.mixed then throw PlaceFault.broken("chooses %{r}, which is {evidenceWords(held)}, and a select of floats is not one of words")
+	end 'holdNoFloat'
 
 	// holdNarrowStore holds the store of r in fewer bytes than a word: a float32 takes 4, read with no sign, and a double takes the word,
 	// unless the program has its bits as a number that it has checked.

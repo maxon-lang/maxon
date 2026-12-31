@@ -542,6 +542,7 @@ export type Fold
 		return match op 'op'
 			opConst gives self.learnConstant(f, k: k)
 			opBin gives self.evaluateBin(f, k: k)
+			opSelect gives self.evaluateSelect(f, k: k)
 			opNeg gives self.evaluateCheckedUnary(f, k: k, src: ir.negSrc(f.instrAt(k)))
 			opGuard gives self.evaluateGuard(f, k: k)
 			opBounds gives self.evaluateBounds(f, k: k)
@@ -699,6 +700,21 @@ export type Fold
 		end 'faulted'
 		return self.fold(f, k: k, v: result)
 	end 'evaluateBin'
+
+	// evaluateSelect makes a select whose condition is known the word it chooses, and one of two equal constants either.
+	function evaluateSelect(mutates self, mutates f ir.IrFunction, k Count) returns bool
+		let x = f.instrAt(k).clone()
+		let cond = ir.selectCond(x)
+		let first = ir.selectIfTrue(x)
+		let second = ir.selectIfFalse(x)
+		if not self.isKnown(cond) 'open'
+			if not self.isKnown(first) or not self.isKnown(second) or self.valueOf(first) != self.valueOf(second) then return false
+		end 'open'
+		let chosen = first if not self.isKnown(cond) or self.valueOf(cond) != 0 else second
+		try dead.set(k, value: true) otherwise panic("dead: index out of range")
+		self.copyOf(x.dst, v: chosen)
+		return true
+	end 'evaluateSelect'
 
 	function evaluateCheckedUnary(mutates self, mutates f ir.IrFunction, k Count, src ir.Reg) returns bool
 		if not self.isKnown(src) or ir.truncatesPastWord(f.instrAt(k), a: self.valueOf(src)) then return false

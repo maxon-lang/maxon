@@ -264,9 +264,14 @@ end 'below'
 function againBelow(mutates s FitStart, block ir.BlockID, next ir.Reg, limit ir.Word, head ir.BlockID, exit ir.BlockID)
 	let to = fitsKonst(s.b, block: block, value: limit)
 	let more = fitsCmp(s.b, block: block, op: ir.CmpOp.cmpLt, left: next, right: to)
+	goRound(s, block: block, more: more, next: next, head: head, exit: exit)
+end 'againBelow'
+
+// goRound goes from block back to head with next while more is not 0, and to exit otherwise.
+function goRound(mutates s FitStart, block ir.BlockID, more ir.Reg, next ir.Reg, head ir.BlockID, exit ir.BlockID)
 	let again = s.b.branchWith(more, ifTrue: head, trueArgs: ir.regs1(next), ifFalse: exit, falseArgs: ir.RegList.create(0))
 	s.b.terminate(block, t: again)
-end 'againBelow'
+end 'goRound'
 
 function plus(mutates s FitStart, block ir.BlockID, value ir.Reg, by ir.Word) returns ir.Reg
 	let step = fitsKonst(s.b, block: block, value: by)
@@ -318,8 +323,7 @@ function readThenStepDown(mutates s FitStart, i ir.Reg, head ir.BlockID, exit ir
 	let less = fitsBin(s.b, block: head, op: ir.BinOp.binSub, left: i, right: one)
 	let zero = fitsKonst(s.b, block: head, value: 0)
 	let more = fitsCmp(s.b, block: head, op: ir.CmpOp.cmpGt, left: less, right: zero)
-	let again = s.b.branchWith(more, ifTrue: head, trueArgs: ir.regs1(less), ifFalse: exit, falseArgs: ir.RegList.create(0))
-	s.b.terminate(head, t: again)
+	goRound(s, block: head, more: more, next: less, head: head, exit: exit)
 end 'readThenStepDown'
 
 function readUnderTwo(mutates s FitStart, i ir.Reg, head ir.BlockID, exit ir.BlockID, length ir.Word)
@@ -469,14 +473,20 @@ test 'an operation with no check, or that a flag says was proved, says nothing o
 	end 'proofs'
 end 'an operation with no check, or that a flag says was proved, says nothing of its operands'
 
+// oneLess is value less 1, under a check of the difference where checked says so.
+function oneLess(mutates s FitStart, value ir.Reg, checked bool) returns ir.Reg
+	let one = fitsKonst(s.b, block: s.entry, value: 1)
+	let failure = sumsFailure(s.b) if checked else ir.noBlock
+	let less = s.b.f.newReg(ir.IrKind.kindScalar)
+	s.b.emit(s.entry, i: ir.newBin(less, op: ir.BinOp.binSub, left: value, right: one, unsigned: true, fail: failure))
+	return less
+end 'oneLess'
+
 // lessOne reads at the index's low bits less 1, below 7, under a check of the difference where checked says so.
 function lessOne(mutates s FitStart, checked bool)
 	let seven = fitsKonst(s.b, block: s.entry, value: 7)
-	let one = fitsKonst(s.b, block: s.entry, value: 1)
 	let low = fitsBin(s.b, block: s.entry, op: ir.BinOp.binAnd, left: s.index, right: seven)
-	let failure = sumsFailure(s.b) if checked else ir.noBlock
-	let less = s.b.f.newReg(ir.IrKind.kindScalar)
-	s.b.emit(s.entry, i: ir.newBin(less, op: ir.BinOp.binSub, left: low, right: one, unsigned: true, fail: failure))
+	let less = oneLess(s, value: low, checked: checked)
 	readBelowNumber(s, block: s.entry, index: less, length: 7)
 	returnFrom(s, block: s.entry)
 end 'lessOne'
@@ -492,6 +502,15 @@ enum LimitPlace
 	inHeader
 end 'LimitPlace'
 
+// madeLimit is a limit of 8 to 15 that block makes.
+function madeLimit(mutates s FitStart, block ir.BlockID) returns ir.Reg
+	let word = s.b.f.newReg(ir.IrKind.kindScalar)
+	s.b.emit(block, i: ir.newLoadRaw(word, addr: s.length, width: ir.RawWidth.width64))
+	let seven = fitsKonst(s.b, block: block, value: 7)
+	let low = fitsBin(s.b, block: block, op: ir.BinOp.binAnd, left: word, right: seven)
+	return plus(s, block: block, value: low, by: 8)
+end 'madeLimit'
+
 // readBelowLimit reads at a counter below a limit of 8 to 15 that each turn tests the next step against. Where the header
 // makes the limit, the counter is below the one of the turn before.
 function readBelowLimit(mutates s FitStart, place LimitPlace)
@@ -499,18 +518,12 @@ function readBelowLimit(mutates s FitStart, place LimitPlace)
 	let exit = s.b.newBlock()
 	let i = s.b.blockParam(head, kind: ir.IrKind.kindScalar)
 	let zero = fitsKonst(s.b, block: s.entry, value: 0)
-	let at = s.entry if place == LimitPlace.above else head
-	let word = s.b.f.newReg(ir.IrKind.kindScalar)
-	s.b.emit(at, i: ir.newLoadRaw(word, addr: s.length, width: ir.RawWidth.width64))
-	let seven = fitsKonst(s.b, block: at, value: 7)
-	let low = fitsBin(s.b, block: at, op: ir.BinOp.binAnd, left: word, right: seven)
-	let limit = plus(s, block: at, value: low, by: 8)
+	let limit = madeLimit(s, block: s.entry if place == LimitPlace.above else head)
 	passCounter(s.b, from: s.entry, head: head, value: zero)
 	sumsBounds(s.b, block: head, index: i, length: limit)
 	let next = plus(s, block: head, value: i, by: 1)
 	let more = fitsCmp(s.b, block: head, op: ir.CmpOp.cmpLt, left: next, right: limit)
-	let again = s.b.branchWith(more, ifTrue: head, trueArgs: ir.regs1(next), ifFalse: exit, falseArgs: ir.RegList.create(0))
-	s.b.terminate(head, t: again)
+	goRound(s, block: head, more: more, next: next, head: head, exit: exit)
 	returnFrom(s, block: exit)
 end 'readBelowLimit'
 
@@ -560,6 +573,283 @@ test 'a parameter is what every edge that something takes gives it'
 	expectProofs("a block that nothing goes to", removed: 1, shape: function(mutates s FitStart) gives readParameter(s, shape: EntryShape.unreached))
 	expectProofs("the error of a call", removed: 0, shape: function(mutates s FitStart) gives readParameter(s, shape: EntryShape.secondResult))
 end 'a parameter is what every edge that something takes gives it'
+
+// choose is a select in block of ifTrue where cond is not 0, and of ifFalse where it is.
+function choose(mutates s FitStart, block ir.BlockID, cond ir.Reg, ifTrue ir.Reg, ifFalse ir.Reg) returns ir.Reg
+	let r = s.b.f.newReg(ir.IrKind.kindScalar)
+	s.b.emit(block, i: ir.newSelect(r, cond: cond, ifTrue: ifTrue, ifFalse: ifFalse))
+	return r
+end 'choose'
+
+function guardNotZero(mutates s FitStart, value ir.Reg)
+	let failure = sumsFailure(s.b)
+	s.b.emit(s.entry, i: ir.newGuard(value, kind: ir.GuardKind.guardNonZero, bound: 0, fail: failure))
+end 'guardNotZero'
+
+// chooseBy is choose by `left op right`, compared in block.
+function chooseBy(mutates s FitStart, block ir.BlockID, op ir.CmpOp, left ir.Reg, right ir.Reg, ifTrue ir.Reg, ifFalse ir.Reg, unsigned bool = true) returns ir.Reg
+	let cond = fitsCmp(s.b, block: block, op: op, left: left, right: right, unsigned: unsigned)
+	return choose(s, block: block, cond: cond, ifTrue: ifTrue, ifFalse: ifFalse)
+end 'chooseBy'
+
+// readLast reads at index against the length in block, which it ends.
+function readLast(mutates s FitStart, block ir.BlockID, index ir.Reg)
+	sumsBounds(s.b, block: block, index: index, length: s.length)
+	returnFrom(s, block: block)
+end 'readLast'
+
+// SelectRead is how a select gives, of the index, what is read against the length.
+enum SelectRead
+	belowOrZero
+	zeroWhereNotBelow
+	belowOrZeroOfAnyLength
+	lesserOfLast
+	lesserOfLastTurned
+	lesserOfCheckedLast
+	lesserOfUncheckedLast
+	lesserOfLength
+	clampedAtBothEnds
+	eitherBelow
+	atMostWhereTrue
+	atMostWhereFalse
+	otherSideAny
+	differentLengths
+	otherCompared
+	signedBelow
+end 'SelectRead'
+
+function selectedRead(mutates s FitStart, shape SelectRead)
+	match shape 'shape'
+		belowOrZero or
+		zeroWhereNotBelow or
+		belowOrZeroOfAnyLength or
+		otherCompared or
+		signedBelow then readBelowOrZero(s, shape: shape)
+		lesserOfLast or
+		lesserOfLastTurned or
+		lesserOfCheckedLast or
+		lesserOfUncheckedLast or
+		lesserOfLength then readLesser(s, shape: shape)
+		clampedAtBothEnds then readClamped(s)
+		eitherBelow or
+		atMostWhereTrue or
+		atMostWhereFalse or
+		otherSideAny or
+		differentLengths then readEitherSide(s, shape: shape)
+	end 'shape'
+end 'selectedRead'
+
+// readBelowOrZero reads at the index where it is below the length, and at 0 otherwise.
+function readBelowOrZero(mutates s FitStart, shape SelectRead)
+	if shape != SelectRead.belowOrZeroOfAnyLength then guardNotZero(s, value: s.length)
+	let zero = fitsKonst(s.b, block: s.entry, value: 0)
+	let tested = fitsParam(s.b, block: s.entry, param: 2) if shape == SelectRead.otherCompared else s.index
+	let turned = shape == SelectRead.zeroWhereNotBelow
+	let chosen = chooseBy(s, block: s.entry, op: ir.CmpOp.cmpGe if turned else ir.CmpOp.cmpLt, left: tested, right: s.length, ifTrue: zero if turned else s.index, ifFalse: s.index if turned else zero, unsigned: shape != SelectRead.signedBelow)
+	readLast(s, block: s.entry, index: chosen)
+end 'readBelowOrZero'
+
+// readLesser reads at the lesser of the index and the length less 1, or the length itself.
+function readLesser(mutates s FitStart, shape SelectRead)
+	let checked = shape == SelectRead.lesserOfCheckedLast
+	if not checked and shape != SelectRead.lesserOfUncheckedLast then guardNotZero(s, value: s.length)
+	let last = s.length if shape == SelectRead.lesserOfLength else oneLess(s, value: s.length, checked: checked)
+	let turned = shape == SelectRead.lesserOfLastTurned
+	let lesser = last if turned else s.index
+	let greater = s.index if turned else last
+	let chosen = chooseBy(s, block: s.entry, op: ir.CmpOp.cmpLt, left: lesser, right: greater, ifTrue: lesser, ifFalse: greater)
+	readLast(s, block: s.entry, index: chosen)
+end 'readLesser'
+
+// readClamped reads at the index held from 0 to the length less 1, as signed words, by one select for each end.
+function readClamped(mutates s FitStart)
+	let failure = sumsFailure(s.b)
+	s.b.emit(s.entry, i: ir.newGuard(s.length, kind: ir.GuardKind.guardSignedAtLeast, bound: 1, fail: failure))
+	let zero = fitsKonst(s.b, block: s.entry, value: 0)
+	let last = oneLess(s, value: s.length, checked: false)
+	let raised = chooseBy(s, block: s.entry, op: ir.CmpOp.cmpLt, left: s.index, right: zero, ifTrue: zero, ifFalse: s.index, unsigned: false)
+	let chosen = chooseBy(s, block: s.entry, op: ir.CmpOp.cmpGt, left: raised, right: last, ifTrue: last, ifFalse: raised, unsigned: false)
+	readLast(s, block: s.entry, index: chosen)
+end 'readClamped'
+
+// readEitherSide reads at the index or at another word, each past a test of its own against a length, by a third word.
+function readEitherSide(mutates s FitStart, shape SelectRead)
+	let other = fitsParam(s.b, block: s.entry, param: 2)
+	let pick = fitsParam(s.b, block: s.entry, param: 3)
+	let otherLength = fitsParam(s.b, block: s.entry, param: 4)
+	let first = s.b.newBlock()
+	let second = s.b.newBlock()
+	let exit = s.b.newBlock()
+	fitsBranch(s.b, block: s.entry, op: ir.CmpOp.cmpLe if shape == SelectRead.atMostWhereTrue else ir.CmpOp.cmpLt, left: s.index, right: s.length, ifTrue: first, ifFalse: exit)
+	fitsBranch(s.b, block: first, op: ir.CmpOp.cmpLe if shape == SelectRead.atMostWhereFalse else ir.CmpOp.cmpLt, left: other, right: otherLength if shape == SelectRead.differentLengths else s.length, ifTrue: second, ifFalse: exit)
+	let chosen = choose(s, block: second, cond: pick, ifTrue: s.index, ifFalse: otherLength if shape == SelectRead.otherSideAny else other)
+	readLast(s, block: second, index: chosen)
+	returnFrom(s, block: exit)
+end 'readEitherSide'
+
+test 'a select is below a length where each side is, by the condition that gives it'
+	for shape in SelectRead.allCases 'shapes'
+		let removed = match shape 'expected'
+			belowOrZero or
+			zeroWhereNotBelow or
+			lesserOfLast or
+			lesserOfLastTurned or
+			lesserOfCheckedLast or
+			clampedAtBothEnds or
+			eitherBelow gives 1 as Count
+			belowOrZeroOfAnyLength or
+			lesserOfUncheckedLast or
+			lesserOfLength or
+			atMostWhereTrue or
+			atMostWhereFalse or
+			otherSideAny or
+			differentLengths or
+			otherCompared or
+			signedBelow gives 0 as Count
+		end 'expected'
+		expectProofs(shape.name, removed: removed, shape: function(mutates s FitStart) gives selectedRead(s, shape: shape))
+	end 'shapes'
+end 'a select is below a length where each side is, by the condition that gives it'
+
+// SelectedCounter is what a select takes round a loop from its counter's next step, and how its limit is made.
+enum SelectedCounter
+	wraps
+	wrapsAtMadeLimit
+	grows
+	wrapsTheWrongWay
+	wrapsAtLimitOfEachTurn
+end 'SelectedCounter'
+
+// selectedCounter reads at a counter whose next step a select takes back to 0.
+function selectedCounter(mutates s FitStart, shape SelectedCounter)
+	let head = s.b.newBlock()
+	let exit = s.b.newBlock()
+	let i = s.b.blockParam(head, kind: ir.IrKind.kindScalar)
+	guardNotZero(s, value: s.length)
+	let zero = fitsKonst(s.b, block: s.entry, value: 0)
+	let go = fitsParam(s.b, block: s.entry, param: 2)
+	var limit = s.length
+	if shape == SelectedCounter.wrapsAtMadeLimit then limit = madeLimit(s, block: s.entry)
+	if shape == SelectedCounter.wrapsAtLimitOfEachTurn then limit = madeLimit(s, block: head)
+	passCounter(s.b, from: s.entry, head: head, value: zero)
+	sumsBounds(s.b, block: head, index: i, length: limit)
+	let next = plus(s, block: head, value: i, by: 1)
+	let below = fitsCmp(s.b, block: head, op: ir.CmpOp.cmpLt, left: next, right: limit)
+	let turned = shape == SelectedCounter.wrapsTheWrongWay
+	let carried = choose(s, block: head, cond: go if shape == SelectedCounter.grows else below, ifTrue: zero if turned else next, ifFalse: next if turned else zero)
+	goRound(s, block: head, more: go, next: carried, head: head, exit: exit)
+	returnFrom(s, block: exit)
+end 'selectedCounter'
+
+test 'a counter that a select carries is bounded where every side of it is'
+	for shape in SelectedCounter.allCases 'shapes'
+		let removed = match shape 'expected'
+			wraps or
+			wrapsAtMadeLimit gives 1 as Count
+			grows or
+			wrapsTheWrongWay or
+			wrapsAtLimitOfEachTurn gives 0 as Count
+		end 'expected'
+		expectProofs(shape.name, removed: removed, shape: function(mutates s FitStart) gives selectedCounter(s, shape: shape))
+	end 'shapes'
+end 'a counter that a select carries is bounded where every side of it is'
+
+// HeldWords are the signed words from first to last, which two guards hold a compared word to.
+type HeldWords
+	var first as ir.Word
+	var last as ir.Word
+
+	static function make(first ir.Word, last ir.Word) returns HeldWords
+		return HeldWords{first: first, last: last}
+	end 'make'
+end 'HeldWords'
+
+typealias HeldRuns = Array with HeldWords
+
+function selectRanges() returns HeldRuns
+	return [HeldWords.make(0, last: 0), HeldWords.make(0, last: 3), HeldWords.make(1, last: 4), HeldWords.make(-3, last: 2), HeldWords.make(5, last: 5), HeldWords.make(-2, last: -1)]
+end 'selectRanges'
+
+// SelectSides is what a select of the sweep chooses between, of the two words that it compares.
+enum SelectSides
+	asCompared
+	turned
+	orZero
+end 'SelectSides'
+
+function guardWithin(mutates s FitStart, value ir.Reg, held HeldWords)
+	let low = sumsFailure(s.b)
+	s.b.emit(s.entry, i: ir.newGuard(value, kind: ir.GuardKind.guardSignedAtLeast, bound: held.first, fail: low))
+	let high = sumsFailure(s.b)
+	s.b.emit(s.entry, i: ir.newGuard(value, kind: ir.GuardKind.guardSignedAtMost, bound: held.last, fail: high))
+end 'guardWithin'
+
+function signedRange(held HeldWords) returns ValueRange
+	var r = ValueRange.new()
+	r.meetSigned(held.first, last: held.last)
+	return r
+end 'signedRange'
+
+// wrongSelect says how the analysis is wrong about the select of a comparison of a word of x with one of y: a word that the
+// select gives and it leaves out, a bound that does not hold of one, or more than its sides can be. It is no text otherwise.
+function wrongSelect(op ir.CmpOp, unsigned bool, sides SelectSides, x HeldWords, y HeldWords) returns String
+	var s = FitStart.start("select")
+	guardWithin(s, value: s.index, held: x)
+	guardWithin(s, value: s.length, held: y)
+	let zero = fitsKonst(s.b, block: s.entry, value: 0)
+	let turned = sides == SelectSides.turned
+	let other = match sides 'sides'
+		asCompared gives s.length
+		turned gives s.index
+		orZero gives zero
+	end 'sides'
+	let chosen = chooseBy(s, block: s.entry, op: op, left: s.index, right: s.length, ifTrue: s.length if turned else s.index, ifFalse: other, unsigned: unsigned)
+	readLast(s, block: s.entry, index: chosen)
+	var f = s.b.finish()
+	var ranges = provenIn(f)
+	var got = ValueRange.new()
+	ranges.states.load(ir.regIndex(chosen), into: got)
+	var bound = UpperBound.none()
+	ranges.states.loadBound(ir.regIndex(chosen), into: bound)
+	var joined = signedRange(x)
+	var otherRange = signedRange(y)
+	if sides == SelectSides.orZero then otherRange.setWord(0)
+	joined.join(otherRange)
+	let label = "{op.name}, unsigned {unsigned}, {sides.name}, of {x.first} to {x.last} and {y.first} to {y.last}"
+	if not isWithin(got, large: joined) then return "{label}: {shown(got)} is not within {shown(joined)}"
+	for a in x.first to x.last 'left'
+		for b in y.first to y.last 'right'
+			let second = match sides 'chosen'
+				asCompared gives b
+				turned gives a
+				orZero gives 0 as ir.Word
+			end 'chosen'
+			let given = ir.evalSelect(1 if ir.evalCmp(op, a: a, b: b, unsigned: unsigned) else 0, b: b if turned else a, c: second)
+			if not holds(got, word: given) then return "{label}: {a} and {b} give {given}, which is not in {shown(got)}"
+			if not bound.stands then continue 'right'
+			if bound.other != s.index and bound.other != s.length then return "{label}: a bound by %{bound.other}, which is neither compared word"
+			let limit = ir.bitsOfWord(a if bound.other == s.index else b)
+			let value = ir.bitsOfWord(given)
+			if value > limit or limit - value < ir.bitsOfWord(bound.slack) then return "{label}: {a} and {b} give {given}, which is not {bound.slack} below %{bound.other}"
+		end 'right'
+	end 'left'
+	return ""
+end 'wrongSelect'
+
+test 'the range and the bound of a select hold every word that the evaluator makes it choose'
+	for op in ir.CmpOp.allCases 'ops'
+		for unsigned in [false, true] 'readings'
+			for sides in SelectSides.allCases 'sides'
+				for x in selectRanges() 'left'
+					for y in selectRanges() 'right'
+						let wrong = wrongSelect(op, unsigned: unsigned, sides: sides, x: x, y: y)
+						if wrong.count() > 0 then panic("{wrong}")
+					end 'right'
+				end 'left'
+			end 'sides'
+		end 'readings'
+	end 'ops'
+end 'the range and the bound of a select hold every word that the evaluator makes it choose'
 
 // ReadCount is how many reads or loops a function of the tests of the cost has.
 typealias ReadCount = int(1 to 100000)

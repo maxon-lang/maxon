@@ -1,10 +1,3 @@
-// countIn appends to block a counter of the word at index of a coverage counter.
-function countIn(mutates b ir.BpFn, block ir.BlockID, index Count)
-	let at = b.b.f.strings.count()
-	b.b.f.strings.push("cov.test.f")
-	b.b.emit(block, i: ir.newTally(ir.indexOf(at), index: index))
-end 'countIn'
-
 // twoParams are the function's first two parameters, loaded in block.
 function twoParams(mutates b ir.BpFn, block ir.BlockID) returns ir.RegList
 	var params = ir.RegList.create(0)
@@ -42,7 +35,7 @@ test 'the fold keeps a counter that nothing reads'
 	var p = ir.irProject()
 	var b = ir.BpFn.new(p)
 	let entry = b.block()
-	countIn(b, block: entry, index: 0)
+	b.tally(entry, name: "cov.test.f", index: 0)
 	b.returnsConstant(entry, value: 1)
 	var f = b.b.finish()
 	foldedChecked(p, f: f, label: "kept")
@@ -56,9 +49,9 @@ test 'a counter weighs nothing in the budgets of the inliner and the unroller'
 	var b = ir.BpFn.new(p)
 	let entry = b.block()
 	let x = b.loadedParam(entry, param: 0)
-	countIn(b, block: entry, index: 0)
+	b.tally(entry, name: "cov.test.f", index: 0)
 	let twice = b.bin(entry, op: ir.BinOp.binAdd, left: x, right: x, fail: ir.noBlock)
-	countIn(b, block: entry, index: 1)
+	b.tally(entry, name: "cov.test.f", index: 1)
 	b.b.terminate(entry, t: ir.newRet(twice))
 	let f = b.b.finish()
 	if heldIn(f, b: 0) != 2 then panic("a block of two instructions and two counters weighs {heldIn(f, b: 0)}")
@@ -72,8 +65,8 @@ end 'a counter weighs nothing in the budgets of the inliner and the unroller'
 
 // countSides puts a counter in each side of j, of the words 0 and 1.
 function countSides(mutates j Join)
-	countIn(j.b, block: j.onTrue, index: 0)
-	countIn(j.b, block: j.onFalse, index: 1)
+	j.b.tally(j.onTrue, name: "cov.test.f", index: 0)
+	j.b.tally(j.onFalse, name: "cov.test.f", index: 1)
 end 'countSides'
 
 // A counter of the join does not keep the edge that passes a constant from going past it, and goes along with the edge: the
@@ -129,7 +122,7 @@ type ConditionalUpdate
 		let x = table.itemAt(xy, at: 0)
 		let below = b.cmp(entry, op: ir.CmpOp.cmpLt, left: x, right: table.itemAt(xy, at: 1))
 		b.branchWith(entry, cond: below, ifTrue: side, trueArgs: ir.RegList.create(0), ifFalse: join, falseArgs: ir.regs1(x))
-		if counts then countIn(b, block: side, index: 0)
+		if counts then b.tally(side, name: "cov.test.f", index: 0)
 		let one = b.konst(side, value: 1)
 		let more = b.bin(side, op: ir.BinOp.binAdd, left: x, right: one, fail: ir.noBlock)
 		b.jumpTo(side, target: join, args: ir.regs1(more))
@@ -185,7 +178,7 @@ function testChain(mutates p ast.Project, tests ChainPlace, step ChainStep, arms
 	var made = ir.BlockIDList.create(0)
 	for i in 0 upto tests 'chain'
 		let at = table.itemAt(blocks, at: i as Count)
-		if counts then countIn(b, block: at, index: i as Count)
+		if counts then b.tally(at, name: "cov.test.f", index: i as Count)
 		var arm = fallback
 		if arms == ChainArms.shared and i >= 3 'again'
 			arm = table.itemAt(made, at: i mod 3)
@@ -385,7 +378,7 @@ function forwardedTwice(mutates p ast.Project, counts bool) returns ThreadedPath
 	let v = b.param(join)
 	fiveOrNot(b, block: join, v: v, ifTrue: inner, ifFalse: no)
 	let q = b.param(inner)
-	if counts then countIn(b, block: inner, index: 0)
+	if counts then b.tally(inner, name: "cov.test.f", index: 0)
 	fiveOrNot(b, block: inner, v: q, ifTrue: yes, ifFalse: innerNo)
 	_ = b.returnsParam(yes)
 	b.returnsConstant(no, value: 2)
@@ -426,7 +419,7 @@ function hoistedPast(mutates p ast.Project, counts bool) returns ThreadedPath
 	b.b.terminate(tested, t: ir.newBranch(xNonzero, ifTrue: passing, ifFalse: no))
 	_ = b.bin(jumps, op: ir.BinOp.binAdd, left: x, right: y, fail: ir.noBlock)
 	b.jumpTo(jumps, target: tested, args: ir.RegList.create(0))
-	if counts then countIn(b, block: passing, index: 0)
+	if counts then b.tally(passing, name: "cov.test.f", index: 0)
 	_ = b.konst(passing, value: 7)
 	b.jumpTo(passing, target: done, args: ir.RegList.create(0))
 	b.returnsConstant(done, value: 1)

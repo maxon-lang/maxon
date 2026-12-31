@@ -1,0 +1,116 @@
+// A select of the IR: cmov on x64, csel on arm64. Where its condition is a comparison of words that only selects next to it and
+// the branch after them read, the flags that the comparison makes once serve them all, with no truth made in a register and
+// tested again.
+
+extension Selector
+	// selectsByFlags is whether the readers of the register r go by the flags of the comparison of words that defines it,
+	// rather than by its value: a select follows the comparison, with only what a pairing passes over between
+	// (ir.passedOver), a second select may follow that one and then the block's branch, and nothing else reads r.
+	function selectsByFlags(f ir.IrFunction, r ir.Reg) returns bool
+		let d = try defs.get(ir.regIndex(r)) otherwise panic("defs: index out of range")
+		if d == noDefAt then return false
+		let made = d as Count
+		let first = f.blockAt(irBlock).first
+		let endAt = f.blockAt(irBlock).endAt
+		if made < first or made >= endAt or f.instrAt(made).op != ir.Opcode.opCmp then return false
+		var k = self.pastPassedOver(f, at: table.successor(made))
+		var readers = 0 as Count
+		while k < endAt and readers < selectsOfOneCompare and self.selectsOn(f, k: k, cond: r) 'selects'
+			readers = table.successor(readers)
+			k = self.pastPassedOver(f, at: table.successor(k))
+		end 'selects'
+		if readers == 0 then return false
+		let term = f.blockAt(irBlock).term.clone()
+		if k == endAt and term.kind == ir.TermKind.termBranch and ir.branchCond(term) == r then readers = table.successor(readers)
+		return (try readCount.get(ir.regIndex(r)) otherwise panic("readCount: index out of range")) == readers
+	end 'selectsByFlags'
+
+	function pastPassedOver(f ir.IrFunction, at Count) returns Count
+		var k = at
+		while k < f.blockAt(irBlock).endAt and ir.passedOver(f.instrAt(k)) 'between'
+			k = table.successor(k)
+		end 'between'
+		return k
+	end 'pastPassedOver'
+
+	function selectsOn(f ir.IrFunction, k Count, cond ir.Reg) returns bool
+		return f.instrAt(k).op == ir.Opcode.opSelect and ir.selectCond(f.instrAt(k)) == cond
+	end 'selectsOn'
+
+	// flagsStand is whether a select on cond stands before the reader being selected with constants alone between, so that
+	// the flags it went by are still there. A counter writes them on x64, so the reader after one makes them again.
+	function flagsStand(f ir.IrFunction, cond ir.Reg) returns bool
+		var k = irAt
+		while k > f.blockAt(irBlock).first 'back'
+			k = table.predecessor(k)
+			if f.instrAt(k).op != ir.Opcode.opConst then return self.selectsOn(f, k: k, cond: cond)
+		end 'back'
+		return false
+	end 'flagsStand'
+
+	// readerFlags writes the flags that the reader being selected, a select or a branch, goes by, where no select before
+	// it left them, and gives the condition under which the register r is not 0.
+	function readerFlags(mutates self, f ir.IrFunction, r ir.Reg) returns MCond
+		if not self.selectsByFlags(f, r: r) 'tested'
+			self.testZero(vregOf(r))
+			return MCond.notEqual
+		end 'tested'
+		let x = f.instrAt(self.defOf(r)).clone()
+		// An immediate is the right operand of a compare, so a constant on the left trades places with the other.
+		let swaps = self.definedBy(f, r: ir.cmpLeft(x), op: ir.Opcode.opConst) and not self.definedBy(f, r: ir.cmpRight(x), op: ir.Opcode.opConst)
+		if not self.flagsStand(f, cond: r) then self.writeCompare(f, x: x, swaps: swaps)
+		return swapped(cmpCondition(x)) if swaps else cmpCondition(x)
+	end 'readerFlags'
+
+	// writeCompare writes the flags of the comparison x, its operands traded where swaps says.
+	function writeCompare(mutates self, f ir.IrFunction, x ir.Instr, swaps bool)
+		let left = ir.cmpRight(x) if swaps else ir.cmpLeft(x)
+		let right = ir.cmpLeft(x) if swaps else ir.cmpRight(x)
+		if let value = try self.comparedImmediate(f, r: right) 'immediate'
+			if value == 0 'zero'
+				self.testZero(vregOf(left))
+			end 'zero' else 'other'
+				self.compareWith(vregOf(left), value: value)
+			end 'other'
+			return
+		end 'immediate'
+		self.compare(vregOf(left), b: vregOf(right))
+	end 'writeCompare'
+
+	// comparedImmediate is the constant that r holds where the compare of the architecture takes it as an immediate.
+	function comparedImmediate(f ir.IrFunction, r ir.Reg) returns ir.Word throws Miss
+		if not self.definedBy(f, r: r, op: ir.Opcode.opConst) then throw Miss.notFound
+		let value = ir.constValue(f.instrAt(self.defOf(r)))
+		let fits = match arch 'arch'
+			x64 gives fitsImm32(value)
+			arm64 gives arm64ImmWay(value as FullRangeInt) != Arm64ImmWay.neither
+			wasm32 gives panic("backend: wasm32 has no comparedImmediate")
+		end 'arch'
+		if not fits then throw Miss.notFound
+		return value
+	end 'comparedImmediate'
+
+	// testZero writes the flags of a comparison of r with 0: notEqual holds where r is not 0.
+	function testZero(mutates self, r MReg)
+		match arch 'arch'
+			x64 then self.target(X64Form.testRegReg, a: r, b: r, c: noMReg, aux: 0, imm: 0)
+			arm64 then self.arm64Instr(Arm64Form.cmpRegImm, a: r, b: noMReg, c: noMReg, aux: 0, imm: 0)
+			wasm32 then panic("backend: wasm32 has no testZero")
+		end 'arch'
+	end 'testZero'
+end 'Selector'
+
+// selectsOfOneCompare is how many selects in a row go by the flags of one comparison.
+let selectsOfOneCompare = 2 as Count
+
+function emitSelect(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	let holds = sel.readerFlags(fn, r: ir.selectCond(ins))
+	let result = sel.resultOf(ins.dst)
+	sel.selectInto(result, cond: holds, chosen: vregOf(ir.selectIfTrue(ins)), other: vregOf(ir.selectIfFalse(ins)))
+end 'emitSelect'
+
+// emitBranchOnSelectFlags is a branch on a comparison that the selects before it go by too (Selector.selectsByFlags).
+function emitBranchOnSelectFlags(mutates sel Selector, fn ir.IrFunction, ins ir.Term)
+	let holds = sel.readerFlags(fn, r: ir.branchCond(ins))
+	sel.branchBothWays(fn, ins: ins, taken: holds)
+end 'emitBranchOnSelectFlags'

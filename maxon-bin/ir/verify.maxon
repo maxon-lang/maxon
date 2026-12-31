@@ -145,7 +145,7 @@ export function derivedRegs(f IrFunction, from Derivation, calls CallUses, join 
 	while changed 'fixpoint'
 		changed = false
 		if join == ParamJoin.every then clearDefined(f, flags: flags)
-		deriveDefined(f, from: from, flags: flags, calls: calls, reads: reads)
+		deriveDefined(f, from: from, join: join, flags: flags, calls: calls, reads: reads)
 		for b in 0 upto f.blocks.count() 'blocks'
 			visitBlock(edges, f: f, b: b)
 			for e in 0 upto edges.out.count() 'edges'
@@ -174,7 +174,7 @@ function flips(join ParamJoin, param bool, arg bool) returns bool
 end 'flips'
 
 // deriveDefined flags, to a fixed point, the result of each instruction of f that derives what from says from what flags holds.
-function deriveDefined(f IrFunction, from Derivation, mutates flags Array with bool, calls CallUses, mutates reads RegList)
+function deriveDefined(f IrFunction, from Derivation, join ParamJoin, mutates flags Array with bool, calls CallUses, mutates reads RegList)
 	var changed = true
 	while changed 'fixpoint'
 		changed = false
@@ -182,7 +182,7 @@ function deriveDefined(f IrFunction, from Derivation, mutates flags Array with b
 			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
 				let x = f.instrAt(k)
 				if x.dst == noReg or regFlag(flags, r: x.dst) then continue 'instrs'
-				if derives(f, x: x, from: from, flags: flags, calls: calls, reads: reads) 'derived'
+				if derives(f, x: x, from: from, join: join, flags: flags, calls: calls, reads: reads) 'derived'
 					setRegFlag(flags, r: x.dst)
 					changed = true
 				end 'derived'
@@ -202,7 +202,9 @@ function clearDefined(f IrFunction, mutates flags Array with bool)
 end 'clearDefined'
 
 // derives is whether the instruction x of f gives an address that from says, given the registers flags already holds as such.
-function derives(f IrFunction, x Instr, from Derivation, flags Array with bool, calls CallUses, mutates reads RegList) returns bool
+// A select's two words join as the values that edges pass a parameter do.
+function derives(f IrFunction, x Instr, from Derivation, join ParamJoin, flags Array with bool, calls CallUses, mutates reads RegList) returns bool
+	if x.op == Opcode.opSelect then return selectsFlagged(x, join: join, flags: flags)
 	return match from 'from'
 		ofFrame gives offsetsAddress(x, flags: flags) or x.op == Opcode.opSlotAddr or x.op == Opcode.opFrameBox or x.op == Opcode.opFrameCopy or x.op == Opcode.opFrameClosure or (x.op == Opcode.opStrMake and regFlag(flags, r: strMakeBytes(x)))
 		ofCaller gives offsetsAddress(x, flags: flags) or x.op == Opcode.opLoadParam or (x.op == Opcode.opLoadField and regFlag(flags, r: loadFieldObj(x))) or (x.op == Opcode.opBuffer and regFlag(flags, r: bufferSrc(x)))
@@ -210,6 +212,15 @@ function derives(f IrFunction, x Instr, from Derivation, flags Array with bool, 
 		ofStaticBox gives x.op == Opcode.opFuncValue or x.op == Opcode.opBodyValue or (x.op == Opcode.opCopy and regFlag(flags, r: copySrc(x)))
 	end 'from'
 end 'derives'
+
+function selectsFlagged(x Instr, join ParamJoin, flags Array with bool) returns bool
+	let first = regFlag(flags, r: selectIfTrue(x))
+	let second = regFlag(flags, r: selectIfFalse(x))
+	return match join 'join'
+		any gives first or second
+		every gives first and second
+	end 'join'
+end 'selectsFlagged'
 
 // offsetsAddress is whether the instruction x gives an address one past, or at an offset of, one that flags holds.
 function offsetsAddress(x Instr, flags Array with bool) returns bool
@@ -364,6 +375,7 @@ function taggedReadsFrom(x Instr) returns Count throws Miss
 		opBodyAddress or
 		opBin or
 		opCmp or
+		opSelect or
 		opFBin or
 		opFCmp or
 		opFUnary or
@@ -556,6 +568,7 @@ type Verifier
 		self.checkVectors(f)
 		self.checkTagged(f)
 		self.checkTagWords(f)
+		self.checkSelects(f)
 		self.checkTakes(f)
 		self.checkOwned(f)
 		self.checkSent(f)
@@ -659,6 +672,20 @@ type Verifier
 			end 'key'
 		end 'instrs'
 	end 'checkTagWords'
+
+	// checkSelects checks that each select chooses, by a word, between two words that own nothing. A float among them is
+	// refused by the rules of floats (floatFaults).
+	function checkSelects(mutates self, f IrFunction)
+		for k in 0 upto f.instrs.count() 'instrs'
+			let x = f.instrAt(k)
+			if x.op != Opcode.opSelect then continue 'instrs'
+			let cond = f.kindAt(selectCond(x))
+			if cond != IrKind.kindScalar and cond != IrKind.kindManaged then self.problem("instruction {k} selects by the {kindName(cond)} %{selectCond(x)}, and a condition is a word")
+			self.expectKind(f, k: k, r: selectIfTrue(x), kind: IrKind.kindScalar)
+			self.expectKind(f, k: k, r: selectIfFalse(x), kind: IrKind.kindScalar)
+			self.expectKind(f, k: k, r: x.dst, kind: IrKind.kindScalar)
+		end 'instrs'
+	end 'checkSelects'
 
 	// checkTakes checks that each TakeAt names its place by an address and gives the value it reads whole, one that may own
 	// something. Whether the place is left alone until its next store is the ownership verifier's.

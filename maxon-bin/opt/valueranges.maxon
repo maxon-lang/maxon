@@ -7,6 +7,8 @@
 // branch taken, or a check that passed. A fact narrows the node that stood for its register before it. One walk of the
 // dominator tree gives each operand the latest node of its register on the path (the e-SSA form of Bodik, Gupta and
 // Sarkar's ABCD, LLVM's PredicateInfo), and each argument of an edge the one on the edge, which holds what its branch says.
+// A block's parameter is the join of what its edges pass. A select is the join of its sides, each the node on a place of
+// its own, where its condition says what a branch's does on the edge that the side would pass.
 //
 // Only the registers that the questions reach backwards are solved, and a function with no question costs one scan. The
 // nodes rise from nothing, each again where one it reads rose, until none does. An end of an interval that moves a second
@@ -18,13 +20,15 @@
 // - A rule gives a set that holds every value its operation can give where its operands lie in the sets of theirs. So
 //   where the rise ends, each node holds what its register ever is, by induction over the steps of a run; and a step of a
 //   pass down, which meets such a set with one made from such sets, leaves such a set, whatever the order of the steps.
-// - A fact comes from the edge of a branch, from a check that is there, or from the operation itself. That an operation
-//   has no check, or a flag that says the checker proved it, is no fact: code motion lifts such an operation above the
-//   branch that its proof rests on. So an unchecked sum, difference or product has a range only where the ranges of its
-//   operands leave no room for a wrap, and a shift only where that of its count lies in the word.
+// - A fact comes from the edge of a branch, from the condition of a select for the side it gives, from a check that is
+//   there, or from the operation itself. That an operation has no check, or a flag that says the checker proved it, is no
+//   fact: code motion lifts such an operation above the branch that its proof rests on. So an unchecked sum, difference or
+//   product has a range only where the ranges of its operands leave no room for a wrap, and a shift only where that of its
+//   count lies in the word.
 // - A bound speaks of the value that its other register has at that moment. The definition of that register dominates the
 //   node wherever a rule makes one, so no path makes it anew in between. Into a block's parameter a bound passes only
-//   where it dominates the block and is not in it (Flow.reaches): or the parameter would speak of the last turn's.
+//   where it dominates the block and is not in it (Flow.reaches): or the parameter would speak of the last turn's. A
+//   select reads its sides where it stands, so what bounds one of them is defined above it.
 
 // noNode is the node plus 1 of an operand that a constant gives.
 let noNode = 0 as Count
@@ -478,7 +482,8 @@ type ValueRanges
 	var questions as Array with Count
 	var questionSegs as Array with Count
 	// The places that facts hold from, numbered in the order of the walk (number): the segments, segs of them, and after them
-	// each edge that a branch passes arguments on, which its segment edgeFrom gives. entered is how many the walk came to.
+	// each edge that a branch passes arguments on and each side of a select, whose segment edgeFrom gives. entered is how many
+	// the walk came to.
 	var segs as Count
 	var number as Array with Count
 	var edgeFrom as Array with Count
@@ -506,8 +511,8 @@ type ValueRanges
 	var factOther as Array with Count
 	var factWord as ir.WordList
 	var factsOf as table.Csr
-	// The arguments that edges pass to each parameter, a chain by its register: the node, and the place it reads it at.
-	// watched is whether the parameter is read again where the other register of its bound rises at that edge.
+	// The inputs of each join, a chain by its register: the node, and the place it reads it at. watched is whether the join is
+	// read again where the other register of its bound rises at that place.
 	var inputHead as Array with Count
 	var inputTail as Array with Count
 	var inputNext as Array with Count
@@ -643,6 +648,11 @@ type ValueRanges
 				table.setItemAt(left, at: k, value: table.itemAt(latest, at: ir.regIndex(f.instrAt(k).a)))
 				table.setItemAt(right, at: k, value: table.itemAt(latest, at: ir.regIndex(f.instrAt(k).b)))
 			end 'operands'
+			if op == ir.Opcode.opSelect 'sides'
+				let x = f.instrAt(k)
+				self.passSide(f, x: x, given: ir.selectIfTrue(x), holds: true, s: s, analysis: analysis)
+				self.passSide(f, x: x, given: ir.selectIfFalse(x), holds: false, s: s, analysis: analysis)
+			end 'sides'
 			if f.instrAt(k).dst != ir.noReg then order.push(ir.regIndex(f.instrAt(k).dst))
 		end 'instrs'
 		if analysis.flow.endsInFailure(s) then return
@@ -661,7 +671,7 @@ type ValueRanges
 		end 'edges'
 	end 'enter'
 
-	// placeOnEdge is a new place on an edge that segment s ends in a branch to.
+	// placeOnEdge is a new place on an edge that segment s ends in a branch to, or on a side of a select in it.
 	function placeOnEdge(mutates self, s Count) returns Count
 		entered = table.successor(entered)
 		number.push(entered)
@@ -673,13 +683,27 @@ type ValueRanges
 	function passArgs(mutates self, f ir.IrFunction, e Count, place Count)
 		let target = ir.blockIndex(edges.outAt(e))
 		for j in 0 upto edges.argsCountAt(e) 'args'
-			let given = f.argAt(sum(edges.argsStartAt(e), b: j))
-			inputNode.push(table.itemAt(latest, at: ir.regIndex(given)))
-			inputPlace.push(place)
-			inputNext.push(noChain)
-			chainAppend(inputHead, tail: inputTail, next: inputNext, at: ir.regIndex(f.blockParam(target, i: j)), link: inputNode.count())
+			self.passInto(ir.regIndex(f.blockParam(target, i: j)), given: f.argAt(sum(edges.argsStartAt(e), b: j)), place: place)
 		end 'args'
 	end 'passArgs'
+
+	// passSide has what the select x of segment s gives read the node of its side given, where its condition holds, or fails
+	// where holds is false.
+	function passSide(mutates self, f ir.IrFunction, x ir.Instr, given ir.Reg, holds bool, s Count, analysis Analysis)
+		let mark = renewed.count()
+		let place = self.placeOnEdge(s)
+		self.learnBranch(f, cond: ir.selectCond(x), holds: holds, place: place, analysis: analysis)
+		self.passInto(ir.regIndex(x.dst), given: given, place: place)
+		self.forgetTo(mark)
+	end 'passSide'
+
+	// passInto has the join r read the node of register given at place.
+	function passInto(mutates self, r Count, given ir.Reg, place Count)
+		inputNode.push(table.itemAt(latest, at: ir.regIndex(given)))
+		inputPlace.push(place)
+		inputNext.push(noChain)
+		chainAppend(inputHead, tail: inputTail, next: inputNext, at: r, link: inputNode.count())
+	end 'passInto'
 
 	// forgetTo makes the latest nodes those they were when mark registers were renewed.
 	function forgetTo(mutates self, mark Count)
@@ -884,9 +908,11 @@ type ValueRanges
 		end 'reached'
 	end 'reachBack'
 
-	// isJoined is whether register r is a block's parameter that edges give its values, and them alone.
+	// isJoined is whether inputs give register r its values, and they alone: a block's parameter that edges do, or what a
+	// select gives.
 	function isJoined(r Count, analysis Analysis) returns bool
-		return analysis.flow.defs.definedAt(r) and analysis.flow.defs.instrAt(r) == ir.noDef and analysis.flow.defs.segAt(r) != 0 and table.itemAt(inputHead, at: r) != noChain
+		if table.itemAt(inputHead, at: r) == noChain or not analysis.flow.defs.definedAt(r) then return false
+		return analysis.flow.defs.instrAt(r) != ir.noDef or analysis.flow.defs.segAt(r) != 0
 	end 'isJoined'
 
 	// reads makes node reader one that reads the node of, by its input where input, plus 1, is one.
@@ -927,7 +953,7 @@ type ValueRanges
 		return false
 	end 'isReady'
 
-	// riseAt makes the parameter n hold what its input gives it.
+	// riseAt makes the join n hold what its input gives it.
 	function riseAt(mutates self, n Count, input Count, analysis Analysis)
 		steps = table.successor(steps)
 		let given = table.itemAt(inputNode, at: input)
@@ -937,14 +963,16 @@ type ValueRanges
 		if self.riseBoundAt(n, input: input, analysis: analysis) or rose then self.noteRise(n)
 	end 'riseAt'
 
-	// riseBoundAt makes the bound of the parameter n one that its input allows, and gives whether it changed. The first input
-	// that has one it can pass names the other register, which every input is then held to.
+	// riseBoundAt makes the bound of the join n one that its input allows, and gives whether it changed. The first input
+	// that has one it can pass names the other register (joinedBy), which every input is then held to.
 	function riseBoundAt(mutates self, n Count, input Count, analysis Analysis) returns bool
 		let state = table.itemAt(states.bounds, at: n)
 		if state == BoundState.gone then return false
 		if state == BoundState.unsettled 'first'
 			if not self.passesBound(n, input: input, analysis: analysis) then return false
-			self.boundOfInputs(n, other: otherBound.other, analysis: analysis)
+			let named = otherBound.other
+			let by = self.joinedBy(n, named: named, analysis: analysis)
+			self.boundOfInputs(n, other: by, analysis: analysis)
 			if bound.stands then return states.raiseBound(n, from: bound)
 			table.setItemAt(states.bounds, at: n, value: BoundState.gone)
 			return false
@@ -957,14 +985,33 @@ type ValueRanges
 		return states.raiseBound(n, from: bound)
 	end 'riseBoundAt'
 
-	// passesBound is whether the input of the parameter n has a bound, which otherBound then is, of a register that is the
-	// same one on every way into the block.
+	// passesBound is whether the input of the join n has a bound, which otherBound then is, of a register that is the same
+	// one on every way to where n is defined.
 	function passesBound(mutates self, n Count, input Count, analysis Analysis) returns bool
 		states.loadBound(table.itemAt(inputNode, at: input), into: otherBound)
-		return otherBound.stands and analysis.flow.reaches(otherBound.other, seg: analysis.flow.defs.segAt(n), key: 0)
+		return otherBound.stands and analysis.flow.reaches(otherBound.other, seg: analysis.flow.defs.segAt(n), key: analysis.flow.defs.place(ir.regOf(n)))
 	end 'passesBound'
 
-	// boundOfInputs makes bound the bound by other that every input of the parameter n has, or none.
+	// joinedBy is the register that a bound of the join n is looked for by, named being the one that an input of it names.
+	// A node holds one bound, and a minimum is at most either side: a select takes a register that has a bound of its own,
+	// through which a question goes on.
+	function joinedBy(mutates self, n Count, named ir.Reg, analysis Analysis) returns ir.Reg
+		if analysis.flow.defs.instrAt(n) == ir.noDef or self.isBounded(named, join: n, analysis: analysis) then return named
+		var link = table.itemAt(inputHead, at: n)
+		while link != noChain 'inputs'
+			let input = table.predecessor(link)
+			link = table.itemAt(inputNext, at: input)
+			if self.passesBound(n, input: input, analysis: analysis) and self.isBounded(otherBound.other, join: n, analysis: analysis) then return otherBound.other
+		end 'inputs'
+		return named
+	end 'joinedBy'
+
+	// isBounded is whether register r has a symbolic bound where the join n is.
+	function isBounded(r ir.Reg, join Count, analysis Analysis) returns bool
+		return states.hasBound(self.nodeAt(ir.regIndex(r), place: analysis.flow.defs.segAt(join), analysis: analysis))
+	end 'isBounded'
+
+	// boundOfInputs makes bound the bound by other that every input of the join n has, or none.
 	function boundOfInputs(mutates self, n Count, other ir.Reg, analysis Analysis)
 		bound.set(other, slackOf: greatestSlack)
 		var link = table.itemAt(inputHead, at: n)
@@ -981,7 +1028,7 @@ type ValueRanges
 		end 'inputs'
 	end 'boundOfInputs'
 
-	// slackAt is how much below other the input of the parameter n is at its edge, where it is at most other: by its own
+	// slackAt is how much below other the input of the join n is at its place, where it is at most other: by its own
 	// bound, or by what both can be there, which n then reads too.
 	function slackAt(mutates self, n Count, input Count, other ir.Reg, analysis Analysis) returns ir.Word throws Miss
 		let given = table.itemAt(inputNode, at: input)
@@ -1015,7 +1062,7 @@ type ValueRanges
 		states.lowerBound(n, from: bound)
 	end 'lower'
 
-	// joinInputs makes out and bound what the inputs of the parameter n give it.
+	// joinInputs makes out and bound what the inputs of the join n give it.
 	function joinInputs(mutates self, n Count, analysis Analysis)
 		out.never = true
 		var link = table.itemAt(inputHead, at: n)
@@ -1029,7 +1076,8 @@ type ValueRanges
 			out.join(a)
 			if not passed and self.passesBound(n, input: input, analysis: analysis) 'first'
 				passed = true
-				other = otherBound.other
+				let named = otherBound.other
+				other = self.joinedBy(n, named: named, analysis: analysis)
 			end 'first'
 		end 'inputs'
 		bound.clear()

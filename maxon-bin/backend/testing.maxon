@@ -122,13 +122,22 @@ union ImageRunner
 	loader(path FilePath)
 end 'ImageRunner'
 
+// runUnderWasmtime runs the image, a component of wasm32, under the wasmtime at runner.
+function runUnderWasmtime(consumes image Image, runner String, name String) returns MxCollectedOutput
+	let path = try FilePath.from(runner) otherwise panic("{runner} is not a path")
+	// The component imports the exit that takes a code, which wasmtime gives only where it is told to.
+	let flags = ["run", "-S", "cli-exit-with-code=y"] as StringArray
+	return runImageCollected(image, name: name, under: ImageRunner.loader(path), runnerFlags: flags)
+end 'runUnderWasmtime'
+
 // runImageCollected writes the image, runs it with the arguments and deletes it, and gives what it wrote and its exit code, whatever it
-// is. under names a program to run in the image's place with the image's path as its first argument, as a system's loader is run.
-function runImageCollected(consumes image Image, name String, arguments StringArray = StringArray.create(0), consumes under ImageRunner = ImageRunner.direct) returns MxCollectedOutput
+// is. under names a program to run in the image's place, as a system's loader is run, with runnerFlags and then the image's path
+// before the arguments.
+function runImageCollected(consumes image Image, name String, arguments StringArray = StringArray.create(0), consumes under ImageRunner = ImageRunner.direct, consumes runnerFlags StringArray = StringArray.create(0)) returns MxCollectedOutput
 	let path = imageTempPath(name)
 	writeTestImage(image, path: path, attachable: false)
 	var program = imageTempPath(name)
-	var given = StringArray.create(0)
+	var given = runnerFlags
 	match consumes under 'loader'
 		loader(executable) then program = executable
 		direct then break 'loader'

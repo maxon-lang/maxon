@@ -54,6 +54,13 @@ type Lies
 		return false
 	end 'tellsAny'
 
+	// joinSaid adds all that arg says to what param says, and is whether that changed it.
+	function joinSaid(mutates self, param Reg, arg Reg) returns bool
+		let moves = self.join(regIndex(param), given: self.of(arg, kind: LieKind.moved), kind: LieKind.moved)
+		let steps = self.join(regIndex(param), given: self.of(arg, kind: LieKind.stride), kind: LieKind.stride)
+		return moves or steps
+	end 'joinSaid'
+
 	// join adds given to what place says, and is whether that changed it. A step that may be a unit's adds nothing to one that
 	// is an element's.
 	function join(mutates self, place Count, given Count, kind LieKind) returns bool
@@ -108,9 +115,9 @@ function addressFaults(p ast.Project, tt ast.TypeSlot, name String, f IrFunction
 	end 'blocks'
 end 'addressFaults'
 
-// liesOf is what the addresses in the registers of f say: those that an instruction makes by themselves, and a block's parameters what is
-// passed to them says. received is what those in the box that f is given its values in say, by their place there, and captured those in the box
-// that its captures lie in.
+// liesOf is what the addresses in the registers of f say: those that an instruction makes by themselves, a block's parameters what is
+// passed to them says, and a select's result what both of its words say. received is what those in the box that f is given its values in
+// say, by their place there, and captured those in the box that its captures lie in.
 function liesOf(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, defs Defs, received Lies, captured Lies) returns Lies
 	var lies = Lies.new(f.regs.count())
 	var constants = Array.create(0) as Array with Count
@@ -138,16 +145,19 @@ function liesOf(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, funcReads ast.F
 	var changed = true
 	while changed 'fixpoint'
 		changed = false
+		for x in f.instrs 'chosen'
+			if x.op != Opcode.opSelect then continue 'chosen'
+			if lies.joinSaid(x.dst, arg: selectIfTrue(x)) then changed = true
+			if lies.joinSaid(x.dst, arg: selectIfFalse(x)) then changed = true
+		end 'chosen'
 		for b in 0 upto f.blocks.count() 'blocks'
 			visitBlock(edges, f: f, b: b)
 			for e in 0 upto edges.out.count() 'edges'
 				let target = blockIndex(edges.out.get(e))
 				for i in 0 upto table.itemAt(edges.argsCount, at: e) 'args'
 					let arg = f.argAt(try table.itemAt(edges.argsStart, at: e) + i otherwise panic("ir: an edge's arguments past memory"))
-					let param = regIndex(f.blockParam(target, i: i))
-					for kind in [LieKind.moved, LieKind.stride] 'kinds'
-						if lies.join(param, given: lies.of(arg, kind: kind), kind: kind) then changed = true
-					end 'kinds'
+					let param = f.blockParam(target, i: i)
+					if lies.joinSaid(param, arg: arg) then changed = true
 				end 'args'
 			end 'edges'
 		end 'blocks'

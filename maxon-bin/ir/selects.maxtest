@@ -1,0 +1,83 @@
+// The rules of a select: it chooses, by a word, one of two words that own nothing and are no float, and an address into
+// the frame that it may choose stays one.
+
+test 'a select evaluates to its first word where the condition is not 0 and to its second where it is'
+	Expect.equal(evalSelect(1, b: 3, c: 4), expected: 3)
+	Expect.equal(evalSelect(-5, b: 3, c: 4), expected: 3)
+	Expect.equal(evalSelect(0, b: 3, c: 4), expected: 4)
+end 'a select evaluates to its first word where the condition is not 0 and to its second where it is'
+
+// Choice is a function whose one select the verifier judges.
+enum Choice
+	words
+	managedCondition
+	managedWord
+	doubleWord
+	singleWord
+	frameAddress
+end 'Choice'
+
+function choosing(mutates p ast.Project, choice Choice) returns IrFunction
+	// A function that lends its result is refused where it gives an address of its frame.
+	var b = BpFn.lending(p) if choice == Choice.frameAddress else BpFn.new(p)
+	let entry = b.block()
+	let one = b.konst(entry, value: 1)
+	let x = b.konst(entry, value: 3)
+	var cond = one
+	var first = x
+	var second = one
+	match choice 'choice'
+		words then break 'choice'
+		managedCondition then cond = b.emptyManaged(entry)
+		managedWord then first = b.emptyManaged(entry)
+		doubleWord then first = selectedFloat(b, block: entry, src: x, single: false)
+		singleWord then second = selectedFloat(b, block: entry, src: x, single: true)
+		frameAddress then first = slotAddress(b, block: entry)
+	end 'choice'
+	let chosen = b.select(entry, cond: cond, ifTrue: first, ifFalse: second)
+	b.b.terminate(entry, t: newRet(chosen))
+	return b.b.finish()
+end 'choosing'
+
+// selectedFloat is a float that block makes of the number src.
+function selectedFloat(mutates b BpFn, block BlockID, src Reg, single bool) returns Reg
+	let r = b.b.f.newReg(IrKind.kindScalar)
+	b.b.emit(block, i: newIntToF32(r, src: src, unsigned: false) if single else newIntToFloat(r, src: src, unsigned: false))
+	return r
+end 'selectedFloat'
+
+function slotAddress(mutates b BpFn, block BlockID) returns Reg
+	let slot = b.b.f.newSlot(IrKind.kindScalar)
+	let r = b.b.f.newReg(IrKind.kindScalar)
+	b.b.emit(block, i: newSlotAddr(r, slot: slot))
+	return r
+end 'slotAddress'
+
+// expectRefused requires the verifier to refuse the function of the choice with a problem that says want.
+function expectRefused(choice Choice, want String)
+	var p = irProject()
+	let f = choosing(p, choice: choice)
+	let problems = problemsOf(p, f: f, optimized: false)
+	for problem in problems 'said'
+		if problem.contains(want) then return
+	end 'said'
+	panic("{choice.name}: the verifier says {problems.count()} problems, none of which is that it {want}")
+end 'expectRefused'
+
+test 'a select of two words by a word keeps the verifier\'s rules'
+	for choice in [Choice.words, Choice.managedCondition] 'kept'
+		var p = irProject()
+		let f = choosing(p, choice: choice)
+		expectVerified(choice.name, p: p, f: f, optimized: false)
+	end 'kept'
+end 'a select of two words by a word keeps the verifier\'s rules'
+
+test 'a select of a managed word or of a float is refused'
+	expectRefused(Choice.managedWord, want: "where a scalar is wanted")
+	expectRefused(Choice.doubleWord, want: "which is a double, and a select of floats is not one of words")
+	expectRefused(Choice.singleWord, want: "which is a float32, and a select of floats is not one of words")
+end 'a select of a managed word or of a float is refused'
+
+test 'an address of the frame that a select may choose stays one'
+	expectRefused(Choice.frameAddress, want: "an address in the function's own frame")
+end 'an address of the frame that a select may choose stays one'

@@ -1,0 +1,151 @@
+// What the optimizer makes of a select: the word it must choose, the comparison it is the truth of, or itself.
+
+// Selected is a function of two words that returns a select.
+enum Selected
+	conditionOne
+	conditionZero
+	conditionSeven
+	oneWord
+	equalNumbers
+	differingNumbers
+	truthOfComparison
+	oppositeOfComparison
+	truthOfFloatOrder
+	oppositeOfFloatOrder
+	oppositeOfFloatEquality
+	truthOfNoComparison
+end 'Selected'
+
+function selectedFunction(mutates p ast.Project, shape Selected) returns ir.IrFunction
+	var b = ir.BpFn.ofTwoWords(p)
+	let entry = b.block()
+	let x = b.loadedParam(entry, param: 0)
+	let y = b.loadedParam(entry, param: 1)
+	let one = b.konst(entry, value: 1)
+	let zero = b.konst(entry, value: 0)
+	var cond = x
+	var first = x
+	var second = y
+	match shape 'shape'
+		conditionOne then cond = one
+		conditionZero then cond = zero
+		conditionSeven then cond = b.konst(entry, value: 7)
+		oneWord then second = x
+		equalNumbers then first = b.konst(entry, value: 5)
+		differingNumbers then first = b.konst(entry, value: 5)
+		truthOfComparison or
+		oppositeOfComparison then cond = b.cmp(entry, op: ir.CmpOp.cmpLt, left: x, right: y)
+		truthOfFloatOrder or
+		oppositeOfFloatOrder then cond = floatCompared(b, block: entry, op: ir.CmpOp.cmpLt, left: x, right: y)
+		oppositeOfFloatEquality then cond = floatCompared(b, block: entry, op: ir.CmpOp.cmpEq, left: x, right: y)
+		truthOfNoComparison then break 'shape'
+	end 'shape'
+	match shape 'first'
+		truthOfComparison or
+		truthOfFloatOrder or
+		truthOfNoComparison then first = one
+		oppositeOfComparison or
+		oppositeOfFloatOrder or
+		oppositeOfFloatEquality then first = zero
+		conditionOne or
+		conditionZero or
+		conditionSeven or
+		oneWord or
+		equalNumbers or
+		differingNumbers then break 'first'
+	end 'first'
+	match shape 'second'
+		equalNumbers then second = b.konst(entry, value: 5)
+		differingNumbers then second = b.konst(entry, value: 6)
+		truthOfComparison or
+		truthOfFloatOrder or
+		truthOfNoComparison then second = zero
+		oppositeOfComparison or
+		oppositeOfFloatOrder or
+		oppositeOfFloatEquality then second = one
+		conditionOne or
+		conditionZero or
+		conditionSeven or
+		oneWord then break 'second'
+	end 'second'
+	let chosen = b.select(entry, cond: cond, ifTrue: first, ifFalse: second)
+	b.b.terminate(entry, t: ir.newRet(chosen))
+	return b.b.finish()
+end 'selectedFunction'
+
+function floatCompared(mutates b ir.BpFn, block ir.BlockID, op ir.CmpOp, left ir.Reg, right ir.Reg) returns ir.Reg
+	let r = b.b.f.newReg(ir.IrKind.kindScalar)
+	b.b.emit(block, i: ir.newFCmp(r, op: op, left: left, right: right))
+	return r
+end 'floatCompared'
+
+// returnedBy is what defines the word that f returns.
+function returnedBy(f ir.IrFunction) returns String
+	let r = ir.retValue(f.blockAt(0).term)
+	for k in 0 upto f.instrs.count() 'instrs'
+		let x = f.instrAt(k)
+		if x.dst != r then continue 'instrs'
+		if x.op == ir.Opcode.opLoadParam then return "param {ir.loadParamParam(x)}"
+		if x.op == ir.Opcode.opConst then return "const {ir.constValue(x)}"
+		if x.op == ir.Opcode.opCmp then return ir.cmpOp(x).name
+		if x.op == ir.Opcode.opFCmp then return "f{ir.fCmpOp(x).name}"
+		return x.op.name
+	end 'instrs'
+	panic("the returned word has no instruction")
+end 'returnedBy'
+
+// expectFolds requires the fold to leave the function of the shape returning what want says.
+function expectFolds(shape Selected, want String)
+	var p = ir.irProject()
+	var f = selectedFunction(p, shape: shape)
+	foldFor(f, arch: ast.TargetArch.x64)
+	let got = returnedBy(f)
+	if got != want then panic("{shape.name}: the function returns {got}, and {want} was expected")
+end 'expectFolds'
+
+test 'a select whose condition is a constant is the word it chooses'
+	expectFolds(Selected.conditionOne, want: "param 0")
+	expectFolds(Selected.conditionZero, want: "param 1")
+	expectFolds(Selected.conditionSeven, want: "param 0")
+end 'a select whose condition is a constant is the word it chooses'
+
+test 'a select of one word, or of two equal numbers, is that word'
+	expectFolds(Selected.oneWord, want: "param 0")
+	expectFolds(Selected.equalNumbers, want: "const 5")
+	expectFolds(Selected.differingNumbers, want: "opSelect")
+end 'a select of one word, or of two equal numbers, is that word'
+
+test 'a select of 1 and 0 by a comparison is the comparison, and of 0 and 1 its exact opposite'
+	expectFolds(Selected.truthOfComparison, want: "cmpLt")
+	expectFolds(Selected.oppositeOfComparison, want: "cmpGe")
+	expectFolds(Selected.truthOfFloatOrder, want: "fcmpLt")
+	// An ordering of floats and its opposite both fail on a NaN, so there is no comparison to make it.
+	expectFolds(Selected.oppositeOfFloatOrder, want: "opSelect")
+	expectFolds(Selected.oppositeOfFloatEquality, want: "fcmpNe")
+	expectFolds(Selected.truthOfNoComparison, want: "opSelect")
+end 'a select of 1 and 0 by a comparison is the comparison, and of 0 and 1 its exact opposite'
+
+// twoSelects chooses between x and y and then between x and third by one condition, and returns their sum.
+function twoSelects(mutates p ast.Project, third Count) returns ir.IrFunction
+	var b = ir.BpFn.ofTwoWords(p)
+	let entry = b.block()
+	let x = b.loadedParam(entry, param: 0)
+	let y = b.loadedParam(entry, param: 1)
+	let other = y if third == 1 else b.konst(entry, value: 9)
+	let low = b.select(entry, cond: x, ifTrue: x, ifFalse: y)
+	let high = b.select(entry, cond: x, ifTrue: x, ifFalse: other)
+	let sum = b.bin(entry, op: ir.BinOp.binAdd, left: low, right: high, fail: ir.noBlock)
+	b.b.terminate(entry, t: ir.newRet(sum))
+	return b.b.finish()
+end 'twoSelects'
+
+test 'common subexpression elimination merges two selects of one condition only where both words are the same'
+	var p = ir.irProject()
+	var same = twoSelects(p, third: 1)
+	_ = eliminated(same)
+	expectOps(same, op: ir.Opcode.opSelect, count: 1, label: "two equal selects")
+	var q = ir.irProject()
+	var differing = twoSelects(q, third: 2)
+	_ = eliminated(differing)
+	expectOps(differing, op: ir.Opcode.opSelect, count: 2, label: "two selects whose second words differ")
+end 'common subexpression elimination merges two selects of one condition only where both words are the same'

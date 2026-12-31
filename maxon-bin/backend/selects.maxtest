@@ -1,0 +1,381 @@
+// A select in the code of x64 and arm64 (selects.maxon): where its condition is a comparison that only the selects next to
+// it and the branch after them read, one compare and the conditional moves; elsewhere a test of the condition against 0.
+
+// Chosen is a function of two words that chooses between them.
+enum Chosen
+	minimum
+	minimumAndMaximum
+	chooseThenBranch
+	twoChoicesThenBranch
+	threeChoices
+	given
+	choiceKeepsTheOther
+	againstZero
+	againstNumber
+	numberFirst
+	comparisonApart
+	pressed
+end 'Chosen'
+
+// Shaped is a function of two words that a test reads the code of.
+union Shaped
+	chosen(shape Chosen)
+	// ordered is x where `x op y` and y where not, of words read with no sign where unsigned.
+	ordered(op ir.CmpOp, unsigned bool)
+	// counted is twoChoicesThenBranch with a counter where place says.
+	counted(place CounterPlace)
+end 'Shaped'
+
+// CounterPlace is where choosesAndBranches has a counter: before its first select, between its two, or before its branch.
+enum CounterPlace
+	nowhere
+	first
+	between
+	last
+end 'CounterPlace'
+
+function declareWords(mutates p ast.Project, name String) returns ast.FuncID
+	return ir.interpFunction(p, name: name, convs: ir.ConvList from [ast.Convention.convLet, ast.Convention.convLet])
+end 'declareWords'
+
+function shapedFunction(decl ast.FuncID, shaped Shaped) returns ir.IrFunction
+	var b = ir.Builder.new()
+	b.start(decl, name: "", paramCount: 2)
+	var built = ir.BpFn.of(b, decl: decl)
+	let entry = built.block()
+	let x = built.loadedParam(entry, param: 0)
+	let y = built.loadedParam(entry, param: 1)
+	match shaped 'shaped'
+		chosen(shape) then chooses(built, shape: shape, entry: entry, x: x, y: y)
+		ordered(op, unsigned) then returnsOrdered(built, entry: entry, x: x, y: y, op: op, unsigned: unsigned)
+		counted(place) then choosesAndBranches(built, entry: entry, x: x, y: y, choices: 2, counter: place)
+	end 'shaped'
+	return built.b.finish()
+end 'shapedFunction'
+
+function chooses(mutates built ir.BpFn, shape Chosen, entry ir.BlockID, x ir.Reg, y ir.Reg)
+	match shape 'shape'
+		minimum then returnsOrdered(built, entry: entry, x: x, y: y, op: ir.CmpOp.cmpLt, unsigned: false)
+		minimumAndMaximum then returnsSpread(built, entry: entry, x: x, y: y)
+		chooseThenBranch then choosesAndBranches(built, entry: entry, x: x, y: y, choices: 1, counter: CounterPlace.nowhere)
+		twoChoicesThenBranch then choosesAndBranches(built, entry: entry, x: x, y: y, choices: 2, counter: CounterPlace.nowhere)
+		threeChoices then returnsThree(built, entry: entry, x: x, y: y)
+		given then returnsGiven(built, entry: entry, x: x, y: y)
+		choiceKeepsTheOther then returnsChoiceAndOther(built, entry: entry, x: x, y: y)
+		againstZero then returnsAgainst(built, entry: entry, x: x, y: y, number: 0, first: false)
+		againstNumber then returnsAgainst(built, entry: entry, x: x, y: y, number: 100, first: false)
+		numberFirst then returnsAgainst(built, entry: entry, x: x, y: y, number: 100, first: true)
+		comparisonApart then returnsApart(built, entry: entry, x: x, y: y)
+		pressed then returnsPressed(built, entry: entry, x: x, y: y)
+	end 'shape'
+end 'chooses'
+
+function returns(mutates built ir.BpFn, block ir.BlockID, value ir.Reg)
+	built.b.terminate(block, t: ir.newRet(value))
+end 'returns'
+
+function returnsSum(mutates built ir.BpFn, block ir.BlockID, left ir.Reg, right ir.Reg)
+	let result = built.bin(block, op: ir.BinOp.binAdd, left: left, right: right, fail: ir.noBlock)
+	returns(built, block: block, value: result)
+end 'returnsSum'
+
+function returnsOrdered(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.Reg, op ir.CmpOp, unsigned bool)
+	let holds = built.cmpUnsigned(entry, op: op, left: x, right: y) if unsigned else built.cmp(entry, op: op, left: x, right: y)
+	let result = built.select(entry, cond: holds, ifTrue: x, ifFalse: y)
+	returns(built, block: entry, value: result)
+end 'returnsOrdered'
+
+// returnsGiven chooses y or 7 by x, which is no comparison.
+function returnsGiven(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.Reg)
+	let seven = built.konst(entry, value: 7)
+	let result = built.select(entry, cond: x, ifTrue: y, ifFalse: seven)
+	returns(built, block: entry, value: result)
+end 'returnsGiven'
+
+// extremes is the comparison `x < y` and, by it, the minimum of the two and their maximum.
+function extremes(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.Reg) returns (ir.Reg, ir.Reg, ir.Reg)
+	let below = built.cmp(entry, op: ir.CmpOp.cmpLt, left: x, right: y)
+	let low = built.select(entry, cond: below, ifTrue: x, ifFalse: y)
+	return (below, low, built.select(entry, cond: below, ifTrue: y, ifFalse: x))
+end 'extremes'
+
+// returnsSpread returns the maximum of x and y less their minimum.
+function returnsSpread(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.Reg)
+	let (_, low, high) = extremes(built, entry: entry, x: x, y: y)
+	let result = built.bin(entry, op: ir.BinOp.binSub, left: high, right: low, fail: ir.noBlock)
+	returns(built, block: entry, value: result)
+end 'returnsSpread'
+
+// choosesAndBranches chooses the lower of x and y, and with two choices the higher too, and then branches on the same
+// comparison to return the lower, or the sum of what it chose.
+function choosesAndBranches(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.Reg, choices Count, counter CounterPlace)
+	let below = built.cmp(entry, op: ir.CmpOp.cmpLt, left: x, right: y)
+	countAt(built, block: entry, counter: counter, place: CounterPlace.first)
+	let low = built.select(entry, cond: below, ifTrue: x, ifFalse: y)
+	countAt(built, block: entry, counter: counter, place: CounterPlace.between)
+	let high = built.select(entry, cond: below, ifTrue: y, ifFalse: x) if choices > 1 else x
+	countAt(built, block: entry, counter: counter, place: CounterPlace.last)
+	let yes = built.block()
+	let no = built.block()
+	built.branchWith(entry, cond: below, ifTrue: yes, trueArgs: ir.RegList.create(0), ifFalse: no, falseArgs: ir.RegList.create(0))
+	returns(built, block: yes, value: low)
+	returnsSum(built, block: no, left: low, right: high)
+end 'choosesAndBranches'
+
+function countAt(mutates built ir.BpFn, block ir.BlockID, counter CounterPlace, place CounterPlace)
+	if counter == place then built.tally(block, name: "cov.test.selects", index: 0)
+end 'countAt'
+
+function returnsThree(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.Reg)
+	let (below, low, high) = extremes(built, entry: entry, x: x, y: y)
+	let five = built.konst(entry, value: 5)
+	let third = built.select(entry, cond: below, ifTrue: five, ifFalse: x)
+	let sum = built.bin(entry, op: ir.BinOp.binAdd, left: low, right: high, fail: ir.noBlock)
+	returnsSum(built, block: entry, left: sum, right: third)
+end 'returnsThree'
+
+// returnsChoiceAndOther reads y again after choosing it or x, which nothing else reads: the choice takes x's register.
+function returnsChoiceAndOther(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.Reg)
+	let below = built.cmpUnsigned(entry, op: ir.CmpOp.cmpLt, left: x, right: y)
+	let low = built.select(entry, cond: below, ifTrue: x, ifFalse: y)
+	returnsSum(built, block: entry, left: low, right: y)
+end 'returnsChoiceAndOther'
+
+// returnsAgainst chooses x or y by x against a constant, the constant on the left where first.
+function returnsAgainst(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.Reg, number ir.Word, first bool)
+	let k = built.konst(entry, value: number)
+	let holds = built.cmp(entry, op: ir.CmpOp.cmpGt, left: k if first else x, right: x if first else k)
+	let result = built.select(entry, cond: holds, ifTrue: x, ifFalse: y)
+	returns(built, block: entry, value: result)
+end 'returnsAgainst'
+
+// returnsApart has a sum, which writes the flags, between the comparison and the select that reads it.
+function returnsApart(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.Reg)
+	let below = built.cmp(entry, op: ir.CmpOp.cmpLt, left: x, right: y)
+	let sum = built.bin(entry, op: ir.BinOp.binAdd, left: x, right: y, fail: ir.noBlock)
+	let result = built.select(entry, cond: below, ifTrue: sum, ifFalse: y)
+	returns(built, block: entry, value: result)
+end 'returnsApart'
+
+// pressedValues is how many sums of the parameter returnsPressed keeps alive past its selects, more than either target has
+// registers.
+let pressedValues = 40 as Count
+
+// returnsPressed keeps the sums of x and each of 1 to pressedValues alive past two selects of one comparison, the second of
+// which chooses a zero made between the two: the zero is not written as an exclusive or, which would write the flags, and
+// the values that no register holds are stored before and read back after.
+function returnsPressed(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.Reg)
+	var sums = ir.RegList.create(0)
+	for i in 0 upto pressedValues 'sums'
+		let k = built.konst(entry, value: (i + 1) as ir.Word)
+		sums.push(built.bin(entry, op: ir.BinOp.binAdd, left: x, right: k, fail: ir.noBlock))
+	end 'sums'
+	let below = built.cmp(entry, op: ir.CmpOp.cmpLt, left: x, right: y)
+	let low = built.select(entry, cond: below, ifTrue: x, ifFalse: y)
+	let zero = built.konst(entry, value: 0)
+	var total = built.select(entry, cond: below, ifTrue: zero, ifFalse: try sums.get(0) otherwise panic("no sum"))
+	total = built.bin(entry, op: ir.BinOp.binAdd, left: total, right: low, fail: ir.noBlock)
+	for r in sums 'summed'
+		total = built.bin(entry, op: ir.BinOp.binAdd, left: total, right: r, fail: ir.noBlock)
+	end 'summed'
+	returns(built, block: entry, value: total)
+end 'returnsPressed'
+
+// codeText is the code of the shaped function on a target, past its entry check.
+function codeText(machine ast.Target, shaped Shaped) returns String
+	var p = ir.irProject(target: machine.clone())
+	let decl = declareWords(p, name: "main")
+	return Hex.encode(bodyCode(unitOf(p, f: shapedFunction(decl, shaped: shaped))))
+end 'codeText'
+
+// expectCode holds the code of the shaped function to the bytes of each target.
+function expectCode(label String, shaped Shaped, x64 String, arm64 String)
+	let got64 = codeText(ast.Target.linuxX64(), shaped: shaped)
+	if got64 != x64 then panic("{label} on x64-linux: the code is {got64}, and {x64} was expected")
+	let gotArm = codeText(ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux), shaped: shaped)
+	if gotArm != arm64 then panic("{label} on arm64-linux: the code is {gotArm}, and {arm64} was expected")
+end 'expectCode'
+
+// expectShape is expectCode of a shape.
+function expectShape(shape Chosen, x64 String, arm64 String)
+	expectCode(shape.name, shaped: Shaped.chosen(shape), x64: x64, arm64: arm64)
+end 'expectShape'
+
+// expectCounted holds the code of choosesAndBranches with a counter at place to the bytes of each target.
+function expectCounted(place CounterPlace, x64 String, arm64 String)
+	expectCode(place.name, shaped: Shaped.counted(place), x64: x64, arm64: arm64)
+end 'expectCounted'
+
+// expectOrdered holds the code that chooses by a condition of words to the bytes of each target.
+function expectOrdered(op ir.CmpOp, unsigned bool, x64 String, arm64 String)
+	expectCode("{op.name} (unsigned: {unsigned})", shaped: Shaped.ordered(op, unsigned: unsigned), x64: x64, arm64: arm64)
+end 'expectOrdered'
+
+test 'a comparison that one select reads is a compare and a conditional move'
+	// cmp rcx, rdx; cmovl rdx, rcx; mov r8, rdx -- cmp x0, x1; csel x0, x0, x1, lt
+	expectShape(Chosen.minimum, x64: "4839d1480f4cd14989d0c3", arm64: "1f0001eb00b0819ac0035fd6")
+	// The word chosen where the comparison holds is not read again: cmovae moves the other one into its register, unmoved.
+	// cmp rcx, rdx; cmovae rcx, rdx; add rcx, rdx -- cmp x0, x1; csel x0, x0, x1, lo; add x0, x0, x1
+	expectShape(Chosen.choiceKeepsTheOther, x64: "4839d1480f43ca4801d14989c8c3", arm64: "1f0001eb0030819a0000018bc0035fd6")
+	// test rcx, rcx; cmovg rdx, rcx -- cmp x0, #0; csel x0, x0, x1, gt
+	expectShape(Chosen.againstZero, x64: "4885c9480f4fd14989d0c3", arm64: "1f0000f100c0819ac0035fd6")
+	// cmp rcx, 100; cmovg rdx, rcx -- cmp x0, #100; csel x0, x0, x1, gt
+	expectShape(Chosen.againstNumber, x64: "4883f964480f4fd14989d0c3", arm64: "1f9001f100c0819ac0035fd6")
+	// A constant on the left trades places with the word: cmp rcx, 100; cmovl rdx, rcx
+	expectShape(Chosen.numberFirst, x64: "4883f964480f4cd14989d0c3", arm64: "1f9001f100b0819ac0035fd6")
+end 'a comparison that one select reads is a compare and a conditional move'
+
+test 'two selects and the branch after them go by one compare'
+	// cmp rcx, rdx; mov rax, rdx; cmovl rax, rcx; cmovl rcx, rdx; sub rcx, rax
+	expectShape(Chosen.minimumAndMaximum, x64: "4839d14889d0480f4cc1480f4cca4829c14989c8c3", arm64: "1f0001eb02b0819a20b0809a000002cbc0035fd6")
+	// cmp rcx, rdx; cmovl rdx, rcx; jl -- cmp x0, x1; csel x1, x0, x1, lt; b.ge
+	expectShape(Chosen.chooseThenBranch, x64: "4839d1480f4cd10f8c070000004801ca4989d0c34989d0c3", arm64: "1f0001eb01b0819a6a000054e00301aac0035fd62000008bc0035fd6")
+	// cmp rcx, rdx; mov r8, rdx; cmovl r8, rcx; cmovl rcx, rdx; jl
+	expectShape(Chosen.twoChoicesThenBranch, x64: "4839d14989d04c0f4cc1480f4cca0f8c040000004901c8c3c3", arm64: "1f0001eb02b0819a20b0809a6a000054e00302aac0035fd64000008bc0035fd6")
+end 'two selects and the branch after them go by one compare'
+
+test 'a condition that no compare beside its selects makes is tested against 0'
+	// A condition that is no comparison: test rcx, rcx; cmovne r8, rdx -- cmp x0, #0; csel x0, x1, x2, ne
+	expectShape(Chosen.given, x64: "41b8070000004885c94c0f45c2c3", arm64: "e20080d21f0000f12010829ac0035fd6")
+	// A sum writes the flags between the two: setl; movzx; add; test rax, rax; cmovne
+	expectShape(Chosen.comparisonApart, x64: "4839d10f9cc0480fb6c04801d14885c0480f45d14989d0c3", arm64: "1f0001ebe2a79f9a0000018b5f0000f10010819ac0035fd6")
+	// Three selects: the comparison is a number, and each tests it.
+	expectShape(Chosen.threeChoices, x64: "4839d10f9cc0480fb6c04885c04889d6480f45f14885c0480f44d1bf050000004885c0480f45cf4801d64801ce4989f0c3", arm64: "1f0001ebe2a79f9a5f0000f10310819a5f0000f12110809aa40080d25f0000f18010809a6100018b2000008bc0035fd6")
+end 'a condition that no compare beside its selects makes is tested against 0'
+
+test 'each condition of words chooses by its own flags'
+	// cmp rcx, rdx; cmovcc rdx, rcx -- cmp x0, x1; csel x0, x0, x1, cc
+	expectOrdered(ir.CmpOp.cmpEq, unsigned: false, x64: "4839d1480f44d14989d0c3", arm64: "1f0001eb0000819ac0035fd6")
+	expectOrdered(ir.CmpOp.cmpNe, unsigned: false, x64: "4839d1480f45d14989d0c3", arm64: "1f0001eb0010819ac0035fd6")
+	expectOrdered(ir.CmpOp.cmpLt, unsigned: false, x64: "4839d1480f4cd14989d0c3", arm64: "1f0001eb00b0819ac0035fd6")
+	expectOrdered(ir.CmpOp.cmpLe, unsigned: false, x64: "4839d1480f4ed14989d0c3", arm64: "1f0001eb00d0819ac0035fd6")
+	expectOrdered(ir.CmpOp.cmpGt, unsigned: false, x64: "4839d1480f4fd14989d0c3", arm64: "1f0001eb00c0819ac0035fd6")
+	expectOrdered(ir.CmpOp.cmpGe, unsigned: false, x64: "4839d1480f4dd14989d0c3", arm64: "1f0001eb00a0819ac0035fd6")
+	expectOrdered(ir.CmpOp.cmpLt, unsigned: true, x64: "4839d1480f42d14989d0c3", arm64: "1f0001eb0030819ac0035fd6")
+	expectOrdered(ir.CmpOp.cmpLe, unsigned: true, x64: "4839d1480f46d14989d0c3", arm64: "1f0001eb0090819ac0035fd6")
+	expectOrdered(ir.CmpOp.cmpGt, unsigned: true, x64: "4839d1480f47d14989d0c3", arm64: "1f0001eb0080819ac0035fd6")
+	expectOrdered(ir.CmpOp.cmpGe, unsigned: true, x64: "4839d1480f43d14989d0c3", arm64: "1f0001eb0020819ac0035fd6")
+end 'each condition of words chooses by its own flags'
+
+test 'a counter writes the flags on x64, and the reader after one compares again'
+	// Ahead of the first select the counter is passed over: lock inc; cmp; cmovl; cmovl; jl
+	expectCounted(CounterPlace.first, x64: "f048ff05000000004839d14989d04c0f4cc1480f4cca0f8c040000004901c8c3c3", arm64: "1100009031020091300080d23f02f0f81f0001eb02b0819a20b0809a6a000054e00302aac0035fd64000008bc0035fd6")
+	// cmp; cmovl; lock inc; cmp; cmovl; jl
+	expectCounted(CounterPlace.between, x64: "4839d14989d04c0f4cc1f048ff05000000004839d1480f4cca0f8c040000004901c8c3c3", arm64: "1f0001eb02b0819a1100009031020091300080d23f02f0f81f0001eb20b0809a6a000054e00302aac0035fd64000008bc0035fd6")
+	// cmp; cmovl; cmovl; lock inc; cmp; jl
+	expectCounted(CounterPlace.last, x64: "4839d14989d04c0f4cc14889c8480f4cc2f048ff05000000004839d10f8c040000004901c0c3c3", arm64: "1f0001eb02b0819a23b0809a1100009031020091300080d23f02f0f81f0001eb6a000054e00302aac0035fd64000038bc0035fd6")
+end 'a counter writes the flags on x64, and the reader after one compares again'
+
+// expectWindow holds the code of pressed on a target to store a value in its frame and to hold the bytes of its two
+// choices, the zero between them written as a move.
+function expectWindow(machine ast.Target, stores String, chooses String)
+	let code = codeText(machine, shaped: Shaped.chosen(Chosen.pressed))
+	if not code.contains(stores) then panic("pressed on {machine.name()} spills nothing: {code}")
+	if not code.contains(chooses) then panic("pressed on {machine.name()} does not choose as {chooses}: {code}")
+end 'expectWindow'
+
+test 'selects past spills keep their flags, and a zero made between them writes none'
+	// mov [rbp-8], r15; then cmp rcx, rdx; cmovl rdx, rcx; mov ecx, 0; cmovge rcx, rax
+	expectWindow(ast.Target.linuxX64(), stores: "4c897df8", chooses: "4839d1480f4cd1b900000000480f4dc8")
+	// str x27, [x29, #16]; then cmp x0, x1; csel x0, x0, x1, lt; mov x1, #0; csel x1, x1, x2, lt
+	expectWindow(ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux), stores: "bb0b00f9", chooses: "1f0001eb00b0819a010080d221b0829a")
+end 'selects past spills keep their flags, and a zero made between them writes none'
+
+// Call is one run of a shape with two words and what it gives.
+type Call
+	var shape as Chosen
+	var x as ir.Word
+	var y as ir.Word
+	var want as ir.Word
+
+	static function of(shape Chosen, x ir.Word, y ir.Word, want ir.Word) returns Call
+		return Call{shape: shape, x: x, y: y, want: want}
+	end 'of'
+end 'Call'
+
+typealias Calls = Array with Call
+
+// expectedCalls are the words that each shape gives of 3 and 9, 9 and 3, 7 and 7, -4 and 5 and a few more.
+function expectedCalls() returns Calls
+	var calls = Calls.create(0)
+	for (shape, a, b, c, d) in [(Chosen.minimum, 3, 3, 7, -4), (Chosen.minimumAndMaximum, 6, 6, 0, 9), (Chosen.chooseThenBranch, 3, 12, 14, -4), (Chosen.twoChoicesThenBranch, 3, 12, 14, -4), (Chosen.threeChoices, 17, 21, 21, 6), (Chosen.given, 9, 3, 7, 5), (Chosen.choiceKeepsTheOther, 12, 6, 14, 10), (Chosen.againstZero, 3, 9, 7, 5), (Chosen.againstNumber, 9, 3, 7, 5), (Chosen.numberFirst, 3, 9, 7, -4), (Chosen.comparisonApart, 12, 3, 7, 1)] 'shapes'
+		calls.push(Call.of(shape, x: 3, y: 9, want: a))
+		calls.push(Call.of(shape, x: 9, y: 3, want: b))
+		calls.push(Call.of(shape, x: 7, y: 7, want: c))
+		calls.push(Call.of(shape, x: -4, y: 5, want: d))
+	end 'shapes'
+	calls.push(Call.of(Chosen.given, x: 0, y: 8, want: 7))
+	calls.push(Call.of(Chosen.againstNumber, x: 200, y: 100, want: 200))
+	calls.push(Call.of(Chosen.numberFirst, x: 200, y: 100, want: 100))
+	// pressed of 3 and 5 is 3 and the sum of 3 + i for i of 1 to 40, and of 5 and 3 is 6, 3 and the sum of 5 + i.
+	calls.push(Call.of(Chosen.pressed, x: 3, y: 5, want: 943))
+	calls.push(Call.of(Chosen.pressed, x: 5, y: 3, want: 1029))
+	return calls
+end 'expectedCalls'
+
+// selectingMain calls every function and returns 42 where each gives what it is to, and traps where one does not.
+function selectingMain(decl ast.FuncID, calls Calls, callees ast.FuncIDList) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "main", paramCount: 0)
+	let fail = ir.block(calls.count() + 1)
+	var at = 0 as Count
+	for call in calls 'calls'
+		let callee = try callees.get(call.shape.ordinal) otherwise panic("no function of the shape")
+		at = table.successor(at)
+		expectGives(b, callee: callee, x: call.x, y: call.y, want: call.want, next: ir.block(at), fail: fail)
+	end 'calls'
+	let right = b.constant(42)
+	b.finish(ir.newRet(right))
+	b.finish(ir.newTrap())
+	return b.f
+end 'selectingMain'
+
+// expectGives ends the block being built in a call of callee with x and y, going on to next where it gives want.
+function expectGives(mutates b ir.FnBuilder, callee ast.FuncID, x ir.Word, y ir.Word, want ir.Word, next ir.BlockID, fail ir.BlockID)
+	let first = b.constant(x)
+	let second = b.constant(y)
+	let given = b.call(callee, args: ir.regs2(first, b: second), errReg: ir.noReg)
+	let wanted = b.constant(want)
+	let right = b.cmp(ir.CmpOp.cmpEq, left: given, right: wanted, unsigned: false)
+	b.finish(ir.newBranch(right, ifTrue: next, ifFalse: fail))
+end 'expectGives'
+
+// selectingProgram is a main that runs every shape and returns 42 where each gives its words.
+function selectingProgram(mutates p ast.Project) returns ir.IrFunctionList
+	var fns = ir.IrFunctionList.create(0)
+	var callees = ast.FuncIDList.create(0)
+	for shape in Chosen.allCases 'shapes'
+		let decl = declareWords(p, name: shape.name)
+		callees.push(decl)
+		fns.push(shapedFunction(decl, shaped: Shaped.chosen(shape)))
+	end 'shapes'
+	let main = addFunction(p, name: "main", errTy: ast.noType)
+	fns.insert(0, value: selectingMain(main, calls: expectedCalls(), callees: callees))
+	return fns
+end 'selectingProgram'
+
+test 'selects give the words that their branches would, run on the host'
+	var p = ir.irProject()
+	let fns = selectingProgram(p)
+	let main = try fns.get(0) otherwise panic("no main")
+	runIr(p, fns: fns, entry: main.decl, count: false, name: "maxon_selects.exe", expectedCode: 42, expectedOutput: "")
+end 'selects give the words that their branches would, run on the host'
+
+test 'wasm32 selects the first of its two words where the condition is not 0'
+	var p = wasmProject()
+	let decl = declareWords(p, name: "main")
+	// The comparison to a local, then local.get 2; local.get 3; local.get 4; i64.const 0; i64.ne; select
+	expectHandSingleCode(p, f: shapedFunction(decl, shaped: Shaped.chosen(Chosen.minimum)), expected: "20002102200121032002200353ad21042002200320044200521b2105200542000f", label: "minimum on wasm32")
+end 'wasm32 selects the first of its two words where the condition is not 0'
+
+// Run under the vendored wasmtime where the checkout has it, and passed over elsewhere.
+test 'selects give the words that their branches would, run as wasm32'
+	let wasmtime = try project.vendoredTool("wasmtime") otherwise return
+	var p = wasmProject()
+	let fns = selectingProgram(p)
+	let main = try fns.get(0) otherwise panic("no main")
+	let linked = linkIr(p, fns: fns, entry: main.decl, count: false)
+	let out = runUnderWasmtime(linked.image, runner: wasmtime, name: "selects")
+	// A main of wasm32 ends the process with success whatever it returns, so a wrong word is its trap alone.
+	let ended = target.endWords(out.status)
+	if ended != target.endWords(TerminationStatus.exited(0)) then panic("the program {ended}: {out.stderr}")
+end 'selects give the words that their branches would, run as wasm32'
