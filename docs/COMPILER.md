@@ -10830,7 +10830,9 @@ same routines and the same image.
   own then lies. Never does a thread take one
   inside a routine or the other intrinsic code, which hold it to the next boundary, that which `rt.fault` lets through with its
   `rt_sigprocmask` too; the search's signal delay holds one sent to
-  another thread that many of its own steps more. A wait the signal breaks ends as Linux's: made again under `SA_RESTART` (a futex
+  another thread that many of its own steps more, and at most until that thread comes back to its own code from its next system
+  call, as every way out of the kernel takes what is pending (`ModelThread.comesBack`, for the programs that the model traces too).
+  A wait the signal breaks ends as Linux's: made again under `SA_RESTART` (a futex
   wait without a timeout, a read of an eventfd, a timerfd, a pipe, a socket or a signalfd, a write of a pipe or a socket that has moved nothing, an
   `accept4`, a `connect`, an open of a FIFO) or where no
   handler runs, `EINTR` otherwise; `epoll_wait` always

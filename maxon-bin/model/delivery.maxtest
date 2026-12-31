@@ -253,3 +253,40 @@ test 'a signal kill sends to the process goes to the main thread unless it block
 		panic("a thread takes a signal every thread blocks, the one at {index}")
 	end 'taken'
 end 'a signal kill sends to the process goes to the main thread unless it blocks it, else to the first by place that does not'
+
+// signalledWorker is a rig whose second thread, which runs, was sent a signal that it handles by the first one, under a search that may hold
+// the signal back. The thread comes back from a wait (woken) or runs its own code.
+function signalledWorker(seed Count, woken bool) returns Machine
+	var m = signalRig()
+	m.system.scheduler = Search.make(interp.seedOf(seed), strategy: Strategy.random(37), knobs: Knobs.make(false, spuriousFutex: false, spuriousEpoll: false, signalDelay: true, preemption: false, brokenCalls: false, lateLooks: false))
+	var other = waiting(2, deadline: Deadline.endless) if woken else runner(2)
+	if woken then _ = other.woken(0)
+	m.addThread(other, index: worker)
+	expectSent(m, tid: 2)
+	m.switchTo(worker)
+	return m
+end 'signalledWorker'
+
+function expectSent(mutates m Machine, tid Count)
+	if callOn(m, number: linuxSysTgkill, args: [firstProcessId, tid, usr1()] as Words) != 0 then panic("the signal was not sent")
+end 'expectSent'
+
+test 'a signal is held back from a thread for some of its steps, and no longer than to its next return from a system call'
+	for woken in [false, true] 'ways'
+		var heldBack = 0 as Count
+		for seed in 0 upto 64 'seeds'
+			var m = signalledWorker(seed, woken: woken)
+			if m.signalDue() then continue 'seeds'
+			heldBack = heldBack + 1
+			m.stepped()
+			if m.signalDue() then continue 'seeds'
+			if woken 'waited'
+				m.callStep(linuxSysFutex, bytes: 0)
+			end 'waited' else 'called'
+				Expect.isTrue(m.kernelCall(linuxSysGetpid, args: Words.create(0)).isReturned())
+			end 'called'
+			Expect.isTrue(m.signalDue(), message: "seed {seed}: the thread goes on past its call with the signal pending")
+		end 'seeds'
+		Expect.isTrue(heldBack > 32, message: "{heldBack} signals were held back")
+	end 'ways'
+end 'a signal is held back from a thread for some of its steps, and no longer than to its next return from a system call'

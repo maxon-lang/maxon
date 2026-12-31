@@ -188,10 +188,9 @@ extension Machine
 
 	// delayDelivery sets the step of the thread t, at index, from which its pending signals are delivered, as a signal becomes
 	// pending for it: at once for the running thread, which takes one it sends itself on its return from the call, and after the
-	// scheduler's delay for any other. Each step of a program that the model traces is a system call, whose return takes the signal.
+	// scheduler's delay for any other, which its next way out of the kernel ends (ModelThread.comesBack).
 	function delayDelivery(mutates self, mutates t ModelThread, index ThreadIndex)
-		var delay = 0 if index == current else system.scheduler.signalDelay()
-		if process.trace.isTracing() then delay = smaller(delay, b: 1)
+		let delay = 0 if index == current else system.scheduler.signalDelay()
 		let due = try t.steps + delay otherwise panic("model: a signal delayed past a word")
 		if t.allPending() == 0 or due < t.deliversAt then t.deliversAt = due
 	end 'delayDelivery'
@@ -266,7 +265,7 @@ extension Machine
 	// till the call has its answer, which the next step finds in the register of the result.
 	function callStep(mutates self, number Count, bytes Count)
 		if thread.resume == Resume.answered 'woken'
-			thread.resume = Resume.ask
+			thread.takesAnswer()
 			self.callStepDone(thread.regs.word(syscallResult()), bytes: bytes)
 			return
 		end 'woken'
@@ -471,6 +470,7 @@ extension Machine
 		thread.regs.setSp(place.frame)
 		thread.pc = action.handler
 		thread.codeGiven = true
+		thread.comesBack()
 		thread.inFrame = false
 		self.preemptHandlerEntered(signal, ucontext: place.ucontext())
 	end 'enterHandler'
@@ -534,6 +534,7 @@ extension Machine
 		thread.regs = restored.regs.clone()
 		thread.pc = restored.pc
 		thread.codeGiven = true
+		thread.comesBack()
 		self.handlerLeft(ucontext, pc: restored.pc)
 		self.preemptHandlerReturned(ucontext)
 		return SyscallOutcome.restored

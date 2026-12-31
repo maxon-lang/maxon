@@ -181,7 +181,7 @@ end 'switchIn'
 // those that the process was sent in forProcess, and those of them that the thread takes before a reader of a signalfd that waits
 // in keeps (Scheduler.takesFirst), the ids of the timers whose signals wait for it, the oldest first, with the bits of those signals, the step of its
 // own at which the first of the timers of its processor time expires, and the step of its own from which pending signals are
-// delivered (Scheduler.signalDelay), the wait a signal broke off, whose call it stands at, the signal its step raised, when its
+// delivered (Scheduler.signalDelay, comesBack), the wait a signal broke off, whose call it stands at, the signal its step raised, when its
 // wait began among the run's waits (Machine.block), the place its call is made from (Races.place), its nice value, and, while the preemption signal's handler runs for an
 // ask that stood as it was entered (Machine.preemptHandlerEntered), the context of its frame, 0 otherwise; the addresses of the green
 // thread's stack that it runs on (Machine.passesLowEnd), none of any while it runs on another; whether a reader holds it (Holds); how far it
@@ -419,6 +419,18 @@ type ModelThread
 		let own = self.allPending() if steps >= deliversAt else 0
 		return (own or shared) and not sigmask
 	end 'deliverable'
+
+	// comesBack is the thread's way out of the kernel to its own code, which takes every signal that is pending for it and that it does not
+	// block (exit_to_user_mode_loop of kernel/entry/common.c): no delay of the schedule's is longer.
+	function comesBack(mutates self)
+		deliversAt = smaller(deliversAt, b: steps)
+	end 'comesBack'
+
+	// takesAnswer has the thread come back from the call whose answer ended its wait (woken).
+	function takesAnswer(mutates self)
+		resume = Resume.ask
+		self.comesBack()
+	end 'takesAnswer'
 
 	// waitEnded makes a thread that waits runnable, and is the wait that it had.
 	function waitEnded(mutates self) returns Wait
