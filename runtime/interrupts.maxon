@@ -569,10 +569,26 @@
 		panic("the lowest signal of an empty set")
 	end 'lowestSignal'
 
-	// osInterruptTake takes every pending signal of a watch and gives their set.
+	// waitingHandled has the handler of each watched signal that waits for the process, and that no thread has taken yet, run before it
+	// returns: a change of the running thread's mask looks for them (the kernel's recalc_sigpending). The thread that the kernel chose for
+	// one may still wait for a processor when another has seen what the signal did elsewhere, as the end of a child that had it too.
+	// On macOS a signal is a certain thread's as it is sent, and Windows runs the handler on a thread of its own: neither can be asked.
+	function waitingHandled(hub Count)
+		#if os(Linux)
+			// The set of the system has no bit for a signal 0 (signalSetBit).
+			let before = signalsBlockedWith(__Raw.loadAcquire(hub, offset: interruptWatchedOffset) shr 1)
+			if not changeSignalMask(signalMaskBecomes, set: before) then panic("cannot give a thread its signals back")
+		#endif
+	end 'waitingHandled'
+
+	// osInterruptTake takes every pending signal of a watch and gives their set, those among them that came before it and that the hub's
+	// green thread has not given yet: Go's signalWaitUntilIdle (runtime/sigqueue.go), which waits for the deliveries under way at the end of
+	// a watch, where this makes them, and asks the system for those that wait too (waitingHandled).
 	function osInterruptTake(watch Count) returns Count
 		let hub = hubOf()
+		waitingHandled(hub)
 		lock(hub, offset: hubLockOffset)
+		hubGives(hub, watched: __Raw.loadWord(hub, offset: interruptWatchedOffset))
 		let pending = __Raw.loadWord(watch, offset: sigWatchPendingOffset)
 		__Raw.storeWord(watch, offset: sigWatchPendingOffset, value: 0)
 		unlock(hub, offset: hubLockOffset)
@@ -615,13 +631,15 @@
 	//
 	// Its order loses no signal: the record is dropped before the last words are given, so that they post no message; the action is back
 	// before the signal leaves the watched set, so that a handler that finds it gone sends the signal to that action; and the watch is
-	// listed until those words are given (watchedLetGo).
+	// listed until those words are given (watchedLetGo). One that came before the cancel is the watch's where a take would have it
+	// (waitingHandled).
 	function osInterruptCancel(watch Count) returns Count
 		let hub = hubOf()
 		let entry = __Raw.loadWord(watch, offset: sigWatchEntryOffset)
 		if usersCount(entry, users: entryWaitingOffset) != 0 then panic("a watch of interrupts is cancelled while a next waits on it")
 		let scheduler = schedulerOf(__Raw.threadContext())
 		mutexLock(scheduler, offset: schedInterruptsLockOffset)
+		waitingHandled(hub)
 		lock(hub, offset: hubLockOffset)
 		let dropped = watchDropsRecord(watch)
 		let unwatched = stepWatchCounts(hub, mask: __Raw.loadWord(watch, offset: sigWatchMaskOffset), change: stepDown)

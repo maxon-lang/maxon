@@ -1670,7 +1670,8 @@
   while watched is one pending signal of each watch of it, however often it comes (Go's queue, which coalesces each signal); a
   second watch of a signal gets its own copy. `interruptNext(watch, ms)` parks until a signal of the watch is pending, takes the
   lowest and gives its number, or `0` where the milliseconds (0 for none) passed first, `-1` where the coroutine was cancelled;
-  `interruptTake(watch)` takes every pending signal and gives their set; `interruptRearm(watch, record)` arms the watch with a fresh
+  `interruptTake(watch)` takes every pending signal and gives their set, those that the hub has not given yet and, on Linux, those that
+  still wait for one of the process's threads among them; `interruptRearm(watch, record)` arms the watch with a fresh
   record, posted at once where a signal is pending (a record it was armed with, or posted and not started, is dropped);
   `__Builtins.interruptIgnored(signal)` says
   whether the action of the host's signal is to ignore it, Go's `signal.Ignored` (false on Windows, which has no such action, and

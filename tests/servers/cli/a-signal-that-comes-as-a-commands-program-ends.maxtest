@@ -1,10 +1,15 @@
 // A signal that asks a command to end may come once the program the command runs has ended, and before the command has taken its
-// end. MAXON_PROGRAM_END_HOLD holds the compiler there, at `waited` or `told` (CLI_REFERENCE.md, "Environment"), while the case sends it.
+// end, or later, before the command has removed its files or gone on. MAXON_PROGRAM_END_HOLD holds the compiler there, at `waited`, `told`
+// or `taken` (CLI_REFERENCE.md, "Environment"), while the case sends it.
 
 #if not os(Windows)
 	let EndSignalCaseDirName = "cli-a-signal-as-a-program-ends"
 
 	let BuiltProgramExitCode = 7
+
+	let OwnDumpText = "maxon: SIGQUIT: runtime state"
+
+	let DumpedExitCode = 2
 
 	let DescribingTask = "export function builds() returns ExitCode\n\tBuild.build(\"src\", output: \"program\")\n\treturn 0\nend 'builds'\n"
 
@@ -13,10 +18,15 @@
 		return "function main() returns ExitCode\n\treturn {BuiltProgramExitCode}\nend 'main'\n"
 	end 'builtSource'
 
-	// endsBySignal holds a command that was signalled at point to ending by that signal, with nothing done, said or left.
-	function endsBySignal(staged harness.CommandCase, words StringArray, point String, signal Signal) throws TestFailure
-		let what = "`maxon {harness.joined(words, separator: " ")}`, sent {signal} while it held at `{point}`,"
-		let held = try harness.signalledAtProgramEnd(staged, words: words, point: point, signal: signal, what: what)
+	// heldRunName names in a case's messages the command of words that was sent signal while it held at point.
+	function heldRunName(words StringArray, point String, signal Signal) returns String
+		return "`maxon {harness.joined(words, separator: " ")}`, sent {signal} while it held at `{point}`,"
+	end 'heldRunName'
+
+	// endsBySignal holds a command that was sent a signal at point to ending by signal, with nothing done, said or left.
+	function endsBySignal(staged harness.CommandCase, words StringArray, point String, signal Signal, sent Signal, thenReleased bool = false) throws TestFailure
+		let what = heldRunName(words, point: point, signal: sent)
+		let held = try harness.signalledAtProgramEnd(staged, words: words, point: point, signal: sent, what: what, thenReleased: thenReleased)
 		try harness.expectEndedBySignal(held.status, signal: signal, errors: held.stderr, what: what)
 		try Expect.equal(held.stdout, expected: "", message: "{what} goes no further")
 		try Expect.equal(harness.withoutCarriageReturns(held.stderr), expected: harness.programEndHeldLine(point), message: "{what} says nothing but where it holds")
@@ -30,7 +40,7 @@
 	end 'stagedDescribingTask'
 
 	function runOfADescribingTaskEndsBy(signal Signal, point String, label String) throws TestFailure
-		try endsBySignal(stagedDescribingTask(label), words: [harness.RunCommandName, "builds"], point: point, signal: signal)
+		try endsBySignal(stagedDescribingTask(label), words: [harness.RunCommandName, "builds"], point: point, signal: signal, sent: signal)
 	end 'runOfADescribingTaskEndsBy'
 
 	test 'run ends by a SIGTERM that comes as its task ends, before the build the task described'
@@ -40,6 +50,46 @@
 	test 'run ends by a SIGTERM that comes as it is told of its task end, before the build'
 		try runOfADescribingTaskEndsBy(Signal.terminate, point: "told", label: "term-told")
 	end 'run ends by a SIGTERM that comes as it is told of its task end, before the build'
+
+	test 'run ends by a SIGTERM that comes once it has taken its task end, before the build'
+		try runOfADescribingTaskEndsBy(Signal.terminate, point: "taken", label: "term-taken")
+	end 'run ends by a SIGTERM that comes once it has taken its task end, before the build'
+
+	test 'run ends by a SIGINT that comes once it has taken its task end, before the build'
+		try runOfADescribingTaskEndsBy(Signal.interrupt, point: "taken", label: "int-taken")
+	end 'run ends by a SIGINT that comes once it has taken its task end, before the build'
+
+	test 'run that goes on after its task dumps its own state at SIGQUIT'
+		let words = [harness.RunCommandName, "builds"]
+		let what = heldRunName(words, point: "taken", signal: Signal.quit)
+		let staged = stagedDescribingTask("quit-taken")
+		let held = try harness.signalledAtProgramEnd(staged, words: words, point: "taken", signal: Signal.quit, what: what)
+		try Expect.isTrue(held.status.exitedWith(DumpedExitCode), message: "{what} ends with its dump, and it {held.status.description()}. It wrote to stderr: {held.stderr}")
+		try Expect.isTrue(held.stderr.contains(OwnDumpText), message: "{what} writes its dump, and wrote to stderr: {held.stderr}")
+		staged.discard()
+	end 'run that goes on after its task dumps its own state at SIGQUIT'
+
+	// InterruptedTask ends by a SIGINT of its own, as at a Ctrl-C.
+	let InterruptedTask = "export function ends() returns ExitCode\n\tlet own = try Process.open(Process.id()) otherwise return 3\n\ttry own.signal(Signal.interrupt) otherwise ignore\n\town.close()\n\tsleep(600000)\n\treturn 5\nend 'ends'\n"
+
+	// endsAsItsInterruptedTask holds `run`, sent signal once it has taken the end of a task that SIGINT ended, to ending as the task did, with
+	// its files removed. A Ctrl-C comes to both, and the command may be told of the task's end before it is told of its own signal.
+	function endsAsItsInterruptedTask(signal Signal) throws TestFailure
+		let staged = harness.stagedTasks("{EndSignalCaseDirName}-interrupted-{signal}", source: InterruptedTask)
+		try endsBySignal(staged, words: [harness.RunCommandName, "ends"], point: "taken", signal: Signal.interrupt, sent: signal, thenReleased: true)
+	end 'endsAsItsInterruptedTask'
+
+	test 'run that ends as the task that SIGINT ended leaves nothing where its own SIGINT comes late'
+		try endsAsItsInterruptedTask(Signal.interrupt)
+	end 'run that ends as the task that SIGINT ended leaves nothing where its own SIGINT comes late'
+
+	test 'run that ends as the task that SIGINT ended does so where SIGTERM comes late'
+		try endsAsItsInterruptedTask(Signal.terminate)
+	end 'run that ends as the task that SIGINT ended does so where SIGTERM comes late'
+
+	test 'run that ends as the task that SIGINT ended writes no dump where SIGQUIT comes late'
+		try endsAsItsInterruptedTask(Signal.quit)
+	end 'run that ends as the task that SIGINT ended writes no dump where SIGQUIT comes late'
 
 	#if os(macOS)
 		test 'run ends by a SIGINT sent to it alone as its task ends'
@@ -70,24 +120,55 @@
 		end 'run takes a SIGINT sent to it alone as its task ends for the task, and builds'
 	#endif
 
-	// executeEndsAsItsProgram holds `execute` of one file, signalled at point as its program ends, to the program's code.
-	function executeEndsAsItsProgram(point String) throws TestFailure
-		let words = [harness.ExecuteCommandName, harness.StagedProgramFileName]
-		let what = "`maxon execute`, sent SIGTERM while it held at `{point}`,"
-		let staged = harness.CommandCase.stagedProgram("{EndSignalCaseDirName}-execute-{point}", program: builtSource())
-		let held = try harness.signalledAtProgramEnd(staged, words: words, point: point, signal: Signal.terminate, what: what)
+	// endsAsItsProgram holds a command of words, which ends as the program of builtSource that it runs, to that program's code where it is
+	// sent signal at point.
+	function endsAsItsProgram(words StringArray, label String, point String, signal Signal, thenReleased bool = false) throws TestFailure
+		let what = heldRunName(words, point: point, signal: signal)
+		let staged = harness.CommandCase.stagedProgram("{EndSignalCaseDirName}-{label}-{point}-{signal}", program: builtSource())
+		let held = try harness.signalledAtProgramEnd(staged, words: words, point: point, signal: signal, what: what, thenReleased: thenReleased)
 		try Expect.isTrue(held.status.exitedWith(BuiltProgramExitCode as ExitInt), message: "{what} exits with its program's code, and it {held.status.description()}. It wrote to stderr: {held.stderr}")
 		try Expect.equal(held.stdout, expected: "", message: "{what} says nothing")
 		try Expect.equal(harness.withoutCarriageReturns(held.stderr), expected: harness.programEndHeldLine(point), message: "{what} says nothing on standard error but where it holds")
 		try staged.expectTemporaryAreaEmpty(what)
 		staged.discard()
+	end 'endsAsItsProgram'
+
+	function executeEndsAsItsProgram(point String, signal Signal, thenReleased bool = false) throws TestFailure
+		try endsAsItsProgram([harness.ExecuteCommandName, harness.StagedProgramFileName], label: "execute", point: point, signal: signal, thenReleased: thenReleased)
 	end 'executeEndsAsItsProgram'
 
 	test 'execute ends with its program code where SIGTERM comes as its program ends'
-		try executeEndsAsItsProgram("waited")
+		try executeEndsAsItsProgram("waited", signal: Signal.terminate)
 	end 'execute ends with its program code where SIGTERM comes as its program ends'
 
 	test 'execute ends with its program code where SIGTERM comes as it is told of that end'
-		try executeEndsAsItsProgram("told")
+		try executeEndsAsItsProgram("told", signal: Signal.terminate)
 	end 'execute ends with its program code where SIGTERM comes as it is told of that end'
+
+	test 'execute ends with its program code where SIGTERM comes once it has taken that end'
+		try executeEndsAsItsProgram("taken", signal: Signal.terminate, thenReleased: true)
+	end 'execute ends with its program code where SIGTERM comes once it has taken that end'
+
+	test 'execute ends with its program code, and writes no dump, where SIGQUIT comes once it has taken that end'
+		try executeEndsAsItsProgram("taken", signal: Signal.quit, thenReleased: true)
+	end 'execute ends with its program code, and writes no dump, where SIGQUIT comes once it has taken that end'
+
+	// seededEndsAsItsCompiler holds a compiler that starts another for its hash seed, sent SIGTERM at point, to the other's end.
+	function seededEndsAsItsCompiler(point String, thenReleased bool = false) throws TestFailure
+		let words = ["--hash-seed=0123456789abcdef", "version"]
+		let what = heldRunName(words, point: point, signal: Signal.terminate)
+		let staged = harness.CommandCase.stagedProgram("{EndSignalCaseDirName}-seeded-{point}", program: builtSource())
+		let held = try harness.signalledAtProgramEnd(staged, words: words, point: point, signal: Signal.terminate, what: what, thenReleased: thenReleased)
+		try Expect.isTrue(held.status.isSuccess(), message: "{what} ends as the compiler it started, and it {held.status.description()}. It wrote to stderr: {held.stderr}")
+		try staged.expectTemporaryAreaEmpty(what)
+		staged.discard()
+	end 'seededEndsAsItsCompiler'
+
+	test 'a compiler started with a hash seed ends as the one it starts where SIGTERM comes as it is told of that end'
+		try seededEndsAsItsCompiler("told")
+	end 'a compiler started with a hash seed ends as the one it starts where SIGTERM comes as it is told of that end'
+
+	test 'a compiler started with a hash seed ends as the one it starts where SIGTERM comes once it has taken that end'
+		try seededEndsAsItsCompiler("taken", thenReleased: true)
+	end 'a compiler started with a hash seed ends as the one it starts where SIGTERM comes once it has taken that end'
 #endif
