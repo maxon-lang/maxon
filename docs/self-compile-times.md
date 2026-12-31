@@ -2459,6 +2459,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 20:30:48 | 581190ec | The IR says what the checker proved of a division's operands | 483028 | 8627 | 9390 | 7432 | 22017792 | 1391.2 | 1424.5 | eric-pc x64-windows | Lint +1.1% since d2dfe7bc | 5309 | 126679 | 3.5 | 1.5 | 0.9 | 29633 | — | 233518532218 (index 91.767788, 9831d824) |
 | 2026-12-31 20:34:25 | c2de5e55 | The runtime gets typed words: an address, a tagged reference and a code reference (#792) | 483956 | 8834 | 9049 | 7443 | 22060480 | 1391.5 | 1427.2 | eric-pc x64-windows | Lint +1.1% since d2dfe7bc | 5343 | 126679 | 8.5 | 2.6 | 0.3 | 29665 | — | 233543460709 (index 91.744172, 9831d824) |
 | 2026-12-31 20:52:47 | 075cd200 | A module whose unit is cached, and which nothing compiled reaches, makes no declarations | 484018 | 8741 | 8960 | 7448 | 22069760 | 1394.2 | 1427.8 | eric-pc x64-windows | Lint +1.3% since 69e911ca | 5311 | 126679 | 0.2 | 0.7 | 1.2 | 29714 | — | 233922763478 (index 91.809779, 9831d824) |
+| 2026-12-31 21:07:22 | 0d5752f2 | A module's surface and its resolve search less for each name | 484078 | 8772 | 8976 | 7542 | 22071808 | 1397.5 | 1432.5 | eric-pc x64-windows | Lint +0.6% since 69e911ca | 5252 | 126679 | 8.3 | 1.1 | 2.0 | 29529 | — | 234200895266 (index 91.530132, 9831d824) |
 
 ## Accepted rises
 
@@ -4102,6 +4103,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 20:30:48 | 581190ec | eric-pc x64-windows | 6 | 50993248 | 9289.5 | 63828 | 956.1 | 1.994 | 5.94 | 4.34 | — | 31509522 | 2.001 |
 | 2026-12-31 20:34:25 | c2de5e55 | eric-pc x64-windows | 6 | 50995603 | 9289.6 | 64671 | 953.6 | 1.994 | 5.96 | 4.36 | — | 31511877 | 2.001 |
 | 2026-12-31 20:52:47 | 075cd200 | eric-pc x64-windows | 6 | 50995612 | 9290.1 | 63531 | 957.3 | 1.994 | 5.86 | 4.29 | — | 31511884 | 2.001 |
+| 2026-12-31 21:07:22 | 0d5752f2 | eric-pc x64-windows | 6 | 50867673 | 9287.2 | 64265 | 954.3 | 1.994 | 6.06 | 4.40 | — | 31391007 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
