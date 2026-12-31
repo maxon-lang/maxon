@@ -1,0 +1,113 @@
+// The server checks one target, without the files of tests, and says that nothing uses a declaration only where that holds
+// of what it does not build too.
+
+let UnbuiltMain = "function main() returns ExitCode\n\treturn helper()\nend 'main'\n"
+
+// `tested` is used by the file of tests alone, and `spare` by nothing that is written to disk.
+let UnbuiltSizes = "function helper() returns ExitCode\n\treturn 0\nend 'helper'\n\nfunction tested() returns ExitCode\n\treturn 1\nend 'tested'\n\nfunction spare() returns ExitCode\n\treturn 2\nend 'spare'\n"
+
+let UnbuiltTests = "test 'tested'\n\tif tested() != 1 then panic(\"tested\")\nend 'tested'\n"
+
+let UnbuiltSpareTest = "\ntest 'spare'\n\tif spare() != 2 then panic(\"spare\")\nend 'spare'\n"
+
+let UnparsedUnbuiltTests = "test 'unparsed'\n\tlet = 1\nend 'unparsed'\n"
+
+// On each host, one of `a` and `b` is a value of `main.maxon`, which takes the name of its module: the call there is the
+// value's method, and the module's export is called on the other hosts alone.
+let ShadowingMain = "#if os(Windows)\n\tlet a = Door.make()\n#endif\n#if not os(Windows)\n\tlet b = Door.make()\n#endif\n\ntype Door\n\tvar opened as ExitCode\n\n\tstatic function make() returns Door\n\t\treturn Door\{opened: 0\}\n\tend 'make'\n\n\tfunction leave() returns ExitCode\n\t\treturn opened\n\tend 'leave'\nend 'Door'\n\nfunction main() returns ExitCode\n\tif a.leave() != 0 then return 1\n\treturn b.leave()\nend 'main'\n"
+
+let ShadowedModule = "export function leave() returns ExitCode\n\treturn 0\nend 'leave'\n"
+
+let ShadowedModuleFiles = ["a/a.maxon", "b/b.maxon"]
+
+// publishedAndOffered opens each file of names, holding content, of the program at root and gives each diagnostic
+// published on one with the code actions offered at it.
+function publishedAndOffered(mutates client LspClient, root FilePath, names StringArray, content String) returns String throws LspClientError
+	_ = try client.initializeAtRoot(root)
+	try client.initialized()
+	var shown = ""
+	for name in names 'opened'
+		let uri = fileUriOf(root.join(name))
+		try client.openDocument(uri, content: content)
+		let published = (try client.awaitPublishedDiagnostics(uri)).items.clone()
+		for asked in try askedAtEachDiagnostic(client, uri: uri, published: published) 'diagnostics'
+			shown = "{shown}{asked.diagnostic.code.describe()}: {codeActionsRendering(asked.answer)}\n"
+		end 'diagnostics'
+	end 'opened'
+	return shown
+end 'publishedAndOffered'
+
+// stagedSizes is the program of `main`, `sizes.maxon` and the file of tests holding tests, on disk.
+function stagedSizes(dirName String, tests String) returns FilePath
+	let root = stagedProjectDiagnosticsRoot(dirName)
+	harness.writeCorpusFile(root, fileName: harness.StagedProgramFileName, content: UnbuiltMain)
+	harness.writeCorpusFile(root, fileName: TestedSizesFileName, content: UnbuiltSizes)
+	harness.writeCorpusFile(root, fileName: TestedTestsFileName, content: tests)
+	return root
+end 'stagedSizes'
+
+// publishedAsTheTestsChange is what is published on the source file: by the check of the disk, and by the check of a file of
+// tests that the editor holds with a second test.
+function publishedAsTheTestsChange(mutates client LspClient, root FilePath) returns StringArray throws LspClientError
+	_ = try client.initializeAtRoot(root)
+	try client.initialized()
+	let sizes = fileUriOf(root.join(TestedSizesFileName))
+	try client.openDocument(sizes, content: UnbuiltSizes)
+	var seen = StringArray.create(0)
+	seen.push(projectDiagnosticCodesAndLines((try client.awaitPublishedDiagnostics(sizes)).items))
+	try client.openDocument(fileUriOf(root.join(TestedTestsFileName)), content: "{UnbuiltTests}{UnbuiltSpareTest}")
+	seen.push(projectDiagnosticCodesAndLines((try client.awaitPublishedDiagnostics(sizes)).items))
+	return seen
+end 'publishedAsTheTestsChange'
+
+test 'what a file of tests names is used, as the disk holds it and as the editor does'
+	let root = stagedSizes("unused-named-by-tests", tests: UnbuiltTests)
+	var client = LspClient.start()
+	let seen = try publishedAsTheTestsChange(client, root: root) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "publishing on a source file whose declarations its tests name")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	try Expect.equal(seen.joined(separator: "\n"), expected: "E3219@8\n", message: "the source file's findings with its tests on disk, which name `tested`, and with the editor's, which name `spare` too")
+end 'what a file of tests names is used, as the disk holds it and as the editor does'
+
+test 'a module whose file of tests does not parse is said nothing of that nothing uses'
+	let root = stagedSizes("unused-beside-unparsed-tests", tests: UnparsedUnbuiltTests)
+	var client = LspClient.start()
+	let shown = try publishedAndOffered(client, root: root, names: [TestedSizesFileName], content: UnbuiltSizes) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "publishing on a source file beside a file of tests that does not parse")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	try Expect.equal(shown, expected: "", message: "no finding, so no quick fix that deletes on half a view")
+end 'a module whose file of tests does not parse is said nothing of that nothing uses'
+
+test 'an unused finding keeps its text and offers no quick fix where another target resolves the program otherwise'
+	let root = stagedProjectDiagnosticsRoot("unused-with-another-target")
+	harness.writeCorpusFile(root, fileName: harness.StagedProgramFileName, content: ShadowingMain)
+	for name in ShadowedModuleFiles 'modules'
+		harness.writeCorpusFile(root, fileName: name, content: ShadowedModule)
+	end 'modules'
+	var client = LspClient.start()
+	let shown = try publishedAndOffered(client, root: root, names: ShadowedModuleFiles, content: ShadowedModule) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "asking for the quick fix of an export that another target names")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	try Expect.equal(shown, expected: "E3092: no action at all\n", message: "one of the two modules' exports is unused on this target, and is what `main` calls on the others")
+end 'an unused finding keeps its text and offers no quick fix where another target resolves the program otherwise'
+
+test 'an unused finding of a program that reads no target keeps its quick fix'
+	let root = stagedSizes("unused-of-one-program", tests: UnbuiltTests)
+	var client = LspClient.start()
+	let shown = try publishedAndOffered(client, root: root, names: [TestedSizesFileName], content: UnbuiltSizes) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "asking for the quick fix of an unused function")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	try Expect.contains(shown, needle: "E3219: \{title `E3219 `function spare()", message: "the quick fix that deletes `spare`, which nothing names on any target")
+end 'an unused finding of a program that reads no target keeps its quick fix'

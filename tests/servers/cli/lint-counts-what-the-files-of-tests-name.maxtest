@@ -76,3 +76,23 @@ test 'a module whose file of tests does not parse is found nothing unused, and l
 	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Fixed 1 finding(s) in app/main.maxon\n{CountedTestsLinted}", stderr: "", left: repaired, what: "`maxon lint --fix app`")
 	treeCase.discard()
 end 'a module whose file of tests does not parse is found nothing unused, and lint --fix takes nothing from it'
+
+let CountedTestsOtherMain = "function main() returns ExitCode\n\treturn b.two()\nend 'main'\n"
+
+let CountedTestsOtherOrphan = "\nfunction orphan() returns ExitCode\n\treturn 9\nend 'orphan'\n"
+
+// The stray directive ends the parse before it reads a name of the test.
+let CountedTestsStray = "#endif\ntest 'ok'\n\tif a.used() != 0 then panic(\"ok\")\nend 'ok'\n"
+
+function countedTestsOtherFiles(main String) returns harness.TreeFileArray
+	return [harness.TreeFile.make("app/main.maxon", content: main), harness.TreeFile.make("app/a/a.maxon", content: "export function used() returns ExitCode\n\treturn 0\nend 'used'\n"), harness.TreeFile.make("app/b/b.maxon", content: "export function two() returns ExitCode\n\treturn 0\nend 'two'\n"), harness.TreeFile.make("app/b/b.maxtest", content: CountedTestsStray)]
+end 'countedTestsOtherFiles'
+
+test 'no export of any module is unused beside a file of tests that does not parse'
+	let files = countedTestsOtherFiles("{CountedTestsOtherMain}{CountedTestsOtherOrphan}")
+	let treeCase = harness.TreeCase.staged("cli-lint-judges-no-export-beside-a-file-of-tests-that-does-not-parse", files: files)
+	let unexported = "error E3219: app/main.maxon:5:10: unused function: 'orphan' is not exported and nothing live in its directory names it; delete it\n"
+	treeCase.expectRun(["lint", "app"], exitCode: 1, stdout: "", stderr: unexported, left: files, what: "`maxon lint app`, which keeps `a.used`, that the test of `b` may name")
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Fixed 1 finding(s) in app/main.maxon\n{CountedTestsLinted}", stderr: "", left: countedTestsOtherFiles(CountedTestsOtherMain), what: "`maxon lint --fix app`")
+	treeCase.discard()
+end 'no export of any module is unused beside a file of tests that does not parse'

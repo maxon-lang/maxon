@@ -502,8 +502,9 @@ type LoadLap
 			self.discover()
 			return p.moduleCount() == 0
 		end 'discover'
-		let source = readSource(p.moduleAt(sources.count()), files: files, walk: walk)
-		sources.push(source)
+		let module = p.moduleAt(sources.count())
+		let source = readSource(module, files: files, walk: walk)
+		sources.push(withUnbuiltTests(source, module: module.id, p: p))
 		if sources.count() < p.moduleCount() then return false
 		addReachers(basis.held, stale: basis.newWriters(p, now: sources, files: files, everyTarget: options.everyTarget), added: added)
 		marks = compiledMarks(p, sources: sources, basis: basis, added: added)
@@ -699,7 +700,8 @@ export type CheckStore implements lsp.Checker
 			end 'keep'
 			used.add(run.places)
 			read = freeze(used)
-			return lsp.CheckAnswer.checked(freeze(lsp.Snapshot.make(version, project: snapshotProject, errors: exchange(run.errors, value: diag.ErrorList.create(0)), rechecked: rechecked, absent: absent)))
+			let shown = heldToOneTarget(run.errors, p: snapshotProject)
+			return lsp.CheckAnswer.checked(freeze(lsp.Snapshot.make(version, project: snapshotProject, errors: shown, rechecked: rechecked, absent: absent)))
 		end 'runs'
 	end 'checkWith'
 
@@ -773,6 +775,7 @@ function discoverChecked(mutates p ast.Project, rootPath String, files project.S
 	var memory = try project.discoverProjectInto(p, rootPath: rootPath, testsRoot: testsRoot, files: files, walk: walk, errs: errs) otherwise throw Miss.notFound
 	if options.checksTests then testsBesideSources = project.addEveryTestFile(p, first: first, files: files, walk: walk, errs: errs)
 	stageDiscovered(p, first: first, goal: goal, options: options, memory: memory, walk: walk, errs: errs)
+	if not options.checksTests then project.addUnbuiltTests(p, first: first, files: files, walk: walk)
 	return CheckDiscovery.make(memory, testsBesideSources: testsBesideSources)
 end 'discoverChecked'
 
@@ -781,6 +784,22 @@ end 'discoverChecked'
 function readSource(module ast.Module, files project.SourceFiles, mutates walk project.Walk) returns table.Digest
 	return try project.moduleSourceDigest(module, memory: files, walk: walk) otherwise table.Digest.none()
 end 'readSource'
+
+// withUnbuiltTests is source, the digest of module's source, with the files of tests of the module that p reads for their
+// names alone: a change in one of them changes what the module's check keeps.
+function withUnbuiltTests(source table.Digest, module diag.ModuleID, p ast.Project) returns table.Digest
+	if source.equals(table.Digest.none()) then return source.clone()
+	var h = table.Hasher.new()
+	h.addDigest(source)
+	var reads = false
+	for file in p.unbuiltFiles 'files'
+		if file.module != module then continue 'files'
+		reads = true
+		h.addText(file.path)
+		h.addText(file.text)
+	end 'files'
+	return h.digest() if reads else source.clone()
+end 'withUnbuiltTests'
 
 // addReachers adds to added, in the order of the modules, the modules stale, which do not stand as they are kept, and every module that
 // reaches one of them, in the stored project, whose modules' resolutions are those of each kept module.

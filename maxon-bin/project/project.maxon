@@ -2058,6 +2058,7 @@ function collectModuleTree(nodes DiscDirList, nodeIdx Count, mutates p ast.Proje
 	for filePath in (try nodes.get(nodeIdx) otherwise panic("nodes: index out of range")).filePaths 'fp'
 		m.filePaths.push(filePath.clone())
 	end 'fp'
+	m.testPaths = (try nodes.get(nodeIdx) otherwise panic("nodes: index out of range")).testPaths.clone()
 	let mid = ast.addModule(p, m: m)
 	for i in 0 upto (try nodes.get(nodeIdx) otherwise panic("nodes: index out of range")).children.count() 'ch'
 		let subIdx = (try nodes.get(nodeIdx) otherwise panic("nodes: index out of range")).childrenAt(i)
@@ -2998,6 +2999,25 @@ end 'addEveryTestFile'
 
 // unreadTestText stands for a file of tests that cannot be read: it does not parse, so no finding rests on what it names.
 export let unreadTestText = "\""
+
+// addUnbuiltTests reads into p, for the names they write alone, the files of tests of the modules of p from first on, for a
+// check that does not build them: those that the walk which found each module saw. A file that is a program of its own has no
+// such walk, so its directory is listed.
+export function addUnbuiltTests(mutates p ast.Project, first Count, files SourceFiles, mutates walk Walk)
+	if ast.endsWithMaxtest(p.root) or isDriverFilePath(p.root) then return
+	var found = ast.UnbuiltFiles.create(0)
+	// What refuses a listing is no finding of a check that does not build the files.
+	var unreported = diag.ErrorList.create(0)
+	for m in first upto p.moduleCount() 'modules'
+		if p.moduleAt(m).tier.isLibrary then continue 'modules'
+		var tests = p.moduleAt(m).testPaths.clone()
+		if endsWithMaxon(p.root) and m == ast.modIndex(p.rootModule) then tests = testFilesOf(p.moduleAt(m).dir, files: files, includesManual: true, walk: walk, errs: unreported)
+		for file in tests 'tests'
+			found.push(unbuiltTestFile(p.moduleAt(m).id, path: file, files: files, walk: walk))
+		end 'tests'
+	end 'modules'
+	p.unbuiltFiles = freeze(found)
+end 'addUnbuiltTests'
 
 // unbuiltTestFile is the file of tests at path, of module, as it reads for its names alone.
 export function unbuiltTestFile(module diag.ModuleID, path String, files SourceFiles, mutates walk Walk) returns ast.UnbuiltFile
