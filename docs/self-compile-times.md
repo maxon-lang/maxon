@@ -2380,6 +2380,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 02:34:15 | ab5bd54f | Decode fixed COFF tables directly and index symbol places densely | 542291 | 9547 | 9910 | 11034 | 24536320 | 2048.5 | 2153.7 | eric-pc x64-windows | busy machine | 5674 | 125887 | 31.1 | 0.6 | 0.2 | 33170 | — | 255235243885 (index 91.456429, af2ac9f9) |
 | 2026-12-31 02:44:04 | a4f22fc5 | A test holds the monitor's start of a thread for a due timer | 542291 | 9460 | 9963 | 9611 | 24536320 | 2047.4 | 2153.7 | eric-pc x64-windows | Lint +0.4% | 5446 | 125948 | 4.3 | 1.0 | 1.0 | 31444 | — | 255415310517 (index 91.384446, af2ac9f9) |
 | 2026-12-31 02:52:21 | 3cf2c721 | Code outside every function, and a method that is not there, are no FuncID (#723) | 542577 | 9513 | 10020 | 9570 | 24540608 | 2025.4 | 2129.8 | eric-pc x64-windows | busy machine | 5557 | 125948 | 10.1 | 1.6 | 1.5 | 32358 | — | 254913840726 (index 91.613506, af2ac9f9) |
+| 2026-12-31 03:04:54 | d79944b5 | Timers that fall due together are handled and run in the order of their deadlines | 542578 | 9504 | 14428 | 9666 | 24540800 | 2046.6 | 2155.6 | eric-pc x64-windows | busy machine | 5458 | 125966 | 9.2 | 2.5 | 0.3 | 31943 | — | 254746660228 (index 91.625345, af2ac9f9) |
 
 ## Accepted rises
 
@@ -3931,6 +3932,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 02:34:15 | ab5bd54f | eric-pc x64-windows | 6 | 50828223 | 11366.2 | 16734 | 1202.4 | 1.999 | 2.33 | 1.85 | — | 31362623 | 2.001 |
 | 2026-12-31 02:44:04 | a4f22fc5 | eric-pc x64-windows | 6 | 50828227 | 11366.3 | 16265 | 1210.8 | 1.999 | 2.34 | 1.86 | — | 31362623 | 2.001 |
 | 2026-12-31 02:52:21 | 3cf2c721 | eric-pc x64-windows | 6 | 50827916 | 11366.4 | 16218 | 1208.9 | 1.999 | 2.15 | 1.81 | — | 31362312 | 2.001 |
+| 2026-12-31 03:04:54 | d79944b5 | eric-pc x64-windows | 6 | 50829888 | 11366.6 | 16375 | 1205.1 | 1.999 | 2.03 | 1.80 | — | 31362312 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
