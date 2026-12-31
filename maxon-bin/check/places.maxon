@@ -180,13 +180,6 @@ function placeCount(p Place) returns Place
 	return out
 end 'placeCount'
 
-// maxElementCount is more elements than any array holds. No element takes less than a byte of the buffer: a packed byte is
-// one, and every other holding at least a word, a record with no fields too (ast.storageLayout), so there is no
-// element of size 0. Every count an array reaches is backed by a buffer of that many elements, whose size the runtime
-// computes with a checked product (collectionBytes), and no 64-bit target addresses 2^62 bytes, so a count that grows
-// stays below it.
-let maxElementCount = 4611686018427387904 as Count
-
 // PlaceSpan is what is known of a field.
 type PlaceSpan
 	export var at as Place
@@ -417,13 +410,13 @@ type RangeState
 		end 'effect'
 	end 'affect'
 
-	// affectCollection is affect on a collection, whose count lies from 0 to maxElementCount where nothing bounds it: a step
+	// affectCollection is affect on a collection, whose count lies from 0 to ast.maxElementCount where nothing bounds it: a step
 	// up from there leaves the count at least 1, which a pop, a first or a last after a push needs.
 	function affectCollection(mutates self, holder Place, effect ast.CountEffect)
 		if effect == ast.CountEffect.countGrowOne 'grows'
 			let measure = placeCount(holder)
 			if not self.hasFieldSpan(measure) 'unbounded'
-				self.refineField(measure, v: Span.make(ast.I128.zero(), hi: ast.I128.fromCount(maxElementCount)))
+				self.refineField(measure, v: Span.make(ast.I128.zero(), hi: ast.I128.fromCount(ast.maxElementCount)))
 			end 'unbounded'
 		end 'grows'
 		self.affect(holder, effect: effect)
@@ -437,7 +430,7 @@ type RangeState
 		for i in 0 upto fields.count() 'fields'
 			if fields.get(i).at.same(measure) 'count'
 				var moved = Span.make(ast.I128.zero(), hi: fields.get(i).span.hi.clone())
-				if grows then moved = Span.make(fields.get(i).span.lo.clone(), hi: ast.I128.fromCount(maxElementCount))
+				if grows then moved = Span.make(fields.get(i).span.lo.clone(), hi: ast.I128.fromCount(ast.maxElementCount))
 				fields.get(i).span = moved
 			end 'count'
 		end 'fields'
@@ -451,7 +444,7 @@ type RangeState
 			let moves = scans.effectOn(loop, q: fields.get(i).at, mutable: mutable)
 			if moves != ast.CountEffect.countChange 'stays'
 				if moves == ast.CountEffect.countGrow 'grows'
-					fields.get(i).span = Span.make(fields.get(i).span.lo.clone(), hi: ast.I128.fromCount(maxElementCount))
+					fields.get(i).span = Span.make(fields.get(i).span.lo.clone(), hi: ast.I128.fromCount(ast.maxElementCount))
 				end 'grows' else if moves == ast.CountEffect.countShrink 'shrinks'
 					fields.get(i).span = Span.make(ast.I128.zero(), hi: fields.get(i).span.hi.clone())
 				end 'shrinks'
@@ -482,7 +475,7 @@ type RangeState
 		for i in 0 upto fields.count() 'fields'
 			if fields.get(i).at.same(measure) 'count'
 				let lo = ast.maxI128(fields.get(i).span.lo.add(by), b: ast.I128.zero())
-				let hi = ast.minI128(fields.get(i).span.hi.add(by), b: ast.I128.fromCount(maxElementCount))
+				let hi = ast.minI128(fields.get(i).span.hi.add(by), b: ast.I128.fromCount(ast.maxElementCount))
 				never = lo.gt(hi)
 				fields.get(i).span = Span.make(lo, hi: hi)
 			end 'count'
@@ -816,7 +809,7 @@ type States
 		var trie = SpanTrie.new()
 		let root = trie.fresh(0 as Count)
 		var list = RangeStateList.create(0)
-		list.push(RangeState.make(root, slots: 0 as Count, chunkFloor: 0 as Count, nodeFloor: 0 as Count, past: maxElementCount, typed: root, kept: true))
+		list.push(RangeState.make(root, slots: 0 as Count, chunkFloor: 0 as Count, nodeFloor: 0 as Count, past: ast.maxElementCount, typed: root, kept: true))
 		return States{list: list, trie: trie, marks: ArenaMarks.create(0), forks: 0 as Count, tabling: ast.GapTabling.asCheaper, steps: 0 as Count}
 	end 'new'
 
@@ -1007,12 +1000,12 @@ type States
 	end 'keepThrough'
 
 	// knownSpan is what the state s knows of a place that a relation names, for bounding another through it: a local's span
-	// is always held, and a count lies between 0 and maxElementCount where nothing else is known.
+	// is always held, and a count lies between 0 and ast.maxElementCount where nothing else is known.
 	function knownSpan(s Count, p Place) returns Span throws ast.Miss
 		if let known = try self.knownAt(s, place: p) 'known'
 			return known
 		end 'known'
-		if p.counted then return Span.make(ast.I128.zero(), hi: ast.I128.fromCount(maxElementCount))
+		if p.counted then return Span.make(ast.I128.zero(), hi: ast.I128.fromCount(ast.maxElementCount))
 		throw ast.Miss.notFound
 	end 'knownSpan'
 

@@ -199,12 +199,6 @@ export type PartReach
 		return fresh
 	end 'setNamed'
 
-	function markSection(mutates self, number Count)
-		if table.itemAt(live, at: number) then return
-		table.setItemAt(live, at: number, value: true)
-		sections.push(number)
-	end 'markSection'
-
 	function markCommon(mutates self, name Count)
 		if commonAt.has(name) then return
 		commonAt.insert(name, value: commons.count())
@@ -354,7 +348,7 @@ export function reachedPart(consumes selection PartSelection) returns PartReach 
 	var reach = PartReach.of(selection)
 	for name in reach.selection.functions.clone() 'functions'
 		match try declaredTarget(reach, name: name) 'declared'
-			held(section) then reach.markSection(section)
+			held(section) then table.pushOnce(reach.sections, marked: reach.live, at: section)
 			toLibraries then break
 		end 'declared'
 	end 'functions'
@@ -453,7 +447,7 @@ function markKept(mutates reach PartReach)
 			let number = target.sum(first, b: i)
 			let asksToBeReached = table.itemAt(member.grouped, at: i) or reach.selection.request.givesReachedAlone(member.archive)
 			if (asksToBeReached and not section.isKept) or not isCarried(section.kind) or table.itemAt(reach.selection.names.dropped, at: number) then continue 'sections'
-			reach.markSection(number)
+			table.pushOnce(reach.sections, marked: reach.live, at: number)
 		end 'sections'
 	end 'members'
 end 'markKept'
@@ -762,7 +756,7 @@ function followSection(mutates reach PartReach, section Count) throws PartRefusa
 	let m = table.itemAt(reach.selection.names.memberOf, at: section)
 	try checkShape(reach, section: section)
 	for number in reach.memberHolding(section).broughtBy(section) 'brought'
-		if isCarried(reach.sectionAt(number).kind) then reach.markSection(number)
+		if isCarried(reach.sectionAt(number).kind) then table.pushOnce(reach.sections, marked: reach.live, at: number)
 	end 'brought'
 	for i in 0 upto reach.sectionAt(section).relocations.count() 'relocations'
 		let relocation = table.itemAt(reach.sectionAt(section).relocations, at: i).clone()
@@ -798,7 +792,7 @@ end 'pastWords'
 // reachTarget puts what a reference leads to in the part.
 function reachTarget(mutates reach PartReach, target LinkTarget, by Asker) throws PartRefusal
 	match pastWords(reach, target: target) 'leads'
-		section(number, _) then reach.markSection(number)
+		section(number, _) then table.pushOnce(reach.sections, marked: reach.live, at: number)
 		common(name) then reach.markCommon(name)
 		imported(name) then reach.markSlot(name, called: true)
 		importedWord(name) then reach.markSlot(name, called: false)
@@ -823,7 +817,7 @@ function askForSet(mutates reach PartReach, set Count) throws PartRefusal
 	let first = table.itemAt(sections, at: 0)
 	for section in sections 'sections'
 		if reach.sectionAt(section).kind != reach.sectionAt(first).kind then throw PartRefusal.splitSet(table.itemAt(reach.linkSets, at: set).name.clone(), first: reach.placeHolding(first), second: reach.placeHolding(section))
-		reach.markSection(section)
+		table.pushOnce(reach.sections, marked: reach.live, at: section)
 	end 'sections'
 end 'askForSet'
 

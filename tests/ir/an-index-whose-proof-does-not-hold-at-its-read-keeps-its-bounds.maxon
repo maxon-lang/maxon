@@ -1,0 +1,86 @@
+// Each read stands beside a test that proves an index near it: of a length that a write has changed since, of a sum that
+// may wrap, of a length that each turn of the loop reads anew, and of a product and a shift that code motion takes above
+// the branch that says what they need, which says it nowhere else.
+// expect-ir: afterWrite has some bounds
+// expect-ir: mayWrap has some bounds
+// expect-ir: lengthOfTheTurn has some bounds
+// expect-ir: outsideTheBranch has some bounds
+// expect-ir: shiftedOutside has some bounds
+
+typealias Counts = Array with Count
+
+typealias Bits = bits(64)
+
+function item(t Counts, i Count) returns Count
+	return try t.get(i) otherwise panic("item")
+end 'item'
+
+function halve(mutates t Counts)
+	_ = try t.pop() otherwise return
+end 'halve'
+
+function afterWrite(mutates t Counts, n Count) returns Count
+	var total = 0 as Count
+	if n > t.count() then return total
+	for i in 0 upto n 'each'
+		total = total xor item(t, i: i)
+		halve(t)
+	end 'each'
+	return total
+end 'afterWrite'
+
+function mayWrap(t Counts, k Bits) returns Count
+	if t.count() < 8 then return 0
+	let at = ((k and 7) - 1) as Bits
+	return item(t, i: at as Count)
+end 'mayWrap'
+
+function lengthOfTheTurn(rows Array with Counts) returns Count
+	var total = 0 as Count
+	var i = 0 as Count
+	for row in rows 'turns'
+		total = total xor item(row, i: i)
+		let next = try i + 1 otherwise return total
+		if next >= row.count() then return total
+		i = next
+	end 'turns'
+	return total
+end 'lengthOfTheTurn'
+
+function outsideTheBranch(t Counts, d Bits, turns Count) returns Count
+	var sum = 0 as Bits
+	var total = 0 as Count
+	if t.count() < 8 then return 0
+	for _ in 0 upto turns 'each'
+		if d < 8 'small'
+			sum = sum + d * 2305843009213693952
+		end 'small'
+		total = total xor item(t, i: d as Count)
+	end 'each'
+	return total xor ((sum shr 63) as Count)
+end 'outsideTheBranch'
+
+function shiftedOutside(t Counts, d Count, turns Count) returns Count
+	var sum = 1 as Bits
+	var total = 0 as Count
+	if t.count() < 64 then return 0
+	for _ in 0 upto turns 'each'
+		if d < 64 'small'
+			sum = sum xor ((3 as Bits) shl (d as Bits))
+		end 'small'
+		total = total xor item(t, i: d)
+	end 'each'
+	return total xor (sum as Count)
+end 'shiftedOutside'
+
+function main() returns ExitCode
+	var t = Counts.create(0)
+	for i in 0 upto 70 'fill'
+		t.push(i * 7)
+	end 'fill'
+	var short = t.clone()
+	var rows = Array.create(0) as Array with Counts
+	rows.push(t.clone())
+	print("{afterWrite(short, n: 3)} {mayWrap(t, k: 8)} {lengthOfTheTurn(rows)} {outsideTheBranch(t, d: 1, turns: 1)} {shiftedOutside(t, d: 1, turns: 1)}\n")
+	return 0
+end 'main'

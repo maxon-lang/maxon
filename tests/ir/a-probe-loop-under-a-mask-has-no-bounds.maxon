@@ -1,0 +1,49 @@
+// The length is not 0, so the mask is below it, and so is each index that the mask makes on the way round.
+// expect-ir: find has no bounds
+// expect-ir: find has some elemat
+// expect-ir: findUntested has some bounds
+
+typealias Slots = Array with Bits
+
+typealias Bits = bits(64)
+
+function mix(key Bits) returns Bits
+	let h = key * 11400714819323198485
+	return h shr 32
+end 'mix'
+
+function find(slots Slots, key Bits) returns Count
+	if slots.count() == 0 then return 0
+	var at = mix(key) and ((slots.count() - 1) as Bits)
+	while true 'probe'
+		let k = try slots.get(at as Count) otherwise panic("probe")
+		if k == key then return 1
+		if k == 0 then return 0
+		at = (at + 1) and ((slots.count() - 1) as Bits)
+	end 'probe'
+	return 0
+end 'find'
+
+// findUntested takes the mask of an empty array as well, which is every bit.
+function findUntested(slots Slots, key Bits) returns Count
+	let mask = (slots.count() as Bits) - 1
+	var at = mix(key) and mask
+	while true 'probe'
+		let k = try slots.get(at as Count) otherwise panic("probe")
+		if k == key then return 1
+		if k == 0 then return 0
+		at = (at + 1) and mask
+	end 'probe'
+	return 0
+end 'findUntested'
+
+function main() returns ExitCode
+	var slots = Slots.create(0)
+	for i in 0 upto 8 'clear'
+		slots.push(0)
+	end 'clear'
+	let key = 5 as Bits
+	try slots.set((mix(key) and 7) as Count, value: key) otherwise panic("set")
+	print("{find(slots, key: key)} {find(slots, key: 6)} {findUntested(slots, key: key)}\n")
+	return 0
+end 'main'

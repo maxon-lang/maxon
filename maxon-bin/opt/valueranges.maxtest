@@ -1,0 +1,630 @@
+// The analysis of the values of the optimized IR (valueranges.maxon): the rules of its operations and conditions held to what
+// the evaluator gives over every pair of small sets of words, the ends of both signs among them; the ladder that ends its
+// rise; and what it proves of the indexes of functions built by hand, each beside one that lacks what the proof needs.
+
+// BinRule and ConditionRule are rangeOfBin and meetCondition, or a wrong rule in their place, which the same sweep has to
+// find.
+typealias BinRule = function(ir.BinOp, bool, bool, ValueRange, ValueRange, mutates ValueRange)
+
+typealias ConditionRule = function(mutates ValueRange, ir.CmpOp, bool, ValueRange)
+
+// SweptSet is a set of words and the words of it that the sweep tries: all of a small one, and of a wide one those of the
+// points that lie in it.
+type SweptSet
+	var range as ValueRange
+	var words as ir.WordList
+
+	// read is the set from first to last read as unsigned says, and those of points in it.
+	static function read(first ir.Word, last ir.Word, unsigned bool, points ir.WordList) returns SweptSet
+		var range = ValueRange.new()
+		range.meetRead(unsigned, first: first, last: last)
+		var words = ir.WordList.create(0)
+		for point in points 'points'
+			if holds(range, word: point) then words.push(point)
+		end 'points'
+		return SweptSet{range: range, words: words}
+	end 'read'
+end 'SweptSet'
+
+typealias SweptSets = Array with SweptSet
+
+function holds(range ValueRange, word ir.Word) returns bool
+	let bits = ir.bitsOfWord(word)
+	return not range.never and range.low <= word and word <= range.high and range.least <= bits and bits <= range.most
+end 'holds'
+
+function shown(range ValueRange) returns String
+	if range.never then return "nothing"
+	return "{range.low} to {range.high}, unsigned {range.least} to {range.most}"
+end 'shown'
+
+typealias WordRuns = Array with ir.WordList
+
+// wordRuns are words that follow one another: about 0, at each end of the signed words and about the width of the word.
+function wordRuns() returns WordRuns
+	return [[-3, -2, -1, 0, 1, 2, 3], [ir.minWord, ir.minWord + 1, ir.minWord + 2], [ir.maxWord - 2, ir.maxWord - 1, ir.maxWord], [62, 63, 64, 65]]
+end 'wordRuns'
+
+// sweptSets are every set of words of a run that follow one another, and the wide ones between every two of some ends, in
+// both readings.
+function sweptSets() returns SweptSets
+	var sets = SweptSets.create(0)
+	var points = ir.WordList.create(0)
+	for words in wordRuns() 'runs'
+		for i in 0 upto words.count() 'first'
+			points.push(words.get(i))
+			for j in i upto words.count() 'last'
+				sets.push(SweptSet.read(words.get(i), last: words.get(j), unsigned: false, points: words))
+			end 'last'
+		end 'first'
+	end 'runs'
+	let ends = [ir.minWord, -8, -1, 0, 1, 5, 64, 4294967296, ir.maxWord] as ir.WordList
+	for word in ends 'ends'
+		points.push(word)
+	end 'ends'
+	for first in ends 'from'
+		for last in ends 'to'
+			for unsigned in [false, true] 'readings'
+				let wide = SweptSet.read(first, last: last, unsigned: unsigned, points: points)
+				if not wide.range.never then sets.push(wide)
+			end 'readings'
+		end 'to'
+	end 'from'
+	return sets
+end 'sweptSets'
+
+// wrongBin is the first word that an operation gives and rule leaves out, or no text where there is none.
+function wrongBin(rule BinRule) returns String
+	let sets = sweptSets()
+	var out = ValueRange.new()
+	for op in ir.BinOp.allCases 'ops'
+		for unsigned in [false, true] 'readings'
+			for checked in [false, true] 'checks'
+				for left in sets 'left'
+					for right in sets 'right'
+						rule(op, unsigned, checked, left.range, right.range, out)
+						let missed = missedWord(op, unsigned: unsigned, checked: checked, left: left.words, right: right.words, out: out)
+						if missed.count() > 0 then return "{op.name}, unsigned {unsigned}, checked {checked}, of {shown(left.range)} and {shown(right.range)}: {missed}"
+					end 'right'
+				end 'left'
+			end 'checks'
+		end 'readings'
+	end 'ops'
+	return ""
+end 'wrongBin'
+
+// missedWord names two words, one of left and one of right, of which op gives a word that out does not hold, or is no text.
+function missedWord(op ir.BinOp, unsigned bool, checked bool, left ir.WordList, right ir.WordList, out ValueRange) returns String
+	for x in left 'left'
+		for y in right 'right'
+			let given = try ir.evalBin(op, a: x, b: y, unsigned: unsigned, checked: checked) otherwise continue 'right'
+			if not holds(out, word: given) then return "{x} and {y} give {given}, which is not in {shown(out)}"
+		end 'right'
+	end 'left'
+	return ""
+end 'missedWord'
+
+test 'the range of an operation holds every word it gives of words in the ranges of its operands'
+	let wrong = wrongBin(function(op ir.BinOp, unsigned bool, checked bool, a ValueRange, b ValueRange, mutates out ValueRange) gives rangeOfBin(op, unsigned: unsigned, checked: checked, a: a, b: b, out: out))
+	if wrong.count() > 0 then panic("{wrong}")
+end 'the range of an operation holds every word it gives of words in the ranges of its operands'
+
+// rangeOfTrustedShift is rangeOfBin that takes the count of every shift for one below the width of the word.
+function rangeOfTrustedShift(op ir.BinOp, unsigned bool, checked bool, a ValueRange, b ValueRange, mutates out ValueRange)
+	var held = ValueRange.new()
+	held.copy(b)
+	if op == ir.BinOp.binShl or op == ir.BinOp.binShr then held.meetUnsigned(0, last: 63)
+	out.setAll()
+	if not held.never then rangeOfBin(op, unsigned: unsigned, checked: checked, a: a, b: held, out: out)
+end 'rangeOfTrustedShift'
+
+test 'the sweep finds a result taken for one that does not wrap and a count taken for one in the word'
+	let unwrapped = wrongBin(function(op ir.BinOp, unsigned bool, checked bool, a ValueRange, b ValueRange, mutates out ValueRange) gives rangeOfBin(op, unsigned: unsigned, checked: true, a: a, b: b, out: out))
+	if not unwrapped.startsWith("binAdd") then panic("a sum with no check, taken for one that has one, passes: '{unwrapped}'")
+	let counted = wrongBin(function(op ir.BinOp, unsigned bool, checked bool, a ValueRange, b ValueRange, mutates out ValueRange) gives rangeOfTrustedShift(op, unsigned: unsigned, checked: checked, a: a, b: b, out: out))
+	if not counted.startsWith("binShl") then panic("a shift whose count is taken for one below 64 passes: '{counted}'")
+end 'the sweep finds a result taken for one that does not wrap and a count taken for one in the word'
+
+// wrongCondition is the first word that a comparison holds of and rule leaves out, or no text where there is none.
+function wrongCondition(rule ConditionRule) returns String
+	let sets = sweptSets()
+	var out = ValueRange.new()
+	for op in ir.CmpOp.allCases 'ops'
+		for unsigned in [false, true] 'readings'
+			for left in sets 'left'
+				for right in sets 'right'
+					out.copy(left.range)
+					rule(out, op, unsigned, right.range)
+					for x in left.words 'words'
+						for y in right.words 'others'
+							if ir.evalCmp(op, a: x, b: y, unsigned: unsigned) and not holds(out, word: x) then return "{op.name}, unsigned {unsigned}, of {shown(left.range)} and {shown(right.range)}: it holds of {x} and {y}, and {x} is not in {shown(out)}"
+						end 'others'
+					end 'words'
+				end 'right'
+			end 'left'
+		end 'readings'
+	end 'ops'
+	return ""
+end 'wrongCondition'
+
+test 'a condition leaves every word that it holds of with a word of the other side'
+	let wrong = wrongCondition(function(mutates r ValueRange, op ir.CmpOp, unsigned bool, other ValueRange) gives meetCondition(r, op: op, unsigned: unsigned, other: other))
+	if wrong.count() > 0 then panic("{wrong}")
+	let mixed = wrongCondition(function(mutates r ValueRange, op ir.CmpOp, unsigned bool, other ValueRange) gives meetCondition(r, op: op, unsigned: true, other: other))
+	if not mixed.startsWith("cmpLt") then panic("an order of signed words taken for one of unsigned words passes: '{mixed}'")
+end 'a condition leaves every word that it holds of with a word of the other side'
+
+// isWithin is whether every word of small, by its ends, lies in large.
+function isWithin(small ValueRange, large ValueRange) returns bool
+	if small.never then return true
+	return not large.never and large.low <= small.low and small.high <= large.high and large.least <= small.least and small.most <= large.most
+end 'isWithin'
+
+test 'an operation or a condition gives no less where its operands can be more'
+	let sets = sweptSets()
+	var few = ValueRange.new()
+	var more = ValueRange.new()
+	var joined = ValueRange.new()
+	for i in 0 upto sets.count() 'larger'
+		let one = sets.get(i)
+		// Each set is joined with the next one, and with one far from it.
+		for step in [1, 17] as Array with Count 'with'
+			joined.copy(one.range)
+			joined.join(table.itemAt(sets, at: (i + step) mod sets.count()).range)
+			for j in 0 upto sets.count() 'others'
+				let other = sets.get(j)
+				for unsigned in [false, true] 'readings'
+					for op in ir.BinOp.allCases 'ops'
+						for checked in [false, true] 'checks'
+							rangeOfBin(op, unsigned: unsigned, checked: checked, a: one.range, b: other.range, out: few)
+							rangeOfBin(op, unsigned: unsigned, checked: checked, a: joined, b: other.range, out: more)
+							if not isWithin(few, large: more) then panic("{op.name}, unsigned {unsigned}, checked {checked}: {shown(few)} of {shown(one.range)} is not within {shown(more)} of {shown(joined)}, with {shown(other.range)}")
+							rangeOfBin(op, unsigned: unsigned, checked: checked, a: other.range, b: one.range, out: few)
+							rangeOfBin(op, unsigned: unsigned, checked: checked, a: other.range, b: joined, out: more)
+							if not isWithin(few, large: more) then panic("{op.name}, unsigned {unsigned}, checked {checked}: {shown(few)} of a right side of {shown(one.range)} is not within {shown(more)} of {shown(joined)}, with {shown(other.range)}")
+						end 'checks'
+					end 'ops'
+					for op in ir.CmpOp.allCases 'conditions'
+						few.copy(other.range)
+						more.copy(other.range)
+						meetCondition(few, op: op, unsigned: unsigned, other: one.range)
+						meetCondition(more, op: op, unsigned: unsigned, other: joined)
+						if not isWithin(few, large: more) then panic("{op.name}, unsigned {unsigned}, of {shown(other.range)}: {shown(few)} by {shown(one.range)} is not within {shown(more)} by {shown(joined)}")
+					end 'conditions'
+				end 'readings'
+			end 'others'
+		end 'with'
+	end 'larger'
+end 'an operation or a condition gives no less where its operands can be more'
+
+// maxNodeRises is how often a node can rise: once from nothing, its ends by the rungs of the ladder, two for the upper
+// unsigned one and three for the lower signed one, and its bound, which comes, loosens and goes.
+let maxNodeRises = 11 as Count
+
+test 'a node ends its rise at the top of the ladder after a fixed number of steps'
+	var states = NodeStates.new()
+	states.reset(1)
+	var range = ValueRange.new()
+	var bound = UpperBound.none()
+	var rises = 0 as Count
+	for i in 0 upto 200 'turns'
+		range.setWord(i as ir.Word)
+		if i > 100 then range.setWord(100 - (i as ir.Word))
+		if states.raise(0, from: range) then rises = rises + 1
+		bound.set(0, slackOf: 500 - (i as ir.Word))
+		if states.raiseBound(0, from: bound) then rises = rises + 1
+	end 'turns'
+	if rises > maxNodeRises then panic("a node rose {rises} times")
+	states.load(0, into: range)
+	if shown(range) != shown(ValueRange.new()) then panic("a node that every word was given ends at {shown(range)}")
+	if states.hasBound(0) then panic("a bound that loses slack each time stands")
+end 'a node ends its rise at the top of the ladder after a fixed number of steps'
+
+// ProofShape makes the blocks of a function of a length and an index from its entry on.
+typealias ProofShape = function(mutates FitStart)
+
+// removedOf runs the analysis on the function that shape makes, and gives how many bounds checks it removed.
+function removedOf(shape ProofShape) returns Count
+	var s = FitStart.start("proof")
+	shape(s)
+	var f = s.b.finish()
+	return provenIn(f).removed
+end 'removedOf'
+
+function provenIn(mutates f ir.IrFunction) returns ValueRanges
+	var analysis = Analysis.new()
+	analysis.dominators(f)
+	var ranges = ValueRanges.new()
+	_ = ranges.prove(f, analysis: analysis)
+	return ranges
+end 'provenIn'
+
+function expectProofs(label String, removed Count, shape ProofShape)
+	let got = removedOf(shape)
+	if got != removed then panic("{label}: {got} bounds checks went, not {removed}")
+end 'expectProofs'
+
+// readAt checks index against the number length in block.
+function readBelowNumber(mutates s FitStart, block ir.BlockID, index ir.Reg, length ir.Word)
+	let limit = fitsKonst(s.b, block: block, value: length)
+	sumsBounds(s.b, block: block, index: index, length: limit)
+end 'readBelowNumber'
+
+function returnFrom(mutates s FitStart, block ir.BlockID)
+	s.b.terminate(block, t: ir.newRet(s.index))
+end 'returnFrom'
+
+// below goes to yes where value is below the number limit, as unsigned words, and to no otherwise.
+function below(mutates s FitStart, block ir.BlockID, value ir.Reg, limit ir.Word, yes ir.BlockID, no ir.BlockID)
+	let to = fitsKonst(s.b, block: block, value: limit)
+	fitsBranch(s.b, block: block, op: ir.CmpOp.cmpLt, left: value, right: to, ifTrue: yes, ifFalse: no)
+end 'below'
+
+// againBelow goes back to head with next while next is below the number limit, and to exit otherwise.
+function againBelow(mutates s FitStart, block ir.BlockID, next ir.Reg, limit ir.Word, head ir.BlockID, exit ir.BlockID)
+	let to = fitsKonst(s.b, block: block, value: limit)
+	let more = fitsCmp(s.b, block: block, op: ir.CmpOp.cmpLt, left: next, right: to)
+	let again = s.b.branchWith(more, ifTrue: head, trueArgs: ir.regs1(next), ifFalse: exit, falseArgs: ir.RegList.create(0))
+	s.b.terminate(block, t: again)
+end 'againBelow'
+
+function plus(mutates s FitStart, block ir.BlockID, value ir.Reg, by ir.Word) returns ir.Reg
+	let step = fitsKonst(s.b, block: block, value: by)
+	return fitsBin(s.b, block: block, op: ir.BinOp.binAdd, left: value, right: step)
+end 'plus'
+
+// CounterShape is how a loop runs its counter: up from 0 below 100, or below 40 as well, or down from 99 above 0.
+enum CounterShape
+	byThree
+	byThreeTestedFirst
+	down
+	twoGuards
+end 'CounterShape'
+
+// countedRead reads at the counter of a loop of the shape, against the number length.
+function countedRead(mutates s FitStart, shape CounterShape, length ir.Word)
+	let head = s.b.newBlock()
+	let exit = s.b.newBlock()
+	let i = s.b.blockParam(head, kind: ir.IrKind.kindScalar)
+	let from = fitsKonst(s.b, block: s.entry, value: 99 if shape == CounterShape.down else 0)
+	passCounter(s.b, from: s.entry, head: head, value: from)
+	match shape 'shape'
+		byThree then readThenStep(s, i: i, head: head, exit: exit, length: length)
+		byThreeTestedFirst then testThenRead(s, i: i, head: head, exit: exit, length: length)
+		down then readThenStepDown(s, i: i, head: head, exit: exit, length: length)
+		twoGuards then readUnderTwo(s, i: i, head: head, exit: exit, length: length)
+	end 'shape'
+	returnFrom(s, block: exit)
+end 'countedRead'
+
+function readThenStep(mutates s FitStart, i ir.Reg, head ir.BlockID, exit ir.BlockID, length ir.Word)
+	readBelowNumber(s, block: head, index: i, length: length)
+	let next = plus(s, block: head, value: i, by: 3)
+	againBelow(s, block: head, next: next, limit: 100, head: head, exit: exit)
+end 'readThenStep'
+
+function testThenRead(mutates s FitStart, i ir.Reg, head ir.BlockID, exit ir.BlockID, length ir.Word)
+	let body = s.b.newBlock()
+	below(s, block: head, value: i, limit: 100, yes: body, no: exit)
+	readBelowNumber(s, block: body, index: i, length: length)
+	let next = plus(s, block: body, value: i, by: 3)
+	passCounter(s.b, from: body, head: head, value: next)
+end 'testThenRead'
+
+// readThenStepDown reads at the counter itself: a check of what the step gives would bound the counter by itself.
+function readThenStepDown(mutates s FitStart, i ir.Reg, head ir.BlockID, exit ir.BlockID, length ir.Word)
+	readBelowNumber(s, block: head, index: i, length: length)
+	let one = fitsKonst(s.b, block: head, value: 1)
+	let less = fitsBin(s.b, block: head, op: ir.BinOp.binSub, left: i, right: one)
+	let zero = fitsKonst(s.b, block: head, value: 0)
+	let more = fitsCmp(s.b, block: head, op: ir.CmpOp.cmpGt, left: less, right: zero)
+	let again = s.b.branchWith(more, ifTrue: head, trueArgs: ir.regs1(less), ifFalse: exit, falseArgs: ir.RegList.create(0))
+	s.b.terminate(head, t: again)
+end 'readThenStepDown'
+
+function readUnderTwo(mutates s FitStart, i ir.Reg, head ir.BlockID, exit ir.BlockID, length ir.Word)
+	let second = s.b.newBlock()
+	readBelowNumber(s, block: head, index: i, length: length)
+	let next = plus(s, block: head, value: i, by: 1)
+	below(s, block: head, value: next, limit: 100, yes: second, no: exit)
+	againBelow(s, block: second, next: next, limit: 40, head: head, exit: exit)
+end 'readUnderTwo'
+
+test 'the passes down give a counter the bound that its test puts to it'
+	for shape in CounterShape.allCases 'shapes'
+		let under = 39 as ir.Word if shape == CounterShape.twoGuards else 99 as ir.Word
+		let limit = 40 as ir.Word if shape == CounterShape.twoGuards else 100 as ir.Word
+		expectProofs("{shape.name} at its limit", removed: 1, shape: function(mutates s FitStart) gives countedRead(s, shape: shape, length: limit))
+		expectProofs("{shape.name} one below it", removed: 0, shape: function(mutates s FitStart) gives countedRead(s, shape: shape, length: under))
+	end 'shapes'
+end 'the passes down give a counter the bound that its test puts to it'
+
+// sumThenRead adds 3 to the index under a check, and reads at the index below the most that such a sum leaves room for: past
+// the check, and where failed says so in the block that it fails to.
+function sumThenRead(mutates s FitStart, failed bool)
+	let failure = s.b.newBlock()
+	let past = s.b.newBlock()
+	let three = fitsKonst(s.b, block: s.entry, value: 3)
+	let sum = s.b.f.newReg(ir.IrKind.kindScalar)
+	s.b.emit(s.entry, i: ir.newBin(sum, op: ir.BinOp.binAdd, left: s.index, right: three, unsigned: true, fail: failure))
+	s.b.terminate(s.entry, t: ir.newJump(past))
+	readBelowNumber(s, block: failure if failed else past, index: s.index, length: -3)
+	returnFrom(s, block: failure)
+	returnFrom(s, block: past)
+end 'sumThenRead'
+
+test 'what a check says holds past it and not where it fails'
+	expectProofs("past the check", removed: 1, shape: function(mutates s FitStart) gives sumThenRead(s, failed: false))
+	expectProofs("where it failed", removed: 0, shape: function(mutates s FitStart) gives sumThenRead(s, failed: true))
+end 'what a check says holds past it and not where it fails'
+
+// guardedRead reads at the index below 8 past guards of the kinds, each of a bound of 7 but the ones that have none.
+function guardedRead(mutates s FitStart, kinds Array with ir.GuardKind)
+	for kind in kinds 'guards'
+		let failure = sumsFailure(s.b)
+		s.b.emit(s.entry, i: ir.newGuard(s.index, kind: kind, bound: 7, fail: failure))
+	end 'guards'
+	readBelowNumber(s, block: s.entry, index: s.index, length: 8)
+	returnFrom(s, block: s.entry)
+end 'guardedRead'
+
+test 'a guard says what its kind reads its operand as'
+	expectProofs("an unsigned guard", removed: 1, shape: function(mutates s FitStart) gives guardedRead(s, kinds: [ir.GuardKind.guardUnsignedAtMost]))
+	expectProofs("a signed guard alone", removed: 0, shape: function(mutates s FitStart) gives guardedRead(s, kinds: [ir.GuardKind.guardSignedAtMost]))
+	expectProofs("a signed guard of a word that is not below 0", removed: 1, shape: function(mutates s FitStart) gives guardedRead(s, kinds: [ir.GuardKind.guardNonNegative, ir.GuardKind.guardSignedAtMost]))
+end 'a guard says what its kind reads its operand as'
+
+// signedOrder reads at the index below the length where a signed comparison says it is, and where tested says so another
+// that it is not below 0.
+function signedOrder(mutates s FitStart, tested bool)
+	let ordered = s.b.newBlock()
+	let read = s.b.newBlock()
+	let exit = s.b.newBlock()
+	let least = fitsKonst(s.b, block: s.entry, value: 0 if tested else -5)
+	let above = fitsCmp(s.b, block: s.entry, op: ir.CmpOp.cmpGe, left: s.index, right: least, unsigned: false)
+	s.b.terminate(s.entry, t: ir.newBranch(above, ifTrue: ordered, ifFalse: exit))
+	let under = fitsCmp(s.b, block: ordered, op: ir.CmpOp.cmpLt, left: s.index, right: s.length, unsigned: false)
+	s.b.terminate(ordered, t: ir.newBranch(under, ifTrue: read, ifFalse: exit))
+	sumsBounds(s.b, block: read, index: s.index, length: s.length)
+	returnFrom(s, block: read)
+	returnFrom(s, block: exit)
+end 'signedOrder'
+
+test 'a signed order bounds an index only where it is not below 0'
+	expectProofs("tested", removed: 1, shape: function(mutates s FitStart) gives signedOrder(s, tested: true))
+	expectProofs("untested", removed: 0, shape: function(mutates s FitStart) gives signedOrder(s, tested: false))
+end 'a signed order bounds an index only where it is not below 0'
+
+// afterJoin reads at the index below 8 in the arm that a branch says so of, and past the join of the two arms.
+function afterJoin(mutates s FitStart)
+	let arm = s.b.newBlock()
+	let join = s.b.newBlock()
+	below(s, block: s.entry, value: s.index, limit: 8, yes: arm, no: join)
+	readBelowNumber(s, block: arm, index: s.index, length: 8)
+	s.b.terminate(arm, t: ir.newJump(join))
+	readBelowNumber(s, block: join, index: s.index, length: 8)
+	returnFrom(s, block: join)
+end 'afterJoin'
+
+// siblingArm reads at the index, which is below a limit, against the length: in one arm of a branch, past a test there that
+// says the limit is at most the length, and in the other, which the walk comes to after it.
+function siblingArm(mutates s FitStart)
+	let bounded = s.b.newBlock()
+	let tests = s.b.newBlock()
+	let says = s.b.newBlock()
+	let silent = s.b.newBlock()
+	let exit = s.b.newBlock()
+	let limit = fitsParam(s.b, block: s.entry, param: 2)
+	fitsBranch(s.b, block: s.entry, op: ir.CmpOp.cmpLt, left: s.index, right: limit, ifTrue: bounded, ifFalse: exit)
+	below(s, block: bounded, value: s.length, limit: 5, yes: silent, no: tests)
+	fitsBranch(s.b, block: tests, op: ir.CmpOp.cmpLe, left: limit, right: s.length, ifTrue: says, ifFalse: exit)
+	for arm in [says, silent] 'arms'
+		sumsBounds(s.b, block: arm, index: s.index, length: s.length)
+		returnFrom(s, block: arm)
+	end 'arms'
+	returnFrom(s, block: exit)
+end 'siblingArm'
+
+function oneTarget(mutates s FitStart)
+	let next = s.b.newBlock()
+	below(s, block: s.entry, value: s.index, limit: 8, yes: next, no: next)
+	readBelowNumber(s, block: next, index: s.index, length: 8)
+	returnFrom(s, block: next)
+end 'oneTarget'
+
+test 'a branch says something only where one edge of it leads'
+	expectProofs("an arm and the join after it", removed: 1, shape: function(mutates s FitStart) gives afterJoin(s))
+	expectProofs("one arm of two", removed: 1, shape: function(mutates s FitStart) gives siblingArm(s))
+	expectProofs("two edges to one block", removed: 0, shape: function(mutates s FitStart) gives oneTarget(s))
+end 'a branch says something only where one edge of it leads'
+
+// UnheldProof is an operation that some branch proved something of, standing where the branch does not lead, as code motion
+// leaves it.
+enum UnheldProof
+	shiftedBy
+	shiftOf
+	product
+	quotient
+end 'UnheldProof'
+
+// besideUnheld reads at the index, or at what a shift by it gives, after the operation that only below another branch is
+// known to have a count below 64, a product of a word or a pair whose quotient fits.
+function besideUnheld(mutates s FitStart, proof UnheldProof)
+	let one = fitsKonst(s.b, block: s.entry, value: 1)
+	let most = fitsKonst(s.b, block: s.entry, value: 2305843009213693952)
+	let r = s.b.f.newReg(ir.IrKind.kindScalar)
+	let shift = proof == UnheldProof.shiftedBy or proof == UnheldProof.shiftOf
+	var x = ir.newBin(r, op: ir.BinOp.binShl if shift else ir.BinOp.binMul if proof == UnheldProof.product else ir.BinOp.binDiv, left: one if shift else s.index, right: s.index if shift else most, unsigned: proof != UnheldProof.quotient, fail: ir.noBlock)
+	if shift then x.flags = x.flags or ir.flagProven
+	if proof == UnheldProof.quotient then x = ir.uncheckedBin(x)
+	s.b.emit(s.entry, i: x)
+	let one64 = plus(s, block: s.entry, value: r, by: -1)
+	readBelowNumber(s, block: s.entry, index: one64 if proof == UnheldProof.shiftOf else s.index, length: -1 if proof == UnheldProof.shiftOf else 2147483648 if proof == UnheldProof.quotient else 64)
+	returnFrom(s, block: s.entry)
+end 'besideUnheld'
+
+test 'an operation with no check, or that a flag says was proved, says nothing of its operands'
+	for proof in UnheldProof.allCases 'proofs'
+		expectProofs(proof.name, removed: 0, shape: function(mutates s FitStart) gives besideUnheld(s, proof: proof))
+	end 'proofs'
+end 'an operation with no check, or that a flag says was proved, says nothing of its operands'
+
+// lessOne reads at the index's low bits less 1, below 7, under a check of the difference where checked says so.
+function lessOne(mutates s FitStart, checked bool)
+	let seven = fitsKonst(s.b, block: s.entry, value: 7)
+	let one = fitsKonst(s.b, block: s.entry, value: 1)
+	let low = fitsBin(s.b, block: s.entry, op: ir.BinOp.binAnd, left: s.index, right: seven)
+	let failure = sumsFailure(s.b) if checked else ir.noBlock
+	let less = s.b.f.newReg(ir.IrKind.kindScalar)
+	s.b.emit(s.entry, i: ir.newBin(less, op: ir.BinOp.binSub, left: low, right: one, unsigned: true, fail: failure))
+	readBelowNumber(s, block: s.entry, index: less, length: 7)
+	returnFrom(s, block: s.entry)
+end 'lessOne'
+
+test 'a difference that may wrap has a range only past its check'
+	expectProofs("checked", removed: 1, shape: function(mutates s FitStart) gives lessOne(s, checked: true))
+	expectProofs("unchecked", removed: 0, shape: function(mutates s FitStart) gives lessOne(s, checked: false))
+end 'a difference that may wrap has a range only past its check'
+
+// LimitPlace is where the limit of a counter is made: above its loop, or in the loop's header, anew in each turn.
+enum LimitPlace
+	above
+	inHeader
+end 'LimitPlace'
+
+// readBelowLimit reads at a counter below a limit of 8 to 15 that each turn tests the next step against. Where the header
+// makes the limit, the counter is below the one of the turn before.
+function readBelowLimit(mutates s FitStart, place LimitPlace)
+	let head = s.b.newBlock()
+	let exit = s.b.newBlock()
+	let i = s.b.blockParam(head, kind: ir.IrKind.kindScalar)
+	let zero = fitsKonst(s.b, block: s.entry, value: 0)
+	let at = s.entry if place == LimitPlace.above else head
+	let word = s.b.f.newReg(ir.IrKind.kindScalar)
+	s.b.emit(at, i: ir.newLoadRaw(word, addr: s.length, width: ir.RawWidth.width64))
+	let seven = fitsKonst(s.b, block: at, value: 7)
+	let low = fitsBin(s.b, block: at, op: ir.BinOp.binAnd, left: word, right: seven)
+	let limit = plus(s, block: at, value: low, by: 8)
+	passCounter(s.b, from: s.entry, head: head, value: zero)
+	sumsBounds(s.b, block: head, index: i, length: limit)
+	let next = plus(s, block: head, value: i, by: 1)
+	let more = fitsCmp(s.b, block: head, op: ir.CmpOp.cmpLt, left: next, right: limit)
+	let again = s.b.branchWith(more, ifTrue: head, trueArgs: ir.regs1(next), ifFalse: exit, falseArgs: ir.RegList.create(0))
+	s.b.terminate(head, t: again)
+	returnFrom(s, block: exit)
+end 'readBelowLimit'
+
+test 'a bound passes into a loop only by a register that the loop does not make anew'
+	expectProofs("a limit above the loop", removed: 1, shape: function(mutates s FitStart) gives readBelowLimit(s, place: LimitPlace.above))
+	expectProofs("a limit of each turn", removed: 0, shape: function(mutates s FitStart) gives readBelowLimit(s, place: LimitPlace.inHeader))
+end 'a bound passes into a loop only by a register that the loop does not make anew'
+
+// EntryShape is how a value reaches the parameter that a read is at, beside the constant 3.
+enum EntryShape
+	small
+	any
+	// unreached is any word, from a block that nothing goes to.
+	unreached
+	// secondResult is the error word of a call, which is no result that a rule reads.
+	secondResult
+end 'EntryShape'
+
+// readParameter reads below 8 at the parameter of a block that two entries of an irreducible loop pass a value to.
+function readParameter(mutates s FitStart, shape EntryShape)
+	let one = s.b.newBlock()
+	let other = s.b.newBlock()
+	let dead = s.b.newBlock()
+	let a = s.b.blockParam(one, kind: ir.IrKind.kindScalar)
+	let c = s.b.blockParam(other, kind: ir.IrKind.kindScalar)
+	let three = fitsKonst(s.b, block: s.entry, value: 3)
+	var given = s.index if shape == EntryShape.any else three
+	if shape == EntryShape.secondResult 'call'
+		given = s.b.f.newReg(ir.IrKind.kindScalar)
+		let start = s.b.f.args.count()
+		s.b.f.args.push(s.length)
+		let result = s.b.f.newReg(ir.IrKind.kindScalar)
+		s.b.emit(s.entry, i: ir.newCallWitness(result, recv: ir.ReceiverConv.receiverLent, slot: 0, argsStart: ir.regOf(start), argsCount: ir.regOf(1), errReg: given, floatResult: false, lends: false, ownedResult: false, fallible: true))
+	end 'call'
+	let both = s.b.branchWith(s.length, ifTrue: one, trueArgs: ir.regs1(three), ifFalse: other, falseArgs: ir.regs1(given))
+	s.b.terminate(s.entry, t: both)
+	readBelowNumber(s, block: one, index: a, length: 8)
+	passCounter(s.b, from: one, head: other, value: a)
+	passCounter(s.b, from: other, head: one, value: c)
+	let word = fitsKonst(s.b, block: dead, value: 100)
+	passCounter(s.b, from: dead, head: one, value: word if shape == EntryShape.unreached else three)
+end 'readParameter'
+
+test 'a parameter is what every edge that something takes gives it'
+	expectProofs("small words", removed: 1, shape: function(mutates s FitStart) gives readParameter(s, shape: EntryShape.small))
+	expectProofs("any word at the other entry of the loop", removed: 0, shape: function(mutates s FitStart) gives readParameter(s, shape: EntryShape.any))
+	expectProofs("a block that nothing goes to", removed: 1, shape: function(mutates s FitStart) gives readParameter(s, shape: EntryShape.unreached))
+	expectProofs("the error of a call", removed: 0, shape: function(mutates s FitStart) gives readParameter(s, shape: EntryShape.secondResult))
+end 'a parameter is what every edge that something takes gives it'
+
+// ReadCount is how many reads or loops a function of the tests of the cost has.
+typealias ReadCount = int(1 to 100000)
+
+// manyReads is n reads at one register, each of a length of its own that a test before it puts at least at the limit of the
+// register, or, where unproven says so, at a length that nothing says anything of.
+function manyReads(n ReadCount, unproven bool) returns ir.IrFunction
+	var s = FitStart.start("manyReads")
+	let exit = s.b.newBlock()
+	returnFrom(s, block: exit)
+	var at = s.b.newBlock()
+	fitsBranch(s.b, block: s.entry, op: ir.CmpOp.cmpLt, left: s.index, right: s.length, ifTrue: at, ifFalse: exit)
+	for i in 0 as Count upto n as Count 'reads'
+		let length = fitsParam(s.b, block: at, param: i + 2)
+		let read = s.b.newBlock()
+		fitsBranch(s.b, block: at, op: ir.CmpOp.cmpLe, left: s.length, right: length, ifTrue: read, ifFalse: read if unproven else exit)
+		sumsBounds(s.b, block: read, index: s.index, length: length)
+		at = read
+	end 'reads'
+	returnFrom(s, block: at)
+	return s.b.finish()
+end 'manyReads'
+
+// nestedReads is n loops, each in the one before, that count up to the length and read at their counters.
+function nestedReads(n ReadCount) returns ir.IrFunction
+	var s = FitStart.start("nestedReads")
+	var after = s.b.newBlock()
+	returnFrom(s, block: after)
+	var from = s.entry
+	for _ in 0 as Count upto n as Count 'loops'
+		let head = s.b.newBlock()
+		let body = s.b.newBlock()
+		let latch = s.b.newBlock()
+		let i = s.b.blockParam(head, kind: ir.IrKind.kindScalar)
+		let zero = fitsKonst(s.b, block: from, value: 0)
+		passCounter(s.b, from: from, head: head, value: zero)
+		fitsBranch(s.b, block: head, op: ir.CmpOp.cmpLt, left: i, right: s.length, ifTrue: body, ifFalse: after)
+		sumsBounds(s.b, block: body, index: i, length: s.length)
+		let next = plus(s, block: latch, value: i, by: 1)
+		passCounter(s.b, from: latch, head: head, value: next)
+		from = body
+		after = latch
+	end 'loops'
+	s.b.terminate(from, t: ir.newJump(after))
+	return s.b.finish()
+end 'nestedReads'
+
+// maxStepGrowth is the most that the steps of four times a function may be of its own.
+let maxStepGrowth = 5 as Count
+
+// expectLinear holds the steps of the analysis on large, four times the function small, to little over four times as many,
+// and the checks it removes to those of proven reads.
+function expectLinear(label String, small ValueRanges, large ValueRanges, proven Count)
+	if small.removed != proven or large.removed / 4 != proven then panic("{label}: {small.removed} and {large.removed} bounds checks went, not {proven} and four times as many")
+	if large.steps / maxStepGrowth > small.steps then panic("{label}: {small.steps} steps, and {large.steps} for four times as much")
+end 'expectLinear'
+
+// rangesOf runs the analysis on f.
+function rangesOf(consumes f ir.IrFunction) returns ValueRanges
+	var g = f
+	return provenIn(g)
+end 'rangesOf'
+
+test 'the steps of the analysis grow as the reads of one register and as the depth of a nest of loops do'
+	expectLinear("proven reads", small: rangesOf(manyReads(500 as ReadCount, unproven: false)), large: rangesOf(manyReads(2000, unproven: false)), proven: 500)
+	expectLinear("unproven reads", small: rangesOf(manyReads(500 as ReadCount, unproven: true)), large: rangesOf(manyReads(2000, unproven: true)), proven: 0)
+	expectLinear("nested loops", small: rangesOf(nestedReads(50)), large: rangesOf(nestedReads(200)), proven: 50)
+end 'the steps of the analysis grow as the reads of one register and as the depth of a nest of loops do'

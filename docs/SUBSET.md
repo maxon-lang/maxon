@@ -290,7 +290,7 @@ and `x.byteLength() - 1` after a guard, or a sum with a byte length, needs no `t
 `if text.endsWith("\n") then text.sliceBytes(0, endPos: text.byteLength() - 1)` needs none either. The requirement is one that takes the width
 of its row (`requiresRoom`, `Width`: argument 0 plus the width at most the count), which a later write of a word reuses.
 Every count and length a door gives lies below 2^62, whatever its type says (`Count` is `int(0 to u64.max)`): a count is of
-elements a buffer holds, a byte at least each, and no 64-bit target addresses 2^62 bytes (`check.maxElementCount`). The
+elements a buffer holds, a byte at least each, and no 64-bit target addresses 2^62 bytes (`ast.maxElementCount`). The
 analysis knows it of the count of a collection it follows as a place, and of the result of every call whose row reads a count
 or a length (`Measure` `count`, or `length` for `String.count()`, `Character.byteLength()` and a view's `count()`), whatever
 the receiver is (`lengthBounded`), so a sum of a length and a small offset, or of two lengths, needs no `try`, as

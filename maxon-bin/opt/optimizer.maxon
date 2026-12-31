@@ -13,19 +13,20 @@
 // folds again each function that got a copy; after the copies into a function, the one read of the place of a receiver
 // that its method cannot grow (receiverplace.maxon); the boxes a function makes only to read and drop made slots
 // (boxes.maxon), and the arrays it makes only to read and write the elements of, frame areas (arrayframes.maxon);
-// then on each function the if-conversion of conditional updates
-// (select.maxon), the split of its element accesses into the read of the array's buffer and the access at the index
-// (buffers.maxon), loop rotation (rotate.maxon), the unrolling of loops that run a constant number of times (unroll.maxon), loop-invariant code motion (licm.maxon), which finds a preheader on the
-// guard that rotation leaves, common subexpression elimination
-// (cse.maxon), which merges what moved out of a loop with what was computed before it, jump threading and the fold again
-// where a join is left with an edge that gives its branch a constant condition, the elements of arrays kept in slots
-// across loops (elements.maxon), which needs the one buffer and the addresses that the two before leave, switch lowering
-// (switches.maxon), which needs the loads that the tests of a chain make merged into one register, copy elision
-// (copies.maxon), which needs the reads of one place merged to see that a copy of it is a move, and last the sinking of
-// comparisons to the branches that read them (compares.maxon), which undoes for them what motion and elimination did, and
+// then on each function the if-conversion of conditional updates (select.maxon), jump threading where a copy left a join
+// that an edge decides, the split of its element accesses into the read of the array's buffer and the access at the index
+// (buffers.maxon), loop rotation (rotate.maxon), the unrolling of loops that run a constant number of times (unroll.maxon),
+// loop-invariant code motion (licm.maxon), which finds a preheader on the guard that rotation leaves, common subexpression
+// elimination (cse.maxon), which merges what moved out of a loop with what was computed before it, the removal of the bounds
+// checks that the ranges of the values decide (valueranges.maxon), which needs one register for each length, jump threading
+// and the fold again where a join is left with an edge that gives its branch a constant condition, the elements of arrays
+// kept in slots across loops (elements.maxon), which needs the one buffer and the addresses that the two before leave,
+// switch lowering (switches.maxon), which needs the loads that the tests of a chain make merged into one register, copy
+// elision (copies.maxon), which needs the reads of one place merged to see that a copy of it is a move, and last the sinking
+// of comparisons to the branches that read them (compares.maxon), which undoes for them what motion and elimination did, and
 // runs after every pass that would merge the copies again. Code motion, elimination and the sinking record each value they
-// make live where the program did not hold it (ir.IrFunction.lengthened), which register allocation reloads in a loop
-// that has no room for it.
+// make live where the program did not hold it (ir.IrFunction.lengthened), which register allocation reloads in a loop that
+// has no room for it.
 
 // OptPhase is a part of the lower stage that --timings times on its own.
 export enum OptPhase
@@ -61,6 +62,8 @@ export enum OptPhase
 	unrolling
 	licm
 	cse
+	// ranges is what the values can be, and the bounds checks that it removes (valueranges.maxon).
+	ranges
 	// elements is the elements of arrays kept in slots across loops (elements.maxon), with the SSA construction and the fold
 	// it calls for.
 	elements
@@ -107,6 +110,7 @@ export type Optimizer
 	export var unroller as Unroller
 	export var licm as Licm
 	export var cse as Cse
+	var ranges as ValueRanges
 	export var elements as ElementSlots
 	export var copies as Copies
 	var compares as CompareSinking
@@ -140,7 +144,7 @@ export type Optimizer
 
 	// new is the passes of a build for arch, which verifies what they leave where it says so.
 	export static function new(verifies bool, arch ast.TargetArch) returns Optimizer
-		return Optimizer{ssa: Ssa.new(), fold: Fold.new(arch), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), receivers: ReceiverPlaces.new(), boxes: BoxSlots.new(), splitDebug: SplitDebug.new(), joins: BoxJoins.new(), frames: ArrayFrames.new(), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(arch), cse: Cse.new(arch), elements: ElementSlots.new(), copies: Copies.new(), compares: CompareSinking.new(), carries: CarryPairs.new(), sanitizer: Sanitizer.new(), layout: FrameLayout.new(), trim: ir.BodyTrim.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), lone: ir.LoneJumps.new(), analysis: Analysis.new(), facts: LoopFacts.new(), verifies: verifies, ownership: OwnershipCheck.new(), debugFlow: ir.Flow.new(), readGuards: ReadGuards.new(), keptFailures: KeptFailures.new(), clock: table.PhaseClock.off(), shares: table.Shares.make(table.ForcedSharing.asWorthwhile)}
+		return Optimizer{ssa: Ssa.new(), fold: Fold.new(arch), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), receivers: ReceiverPlaces.new(), boxes: BoxSlots.new(), splitDebug: SplitDebug.new(), joins: BoxJoins.new(), frames: ArrayFrames.new(), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(arch), cse: Cse.new(arch), ranges: ValueRanges.new(), elements: ElementSlots.new(), copies: Copies.new(), compares: CompareSinking.new(), carries: CarryPairs.new(), sanitizer: Sanitizer.new(), layout: FrameLayout.new(), trim: ir.BodyTrim.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), lone: ir.LoneJumps.new(), analysis: Analysis.new(), facts: LoopFacts.new(), verifies: verifies, ownership: OwnershipCheck.new(), debugFlow: ir.Flow.new(), readGuards: ReadGuards.new(), keptFailures: KeptFailures.new(), clock: table.PhaseClock.off(), shares: table.Shares.make(table.ForcedSharing.asWorthwhile)}
 	end 'new'
 
 	// looks are what the inline of the module asked of the functions it calls.
@@ -327,7 +331,19 @@ function splitAccesses(mutates o Optimizer, mutates f ir.IrFunction)
 	end 'displaced'
 end 'splitAccesses'
 
-// mergeCommon merges what f computes twice (cse.maxon), whose dominators and loop facts o.analysis and o.facts hold.
+// removeProvenBounds removes the bounds checks of f that the ranges of its values decide (valueranges.maxon). It follows common
+// subexpression elimination, which leaves o.analysis as f was before it and makes one register of the lengths and the masks that
+// a proof compares.
+function removeProvenBounds(mutates o Optimizer, mutates f ir.IrFunction)
+	if holdsOp(f, op: ir.Opcode.opBounds) 'asked'
+		if o.cse.editor.changed then o.analysis.dominators(f)
+		if o.ranges.prove(f, analysis: o.analysis) then o.checked(f, phase: OptPhase.ranges)
+	end 'asked'
+	o.lap(OptPhase.ranges)
+end 'removeProvenBounds'
+
+// mergeCommon merges what f computes twice (cse.maxon), whose dominators and loop facts o.analysis and o.facts hold, and
+// removes the bounds checks that can then be proven never to fail.
 // writes says to write the numbers that known conditions are, which the measure of a copy leaves out: a constant counts
 // as an operation of the copy's size, and one written here lets a comparison fuse, which makes the code smaller. A run
 // that writes is refine's, ahead of the elements pass.
@@ -335,6 +351,7 @@ function mergeCommon(mutates o Optimizer, mutates f ir.IrFunction, writes bool)
 	let decidedBefore = o.cse.decided
 	o.cse.eliminate(f, analysis: o.analysis, facts: o.facts, writes: writes)
 	o.checked(f, phase: OptPhase.cse)
+	removeProvenBounds(o, f: f)
 	// A test that a proven index decided leaves a join of constants and a branch on it, which the fold removes.
 	if o.cse.decided != decidedBefore then threadAndFold(o, f: f, raises: true, keepsPreheaders: writes)
 end 'mergeCommon'
@@ -389,6 +406,9 @@ function refine(mutates o Optimizer, mutates f ir.IrFunction, tt ast.TypeSlot, t
 		end 'failures'
 	end 'converted'
 	o.lap(OptPhase.conversion)
+	// An inlined `a and b` that a branch tests is a join until its edges are threaded, and what b says or computes dominates nothing
+	// behind the test: no length read there would be the one that elimination and the ranges find in b.
+	if o.threader.hasConstantJoin(f) then threadAndFold(o, f: f, raises: true, keepsPreheaders: true)
 	splitAccesses(o, f: f)
 	o.facts.find(f, flow: o.analysis.flow)
 	o.lap(OptPhase.analyses)

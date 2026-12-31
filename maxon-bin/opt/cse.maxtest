@@ -4,9 +4,9 @@
 // says that x + c does not wrap for c from 0 to C, which takes the check off such a sum and, on a branch that says x + C is at
 // most a length, proves x below it by C.
 
-function fitsCmp(mutates b ir.Builder, block ir.BlockID, op ir.CmpOp, left ir.Reg, right ir.Reg) returns ir.Reg
+function fitsCmp(mutates b ir.Builder, block ir.BlockID, op ir.CmpOp, left ir.Reg, right ir.Reg, unsigned bool = true) returns ir.Reg
 	let r = b.f.newReg(ir.IrKind.kindScalar)
-	b.emit(block, i: ir.newCmp(r, op: op, left: left, right: right, unsigned: true))
+	b.emit(block, i: ir.newCmp(r, op: op, left: left, right: right, unsigned: unsigned))
 	return r
 end 'fitsCmp'
 
@@ -579,3 +579,13 @@ test 'two equal vector values stay separate across a call and merge with no call
 	let withoutCall = vectorFromWordsCount(false)
 	if withoutCall != 1 then panic("with no call between them: {withoutCall} opVecFromWords, want 1")
 end 'two equal vector values stay separate across a call and merge with no call between them'
+
+test 'a branch back to the entry says nothing of its condition there, which the function starts at too'
+	var s = FitStart.start("entryLoop")
+	let exit = s.b.newBlock()
+	fitsBranch(s.b, block: s.entry, op: ir.CmpOp.cmpLt, left: s.index, right: s.length, ifTrue: s.entry, ifFalse: exit)
+	s.b.terminate(exit, t: ir.newRet(s.index))
+	var f = s.b.finish()
+	_ = eliminated(f)
+	if f.blockAt(0).term.kind != ir.TermKind.termBranch then panic("the loop never ends")
+end 'a branch back to the entry says nothing of its condition there, which the function starts at too'
