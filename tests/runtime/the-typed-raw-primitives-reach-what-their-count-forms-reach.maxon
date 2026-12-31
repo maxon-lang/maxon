@@ -1,0 +1,244 @@
+// The typed raw primitives, on __Address, __TaggedAddress and __Code, read and write what their names say and what the
+// Count forms do: numbers of each width at an address and an offset, addresses, tagged references and code references at an
+// offset and at an index of a run, their ordered and atomic steps, the arithmetic and tags of addresses, the addresses of
+// locals, globals and Strings' bytes, and calls of code references with words and addresses.
+//> every typed primitive reached what it named
+
+let testRoomBytes = 512 as Count
+
+// The parts of the room, apart enough that no step of one reaches another.
+let testNumbersAt = 0 as Count
+
+let testAddressesAt = 64 as Count
+
+let testTaggedAt = 128 as Count
+
+let testCodesAt = 192 as Count
+
+let testStringAt = 256 as Count
+
+let testVectorAt = 320 as Count
+
+let testTag = 5 as Count
+
+// The first number past what a pointer of 32 bits holds.
+let testPastPointers = 4294967296 as Count
+
+let testLongText = "a text of more bytes than a String holds in its two words"
+
+function testHolds(held bool, what String)
+	if not held then panic("{what} reached something else")
+end 'testHolds'
+
+function testDoubled(n Count) returns Count
+	return __Raw.wrappingAdd(n, right: n)
+end 'testDoubled'
+
+function testWordAt(at __Address) returns Count
+	return __Raw.loadWordAt(at, offset: 0)
+end 'testWordAt'
+
+function testSum(left Count, at __Address, right Count) returns Count
+	return __Raw.wrappingAdd(left, right: __Raw.wrappingAdd(__Raw.loadWordAt(at, offset: 0), right: right))
+end 'testSum'
+
+function testPast(at __Address, bytes Count) returns __Address
+	return __Raw.displace(at, bytes: bytes)
+end 'testPast'
+
+function testNumbers(room __Address)
+	let at = __Raw.displace(room, bytes: testNumbersAt)
+	__Raw.storeByteAt(at, offset: 0, value: 200)
+	__Raw.storeWord16At(at, offset: 2, value: 65535)
+	__Raw.storeWord32At(at, offset: 4, value: 4000000000)
+	__Raw.storeWordAt(at, offset: 8, value: 5000000000)
+	testHolds(__Raw.loadByteAt(at, offset: 0) == 200, what: "loadByteAt")
+	testHolds(__Raw.loadWord16At(at, offset: 2) == 65535, what: "loadWord16At")
+	testHolds(__Raw.loadWord32At(at, offset: 4) == 4000000000, what: "loadWord32At")
+	testHolds(__Raw.loadWordAt(at, offset: 8) == 5000000000, what: "loadWordAt")
+	testHolds(__Raw.loadWord(__Raw.addressBits(at), offset: 8) == 5000000000, what: "loadWord of the address's bits")
+	__Raw.storeReleaseAt(at, offset: 16, value: 7)
+	testHolds(__Raw.loadAcquireAt(at, offset: 16) == 7, what: "loadAcquireAt")
+	testHolds(__Raw.atomicAddAt(at, offset: 16, value: 2) == 7, what: "atomicAddAt")
+	testHolds(__Raw.atomicExchangeAt(at, offset: 16, value: 12) == 9, what: "atomicExchangeAt")
+	testHolds(__Raw.compareExchangeAt(at, offset: 16, expected: 11, desired: 20) == 12, what: "compareExchangeAt of another word")
+	testHolds(__Raw.compareExchangeAt(at, offset: 16, expected: 12, desired: 20) == 12, what: "compareExchangeAt")
+	testHolds(__Raw.loadWordAt(at, offset: 16) == 20, what: "the word compareExchangeAt left")
+	__Raw.copyBytesAt(at, target: __Raw.displace(at, bytes: 32), count: 16)
+	testHolds(__Raw.loadWordAt(at, offset: 40) == 5000000000, what: "copyBytesAt")
+end 'testNumbers'
+
+function testAddressSlots(room __Address)
+	let at = __Raw.displace(room, bytes: testAddressesAt)
+	let first = __Raw.displace(room, bytes: 8)
+	let second = __Raw.displace(room, bytes: 16)
+	testHolds(__Raw.loadAddress(at, offset: 0) == __Raw.nullAddress(), what: "the null address of zeroed room")
+	__Raw.storeAddress(at, offset: 0, value: first)
+	testHolds(__Raw.loadAddress(at, offset: 0) == first, what: "loadAddress")
+	__Raw.storeAddressRelease(at, offset: 0, value: second)
+	testHolds(__Raw.loadAddressAcquire(at, offset: 0) == second, what: "loadAddressAcquire")
+	testHolds(__Raw.compareExchangeAddress(at, offset: 0, expected: first, desired: room) == second, what: "compareExchangeAddress of another address")
+	testHolds(__Raw.compareExchangeAddress(at, offset: 0, expected: second, desired: first) == second, what: "compareExchangeAddress")
+	testHolds(__Raw.atomicExchangeAddress(at, offset: 0, value: room) == first, what: "atomicExchangeAddress")
+	testHolds(__Raw.atomicAddAddress(at, offset: 0, bytes: 24) == room, what: "atomicAddAddress")
+	testHolds(__Raw.loadAddress(at, offset: 0) == __Raw.displace(room, bytes: 24), what: "the address atomicAddAddress left")
+end 'testAddressSlots'
+
+function testAddressRun(room __Address)
+	let run = __Raw.displace(room, bytes: testAddressesAt + 8)
+	let first = __Raw.displace(room, bytes: 8)
+	let second = __Raw.displace(room, bytes: 16)
+	let third = __Raw.displace(room, bytes: 24)
+	__Raw.storeAddressElement(run, index: 0, value: first)
+	__Raw.storeAddressElement(run, index: 2, value: third)
+	__Raw.storeAddressElementRelease(run, index: 1, value: second)
+	testHolds(__Raw.loadAddressElement(run, index: 0) == first, what: "loadAddressElement of the first")
+	testHolds(__Raw.loadAddressElementAcquire(run, index: 1) == second, what: "loadAddressElementAcquire")
+	testHolds(__Raw.loadAddressElement(run, index: 2) == third, what: "loadAddressElement of the third")
+	testHolds(__Raw.compareExchangeAddressElement(run, index: 1, expected: second, desired: room) == second, what: "compareExchangeAddressElement")
+	testHolds(__Raw.atomicExchangeAddressElement(run, index: 1, value: first) == room, what: "atomicExchangeAddressElement")
+	testHolds(__Raw.atomicAddAddressElement(run, index: 1, bytes: 8) == first, what: "atomicAddAddressElement")
+	testHolds(__Raw.loadAddressElement(run, index: 1) == second, what: "the element atomicAddAddressElement left")
+	testHolds(__Raw.loadAddressElement(run, index: 0) == first and __Raw.loadAddressElement(run, index: 2) == third, what: "the neighbours of an element")
+end 'testAddressRun'
+
+function testTags(room __Address)
+	let tagged = __Raw.tagAddress(room, tag: testTag)
+	testHolds(__Raw.tagBits(tagged) == testTag, what: "tagBits")
+	testHolds(__Raw.untagAddress(tagged, tag: testTag) == room, what: "untagAddress")
+	testHolds(__Raw.untaggedAddress(tagged) == room, what: "untaggedAddress")
+	testHolds(tagged != __Raw.nullTagged(), what: "nullTagged")
+	let at = __Raw.displace(room, bytes: testTaggedAt)
+	let other = __Raw.tagAddress(room, tag: 1)
+	__Raw.storeTagged(at, offset: 0, value: tagged)
+	testHolds(__Raw.loadTagged(at, offset: 0) == tagged, what: "loadTagged")
+	__Raw.storeTaggedRelease(at, offset: 0, value: other)
+	testHolds(__Raw.loadTaggedAcquire(at, offset: 0) == other, what: "loadTaggedAcquire")
+	testHolds(__Raw.compareExchangeTagged(at, offset: 0, expected: other, desired: tagged) == other, what: "compareExchangeTagged")
+	testHolds(__Raw.atomicExchangeTagged(at, offset: 0, value: other) == tagged, what: "atomicExchangeTagged")
+	let run = __Raw.displace(at, bytes: 8)
+	__Raw.storeTaggedElement(run, index: 1, value: tagged)
+	__Raw.storeTaggedElementRelease(run, index: 2, value: other)
+	testHolds(__Raw.loadTaggedElement(run, index: 1) == tagged, what: "loadTaggedElement")
+	testHolds(__Raw.loadTaggedElementAcquire(run, index: 2) == other, what: "loadTaggedElementAcquire")
+	testHolds(__Raw.compareExchangeTaggedElement(run, index: 1, expected: tagged, desired: other) == tagged, what: "compareExchangeTaggedElement")
+	testHolds(__Raw.atomicExchangeTaggedElement(run, index: 1, value: tagged) == other, what: "atomicExchangeTaggedElement")
+	testHolds(__Raw.loadTaggedElement(run, index: 0) == __Raw.nullTagged(), what: "the neighbour of a tagged element")
+end 'testTags'
+
+function testCodes(room __Address)
+	let doubled = __Raw.codeOf("testDoubled")
+	let wordAt = __Raw.codeOf("testWordAt")
+	testHolds(doubled != wordAt and doubled != __Raw.nullCode(), what: "codeOf")
+	let at = __Raw.displace(room, bytes: testCodesAt)
+	__Raw.storeCode(at, offset: 0, value: doubled)
+	testHolds(__Raw.invoke1(__Raw.loadCode(at, offset: 0), arg1: 21) == 42, what: "invoke1")
+	__Raw.storeCodeRelease(at, offset: 0, value: wordAt)
+	testHolds(__Raw.loadCodeAcquire(at, offset: 0) == wordAt, what: "loadCodeAcquire")
+	testHolds(__Raw.compareExchangeCode(at, offset: 0, expected: wordAt, desired: doubled) == wordAt, what: "compareExchangeCode")
+	testHolds(__Raw.atomicExchangeCode(at, offset: 0, value: wordAt) == doubled, what: "atomicExchangeCode")
+	let run = __Raw.displace(at, bytes: 8)
+	__Raw.storeCodeElement(run, index: 1, value: doubled)
+	__Raw.storeCodeElementRelease(run, index: 2, value: wordAt)
+	testHolds(__Raw.loadCodeElement(run, index: 1) == doubled, what: "loadCodeElement")
+	testHolds(__Raw.loadCodeElementAcquire(run, index: 2) == wordAt, what: "loadCodeElementAcquire")
+	testHolds(__Raw.compareExchangeCodeElement(run, index: 1, expected: doubled, desired: wordAt) == doubled, what: "compareExchangeCodeElement")
+	testHolds(__Raw.atomicExchangeCodeElement(run, index: 1, value: doubled) == wordAt, what: "atomicExchangeCodeElement")
+	testHolds(__Raw.loadCodeElement(run, index: 0) == __Raw.nullCode(), what: "the neighbour of a code element")
+	__Raw.storeWordAt(room, offset: testNumbersAt + 8, value: 30)
+	let held = __Raw.displace(room, bytes: testNumbersAt + 8)
+	testHolds(__Raw.invoke1(wordAt, arg1: held) == 30, what: "invoke1 with an address")
+	testHolds(__Raw.invoke3(__Raw.codeOf("testSum"), arg1: 1, arg2: held, arg3: 2) == 33, what: "invoke3")
+	testHolds(__Raw.invokeForAddress2(__Raw.codeOf("testPast"), arg1: room, arg2: 8) == __Raw.displace(room, bytes: 8), what: "invokeForAddress2")
+end 'testCodes'
+
+function testArithmetic(room __Address)
+	let past = __Raw.displace(room, bytes: 40)
+	testHolds(room < past and past > room and room <= room and past >= room and room != past, what: "the order of addresses")
+	testHolds(__Raw.addressDistance(past, low: room) == 40, what: "addressDistance")
+	testHolds(__Raw.displaceBack(past, bytes: 40) == room, what: "displaceBack")
+	testHolds(__Raw.addressFromBits(__Raw.addressBits(room)) == room, what: "addressFromBits of an address's bits")
+	testHolds(__Raw.addressBits(__Raw.nullAddress()) == 0, what: "the bits of the null address")
+end 'testArithmetic'
+
+function testLocals(room __Address)
+	var number = 0 as Count
+	__Raw.storeWordAt(__Raw.localAddress(number), offset: 0, value: 31)
+	testHolds(number == 31, what: "localAddress of a Count")
+	var held = __Raw.nullAddress()
+	__Raw.storeAddress(__Raw.localAddress(held), offset: 0, value: room)
+	testHolds(held == room, what: "localAddress of an address")
+	var code = __Raw.nullCode()
+	__Raw.storeCode(__Raw.localAddress(code), offset: 0, value: __Raw.codeOf("testDoubled"))
+	testHolds(__Raw.invoke1(code, arg1: 4) == 8, what: "localAddress of a code reference")
+end 'testLocals'
+
+function testGlobals()
+	testHolds(__Raw.addressBits(__Raw.stdoutSlot()) == __Raw.stdoutAddress(), what: "stdoutSlot")
+	testHolds(__Raw.addressBits(__Raw.stderrSlot()) == __Raw.stderrAddress(), what: "stderrSlot")
+	testHolds(__Raw.addressBits(__Raw.stdinSlot()) == __Raw.stdinAddress(), what: "stdinSlot")
+	testHolds(__Raw.addressBits(__Raw.emptyArray()) == __Raw.emptyArrayAddress(), what: "emptyArray")
+	testHolds(__Raw.addressBits(__Raw.hashState()) == __Raw.hashStateAddress(), what: "hashState")
+	testHolds(__Raw.addressBits(__Raw.cpuFeatures()) == __Raw.cpuFeaturesAddress(), what: "cpuFeatures")
+	testHolds(__Raw.addressBits(__Raw.threadContextRecord()) == __Raw.threadContext(), what: "threadContextRecord")
+	testHolds(__Raw.addressBits(__Raw.fatalBegun()) == __Raw.fatalBegunAddress(), what: "fatalBegun")
+	testHolds(__Raw.addressBits(__Raw.mainContext()) == __Raw.mainContextAddress(), what: "mainContext")
+end 'testGlobals'
+
+function testStrings(room __Address)
+	let bytes = __Raw.stringBytesAddress(testLongText)
+	testHolds(__Raw.addressBits(bytes) == __Raw.stringBytes(testLongText), what: "stringBytesAddress")
+	testHolds(__Raw.stringHeldAddress(testLongText) == bytes, what: "stringHeldAddress")
+	testHolds(__Raw.stringOfHeldWords(bytes, second: __Raw.stringSecondWord(testLongText)) == testLongText, what: "stringOfHeldWords")
+	let length = __Raw.stringLength(testLongText)
+	let unused = __Raw.stringRoomAddress(length)
+	__Raw.freeStringRoomAt(unused)
+	let copy = __Raw.stringRoomAddress(length)
+	__Raw.copyBytesAt(bytes, target: copy, count: length)
+	let owned = __Raw.stringOfAddress(copy, length: length, ascii: true)
+	testHolds(owned == testLongText, what: "stringOfAddress")
+	__Raw.storeStringAt(room, offset: testStringAt, bytes: bytes, length: length, ascii: true)
+	testHolds(__Raw.heldStringBytes(room, offset: testStringAt) == bytes, what: "heldStringBytes")
+	testHolds(__Raw.heldStringLength(room, offset: testStringAt) == length, what: "heldStringLength")
+end 'testStrings'
+
+function testVectors(room __Address)
+	__Raw.vectorStoreAt(room, offset: testVectorAt, value: __Raw.vectorOfWords(3, high: 4))
+	let held = __Raw.vectorLoadAt(room, offset: testVectorAt)
+	testHolds(__Raw.vectorWord(held, lane: 0) == 3 and __Raw.vectorWord(held, lane: 1) == 4, what: "vectorLoadAt and vectorStoreAt")
+end 'testVectors'
+
+#if os(Wasi)
+	// The host writes the time of day where the address it is given says.
+	function testHostCall()
+		let area = __Raw.frameBufferWipedAt(16)
+		_ = __Raw.importCall1("wasi:clocks/wall-clock@0.2.6#now", arg1: area)
+		testHolds(__Raw.loadWordAt(area, offset: 0) != 0, what: "importCall1 with an address")
+		testHolds(__Raw.loadAddressAcquire(__Raw.processStart(), offset: 0) == __Raw.loadAddress(__Raw.processStart(), offset: 0), what: "processStart")
+	end 'testHostCall'
+#else
+	function testHostCall()
+		testHolds(__Raw.codeStart() < __Raw.codeEnd(), what: "codeStart and codeEnd")
+		testHolds(__Raw.addressBits(__Raw.addressFromBits(testPastPointers)) == testPastPointers, what: "addressFromBits of a number past 32 bits")
+	end 'testHostCall'
+#endif
+
+function main() returns ExitCode
+	let room = __Raw.frameBufferAt(testRoomBytes)
+	for i in 0 upto testRoomBytes / 8 'zeroing'
+		__Raw.storeWordAt(room, offset: __Raw.wrappingAdd(0, right: i * 8), value: 0)
+	end 'zeroing'
+	testNumbers(room)
+	testAddressSlots(room)
+	testAddressRun(room)
+	testTags(room)
+	testCodes(room)
+	testArithmetic(room)
+	testLocals(room)
+	testGlobals()
+	testStrings(room)
+	testVectors(room)
+	testHostCall()
+	print("every typed primitive reached what it named\n")
+	return 0
+end 'main'

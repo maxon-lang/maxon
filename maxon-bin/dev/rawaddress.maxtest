@@ -1,0 +1,35 @@
+// The interpreter makes the test that __Raw.addressFromBits makes where a target's pointers are narrower than a word, on the
+// code lowered for that target.
+
+// trapProgram is a test of the runtime that makes the last address of 32 bits and then asks for the first number past them.
+let trapProgram = "tests/runtime/a-number-past-a-pointer-of-32-bits-becomes-no-address.maxon"
+
+// interpretedFor is the run of the interpreter over trapProgram compiled for target, whose calls of the runtime the
+// interpreter answers itself.
+function interpretedFor(target ast.Target) returns dev.interp.Outcome
+	var made = driver.TestDirectory.make("raw-address", of: target.name())
+	let given = made.process.options(project.findHome(), cache: driver.TestCache.cold)
+	let shared = driver.prepareCachedRuntime(target, cacheDir: given.cacheDir, sharesLibrary: false, verifies: true, tier: diag.CodeTier.build, switches: ast.RuntimeSwitches.none(), given: given)
+	var options = driver.testOptions(shared.blankOptions())
+	options.keepsLowered = true
+	// A test of the runtime compiles with the runtime, whose typing it reads, and not on the build of a program.
+	options.keepsTyping = true
+	var errs = diag.ErrorList.create(0)
+	let compiled = driver.compileOn(shared, source: driver.ProgramSource.runtimeTest(driver.treeAt(trapProgram)), output: driver.stagedExecutable(made.path, name: "trap", target: target), options: options, errs: errs, alone: true)
+	if errs.count() > 0 then panic("raw address: {trapProgram} does not compile for {target.name()}: {driver.joinErrors(errs)}")
+	let out = dev.interp.run(compiled.p, modules: compiled.generated.modules, entry: try compiled.generated.entry.target() otherwise panic("raw address: {trapProgram} has no entry"), stepLimit: dev.interp.defaultStepLimit, seed: 0, wantFrees: false, races: false, stdin: "", hash: dev.interp.HashPinning.drawn)
+	made.ended()
+	return out
+end 'interpretedFor'
+
+test 'the interpreter traps a number past the pointers of wasm32 becoming an address'
+	let out = interpretedFor(driver.targetOrPanic("wasm32-wasi"))
+	table.assertEqStr(out.stdout, expected: "the last address is 4294967295\n", label: "what wasm32 prints before the trap")
+	if not out.stderr.contains("panic: an address past what the target's pointers hold") then panic("raw address: wasm32 ended otherwise: {out.stderr}")
+end 'the interpreter traps a number past the pointers of wasm32 becoming an address'
+
+test 'the interpreter makes an address of a number past 32 bits for a target of 64 bits'
+	let out = interpretedFor(driver.hostTarget())
+	table.assertEqStr(out.stdout, expected: "the last address is 4294967295\na number past the pointers is the address 4294967296\n", label: "what a target of 64 bits prints")
+	table.assertEqStr(out.stderr, expected: "", label: "what a target of 64 bits reports")
+end 'the interpreter makes an address of a number past 32 bits for a target of 64 bits'

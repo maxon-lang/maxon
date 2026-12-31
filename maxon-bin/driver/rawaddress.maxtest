@@ -1,0 +1,68 @@
+// The typed raw primitives take the width of an address from the layout that the code of a build keeps addresses in: a word
+// today, the target's pointer under the narrow layout, where an indexed access strides the same width. A number's access
+// keeps its own.
+
+// widthSource is a test of the runtime whose functions make one access each. Their code is taken, so each stays a function of
+// its own.
+let widthSource = "function testLoad(at __Address) returns __Address\n\treturn __Raw.loadAddress(at, offset: 0)\nend 'testLoad'\n\nfunction testElement(run __Address, index Count) returns __Address\n\treturn __Raw.loadAddressElement(run, index: index)\nend 'testElement'\n\nfunction testStore(run __Address, index Count, value __Address)\n\t__Raw.storeAddressElement(run, index: index, value: value)\nend 'testStore'\n\nfunction testNumber(at __Address) returns Count\n\treturn __Raw.loadWordAt(at, offset: 0)\nend 'testNumber'\n\nfunction main() returns ExitCode\n\t_ = __Raw.codeOf(\"testLoad\")\n\t_ = __Raw.codeOf(\"testElement\")\n\t_ = __Raw.codeOf(\"testStore\")\n\t_ = __Raw.codeOf(\"testNumber\")\n\treturn 0\nend 'main'\n"
+
+// opsOf are the instructions of the function named name of widthSource compiled for wasm32-wasi in the layout purpose, each
+// with its registers left out.
+function opsOf(functions IrFunctionTexts, name String) returns String
+	for f in functions 'functions'
+		if f.name != name then continue 'functions'
+		var ops = StringArray.create(0)
+		for line in f.lines 'lines'
+			let op = opWord(line)
+			if op.startsWith("load") or op.startsWith("store") or op == "const" or op.startsWith("mul") or op.startsWith("shl") then ops.push(op.clone() if op != "const" else constantOf(line))
+		end 'lines'
+		return ops.joined(separator: " ")
+	end 'functions'
+	panic("raw address: the IR text has no function {name}")
+end 'opsOf'
+
+// rawBodyOf is the text of the body of the function named name.
+function rawBodyOf(functions IrFunctionTexts, name String) returns String
+	for f in functions 'functions'
+		if f.name == name then return f.lines.joined(separator: newlineText)
+	end 'functions'
+	panic("raw address: the IR text has no function {name}")
+end 'rawBodyOf'
+
+function constantOf(line String) returns String
+	let start = opStart(line)
+	return line.sliceBytes(start, endPos: line.byteLength()).trim().clone()
+end 'constantOf'
+
+function probedFor(made TestDirectory, purpose ast.LayoutPurpose) returns IrFunctionTexts
+	var switches = ast.RuntimeSwitches.none()
+	switches.emittedLayout = purpose
+	let compiled = switchedProbe(made, name: "widths-{purpose.name}", source: widthSource, switches: switches, what: "raw address", target: targetOrPanic("wasm32-wasi"))
+	return irFunctionTexts(compiled.generated.irText)
+end 'probedFor'
+
+test 'an address is loaded and strided in a word today and in the pointer of wasm32 under the narrow layout'
+	var made = TestDirectory.make("raw-address", of: "widths")
+	let emitted = probedFor(made, purpose: ast.LayoutPurpose.numeric)
+	let narrow = probedFor(made, purpose: ast.LayoutPurpose.proposed)
+	made.ended()
+	var found = StringArray.create(0)
+	for name in ["testLoad", "testElement", "testStore", "testNumber"] 'functions'
+		found.push("{name}: {opsOf(emitted, name: name)} | {opsOf(narrow, name: name)}")
+	end 'functions'
+	// An index is scaled by a shift of the bytes of an element, 3 of a word and 2 of a pointer of 32 bits, and a store gives 0.
+	let expected = "testLoad: loadraw.64 | loadraw.32\ntestElement: const 3 shl loadraw.64 | const 2 shl loadraw.32\ntestStore: const 3 shl storeraw.64 const 0 | const 2 shl storeraw.32 const 0\ntestNumber: loadraw.64 | loadraw.64"
+	table.assertEqStr(found.joined(separator: "\n"), expected: expected, label: "the accesses in the emitted layout and in the narrow one")
+end 'an address is loaded and strided in a word today and in the pointer of wasm32 under the narrow layout'
+
+// rawPairSource is a test of the runtime that makes each step once with typed words and once with numbers.
+let rawPairSource = "function testTypedNumber(at __Address) returns Count\n\treturn __Raw.loadWordAt(at, offset: 8)\nend 'testTypedNumber'\n\nfunction testCountNumber(at Count) returns Count\n\treturn __Raw.loadWord(at, offset: 8)\nend 'testCountNumber'\n\nfunction testTypedLoad(at __Address) returns __Address\n\treturn __Raw.loadAddress(at, offset: 8)\nend 'testTypedLoad'\n\nfunction testCountLoad(at Count) returns Count\n\treturn __Raw.loadWord(at, offset: 8)\nend 'testCountLoad'\n\nfunction testTypedExchange(at __Address, a __TaggedAddress, b __TaggedAddress) returns __TaggedAddress\n\treturn __Raw.compareExchangeTagged(at, offset: 0, expected: a, desired: b)\nend 'testTypedExchange'\n\nfunction testCountExchange(at Count, a Count, b Count) returns Count\n\treturn __Raw.compareExchange(at, offset: 0, expected: a, desired: b)\nend 'testCountExchange'\n\nfunction testTypedRelease(at __Address, a __Code)\n\t__Raw.storeCodeRelease(at, offset: 0, value: a)\nend 'testTypedRelease'\n\nfunction testCountRelease(at Count, a Count)\n\t__Raw.storeRelease(at, offset: 0, value: a)\nend 'testCountRelease'\n\nfunction testTypedPast(at __Address) returns __Address\n\treturn __Raw.displace(at, bytes: 24)\nend 'testTypedPast'\n\nfunction testCountPast(at Count) returns Count\n\treturn __Raw.wrappingAdd(at, right: 24)\nend 'testCountPast'\n\nfunction testTypedBelow(at __Address, b __Address) returns bool\n\treturn at < b\nend 'testTypedBelow'\n\nfunction testCountBelow(at Count, b Count) returns bool\n\treturn at < b\nend 'testCountBelow'\n\nfunction testTypedNull(at __Address) returns bool\n\treturn at == __Raw.nullAddress()\nend 'testTypedNull'\n\nfunction testCountNull(at Count) returns bool\n\treturn at == 0\nend 'testCountNull'\n\nfunction testTypedCall(code __Code, at __Address) returns Count\n\treturn __Raw.invoke1(code, arg1: at)\nend 'testTypedCall'\n\nfunction testCountCall(code Count, at Count) returns Count\n\treturn __Raw.callCode1(code, arg1: at)\nend 'testCountCall'\n\nfunction main() returns ExitCode\n\t_ = __Raw.codeOf(\"testTypedNumber\")\n\t_ = __Raw.codeOf(\"testCountNumber\")\n\t_ = __Raw.codeOf(\"testTypedLoad\")\n\t_ = __Raw.codeOf(\"testCountLoad\")\n\t_ = __Raw.codeOf(\"testTypedExchange\")\n\t_ = __Raw.codeOf(\"testCountExchange\")\n\t_ = __Raw.codeOf(\"testTypedRelease\")\n\t_ = __Raw.codeOf(\"testCountRelease\")\n\t_ = __Raw.codeOf(\"testTypedPast\")\n\t_ = __Raw.codeOf(\"testCountPast\")\n\t_ = __Raw.codeOf(\"testTypedBelow\")\n\t_ = __Raw.codeOf(\"testCountBelow\")\n\t_ = __Raw.codeOf(\"testTypedNull\")\n\t_ = __Raw.codeOf(\"testCountNull\")\n\t_ = __Raw.codeOf(\"testTypedCall\")\n\t_ = __Raw.codeOf(\"testCountCall\")\n\treturn 0\nend 'main'\n"
+
+test 'a typed form lowers to the IR of its Count form'
+	var made = TestDirectory.make("raw-address", of: "pairs")
+	let functions = irFunctionTexts(switchedProbe(made, name: "pairs", source: rawPairSource, switches: ast.RuntimeSwitches.none(), what: "raw address").generated.irText)
+	made.ended()
+	for name in ["Number", "Load", "Exchange", "Release", "Past", "Below", "Null", "Call"] 'pairs'
+		table.assertEqStr(rawBodyOf(functions, name: "testTyped{name}"), expected: rawBodyOf(functions, name: "testCount{name}"), label: "the IR of the typed {name} and of the Count one")
+	end 'pairs'
+end 'a typed form lowers to the IR of its Count form'

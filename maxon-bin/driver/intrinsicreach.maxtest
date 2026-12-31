@@ -37,6 +37,15 @@ let vector128Name = "__Vector128"
 
 let vector256Name = "__Vector256"
 
+// nullOfRawWord is the call that gives the null of each type of the runtime's words that are no numbers, which an argument of
+// the type is written as and a result of it is compared with.
+function nullOfRawWord(ty String) returns String throws Miss
+	if ty == "__Address" then return "__Raw.nullAddress()"
+	if ty == "__TaggedAddress" then return "__Raw.nullTagged()"
+	if ty == "__Code" then return "__Raw.nullCode()"
+	throw Miss.notFound
+end 'nullOfRawWord'
+
 let avx2Marker = "\t__Raw.avx2Level()\n"
 
 let codeAddressTarget = "probeTarget"
@@ -117,6 +126,9 @@ function probeCall(intrinsic RawIntrinsic, target ast.Target) returns String thr
 		if ty == placeName then argument = placeName
 		if ty == vector128Name then argument = "__Raw.vectorZero()"
 		if ty == vector256Name then argument = "__Raw.vector256OfWords(1, w1: 1, w2: 1, w3: 1)"
+		if let none = try nullOfRawWord(ty) 'raw'
+			argument = none
+		end 'raw'
 		if ty == "String" then argument = "\"{codeAddressTarget}\""
 		if intrinsic.isImport() and i == 0 'name'
 			let imported = try importOfWords(target.system, words: try intrinsic.paramTypes.count() - 1 otherwise panic("intrinsic reach: an import with no name"))
@@ -141,6 +153,10 @@ function probeFunction(intrinsic RawIntrinsic, call String) returns String
 	if intrinsic.result == "String" then statement = "\t__Raw.storeWord(sink, offset: 0, value: __Raw.stringLength({call}))\n"
 	if intrinsic.result == vector128Name then statement = "\t__Raw.vectorStore(sink, offset: 0, value: {call})\n"
 	if intrinsic.result == vector256Name then statement = "\t__Raw.vector256Store(sink, offset: 0, value: {call})\n"
+	// A word that is no number is not stored as one, so it is compared.
+	if let none = try nullOfRawWord(intrinsic.result) 'raw'
+		statement = "\tif {call} == {none} then __Raw.storeWord(sink, offset: 0, value: 1)\n"
+	end 'raw'
 	if intrinsic.op == ast.Intrinsic.intrRawAvx2Level then statement = ""
 	let name = probeName(intrinsic)
 	let place = "\tvar {placeName} = 1 as Count\n" if intrinsic.paramTypes.contains(placeName) else ""

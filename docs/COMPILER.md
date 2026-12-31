@@ -12262,8 +12262,8 @@ to what the table says of keys (`checkRuntimeWipes`, "The entries that wipe") an
 entry reaches. A test run does this once and links every program with that code (`SharedRuntime`).
 
 **The intrinsics.** The runtime is written on `__Raw`, maxon's name for the closed set of raw machine and OS operations,
-here the static functions of a built-in record (the rows of `maxon-bin/ast/builtins_raw.tsv`). An address and a word
-are a `Count`:
+here the static functions of a built-in record (the rows of `maxon-bin/ast/builtins_raw.tsv`). In these an address and a
+word are a `Count`; the forms with typed words follow them:
 
 | Intrinsic | Gives |
 |---|---|
@@ -12340,6 +12340,34 @@ are a `Count`:
 | `__Raw.stackSwitch(pair)` | `rt.stackSwitch`: goes from the running stack to the one of the pair's second switch record, and gives the record it left once a switch has come back |
 | `__Raw.setStackLimit(limit)` | `rt.setStackLimit`: sets the limit of the stack in use, in its record and on x64 in the word that an entry check reads, and gives the one before; a test has a check meet it so |
 | `__Raw.useStackRecord(record)` | `rt.useStackRecord`: puts the stack record at an address in use, on whose stack the caller runs, and gives the address: what the worker of a foreign library does with the record it had once C has come back to it |
+
+**The typed words.** An address of data, a reference that carries a tag in the three low bits of an address, and a reference to
+code are words that are no numbers: `__Address`, `__TaggedAddress` and `__Code` (rows of `maxon-bin/ast/builtins_types.tsv`, one
+kind, `builtinRawWord`). The library tiers alone name them (`E3185`), and as every `__Raw` call, their primitives are the
+runtime's alone. None converts into a number or into another of them. `==` and `!=` compare two of one type, and `<`, `<=`,
+`>` and `>=` two addresses, as words of no sign.
+
+| Intrinsic | Gives |
+|---|---|
+| `loadByteAt(address, offset: o)`, `loadWord16At`, `loadWord32At`, `loadWordAt`, `storeByteAt(..., value: v)`, `storeWord16At`, `storeWord32At`, `storeWordAt` | the number forms at a `__Address`, each the `loadByte`, `storeByte`, ... of the same width |
+| `loadAcquireAt`, `storeReleaseAt`, `atomicAddAt`, `atomicExchangeAt`, `compareExchangeAt`, `vectorLoadAt`, `vectorStoreAt`, `vector256LoadAt`, `vector256StoreAt`, `copyBytesAt(source, target: t, count: n)` | the ordered and atomic steps on a number, the vectors and the copy, at a `__Address` |
+| `loadAddress(a, offset: o)`, `storeAddress(..., value: v)`, `loadAddressAcquire`, `storeAddressRelease`, `compareExchangeAddress(..., expected: e, desired: d)`, `atomicExchangeAddress`, `atomicAddAddress(..., bytes: n)`, and the same of `Tagged` and of `Code` but the add | the `__Address`, `__TaggedAddress` or `__Code` in a slot, as wide as `ast.emittedAddressBytes` |
+| the same with `Element` after the type (`loadAddressElement(run, index: i)`, `loadAddressElementAcquire`, ...) | the slot at index `i` of a run of them, which lie that many bytes apart |
+| `nullAddress()`, `nullTagged()`, `nullCode()` | the null of each |
+| `displace(a, bytes: n)`, `displaceBack(a, bytes: n)`, `addressDistance(high, low: l)` | `a + n` and `a - n` as addresses, and `high - l` as a number, modulo 2^64 |
+| `tagAddress(a, tag: k)`, `untagAddress(t, tag: k)`, `untaggedAddress(t)`, `tagBits(t)` | `a + k` as a tagged reference, `t - k` as an address, `t` with its three low bits clear, and those bits |
+| `addressBits(a)`, `addressFromBits(n)` | the address's word, and the number as an address, which on `wasm32` panics at or past 2^32 |
+| `localAddress(word)` | `addressOf` of a local that holds a `Count` or a typed word |
+| `emptyArray()`, `hashState()`, `cpuFeatures()`, `stdinSlot()`, `stdoutSlot()`, `stderrSlot()`, `threadContextRecord()`, `frameBufferAt(bytes)`, `frameBufferWipedAt(bytes)`, `frameRecord()`, `codeMap()`, `waitNames()`, `foreignFunctions()`, `codeStart()`, `codeEnd()`, `traceFacts()`, `fatalBegun()`, `mainContext()`, `processStart()`, `environmentStore()` | what the `...Address` intrinsic of the same name gives (`threadContext`, `frameBuffer`, `frameBufferWiped`, `framePointer`), as a `__Address` |
+| `stringBytesAddress(text)`, `stringHeldAddress(text)`, `stringOfHeldWords(bytes, second: w)`, `stringRoomAddress(capacity)`, `freeStringRoomAt(bytes)`, `stringOfAddress(bytes, length: n, ascii: a)`, `storeStringAt(...)`, `heldStringBytes(address, offset: o)`, `heldStringLength` | the String intrinsics with their addresses typed; `stringHeldAddress` is `stringFirstWord` of a String whose bytes its words do not hold |
+| `codeOf("name")`, `invoke1(code, arg1: w)`, `invoke2`, `invoke3`, `invokeForAddress1` to `3` | `codeAddress` as a `__Code`, and `callCodeN` through one, whose result is a number or an address |
+| `importCall0("name")` to `importCall10` | `callImportN` whose words may be typed ones |
+
+A word that `invoke` or `importCall` hands on, or that `localAddress` takes the address of, may be a `Count` or any typed word
+(`AnyWord` in the row, `ast.ParamFlag.takesRawWord`). A form whose row names the same intrinsic as a `Count` row lowers to its IR.
+The loads and stores of typed words take their width from the layout the build keeps addresses in: 8 bytes, and the target's
+pointer under `LayoutPurpose.proposed`. A slot narrower than a word is a `wasm32` program's, whose one thread makes each
+ordered or atomic step of it of plain loads and stores.
 
 An operand that the machine takes as an immediate, or the frame as a size, is a constant inside the bounds its row of
 `maxon-bin/ast/builtins_raw.tsv` states with the `constant` fact: the lane of `vectorWord`, the amount of a shift or of

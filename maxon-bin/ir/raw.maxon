@@ -7,6 +7,168 @@ function argAddress(mutates l Lowerer, args RegList) returns Reg
 	return wrappingBin(l, op: BinOp.binAdd, a: argAt(args, index: 0), b: argAt(args, index: 1), unsigned: true)
 end 'argAddress'
 
+// ReferenceStep is what a row of the RawReference family does with the address, tagged reference or code reference in a slot.
+enum ReferenceStep
+	load
+	store
+	loadAcquire
+	storeRelease
+	compareExchange
+	exchange
+	add
+end 'ReferenceStep'
+
+// ReferenceAt is how a row of the family names the slot: by its address and a byte offset, or by the address of a run of
+// slots and an index.
+enum ReferenceAt
+	offset
+	element
+end 'ReferenceAt'
+
+// lowerRawReference is the family of the rows lower=RawReference. A slot as wide as a word takes the word's operations. A
+// narrower one is a WebAssembly program's, which has one thread, so its atomic steps are the plain reads and writes.
+function lowerRawReference(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList, step ReferenceStep, at ReferenceAt) returns Reg
+	let bytes = ast.emittedAddressBytes(p)
+	let slot = referenceSlot(l, args: args, at: at, bytes: bytes)
+	if bytes == wordBytes then return wordReference(l, step: step, slot: slot, args: args)
+	if p.layoutTarget().arch != ast.TargetArch.wasm32 then panic("lower: an address of {bytes} bytes on {p.layoutTarget().name()}, which has threads")
+	return narrowReference(l, step: step, slot: slot, args: args, width: rawWidthOfBytes(bytes))
+end 'lowerRawReference'
+
+function referenceSlot(mutates l Lowerer, args RegList, at ReferenceAt, bytes Count) returns Reg
+	match at 'at'
+		offset then return argAddress(l, args: args)
+		element then return referenceElement(l, run: argAt(args, index: 0), index: argAt(args, index: 1), bytes: bytes)
+	end 'at'
+end 'referenceSlot'
+
+function referenceElement(mutates l Lowerer, run Reg, index Reg, bytes Count) returns Reg
+	let from = binConst(l, op: BinOp.binMul, a: index, value: countWord(bytes), unsigned: true)
+	return wrappingBin(l, op: BinOp.binAdd, a: run, b: from, unsigned: true)
+end 'referenceElement'
+
+// wordReference and narrowReference give the value that the step reads, and 0 for a store, which has none.
+function wordReference(mutates l Lowerer, step ReferenceStep, slot Reg, args RegList) returns Reg
+	match step 'step'
+		load then return loadRaw(l, at: slot, width: RawWidth.width64)
+		store then return storeRaw(l, at: slot, src: argAt(args, index: 2), width: RawWidth.width64)
+		loadAcquire then return loadAcquire(l, at: slot)
+		storeRelease then return storeRelease(l, at: slot, src: argAt(args, index: 2))
+		compareExchange then return compareExchange(l, at: slot, expected: argAt(args, index: 2), desired: argAt(args, index: 3))
+		exchange then return atomicExchange(l, at: slot, src: argAt(args, index: 2))
+		add then return atomicAdd(l, at: slot, src: argAt(args, index: 2))
+	end 'step'
+end 'wordReference'
+
+function narrowReference(mutates l Lowerer, step ReferenceStep, slot Reg, args RegList, width RawWidth) returns Reg
+	match step 'step'
+		load or
+		loadAcquire then return loadRaw(l, at: slot, width: width)
+		store or
+		storeRelease then return storeRaw(l, at: slot, src: argAt(args, index: 2), width: width)
+		compareExchange then return narrowCompareExchange(l, slot: slot, expected: argAt(args, index: 2), desired: argAt(args, index: 3), width: width)
+		exchange then return narrowUpdate(l, slot: slot, value: argAt(args, index: 2), adds: false, width: width)
+		add then return narrowUpdate(l, slot: slot, value: argAt(args, index: 2), adds: true, width: width)
+	end 'step'
+end 'narrowReference'
+
+function narrowCompareExchange(mutates l Lowerer, slot Reg, expected Reg, desired Reg, width RawWidth) returns Reg
+	let found = loadRaw(l, at: slot, width: width)
+	let same = compare(l, op: CmpOp.cmpEq, a: found, b: expected, unsigned: true)
+	let done = whenBegin(l, cond: same)
+	_ = storeRaw(l, at: slot, src: desired, width: width)
+	goTo(l, target: done)
+	return found
+end 'narrowCompareExchange'
+
+// narrowUpdate puts value in the slot, or where adds says so the slot's word and value, and gives the word it found.
+function narrowUpdate(mutates l Lowerer, slot Reg, value Reg, adds bool, width RawWidth) returns Reg
+	let found = loadRaw(l, at: slot, width: width)
+	var put = value
+	if adds then put = wrappingBin(l, op: BinOp.binAdd, a: found, b: value, unsigned: true)
+	_ = storeRaw(l, at: slot, src: put, width: width)
+	return found
+end 'narrowUpdate'
+
+// lowerRawNullWord is the null address, the null tagged reference and the null code reference.
+function lowerRawNullWord(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return konst(l, value: 0 as Word)
+end 'lowerRawNullWord'
+
+function lowerRawUntagged(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let above = (-1 as Word) - countWord(ast.taggedKeyMask)
+	return binConst(l, op: BinOp.binAnd, a: argAt(args, index: 0), value: above, unsigned: true)
+end 'lowerRawUntagged'
+
+function lowerRawTagBits(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return binConst(l, op: BinOp.binAnd, a: argAt(args, index: 0), value: countWord(ast.taggedKeyMask), unsigned: true)
+end 'lowerRawTagBits'
+
+function lowerRawAddressBits(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return argAt(args, index: 0)
+end 'lowerRawAddressBits'
+
+// lowerRawAddressFromBits is the number as an address. Where the target's pointers are narrower than a word, it panics on a
+// number past them, which would name other memory once an access took the pointer's bytes of it.
+function lowerRawAddressFromBits(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let bits = argAt(args, index: 0)
+	let bytes = p.layoutTarget().pointerBytes()
+	if bytes == wordBytes then return bits
+	let past = try (1 as Count) shl (try bytes * bitsOfByte otherwise panic("lower: a pointer of {bytes} bytes")) otherwise panic("lower: a pointer of {bytes} bytes")
+	let limit = konst(l, value: countWord(past))
+	let fits = compare(l, op: CmpOp.cmpLt, a: bits, b: limit, unsigned: true)
+	requireOrTrap(l, cond: fits, message: addressPastPointers)
+	return bits
+end 'lowerRawAddressFromBits'
+
+let addressPastPointers = "an address past what the target's pointers hold"
+
+function loadRaw(mutates l Lowerer, at Reg, width RawWidth) returns Reg
+	let d = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newLoadRaw(d, addr: at, width: width))
+	return d
+end 'loadRaw'
+
+// storeRaw, storeRelease and the other stores give 0 as their value, since a call has one.
+function storeRaw(mutates l Lowerer, at Reg, src Reg, width RawWidth) returns Reg
+	emit(l, i: newStoreRaw(at, src: src, width: width))
+	return konst(l, value: 0 as Word)
+end 'storeRaw'
+
+function loadAcquire(mutates l Lowerer, at Reg) returns Reg
+	let d = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newLoadAcquire(d, addr: at))
+	return d
+end 'loadAcquire'
+
+function storeRelease(mutates l Lowerer, at Reg, src Reg) returns Reg
+	emit(l, i: newStoreRelease(at, src: src))
+	return konst(l, value: 0 as Word)
+end 'storeRelease'
+
+function atomicAdd(mutates l Lowerer, at Reg, src Reg) returns Reg
+	let d = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newAtomicAdd(d, addr: at, src: src))
+	return d
+end 'atomicAdd'
+
+function atomicExchange(mutates l Lowerer, at Reg, src Reg) returns Reg
+	let d = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newAtomicExchange(d, addr: at, src: src))
+	return d
+end 'atomicExchange'
+
+function compareExchange(mutates l Lowerer, at Reg, expected Reg, desired Reg) returns Reg
+	var words = RegList.create(0)
+	words.push(at)
+	words.push(expected)
+	words.push(desired)
+	let d = newReg(l, kind: IrKind.kindScalar)
+	let instr = l.b.compareExchange(d, args: words)
+	emit(l, i: instr)
+	return d
+end 'compareExchange'
+
 // globalAddress is the address of a symbol of the entry stub: a global, or the code a thread starts at.
 function globalAddress(mutates l Lowerer, symbol Rt) returns Reg
 	let d = newReg(l, kind: IrKind.kindScalar)
@@ -16,15 +178,12 @@ end 'globalAddress'
 
 function lowerRawLoadAcquire(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let at = argAddress(l, args: args)
-	let d = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newLoadAcquire(d, addr: at))
-	return d
+	return loadAcquire(l, at: at)
 end 'lowerRawLoadAcquire'
 
 function lowerRawStoreRelease(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let at = argAddress(l, args: args)
-	emit(l, i: newStoreRelease(at, src: argAt(args, index: 2)))
-	return konst(l, value: 0 as Word)
+	return storeRelease(l, at: at, src: argAt(args, index: 2))
 end 'lowerRawStoreRelease'
 
 // lowerRawAddressOf is the address of the local that the call is given as its place.
@@ -38,9 +197,7 @@ end 'lowerRawAddressOf'
 // loadWordAt is the word at w plus a constant of the layout.
 function loadWordAt(mutates l Lowerer, w Reg, offset Count) returns Reg
 	let at = binConst(l, op: BinOp.binAdd, a: w, value: countWord(offset), unsigned: true)
-	let d = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newLoadRaw(d, addr: at, width: RawWidth.width64))
-	return d
+	return loadRaw(l, at: at, width: RawWidth.width64)
 end 'loadWordAt'
 
 // stringAsciiShift is the bit of a String's word that says its bytes are ASCII.
@@ -184,27 +341,17 @@ end 'lowerRawStderrAddress'
 
 function lowerRawAtomicAdd(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let at = argAddress(l, args: args)
-	let d = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newAtomicAdd(d, addr: at, src: argAt(args, index: 2)))
-	return d
+	return atomicAdd(l, at: at, src: argAt(args, index: 2))
 end 'lowerRawAtomicAdd'
 
 function lowerRawAtomicExchange(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let at = argAddress(l, args: args)
-	let d = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newAtomicExchange(d, addr: at, src: argAt(args, index: 2)))
-	return d
+	return atomicExchange(l, at: at, src: argAt(args, index: 2))
 end 'lowerRawAtomicExchange'
 
 function lowerRawCompareExchange(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	var words = RegList.create(0)
-	words.push(argAddress(l, args: args))
-	words.push(argAt(args, index: 2))
-	words.push(argAt(args, index: 3))
-	let d = newReg(l, kind: IrKind.kindScalar)
-	let instr = l.b.compareExchange(d, args: words)
-	emit(l, i: instr)
-	return d
+	let at = argAddress(l, args: args)
+	return compareExchange(l, at: at, expected: argAt(args, index: 2), desired: argAt(args, index: 3))
 end 'lowerRawCompareExchange'
 
 // lowerRawCopyBytes calls rt.copyBytes, the backend's copy, and gives 0 as its value, as a store does.
@@ -557,17 +704,14 @@ end 'lowerRawCallHost'
 // lowerRawLoad is the family of the rows lower=RawLoad: the rawWidth bits at address + offset, zero-extended.
 function lowerRawLoad(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList, rawWidth RawWidth) returns Reg
 	let at = argAddress(l, args: args)
-	let d = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newLoadRaw(d, addr: at, width: rawWidth))
-	return d
+	return loadRaw(l, at: at, width: rawWidth)
 end 'lowerRawLoad'
 
 // lowerRawStore is the family of the rows lower=RawStore: the low rawWidth bits of the value written at address + offset. A
 // call has a value, which a store gives as 0.
 function lowerRawStore(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList, rawWidth RawWidth) returns Reg
 	let at = argAddress(l, args: args)
-	emit(l, i: newStoreRaw(at, src: argAt(args, index: 2), width: rawWidth))
-	return konst(l, value: 0 as Word)
+	return storeRaw(l, at: at, src: argAt(args, index: 2), width: rawWidth)
 end 'lowerRawStore'
 
 // lowerWrappingBin is the family of the rows lower=WrappingBin: op of two words, modulo 2^64.

@@ -40,6 +40,12 @@ let byteBufferType = "ByteBuffer"
 
 let byteBufferAs = "ByteArray"
 
+// anyWordType is how a parameter of a row is written that takes a Count or a word of the runtime's that is no number
+// (TypeKind.builtinRawWord), which reads as anyWordAs.
+let anyWordType = "AnyWord"
+
+let anyWordAs = "Count"
+
 // TypeExpr is a type as a cell writes it: a name, given arguments when the name is generic. A typealias of the table that has
 // a brand is written by its name and read as its type, which is where the row wears its brand: brand is the field of
 // Builtins that holds it, unwritten for a type of no brand.
@@ -59,8 +65,8 @@ typealias TypeExprs = Array with TypeExpr
 // its label even where it is the first, written `name:`; mayOmitLabel one after the first that a call may name by its place
 // too, written `name?`. A `name!` names a parameter only its place can fill.
 // defaultCase is the case of an enum parameter that a call leaving the argument out gives, written
-// `= case`, unwritten for a parameter a call always gives. byteBuffer and judged are parameters written byteBufferType and
-// as one of judgedTypes.
+// `= case`, unwritten for a parameter a call always gives. byteBuffer, anyWord and judged are parameters written
+// byteBufferType, anyWordType and as one of judgedTypes.
 type Param
 	export var conv as String
 	export var name as String
@@ -70,10 +76,11 @@ type Param
 	export var positionalOnly as bool
 	export var defaultCase as tsv.CellText
 	export var byteBuffer as bool
+	export var anyWord as bool
 	export var judged as bool
 
-	static function make(consumes conv String, consumes name String, consumes ty TypeExpr, labelled bool, mayOmitLabel bool, positionalOnly bool, byteBuffer bool, judged bool) returns Param
-		return Param{conv: conv, name: name, ty: ty, labelled: labelled, mayOmitLabel: mayOmitLabel, positionalOnly: positionalOnly, defaultCase: tsv.CellText.unwritten, byteBuffer: byteBuffer, judged: judged}
+	static function make(consumes conv String, consumes name String, consumes ty TypeExpr, labelled bool, mayOmitLabel bool, positionalOnly bool, byteBuffer bool, anyWord bool, judged bool) returns Param
+		return Param{conv: conv, name: name, ty: ty, labelled: labelled, mayOmitLabel: mayOmitLabel, positionalOnly: positionalOnly, defaultCase: tsv.CellText.unwritten, byteBuffer: byteBuffer, anyWord: anyWord, judged: judged}
 	end 'make'
 end 'Param'
 
@@ -85,6 +92,7 @@ export union TypeError implements Error
 	notParam(text String)
 	bothLabels(text String)
 	labelledBuffer(text String)
+	labelledWord(text String)
 	judgedParam(text String)
 
 	export function text() returns String
@@ -95,6 +103,7 @@ export union TypeError implements Error
 			notParam(text) gives "parameter {output.quoted(text)} is not 'convention name Type'"
 			bothLabels(text) gives "parameter {output.quoted(text)} is both labelled and unlabelled"
 			labelledBuffer(text) gives "parameter {output.quoted(text)} is a byte buffer and labelled"
+			labelledWord(text) gives "parameter {output.quoted(text)} takes any word, and is labelled or consumes"
 			judgedParam(text) gives "parameter {output.quoted(text)} is judged by its row's check, and is labelled or consumes"
 		end 'error'
 	end 'text'
@@ -195,11 +204,14 @@ function parseSignature(text String, aliases TypeAliases) returns Param throws T
 	let byteBuffer = tyText == byteBufferType
 	if byteBuffer then tyText = byteBufferAs.clone()
 	if byteBuffer and (labelled or mayOmitLabel) then throw TypeError.labelledBuffer(text.clone())
+	let anyWord = tyText == anyWordType
+	if anyWord then tyText = anyWordAs.clone()
+	if anyWord and (labelled or mayOmitLabel or conv == consumesConvention) then throw TypeError.labelledWord(text.clone())
 	let judged = judgedTypes.contains(tyText)
 	if judged then tyText = judgedAs.clone()
 	if judged and (labelled or mayOmitLabel or conv == consumesConvention) then throw TypeError.judgedParam(text.clone())
 	let ty = try parseType(tyText, aliases: aliases)
-	return Param.make(conv, name: name, ty: ty, labelled: labelled, mayOmitLabel: mayOmitLabel, positionalOnly: positionalOnly, byteBuffer: byteBuffer, judged: judged)
+	return Param.make(conv, name: name, ty: ty, labelled: labelled, mayOmitLabel: mayOmitLabel, positionalOnly: positionalOnly, byteBuffer: byteBuffer, anyWord: anyWord, judged: judged)
 end 'parseSignature'
 
 // sourceNameOf is the name a program writes for a type of the tables, the key itself for one whose row names it alike.

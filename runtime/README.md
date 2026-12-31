@@ -294,6 +294,8 @@ on Linux and macOS what Go does on Windows:
 ## Rules a runtime file follows
 
 - **Only the runtime calls `__Raw`.** Anywhere else a call of one is `E3152`.
+- **An address, a tagged reference and a code reference have types** (`__Address`, `__TaggedAddress`, `__Code`), and
+  primitives that take and give them (docs/COMPILER.md, "The runtime"). A number becomes an address by `addressFromBits` alone.
 - **An entry the compiler calls has the table's signature** (a `function` row of `maxon-bin/ir/runtime_entries.tsv`):
   words only (`Count`, `Byte`, `bool`, `String` as its box address), no `mutates`, no type parameter, no `throws`.
   `check runtime` refuses a missing one (`E3004`) and a different one (`E3005`). A new entry is an `entry` row of that
