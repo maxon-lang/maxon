@@ -6686,7 +6686,8 @@ what a later pass such as reference counting or an optimization changes.
   `unstated` count as a change of a constant. Of a slot, `writes` replaces its whole value without dropping the one it
   held, and `takes` leaves it holding nothing. The arguments of a direct call or an `async` are answered by what the callee does
   to the parameter word they pass (`ir.paramWordAccess`, which a pass reads once per function through `ir.CallUses`), those of
-  a runtime entry by its row's `owns` and Arrays columns (`ir.rtTakes`, `ir.onlyReads`, `ir.writesInPlace`), and those of a
+  a runtime entry by its row's `owns`, Arrays and result columns (`ir.rtTakes`, `ir.onlyReads`, `ir.writesInPlace`; an entry that only
+  reads and lends what it gives, as the address of an element, `projects`: `ir.lendsWhatItReads`), and those of a
   call through a value or a witness, and those a coroutine owns, by the arguments the call says (below). A terminator's
   operand is not asked.
 - **What a call takes, and who owns its result** (`maxon-bin/ir/callownership.maxon`, `maxon-bin/ir/uses.maxon`). Every
