@@ -265,10 +265,14 @@ function typeCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	end 'forbidden'
 	if named 'named'
 		if bare 'bare'
-			let sibling = try siblingMethod(c, p: p, ms: ms, callee: callee, errs: errs) otherwise return ast.failedType
-			if sibling != ast.noFunc 'sibling'
+			if let sibling = try siblingMethod(c, p: p, ms: ms, callee: callee, errs: errs) 'sibling'
 				return callSibling(c, p: p, ms: ms, call: call, callee: callee, method: sibling, errs: errs)
-			end 'sibling'
+			end 'sibling' else (miss) 'unfound'
+				match miss 'why'
+					refused then return ast.failedType
+					absent then break
+				end 'why'
+			end 'unfound'
 		end 'bare'
 		return callNamed(c, p: p, ms: ms, call: call, callee: callee, errs: errs)
 	end 'named'
@@ -281,17 +285,17 @@ function typeCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	return callValue(c, p: p, ms: ms, call: call, callee: callee, errs: errs)
 end 'typeCall'
 
-// siblingMethod is the method of the enclosing type that a bare name stands for, as a bare field name stands for a field, or
-// none: the type's method outranks a function of the same name, one that does not exist for the module (ast.isConcealed)
-// excepted, which is none, so it misses where it refused an ambiguous
-// one, which no free function then stands in for. In an extension of an interface the enclosing type is the parameter that
-// stands for the type implementing it, whose methods are those of its bounds. The initializer of a static let is written
+// siblingMethod is the method of the enclosing type that a bare name stands for, as a bare field name stands for a field:
+// the type's method outranks a function of the same name, one that does not exist for the module (ast.isConcealed)
+// excepted, which is absent. A refused name, as an ambiguous one, is one that no free function then stands in for. In an
+// extension of an interface the enclosing type is the parameter that stands for the type implementing it, whose methods are
+// those of its bounds. The initializer of a static let is written
 // inside its type, so a bare name there stands for a static function of the type. A method given here needs no visibility
 // check: lookedUp refuses a hidden one, and a requirement of a bound is called whether or not the module may name it.
-function siblingMethod(c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID, mutates errs diag.ErrorList) returns ast.FuncID throws Miss
-	if c.owner == ast.noType then return ast.noFunc
+function siblingMethod(c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID, mutates errs diag.ErrorList) returns ast.FuncID throws MethodMiss
+	if c.owner == ast.noType then throw MethodMiss.absent
 	let name = ast.nameExprName(ms.tree(), id: callee)
-	if not c.fn.isInside() then return staticSibling(c, p: p, ms: ms, callee: callee)
+	if not c.fn.isInside() then return try staticSibling(c, p: p, ms: ms, callee: callee) otherwise throw MethodMiss.absent
 	let family = ast.familyOfSelf(ms.types, reads: p.types, t: c.owner)
 	if family != ast.noType or not typeHasKind(p, ms: ms, t: c.owner, kind: ast.TypeKind.typeParam) 'declared'
 		let holder = c.owner if family == ast.noType else family
@@ -304,27 +308,27 @@ function siblingMethod(c Checker, p ast.Project, ms ast.ModuleState, callee ast.
 end 'siblingMethod'
 
 // staticSibling is the static function of the enclosing type that a bare name in the initializer of one of its static lets
-// stands for, or none.
-function staticSibling(c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID) returns ast.FuncID
-	let fid = constantSibling(c, p: p, ms: ms, callee: callee)
-	if fid == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isStatic then return ast.noFunc
+// stands for.
+function staticSibling(c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID) returns ast.FuncID throws ast.Miss
+	let fid = try constantSibling(c, p: p, ms: ms, callee: callee)
+	if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isStatic then throw ast.Miss.notFound
 	return fid
 end 'staticSibling'
 
 // constantSibling is the method of the enclosing type that a bare name in the initializer of one of its static lets names,
-// static or not, or none.
-function constantSibling(c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID) returns ast.FuncID
+// static or not.
+function constantSibling(c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID) returns ast.FuncID throws ast.Miss
 	if c.constName == "" or typeHasKind(p, ms: ms, t: c.owner, kind: ast.TypeKind.typeParam) or typeHasKind(p, ms: ms, t: c.owner, kind: ast.TypeKind.interfaceTy) 'none'
-		return ast.noFunc
+		throw ast.Miss.notFound
 	end 'none'
-	return probedMethod(c, p: p, ms: ms, t: c.owner, name: ast.nameExprName(ms.tree(), id: callee), node: callee)
+	return try probedMethod(c, p: p, ms: ms, t: c.owner, name: ast.nameExprName(ms.tree(), id: callee), node: callee)
 end 'constantSibling'
 
 // namesInstanceSibling is whether a bare name in the initializer of a static let names an instance method of its type, which
 // has no value there to be called on.
 function namesInstanceSibling(c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID) returns bool
-	let fid = constantSibling(c, p: p, ms: ms, callee: callee)
-	return fid != ast.noFunc and not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isStatic
+	let fid = try constantSibling(c, p: p, ms: ms, callee: callee) otherwise return false
+	return not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isStatic
 end 'namesInstanceSibling'
 
 // callSibling types a bare call of a method of the enclosing type: `helper()` is `self.helper()`, and a static method is
@@ -560,8 +564,7 @@ function refusedAsHidden(c Checker, p ast.Project, ms ast.ModuleState, node ast.
 end 'refusedAsHidden'
 
 function callDeclared(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, ref ast.DeclRef, name String, mutates errs diag.ErrorList) returns ast.TypeID
-	let fid = declaredFunction(p, ms: ms, ref: ref)
-	if fid != ast.noFunc 'function'
+	if let fid = try ast.declFunc(p, ms: ms, ref: ref) 'function'
 		return callFunction(c, p: p, ms: ms, call: call, kind: ast.CallKind.callFunction, target: fid, hasGiven: false, given: ast.TypeIDList.create(0), errs: errs)
 	end 'function'
 	if ast.declIsConst(p, ref: ref) 'constant'
@@ -569,11 +572,6 @@ function callDeclared(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	end 'constant'
 	return unknownFunction(c, p: p, ms: ms, call: call, name: name, errs: errs)
 end 'callDeclared'
-
-// declaredFunction is the function that a declaration is, or none for a declaration of another kind.
-function declaredFunction(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns ast.FuncID
-	return try ast.declFunc(p, ms: ms, ref: ref) otherwise return ast.noFunc
-end 'declaredFunction'
 
 // methodNamed is the method that the declaration of a type has under a name that the module's text or a requirement holds. It
 // misses where it has none that exists for the module. A name that the language calls is looked up as a LanguageMember
@@ -607,70 +605,76 @@ function hasOwnMethod(p ast.Project, ms ast.ModuleState, t ast.TypeID, name Stri
 	return ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).hasMethod(name)
 end 'hasOwnMethod'
 
-// methodOf is the method that the name finds for a value of type t, or none. It misses where it
-// refused the name at node. For several methods on a value, keep the refusal that names the competing methods.
-function methodOf(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, node ast.NodeID, mutates errs diag.ErrorList, onType bool = false) returns ast.FuncID throws Miss
+// methodOf is the method that the name finds for a value of type t. For several methods on a value, keep the refusal that
+// names the competing methods.
+function methodOf(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, node ast.NodeID, mutates errs diag.ErrorList, onType bool = false) returns ast.FuncID throws MethodMiss
 	let lookup = ast.methodLookup(p, ms: ms, from: c.modID, t: t, name: name)
 	let mayBeMixed = match lookup 'lookup'
 		absent gives false
 		found(fid) gives not (try (ast.bodyMethod(p, ms: ms, t: t, name: name) == fid) otherwise false) and ast.funcVisibleFrom(p, ms: ms, f: fid, from: c.modID)
 		ambiguous gives onType
 	end 'lookup'
-	if mayBeMixed and refusesMixedMembers(c, p: p, ms: ms, t: t, name: name, off: offsetOf(c, p: p, ms: ms, node: node), errs: errs) then throw Miss.notFound
+	if mayBeMixed and refusesMixedMembers(c, p: p, ms: ms, t: t, name: name, off: offsetOf(c, p: p, ms: ms, node: node), errs: errs) then throw MethodMiss.refused
 	return try lookedUp(c, p: p, ms: ms, t: t, name: name, node: node, lookup: lookup, errs: errs)
 end 'methodOf'
 
-// probedMethod is the method that methodOf finds for the name written at node, or none where it finds none or would refuse the
-// name, for a caller that only asks what a name stands for: typing what it is written in refuses it.
-function probedMethod(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, node ast.NodeID) returns ast.FuncID
+// probedMethod is the method that methodOf finds for the name written at node, for a caller that only asks what a name stands
+// for, so that a name methodOf would refuse is a miss too: typing what it is written in refuses it.
+function probedMethod(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, node ast.NodeID) returns ast.FuncID throws ast.Miss
 	var probe = diag.ErrorList.create(0)
-	return try methodOf(c, p: p, ms: ms, t: t, name: name, node: node, errs: probe) otherwise ast.noFunc
+	return try methodOf(c, p: p, ms: ms, t: t, name: name, node: node, errs: probe) otherwise throw ast.Miss.notFound
 end 'probedMethod'
 
-// uniqueMethod is the method that the name finds for a value of type t, or none where it finds none or two, whether or not the
+// uniqueMethod is the method that the name finds for a value of type t, a miss where it finds two, whether or not the
 // module may name one that exists for it (ast.isConcealed): it is asked by a name of the language's or of a requirement, whose methods every surface shows. A caller
 // that asks by a name its text writes asks methodOf, or probedMethod.
-function uniqueMethod(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.FuncID
-	return onlyFound(ast.methodLookup(p, ms: ms, from: c.modID, t: t, name: name))
+function uniqueMethod(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.FuncID throws ast.Miss
+	return try onlyFound(ast.methodLookup(p, ms: ms, from: c.modID, t: t, name: name))
 end 'uniqueMethod'
 
-// onlyFound is the one method that a lookup found, or none where it found none or two.
-function onlyFound(consumes lookup ast.MethodLookup) returns ast.FuncID
+// hasUniqueMethod is whether uniqueMethod finds one.
+function hasUniqueMethod(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns bool
+	_ = try uniqueMethod(c, p: p, ms: ms, t: t, name: name) otherwise return false
+	return true
+end 'hasUniqueMethod'
+
+// onlyFound is the one method that a lookup found, a miss where it found none or two.
+function onlyFound(consumes lookup ast.MethodLookup) returns ast.FuncID throws ast.Miss
 	return match consumes lookup 'lookup'
 		found(fid) gives fid
 		absent or
-		ambiguous gives ast.noFunc
+		ambiguous throws ast.Miss.notFound
 	end 'lookup'
 end 'onlyFound'
 
-// lookedUp is the method that a lookup of the name on a value of type t found, or none, and misses where it
-// refused the name at node: the lookup is ambiguous, or it found a method of another module that this one may not name. Every
+// lookedUp is the method that a lookup of the name on a value of type t found. It refuses the name at node where the lookup is
+// ambiguous, or found a method of another module that this one may not name. Every
 // lookup of a method by a name the module writes goes through it, so no caller is given a method that is refused, and none reads
 // one before its refusal, which a guard of a surface (ast.holdToShown) would stop at. A method that the library's extension of a built-in type
-// keeps from the module is none (hiddenOnBuiltin).
-function lookedUp(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, node ast.NodeID, consumes lookup ast.MethodLookup, mutates errs diag.ErrorList) returns ast.FuncID throws Miss
+// keeps from the module is absent (hiddenOnBuiltin).
+function lookedUp(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, node ast.NodeID, consumes lookup ast.MethodLookup, mutates errs diag.ErrorList) returns ast.FuncID throws MethodMiss
 	let named = try unambiguous(c, p: p, ms: ms, t: t, name: name, node: node, lookup: lookup, errs: errs)
-	if named == ast.noFunc or hiddenOnBuiltin(c, p: p, ms: ms, nt: t, f: named) then return ast.noFunc
-	if not requireVisible(c, p: p, ms: ms, node: node, target: named, errs: errs) then throw Miss.notFound
+	if hiddenOnBuiltin(c, p: p, ms: ms, nt: t, f: named) then throw MethodMiss.absent
+	if not requireVisible(c, p: p, ms: ms, node: node, target: named, errs: errs) then throw MethodMiss.refused
 	return named
 end 'lookedUp'
 
 // requiredMethodOf is methodOf for the name of a requirement that the type t is held to, by a conformance or by a protocol the
 // language defines (a log sink's write): a method of another module meets it whether or not this module may name it, and every
 // surface shows such a member (ast.ProjectNames.metsMember), so only an ambiguous lookup is refused.
-function requiredMethodOf(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, node ast.NodeID, mutates errs diag.ErrorList) returns ast.FuncID throws Miss
+function requiredMethodOf(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, node ast.NodeID, mutates errs diag.ErrorList) returns ast.FuncID throws MethodMiss
 	return try unambiguous(c, p: p, ms: ms, t: t, name: name, node: node, lookup: ast.methodLookup(p, ms: ms, from: c.modID, t: t, name: name), errs: errs)
 end 'requiredMethodOf'
 
-// unambiguous is the method that a lookup of the name on a value of type t found, or none, and misses where two
-// extensions the module sees add it, which it refuses at node.
-function unambiguous(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, node ast.NodeID, consumes lookup ast.MethodLookup, mutates errs diag.ErrorList) returns ast.FuncID throws Miss
+// unambiguous is the method that a lookup of the name on a value of type t found. It refuses at node a name that two
+// extensions the module sees add.
+function unambiguous(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, node ast.NodeID, consumes lookup ast.MethodLookup, mutates errs diag.ErrorList) returns ast.FuncID throws MethodMiss
 	match consumes lookup 'lookup'
-		absent then return ast.noFunc
+		absent then throw MethodMiss.absent
 		found(fid) then return fid
 		ambiguous(first, second) then failAmbiguousMethod(c, p: p, ms: ms, node: node, t: t, name: name, first: first, second: second, errs: errs)
 	end 'lookup'
-	throw Miss.notFound
+	throw MethodMiss.refused
 end 'unambiguous'
 
 // failAmbiguousMethod refuses a name that two extensions the module sees add to the type t. A call has no spelling that
@@ -762,8 +766,8 @@ export function methodsReached(p ast.Project, mutates ms ast.ModuleState, from d
 			if not ast.methodConcealed(p, ms: ms, f: own, from: from) then continue 'names'
 		end 'own'
 		let lookup = ast.interfaceExtensionMethod(p, ms: ms, from: from, have: have, name: name) if throughInterfaces else ast.methodLookup(p, ms: ms, from: from, t: holder, name: name)
-		let fid = onlyFound(lookup)
-		if fid != ast.noFunc then reached.added.push(fid)
+		let fid = try onlyFound(lookup) otherwise continue 'names'
+		reached.added.push(fid)
 	end 'names'
 	return reached
 end 'methodsReached'
@@ -937,22 +941,26 @@ end 'leavesParamTypes'
 // float or bool, or the `Self` of a static function of an extension of a primitive family. A static function of a family
 // is generic over its `Self`, which the call binds to the qualifier.
 function callPrimitiveStatic(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, t ast.TypeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
-	let sf = try methodOf(c, p: p, ms: ms, t: memberHolder(p, ms: ms, t: t), name: name, node: call, errs: errs, onType: true) otherwise return ast.failedType
-	if sf != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sf).isStatic 'static'
-		let given = givenOnInstance(p, ms: ms, target: sf, instance: t)
-		return callFunction(c, p: p, ms: ms, call: call, kind: ast.CallKind.callStatic, target: sf, hasGiven: given.count() > 0, given: given, errs: errs)
-	end 'static'
-	// A String or a Character is a type the library declares, as maxon's are, so an instance method of one is named statically
-	// with its receiver first (`String.hash(s)`) as a declared type's is; a number's or a bool's statics are the library's alone.
-	if sf != ast.noFunc and (t == p.builtins.stringTy or t == p.builtins.characterTy) and ms.tree().listLen(ast.callExprArgsRef(ms.tree(), id: call)) > 0 'receiverFirst'
-		return callStaticSpelling(c, p: p, ms: ms, call: call, nt: t, method: sf, errs: errs)
-	end 'receiverFirst'
-	if sf != ast.noFunc and refusesStaticReceiver(c, p: p, ms: ms, call: call, nt: t, errs: errs) then return ast.failedType
-	if sf == ast.noFunc 'noFunction'
+	if let sf = try methodOf(c, p: p, ms: ms, t: memberHolder(p, ms: ms, t: t), name: name, node: call, errs: errs, onType: true) 'found'
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sf).isStatic 'static'
+			let given = givenOnInstance(p, ms: ms, target: sf, instance: t)
+			return callFunction(c, p: p, ms: ms, call: call, kind: ast.CallKind.callStatic, target: sf, hasGiven: given.count() > 0, given: given, errs: errs)
+		end 'static'
+		// A String or a Character is a type the library declares, as maxon's are, so an instance method of one is named statically
+		// with its receiver first (`String.hash(s)`) as a declared type's is; a number's or a bool's statics are the library's alone.
+		if (t == p.builtins.stringTy or t == p.builtins.characterTy) and ms.tree().listLen(ast.callExprArgsRef(ms.tree(), id: call)) > 0 'receiverFirst'
+			return callStaticSpelling(c, p: p, ms: ms, call: call, nt: t, method: sf, errs: errs)
+		end 'receiverFirst'
+		if refusesStaticReceiver(c, p: p, ms: ms, call: call, nt: t, errs: errs) then return ast.failedType
+	end 'found' else (miss) 'unfound'
+		match miss 'why'
+			refused then return ast.failedType
+			absent then break
+		end 'why'
 		if let held = try callsStaticLet(c, p: p, ms: ms, call: call, nt: memberHolder(p, ms: ms, t: t), name: name, errs: errs) 'static'
 			return held
 		end 'static'
-	end 'noFunction'
+	end 'unfound'
 	if refusedBeforeLacking(c, p: p, ms: ms, call: call, t: t, name: name, written: "{nameOfExtended(p, ms: ms, t: t)}.{name}", errs: errs) then return ast.failedType
 	return refuseAbsentFunction(c, p: p, ms: ms, call: call, t: t, name: name, written: "{nameOfExtended(p, ms: ms, t: t)}.{name}", errs: errs)
 end 'callPrimitiveStatic'
@@ -1132,16 +1140,15 @@ function callOnType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	if name == "create" and ast.originOf(ms.types, reads: p.types, t: nt) == p.builtins.fixedArrayOrigin 'fixedArray'
 		return callFixedArrayCreate(c, p: p, ms: ms, call: call, named: nt, errs: errs)
 	end 'fixedArray'
-	let sm = try methodOf(c, p: p, ms: ms, t: nt, name: name, node: call, errs: errs, onType: true) otherwise return ast.failedType
-	if sm != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sm).isStatic 'static'
-		var target = overloadByFirstArgument(c, p: p, ms: ms, call: call, declared: sm, errs: errs)
-		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).intrinsic == ast.Intrinsic.intrArrayCreate and ms.tree().listLen(ast.callExprArgsRef(ms.tree(), id: call)) == 2 and ast.originOf(ms.types, reads: p.types, t: nt) == p.builtins.arrayOrigin 'zeroed'
-			target = p.builtins.arrayCreateZeroedFunc
-		end 'zeroed'
-		if not checkCountedStaticCall(c, p: p, ms: ms, call: call, nt: nt, target: target, errs: errs) then return ast.failedType
-		return callOnInstance(c, p: p, ms: ms, call: call, kind: ast.CallKind.callStatic, target: target, instance: nt, errs: errs)
-	end 'static'
-	if sm != ast.noFunc 'instance'
+	if let sm = try methodOf(c, p: p, ms: ms, t: nt, name: name, node: call, errs: errs, onType: true) 'found'
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sm).isStatic 'static'
+			var target = overloadByFirstArgument(c, p: p, ms: ms, call: call, declared: sm, errs: errs)
+			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).intrinsic == ast.Intrinsic.intrArrayCreate and ms.tree().listLen(ast.callExprArgsRef(ms.tree(), id: call)) == 2 and ast.originOf(ms.types, reads: p.types, t: nt) == p.builtins.arrayOrigin 'zeroed'
+				target = p.builtins.arrayCreateZeroedFunc
+			end 'zeroed'
+			if not checkCountedStaticCall(c, p: p, ms: ms, call: call, nt: nt, target: target, errs: errs) then return ast.failedType
+			return callOnInstance(c, p: p, ms: ms, call: call, kind: ast.CallKind.callStatic, target: target, instance: nt, errs: errs)
+		end 'static'
 		if surfaceOf(p, ms: ms, t: nt) == Surface.buffer and refuseStaticOfNamedType(c, p: p, ms: ms, call: call, t: nt, name: name, errs: errs) 'buffer'
 			return ast.failedType
 		end 'buffer'
@@ -1149,7 +1156,12 @@ function callOnType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 			return callStaticSpelling(c, p: p, ms: ms, call: call, nt: nt, method: sm, errs: errs)
 		end 'receiverFirst'
 		return refuseInstanceMethodWithoutReceiver(c, p: p, ms: ms, node: ast.callExprCallee(ms.tree(), id: call), owner: nt, name: name, errs: errs)
-	end 'instance'
+	end 'found' else (miss) 'unfound'
+		match miss 'why'
+			refused then return ast.failedType
+			absent then break
+		end 'why'
+	end 'unfound'
 	if let held = try callsStaticLet(c, p: p, ms: ms, call: call, nt: nt, name: name, errs: errs) 'static'
 		return held
 	end 'static'
@@ -1258,15 +1270,21 @@ function callOnValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	if typeHasKind(p, ms: ms, t: content, kind: ast.TypeKind.interfaceTy) 'interface'
 		return witnessCall(c, p: p, ms: ms, call: call, iface: content, receiver: receiver, name: name, errs: errs)
 	end 'interface'
-	let method = try methodOf(c, p: p, ms: ms, t: holder, name: name, node: call, errs: errs) otherwise return ast.failedType
-	if method != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface != ast.noType 'ofInterface'
-		let args = try seenMethodArgs(c, p: p, ms: ms, call: call, receiver: receiver, content: content, holder: holder, method: method, errs: errs) otherwise return ast.failedType
-		return callExtensionWith(c, p: p, ms: ms, call: call, method: method, args: args, errs: errs)
-	end 'ofInterface'
-	if method != ast.noFunc and not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).isStatic 'instance'
-		return callMethod(c, p: p, ms: ms, call: call, receiver: receiver, content: content, method: overloadByArgumentCount(p, ms: ms, call: call, declared: method), name: name, errs: errs)
-	end 'instance'
-	if method != ast.noFunc then return refuseStaticThroughValue(c, p: p, ms: ms, call: call, content: content, name: name, errs: errs)
+	if let method = try methodOf(c, p: p, ms: ms, t: holder, name: name, node: call, errs: errs) 'found'
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface != ast.noType 'ofInterface'
+			let args = try seenMethodArgs(c, p: p, ms: ms, call: call, receiver: receiver, content: content, holder: holder, method: method, errs: errs) otherwise return ast.failedType
+			return callExtensionWith(c, p: p, ms: ms, call: call, method: method, args: args, errs: errs)
+		end 'ofInterface'
+		if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).isStatic 'instance'
+			return callMethod(c, p: p, ms: ms, call: call, receiver: receiver, content: content, method: overloadByArgumentCount(p, ms: ms, call: call, declared: method), name: name, errs: errs)
+		end 'instance'
+		return refuseStaticThroughValue(c, p: p, ms: ms, call: call, content: content, name: name, errs: errs)
+	end 'found' else (miss) 'unfound'
+		match miss 'why'
+			refused then return ast.failedType
+			absent then break
+		end 'why'
+	end 'unfound'
 	var fix = diag.Fix.none()
 	if name == "append" and content == p.builtins.stringTy 'stringAppend'
 		fix = stringAppendFix(ms.tree(), call: call)
@@ -1312,8 +1330,8 @@ end 'lacksForRefusal'
 // may be one the call would not run as it stands, which the mended declaration may be.
 function refusedHook(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, t ast.TypeID, name String, mutates errs diag.ErrorList) returns bool
 	if t == ast.noType then return false
-	let method = try ownMethod(p, ms: ms, t: t, name: name) otherwise uniqueMethod(c, p: p, ms: ms, t: t, name: name)
-	if method == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).refused then return false
+	let method = try ownMethod(p, ms: ms, t: t, name: name) otherwise try uniqueMethod(c, p: p, ms: ms, t: t, name: name) otherwise return false
+	if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).refused then return false
 	diag.pushConsequence(errs, code: diag.errUnknownFunction, message: undefinedFunctionText("{nameOfExtended(p, ms: ms, t: t)}.{name}"), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: node))
 	return true
 end 'refusedHook'
@@ -1400,8 +1418,12 @@ end 'AddedMethod'
 // addedMethod is what the name finds at node, for a call written there or not, among the methods that extensions of the
 // interfaces have add to a value of the type content that implements them.
 function addedMethod(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, receiver ast.TypeID, content ast.TypeID, have ast.TypeIDList, name String, mutates errs diag.ErrorList) returns AddedMethod
-	let extended = try lookedUp(c, p: p, ms: ms, t: content, name: name, node: node, lookup: ast.interfaceExtensionMethod(p, ms: ms, from: c.modID, have: have, name: name), errs: errs) otherwise return AddedMethod.refused
-	if extended == ast.noFunc then return AddedMethod.absent
+	let extended = try lookedUp(c, p: p, ms: ms, t: content, name: name, node: node, lookup: ast.interfaceExtensionMethod(p, ms: ms, from: c.modID, have: have, name: name), errs: errs) otherwise (miss) 'unfound'
+		return match miss 'why'
+			refused gives AddedMethod.refused
+			absent gives AddedMethod.absent
+		end 'why'
+	end 'unfound'
 	let bindings = ast.boundBindings(p, ms: ms, recv: content, have: have, origin: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: extended).extendedIface)
 	let args = try addedMethodArgs(c, p: p, ms: ms, call: node, receiver: receiver, content: content, method: extended, bindings: bindings, errs: errs) otherwise return AddedMethod.refused
 	return AddedMethod.found(extended, args: args)
@@ -2243,12 +2265,18 @@ end 'unmetOperator'
 // method of its own for it may lack one that an error refused.
 function failOperatorMethod(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, op String, t ast.TypeID, method ast.FuncID, mutates errs diag.ErrorList)
 	let msg = unusableOperatorMethodWords(p, ms: ms, op: op, t: t, method: method)
-	if method == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface != ast.noType 'lacking'
-		failAtUnlessRefused(c, p: p, ms: ms, t: t, wanted: ast.Wanted.member(operatorMethod(op)), node: e, code: diag.errTypeMismatch, msg: msg, errs: errs)
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface != ast.noType 'lacking'
+		_ = refuseLackedOperator(c, p: p, ms: ms, e: e, op: op, t: t, msg: msg, errs: errs)
 		return
 	end 'lacking'
 	failAt(c, p: p, ms: ms, node: e, code: diag.errTypeMismatch, msg: msg, errs: errs)
 end 'failOperatorMethod'
+
+// refuseLackedOperator refuses, in msg, the comparison op on values of the type t, which has no method of its own for it.
+function refuseLackedOperator(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, op String, t ast.TypeID, consumes msg String, mutates errs diag.ErrorList) returns ast.TypeID
+	failAtUnlessRefused(c, p: p, ms: ms, t: t, wanted: ast.Wanted.member(operatorMethod(op)), node: e, code: diag.errTypeMismatch, msg: msg, errs: errs)
+	return ast.failedType
+end 'refuseLackedOperator'
 
 // methodOperatorCall types a comparison on two values of the type t, a record or an array, as maxon's: a call of the type's
 // own 'equals' (for '==' and '!=') or 'compare' (for an ordering), which it need not declare a conformance for. A type
@@ -2256,8 +2284,13 @@ end 'failOperatorMethod'
 function methodOperatorCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, op String, t ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let name = operatorMethod(op)
 	if refusedHook(c, p: p, ms: ms, node: e, t: t, name: name, errs: errs) then return ast.failedType
-	let method = try methodOf(c, p: p, ms: ms, t: t, name: name, node: e, errs: errs) otherwise return ast.failedType
-	if method == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface != ast.noType or not meetsOperator(p, ms: ms, f: method, op: op) 'none'
+	let method = try methodOf(c, p: p, ms: ms, t: t, name: name, node: e, errs: errs) otherwise (miss) 'unfound'
+		return match miss 'why'
+			refused gives ast.failedType
+			absent gives refuseLackedOperator(c, p: p, ms: ms, e: e, op: op, t: t, msg: lackedOperatorMethodWords(p, ms: ms, op: op, t: t), errs: errs)
+		end 'why'
+	end 'unfound'
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface != ast.noType or not meetsOperator(p, ms: ms, f: method, op: op) 'none'
 		failOperatorMethod(c, p: p, ms: ms, e: e, op: op, t: t, method: method, errs: errs)
 		return ast.failedType
 	end 'none'
@@ -2278,16 +2311,22 @@ function methodOperatorCall(mutates c Checker, p ast.Project, mutates ms ast.Mod
 end 'methodOperatorCall'
 
 // unusableOperatorMethodWords is why the comparison op of two values of the type t is refused where method, the one t's
-// 'equals' or 'compare' names (none when t declares none), is no method the operator can call: an equality operator says that
+// 'equals' or 'compare' names, is no method the operator can call: an equality operator says that
 // t declares no 'equals', or what its 'equals' returns instead of bool.
 function unusableOperatorMethodWords(p ast.Project, ms ast.ModuleState, op String, t ast.TypeID, method ast.FuncID) returns String
 	if isEqualityOp(op) 'equality'
-		if method == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface != ast.noType then return diag.equalityWithoutEquals(nameOfType(p, ms: ms, t: t), op: op)
 		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method)
+		if entry.extendedIface != ast.noType then return lackedOperatorMethodWords(p, ms: ms, op: op, t: t)
 		if not entry.isStatic and entry.params.count() == 1 then return diag.equalsResultNotBool(op, method: "{nameOfType(p, ms: ms, t: t)}.{equalsMethod}", returned: nameOfType(p, ms: ms, t: entry.retTy))
 	end 'equality'
 	return diag.comparisonTypeMismatch(nameOfType(p, ms: ms, t: t), right: nameOfType(p, ms: ms, t: t))
 end 'unusableOperatorMethodWords'
+
+// lackedOperatorMethodWords is unusableOperatorMethodWords where t declares no method for the operator.
+function lackedOperatorMethodWords(p ast.Project, ms ast.ModuleState, op String, t ast.TypeID) returns String
+	if isEqualityOp(op) then return diag.equalityWithoutEquals(nameOfType(p, ms: ms, t: t), op: op)
+	return diag.comparisonTypeMismatch(nameOfType(p, ms: ms, t: t), right: nameOfType(p, ms: ms, t: t))
+end 'lackedOperatorMethodWords'
 
 // recordOperatorCall binds the right operand of the comparison e to the one parameter of the method that info calls, and
 // records the call at the operator, with the left operand as its receiver.

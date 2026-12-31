@@ -55,8 +55,8 @@ function keywordTerminator(p ast.Project, ms ast.ModuleState, s ast.NodeID) retu
 	end 'panic'
 	if k != ast.NodeKind.exprStmt then throw ast.Miss.notFound
 	let member = try ast.memberCallee(tree, call: ast.exprStmtE(tree, id: s)) otherwise throw ast.Miss.notFound
-	let row = builtinStatic(p, ms: ms, member: member)
-	if row == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: row).facts.diverges then throw ast.Miss.notFound
+	let row = try builtinStatic(p, ms: ms, member: member)
+	if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: row).facts.diverges then throw ast.Miss.notFound
 	return "{ast.nameExprName(tree, id: ast.memberExprObj(tree, id: member))}.{ast.memberExprName(tree, id: member)}"
 end 'keywordTerminator'
 
@@ -1070,7 +1070,12 @@ end 'interfacesReached'
 function refusesAmbiguous(c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, t ast.TypeID, name String, takesText bool, mutates errs diag.ErrorList) returns bool
 	if not isDispatched(p, ms: ms, t: t) 'nominal'
 		if not typeIsNominal(ms.types, reads: p.types, t: t) then return false
-		_ = try requiredMethodOf(c, p: p, ms: ms, t: t, name: name, node: node, errs: errs) otherwise return true
+		_ = try requiredMethodOf(c, p: p, ms: ms, t: t, name: name, node: node, errs: errs) otherwise (miss) 'unfound'
+			return match miss 'why'
+				refused gives true
+				absent gives false
+			end 'why'
+		end 'unfound'
 		return false
 	end 'nominal'
 	let bounded = ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.typeParam
@@ -1113,8 +1118,8 @@ end 'refuseUnclaimed'
 // requireProtocolVisible refuses a for that calls a method of the protocol that the module cannot see. A requirement is
 // called through a bound, which every module that sees the bound may.
 function requireProtocolVisible(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, call ProtocolCall, mutates errs diag.ErrorList) returns bool
-	if call.fn == ast.noFunc then return true
-	return requireVisible(c, p: p, ms: ms, node: s, target: call.fn, errs: errs)
+	let own = try call.ownMethodRun() otherwise return true
+	return requireVisible(c, p: p, ms: ms, node: s, target: own, errs: errs)
 end 'requireProtocolVisible'
 
 // isCursor is whether a type is a cursor, by its own methods, or, where extended says so, by those that its extensions add too:
@@ -1133,20 +1138,25 @@ union NamedAssociated
 end 'NamedAssociated'
 
 // ProtocolCall is how a for calls a method of the iteration protocol, which takes no arguments, on a value of a type: the
-// call, the type it gives and the error it throws. fn is the method, or none for a requirement of a type parameter's
-// bound, whose method is the one of the type the parameter stands for.
+// call, the type it gives and the error it throws.
 type ProtocolCall
 	var found as bool
 	var info as ast.CallInfo
-	var fn as ast.FuncID
 	var result as ast.TypeID
 	var thrown as ast.TypeID
 	var generic as bool
 	var unclaimed as NamedAssociated
 
 	static function none() returns ProtocolCall
-		return ProtocolCall{found: false, info: ast.CallInfo.make(ast.CallKind.callMethod, fn: ast.noFunc, receiverTy: ast.noType), fn: ast.noFunc, result: ast.noType, thrown: ast.noType, generic: false, unclaimed: NamedAssociated.claimed}
+		return ProtocolCall{found: false, info: ast.CallInfo.make(ast.CallKind.callMethod, fn: ast.noFunc, receiverTy: ast.noType), result: ast.noType, thrown: ast.noType, generic: false, unclaimed: NamedAssociated.claimed}
 	end 'none'
+
+	// ownMethodRun is the type's own method, or the one that an extension adds, that the call runs. It misses where nothing is
+	// found, and for a call through a requirement, which runs whichever method meets it.
+	function ownMethodRun() returns ast.FuncID throws ast.Miss
+		if not found or info.kind == ast.CallKind.callBound then throw ast.Miss.notFound
+		return info.fn
+	end 'ownMethodRun'
 end 'ProtocolCall'
 
 // protocolCallTaking is the call of the method of that name on a value of type t, the type's own, or for a type parameter the
@@ -1159,17 +1169,16 @@ function protocolCallTaking(c Checker, p ast.Project, mutates ms ast.ModuleState
 	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.interfaceTy 'interface'
 		return requirementProtocolCall(p, ms: ms, receiver: t, ifaces: ast.oneType(t), name: name, takesText: takesText, generic: false)
 	end 'interface'
-	let method = textArgumentMethod(p, ms: ms, t: t, name: name) if takesText else instanceMethodTaking(p, ms: ms, t: t, name: name, count: 0)
+	let method = try textArgumentMethod(p, ms: ms, t: t, name: name) if takesText else instanceMethodTaking(p, ms: ms, t: t, name: name, count: 0) otherwise return ProtocolCall.none()
 	return ownProtocolCall(p, ms: ms, t: t, method: method)
 end 'protocolCallTaking'
 
-// ownProtocolCall is the call of a type's own method on a value of type t, or not found where method is none or its signature
+// ownProtocolCall is the call of a type's own method on a value of type t, or not found where the method's signature
 // was refused, which leaves no call to make: the type then lacks the method as a consequence of that refusal.
 function ownProtocolCall(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, method ast.FuncID) returns ProtocolCall
 	var out = ProtocolCall.none()
-	if method == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).refused then return out
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).refused then return out
 	out.found = true
-	out.fn = method
 	out.info = methodCall(p, ms: ms, recv: t, method: method)
 	out.result = methodResult(p, ms: ms, recv: t, method: method)
 	out.thrown = callErrorType(p, ms: ms, info: out.info)
@@ -1229,8 +1238,8 @@ end 'addRequirement'
 function extendedProtocolCall(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, name String, takesText bool) returns ProtocolCall
 	let own = protocolCallTaking(c, p: p, ms: ms, t: t, name: name, takesText: takesText)
 	if own.found or not typeIsNominal(ms.types, reads: p.types, t: t) then return own
-	let added = uniqueMethod(c, p: p, ms: ms, t: t, name: name)
-	if added == ast.noFunc or not fitsProtocol(p, ms: ms, f: added, takesText: takesText) then return own
+	let added = try uniqueMethod(c, p: p, ms: ms, t: t, name: name) otherwise return own
+	if not fitsProtocol(p, ms: ms, f: added, takesText: takesText) then return own
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: added).extendedIface == ast.noType then return ownProtocolCall(p, ms: ms, t: t, method: added)
 	let args = try ast.seenExtensionArgs(p, ms: ms, from: c.modID, recv: t, fid: added) otherwise return own
 	return addedProtocolCall(p, ms: ms, t: t, method: added, args: args)
@@ -1259,18 +1268,18 @@ function takesArguments(p ast.Project, ms ast.ModuleState, f ast.FuncID, count C
 	return not entry.isStatic and entry.params.count() == count and not ast.hasOwnTypeParams(p, ms: ms, fid: f)
 end 'takesArguments'
 
-// instanceMethodTaking is the instance method of that name of the nominal type t that takes count arguments, or none.
-function instanceMethodTaking(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, count Count) returns ast.FuncID
-	if not typeIsNominal(ms.types, reads: p.types, t: t) then return ast.noFunc
-	let method = try methodNamed(p, ms: ms, t: t, name: name) otherwise return ast.noFunc
-	if not takesArguments(p, ms: ms, f: method, count: count) then return ast.noFunc
+// instanceMethodTaking is the instance method of that name of the nominal type t that takes count arguments.
+function instanceMethodTaking(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, count Count) returns ast.FuncID throws ast.Miss
+	if not typeIsNominal(ms.types, reads: p.types, t: t) then throw ast.Miss.notFound
+	let method = try methodNamed(p, ms: ms, t: t, name: name)
+	if not takesArguments(p, ms: ms, f: method, count: count) then throw ast.Miss.notFound
 	return method
 end 'instanceMethodTaking'
 
-// textArgumentMethod is the instance method of that name of the nominal type t that takes one String, or none.
-function textArgumentMethod(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.FuncID
-	let method = instanceMethodTaking(p, ms: ms, t: t, name: name, count: 1)
-	if method == ast.noFunc or not takesOneText(p, ms: ms, f: method) then return ast.noFunc
+// textArgumentMethod is the instance method of that name of the nominal type t that takes one String.
+function textArgumentMethod(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.FuncID throws ast.Miss
+	let method = try instanceMethodTaking(p, ms: ms, t: t, name: name, count: 1)
+	if not takesOneText(p, ms: ms, f: method) then throw ast.Miss.notFound
 	return method
 end 'textArgumentMethod'
 
@@ -1283,15 +1292,15 @@ end 'takesOneText'
 // type's own method on an instance of its generic type holds what a written call of it does (queueInstanceBounds), and so does one
 // that an extension of an interface adds (queueExtensionBounds). own is the brand of the value the method is called on.
 function queueProtocolBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, call ProtocolCall, own ast.Branding)
-	if not call.found or call.fn == ast.noFunc then return
-	let added = isAddedMethod(p, ms: ms, f: call.fn)
+	let method = try call.ownMethodRun() otherwise return
+	let added = isAddedMethod(p, ms: ms, f: method)
 	var arguments = own.clone()
 	if added 'implementer'
 		let receiver = try call.info.typeArgs.get(0) otherwise panic("check: a method that an extension adds with no implementer")
-		arguments = addedArgumentsBrand(c, p: p, ms: ms, method: call.fn, receiver: receiver, own: own)
+		arguments = addedArgumentsBrand(c, p: p, ms: ms, method: method, receiver: receiver, own: own)
 	end 'implementer'
-	if isGeneric(p, ms: ms, f: call.fn) then queueInstanceBounds(c, p: p, ms: ms, off: off, method: call.fn, args: call.info.typeArgs, arguments: arguments)
-	if added then queueExtensionBounds(c, p: p, ms: ms, off: off, method: call.fn, args: call.info.typeArgs, arguments: arguments)
+	if isGeneric(p, ms: ms, f: method) then queueInstanceBounds(c, p: p, ms: ms, off: off, method: method, args: call.info.typeArgs, arguments: arguments)
+	if added then queueExtensionBounds(c, p: p, ms: ms, off: off, method: method, args: call.info.typeArgs, arguments: arguments)
 end 'queueProtocolBounds'
 
 function isGeneric(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
@@ -1675,7 +1684,9 @@ function declareLet(mutates c Checker, p ast.Project, ms ast.ModuleState, s ast.
 	if ms.tree().kindOf(s) == ast.NodeKind.letStmt 'let'
 		(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).brand = brandOf(c, p: p, ms: ms, e: ast.letStmtInit(ms.tree(), id: s))
 		if not isVar 'fn'
-			(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).fn = calledFunction(c, p: p, ms: ms, e: ast.letStmtInit(ms.tree(), id: s))
+			if let bound = try calledFunction(c, p: p, ms: ms, e: ast.letStmtInit(ms.tree(), id: s)) 'function'
+				(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).fn = ast.BoundFunction.boundTo(bound)
+			end 'function'
 		end 'fn'
 	end 'let' else if ms.tree().kindOf(s) == ast.NodeKind.ifTryStmt 'ifTry'
 		(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).brand = brandOf(c, p: p, ms: ms, e: ast.ifTryStmtCall(ms.tree(), id: s))

@@ -8,22 +8,35 @@
 function checkLogSinkWriteArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
 	let info = share(try c.typing.calls.get(call as Count) otherwise panic("check: a log sink's write was typed without a record of its call"))
 	let writer = try info.typeArgs.get(0) otherwise panic("check: a log sink's write has no writer type")
-	var method = ast.noFunc
 	let kind = ast.typeKind(ms.types, reads: p.types, t: writer)
-	if kind == ast.TypeKind.typeParam 'parameter'
-		method = try boundRequirement(p, ms: ms, boundedFn: c.boundedFn, param: writer, name: ast.logWriteMethod).sig otherwise ast.noFunc
-	end 'parameter' else if kind == ast.TypeKind.record 'record'
-		method = try requiredMethodOf(c, p: p, ms: ms, t: writer, name: ast.logWriteMethod, node: call, errs: errs) otherwise return
-	end 'record'
-	if method != ast.noFunc and writesLogBytes(p, ms: ms, method: method) 'writes'
-		// The lowering calls the writer's method directly, which an instance of it must be found for.
-		if kind == ast.TypeKind.record then queueInstanceBounds(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), method: method, args: ast.cloneTypeArgs(ast.typeArgsOf(ms.types, reads: p.types, t: writer)))
-		recordUse(c, call: call)
-		return
-	end 'writes'
+	if let method = try logWriteMethodOf(c, p: p, ms: ms, writer: writer, call: call, errs: errs) 'declared'
+		if writesLogBytes(p, ms: ms, method: method) 'writes'
+			// The lowering calls the writer's method directly, which an instance of it must be found for.
+			if kind == ast.TypeKind.record then queueInstanceBounds(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), method: method, args: ast.cloneTypeArgs(ast.typeArgsOf(ms.types, reads: p.types, t: writer)))
+			recordUse(c, call: call)
+			return
+		end 'writes'
+	end 'declared' else (miss) 'unfound'
+		match miss 'why'
+			refused then return
+			absent then break
+		end 'why'
+	end 'unfound'
 	let name = nameOfType(p, ms: ms, t: writer)
 	failAt(c, p: p, ms: ms, node: call, code: diag.errLogWriterSignature, msg: ast.logWriterText(name), errs: errs)
 end 'checkLogSinkWriteArgs'
+
+// logWriteMethodOf is the method that the sink's write runs on a writer of the type writer: the requirement of the name of a
+// type parameter's bounds, or a record's own.
+function logWriteMethodOf(c Checker, p ast.Project, mutates ms ast.ModuleState, writer ast.TypeID, call ast.NodeID, mutates errs diag.ErrorList) returns ast.FuncID throws MethodMiss
+	let kind = ast.typeKind(ms.types, reads: p.types, t: writer)
+	if kind == ast.TypeKind.typeParam 'parameter'
+		let req = try boundRequirement(p, ms: ms, boundedFn: c.boundedFn, param: writer, name: ast.logWriteMethod) otherwise throw MethodMiss.absent
+		return req.sig
+	end 'parameter'
+	if kind != ast.TypeKind.record then throw MethodMiss.absent
+	return try requiredMethodOf(c, p: p, ms: ms, t: writer, name: ast.logWriteMethod, node: call, errs: errs)
+end 'logWriteMethodOf'
 
 // writesLogBytes is whether a method is the one a custom log sink calls: an instance method that mutates its receiver, of one
 // let parameter of an array of bytes, that gives nothing and throws nothing.

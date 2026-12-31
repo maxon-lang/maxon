@@ -216,7 +216,7 @@ function noteElements(c Checker, p ast.Project, ms ast.ModuleState, mutates subj
 	if subject.isLentBy(loop) then return false
 	let walked = subjectPlace(c, p: p, ms: ms, subject: subject, e: walkedCollection(ms.tree(), s: loop))
 	if not walked.found then return false
-	let element = lentOf(p, ms: ms, holder: walked, m: placeMethod(c, p: p, ms: ms, t: walked.ty, name: elementMethod))
+	let element = lentByName(c, p: p, ms: ms, holder: walked, name: elementMethod)
 	subject.lends.push(BodyLend.make(loop, place: SubjectPlace.at(element.ty, depth: elementDepth)))
 	return true
 end 'noteElements'
@@ -404,15 +404,22 @@ function lentSubjectPlace(c Checker, p ast.Project, ms ast.ModuleState, subject 
 		let holder = subjectPlace(c, p: p, ms: ms, subject: subject, e: ast.memberExprObj(ms.tree(), id: callee))
 		if not holder.found then return SubjectPlace.none()
 		let name = ast.memberExprName(ms.tree(), id: callee)
-		let m = placeMethod(c, p: p, ms: ms, t: holder.ty, name: name)
-		if m != ast.noFunc then return lentOf(p, ms: ms, holder: holder, m: m)
+		if let m = try placeMethod(c, p: p, ms: ms, t: holder.ty, name: name) 'declared'
+			return lentOf(p, ms: ms, holder: holder, m: m)
+		end 'declared'
 		// The copy of a value of a known type that declares no method of the name.
 		if name == ast.cloneMethod and holder.ty != ast.noType then return SubjectPlace.none()
 		return SubjectPlace.at(ast.noType, depth: holder.depth)
 	end 'method'
 	if calleeKind != ast.NodeKind.nameExpr or subject.index != ast.selfIndex then return SubjectPlace.none()
-	return lentOf(p, ms: ms, holder: SubjectPlace.at(subject.ty, depth: 0 as Count), m: placeMethod(c, p: p, ms: ms, t: subject.ty, name: ast.nameExprName(ms.tree(), id: callee)))
+	return lentByName(c, p: p, ms: ms, holder: SubjectPlace.at(subject.ty, depth: 0 as Count), name: ast.nameExprName(ms.tree(), id: callee))
 end 'lentSubjectPlace'
+
+// lentByName is the place that a call of the method name of the place holder's type lends, none where it has no such method.
+function lentByName(c Checker, p ast.Project, ms ast.ModuleState, holder SubjectPlace, name String) returns SubjectPlace
+	let m = try placeMethod(c, p: p, ms: ms, t: holder.ty, name: name) otherwise return SubjectPlace.none()
+	return lentOf(p, ms: ms, holder: holder, m: m)
+end 'lentByName'
 
 // lentOf is the place that a call of the method m lends of the place holder.
 function lentOf(p ast.Project, ms ast.ModuleState, holder SubjectPlace, m ast.FuncID) returns SubjectPlace
@@ -427,14 +434,14 @@ function lentOf(p ast.Project, ms ast.ModuleState, holder SubjectPlace, m ast.Fu
 end 'lentOf'
 
 // placeMethod is the method name of a place of the type t, or, where t is an interface, the requirement of the name or else the
-// method that an extension of the interface adds, or none.
-function placeMethod(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.FuncID
-	if t == ast.noType then return ast.noFunc
+// method that an extension of the interface adds.
+function placeMethod(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.FuncID throws ast.Miss
+	if t == ast.noType then throw ast.Miss.notFound
 	let content = ast.contentType(ms.types, reads: p.types, t: t)
-	if ast.typeKind(ms.types, reads: p.types, t: content) != ast.TypeKind.interfaceTy then return uniqueMethod(c, p: p, ms: ms, t: content, name: name)
+	if ast.typeKind(ms.types, reads: p.types, t: content) != ast.TypeKind.interfaceTy then return try uniqueMethod(c, p: p, ms: ms, t: content, name: name)
 	let named = ast.requirementsNamed(ms.types, reads: p.types, iface: content, name: name)
 	if named.count() > 0 then return named.get(0).sig
-	return onlyFound(ast.interfaceExtensionMethod(p, ms: ms, from: c.modID, have: ast.oneType(content), name: name))
+	return try onlyFound(ast.interfaceExtensionMethod(p, ms: ms, from: c.modID, have: ast.oneType(content), name: name))
 end 'placeMethod'
 
 // hasField is whether the record t, a generic or an instance of one too, has the field name.
@@ -528,8 +535,10 @@ function walkBreaks(c Checker, p ast.Project, ms ast.ModuleState, subject FlagSu
 	let walked = subjectPlace(c, p: p, ms: ms, subject: subject, e: e)
 	if not walked.found then return false
 	if placeCallBreaks(c, p: p, ms: ms, subject: subject, at: walked, name: createIteratorMethod, known: known) then return true
-	let factory = placeMethod(c, p: p, ms: ms, t: walked.ty, name: createIteratorMethod)
-	let cursor = walked if factory == ast.noFunc else lentOf(p, ms: ms, holder: walked, m: factory)
+	var cursor = walked.clone()
+	if let factory = try placeMethod(c, p: p, ms: ms, t: walked.ty, name: createIteratorMethod) 'made'
+		cursor = lentOf(p, ms: ms, holder: walked, m: factory)
+	end 'made'
 	for name in [currentMethod, advanceMethod] 'passes'
 		if placeCallBreaks(c, p: p, ms: ms, subject: subject, at: cursor, name: name, known: known) then return true
 	end 'passes'
@@ -542,8 +551,8 @@ function placeCallBreaks(c Checker, p ast.Project, ms ast.ModuleState, subject F
 	let place = judgedPlace(p, ms: ms, flow: subject.flow, place: at, known: known)
 	if not place.found then return false
 	if place.ty == ast.noType then return true
-	let m = placeMethod(c, p: p, ms: ms, t: place.ty, name: name)
-	return m != ast.noFunc and changesReceiver(c, p: p, ms: ms, m: m, flag: subject.flow.flag(), known: known)
+	let m = try placeMethod(c, p: p, ms: ms, t: place.ty, name: name) otherwise return false
+	return changesReceiver(c, p: p, ms: ms, m: m, flag: subject.flow.flag(), known: known)
 end 'placeCallBreaks'
 
 // callBreaks is whether the call may break the flag of a place of the subject it is given: as its receiver, implicitly to a
@@ -564,9 +573,23 @@ function callBreaks(c Checker, p ast.Project, ms ast.ModuleState, subject FlagSu
 			if changesReceiver(c, p: p, ms: ms, m: sibling, flag: subject.flow.flag(), known: known) then return true
 		end 'declared'
 	end 'sibling'
-	var target = ast.noFunc
-	var resolved = false
 	for i in 0 upto ms.tree().listLen(argsRef) 'args'
+		let a = ms.tree().listAt(argsRef, index: i) as ast.NodeID
+		let value = ast.argValue(ms.tree(), id: a) if ms.tree().kindOf(a) == ast.NodeKind.arg else a
+		if not breakingPlace(c, p: p, ms: ms, subject: subject, e: value, known: known).found then continue 'args'
+		// The callee is named only for a call that is given a place of the subject.
+		if let target = try calleeBeforeBodies(c, p: p, ms: ms, fn: subject.fn, callee: callee, owner: owner) 'named'
+			return argumentsBreak(c, p: p, ms: ms, subject: subject, target: target, argsRef: argsRef, first: i, known: known)
+		end 'named'
+		return not refused
+	end 'args'
+	return false
+end 'callBreaks'
+
+// argumentsBreak is whether an argument from first on, of the list argsRef given to target, may break the flag of a place of
+// the subject that it names.
+function argumentsBreak(c Checker, p ast.Project, ms ast.ModuleState, subject FlagSubject, target ast.FuncID, argsRef diag.U32, first Count, mutates known FlagKnown) returns bool
+	for i in first upto ms.tree().listLen(argsRef) 'args'
 		let a = ms.tree().listAt(argsRef, index: i) as ast.NodeID
 		var value = a
 		var label = ""
@@ -575,18 +598,10 @@ function callBreaks(c Checker, p ast.Project, ms ast.ModuleState, subject FlagSu
 			label = ast.argLabel(ms.tree(), id: a).clone()
 		end 'labelled'
 		if not breakingPlace(c, p: p, ms: ms, subject: subject, e: value, known: known).found then continue 'args'
-		if not resolved 'resolve'
-			target = calleeBeforeBodies(c, p: p, ms: ms, fn: subject.fn, callee: callee, owner: owner)
-			resolved = true
-		end 'resolve'
-		if target == ast.noFunc 'unnamed'
-			if refused then continue 'args'
-			return true
-		end 'unnamed'
 		if argumentBreaks(c, p: p, ms: ms, f: target, position: i, label: label, flag: subject.flow.flag(), known: known) then return true
 	end 'args'
 	return false
-end 'callBreaks'
+end 'argumentsBreak'
 
 // reachesError is whether an error of the module's check refused something of the function f.
 function reachesError(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
@@ -595,15 +610,17 @@ end 'reachesError'
 
 // calleeBeforeBodies is the function that a call in the body of fn names, where it can be named before the bodies are typed:
 // one that its name binds (namedCallee), or a method of a table that a place of a parameter or the receiver of fn holds, whose
-// type the declarations say, as side.extend(to: t) is. Any other call is none.
-function calleeBeforeBodies(c Checker, p ast.Project, ms ast.ModuleState, fn ast.FuncID, callee ast.NodeID, owner ast.TypeID) returns ast.FuncID
-	let named = namedCallee(c, p: p, ms: ms, callee: callee, owner: owner)
-	if named != ast.noFunc or ms.tree().kindOf(callee) != ast.NodeKind.memberExpr then return named
+// type the declarations say, as side.extend(to: t) is. It misses any other call.
+function calleeBeforeBodies(c Checker, p ast.Project, ms ast.ModuleState, fn ast.FuncID, callee ast.NodeID, owner ast.TypeID) returns ast.FuncID throws ast.Miss
+	if let named = try namedCallee(c, p: p, ms: ms, callee: callee, owner: owner) 'named'
+		return named
+	end 'named'
+	if ms.tree().kindOf(callee) != ast.NodeKind.memberExpr then throw ast.Miss.notFound
 	let held = declaredPlaceType(c, p: p, ms: ms, fn: fn, e: ast.memberExprObj(ms.tree(), id: callee))
-	if held == ast.noType then return ast.noFunc
+	if held == ast.noType then throw ast.Miss.notFound
 	let content = ast.contentType(ms.types, reads: p.types, t: held)
-	if not ast.isGrowOnlyTable(p, ms: ms, t: content) then return ast.noFunc
-	return uniqueMethod(c, p: p, ms: ms, t: content, name: ast.memberExprName(ms.tree(), id: callee))
+	if not ast.isGrowOnlyTable(p, ms: ms, t: content) then throw ast.Miss.notFound
+	return try uniqueMethod(c, p: p, ms: ms, t: content, name: ast.memberExprName(ms.tree(), id: callee))
 end 'calleeBeforeBodies'
 
 // declaredPlaceType is the type of the place e names of a parameter or the receiver of fn, as subjectPlace follows it, or none.

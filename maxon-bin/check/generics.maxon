@@ -440,36 +440,32 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 			return true
 		end 'lookup'
 	end 'supplied'
-	var m as ast.FuncID
-	if declaredOnly 'declared'
-		m = try methodNamed(p, ms: ms, t: nt, name: sigName) otherwise ast.noFunc
-	end 'declared' else 'required'
-		m = try requiredMethodOf(c, p: p, ms: ms, t: nt, name: sigName, node: site, errs: errs) otherwise return false
-	end 'required'
-	if m != ast.noFunc and refusedAsDeclared(p, ms: ms, m: m) then return true
-	// The instance a conformance is met for carries the conformances its conditions name and no others (ir.meetCarried), so
-	// the method's 'where' may ask no more than they and the type's declaration give: a call through the bound sees the
-	// requirement alone.
-	if m != ast.noFunc and not conditionsImply(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: site), own: own, conditions: conditions, method: m, errs: errs) 'unmet'
-		failAt(c, p: p, ms: ms, node: site, code: diag.errConformance, msg: unmetWhereText(p, ms: ms, m: m, conditions: conditions, typeName: typeName, ifaceName: ifaceName, sigName: sigName), errs: errs)
-		return false
-	end 'unmet'
-	if m != ast.noFunc 'extended'
-		let lacked = conditionsLacked(c, p: p, ms: ms, own: own, conditions: conditions, method: m)
-		if not lacked.conditions.isEmpty() 'conditional'
-			failAt(c, p: p, ms: ms, node: site, code: diag.errConformance, msg: lackedConditionText(p, ms: ms, m: m, conditions: conditions, lacked: lacked, typeName: typeName, ifaceName: ifaceName, sigName: sigName), errs: errs)
-			return false
-		end 'conditional'
-	end 'extended'
-	if m == ast.noFunc 'absent'
-		let from = " (from {ifaceName})" if inherited else ""
+	let m = try meetingCandidate(c, p: p, ms: ms, t: nt, name: sigName, site: site, declaredOnly: declaredOnly, errs: errs) otherwise (miss) 'unfound'
+		match miss 'why'
+			refused then return false
+			absent then break
+		end 'why'
 		if refusalMayGive(c, p: p, ms: ms, t: nt, wanted: ast.Wanted.member(sigName.clone())) 'excused'
 			lacks.excused = table.successor(lacks.excused)
 			return true
 		end 'excused'
-		lacks.missing.push("{witnessSignatures(c, p: p, ms: ms, m: m, sig: sig, want: want).second}{from}{missingNote(c, p: p, ms: ms, t: nt, name: sigName, typeName: typeName, declaredOnly: declaredOnly)}")
+		let from = " (from {ifaceName})" if inherited else ""
+		lacks.missing.push("{requirementText(p, ms: ms, sig: sig, want: want)}{from}{missingNote(c, p: p, ms: ms, t: nt, name: sigName, typeName: typeName, declaredOnly: declaredOnly)}")
 		return true
-	end 'absent'
+	end 'unfound'
+	if refusedAsDeclared(p, ms: ms, m: m) then return true
+	// The instance a conformance is met for carries the conformances its conditions name and no others (ir.meetCarried), so
+	// the method's 'where' may ask no more than they and the type's declaration give: a call through the bound sees the
+	// requirement alone.
+	if not conditionsImply(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: site), own: own, conditions: conditions, method: m, errs: errs) 'unmet'
+		failAt(c, p: p, ms: ms, node: site, code: diag.errConformance, msg: unmetWhereText(p, ms: ms, m: m, conditions: conditions, typeName: typeName, ifaceName: ifaceName, sigName: sigName), errs: errs)
+		return false
+	end 'unmet'
+	let lacked = conditionsLacked(c, p: p, ms: ms, own: own, conditions: conditions, method: m)
+	if not lacked.conditions.isEmpty() 'conditional'
+		failAt(c, p: p, ms: ms, node: site, code: diag.errConformance, msg: lackedConditionText(p, ms: ms, m: m, conditions: conditions, lacked: lacked, typeName: typeName, ifaceName: ifaceName, sigName: sigName), errs: errs)
+		return false
+	end 'conditional'
 	let sigConv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).selfConv
 	let sigStatic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).isStatic
 	let sigResult = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).result
@@ -563,7 +559,7 @@ end 'brandedByHead'
 // method does not count, and otherwise that the type hides a method of the name, which an extension may declare its own of.
 function missingNote(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, typeName String, declaredOnly bool) returns String
 	if declaredOnly 'declared'
-		if uniqueMethod(c, p: p, ms: ms, t: t, name: name) == ast.noFunc then return ""
+		if not hasUniqueMethod(c, p: p, ms: ms, t: t, name: name) then return ""
 		return ": an extension's '{name}' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of '{typeName}'"
 	end 'declared'
 	if not ast.hidesMethod(p, ms: ms, t: t, name: name) then return ""
@@ -657,15 +653,23 @@ function refusesElementwiseWitness(mutates c Checker, p ast.Project, mutates ms 
 end 'refusesElementwiseWitness'
 
 function witnessSignatures(c Checker, p ast.Project, ms ast.ModuleState, m ast.FuncID, sig ast.FuncID, want ast.RequirementAt) returns ClashNames
-	if m == ast.noFunc 'missing'
-		let wanted = signatureText(p, ms: ms, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig), specs: want.specs, ret: want.result, err: want.thrown)
-		return ClashNames.make("", second: wanted, apart: false)
-	end 'missing'
 	var required = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).clone()
 	required.retBrand = want.resultBrand.clone()
 	required.errBrand = want.thrownBrand.clone()
 	return signaturePair(c, p: p, ms: ms, actual: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m), required: required, specs: want.specs, ret: want.result, err: want.thrown)
 end 'witnessSignatures'
+
+// requirementText spells the signature of the requirement sig as a conformance that binds it as want does writes it.
+function requirementText(p ast.Project, ms ast.ModuleState, sig ast.FuncID, want ast.RequirementAt) returns String
+	return signatureText(p, ms: ms, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig), specs: want.specs, ret: want.result, err: want.thrown)
+end 'requirementText'
+
+// meetingCandidate is the method of the name that may meet a requirement of the type t: where declaredOnly, the one that its
+// declaration has, and otherwise requiredMethodOf's.
+function meetingCandidate(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, site ast.NodeID, declaredOnly bool, mutates errs diag.ErrorList) returns ast.FuncID throws MethodMiss
+	if declaredOnly then return try methodNamed(p, ms: ms, t: t, name: name) otherwise throw MethodMiss.absent
+	return try requiredMethodOf(c, p: p, ms: ms, t: t, name: name, node: site, errs: errs)
+end 'meetingCandidate'
 
 // The types of the requirement can be the bindings at the conformance. Compare those same types before spelling
 // either signature, so a substitution can introduce a name shared with a type the method declares.
@@ -803,8 +807,8 @@ function instanceWitnessLack(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	if ast.typeKind(ms.types, reads: p.types, t: arg) != ast.TypeKind.intRange then return
 	for req in ast.requirementsOf(ms.types, reads: p.types, iface: iface) 'requirements'
 		let sig = req.sig
-		let m = uniqueMethod(c, p: p, ms: ms, t: arg, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).name)
-		if m == ast.noFunc or not ast.isIntegerSelf(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).ownerTy) then continue 'requirements'
+		let m = try uniqueMethod(c, p: p, ms: ms, t: arg, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).name) otherwise continue 'requirements'
+		if not ast.isIntegerSelf(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).ownerTy) then continue 'requirements'
 		let want = ast.requirementAt(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, own: arg, req: req)
 		if witnessMatches(c, p: p, ms: ms, m: m, sig: req.sig, own: arg, at: WitnessAt.instance, want: want, wantResult: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).result, wantConv: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).selfConv) == WitnessFit.fits then continue 'requirements'
 		let pair = witnessSignatures(c, p: p, ms: ms, m: m, sig: req.sig, want: want)

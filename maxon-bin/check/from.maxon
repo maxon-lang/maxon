@@ -218,8 +218,7 @@ function checkFromArrayLiteral(mutates c Checker, p ast.Project, mutates ms ast.
 	let declared = requireConformed(c, p: p, ms: ms, head: head, t: ty, isArray: true, errs: errs)
 	if declared == ast.failedType then return ast.failedType
 	if refusesKeyedLiteral(c, p: p, ms: ms, value: value, name: name, errs: errs) then return ast.failedType
-	let init = literalInit(c, p: p, ms: ms, e: e, ty: ty, declared: declared, errs: errs)
-	if init == ast.noFunc then return ast.failedType
+	let init = try literalInit(c, p: p, ms: ms, e: e, ty: ty, declared: declared, errs: errs) otherwise return ast.failedType
 	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).generics)
 	let specs = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).params.clone()
 	var made = ty
@@ -323,30 +322,29 @@ function headArgs(p ast.Project, ms ast.ModuleState, ty ast.TypeID, generics ast
 end 'headArgs'
 
 // declaredLiteralInit is the static function of one parameter that the module stating the conformance of ty to the literal
-// interface declared finds as its `init`, or noFunc.
-function declaredLiteralInit(c Checker, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, declared ast.TypeID) returns ast.FuncID
+// interface declared finds as its `init`.
+function declaredLiteralInit(c Checker, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, declared ast.TypeID) returns ast.FuncID throws ast.Miss
 	// A conformance with a condition holds of no bare generic type yet, and only an extension that this module sees states one.
 	let from = match consumes settledLiteralBinding(c, p: p, ms: ms, t: ty, declared: declared) 'source'
 		found(only) gives only.module
 		absent gives c.modID
 		ambiguous(first, _) gives first.module
 	end 'source'
-	let init = languageMethod(p, ms: ms, t: ty, member: LanguageMember.literalInit, from: from)
-	if init == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).isStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).params.count() != 1 then return ast.noFunc
+	let init = try languageMethod(p, ms: ms, t: ty, member: LanguageMember.literalInit, from: from)
+	if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).isStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).params.count() != 1 then throw ast.Miss.notFound
 	return init
 end 'declaredLiteralInit'
 
 // literalInit is the init that `Type from literal` calls, written at e, for the type ty, which implements the literal interface
-// declared (declaredLiteralInit), whose result is a value of its own. It is none, with an error, where ty has no such function.
-function literalInit(c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, ty ast.TypeID, declared ast.TypeID, mutates errs diag.ErrorList) returns ast.FuncID
+// declared (declaredLiteralInit), whose result is a value of its own. It refuses at e a ty that has no such function.
+function literalInit(c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, ty ast.TypeID, declared ast.TypeID, mutates errs diag.ErrorList) returns ast.FuncID throws Reported
 	let name = nameOfType(p, ms: ms, t: ty)
-	if refusedHook(c, p: p, ms: ms, node: e, t: ty, name: LanguageMember.literalInit.written(), errs: errs) then return ast.noFunc
-	let init = declaredLiteralInit(c, p: p, ms: ms, ty: ty, declared: declared)
-	if init == ast.noFunc 'missing'
+	if refusedHook(c, p: p, ms: ms, node: e, t: ty, name: LanguageMember.literalInit.written(), errs: errs) then throw Reported.refused
+	let init = try declaredLiteralInit(c, p: p, ms: ms, ty: ty, declared: declared) otherwise 'missing'
 		failAtUnlessRefused(c, p: p, ms: ms, t: ty, wanted: ast.Wanted.member(LanguageMember.literalInit.written()), node: e, code: diag.errUnknownFunction, msg: diag.undefinedFunction("{name}.{LanguageMember.literalInit.written()}"), errs: errs)
-		return ast.noFunc
+		throw Reported.refused
 	end 'missing'
-	if not requireOwnedResult(c, p: p, ms: ms, node: e, target: init, use: "'{name} from'", errs: errs) then return ast.noFunc
+	if not requireOwnedResult(c, p: p, ms: ms, node: e, target: init, use: "'{name} from'", errs: errs) then throw Reported.refused
 	return init
 end 'literalInit'
 
@@ -400,8 +398,7 @@ function checkFromString(mutates c Checker, p ast.Project, mutates ms ast.Module
 	end 'interpolated'
 	let declared = requireConformed(c, p: p, ms: ms, head: head, t: ty, isArray: false, errs: errs)
 	if declared == ast.failedType then return ast.failedType
-	let init = literalInit(c, p: p, ms: ms, e: e, ty: ty, declared: declared, errs: errs)
-	if init == ast.noFunc then return ast.failedType
+	let init = try literalInit(c, p: p, ms: ms, e: e, ty: ty, declared: declared, errs: errs) otherwise return ast.failedType
 	let stringTy = p.builtins.stringTy
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).paramTypeAt(0) != stringTy 'otherText'
 		failLiteralParameter(c, p: p, ms: ms, head: head, taken: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).paramTypeAt(0), name: name, want: stringTy, errs: errs)
@@ -450,8 +447,8 @@ function writtenFrom(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	if ast.isLiteralCollection(ms.types, reads: p.types, t: ty) then return isArray and collectionFits(c, p: p, ms: ms, value: value, ty: ty, brand: brand)
 	let declared = conformedNamed(c, p: p, ms: ms, t: ty, name: arrayLiteralInterface if isArray else stringLiteralInterface)
 	if declared == ast.noType or (isArray and not hasLiteralElement(p, ms: ms, declared: declared)) then return false
-	let init = declaredLiteralInit(c, p: p, ms: ms, ty: ty, declared: declared)
-	if init == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).result != ast.ResultConv.resultOwned then return false
+	let init = try declaredLiteralInit(c, p: p, ms: ms, ty: ty, declared: declared) otherwise return false
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).result != ast.ResultConv.resultOwned then return false
 	var conformance = ast.noType
 	match consumes settledLiteralBinding(c, p: p, ms: ms, t: ty, declared: declared) 'binding'
 		found(only) then conformance = only.reached

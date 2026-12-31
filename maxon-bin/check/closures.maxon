@@ -4,8 +4,7 @@
 // functionValue types a function named as a value: its type is its signature. A generic function, a method and one that
 // throws are not values, since a function type has no type parameters, no receiver and no error.
 function functionValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes ref ast.DeclRef, name String, mutates errs diag.ErrorList) returns ast.TypeID
-	let fid = declaredFunction(p, ms: ms, ref: ref)
-	if fid == ast.noFunc 'notFunction'
+	let fid = try ast.declFunc(p, ms: ms, ref: ref) otherwise 'notFunction'
 		return failWith(diag.siteError(diag.errExpressionError, message: diag.undefinedVariable(name), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: e)), errs: errs)
 	end 'notFunction'
 	if not requireVisible(c, p: p, ms: ms, node: e, target: fid, errs: errs) then return ast.failedType
@@ -521,14 +520,15 @@ function callValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 		return failWith(nodeError(c, p: p, ms: ms, node: callee, code: diag.errUnknownFunction, msg: "a value of {nameOfType(p, ms: ms, t: t)} is not a function, so it cannot be called"), errs: errs)
 	end 'notFunction'
 	let n = ast.funcParamCount(ms.types, reads: p.types, t: t)
-	let named = calledFunction(c, p: p, ms: ms, e: callee)
 	var specs = ast.ParamSpecList.create(0)
 	for i in 0 upto n 'params'
 		specs.push(paramOfType(p, ms: ms, t: t, index: i))
-		if named != ast.noFunc 'branded'
-			(try specs.get(i) otherwise panic("check: no element {i} in specs")).brand = valueParamBrand(p, ms: ms, fn: named, index: i)
-		end 'branded'
 	end 'params'
+	if let named = try calledFunction(c, p: p, ms: ms, e: callee) 'branded'
+		for i in 0 upto n 'brands'
+			(try specs.get(i) otherwise panic("check: no element {i} in specs")).brand = valueParamBrand(p, ms: ms, fn: named, index: i)
+		end 'brands'
+	end 'branded'
 	let argsRef = ast.callExprArgsRef(ms.tree(), id: call)
 	let given = ms.tree().listLen(argsRef)
 	if given != n 'arity'

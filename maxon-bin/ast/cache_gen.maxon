@@ -1255,6 +1255,33 @@ extension BoundCall
 	end 'cacheLoadAt'
 end 'BoundCall'
 
+function storeBoundFunction(mutates w table.CacheWriter, mutates held HeldPlaces, v BoundFunction)
+	let start = w.length()
+	match v 'v'
+		unbound then w.word8(0 as Word64)
+		boundTo(p0) then storeBoundFunctionBoundTo(w, held: held, p0: p0)
+	end 'v'
+	w.fill(start, size: 9)
+end 'storeBoundFunction'
+
+function storeBoundFunctionBoundTo(mutates w table.CacheWriter, mutates held HeldPlaces, p0 FuncID)
+	w.word8(1 as Word64)
+	storeFuncPlace(w, held: held, v: p0, field: "ast.BoundFunction.boundTo.fn")
+end 'storeBoundFunctionBoundTo'
+
+function loadBoundFunction(mutates r table.CacheReader) returns BoundFunction
+	let tag = r.word8()
+	if tag == 0 'unbound'
+		r.skip(8)
+		return BoundFunction.unbound
+	end 'unbound'
+	if tag == 1 'boundTo'
+		let theFn = try (r.word64() as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
+		return BoundFunction.boundTo(theFn)
+	end 'boundTo'
+	panic("cache: a stored BoundFunction has no case {tag}")
+end 'loadBoundFunction'
+
 function storeBoundRole(mutates w table.CacheWriter, v BoundRole)
 	let start = w.length()
 	match v 'v'
@@ -1547,33 +1574,6 @@ extension ConstData
 	end 'cacheLoad'
 end 'ConstData'
 
-function storeConstFunction(mutates w table.CacheWriter, mutates held HeldPlaces, v ConstFunction)
-	let start = w.length()
-	match v 'v'
-		unbound then w.word8(0 as Word64)
-		boundTo(p0) then storeConstFunctionBoundTo(w, held: held, p0: p0)
-	end 'v'
-	w.fill(start, size: 9)
-end 'storeConstFunction'
-
-function storeConstFunctionBoundTo(mutates w table.CacheWriter, mutates held HeldPlaces, p0 FuncID)
-	w.word8(1 as Word64)
-	storeFuncPlace(w, held: held, v: p0, field: "ast.ConstFunction.boundTo.fn")
-end 'storeConstFunctionBoundTo'
-
-function loadConstFunction(mutates r table.CacheReader) returns ConstFunction
-	let tag = r.word8()
-	if tag == 0 'unbound'
-		r.skip(8)
-		return ConstFunction.unbound
-	end 'unbound'
-	if tag == 1 'boundTo'
-		let theFn = try (r.word64() as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
-		return ConstFunction.boundTo(theFn)
-	end 'boundTo'
-	panic("cache: a stored ConstFunction has no case {tag}")
-end 'loadConstFunction'
-
 function storeConstNumber(mutates w table.CacheWriter, v ConstNumber)
 	let start = w.length()
 	match v 'v'
@@ -1641,7 +1641,7 @@ function storeConstValue(mutates w table.CacheWriter, mutates held HeldPlaces, v
 	w.flag(v.namesCase)
 	w.word64(v.caseIndex as Word64)
 	storeBranding(w, held: held, v: v.brand)
-	storeConstFunction(w, held: held, v: v.fn)
+	storeBoundFunction(w, held: held, v: v.fn)
 end 'storeConstValue'
 
 extension ConstValue
@@ -1661,7 +1661,7 @@ extension ConstValue
 		let theNamesCase = r.flag()
 		let theCaseIndex = r.word64() as Count
 		let theBrand = loadBranding(r)
-		let theFn = loadConstFunction(r)
+		let theFn = loadBoundFunction(r)
 		return ConstValue{ty: theTy, number: theNumber, hasFolded: theHasFolded, folded: theFolded, instanceOf: theInstanceOf, form: theForm, data: theData, runsCode: theRunsCode, runsWhereRead: theRunsWhereRead, known: theKnown, inPlaceSize: theInPlaceSize, parts: theParts, namesCase: theNamesCase, caseIndex: theCaseIndex, brand: theBrand, fn: theFn}
 	end 'cacheLoad'
 end 'ConstValue'
@@ -4609,7 +4609,7 @@ function storeLocalEntry(mutates w table.CacheWriter, mutates held HeldPlaces, v
 	w.word8(v.captureConv.ordinal as Word64)
 	w.word64(v.slot as Word64)
 	storeBranding(w, held: held, v: v.brand)
-	storeFuncPlace(w, held: held, v: v.fn, field: "ast.LocalEntry.fn")
+	storeBoundFunction(w, held: held, v: v.fn)
 end 'storeLocalEntry'
 
 extension LocalEntry
@@ -4630,7 +4630,7 @@ extension LocalEntry
 		let theCaptureConv = try Convention.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored Convention is out of its range")
 		let theSlot = try (r.int64() as SlotIndex) otherwise panic("cache: a stored SlotIndex is out of its range")
 		let theBrand = loadBranding(r)
-		let theFn = try (r.word64() as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
+		let theFn = loadBoundFunction(r)
 		return LocalEntry{id: theId, name: theName, ty: theTy, isVar: theIsVar, isParam: theIsParam, isSelf: theIsSelf, projected: theProjected, paramIndex: theParamIndex, isLazy: theIsLazy, conv: theConv, definedAt: theDefinedAt, deferredField: theDeferredField, isCapture: theIsCapture, captureConv: theCaptureConv, slot: theSlot, brand: theBrand, fn: theFn}
 	end 'cacheLoad'
 end 'LocalEntry'

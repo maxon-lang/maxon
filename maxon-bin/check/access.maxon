@@ -416,12 +416,21 @@ end 'selfHandleOf'
 // a static or an instance method is no function value, and anything else is no member of the type.
 function refusePrimitiveMember(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, obj ast.NodeID, primitive ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let member = ast.memberExprName(ms.tree(), id: e).clone()
-	let off = offsetOf(c, p: p, ms: ms, node: e)
-	let method = try methodOf(c, p: p, ms: ms, t: primitive, name: member, node: e, errs: errs, onType: true) otherwise return ast.failedType
-	if method == ast.noFunc then return refuseAbsentStatic(c, p: p, ms: ms, off: off, t: primitive, obj: obj, member: member, errs: errs)
+	return refuseStaticRead(c, p: p, ms: ms, e: e, obj: obj, t: primitive, member: member, errs: errs)
+end 'refusePrimitiveMember'
+
+// refuseStaticRead refuses the member read e of a name on the type t that no other kind of member answers: a method of the
+// type is no function value, and anything else is no member of it.
+function refuseStaticRead(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, obj ast.NodeID, t ast.TypeID, member String, mutates errs diag.ErrorList) returns ast.TypeID
+	let method = try methodOf(c, p: p, ms: ms, t: t, name: member, node: e, errs: errs, onType: true) otherwise (miss) 'unfound'
+		return match miss 'why'
+			refused gives ast.failedType
+			absent gives refuseAbsentStatic(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), t: t, obj: obj, member: member, errs: errs)
+		end 'why'
+	end 'unfound'
 	failMethodRead(c, p: p, ms: ms, e: e, obj: obj, method: method, errs: errs)
 	return ast.failedType
-end 'refusePrimitiveMember'
+end 'refuseStaticRead'
 
 // failMethodRead refuses the method that the member read e names after a type: a method is no function value, and no place
 // that an assignment may change.
@@ -510,12 +519,7 @@ function checkTypeMember(mutates c Checker, p ast.Project, mutates ms ast.Module
 		end 'supplied'
 		return checkCaseMember(c, p: p, ms: ms, e: e, member: member, nt: named, errs: errs)
 	end 'cases'
-	let method = try methodOf(c, p: p, ms: ms, t: named, name: member, node: e, errs: errs, onType: true) otherwise return ast.failedType
-	if method != ast.noFunc 'method'
-		failMethodRead(c, p: p, ms: ms, e: e, obj: obj, method: method, errs: errs)
-		return ast.failedType
-	end 'method'
-	return refuseAbsentStatic(c, p: p, ms: ms, off: off, t: named, obj: obj, member: member, errs: errs)
+	return refuseStaticRead(c, p: p, ms: ms, e: e, obj: obj, t: named, member: member, errs: errs)
 end 'checkTypeMember'
 
 // refuseAbsentStatic refuses, at off, the static member read after the name obj of the type t, which has none of the name.
@@ -811,7 +815,7 @@ end 'checkValueMember'
 function namesMethod(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, member String) returns bool
 	if typeIsNominal(ms.types, reads: p.types, t: t) then return hasMethodNamed(p, ms: ms, t: t, name: member)
 	if not isScalarType(p, ms: ms, t: t) then return false
-	return uniqueMethod(c, p: p, ms: ms, t: memberHolder(p, ms: ms, t: t), name: member) != ast.noFunc
+	return hasUniqueMethod(c, p: p, ms: ms, t: memberHolder(p, ms: ms, t: t), name: member)
 end 'namesMethod'
 
 // isScalarType is whether t is the type of a number or a bool, which has no fields, or the `Self` of an extension of the integers.

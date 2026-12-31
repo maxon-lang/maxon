@@ -142,18 +142,25 @@ function staticReadBy(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.
 	end 'lookup'
 end 'staticReadBy'
 
-// typeFunctionNamed is the method or the function that callee names off a type, `Type.name`, or none: in a call, an instance
+// typeFunctionNamed is the method or the function that callee names off a type, `Type.name`: in a call, an instance
 // method, named with its receiver first, outranks a static let of its name. One that the module may not name outranks nothing.
-function typeFunctionNamed(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, callee ast.NodeID, selfTy ast.TypeID) returns ast.FuncID
-	if tree.kindOf(callee) != ast.NodeKind.memberExpr then return ast.noFunc
-	return visibleFunctionOf(p, ms: ms, t: namedHeadType(p, ms: ms, tree: tree, res: res, head: ast.memberExprObj(tree, id: callee), selfTy: selfTy), name: ast.memberExprName(tree, id: callee))
+function typeFunctionNamed(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, callee ast.NodeID, selfTy ast.TypeID) returns ast.FuncID throws ast.Miss
+	if tree.kindOf(callee) != ast.NodeKind.memberExpr then throw ast.Miss.notFound
+	return try visibleFunctionOf(p, ms: ms, t: namedHeadType(p, ms: ms, tree: tree, res: res, head: ast.memberExprObj(tree, id: callee), selfTy: selfTy), name: ast.memberExprName(tree, id: callee))
 end 'typeFunctionNamed'
 
-// visibleFunctionOf is the method or the function of the type t of that name that the module may name, or none.
-function visibleFunctionOf(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.FuncID
-	if t == ast.noType then return ast.noFunc
-	let found = onlyFound(ast.methodLookup(p, ms: ms, from: ms.module, t: memberHolder(p, ms: ms, t: t), name: name))
-	return found if found != ast.noFunc and ast.funcVisibleFrom(p, ms: ms, f: found, from: ms.module) else ast.noFunc
+// namesTypeFunction is whether typeFunctionNamed finds one.
+function namesTypeFunction(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, callee ast.NodeID, selfTy ast.TypeID) returns bool
+	_ = try typeFunctionNamed(p, ms: ms, tree: tree, res: res, callee: callee, selfTy: selfTy) otherwise return false
+	return true
+end 'namesTypeFunction'
+
+// visibleFunctionOf is the method or the function of the type t of that name that the module may name.
+function visibleFunctionOf(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.FuncID throws ast.Miss
+	if t == ast.noType then throw ast.Miss.notFound
+	let found = try onlyFound(ast.methodLookup(p, ms: ms, from: ms.module, t: memberHolder(p, ms: ms, t: t), name: name))
+	if not ast.funcVisibleFrom(p, ms: ms, f: found, from: ms.module) then throw ast.Miss.notFound
+	return found
 end 'visibleFunctionOf'
 
 // namedHeadType is the type that head, the object of a member, stands for: selfTy for 'Self', a primitive family's, the one
@@ -258,7 +265,7 @@ end 'constRefsOfChain'
 function constRefsOfLists(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, k ast.NodeKind, mutates texts WrittenTexts, mutates out ConstReads)
 	if k == ast.NodeKind.callExpr 'call'
 		let callee = ast.callExprCallee(tree, id: e)
-		let read = ast.memberExprObj(tree, id: callee) if typeFunctionNamed(p, ms: ms, tree: tree, res: res, callee: callee, selfTy: out.selfTy) != ast.noFunc else callee
+		let read = ast.memberExprObj(tree, id: callee) if namesTypeFunction(p, ms: ms, tree: tree, res: res, callee: callee, selfTy: out.selfTy) else callee
 		constRefs(p, ms: ms, tree: tree, res: res, e: read, texts: texts, out: out)
 		let argsRef = ast.callExprArgsRef(tree, id: e)
 		for i in 0 upto tree.listLen(argsRef) 'args'
@@ -365,7 +372,7 @@ function closureReads(p ast.Project, ms ast.ModuleState, mutates texts WrittenTe
 			let ref = try ast.resolutionOf(p, ms: ms).decls.get(node as Count) otherwise continue 'nodes'
 			if ast.declIsConst(p, ref: ref) then out.refs.push(ref.clone())
 		end 'name' else if k == ast.NodeKind.memberExpr 'member'
-			if called.has(node as Count) and typeFunctionNamed(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), callee: node, selfTy: out.selfTy) != ast.noFunc then continue 'nodes'
+			if called.has(node as Count) and namesTypeFunction(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), callee: node, selfTy: out.selfTy) then continue 'nodes'
 			if let ref = try staticReadBy(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), e: node, selfTy: out.selfTy, members: texts.members) 'static'
 				pushIfConstant(p, ms: ms, ref: ref, out: out)
 			end 'static'
@@ -654,8 +661,9 @@ function checkConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 			value.namesCase = false
 		end 'unnamed'
 		value.brand = keptBrand(c, p: p, ms: ms, b: brandOf(c, p: p, ms: ms, e: cd.value))
-		let bound = functionOfValue(c, p: p, ms: ms, e: cd.value)
-		if bound != ast.noFunc then value.bindFunction(p, ms: ms, f: bound)
+		if let bound = try functionOfValue(c, p: p, ms: ms, e: cd.value) 'function'
+			value.bindFunction(p, ms: ms, f: bound)
+		end 'function'
 		laidOutValue(c, p: p, ms: ms, e: cd.value, value: value)
 		refusePastLimit(c, p: p, ms: ms, form: value.form, data: value.data, subject: "constant '{cd.name}'", node: cd.id, errs: errs)
 		let integer = ast.isIntType(ms.types, reads: p.types, t: t)
@@ -857,15 +865,15 @@ end 'refusePastLimit'
 // may make it where it makes no other.
 function isLiteralFactoryCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, callee ast.NodeID) returns bool
 	if ms.tree().kindOf(callee) == ast.NodeKind.nameExpr 'bare'
-		let sibling = staticSibling(c, p: p, ms: ms, callee: callee)
-		return sibling != ast.noFunc and ast.isLiteralFactory(p, ms: ms, fn: sibling)
+		let sibling = try staticSibling(c, p: p, ms: ms, callee: callee) otherwise return false
+		return ast.isLiteralFactory(p, ms: ms, fn: sibling)
 	end 'bare'
 	if ms.tree().kindOf(callee) != ast.NodeKind.memberExpr then return false
 	let obj = ast.memberExprObj(ms.tree(), id: callee)
 	let (_, t) = headNamedQuietly(c, p: p, ms: ms, obj: obj)
 	if t == ast.noType or not typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.record) then return false
-	let fn = probedMethod(c, p: p, ms: ms, t: t, name: ast.memberExprName(ms.tree(), id: callee), node: callee)
-	return fn != ast.noFunc and ast.isLiteralFactory(p, ms: ms, fn: fn)
+	let fn = try probedMethod(c, p: p, ms: ms, t: t, name: ast.memberExprName(ms.tree(), id: callee), node: callee) otherwise return false
+	return ast.isLiteralFactory(p, ms: ms, fn: fn)
 end 'isLiteralFactoryCall'
 
 // isBuildingCall is whether the callee of a call in the value of a module-level or static let is one that the compiler

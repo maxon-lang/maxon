@@ -81,8 +81,7 @@ end 'serviceBody'
 // reply's promise, unless a discard drops it.
 function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, handle ast.TypeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
 	let mark = errs.count()
-	let own = try methodOf(c, p: p, ms: ms, t: handle, name: name, node: call, errs: errs) otherwise return ast.failedType
-	if own != ast.noFunc 'handleMethod'
+	if let own = try methodOf(c, p: p, ms: ms, t: handle, name: name, node: call, errs: errs) 'handleMethod'
 		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: own).intrinsic == ast.Intrinsic.intrServiceStopped 'watch'
 			return callStopped(c, p: p, ms: ms, call: call, handle: handle, own: own, errs: errs)
 		end 'watch'
@@ -98,17 +97,26 @@ function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 			noteStateEnd(c, p: p, ms: ms, call: call, state: ast.serviceState(ms.types, reads: p.types, t: handle))
 		end 'stop'
 		return typed
-	end 'handleMethod'
+	end 'handleMethod' else (miss) 'unfound'
+		match miss 'why'
+			refused then return ast.failedType
+			absent then break
+		end 'why'
+	end 'unfound'
 	if ast.isInterfaceHandle(ms.types, reads: p.types, t: handle) 'interface'
 		return callInterfaceSend(c, p: p, ms: ms, call: call, handle: handle, name: name, errs: errs)
 	end 'interface'
 	let state = ast.serviceState(ms.types, reads: p.types, t: handle)
-	let method = try methodOf(c, p: p, ms: ms, t: state, name: name, node: call, errs: errs) otherwise return ast.failedType
+	let method = try methodOf(c, p: p, ms: ms, t: state, name: name, node: call, errs: errs) otherwise (miss) 'unfound'
+		return match miss 'why'
+			refused gives ast.failedType
+			absent gives refuseNonMessage(c, p: p, ms: ms, call: call, handle: handle, state: state, name: name, errs: errs)
+		end 'why'
+	end 'unfound'
 	if not isMessage(p, ms: ms, method: method) 'notMessage'
-		let refusal = "'{name}' is not a message of '{nameOfType(p, ms: ms, t: handle)}': a handle reaches the export and public instance methods of '{nameOfType(p, ms: ms, t: state)}' that declare no type parameters of their own, each a message; export it, or call it inside a message"
-		refuseNoMessage(c, p: p, ms: ms, state: state, name: name, off: offsetOf(c, p: p, ms: ms, node: call), msg: refusal, errs: errs)
-		if method != ast.noFunc then callsRefused(c, p: p, ms: ms, call: call, target: method, mark: mark, errs: errs)
-		return ast.failedType
+		let refused = refuseNonMessage(c, p: p, ms: ms, call: call, handle: handle, state: state, name: name, errs: errs)
+		callsRefused(c, p: p, ms: ms, call: call, target: method, mark: mark, errs: errs)
+		return refused
 	end 'notMessage'
 	// A message of a generic service runs at the instance the handle is of.
 	let given = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: state).typeArgs)
@@ -146,6 +154,13 @@ function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	return replyGiven(c, p: p, ms: ms, call: call, reply: reply, thrown: awaited, kept: kept, errs: errs)
 end 'callSend'
 
+// refuseNonMessage refuses the send of name on a handle of the service of the state type state, which has no message of it.
+function refuseNonMessage(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, handle ast.TypeID, state ast.TypeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
+	let refusal = "'{name}' is not a message of '{nameOfType(p, ms: ms, t: handle)}': a handle reaches the export and public instance methods of '{nameOfType(p, ms: ms, t: state)}' that declare no type parameters of their own, each a message; export it, or call it inside a message"
+	refuseNoMessage(c, p: p, ms: ms, state: state, name: name, off: offsetOf(c, p: p, ms: ms, node: call), msg: refusal, errs: errs)
+	return ast.failedType
+end 'refuseNonMessage'
+
 // refuseNoMessage refuses at off the use of name as a message of the state type state, which has no message of that name. Where
 // the declaration of state has no method of the name, a syntax error may have taken one that would be the message, even from
 // behind a method that an extension adds, and the use is that error's.
@@ -161,15 +176,19 @@ end 'refuseNoMessage'
 // through a handle, a message or a handle's own call (a service may not declare a method named `stop`, E3973). `stop` waits
 // on no party: a message, a factory or a finish that calls it adopts the service and goes on (runtime/servicetable.maxon).
 function callOwner(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, owner ast.TypeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
-	let own = try methodOf(c, p: p, ms: ms, t: owner, name: name, node: call, errs: errs) otherwise return ast.failedType
 	let state = ast.serviceState(ms.types, reads: p.types, t: owner)
-	if own == ast.noFunc 'throughHandle'
-		let handle = instantiateOver(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), orig: p.builtins.serviceOrigin, arg: state, errs: errs)
-		return callSend(c, p: p, ms: ms, call: call, handle: handle, name: name, errs: errs)
-	end 'throughHandle'
-	let typed = callOnInstance(c, p: p, ms: ms, call: call, kind: ast.CallKind.callMethod, target: own, instance: owner, errs: errs)
-	if typed != ast.noType then noteStateEnd(c, p: p, ms: ms, call: call, state: state)
-	return typed
+	if let own = try methodOf(c, p: p, ms: ms, t: owner, name: name, node: call, errs: errs) 'own'
+		let typed = callOnInstance(c, p: p, ms: ms, call: call, kind: ast.CallKind.callMethod, target: own, instance: owner, errs: errs)
+		if typed != ast.noType then noteStateEnd(c, p: p, ms: ms, call: call, state: state)
+		return typed
+	end 'own' else (miss) 'unfound'
+		match miss 'why'
+			refused then return ast.failedType
+			absent then break
+		end 'why'
+	end 'unfound'
+	let handle = instantiateOver(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), orig: p.builtins.serviceOrigin, arg: state, errs: errs)
+	return callSend(c, p: p, ms: ms, call: call, handle: handle, name: name, errs: errs)
 end 'callOwner'
 
 // noteStateEnd gives a stop of a service the behaviour that its close queues after the queued messages (ir.endState), the
@@ -359,7 +378,6 @@ end 'recordMethodCall'
 
 // isMessage is whether a method is a message: an export or public instance method of a service.
 function isMessage(p ast.Project, ms ast.ModuleState, method ast.FuncID) returns bool
-	if method == ast.noFunc then return false
 	return ast.isServiceMessage(ms.types, reads: p.types, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method))
 end 'isMessage'
 

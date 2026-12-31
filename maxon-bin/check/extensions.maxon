@@ -528,8 +528,7 @@ function refusesMixedMembers(c Checker, p ast.Project, ms ast.ModuleState, t ast
 		end 'alias'
 	end 'beside'
 	if not paired 'methods'
-		let fid = visibleExtensionMethod(c, p: p, ms: ms, owner: owner, name: name)
-		if fid == ast.noFunc then return false
+		let fid = try visibleExtensionMethod(c, p: p, ms: ms, owner: owner, name: name) otherwise return false
 		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
 		second = entry.module
 		other = methodKind(entry.isStatic)
@@ -555,12 +554,15 @@ function visibleModuleOf(c Checker, p ast.Project, ref ast.DeclRef) returns diag
 end 'visibleModuleOf'
 
 // Where several methods stand beside a static let, name a static function in the refusal if there is one.
-function visibleExtensionMethod(c Checker, p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String) returns ast.FuncID
+function visibleExtensionMethod(c Checker, p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String) returns ast.FuncID throws ast.Miss
+	var only as ast.FuncID
 	match consumes ast.extensionMethod(p, ms: ms, from: c.modID, owner: owner, name: name, asker: ast.MethodAsker.code) 'method'
-		found(fid) then return fid if ast.funcVisibleFrom(p, ms: ms, f: fid, from: c.modID) else ast.noFunc
+		found(fid) then only = fid
 		ambiguous(first, _) then return preferredStatic(p, ms: ms, from: c.modID, owner: owner, name: name, fallback: first)
-		absent then return ast.noFunc
+		absent then throw ast.Miss.notFound
 	end 'method'
+	if not ast.funcVisibleFrom(p, ms: ms, f: only, from: c.modID) then throw ast.Miss.notFound
+	return only
 end 'visibleExtensionMethod'
 
 function preferredStatic(p ast.Project, ms ast.ModuleState, from diag.ModuleID, owner ast.TypeID, name String, fallback ast.FuncID) returns ast.FuncID

@@ -422,7 +422,7 @@ function recordUseBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, e 
 		let slot = try c.typing.calls.find(e as Count) otherwise return
 		let kind = c.typing.calls.valueAt(slot).kind
 		if kind != ast.CallKind.callBound and not kind.runsItsFunction() then return
-		let fn = calledFunc(c, call: e)
+		let fn = try calledFunc(c, call: e) otherwise return
 		used = callTake(c, p: p, ms: ms, call: e, fn: fn, thrown: false)
 		// A view an array's method gives carries the array's brand (callBrand).
 		if kind == ast.CallKind.callMethod and not used.declared.isBranded() and viewOfArray(p, ms: ms, owner: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: declaredFunc(p, ms: ms, fn: fn)).ownerTy, result: used.ty) then return
@@ -508,8 +508,10 @@ end 'serviceBrand'
 function calleeThrough(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID) returns Through
 	let written = recordedBranding(p, ms: ms, module: ms.module, node: call, index: calleePart)
 	if written.isBranded() 'interface'
-		let member = declaredFunc(p, ms: ms, fn: calledFunc(c, call: call))
-		let iface = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: member).declaredOn()
+		var iface = ast.noType
+		if let called = try calledFunc(c, call: call) 'recorded'
+			iface = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: declaredFunc(p, ms: ms, fn: called)).declaredOn()
+		end 'recorded'
 		return Through.implemented(written, ty: iface, own: receiverBrand(c, p: p, ms: ms, call: call))
 	end 'interface'
 	let object = try calleeObject(ms, call: call) otherwise return Through.typealiased(ast.Branding.unbranded)
@@ -620,15 +622,17 @@ function thrownBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, sourc
 	// The failure of a send gives back arguments whose types the instance of the handle binds.
 	if kind == ast.CallKind.callSend then return calleeThrough(c, p: p, ms: ms, call: source).brand.clone()
 	if kind != ast.CallKind.callBound and not kind.runsItsFunction() then return ast.Branding.unbranded
-	let used = callTake(c, p: p, ms: ms, call: source, fn: calledFunc(c, call: source), thrown: true)
+	let fn = try calledFunc(c, call: source) otherwise return ast.Branding.unbranded
+	let used = callTake(c, p: p, ms: ms, call: source, fn: fn, thrown: true)
 	return composedSeenBrand(p, ms: ms, t: used.ty, declared: used.declared, through: used.owner)
 end 'thrownBrand'
 
 // calledFunc is the function whose declaration says what the call takes and gives: the requirement it is made through, or
-// the function it runs, and noFunc for a call of a value.
-function calledFunc(c Checker, call ast.NodeID) returns ast.FuncID
-	let info = try c.typing.calls.get(call as Count) otherwise return ast.noFunc
+// the function it runs. It misses a call of a value, and a node with no record of a call.
+function calledFunc(c Checker, call ast.NodeID) returns ast.FuncID throws ast.Miss
+	let info = try c.typing.calls.get(call as Count) otherwise throw ast.Miss.notFound
 	if info.kind == ast.CallKind.callBound then return info.signature()
+	if info.fn == ast.noFunc then throw ast.Miss.notFound
 	return info.fn
 end 'calledFunc'
 
@@ -709,9 +713,9 @@ end 'funcPositionBrand'
 // names both shapes, each tuple by its items' brands. wrong says where the value goes, reported at at.
 function refusesFunctionBrands(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, expected ast.TypeID, wrong Mismatch, at diag.U32, mutates errs diag.ErrorList) returns bool
 	if not isFunctionBrandPlace(p, ms: ms, t: expected) then return false
-	let fn = functionOfValue(c, p: p, ms: ms, e: e)
+	let fn = try functionOfValue(c, p: p, ms: ms, e: e) otherwise return false
 	// A closure is not held to the brands of a function typealias's tuples.
-	if fn == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).isClosure then return false
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).isClosure then return false
 	let n = ast.funcParamCount(ms.types, reads: p.types, t: expected)
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).params.count() != n then return false
 	var clashes = false
@@ -926,10 +930,13 @@ function elemBrandOf(p ast.Project, mutates ms ast.ModuleState, through Through)
 	if not ast.isPartsBrand(instance) then target = brandTarget(p, ms: ms, b: instance)
 	// A tuple and a promise hold parts, and no elements.
 	if target != ast.noType and (ast.isTupleType(ms.types, reads: p.types, t: target) or typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.builtinPromise)) then return ast.Branding.unbranded
-	let init = ast.noFunc if target == ast.noType else declaredMember(p, ms: ms, t: target, member: LanguageMember.literalInit)
-	// The library's Map is made from two arrays, its keys and its values.
-	if init == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).params.count() != 1 then return declaredPartBrand(p, ms: ms, b: ast.Branding.branded(instance), index: 0)
-	return takenElemBrand(p, ms: ms, taken: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).paramAt(0).clone(), through: Through.make(ast.Branding.branded(instance), ty: target))
+	if target != ast.noType 'written'
+		if let init = try declaredMember(p, ms: ms, t: target, member: LanguageMember.literalInit) 'made'
+			// The library's Map is made from two arrays, its keys and its values.
+			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).params.count() == 1 then return takenElemBrand(p, ms: ms, taken: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).paramAt(0).clone(), through: Through.make(ast.Branding.branded(instance), ty: target))
+		end 'made'
+	end 'written'
+	return declaredPartBrand(p, ms: ms, b: ast.Branding.branded(instance), index: 0)
 end 'elemBrandOf'
 
 // takenElemBrand is the brand of the elements that the array parameter taken of a literal's init takes, seen through what
@@ -1037,8 +1044,8 @@ function callBrand(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID
 	// A call of a `let` bound to a named function or to a closure, or of a closure where it is written, is a call of that
 	// function.
 	if kind == ast.CallKind.callValue 'value'
-		let named = calledFunction(c, p: p, ms: ms, e: ast.callExprCallee(ms.tree(), id: call))
-		return ast.Branding.unbranded if named == ast.noFunc else ast.funcEntry(ms.funcs, funcReads: p.funcs, f: named).retBrand.clone()
+		let named = try calledFunction(c, p: p, ms: ms, e: ast.callExprCallee(ms.tree(), id: call)) otherwise return ast.Branding.unbranded
+		return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: named).retBrand.clone()
 	end 'value'
 	if not kind.runsItsFunction() then return ast.Branding.unbranded
 	let declared = declaredFunc(p, ms: ms, fn: c.typing.calls.valueAt(slot).fn)
@@ -1679,8 +1686,7 @@ function bringArgument(c Checker, p ast.Project, mutates ms ast.ModuleState, par
 		return
 	end 'literal'
 	if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.funcTy) 'function'
-		let fn = calledFunction(c, p: p, ms: ms, e: value)
-		if fn == ast.noFunc then return
+		let fn = try calledFunction(c, p: p, ms: ms, e: value) otherwise return
 		let n = ast.funcParamCount(ms.types, reads: p.types, t: t)
 		for i in 0 upto n 'taken'
 			let taken = valueParamBrand(p, ms: ms, fn: fn, index: i)
@@ -2102,9 +2108,7 @@ end 'paramBrand'
 // binds. It throws where the call records no function: a case's payload is seen where it is typed (payloadSpecs), and a
 // function value has its own (callValue).
 function declaredParam(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, spec ast.ParamSpec) returns ast.ParamSpec throws ast.Miss
-	let called = calledFunc(c, call: call)
-	if called == ast.noFunc then throw ast.Miss.notFound
-	let fn = declaredFunc(p, ms: ms, fn: called)
+	let fn = declaredFunc(p, ms: ms, fn: try calledFunc(c, call: call))
 	if let at = try ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).paramRoster().positionOfName(spec.name) 'found'
 		return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).paramAt(at).clone()
 	end 'found'
@@ -2157,31 +2161,32 @@ function refusesOperandBrands(mutates c Checker, p ast.Project, ms ast.ModuleSta
 end 'refusesOperandBrands'
 
 // functionOfValue is the named function that the value of e is, a function's name or a let or a constant bound to one,
-// whose brands a call of the value has, or noFunc.
-function functionOfValue(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.FuncID
-	if e == 0 or not isTypedName(c, ms: ms, e: e) then return ast.noFunc
+// whose brands a call of the value has.
+function functionOfValue(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.FuncID throws ast.Miss
+	if e == 0 or not isTypedName(c, ms: ms, e: e) then throw ast.Miss.notFound
 	let info = nameInfoOf(c.typing, node: e)
 	if info.kind == ast.NameKind.nameFunc then return info.func
-	if info.kind == ast.NameKind.nameLocal and info.local != ast.noLocal then return c.typing.localAt(info.local as Count).fn
+	if info.kind == ast.NameKind.nameLocal and info.local != ast.noLocal then return try c.typing.localAt(info.local as Count).fn.target()
 	if info.kind == ast.NameKind.nameConst 'constant'
-		return try (try ast.lentDeclConst(p, ms: ms, ref: info.decl) otherwise return ast.noFunc).boundFunction() otherwise ast.noFunc
+		let value = try ast.lentDeclConst(p, ms: ms, ref: info.decl) otherwise throw ast.Miss.notFound
+		return try value.boundFunction()
 	end 'constant'
-	return ast.noFunc
+	throw ast.Miss.notFound
 end 'functionOfValue'
 
 // calledFunction is the function that a call of the value e, or of a `let` bound to it, runs: a named one
-// (functionOfValue), the closure that e writes, or none.
-function calledFunction(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.FuncID
+// (functionOfValue), or the closure that e writes.
+function calledFunction(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.FuncID throws ast.Miss
 	let value = ast.through(ms.tree(), e: e)
-	if ms.tree().kindOf(value) != ast.NodeKind.closureExpr then return functionOfValue(c, p: p, ms: ms, e: value)
-	let closure = try c.typing.closures.get(value as Count) otherwise return ast.noFunc
+	if ms.tree().kindOf(value) != ast.NodeKind.closureExpr then return try functionOfValue(c, p: p, ms: ms, e: value)
+	let closure = try c.typing.closures.get(value as Count) otherwise throw ast.Miss.notFound
 	return closure.fn
 end 'calledFunction'
 
 // valueParamBrand is the brand of the parameter at index of the named function (functionOfValue) that a call of a function
 // value calls, which the argument there may not differ from.
 function valueParamBrand(p ast.Project, ms ast.ModuleState, fn ast.FuncID, index Count) returns ast.Branding
-	if fn == ast.noFunc or index >= ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).params.count() then return ast.Branding.unbranded
+	if index >= ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).params.count() then return ast.Branding.unbranded
 	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).paramAt(index).brand.held()
 end 'valueParamBrand'
 

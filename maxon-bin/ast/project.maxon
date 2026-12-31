@@ -48,11 +48,33 @@ end 'ConstPart'
 
 export typealias ConstPartList = Array with ConstPart
 
-// ConstFunction is whether a constant's value is a named function, and which.
-union ConstFunction
+// BoundFunction is whether the value of a constant, or of a let of a function type, is a function that the check knows, and
+// which.
+export union BoundFunction
 	unbound
 	boundTo(fn FuncID)
-end 'ConstFunction'
+
+	export function target() returns FuncID throws Miss
+		return match self 'value'
+			unbound throws Miss.notFound
+			boundTo(fn) gives fn
+		end 'value'
+	end 'target'
+
+	export function equals(other BoundFunction) returns bool
+		return match self 'value'
+			unbound gives not other.isBound()
+			boundTo(fn) gives (try other.target() == fn otherwise false)
+		end 'value'
+	end 'equals'
+
+	function isBound() returns bool
+		return match self 'value'
+			unbound gives false
+			boundTo(_) gives true
+		end 'value'
+	end 'isBound'
+end 'BoundFunction'
 
 // ConstValue is a constant's type and what the check knows of its value.
 export type ConstValue
@@ -92,10 +114,10 @@ export type ConstValue
 	// brand is the brand that the value carries, which each read of the constant has.
 	export var brand as Branding
 	// fn is the named function that the value is, where it is one (bindFunction).
-	var fn as ConstFunction
+	var fn as BoundFunction
 
 	export static function make(ty TypeID, consumes number ConstNumber) returns ConstValue
-		return ConstValue{ty: ty, number: number, hasFolded: false, folded: FoldedValue.ofInteger(I128.zero()), instanceOf: noType, form: ConstForm.built, data: ConstData.make(DataSize.counted(0), reported: false), runsCode: false, runsWhereRead: false, known: false, namesCase: false, caseIndex: 0, brand: Branding.unbranded, fn: ConstFunction.unbound, inPlaceSize: 0, parts: ConstPartList.create(0)}
+		return ConstValue{ty: ty, number: number, hasFolded: false, folded: FoldedValue.ofInteger(I128.zero()), instanceOf: noType, form: ConstForm.built, data: ConstData.make(DataSize.counted(0), reported: false), runsCode: false, runsWhereRead: false, known: false, namesCase: false, caseIndex: 0, brand: Branding.unbranded, fn: BoundFunction.unbound, inPlaceSize: 0, parts: ConstPartList.create(0)}
 	end 'make'
 
 	// mayBeBuilt is whether a read of the constant may build it, or runs code all the same.
@@ -131,10 +153,7 @@ export type ConstValue
 	end 'namedCaseIndex'
 
 	export function boundFunction() returns FuncID throws Miss
-		return match fn 'value'
-			unbound throws Miss.notFound
-			boundTo(f) gives f
-		end 'value'
+		return try fn.target()
 	end 'boundFunction'
 
 	// bindFunction records that the value is the function f, which is one that declare made: the value is stored, and the
@@ -143,7 +162,7 @@ export type ConstValue
 		if not funcEntry(ms.funcs, funcReads: p.funcs, f: f).hasDecl then panic("ast: a constant is bound to a function that no declaration makes")
 		let declared = try (declFunc(p, ms: ms, ref: funcEntry(ms.funcs, funcReads: p.funcs, f: f).decl) == f) otherwise false
 		if not declared then panic("ast: a constant is bound to a function that declare did not make")
-		fn = ConstFunction.boundTo(f)
+		fn = BoundFunction.boundTo(f)
 	end 'bindFunction'
 end 'ConstValue'
 
@@ -2890,19 +2909,17 @@ function notVisibleText(name String, v Visibility, ownerWord String, tree String
 	return "'{name}' is exported only to module {tree} and the modules under it: mark it 'public' to use it from {fromWord}"
 end 'notVisibleText'
 
-// functionNamed is the function that a module declares by name at its top level, or noFunc when the name is not one.
-export function functionNamed(p Project, ms ModuleState, module diag.ModuleID, name String) returns FuncID
-	if let declaredSlot = try p.moduleAt(modIndex(module)).names.find(name) 'held'
-		return declaredFunction(p, ms: ms, module: module, ord: p.moduleAt(modIndex(module)).names.valueAt(declaredSlot))
-	end 'held'
-	return noFunc
+// functionNamed is the function that a module declares by name at its top level. It misses when the name is not one.
+export function functionNamed(p Project, ms ModuleState, module diag.ModuleID, name String) returns FuncID throws Miss
+	let declared = try p.moduleAt(modIndex(module)).names.find(name) otherwise throw Miss.notFound
+	return try declaredFunction(p, ms: ms, module: module, ord: p.moduleAt(modIndex(module)).names.valueAt(declared))
 end 'functionNamed'
 
 // codeFunctionNamed is the function whose code __Raw.codeAddress names from module: the one the name finds bare at the top
 // level, which in a test of the runtime is the runtime's where the test declares no such name (ModuleTier.testsRuntime).
-export function codeFunctionNamed(p Project, ms ModuleState, module diag.ModuleID, name String) returns FuncID
-	if moduleWithId(p, modID: module).names.has(name) or not moduleWithId(p, modID: module).tier.testsRuntime then return functionNamed(p, ms: ms, module: module, name: name)
-	return functionNamed(p, ms: ms, module: runtimeSourceModule(p), name: name)
+export function codeFunctionNamed(p Project, ms ModuleState, module diag.ModuleID, name String) returns FuncID throws Miss
+	if moduleWithId(p, modID: module).names.has(name) or not moduleWithId(p, modID: module).tier.testsRuntime then return try functionNamed(p, ms: ms, module: module, name: name)
+	return try functionNamed(p, ms: ms, module: runtimeSourceModule(p), name: name)
 end 'codeFunctionNamed'
 
 // runtimeSourceModule is the runtime's module of a project that compiles a module of the runtime's tier (ModuleTier.isRuntimeSource).
@@ -2913,8 +2930,8 @@ export function runtimeSourceModule(p Project) returns diag.ModuleID
 	panic("a module of the runtime's tier in a project that holds no runtime")
 end 'runtimeSourceModule'
 
-// declaredFunction is the function that a module's declaration at ord is, or noFunc when it is not a function.
-export function declaredFunction(p Project, ms ModuleState, module diag.ModuleID, ord DeclOrdinal) returns FuncID
+// declaredFunction is the function that a module's declaration at ord is. It misses when it is not a function.
+export function declaredFunction(p Project, ms ModuleState, module diag.ModuleID, ord DeclOrdinal) returns FuncID throws Miss
 	let isFunction = match p.moduleAt(modIndex(module)).declAt(ord as Count) 'kind'
 		funcDecl(_) gives true
 		typeDecl(_) gives false
@@ -2925,8 +2942,8 @@ export function declaredFunction(p Project, ms ModuleState, module diag.ModuleID
 		aliasDecl(_) gives false
 		constDecl(_) gives false
 	end 'kind'
-	if not isFunction then return noFunc
-	return try declFunc(p, ms: ms, ref: DeclRef.make(module, ordinal: ord)) otherwise noFunc
+	if not isFunction then throw Miss.notFound
+	return try declFunc(p, ms: ms, ref: DeclRef.make(module, ordinal: ord))
 end 'declaredFunction'
 
 // funcLinkName is the link name of the function fid, read in the project's tables by work that holds no slot of them.

@@ -61,12 +61,15 @@ function markDivergingCalls(mutates c Checker, p ast.Project, ms ast.ModuleState
 		if ms.tree().kindOf(s) != ast.NodeKind.exprStmt or c.divergingCalls.has(id) then continue 'nodes'
 		let e = ast.exprStmtE(ms.tree(), id: s)
 		if ms.tree().kindOf(e) != ast.NodeKind.callExpr then continue 'nodes'
-		let fid = namedCallee(c, p: p, ms: ms, callee: ast.callExprCallee(ms.tree(), id: e), owner: owner)
-		if fid != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).facts.diverges 'never'
-			c.divergingCalls.insert(id, value: true)
-		end 'never' else if namesRefused(p, ms: ms, e: e) or (fid != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).refused) 'unknown'
-			c.divergingCalls.insert(id, value: false)
-		end 'unknown'
+		var refused = false
+		if let fid = try namedCallee(c, p: p, ms: ms, callee: ast.callExprCallee(ms.tree(), id: e), owner: owner) 'named'
+			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).facts.diverges 'never'
+				c.divergingCalls.insert(id, value: true)
+				continue 'nodes'
+			end 'never'
+			refused = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).refused
+		end 'named'
+		if refused or namesRefused(p, ms: ms, e: e) then c.divergingCalls.insert(id, value: false)
 	end 'nodes'
 end 'markDivergingCalls'
 
@@ -103,36 +106,37 @@ function bodyPathsEnd(c Checker, t ast.Tree, ref diag.U32) returns bool
 end 'bodyPathsEnd'
 
 // namedCallee is the function a callee names before the body is typed: the declaration its name is bound to, bare or
-// after a module's name, the row of a built-in type's static (builtinStatic), or none. A bare name in a method of a type
-// that has, or may have, a method of that name is none, since the check calls the method (siblingMethod), as is a callee
+// after a module's name, or the row of a built-in type's static (builtinStatic). It misses a bare name in a method of a type
+// that has, or may have, a method of that name, since the check calls the method (siblingMethod), as it misses a callee
 // of any other form. A name after a module's is still the member it is written as (moduleBodies makes it a name), bound
 // to the declaration all the same.
-function namedCallee(c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID, owner ast.TypeID) returns ast.FuncID
+function namedCallee(c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID, owner ast.TypeID) returns ast.FuncID throws ast.Miss
 	let k = ms.tree().kindOf(callee)
-	if k != ast.NodeKind.nameExpr and k != ast.NodeKind.memberExpr then return ast.noFunc
+	if k != ast.NodeKind.nameExpr and k != ast.NodeKind.memberExpr then throw ast.Miss.notFound
 	if k == ast.NodeKind.memberExpr 'onType'
-		let row = builtinStatic(p, ms: ms, member: callee)
-		if row != ast.noFunc then return row
+		if let row = try builtinStatic(p, ms: ms, member: callee) 'row'
+			return row
+		end 'row'
 	end 'onType'
 	if k == ast.NodeKind.nameExpr and owner != ast.noType and not isQualifiedName(c, p: p, ms: ms, e: callee) 'sibling'
-		if ast.familyOfSelf(ms.types, reads: p.types, t: owner) != ast.noType then return ast.noFunc
-		if typeHasKind(p, ms: ms, t: owner, kind: ast.TypeKind.typeParam) then return ast.noFunc
-		if not ast.methodLookup(p, ms: ms, from: c.modID, t: owner, name: ast.nameExprName(ms.tree(), id: callee)).isAbsent() then return ast.noFunc
+		if ast.familyOfSelf(ms.types, reads: p.types, t: owner) != ast.noType then throw ast.Miss.notFound
+		if typeHasKind(p, ms: ms, t: owner, kind: ast.TypeKind.typeParam) then throw ast.Miss.notFound
+		if not ast.methodLookup(p, ms: ms, from: c.modID, t: owner, name: ast.nameExprName(ms.tree(), id: callee)).isAbsent() then throw ast.Miss.notFound
 	end 'sibling'
-	let ref = try ast.nodeDecl(p, ms: ms, node: callee as Count) otherwise return ast.noFunc
-	return declaredFunction(p, ms: ms, ref: ref)
+	let ref = try ast.nodeDecl(p, ms: ms, node: callee as Count)
+	return try ast.declFunc(p, ms: ms, ref: ref)
 end 'namedCallee'
 
 // builtinStatic is the built-in row that a static call of a built-in type names, `Owner.name(...)` with Owner bound to a
-// type whose static of that name lowers to an intrinsic, or none. The binding is known before the body is typed, so the
+// type whose static of that name lowers to an intrinsic. The binding is known before the body is typed, so the
 // rows' facts reach a call wherever it stands.
-function builtinStatic(p ast.Project, ms ast.ModuleState, member ast.NodeID) returns ast.FuncID
-	let head = try ast.namedObject(ms.tree(), member: member) otherwise return ast.noFunc
+function builtinStatic(p ast.Project, ms ast.ModuleState, member ast.NodeID) returns ast.FuncID throws ast.Miss
+	let head = try ast.namedObject(ms.tree(), member: member) otherwise throw ast.Miss.notFound
 	let owner = try nominalTypeOf(p, ms: ms, ref: ast.nodeDecl(p, ms: ms, node: head as Count)) otherwise ast.noType
-	if owner == ast.noType then return ast.noFunc
-	let fid = try methodNamed(p, ms: ms, t: owner, name: ast.memberExprName(ms.tree(), id: member)) otherwise return ast.noFunc
-	if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isStatic then return ast.noFunc
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).intrinsic == ast.Intrinsic.intrNone then return ast.noFunc
+	if owner == ast.noType then throw ast.Miss.notFound
+	let fid = try methodNamed(p, ms: ms, t: owner, name: ast.memberExprName(ms.tree(), id: member))
+	if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isStatic then throw ast.Miss.notFound
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).intrinsic == ast.Intrinsic.intrNone then throw ast.Miss.notFound
 	return fid
 end 'builtinStatic'
 
@@ -228,16 +232,24 @@ end 'markUnknownCalls'
 function untypedMayNotReturn(c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID, owner ast.TypeID) returns bool
 	let kind = ms.tree().kindOf(callee)
 	if kind != ast.NodeKind.nameExpr and kind != ast.NodeKind.memberExpr then return false
-	var fid = namedCallee(c, p: p, ms: ms, callee: callee, owner: owner)
-	if fid == ast.noFunc and kind == ast.NodeKind.nameExpr and owner != ast.noType then fid = try methodNamed(p, ms: ms, t: owner, name: ast.nameExprName(ms.tree(), id: callee)) otherwise fid
-	if fid == ast.noFunc 'unnamed'
+	var fid as ast.FuncID
+	if let named = try namedCallee(c, p: p, ms: ms, callee: callee, owner: owner) 'named'
+		fid = named
+	end 'named' else if let sibling = try bareMethodNamed(p, ms: ms, callee: callee, owner: owner) 'sibling'
+		fid = sibling
+	end 'sibling' else 'unnamed'
 		let ref = try ast.nodeDecl(p, ms: ms, node: callee as Count) otherwise return kind == ast.NodeKind.memberExpr or namesNothing(p, ms: ms, name: callee)
-		fid = declaredFunction(p, ms: ms, ref: ref)
-		if fid == ast.noFunc then return false
+		fid = try ast.declFunc(p, ms: ms, ref: ref) otherwise return false
 	end 'unnamed'
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
 	return entry.facts.diverges or entry.refused or endsUnknown(c, p: p, ms: ms, f: fid)
 end 'untypedMayNotReturn'
+
+// bareMethodNamed is the method of the type owner that the bare name callee, written in one of its methods, names.
+function bareMethodNamed(p ast.Project, ms ast.ModuleState, callee ast.NodeID, owner ast.TypeID) returns ast.FuncID throws ast.Miss
+	if ms.tree().kindOf(callee) != ast.NodeKind.nameExpr or owner == ast.noType then throw ast.Miss.notFound
+	return try methodNamed(p, ms: ms, t: owner, name: ast.nameExprName(ms.tree(), id: callee))
+end 'bareMethodNamed'
 
 // namesNothing is whether the bare name, which the resolve bound to no declaration, is no local's and no field's either,
 // nor one of the functions that nothing declares.

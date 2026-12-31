@@ -126,8 +126,8 @@ function requirementsMetByExtensions(c Checker, p ast.Project, ms ast.ModuleStat
 	for k in 0 upto ms.tables.partCount() 'parts'
 		for conform in ms.tables.extConformsAt(k) 'conformances'
 			for requirement in ast.requirementsOf(ms.types, reads: p.types, iface: conform.iface) 'requirements'
-				let fid = meetingMethod(c, p: p, ms: ms, owner: conform.owner, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: requirement.sig).name)
-				if fid == ast.noFunc or out.has(fid as Count) then continue 'requirements'
+				let fid = try meetingMethod(c, p: p, ms: ms, owner: conform.owner, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: requirement.sig).name) otherwise continue 'requirements'
+				if out.has(fid as Count) then continue 'requirements'
 				if takesWhat(p, ms: ms, fid: fid, sig: requirement.sig) then out.insert(fid as Count, value: requirement.clone())
 			end 'requirements'
 		end 'conformances'
@@ -154,7 +154,8 @@ function requirementMetBy(c Checker, p ast.Project, ms ast.ModuleState, fid ast.
 			if let own = try ownMethod(p, ms: ms, t: owner, name: name) 'own'
 				if own != fid then break 'interfaces'
 			end 'own'
-			if meetingMethod(c, p: p, ms: ms, owner: owner, name: name) != fid then break 'interfaces'
+			let met = try meetingMethod(c, p: p, ms: ms, owner: owner, name: name) otherwise break 'interfaces'
+			if met != fid then break 'interfaces'
 			return taken
 		end 'interfaces'
 	end 'declared'
@@ -378,13 +379,14 @@ function statesOwn(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns bo
 end 'statesOwn'
 
 // meetingMethod is the method called name that a value of the type owner has: its type's own, else one an extension the
-// module sees adds, or noFunc.
-function meetingMethod(c Checker, p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String) returns ast.FuncID
+// module sees adds.
+function meetingMethod(c Checker, p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String) returns ast.FuncID throws ast.Miss
 	if let own = try methodNamed(p, ms: ms, t: owner, name: name) 'own'
 		return own
 	end 'own'
-	let method = uniqueMethod(c, p: p, ms: ms, t: owner, name: name)
-	return ast.noFunc if method == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface != ast.noType else method
+	let method = try uniqueMethod(c, p: p, ms: ms, t: owner, name: name)
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface != ast.noType then throw ast.Miss.notFound
+	return method
 end 'meetingMethod'
 
 // lowerPreconditions lowers the 'requires' clauses of the list lines, the lines of fid's precondition. A line it

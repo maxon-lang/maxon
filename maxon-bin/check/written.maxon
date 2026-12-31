@@ -118,8 +118,7 @@ end 'writtenBehind'
 function writtenCall(p ast.Project, ms ast.ModuleState, call ast.NodeID, selfTy ast.TypeID, mutates texts WrittenTexts) returns WrittenValue
 	let callee = ast.callExprCallee(ms.tree(), id: call)
 	if ast.isCopyCall(ms.tree(), call: call) then return writtenValue(p, ms: ms, e: ast.memberExprObj(ms.tree(), id: callee), selfTy: selfTy, texts: texts)
-	let fn = functionCalled(p, ms: ms, callee: callee, selfTy: selfTy)
-	if fn != ast.noFunc 'function'
+	if let fn = try functionCalled(p, ms: ms, callee: callee, selfTy: selfTy) 'function'
 		let given = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).retTy
 		if given != ast.noType and not ast.mentionsTypeParam(ms.types, reads: p.types, t: given) then return WrittenValue.typed(given)
 		return WrittenValue.built
@@ -136,12 +135,12 @@ function writtenCaseType(p ast.Project, ms ast.ModuleState, e ast.NodeID, selfTy
 end 'writtenCaseType'
 
 // functionCalled is the function that callee names, `Type.name`, a name of the module, or in a type's static let a function of the
-// type by its name alone, or none.
-function functionCalled(p ast.Project, ms ast.ModuleState, callee ast.NodeID, selfTy ast.TypeID) returns ast.FuncID
-	if ms.tree().kindOf(callee) == ast.NodeKind.memberExpr then return typeFunctionNamed(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), callee: callee, selfTy: selfTy)
-	if ms.tree().kindOf(callee) != ast.NodeKind.nameExpr then return ast.noFunc
-	let bound = try ast.nodeDecl(p, ms: ms, node: callee as Count) otherwise return visibleFunctionOf(p, ms: ms, t: selfTy, name: ast.nameExprName(ms.tree(), id: callee))
-	return try ast.declFunc(p, ms: ms, ref: bound) otherwise ast.noFunc
+// type by its name alone.
+function functionCalled(p ast.Project, ms ast.ModuleState, callee ast.NodeID, selfTy ast.TypeID) returns ast.FuncID throws ast.Miss
+	if ms.tree().kindOf(callee) == ast.NodeKind.memberExpr then return try typeFunctionNamed(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), callee: callee, selfTy: selfTy)
+	if ms.tree().kindOf(callee) != ast.NodeKind.nameExpr then throw ast.Miss.notFound
+	let bound = try ast.nodeDecl(p, ms: ms, node: callee as Count) otherwise return try visibleFunctionOf(p, ms: ms, t: selfTy, name: ast.nameExprName(ms.tree(), id: callee))
+	return try ast.declFunc(p, ms: ms, ref: bound)
 end 'functionCalled'
 
 // writtenMemberRead is what the member e shows: a static let's value, a case's enum or union, and otherwise what it reads off its
