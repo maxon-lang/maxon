@@ -154,7 +154,7 @@ end 'bodyDiverges'
 // (check.inferDiverging).
 export function mayDiverge(t Tree, f FuncDecl) returns bool
 	return match bodyOf(t, f: f) 'body'
-		written(text) gives f.throwsRef == 0 and lastStatement(t, body: text.statements) != 0 and ownExits(t, first: f.id, last: f.closer, throws: true).isEmpty()
+		written(text) gives f.throwsRef == 0 and lastStatement(t, body: text.statements) != 0 and not hasOwnExit(t, first: f.id, last: f.closer, throws: true)
 		foreign or
 		cFunction gives false
 	end 'body'
@@ -171,7 +171,7 @@ export function bodyAlwaysThrows(t Tree, f FuncDecl) returns bool
 	end 'body'
 	let last = lastStatement(t, body: statements)
 	if f.throwsRef == 0 or last == 0 or t.kindOf(last) != NodeKind.throwStmt then return false
-	return ownExits(t, first: f.id, last: f.closer, throws: false).isEmpty()
+	return not hasOwnExit(t, first: f.id, last: f.closer, throws: false)
 end 'bodyAlwaysThrows'
 
 export function lastStatement(t Tree, body diag.U32) returns NodeID
@@ -196,12 +196,28 @@ export function ownExits(t Tree, first NodeID, last NodeID, throws bool) returns
 			for node in held 'held'
 				closed.insert(node as Count, value: true)
 			end 'held'
-		end 'closure' else if kind == NodeKind.returnStmt or (throws and kind == NodeKind.throwStmt) 'exit'
+		end 'closure' else if isExit(kind, throws: throws) 'exit'
 			exits.push(id as NodeID)
 		end 'exit'
 	end 'nodes'
 	return exits
 end 'ownExits'
+
+// hasOwnExit is whether ownExits finds any. A closure is numbered before what stands in it, so an exit with no closure before
+// it is the function's own, which is most functions' first.
+function hasOwnExit(t Tree, first NodeID, last NodeID, throws bool) returns bool
+	for id in (first as Count) upto (last as Count) 'nodes'
+		let kind = t.recordAt(id).kind
+		if kind == NodeKind.closureExpr then return not ownExits(t, first: first, last: last, throws: throws).isEmpty()
+		if isExit(kind, throws: throws) then return true
+	end 'nodes'
+	return false
+end 'hasOwnExit'
+
+// isExit is whether a node of the kind leaves the function that it is in: a `return`, or with throws a `throw`.
+function isExit(kind NodeKind, throws bool) returns bool
+	return kind == NodeKind.returnStmt or (throws and kind == NodeKind.throwStmt)
+end 'isExit'
 
 // everyArmLeaves is whether each arm of a match panics or runs a statement that terminates.
 function everyArmLeaves(t Tree, core NodeID) returns bool

@@ -25,10 +25,6 @@ function lentPartOf(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns Len
 	return LentPart.element if entry.lendsPlace else LentPart.nothing
 end 'lentPartOf'
 
-// unknownIndex is the index of an element that no local holds, past any slot: its place overlaps that of every element of the
-// collection, and no fact is of it.
-let unknownIndex = 18446744073709551615 as Count
-
 // PartExtent is how a place that a change reaches lies to what the code changes.
 enum PartExtent
 	// named is the place that the code names.
@@ -137,7 +133,7 @@ function changedPart(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) 
 		let kind = rangeMemberKind(r, e: n)
 		if not isPlaceMember(kind) then throw ast.Miss.notFound
 		let holder = try changedPart(r, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: n))
-		if kind == ast.MemberKind.memberField then return try partWithin(holder, step: memberInfoOf(r, e: n).fieldIndex, indexed: false, ty: typeOf(r, e: n))
+		if kind == ast.MemberKind.memberField then return try partWithin(holder, step: PlaceStep.field, number: memberInfoOf(r, e: n).fieldIndex, ty: typeOf(r, e: n))
 		return partAround(holder)
 	end 'member'
 	if k == ast.NodeKind.callExpr 'call'
@@ -146,7 +142,7 @@ function changedPart(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) 
 		if receiver == 0 or info.kind == ast.CallKind.callBound then throw ast.Miss.notFound
 		return match lentPartOf(p, ms: ms, f: info.fn) 'part'
 			nothing throws ast.Miss.notFound
-			element gives try partWithin(try changedPart(r, p: p, ms: ms, e: receiver), step: unknownIndex, indexed: true, ty: typeOf(r, e: n))
+			element gives try partWithin(try changedPart(r, p: p, ms: ms, e: receiver), step: PlaceStep.someElement, number: 0 as Count, ty: typeOf(r, e: n))
 			somewhere gives partAround(try changedPart(r, p: p, ms: ms, e: receiver))
 		end 'part'
 	end 'call'
@@ -156,9 +152,9 @@ end 'changedPart'
 
 // partWithin is the part of the type ty at a step into holder: the step's place, or holder itself where it only holds the
 // place. It is a miss where the step is too deep to follow, which nothing known lies in.
-function partWithin(consumes holder ChangedPart, step Count, indexed bool, ty ast.TypeID) returns ChangedPart throws ast.Miss
+function partWithin(consumes holder ChangedPart, step PlaceStep, number Count, ty ast.TypeID) returns ChangedPart throws ast.Miss
 	if holder.extent == PartExtent.around then return holder
-	let at = try placeStep(holder.at, step: step, indexed: indexed)
+	let at = try placeStep(holder.at, step: step, number: number)
 	return ChangedPart.make(at, ty: ty, extent: PartExtent.known)
 end 'partWithin'
 
@@ -176,7 +172,7 @@ function lenderPart(r Ranges, p ast.Project, ms ast.ModuleState, local ast.Local
 	if source == 0 then throw ast.Miss.notFound
 	let holder = try changedPart(r, p: p, ms: ms, e: source)
 	if ast.isMutatesBinding(ms.tree(), v: r.typing.localAt(local as Count)) then return partAround(holder)
-	return try partWithin(holder, step: unknownIndex, indexed: true, ty: r.typing.localType(local))
+	return try partWithin(holder, step: PlaceStep.someElement, number: 0 as Count, ty: r.typing.localType(local))
 end 'lenderPart'
 
 // lentToChangeFrom is what the local is lent a place to change from: the collection whose elements a loop lends it, or the

@@ -1,6 +1,6 @@
-// Spot is where a place lies: its value is that of the group moved by by, or nothing is known where the group is noGroup. A group is a
-// value that Comparisons relates to others. No code names it: the places that lie a constant apart share one, and what is known of it
-// holds whichever of them changes. group is its index in the groups of the state.
+// Spot is where a place lies: its value is that of the group moved by by. A group is a value that Comparisons relates to others. No
+// code names it: the places that lie a constant apart share one, and what is known of it holds whichever of them changes. group is its
+// index in the groups of the state.
 type Spot
 	export var group as Count
 	export var by as ast.I128
@@ -9,20 +9,56 @@ type Spot
 		return Spot{group: group, by: by}
 	end 'make'
 
-	static function none() returns Spot
-		return Spot{group: noGroup, by: ast.I128.zero()}
-	end 'none'
-
-	function isKnown() returns bool
-		return group != noGroup
-	end 'isKnown'
-
 	function same(other Spot) returns bool
 		return group == other.group and by.eq(other.by)
 	end 'same'
 end 'Spot'
 
-typealias SpotList = Array with Spot
+// GroupIndex is the place of a group among those of a state.
+typealias GroupIndex = int(0 to 4611686018427387903)
+
+// SlotGroup is the group that a local lies in, where anything relates it.
+union SlotGroup
+	unrelated
+	related(at GroupIndex)
+end 'SlotGroup'
+
+// SpotSlot is what a state holds of a local: the spot where it lies, or that nothing is known of it.
+type SpotSlot
+	var group as SlotGroup
+	var by as ast.I128
+
+	static function none() returns SpotSlot
+		return SpotSlot{group: SlotGroup.unrelated, by: ast.I128.zero()}
+	end 'none'
+
+	static function of(spot Spot) returns SpotSlot
+		let at = try spot.group as GroupIndex otherwise panic("comparisons: a group past every count of elements")
+		return SpotSlot{group: SlotGroup.related(at), by: spot.by.clone()}
+	end 'of'
+
+	function isRelated() returns bool
+		return match self.group 'lies'
+			related gives true
+			unrelated gives false
+		end 'lies'
+	end 'isRelated'
+
+	function spot() returns Spot throws ast.Miss
+		match self.group 'lies'
+			unrelated then throw ast.Miss.notFound
+			related(at) then return Spot.make(at as Count, by: by.clone())
+		end 'lies'
+	end 'spot'
+
+	function same(other SpotSlot) returns bool
+		let mine = try self.spot() otherwise return not other.isRelated()
+		let its = try other.spot() otherwise return false
+		return mine.same(its)
+	end 'same'
+end 'SpotSlot'
+
+typealias SlotList = Array with SpotSlot
 
 // Member is a place that is no local, and where it lies.
 type Member
@@ -42,14 +78,15 @@ let chunkSpots = trieWidth
 type SpotChunk
 	// made is a number that no other chunk of the function has, so two states that hold it know the same of its locals.
 	export var made as Count
-	export var spots as SpotList
+	export var spots as SlotList
 
-	static function make(made Count, consumes spots SpotList) returns SpotChunk
+	static function make(made Count, consumes spots SlotList) returns SpotChunk
 		return SpotChunk{made: made, spots: spots}
 	end 'make'
 
-	function spotAt(at Count) returns Spot
-		return try spots.get(at).clone() otherwise Spot.none()
+	function spotAt(at Count) returns Spot throws ast.Miss
+		let slot = try spots.get(at) otherwise throw ast.Miss.notFound
+		return try slot.spot()
 	end 'spotAt'
 
 	function same(other SpotChunk) returns bool
@@ -64,19 +101,55 @@ end 'SpotChunk'
 
 typealias SpotChunks = Array with frozen with SpotChunk
 
+// GroupId is the number that a group is known by.
+typealias GroupId = int(0 to 9223372036854775806)
+
+// GroupName is the id of the group at an index of a state or of a table, where there is a group there to name.
+union GroupName
+	gap
+	numbered(id GroupId)
+
+	static function of(id Count) returns GroupName
+		return GroupName.numbered(try id as GroupId otherwise panic("comparisons: a group past every id"))
+	end 'of'
+
+	function isNumbered() returns bool
+		return match self 'name'
+			numbered gives true
+			gap gives false
+		end 'name'
+	end 'isNumbered'
+
+	// number is the id, and throws for a gap, which has none.
+	function number() returns Count throws ast.Miss
+		match self 'name'
+			gap then throw ast.Miss.notFound
+			numbered(id) then return id as Count
+		end 'name'
+	end 'number'
+
+	function same(other GroupName) returns bool
+		let mine = try self.number() otherwise return not other.isNumbered()
+		let its = try other.number() otherwise return false
+		return mine == its
+	end 'same'
+end 'GroupName'
+
+typealias GroupNames = Array with GroupName
+
 // Group is a group of a state: its id, and how many places lie at it. One with none is a gap that the next group fills, so that no
 // group moves while a state holds it.
 type Group
-	export var id as Count
+	export var id as GroupName
 	export var places as Count
 
-	static function make(id Count, places Count) returns Group
+	static function make(consumes id GroupName, places Count) returns Group
 		return Group{id: id, places: places}
 	end 'make'
 
 	// isOf is whether the two are one group, which no state holds without a place.
 	function isOf(other Group) returns bool
-		return id == other.id and places > 0 and other.places > 0
+		return places > 0 and other.places > 0 and id.same(other.id)
 	end 'isOf'
 end 'Group'
 
@@ -110,20 +183,23 @@ end 'cuttingGap'
 type GapTable
 	// made is a number that no other table of the function has.
 	export var made as Count
-	// ids is by index the group that the table is of. A state may hold another there by now, of which the table says nothing.
-	export var ids as LoopIndexes
+	// ids is by index the group that the table is of, a gap where it is of none. A state may hold another there by now, of which the
+	// table says nothing.
+	export var ids as GroupNames
 	// gaps holds by hi and then lo how far hi lies above lo, or noGap. A group has a gap to itself where chains go from it round and up.
 	export var gaps as GapList
 	// rising is the groups in an order where each comes after those that lie below it (Leads).
 	export var rising as LoopIndexes
 
-	static function make(made Count, consumes ids LoopIndexes, consumes gaps GapList, consumes rising LoopIndexes) returns GapTable
+	static function make(made Count, consumes ids GroupNames, consumes gaps GapList, consumes rising LoopIndexes) returns GapTable
 		return GapTable{made: made, ids: ids, gaps: gaps, rising: rising}
 	end 'make'
 
 	// isOf is whether the table is of the group that groups holds at at.
 	function isOf(at Count, groups GroupList) returns bool
-		return at < ids.count() and at < groups.count() and table.itemAt(ids, at: at) == table.itemAt(groups, at: at).id
+		if at >= ids.count() or at >= groups.count() then return false
+		let named = try table.itemAt(ids, at: at).number() otherwise return false
+		return named == (try table.itemAt(groups, at: at).id.number() otherwise return false)
 	end 'isOf'
 
 	function gapOf(hi Count, lo Count) returns borrowed ast.I128
@@ -166,36 +242,55 @@ typealias GapList = Array with ast.I128
 
 typealias PlaceFlags = Array with bool
 
-// noGroup is past the groups and the relations of any state.
-let noGroup = maxElementCount
-
-// Buckets are the items put under each group, an item being a number: last is by group the last put under it, and before by item the one
-// put under the same group before it, or noGroup.
+// Buckets are the items put under each group, an item being a number: last is by group the chain of those put under it, and before by
+// item its link to the one put under the same group before it.
 type Buckets
-	export var last as LoopIndexes
-	export var before as LoopIndexes
+	export var last as ast.EarlierLinks
+	export var before as ast.EarlierLinks
 
 	// under is no item under any of the groups, with room for items of them.
 	static function under(groups Count, items Count) returns Buckets
-		return Buckets{last: LoopIndexes.filled(groups, value: noGroup), before: LoopIndexes.filled(items, value: noGroup)}
+		return Buckets{last: ast.EarlierLinks.filled(groups, value: ast.EarlierLink.first), before: ast.EarlierLinks.filled(items, value: ast.EarlierLink.first)}
 	end 'under'
 
 	function put(mutates self, item Count, group Count)
 		while before.count() <= item 'grow'
-			before.push(noGroup)
+			before.push(ast.EarlierLink.first)
 		end 'grow'
-		table.setItemAt(before, at: item, value: table.itemAt(last, at: group))
-		table.setItemAt(last, at: group, value: item)
+		table.setItemAt(before, at: item, value: table.itemAt(last, at: group).clone())
+		table.setItemAt(last, at: group, value: ast.EarlierLink.afterPlace(item))
 	end 'put'
 
-	function lastOf(group Count) returns Count
-		return table.itemAt(last, at: group)
+	function lastOf(group Count) returns ast.EarlierLink
+		return table.itemAt(last, at: group).clone()
 	end 'lastOf'
 
-	function nextOf(item Count) returns Count
-		return table.itemAt(before, at: item)
+	function nextOf(item Count) returns ast.EarlierLink
+		return table.itemAt(before, at: item).clone()
 	end 'nextOf'
 end 'Buckets'
+
+// WalkMet is the walk that came to a group, by the group it started from, where one has.
+union WalkMet
+	unmet
+	by(start ast.LinkPlace)
+
+	function isMet() returns bool
+		return match self 'walked'
+			by gives true
+			unmet gives false
+		end 'walked'
+	end 'isMet'
+
+	function isBy(from Count) returns bool
+		return match self 'walked'
+			by(start) gives start as Count == from
+			unmet gives false
+		end 'walked'
+	end 'isBy'
+end 'WalkMet'
+
+typealias WalksMet = Array with WalkMet
 
 // GroupGaps are, by group, the farthest that some chain of relations puts each group below one, or above it, and which it has reached,
 // each after the one before it on the chain.
@@ -203,8 +298,8 @@ type GroupGaps
 	export var reached as PlaceFlags
 	export var gaps as GapList
 	export var order as LoopIndexes
-	// cameBy is by group the one before it on the chain that puts it farthest, or noGroup.
-	export var cameBy as LoopIndexes
+	// cameBy is by group its link to the one before it on the chain that puts it farthest.
+	export var cameBy as ast.EarlierLinks
 	// waits is by group whether the search has yet to go on from it, and waiting how many do.
 	export var waits as PlaceFlags
 	export var waiting as Count
@@ -216,7 +311,7 @@ type GroupGaps
 
 	// at is what is known of the groups before any relation is followed from the group, for a search of searched groups, all or none.
 	static function at(group Count, groups Count, searched Count) returns GroupGaps
-		var out = GroupGaps{reached: PlaceFlags.filled(groups, value: false), gaps: GapList.filled(groups, value: ast.I128.zero()), order: LoopIndexes.create(0), cameBy: LoopIndexes.filled(searched, value: noGroup), waits: PlaceFlags.filled(searched, value: false), waiting: 0 as Count, entered: PlaceFlags.filled(searched, value: false), steps: 0 as Count}
+		var out = GroupGaps{reached: PlaceFlags.filled(groups, value: false), gaps: GapList.filled(groups, value: ast.I128.zero()), order: LoopIndexes.create(0), cameBy: ast.EarlierLinks.filled(searched, value: ast.EarlierLink.first), waits: PlaceFlags.filled(searched, value: false), waiting: 0 as Count, entered: PlaceFlags.filled(searched, value: false), steps: 0 as Count}
 		table.setItemAt(out.reached, at: group, value: true)
 		return out
 	end 'at'
@@ -239,15 +334,15 @@ type GroupGaps
 	end 'gapOf'
 
 	// enters is improves for a chain whose last link is a relation.
-	function enters(mutates self, group Count, via Count, gap ast.I128) returns bool
-		if not self.improves(group, via: via, gap: gap) then return false
+	function enters(mutates self, group Count, via ast.EarlierLink, gap ast.I128) returns bool
+		if not self.improves(group, via: via.clone(), gap: gap) then return false
 		table.setItemAt(entered, at: group, value: true)
 		return true
 	end 'enters'
 
 	// improves takes the gap of a chain to the group, by way of the group via, and says whether it is the farthest so far, from which the
 	// search then goes on.
-	function improves(mutates self, group Count, via Count, gap ast.I128) returns bool
+	function improves(mutates self, group Count, consumes via ast.EarlierLink, gap ast.I128) returns bool
 		let held = heldGap(gap)
 		if table.itemAt(reached, at: group) and not held.gt(table.itemAt(gaps, at: group)) then return false
 		if not table.itemAt(reached, at: group) then order.push(group)
@@ -270,18 +365,45 @@ type GroupGaps
 	// endRounds gives the groups of each chain that goes round and up the gap endlessGap, which no search would reach by going round.
 	function endRounds(mutates self)
 		// walked is by group the walk that met it: one that meets its own group again went round.
-		var walked = LoopIndexes.filled(cameBy.count(), value: noGroup)
+		var walked = WalksMet.filled(cameBy.count(), value: WalkMet.unmet)
 		for start in 0 upto cameBy.count() 'starts'
 			var at = start
-			while at != noGroup and table.itemAt(walked, at: at) == noGroup 'walk'
-				table.setItemAt(walked, at: at, value: start)
-				at = table.itemAt(cameBy, at: at)
+			while not table.itemAt(walked, at: at).isMet() 'walk'
+				table.setItemAt(walked, at: at, value: WalkMet.by(start as ast.LinkPlace))
+				let before = try table.itemAt(cameBy, at: at).place() otherwise continue 'starts'
+				at = before as Count
 			end 'walk'
-			if at == noGroup or table.itemAt(walked, at: at) != start or isEndless(table.itemAt(gaps, at: at)) then continue 'starts'
-			_ = self.enters(at, via: noGroup, gap: endlessGap)
+			if not table.itemAt(walked, at: at).isBy(start) or isEndless(table.itemAt(gaps, at: at)) then continue 'starts'
+			_ = self.enters(at, via: ast.EarlierLink.first, gap: endlessGap)
 		end 'starts'
 	end 'endRounds'
 end 'GroupGaps'
+
+// Placement is where rising holds a group, once a walk has come to it.
+union Placement
+	unplaced
+	placed(at ast.LinkPlace)
+
+	static function of(at Count) returns Placement
+		return Placement.placed(try at as ast.LinkPlace otherwise panic("comparisons: a place past every count of groups"))
+	end 'of'
+
+	function isPlaced() returns bool
+		return match self 'group'
+			placed gives true
+			unplaced gives false
+		end 'group'
+	end 'isPlaced'
+
+	function place() returns Count throws ast.Miss
+		match self 'group'
+			unplaced then throw ast.Miss.notFound
+			placed(at) then return at as Count
+		end 'group'
+	end 'place'
+end 'Placement'
+
+typealias Placements = Array with Placement
 
 // Leads is the relations of a state by the groups that they lead on from, for the searches down and for those up.
 type Leads
@@ -290,12 +412,12 @@ type Leads
 	// rising is the groups in an order where each comes after those that lie below it, but where relations go round, and placeOf by group
 	// where rising holds it: a search that goes on from the groups by it goes on from each once.
 	export var rising as LoopIndexes
-	export var placeOf as LoopIndexes
+	export var placeOf as Placements
 
 	// of is the leads of the relations between so many groups. starts is the groups in the order to begin the walks for rising, or empty
 	// for any.
 	static function of(relations RelationList, groups Count, starts LoopIndexes) returns Leads
-		var out = Leads{below: Buckets.under(groups, items: relations.count()), above: Buckets.under(groups, items: relations.count()), rising: LoopIndexes.filled(groups, value: 0), placeOf: LoopIndexes.filled(groups, value: noGroup)}
+		var out = Leads{below: Buckets.under(groups, items: relations.count()), above: Buckets.under(groups, items: relations.count()), rising: LoopIndexes.filled(groups, value: 0), placeOf: Placements.filled(groups, value: Placement.unplaced)}
 		for (i, relation) in relations.enumerated() 'relations'
 			out.put(i as Count, relation: relation)
 		end 'relations'
@@ -306,24 +428,24 @@ type Leads
 		var ended = 0 as Count
 		for i in 0 upto groups 'starts'
 			let start = i if starts.isEmpty() else table.itemAt(starts, at: i)
-			if table.itemAt(out.placeOf, at: start) != noGroup then continue 'starts'
-			table.setItemAt(out.placeOf, at: start, value: 0)
+			if table.itemAt(out.placeOf, at: start).isPlaced() then continue 'starts'
+			table.setItemAt(out.placeOf, at: start, value: Placement.of(0))
 			table.setItemAt(path, at: 0, value: start)
 			depth = 1
 			while depth > 0 'path'
 				let group = table.itemAt(path, at: depth - 1)
-				let at = table.itemAt(next, at: group)
-				if at == noGroup 'ends'
+				let link = try table.itemAt(next, at: group).place() otherwise 'ends'
 					table.setItemAt(out.rising, at: ended, value: group)
-					table.setItemAt(out.placeOf, at: group, value: ended)
+					table.setItemAt(out.placeOf, at: group, value: Placement.of(ended))
 					ended = table.successor(ended)
 					depth = depth - 1
 					continue 'path'
 				end 'ends'
+				let at = link as Count
 				table.setItemAt(next, at: group, value: out.below.nextOf(at))
 				let to = table.itemAt(relations, at: at).lo
-				if table.itemAt(out.placeOf, at: to) != noGroup then continue 'path'
-				table.setItemAt(out.placeOf, at: to, value: 0)
+				if table.itemAt(out.placeOf, at: to).isPlaced() then continue 'path'
+				table.setItemAt(out.placeOf, at: to, value: Placement.of(0))
 				table.setItemAt(path, at: depth, value: to)
 				depth = table.successor(depth)
 			end 'path'
@@ -334,7 +456,7 @@ type Leads
 	// order takes another order of the groups for rising.
 	function order(mutates self, consumes by LoopIndexes)
 		for (i, group) in by.enumerated() 'places'
-			table.setItemAt(placeOf, at: group, value: i as Count)
+			table.setItemAt(placeOf, at: group, value: Placement.of(i as Count))
 		end 'places'
 		rising = by
 	end 'order'
@@ -344,11 +466,11 @@ type Leads
 		above.put(at, group: relation.lo)
 	end 'put'
 
-	function lastOf(group Count, down bool) returns Count
+	function lastOf(group Count, down bool) returns ast.EarlierLink
 		return below.lastOf(group) if down else above.lastOf(group)
 	end 'lastOf'
 
-	function nextOf(at Count, down bool) returns Count
+	function nextOf(at Count, down bool) returns ast.EarlierLink
 		return below.nextOf(at) if down else above.nextOf(at)
 	end 'nextOf'
 end 'Leads'
@@ -375,23 +497,47 @@ function leadsBy(x Count, source Count, above GroupGaps, starts GroupGapsList) r
 	return true
 end 'leadsBy'
 
+// PathGroup is the group of the first path that a group where two paths meet is, or a gap, which is a group of neither path.
+union PathGroup
+	gap
+	of(at GroupIndex)
+
+	function isGap() returns bool
+		return match self 'path'
+			gap gives true
+			of gives false
+		end 'path'
+	end 'isGap'
+
+	function number() returns Count throws ast.Miss
+		match self 'path'
+			gap then throw ast.Miss.notFound
+			of(at) then return at as Count
+		end 'path'
+	end 'number'
+end 'PathGroup'
+
 // JoinedGroup is a group of the state where two paths meet: the value of the group a in the one, and in the other that of the group
-// b moved by apart.
+// b moved by apart. b and apart of a gap say nothing.
 type JoinedGroup
-	export var a as Count
+	export var a as PathGroup
 	export var b as Count
 	export var apart as ast.I128
 
+	static function none() returns JoinedGroup
+		return JoinedGroup{a: PathGroup.gap, b: 0 as Count, apart: ast.I128.zero()}
+	end 'none'
+
 	static function make(a Count, b Count, consumes apart ast.I128) returns JoinedGroup
-		return JoinedGroup{a: a, b: b, apart: apart}
+		let at = try a as GroupIndex otherwise panic("comparisons: a group past every count of elements")
+		return JoinedGroup{a: PathGroup.of(at), b: b, apart: apart}
 	end 'make'
 end 'JoinedGroup'
 
 typealias JoinedGroupList = Array with JoinedGroup
 
 // JoinedGroups is the groups of the state where two paths meet, by their index there. The groups that both paths hold keep theirs, which
-// is one in both, and the others are those of the places that lie in one group on one path and in another on the other. A gap has
-// the group noGroup of either path.
+// is one in both, and the others are those of the places that lie in one group on one path and in another on the other.
 type JoinedGroups
 	export var groups as JoinedGroupList
 	// held is by group whether both paths hold it, and anyHeld whether they hold one.
@@ -409,66 +555,71 @@ type JoinedGroups
 			let at = i as Count
 			let held = at < b.count() and group.isOf(table.itemAt(b, at: at))
 			out.held.push(held)
-			out.groups.push(JoinedGroup.make(noGroup, b: noGroup, apart: ast.I128.zero()))
+			out.groups.push(JoinedGroup.none())
 			if held 'held'
 				out.anyHeld = true
-				out.set(at, group: JoinedGroup.make(at, b: at, apart: ast.I128.zero()))
+				out.set(at, a: at, b: at, apart: ast.I128.zero())
 			end 'held'
 		end 'groups'
 		return out
 	end 'between'
 
-	function set(mutates self, at Count, consumes group JoinedGroup)
-		madeOfA.put(at, group: group.a)
-		madeOfB.put(at, group: group.b)
-		table.setItemAt(groups, at: at, value: group)
+	function set(mutates self, at Count, a Count, b Count, consumes apart ast.I128)
+		madeOfA.put(at, group: a)
+		madeOfB.put(at, group: b)
+		table.setItemAt(groups, at: at, value: JoinedGroup.make(a, b: b, apart: apart))
 	end 'set'
 
 	// add gives the group, which moved on a path, the first gap.
-	function add(mutates self, consumes group JoinedGroup) returns Count
+	function add(mutates self, a Count, b Count, consumes apart ast.I128) returns Count
 		var at = 0 as Count
-		while at < groups.count() and table.itemAt(groups, at: at).a != noGroup 'gaps'
+		while at < groups.count() and not table.itemAt(groups, at: at).a.isGap() 'gaps'
 			at = table.successor(at)
 		end 'gaps'
 		if at == groups.count() 'past'
-			groups.push(JoinedGroup.make(noGroup, b: noGroup, apart: ast.I128.zero()))
+			groups.push(JoinedGroup.none())
 			held.push(false)
 		end 'past'
-		self.set(at, group: group)
+		self.set(at, a: a, b: b, apart: apart)
 		moved = table.successor(moved)
 		return at
 	end 'add'
 
 	// hasMoved is whether the group x is one that the paths do not both hold.
 	function hasMoved(x Count) returns bool
-		return table.itemAt(groups, at: x).a != noGroup and not table.itemAt(held, at: x)
+		return not table.itemAt(groups, at: x).a.isGap() and not table.itemAt(held, at: x)
 	end 'hasMoved'
 
-	// find is where groups holds met, a group that the two paths may both hold.
-	function find(met JoinedGroup) returns Count throws ast.Miss
-		var at = madeOfA.lastOf(met.a)
-		while at != noGroup 'each'
+	// pathsOf are the group of each path that the group x is, and throws for a gap.
+	function pathsOf(x Count) returns (Count, Count) throws ast.Miss
+		let a = try table.itemAt(groups, at: x).a.number()
+		return (a, table.itemAt(groups, at: x).b)
+	end 'pathsOf'
+
+	// find is where groups holds the group that is a on one path and b on the other, moved by apart.
+	function find(a Count, b Count, apart ast.I128) returns Count throws ast.Miss
+		var link = madeOfA.lastOf(a)
+		while true 'each'
+			let at = (try link.place()) as Count
 			let group = table.itemAt(groups, at: at)
-			if group.b == met.b and group.apart.eq(met.apart) then return at
-			at = madeOfA.nextOf(at)
+			if group.b == b and group.apart.eq(apart) then return at
+			link = madeOfA.nextOf(at)
 		end 'each'
-		throw ast.Miss.notFound
 	end 'find'
 
-	// markNear sets near for each group that a relation of one path, of a where inA and of b otherwise, puts right below the group x,
-	// where down, or above it, and says whether there is any.
-	function markNear(mutates near PlaceFlags, x Count, relations RelationList, inA bool, down bool) returns bool
-		let of = table.itemAt(groups, at: x)
-		let from = of.a if inA else of.b
+	// markNear sets near for each group that a relation of one path, of a where inA and of b otherwise, puts right below that path's
+	// group from, where down, or above it, and says whether there is any.
+	function markNear(mutates near PlaceFlags, from Count, relations RelationList, inA bool, down bool) returns bool
 		var any = false
 		for relation in relations 'relations'
 			if relation.nearer(down) != from then continue 'relations'
 			let to = relation.farther(down)
-			var y = madeOfA.lastOf(to) if inA else madeOfB.lastOf(to)
-			while y != noGroup 'each'
+			var link = madeOfA.lastOf(to) if inA else madeOfB.lastOf(to)
+			while true 'each'
+				let y = (try link.place() otherwise break 'each') as Count
 				table.setItemAt(near, at: y, value: true)
 				any = true
-				y = madeOfA.nextOf(y) if inA else madeOfB.nextOf(y)
+				link = madeOfA.nextOf(y) if inA else madeOfB.nextOf(y)
 			end 'each'
 		end 'relations'
 		return any
@@ -478,31 +629,43 @@ type JoinedGroups
 	function risingBy(rising LoopIndexes) returns LoopIndexes
 		var out = LoopIndexes.create(0)
 		for group in rising 'groups'
-			var made = madeOfA.lastOf(group)
-			while made != noGroup 'made'
+			var link = madeOfA.lastOf(group)
+			while true 'made'
+				let made = (try link.place() otherwise break 'made') as Count
 				out.push(made)
-				made = madeOfA.nextOf(made)
+				link = madeOfA.nextOf(made)
 			end 'made'
 		end 'groups'
 		for x in 0 upto groups.count() 'gaps'
-			if table.itemAt(groups, at: x).a == noGroup then out.push(x)
+			if table.itemAt(groups, at: x).a.isGap() then out.push(x)
 		end 'gaps'
 		return out
 	end 'risingBy'
 
 	// beside is the group next above the group x, where above, or below it, of those that are one group on each path and lie a
-	// constant apart, or noGroup.
-	function beside(x Count, above bool) returns Count
-		let of = table.itemAt(groups, at: x)
-		var next = noGroup
-		var y = madeOfA.lastOf(of.a)
-		while y != noGroup 'each'
-			let group = table.itemAt(groups, at: y)
-			if group.b == of.b and liesFrom(of.apart, v: group.apart, above: above) and (next == noGroup or liesFrom(group.apart, v: table.itemAt(groups, at: next).apart, above: above)) then next = y
-			y = madeOfA.nextOf(y)
+	// constant apart.
+	function beside(x Count, above bool) returns Count throws ast.Miss
+		let of = table.itemAt(groups, at: x).clone()
+		let a = try of.a.number()
+		var next = try self.besideAlong(madeOfA.lastOf(a), of: of, above: above)
+		var other = next
+		while true 'each'
+			other = try self.besideAlong(madeOfA.nextOf(other), of: of, above: above) otherwise break 'each'
+			if liesFrom(table.itemAt(groups, at: other).apart, v: table.itemAt(groups, at: next).apart, above: above) then next = other
 		end 'each'
 		return next
 	end 'beside'
+
+	// besideAlong is the first group along a chain of madeOfA that lies above of, where above, or below it.
+	function besideAlong(consumes link ast.EarlierLink, of JoinedGroup, above bool) returns Count throws ast.Miss
+		var at = link
+		while true 'each'
+			let y = (try at.place()) as Count
+			let group = table.itemAt(groups, at: y)
+			if group.b == of.b and liesFrom(of.apart, v: group.apart, above: above) then return y
+			at = madeOfA.nextOf(y)
+		end 'each'
+	end 'besideAlong'
 end 'JoinedGroups'
 
 // MetRows is how far the groups of each of two paths that meet lie below the group x of the state where they do, where down, or above it.
@@ -512,9 +675,8 @@ type MetRows
 	export var a as GroupGaps
 	export var b as GroupGaps
 
-	static function of(met JoinedGroups, x Count, a Comparisons, ofA Leads, b Comparisons, ofB Leads, down bool) returns MetRows
-		let from = table.itemAt(met.groups, at: x)
-		return MetRows{x: x, down: down, a: a.gapsBy(ofA, group: from.a, down: down), b: b.gapsBy(ofB, group: from.b, down: down)}
+	static function of(x Count, fromA Count, fromB Count, a Comparisons, ofA Leads, b Comparisons, ofB Leads, down bool) returns MetRows
+		return MetRows{x: x, down: down, a: a.gapsBy(ofA, group: fromA, down: down), b: b.gapsBy(ofB, group: fromB, down: down)}
 	end 'of'
 end 'MetRows'
 
@@ -561,9 +723,8 @@ type Comparisons
 	// known is where the place p lies.
 	function known(p Place) returns Spot throws ast.Miss
 		if p.isLocal() 'local'
-			let spot = (try locals.get(p.root / chunkSpots) otherwise throw ast.Miss.notFound).spotAt(p.root mod chunkSpots)
-			if not spot.isKnown() then throw ast.Miss.notFound
-			return spot
+			let chunk = try locals.get(p.root / chunkSpots) otherwise throw ast.Miss.notFound
+			return try chunk.spotAt(p.root mod chunkSpots)
 		end 'local'
 		for member in others 'others'
 			if member.at.same(p) then return member.spot.clone()
@@ -576,35 +737,53 @@ type Comparisons
 		return true
 	end 'isKnown'
 
-	// put says that the place p lies at the spot, or that nothing is known of it.
+	// put says that the place p lies at the spot.
 	function put(mutates self, p Place, spot Spot)
-		if let was = try self.known(p) 'was'
-			self.addPlaces(was.group, added: false)
-		end 'was'
-		if spot.isKnown() then self.addPlaces(spot.group, added: true)
+		self.leaves(p)
+		self.addPlaces(spot.group, added: true)
 		if p.isLocal() 'local'
-			self.putLocal(p.root, spot: spot)
+			self.putLocal(p.root, held: SpotSlot.of(spot))
 			return
 		end 'local'
+		self.removeMember(p)
+		others.push(Member.make(p.clone(), spot: spot.clone()))
+	end 'put'
+
+	// unput says that nothing is known of the place p.
+	function unput(mutates self, p Place)
+		self.leaves(p)
+		if p.isLocal() 'local'
+			self.putLocal(p.root, held: SpotSlot.none())
+			return
+		end 'local'
+		self.removeMember(p)
+	end 'unput'
+
+	// leaves has the group that the place p lies in, where it lies in one, hold one place less.
+	function leaves(mutates self, p Place)
+		let was = try self.known(p) otherwise return
+		self.addPlaces(was.group, added: false)
+	end 'leaves'
+
+	function removeMember(mutates self, p Place)
 		var kept = MemberList.create(0)
 		for member in others 'others'
 			if not member.at.same(p) then kept.push(member.clone())
 		end 'others'
-		if spot.isKnown() then kept.push(Member.make(p.clone(), spot: spot.clone()))
 		others = kept
-	end 'put'
+	end 'removeMember'
 
-	function putLocal(mutates self, slot Count, spot Spot)
+	function putLocal(mutates self, slot Count, held SpotSlot)
 		let made = self.newId()
 		let at = slot / chunkSpots
 		while locals.count() <= at 'grow'
-			locals.push(freeze(SpotChunk.make(made, spots: SpotList.create(0))))
+			locals.push(freeze(SpotChunk.make(made, spots: SlotList.create(0))))
 		end 'grow'
 		var spots = table.itemAt(locals, at: at).spots.clone()
 		while spots.count() <= slot mod chunkSpots 'reach'
-			spots.push(Spot.none())
+			spots.push(SpotSlot.none())
 		end 'reach'
-		table.setItemAt(spots, at: slot mod chunkSpots, value: spot.clone())
+		table.setItemAt(spots, at: slot mod chunkSpots, value: held.clone())
 		locals.set(at, value: freeze(SpotChunk.make(made, spots: spots)))
 	end 'putLocal'
 
@@ -633,7 +812,7 @@ type Comparisons
 
 	// newGroup is a group in the first gap, for the place that the caller puts at it next.
 	function newGroup(mutates self) returns Count
-		let group = Group.make(self.newId(), places: 0 as Count)
+		let group = Group.make(GroupName.of(self.newId()), places: 0 as Count)
 		for i in 0 upto groups.count() 'groups'
 			if table.itemAt(groups, at: i).places > 0 then continue 'groups'
 			table.setItemAt(groups, at: i, value: group)
@@ -775,7 +954,7 @@ type Comparisons
 	// search ends.
 	function follow(mutates gaps GroupGaps, leads Leads, from Count, down bool)
 		var first = true
-		var place = table.itemAt(leads.placeOf, at: from)
+		var place = try table.itemAt(leads.placeOf, at: from).place() otherwise panic("comparisons: a group that rising holds nowhere")
 		while gaps.waiting > 0 'groups'
 			let group = table.itemAt(leads.rising, at: place)
 			if gaps.takes(group) then self.followOn(gaps, leads: leads, from: group, down: down)
@@ -794,12 +973,13 @@ type Comparisons
 
 	// followOn takes the chains of gaps on from the group by one link.
 	function followOn(mutates gaps GroupGaps, leads Leads, from Count, down bool)
-		var at = leads.lastOf(from, down: down)
-		while at != noGroup 'relations'
+		var link = leads.lastOf(from, down: down)
+		while true 'relations'
+			let at = (try link.place() otherwise break 'relations') as Count
 			let relation = table.itemAt(relations, at: at)
 			gaps.steps = table.successor(gaps.steps)
-			_ = gaps.enters(relation.farther(down), via: from, gap: table.itemAt(gaps.gaps, at: from).add(relation.gap))
-			at = leads.nextOf(at, down: down)
+			_ = gaps.enters(relation.farther(down), via: ast.EarlierLink.afterPlace(from), gap: table.itemAt(gaps.gaps, at: from).add(relation.gap))
+			link = leads.nextOf(at, down: down)
 		end 'relations'
 		if table.itemAt(gaps.entered, at: from) then self.followRow(gaps, from: from, down: down)
 	end 'followOn'
@@ -814,13 +994,13 @@ type Comparisons
 			let gap = tabled.gapOf(from if down else to, lo: to if down else from)
 			gaps.steps = table.successor(gaps.steps)
 			if gap.eq(noGap) or not tabled.isOf(to, groups: groups) then continue 'row'
-			_ = gaps.improves(to, via: from, gap: so.add(gap))
+			_ = gaps.improves(to, via: ast.EarlierLink.afterPlace(from), gap: so.add(gap))
 		end 'row'
 	end 'followRow'
 
 	// reachBy relates the group from with the group to, gap apart, where known, the gaps that chains give from the first, has less.
 	function reachBy(mutates self, mutates known GroupGaps, mutates leads Leads, from Count, to Count, gap ast.I128, down bool)
-		if not known.enters(to, via: from, gap: gap) then return
+		if not known.enters(to, via: ast.EarlierLink.afterPlace(from), gap: gap) then return
 		let made = relations.count()
 		self.widen(from if down else to, lo: to if down else from, gap: gap)
 		if relations.count() > made then leads.put(made, relation: relations.get(made))
@@ -933,7 +1113,7 @@ type Comparisons
 		var bare = false
 		for p in places 'places'
 			let spot = try self.known(p) otherwise panic("comparisons: a place that is no longer known lies nowhere")
-			self.put(p, spot: Spot.none())
+			self.unput(p)
 			bare = bare or table.itemAt(groups, at: spot.group).places < 2
 		end 'places'
 		if bare then self.trim()
@@ -961,7 +1141,7 @@ type Comparisons
 		end 'alone'
 		if any 'lone'
 			for p in self.placesAt(alone) 'places'
-				self.put(p, spot: Spot.none())
+				self.unput(p)
 			end 'places'
 		end 'lone'
 		while not groups.isEmpty() and table.itemAt(groups, at: groups.count() - 1).places == 0 'gaps'
@@ -970,7 +1150,7 @@ type Comparisons
 	end 'trim'
 
 	function clear(mutates self, group Count)
-		table.setItemAt(groups, at: group, value: Group.make(noGroup, places: 0 as Count))
+		table.setItemAt(groups, at: group, value: Group.make(GroupName.gap, places: 0 as Count))
 	end 'clear'
 
 	// related is by group whether some relation names it.
@@ -992,8 +1172,9 @@ type Comparisons
 	function placesAt(at PlaceFlags) returns PlaceList
 		var out = PlaceList.create(0)
 		for (c, chunk) in locals.enumerated() 'chunks'
-			for (i, spot) in chunk.spots.enumerated() 'spots'
-				if spot.isKnown() and table.itemAt(at, at: spot.group) then out.push(chunkedLocal(c as Count, at: i as Count))
+			for (i, slot) in chunk.spots.enumerated() 'spots'
+				let spot = try slot.spot() otherwise continue 'spots'
+				if table.itemAt(at, at: spot.group) then out.push(chunkedLocal(c as Count, at: i as Count))
 			end 'spots'
 		end 'chunks'
 		for member in others 'others'
@@ -1030,7 +1211,7 @@ type Comparisons
 		if locals.count() != other.locals.count() or others.count() != other.others.count() or relations.count() != other.relations.count() or groups.count() != other.groups.count() or not self.sharesTable(other) then return false
 		for (i, group) in groups.enumerated() 'groups'
 			let beside = table.itemAt(other.groups, at: i as Count)
-			if group.places != beside.places or (group.places > 0 and group.id != beside.id) then return false
+			if group.places != beside.places or (group.places > 0 and not group.id.same(beside.id)) then return false
 		end 'groups'
 		for (i, relation) in relations.enumerated() 'relations'
 			let beside = table.itemAt(other.relations, at: i as Count)
@@ -1073,7 +1254,8 @@ type Comparisons
 		if a.same(b) then return out
 		var met = JoinedGroups.between(a.groups, b: b.groups)
 		for (i, group) in a.groups.enumerated() 'groups'
-			out.groups.push(Group.make(group.id if table.itemAt(met.held, at: i as Count) else 0 as Count, places: 0 as Count))
+			let id = group.id.clone() if table.itemAt(met.held, at: i as Count) else GroupName.gap
+			out.groups.push(Group.make(id, places: 0 as Count))
 		end 'groups'
 		for (i, chunk) in a.locals.enumerated() 'locals'
 			let beside = try b.locals.get(i) otherwise break 'locals'
@@ -1123,10 +1305,11 @@ type Comparisons
 		let sources = out.sourcesOf(leads, startsOfA: startsOfA, startsOfB: startsOfB)
 		for x in 0 upto met.groups.count() 'beside'
 			if not met.hasMoved(x) then continue 'beside'
-			let above = met.beside(x, above: true)
-			let below = met.beside(x, above: false)
-			if above != noGroup then out.relateBeside(met, leads: leads, hi: above, lo: x)
-			if below != noGroup and not met.hasMoved(below) then out.relateBeside(met, leads: leads, hi: x, lo: below)
+			if let above = try met.beside(x, above: true) 'above'
+				out.relateBeside(met, leads: leads, hi: above, lo: x)
+			end 'above'
+			let below = try met.beside(x, above: false) otherwise continue 'beside'
+			if not met.hasMoved(below) then out.relateBeside(met, leads: leads, hi: x, lo: below)
 		end 'beside'
 		// The relations that one of the paths holds come first, as most of what else both know follows from them. A group that moved is
 		// related with those that both paths hold on either side of it, and with the others that moved from the higher of the two.
@@ -1134,8 +1317,8 @@ type Comparisons
 		for x in 0 upto met.groups.count() 'near'
 			let moved = met.hasMoved(x)
 			if not moved and not table.itemAt(sources, at: x) then continue 'near'
-			rows.push(out.relateNear(met, leads: leads, x: x, a: a, ofA: ofA, b: b, ofB: ofB, down: true))
-			if moved then rows.push(out.relateNear(met, leads: leads, x: x, a: a, ofA: ofA, b: b, ofB: ofB, down: false))
+			rows.push(try out.relateNear(met, leads: leads, x: x, a: a, ofA: ofA, b: b, ofB: ofB, down: true) otherwise continue 'near')
+			if moved then rows.push(try out.relateNear(met, leads: leads, x: x, a: a, ofA: ofA, b: b, ofB: ofB, down: false) otherwise continue 'near')
 		end 'near'
 		let all = PlaceFlags.filled(met.groups.count(), value: true)
 		for row in rows 'rest'
@@ -1199,11 +1382,11 @@ type Comparisons
 		let leadsB = b.leads()
 		for x in 0 upto count 'rows'
 			let hi = table.itemAt(met.groups, at: x)
-			if hi.a == noGroup 'gap'
+			let hiA = try hi.a.number() otherwise 'gap'
 				reaching.put(x, group: 0)
 				continue 'rows'
 			end 'gap'
-			let ofA = a.rowFrom(hi.a, down: true) if a.relations.isEmpty() else a.gapsBy(leadsA, group: hi.a, down: true)
+			let ofA = a.rowFrom(hiA, down: true) if a.relations.isEmpty() else a.gapsBy(leadsA, group: hiA, down: true)
 			let ofB = b.rowFrom(hi.b, down: true) if b.relations.isEmpty() else b.gapsBy(leadsB, group: hi.b, down: true)
 			self.countSteps(ofA)
 			self.countSteps(ofB)
@@ -1211,8 +1394,9 @@ type Comparisons
 			for y in 0 upto count 'row'
 				let at = try x * count + y otherwise panic("comparisons: a gap past the table")
 				let lo = table.itemAt(met.groups, at: y)
-				if lo.a != noGroup and ofA.has(lo.a) and ofB.has(lo.b) 'both'
-					let gap = heldGap(ast.minI128(table.itemAt(ofA.gaps, at: lo.a), b: table.itemAt(ofB.gaps, at: lo.b).add(hi.apart).sub(lo.apart)))
+				let loA = try lo.a.number() otherwise continue 'row'
+				if ofA.has(loA) and ofB.has(lo.b) 'both'
+					let gap = heldGap(ast.minI128(table.itemAt(ofA.gaps, at: loA), b: table.itemAt(ofB.gaps, at: lo.b).add(hi.apart).sub(lo.apart)))
 					if x != y or gap.gt(ast.I128.zero()) then table.setItemAt(gaps, at: at, value: gap.clone())
 					below = table.successor(below)
 					if x == y and not gap.gt(ast.I128.zero()) then continue 'row'
@@ -1223,16 +1407,17 @@ type Comparisons
 			reaching.put(x, group: below)
 		end 'rows'
 		// A group that nothing is known to compare with is none of the table's (trim).
-		var ids = LoopIndexes.create(0)
+		var ids = GroupNames.create(0)
 		for (i, group) in groups.enumerated() 'ids'
-			ids.push(noGroup if table.itemAt(apart, at: i as Count) else group.id)
+			ids.push(GroupName.gap if table.itemAt(apart, at: i as Count) else group.id.clone())
 		end 'ids'
 		var rising = LoopIndexes.create(0)
 		for below in 0 upto table.successor(count) 'reaching'
-			var group = reaching.lastOf(below)
-			while group != noGroup 'groups'
+			var link = reaching.lastOf(below)
+			while true 'groups'
+				let group = (try link.place() otherwise break 'groups') as Count
 				rising.push(group)
-				group = reaching.nextOf(group)
+				link = reaching.nextOf(group)
 			end 'groups'
 		end 'reaching'
 		let made = self.newId()
@@ -1242,30 +1427,39 @@ type Comparisons
 	// joinChunk adds what both paths know of a run of locals. The joined state shares the chunk of a where each local lies at a group that
 	// both hold: a chunk that two states share names no group that only one of them has.
 	function joinChunk(mutates self, mutates met JoinedGroups, a frozen with SpotChunk, b frozen with SpotChunk)
-		var spots = SpotList.create(0)
+		var spots = SlotList.create(0)
 		var kept = true
 		if a.made != b.made 'changed'
-			for (i, spot) in a.spots.enumerated() 'spots'
-				let beside = b.spotAt(i as Count)
-				let both = self.met(met, a: spot, b: beside) if spot.isKnown() and beside.isKnown() else Spot.none()
-				kept = kept and both.isKnown() == spot.isKnown() and (not both.isKnown() or table.itemAt(met.held, at: both.group))
+			for (i, slot) in a.spots.enumerated() 'spots'
+				var both = SpotSlot.none()
+				if let mine = try slot.spot() 'mine'
+					if let theirs = try b.spotAt(i as Count) 'theirs'
+						let lies = self.met(met, a: mine, b: theirs)
+						kept = kept and table.itemAt(met.held, at: lies.group)
+						both = SpotSlot.of(lies)
+					end 'theirs' else 'lost'
+						kept = false
+					end 'lost'
+				end 'mine'
 				spots.push(both)
 			end 'spots'
 		end 'changed'
 		let made = self.newId()
 		locals.push(share(a) if kept else freeze(SpotChunk.make(made, spots: spots)))
-		for spot in table.itemAt(locals, at: locals.count() - 1).spots.clone() 'places'
-			if spot.isKnown() then self.addPlaces(spot.group, added: true)
+		for slot in table.itemAt(locals, at: locals.count() - 1).spots.clone() 'places'
+			let spot = try slot.spot() otherwise continue 'places'
+			self.addPlaces(spot.group, added: true)
 		end 'places'
 	end 'joinChunk'
 
 	// met is where a place lies that lies at the spot a on the one path and at b on the other.
 	function met(mutates self, mutates joining JoinedGroups, a Spot, b Spot) returns Spot
-		let group = JoinedGroup.make(a.group, b: b.group, apart: b.by.sub(a.by))
-		let known = try joining.find(group) otherwise noGroup
-		if known != noGroup then return Spot.make(known, by: a.by.clone())
-		let at = joining.add(group)
-		let made = Group.make(self.newId(), places: 0 as Count)
+		let apart = b.by.sub(a.by)
+		if let known = try joining.find(a.group, b: b.group, apart: apart) 'known'
+			return Spot.make(known, by: a.by.clone())
+		end 'known'
+		let at = joining.add(a.group, b: b.group, apart: apart)
+		let made = Group.make(GroupName.of(self.newId()), places: 0 as Count)
 		if at == groups.count() 'past'
 			groups.push(made)
 		end 'past' else 'gap'
@@ -1298,12 +1492,14 @@ type Comparisons
 		relations.push(relation)
 	end 'lead'
 
-	// relateNear is relateMet with the groups that one relation of either path relates the group x with. It gives the rows of the group.
-	function relateNear(mutates self, met JoinedGroups, mutates leads Leads, x Count, a Comparisons, ofA Leads, b Comparisons, ofB Leads, down bool) returns MetRows
-		let rows = MetRows.of(met, x: x, a: a, ofA: ofA, b: b, ofB: ofB, down: down)
+	// relateNear is relateMet with the groups that one relation of either path relates the group x with. It gives the rows of the group,
+	// and throws for a gap, which is a group of neither path.
+	function relateNear(mutates self, met JoinedGroups, mutates leads Leads, x Count, a Comparisons, ofA Leads, b Comparisons, ofB Leads, down bool) returns MetRows throws ast.Miss
+		let (fromA, fromB) = try met.pathsOf(x)
+		let rows = MetRows.of(x, fromA: fromA, fromB: fromB, a: a, ofA: ofA, b: b, ofB: ofB, down: down)
 		var near = PlaceFlags.filled(met.groups.count(), value: false)
-		let inA = met.markNear(near, x: x, relations: a.relations, inA: true, down: down)
-		let inB = met.markNear(near, x: x, relations: b.relations, inA: false, down: down)
+		let inA = met.markNear(near, from: fromA, relations: a.relations, inA: true, down: down)
+		let inB = met.markNear(near, from: fromB, relations: b.relations, inA: false, down: down)
 		if inA or inB then self.relateMet(met, leads: leads, rows: rows, only: near)
 		return rows
 	end 'relateNear'
@@ -1314,10 +1510,10 @@ type Comparisons
 		let from = table.itemAt(met.groups, at: rows.x)
 		var known = self.gapsBy(leads, group: rows.x, down: rows.down)
 		for group in rows.a.order 'reached'
-			var made = met.madeOfA.lastOf(group)
-			while made != noGroup 'each'
-				let y = made
-				made = met.madeOfA.nextOf(y)
+			var link = met.madeOfA.lastOf(group)
+			while true 'each'
+				let y = (try link.place() otherwise break 'each') as Count
+				link = met.madeOfA.nextOf(y)
 				if not table.itemAt(only, at: y) then continue 'each'
 				let to = table.itemAt(met.groups, at: y)
 				let inB = try rows.b.gapOf(to.b) otherwise continue 'each'

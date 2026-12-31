@@ -5,34 +5,42 @@ typealias PlaceDepth = int(0 to 2)
 // 'xs.get(i).f'.
 let placeDepth = 2 as PlaceDepth
 
+// PlaceStep is what a step of a place takes: a field, an element at the index that a local holds, or an element at an index
+// that none does, whose step has no number.
+enum PlaceStep
+	field
+	element
+	someElement
+end 'PlaceStep'
+
 // Place is storage that the range analysis follows: a local, or a step into one, or a step into that. A step is a field, or
 // the element of a collection at the index held in a local (`xs.get(i)`), the place read through a lend. Values have one
 // owner and nothing else reaches them, so a place changes only where the code names it: an assignment to it or to what
 // holds it, or a call that takes it to change it, and an element's place changes too where its index's local does. The
-// root is the local's slot in the function being walked, and a step is the field's index in the record that holds it, which
-// the path from the root decides, or the slot of the index's local. The value of an argument has a place too, which no code
-// names (ofArgument).
+// root is the local's slot in the function being walked, and a step's number is the field's index in the record that holds
+// it, which the path from the root decides, or the slot of the index's local (PlaceStep). The value of an argument has a place
+// too, which no code names (ofArgument).
 type Place
 	export var root as Count
 	export var depth as PlaceDepth
 	export var first as Count
 	export var second as Count
-	// firstIndexed and secondIndexed are whether a step is an element, its index the local at the step's slot.
-	export var firstIndexed as bool
-	export var secondIndexed as bool
+	// firstStep and secondStep are what each step takes, which says what its number is.
+	export var firstStep as PlaceStep
+	export var secondStep as PlaceStep
 	// counted is whether the place is the count of the collection at the path rather than the collection: the count lies
 	// in the collection's storage, so what overlaps the collection overlaps its count.
 	export var counted as bool
 
 	static function local(root Count) returns Place
-		return Place{root: root, depth: 0 as PlaceDepth, first: 0 as Count, second: 0 as Count, firstIndexed: false, secondIndexed: false, counted: false}
+		return Place{root: root, depth: 0 as PlaceDepth, first: 0 as Count, second: 0 as Count, firstStep: PlaceStep.field, secondStep: PlaceStep.field, counted: false}
 	end 'local'
 
 	// ofArgument is the value of the argument at node (rangeArgument): a step into a root past the slots of the function's
 	// locals, since a state keeps the span of a root itself by its slot.
 	static function ofArgument(node Count, slots Count) returns Place
 		let root = try slots + node otherwise panic("ranges: a node past every root")
-		return Place{root: root, depth: 1 as PlaceDepth, first: 0 as Count, second: 0 as Count, firstIndexed: false, secondIndexed: false, counted: false}
+		return Place{root: root, depth: 1 as PlaceDepth, first: 0 as Count, second: 0 as Count, firstStep: PlaceStep.field, secondStep: PlaceStep.field, counted: false}
 	end 'ofArgument'
 
 	// isArgument is whether the place is the value of an argument in a function whose locals have slots slots.
@@ -51,29 +59,39 @@ type Place
 	end 'isCountOf'
 
 	function samePath(other Place) returns bool
-		return root == other.root and depth == other.depth and first == other.first and second == other.second and firstIndexed == other.firstIndexed and secondIndexed == other.secondIndexed
+		return root == other.root and depth == other.depth and first == other.first and second == other.second and firstStep == other.firstStep and secondStep == other.secondStep
 	end 'samePath'
 
-	// fieldAt is the field, or the slot of the index, that the path takes at a depth below the place's own.
+	// fieldAt is the number of the step that the path takes at a depth below the place's own: a field, or the slot of the index.
 	function fieldAt(i Count) returns Count
 		if i == 0 then return first
 		return second
 	end 'fieldAt'
 
+	// stepAt is what the path takes at a depth below the place's own.
+	function stepAt(i Count) returns PlaceStep
+		if i == 0 then return firstStep
+		return secondStep
+	end 'stepAt'
+
 	// indexedAt is whether the step at a depth below the place's own is an element.
 	function indexedAt(i Count) returns bool
-		if i == 0 then return firstIndexed
-		return secondIndexed
+		return self.stepAt(i) != PlaceStep.field
 	end 'indexedAt'
 
 	// indexesBy is whether an element on the place's path has its index in the local at slot.
 	function indexesBy(slot Count) returns bool
-		return (depth >= 1 and firstIndexed and first == slot) or (depth == 2 and secondIndexed and second == slot)
+		return (depth >= 1 and firstStep == PlaceStep.element and first == slot) or (depth == 2 and secondStep == PlaceStep.element and second == slot)
 	end 'indexesBy'
+
+	// takesSomeElement is whether the path takes an element at an index that no local holds.
+	function takesSomeElement() returns bool
+		return (depth >= 1 and firstStep == PlaceStep.someElement) or (depth == 2 and secondStep == PlaceStep.someElement)
+	end 'takesSomeElement'
 
 	// crossesElement is whether the path takes an element, which a call reads: naming the place evaluates that call.
 	function crossesElement() returns bool
-		return (depth >= 1 and firstIndexed) or (depth == 2 and secondIndexed)
+		return (depth >= 1 and firstStep != PlaceStep.field) or (depth == 2 and secondStep != PlaceStep.field)
 	end 'crossesElement'
 
 	function same(other Place) returns bool
@@ -104,11 +122,11 @@ type Place
 	end 'changes'
 
 	// mayBeAssigned is whether code the scan cannot name may change the place: where its root, or a local that holds the
-	// index of an element on its path, may be assigned.
+	// index of an element on its path, may be assigned, or an element's index is in no local.
 	function mayBeAssigned(mutable ByteArray) returns bool
 		if (try mutable.get(root) otherwise 1) != 0 then return true
 		for i in 0 upto depth as Count 'each'
-			if self.indexedAt(i) and (try mutable.get(self.fieldAt(i)) otherwise 1) != 0 then return true
+			if self.stepAt(i) == PlaceStep.someElement or self.stepAt(i) == PlaceStep.element and (try mutable.get(self.fieldAt(i)) otherwise 1) != 0 then return true
 		end 'each'
 		return false
 	end 'mayBeAssigned'
@@ -130,24 +148,25 @@ typealias GrownTables = Array with GrownTable
 
 // placeField is the place of a field of p, if p is not too deep to follow one.
 function placeField(p Place, field Count) returns Place throws ast.Miss
-	return try placeStep(p, step: field, indexed: false)
+	return try placeStep(p, step: PlaceStep.field, number: field)
 end 'placeField'
 
 // placeElement is the place of the element of the collection at p whose index the local at slot holds, if p is not too deep
 // to follow one.
 function placeElement(p Place, slot Count) returns Place throws ast.Miss
-	return try placeStep(p, step: slot, indexed: true)
+	return try placeStep(p, step: PlaceStep.element, number: slot)
 end 'placeElement'
 
-function placeStep(p Place, step Count, indexed bool) returns Place throws ast.Miss
+// placeStep is the place of a step from p. The number of a step to some element says nothing.
+function placeStep(p Place, step PlaceStep, number Count) returns Place throws ast.Miss
 	if p.depth == placeDepth or p.counted then throw ast.Miss.notFound
 	var out = p.clone()
 	if p.depth == 0 'first'
-		out.first = step
-		out.firstIndexed = indexed
+		out.first = number
+		out.firstStep = step
 	end 'first' else 'second'
-		out.second = step
-		out.secondIndexed = indexed
+		out.second = number
+		out.secondStep = step
 	end 'second'
 	out.depth = p.depth + 1
 	return out
@@ -1024,8 +1043,9 @@ type States
 			if first >= self.listAt(s).slots then break 'chunks'
 			let own = p.isLocal() and p.root / chunkSpots == c
 			let spans = trie.chunkOf(self.listAt(s).root, n: self.listAt(s).slots, slot: first)
-			for (i, beside) in chunk.spots.enumerated() 'locals'
-				if beside.isKnown() and (above.has(beside.group) or below.has(beside.group)) and not (own and p.root mod chunkSpots == i) then cutBeside(out, known: trie.chunkSpan(spans, i: i as Count), apart: spot.by.sub(beside.by), above: above, below: below, group: beside.group)
+			for (i, slot) in chunk.spots.enumerated() 'locals'
+				let beside = try slot.spot() otherwise continue 'locals'
+				if (above.has(beside.group) or below.has(beside.group)) and not (own and p.root mod chunkSpots == i) then cutBeside(out, known: trie.chunkSpan(spans, i: i as Count), apart: spot.by.sub(beside.by), above: above, below: below, group: beside.group)
 			end 'locals'
 		end 'chunks'
 		for member in self.listAt(s).compared.others 'others'

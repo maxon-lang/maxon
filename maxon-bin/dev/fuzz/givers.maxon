@@ -23,17 +23,39 @@ let sharedHomePercent = 30 as Count
 
 let throughPercent = 40 as Count
 
-// noHome is no module.
-let noHome = u64.max as Count
+// GiverModule is a module of a plan, by its place among them.
+typealias GiverModule = int(0 to 4294967295)
 
-// GivenPart is one type of a row: its name, and for an Item the module whose text writes it, which gives it its conformance.
+function giverModule(at Count) returns GiverModule
+	return try at as GiverModule otherwise panic("fuzz: module {at} is past every module of a plan")
+end 'giverModule'
+
+// ItemHome is the module whose text writes a type of a row, which gives it its conformance: an Item has one, and no other type.
+union ItemHome
+	unwritten
+	writtenIn(home GiverModule)
+
+	// module is that of an Item, and throws for any other type.
+	function module() returns Count throws Miss
+		match self 'home'
+			unwritten then throw Miss.notFound
+			writtenIn(home) then return home as Count
+		end 'home'
+	end 'module'
+end 'ItemHome'
+
+// GivenPart is one type of a row: its name, and for an Item the module that writes it.
 type GivenPart
 	var name as String
-	var home as Count
+	var home as ItemHome
 
-	static function make(consumes name String, home Count) returns GivenPart
-		return GivenPart{name: name, home: home}
-	end 'make'
+	static function plain(consumes name String) returns GivenPart
+		return GivenPart{name: name, home: ItemHome.unwritten}
+	end 'plain'
+
+	static function item(home Count) returns GivenPart
+		return GivenPart{name: itemType.clone(), home: ItemHome.writtenIn(giverModule(home))}
+	end 'item'
 end 'GivenPart'
 
 typealias GivenParts = Array with GivenPart
@@ -75,6 +97,26 @@ end 'ItemTap'
 
 typealias ItemTaps = Array with ItemTap
 
+// ThroughHome is the module of the generic function that makes the first link, where one does.
+union ThroughHome
+	direct
+	generic(home GiverModule)
+
+	function isGeneric() returns bool
+		return match self 'through'
+			generic gives true
+			direct gives false
+		end 'through'
+	end 'isGeneric'
+
+	function module() returns Count throws Miss
+		match self 'through'
+			direct then throw Miss.notFound
+			generic(home) then return home as Count
+		end 'through'
+	end 'module'
+end 'ThroughHome'
+
 // GiverPlan is what the generator drew: the modules, of which leaves says what each gives Item; the links; and where the
 // function that makes the first of them lies, what it holds, and the generic function that makes it instead, where there is one.
 type GiverPlan
@@ -82,12 +124,12 @@ type GiverPlan
 	var links as GiverLinks
 	var askHome as Count
 	var argument as GivenParts
-	var throughHome as Count
+	var throughHome as ThroughHome
 	var caseHome as Count
 	var baseHome as Count
 
 	// of is a plan whose links hold nothing yet.
-	static function of(consumes leaves ItemTaps, consumes links GiverLinks, askHome Count, throughHome Count, caseHome Count, baseHome Count) returns GiverPlan
+	static function of(consumes leaves ItemTaps, consumes links GiverLinks, askHome Count, consumes throughHome ThroughHome, caseHome Count, baseHome Count) returns GiverPlan
 		return GiverPlan{leaves: leaves, links: links, askHome: askHome, argument: GivenParts.create(0), throughHome: throughHome, caseHome: caseHome, baseHome: baseHome}
 	end 'of'
 
@@ -105,7 +147,7 @@ type GiverPlan
 
 	// started is the type that the chain begins on.
 	function started() returns GivenParts
-		var parts = GivenParts from [GivenPart.make(linkName(0), home: noHome)]
+		var parts = GivenParts from [GivenPart.plain(linkName(0))]
 		parts.append(argument.clone())
 		return parts
 	end 'started'
@@ -120,7 +162,9 @@ function giverOutcome(plan GiverPlan) returns GiverLeaf
 	var parts = plan.started()
 	while parts.count() > 0 'parts'
 		let part = parts.remove(0)
-		if part.name == itemType then return plan.leafOf(part.home)
+		if let home = try part.home.module() 'item'
+			return plan.leafOf(home)
+		end 'item'
 		for (i, link) in plan.links.enumerated() 'links'
 			if part.name != linkName(i as Count) then continue 'links'
 			var past = link.element.clone()
@@ -169,11 +213,11 @@ extension ConformanceWriter
 			leaves.push(self.drawTap(not table.itemAt(leaves, at: 0).isGiven() and rng.chance(giverPercent)))
 		end 'asks'
 		var last = askHome
-		var throughHome = noHome
+		var throughHome = ThroughHome.direct
 		if rng.chance(throughPercent) 'through'
 			leaves.push(self.drawTap(not table.itemAt(leaves, at: last).isGiven() and rng.chance(giverPercent)))
 			last = table.predecessor(leaves.count())
-			throughHome = last
+			throughHome = ThroughHome.generic(giverModule(last))
 		end 'through'
 		var links = GiverLinks.create(0)
 		for i in 0 upto rng.atLeast(1, extra: mostLinks) 'links'
@@ -192,8 +236,8 @@ extension ConformanceWriter
 		for i in 1 to count 'elements'
 			self.drawElement(plan, at: count - i)
 		end 'elements'
-		if plan.gives(askHome) and rng.chance(70) then plan.argument.push(GivenPart.make(itemType, home: askHome))
-		if rng.chance(30) then plan.argument.insert(0, value: GivenPart.make(crateType, home: noHome))
+		if plan.gives(askHome) and rng.chance(70) then plan.argument.push(GivenPart.item(askHome))
+		if rng.chance(30) then plan.argument.insert(0, value: GivenPart.plain(crateType))
 		return plan
 	end 'drawGivers'
 
@@ -203,12 +247,12 @@ extension ConformanceWriter
 		let of = table.itemAt(plan.links, at: at).home
 		let isLast = table.successor(at) == plan.links.count()
 		var element = GivenParts.create(0)
-		if rng.chance(40) then element.push(GivenPart.make(crateType, home: noHome))
-		if rng.chance(40) and not (plan.gives(of) and plan.gives(plan.caseHome)) then element.push(GivenPart.make(caseType, home: noHome))
-		if not isLast then element.push(GivenPart.make(linkName(table.successor(at)), home: noHome))
+		if rng.chance(40) then element.push(GivenPart.plain(crateType))
+		if rng.chance(40) and not (plan.gives(of) and plan.gives(plan.caseHome)) then element.push(GivenPart.plain(caseType))
+		if not isLast then element.push(GivenPart.plain(linkName(table.successor(at))))
 		var needs = isLast or element.count() > 1 or table.itemAt(plan.links, at: table.successor(at)).needs
 		if plan.gives(of) and rng.chance(70) 'writes'
-			element.push(GivenPart.make(itemType, home: of))
+			element.push(GivenPart.item(of))
 			needs = false
 		end 'writes'
 		var link = table.itemAt(plan.links, at: at).clone()
@@ -228,7 +272,7 @@ extension ConformanceWriter
 			self.keepHolder(linkName(at as Count), needs: link.needs, byWhere: link.byWhere, element: typeOfRow(link.element, holds: "T"), value: valueOfRow(link.element, holds: "{kwSelf}.inner.clone()"))
 		end 'links'
 		home = plan.caseHome
-		let crated = GivenParts from [GivenPart.make(crateType, home: noHome)]
+		let crated = GivenParts from [GivenPart.plain(crateType)]
 		self.keepHolder(caseType, needs: true, byWhere: rng.chance(50), element: typeOfRow(crated, holds: "T"), value: valueOfRow(crated, holds: "{kwSelf}.inner.clone()"))
 		for at in 0 upto plan.leaves.count() 'givers'
 			home = at
@@ -249,15 +293,14 @@ extension ConformanceWriter
 
 	// keepStart adds the function that begins the chain, and the generic one that begins it on what that hands it, where there is one.
 	function keepStart(mutates self, plan GiverPlan)
-		let first = GivenParts from [GivenPart.make(linkName(0), home: noHome)]
+		let first = GivenParts from [GivenPart.plain(linkName(0))]
 		let held = valueOfRow(plan.argument, holds: "{ref}{plainType}.make()")
 		var unit = SplitDecl.named("ask")
 		unit.put("{kwExport} {kwFunction} ask() {kwReturns} {ref}Tag")
-		unit.put("\t{kwReturn} {ref}go({valueOfRow(first, holds: held)})" if plan.throughHome == noHome else "\t{kwReturn} {ref}through({held})")
+		unit.put("\t{kwReturn} {ref}through({held})" if plan.throughHome.isGeneric() else "\t{kwReturn} {ref}go({valueOfRow(first, holds: held)})")
 		unit.put("{kwEnd} 'ask'")
 		self.keep(unit, label: "ask")
-		if plan.throughHome == noHome then return
-		home = plan.throughHome
+		home = try plan.throughHome.module() otherwise return
 		var needs = "U {kwImplements} Droppable, U {kwImplements} Cloneable"
 		if table.itemAt(plan.links, at: 0).needs then needs = conditions("U", also: "")
 		self.keepGeneric("through", returns_: "{ref}{tagType}", needs: needs, gives: "{ref}go({valueOfRow(first, holds: "x")})")

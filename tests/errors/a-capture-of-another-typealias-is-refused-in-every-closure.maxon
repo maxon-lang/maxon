@@ -1,0 +1,117 @@
+// A wrong use of what a closure captured: 'self', a field of a generic type, a mutating closure in a mutating closure, a closure
+// made in each pass of a loop, and what a match and an 'if try' bind.
+typealias Ids = Array with Count
+
+typealias Nums = Array with Count
+
+typealias Rows = Array with Ids
+
+typealias Changing = function() returns Count mutates captures
+
+typealias IdsBox = Box with Ids
+
+typealias NumsBox = Box with Nums
+
+enum Stopped implements Error
+	stopped
+end 'Stopped'
+
+function fails(n Count) returns Count throws Stopped
+	if n > 0 then throw Stopped.stopped
+	return n
+end 'fails'
+
+function ofNums(nums Nums) returns Count
+	return nums.count()
+end 'ofNums'
+
+function ofBox(b NumsBox) returns Count
+	return b.v.count()
+end 'ofBox'
+
+type Box uses T
+	export var v as T
+end 'Box'
+
+type Held
+	var ids as Ids
+
+	function whole() returns Count
+		return (function() gives ofNums(self.ids))()
+	end 'whole'
+
+	function bare() returns Count
+		return (function() gives (function() gives ofNums(ids))())()
+	end 'bare'
+
+	function stored(mutates self, nums Nums) returns Count
+		var change = (function() gives try fails(1) otherwise (e) 'outer'
+			ids = nums.clone()
+			return 1
+		end 'outer') as Changing
+		return change()
+	end 'stored'
+end 'Held'
+
+function looped(rows Rows)
+	for row in rows 'each'
+		let of = function() gives (function() gives ofNums(row))()
+		_ = of()
+	end 'each'
+	if let row = try rows.get(0) 'first'
+		_ = (function() gives ofNums(row))()
+	end 'first'
+	for (i, row) in rows.enumerated() 'numbered'
+		_ = (function() gives ofNums(row) + i)()
+	end 'numbered'
+end 'looped'
+
+function boxed(b IdsBox) returns Count
+	let whole = function() gives ofBox(b)
+	return whole()
+end 'boxed'
+
+function part(b IdsBox) returns Count
+	return (function() gives ofNums(b.v))()
+end 'part'
+
+function changed(ids Ids, nums Nums) returns Count
+	var held = ids.clone()
+	var change = (function() gives try fails(1) otherwise (e) 'outer'
+		var inner = (function() gives try fails(1) otherwise (f) 'inner'
+			held = nums.clone()
+			return 1
+		end 'inner') as Changing
+		return inner()
+	end 'outer') as Changing
+	return change()
+end 'changed'
+
+function calls(mutates f Changing) returns Count
+	return f()
+end 'calls'
+
+function given(ids Ids) returns Count
+	var open = [1 as Count]
+	_ = calls(function() gives try fails(1) otherwise (e) 'stored'
+		open = ids.clone()
+		return 1
+	end 'stored')
+	let sizes = [1 as Count].map(function(n Count) gives ofNums(open) + n)
+	return sizes.count()
+end 'given'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3005 at 40:28
+// expect-error: E3005 at 44:46
+// expect-error: E3005 at 49:4
+// expect-error: E3005 at 58:47
+// expect-error: E3005 at 62:25
+// expect-error: E3005 at 65:25
+// expect-error: E3005 at 70:31
+// expect-error: E3005 at 75:27
+// expect-error: E3005 at 82:4
+// expect-error: E3005 at 100:55

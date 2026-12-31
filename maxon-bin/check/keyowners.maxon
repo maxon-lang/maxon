@@ -682,7 +682,7 @@ type OwnerWalk
 	var first as bool
 	var whole as bool
 	var partTy as ast.TypeID
-	var partAt as Count
+	var partAt as PartField
 	var claimed as ast.TypeIDList
 	var keys as ast.TypeIDList
 	var at as Count
@@ -701,7 +701,7 @@ type OwnerWalk
 					at = i + 1
 					if claimed.contains(partKeys.get(i)) or not between.hidesOwner(p, ms: ms, key: partKeys.get(i)) then continue 'hidden'
 					// The owner may be the hidden one or one that holds the receiver, so each that owns the key is asked too.
-					return KeyHolders.make(true, lend: lend, between: between.clone(), h: h.clone(), holderTy: holderType(r, h: h), key: partKeys.get(i), table: noField, first: first, whole: whole, partTy: partTy, partAt: partAt)
+					return KeyHolders.make(lend, between: between.clone(), h: h.clone(), holderTy: holderType(r, h: h), key: partKeys.get(i), table: OwnerTable.hidden, first: first, whole: whole, partTy: partTy, partAt: partAt.clone())
 				end 'hidden'
 				hiding = false
 				at = 0 as Count
@@ -713,7 +713,7 @@ type OwnerWalk
 				claimed.push(key)
 				let holderTy = holderType(r, h: h)
 				let table = try ast.ownerTableField(p, ms: ms, t: holderTy, key: key) otherwise panic("check: a record has no table of a key that it owns")
-				return KeyHolders.make(false, lend: lend, between: between.clone(), h: h.clone(), holderTy: holderTy, key: key, table: table, first: first, whole: whole, partTy: partTy, partAt: partAt)
+				return KeyHolders.make(lend, between: between.clone(), h: h.clone(), holderTy: holderTy, key: key, table: OwnerTable.field(fieldNumber(table)), first: first, whole: whole, partTy: partTy, partAt: partAt.clone())
 			end 'keys'
 			if h.node == 0 then break 'up'
 			let part = h.node
@@ -735,53 +735,91 @@ type OwnerWalk
 	end 'enter'
 end 'OwnerWalk'
 
+// FieldNumber is the place of a field among those of its record.
+typealias FieldNumber = int(0 to 9223372036854775806)
+
+function fieldNumber(at Count) returns FieldNumber
+	return try at as FieldNumber otherwise panic("ranges: a record of more fields than a record holds")
+end 'fieldNumber'
+
+// OwnerTable is where the table of an owner of a key is: a field of the owner, or unknown for an owner that a step hides.
+union OwnerTable
+	hidden
+	field(at FieldNumber)
+
+	// number is that of the field, and throws for a hidden owner's.
+	function number() returns Count throws ast.Miss
+		match self 'table'
+			hidden then throw ast.Miss.notFound
+			field(at) then return at as Count
+		end 'table'
+	end 'number'
+end 'OwnerTable'
+
+// PartField is the field of its record that the expression of a part names, where it names one.
+union PartField
+	unnamed
+	named(at FieldNumber)
+
+	// number is that of the field, and throws where the part names none.
+	function number() returns Count throws ast.Miss
+		match self 'part'
+			unnamed then throw ast.Miss.notFound
+			named(at) then return at as Count
+		end 'part'
+	end 'number'
+end 'PartField'
+
 // KeyHolders is a key type that a part may hold and the owner of it that an OwnerWalk came to, with the field of its table: a key
 // the part holds is one of the table of the nearest owner of its type. Where a step may hide an owner of the key, that owner is
-// the nearest: hidden is set and there is no field of its table, lend is the part that the step lends, and between the owners
-// the step hides.
+// the nearest: its table is hidden, lend is the part that the step lends, and between the owners the step hides.
 type KeyHolders
-	export var hidden as bool
 	export var lend as ast.NodeID
 	export var between as ast.HiddenOwners
 	export var h as Holder
 	export var holderTy as ast.TypeID
 	export var key as ast.TypeID
-	export var table as Count
+	export var table as OwnerTable
 	var first as bool
 	var whole as bool
 	var partTy as ast.TypeID
-	var partAt as Count
+	var partAt as PartField
 
-	static function make(hidden bool, lend ast.NodeID, consumes between ast.HiddenOwners, consumes h Holder, holderTy ast.TypeID, key ast.TypeID, table Count, first bool, whole bool, partTy ast.TypeID, partAt Count) returns KeyHolders
-		return KeyHolders{hidden: hidden, lend: lend, between: between, h: h, holderTy: holderTy, key: key, table: table, first: first, whole: whole, partTy: partTy, partAt: partAt}
+	static function make(lend ast.NodeID, consumes between ast.HiddenOwners, consumes h Holder, holderTy ast.TypeID, key ast.TypeID, consumes table OwnerTable, first bool, whole bool, partTy ast.TypeID, consumes partAt PartField) returns KeyHolders
+		return KeyHolders{lend: lend, between: between, h: h, holderTy: holderTy, key: key, table: table, first: first, whole: whole, partTy: partTy, partAt: partAt}
 	end 'make'
 
 	// isTable is whether the part is the owner's table itself.
 	function isTable() returns bool
-		return not hidden and first and partAt == table
+		let at = try table.number() otherwise return false
+		let named = try partAt.number() otherwise return false
+		return first and named == at
 	end 'isTable'
 
 	// mayBeTable is whether the part is the owner's table itself, or what a method lends that has the table's type and may be it.
 	function mayBeTable(p ast.Project, ms ast.ModuleState) returns bool
-		return whole and (try (ast.tableKeyOf(p, ms: ms, t: partTy) == key) otherwise false) and (hidden or ast.isTableField(p, ms: ms, owner: holderTy, f: table, t: partTy))
+		if not whole or not (try (ast.tableKeyOf(p, ms: ms, t: partTy) == key) otherwise false) then return false
+		let at = try table.number() otherwise return true
+		return ast.isTableField(p, ms: ms, owner: holderTy, f: at, t: partTy)
 	end 'mayBeTable'
 
 	// strandsKeys is whether the owner may hold keys of its table elsewhere, which a replacement of the table would leave naming
 	// elements of one it no longer holds.
 	function strandsKeys(p ast.Project, ms ast.ModuleState) returns bool
-		if hidden then return between.keysElsewhere(p, ms: ms, key: key, table: partTy)
-		return ast.hasKeysOutsideTable(p, ms: ms, t: holderTy, table: table, key: key)
+		let at = try table.number() otherwise return between.keysElsewhere(p, ms: ms, key: key, table: partTy)
+		return ast.hasKeysOutsideTable(p, ms: ms, t: holderTy, table: at, key: key)
 	end 'strandsKeys'
 
 	// keysElsewhere is the first field of the owner but its table that can hold a key of the table.
 	function keysElsewhere(p ast.Project, ms ast.ModuleState) returns Count throws ast.Miss
-		return try ast.keysOutsideTable(p, ms: ms, t: holderTy, table: table, key: key)
+		let at = try table.number()
+		return try ast.keysOutsideTable(p, ms: ms, t: holderTy, table: at, key: key)
 	end 'keysElsewhere'
 
 	// tablePlace is the place of the owner's table, where the analysis follows it, which it does of no hidden owner's.
 	function tablePlace(r Ranges, p ast.Project, ms ast.ModuleState) returns Place throws ast.Miss
-		if hidden then throw ast.Miss.notFound
-		return try tablePlaceOf(r, p: p, ms: ms, h: h, f: table)
+		let at = try table.number()
+		return try tablePlaceOf(r, p: p, ms: ms, h: h, f: at)
 	end 'tablePlace'
 
 	// storeProof is the proof that a store into a part of the owner starts from.
@@ -791,22 +829,19 @@ type KeyHolders
 	end 'storeProof'
 end 'KeyHolders'
 
-// partField is the field of its record that the expression part names, or the count of no field where it names none.
-function partField(r Ranges, ms ast.ModuleState, part ast.NodeID) returns Count
+// partField is the field of its record that the expression part names.
+function partField(r Ranges, ms ast.ModuleState, part ast.NodeID) returns PartField
 	let e = ast.throughPlace(ms.tree(), typing: r.typing, e: part)
 	let viewed = viewedValue(r, ms: ms, e: e)
 	if viewed != e then return partField(r, ms: ms, part: viewed)
 	let k = ms.tree().kindOf(e)
-	if k == ast.NodeKind.memberExpr and rangeMemberKind(r, e: e) == ast.MemberKind.memberField then return memberInfoOf(r, e: e).fieldIndex
+	if k == ast.NodeKind.memberExpr and rangeMemberKind(r, e: e) == ast.MemberKind.memberField then return PartField.named(fieldNumber(memberInfoOf(r, e: e).fieldIndex))
 	if k == ast.NodeKind.nameExpr 'name'
 		let name = nameInfoOf(r.typing, node: e)
-		if name.kind == ast.NameKind.nameSelfField then return name.fieldIndex
+		if name.kind == ast.NameKind.nameSelfField then return PartField.named(fieldNumber(name.fieldIndex))
 	end 'name'
-	return noField
+	return PartField.unnamed
 end 'partField'
-
-// noField is past any record's fields.
-let noField = 18446744073709551615 as Count
 
 // rangeCheckLiteral proves a record literal of an owner: its table of each key is a new one, Table.create(), or one of elements
 // that hold no key of it, and every key its other fields hold is below that table's count.
@@ -1008,18 +1043,18 @@ end 'rangeRaiseReplaced'
 // unprovenStoreText is the error of a store into the owner w is at, what, of a value whose part bad holds a key the analysis does not
 // know is one of the owner's table. changed is what the code writes of the store that names the part.
 function unprovenStoreText(r Ranges, p ast.Project, ms ast.ModuleState, w KeyHolders, what String, bad ast.NodeID, changed ast.NodeID) returns String
-	if w.hidden then return "{what} stores '{exprText(ms.tree(), e: bad)}', which holds a key of '{nameOfType(p, ms: ms, t: w.key)}', through {hiddenText(r, p: p, ms: ms, w: w)}, so nothing proves that the key is one of that table's: {namedStoreText(r, p: p, ms: ms, w: w, changed: changed)}"
+	let f = try w.table.number() otherwise return "{what} stores '{exprText(ms.tree(), e: bad)}', which holds a key of '{nameOfType(p, ms: ms, t: w.key)}', through {hiddenText(r, p: p, ms: ms, w: w)}, so nothing proves that the key is one of that table's: {namedStoreText(r, p: p, ms: ms, w: w, changed: changed)}"
 	let owner = holderText(r, ms: ms, h: w.h)
-	let tableText = "{owner}.{ownerFieldName(p, ms: ms, t: w.holderTy, f: w.table)}"
+	let tableText = "{owner}.{ownerFieldName(p, ms: ms, t: w.holderTy, f: f)}"
 	let t = ms.tree()
 	return "{what} stores '{exprText(t, e: bad)}' in '{owner}', which holds only keys of its table '{tableText}', and the range analysis does not know it is one here: a key is the table's where its push gave it, after a 'try {tableText}.check(k)' that leaves on a failure, and where it is read out of '{owner}'; convert it with 'try {tableText}.check({exprText(t, e: bad)})'"
 end 'unprovenStoreText'
 
 // replacedTableText is the error of a change, what, of the table of the owner w is at, whose other fields hold keys of it.
 function replacedTableText(r Ranges, p ast.Project, ms ast.ModuleState, w KeyHolders, what String) returns String
-	if w.hidden then return "{what} a table of '{nameOfType(p, ms: ms, t: w.key)}' through {hiddenText(r, p: p, ms: ms, w: w)}, and an owner that holds keys beside its table would hold keys of one it no longer has: replace the owner whole, with a value made from its parts"
+	let f = try w.table.number() otherwise return "{what} a table of '{nameOfType(p, ms: ms, t: w.key)}' through {hiddenText(r, p: p, ms: ms, w: w)}, and an owner that holds keys beside its table would hold keys of one it no longer has: replace the owner whole, with a value made from its parts"
 	let owner = holderText(r, ms: ms, h: w.h)
-	let tableName = ownerFieldName(p, ms: ms, t: w.holderTy, f: w.table)
+	let tableName = ownerFieldName(p, ms: ms, t: w.holderTy, f: f)
 	let holding = ownerFieldName(p, ms: ms, t: w.holderTy, f: try w.keysElsewhere(p, ms: ms) otherwise panic("ranges: a table that strands keys, whose owner holds none of them elsewhere"))
 	return "{what} the table '{owner}.{tableName}' while '{owner}' holds keys of it in '{holding}', which would name elements of a table it no longer holds: replace '{owner}' whole, with a value made from its parts"
 end 'replacedTableText'
@@ -1027,21 +1062,21 @@ end 'replacedTableText'
 // zeroKeysText is the error of a call that gives a part of the owner w is at a length, whose new elements are zeros: keys that
 // no store proves.
 function zeroKeysText(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, given ast.NodeID, w KeyHolders) returns String
-	if w.hidden then return "{callText(ms, e: e)} may fill '{exprText(ms.tree(), e: given)}' with zeros, keys of '{nameOfType(p, ms: ms, t: w.key)}', through {hiddenText(r, p: p, ms: ms, w: w)}, and 0 need not be one of that table's: shorten it with 'truncate', or push keys that the table gave through the owner"
+	let f = try w.table.number() otherwise return "{callText(ms, e: e)} may fill '{exprText(ms.tree(), e: given)}' with zeros, keys of '{nameOfType(p, ms: ms, t: w.key)}', through {hiddenText(r, p: p, ms: ms, w: w)}, and 0 need not be one of that table's: shorten it with 'truncate', or push keys that the table gave through the owner"
 	let owner = holderText(r, ms: ms, h: w.h)
 	let t = ms.tree()
 	let part = exprText(t, e: given)
-	return "{callText(ms, e: e)} may fill '{part}' with zeros, and '{part}' holds keys of the table '{owner}.{ownerFieldName(p, ms: ms, t: w.holderTy, f: w.table)}', of which 0 need not be one: shorten it with 'truncate', or push keys that the table gave"
+	return "{callText(ms, e: e)} may fill '{part}' with zeros, and '{part}' holds keys of the table '{owner}.{ownerFieldName(p, ms: ms, t: w.holderTy, f: f)}', of which 0 need not be one: shorten it with 'truncate', or push keys that the table gave"
 end 'zeroKeysText'
 
 // partGivenText is the error of a call that gives a part of the owner w is at, which holds keys of its table, to a function that
 // may store a key in it.
 function partGivenText(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, info ast.CallInfo, given ast.NodeID, w KeyHolders) returns String
 	let called = exprText(ms.tree(), e: ast.callExprCallee(ms.tree(), id: e)) if info.kind == ast.CallKind.callValue else callTargetName(p, ms: ms, info: info)
-	if w.hidden then return "{callText(ms, e: e)} gives '{exprText(ms.tree(), e: given)}' to '{called}', which may store a key of '{nameOfType(p, ms: ms, t: w.key)}' in it, through {hiddenText(r, p: p, ms: ms, w: w)}, so nothing proves that the key is one of that table's: {namedStoreText(r, p: p, ms: ms, w: w, changed: 0 as ast.NodeID)}"
+	let f = try w.table.number() otherwise return "{callText(ms, e: e)} gives '{exprText(ms.tree(), e: given)}' to '{called}', which may store a key of '{nameOfType(p, ms: ms, t: w.key)}' in it, through {hiddenText(r, p: p, ms: ms, w: w)}, so nothing proves that the key is one of that table's: {namedStoreText(r, p: p, ms: ms, w: w, changed: 0 as ast.NodeID)}"
 	let owner = holderText(r, ms: ms, h: w.h)
 	let t = ms.tree()
-	return "{callText(ms, e: e)} gives '{exprText(t, e: given)}', a part of '{owner}' that holds keys of its table '{owner}.{ownerFieldName(p, ms: ms, t: w.holderTy, f: w.table)}', to '{called}', which may store a key in it that no store into '{owner}' proves: pass '{owner}' itself, whose stores the range analysis proves, or change a copy and store it with 'set'"
+	return "{callText(ms, e: e)} gives '{exprText(t, e: given)}', a part of '{owner}' that holds keys of its table '{owner}.{ownerFieldName(p, ms: ms, t: w.holderTy, f: f)}', to '{called}', which may store a key in it that no store into '{owner}' proves: pass '{owner}' itself, whose stores the range analysis proves, or change a copy and store it with 'set'"
 end 'partGivenText'
 
 // callText names the code e that makes a call: the call as it is written, or the loop that makes it of its own.

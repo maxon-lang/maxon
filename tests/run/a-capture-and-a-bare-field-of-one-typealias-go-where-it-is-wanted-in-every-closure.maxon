@@ -1,0 +1,129 @@
+// A right use of what a closure captured: 'self', a capture of a capture, a mutating closure in a mutating closure, a closure
+// made in each pass of a loop, a bare field in a closure in a method, a field of a generic type at two typealiases, and a
+// variable that takes its typealias in the source's order.
+//> 1 1 2 2
+//> 3 4
+//> 1 2 2
+//> 5 5 6
+typealias Ids = Array with Count
+
+typealias Nums = Array with Count
+
+typealias Rows = Array with Ids
+
+typealias Changing = function() returns Count mutates captures
+
+typealias IdsBox = Box with Ids
+
+typealias NumsBox = Box with Nums
+
+enum Stopped implements Error
+	stopped
+end 'Stopped'
+
+function fails(n Count) returns Count throws Stopped
+	if n > 0 then throw Stopped.stopped
+	return n
+end 'fails'
+
+function ofIds(ids Ids) returns Count
+	return ids.count()
+end 'ofIds'
+
+function ofNums(nums Nums) returns Count
+	return nums.count()
+end 'ofNums'
+
+type Box uses T
+	export var v as T
+
+	static function make(consumes v T) returns Self
+		return Self{v: v}
+	end 'make'
+
+	export function copied() returns T where T implements Copyable
+		return (function() gives (function() gives v.clone())())()
+	end 'copied'
+
+	export function lent() returns borrowed T
+		return v
+	end 'lent'
+end 'Box'
+
+type Held
+	var ids as Ids
+	var nums as Nums
+
+	static function make() returns Self
+		return Self{ids: Ids from [1], nums: Nums from [1, 2]}
+	end 'make'
+
+	function whole() returns Count
+		return ofIds(ids)
+	end 'whole'
+
+	function read()
+		let bare = function() gives (function() gives ofIds(ids))()
+		let own = function() gives ofIds(self.ids)
+		let method = function() gives whole() if ofNums(nums) > 5 else ofNums(self.nums)
+		let both = function() gives ofNums(nums) if self.whole() > 0 else 0
+		print("{bare()} {own()} {method()} {both()}\n")
+	end 'read'
+
+	function store(mutates self, consumes more Ids)
+		ids = more
+		nums = Nums from [1, 2, 3, 4]
+		print("{ofIds(ids)} {ofNums(nums)}\n")
+	end 'store'
+end 'Held'
+
+function looped(rows Rows)
+	var text = ""
+	for row in rows 'each'
+		let of = function() gives (function() gives ofIds(row))()
+		text = "{text}{of()} "
+	end 'each'
+	print("{text}{rows.count()}\n")
+end 'looped'
+
+function changed(ids Ids, more Ids) returns Count
+	var held = Ids from [9]
+	var open = [1 as Count]
+	var change = (function() gives try fails(1) otherwise (e) 'outer'
+		var inner = (function() gives try fails(1) otherwise (f) 'inner'
+			held = ids.clone()
+			open = more.clone()
+			return ofIds(open)
+		end 'inner') as Changing
+		return inner()
+	end 'outer') as Changing
+	return change()
+end 'changed'
+
+function calls(mutates f Changing) returns Count
+	return f()
+end 'calls'
+
+// given is a variable of no typealias that a closure stores into, where the closure is an argument that is read more than once.
+function given(ids Ids) returns Count
+	var open = [1 as Count]
+	_ = calls(function() gives try fails(1) otherwise (e) 'stored'
+		open = ids.clone()
+		return ofIds(open)
+	end 'stored')
+	let sizes = [1 as Count].map(function(n Count) gives ofIds(ids) if n > 0 else ofIds(open))
+	return try sizes.get(0) otherwise 0
+end 'given'
+
+function main() returns ExitCode
+	var h = Held.make()
+	h.read()
+	h.store(Ids from [1, 2, 3])
+	looped(Rows from [Ids from [1], Ids from [1, 2]])
+	let five = Ids from [1, 2, 3, 4, 5]
+	let six = NumsBox.make([1, 2, 3, 4, 5, 6])
+	_ = changed(five, more: five)
+	print("{given(five)} ")
+	print("{ofIds(IdsBox.make(five.clone()).copied())} {ofNums(six.copied())}\n")
+	return 0
+end 'main'
