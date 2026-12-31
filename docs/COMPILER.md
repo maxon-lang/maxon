@@ -7108,8 +7108,8 @@ take the word last and have no default, so no code makes such an instruction wit
 - The **place** (`ir.StoragePlace`) is what lies there by the type that lays it out: a part of a box (a field of a record or
   tuple, or of a box of the runtime's), a payload of a case, the word that holds the case, a capture, a value of a parallel loop's
   environment, the value in an interface value's box, a whole value at an address of its own (an element, a variable, a place that is lent), or
-  a part of a value that lies among other bytes, which the access goes from the start of (`nested`). A function holds each of
-  its places once, in `IrFunction.places`, and an instruction holds its number there (`Instr.place`), counted from 1.
+  a part of a value that a value of another type keeps in place, which the access goes from the start of (`nested`, which names that type too, `around`).
+  A function holds each of its places once, in `IrFunction.places`, and an instruction holds its number there (`Instr.place`), counted from 1.
 
 Lowering makes both from the answers of the layout's owner (`ast.emittedBytes`, `ast.holdingKind`), through `ir.partPlace`,
 `payloadPlace`, `wholePlace` and the others beside them, and those of a capture and of a value of an environment (`capturePlace`,
@@ -7177,14 +7177,17 @@ area beside the stack, so each part of it lies as aligned as its layout has it i
 
 The verifier (`ir.placeFaults`) refuses an operation with a place whose access says nothing, or other bytes than the operation
 moves, a number past the function's places, an access that is not the one the place's layout gives, and an offset from a box that
-is not the layout's; a `nested` part lies at its layout's offset or some multiple of its bytes past it. A register of a number may move fewer
+is not the layout's; a `nested` part lies at its layout's offset past a byte where the type around it keeps a value of its owner in place, in one
+of its parts or, at any depth, in what a part keeps so (`ir.holdsAt`). A register of a number may move fewer
 bytes than its word, as many as the layout of the place says where the place has a type.
 A capture and a value of an environment are held to the layout that is kept with the body, which one that was given another's fails. Whoever
 makes a body's box (`ir.boxFaults`) gives it as many values as its layout has, each with the bytes of its part and a number alone in fewer than a word, and
 that layout has its values one after another, each narrow one at a multiple of its alignment, inside the box.
 It also follows the addresses (`ir.addressFaults`, `maxon-bin/ir/verifyaddresses.maxon`). The address of a typed place or of a slot of a number is
 read and written in the bytes and the extension of what lies there, a raw access of it staying inside, and an element that is found by a
-number of bytes (`rt.recs.elem`, `ElemAddr`) is accessed as a type whose layout takes as many. The addresses that edges join in a block's parameter
+number of bytes (`rt.recs.elem`, `ElemAddr`) is accessed as a type whose layout takes as many, which for a `nested` part is the type around it: what
+an element begins with lies at the element's own address. An address says the bytes of its element and not its type, so a part of
+another type that takes as many bytes passes. The addresses that edges join in a block's parameter
 say together what each says, so an access through a parameter that is on one way the address of two bytes and on another of one is refused.
 The units of a buffer of groups (`rt.groups.word` to `rt.groups.byte`, `ast.GroupLayout`) are no values of their own, so their entries say
 nothing of what begins there, and neither does an `ElemAddr` that steps a word or less, which the expansion makes of those entries and of an

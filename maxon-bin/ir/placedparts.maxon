@@ -8,25 +8,25 @@
 type PlacedPart
 	let offset as Count
 	let access as AccessCode
-	// place is the part of the record that lays it out, whose owner is ast.noType for a word that is no part of a record. isNested is whether
-	// that record is a part of the value, and not the value.
+	// place is the part of the value, or of a record that the value keeps in place. Its owner is ast.noType for a word that is no part of a
+	// record.
 	let place as StoragePlace
-	let isNested as bool
 
-	static function make(offset Count, access AccessCode, place StoragePlace, isNested bool) returns PlacedPart
-		return PlacedPart{offset: offset, access: access, place: place.clone(), isNested: isNested}
+	static function make(offset Count, access AccessCode, place StoragePlace) returns PlacedPart
+		return PlacedPart{offset: offset, access: access, place: place.clone()}
 	end 'make'
 
 	static function raw(offset Count, bytes Count) returns PlacedPart
 		let nowhere = StoragePlace.make(StoragePlaceKind.part, owner: ast.noType, holding: ast.HoldingKind.word)
-		return PlacedPart.make(offset, access: accessIn(rawPiece(bytes)), place: nowhere, isNested: false)
+		return PlacedPart.make(offset, access: accessIn(rawPiece(bytes)), place: nowhere)
 	end 'raw'
 
-	// placed is the part of a value that lies at the byte at of the address that an access goes from.
-	function placed(mutates l Lowerer, at Count) returns Placed
+	// placed is the part for an access that goes from the start of the value, or, with a type for around, from the start of a value of that
+	// type which keeps the value in place.
+	function placed(mutates l Lowerer, around ast.TypeID) returns Placed
 		if place.owner == ast.noType then return placedAt(rawPlace, access: access)
-		if at == 0 and not isNested then return placedAt(l.b.placeNumber(place), access: access)
-		let nested = StoragePlace.make(StoragePlaceKind.nested, owner: place.owner, holding: place.holding, index: place.index)
+		if around == ast.noType then return placedAt(l.b.placeNumber(place), access: access)
+		let nested = StoragePlace.make(StoragePlaceKind.nested, owner: place.owner, holding: place.holding, index: place.index, around: around)
 		return placedAt(l.b.placeNumber(nested), access: access)
 	end 'placed'
 end 'PlacedPart'
@@ -120,26 +120,28 @@ function placedSize(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	if contents.wholeWords then return PlacedSize.ofWords(contents.bytes)
 	return try l.placed.sizeOf(t) otherwise 'unseen'
 		var made = PlacedParts.create(0)
-		addParts(p, ms: ms, t: t, at: 0, isNested: false, made: made)
+		addParts(p, ms: ms, t: t, at: 0, around: ast.noType, made: made)
 		return l.placed.take(t, bytes: contents.bytes, made: made)
 	end 'unseen'
 end 'placedSize'
 
-// addParts adds to made the parts of a value of the type t, held in place, that lies at the byte at, in another where isNested says so.
-function addParts(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, at Count, isNested bool, mutates made PlacedParts)
+// addParts adds to made the parts of a value of the type t, held in place, that lies at the byte at, of a value of the type around where
+// that is no noType.
+function addParts(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, at Count, around ast.TypeID, mutates made PlacedParts)
 	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.builtinView 'view'
 		addWords(at, bytes: ast.arrayViewBytes, made: made)
 		return
 	end 'view'
 	addWords(at, bytes: wordOffset(ast.foreignWords(ms.types, reads: p.types, owner: t)), made: made)
 	let contents = ast.emittedContents(p, tt: ms.types, t: t)
+	let kind = StoragePlaceKind.part if around == ast.noType else StoragePlaceKind.nested
 	for i in 0 upto fieldsOf(ms.types, reads: p.types, owner: t) 'fields'
 		let field = ast.fieldTypeIn(ms.types, reads: p.types, owner: t, index: i)
 		let offset = placedByte(at, offset: ast.partOffset(ms.types, reads: p.types, layout: contents, index: i))
 		let holding = ast.fieldKind(ms.types, reads: p.types, t: field, owner: t, index: i)
 		match holding 'holding'
-			inPlace then addParts(p, ms: ms, t: field, at: offset, isNested: true, made: made)
-			word then made.push(PlacedPart.make(offset, access: accessOf(p, tt: ms.types, t: field, holding: holding, within: t), place: StoragePlace.make(StoragePlaceKind.part, owner: t, holding: holding, index: i), isNested: isNested))
+			inPlace then addParts(p, ms: ms, t: field, at: offset, around: t if around == ast.noType else around, made: made)
+			word then made.push(PlacedPart.make(offset, access: accessOf(p, tt: ms.types, t: field, holding: holding, within: t), place: StoragePlace.make(kind, owner: t, holding: holding, index: i, around: around)))
 			text or
 			box or
 			tagged or
@@ -156,11 +158,11 @@ function addWords(at Count, bytes Count, mutates made PlacedParts)
 	end 'words'
 end 'addWords'
 
-// copyPlaced copies the value of the size size at the address src to the byte at of the address dst: a record's field whose bytes are its
-// own, or with at 0 the whole of a place. It reads two parts before it writes them, which arm64 makes one ldp and one stp of two words.
+// copyPlaced copies the value of the size size at the address src to the address dst, or, with a type for around, to the byte at of the value
+// of that type at dst, which keeps it in place. It reads two parts before it writes them, which arm64 makes one ldp and one stp of two words.
 // dst and src are one place or places that do not overlap, so the order of a pair's accesses leaves what is copied as it was. lends is
 // whether dst only borrows what the parts hold, which the unroller weighs at nothing (opt.sizeToCopy).
-function copyPlaced(mutates l Lowerer, dst Reg, src Reg, size PlacedSize, at Count = 0, lends bool = false)
+function copyPlaced(mutates l Lowerer, dst Reg, src Reg, size PlacedSize, at Count = 0, around ast.TypeID = ast.noType, lends bool = false)
 	let steps = size.steps()
 	var i = 0 as Count
 	while i < steps 'pairs'
@@ -168,26 +170,26 @@ function copyPlaced(mutates l Lowerer, dst Reg, src Reg, size PlacedSize, at Cou
 		let a = readPart(l, src: src, part: first)
 		i = table.successor(i)
 		if i == steps 'last'
-			storePart(l, dst: dst, at: at, part: first, v: a, lends: lends)
+			storePart(l, dst: dst, at: at, around: around, part: first, v: a, lends: lends)
 			return
 		end 'last'
 		let second = l.placed.step(size, index: i)
 		let b = readPart(l, src: src, part: second)
-		storePart(l, dst: dst, at: at, part: first, v: a, lends: lends)
-		storePart(l, dst: dst, at: at, part: second, v: b, lends: lends)
+		storePart(l, dst: dst, at: at, around: around, part: first, v: a, lends: lends)
+		storePart(l, dst: dst, at: at, around: around, part: second, v: b, lends: lends)
 		i = table.successor(i)
 	end 'pairs'
 end 'copyPlaced'
 
 // readPart is the part part of the value held in place at src.
 function readPart(mutates l Lowerer, src Reg, part PlacedPart) returns Reg
-	let place = part.placed(l, at: 0)
+	let place = part.placed(l, around: ast.noType)
 	return readField(l, obj: src, offset: part.offset, kind: IrKind.kindScalar, place: place)
 end 'readPart'
 
-// storePart gives the part part of the value that lies at the byte at of dst the value v.
-function storePart(mutates l Lowerer, dst Reg, at Count, part PlacedPart, v Reg, lends bool)
-	let place = part.placed(l, at: at)
+// storePart gives the part part of the value that lies where copyPlaced says the value v.
+function storePart(mutates l Lowerer, dst Reg, at Count, around ast.TypeID, part PlacedPart, v Reg, lends bool)
+	let place = part.placed(l, around: around)
 	emit(l, i: newStoreField(dst, offset: placedByte(at, offset: part.offset), src: v, borrow: lends, place: place))
 end 'storePart'
 

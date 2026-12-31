@@ -152,18 +152,26 @@ function holdAccess(p ast.Project, tt ast.TypeSlot, f IrFunction, captured ast.G
 	let offset = try accessOffset(x) otherwise return
 	let at = laidOffset(p, tt: tt, place: place, offsets: offsets)
 	if place.kind == StoragePlaceKind.nested 'nested'
-		if offset < at or offset - at != table.alignUp(offset - at, alignment: alignmentOf(p, tt: tt, place: place, access: access)) then throw PlaceFault.broken("goes to offset {offset} for {placeWords(p, tt: tt, place: place)}, which its layout has at {at} of a value held in place there")
+		if offset < at or not holdsAt(p, tt: tt, t: place.around, held: place.owner, at: offset - at) then throw PlaceFault.broken("goes to offset {offset} for {placeWords(p, tt: tt, place: place)}, which keeps none in place there")
 		return
 	end 'nested'
 	if offset != at then throw PlaceFault.broken("goes to offset {offset} for {placeWords(p, tt: tt, place: place)}, which its layout has at {at}")
 end 'holdAccess'
 
-// alignmentOf is what the bytes that access moves of place are aligned to: as many, but of a case index and a payload, which one access moves,
-// the payload's.
-function alignmentOf(p ast.Project, tt ast.TypeSlot, place StoragePlace, access AccessCode) returns Count
-	let image = try ast.emittedCaseImage(p, tt: tt, t: placedType(p, tt: tt, place: place)) otherwise return accessBytes(access)
-	return image.payloadBytes()
-end 'alignmentOf'
+// holdsAt is whether the layout has a value of the type held in place at the byte at of a value of the type t, in one of its parts or in what
+// a part keeps so.
+function holdsAt(p ast.Project, tt ast.TypeSlot, t ast.TypeID, held ast.TypeID, at Count) returns bool
+	if ast.typeKind(tt, reads: p.types, t: t) != ast.TypeKind.record then return false
+	var offsets = ast.LayoutOffsets.create(0)
+	ast.emittedPlaces(p, tt: tt, t: t, run: ast.ContentRun.parts, places: offsets)
+	for i in 0 upto fieldsOf(tt, reads: p.types, owner: t) 'parts'
+		let part = ast.fieldTypeIn(tt, reads: p.types, owner: t, index: i)
+		let start = table.itemAt(offsets, at: i)
+		if start > at or ast.fieldKind(tt, reads: p.types, t: part, owner: t, index: i) != ast.HoldingKind.inPlace then continue 'parts'
+		if (start == at and part == held) or holdsAt(p, tt: tt, t: part, held: held, at: at - start) then return true
+	end 'parts'
+	return false
+end 'holdsAt'
 
 // holdGiven holds the access x of place, a value of the box box of a body, to the layout of the box.
 function holdGiven(p ast.Project, tt ast.TypeSlot, box ast.GivenBox, place StoragePlace, x Instr) throws PlaceFault
@@ -272,8 +280,8 @@ end 'accessWords'
 function placeWords(p ast.Project, tt ast.TypeSlot, place StoragePlace) returns String
 	let owner = "a variable" if place.owner == ast.noType else ast.typeName(tt, reads: p.types, t: place.owner)
 	return match place.kind 'kind'
-		part or
-		nested gives "part {place.index} of {owner}"
+		part gives "part {place.index} of {owner}"
+		nested gives "part {place.index} of {owner} in {ast.typeName(tt, reads: p.types, t: place.around)}"
 		payload gives "payload {place.index} of case {place.caseIndex} of {owner}"
 		caseTag gives "the case index of {owner}"
 		capture gives "capture {place.index}, {owner}"

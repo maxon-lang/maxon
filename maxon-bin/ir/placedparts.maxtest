@@ -71,14 +71,15 @@ type PlacedTrial
 	end 'expectAccepted'
 end 'PlacedTrial'
 
-// NarrowTypes are records of numbers that are held in place: trio takes 12 bytes, shorts 6, bytes 3 and spot 1; nest holds a trio and a
-// shorts among its own parts; and words is of whole words.
+// NarrowTypes are records of numbers that are held in place: trio takes 12 bytes, shorts 6, bytes 3 and spot 1; nest holds a shorts, a
+// trio and a spot among its own parts; led begins with a nest; and words is of whole words.
 type NarrowTypes
 	var trio as ast.TypeID
 	var shorts as ast.TypeID
 	var bytes as ast.TypeID
 	var spot as ast.TypeID
 	var nest as ast.TypeID
+	var led as ast.TypeID
 	var words as ast.TypeID
 
 	static function of(mutates p ast.Project) returns NarrowTypes
@@ -90,8 +91,9 @@ type NarrowTypes
 		let bytes = plainRecord(p, name: "Bytes", fields: ast.TypeIDList.filled(3, value: least))
 		let spot = plainRecord(p, name: "Spot", fields: ast.TypeIDList from [least])
 		let nest = plainRecord(p, name: "Nest", fields: ast.TypeIDList from [numbers.small, shorts, trio, p.builtins.countTy, spot])
+		let led = plainRecord(p, name: "Led", fields: ast.TypeIDList from [nest, numbers.small])
 		let words = plainRecord(p, name: "Words", fields: ast.TypeIDList.filled(3, value: p.builtins.countTy))
-		return NarrowTypes{trio: trio, shorts: shorts, bytes: bytes, spot: spot, nest: nest, words: words}
+		return NarrowTypes{trio: trio, shorts: shorts, bytes: bytes, spot: spot, nest: nest, led: led, words: words}
 	end 'of'
 end 'NarrowTypes'
 
@@ -112,15 +114,17 @@ function everyByte(bytes Count) returns String
 	return "1".repeated(bytes)
 end 'everyByte'
 
-// CopyWant is a copy of a value of the type t to the byte at of bytes bytes, and written says for each of them how often it is written.
+// CopyWant is a copy of a value of the type t to the byte at of bytes bytes, those of a value of the type around where that is no noType,
+// and written says for each of them how often it is written.
 type CopyWant
 	var t as ast.TypeID
+	var around as ast.TypeID
 	var at as Count
 	var bytes as Count
 	var written as String
 
-	static function make(t ast.TypeID, at Count, bytes Count, written String) returns CopyWant
-		return CopyWant{t: t, at: at, bytes: bytes, written: written.clone()}
+	static function make(t ast.TypeID, around ast.TypeID, at Count, bytes Count, written String) returns CopyWant
+		return CopyWant{t: t, around: around, at: at, bytes: bytes, written: written.clone()}
 	end 'make'
 end 'CopyWant'
 
@@ -132,15 +136,19 @@ test 'a copy writes the parts of the value alone, wherever it lies, and the veri
 	var t = PlacedTrial.over(p)
 	let src = t.address()
 	let dst = t.address()
-	var wants = CopyWants from [CopyWant.make(types.trio, at: 0, bytes: 12, written: "100011111000"), CopyWant.make(types.trio, at: 12, bytes: 28, written: "0000000000001000111110000000")]
-	wants.push(CopyWant.make(types.shorts, at: 2, bytes: 8, written: "00111111"))
-	wants.push(CopyWant.make(types.bytes, at: 0, bytes: 3, written: "111"))
-	wants.push(CopyWant.make(types.spot, at: 5, bytes: 6, written: "000001"))
-	wants.push(CopyWant.make(types.words, at: 8, bytes: 32, written: "00000000111111111111111111111111"))
+	let alone = ast.noType
+	var wants = CopyWants from [CopyWant.make(types.trio, around: alone, at: 0, bytes: 12, written: "100011111000")]
+	wants.push(CopyWant.make(types.trio, around: types.nest, at: 8, bytes: 20, written: "00000000100011111000"))
+	wants.push(CopyWant.make(types.shorts, around: types.nest, at: 2, bytes: 8, written: "00111111"))
+	wants.push(CopyWant.make(types.bytes, around: alone, at: 0, bytes: 3, written: "111"))
+	wants.push(CopyWant.make(types.spot, around: types.nest, at: 32, bytes: 34, written: "{"0".repeated(32)}10"))
+	wants.push(CopyWant.make(types.words, around: alone, at: 0, bytes: 24, written: everyByte(24)))
+	wants.push(CopyWant.make(types.nest, around: types.led, at: 0, bytes: 40, written: "1011111110001111100000001111111110000000"))
+	wants.push(CopyWant.make(types.led, around: alone, at: 0, bytes: 48, written: "101111111000111110000000111111111000000010000000"))
 	for want in wants 'copies'
 		let first = t.emitted()
 		let size = t.sized(want.t)
-		copyPlaced(t.l, dst: dst, src: src, size: size, at: want.at)
+		copyPlaced(t.l, dst: dst, src: src, size: size, at: want.at, around: want.around)
 		table.assertEqStr(t.stored(first, a: dst, bytes: want.bytes, label: "a copy of {size.bytes} bytes to {want.at}"), expected: want.written, label: "the bytes that a copy of {size.bytes} to {want.at} writes")
 	end 'copies'
 	t.expectAccepted("the copies")
@@ -174,18 +182,18 @@ test 'a type that is moved again takes the parts that the first move wrote down'
 	if first.first != again.first or t.l.placed.types.count() != 2 then panic("placedparts: the parts of a type are written down again")
 end 'a type that is moved again takes the parts that the first move wrote down'
 
-test 'a part of a value among other bytes is held to the offset that it has in the value or a multiple past it'
+test 'a part of a value among other bytes lies where the type around it keeps the value'
 	var p = irProject(target: ast.Target.linuxX64())
 	let types = NarrowTypes.of(p)
-	for (offset, fragment) in [(0, "goes to offset 0 for"), (5, "goes to offset 5 for"), (4, ""), (16, "")] 'offsets'
+	// The word of 32 bits of a trio, which a nest has 12 bytes from its start.
+	for (offset, fragment) in [(4, "goes to offset 4 for part 1 of Trio in Nest, which keeps none in place there"), (5, "goes to offset 5"), (12, ""), (16, "goes to offset 16"), (0, "goes to offset 0")] 'offsets'
 		var t = PlacedTrial.over(p.clone())
 		let size = t.sized(types.trio)
-		// The word of 32 bits of the record, 4 bytes from its start.
-		let nested = t.l.placed.step(size, index: 1).placed(t.l, at: 12)
+		let nested = t.l.placed.step(size, index: 1).placed(t.l, around: types.nest)
 		let src = t.address()
 		_ = readField(t.l, obj: src, offset: offset as Count, kind: IrKind.kindScalar, place: nested)
 		let problems = t.problems()
 		if fragment.isEmpty() and problems.isEmpty() then continue 'offsets'
 		expectProblem(problems, label: "a part at {offset}", fragment: fragment)
 	end 'offsets'
-end 'a part of a value among other bytes is held to the offset that it has in the value or a multiple past it'
+end 'a part of a value among other bytes lies where the type around it keeps the value'

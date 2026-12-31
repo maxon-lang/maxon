@@ -1,26 +1,30 @@
 // The verifier's rules of the addresses of elements (verifyaddresses.maxon): an entry that finds an element of an array says how wide it is,
-// and the units of a buffer of groups say nothing, by themselves or as the ElemAddr that both are expanded to.
+// and the units of a buffer of groups say nothing, by themselves or as the ElemAddr that both are expanded to. A part of what an element
+// keeps in place is one of the element, by its type and at its byte.
 
-// StepTrial is a function of a project in the narrow layout that has an array and an index, and the address that is found with them.
+// StepTrial is a function of a project that has an array and an index, and the address that is found with them.
 type StepTrial
 	var p as ast.Project
-	var numbers as NarrowNumbers
 	var fn as BpFn
 	var array as Reg
 	var index as Reg
 	var address as Reg
 
-	static function make() returns Self
-		var p = irProject()
-		p.switches.emittedLayout = ast.LayoutPurpose.numeric
-		let numbers = NarrowNumbers.of(p)
+	// over is a trial over a copy of from, in the layout purpose, and make one over a project of its own in the narrow layout.
+	static function over(from ast.Project, purpose ast.LayoutPurpose) returns Self
+		var p = from.clone()
+		p.switches.emittedLayout = purpose
 		var fn = BpFn.new(p)
 		let entry = fn.block()
 		let array = fn.b.f.newReg(IrKind.kindManaged)
 		fn.b.emit(entry, i: newConst(array, value: 0))
 		let index = fn.konst(entry, value: 0)
 		let address = fn.b.f.newReg(IrKind.kindScalar)
-		return Self{p: p, numbers: numbers, fn: fn, array: array, index: index, address: address}
+		return Self{p: p, fn: fn, array: array, index: index, address: address}
+	end 'over'
+
+	static function make() returns Self
+		return Self.over(irProject(), purpose: ast.LayoutPurpose.numeric)
 	end 'make'
 
 	static function byEntry(symbol Rt) returns Self
@@ -38,16 +42,22 @@ type StepTrial
 
 	// numberProblem is what the verifier says of a read of a whole number of 4 bytes through the address, or nothing.
 	function numberProblem(mutates self) returns String
+		let numbers = NarrowNumbers.of(p)
 		let place = StoragePlace.make(StoragePlaceKind.whole, owner: numbers.wide, holding: ast.HoldingKind.word)
 		return self.problem(placedAt(fn.b.placeNumber(place), access: scalarAccess(4, signed: false)))
 	end 'numberProblem'
 
 	function problem(mutates self, at Placed) returns String
 		let into = fn.b.f.newReg(IrKind.kindScalar)
-		fn.b.emit(block(0), i: newLoadAt(into, addr: address, filled: false, place: at))
+		return self.saysOf(newLoadAt(into, addr: address, filled: false, place: at))
+	end 'problem'
+
+	// saysOf is what the verifier says of the function once x ends it.
+	function saysOf(mutates self, consumes x Instr) returns String
+		fn.b.emit(block(0), i: x)
 		fn.returnsConstant(block(0), value: 0)
 		return bpProblems(p, f: fn.b.clone().finish()).joined(separator: "\n")
-	end 'problem'
+	end 'saysOf'
 end 'StepTrial'
 
 test 'a number of four bytes is no element of an array of words, and any unit of a buffer of groups may begin one'
@@ -70,3 +80,70 @@ test 'a word of raw memory lies at a unit of any width'
 		table.assertEqStr(unit.problem(rawAccess()), expected: "", label: "a control word at a unit of 1 shl {shift} bytes")
 	end 'units'
 end 'a word of raw memory lies at a unit of any width'
+
+// PartTypes are records of numbers that are held in place. point is a number and one of two bytes; twin is made alike; pair is a tuple of the
+// two; led begins with a point and then has a number, deep begins with a led and tupled with a pair; and tailed takes the bytes of a led and
+// ends with its point.
+type PartTypes
+	var point as ast.TypeID
+	var twin as ast.TypeID
+	var pair as ast.TypeID
+	var led as ast.TypeID
+	var deep as ast.TypeID
+	var tupled as ast.TypeID
+	var tailed as ast.TypeID
+
+	static function of(mutates p ast.Project) returns PartTypes
+		let numbers = NarrowNumbers.of(p)
+		let two = ast.TypeIDList from [numbers.small, numbers.signed]
+		let point = plainRecord(p, name: "Point", fields: two)
+		let twin = plainRecord(p, name: "Twin", fields: two)
+		var lent = ast.lendProject(p)
+		let pair = ast.tupleType(lent.types, reads: p.types, elems: two)
+		ast.giveBack(p, ms: lent)
+		let led = plainRecord(p, name: "Led", fields: ast.TypeIDList from [point, numbers.small])
+		let deep = plainRecord(p, name: "Deep", fields: ast.TypeIDList from [led, numbers.wide])
+		let tupled = plainRecord(p, name: "Tupled", fields: ast.TypeIDList from [pair, numbers.small])
+		let tailed = plainRecord(p, name: "Tailed", fields: ast.TypeIDList from [numbers.small, point])
+		return PartTypes{point: point, twin: twin, pair: pair, led: led, deep: deep, tupled: tupled, tailed: tailed}
+	end 'of'
+end 'PartTypes'
+
+// partProblem is what the verifier says of a read at the byte at of an element of an array of element of the first part of a value of the
+// type owner, which a value of the type around keeps in place, or, for noType, of the part of an owner that lies at the address.
+function partProblem(purpose ast.LayoutPurpose, element ast.TypeID, owner ast.TypeID, around ast.TypeID, at Count, p ast.Project) returns String
+	var t = StepTrial.over(p, purpose: purpose)
+	let reads = ast.TypeSlot.none()
+	let stride = ast.emittedStrideRead(t.p, tt: reads, t: element, holding: ast.HoldingKind.inPlace)
+	let bytes = t.fn.konst(block(0), value: try stride as Word otherwise panic("an element past memory"))
+	let found = t.fn.b.callRuntime(t.address, symbol: Rt.rtRecsElem, args: RegList from [t.array, t.index, bytes], routine: ast.noFunc, proven: true)
+	t.fn.b.emit(block(0), i: found)
+	let kind = StoragePlaceKind.part if around == ast.noType else StoragePlaceKind.nested
+	let place = StoragePlace.make(kind, owner: owner, holding: ast.HoldingKind.word, around: around)
+	let part = ast.fieldTypeIn(reads, reads: t.p.types, owner: owner, index: 0)
+	let access = accessOf(t.p, tt: reads, t: part, holding: ast.HoldingKind.word, within: owner)
+	let into = t.fn.b.f.newReg(IrKind.kindScalar)
+	let placed = placedAt(t.fn.b.placeNumber(place), access: access)
+	let address = t.address
+	return t.saysOf(newLoadField(into, obj: address, offset: at, place: placed))
+end 'partProblem'
+
+test 'the first part of what an element begins with is one of the element, by its type and at its byte, at any depth'
+	var p = irProject()
+	let types = PartTypes.of(p)
+	for purpose in [ast.LayoutPurpose.numeric, ast.LayoutPurpose.current] 'layouts'
+		// The byte of the second part of a tailed, by the layout.
+		var offsets = ast.LayoutOffsets.create(0)
+		var laid = p.clone()
+		laid.switches.emittedLayout = purpose
+		ast.emittedPlaces(laid, tt: ast.TypeSlot.none(), t: types.tailed, run: ast.ContentRun.parts, places: offsets)
+		let tail = table.itemAt(offsets, at: 1)
+		for (element, owner, around, at) in [(types.point, types.point, ast.noType, 0), (types.led, types.point, types.led, 0), (types.deep, types.point, types.deep, 0), (types.tupled, types.pair, types.tupled, 0), (types.tailed, types.point, types.tailed, tail)] 'held'
+			table.assertEqStr(partProblem(purpose, element: element, owner: owner, around: around, at: at, p: p), expected: "", label: "a part of type {owner} at {at} of an element of type {element}, laid out as {purpose.name}")
+		end 'held'
+		for (element, owner, around, at, fragment) in [(types.led, types.point, ast.noType, 0, "to part 0 of Point, of which one takes"), (types.led, types.twin, types.led, 0, "part 0 of Twin in Led, which keeps none in place there"), (types.led, types.point, types.led, tail, "part 0 of Point in Led, which keeps none in place there"), (types.tailed, types.point, types.tailed, 0, "part 0 of Point in Tailed, which keeps none in place there"), (types.point, types.point, types.led, 0, "to part 0 of Point in Led, of which one takes"), (types.led, types.point, types.deep, 0, "to part 0 of Point in Deep, of which one takes")] 'refused'
+			let said = partProblem(purpose, element: element, owner: owner, around: around, at: at, p: p)
+			if not table.contains(said, fragment: fragment) then panic("an element of type {element} laid out as {purpose.name}: the verifier says `{said}` and not `{fragment}`")
+		end 'refused'
+	end 'layouts'
+end 'the first part of what an element begins with is one of the element, by its type and at its byte, at any depth'
