@@ -2,15 +2,17 @@
 // end, so the worker's reaper watches the thread by a lock of the kernel's, ends the worker and says how the thread ended. The search holds the reaper, its
 // watch and the thread's end anywhere: a watch that is over before the thread, or a look that nothing follows, leaves the program asleep.
 //
-// The seed draws how the thread ends: by the bare system call, by pthread_exit, or by pthread_exit in a callback. The first two are the watch's to tell of,
-// each with the thread's own code. In a callback C's unwinder leaves the frame of the entry before the thread ends, and that breaks the protocol: the
-// worker says so itself, and the watch has nothing to tell.
+// The thread ends in each of three ways, each time in a worker of its own: by the bare system call, by pthread_exit, or by pthread_exit in a callback.
+// The first two are the watch's to tell of, each with the thread's own code. In a callback C's unwinder leaves the frame of the entry before the thread
+// ends, and that breaks the protocol: the worker says so itself, and the watch has nothing to tell.
 //
-// Of every other seed the system refuses the reaper a descriptor and a poll from the open's return on, for longer than the thread takes to end: a
-// reaper that then ends, or that does not look again, leaves the program asleep.
+// The seed draws for each worker whether the system refuses the reaper a descriptor and a poll from the open's return on, for longer than the thread
+// takes to end: a reaper that then ends, or that does not look again, leaves the program asleep.
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
-// model-harness: processors 1 2 3, steps 513967, share 5
-//> the end of the thread that serves is told of
+// model-harness: processors 1 2 3, steps 1172668, share 2
+//> the end of the thread that serves by the bare system call is told of
+//> the end of the thread that serves by pthread_exit is told of
+//> the end of the thread that serves by pthread_exit in a callback is told of
 // with: runtime/foreigners
 // with: runtime/handcallbacks
 // with: runtime/members
@@ -24,12 +26,11 @@ let callsBackIndex = 1 as Count
 
 let exitsIndex = 2 as Count
 
-// How the thread that serves ends, by a number that the seed draws: any other is by the bare system call.
-let byItself = 0 as Count
-
-let inACallback = 1 as Count
-
-let ways = 4 as Count
+enum ThreadEnd
+	bareCall
+	exitCall
+	exitInCallback
+end 'ThreadEnd'
 
 // How long the reaper is refused what it opens, by the model's clock.
 let refusedNanos = 200 * nanosPerMilli
@@ -41,25 +42,49 @@ let refusedBefore = 8 as Count
 
 let refusedBytes = 16 as Count
 
+// What a callback reaches by its library value: the worker, and whether its reaper is refused.
+let calledWorker = 0 as Count
+
+let calledRefused = 8 as Count
+
+let calledBytes = 16 as Count
+
 function main() returns ExitCode
-	let worker = foreignOpen()
-	let drawn = drawnNumber()
-	let giver = reaperRefused(worker) if (drawn / ways) mod 2 == 1 else noGreen
-	done(worker, status: foreignLoad(worker, library: "libc.so.6"), step: "the load")
-	let way = drawn mod ways
-	if way == byItself 'exits'
-		handKnown(worker, index: exitsIndex, code: __Raw.codeAddress("exitsBesideAThread"))
-		requireEnd(worker, status: callOfWords(worker, index: exitsIndex, words: 1), wanted: "exited 0", way: "by pthread_exit")
-	end 'exits' else if way == inACallback 'inside'
-		endsInACallback(worker)
-	end 'inside' else 'bare'
-		endsBarely(worker)
-	end 'bare'
-	if giver != noGreen then _ = greenAwait(giver)
-	foreignClose(worker)
-	print("the end of the thread that serves is told of\n")
+	toldOfEnd(ThreadEnd.bareCall)
+	toldOfEnd(ThreadEnd.exitCall)
+	toldOfEnd(ThreadEnd.exitInCallback)
 	return 0
 end 'main'
+
+// toldOfEnd has the thread that serves a worker of its own end in one way, and requires that the program is told of that end.
+function toldOfEnd(ending ThreadEnd)
+	let way = wayName(ending)
+	let worker = foreignOpen()
+	let refused = drawnNumber() mod 2 == 1
+	let giver = reaperRefused(worker) if refused else noGreen
+	let reaper = reaperName(refused)
+	done(worker, status: foreignLoad(worker, library: "libc.so.6"), step: "with {reaper}, the load of the worker that ends {way}")
+	match ending 'way'
+		bareCall then endsBarely(worker, way: way, reaper: reaper)
+		exitCall then endsByExit(worker, way: way, reaper: reaper)
+		exitInCallback then endsInACallback(worker, refused: refused)
+	end 'way'
+	if giver != noGreen then _ = greenAwait(giver)
+	foreignClose(worker)
+	print("the end of the thread that serves {way} is told of\n")
+end 'toldOfEnd'
+
+function wayName(ending ThreadEnd) returns String
+	match ending 'way'
+		bareCall then return "by the bare system call"
+		exitCall then return "by pthread_exit"
+		exitInCallback then return "by pthread_exit in a callback"
+	end 'way'
+end 'wayName'
+
+function reaperName(refused bool) returns String
+	return "its reaper refused" if refused else "its reaper not refused"
+end 'reaperName'
 
 function drawnNumber() returns Count
 	let room = __Raw.frameBuffer(wordBytes)
@@ -83,35 +108,45 @@ function givesBack(g Count) returns Count
 	return 0
 end 'givesBack'
 
-function requireEnd(worker Count, status Count, wanted String, way String)
+function requireEnd(worker Count, status Count, wanted String, way String, reaper String)
 	let told = outcomeName(worker, status: status)
-	if told != wanted then panic("the end of the thread that serves {way} was told as: {told}")
+	if told != wanted then panic("with {reaper}, the end of the thread that serves {way} was told as: {told}")
 end 'requireEnd'
 
-function endsBarely(worker Count)
+function endsBarely(worker Count, way String, reaper String)
 	handKnown(worker, index: functionIndex, code: __Raw.codeAddress("leaves"))
-	done(worker, status: foreignBegin(worker, arguments: 1, places: 0), step: "the begin of a call")
+	done(worker, status: foreignBegin(worker, arguments: 1, places: 0), step: "with {reaper}, the begin of the call that ends the thread {way}")
 	foreignWord(worker, at: foreignArgumentOffset(0), value: osProcessId())
 	foreignPostedPlain(worker, kind: foreignKindCallWord, index: functionIndex)
-	if foreignAwaitedPlain(worker) != ForeignWait.ended then panic("the worker has not ended")
-	requireEnd(worker, status: foreignDied(worker), wanted: "exited {leavingCode}", way: "by the bare call")
+	if foreignAwaitedPlain(worker) != ForeignWait.ended then panic("with {reaper}, the worker whose thread ends {way} has not ended")
+	requireEnd(worker, status: foreignDied(worker), wanted: "exited {leavingCode}", way: way, reaper: reaper)
 end 'endsBarely'
 
-function endsInACallback(worker Count)
+function endsByExit(worker Count, way String, reaper String)
+	handKnown(worker, index: exitsIndex, code: __Raw.codeAddress("exitsBesideAThread"))
+	requireEnd(worker, status: callOfWords(worker, index: exitsIndex, words: 1), wanted: "exited 0", way: way, reaper: reaper)
+end 'endsByExit'
+
+function endsInACallback(worker Count, refused bool)
 	handKnown(worker, index: callsBackIndex, code: __Raw.codeAddress("callsBack"))
 	handKnown(worker, index: exitsIndex, code: __Raw.codeAddress("exits"))
+	let called = keep(calledBytes)
+	__Raw.storeWord(called, offset: calledWorker, value: worker)
+	__Raw.storeWord(called, offset: calledRefused, value: 1 if refused else 0)
 	let callbackType = threadCallbackTypeOf(__Raw.codeAddress("asksForTheExit"), name: "Asks")
-	done(worker, status: foreignCallbackKept(worker, box: boxOf(0, captured: 0), library: worker, callbackType: callbackType), step: "the binding of a callback")
+	done(worker, status: foreignCallbackKept(worker, box: boxOf(0, captured: 0), library: called, callbackType: callbackType), step: "with {reaperName(refused)}, the binding of a callback")
 	let status = callOfWords(worker, index: callsBackIndex, words: 1, first: foreignKeptPointer(worker, kept: foreignKept(worker)))
-	requireEnd(worker, status: status, wanted: "ended", way: "around a callback")
+	requireEnd(worker, status: status, wanted: "ended", way: "around a callback", reaper: reaperName(refused))
 	callbackTypeDropped(callbackType)
 end 'endsInACallback'
 
 // asksForTheExit is the function of the program, which the library value names the worker for. C's thread ends in the call that it makes.
 function asksForTheExit(_ Count, library Count, _ Count) returns Count
-	let worker = wordAt(library, offset: 0)
+	let called = wordAt(library, offset: 0)
+	let worker = wordAt(called, offset: calledWorker)
+	let reaper = reaperName(wordAt(called, offset: calledRefused) != 0)
 	foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
-	requireEnd(worker, status: callOfWords(worker, index: exitsIndex, words: 1), wanted: "protocol broken", way: "in a callback")
+	requireEnd(worker, status: callOfWords(worker, index: exitsIndex, words: 1), wanted: "protocol broken", way: "by pthread_exit in a callback", reaper: reaper)
 	foreignLeave(worker)
 	return foreignOk
 end 'asksForTheExit'
@@ -119,7 +154,7 @@ end 'asksForTheExit'
 // callsBack is the C function that calls the program by the code of a slot, as C does, whose entry C's unwinder finds.
 function callsBack(call Count) returns Count
 	__Raw.standsForC()
-	_ = handThreadAt(__Raw.codeAddress("staysInTheWorker"))
+	handThreadPausing()
 	let record = __Raw.frameBuffer(roleCallBytes)
 	var unread = 0 as Count
 	roleCallFilled(record, first: 0, second: 0, errnoPlace: __Raw.addressOf(unread))
@@ -134,22 +169,9 @@ end 'exits'
 
 function exitsBesideAThread(_ Count) returns Count
 	__Raw.standsForC()
-	_ = handThreadAt(__Raw.codeAddress("staysInTheWorker"))
+	handThreadPausing()
 	return quietlyCalled("pthread_exit", first: 0, second: 0)
 end 'exitsBesideAThread'
-
-// staysInTheWorker is the code of a thread of C's, which has no area for the objects of a frame: it has none.
-function staysInTheWorker(_ Count) returns Count
-	__Raw.standsForC()
-	let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
-	while true 'stays'
-		_ = __Raw.syscall4(linuxSysFutex, arg1: fieldAt(served, offset: stayingPlace), arg2: linuxFutexWait or linuxFutexPrivateFlag, arg3: 0, arg4: 0)
-	end 'stays'
-	return 0
-end 'staysInTheWorker'
-
-// A word of the page that has the worker's record, past the record, which nothing sets.
-let stayingPlace = 4080 as Count
 
 // The bit that the kernel sets in the word of a lock that a thread waits for (FUTEX_WAITERS).
 let lockWaited = 0x80000000 as Count

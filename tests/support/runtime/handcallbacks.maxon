@@ -172,7 +172,11 @@
 
 	// handThreadAt starts a thread as C does at an address, and handThreadJoined waits for its end and gives the low 32 bits of its result. Both are
 	// for the test's functions in C's place, which have not the turn, so what they call of C they call past stubCalled.
+	// The code is C's or a stub: the entry check of a function of a test's reads the stack's record by a register that C leaves as it likes, so such
+	// a function is the code only in a test that leaves out arm64.
 	#if os(Linux)
+		let everyLibrary = linuxRtldDefault
+
 		export function handThreadAt(code Count) returns Count
 			var thread = 0 as Count
 			if quietlyCalled("thrd_create", first: __Raw.addressOf(thread), second: code) != 0 then servedRefusalWritten("the test's thread did not start\n")
@@ -197,6 +201,8 @@
 	#endif
 
 	#if os(macOS)
+		let everyLibrary = macosRtldDefault
+
 		export function handThreadAt(code Count) returns Count
 			var thread = 0 as Count
 			if intResult(__Raw.callImport4("pthread_create", arg1: __Raw.addressOf(thread), arg2: 0, arg3: code, arg4: 0)) != 0 then servedRefusalWritten("the test's thread did not start\n")
@@ -209,6 +215,13 @@
 			if intResult(__Raw.callHost2(join, arg1: thread, arg2: __Raw.addressOf(result))) != 0 then servedRefusalWritten("the test's thread was not joined\n")
 			return result and lowHalfMask
 		end 'handThreadJoined'
+	#endif
+
+	#if os(Linux) or os(macOS)
+		// handThreadPausing starts a thread of C's in C's pause, which goes on until the process ends.
+		export function handThreadPausing()
+			_ = handThreadAt(foreignFunctionIn(wordAt(__Raw.foreignWorkersAddress(), offset: 0), library: everyLibrary, name: __Raw.stringBytes("pause")))
+		end 'handThreadPausing'
 	#endif
 
 	#if os(Windows)
