@@ -134,14 +134,16 @@ export type SurfaceDraft
 	end 'finishText'
 
 	function addPanics(mutates self, t Tree)
+		var inPlaced = ExtentCursor.atStart()
+		var inGenerics = ExtentCursor.atStart()
 		for record in t.records 'records'
-			if record.kind == NodeKind.panicExpr and self.givesCode(record.start as Count) then panics.push(record.start as diag.U32)
+			if record.kind == NodeKind.panicExpr and self.givesCode(record.start as Count, inPlaced: inPlaced, inGenerics: inGenerics) then panics.push(record.start as diag.U32)
 		end 'records'
 	end 'addPanics'
 
 	// givesCode is whether another module's code is made of the text at offset.
-	function givesCode(offset Count) returns bool
-		return includesOffset(placed, at: offset) or includesOffset(generics, at: offset)
+	function givesCode(offset Count, mutates inPlaced ExtentCursor, mutates inGenerics ExtentCursor) returns bool
+		return inPlaced.includes(placed, at: offset) or inGenerics.includes(generics, at: offset)
 	end 'givesCode'
 
 	function addRecord(mutates self, t Tree, td TypeDecl)
@@ -269,8 +271,9 @@ export type SurfaceDraft
 			hidden.insert(hideable.name.clone(), value: true)
 			extents.push(hideable.extent.clone())
 		end 'hideables'
+		var inOmitted = ExtentCursor.atStart()
 		for use in t.nameUses 'uses'
-			if includesOffset(self.omitted, at: use.start as Count) then continue 'uses'
+			if inOmitted.includes(self.omitted, at: use.start as Count) then continue 'uses'
 			let name = t.text.sliceBytes(use.start as Count, endPos: use.endOffset())
 			if not hidden.has(name) then continue 'uses'
 			if let i = try holding(extents, at: use.start as Count) 'holder'
@@ -343,8 +346,10 @@ export type SurfaceDraft
 			if names.tellsLine(name) then return ShownLines.every
 		end 'language'
 		var at = panics.clone()
+		var inPlaced = ExtentCursor.atStart()
+		var inGenerics = ExtentCursor.atStart()
 		for use in t.nameUses 'uses'
-			if self.givesCode(use.start as Count) and names.tellsLine(t.text.sliceBytes(use.start as Count, endPos: use.endOffset())) then at.push(use.start)
+			if self.givesCode(use.start as Count, inPlaced: inPlaced, inGenerics: inGenerics) and names.tellsLine(t.text.sliceBytes(use.start as Count, endPos: use.endOffset())) then at.push(use.start)
 		end 'uses'
 		at.sortBy(function(a diag.U32, b diag.U32) gives table.countOrder(a as Count, b: b as Count))
 		return ShownLines.holding(at)
@@ -887,6 +892,31 @@ function startedBy(extents Extents, at Count) returns Count
 	let (after, _) = extents.binarySearchBy(function(e Extent) gives Ordering.lessThan if (e.begin as Count) <= at else Ordering.greaterThan)
 	return after as Count
 end 'startedBy'
+
+// isStartedBy is whether count is startedBy of extents at at.
+function isStartedBy(extents Extents, count Count, at Count) returns bool
+	if count > extents.count() then return false
+	if count > 0 and ((try extents.get(table.predecessor(count)) otherwise panic("extents: index out of range")).begin as Count) > at then return false
+	return count == extents.count() or ((try extents.get(count) otherwise panic("extents: index out of range")).begin as Count) > at
+end 'isStartedBy'
+
+// ExtentCursor is includesOffset for offsets that mostly rise: it searches only where neither the extents that had started at
+// the offset asked last nor one more of them are those that have started at the new one.
+type ExtentCursor
+	var started as Count
+
+	static function atStart() returns ExtentCursor
+		return ExtentCursor{started: 0}
+	end 'atStart'
+
+	function includes(mutates self, extents Extents, at Count) returns bool
+		if not isStartedBy(extents, count: started, at: at) 'moved'
+			let next = table.successor(started)
+			started = next if isStartedBy(extents, count: next, at: at) else startedBy(extents, at: at)
+		end 'moved'
+		return lastStartedHolds(extents, started: started, at: at)
+	end 'includes'
+end 'ExtentCursor'
 
 // lastStartedHolds is whether the last of the started first of extents holds at, which no other of them can.
 function lastStartedHolds(extents Extents, started Count, at Count) returns bool
