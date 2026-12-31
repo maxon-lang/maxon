@@ -438,6 +438,36 @@ test 'a store of the word just read from its place goes, and stays with a store,
 	end 'between'
 end 'a store of the word just read from its place goes, and stays with a store, a call, a safepoint or an atomic operation between them'
 
+// storeGoesAcross is whether the pass drops the store of a function whose first block jumps to the third, which goes on to the second: the
+// second stores back the word of a place that was read in the third, where a store that may be of the place stands behind the read, or, where
+// readsHere, in the second itself.
+function storeGoesAcross(mutates p ast.Project, readsHere bool) returns bool
+	var s = TwoWords.start(p)
+	let storing = s.b.b.newBlock()
+	let reading = s.b.b.newBlock()
+	s.b.b.terminate(s.entry, t: ir.newJump(reading))
+	var word = s.b.b.f.newReg(ir.IrKind.kindScalar)
+	s.b.b.emit(reading, i: ir.newLoadAt(word, addr: s.x, filled: false, place: ir.rawAccess()))
+	s.b.b.emit(reading, i: ir.newStoreAt(s.y, src: s.x, place: ir.rawAccess()))
+	s.b.b.terminate(reading, t: ir.newJump(storing))
+	if readsHere 'here'
+		word = s.b.b.f.newReg(ir.IrKind.kindScalar)
+		s.b.b.emit(storing, i: ir.newLoadAt(word, addr: s.x, filled: false, place: ir.rawAccess()))
+	end 'here'
+	s.b.b.emit(storing, i: ir.newStoreAt(s.x, src: word, place: ir.rawAccess()))
+	s.b.b.terminate(storing, t: ir.newRet(word))
+	var f = s.b.b.finish()
+	let before = f.instrs.count()
+	_ = eliminated(f)
+	return f.instrs.count() + 1 == before
+end 'storeGoesAcross'
+
+test 'a store of a word that was read in a block that runs before and lies behind stays, and of one read in its own block goes'
+	var p = ir.irProject()
+	if storeGoesAcross(p, readsHere: false) then panic("the store goes, past which another store may have changed the place")
+	if not storeGoesAcross(p, readsHere: true) then panic("the store of the word just read stays")
+end 'a store of a word that was read in a block that runs before and lies behind stays, and of one read in its own block goes'
+
 test 'an atomic, a release and a raw store of the word just read from its place stay'
 	var p = ir.irProject()
 	for by in [StoredBy.raw, StoredBy.release, StoredBy.atomic] 'by'

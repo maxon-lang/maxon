@@ -428,7 +428,7 @@ export type Cse
 			if opAt(f, k: k) == ir.Opcode.opCmp then self.decideCompare(f, x: f.instrAt(k), analysis: analysis)
 			let m = motionOf(f.instrAt(k))
 			if m == Motion.clobber 'clobber'
-				if self.storesBack(f, x: f.instrAt(k), since: since, analysis: analysis) 'unchanged'
+				if self.storesBack(f, k: k, since: since, analysis: analysis) 'unchanged'
 					editor.remove(k)
 					merged = table.successor(merged)
 					continue 'instrs'
@@ -979,14 +979,15 @@ export type Cse
 		end 'decided'
 	end 'takeKnownSide'
 
-	// storesBack is whether x, a plain store, stores the number that a plain read of its place gave from since on: what a call gave back
-	// of a word that it did not change (ir.WordPlan). Atomic, release and raw stores are operations of their own, and stay.
-	function storesBack(f ir.IrFunction, x ir.Instr, since Count, analysis Analysis) returns bool
+	// storesBack is whether the instruction k, a plain store, stores the number that a plain read of its place gave from since on, in the
+	// segment that both stand in: what a call gave back of a word that it did not change (ir.WordPlan). Atomic, release and raw stores are
+	// operations of their own, and stay.
+	function storesBack(f ir.IrFunction, k Count, since Count, analysis Analysis) returns bool
+		let x = f.instrAt(k)
 		if x.op != ir.Opcode.opStoreAt or f.kindAt(ir.storeAtSrc(x)) != ir.IrKind.kindScalar then return false
-		let at = analysis.flow.defs.instrAt(ir.regIndex(ir.storeAtSrc(x)))
-		if at == ir.noDef or (at as Count) < since or f.instrAt(at as Count).op != ir.Opcode.opLoadAt then return false
-		if keySub(f.instrAt(at as Count)) != keySub(x) then return false
-		return self.sameKeyOperand(f, a: ir.loadAtAddr(f.instrAt(at as Count)), b: ir.storeAtAddr(x))
+		let at = try analysis.flow.defs.madeBetween(ir.storeAtSrc(x), since: since, before: k) otherwise return false
+		if f.instrAt(at).op != ir.Opcode.opLoadAt or keySub(f.instrAt(at)) != keySub(x) then return false
+		return self.sameKeyOperand(f, a: ir.loadAtAddr(f.instrAt(at)), b: ir.storeAtAddr(x))
 	end 'storesBack'
 
 	// lookup is the instruction plus 1 in the table that computes what instruction x does with memory at version v, or
