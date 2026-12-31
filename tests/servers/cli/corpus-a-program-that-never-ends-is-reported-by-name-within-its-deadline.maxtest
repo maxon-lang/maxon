@@ -1,0 +1,19 @@
+let NeverEndingCaseDirName = "cli-corpus-a-program-that-never-ends-is-reported-by-name-within-its-deadline"
+
+let NeverEndingProgramName = "never-ends.maxon"
+
+// neverEndingProgram says its own deadline, which the run holds it to.
+function neverEndingProgram() returns String
+	return harness.sourceText(["// deadline-ms: 500", "// native-only: steps", "function main() returns ExitCode", "\tvar flag = false", "\twhile true 'forever'", "\t\tflag = not flag", "\tend 'forever'", "\treturn 0", "end 'main'", ""])
+end 'neverEndingProgram'
+
+// The failure says how many processors the machine has and the worker count the program hung under.
+test 'corpus reports a program that never ends by its name within its deadline'
+	let home = CorpusHomeCase.staged(NeverEndingCaseDirName, files: [harness.TreeFile.make("tests/run/{NeverEndingProgramName}", content: neverEndingProgram())])
+	let ran = home.runByTestedOrDevelopmentCompiler([CorpusWord, "tests"], overrides: harness.pinnedHashOverrides())
+	home.discard()
+	try Expect.isTrue(ran.status.exitedWith(1), message: "the run of a corpus with a program past its deadline {ran.status.description()}: {ran.stdout}{ran.stderr}")
+	for needle in [NeverEndingProgramName, "timed out: the program ran past its deadline of 500 ms and its process tree was ended; the machine has", "0 passed, 1 failed"] 'reported'
+		try Expect.contains(ran.stdout, needle: needle, message: "what the run prints of a program past its deadline, with {ran.stderr} on standard error")
+	end 'reported'
+end 'corpus reports a program that never ends by its name within its deadline'
