@@ -214,6 +214,7 @@ typealias Integer = int(i64.min to i64.max)
 union Num
 	none
 	val(v Integer)
+	other
 end 'Num'
 
 function pick(u Num, u2 Num, c Integer) returns Integer
@@ -224,6 +225,7 @@ function pick(u Num, u2 Num, c Integer) returns Integer
 	return match q 'm'
 		none gives 0
 		val(v) gives v
+		other gives 0
 	end 'm'
 end 'pick'
 
@@ -253,6 +255,7 @@ typealias Integer = int(i64.min to i64.max)
 union Num
 	none
 	val(v Integer)
+	other
 end 'Num'
 
 function pick(u Num, c Integer) returns Integer
@@ -263,6 +266,7 @@ function pick(u Num, c Integer) returns Integer
 	return match q 'm'
 		none gives 0
 		val(v) gives v
+		other gives 0
 	end 'm'
 end 'pick'
 
@@ -289,6 +293,7 @@ typealias Integer = int(i64.min to i64.max)
 union Num
 	none
 	val(v Integer)
+	other
 end 'Num'
 
 function pick(u Num, c Integer) returns Integer
@@ -299,6 +304,7 @@ function pick(u Num, c Integer) returns Integer
 	return match q 'm'
 		none gives 0
 		val(v) gives v
+		other gives 0
 	end 'm'
 end 'pick'
 

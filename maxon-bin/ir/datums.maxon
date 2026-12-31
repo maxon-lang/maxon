@@ -18,6 +18,9 @@ export enum DatumPart
 	// taggedEmpty is the key alone (DatumWord.key): a case without a payload of a union held as a tagged word. It is no
 	// number, which a reader that takes it for a scalar misreads.
 	taggedEmpty
+	// pair is the two words of a union held as a number and its case's word (ast.UnionForm.unionPair): the number, which
+	// value is, and then the word, which key is.
+	pair
 end 'DatumPart'
 
 // DatumWord is one value of a box of a constant, or the padding between two, in the bytes that it takes there: a box's values
@@ -25,7 +28,8 @@ end 'DatumPart'
 export type DatumWord implements Equatable
 	export var part as DatumPart
 	export var value as Word
-	// key is the key of a tagged word's case (ast.taggedKeyOf), and 0 for every other part.
+	// key is the key of a tagged word's case (ast.taggedKeyOf), the second word of a pair (pairCaseWord), and 0 for every
+	// other part.
 	export var key as Count
 	// bytes is what the value takes in its box. A number is written in them, little-endian in two's complement, and signed is whether a read
 	// of fewer than a word's extends its sign.
@@ -56,6 +60,11 @@ export type DatumWord implements Equatable
 	export static function taggedEmptyOf(key Count) returns DatumWord
 		return DatumWord{part: DatumPart.taggedEmpty, value: 0 as Word, key: key, bytes: wholeBytes(DatumPart.taggedEmpty), signed: false}
 	end 'taggedEmptyOf'
+
+	// pairOf is the pair of number, the second word of which is that of the case caseIndex.
+	static function pairOf(number Word, caseIndex Count) returns DatumWord
+		return DatumWord{part: DatumPart.pair, value: number, key: pairCaseWord(caseIndex), bytes: wholeBytes(DatumPart.pair), signed: false}
+	end 'pairOf'
 end 'DatumWord'
 
 export typealias DatumWordList = Array with DatumWord
@@ -63,7 +72,8 @@ export typealias DatumWordList = Array with DatumWord
 function wholeBytes(part DatumPart) returns Count
 	return match part 'part'
 		text or
-		stringNiche gives ast.textStride()
+		stringNiche or
+		pair gives ast.textStride()
 		scalar or
 		box or
 		nullNiche or
@@ -81,7 +91,8 @@ export function datumTaggedKey(w DatumWord) returns Count
 		text or
 		box or
 		stringNiche or
-		nullNiche panic("ir: a word of a datum that is no tagged word has no key")
+		nullNiche or
+		pair panic("ir: a word of a datum that is no tagged word has no key")
 	end 'part'
 	if w.key == 0 or w.key >= wordBytes then panic("ir: a tagged word of a datum whose key is no case's")
 	return w.key
@@ -428,7 +439,8 @@ function addressesBox(w DatumWord) returns bool
 		text or
 		stringNiche or
 		nullNiche or
-		taggedEmpty gives false
+		taggedEmpty or
+		pair gives false
 	end 'part'
 end 'addressesBox'
 
@@ -698,13 +710,14 @@ end 'imageIn'
 // datumUnionValue is the value of the case caseIndex of the union t held in no box (ast.UnionForm): its case index, the
 // payload of the case that carries one, or the other case, which the empty word of the String or the null form stands for, or
 // the spare pattern of a number (DatumValue.noPayload); or, for a union held as a tagged word, its key added to the
-// payload's box.
+// payload's box, and for one held as a number and its case's word, the two words.
 function datumUnionValue(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, caseIndex Count, values ExprRefList) returns DatumValue
 	return match ast.unionForm(ms.types, reads: p.types, t: t) 'form'
 		unionTagged gives datumTaggedValue(b, p: p, ms: ms, caseIndex: caseIndex, values: values)
 		unionNiche or
 		unionNull or
 		unionString gives datumNicheValue(b, p: p, ms: ms, t: t, caseIndex: caseIndex, values: values)
+		unionPair gives datumPairValue(b, p: p, ms: ms, t: t, caseIndex: caseIndex, values: values)
 		unionCases gives scalarValue(wordAt(caseIndex))
 		unionBoxed gives panic("ir: a union held in a box is no word")
 	end 'form'
@@ -722,6 +735,13 @@ function datumNicheValue(mutates b DatumBuild, p ast.Project, mutates ms ast.Mod
 	return DatumValue.whole(emptyCaseWord(p, tt: ms.types, t: t))
 end 'datumNicheValue'
 
+function datumPairValue(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, caseIndex Count, values ExprRefList) returns DatumValue
+	if caseIndex != payloadCase(ms.types, reads: p.types, t: t) then return DatumValue.whole(emptyCaseWord(p, tt: ms.types, t: t))
+	let payload = try values.get(0) otherwise panic("ir: a payload case without its payload")
+	let number = numberOf(wholeWord(datumValue(b, p: p, ms: ms, module: payload.module, e: payload.node)))
+	return DatumValue.whole(DatumWord.pairOf(number, caseIndex: caseIndex))
+end 'datumPairValue'
+
 // datumTaggedValue is the value of the case caseIndex of a union held as a tagged word: its key alone for a case without a
 // payload, and for one that carries a payload, the key added to the address of the payload's box.
 function datumTaggedValue(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, caseIndex Count, values ExprRefList) returns DatumValue
@@ -733,16 +753,18 @@ function datumTaggedValue(mutates b DatumBuild, p ast.Project, mutates ms ast.Mo
 	return DatumValue.whole(DatumWord.taggedBoxOf(boxIndex(held), key: key))
 end 'datumTaggedValue'
 
-// emptyCaseWord is the word of the case without a payload of the union t held as its payload's address or String words: the
-// null form's 0 or the String niche, each as the part that says what it holds.
+// emptyCaseWord is the value of the case without a payload of the union t held as its payload's address or String words,
+// or as a number and its case's word: the null form's 0, the String niche or the pair of the number 0, each as the part
+// that says what it holds.
 function emptyCaseWord(p ast.Project, tt ast.TypeSlot, t ast.TypeID) returns DatumWord
 	return match ast.unionForm(tt, reads: p.types, t: t) 'form'
 		unionNull gives DatumWord.make(DatumPart.nullNiche, value: emptyMarker(p, tt: tt, t: t))
 		unionString gives DatumWord.make(DatumPart.stringNiche, value: 0 as Word)
+		unionPair gives DatumWord.pairOf(0 as Word, caseIndex: emptyCase(tt, reads: p.types, t: t))
 		unionBoxed or
 		unionCases or
 		unionNiche or
-		unionTagged gives panic("ir: a union not held as its payload's address or String words has no empty word")
+		unionTagged gives panic("ir: a union not held as its payload's address, String words or pair has no empty word")
 	end 'form'
 end 'emptyCaseWord'
 
@@ -766,12 +788,13 @@ function caseBoxDatum(caseIndex Count, bytes Count) returns Datum
 end 'caseBoxDatum'
 
 // emptyErrorDatum is the box of a thrown error of the union t, held in a box of its own (errorWrapped), that is its case
-// without a payload: the box of the one-element tuple errorBoxType makes, holding the null form's 0 or the String niche. It
-// names no type, so the executable holds one of each.
+// without a payload: the box of the one-element tuple errorBoxType makes, holding what emptyCaseWord gives. It names no
+// type, so the executable holds one of each word it holds: a pair's says which case is the empty one.
 export function emptyErrorDatum(p ast.Project, mutates tt ast.TypeSlot, t ast.TypeID) returns Datum
 	let symbol = match ast.unionForm(tt, reads: p.types, t: t) 'form'
 		unionNull gives "error null"
 		unionString gives "error niche"
+		unionPair gives "error pair {emptyCase(tt, reads: p.types, t: t)}"
 		unionBoxed or
 		unionCases or
 		unionNiche or

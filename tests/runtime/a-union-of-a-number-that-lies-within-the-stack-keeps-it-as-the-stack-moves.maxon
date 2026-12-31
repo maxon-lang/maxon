@@ -1,0 +1,247 @@
+// A union of a number of a word and an empty case is held as the number and its case's word, which a move of the stack leaves as
+// they are: numbers within the bounds of the running stack, held in every holder across a call, read back as they were. Each
+// holder takes its numbers anew, since a move leaves the bounds that they were taken from behind. The stack is grown once,
+// before any number is taken, and never given back: in the move mode every call moves it, and on the machine model, which
+// judges a word within a stack that moves as an address that it may not follow, nothing moves it again.
+// unsupported-targets: wasm32-wasi
+//> 0 0 0 0
+
+union Held
+	some(value Count)
+	none
+end 'Held'
+
+union Failed implements Error
+	some(value Count)
+	none
+end 'Failed'
+
+union Maybe uses T
+	some(value T)
+	none
+end 'Maybe'
+
+union Wrap
+	held(value Held)
+	empty
+end 'Wrap'
+
+typealias MaybeCount = Maybe with Count
+
+typealias Helds = Array with Held
+
+typealias Key = int(0 to 1000)
+
+typealias HeldMap = Map with (Key, Held)
+
+typealias Read = function() returns Count
+
+typealias Bound = int(0 to 3)
+
+type Box
+	export var held as Held
+
+	static function make(consumes held Held) returns Self
+		return Self{held: held}
+	end 'make'
+end 'Box'
+
+// testDepth is how deep the growth goes, far past a first stack.
+let testDepth = 2000 as Count
+
+// testFar is past any distance between two words of a stack, so that a number less it lies outside every stack.
+let testFar = 1099511627776 as Count
+
+let testBounds = 4 as Count
+
+function testGrown(depth Count) returns Count
+	if depth >= testDepth then return 0
+	return __Raw.wrappingAdd(testGrown(__Raw.wrappingAdd(depth, right: 1)), right: depth)
+end 'testGrown'
+
+// testBound is a number within the running stack or at an end of it, by which: its low end, its high end, the word before
+// that and one a little past the low end.
+function testBound(which Bound) returns Count
+	let span = switchedStackSpan(greenCurrent())
+	if which == 0 then return spanLow(span)
+	if which == 1 then return spanEnd(span)
+	if which == 2 then return __Raw.wrappingSub(spanEnd(span), right: 8)
+	return __Raw.wrappingAdd(spanLow(span), right: 256)
+end 'testBound'
+
+function testApart(number Count) returns Count
+	return __Raw.wrappingSub(number, right: testFar)
+end 'testApart'
+
+// testDiffers is 1 where h is not some of the number that apart was taken from, and 0 where it is.
+function testDiffers(h Held, apart Count) returns Count
+	return match h 'held'
+		some(value) gives 0 if __Raw.wrappingSub(value, right: testFar) == apart else 1
+		none gives 1
+	end 'held'
+end 'testDiffers'
+
+function testNumber(h Held) returns Count
+	return match h 'held'
+		some(value) gives value
+		none gives 1 as Count
+	end 'held'
+end 'testNumber'
+
+// testSum adds two counts of differences.
+function testSum(a Count, b Count) returns Count
+	return __Raw.wrappingAdd(a, right: b)
+end 'testSum'
+
+function testTen(a Held, b Held, c Held, d Held, e Held, f Held, g Held, h Held, i Held, j Held, apart Count) returns Count
+	var differ = testSum(testDiffers(a, apart: apart), b: testDiffers(b, apart: apart))
+	differ = testSum(differ, b: testSum(testDiffers(c, apart: apart), b: testDiffers(d, apart: apart)))
+	differ = testSum(differ, b: testSum(testDiffers(e, apart: apart), b: testDiffers(f, apart: apart)))
+	differ = testSum(differ, b: testSum(testDiffers(g, apart: apart), b: testDiffers(h, apart: apart)))
+	return testSum(differ, b: testSum(testDiffers(i, apart: apart), b: testDiffers(j, apart: apart)))
+end 'testTen'
+
+// testRegisters holds the number in registers and in the frame: a local, many locals so that some are spilled, arguments on
+// the stack, a result, a clone and a place changed by a match.
+function testRegisters(which Bound) returns Count
+	let number = testBound(which)
+	let apart = testApart(number)
+	let a = Held.some(number)
+	let b = Held.some(number)
+	let c = Held.some(number)
+	let d = Held.some(number)
+	let e = Held.some(number)
+	let f = Held.some(number)
+	let g = Held.some(number)
+	let h = Held.some(number)
+	let i = Held.some(number)
+	let j = Held.some(number)
+	let k = a.clone()
+	_ = testGrown(0)
+	var differ = testTen(a, b: b, c: c, d: d, e: e, f: f, g: g, h: h, i: i, j: j, apart: apart)
+	differ = testSum(differ, b: testDiffers(k, apart: apart))
+	let again = testBound(which)
+	let changed = testChanged(Held.some(0), value: again)
+	differ = testSum(differ, b: testDiffers(changed, apart: testApart(again)))
+	let given = testGiven(which)
+	_ = testGrown(0)
+	return testSum(differ, b: testDiffers(given, apart: testApart(testNumber(given))))
+end 'testRegisters'
+
+function testGiven(which Bound) returns Held
+	return Held.some(testBound(which))
+end 'testGiven'
+
+function testChanged(consumes h Held, value Count) returns Held
+	var changed = h
+	match changed 'held'
+		some(mutates n) then testSet(n, value: value)
+		none then break
+	end 'held'
+	_ = testGrown(0)
+	return changed
+end 'testChanged'
+
+function testSet(mutates place Count, value Count)
+	_ = testGrown(0)
+	place = value
+end 'testSet'
+
+// testHolders holds the number in a box, a record, a tuple, an array's element, a map's value, a generic union, a payload of
+// another union, a capture and a thrown error.
+function testHolders(which Bound) returns Count
+	var box = Box.make(Held.none)
+	var held = Helds.create(4, zeroed: false)
+	var byKey = HeldMap.create()
+	let number = testBound(which)
+	let apart = testApart(number)
+	box.held = Held.some(number)
+	held.push(Held.some(number))
+	byKey.upsert(7, value: Held.some(number))
+	let pair = (Held.some(number), 1 as Count)
+	let wrapped = Wrap.held(Held.some(number))
+	let generic = MaybeCount.some(number)
+	let kept = Held.some(number)
+	let read = (function() gives testNumber(kept)) as Read
+	let copied = held.clone()
+	_ = testGrown(0)
+	var differ = testDiffers(box.held, apart: apart)
+	differ = testSum(differ, b: testDiffers(held.get(0), apart: apart))
+	differ = testSum(differ, b: testDiffers(try copied.get(0) otherwise Held.none, apart: apart))
+	differ = testSum(differ, b: testDiffers(try byKey.get(7) otherwise Held.none, apart: apart))
+	differ = testSum(differ, b: testDiffers(pair.0, apart: apart))
+	differ = testSum(differ, b: match wrapped 'wrap'
+		held(value) gives testDiffers(value, apart: apart)
+		empty gives 1
+	end 'wrap')
+	differ = testSum(differ, b: match generic 'generic'
+		some(value) gives testDiffers(Held.some(value), apart: apart)
+		none gives 1
+	end 'generic')
+	differ = testSum(differ, b: testDiffers(Held.some(read()), apart: apart))
+	try testThrown(which) otherwise (thrown) 'thrown'
+		match thrown 'failed'
+			some(value) then differ = testSum(differ, b: testDiffers(Held.some(value), apart: testApart(value)))
+			none then differ = testSum(differ, b: 1)
+		end 'failed'
+	end 'thrown'
+	return differ
+end 'testHolders'
+
+function testThrown(which Bound) throws Failed
+	let number = testBound(which)
+	let held = Held.some(number)
+	_ = testGrown(0)
+	throw Failed.some(testNumber(held))
+end 'testThrown'
+
+function testEcho(consumes h Held) returns Held
+	_ = testGrown(0)
+	return h
+end 'testEcho'
+
+service TestKeeper has stopPolicy Drain
+	var kept as Held
+
+	static function create() returns Self
+		return Self{kept: Held.none}
+	end 'create'
+
+	export function swapped(mutates self, consumes h Held) returns Held
+		_ = testGrown(0)
+		let before = kept.clone()
+		kept = h
+		return before
+	end 'swapped'
+end 'TestKeeper'
+
+// testCrossed gives the number of the caller's stack to a coroutine and to a service and takes it back.
+function testCrossed(which Bound) returns Count
+	let keeper = spawn TestKeeper.create()
+	let number = testBound(which)
+	let apart = testApart(number)
+	let echo = async testEcho(Held.some(number))
+	var differ = testDiffers(await echo, apart: apart)
+	_ = try await keeper.swapped(Held.some(number)) otherwise panic("no held word")
+	let back = try await keeper.swapped(Held.none) otherwise panic("no held word")
+	differ = testSum(differ, b: testDiffers(back, apart: apart))
+	keeper.stop()
+	return differ
+end 'testCrossed'
+
+function testAll() returns Count
+	_ = testGrown(0)
+	__Raw.storeWord(greenCurrent(), offset: greenShrinkAtOffset, value: neverShrinks)
+	for i in 0 upto testBounds 'bounds'
+		let which = i as Bound
+		let differ = testSum(testRegisters(which), b: testSum(testHolders(which), b: testCrossed(which)))
+		print("{differ} " if i < 3 else "{differ}\n")
+	end 'bounds'
+	return 0
+end 'testAll'
+
+function main() returns ExitCode
+	let run = async testAll()
+	_ = await run
+	return 0
+end 'main'

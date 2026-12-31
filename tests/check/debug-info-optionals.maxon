@@ -1,5 +1,6 @@
 // What a debugger shows of a union of a number and an empty case that holds no box: the case and the number, whether the
-// case's index lies beside the number or a pattern of the number's bytes stands for the empty case.
+// case's index lies beside the number, a pattern of the number's bytes stands for the empty case, or, of a number of a word,
+// the number and its case's word are two words.
 typealias Signed32 = int(i32.min to i32.max)
 
 typealias ToZero = int(i32.min to 0)
@@ -30,6 +31,37 @@ typealias MaybeLevel = Maybe with Level
 typealias Fars = Array with MaybeFar
 
 typealias Depth = int(0 to 100)
+
+typealias Unsigned = int(0 to u64.max)
+
+typealias Signed = int(i64.min to i64.max)
+
+typealias Pattern = bits(64)
+
+typealias MaybeUnsigned = Maybe with Unsigned
+
+typealias MaybeSigned64 = Maybe with Signed
+
+typealias MaybeDouble = Maybe with FullRangeFloat
+
+typealias MaybePattern = Maybe with Pattern
+
+typealias Unsigneds = Array with MaybeUnsigned
+
+type Wide
+	export var unsigned as MaybeUnsigned
+	export var signed as MaybeSigned64
+	export var double as MaybeDouble
+	export var pattern as MaybePattern
+
+	static function full() returns Self
+		return Self{unsigned: MaybeUnsigned.some(u64.max), signed: MaybeSigned64.some(i64.min), double: MaybeDouble.some(-0.0), pattern: MaybePattern.some(5)}
+	end 'full'
+
+	static function bare() returns Self
+		return Self{unsigned: MaybeUnsigned.none, signed: MaybeSigned64.none, double: MaybeDouble.none, pattern: MaybePattern.none}
+	end 'bare'
+end 'Wide'
 
 type Held
 	export var signed as MaybeSigned
@@ -106,12 +138,65 @@ function variablesLent(seed Signed32)
 	end 'any'
 end 'variablesLent'
 
+function wideShown(filled Wide, hollow Wide, words Unsigneds, seed Unsigned)
+	let local = MaybeUnsigned.some(seed)
+	let empty = try words.get(1) otherwise MaybeUnsigned.none
+	print("{words.count()}\n") // stop
+	match local 'local'
+		some(value) then print("{value} ")
+		none then print("none ")
+	end 'local'
+	match empty 'empty'
+		some(value) then print("{value} ")
+		none then print("none ")
+	end 'empty'
+	match filled.double 'double'
+		some(value) then print("{value} ")
+		none then print("none ")
+	end 'double'
+	match hollow.pattern 'pattern'
+		some(value) then print("{value}\n")
+		none then print("none\n")
+	end 'pattern'
+end 'wideShown'
+
+function unsignedSet(mutates place Unsigned, depth Depth)
+	if depth > 0 'deeper'
+		unsignedSet(place, depth: depth - 1)
+		return
+	end 'deeper'
+	place = 7
+	print("unsigned\n") // stop
+end 'unsignedSet'
+
+function unsignedLent(mutates held MaybeUnsigned, lazy note String)
+	match held 'held'
+		some(mutates x) then unsignedSet(x, depth: 1)
+		none then print(note)
+	end 'held'
+end 'unsignedLent'
+
+function wideLent(seed Unsigned)
+	var unsigned = MaybeUnsigned.some(seed)
+	unsignedLent(unsigned, note: "none\n")
+	print("lent\n") // stop
+	match unsigned 'unsigned'
+		some(value) then print("{value}\n")
+		none then print("none\n")
+	end 'unsigned'
+end 'wideLent'
+
 function main() returns ExitCode
 	var fars = Fars.create(0)
 	fars.push(MaybeFar.some(3000000000))
 	fars.push(MaybeFar.none)
 	shown(Held.full(), hollow: Held.bare(), fars: fars)
 	variablesLent(1)
+	var words = Unsigneds.create(0)
+	words.push(MaybeUnsigned.some(4557430888798830399))
+	words.push(MaybeUnsigned.none)
+	wideShown(Wide.full(), hollow: Wide.bare(), words: words, seed: 18446744073709551615)
+	wideLent(18446744073709551615)
 	return 0
 end 'main'
 
@@ -130,3 +215,17 @@ end 'main'
 //: print signed;print any
 //= signed=some some=-7
 //= any=some some=1.25
+//: print filled;print hollow;print words;print local;print empty;print local.some
+//= filled={…} unsigned=some some=18446744073709551615 signed=some some=-9223372036854775808 double=some some=-0.0 pattern=some some=5
+//= hollow={…} unsigned=none signed=none double=none pattern=none
+//= words=[2] [0]=some some=4557430888798830399 [1]=none
+//= local=some some=18446744073709551615
+//= empty=none
+//= local.some=18446744073709551615
+//: print place;frame 2;print held;print x;frame 3;print unsigned
+//= place=7
+//= held=some some=7
+//= x=7
+//= unsigned=some some=7
+//: print unsigned
+//= unsigned=some some=7

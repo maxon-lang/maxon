@@ -2893,7 +2893,7 @@ measured=62055
 ```
 
 <!-- test: a-float-payload-is-constructed-and-matched -->
-A `float` payload is built, carried in the union's box and bound back out by a match, like any other scalar.
+A `float` payload is built, carried in the union and bound back out by a match, like any other scalar.
 ```maxon
 union Reading
 	celsius(value FullRangeFloat)

@@ -129,7 +129,8 @@ end 'lendPayload'
 function payloadForm(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, caseIndex Count, index Count) returns PayloadForm
 	return match ast.unionForm(ms.types, reads: p.types, t: t) 'form'
 		unionBoxed gives PayloadForm.inBox(payloadOffset(p, tt: ms.types, owner: t, caseIndex: caseIndex, index: index))
-		unionNiche gives PayloadForm.scalar
+		unionNiche or
+		unionPair gives PayloadForm.scalar
 		unionNull or
 		unionString gives PayloadForm.whole
 		unionTagged gives PayloadForm.inWord(caseIndex)
@@ -184,6 +185,7 @@ function replacePayload(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 		unionNiche then replaceCarried(l, p: p, ms: ms, subject: subject, place: outer, payload: v)
 		unionNull or
 		unionString then replaceWhole(l, p: p, ms: ms, subject: subject, place: outer, v: v, t: t)
+		unionPair then replacePair(l, p: p, ms: ms, subject: subject, place: outer, number: v, caseIndex: caseIndex)
 		unionTagged then replaceTagged(l, p: p, ms: ms, subject: subject, place: outer, payload: v, caseIndex: caseIndex)
 		unionCases panic("ir: a payload of a union whose cases carry none")
 	end 'form'
@@ -199,6 +201,11 @@ function replaceCarried(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let word = carriedWord(l, p: p, ms: ms, t: subject.ty, payload: payload)
 	replaceWhole(l, p: p, ms: ms, subject: subject, place: place, v: word, t: subject.ty)
 end 'replaceCarried'
+
+function replacePair(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, subject SubjectPlace, place Reg, number Reg, caseIndex Count)
+	let pair = pairValue(l, number: number, caseIndex: caseIndex)
+	replaceWhole(l, p: p, ms: ms, subject: subject, place: place, v: pair, t: subject.ty)
+end 'replacePair'
 
 function replaceTagged(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, subject SubjectPlace, place Reg, payload Reg, caseIndex Count)
 	let word = taggedWord(l, payload: payload, key: ast.taggedKeyOf(caseIndex))
@@ -236,7 +243,7 @@ function elementAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 end 'elementAddress'
 
 // payloadAddress is where a call that takes a payload by address finds it: the field of the subject's box, the subject's own
-// place where the union is held as its payload, and, for a tagged word, which is no place of its payload, a slot that the
+// place where the union is held as its payload, the number at the start of it where it is held as a pair, and, for a tagged word, which is no place of its payload, a slot that the
 // payload is moved to, the word made of it again once the call returns.
 function payloadAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, subject SubjectPlace, caseIndex Count, index Count) returns Reg
 	let outer = load(l, slot: subject.at)
@@ -245,6 +252,7 @@ function payloadAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 		unionNiche gives nicheAddress(l, p: p, ms: ms, subject: subject, at: outer, caseIndex: caseIndex)
 		unionNull or
 		unionString gives wholeAddress(l, subject: subject, at: outer)
+		unionPair gives numberAddress(l, p: p, ms: ms, subject: subject, at: outer, caseIndex: caseIndex, index: index)
 		unionTagged gives untaggedAddress(l, p: p, ms: ms, subject: subject, at: outer, caseIndex: caseIndex)
 		unionCases gives panic("ir: a payload of a union whose cases carry none")
 	end 'form'
@@ -256,6 +264,16 @@ function payloadFieldAddress(mutates l Lowerer, p ast.Project, mutates ms ast.Mo
 	emit(l, i: newFieldAddr(addr, obj: box, offset: payloadOffset(p, tt: ms.types, owner: t, caseIndex: caseIndex, index: index), place: place))
 	return addr
 end 'payloadFieldAddress'
+
+// numberAddress is the address of the number of a pair, the word at its place's start, as that of the payload alone
+// (isPairNumberAddress): the address of the place says the bytes of a whole pair, which a callee given the number does not
+// move.
+function numberAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, subject SubjectPlace, at Reg, caseIndex Count, index Count) returns Reg
+	let number = newAddress(l)
+	let place = payloadPlace(l, p: p, ms: ms, owner: subject.ty, caseIndex: caseIndex, index: index)
+	emit(l, i: newFieldAddr(number, obj: at, offset: 0, place: place))
+	return wholeAddress(l, subject: subject, at: number)
+end 'numberAddress'
 
 function wholeAddress(mutates l Lowerer, subject SubjectPlace, at Reg) returns Reg
 	for w in subject.writeBacks 'owed'

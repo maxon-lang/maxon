@@ -1305,7 +1305,7 @@ end 'main'
 ```
 
 <!-- test: sizeof-of-a-union-of-an-integer-at-each-border-of-what-it-holds-itself -->
-A union of an integer and an empty case is no box where the integer's bounds, over every system, fit in 4 bytes: it is the integer, in its bytes, where they have a pattern to spare, and the case index and the integer, in twice as many, where they have none. An integer of 8 bytes is held itself where its lower bound is from -2147483647 to 2147483647 and its upper bound at most `i64.max`; a union of any other range is a box, whose address is 8 bytes at a multiple of 8. The second number of each is a record of such a union and a `bool`.
+A union of an integer and an empty case is no box where the integer's bounds, over every system, fit in 4 bytes: it is the integer, in its bytes, where they have a pattern to spare, and the case index and the integer, in twice as many, where they have none. An integer of 8 bytes is held itself where its lower bound is from -2147483647 to 2147483647 and its upper bound at most `i64.max`; a union of any other range is the integer and then the case's index, 16 bytes at a multiple of 8. The second number of each is a record of such a union and a `bool`.
 ```maxon
 typealias FromLeast = int(i32.min to i32.max)
 
@@ -1477,12 +1477,12 @@ end 'main'
 8 12 4 8 4 8
 4 8 8 12 4 8
 4 8 4 8 8 16
-8 16 8 16 8 16
+16 24 16 24 16 24
 8 12
 ```
 
 <!-- test: sizeof-of-a-union-of-a-float-at-each-precision -->
-A union of a float32 and an empty case is the case index and the float32, in 8 bytes at a multiple of 4, whatever its range: only the whole range of float32 fills its bytes, and the union does not use the patterns outside a narrower one. A union of a float is a box. The second number of each is a record of such a union and a `bool`.
+A union of a float32 and an empty case is the case index and the float32, in 8 bytes at a multiple of 4, whatever its range: only the whole range of float32 fills its bytes, and the union does not use the patterns outside a narrower one. A union of a float is the float and then the case's index, 16 bytes at a multiple of 8. The second number of each is a record of such a union and a `bool`.
 ```maxon
 typealias Unit = float32(0.0 to 1.0)
 
@@ -1527,7 +1527,46 @@ end 'main'
 0
 ```
 ```stdout
-8 12 8 12 8 16
+8 12 8 12 16 24
+```
+
+<!-- test: sizeof-of-a-union-of-a-number-of-a-word-and-nothing -->
+A union of a `bits(64)`, or of a generic argument that is a number of a word, and an empty case is 16 bytes, and a record that holds one and a `bool` is 24. A union whose payload is such a union is a box, whose address is 8 bytes.
+```maxon
+typealias Pattern = bits(64)
+
+typealias Unsigned = int(0 to u64.max)
+
+union Maybe uses T
+	some(value T)
+	none
+end 'Maybe'
+
+typealias MaybePattern = Maybe with Pattern
+
+typealias MaybeUnsigned = Maybe with Unsigned
+
+typealias MaybeFloat = Maybe with FullRangeFloat
+
+typealias MaybeMaybe = Maybe with MaybeUnsigned
+
+type Holder uses T
+	export var held as Maybe with T
+	export var on as bool
+end 'Holder'
+
+typealias UnsignedHolder = Holder with Unsigned
+
+function main() returns ExitCode
+	print("{sizeof(MaybePattern)} {sizeof(MaybeUnsigned)} {sizeof(MaybeFloat)} {sizeof(MaybeMaybe)} {sizeof(UnsignedHolder)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+16 16 16 8 24
 ```
 
 <!-- test: sizeof-of-a-generic-argument-and-of-a-constant -->

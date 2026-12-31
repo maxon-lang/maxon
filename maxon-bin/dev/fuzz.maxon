@@ -227,6 +227,12 @@ type SeedPrograms
 	var companions as ModuleCompanions
 	var edits as EditedPrograms
 	var others as FormPrograms
+	// writesMain is whether the seed has the program of its lane, which a run of a program beside it alone does not.
+	var writesMain = true
+
+	static function besideAlone(consumes others FormPrograms) returns SeedPrograms
+		return SeedPrograms{program: dev.fuzz.GeneratedProgram.oneFile(""), companions: ModuleCompanions.ofNoModules, edits: EditedPrograms.create(0), others: others, writesMain: false}
+	end 'besideAlone'
 
 	static function alone(consumes program dev.fuzz.GeneratedProgram) returns SeedPrograms
 		return SeedPrograms{program: program, companions: ModuleCompanions.ofNoModules, edits: EditedPrograms.create(0), others: FormPrograms.create(0)}
@@ -243,7 +249,7 @@ type SeedPrograms
 	// formPrograms are the programs of the seed, each with its form.
 	function formPrograms() returns FormPrograms
 		var all = FormPrograms.create(0)
-		all.push(FormProgram.make(SeedForm.written, program: program.clone()))
+		if writesMain then all.push(FormProgram.make(SeedForm.written, program: program.clone()))
 		if let twin = try companions.twin() 'twin'
 			all.push(FormProgram.make(SeedForm.twin, program: twin.clone()))
 		end 'twin'
@@ -272,6 +278,13 @@ typealias GeneratedPrograms = Array with dev.fuzz.GeneratedProgram
 
 // seedPrograms is what the generator of the options' lane writes for the seed, and after its forms the programs that stand beside them.
 function seedPrograms(options FuzzOptions, seed Count, library String, sources RealSources = RealSources.create(0)) returns SeedPrograms
+	if let beside = try options.beside.program() 'alone'
+		var others = FormPrograms.create(0)
+		if let program = try beside.generated(seed) 'taken'
+			others.push(FormProgram.beside(beside, program: program))
+		end 'taken'
+		return SeedPrograms.besideAlone(others)
+	end 'alone'
 	var written = match options.lane 'lane'
 		standard gives SeedPrograms.alone(dev.fuzz.generate(seed, library: library))
 		proofs gives SeedPrograms.alone(dev.fuzz.generateProof(seed, library: library))
@@ -638,6 +651,7 @@ type FuzzOptions
 	var listsRaces as bool
 	// harness is the one harness that every seed of the scheduler lane runs (--harness), where one is named.
 	var harness as HarnessChoice
+	var beside as BesideChoice
 	// record is where the workers of a run record their programs (fuzzkept.maxon): given by --worker to a process that a run
 	// started for some of its seeds, so that an internal compiler error ends only that process, and by the run to itself. It is
 	// empty where no worker records.
@@ -657,7 +671,7 @@ type FuzzOptions
 
 	static function new(consumes base driver.Options) returns FuzzOptions
 		let pins = driver.HashPins.forRun(base.programName)
-		return FuzzOptions{interpreter: InterpreterChecks.unprepared(), debugTwin: DebugTwin.unbuilt, base: base, first: 1, count: defaultGeneratedPrograms, schedules: defaultScheduleSeeds, awaitedEvery: 1, branchedEvery: 1, seedLimit: SeedLimit.ofLane, keep: "", dump: false, native: false, sanitizes: false, stackMoves: 0, lane: FuzzLane.standard, image: ModelChoice.byDefault, everyTarget: false, reducing: false, runTime: "", probe: Probe.unprobed, runtimeCalls: ast.StringList.create(0), listsRaces: false, harness: HarnessChoice.drawnPerSeed, record: "", firstPart: SeedStart.whole, pins: pins}
+		return FuzzOptions{interpreter: InterpreterChecks.unprepared(), debugTwin: DebugTwin.unbuilt, base: base, first: 1, count: defaultGeneratedPrograms, schedules: defaultScheduleSeeds, awaitedEvery: 1, branchedEvery: 1, seedLimit: SeedLimit.ofLane, keep: "", dump: false, native: false, sanitizes: false, stackMoves: 0, lane: FuzzLane.standard, image: ModelChoice.byDefault, everyTarget: false, reducing: false, runTime: "", probe: Probe.unprobed, runtimeCalls: ast.StringList.create(0), listsRaces: false, harness: HarnessChoice.drawnPerSeed, beside: BesideChoice.withTheLane, record: "", firstPart: SeedStart.whole, pins: pins}
 	end 'new'
 
 	// seedMs is how long a worker has for one seed before its supervisor ends it.
@@ -690,6 +704,10 @@ type FuzzOptions
 		end 'timed'
 		if everyTarget and lane != FuzzLane.mutants then throw driver.RunFault.failed("{fuzzEveryTargetFlag} applies to {fuzzMutantsFlag} alone, whose programs are mutants")
 		if native then try lane.nativeRefusal()
+		if let alone = try beside.program() 'beside'
+			if not alone.lanes().contains(lane) then throw driver.RunFault.failed("{fuzzBesideFlag}{alone.flagValue()} names a program beside the seeds of the {alone.laneNames()} lane, and applies there alone")
+			if alone.endsInPanic() and not native then throw driver.RunFault.failed("{fuzzBesideFlag}{alone.flagValue()} names a program that ends in a panic, which only its executable shows: give {fuzzNativeFlag}")
+		end 'beside'
 		if awaitedEvery != 1 and lane != FuzzLane.ownership then throw driver.RunFault.failed("{fuzzAwaitedFlag}<n> applies to {fuzzOwnershipFlag} alone, whose programs have an awaited form")
 		if branchedEvery != 1 and lane != FuzzLane.ownership then throw driver.RunFault.failed("{fuzzBranchedFlag}<n> applies to {fuzzOwnershipFlag} alone, whose programs have branched forms")
 		if image.isNamed() and lane != FuzzLane.scheduler then throw driver.RunFault.failed("{modelFlagPrefix}<arch>-<os> applies to {fuzzSchedulerFlag} alone")
@@ -765,7 +783,9 @@ function readFuzzOptions(args StringArray, given driver.Options) returns FuzzOpt
 			options.keep = keep.clone()
 		end 'keep' else if let harness = try fuzzFlagValue(args.get(i), prefix: fuzzHarnessFlag) 'harness'
 			options.harness = HarnessChoice.only(harness.clone())
-		end 'harness' else if let image = try fuzzFlagValue(args.get(i), prefix: modelFlagPrefix) 'image'
+		end 'harness' else if let named = try fuzzFlagValue(args.get(i), prefix: fuzzBesideFlag) 'beside'
+			options.beside = BesideChoice.alone(try besideOfFlag(named) otherwise throw saidFlagRefusal(driver.RunFault.failed("{fuzzBesideFlag}<name> takes one of {besideFlagValues()}")))
+		end 'beside' else if let image = try fuzzFlagValue(args.get(i), prefix: modelFlagPrefix) 'image'
 			options.image = ModelChoice.named(try driver.CorpusImage.namedModel(image) otherwise throw FlagRefusal.said)
 		end 'image' else if args.get(i) == fuzzDumpFlag 'dump'
 			options.dump = true
@@ -835,7 +855,7 @@ function seedLimitValue(value String) returns dev.fuzzwalk.SeedLimitSeconds thro
 	end 'outOfRange'
 end 'seedLimitValue'
 
-// fuzzCommand is `fuzz [--seed=N] [--count=N] [--schedules=N] [--awaited=N] [--branched=N] [--seed-limit=N] [--keep=DIR] [--native] [--sanitize] [--proofs] [--concurrent] [--services] [--waits] [--ownership] [--modules] [--splits] [--stacks] [--brands] [--joins] [--mutants] [--every-target] [--scheduler] [--model=<arch>-<os>] [--harness=NAME] [--list-races] [--dump]`: it runs
+// fuzzCommand is `fuzz [--seed=N] [--count=N] [--schedules=N] [--awaited=N] [--branched=N] [--seed-limit=N] [--keep=DIR] [--native] [--sanitize] [--proofs] [--concurrent] [--services] [--waits] [--ownership] [--modules] [--splits] [--stacks] [--brands] [--joins] [--mutants] [--every-target] [--scheduler] [--model=<arch>-<os>] [--harness=NAME] [--beside=NAME] [--list-races] [--dump]`: it runs
 // the programs of the seeds from --seed up, --count of them, and with --dump only prints the program of --seed; with --services
 // it runs the services lane instead.
 function ranFuzzCommand(args StringArray, given driver.Options) returns ExitCode throws ast.OutputRefusal
@@ -1778,22 +1798,24 @@ function fuzzWorker(mutates options FuzzOptions, library String, found SharedDif
 		if errs.count() > 0 then return driver.report(errs)
 		let seedRuntime = twins.runtimeFor(seed, described: shared)
 		let firstPart = options.firstPart.clone() if seed == options.first else SeedStart.whole
-		match options.lane 'lane'
-			waits then judgeWaits(options, seed: seed, library: library, tally: one)
-			ownership then try judgeOwnership(options, seed: seed, library: library, shared: seedRuntime, tally: one)
-			splits then judgeSplits(options, seed: seed, library: library, libraries: libraries, tally: one)
-			stacks then try judgeStacks(options, seed: seed, shared: seedRuntime, tally: one)
-			brands then judgeBrands(options, seed: seed, library: library, libraries: libraries, tally: one)
-			joins then try judgeJoins(options, seed: seed, library: library, libraries: libraries, shared: seedRuntime, tally: one)
-			mutants then judgeMutants(options, seed: seed, library: library, libraries: libraries, counted: tally, handed: handed, firstPart: firstPart, tally: one, builds: builds, real: written.real)
-			foreign then try judgeForeign(options, seed: seed, library: library, libraries: libraries, shared: seedRuntime, tally: one)
-			modules then try judgeModules(options, seed: seed, programs: written, libraries: libraries, shared: covered.clone() if dev.fuzz.coversModules(seed) else seedRuntime.clone(), whole: whole, linted: linted, tally: one)
-			standard or
-			proofs or
-			concurrent then try judgeGeneratedProgram(options, seed: seed, program: written.program.clone(), libraries: libraries, shared: seedRuntime, tally: one)
-			services or
-			scheduler then panic("fuzz: the services and scheduler lanes run no worker of a chunk")
-		end 'lane'
+		if written.writesMain 'main'
+			match options.lane 'lane'
+				waits then judgeWaits(options, seed: seed, library: library, tally: one)
+				ownership then try judgeOwnership(options, seed: seed, library: library, shared: seedRuntime, tally: one)
+				splits then judgeSplits(options, seed: seed, library: library, libraries: libraries, tally: one)
+				stacks then try judgeStacks(options, seed: seed, shared: seedRuntime, tally: one)
+				brands then judgeBrands(options, seed: seed, library: library, libraries: libraries, tally: one)
+				joins then try judgeJoins(options, seed: seed, library: library, libraries: libraries, shared: seedRuntime, tally: one)
+				mutants then judgeMutants(options, seed: seed, library: library, libraries: libraries, counted: tally, handed: handed, firstPart: firstPart, tally: one, builds: builds, real: written.real)
+				foreign then try judgeForeign(options, seed: seed, library: library, libraries: libraries, shared: seedRuntime, tally: one)
+				modules then try judgeModules(options, seed: seed, programs: written, libraries: libraries, shared: covered.clone() if dev.fuzz.coversModules(seed) else seedRuntime.clone(), whole: whole, linted: linted, tally: one)
+				standard or
+				proofs or
+				concurrent then try judgeGeneratedProgram(options, seed: seed, program: written.program.clone(), libraries: libraries, shared: seedRuntime, tally: one)
+				services or
+				scheduler then panic("fuzz: the services and scheduler lanes run no worker of a chunk")
+			end 'lane'
+		end 'main'
 		try judgeBesides(options, seed: seed, others: written.others, libraries: libraries, shared: seedRuntime, tally: one)
 		try judgeComparisons(options, seed: seed, tally: one) otherwise ignore
 		let handOver = settledSeed(options, seed: seed, one: one, tally: tally)
@@ -1848,16 +1870,20 @@ function judgeGeneratedProgram(options FuzzOptions, seed Count, consumes program
 	end 'timedOut' else 'accepted'
 		tally.countClean(outcome)
 		if options.lane == FuzzLane.proofs then tally.countAccesses(dev.fuzz.proofAccessTally(judged.program.onlyText()))
-		if options.native 'native'
-			let check = try compareNative(shared, program: judged.program, lane: options.lane, outcome: outcome, pins: options.pins, twin: options.debugTwin, tally: tally, moves: options.movesOf(seed))
-			if check.mismatch != "" 'mismatch'
-				fail(tally, options: options, seed: seed, message: "the executable and the interpreter differ: {check.mismatch}")
-			end 'mismatch' else if check.ran 'ran'
-				tally.countCompared(outcome)
-			end 'ran'
-		end 'native'
+		if options.native then try judgeExecutable(options, seed: seed, program: judged.program, outcome: outcome, shared: shared, told: "", counted: true, tally: tally)
 	end 'accepted'
 end 'judgeGeneratedProgram'
+
+// judgeExecutable runs the executable of a program of a seed, whose interpreter's run outcome is, and fails the seed where
+// the two differ, in words that told starts. counted is whether a program that ran alike is one of the run's counts.
+function judgeExecutable(options FuzzOptions, seed Count, program dev.fuzz.GeneratedProgram, outcome GeneratedRun, shared driver.SharedRuntime, told String, counted bool, mutates tally FuzzTally) throws ast.OutputRefusal
+	let check = try compareNative(shared, program: program, lane: options.lane, outcome: outcome, pins: options.pins, twin: options.debugTwin, tally: tally, moves: options.movesOf(seed))
+	if check.mismatch != "" 'mismatch'
+		fail(tally, options: options, seed: seed, message: "{told}the executable and the interpreter differ: {check.mismatch}")
+	end 'mismatch' else if check.ran and counted 'ran'
+		tally.countCompared(outcome)
+	end 'ran'
+end 'judgeExecutable'
 
 // fuzzSupervisor runs the programs of the seeds in worker processes, a chunk at a time, so that an internal compiler
 // error, which ends the process it happens in, is only one failed program: the worker's record says which and what it had
@@ -1984,6 +2010,9 @@ function seedArguments(options FuzzOptions, first Count, count Count) returns St
 	if let harness = try options.harness.name() 'harness'
 		args.push("{fuzzHarnessFlag}{harness}")
 	end 'harness'
+	if let beside = try options.beside.program() 'beside'
+		args.push("{fuzzBesideFlag}{beside.flagValue()}")
+	end 'beside'
 	if let laneFlag = try options.lane.flag() 'laneFlag'
 		args.push(laneFlag)
 	end 'laneFlag'
@@ -2282,22 +2311,26 @@ function fuzzSummary(mutates tally FuzzTally, options FuzzOptions) returns ExitC
 	if options.lane.printsCounts() then print("{options.count}{dev.fuzzwalk.countedMark}{tally.asLine().countsWords()}\n")
 	if options.lane.checksForInterpreter() then print("{driver.counted(tally.sharedCompared, one: "shared build", many: "shared builds")} compared with the build alone\n")
 	if options.native and options.lane.debugInfo().hasTwins() then print("{driver.counted(tally.debugTwins, one: "executable", many: "executables")} compared with the build without debug info\n")
-	match options.lane 'lane'
-		proofs then print("{tally.accesses} accesses in the accepted programs, {tally.proven} of them proven by the analysis\n")
-		concurrent then print("{tally.accepted} accepted programs ran under {options.schedules} schedules each with one output, under the race oracle and the oracles of backpressure\n")
-		waits then waitsSummary(tally, options: options)
-		ownership then print(ownershipSummary(tally, options: options))
-		standard then print(standardSummary(tally, options: options))
-		modules then print(modulesSummary(tally, options: options))
-		splits then print(splitsSummary(tally, options: options))
-		stacks then print(stacksSummary(tally, options: options))
-		brands then print(brandsSummary(tally, options: options))
-		joins then print(joinsSummary(tally, options: options))
-		mutants then print(mutantsSummary(tally, options: options))
-		foreign then print(foreignSummary(tally, options: options))
-		services or
-		scheduler then panic("fuzz: the services and scheduler lanes print their own summaries")
-	end 'lane'
+	if let beside = try options.beside.program() 'alone'
+		print("the seeds that have a program {beside.told()} judged it alone, {tally.accepted} of them clean\n")
+	end 'alone' else 'whole'
+		match options.lane 'lane'
+			proofs then print("{tally.accesses} accesses in the accepted programs, {tally.proven} of them proven by the analysis\n")
+			concurrent then print("{tally.accepted} accepted programs ran under {options.schedules} schedules each with one output, under the race oracle and the oracles of backpressure\n")
+			waits then waitsSummary(tally, options: options)
+			ownership then print(ownershipSummary(tally, options: options))
+			standard then print(standardSummary(tally, options: options))
+			modules then print(modulesSummary(tally, options: options))
+			splits then print(splitsSummary(tally, options: options))
+			stacks then print(stacksSummary(tally, options: options))
+			brands then print(brandsSummary(tally, options: options))
+			joins then print(joinsSummary(tally, options: options))
+			mutants then print(mutantsSummary(tally, options: options))
+			foreign then print(foreignSummary(tally, options: options))
+			services or
+			scheduler then panic("fuzz: the services and scheduler lanes print their own summaries")
+		end 'lane'
+	end 'whole'
 	if tally.slow > 0 'slow'
 		print("seeds that were slow: {tally.slow}, each of which overran a deadline and then passed {secondRunsAlone} times alone and may be a rare hang\n")
 		if options.keep != "" then print("the programs of the slow seeds are in {options.keep}, each under timeout<N>\n")
@@ -2305,7 +2338,7 @@ function fuzzSummary(mutates tally FuzzTally, options FuzzOptions) returns ExitC
 	var failed = options.lane == FuzzLane.joins and joinsShareFailed(tally.joins, options: options)
 	let reached = try tally.accepted + tally.failures otherwise panic("fuzz: more programs than memory")
 	let wanted = try reached * minAcceptedDivisor otherwise panic("fuzz: more programs than memory")
-	if options.count >= minProgramsForAcceptedShare and wanted < options.count 'few'
+	if not options.beside.isAlone() and options.count >= minProgramsForAcceptedShare and wanted < options.count 'few'
 		print("the checker accepted {reached} of {options.count} programs, fewer than 1 in {minAcceptedDivisor}: a run that accepts almost nothing tests nothing, so the generator or its library no longer follows the language\n")
 		failed = true
 	end 'few'
@@ -2327,6 +2360,12 @@ function fuzzSummary(mutates tally FuzzTally, options FuzzOptions) returns ExitC
 		failed = true
 	end 'unproven'
 	if failed then print("{fuzzRerunNote(options, first: options.first, count: options.count)}\n")
+	if let beside = try options.beside.program() 'alone'
+		if tally.accepted == 0 and tally.failures == 0 and tally.unexited == 0 'nothing'
+			print("no seed of the run has a program {beside.told()}, so the run judged nothing\n{fuzzRerunNote(options, first: options.first, count: options.count)}\n")
+			return fuzzFailedExitCode
+		end 'nothing'
+	end 'alone'
 	// A finding that is listed fails the run, although the seed that showed it may have passed when it ran again.
 	let found = not tally.findings.groups.isEmpty()
 	if failed or found or tally.failures > 0 or tally.unexited > 0 'failed'

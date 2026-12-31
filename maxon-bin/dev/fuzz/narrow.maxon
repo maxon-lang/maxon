@@ -1,5 +1,5 @@
 // The numbers of the program of narrow numbers (narrowsteps.maxon): the integer types whose values take one, two, four or eight
-// bytes, and bool, the records, tuples and arrays that lay them beside each other, and the helpers that change one where it
+// bytes, a float and bool, the records, tuples and arrays that lay them beside each other, and the helpers that change one where it
 // lies. The values are those at which a width or a sign changes.
 
 typealias NarrowValue = int(i64.min to i64.max)
@@ -30,7 +30,8 @@ enum NarrowWidth
 end 'NarrowWidth'
 
 // NarrowType is a type of a number: each range lies at a border of a width or of a sign, and one byte of spare leaves a value
-// that no number has.
+// that no number has. A union of nothing and a number of a huge or a beyond range, or of the float, is held as two words; the
+// float's values are whole numbers.
 enum NarrowType
 	byte
 	spare
@@ -46,6 +47,9 @@ enum NarrowType
 	bottomed
 	far
 	wide
+	beyond
+	huge
+	real
 	flag
 
 	function typeName() returns String
@@ -64,6 +68,9 @@ enum NarrowType
 			bottomed gives "NarrowBottomed"
 			far gives "NarrowFar"
 			wide gives "NarrowWide"
+			beyond gives "NarrowBeyond"
+			huge gives "NarrowHuge"
+			real gives "NarrowReal"
 			flag gives "bool"
 		end 'type'
 	end 'typeName'
@@ -84,7 +91,10 @@ enum NarrowType
 			negative gives -32769
 			signed or
 			bottomed gives -2147483648
-			far gives 3000000000
+			far or
+			beyond gives 3000000000
+			huge gives i64.min
+			real gives -128
 		end 'type'
 	end 'lowest'
 
@@ -104,6 +114,9 @@ enum NarrowType
 			negative or
 			bottomed gives 0
 			signed gives 2147483647
+			beyond gives 5000000000
+			huge gives i64.max
+			real gives 128
 			flag gives 1
 		end 'type'
 	end 'highest'
@@ -124,7 +137,10 @@ enum NarrowType
 			signed or
 			bottomed or
 			far gives NarrowWidth.four
-			wide gives NarrowWidth.eight
+			wide or
+			beyond or
+			huge or
+			real gives NarrowWidth.eight
 		end 'type'
 	end 'width'
 
@@ -132,8 +148,14 @@ enum NarrowType
 		return value >= self.lowest() and value <= self.highest()
 	end 'holds'
 
+	// converts is whether a check of a conversion to the type can fail, and a sum of two of its values fits a word.
+	function converts() returns bool
+		return self != NarrowType.huge and self != NarrowType.flag and self != NarrowType.real
+	end 'converts'
+
 	// written is a value as the program writes it and as it prints it.
 	function written(value NarrowValue) returns String
+		if self == NarrowType.real then return "{value}.0"
 		if self != NarrowType.flag then return "{value}"
 		if value == 0 then return kwFalse.clone()
 		return kwTrue.clone()
@@ -265,10 +287,15 @@ union NarrowPart
 		return self.form() == NarrowForm.number
 	end 'isScalar'
 
-	// isInteger is whether it is a number that is added, compared and converted.
+	// isInteger is whether it is a whole number of an integer type.
 	function isInteger() returns bool
-		return self.isScalar() and self.scalarType() != NarrowType.flag
+		return self.isScalar() and self.scalarType() != NarrowType.flag and self.scalarType() != NarrowType.real
 	end 'isInteger'
+
+	// isConverted is whether it is a number that is added and converted (NarrowType.converts).
+	function isConverted() returns bool
+		return self.isScalar() and self.scalarType().converts()
+	end 'isConverted'
 
 	// scalarType is the type of a part that isScalar, or of what a union or an array of the part holds.
 	function scalarType() returns NarrowType
@@ -420,6 +447,56 @@ union NarrowElement
 	end 'within'
 end 'NarrowElement'
 
+// NarrowThrow is what a function that throws a union of nothing and a number throws it as: each is another instruction's
+// value to the compiler, which has to know of it that it owns nothing where the throw takes none of it.
+enum NarrowThrow
+	// a clone of its parameter
+	cloned
+	// a local that holds one
+	local
+	// its parameter, which it consumes
+	consumed
+	// what a call gives
+	returned
+	// what an exchange takes out of a variable
+	exchanged
+	// a clone of an element of an array
+	element
+
+	function calledOf(kind NarrowType) returns String
+		return "narrowThrow{self.name}_{kind.name}"
+	end 'calledOf'
+
+	// called is the call of the function on the union that read gives.
+	function called(kind NarrowType, read String) returns String
+		let given = "{read}.clone()" if self == NarrowThrow.consumed else read.clone()
+		return "{self.calledOf(kind)}({given})"
+	end 'called'
+
+	// declared is the function, and the one it calls where it calls one, that throw a value of the union named of.
+	function declared(kind NarrowType, of String) returns StringList
+		let name = self.calledOf(kind)
+		let header = "{kwFunction} {name}({"{kwConsumes} " if self == NarrowThrow.consumed else ""}held {of}) {kwThrows} {of}"
+		var body = match self 'thrown'
+			cloned gives ["{kwThrow} held.clone()"] as StringList
+			local gives ["{kwLet} made = held.clone()", "{kwThrow} made"] as StringList
+			consumed gives ["{kwThrow} held"] as StringList
+			returned gives ["{kwThrow} {name}Same(held)"] as StringList
+			exchanged gives ["{kwVar} made = held.clone()", "{kwThrow} exchange(made, value: {of}.none)"] as StringList
+			element gives ["{kwLet} made = [held.clone()]"] as StringList
+		end 'thrown'
+		if self == NarrowThrow.element then body.append(block("{kwFor} one {kwIn} made 'each'", label: "each", body: ["{kwThrow} one.clone()"]))
+		var lines = block(header, label: name, body: body)
+		if self == NarrowThrow.returned 'same'
+			lines.push("")
+			lines.append(block("{kwFunction} {name}Same(held {of}) {kwReturns} {of}", label: "{name}Same", body: ["{kwReturn} held.clone()"]))
+		end 'same'
+		return lines
+	end 'declared'
+end 'NarrowThrow'
+
+typealias NarrowThrows = Array with NarrowThrow
+
 // NarrowHelper is a function over the places of one type, which a program declares where it calls it.
 enum NarrowHelper
 	put
@@ -451,7 +528,8 @@ end 'NarrowHelper'
 // narrowStepStatement moves the number x to the next of its type, from the highest to the lowest, and turns a bool over.
 function narrowStepStatement(kind NarrowType) returns String
 	if kind == NarrowType.flag then return "x = {kwNot} x"
-	return "x = {kwTry} x + 1 {kwOtherwise} {kind.lowest()}"
+	let next = "(x + {kind.written(1)}) {kwAs} {kind.typeName()}" if kind == NarrowType.real else "x + 1"
+	return "x = {kwTry} {next} {kwOtherwise} {kind.written(kind.lowest())}"
 end 'narrowStepStatement'
 
 // narrowKeptBody converts from with a check, and leaves what into held where it fails.

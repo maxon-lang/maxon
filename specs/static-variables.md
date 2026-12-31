@@ -2279,7 +2279,7 @@ raw=404 ord=1
 
 <!-- test: a-boxed-unions-payload-free-case-is-a-constant -->
 ⭐⭐ **THE BOXED-UNION CONTROL.**
-`Boxed` has a payload-carrying case, so `plain` is a box rather than a bare tag; it is a
+`Boxed` has a payload-carrying case among three, so `plain` is a box rather than a bare tag; it is a
 constant all the same, and as a `let` its box is laid down in `.rdata` rather than folded to a number.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2287,6 +2287,7 @@ typealias Integer = int(i64.min to i64.max)
 union Boxed
 	plain
 	withPayload(n Integer)
+	other
 end 'Boxed'
 
 let boxedCase = Boxed.plain
@@ -2294,6 +2295,7 @@ let boxedCase = Boxed.plain
 function valueOf(b Boxed, repeat bool) returns ExitCode
 	let value = match b 'k'
 		plain gives 0
+		other gives 1
 		withPayload(n) gives try n as ExitCode otherwise panic("out of range")
 	end 'k'
 	if repeat and valueOf(b, repeat: false) != value then panic("unstable value")
@@ -2377,6 +2379,7 @@ typealias BoxedArray = Array with Boxed
 union Boxed
 	plain
 	withPayload(n Integer)
+	other
 end 'Boxed'
 
 let sentinel = Boxed.plain
@@ -2384,6 +2387,7 @@ let sentinel = Boxed.plain
 function tagOf(b Boxed) returns Integer
 	return match b 'k'
 		plain gives 7
+		other gives 8
 		withPayload(n) gives n
 	end 'k'
 end 'tagOf'
@@ -2419,6 +2423,7 @@ typealias Integer = int(i64.min to i64.max)
 union Counter
 	none
 	some(n Integer)
+	other
 end 'Counter'
 
 let sentinel = Counter.none
@@ -2427,6 +2432,7 @@ function valueOf(c Counter) returns Integer
 	return match c 'k'
 		none or
 		some(n) gives n
+		other gives 0
 	end 'k'
 end 'valueOf'
 
@@ -2435,7 +2441,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3129: specs/static-variables/error.a-boxed-union-constant-cannot-be-read-through-a-payload-less-alternative.maxon:14:3: an arm that binds a payload covers exactly one case, since on another case's path it would read a value no pattern bound; give each case an arm of its own
+error E3129: specs/static-variables/error.a-boxed-union-constant-cannot-be-read-through-a-payload-less-alternative.maxon:15:3: an arm that binds a payload covers exactly one case, since on another case's path it would read a value no pattern bound; give each case an arm of its own
 ```
 
 <!-- test: error.a-case-the-union-does-not-declare-is-still-refused -->
@@ -2449,6 +2455,7 @@ typealias Integer = int(i64.min to i64.max)
 union Boxed
 	plain
 	withPayload(n Integer)
+	other
 end 'Boxed'
 
 let stillRefused = Boxed.noSuchCase
@@ -2456,12 +2463,13 @@ let stillRefused = Boxed.noSuchCase
 function main() returns ExitCode
 	return match stillRefused 'k'
 		plain gives 0
+		other gives 1
 		withPayload(n) gives n as ExitCode
 	end 'k'
 end 'main'
 ```
 ```maxoncstderr
-error E3034: <fragment>:9:20: unknown union case: 'noSuchCase'
+error E3034: <fragment>:10:20: unknown union case: 'noSuchCase'
 ```
 
 <!-- test: error.a-case-the-union-does-not-declare-is-refused-in-a-body -->
@@ -2471,18 +2479,20 @@ typealias Integer = int(i64.min to i64.max)
 union Boxed
 	plain
 	withPayload(n Integer)
+	other
 end 'Boxed'
 
 function main() returns ExitCode
 	let stillRefused = Boxed.noSuchCase
 	return match stillRefused 'k'
 		plain gives 0
+		other gives 1
 		withPayload(n) gives n as ExitCode
 	end 'k'
 end 'main'
 ```
 ```maxoncstderr
-error E3034: <fragment>:10:21: unknown union case: 'noSuchCase'
+error E3034: <fragment>:11:21: unknown union case: 'noSuchCase'
 ```
 
 ### AN ARRAY LITERAL OF ENUM CASES
@@ -2628,6 +2638,7 @@ typealias Val = int(i64.min to i64.max)
 union Op
 	add(value Val)
 	nop
+	skip
 end 'Op'
 
 let globalOps = [Op.add(7), Op.nop]
@@ -2637,6 +2648,7 @@ function main() returns ExitCode
 	return match first 'check'
 		add(v) gives try v as ExitCode otherwise panic("out of range")
 		nop gives 99
+		skip gives 98
 	end 'check'
 end 'main'
 ```
@@ -2663,6 +2675,7 @@ end 'KeywordInfo'
 union Op
 	add(value Val)
 	nop
+	skip
 end 'Op'
 
 typealias OpArray = Array with Op
@@ -2693,6 +2706,7 @@ typealias Val = int(i64.min to i64.max)
 union Op
 	add(value Val)
 	nop
+	skip
 end 'Op'
 
 let opMap = [b"add": Op.add(5), b"nop": Op.nop]
@@ -2702,6 +2716,7 @@ function main() returns ExitCode
 	return match op 'check'
 		add(v) gives try v as ExitCode otherwise panic("out of range")
 		nop gives 99
+		skip gives 98
 	end 'check'
 end 'main'
 ```

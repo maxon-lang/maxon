@@ -122,7 +122,7 @@ error E3066: specs/enum-match-only/error.enum-ne.maxon:11:7: cannot compare unio
 ```
 
 <!-- test: error.enum-lt -->
-An ORDERING operator on a union is refused exactly as `==`/`!=` are: a union carries no comparison of any kind, and `<` would compare two box addresses. The message names the operator the author actually wrote.
+An ORDERING operator on a union is refused exactly as `==`/`!=` are: a union carries no comparison of any kind, and its cases have no order. The message names the operator the author actually wrote.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -202,6 +202,7 @@ typealias Integer = int(i64.min to i64.max)
 
 union Container
 	empty
+	unset
 	value(n Integer)
 end 'Container'
 
@@ -213,6 +214,7 @@ function main() returns ExitCode
 	let c = make()
 	match c 'k'
 		empty then return 0
+		unset then return 1
 		value(n) then return try n as ExitCode otherwise panic("out of range")
 	end 'k'
 end 'main'

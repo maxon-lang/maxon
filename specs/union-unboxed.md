@@ -16,7 +16,8 @@ A union with a payload is stored without a heap box of its own where one of thes
   `String` or a `Character` has a pattern of its two words. An enum, a `bool` and an integer of at most 4 bytes
   take the value's bytes where those have a pattern to spare, and the case's index and the value where they have
   none, as every `float32` does. An integer of 8 bytes is held so where its lower bound is from -2147483647 to
-  2147483647 and its upper bound at most `i64.max`;
+  2147483647 and its upper bound at most `i64.max`. Any other integer of 8 bytes, a `bits(64)` and a `float` are
+  held as two words, the number and then the case's index;
 - otherwise, it has at most seven cases, each carrying no payload or exactly one value that is the address of
   a box (a record, an array, a map, a function value, an interface value, a frozen value, a service handle or a
   promise): one machine word holding the payload's address and, in its low three bits, the case's key, its
@@ -25,7 +26,7 @@ A union with a payload is stored without a heap box of its own where one of thes
 Making such a union allocates nothing but the payload; dropping one releases the payload it holds. A union with
 no payload at all is a bare tag. Any other union keeps the heap box: one with eight or more cases, one with a
 case of two payloads, one with a payload that is a number, a `bool`, an enum, a `String`, a `Character`, another
-union or a reply, and the compiler's own request and reply unions. The forms behave alike: the same ownership,
+union or a reply where the union is none of the two-case forms above, and the compiler's own request and reply unions. The forms behave alike: the same ownership,
 the same `match`, the same diagnostics.
 
 A match binding of a payload is a `let`; a union takes a new payload by being assigned a new case. Writing
@@ -3203,6 +3204,1144 @@ end 'main'
 none -1 2147483647
 -2147483647 none
 -1;0;-2147483648;none;
+```
+```exitcode
+0
+```
+
+<!-- test: an-optional-number-of-a-word-is-stored-without-an-allocation -->
+A union of an integer of 8 bytes, a `float` or a `bits(64)` and an empty case is the number and the case's index in two words, no box: a thousand of each, declared as such or as a generic union over them, pushed and set into an array that already has room, allocate nothing, and each reads back. A thrown empty case allocates nothing either.
+```maxon
+// native-only: heapCounts
+typealias Whole = int(0 to u64.max)
+
+typealias Signed = int(i64.min to i64.max)
+
+typealias Pattern = bits(64)
+
+typealias Tally = int(0 to u64.max)
+
+union Word
+	some(value Whole)
+	none
+end 'Word'
+
+union Long implements Error
+	none
+	some(value Signed)
+end 'Long'
+
+union Real
+	some(value FullRangeFloat)
+	none
+end 'Real'
+
+union Raw
+	none
+	some(value Pattern)
+end 'Raw'
+
+union Maybe uses T
+	some(value T)
+	none
+end 'Maybe'
+
+typealias MaybeWhole = Maybe with Whole
+
+typealias MaybeSigned = Maybe with Signed
+
+typealias MaybeFloat = Maybe with FullRangeFloat
+
+typealias MaybePattern = Maybe with Pattern
+
+typealias Words = Array with Word
+
+typealias Longs = Array with Long
+
+typealias Reals = Array with Real
+
+typealias Raws = Array with Raw
+
+typealias MaybeWholes = Array with MaybeWhole
+
+typealias MaybeSigneds = Array with MaybeSigned
+
+typealias MaybeFloats = Array with MaybeFloat
+
+typealias MaybePatterns = Array with MaybePattern
+
+function since(before HeapCount) returns HeapCount
+	return try HeapStats.threadAllocations() - before otherwise panic("a counter only rises")
+end 'since'
+
+// Each fills an array that already has room, by a push of each value and then a set of each, and counts the values read back.
+function words()
+	var list = Words.create(1000, zeroed: false)
+	let before = HeapStats.threadAllocations()
+	for i in 0 upto 1000 'push'
+		list.push(Word.some(18446744073709551615))
+	end 'push'
+	for i in 0 upto 1000 'set'
+		try list.set(i, value: Word.some(18446744073709551615)) otherwise panic("set")
+	end 'set'
+	let made = since(before)
+	var held = 0 as Tally
+	for each in list 'read'
+		match each 'kind'
+			some(value) then held = try held + (1 if value == 18446744073709551615 else 0) otherwise panic("tally")
+			none then panic("an element is empty")
+		end 'kind'
+	end 'read'
+	print("{made} {held}\n")
+end 'words'
+
+function longs()
+	var list = Longs.create(1000, zeroed: false)
+	let before = HeapStats.threadAllocations()
+	for i in 0 upto 1000 'push'
+		list.push(Long.some(i64.min))
+	end 'push'
+	for i in 0 upto 1000 'set'
+		try list.set(i, value: Long.some(i64.min)) otherwise panic("set")
+	end 'set'
+	let made = since(before)
+	var held = 0 as Tally
+	for each in list 'read'
+		match each 'kind'
+			some(value) then held = try held + (1 if value == i64.min else 0) otherwise panic("tally")
+			none then panic("an element is empty")
+		end 'kind'
+	end 'read'
+	print("{made} {held}\n")
+end 'longs'
+
+function reals()
+	var list = Reals.create(1000, zeroed: false)
+	let before = HeapStats.threadAllocations()
+	for i in 0 upto 1000 'push'
+		list.push(Real.some(-0.0))
+	end 'push'
+	for i in 0 upto 1000 'set'
+		try list.set(i, value: Real.some(-0.0)) otherwise panic("set")
+	end 'set'
+	let made = since(before)
+	var held = 0 as Tally
+	for each in list 'read'
+		match each 'kind'
+			some(value) then held = try held + (1 if Math.bitsOf(value) == i64.min else 0) otherwise panic("tally")
+			none then panic("an element is empty")
+		end 'kind'
+	end 'read'
+	print("{made} {held}\n")
+end 'reals'
+
+function raws()
+	var list = Raws.create(1000, zeroed: false)
+	let before = HeapStats.threadAllocations()
+	for i in 0 upto 1000 'push'
+		list.push(Raw.some(18446744073709551615))
+	end 'push'
+	for i in 0 upto 1000 'set'
+		try list.set(i, value: Raw.some(18446744073709551615)) otherwise panic("set")
+	end 'set'
+	let made = since(before)
+	var held = 0 as Tally
+	for each in list 'read'
+		match each 'kind'
+			some(value) then held = try held + (1 if value == 18446744073709551615 else 0) otherwise panic("tally")
+			none then panic("an element is empty")
+		end 'kind'
+	end 'read'
+	print("{made} {held}\n")
+end 'raws'
+
+function genericWholes()
+	var list = MaybeWholes.create(1000, zeroed: false)
+	let before = HeapStats.threadAllocations()
+	for i in 0 upto 1000 'push'
+		list.push(MaybeWhole.some(18446744073709551615))
+	end 'push'
+	for i in 0 upto 1000 'set'
+		try list.set(i, value: MaybeWhole.some(18446744073709551615)) otherwise panic("set")
+	end 'set'
+	let made = since(before)
+	var held = 0 as Tally
+	for each in list 'read'
+		match each 'kind'
+			some(value) then held = try held + (1 if value == 18446744073709551615 else 0) otherwise panic("tally")
+			none then panic("an element is empty")
+		end 'kind'
+	end 'read'
+	print("{made} {held}\n")
+end 'genericWholes'
+
+function genericSigneds()
+	var list = MaybeSigneds.create(1000, zeroed: false)
+	let before = HeapStats.threadAllocations()
+	for i in 0 upto 1000 'push'
+		list.push(MaybeSigned.some(i64.min))
+	end 'push'
+	for i in 0 upto 1000 'set'
+		try list.set(i, value: MaybeSigned.some(i64.min)) otherwise panic("set")
+	end 'set'
+	let made = since(before)
+	var held = 0 as Tally
+	for each in list 'read'
+		match each 'kind'
+			some(value) then held = try held + (1 if value == i64.min else 0) otherwise panic("tally")
+			none then panic("an element is empty")
+		end 'kind'
+	end 'read'
+	print("{made} {held}\n")
+end 'genericSigneds'
+
+function genericFloats()
+	var list = MaybeFloats.create(1000, zeroed: false)
+	let before = HeapStats.threadAllocations()
+	for i in 0 upto 1000 'push'
+		list.push(MaybeFloat.some(-0.0))
+	end 'push'
+	for i in 0 upto 1000 'set'
+		try list.set(i, value: MaybeFloat.some(-0.0)) otherwise panic("set")
+	end 'set'
+	let made = since(before)
+	var held = 0 as Tally
+	for each in list 'read'
+		match each 'kind'
+			some(value) then held = try held + (1 if Math.bitsOf(value) == i64.min else 0) otherwise panic("tally")
+			none then panic("an element is empty")
+		end 'kind'
+	end 'read'
+	print("{made} {held}\n")
+end 'genericFloats'
+
+function genericPatterns()
+	var list = MaybePatterns.create(1000, zeroed: false)
+	let before = HeapStats.threadAllocations()
+	for i in 0 upto 1000 'push'
+		list.push(MaybePattern.some(18446744073709551615))
+	end 'push'
+	for i in 0 upto 1000 'set'
+		try list.set(i, value: MaybePattern.some(18446744073709551615)) otherwise panic("set")
+	end 'set'
+	let made = since(before)
+	var held = 0 as Tally
+	for each in list 'read'
+		match each 'kind'
+			some(value) then held = try held + (1 if value == 18446744073709551615 else 0) otherwise panic("tally")
+			none then panic("an element is empty")
+		end 'kind'
+	end 'read'
+	print("{made} {held}\n")
+end 'genericPatterns'
+
+function bare() throws Long
+	throw Long.none
+end 'bare'
+
+function emptyThrows()
+	let before = HeapStats.threadAllocations()
+	var caught = 0 as Tally
+
+	for i in 0 upto 1000 'throws'
+		try bare() otherwise (e) 'caught'
+			match e 'kind'
+				some(value) then panic("a value of an empty case: {value}")
+				none then caught = try caught + 1 otherwise panic("tally")
+			end 'kind'
+		end 'caught'
+	end 'throws'
+
+	print("{since(before)} {caught}\n")
+end 'emptyThrows'
+
+function main() returns ExitCode
+	words()
+	longs()
+	reals()
+	raws()
+	genericWholes()
+	genericSigneds()
+	genericFloats()
+	genericPatterns()
+	emptyThrows()
+	return 0
+end 'main'
+```
+```stdout
+0 1000
+0 1000
+0 1000
+0 1000
+0 1000
+0 1000
+0 1000
+0 1000
+0 1000
+```
+```exitcode
+0
+```
+
+<!-- test: an-optional-number-of-a-word-is-held-wherever-a-value-is -->
+Every value of such a number, any bit pattern of a `float` among them, and the empty case read back from every holder, whichever case is declared first: a local, an argument, a result, an element, a field, a part of a tuple, a payload of another union, a capture, an interface value, a map's value, a constant of the module, a generic union and one nested in another; a change of the payload where it lies, and of the whole, reaches the holder.
+```maxon
+typealias Whole = int(0 to u64.max)
+
+typealias Signed = int(i64.min to i64.max)
+
+typealias Pattern = bits(64)
+
+union Word implements Shows
+	some(value Whole)
+	none
+
+	function show() returns String
+		return match self 'kind'
+			some(value) gives "{value}"
+			none gives "none"
+		end 'kind'
+	end 'show'
+
+	function double(mutates self)
+		match self 'kind'
+			some(mutates value) then value = halved(value)
+			none then break
+		end 'kind'
+	end 'double'
+end 'Word'
+
+union Long
+	none
+	some(value Signed)
+end 'Long'
+
+union Real
+	some(value FullRangeFloat)
+	none
+end 'Real'
+
+union Raw
+	none
+	some(value Pattern)
+end 'Raw'
+
+union Maybe uses T
+	some(value T)
+	none
+end 'Maybe'
+
+union Nest
+	held(word Word)
+	empty
+end 'Nest'
+
+union Two
+	held(word Word, real Real)
+	empty
+end 'Two'
+
+interface Shows
+	function show() returns String
+end 'Shows'
+
+typealias MaybeWhole = Maybe with Whole
+
+typealias MaybeSigned = Maybe with Signed
+
+typealias MaybeFloat = Maybe with FullRangeFloat
+
+typealias MaybePattern = Maybe with Pattern
+
+typealias MaybeMaybe = Maybe with MaybeWhole
+
+typealias Words = Array with Word
+
+typealias Longs = Array with Long
+
+typealias Reals = Array with Real
+
+typealias Raws = Array with Raw
+
+typealias Maybes = Array with MaybeWhole
+
+typealias Ids = int(0 to 1000)
+
+typealias WordMap = Map with (Ids, Word)
+
+typealias RealMap = Map with (Ids, Real)
+
+typealias Read = function() returns String
+
+type Slot
+	export var word as Word
+	export var real as Real
+	export var set as bool
+
+	static function make(word Word, real Real, set bool) returns Self
+		return Self{word: word.clone(), real: real.clone(), set: set}
+	end 'make'
+end 'Slot'
+
+type Holder uses T
+	export var held as Maybe with T
+
+	static function make(consumes held Maybe with T) returns Self
+		return Self{held: held}
+	end 'make'
+end 'Holder'
+
+typealias WholeHolder = Holder with Whole
+
+typealias FloatHolder = Holder with FullRangeFloat
+
+// 0x3F3F3F3F3F3F3F3F, the sanitizer's poison, and the largest number.
+let poisonWord = 4557430888798830399 as Whole
+
+let poisonBits = 4557430888798830399 as FloatBits
+
+let largestWord = 18446744073709551615 as Whole
+
+let constantWord = Word.some(largestWord)
+
+let constantNone = Word.none
+
+let constantWords = [Word.some(0), Word.none, Word.some(1), Word.some(poisonWord), Word.some(largestWord)] as Words
+
+let constantLongs = [Long.some(i64.min), Long.none, Long.some(-1), Long.some(i64.max)] as Longs
+
+let constantReals = [Real.some(-0.0), Real.none, Real.some(1.5)] as Reals
+
+let constantPair = (Word.some(7), Long.none)
+
+let constantSlot = Slot.make(Word.some(9), real: Real.none, set: false)
+
+let infinityBits = 9218868437227405312 as FloatBits
+
+// A NaN whose payload is not the quiet one's.
+let payloadNanBits = 9221120237041090851 as FloatBits
+
+function halved(value Whole) returns Whole
+	return value shr 1
+end 'halved'
+
+function realText(r Real) returns String
+	return match r 'kind'
+		some(value) gives "{Math.bitsOf(value)}"
+		none gives "none"
+	end 'kind'
+end 'realText'
+
+function longText(r Long) returns String
+	return match r 'kind'
+		some(value) gives "{value}"
+		none gives "none"
+	end 'kind'
+end 'longText'
+
+function rawText(r Raw) returns String
+	return match r 'kind'
+		some(value) gives "{value}"
+		none gives "none"
+	end 'kind'
+end 'rawText'
+
+function maybeText(m MaybeWhole) returns String
+	return match m 'kind'
+		some(value) gives "{value}"
+		none gives "none"
+	end 'kind'
+end 'maybeText'
+
+function maybeSignedText(m MaybeSigned) returns String
+	return match m 'kind'
+		some(value) gives "{value}"
+		none gives "none"
+	end 'kind'
+end 'maybeSignedText'
+
+function maybeFloatText(m MaybeFloat) returns String
+	return match m 'kind'
+		some(value) gives "{Math.bitsOf(value)}"
+		none gives "none"
+	end 'kind'
+end 'maybeFloatText'
+
+function maybePatternText(m MaybePattern) returns String
+	return match m 'kind'
+		some(value) gives "{value}"
+		none gives "none"
+	end 'kind'
+end 'maybePatternText'
+
+function nestText(m MaybeMaybe) returns String
+	return match m 'kind'
+		some(inner) gives "some({maybeText(inner)})"
+		none gives "none"
+	end 'kind'
+end 'nestText'
+
+function words() returns Words
+	var made = Words.create(0)
+	made.push(Word.some(0))
+	made.push(Word.some(1))
+	made.push(Word.some(poisonWord))
+	made.push(Word.some(largestWord))
+	made.push(Word.none)
+	return made
+end 'words'
+
+function longs() returns Longs
+	var made = Longs.create(0)
+	made.push(Long.some(i64.min))
+	made.push(Long.some(0))
+	made.push(Long.some(i64.max))
+	made.push(Long.none)
+	return made
+end 'longs'
+
+function reals() returns Reals
+	var made = Reals.create(0)
+	made.push(Real.some(0.0))
+	made.push(Real.some(-0.0))
+	made.push(Real.some(Math.fromBits(infinityBits)))
+	made.push(Real.some(Math.fromBits(payloadNanBits)))
+	made.push(Real.some(Math.fromBits(poisonBits)))
+	made.push(Real.none)
+	return made
+end 'reals'
+
+function raws() returns Raws
+	var made = Raws.create(0)
+	made.push(Raw.some(0))
+	made.push(Raw.some(largestWord as Pattern))
+	made.push(Raw.none)
+	return made
+end 'raws'
+
+function ten(a Word, b Real, c Word, d Real, e Word, f Real, g Word, h Real, i Word, j Real) returns String
+	return "{a.show()} {realText(b)} {c.show()} {realText(d)} {e.show()} {realText(f)} {g.show()} {realText(h)} {i.show()} {realText(j)}"
+end 'ten'
+
+function given(w Word) returns Word
+	return w.clone()
+end 'given'
+
+function givenReal(r Real) returns Real
+	return r.clone()
+end 'givenReal'
+
+function replaced(mutates w Word, with Word)
+	w = with.clone()
+end 'replaced'
+
+function set(mutates value Whole)
+	value = 41
+end 'set'
+
+function negated(mutates value FullRangeFloat)
+	value = -value
+end 'negated'
+
+function reader(w Word, r Real) returns Read
+	let word = w.clone()
+	let real = r.clone()
+	return function() gives "{word.show()} {realText(real)}"
+end 'reader'
+
+function shown(s Shows) returns String
+	return s.show()
+end 'shown'
+
+function localsAndResults()
+	let ws = words()
+	let rs = reals()
+
+	for w in ws 'each'
+		let local = given(w)
+		print("{local.show()} {local.name} {local.ordinal};")
+	end 'each'
+
+	print("\n")
+
+	for r in rs 'reals'
+		let local = givenReal(r)
+		print("{realText(local)} {local.name} {local.ordinal};")
+	end 'reals'
+
+	print("\n")
+
+	for l in longs() 'longs'
+		print("{longText(l)} {l.name} {l.ordinal};")
+	end 'longs'
+
+	print("\n")
+
+	for r in raws() 'raws'
+		print("{rawText(r)} {r.name} {r.ordinal};")
+	end 'raws'
+
+	print("\n")
+	let a = try ws.get(0) otherwise panic("a word")
+	let b = try ws.get(3) otherwise panic("a word")
+	let c = try ws.get(4) otherwise panic("a word")
+	let d = try rs.get(1) otherwise panic("a real")
+	let e = try rs.get(3) otherwise panic("a real")
+	print("{ten(a, b: d, c: b, d: e, e: c, f: d, g: b, h: e, i: a, j: d)}\n")
+	let named = try Word.fromName("none") otherwise panic("a case")
+	print("{named.show()}\n")
+end 'localsAndResults'
+
+function elements()
+	var ws = words()
+	var rs = reals()
+	try ws.set(0, value: Word.none) otherwise panic("a first word")
+	try ws.set(4, value: Word.some(5)) otherwise panic("a fifth word")
+	ws.swap(1, j: 3)
+	rs.swap(1, j: 5)
+	var copied = ws.clone()
+	try copied.set(2, value: Word.some(6)) otherwise panic("a third word")
+	let copiedReals = rs.clone()
+	let last = try copied.pop() otherwise panic("a last word")
+	let first = try copied.remove(0) otherwise panic("a first word")
+	copied.insert(0, value: Word.some(8))
+
+	for w in ws 'each'
+		print("{w.show()};")
+	end 'each'
+
+	print("\n")
+
+	for w in copied 'copies'
+		print("{w.show()};")
+	end 'copies'
+
+	print("{last.show()};{first.show()}\n")
+
+	for r in copiedReals 'reals'
+		print("{realText(r)};")
+	end 'reals'
+
+	print("\n")
+
+	for mutates w in ws 'changed'
+		w = Word.some(3)
+	end 'changed'
+
+	print("{ws.count()};{(try ws.get(0) otherwise Word.none).show()}\n")
+end 'elements'
+
+function fields()
+	var slot = Slot.make(Word.some(largestWord), real: Real.some(Math.fromBits(payloadNanBits)), set: true)
+	print("{slot.word.show()} {realText(slot.real)} {slot.set}\n")
+	slot.word = Word.none
+	slot.real = Real.some(-0.0)
+	let copy = slot.clone()
+	slot.word = Word.some(2)
+	print("{slot.word.show()} {copy.word.show()} {realText(copy.real)}\n")
+
+	let pair = (Word.some(poisonWord), Real.some(2.5))
+	let (w, r) = pair.clone()
+	print("{w.show()} {realText(r)} {pair.0.show()}\n")
+
+	let wrapped = Nest.held(Word.some(11))
+	let both = Two.held(Word.some(12), real: Real.some(1.0))
+	print(match wrapped 'nest'
+		held(word) gives word.show()
+		empty gives "empty"
+	end 'nest')
+	print(match both 'two'
+		held(word, real) gives " {word.show()} {realText(real)}\n"
+		empty gives " empty\n"
+	end 'two')
+
+	var holder = WholeHolder.make(MaybeWhole.some(largestWord))
+	let floating = FloatHolder.make(MaybeFloat.some(-0.0))
+	print("{maybeText(holder.held)} {maybeFloatText(floating.held)}")
+	holder.held = MaybeWhole.none
+	print(" {maybeText(holder.held)}\n")
+end 'fields'
+
+function capturesAndValues()
+	let read = reader(Word.some(largestWord), r: Real.some(Math.fromBits(payloadNanBits)))
+	let empty = reader(Word.none, r: Real.none)
+	print("{read()};{empty()}\n")
+	print("{shown(Word.some(13))} {shown(Word.none)}\n")
+
+	var byId = WordMap.create()
+	var realById = RealMap.create()
+
+	for (i, w) in words().enumerated() 'words'
+		byId.upsert(try i as Ids otherwise panic("an id"), value: w.clone())
+	end 'words'
+
+	for (i, r) in reals().enumerated() 'reals'
+		realById.upsert(try i as Ids otherwise panic("an id"), value: r.clone())
+	end 'reals'
+
+	for i in 0 upto 5 'read'
+		print("{(try byId.get(i as Ids) otherwise Word.none).show()};")
+	end 'read'
+
+	print("\n")
+
+	for i in 0 upto 6 'readReals'
+		print("{realText(try realById.get(i as Ids) otherwise Real.none)};")
+	end 'readReals'
+
+	print("\n")
+end 'capturesAndValues'
+
+function changedInPlace()
+	var w = Word.some(largestWord)
+	w.double()
+	print("{w.show()};")
+
+	match w 'payload'
+		some(mutates value) then set(value)
+		none then break
+	end 'payload'
+
+	print("{w.show()};")
+	replaced(w, with: Word.none)
+	print("{w.show()};")
+	w.double()
+	replaced(w, with: Word.some(14))
+	print("{w.show()};")
+
+	var r = Real.some(0.0)
+
+	match r 'real'
+		some(mutates value) then negated(value)
+		none then break
+	end 'real'
+
+	print("{realText(r)};")
+
+	var ws = words()
+
+	if ws.count() > 0 'first'
+		match ws.first() 'element'
+			some(mutates value) then value = 15
+			none then break
+		end 'element'
+	end 'first'
+
+	print("{(try ws.first() otherwise Word.none).show()}\n")
+end 'changedInPlace'
+
+function constants()
+	print("{constantWord.show()} {constantNone.show()};")
+
+	for w in constantWords 'words'
+		print("{w.show()};")
+	end 'words'
+
+	for l in constantLongs 'longs'
+		print("{longText(l)};")
+	end 'longs'
+
+	for r in constantReals 'reals'
+		print("{realText(r)};")
+	end 'reals'
+
+	print("{constantPair.0.show()} {longText(constantPair.1)};")
+	print("{constantSlot.word.show()} {realText(constantSlot.real)} {constantSlot.set}\n")
+end 'constants'
+
+function generics()
+	print("{maybeText(MaybeWhole.some(0))} {maybeText(MaybeWhole.some(largestWord))} {maybeText(MaybeWhole.none)};")
+	print("{maybeSignedText(MaybeSigned.some(i64.min))} {maybeSignedText(MaybeSigned.none)};")
+	print("{maybeFloatText(MaybeFloat.some(Math.fromBits(payloadNanBits)))} {maybeFloatText(MaybeFloat.none)};")
+	print("{maybePatternText(MaybePattern.some(largestWord as Pattern))} {maybePatternText(MaybePattern.none)}\n")
+
+	var kept = Maybes.create(0)
+	kept.push(MaybeWhole.some(16))
+	kept.push(MaybeWhole.none)
+
+	for m in kept 'kept'
+		print("{maybeText(m)};")
+	end 'kept'
+
+	print("{nestText(MaybeMaybe.some(MaybeWhole.some(17)))};{nestText(MaybeMaybe.some(MaybeWhole.none))};{nestText(MaybeMaybe.none)}\n")
+end 'generics'
+
+function main() returns ExitCode
+	localsAndResults()
+	elements()
+	fields()
+	capturesAndValues()
+	changedInPlace()
+	constants()
+	generics()
+	return 0
+end 'main'
+```
+```stdout
+0 some 0;1 some 0;4557430888798830399 some 0;18446744073709551615 some 0;none none 1;
+0 some 0;-9223372036854775808 some 0;9218868437227405312 some 0;9221120237041090851 some 0;4557430888798830399 some 0;none none 1;
+-9223372036854775808 some 1;0 some 1;9223372036854775807 some 1;none none 0;
+0 some 1;18446744073709551615 some 1;none none 0;
+0 -9223372036854775808 18446744073709551615 9221120237041090851 none -9223372036854775808 18446744073709551615 9221120237041090851 0 -9223372036854775808
+none
+none;18446744073709551615;4557430888798830399;1;5;
+8;18446744073709551615;6;1;5;none
+0;none;9218868437227405312;9221120237041090851;4557430888798830399;-9223372036854775808;
+5;3
+18446744073709551615 9221120237041090851 true
+2 none -9223372036854775808
+4557430888798830399 4612811918334230528 4557430888798830399
+11 12 4607182418800017408
+18446744073709551615 -9223372036854775808 none
+18446744073709551615 9221120237041090851;none none
+13 none
+0;1;4557430888798830399;18446744073709551615;none;
+0;-9223372036854775808;9218868437227405312;9221120237041090851;4557430888798830399;none;
+9223372036854775807;41;none;14;-9223372036854775808;15
+18446744073709551615 none;0;none;1;4557430888798830399;18446744073709551615;-9223372036854775808;none;-1;9223372036854775807;-9223372036854775808;none;4609434218613702656;7 none;9 none false
+0 18446744073709551615 none;-9223372036854775808 none;9221120237041090851 none;18446744073709551615 none
+16;none;some(17);some(none);none
+```
+```exitcode
+0
+```
+
+<!-- test: an-optional-number-of-a-word-crosses-to-another-green-thread -->
+Such a union goes to a coroutine and to a service and comes back, as an argument, a result, a message and its reply, is shared frozen and is changed by the iterations of a parallel loop, with every value and the empty case.
+```maxon
+typealias Whole = int(0 to u64.max)
+
+union Word
+	some(value Whole)
+	none
+end 'Word'
+
+union Real
+	none
+	some(value FullRangeFloat)
+end 'Real'
+
+typealias Words = Array with Word
+
+typealias Reals = Array with Real
+
+function wordText(w Word) returns String
+	return match w 'kind'
+		some(value) gives "{value}"
+		none gives "none"
+	end 'kind'
+end 'wordText'
+
+function realText(r Real) returns String
+	return match r 'kind'
+		some(value) gives "{Math.bitsOf(value)}"
+		none gives "none"
+	end 'kind'
+end 'realText'
+
+function words() returns Words
+	var made = Words.create(0)
+	made.push(Word.some(0))
+	made.push(Word.some(4557430888798830399))
+	made.push(Word.some(18446744073709551615))
+	made.push(Word.none)
+	return made
+end 'words'
+
+function reals() returns Reals
+	var made = Reals.create(0)
+	made.push(Real.some(-0.0))
+	made.push(Real.some(Math.fromBits(9218868437227405312)))
+	made.push(Real.some(Math.fromBits(9221120237041090851)))
+	made.push(Real.none)
+	return made
+end 'reals'
+
+function echo(consumes w Word, consumes r Real) returns (Word, Real)
+	print("")
+	return (w, r)
+end 'echo'
+
+service Keeper has stopPolicy Drain
+	var keptWord as Word
+	var keptReal as Real
+
+	static function create() returns Self
+		return Self{keptWord: Word.none, keptReal: Real.none}
+	end 'create'
+
+	export function put(mutates self, consumes w Word, consumes r Real)
+		keptWord = w
+		keptReal = r
+	end 'put'
+
+	export function word() returns Word
+		return keptWord.clone()
+	end 'word'
+
+	export function real() returns Real
+		return keptReal.clone()
+	end 'real'
+
+	export function swapped(mutates self, consumes w Word) returns Word
+		let held = keptWord.clone()
+		keptWord = w
+		return held
+	end 'swapped'
+end 'Keeper'
+
+function coroutines()
+	let ws = words()
+	let rs = reals()
+
+	for (i, w) in ws.enumerated() 'each'
+		let r = try rs.get(i) otherwise panic("a real")
+		let started = async echo(w.clone(), r: r.clone())
+		let (back, backReal) = await started
+		print("{wordText(back)} {realText(backReal)};")
+	end 'each'
+
+	print("\n")
+end 'coroutines'
+
+function messages()
+	let keeper = spawn Keeper.create()
+	let ws = words()
+	let rs = reals()
+
+	for (i, w) in ws.enumerated() 'each'
+		let r = try rs.get(i) otherwise panic("a real")
+		try keeper.put(w.clone(), r: r.clone()) otherwise panic("a send failed")
+		let back = try await keeper.word() otherwise panic("no word")
+		let backReal = try await keeper.real() otherwise panic("no real")
+		let before = try await keeper.swapped(Word.some(5)) otherwise panic("no held word")
+		let after = try await keeper.word() otherwise panic("no word")
+		print("{wordText(back)} {realText(backReal)} {wordText(before)} {wordText(after)};")
+	end 'each'
+
+	print("\n")
+	keeper.stop()
+end 'messages'
+
+function frozenValues()
+	let held = freeze(words())
+	let pair = freeze((Word.some(18446744073709551615), Real.some(-0.0)))
+
+	for i in 0 upto 4 'each'
+		print("{wordText(try held.get(i) otherwise Word.none)};")
+	end 'each'
+
+	print("{wordText(pair.0)} {realText(pair.1)}\n")
+end 'frozenValues'
+
+function halved(w Word) returns Word
+	return match w 'kind'
+		some(value) gives Word.some(value shr 1)
+		none gives Word.none
+	end 'kind'
+end 'halved'
+
+function parallelHalves()
+	var ws = words()
+
+	parallel w in ws 'each'
+		w = halved(w)
+	end 'each'
+
+	for w in ws 'halves'
+		print("{wordText(w)};")
+	end 'halves'
+
+	print("\n")
+end 'parallelHalves'
+
+function main() returns ExitCode
+	coroutines()
+	messages()
+	frozenValues()
+	parallelHalves()
+	return 0
+end 'main'
+```
+```stdout
+0 -9223372036854775808;4557430888798830399 9218868437227405312;18446744073709551615 9221120237041090851;none none;
+0 -9223372036854775808 0 5;4557430888798830399 9218868437227405312 4557430888798830399 5;18446744073709551615 9221120237041090851 18446744073709551615 5;none none none 5;
+0;4557430888798830399;18446744073709551615;none;18446744073709551615 -9223372036854775808
+0;2278715444399415199;9223372036854775807;none;
+```
+```exitcode
+0
+```
+
+<!-- test: error.an-optional-number-of-a-word-lent-from-a-field-is-to-be-read -->
+A method with a `let` receiver that returns a `borrowed` union held as two words lends it to be read, as it lends a `String`: what it gives cannot be changed. The caller changes the field itself, or the method is declared `mutates self`.
+```maxon
+typealias Number = int(0 to u64.max)
+
+union Slot
+	filled(n Number)
+	vacant
+
+	function bump(mutates self)
+		match self 'kind'
+			filled(mutates n) then n = 7
+			vacant then break
+		end 'kind'
+	end 'bump'
+end 'Slot'
+
+type Holder
+	export var slot as Slot
+
+	static function make() returns Self
+		return Self{slot: Slot.filled(1)}
+	end 'make'
+
+	function view() returns borrowed Slot
+		return slot
+	end 'view'
+end 'Holder'
+
+function main() returns ExitCode
+	var h = Holder.make()
+	h.view().bump()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2013: <fragment>:30:4: 'view' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 'self'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = view(...).clone()'
+```
+
+<!-- test: error.an-optional-number-of-a-word-lent-to-be-read-is-not-matched-to-be-changed -->
+A `match` that changes the payload changes what it matches, so what such a method gives is not matched with a `mutates` binding.
+```maxon
+typealias Number = int(0 to u64.max)
+
+union Slot
+	filled(n Number)
+	vacant
+end 'Slot'
+
+type Holder
+	export var slot as Slot
+
+	static function make() returns Self
+		return Self{slot: Slot.filled(1)}
+	end 'make'
+
+	function view() returns borrowed Slot
+		return slot
+	end 'view'
+end 'Holder'
+
+function main() returns ExitCode
+	var h = Holder.make()
+	match h.view() 'kind'
+		filled(mutates n) then n = 7
+		vacant then break
+	end 'kind'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2013: <fragment>:24:10: 'view' returns a borrowed place to be read, so what it gives cannot be lent to a 'mutates' binding, which changes its payload; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = view(...).clone()'
+```
+
+<!-- test: error.an-optional-number-of-a-word-lent-through-a-lent-record-is-to-be-read -->
+So it is where the record that lends it is itself lent by another.
+```maxon
+typealias Number = int(0 to u64.max)
+
+union Slot
+	filled(n Number)
+	vacant
+end 'Slot'
+
+type Holder
+	export var slot as Slot
+
+	static function make() returns Self
+		return Self{slot: Slot.filled(1)}
+	end 'make'
+
+	function view() returns borrowed Slot
+		return slot
+	end 'view'
+end 'Holder'
+
+type Outer
+	export var inner as Holder
+
+	static function make() returns Self
+		return Self{inner: Holder.make()}
+	end 'make'
+
+	function holder() returns borrowed Holder
+		return inner
+	end 'holder'
+end 'Outer'
+
+function clear(mutates slot Slot)
+	slot = Slot.vacant
+end 'clear'
+
+function main() returns ExitCode
+	var outer = Outer.make()
+	clear(outer.holder().view())
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2013: <fragment>:39:23: 'view' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 'slot'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = view(...).clone()'
+```
+
+<!-- test: an-optional-number-of-a-word-is-changed-in-its-field-or-lent-by-a-mutating-method -->
+The field is changed where it is, or a `mutates self` method lends it to be changed.
+```maxon
+typealias Number = int(0 to u64.max)
+
+union Slot
+	filled(n Number)
+	vacant
+
+	function bump(mutates self)
+		match self 'kind'
+			filled(mutates n) then n = 7
+			vacant then break
+		end 'kind'
+	end 'bump'
+
+	function text() returns String
+		return match self 'kind'
+			filled(n) gives "{n}"
+			vacant gives "vacant"
+		end 'kind'
+	end 'text'
+end 'Slot'
+
+type Holder
+	export var slot as Slot
+
+	static function make() returns Self
+		return Self{slot: Slot.filled(1)}
+	end 'make'
+
+	function view(mutates self) returns borrowed Slot
+		return slot
+	end 'view'
+end 'Holder'
+
+function main() returns ExitCode
+	var field = Holder.make()
+	field.slot.bump()
+	var lent = Holder.make()
+	lent.view().bump()
+	print("{field.slot.text()} {lent.slot.text()}\n")
+	return 0
+end 'main'
+```
+```stdout
+7 7
 ```
 ```exitcode
 0

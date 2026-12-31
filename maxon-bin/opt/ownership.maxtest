@@ -258,6 +258,17 @@ type OwnedFn
 		return result
 	end 'got'
 
+	// parts ends the first block of a function that owns a String (owning) in a branch on asked, a test of that String: the
+	// false way is b1, where the String is dropped if drops, and the true way b2, and both return.
+	function parts(mutates self, asked ir.Reg, drops bool)
+		let other = self.block()
+		let told = self.block()
+		self.fn.b.terminate(ir.blockOf(0), t: ir.newBranch(asked, ifTrue: told, ifFalse: other))
+		if drops then self.drop(other, r: self.old)
+		self.ret(other)
+		self.ret(told)
+	end 'parts'
+
 	// keepsDropping ends block, the function's last, with the drop of r, and holds the function to keep the rules.
 	function keepsDropping(mutates self, p ast.Project, block ir.BlockID, r ir.Reg, label String)
 		self.drop(block, r: r)
@@ -1037,19 +1048,12 @@ test 'a niche tells the empty case of a String from the one it holds'
 	var p = ir.irProject()
 	for lost in 0 upto 2 'shapes'
 		var b = OwnedFn.owning(p, kind: ir.IrKind.kindString)
-		let start = ir.blockOf(0)
-		let full = b.block()
-		let empty = b.block()
-		let text = b.old
 		let isEmpty = b.reg(ir.IrKind.kindScalar)
 		// The test of the niche has the shape of a negation, whose maker this module may call.
-		var asks = ir.newNot(isEmpty, src: text)
+		var asks = ir.newNot(isEmpty, src: b.old)
 		asks.op = ir.Opcode.opIsStrNiche
-		b.emit(start, x: asks)
-		b.fn.b.terminate(start, t: ir.newBranch(isEmpty, ifTrue: empty, ifFalse: full))
-		if lost == 0 then b.drop(full, r: text)
-		b.ret(full)
-		b.ret(empty)
+		b.emit(ir.blockOf(0), x: asks)
+		b.parts(isEmpty, drops: lost == 0)
 		if lost == 0 'kept'
 			b.keeps(p, label: "a niche")
 		end 'kept' else 'broken'
@@ -1057,6 +1061,31 @@ test 'a niche tells the empty case of a String from the one it holds'
 		end 'broken'
 	end 'shapes'
 end 'a niche tells the empty case of a String from the one it holds'
+
+test 'the second word of a String, where it is one that owns nothing, tells what it holds'
+	var p = ir.irProject()
+	// 8 is the word of a union held as a number and its first case, and 9 that of a String of one byte that it owns.
+	for (word, owns) in [(8 as ir.Word, false), (9 as ir.Word, true)] 'words'
+		for dropped in [true, false] 'arms'
+			var b = OwnedFn.owning(p, kind: ir.IrKind.kindString)
+			let start = ir.blockOf(0)
+			let read = b.reg(ir.IrKind.kindScalar)
+			b.emit(start, x: ir.newStrWord(read, src: b.old))
+			let marker = b.fn.konst(start, value: word)
+			let isTold = b.reg(ir.IrKind.kindScalar)
+			b.emit(start, x: ir.newCmp(isTold, op: ir.CmpOp.cmpEq, left: read, right: marker, unsigned: false))
+			b.parts(isTold, drops: dropped)
+			let label = "word {word}, dropped {dropped}"
+			if dropped and not owns 'kept'
+				b.keeps(p, label: label)
+				continue 'arms'
+			end 'kept'
+			var want = ["parameter word 0 is owned and never taken: the return of b2" if dropped else "parameter word 0 is owned and never taken: the return of b1"]
+			if not dropped and owns then want.push("parameter word 0 is owned and never taken: the return of b2")
+			b.breaks(p, label: label, want: want)
+		end 'arms'
+	end 'words'
+end 'the second word of a String, where it is one that owns nothing, tells what it holds'
 
 // laddered makes two values and leaves by three exits, one between the two and two after both, whose drops are one ladder: the
 // drop of the second runs into the drop of the first. Where short, the last exit enters the ladder past the second's.

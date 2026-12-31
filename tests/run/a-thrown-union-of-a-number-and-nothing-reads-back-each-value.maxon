@@ -1,5 +1,7 @@
 // A union of a number and an empty case is thrown with each value at the ends of its range, -1 and 0 among them, and with the empty
-// case, and the handler reads each back: from a call, through a caller that passes it on and from a parallel loop.
+// case, and the handler reads each back: from a call, through a caller that passes it on and from a parallel loop. So is one of a
+// number of a word, held as two words, whichever of its cases is declared first: such a one is thrown as it is made, and as a
+// call's result, a local, a clone, a parameter consumed, what an exchange gives and a clone of an element.
 typealias Signed32 = int(i32.min to i32.max)
 
 typealias ToZero = int(i32.min to 0)
@@ -17,6 +19,32 @@ typealias Level = float32(-1.0 to 1.0)
 typealias Pick = int(0 to 3)
 
 typealias Picks = Array with Pick
+
+typealias Unsigned = int(0 to u64.max)
+
+typealias Signed = int(i64.min to i64.max)
+
+typealias Pattern = bits(64)
+
+union Big implements Error
+	some(value Unsigned)
+	none
+end 'Big'
+
+union Least implements Error
+	none
+	some(value Signed)
+end 'Least'
+
+union Floating implements Error
+	some(value FullRangeFloat)
+	none
+end 'Floating'
+
+union Raw implements Error
+	none
+	some(value Pattern)
+end 'Raw'
 
 union Low implements Error
 	some(value ToZero)
@@ -117,6 +145,180 @@ end 'status'
 function relay(pick Pick) throws Low
 	try low(pick)
 end 'relay'
+
+function big(pick Pick) throws Big
+	if pick == 0 then throw Big.some(0)
+	if pick == 1 then throw Big.some(4557430888798830399)
+	if pick == 2 then throw Big.some(18446744073709551615)
+	throw Big.none
+end 'big'
+
+function least(pick Pick) throws Least
+	if pick == 0 then throw Least.some(i64.min)
+	if pick == 1 then throw Least.some(-1)
+	if pick == 2 then throw Least.some(i64.max)
+	throw Least.none
+end 'least'
+
+function floating(pick Pick) throws Floating
+	// -0.0, infinity and a NaN whose payload is not the quiet one's.
+	if pick == 0 then throw Floating.some(-0.0)
+	if pick == 1 then throw Floating.some(Math.fromBits(9218868437227405312))
+	if pick == 2 then throw Floating.some(Math.fromBits(9221120237041090851))
+	throw Floating.none
+end 'floating'
+
+function raw(pick Pick) throws Raw
+	if pick == 0 then throw Raw.some(0)
+	if pick == 1 then throw Raw.some(1)
+	if pick == 2 then throw Raw.some(18446744073709551615)
+	throw Raw.none
+end 'raw'
+
+function relayBig(pick Pick) throws Big
+	try big(pick)
+end 'relayBig'
+
+function madeBig(pick Pick) returns Big
+	if pick == 0 then return Big.some(0)
+	if pick == 1 then return Big.some(4557430888798830399)
+	if pick == 2 then return Big.some(18446744073709551615)
+	return Big.none
+end 'madeBig'
+
+function madeLeast(pick Pick) returns Least
+	if pick == 0 then return Least.some(i64.min)
+	if pick == 1 then return Least.some(-1)
+	if pick == 2 then return Least.some(i64.max)
+	return Least.none
+end 'madeLeast'
+
+function thrownResult(pick Pick) throws Big
+	throw madeBig(pick)
+end 'thrownResult'
+
+function thrownLocal(pick Pick) throws Big
+	let made = madeBig(pick)
+	throw made
+end 'thrownLocal'
+
+function thrownClone(pick Pick) throws Big
+	let made = madeBig(pick)
+	throw made.clone()
+end 'thrownClone'
+
+function thrownConsumed(consumes made Big) throws Big
+	throw made
+end 'thrownConsumed'
+
+function thrownExchanged(pick Pick) throws Big
+	var held = madeBig(pick)
+	throw exchange(held, value: Big.none)
+end 'thrownExchanged'
+
+function thrownElement(pick Pick) throws Big
+	let made = [madeBig(pick), Big.none]
+	for one in made 'first'
+		throw one.clone()
+	end 'first'
+end 'thrownElement'
+
+function thrownLeast(pick Pick) throws Least
+	throw madeLeast(pick)
+end 'thrownLeast'
+
+function wideFromValues()
+	for i in 0 upto 4 'values'
+		let pick = i as Pick
+		try thrownResult(pick) otherwise (e) 'result'
+			print("{bigText(e)};")
+		end 'result'
+		try thrownLocal(pick) otherwise (e) 'local'
+			print("{bigText(e)};")
+		end 'local'
+		try thrownClone(pick) otherwise (e) 'clone'
+			print("{bigText(e)};")
+		end 'clone'
+		try thrownConsumed(madeBig(pick)) otherwise (e) 'consumed'
+			print("{bigText(e)};")
+		end 'consumed'
+		try thrownExchanged(pick) otherwise (e) 'exchanged'
+			print("{bigText(e)};")
+		end 'exchanged'
+		try thrownElement(pick) otherwise (e) 'element'
+			print("{bigText(e)};")
+		end 'element'
+		try thrownLeast(pick) otherwise (e) 'least'
+			print("{leastText(e)};")
+		end 'least'
+		print("\n")
+	end 'values'
+end 'wideFromValues'
+
+function bigText(e Big) returns String
+	return match e 'kind'
+		some(value) gives "{value}"
+		none gives "none"
+	end 'kind'
+end 'bigText'
+
+function leastText(e Least) returns String
+	return match e 'kind'
+		some(value) gives "{value}"
+		none gives "none"
+	end 'kind'
+end 'leastText'
+
+function floatingText(e Floating) returns String
+	return match e 'kind'
+		some(value) gives "{Math.bitsOf(value)}"
+		none gives "none"
+	end 'kind'
+end 'floatingText'
+
+function rawText(e Raw) returns String
+	return match e 'kind'
+		some(value) gives "{value}"
+		none gives "none"
+	end 'kind'
+end 'rawText'
+
+function wideFromCalls()
+	for i in 0 upto 4 'calls'
+		let pick = i as Pick
+		try big(pick) otherwise (e) 'big'
+			print("{bigText(e)};")
+		end 'big'
+		try least(pick) otherwise (e) 'least'
+			print("{leastText(e)};")
+		end 'least'
+		try floating(pick) otherwise (e) 'floating'
+			print("{floatingText(e)};")
+		end 'floating'
+		try raw(pick) otherwise (e) 'raw'
+			print("{rawText(e)};")
+		end 'raw'
+		try relayBig(pick) otherwise (e) 'relayed'
+			print("{bigText(e)};")
+		end 'relayed'
+		print("\n")
+	end 'calls'
+end 'wideFromCalls'
+
+function loopedBig(picks Picks) throws Big
+	parallel pick in picks 'each'
+		try big(pick)
+	end 'each'
+end 'loopedBig'
+
+function wideFromLoops()
+	for i in 0 upto 4 'loops'
+		try loopedBig([i as Pick]) otherwise (e) 'looped'
+			print("{bigText(e)};")
+		end 'looped'
+	end 'loops'
+	print("\n")
+end 'wideFromLoops'
 
 function lowText(e Low) returns String
 	return match e 'kind'
@@ -233,6 +435,9 @@ function main() returns ExitCode
 	fromCalls()
 	passedOn()
 	fromLoops()
+	wideFromCalls()
+	wideFromLoops()
+	wideFromValues()
 	return 0
 end 'main'
 
@@ -242,3 +447,12 @@ end 'main'
 //> none;none;none;none;none;none;none;none;
 //> -1;0;-2147483648;none;
 //> -1;0;-2147483648;none;
+//> 0;-9223372036854775808;-9223372036854775808;0;0;
+//> 4557430888798830399;-1;9218868437227405312;1;4557430888798830399;
+//> 18446744073709551615;9223372036854775807;9221120237041090851;18446744073709551615;18446744073709551615;
+//> none;none;none;none;none;
+//> 0;4557430888798830399;18446744073709551615;none;
+//> 0;0;0;0;0;0;-9223372036854775808;
+//> 4557430888798830399;4557430888798830399;4557430888798830399;4557430888798830399;4557430888798830399;4557430888798830399;-1;
+//> 18446744073709551615;18446744073709551615;18446744073709551615;18446744073709551615;18446744073709551615;18446744073709551615;9223372036854775807;
+//> none;none;none;none;none;none;none;

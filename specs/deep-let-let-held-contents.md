@@ -305,6 +305,7 @@ typealias StepArray = Array with Step
 union Step
 	move(distance Integer)
 	stop
+	wait
 end 'Step'
 
 type Route
@@ -337,6 +338,7 @@ typealias StepArray = Array with Step
 union Step
 	move(distance Integer)
 	stop
+	wait
 end 'Step'
 
 type Route

@@ -66,7 +66,7 @@ type Executor implements ir.InstrVisitor, ir.TermVisitor
 	end 'visitStoreField'
 
 	function visitFieldAddr(mutates self, f ir.IrFunction, x ir.Instr)
-		try execFieldAddr(vm, x: x) otherwise ignore
+		try execFieldAddr(vm, f: f, x: x) otherwise ignore
 	end 'visitFieldAddr'
 
 	function visitLoadAt(mutates self, f ir.IrFunction, x ir.Instr)
@@ -423,10 +423,13 @@ type Executor implements ir.InstrVisitor, ir.TermVisitor
 		panic("interp: a buffer, which only the native optimizer makes")
 	end 'visitBuffer'
 
-	// A strptr is the runtime source's but for the test of an element read, which is whether the slot holds a String: the
-	// interpreter's address of a String is 1 when the register holds one, and 0 when it holds nothing, as an empty slot is.
+	// A strptr gives the number of a pair. Any other is the runtime source's but for the test of an element read, which is
+	// whether the slot holds a String: the interpreter's address of a String is 1 when the register holds one, and 0 when it
+	// holds nothing, as an empty slot is.
 	function visitStrPtr(mutates self, f ir.IrFunction, x ir.Instr)
-		let held = 0 as ir.Word if vm.ref(ir.strPtrSrc(x)) == 0 else 1 as ir.Word
+		let o = vm.ref(ir.strPtrSrc(x))
+		var held = 0 as ir.Word if o == 0 else 1 as ir.Word
+		if vm.h.isPair(o) then held = ir.wordOfBits(vm.h.oDataAt(o))
 		vm.setNum(x.dst, n: held)
 	end 'visitStrPtr'
 
@@ -434,10 +437,13 @@ type Executor implements ir.InstrVisitor, ir.TermVisitor
 		panic("interp: strbytes is the runtime source's, which the interpreter never runs")
 	end 'visitStrBytes'
 
-	// A strword is the runtime source's but for the test of an element read too, which ors it with the strptr: the
-	// interpreter's word of a String is 0, so the strptr says.
+	// A strword gives the word of a pair. Any other is the runtime source's but for the test of an element read too, which
+	// ors it with the strptr: the interpreter's word of a String is 0, so the strptr says.
 	function visitStrWord(mutates self, f ir.IrFunction, x ir.Instr)
-		vm.setNum(x.dst, n: 0 as ir.Word)
+		let o = vm.ref(ir.strWordSrc(x))
+		var word = 0 as ir.Word
+		if vm.h.isPair(o) then word = ir.wordOfBits(vm.h.oSizeAt(o))
+		vm.setNum(x.dst, n: word)
 	end 'visitStrWord'
 
 	// A convert is the runtime source's and its tests': what the register holds is the same as a number and as an address.
@@ -446,8 +452,10 @@ type Executor implements ir.InstrVisitor, ir.TermVisitor
 		vm.setWordsAt(vm.regAt(x.dst), n: vm.regNAt(from), w: vm.regRAt(from), lent: vm.regLentAt(from))
 	end 'visitConvert'
 
+	// A strmake of the program's makes a pair: that of the runtime's source makes a String, which the interpreter never runs.
 	function visitStrMake(mutates self, f ir.IrFunction, x ir.Instr)
-		panic("interp: strmake is the runtime source's, which the interpreter never runs")
+		let o = vm.h.newPair(vm.num(ir.strMakeBytes(x)), word: vm.num(ir.strMakeWord(x)), site: vm.site())
+		vm.setRef(x.dst, o: o)
 	end 'visitStrMake'
 
 	// The String niche is the object of kindNone, which no String is.

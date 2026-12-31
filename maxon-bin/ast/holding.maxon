@@ -30,16 +30,18 @@ end 'Niche'
 // with the case's index beside it where its layout has no spare pattern (CaseImage); where that one payload is
 // a managed word whose 0 no value of it is (nicheOf), the payload's address, with 0 standing for the other case; or,
 // where that one payload is held as a String's two words, those words, with the String niche standing for the other
-// case; or, where every case carries nothing or one box's address (taggedPayload), one tagged word: the case's key,
+// case; where that one payload is a number of a word with no niche (isWordNumber), a String's two words that own nothing,
+// the number and then the case's word (ir.pairCaseWord), the number 0 in the other case; or, where every case carries nothing or one box's address (taggedPayload), one tagged word: the case's key,
 // its index plus 1, alone for a case that carries nothing and added to its payload's address otherwise, which the
-// address's low bits leave room for. The two word forms hold nothing to drop, the null and the String form drop as
-// their payload and the tagged form as its case's payload.
+// address's low bits leave room for. The two word forms and the pair hold nothing to drop, the null and the String form
+// drop as their payload and the tagged form as its case's payload.
 export enum UnionForm
 	unionBoxed
 	unionCases
 	unionNiche
 	unionNull
 	unionString
+	unionPair
 	unionTagged
 end 'UnionForm'
 
@@ -156,7 +158,8 @@ export function valueForm(tt TypeSlot, reads TypeTable, t TypeID, within TypeID 
 		return match unionForm(tt, reads: reads, t: t, within: within) 'form'
 			unionCases or
 			unionNiche gives ValueForm.formScalar
-			unionString gives ValueForm.formString
+			unionString or
+			unionPair gives ValueForm.formString
 			unionBoxed or
 			unionNull gives ValueForm.formManaged
 			unionTagged gives ValueForm.formTagged
@@ -199,6 +202,7 @@ export function heldAsBox(tt TypeSlot, reads TypeTable, t TypeID) returns bool
 		unionNiche or
 		unionNull or
 		unionString or
+		unionPair or
 		unionTagged gives false
 	end 'form'
 end 'heldAsBox'
@@ -213,6 +217,7 @@ export function heldAsPayload(tt TypeSlot, reads TypeTable, t TypeID) returns bo
 		unionString gives true
 		unionBoxed or
 		unionCases or
+		unionPair or
 		unionTagged gives false
 	end 'form'
 end 'heldAsPayload'
@@ -226,7 +231,8 @@ export function heldAsTagged(tt TypeSlot, reads TypeTable, t TypeID) returns boo
 		unionCases or
 		unionNiche or
 		unionNull or
-		unionString gives false
+		unionString or
+		unionPair gives false
 	end 'form'
 end 'heldAsTagged'
 
@@ -413,9 +419,33 @@ export function unionForm(tt TypeSlot, reads TypeTable, t TypeID, within TypeID 
 		nicheBool or
 		nicheHigh gives UnionForm.unionNiche
 		nicheString gives UnionForm.unionString
-		nicheNone gives UnionForm.unionBoxed
+		nicheNone gives UnionForm.unionPair if isWordNumber(tt, reads: reads, t: carried) else UnionForm.unionBoxed
 	end 'niche'
 end 'unionForm'
+
+// isWordNumber is whether a payload of the type t, which has no niche, is a number of a word: an integer or bits(N) of 8
+// bytes, or a float. A handle of the runtime's is none, nor a view, whose words are several, nor a union or a type
+// parameter, which have no niche whatever they hold.
+function isWordNumber(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	let kind = typeKind(tt, reads: reads, t: t)
+	if kind == TypeKind.unionTy or kind == TypeKind.typeParam or kind == TypeKind.builtinView then return false
+	return match scalarKind(tt, reads: reads, t: t) 'kind'
+		integer or
+		pattern or
+		real gives true
+		handle or
+		vector gives false
+		boolean or
+		ordinal or
+		real32 or
+		reference or
+		tagged or
+		text or
+		parts or
+		cases or
+		opaque gives panic("ast: {typeName(tt, reads: reads, t: t)}, which has no niche, is a scalar that has one")
+	end 'kind'
+end 'isWordNumber'
 
 // nicheCases is how many cases a union held as its one payload's value has: the case that carries it and the case its
 // niche stands for.

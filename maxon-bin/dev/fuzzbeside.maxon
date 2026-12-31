@@ -24,6 +24,20 @@ enum BesideProgram
 	ranged = "-ranged"
 	consumed = "-consumed"
 
+	// flagValue is what --beside= names it by.
+	function flagValue() returns String
+		return self.rawValue.sliceBytes(1, endPos: self.rawValue.byteLength()).clone()
+	end 'flagValue'
+
+	// laneNames are the names of its lanes, for a message.
+	function laneNames() returns String
+		var names = ast.StringList.create(0)
+		for lane in self.lanes() 'lanes'
+			names.push(lane.name)
+		end 'lanes'
+		return names.joined(separator: " or ")
+	end 'laneNames'
+
 	// lanes are the lanes whose seeds have it.
 	function lanes() returns FuzzLanes
 		return match self 'program'
@@ -160,6 +174,44 @@ enum BesideProgram
 	end 'fixedByLint'
 end 'BesideProgram'
 
+// BesideChoice is what a seed of a run judges: the program of its lane with those beside it, or, as --beside= names one, the
+// program of that kind alone, which is then counted as the seed's.
+union BesideChoice
+	withTheLane
+	alone(program BesideProgram)
+
+	function program() returns BesideProgram throws driver.Miss
+		return match self 'choice'
+			withTheLane throws driver.Miss.notFound
+			alone(program) gives program
+		end 'choice'
+	end 'program'
+
+	function isAlone() returns bool
+		return match self 'choice'
+			withTheLane gives false
+			alone(_) gives true
+		end 'choice'
+	end 'isAlone'
+end 'BesideChoice'
+
+// besideOfFlag is the program that --beside= names.
+function besideOfFlag(value String) returns BesideProgram throws driver.Miss
+	for beside in BesideProgram.allCases 'programs'
+		if beside.flagValue() == value then return beside
+	end 'programs'
+	throw driver.Miss.notFound
+end 'besideOfFlag'
+
+// besideFlagValues are what --beside= takes.
+function besideFlagValues() returns String
+	var values = ast.StringList.create(0)
+	for beside in BesideProgram.allCases 'programs'
+		values.push(beside.flagValue())
+	end 'programs'
+	return values.joined(separator: ", ")
+end 'besideFlagValues'
+
 // FormJudge is who judges a program that a seed has beside its main one: the judge of its lane, which knows its form, or judgeBeside.
 union FormJudge
 	ofLane
@@ -283,8 +335,8 @@ function judgeBesides(mutates options FuzzOptions, seed Count, others FormProgra
 	end 'beside'
 end 'judgeBesides'
 
-// judgeBeside judges a program that stands beside a seed's main one. It is no program of the run's counts, and its check pays no
-// comparison that is owed (InterpreterChecks).
+// judgeBeside judges a program that stands beside a seed's main one. It is a program of the run's counts only where --beside=
+// has the seed judge it alone, and its check pays no comparison that is owed (InterpreterChecks).
 function judgeBeside(mutates options FuzzOptions, seed Count, program dev.fuzz.GeneratedProgram, beside BesideProgram, libraries driver.FixLibraries, shared driver.SharedRuntime, mutates tally FuzzTally) throws ast.OutputRefusal
 	options.interpreter.judgesBeside()
 	let judged = judgedBeside(options, program: program.clone(), beside: beside, libraries: libraries)
@@ -293,6 +345,7 @@ function judgeBeside(mutates options FuzzOptions, seed Count, program dev.fuzz.G
 		fail(tally, options: options, seed: seed, message: "a program {beside.told()}: {fault.message()}")
 		return
 	end 'refused'
+	if options.beside.isAlone() then tally.countClean(outcome)
 	if beside.fixedByLint() 'fixed'
 		try lintFixFault(options, program: judged.program, beside: beside, first: outcome, libraries: libraries, tally: tally) otherwise (fault) 'unfixed'
 			fail(tally, options: options, seed: seed, message: "a program {beside.told()}: {fault.message()}")
@@ -300,6 +353,5 @@ function judgeBeside(mutates options FuzzOptions, seed Count, program dev.fuzz.G
 		end 'unfixed'
 	end 'fixed'
 	if not options.native or beside.fixedByLint() then return
-	let check = try compareNative(shared, program: judged.program, lane: options.lane, outcome: outcome, pins: options.pins, twin: options.debugTwin, tally: tally, moves: options.movesOf(seed))
-	if check.mismatch != "" then fail(tally, options: options, seed: seed, message: "a program {beside.told()}: the executable and the interpreter differ: {check.mismatch}")
+	try judgeExecutable(options, seed: seed, program: judged.program, outcome: outcome, shared: shared, told: "a program {beside.told()}: ", counted: options.beside.isAlone(), tally: tally)
 end 'judgeBeside'

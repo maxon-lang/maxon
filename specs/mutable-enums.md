@@ -203,6 +203,7 @@ typealias Integer = int(i64.min to i64.max)
 union Settle
 	moved
 	someMoved(count Integer)
+	unmoved
 end 'Settle'
 
 type Holder
@@ -251,6 +252,7 @@ typealias Integer = int(i64.min to i64.max)
 union Settle
 	moved
 	someMoved(count Integer)
+	unmoved
 end 'Settle'
 
 type Holder
@@ -299,6 +301,7 @@ typealias Integer = int(i64.min to i64.max)
 union Settle
 	moved
 	someMoved(count Integer)
+	unmoved
 end 'Settle'
 
 type Holder
@@ -348,6 +351,7 @@ typealias Integer = int(i64.min to i64.max)
 union Settle
 	moved
 	someMoved(count Integer)
+	unmoved
 end 'Settle'
 
 typealias SettleArray = Array with Settle

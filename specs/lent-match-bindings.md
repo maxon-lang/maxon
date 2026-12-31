@@ -585,6 +585,45 @@ typealias Word = int(i64.min to i64.max)
 union Held
 	some(value Word)
 	nothing
+	unset
+end 'Held'
+
+type Holder
+	var held as Held
+
+	static function make() returns Self
+		return Self{held: Held.some(417)}
+	end 'make'
+
+	function lent(mutates self) returns borrowed Word
+		match held 'held'
+			some(mutates v) then return v
+			nothing then panic("nothing")
+			unset then panic("unset")
+		end 'held'
+	end 'lent'
+end 'Holder'
+
+function main() returns ExitCode
+	var holder = Holder.make()
+	print("{holder.lent()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3926: specs/lent-match-bindings/error.a-scalar-payload-of-a-boxed-union-is-lent-to-be-changed.maxon:19:32: 'lent' lends a place to be changed, and 'v' is the whole payload, of the type 'Word', which is lent so only where that type is held in place and names no type parameter; lend a field or an element of it, where it has one, or take 'self' as a let and drop 'mutates' to lend it to be read, or declare 'returns T' to give a value
+```
+
+<!-- test: error.the-number-of-a-union-held-as-two-words-is-lent-to-be-changed -->
+### The number of a union held as two words, itself lent to be changed
+It is a scalar, which is not held in place.
+
+```maxon
+typealias Word = int(i64.min to i64.max)
+
+union Held
+	some(value Word)
+	nothing
 end 'Held'
 
 type Holder
@@ -609,7 +648,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/lent-match-bindings/error.a-scalar-payload-of-a-boxed-union-is-lent-to-be-changed.maxon:18:32: 'lent' lends a place to be changed, and 'v' is the whole payload, of the type 'Word', which is lent so only where that type is held in place and names no type parameter; lend a field or an element of it, where it has one, or take 'self' as a let and drop 'mutates' to lend it to be read, or declare 'returns T' to give a value
+error E3926: specs/lent-match-bindings/error.the-number-of-a-union-held-as-two-words-is-lent-to-be-changed.maxon:18:32: 'lent' lends a place to be changed, and 'v' is the whole payload, of the type 'Word', which is lent so only where that type is held in place and names no type parameter; lend a field or an element of it, where it has one, or take 'self' as a let and drop 'mutates' to lend it to be read, or declare 'returns T' to give a value
 ```
 
 <!-- test: error.a-generic-payload-itself-is-lent-to-be-changed -->

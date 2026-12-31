@@ -65,6 +65,12 @@ each. A credit here is Maxon's thanks, and not an endorsement of Maxon by the pr
   expects among them. It looks each name up from the first library on, as lld does, and leaves out a COMDAT section that
   nothing refers to, as lld and `link` do with `/OPT:REF`. Its table of the addresses that code reads has one word for each
   target, as lld's has.
+- **Union representation (niche, image, pair, tagged word).** That a pattern which no value of a payload has stands for the
+  case without one follows Rust's [layout of enums](https://doc.rust-lang.org/nightly/nightly-rustc/rustc_abi/index.html).
+  So does holding a number that has no such pattern as a scalar pair, two words in two registers and no box
+  ([Representation](LANGUAGE_REFERENCE.md#representation)), with Go's
+  [register ABI](https://github.com/golang/go/blob/master/src/cmd/compile/abi-internal.md), which passes a struct field by
+  field, beside it.
 - **SSA form.** The compiler builds it by the method of
   [Cytron, Ferrante, Rosen, Wegman and Zadeck](https://www.cs.utexas.edu/~pingali/CS380C/2007fa/papers/ssa.pdf) (1991), and finds
   dominators with

@@ -131,6 +131,8 @@ enum NarrowWay
 	started
 	// a union's payload written through a match
 	matched
+	// a union thrown by a function that it is given to, and read by the handler
+	thrown
 	// the whole value that holds it is replaced
 	replaced
 	// a copy is written, or the elements of an array move, swap or sort
@@ -147,7 +149,7 @@ enum NarrowWay
 			copied gives true
 			kept or
 			cast or
-			reckoned gives part.isInteger()
+			reckoned gives part.isConverted()
 			lent or
 			awaited or
 			closed or
@@ -156,7 +158,8 @@ enum NarrowWay
 			started or
 			walked or
 			swept gives part.isScalar()
-			matched gives part.form() == NarrowForm.maybe
+			matched or
+			thrown gives part.form() == NarrowForm.maybe
 		end 'way'
 	end 'takes'
 
@@ -171,7 +174,8 @@ enum NarrowWay
 			reckoned or
 			captured or
 			started or
-			matched gives true
+			matched or
+			thrown gives true
 			cast gives not (holder.isArray() and element.isScalar())
 			replaced gives element.holdsRecord() or holder == NarrowHolder.payload
 			copied gives holder != NarrowHolder.payload
@@ -341,11 +345,12 @@ type NarrowGen
 	var drawnTypes as NarrowTypes
 	var drawnHolders as NarrowHolderList
 	var drawnCopies as NarrowCopies
+	var drawnThrows as NarrowThrows
 	// drawnDefaults are the records that coroutines take as lazy defaults.
 	var drawnDefaults as NarrowShapes
 
 	static function new(seed Count) returns NarrowGen
-		return NarrowGen{rng: Rand.new((seed mod maxWord) + narrowSeedOffset), records: NarrowRecords.create(0), declared: StringList.create(0), declarations: StringList.create(0), functions: StringList.create(0), runs: StringList.create(0), ways: NarrowWays.create(0), dealt: 0, numbers: 0, drawnWays: NarrowWays.create(0), drawnShapes: NarrowShapes.create(0), drawnTypes: NarrowTypes.create(0), drawnHolders: NarrowHolderList.create(0), drawnCopies: NarrowCopies.create(0), drawnDefaults: NarrowShapes.create(0)}
+		return NarrowGen{rng: Rand.new((seed mod maxWord) + narrowSeedOffset), records: NarrowRecords.create(0), declared: StringList.create(0), declarations: StringList.create(0), functions: StringList.create(0), runs: StringList.create(0), ways: NarrowWays.create(0), dealt: 0, numbers: 0, drawnWays: NarrowWays.create(0), drawnShapes: NarrowShapes.create(0), drawnTypes: NarrowTypes.create(0), drawnHolders: NarrowHolderList.create(0), drawnCopies: NarrowCopies.create(0), drawnThrows: NarrowThrows.create(0), drawnDefaults: NarrowShapes.create(0)}
 	end 'new'
 
 	function number(mutates self) returns Count
@@ -409,7 +414,7 @@ type NarrowGen
 			mixed then parts.append([self.narrowField(), self.wideField(), self.narrowField(), self.wideField(), self.narrowField()])
 			texted then parts.append([self.narrowField(), NarrowPart.text, self.narrowField()])
 			listed then parts.append([self.narrowField(), NarrowPart.listed(self.drawnType(NarrowUse.number)), self.narrowField()])
-			optional then parts.append([self.narrowField(), NarrowPart.maybe(NarrowType.byte), self.narrowField(), NarrowPart.maybe(NarrowType.spare), self.narrowField(), NarrowPart.maybe(self.drawnType(NarrowUse.ofWidth(NarrowWidth.four)))])
+			optional then parts.append([self.narrowField(), NarrowPart.maybe(NarrowType.byte), self.narrowField(), NarrowPart.maybe(NarrowType.spare), self.narrowField(), NarrowPart.maybe(self.drawnType(NarrowUse.ofWidth(NarrowWidth.four))), NarrowPart.maybe(self.drawnType(NarrowUse.ofWidth(NarrowWidth.eight)))])
 			nesting then parts.append([self.narrowField(), NarrowPart.record(NarrowShape.three), self.narrowField(), NarrowPart.record(NarrowShape.twelve), self.narrowField()])
 		end 'shape'
 		return parts
@@ -507,13 +512,13 @@ type NarrowGen
 		let name = "NarrowMaybe_{kind.name}"
 		if not self.claim(name) then return name
 		let of = self.typeNamed(kind)
-		self.declareUnion(name, cases: ["some(v {of})", "none"], shown: "narrowMaybeShown_{kind.name}", arms: ["some(v) {kwGives} \"some {braced("v")}\"", "none {kwGives} \"none\""])
+		self.declareUnion(name, header: "{kwUnion} {name} {kwImplements} Error", cases: ["some(v {of})", "none"], shown: "narrowMaybeShown_{kind.name}", arms: ["some(v) {kwGives} \"some {braced("v")}\"", "none {kwGives} \"none\""])
 		return name
 	end 'maybeName'
 
 	// declareUnion declares a union and the function that shows a value of it, whose arms are those given.
-	function declareUnion(mutates self, name String, cases StringList, shown String, arms StringList)
-		self.declare(block("{kwUnion} {name}", label: name, body: cases))
+	function declareUnion(mutates self, name String, header String, cases StringList, shown String, arms StringList)
+		self.declare(block(header, label: name, body: cases))
 		self.declare(block("{kwFunction} {shown}(u {name}) {kwReturns} String", label: shown, body: block("{kwReturn} {kwMatch} u 'u'", label: "u", body: arms)))
 	end 'declareUnion'
 
@@ -815,7 +820,7 @@ type NarrowGen
 			fields.push("{binding} {self.typeNamed(kind)}")
 			h.leaves.push(NarrowLeaf.make("{i}", part: NarrowPart.number(kind)))
 		end 'fields'
-		self.declareUnion(carry, cases: ["held({fields.joined(separator: ", ")})", "empty"], shown: "narrowCarried{h.name}", arms: ["held(a, b, c) {kwGives} \"{braced("a")} {braced("b")} {braced("c")}\"", "empty {kwGives} \"empty\""])
+		self.declareUnion(carry, header: "{kwUnion} {carry}", cases: ["held({fields.joined(separator: ", ")})", "empty"], shown: "narrowCarried{h.name}", arms: ["held(a, b, c) {kwGives} \"{braced("a")} {braced("b")} {braced("c")}\"", "empty {kwGives} \"empty\""])
 		h.rows.push(self.drawnRow(h.leaves))
 		h.lines.push("{kwVar} {h.name} = {self.carried(h)}")
 	end 'holdPayload'
@@ -960,6 +965,7 @@ type NarrowGen
 			captured then self.captured(h)
 			started then self.started(h)
 			matched then self.matched(h)
+			thrown then self.thrown(h)
 			replaced then self.replaced(h)
 			copied then self.copied(h)
 			walked then self.looped(h, way: way)
@@ -1104,6 +1110,20 @@ type NarrowGen
 		body.append(heldToLine(wanted, shown: [printedText(shown)]))
 		self.place(h, t: t.unguarded(), body: body)
 	end 'reckoned'
+
+	// thrown gives a union to a function that throws it, and prints what the handler reads.
+	function thrown(mutates self, mutates h NarrowHolding)
+		let t = self.target(h, way: NarrowWay.thrown)
+		let kind = t.part.scalarType()
+		let of = self.maybeName(kind)
+		let form = try NarrowThrow.allCases.get(self.rng.pick(NarrowThrow.allCases.count())) otherwise panic("fuzz: a throw past the last")
+		if not self.drawnThrows.contains(form) then self.drawnThrows.push(form)
+		if self.claim(form.calledOf(kind)) then self.declare(form.declared(kind, of: of))
+		let n = self.number()
+		let wanted = self.shownHeld(t.part, held: narrowHeldAt(h.rowAt(t.row), at: t.leaf))
+		let handler = heldToLine(wanted, shown: [printedText(braced("narrowMaybeShown_{kind.name}(e{n})"))])
+		self.place(h, t: t.unguarded(), body: block("{kwTry} {form.called(kind, read: t.read)} {kwOtherwise} (e{n}) 'k{n}'", label: "k{n}", body: handler))
+	end 'thrown'
 
 	// captured holds a copy of the part, or of the whole element, in a closure, writes the part and calls the closure.
 	function captured(mutates self, mutates h NarrowHolding)
@@ -1473,7 +1493,8 @@ type NarrowGen
 		var out = StringList.create(0)
 		for kind in NarrowType.allCases 'types'
 			if kind == NarrowType.flag then continue 'types'
-			out.push("{kwTypealias} {kind.typeName()} = int({kind.lowest()} {kwTo} {kind.highest()})")
+			let base = "float" if kind == NarrowType.real else "int"
+			out.push("{kwTypealias} {kind.typeName()} = {base}({kind.written(kind.lowest())} {kwTo} {kind.written(kind.highest())})")
 			out.push("")
 		end 'types'
 		out.append(["{kwTypealias} NarrowWhole = int(i64.min {kwTo} i64.max)", "", "{kwTypealias} NarrowTexts = Array {kwWith} String", "", "{kwTypealias} NarrowDoes = {kwFunction}() {kwMutates} {kwCaptures}", ""])

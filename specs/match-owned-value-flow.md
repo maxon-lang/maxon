@@ -46,11 +46,13 @@ typealias Integer = int(i64.min to i64.max)
 union Num
 	zero
 	val(n Integer)
+	other
 end 'Num'
 
 function main() returns ExitCode
 	match Num.val(5) 'check'
 		zero then return 0
+		other then return 1
 		val(n) then return try n as ExitCode otherwise panic("out of range")
 	end 'check'
 end 'main'
@@ -68,12 +70,14 @@ typealias Integer = int(i64.min to i64.max)
 union Num
 	zero
 	val(n Integer)
+	other
 end 'Num'
 
 function main() returns ExitCode
 	match Num.val(5) 'check'
 		val(n) then return try n as ExitCode otherwise panic("out of range")
 		zero then return 0
+		other then return 1
 	end 'check'
 end 'main'
 ```
@@ -128,6 +132,7 @@ typealias Integer = int(i64.min to i64.max)
 union Num
 	zero
 	val(n Integer)
+	other
 end 'Num'
 
 function main() returns ExitCode
@@ -135,6 +140,7 @@ function main() returns ExitCode
 	while result > 0 'loop'
 		match Num.val(1) 'check'
 			zero then return 0
+			other then return 1
 			val then break 'loop'
 		end 'check'
 	end 'loop'
@@ -154,11 +160,13 @@ typealias Integer = int(i64.min to i64.max)
 union Num
 	zero
 	val(n Integer)
+	other
 end 'Num'
 
 function main() returns ExitCode
 	match Num.val(5) 'check'
 		zero then print("z")
+		other then print("o")
 		val then print("v")
 	end 'check'
 	return 0

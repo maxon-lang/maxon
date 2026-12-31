@@ -5507,7 +5507,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   that word (`unionWord`, its cases without a payload at the word that stands for each: the case index, or the niche; one that is the image of
   a case index and a payload says so by a flag, and a reader takes the payload from as many bytes up as its type has), a union
   held as its payload's String words those words (`unionString`, this compiler's, its cases at their case indexes, which a reader
-  tells apart by the String niche), a union held as a tagged word that word (`unionTagged`, this compiler's, each case at its key, the
+  tells apart by the String niche), a union held as a pair those two words (`unionPair`, this compiler's, each case at the
+  word that says it, which a reader compares with the second word, the number being the first), a union held as a tagged word that word (`unionTagged`, this compiler's, each case at its key, the
   low bits of the word, as its offset: a reader reads the payload of a case that carries one from the word less its key), an enum
   its case index (its cases' offsets), an integer alias signed when its range is, both in the bytes that the emitted layout gives them, a bool one byte. **The layout
   owner is the source of how every holder keeps a value, for the code generator and for the debug info alike**: the type
@@ -7081,7 +7082,10 @@ what a later pass such as reference counting or an optimization changes.
 - The ownership verifier (`OwnershipVerifier`, `maxon-bin/opt/ownership.maxon`) checks under `--verify-ir` that each owned value is taken
   once on every path. It follows one value at a time from the instruction or error that gives it, forward over the blocks, in a
   state of who owns it (the registers that name it, a slot, nobody), and of what the branches passed say of the registers they test, so that a
-  value that is dropped on one branch alone is found and one whose owner a later test decides is not. States that differ in who owns the value
+  value that is dropped on one branch alone is found and one whose owner a later test decides is not. A register that is known to hold nothing
+  to drop is not the value followed: one that is 0, a String of two words of 0 or in the niche, and a String whose second word is a
+  number without `stringOwnedBit` (`ir.wordOwnsNothing`), which is what a test of a union held as a number and its case's word reads;
+  only the drop of an owned String needs that bit, so no String that holds bytes of its own has such a word. States that differ in who owns the value
   or in what names it are kept apart at a join. A state holds only the names that matter: those live there through which something later
   takes the value or a branch tests it. A name that is only read through, such as what a `match` binds, would otherwise double the states
   at each branch that gives it. A block then keeps about one state for each place that branches move the value to, and it may have one for
@@ -7367,7 +7371,8 @@ every integer that fits 4 bytes, and an integer of 8 bytes whose least value is 
 greatest is at most `i64.max`. Those bounds are for two things. A failure hands on the union's word plus `ir.errorBias`, which
 wraps one to 0, "no failure", only for a range that spans nearly a whole word: the greatest keeps clear of that. The debug info
 says the empty case's word, one below the least value, in an offset of 32 bits (`markerOffset`): that bounds the least. A
-number of 4 bytes or fewer is therefore never boxed here, and a float and any other integer of 8 bytes are. Where that one payload is a managed word whose 0 no value of it is (`ast.nicheOf`: a
+number of 4 bytes or fewer is therefore never boxed here. A float of 8 bytes and any other integer of 8 bytes, `bits(64)`
+among them, have no word to spare, and beside one case that carries nothing they are held as a pair, below. Where that one payload is a managed word whose 0 no value of it is (`ast.nicheOf`: a
 record, an array, an interface value, a closure, a frozen value, a cursor, a map's groups, a promise or a deferred reply,
 whose sender's dropped reply is a word that is no cell and not 0; not a union, whose own form may give its 0 a meaning, nor
 an unbound type parameter), as in `union Slot` of `held(thing Thing)` and
@@ -7390,11 +7395,25 @@ and 0, which is no value of it. The IR makes the niche with `strniche` and tests
 second word, as the interpreter, whose String is an object and no pair of words, cannot see it through a String's words: it
 holds the niche as the object of `kindNone`, and a constant of the data holds it as the datum part `stringNiche`. A branch
 on `isstrniche`, or on its comparison with 0, is selected as that one compare and a conditional jump on its flags.
-Thrown, a union in the null form or in the String form is held in a box of its own (`ir.errorWrapped`, the box a
+Where that one payload is a number of a word (an integer of 8 bytes that has no niche, or a float of 8 bytes), the union
+is a pair of words (`ast.UnionForm.unionPair`): the number's 64 bits, 0 for the other case, and a word that says the case,
+its index and 1 shifted left by `stringLengthShift` (`ir.pairCaseWord`). That word is never 0, so no value is 0 and 0, and
+its owned, ASCII, view and inline bits are clear, so it owns nothing. The pair is held and passed as a String's two words
+are (`ast.valueForm` gives it `formString`): in a `kindString` register that `strmake` makes and `strptr` and `strword`
+read, two words in every place and two registers across a call, and returned in two registers. It drops and copies by doing
+nothing, and no value of it allocates. A match, a comparison with a case and a presence test read the second word; a
+payload is the first. The payload lent to a call that changes it is the word at the start of the union's place, by the
+address of a field of 8 bytes at offset 0 of that place, which `ir.isPairNumberAddress` tells to the verifier and the
+optimizer: the number owns nothing, and a store through the address leaves the second word. The interpreter holds a pair
+as one immortal object of the number and the word (`kindPair`), and marks the address of a pair's number, so that a load or
+a store through it reaches the number alone.
+
+Thrown, a union in the null form, in the String form or a pair is held in a box of its own (`ir.errorWrapped`, the box a
 one-element tuple of the union), since the error channel's 0 says no failure and a word is all it hands on: the throw makes
-it, and the handler that names the error takes the union out and frees it. The case without a payload of either form, a
-constant (the null form's 0, the String niche), is thrown in the one box of the data that holds it (`ir.emptyErrorDatum`,
-the datums `error null` and `error niche`): the throw tests for that case and copies the box, whose copy is itself and whose
+it, and the handler that names the error takes the union out and frees it. The case without a payload of each, a
+constant (the null form's 0, the String niche, the number 0 with that case's word), is thrown in the one box of the data that
+holds it (`ir.emptyErrorDatum`, the datums `error null`, `error niche` and `error pair`, the last named by the case's index
+too): the throw tests for that case and copies the box, whose copy is itself and whose
 drop frees nothing (the error box's routines compare its address with the datum's, `ir.staticErrorBox`), and the handler
 makes the case anew rather than move it out, so the throw allocates nothing.
 
@@ -7421,10 +7440,10 @@ the word that stands for it.
 Code that depends on a union's form matches on every member of `ast.UnionForm`, with no default arm, or asks the one
 predicate of its question: `ast.heldAsBox` (a box of its case index and payload), `ast.heldAsPayload` (its payload's own
 value, which a match binds whole and which drops as the payload), `ast.heldAsTagged` (a tagged word), `ir.emptyMarker` (the word of its empty case, which the
-String form has not) and
+String form and the pair have not) and
 `ir.errorWrapped` (a thrown error in a box of its own), so a new form fails the build wherever it is not yet decided. A
-question of how a value is held asks its form (`ast.valueForm`, `ast.heldAsString` for a String's two words), never what its
-type is (`ast.isStringType`).
+question of how a value is held asks its form (`ast.valueForm`, `ast.heldAsString` for two words held as a String's are),
+never what its type is (`ast.isStringType`).
 
 A case without a payload of a union held in a box is the one immortal box of its case index in the executable's data, the
 case index and the word of padding a box of no payload has (`ir.staticCase`, the datum `ir.caseBoxDatum`, named `case`
@@ -7815,8 +7834,8 @@ assumed), made by one walk (`ast.checkedForm`) that the checker runs when it typ
 `ConstValue.form`, so a module that reads another's constant knows it from that module's tables; lowering lays out a
 datum exactly where that form is a box (`ast.constantForm`), and its layout (`ir.datumValue`) decides nothing. A type that
 an error refused has no layout, so the walk misses at a value of one and the constant gets no value. A union held
-in no box is a word, its payload's or the word of its case (a niche, the String niche, the null form's 0), and a tagged
-word is a datum part that names the payload's box and adds the key, or holds the key alone. A field's
+in no box is a word, its payload's or the word of its case (a niche, the String niche, the null form's 0), or a pair's two
+words (the datum part `pair`), and a tagged word is a datum part that names the payload's box and adds the key, or holds the key alone. A field's
 default and a literal factory's body, typed later or in another module, are taken as known, and the constant's form is
 assumed: lowering walks it again over every module's typing and body, and may build it where it is read after all, so a
 binding keeps what a read of it makes until its block ends, as it keeps a built constant's (`check.builtAtRead`,
@@ -8991,6 +9010,7 @@ form (`ast.UnionForm`):
 | boxed | the field of the box |
 | the payload's own value (`null`, `String`) | the subject's place |
 | the payload's own value, a scalar with a niche | a slot the payload is copied to for a call, stored back after it: the union's place also holds the niche, which the callee's type does not take |
+| a pair | the number's word at the start of the subject's place |
 | tagged word | a slot the payload is moved to just before a call, the word made of it again after |
 
 A union that is a byte of a byte array is changed in a slot that is stored back. A payload held in place is replaced by
@@ -9061,7 +9081,8 @@ nothing.
   the address plus the start, and the length, the ASCII bit and the view bit), whose copy owns its bytes. A view needs its
   bit because a copy is made where nothing says whether the String is a literal, whose copy may share bytes that outlive
   every copy, or a view, whose copy may not: a `let` parameter is given either. The length is the word shifted right, with no access to memory. `strptr`, `strword` and
-  `strmake` take a String apart and make one of its two words, which only the runtime's String intrinsics write. `strniche`
+  `strmake` take a String apart and make one of its two words, which the runtime's String intrinsics write, and lowering
+  for a union held as a pair, whose number and case's word are the two (`UnionForm.unionPair`). `strniche`
   and `isstrniche` make and test the String niche, two words that no String has, which a union held as its payload's String
   words stands its empty case for (see "The layout owner" under "The IR").
 - **A tagged word is a kindTagged register**, a union held as one word (`UnionForm.unionTagged`): its payload's 8-aligned address
@@ -10373,19 +10394,21 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   failed seed as `seed<N>-words.maxon`.
 
   One seed in four also has a program of its own (`maxon-bin/dev/fuzz/narrow.maxon` and `narrowsteps.maxon`), drawn from a stream
-  of its own, of narrow numbers: bool and integers whose ranges take one, two, four or eight bytes, at the borders of a width
-  and of a sign, with their values at those borders. They lie in records of 1, 3, 6, 8, 12 and 16 bytes and in others with a
+  of its own, of narrow numbers: bool, a float of whole numbers and integers whose ranges take one, two, four or eight bytes,
+  at the borders of a width and of a sign, with their values at those borders. A float, and an integer whose range takes eight
+  bytes and leaves no spare pattern, is held beside an empty case as a pair. They lie in records of 1, 3, 6, 8, 12 and 16 bytes and in others with a
   narrow field on each side of a wide one, a String, an array, a union of a byte or a record; in tuples; in arrays of odd length;
   in constants and constant arrays; in the payload of a union; and in three variables that each hold a union of a number or
   bool and an empty case. A step writes one part (by its name, through a check that can
   fail and leave the old value, by a lend to a helper that may throw after it wrote, in a loop or a parallel loop, by a closure,
   over an await), reads it (into a wider sum, comparisons with a number of another sign, a closure's copy or a coroutine's
-  arguments), replaces what holds it, or writes a copy and moves, sorts or grows an array. After each step every value that lies
+  arguments), throws a union of it from a function, which throws a clone, a local, a parameter it consumes, a call's
+  result, what an exchange took out or a clone of an element, and reads it in the handler, replaces what holds it, or writes a copy and moves, sorts or grows an array. After each step every value that lies
   with the part is printed beside what the generator computed, since the interpreter runs what the executable is lowered from and
   so agrees with it about a wrong width, sign or offset. Every program writes in place to a clone of a constant array of elements
   of each of one, two, four, eight, twelve and sixteen bytes and prints the constant beside it, and half of them await a call
   whose lazy record parameter is left to its default. Each also has the functions of swaps of lent places
-  (`maxon-bin/dev/fuzz/traded.maxon`), of its types. It is written to be accepted, and runs as an executable as the lane
+  (`maxon-bin/dev/fuzz/traded.maxon`), of integer types. It is written to be accepted, and runs as an executable as the lane
   runs the others. `--keep` holds that of a failed seed as `seed<N>-narrowed.maxon`.
 
   One seed in four also has a program of its own (`maxon-bin/dev/fuzz/aliased.maxon`), drawn from a stream of its own, of spots

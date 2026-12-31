@@ -190,6 +190,7 @@ typealias StringArray = Array with String
 union Op
 	add(value Integer)
 	nop
+	skip
 end 'Op'
 
 type Inner

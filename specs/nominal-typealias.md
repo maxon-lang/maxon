@@ -1230,14 +1230,15 @@ error E3005: <fragment>:22:2: Cannot return 'Point' from function declared to re
 ```
 
 <!-- test: error.a-boxed-union-returned-where-a-scalar-is-declared -->
-A boxed union and a ranged alias share the `named` tag; the union is a record, not a name over a scalar,
-so it is refused at the `return`.
+A union and a ranged alias share the `named` tag; the union is not a name over a scalar, so it is refused at
+the `return`.
 ```maxon
 typealias Wide = int(0 to u64.max)
 
 union Slot
 	held(v Wide)
 	empty
+	other
 end 'Slot'
 
 function unwrap() returns Wide
@@ -1251,7 +1252,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:2: Cannot return 'Slot' from function declared to return 'Wide'
+error E3005: <fragment>:12:2: Cannot return 'Slot' from function declared to return 'Wide'
 ```
 
 <!-- test: error.rebind-across-aliases -->

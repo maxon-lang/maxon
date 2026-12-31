@@ -16,9 +16,15 @@ function objectText(vm Vm, o Count) returns String
 	let number = vm.h.numberAt(o)
 	if kind == kindString then return "string#{number} {Strconv.quote(vm.h.textAt(vm.h.oDataAt(o)))} (made in {made})"
 	if kind == kindPieces then return "the bytes of parts of a box"
+	if kind == kindPair then return pairText(vm, o: o)
 	let was = vm.h.oSizeAt(o) if kind == kindStale else kind
 	return "{ir.boxKindName(was)}#{number} (made in {made})"
 end 'objectText'
+
+// pairText is a union held as a number and its case's word, for a report.
+function pairText(vm Vm, o Count) returns String
+	return "the number {vm.h.oDataAt(o)} with the case word {vm.h.oSizeAt(o)}"
+end 'pairText'
 
 // cellText is a place, for a report.
 function cellText(vm Vm, c Count) returns String
@@ -41,6 +47,7 @@ end 'ownerText'
 // freeLabel names a freed value in the order of frees: a string by its text, anything else by its kind.
 function freeLabel(vm Vm, o Count) returns String
 	if vm.h.oKindAt(o) == kindString then return "string {Strconv.quote(vm.h.textAt(vm.h.oDataAt(o)))}"
+	if vm.h.isPair(o) then return pairText(vm, o: o)
 	return ir.boxKindName(vm.h.oKindAt(o))
 end 'freeLabel'
 
@@ -437,13 +444,14 @@ function constantWordNum(word ir.DatumWord) returns ir.Word
 		text or
 		box or
 		stringNiche or
-		nullNiche gives 0 as ir.Word
+		nullNiche or
+		pair gives 0 as ir.Word
 	end 'part'
 end 'constantWordNum'
 
-// constantWordRef is the object a cell of a constant holds: a string literal, another box of the constant, the object of
-// kindNone for the empty case of a union held as its payload's String words or address and for that of a tagged word, which
-// the interpreter holds as its key beside the handle of its payload's box, or 0 for a scalar.
+// constantWordRef is the object a cell of a constant holds: a string literal, another box of the constant, a pair, the
+// object of kindNone for the empty case of a union held as its payload's String words or address and for that of a tagged
+// word, which the interpreter holds as its key beside the handle of its payload's box, or 0 for a scalar.
 function constantWordRef(mutates vm Vm, d ir.Datum, word ir.DatumWord, objects project.CountList) returns ir.Word
 	let o = match word.part 'part'
 		scalar gives 0 as Count
@@ -453,6 +461,7 @@ function constantWordRef(mutates vm Vm, d ir.Datum, word ir.DatumWord, objects p
 		taggedEmpty or
 		stringNiche or
 		nullNiche gives noneObject(vm)
+		pair gives vm.h.newPair(word.value, word: ir.wordOfBits(word.key), site: 0)
 	end 'part'
 	return handleWord(o)
 end 'constantWordRef'
@@ -475,9 +484,9 @@ function isStaticClosure(vm Vm, o Count) returns bool
 end 'isStaticClosure'
 
 // isConstant is whether an object is part of a constant of the executable's data, which is never written or dropped: an
-// immortal object that is no string and no empty case.
+// immortal object that is no string, no pair and no empty case.
 function isConstant(vm Vm, o Count) returns bool
-	return vm.h.oImmortalAt(o) and vm.h.oKindAt(o) != kindString and vm.h.oKindAt(o) != kindNone
+	return vm.h.oImmortalAt(o) and vm.h.oKindAt(o) != kindString and vm.h.oKindAt(o) != kindPair and vm.h.oKindAt(o) != kindNone
 end 'isConstant'
 
 // noneObject is the one object of kindNone.

@@ -339,15 +339,17 @@ function exitText(how ir.TermKind) returns String
 end 'exitText'
 
 // Aspect is what a fact says of a register: the number it holds, the key of a tagged word (0 for none), whether a String's
-// words are the niche, or whether they are both 0, an empty slot's.
+// words are the niche, whether they are both 0, an empty slot's, or the number that a String's second word is, where that is
+// one that owns nothing (ir.wordOwnsNothing): a union held as a number and its case's word is told by it.
 enum Aspect
 	word
 	tag
 	niche
 	blank
+	secondWord
 end 'Aspect'
 
-let aspectCount = 4 as Count
+let aspectCount = 5 as Count
 
 // leafOf is the key by which the facts know an aspect of the register r.
 function leafOf(r ir.Reg, aspect Aspect) returns Count
@@ -362,6 +364,7 @@ end 'regOfLeaf'
 function vacates(leaf Count, value ir.Word) returns bool
 	let aspect = leaf mod aspectCount
 	if aspect == Aspect.word.ordinal or aspect == Aspect.tag.ordinal then return value == 0
+	if aspect == Aspect.secondWord.ordinal then return ir.wordOwnsNothing(value)
 	return value == 1
 end 'vacates'
 
@@ -488,6 +491,7 @@ function reduced(f ir.IrFunction, defs ir.Defs, r ir.Reg, value ir.Word, equal b
 			continue 'back'
 		end 'compared'
 		if x.op == ir.Opcode.opIsStrNiche then return reducedString(f, defs: defs, text: ir.isStrNicheSrc(x), aspect: Aspect.niche, equal: (wanted == 1) == same)
+		if x.op == ir.Opcode.opStrWord and ir.wordOwnsNothing(wanted) then return reducedSecondWord(f, defs: defs, text: ir.strWordSrc(x), value: wanted, equal: same)
 		if x.op == ir.Opcode.opWordTag then return reducedTag(f, defs: defs, word: ir.wordTagWord(x), value: wanted, equal: same)
 		if x.op == ir.Opcode.opBin 'computed'
 			if ir.binOp(x) == ir.BinOp.binOr and wanted == 0 'or'
@@ -545,6 +549,20 @@ function reducedString(f ir.IrFunction, defs ir.Defs, text ir.Reg, aspect Aspect
 	end 'defined'
 	return Reduced.open(leafOf(text, aspect: aspect), value: 1, equal: equal)
 end 'reducedString'
+
+// reducedSecondWord is reduced of whether the second word of the String text is value, a word that owns nothing.
+function reducedSecondWord(f ir.IrFunction, defs ir.Defs, text ir.Reg, value ir.Word, equal bool) returns Reduced
+	if let word = try madeWord(f, defs: defs, text: text) 'made'
+		return Reduced.settled((word == value) == equal)
+	end 'made'
+	return Reduced.open(leafOf(text, aspect: Aspect.secondWord), value: value, equal: equal)
+end 'reducedSecondWord'
+
+// madeWord is the second word of the String text, where it is made of a constant one.
+function madeWord(f ir.IrFunction, defs ir.Defs, text ir.Reg) returns ir.Word throws Miss
+	if not definedBy(f, defs: defs, r: text, op: ir.Opcode.opStrMake) then throw Miss.notFound
+	return try constantOf(f, defOf: defs.instr, r: ir.strMakeWord(f.instrAt(defOf(defs, r: text))))
+end 'madeWord'
 
 // blankTested is the String whose two words x, an or, joins (ir.emptySlotWord).
 function blankTested(f ir.IrFunction, defs ir.Defs, x ir.Instr) returns ir.Reg throws Miss
@@ -1936,6 +1954,7 @@ type OwnershipVerifier
 	function passText(mutates self, f ir.IrFunction, arg ir.Reg, param ir.Reg)
 		self.passFacts(f, arg: arg, param: param, aspect: Aspect.niche)
 		self.passFacts(f, arg: arg, param: param, aspect: Aspect.blank)
+		self.passFacts(f, arg: arg, param: param, aspect: Aspect.secondWord)
 	end 'passText'
 
 	// passFacts gives the parameter param what is known of an aspect of the argument arg: its number, or else each number it is
@@ -1961,8 +1980,16 @@ type OwnershipVerifier
 			tag gives try self.tagOf(f, r: r)
 			niche or
 			blank gives try truthOf(self.decided(reducedString(f, defs: flow.defs, text: r, aspect: aspect, equal: true)))
+			secondWord gives try self.secondWordOf(f, r: r)
 		end 'aspect'
 	end 'numberOf'
+
+	function secondWordOf(f ir.IrFunction, r ir.Reg) returns ir.Word throws Miss
+		if let word = try madeWord(f, defs: flow.defs, text: r) 'made'
+			return word
+		end 'made'
+		return try edgeFacts.number(leafOf(r, aspect: Aspect.secondWord))
+	end 'secondWordOf'
 
 	function wordOf(f ir.IrFunction, r ir.Reg) returns ir.Word throws Miss
 		if let value = try constantOf(f, defOf: flow.defs.instr, r: r) 'constant'

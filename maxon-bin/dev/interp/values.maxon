@@ -38,6 +38,11 @@ let kindClosure = ir.functionValueBoxKind
 // holds, and the register's number their bytes.
 let kindPieces = 65 as Count
 
+// kindPair is what a register or a place of a String names that holds a union held as a number and its case's word
+// (ast.UnionForm.unionPair): one immortal object for each value made, with the number in oData and the word in oSize.
+// Its drop frees nothing and its copy is itself, and the sweep gives it back once nothing names it, as it does a view.
+let kindPair = 66 as Count
+
 // kindPromise is the promise of an async call or of a reply, which has no words: its contents are a row of the Vm's
 // promises (oData), which the coroutine or the message fills and an await reads.
 let kindPromise = ir.promiseBoxKind
@@ -768,6 +773,20 @@ type Heap
 		return o
 	end 'newView'
 
+	// newPair makes the value of a union held as the number number and its case's word word.
+	function newPair(mutates self, number ir.Word, word ir.Word, site Count) returns Count
+		let o = self.newObject(kindPair, site: site)
+		table.setItemAt(oImmortal, at: o, value: true)
+		table.setItemAt(oData, at: o, value: ir.bitsOfWord(number))
+		table.setItemAt(oSize, at: o, value: ir.bitsOfWord(word))
+		return o
+	end 'newPair'
+
+	// isPair is whether o is the value of a union held as a number and its case's word.
+	function isPair(o Count) returns bool
+		return o != 0 and self.oKindAt(o) == kindPair
+	end 'isPair'
+
 	// isView is whether o is a String that views bytes, which no one owns and nothing frees, as against the other immortal
 	// objects, which the executable holds.
 	function isView(o Count) returns bool
@@ -1337,8 +1356,8 @@ type Heap
 			let spare = exchange(try spareCells.get(data) otherwise panic("Heap.spareCells: an index past the end"), value: project.CountList.create(0))
 			self.giveListed(spare)
 			if not poisoning then freeElements.push(data)
-		end 'array' else if kind != kindPromise and kind != kindReply and kind != kindNone and kind != kindStale 'unknown'
-			// The contents of a promise or a reply are a row of the Vm's, and the empty case has none.
+		end 'array' else if kind != kindPromise and kind != kindReply and kind != kindNone and kind != kindPair and kind != kindStale 'unknown'
+			// The contents of a promise or a reply are a row of the Vm's, and the empty case and a pair have none.
 			panic("interp: unknown object kind {kind}")
 		end 'unknown'
 		if kind == kindArray or kind == kindBytes then table.setItemAt(contentsBox, at: contentsKey(kind, row: data), value: 0)

@@ -852,6 +852,9 @@ function renderTyped(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, h
 	if kindWord == mxdbg.MxdbgTypeKindUnionString 'unionString'
 		return renderUnionString(tree, host: host, reader: reader, held: held, name: name, typeId: typeId, kind: kind, source: source, depth: depth)
 	end 'unionString'
+	if kindWord == mxdbg.MxdbgTypeKindUnionPair 'unionPair'
+		return renderUnionPair(tree, host: host, reader: reader, held: held, name: name, typeId: typeId, kind: kind, source: source, depth: depth)
+	end 'unionPair'
 	if mxdbg.mxdbgTypeKindIsInPlace(kindWord) 'inPlace'
 		return renderInPlace(tree, host: host, reader: reader, held: held, name: name, typeId: typeId, source: source, depth: depth)
 	end 'inPlace'
@@ -1062,12 +1065,27 @@ function renderUnionString(mutates tree ValueTree, host M, reader mxdbg.MxdbgRea
 	end 'read'
 end 'renderUnionString'
 
+// renderUnionPair is the case a union held as a number and its case's word holds (UnionPair): the case at that word, with
+// the number as its payload.
+function renderUnionPair(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, held HeldElements, name String, typeId Count, kind String, source Source, depth Count) uses M returns Count where M implements ProgramMemory
+	let typeName = reader.nameOf(reader.types, i: typeId)
+	return match consumes stringWords(host, reader: reader, held: held, source: source) 'read'
+		words(words) gives renderChosenCase(tree, host: host, reader: reader, held: held, name: name, typeId: typeId, kind: kind, chosen: CaseChoice.atOffset(words.lengthWord), payload: pairNumberSource(words), depth: depth)
+		unread(reason) gives missing(tree, name: name, typeName: typeName, kind: kind, reason: reason)
+	end 'read'
+end 'renderUnionPair'
+
+function pairNumberSource(words StringWords) returns Source
+	return Source.words(words.bytesAt, second: 0)
+end 'pairNumberSource'
+
 // stringCaseChoice is the case a union's String words hold: the one with no payload where they are the String niche.
 function stringCaseChoice(words StringWords) returns CaseChoice
 	return CaseChoice.carrying(not (words.bytesAt == 0 and words.lengthWord == ast.stringNiche))
 end 'stringCaseChoice'
 
-// CaseChoice is how a union's value names its case: by the offset the debug info gives the case (a box's case index), or by
+// CaseChoice is how a union's value names its case: by the offset the debug info gives the case (a box's case index, a
+// pair's word), or by
 // whether the case carries a payload (a union held as its payload's String words).
 union CaseChoice
 	atOffset(word Count)
@@ -1409,7 +1427,7 @@ end 'resolvePath'
 function stepOf(reader mxdbg.MxdbgReader, typeId Count, part String) returns PathStep throws Miss
 	let kind = reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord)
 	if kind == mxdbg.MxdbgTypeKindStruct or mxdbg.mxdbgTypeKindIsInPlace(kind) then return try namedStep(reader, typeId: typeId, part: part, kind: StepKind.field)
-	if kind == mxdbg.MxdbgTypeKindUnion or kind == mxdbg.MxdbgTypeKindUnionString or kind == mxdbg.MxdbgTypeKindUnionTagged then return try namedStep(reader, typeId: typeId, part: part, kind: StepKind.unionCase)
+	if kind == mxdbg.MxdbgTypeKindUnion or kind == mxdbg.MxdbgTypeKindUnionString or kind == mxdbg.MxdbgTypeKindUnionPair or kind == mxdbg.MxdbgTypeKindUnionTagged then return try namedStep(reader, typeId: typeId, part: part, kind: StepKind.unionCase)
 	if kind == mxdbg.MxdbgTypeKindUnionWord then return try carrierStep(reader, typeId: typeId, part: part)
 	if kind == mxdbg.MxdbgTypeKindArray then return try elementStep(reader, typeId: typeId, part: part)
 	throw Miss.notFound
@@ -1544,10 +1562,11 @@ function boxedCasePlace(host M, reader mxdbg.MxdbgReader, held HeldElements, typ
 	end 'word'
 end 'boxedCasePlace'
 
-// heldCasePlace is the payload of a union held as its payload's String words, as a tagged word or as a word, at the place
-// source, which the words or the word are.
+// heldCasePlace is the payload of a union held as its payload's String words, as a number and its case's word, as a tagged
+// word or as a word, at the place source, which the words or the word are.
 function heldCasePlace(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, kind mxdbg.MxdbgIndex, source Source, field Count) uses M returns PathPlace where M implements ProgramMemory
 	if kind == mxdbg.MxdbgTypeKindUnionString then return stringCasePlace(host, reader: reader, held: held, typeId: typeId, source: source, field: field)
+	if kind == mxdbg.MxdbgTypeKindUnionPair then return pairCasePlace(host, reader: reader, held: held, typeId: typeId, source: source, field: field)
 	if kind == mxdbg.MxdbgTypeKindUnionTagged then return taggedCasePlace(host, reader: reader, held: held, typeId: typeId, source: source, field: field)
 	if kind != mxdbg.MxdbgTypeKindUnionWord then panic("debugger: a step into a case of a type that is no union")
 	return match scalarWord(host, reader: reader, held: held, typeId: typeId, source: source) 'word'
@@ -1569,6 +1588,13 @@ function stringCasePlace(host M, reader mxdbg.MxdbgReader, held HeldElements, ty
 		unread(reason) gives PathPlace.unread(reason, typed: true)
 	end 'read'
 end 'stringCasePlace'
+
+function pairCasePlace(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, source Source, field Count) uses M returns PathPlace where M implements ProgramMemory
+	return match consumes stringWords(host, reader: reader, held: held, source: source) 'read'
+		words(words) gives (PathPlace.placed(Place.value(pairNumberSource(words))) if isChosenCase(reader, typeId: typeId, chosen: CaseChoice.atOffset(words.lengthWord), field: field) else PathPlace.nowhere)
+		unread(reason) gives PathPlace.unread(reason, typed: true)
+	end 'read'
+end 'pairCasePlace'
 
 function casePlaceOfWords(reader mxdbg.MxdbgReader, typeId Count, words StringWords, field Count) returns PathPlace
 	if not isChosenCase(reader, typeId: typeId, chosen: stringCaseChoice(words), field: field) then return PathPlace.nowhere

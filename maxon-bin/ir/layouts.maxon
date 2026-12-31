@@ -83,13 +83,14 @@ end 'plainElementBytes'
 
 // zeroIsEmpty is whether the value whose words are all 0 is no value of the type, so that an empty slot of an array,
 // which is zeroed, can be told from a filled one: true of a managed word, a String, a union held as its payload's
-// String words, whose empty case is the String niche, and a tagged word, whose every case has a key of 1 up, false of a
+// String words, whose empty case is the String niche, a union held as a number and its case's word, which is never 0, and a tagged word, whose every case has a key of 1 up, false of a
 // scalar, whose 0 is a value, and of a union in the null form, whose 0 is its case without a payload.
 function zeroIsEmpty(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
 	if ast.typeKind(tt, reads: reads, t: t) != ast.TypeKind.unionTy then return ast.holdsManaged(tt, reads: reads, t: t)
 	return match ast.unionForm(tt, reads: reads, t: t) 'form'
 		unionBoxed or
 		unionString or
+		unionPair or
 		unionTagged gives true
 		unionCases or
 		unionNiche or
@@ -147,6 +148,7 @@ export function emptyMarker(p ast.Project, tt ast.TypeSlot, t ast.TypeID) return
 		unionNiche or
 		unionNull gives spareWord(p, tt: tt, t: t)
 		unionString gives panic("ir: a union held as String words has no empty marker, but the String niche")
+		unionPair gives panic("ir: a union held as a number and its case's word has no empty marker, but that word")
 		unionBoxed or
 		unionCases or
 		unionTagged gives panic("ir: a union not held as its payload has no empty marker")
@@ -162,14 +164,16 @@ export function errorOwned(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) r
 end 'errorOwned'
 
 // errorWrapped is whether a thrown error of the type t is held in a box of its own: a one-element tuple of a union in the
-// null form, whose 0 would say no failure, or held as String words, which are wider than the one word a failure hands on.
+// null form, whose 0 would say no failure, or held as a String's words or as a number and its case's word, which are wider
+// than the one word a failure hands on.
 // The throw makes the box and the handler that binds the error takes it apart. Every throw, handler and error type that
 // wraps an error asks it.
 function errorWrapped(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
 	if not ast.isUnionError(tt, reads: reads, t: t) then return false
 	return match ast.unionForm(tt, reads: reads, t: t) 'form'
 		unionNull or
-		unionString gives true
+		unionString or
+		unionPair gives true
 		unionBoxed or
 		unionCases or
 		unionNiche or
@@ -198,6 +202,7 @@ function errorBias(p ast.Project, tt ast.TypeSlot, t ast.TypeID) returns Word
 		unionBoxed or
 		unionNull or
 		unionString or
+		unionPair or
 		unionTagged gives 0 as Word
 	end 'form'
 end 'errorBias'

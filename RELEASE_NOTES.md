@@ -52,7 +52,11 @@ release's version as its heading when the release is cut.
   what the value it is held as takes, and `ExitCode` 4 on every target. A union of a case with no payload
   and a number of 4 bytes or fewer takes the number's bytes, or twice as many where the number's range fills them or it
   is a `float32`: one over `int(i32.min to 0)` is 4, and one over `int(i32.min to i32.max)`, `ExitCode` or a `float32`
-  is 8. It is never in a box, so making it allocates nothing. A record or a tuple takes its parts at their
+  is 8. One over a `float`, a `bits(64)`, or an integer of 8 bytes whose lower bound is outside -2147483647 to
+  2147483647 or whose upper bound is past `i64.max`, as `int(0 to u64.max)`, is 16: it is held as the
+  number and the index of its case. Neither is in a box where it is held, so making one allocates nothing; 0.8.0 put
+  each of these numbers of 8 bytes in one. A record of a union of 16 bytes and a `bool` is 24, where it was 16. A thrown
+  one is in a box while it is thrown. A record or a tuple takes its parts at their
   natural alignment, in the order of their declaration, padding counted. 0.8.0 gave 8 for every integer alias, enum and
   union, and 8 for each field of a record and each element of a tuple. Values take those bytes in memory too: an array
   of 50,000 numbers of 16 bits takes 100,024 bytes where it took 400,024, one of 50,000 records of a byte, a 32-bit
@@ -64,6 +68,15 @@ release's version as its heading when the release is cut.
   Fix: use the sizes that the protocol states for encoded data. For a count of eight-byte fields, use the count of fields
   times 8. Use `sizeof` where the language's layout is the measure wanted. A record that crosses to C has C's layout there,
   as before, and what a program reads and writes with the library's calls has the same bytes: neither needs a change.
+  A program that counts on a `sizeof` of 8 for a union of 16 bytes, or on the size of a record or an array that holds
+  one, takes the size from `sizeof`.
+- A method that returns `borrowed` a field and does not say `mutates self` lends it to be read, also where the field is a
+  union of 16 bytes (a `float`, a `bits(64)` or an integer as wide as `int(0 to u64.max)` beside an empty case), as where it
+  is a `String`. 0.8.0 let a caller change such a union through the lent place; everything that changes what the method
+  gives is now `E2013`: a mutating method on it (`holder.view().bump()`), passing it to a `mutates` parameter
+  (`change(holder.view())`), a `match` of it with a `mutates` binding (`match holder.view()`), and the same where the
+  record is itself lent (`change(outer.holder().view())`).
+  Fix: change the field itself (`holder.slot.bump()`, `change(holder.slot)`), or write the method as `view(mutates self)`.
 
 #### Closures
 

@@ -197,8 +197,9 @@ function unionTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.Ty
 	return match ast.unionForm(ms.types, reads: p.types, t: t) 'form'
 		unionCases gives v
 		unionNiche or
-		unionNull gives markerTag(l, p: p, ms: ms, t: t, v: v)
+		unionNull gives markerTag(l, p: p, ms: ms, t: t, word: v, marker: emptyMarker(p, tt: ms.types, t: t))
 		unionString gives nicheTag(l, p: p, ms: ms, t: t, v: v)
+		unionPair gives pairTag(l, p: p, ms: ms, t: t, v: v)
 		unionBoxed gives boxedTag(l, t: t, v: v)
 		unionTagged gives taggedTag(l, v: v)
 	end 'form'
@@ -221,12 +222,18 @@ function nicheTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.Ty
 	return tag
 end 'nicheTag'
 
-// markerTag is the tag of v, a union of two cases held as its payload: the empty case where v is its empty marker, and the
-// other where not.
-function markerTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, v Reg) returns Reg
+// pairTag is the tag of v, a union held as a number and its case's word.
+function pairTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, v Reg) returns Reg
+	let word = pairWordOf(l, v: v)
+	return markerTag(l, p: p, ms: ms, t: t, word: word, marker: pairEmptyWord(p, ms: ms, t: t))
+end 'pairTag'
+
+// markerTag is the tag of a union of two cases that one word of it tells apart: the empty case where word is marker, and
+// the other where not.
+function markerTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, word Reg, marker Word) returns Reg
 	var test = CmpOp.cmpNe
 	if emptyCase(ms.types, reads: p.types, t: t) == 1 then test = CmpOp.cmpEq
-	return compareWith(l, op: test, a: v, value: emptyMarker(p, tt: ms.types, t: t), unsigned: false)
+	return compareWith(l, op: test, a: word, value: marker, unsigned: false)
 end 'markerTag'
 
 // dropPending drops the values in flight from index from to index to, newest first.
@@ -344,11 +351,12 @@ export function errorBoxType(mutates ms ast.ModuleState, p ast.Project, t ast.Ty
 	return ast.tupleType(ms.types, reads: p.types, elems: elems)
 end 'errorBoxType'
 
-// isEmptyCase is 1 where v, a value of the union t held as its payload's managed word or String words, is its case without a
-// payload, the null form's 0 or the String niche, and 0 where it is not.
+// isEmptyCase is 1 where v, a value of the union t of two cases held in no box of its own, is its case without a payload,
+// the null form's 0, the String niche or a pair with that case's word, and 0 where it is not.
 function isEmptyCase(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, v Reg) returns Reg
 	match ast.unionForm(ms.types, reads: p.types, t: t) 'form'
 		unionNull then return compareWith(l, op: CmpOp.cmpEq, a: v, value: 0 as Word, unsigned: false)
+		unionPair then return isEmptyPair(l, p: p, ms: ms, t: t, v: v)
 		unionString then break
 		unionBoxed or
 		unionCases or
@@ -359,6 +367,11 @@ function isEmptyCase(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast
 	emit(l, i: newIsStrNiche(niche, src: v))
 	return niche
 end 'isEmptyCase'
+
+function isEmptyPair(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, v Reg) returns Reg
+	let word = pairWordOf(l, v: v)
+	return compareWith(l, op: CmpOp.cmpEq, a: word, value: pairEmptyWord(p, ms: ms, t: t), unsigned: false)
+end 'isEmptyPair'
 
 // wrappedError is the error that a throw of value, of the union t, hands on: the value, or, where it is no box of its own
 // (errorWrapped), the box that holds it: the one of the data where it is its case without a payload, a constant
