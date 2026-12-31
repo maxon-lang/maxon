@@ -147,7 +147,7 @@ The compiler reports it as:
 
 ### E1914 — `runtimeLacksDeclaration`
 
-The `runtime/` that the compiler read does not declare something that the compiler, or the runtime's own source, names, so the folder does not belong to this compiler: it is empty, incomplete or of another version. The message names what is missing and the folder. Keep the installed directory together, or install it again. A runtime that is being changed in a checkout declares what the message names.
+The `runtime/` that the compiler read does not declare something that the compiler, or the runtime's own source, names. Either a file of it was edited, or the folder is not the one of this compiler. The message names what is missing and the folder. Where a file of a checkout was edited, declare what the message names, or correct the name at the place where the message says the runtime's own source uses it; the other uses of names that the runtime lacks are not listed. Where the folder is empty, incomplete or of another version, keep the installed directory together, or install it again.
 
 ## Parser (E2xxx)
 

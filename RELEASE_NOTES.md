@@ -70,6 +70,17 @@ release's version as its heading when the release is cut.
   whose only operations that can fail stand after a call of such a function covers nothing (`E3944`).
   Fix: delete the statements after the call, which never run, and the `try` block around them.
 
+#### Files
+
+- `Directory.entries` refuses the whole listing, with `DirectoryListError.accessDenied` or `listFailed`, where it has to
+  look at an entry to tell its kind and the system refuses the look. 0.8.0 left that entry out and returned the others; an
+  entry that is gone by then is still left out. It looks at an entry only where the directory does not keep its kind: a
+  junction or a folder that a volume is mounted in on Windows, and every entry of a file system that tells no kinds on
+  Linux and macOS.
+  Fix: say in the `try` what a refused listing means to the program. To go on with the entries that can be read, list the
+  names with `Directory.list`, which looks at no entry, ask `File.linkMode(entry)` for each one's kind, and leave out the
+  one that it refuses.
+
 #### Commands
 
 - `maxon fix` refuses a spec file, and a directory of them: the compiler's development program fixes them, and `maxon`

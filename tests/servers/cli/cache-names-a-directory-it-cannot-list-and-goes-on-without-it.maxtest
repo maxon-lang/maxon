@@ -1,0 +1,49 @@
+let UnlistedCaseDirName = "cli-cache-names-a-directory-it-cannot-list"
+
+let UnlistedDirName = "builds"
+
+let UnlistedRecordName = "builds/held.mxbr"
+
+let UnlistedRecordContent = "record"
+
+let ListedSegmentContent = "segment"
+
+let ListedSegmentBytes = 7 as Count
+
+// unlistedLineOf is what `maxon cache` and its verbs say on standard error of the directory they could not list.
+function unlistedLineOf(directory FilePath) returns String
+	return "cache: could not list {FilePath.toSlash(directory.path)}: access was denied\n"
+end 'unlistedLineOf'
+
+function expectNamed(ran MxCollectedOutput, stdout String, unlisted FilePath, what String) throws TestFailure
+	let said = "It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}"
+	try Expect.isTrue(ran.status.exitedWith(1), message: "{what} {ran.status.description()}, where a directory it cannot list fails it. {said}")
+	try Expect.equal(FilePath.toSlash(harness.withoutCarriageReturns(ran.stdout)), expected: stdout, message: "{what} did not go on with what it could list. {said}")
+	try Expect.equal(FilePath.toSlash(harness.withoutCarriageReturns(ran.stderr)), expected: unlistedLineOf(unlisted), message: "{what} did not name the directory it cannot list, once. {said}")
+end 'expectNamed'
+
+test 'a cache, a trim and a clear name a directory they cannot list, go on with the others and exit 1'
+	let staged = stagedCacheCase(UnlistedCaseDirName, files: [cacheFile("compilers/{IdentityDirName}/a.seg", content: ListedSegmentContent), cacheFile(UnlistedRecordName, content: UnlistedRecordContent)])
+	let held = compilersDirIn(staged.cacheRoot).join(FilePath.fromSlash(UnlistedDirName))
+	let hold = harness.ReadHold.placedOn(held)
+	let reported = staged.runBoundByPermissions([CacheCommandName])
+	let trimmed = staged.runBoundByPermissions([CacheCommandName, TrimVerb])
+	let cleared = staged.runBoundByPermissions([CacheCommandName, ClearVerb])
+	hold.release()
+	let identityLine = compilerLine(IdentityDirName, files: 1, bytes: ListedSegmentBytes, executables: StringArray.create(0))
+	try expectNamed(reported, stdout: "{reportLine(staged.cacheRoot, files: 1, bytes: ListedSegmentBytes)}{identityLine}", unlisted: held, what: "`maxon {CacheCommandName}` while {held.path} cannot be listed")
+	try expectNamed(trimmed, stdout: deletedLine(0), unlisted: held, what: "`maxon {CacheCommandName} {TrimVerb}` while {held.path} cannot be listed")
+	try expectNamed(cleared, stdout: deletedLine(1), unlisted: held, what: "`maxon {CacheCommandName} {ClearVerb}` while {held.path} cannot be listed")
+	harness.expectTree(staged.cacheRoot, tree: [cacheFile(UnlistedRecordName, content: UnlistedRecordContent)], what: "`maxon {CacheCommandName} {ClearVerb}`")
+	staged.discard()
+end 'a cache, a trim and a clear name a directory they cannot list, go on with the others and exit 1'
+
+test 'cache records names a compiler\'s directory it cannot list and exits 1'
+	let staged = stagedCacheCase("{UnlistedCaseDirName}-records", files: [cacheFile("compilers/{IdentityDirName}/a.seg", content: ListedSegmentContent)])
+	let held = compilersDirIn(staged.cacheRoot).join(FilePath.fromSlash("compilers/{IdentityDirName}"))
+	let hold = harness.ReadHold.placedOn(held)
+	let listed = staged.runBoundByPermissions([CacheCommandName, harness.RecordsVerb])
+	hold.release()
+	try expectNamed(listed, stdout: "", unlisted: held, what: "`maxon {CacheCommandName} {harness.RecordsVerb}` while {held.path} cannot be listed")
+	staged.discard()
+end 'cache records names a compiler\'s directory it cannot list and exits 1'

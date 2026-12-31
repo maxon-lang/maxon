@@ -223,11 +223,17 @@ function isLowerHex(text String, digits Count) returns bool
 	return true
 end 'isLowerHex'
 
-// lineagesIn are the records of compilers, the newest first.
-function lineagesIn(compilers String) returns Lineages
+// lineagesIn are the records of compilers, the newest first, none where no directory of them is there.
+function lineagesIn(compilers String) returns Lineages throws DirectoryListError
 	var found = Lineages.create(0)
 	let lineages = FilePath.joinedSpelling(compilers, name: lineagesFolder)
-	let listed = try Directory.list(FilePath.init(lineages)) otherwise return found
+	let listed = try Directory.list(FilePath.init(lineages)) otherwise (e) 'unlisted'
+		match e 'why'
+			notFound then return found
+			accessDenied or
+			listFailed then throw e
+		end 'why'
+	end 'unlisted'
 	for entry in listed 'entries'
 		if not entry.path.endsWith(lineageExtension) then continue 'entries'
 		let record = try readLineage(entry.path) otherwise continue 'entries'
@@ -249,7 +255,8 @@ end 'insertNewestFirst'
 // another process holds open is asked again for as long as a read of the cache waits (Directory.afterRunWait); what stays then
 // is the next sweep's, which any process's new lineage starts.
 function sweepSuperseded(compilers String)
-	let lineages = lineagesIn(compilers)
+	// Which identities the compilers run is not known where the records cannot be listed, so none is deleted.
+	let lineages = try lineagesIn(compilers) otherwise return
 	var named = ast.StringList.create(0)
 	for i in 0 upto lineages.count() 'lineages'
 		if i < mostLineages 'kept'

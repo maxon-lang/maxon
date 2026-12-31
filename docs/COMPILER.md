@@ -1701,8 +1701,8 @@ modules are resolved, one that is refused too, so a wrong reach fails each test 
 program is, and `--only-errors` leaves out, as `--skip-passed` leaves out the passed ones (skipped under `expects no compile error`), the tests with no
 `maxoncstderr` block: a module the reach lacks shows in a test that expects errors as an error that is missing or another, and the tests
 that expect one are a sixth of the tests. Such a test is compiled by a process of the shipped compiler, so that what a user runs is
-held to the text of its block, but for one that no `build` of a directory compiles, which the run compiles (CLI_REFERENCE.md,
-"spec-test"). On this 12-core machine the full run on the shared library takes 69 s, the errors alone on a library each 39 s and every
+held to the text of its block, but for one that no command of the shipped compiler compiles as the run does, which the run
+compiles (MAXON_DEV.md, `spec-test`). On this 12-core machine the full run on the shared library takes 69 s, the errors alone on a library each 39 s and every
 test on a library each 234 s.
 The step `specs unshared` of the spec lane, in every gate and in CI's full gate, is `spec-test specs --require-passed --no-shared-library --only-errors`: about 39 s here, and about 70 s on Linux, 150 s on Windows and 140 s on macOS added to CI's spec step,
 which takes 2 to 4.5 minutes on the shared library. The focused gate runs neither: its `spec cases` compile each test of the spec files the change touches on a library of its own (`--no-shared-library`).
@@ -12083,8 +12083,9 @@ found but does not declare a name that is asked of it is reported against its di
 a command that lowers it asks for each function of `ir.rtFunctions`, `ir.NamedFunction` and `ir.ToolFunction` that the
 target's runtime has, for the growth stop and for the constant of the wipe check (`driver.holdRuntimeDeclarations`): a program
 gets one error that names the first, and a compile of the runtime as a source (`lint runtime`) names each. A name that only
-the runtime's own source uses is found by its compile for a program, and the error of the folder goes ahead of the errors of
-those uses.
+the runtime's own source uses is found by its compile for a program, whose error of the folder names the first such name
+and where it is used, and stands for the errors of every use of a name that the folder lacks, each a consequence of it
+(`driver.pushOwnNameLacked`).
 The compiler's own source is not found by its name: it is the `maxon-bin/` of the checkout the running compiler
 belongs to (`project.CheckoutRole`, decided once by `project.homeFrom`), and there are two ways to belong to one. A build of the
 checkout is its own: the runtime and library the compiler found are, as places, the `runtime/` and `stdlib/` of a directory that

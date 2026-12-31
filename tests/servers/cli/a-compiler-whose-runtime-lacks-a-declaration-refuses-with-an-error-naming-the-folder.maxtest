@@ -12,6 +12,11 @@ let ConstantRuntimeFile = "aes.maxon"
 
 let WasmRuntimeFile = "wasi.maxon"
 
+// A function of the runtime that its own source alone uses, and the file that uses it.
+let MisspeltRuntimeFile = "growth.maxon"
+
+let MisspeltCall = "atLeastMinimum"
+
 // installedWithRuntime is a compiler installed with the library and a copy of the runtime, holding one well formed program and
 // one test.
 function installedWithRuntime() returns harness.InstalledCompiler
@@ -34,18 +39,34 @@ function renamedInRuntime(install harness.InstalledCompiler, file String, name S
 	harness.writeStagedFile(path, content: text.replace(name, with: "{name}Elsewhere"))
 end 'renamedInRuntime'
 
-// expectMismatch holds a command to the refusal whose first line says that the folder does not belong to this compiler and
-// lacks what `lacked` starts to name; alone says that the line is all the command writes.
+// misspeltInRuntime writes misspelt for the first call of `called` that is returned in the runtime's file, and is the line of that call.
+function misspeltInRuntime(install harness.InstalledCompiler, file String, called String, misspelt String) returns Count
+	let path = runtimeOf(install).join(file)
+	var lines = harness.fileText(path).split(harness.LineFeed)
+	for i in 0 upto lines.count() 'lines'
+		let text = lines.get(i)
+		if not text.contains("return {called}(") then continue 'lines'
+		lines.set(i, value: text.replace("{called}(", with: "{misspelt}("))
+		harness.writeStagedFile(path, content: lines.joined(separator: harness.LineFeed))
+		return i + 1
+	end 'lines'
+	panic("the gate could not run — the runtime's {file} returns no {called}")
+end 'misspeltInRuntime'
+
+// expectMismatch holds a command to the refusal whose first line says that the runtime's folder declares none of what
+// `lacked` starts to name, holds each of the two causes and ends with the way to install again; alone says that the line is all
+// the command writes.
 function expectMismatch(install harness.InstalledCompiler, line StringArray, exitCode Count, lacked String, alone bool) throws TestFailure
 	let ran = install.run(line)
 	let command = "`maxon {harness.joined(line, separator: harness.Space)}`"
 	try Expect.equal(ran.status.description(), expected: "exited with {exitCode}", message: "{command} {ran.status.description()}. It wrote to stderr: {ran.stderr}")
 	let written = harness.normalizedOutput(ran.stderr, staged: install.root)
 	let folder = "{UpgradeInstallRootPlaceholder}/{harness.CheckoutRuntimeDirName}"
-	let start = "error {MismatchCode}: {folder}:1:1: the runtime in {folder} does not belong to this compiler: it declares no {lacked}"
-	let closing = ". Keep the installed directory together, or install again with: {upgradeHostInstallCommand()}\n"
+	let start = "error {MismatchCode}: {folder}:1:1: the runtime in {folder} declares no {lacked}"
+	let closing = ": keep the installed directory together, or install again with: {upgradeHostInstallCommand()}\n"
 	let first = "{try written.split(harness.LineFeed).get(0) otherwise panic("the gate could not run — {command} wrote no line")}\n"
 	try Expect.isTrue(first.startsWith(start) and first.endsWith(closing), message: "{command} wrote first: {first}where it was to start `{start}` and to end with the way to install again. It wrote to stderr: {written}")
+	try Expect.isTrue(first.contains("Either a file of it was edited, and "), message: "{command} did not say that a file of the folder may have been edited: {first}")
 	try Expect.isTrue(not alone or written == first, message: "{command} wrote more than the one error: {written}")
 	try Expect.isTrue(not written.contains("panic"), message: "{command} panicked: {written}")
 end 'expectMismatch'
@@ -70,14 +91,23 @@ test 'a runtime lacking a file that declares what the compiler asks for is refus
 	install.discard()
 end 'a runtime lacking a file that declares what the compiler asks for is refused with one error naming the first'
 
-test 'a runtime lacking a file of names that only the runtime uses says so before the errors of those uses'
+test 'a runtime lacking a file of names that only the runtime uses is refused with one error naming the first and where it is used'
 	let install = installedWithRuntime()
 	harness.removeFile(runtimeOf(install).join(OwnNamesRuntimeFile))
 	let lacking = holdingAsItIs(install)
-	try expectMismatch(lacking, line: [harness.BuildCommandName, "."], exitCode: 1, lacked: "'", alone: false)
-	try expectMismatch(lacking, line: [harness.ExecuteCommandName, "."], exitCode: 1, lacked: "'", alone: false)
+	try expectMismatch(lacking, line: [harness.BuildCommandName, "."], exitCode: 1, lacked: "'", alone: true)
+	try expectMismatch(lacking, line: [harness.ExecuteCommandName, "."], exitCode: 1, lacked: "'", alone: true)
 	install.discard()
-end 'a runtime lacking a file of names that only the runtime uses says so before the errors of those uses'
+end 'a runtime lacking a file of names that only the runtime uses is refused with one error naming the first and where it is used'
+
+test 'a name misspelt where the runtime uses it is refused with one error naming it and the place'
+	let install = installedWithRuntime()
+	let line = misspeltInRuntime(install, file: MisspeltRuntimeFile, called: MisspeltCall, misspelt: "{MisspeltCall}x")
+	let edited = holdingAsItIs(install)
+	let place = "{UpgradeInstallRootPlaceholder}/{harness.CheckoutRuntimeDirName}/{MisspeltRuntimeFile}:{line}:"
+	try expectMismatch(edited, line: [harness.BuildCommandName, "."], exitCode: 1, lacked: "'{MisspeltCall}x', which its own source names at {place}", alone: true)
+	install.discard()
+end 'a name misspelt where the runtime uses it is refused with one error naming it and the place'
 
 test 'a runtime without the constant that the check of its wipes reads is refused naming the constant'
 	let install = installedWithRuntime()

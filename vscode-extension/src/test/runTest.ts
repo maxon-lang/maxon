@@ -25,7 +25,7 @@ async function main() {
         // in a throwaway user-data directory, which outranks `PATH` and the install directory.
         const pinnedCompiler = process.env[PinnedCompilerVariable];
         if (!pinnedCompiler) {
-            console.error(`${PinnedCompilerVariable} is not set. The end-to-end suite drives the language server, which IS the compiler: set it to the compiler under test, such as this checkout's maxon-bin/.maxon/maxon (tools/gate.sh build or tools\\gate.ps1 build builds it).`);
+            console.error(`${PinnedCompilerVariable} is not set. The end-to-end suite drives the language server, which IS the compiler: set it to the compiler under test, such as this checkout's maxon-bin/.maxon/maxon (tools/gate.sh build --dev or tools\\gate.ps1 build --dev builds it, with the maxon-dev that the suite's spec tests run).`);
             process.exit(1);
         }
 

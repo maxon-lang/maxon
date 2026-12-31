@@ -25,6 +25,16 @@ let BuildSaid = "error E9999: <fragment>:2:9: said by build"
 
 let LintSaid = "error E3064: <fragment>:2:9: said by lint"
 
+// A target that no host is.
+let ElsewhereTargetWords = ["--target=wasm32-wasi", "--compile-only"]
+
+let VerifiedWords = ["--verify-ir"]
+
+// A program with one finding of the lint tier, and what the runner's compile says of it.
+let DiscardingSource = ["function same(x ExitCode) returns ExitCode", "\treturn x", "end 'same'", "", "function main() returns ExitCode", "\tsame(5)", "\treturn 0", "end 'main'"]
+
+let DiscardingSaid = "error E3064: <fragment>:7:2: result of pure function 'same' must be used"
+
 // StandIn is a built stand-in compiler, which lasts as long as the tree it was built in.
 type StandIn
 	let stagedCase as harness.CommandCase
@@ -128,3 +138,16 @@ test 'a case staged in a library tier is compiled by the runner beside one that 
 	homedSpecRunEndsByDevelopmentCompiler(ShippedErrorsDirName, files: standInFiles([standInErrorCase("standin.build", block: BuildSaid), library]), exitCode: 0, stdout: "{standIn.said()}{harness.passedSummary(2)}{standInCounted(1, ours: 1)}", options: [StandInUnsharedFlag, standIn.option()])
 	standIn.discard()
 end 'a case staged in a library tier is compiled by the runner beside one that the named compiler compiles'
+
+test 'a case that expects a lint finding is compiled by the runner where lint takes neither the target nor the check of the run'
+	let standIn = StandIn.built("unlintable", lines: HonestStandIn)
+	let discarding = harness.specCase("standin.discarding", directives: StringArray.create(0), source: harness.sourceText(DiscardingSource), blocks: [harness.compileErrorBlock(DiscardingSaid)])
+	// A compile-only run takes the compiler for the compile it would make again for the host, of a case that failed.
+	var elsewhere = [StandInUnsharedFlag, standIn.option()]
+	elsewhere.append(ElsewhereTargetWords)
+	harness.specRunEndsByDevelopmentCompiler(ShippedErrorsDirName, files: standInFiles([discarding.clone()]), arguments: elsewhere, exitCode: 0, stdout: "{standIn.said().replace("\\", with: "/")}{harness.passedSummary(1)}{standInCounted(0, ours: 1)}")
+	var verified = [StandInUnsharedFlag, standIn.option()]
+	verified.append(VerifiedWords)
+	harness.specRunEndsByDevelopmentCompiler(ShippedErrorsDirName, files: standInFiles([discarding.clone()]), arguments: verified, exitCode: 0, stdout: "{harness.passedSummary(1)}{standInCounted(0, ours: 1)}")
+	standIn.discard()
+end 'a case that expects a lint finding is compiled by the runner where lint takes neither the target nor the check of the run'

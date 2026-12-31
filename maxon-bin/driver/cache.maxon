@@ -2068,14 +2068,15 @@ function trimOf(path String, root String, rows CacheFolderRows) returns FileTrim
 	return FileTrim.deletesStale
 end 'trimOf'
 
-// CacheTree is what lies below a directory of the cache: its files, and its directories that a trim removes once they are
-// empty, each after the ones below it.
+// CacheTree is what lies below a directory of the cache: its files, its directories that a trim removes once they are
+// empty, each after the ones below it, and a line for each directory that cannot be listed (unlistedLine).
 type CacheTree
 	var files as CacheFiles
 	var folders as ast.StringList
+	var unlisted as ast.StringList
 
 	static function empty() returns CacheTree
-		return CacheTree{files: CacheFiles.create(0), folders: ast.StringList.create(0)}
+		return CacheTree{files: CacheFiles.create(0), folders: ast.StringList.create(0), unlisted: ast.StringList.create(0)}
 	end 'empty'
 end 'CacheTree'
 
@@ -2090,7 +2091,10 @@ end 'cacheTree'
 
 function addTree(mutates tree CacheTree, dir String, root String, rows CacheFolderRows)
 	let at = try FilePath.from(dir) otherwise return
-	let listed = try Directory.entries(at) otherwise return
+	let listed = try Directory.entries(at) otherwise (e) 'unlisted'
+		tree.unlisted.push(try unlistedLine(at, why: e) otherwise return)
+		return
+	end 'unlisted'
 	for entry in listed 'each'
 		let path = FilePath.joinedSpelling(dir, name: entry.name)
 		if entry.kind == FileKind.directory 'directory'
@@ -2118,6 +2122,29 @@ function isRowFolder(path String, root String, rows CacheFolderRows) returns boo
 	end 'rows'
 	return false
 end 'isRowFolder'
+
+// unlistedFolders are a line for each directory of rows in the cache root root, a compiler's among them, that is there and
+// cannot be listed (unlistedLine): what reads the files of rows goes on without those it holds.
+function unlistedFolders(root String, rows CacheFolderRows) returns ast.StringList
+	var lines = ast.StringList.create(0)
+	for row in rows 'rows'
+		noteUnlisted(row.at(root), lines: lines)
+		if row.spread == FolderSpread.own then continue 'rows'
+		for folder in row.folders(root) 'identities'
+			noteUnlisted(FilePath.init(folder), lines: lines)
+		end 'identities'
+	end 'rows'
+	return lines
+end 'unlistedFolders'
+
+// noteUnlisted adds to lines the one line of directory, where it cannot be listed.
+function noteUnlisted(directory FilePath, mutates lines ast.StringList)
+	_ = try Directory.list(directory) otherwise (e) 'unlisted'
+		let line = try unlistedLine(directory, why: e) otherwise return
+		if not lines.contains(line) then lines.push(line.clone())
+		return
+	end 'unlisted'
+end 'noteUnlisted'
 
 // trimTree deletes what a trim does of the cache root root at now: every file unused for trimLimitSeconds that no row keeps and
 // every file an ended process left beside another (trimmedFiles), and then each directory that is empty, which one that a compile
@@ -2344,7 +2371,7 @@ function reportCache(root String) returns ExitCode
 	for report in compilerReports(root) 'compilers'
 		print("{report.line()}\n")
 	end 'compilers'
-	return 0
+	return reportUnlisted(unlistedFolders(root, rows: cacheFolderRows()))
 end 'reportCache'
 
 let noLineageWords = "no lineage"
@@ -2380,7 +2407,8 @@ function compilerReports(root String) returns CompilerReports
 		let written = rowFilesIn(dir, row: row)
 		reports.push(CompilerReport.make(FilePath.init(dir).filename(), files: written.count(), bytes: ownBytesOf(written)))
 	end 'directories'
-	for lineage in lineagesIn(FilePath.joinedSpelling(root, name: compilersFolder)) 'lineages'
+	let lineages = try lineagesIn(FilePath.joinedSpelling(root, name: compilersFolder)) otherwise Lineages.create(0)
+	for lineage in lineages 'lineages'
 		let at = reportOf(reports, identity: lineage.identity)
 		(try reports.get(at) otherwise panic("cache: a report of a compiler outside its list")).executables.push(lineage.executable.clone())
 	end 'lineages'
@@ -2455,9 +2483,9 @@ end 'rowFilesIn'
 function trimCache(root String) returns ExitCode
 	let tree = cacheTree(root)
 	// The file system's time is read by writing a file in the root, which an empty trim, of one perhaps not there, never needs.
-	if tree.files.isEmpty() and tree.folders.isEmpty() then return reportDeletion(Deletion.empty())
+	if tree.files.isEmpty() and tree.folders.isEmpty() then return reportDeletion(Deletion.empty(), unlisted: tree.unlisted)
 	let now = try fileSystemNow(root) otherwise return failCacheCommand("cache: the file system's time cannot be read in {root}")
-	return reportDeletion(trimToBound(root, tree: tree, now: now, bound: StoreBound.standard()))
+	return reportDeletion(trimToBound(root, tree: tree, now: now, bound: StoreBound.standard()), unlisted: tree.unlisted)
 end 'trimCache'
 
 // trimToBound is what `cache trim` does of the cache root root, whose tree is tree: the trim of the files unused for
@@ -2475,7 +2503,7 @@ function clearCache(root String) returns ExitCode
 			paths.push(file.path.clone())
 		end 'files'
 	end 'rows'
-	return reportDeletion(deleteAll(paths))
+	return reportDeletion(deleteAll(paths), unlisted: unlistedFolders(root, rows: cacheFolderRows()))
 end 'clearCache'
 
 // listRecords is `cache records`: the lines of every compiler's store (recordLines), each led by the name of the compiler's
@@ -2489,19 +2517,27 @@ function listRecords(root String) returns ExitCode
 	for line in lines 'lines'
 		print("{line}\n")
 	end 'lines'
-	return 0
+	return reportUnlisted(unlistedFolders(root, rows: [identitiesFolderRow()]))
 end 'listRecords'
 
 // reportDeletion says how many files a trim or a clear deleted, and names on standard error each it kept, which fails the
-// command, as Go's `clean -cache` does.
-function reportDeletion(done Deletion) returns ExitCode
+// command, as Go's `clean -cache` does, and each directory it could not list (reportUnlisted).
+function reportDeletion(done Deletion, unlisted ast.StringList) returns ExitCode
 	print("{counted(done.deleted, one: "file", many: "files")} deleted\n")
-	if done.kept.isEmpty() then return 0
 	for file in done.kept 'kept'
 		printError("cache: cannot delete {file.path}: {file.reason}\n")
 	end 'kept'
-	return diagnosticsExitCode
+	let listed = reportUnlisted(unlisted)
+	return listed if done.kept.isEmpty() else diagnosticsExitCode
 end 'reportDeletion'
+
+// reportUnlisted names on standard error each directory of the cache that a command could not list, which fails it.
+function reportUnlisted(unlisted ast.StringList) returns ExitCode
+	for line in unlisted 'unlisted'
+		printError("cache: {line}\n")
+	end 'unlisted'
+	return 0 if unlisted.isEmpty() else diagnosticsExitCode
+end 'reportUnlisted'
 
 function failCacheCommand(message String) returns ExitCode
 	printError("{message}\n")

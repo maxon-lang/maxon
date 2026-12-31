@@ -147,9 +147,10 @@ error that names the directory that is missing, where it was looked for and how 
 (`test`: `2`); `maxon lsp` answers `initialize` and each request after it with that error (code `-32002`), and ends on
 `shutdown` and `exit`, unless it serves the build of a checkout its client trusts, which finds its own. `version`, `help`,
 `fmt`, `upgrade` and the other commands that compile nothing need neither. Where the `runtime/` found lacks something that
-the compiler asks of it, as an empty folder, a partial one or one of another version does, a command that makes a program's
-code fails with error `E1914`, which names what is missing and the folder and says how to install again. See the
-[Standard Library](/docs/stdlib/).
+the compiler or the runtime's own source asks of it, a command that makes a program's code fails with error `E1914`,
+which names what is missing and the folder and both causes: a file of the folder was edited, where it says what to declare
+or where the name is used, or the folder is empty, partial or of another version, where it says how to install again. See
+the [Standard Library](/docs/stdlib/).
 
 ## The project file
 

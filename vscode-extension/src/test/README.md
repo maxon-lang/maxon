@@ -50,11 +50,12 @@ This will:
 5. Display test results in the console
 
 The end-to-end tests need a built compiler, because the compiler *is* the language server:
-`tools/gate.sh build` (`tools\gate.ps1 build` on Windows) builds `maxon-bin/.maxon/maxon`. Name the
-executable under test, under any file name, in `MAXON_E2E_COMPILER`; nothing is searched for. `runTest.ts`
-pins it by setting `maxon.serverPath` in a temporary `--user-data-dir`. The workspace's first folder is the checkout, so
-the compiler named passes the session to the checkout's own build where it is not that build itself
-(see "Serving a checkout" in `docs/CLI_REFERENCE.md`). `MAXON_E2E_GREP` limits the run to the
+`tools/gate.sh build --dev` (`tools\gate.ps1 build --dev` on Windows) builds `maxon-bin/.maxon/maxon` and, beside it,
+`maxon-dev`, which the suite's spec tests run. Name the executable under test, under any file name, in
+`MAXON_E2E_COMPILER`; nothing is searched for. `runTest.ts` pins it by setting `maxon.serverPath` in a temporary
+`--user-data-dir`. The workspace's first folder is the checkout, so the compiler named passes the session to the
+checkout's own build where it is not that build itself (see "Serving a checkout" in `docs/CLI_REFERENCE.md`).
+`MAXON_E2E_GREP` limits the run to the
 cases whose full title matches that regular expression, for example `MAXON_E2E_GREP="Go to Definition" npm test`;
 a pattern that is not a regular expression, or that selects no case, fails the run. `runTests` resolves
 when the process it launched exits, while the editor's helper processes can still hold files under that

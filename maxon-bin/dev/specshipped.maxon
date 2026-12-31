@@ -8,14 +8,23 @@ enum ErrorsCompiledBy
 	thisProcess
 end 'ErrorsCompiledBy'
 
-// errorsCompiledBy is who compiles the test of source for target in the run corpus, and unsaid for a test that expects no compile
-// error there or a run that shares the library. The runner compiles a case that is no program a `build` of a directory compiles:
-// one staged in a library or runtime tier, and one with a file that a walk of its directory leaves out.
-function errorsCompiledBy(test driver.SpecTest, source String, target ast.Target, corpus CorpusOptions) returns ErrorsCompiledBy
+// errorsCompiledBy is who compiles the test of source, a part of its file's text, for target in the run corpus, verifying the IR
+// where verifies says, and unsaid for a test that expects no compile error there or a run that shares the library. The runner
+// compiles a case that no command of the shipped compiler compiles as the run does: one staged in a library or runtime tier,
+// one with a file that a walk of its directory leaves out, and one that only `lint` says where lint cannot be asked for that
+// compile.
+function errorsCompiledBy(test driver.SpecTest, text String, source String, target ast.Target, verifies bool, corpus CorpusOptions) returns ErrorsCompiledBy
 	if not corpus.unshared or not driver.hasFence(test, base: driver.compilerErrorFence, target: target) then return ErrorsCompiledBy.unsaid
 	if driver.stagedInLibrary(test) or driver.stagedSections(source).count() > 0 or not walkReads(driver.splitSections(source)) then return ErrorsCompiledBy.thisProcess
+	if expectsLintFinding(test, text: text, target: target) and not lintCompiles(target, verifies: verifies) then return ErrorsCompiledBy.thisProcess
 	return ErrorsCompiledBy.shippedCompiler
 end 'errorsCompiledBy'
+
+// lintCompiles is whether `lint`, which takes no target and no check of the compiler's own work, compiles for target and verifies
+// as verifies says.
+function lintCompiles(target ast.Target, verifies bool) returns bool
+	return target.name() == driver.hostTarget().name() and not verifies
+end 'lintCompiles'
 
 // walkReads is whether a walk of the directory of a multi-file case reads every one of its files, all of which the runner
 // gives its compile.
@@ -50,10 +59,8 @@ function compiledByShipped(job SpecJob, files SpecFiles, corpus CorpusOptions) r
 	if job.isLeftOut() or not job.test.hasSource then return false
 	let file = try files.get(job.file) otherwise panic("files: index out of range")
 	let source = file.text.sliceBytes(job.test.sourceStart, endPos: job.test.sourceFinish).clone()
-	for target in [corpus.target.clone(), driver.hostTarget()] 'targets'
-		if errorsCompiledBy(job.test, source: source, target: target, corpus: corpus) == ErrorsCompiledBy.shippedCompiler then return true
-	end 'targets'
-	return false
+	if errorsCompiledBy(job.test, text: file.text, source: source, target: corpus.target, verifies: corpus.verifiesIr, corpus: corpus) == ErrorsCompiledBy.shippedCompiler then return true
+	return corpus.compilesOnly and errorsCompiledBy(job.test, text: file.text, source: source, target: driver.hostTarget(), verifies: false, corpus: corpus) == ErrorsCompiledBy.shippedCompiler
 end 'compiledByShipped'
 
 // The names of the files a case is written as for the shipped compiler, which no message of a diagnostic holds by chance.
