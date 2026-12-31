@@ -2392,6 +2392,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 04:29:55 | 896833e1 | A local that is not there, not bound or not placed is no LocalID (#723) | 543743 | 11025 | 11004 | 9761 | 24575296 | 2018.4 | 2113.0 | eric-pc x64-windows | Lint +4.5% since 1a52e855, Instructions +0.59% since af2ac9f9 | 5729 | 126232 | 9.8 | 4.1 | 0.4 | 32815 | — | 256144753573 (index 91.469444, per 1000 lines) |
 | 2026-12-31 04:51:35 | 179d0595 | waitscan is a command of maxon-dev, and selftest is gone | 543071 | 14205 | 12626 | 9267 | 24542336 | 2018.3 | 2111.6 | eric-pc x64-windows | busy machine | 5672 | 126244 | 3.8 | 5.5 | 1.1 | 33370 | — | 255957116921 (index 91.447319, 896833e1) |
 | 2026-12-31 05:07:10 | 8c9128bd | A test of the gate names waitscan's file where it is | 543071 | 10661 | 10692 | 9410 | 24542336 | 2044.4 | 2138.2 | eric-pc x64-windows | busy machine | 5544 | 126244 | 8.2 | 1.0 | 0.6 | 39565 | — | 255494628532 (index 91.270459, 896833e1) |
+| 2026-12-31 05:12:35 | edf804e2 | A compiler without its runtime or library refuses what compiles, saying what is missing | 543185 | 9577 | 9683 | 9242 | 24549120 | 2020.2 | 2112.8 | eric-pc x64-windows | Lint +1.9% since 1a52e855, Instructions +0.52% since af2ac9f9 | 5491 | 126244 | 1.2 | 3.2 | 0.4 | 31967 | — | 255721918820 (index 91.411670, 896833e1) |
 
 ## Accepted rises
 
@@ -2417,6 +2418,7 @@ its row by hand.
 | 2026-12-30 23:16:09 | a327bc24 | eric-pc x64-windows | Cached, Lint | the fuzzer left maxon at d081a17f, so there are fewer lines for the same fixed work; about 4% of the rise of Lint came before that, in small steps from a1c9d3bb to f5fc8161, over half of it more source and no one commit |
 | 2026-12-30 23:41:30 | 60da33d0 | eric-pc x64-windows | Instructions | a gain that 2 quiet rows in turn show |
 | 2026-12-31 02:31:39 | 03768bd0 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
+| 2026-12-31 05:12:35 | edf804e2 | eric-pc x64-windows | Peak MB | a gain that 2 quiet rows in turn show |
 
 ## Controls
 
@@ -3955,6 +3957,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 04:29:55 | 896833e1 | eric-pc x64-windows | 6 | 50802770 | 11167.2 | 17000 | 1224.8 | 1.999 | 2.04 | 1.82 | — | 31377647 | 2.001 |
 | 2026-12-31 04:51:35 | 179d0595 | eric-pc x64-windows | 6 | 50820494 | 11167.4 | 17140 | 1215.9 | 1.999 | 2.81 | 1.92 | — | 31376813 | 2.001 |
 | 2026-12-31 05:07:10 | 8c9128bd | eric-pc x64-windows | 6 | 50820494 | 11167.4 | 16718 | 1225.7 | 1.999 | 2.29 | 1.85 | — | 31376813 | 2.001 |
+| 2026-12-31 05:12:35 | edf804e2 | eric-pc x64-windows | 6 | 50820500 | 11167.4 | 16640 | 1227.2 | 1.999 | 1.99 | 1.80 | — | 31376820 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
