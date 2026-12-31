@@ -1,0 +1,35 @@
+// takenBack panics where parsed does not give each field of e back from the text that format writes of it.
+function takenBack(e CompileError)
+	let text = e.format()
+	let back = try CompileError.parsed(text) otherwise panic("parsed refused the line format wrote: {text}")
+	if back.format() != text then panic("parsed gave back another line: {back.format()} of {text}")
+	if back.code != e.code or back.message != e.message or back.file != e.file then panic("parsed read another code, message or file of {text}")
+	if back.line != e.line or back.col != e.col then panic("parsed read another place of {text}")
+	if back.located != e.located or back.placed != e.placed or back.uncoded != e.uncoded then panic("parsed read another form of {text}")
+	if back.site.module != e.site.module or back.site.offset != e.site.offset then panic("parsed read another site of {text}")
+end 'takenBack'
+
+test 'parsed takes back every form that format writes, a path with a colon and a message with colons and lines among them'
+	takenBack(CompileError.at("E3004", message: "call to undefined function 'twin'", file: "<fragment>", line: 3, col: 9))
+	takenBack(CompileError.at("E3008", message: "'x' is private: see a.maxon:1:2: and\n  - second() returns Score", file: "C:\\temp\\a b\\main.maxon", line: 12, col: 1))
+	takenBack(CompileError.unplaced("E3020", message: "no 'main' function: add one"))
+	takenBack(CompileError.atSite("E9999", message: "not located: yet", site: Site.make(2 as ModuleID, offset: 41 as U32)))
+	takenBack(CompileError.withoutCode("the output cannot be written: it is a directory"))
+end 'parsed takes back every form that format writes, a path with a colon and a message with colons and lines among them'
+
+test 'errorsSaid takes each error of a compiler\'s diagnostics, a message of more than one line whole'
+	let said = "error E3004: a.maxon:3:9: one\nerror E2004: a.maxon:4:1: two\n\t\ttrue gives first(xs)\n  - second() returns Score\n\nerror: three\n"
+	let errs = try errorsSaid(said) otherwise panic("errorsSaid refused diagnostics")
+	if errs.count() != 3 then panic("errorsSaid read {errs.count()} errors")
+	let second = errs.get(1).clone()
+	if second.message != "two\n\t\ttrue gives first(xs)\n  - second() returns Score\n" then panic("errorsSaid read the message '{second.message}'")
+	if (try errorsSaid("") otherwise panic("errorsSaid refused no diagnostics")).count() != 0 then panic("errorsSaid read errors of nothing")
+end 'errorsSaid takes each error of a compiler\'s diagnostics, a message of more than one line whole'
+
+test 'errorsSaid refuses a text that begins with a line that is no error'
+	for said in ["panic: index out of range\n", "warning: x\nerror E3004: a.maxon:3:9: one\n", "error E30: short\n"] 'texts'
+		if let errs = try errorsSaid(said) 'read'
+			panic("errorsSaid read {errs.count()} errors of {said}")
+		end 'read'
+	end 'texts'
+end 'errorsSaid refuses a text that begins with a line that is no error'

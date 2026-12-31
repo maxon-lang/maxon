@@ -409,12 +409,6 @@ function fenceText(test SpecTest, text String, base String, target ast.Target) r
 	return text.sliceBytes(found.start, endPos: found.finish).clone()
 end 'fenceText'
 
-// sectionFiles is the files of a multi-file test as the compiler loads them from memory, at the paths they would have in a
-// directory called projectRoot.
-function sectionFiles(sections SourceSections) returns project.SourceFileList
-	return sectionFilesIn(projectRoot, sections: sections)
-end 'sectionFiles'
-
 // sectionFilesIn is the files of a multi-file test at the paths they would have in the directory root.
 function sectionFilesIn(root String, sections SourceSections) returns project.SourceFileList
 	var files = project.SourceFileList.create(0)
@@ -524,6 +518,10 @@ type SpecRun
 	// honours is what the run can honour of the tests' directives, whose capabilities of the host runSpecs fills in once it has
 	// selected the tests.
 	var honours as RunHonours
+	// errorsByShipped and errorsByRunner count the tests that expect compile errors by who compiled them, in a run that has
+	// the shipped compiler compile them.
+	var errorsByShipped as Count
+	var errorsByRunner as Count
 	var alone as AloneTally
 	// made is the directories that the run made for its tests and finishSpecs removes.
 	var made as OwnDirectories
@@ -540,7 +538,7 @@ type SpecRun
 			if not options.selectsTest(keyFile(row.key), test: keyTest(row.key)) then unselected.push(row.key.clone())
 		end 'rows'
 		let recordsHere = recordsList(host)
-		return SpecRun{options: options, unselected: unselected, passed: 0, failed: 0, skipped: 0, reasons: ast.StringList.create(0), counts: project.CountList.create(0), indexes: ReasonIndex.new(), listed: listed, held: held, host: host, recordsHere: recordsHere, machine: hostTarget(), scopes: scopes, keptKeys: ast.StringList.create(0), lost: 0, includesManual: includesManual, byHand: ast.StringList.create(0), listPath: listPath, saved: ast.StringList.create(0), mintable: project.SourceFileList.create(0), minted: SpecMints.create(0), slowest: Slowest.make(slowest), toolRuns: ast.StringList.create(0), honours: honours, alone: AloneTally.make(comparesAlone), made: OwnDirectories.madeNone}
+		return SpecRun{options: options, unselected: unselected, passed: 0, failed: 0, skipped: 0, reasons: ast.StringList.create(0), counts: project.CountList.create(0), indexes: ReasonIndex.new(), listed: listed, held: held, host: host, recordsHere: recordsHere, machine: hostTarget(), scopes: scopes, keptKeys: ast.StringList.create(0), lost: 0, includesManual: includesManual, byHand: ast.StringList.create(0), listPath: listPath, saved: ast.StringList.create(0), mintable: project.SourceFileList.create(0), minted: SpecMints.create(0), slowest: Slowest.make(slowest), toolRuns: ast.StringList.create(0), honours: honours, errorsByShipped: 0, errorsByRunner: 0, alone: AloneTally.make(comparesAlone), made: OwnDirectories.madeNone}
 	end 'make'
 
 	// sharing is the tally of a run whose cases share the builds of plan.
@@ -657,6 +655,11 @@ type SpecRun
 	// a skip line now leaves it out, which is a change of the case, never a regression.
 	function take(mutates self, job SpecJob, result TestResult)
 		alone.checks.append(result.aloneChecks)
+		match result.errorsBy 'compiledBy'
+			unsaid then break
+			shippedCompiler then errorsByShipped = offsetBy(errorsByShipped, by: 1)
+			thisProcess then errorsByRunner = offsetBy(errorsByRunner, by: 1)
+		end 'compiledBy'
 		let counted = self.settled(job, result: result)
 		if options.saves() then saved.push(resultLine(job.key, result: counted))
 		let inList = listed.has(job.key)
@@ -923,6 +926,9 @@ function printSummary(tally SpecRun, deaths CompilerDeaths)
 	end 'byHand'
 	deaths.printNotes()
 	print("{tally.passed} passed, {tally.failed} failed, {tally.skipped} skipped{manual}{deaths.summary()}\n")
+	if tally.errorsByShipped > 0 or tally.errorsByRunner > 0 'errors'
+		print("tests that expect compile errors: {tally.errorsByShipped} compiled by the shipped compiler, {tally.errorsByRunner} in this process\n")
+	end 'errors'
 	print(tally.alone.said())
 	if tally.skipped == 0 then return
 	var order = table.placesUpTo(tally.reasons.count())
@@ -1070,7 +1076,7 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 	var directories as RunDirectories
 	match consumes madeRunDirectories(compiling, root: root) 'directories'
 		made(value) then directories = value
-		unmade(problem) then return refusedDirectories(problem)
+		unmade(problem) then return refusedSpecRun(problem)
 	end 'directories'
 	var corpus = compiling.clone()
 	corpus.workingDirectory = directories.executables.clone()
@@ -1091,14 +1097,20 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 	corpus.takeRunner(runtimes.shared, dir: runScratch.directory)
 	corpus.honours = try probedHonours(corpus, jobs: jobs, shared: runtimes.shared)
 	tally.honours = corpus.honours.clone()
+	try takeShippedCompiler(corpus, jobs: jobs, files: files) otherwise (unready) 'uncopied'
+		tally.abandon()
+		_ = runScratch.finish()
+		return refusedSpecRun(unready.message())
+	end 'uncopied'
 	return runJobs(runtimes, jobs: jobs, files: files, corpus: corpus, verbose: options.verbose, scratch: runScratch, width: width, reports: CaseReports.none(), tally: Tally.spec(tally))
 end 'runSpecs'
 
-// refusedDirectories is the end of a run of the spec tests that could not make a directory to run them in.
-function refusedDirectories(problem String) returns ExitCode
+// refusedSpecRun is the end of a run of the spec tests that could not be readied for the problem: no directory to run them
+// in, or no shipped compiler to compile them.
+function refusedSpecRun(problem String) returns ExitCode
 	printError("{commandline.specTestCommandName}: {problem}\n")
 	return diagnosticsExitCode
-end 'refusedDirectories'
+end 'refusedSpecRun'
 
 // specScratch is a new scratch directory of a run of the spec tests: its own, or that of one of its workers.
 function specScratch(corpus CorpusOptions) returns Scratch throws ast.OutputRefusal
@@ -1239,11 +1251,12 @@ export type CaseProgram
 		return CaseProgram.make(text.sliceBytes(test.sourceStart, endPos: test.sourceFinish).clone(), declaration: declaration)
 	end 'of'
 
-	// files are the files of a multi-file case, the constant in one of its own.
-	export function files() returns project.SourceFileList
-		var files = sectionFiles(sections)
+	// files are the files of a multi-file case at the paths they would have in the directory root, the constant in one of
+	// its own.
+	export function files(root String = projectRoot) returns project.SourceFileList
+		var files = sectionFilesIn(root, sections: sections)
 		match declaration 'constant'
-			declared(lines) then files.push(project.SourceFile.make(FilePath.joinedSpelling(projectRoot, name: specTextFileName), text: lines.clone()))
+			declared(lines) then files.push(project.SourceFile.make(FilePath.joinedSpelling(root, name: specTextFileName), text: lines.clone()))
 			undeclared then break
 		end 'constant'
 		return files
@@ -1555,12 +1568,19 @@ function stageSpecTest(runtimes RunRuntimes, job SpecJob, file SpecFile, index C
 	var errs = diag.ErrorList.create(0)
 	let runtime = runtimes.plainOf(carriesDirective(job.test, key: asyncTraceDirective))
 	let compiled = specCompile(runtime.blankOptions(), test: job.test, corpus: options)
+	let errorsBy = errorsCompiledBy(job.test, source: program.source, target: options.target, corpus: options)
+	if errorsBy == ErrorsCompiledBy.shippedCompiler 'shipped'
+		errs = try shippedErrors(runtime.scratches, cacheDir: runtime.cacheDir, test: job.test, text: file.text, program: program, exe: exe, serial: index, options: compiled, corpus: options) otherwise (fault) 'unrefused'
+			return Staged.done(TestResult.failed(fault.message()).errorsFrom(errorsBy))
+		end 'unrefused'
+		return stagedErrorsFrom(stageBuiltSpec(runtimes, job: job, file: file, index: index, exe: exe, program: program, build: SpecBuild.none(), declaration: declaration, errs: errs, options: options), compiler: errorsBy)
+	end 'shipped'
 	let build = compileSpecSource(runtime, exe: exe, test: job.test, program: program, options: compiled, errs: errs)
 	let alone = specCaseCompile(runtime, test: job.test, program: program, options: compiled).compared(options, exe: exe, built: build, errs: errs)
 	try alone.same() otherwise (difference) 'changed'
 		return stagedChecked(doneBuilt(TestResult.rerunnable(difference.message()), exe: exe, built: errs.count() == 0, debugInfo: buildsWithDebugInfo(job.test, target: options.target)), checks: alone.checks)
 	end 'changed'
-	return stagedChecked(stageBuiltSpec(runtimes, job: job, file: file, index: index, exe: exe, program: program, build: SpecBuild.of(build.generated), declaration: declaration, errs: errs, options: options), checks: alone.checks)
+	return stagedErrorsFrom(stagedChecked(stageBuiltSpec(runtimes, job: job, file: file, index: index, exe: exe, program: program, build: SpecBuild.of(build.generated), declaration: declaration, errs: errs, options: options), checks: alone.checks), compiler: errorsBy)
 end 'stageSpecTest'
 
 // stageBuiltSpec checks what the compile of the test of job gave, errs or the executable at exe that build tells of, against
@@ -1570,7 +1590,7 @@ function stageBuiltSpec(runtimes RunRuntimes, job SpecJob, file SpecFile, index 
 	if let checked = try checkSpecTest(job.test, text: file.text, stem: file.stem, target: options.target, errs: errs, sections: program.sections) 'judged'
 		let built = errs.count() == 0
 		if options.compilesOnly and checked.outcome == TestOutcome.testFailed 'failed'
-			return compiledOnlyFailure(runtimes.host, test: job.test, file: file, exe: exe, built: built, program: program, failure: checked.clone(), options: options)
+			return compiledOnlyFailure(runtimes.host, test: job.test, file: file, index: index, exe: exe, built: built, program: program, failure: checked.clone(), options: options)
 		end 'failed'
 		return doneBuilt(checked.clone(), exe: exe, built: built, debugInfo: debugInfo)
 	end 'judged'
@@ -1588,7 +1608,7 @@ end 'stageBuiltSpec'
 // needs no host of that target. One that the host runs is left to the host's own run when the host's compile of it does not
 // compile as they say either, and fails when it does, since a compile for another target may not fail where the host's does
 // not. The executable is at exe, which the compile for the target made when built, as the host's may.
-function compiledOnlyFailure(host SharedRuntime, test SpecTest, file SpecFile, exe String, built bool, program CaseProgram, consumes failure TestResult, options CorpusOptions) returns Staged
+function compiledOnlyFailure(host SharedRuntime, test SpecTest, file SpecFile, index Count, exe String, built bool, program CaseProgram, consumes failure TestResult, options CorpusOptions) returns Staged
 	var debugInfo = buildsWithDebugInfo(test, target: options.target)
 	try targetSkip(test, target: hostTarget()) otherwise return doneBuilt(failure, exe: exe, built: built, debugInfo: debugInfo)
 	if options.target.name() == hostTarget().name() 'host'
@@ -1597,7 +1617,14 @@ function compiledOnlyFailure(host SharedRuntime, test SpecTest, file SpecFile, e
 		return doneBuilt(skipped, exe: exe, built: built, debugInfo: debugInfo)
 	end 'host'
 	var errs = diag.ErrorList.create(0)
-	_ = compileSpecSource(host, exe: exe, test: test, program: program, options: specCaseOptions(host.blankOptions(), test: test, verifies: false), errs: errs)
+	let hostOptions = specCaseOptions(host.blankOptions(), test: test, verifies: false)
+	if errorsCompiledBy(test, source: program.source, target: hostTarget(), corpus: options) == ErrorsCompiledBy.shippedCompiler 'shipped'
+		errs = try shippedErrors(host.scratches, cacheDir: host.cacheDir, test: test, text: file.text, program: program, exe: exe, serial: index, options: hostOptions, corpus: options) otherwise (fault) 'unrefused'
+			return doneBuilt(TestResult.failed(fault.message()), exe: exe, built: built, debugInfo: debugInfo)
+		end 'unrefused'
+	end 'shipped' else 'ours'
+		_ = compileSpecSource(host, exe: exe, test: test, program: program, options: hostOptions, errs: errs)
+	end 'ours'
 	let hostBuilt = errs.count() == 0
 	debugInfo = debugInfo or buildsWithDebugInfo(test, target: hostTarget())
 	if let checked = try checkSpecTest(test, text: file.text, stem: file.stem, target: hostTarget(), errs: errs, sections: program.sections) 'checked'
@@ -1684,11 +1711,8 @@ end 'expectsCompileError'
 function listedCodes(block String) returns ast.StringList
 	var codes = ast.StringList.create(0)
 	let lines = trimSpace(block).split(newlineText)
-	let codeEnd = offsetBy(errorLinePrefix.byteLength(), by: diagnosticCodeWidth)
 	for i in 0 upto lines.count() 'lines'
-		if lines.get(i).startsWith(errorLinePrefix) and lines.get(i).byteLength() >= codeEnd 'listed'
-			codes.push(lines.get(i).sliceBytes(errorLinePrefix.byteLength(), endPos: codeEnd).clone())
-		end 'listed'
+		codes.push(try diag.listedCode(lines.get(i).clone()) otherwise continue 'lines')
 	end 'lines'
 	return codes
 end 'listedCodes'

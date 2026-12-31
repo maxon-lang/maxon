@@ -456,14 +456,141 @@ export type CompileError
 	end 'withoutCode'
 
 	export function format() returns String
-		if uncoded then return "error: {message}"
-		if not placed then return "error {code}: {message}"
-		if located then return "error {code}: {file}:{line}:{col}: {message}"
-		return "error {code}: module {site.module} offset {site.offset}: {message}"
+		if uncoded then return "{uncodedLineHead}{message}"
+		if not placed then return "{codedLineHead}{code}{placeEnd}{message}"
+		if located then return "{codedLineHead}{code}{placeEnd}{file}:{line}:{col}{placeEnd}{message}"
+		return "{codedLineHead}{code}{placeEnd}{siteModuleWord}{site.module}{siteOffsetWord}{site.offset}{placeEnd}{message}"
 	end 'format'
+
+	// parsed is the error that format writes as text, a message of more than one line included, and throws Miss where text
+	// is no such thing. An error of no code and a place that reads as `<file>:<line>:<column>` are told apart by their form
+	// alone.
+	export static function parsed(text String) returns CompileError throws Miss
+		if text.startsWith(uncodedLineHead) then return CompileError.withoutCode((try text.cutPrefix(uncodedLineHead) otherwise panic("diag: a text begins with its prefix")).clone())
+		let code = try listedCode(text) otherwise throw Miss.notFound
+		let rest = (try text.cutPrefix("{codedLineHead}{code}{placeEnd}") otherwise throw Miss.notFound).clone()
+		if let found = try locatedError(code.clone(), rest: rest) 'located'
+			return found
+		end 'located'
+		if let found = try siteErrorOf(code.clone(), rest: rest) 'sited'
+			return found
+		end 'sited'
+		return CompileError.unplaced(code, message: rest)
+	end 'parsed'
 end 'CompileError'
 
 export typealias ErrorList = Array with CompileError
+
+// The words that format writes before an error's code, before the message of one with no code, and between a code or a
+// place and what follows it.
+export let codedLineHead = "error "
+
+let uncodedLineHead = "error: "
+
+export let placeEnd = ": "
+
+let siteModuleWord = "module "
+
+let siteOffsetWord = " offset "
+
+// The length of a diagnostic code such as E3102.
+let codeWidth = 5 as Count
+
+// listedCode is the code of the error that line lists, where line begins as format writes an error of a code.
+export function listedCode(line String) returns String throws Miss
+	let codeEnd = codedLineHead.byteLength() + codeWidth
+	if not line.startsWith(codedLineHead) or line.byteLength() < codeEnd then throw Miss.notFound
+	return line.sliceBytes(codedLineHead.byteLength(), endPos: codeEnd).clone()
+end 'listedCode'
+
+// errorsSaid are the errors that text lists as format writes them, one after another, each ending in a newline; a line that
+// begins no error is more of the message before it. It throws Miss where text begins with such a line.
+export function errorsSaid(text String) returns ErrorList throws Miss
+	var errs = ErrorList.create(0)
+	if text.isEmpty() then return errs
+	var texts = StringArray.create(0)
+	let ended = (try text.cutSuffix("\n") otherwise text).clone()
+	for line in ended.split("\n") 'lines'
+		if beginsError(line) 'begins'
+			texts.push(line.clone())
+			continue 'lines'
+		end 'begins'
+		let last = try texts.pop() otherwise throw Miss.notFound
+		texts.push("{last}\n{line}")
+	end 'lines'
+	for each in texts 'errors'
+		errs.push(try CompileError.parsed(each))
+	end 'errors'
+	return errs
+end 'errorsSaid'
+
+// beginsError is whether line is the first line of an error as format writes one.
+function beginsError(line String) returns bool
+	if line.startsWith(uncodedLineHead) then return true
+	let code = try listedCode(line) otherwise return false
+	return line.startsWith("{codedLineHead}{code}{placeEnd}")
+end 'beginsError'
+
+// locatedError is the error of code whose text after its head is rest, where rest begins `<file>:<line>:<column>: `.
+function locatedError(consumes code String, rest String) returns CompileError throws Miss
+	let first = firstLineLength(rest)
+	for colon in 1 upto first 'colons'
+		let (line, lineEnd) = try placeNumber(rest, colon: colon) otherwise continue 'colons'
+		let (column, columnEnd) = try placeNumber(rest, colon: lineEnd) otherwise continue 'colons'
+		let message = try afterPlaceEnd(rest, at: columnEnd) otherwise continue 'colons'
+		return CompileError.at(code, message: message, file: rest.sliceBytes(0, endPos: colon).clone(), line: line, col: column)
+	end 'colons'
+	throw Miss.notFound
+end 'locatedError'
+
+// siteErrorOf is the error of code whose text after its head is rest, where rest names a module and an offset in it.
+function siteErrorOf(consumes code String, rest String) returns CompileError throws Miss
+	let named = (try rest.cutPrefix(siteModuleWord) otherwise throw Miss.notFound).clone()
+	let parts = named.split(siteOffsetWord)
+	if parts.count() < 2 then throw Miss.notFound
+	let module = try ModuleID.fromString(parts.get(0).clone()) otherwise throw Miss.notFound
+	let after = (try named.cutPrefix("{module}{siteOffsetWord}") otherwise throw Miss.notFound).clone()
+	let offsetText = after.split(placeEnd)
+	let written = (try offsetText.get(0) otherwise throw Miss.notFound).clone()
+	let offset = try U32.fromString(written) otherwise throw Miss.notFound
+	let message = (try after.cutPrefix("{offset}{placeEnd}") otherwise throw Miss.notFound).clone()
+	return CompileError.atSite(code, message: message, site: Site.make(module, offset: offset))
+end 'siteErrorOf'
+
+function firstLineLength(text String) returns Count
+	for i in 0 upto text.byteLength() 'bytes'
+		if text.byteAt(i) == newlineByte then return i
+	end 'bytes'
+	return text.byteLength()
+end 'firstLineLength'
+
+// placeNumber is the number written after the colon that stands at colon in text, and where it ends.
+function placeNumber(text String, colon Count) returns (Count, Count) throws Miss
+	if colon >= text.byteLength() or text.byteAt(colon) != colonByte then throw Miss.notFound
+	let start = colon + 1
+	var stop = start
+	while stop < text.byteLength() and text.byteAt(stop) >= zeroByte and text.byteAt(stop) <= nineByte 'digits'
+		stop = stop + 1
+	end 'digits'
+	if stop == start then throw Miss.notFound
+	let value = try Count.fromString(text.sliceBytes(start, endPos: stop).clone()) otherwise throw Miss.notFound
+	return (value, stop)
+end 'placeNumber'
+
+// afterPlaceEnd is what follows the end of a place, which stands at at in text.
+function afterPlaceEnd(text String, at Count) returns String throws Miss
+	let start = try at + placeEnd.byteLength() otherwise throw Miss.notFound
+	if start > text.byteLength() or text.sliceBytes(at, endPos: start) != placeEnd then throw Miss.notFound
+	return text.sliceBytes(start, endPos: text.byteLength()).clone()
+end 'afterPlaceEnd'
+
+let colonByte = 58 as Byte
+
+let newlineByte = 10 as Byte
+
+let zeroByte = 48 as Byte
+
+let nineByte = 57 as Byte
 
 export function stringLess(a String, b String) returns bool
 	let an = a.byteLength()

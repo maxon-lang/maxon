@@ -239,13 +239,15 @@ type TestResult
 	var namesRerun as bool
 	// aloneChecks are what became of the test's builds in a run that compares each shared build with the build alone, none in another.
 	var aloneChecks as AloneChecks
+	// errorsBy is who compiled a spec case that expects compile errors, in a run that has the shipped compiler compile them.
+	var errorsBy as ErrorsCompiledBy
 	// mint is the edits of the test's spec file that give its maxoncstderr block the compiler's text, on a result whose failure
 	// is only that text (errorsMint).
 	var mint as syntax.Edits
 
 	// of is a result of the outcome with what to say of it, which one that passed, was left out or is run by hand has not.
 	static function of(outcome TestOutcome, consumes detail String = "") returns TestResult
-		return TestResult{outcome: outcome, detail: detail, report: "", runNanos: 0, runs: 0, interpretedNanos: 0, modelRuns: 0, modelNanos: 0, startsHostProcess: false, forRunOrHost: false, skippedWorkers: ast.StringList.create(0), failedRun: FailedRun.native, namesRerun: false, aloneChecks: AloneChecks.none(), mint: syntax.Edits.create(0)}
+		return TestResult{outcome: outcome, detail: detail, report: "", runNanos: 0, runs: 0, interpretedNanos: 0, modelRuns: 0, modelNanos: 0, startsHostProcess: false, forRunOrHost: false, skippedWorkers: ast.StringList.create(0), failedRun: FailedRun.native, namesRerun: false, aloneChecks: AloneChecks.none(), errorsBy: ErrorsCompiledBy.unsaid, mint: syntax.Edits.create(0)}
 	end 'of'
 
 	static function failed(consumes detail String) returns TestResult
@@ -265,6 +267,13 @@ type TestResult
 		held.aloneChecks.append(checks)
 		return held
 	end 'checkedAs'
+
+	// errorsFrom is this one of a case that expects compile errors, which compiler compiled.
+	function errorsFrom(consumes self, compiler ErrorsCompiledBy) returns TestResult
+		var held = self
+		held.errorsBy = compiler
+		return held
+	end 'errorsFrom'
 
 	// uncompiledAs is this one of a case that the runner compiles no program of, for check.
 	function uncompiledAs(consumes self, check AloneCheck) returns TestResult
@@ -395,7 +404,8 @@ export type CorpusOptions
 	// base is the options of the run's compiles, with none of their own: where the compiler's runtime and library are, which
 	// every program of the run is compiled with (ast.Home), and the process's registry (Options.blank).
 	export var base as Options
-	// caseCompiler is what the run's command cases run (runBuildCase).
+	// caseCompiler is the shipped compiler that the run starts, for a command case (runBuildCase) or, in a run of --no-shared-library,
+	// for a spec case that expects compile errors (shippedErrors).
 	var caseCompiler as RunCompiler
 	// scheduled is the directory of commandline.scheduledDirFlag, and whether the run keeps executables there or runs those it holds.
 	var scheduled as ScheduledDir
@@ -514,7 +524,6 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		end 'compileOnly' else if rest.get(i).startsWith(commandline.compilerFlag) 'compiler'
 			let path = try rest.get(i).cutPrefix(commandline.compilerFlag) otherwise panic("driver: the flag begins with its prefix")
 			corpus.caseCompiler = RunCompiler.stated(project.absolutePath(path))
-			corpusFlags = true
 		end 'compiler' else if rest.get(i) == commandline.compareDebugInfoFlag 'compareDebugInfo'
 			corpus.comparesDebugInfo = true
 			corpusFlags = true
@@ -652,7 +661,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 	if corpus.stackMoves > 0 then corpus.runtimeSwitches.keepsEntryChecks = true
 	if mode == TestMode.specs 'specs'
 		if corpusFlags 'corpusFlags'
-			printError("test: {commandline.behavioursFlag}, {commandline.compilerFlag}<path>, {commandline.noModelFlag}, {commandline.repeatFlag}N, {commandline.scheduledDirFlag}<dir> and {commandline.workerCountsFlag} are for the corpus, not the spec files\n")
+			printError("test: {commandline.behavioursFlag}, {commandline.noModelFlag}, {commandline.repeatFlag}N, {commandline.scheduledDirFlag}<dir> and {commandline.workerCountsFlag} are for the corpus, not the spec files\n")
 			return refused
 		end 'corpusFlags'
 		if corpus.compilesOnly and (options.needsList() or resultsFlagged) 'compileOnlyList'

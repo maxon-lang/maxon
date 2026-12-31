@@ -1,0 +1,169 @@
+// A spec test that expects compile errors, compiled by a process of the shipped compiler in a run of --no-shared-library: that
+// holds the program a user has to the test's diagnostics, which a compile in the runner's own process does not.
+
+// ErrorsCompiledBy is who compiled a case that expects compile errors, in a run that has the shipped compiler compile them.
+enum ErrorsCompiledBy
+	unsaid
+	shippedCompiler
+	thisProcess
+end 'ErrorsCompiledBy'
+
+// errorsCompiledBy is who compiles the test of source for target in the run corpus, and unsaid for a test that expects no compile
+// error there or a run that shares the library. The runner compiles a case that is no program a `build` of a directory compiles:
+// one staged in a library or runtime tier, and one with a file that a walk of its directory leaves out.
+function errorsCompiledBy(test SpecTest, source String, target ast.Target, corpus CorpusOptions) returns ErrorsCompiledBy
+	if not corpus.unshared or not hasFence(test, base: compilerErrorFence, target: target) then return ErrorsCompiledBy.unsaid
+	if stagedInLibrary(test) or stagedSections(source).count() > 0 or not walkReads(splitSections(source)) then return ErrorsCompiledBy.thisProcess
+	return ErrorsCompiledBy.shippedCompiler
+end 'errorsCompiledBy'
+
+// walkReads is whether a walk of the directory of a multi-file case reads every one of its files, all of which the runner
+// gives its compile.
+function walkReads(sections SourceSections) returns bool
+	for section in sections 'files'
+		let names = section.name.split("/")
+		for i in 0 upto names.count() 'names'
+			let name = names.get(i)
+			let leftOut = project.isLeftOutFileName(name) or name == project.ignoreMarkerName if i + 1 == names.count() else project.isLeftOutDirectoryName(name)
+			if leftOut then return false
+		end 'names'
+	end 'files'
+	return true
+end 'walkReads'
+
+// takeShippedCompiler makes the run's copy of the shipped compiler where a test of jobs is compiled by it, for the run's target
+// or, in a compile-only run that compiles again for the host, for the host's.
+function takeShippedCompiler(mutates corpus CorpusOptions, jobs Jobs, files SpecFiles) throws RunFault
+	for job in jobs 'jobs'
+		let comes = match job 'job'
+			spec(value) gives compiledByShipped(value, files: files, corpus: corpus)
+			corpus(_) panic("spec: a program of the corpus in a run of the spec files")
+		end 'job'
+		if comes 'shipped'
+			try corpus.takeCaseCompiler(commandline.specTestCommandName)
+			return
+		end 'shipped'
+	end 'jobs'
+end 'takeShippedCompiler'
+
+function compiledByShipped(job SpecJob, files SpecFiles, corpus CorpusOptions) returns bool
+	if job.isLeftOut() or not job.test.hasSource then return false
+	let file = try files.get(job.file) otherwise panic("files: index out of range")
+	let source = file.text.sliceBytes(job.test.sourceStart, endPos: job.test.sourceFinish).clone()
+	for target in [corpus.target.clone(), hostTarget()] 'targets'
+		if errorsCompiledBy(job.test, source: source, target: target, corpus: corpus) == ErrorsCompiledBy.shippedCompiler then return true
+	end 'targets'
+	return false
+end 'compiledByShipped'
+
+// The names of the files a case is written as for the shipped compiler, which no message of a diagnostic holds by chance.
+let shippedCaseSuffix = "-case"
+
+let shippedFragmentName = "maxon-spec-fragment.maxon"
+
+let shippedOutputName = "maxon-spec-program"
+
+// shippedProcessors is the processors the shipped compiler compiles on, one, as the run has a compile for each of its own.
+let shippedProcessors = 1 as Count
+
+// shippedErrors are the diagnostics of the shipped compiler's compile of the program of the test, written in a directory beside
+// exe for the length of the compile, with the options the runner compiles it with and the run's build cache at cacheDir, which
+// the compilers of the run share. It throws what the compiler said where it did not refuse the program with diagnostics and
+// the exit code of those.
+function shippedErrors(scratches scratch.Registry.handle, cacheDir String, test SpecTest, text String, program CaseProgram, exe String, serial Count, options Options, corpus CorpusOptions) returns diag.ErrorList throws RunFault
+	let at = try FilePath.from("{exe}{shippedCaseSuffix}") otherwise panic("spec: {exe} is no path")
+	let directory = try scratch.freshRegistered(scratches, directory: at) otherwise (unmade) 'unmade'
+		throw RunFault.failed("the case cannot be written for the shipped compiler: {unmade.message()}")
+	end 'unmade'
+	let fragment = FilePath.joinedSpelling(directory, name: shippedFragmentName)
+	let single = program.sections.count() == 0
+	var files = program.files(directory)
+	if single 'fragment'
+		files = project.SourceFileList.create(0)
+		files.push(project.SourceFile.make(fragment.clone(), text: fragmentText(test, source: program.source, declaration: program.declaration)))
+	end 'fragment'
+	for file in files 'files'
+		if not writeStagedFile(file.path, text: file.text) then throw RunFault.failed("the case cannot be written for the shipped compiler: {file.path}")
+	end 'files'
+	var environment = ["{ir.maxProcsVariable}={shippedProcessors}"]
+	if cacheDir != "" then environment.push("{commandline.cacheRootVariable}={cacheDir}")
+	let input = fragment.clone() if single else directory.clone()
+	let words = try shippedArguments(test, text: text, program: program, input: input, output: FilePath.joinedSpelling(directory, name: shippedOutputName), options: options)
+	let run = compilerRun(corpus.caseCompiler.startedPath(), directory: directory, arguments: words, pins: corpus.pins, serial: serial, environment: environment)
+	removeMadeTree(scratches, directory: FilePath.init(directory))
+	let said = try shippedRefusal(run)
+	let mapped = replaceText(said, needle: fragment, replacement: fragmentToken) if single else replaceText(replaceText(said, needle: "{directory}{FilePath.separator()}", replacement: projectPrefix()), needle: directory, replacement: projectRoot)
+	return try diag.errorsSaid(mapped) otherwise throw RunFault.failed("the shipped compiler wrote what is no diagnostic: {oneLine(said, limit: detailLimit)}")
+end 'shippedErrors'
+
+// shippedArguments are the words of the command of the shipped compiler that compiles input as options compile the test. A test
+// that expects a finding of the lint tier is one that only `lint` makes, and one with a file of tests only `check --tests` or
+// `lint --tests` read.
+function shippedArguments(test SpecTest, text String, program CaseProgram, input String, output String, options Options) returns StringArray throws RunFault
+	let lints = expectsLintFinding(test, text: text, target: options.target)
+	var holdsTests = false
+	for i in 0 upto program.sections.count() 'sections'
+		if ast.endsWithMaxtest(program.sections.get(i).name) then holdsTests = true
+	end 'sections'
+	if (lints or holdsTests) and options.bootstrap 'unsayable'
+		throw RunFault.failed("no command of the shipped compiler compiles a `{bootstrapDirective}` case that expects a finding of the lint tier or holds a file of tests")
+	end 'unsayable'
+	if lints 'lint'
+		var words = [commandline.lintCommandName.clone(), input.clone()]
+		if holdsTests then words.push(commandline.testsFlag.clone())
+		return words
+	end 'lint'
+	var words = [commandline.buildCommandName.clone(), input.clone()]
+	if holdsTests 'check'
+		words = [commandline.checkCommandName.clone(), input.clone(), commandline.testsFlag.clone(), commandline.codegenFlag.clone()]
+	end 'check'
+	words.push("{commandline.targetFlag}{options.target.name()}")
+	if options.verifyIr then words.push(commandline.verifyIrFlag.clone())
+	if options.holdsReads() then words.push(commandline.verifyReadsFlag.clone())
+	if holdsTests then return words
+	words.push("{commandline.outputFlag}{output}")
+	if not options.debugInfo then words.push(commandline.noDebugInfoFlag.clone())
+	if options.countAllocations then words.push(commandline.countAllocationsFlag.clone())
+	if options.honoursHashEnvironment then words.push(commandline.hashEnvironmentFlag.clone())
+	if options.runtimeSwitches.poisonsFreed then words.push(commandline.poisonFreedFlag.clone())
+	if options.runtimeSwitches.sanitizes then words.push(commandline.sanitizeFlag.clone())
+	if options.runtimeSwitches.tracesAsync then words.push(commandline.asyncTraceFlag.clone())
+	if options.runtimeSwitches.preemptsFast then words.push(commandline.fastPreemptionFlag.clone())
+	if options.runtimeSwitches.keepsEntryChecks then words.push(commandline.keepEntryChecksFlag.clone())
+	if options.debugStream then words.push(commandline.debugStreamFlag.clone())
+	if options.bootstrap then words.push(commandline.bootstrapFlag.clone())
+	return words
+end 'shippedArguments'
+
+// expectsLintFinding is whether the test's maxoncstderr block for target lists a code of the lint tier.
+function expectsLintFinding(test SpecTest, text String, target ast.Target) returns bool
+	let codes = expectedCodes(test, text: text, target: target)
+	for i in 0 upto codes.count() 'codes'
+		if diag.codeTier(codes.get(i).clone()) == diag.CodeTier.lint then return true
+	end 'codes'
+	return false
+end 'expectsLintFinding'
+
+// shippedRefusal is the diagnostics that a run of the shipped compiler wrote, and throws what it said where it did anything but refuse
+// the program with them: a program that ran to another exit code, such as that of a panic, wrote on standard output or
+// was ended, gives no diagnostic to read.
+function shippedRefusal(consumes run ExecutableRun) returns String throws RunFault
+	return match consumes run 'run'
+		ran(out) gives try refusedBy(out)
+		leftRunning(out, running) throws RunFault.failed("the shipped compiler left processes running: {running.joined(separator: ", ")}: {oneLine(out.stderr, limit: detailLimit)}")
+		cannotStart(reason) throws RunFault.failed("the shipped compiler cannot be started: {reason}")
+		timedOut(report) throws RunFault.failed("the shipped compiler did not end: {report}")
+		lost(report) throws RunFault.failed("the shipped compiler was lost: {report}")
+		cut(report) throws RunFault.failed("the shipped compiler's output was cut: {report}")
+	end 'run'
+end 'shippedRefusal'
+
+function refusedBy(consumes out ProgramOutput) returns String throws RunFault
+	let code = target.shellExitCodeOf(out.status)
+	if code != diagnosticsExitCode 'exit'
+		throw RunFault.failed("the shipped compiler exited with {code}, where an error is expected: {oneLine("{out.stdout}{out.stderr}", limit: detailLimit)}")
+	end 'exit'
+	if not out.stdout.isEmpty() then throw RunFault.failed("the shipped compiler wrote on standard output where an error is expected: {oneLine(out.stdout, limit: detailLimit)}")
+	if out.stderr.isEmpty() then throw RunFault.failed("the shipped compiler refused the program and said nothing")
+	return out.stderr.clone()
+end 'refusedBy'
