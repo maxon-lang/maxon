@@ -12673,11 +12673,17 @@ started by work, each with the main thread's 256 MB stack reserve. A behaviour i
 so the code at `run` must have released and freed what the behaviour holds by then.
 
 - **Run queues.** Each processor has Go's local run queue, a ring of 256 that its owner puts at the tail of and that the
-  owner and thieves take from the head of with a compare-exchange, and runnext, the green thread readied last, which runs
+  owner and thieves take from the head of with a compare-exchange, and runnext, the green thread last readied into it, which runs
   next, so the work a green thread just made runs on the core that has its data; a full ring sends half of itself to the
   global run queue, under the scheduler's lock, which a processor takes from once in 61 schedules (the 61st, 122nd, ... of
   its slices that start a tick, counted as maxon counts them: the first slice of a processor, a program's main, is not
-  one) and when its own is empty. A thread with nothing to run spins, stealing half of another processor's ring (at most half the busy processors'
+  one) and when its own is empty. The timers that one search for work finds due are taken earliest first: the green threads
+  they ready go on the ring's tail, where Go's `goready` puts each into runnext, and their messages are queued in the same
+  order (`runTimersAt`). So timer messages that fall due together arrive in deadline order, and sleeps that fall due
+  together resume in deadline order, then arm order, within one pass whose sleepers fit in the room of their processor's
+  run queue. Room means 256 slots less what the queue already holds. Beyond that the order is the run queue's, as in Go:
+  the older half of the full ring goes to the global run queue, and resumes after later ones.
+  A thread with nothing to run spins, stealing half of another processor's ring (at most half the busy processors'
   worth of threads spin), and then gives its processor back and parks on its note, or waits in the event queue when a timer
   or an event entry is pending. Once `main` has returned in an executable that counts its allocations the search is the same one
   until the drain's end is decided: it runs the timers, takes the events and waits in the event queue, so that what a green thread

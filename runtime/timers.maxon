@@ -485,9 +485,18 @@ end 'deadlineWakes'
 // wake before what the green thread waits for does (deadlineWakes), under the green thread's timer lock, which the clear of what
 // the wait is on takes too (greenTimerClear). The timers that were let go of last as they came off are
 // freed once the heap's lock is let go.
+//
+// What fires is kept in the order the heap gives it up, earliest first, as Go's timers.run (time.go) fires it: messages are
+// queued, and green threads readied onto the tail of the run queue, in that order. Go's goready (proc.go) puts each into
+// runnext, which runs the last one first; here a sleep resumes in deadline order (async-sleep, and the interpreter), and a
+// lap has no readying green thread for runnext to keep the readied one beside. That order holds within one pass whose
+// sleepers fit in the room of their processor's run queue. Beyond that the order is the run queue's, as in Go: runqPutSlow,
+// Go's runqputslow (proc.go), sends the older half of a full ring to the global run queue.
 function runTimersAt(context Count, proc Count, now Count, own bool)
 	var due = noGreen
+	var dueLast = noGreen
 	var fired = noRecord
+	var firedLast = noRecord
 	lock(proc, offset: procTimersLockOffset)
 	var freed = timersAdjust(proc, now: now, force: false, freed: noRecord)
 	while __Raw.loadWord(proc, offset: procTimerCountOffset) > 0 'top'
@@ -511,8 +520,8 @@ function runTimersAt(context Count, proc Count, now Count, own bool)
 			__Raw.storeRelease(timer, offset: timerRecordOffset, value: __Raw.wrappingAdd(record, right: timerInFlightTag))
 			unlockEntry(entry)
 			freed = entryLetGo(entry, freed: freed)
-			__Raw.storeWord(record, offset: behaviourLinkOffset, value: fired)
-			fired = record
+			fired = linkBehind(record, head: fired, last: firedLast, link: behaviourLinkOffset)
+			firedLast = record
 			continue 'top'
 		end 'timer'
 		let claimed = deadlineWakes(entry)
@@ -520,8 +529,8 @@ function runTimersAt(context Count, proc Count, now Count, own bool)
 		__Raw.storeRelease(entry, offset: greenWhenOffset, value: noTimer)
 		unlockEntry(entry)
 		if claimed 'claimed'
-			__Raw.storeWord(entry, offset: greenLinkOffset, value: due)
-			due = entry
+			due = linkBehind(entry, head: due, last: dueLast, link: greenLinkOffset)
+			dueLast = entry
 		end 'claimed'
 	end 'top'
 	if own and timersCrowded(proc) then freed = timersAdjust(proc, now: now, force: true, freed: freed)
@@ -529,11 +538,20 @@ function runTimersAt(context Count, proc Count, now Count, own bool)
 	timersFree(freed)
 	while due != noGreen 'ready'
 		let after = __Raw.loadWord(due, offset: greenLinkOffset)
-		ready(context, g: due)
+		ready(context, g: due, next: false)
 		due = after
 	end 'ready'
 	if fired != noRecord then timersFired(context, first: fired)
 end 'runTimersAt'
+
+// linkBehind puts an item at the end of a list that is linked through the word at link of each item, after its last, listEnd
+// where the list is empty, and gives the list's head.
+function linkBehind(item Count, head Count, last Count, link Count) returns Count
+	__Raw.storeWord(item, offset: link, value: listEnd)
+	if last == listEnd then return item
+	__Raw.storeWord(last, offset: link, value: item)
+	return head
+end 'linkBehind'
 
 // timersAdjust is Go's adjust, under a processor's timers' lock: when the heap's earliest modified when is due, or when
 // forced, every entry is looked at, the dead taken off and the moved given their true whens in their slots, and the heap

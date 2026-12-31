@@ -1421,6 +1421,12 @@ release's version as its heading when the release is cut.
 - `Scheduler.processorCount()` keeps the count that the program started with. 0.7.0 worked it out again at each call, so it followed
   a `MAXON_MAX_PROCS` that the program set for itself, an affinity mask or a CPU quota that changed, while the scheduler did not.
   Fix: set `MAXON_MAX_PROCS` before the program starts.
+- Sleeps that fall due together resume in deadline order, the earliest first, within one pass whose sleepers fit in the
+  room of their processor's run queue: 256 slots less what the queue already holds. Beyond that the order is the run
+  queue's, as in Go. Timer messages (`Timer.notifyAfter`, `Ticker`) that fall due together reach their service in
+  deadline order. 0.7.0 resumed the earliest and then the rest latest first, and delivered such messages latest first.
+  Fix: nothing, for a program that orders its work by its own awaits and messages; one that relied on the old order orders
+  that work itself.
 
 #### Logging
 

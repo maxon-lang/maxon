@@ -22,8 +22,9 @@ end 'main'
 
 `sleep` works from `main` and from an `async` coroutine alike: `main` is a green thread like any other. When a
 machine has nothing to run, it parks until the earliest timer deadline with a real OS wait (never a busy-spin), and
-readies each parked thread once its deadline arrives. Threads therefore resume in deadline order: a shorter sleep
-resumes before a longer one regardless of start order.
+readies each parked thread once its deadline arrives. Threads therefore resume in deadline order, then arm order,
+within one pass whose sleepers fit in the room of their processor's run queue (below): a shorter sleep resumes before
+a longer one regardless of start order.
 
 The argument is a `Milliseconds`, an integer count of milliseconds; a `float`, a `String` or a `bool` is refused.
 `sleep` returns nothing, so its result may not be used in value position. A cancel ends a sleep the coroutine is in
@@ -54,9 +55,15 @@ deadline at a time. It says nothing about what happens when several are due at o
 every deadline that elapses meanwhile is still pending when the scheduler next looks, and so is a machine under
 load, a coarse OS timer, or a park that overslept. In that pass the timer store decides who wakes first.
 
-⇒ **Every pass wakes in `(deadline, arm order)` order.** An earlier deadline resumes first, and among threads whose
-deadlines are equal, the one that armed its timer first resumes first. `coalesced-pass-fires-in-deadline-order`
-below is the case that holds it: waking in arming order answers `1432` there, where the rule says `4321`.
+⇒ **Threads resume in `(deadline, arm order)` order: deadline order, then arm order, within one pass whose sleepers
+fit in the room of their processor's run queue.** Room means 256 slots less what the queue already holds. Beyond that
+the order is the run queue's, as in Go. An earlier deadline resumes first, and among threads whose deadlines are
+equal, the one that armed its timer first resumes first. The messages of timers (`Timer.notifyAfter`, `Ticker`) that
+one pass finds due are queued on their services in the same order.
+`coalesced-pass-fires-in-deadline-order` below holds it for coroutines,
+`a-coalesced-pass-runs-sleeping-services-in-deadline-order` for green threads,
+`a-coalesced-pass-tells-a-service-its-timers-in-deadline-order` for timers' messages, and
+`a-coalesced-pass-of-two-hundred-sleepers-resumes-in-deadline-order` for two hundred sleepers at once.
 
 ## Tests
 
@@ -147,18 +154,19 @@ end 'main'
 
 <!-- test: async-sleep.coalesced-pass-fires-in-deadline-order -->
 <!-- procs: 1 -->
+<!-- preempt: off -->
 **FOUR DEADLINES DUE IN ONE PASS, ARMED IN EXACTLY THE WRONG ORDER.** The four sleepers are spawned
 longest-first, so their arming order (400, 300, 200, 100) is the reverse of their deadline order, and a
-fifth thread spawned after them BUSY-WAITS for 600 ms on the clock without ever yielding. Pinned to one
-processor there is one M, so nothing polls the timer store while that thread runs: by the time it returns,
-all four deadlines have elapsed and a single `__gt_timer_check` is handed the whole set. Each sleeper sends
-its tag to a service as it resumes, which folds it in as the messages arrive, so the printed number IS the firing order.
+fifth thread spawned after them BUSY-WAITS for 600 ms on the clock without ever yielding. With one
+processor and preemption off, that thread keeps the processor until it returns and nothing runs the timers
+meanwhile: by then all four deadlines have elapsed, and one lap of the scheduler finds the whole set. Each
+sleeper sends its tag to a service as it resumes, which folds it in as the messages arrive, so the printed
+number IS the order they resumed in.
 
 ⇒ `4321` — deadline order. This is the case `interleave` above cannot reach: there the netpoll wakes on
 each deadline separately, so the walk is handed one entry at a time and its own ordering is never asked.
-Here it is the only thing being asked, and a flat unsorted store fired in arming order answers
-**`1432`** — firing the 400 ms sleeper first because it was armed first, then the rest in the order its
-swap-removes happen to leave them.
+Here it is the only thing being asked. A lap that readied each sleeper into the processor's next-to-run
+slot would answer **`1432`**: the 400 ms sleeper, readied last, ahead of the rest.
 
 The busy wait is bounded by `Clock`, not by an iteration count, so it holds the M for 600 ms of real time
 on a fast machine and a slow one alike; 600 ms clears the longest deadline by 200.
@@ -218,6 +226,237 @@ end 'main'
 ```
 ```stdout
 order=4321
+```
+```exitcode
+0
+```
+
+<!-- test: async-sleep.a-coalesced-pass-runs-sleeping-services-in-deadline-order -->
+<!-- procs: 1 -->
+<!-- preempt: off -->
+**THE SAME FOR GREEN THREADS OF THEIR OWN.** Three services sleep 300, 200 and 100 ms. Each has armed its sleep and
+parked by the time `main` comes back from its yield, and `main` then spins past all three deadlines on the only
+processor, so one lap of the scheduler finds the three due. Each service tells a collector its tag as it resumes, so
+the printed number is the order they ran in: `321`, the shortest sleep first. A lap that readied each into the
+processor's next-to-run slot would let each later one go ahead of those before it.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+service Order has stopPolicy Drain
+	var value as Integer
+
+	static function create() returns Self
+		return Self{value: 0}
+	end 'create'
+
+	export function record(mutates self, tag Integer)
+		self.value = try self.value * 10 + tag otherwise panic("out of range")
+	end 'record'
+
+	export function current() returns Integer
+		return self.value
+	end 'current'
+end 'Order'
+
+service Sleeper has stopPolicy Drain
+	let tag as Integer
+
+	static function create(tag Integer) returns Self
+		return Self{tag: tag}
+	end 'create'
+
+	export function nap(ms Milliseconds, order Order.handle) returns Integer
+		sleep(ms)
+		try order.record(self.tag) otherwise panic("an open mailbox with room takes the send")
+		return self.tag
+	end 'nap'
+end 'Sleeper'
+
+function hog(ns DurationNanos) returns Integer
+	let started = Clock.nowNanos()
+	var spins = 0 as Integer
+	while Clock.elapsedNanos(started) < ns 'spin'
+		spins = try spins + 1 otherwise panic("out of range")
+	end 'spin'
+	return spins
+end 'hog'
+
+function main() returns ExitCode
+	let order = spawn Order.create()
+	let one = spawn Sleeper.create(1)
+	let two = spawn Sleeper.create(2)
+	let three = spawn Sleeper.create(3)
+	let a = try one.nap(300, order: order.handle.clone()) otherwise panic("a send to a service that runs")
+	let b = try two.nap(200, order: order.handle.clone()) otherwise panic("a send to a service that runs")
+	let c = try three.nap(100, order: order.handle.clone()) otherwise panic("a send to a service that runs")
+	Scheduler.yield()
+	_ = hog(500000000)
+	_ = await a
+	_ = await b
+	_ = await c
+	let seen = try await order.current() otherwise panic("the service answers")
+	print("order={seen}")
+	one.stop()
+	two.stop()
+	three.stop()
+	order.stop()
+	return 0
+end 'main'
+```
+```stdout
+order=321
+```
+```exitcode
+0
+```
+
+<!-- test: async-sleep.a-coalesced-pass-tells-a-service-its-timers-in-deadline-order -->
+<!-- procs: 1 -->
+<!-- preempt: off -->
+**AND FOR THE MESSAGES OF TIMERS.** A service arms `Timer.notifyAfter` for 300, 200 and 100 ms, in that order, each
+with a message that says a tenth of its wait, and `main` spins past all three deadlines on the only processor. The lap that readies `main` from its `sleep(1)` has
+taken the three timers, which are due before it, so their messages are queued before anything `main` sends after. The
+service handles them in the order they were queued: the shortest timer's first.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+typealias ArmedTimers = Array with Timer
+
+service Alarms implements Ends has stopPolicy Drain
+	var timers as ArmedTimers
+
+	static function create() returns Self
+		return Self{timers: ArmedTimers.create(0)}
+	end 'create'
+
+	export function arm(mutates self) returns bool
+		self.timers.push(Timer.notifyAfter(300, message: self.handle.post(Alarms.Message.rang(30))))
+		self.timers.push(Timer.notifyAfter(200, message: self.handle.post(Alarms.Message.rang(20))))
+		self.timers.push(Timer.notifyAfter(100, message: self.handle.post(Alarms.Message.rang(10))))
+		return true
+	end 'arm'
+
+	export function rang(tag Integer)
+		print("{tag}\n")
+	end 'rang'
+
+	export function told() returns bool
+		return true
+	end 'told'
+
+	function finish(consumes self)
+		var held = self.timers
+		while not held.isEmpty() 'cancel'
+			let t = held.pop()
+			t.cancel()
+		end 'cancel'
+		held.dropEmpty()
+	end 'finish'
+end 'Alarms'
+
+function hog(ns DurationNanos) returns Integer
+	let started = Clock.nowNanos()
+	var spins = 0 as Integer
+	while Clock.elapsedNanos(started) < ns 'spin'
+		spins = try spins + 1 otherwise panic("out of range")
+	end 'spin'
+	return spins
+end 'hog'
+
+function main() returns ExitCode
+	let alarms = spawn Alarms.create()
+	let armed = try alarms.arm() otherwise panic("a send to a service that runs")
+	_ = await armed
+	_ = hog(500000000)
+	sleep(1)
+	let last = try alarms.told() otherwise panic("a send to a service that runs")
+	_ = await last
+	alarms.stop()
+	return 0
+end 'main'
+```
+```stdout
+10
+20
+30
+```
+```exitcode
+0
+```
+
+<!-- test: async-sleep.a-coalesced-pass-of-two-hundred-sleepers-resumes-in-deadline-order -->
+<!-- procs: 1 -->
+<!-- preempt: off -->
+**AS MANY SLEEPERS AS A RUN QUEUE HAS ROOM FOR.** Two hundred coroutines sleep 201 to 400 ms, one for each
+millisecond, spawned shortest first, so a stall of the host between two arms only widens the gap between their
+deadlines. A fifth of a second after the last deadline one lap of the scheduler finds the two hundred due, and each
+tells a service its wait as it resumes. The service counts those told after a longer wait than their own: none.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+typealias Millis = int(0 to u64.max)
+
+service Arrivals has stopPolicy Drain
+	var resumed as Integer
+	var longest as Millis
+	var late as Integer
+
+	static function create() returns Self
+		return Self{resumed: 0, longest: 0, late: 0}
+	end 'create'
+
+	export function record(mutates self, ms Millis)
+		self.resumed = try self.resumed + 1 otherwise panic("out of range")
+		if ms < self.longest 'late'
+			self.late = try self.late + 1 otherwise panic("out of range")
+		end 'late' else 'inOrder'
+			self.longest = ms
+		end 'inOrder'
+	end 'record'
+
+	export function report() returns bool
+		print("resumed={self.resumed} out-of-order={self.late}\n")
+		return true
+	end 'report'
+end 'Arrivals'
+
+function sleeper(ms Millis, arrivals Arrivals.handle) returns Millis
+	sleep(ms as Milliseconds)
+	try arrivals.record(ms) otherwise panic("an open mailbox takes the send")
+	return ms
+end 'sleeper'
+
+function hog(ns DurationNanos) returns Integer
+	let started = Clock.nowNanos()
+	var spins = 0 as Integer
+	while Clock.elapsedNanos(started) < ns 'spin'
+		spins = try spins + 1 otherwise panic("out of range")
+	end 'spin'
+	return spins
+end 'hog'
+
+function sleepersFrom(ms Millis, arrivals Arrivals.handle) returns Millis
+	let own = async sleeper(ms, arrivals: arrivals.clone())
+	if ms < 400 'more'
+		_ = sleepersFrom(ms + 1, arrivals: arrivals)
+	end 'more' else 'last'
+		let busy = async hog(600000000)
+		_ = await busy
+	end 'last'
+	return await own
+end 'sleepersFrom'
+
+function main() returns ExitCode
+	let arrivals = spawn Arrivals.create()
+	_ = sleepersFrom(201, arrivals: arrivals.handle.clone())
+	let told = try arrivals.report() otherwise panic("a send to a service that runs")
+	_ = await told
+	arrivals.stop()
+	return 0
+end 'main'
+```
+```stdout
+resumed=200 out-of-order=0
 ```
 ```exitcode
 0

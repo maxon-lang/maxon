@@ -358,19 +358,20 @@ function greenTake(g Count) returns Count
 	return result
 end 'greenTake'
 
-// ready is Go's goready: a parked or new green thread goes to runnext of the running thread's processor, and a thread is
-// woken for an idle processor except at a lone strand handoff; a running one is notified instead.
+// ready is Go's goready: a parked or new green thread goes to runnext of the running thread's processor, or with next false
+// to the tail of its run queue (runTimersAt), and a thread is woken for an idle processor except at a lone strand handoff;
+// a running one is notified instead.
 //
 // The thread that ends the process may have no processor (leaveProcForGood): its green thread goes on the global run queue. No deadlock is
 // found meanwhile (exitUnderWay), so it counts nothing, as readyUnowned does.
-function ready(context Count, g Count, handoff bool = false)
+function ready(context Count, g Count, handoff bool = false, next bool = true)
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 	let proc = __Raw.loadWord(context, offset: contextProcOffset)
 	if proc == noProc 'ends'
 		_ = queueUnowned(scheduler, g: g)
 		return
 	end 'ends'
-	if not queueReady(context, g: g) then return
+	if not queueReady(context, g: g, next: next) then return
 	if not handoff or handoffNeedsWake(scheduler, proc: proc) then wakeProc(scheduler)
 end 'ready'
 
@@ -394,12 +395,12 @@ function queueUnowned(scheduler Count, g Count) returns bool
 	return queued
 end 'queueUnowned'
 
-// queueReady is ready but for the wake: it queues a parked or new green thread on runnext of the running thread's
-// processor, and says whether it did. mainRun readies main's green thread with it alone, as Go's newproc wakes no thread
+// queueReady is ready but for the wake: it queues a parked or new green thread on the running thread's processor, on runnext
+// unless next is false, and says whether it did. mainRun readies main's green thread with it alone, as Go's newproc wakes no thread
 // before main has started: the main thread runs it next, and there is nothing else to run yet.
-function queueReady(context Count, g Count) returns bool
+function queueReady(context Count, g Count, next bool = true) returns bool
 	if markReady(g) 'queue'
-		runqPut(__Raw.loadWord(context, offset: contextProcOffset), g: g, next: true)
+		runqPut(__Raw.loadWord(context, offset: contextProcOffset), g: g, next: next)
 		return true
 	end 'queue'
 	return false
