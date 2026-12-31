@@ -360,6 +360,30 @@ export let MxdbgLocalFlagParameter = 64 as MxdbgIndex
 // environment does of a variable that the closure changes.
 export let MxdbgLocalFlagByAddress = 128 as MxdbgIndex
 
+// A held element that its place keeps in fewer bytes than a word has how many, 1, 2 or 4, in its flags, and whether what lies there is
+// extended by its sign: what is past them is another value's. One whose flags say nothing takes a word.
+let MxdbgHeldFlagByteUnit = 16 as MxdbgIndex
+
+let heldByteCounts = 8 as MxdbgIndex
+
+let MxdbgHeldFlagSigned = 128 as MxdbgIndex
+
+// mxdbgHeldWidthFlags are the flags of a held element that takes the bytes, fewer than a word's.
+export function mxdbgHeldWidthFlags(bytes Count, signed bool) returns MxdbgIndex
+	let width = mxdbgWord(try bytes * (MxdbgHeldFlagByteUnit as Count) otherwise panic("mxdbg: a held element of {bytes} bytes"))
+	return (width or MxdbgHeldFlagSigned) if signed else width
+end 'mxdbgHeldWidthFlags'
+
+// heldBytesOf is how many bytes a held element of the flags takes in memory.
+function heldBytesOf(flags MxdbgIndex) returns Count
+	let bytes = (flags / MxdbgHeldFlagByteUnit mod heldByteCounts) as Count
+	return machineWordBytes if bytes == 0 else bytes
+end 'heldBytesOf'
+
+function heldSignedOf(flags MxdbgIndex) returns bool
+	return (flags and MxdbgHeldFlagSigned) != 0
+end 'heldSignedOf'
+
 // mxdbgCopiedWord is the number of a lent word that a call changes in a copy of the frame's own, the nth of the call's: no function called
 // gives a word of that number, which has no value until the call has returned.
 export function mxdbgCopiedWord(n Count) returns Count
@@ -552,9 +576,16 @@ function mxdbgHeldRefusal(i Count, held MxdbgHeldWords, startBefore MxdbgIndex, 
 	if held.codeStart >= held.codeEnd then throw MxdbgFlaw.broken("held element {i} holds over no code")
 	if held.codeStart < startBefore then throw MxdbgFlaw.broken("held element {i} starts before the one before it, and the records are in the order of the code")
 	if not mxdbgNamesHeldBase(held.baseKind) then throw MxdbgFlaw.broken("held element {i} names location kind {held.baseKind} for the address of its buffer, which none is")
-	if (held.offset as Count) mod machineWordBytes != 0 then throw MxdbgFlaw.broken("held element {i} has offset {held.offset}, which is not a multiple of {machineWordBytes}")
+	let bytes = heldBytesOf(held.elementFlags)
+	let width = held.elementFlags and (MxdbgHeldFlagSigned or (heldByteCounts - 1) * MxdbgHeldFlagByteUnit)
+	let takesFewer = bytes == 1 or bytes == 2 or bytes == 4
+	if width != 0 and not takesFewer 'width'
+		throw MxdbgFlaw.broken("held element {i} has flags {held.elementFlags}, which name no bytes that a value takes")
+	end 'width'
+	if table.alignUp(held.offset as Count, alignment: bytes) != held.offset as Count then throw MxdbgFlaw.broken("held element {i} has offset {held.offset}, which is not a multiple of {bytes}")
 	if not mxdbgNamesHeldElement(held.elementKind) then throw MxdbgFlaw.broken("held element {i} names location kind {held.elementKind} for its value, which none is")
-	if held.elementFlags != 0 and (held.elementFlags != MxdbgLocalFlagConstantWords or held.elementKind != mxdbgLocKindWord(MxdbgLocKind.constant)) 'flags'
+	let flags = held.elementFlags - width
+	if flags != 0 and (flags != MxdbgLocalFlagConstantWords or held.elementKind != mxdbgLocKindWord(MxdbgLocKind.constant)) 'flags'
 		throw MxdbgFlaw.broken("held element {i} has flags {held.elementFlags} that its value cannot carry")
 	end 'flags'
 	try mxdbgConstantRefusal("held element", i: i, kindWord: held.elementKind, flags: held.elementFlags, figure: held.elementValue, words: words)

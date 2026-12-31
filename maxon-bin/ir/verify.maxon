@@ -60,6 +60,7 @@ function verifyInto(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.B
 	if v.problems.count() == 0 then addressFaults(p, tt: tt, name: v.name, f: f, problems: v.problems)
 	problems.append(v.problems)
 	if not optimized and problems.count() == 0 then grownFaults(f, problems: problems)
+	if not optimized and problems.count() == 0 then heldFaults(v.name, f: f, problems: problems)
 	for i in 0 upto f.bodies.count() 'bodies'
 		verifyInto(p, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f.bodies.get(i), captured: own, inRuntime: inRuntime, optimized: optimized, folded: foldedHere, problems: problems)
 	end 'bodies'
@@ -557,7 +558,7 @@ type Verifier
 	end 'checkPlaces'
 
 	// checkHeld checks that the held binding i is a buffer's address or an element of one, its place in the buffer a
-	// multiple of a word.
+	// multiple of the bytes that it takes there.
 	function checkHeld(mutates self, f IrFunction, i Count)
 		let entry = f.debugAt(i)
 		if entry.param != noBinding or entry.byRef then self.problem("held entry {i} is a parameter")
@@ -565,7 +566,9 @@ type Verifier
 			if entry.binding != noBinding or entry.slot != noBinding then self.problem("held entry {i} is a buffer's address in a slot or of another buffer")
 			return
 		end 'base'
-		if entry.piece mod wordBytes != 0 then self.problem("held element {i} is at offset {entry.piece}, not a multiple of {wordBytes}")
+		if slotBitsOf(entry.bits) != entry.bits and entry.bits != wholeSlot then self.problem("held element {i} lies in memory as {extensionText(entry.bits)}")
+		let bytes = bytesHeldIn(entry.bits)
+		if table.alignUp(entry.piece, alignment: bytes) != entry.piece then self.problem("held element {i} is at offset {entry.piece}, not a multiple of {bytes}")
 		if entry.binding >= i or f.debugAt(entry.binding).kind != DebugKind.debugHeld or f.debugAt(entry.binding).piece != noPiece 'buffer'
 			self.problem("held element {i} is of no buffer's entry before it")
 		end 'buffer'

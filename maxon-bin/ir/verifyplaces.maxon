@@ -95,6 +95,29 @@ function slotFaults(name String, f IrFunction, mutates problems ast.StringList)
 	end 'accesses'
 end 'slotFaults'
 
+// heldFaults adds to problems each place of f, the function name as lowered, that a call has a value of while the debug list says that it lies
+// there in other bytes than the store that brings the value back moves, which placeFaults holds to the layout.
+function heldFaults(name String, f IrFunction, mutates problems ast.StringList)
+	for (i, entry) in f.debug.enumerated() 'releases'
+		if not entry.released or entry.kind != DebugKind.debugEnd or f.debugAt(entry.binding).piece != 0 then continue 'releases'
+		let held = f.debugAt(entry.binding).bits
+		let after = try f.blockAt(entry.block).first + entry.offset otherwise panic("ir: an anchor past memory")
+		let stored = try movedBefore(f, after: after, first: f.blockAt(entry.block).first) otherwise continue 'releases'
+		if stored != held then problems.push("{name}: debug entry {i} releases a place held in {bytesHeldIn(held)} bytes, and its store moves {bytesHeldIn(stored)}")
+	end 'releases'
+end 'heldFaults'
+
+// movedBefore is how the last store among the instructions of a block from first on and before after moves what it stores.
+function movedBefore(f IrFunction, after Count, first Count) returns AccessCode throws Miss
+	var k = after
+	while k > first 'back'
+		k = table.predecessor(k)
+		let op = f.instrAt(k).op
+		if op == Opcode.opStoreAt or op == Opcode.opStoreByteAt or op == Opcode.opStoreField then return slotBitsOf(bitsMoved(f.instrAt(k).placed()))
+	end 'back'
+	throw Miss.notFound
+end 'movedBefore'
+
 // accessAddress is the register that the access x reaches its place from.
 function accessAddress(x Instr) returns Reg throws Miss
 	if x.op == Opcode.opLoadField then return loadFieldObj(x)

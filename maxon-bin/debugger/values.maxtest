@@ -945,14 +945,32 @@ end 'expectWord'
 test 'a read that straddles a held word takes the held bytes from it and the rest from memory'
 	let reader = heldSidecar(mxdbg.MxdbgLocKind.register, elementValue: 2)
 	var held = HeldElements.none()
-	held.add(heldBuffer + 8, word: ProgramWord.known(0x0102030405060708))
+	held.add(heldBuffer + 8, width: wordBytes, word: ProgramWord.known(0x0102030405060708))
 	for (address, wanted) in [(heldBuffer + 4, 0x0506070800000000), (heldBuffer + 12, 0x0000001E01020304), (heldBuffer + 8, 0x0102030405060708), (heldBuffer, 10)] 'reads'
 		expectWord(recordedWord(heldMemory(), reader: reader, held: held, address: address as Count), wanted: "{wanted}", what: "the word at {address}")
 	end 'reads'
 	var gone = HeldElements.none()
-	gone.add(heldBuffer + 8, word: ProgramWord.unread(optimizedOutReason.clone()))
+	gone.add(heldBuffer + 8, width: wordBytes, word: ProgramWord.unread(optimizedOutReason.clone()))
 	expectWord(recordedWord(heldMemory(), reader: reader, held: gone, address: heldBuffer + 4), wanted: optimizedOutReason, what: "a word over a word held nowhere")
 end 'a read that straddles a held word takes the held bytes from it and the rest from memory'
+
+// The words from heldBuffer on are 10, 20 and 30, so a byte that is not held is 0 but for the lowest of each.
+test 'a held value of fewer bytes than a word is those bytes alone, whatever its register holds past them'
+	let reader = heldSidecar(mxdbg.MxdbgLocKind.register, elementValue: 2)
+	var held = HeldElements.none()
+	held.add(heldBuffer + 10, width: 2, word: ProgramWord.known(0xFFFFFFFFFFFFFFFB))
+	held.add(heldBuffer + 13, width: 1, word: ProgramWord.known(0x0102030405060708))
+	held.add(heldBuffer + 20, width: 4, word: ProgramWord.unread(optimizedOutReason.clone()))
+	for (address, wanted) in [(heldBuffer + 8, "{0x00000800FFFB0014}"), (heldBuffer + 11, "{0x00001E00000800FF}"), (heldBuffer + 16, optimizedOutReason.clone())] 'reads'
+		expectWord(recordedWord(heldMemory(), reader: reader, held: held, address: address), wanted: wanted, what: "the word at {address}")
+	end 'reads'
+	for (address, count, isOver) in [(heldBuffer + 8, 2, false), (heldBuffer + 11, 1, true), (heldBuffer + 12, 1, false), (heldBuffer + 16, 4, false), (heldBuffer + 23, 1, true), (heldBuffer + 24, 8, false)] 'spans'
+		if held.overlapping(address, count: count as Count).isEmpty() == isOver then panic("the {count} bytes at {address} are over a held value: {not isOver}")
+	end 'spans'
+	var hidden = HeldElements.none()
+	hidden.hide(2, width: 2)
+	if hidden.hides(0, count: 2) or not hidden.hides(2, count: 2) or hidden.hides(4, count: 2) or not hidden.hides(0, count: 8) then panic("a held halfword hides what lies beside it in a buffer")
+end 'a held value of fewer bytes than a word is those bytes alone, whatever its register holds past them'
 
 test 'a path, a parameter by reference and a condition read a held element'
 	let reader = heldSidecar(mxdbg.MxdbgLocKind.register, elementValue: 2)

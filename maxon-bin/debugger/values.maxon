@@ -72,32 +72,40 @@ type SplitBox
 end 'SplitBox'
 
 // HeldElements is what a thread's view holds out of memory at its stop, by the sidecar's held elements: the words of the
-// program's buffers that something else holds, each by its address, and, where the view cannot read a buffer's address,
-// the offsets in a buffer of the words that are held, any buffer's. An innermost frame's words come before an outer one's.
+// program's buffers that something else holds, each by its address and the bytes it takes there, and, where the view cannot read a
+// buffer's address, the offsets in a buffer of the words that are held, any buffer's, with the bytes of each. An innermost
+// frame's words come before an outer one's.
 // lost is whether a call has a word whose address no frame can tell (hidesNumber).
 type HeldElements
 	var addresses as project.CountList
+	var widths as project.CountList
 	var words as Array with ProgramWord
 	var hiddenOffsets as project.CountList
+	var hiddenWidths as project.CountList
 	var lost as bool
 
 	static function none() returns HeldElements
-		return HeldElements{addresses: project.CountList.create(0), words: Array.create(0), hiddenOffsets: project.CountList.create(0), lost: false}
+		return HeldElements{addresses: project.CountList.create(0), widths: project.CountList.create(0), words: Array.create(0), hiddenOffsets: project.CountList.create(0), hiddenWidths: project.CountList.create(0), lost: false}
 	end 'none'
 
-	function add(mutates self, address Count, consumes word ProgramWord)
+	function add(mutates self, address Count, width Count, consumes word ProgramWord)
 		if addresses.contains(address) then return
 		addresses.push(address)
+		widths.push(width)
 		words.push(word)
 	end 'add'
 
-	function hide(mutates self, offset Count)
-		if not hiddenOffsets.contains(offset) then hiddenOffsets.push(offset)
+	function hide(mutates self, offset Count, width Count)
+		hiddenOffsets.push(offset)
+		hiddenWidths.push(width)
 	end 'hide'
 
-	// hides is whether the word at offset of some buffer is held, so that no word there can be told apart from it.
-	function hides(offset Count) returns bool
-		return hiddenOffsets.contains(offset)
+	// hides is whether some byte of the count at offset of some buffer is held, so that nothing there can be told apart from what is.
+	function hides(offset Count, count Count) returns bool
+		for (i, at) in hiddenOffsets.enumerated() 'hidden'
+			if overlap(at, width: table.itemAt(hiddenWidths, at: i as Count), address: offset, count: count) > 0 then return true
+		end 'hidden'
+		return false
 	end 'hides'
 
 	// hidesNumber is whether the word at an address, of a number, a bool or an enum, may be the one that is lost: only of those does a call
@@ -109,13 +117,20 @@ type HeldElements
 	// overlapping are the places in words of those over some byte of the count bytes at an address.
 	function overlapping(address Count, count Count) returns project.CountList
 		var found = project.CountList.create(0)
-		let past = plus(address, by: count)
 		for i in 0 upto addresses.count() 'words'
-			let at = self.addressAt(i)
-			if at < past and address < plus(at, by: wordBytes) then found.push(i)
+			if self.covers(i, address: address, count: count) > 0 then found.push(i)
 		end 'words'
 		return found
 	end 'overlapping'
+
+	// covers is how many of the count bytes at address the word at i holds.
+	function covers(i Count, address Count, count Count) returns Count
+		return overlap(self.addressAt(i), width: self.widthAt(i), address: address, count: count)
+	end 'covers'
+
+	function widthAt(i Count) returns Count
+		return try widths.get(i) otherwise panic("debugger: a held word past the list")
+	end 'widthAt'
 
 	function addressAt(i Count) returns Count
 		return try addresses.get(i) otherwise panic("debugger: a held word past the list")
@@ -204,7 +219,7 @@ function recordedBytes(host M, reader mxdbg.MxdbgReader, held HeldElements, addr
 	var covered = 0 as Count
 	for i in over 'held'
 		match held.wordAt(i) 'word'
-			known(_) then covered = plus(covered, by: overlap(held.addressAt(i), address: address, count: count))
+			known(_) then covered = plus(covered, by: held.covers(i, address: address, count: count))
 			unread(reason) then return RecordedBytes.unread(reason.clone())
 		end 'word'
 	end 'held'
@@ -222,22 +237,22 @@ function recordedBytes(host M, reader mxdbg.MxdbgReader, held HeldElements, addr
 			known(w) gives w
 			unread(_) gives panic("debugger: a held word that cannot be read was left to patch in")
 		end 'word'
-		for k in 0 upto wordBytes 'bytes'
+		for k in 0 upto held.widthAt(i) 'bytes'
 			let byteAt = plus(at, by: k)
 			if byteAt < address or byteAt >= plus(address, by: count) then continue 'bytes'
-			let byte = ((value shr (k * bitsPerByte)) and byteMask) as Byte
+			let shift = try k * bitsPerByte otherwise panic("debugger: a held value of more bytes than a word")
+			let byte = ((value shr shift) and byteMask) as Byte
 			try bytes.set(minus(byteAt, by: address), value: byte) otherwise panic("debugger: a byte past the bytes read")
 		end 'bytes'
 	end 'patched'
 	return RecordedBytes.read(bytes)
 end 'recordedBytes'
 
-// overlap is how many of the count bytes at address the word at the address at, which is over some of them, holds.
-function overlap(at Count, address Count, count Count) returns Count
-	let from = at if at > address else address
-	let stop = plus(at, by: wordBytes)
-	let past = plus(address, by: count)
-	return minus(stop if stop < past else past, by: from)
+// overlap is how many of the count bytes at address are among the width at the address at.
+function overlap(at Count, width Count, address Count, count Count) returns Count
+	let from = max(at, address)
+	let stop = min(plus(at, by: width), plus(address, by: count))
+	return minus(stop, by: from) if stop > from else 0
 end 'overlap'
 
 // recordedWord is the little-endian word at an address (recordedBytes).
@@ -299,12 +314,12 @@ type Reading
 			// The function called has the word in place, or has not begun: the memory has it.
 			if isLent and lent.count() <= displacementWord(number) and not mxdbg.mxdbgIsCopiedWord(number) then continue 'records'
 			match base 'base'
-				known(address) then view.add(plus(address, by: past), word: self.heldValue(host, reader: reader, func: func, i: i))
-				unread(_) then missPlace(past, isLent: isLent or isBehindCall(reader, func: func, i: i), hides: hides, hidden: hidden, view: view)
+				known(address) then view.add(plus(address, by: past), width: reader.heldBytes(i), word: self.heldValue(host, reader: reader, func: func, i: i))
+				unread(_) then missPlace(i, isLent: isLent or isBehindCall(reader, func: func, i: i), hides: hides, hidden: hidden, view: view)
 			end 'base'
 		end 'records'
-		for past in hidden 'hidden'
-			view.hide(past)
+		for i in hidden 'hidden'
+			view.hide(reader.word(reader.held, i: i, field: mxdbg.MxdbgHeldOffset) as Count, width: reader.heldBytes(i))
 		end 'hidden'
 	end 'hold'
 
@@ -334,10 +349,10 @@ type Reading
 	end 'heldPlace'
 end 'Reading'
 
-// missPlace notes a held word at the offset past of a buffer whose address the frame does not tell.
-function missPlace(past Count, isLent bool, hides bool, mutates hidden project.CountList, mutates view HeldElements)
+// missPlace notes the held word i of a buffer whose address the frame does not tell.
+function missPlace(i Count, isLent bool, hides bool, mutates hidden project.CountList, mutates view HeldElements)
 	if isLent then view.lost = true
-	if hides then hidden.push(past)
+	if hides then hidden.push(i)
 end 'missPlace'
 
 // isBehindCall is whether the record i of a held element in func goes on from one that a call has: the call has given the word back, and it is
@@ -1181,11 +1196,11 @@ type ArrayBuffer
 	end 'shown'
 
 	// element is where the element at an index is: the byte a packed buffer holds in place of a word, or its place in a buffer
-	// that keeps each element's words, or a record held in place, which inPlace says. It is nowhere where the view holds a word at its
-	// offset of a buffer it cannot name.
+	// that keeps each element's words, or a record held in place, which inPlace says. It is nowhere where the view holds some of its
+	// bytes in a buffer it cannot name.
 	function element(index Count, stride Count, inPlace bool, held HeldElements) returns Source
 		let offset = scaled(index, by: stride)
-		if held.hides(offset) then return Source.unavailable(optimizedOutReason.clone())
+		if held.hides(offset, count: stride) then return Source.unavailable(optimizedOutReason.clone())
 		let at = plus(data, by: offset)
 		// A packed array's stride, its type's size, says that it packs.
 		return Source.byte(at) if stride == ast.packedElementBytes and not inPlace else Source.memory(at)

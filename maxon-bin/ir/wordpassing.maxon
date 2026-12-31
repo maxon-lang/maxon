@@ -347,9 +347,9 @@ end 'lentSlot'
 
 let noSlotLent = 4294967295 as Count
 
-// holdLent finds the HeldWords of the call that is emitted next with passed in place of args. A place that is no slot keeps the word
+// holdLent finds the HeldWords of the call of callee that is emitted next with passed in place of args. A place that is no slot keeps the word
 // that lay there until the call has returned, so it is held out of memory from here on (DebugKind.debugHeld).
-function holdLent(mutates l Lowerer, p ast.Project, ms ast.ModuleState, args RegList, passed RegList) returns HeldWords
+function holdLent(mutates l Lowerer, p ast.Project, ms ast.ModuleState, callee ast.FuncID, args RegList, passed RegList) returns HeldWords
 	var held = HeldWords.create(0)
 	if not l.b.keepsSpans then return held
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).adapts != ast.noFunc then nameStubWords(l, p: p, ms: ms, passed: passed, held: held)
@@ -362,7 +362,8 @@ function holdLent(mutates l Lowerer, p ast.Project, ms ast.ModuleState, args Reg
 				if copy.slot == slot and copy.isWord then held.push(HeldWord.make(i, binding: copy.word))
 			end 'copies'
 		end 'variable' else 'place'
-			let word = holdPlace(l, addr: addr)
+			let t = wordType(p, ms: ms, f: callee, word: l.callWords.placeAt(i))
+			let word = holdPlace(l, addr: addr, bits: variableBits(p, ms: ms, t: t, kind: IrKind.kindScalar))
 			if word != noBinding then held.push(HeldWord.make(i, binding: word))
 			if word != noBinding and isHeldWord(l, binding: word) then nowHolds(l, binding: word, r: argAt(passed, index: l.callWords.placeAt(i)))
 		end 'place'
@@ -488,16 +489,16 @@ function endHold(mutates l Lowerer, binding Count, taken Reg)
 end 'endHold'
 
 // holdPlace gives the entry of the word at addr, whose store behind the call that is about to be made keeps the address in a register
-// until then: a variable where addr is that of its slot, and otherwise a word held out of memory from here on. It is noBinding for a slot
-// that no variable is in.
-function holdPlace(mutates l Lowerer, addr Reg) returns Count
+// until then: a variable where addr is that of its slot, and otherwise a word held out of memory from here on, which lies there as bits
+// says. It is noBinding for a slot that no variable is in.
+function holdPlace(mutates l Lowerer, addr Reg, bits AccessCode) returns Count
 	var made = l.b.f.instrAt(madeAt(l, r: addr)).clone()
 	if made.op == Opcode.opLoadSlot 'loaded'
 		if let src = try storedOnce(l, slot: loadSlotSlot(made)) 'once'
 			made = l.b.f.instrAt(madeAt(l, r: src)).clone()
 		end 'once'
 	end 'loaded'
-	return slotBinding(l, slot: slotAddrSlot(made)) if made.op == Opcode.opSlotAddr else holdWord(l, base: addr, offset: 0)
+	return slotBinding(l, slot: slotAddrSlot(made)) if made.op == Opcode.opSlotAddr else holdWord(l, base: addr, offset: 0, bits: bits)
 end 'holdPlace'
 
 // storedOnce is what the slot holds where one store alone writes it.
@@ -519,12 +520,12 @@ function isHeldWord(l Lowerer, binding Count) returns bool
 	return l.b.f.debugAt(binding).kind == DebugKind.debugHeld
 end 'isHeldWord'
 
-// holdWord holds the word at the offset from the address in base. Nothing says what it holds yet.
-function holdWord(mutates l Lowerer, base Reg, offset Count) returns Count
+// holdWord holds the word at the offset from the address in base, which lies there as bits says. Nothing says what it holds yet.
+function holdWord(mutates l Lowerer, base Reg, offset Count, bits AccessCode) returns Count
 	let place = l.b.f.debug.count()
 	l.b.f.debug.push(DebugEntry.held(noBinding, piece: noPiece, binding: noBinding))
 	let word = l.b.f.debug.count()
-	l.b.f.debug.push(DebugEntry.held(noBinding, piece: offset, binding: place))
+	l.b.f.debug.push(DebugEntry.held(noBinding, piece: offset, binding: place, bits: bits))
 	nowHolds(l, binding: place, r: base)
 	return word
 end 'holdWord'
@@ -534,21 +535,21 @@ function holdCopied(mutates l Lowerer, owed WriteBack)
 	if not l.b.keepsSpans then return
 	match owed 'owed'
 		element(_, arr, _, slot) then holdBufferCopy(l, arr: arr, slot: slot)
-		byteAt(at, slot, _) then holdPlaceCopy(l, addr: at, slot: slot, isWord: l.b.f.instrAt(madeAt(l, r: at)).op == Opcode.opFieldAddr)
-		word(address, slot, _, _) then holdPlaceCopy(l, addr: address, slot: slot, isWord: true)
-		retag(address, slot, _, _, _) then holdPlaceCopy(l, addr: address, slot: slot, isWord: false)
+		byteAt(at, slot, place) then holdPlaceCopy(l, addr: at, place: place, slot: slot, isWord: l.b.f.instrAt(madeAt(l, r: at)).op == Opcode.opFieldAddr)
+		word(address, slot, place, _) then holdPlaceCopy(l, addr: address, place: place, slot: slot, isWord: true)
+		retag(address, slot, _, _, place) then holdPlaceCopy(l, addr: address, place: place, slot: slot, isWord: false)
 		relend(place, _) then endLentVariable(l, place: place)
 	end 'owed'
 end 'holdCopied'
 
 // holdBufferCopy holds the address of the buffer of the packed array arr: the byte's own is formed only as it is stored back.
 function holdBufferCopy(mutates l Lowerer, arr Reg, slot Count)
-	let word = holdWord(l, base: arr, offset: ast.arrayDataOffset)
+	let word = holdWord(l, base: arr, offset: ast.arrayDataOffset, bits: wholeSlot)
 	holdCopy(l, word: word, slot: slot, isWord: false)
 end 'holdBufferCopy'
 
-function holdPlaceCopy(mutates l Lowerer, addr Reg, slot Count, isWord bool)
-	let word = holdPlace(l, addr: addr)
+function holdPlaceCopy(mutates l Lowerer, addr Reg, place Placed, slot Count, isWord bool)
+	let word = holdPlace(l, addr: addr, bits: slotBitsOf(bitsMoved(place)))
 	holdCopy(l, word: word, slot: slot, isWord: isWord)
 end 'holdPlaceCopy'
 

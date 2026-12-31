@@ -5145,7 +5145,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   A `mutates` parameter whose word the function gives back in a register (`ir.WordPlan`) is a local in a slot of its own, by value, from
   its entry on. While a call of such a function runs, the caller's variable still holds what it passed, so a
   `debugLent` entry behind the call says that the callee has the variable's value, and a place that is no variable (a field, an
-  element, a variable that a closure captured) is a held word (`debugHeld`) from before the call until the store behind it, with
+  element, a variable that a closure captured) is a held word (`debugHeld`), of the bytes that the place keeps it in (`DebugEntry.bits`), from before the call until the store behind it, with
   such an entry too (`ir.holdLent`). A copy of the callee gives the variable each value that it gives its parameter
   (`ir.shareWithLender`), and the entry goes. A call that knows no declaration passes the address of the variable's slot, which
   its entry says (`byRef`). An entry behind the store of the word (`DebugEntry.returned`) has the register that the word came back in named from the
@@ -5261,8 +5261,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   breakpoint on the loop's function stops once. The code after a jump table opens a row of its own (`CodeUnit.noteTableEnd`).
 - **Array elements held by a loop** (`opt/elements.maxon`) are not in memory while the loop runs: it reads each from the
   array's buffer as it is entered and stores the ones it writes back on every way out. Under debug info the pass says so in
-  the function's debug list (`ir.DebugKind.debugHeld`): the address of the buffer, and each word the loop writes, from the
-  slot it is kept in, up to the write back past which memory holds it again. The harvest places them by the rules that place
+  the function's debug list (`ir.DebugKind.debugHeld`): the address of the buffer, and each word the loop writes, with the bytes
+  that its place takes and their sign, from the slot it is kept in, up to the write back past which memory holds it again. The harvest places them by the rules that place
   a local (`backend/heldwords.maxon`), so a record says where the address and the word are over each stretch of code, or
   `optimized-out` where neither a register nor a slot holds it. An element the loop only reads stays as memory holds it, so
   no record names it, and where a copy of a callee whose loop held an element stands in a loop that holds it too, the
@@ -5317,8 +5317,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   data, a tagged word's key added, and `MxdbgWholeLocal` for a whole local or the byte offset of one part of a split aggregate, a 64-bit word or a value of fewer bytes—including a
   split String field's two words at `off` and `off + 8`, with none of `indirect`, `secondWord` or `byRef` set; with `byRef`, how far the place is past the address in the register or the slot; `lent`, over a call, for a variable whose value the function called has, as the word of that number among those it gives back, which two bits of the flags of that function's own parameter name (`mxdbgGivenWordOf`)), the held
   elements (32-byte records in the order of the code, none across a function's end: the code each covers, the register or the
-  slot that holds the address of the array's buffer, or that it is optimized out, the byte offset of one 8-byte word of an
-  element in that buffer, and the register, slot or constant that holds the word, as a local's record says it, that a call has it
+  slot that holds the address of the array's buffer, or that it is optimized out, the byte offset in that buffer of an element, or of one word of
+  it, a multiple of the bytes it takes there, which the flags say where they are 1, 2 or 4, with whether they are read with their sign, and which are 8 where the flags say nothing (`mxdbgHeldWidthFlags`), and the register, slot or constant that holds the word, as a local's record says it, that a call has it
   (`lent`), or that it is optimized out; over a call, a word of any place that the call has), the inline
   sites and the disjoint code ranges under each, the constant words (4 bytes each and little-endian: the constant data, which
   holds each word past its record's figure and what each constant address names, laid out as the executable's data would
@@ -5346,7 +5346,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   String's second word as such, one by reference `(by reference)`, one by address `(by address)` too, a
   constant as `constant 7`, and with the constant words that hold it, `words [first, end) = ...`, one past its figure, a
   constant address as `constant-address +0x<offset>`, and a split piece marked `+<hex>` before any inline-site mark by `localLine`), the held elements (`held`, each
-  `[start, end)  <address of the buffer> +0x<offset> = <word>  in <function>`), the types with their fields, the line table (`lines`, with each row's code offset; `statements`, the same rows without it), the places of statements with no code (`places`, each
+  `[start, end)  <address of the buffer> +0x<offset> = <word>  in <function>`, with ` as i16` or the like behind the offset of one that takes fewer bytes than a word), the types with their fields, the line table (`lines`, with each row's code offset; `statements`, the same rows without it), the places of statements with no code (`places`, each
   `0x<offset>  <file:line:column>`, `[behind the instruction]`, `[branch taken]` or `[branch not taken]` and its unsettled locals), the constant words
   (`consts`, each `[i] word=<n>`) and the globals (`globals`, each `[i] <name>  imageOffset=0x<hex>  slotBytes=<n>`). A spec test with `<!-- DebugInfo -->` is built with debug info (as is one that states the calls of a `Stack trace:`, "Tests") and its sidecar walked as
   maxon's runner walks it: it loads, names some type, and gives the functions windows of locals with no gap or overlap.
@@ -5677,8 +5677,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     save is read once (`KnownSaves`), and the nearest frame that uses a register has saved it, so that a read of a frame costs a walk of the stack however deep
     it is. The register is `in-register` where that ends with nothing: one that the call may change, which is never read, and one below
     `rt.stackSwitch` in the middle of it, or below code of the system's that may keep it where it likes. An array's element that a held record of the stopped code covers is read from where the record says, never from
-    the buffer's memory, which the loop has not written yet: a record that says optimized out makes the element
-    `optimized-out`, and where the record cannot tell the buffer's address, so is every element at that offset of any array,
+    the buffer's memory, which the loop has not written yet, and what lies past the bytes that the record gives it is read from memory: a record that says optimized out makes the element
+    `optimized-out`, and where the record cannot tell the buffer's address, so is every element over those bytes of any array,
     since none can be told from the one the loop holds. Where the address of a held word that a frame's own call has is only in a register that the
     call preserves, it is found as a local's is (`FrameWalk.registerOf`). Where it cannot be told, that word may be any number, `bool` or enum of the
     program's memory, so each that no other record places is `not-live-here` for as long as the call runs, and never what the call was
@@ -5727,7 +5727,10 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   each loop and past it, the elements that the loops keep in registers, in the frame that holds the loop and in a caller's.
   The outer program (`tests/check/debug-info-outer.maxon`) has such a session read, in the frames around a stop and in those of a parked green thread, a
   word, a String, a float and a record that a caller goes on with after its call.
-  The sidecar of a target the host does not run is held by the dump alone. The
+  The sidecar of a target the host does not run is held by the dump alone. `maxon-bin/driver/heldwidths.maxtest` has such a session read
+  the widths program (`tests/check/debug-info-widths.maxon`), built in today's layout and in the one of narrow numbers, where a call
+  or a loop has a value of 1, 2, 4 or 8 bytes out of a field, an element, a tuple, a union's payload, a capture or a variable, each
+  with what lies beside it. The
   sidecar is the only debug info any target writes (no PDB or CodeView, no DWARF). A closure's body names what the closure
   captured, at its place in the environment, while code still has the environment; a parallel loop's chunk names none. The
   parameters and locals of a function copied into its

@@ -1,0 +1,235 @@
+// Exercises debug info for values of fewer bytes than a word that a call or a loop has out of their places, each beside others that are
+// not 0: maxon-bin/driver/heldwidths.maxtest stops a build of each layout at each line that prints `held` and reads there, in the frames
+// around it, what the call has and what lies beside it. Each lent value is a number below 0, a number that takes every bit of its bytes, a
+// bool or an enum, and lies in a record, an array, a tuple, a union's payload, what a closure captured, or the frame.
+typealias Half = int(-32768 to 32767)
+
+typealias Tiny = int(-128 to 127)
+
+typealias Wide = int(0 to 4294967295)
+
+typealias Halves = Array with Half
+
+typealias Tinies = Array with Tiny
+
+typealias Flags = Array with bool
+
+typealias Wides = Array with Wide
+
+typealias Bytes = Array with Byte
+
+typealias Tones = Array with Tone
+
+enum Tone
+	low
+	mid
+	high
+end 'Tone'
+
+type Row
+	export var before as Half
+	export var mid as Half
+	export var after as Half
+	export var tiny as Tiny
+	export var on as bool
+	export var tone as Tone
+	export var last as Tiny
+	export var wide as Wide
+
+	static function make(mid Half) returns Row
+		return Row{before: -2, mid: mid, after: -3, tiny: -4, on: true, tone: Tone.high, last: -5, wide: 4294967290}
+	end 'make'
+end 'Row'
+
+union Cell
+	sized(low Half, high Half)
+	named(tiny Tiny, on bool)
+	empty
+
+	function shown() returns String
+		return match self 'cell'
+			sized(low, high) gives "{low} {high}"
+			named(tiny, on) gives "{tiny} {on}"
+			empty gives "empty"
+		end 'cell'
+	end 'shown'
+end 'Cell'
+
+// Each changes what it is lent and stops: it calls itself, so no caller has a copy of it.
+function halfChanged(mutates value Half, depth Count)
+	if depth > 0 'deeper'
+		halfChanged(value, depth: depth - 1)
+		return
+	end 'deeper'
+	value = try value - 100 otherwise 0
+	print("held half {value}\n")
+end 'halfChanged'
+
+function tinyChanged(mutates value Tiny, depth Count)
+	if depth > 0 'deeper'
+		tinyChanged(value, depth: depth - 1)
+		return
+	end 'deeper'
+	value = try value - 10 otherwise 0
+	print("held tiny {value}\n")
+end 'tinyChanged'
+
+function wideChanged(mutates value Wide, depth Count)
+	if depth > 0 'deeper'
+		wideChanged(value, depth: depth - 1)
+		return
+	end 'deeper'
+	value = try value - 1000 otherwise 0
+	print("held wide {value}\n")
+end 'wideChanged'
+
+function byteChanged(mutates value Byte, depth Count)
+	if depth > 0 'deeper'
+		byteChanged(value, depth: depth - 1)
+		return
+	end 'deeper'
+	value = value xor 255
+	print("held byte {value}\n")
+end 'byteChanged'
+
+function flagChanged(mutates value bool, depth Count)
+	if depth > 0 'deeper'
+		flagChanged(value, depth: depth - 1)
+		return
+	end 'deeper'
+	value = not value
+	print("held flag {value}\n")
+end 'flagChanged'
+
+function toneChanged(mutates value Tone, depth Count)
+	if depth > 0 'deeper'
+		toneChanged(value, depth: depth - 1)
+		return
+	end 'deeper'
+	value = Tone.mid
+	print("held tone {value}\n")
+end 'toneChanged'
+
+function fieldsLent(seed Half)
+	var row = Row.make(seed)
+	halfChanged(row.mid, depth: 1)
+	tinyChanged(row.tiny, depth: 1)
+	flagChanged(row.on, depth: 1)
+	toneChanged(row.tone, depth: 1)
+	wideChanged(row.wide, depth: 1)
+	print("fields {row.before} {row.mid} {row.after} {row.tiny} {row.on} {row.tone} {row.last} {row.wide}\n")
+end 'fieldsLent'
+
+function elementsLent(seed Half)
+	var halves = [-2, seed, -3, -4, -5] as Halves
+	var tinies = [-2, -6, -3, -4, -5] as Tinies
+	var flags = [true, true, true] as Flags
+	var wides = [4294967290, 4294967291, 4294967292] as Wides
+	halfChanged(try halves.get(1) otherwise return, depth: 1)
+	tinyChanged(try tinies.get(1) otherwise return, depth: 1)
+	flagChanged(try flags.get(1) otherwise return, depth: 1)
+	wideChanged(try wides.get(1) otherwise return, depth: 1)
+	print("elements {try halves.get(1) otherwise 0} {try tinies.get(1) otherwise 0} {try flags.get(1) otherwise true} {try wides.get(1) otherwise 0} {halves.count()}\n")
+end 'elementsLent'
+
+function tupleLent(seed Half)
+	var pair = (-2 as Half, seed, true, -3 as Half)
+	halfChanged(pair.1, depth: 1)
+	print("tuple {pair.0} {pair.1} {pair.2} {pair.3}\n")
+end 'tupleLent'
+
+function payloadsLent(mutates sized Cell, mutates named Cell)
+	match sized 'sized'
+		sized(low, mutates high) then halfChanged(high, depth: 1 if low < 0 else 0)
+		named or
+		empty then return
+	end 'sized'
+	match named 'named'
+		named(mutates tiny, on) then tinyChanged(tiny, depth: 1 if on else 0)
+		sized or
+		empty then return
+	end 'named'
+	print("payloads {sized.shown()} {named.shown()}\n")
+end 'payloadsLent'
+
+typealias Changer = function(Count) returns Count mutates captures
+
+function changedBy(mutates changer Changer)
+	print("{changer(1)}\n")
+	print("changed by {changer(1)}\n")
+end 'changedBy'
+
+function capturesLent(seed Half)
+	var first = -2 as Half
+	var second = seed
+	var third = -3 as Half
+	var changer = (function(depth Count) gives capturesChanged(first, second: second, third: third, depth: depth)) as Changer
+	changedBy(changer)
+end 'capturesLent'
+
+function capturesChanged(mutates first Half, mutates second Half, mutates third Half, depth Count) returns Count
+	halfChanged(second, depth: depth)
+	third = try third - 1 otherwise 0
+	first = try first - 1 otherwise 0
+	print("captures {first} {second} {third}\n")
+	return depth
+end 'capturesChanged'
+
+typealias HalfChanger = function(mutates Half, Count)
+
+// variablesLent lends variables of its frame by a function value, which is given the address of each.
+function variablesLent(change HalfChanger, seed Half)
+	var before = -2 as Half
+	var held = seed
+	var after = -3 as Half
+	change(before, 0)
+	change(held, 0)
+	change(after, 0)
+	print("variables {before} {held} {after}\n")
+end 'variablesLent'
+
+typealias ByteChanger = function(mutates Byte, Count)
+
+typealias FlagChanger = function(mutates bool, Count)
+
+typealias ToneChanger = function(mutates Tone, Count)
+
+// packedLent lends elements of a byte by a function value, each from an array that has more than a word of others behind it.
+function packedLent(changeByte ByteChanger, changeFlag FlagChanger, changeTone ToneChanger, seed Byte)
+	var bytes = [1, seed, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as Bytes
+	var flags = [true, true, true, true, true, true, true, true, true, true] as Flags
+	var tones = [Tone.high, Tone.high, Tone.high, Tone.mid, Tone.high, Tone.mid, Tone.high, Tone.mid, Tone.high, Tone.mid] as Tones
+	changeByte(try bytes.get(1) otherwise return, 0)
+	changeFlag(try flags.get(1) otherwise return, 0)
+	changeTone(try tones.get(1) otherwise return, 0)
+	print("packed {try bytes.get(1) otherwise 0} {try flags.get(1) otherwise true} {try tones.get(1) otherwise Tone.low} {bytes.count()}\n")
+end 'packedLent'
+
+// spun keeps the elements that it writes out of memory for as long as its loop runs.
+function spun(passes Count)
+	var halves = [-2, 21, 0, -3] as Halves
+	if halves.count() > 3 'sized'
+		var turn = 0 as Count
+		while turn < passes 'spin'
+			halves.set(1, value: halves.get(1) xor halves.get(3))
+			halves.set(2, value: halves.get(2) xor halves.get(1))
+			turn = turn + 1
+		end 'spin'
+		print("spun {halves.get(0)} {halves.get(1)} {halves.get(2)} {halves.get(3)}\n")
+	end 'sized'
+end 'spun'
+
+function main() returns ExitCode
+	let seed = try (("seven".count() as Half) - 12) as Half otherwise return 1
+	fieldsLent(seed)
+	elementsLent(seed)
+	tupleLent(seed)
+	var sized = Cell.sized(-2, high: seed)
+	var named = Cell.named(-6, on: true)
+	payloadsLent(sized, named: named)
+	capturesLent(seed)
+	variablesLent(halfChanged, seed: seed)
+	packedLent(byteChanged, changeFlag: flagChanged, changeTone: toneChanged, seed: 2)
+	spun("four".count())
+	return 0
+end 'main'
