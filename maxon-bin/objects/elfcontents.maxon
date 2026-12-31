@@ -271,15 +271,6 @@ function elfDefinedNames(file ByteArray, image target.FileSpan, arch ast.TargetA
 	return MemberNames.names(names)
 end 'elfDefinedNames'
 
-// takesThreadStorage is whether the reader takes a processor's thread-local storage into the model, and refuses it elsewhere.
-function takesThreadStorage(arch ast.TargetArch) returns bool
-	return match arch 'arch'
-		x64 gives true
-		arm64 gives false
-		wasm32 gives panic("objects: an ELF object for WebAssembly")
-	end 'arch'
-end 'takesThreadStorage'
-
 // replacesCommon is whether GNU ld takes a member for a common symbol by its definition: one that is not weak and whose type is no
 // function's, wherever it stands. One of a thread is taken too, and a use of it as the program's one variable is refused.
 function replacesCommon(symbol ElfSymbol) returns bool
@@ -420,7 +411,7 @@ function elfPriorityOf(name String, family String) returns Count
 end 'elfPriorityOf'
 
 // elfSectionRefusalOf throws why the object of a section is refused, and returns where the section is taken or passed over.
-function elfSectionRefusalOf(name String, role ElfRole, section ElfSection, arch ast.TargetArch) throws MemberRefusal
+function elfSectionRefusalOf(name String, role ElfRole, section ElfSection) throws MemberRefusal
 	if name == elfStackNote and (section.flags and elfFlagExecutes) != 0 then throw MemberRefusal.executableStack
 	match role 'role'
 		loaded or
@@ -431,7 +422,6 @@ function elfSectionRefusalOf(name String, role ElfRole, section ElfSection, arch
 		unreadRelocations then return
 	end 'role'
 	if (section.flags and elfFlagCompressed) != 0 then throw MemberRefusal.compressedContents(name.clone())
-	if (section.flags and elfFlagThreadLocal) != 0 and not takesThreadStorage(arch) then throw MemberRefusal.threadLocal(name.clone())
 	if (section.flags and elfFlagExecutes) != 0 and (section.flags and elfFlagWritable) != 0 then throw MemberRefusal.writableCode(name.clone())
 	if name == ".init" or name == ".fini" then throw MemberRefusal.startFragment(name.clone())
 end 'elfSectionRefusalOf'
@@ -478,7 +468,7 @@ function readElfSections(file ByteArray, object ElfObject, arch ast.TargetArch, 
 		try steps.charge(1, at: section.at)
 		let name = try elfSectionName(file, image: object.image, table: object.table, section: section, budget: names)
 		let role = elfRoleOf(name, section: section, arch: arch)
-		try elfSectionRefusalOf(name, role: role, section: section, arch: arch) otherwise (why) 'refusal'
+		try elfSectionRefusalOf(name, role: role, section: section) otherwise (why) 'refusal'
 			parts.refuse(why.clone())
 		end 'refusal'
 		if parts.refused() then return roles
@@ -509,7 +499,7 @@ function readElfSymbols(file ByteArray, object ElfObject, arch ast.TargetArch, m
 		let symbol = try object.symbolAt(file, index: i)
 		let home = try elfSymbolHomeOf(file, object: object, index: i, symbol: symbol, arch: arch)
 		let name = try elfModelNameOf(file, object: object, symbol: symbol, home: home, parts: parts, names: names)
-		match try elfBindingOf(symbol, home: home, name: name, arch: arch, parts: parts) 'binding'
+		match try elfBindingOf(symbol, home: home, name: name, parts: parts) 'binding'
 			bound(binding) then parts.symbols.push(ObjectSymbol.make(name.clone(), binding: binding.clone(), isInner: symbol.binding != elfSymbolLocal and isInnerElfSymbol(symbol)))
 			refused(why) then parts.refuse(why.clone())
 		end 'binding'
@@ -533,11 +523,10 @@ function elfModelNameOf(file ByteArray, object ElfObject, symbol ElfSymbol, home
 	return name
 end 'elfModelNameOf'
 
-function elfBindingOf(symbol ElfSymbol, home ElfSymbolHome, name String, arch ast.TargetArch, parts ObjectParts) returns Bound throws target.FieldError
+function elfBindingOf(symbol ElfSymbol, home ElfSymbolHome, name String, parts ObjectParts) returns Bound throws target.FieldError
 	let reach = try elfReachOf(symbol)
 	if reach != ElfReach.own then try requireElfLinkName(name, at: symbol.at)
 	let isThreads = symbol.kind == elfSymbolThreadLocal
-	if isThreads and not takesThreadStorage(arch) then return Bound.refused(MemberRefusal.threadLocal(name.clone()))
 	if symbol.kind == elfSymbolResolved then return Bound.refused(MemberRefusal.indirectFunction(name.clone()))
 	let known = [elfSymbolNoType, elfSymbolObject, elfSymbolFunction, elfSymbolSection, elfSymbolFile, elfSymbolCommon, elfSymbolThreadLocal]
 	if not known.contains(symbol.kind) then throw target.FieldError.impossible("a symbol's type", at: symbol.at)
@@ -559,12 +548,18 @@ function elfAbsoluteBinding(symbol ElfSymbol, reach ElfReach) returns SymbolBind
 	return elfPlacedBinding(reach, place: SymbolPlace.absolute(symbol.value))
 end 'elfAbsoluteBinding'
 
+// anchorPastEnd is how far past its section's end a symbol of one object's data may stand: GCC for arm64 reaches an object from
+// an anchor that lies up to 256 bytes past it, its least offset from one being -256, and names a thread's anchor by a symbol.
+let anchorPastEnd = 256 as Count
+
 // elfBindingIn binds a symbol to its place in a section, which GNU's assembler lets stand before the section or past it.
 function elfBindingIn(section SectionIndex, symbol ElfSymbol, reach ElfReach, name String, parts ObjectParts) returns Bound throws target.FieldError
 	let held = table.itemAt(parts.sections, at: section as Count)
 	if symbol.kind == elfSymbolThreadLocal and not held.kind.isThreadStorage() then throw target.FieldError.impossible(strayThreadSymbol, at: symbol.at)
 	if (symbol.kind == elfSymbolObject or symbol.kind == elfSymbolFunction) and held.kind.isThreadStorage() then throw target.FieldError.impossible(strayPlainSymbol, at: symbol.at)
-	if symbol.value > held.size then return Bound.refused(MemberRefusal.symbolOutside(name.clone(), section: held.name.clone()))
+	let past = anchorPastEnd if reach == ElfReach.own and held.kind != SectionKind.code else 0
+	// The bound is of what the value is past the size, since a size of a file's may be any number.
+	if symbol.value > held.size and symbol.value - held.size > past then return Bound.refused(MemberRefusal.symbolOutside(name.clone(), section: held.name.clone()))
 	return Bound.bound(elfPlacedBinding(reach, place: SymbolPlace.inSection(section, at: symbol.value as SectionOffset)))
 end 'elfBindingIn'
 
@@ -780,7 +775,6 @@ function elfRelocationOf(relocation ElfRelocation, section ObjectSection, arch a
 		absoluteInCode gives Placed.refused(MemberRefusal.absoluteInCode(section.name.clone(), symbol: named.name.clone()))
 		largeModel gives Placed.refused(MemberRefusal.largeModel(section.name.clone(), symbol: named.name.clone()))
 		smallGot gives Placed.refused(MemberRefusal.smallGot(section.name.clone(), symbol: named.name.clone()))
-		threadLocal gives Placed.refused(MemberRefusal.threadLocal(named.name.clone()))
 		threadLocalForm gives Placed.refused(MemberRefusal.threadLocalForm(relocation.number, section: section.name.clone()))
 		threadLocalData gives Placed.refused(MemberRefusal.threadLocalData(section.name.clone(), symbol: named.name.clone()))
 		unknown gives Placed.refused(MemberRefusal.unknownRelocation(relocation.number, section: section.name.clone()))

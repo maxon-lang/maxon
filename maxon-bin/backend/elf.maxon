@@ -15,8 +15,9 @@
 //
 // The parts of static libraries (foreignparts.maxon) are the last PT_LOADs, one for each of their segments that has a byte, each from a page of
 // its own in memory and in the file: a page of the file that a part shared would stay in the memory of a program that unmaps the part. Where
-// they have thread-local variables, the template of them all is one more, before the data, and the image's PT_TLS names it: the worker's loader
-// copies it for every thread, so no worker unmaps it, and the program unmaps it with the parts. None but the template and the data is writable, since musl's loader gives its malloc the ends of the pages of a writable segment that the segment does not fill
+// they have thread-local variables, the template of them all is one more, before the data, of the bytes that their block starts with, where
+// it starts with any, and the image's PT_TLS names it with the block's whole size: the worker's loader copies it for every thread and makes the
+// zeros past it, so no worker unmaps it, and the program unmaps it with the parts. None but the template and the data is writable, since musl's loader gives its malloc the ends of the pages of a writable segment that the segment does not fill
 // (reclaim_gaps). For the same reason the data takes whole pages.
 
 // elfLoadAddress is where the image is loaded, maxon's: the address of the first byte of the file.
@@ -74,8 +75,9 @@ function buildElfImage(arch ast.TargetArch, layout ImageLayout, imports NameList
 	end 'parts'
 	let template = layout.threadTemplate.clone()
 	let templateRoom = template.roomBytes(target.elfPageBytes)
-	// The template's own PT_LOAD, and its PT_TLS where the image has none for the words at the thread's pointer.
-	if template.size > 0 then headerCount = target.sum(headerCount, b: 1 if binds and hasThreadLocalWords(arch) else 2)
+	// The template's PT_TLS, where the image has none for the words at the thread's pointer, and its PT_LOAD, where it holds bytes.
+	if template.size > 0 and not (binds and hasThreadLocalWords(arch)) then headerCount = table.successor(headerCount)
+	if templateRoom > 0 then headerCount = table.successor(headerCount)
 	let headersSize = target.sum(elfHeaderBytes, b: target.product(target.elfProgramHeaderBytes, b: headerCount))
 	let codeOffset = table.alignUp(headersSize, alignment: codeBoundary(arch))
 	let codeEnd = target.sum(codeOffset, b: layout.codeSize)

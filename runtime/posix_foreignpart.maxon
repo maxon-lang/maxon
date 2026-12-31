@@ -32,15 +32,20 @@
 		return true
 	end 'isPartNameUsable'
 
-	// The bits of the int that the routine that starts a part gives, and what they are where it found another thread of the process that may hold the
-	// older bytes of the template (start.c). Any other number but 0 says that the end could not be registered.
+	// The bits of the int that the routine that starts a part gives, and what they are where it refused for the thread-local variables (start.c):
+	// another thread of the process may hold the older bytes of the template, libpthread has no key left, or no dynamic library holds a variable that
+	// a pair is for. Any other number but 0 says that the end could not be registered.
 	let partStartAnswerBits = 0xFFFFFFFF as Count
 
 	let partStartOtherThread = 0xFFFFFFFE as Count
 
+	let partStartNoKey = 0xFFFFFFFD as Count
+
+	let partStartNoLibrary = 0xFFFFFFFC as Count
+
 	// partStarted has the part's own routine run the initializers and register the terminators with C, which runs them in its exit. The routine
-	// takes the address of a pair of words for each of the four lists, in the order here, followed by the words of the type's thread-local variables,
-	// and gives an int.
+	// takes the address of a pair of words for each of the four lists, in the order here, followed by the words of the type's thread-local variables
+	// and the first of its pairs for those of dynamic libraries, and gives an int.
 	function partStarted(served Count, serving Count, table Count) returns bool
 		let base = partBase(table)
 		let lists = __Raw.frameBuffer(startArgumentBytes)
@@ -49,9 +54,12 @@
 		startListStored(lists, index: 2, table: table, base: base, range: partTableTerminatorsOffset)
 		startListStored(lists, index: 3, table: table, base: base, range: partTableForwardTerminatorsOffset)
 		threadWordsStored(fieldAt(lists, offset: startListsBytes), table: table, base: base)
+		__Raw.storeWord(lists, offset: startPairsAt, value: threadPairsListed(table, base: base))
 		let answer = startRoutineCalled(served, routine: partPlace(table, base: base, offset: partTableStartRoutineOffset), lists: lists) and partStartAnswerBits
 		if answer == 0 then return true
 		if answer == partStartOtherThread then return partNotStarted(served, serving: serving, error: 0, refused: "a thread that a library started before the open has the wrong first values of the thread-local variables of its static libraries")
+		if answer == partStartNoKey then return partNotStarted(served, serving: serving, error: 0, refused: "macOS has no key left for the thread-local variables of its static libraries")
+		if answer == partStartNoLibrary then return partNotStarted(served, serving: serving, error: 0, refused: "no dynamic library holds a thread-local variable that its static libraries take from one")
 		return partNotStarted(served, serving: serving, error: 0, refused: "C refused to register the terminators of its static libraries")
 	end 'partStarted'
 
@@ -59,7 +67,9 @@
 
 	let startListsBytes = 4 * startListBytes
 
-	let startArgumentBytes = startListsBytes + 6 * wordBytes
+	let startPairsAt = startListsBytes + 6 * wordBytes
+
+	let startArgumentBytes = startPairsAt + wordBytes
 
 	function startListStored(lists Count, index Count, table Count, base Count, range Count)
 		let list = fieldAt(lists, offset: servedEntries(index, each: startListBytes))
@@ -79,4 +89,20 @@
 		__Raw.storeWord(words, offset: 4 * wordBytes, value: wordAt(table, offset: partTableThreadPlaceOffset))
 		__Raw.storeWord(words, offset: 5 * wordBytes, value: wordAt(table, offset: partTableThreadHookOffset))
 	end 'threadWordsStored'
+
+	// threadPairsListed leaves in each pair of the part for a thread-local variable of a dynamic library the address of the next one, 0 in the last,
+	// and the variable's address as it was found in the thread that opens, and gives the first, 0 where the part has none (pairs.c).
+	function threadPairsListed(table Count, base Count) returns Count
+		let rows = partRows(table, offset: partTableThreadPairsOffset)
+		let words = partPlace(table, base: base, offset: partTableWordsOffset)
+		var first = noPartAddress
+		for i in 0 upto wordAt(table, offset: partTableThreadPairsOffset + wordBytes) 'pairs'
+			let row = __Raw.wrappingAdd(rows, right: servedEntries(i, each: partTableThreadPairBytes))
+			let pair = partPlace(row, base: base, offset: 0)
+			__Raw.storeWord(pair, offset: 0, value: first)
+			__Raw.storeWord(pair, offset: wordBytes, value: wordAt(words, offset: servedEntries(wordAt(row, offset: wordBytes), each: wordBytes)))
+			first = pair
+		end 'pairs'
+		return first
+	end 'threadPairsListed'
 #endif

@@ -25,6 +25,10 @@ let partStartRoutine = "__maxon_part_start"
 // threadResolverRoutine is the routine of a support archive that a descriptor of a thread-local variable calls.
 let threadResolverRoutine = "__maxon_tlsdesc_static"
 
+// threadPairsRoutine is the routine of a support archive by which an open fills the pairs of the thread-local variables of dynamic
+// libraries, which the start of a part refers to weakly.
+let threadPairsRoutine = "__maxon_thread_pairs"
+
 // What stands between a name and its version in a symbol of ELF.
 let elfVersionMark = "@"
 
@@ -395,6 +399,8 @@ union SymbolMeaning
 	systems(name Count)
 	// What has the name in the link.
 	named(name Count)
+	// What has the name in the link, which the reference of the support archive's does not bring there.
+	namedWeakly(name Count)
 end 'SymbolMeaning'
 
 // meaningOf is what a symbol of a member stands for in its sections. The support archive's names are not those of the link, in which a
@@ -410,7 +416,7 @@ function meaningOf(request PartRequest, members LinkMembers, names NameTable, sy
 		strong or
 		weak gives SymbolMeaning.placed(symbol) if isSupports and isKeptSymbol(members, names: names, symbol: symbol) else SymbolMeaning.named(name)
 		undefined gives suppliedMeaning(request, members: members, names: names, name: name) if isSupports else SymbolMeaning.named(name)
-		weakExternal or
+		weakExternal(fallback, _) gives SymbolMeaning.namedWeakly(name) if isSupports and not fallback.isSymbol() else SymbolMeaning.named(name)
 		common or
 		pointer gives SymbolMeaning.named(name)
 	end 'binding'
@@ -879,22 +885,30 @@ function askForSection(request PartRequest, number Count, mutates members LinkMe
 			placed(at) then awaitSymbol(members, symbol: at, names: names)
 			systems(name) then names.need(name)
 			named(name) then try takeCalled(request, name: name, members: members, names: names, taken: taken)
+			namedWeakly(name) then awaitCalled(name, members: members, names: names)
 		end 'meaning'
 	end 'relocations'
 end 'askForSection'
 
-// takeCalled takes the member of the support archive that has a function which another of its members calls.
+// takeCalled takes the member of the support archive that has a function which another of its members calls. A weak call, as of
+// GNU ld, takes none: awaitCalled alone answers it.
 function takeCalled(request PartRequest, name Count, mutates members LinkMembers, mutates names NameTable, mutates taken TakenMembers) throws PartRefusal
 	let place = request.supportPlace()
 	if let at = try table.itemAt(request.archives, at: place).archive.definerOf(names.at(name).text) 'definer'
 		try takeOnce(request, archive: place, at: at, members: members, names: names, taken: taken)
 	end 'definer'
+	awaitCalled(name, members: members, names: names)
+end 'takeCalled'
+
+// awaitCalled has the section of a name that the support archive's own code calls followed, where a member that is taken has it,
+// and otherwise has it followed once one is.
+function awaitCalled(name Count, members LinkMembers, mutates names NameTable)
 	if let symbol = try names.suppliedAt.copied(name) 'own'
 		awaitSymbol(members, symbol: symbol, names: names)
 	end 'own' else 'none'
 		names.use(name, isAsked: false)
 	end 'none'
-end 'takeCalled'
+end 'awaitCalled'
 
 // reservedNames are the names that a support archive that supplies weakly defines strongly, for the link's own use. Its other
 // names give way to a library's own.
@@ -990,7 +1004,25 @@ function takeMember(request PartRequest, archive Count, at Count, mutates member
 		try obey(request.archives, members: members, m: m, directive: directive, names: names)
 	end 'directives'
 	if asksDescriptor(member.model) then names.include(threadResolverRoutine, asker: m)
+	if asksPair(member, names: names) then names.include(threadPairsRoutine, asker: m)
 end 'takeMember'
+
+// asksPair is whether a member reaches by a pair of words a thread-local variable that it does not define itself, which may be a
+// dynamic library's.
+function asksPair(member LinkMember, names NameTable) returns bool
+	for section in member.model.sections 'sections'
+		for relocation in section.relocations 'relocations'
+			if relocation.route.isThreadOf(ThreadForm.pair) and not definesItself(member, symbol: relocation.symbol as Count, names: names) then return true
+		end 'relocations'
+	end 'sections'
+	return false
+end 'asksPair'
+
+function definesItself(member LinkMember, symbol Count, names NameTable) returns bool
+	let binding = table.itemAt(member.model.symbols, at: symbol).binding.clone()
+	let section = try sectionOf(binding) otherwise return isLocal(binding)
+	return not table.itemAt(names.dropped, at: target.sum(member.firstSection, b: section as Count))
+end 'definesItself'
 
 // asksDescriptor is whether an object reaches a thread-local variable by a descriptor, whose routine the link is then to define.
 function asksDescriptor(model ObjectFile) returns bool

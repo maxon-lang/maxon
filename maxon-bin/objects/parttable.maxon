@@ -45,6 +45,7 @@ function functionsOf(reach PartReach) returns PartFunctions
 			imported or
 			importedWord or
 			importedAddress or
+			libraryPair or
 			word or
 			setStart or
 			setStop or
@@ -109,7 +110,7 @@ export function partTableSize(layout PartLayout, owner String) returns Count
 	for defined in functions 'functions'
 		texts = target.sum(texts, b: textBytes(defined.name))
 	end 'functions'
-	let rows = PartTableRows.make(headerBytesOf(layout), libraries: libraries.count(), slots: layout.slots.count(), functions: functions.count(), importedAddresses: layout.importedAddresses, addresses: layout.addresses)
+	let rows = PartTableRows.make(headerBytesOf(layout), libraries: libraries.count(), slots: layout.slots.count(), functions: functions.count(), importedAddresses: layout.importedAddresses, pairs: layout.reach.pairs.count(), addresses: layout.addresses)
 	return table.alignUp(target.sum(rows.textsAt(), b: texts), alignment: ast.wordBytes)
 end 'partTableSize'
 
@@ -124,10 +125,11 @@ type PartTableRows
 	var slots as Count
 	var functions as Count
 	var importedAddresses as Count
+	var pairs as Count
 	var addresses as Count
 
-	static function make(start Count, libraries Count, slots Count, functions Count, importedAddresses Count, addresses Count) returns PartTableRows
-		return PartTableRows{start: start, libraries: libraries, slots: slots, functions: functions, importedAddresses: importedAddresses, addresses: addresses}
+	static function make(start Count, libraries Count, slots Count, functions Count, importedAddresses Count, pairs Count, addresses Count) returns PartTableRows
+		return PartTableRows{start: start, libraries: libraries, slots: slots, functions: functions, importedAddresses: importedAddresses, pairs: pairs, addresses: addresses}
 	end 'make'
 
 	function slotsAt() returns Count
@@ -142,8 +144,12 @@ type PartTableRows
 		return target.sum(self.functionsAt(), b: target.product(functions, b: target.partTableFunctionBytes))
 	end 'importedAddressesAt'
 
-	function addressesAt() returns Count
+	function pairsAt() returns Count
 		return target.sum(self.importedAddressesAt(), b: target.product(importedAddresses, b: target.partTableImportedAddressBytes))
+	end 'pairsAt'
+
+	function addressesAt() returns Count
+		return target.sum(self.pairsAt(), b: target.product(pairs, b: target.partTableThreadPairBytes))
 	end 'addressesAt'
 
 	// textsAt is where the texts of the table start, past its rows.
@@ -162,7 +168,7 @@ end 'headerBytesOf'
 export function partTableOf(part PlacedPart, owner String, start Count) returns ByteArray
 	let libraries = librariesOf(part.layout)
 	let functions = functionsOf(part.layout.reach)
-	let rows = PartTableRows.make(headerBytesOf(part.layout), libraries: libraries.count(), slots: part.layout.slots.count(), functions: functions.count(), importedAddresses: part.importedAddresses.count(), addresses: part.addresses.count())
+	let rows = PartTableRows.make(headerBytesOf(part.layout), libraries: libraries.count(), slots: part.layout.slots.count(), functions: functions.count(), importedAddresses: part.importedAddresses.count(), pairs: part.layout.reach.pairs.count(), addresses: part.addresses.count())
 	var texts = TableTexts.at(rows.textsAt())
 	var bytes = ByteArray.create(0)
 	var header = ByteArray.create(0)
@@ -191,6 +197,10 @@ export function partTableOf(part PlacedPart, owner String, start Count) returns 
 		target.pushU64(bytes, v: table.itemAt(rowOfSlot, at: imported.slot))
 		target.pushU64(bytes, v: ast.signedToU64Bits(imported.addend))
 	end 'imported'
+	for (i, name) in part.layout.reach.pairs.enumerated() 'pairs'
+		target.pushU64(bytes, v: part.placement.placeOf(PartAddress.make(PieceRun.data, at: table.itemAt(part.layout.pairOffsets, at: i as Count))))
+		target.pushU64(bytes, v: table.itemAt(rowOfSlot, at: placeIn(part.layout.reach.slotAt, key: name)))
+	end 'pairs'
 	for address in part.addresses 'addresses'
 		target.pushU32(bytes, v: address)
 	end 'addresses'
@@ -209,6 +219,7 @@ export function partTableOf(part PlacedPart, owner String, start Count) returns 
 	setRange(header, at: target.partTableFunctionsOffset, start: rows.functionsAt(), count: rows.functions)
 	setRange(header, at: target.partTableImportedAddressesOffset, start: rows.importedAddressesAt(), count: rows.importedAddresses)
 	setRange(header, at: target.partTableAddressesOffset, start: rows.addressesAt(), count: rows.addresses)
+	if rows.pairs > 0 then setRange(header, at: target.partTableThreadPairsOffset, start: rows.pairsAt(), count: rows.pairs)
 	match part.layout.reach.selection.start 'routine'
 		routine(name) then setWord(header, at: target.partTableStartRoutineOffset, value: placeLedTo(part, leads: part.layout.reach.known(name)))
 		runtime then break

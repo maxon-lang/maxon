@@ -12139,7 +12139,7 @@ variable through a descriptor; `atexit`, the `stat` and `mknod` names that glibc
 not both have, as the `__*_chk` and `__isoc23_*` names, over the plain function that both have, with the bound checked as its
 caller passes it (`redirected.txt` lists them, and those that none can stand for); the `scanf` ones read themselves what
 C23 adds, `0b` numbers and the lengths `%wN` and `%wfN`, where `printf`'s are the system's. Every name is weak but
-`__maxon_part_start`, `__maxon_thread_open`, `__maxon_tlsdesc_static`, `__dso_handle` and the two helpers that end the program, so for what a library calls its own comes
+`__maxon_part_start`, `__maxon_thread_open`, `__maxon_thread_pairs`, `__maxon_tlsdesc_static`, `__dso_handle` and the two helpers that end the program, so for what a library calls its own comes
 first, while the archive's functions themselves call the system's; the ones that the archive defines strongly are reserved, and a member of a library that defines one is refused (`E3915`). Each function
 has a section of its own, and a part takes of a support archive of Linux or macOS only the sections that something live refers to, so an
 executable grows by what its C uses. The macOS archive has the quotients of

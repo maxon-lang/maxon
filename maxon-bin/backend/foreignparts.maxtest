@@ -235,53 +235,62 @@ end 'threadCases'
 // The two words of a running stack below a thread's pointer on x64.
 let stackWordBytes = 16 as Count
 
-test 'an ELF image has one template of all its parts in a section of its own before their data, which its PT_TLS names with the words at the thread\'s pointer'
-	let platform = table.itemAt(linuxTargets, at: 0).clone()
-	let parts = casePartsOf(threadCases(), platform: platform)
-	let linked = linkedAlone(importingUnit(platform.arch), platform: platform, foreignParts: parts)
-	let file = linked.image.file.clone()
-	let headers = programHeadersOf(file)
-	let locals = onlyHeader(headers, kind: target.elfProgramTls)
-	// The page that the last type's variable asks for is the whole block's alignment, and the block ends at the thread's pointer.
-	Expect.equal(locals.alignment, expected: 4096 as Count)
-	Expect.equal(locals.address mod target.elfPageBytes, expected: 0 as Count)
-	Expect.equal(locals.memoryBytes mod locals.alignment, expected: 0 as Count)
-	Expect.equal(elfAddress(locals.offset), expected: locals.address)
-	Expect.equal(locals.flags, expected: target.elfSegmentRead)
-	let loads = headersOfKind(headers, kind: target.elfProgramLoad)
-	let last = try loads.count() - 1 otherwise panic("parts: no segment")
-	let template = table.itemAt(loads, at: try last - 1 otherwise panic("parts: one segment"))
-	Expect.equal(template.address, expected: locals.address)
-	Expect.equal(template.flags, expected: target.elfSegmentRead or target.elfSegmentWrite)
-	Expect.equal(template.fileBytes, expected: locals.fileBytes)
-	Expect.equal(template.memoryBytes, expected: table.alignUp(locals.memoryBytes, alignment: target.elfPageBytes))
-	let data = table.itemAt(loads, at: last)
-	Expect.isTrue(data.address >= target.sum(template.address, b: template.memoryBytes), message: "the data after the template")
-	var held = 0 as Count
-	var zeros = 0 as Count
-	for (owner, alignment) in [("app::tls.open", 16 as Count), ("app::tls_threads.open", 4096 as Count)] 'types'
-		let at = tableOfOwner(file, headers: headers, owner: owner)
-		let start = target.sum(elfLoadAddress, b: fileWord64(file, at: target.sum(at, b: target.partTableThreadTemplateOffset)))
-		let bytes = fileWord64(file, at: target.sum(at, b: target.partTableThreadTemplateOffset + wordBytes))
-		let size = fileWord64(file, at: target.sum(at, b: target.partTableThreadBlockOffset))
-		let dataAt = try start - locals.address otherwise panic("parts: a template before the block")
-		Expect.equal(fileWord64(file, at: target.sum(at, b: target.partTableThreadAlignmentOffset)), expected: alignment, message: "the alignment of {owner}")
-		Expect.equal(dataAt mod alignment, expected: 0 as Count, message: "the data of {owner} on its alignment")
-		Expect.isTrue(dataAt >= held and bytes <= size, message: "the data of {owner} after what is before it")
-		held = target.sum(dataAt, b: bytes)
-		zeros = target.sum(zeros, b: try size - bytes otherwise panic("parts: more bytes than the block has"))
-		// The first byte of the type's block is as far under the thread's pointer as it is from the block's end.
-		let place = fileWord64(file, at: target.sum(at, b: target.partTableThreadPlaceOffset))
-		Expect.equal(wrappingPlace(place, size: locals.memoryBytes), expected: dataAt, message: "the place of {owner}")
-	end 'types'
-	Expect.equal(held, expected: locals.fileBytes, message: "the file holds every type's data and no more")
-	Expect.isTrue(locals.memoryBytes >= target.sum(held, b: target.sum(5000, b: stackWordBytes)), message: "the zeros and the two words past the data")
-	Expect.isTrue(zeros > 5000, message: "the zeros of the types")
-	let none = tableOfOwner(file, headers: headers, owner: "app::strings.open")
-	for word in 0 upto 6 'words'
-		Expect.equal(fileWord64(file, at: target.sum(none, b: target.sum(target.partTableThreadTemplateOffset, b: target.product(word, b: wordBytes)))), expected: 0 as Count)
-	end 'words'
-end 'an ELF image has one template of all its parts in a section of its own before their data, which its PT_TLS names with the words at the thread\'s pointer'
+test 'an ELF image has one template of all its parts in a section of its own before their data, which its PT_TLS names, with the words at the thread\'s pointer where the processor keeps them there'
+	for platform in linuxTargets 'platforms'
+		let words = stackWordBytes if platform.arch == ast.TargetArch.x64 else 0
+		let parts = casePartsOf(threadCases(), platform: platform)
+		let linked = linkedAlone(importingUnit(platform.arch), platform: platform, foreignParts: parts)
+		let file = linked.image.file.clone()
+		let headers = programHeadersOf(file)
+		let locals = onlyHeader(headers, kind: target.elfProgramTls)
+		// The page that the last type's variable asks for is the whole block's alignment, and the block ends at the thread's pointer.
+		Expect.equal(locals.alignment, expected: 4096 as Count)
+		Expect.equal(locals.address mod target.elfPageBytes, expected: 0 as Count)
+		Expect.equal(locals.memoryBytes mod locals.alignment, expected: 0 as Count)
+		Expect.equal(elfAddress(locals.offset), expected: locals.address)
+		Expect.equal(locals.flags, expected: target.elfSegmentRead)
+		let loads = headersOfKind(headers, kind: target.elfProgramLoad)
+		let last = try loads.count() - 1 otherwise panic("parts: no segment")
+		let template = table.itemAt(loads, at: try last - 1 otherwise panic("parts: one segment"))
+		Expect.equal(template.address, expected: locals.address)
+		Expect.equal(template.flags, expected: target.elfSegmentRead or target.elfSegmentWrite)
+		Expect.equal(template.fileBytes, expected: locals.fileBytes)
+		Expect.equal(template.memoryBytes, expected: table.alignUp(locals.fileBytes, alignment: target.elfPageBytes))
+		Expect.isTrue(locals.memoryBytes > template.memoryBytes, message: "a block whose zeros go past the pages of what the file holds")
+		let data = table.itemAt(loads, at: last)
+		Expect.equal(data.address, expected: target.sum(template.address, b: template.memoryBytes), message: "the data right after the template's pages")
+		var held = 0 as Count
+		var zeros = 0 as Count
+		for (owner, alignment) in [("app::tls.open", 16 as Count if platform.arch == ast.TargetArch.x64 else 8), ("app::tls_threads.open", 4096 as Count)] 'types'
+			let at = tableOfOwner(file, headers: headers, owner: owner)
+			let start = target.sum(elfLoadAddress, b: fileWord64(file, at: target.sum(at, b: target.partTableThreadTemplateOffset)))
+			let bytes = fileWord64(file, at: target.sum(at, b: target.partTableThreadTemplateOffset + wordBytes))
+			let size = fileWord64(file, at: target.sum(at, b: target.partTableThreadBlockOffset))
+			let dataAt = try start - locals.address otherwise panic("parts: a template before the block")
+			Expect.equal(fileWord64(file, at: target.sum(at, b: target.partTableThreadAlignmentOffset)), expected: alignment, message: "the alignment of {owner}")
+			Expect.equal(dataAt mod alignment, expected: 0 as Count, message: "the data of {owner} on its alignment")
+			Expect.isTrue(dataAt >= held and bytes <= size, message: "the data of {owner} after what is before it")
+			held = target.sum(dataAt, b: bytes)
+			zeros = target.sum(zeros, b: try size - bytes otherwise panic("parts: more bytes than the block has"))
+			// The first byte of the type's block is as far under the thread's pointer as it is from the block's end.
+			let place = fileWord64(file, at: target.sum(at, b: target.partTableThreadPlaceOffset))
+			// arm64's block starts past the thread's pointer, and x64's ends at it.
+			if platform.arch == ast.TargetArch.x64 'under'
+				Expect.equal(wrappingPlace(place, size: locals.memoryBytes), expected: dataAt, message: "the place of {owner}")
+			end 'under' else 'over'
+				let toBlock = objects.threadBlockFromPointer(platform.arch, start: locals.address, size: locals.memoryBytes, alignment: locals.alignment)
+				Expect.equal(place, expected: target.sum(toBlock, b: dataAt), message: "the place of {owner}")
+			end 'over'
+		end 'types'
+		Expect.equal(held, expected: locals.fileBytes, message: "the file holds every type's data and no more")
+		Expect.isTrue(locals.memoryBytes >= target.sum(held, b: target.sum(5000, b: words)), message: "the zeros, and the two words where there are any, past the data")
+		Expect.isTrue(zeros > 5000, message: "the zeros of the types")
+		let none = tableOfOwner(file, headers: headers, owner: "app::strings.open")
+		for word in 0 upto 6 'words'
+			Expect.equal(fileWord64(file, at: target.sum(none, b: target.sum(target.partTableThreadTemplateOffset, b: target.product(word, b: wordBytes)))), expected: 0 as Count)
+		end 'words'
+	end 'platforms'
+end 'an ELF image has one template of all its parts in a section of its own before their data, which its PT_TLS names, with the words at the thread\'s pointer where the processor keeps them there'
 
 test 'an ELF image with parts and no template has the PT_TLS of the two words alone, as one without a part has'
 	let platform = table.itemAt(linuxTargets, at: 0).clone()
@@ -292,6 +301,52 @@ test 'an ELF image with parts and no template has the PT_TLS of the two words al
 	// Three of the program's, and one for each of the four segments that the parts fill.
 	Expect.equal(headersOfKind(headers, kind: target.elfProgramLoad).count(), expected: 7 as Count)
 end 'an ELF image with parts and no template has the PT_TLS of the two words alone, as one without a part has'
+
+// templatedImage is an ELF image whose parts have nothing but a word of data each and a template of so many bytes and zeros.
+function templatedImage(held Count, size Count) returns Image
+	var layout = ImageLayout.make(64, constSize: wordBytes, dataSize: wordBytes, entryOffset: 0, relocated: project.CountList.create(0), frames: ImageFrames.frameless)
+	var rooms = SectionRooms.create(0)
+	for segment in objects.PartSegment.allCases 'rooms'
+		var room = SectionRoom.make(1)
+		if segment == objects.PartSegment.data 'data'
+			room.size = wordBytes
+			room.held = wordBytes
+		end 'data'
+		rooms.push(room)
+	end 'rooms'
+	layout.partRooms = rooms
+	var template = ThreadTemplate.none()
+	template.held = held
+	template.size = size
+	template.alignment = 16
+	template.dataAt.push(0)
+	template.zerosAt.push(held)
+	layout.threadTemplate = template
+	return buildElfImage(ast.TargetArch.x64, layout: layout, imports: NameList.create(0))
+end 'templatedImage'
+
+test 'the zeros of an ELF template take neither file nor memory, and only its PT_TLS has their size'
+	let zeros = 1048576 as Count
+	for held in [8 as Count, 0] 'templates'
+		let file = templatedImage(held, size: zeros + 16).file.clone()
+		let headers = programHeadersOf(file)
+		let locals = onlyHeader(headers, kind: target.elfProgramTls)
+		Expect.equal("{locals.fileBytes} {locals.memoryBytes}", expected: "{held} {zeros + 16}")
+		Expect.equal(locals.address mod target.elfPageBytes, expected: 0 as Count)
+		let loads = headersOfKind(headers, kind: target.elfProgramLoad)
+		// The program's three and the parts' data, and one of the template where it holds bytes.
+		Expect.equal(loads.count(), expected: 5 as Count if held > 0 else 4)
+		let data = table.itemAt(loads, at: try loads.count() - 1 otherwise panic("parts: no segment"))
+		let room = target.elfPageBytes if held > 0 else 0
+		Expect.equal(data.address, expected: target.sum(locals.address, b: room), message: "the data right past the pages of what the template holds")
+		if held > 0 'held'
+			let template = table.itemAt(loads, at: 3)
+			Expect.equal("{template.address} {template.fileBytes} {template.memoryBytes}", expected: "{locals.address} {held} {target.elfPageBytes}")
+		end 'held'
+		Expect.equal(file.count(), expected: target.sum(data.offset, b: wordBytes), message: "the file ends with the data")
+		Expect.isTrue(file.count() < zeros, message: "a file of {file.count()} bytes")
+	end 'templates'
+end 'the zeros of an ELF template take neither file nor memory, and only its PT_TLS has their size'
 
 // wrappingPlace is where in a block of a size the place is that is so far from the thread's pointer, as a word that goes on past
 // the last address.

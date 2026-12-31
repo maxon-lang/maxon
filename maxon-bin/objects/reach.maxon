@@ -33,6 +33,8 @@ union LinkTarget
 	importedAddress(name Count)
 	// A word of the link's own, by its place among the part's words.
 	word(at Count)
+	// The two words of the part's data by which a thread reaches a dynamic library's thread-local variable of a name.
+	libraryPair(name Count)
 	// Where the sections of a set start and where they end, by the set's place among the part's.
 	setStart(set Count)
 	setStop(set Count)
@@ -149,6 +151,9 @@ export type PartReach
 	var missing as MissingNames
 	var missingCount as Count
 	var missed as table.IntMap with bool
+	// The names of the dynamic libraries' thread-local variables that have a pair, in the order they were reached, and the place of each.
+	var pairs as table.Places
+	var pairAt as table.IntMap with Count
 
 	static function of(consumes selection PartSelection) returns PartReach
 		var targets = KnownTargets.create(0)
@@ -157,7 +162,7 @@ export type PartReach
 		end 'names'
 		var live = Array.create(0) as Array with bool
 		live.resize(selection.names.memberOf.count())
-		var reach = PartReach{selection: selection, targets: targets, live: live, sections: table.Places.create(0), commons: table.Places.create(0), commonAt: table.IntMap.new(), slots: ImportSlots.create(0), slotAt: table.IntMap.new(), words: LinkWords.create(0), wordAt: table.StringMap.new(), linkSets: LinkSets.create(0), setAt: table.StringMap.new(), missing: MissingNames.create(0), missingCount: 0, missed: table.IntMap.new()}
+		var reach = PartReach{selection: selection, targets: targets, live: live, sections: table.Places.create(0), commons: table.Places.create(0), commonAt: table.IntMap.new(), slots: ImportSlots.create(0), slotAt: table.IntMap.new(), words: LinkWords.create(0), wordAt: table.StringMap.new(), linkSets: LinkSets.create(0), setAt: table.StringMap.new(), missing: MissingNames.create(0), missingCount: 0, missed: table.IntMap.new(), pairs: table.Places.create(0), pairAt: table.IntMap.new()}
 		reach.gatherSets()
 		return reach
 	end 'of'
@@ -218,6 +223,16 @@ export type PartReach
 		(try slots.get(at) otherwise panic("objects: a slot past the last")).called = true
 	end 'markSlot'
 
+	// markPair makes the pair of a dynamic library's thread-local variable, whose name the open is to find.
+	function markPair(mutates self, name Count)
+		self.markSlot(name, called: false)
+		let slot = try slotAt.get(name) otherwise panic("objects: a slot that the map does not give")
+		(try slots.get(slot) otherwise panic("objects: a slot past the last")).optional = false
+		if pairAt.has(name) then return
+		pairAt.insert(name, value: pairs.count())
+		pairs.push(name)
+	end 'markPair'
+
 	// holdWord makes a word for what a target is, where that is something that the link itself places.
 	function holdWord(mutates self, target LinkTarget)
 		let key = try wordKeyOf(target) otherwise return
@@ -244,14 +259,15 @@ export type PartReach
 		return LinkTarget.word(try wordAt.get(key) otherwise panic("objects: a word that was never made"))
 	end 'keyedWord'
 
-	// threadWordOf is what a reference of a form of access leads to. A name of a dynamic library and one that nobody has keep
-	// their own, which checkReference refuses or names.
+	// threadWordOf is what a reference of a form of access leads to. A name of a dynamic library has a pair of its own where that
+	// is the form, and otherwise keeps its own, as one that nobody has does: checkReference refuses the one and the other is named.
 	function threadWordOf(form ThreadForm, target LinkTarget) returns LinkTarget
 		if form == ThreadForm.descriptorAddress then return self.wordOf(target)
 		return match target 'target'
-			imported or
+			imported(name) gives LinkTarget.libraryPair(name) if form == ThreadForm.pair else target.clone()
 			importedWord or
 			importedAddress or
+			libraryPair or
 			missing gives target.clone()
 			section or
 			absolute or
@@ -276,6 +292,7 @@ export type PartReach
 			threadBase or
 			importedWord or
 			importedAddress or
+			libraryPair or
 			word or
 			setStart or
 			setStop gives self.keyedWord(try wordKeyOf(target) otherwise panic("objects: a word of a target that no word can hold"))
@@ -316,6 +333,7 @@ function wordKeyOf(target LinkTarget) returns String throws Miss
 		common(name) gives "common {name}"
 		imageStart gives "image"
 		threadBase gives "thread base"
+		libraryPair(name) gives "library pair {name}"
 		importedWord(name) gives "imported word {name}"
 		importedAddress(name) gives "imported address {name}"
 		word(at) gives "word {at}"
@@ -389,6 +407,7 @@ function isPlaceable(reach PartReach, target LinkTarget) returns bool
 		imported or
 		importedWord or
 		importedAddress or
+		libraryPair or
 		word or
 		setStart or
 		setStop or
@@ -456,6 +475,7 @@ function declaredTarget(mutates reach PartReach, name Count) returns Declared th
 		threadBase or
 		importedWord or
 		importedAddress or
+		libraryPair or
 		word or
 		setStart or
 		setStop then throw PartRefusal.notCode(text)
@@ -623,6 +643,7 @@ function stepToSymbol(selection PartSelection, symbol Count) returns ResolveStep
 		placed(at) gives ResolveStep.ends(targetOfSymbol(selection, symbol: at))
 		systems(name) gives ResolveStep.ends(LinkTarget.imported(name))
 		named(name) gives ResolveStep.goes(name)
+		namedWeakly(name) gives ResolveStep.goes(name)
 	end 'meaning'
 end 'stepToSymbol'
 
@@ -719,6 +740,7 @@ function itselfOf(leads LinkTarget, kind RelocationKind) returns LinkTarget
 		threadBase or
 		importedWord or
 		importedAddress or
+		libraryPair or
 		word or
 		setStart or
 		setStop or
@@ -771,6 +793,7 @@ function reachTarget(mutates reach PartReach, target LinkTarget, by Asker) throw
 		common(name) then reach.markCommon(name)
 		imported(name) then reach.markSlot(name, called: true)
 		importedWord(name) then reach.markSlot(name, called: false)
+		libraryPair(name) then reach.markPair(name)
 		importedAddress(name) then reach.markSlot(name, called: false)
 		missing(name) then noteMissing(reach, name: name, by: by)
 		setStart(set) then try askForSet(reach, set: set)
@@ -807,6 +830,7 @@ function isWord(target LinkTarget) returns bool
 		imported or
 		importedWord or
 		importedAddress or
+		libraryPair or
 		setStart or
 		setStop or
 		missing gives false
@@ -825,6 +849,7 @@ function wordPlaceOf(target LinkTarget) returns Count throws Miss
 		imported or
 		importedWord or
 		importedAddress or
+		libraryPair or
 		setStart or
 		setStop or
 		missing throws Miss.notFound
@@ -959,6 +984,7 @@ function checkReference(reach PartReach, section Count, relocation Relocation, l
 		imported or
 		importedWord or
 		importedAddress or
+		libraryPair or
 		word or
 		setStart or
 		setStop or
@@ -975,6 +1001,7 @@ function checkReference(reach PartReach, section Count, relocation Relocation, l
 		imported or
 		importedWord or
 		importedAddress or
+		libraryPair or
 		word or
 		setStart or
 		setStop or
@@ -990,6 +1017,7 @@ function checkReference(reach PartReach, section Count, relocation Relocation, l
 		threadBase or
 		importedWord or
 		importedAddress or
+		libraryPair or
 		word or
 		setStart or
 		setStop or
@@ -1034,6 +1062,7 @@ function threadUseOf(reach PartReach, section Count, relocation Relocation, lead
 		imageStart or
 		setStart or
 		setStop gives ThreadUse.notThreadLocal if byThread else ThreadUse.fits
+		libraryPair or
 		missing gives ThreadUse.fits
 		word gives panic("objects: a word past the last of a target's")
 	end 'target'

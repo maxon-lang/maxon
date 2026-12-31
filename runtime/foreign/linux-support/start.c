@@ -1,9 +1,10 @@
 /* __maxon_part_start runs what a part's C runs at its start, and has C's exit run what it runs at its end.
  *
  * The runtime calls it once for each part, when the part's words are written and its pages have their protections, from
- * the thread that opens the part. The one argument is the address of fourteen words: four pairs of the address of a list
+ * the thread that opens the part. The one argument is the address of fifteen words: four pairs of the address of a list
  * and the count of its entries, a list's address not being read where its count is 0, and then the six of the type's
- * thread-local variables (thread_words):
+ * thread-local variables (thread_words), and on Linux the first of its pairs for the variables of dynamic libraries
+ * (thread_pair), 0 where it has none:
  *
  *   0, 1  initializers, run first to last                           .preinit_array, .init_array
  *   2, 3  reversed initializers, run last to first, after those     .ctors
@@ -14,8 +15,10 @@
  * of terminators are read at the end. An initializer gets the arguments that the system's loader gives it, a terminator
  * none. A part of macOS has its initializers in __mod_init_func and no terminators, so its other lists are empty.
  * The answer is 0; -1 where the end could not be registered; -2, on Linux, where the template of the thread-local variables
- * holds an address that the open wrote and another thread exists (threads.c). Where it is not 0, nothing of C has run. The end is registered before the first
- * initializer, so that it comes after all that the initializers register with atexit. */
+ * holds an address that the open wrote and another thread exists (threads.c); -3, on macOS, where libpthread has no key left
+ * for them (macos-support/threads.c); -4, on Linux, where no dynamic library holds a variable of a pair (pairs.c). Where it
+ * is not 0, nothing of C has run. The end is registered before the first initializer, so that it comes after all that the
+ * initializers register with atexit. */
 
 #include "supplied.h"
 
@@ -32,9 +35,15 @@ typedef struct {
     list terminators;
     list forward_terminators;
     thread_words thread;
+    thread_pair *pairs;
 } start_lists;
 
 typedef void (*terminator)(void);
+
+#if !defined(__APPLE__)
+/* The link takes pairs.c for a part that has a pair, which alone calls it. */
+#pragma weak __maxon_thread_pairs
+#endif
 
 #define END_OF_LIST (~(word)0)
 
@@ -97,8 +106,11 @@ int __maxon_part_start(const start_lists *lists)
     list first = lists->initializers;
     list second = lists->reversed_initializers;
 
-#if !defined(__APPLE__)
+#if defined(__APPLE__)
+    if (lists->thread.block != 0 && __maxon_thread_open(&lists->thread) != 0) return -3;
+#else
     if (lists->thread.hook != 0 && __maxon_thread_open(&lists->thread) != 0) return -2;
+    if (lists->pairs != 0 && __maxon_thread_pairs(lists->pairs) != 0) return -4;
 #endif
 
     terminators = lists->terminators;

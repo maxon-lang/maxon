@@ -228,8 +228,14 @@ test 'each relocation is what the ABI of its processor says it computes, or is r
 	let inCode = "0.obj: absolute address in code .text to far"
 	let lowOf = "pageOffset12/"
 	let own = "far@undefined 0 itself"
-	let ofArm64 = [(0 as Count, 0 as Count, "dropped"), (1, 2, "{unknown}"), (255, 255, "{unknown}"), (256, 256, "dropped"), (257, 257, "{inCode}"), (258, 259, "0.obj: absolute32 in .text to far"), (260, 260, "distance64 {own}"), (261, 261, "pcRelative32/0 far@undefined 4 itself"), (262, 262, "{unknown}"), (263, 272, "{inCode}"), (273, 273, "branch19 {own}"), (274, 274, "near21 {own}"), (275, 276, "page21 {own}"), (277, 278, "{lowOf}0 {own}"), (279, 279, "branch14 far@undefined 0 code"), (280, 280, "branch19 far@undefined 0 code"), (281, 281, "{unknown}"), (282, 283, "branch26 far@undefined 0 code"), (284, 284, "{lowOf}1 {own}"), (285, 285, "{lowOf}2 {own}"), (286, 286, "{lowOf}3 {own}"), (287, 298, "{unknown}"), (299, 299, "{lowOf}4 {own}"), (300, 308, "{unknown}"), (309, 309, "branch19 far@undefined 0 word"), (310, 310, "{unknown}"), (311, 311, "page21 far@undefined 0 word"), (312, 312, "{lowOf}3 far@undefined 0 word"), (313, 313, "0.obj: small GOT in .text to far"), (314, 315, "{unknown}"), (511, 511, "{unknown}"), (512, 573, "0.obj: thread-local far"), (574, 574, "{unknown}"), (1024, 1032, "{unknown}")]
+	let armThread = "far@undefined 0 thread"
+	let threadForm = "0.obj: thread-local form # in .text"
+	let ofArm64 = [(0 as Count, 0 as Count, "dropped"), (1, 2, "{unknown}"), (255, 255, "{unknown}"), (256, 256, "dropped"), (257, 257, "{inCode}"), (258, 259, "0.obj: absolute32 in .text to far"), (260, 260, "distance64 {own}"), (261, 261, "pcRelative32/0 far@undefined 4 itself"), (262, 262, "{unknown}"), (263, 272, "{inCode}"), (273, 273, "branch19 {own}"), (274, 274, "near21 {own}"), (275, 276, "page21 {own}"), (277, 278, "{lowOf}0 {own}"), (279, 279, "branch14 far@undefined 0 code"), (280, 280, "branch19 far@undefined 0 code"), (281, 281, "{unknown}"), (282, 283, "branch26 far@undefined 0 code"), (284, 284, "{lowOf}1 {own}"), (285, 285, "{lowOf}2 {own}"), (286, 286, "{lowOf}3 {own}"), (287, 298, "{unknown}"), (299, 299, "{lowOf}4 {own}"), (300, 308, "{unknown}"), (309, 309, "branch19 far@undefined 0 word"), (310, 310, "{unknown}"), (311, 311, "page21 far@undefined 0 word"), (312, 312, "{lowOf}3 far@undefined 0 word"), (313, 313, "0.obj: small GOT in .text to far"), (314, 315, "{unknown}"), (511, 511, "{unknown}"), (512, 512, "{threadForm}"), (513, 513, "page21 {armThread} pair"), (514, 514, "{lowOf}0 {armThread} pair"), (515, 540, "{threadForm}"), (541, 541, "page21 {armThread} offsetWord"), (542, 542, "{lowOf}3 {armThread} offsetWord"), (543, 548, "{threadForm}"), (549, 549, "pointerOffsetHigh12 {own}"), (550, 550, "{threadForm}"), (551, 551, "pointerOffsetLow12 {own}"), (552, 561, "{threadForm}"), (562, 562, "page21 {armThread} descriptor"), (563, 563, "{lowOf}3 {armThread} descriptor"), (564, 564, "{lowOf}0 {armThread} descriptor"), (565, 568, "{threadForm}"), (569, 569, "dropped"), (570, 573, "{threadForm}"), (574, 574, "{unknown}"), (1024, 1027, "{unknown}"), (1028, 1031, "{threadData}"), (1032, 1032, "{unknown}")]
 	try expectRelocations(ofArm64, machine: target.elfMachineArm64, flags: flagsCode)
+	// No compiler asks for a place past a word of arm64 by which a thread reaches a variable, whose addend the ABI reads otherwise.
+	for number in [513 as Count, 514, 541, 542, 562, 563, 564] 'words'
+		Expect.equal(relocationLine(number, machine: target.elfMachineArm64, flags: flagsCode, addend: 8), expected: "0.obj: relocation {number} in .text")
+	end 'words'
 	try expectRelocations([(257 as Count, 257 as Count, "absolute64 {own}")], machine: target.elfMachineArm64, flags: flagsData)
 end 'each relocation is what the ABI of its processor says it computes, or is refused for its reason'
 
@@ -367,17 +373,17 @@ test 'a section that no part can hold refuses its object'
 	end 'rows'
 end 'a section that no part can hold refuses its object'
 
-test 'a loaded section of thread-local storage of x64 is of the template, and of arm64 refuses its object'
+test 'a loaded section of thread-local storage is of the template'
 	let flags = flagsData or elfFlagThreadLocal
 	Expect.equal(alone(held(".tdata.x", flags: flags)), expected: "section 1 .tdata.x threadData align=8 size=8 contents")
 	Expect.equal(alone(CraftedElfSection.zeros(".tbss._ZGVx", flags: flags, size: 8)), expected: "section 1 .tbss._ZGVx threadZero align=8 size=8")
 	Expect.equal(alone(held("own_set", flags: flags)), expected: "section 1 own_set threadData align=8 size=8 contents")
-	Expect.equal(elfLines(CraftedElf.make([held(".tdata.x", flags: flags)], symbols: CraftedElfSymbols.create(0), machine: target.elfMachineArm64)), expected: "0.obj: thread-local .tdata.x")
+	Expect.equal(elfLines(CraftedElf.make([held(".tdata.x", flags: flags)], symbols: CraftedElfSymbols.create(0), machine: target.elfMachineArm64)), expected: "section 1 .tdata.x threadData align=8 size=8 contents")
 	// Nothing runs a template, and a loader copies bytes and zeros alone.
 	for (name, kind, more) in [(".tdata", 14 as Count, 0 as Count), (".tdata", kindBits, elfFlagExecutes), (".eh_frame", kindBits, 0)] 'strays'
 		try expectDamage(alone(held(name, flags: (flagsConstants or elfFlagThreadLocal) or more, kind: kind)), reason: "a section of thread-local storage")
 	end 'strays'
-end 'a loaded section of thread-local storage of x64 is of the template, and of arm64 refuses its object'
+end 'a loaded section of thread-local storage is of the template'
 
 test 'a symbol of a thread-local variable stands in a template, a symbol of a template is of one, and the link defines the name of its start'
 	let template = held(".tdata", flags: flagsData or elfFlagThreadLocal)
@@ -390,7 +396,7 @@ test 'a symbol of a thread-local variable stands in a template, a symbol of a te
 	end 'plain'
 	Expect.equal(onSymbol(CraftedElfSymbol.make(tlsModuleBaseSymbol, binding: elfSymbolGlobal, section: 0, kind: elfSymbolThreadLocal)), expected: "{dataLine} | symbol {tlsModuleBaseSymbol} threadBase")
 	Expect.equal(onSymbol(CraftedElfSymbol.make(tlsModuleBaseSymbol, binding: elfSymbolGlobal, section: 0)), expected: "{dataLine} | symbol {tlsModuleBaseSymbol} undefined")
-	Expect.equal(onSymbol(CraftedElfSymbol.make(tlsModuleBaseSymbol, binding: elfSymbolGlobal, section: 0, kind: elfSymbolThreadLocal), machine: target.elfMachineArm64), expected: "0.obj: thread-local {tlsModuleBaseSymbol}")
+	Expect.equal(onSymbol(CraftedElfSymbol.make(tlsModuleBaseSymbol, binding: elfSymbolGlobal, section: 0, kind: elfSymbolThreadLocal), machine: target.elfMachineArm64), expected: "{dataLine} | symbol {tlsModuleBaseSymbol} threadBase")
 end 'a symbol of a thread-local variable stands in a template, a symbol of a template is of one, and the link defines the name of its start'
 
 test 'a section without the bytes that it needs, past its file or of an impossible alignment is damage'
@@ -452,15 +458,16 @@ test 'a symbol of a thread outside a template, one that a function gives and one
 	for section in [0 as Count, 1, elfSectionAbsolute, elfSectionCommon] 'places'
 		for binding in [elfSymbolGlobal, elfSymbolWeak] 'bindings'
 			let threads = CraftedElfSymbol.make("x", binding: binding, section: section, kind: elfSymbolThreadLocal, value: 8)
-			Expect.equal(onSymbol(threads.clone(), machine: target.elfMachineArm64), expected: "0.obj: thread-local x")
-			// Of x64, one that nothing defines is a name as any other, and no thread's variable stands in data or at an address.
-			if section == elfSectionCommon 'common'
-				Expect.equal(onSymbol(threads), expected: "0.obj: thread-local x")
-			end 'common' else if section == elfSectionUndefined 'undefined'
-				Expect.equal(onSymbol(threads), expected: "{dataLine} | symbol x {"weakExternal noLibrary -" if binding == elfSymbolWeak else "undefined"}")
-			end 'undefined' else 'stray'
-				try expectDamage(onSymbol(threads), reason: "a thread-local symbol outside thread-local storage")
-			end 'stray'
+			// One that nothing defines is a name as any other, and no thread's variable stands in data or at an address.
+			for machine in [target.elfMachineX64, target.elfMachineArm64] 'machines'
+				if section == elfSectionCommon 'common'
+					Expect.equal(onSymbol(threads.clone(), machine: machine), expected: "0.obj: thread-local x")
+				end 'common' else if section == elfSectionUndefined 'undefined'
+					Expect.equal(onSymbol(threads.clone(), machine: machine), expected: "{dataLine} | symbol x {"weakExternal noLibrary -" if binding == elfSymbolWeak else "undefined"}")
+				end 'undefined' else 'stray'
+					try expectDamage(onSymbol(threads.clone(), machine: machine), reason: "a thread-local symbol outside thread-local storage")
+				end 'stray'
+			end 'machines'
 			Expect.equal(onSymbol(CraftedElfSymbol.make("x", binding: binding, section: section, kind: elfSymbolResolved, value: 8)), expected: "0.obj: indirect function x")
 			for kind in [7 as Count, 13] 'kinds'
 				try expectDamage(onSymbol(CraftedElfSymbol.make("x", binding: binding, section: section, kind: kind, value: 8)), reason: "a symbol's type")
@@ -480,6 +487,27 @@ test 'a symbol that stands before its section or past it is told apart from dama
 		Expect.equal(onSymbol(CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: 1, value: value)), expected: "0.obj: symbol x outside .data")
 	end 'values'
 end 'a symbol that stands before its section or past it is told apart from damage'
+
+test 'a symbol of one object\'s data stands up to 256 bytes past its section, as an anchor of GCC\'s does'
+	let threads = flagsData or elfFlagThreadLocal
+	// GCC writes a symbol for its anchor of thread-local variables, and a section symbol and an addend for one of other data.
+	for (section, kind) in [(held(".data", flags: flagsData), elfSymbolNoType), (CraftedElfSection.zeros(".bss", flags: flagsData, size: 8), elfSymbolNoType), (held(".rodata", flags: flagsConstants), elfSymbolNoType), (held(".tdata", flags: threads), elfSymbolThreadLocal), (CraftedElfSection.zeros(".tbss", flags: threads, size: 8), elfSymbolThreadLocal)] 'sections'
+		for machine in [target.elfMachineX64, target.elfMachineArm64] 'machines'
+			let at264 = anchored(section.clone(), binding: elfSymbolLocal, kind: kind, value: 264, machine: machine)
+			Expect.isTrue(at264.endsWith(" | symbol x local s1+264"), message: at264)
+			Expect.equal(anchored(section.clone(), binding: elfSymbolLocal, kind: kind, value: 265, machine: machine), expected: "0.obj: symbol x outside {section.name}")
+			for binding in [elfSymbolGlobal, elfSymbolWeak] 'others'
+				Expect.equal(anchored(section.clone(), binding: binding, kind: kind, value: 9, machine: machine), expected: "0.obj: symbol x outside {section.name}")
+			end 'others'
+		end 'machines'
+	end 'sections'
+	Expect.equal(anchored(held(".text", flags: flagsCode), binding: elfSymbolLocal, kind: elfSymbolNoType, value: 9, machine: target.elfMachineArm64), expected: "0.obj: symbol x outside .text")
+end 'a symbol of one object\'s data stands up to 256 bytes past its section, as an anchor of GCC\'s does'
+
+// anchored is an object of one section and one symbol in it, as read.
+function anchored(consumes section CraftedElfSection, binding Count, kind Count, value Count, machine Count) returns String
+	return elfLines(CraftedElf.make([section], symbols: [CraftedElfSymbol.make("x", binding: binding, section: 1, kind: kind, value: value)], machine: machine))
+end 'anchored'
 
 // words are 32-bit words, as a group's table and one of wide indexes hold them.
 function words(values table.Places) returns ByteArray

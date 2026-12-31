@@ -1,0 +1,122 @@
+// In a program whose functions C calls, an exception of C++ that nothing in a static library catches still ends the worker as it is thrown:
+// out of a function that the program calls and on a thread of the library's by std::terminate, and out of a call that a function of the
+// program makes while C waits for it, by the protocol that C broke, which that call says, before the catch that stands around the function in the
+// library. An exception that the library throws and catches around such a function is caught.
+// with: foreigners
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: processes library
+//> around a function of the program, gcc: 101 10
+//> around a function of the program, clang: 101 10
+//> thrown out of a function of gcc: crashed(6), then ended
+//> thrown out of a function of clang: crashed(6), then ended
+//> thrown on a thread of a library of gcc: crashed(6), then ended
+//> thrown on a thread of a library of clang: crashed(6), then ended
+//> inside the function of the program: protocolBroken
+//> thrown through a function of the program into a catch of gcc: ended, then ended
+//> inside the function of the program: protocolBroken
+//> thrown through a function of the program into a catch of clang: ended, then ended
+//> inside the function of the program: protocolBroken
+//> thrown through a function of the program past a frame of gcc: ended, then ended
+
+#if arch(x64)
+	let edge = "../support/objects/static/elf/x64/edge.a"
+#else
+	let edge = "../support/objects/static/elf/arm64/edge.a"
+#endif
+
+typealias OfNumber = function(mutates Edge, CInt) returns CInt
+
+foreign type Edge has library [edge, "libstdc++.so.6"]
+	foreign function edge_throws_gcc(x CInt) returns CInt
+	foreign function edge_throws_clang(x CInt) returns CInt
+	foreign function edge_thread_throws_gcc() returns CInt
+	foreign function edge_thread_throws_clang() returns CInt
+	foreign function edge_catches_gcc(of OfNumber, x CInt) returns CInt
+	foreign function edge_catches_clang(of OfNumber, x CInt) returns CInt
+	foreign function edge_guards_gcc(of OfNumber, x CInt) returns CInt
+	foreign function edge_guards_clang(of OfNumber, x CInt) returns CInt
+end 'Edge'
+
+function doubled(mutates library Edge, x CInt) returns CInt
+	return try x * 2 otherwise 0
+end 'doubled'
+
+// Each calls a function that throws while C waits for it, and that call says how the worker ended: the call around it then finds it ended.
+function throwingOfGcc(mutates library Edge, x CInt) returns CInt
+	return try library.edge_throws_gcc(x) otherwise (e) 'ended'
+		print("inside the function of the program: {callText(e)}\n")
+		return 0
+	end 'ended'
+end 'throwingOfGcc'
+
+function throwingOfClang(mutates library Edge, x CInt) returns CInt
+	return try library.edge_throws_clang(x) otherwise (e) 'ended'
+		print("inside the function of the program: {callText(e)}\n")
+		return 0
+	end 'ended'
+end 'throwingOfClang'
+
+// A way for an exception to be thrown in the library of a type.
+enum Way
+	outOfGcc
+	outOfClang
+	onThreadOfGcc
+	onThreadOfClang
+	intoCatchOfGcc
+	intoCatchOfClang
+	pastFrameOfGcc
+end 'Way'
+
+function opened() returns Edge
+	return try Edge.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+end 'opened'
+
+function called(mutates library Edge, way Way) returns CInt throws ForeignError
+	return match way 'way'
+		outOfGcc gives try library.edge_throws_gcc(1)
+		outOfClang gives try library.edge_throws_clang(1)
+		onThreadOfGcc gives try library.edge_thread_throws_gcc()
+		onThreadOfClang gives try library.edge_thread_throws_clang()
+		intoCatchOfGcc gives try library.edge_catches_gcc(throwingOfGcc, x: 5)
+		intoCatchOfClang gives try library.edge_catches_clang(throwingOfClang, x: 5)
+		pastFrameOfGcc gives try library.edge_guards_gcc(throwingOfGcc, x: 5)
+	end 'way'
+end 'called'
+
+function said(mutates library Edge, way Way) returns String
+	let given = try called(library, way: way) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "{given}"
+end 'said'
+
+// thrown calls a function that throws in a worker of its own, and then once more.
+function thrown(where String, way Way)
+	var library = opened()
+	let first = said(library, way: way)
+	print("thrown {where}: {first}, then {said(library, way: way)}\n")
+	library.close()
+end 'thrown'
+
+function caught(mutates library Edge) throws ForeignError
+	print("around a function of the program, gcc: {try library.edge_catches_gcc(doubled, x: 5)} {try library.edge_guards_gcc(doubled, x: 5)}\n")
+	print("around a function of the program, clang: {try library.edge_catches_clang(doubled, x: 5)} {try library.edge_guards_clang(doubled, x: 5)}\n")
+end 'caught'
+
+function main() returns ExitCode
+	var library = opened()
+	try caught(library) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	library.close()
+	thrown("out of a function of gcc", way: Way.outOfGcc)
+	thrown("out of a function of clang", way: Way.outOfClang)
+	thrown("on a thread of a library of gcc", way: Way.onThreadOfGcc)
+	thrown("on a thread of a library of clang", way: Way.onThreadOfClang)
+	thrown("through a function of the program into a catch of gcc", way: Way.intoCatchOfGcc)
+	thrown("through a function of the program into a catch of clang", way: Way.intoCatchOfClang)
+	thrown("through a function of the program past a frame of gcc", way: Way.pastFrameOfGcc)
+	return 0
+end 'main'

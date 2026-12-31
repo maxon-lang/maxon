@@ -1,9 +1,10 @@
 // Each thread that runs the code of a static library of Linux has its own copy of each thread-local variable of it, with the variable's first
 // value, at its alignment: the thread that opened the type, threads that the library makes, and such a thread that calls the program back. A
 // first value may be the address of the library's own data or of a name of a dynamic library. Every way that gcc and clang reach such a variable
-// gives the same one. Two types with such libraries each have their own.
+// gives the same one. Two types with such libraries each have their own. The second way of a processor is a descriptor on x64 and the pair on arm64,
+// and x64 reaches a variable of the object's own by a descriptor too.
 // with: foreigners
-// unsupported-targets: x64-windows, arm64-linux, arm64-macos, wasm32-wasi
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 // native-only: foreignLibrary
 //> first values of gcc and clang: 7 7, 7 7, 8 8, 9 9, zeros 0 0, misaligned 0 0
 //> pointers of the opening thread: to its own data 1234 1234, to malloc 1 1
@@ -13,13 +14,19 @@
 //> called back on a thread of gcc: 10012 12012 13013
 //> called back on a thread of clang: 10012 12012 13013
 //> the opening thread still has 12 12
-//> by each access of gcc: 1 12 112 1112 11112 11112, its own 3 7, through a descriptor 3 7
+//> by each access of gcc: 1 12 112 1112 11112 11112, its own 3 7
 //> by each access of clang: 1 12 112 1112 1112, its own 3 7
 //> each type its own: 12 12, 11113 1113
 
-let accessors = "../support/objects/static/elf/x64/tls.a"
+#if arch(x64)
+	let accessors = "../support/objects/static/elf/x64/tls.a"
 
-let threadsLibrary = "../support/objects/static/elf/x64/tls_threads.a"
+	let threadsLibrary = "../support/objects/static/elf/x64/tls_threads.a"
+#else
+	let accessors = "../support/objects/static/elf/arm64/tls.a"
+
+	let threadsLibrary = "../support/objects/static/elf/arm64/tls_threads.a"
+#endif
 
 typealias OfNumber = function(mutates Threaded, CInt) returns CInt
 
@@ -55,9 +62,13 @@ foreign type Accessed has library accessors
 	foreign function tls_gd_gcc(by CInt) returns CInt
 	foreign function tls_ie_gcc(by CInt) returns CInt
 	foreign function tls_le_gcc(by CInt) returns CInt
-	foreign function tls_desc_gcc(by CInt) returns CInt
+	#if arch(x64)
+		foreign function otherDialect(by CInt) returns CInt has symbol "tls_desc_gcc"
+		foreign function tls_ld_desc_gcc(by CInt) returns CInt
+	#else
+		foreign function otherDialect(by CInt) returns CInt has symbol "tls_trad_gcc"
+	#endif
 	foreign function tls_ld_gcc(by CInt) returns CInt
-	foreign function tls_ld_desc_gcc(by CInt) returns CInt
 	foreign function tls_next_clang() returns CInt
 	foreign function tls_gd_clang(by CInt) returns CInt
 	foreign function tls_ie_clang(by CInt) returns CInt
@@ -105,7 +116,11 @@ function copies(mutates library Threaded) throws ForeignError
 end 'copies'
 
 function accessed(mutates library Accessed) throws ForeignError
-	print("by each access of gcc: {try library.tls_next_gcc()} {try library.tls_gd_gcc(10)} {try library.tls_ie_gcc(100)} {try library.tls_le_gcc(1000)} {try library.tls_desc_gcc(10000)} {try library.tls_next_gcc()}, its own {try library.tls_ld_gcc(3)} {try library.tls_ld_gcc(3)}, through a descriptor {try library.tls_ld_desc_gcc(3)} {try library.tls_ld_desc_gcc(3)}\n")
+	print("by each access of gcc: {try library.tls_next_gcc()} {try library.tls_gd_gcc(10)} {try library.tls_ie_gcc(100)} {try library.tls_le_gcc(1000)} {try library.otherDialect(10000)} {try library.tls_next_gcc()}, its own {try library.tls_ld_gcc(3)} {try library.tls_ld_gcc(3)}\n")
+	#if arch(x64)
+		let own = "{try library.tls_ld_desc_gcc(3)} {try library.tls_ld_desc_gcc(3)}"
+		if own != "3 7" then print("its own through a descriptor: {own}\n")
+	#endif
 	print("by each access of clang: {try library.tls_next_clang()} {try library.tls_gd_clang(10)} {try library.tls_ie_clang(100)} {try library.tls_le_clang(1000)} {try library.tls_next_clang()}, its own {try library.tls_ld_clang(3)} {try library.tls_ld_clang(3)}\n")
 end 'accessed'
 

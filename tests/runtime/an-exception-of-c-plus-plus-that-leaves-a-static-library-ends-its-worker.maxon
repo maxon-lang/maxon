@@ -1,0 +1,65 @@
+// An exception of C++ that nothing in a static library catches ends the worker of the library's type before any frame is left, whether it is
+// thrown in a function that the program calls or on a thread that the library made: the search for a handler finds none, so std::terminate
+// aborts, no destructor of the library's runs, and the next call says that the worker has ended. The program here gives C no function to call.
+// with: foreigners
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: processes library
+//> thrown out of a function of gcc: crashed(6), then ended
+//> thrown out of a function of clang: crashed(6), then ended
+//> thrown on a thread of a library of gcc: crashed(6), then ended
+//> thrown on a thread of a library of clang: crashed(6), then ended
+
+#if arch(x64)
+	let edge = "../support/objects/static/elf/x64/edge.a"
+#else
+	let edge = "../support/objects/static/elf/arm64/edge.a"
+#endif
+
+foreign type Edge has library [edge, "libstdc++.so.6"]
+	foreign function edge_throws_gcc(x CInt) returns CInt
+	foreign function edge_throws_clang(x CInt) returns CInt
+	foreign function edge_thread_throws_gcc() returns CInt
+	foreign function edge_thread_throws_clang() returns CInt
+end 'Edge'
+
+// A way for an exception to be thrown in the library of a type.
+enum Way
+	outOfGcc
+	outOfClang
+	onThreadOfGcc
+	onThreadOfClang
+end 'Way'
+
+function called(mutates library Edge, way Way) returns CInt throws ForeignError
+	return match way 'way'
+		outOfGcc gives try library.edge_throws_gcc(1)
+		outOfClang gives try library.edge_throws_clang(1)
+		onThreadOfGcc gives try library.edge_thread_throws_gcc()
+		onThreadOfClang gives try library.edge_thread_throws_clang()
+	end 'way'
+end 'called'
+
+function said(mutates library Edge, way Way) returns String
+	let given = try called(library, way: way) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "{given}"
+end 'said'
+
+// thrown calls a function that throws in a worker of its own, and then once more.
+function thrown(where String, way Way)
+	var library = try Edge.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	let first = said(library, way: way)
+	print("thrown {where}: {first}, then {said(library, way: way)}\n")
+	library.close()
+end 'thrown'
+
+function main() returns ExitCode
+	thrown("out of a function of gcc", way: Way.outOfGcc)
+	thrown("out of a function of clang", way: Way.outOfClang)
+	thrown("on a thread of a library of gcc", way: Way.onThreadOfGcc)
+	thrown("on a thread of a library of clang", way: Way.onThreadOfClang)
+	return 0
+end 'main'

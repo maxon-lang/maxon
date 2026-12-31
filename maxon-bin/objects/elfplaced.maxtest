@@ -15,8 +15,8 @@ end 'fixedPlacement'
 function bareSupport(machine Count, routineBytes Count = 0) returns LinkArchive
 	var routine = elfDefiner([partStartRoutine])
 	setBytes(routine, section: 1, bytes: zeros(routineBytes))
-	// The routine of descriptors is taken where a member asks for one.
-	return elfLink("support", objects: [routine, elfDefiner([threadResolverRoutine])], machine: machine)
+	// The routines of descriptors and of pairs are taken where a member asks for one.
+	return elfLink("support", objects: [routine, elfDefiner([threadResolverRoutine]), elfDefiner([threadPairsRoutine])], machine: machine)
 end 'bareSupport'
 
 function bareRequest(objects ElfCraftings, machine Count, functions ast.StringList = ["main"], opens bool = false) returns PartRequest
@@ -296,16 +296,22 @@ test 'the word of what no image holds is refused, as what it holds the address o
 	end 'machines'
 end 'the word of what no image holds is refused, as what it holds the address of is'
 
-// importedRows are the rows of the words that the open writes the address of a name into, each as where it is, the name and the
-// addend.
-function importedRows(bytes ByteArray) returns String
+// namedRows are the rows of a list of a part's table whose second word is the row of a name, each as where it is, the name, and
+// the third word of the row, or with ofName of the name's own row: the addend, or what the row of a name says of it.
+function namedRows(bytes ByteArray, range Count, rowBytes Count, ofName bool) returns String
 	var texts = ast.StringList.create(0)
-	for i in 0 upto rowCount(bytes, range: target.partTableImportedAddressesOffset) 'rows'
-		let row = tableRow(bytes, range: target.partTableImportedAddressesOffset, index: i, rowBytes: target.partTableImportedAddressBytes)
+	for i in 0 upto rowCount(bytes, range: range) 'rows'
+		let row = tableRow(bytes, range: range, index: i, rowBytes: rowBytes)
 		let slot = tableRow(bytes, range: target.partTableSlotsOffset, index: wordIn(bytes, at: target.sum(row, b: 8)), rowBytes: target.partTableSlotBytes)
-		texts.push("{wordIn(bytes, at: row):x} {tableText(bytes, row: slot)} {ast.u64BitsToSigned(wordIn(bytes, at: target.sum(row, b: 16)))}")
+		let third = wordIn(bytes, at: target.sum(slot if ofName else row, b: 16))
+		texts.push("{wordIn(bytes, at: row):x} {tableText(bytes, row: slot)} {ast.u64BitsToSigned(third)}")
 	end 'rows'
 	return texts.joined(separator: "; ")
+end 'namedRows'
+
+// importedRows are the rows of the words that the open writes the address of a name into.
+function importedRows(bytes ByteArray) returns String
+	return namedRows(bytes, range: target.partTableImportedAddressesOffset, rowBytes: target.partTableImportedAddressBytes, ofName: false)
 end 'importedRows'
 
 test 'the open writes the address of a name of the system into data and constants, which it keeps apart from those that are final'
@@ -777,13 +783,14 @@ let templateZerosAt = 0x100 as Count
 
 let templateUnderPointer = 512 as Count
 
-function threadedPlacement(toBlock Count = wrappingDifference(0, b: templateUnderPointer)) returns PartPlacement
-	return PartPlacement.make(fixedImageBase, starts: [codeStart, constantsStart, relocatedStart, dataStart], sections: [1 as Count, 2, 3, 4], sectionStarts: [codeStart, constantsStart, relocatedStart, dataStart], thread: ThreadPlacing.inImage(ThreadPlace.make(templateStart, dataAt: templateDataAt, zerosAt: templateZerosAt, toBlock: toBlock)))
+function threadedPlacement(toBlock Count = wrappingDifference(0, b: templateUnderPointer), codeAt Count = codeStart, relocatedAt Count = relocatedStart) returns PartPlacement
+	return PartPlacement.make(fixedImageBase, starts: [codeAt, constantsStart, relocatedAt, dataStart], sections: [1 as Count, 2, 3, 4], sectionStarts: [codeAt, constantsStart, relocatedAt, dataStart], thread: ThreadPlacing.inImage(ThreadPlace.make(templateStart, dataAt: templateDataAt, zerosAt: templateZerosAt, toBlock: toBlock)))
 end 'threadedPlacement'
 
 // threadedFields is main's 16 bytes of 0xAA with one field written at offset 4, a template whose data holds far 8 bytes into 16 and
-// whose zeros hold zed 4 bytes into 16, each on 16 bytes, so that far is 72 bytes and zed 260 bytes into the image's block.
-function threadedFields(number Count, symbol String, before Count, addend FullRangeInt, consumes placement PartPlacement = threadedPlacement()) returns Making
+// whose zeros hold zed 4 bytes into 16, each on 16 bytes, so that far is 72 bytes and zed 260 bytes into the image's block. anchor
+// is a symbol of the data's own, 248 bytes past its end, so 328 bytes into the block.
+function threadedFields(number Count, symbol String, before Count, addend FullRangeInt, machine Count = target.elfMachineX64, consumes placement PartPlacement = threadedPlacement()) returns Making
 	var object = ElfCrafting.start()
 	let code = object.section(".text", flags: flagsCode, size: 16)
 	let data = object.section(".tdata", flags: flagsData or elfFlagThreadLocal, size: 16)
@@ -796,15 +803,18 @@ function threadedFields(number Count, symbol String, before Count, addend FullRa
 	_ = object.defined("main", section: code)
 	let far = object.symbol(CraftedElfSymbol.make("far", binding: elfSymbolGlobal, section: data, kind: elfSymbolThreadLocal, value: 8))
 	let zed = object.symbol(CraftedElfSymbol.make("zed", binding: elfSymbolGlobal, section: zeroed, kind: elfSymbolThreadLocal, value: 4))
-	referAt(object, section: code, at: 4, number: number, symbol: far if symbol == "far" else zed, addend: addend)
-	return bareMaking([object], machine: target.elfMachineX64, placement: placement)
+	let anchor = object.symbol(CraftedElfSymbol.make("anchor", binding: elfSymbolLocal, section: data, kind: elfSymbolThreadLocal, value: 264))
+	var named = far if symbol == "far" else zed
+	if symbol == "anchor" then named = anchor
+	referAt(object, section: code, at: 4, number: number, symbol: named, addend: addend)
+	return bareMaking([object], machine: machine, placement: placement)
 end 'threadedFields'
 
 // threadedField is the field that threadedFields writes, in hexadecimal digits, `past` where it does not hold what is computed.
-function threadedField(number Count, symbol String, before Count, addend FullRangeInt) returns String
-	let making = threadedFields(number, symbol: symbol, before: before, addend: addend)
+function threadedField(number Count, symbol String, before Count, addend FullRangeInt, machine Count = target.elfMachineX64, consumes placement PartPlacement = threadedPlacement(), codeAt Count = codeStart) returns String
+	let making = threadedFields(number, symbol: symbol, before: before, addend: addend, machine: machine, placement: placement)
 	if not making.isPlaced() then return "past" if making.refusal == "a(0.obj): past reach {symbol} in .text" else making.refusal.clone()
-	return "{numberAt(making.placed(), address: target.sum(codeStart, b: 4), width: 4):08x}"
+	return "{numberAt(making.placed(), address: target.sum(codeAt, b: 4), width: 4):08x}"
 end 'threadedField'
 
 // Below, P is the field's address, 0x500004, and G that of the first word, 0x700000, as above. far is 72 bytes into the block and
@@ -830,27 +840,100 @@ function sectionNamed(part PlacedPart, name String) returns Count
 	panic("elf placed test: no section {name}")
 end 'sectionNamed'
 
-test 'the words by which a thread reaches a variable hold the module, the place in its block and what is added to the thread\'s pointer'
-	let fromPointer = wrappingDifference(0, b: 440)
-	for (number, symbol, first, second) in [(19 as Count, "far", 1 as Count, 72 as Count), (19, "zed", 1, 260), (20, "far", 1, 0), (22, "far", fromPointer, 0)] 'forms'
-		let making = threadedFields(number, symbol: symbol, before: 0, addend: -4)
+// ThreadWordRow is a relocation of a number that asks for words by which to reach a symbol, and what the two hold; a form of
+// one word has 0 for its second.
+typealias ThreadWordRow = (Count, String, Count, Count)
+
+typealias ThreadWordRows = Array with ThreadWordRow
+
+// expectThreadWords holds the words of one processor's forms: those of rows, of which the form offsetWord has one word alone,
+// and the two of its descriptor, whose routine comes before what is added to the thread's pointer to reach far.
+function expectThreadWords(rows ThreadWordRows, offsetWord Count, descriptor Count, added Count, addend FullRangeInt, machine Count, toBlock Count) throws TestFailure
+	for (number, symbol, first, second) in rows 'forms'
+		let making = threadedFields(number, symbol: symbol, before: 0, addend: addend, machine: machine, placement: threadedPlacement(toBlock))
 		try Expect.equal(making.refusal, expected: "")
 		try Expect.equal(numberAt(making.placed(), address: relocatedStart, width: 8), expected: first, message: "the first word of {number} {symbol}")
-		if number != 22 then try Expect.equal(numberAt(making.placed(), address: target.sum(relocatedStart, b: 8), width: 8), expected: second, message: "the second word of {number} {symbol}")
+		if number != offsetWord then try Expect.equal(numberAt(making.placed(), address: target.sum(relocatedStart, b: 8), width: 8), expected: second, message: "the second word of {number} {symbol}")
 	end 'forms'
-	let described = threadedFields(34, symbol: "far", before: 0, addend: -4)
-	Expect.equal(described.refusal, expected: "")
+	let described = threadedFields(descriptor, symbol: "far", before: 0, addend: addend, machine: machine, placement: threadedPlacement(toBlock))
+	try Expect.equal(described.refusal, expected: "")
 	let resolver = sectionNamed(described.placed(), name: ".text.{threadResolverRoutine}")
-	Expect.equal(numberAt(described.placed(), address: relocatedStart, width: 8), expected: target.sum(fixedImageBase, b: addressOfSection(described.placed(), section: resolver)))
-	Expect.equal(numberAt(described.placed(), address: target.sum(relocatedStart, b: 8), width: 8), expected: fromPointer)
+	try Expect.equal(numberAt(described.placed(), address: relocatedStart, width: 8), expected: target.sum(fixedImageBase, b: addressOfSection(described.placed(), section: resolver)))
+	try Expect.equal(numberAt(described.placed(), address: target.sum(relocatedStart, b: 8), width: 8), expected: added)
+end 'expectThreadWords'
+
+test 'the words by which a thread reaches a variable hold the module, the place in its block and what is added to the thread\'s pointer'
+	// The module of the program is 1, and far 72 bytes and zed 260 into its block, which is under x64's thread pointer.
+	let fromPointer = wrappingDifference(0, b: 440)
+	try expectThreadWords([(19 as Count, "far", 1 as Count, 72 as Count), (19, "zed", 1, 260), (20, "far", 1, 0), (22, "far", fromPointer, 0)] as ThreadWordRows, offsetWord: 22, descriptor: 34, added: fromPointer, addend: -4, machine: target.elfMachineX64, toBlock: wrappingDifference(0, b: templateUnderPointer))
+	try expectThreadWords([(513 as Count, "far", 1 as Count, 72 as Count), (513, "zed", 1, 260), (541, "far", 4728, 0)] as ThreadWordRows, offsetWord: 541, descriptor: 562, added: 4728, addend: 0, machine: target.elfMachineArm64, toBlock: templateOverPointer)
 end 'the words by which a thread reaches a variable hold the module, the place in its block and what is added to the thread\'s pointer'
 
-// arm64's reader refuses thread-local storage so far, so its kinds are written here by relocations of the model's own.
-test 'the two halves of what arm64 adds to the thread\'s pointer go into the immediates of two adds, and the whole into 24 bits'
-	let toBlock = 0x1230 as Count
-	// far is 0x1278 bytes from the thread's pointer: 1 in the high half and 0x278 in the low.
-	for (kind, before, addend, field) in [(RelocationKind.pointerOffsetHigh12, 0x91400083 as Count, 0 as FullRangeInt, "91400483"), (RelocationKind.pointerOffsetLow12, 0x91000063, 0, "9109e063"), (RelocationKind.pointerOffsetHigh12, 0x91400083, 16772487, "917ffc83"), (RelocationKind.pointerOffsetHigh12, 0x91400083, 16772488, "past"), (RelocationKind.pointerOffsetLow12, 0x91000063, 16772488, "91000063"), (RelocationKind.sectionRelative32, 0, 4, "0000004c"), (RelocationKind.blockOffset32, 0xffffffff, -73, "ffffffff")] 'kinds'
-		var making = threadedFields(21, symbol: "far", before: before, addend: 0, placement: threadedPlacement(toBlock))
+test 'the pair of a dynamic library\'s thread-local variable is two words of the data that the file does not hold, which the table of the part names with the name'
+	var object = ElfCrafting.start()
+	let code = object.section(".text", flags: flagsCode, size: 32)
+	_ = object.defined("main", section: code)
+	// A variable that is asked for weakly is one that the open must find as any other: no pair gives the address of nothing.
+	let once = object.symbol(CraftedElfSymbol.make("__once", binding: elfSymbolGlobal, section: elfSectionUndefined, kind: elfSymbolThreadLocal))
+	let call = object.symbol(CraftedElfSymbol.make("__once_call", binding: elfSymbolWeak, section: elfSectionUndefined, kind: elfSymbolThreadLocal))
+	for (at, symbol) in [(4 as Count, once), (12, call), (20, once)] 'references'
+		referAt(object, section: code, at: at, number: 19, symbol: symbol, addend: -4)
+	end 'references'
+	let making = bareMaking([object], opens: true)
+	try Expect.equal(making.refusal, expected: "")
+	let part = making.placed()
+	// Two pairs for three references, in the order they were reached, at the start of the data.
+	let main = addressOfSection(part, section: ownSection(part, section: 1))
+	for (at, pair) in [(4 as Count, dataStart), (12, target.sum(dataStart, b: 16)), (20, dataStart)] 'fields'
+		let field = try pair - 4 - target.sum(main, b: at) otherwise panic("elf placed test: a pair before the code")
+		try Expect.equal(numberAt(part, address: target.sum(main, b: at), width: 4), expected: field, message: "the field at {at}")
+	end 'fields'
+	let data = part.layout.sizeOf(PartSegment.data)
+	try Expect.equal("{data.held} {data.size}", expected: "0 32")
+	// Each pair with its name, whose row says that it is neither called nor allowed to be absent.
+	try Expect.equal(namedRows(making.tableBytes, range: target.partTableThreadPairsOffset, rowBytes: target.partTableThreadPairBytes, ofName: true), expected: "400000 __once 0; 400010 __once_call 0")
+	try Expect.equal(rowCount(making.tableBytes, range: target.partTableImportedAddressesOffset), expected: 0)
+	let routine = sectionNamed(part, name: ".text.{threadPairsRoutine}")
+	try Expect.isTrue(addressOfSection(part, section: routine) >= codeStart, message: "the routine of pairs among the part's code")
+	try Expect.equal(making.tableBytes.count(), expected: partTableSize(part.layout, owner: ownerKey))
+	let none = bareMaking([elfCaller("main", calls: ast.StringList.create(0))])
+	try Expect.equal(none.refusal, expected: "")
+	try Expect.equal(wordIn(none.tableBytes, at: target.partTableThreadPairsOffset), expected: 0)
+	try Expect.equal(wordIn(none.tableBytes, at: target.partTableThreadPairsOffset + 8), expected: 0)
+end 'the pair of a dynamic library\'s thread-local variable is two words of the data that the file does not hold, which the table of the part names with the name'
+
+// What is added to a thread's pointer to reach the program's block of these tests of arm64, so that far is 4728 bytes from it
+// (0x1278), zed 4916 (0x1334) and anchor 4984 (0x1378).
+let templateOverPointer = 0x1230 as Count
+
+test 'each relocation of arm64 to a thread-local variable writes what its ABI computes, up to the least and the greatest that its field holds'
+	// TLSLE_ADD_TPREL_HI12 and its LO12_NC are the two halves of tpoff(S + A), in the immediates of two adds: the first holds
+	// 24 bits of it and refuses what has more or is less than 0, and the second takes the low 12 of any.
+	for (number, symbol, before, addend, field) in [(549 as Count, "far", 0x917FFC83 as Count, 0 as FullRangeInt, "91400483"), (549, "far", 0x917FFC83, -4728, "91400083"), (549, "far", 0x917FFC83, -4729, "past"), (549, "far", 0x917FFC83, 16772487, "917ffc83"), (549, "far", 0x917FFC83, 16772488, "past"), (551, "far", 0x913FFC63, 0, "9109e063"), (551, "far", 0x913FFC63, -4728, "91000063"), (551, "far", 0x913FFC63, -4729, "913ffc63"), (551, "far", 0x913FFC63, 16772488, "91000063"), (549, "zed", 0x917FFC83, 0, "91400483"), (551, "zed", 0x913FFC63, 0, "910cd063"), (549, "anchor", 0x917FFC83, 0, "91400483"), (551, "anchor", 0x913FFC63, 0, "910de063")] 'halves'
+		let written = threadedField(number, symbol: symbol, before: before, addend: addend, machine: target.elfMachineArm64, placement: threadedPlacement(templateOverPointer))
+		Expect.equal("{number} {symbol} {addend}: {written}", expected: "{number} {symbol} {addend}: {field}")
+	end 'halves'
+	// The words of the other forms are reached as the words of addresses are: adrp has G's page less P's, 512 pages, and ldr and add
+	// G's place in its page, which is 0.
+	for (number, before, field) in [(513 as Count, 0xF0FFFFE3 as Count, "90001003"), (514, 0x912AA883, "91000083"), (541, 0xF0FFFFE3, "90001003"), (542, 0xF96AA883, "f9400083"), (562, 0xF0FFFFE3, "90001003"), (563, 0xF96AA883, "f9400083"), (564, 0x912AA883, "91000083")] 'words'
+		let written = threadedField(number, symbol: "far", before: before, addend: 0, machine: target.elfMachineArm64, placement: threadedPlacement(templateOverPointer))
+		Expect.equal("{number}: {written}", expected: "{number}: {field}")
+	end 'words'
+	// adrp reaches 2^20 pages back and one less on.
+	for number in [513 as Count, 541, 562] 'pages'
+		for (codeAt, relocatedAt, field) in [(0x100300000 as Count, 0x300000 as Count, "90800003"), (0x100301000, 0x300000, "past"), (0x100000, 0x1000FF000, "f07fffe3"), (0x100000, 0x100100000, "past")] 'bounds'
+			let placement = threadedPlacement(templateOverPointer, codeAt: codeAt, relocatedAt: relocatedAt)
+			let written = threadedField(number, symbol: "far", before: 0xF0FFFFE3, addend: 0, machine: target.elfMachineArm64, placement: placement, codeAt: codeAt)
+			Expect.equal("{number} {codeAt:x}: {written}", expected: "{number} {codeAt:x}: {field}")
+		end 'bounds'
+	end 'pages'
+end 'each relocation of arm64 to a thread-local variable writes what its ABI computes, up to the least and the greatest that its field holds'
+
+// COFF reaches a thread's variable by its distance from the start of its section, which its reader has yet to take, so the kinds
+// are written here by relocations of the model's own.
+test 'a distance from a section\'s start to a thread-local variable is its place in the block'
+	for (kind, before, addend, field) in [(RelocationKind.sectionRelative32, 0 as Count, 4 as FullRangeInt, "0000004c"), (RelocationKind.blockOffset32, 0xffffffff, -73, "ffffffff")] 'kinds'
+		var making = threadedFields(21, symbol: "far", before: before, addend: 0)
 		try Expect.equal(making.refusal, expected: "")
 		var part = making.placed().clone()
 		let code = ownSection(part, section: 1)
@@ -865,7 +948,7 @@ test 'the two halves of what arm64 adds to the thread\'s pointer go into the imm
 		let written = "{numberAt(part, address: target.sum(codeStart, b: 4), width: 4):08x}" if isWritten else "past"
 		try Expect.equal("{relocationKindText(kind)} {addend}: {written}", expected: "{relocationKindText(kind)} {addend}: {field}")
 	end 'kinds'
-end 'the two halves of what arm64 adds to the thread\'s pointer go into the immediates of two adds, and the whole into 24 bits'
+end 'a distance from a section\'s start to a thread-local variable is its place in the block'
 
 test 'what is added to a thread\'s pointer to reach the program\'s block is as glibc and musl compute it'
 	// x64's block ends at the thread's pointer, at the first place from its end on that is as far past a multiple of the alignment as

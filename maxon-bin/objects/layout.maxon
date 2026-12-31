@@ -174,6 +174,8 @@ export type PartLayout
 	// reach's order.
 	var slotOffsets as table.IntMap with Count
 	var wordOffsets as table.Places
+	// The offset in the data of each pair of a dynamic library's thread-local variable, in the reach's order.
+	var pairOffsets as table.Places
 	var rows as TableRange
 	var statusInitializers as TableRange
 	var initializers as TableRange
@@ -197,7 +199,7 @@ export type PartLayout
 	var personalities as PartPersonalities
 
 	static function of(consumes reach PartReach, consumes order table.Places, consumes pieces PieceOrders) returns PartLayout
-		return PartLayout{reach: reach, order: order, pieces: pieces, offsets: table.IntMap.new(), commons: table.Places.create(0), jumps: table.IntMap.new(), slots: table.Places.create(0), slotOffsets: table.IntMap.new(), wordOffsets: table.Places.create(0), rows: TableRange.make(0, count: 0), statusInitializers: TableRange.make(0, count: 0), initializers: TableRange.make(0, count: 0), reversedInitializers: TableRange.make(0, count: 0), terminators: TableRange.make(0, count: 0), forwardTerminators: TableRange.make(0, count: 0), setRanges: SetRanges.create(0), sizes: Array.create(0), addresses: 0, importedAddresses: 0, frames: 0, thread: ThreadBlock.empty(), unwinds: CodeUnwinds.create(0), personalities: PartPersonalities.create(0)}
+		return PartLayout{reach: reach, order: order, pieces: pieces, offsets: table.IntMap.new(), commons: table.Places.create(0), jumps: table.IntMap.new(), slots: table.Places.create(0), slotOffsets: table.IntMap.new(), wordOffsets: table.Places.create(0), pairOffsets: table.Places.create(0), rows: TableRange.make(0, count: 0), statusInitializers: TableRange.make(0, count: 0), initializers: TableRange.make(0, count: 0), reversedInitializers: TableRange.make(0, count: 0), terminators: TableRange.make(0, count: 0), forwardTerminators: TableRange.make(0, count: 0), setRanges: SetRanges.create(0), sizes: Array.create(0), addresses: 0, importedAddresses: 0, frames: 0, thread: ThreadBlock.empty(), unwinds: CodeUnwinds.create(0), personalities: PartPersonalities.create(0)}
 	end 'of'
 
 	export function sizeOf(segment PartSegment) returns borrowed SegmentSize
@@ -322,6 +324,7 @@ export function laidPart(consumes reach PartReach) returns PartLayout throws Par
 	end 'sections'
 	if not hasZeros then layout.thread.zerosAt = table.itemAt(cursors, at: PieceRun.threadTemplate.ordinal as Count).at
 	try layCommons(layout, cursors: cursors, room: room)
+	try layPairs(layout, cursors: cursors, room: room)
 	layout.setRanges = setRangesOf(layout)
 	try layJumps(layout, cursors: cursors, room: room)
 	if table.itemAt(cursors, at: PieceRun.code.ordinal as Count).at > layout.code().most then throw PartRefusal.codeTooLarge
@@ -367,6 +370,7 @@ function dutyOf(reach PartReach, leads LinkTarget) returns OpenDuty
 		threadBase or
 		imported or
 		importedWord or
+		libraryPair or
 		word or
 		setStart or
 		setStop gives OpenDuty.addsImageStart if reach.selection.request.image.moves else OpenDuty.nothing
@@ -583,6 +587,14 @@ function commonHomeOf(home NameHome) returns CommonHome
 		weak then panic("objects: a common symbol that something else defines")
 	end 'home'
 end 'commonHomeOf'
+
+// layPairs gives the pair of each of the libraries' thread-local variables its words of the data, which the open fills, so
+// that no byte of theirs is held.
+function layPairs(mutates layout PartLayout, mutates cursors Array with RunCursor, mutates room PartRoom) throws PartRefusal
+	for _ in layout.reach.pairs.clone() 'pairs'
+		layout.pairOffsets.push(try takeRoom(PieceRun.data, alignment: ast.wordBytes, size: threadWordBytes(ThreadForm.pair), cursors: cursors, room: room))
+	end 'pairs'
+end 'layPairs'
 
 // takeRoom moves a run's cursor past the next place that an alignment allows and a size there.
 function takeRoom(run PieceRun, alignment Count, size Count, mutates cursors Array with RunCursor, mutates room PartRoom) returns Count throws PartRefusal

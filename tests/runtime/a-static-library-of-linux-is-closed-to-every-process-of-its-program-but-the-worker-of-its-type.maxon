@@ -57,18 +57,15 @@
 	let placesLibrary = "../support/objects/static/elf/arm64/places.a"
 #endif
 
-// arm64 takes no thread-local variable of a static library, so its image has no template.
 #if arch(x64)
 	let threadedLibrary = "../support/objects/static/elf/x64/tls.a"
-
-	foreign type Threaded has library threadedLibrary
-		foreign function tls_le_gcc(by CInt) returns CInt
-	end 'Threaded'
-
-	let templates = 1
 #else
-	let templates = 0
+	let threadedLibrary = "../support/objects/static/elf/arm64/tls.a"
 #endif
+
+foreign type Threaded has library threadedLibrary
+	foreign function tls_le_gcc(by CInt) returns CInt
+end 'Threaded'
 
 foreign type Opened has library placesLibrary
 	foreign function places_count_gcc() returns CInt
@@ -153,21 +150,19 @@ typealias Places = Array with CSize
 function splitSegments(all Segments, wanted bool) returns Segments
 	var parts = Segments.create(0)
 	for (i, segment) in all.enumerated() 'segments'
-		if (templates != 0 and i == templateAt) == wanted then parts.push(segment.clone())
+		if (i == templateAt) == wanted then parts.push(segment.clone())
 	end 'segments'
 	return parts
 end 'splitSegments'
 
-// templateWrong is what is not as due of the template, where the image has one.
+// templateWrong is what is not as due of the template.
 function templateWrong(program FilePath, all Segments, mutates beside Beside) returns String
-	#if arch(x64)
-		var threaded = try Threaded.open() otherwise panic("the library with a thread-local variable did not open")
-		if (try threaded.tls_le_gcc(2) otherwise panic("the library was not called")) != 3 then panic("the thread-local variable does not start at 1")
-		threaded.close()
-	#endif
+	var threaded = try Threaded.open() otherwise panic("the library with a thread-local variable did not open")
+	if (try threaded.tls_le_gcc(2) otherwise panic("the library was not called")) != 3 then panic("the thread-local variable does not start at 1")
+	threaded.close()
 	var wrong = StringArray.create(0)
+	if all.count() != segmentNames.count() + 1 then wrong.push("{all.count()} segments of the libraries")
 	let found = splitSegments(all, wanted: true)
-	if found.count() != templates then wrong.push("{found.count()} of them")
 	for template in found 'templates'
 		if template.rights != "rw-" then wrong.push("its rights are {template.rights}")
 		for starts in ["calls", "after"] as StringArray 'starts'

@@ -127,14 +127,14 @@ end 'FaultText'
 typealias FaultTexts = Array with FaultText
 
 // linuxFaults are all that a member of ELF's can ask in vain: only COFF's measures from itself to a fixed address in vain.
-function linuxFaults(past String) returns FaultTexts
+function linuxFaults(past String, libraryThreads String) returns FaultTexts
 	var texts = FaultTexts.create(0)
 	texts.push(FaultText.orDynamic(PartFault.misshapen(".init_array"), text: "its section '.init_array' is a table that the system reads, and is not one of whole entries: compile it again"))
 	texts.push(FaultText.make(PartFault.importedData(".text", name: "stdout", dll: "libc.so.6"), text: "its section '.text' uses the variable 'stdout' of libc.so.6 as if it were its own: declare it as a variable, as its header does"))
 	texts.push(FaultText.orDynamic(PartFault.importedDirectly(".text", name: "stdout"), text: "its section '.text' uses 'stdout' of a dynamic library as if the program itself held it: compile it with `-fPIC`"))
 	texts.push(FaultText.orDynamic(PartFault.unplaced(".data", symbol: "note"), text: "its section '.data' refers to 'note' in a section that no image holds: compile it again"))
 	texts.push(FaultText.make(PartFault.alignment(".data", bytes: 8192, most: 4096), text: "'.data' is to start at a multiple of 8192 bytes, and 4096 is the most that a part of the image gives: ask for less"))
-	texts.push(FaultText.make(PartFault.libraryThreadLocal(".text", name: "_ZSt15__once_callable"), text: "its section '.text' uses the thread-local variable '_ZSt15__once_callable' of a dynamic library, which is not linked so far: name a dynamic library made of it"))
+	texts.push(FaultText.make(PartFault.libraryThreadLocal(".text", name: "_ZSt15__once_callable"), text: "its section '.text' uses the thread-local variable '_ZSt15__once_callable' of a dynamic library in a form that does not reach it: {libraryThreads}"))
 	texts.push(FaultText.orDynamic(PartFault.weakThreadLocal(".text", symbol: "count"), text: "its section '.text' asks weakly for the thread-local variable 'count', which nothing defines and which can have no address of zero: define it, or take `__attribute__((weak))` off its declaration"))
 	texts.push(FaultText.orDynamic(PartFault.threadLocalAddress(".text", symbol: "count"), text: "its section '.text' uses the thread-local variable 'count' as one variable of the whole program: declare it `__thread`, `_Thread_local` or `thread_local` wherever it is used"))
 	texts.push(FaultText.orDynamic(PartFault.notThreadLocal(".text", symbol: "count"), text: "its section '.text' uses 'count' as a thread-local variable, which it is not: declare it `__thread`, `_Thread_local` or `thread_local` where it is defined and where it is used, or in neither place"))
@@ -147,8 +147,8 @@ end 'linuxFaults'
 test 'what a part for Linux cannot give a member says what to change'
 	let x64Past = "farther off than 32 bits reach: compile it with `-fPIC`"
 	let arm64Past = "where its instruction does not reach, too far off or at no multiple of the bytes that it loads: compile it without `-mcmodel=tiny`, in assembly align what it names"
-	for (arch, past) in [(ast.TargetArch.x64, x64Past), (ast.TargetArch.arm64, arm64Past)] 'processors'
-		for fault in linuxFaults(past) 'faults'
+	for (arch, past, libraryThreads) in [(ast.TargetArch.x64, x64Past, "name a dynamic library made of it"), (ast.TargetArch.arm64, arm64Past, "compile it with `-mtls-dialect=trad` (GCC), or name a dynamic library made of it")] 'processors'
+		for fault in linuxFaults(past, libraryThreads: libraryThreads) 'faults'
 			let refusal = PartRefusal.member(ofMember("a.a"), why: fault.why.clone())
 			Expect.equal(linuxRefusal(refusal, arch: arch), expected: "0 E3913: the member 'one.o' of 'a.a' cannot be linked: {fault.text}")
 		end 'faults'
@@ -315,8 +315,6 @@ function linuxCases(arch ast.TargetArch) returns LinuxCases
 		cases.push(LinuxCase.ofMissing("missing_versioned_gcc", member: "missing_versioned_gcc.o", name: "'memcpy@GLIBC_2.2.5'", advice: "for 'memcpy@GLIBC_2.2.5', take the `.symver` that asks for one version of it out of the C"))
 		cases.push(LinuxCase.ofMissing("missing_quad_gcc", member: "missing_runtime_gcc.o", name: "'__extenddftf2', '__multf3', '__trunctfdf2', '__atomic_fetch_add_16' and '__cpu_model'", advice: "for '__extenddftf2', name `libgcc_s.so.1` too; for '__atomic_fetch_add_16', name `libatomic.so.1` too; for '__cpu_model', name the compiler's `libgcc.a` too, by the path that `gcc -print-file-name=libgcc.a` says"))
 	end 'x64' else 'arm64'
-		cases.push(LinuxCase.ofObject("tls", declared: "tls_ld_gcc", member: "tls_ld_gcc.o", text: "it is an object with thread-local storage (.tbss), which is not linked so far: compile it without `thread_local`, `_Thread_local` and `__thread`{endOfDynamic}"))
-		cases.push(LinuxCase.ofObject("tls", declared: "tls_ie_clang", member: "tls_ie_clang.o", text: "it is an object with thread-local storage (tls_counter_clang), which is not linked so far: compile it without `thread_local`, `_Thread_local` and `__thread`{endOfDynamic}"))
 		cases.push(LinuxCase.ofObject("nopic", declared: "nopic_address_gcc", member: "nopic_gcc.o", text: "its section '.text' uses 'stdout' of a dynamic library as if the program itself held it: compile it with `-fPIC`{endOfDynamic}"))
 		cases.push(LinuxCase.ofObject("nopic", declared: "nopic_word32", member: "nopic_word32_gcc.o", text: "it is an object with a 32-bit address of nopic_target in .data, which an image that moves cannot hold: give the address 64 bits{endOfDynamic}"))
 		cases.push(LinuxCase.ofObject("large", declared: "large_movw_signed", member: "large_movw_signed_gcc.o", text: "it is an object with an absolute address of large_target in the code of .text: compile it without `-mcmodel=large`, in assembly take the address with `adrp`{endOfDynamic}"))
@@ -337,22 +335,67 @@ test 'what a compiler for Linux makes and no part takes is told of with its swit
 	end 'processors'
 end 'what a compiler for Linux makes and no part takes is told of with its switch'
 
-test 'a static library for x64 Linux whose thread-local variables are its own makes a part, in each form of access'
-	for declared in ["tls_next_gcc", "tls_gd_clang", "tls_ld_clang", "tls_ie_gcc", "tls_le_gcc", "tls_desc_gcc", "tls_ld_desc_gcc"] as ast.StringList 'forms'
-		let functions = [declared.clone(), "tls_next_gcc", "tls_next_clang"] as ast.StringList
-		Expect.equal("{declared}: {linuxSaid([linuxFixture("tls", arch: ast.TargetArch.x64)], functions: functions, arch: ast.TargetArch.x64)}", expected: "{declared}: laid")
-	end 'forms'
-	Expect.equal(linuxSaid([linuxFixture("tls_threads", arch: ast.TargetArch.x64)], functions: ["tls_threads_number_gcc", "tls_threads_apart_clang"], arch: ast.TargetArch.x64), expected: "laid")
-end 'a static library for x64 Linux whose thread-local variables are its own makes a part, in each form of access'
+test 'a static library for Linux whose thread-local variables are its own makes a part, in each form of access'
+	let both = ["tls_next_gcc", "tls_gd_clang", "tls_ld_clang", "tls_ie_gcc", "tls_le_gcc"] as ast.StringList
+	for (arch, more) in [(ast.TargetArch.x64, ["tls_desc_gcc", "tls_ld_desc_gcc"] as ast.StringList), (ast.TargetArch.arm64, ["tls_trad_gcc", "tls_ld_gcc"] as ast.StringList)] 'processors'
+		var forms = both.clone()
+		forms.append(more.clone())
+		for declared in forms 'forms'
+			let functions = [declared.clone(), "tls_next_gcc", "tls_next_clang"] as ast.StringList
+			Expect.equal("{declared}: {linuxSaid([linuxFixture("tls", arch: arch)], functions: functions, arch: arch)}", expected: "{declared}: laid")
+		end 'forms'
+		Expect.equal(linuxSaid([linuxFixture("tls_threads", arch: arch)], functions: ["tls_threads_number_gcc", "tls_threads_apart_clang"], arch: arch), expected: "laid")
+	end 'processors'
+end 'a static library for Linux whose thread-local variables are its own makes a part, in each form of access'
 
-// std::call_once of libstdc++ hands its function to the library in thread-local variables of the library's own.
-test 'a thread-local variable of a dynamic library is refused by its name'
-	let platform = linuxTargetOf(ast.TargetArch.x64)
-	let said = findingsOn(platform, archives: [linuxFixture("tls_cxx", arch: ast.TargetArch.x64)], functions: ["tls_once_gcc"], support: ownFile("support.a", platform: platform), opensLibraries: true)
-	Expect.contains(said, needle: "the member 'tls_once_gcc.o' of 'tls_cxx.a' cannot be linked: its section '")
-	Expect.contains(said, needle: "' of a dynamic library, which is not linked so far: name a dynamic library made of it")
-	Expect.contains(said, needle: "uses the thread-local variable '_ZSt1")
-end 'a thread-local variable of a dynamic library is refused by its name'
+// std::call_once of libstdc++ hands its function to the library in thread-local variables of the library's own. A part reaches
+// those by pairs, which GCC and clang write for x64, and GCC for arm64 where it is told to.
+test 'a thread-local variable of a dynamic library is reached by a pair of words, and another way is refused by its name'
+	for (arch, declared) in [(ast.TargetArch.x64, "tls_once_gcc"), (ast.TargetArch.x64, "tls_once_clang"), (ast.TargetArch.arm64, "tls_once_trad_gcc")] 'pairs'
+		Expect.equal("{declared}: {onceSaid(arch, declared: declared.clone())}", expected: "{declared}: laid")
+	end 'pairs'
+	for declared in ["tls_once_gcc", "tls_once_clang"] as ast.StringList 'descriptors'
+		let said = onceSaid(ast.TargetArch.arm64, declared: declared.clone())
+		Expect.contains(said, needle: "the member '{declared}.o' of 'tls_cxx.a' cannot be linked: its section '")
+		Expect.contains(said, needle: "' of a dynamic library in a form that does not reach it: compile it with `-mtls-dialect=trad` (GCC), or name a dynamic library made of it")
+		Expect.contains(said, needle: "uses the thread-local variable '_ZSt1")
+	end 'descriptors'
+end 'a thread-local variable of a dynamic library is reached by a pair of words, and another way is refused by its name'
+
+// The functions of the two archives of C++, each of which gcc and clang have built.
+let cxxFunctions = ["tls_cxx_order", "tls_cxx_kept", "tls_cxx_built", "tls_cxx_destroyed", "tls_cxx_threads", "tls_cxx_local", "tls_cxx_shared", "tls_cxx_tickets", "tls_cxx_total", "tls_cxx_static", "tls_cxx_shapes", "tls_cxx_caught"] as ast.StringList
+
+let edgeFunctions = ["edge_throws", "edge_thread_throws", "edge_catches", "edge_guards"] as ast.StringList
+
+test 'the whole of the two archives of C++ makes a part for Linux, whose names that nobody there has are the libraries\' of the type'
+	for arch in elfArches 'processors'
+		let platform = linuxTargetOf(arch)
+		var declared = ast.StringList.create(0)
+		for name in cxxFunctions 'cxx'
+			declared.push("{name}_gcc")
+			declared.push("{name}_clang")
+		end 'cxx'
+		// Of arm64, std::call_once links as GCC writes it where it is told to.
+		if arch == ast.TargetArch.x64 'x64'
+			declared.push("tls_once_gcc")
+			declared.push("tls_once_clang")
+		end 'x64' else 'arm64'
+			declared.push("tls_once_trad_gcc")
+		end 'arm64'
+		for name in edgeFunctions 'edge'
+			declared.push("{name}_gcc")
+			declared.push("{name}_clang")
+		end 'edge'
+		let archives = [linuxFixture("tls_cxx", arch: arch), linuxFixture("edge", arch: arch)] as NamedArchives
+		Expect.equal(findingsOn(platform, archives: archives, functions: declared, support: ownFile("support.a", platform: platform), opensLibraries: true), expected: "laid")
+	end 'processors'
+end 'the whole of the two archives of C++ makes a part for Linux, whose names that nobody there has are the libraries\' of the type'
+
+// onceSaid is what a type that opens libraries is told of a function of tls_cxx.a that calls std::call_once.
+function onceSaid(arch ast.TargetArch, consumes declared String) returns String
+	let platform = linuxTargetOf(arch)
+	return findingsOn(platform, archives: [linuxFixture("tls_cxx", arch: arch)], functions: [declared], support: ownFile("support.a", platform: platform), opensLibraries: true)
+end 'onceSaid'
 
 test 'a file that is no static library for Linux is told of with what to name'
 	let text = "/* GNU ld script */\nGROUP ( /usr/lib/one.a /usr/lib/two.a )\n".toByteArray()
@@ -376,7 +419,7 @@ test 'a member of the C library of a compiler that sets errno is told to be take
 	let object = threadedObject(22, symbol: "errno")
 	let platform = linuxTargetOf(ast.TargetArch.x64)
 	let takenOut = "take 'libm-2.39.a' out of the type's libraries: the C library is the system's own, and a compiler's is never started here"
-	for (opens, said) in [(true, "0 E3913: the member '0.obj' of 'libm-2.39.a' cannot be linked: its section '.text' uses the thread-local variable 'errno' of a dynamic library, which is not linked so far: {takenOut}"), (false, "0 E3914: nothing defines 'errno', which the member '0.obj' of 'libm-2.39.a' uses: for 'errno', {takenOut}")] 'types'
+	for (opens, said) in [(true, "0 E3913: the member '0.obj' of 'libm-2.39.a' cannot be linked: its section '.text' uses the thread-local variable 'errno' of a dynamic library in a form that does not reach it: {takenOut}"), (false, "0 E3914: nothing defines 'errno', which the member '0.obj' of 'libm-2.39.a' uses: for 'errno', {takenOut}")] 'types'
 		let libm = linuxArchive("libm-2.39.a", file: craftedArchive([object.file(target.elfMachineX64)]))
 		Expect.equal(findingsOn(platform, archives: [libm], functions: ["main"], support: ownFile("support.a", platform: platform), opensLibraries: opens), expected: said)
 	end 'types'

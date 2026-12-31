@@ -1,0 +1,135 @@
+// A static library of C++ whose thread-local objects have constructors and destructors runs them for each thread that uses them: a thread that
+// the library makes destroys its own at its end, and the thread that opened the type at the close. Static objects are constructed in their
+// order, a function-local static that many threads reach at once is constructed once, a thread-local of an inline function, of a template and
+// of an inline variable is one for both members that have it, types and exceptions cross the two members, and std::call_once, which reaches its
+// function by thread-local variables of libstdc++, calls it once. arm64 takes those variables from gcc's trad dialect alone, so both calls of
+// std::call_once are of that build there.
+// with: foreigners
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> a thread_local of C++_gcc is destroyed
+//> a thread_local of C++_gcc is destroyed
+//> a thread_local of C++_gcc is destroyed
+//> a thread_local of C++_gcc is destroyed
+//> a thread_local of C++_gcc is destroyed
+//> a thread_local of C++_gcc is destroyed
+//> a thread_local of C++_gcc is destroyed
+//> a thread_local of C++_gcc is destroyed
+//> gcc: order 123, built 0, kept 6 7, built 1, destroyed 0
+//> gcc on eight threads: 808, built 9, destroyed 8, kept 7
+//> gcc: local 11 12, shared 11 22, tickets 12 34, totals 306 708, static 108 108
+//> gcc across members: shapes 3111 4201, caught 704 701
+//> a thread_local of C++_clang is destroyed
+//> a thread_local of C++_clang is destroyed
+//> a thread_local of C++_clang is destroyed
+//> a thread_local of C++_clang is destroyed
+//> a thread_local of C++_clang is destroyed
+//> a thread_local of C++_clang is destroyed
+//> a thread_local of C++_clang is destroyed
+//> a thread_local of C++_clang is destroyed
+//> clang: order 123, built 0, kept 6 7, built 1, destroyed 0
+//> clang on eight threads: 808, built 9, destroyed 8, kept 7
+//> clang: local 11 12, shared 11 22, tickets 12 34, totals 306 708, static 108 108
+//> clang across members: shapes 3111 4201, caught 704 701
+//> call once: 108 108
+//> closing
+//> a thread_local of C++_clang is destroyed
+//> a thread_local of C++_gcc is destroyed
+//> closed
+
+#if arch(x64)
+	let cxx = "../support/objects/static/elf/x64/tls_cxx.a"
+#else
+	let cxx = "../support/objects/static/elf/arm64/tls_cxx.a"
+#endif
+
+foreign type Objects has library [cxx, "libstdc++.so.6"]
+	foreign function tls_cxx_order_gcc() returns CInt
+	foreign function tls_cxx_kept_gcc(by CInt) returns CInt
+	foreign function tls_cxx_built_gcc() returns CInt
+	foreign function tls_cxx_destroyed_gcc() returns CInt
+	foreign function tls_cxx_threads_gcc() returns CInt
+	foreign function tls_cxx_local_gcc() returns CInt
+	foreign function tls_cxx_shared_gcc() returns CInt
+	foreign function tls_cxx_tickets_gcc() returns CInt
+	foreign function tls_cxx_total_gcc(by CInt) returns CInt
+	foreign function tls_cxx_static_gcc() returns CInt
+	foreign function tls_cxx_shapes_gcc(sides CInt) returns CInt
+	foreign function tls_cxx_caught_gcc(depth CInt) returns CInt
+	foreign function tls_cxx_order_clang() returns CInt
+	foreign function tls_cxx_kept_clang(by CInt) returns CInt
+	foreign function tls_cxx_built_clang() returns CInt
+	foreign function tls_cxx_destroyed_clang() returns CInt
+	foreign function tls_cxx_threads_clang() returns CInt
+	foreign function tls_cxx_local_clang() returns CInt
+	foreign function tls_cxx_shared_clang() returns CInt
+	foreign function tls_cxx_tickets_clang() returns CInt
+	foreign function tls_cxx_total_clang(by CInt) returns CInt
+	foreign function tls_cxx_static_clang() returns CInt
+	foreign function tls_cxx_shapes_clang(sides CInt) returns CInt
+	foreign function tls_cxx_caught_clang(depth CInt) returns CInt
+	#if arch(x64)
+		foreign function tls_once_gcc() returns CInt
+		foreign function tls_once_clang() returns CInt
+	#else
+		foreign function tls_once_trad() returns CInt
+	#endif
+end 'Objects'
+
+// Each line that C prints at a destructor's end is flushed, so it comes before the line of the program that follows the call.
+function ofGcc(mutates library Objects) throws ForeignError
+	let order = try library.tls_cxx_order_gcc()
+	let none = try library.tls_cxx_built_gcc()
+	let first = try library.tls_cxx_kept_gcc(1)
+	let second = try library.tls_cxx_kept_gcc(1)
+	let built = try library.tls_cxx_built_gcc()
+	let destroyed = try library.tls_cxx_destroyed_gcc()
+	let threads = try library.tls_cxx_threads_gcc()
+	print("gcc: order {order}, built {none}, kept {first} {second}, built {built}, destroyed {destroyed}\n")
+	print("gcc on eight threads: {threads}, built {try library.tls_cxx_built_gcc()}, destroyed {try library.tls_cxx_destroyed_gcc()}, kept {try library.tls_cxx_kept_gcc(0)}\n")
+	print("gcc: local {try library.tls_cxx_local_gcc()} {try library.tls_cxx_local_gcc()}, shared {try library.tls_cxx_shared_gcc()} {try library.tls_cxx_shared_gcc()}, tickets {try library.tls_cxx_tickets_gcc()} {try library.tls_cxx_tickets_gcc()}, totals {try library.tls_cxx_total_gcc(3)} {try library.tls_cxx_total_gcc(1)}, static {try library.tls_cxx_static_gcc()} {try library.tls_cxx_static_gcc()}\n")
+	print("gcc across members: shapes {try library.tls_cxx_shapes_gcc(3)} {try library.tls_cxx_shapes_gcc(4)}, caught {try library.tls_cxx_caught_gcc(3)} {try library.tls_cxx_caught_gcc(0)}\n")
+end 'ofGcc'
+
+function ofClang(mutates library Objects) throws ForeignError
+	let order = try library.tls_cxx_order_clang()
+	let none = try library.tls_cxx_built_clang()
+	let first = try library.tls_cxx_kept_clang(1)
+	let second = try library.tls_cxx_kept_clang(1)
+	let built = try library.tls_cxx_built_clang()
+	let destroyed = try library.tls_cxx_destroyed_clang()
+	let threads = try library.tls_cxx_threads_clang()
+	print("clang: order {order}, built {none}, kept {first} {second}, built {built}, destroyed {destroyed}\n")
+	print("clang on eight threads: {threads}, built {try library.tls_cxx_built_clang()}, destroyed {try library.tls_cxx_destroyed_clang()}, kept {try library.tls_cxx_kept_clang(0)}\n")
+	print("clang: local {try library.tls_cxx_local_clang()} {try library.tls_cxx_local_clang()}, shared {try library.tls_cxx_shared_clang()} {try library.tls_cxx_shared_clang()}, tickets {try library.tls_cxx_tickets_clang()} {try library.tls_cxx_tickets_clang()}, totals {try library.tls_cxx_total_clang(3)} {try library.tls_cxx_total_clang(1)}, static {try library.tls_cxx_static_clang()} {try library.tls_cxx_static_clang()}\n")
+	print("clang across members: shapes {try library.tls_cxx_shapes_clang(3)} {try library.tls_cxx_shapes_clang(4)}, caught {try library.tls_cxx_caught_clang(3)} {try library.tls_cxx_caught_clang(0)}\n")
+end 'ofClang'
+
+// Calls std::call_once from the two builds of its member, or twice from the one that arm64 takes.
+function calledOnce(mutates library Objects) returns String throws ForeignError
+	#if arch(x64)
+		return "{try library.tls_once_gcc()} {try library.tls_once_clang()}"
+	#else
+		return "{try library.tls_once_trad()} {try library.tls_once_trad()}"
+	#endif
+end 'calledOnce'
+
+function main() returns ExitCode
+	var library = try Objects.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	try ofGcc(library) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	try ofClang(library) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	let once = try calledOnce(library) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	print("call once: {once}\n")
+	print("closing\n")
+	library.close()
+	print("closed\n")
+	return 0
+end 'main'
