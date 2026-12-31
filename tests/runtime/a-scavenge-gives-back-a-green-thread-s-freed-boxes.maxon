@@ -1,13 +1,13 @@
-// HeapStats.scavenge() gives back only pages that were free at an earlier pass, those of boxes that a green thread's heap owned
-// as any other: after a green thread has made its buffers and dropped them, the first call gives nothing back and the second
-// gives at least the bytes they held. The monitor is held from before the buffers are made until after the second call: a due
-// round of it is a pass of its own, after which the first call would find the pages aged.
+// HeapStats.scavenge() gives back the pages of boxes that a green thread's heap owned as any other: after a green thread has
+// made its buffers and dropped them, one call gives back at least the bytes they held, and a second right after finds next to
+// nothing. The monitor is held from before the buffers are made until after the second call: a due round of it is a pass of its
+// own, which may give the pages back before the first call asks.
 // with: runtime/centralstacks
 // with: runtime/heapparties
 // with: runtime/watches
 //> every buffer was made: true
-//> the first scavenge gave back nothing: true
-//> the second scavenge gave back at least what the buffers held: true
+//> the first scavenge gave back at least what the buffers held: true
+//> the second scavenge gave back less than 1 MB: true
 // unsupported-targets: wasm32-wasi
 
 typealias ByteArray = Array with Byte
@@ -18,6 +18,8 @@ let testBuffers = 16000 as Count
 
 let testBufferBytes = 96 as Count
 
+let testSecondBoundBytes = 1048576 as HeapBytes
+
 function main() returns ExitCode
 	let scheduler = schedulerOfThread()
 	holdTrims(scheduler, pages: runningPages())
@@ -27,8 +29,8 @@ function main() returns ExitCode
 	let second = HeapStats.scavenge()
 	releaseMonitor(scheduler)
 	print("every buffer was made: {made == testBuffers}\n")
-	print("the first scavenge gave back nothing: {first == 0}\n")
-	print("the second scavenge gave back at least what the buffers held: {second >= (testBuffers * testBufferBytes) as HeapBytes}\n")
+	print("the first scavenge gave back at least what the buffers held: {first >= (testBuffers * testBufferBytes) as HeapBytes}\n")
+	print("the second scavenge gave back less than 1 MB: {second < testSecondBoundBytes}\n")
 	write(standardErrorStream, text: "the first scavenge gave back {first} bytes, the second {second}\n")
 	return 0
 end 'main'

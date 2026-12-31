@@ -19,7 +19,7 @@ a larger box is a run of pages of its own.
 |---|---|
 | **the thread's heap** | each thread allocates from its own heap, so a green thread's allocations go through the heap of whichever thread runs it |
 | **the central record** | a thread gives it the oldest batch of a full class, and every free slot it holds when it stops for want of work after that, and another thread takes a batch before it carves new memory |
-| **the scavenge** | `HeapStats.scavenge()` gives kept runs and the pages that only free slots of the central record lie in back to the page heap and releases the free page groups that were already free at the previous pass |
+| **the scavenge** | `HeapStats.scavenge()` gives kept runs and the pages that only free slots of the central record lie in back to the page heap and gives every group of free pages back to the system, however lately it was freed |
 
 What the cases below observe is what a program can see of these: a green-thread program's strings and buffers are
 never corrupted or lost, a box allocated before the scheduler exists is freed correctly after it, a size class that is
@@ -258,13 +258,12 @@ end 'main'
 ```
 
 <!-- test: slab-sharding.a-parked-span-still-reaches-the-scavenger -->
-A population of buffers is built and dropped inside a green thread, and two calls of `HeapStats.scavenge()` give back at
+A population of buffers is built and dropped inside a green thread, and one call of `HeapStats.scavenge()` gives back at
 least the bytes the buffers held: the pages of boxes that a green thread's heap owned reach the scavenger.
 
 A program with a scheduler also has the monitor, whose release pass the clock makes due. A pass leaves a tenth as many
 free pages committed as are in use, so while the program holds a large block the pages of the buffers are within that
-tenth and only the program's own calls give them back. Which of the two calls gives them back depends on whether a pass
-ran before the first, so the case asks for their sum.
+tenth and only the program's own call gives them back.
 ```maxon
 typealias Byte = int(0 to u8.max)
 
@@ -303,9 +302,8 @@ function main() returns ExitCode
 	if await p != Buffers 'lost'
 		return 1
 	end 'lost'
-	let first = HeapStats.scavenge()
-	let second = HeapStats.scavenge()
-	if (try first + second otherwise panic("out of range")) < Buffers * BufferBytes 'notGivenBack'
+	let given = HeapStats.scavenge()
+	if given < Buffers * BufferBytes 'notGivenBack'
 		return 2
 	end 'notGivenBack'
 	if held.count() != 1 'heldLost'
@@ -554,10 +552,10 @@ total built=232972800 absorbed=116486400 wrong=0 rounds=232972800
 <!-- procs: 4 -->
 **THE CHURN OF THE CASE ABOVE, WITH THE SCAVENGER RUNNING UNDER IT.** The same six services, the same six
 size classes (8, 19, 33, 44, 54 and 67) and the same checks, plus a seventh service that calls
-`HeapStats.scavenge()` three times per round and yields between the calls, so the scavenger walks every class's
-list, destroys the spans the churn has just emptied and hands their chunks back to the arena WHILE the six
-refill from those lists and from the same arena. A span the scavenger destroys must not be one a refill has just
-taken, and a chunk it returns must not be one a refill is cutting a span from.
+`HeapStats.scavenge()` three times per round and yields between the calls, so the scavenger trims the pages that
+the churn has just emptied and gives them back to the system WHILE the six refill from the central record and the
+page heap. A page the trim gives back must not hold a slot that a refill has just taken, and a run the pass
+releases must not be one a refill is carving from.
 
 What is asserted is what the churn asserts: no object is corrupted (`wrong=0`), the totals are the rounds' and
 the sizes' own, every scavenger pass ran (`sweeps=360`), and the program exits 0, which is the leak gate and the

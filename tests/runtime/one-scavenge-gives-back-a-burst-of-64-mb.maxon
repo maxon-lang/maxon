@@ -1,0 +1,40 @@
+// One HeapStats.scavenge() gives back what a burst has just freed, as Go's debug.FreeOSMemory does: the program frees a run of
+// 64 MB, and the call right after it gives back at least 60 MB of it. The monitor is held from before the run is made until
+// after the calls, so no release pass has found the run free before. A second call right after finds next to nothing.
+// with: runtime/watches
+//> one call gave back at least 60 MB: true
+//> a second right after gave back less than 1 MB: true
+// unsupported-targets: wasm32-wasi
+
+typealias ByteArray = Array with Byte
+
+let testBurstBytes = 67108864 as Count
+
+let testLeastGivenBytes = 62914560 as HeapBytes
+
+let testSecondBoundBytes = 1048576 as HeapBytes
+
+function main() returns ExitCode
+	// A program that waits has the scheduler, and so the monitor, whose passes and no free decide what goes back.
+	sleepMs(0)
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	holdMonitor(scheduler)
+	if burst() != 1 then return 1
+	let first = HeapStats.scavenge()
+	let second = HeapStats.scavenge()
+	releaseMonitor(scheduler)
+	print("one call gave back at least 60 MB: {first >= testLeastGivenBytes}\n")
+	print("a second right after gave back less than 1 MB: {second < testSecondBoundBytes}\n")
+	write(standardErrorStream, text: "the first scavenge gave back {first} bytes, the second {second}\n")
+	return 0
+end 'main'
+
+function burst() returns Count
+	var big = ByteArray.create(0)
+	big.reserve(testBurstBytes)
+	big.push(1)
+	let made = big.count()
+	big = ByteArray.create(0)
+	return made
+end 'burst'

@@ -438,11 +438,20 @@ halts the run with the reason `heapCounts` (exit 6). Run a program that reads th
 | `HeapStats.process()` | `HeapActivity` | Every thread's allocations, frees and bytes, the sum of the heaps' counts. Each figure only rises, so two readings bracket a phase while other threads allocate. |
 | `HeapStats.scavenge()` | `HeapBytes` | Return idle memory to the operating system, and answer the bytes handed back by this call. |
 
-`scavenge()` gives the slots the running thread freed to every thread's use, and its kept runs of large values and every page that only freed
-slots lie in back to the page heap, then hands the
-operating system the physical pages of every group of free pages (the system's page, at least 16 KB) that was free at the release pass
-before as well, whether that pass was an earlier call or one the runtime ran itself. The first call after a
-population is dropped can answer 0 and the second answers the bytes; a page reused in between stays committed.
+`scavenge()` gives the process's free memory back to the operating system at once, as Go's `debug.FreeOSMemory` does. It gives the
+slots the running thread freed to every thread's use, and its kept runs of large values and every page that only freed slots lie in back
+to the page heap, then hands the operating system the physical pages of every group of free pages (the system's page, at least 16 KB),
+however lately it was freed. It answers the bytes that this call gave back, so one call after a burst gives back the burst and a second
+right after finds next to nothing. What one call does not give back:
+
+- the free slots and the kept runs of large values that other threads hold, which each gives up when it stops for want of work;
+- a group of pages that holds anything live;
+- what the running thread and each processor keep to allocate from next: the rest of the block the thread carves slots from, and the
+  stacks a processor caches for green threads;
+- what another thread frees while the call runs, which may wait for a later release.
+
+The background release gives memory back without being asked, and leaves the pages freed since the release before and a tenth as
+many free pages as are in use; `scavenge()` is for a program that wants it back now.
 
 ```maxon
 typealias Payload = Array with Byte

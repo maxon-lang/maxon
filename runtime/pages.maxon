@@ -30,7 +30,8 @@
 // The memory of free pages goes back to the system by a release pass, Go's scavenger in its simplest sound form, and by a
 // take that commits new pages while the page heap keeps more than a pass leaves (releaseForGrowth). A pass gives back the free
 // pages that were free at the pass before as well, from the highest page down, until the committed free pages are no more than
-// retainDivisor-th of the pages in use, Go's retainExtraPercent. The monitor's round
+// retainDivisor-th of the pages in use, Go's retainExtraPercent; a scavenge's gives back every group of free pages, however
+// lately it was freed, and leaves none (scavengeNow). The monitor's round
 // decides when one is due, at most once a scavengePeriodNanos by the clock it reads for its round anyway, as Go's sysmon
 // wakes the scavenger, and the monitor's sleep while every processor is idle ends at the next one (pagesNextPass), so an idle
 // program still gives its pages back; a program without the scheduler has no monitor, so there a count of the pages freed since the last
@@ -136,7 +137,7 @@ let refusedEnd = "\n"
 let retainDivisor = 10 as Count
 
 // scavengePeriodNanos is how often the monitor runs a release pass at most, and how long a free page stays free before
-// one gives it back.
+// one of the monitor's gives it back.
 let scavengePeriodNanos = 1000000000 as Count
 
 // passUntimed is pagesScavengedAtOffset's word while no release pass has a time on the monitor's clock: from the page
@@ -484,8 +485,7 @@ end 'pagesMonitoredOnWorker'
 // pagesTick is the monitor's part of the page heap, at its clock's reading now: a release pass when the last was a period
 // ago, read first without the lock, since a round that finds none due is the common one. A last pass with no time on the
 // monitor's clock (passUntimed) starts the period at now, so the first pass comes a period after the monitor's first round,
-// and one after a HeapStats.scavenge() a period after it: a pass at once would age a run the program had only just freed,
-// and a HeapStats.scavenge() soon after would give back pages that were free at no pass the program saw. A round with a pass
+// and one after a HeapStats.scavenge(), which left nothing older than itself to give back, a period after it. A round with a pass
 // due trims the central record first (trimRound), before the page heap's lock, which a trim takes under its own. A trim that its
 // slice of the round leaves under way goes on in the next, and pagesTick says so: the pass waits for its end, so that it finds the
 // trim's pages recent and the next one, a period later, gives them back. The round then runs pieces of its pass for a slice of its
@@ -751,9 +751,8 @@ function takeRunAndUnlock(pages Count, arena Count, first Count, count Count, co
 end 'takeRunAndUnlock'
 
 // scavengingNow is whether the running thread is in an explicit scavenge (heapScavenge), none of whose own takes and frees
-// of pages decides a release: the pass that ends the call decides alone, so its answer counts all the call gives back, and
-// no page that the call freed is given back by it. Go's debug.FreeOSMemory releases by the one scavenge of scavengeAll
-// (mheap.go), which marks its M for the duration. Go's flush causes no scavenge of the heap's growth, its lists growing
+// of pages decides a release: the pass that ends the call releases alone, so its answer counts all the call gives back.
+// Go's debug.FreeOSMemory releases by the one scavenge of scavengeAll (mheap.go), which marks its M for the duration. Go's flush causes no scavenge of the heap's growth, its lists growing
 // by persistentalloc outside the page heap (mspanset.go); the central record's stacks lie in pages of the page heap, so a
 // flush takes pages here and its takes are held off too. A thread with no context, which the system started, scavenges
 // nothing.
@@ -968,9 +967,12 @@ function groupCount(arena Count) returns Count
 	return __Raw.loadWord(arena, offset: arenaPagesOffset) shr __Raw.loadWord(arena, offset: arenaGroupShiftOffset)
 end 'groupCount'
 
-// scavengeNow gives back to the system every committed free page that was free at the release pass before as well, a piece at a
-// time, and answers the bytes of the pieces it gave back, Go's scavengeAll (mheap.go): it finishes the pass under way, if one
-// is, down to that pass's goal, and then runs one of its own down to none.
+// scavengeNow gives back to the system every group of free pages, however lately it was freed, a piece at a time, and answers the
+// bytes of the pieces it gave back itself, Go's scavengeAll (mheap.go). It finishes the pass under way, if one is, down to that
+// pass's goal and leaving what that pass leaves, and then runs one of its own down to none. Its own is begun twice in one
+// hold: a pass leaves what was freed since the one before it began, which the second finds is nothing, and every thread that
+// takes a piece of it reads the same. What another thread frees meanwhile is lately freed to it, and a piece that a take's
+// release has away is that release's.
 function scavengeNow(pages Count) returns Count
 	var given = 0 as Count
 	lockHeap(pages, offset: pagesLockOffset)
@@ -980,6 +982,7 @@ function scavengeNow(pages Count) returns Count
 		_ = runPass(pages, number: underWay, inRound: false, given: given)
 		lockHeap(pages, offset: pagesLockOffset)
 	end 'finish'
+	_ = beginPass(pages, state: passStateUntimed, goal: 0, timedAt: passUntimed)
 	let number = beginPass(pages, state: passStateUntimed, goal: 0, timedAt: passUntimed)
 	unlockHeap(pages, offset: pagesLockOffset)
 	_ = runPass(pages, number: number, inRound: false, given: given)

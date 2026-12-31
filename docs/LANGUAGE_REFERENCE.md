@@ -9957,15 +9957,20 @@ In a program that neither starts a green thread nor waits, `main` runs on its th
 Freeing a value returns its slot to the allocator, not to the operating system, so the next allocation of that size
 reuses it. Memory whose values are all freed serves values of every size, and goes back to the operating system: in the
 background in a program that runs the scheduler, and in one that does not as it frees more, so that what it freed last
-stays with it until then. `HeapStats.scavenge()` gives the slots the thread freed to every thread's use, and its kept runs
-of large values and every page that only freed slots lie in back to the page heap, and decommits the groups of free pages (the system's page, at least 16 KB) that were already free at the previous release pass, and returns the bytes decommitted. The first call after a burst of frees
-therefore returns little; a caller that wants memory back after a burst calls it twice.
+stays with it until then. That release leaves the pages freed since the release before it, and a tenth as many free pages
+as are in use.
+
+`HeapStats.scavenge()` gives it all back at once, as Go's `debug.FreeOSMemory` does: it gives the slots the thread freed to
+every thread's use, and its kept runs of large values and every page that only freed slots lie in back to the page heap,
+decommits every group of free pages (the system's page, at least 16 KB), however lately it was freed, and returns the
+bytes it decommitted. One call after a burst of frees gives back the burst. It does not give back what other threads hold for
+reuse (their freed slots and kept large runs), a group of pages that holds anything live, the little that the thread and each
+processor keep to allocate from next, or what another thread frees while the call runs.
 
 ```maxon
 function main() returns ExitCode
 	// after a burst has been allocated and released
-	_ = HeapStats.scavenge() // kept runs go back to the page heap
-	let released = HeapStats.scavenge() // pages still free are decommitted
+	let released = HeapStats.scavenge()
 	print("{released}\n")
 	return 0
 end 'main'

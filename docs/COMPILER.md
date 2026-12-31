@@ -8527,7 +8527,7 @@ nothing.
   in between two holds. The record's stack of a class lies in linked pages of 1022 slots, so none is copied as it grows and no
   hold is longer for what the record holds. The monitor's rounds trim where the pages are worth the walk, at most a
   millisecond a round, a program without the monitor at a spill that finds 8 MB of them and at least a tenth of those in use, and
-  `HeapStats.scavenge()` always. A build given `--poison-freed` fills each box at its door, `free` or
+  `HeapStats.scavenge()` always, which then gives every group of free pages back to the system. A build given `--poison-freed` fills each box at its door, `free` or
   `freeUncounted`, with `0x3F` over its whole capacity before any stack holds it (`rt.poisonFreedFill`, Go's `clobberfree`). A mask over the address would
   save the header word, but the page heap's runs are not aligned to a chunk's size, so a large box would carry up to a chunk
   of padding or every free a lookup in a map of the address space. A freed large box's run is kept by the freeing thread's
@@ -8575,7 +8575,8 @@ nothing.
   lowest free one, so freed runs merge with their neighbours for nothing and are reused while still committed, and only
   its written pages are zeroed, as Go's needzero spares memory fresh from the system. Free pages go back to the system
   by a release pass (Go's scavenger in its simplest form), which gives back the free pages that were free at the pass before too, from the highest down,
-  until the committed free pages are a tenth of those in use (Go's `retainExtraPercent`), and by a take that commits new pages
+  until the committed free pages are a tenth of those in use (Go's `retainExtraPercent`), by `HeapStats.scavenge()`, whose
+  pass gives back every group of free pages, however lately it was freed (Go's `scavengeAll`), and by a take that commits new pages
   while the heap keeps more than that, which gives back as many and no more, but for the rest of a group. Either way the pages
   go a piece at a time, at most 4 MB, marked given out under the lock and handed to the system with the lock let go (Go's
   `scavengeOne`), and a hold of the lock examines no more than a piece of groups. A pass's pieces are taken one at a time under

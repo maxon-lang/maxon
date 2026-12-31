@@ -1487,6 +1487,13 @@ release's version as its heading when the release is cut.
 - On Windows `notAttachable()` panics: a `DebugPort` drives only a program that this process starts, so Windows refuses no trace.
   Fix: call it on macOS and Linux alone, inside an `#if`.
 
+#### Memory
+
+- `HeapStats.scavenge()` gives every group of free pages back to the system on the first call, however lately it was freed,
+  as Go's `debug.FreeOSMemory` does, and answers the bytes that call gave back. 0.7.0 gave back only what an earlier release
+  had already found free, so memory freed just before a call waited for a second one.
+  Fix: drop the second call. A program that adds the two answers, or takes the first to be 0, reads the first call's alone.
+
 ### Added
 
 - `String.padStart` and `String.padEnd` pad by grapheme count with spaces or a nonempty fill string.

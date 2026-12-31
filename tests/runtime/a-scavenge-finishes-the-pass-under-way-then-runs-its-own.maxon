@@ -1,17 +1,19 @@
-// A scavenge that finds a release pass under way finishes it and then runs one of its own, and neither gives back a page freed
-// after the pass under way began. On a page heap of its own, which is marked monitored so that no free makes a pass, a run of
-// 1504 pages is freed and aged by a scavenge, and a pass begun on it is left with one piece given back. Another run is freed, and
-// the scavenge that follows gives back the rest of the first and keeps that one committed.
+// A scavenge that finds a release pass under way finishes it and then runs one of its own, which gives back what the other
+// leaves: the pages freed since the pass before it, and those freed during it. A pass after the call leaves what was freed
+// since the call, as any does. On a page heap of its own, which is marked monitored so that no free makes a pass, a long run is
+// freed and a pass finds it just freed. A run below it is freed, and a pass begun on both is left with one piece given back. A
+// run above them is freed then, past where the pass under way looks.
 // expect-scheduler: none
 //> the pass is under way after one piece true
 //> the scavenge answered what it took out of the committed free pages true
-//> it gave back what the pass under way had left true
-//> the run freed during that pass is still committed true
+//> it gave back the rest of the pass under way and what that pass left true
+//> no page freed before the call is still committed true
 //> no pass is under way and none is timed true
+//> a pass after it leaves a run freed since true
 
 let testLongPages = 1504 as Count
 
-let testLatePages = 104 as Count
+let testOtherPages = 104 as Count
 
 // The largest release group, a system page of 64 KB.
 let testLargestGroup = 8 as Count
@@ -24,31 +26,51 @@ function testWord(pages Count, offset Count) returns Count
 	return __Raw.loadWord(pages, offset: offset)
 end 'testWord'
 
+// testBegin begins a pass down to no committed free page that leaves the pages freed since the one before, as a free's does in
+// a program without the monitor, and gives its number.
+function testBegin(pages Count) returns Count
+	lockHeap(pages, offset: pagesLockOffset)
+	let number = beginPass(pages, state: passStateUntimed, goal: 0, timedAt: passUntimed)
+	unlockHeap(pages, offset: pagesLockOffset)
+	return number
+end 'testBegin'
+
+// testPass runs such a pass to its end.
+function testPass(pages Count)
+	var given = 0 as Count
+	_ = runPass(pages, number: testBegin(pages), inRound: false, given: given)
+end 'testPass'
+
 function main() returns ExitCode
 	let pages = newArena(noArena, count: 1)
 	pagesMonitored(pages)
 	// The pages from the header's end to a group's start, so that each run below starts one.
 	let header = headerPages(arenaPages)
 	_ = testRun(pages, count: __Raw.wrappingSub(alignedUp(header, unit: testLargestGroup), right: header))
+	let below = testRun(pages, count: testOtherPages)
 	let long = testRun(pages, count: testLongPages)
-	let late = testRun(pages, count: testLatePages)
+	let above = testRun(pages, count: testOtherPages)
+	let after = testRun(pages, count: testOtherPages)
 	pageFree(pages, run: long, count: testLongPages)
-	if scavengeNow(pages) != 0 then panic("a scavenge gave back pages freed since the pass before")
+	testPass(pages)
+	if testWord(pages, offset: pagesRetainedOffset) != testLongPages then panic("a pass gave back pages freed since the pass before")
+	pageFree(pages, run: below, count: testOtherPages)
 	lockRelease(pages)
-	lockHeap(pages, offset: pagesLockOffset)
-	let number = beginPass(pages, state: passStateUntimed, goal: 0, timedAt: passUntimed)
-	unlockHeap(pages, offset: pagesLockOffset)
+	let number = testBegin(pages)
 	var given = 0 as Count
 	let more = passPiece(pages, number: number, given: given)
 	unlock(pages, offset: pagesReleaseLockOffset)
 	print("the pass is under way after one piece {more and given == releasePiecePages and testWord(pages, offset: pagesPassStateOffset) != passStateIdle}\n")
-	pageFree(pages, run: late, count: testLatePages)
+	pageFree(pages, run: above, count: testOtherPages)
 	let retained = testWord(pages, offset: pagesRetainedOffset)
 	let bytes = scavengeNow(pages)
 	let left = testWord(pages, offset: pagesRetainedOffset)
 	print("the scavenge answered what it took out of the committed free pages {bytes == runBytes(__Raw.wrappingSub(retained, right: left))}\n")
-	print("it gave back what the pass under way had left {bytes == runBytes(__Raw.wrappingSub(testLongPages, right: releasePiecePages))}\n")
-	print("the run freed during that pass is still committed {left == testLatePages}\n")
+	print("it gave back the rest of the pass under way and what that pass left {bytes == runBytes(__Raw.wrappingSub(testLongPages + 2 * testOtherPages, right: releasePiecePages))}\n")
+	print("no page freed before the call is still committed {left == 0}\n")
 	print("no pass is under way and none is timed {testWord(pages, offset: pagesPassStateOffset) == passStateIdle and testWord(pages, offset: pagesScavengedAtOffset) == passUntimed}\n")
+	pageFree(pages, run: after, count: testOtherPages)
+	testPass(pages)
+	print("a pass after it leaves a run freed since {testWord(pages, offset: pagesRetainedOffset) == testOtherPages}\n")
 	return 0
 end 'main'

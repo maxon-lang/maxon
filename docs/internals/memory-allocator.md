@@ -142,7 +142,7 @@ its objects.
   covered pages, and at least a tenth of those in use, trims (`spillBatch`), and the run freed last stays committed until the
   program frees more or scavenges.
 - **On request.** `HeapStats.scavenge()` always trims: it finishes the trim under way, whose claims may hold none of the caller's
-  pages, and runs a whole one (`trimCentral`).
+  pages, and runs a whole one (`trimCentral`). It then releases every free page ("Scavenging").
 
 ## From an address to its arena
 
@@ -165,6 +165,13 @@ freed (the pass that a long run's own free makes due finds that run just freed, 
 pages while the heap retains more than the goal gives back as many at once, recent or not (`releaseForGrowth`): as Go's
 `scavenge(nbytes)`, it counts what it gave back itself and stops at what the take committed, but for the rest of its last
 group, whatever other threads free or release meanwhile.
+
+`HeapStats.scavenge()` releases every group of free pages, however lately it was freed, and leaves no tenth: Go's
+`debug.FreeOSMemory` (`scavengeAll`). Its own pass is begun twice in one hold of the page heap's lock (`scavengeNow`): a pass
+leaves what was freed since the one before it began, which for the second is nothing. The age of a page is in the two bitmaps
+alone, so every thread that takes a piece of a pass reads the same rule from them, and no background pass's rule changes: one
+under way when the call comes is finished first, down to its goal and leaving what it leaves, and the call's own pass then
+gives that back. A release pass after the call leaves what was freed since it, as any does.
 
 A take commits its released pages (`sysUsed`: `VirtualAlloc` on Windows, nothing elsewhere) with the page heap's lock let
 go, after that release, as Go's `allocSpan` does, so no other thread waits for a commit, whose length grows with the run
@@ -195,14 +202,18 @@ goroutine of its own; this monitor runs the pieces itself, as it runs a trim's s
 another release holds it, the pass stays under way for the next round.
 Every other release runs to its end. `HeapStats.scavenge()` waits for the lock a piece at a time, finishes a pass under way down
 to that pass's goal, then runs its own down to none, and answers the bytes of the pieces it gave back itself; a piece that a
-take's release for growth has away meanwhile is that take's. A take's release for growth, and the pass that a free's count
-makes due, run once the page heap's lock is let go.
+take's release for growth has away meanwhile is that take's, and a piece that another thread takes of a pass is counted by
+that thread. A take's release for growth, and the pass that a free's count makes due, run once the page heap's lock is let go.
+
+What one call leaves committed: the free slots and kept large runs that other threads hold (each gives them up as it stops for
+want of work); a release group that holds a page in use; the rest of the chunk the calling thread carves from and the stacks that
+processors cache; and what other threads free while its pass runs, above where the pass has looked or lately freed to it.
 
 While a thread runs `HeapStats.scavenge()`, none of the pages it takes or frees decides a release: the flush of
 its stacks may commit released pages, and giving back its kept runs and the pages its trim empties may reach the count of
-freed pages, and none of them runs a release there. The pass that ends the call decides alone, so the answer counts all the call gives
-back, and no page that the call freed is given back by it (`contextScavengingOffset`; Go's `scavengeAll` marks
-its M for the duration). Other threads that grow the heap meanwhile release for growth as ever.
+freed pages, and none of them runs a release there. The pass that ends the call releases alone, so the answer counts all the call
+gives back (`contextScavengingOffset`; Go's `scavengeAll` marks its M for the duration). Other threads that grow the heap
+meanwhile release for growth as ever.
 
 OS page release returns zeroed pages on all three hosts: Windows `VirtualFree(MEM_DECOMMIT)`
 (`runtime/pages.maxon`), Linux `MADV_DONTNEED` (`runtime/linux.maxon`), and macOS `mmap` over the run

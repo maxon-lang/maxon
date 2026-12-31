@@ -2460,7 +2460,7 @@
   `HeapStats` (module `heap`) gives the allocations made, freed and live and their bytes, for the calling green thread and the
   process: each heap counts what is allocated on it with a plain add, a green thread's figures are what its heaps counted while
   it ran (kept at each switch, as its CPU clock is), and the process's are the heaps' sum; and `scavenge()`, a release
-  pass of the page heap. The runtime's own records, which the program never allocated, are left out of the counts as maxon's
+  of every free page of the page heap. The runtime's own records, which the program never allocated, are left out of the counts as maxon's
   behaviour slab is (its scaffolding): a behaviour's record (the record of a message), a posted record, a timer's record, a
   socket's, a watch of a service's end, awaitAny's selector, a service's pending words, a system call's scratch that a switch of
   threads may free elsewhere (Linux's clock timespec) and the records of a thread's start (macOS's pthread attributes). Each is
