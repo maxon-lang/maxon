@@ -1302,6 +1302,9 @@ type FuzzTally
 	var sharedCompared as Count
 	// debugTwins is how many executables were compared with a build without debug info (DebugTwin).
 	var debugTwins as Count
+	// takenStatements and takenDeclarations are what `lint --fix` took out of the programs held to it (lintFixFault).
+	var takenStatements as Count
+	var takenDeclarations as Count
 	// joins is what the placements of the joins lane came to.
 	var joins as JoinTally
 	var rejectedCodes as ast.StringList
@@ -1318,7 +1321,7 @@ type FuzzTally
 	var failedBefore as Count
 
 	static function new() returns FuzzTally
-		return FuzzTally{accepted: 0, trapped: 0, timedOut: 0, failures: 0, unexited: 0, compared: 0, comparedConcurrent: 0, concurrent: 0, behaviours: 0, accesses: 0, proven: 0, judged: UnitTally.new(), warmBuilds: 0, sharedCompared: 0, debugTwins: 0, joins: JoinTally.new(), rejectedCodes: ast.StringList.create(0), rejectedCounts: table.StringMap.new(), slow: 0, findings: Findings.new(), left: dev.fuzzwalk.SeedSet.empty(), overrunReport: ExecutableOverrun.ranInTime, failedBefore: 0}
+		return FuzzTally{accepted: 0, trapped: 0, timedOut: 0, failures: 0, unexited: 0, compared: 0, comparedConcurrent: 0, concurrent: 0, behaviours: 0, accesses: 0, proven: 0, judged: UnitTally.new(), warmBuilds: 0, sharedCompared: 0, debugTwins: 0, takenStatements: 0, takenDeclarations: 0, joins: JoinTally.new(), rejectedCodes: ast.StringList.create(0), rejectedCounts: table.StringMap.new(), slow: 0, findings: Findings.new(), left: dev.fuzzwalk.SeedSet.empty(), overrunReport: ExecutableOverrun.ranInTime, failedBefore: 0}
 	end 'new'
 
 	// ofSeed is the tally of one seed of a worker, after failedBefore of its seeds failed.
@@ -1374,6 +1377,11 @@ type FuzzTally
 		debugTwins = table.successor(debugTwins)
 	end 'countDebugTwin'
 
+	function countTakenOut(mutates self, taken driver.TakenOut)
+		takenStatements = try takenStatements + taken.statements otherwise panic("fuzz: more statements than memory")
+		takenDeclarations = try takenDeclarations + taken.declarations otherwise panic("fuzz: more declarations than memory")
+	end 'countTakenOut'
+
 	function countWarmBuild(mutates self)
 		warmBuilds = table.successor(warmBuilds)
 	end 'countWarmBuild'
@@ -1403,6 +1411,8 @@ type FuzzTally
 		line.count(dev.fuzzwalk.TallyField.warmBuilds, more: warmBuilds)
 		line.count(dev.fuzzwalk.TallyField.sharedCompared, more: sharedCompared)
 		line.count(dev.fuzzwalk.TallyField.debugTwins, more: debugTwins)
+		line.count(dev.fuzzwalk.TallyField.takenStatements, more: takenStatements)
+		line.count(dev.fuzzwalk.TallyField.takenDeclarations, more: takenDeclarations)
 		for code in rejectedCodes 'codes'
 			line.reject(code, programs: (try rejectedCounts.get(code) otherwise panic("table: no value was recorded for the key")))
 		end 'codes'
@@ -1443,6 +1453,8 @@ type FuzzTally
 		warmBuilds = tallied(warmBuilds, line: line, field: dev.fuzzwalk.TallyField.warmBuilds)
 		sharedCompared = tallied(sharedCompared, line: line, field: dev.fuzzwalk.TallyField.sharedCompared)
 		debugTwins = tallied(debugTwins, line: line, field: dev.fuzzwalk.TallyField.debugTwins)
+		takenStatements = tallied(takenStatements, line: line, field: dev.fuzzwalk.TallyField.takenStatements)
+		takenDeclarations = tallied(takenDeclarations, line: line, field: dev.fuzzwalk.TallyField.takenDeclarations)
 		for code in line.refusedCodes() 'codes'
 			self.reject(code, programs: line.refusedWith(code))
 		end 'codes'
@@ -1516,14 +1528,23 @@ function ranOutOfSteps(mutates tally FuzzTally, options FuzzOptions, seed Count)
 	keepPrograms(options.keep, stem: "timeout{seed}", programs: recordedPrograms(options.record))
 end 'ranOutOfSteps'
 
-// fixedOutcome is what the compiler's own fix pass makes of the one file source, checked to the tier and, with inLibrary, as
-// the library's own: it repairs the findings of the kinds only takes.
-function fixedOutcome(source String, libraries driver.FixLibraries, only driver.FixSelection, tier diag.CodeTier, inLibrary bool, given driver.Options) returns driver.FixOutcome
-	var prog = driver.FixProgram.ofText(generatedPath, text: source, given: given)
+// fixedOutcome is what the compiler's own fix pass makes of program, checked to the tier and, with inLibrary, as the
+// library's own: it repairs the findings of the kinds only takes. Its files are those of the program, in their order.
+function fixedOutcome(program dev.fuzz.GeneratedProgram, libraries driver.FixLibraries, only driver.FixSelection, tier diag.CodeTier, inLibrary bool, given driver.Options) returns driver.FixOutcome
+	var prog = fixProgramOf(program, given: given)
 	prog.inLibrary = inLibrary
 	prog.checkedTier = tier
 	return driver.fixProgram(prog, libraries: libraries, lanes: driver.CheckLanes.ownLane, expected: driver.ExpectedCode.clean, only: only, choices: false)
 end 'fixedOutcome'
+
+// fixProgramOf is a generated program as the fix pass takes it, which is as a compile does (generatedSource).
+function fixProgramOf(program dev.fuzz.GeneratedProgram, given driver.Options) returns driver.FixProgram
+	match generatedSource(program) 'source'
+		held(path, text) then return driver.FixProgram.ofText(path, text: text, given: given)
+		filed(root, files) then return driver.FixProgram.ofProject(root, files: files.clone(), given: given)
+		default panic("fuzz: a generated program is held in memory")
+	end 'source'
+end 'fixProgramOf'
 
 // fixedProgram is a generated program after the fix pass: it removes the handler of each access, and the try of each
 // piece of arithmetic, that the analysis proves cannot fail (E3944), and adds a try that panics to what the generator wrote
@@ -1531,7 +1552,8 @@ end 'fixedOutcome'
 // generated program is checked in the library tier (runGenerated), so its fixes are made there too.
 function fixedProgram(source String, libraries driver.FixLibraries, untriesOnly bool, given driver.Options) returns String
 	let only = driver.FixSelection.kind(diag.FixKind.untry) if untriesOnly else driver.FixSelection.all
-	return fixedOutcome(source, libraries: libraries, only: only, tier: diag.CodeTier.build, inLibrary: true, given: given).fileAt(0).text.clone()
+	let program = dev.fuzz.GeneratedProgram.oneFile(source.clone())
+	return fixedOutcome(program, libraries: libraries, only: only, tier: diag.CodeTier.build, inLibrary: true, given: given).fileAt(0).text.clone()
 end 'fixedProgram'
 
 // nativeBase is the options that every compile to native code of a run starts from. It verifies the IR (--verify-ir), since
@@ -2222,6 +2244,14 @@ function partAfter(hand dev.fuzzwalk.InHand, everyTarget bool) returns Count thr
 	return MutantPart.numbered(part.number).nextMutant().number() if everyTarget else table.successor(part.number)
 end 'partAfter'
 
+// standardSummary is what the standard lane says of its run beside the counts of its programs.
+function standardSummary(tally FuzzTally, options FuzzOptions) returns String
+	let scheduled = "{tally.concurrent} of the accepted programs scheduled behaviours ({tally.behaviours} in all), each under {options.schedules} schedules"
+	let statements = driver.counted(tally.takenStatements, one: "statement", many: "statements")
+	let declarations = driver.counted(tally.takenDeclarations, one: "declaration", many: "declarations")
+	return "{scheduled}\n`lint --fix` took {statements} and {declarations} out of the programs held to it\n"
+end 'standardSummary'
+
 // fuzzSummary prints the counts of a run and gives its exit code: 0 for a run with no failure.
 function fuzzSummary(mutates tally FuzzTally, options FuzzOptions) returns ExitCode
 	var total = 0 as Count
@@ -2240,7 +2270,7 @@ function fuzzSummary(mutates tally FuzzTally, options FuzzOptions) returns ExitC
 		concurrent then print("{tally.accepted} accepted programs ran under {options.schedules} schedules each with one output, under the race oracle and the oracles of backpressure\n")
 		waits then waitsSummary(tally, options: options)
 		ownership then print(ownershipSummary(tally, options: options))
-		standard then print("{tally.concurrent} of the accepted programs scheduled behaviours ({tally.behaviours} in all), each under {options.schedules} schedules\n")
+		standard then print(standardSummary(tally, options: options))
 		modules then print(modulesSummary(tally, options: options))
 		splits then print(splitsSummary(tally, options: options))
 		stacks then print(stacksSummary(tally, options: options))

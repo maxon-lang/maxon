@@ -1,7 +1,8 @@
 // The program of statements that take none of a call's result, and of declarations that nothing uses, which stands beside a
-// seed's main program, draws from a stream of its own, and is written to be accepted by the checker and to end with 0. `lint
-// --fix` repairs it (E3064, E3065, E3219, E3092), and what it leaves has to do what the program did: what a call does is
-// printed, or written where main prints it at its end.
+// seed's main program, draws from a stream of its own, and is written to be accepted by the checker and to end with 0, or in a
+// panic where it says so. `lint --fix` repairs it (E3064, E3065, E3219, E3092), and what it leaves has to do what the program
+// did: what a call does is printed, written where main prints it at its end, or told by the exit code. Some of its callees are
+// generic code of another module (discardedgeneric.maxon).
 
 let discardedSeedOffset = 1224736769 as Count
 
@@ -12,7 +13,11 @@ let discardedSeedsIn = 4 as Count
 // from judging what the program leaves unused, so most of them have none.
 let discardedReportsIn = 4 as Count
 
-let discardedCalleePercent = 50 as Count
+// discardedOptionalCallees is how many callees a program has beside those that every one has.
+let discardedOptionalCallees = 7 as Count
+
+// discardedCoinPercent is how often each of two ways is taken.
+let discardedCoinPercent = 50 as Count
 
 let discardedStatementsExtra = 1 as Count
 
@@ -23,12 +28,30 @@ let discardedNumbers = 100 as Count
 
 let discardedPanicsAbove = 90000 as Count
 
+// discardedCrashing is a number above what panics.
+let discardedCrashing = 95000 as Count
+
 // discardedMaskWords is how many words of parameters the effect facts hold in one mask: a callee past it takes a wider one.
 let discardedMaskWords = 64 as Count
 
 let discardedWideExtra = 6 as Count
 
-// DiscardedCallee is what the function of a statement does with what it is called with.
+// discardedRounds are the rounds of a loop that a callee's failure leaves or cuts short, so that the two print other numbers.
+let discardedRounds = 8 as Count
+
+// discardedRefusesAbove and discardedRefusesEvery say which rounds the callee that only throws refuses: those whose number
+// mod discardedRefusesEvery is above discardedRefusesAbove.
+let discardedRefusesEvery = 4 as Count
+
+let discardedRefusesAbove = 1 as Count
+
+// discardedDescent is what the callees that call each other halve until it is used up.
+let discardedDescent = 9 as Count
+
+let discardedHashSeed = 5 as Count
+
+// DiscardedCallee is what the function of a statement does with what it is called with, or, of the generic ones, which code of
+// the other module it calls.
 enum DiscardedCallee
 	pure
 	throwing
@@ -44,6 +67,38 @@ enum DiscardedCallee
 	callsValue
 	callsClosure
 	callsInterface
+	lendsBack
+	lendsDeep
+	lendsOn
+	lendsFresh
+	leavesLoop
+	skipsRound
+	passesClosure
+	saysThroughMadeClosure
+	hushedThroughMadeClosure
+	writesNumber
+	writesNumberOn
+	writesNumberField
+	relaysValue
+	picksValue
+	callsEither
+	recurses
+	endsReleasing
+	movesReleasing
+	stirs
+	comparesLoud
+	comparesQuiet
+	copiesRows
+	unreadNumber
+	genericOuter
+	genericInner
+	genericInert
+	genericCycle
+	genericMethod
+	genericBound
+	genericSpent
+	// crashes panics, so only a program that reports may have it, as its last statement.
+	crashes
 end 'DiscardedCallee'
 
 // DiscardedForm is how a statement takes none of what its call gives.
@@ -53,6 +108,77 @@ enum DiscardedForm
 	bound
 	variable
 end 'DiscardedForm'
+
+// DiscardedPart is a declaration, or a few, that callees need, in the order they are declared, in main.maxon or in the
+// generic module (discardedPartDeclared).
+enum DiscardedPart
+	faults
+	throwing
+	refusing
+	adds
+	relayedAdds
+	counting
+	routes
+	talks
+	releases
+	started
+	ending
+	checks
+	wide
+	values
+	hands
+	picks
+	either
+	shouts
+	hushes
+	closures
+	interfaces
+	shelves
+	cases
+	viaLent
+	viaRelent
+	lentOn
+	scratch
+	cells
+	cellsOn
+	cellsField
+	descents
+	stirring
+	keys
+	plainKeys
+	rows
+	loudTold
+	loudCrates
+	heldTold
+	genericQuiet
+	genericInner
+	genericOuter
+	genericSame
+	genericCycle
+	relayOuter
+	relayInner
+	relayInert
+	relayCycle
+	relayBound
+	genericCrate
+	genericSpending
+end 'DiscardedPart'
+
+typealias DiscardedParts = Array with DiscardedPart
+
+// DiscardedLocal is a local of main that the statements share, declared where one of them uses it.
+enum DiscardedLocal
+	shelf
+	crate
+	cell
+	hasher
+	keys
+	plainKeys
+	rows
+	loudCrate
+end 'DiscardedLocal'
+
+typealias DiscardedLocals = Array with DiscardedLocal
 
 type DiscardedStatement
 	var callee as DiscardedCallee
@@ -77,62 +203,74 @@ type DiscardedProgram
 	end 'make'
 end 'DiscardedProgram'
 
-// DiscardedCall is a call of a callee: what its statement stands after, the call itself, whether `lint` reports a statement of
-// it that takes none of its result in a form it cannot repair, and whether it may throw.
+// DiscardedCall is a call of a callee, or a value that a statement takes none of: the lines its statement stands between, in
+// a block of theirs where nested, the expression itself, whether only a `let` or a `var` may take it, and whether it may throw.
 type DiscardedCall
 	var before as StringList
 	var call as String
-	var unrepaired as bool
+	var after as StringList
+	var nested as bool
+	var binds as bool
 	var throwing as bool
 
 	static function make(consumes call String) returns DiscardedCall
-		return DiscardedCall{before: StringList.create(0), call: call, unrepaired: false, throwing: false}
+		return DiscardedCall{before: StringList.create(0), call: call, after: StringList.create(0), nested: false, binds: false, throwing: false}
 	end 'make'
 
-	static function reported(consumes call String) returns DiscardedCall
-		return DiscardedCall{before: StringList.create(0), call: call, unrepaired: true, throwing: false}
-	end 'reported'
-
 	static function thrown(consumes call String) returns DiscardedCall
-		return DiscardedCall{before: StringList.create(0), call: call, unrepaired: false, throwing: true}
+		var made = DiscardedCall.make(call)
+		made.throwing = true
+		return made
 	end 'thrown'
+
+	static function bound(consumes call String) returns DiscardedCall
+		var made = DiscardedCall.make(call)
+		made.binds = true
+		return made
+	end 'bound'
 end 'DiscardedCall'
 
 // DiscardedWriter writes the statements of main and counts what they leave for it to print at its end.
 type DiscardedWriter
 	var rng as Rand
 	var reports as bool
-	var lines as StringList
 	var logged as Count
 	var counted as Count
+	// lent and deep are the pushes through the records that a call gave back, into the shelf's numbers and the case's.
+	var lent as Count
+	var deep as Count
+	// cell is what the number that callees write through was last given.
+	var cell as Count
 	var written as Count
+	var locals as DiscardedLocals
 	var statements as DiscardedStatements
 
 	static function make(consumes rng Rand, reports bool) returns DiscardedWriter
-		return DiscardedWriter{rng: rng, reports: reports, lines: StringList.create(0), logged: 0, counted: 0, written: 0, statements: DiscardedStatements.create(0)}
+		return DiscardedWriter{rng: rng, reports: reports, logged: 0, counted: 0, lent: 0, deep: 0, cell: 0, written: 0, locals: DiscardedLocals.create(0), statements: DiscardedStatements.create(0)}
 	end 'make'
 
 	function number(mutates self) returns Count
 		return self.rng.pick(discardedNumbers)
 	end 'number'
 
-	// statement writes a statement of a call of callee, in a form that leaves nothing `lint` cannot repair unless the program
-	// reports.
-	function statement(mutates self, callee DiscardedCallee)
+	function coin(mutates self) returns bool
+		return self.rng.chance(discardedCoinPercent)
+	end 'coin'
+
+	// statement is the lines of a statement of a call of callee, in a form that leaves nothing `lint` cannot repair unless the
+	// program reports.
+	function statement(mutates self, callee DiscardedCallee) returns StringList
 		self.written = table.successor(self.written)
 		var made = self.call(callee)
 		var form = chosen(self.rng, from: DiscardedForm.allCases)
-		if made.unrepaired and not self.reports 'bound'
-			form = chosen(self.rng, from: [DiscardedForm.bound, DiscardedForm.variable])
-		end 'bound'
+		if made.binds then form = chosen(self.rng, from: [DiscardedForm.bound, DiscardedForm.variable])
 		self.statements.push(DiscardedStatement.make(callee, form: form))
-		self.lines.append(made.before.clone())
-		if made.throwing 'tried'
-			self.tried(made.call, form: form)
-			return
-		end 'tried'
-		let line = self.formed(made.call, form: form)
-		self.lines.push(line)
+		var own = self.tried(made.call, form: form) if made.throwing else [self.formed(made.call, form: form)] as StringList
+		if made.nested then own = indented(own)
+		var lines = made.before.clone()
+		lines.append(own)
+		lines.append(made.after.clone())
+		return lines
 	end 'statement'
 
 	function formed(expression String, form DiscardedForm) returns String
@@ -144,24 +282,31 @@ type DiscardedWriter
 		end 'form'
 	end 'formed'
 
-	// tried writes a statement of a call that throws, which takes a value where one is wanted and may only report its failure
+	// tried is a statement of a call that throws, which takes a value where one is wanted and may only report its failure
 	// where the statement is the call alone.
-	function tried(mutates self, expression String, form DiscardedForm)
+	function tried(mutates self, expression String, form DiscardedForm) returns StringList
 		let call = "{kwTry} {expression}"
 		if form != DiscardedForm.bare 'valued'
 			let fallback = self.number()
-			let line = self.formed("{call} {kwOtherwise} {fallback}", form: form)
-			self.lines.push(line)
-			return
+			return [self.formed("{call} {kwOtherwise} {fallback}", form: form)]
 		end 'valued'
-		if self.rng.chance(discardedCalleePercent) 'ignored'
-			self.lines.push("{call} {kwOtherwise} {kwIgnore}")
-			return
-		end 'ignored'
+		if self.coin() then return ["{call} {kwOtherwise} {kwIgnore}"]
 		let label = "caught{written}"
-		let report = printedText("caught {braced("e")}")
-		self.lines.append(block("{call} {kwOtherwise} (e) '{label}'", label: label, body: [report]))
+		return block("{call} {kwOtherwise} (e) '{label}'", label: label, body: [printedText("caught {braced("e")}")])
 	end 'tried'
+
+	// reported is a call of which `lint` cannot repair a statement that takes none of its result, so only a program that
+	// reports has one in any form.
+	function reported(consumes call String) returns DiscardedCall
+		var made = DiscardedCall.make(call)
+		made.binds = not self.reports
+		return made
+	end 'reported'
+
+	// uses has main declare local.
+	function uses(mutates self, local DiscardedLocal)
+		if not self.locals.contains(local) then self.locals.push(local)
+	end 'uses'
 
 	// call writes a call of callee.
 	function call(mutates self, callee DiscardedCallee) returns DiscardedCall
@@ -174,13 +319,44 @@ type DiscardedWriter
 			writesField gives self.tallied("dropCount(tally)")
 			printing gives self.routed(value)
 			releases gives DiscardedCall.make("dropRelease({value})")
-			panicking gives DiscardedCall.reported("dropCheck({value})")
+			panicking gives self.reported("dropCheck({value})")
 			wide gives self.widened(value)
 			method gives self.methodCall()
-			builtin gives DiscardedCall.make("log.count()" if self.rng.chance(discardedCalleePercent) else "log.isEmpty()")
+			builtin gives DiscardedCall.make("log.count()" if self.coin() else "log.isEmpty()")
 			callsValue gives self.throughValue(value)
 			callsClosure gives self.throughClosure(value)
 			callsInterface gives self.throughInterface(value)
+			lendsBack gives self.lentBack(value)
+			lendsDeep gives self.lentDeep("dropViaRelent", value: value)
+			lendsOn gives self.lentDeep("dropLendOn", value: value)
+			lendsFresh gives DiscardedCall.make("dropScratch({value})")
+			leavesLoop gives self.looped(kwBreak)
+			skipsRound gives self.looped(kwContinue)
+			passesClosure gives self.passedClosure(value)
+			saysThroughMadeClosure gives DiscardedCall.make("dropShout({value})")
+			hushedThroughMadeClosure gives DiscardedCall.make("dropHush({value})")
+			writesNumber gives self.celled("dropSet", value: value)
+			writesNumberOn gives self.celled("dropSetOn", value: value)
+			writesNumberField gives self.tallied("dropSetField(tally)")
+			relaysValue gives DiscardedCall.make("dropHand(dropSay, n: {value})")
+			picksValue gives DiscardedCall.make("dropApply(dropChoose({value}), n: {value})")
+			callsEither gives self.either(value)
+			recurses gives DiscardedCall.make("dropDown({value}, left: {discardedDescent})")
+			endsReleasing gives self.ended(value)
+			movesReleasing gives self.moved(value)
+			stirs gives self.stirred(value)
+			comparesLoud gives self.compared(DiscardedLocal.keys, list: "keys", key: "DropKey", value: value)
+			comparesQuiet gives self.compared(DiscardedLocal.plainKeys, list: "plain", key: "DropPlainKey", value: value)
+			copiesRows gives self.copied()
+			unreadNumber gives DiscardedCall.bound("{value} {kwAs} DropNum")
+			genericOuter gives self.generic("dropRelayOuter", value: value)
+			genericInner gives self.generic("dropRelayInner", value: value)
+			genericInert gives self.generic("dropRelayInert", value: value)
+			genericCycle gives self.generic("dropRelayCycle", value: value)
+			genericMethod gives self.loudMethod(value)
+			genericBound gives self.generic("dropRelayBound", value: value)
+			genericSpent gives self.spent(value)
+			crashes gives DiscardedCall.make("dropCheck({discardedCrashing})")
 		end 'callee'
 	end 'call'
 
@@ -217,9 +393,16 @@ type DiscardedWriter
 	end 'widened'
 
 	function methodCall(mutates self) returns DiscardedCall
-		if self.rng.chance(discardedCalleePercent) then return DiscardedCall.make("tally.peek()")
+		if self.coin() then return DiscardedCall.make("tally.peek()")
 		return self.tallied("tally.bump()")
 	end 'methodCall'
+
+	// either is a call of a function that calls one of the two function values it is given, or one that a call gave it.
+	function either(mutates self, value Count) returns DiscardedCall
+		if self.coin() then return DiscardedCall.make("dropMade({value})")
+		let given = "dropPure, g: dropSay" if self.coin() else "dropSay, g: dropPure"
+		return DiscardedCall.make("dropEither({given}, n: {value})")
+	end 'either'
 
 	// throughValue is a call of a function that calls the function value it is given, or of a function value that a local holds,
 	// its result passed to a pure function or not.
@@ -228,73 +411,220 @@ type DiscardedWriter
 		if shape == 0 then return DiscardedCall.make("dropApply(dropSay, n: {value})")
 		if shape == 1 then return DiscardedCall.make("dropUnread(dropSay, n: {value})")
 		let held = "through{written}"
-		var made = DiscardedCall.make("{held}({value})") if shape == 2 else DiscardedCall.reported("dropPure({held}({value}))")
+		var made = DiscardedCall.make("{held}({value})") if shape == 2 else self.reported("dropPure({held}({value}))")
 		made.before = ["{kwLet} {held} = dropSay"]
 		return made
 	end 'throughValue'
 
 	function throughClosure(mutates self, value Count) returns DiscardedCall
-		let called = "dropApplyKeep" if self.rng.chance(discardedCalleePercent) else "dropUnreadKeep"
+		let called = "dropApplyKeep" if self.coin() else "dropUnreadKeep"
 		return self.wrote("{called}({kwFunction}(v) gives dropAdd(log, n: v), n: {value})")
 	end 'throughClosure'
 
 	function throughInterface(mutates self, value Count) returns DiscardedCall
-		let called = "dropRing" if self.rng.chance(discardedCalleePercent) else "dropUnreadRing"
+		let called = "dropRing" if self.coin() else "dropUnreadRing"
 		return DiscardedCall.make("{called}(DropBell.make(), n: {value})")
 	end 'throughInterface'
 
-	// ending is what main prints of what the statements wrote, each line under the one that says what it has to be.
+	function lentBack(mutates self, value Count) returns DiscardedCall
+		self.uses(DiscardedLocal.shelf)
+		self.lent = table.successor(self.lent)
+		return DiscardedCall.make("dropViaLent(shelf, n: {value})")
+	end 'lentBack'
+
+	// lentDeep is a call of a callee that writes through what a call gave back of a record its parameter holds.
+	function lentDeep(mutates self, callee String, value Count) returns DiscardedCall
+		self.uses(DiscardedLocal.crate)
+		self.deep = table.successor(self.deep)
+		return DiscardedCall.make("{callee}(crate, n: {value})")
+	end 'lentDeep'
+
+	// looped is a statement in a loop of a call that only throws, whose handler leaves the loop or the round as leaving says,
+	// and the print of the rounds that came past it.
+	function looped(leaving String) returns DiscardedCall
+		let label = "round{written}"
+		let passed = "passed{written}"
+		var made = self.reported("{kwTry} dropRefuse({label}) {kwOtherwise} {leaving} '{label}'")
+		made.before = ["{kwVar} {passed} = 0 {kwAs} DropNum", "{kwFor} {label} {kwIn} 0 {kwUpto} {discardedRounds} '{label}'"]
+		made.nested = true
+		made.after = ["\t{passed} = {kwTry} {passed} + 1 {kwOtherwise} panic({quoted("too many rounds")})", "{kwEnd} '{label}'", printedText("passed {braced(passed)}")]
+		return made
+	end 'looped'
+
+	// passedClosure is a call of a function that calls the closure it is given, whose body prints or does not and reads a local.
+	function passedClosure(mutates self, value Count) returns DiscardedCall
+		let base = "base{written}"
+		let picked = "v {kwIf} {base} > v {kwElse} {base}"
+		let body = "dropSay({picked})" if self.coin() else "dropPure({picked})"
+		var made = DiscardedCall.make("dropApply({kwFunction}(v) gives {body}, n: {value})")
+		made.before = ["{kwLet} {base} = {self.number()} {kwAs} DropNum"]
+		return made
+	end 'passedClosure'
+
+	function celled(mutates self, callee String, value Count) returns DiscardedCall
+		self.uses(DiscardedLocal.cell)
+		self.cell = value
+		return DiscardedCall.make("{callee}(cell, n: {value})")
+	end 'celled'
+
+	// ended is a call of a function whose only effect is the drop of the coroutine it is given.
+	function ended(value Count) returns DiscardedCall
+		let held = "held{written}"
+		var made = DiscardedCall.make("dropEnd({held}, n: {value})")
+		made.before = ["{kwVar} {held} = dropStarted({value})"]
+		return made
+	end 'ended'
+
+	// moved is a statement that moves a coroutine into a local of its own, which is dropped before the one declared between
+	// them: where the statement is deleted, the two are dropped in the other order.
+	function moved(mutates self, value Count) returns DiscardedCall
+		let held = "held{written}"
+		let kept = "kept{written}"
+		var made = DiscardedCall.bound(held.clone())
+		made.before = ["{kwVar} {held} = dropStarted({value})", "{kwVar} {kept} = dropStarted({self.number()})", printedText("kept {braced("{kept}.count()")}")]
+		return made
+	end 'moved'
+
+	function stirred(mutates self, value Count) returns DiscardedCall
+		self.uses(DiscardedLocal.hasher)
+		return DiscardedCall.make("dropStir(hasher, n: {value})")
+	end 'stirred'
+
+	function compared(mutates self, local DiscardedLocal, list String, key String, value Count) returns DiscardedCall
+		self.uses(local)
+		return DiscardedCall.make("{list}.contains({key}.make({value}))")
+	end 'compared'
+
+	function copied(mutates self) returns DiscardedCall
+		self.uses(DiscardedLocal.rows)
+		return DiscardedCall.make("rows.clone()")
+	end 'copied'
+
+	// generic is a call of a generic function of the other module at a type whose method prints, or at one whose does not.
+	function generic(mutates self, relay String, value Count) returns DiscardedCall
+		let at = "DropLoud" if self.coin() else "{discardedModule}.DropQuiet"
+		return DiscardedCall.make("{discardedModule}.{relay}({at}.make(), n: {value})")
+	end 'generic'
+
+	function loudMethod(mutates self, value Count) returns DiscardedCall
+		self.uses(DiscardedLocal.loudCrate)
+		return DiscardedCall.make("loudCrate.relayed({value})")
+	end 'loudMethod'
+
+	// spent is a call of a generic function that is given a value of its type parameter to end, whose drop cancels a coroutine
+	// for one type and only gives memory back for the other.
+	function spent(mutates self, value Count) returns DiscardedCall
+		let callee = "dropPass" if self.coin() else "dropSpend"
+		let given = "DropHeld.make({value})" if self.coin() else "{discardedModule}.DropStill.make()"
+		return DiscardedCall.make("{discardedModule}.{callee}({given}, n: {value})")
+	end 'spent'
+
+	// declared is the lines that declare local in main.
+	function declared(local DiscardedLocal) returns StringList
+		return match local 'local'
+			shelf gives ["{kwVar} shelf = DropShelf.make()"]
+			crate gives ["{kwVar} crate = DropCase.make()"]
+			cell gives ["{kwVar} cell = 0 {kwAs} DropNum"]
+			hasher gives ["{kwVar} hasher = KeyedHasher.resume({discardedHashSeed})"]
+			keys gives ["{kwVar} keys = DropKeys.create(0)", "keys.push(DropKey.make(1))", "keys.push(DropKey.make(2))"]
+			plainKeys gives ["{kwVar} plain = DropPlainKeys.create(0)", "plain.push(DropPlainKey.make(1))"]
+			rows gives ["{kwVar} rows = DropRows.create(0)", "rows.push(DropNums.create(0))"]
+			loudCrate gives ["{kwLet} loudCrate = DropLoudCrate.make(DropLoud.make())"]
+		end 'local'
+	end 'declared'
+
+	// endingOf is what main prints at its end of what the statements wrote in local.
+	function endingOf(local DiscardedLocal) returns StringList
+		return match local 'local'
+			shelf gives heldToLine("shelf {lent}", shown: [printedText("shelf {braced("shelf.nums.count()")}")])
+			crate gives heldToLine("crate {deep}", shown: [printedText("crate {braced("crate.shelf.nums.count()")}")])
+			cell gives heldToLine("cell {cell}", shown: [printedText("cell {braced("cell")}")])
+			hasher gives [printedText("hash {braced("hasher.finalize()")}")]
+			keys or
+			plainKeys or
+			rows or
+			loudCrate gives StringList.create(0)
+		end 'local'
+	end 'endingOf'
+
+	// ending is what main prints of what the statements wrote, each line under the one that says what it has to be where the
+	// generator knows it.
 	function ending() returns StringList
 		var out = StringList.create(0)
 		out.append(heldToLine("log {logged}", shown: [printedText("log {braced("log.count()")}")]))
 		out.append(heldToLine("tally {counted}", shown: [printedText("tally {braced("tally.peek()")}")]))
+		for local in DiscardedLocal.allCases 'locals'
+			if self.locals.contains(local) then out.append(self.endingOf(local))
+		end 'locals'
 		return out
 	end 'ending'
 end 'DiscardedWriter'
 
 // discardedDrawn are the callees of a program: the three that a rule that deletes too much would delete, and pure ones, which
-// the fix does delete, in every program, and each other on a coin.
+// the fix does delete, in every program, and some of the others.
 function discardedDrawn(mutates rng Rand) returns DiscardedCallees
 	var drawn = [DiscardedCallee.pure, DiscardedCallee.throwing, chosen(rng, from: [DiscardedCallee.writesStraight, DiscardedCallee.writesRelayed, DiscardedCallee.writesField]), DiscardedCallee.releases] as DiscardedCallees
+	var optional = DiscardedCallees.create(0)
 	for callee in DiscardedCallee.allCases 'callees'
-		if rng.chance(discardedCalleePercent) then drawn.push(callee)
+		if callee != DiscardedCallee.crashes then optional.push(callee)
 	end 'callees'
+	drawn.append(takenOf(optional, order: rng.shuffled(optional.count()), count: discardedOptionalCallees))
 	return drawn
 end 'discardedDrawn'
 
-// discardedNeeds are the declarations that the callees drawn need, each once.
-function discardedNeeds(drawn DiscardedCallees) returns StringList
-	var out = StringList.create(0)
-	let adds = drawn.contains(DiscardedCallee.writesStraight) or drawn.contains(DiscardedCallee.writesRelayed) or drawn.contains(DiscardedCallee.callsClosure)
-	if adds then eitherDeclared(out, lines: block("{kwFunction} dropAdd({kwMutates} into DropNums, n DropNum) {kwReturns} DropNum", label: "dropAdd", body: ["into.push(n)", "{kwReturn} n"]))
-	for callee in DiscardedCallee.allCases 'callees'
-		if drawn.contains(callee) then discardedDeclared(out, callee: callee)
-	end 'callees'
-	return out
-end 'discardedNeeds'
-
-// discardedDeclared adds what the callee declares to out, beside what every program declares (discardedShared).
-function discardedDeclared(mutates out StringList, callee DiscardedCallee)
-	match callee 'callee'
+// discardedParts are the declarations that callee needs beside what every program declares (discardedShared).
+function discardedParts(callee DiscardedCallee) returns DiscardedParts
+	return match callee 'callee'
 		pure or
-		writesStraight or
 		method or
-		builtin then return
-		throwing then discardedThrows(out)
-		writesRelayed then eitherDeclared(out, lines: block("{kwFunction} dropRelay({kwMutates} into DropNums, n DropNum) {kwReturns} DropNum", label: "dropRelay", body: ["{kwReturn} dropAdd(into, n: n)"]))
-		writesField then eitherDeclared(out, lines: block("{kwFunction} dropCount({kwMutates} held DropTally) {kwReturns} DropNum", label: "dropCount", body: ["{kwReturn} held.bump()"]))
-		printing then discardedRoutes(out)
-		releases then discardedReleases(out)
-		panicking then eitherDeclared(out, lines: block("{kwFunction} dropCheck(n DropNum) {kwReturns} DropNum", label: "dropCheck", body: ["{kwIf} n > {discardedPanicsAbove} {kwThen} panic({quoted("past {braced("n")}")})", "{kwReturn} n"]))
-		wide then discardedWide(out)
-		callsValue then discardedValues(out)
-		callsClosure then discardedClosures(out)
-		callsInterface then discardedInterface(out)
+		builtin or
+		unreadNumber gives DiscardedParts.create(0)
+		writesStraight gives [DiscardedPart.adds]
+		throwing gives [DiscardedPart.faults, DiscardedPart.throwing]
+		writesRelayed gives [DiscardedPart.adds, DiscardedPart.relayedAdds]
+		writesField gives [DiscardedPart.counting]
+		printing gives [DiscardedPart.routes]
+		releases gives [DiscardedPart.talks, DiscardedPart.releases]
+		panicking or
+		crashes gives [DiscardedPart.checks]
+		wide gives [DiscardedPart.wide]
+		callsValue or
+		passesClosure gives [DiscardedPart.values]
+		callsClosure gives [DiscardedPart.adds, DiscardedPart.closures]
+		callsInterface gives [DiscardedPart.interfaces]
+		lendsBack gives [DiscardedPart.shelves, DiscardedPart.viaLent]
+		lendsDeep gives [DiscardedPart.shelves, DiscardedPart.cases, DiscardedPart.viaRelent]
+		lendsOn gives [DiscardedPart.adds, DiscardedPart.shelves, DiscardedPart.cases, DiscardedPart.lentOn]
+		lendsFresh gives [DiscardedPart.adds, DiscardedPart.shelves, DiscardedPart.cases, DiscardedPart.scratch]
+		leavesLoop or
+		skipsRound gives [DiscardedPart.faults, DiscardedPart.refusing]
+		saysThroughMadeClosure gives [DiscardedPart.values, DiscardedPart.shouts]
+		hushedThroughMadeClosure gives [DiscardedPart.values, DiscardedPart.hushes]
+		writesNumber gives [DiscardedPart.cells]
+		writesNumberOn gives [DiscardedPart.cells, DiscardedPart.cellsOn]
+		writesNumberField gives [DiscardedPart.cells, DiscardedPart.cellsField]
+		relaysValue gives [DiscardedPart.values, DiscardedPart.hands]
+		picksValue gives [DiscardedPart.values, DiscardedPart.picks]
+		callsEither gives [DiscardedPart.values, DiscardedPart.picks, DiscardedPart.either]
+		recurses gives [DiscardedPart.descents]
+		endsReleasing gives [DiscardedPart.talks, DiscardedPart.started, DiscardedPart.ending]
+		movesReleasing gives [DiscardedPart.talks, DiscardedPart.started]
+		stirs gives [DiscardedPart.stirring]
+		comparesLoud gives [DiscardedPart.keys]
+		comparesQuiet gives [DiscardedPart.plainKeys]
+		copiesRows gives [DiscardedPart.rows]
+		genericOuter gives [DiscardedPart.loudTold, DiscardedPart.genericQuiet, DiscardedPart.genericInner, DiscardedPart.genericOuter, DiscardedPart.relayOuter]
+		genericInner gives [DiscardedPart.loudTold, DiscardedPart.genericQuiet, DiscardedPart.genericInner, DiscardedPart.relayInner]
+		genericInert gives [DiscardedPart.loudTold, DiscardedPart.genericQuiet, DiscardedPart.genericSame, DiscardedPart.relayInert]
+		genericCycle gives [DiscardedPart.loudTold, DiscardedPart.genericQuiet, DiscardedPart.genericInner, DiscardedPart.genericCycle, DiscardedPart.relayCycle]
+		genericMethod gives [DiscardedPart.loudTold, DiscardedPart.loudCrates, DiscardedPart.genericQuiet, DiscardedPart.genericCrate]
+		genericBound gives [DiscardedPart.loudTold, DiscardedPart.genericQuiet, DiscardedPart.genericInner, DiscardedPart.genericOuter, DiscardedPart.relayBound]
+		genericSpent gives [DiscardedPart.talks, DiscardedPart.heldTold, DiscardedPart.genericSpending]
 	end 'callee'
-end 'discardedDeclared'
+end 'discardedParts'
 
+// discardedThrows are the declarations of the callee that prints and then throws for an odd number.
 function discardedThrows(mutates out StringList)
-	eitherDeclared(out, lines: block("{kwEnum} DropFault {kwImplements} Error", label: "DropFault", body: ["odd"]))
 	let body = [printedText("tried {braced("n")}"), "{kwIf} n {kwMod} 2 == 1 'odd'", "\t{kwThrow} DropFault.odd", "{kwEnd} 'odd'", "{kwReturn} n"]
 	eitherDeclared(out, lines: block("{kwFunction} dropThrow(n DropNum) {kwReturns} DropNum {kwThrows} DropFault", label: "dropThrow", body: body))
 end 'discardedThrows'
@@ -310,15 +640,19 @@ function discardedRoutes(mutates out StringList)
 	routeBound(out, to: target, params: "n DropNum", ending: " {kwReturns} DropNum", body: "{kwReturn} by.step(n)")
 end 'discardedRoutes'
 
-// discardedReleases declares a callee whose only drop is of a coroutine that has started, which the drop cancels: it ends what it
-// sleeps in and prints before the callee returns.
-function discardedReleases(mutates out StringList)
+// discardedTalks declares a coroutine that prints as it starts and as it ends, which a drop cancels while it sleeps, so that
+// it prints its end then.
+function discardedTalks(mutates out StringList)
 	out.push("{kwTypealias} DropPromise = Promise {kwWith} DropNum")
 	out.push("{kwTypealias} DropPromises = Array {kwWith} DropPromise")
 	out.push("")
 	eitherDeclared(out, lines: block("{kwFunction} dropTalk(n DropNum) {kwReturns} DropNum", label: "dropTalk", body: [printedText("talk starts {braced("n")}"), "sleep(1)", printedText("talk ends {braced("n")}"), "{kwReturn} n"]))
-	eitherDeclared(out, lines: block("{kwFunction} dropRelease(n DropNum) {kwReturns} DropNum", label: "dropRelease", body: ["{kwVar} held = DropPromises.create(0)", "held.push({kwAsync} dropTalk(n))", "Scheduler.yield()", "{kwReturn} n"]))
-end 'discardedReleases'
+end 'discardedTalks'
+
+// discardedStarted is the body of a function that has a coroutine of its own start, held in an array named held.
+function discardedStarted() returns StringList
+	return ["{kwVar} held = DropPromises.create(0)", "held.push({kwAsync} dropTalk(n))", "Scheduler.yield()"]
+end 'discardedStarted'
 
 // discardedWideWords is how many numbers the callee of many parameters takes before the array it writes.
 function discardedWideWords() returns Count
@@ -341,6 +675,27 @@ function discardedValues(mutates out StringList)
 	eitherDeclared(out, lines: block("{kwFunction} dropUnread(f DropStep, n DropNum) {kwReturns} DropNum", label: "dropUnread", body: ["{kwLet} unread = dropPure(f(n))", "{kwReturn} n"]))
 end 'discardedValues'
 
+// discardedPicks declares a function that gives back the function value another gave it: a named function, or a closure.
+function discardedPicks(mutates out StringList)
+	eitherDeclared(out, lines: block("{kwFunction} dropPick({kwConsumes} f DropStep) {kwReturns} DropStep", label: "dropPick", body: ["{kwReturn} f"]))
+	let chooses = ["{kwIf} n > {discardedNumbers / 2} {kwThen} {kwReturn} dropPick({kwFunction}(v) gives v)", "{kwReturn} dropPick(dropSay)"]
+	eitherDeclared(out, lines: block("{kwFunction} dropChoose(n DropNum) {kwReturns} DropStep", label: "dropChoose", body: chooses))
+end 'discardedPicks'
+
+// discardedEither declares a function that calls one of its two function values, by its number, and one that calls what
+// dropChoose gives back.
+function discardedEither(mutates out StringList)
+	let either = ["{kwLet} picked = f {kwIf} n {kwMod} 2 == 0 {kwElse} g", "{kwReturn} picked(n)"]
+	eitherDeclared(out, lines: block("{kwFunction} dropEither(f DropStep, g DropStep, n DropNum) {kwReturns} DropNum", label: "dropEither", body: either))
+	let made = ["{kwLet} chosen = dropChoose(n)", "{kwReturn} chosen(n)"]
+	eitherDeclared(out, lines: block("{kwFunction} dropMade(n DropNum) {kwReturns} DropNum", label: "dropMade", body: made))
+end 'discardedEither'
+
+// discardedMadeClosure declares a function that hands a closure of its own making to one that calls it, whose body calls called.
+function discardedMadeClosure(mutates out StringList, name String, called String)
+	eitherDeclared(out, lines: block("{kwFunction} {name}(n DropNum) {kwReturns} DropNum", label: name, body: ["{kwReturn} dropApply({kwFunction}(v) gives {called}(v), n: n)"]))
+end 'discardedMadeClosure'
+
 function discardedClosures(mutates out StringList)
 	eitherDeclared(out, lines: ["{kwTypealias} DropKeep = {kwFunction}(DropNum) {kwReturns} DropNum {kwMutates} {kwCaptures}"])
 	eitherDeclared(out, lines: block("{kwFunction} dropApplyKeep({kwMutates} f DropKeep, n DropNum) {kwReturns} DropNum", label: "dropApplyKeep", body: ["{kwReturn} f(n)"]))
@@ -352,6 +707,108 @@ function discardedInterface(mutates out StringList)
 	eitherDeclared(out, lines: block("{kwFunction} dropRing(s DropSounding, n DropNum) {kwReturns} DropNum", label: "dropRing", body: ["{kwReturn} s.sound(n)"]))
 	eitherDeclared(out, lines: block("{kwFunction} dropUnreadRing(s DropSounding, n DropNum) {kwReturns} DropNum", label: "dropUnreadRing", body: ["{kwLet} unread = dropPure(s.sound(n))", "{kwReturn} n"]))
 end 'discardedInterface'
+
+// discardedRecord are the members of a type of one field, declared by field, whose make gives it made, and then methods.
+function discardedRecord(field String, made String, methods StringList, exported bool = false) returns StringList
+	let opening = "{kwExport} " if exported else ""
+	var members = [field.clone(), ""] as StringList
+	members.append(block("{opening}{kwStatic} {kwFunction} make() {kwReturns} Self", label: "make", body: ["{kwReturn} Self{openBrace}{made}{closeBrace}"]))
+	if methods.isEmpty() then return members
+	members.push("")
+	members.append(methods.clone())
+	return members
+end 'discardedRecord'
+
+// discardedLender declares a record of one field, declared by field, whose make gives it made and whose method lends lent,
+// numbers it holds.
+function discardedLender(mutates out StringList, name String, field String, made String, method String, lent String)
+	let lends = block("{kwFunction} {method}({kwMutates} {kwSelf}) {kwReturns} {kwBorrowed} DropNums", label: method, body: ["{kwReturn} {lent}"])
+	eitherDeclared(out, lines: block("{kwType} {name}", label: name, body: discardedRecord(field, made: made, methods: lends)))
+end 'discardedLender'
+
+// discardedCounted declares a function that writes through a parameter's record, by writes, and gives back its number.
+function discardedCounted(mutates out StringList, name String, params String, writes String)
+	eitherDeclared(out, lines: block("{kwFunction} {name}({params}, n DropNum) {kwReturns} DropNum", label: name, body: [writes.clone(), "{kwReturn} n"]))
+end 'discardedCounted'
+
+// discardedKeyed declares a record compared by equals, which prints what it compares where loud, and an array of it.
+function discardedKeyed(mutates out StringList, name String, list String, loud bool)
+	var members = ["{kwVar} id {kwAs} DropNum", ""] as StringList
+	members.append(block("{kwStatic} {kwFunction} make(id DropNum) {kwReturns} Self", label: "make", body: ["{kwReturn} Self{openBrace}id: id{closeBrace}"]))
+	members.push("")
+	var compares = StringList.create(0)
+	if loud then compares.push(printedText("equals {braced("{kwSelf}.id")} {braced("other.id")}"))
+	compares.push("{kwReturn} {kwSelf}.id == other.id")
+	members.append(block("{kwExport} {kwFunction} equals(other Self) {kwReturns} bool", label: "equals", body: compares))
+	eitherDeclared(out, lines: block("{kwType} {name} {kwImplements} Equatable", label: name, body: members))
+	eitherDeclared(out, lines: ["{kwTypealias} {list} = Array {kwWith} {name}"])
+end 'discardedKeyed'
+
+// discardedPartDeclared adds what part declares to program, or, for a generic part, to the other module, whose function that
+// calls its generics at quiet types takes what the part adds to warmed.
+function discardedPartDeclared(mutates program StringList, mutates other StringList, mutates warmed StringList, part DiscardedPart)
+	match part 'part'
+		faults then eitherDeclared(program, lines: block("{kwEnum} DropFault {kwImplements} Error", label: "DropFault", body: ["odd"]))
+		throwing then discardedThrows(program)
+		refusing then eitherDeclared(program, lines: block("{kwFunction} dropRefuse(n DropNum) {kwReturns} DropNum {kwThrows} DropFault", label: "dropRefuse", body: ["{kwIf} n {kwMod} {discardedRefusesEvery} > {discardedRefusesAbove} {kwThen} {kwThrow} DropFault.odd", "{kwReturn} n"]))
+		adds then eitherDeclared(program, lines: block("{kwFunction} dropAdd({kwMutates} into DropNums, n DropNum) {kwReturns} DropNum", label: "dropAdd", body: ["into.push(n)", "{kwReturn} n"]))
+		relayedAdds then eitherDeclared(program, lines: block("{kwFunction} dropRelay({kwMutates} into DropNums, n DropNum) {kwReturns} DropNum", label: "dropRelay", body: ["{kwReturn} dropAdd(into, n: n)"]))
+		counting then eitherDeclared(program, lines: block("{kwFunction} dropCount({kwMutates} held DropTally) {kwReturns} DropNum", label: "dropCount", body: ["{kwReturn} held.bump()"]))
+		routes then discardedRoutes(program)
+		talks then discardedTalks(program)
+		releases then eitherDeclared(program, lines: block("{kwFunction} dropRelease(n DropNum) {kwReturns} DropNum", label: "dropRelease", body: joined(discardedStarted(), after: ["{kwReturn} n"])))
+		started then eitherDeclared(program, lines: block("{kwFunction} dropStarted(n DropNum) {kwReturns} DropPromises", label: "dropStarted", body: joined(discardedStarted(), after: ["{kwReturn} held"])))
+		ending then eitherDeclared(program, lines: block("{kwFunction} dropEnd({kwConsumes} held DropPromises, n DropNum) {kwReturns} DropNum", label: "dropEnd", body: ["{kwReturn} n"]))
+		checks then eitherDeclared(program, lines: block("{kwFunction} dropCheck(n DropNum) {kwReturns} DropNum", label: "dropCheck", body: ["{kwIf} n > {discardedPanicsAbove} {kwThen} panic({quoted("past {braced("n")}")})", "{kwReturn} n"]))
+		wide then discardedWide(program)
+		values then discardedValues(program)
+		hands then eitherDeclared(program, lines: block("{kwFunction} dropHand(f DropStep, n DropNum) {kwReturns} DropNum", label: "dropHand", body: ["{kwReturn} dropApply(f, n: n)"]))
+		picks then discardedPicks(program)
+		either then discardedEither(program)
+		shouts then discardedMadeClosure(program, name: "dropShout", called: "dropSay")
+		hushes then discardedMadeClosure(program, name: "dropHush", called: "dropPure")
+		closures then discardedClosures(program)
+		interfaces then discardedInterface(program)
+		shelves then discardedLender(program, name: "DropShelf", field: "{kwExport} {kwVar} nums {kwAs} DropNums", made: "nums: DropNums.create(0)", method: "lent", lent: "{kwSelf}.nums")
+		cases then discardedLender(program, name: "DropCase", field: "{kwExport} {kwVar} shelf {kwAs} DropShelf", made: "shelf: DropShelf.make()", method: "relent", lent: "{kwSelf}.shelf.lent()")
+		viaLent then discardedCounted(program, name: "dropViaLent", params: "{kwMutates} held DropShelf", writes: "held.lent().push(n)")
+		viaRelent then discardedCounted(program, name: "dropViaRelent", params: "{kwMutates} held DropCase", writes: "held.relent().push(n)")
+		lentOn then discardedCounted(program, name: "dropLendOn", params: "{kwMutates} held DropCase", writes: "_ = dropAdd(held.relent(), n: n)")
+		scratch then eitherDeclared(program, lines: block("{kwFunction} dropScratch(n DropNum) {kwReturns} DropNum", label: "dropScratch", body: ["{kwVar} spare = DropCase.make()", "_ = dropAdd(spare.relent(), n: n)", "{kwReturn} n"]))
+		cells then eitherDeclared(program, lines: block("{kwFunction} dropSet({kwMutates} into DropNum, n DropNum) {kwReturns} DropNum", label: "dropSet", body: ["into = n", "{kwReturn} n"]))
+		cellsOn then eitherDeclared(program, lines: block("{kwFunction} dropSetOn({kwMutates} into DropNum, n DropNum) {kwReturns} DropNum", label: "dropSetOn", body: ["{kwReturn} dropSet(into, n: n)"]))
+		cellsField then eitherDeclared(program, lines: block("{kwFunction} dropSetField({kwMutates} held DropTally) {kwReturns} DropNum", label: "dropSetField", body: ["{kwLet} next = {kwTry} (held.count + 1) {kwAs} DropNum {kwOtherwise} panic({quoted("a tally past its range")})", "{kwReturn} dropSet(held.count, n: next)"]))
+		descents then discardedDescents(program)
+		stirring then discardedCounted(program, name: "dropStir", params: "{kwMutates} held KeyedHasher", writes: "held.combine(n {kwAs} HashDigest)")
+		keys then discardedKeyed(program, name: "DropKey", list: "DropKeys", loud: true)
+		plainKeys then discardedKeyed(program, name: "DropPlainKey", list: "DropPlainKeys", loud: false)
+		rows then eitherDeclared(program, lines: ["{kwTypealias} DropRows = Array {kwWith} DropNums"])
+		loudTold then discardedLoudTold(program)
+		loudCrates then discardedLoudCrates(program)
+		heldTold then discardedHeldTold(program)
+		genericQuiet then discardedQuiet(other)
+		genericInner then discardedInner(other)
+		genericOuter then discardedOuter(other)
+		genericSame then discardedSame(other)
+		genericCycle then discardedCycle(other)
+		relayOuter then discardedRelay(other, warmed: warmed, name: "dropRelayOuter", bound: "T {kwImplements} DropTold", body: ["_ = dropOuter(t, n: n)"])
+		relayInner then discardedRelay(other, warmed: warmed, name: "dropRelayInner", bound: "T {kwImplements} DropTold", body: ["dropInner(t, n: n)"])
+		relayInert then discardedRelay(other, warmed: warmed, name: "dropRelayInert", bound: "T {kwImplements} DropTold", body: ["{kwVar} counted = GenNums.create(0)", "counted.push(n)", "_ = counted.count()", "dropSame(t, n: n)"])
+		relayCycle then discardedRelay(other, warmed: warmed, name: "dropRelayCycle", bound: "T {kwImplements} DropTold", body: ["_ = dropPong(t, n: n, left: {discardedDescent})", "{kwLet} unread = dropPing(t, n: n, left: {discardedDescent - 1})"])
+		relayBound then discardedRelay(other, warmed: warmed, name: "dropRelayBound", bound: "T {kwImplements} DropTold", body: ["{kwLet} unread = dropOuter(t, n: n)"])
+		genericCrate then discardedCrate(other, warmed: warmed)
+		genericSpending then discardedSpending(other, warmed: warmed)
+	end 'part'
+end 'discardedPartDeclared'
+
+// discardedDescents declares two functions that call each other until what is left is used up, and then print.
+function discardedDescents(mutates out StringList)
+	eitherDeclared(out, lines: ["{kwTypealias} DropDepth = int(0 {kwTo} {discardedDescent})"])
+	let down = ["{kwIf} left < 1 {kwThen} {kwReturn} n", "{kwReturn} dropUp(n, left: left / 2)"]
+	eitherDeclared(out, lines: block("{kwFunction} dropDown(n DropNum, left DropDepth) {kwReturns} DropNum", label: "dropDown", body: down))
+	let up = ["{kwIf} left < 1 {kwThen} {kwReturn} dropSay(n)", "{kwReturn} dropDown(n, left: left / 2)"]
+	eitherDeclared(out, lines: block("{kwFunction} dropUp(n DropNum, left DropDepth) {kwReturns} DropNum", label: "dropUp", body: up))
+end 'discardedDescents'
 
 // discardedUnused are declarations that nothing uses, and exports that only this directory uses. They stand before every
 // declaration and every use of what they call, so that the first name of a callee is in one that the fix deletes.
@@ -376,13 +833,10 @@ function discardedShared() returns StringList
 end 'discardedShared'
 
 function discardedTallyMembers() returns StringList
-	var members = ["{kwVar} count {kwAs} DropNum", ""] as StringList
-	members.append(block("{kwStatic} {kwFunction} make() {kwReturns} Self", label: "make", body: ["{kwReturn} Self{openBrace}count: 0{closeBrace}"]))
-	members.push("")
-	members.append(block("{kwFunction} bump({kwMutates} {kwSelf}) {kwReturns} DropNum", label: "bump", body: ["{kwSelf}.count = {kwTry} {kwSelf}.count + 1 {kwOtherwise} panic({quoted("a tally past its range")})", "{kwReturn} {kwSelf}.count"]))
-	members.push("")
-	members.append(block("{kwFunction} peek() {kwReturns} DropNum", label: "peek", body: ["{kwReturn} {kwSelf}.count"]))
-	return members
+	var methods = block("{kwFunction} bump({kwMutates} {kwSelf}) {kwReturns} DropNum", label: "bump", body: ["{kwSelf}.count = {kwTry} {kwSelf}.count + 1 {kwOtherwise} panic({quoted("a tally past its range")})", "{kwReturn} {kwSelf}.count"])
+	methods.push("")
+	methods.append(block("{kwFunction} peek() {kwReturns} DropNum", label: "peek", body: ["{kwReturn} {kwSelf}.count"]))
+	return discardedRecord("{kwVar} count {kwAs} DropNum", made: "count: 0", methods: methods)
 end 'discardedTallyMembers'
 
 // drawDiscarded is the program of a seed and the statements of its main, on the seeds that take one.
@@ -390,30 +844,49 @@ function drawDiscarded(seed Count) returns DiscardedProgram throws Miss
 	var rng = Rand.new((seed mod maxWord) + discardedSeedOffset)
 	if rng.pick(discardedSeedsIn) != 0 then throw Miss.notFound
 	let reports = rng.pick(discardedReportsIn) == 0
+	let crashes = reports and rng.chance(discardedCoinPercent)
 	let drawn = discardedDrawn(rng)
-	var statements = DiscardedCallees.create(0)
+	var callees = DiscardedCallees.create(0)
 	for callee in drawn 'drawn'
 		for _ in 0 upto rng.atLeast(1, extra: discardedStatementsExtra) 'each'
-			statements.push(callee)
+			callees.push(callee)
 		end 'each'
 	end 'drawn'
+	var needed = DiscardedParts.create(0)
+	for callee in drawn 'needs'
+		needed.append(discardedParts(callee))
+	end 'needs'
+	if crashes then needed.append(discardedParts(DiscardedCallee.crashes))
 	var out = ["{kwExport} {kwTypealias} DropNum = int(0 {kwTo} 100000)", "{kwTypealias} DropNums = Array {kwWith} DropNum", ""] as StringList
 	out.append(discardedUnused(rng))
 	out.append(discardedShared())
-	out.append(discardedNeeds(drawn))
+	var other = StringList.create(0)
+	var warmed = StringList.create(0)
+	for part in DiscardedPart.allCases 'parts'
+		if needed.contains(part) then discardedPartDeclared(out, other: other, warmed: warmed, part: part)
+	end 'parts'
 	var writer = DiscardedWriter.make(Rand.new(rng.pick(discardedNumbers * discardedNumbers)), reports: reports)
-	for at in rng.shuffled(statements.count()) 'order'
-		writer.statement(try statements.get(at) otherwise panic("fuzz: a statement past those drawn"))
+	var body = StringList.create(0)
+	for at in rng.shuffled(callees.count()) 'order'
+		body.append(writer.statement(try callees.get(at) otherwise panic("fuzz: a statement past those drawn")))
 	end 'order'
 	let shown = writer.number()
 	var main = ["{"var" if writer.logged > 0 else "let"} log = DropNums.create(0)", "{"var" if writer.counted > 0 else "let"} tally = DropTally.make()"] as StringList
-	main.append(writer.lines.clone())
+	for local in DiscardedLocal.allCases 'locals'
+		if writer.locals.contains(local) then main.append(writer.declared(local))
+	end 'locals'
+	if not other.isEmpty() then main.push(printedText("warm {braced("{discardedModule}.dropWarm({shown})")}"))
+	main.append(body)
 	main.push("{kwLet} seen = dropShown({shown})")
 	main.append(heldToLine("seen {shown}", shown: [printedText("seen {braced("seen")}")]))
 	main.append(writer.ending())
+	if crashes then main.append(writer.statement(DiscardedCallee.crashes))
 	main.push("{kwReturn} 0")
 	eitherDeclared(out, lines: block("{kwFunction} main() {kwReturns} ExitCode", label: "main", body: main))
-	return DiscardedProgram.make(GeneratedProgram.oneFile("{out.joined(separator: "\n")}\n"), statements: writer.statements.clone())
+	var files = GeneratedFileList.create(0)
+	files.push(GeneratedFile.make("main.maxon", text: "{out.joined(separator: "\n")}\n"))
+	if not other.isEmpty() then files.push(discardedModuleFile(other, warmed: warmed))
+	return DiscardedProgram.make(GeneratedProgram.told(files, panics: crashes, reports: reports), statements: writer.statements.clone())
 end 'drawDiscarded'
 
 // generateDiscarded is the program of a seed, on the seeds that take one.

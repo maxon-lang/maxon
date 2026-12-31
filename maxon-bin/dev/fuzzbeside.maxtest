@@ -29,7 +29,7 @@ test 'a program beside a seed that the checker refuses for a needless try fails 
 	let program = dev.fuzz.GeneratedProgram.oneFile(needlessTryText.clone())
 	let outcome = runRecorded(options, program: program, stem: recordedStem, everySchedule: false, runs: true)
 	if not outcome.rejected or outcome.rejectedCode != diag.errNeedlessTry then panic("fuzz: the program with a needless try is refused with '{outcome.rejectedCode}'")
-	try besideRunFault(outcome, beside: BesideProgram.words) otherwise (fault) 'refused'
+	try besideRunFault(outcome, beside: BesideProgram.words, program: program) otherwise (fault) 'refused'
 		if not fault.message().startsWith("the checker refuses it: ") then panic("fuzz: the refusal is told as: {fault.message()}")
 	end 'refused'
 	var tally = FuzzTally.new()
@@ -62,25 +62,88 @@ function statementLines(text String) returns Count
 	return lines
 end 'statementLines'
 
+// mainText is the file of main of a program.
+function mainText(program dev.fuzz.GeneratedProgram) returns String
+	return (try program.files.get(0) otherwise panic("fuzz: a program of no files")).text.clone()
+end 'mainText'
+
+// DiscardedRule is one of the rules that take something out of a program of discarded results: the start of the lines that
+// it takes out, and what of them says that it did.
+enum DiscardedRule
+	pureStatement
+	unreadLocal
+	unusedFunction
+	unusedExport
+	unusedType
+
+	// matches is whether line is one that the rule takes out, or changes.
+	function matches(line String) returns bool
+		let text = line.trim()
+		return match self 'rule'
+			pureStatement gives text.startsWith("dropPure(") or text.startsWith("_ = dropPure(")
+			unreadLocal gives text.startsWith("let idle") and text.contains("= dropPure(")
+			unusedFunction gives line.startsWith("function dropIdle0(")
+			unusedExport gives line.startsWith("export function dropSpare(")
+			unusedType gives line.startsWith("enum DropSlack")
+		end 'rule'
+	end 'matches'
+
+	// linesOf is how many lines of text the rule matches.
+	function linesOf(text String) returns Count
+		var found = 0 as Count
+		for line in text.split("\n") 'lines'
+			if self.matches(line) then found = table.successor(found)
+		end 'lines'
+		return found
+	end 'linesOf'
+end 'DiscardedRule'
+
+// discardedRuleSeeds are seeds with a program of discarded results that together have a line of every DiscardedRule, and none
+// that `lint` cannot repair.
+let discardedRuleSeeds = [96 as Count, 103 as Count]
+
+test 'each rule that takes something out of a program of discarded results takes it out'
+	var process = driver.TestProcess.start()
+	var options = FuzzOptions.new(process.options(driver.checkoutHome()))
+	var met = ast.StringList.create(0)
+	for seed in discardedRuleSeeds 'seeds'
+		let program = try BesideProgram.discarded.generated(seed) otherwise panic("fuzz: seed {seed} has no such program: choose one that does")
+		if program.reports then panic("fuzz: the program of seed {seed} has statements that cannot be repaired: choose a seed whose has none")
+		let written = mainText(program)
+		let fixed = lintFixed(program, libraries: driver.noFixLibraries(), given: options.base).fileAt(0).text.clone()
+		for rule in DiscardedRule.allCases 'rules'
+			if rule.linesOf(written) == 0 then continue 'rules'
+			if rule.linesOf(fixed) != 0 then panic("fuzz: the fix of the program of seed {seed} leaves a line of {rule.name}")
+			met.push(rule.name)
+		end 'rules'
+	end 'seeds'
+	for rule in DiscardedRule.allCases 'met'
+		if not met.contains(rule.name) then panic("fuzz: no program of the seeds has a line of {rule.name}")
+	end 'met'
+	process.ended()
+end 'each rule that takes something out of a program of discarded results takes it out'
+
 test 'the fix of a program of discarded results deletes statements of it and leaves what it does'
 	var process = driver.TestProcess.start()
 	var options = FuzzOptions.new(process.options(driver.checkoutHome()))
 	options.record = recordDirectory("discarded-fix")
 	let libraries = driver.noFixLibraries()
+	var tally = FuzzTally.new()
 	for seed in discardedFixSeeds 'seeds'
 		let program = try BesideProgram.discarded.generated(seed) otherwise panic("fuzz: seed {seed} has no such program: choose one that does")
 		let judged = judgedBeside(options, program: program, beside: BesideProgram.discarded, libraries: libraries)
 		let outcome = judged.outcome.clone()
-		try besideRunFault(outcome, beside: BesideProgram.discarded) otherwise (fault) 'faulted'
+		try besideRunFault(outcome, beside: BesideProgram.discarded, program: judged.program) otherwise (fault) 'faulted'
 			panic("fuzz: seed {seed}: {fault.message()}")
 		end 'faulted'
-		try lintFixFault(options, program: judged.program, beside: BesideProgram.discarded, first: outcome, libraries: libraries) otherwise (fault) 'unfixed'
+		try lintFixFault(options, program: judged.program, beside: BesideProgram.discarded, first: outcome, libraries: libraries, tally: tally) otherwise (fault) 'unfixed'
 			panic("fuzz: seed {seed}: {fault.message()}")
 		end 'unfixed'
-		let written = judged.program.onlyText()
-		let fixed = lintFixed(written, libraries: libraries, given: options.base).fileAt(0).text.clone()
+		let written = mainText(judged.program)
+		let fixed = lintFixed(judged.program, libraries: libraries, given: options.base).fileAt(0).text.clone()
 		if statementLines(fixed) >= statementLines(written) then panic("fuzz: the fix deletes no statement of the program of seed {seed}")
 	end 'seeds'
+	if tally.takenStatements == 0 or tally.takenDeclarations == 0 then panic("fuzz: the fixes of the seeds took {tally.takenStatements} statements and {tally.takenDeclarations} declarations out")
 	removeKept(options.record)
 	process.ended()
 end 'the fix of a program of discarded results deletes statements of it and leaves what it does'

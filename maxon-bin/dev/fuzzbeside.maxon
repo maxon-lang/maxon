@@ -103,7 +103,8 @@ enum BesideProgram
 		end 'program'
 	end 'untries'
 
-	// fixedByLint is whether what `lint --fix` leaves of it is held to it (lintFixFault).
+	// fixedByLint is whether what `lint --fix` leaves of it is held to it (lintFixFault). What it is asked is what the fix
+	// leaves, so a run with --native builds no executable of it.
 	function fixedByLint() returns bool
 		return match self 'program'
 			emptied or
@@ -119,23 +120,6 @@ enum BesideProgram
 			discarded gives true
 		end 'program'
 	end 'fixedByLint'
-
-	// buildsNative is whether a run with --native builds an executable of it.
-	function buildsNative() returns bool
-		return match self 'program'
-			emptied or
-			parted or
-			givenBack or
-			switched or
-			expressed or
-			words or
-			narrowed or
-			traded or
-			made or
-			lawful gives true
-			discarded gives false
-		end 'program'
-	end 'buildsNative'
 end 'BesideProgram'
 
 // FormJudge is who judges a program that a seed has beside its main one: the judge of its lane, which knows its form, or judgeBeside.
@@ -168,8 +152,8 @@ function withLintFixed(programs FormPrograms, given driver.Options) returns Form
 	for held in programs 'programs'
 		let beside = try held.judge.beside() otherwise continue 'programs'
 		if not beside.fixedByLint() then continue 'programs'
-		let outcome = lintFixed(held.program.onlyText(), libraries: driver.noFixLibraries(), given: given)
-		all.push(FormProgram.fixed(beside, program: dev.fuzz.GeneratedProgram.oneFile(outcome.fileAt(0).text.clone())))
+		let outcome = lintFixed(held.program, libraries: driver.noFixLibraries(), given: given)
+		all.push(FormProgram.fixed(beside, program: fixedFiles(held.program, outcome: outcome)))
 	end 'programs'
 	return all
 end 'withLintFixed'
@@ -178,14 +162,16 @@ end 'withLintFixed'
 function besideKept(lane FuzzLane) returns String
 	var kept = ast.StringList.create(0)
 	for beside in BesideProgram.allCases 'programs'
-		if beside.lane() == lane then kept.push("the program {beside.told()} as seed<N>{beside.rawValue}.maxon")
+		if beside.lane() != lane then continue 'programs'
+		kept.push("the program {beside.told()} as seed<N>{beside.rawValue}.maxon")
+		if beside.fixedByLint() then kept.push("what `lint --fix` leaves of that one as seed<N>{beside.rawValue}{fixedMark}.maxon")
 	end 'programs'
-	return ", and beside it, where the seed has one, {kept.joined(separator: ", ")}"
+	return ", and beside it, where the seed has one, {kept.joined(separator: ", ")}, a program of several files as a directory of its name without .maxon"
 end 'besideKept'
 
-// besideRunFault throws why the run of a program beside a seed's main one fails the run.
-function besideRunFault(outcome GeneratedRun, beside BesideProgram) throws driver.RunFault
-	try writtenRunFault(outcome, judged: outcome.oracleFailures, claims: true, refusal: "the checker refuses it", written: "a program {beside.told()}", endsInPanic: beside.endsInPanic())
+// besideRunFault throws why the run of program, which stands beside a seed's main one, fails the run.
+function besideRunFault(outcome GeneratedRun, beside BesideProgram, program dev.fuzz.GeneratedProgram) throws driver.RunFault
+	try writtenRunFault(outcome, judged: outcome.oracleFailures, claims: true, refusal: "the checker refuses it", written: "a program {beside.told()}", endsInPanic: beside.endsInPanic() or program.panics)
 end 'besideRunFault'
 
 // judgedBeside checks and runs a program that stands beside a seed's main one, under the name it is kept as.
@@ -193,22 +179,35 @@ function judgedBeside(options FuzzOptions, consumes program dev.fuzz.GeneratedPr
 	return untriedProgram(options, program: program, stem: "{recordedStem}{beside.rawValue}", libraries: libraries, runs: true, untries: beside.untries())
 end 'judgedBeside'
 
-// lintFixed is what `lint --fix` leaves of source, made as of a user's program, so that the lint judges and repairs the program
-// and no module of the library.
-function lintFixed(source String, libraries driver.FixLibraries, given driver.Options) returns driver.FixOutcome
-	return fixedOutcome(source, libraries: libraries, only: driver.FixSelection.all, tier: diag.CodeTier.lint, inLibrary: false, given: given)
+// lintFixed is what `lint --fix` leaves of program, made as of a user's program, so that the lint judges and repairs the
+// program and no module of the library.
+function lintFixed(program dev.fuzz.GeneratedProgram, libraries driver.FixLibraries, given driver.Options) returns driver.FixOutcome
+	return fixedOutcome(program, libraries: libraries, only: driver.FixSelection.all, tier: diag.CodeTier.lint, inLibrary: false, given: given)
 end 'lintFixed'
 
-// lintFixFault throws why what `lint --fix` leaves of a program beside a seed's main one, whose run first is, fails the run.
-function lintFixFault(options FuzzOptions, program dev.fuzz.GeneratedProgram, beside BesideProgram, first GeneratedRun, libraries driver.FixLibraries) throws driver.RunFault
-	let outcome = lintFixed(program.onlyText(), libraries: libraries, given: options.base)
+// fixedFiles is program with each of its files as outcome, what fixing it came to, left it.
+function fixedFiles(program dev.fuzz.GeneratedProgram, outcome driver.FixOutcome) returns dev.fuzz.GeneratedProgram
+	var files = dev.fuzz.GeneratedFileList.create(0)
+	for (at, file) in program.files.enumerated() 'files'
+		files.push(dev.fuzz.GeneratedFile.make(file.path.clone(), text: outcome.fileAt(at as Count).text.clone()))
+	end 'files'
+	return dev.fuzz.GeneratedProgram.told(files, panics: program.panics, reports: program.reports)
+end 'fixedFiles'
+
+// lintFixFault throws why what `lint --fix` leaves of a program beside a seed's main one, whose run first is, fails the run,
+// and counts in tally what the fix took out. A program that is written with nothing that the lint cannot repair has to be
+// left with no result that it says a statement discards.
+function lintFixFault(options FuzzOptions, program dev.fuzz.GeneratedProgram, beside BesideProgram, first GeneratedRun, libraries driver.FixLibraries, mutates tally FuzzTally) throws driver.RunFault
+	let outcome = lintFixed(program, libraries: libraries, given: options.base)
 	if outcome.said != "" then throw driver.RunFault.failed("`lint --fix` does not end: {outcome.said}")
-	try fixedFault(options, fixed: dev.fuzz.GeneratedProgram.oneFile(outcome.fileAt(0).text.clone()), beside: beside, first: first)
+	tally.countTakenOut(outcome.takenOut)
+	try fixedFault(options, fixed: fixedFiles(program, outcome: outcome), beside: beside, first: first)
+	if not program.reports and outcome.keepsFinding(diag.errDiscardedPureResult) then throw driver.RunFault.failed("`lint --fix` leaves a discarded pure result in a program written with none that it cannot repair")
 end 'lintFixFault'
 
 // fixedFault throws why fixed, which `lint --fix` left of a program whose run first is, fails the run: it has to be accepted,
 // and to end as that run did. It is recorded under a name of its own before it is checked.
-function fixedFault(options FuzzOptions, consumes fixed dev.fuzz.GeneratedProgram, beside BesideProgram, first GeneratedRun) throws driver.RunFault
+function fixedFault(options FuzzOptions, fixed dev.fuzz.GeneratedProgram, beside BesideProgram, first GeneratedRun) throws driver.RunFault
 	let after = runRecorded(options, program: fixed, stem: "{recordedStem}{beside.rawValue}{fixedMark}", everySchedule: false, runs: true)
 	if after.rejected then throw driver.RunFault.failed("the checker refuses what `lint --fix` leaves: {after.rejectedText}")
 	if after.timedOut or not sameEnding(first, other: after) 'other'
@@ -216,7 +215,7 @@ function fixedFault(options FuzzOptions, consumes fixed dev.fuzz.GeneratedProgra
 		if after.timedOut then how = "it runs out of steps"
 		throw driver.RunFault.failed("what `lint --fix` leaves ends otherwise than the program: {how}")
 	end 'other'
-	try besideRunFault(after, beside: beside)
+	try besideRunFault(after, beside: beside, program: fixed)
 end 'fixedFault'
 
 // judgeBesides judges the programs that stand beside a seed's main one and are judged by no lane, whatever the main one came to,
@@ -234,17 +233,17 @@ function judgeBeside(mutates options FuzzOptions, seed Count, program dev.fuzz.G
 	options.interpreter.judgesBeside()
 	let judged = judgedBeside(options, program: program.clone(), beside: beside, libraries: libraries)
 	let outcome = judged.outcome
-	try besideRunFault(outcome, beside: beside) otherwise (fault) 'refused'
+	try besideRunFault(outcome, beside: beside, program: judged.program) otherwise (fault) 'refused'
 		fail(tally, options: options, seed: seed, message: "a program {beside.told()}: {fault.message()}")
 		return
 	end 'refused'
 	if beside.fixedByLint() 'fixed'
-		try lintFixFault(options, program: judged.program, beside: beside, first: outcome, libraries: libraries) otherwise (fault) 'unfixed'
+		try lintFixFault(options, program: judged.program, beside: beside, first: outcome, libraries: libraries, tally: tally) otherwise (fault) 'unfixed'
 			fail(tally, options: options, seed: seed, message: "a program {beside.told()}: {fault.message()}")
 			return
 		end 'unfixed'
 	end 'fixed'
-	if not options.native or not beside.buildsNative() then return
+	if not options.native or beside.fixedByLint() then return
 	let check = try compareNative(shared, program: judged.program, lane: options.lane, outcome: outcome, pins: options.pins, twin: options.debugTwin, tally: tally, moves: options.movesOf(seed))
 	if check.mismatch != "" then fail(tally, options: options, seed: seed, message: "a program {beside.told()}: the executable and the interpreter differ: {check.mismatch}")
 end 'judgeBeside'
