@@ -79,6 +79,9 @@ typealias SpecIndex = Map with String, Count
 
 typealias Keys = Set with String
 
+// Sizes are numbers of bytes.
+typealias Sizes = Array with FullRangeInt
+
 // Calls are the keys of the specs that the functions of each spec call, by its key.
 typealias Calls = Map with String, StringArray
 
@@ -134,6 +137,10 @@ let recordLoad = "cacheLoad"
 
 let recordLoadAt = "cacheLoadAt"
 
+// unionLoadAtSuffix ends the name of the function that loads a union of a fixed size from a place of the entry, after the
+// name of its load from the stream.
+let unionLoadAtSuffix = "At"
+
 // ReadPlace is where a load reads a value: from the reader's stream, or offset bytes after the place that the local at
 // holds, where the reader found room for values of a fixed size.
 union ReadPlace
@@ -152,11 +159,27 @@ union ReadPlace
 	function recordCall() returns String
 		return match self 'place'
 			stream gives "{recordLoad}(r)"
-			at(offset) gives "{recordLoadAt}(r, at: at)" if offset == 0 else "{recordLoadAt}(r, at: try at + {offset} otherwise panic(\"cache: a place past memory\"))"
+			at(_) gives "{recordLoadAt}(r, {self.placeArgument()})"
 		end 'place'
 	end 'recordCall'
 
-	// isAt is whether the place is one of a fixed size record's, which its `{recordLoadAt}` loads.
+	// placeArgument is the argument that gives this place to a load of a whole value at a place of its own.
+	function placeArgument() returns String
+		return match self 'place'
+			stream panic("cache: a load at a place of a value read from the stream")
+			at(offset) gives "at: at" if offset == 0 else "at: try at + {offset} otherwise panic(\"cache: a place past memory\")"
+		end 'place'
+	end 'placeArgument'
+
+	// after is the place size bytes on from this one.
+	function after(size FullRangeInt) returns ReadPlace
+		return match self 'place'
+			stream panic("cache: a place after one of the stream")
+			at(offset) gives ReadPlace.at(try offset + size otherwise panic("cache: a value past a word"))
+		end 'place'
+	end 'after'
+
+	// isAt is whether the place is one of a value of a fixed size, whose load takes it.
 	function isAt() returns bool
 		return match self 'place'
 			stream gives false
@@ -193,7 +216,8 @@ type Gen
 	var specs as Specs
 	var specAt as SpecIndex
 	var exported as Keys
-	var exportedAt as Keys
+	// loadedAt are the specs whose load at a place something calls.
+	var loadedAt as Keys
 	// specOnly are the functions, by module and name, that only the spec that writes them calls, so no other file reads them
 	// where the spec's own functions are read.
 	var specOnly as Keys
@@ -220,7 +244,7 @@ type Gen
 	var digesting as bool
 
 	static function make(consumes w World, consumes table Table, consumes outside output.Outside) returns Gen
-		return Gen{w: w, types: RTypes.create(0), specs: Specs.create(0), specAt: SpecIndex.create(), exported: Keys.create(), exportedAt: Keys.create(), specOnly: Keys.create(), loaded: Keys.create(), outside: outside, errs: StringArray.create(0), table: table, only: OnlyRows.create(), low: SpecIndex.create(), keyTypes: SpecIndex.create(), writing: "", placed: Keys.create(), calls: Calls.create(), rooted: RootedSpecs.create(0), spokenOf: Keys.create(), digesting: false}
+		return Gen{w: w, types: RTypes.create(0), specs: Specs.create(0), specAt: SpecIndex.create(), exported: Keys.create(), loadedAt: Keys.create(), specOnly: Keys.create(), loaded: Keys.create(), outside: outside, errs: StringArray.create(0), table: table, only: OnlyRows.create(), low: SpecIndex.create(), keyTypes: SpecIndex.create(), writing: "", placed: Keys.create(), calls: Calls.create(), rooted: RootedSpecs.create(0), spokenOf: Keys.create(), digesting: false}
 	end 'make'
 
 	function ty(t Count) returns RType
@@ -490,7 +514,7 @@ type Gen
 				continue 'names'
 			end 'whole'
 			for member in members 'members'
-				if member == recordLoadAt and not exportedAt.contains(key) then continue 'members'
+				if member == recordLoadAt and not loadedAt.contains(key) then continue 'members'
 				outside.add(path, name: output.memberName(name, member: member))
 			end 'members'
 		end 'names'
@@ -716,11 +740,11 @@ type Gen
 			flag gives from.call("flag")
 			enum(_, width) gives enumLoad(render(t, home: home), word: from.call("word{8 * width}"))
 			record gives recordLoadExpr(t, home: home, from: from)
+			union gives unionLoadExpr(t, home: home, from: from)
 			text gives from.streamed("r.text()")
 			bytes gives from.streamed("r.run()")
 			frozen(elem) gives from.streamed("freeze({loadExpr(elem, home: home, from: ReadPlace.stream)})")
 			array or
-			union or
 			intMap or
 			stringMap gives from.streamed("{claimLoad(t, from: home).with("load")}(r)")
 		end 'kind'
@@ -730,12 +754,20 @@ type Gen
 	function recordLoadExpr(mutates self, t Count, home String, from ReadPlace) returns String
 		_ = claim(t, from: home, kind: SpecKind.store)
 		if from.isAt() 'at'
-			exportedAt.insert(keyOf(t, from: home, kind: SpecKind.store))
+			loadedAt.insert(keyOf(t, from: home, kind: SpecKind.store))
 		end 'at' else 'stream'
 			loaded.insert(keyOf(t, from: home, kind: SpecKind.store))
 		end 'stream'
 		return "{render(t, home: home)}.{from.recordCall()}"
 	end 'recordLoadExpr'
+
+	// unionLoadExpr loads the union t by the load its store's spec writes.
+	function unionLoadExpr(mutates self, t Count, home String, from ReadPlace) returns String
+		if not from.isAt() then return "{claimLoad(t, from: home).with("load")}(r)"
+		let called = claim(t, from: home, kind: SpecKind.store)
+		loadedAt.insert(keyOf(t, from: home, kind: SpecKind.store))
+		return "{called.with("load")}{unionLoadAtSuffix}(r, {from.placeArgument()})"
+	end 'unionLoadExpr'
 
 	// claimLoad is how module from calls the functions of the store spec of t, whose load it calls.
 	function claimLoad(mutates self, t Count, from String) returns Called
@@ -750,43 +782,105 @@ type Gen
 		return specKey(h, name: mangle(t, home: h), kind: kind)
 	end 'keyOf'
 
-	// fixedSize is the bytes a stored value of t takes place every value of its type takes the same: a scalar's, a
-	// flag's and an enum's, and a record's whose every field is stored and of a fixed size; a miss otherwise. An array
-	// of such values is stored as its count and the values one after another, which its load reads as one block, each
-	// value at its place.
-	function fixedSize(mutates self, t Count) returns FullRangeInt throws Miss
+	// fixedSize is the bytes a stored value of t takes where every value of its type takes the same: a scalar's, a
+	// flag's and an enum's, a record's whose every field is stored and of a fixed size, and a union's whose every case's
+	// payload is of fixed size, which is its tag and its largest payload; a miss otherwise. holding names the records and
+	// unions whose size is being counted around t: one that holds a value of itself has values of any size. An array of
+	// values of a fixed size is stored as its count and the values one after another, which its load reads as one block,
+	// each value at its place.
+	function fixedSize(mutates self, t Count, mutates holding StringArray) returns FullRangeInt throws Miss
 		let rt = ty(t)
 		return match rt 'kind'
 			scalar(s) gives s.width as FullRangeInt
 			enum(_, width) gives width as FullRangeInt
 			flag gives 1 as FullRangeInt
-			record(n) gives try recordSize(n)
+			record(n) gives try composedSize(n, isUnion: false, holding: holding)
+			union(n) gives try composedSize(n, isUnion: true, holding: holding)
 			text or
 			bytes or
 			array or
 			frozen or
-			union or
 			intMap or
 			stringMap throws Miss.notFound
 		end 'kind'
 	end 'fixedSize'
 
-	function recordSize(mutates self, n Named) returns FullRangeInt throws Miss
+	// composedSize is fixedSize of the record or the union n.
+	function composedSize(mutates self, n Named, isUnion bool, mutates holding StringArray) returns FullRangeInt throws Miss
+		let name = mangleNamed(n, home: n.module)
+		if holding.contains(name) then throw Miss.notFound
+		holding.push(name.clone())
+		var size = 0 as FullRangeInt
+		if isUnion 'union'
+			size = try unionSize(n, holding: holding)
+		end 'union' else 'record'
+			size = try recordSize(n, holding: holding)
+		end 'record'
+		_ = try holding.pop() otherwise panic("cache: a type whose size is counted that is not held")
+		return size
+	end 'composedSize'
+
+	function recordSize(mutates self, n Named, mutates holding StringArray) returns FullRangeInt throws Miss
 		let d = w.at(n.decl)
 		let subst = substOf(n, d: d)
 		var size = 0 as FullRangeInt
 		for f in d.fields 'fields'
 			if table.derived.contains(derivedKey(d, f: f)) then throw Miss.notFound
 			let ft = try storedType(d, f: f, subst: subst) otherwise throw Miss.notFound
-			let fs = try fixedSize(ft) otherwise throw Miss.notFound
+			let fs = try fixedSize(ft, holding: holding) otherwise throw Miss.notFound
 			size = try size + fs otherwise panic("cache: a record past a word")
 		end 'fields'
 		return size
 	end 'recordSize'
 
+	function unionSize(mutates self, n Named, mutates holding StringArray) returns FullRangeInt throws Miss
+		var largest = 0 as FullRangeInt
+		for size in try payloadSizes(n, holding: holding) 'cases'
+			if size > largest then largest = size
+		end 'cases'
+		return try largest + (tagWidth(w.at(n.decl).cases.count()) as FullRangeInt) otherwise panic("cache: a union past a word")
+	end 'unionSize'
+
+	// payloadSizes are the bytes of each case's payload of the union n, a miss where one is of no fixed size.
+	function payloadSizes(mutates self, n Named, mutates holding StringArray) returns Sizes throws Miss
+		let d = w.at(n.decl)
+		let subst = substOf(n, d: d)
+		var sizes = Sizes.create(0)
+		for c in d.cases 'cases'
+			var size = 0 as FullRangeInt
+			for p in c.payload 'payload'
+				let pt = try resolve(d.module, text: p.ty, subst: subst, place: "{d.file}:{p.line}: {d.module}.{d.name}.{c.name}.{p.name}") otherwise throw Miss.notFound
+				let ps = try fixedSize(pt, holding: holding) otherwise throw Miss.notFound
+				size = try size + ps otherwise panic("cache: a payload past a word")
+			end 'payload'
+			sizes.push(size)
+		end 'cases'
+		return sizes
+	end 'payloadSizes'
+
+	// zerosOf are the zeros that follow each case of t, the union n: what its payload takes less than the largest where the
+	// union is of a fixed size, and none where it is not.
+	function zerosOf(mutates self, t Count, n Named) returns Sizes
+		var zeros = Sizes.create(0)
+		if not hasFixedSize(t) 'variable'
+			for _ in w.at(n.decl).cases 'cases'
+				zeros.push(0)
+			end 'cases'
+			return zeros
+		end 'variable'
+		var holding = StringArray.create(0)
+		let sizes = try payloadSizes(n, holding: holding) otherwise panic("cache: a union of a fixed size with a payload of none")
+		let largest = try knownSize(t) - (tagWidth(sizes.count()) as FullRangeInt) otherwise panic("cache: a union smaller than its tag")
+		for size in sizes 'left'
+			zeros.push(try largest - size otherwise panic("cache: a payload past its union"))
+		end 'left'
+		return zeros
+	end 'zerosOf'
+
 	// hasFixedSize is whether the values of the type t all take the same number of bytes.
 	function hasFixedSize(mutates self, t Count) returns bool
-		if let _ = try fixedSize(t) 'fixed'
+		var holding = StringArray.create(0)
+		if let _ = try fixedSize(t, holding: holding) 'fixed'
 			return true
 		end 'fixed'
 		return false
@@ -794,7 +888,8 @@ type Gen
 
 	// knownSize is the fixed size of t, which the caller has found to have one.
 	function knownSize(mutates self, t Count) returns FullRangeInt
-		return try fixedSize(t) otherwise panic("cache: a size of a type whose values take no fixed size")
+		var holding = StringArray.create(0)
+		return try fixedSize(t, holding: holding) otherwise panic("cache: a size of a type whose values take no fixed size")
 	end 'knownSize'
 
 	// substOf is what the type parameters of the declaration d of n stand for.
@@ -841,8 +936,8 @@ type Gen
 			array(elem) gives arrayBody(elem, home: home, typeText: typeText, store: store, loadName: loadName, writer: writer, reader: reader)
 			intMap(elem, _) gives mapBody(elem, strings: false, home: home, typeText: typeText, store: store, loadName: loadName, writer: writer, reader: reader)
 			stringMap(elem) gives mapBody(elem, strings: true, home: home, typeText: typeText, store: store, loadName: loadName, writer: writer, reader: reader)
-			record(n) gives try recordBody(t, n: n, home: home, typeText: typeText, store: store, loads: loads, loadsAt: exportedAt.contains(key), writer: writer, reader: reader)
-			union(n) gives try unionBody(n, home: home, typeText: typeText, store: store, loadName: loadName, writer: writer, reader: reader)
+			record(n) gives try recordBody(t, n: n, home: home, typeText: typeText, store: store, loads: loads, loadsAt: loadedAt.contains(key), writer: writer, reader: reader)
+			union(n) gives try unionBody(t, n: n, home: home, typeText: typeText, store: store, load: load, loads: loads, loadsAt: loadedAt.contains(key), writer: writer, reader: reader)
 			scalar or
 			flag or
 			text or
@@ -1165,14 +1260,14 @@ type Gen
 		if loadsAt 'fixed'
 			if loads then b = "{b}\n"
 			b = "{b}\tstatic function {recordLoadAt}(r {reader}, at Count) returns {typeText}\n"
-			var offset = 0 as FullRangeInt
+			var from = ReadPlace.at(0)
 			for (i, f) in d.fields.enumerated() 'fields'
 				let ft = match try fields.get(i) otherwise panic("cache: a field with no type") 'field'
 					stored(st) gives st
 					unstored panic("cache: a derived field of a record of a fixed size")
 				end 'field'
-				b = "{b}\t\tlet {localName(f.name)} = {loadExpr(ft, home: home, from: ReadPlace.at(offset))}\n"
-				offset = try offset + knownSize(ft) otherwise panic("cache: a record past a word")
+				b = "{b}\t\tlet {localName(f.name)} = {loadExpr(ft, home: home, from: from)}\n"
+				from = from.after(knownSize(ft))
 			end 'fields'
 			b = "{b}\t\treturn {typeText}\{{initText}\}\n\tend '{recordLoadAt}'\n"
 		end 'fixed'
@@ -1204,7 +1299,9 @@ type Gen
 		return "{b}\tvar h = {tableQual}Hasher.new()\n\th.addBytes(w.finish())\n\treturn h.digest()\nend '{name}'\n"
 	end 'basisBody'
 
-	function unionBody(mutates self, n Named, home String, typeText String, store String, loadName LoadSaid, writer String, reader String) returns String throws Problem
+	// unionBody writes the store of the union t, its load where loads, and its load at a place where loadsAt. A union of a
+	// fixed size stores zeros after a case that holds less than the largest, which its load from the stream passes.
+	function unionBody(mutates self, t Count, n Named, home String, typeText String, store String, load String, loads bool, loadsAt bool, writer String, reader String) returns String throws Problem
 		let d = w.at(n.decl)
 		let subst = substOf(n, d: d)
 		// cases holds the types of every case's payload, one after another, and firsts place each case's start.
@@ -1218,7 +1315,8 @@ type Gen
 				cases.push(pt)
 			end 'payload'
 		end 'cases'
-		let tagBits = 8 * tagWidth(d.cases.count())
+		let tag = tagWidth(d.cases.count())
+		let tagBits = 8 * tag
 		// The store of each case's payload, none for a case that has none.
 		var caseStores = StringArray.create(0)
 		for (i, c) in d.cases.enumerated() 'payloads'
@@ -1230,7 +1328,14 @@ type Gen
 			end 'parts'
 			caseStores.push(stmts)
 		end 'payloads'
-		var b = "function {store}(mutates w {writer}{placesTaken(output.joined(caseStores, separator: ""), home: home)}, v {typeText})\n\tmatch v 'v'\n"
+		let zeros = zerosOf(t, n: n)
+		var padded = false
+		for left in zeros 'zeros'
+			if left > 0 then padded = true
+		end 'zeros'
+		var b = "function {store}(mutates w {writer}{placesTaken(output.joined(caseStores, separator: ""), home: home)}, v {typeText})\n"
+		if padded then b = "{b}\tlet start = w.length()\n"
+		b = "{b}\tmatch v 'v'\n"
 		for (i, c) in d.cases.enumerated() 'stores'
 			if c.payload.count() == 0 'bare'
 				b = "{b}\t\t{c.name} then w.word{tagBits}({i} as {wordType})\n"
@@ -1245,7 +1350,9 @@ type Gen
 			let places = placesArgument if (try caseStores.get(i) otherwise panic("cache: a case with no store")).contains(placesArgument) else ""
 			b = "{b}\t\t{c.name}({output.joined(names, separator: ", ")}) then {store}{output.upperFirst(c.name)}(w, {places}{output.joined(args, separator: ", ")})\n"
 		end 'stores'
-		b = "{b}\tend 'v'\nend '{store}'\n\n"
+		b = "{b}\tend 'v'\n"
+		if padded then b = "{b}\tw.fill(start, size: {knownSize(t)})\n"
+		b = "{b}end '{store}'\n\n"
 		for (i, c) in d.cases.enumerated() 'caseStores'
 			if c.payload.count() == 0 then continue 'caseStores'
 			let first = try firsts.get(i) otherwise panic("cache: a case with no payload's place")
@@ -1258,32 +1365,49 @@ type Gen
 			let stmts = (try caseStores.get(i) otherwise panic("cache: a case with no store")).clone()
 			b = "{b}function {caseStore}(mutates w {writer}{placesTaken(stmts, home: home)}, {output.joined(params, separator: ", ")})\n\tw.word{tagBits}({i} as {wordType})\n{stmts}end '{caseStore}'\n\n"
 		end 'caseStores'
-		if not loadName.isLoaded() then return storeOnly(b)
-		let load = loadName.held()
-		b = "{b}function {load}(mutates r {reader}) returns {typeText}\n\tlet tag = r.word{tagBits}()\n"
+		if not loads and not loadsAt then return storeOnly(b)
 		let cons = "{qual(n.module, home: home)}{n.name}"
-		for (i, c) in d.cases.enumerated() 'loads'
-			b = "{b}\tif tag == {i} '{c.name}'\n"
-			if c.payload.count() == 0 'bare'
-				b = "{b}\t\treturn {cons}.{c.name}\n"
-			end 'bare' else 'payload'
-				let first = try firsts.get(i) otherwise panic("cache: a case with no payload's place")
-				var args = StringArray.create(0)
-				for (j, p) in c.payload.enumerated() 'parts'
-					let pt = try cases.get(try first + j otherwise panic("cache: a part with no type")) otherwise panic("cache: a part with no type")
-					b = "{b}\t\tlet {localName(p.name)} = {loadExpr(pt, home: home, from: ReadPlace.stream)}\n"
-					if j == 0 'first'
-						args.push(localName(p.name))
-					end 'first' else 'labelled'
-						args.push("{p.name}: {localName(p.name)}")
-					end 'labelled'
-				end 'parts'
-				b = "{b}\t\treturn {cons}.{c.name}({output.joined(args, separator: ", ")})\n"
-			end 'payload'
-			b = "{b}\tend '{c.name}'\n"
-		end 'loads'
-		return "{b}\tpanic(\"cache: a stored {n.name} has no case \{tag\}\")\nend '{load}'\n"
+		let noCase = "\tpanic(\"cache: a stored {n.name} has no case \{tag\}\")\n"
+		if loads 'stream'
+			b = "{b}function {load}(mutates r {reader}) returns {typeText}\n\tlet tag = r.word{tagBits}()\n"
+			let arms = unionArms(d, cons: cons, cases: cases, firsts: firsts, zeros: zeros, home: home, first: ReadPlace.stream)
+			b = "{b}{arms}{noCase}end '{load}'\n"
+		end 'stream'
+		if loadsAt 'atPlace'
+			if loads then b = "{b}\n"
+			b = "{b}function {load}{unionLoadAtSuffix}(r {reader}, at Count) returns {typeText}\n\tlet tag = r.word{tagBits}At(at, offset: 0)\n"
+			let arms = unionArms(d, cons: cons, cases: cases, firsts: firsts, zeros: zeros, home: home, first: ReadPlace.at(tag as FullRangeInt))
+			b = "{b}{arms}{noCase}end '{load}{unionLoadAtSuffix}'\n"
+		end 'atPlace'
+		return b
 	end 'unionBody'
+
+	// unionArms are the arms of a load of the union that d declares, one for each case, whose payload starts at first: read
+	// from the stream, which then passes the case's zeros, or at the places that follow.
+	function unionArms(mutates self, d Decl, cons String, cases TypeIDs, firsts TypeIDs, zeros Sizes, home String, first ReadPlace) returns String
+		var b = ""
+		for (i, c) in d.cases.enumerated() 'arms'
+			b = "{b}\tif tag == {i} '{c.name}'\n"
+			var args = StringArray.create(0)
+			var from = first.clone()
+			let start = try firsts.get(i) otherwise panic("cache: a case with no payload's place")
+			for (j, p) in c.payload.enumerated() 'parts'
+				let pt = try cases.get(try start + j otherwise panic("cache: a part with no type")) otherwise panic("cache: a part with no type")
+				b = "{b}\t\tlet {localName(p.name)} = {loadExpr(pt, home: home, from: from)}\n"
+				if from.isAt() then from = from.after(knownSize(pt))
+				if j == 0 'first'
+					args.push(localName(p.name))
+				end 'first' else 'labelled'
+					args.push("{p.name}: {localName(p.name)}")
+				end 'labelled'
+			end 'parts'
+			let skipped = try zeros.get(i) otherwise panic("cache: a case with no zeros")
+			if skipped > 0 and not from.isAt() then b = "{b}\t\tr.skip({skipped})\n"
+			let payload = "({output.joined(args, separator: ", ")})" if c.payload.count() > 0 else ""
+			b = "{b}\t\treturn {cons}.{c.name}{payload}\n\tend '{c.name}'\n"
+		end 'arms'
+		return b
+	end 'unionArms'
 end 'Gen'
 
 // placesName is the local by which a generated store holds the places of the module whose state it writes, of placesType, and

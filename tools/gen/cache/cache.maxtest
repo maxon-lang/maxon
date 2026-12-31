@@ -536,3 +536,50 @@ test 'a file that the generator wrote and no row names any more is refused by na
 	_ = Directory.removeTree(root, waitForBusy: Directory.afterRunWait)
 	Expect.equal(said, expected: "maxon-bin/ast/own_gen.maxon: tools/gen/cache wrote this file, and no row of {tablePath} names it any more: delete it")
 end 'a file that the generator wrote and no row names any more is refused by name'
+
+// unionSource is a union of an empty case and an int case, one whose cases' payloads differ in size, one that holds a String,
+// and a record that holds each, which the lists of a record hold and the record holds too.
+let unionSource = "union Empty\n\tnone\n\tsome(at Count)\nend 'Empty'\ntype Pair\n\tvar x as Count\n\tvar y as Count\nend 'Pair'\nunion Sized\n\tsmall(a Byte)\n\tlarge(pair Pair)\nend 'Sized'\nunion Named\n\tunnamed\n\tnamed(name String)\nend 'Named'\ntype HoldsEmpty\n\tvar held as Empty\nend 'HoldsEmpty'\ntype HoldsSized\n\tvar held as Sized\nend 'HoldsSized'\ntype HoldsNamed\n\tvar held as Named\nend 'HoldsNamed'\ntype Root\n\tvar empties as Array with HoldsEmpty\n\tvar sizeds as Array with HoldsSized\n\tvar nameds as Array with HoldsNamed\n\tvar empty as Empty\n\tvar sized as Sized\nend 'Root'"
+
+test 'a union of payloads of fixed size is stored as its tag and largest payload, with zeros after a case that holds less'
+	let got = generated(unionSource, roots: "Root")
+	Expect.contains(got, needle: "function storeEmpty(mutates w table.CacheWriter, v Empty)\n\tlet start = w.length()\n\tmatch v 'v'\n\t\tnone then w.word8(0 as Word64)\n\t\tsome(p0) then storeEmptySome(w, p0: p0)\n\tend 'v'\n\tw.fill(start, size: 9)\nend 'storeEmpty'")
+	Expect.contains(got, needle: "function storeSized(mutates w table.CacheWriter, v Sized)\n\tlet start = w.length()\n")
+	Expect.contains(got, needle: "\tw.fill(start, size: 17)\nend 'storeSized'")
+	// A load from the stream passes the zeros of the case it read, and none for the largest.
+	Expect.contains(got, needle: "function loadEmpty(mutates r table.CacheReader) returns Empty\n\tlet tag = r.word8()\n\tif tag == 0 'none'\n\t\tr.skip(8)\n\t\treturn Empty.none\n\tend 'none'\n\tif tag == 1 'some'\n\t\tlet theAt = r.word64() as Count\n\t\treturn Empty.some(theAt)\n\tend 'some'\n\tpanic(\"cache: a stored Empty has no case \{tag\}\")\nend 'loadEmpty'")
+	Expect.contains(got, needle: "\tif tag == 0 'small'\n\t\tlet theA = try (r.word8() as Byte) otherwise panic(\"cache: a stored Byte is out of its range\")\n\t\tr.skip(15)\n\t\treturn Sized.small(theA)\n\tend 'small'\n\tif tag == 1 'large'\n\t\tlet thePair = Pair.cacheLoad(r)\n\t\treturn Sized.large(thePair)\n")
+	// A load at a place reads each case's payload after the tag, checked as the load from the stream checks it.
+	Expect.contains(got, needle: "function loadEmptyAt(r table.CacheReader, at Count) returns Empty\n\tlet tag = r.word8At(at, offset: 0)\n\tif tag == 0 'none'\n\t\treturn Empty.none\n\tend 'none'\n\tif tag == 1 'some'\n\t\tlet theAt = r.word64At(at, offset: 1) as Count\n\t\treturn Empty.some(theAt)\n\tend 'some'\n\tpanic(\"cache: a stored Empty has no case \{tag\}\")\nend 'loadEmptyAt'")
+	Expect.contains(got, needle: "\t\tlet theA = try (r.word8At(at, offset: 1) as Byte) otherwise panic(\"cache: a stored Byte is out of its range\")\n\t\treturn Sized.small(theA)\n")
+	Expect.contains(got, needle: "\t\tlet thePair = Pair.cacheLoadAt(r, at: try at + 1 otherwise panic(\"cache: a place past memory\"))\n\t\treturn Sized.large(thePair)\n")
+end 'a union of payloads of fixed size is stored as its tag and largest payload, with zeros after a case that holds less'
+
+test 'a record that holds a union of a fixed size is of a fixed size, and one that holds a String in a union is not'
+	let got = generated(unionSource, roots: "Root")
+	Expect.contains(got, needle: "static function cacheLoadAt(r table.CacheReader, at Count) returns HoldsEmpty\n\t\tlet theHeld = loadEmptyAt(r, at: at)\n")
+	Expect.contains(got, needle: "static function cacheLoadAt(r table.CacheReader, at Count) returns HoldsSized\n\t\tlet theHeld = loadSizedAt(r, at: at)\n")
+	Expect.contains(got, needle: "\tlet first = r.block(9, count: n)\n")
+	Expect.contains(got, needle: "\tlet first = r.block(17, count: n)\n")
+	Expect.contains(got, needle: "static function cacheLoad(mutates r table.CacheReader) returns HoldsNamed\n\t\tlet theHeld = loadNamed(r)\n")
+	Expect.contains(got, needle: "\t\ta.push(HoldsNamed.cacheLoad(r))\n")
+	Expect.contains(got, needle: "function storeNamed(mutates w table.CacheWriter, v Named)\n\tmatch v 'v'\n\t\tunnamed then w.word8(0 as Word64)\n\t\tnamed(p0) then storeNamedNamed(w, p0: p0)\n\tend 'v'\nend 'storeNamed'")
+	Expect.contains(got, needle: "\tif tag == 0 'unnamed'\n\t\treturn Named.unnamed\n")
+	for absent in ["function loadNamedAt(", "returns HoldsNamed\n\t\tlet theHeld = loadNamedAt"] 'absent'
+		if got.contains(absent) then panic("a union that holds a String is loaded at a place ({absent}): {got}")
+	end 'absent'
+end 'a record that holds a union of a fixed size is of a fixed size, and one that holds a String in a union is not'
+
+test 'a union of empty cases is its tag, one of a union of a fixed size is of one, and a type that holds itself is of none'
+	let src = "union Flat\n\tone\n\ttwo\nend 'Flat'\nunion Around\n\tbare\n\twrap(flat Flat, at Count)\nend 'Around'\nunion Chain\n\tlast\n\tlink(node Node)\nend 'Chain'\ntype Node\n\tvar next as Chain\nend 'Node'\ntype Root\n\tvar flats as Array with Flat\n\tvar arounds as Array with Around\n\tvar nodes as Array with Node\nend 'Root'"
+	let got = generated(src, roots: "Root")
+	Expect.contains(got, needle: "\tlet first = r.block(1, count: n)\n")
+	Expect.contains(got, needle: "function storeFlat(mutates w table.CacheWriter, v Flat)\n\tmatch v 'v'\n")
+	Expect.contains(got, needle: "function loadFlatAt(r table.CacheReader, at Count) returns Flat\n\tlet tag = r.word8At(at, offset: 0)\n")
+	Expect.contains(got, needle: "\tw.fill(start, size: 10)\nend 'storeAround'")
+	Expect.contains(got, needle: "\t\tlet theFlat = loadFlatAt(r, at: try at + 1 otherwise panic(\"cache: a place past memory\"))\n\t\tlet theAt = r.word64At(at, offset: 2) as Count\n")
+	Expect.contains(got, needle: "\t\ta.push(Node.cacheLoad(r))\n")
+	for absent in ["w.fill(start, size: 1)", "function loadChainAt("] 'absent'
+		if got.contains(absent) then panic("the store or the load of {absent} is written: {got}")
+	end 'absent'
+end 'a union of empty cases is its tag, one of a union of a fixed size is of one, and a type that holds itself is of none'

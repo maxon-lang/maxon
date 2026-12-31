@@ -89,6 +89,22 @@ export type CacheWriter
 		bytes.append(value.clone())
 	end 'run'
 
+	// length is the bytes of the values laid out.
+	export function length() returns Count
+		return bytes.count()
+	end 'length'
+
+	// fill lays out zeros until the values from the byte start on take size bytes: a value of a fixed size takes them whatever
+	// it holds, and the bytes of an entry follow from its values alone.
+	export function fill(mutates self, start Count, size Count)
+		if not keeps then return
+		let finish = try start + size otherwise panic("table: a stored value past memory")
+		if bytes.count() > finish then panic("table: a stored value past its size of {size} bytes")
+		while bytes.count() < finish 'zeros'
+			bytes.push(0)
+		end 'zeros'
+	end 'fill'
+
 	// finish is the entry's bytes: the table of strings, each its length and its bytes, then the values.
 	export function finish(consumes self) returns ByteArray
 		var out = ByteWriter.new()
@@ -135,24 +151,26 @@ export type CacheReader
 	export function block(mutates self, size Count, count Count) returns Count
 		let first = at
 		let bytes = try size * count otherwise 0
-		if broken or self.left() < bytes or (count > 0 and bytes == 0) 'short'
-			broken = true
-			return first
-		end 'short'
-		at = try at + bytes otherwise panic("table: a read past memory")
+		if count > 0 and bytes == 0 then broken = true
+		self.skip(bytes)
 		return first
 	end 'block'
 
-	// bytes reads count bytes, as one copy.
-	export function bytes(mutates self, count Count) returns ByteArray
+	// skip moves the reader past count bytes; fewer left make it broken, which moves it no further.
+	export function skip(mutates self, count Count)
 		if broken or self.left() < count 'short'
 			broken = true
-			return ByteArray.create(0)
+			return
 		end 'short'
-		let finish = try at + count otherwise panic("table: a read past memory")
-		let value = source.sliceBytes(at, endPos: finish)
-		at = finish
-		return value.toByteArray()
+		at = try at + count otherwise panic("table: a read past memory")
+	end 'skip'
+
+	// bytes reads count bytes, as one copy.
+	export function bytes(mutates self, count Count) returns ByteArray
+		let start = at
+		self.skip(count)
+		if broken then return ByteArray.create(0)
+		return source.sliceBytes(start, endPos: at).toByteArray()
 	end 'bytes'
 
 	// word8At to word64At read the word of their width offset bytes after the place of a block, the first byte the lowest;

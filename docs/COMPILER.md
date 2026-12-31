@@ -4484,10 +4484,13 @@ or changes a record without naming the store's layout. None of the four makes a 
   keep before it trims, delivers, exits or answers (the task `kept`). A compile that is done again (below) keeps none that it knows of,
   since a module whose entry the order found has a key made of the digests it predicted; the compile done again keeps them. Its values are stored by the functions `tools/gen/cache` generates from
   the types' own declarations (`cache_gen.maxon`, over `table.CacheWriter` and `CacheReader`: each integer in the bytes its
-  range takes, a string as its place in the entry's table of strings, a map as its slots' states, its counts and its occupied
-  entries; an array, or a map's entries, of values that each take the same bytes (integers, flags, enums and records of only
-  those) is one block that its load finds room for once and reads each value of at its place, `cacheLoadAt`, every field
-  still checked against its type's range, into an array made with room for them all),
+  range takes, a string as its place in the entry's table of strings, a union as its case's tag and that case's payload, a map
+  as its count and its entries in the order of its keys. A value takes the same bytes as every other of its type where the
+  type is an integer, a flag, an enum, a record of only such types, or a union whose every case's payload is of only such
+  types, which is its tag and the largest payload, zeros filling what a case leaves; an array, or an integer-keyed map's
+  entries, of such values is one block that its load finds room for once and reads each value of at its place, `cacheLoadAt`
+  for a record and `load<Union>At` for a union, every field and tag still checked against its type, into an array or a map
+  made with room for them all),
   and loaded as the same frozen values the stages publish. **A state holds no place that an edit of another module's body moves** (`ast.HeldPlaces`):
   of another module it names a function or a nominal type that a stage before the bodies made, and a brand of a declaration or one that
   such a stage composed, and it holds no node and no offset of another module: an entry made from another (an instance, a send stub, an

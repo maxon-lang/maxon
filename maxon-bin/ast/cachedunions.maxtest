@@ -1,0 +1,181 @@
+// The stored form of a union: of one of a fixed size, the same bytes whatever its case, each loading as it was stored from the
+// stream and at a place; of one that holds a String, the bytes of its case; and a damaged tag or payload refused.
+
+let storingModule = 2 as diag.ModuleID
+
+// countUnionBytes is the stored size of a union whose largest payload is a count, and boundCallBytes that of a BoundCall,
+// two handles and such a union.
+let countUnionBytes = 9 as Count
+
+let boundCallBytes = 25 as Count
+
+// followingWord follows the values a test stores, which it reads where each load ended where its value does.
+let followingWord = 77 as Word64
+
+let damagedTagOption = "loads-a-damaged-tag"
+
+let damagedTagAtPlaceOption = "loads-a-damaged-tag-at-a-place"
+
+let damagedPayloadOption = "loads-a-damaged-payload"
+
+function storedUnions(consumes w table.CacheWriter) returns table.CacheReader
+	return table.CacheReader.of(String.from(w.finish()))
+end 'storedUnions'
+
+// refusesCountSource holds a second run of the test executable, given option, which loads a stored CountSource of the tag
+// and the local's word, to a panic that says expected.
+function refusesCountSource(option String, tag Word64, local Word64, expected String)
+	if table.startedWith(option) 'child'
+		var w = table.CacheWriter.new()
+		w.word8(tag)
+		w.word32(local)
+		w.word32(0)
+		var r = storedUnions(w)
+		_ = loadCountSource(r)
+		return
+	end 'child'
+	table.expectPanicOfSecondRun(option, expected: expected)
+end 'refusesCountSource'
+
+function saidOfSource(source CountSource) returns String
+	return match source 'source'
+		stated(count) gives "stated {count}"
+		receiver(local) gives "receiver {local}"
+		parameter(local) gives "parameter {local}"
+	end 'source'
+end 'saidOfSource'
+
+function saidOfSize(size DataSize) returns String
+	return match size 'size'
+		counted(bytes) gives "counted {bytes}"
+		uncounted gives "uncounted"
+	end 'size'
+end 'saidOfSize'
+
+function saidOfRole(role BoundRole) returns String
+	return match role 'role'
+		call gives "call"
+		boxed gives "boxed"
+		given(place) gives "given {place}"
+	end 'role'
+end 'saidOfRole'
+
+function saidOfStart(part StartPart) returns String
+	return match part 'part'
+		param(name) gives "param {name}"
+		subject gives "subject"
+		read(text) gives "read {text}"
+		temporary gives "temporary"
+	end 'part'
+end 'saidOfStart'
+
+test 'each case of a union of a fixed size takes the same bytes, and loads from the stream as it was stored'
+	var w = table.CacheWriter.new()
+	var held = HeldPlaces.untyped(storingModule)
+	storeCountSource(w, held: held, v: CountSource.stated(5))
+	storeCountSource(w, held: held, v: CountSource.receiver(3))
+	storeCountSource(w, held: held, v: CountSource.parameter(4))
+	storeDataSize(w, v: DataSize.counted(12))
+	storeDataSize(w, v: DataSize.uncounted)
+	Expect.equal(w.length(), expected: 5 * countUnionBytes)
+	w.word64(followingWord)
+	var r = storedUnions(w)
+	Expect.equal(saidOfSource(loadCountSource(r)), expected: "stated 5")
+	Expect.equal(saidOfSource(loadCountSource(r)), expected: "receiver 3")
+	Expect.equal(saidOfSource(loadCountSource(r)), expected: "parameter 4")
+	Expect.equal(saidOfSize(loadDataSize(r)), expected: "counted 12")
+	Expect.equal(saidOfSize(loadDataSize(r)), expected: "uncounted")
+	Expect.equal(r.word64(), expected: followingWord)
+	Expect.isTrue(r.atEnd())
+	Expect.isFalse(r.broken)
+end 'each case of a union of a fixed size takes the same bytes, and loads from the stream as it was stored'
+
+test 'the bytes that a case leaves of its union are zeros'
+	var w = table.CacheWriter.new()
+	var held = HeldPlaces.untyped(storingModule)
+	storeCountSource(w, held: held, v: CountSource.receiver(3))
+	storeDataSize(w, v: DataSize.uncounted)
+	var r = storedUnions(w)
+	Expect.equal(r.word8(), expected: 1 as Word64)
+	Expect.equal(r.word32(), expected: 3 as Word64)
+	Expect.equal(r.word32(), expected: 0 as Word64)
+	Expect.equal(r.word8(), expected: 1 as Word64)
+	Expect.equal(r.word64(), expected: 0 as Word64)
+	Expect.isTrue(r.atEnd())
+end 'the bytes that a case leaves of its union are zeros'
+
+test 'each case of a union loads at its place, in a list of the records that hold it'
+	var calls as Array with BoundCall
+	calls = Array.create(0)
+	calls.push(BoundCall.make(noType, requirement: 1 as FuncID, role: BoundRole.call))
+	calls.push(BoundCall.make(noType, requirement: 2 as FuncID, role: BoundRole.boxed))
+	calls.push(BoundCall.make(noType, requirement: 3 as FuncID, role: BoundRole.given(7)))
+	var givens = ParamGivens.create(0)
+	givens.push(ParamGiven.make(4, bound: BoundCall.make(noType, requirement: 5 as FuncID, role: BoundRole.given(6))))
+	var w = table.CacheWriter.new()
+	var held = HeldPlaces.untyped(storingModule)
+	storeArrayOfBoundCall(w, held: held, v: calls)
+	Expect.equal(w.length(), expected: 8 + 3 * boundCallBytes)
+	storeArrayOfParamGiven(w, held: held, v: givens)
+	var r = storedUnions(w)
+	let loaded = loadArrayOfBoundCall(r)
+	var said = ""
+	for call in loaded 'calls'
+		said = "{said}{call.requirement} {saidOfRole(call.role)}, "
+	end 'calls'
+	Expect.equal(said, expected: "1 call, 2 boxed, 3 given 7, ")
+	let given = loadArrayOfParamGiven(r)
+	Expect.equal(given.count(), expected: 1)
+	let first = try given.get(0) otherwise panic("no given")
+	Expect.equal("{first.param} {first.bound.requirement} {saidOfRole(first.bound.role)}", expected: "4 5 given 6")
+	Expect.isTrue(r.atEnd())
+	Expect.isFalse(r.broken)
+end 'each case of a union loads at its place, in a list of the records that hold it'
+
+test 'each case of a union that holds a String takes its own bytes, and loads as it was stored'
+	var w = table.CacheWriter.new()
+	storeStartPart(w, v: StartPart.param("p"))
+	storeStartPart(w, v: StartPart.subject)
+	storeStartPart(w, v: StartPart.read("q.r"))
+	storeStartPart(w, v: StartPart.temporary)
+	// A tag each, and the place of a String in the entry's table for the two that hold one.
+	Expect.equal(w.length(), expected: 12)
+	var r = storedUnions(w)
+	Expect.equal(saidOfStart(loadStartPart(r)), expected: "param p")
+	Expect.equal(saidOfStart(loadStartPart(r)), expected: "subject")
+	Expect.equal(saidOfStart(loadStartPart(r)), expected: "read q.r")
+	Expect.equal(saidOfStart(loadStartPart(r)), expected: "temporary")
+	Expect.isTrue(r.atEnd())
+	Expect.isFalse(r.broken)
+end 'each case of a union that holds a String takes its own bytes, and loads as it was stored'
+
+test 'a case cut short of its union s size makes the reader broken'
+	var w = table.CacheWriter.new()
+	w.word8(1)
+	var r = storedUnions(w)
+	Expect.equal(saidOfSize(loadDataSize(r)), expected: "uncounted")
+	Expect.isTrue(r.broken)
+end 'a case cut short of its union s size makes the reader broken'
+
+test 'a tag of no case stops a load from the stream'
+	refusesCountSource(damagedTagOption, tag: 3, local: 0, expected: "cache: a stored CountSource has no case 3")
+end 'a tag of no case stops a load from the stream'
+
+test 'a payload outside its range stops a load'
+	refusesCountSource(damagedPayloadOption, tag: 1, local: 0x80000000, expected: "cache: a stored LocalID is out of its range")
+end 'a payload outside its range stops a load'
+
+test 'a tag of no case stops a load at a place'
+	if table.startedWith(damagedTagAtPlaceOption) 'child'
+		var w = table.CacheWriter.new()
+		w.word64(1)
+		w.word64(0)
+		w.word64(1)
+		w.word8(3)
+		w.word64(0)
+		var r = storedUnions(w)
+		_ = loadArrayOfBoundCall(r)
+		return
+	end 'child'
+	table.expectPanicOfSecondRun(damagedTagAtPlaceOption, expected: "cache: a stored BoundRole has no case 3")
+end 'a tag of no case stops a load at a place'

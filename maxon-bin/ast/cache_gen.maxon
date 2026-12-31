@@ -114,8 +114,11 @@ function loadArrayOfBoundCall(mutates r table.CacheReader) returns Array with Bo
 	var a as Array with BoundCall
 	a = Array.create(0)
 	a.reserve(n)
-	for _ in 0 upto n 'items'
-		a.push(BoundCall.cacheLoad(r))
+	let first = r.block(25, count: n)
+	if r.broken then return a
+	for i in 0 upto n 'items'
+		let at = try first + i * 25 otherwise panic("cache: a place past memory")
+		a.push(BoundCall.cacheLoadAt(r, at: at))
 	end 'items'
 	return a
 end 'loadArrayOfBoundCall'
@@ -890,8 +893,11 @@ function loadArrayOfParamGiven(mutates r table.CacheReader) returns Array with P
 	var a as Array with ParamGiven
 	a = Array.create(0)
 	a.reserve(n)
-	for _ in 0 upto n 'items'
-		a.push(ParamGiven.cacheLoad(r))
+	let first = r.block(33, count: n)
+	if r.broken then return a
+	for i in 0 upto n 'items'
+		let at = try first + i * 33 otherwise panic("cache: a place past memory")
+		a.push(ParamGiven.cacheLoadAt(r, at: at))
 	end 'items'
 	return a
 end 'loadArrayOfParamGiven'
@@ -1241,20 +1247,22 @@ function storeBoundCall(mutates w table.CacheWriter, mutates held HeldPlaces, v 
 end 'storeBoundCall'
 
 extension BoundCall
-	static function cacheLoad(mutates r table.CacheReader) returns BoundCall
-		let theParam = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
-		let theRequirement = try (r.word64() as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
-		let theRole = loadBoundRole(r)
+	static function cacheLoadAt(r table.CacheReader, at Count) returns BoundCall
+		let theParam = try (r.word64At(at, offset: 0) as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		let theRequirement = try (r.word64At(at, offset: 8) as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
+		let theRole = loadBoundRoleAt(r, at: try at + 16 otherwise panic("cache: a place past memory"))
 		return BoundCall{param: theParam, requirement: theRequirement, role: theRole}
-	end 'cacheLoad'
+	end 'cacheLoadAt'
 end 'BoundCall'
 
 function storeBoundRole(mutates w table.CacheWriter, v BoundRole)
+	let start = w.length()
 	match v 'v'
 		call then w.word8(0 as Word64)
 		boxed then w.word8(1 as Word64)
 		given(p0) then storeBoundRoleGiven(w, p0: p0)
 	end 'v'
+	w.fill(start, size: 9)
 end 'storeBoundRole'
 
 function storeBoundRoleGiven(mutates w table.CacheWriter, p0 Count)
@@ -1262,23 +1270,25 @@ function storeBoundRoleGiven(mutates w table.CacheWriter, p0 Count)
 	w.word64(p0 as Word64)
 end 'storeBoundRoleGiven'
 
-function loadBoundRole(mutates r table.CacheReader) returns BoundRole
-	let tag = r.word8()
+function loadBoundRoleAt(r table.CacheReader, at Count) returns BoundRole
+	let tag = r.word8At(at, offset: 0)
 	if tag == 0 then return BoundRole.call
 	if tag == 1 then return BoundRole.boxed
 	if tag == 2 'given'
-		let thePlace = r.word64() as Count
+		let thePlace = r.word64At(at, offset: 1) as Count
 		return BoundRole.given(thePlace)
 	end 'given'
 	panic("cache: a stored BoundRole has no case {tag}")
-end 'loadBoundRole'
+end 'loadBoundRoleAt'
 
 function storeCallDepth(mutates w table.CacheWriter, mutates held HeldPlaces, v CallDepth)
+	let start = w.length()
 	match v 'v'
 		within then w.word8(0 as Word64)
 		past(p0) then storeCallDepthPast(w, held: held, p0: p0)
 		pastUnnamed then w.word8(2 as Word64)
 	end 'v'
+	w.fill(start, size: 9)
 end 'storeCallDepth'
 
 function storeCallDepthPast(mutates w table.CacheWriter, mutates held HeldPlaces, p0 FuncID)
@@ -1501,11 +1511,13 @@ extension ConstData
 end 'ConstData'
 
 function storeConstNumber(mutates w table.CacheWriter, v ConstNumber)
+	let start = w.length()
 	match v 'v'
 		noNumber then w.word8(0 as Word64)
 		rawsRefused then w.word8(1 as Word64)
 		between(p0, p1) then storeConstNumberBetween(w, p0: p0, p1: p1)
 	end 'v'
+	w.fill(start, size: 33)
 end 'storeConstNumber'
 
 function storeConstNumberBetween(mutates w table.CacheWriter, p0 I128, p1 I128)
@@ -1516,8 +1528,14 @@ end 'storeConstNumberBetween'
 
 function loadConstNumber(mutates r table.CacheReader) returns ConstNumber
 	let tag = r.word8()
-	if tag == 0 then return ConstNumber.noNumber
-	if tag == 1 then return ConstNumber.rawsRefused
+	if tag == 0 'noNumber'
+		r.skip(32)
+		return ConstNumber.noNumber
+	end 'noNumber'
+	if tag == 1 'rawsRefused'
+		r.skip(32)
+		return ConstNumber.rawsRefused
+	end 'rawsRefused'
 	if tag == 2 'between'
 		let theLow = I128.cacheLoad(r)
 		let theHigh = I128.cacheLoad(r)
@@ -1585,11 +1603,13 @@ extension ConstValue
 end 'ConstValue'
 
 function storeCountSource(mutates w table.CacheWriter, mutates held HeldPlaces, v CountSource)
+	let start = w.length()
 	match v 'v'
 		stated(p0) then storeCountSourceStated(w, p0: p0)
 		receiver(p0) then storeCountSourceReceiver(w, held: held, p0: p0)
 		parameter(p0) then storeCountSourceParameter(w, held: held, p0: p0)
 	end 'v'
+	w.fill(start, size: 9)
 end 'storeCountSource'
 
 function storeCountSourceStated(mutates w table.CacheWriter, p0 Count)
@@ -1615,20 +1635,24 @@ function loadCountSource(mutates r table.CacheReader) returns CountSource
 	end 'stated'
 	if tag == 1 'receiver'
 		let theLocal = try (r.word32() as LocalID) otherwise panic("cache: a stored LocalID is out of its range")
+		r.skip(4)
 		return CountSource.receiver(theLocal)
 	end 'receiver'
 	if tag == 2 'parameter'
 		let theLocal = try (r.word32() as LocalID) otherwise panic("cache: a stored LocalID is out of its range")
+		r.skip(4)
 		return CountSource.parameter(theLocal)
 	end 'parameter'
 	panic("cache: a stored CountSource has no case {tag}")
 end 'loadCountSource'
 
 function storeDataSize(mutates w table.CacheWriter, v DataSize)
+	let start = w.length()
 	match v 'v'
 		counted(p0) then storeDataSizeCounted(w, p0: p0)
 		uncounted then w.word8(1 as Word64)
 	end 'v'
+	w.fill(start, size: 9)
 end 'storeDataSize'
 
 function storeDataSizeCounted(mutates w table.CacheWriter, p0 Count)
@@ -1642,7 +1666,10 @@ function loadDataSize(mutates r table.CacheReader) returns DataSize
 		let theBytes = r.word64() as Count
 		return DataSize.counted(theBytes)
 	end 'counted'
-	if tag == 1 then return DataSize.uncounted
+	if tag == 1 'uncounted'
+		r.skip(8)
+		return DataSize.uncounted
+	end 'uncounted'
 	panic("cache: a stored DataSize has no case {tag}")
 end 'loadDataSize'
 
@@ -4752,11 +4779,11 @@ function storeParamGiven(mutates w table.CacheWriter, mutates held HeldPlaces, v
 end 'storeParamGiven'
 
 extension ParamGiven
-	static function cacheLoad(mutates r table.CacheReader) returns ParamGiven
-		let theParam = r.word64() as Count
-		let theBound = BoundCall.cacheLoad(r)
+	static function cacheLoadAt(r table.CacheReader, at Count) returns ParamGiven
+		let theParam = r.word64At(at, offset: 0) as Count
+		let theBound = BoundCall.cacheLoadAt(r, at: try at + 8 otherwise panic("cache: a place past memory"))
 		return ParamGiven{param: theParam, bound: theBound}
-	end 'cacheLoad'
+	end 'cacheLoadAt'
 end 'ParamGiven'
 
 function storeParamSpec(mutates w table.CacheWriter, mutates held HeldPlaces, v ParamSpec)
