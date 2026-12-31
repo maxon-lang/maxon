@@ -1,0 +1,36 @@
+let fewestCoffFunctions = 256 as Count
+
+let coffGrowthPercent = 205 as Count
+
+let allocationsPerCoffFunction = 132 as Count
+
+test 'linking live COFF functions allocates linearly'
+	let first = coffLinkAllocations(fewestCoffFunctions)
+	let second = coffLinkAllocations(2 * fewestCoffFunctions)
+	let third = coffLinkAllocations(4 * fewestCoffFunctions)
+	// Successive differences cancel the fixed cost of opening the archive and placing the part.
+	let low = try second - first otherwise panic("COFF allocations fell from {first} to {second}")
+	let high = try third - second otherwise panic("COFF allocations fell from {second} to {third}")
+	if target.product(high, b: 100) > target.product(low, b: coffGrowthPercent) then panic("COFF allocation growth exceeded {coffGrowthPercent}% of the preceding increase ({first}, {second}, {third})")
+	if high > 2 * fewestCoffFunctions * allocationsPerCoffFunction then panic("COFF allocations exceeded {allocationsPerCoffFunction} per added function ({first}, {second}, {third})")
+end 'linking live COFF functions allocates linearly'
+
+function coffLinkAllocations(functions Count) returns Count
+	var object = Crafting.start()
+	for i in 0 upto functions 'functions'
+		let section = object.copy(".text$x", selection: selectAny, leader: "f{i}", bytes: zeros(target.u32FieldBytes as Count))
+		let next = target.sum(i, b: 1)
+		if next < functions then object.refer(section, at: 0, name: "f{next}", relocationType: coffRelocationRel32)
+	end 'functions'
+	let file = archiveOfOne(object.bytes())
+	let support = craftedLink("support", objects: [definer("unused", size: 1, fill: 0)])
+	let system = SystemNameIndex.of(SystemNames.make(SystemNameParts.create(0), glibcOnly: SystemNameParts.create(0)))
+	let before = HeapStats.allocationsMade()
+	let request = PartRequest.make(["f0"], own: [openedArchive("chain", file: file)], support: support, system: system, opensLibraries: false, platform: ast.Target.windowsX64())
+	let part = try linkedPart(request) otherwise (why) 'refused'
+		panic("COFF chain refused: {partRefusalText(why)}")
+	end 'refused'
+	let made = try HeapStats.allocationsMade() - before otherwise panic("the heap's count of allocations fell")
+	if part.layout.order.count() != functions then panic("only {part.layout.order.count()} of {functions} COFF functions placed")
+	return made
+end 'coffLinkAllocations'

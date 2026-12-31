@@ -97,18 +97,38 @@ let importPointerPrefix = "__imp_"
 // The tables that a compiler writes for a linker that guards control flow (/guard:cf), which no code reads.
 let guardTableGroups = [".gfids", ".giats", ".gljmp", ".gehcont"]
 
+// A table index need not have a counterpart in the model, even between two that do.
+union CoffPlace
+	omitted
+	held(index Count)
+
+	function indexOf() returns Count throws Miss
+		return match self 'place'
+			omitted throws Miss.notFound
+			held(index) gives index
+		end 'place'
+	end 'indexOf'
+end 'CoffPlace'
+
+typealias CoffPlaces = Array with CoffPlace
+
 // CoffParts is the parts of a model and what only COFF's reading of it needs. Once a reason to refuse the object is met,
 // nothing after it can matter, and what is read on may be cut short.
 type CoffParts
 	var headers as CoffSections
 	var model as ObjectParts
 	// The place in the model of each symbol of the table that the model holds, by its place in the table.
-	var places as table.IntMap with SymbolIndex
+	var places as CoffPlaces
 	var alignments as CommonAlignments
 
 	static function of(consumes headers CoffSections) returns CoffParts
-		return CoffParts{headers: headers, model: ObjectParts.new(), places: table.IntMap.new(), alignments: CommonAlignments.create(0)}
+		return CoffParts{headers: headers, model: ObjectParts.new(), places: CoffPlaces.create(0), alignments: CommonAlignments.create(0)}
 	end 'of'
+
+	function symbolAt(index Count) returns SymbolIndex throws Miss
+		let place = try places.get(index) otherwise throw Miss.notFound
+		return (try place.indexOf()) as SymbolIndex
+	end 'symbolAt'
 
 	function finished(consumes self) returns ObjectRead
 		return self.model.finished(ast.TargetArch.x64)
@@ -188,7 +208,7 @@ end 'coffHoldsBytes'
 
 function readSections(file ByteArray, image target.FileSpan, header CoffHeader, mutates parts CoffParts, mutates names NameBudget, mutates steps StepBudget) throws target.FieldError
 	for i in 0 upto parts.headers.count() 'sections'
-		let section = table.itemAt(parts.headers, at: i).clone()
+		let section = table.itemAt(parts.headers, at: i)
 		let name = try coffSectionName(file, image: image, header: header, section: section, budget: names)
 		let group = sectionGroupName(name)
 		let kind = sectionKindOf(name, group: group, characteristics: section.characteristics)
@@ -203,7 +223,8 @@ function readSections(file ByteArray, image target.FileSpan, header CoffHeader, 
 			try steps.charge(section.rawBytes, at: section.header.start)
 			contents = SectionContents.held(try coffSectionBytes(file, image: image, section: section))
 		end 'filled'
-		parts.model.sections.push(ObjectSection.make(name.clone(), family: group.clone(), orderKey: name.clone(), kind: kind, alignment: alignment, size: section.rawBytes, contents: contents, isKept: false))
+		let order = name.clone()
+		parts.model.sections.push(ObjectSection.make(name, family: group, orderKey: order, kind: kind, alignment: alignment, size: section.rawBytes, contents: contents, isKept: false))
 	end 'sections'
 end 'readSections'
 
@@ -222,27 +243,36 @@ end 'modelled'
 function readSymbols(file ByteArray, image target.FileSpan, header CoffHeader, mutates parts CoffParts, mutates names NameBudget, mutates steps StepBudget) throws target.FieldError
 	try steps.charge(header.symbolCount, at: image.start)
 	let records = try coffSymbolRecordsOf(file, image: image, header: header)
-	var held = CoffSymbolRecords.create(0)
+	// A weak external can point forward, so all places must be known before binding any symbol.
+	parts.places = CoffPlaces.filled(header.symbolCount, value: CoffPlace.omitted)
+	var held = 0 as Count
 	for record in records 'records'
 		let lastOwn = try target.pastOffset(record.index, bytes: record.own, what: "a symbol")
 		if lastOwn >= header.symbolCount then throw target.FieldError.impossible("the entries of a symbol past the table", at: record.entry.start)
 		if not modelled(record) then continue 'records'
-		parts.places.insert(record.index, value: held.count() as SymbolIndex)
-		held.push(record.clone())
+		table.setItemAt(parts.places, at: record.index, value: CoffPlace.held(held))
+		held = table.successor(held)
 	end 'records'
-	if not held.isEmpty() 'named'
+	if held > 0 'named'
 		let strings = try coffStringsOf(file, image: image, header: header)
-		for record in held 'symbols'
+		var successors = table.IntMap.new() as Successors
+		for record in records 'symbols'
+			if not modelled(record) then continue 'symbols'
 			let name = try coffSymbolName(file, symbol: record.entry, strings: strings, budget: names)
 			var binding = SymbolBinding.undefined
-			match try bindingOf(file, image: image, header: header, record: record, name: name, parts: parts) 'binding'
-				bound(found) then binding = found.clone()
-				refused(why) then parts.model.refuse(why.clone())
+			match consumes try bindingOf(file, image: image, header: header, record: record, name: name, parts: parts) 'binding'
+				bound(found) then binding = found
+				refused(why) then parts.model.refuse(why)
 			end 'binding'
+			if record.class == coffClassWeakExternal 'weak'
+				if let to = try fallbackOf(binding) 'fallback'
+					successors.insert(parts.model.symbols.count(), value: to as Count)
+				end 'fallback'
+			end 'weak'
 			parts.model.symbols.push(ObjectSymbol.make(name, binding: binding, isInner: false))
 		end 'symbols'
+		if not successors.isEmpty() and not chainsEnd(successors, count: held) then throw target.FieldError.impossible("weak externals that fall back on each other", at: image.start)
 	end 'named'
-	if not fallbacksEnd(parts.model.symbols) then throw target.FieldError.impossible("weak externals that fall back on each other", at: image.start)
 	try readGroups(file, image: image, header: header, records: records, parts: parts)
 end 'readSymbols'
 
@@ -307,19 +337,9 @@ function weakBinding(file ByteArray, image target.FileSpan, header CoffHeader, r
 	end 'alias' else 'other'
 		return Bound.refused(MemberRefusal.unknownWeakSearch(weak.search, symbol: name.clone()))
 	end 'other'
-	let fallback = try parts.places.get(weak.fallback) otherwise throw target.FieldError.impossible("the fallback of a weak external", at: weak.at)
+	let fallback = try parts.symbolAt(weak.fallback) otherwise throw target.FieldError.impossible("the fallback of a weak external", at: weak.at)
 	return Bound.bound(SymbolBinding.weakExternal(WeakFallback.symbol(fallback), search: search))
 end 'weakBinding'
-
-function fallbacksEnd(symbols ObjectSymbols) returns bool
-	var successors = table.IntMap.new() as Successors
-	for i in 0 upto symbols.count() 'symbols'
-		let symbol = symbols.get(i)
-		let to = try fallbackOf(symbol.binding) otherwise continue 'symbols'
-		successors.insert(i, value: to as Count)
-	end 'symbols'
-	return chainsEnd(successors, count: symbols.count())
-end 'fallbacksEnd'
 
 function fallbackOf(binding SymbolBinding) returns SymbolIndex throws Miss
 	return match binding 'binding'
@@ -337,21 +357,29 @@ end 'fallbackOf'
 // Definition is a section's definition by the entry after its own symbol, and the symbol after it in the same section, by
 // whose name a group is chosen.
 type Definition
-	var number as Count
 	var selection as Count
 	var parent as Count
 	var at as Count
 	// The symbol that may lead the group, where the section has one after its own.
 	var leader as GroupLeader
 
-	static function make(number Count, selection Count, parent Count, at Count) returns Definition
-		return Definition{number: number, selection: selection, parent: parent, at: at, leader: GroupLeader.none}
-	end 'make'
+	static function read(file ByteArray, header CoffHeader, entry target.FileSpan) returns Definition
+		let selection = coffField8(file, start: entry.start, at: definitionSelectionAt)
+		var parent = coffField16(file, start: entry.start, at: definitionNumberAt)
+		if header.symbolBytes == bigObjectSymbolBytes 'big'
+			let high = coffField16(file, start: entry.start, at: definitionHighNumberAt)
+			parent = parent or (try high shl 16 otherwise panic("objects: a section number past a word"))
+		end 'big'
+		return Definition{selection: selection, parent: parent, at: entry.start, leader: GroupLeader.none}
+	end 'read'
 end 'Definition'
+
+typealias CoffDefinitions = Array with Definition
 
 // readGroups makes a group of each COMDAT section.
 function readGroups(file ByteArray, image target.FileSpan, header CoffHeader, records CoffSymbolRecords, mutates parts CoffParts) throws target.FieldError
-	var definitions = table.IntMap.new() as table.IntMap with Definition
+	var places = CoffPlaces.filled(parts.headers.count(), value: CoffPlace.omitted)
+	var definitions = CoffDefinitions.create(0)
 	for record in records 'records'
 		var number as Count
 		match record.home 'home'
@@ -360,30 +388,29 @@ function readGroups(file ByteArray, image target.FileSpan, header CoffHeader, re
 			absolute or
 			debug then continue 'records'
 		end 'home'
-		if let found = try definitions.find(number) 'defined'
-			var definition = definitions.valueAt(found).clone()
-			if definition.leader.isLeaderless() 'leaderless'
-				if let place = try parts.places.copied(record.index) 'place'
-					definition.leader = GroupLeader.symbol(place)
-				end 'place'
-				definitions.insert(number, value: definition)
+		let index = try number - 1 otherwise panic("objects: a section numbered zero")
+		let slot = try places.get(index) otherwise continue 'records'
+		if let found = try slot.indexOf() 'defined'
+			if table.itemAt(definitions, at: found).leader.isLeaderless() 'leaderless'
+				let place = try parts.symbolAt(record.index) otherwise continue 'records'
+				(try definitions.get(found) otherwise panic("objects: a missing section definition")).leader = GroupLeader.symbol(place)
 			end 'leaderless'
 			continue 'records'
 		end 'defined'
 		if record.class != coffClassStatic or record.value != 0 or record.own == 0 then continue 'records'
-		let index = try number - 1 otherwise panic("objects: a section numbered zero")
-		let section = try parts.headers.get(index) otherwise continue 'records'
+		let section = table.itemAt(parts.headers, at: index)
 		if (section.characteristics and coffSectionComdat) == 0 then continue 'records'
 		let entry = try ownEntry(file, image: image, header: header, record: record)
-		definitions.insert(number, value: try definitionOf(file, header: header, entry: entry, number: number))
+		table.setItemAt(places, at: index, value: CoffPlace.held(definitions.count()))
+		definitions.push(Definition.read(file, header: header, entry: entry))
 	end 'records'
 	for i in 0 upto parts.headers.count() 'sections'
 		let section = table.itemAt(parts.headers, at: i)
 		if (section.characteristics and coffSectionComdat) == 0 then continue 'sections'
-		let found = try definitions.find(table.successor(i)) otherwise throw target.FieldError.impossible("a COMDAT section without its definition", at: section.header.start)
-		match try groupOf(definitions.valueAt(found).clone(), section: i, parts: parts) 'group'
-			grouped(group) then parts.model.groups.push(group.clone())
-			refused(why) then parts.model.refuse(why.clone())
+		let found = try table.itemAt(places, at: i).indexOf() otherwise throw target.FieldError.impossible("a COMDAT section without its definition", at: section.header.start)
+		match consumes try groupOf(table.itemAt(definitions, at: found), section: i, parts: parts) 'group'
+			grouped(group) then parts.model.groups.push(group)
+			refused(why) then parts.model.refuse(why)
 		end 'group'
 	end 'sections'
 end 'readGroups'
@@ -435,17 +462,6 @@ function linkLeaderOf(definition Definition, parts CoffParts) returns GroupLeade
 	end 'binding'
 end 'linkLeaderOf'
 
-function definitionOf(file ByteArray, header CoffHeader, entry target.FileSpan, number Count) returns Definition throws target.FieldError
-	let what = "a section's definition"
-	let selection = try littleWithin(file, span: entry, at: definitionSelectionAt, width: target.u8FieldBytes, what: what)
-	var parent = try littleWithin(file, span: entry, at: definitionNumberAt, width: target.u16FieldBytes, what: what)
-	if header.symbolBytes == bigObjectSymbolBytes 'big'
-		let high = try littleWithin(file, span: entry, at: definitionHighNumberAt, width: target.u16FieldBytes, what: what)
-		parent = parent or (try high shl 16 otherwise panic("objects: a section number past a word"))
-	end 'big'
-	return Definition.make(number, selection: selection, parent: parent, at: entry.start)
-end 'definitionOf'
-
 // selectionOf is the choice that a definition's number says, and throws for a number that is not read. A parent's number
 // counts from 1.
 function selectionOf(definition Definition, parts CoffParts) returns Selection throws Miss
@@ -463,11 +479,11 @@ end 'selectionOf'
 // relocationTableOf is the entries of a section's relocations.
 function relocationTableOf(file ByteArray, image target.FileSpan, section CoffSection) returns target.FileSpan throws target.FieldError
 	let what = "a section's relocations"
-	var at = try littleWithin(file, span: section.header, at: coffSectionRelocationsAt, width: target.u32FieldBytes, what: what)
-	var count = try littleWithin(file, span: section.header, at: coffSectionRelocationCountAt, width: target.u16FieldBytes, what: what)
+	var at = coffField32(file, start: section.header.start, at: coffSectionRelocationsAt)
+	var count = coffField16(file, start: section.header.start, at: coffSectionRelocationCountAt)
 	if (section.characteristics and coffRelocationOverflow) != 0 and count == coffRelocationOverflowCount 'overflown'
 		let first = try target.spanWithin(image, at: at, length: coffRelocationBytes, what: what)
-		let whole = try littleWithin(file, span: first, at: 0, width: target.u32FieldBytes, what: what)
+		let whole = coffField32(file, start: first.start, at: 0)
 		count = try whole - 1 otherwise throw target.FieldError.impossible("the count of a section's relocations", at: first.start)
 		at = try target.pastOffset(at, bytes: coffRelocationBytes, what: what)
 	end 'overflown'
@@ -478,9 +494,9 @@ end 'relocationTableOf'
 // Sections may name one table of relocations, so the bytes of each table that is read are charged.
 function readRelocations(file ByteArray, image target.FileSpan, header CoffHeader, mutates parts CoffParts, mutates steps StepBudget) throws target.FieldError
 	for i in 0 upto parts.model.sections.count() 'sections'
-		var section = table.itemAt(parts.model.sections, at: i).clone()
-		if section.kind == SectionKind.discarded or section.kind == SectionKind.directives then continue 'sections'
-		let sectionHeader = table.itemAt(parts.headers, at: i).clone()
+		let kind = table.itemAt(parts.model.sections, at: i).kind
+		if kind == SectionKind.discarded or kind == SectionKind.directives then continue 'sections'
+		let sectionHeader = table.itemAt(parts.headers, at: i)
 		let entries = try relocationTableOf(file, image: image, section: sectionHeader)
 		let count = entries.length / coffRelocationBytes
 		if count == 0 then continue 'sections'
@@ -488,27 +504,26 @@ function readRelocations(file ByteArray, image target.FileSpan, header CoffHeade
 		var relocations = Relocations.create(0)
 		for n in 0 upto count 'relocations'
 			let entry = try target.entryWithin(entries, index: n, entryBytes: coffRelocationBytes, what: "a relocation")
-			let relocationType = try littleWithin(file, span: entry, at: coffRelocationTypeAt, width: target.u16FieldBytes, what: "a relocation's type")
+			let relocationType = coffField16(file, start: entry.start, at: coffRelocationTypeAt)
 			if relocationType == coffRelocationNone then continue 'relocations'
-			match try relocationOf(file, entry: entry, relocationType: relocationType, section: section, address: sectionHeader.address, parts: parts) 'relocation'
-				placed(relocation) then relocations.push(relocation.clone())
-				refused(why) then parts.model.refuse(why.clone())
+			match consumes try relocationOf(file, entry: entry, relocationType: relocationType, section: table.itemAt(parts.model.sections, at: i), address: sectionHeader.address, parts: parts) 'relocation'
+				placed(relocation) then relocations.push(relocation)
+				refused(why) then parts.model.refuse(why)
 			end 'relocation'
 			// A reason spells names as long as the file has them, so not every relocation may give one.
 			if parts.model.refused() then return
 		end 'relocations'
 		try orderApart(relocations, at: sectionHeader.header.start)
-		section.relocations = relocations
-		table.setItemAt(parts.model.sections, at: i, value: section)
+		(try parts.model.sections.get(i) otherwise panic("objects: a missing section of the model")).relocations = relocations
 	end 'sections'
 end 'readRelocations'
 
 // relocationOf is one relocation of a section, whose addend the field that it patches holds.
 function relocationOf(file ByteArray, entry target.FileSpan, relocationType Count, section ObjectSection, address Count, parts CoffParts) returns Placed throws target.FieldError
 	let what = "a relocation"
-	let virtual = try littleWithin(file, span: entry, at: 0, width: target.u32FieldBytes, what: what)
-	let number = try littleWithin(file, span: entry, at: coffRelocationSymbolAt, width: target.u32FieldBytes, what: what)
-	let symbol = try parts.places.get(number) otherwise throw target.FieldError.impossible("the symbol of a relocation", at: entry.start)
+	let virtual = coffField32(file, start: entry.start, at: 0)
+	let number = coffField32(file, start: entry.start, at: coffRelocationSymbolAt)
+	let symbol = try parts.symbolAt(number) otherwise throw target.FieldError.impossible("the symbol of a relocation", at: entry.start)
 	let named = try parts.model.symbols.get(symbol as Count) otherwise panic("objects: a place without its symbol")
 	var kind as RelocationKind
 	if relocationType == coffRelocationAddr64 'wide'
