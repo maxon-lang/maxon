@@ -1,0 +1,101 @@
+// Programs that the task `program` refuses, where the emits of their modules run beside it: what a build of one reports, and what it leaves in the
+// build cache for the build of the mended one.
+
+// lendingSelf is a generic type whose method lends `self` to be changed, and a function that calls it of an instance with held: lowering cannot
+// make it of a String, which the check does not judge, and makes it of a Count.
+function lendingSelf(held String, value String) returns String
+	return "type Lent uses T\n\texport var v as T\n\n\tstatic function make(consumes v T) returns Self\n\t\treturn Self\{v: v\}\n\tend 'make'\n\n\tfunction same(mutates self) returns borrowed Self\n\t\treturn self\n\tend 'same'\nend 'Lent'\n\ntypealias Held = Lent with {held}\n\nexport function lends()\n\tvar held = Held.make({value})\n\t_ = held.same()\nend 'lends'\n\n"
+end 'lendingSelf'
+
+function refusedLent() returns String
+	return lendingSelf("String", value: "\"z\"")
+end 'refusedLent'
+
+// uncalled is a function that nothing calls, which a compile that checks the lint tier refuses.
+let uncalled = "function silent() returns Count\n\treturn 1\nend 'silent'\n\n"
+
+// keptOfModules are the keys of what the build cache at dir holds that a later build links a module by: the entries, the functions they looked at and
+// the checked states.
+function keptOfModules(dir String) returns String
+	var kept = ast.StringList.create(0)
+	for kind in [SealedKind.entry, SealedKind.looked, SealedKind.checked] 'kinds'
+		kept.push("{kind.magic()}\n{storedKeys(dir, kind: kind)}")
+	end 'kinds'
+	return kept.joined(separator: "\n")
+end 'keptOfModules'
+
+// expectNothingKept builds the layered program with prelude ahead of base's function, which code alone refuses, on a cache that holds the runtime
+// alone, and holds it to adding nothing that a module is linked by; and then the program with mended there, to compiling what a cold build
+// does and to writing its bytes.
+function expectNothingKept(use String, tier diag.CodeTier, prelude String, mended String, code String)
+	var made = TestDirectory.make("refused-program", of: use)
+	var options = linkOnlyOptions(made, name: "cache")
+	options.checkedTier = tier
+	// A lint tier judges the library given, whose spec cases name no module.
+	options.home.specs = ast.HomePath.absent
+	let program = LayeredProgram.make(made)
+	let sound = program.sourceOf("base")
+	// Refused at its parse, so that it keeps the runtime and no more.
+	program.write("base", text: "{sound}function\n")
+	_ = settledBuild(program.root.path, output: program.exe, options: options)
+	let before = keptOfModules(options.cacheDir)
+	program.write("base", text: "{prelude}{sound}")
+	let refused = settledBuild(program.root.path, output: program.exe, options: options)
+	let after = keptOfModules(options.cacheDir)
+	let wrote = File.exists(FilePath.init(program.exe))
+	program.write("base", text: "{mended}{sound}")
+	let lowered = program.lowered(options, what: "build of the mended program")
+	let warm = fileBytes(program.exe)
+	var cold = options.clone()
+	cold.cacheDir = made.madeBelow("cold")
+	let every = program.lowered(cold, what: "cold build of the mended program")
+	let same = warm.equals(fileBytes(program.exe))
+	made.ended()
+	if refused.errors.count() != 1 or not joinErrors(refused.errors).contains(code) then panic("{use}: wanted {code} alone, and the build reports: {joinErrors(refused.errors)}")
+	if wrote then panic("{use}: the refused build wrote its executable")
+	table.assertEqStr(after, expected: before, label: "{use}: what the refused build keeps of the program's modules")
+	// The cold build lowers the runtime too.
+	if table.successor(lowered) != every then panic("{use}: the build of the mended program lowered {lowered} modules, and a cold one {every} with the runtime: it took a module of the refused one")
+	if not same then panic("{use}: the build of the mended program writes other bytes than a cold one")
+end 'expectNothingKept'
+
+test 'a program that lowering refuses leaves no unit that the build of the mended one takes'
+	expectNothingKept("lowering", tier: diag.CodeTier.build, prelude: refusedLent(), mended: lendingSelf("Count", value: "3"), code: "E9000")
+end 'a program that lowering refuses leaves no unit that the build of the mended one takes'
+
+test 'a program that a rule of the lint tier refuses leaves no unit that the build of the mended one takes'
+	expectNothingKept("lint", tier: diag.CodeTier.lint, prelude: uncalled, mended: "", code: "E3219")
+end 'a program that a rule of the lint tier refuses leaves no unit that the build of the mended one takes'
+
+// pressedLoop is a function whose hot loop needs more registers than x64 has, which the emit of its module refuses.
+function pressedLoop() returns String
+	var values = ""
+	var steps = ""
+	for i in 0 upto 16 'values'
+		values = "{values}\tvar a{i} = {i}.0 as Real\n"
+		steps = "{steps}\t\ta{i} = a{i} * 0.5 + a{(i + 1) mod 16}\n"
+	end 'values'
+	var sum = "a0"
+	for i in 1 upto 16 'sum'
+		sum = "{sum} + a{i}"
+	end 'sum'
+	return "typealias Real = float(f64.min to f64.max)\n\nexport function spun(n Count) returns bool\n{values}\tfor _ in 0 upto n 'rounds'\n{steps}\tend 'rounds'\n\treturn {sum} > 0.0\nend 'spun'\n\n"
+end 'pressedLoop'
+
+// The emit of top starts once its own inline has ended, and the one of main later: whether it ends before the program refuses base is a matter
+// of time, and what is reported is not.
+test 'an emit that finds an error in a program that lowering refuses adds nothing to what is reported'
+	var made = TestDirectory.make("refused-program", of: "emit")
+	var options = linkOnlyOptions(made, name: "cache")
+	options.target = ast.Target.linuxX64()
+	let program = LayeredProgram.make(made)
+	let base = program.sourceOf("base")
+	let top = program.sourceOf("top")
+	program.write("top", text: "{pressedLoop()}{top}")
+	let ofEmit = settledBuild(program.root.path, output: program.exe, options: options)
+	program.write("base", text: "{refusedLent()}{base}")
+	let ofBoth = settledBuild(program.root.path, output: program.exe, options: options)
+	made.ended()
+	if ofEmit.errors.count() != 1 or not joinErrors(ofEmit.errors).contains("E5001") then panic("wanted E5001 alone of a loop past the registers, and the build reports: {joinErrors(ofEmit.errors)}")
+	if ofBoth.errors.count() != 1 or not joinErrors(ofBoth.errors).contains("E9000") then panic("wanted E9000 alone, and the build reports: {joinErrors(ofBoth.errors)}")
+end 'an emit that finds an error in a program that lowering refuses adds nothing to what is reported'

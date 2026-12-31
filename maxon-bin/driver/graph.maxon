@@ -42,9 +42,12 @@ enum Stage
 	lower
 	inline
 	// program (project) holds the runtime to the functions the compiler calls, writes --emit-ir and reports what the backend
-	// cannot run yet.
+	// cannot run yet. The emits run beside it, but where it reads the IR of the modules (emitsAfterProgram).
 	program
 	emit
+	// store puts the module's entry in the build cache (storeTask), where the compile uses it, and gives the link the unit. It waits on
+	// the program, so that nothing is kept of a program that is refused.
+	store
 	// link (project) links the units into the executable, or, for the runtime's own compile, keeps them for the programs.
 	link
 	// keep writes the checked state that the module's inline took (keepTask), where the compile uses the build cache; the link
@@ -77,6 +80,7 @@ function namesOf(stage Stage) returns StageNames
 		declare or
 		constantOrder or
 		constants or
+		store or
 		keep gives StageNames.module
 		scan or
 		reach or
@@ -114,6 +118,7 @@ function doingOf(stage Stage) returns String
 		inline gives "inlining"
 		program gives "preparing the code of"
 		emit gives "emitting"
+		store gives "storing"
 		link gives "linking"
 		keep gives "caching"
 		kept gives "ending the cache writes of"
@@ -269,8 +274,9 @@ type TaskGraph
 
 	// addModuleTasks adds a stage of each module of order, in that order: each waits for its module's task of the stage added
 	// before, or for the task of the project that stage is, and, where the stage reads what the modules it names (deps) made
-	// of it, for their tasks of this stage, which come first in order, of those the compile has tasks of (tasked, by module).
-	function addModuleTasks(mutates self, stage Stage, order check.ModuleOrder, deps ModuleDeps, tasked Placed)
+	// of it, for their tasks of this stage, which come first in order, of those the compile has tasks of (tasked, by module); and each
+	// for the tasks also.
+	function addModuleTasks(mutates self, stage Stage, order check.ModuleOrder, deps ModuleDeps, tasked Placed, also TaskIDs = TaskIDs.create(0))
 		if order.isEmpty() then return
 		var added = TaskIDs.create(0)
 		for i in 0 upto order.count() 'modules'
@@ -282,6 +288,7 @@ type TaskGraph
 				inputs.append(group.clone())
 			end 'project'
 			if readsNamedModules(stage) then inputs.append(namedTasks(stage, m: m, deps: deps, tasked: tasked))
+			inputs.append(also.clone())
 			added.push(placeTask(stage, module: m, firstInput: firstInput, inputCount: inputs.count() - firstInput))
 		end 'modules'
 		group = added
@@ -428,6 +435,7 @@ function readsNamedModules(stage Stage) returns bool
 		inline gives true
 		program gives false
 		emit gives false
+		store gives false
 		link gives false
 		keep gives false
 		kept gives false
@@ -484,6 +492,7 @@ function coversProgram(stage Stage) returns bool
 		inline or
 		program or
 		emit or
+		store or
 		link or
 		keep or
 		kept gives true
@@ -533,6 +542,26 @@ function readsLoweredIr(goal Goal) returns bool
 		image gives true
 	end 'g'
 end 'readsLoweredIr'
+
+// refusesCode is whether a task of stage that ended so has its compile come to no link, whatever its emits find: no more of them start.
+function refusesCode(stage Stage, state TaskState) returns bool
+	return state == TaskState.failed and stage.ordinal <= Stage.program.ordinal
+end 'refusesCode'
+
+// dropRefusedEmits makes every emit of a compile whose code is refused (refusesCode) one that was skipped: which of them ran, and so what
+// they found, is a matter of time.
+function dropRefusedEmits(graph TaskGraph, mutates states TaskStates, mutates errors ErrorLists)
+	var refused = false
+	for t in 0 upto states.count() 'tasks'
+		refused = refused or refusesCode(graph.taskAt(t).stage, state: states.get(t))
+	end 'tasks'
+	if not refused then return
+	for t in 0 upto states.count() 'emits'
+		if graph.taskAt(t).stage != Stage.emit then continue 'emits'
+		states.set(t, value: TaskState.skipped)
+		try errors.set(t, value: diag.ErrorList.create(0)) otherwise panic("errors: index out of range")
+	end 'emits'
+end 'dropRefusedEmits'
 
 // makesCode is whether a compile compiles its modules' functions to code.
 function makesCode(goal Goal) returns bool
@@ -620,6 +649,7 @@ function phaseOfStage(stage Stage) returns ast.Phase
 		inline then return ast.Phase.inline
 		program then panic("driver: program is a stage of the project")
 		emit then return ast.Phase.emit
+		store then panic("driver: the store makes no segment of its module")
 		link then panic("driver: link is a stage of the project")
 		keep then panic("driver: the keep makes no segment of its module")
 		kept then panic("driver: kept is a stage of the project")
@@ -674,6 +704,8 @@ type Run
 	// generates is whether the check ended as a task with no failure before it, which it does when every module's verify ran
 	// clean and the goal goes on.
 	var generates as bool
+	// codeRefused is whether a task that ended had the run come to no link (refusesCode).
+	var codeRefused as bool
 	// timings holds the time of each stage and module when --timings asks for it, and timed their report once the stages ended.
 	var timings as Timings
 	var timed as TimingReports
@@ -718,7 +750,7 @@ type Run
 		scannedTexts = Array.create(0)
 		var noLists as opt.LoweredLists
 		noLists = Array.create(0)
-		return Run{compile: compile, graph: graph, marksFrom: 0, work: work, homeOut: Placed.filled(slots, value: false), scannedTexts: scannedTexts, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, timings: Timings.off(), timed: TimingReports.create(0), made: backend.UnitList.create(0), scheduled: false, startsHostProcess: false, code: LinkedCode.none(), image: ModelOutput.unlinked, pending: backend.DeliveryState.idle, irText: "", interpreted: noLists, interpretedPlaces: ast.ModuleIndexes.create(0), products: KnownProducts.create(0), effects: opt.ModuleEffectsList.create(0), reached: ReachedModules.all, statics: StaticLibraries.none()}
+		return Run{compile: compile, graph: graph, marksFrom: 0, work: work, homeOut: Placed.filled(slots, value: false), scannedTexts: scannedTexts, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, codeRefused: false, timings: Timings.off(), timed: TimingReports.create(0), made: backend.UnitList.create(0), scheduled: false, startsHostProcess: false, code: LinkedCode.none(), image: ModelOutput.unlinked, pending: backend.DeliveryState.idle, irText: "", interpreted: noLists, interpretedPlaces: ast.ModuleIndexes.create(0), products: KnownProducts.create(0), effects: opt.ModuleEffectsList.create(0), reached: ReachedModules.all, statics: StaticLibraries.none()}
 	end 'make'
 
 	// doneAgain is whether a module of the run has it done again (ModuleWork.doneAgain), so that it linked nothing.
@@ -835,7 +867,11 @@ function compileOf(mutates p ast.Project, from Stage, compiled ast.CompiledSet, 
 	let cuts = baseCuts(p, compiled: compiled, base: base, taker: taker)
 	var held = options.clone()
 	held.storeIndex = HeldIndex.unread
-	return Compile.make(goal, compiled: compiled.clone(), begun: begun, makesProgram: makesProgram, options: held, output: output.clone(), base: freeze(base), cuts: cuts, cache: cache, taker: taker, keeping: keeping, tasked: tasked, libraryLater: libraryLater, heads: freeze(heads), libraryFiles: libraryFiles, indexSetup: indexSetup, index: index, stagedInLibrary: stagesInLibrary(p), ready: ready, readyLibrary: readyLibrary)
+	var compilesRuntimeTier = false
+	for m in 0 upto p.moduleCount() 'tiers'
+		compilesRuntimeTier = compilesRuntimeTier or (compiled.compiles(m) and p.moduleAt(m).tier.isRuntime)
+	end 'tiers'
+	return Compile.make(goal, compiled: compiled.clone(), begun: begun, makesProgram: makesProgram, options: held, output: output.clone(), base: freeze(base), cuts: cuts, cache: cache, taker: taker, keeping: keeping, tasked: tasked, libraryLater: libraryLater, heads: freeze(heads), libraryFiles: libraryFiles, indexSetup: indexSetup, index: index, stagedInLibrary: stagesInLibrary(p), compilesRuntimeTier: compilesRuntimeTier, ready: ready, readyLibrary: readyLibrary)
 end 'compileOf'
 
 // stagesInLibrary is whether a module of p is staged in the library tier, which only the modules of a program can be: one its
@@ -996,7 +1032,7 @@ function execute(mutates run Run, mutates p ast.Project, memory project.SourceFi
 		let stage = run.graph.tasks.get(t).stage
 		var taskErrors = diag.ErrorList.create(0)
 		var state = TaskState.skipped
-		if outcome.opens(stage, refused: run.graph.taskAt(t).refused, stopped: false, judges: judgesDiscards(run.compile.goal, options: run.compile.options)) 'run'
+		if outcome.opens(stage, refused: run.graph.taskAt(t).refused, stopped: stage == Stage.emit and run.codeRefused, judges: judgesDiscards(run.compile.goal, options: run.compile.options)) 'run'
 			var timing = TaskTiming.of(run.compile.options)
 			let module = runModuleDisplay(run, task: t) if timing.names() else ""
 			let subject = stageSubject(run.compile, stage: stage) if timing.names() else ""
@@ -1006,6 +1042,7 @@ function execute(mutates run Run, mutates p ast.Project, memory project.SourceFi
 			timing.ends(mark)
 			if run.timings.enabled then chargeTask(run.timings, stage: stage, module: run.graph.taskAt(t).module, timing: timing)
 			state = outcome.ended(taskErrors, stage: stage)
+			run.codeRefused = run.codeRefused or refusesCode(stage, state: state)
 		end 'run'
 		run.states.push(state)
 		run.errors.push(taskErrors)
@@ -1061,7 +1098,7 @@ function runTask(mutates run Run, mutates p ast.Project, task Count, mutates out
 		order then orderModules(run, known: outcome.known, earlier: earlier, errs: errs)
 		entry then check.projectEntry(run.entryPlan, errs: errs)
 		endCheck then run.generates = not failedBefore
-		program then programTask(run, p: p, known: outcome.known, failedBefore: failedBefore, errs: errs)
+		program then programTask(run, p: p, known: outcome.known, stamps: stamps, failedBefore: failedBefore, errs: errs)
 		link then linkTask(run, p: p, known: outcome.known, errs: errs)
 		kept then return
 	end 's'
@@ -1112,6 +1149,7 @@ function projectStageOf(stage Stage) returns ProjectStage
 		lower or
 		inline or
 		emit or
+		store or
 		keep panic("driver: a stage of a module has no task of the project")
 		scan gives ProjectStage.scan
 		reach gives ProjectStage.reach
@@ -1154,14 +1192,15 @@ function startChecks(mutates run Run, consumes ordered Ordered)
 	addCheckTasks(run.graph, c: run.compile, ordered: held)
 end 'startChecks'
 
-// programTask is holdProgram on the project, which holds the modules' homes while it runs.
-function programTask(mutates run Run, mutates p ast.Project, known Known, failedBefore bool, mutates errs diag.ErrorList)
-	putHomes(run, p: p)
-	run.irText = holdProgram(run.compile, p: p, known: known, reached: run.reached, failedBefore: failedBefore, statics: run.statics, errs: errs)
+// programTask is heldProgram on the project, which holds the modules' homes while it runs where it takes them.
+function programTask(mutates run Run, mutates p ast.Project, mutates known Known, mutates stamps KnownStamps, failedBefore bool, mutates errs diag.ErrorList)
+	if programTakesHomes(run.compile) then putHomes(run, p: p)
+	run.irText = heldProgram(run.compile, whole: p, known: known, reached: run.reached, failedBefore: failedBefore, statics: run.statics, errs: errs)
 	if run.compile.goal != Goal.units and keepsInterpreted(run.compile) and not failedBefore then run.interpreted = interpretedModules(run.compile, p: p, known: known, reached: run.reached, places: run.interpretedPlaces)
 	if run.compile.goal == Goal.units then run.products = known.products()
 	if run.compile.goal == Goal.units and run.compile.options.checksTier(diag.CodeTier.lint) then run.effects = effectsOf(known)
-	if not endsAtProgram(run.compile.goal) then takeHomes(run, p: p)
+	if emitsAfterProgram(run.compile) and not endsAtProgram(run.compile.goal) then takeHomes(run, p: p)
+	leaveCode(run.compile, known: known, stamps: stamps)
 end 'programTask'
 
 // keepImage keeps an image that the link made in memory, and what it says of the program.

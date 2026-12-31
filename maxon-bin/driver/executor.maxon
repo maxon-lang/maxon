@@ -12,7 +12,7 @@
 // end of a compile that comes to none, until the project is told how that ended (runtimeEnded).
 
 // Payload is what an input gives a task besides its outcome: how the check of the task's module starts (from the order),
-// the module's home (to and from the program, which reads the project whole), or the home and the unit of the module (to the
+// the module's home (to a program that reads the project whole, and back from it), or the home and the unit of the module (to the
 // link).
 union Payload
 	none
@@ -21,7 +21,7 @@ union Payload
 	emitted(value Emitted)
 end 'Payload'
 
-// Emitted is what the emit of a module gives the link: the module's home and its unit.
+// Emitted is what the last task of a module before the link gives it: the module's home and its unit.
 type Emitted
 	var home as ast.ModuleHome
 	var unit as backend.CodeUnit
@@ -154,9 +154,10 @@ service Station has stopPolicy Drain
 		var found = diag.ErrorList.create(0)
 		var timing = TaskTiming.of(ctx.compile.options)
 		var state = TaskState.skipped
-		let runs = outcome.opens(stage, refused: refused, stopped: stopped, judges: judgesDiscards(ctx.compile.goal, options: ctx.compile.options))
+		let runs = outcome.opens(stage, refused: refused, stopped: stopped or (stage == Stage.emit and ctx.compile.refusal.isAsked()), judges: judgesDiscards(ctx.compile.goal, options: ctx.compile.options))
 		if runs then timing.begins(task, stage: stage, module: work.display, subject: "")
 		meetHeld(ctx, task: task, runs: runs)
+		holdInline(ctx, task: task)
 		if runs 'run'
 			let slot = ctx.compile.compiled.slotOf(m)
 			if let given = try moduleTask(ctx.compile, work: work, stage: stage, m: m, known: outcome.known, failedBefore: outcome.refusedEarlier(stage, refused: refused), memory: ctx.memory, timing: timing, errs: found) 'product'
@@ -167,6 +168,9 @@ service Station has stopPolicy Drain
 			// A module's aliases are the first tasks that the order adds.
 			if stage == Stage.aliases then addedTaskEnded(ctx.compile.options)
 			state = outcome.ended(found, stage: stage)
+			// The program refuses what the lower could not make (reportRefusals), so no emit need wait to be told.
+			if refusesCode(stage, state: state) or work.refusals.count() > 0 then ctx.compile.refusal.ask()
+			if stage == Stage.emit then emitEnded(ctx.compile.options)
 		end 'run'
 		reportTask(ctx, task: task, state: state, found: found, timing: timing)
 		for i in 0 upto ctx.dependentCount(task) 'dependents'
@@ -485,9 +489,11 @@ service ProjectStation implements StoreReader has stopPolicy Drain
 				if ctx.compile.options.trace != "" then traceOrdered(ctx.compile.options, graph: next.graph, from: ctx.graph.tasks.count())
 			end 'order' else 'other'
 				projectTask(ctx, stage: stage, known: outcome.known, failedBefore: outcome.refusedEarlier(stage, refused: refused), found: found)
+				if stage == Stage.program then leaveCode(ctx.compile, known: outcome.known, stamps: stamps)
 			end 'other'
 			timing.ends(task)
 			state = outcome.ended(found, stage: stage)
+			if refusesCode(stage, state: state) then ctx.compile.refusal.ask()
 		end 'run'
 		record(task, state: state, found: found, stage: stage, module: ctx.graph.taskAt(task).module, timing: timing)
 		if paused.isReached() 'pause'
@@ -505,7 +511,7 @@ service ProjectStation implements StoreReader has stopPolicy Drain
 			if stage == Stage.order and next.graph.taskAt(d).onStation 'start'
 				let slot = next.compile.compiled.slotOf(next.graph.taskAt(d).module)
 				payload = Payload.start(exchange(try starts.get(slot) otherwise panic("starts: index out of range"), value: CheckStart.none()))
-			end 'start' else if stage == Stage.program and next.graph.taskAt(d).onStation 'home'
+			end 'start' else if next.graph.taskAt(d).stage == Stage.emit and programTakesHomes(next.compile) 'home'
 				payload = Payload.home(giveOut(next, module: next.compile.compiled.idAt(next.compile.compiled.slotOf(next.graph.taskAt(d).module))))
 			end 'home'
 			passOn(next, task: task, i: i, outcome: outcome, payload: payload)
@@ -595,7 +601,7 @@ service ProjectStation implements StoreReader has stopPolicy Drain
 			order then panic("driver: the order is run by orderProject")
 			entry then check.projectEntry(entryPlan, errs: found)
 			endCheck then return
-			program then _ = holdProgram(ctx.compile, p: p, known: known, reached: reached, failedBefore: failedBefore, statics: statics, errs: found)
+			program then _ = heldProgram(ctx.compile, whole: p, known: known, reached: reached, failedBefore: failedBefore, statics: statics, errs: found)
 			link then self.linkOrDrop(ctx.compile, ready: self.readyOf(ctx), known: known, found: found)
 			kept then return
 		end 's'
@@ -663,6 +669,7 @@ service ProjectStation implements StoreReader has stopPolicy Drain
 				panic("driver: the compile ends before task {t} reported")
 			end 'unreported'
 		end 'reported'
+		dropRefusedEmits(ctx.graph, states: states, errors: errors)
 		// A stopped compile skipped tasks that a whole one runs: nothing after this may read what it found.
 		if stopped 'stopped'
 			_ = self.endedTimings(ctx, shown: false)
@@ -950,10 +957,25 @@ type CompileEnd
 	end 'stopped'
 end 'CompileEnd'
 
-// StopAsk is the request that ends a compile before it is whole, which only a check of the store has (stopOf).
+// StopAsk is a request that ends a compile before it is whole, which only a check of the store has (stopOf), or the emits of a compile
+// of services (Compile.refusal).
 union StopAsk
 	never
 	by(request projectfile.StopRequest.handle)
+
+	function isAsked() returns bool
+		return match self 'ask'
+			by(request) gives request.isStopRequested()
+			never gives false
+		end 'ask'
+	end 'isAsked'
+
+	function ask()
+		match self 'which'
+			by(request) then request.requestStop()
+			never then return
+		end 'which'
+	end 'ask'
 end 'StopAsk'
 
 // PreparedCompile is a compile that prepareCompile made and that has not started: its project, from which the work of each
@@ -1023,6 +1045,8 @@ type PreparedCompile
 			never then break 'stop'
 		end 'stop'
 		runtime.tellsEnd(project.handle)
+		let refusal = spawn projectfile.StopRequest.create()
+		c.refusal = StopAsk.by(refusal.handle.clone())
 		let turns = turnsFor(c.options)
 		let ctx = freeze(Context.make(c, graph: graph, memory: freeze(memory), stations: handles, project: project.handle, turns: turns.order()))
 		for t in 0 upto ctx.graph.tasks.count() 'tasks'
@@ -1039,6 +1063,7 @@ type PreparedCompile
 			station.stop()
 		end 'stopping'
 		project.stop()
+		refusal.stop()
 		// Every arrival that the services end after tells the turns of its end.
 		turns.ended()
 		return answer
@@ -1161,8 +1186,8 @@ function passOn(ctx frozen with Context, task Count, i Count, outcome Outcome, c
 	sendArrival(ctx, task: ctx.dependentAt(task, i: i), arrival: Arrival.make(outcome.copy(), payload: payload, seat: ctx.seatAt(task, i: i)))
 end 'passOn'
 
-// moduleGives is what a task of the module whose work is work gives the task dependent besides its outcome: its home to the
-// program, its home and its unit to the link, which read the project whole.
+// moduleGives is what a task of the module whose work is work gives the task dependent besides its outcome: its home to a program that
+// takes it, its home and its unit to the link, which read the project whole.
 function moduleGives(ctx frozen with Context, mutates work ModuleWork, dependent Count) returns Payload
 	let module = work.home.module
 	match ctx.graph.taskAt(dependent).stage 's'
@@ -1184,8 +1209,9 @@ function moduleGives(ctx frozen with Context, mutates work ModuleWork, dependent
 		endCheck then return Payload.none
 		lower then return Payload.none
 		inline then return Payload.none
-		program then return Payload.home(exchange(work.home, value: ast.ModuleHome.empty(module)))
+		program then return Payload.home(exchange(work.home, value: ast.ModuleHome.empty(module))) if programTakesHomes(ctx.compile) else Payload.none
 		emit then return Payload.none
+		store then return Payload.none
 		link then return Payload.emitted(Emitted.make(exchange(work.home, value: ast.ModuleHome.empty(module)), unit: exchange(work.unit, value: backend.CodeUnit.new())))
 		keep then return Payload.none
 		kept then return Payload.none

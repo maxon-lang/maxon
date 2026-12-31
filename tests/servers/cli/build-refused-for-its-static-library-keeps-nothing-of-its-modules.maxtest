@@ -1,0 +1,35 @@
+let RefusedStaticCaseDirName = "cli-build-refused-for-its-static-library"
+
+let RefusedStaticLibrary = "glue.lib"
+
+let RefusedStaticOutput = "program.exe"
+
+let RefusedStaticMain = "function main() returns ExitCode\n\tprint(\"\{clib.sum()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// staticBuild is a build of the staged project in the environment variables, whose output is the same file each time, since its path reaches the image.
+function staticBuild(staged harness.CommandCase, variables EnvMap = EnvMap.create()) returns MxCollectedOutput
+	return harness.spawnCompiler([harness.BuildCommandName, ".", "--rebuild", X64WindowsFlag, "{harness.OutputOptionPrefix}{RefusedStaticOutput}"], staged: staged.tree, environment: staged.environmentWith(variables))
+end 'staticBuild'
+
+test 'a build refused for a static library keeps no unit, and the one that finds the library writes what a cold one does'
+	let staged = harness.CommandCase.stagedIn(RefusedStaticCaseDirName, files: [harness.TreeFile.make(harness.StagedProgramFileName, content: RefusedStaticMain), harness.TreeFile.make("clib/Sum.maxon", content: staticCaller("\"../{RefusedStaticLibrary}\""))])
+	let what = "a first build whose static library is not there"
+	let refused = staticBuild(staged)
+	try Expect.isTrue(refused.status.exitedWith(1), message: "{what} {refused.status.description()}")
+	try Expect.contains(refused.stderr, needle: "error E3932: ")
+	let records = try harness.cacheRecords(staged.cacheRoot, what: "{what}: its cache")
+	for kind in [harness.EntryKind, harness.CheckedKind] 'kinds'
+		try Expect.equal(harness.recordWhats(harness.recordsOfKind(records, kind: kind)).count(), expected: 1, message: "{what} kept records of the kind {kind} beside the runtime's one, whose compile no fault of the program refuses")
+	end 'kinds'
+	harness.writeStagedBytes(staged.tree.join(RefusedStaticLibrary), content: checkedLibraryBytes("static/{WholeLibrary}"))
+	let mended = staticBuild(staged)
+	try Expect.isTrue(mended.succeeded(), message: "the build that finds the library {mended.status.description()}: {mended.stderr}")
+	let output = staged.tree.join(RefusedStaticOutput)
+	let warm = harness.fileBytes(output)
+	var uncached = EnvMap.create()
+	uncached.upsert(harness.CacheRootVariable, value: "off")
+	let cold = staticBuild(staged, variables: uncached)
+	try Expect.isTrue(cold.succeeded(), message: "a build of the project with no cache {cold.status.description()}: {cold.stderr}")
+	try Expect.isTrue(harness.fileBytes(output).equals(warm), message: "the build after a refused one writes other bytes than one with no cache")
+	staged.discard()
+end 'a build refused for a static library keeps no unit, and the one that finds the library writes what a cold one does'
