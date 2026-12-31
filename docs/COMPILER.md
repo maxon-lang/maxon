@@ -3398,7 +3398,8 @@ answers otherwise (`ast.Module.readsOfTarget`), a finding that nothing uses a th
 (`driver.heldToOneTarget`): a name test of what the check does not compile cannot be certain, since the code it does compile may resolve
 otherwise on that target (a name that a branch there declares takes a module's, a value takes another type).
 `lint` without `--tests`, and the language server's check of a selection without its files of tests, read each module's files of
-tests into `ast.Project.unbuiltFiles` (`driver.readUnbuiltTests`, `project.addUnbuiltTests`). The resolve task of a module parses
+tests into `ast.Project.unbuiltFiles` (`driver.readUnbuiltTests`, `project.addUnbuiltTests`); the discovery of any other compile
+opens none of them, since only a check that asks for their names reads them (`Options.readsTestsForNames`). The resolve task of a module parses
 them (`project.parseUnbuiltTest`) and takes from them what they name (`check.unbuiltReferences`), which stands in the module's facts
 beside what its branches that `#if` leaves out name (`check.UnbuiltUses`), is stored and kept with them, and enters the audits as uses
 judged of nothing (`check.joinUnbuilt`). Names are all that is read: one that a dot precedes may call a method of a value, which only a
