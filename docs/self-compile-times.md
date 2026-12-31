@@ -2465,6 +2465,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 21:22:30 | 47d90c8f | The link's marks read sections and targets where they stand | 484187 | 8406 | 8696 | 7356 | 22075648 | 1417.7 | 1453.7 | eric-pc x64-windows | Lint +0.8% since 69e911ca | 5179 | 126707 | 3.9 | 1.0 | 0.3 | 29589 | — | 233064614815 (index 91.167939, 9831d824) |
 | 2026-12-31 21:24:08 | fc2406f3 | The directory of a Map holds its tables, and a lookup reads one entry where every table has split (#635) | 484187 | 8472 | 8501 | 7338 | 22077312 | 1415.3 | 1449.2 | eric-pc x64-windows | Lint +0.4% since 69e911ca | 5114 | 126733 | 6.8 | 1.8 | 0.9 | 29461 | — | 232456710682 (index 91.177757, 9831d824) |
 | 2026-12-31 21:33:29 | 1df6c227 | A number of 4 bytes or fewer beside an empty case is never put in a box | 484216 | 8142 | 8327 | 7372 | 22078208 | 1412.4 | 1447.8 | eric-pc x64-windows | Lint +0.5% since 69e911ca | 5166 | 126733 | 0.5 | 2.3 | 1.6 | 29509 | — | 233704737957 (index 91.526905, 9831d824) |
+| 2026-12-31 21:39:46 | 78a5c893 | The fuzzer finds the relay file of its split program on Windows too | 484216 | 8339 | 9072 | 7224 | 22078208 | 1413.6 | 1448.3 | eric-pc x64-windows | Lint +0.4% since 69e911ca | 5136 | 126733 | 2.5 | 1.9 | 0.5 | 29475 | — | 233440487667 (index 91.247271, 9831d824) |
 
 ## Accepted rises
 
@@ -4115,6 +4116,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 21:22:30 | 47d90c8f | eric-pc x64-windows | 6 | 50670193 | 9269.8 | 63296 | 952.8 | 1.994 | 6.01 | 4.28 | — | 31393405 | 2.001 |
 | 2026-12-31 21:24:08 | fc2406f3 | eric-pc x64-windows | 6 | 50675310 | 9270.2 | 63187 | 954.7 | 1.994 | 5.86 | 4.29 | — | 31397129 | 2.001 |
 | 2026-12-31 21:33:29 | 1df6c227 | eric-pc x64-windows | 6 | 50675310 | 9270.2 | 63031 | 955.8 | 1.994 | 5.71 | 4.24 | — | 31397129 | 2.001 |
+| 2026-12-31 21:39:46 | 78a5c893 | eric-pc x64-windows | 6 | 50675310 | 9270.2 | 63703 | 953.4 | 1.994 | 5.71 | 4.28 | — | 31397129 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
