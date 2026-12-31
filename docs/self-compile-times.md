@@ -2375,6 +2375,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 01:26:38 | af2ac9f9 | Locals that many branches move are compared in time that grows with the function | 541338 | 9826 | 9944 | 9246 | 24491840 | 2042.5 | 2149.6 | eric-pc x64-windows | Instructions +0.51% | 5629 | 125811 | 5.3 | 5.6 | 1.1 | 31242 | — | 254284702749 (index 91.401259, per 1000 lines) |
 | 2026-12-31 01:51:06 | 5f38406f | An expression whose check reported an error has the failed type, made with its diagnostic (#723) | 541263 | 10618 | 9864 | 9936 | 24498816 | 2049.4 | 2151.2 | eric-pc x64-windows | busy machine | 5743 | 125838 | 2.8 | 9.6 | 0.5 | 33024 | — | 254384193406 (index 91.391486, af2ac9f9) |
 | 2026-12-31 01:58:27 | 4f931b91 | A take of released pages commits them with the page heap's lock let go (#678) | 541257 | 9606 | 9753 | 9956 | 24498816 | 2047.1 | 2151.2 | eric-pc x64-windows | busy machine | 6021 | 125858 | 2.1 | 10.0 | 1.5 | 33054 | — | 254395419158 (index 91.526193, af2ac9f9) |
+| 2026-12-31 02:19:30 | 12af2127 | A CI test takes the statuses of a saved spec from the union's cases | 542244 | 9806 | 9813 | 9413 | 24535680 | 2027.1 | 2130.8 | eric-pc x64-windows | busy machine | 5663 | 125887 | 3.9 | 7.6 | 0.9 | 31936 | — | 254991144023 (index 91.516508, af2ac9f9) |
 
 ## Accepted rises
 
@@ -3920,6 +3921,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 01:26:38 | af2ac9f9 | eric-pc x64-windows | 6 | 50819986 | 11365.1 | 16687 | 1214.4 | 1.999 | 2.38 | 1.88 | — | 31358389 | 2.001 |
 | 2026-12-31 01:51:06 | 5f38406f | eric-pc x64-windows | 6 | 50821999 | 11365.4 | 16546 | 1210.2 | 1.999 | 2.56 | 1.85 | — | 31358389 | 2.001 |
 | 2026-12-31 01:58:27 | 4f931b91 | eric-pc x64-windows | 6 | 50822289 | 11365.4 | 17390 | 1212.8 | 1.999 | 2.07 | 1.80 | — | 31358389 | 2.001 |
+| 2026-12-31 02:19:30 | 12af2127 | eric-pc x64-windows | 6 | 50828223 | 11366.2 | 17265 | 1208.8 | 1.999 | 2.11 | 1.82 | — | 31362623 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
