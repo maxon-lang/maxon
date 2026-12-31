@@ -48,6 +48,14 @@ function memcheckPrograms() returns MemcheckPrograms
 	return programs
 end 'memcheckPrograms'
 
+// startsRun are the arguments of `env` that run a program under valgrind with no checks of its own, for one that starts a process, and startsProgram is
+// that program, which prints startsMark once it has read its child's output.
+let startsRun = "valgrind --tool=none"
+
+let startsProgram = "tests/library/a-program-under-valgrind-starts-a-process.maxon"
+
+let startsMark = "the child says: ran"
+
 let noErrorsMark = "ERROR SUMMARY: 0 errors from 0 contexts (suppressed: 0 from 0)"
 
 function ranOnLinux(root String, host Host, env EnvMap, args StringArray) returns sys.Ran throws sys.Failure
@@ -66,14 +74,28 @@ type Memcheck implements sys.DirectoryWork
 		for program in memcheckPrograms() 'programs'
 			try self.held(program, root: root)
 		end 'programs'
+		try self.starts(root)
 	end 'runIn'
 
-	function held(program MemcheckProgram, root String) throws sys.Failure
+	function starts(root String) throws sys.Failure
+		let out = try self.ranUnder(startsRun, path: startsProgram, options: StringArray.create(0), root: root)
+		if not out.succeeded or not out.output.contains(startsMark) then throw sys.fail("{out.output}\n{memcheckStep}: {startsProgram}: a program under valgrind started no process: {out.endText()}")
+	end 'starts'
+
+	// ranUnder builds a program for x64 Linux with some options and runs it by the arguments of `env` that name valgrind.
+	function ranUnder(command String, path String, consumes options StringArray, root String) returns sys.Ran throws sys.Failure
 		let exe = FilePath.joinedSpelling(root, name: "preempted")
-		try suite.compile(try compilers.buildArgs(suite.root, compiler: suite.compiler, path: exe, args: ["--target={wslTarget}", "--fast-preemption", program.path.clone()]))
-		var args = words(memcheckRun)
+		var building = ["--target={wslTarget}"]
+		building.append(options)
+		building.push(path.clone())
+		try suite.compile(try compilers.buildArgs(suite.root, compiler: suite.compiler, path: exe, args: building))
+		var args = words(command)
 		args.push(try self.linuxPath(exe))
-		let out = try ranOnLinux(suite.root, host: suite.host, env: suite.env, args: args)
+		return try ranOnLinux(suite.root, host: suite.host, env: suite.env, args: args)
+	end 'ranUnder'
+
+	function held(program MemcheckProgram, root String) throws sys.Failure
+		let out = try self.ranUnder(memcheckRun, path: program.path, options: ["--fast-preemption"], root: root)
 		try checkMemcheck(program, output: out.output) otherwise (problem) 'failure'
 			throw sys.fail("{out.output}\n{memcheckStep}: {program.path}: {problem.text()}")
 		end 'failure'

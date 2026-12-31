@@ -67,9 +67,13 @@ union ExecPath
 	path(text String)
 end 'ExecPath'
 
+// The bytes of an ELF64 header.
+let elfHeaderBytes = 64 as Count
+
 // Linux's create_elf_tables puts the auxiliary vector above the arguments and environment, below AT_RANDOM and the strings. The first skipped
 // arguments are those of the system's loader, which took them off the vector as it moved the rest down (_dl_start_args_adjust of glibc's rtld.c)
 // and left the stack pointer and the strings as they were. It has AT_EXECFN name the first argument that is left.
+// The vDSO, which every process has, is an ELF header of zeros below AT_RANDOM here: an image with no program header, and so with no function.
 function initialStack(mutates memory Memory, start target.ElfStart, args Texts, env Texts, mutates random dev.interp.Rng, path ExecPath, skipped Count = 0) returns Count throws Fault
 	let base = stackTop - initialStackBytes
 	memory.map(base, length: initialStackBytes, protection: linuxProtReadWrite, flags: areaOfStack)
@@ -98,10 +102,12 @@ function initialStack(mutates memory Memory, start target.ElfStart, args Texts, 
 	for w in 0 upto linuxAtRandomBytes / bytesPerWord 'random'
 		try memory.storeWord(wordsPast(randomAt, words: w), value: random.uint64(), width: ir.RawWidth.width64)
 	end 'random'
+	let vdsoAt = target.alignDown(try randomAt - elfHeaderBytes otherwise panic("model: arguments past the stack"), alignment: stackAlignment)
 	var vector = Words.create(0)
 	vector.push(ir.wrapSub(args.count(), b: skipped))
 	addPointers(vector, base: stringsAt, offsets: argOffsets, from: skipped)
 	addPointers(vector, base: stringsAt, offsets: envOffsets)
+	addAux(vector, kind: linuxAtSysinfoEhdr, value: vdsoAt)
 	addAux(vector, kind: linuxAtHwcap, value: hwcap())
 	addAux(vector, kind: linuxAtPagesz, value: linuxPageBytes)
 	addAux(vector, kind: linuxAtClktck, value: linuxClockTicks)
@@ -120,7 +126,7 @@ function initialStack(mutates memory Memory, start target.ElfStart, args Texts, 
 	addAux(vector, kind: linuxAtHwcap2, value: hwcap2())
 	addAux(vector, kind: linuxAtExecfn, value: namedAt)
 	addAux(vector, kind: linuxAtNull, value: 0)
-	let sp = target.alignDown(try randomAt - (vector.count() + skipped) * bytesPerWord otherwise panic("model: arguments past the stack"), alignment: stackAlignment)
+	let sp = target.alignDown(try vdsoAt - (vector.count() + skipped) * bytesPerWord otherwise panic("model: arguments past the stack"), alignment: stackAlignment)
 	try memory.storeWords(sp, words: vector)
 	memory.stackStart = sp
 	return sp

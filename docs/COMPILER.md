@@ -1455,7 +1455,8 @@ the same tests in the same order (the runner refuses it with code 3) runs every 
 **The memcheck of a preempted program.** The step `memcheck of a preempted program` (`tools/gate/suites/memcheck.maxon`, of the part `fuzz`) builds
 two programs of the corpus for x64 Linux with `--fast-preemption` and runs each under valgrind's memcheck on one processor, on x64 Linux and
 under WSL on Windows. It fails when memcheck reports or suppresses any error, and when a program's own counts (`MAXON_COUNT_PREEMPTS=on`) say
-that no green thread of the first was stopped, or that no return of the second was changed. `--max-stackframe` tells valgrind that a larger jump of the
+that no green thread of the first was stopped, or that no return of the second was changed. It also runs a program that starts a process under
+valgrind with no tool (`--tool=none`), and fails when the program does not read its child's output. `--max-stackframe` tells valgrind that a larger jump of the
 stack pointer is a switch of stacks: the small stacks of green threads lie side by side, and its own bound of 2 MB takes them for one. A machine whose Linux has no valgrind skips the step by name; in CI (`CI` set), whose x64 Linux lane installs valgrind,
 its absence fails the step.
 
@@ -10471,8 +10472,8 @@ same routines and the same image.
   `runtime/` or `stdlib/` reads the sysname. A call by the host convention (`callhost`) goes
   through `rt.hostCall` as natively, to a function of the program's: its words are in System V's registers, each argument
   register of the internal convention that has none of them holds an address that nothing is mapped at, and so does the
-  caller's result, since such a function gives its own in another register than System V's. The auxiliary vector names no
-  vDSO, so a clock is read by the system call. Memory is a sparse 64-bit space of pages
+  caller's result, since such a function gives its own in another register than System V's. The auxiliary vector names a
+  vDSO that has no function, so a clock is read by the system call. Memory is a sparse 64-bit space of pages
   (`memory.maxon`) in which an access outside a mapping, or against its protection, is a `Fault` that names the access and the
   address.
 - **Windows.** `maxon-dev interp --model=x64-windows <test of the runtime>` loads the linked PE at its preferred base. The PE writer supplies the header and section addresses, protections and zero-filled tails. The same executor runs the Windows runtime with a Win64 entry stack and a thread environment block. The entry records each TLS index independently. `maxon-bin/dev/model/imports.tsv` names the Windows imports from the ABI table, their sources and the native cases that check the answers. The program sees redirected standard handles and reads the run's environment. An unsupported import, flag or exception ends the run with a named gap.

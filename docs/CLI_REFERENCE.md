@@ -606,7 +606,7 @@ and its symbol, so that a profiler can name the code an address is in. On Linux 
 that `callgrind_annotate` lists, and it runs with `MAXON_PREEMPT=off`: callgrind 3.22 fails an assertion
 (`vgCallgrind_post_signal`) at the return of a signal handler that ran on the first instruction after a switch to a higher
 stack, as the preemption's `SIGURG` can (a C program that switches to a higher stack and raises `SIGURG` there reproduces it),
-so preemption must be off under it.
+so preemption must be off under it. A program under valgrind starts processes as it does without it, and `--trace-children=yes` profiles them too.
 
 ### The JSON of a Coverage Report
 

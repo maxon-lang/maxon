@@ -269,7 +269,24 @@
 		return fd
 	end 'reaperStream'
 
-	// reaperVector is a new block of what the clone executes the reaper with: the address of /proc/self/exe's path in its first word,
+	// reaperImage writes in a room of imagePathRoomBytes the path that the clone executes the program's image by, and gives its address and
+	// its length: the link /proc/self/exe, or the name that the image's file has now. An emulator may answer an execve of the link with its own file, as
+	// Valgrind does, and tells of itself by the vDSO that it gives no program. A process with no vDSO whose image has no name executes
+	// the link.
+	function reaperImage(room Count) returns (Count, Count)
+		if auxiliaryValue(linuxAtSysinfoEhdr) == 0 'emulated'
+			let stat = newStat()
+			enterBlocking()
+			let (name, length) = presentImagePath(room, stat: stat)
+			exitBlocking()
+			freeUncounted(stat)
+			if name != 0 then return (name, length)
+		end 'emulated'
+		_ = storedText(room, bytes: __Raw.stringBytes(selfImagePath), length: __Raw.stringLength(selfImagePath))
+		return (room, __Raw.stringLength(selfImagePath))
+	end 'reaperImage'
+
+	// reaperVector is a new block of what the clone executes the reaper with: the address of its image's path (reaperImage) in its first word,
 	// the vector of the reaper's arguments (linux_reaper.maxon) after it, and the texts they name after that. The child's program
 	// and its vector are the run's, which stay until the clone returns.
 	function reaperVector(run Count, path Count, vector Count, relay Count, program Count) returns Count
@@ -280,12 +297,14 @@
 		// The image's word, the reaper's arguments before the child's, the child's, and the vector's null.
 		let words = __Raw.wrappingAdd(__Raw.wrappingAdd(argc, right: reaperVectorIndex), right: 2)
 		let nameLength = __Raw.stringLength(reaperName)
-		let imageLength = __Raw.stringLength(selfImagePath)
+		let room = allocUncounted(imagePathRoomBytes)
+		let (image, imageLength) = reaperImage(room)
 		let nameBytes = __Raw.wrappingAdd(nameLength, right: 1)
 		let markedBytes = __Raw.wrappingAdd(nameBytes, right: 1)
 		let textBytes = __Raw.wrappingAdd(__Raw.wrappingAdd(__Raw.wrappingAdd(imageLength, right: 1), right: __Raw.wrappingAdd(nameBytes, right: markedBytes)), right: reaperDecimalsBytes)
 		var at = 0 as Count
-		let block = imageBlock(words, textBytes: textBytes, image: selfImagePath, atAddress: __Raw.addressOf(at))
+		let block = imageBlock(words, textBytes: textBytes, image: image, length: imageLength, atAddress: __Raw.addressOf(at))
+		freeUncounted(room)
 		let arguments = fieldAt(block, offset: wordBytes)
 		__Raw.storeWord(arguments, offset: 0, value: at)
 		at = storedText(at, bytes: __Raw.stringBytes(reaperName), length: nameLength)
