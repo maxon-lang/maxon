@@ -473,7 +473,7 @@ function namesFunctionField(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	if k != ast.NodeKind.nameExpr and k != ast.NodeKind.selfExpr then return false
 	var t = ast.noType
 	if k == ast.NodeKind.selfExpr 'self'
-		t = selfRecord(p, ms: ms, within: c.fn)
+		t = try selfRecord(p, ms: ms, within: c.fn) otherwise return false
 	end 'self' else 'name'
 		let local = try lookupLocal(c, name: ast.nameExprName(ms.tree(), id: obj)) otherwise return false
 		t = c.typing.localAt(local as Count).ty
@@ -704,14 +704,20 @@ function callPrint(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	return p.builtins.voidTy
 end 'callPrint'
 
-// primitiveNamed is the primitive type that e, the head of a member, names, or none: the language's own
-// (languageFamily), or the one that a typealias of that name is of.
-function primitiveNamed(p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.TypeID
-	if ms.tree().kindOf(e) != ast.NodeKind.nameExpr then return ast.noType
-	let family = languageFamily(p, res: ast.resolutionOf(p, ms: ms), tree: ms.tree(), head: e)
-	if family != ast.noType then return family
-	return primitiveAliasNamed(p, ms: ms, e: e)
+// primitiveNamed is the primitive type that e, the head of a member, names: the language's own (languageFamily), or the one
+// that a typealias of that name is of.
+function primitiveNamed(p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.TypeID throws ast.Miss
+	if ms.tree().kindOf(e) != ast.NodeKind.nameExpr then throw ast.Miss.notFound
+	if let family = try languageFamily(p, res: ast.resolutionOf(p, ms: ms), tree: ms.tree(), head: e) 'language'
+		return family
+	end 'language'
+	return try primitiveAliasNamed(p, ms: ms, e: e)
 end 'primitiveNamed'
+
+function namesPrimitive(p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
+	_ = try primitiveNamed(p, ms: ms, e: e) otherwise return false
+	return true
+end 'namesPrimitive'
 
 // familySelf is the Self of an extension of the family of the primitive type t: the integers' widest, the floats', or t.
 function familySelf(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
@@ -794,31 +800,30 @@ end 'implicitSelfRefusal'
 
 // languageFamily is the type that head names where it is a primitive's word and the word is the language's
 // (ast.languageHead): String or Character, whose methods the table gives, or the family of `int`, `float` or `bool`, whose
-// static functions only extensions add. It is noType otherwise.
-function languageFamily(p ast.Project, res ast.Resolution, tree ast.Tree, head ast.NodeID) returns ast.TypeID
-	let word = try ast.languageHead(p, res: res, tree: tree, head: head) otherwise return ast.noType
-	return try primitiveWithMembers(word).familyIn(p.builtins) otherwise ast.noType
+// static functions only extensions add.
+function languageFamily(p ast.Project, res ast.Resolution, tree ast.Tree, head ast.NodeID) returns ast.TypeID throws ast.Miss
+	let word = try ast.languageHead(p, res: res, tree: tree, head: head)
+	return try primitiveWithMembers(word).familyIn(p.builtins)
 end 'languageFamily'
 
 // primitiveAliasNamed is the type that the typealias e names, where it is an integer, a float or bool, which qualifies a
-// static of its family as the family's name does (`Port.limit`, `Port.fromString(text)`), or noType, as for a typealias the
+// static of its family as the family's name does (`Port.limit`, `Port.fromString(text)`). It misses for a typealias the
 // module may not name, which typeNamed refuses.
-function primitiveAliasNamed(p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.TypeID
-	let ref = try ast.nodeDecl(p, ms: ms, node: e as Count) otherwise return ast.noType
-	if not ast.declIsAlias(p, ref: ref) or not ast.declVisibleFrom(p, ref: ref, from: ms.module) then return ast.noType
-	let t = try ast.declType(p, ms: ms, ref: ref) otherwise return ast.noType
+function primitiveAliasNamed(p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.TypeID throws ast.Miss
+	let ref = try ast.nodeDecl(p, ms: ms, node: e as Count)
+	if not ast.declIsAlias(p, ref: ref) or not ast.declVisibleFrom(p, ref: ref, from: ms.module) then throw ast.Miss.notFound
+	let t = try ast.declType(p, ms: ms, ref: ref)
 	if ast.isIntType(ms.types, reads: p.types, t: t) or ast.isFloatType(ms.types, reads: p.types, t: t) or ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.primBool 'primitive'
 		return t
 	end 'primitive'
-	return ast.noType
+	throw ast.Miss.notFound
 end 'primitiveAliasNamed'
 
 // callMember types 'Type.function(...)', 'Union.case(...)' and 'object.method(...)'.
 function callMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let obj = ast.memberExprObj(ms.tree(), id: callee)
 	let name = ast.memberExprName(ms.tree(), id: callee).clone()
-	let primitive = primitiveNamed(p, ms: ms, e: obj)
-	if primitive != ast.noType 'primitive'
+	if let primitive = try primitiveNamed(p, ms: ms, e: obj) 'primitive'
 		return callPrimitiveStatic(c, p: p, ms: ms, call: call, t: primitive, name: name, errs: errs)
 	end 'primitive'
 	if let param = try typeParamNamed(c, p: p, ms: ms, e: obj) 'parameter'
@@ -1005,17 +1010,17 @@ function nestedTypeNamed(mutates c Checker, p ast.Project, mutates ms ast.Module
 		return t
 	end 'service'
 	if owner == ast.noType then return ast.noType
-	if member == ast.unionCasesMember then return unionCasesOf(ms, p: p, u: owner)
+	if member == ast.unionCasesMember then return try unionCasesOf(ms, p: p, u: owner) otherwise ast.noType
 	if member != ast.messageUnionMember then return memberAliasType(c, p: p, ms: ms, e: e, owner: owner, member: member, errs: errs)
 	if ast.typeKind(ms.types, reads: p.types, t: owner) != ast.TypeKind.record then return ast.noType
-	let messages = ast.nestedTypeOf(p, ms: ms, nt: owner, member: member)
+	let messages = try ast.nestedTypeOf(p, ms: ms, nt: owner, member: member) otherwise return ast.noType
 	if ast.messageUnionOf(p, ms: ms, nt: owner) != ast.noType 'union'
 		let declaring = try ast.originDecl(p, ms: ms, t: owner) otherwise panic("check: a record with a message union has no declaration")
 		if refusesMessageNames(c, p: p, owner: declaring, off: exprOffset(c, p: p, ms: ms, node: e), errs: errs) then return ast.failedType
 	end 'union'
 	// Where a message of the union may be of any instance, which one a case written after an instance is of is its payload's to
 	// say (messageInstance).
-	if messages != ast.noType and ast.typeEntry(ms.types, reads: p.types, t: messages).takesOpen then return messages
+	if ast.typeEntry(ms.types, reads: p.types, t: messages).takesOpen then return messages
 	return messagesAt(p, ms: ms, instance: owner, u: messages)
 end 'nestedTypeNamed'
 
@@ -1030,7 +1035,7 @@ end 'headOwnerType'
 // namesTypeHead is whether e, the head of a member, names a type, whose member is its static one, rather than a value.
 // A name that is refused is left to the typing of the expression to report.
 function namesTypeHead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns bool
-	if namesTypeParam(c, p: p, ms: ms, e: e) or primitiveNamed(p, ms: ms, e: e) != ast.noType then return true
+	if namesTypeParam(c, p: p, ms: ms, e: e) or namesPrimitive(p, ms: ms, e: e) then return true
 	var dropped = diag.ErrorList.create(0)
 	return headOwnerType(c, p: p, ms: ms, e: e, errs: dropped) != ast.noType
 end 'namesTypeHead'
@@ -1963,7 +1968,7 @@ function constructMessage(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	var waiting = ordered.clone()
 	var parts = JoinedParts.create(0)
 	var instance = try messageInstance(c, p: p, ms: ms, node: call, head: head, ut: ut, payload: declared, errs: errs) otherwise instanceOfValues(c, p: p, ms: ms, call: call, ut: ut, specs: declared, ordered: ordered, waiting: waiting, parts: parts, errs: errs)
-	if instance == ast.noType then return ast.failedType
+	if instance == ast.failedType then return ast.failedType
 	let specs = payloadSpecs(p, ms: ms, ut: instance, caseIndex: caseIndex, owner: owner)
 	if not checkArgsExpecting(c, p: p, ms: ms, call: call, specs: specs, ordered: waiting, parts: parts, errs: errs) then return ast.failedType
 	if c.expectIsHint then instance = instanceAsHinted(c, p: p, ms: ms, head: head, ut: ut, hinted: instance, declared: declared, specs: specs, ordered: ordered, errs: errs)
@@ -2086,7 +2091,7 @@ function constructCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		if ast.typeEntry(ms.types, reads: p.types, t: ut).typeParams.count() > 0 'generic'
 			resolved = inferredUnion(c, p: p, ms: ms, call: call, ut: ut, specs: specs, ordered: ordered, parts: parts, errs: errs)
 		end 'generic'
-		if resolved == ast.noType then return ast.failedType
+		if resolved == ast.failedType then return ast.failedType
 		specs = payloadSpecs(p, ms: ms, ut: resolved, caseIndex: caseIndex, owner: owner)
 		if not closeArguments(c, p: p, ms: ms, call: call, parts: parts, specs: specs, errs: errs) then return ast.failedType
 		let arguments = Arguments.payloads(closingOffset(c, p: p, ms: ms, call: call))

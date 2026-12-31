@@ -58,7 +58,7 @@ export function hasSuppliedType(p ast.Project, owner ast.TypeID, word String) re
 	if owner == ast.noType then return false
 	var ms = ast.ModuleState.ofFinished()
 	let kind = ast.typeKind(ms.types, reads: p.types, t: owner)
-	if word == ast.messageUnionMember and kind == ast.TypeKind.record then return ast.nestedTypeOf(p, ms: ms, nt: owner, member: word) != ast.noType
+	if word == ast.messageUnionMember and kind == ast.TypeKind.record then return ast.declaresNestedType(p, ms: ms, nt: owner, member: word)
 	return word == ast.unionCasesMember and kind == ast.TypeKind.unionTy and hasUnionCases(p, ms: ms, u: ast.originOf(ms.types, reads: p.types, t: owner))
 end 'hasSuppliedType'
 
@@ -68,15 +68,16 @@ export function suppliedTypeNamed(p ast.Project, owner ast.TypeID, word String) 
 	if not hasSuppliedType(p, owner: owner, word: word) then throw ast.Miss.notFound
 	var ms = ast.ModuleState.ofFinished()
 	if word == ast.messageUnionMember 'messages'
-		let messages = ast.nestedTypeOf(p, ms: ms, nt: owner, member: word)
+		let messages = try ast.nestedTypeOf(p, ms: ms, nt: owner, member: word)
 		let open = ast.typeEntry(ms.types, reads: p.types, t: messages).takesOpen
 		let generic = needsInstance(p, ms: ms, nt: messages) and (open or needsInstance(p, ms: ms, nt: owner))
 		return MadeType.make(ast.SuppliedMember.messageUnion.help(), ty: MadeDeclaration.declared(messages), generic: generic)
 	end 'messages'
 	let origin = ast.originOf(ms.types, reads: p.types, t: owner)
-	let nested = ast.nestedTypeOf(p, ms: ms, nt: origin, member: word)
-	var made = MadeDeclaration.declared(nested)
-	if nested == ast.noType 'shaped'
+	var made as MadeDeclaration
+	if let nested = try ast.nestedTypeOf(p, ms: ms, nt: origin, member: word) 'declared'
+		made = MadeDeclaration.declared(nested)
+	end 'declared' else 'shaped'
 		let name = ast.nestedAliasName(ast.typeName(ms.types, reads: p.types, t: origin), name: word)
 		made = try MadeDeclaration.declared(try ast.nestedShape(ms.types, reads: p.types, kind: ast.TypeKind.enumTy, owner: origin, member: word, name: name)) otherwise MadeDeclaration.undeclared
 	end 'shaped'

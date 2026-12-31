@@ -128,8 +128,7 @@ end 'constRefs'
 // that a typealias of the type, an instance of it or a primitive family's name is written before, or that an extension
 // adds. It misses where e names none.
 function staticReadBy(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, selfTy ast.TypeID, mutates members ast.DeclMembersByDecl) returns ast.DeclRef throws ast.Miss
-	let nt = namedHeadType(p, ms: ms, tree: tree, res: res, head: ast.memberExprObj(tree, id: e), selfTy: selfTy)
-	if nt == ast.noType then throw ast.Miss.notFound
+	let nt = try namedHeadType(p, ms: ms, tree: tree, res: res, head: ast.memberExprObj(tree, id: e), selfTy: selfTy)
 	let member = ast.memberExprName(tree, id: e)
 	if let ref = try bodyStaticOf(members, p: p, ms: ms, nt: nt, member: member) 'body'
 		return ref
@@ -146,7 +145,8 @@ end 'staticReadBy'
 // method, named with its receiver first, outranks a static let of its name. One that the module may not name outranks nothing.
 function typeFunctionNamed(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, callee ast.NodeID, selfTy ast.TypeID) returns ast.FuncID throws ast.Miss
 	if tree.kindOf(callee) != ast.NodeKind.memberExpr then throw ast.Miss.notFound
-	return try visibleFunctionOf(p, ms: ms, t: namedHeadType(p, ms: ms, tree: tree, res: res, head: ast.memberExprObj(tree, id: callee), selfTy: selfTy), name: ast.memberExprName(tree, id: callee))
+	let head = try namedHeadType(p, ms: ms, tree: tree, res: res, head: ast.memberExprObj(tree, id: callee), selfTy: selfTy)
+	return try visibleFunctionOf(p, ms: ms, t: head, name: ast.memberExprName(tree, id: callee))
 end 'typeFunctionNamed'
 
 // namesTypeFunction is whether typeFunctionNamed finds one.
@@ -164,21 +164,24 @@ function visibleFunctionOf(p ast.Project, ms ast.ModuleState, t ast.TypeID, name
 end 'visibleFunctionOf'
 
 // namedHeadType is the type that head, the object of a member, stands for: selfTy for 'Self', a primitive family's, the one
-// the declaration a name names declares, or the one that a typealias written Owner.member names, or noType where head names
-// no type.
-function namedHeadType(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, head ast.NodeID, selfTy ast.TypeID) returns ast.TypeID
+// the declaration a name names declares, or the one that a typealias written Owner.member names. It misses where head
+// names no type.
+function namedHeadType(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, head ast.NodeID, selfTy ast.TypeID) returns ast.TypeID throws ast.Miss
 	if tree.kindOf(head) == ast.NodeKind.memberExpr 'member'
-		let owner = namedHeadType(p, ms: ms, tree: tree, res: res, head: ast.memberExprObj(tree, id: head), selfTy: selfTy)
-		if owner == ast.noType then return ast.noType
-		let alias = try quietMemberAlias(p, ms: ms, ownerTy: owner, member: ast.memberExprName(tree, id: head)) otherwise return ast.noType
-		return try ast.declType(p, ms: ms, ref: alias) otherwise return ast.noType
+		let owner = try namedHeadType(p, ms: ms, tree: tree, res: res, head: ast.memberExprObj(tree, id: head), selfTy: selfTy)
+		let alias = try quietMemberAlias(p, ms: ms, ownerTy: owner, member: ast.memberExprName(tree, id: head))
+		return try ast.declType(p, ms: ms, ref: alias)
 	end 'member'
-	if tree.kindOf(head) != ast.NodeKind.nameExpr then return ast.noType
-	if ast.nameExprName(tree, id: head) == selfWord then return selfTy
-	let family = languageFamily(p, res: res, tree: tree, head: head)
-	if family != ast.noType then return family
-	let ref = try res.decls.get(head as Count) otherwise return ast.noType
-	return try ast.declType(p, ms: ms, ref: ref) otherwise return ast.noType
+	if tree.kindOf(head) != ast.NodeKind.nameExpr then throw ast.Miss.notFound
+	if ast.nameExprName(tree, id: head) == selfWord 'self'
+		if selfTy == ast.noType then throw ast.Miss.notFound
+		return selfTy
+	end 'self'
+	if let family = try languageFamily(p, res: res, tree: tree, head: head) 'family'
+		return family
+	end 'family'
+	let ref = try res.decls.get(head as Count) otherwise throw ast.Miss.notFound
+	return try ast.declType(p, ms: ms, ref: ref)
 end 'namedHeadType'
 
 function constRefsOfString(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, mutates texts WrittenTexts, mutates out ConstReads)
@@ -396,7 +399,8 @@ end 'declarationRead'
 
 // caseNamed is the enum or union of which the member names a case, `Type.case`. It misses for any other member.
 function caseNamed(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, member ast.NodeID, selfTy ast.TypeID) returns ast.DeclRef throws ast.Miss
-	let nominal = try nominalOrigin(p, ms: ms, t: namedHeadType(p, ms: ms, tree: tree, res: res, head: ast.memberExprObj(tree, id: member), selfTy: selfTy))
+	let head = try namedHeadType(p, ms: ms, tree: tree, res: res, head: ast.memberExprObj(tree, id: member), selfTy: selfTy)
+	let nominal = try nominalOrigin(p, ms: ms, t: head)
 	let entry = ast.typeEntry(ms.types, reads: p.types, t: nominal)
 	if not entry.hasCase(ast.memberExprName(tree, id: member)) then throw ast.Miss.notFound
 	return entry.decl.clone()
@@ -625,8 +629,7 @@ function checkConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	var refused = failed
 	if failed and typeIsAnonInt(ms.types, reads: p.types, t: t) then return
 	if typeIsAnonInt(ms.types, reads: p.types, t: t) 'unnamed'
-		let alias = sharedAlias(c, p: p, ms: ms, e: cd.value)
-		if alias != ast.noType 'arithmetic'
+		if let alias = try sharedAlias(c, p: p, ms: ms, e: cd.value) 'arithmetic'
 			let unrangedMark = errs.count()
 			s = rangeConstant(c, p: p, ms: ms, value: cd.value, errs: errs)
 			refused = errs.count() > unrangedMark
@@ -899,5 +902,5 @@ end 'isBuildingCall'
 // isUnboundHead is whether the name obj that a member call is written on names nothing the module can see: no local, no
 // declaration, no primitive and no type parameter.
 function isUnboundHead(c Checker, p ast.Project, ms ast.ModuleState, obj ast.NodeID) returns bool
-	return not namesLocal(c, name: ast.nameExprName(ms.tree(), id: obj)) and not ast.hasNodeDecl(p, ms: ms, node: obj as Count) and primitiveNamed(p, ms: ms, e: obj) == ast.noType and not namesTypeParam(c, p: p, ms: ms, e: obj)
+	return not namesLocal(c, name: ast.nameExprName(ms.tree(), id: obj)) and not ast.hasNodeDecl(p, ms: ms, node: obj as Count) and not namesPrimitive(p, ms: ms, e: obj) and not namesTypeParam(c, p: p, ms: ms, e: obj)
 end 'isUnboundHead'

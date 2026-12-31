@@ -60,13 +60,16 @@ end 'PolicyClause'
 // declaration where the clause reads none. It is noType where the operand names no type, which is refused.
 function clauseOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, clause PolicyClause, tr ast.NodeID, messages ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let bare = ms.tree().listLen(ast.typeRefTypeArgsRef(ms.tree(), id: tr)) == 0 and not ast.typeRefIsTuple(ms.tree(), id: tr)
-	let origin = namedOrigin(p, ms: ms, tr: tr)
-	if bare and origin != ast.noType and ast.typeEntry(ms.types, reads: p.types, t: origin).typeParams.count() == 1 'generic'
-		if messages == ast.noType then return origin
-		var args = ast.TypeIDList.create(0)
-		args.push(messages)
-		return boundInstance(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: tr), base: origin, args: args)
-	end 'generic'
+	if bare 'bare'
+		if let origin = try namedOrigin(p, ms: ms, tr: tr) 'named'
+			if ast.typeEntry(ms.types, reads: p.types, t: origin).typeParams.count() == 1 'generic'
+				if messages == ast.noType then return origin
+				var args = ast.TypeIDList.create(0)
+				args.push(messages)
+				return boundInstance(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: tr), base: origin, args: args)
+			end 'generic'
+		end 'named'
+	end 'bare'
 	if not bare and refusesHiddenPolicy(c, p: p, ms: ms, clause: clause, tr: tr, errs: errs) then return ast.failedType
 	return resolveTypeRef(c, p: p, ms: ms, tr: tr, selfTy: ast.noType, place: TypePlace.named, errs: errs)
 end 'clauseOperand'
@@ -85,10 +88,10 @@ function refusesHiddenPolicy(c Checker, p ast.Project, ms ast.ModuleState, claus
 	return true
 end 'refusesHiddenPolicy'
 
-// namedOrigin is the type of the declaration that the type reference tr names, or noType where it names none.
-function namedOrigin(p ast.Project, ms ast.ModuleState, tr ast.NodeID) returns ast.TypeID
-	let ref = try ast.nodeDecl(p, ms: ms, node: tr as Count) otherwise return ast.noType
-	return try ast.declType(p, ms: ms, ref: ref) otherwise ast.noType
+// namedOrigin is the type of the declaration that the type reference tr names.
+function namedOrigin(p ast.Project, ms ast.ModuleState, tr ast.NodeID) returns ast.TypeID throws ast.Miss
+	let ref = try ast.nodeDecl(p, ms: ms, node: tr as Count)
+	return try ast.declType(p, ms: ms, ref: ref)
 end 'namedOrigin'
 
 // policyOperandName is how a refusal names policy, which the operand tr of a clause gives: a type written with no 'with' is
@@ -265,11 +268,15 @@ function declareStopPolicy(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		refuseClauseWord(c, off: offsetOf(c, p: p, ms: ms, node: td.id), word: td.clauseWord, holder: "a service", takes: ast.stopPolicyWord, errs: errs)
 		return
 	end 'word'
-	var named = ast.noType
-	if not td.policyOfSelf then named = namedOrigin(p, ms: ms, tr: td.policy)
-	let stopEnd = ast.StopEnd.asks if named == ast.noType else stopEndOf(p, ms: ms, policy: named)
+	var stopEnd = ast.StopEnd.asks
+	var bare = false
+	if not td.policyOfSelf 'written'
+		if let named = try namedOrigin(p, ms: ms, tr: td.policy) 'named'
+			stopEnd = stopEndOf(p, ms: ms, policy: named)
+			bare = stopEnd != ast.StopEnd.asks and ast.typeEntry(ms.types, reads: p.types, t: named).effectiveOrigin() == named and ms.tree().listLen(ast.typeRefTypeArgsRef(ms.tree(), id: td.policy)) == 0
+		end 'named'
+	end 'written'
 	ms.types.openEntry(tid).stopEnd = stopEnd
-	let bare = stopEnd != ast.StopEnd.asks and ast.typeEntry(ms.types, reads: p.types, t: named).effectiveOrigin() == named and ms.tree().listLen(ast.typeRefTypeArgsRef(ms.tree(), id: td.policy)) == 0
 	if bare 'byName'
 		ms.types.openEntry(tid).stopUnsettled = false
 		return

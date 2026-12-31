@@ -194,7 +194,7 @@ function whereBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 			let off = offsetOf(c, p: p, ms: ms, node: tr)
 			let bound = ast.ParamBound.make(constrained, ifaceTy: iface, brand: brandOfTypeRef(p, ms: ms, tr: tr, t: iface))
 			var arriving = BoundArrivals.create(0)
-			arriving.push(BoundArrival.make(bound.clone(), givenBy: ast.noType, off: off))
+			arriving.push(BoundArrival.make(bound.clone(), givenBy: BoundOrigin.written, off: off))
 			arriving.append(impliedBounds(p, ms: ms, owner: constrained, iface: iface, off: off))
 			for arrival in arriving 'arriving'
 				if deferred 'later'
@@ -210,14 +210,27 @@ function whereBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	return true
 end 'whereBounds'
 
-// A BoundArrival is a bound that a type parameter gets from a 'where': written at off, or implied by the 'where' of the interface
-// givenBy that another bound names (impliedBounds), noType where it is written.
+// BoundOrigin is where a bound of a type parameter comes from: a 'where' writes it, or the 'where' of an interface implies it.
+export union BoundOrigin
+	written
+	impliedBy(iface ast.TypeID)
+
+	export function implier() returns ast.TypeID throws ast.Miss
+		return match self 'origin'
+			written throws ast.Miss.notFound
+			impliedBy(iface) gives iface
+		end 'origin'
+	end 'implier'
+end 'BoundOrigin'
+
+// A BoundArrival is a bound that a type parameter gets from a 'where': written at off, or implied by the 'where' of an interface
+// that another bound names (impliedBounds).
 export type BoundArrival
 	export var bound as ast.ParamBound
-	export var givenBy as ast.TypeID
+	export var givenBy as BoundOrigin
 	export var off as diag.U32
 
-	export static function make(consumes bound ast.ParamBound, givenBy ast.TypeID, off diag.U32) returns Self
+	export static function make(consumes bound ast.ParamBound, consumes givenBy BoundOrigin, off diag.U32) returns Self
 		return Self{bound: bound, givenBy: givenBy, off: off}
 	end 'make'
 end 'BoundArrival'
@@ -239,7 +252,7 @@ end 'refusesBoundAtTwoBindings'
 function failBoundBindings(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, arrival BoundArrival, clauses ParamClauses, conflict ast.ReachConflict, mutates errs diag.ErrorList) returns bool
 	let param = arrival.bound.paramTy
 	let firstGivenBy = clauses.givenByOfEntry(c, param: param, at: conflict.firstAt, iface: conflict.firstRoot)
-	return failTwoBindings(c, p: p, ms: ms, clause: ReachClause.parameterBounds, subject: nameOfType(p, ms: ms, t: param), conflict: conflict, firstGivenBy: firstGivenBy, secondGivenBy: arrival.givenBy, off: arrival.off, errs: errs)
+	return failTwoBindings(c, p: p, ms: ms, clause: ReachClause.parameterBounds, subject: nameOfType(p, ms: ms, t: param), conflict: conflict, firstGivenBy: firstGivenBy, secondGivenBy: arrival.givenBy.clone(), off: arrival.off, errs: errs)
 end 'failBoundBindings'
 
 // refuseDeferredBoundReaches judges the bounds that the 'where' of the module's generic types, unions and interfaces gave their
@@ -419,7 +432,7 @@ function impliedByLink(p ast.Project, mutates ms ast.ModuleState, owner ast.Type
 		let stated = ast.typeEntry(ms.types, reads: p.types, t: associated.get(k)).bounds.clone()
 		for b in 0 upto stated.count() 'bounds'
 			let implied = ast.substituteType(ms.types, reads: p.types, t: stated.get(b).ifaceTy, params: params, args: args)
-			out.push(BoundArrival.make(ast.ParamBound.make(held, ifaceTy: implied, brand: stated.get(b).brand), givenBy: link.origin, off: off))
+			out.push(BoundArrival.make(ast.ParamBound.make(held, ifaceTy: implied, brand: stated.get(b).brand), givenBy: BoundOrigin.impliedBy(link.origin), off: off))
 		end 'bounds'
 	end 'each'
 	return out
@@ -678,14 +691,14 @@ end 'ReachClause'
 function refusesTwoBindings(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, clause ReachClause, subject String, mutates reach ast.ClauseReach, adding ast.TypeID, off diag.U32, mutates errs diag.ErrorList) returns bool
 	try reach.add(ms.types, reads: p.types, entry: adding) otherwise (denied) 'denied'
 		match consumes denied 'reason'
-			conflict(found) then return failTwoBindings(c, p: p, ms: ms, clause: clause, subject: subject, conflict: found, firstGivenBy: ast.noType, secondGivenBy: ast.noType, off: off, errs: errs)
+			conflict(found) then return failTwoBindings(c, p: p, ms: ms, clause: clause, subject: subject, conflict: found, firstGivenBy: BoundOrigin.written, secondGivenBy: BoundOrigin.written, off: off, errs: errs)
 		end 'reason'
 	end 'denied'
 	return false
 end 'refusesTwoBindings'
 
 // failTwoBindings reports a conflict between two reaches of one interface; it is always true, as the refusal it makes.
-function failTwoBindings(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, clause ReachClause, subject String, conflict ast.ReachConflict, firstGivenBy ast.TypeID, secondGivenBy ast.TypeID, off diag.U32, mutates errs diag.ErrorList) returns bool
+function failTwoBindings(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, clause ReachClause, subject String, conflict ast.ReachConflict, firstGivenBy BoundOrigin, secondGivenBy BoundOrigin, off diag.U32, mutates errs diag.ErrorList) returns bool
 	let origin = qualifiedName(c, p: p, ms: ms, t: conflict.origin)
 	let first = spelled(c, p: p, ms: ms, iface: conflict.first)
 	let second = spelled(c, p: p, ms: ms, iface: conflict.second)
@@ -701,9 +714,11 @@ function failTwoBindings(mutates c Checker, p ast.Project, mutates ms ast.Module
 end 'failTwoBindings'
 
 // reachVia is how the entry root of a clause reaches the interface declaration origin: through the 'where' of the interface
-// givenBy where that gave it as a bound, directly where it is the entry, else through it.
-function reachVia(c Checker, p ast.Project, mutates ms ast.ModuleState, root ast.TypeID, givenBy ast.TypeID, origin ast.TypeID) returns String
-	if givenBy != ast.noType then return "through '{qualifiedName(c, p: p, ms: ms, t: givenBy)}'s where"
+// that implied it as a bound, directly where it is the entry, else through it.
+function reachVia(c Checker, p ast.Project, mutates ms ast.ModuleState, root ast.TypeID, givenBy BoundOrigin, origin ast.TypeID) returns String
+	if let iface = try givenBy.implier() 'implied'
+		return "through '{qualifiedName(c, p: p, ms: ms, t: iface)}'s where"
+	end 'implied'
 	if ast.originOf(ms.types, reads: p.types, t: root) == origin then return "directly"
 	return "through '{spelled(c, p: p, ms: ms, iface: root)}'"
 end 'reachVia'

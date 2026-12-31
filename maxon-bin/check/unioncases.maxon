@@ -4,19 +4,20 @@
 // names it, as a structure keyed by the union (ast.nestedShape), so a program that names none pays nothing and every module
 // that names one has the one type.
 
-// unionCasesOf is the companion of the union u, or of the union u is an instance of, one for every instance, or noType where u
+// unionCasesOf is the companion of the union u, or of the union u is an instance of, one for every instance. It misses where u
 // is no union or a written union that has none. A made one's cases are read from what declares the union, never from the
 // union's entry, which the declare stage may not have filled where a signature or a typealias names the companion.
-function unionCasesOf(mutates ms ast.ModuleState, p ast.Project, u ast.TypeID) returns ast.TypeID
-	if u == ast.noType or ast.typeKind(ms.types, reads: p.types, t: u) != ast.TypeKind.unionTy then return ast.noType
+function unionCasesOf(mutates ms ast.ModuleState, p ast.Project, u ast.TypeID) returns ast.TypeID throws ast.Miss
+	if not ast.hasTypeKind(ms.types, reads: p.types, t: u, kind: ast.TypeKind.unionTy) then throw ast.Miss.notFound
 	let origin = ast.originOf(ms.types, reads: p.types, t: u)
-	let declared = ast.nestedTypeOf(p, ms: ms, nt: origin, member: ast.unionCasesMember)
-	if declared != ast.noType then return declared
+	if let declared = try ast.nestedTypeOf(p, ms: ms, nt: origin, member: ast.unionCasesMember) 'declared'
+		return declared
+	end 'declared'
 	let name = ast.nestedAliasName(ast.typeName(ms.types, reads: p.types, t: origin), name: ast.unionCasesMember)
 	if let made = try ast.nestedShape(ms.types, reads: p.types, kind: ast.TypeKind.enumTy, owner: origin, member: ast.unionCasesMember, name: name) 'made'
 		return made
 	end 'made'
-	let cases = try madeUnionCaseNames(p, ms: ms, u: origin) otherwise return ast.noType
+	let cases = try madeUnionCaseNames(p, ms: ms, u: origin) otherwise throw ast.Miss.notFound
 	var e = ast.TypeEntry.inDeclOf(ast.TypeKind.enumTy, name: name, owner: ast.typeEntry(ms.types, reads: p.types, t: origin))
 	// The companion lacks what the union lacks.
 	e.refusedParts = ast.typeEntry(ms.types, reads: p.types, t: origin).refusedParts.clone()
@@ -28,7 +29,7 @@ end 'unionCasesOf'
 
 // hasUnionCases is whether the union u, an origin, has a `unionCases` (unionCasesOf).
 function hasUnionCases(p ast.Project, ms ast.ModuleState, u ast.TypeID) returns bool
-	if ast.nestedTypeOf(p, ms: ms, nt: u, member: ast.unionCasesMember) != ast.noType then return true
+	if ast.declaresNestedType(p, ms: ms, nt: u, member: ast.unionCasesMember) then return true
 	let decl = try ast.originDecl(p, ms: ms, t: u) otherwise return false
 	return makesUnionCases(p, decl: decl, written: ast.moduleDecl(p, ref: decl))
 end 'hasUnionCases'
@@ -84,7 +85,7 @@ end 'declaredUnionCaseNames'
 // serviceUnionCaseNames are the case names of the union u that the compiler makes for the service td: its message kinds for
 // its request union, and the failures of a send for a send's error.
 function serviceUnionCaseNames(p ast.Project, ms ast.ModuleState, u ast.TypeID, td ast.TypeDecl) returns ast.StringList
-	if requestServiceOf(p, ms: ms, t: u) == ast.noType then return ast.sendFailureCaseNames()
+	_ = try requestServiceOf(p, ms: ms, t: u) otherwise return ast.sendFailureCaseNames()
 	var names = ast.StringList.create(0)
 	for m in td.methods 'kinds'
 		if ast.isMessageKind(m) then names.push(m.name.clone())
@@ -119,27 +120,28 @@ function writtenUnionCases(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	if not ref.ofCases and not namesUnboundCases(p, ms: ms, ref: ref) then throw ast.Miss.notFound
 	let u = unionOfCases(c, p: p, ms: ms, tr: tr, ref: ref, errs: errs)
 	// What names no union was refused where it was looked for.
-	if u == ast.noType then return ast.failedType
+	if u == ast.failedType then return ast.failedType
 	let argCount = ms.tree().listLen(ast.typeRefTypeArgsRef(ms.tree(), id: tr))
 	if refusesArguments(c, off: off, name: ast.typeRefWritten(ms.tree(), tr: tr), supplied: argCount, errs: errs) then return ast.failedType
-	let cases = unionCasesOf(ms, p: p, u: u)
-	if cases == ast.noType then checkFail(c.modID, off: off, code: diag.errUnknownType, msg: diag.unknownType(ast.typeRefWritten(ms.tree(), tr: tr)), errs: errs)
-	return cases
+	return try unionCasesOf(ms, p: p, u: u) otherwise 'none'
+		checkFail(c.modID, off: off, code: diag.errUnknownType, msg: diag.unknownType(ast.typeRefWritten(ms.tree(), tr: tr)), errs: errs)
+		return ast.failedType
+	end 'none'
 end 'writtenUnionCases'
 
-// unionOfCases is the type whose companion tr writes, as ref names it (writtenUnionCases), or noType where it was refused.
+// unionOfCases is the type whose companion tr writes, as ref names it (writtenUnionCases), or failedType where it was refused.
 function unionOfCases(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, ref ast.MemberRef, mutates errs diag.ErrorList) returns ast.TypeID
 	if namesUnboundCases(p, ms: ms, ref: ref) 'unbound'
-		return try ast.declType(p, ms: ms, ref: ref.owner) otherwise return ast.noType
+		return try ast.declType(p, ms: ms, ref: ref.owner) otherwise return ast.failedType
 	end 'unbound'
 	match ref.named 'named'
 		alias(_) then return boundMemberType(p, ms: ms, tr: tr)
-		service(_, _) then return serviceMember(c, p: p, ms: ms, owner: try ast.declType(p, ms: ms, ref: ref.owner) otherwise ast.noType, site: memberSiteOf(ms, p: p, tr: tr, ref: ref), writtenAt: WrittenMember.asValue, selfTy: ast.noType, errs: errs)
+		service(_, _) then return serviceMember(c, p: p, ms: ms, owner: try ast.declType(p, ms: ms, ref: ref.owner) otherwise ast.failedType, site: memberSiteOf(ms, p: p, tr: tr, ref: ref), writtenAt: WrittenMember.asValue, selfTy: ast.noType, errs: errs)
 	end 'named'
 end 'unionOfCases'
 
-// boundMemberType is the type of the member typealias that the aliases stage bound tr to, or noType where it refused it.
+// boundMemberType is the type of the member typealias that the aliases stage bound tr to, or failedType where it refused it.
 function boundMemberType(p ast.Project, ms ast.ModuleState, tr ast.NodeID) returns ast.TypeID
-	let found = try ast.nodeDecl(p, ms: ms, node: tr as Count) otherwise return ast.noType
-	return try ast.declType(p, ms: ms, ref: found) otherwise return ast.noType
+	let found = try ast.nodeDecl(p, ms: ms, node: tr as Count) otherwise return ast.failedType
+	return try ast.declType(p, ms: ms, ref: found) otherwise return ast.failedType
 end 'boundMemberType'

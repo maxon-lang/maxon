@@ -359,11 +359,10 @@ end 'joinNumbers'
 
 // commonAlias is the nearest alias that each of numbers is or implements, or noType where there is none.
 function commonAlias(p ast.Project, ms ast.ModuleState, numbers ast.TypeIDList) returns ast.TypeID
-	var at = ast.noType
-	for number in numbers 'numbers'
-		at = number if at == ast.noType else ast.commonSupertype(ms.types, reads: p.types, a: at, b: number)
-		if at == ast.noType then return ast.noType
-	end 'numbers'
+	var at = try numbers.get(0) otherwise return ast.noType
+	for i in 1 upto numbers.count() 'rest'
+		at = try ast.commonSupertype(ms.types, reads: p.types, a: at, b: numbers.get(i)) otherwise return ast.noType
+	end 'rest'
 	return at
 end 'commonAlias'
 
@@ -1297,15 +1296,17 @@ end 'argumentValues'
 // go into the type that the call chooses, and is refused where it goes, so it is left out, and none are left where the
 // others join.
 function withoutHeldFrozen(p ast.Project, mutates ms ast.ModuleState, met MetValues, join RefusedParts, mutates targetReads ast.TargetReads) returns MetValues
+	var having = MetValues.create(0)
 	var types = ast.TypeIDList.create(0)
 	for value in met 'types'
-		types.push(value.partAt(p, ms: ms, at: join.at))
+		types.push(try value.partAt(p, ms: ms, at: join.at) otherwise continue 'types')
+		having.push(value.clone())
 	end 'types'
 	var held = MetValues.create(0)
 	var rest = ast.TypeIDList.create(0)
-	for (i, value) in met.enumerated() 'values'
+	for (i, value) in having.enumerated() 'values'
 		let t = table.itemAt(types, at: i as Count)
-		if t == ast.noType or t == p.builtins.erasedTy then continue 'values'
+		if t == ast.failedType or t == p.builtins.erasedTy then continue 'values'
 		if isFrozenType(p, ms: ms, t: t) and types.contains(ast.contentType(ms.types, reads: p.types, t: t)) then continue 'values'
 		held.push(value.clone())
 		rest.push(t)

@@ -76,33 +76,34 @@ function namesLocal(c Checker, name String) returns bool
 	return declaredInScopes(namingScopes(c, name: name), name: name)
 end 'namesLocal'
 
-// selfRecord is the record that the method fn belongs to, or none where fn is no method.
-function selfRecord(p ast.Project, ms ast.ModuleState, within WithinFunction) returns ast.TypeID
-	let fn = try within.enclosing() otherwise return ast.noType
-	if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).hasReceiver then return ast.noType
-	return nominalRecordOrNone(p, ms: ms, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).ownerTy)
+// selfRecord is the record that the method fn belongs to.
+function selfRecord(p ast.Project, ms ast.ModuleState, within WithinFunction) returns ast.TypeID throws ast.Miss
+	let fn = try within.enclosing() otherwise throw ast.Miss.notFound
+	if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).hasReceiver then throw ast.Miss.notFound
+	return try nominalRecord(p, ms: ms, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).ownerTy)
 end 'selfRecord'
 
 // isSelfFieldName is whether name is a field of the record that the method around within belongs to.
 function isSelfFieldName(p ast.Project, ms ast.ModuleState, within WithinFunction, name String) returns bool
-	let rt = selfRecord(p, ms: ms, within: within)
-	return rt != ast.noType and ast.hasFieldNamed(p, ms: ms, from: ms.module, t: rt, name: name)
+	let rt = try selfRecord(p, ms: ms, within: within) otherwise return false
+	return ast.hasFieldNamed(p, ms: ms, from: ms.module, t: rt, name: name)
 end 'isSelfFieldName'
 
-function nominalRecordOrNone(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
-	if t != ast.noType and ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.record then return t
-	return ast.noType
-end 'nominalRecordOrNone'
+function nominalRecord(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeID throws ast.Miss
+	if ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.record) then return t
+	throw ast.Miss.notFound
+end 'nominalRecord'
 
 // bindLocal makes a local of the code being checked, visible in the innermost scope, and lists it with the function's. It
 // throws after reporting why the name may not be declared here.
 function bindLocal(mutates c Checker, p ast.Project, ms ast.ModuleState, consumes entry ast.LocalEntry, off diag.U32, mutates errs diag.ErrorList) returns ast.LocalID throws Reported
 	let name = entry.name.clone()
-	let rt = selfRecord(p, ms: ms, within: c.fn)
-	if rt != ast.noType and ast.hasFieldNamed(p, ms: ms, from: ms.module, t: rt, name: name) 'shadows'
-		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: diag.localShadowsSelfField(name, typeName: ast.typeEntry(ms.types, reads: p.types, t: rt).name), errs: errs)
-		throw Reported.refused
-	end 'shadows'
+	if let rt = try selfRecord(p, ms: ms, within: c.fn) 'method'
+		if ast.hasFieldNamed(p, ms: ms, from: ms.module, t: rt, name: name) 'shadows'
+			checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: diag.localShadowsSelfField(name, typeName: ast.typeEntry(ms.types, reads: p.types, t: rt).name), errs: errs)
+			throw Reported.refused
+		end 'shadows'
+	end 'method'
 	let top = table.predecessor(c.scopes.count())
 	if c.scopeAt(top).has(name) 'twice'
 		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "'{name}' is declared twice in this scope", errs: errs)
@@ -385,10 +386,10 @@ end 'blockStatementKeyword'
 function expectedGiven(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, t ast.TypeID, expect Want, mutates errs diag.ErrorList) returns ast.TypeID
 	if c.returned then return returnedAs(c, p: p, ms: ms, node: node, at: exprOffset(c, p: p, ms: ms, node: node), t: t, errs: errs)
 	let needed = try expect.known() otherwise 'unneeded'
-		if t != ast.noType and c.resultLiterals.has(ast.through(ms.tree(), e: node) as Count) then return collectionResult(c, p: p, ms: ms, value: node, t: t, errs: errs)
+		if t != ast.failedType and c.resultLiterals.has(ast.through(ms.tree(), e: node) as Count) then return collectionResult(c, p: p, ms: ms, value: node, t: t, errs: errs)
 		return t
 	end 'unneeded'
-	if t == ast.noType or t == needed then return t
+	if t == ast.failedType or t == needed then return t
 	let built = constantGiven(c, p: p, ms: ms, node: node, t: t, expect: needed, errs: errs)
 	if built != t then return built
 	let wanted = ast.typeKind(ms.types, reads: p.types, t: needed)
@@ -559,7 +560,7 @@ function checkLiteralPattern(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	let value = ast.patternValue(ms.tree(), id: pattern)
 	let domain = try ast.matchDomainOf(ms.types, reads: p.types, t: st) otherwise panic("check: a pattern was checked without a match domain")
 	let t = checkPatternOperand(c, p: p, ms: ms, node: value, st: st, domain: SubjectDomain.within(domain), state: state, errs: errs)
-	if t == ast.noType then return
+	if t == ast.failedType then return
 	match domain 'domain'
 		bool then recordBoolPattern(c, p: p, ms: ms, pattern: pattern, value: value, state: state, errs: errs)
 		integer or
@@ -671,7 +672,7 @@ function checkRangePattern(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	for node in [ast.patternValue(ms.tree(), id: pattern), ast.patternHigh(ms.tree(), id: pattern)] 'bounds'
 		if node == 0 then continue 'bounds'
 		let t = checkPatternOperand(c, p: p, ms: ms, node: node, st: st, domain: SubjectDomain.within(domain), state: state, errs: errs)
-		if t == ast.noType then return
+		if t == ast.failedType then return
 		if domain == ast.MatchDomain.character then continue 'bounds'
 		coercePattern(c, p: p, ms: ms, node: node, src: t, st: st, errs: errs)
 	end 'bounds'

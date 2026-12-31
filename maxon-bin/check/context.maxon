@@ -1279,7 +1279,7 @@ end 'valueOutOfRange'
 // a constant or an anonymous range outside the integer type target: maxon's range analysis refuses each such argument
 // of a call, where it refuses a call at its first argument of the wrong type.
 function refusesByValueOnly(p ast.Project, ms ast.ModuleState, src ast.TypeID, target ast.TypeID) returns bool
-	if src == ast.noType or target == ast.noType then return false
+	if src == ast.failedType or target == ast.failedType then return false
 	let sk = ast.typeKind(ms.types, reads: p.types, t: src)
 	return (sk == ast.TypeKind.constInt or typeIsAnonInt(ms.types, reads: p.types, t: src)) and ast.typeKind(ms.types, reads: p.types, t: target) == ast.TypeKind.intRange
 end 'refusesByValueOnly'
@@ -1298,7 +1298,7 @@ function opensInto(p ast.Project, ms ast.ModuleState, src ast.TypeID, dst ast.Ty
 end 'opensInto'
 
 function assignable(p ast.Project, ms ast.ModuleState, src ast.TypeID, dst ast.TypeID, mutates targetReads ast.TargetReads) returns bool
-	if src == ast.noType or dst == ast.noType then return true
+	if src == ast.failedType or dst == ast.failedType then return true
 	if ast.sameType(ms.types, reads: p.types, a: src, b: dst) or src == p.builtins.neverTy then return true
 	if ast.isSubtypeOf(ms.types, reads: p.types, sub: src, sup: dst) or opensInto(p, ms: ms, src: src, dst: dst) then return true
 	let dk = ast.typeKind(ms.types, reads: p.types, t: dst)
@@ -1323,7 +1323,7 @@ end 'assignable'
 // which the range analysis accepts when it proves the value fits (Typing.returnedNumbers records it). A
 // literal is not converted: it fits or is an error, as everywhere.
 function convertsInteger(p ast.Project, ms ast.ModuleState, src ast.TypeID, dst ast.TypeID, mutates targetReads ast.TargetReads) returns bool
-	if src == ast.noType or dst == ast.noType then return false
+	if src == ast.failedType or dst == ast.failedType then return false
 	if ast.typeKind(ms.types, reads: p.types, t: src) != ast.TypeKind.intRange or ast.typeKind(ms.types, reads: p.types, t: dst) != ast.TypeKind.intRange 'notIntegers'
 		return false
 	end 'notIntegers'
@@ -1591,7 +1591,7 @@ end 'becomes'
 // refuse and no other value to make of it, and records what taking it records. It needs no Mismatch, so a caller whose
 // Mismatch is a text asks it before wording one for coerce.
 function takenAsItIs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, src ast.TypeID, target ast.TypeID) returns bool
-	if src == ast.noType or target == ast.noType then return true
+	if src == ast.failedType or target == ast.failedType then return true
 	if defersReplyInto(p, ms: ms, src: src, target: target) then return false
 	if target != p.builtins.voidTy and isVoidCall(p, ms: ms, operand: node, t: src) then return false
 	if not assignable(p, ms: ms, src: src, dst: target, targetReads: c.reads) then return false
@@ -2043,12 +2043,17 @@ function failJoined(c Checker, off diag.U32, clash Clash, first String, second S
 	failAtClash(c, off: off, clash: clash, msg: "{words}{advice}", errs: errs)
 end 'failJoined'
 
+function sharesAlias(p ast.Project, ms ast.ModuleState, l ast.TypeID, r ast.TypeID) returns bool
+	_ = try ast.commonSupertype(ms.types, reads: p.types, a: l, b: r) otherwise return false
+	return true
+end 'sharesAlias'
+
 // requireOneAlias refuses two operands that are integer aliases, or float aliases, with no common ancestor.
 function requireOneAlias(mutates c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, clash Clash, l ast.TypeID, r ast.TypeID, mutates errs diag.ErrorList) returns bool
-	if l == ast.noType or r == ast.noType then return false
+	if l == ast.failedType or r == ast.failedType then return false
 	let integers = typeIsNamedInt(ms.types, reads: p.types, t: l) and typeIsNamedInt(ms.types, reads: p.types, t: r)
 	let floats = typeIsNamedFloat(ms.types, reads: p.types, t: l) and typeIsNamedFloat(ms.types, reads: p.types, t: r)
-	if (integers or floats) and ast.commonSupertype(ms.types, reads: p.types, a: l, b: r) == ast.noType 'diff'
+	if (integers or floats) and not sharesAlias(p, ms: ms, l: l, r: r) 'diff'
 		failAlias(c, p: p, ms: ms, off: off, clash: clash, l: l, r: r, errs: errs)
 		return false
 	end 'diff'
@@ -2092,7 +2097,7 @@ function operandWord(mutates c Checker, p ast.Project, ms ast.ModuleState, off d
 end 'operandWord'
 
 function exactType(p ast.Project, mutates ms ast.ModuleState, word ast.TypeID, lo ast.I128, hi ast.I128) returns ast.TypeID
-	if word == ast.noType then return ast.failedType
+	if word == ast.failedType then return ast.failedType
 	let wLo = heldLo(ms.types, reads: p.types, t: word)
 	let wHi = heldHi(ms.types, reads: p.types, t: word)
 	let cLo = ast.maxI128(lo, b: wLo)
@@ -2106,7 +2111,7 @@ function unifyInts(mutates c Checker, p ast.Project, ms ast.ModuleState, off dia
 	let alias = try aliasOperand(p, ms: ms, l: l, r: r) otherwise return wordOf(c, p: p, ms: ms, off: off, l: l, r: r, errs: errs)
 	let other = r if alias == l else l
 	if typeIsNamedInt(ms.types, reads: p.types, t: other) 'related'
-		return ast.commonSupertype(ms.types, reads: p.types, a: l, b: r)
+		return try ast.commonSupertype(ms.types, reads: p.types, a: l, b: r) otherwise panic("check: two aliases that requireOneAlias passed share none")
 	end 'related'
 	if not assignable(p, ms: ms, src: other, dst: alias, targetReads: c.reads) 'notFit'
 		return failWith(diag.siteError(diag.errTypeMismatch, message: operandDoesNotFit(p, ms: ms, operand: other, alias: alias), module: c.modID, offset: off), errs: errs)
@@ -2271,10 +2276,8 @@ function typeIsNominal(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) retur
 	end 'k'
 end 'typeIsNominal'
 
-function typeElemType(p ast.Project, ms ast.ModuleState, ownerTy ast.TypeID) returns ast.TypeID
-	let args = ast.typeArgsOf(ms.types, reads: p.types, t: ownerTy)
-	if args.count() >= 1 then return args.get(0)
-	return ast.noType
+function typeElemType(p ast.Project, ms ast.ModuleState, ownerTy ast.TypeID) returns ast.TypeID throws ast.Miss
+	return try ast.typeArgsOf(ms.types, reads: p.types, t: ownerTy).get(0) otherwise throw ast.Miss.notFound
 end 'typeElemType'
 
 function capabilityName(copies bool) returns String
@@ -2635,13 +2638,14 @@ function queueBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		if arg == p.builtins.erasedTy then continue 'each'
 		let pid = params.get(i)
 		let bCount = ast.typeEntry(ms.types, reads: p.types, t: pid).bounds.count()
-		let stdB = ast.typeEntry(ms.types, reads: p.types, t: pid).boundIface
+		let stdB = ast.typeEntry(ms.types, reads: p.types, t: pid).boundIface.clone()
 		// Step 0 is the parameter's own interface bound, the rest are its declared bounds.
 		for bi in 0 upto bCount + 1 'eachB'
-			var iface = stdB
+			var iface as ast.TypeID
 			var brands = BoundBrands.none()
-			if bi == 0 and stdB == ast.noType then continue 'eachB'
-			if bi > 0 'declared'
+			if bi == 0 'own'
+				iface = try stdB.iface() otherwise continue 'eachB'
+			end 'own' else 'declared'
 				let declared = ast.typeEntry(ms.types, reads: p.types, t: pid).boundAt(bi - 1).ifaceTy
 				brands = boundBrands(p, ms: ms, t: declared, declared: ast.typeEntry(ms.types, reads: p.types, t: pid).boundAt(bi - 1).brand.clone(), params: params, arguments: arguments, index: i)
 				// takesInheritedBounds gives a parent's bound to the child's parameter. Compare before substitution

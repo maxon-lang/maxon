@@ -50,7 +50,7 @@ function checkFromCollection(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	let bare = ast.typeEntry(ms.types, reads: p.types, t: ty).typeParams.count() > 0
 	let want = expectedElements(c, p: p, ms: ms, e: e, ty: ty, errs: errs) if bare else Want.typed(ty)
 	let literal = checkFromLiteral(c, p: p, ms: ms, e: e, value: value, want: want, place: ty, errs: errs)
-	if literal == ast.noType then return ast.failedType
+	if literal == ast.failedType then return ast.failedType
 	if not bare then return ty
 	let element = ast.typeArgAt(ms.types, reads: p.types, t: literal, index: 0)
 	let held = element if ast.originOf(ms.types, reads: p.types, t: ty) == p.builtins.arrayOrigin else growableElement(p, ms: ms, element: element)
@@ -144,7 +144,7 @@ function checkFromFixedArray(mutates c Checker, p ast.Project, mutates ms ast.Mo
 		want = Want.typed(withElementsOf(c, p: p, ms: ms, node: e, orig: p.builtins.arrayOrigin, like: ty, errs: errs))
 	end 'stated'
 	let literal = checkFromLiteral(c, p: p, ms: ms, e: e, value: value, want: want, place: ty, errs: errs)
-	if literal == ast.noType then return ast.failedType
+	if literal == ast.failedType then return ast.failedType
 	let written = ms.tree().listLen(ast.collectionLitExprElemsRef(ms.tree(), id: value)) as Count
 	if ast.statesCount(ms.types, reads: p.types, t: ty) 'counted'
 		let count = ast.statedCount(ms.types, reads: p.types, t: ty)
@@ -156,7 +156,7 @@ function checkFromFixedArray(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	var unsized = ty
 	if bare 'bare'
 		unsized = withElementsOf(c, p: p, ms: ms, node: e, orig: ty, like: literal, errs: errs)
-		if unsized == ast.noType then return ast.failedType
+		if unsized == ast.failedType then return ast.failedType
 	end 'bare'
 	return ast.countedType(ms.types, reads: p.types, unsized: unsized, count: written)
 end 'checkFromFixedArray'
@@ -164,17 +164,18 @@ end 'checkFromFixedArray'
 // conformedNamed is the interface of that name that the declaration of t, or an extension that this module sees, says it
 // implements, as it is written there, whichever declaration of the name that is: Maxon finds a type's conformance to the
 // literal interfaces by their names.
-function conformedNamed(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.TypeID
+function conformedNamed(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.TypeID throws ast.Miss
 	let conforms = ast.seenInterfaces(p, ms: ms, from: c.modID, t: t)
 	for i in 0 upto conforms.count() 'each'
 		if ast.typeEntry(ms.types, reads: p.types, t: conforms.get(i)).name == name then return conforms.get(i)
 	end 'each'
-	return ast.noType
+	throw ast.Miss.notFound
 end 'conformedNamed'
 
 // implementsNamed is whether t implements an interface of that name (conformedNamed).
 function implementsNamed(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns bool
-	return conformedNamed(c, p: p, ms: ms, t: t, name: name) != ast.noType
+	_ = try conformedNamed(c, p: p, ms: ms, t: t, name: name) otherwise return false
+	return true
 end 'implementsNamed'
 
 // Both the declared interface and its settled binding take their element from the same declaration.
@@ -186,8 +187,7 @@ end 'hasLiteralElement'
 // requireConformed is conformedNamed for the type t written at head before 'from', which it refuses where that is none.
 function requireConformed(c Checker, p ast.Project, ms ast.ModuleState, head ast.NodeID, t ast.TypeID, isArray bool, mutates errs diag.ErrorList) returns ast.TypeID
 	let name = arrayLiteralInterface if isArray else stringLiteralInterface
-	let declared = conformedNamed(c, p: p, ms: ms, t: t, name: name)
-	if declared != ast.noType 'conforms'
+	if let declared = try conformedNamed(c, p: p, ms: ms, t: t, name: name) 'conforms'
 		if not isArray or hasLiteralElement(p, ms: ms, declared: declared) then return declared
 		if not isLibraryType(p, ms: ms, t: declared, row: ast.LibraryDecl.initableFromArrayLiteral) 'local'
 			failAt(c, p: p, ms: ms, node: head, code: diag.errTypeMismatch, msg: "an array literal requires '{arrayLiteralInterface}' to declare one type parameter for its element: write 'interface {arrayLiteralInterface} uses Element'", errs: errs)
@@ -241,7 +241,7 @@ function checkFromArrayLiteral(mutates c Checker, p ast.Project, mutates ms ast.
 	end 'bare'
 	let given = initParams(p, ms: ms, init: init, args: args)
 	let conformance = literalBinding(c, p: p, ms: ms, head: head, made: made, declared: declared, errs: errs)
-	if conformance == ast.noType then return ast.failedType
+	if conformance == ast.failedType then return ast.failedType
 	let want = withElementsOf(c, p: p, ms: ms, node: e, orig: p.builtins.arrayOrigin, like: conformance, errs: errs)
 	if (try given.get(0) otherwise panic("given: index out of range")).ty != want 'otherElement'
 		failLiteralParameter(c, p: p, ms: ms, head: head, taken: (try given.get(0) otherwise panic("given: index out of range")).ty, name: name, want: want, errs: errs)
@@ -279,7 +279,7 @@ function refitsChosen(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		return true
 	end 'own'
 	if joinsBareColumns(p, ms: ms, a: ast.nodeType(c.typing, node: value), b: want) then return numbersFit(c, p: p, ms: ms, node: value, target: want, errs: errs)
-	return readAgain(c, p: p, ms: ms, reading: reading, want: want, errs: errs) != ast.noType
+	return readAgain(c, p: p, ms: ms, reading: reading, want: want, errs: errs) != ast.failedType
 end 'refitsChosen'
 
 // settledLiteralBinding is what this module sees the type t implement the literal interface declared at.
@@ -413,7 +413,7 @@ function checkFromString(mutates c Checker, p ast.Project, mutates ms ast.Module
 		made = instanceOfBareHead(c, p: p, ms: ms, e: e, ty: ty, init: init, args: args, errs: errs)
 		if made == ast.failedType then return ast.failedType
 	end 'bare'
-	if literalBinding(c, p: p, ms: ms, head: head, made: made, declared: declared, errs: errs) == ast.noType then return ast.failedType
+	if literalBinding(c, p: p, ms: ms, head: head, made: made, declared: declared, errs: errs) == ast.failedType then return ast.failedType
 	let specs = initParams(p, ms: ms, init: init, args: args)
 	if not recordInitCall(c, p: p, ms: ms, e: e, init: init, args: args, specs: specs, value: value, errs: errs) then return ast.failedType
 	return made
@@ -446,8 +446,8 @@ function writtenFrom(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	if typeHasKind(p, ms: ms, t: ty, kind: ast.TypeKind.interfaceTy) or typeHasKind(p, ms: ms, t: ty, kind: ast.TypeKind.typeParam) then return false
 	let isArray = ms.tree().kindOf(value) == ast.NodeKind.collectionLitExpr
 	if ast.isLiteralCollection(ms.types, reads: p.types, t: ty) then return isArray and collectionFits(c, p: p, ms: ms, value: value, ty: ty, brand: brand)
-	let declared = conformedNamed(c, p: p, ms: ms, t: ty, name: arrayLiteralInterface if isArray else stringLiteralInterface)
-	if declared == ast.noType or (isArray and not hasLiteralElement(p, ms: ms, declared: declared)) then return false
+	let declared = try conformedNamed(c, p: p, ms: ms, t: ty, name: arrayLiteralInterface if isArray else stringLiteralInterface) otherwise return false
+	if isArray and not hasLiteralElement(p, ms: ms, declared: declared) then return false
 	let init = try declaredLiteralInit(c, p: p, ms: ms, ty: ty, declared: declared) otherwise return false
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).result != ast.ResultConv.resultOwned then return false
 	var conformance = ast.noType

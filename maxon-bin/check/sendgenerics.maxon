@@ -107,24 +107,30 @@ function shareMessageUnions(p ast.Project, mutates ms ast.ModuleState, search Na
 	for at in search.unions.inTableOrder() 'unions'
 		if search.work.isOpen(search.unions.valueAt(at)) then continue 'unions'
 		let owner = ast.DeclRef.make(ms.module, ordinal: try search.unions.keyAt(at) as ast.DeclOrdinal otherwise panic("check: a message union of no declaration"))
-		let messages = messageUnionOfDecl(p, ms: ms, owner: owner)
+		let messages = try messageUnionOfDecl(p, ms: ms, owner: owner) otherwise panic("check: a message union that the search found is declared by no type")
 		ms.types.openEntry(messages).sharedArg = ast.SharedArgument.sharedOver(p.builtins.erasedTy)
 	end 'unions'
 end 'shareMessageUnions'
 
-// messageUnionOfDecl is the message union of the type that owner declares, or noType where the parser gave it none.
-function messageUnionOfDecl(p ast.Project, ms ast.ModuleState, owner ast.DeclRef) returns ast.TypeID
-	let declared = try ast.declType(p, ms: ms, ref: owner) otherwise return ast.noType
-	if ast.typeKind(ms.types, reads: p.types, t: declared) != ast.TypeKind.record then return ast.noType
-	let named = ast.nestedTypeOf(p, ms: ms, nt: declared, member: ast.messageUnionMember)
-	return named if named != ast.noType and isGenericMessages(p, ms: ms, t: named) else ast.noType
+// messageUnionOfDecl is the message union of the type that owner declares.
+function messageUnionOfDecl(p ast.Project, ms ast.ModuleState, owner ast.DeclRef) returns ast.TypeID throws ast.Miss
+	let declared = try ast.declType(p, ms: ms, ref: owner)
+	if ast.typeKind(ms.types, reads: p.types, t: declared) != ast.TypeKind.record then throw ast.Miss.notFound
+	let named = try ast.nestedTypeOf(p, ms: ms, nt: declared, member: ast.messageUnionMember)
+	if not isGenericMessages(p, ms: ms, t: named) then throw ast.Miss.notFound
+	return named
 end 'messageUnionOfDecl'
+
+function hasGenericMessageUnion(p ast.Project, ms ast.ModuleState, owner ast.DeclRef) returns bool
+	_ = try messageUnionOfDecl(p, ms: ms, owner: owner) otherwise return false
+	return true
+end 'hasGenericMessageUnion'
 
 // addMessages adds the messages of td, declared at ref, where it is a generic service or a generic type with a message union,
 // with the types of their parameters, and that union, which names a type parameter where one of them does.
 function addMessages(p ast.Project, ms ast.ModuleState, mutates search NamingSearch, td ast.TypeDecl, ref ast.DeclRef)
 	if td.typeParams.count() == 0 then return
-	let hasUnion = messageUnionOfDecl(p, ms: ms, owner: ref) != ast.noType
+	let hasUnion = hasGenericMessageUnion(p, ms: ms, owner: ref)
 	if not td.isService and not hasUnion then return
 	if hasUnion 'union'
 		let messages = search.addSource(NamingSource.make(ref, message: SourceMessage.notMessage, inside: true))
@@ -202,8 +208,7 @@ function followMessageUnion(p ast.Project, mutates ms ast.ModuleState, mutates s
 		owner = generic
 		throughAlias = true
 	end 'instance'
-	let messages = messageUnionOfDecl(p, ms: ms, owner: owner)
-	if messages == ast.noType then return false
+	let messages = try messageUnionOfDecl(p, ms: ms, owner: owner) otherwise return false
 	// A typealias of another module names no parameter of this one.
 	if throughAlias and written.module != ms.module then return true
 	let step = NamingStep.aliased(written.clone()) if throughAlias else NamingStep.arguments(tr, target: declTypeOf(p, ms: ms, ref: owner))

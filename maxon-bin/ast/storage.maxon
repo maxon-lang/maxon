@@ -78,6 +78,19 @@ type Room
 	end 'stride'
 end 'Room'
 
+// LayoutParts is whether a layout places the parts of a value, and of which type.
+union LayoutParts
+	ofNone
+	partsOf(owner TypeID)
+
+	function owner() returns TypeID throws Miss
+		return match self 'parts'
+			ofNone throws Miss.notFound
+			partsOf(owner) gives owner
+		end 'parts'
+	end 'owner'
+end 'LayoutParts'
+
 // StorageLayout is the layout of a value: the bytes it takes, its tail padding among them, and what they are aligned to. The
 // places of its parts are in the slot that it was asked of, for the task that asked (partOffset, payloadOffsetIn).
 export type StorageLayout
@@ -97,19 +110,18 @@ export type StorageLayout
 	// indexBytes is the bytes of the case index, the first of a union that keeps one beside its payload, and 0 otherwise. Such a union's
 	// nicheWord is the word of its empty case (CaseImage).
 	export let indexBytes as Count
-	// view and first are where the places of the parts lie (LayoutView), and owner is the type whose contents they are parts of:
-	// noType for a layout that places none.
+	// view and first are where the places of the parts lie (LayoutView), and parts says which type's contents they are parts of.
 	let view as Count
 	let first as Count
-	let owner as TypeID
+	let parts as LayoutParts
 
 	static function scalar(kind StorageKind, signed bool, bytes Count, spare Spare) returns StorageLayout
-		return StorageLayout{kind: kind, signed: signed, bytes: bytes, alignment: scalarAlignment(bytes), pointers: HeldPointers.none, wholeWords: bytes mod wordBytes == 0, niche: spare.niche, nicheWord: spare.word, indexBytes: 0, view: 0, first: 0, owner: noType}
+		return StorageLayout{kind: kind, signed: signed, bytes: bytes, alignment: scalarAlignment(bytes), pointers: HeldPointers.none, wholeWords: bytes mod wordBytes == 0, niche: spare.niche, nicheWord: spare.word, indexBytes: 0, view: 0, first: 0, parts: LayoutParts.ofNone}
 	end 'scalar'
 
-	// held is the layout of a value that is no scalar, and of its parts where it is of the type owner.
-	static function held(kind StorageKind, room Room, niche Niche = Niche.nicheNone, indexBytes Count = 0, emptyWord FullRangeInt = 0, owner TypeID = noType, view Count = 0, first Count = 0) returns StorageLayout
-		return StorageLayout{kind: kind, signed: false, bytes: room.bytes, alignment: room.alignment, pointers: room.pointers, wholeWords: room.wholeWords, niche: niche, nicheWord: emptyWord, indexBytes: indexBytes, view: view, first: first, owner: owner}
+	// held is the layout of a value that is no scalar, and of its parts where parts names their type.
+	static function held(kind StorageKind, room Room, niche Niche = Niche.nicheNone, indexBytes Count = 0, emptyWord FullRangeInt = 0, consumes parts LayoutParts = LayoutParts.ofNone, view Count = 0, first Count = 0) returns StorageLayout
+		return StorageLayout{kind: kind, signed: false, bytes: room.bytes, alignment: room.alignment, pointers: room.pointers, wholeWords: room.wholeWords, niche: niche, nicheWord: emptyWord, indexBytes: indexBytes, view: view, first: first, parts: parts}
 	end 'held'
 
 	// spareWord is the word that a read of the spare pattern gives, extended as any value of the type is.
@@ -258,7 +270,7 @@ type LayoutView
 	function record(mutates self, owner TypeID, start Count, rooms RoomList) returns StorageLayout
 		var reach = PartReach.from(start)
 		let first = self.layOut(rooms, reach: reach)
-		return StorageLayout.held(StorageKind.parts, room: reach.room(), owner: owner, view: place, first: first)
+		return StorageLayout.held(StorageKind.parts, room: reach.room(), parts: LayoutParts.partsOf(owner), view: place, first: first)
 	end 'record'
 
 	// offsetAt is the place at at of the run that begins at first.
@@ -313,15 +325,16 @@ end 'scalarAlignment'
 // partOffset is where the field at index lies in layout, a record's or a tuple's contents, and past the last field where the
 // fields end, before any padding. The slot is the one that layout was asked of.
 export function partOffset(tt TypeSlot, reads TypeTable, layout StorageLayout, index Count) returns Count
-	requireKind(tt, reads: reads, layout: layout, kind: StorageKind.parts)
-	return try tt.layoutView(layout.view).offsetAt(layout.first, at: index) otherwise panic("ast: {typeName(tt, reads: reads, t: layout.owner)} has no part {index}")
+	let owner = requireKind(tt, reads: reads, layout: layout, kind: StorageKind.parts)
+	return try tt.layoutView(layout.view).offsetAt(layout.first, at: index) otherwise panic("ast: {typeName(tt, reads: reads, t: owner)} has no part {index}")
 end 'partOffset'
 
 // payloadOffsetIn is where the payload at index of the case caseIndex lies in layout, a union's contents, and past the last
 // payload where the payloads end, before any padding.
 export function payloadOffsetIn(tt TypeSlot, reads TypeTable, layout StorageLayout, caseIndex Count, index Count) returns Count
+	let owner = requireKind(tt, reads: reads, layout: layout, kind: StorageKind.cases)
 	let payloads = caseEntry(tt, reads: reads, layout: layout, caseIndex: caseIndex, entry: caseRunEntry)
-	return try tt.layoutView(layout.view).offsetAt(payloads, at: index) otherwise panic("ast: case {caseIndex} of {typeName(tt, reads: reads, t: layout.owner)} has no payload {index}")
+	return try tt.layoutView(layout.view).offsetAt(payloads, at: index) otherwise panic("ast: case {caseIndex} of {typeName(tt, reads: reads, t: owner)} has no payload {index}")
 end 'payloadOffsetIn'
 
 // caseBytesIn is the bytes of a box of the case caseIndex alone in layout, a union's contents.
@@ -337,18 +350,19 @@ let caseBytesEntry = 1 as Count
 let caseEntries = 2 as Count
 
 function caseEntry(tt TypeSlot, reads TypeTable, layout StorageLayout, caseIndex Count, entry Count) returns Count
-	requireKind(tt, reads: reads, layout: layout, kind: StorageKind.cases)
-	return try tt.layoutView(layout.view).offsetAt(layout.first, at: caseEntryAt(caseIndex, entry: entry)) otherwise panic("ast: {typeName(tt, reads: reads, t: layout.owner)} has no case {caseIndex}")
+	let owner = requireKind(tt, reads: reads, layout: layout, kind: StorageKind.cases)
+	return try tt.layoutView(layout.view).offsetAt(layout.first, at: caseEntryAt(caseIndex, entry: entry)) otherwise panic("ast: {typeName(tt, reads: reads, t: owner)} has no case {caseIndex}")
 end 'caseEntry'
 
 function caseEntryAt(caseIndex Count, entry Count) returns Count
 	return try caseIndex * caseEntries + entry otherwise panic("ast: a layout of more parts than memory")
 end 'caseEntryAt'
 
-// requireKind refuses the parts of a layout that places none, which would be another type's.
-function requireKind(tt TypeSlot, reads TypeTable, layout StorageLayout, kind StorageKind)
-	if layout.owner == noType then panic("ast: the {kind.name} of a value that is laid out whole, as {layout.kind.name}")
-	if layout.kind != kind then panic("ast: the {kind.name} of {typeName(tt, reads: reads, t: layout.owner)}, which is laid out as {layout.kind.name}")
+// requireKind is the type whose parts layout places as kind, and refuses any other layout, whose places would be another type's.
+function requireKind(tt TypeSlot, reads TypeTable, layout StorageLayout, kind StorageKind) returns TypeID
+	let owner = try layout.parts.owner() otherwise panic("ast: the {kind.name} of a value that is laid out whole, as {layout.kind.name}")
+	if layout.kind != kind then panic("ast: the {kind.name} of {typeName(tt, reads: reads, t: owner)}, which is laid out as {layout.kind.name}")
+	return owner
 end 'requireKind'
 
 // storageLayout is the layout, for purpose on target, of a value of the type t where its holder keeps it as holding. The type is
@@ -1023,7 +1037,7 @@ end 'cursorParts'
 // fixedParts is a box of owner whose parts lie at places, the last of which is where they end.
 function fixedParts(mutates view LayoutView, owner TypeID, places LayoutOffsets, pointers HeldPointers) returns StorageLayout
 	let bytes = table.itemAt(places, at: table.predecessor(places.count()))
-	return StorageLayout.held(StorageKind.parts, room: Room.wordOf(bytes, pointers: pointers), owner: owner, view: view.place, first: view.addRun(places))
+	return StorageLayout.held(StorageKind.parts, room: Room.wordOf(bytes, pointers: pointers), parts: LayoutParts.partsOf(owner), view: view.place, first: view.addRun(places))
 end 'fixedParts'
 
 // measuredRooms are the rooms that a language measure gives the fields of the record or the tuple owner.
@@ -1086,7 +1100,7 @@ function casesLayout(mutates view LayoutView, tt TypeSlot, reads TypeTable, owne
 		if bytes > most then most = bytes
 		pointers = pointers.with(reach.pointers)
 	end 'cases'
-	return StorageLayout.held(StorageKind.cases, room: Room.wordOf(most, pointers: pointers), indexBytes: caseIndexBytes, owner: owner, view: view.place, first: view.addRun(entries))
+	return StorageLayout.held(StorageKind.cases, room: Room.wordOf(most, pointers: pointers), indexBytes: caseIndexBytes, parts: LayoutParts.partsOf(owner), view: view.place, first: view.addRun(entries))
 end 'casesLayout'
 
 // caseIndexBytes is what the case index takes in the box of a union, before the case's payloads.

@@ -93,7 +93,7 @@ function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		end 'post'
 		let typed = callOnInstance(c, p: p, ms: ms, call: call, kind: ast.CallKind.callMethod, target: own, instance: handle, errs: errs)
 		let op = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: own).intrinsic
-		if typed != ast.noType and op == ast.Intrinsic.intrServiceRequestStop 'stop'
+		if typed != ast.failedType and op == ast.Intrinsic.intrServiceRequestStop 'stop'
 			noteStateEnd(c, p: p, ms: ms, call: call, state: ast.serviceState(ms.types, reads: p.types, t: handle))
 		end 'stop'
 		return typed
@@ -125,7 +125,7 @@ function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	// all the same.
 	if not c.typing.calls.has(call as Count) then return ast.failedType
 	var info = c.typing.thawedCall(call)
-	let crosses = result != ast.noType and requireNoFrozenContents(c, p: p, ms: ms, call: call, info: info, errs: errs)
+	let crosses = result != ast.failedType and requireNoFrozenContents(c, p: p, ms: ms, call: call, info: info, errs: errs)
 	crossToService(info)
 	info.receiverTy = handle
 	info.body = serviceBody(c, p: p, ms: ms, node: call)
@@ -179,7 +179,7 @@ function callOwner(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	let state = ast.serviceState(ms.types, reads: p.types, t: owner)
 	if let own = try methodOf(c, p: p, ms: ms, t: owner, name: name, node: call, errs: errs) 'own'
 		let typed = callOnInstance(c, p: p, ms: ms, call: call, kind: ast.CallKind.callMethod, target: own, instance: owner, errs: errs)
-		if typed != ast.noType then noteStateEnd(c, p: p, ms: ms, call: call, state: state)
+		if typed != ast.failedType then noteStateEnd(c, p: p, ms: ms, call: call, state: state)
 		return typed
 	end 'own' else (miss) 'unfound'
 		match miss 'why'
@@ -226,7 +226,7 @@ end 'noteOneShot'
 // callStopped types `h.stopped()`, a promise of no value that the service's end completes, which a task awaits and a message
 // never does, since it waits on another party.
 function callStopped(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, handle ast.TypeID, own ast.FuncID, mutates errs diag.ErrorList) returns ast.TypeID
-	if callOnInstance(c, p: p, ms: ms, call: call, kind: ast.CallKind.callMethod, target: own, instance: handle, errs: errs) == ast.noType 'failed'
+	if callOnInstance(c, p: p, ms: ms, call: call, kind: ast.CallKind.callMethod, target: own, instance: handle, errs: errs) == ast.failedType 'failed'
 		return ast.failedType
 	end 'failed'
 	c.waitNotes.push(WaitNote.onParty)
@@ -279,7 +279,7 @@ function callPost(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		return failWith(nodeError(c, p: p, ms: ms, node: call, code: diag.errPostedMessageOfOtherType, msg: "a message posted to a service is a value of its own type's message union, which '{handleName}' does not name: post through the service's own handle, as 'self.handle.post(Sup.Message.childStopped(id))'"), errs: errs)
 	end 'interface'
 	let messages = postedUnion(c, p: p, ms: ms, node: call, handle: handle, errs: errs)
-	if messages == ast.noType then return ast.failedType
+	if messages == ast.failedType then return ast.failedType
 	let messageArg = try ast.firstArgument(ms.tree(), call: call) otherwise panic("check: 'post' passed its argument count with no argument")
 	if not checkPostedMessage(c, p: p, ms: ms, e: messageArg, handle: handle, messages: messages, errs: errs) 'badMessage'
 		return ast.failedType
@@ -498,7 +498,7 @@ end 'declaredTypeText'
 // isConstrainedGeneric is whether the type origin bounds one of its type parameters with a `where`.
 function isConstrainedGeneric(p ast.Project, ms ast.ModuleState, origin ast.TypeID) returns bool
 	for param in ast.typeEntry(ms.types, reads: p.types, t: origin).typeParams 'params'
-		if ast.typeEntry(ms.types, reads: p.types, t: param).bounds.count() > 0 or ast.typeEntry(ms.types, reads: p.types, t: param).boundIface != ast.noType 'bound'
+		if ast.typeEntry(ms.types, reads: p.types, t: param).bounds.count() > 0 or ast.typeEntry(ms.types, reads: p.types, t: param).boundIface.isBounded() 'bound'
 			return true
 		end 'bound'
 	end 'params'
@@ -590,7 +590,7 @@ function requireSpawnHead(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		if isQualifiedName(c, p: p, ms: ms, e: qualifier) or namesTypeParam(c, p: p, ms: ms, e: qualifier) then return true
 		let named = try typeNamedQuietly(c, p: p, ms: ms, name: qualifier) otherwise return true
 		if named != ast.noType then return true
-		if primitiveNamed(p, ms: ms, e: qualifier) != ast.noType then return true
+		if namesPrimitive(p, ms: ms, e: qualifier) then return true
 		return refuseSpawnHead(c, p: p, ms: ms, e: e, reason: "nothing declares `{typeKeyword} {ast.nameExprName(ms.tree(), id: qualifier)}`", errs: errs)
 	end 'bare'
 	if ms.tree().kindOf(qualifier) != ast.NodeKind.memberExpr or isQualifiedName(c, p: p, ms: ms, e: qualifier) then return true
@@ -610,8 +610,8 @@ function nameStandsForNothing(c Checker, p ast.Project, ms ast.ModuleState, name
 	if spelling == "Self" or spelling == ast.rootQualifier or spelling == ast.stdlibQualifier then return false
 	if namesLocal(c, name: spelling) or ast.hasNodeDecl(p, ms: ms, node: name as Count) then return false
 	if namesTypeParam(c, p: p, ms: ms, e: name) or ast.startsQualifiedName(p, module: c.modID, name: spelling) then return false
-	let rt = selfRecord(p, ms: ms, within: c.fn)
-	return rt == ast.noType or not ast.hasFieldNamed(p, ms: ms, from: ms.module, t: rt, name: spelling)
+	let rt = try selfRecord(p, ms: ms, within: c.fn) otherwise return true
+	return not ast.hasFieldNamed(p, ms: ms, from: ms.module, t: rt, name: spelling)
 end 'nameStandsForNothing'
 
 // refuseSpawnHead is E3134 at the spawn e, for the reason its target names no type, with the one form a spawn takes.

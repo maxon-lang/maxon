@@ -367,30 +367,34 @@ end 'declareInstanceMembers'
 
 function markInstanceMember(c Checker, p ast.Project, mutates ms ast.ModuleState, ad ast.AliasDecl, ref ast.DeclRef)
 	if not ast.isNestedAlias(ad.name) or ast.aliasNamesInstance(ad) then return
-	let generic = genericOwnerOf(c, p: p, ms: ms, ad: ad, ref: ref)
-	if generic == ast.noType then return
+	let generic = try genericOwnerOf(c, p: p, ms: ms, ad: ad, ref: ref) otherwise return
 	if let t = try ast.declType(p, ms: ms, ref: ref) 'declared'
 		ms.types.openEntry(t).instanceMemberOf = ast.MemberOfGeneric.ofGeneric(generic)
 	end 'declared'
 end 'markInstanceMember'
 
-// genericOwnerOf is the generic type whose body, or an extension of which, declares the typealias ad at ref, or none where its
+// genericOwnerOf is the generic type whose body, or an extension of which, declares the typealias ad at ref. It misses where its
 // owner has no type parameters or an extension of it was refused.
-function genericOwnerOf(c Checker, p ast.Project, mutates ms ast.ModuleState, ad ast.AliasDecl, ref ast.DeclRef) returns ast.TypeID
-	let owner = extensionOwnerOf(p, ms: ms, ref: ref) if ast.isExtensionAlias(ms.tables, ordinal: ref.ordinal) else bodyOwnerOf(p, ms: ms, ad: ad)
-	if owner == ast.noType or ast.typeEntry(ms.types, reads: p.types, t: owner).typeParams.count() == 0 then return ast.noType
+function genericOwnerOf(c Checker, p ast.Project, mutates ms ast.ModuleState, ad ast.AliasDecl, ref ast.DeclRef) returns ast.TypeID throws ast.Miss
+	var owner as ast.TypeID
+	if ast.isExtensionAlias(ms.tables, ordinal: ref.ordinal) 'extension'
+		owner = try extensionOwnerOf(p, ms: ms, ref: ref)
+	end 'extension' else 'body'
+		owner = try bodyOwnerOf(p, ms: ms, ad: ad)
+	end 'body'
+	if ast.typeEntry(ms.types, reads: p.types, t: owner).typeParams.count() == 0 then throw ast.Miss.notFound
 	return owner
 end 'genericOwnerOf'
 
-function extensionOwnerOf(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns ast.TypeID
+function extensionOwnerOf(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns ast.TypeID throws ast.Miss
 	let extended = ast.extendedBy(p, ms: ms, ref: ref)
-	if extended == ast.noType then return ast.noType
+	if extended == ast.failedType then throw ast.Miss.notFound
 	return ast.originOf(ms.types, reads: p.types, t: extended)
 end 'extensionOwnerOf'
 
-function bodyOwnerOf(p ast.Project, ms ast.ModuleState, ad ast.AliasDecl) returns ast.TypeID
+function bodyOwnerOf(p ast.Project, ms ast.ModuleState, ad ast.AliasDecl) returns ast.TypeID throws ast.Miss
 	let ownerName = try ast.nestedAliasOwner(ad.name) otherwise panic("the nested typealias '{ad.name}' names no owner")
-	return try declaredOwnerType(p, ms: ms, ownerName: ownerName) otherwise return ast.noType
+	return try declaredOwnerType(p, ms: ms, ownerName: ownerName)
 end 'bodyOwnerOf'
 
 // declaredOwnerType is the type of the name ownerName that the module declares. It misses where the module declares none, or

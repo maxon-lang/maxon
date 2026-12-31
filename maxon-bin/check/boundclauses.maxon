@@ -5,19 +5,21 @@
 let fewBounds = 8 as Count
 
 // ParamClause is the clause of one type parameter's bounds as far as it is judged. The first declared entries of its reach are
-// bounds that the parameter has been declared; givenBy says, for each entry after them, the interface whose 'where' implied it,
-// noType where it is written, and holds noType for a declared one.
+// bounds that the parameter has been declared; givenBy says where each entry after them comes from, and holds written for a
+// declared one.
 type ParamClause
 	var reach as ast.ClauseReach
 	var declared as Count
-	var givenBy as ast.TypeIDList
+	var givenBy as BoundOriginList
 
 	static function empty() returns Self
-		return Self{reach: ast.ClauseReach.new(), declared: 0, givenBy: ast.TypeIDList.create(0)}
+		return Self{reach: ast.ClauseReach.new(), declared: 0, givenBy: BoundOriginList.create(0)}
 	end 'empty'
 end 'ParamClause'
 
 typealias ParamClauseList = Array with ParamClause
+
+typealias BoundOriginList = Array with BoundOrigin
 
 let notStarted = "check: a clause of bounds that was not started"
 
@@ -46,7 +48,7 @@ type ParamClauses
 		var clause = ParamClause.empty()
 		for bound in ast.typeEntry(ms.types, reads: p.types, t: param).bounds 'declared'
 			clause.reach.take(ms.types, reads: p.types, entry: bound.ifaceTy)
-			clause.givenBy.push(ast.noType)
+			clause.givenBy.push(BoundOrigin.written)
 		end 'declared'
 		clause.declared = clause.givenBy.count()
 		places.insert(param as Count, value: clauses.count())
@@ -57,32 +59,31 @@ type ParamClauses
 	function take(mutates self, tt ast.TypeSlot, reads ast.TypeTable, arrival BoundArrival)
 		let at = places.expect(arrival.bound.paramTy as Count, what: notStarted)
 		(try clauses.get(at) otherwise panic("check: a clause of bounds that was not started")).reach.take(tt, reads: reads, entry: arrival.bound.ifaceTy)
-		(try clauses.get(at) otherwise panic("check: a clause of bounds that was not started")).givenBy.push(arrival.givenBy)
+		(try clauses.get(at) otherwise panic("check: a clause of bounds that was not started")).givenBy.push(arrival.givenBy.clone())
 	end 'take'
 
 	// add adds the bound of arrival to its clause. It throws the conflict that it makes with a bound before it (ast.ClauseReach.add).
 	function add(mutates self, mutates tt ast.TypeSlot, reads ast.TypeTable, arrival BoundArrival) throws ast.ReachDenied
 		let at = places.expect(arrival.bound.paramTy as Count, what: notStarted)
 		try (try clauses.get(at) otherwise panic("check: a clause of bounds that was not started")).reach.add(tt, reads: reads, entry: arrival.bound.ifaceTy)
-		(try clauses.get(at) otherwise panic("check: a clause of bounds that was not started")).givenBy.push(arrival.givenBy)
+		(try clauses.get(at) otherwise panic("check: a clause of bounds that was not started")).givenBy.push(arrival.givenBy.clone())
 	end 'add'
 
-	// givenByOfEntry is the interface whose 'where' implied the entry at the place at of param's clause, the bound iface: noType
-	// where it is written, and for the entry that was refused.
-	function givenByOfEntry(c Checker, param ast.TypeID, at Count, iface ast.TypeID) returns ast.TypeID
+	// givenByOfEntry is where the entry at the place at of param's clause, the bound iface, comes from. The entry that was
+	// refused is taken as written.
+	function givenByOfEntry(c Checker, param ast.TypeID, at Count, iface ast.TypeID) returns BoundOrigin
 		let place = places.expect(param as Count, what: notStarted)
 		if at < table.itemAt(clauses, at: place).declared then return declaredGivenBy(c, param: param, iface: iface)
-		return try table.itemAt(clauses, at: place).givenBy.get(at) otherwise ast.noType
+		return try table.itemAt(clauses, at: place).givenBy.get(at).clone() otherwise BoundOrigin.written
 	end 'givenByOfEntry'
 end 'ParamClauses'
 
-// declaredGivenBy is the interface whose 'where' implied the bound iface that the type parameter param has been declared,
-// noType where it is written.
-function declaredGivenBy(c Checker, param ast.TypeID, iface ast.TypeID) returns ast.TypeID
+// declaredGivenBy is where the bound iface that the type parameter param has been declared comes from.
+function declaredGivenBy(c Checker, param ast.TypeID, iface ast.TypeID) returns BoundOrigin
 	for reach in c.boundReaches 'reaches'
-		if reach.bound.paramTy == param and reach.bound.ifaceTy == iface then return reach.givenBy
+		if reach.bound.paramTy == param and reach.bound.ifaceTy == iface then return reach.givenBy.clone()
 	end 'reaches'
-	return ast.noType
+	return BoundOrigin.written
 end 'declaredGivenBy'
 
 // ExactBounds is the first indexed bounds of one type parameter as a set.

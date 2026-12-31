@@ -89,7 +89,7 @@ function checkExpecting(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		if isConstInt(p, ms: ms, t: t) and ast.isFloatType(ms.types, reads: p.types, t: told) then t = floatConstant(p, ms: ms, t: t)
 	end 'told'
 	recordType(c, e: e, t: t)
-	if t != ast.noType then recordUseBrand(c, p: p, ms: ms, e: e, t: t)
+	if t != ast.failedType then recordUseBrand(c, p: p, ms: ms, e: e, t: t)
 	// Every expression of a constant's value that has a type naming a parameter is noted, which makes it one per instance.
 	noteConstantType(c, p: p, ms: ms, t: t)
 	noteDroppedTemporary(c, p: p, ms: ms, e: e, t: t)
@@ -151,7 +151,7 @@ function visitExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	if k == ast.NodeKind.collectionLitExpr then return checkCollectionLit(c, p: p, ms: ms, e: e, errs: errs)
 	if k == ast.NodeKind.matchExpr 'matchExpr'
 		let matched = checkMatch(c, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: e), isExpr: true, errs: errs)
-		return ast.failedType if matched == ast.noType or refusesUnfoldedMatch(c, p: p, ms: ms, e: e, t: matched, errs: errs) else matched
+		return ast.failedType if matched == ast.failedType or refusesUnfoldedMatch(c, p: p, ms: ms, e: e, t: matched, errs: errs) else matched
 	end 'matchExpr'
 	if k == ast.NodeKind.closureExpr then return checkClosure(c, p: p, ms: ms, e: e, errs: errs)
 	if k == ast.NodeKind.typeQueryExpr then return checkTypeQuery(c, p: p, ms: ms, e: e, errs: errs)
@@ -221,7 +221,7 @@ end 'interpolatesItself'
 function readsTextOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, part ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns bool
 	let orig = ast.originOf(ms.types, reads: p.types, t: t)
 	if kindOfType(p, ms: ms, t: orig) != ast.TypeKind.enumTy or not ast.hasExplicitRaw(p, ms: ms, t: orig) then return true
-	return readAsRaw(c, p: p, ms: ms, e: part, t: t, errs: errs) != ast.noType
+	return readAsRaw(c, p: p, ms: ms, e: part, t: t, errs: errs) != ast.failedType
 end 'readsTextOf'
 
 // refuseSelfOperation refuses (E2004) a use of the `Self` of an extension of the integers that ast.selfAllows does not allow:
@@ -343,8 +343,7 @@ function shadowingType(c Checker, p ast.Project, ms ast.ModuleState, name String
 	if let id = try lookupLocal(c, name: name) 'local'
 		return c.typing.localAt(id as Count).ty
 	end 'local'
-	let rt = selfRecord(p, ms: ms, within: c.fn)
-	if rt == ast.noType then return ast.noType
+	let rt = try selfRecord(p, ms: ms, within: c.fn) otherwise return ast.noType
 	let index = try ast.fieldNamed(p, ms: ms, from: ms.module, t: rt, name: name) otherwise return ast.noType
 	return ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: rt)).fieldAt(index).ty
 end 'shadowingType'
@@ -373,15 +372,14 @@ function checkNameExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		if failedSince(errs, mark: mark) then return ast.failedType
 		c.typing.names.insert(e as Count, value: ast.NameInfo.localName(local))
 		let declared = c.typing.localAt(local as Count).ty
-		if declared == ast.noType 'refused'
+		if declared == ast.failedType 'refused'
 			diag.pushQuietConsequence(errs, code: diag.errExpressionError, message: "'{name}' was declared with a type that was refused", module: c.modID, offset: off)
 		end 'refused'
 		return declared
 	end 'local' else 'unfound'
 		if failedSince(errs, mark: mark) then return ast.failedType
 	end 'unfound'
-	let rt = selfRecord(p, ms: ms, within: c.fn)
-	if rt != ast.noType 'inMethod'
+	if let rt = try selfRecord(p, ms: ms, within: c.fn) 'inMethod'
 		match consumes checkedReadMember(c, p: p, ms: ms, e: e, t: rt, member: name, errs: errs) 'field'
 			field(index) then return selfFieldType(c, p: p, ms: ms, e: e, rt: rt, name: name, index: index, errs: errs)
 			refused then return ast.failedType
@@ -456,8 +454,7 @@ end 'selfFieldType'
 // it: self.n, so the closure captures the receiver as it does for self.n written out, and the name reads the field of
 // what it captured. It gives noType where the name is no such field.
 function closureSelfField(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
-	let rt = nominalRecordOrNone(p, ms: ms, t: c.owner)
-	if rt == ast.noType then return ast.noType
+	let rt = try nominalRecord(p, ms: ms, t: c.owner) otherwise return ast.noType
 	var index = 0 as Count
 	match consumes checkedReadMember(c, p: p, ms: ms, e: e, t: rt, member: name, errs: errs) 'field'
 		field(i) then index = i
@@ -1340,7 +1337,7 @@ function castOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		// A literal or a closure is written as the target, as at any place that expects the type.
 		src = checkExpecting(c, p: p, ms: ms, e: operand, want: Want.typed(target), errs: errs)
 	end 'other'
-	if src == ast.noType then return ast.failedType
+	if src == ast.failedType then return ast.failedType
 	if toInt then admitWide(c, p: p, ms: ms, e: operand, t: src)
 	if let node = try cast.node() 'operandSite'
 		setOperand(c, node: node, operand: src)
@@ -1810,7 +1807,7 @@ function checkFallback(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 end 'checkFallback'
 
 // fallbackGiven is the type of the value node, of type t, that a fallback of tried gives, which is never where it does not
-// come, or noType: after it was refused beside the call's result, or where t is, since a value that waits is judged once
+// come, or failedType: after it was refused beside the call's result, or where t is, since a value that waits is judged once
 // it is read, for what the values join at.
 function fallbackGiven(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tried TriedCall, node ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	// A call that never comes back gives no value, as a panic gives none, so it stands for a value of any type.
@@ -1820,7 +1817,7 @@ function fallbackGiven(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	end 'void'
 	// The call's value is made already, so a constant is built as that.
 	let given = constantGiven(c, p: p, ms: ms, node: node, t: t, expect: tried.result, errs: errs)
-	if given == ast.noType then return ast.noType
+	if given == ast.failedType then return ast.failedType
 	if typeIsNamedInt(ms.types, reads: p.types, t: tried.result) and isConstInt(p, ms: ms, t: given) and node == ast.tryFallback(ms.tree(), e: tried.e) and fallbackIsPlainLiteral(p, ms: ms, c: c, fallback: node) 'literal'
 		let value = heldLo(ms.types, reads: p.types, t: given)
 		if not ast.intRangeHolds(ms.types, reads: p.types, dst: tried.result, v: value, targetReads: c.reads) 'doesNotFit'

@@ -602,7 +602,7 @@ function checkFor(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		return
 	end 'upperNotInt'
 	let varType = forVariableType(c, p: p, ms: ms, s: s, lowerTy: lowerTy, upperTy: upperTy, errs: errs)
-	if varType == ast.noType then return
+	if varType == ast.failedType then return
 	checkForBody(c, p: p, ms: ms, s: s, varType: varType, borrows: false, brand: ast.Branding.unbranded, errs: errs)
 end 'checkFor'
 
@@ -693,7 +693,7 @@ function requireParallelRead(mutates c Checker, p ast.Project, mutates ms ast.Mo
 		c.blockAt(i).judged.push(JudgedRead.make(local, use: use))
 		let name = c.typing.localAt(local as Count).name.clone()
 		let t = c.typing.localAt(local as Count).ty
-		if t == ast.noType then continue 'blocks'
+		if t == ast.failedType then continue 'blocks'
 		queuePlace(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: use), t: t, place: TypePlace.iterationRead)
 		let read = ast.ParallelCrossing.make(ast.ParallelPart.read(name), at: use, ty: t)
 		if not requireParallelCrossing(c, p: p, ms: ms, loop: c.blockAt(i).node, crossing: read, errs: errs) then return
@@ -824,7 +824,7 @@ function forElement(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		return (ast.failedType, false)
 	end 'parallel'
 	if kind == ast.TypeKind.builtinArray 'inPlace'
-		let elem = typeElemType(p, ms: ms, ownerTy: t)
+		let elem = try typeElemType(p, ms: ms, ownerTy: t) otherwise return (ast.failedType, false)
 		// An element that is no managed value, a view among them, is a copy of its words, whose borrows go by its type.
 		let lent = ast.isManagedType(ms.types, reads: p.types, t: elem)
 		if ast.forStmtIsParallel(ms.tree(), id: s) and not requireParallelCrossing(c, p: p, ms: ms, loop: s, crossing: ast.ParallelCrossing.make(ast.ParallelPart.element, at: s, ty: elem), errs: errs) then return (ast.failedType, false)
@@ -832,13 +832,13 @@ function forElement(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	end 'inPlace'
 	// A view of an array lends each element of its run where it stands, read-only, as an array's loop lends its own.
 	if kind == ast.TypeKind.builtinView 'view'
-		let elem = typeElemType(p, ms: ms, ownerTy: t)
+		let elem = try typeElemType(p, ms: ms, ownerTy: t) otherwise return (ast.failedType, false)
 		return (elem, ast.isManagedType(ms.types, reads: p.types, t: elem))
 	end 'view'
 	// Each grapheme cluster of a String is lent to the variable as a view of the String's bytes.
 	if kind == ast.TypeKind.primString then return (p.builtins.stringTy, true)
 	let elem = checkIteration(c, p: p, ms: ms, s: s, t: t, typed: typed, errs: errs)
-	if elem == ast.noType then return (ast.failedType, false)
+	if elem == ast.failedType then return (ast.failedType, false)
 	// A cursor whose current() lends its element lends it to the variable, as an array's loop does.
 	let lent = iterationOf(c, s: s).current.result == ast.ResultConv.resultBorrowed and ast.isManagedType(ms.types, reads: p.types, t: elem)
 	return (walkedElement(c, p: p, ms: ms, source: source, elem: elem), lent)
@@ -876,7 +876,7 @@ function checkDrain(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	end 'notArray'
 	ast.setForStmtFrom(ms.ownTree, id: s, value: receiver)
 	c.typing.drains.insert(s as Count, value: true)
-	let elem = typeElemType(p, ms: ms, ownerTy: t)
+	let elem = try typeElemType(p, ms: ms, ownerTy: t) otherwise ast.failedType
 	let brand = elemBrand(c, p: p, ms: ms, collection: receiver, elem: elem)
 	checkForBody(c, p: p, ms: ms, s: s, varType: elem, borrows: false, brand: brand, errs: errs)
 end 'checkDrain'
@@ -1420,10 +1420,11 @@ end 'checkLet'
 function refusesVarStart(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, initNode ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns bool
 	try varStartRefusal(p, ms: ms, t: t) otherwise (refusal) 'refused'
 		var fix = diag.Fix.none()
-		let alias = sharedAlias(c, p: p, ms: ms, e: initNode)
-		if typeIsAnonInt(ms.types, reads: p.types, t: t) and alias != ast.noType 'named'
-			fix = integerReturnFix(c.typing, p: p, ms: ms, within: c.rootFn, e: initNode, target: alias, sites: FixSites.of(c.typing, p: p, ms: ms), proven: JudgedAccessList.create(0))
-		end 'named'
+		if typeIsAnonInt(ms.types, reads: p.types, t: t) 'number'
+			if let alias = try sharedAlias(c, p: p, ms: ms, e: initNode) 'named'
+				fix = integerReturnFix(c.typing, p: p, ms: ms, within: c.rootFn, e: initNode, target: alias, sites: FixSites.of(c.typing, p: p, ms: ms), proven: JudgedAccessList.create(0))
+			end 'named'
+		end 'number'
 		checkFailFixed(c.modID, off: exprOffset(c, p: p, ms: ms, node: initNode), code: diag.errExpressionError, msg: refusal.message(), fix: fix, errs: errs)
 		return true
 	end 'refused'
@@ -1551,16 +1552,14 @@ function keptAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 		let a = keptAlias(c, p: p, ms: ms, e: thenNode, t: ast.nodeType(c.typing, node: thenNode))
 		let b = keptAlias(c, p: p, ms: ms, e: elseNode, t: ast.nodeType(c.typing, node: elseNode))
 		if not typeIsNamedInt(ms.types, reads: p.types, t: a) or not typeIsNamedInt(ms.types, reads: p.types, t: b) then return t
-		let joined = ast.commonSupertype(ms.types, reads: p.types, a: a, b: b)
-		return t if joined == ast.noType else joined
+		return try ast.commonSupertype(ms.types, reads: p.types, a: a, b: b) otherwise t
 	end 'conditional'
 	var arithmetic = node
 	if k == ast.NodeKind.tryExpr then arithmetic = ast.through(ms.tree(), e: ast.tryExprE(ms.tree(), id: node))
 	if ms.tree().kindOf(arithmetic) != ast.NodeKind.binaryExpr or not ast.isArithmetic(ast.binaryExprOp(ms.tree(), id: arithmetic)) 'notArithmetic'
 		return t
 	end 'notArithmetic'
-	let alias = sharedAlias(c, p: p, ms: ms, e: arithmetic)
-	if alias == ast.noType then return t
+	let alias = try sharedAlias(c, p: p, ms: ms, e: arithmetic) otherwise return t
 	if arithmetic != node 'fallback'
 		let value = ast.tryFallback(ms.tree(), e: node)
 		let given = ast.nodeType(c.typing, node: value) if value != 0 else ast.noType
@@ -1608,8 +1607,8 @@ function varAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	if not isVar then return t
 	if ast.isSpannedFloat(ms.types, reads: p.types, t: t) then return storedType(p, ms: ms, t: t)
 	if not typeIsAnonInt(ms.types, reads: p.types, t: t) then return t
-	let alias = sharedAlias(c, p: p, ms: ms, e: initNode)
-	if alias == ast.noType or not intRangeCovers(ms.types, reads: p.types, dst: alias, src: t, targetReads: c.reads) then return t
+	let alias = try sharedAlias(c, p: p, ms: ms, e: initNode) otherwise return t
+	if not intRangeCovers(ms.types, reads: p.types, dst: alias, src: t, targetReads: c.reads) then return t
 	if not coerce(c, p: p, ms: ms, node: initNode, at: offsetOf(c, p: p, ms: ms, node: initNode), src: t, target: alias, wrong: Mismatch.expectedGot, errs: errs) 'unfit'
 		return t
 	end 'unfit'
@@ -1617,15 +1616,14 @@ function varAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 end 'varAlias'
 
 // sharedAlias is the integer alias of the arithmetic e, which a var, a constant and a closure that names no result keep:
-// the nearest one that the alias of every operand that has one is or implements, or none.
-function sharedAlias(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.TypeID
+// the nearest one that the alias of every operand that has one is or implements.
+function sharedAlias(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.TypeID throws ast.Miss
 	var aliases = ast.TypeIDList.create(0)
 	var read = ast.NodeBoolMap.new()
 	_ = addOperandAliases(c, p: p, ms: ms, e: e, aliases: aliases, read: read)
-	if aliases.count() == 0 then return ast.noType
-	var shared = aliases.get(0)
+	var shared = try aliases.get(0) otherwise throw ast.Miss.notFound
 	for i in 1 upto aliases.count() 'rest'
-		shared = ast.commonSupertype(ms.types, reads: p.types, a: shared, b: aliases.get(i))
+		shared = try ast.commonSupertype(ms.types, reads: p.types, a: shared, b: aliases.get(i))
 	end 'rest'
 	return shared
 end 'sharedAlias'
@@ -1723,7 +1721,7 @@ function checkAssign(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	end 'other'
 	// A refused field may leave the target without a type and this body without an error of its own.
 	recordType(c, e: targetNode, t: target)
-	if target == ast.noType 'badTarget'
+	if target == ast.failedType 'badTarget'
 		_ = checkExpr(c, p: p, ms: ms, e: valueNode, errs: errs)
 		return
 	end 'badTarget'
@@ -1933,9 +1931,9 @@ function checkGivesNothing(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	let mark = errs.count()
 	let from = leftNow(c)
 	let given = checkStanding(c, p: p, ms: ms, value: value, errs: errs)
-	let untyped = given == ast.noType and failsForPlaceAlone(errs, mark: mark)
+	let untyped = given == ast.failedType and failsForPlaceAlone(errs, mark: mark)
 	if untyped then errs.truncate(mark)
-	if untyped or (given != ast.noType and given != p.builtins.voidTy and given != p.builtins.neverTy) 'valued'
+	if untyped or (given != ast.failedType and given != p.builtins.voidTy and given != p.builtins.neverTy) 'valued'
 		// A forbidden return supplies no use that admits a wide let, here or when an imported call is bound.
 		dropLeftSince(c, marks: from, until: LeftUntil.bodyEnd)
 		dropLeftSince(c, marks: from, until: LeftUntil.verify)
@@ -2293,7 +2291,7 @@ end 'checkTryStmt'
 // try expression's need not. The error local is keyed by s and declared by the node declaredBy.
 function checkHandlerBinding(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, declaredBy ast.NodeID, binding String, caught Caught, body diag.U32, requireMatch bool, mutates errs diag.ErrorList)
 	let handled = handlerError(c, p: p, ms: ms, s: s, binding: binding, caught: caught, errs: errs)
-	if handled == ast.noType then return
+	if handled == ast.failedType then return
 	let local = try declareLocal(c, p: p, ms: ms, name: binding, t: handled, isVar: false, definedAt: declaredBy, off: offsetOf(c, p: p, ms: ms, node: s), errs: errs) otherwise return
 	c.typing.localAt(local as Count).brand = try caught.brandOfError(handled) otherwise ast.Branding.unbranded
 	c.typing.nodeLocals.insert(s as Count, value: local)

@@ -1384,6 +1384,33 @@ function loadBrandingAt(r table.CacheReader, at Count) returns Branding
 	panic("cache: a stored Branding has no case {tag}")
 end 'loadBrandingAt'
 
+function storeBuiltinBound(mutates w table.CacheWriter, mutates held HeldPlaces, v BuiltinBound)
+	let start = w.length()
+	match v 'v'
+		unbounded then w.word8(0 as Word64)
+		boundBy(p0) then storeBuiltinBoundBoundBy(w, held: held, p0: p0)
+	end 'v'
+	w.fill(start, size: 9)
+end 'storeBuiltinBound'
+
+function storeBuiltinBoundBoundBy(mutates w table.CacheWriter, mutates held HeldPlaces, p0 TypeID)
+	w.word8(1 as Word64)
+	storeTypePlace(w, held: held, v: p0, field: "ast.BuiltinBound.boundBy.iface")
+end 'storeBuiltinBoundBoundBy'
+
+function loadBuiltinBound(mutates r table.CacheReader) returns BuiltinBound
+	let tag = r.word8()
+	if tag == 0 'unbounded'
+		r.skip(8)
+		return BuiltinBound.unbounded
+	end 'unbounded'
+	if tag == 1 'boundBy'
+		let theIface = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		return BuiltinBound.boundBy(theIface)
+	end 'boundBy'
+	panic("cache: a stored BuiltinBound has no case {tag}")
+end 'loadBuiltinBound'
+
 function storeCallDepth(mutates w table.CacheWriter, mutates held HeldPlaces, v CallDepth)
 	let start = w.length()
 	match v 'v'
@@ -2083,6 +2110,33 @@ extension ExtMethod
 		return ExtMethod{owner: theOwner, name: theName, func: theFunc, atHome: theAtHome}
 	end 'cacheLoad'
 end 'ExtMethod'
+
+function storeExtendedTypes(mutates w table.CacheWriter, mutates held HeldPlaces, v ExtendedTypes)
+	let start = w.length()
+	match v 'v'
+		anyType then w.word8(0 as Word64)
+		keyed(p0) then storeExtendedTypesKeyed(w, held: held, p0: p0)
+	end 'v'
+	w.fill(start, size: 9)
+end 'storeExtendedTypes'
+
+function storeExtendedTypesKeyed(mutates w table.CacheWriter, mutates held HeldPlaces, p0 TypeID)
+	w.word8(1 as Word64)
+	storeTypePlace(w, held: held, v: p0, field: "ast.ExtendedTypes.keyed.key")
+end 'storeExtendedTypesKeyed'
+
+function loadExtendedTypes(mutates r table.CacheReader) returns ExtendedTypes
+	let tag = r.word8()
+	if tag == 0 'anyType'
+		r.skip(8)
+		return ExtendedTypes.anyType
+	end 'anyType'
+	if tag == 1 'keyed'
+		let theKey = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		return ExtendedTypes.keyed(theKey)
+	end 'keyed'
+	panic("cache: a stored ExtendedTypes has no case {tag}")
+end 'loadExtendedTypes'
 
 function storeExtensionHome(mutates w table.CacheWriter, v ExtensionHome)
 	w.word64(v.module as Word64)
@@ -5314,19 +5368,17 @@ extension Record
 end 'Record'
 
 function storeRefusedExtension(mutates w table.CacheWriter, mutates held HeldPlaces, v RefusedExtension)
-	w.flag(v.anyType)
-	storeTypePlace(w, held: held, v: v.key, field: "ast.RefusedExtension.key")
+	storeExtendedTypes(w, held: held, v: v.extended)
 	storeRefusedParts(w, held: held, v: v.parts)
 	w.flag(v.atHome)
 end 'storeRefusedExtension'
 
 extension RefusedExtension
 	static function cacheLoad(mutates r table.CacheReader) returns RefusedExtension
-		let theAnyType = r.flag()
-		let theKey = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		let theExtended = loadExtendedTypes(r)
 		let theParts = RefusedParts.cacheLoad(r)
 		let theAtHome = r.flag()
-		return RefusedExtension{anyType: theAnyType, key: theKey, parts: theParts, atHome: theAtHome}
+		return RefusedExtension{extended: theExtended, parts: theParts, atHome: theAtHome}
 	end 'cacheLoad'
 end 'RefusedExtension'
 
@@ -5458,6 +5510,33 @@ function storeResolution(mutates w table.CacheWriter, mutates held HeldPlaces, v
 	storeIntMapOfNodeID(w, held: held, v: v.localBinders, field: "ast.Resolution.localBinders")
 	storeIntMapOfBool(w, v: v.valueHeads)
 end 'storeResolution'
+
+function storeSelfFamily(mutates w table.CacheWriter, mutates held HeldPlaces, v SelfFamily)
+	let start = w.length()
+	match v 'v'
+		ofNoFamily then w.word8(0 as Word64)
+		ofFamily(p0) then storeSelfFamilyOfFamily(w, held: held, p0: p0)
+	end 'v'
+	w.fill(start, size: 9)
+end 'storeSelfFamily'
+
+function storeSelfFamilyOfFamily(mutates w table.CacheWriter, mutates held HeldPlaces, p0 TypeID)
+	w.word8(1 as Word64)
+	storeTypePlace(w, held: held, v: p0, field: "ast.SelfFamily.ofFamily.family")
+end 'storeSelfFamilyOfFamily'
+
+function loadSelfFamily(mutates r table.CacheReader) returns SelfFamily
+	let tag = r.word8()
+	if tag == 0 'ofNoFamily'
+		r.skip(8)
+		return SelfFamily.ofNoFamily
+	end 'ofNoFamily'
+	if tag == 1 'ofFamily'
+		let theFamily = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		return SelfFamily.ofFamily(theFamily)
+	end 'ofFamily'
+	panic("cache: a stored SelfFamily has no case {tag}")
+end 'loadSelfFamily'
 
 function storeSendErrorBars(mutates w table.CacheWriter, v SendErrorBars)
 	w.flag(v.stoppedShadowed)
@@ -5768,7 +5847,7 @@ function storeTypeEntry(mutates w table.CacheWriter, mutates held HeldPlaces, v 
 	w.flag(v.stopUnsettled)
 	storeRequestUnion(w, held: held, v: v.requestUnion)
 	w.flag(v.requiresService)
-	storeTypePlace(w, held: held, v: v.origin, field: "ast.TypeEntry.origin")
+	storeTypeOrigin(w, held: held, v: v.origin)
 	w.flag(v.declaring)
 	storeArrayOfTypeID(w, held: held, v: v.typeParams, field: "ast.TypeEntry.typeParams")
 	storeArrayOfTypeID(w, held: held, v: v.typeArgs, field: "ast.TypeEntry.typeArgs")
@@ -5785,7 +5864,7 @@ function storeTypeEntry(mutates w table.CacheWriter, mutates held HeldPlaces, v 
 	w.word8(v.rawKind.ordinal as Word64)
 	storeArrayOfMethodRef(w, held: held, v: v.methods)
 	storeArrayOfMethodRef(w, held: held, v: v.sigs)
-	storeTypePlace(w, held: held, v: v.boundIface, field: "ast.TypeEntry.boundIface")
+	storeBuiltinBound(w, held: held, v: v.boundIface)
 	storeFuncPlace(w, held: held, v: v.dropFunc, field: "ast.TypeEntry.dropFunc")
 	storeTypePlace(w, held: held, v: v.selfParam, field: "ast.TypeEntry.selfParam")
 	storeArrayOfConvention(w, v: v.paramConvs)
@@ -5798,7 +5877,7 @@ function storeTypeEntry(mutates w table.CacheWriter, mutates held HeldPlaces, v 
 	storeSharedArgument(w, held: held, v: v.sharedArg)
 	w.flag(v.takesOpen)
 	w.flag(v.mayBorrow)
-	storeTypePlace(w, held: held, v: v.family, field: "ast.TypeEntry.family")
+	storeSelfFamily(w, held: held, v: v.family)
 	storeRefusedParts(w, held: held, v: v.refusedParts)
 	w.flag(v.refused)
 	w.flag(v.nestsByPromise)
@@ -5832,7 +5911,7 @@ extension TypeEntry
 		let theStopUnsettled = r.flag()
 		let theRequestUnion = loadRequestUnion(r)
 		let theRequiresService = r.flag()
-		let theOrigin = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		let theOrigin = loadTypeOrigin(r)
 		let theDeclaring = r.flag()
 		let theTypeParams = loadArrayOfTypeID(r)
 		let theTypeArgs = loadArrayOfTypeID(r)
@@ -5849,7 +5928,7 @@ extension TypeEntry
 		let theRawKind = try RawKind.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored RawKind is out of its range")
 		let theMethods = loadArrayOfMethodRef(r)
 		let theSigs = loadArrayOfMethodRef(r)
-		let theBoundIface = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		let theBoundIface = loadBuiltinBound(r)
 		let theDropFunc = try (r.word64() as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
 		let theSelfParam = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
 		let theParamConvs = loadArrayOfConvention(r)
@@ -5862,7 +5941,7 @@ extension TypeEntry
 		let theSharedArg = loadSharedArgument(r)
 		let theTakesOpen = r.flag()
 		let theMayBorrow = r.flag()
-		let theFamily = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		let theFamily = loadSelfFamily(r)
 		let theRefusedParts = RefusedParts.cacheLoad(r)
 		let theRefused = r.flag()
 		let theNestsByPromise = r.flag()
@@ -5893,6 +5972,33 @@ function storeTypeMemberService(mutates w table.CacheWriter, p0 ServiceMember, p
 	w.word8(p0.ordinal as Word64)
 	w.text(p1)
 end 'storeTypeMemberService'
+
+function storeTypeOrigin(mutates w table.CacheWriter, mutates held HeldPlaces, v TypeOrigin)
+	let start = w.length()
+	match v 'v'
+		ownOrigin then w.word8(0 as Word64)
+		instanceOf(p0) then storeTypeOriginInstanceOf(w, held: held, p0: p0)
+	end 'v'
+	w.fill(start, size: 9)
+end 'storeTypeOrigin'
+
+function storeTypeOriginInstanceOf(mutates w table.CacheWriter, mutates held HeldPlaces, p0 TypeID)
+	w.word8(1 as Word64)
+	storeTypePlace(w, held: held, v: p0, field: "ast.TypeOrigin.instanceOf.base")
+end 'storeTypeOriginInstanceOf'
+
+function loadTypeOrigin(mutates r table.CacheReader) returns TypeOrigin
+	let tag = r.word8()
+	if tag == 0 'ownOrigin'
+		r.skip(8)
+		return TypeOrigin.ownOrigin
+	end 'ownOrigin'
+	if tag == 1 'instanceOf'
+		let theBase = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		return TypeOrigin.instanceOf(theBase)
+	end 'instanceOf'
+	panic("cache: a stored TypeOrigin has no case {tag}")
+end 'loadTypeOrigin'
 
 function storeTypeParam(mutates w table.CacheWriter, mutates held HeldPlaces, v TypeParam)
 	storePlace(w, held: held, v: v.id as Count, field: "ast.TypeParam.id")

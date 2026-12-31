@@ -110,21 +110,20 @@ type MetValue
 		return Self{node: node, own: own, form: form, given: given}
 	end 'make'
 
-	// partAt is what the value gives a join at the place at, the index of the type argument at each depth, or noType where it
-	// has no such part.
-	function partAt(p ast.Project, mutates ms ast.ModuleState, at table.Places) returns ast.TypeID
+	// partAt is what the value gives a join at the place at, the index of the type argument at each depth.
+	function partAt(p ast.Project, mutates ms ast.ModuleState, at table.Places) returns ast.TypeID throws ast.Miss
 		let filled = filledForm(p, ms: ms, form: form, own: given, spansWords: true)
-		return partOfType(p, ms: ms, t: filled, at: at)
+		return try partOfType(p, ms: ms, t: filled, at: at)
 	end 'partAt'
 end 'MetValue'
 
 typealias MetValues = Array with MetValue
 
-// partOfType is the part of t at the place at, or noType where t has none.
-function partOfType(p ast.Project, ms ast.ModuleState, t ast.TypeID, at table.Places) returns ast.TypeID
+// partOfType is the part of t at the place at.
+function partOfType(p ast.Project, ms ast.ModuleState, t ast.TypeID, at table.Places) returns ast.TypeID throws ast.Miss
 	var part = t
 	for index in at 'depths'
-		if part == ast.noType or index >= ast.typeEntry(ms.types, reads: p.types, t: part).typeArgs.count() then return ast.noType
+		if index >= ast.typeEntry(ms.types, reads: p.types, t: part).typeArgs.count() then throw ast.Miss.notFound
 		part = ast.typeArgAt(ms.types, reads: p.types, t: part, index: index)
 	end 'depths'
 	return part
@@ -449,7 +448,7 @@ function unjoinedValues(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	let clashing = clashingValues(p, ms: ms, met: met, at: refused.at)
 	var parts = ast.TypeIDList.create(0)
 	for value in clashing 'parts'
-		parts.push(value.partAt(p, ms: ms, at: refused.at))
+		parts.push(try value.partAt(p, ms: ms, at: refused.at) otherwise panic("check: a value that clashes where a join was refused has no part there"))
 	end 'parts'
 	let (first, second) = clashingPair(p, ms: ms, parts: parts, over: refused.over, outer: outer, targetReads: c.reads)
 	return asWritten(c, p: p, ms: ms, a: table.itemAt(clashing, at: first), b: table.itemAt(clashing, at: second))
@@ -481,8 +480,8 @@ function clashingValues(p ast.Project, mutates ms ast.ModuleState, met MetValues
 	var parts = ast.TypeIDList.create(0)
 	var out = MetValues.create(0)
 	for value in met 'values'
-		let held = value.partAt(p, ms: ms, at: at)
-		if held == ast.noType or held == p.builtins.erasedTy then continue 'values'
+		let held = try value.partAt(p, ms: ms, at: at) otherwise continue 'values'
+		if held == ast.failedType or held == p.builtins.erasedTy then continue 'values'
 		let name = joinedValueName(p, ms: ms, t: value.own)
 		let part = storedType(p, ms: ms, t: held)
 		var isMet = false
@@ -533,8 +532,8 @@ function refuseUnheld(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	var high = ChosenValue.unchosen
 	var last = ChosenValue.unchosen
 	for value in met 'values'
-		let part = value.partAt(p, ms: ms, at: refused.at)
-		if part == ast.noType or not ast.isIntType(ms.types, reads: p.types, t: part) then continue 'values'
+		let part = try value.partAt(p, ms: ms, at: refused.at) otherwise continue 'values'
+		if not ast.isIntType(ms.types, reads: p.types, t: part) then continue 'values'
 		last = ChosenValue.chosen(value.clone())
 		if heldLo(ms.types, reads: p.types, t: part).lt(ast.I128.zero()) then low = ChosenValue.chosen(namedFirst(p, ms: ms, best: low, value: value, at: refused.at))
 		if heldHi(ms.types, reads: p.types, t: part).gt(heldHi(ms.types, reads: p.types, t: p.builtins.anon64Ty)) then high = ChosenValue.chosen(namedFirst(p, ms: ms, best: high, value: value, at: refused.at))
@@ -552,16 +551,22 @@ function refuseUnheld(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	let (_, later) = asWritten(c, p: p, ms: ms, a: negative, b: past)
 	match place.siteOf(negative.node, b: past.node, nodes: nodes) 'site'
 		elements(_) then checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: later.node), code: diag.errTypeMismatch, msg: span, errs: errs)
-		branches(_, off) then checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: mixedWordText(p, ms: ms, l: partOfType(p, ms: ms, t: negative.own, at: refused.at), r: partOfType(p, ms: ms, t: past.own, at: refused.at)), errs: errs)
+		branches(_, off) then checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: mixedWordText(p, ms: ms, l: ownPart(p, ms: ms, value: negative, at: refused.at), r: ownPart(p, ms: ms, value: past, at: refused.at)), errs: errs)
 	end 'site'
 end 'refuseUnheld'
+
+// ownPart is the part at at of the type that value was read with, or that type itself where it has no such part, as a
+// message names it.
+function ownPart(p ast.Project, ms ast.ModuleState, value MetValue, at table.Places) returns ast.TypeID
+	return try partOfType(p, ms: ms, t: value.own, at: at) otherwise value.own
+end 'ownPart'
 
 // namedFirst is value, or the one that best has chosen where the name of the integer of value at the place at does not sort
 // before that one's.
 function namedFirst(p ast.Project, ms ast.ModuleState, best ChosenValue, value MetValue, at table.Places) returns MetValue
 	let held = try best.held() otherwise return value.clone()
-	let name = wordOperandName(p, ms: ms, t: partOfType(p, ms: ms, t: value.own, at: at))
-	let other = wordOperandName(p, ms: ms, t: partOfType(p, ms: ms, t: held.own, at: at))
+	let name = wordOperandName(p, ms: ms, t: ownPart(p, ms: ms, value: value, at: at))
+	let other = wordOperandName(p, ms: ms, t: ownPart(p, ms: ms, value: held, at: at))
 	return value.clone() if name.compare(other) == Ordering.lessThan else held
 end 'namedFirst'
 
@@ -658,7 +663,7 @@ function readWaiting(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		var part = table.itemAt(parts, at: i).clone()
 		if not typed and isBareNumber(p, ms: ms, t: part.want) then part.want = ast.noType
 		let t = readAsWanted(c, p: p, ms: ms, part: part, readings: readings, errs: errs)
-		if t == ast.noType or refusesNoValue(c, p: p, ms: ms, node: part.node, t: t, place: place, errs: errs) then return false
+		if t == ast.failedType or refusesNoValue(c, p: p, ms: ms, node: part.node, t: t, place: place, errs: errs) then return false
 		moved.add(try readings.last() otherwise panic("readWaiting: a reading that was not added"))
 		match part.waits 'standing'
 			waits(marks) then stood.push(marks.clone())
@@ -894,7 +899,7 @@ function giveBranch(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	let boxes = not c.returned and goesBoxed(p, ms: ms, branches: branches, t: branches.partType(at))
 	if not table.itemAt(branches.values.parts, at: at).waits.isWaiting() and not boxes 'read'
 		let given = expectedGiven(c, p: p, ms: ms, node: node, t: table.itemAt(branches.values.parts, at: at).ty, expect: branches.needed.clone(), errs: errs)
-		if given == ast.noType 'unconverted'
+		if given == ast.failedType 'unconverted'
 			branches.unconverted = true
 			return false
 		end 'unconverted'
@@ -998,7 +1003,7 @@ function boxBranches(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	for i in 0 upto branches.partCount() 'parts'
 		if not goesBoxed(p, ms: ms, branches: branches, t: branches.partType(i)) then continue 'parts'
 		let given = expectedGiven(c, p: p, ms: ms, node: table.itemAt(branches.values.parts, at: i).node, t: branches.partType(i), expect: branches.needed.clone(), errs: errs)
-		if given == ast.noType then return false
+		if given == ast.failedType then return false
 		branches.retype(i, t: given)
 	end 'parts'
 	return true
@@ -1016,7 +1021,7 @@ function joinedAtPlace(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	if not held then return joinedType(c, p: p, ms: ms, values: branches.values, nodes: branches.nodes, place: branches.place, errs: errs)
 	var untold = diag.ErrorList.create(0)
 	let at = joinedType(c, p: p, ms: ms, values: branches.values, nodes: branches.nodes, place: branches.place, errs: untold)
-	if at == p.builtins.neverTy or (at != ast.noType and isValueOf(c, p: p, ms: ms, t: at, want: stated)) then return at
+	if at == p.builtins.neverTy or (at != ast.failedType and isValueOf(c, p: p, ms: ms, t: at, want: stated)) then return at
 	wantJoined(branches.values.parts, at: stated)
 	return stated
 end 'joinedAtPlace'
@@ -1047,7 +1052,7 @@ function joinedBranches(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	if at == ast.noType 'placed'
 		if not boxBranches(c, p: p, ms: ms, branches: branches, errs: errs) then return ast.failedType
 		at = joinedAtPlace(c, p: p, ms: ms, branches: branches, errs: errs)
-		if at == ast.noType then return ast.failedType
+		if at == ast.failedType then return ast.failedType
 	end 'placed'
 	if not readForJoin(c, p: p, ms: ms, parts: branches.values.parts, place: branches.place, errs: errs) then return ast.failedType
 	// A return converts each of its values by itself, to its own type, whose brand it judges.
