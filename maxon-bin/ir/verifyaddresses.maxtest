@@ -120,9 +120,10 @@ type PartTypes
 	end 'of'
 end 'PartTypes'
 
-// partProblem is what the verifier says of a read at the byte at of an element of an array of element of the first part of a value of the
-// type owner, which a value of the type around keeps in place, or, for noType, of the part of an owner that lies at the address.
-function partProblem(purpose ast.LayoutPurpose, element ast.TypeID, owner ast.TypeID, around ast.TypeID, at Count, p ast.Project) returns String
+// partProblem is what the verifier says of a read, or where lends says so of the address, at the byte at of an element of an array of element,
+// of the first part of a value of the type owner, which a value of the type around keeps in place, or, for noType, of the part of an owner that
+// lies at the address.
+function partProblem(purpose ast.LayoutPurpose, element ast.TypeID, owner ast.TypeID, around ast.TypeID, at Count, p ast.Project, lends bool) returns String
 	var t = StepTrial.over(p, purpose: purpose)
 	let reads = ast.TypeSlot.none()
 	let stride = ast.emittedStrideRead(t.p, tt: reads, t: element, holding: ast.HoldingKind.inPlace)
@@ -136,7 +137,7 @@ function partProblem(purpose ast.LayoutPurpose, element ast.TypeID, owner ast.Ty
 	let into = t.fn.b.f.newReg(IrKind.kindScalar)
 	let placed = placedAt(t.fn.b.placeNumber(place), access: access)
 	let address = t.address
-	return t.saysOf(newLoadField(into, obj: address, offset: at, place: placed))
+	return t.saysOf(newFieldAddr(into, obj: address, offset: at, place: placed) if lends else newLoadField(into, obj: address, offset: at, place: placed))
 end 'partProblem'
 
 test 'the first part of what an element begins with is one of the element, by its type and at its byte, at any depth'
@@ -149,12 +150,14 @@ test 'the first part of what an element begins with is one of the element, by it
 		laid.switches.emittedLayout = purpose
 		ast.emittedPlaces(laid, tt: ast.TypeSlot.none(), t: types.tailed, run: ast.ContentRun.parts, places: offsets)
 		let tail = table.itemAt(offsets, at: 1)
-		for (element, owner, around, at) in [(types.point, types.point, ast.noType, 0), (types.led, types.point, types.led, 0), (types.deep, types.point, types.deep, 0), (types.tupled, types.pair, types.tupled, 0), (types.tailed, types.point, types.tailed, tail)] 'held'
-			table.assertEqStr(partProblem(purpose, element: element, owner: owner, around: around, at: at, p: p), expected: "", label: "a part of type {owner} at {at} of an element of type {element}, laid out as {purpose.name}")
-		end 'held'
-		for (element, owner, around, at, fragment) in [(types.led, types.point, ast.noType, 0, "to part 0 of Point, of which one takes"), (types.led, types.twin, types.led, 0, "part 0 of Twin in Led, which keeps none in place there"), (types.led, types.point, types.led, tail, "part 0 of Point in Led, which keeps none in place there"), (types.tailed, types.point, types.tailed, 0, "part 0 of Point in Tailed, which keeps none in place there"), (types.point, types.point, types.led, 0, "to part 0 of Point in Led, of which one takes"), (types.led, types.point, types.deep, 0, "to part 0 of Point in Deep, of which one takes")] 'refused'
-			let said = partProblem(purpose, element: element, owner: owner, around: around, at: at, p: p)
-			if not table.contains(said, fragment: fragment) then panic("an element of type {element} laid out as {purpose.name}: the verifier says `{said}` and not `{fragment}`")
-		end 'refused'
+		for lends in [false, true] 'accesses'
+			for (element, owner, around, at) in [(types.point, types.point, ast.noType, 0), (types.led, types.point, types.led, 0), (types.deep, types.point, types.deep, 0), (types.tupled, types.pair, types.tupled, 0), (types.tailed, types.point, types.tailed, tail)] 'held'
+				table.assertEqStr(partProblem(purpose, element: element, owner: owner, around: around, at: at, p: p, lends: lends), expected: "", label: "a part of type {owner} at {at} of an element of type {element}, laid out as {purpose.name}")
+			end 'held'
+			for (element, owner, around, at, fragment) in [(types.led, types.point, ast.noType, 0, "to part 0 of Point, of which one takes"), (types.led, types.twin, types.led, 0, "part 0 of Twin in Led, which keeps none in place there"), (types.led, types.point, types.led, tail, "part 0 of Point in Led, which keeps none in place there"), (types.tailed, types.point, types.tailed, 0, "part 0 of Point in Tailed, which keeps none in place there"), (types.point, types.point, types.led, 0, "to part 0 of Point in Led, of which one takes"), (types.led, types.point, types.deep, 0, "to part 0 of Point in Deep, of which one takes")] 'refused'
+				let said = partProblem(purpose, element: element, owner: owner, around: around, at: at, p: p, lends: lends)
+				if not table.contains(said, fragment: fragment) then panic("an element of type {element} laid out as {purpose.name}: the verifier says `{said}` and not `{fragment}`")
+			end 'refused'
+		end 'accesses'
 	end 'layouts'
 end 'the first part of what an element begins with is one of the element, by its type and at its byte, at any depth'
