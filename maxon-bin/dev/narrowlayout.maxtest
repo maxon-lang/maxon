@@ -4,18 +4,23 @@
 
 let boundsProgram = "numbers-of-every-width-keep-their-bounds-in-every-place-that-keeps-them"
 
-// LaidFault is a fault of the layout that a test writes into the IR of a program as lowered.
+// recordsProgram keeps records of 12 bytes, 24 in the layout of whole words, in arrays.
+let recordsProgram = "records-of-mixed-widths-held-in-place-keep-their-parts-and-their-neighbours"
+
+// LaidFault is a fault of the layout that a test writes into the IR of a program as lowered. The first four are of a number of two bytes that
+// is taken for one of the other layout: for a word in the narrow one, and in that of whole words for its two bytes. Only the narrow layout has a
+// place for the rest.
 enum LaidFault
-	// storedWord stores a word where a field of two bytes lies.
-	storedWord
-	// staleShift finds an element of two bytes, whose index is shifted, by the words of today's, and staleStride one of a record that takes no
-	// power of two, whose bytes a call is given.
+	// staleStore stores what the other layout keeps in a field.
+	staleStore
+	// staleShift finds an element, whose index is shifted, by the bytes that it takes in the other layout, and staleStride one of a record that
+	// takes no power of two, whose bytes a call is given, by the bytes of a number.
 	staleShift
 	staleStride
-	// signedReload reads a field that holds no number below 0 as one that does.
-	signedReload
 	// movedCapture reads a capture where another one begins.
 	movedCapture
+	// signedReload reads a field that holds no number below 0 as one that does.
+	signedReload
 	// joinedPlaces reads two bytes through an address that is on one way that of a place of two and on the other of one.
 	joinedPlaces
 end 'LaidFault'
@@ -42,54 +47,62 @@ function fieldAccess(f ir.IrFunction, op ir.Opcode, bytes Count, signed bool) re
 	throw driver.Miss.notFound
 end 'fieldAccess'
 
-// plantLayoutFault writes fault into f, and throws where f has no place for it.
-function plantLayoutFault(mutates f ir.IrFunction, fault LaidFault) throws driver.Miss
+// numberBytes is the bytes that the layout for purpose keeps a number of two bytes in, and staleBytes those that the other one does.
+function numberBytes(purpose ast.LayoutPurpose) returns Count
+	return 2 if purpose == ast.LayoutPurpose.numeric else ir.wordBytes
+end 'numberBytes'
+
+function staleBytes(purpose ast.LayoutPurpose) returns Count
+	return numberBytes(ast.LayoutPurpose.current if purpose == ast.LayoutPurpose.numeric else ast.LayoutPurpose.numeric)
+end 'staleBytes'
+
+// plantLayoutFault writes fault into f, laid out for purpose, and throws where f has no place for it.
+function plantLayoutFault(mutates f ir.IrFunction, purpose ast.LayoutPurpose, fault LaidFault) throws driver.Miss
 	match fault 'fault'
-		storedWord then try plantAccess(f, op: ir.Opcode.opStoreField, signed: true, bytes: 8)
-		staleShift then try plantShift(f)
-		staleStride then try plantStride(f)
-		signedReload then try plantAccess(f, op: ir.Opcode.opLoadField, signed: false, bytes: 2)
+		staleStore then try plantAccess(f, op: ir.Opcode.opStoreField, held: numberBytes(purpose), signed: purpose == ast.LayoutPurpose.numeric, bytes: staleBytes(purpose))
+		staleShift then try plantShift(f, held: numberBytes(purpose), bytes: staleBytes(purpose))
+		staleStride then try plantStride(f, bytes: staleBytes(purpose))
+		signedReload then try plantAccess(f, op: ir.Opcode.opLoadField, held: 2, signed: false, bytes: 2)
 		movedCapture then try plantCapture(f)
 		joinedPlaces then try plantJoin(f)
 	end 'fault'
 end 'plantLayoutFault'
 
-// plantAccess has the first access by op of a field of two bytes, whose reads extend a sign where signed says so, move bytes bytes, whose
+// plantAccess has the first access by op of a field of held bytes, whose reads extend a sign where signed says so, move bytes bytes, whose
 // sign a read extends where that was not so.
-function plantAccess(mutates f ir.IrFunction, op ir.Opcode, signed bool, bytes Count) throws driver.Miss
-	let k = try fieldAccess(f, op: op, bytes: 2, signed: signed)
+function plantAccess(mutates f ir.IrFunction, op ir.Opcode, held Count, signed bool, bytes Count) throws driver.Miss
+	let k = try fieldAccess(f, op: op, bytes: held, signed: signed)
 	var x = f.instrAt(k).clone()
 	x.setPlaced(reachedAs(x, bytes: bytes, signed: not signed))
 	ir.putInstr(f, k: k, x: x)
 end 'plantAccess'
 
-// plantShift has the first address of an element of two bytes step by words.
-function plantShift(mutates f ir.IrFunction) throws driver.Miss
+// plantShift has the first address of an element of held bytes step by bytes.
+function plantShift(mutates f ir.IrFunction, held Count, bytes Count) throws driver.Miss
 	for (k, x) in f.instrs.clone().enumerated() 'addresses'
-		if x.op != ir.Opcode.opElemAddr or ir.elemAddrShift(x) != ir.elementShiftOf(2) or ir.elemAddrUnits(x) then continue 'addresses'
-		ir.putInstr(f, k: k as Count, x: ir.newElemAddr(x.dst, arr: ir.elemAddrArr(x), index: ir.elemAddrIndex(x), shift: ir.elementShiftOf(8), units: false))
+		if x.op != ir.Opcode.opElemAddr or ir.elemAddrShift(x) != ir.elementShiftOf(held) or ir.elemAddrUnits(x) then continue 'addresses'
+		ir.putInstr(f, k: k as Count, x: ir.newElemAddr(x.dst, arr: ir.elemAddrArr(x), index: ir.elemAddrIndex(x), shift: ir.elementShiftOf(bytes), units: false))
 		return
 	end 'addresses'
 	throw driver.Miss.notFound
 end 'plantShift'
 
-// readsPart is whether f reads a field of the record at address.
-function readsPart(f ir.IrFunction, address ir.Reg) returns bool
+// isRead is whether f reads a part of the record at address, or a word of it.
+function isRead(f ir.IrFunction, address ir.Reg) returns bool
 	for x in f.instrs 'reads'
-		if x.op != ir.Opcode.opLoadField or ir.loadFieldObj(x) != address then continue 'reads'
-		if (try placeKindOf(f, x: x) otherwise continue 'reads') == ir.StoragePlaceKind.part then return true
+		if x.op == ir.Opcode.opLoadField and ir.loadFieldObj(x) == address then return true
 	end 'reads'
 	return false
-end 'readsPart'
+end 'isRead'
 
-// plantStride has the first call that finds a record by its bytes, a field of which is read there, step by a word.
-function plantStride(mutates f ir.IrFunction) throws driver.Miss
+// plantStride has the first call that finds a record by its bytes, which is read there, step by as few as bytes says.
+function plantStride(mutates f ir.IrFunction, bytes Count) throws driver.Miss
 	for x in f.instrs.clone() 'calls'
-		if x.op != ir.Opcode.opCallRuntime or ir.callRuntimeSymbol(x) != ir.Rt.rtRecsElem or not readsPart(f, address: x.dst) then continue 'calls'
-		let bytes = ir.callRuntimeArg(f, x: x, i: ir.elementBytesOperand)
+		if x.op != ir.Opcode.opCallRuntime or ir.callRuntimeSymbol(x) != ir.Rt.rtRecsElem or not isRead(f, address: x.dst) then continue 'calls'
+		let given = ir.callRuntimeArg(f, x: x, i: ir.elementBytesOperand)
 		for (k, made) in f.instrs.clone().enumerated() 'makers'
-			if made.dst != bytes or made.op != ir.Opcode.opConst then continue 'makers'
-			ir.putInstr(f, k: k as Count, x: ir.newConst(bytes, value: 8))
+			if made.dst != given or made.op != ir.Opcode.opConst then continue 'makers'
+			ir.putInstr(f, k: k as Count, x: ir.newConst(given, value: try bytes as ir.Word otherwise panic("narrowlayout: an element past memory")))
 			return
 		end 'makers'
 	end 'calls'
@@ -169,7 +182,7 @@ function plantedProgram(compiled driver.CompiledProgram, fault LaidFault, said S
 		for (i, whole) in functions.enumerated() 'functions'
 			var f = whole.clone()
 			if layoutProblems(compiled, f: f) != "" then panic("narrowlayout: the verifier refuses the program: {layoutProblems(compiled, f: f)}")
-			try plantLayoutFault(f, fault: fault) otherwise continue 'functions'
+			try plantLayoutFault(f, purpose: compiled.p.layoutPurpose(), fault: fault) otherwise continue 'functions'
 			let problems = layoutProblems(compiled, f: f)
 			if not problems.contains(said) then panic("narrowlayout: the verifier says of {fault.name} `{problems}`, which holds no `{said}`")
 			var changed = thaw(functions)
@@ -184,11 +197,8 @@ end 'plantedProgram'
 test 'a program in the narrow layout prints what it prints in today s, and each fault of the layout in its IR is refused'
 	var made = driver.TestDirectory.make("narrow", of: "bounds")
 	let compiled = narrowRuns(made, name: boundsProgram)
-	let stored = plantedProgram(compiled, fault: LaidFault.storedWord, said: "has the access of 8 bytes as word of part 1 of Reading, which its layout keeps as of 2 bytes as word, its sign extended")
+	let stored = plantedProgram(compiled, fault: LaidFault.staleStore, said: "has the access of 8 bytes as word of part 1 of Reading, which its layout keeps as of 2 bytes as word, its sign extended")
 	let reloaded = plantedProgram(compiled, fault: LaidFault.signedReload, said: "has the access of 2 bytes as word, its sign extended of part 5 of Reading, which its layout keeps as of 2 bytes as word")
-	_ = plantedProgram(compiled, fault: LaidFault.staleShift, said: "goes through the address of an element of 8 bytes to a whole SignedHalf, of which one takes 2")
-	_ = plantedProgram(compiled, fault: LaidFault.staleStride, said: "goes through the address of an element of 8 bytes to part 0 of SortRun, of which one takes 24")
-	_ = plantedProgram(compiled, fault: LaidFault.movedCapture, said: "goes to offset")
 	_ = plantedProgram(compiled, fault: LaidFault.joinedPlaces, said: "goes through an address that is one of places read in two ways")
 	// The box of a record that is being made is of no type yet, so the word stored there is found by the read that follows.
 	for (broken, said) in [(stored, "reaches a part of"), (reloaded, "mistyped place")] 'interpreted'
@@ -197,6 +207,31 @@ test 'a program in the narrow layout prints what it prints in today s, and each 
 	end 'interpreted'
 	made.ended()
 end 'a program in the narrow layout prints what it prints in today s, and each fault of the layout in its IR is refused'
+
+// laidProgram is the program name of the corpus, built in made on shared, whose layout is that for purpose, with its IR as lowered.
+function laidProgram(shared driver.SharedRuntime, made driver.TestDirectory, name String, purpose ast.LayoutPurpose) returns driver.CompiledProgram
+	var options = driver.testOptions(shared.blankOptions())
+	options.verifyIr = true
+	options.keepsLowered = true
+	let compiled = driver.plantedBuildWith(shared, made: made, name: name, source: corpusText(name), plant: driver.TestPlant.clean, options: options)
+	if compiled.p.layoutPurpose() != purpose then panic("narrowlayout: {name} is not compiled in the layout {purpose}")
+	return compiled
+end 'laidProgram'
+
+test 'each fault that the narrow layout and that of whole words both have a place for is refused in either'
+	for purpose in [ast.LayoutPurpose.numeric, ast.LayoutPurpose.current] 'layouts'
+		var made = driver.TestDirectory.make("narrow", of: "{purpose}")
+		let shared = laidRuntime(made, purpose: purpose, sanitizes: false)
+		let numbers = laidProgram(shared, made: made, name: boundsProgram, purpose: purpose)
+		let records = laidProgram(shared, made: made, name: recordsProgram, purpose: purpose)
+		let through = "goes through the address of an element of {staleBytes(purpose)} bytes to"
+		_ = plantedProgram(numbers, fault: LaidFault.staleStore, said: "of Reading, which its layout keeps as of {numberBytes(purpose)} bytes as word")
+		_ = plantedProgram(numbers, fault: LaidFault.staleShift, said: "{through} a whole SignedHalf, of which one takes {numberBytes(purpose)}")
+		_ = plantedProgram(numbers, fault: LaidFault.movedCapture, said: "goes to offset")
+		_ = plantedProgram(records, fault: LaidFault.staleStride, said: "{through} part 0 of Trio, of which one takes 12" if purpose == ast.LayoutPurpose.numeric else "reaches 8 bytes of an element of 2")
+		made.ended()
+	end 'layouts'
+end 'each fault that the narrow layout and that of whole words both have a place for is refused in either'
 
 // narrowComponent is the path of the program name of the corpus, built for wasm32 in the narrow layout in made with the IR of it and of its runtime verified.
 function narrowComponent(made driver.TestDirectory, name String) returns String
