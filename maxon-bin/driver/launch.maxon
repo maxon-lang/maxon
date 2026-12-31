@@ -499,35 +499,19 @@ end 'deadlineOf'
 
 let keptStreamBytes = 16 * 1024 * 1024 as ByteLimit
 
-#if bootstrap(true)
-	function libraryRoute(reach RunnerReach) returns Option with LauncherRoute
-		return match reach 'reach'
-			host gives Option.none
-			throughWsl(route, _) gives Option.some(route.clone())
-		end 'reach'
-	end 'libraryRoute'
+function libraryRoute(reach RunnerReach) returns LauncherReach
+	return match reach 'reach'
+		host gives LauncherReach.direct
+		throughWsl(route, _) gives LauncherReach.through(route.clone())
+	end 'reach'
+end 'libraryRoute'
 
-	function libraryRunEnd(runEnd HeldRunEnd) returns Option with RunEnd.handle
-		return match runEnd 'runEnd'
-			unheld gives Option.none
-			held(by) gives Option.some(by.clone())
-		end 'runEnd'
-	end 'libraryRunEnd'
-#else
-	function libraryRoute(reach RunnerReach) returns LauncherReach
-		return match reach 'reach'
-			host gives LauncherReach.direct
-			throughWsl(route, _) gives LauncherReach.through(route.clone())
-		end 'reach'
-	end 'libraryRoute'
-
-	function libraryRunEnd(runEnd HeldRunEnd) returns RunEndBinding
-		return match runEnd 'runEnd'
-			unheld gives RunEndBinding.unbound
-			held(by) gives RunEndBinding.bound(by.clone())
-		end 'runEnd'
-	end 'libraryRunEnd'
-#endif
+function libraryRunEnd(runEnd HeldRunEnd) returns RunEndBinding
+	return match runEnd 'runEnd'
+		unheld gives RunEndBinding.unbound
+		held(by) gives RunEndBinding.bound(by.clone())
+	end 'runEnd'
+end 'libraryRunEnd'
 
 // collectedRun runs start, given text as its standard input, and collects its output. processId becomes that of the process it started,
 // where one ended by itself.
@@ -625,17 +609,10 @@ export function exitedRun(start RunStart, status TerminationStatus, stdout Strin
 		end 'refused'
 		if launched.timedOut then return StartedRun.outlived("", stdout: stdout.clone(), stderr: launched.stderr.clone())
 		// wsl.exe can give a signal and an ordinary exit the same code. Only the launcher saw the wait status.
-		#if bootstrap(true)
-			match launched.signal 'cause'
-				some(number) then ended = target.signalledBy(number)
-				none then break
-			end 'cause'
-		#else
-			match launched.signal 'cause'
-				reported(number) then ended = target.signalledBy(number)
-				unreported then break
-			end 'cause'
-		#endif
+		match launched.signal 'cause'
+			reported(number) then ended = target.signalledBy(number)
+			unreported then break
+		end 'cause'
 		pushProcesses(left, processes: launched.left)
 		kept = launched.stderr.clone()
 	end 'launched'
@@ -656,17 +633,10 @@ end 'exitedRun'
 // a program that ran. wsl.exe's own failures (no distribution, a Windows-side error) have no frame, and say so by a code past the
 // 8 bits of a Linux exit status, which it passes on for a program it ran.
 export function wslRefusedStart(launched WslLeftRunning, status TerminationStatus) throws RunFault
-	#if bootstrap(true)
-		match launched.startFailure 'framed'
-			some(failure) throws RunFault.failed(startFailureReason(failure, shellMessage: launched.stderr))
-			none then break
-		end 'framed'
-	#else
-		match launched.start 'framed'
-			refused(failure) throws RunFault.failed(startFailureReason(failure, shellMessage: launched.stderr))
-			started then break
-		end 'framed'
-	#endif
+	match launched.start 'framed'
+		refused(failure) throws RunFault.failed(startFailureReason(failure, shellMessage: launched.stderr))
+		started then break
+	end 'framed'
 	match status 'status'
 		exited(code) then try wslOwnFailure(code)
 		signalled then return
@@ -815,9 +785,7 @@ function unranOf(start RunStart, e MxSubprocessError) returns StartedRun
 		treeNotEnded(cause, stdout, stderr, left) gives match cause 'cause'
 			deadline gives endedRun(start, survivors: survivorsNote(toolchild.leftReason(left)), stdout: stdout, stderr: stderr)
 			start gives StartedRun.unstarted("{e.displayReason()}{streamsNote(stdout, stderr: stderr)}")
-			#if not bootstrap(true)
-				outputTooLong gives StartedRun.cut(e.displayReason(), stdout: stdout.clone(), stderr: stderr.clone(), errorOutput: false)
-			#endif
+			outputTooLong gives StartedRun.cut(e.displayReason(), stdout: stdout.clone(), stderr: stderr.clone(), errorOutput: false)
 		end 'cause'
 		executableNotFound gives StartedRun.unstarted(executableNotFoundReason.clone())
 		foundRelativeToWorkingDirectory gives StartedRun.unstarted(e.displayReason())
@@ -826,9 +794,7 @@ function unranOf(start RunStart, e MxSubprocessError) returns StartedRun
 		ioFailed(reason) gives StartedRun.unstarted(ioFailedReason(reason))
 		detachRefused gives StartedRun.unstarted("SubprocessError.detachRefused")
 		inputTooLarge gives StartedRun.unstarted("SubprocessError.inputTooLarge")
-		#if not bootstrap(true)
-			outputTooLong(stream, _, stdout, stderr) gives StartedRun.cut(e.displayReason(), stdout: stdout.clone(), stderr: stderr.clone(), errorOutput: stream == StdioStream.stderr)
-		#endif
+		outputTooLong(stream, _, stdout, stderr) gives StartedRun.cut(e.displayReason(), stdout: stdout.clone(), stderr: stderr.clone(), errorOutput: stream == StdioStream.stderr)
 		statusLost(stdout, stderr) gives StartedRun.lost(stdout.clone(), stderr: stderr.clone())
 		outputHeld(streams, status, stdout, stderr, exitTreeEnd) gives exitedRun(start, status: status, stdout: stdout, stderr: stderr, treeEnd: exitTreeEnd, held: heldEntries(streams))
 	end 'kind'

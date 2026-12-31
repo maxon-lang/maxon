@@ -4,13 +4,6 @@
 // The most that is kept of each stream of a run.
 let streamBytes = 16 * 1024 * 1024
 
-#if bootstrap(true)
-	// The seed silently cuts a stream. Keep a byte past the bound to detect it.
-	let keptStreamBytes = streamBytes + 1
-#else
-	let keptStreamBytes = streamBytes
-#endif
-
 union CompilerEnding
 	ended(status TerminationStatus)
 	// unended says why the run gave no status.
@@ -76,8 +69,8 @@ end 'environmentNaming'
 function collectedRun(compiler String, arguments StringArray, consumes directory FilePath, deadline WaitDeadlineMs, failure String, development ToldDevelopment = ToldDevelopment.untold) returns CompilerRun
 	var config = Configuration.create(Executable.name(compiler.clone()), deadline: deadline, workingDirectory: WorkingDirectory.at(directory))
 	config.arguments = arguments.clone()
-	config.standardOutput = OutputDestination.collect(keptStreamBytes)
-	config.standardError = OutputDestination.collect(keptStreamBytes)
+	config.standardOutput = OutputDestination.collect(streamBytes)
+	config.standardError = OutputDestination.collect(streamBytes)
 	match development 'told'
 		untold then break
 		told(_, full) then config.environment = environmentNaming(full)
@@ -87,13 +80,6 @@ function collectedRun(compiler String, arguments StringArray, consumes directory
 		let written = writtenBeforeTheEnd(error)
 		return CompilerRun.make(CompilerEnding.unended("{failure}: {error.displayReason()}"), stdout: written.stdout.clone(), stderr: written.stderr.clone(), milliseconds: Clock.elapsedMs(started) as Count)
 	end 'unended'
-	#if bootstrap(true)
-		if out.stdout.byteLength() > streamBytes or out.stderr.byteLength() > streamBytes 'cut'
-			let stream = "stdout" if out.stdout.byteLength() > streamBytes else "stderr"
-			let ending = CompilerEnding.unended("{failure}: {stream} exceeded its collection limit of {streamBytes} bytes")
-			return CompilerRun.make(ending, stdout: out.stdout.clone(), stderr: out.stderr.clone(), milliseconds: Clock.elapsedMs(started) as Count)
-		end 'cut'
-	#endif
 	return CompilerRun.make(CompilerEnding.ended(out.status.clone()), stdout: out.stdout.clone(), stderr: out.stderr.clone(), milliseconds: Clock.elapsedMs(started) as Count)
 end 'collectedRun'
 

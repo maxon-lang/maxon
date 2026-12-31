@@ -10,13 +10,6 @@ let processDeadlineMs = 600000 as WaitDeadlineMs
 // The build's log goes to a file. Collected streams carry command replies and diagnostics.
 let replyLimit = 64 * 1024 * 1024
 
-#if bootstrap(true)
-	// The seed silently cuts a stream, so keep a byte past the bound as proof.
-	let replyBytes = replyLimit + 1
-#else
-	let replyBytes = replyLimit
-#endif
-
 let pathSeparator = "/"
 
 type ProcessRequest
@@ -93,16 +86,12 @@ type LiveProcesses implements ProcessDoor
 		end 'input'
 		match request.outputFile 'output'
 			given(name) then config.standardOutput = OutputDestination.file(try FilePath.from(name) otherwise return ProcessOutcome.failed("'{name}' is no path"))
-			omitted then config.standardOutput = OutputDestination.collect(replyBytes)
+			omitted then config.standardOutput = OutputDestination.collect(replyLimit)
 		end 'output'
-		config.standardError = OutputDestination.collect(replyBytes)
+		config.standardError = OutputDestination.collect(replyLimit)
 		let out = try config.run() otherwise (failure) 'unrun'
 			return unrunOutcome(failure, program: program)
 		end 'unrun'
-		#if bootstrap(true)
-			if out.stdout.byteLength() > replyLimit then return ProcessOutcome.failed("stdout exceeded its collection limit of {replyLimit} bytes")
-			if out.stderr.byteLength() > replyLimit then return ProcessOutcome.failed("stderr exceeded its collection limit of {replyLimit} bytes")
-		#endif
 		let status = match out.status 'status'
 			exited(code) gives code as Count
 			signalled(signal) gives signalStatusBase + (signal as Count)
@@ -115,9 +104,7 @@ end 'LiveProcesses'
 function unrunOutcome(failure MxSubprocessError, program String) returns ProcessOutcome
 	return match failure 'failure'
 		executableNotFound gives ProcessOutcome.notFound(program.clone())
-		#if not bootstrap(true)
-			outputTooLong or
-		#endif
+		outputTooLong or
 		foundRelativeToWorkingDirectory or
 		spawnFailed or
 		busy or

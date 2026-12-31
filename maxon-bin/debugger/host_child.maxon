@@ -134,16 +134,11 @@ end 'TreeAtExit'
 // this process's child, whose id is no other process's until the run is let go, so the caller asks before that.
 function runHelper(program Pid) returns ProcessHandle throws Miss
 	let entry = try Process.entry(program) otherwise throw Miss.notFound
-	#if bootstrap(true)
-		if not entry.parent.isSome() then throw Miss.notFound
-		let parent = entry.parent.clone().unwrap()
-	#else
-		var parent as Pid
-		match entry.parent 'owner'
-			child(of) then parent = of
-			parentless then throw Miss.notFound
-		end 'owner'
-	#endif
+	var parent as Pid
+	match entry.parent 'owner'
+		child(of) then parent = of
+		parentless then throw Miss.notFound
+	end 'owner'
 	if parent == Process.id() then throw Miss.notFound
 	return try Process.open(parent) otherwise throw Miss.notFound
 end 'runHelper'
@@ -318,15 +313,8 @@ type ProgramChild
 
 	function parkOutput(mutates self, capped bool)
 		if ended or child.released or waits.isParked(WakeSource.output) or (capped and output.isFull()) then return
-		#if bootstrap(true)
-			match consumes pump.pump.readable() 'open'
-				some(watch) then waits.park(WakeSource.output, arrival: async outputCame(watch))
-				none then return
-			end 'open'
-		#else
-			let watch = try pump.pump.readable() otherwise return
-			waits.park(WakeSource.output, arrival: async outputCame(watch))
-		#endif
+		let watch = try pump.pump.readable() otherwise return
+		waits.park(WakeSource.output, arrival: async outputCame(watch))
 	end 'parkOutput'
 
 	function parkRing(mutates self)
