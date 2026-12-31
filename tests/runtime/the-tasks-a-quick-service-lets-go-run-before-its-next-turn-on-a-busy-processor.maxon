@@ -1,0 +1,67 @@
+// With one processor nobody else takes what a start lets go, so the tasks of a quick service are queued on it ahead of the service, which yields at
+// its turn's end: they run then, with the service's queue not worked off. Behind the service they would run only once it had handled all it holds,
+// and it would have let go every other task that waits by then.
+// with: runtime/calls
+// with: runtime/cancelledloops
+// with: runtime/handservices
+// with: runtime/slowedtasks
+// processors: 1
+//> the tasks ran at the end of the service's turn
+
+let senders = 4 as Count
+
+// The start that leaves half a turn lets the tasks go before the turn is over, with messages left for another.
+let queued = turnBehaviours + slackLine / 2
+
+// Fewer starts than have the clock read anew lie between the naming of the share and the let-go.
+let namedAt = 20 as Count
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	let svc = newHandService()
+	let hold = heldBy(svc)
+	fills(svc, n: namedAt - 2)
+	let late = Hold.queued(svc)
+	fills(svc, n: queued - namedAt)
+	let greens = alloc(senders * wordBytes)
+	let ranAt = alloc(senders * wordBytes)
+	for i in 0 upto senders 'start'
+		let g = greenSpawn(__Raw.codeAddress("sendsAndLooks"))
+		greenSetArgument(g, index: 0, value: svc)
+		greenSetArgument(g, index: 1, value: __Raw.wrappingAdd(ranAt, right: wordAt(i)))
+		greenReady(g)
+		awaitSlowed(g)
+		__Raw.storeWord(greens, offset: wordAt(i), value: g)
+	end 'start'
+	hold.ends()
+	late.awaits()
+	shareIs(svc, share: senders)
+	late.ends()
+	for i in 0 upto senders 'await'
+		if greenAwait(__Raw.loadWord(greens, offset: wordAt(i))) != set then panic("a send that nothing cancels is refused")
+		let started = __Raw.loadWord(ranAt, offset: wordAt(i))
+		if started >= queued then panic("a task that was let go ran after {started} starts, once the service had worked off the {queued} that it held")
+	end 'await'
+	endsByLast(svc)
+	hold.forget()
+	late.forget()
+	free(greens)
+	free(ranAt)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	print("the tasks ran at the end of the service's turn\n")
+	return 0
+end 'main'
+
+// sendsAndLooks sends one message, and keeps how many the service had started as the task ran on.
+function sendsAndLooks(g Count) returns Count
+	let svc = greenArgument(g, index: 0)
+	let taken = handSend(svc, code: __Raw.codeAddress("doesNothing"))
+	__Raw.storeWord(greenArgument(g, index: 1), offset: 0, value: __Raw.loadAcquire(svc, offset: serviceHandledOffset))
+	return set if taken else unset
+end 'sendsAndLooks'
+
+function wordAt(index Count) returns Count
+	return try index * wordBytes otherwise panic("a sender past memory")
+end 'wordAt'
+
+// unsupported-targets: wasm32-wasi

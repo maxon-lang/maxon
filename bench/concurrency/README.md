@@ -1,9 +1,9 @@
 # Concurrency: Maxon against Go
 
 An instrument for one question: how do Maxon's coroutines (`async` / `await`) and services (`spawn`)
-compare with goroutines, channels and mutexes in Go, on the same work, on the same machine? Seven
+compare with goroutines, channels and mutexes in Go, on the same work, on the same machine? Eight
 workloads exist as one Maxon program (`<workload>.maxon`) and one Go program (`<workload>/main.go`) that
-print the same line, `<workload> <value>`; an eighth, `spawn-reply`, sets a second Go program against the
+print the same line, `<workload> <value>`; a ninth, `spawn-reply`, sets a second Go program against the
 Maxon program of `spawn-many`, and both print that name. `tools/benchrun concurrency` builds both sides, verifies that
 the outputs agree, runs them interleaved at matched processor counts and reports wall time, CPU time and
 peak memory with the Maxon/Go ratio of each. The ratio is the number the optimization loop drives
@@ -42,6 +42,7 @@ definition.
 | spawn-reply | as spawn-many | as spawn-many | `S` goroutines, each with a channel of its own that takes one request; the goroutine answers on the reply channel that the request carries, and ends when its channel is closed | the program of spawn-many | the same, with a message and a reply on both sides |
 | coroutine-churn | `N` (100000) | the sum of `i` over `N` coroutines that each yield once | `N` goroutines, each `runtime.Gosched()` once, at `GOMAXPROCS=1` | `N` `async` calls, each `Scheduler.yield()` once; all awaited | `async` spawn, park, await, with no parallelism |
 | shared-counter | `M` (100000) | the number of increments, `64*M` | 64 incrementer goroutines send `M` increments each to one counter goroutine that owns the count, on a channel of capacity 1024; each incrementer signals its own `done` channel; then one read request carrying a reply channel | 64 `async` incrementer coroutines of `main` send `M` reply-less `inc()` to one `Counter` service, whose mailbox takes every send; each coroutine's promise resolves with its count; then one awaited `read()` | state owned by one thread, one mailbox under contention |
+| send-delay | `N M H` (64 5000 1000) | the number of messages, `N*M`; the median and the 99th percentile of the delay from a send to its handler, in microseconds, go to standard error | `N` goroutines send `M` messages each without a pause to one goroutine, on a channel of capacity 64, whose every message takes `H` nanoseconds | `N` `async` coroutines of `main` send as many to one `Sink`, whose handler takes as long | how long a message waits behind the other senders of a service that cannot keep up |
 
 The worker-pool kernel, identical in both languages:
 
@@ -115,6 +116,7 @@ each Go run takes roughly 0.2 to 2 s on the reference host (Intel Core i7-8700, 
 | spawn-many, spawn-reply | 200000 |
 | coroutine-churn | 200000 |
 | shared-counter | 200000 (64 incrementers, 12.8 million sends) |
+| send-delay | 256 4000 1000 (1.024 million sends) |
 
 The sizes live in `allConcurrencyWorkloads` in `tools/benchrun/concurrency.maxon`; the log row for a measurement
 records the arguments it used.

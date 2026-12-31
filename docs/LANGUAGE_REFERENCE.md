@@ -7781,7 +7781,7 @@ in a coroutine or a parallel loop of one, so where one of them never ends, neith
   that it sends to, each holds it, so it goes on once the last of them has let it go, and none of their queues grows without end. A service is behind while a turn of sent messages waits, and, once a turn of its
   messages has run without catching up, until it has caught up: half a turn (32 messages) or fewer are left, those its timers and
   sockets post among them. The tasks it slowed go the oldest first, and while one waits, no other sends more than its share, about
-  20 microseconds of the service's time and at least one message, before it waits its turn behind them, though the service is not behind: the
+  two microseconds of the service's time and at least one message, before it waits its turn behind them, though the service is not behind: the
   tasks that send a slow service take turns. A send that a message, a factory or a `finish` makes in a coroutine or a parallel
   loop is its service's: it does not park. A service's sends to itself never slow it. No program chooses a number. A
   cancel of a parked coroutine ends its wait (see Cancellation and Dropped Promises), and a stop of the

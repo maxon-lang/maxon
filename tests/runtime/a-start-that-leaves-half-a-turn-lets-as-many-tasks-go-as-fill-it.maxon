@@ -51,6 +51,7 @@ function leavesHalf(name String, share Count, tasks Count, go Count, inForce Cou
 	late.awaits()
 	shareIs(svc, share: share)
 	let before = putInBatches(scheduler)
+	let pushes = __Raw.loadAcquire(scheduler, offset: schedGlobalPushesOffset)
 	late.ends()
 	atSlack.awaits()
 	var gone = 0 as Count
@@ -59,7 +60,10 @@ function leavesHalf(name String, share Count, tasks Count, go Count, inForce Cou
 	end 'gone'
 	let beside = __Raw.wrappingSub(putInBatches(scheduler), right: before)
 	if gone != go then panic("{name}: {gone} of {tasks} tasks went, not {go}")
-	if __Raw.wrappingAdd(beside, right: 1) != go then panic("{name}: {beside} of the tasks went beside another in their batch")
+	// All in one batch on the global run queue, or none there: a processor that no idle one stands beside keeps the tasks of a quick service.
+	let pushed = __Raw.wrappingSub(__Raw.loadAcquire(scheduler, offset: schedGlobalPushesOffset), right: pushes)
+	let kept = beside == 0 and pushed < go and shareKept(svc, at: shareInForce) != 1
+	if __Raw.wrappingAdd(beside, right: 1) != go and not kept then panic("{name}: {beside} of the tasks went beside another in their batch")
 	let force = shareKept(svc, at: shareInForce)
 	if force != inForce then panic("{name}: the share in force is {force}")
 	let said = "none" if force == noShare else "{force}"
@@ -162,11 +166,11 @@ function measures()
 	// 32 starts in so many nanoseconds.
 	expectShare(0, share: noShare)
 	expectShare(31, share: noShare)
-	expectShare(32 * 606, share: noShare)
-	expectShare(32 * 607, share: 32)
-	expectShare(32 * 10000, share: 2)
-	expectShare(32 * 20000, share: 1)
-	expectShare(32 * 20001, share: 1)
+	expectShare(32 * 60, share: noShare)
+	expectShare(32 * 61, share: 32)
+	expectShare(32 * 1000, share: 2)
+	expectShare(32 * 1001, share: 1)
+	expectShare(32 * 2001, share: 1)
 	expectShare(allBits, share: 1)
 	let svc = newHandService()
 	expectReads(svc, held: fullShare, starts: slackLine - 1, reads: false)

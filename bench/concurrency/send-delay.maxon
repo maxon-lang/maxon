@@ -1,0 +1,101 @@
+typealias SentPromise = Promise with (Count)
+
+typealias SentPromiseArray = Array with SentPromise
+
+typealias DelayBuckets = Array with Count
+
+let defaultTasks = 64
+
+let defaultPerTask = 5000
+
+let defaultHandlerNanos = 1000
+
+let usageExit = 2
+
+// A bucket is a microsecond of delay, and the last holds every longer one.
+let bucketNanos = 1000
+
+let bucketCount = 200000
+
+let perMille = 1000
+
+let median = 500
+
+let tail = 990
+
+service Sink has stopPolicy Drain
+	var delays as DelayBuckets
+	var handled as Count
+	let handlerNanos as Count
+
+	static function create(handlerNanos Count) returns Self
+		var delays = DelayBuckets.create(0)
+		for _ in 0 upto bucketCount 'buckets'
+			delays.push(0)
+		end 'buckets'
+		return Self{delays: delays, handled: 0, handlerNanos: handlerNanos}
+	end 'create'
+
+	export function receive(mutates self, sentAt InstantNanos)
+		let started = Clock.nowNanos()
+		let delay = try started - sentAt otherwise 0
+		var bucket = (delay / bucketNanos) as Count
+		if bucket >= bucketCount then bucket = bucketCount - 1
+		let held = try self.delays.get(bucket) otherwise panic("send-delay: a bucket past the last")
+		try self.delays.set(bucket, value: try held + 1 otherwise panic("out of range")) otherwise panic("send-delay: a bucket past the last")
+		var worked = 0 as Count
+		while worked < self.handlerNanos 'works'
+			worked = Clock.elapsedNanos(started) as Count
+		end 'works'
+		self.handled = try self.handled + 1 otherwise panic("out of range")
+	end 'receive'
+
+	export function received() returns Count
+		return self.handled
+	end 'received'
+
+	// delayAt is the delay in microseconds that so many of a thousand messages did not pass.
+	export function delayAt(share Count) returns Count
+		let wanted = try self.handled * share / perMille otherwise panic("out of range")
+		var seen = 0 as Count
+		for (micros, held) in self.delays.enumerated() 'buckets'
+			seen = try seen + held otherwise panic("out of range")
+			if seen >= wanted then return micros as Count
+		end 'buckets'
+		return bucketCount
+	end 'delayAt'
+end 'Sink'
+
+function produce(consumes sink Sink.handle, perTask Count) returns Count
+	for _ in 0 upto perTask 'eachMessage'
+		try sink.receive(Clock.nowNanos()) otherwise panic("send-delay: the sink stopped while a task was sending")
+	end 'eachMessage'
+	return perTask
+end 'produce'
+
+function sizeAt(index Count, otherwise Count) returns Count
+	return try CommandLine.readOptionalIntArgument(index, otherwise: otherwise) otherwise 'badArgument'
+		printError("send-delay: argument {index} is not a non-negative integer\n")
+		Process.exit(usageExit)
+	end 'badArgument'
+end 'sizeAt'
+
+function main() returns ExitCode
+	let tasks = sizeAt(1, otherwise: defaultTasks)
+	let perTask = sizeAt(2, otherwise: defaultPerTask)
+	let sink = spawn Sink.create(sizeAt(3, otherwise: defaultHandlerNanos))
+	var sent = SentPromiseArray.create(0)
+	for _ in 0 upto tasks 'startTasks'
+		sent.push(async produce(sink.handle, perTask: perTask))
+	end 'startTasks'
+	for completion in sent.drain() 'awaitTasks'
+		_ = await completion
+	end 'awaitTasks'
+	let received = try await sink.received() otherwise panic("send-delay: the sink stopped before the last read")
+	let middle = try await sink.delayAt(median) otherwise panic("send-delay: the sink stopped before the last read")
+	let late = try await sink.delayAt(tail) otherwise panic("send-delay: the sink stopped before the last read")
+	printError("delay from send to handler: p50 {middle} us, p99 {late} us\n")
+	print("send-delay {received}\n")
+	sink.stop()
+	return 0
+end 'main'

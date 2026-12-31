@@ -124,7 +124,7 @@ service's tail.
 | 61 | `serviceBehind` | A turn ended at `turnBehaviours` with more than `slackLine` (32) messages left, sent and posted, until a start leaves that many or fewer; or the service drains on while it is listed on another, until such a start once it is listed on none, or an empty queue |
 | 60 | `serviceMuted` | A message of the service waits, its release kept, on a service it sent to |
 | 59 | `serviceStoppedNow` | With `serviceClosed`: the queued messages are not handled, as a `Discard` stop has it |
-| 32 to 58 | `serviceParked` | The places of slowed tasks that have not run on from their sends, let go or not: while there is one, another task has only its share |
+| 32 to 58 | `serviceParked` | The places of slowed tasks whose messages are not queued: while there is one, another task has only its share |
 | 0 to 31 | `serviceQueued` | Places taken and not yet started |
 
 A mailbox has no capacity. A place counts a sent message from its reservation until its behaviour starts
@@ -155,10 +155,10 @@ muting never stops the program; in short:
   besides the parked ones (`slowsAt`). A word under `slowingLine` holds neither, so one comparison lets a send to a service
   that is not behind through.
 - A slowed **task** (a green thread that works for no service: `main`, its coroutines and the helpers of its loops) parks at
-  the send with its place taken, until the receiver lets it go. Its place is parked until the task runs on from the send and takes
-  it off the parked ones itself (`keptPlace`). A mute lets go every task slowed on a service at once, and the places of those that have
-  not run yet, whose messages are not queued, are in no length and in no mark.
-- While a place is parked, any other task has a **share** (the one in force, above the count in `serviceRingServicesOffset`): `shareNanos` (20 us) of the receiver's time in messages, by
+  the send with its place taken and its message made (`servicePark`), until the receiver lets it go. Whoever lets it go queues the message
+  under the list's lock and takes the place off the parked ones (`queueParked`), and the task only goes on, as a sender of a Go channel does
+  once the receiver has moved its value into the buffer. A parked place, whose message is not queued, is in no length and in no mark.
+- While a place is parked, any other task has a **share** (the one in force, above the count in `serviceRingServicesOffset`): `shareNanos` (2 us) of the receiver's time in messages, by
   the receiver's speed, from one up, and no limit (`noShare`) from `fullShare` (33) on. A task counts what it sends beside others in its own
   record (`greenSentOffset`), one count for all services, from 1 as any lets it go, since the count bounds how long a task that runs sends
   before it waits, and one that has sent its share parks as a slowed task does, though the receiver is not
@@ -166,16 +166,16 @@ muting never stops the program; in short:
   no message: no start would let it go there. A send under `slowingLine` with no place parked reads none of this. A release measures the
   speed (`shareMeasured`), which reads the clock once in `slackLine` starts, or in `quickStarts` (256) while there is no limit.
   `underLoad()` and the policies (`serviceTryReserve`) see nothing of a share, and a list that holds a service gives none.
-- A list of tasks alone goes at a **pace**, the oldest first, so that each finds room for many messages. A start that leaves
+- A list of tasks alone goes at a **pace**, the oldest first, so that each finds room for its share. A start that leaves
   `slackLine` messages, that passes the oldest's mark (the count of started messages once those ahead of it have) or that reaches the
   release point (`serviceReleaseAtOffset`) decides under the list's lock (`startPasses`, `takeProgress`), and so does the release that
   empties the queue (`caughtUpIfSlowing`), which lets one go and has it run next on its processor. A start lets as many go, in one batch, as fill
   the pace by their shares (`roomLeaves`), each with an equal part of it where too few wait. Each release sets the pace of the next
   (`tasksLeave`, `servicePaceOffset`), before which no start lets a task go, though it leaves `slackLine` again, but one by which a service that
-  fell behind since catches up. A list that holds a service goes by the marks: every entry whose mark a start has passed, and all at an empty queue.
-- The tasks of an idle service are a chain: the message of the one let go lets the next go. A task that finds its strand held by another
-  member sends nothing until it has it, so it does the chain's step itself before it waits (`parkAtSend`), as it hands on the rest of a
-  mute's list that it carries.
+  fell behind since catches up. The tasks that a start lets go with a share of more than a message are readied on its own
+  processor (`tasksGoHere`) while no other processor is idle, so that they run at its turn's end before it goes on; others go on the global run queue. A list that holds a service goes by the marks: every entry whose mark a start has passed, and all at an empty queue.
+- The tasks of an idle service are a chain: the message of the one let go, queued as it goes, lets the next go, whether or not the first has
+  run by then. A task hands on the rest of a mute's list that it carries before it waits for its strand (`parkAtSend`).
   A coroutine or a loop's helper of a message works for the message's service, however deeply nested: `messageOf` goes up
   from it to the thread that runs the message.
 - A slowed **service** is listed on each receiver that is behind and that it sends to, and **muted** at the end of its handler until all of them have

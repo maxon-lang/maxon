@@ -4678,15 +4678,15 @@ maxon's surface, on the records of the service table, behaviours and green threa
   until the receiver has started what was counted ahead of it when it was slowed (its mark: the messages started, the
   places of the gate that are queued or on their way, and the posted messages queued, read under the lock of the
   receiver's list), or until its queue empties. Where only tasks wait, they go the oldest first, at a pace, so that each
-  finds room for many messages before it waits again: the oldest as 32 messages are left, as its mark is passed or as the queue empties, and
+  finds room for its share before it waits again: the oldest as 32 messages are left, as its mark is passed or as the queue empties, and
   the next no sooner than the receiver has started the sent messages queued then, 32 at most, and one more, unless the receiver has fallen
   behind since and catches up. So a task goes once what was
-  ahead of it has started and the older tasks have gone, each at most 33 starts after the last. While others wait, a task sends about 20 microseconds of the receiver's time, its share, and then waits its turn behind them, whether the
-  receiver is behind or not: the tasks of a slow service send by turns, a message each where one takes 20 microseconds, and none waits while
+  ahead of it has started and the older tasks have gone, each at most 33 starts after the last. While others wait, a task sends about two microseconds of the receiver's time, its share, and then waits its turn behind them, whether the
+  receiver is behind or not: the tasks of a slow service send by turns, a message each where one takes more than a microsecond, and none waits while
   another fills the queue again and again. What a task sent beside others counts to its share whichever services it sent to, since one last let it go, so a
   task that sends several slow services by turns fills none of their queues while it has the processor. The share is in messages, at least one, by the receiver's speed, which the runtime reads the clock for
-  as it lets tasks go, once in 32 messages at the most; from 33 messages on it is no limit, so the tasks of a quick service send for as long as
-  they find room. As many of the oldest go at once as fill the pace by their shares, and where too few wait to fill it, each has an equal part
+  as it lets tasks go, once in 32 messages at the most; from 33 messages on it is no limit. So tasks beside each other send a quick
+  service a few messages at a time, and one that handles 33 or more in two microseconds for as long as they find room. As many of the oldest go at once as fill the pace by their shares, and where too few wait to fill it, each has an equal part
   of it. A task that is to wait its turn at a receiver that holds no message goes on. Where a service waits too, no task has a share, and a start lets go
   every sender whose mark it has passed, and an empty queue all of them. A service that is muted lets its own
   senders go, which is what keeps any cycle of muted services from closing, in order, 64 at a time. A service that is closed by a stop (see
