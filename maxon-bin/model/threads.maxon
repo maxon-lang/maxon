@@ -175,7 +175,7 @@ end 'switchIn'
 
 // ModelThread is a thread of the process: its registers; where it runs (pc, the address of the code it runs), what it runs and
 // at which step of a routine; the frames of the functions of the IR on its stack; what it does when it runs again; whether it can
-// run; the visible steps it has taken, and those it had taken when its slice began (Machine.ticked); and what the kernel keeps
+// run; the visible steps it has taken, and those it had taken when its slice began and at its last tick (Machine.ticked); and what the kernel keeps
 // of it: its id, its process, its thread-local words, its mask of blocked signals, its alternate signal stack, the signals pending for it,
 // a bit for each, signal n's at n - 1, with the causes of those sent to it alone in causes,
 // those that the process was sent in forProcess, and those of them that the thread takes before a reader of a signalfd that waits
@@ -246,6 +246,7 @@ type ModelThread
 	var kernelSteps = 0 as Count
 	var lastKernelStep = 0 as Count
 	var sliceFrom as Count
+	var tickedAt = 0 as Count
 	var waitedSince as Count
 	var callPlace as Count
 	var nice as ir.Word
@@ -705,8 +706,8 @@ extension Machine
 	end 'picked'
 
 	// switchTo gives the processor to the thread at to, whose slot then holds the one that ran. A slice begins at the thread's
-	// start, at its tick and where it waits, so a woken thread begins one, as CFS's place_entity places a woken task; and, unless
-	// the scheduler's slices span switches (Scheduler.slicesSpanSwitches), wherever a thread is given the processor.
+	// start, at its tick and where it waits (fallsAsleep), and, unless the scheduler's slices span switches
+	// (Scheduler.slicesSpanSwitches), wherever a thread is given the processor.
 	function switchTo(mutates self, to ThreadIndex)
 		if to != current 'other'
 			let slot = to as ElementIndex
@@ -733,6 +734,7 @@ extension Machine
 		let ran = ir.wrapSub(thread.steps, b: thread.sliceFrom)
 		if thread.resume != Resume.ask or ran < longestSliceSteps - mostTickLead or ran < sliceSteps(thread.sliceFrom) then return false
 		thread.sliceFrom = thread.steps
+		thread.tickedAt = thread.steps
 		system.scheduler.ticked(current, runnable: runnableOf(thread, slots: system.threads, current: current))
 		return self.gaveWayAt(SwitchPoint.tick, resume: Resume.ask)
 	end 'ticked'

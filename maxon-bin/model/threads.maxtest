@@ -273,3 +273,41 @@ test 'the ticks stop a loop of any length at every one of its steps'
 		if places != length then panic("the ticks stop a loop of {length} steps at {places} of them")
 	end 'lengths'
 end 'the ticks stop a loop of any length at every one of its steps'
+
+// searchedPair is a machine under PCT with no change point whose running thread, the main one, shares the processor with another that can
+// always run.
+function searchedPair(seed Count) returns Machine
+	var search = pctOf(seed, depth: 1, changes: ChangePoints.create(0))
+	_ = madeThreads(search, threads: 2)
+	var m = newRig()
+	m.system.scheduler = search
+	m.system.threads = slotsOf([runner(2)] as ThreadSlots)
+	return m
+end 'searchedPair'
+
+// burstSteps is what a thread that waits again and again runs between two of its waits.
+let burstSteps = 1000 as Count
+
+test 'under PCT a thread that waits every few steps is ticked a slice after longestUntickedSteps, and owes its turn then'
+	for seed in 0 upto 16 'seeds'
+		var m = searchedPair(seed)
+		var ran = 0 as Count
+		while ran <= longestUntickedSteps + longestSliceSteps and not m.ticked() 'bursts'
+			ran = ran + burstSteps
+			m.thread.steps = ran
+			m.block(Wait.make(WaitOn.futex(0x1000), deadline: Deadline.endless, restart: RestartRule.byAction))
+			m.thread.state = ThreadState.runnable
+		end 'bursts'
+		Expect.equal(ran, expected: longestUntickedSteps - burstSteps + longestSliceSteps)
+		Expect.equal(m.current, expected: 1)
+	end 'seeds'
+end 'under PCT a thread that waits every few steps is ticked a slice after longestUntickedSteps, and owes its turn then'
+
+test 'under PCT a thread that is suspended before its turn came has it once it is resumed'
+	for seed in 0 upto 16 'seeds'
+		var m = searchedPair(seed)
+		m.system.scheduler.ticked(mainThread, runnable: [0, 1] as ThreadIndexes)
+		m.suspensionReached(1)
+		Expect.equal(m.picked(), expected: 1)
+	end 'seeds'
+end 'under PCT a thread that is suspended before its turn came has it once it is resumed'

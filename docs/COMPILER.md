@@ -10556,7 +10556,10 @@ same routines and the same image.
   slice began (`sliceSteps`), so a loop is stopped at any of its steps, as on a processor, and a run still replays. A slice begins at a
   thread's start, at its tick and where it waits, so a woken thread begins one; in turn and under random preemption it begins too wherever a thread is given the processor, and under PCT it
   spans the switches the search makes (`Search.slicesSpanSwitches`), since a thread that a higher one waking often takes the
-  processor from would otherwise never reach its tick, never owe a lower thread a turn and starve it. The
+  processor from would otherwise never reach its tick, never owe a lower thread a turn and starve it. For the same reason a wait
+  begins no slice of a thread that has run four slices with no tick (`longestUntickedSteps`), so one that sleeps for a moment again and again is ticked too:
+  a thread that can run is passed over for at most 20 ms of steps of each thread above it. That bound is in steps and not in the clock's
+  time, which jumps move on with no step taken. Four slices, and not one, leave the search the long delays that some races need. The
   tick is fairness, as CHESS's fair scheduling is, and no point of the schedule's own: it comes with every knob off, the
   ticked thread keeps its priority and owes a turn to each other thread that could run at the tick, which it is not given the
   processor before, and the search neither counts it nor steps at it. Under PCT a turn lasts its creditor's own slice
