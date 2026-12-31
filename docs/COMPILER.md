@@ -12013,7 +12013,13 @@ on Windows, exactly elsewhere), or when the file system names both alike, every 
 the compiler's own source are recognised the same way (`project.tierOf`). A compiler must sit in or below the directory that
 holds `runtime/`. A command line that compiles a program (`commandline.Compiling`, its row of the roster) is refused before it
 starts where `runtime/` or `stdlib/` is not found (`driver.requireLibraries`), and a session of the language server that would be
-served from such a compiler's own image answers `initialize` and every request after it with that reason.
+served from such a compiler's own image answers `initialize` and every request after it with that reason. A `runtime/` that is
+found but does not declare a name that is asked of it is reported against its directory (`E1914`). Once the runtime is parsed,
+a command that lowers it asks for each function of `ir.rtFunctions`, `ir.NamedFunction` and `ir.ToolFunction` that the
+target's runtime has, for the growth stop and for the constant of the wipe check (`driver.holdRuntimeDeclarations`): a program
+gets one error that names the first, and a compile of the runtime as a source (`lint runtime`) names each. A name that only
+the runtime's own source uses is found by its compile for a program, and the error of the folder goes ahead of the errors of
+those uses.
 The compiler's own source is not found by its name: it is the `maxon-bin/` of the checkout the running compiler
 belongs to (`project.CheckoutRole`, decided once by `project.homeFrom`), and there are two ways to belong to one. A build of the
 checkout is its own: the runtime and library the compiler found are, as places, the `runtime/` and `stdlib/` of a directory that

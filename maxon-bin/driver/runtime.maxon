@@ -1,3 +1,135 @@
+// LackedDeclaration is a declaration that the compiler asks the runtime for by name and that the runtime does not make.
+type LackedDeclaration
+	// code is the diagnostic of the declaration where the runtime is compiled as a source.
+	var code as String
+	// wanted names the declaration and what asks for it, and remedy is what to write in the runtime.
+	var wanted as String
+	var remedy as String
+
+	static function make(consumes code String, consumes wanted String, consumes remedy String) returns LackedDeclaration
+		return LackedDeclaration{code: code, wanted: wanted, remedy: remedy}
+	end 'make'
+end 'LackedDeclaration'
+
+typealias LackedDeclarationList = Array with LackedDeclaration
+
+function lackedFunction(p ast.Project, want ir.RtFunction) returns LackedDeclaration
+	return LackedDeclaration.make(diag.errUnknownFunction.clone(), wanted: "function '{want.name}', which the compiler calls for {ir.rtText(want.entry)}", remedy: "declare it as '{runtimeSignature(p, want: want)}'")
+end 'lackedFunction'
+
+// runtimeDeclares is whether the runtime's module declares name as a declaration of kind, which its parse alone says.
+function runtimeDeclares(module ast.Module, name String, kind ast.DeclKind) returns bool
+	let slot = try module.names.find(name) otherwise return false
+	return module.declAt(module.names.valueAt(slot) as Count).kind() == kind
+end 'runtimeDeclares'
+
+// lackedEntries are the entries that the compiler asks the runtime's module for on system and that it does not declare. An
+// entry that the system's runtime lacks (ir.entryMissingOn) is asked for no function.
+function lackedEntries(wants ir.RtFunctionList, module ast.Module, system ast.TargetSystem) returns ir.RtFunctionList
+	var lacked = ir.RtFunctionList.create(0)
+	for want in wants 'entries'
+		if ir.entryMissingOn(want.entry, system: system) or runtimeDeclares(module, name: want.name, kind: ast.DeclKind.funcDecl) then continue 'entries'
+		lacked.push(want.clone())
+	end 'entries'
+	return lacked
+end 'lackedEntries'
+
+// takenByName adds to lacked the function of the link name symbol, where the runtime's module does not declare it.
+function takenByName(mutates lacked ast.StringList, module ast.Module, symbol String)
+	let name = try (symbol.cutPrefix(ast.runtimeLinkPrefix())).clone() otherwise panic("driver: {symbol} is no link name of the runtime")
+	if not runtimeDeclares(module, name: name, kind: ast.DeclKind.funcDecl) then lacked.push(name.clone())
+end 'takenByName'
+
+// lackedTakenNames are the functions that the compiler takes by name beyond its entries, and that the runtime's module does not
+// declare on system.
+function lackedTakenNames(module ast.Module, system ast.TargetSystem) returns ast.StringList
+	var lacked = ast.StringList.create(0)
+	for named in ir.NamedFunction.allCases 'named'
+		if named.isDeclaredOn(system) then takenByName(lacked, module: module, symbol: named.rawValue)
+	end 'named'
+	for tool in ir.ToolFunction.allCases 'tools'
+		if tool.isDeclaredOn(system) then takenByName(lacked, module: module, symbol: tool.rawValue)
+	end 'tools'
+	if not runtimeDeclares(module, name: growthStopName, kind: ast.DeclKind.funcDecl) then lacked.push(growthStopName.clone())
+	return lacked
+end 'lackedTakenNames'
+
+function declaresSizeRefusal(module ast.Module) returns bool
+	return runtimeDeclares(module, name: sizeRefusalName, kind: ast.DeclKind.constDecl)
+end 'declaresSizeRefusal'
+
+// lackedDeclarations are what lackedEntries and lackedTakenNames give and the constant that the check of the wipes reads, the
+// functions first, the signatures of the entries written from the types of named.
+function lackedDeclarations(named ast.Project, module ast.Module, system ast.TargetSystem) returns LackedDeclarationList
+	var lacked = LackedDeclarationList.create(0)
+	for want in lackedEntries(ir.rtFunctions(named.builtins), module: module, system: system) 'entries'
+		lacked.push(lackedFunction(named, want: want))
+	end 'entries'
+	for name in lackedTakenNames(module, system: system) 'names'
+		lacked.push(LackedDeclaration.make(diag.errRuntimeLacksDeclaration.clone(), wanted: "function '{name}', which the compiler takes by its name", remedy: "declare it"))
+	end 'names'
+	if not declaresSizeRefusal(module) 'constant'
+		lacked.push(LackedDeclaration.make(diag.errRuntimeLacksDeclaration.clone(), wanted: "constant '{sizeRefusalName}', which the check of its wipes reads", remedy: "declare it as the text of that refusal"))
+	end 'constant'
+	return lacked
+end 'lackedDeclarations'
+
+// pushLackedDeclaration says of the runtime compiled as a source, in the directory dir, that it does not make lacked.
+function pushLackedDeclaration(mutates errs diag.ErrorList, dir String, lacked LackedDeclaration)
+	diag.pushLocatedError(errs, code: lacked.code.clone(), message: "the runtime declares no {lacked.wanted}; {lacked.remedy}", file: dir.clone(), line: 1, col: 1)
+end 'pushLackedDeclaration'
+
+// pushForeignRuntime is the one error of a runtime directory dir that is not this compiler's, which lack says it declares no.
+// Each lookup of a runtime declaration that a compile of a program misses ends here.
+function pushForeignRuntime(mutates errs diag.ErrorList, dir String, lack String)
+	diag.pushLocatedError(errs, code: diag.errRuntimeLacksDeclaration, message: "the runtime in {dir} does not belong to this compiler: it declares no {lack}. Keep the installed directory together, or install again with: {installOneLiner()}", file: dir.clone(), line: 1, col: 1)
+end 'pushForeignRuntime'
+
+// firstOfLacked is first, which names one of count declarations that a directory lacks, with how many more there are.
+function firstOfLacked(first String, count Count) returns String
+	if count == 1 then return first.clone()
+	if count == 2 then return "{first}, nor another declaration that this compiler asks for"
+	let others = try count - 1 otherwise panic("driver: a count of lacked declarations is not above one")
+	return "{first}, nor {others} other declarations that this compiler asks for"
+end 'firstOfLacked'
+
+// pushOwnNameLacked says ahead of the errors of the runtime's compile for a program that its directory dir is not this
+// compiler's, where one of them is a name that the runtime's own source did not find, and names the first of those.
+function pushOwnNameLacked(mutates errs diag.ErrorList, dir String)
+	diag.sortErrors(errs)
+	for i in 0 upto errs.count() 'errors'
+		let name = try errs.get(i).unqualified.clone() otherwise panic("driver: an error past the list")
+		if name.isEmpty() then continue 'errors'
+		pushForeignRuntime(errs, dir: dir, lack: "'{name}', which its own source names")
+		return
+	end 'errors'
+end 'pushOwnNameLacked'
+
+// holdRuntimeDeclarations stops a compile that lowers a runtime lacking a declaration that the compiler asks for by name,
+// which the lowering and the link take by that name. It reads the parse alone, so that it stands before them, and a parse
+// that lost names says nothing of what the runtime declares. A program's compile of the runtime says the one error of a
+// directory that is not this compiler's, and a compile of the runtime as a source says each declaration.
+function holdRuntimeDeclarations(c Compile, p ast.Project, mutates errs diag.ErrorList)
+	if not lowersBodies(c.goal) then return
+	for m in 0 upto p.moduleCount() 'modules'
+		if not c.compiled.compiles(m) or not p.moduleAt(m).tier.isRuntimeSource() or ast.lostNames(p, module: p.moduleAt(m).id) then continue 'modules'
+		let system = c.options.target.system
+		if lackedEntries(ir.rtFunctions(p.builtins), module: p.moduleAt(m), system: system).isEmpty() and lackedTakenNames(p.moduleAt(m), system: system).isEmpty() and declaresSizeRefusal(p.moduleAt(m)) then continue 'modules'
+		// The view of a task of the parse names no structural type, so the signatures are written from a project that holds
+		// the built-in types alone.
+		let named = ast.Project.new("", home: ast.Home.none(), target: c.options.target.clone())
+		let lacked = lackedDeclarations(named, module: p.moduleAt(m), system: system)
+		if compilesRuntimeAlone(c, p: p, m: m) 'program'
+			let first = try lacked.get(0) otherwise panic("driver: a runtime that lacks a declaration lacks none")
+			pushForeignRuntime(errs, dir: p.moduleAt(m).dir, lack: firstOfLacked("{first.wanted} ({first.remedy})", count: lacked.count()))
+		end 'program' else 'source'
+			for each in lacked 'each'
+				pushLackedDeclaration(errs, dir: p.moduleAt(m).dir, lacked: each)
+			end 'each'
+		end 'source'
+	end 'modules'
+end 'holdRuntimeDeclarations'
+
 // checkRuntimeFunctions holds the runtime's source to the functions the compiler calls in it (ir.rtFunctions): each is
 // declared, with the table's signature, and is a plain function that throws nothing, so that a call the compiler emits,
 // which passes words on the stack and takes a word back as a call of any function does, means what the function says.
@@ -20,7 +152,7 @@ end 'checkRuntimeFunctions'
 function checkRuntimeFunction(p ast.Project, ms ast.ModuleState, module Count, want ir.RtFunction, mutates errs diag.ErrorList)
 	let m = p.moduleAt(module).id
 	let (ord, fid) = try runtimeFunction(p, ms: ms, module: module, name: want.name) otherwise 'missing'
-		diag.pushLocatedError(errs, code: diag.errUnknownFunction, message: "the runtime declares no function '{want.name}', which the compiler calls for {ir.rtText(want.entry)}; declare it as '{runtimeSignature(p, want: want)}'", file: p.moduleAt(module).dir.clone(), line: 1, col: 1)
+		pushLackedDeclaration(errs, dir: p.moduleAt(module).dir, lacked: lackedFunction(p, want: want))
 		return
 	end 'missing'
 	let symbol = ast.funcLinkName(p, fid: fid)

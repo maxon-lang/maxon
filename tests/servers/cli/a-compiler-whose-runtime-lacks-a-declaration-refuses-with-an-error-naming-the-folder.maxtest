@@ -1,0 +1,96 @@
+let LackingRuntimeCaseDirName = "cli-a-compiler-whose-runtime-lacks-a-declaration"
+
+let MismatchCode = "E1914"
+
+// The first file of these declares functions and the constant that the compiler asks for; the second, only names that the
+// runtime's own source uses.
+let AskedForRuntimeFile = "aes.maxon"
+
+let OwnNamesRuntimeFile = "mutex.maxon"
+
+let ConstantRuntimeFile = "aes.maxon"
+
+let WasmRuntimeFile = "wasi.maxon"
+
+// installedWithRuntime is a compiler installed with the library and a copy of the runtime, holding one well formed program and
+// one test.
+function installedWithRuntime() returns harness.InstalledCompiler
+	return harness.installedWithLibrary(LackingRuntimeCaseDirName, layout: harness.InstallLayout.flat, files: programWithATest())
+end 'installedWithRuntime'
+
+function runtimeOf(install harness.InstalledCompiler) returns FilePath
+	return harness.runtimeTierIn(install.root)
+end 'runtimeOf'
+
+// holdingAsItIs is install with its files as they now are, which the runs hold it to.
+function holdingAsItIs(install harness.InstalledCompiler) returns harness.InstalledCompiler
+	return harness.InstalledCompiler.holding(install.root, executable: install.executable, commands: install.commands)
+end 'holdingAsItIs'
+
+function renamedInRuntime(install harness.InstalledCompiler, file String, name String)
+	let path = runtimeOf(install).join(file)
+	let text = harness.fileText(path)
+	if not text.contains(name) then panic("the gate could not run — the runtime's {file} names no {name}")
+	harness.writeStagedFile(path, content: text.replace(name, with: "{name}Elsewhere"))
+end 'renamedInRuntime'
+
+// expectMismatch holds a command to the refusal whose first line says that the folder does not belong to this compiler and
+// lacks what `lacked` starts to name; alone says that the line is all the command writes.
+function expectMismatch(install harness.InstalledCompiler, line StringArray, exitCode Count, lacked String, alone bool) throws TestFailure
+	let ran = install.run(line)
+	let command = "`maxon {harness.joined(line, separator: harness.Space)}`"
+	try Expect.equal(ran.status.description(), expected: "exited with {exitCode}", message: "{command} {ran.status.description()}. It wrote to stderr: {ran.stderr}")
+	let written = harness.normalizedOutput(ran.stderr, staged: install.root)
+	let folder = "{UpgradeInstallRootPlaceholder}/{harness.CheckoutRuntimeDirName}"
+	let start = "error {MismatchCode}: {folder}:1:1: the runtime in {folder} does not belong to this compiler: it declares no {lacked}"
+	let closing = ". Keep the installed directory together, or install again with: {upgradeHostInstallCommand()}\n"
+	let first = "{try written.split(harness.LineFeed).get(0) otherwise panic("the gate could not run — {command} wrote no line")}\n"
+	try Expect.isTrue(first.startsWith(start) and first.endsWith(closing), message: "{command} wrote first: {first}where it was to start `{start}` and to end with the way to install again. It wrote to stderr: {written}")
+	try Expect.isTrue(not alone or written == first, message: "{command} wrote more than the one error: {written}")
+	try Expect.isTrue(not written.contains("panic"), message: "{command} panicked: {written}")
+end 'expectMismatch'
+
+test 'a compiler with an empty runtime refuses a build and a test with one error naming the folder'
+	let install = installedWithRuntime()
+	for file in harness.filesUnder(runtimeOf(install)) 'eachFile'
+		harness.removeFile(file)
+	end 'eachFile'
+	let emptied = holdingAsItIs(install)
+	try expectMismatch(emptied, line: [harness.BuildCommandName, "."], exitCode: 1, lacked: "function '", alone: true)
+	try expectMismatch(emptied, line: ["test"], exitCode: 2, lacked: "function '", alone: false)
+	install.discard()
+end 'a compiler with an empty runtime refuses a build and a test with one error naming the folder'
+
+test 'a runtime lacking a file that declares what the compiler asks for is refused with one error naming the first'
+	let install = installedWithRuntime()
+	harness.removeFile(runtimeOf(install).join(AskedForRuntimeFile))
+	let lacking = holdingAsItIs(install)
+	try expectMismatch(lacking, line: [harness.BuildCommandName, "."], exitCode: 1, lacked: "function '", alone: true)
+	try expectMismatch(lacking, line: [harness.ExecuteCommandName, "."], exitCode: 1, lacked: "function '", alone: true)
+	install.discard()
+end 'a runtime lacking a file that declares what the compiler asks for is refused with one error naming the first'
+
+test 'a runtime lacking a file of names that only the runtime uses says so before the errors of those uses'
+	let install = installedWithRuntime()
+	harness.removeFile(runtimeOf(install).join(OwnNamesRuntimeFile))
+	let lacking = holdingAsItIs(install)
+	try expectMismatch(lacking, line: [harness.BuildCommandName, "."], exitCode: 1, lacked: "'", alone: false)
+	try expectMismatch(lacking, line: [harness.ExecuteCommandName, "."], exitCode: 1, lacked: "'", alone: false)
+	install.discard()
+end 'a runtime lacking a file of names that only the runtime uses says so before the errors of those uses'
+
+test 'a runtime without the constant that the check of its wipes reads is refused naming the constant'
+	let install = installedWithRuntime()
+	renamedInRuntime(install, file: ConstantRuntimeFile, name: "cryptoWrongSize")
+	let renamed = holdingAsItIs(install)
+	try expectMismatch(renamed, line: [harness.BuildCommandName, "."], exitCode: 1, lacked: "constant 'cryptoWrongSize', which the check of its wipes reads", alone: true)
+	install.discard()
+end 'a runtime without the constant that the check of its wipes reads is refused naming the constant'
+
+test 'a runtime without a function that the compiler takes by its name is refused naming the function'
+	let install = installedWithRuntime()
+	renamedInRuntime(install, file: WasmRuntimeFile, name: "cabiRealloc")
+	let renamed = holdingAsItIs(install)
+	try expectMismatch(renamed, line: [harness.BuildCommandName, ".", "--target=wasm32-wasi"], exitCode: 1, lacked: "function 'cabiRealloc', which the compiler takes by its name", alone: true)
+	install.discard()
+end 'a runtime without a function that the compiler takes by its name is refused naming the function'

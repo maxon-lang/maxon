@@ -146,7 +146,10 @@ command that compiles (`build`, `check`, `lint`, `fix`, `execute`, `interp`, `ru
 error that names the directory that is missing, where it was looked for and how to install again, and exits with `1`
 (`test`: `2`); `maxon lsp` answers `initialize` and each request after it with that error (code `-32002`), and ends on
 `shutdown` and `exit`, unless it serves the build of a checkout its client trusts, which finds its own. `version`, `help`,
-`fmt`, `upgrade` and the other commands that compile nothing need neither. See the [Standard Library](/docs/stdlib/).
+`fmt`, `upgrade` and the other commands that compile nothing need neither. Where the `runtime/` found lacks something that
+the compiler asks of it, as an empty folder, a partial one or one of another version does, a command that makes a program's
+code fails with error `E1914`, which names what is missing and the folder and says how to install again. See the
+[Standard Library](/docs/stdlib/).
 
 ## The project file
 

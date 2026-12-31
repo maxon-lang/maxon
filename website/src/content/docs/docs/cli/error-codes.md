@@ -145,6 +145,10 @@ The compiler reports it as:
 
 - `'{path}' was changed or removed, or can no longer be read, while the command ran: run the command again`
 
+### E1914 — `runtimeLacksDeclaration`
+
+The `runtime/` that the compiler read does not declare something that the compiler, or the runtime's own source, names, so the folder does not belong to this compiler: it is empty, incomplete or of another version. The message names what is missing and the folder. Keep the installed directory together, or install it again. A runtime that is being changed in a checkout declares what the message names.
+
 ## Parser (E2xxx)
 
 ### E2001 — `parserUnexpectedToken`
