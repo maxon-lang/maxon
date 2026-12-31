@@ -1341,9 +1341,6 @@ let schedSpinningOffset = 96 as Count
 // schedAllThreadsOffset is where the scheduler's record holds the newest thread that runs green threads (Go's allm), linked through contextAllNextOffset.
 let schedAllThreadsOffset = 104 as Count
 
-// schedFreeGreensOffset is where the scheduler's record holds the green threads' records that are free beyond what the processors keep, linked through greenLinkOffset, under the lock.
-let schedFreeGreensOffset = 112 as Count
-
 // schedClaimWaitersOffset is where the scheduler's record holds how many threads wait for the exit claim (claimForGood), stepped atomically: for good, once one has it to end the process.
 let schedClaimWaitersOffset = 120 as Count
 
@@ -1389,14 +1386,8 @@ let schedMonitorOffset = 224 as Count
 // schedRegistersOffset is where the scheduler's record holds the CONTEXT the monitor reads and sets a thread's registers in, on Windows.
 let schedRegistersOffset = 232 as Count
 
-// schedCarveNextOffset is where the scheduler's record holds the next free byte of the block the green threads' records are carved from, under the lock.
-let schedCarveNextOffset = 240 as Count
-
-// schedCarveEndOffset is where the scheduler's record holds the end of that block.
-let schedCarveEndOffset = 248 as Count
-
-// schedCarveBytesOffset is where the scheduler's record holds the size of the next block that records are carved from, 0 before the first, under the lock.
-let schedCarveBytesOffset = 256 as Count
+// schedCarveOffset is where the scheduler's record holds the words of the block (carveNextOffset, carveEndOffset, carveSizeOffset) that records are carved from for a poll's group, for a stopped green thread's vector registers and for a green thread that a thread with no processor makes, under the lock.
+let schedCarveOffset = 240 as Count
 
 // schedLockLostOffset is where the scheduler's record holds 1 once a thread has failed under a lock of the runtime's, which it holds for good (exitClaimWait): the lock waits of the thread that ends the process are bounded from then on (endingLockAwaited).
 let schedLockLostOffset = 264 as Count
@@ -1488,7 +1479,7 @@ let schedGlobalBesideOffset = 776 as Count
 // schedRecordsCarvedOffset is where the scheduler's record holds how many green threads' records have been carved, never taken from a free list, stepped atomically.
 let schedRecordsCarvedOffset = 600 as Count
 
-// schedRecycledOffset is where the scheduler's record holds how many green threads' records its free list served, stepped under the lock; what a processor's own list served counts in procRecycledOffset.
+// schedRecycledOffset is where the scheduler's record holds how many green threads' records its free list served, stepped under schedFreeGreensLockOffset; what a processor's own list served counts in procRecycledOffset.
 let schedRecycledOffset = 608 as Count
 
 // schedParkWakesOffset is where the scheduler's record holds how many times a thread's wait has returned: stopped on its event (waitStopped) or in the event queue's wait, stepped atomically.
@@ -1566,7 +1557,7 @@ let schedTreesOffset = 824 as Count
 // schedHoldsOffset is where the scheduler's record holds how many green threads' records hold greenHeld, written only by a debugger while every thread of the program is stopped: execute reads it as soon as it has named its switch onto a green thread (contextSwitchToOffset), and reads the record's hold only when it is not 0.
 let schedHoldsOffset = 800 as Count
 
-// schedAllGreensOffset is where the scheduler's record holds the green thread's record carved last, the head of the list of every record ever carved (greenAllNextOffset), which carve pushes under the lock; a debugger walks it while every thread of the program is stopped.
+// schedAllGreensOffset is where the scheduler's record holds the green thread's record carved last, the head of the list of every record ever carved (greenAllNextOffset), which carveGreen pushes a whole record on with a compare-exchange and nothing ever leaves (Go's allgs); the dump, the report of a deadlock and the debugger walk it from an acquire, with no lock.
 let schedAllGreensOffset = 808 as Count
 
 // schedNextGreenIdOffset is where the scheduler's record holds the first id of the batch that a processor takes next (greenIdBatch), the one after noGreenId from makeScheduler on, stepped atomically.
@@ -1742,6 +1733,12 @@ let schedStackLockOffset = 1280 as Count
 
 // schedStackListsOffset is where the scheduler's record holds the first free stack of each size below a page of the page heap, a word each, under schedStackLockOffset.
 let schedStackListsOffset = 1288 as Count
+
+// schedFreeGreensLockOffset is where the scheduler's record holds the lock of its list of free green threads' records (Go's sched.gFree.lock), under which no other is taken.
+let schedFreeGreensLockOffset = 1312 as Count
+
+// schedFreeGreensOffset is where the scheduler's record holds the green threads' records that are free beyond what the processors keep (Go's sched.gFree), linked through greenLinkOffset: written under schedFreeGreensLockOffset with a release, and read without it to choose whether to look.
+let schedFreeGreensOffset = 1320 as Count
 
 // schedProcessorsOffset is where the scheduler's record holds the address of each processor (Go's allp), a word each, by its id, 0 until it is made.
 let schedProcessorsOffset = 1344 as Count
@@ -1932,6 +1929,9 @@ let procRunOpenOffset = 2376 as Count
 // procRunWritingOffset is where a processor holds 1 while a write of its run log is in progress (Go's m.trace.writing), 0 otherwise: taken by a full barrier before the write reads the log on, and waited for by a stop.
 let procRunWritingOffset = 2384 as Count
 
+// procCarveOffset is where a processor holds the words of the block (carveNextOffset, carveEndOffset, carveSizeOffset) that its thread carves green threads' records from (Go's mcache span of a g's size), which only the thread that holds the processor reads and writes.
+let procCarveOffset = 2392 as Count
+
 // procProgressOffset is where a processor holds how many scheduling points it has passed: each search for a green thread to run (findRunnable) and each start of one (execute), stepped by its owner alone and read by the service table, which reuses a freed record only once every processor that was running has passed one since it was freed (servicetable.maxon, "The grace period").
 let procProgressOffset = 2432 as Count
 
@@ -2079,7 +2079,7 @@ let greenIdOffset = 616 as Count
 // greenHoldOffset is where a green thread holds greenHeld while a debugger holds it and greenNotHeld otherwise, written only by a debugger while every thread of the program is stopped: execute reads it before it runs the green thread, when schedHoldsOffset is not 0.
 let greenHoldOffset = 624 as Count
 
-// greenAllNextOffset is where a green thread's record holds the record carved before it on the list of every record (schedAllGreensOffset), 0 for the first: written once, as carve makes the record, and never unlinked, as Go's allgs.
+// greenAllNextOffset is where a green thread's record holds the record carved before it on the list of every record (schedAllGreensOffset), 0 for the first: written by carveGreen before the record is on the list, and never again, as in Go's allgs.
 let greenAllNextOffset = 632 as Count
 
 // greenParkReasonOffset is where a green thread holds why it parked, a waitReason word (Go's g.waitreason), written by park before the park, which the report of a deadlock reads while the green thread waits.
@@ -2696,6 +2696,15 @@ let stackCacheBytes = 16 as Count
 
 // stackCaches is how many sizes of stacks a processor caches at most: a green thread's first and those above it up to largestStartClass.
 let stackCaches = 6 as Count
+
+// carveNextOffset is where the words of a block that records are carved from hold its next free byte, 0 before the first block.
+let carveNextOffset = 0 as Count
+
+// carveEndOffset is where those words hold the end of the block.
+let carveEndOffset = 8 as Count
+
+// carveSizeOffset is where those words hold the size of the block after it, 0 before the first.
+let carveSizeOffset = 16 as Count
 
 // codeMapRowsOffset is where the map of the code holds how many rows it has.
 let codeMapRowsOffset = 0 as Count

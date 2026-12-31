@@ -1133,9 +1133,8 @@ function giveStack(context Count, g Count)
 	#endif
 end 'giveStack'
 
-// takeFreeGreen is a free green thread's record, as Go's gfget: the processor's, else one of a batch of the scheduler's that
-// it takes under the scheduler's lock, the others kept on the processor, else a new one. A thread with no processor (none
-// before the scheduler) takes one of the scheduler's.
+// takeFreeGreen is a free green thread's record, as Go's gfget: the processor's, else one of a batch of the scheduler's
+// (sharedFreeGreen), else a new one. A thread with no processor takes one of the scheduler's.
 function takeFreeGreen(scheduler Count, proc Count) returns Count
 	if proc != noProc 'own'
 		let g = listPop(proc, head: procFreeGreensOffset, link: greenLinkOffset)
@@ -1145,26 +1144,47 @@ function takeFreeGreen(scheduler Count, proc Count) returns Count
 			return g
 		end 'kept'
 	end 'own'
+	let g = sharedFreeGreen(scheduler, proc: proc)
+	if g != noGreen then return g
+	_ = __Raw.atomicAdd(scheduler, offset: schedRecordsCarvedOffset, value: 1)
+	return carveGreen(scheduler, proc: proc)
+end 'takeFreeGreen'
+
+// sharedFreeGreen is a free record of the scheduler's list, or noGreen where it has none, and moves up to freeGreensMoved - 1 more to a
+// processor, whose own list the caller found empty.
+//
+// It looks at the list before it takes the lock, as Go's gfget does, so that no thread waits for the lock of an empty list. The look needs
+// no order, as Go's has none: it decides only whether to look under the lock, which orders the records and everything read there, and where
+// it misses a record that another thread is giving, a new one is made. It is an acquire since no weaker load may meet another thread's store.
+function sharedFreeGreen(scheduler Count, proc Count) returns Count
+	if __Raw.loadAcquire(scheduler, offset: schedFreeGreensOffset) == noGreen then return noGreen
+	lock(scheduler, offset: schedFreeGreensLockOffset)
+	let first = __Raw.loadWord(scheduler, offset: schedFreeGreensOffset)
+	var last = first
 	var moved = 0 as Count
-	lock(scheduler, offset: schedLockOffset)
-	let g = listPop(scheduler, head: schedFreeGreensOffset, link: greenLinkOffset)
-	if g != noGreen 'served'
-		stepCount(scheduler, offset: schedRecycledOffset)
+	if first != noGreen 'some'
 		while proc != noProc and moved < freeGreensMoved - 1 'batch'
-			let other = listPop(scheduler, head: schedFreeGreensOffset, link: greenLinkOffset)
-			if other == noGreen then break 'batch'
-			listPush(proc, head: procFreeGreensOffset, item: other, link: greenLinkOffset)
+			let next = __Raw.loadWord(last, offset: greenLinkOffset)
+			if next == noGreen then break 'batch'
+			last = next
 			moved = moved + 1
 		end 'batch'
-	end 'served'
-	unlock(scheduler, offset: schedLockOffset)
-	if g != noGreen 'taken'
-		if moved > 0 then __Raw.storeWord(proc, offset: procFreeGreenCountOffset, value: moved)
-		return g
-	end 'taken'
-	_ = __Raw.atomicAdd(scheduler, offset: schedRecordsCarvedOffset, value: 1)
-	return carveGreen(scheduler)
-end 'takeFreeGreen'
+		stepCount(scheduler, offset: schedRecycledOffset)
+		__Raw.storeRelease(scheduler, offset: schedFreeGreensOffset, value: __Raw.loadWord(last, offset: greenLinkOffset))
+	end 'some'
+	unlock(scheduler, offset: schedFreeGreensLockOffset)
+	if moved > 0 'kept'
+		__Raw.storeWord(last, offset: greenLinkOffset, value: noGreen)
+		freeGreensFrom(proc, after: first, count: moved)
+	end 'kept'
+	return first
+end 'sharedFreeGreen'
+
+// freeGreensFrom gives a processor the free records that are linked after one, count of them.
+function freeGreensFrom(proc Count, after Count, count Count)
+	__Raw.storeWord(proc, offset: procFreeGreensOffset, value: __Raw.loadWord(after, offset: greenLinkOffset))
+	__Raw.storeWord(proc, offset: procFreeGreenCountOffset, value: count)
+end 'freeGreensFrom'
 
 // putFreeGreen keeps a green thread's record for reuse on the processor, and sends half of what it keeps to the
 // scheduler's list when it keeps too many, as Go's gfput. A free record reads greenDead, so that a
@@ -1172,9 +1192,7 @@ end 'takeFreeGreen'
 function putFreeGreen(scheduler Count, proc Count, g Count)
 	__Raw.storeRelease(g, offset: greenStatusOffset, value: greenDead)
 	if proc == noProc 'shared'
-		lock(scheduler, offset: schedLockOffset)
-		listPush(scheduler, head: schedFreeGreensOffset, item: g, link: greenLinkOffset)
-		unlock(scheduler, offset: schedLockOffset)
+		shareFreeGreens(scheduler, first: g, last: g)
 		return
 	end 'shared'
 	listPush(proc, head: procFreeGreensOffset, item: g, link: greenLinkOffset)
@@ -1186,12 +1204,16 @@ function putFreeGreen(scheduler Count, proc Count, g Count)
 	for _ in 1 upto freeGreensMoved 'chain'
 		last = __Raw.loadWord(last, offset: greenLinkOffset)
 	end 'chain'
-	__Raw.storeWord(proc, offset: procFreeGreensOffset, value: __Raw.loadWord(last, offset: greenLinkOffset))
-	__Raw.storeWord(proc, offset: procFreeGreenCountOffset, value: __Raw.wrappingSub(kept, right: freeGreensMoved))
-	lock(scheduler, offset: schedLockOffset)
-	listSplice(scheduler, head: schedFreeGreensOffset, first: first, last: last, link: greenLinkOffset)
-	unlock(scheduler, offset: schedLockOffset)
+	freeGreensFrom(proc, after: last, count: __Raw.wrappingSub(kept, right: freeGreensMoved))
+	shareFreeGreens(scheduler, first: first, last: last)
 end 'putFreeGreen'
+
+// shareFreeGreens puts a chain of free records on the scheduler's list, for any processor to take.
+function shareFreeGreens(scheduler Count, first Count, last Count)
+	lock(scheduler, offset: schedFreeGreensLockOffset)
+	listSplice(scheduler, head: schedFreeGreensOffset, first: first, last: last, link: greenLinkOffset)
+	unlock(scheduler, offset: schedFreeGreensLockOffset)
+end 'shareFreeGreens'
 
 // putFreeStack gives up the stack of a span, whose green thread has ended: to the processor's cache, Go's gfput, or to everybody (shareStack),
 // but then not while the world is frozen (stopAtFreeze). A stack that never grew mostly finds room in the first cache.

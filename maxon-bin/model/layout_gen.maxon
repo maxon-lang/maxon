@@ -357,7 +357,7 @@ let schedInterruptsOffset = 736 as Count
 // schedTestHoldsOffset is where the scheduler's record holds the first of the words of bits (testHoldWords of them, the bitset row) that a test of the runtime (tests/runtime) sets to hold the runtime at a point that its timing cannot reach otherwise, to be told of the states it waits for (testWatch), to keep every green thread unpreempted (testHoldNoPreempt), or to have it take a path that its host cannot be made to, and the marks the held parties set: each a bit row of this set, whose value carries the word it is in, 0 in every other program. Only sched.maxon's doors read and write the words (testHeld, holdAt, holdUntil, testHoldsChange), under schedHoldLockOffset for a change but the mark of a signal's handler (handlerHold).
 let schedTestHoldsOffset = 384 as Count
 
-// schedAllGreensOffset is where the scheduler's record holds the green thread's record carved last, the head of the list of every record ever carved (greenAllNextOffset), which carve pushes under the lock; a debugger walks it while every thread of the program is stopped.
+// schedAllGreensOffset is where the scheduler's record holds the green thread's record carved last, the head of the list of every record ever carved (greenAllNextOffset), which carveGreen pushes a whole record on with a compare-exchange and nothing ever leaves (Go's allgs); the dump, the report of a deadlock and the debugger walk it from an acquire, with no lock.
 let schedAllGreensOffset = 808 as Count
 
 // schedDumpCodeOffset is where the scheduler's record holds the address of the runtime's code that rt.dumpHandler, SIGQUIT's action on Linux and macOS, calls with the signal's context (dumpSignalled), written by initDump before it makes the handler the action, and read by the handler through rt.mainContext.
@@ -453,7 +453,7 @@ let greenSwitchOffset = 144 as Count
 // greenIdOffset is where a green thread holds its id, which newGreen takes from its processor's batch (procGreenIdNextOffset) before it stores the status, so a record that is reused gets a new one; noGreenId in a record that has never held a green thread.
 let greenIdOffset = 616 as Count
 
-// greenAllNextOffset is where a green thread's record holds the record carved before it on the list of every record (schedAllGreensOffset), 0 for the first: written once, as carve makes the record, and never unlinked, as Go's allgs.
+// greenAllNextOffset is where a green thread's record holds the record carved before it on the list of every record (schedAllGreensOffset), 0 for the first: written by carveGreen before the record is on the list, and never again, as in Go's allgs.
 let greenAllNextOffset = 632 as Count
 
 // greenReturnSlotOffset is where a green thread holds the address of the word of its stack that holds the changed return, returnSlotLink where a register does, and noReturnSlot while no return is changed.
@@ -2189,7 +2189,6 @@ function schedWordName(word Count) returns String throws Miss
 		11 gives "schedIdleThreadsOffset"
 		12 gives "schedSpinningOffset"
 		13 gives "schedAllThreadsOffset"
-		14 gives "schedFreeGreensOffset"
 		15 gives "schedClaimWaitersOffset"
 		16 gives "schedCountsSlowedOffset"
 		17 gives "schedSlowedSendsOffset"
@@ -2205,9 +2204,7 @@ function schedWordName(word Count) returns String throws Miss
 		27 gives "schedMainThreadOffset"
 		28 gives "schedMonitorOffset"
 		29 gives "schedRegistersOffset"
-		30 gives "schedCarveNextOffset"
-		31 gives "schedCarveEndOffset"
-		32 gives "schedCarveBytesOffset"
+		30 gives "schedCarveOffset"
 		33 gives "schedLockLostOffset"
 		36 gives "schedFreeVectorsOffset"
 		34 gives "schedPinnedOffset"
@@ -2323,6 +2320,8 @@ function schedWordName(word Count) returns String throws Miss
 		158 gives "schedStartAwaitCodeOffset"
 		160 gives "schedStackLockOffset"
 		161 gives "schedStackListsOffset"
+		164 gives "schedFreeGreensLockOffset"
+		165 gives "schedFreeGreensOffset"
 		168 gives "schedProcessorsOffset"
 		default throws Miss.notFound
 	end 'word'
@@ -2368,6 +2367,7 @@ function procWordName(word Count) returns String throws Miss
 		296 gives "procRunBufferOffset"
 		297 gives "procRunOpenOffset"
 		298 gives "procRunWritingOffset"
+		299 gives "procCarveOffset"
 		304 gives "procProgressOffset"
 		305 gives "procGreenIdNextOffset"
 		306 gives "procGreenIdEndOffset"

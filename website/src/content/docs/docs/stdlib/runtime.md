@@ -193,7 +193,7 @@ Every field is a `SchedulerEventCount` (`int(0 to u64.max)`) summed over every p
 | `parkWakes` | Times a parked machine's wait returned, for any reason. An idle program keeps it near zero. |
 | `netpollBlocks` | Times a green thread suspended on the network poller waiting for a socket. |
 | `idleProcessors` | Processors idle with no machine right now. |
-| `threadRecordsCarved` | Green-thread records and reply cells ever carved from the scheduler's arena. |
+| `threadRecordsCarved` | Green-thread records ever made because no free one was there to take. |
 | `timerScanSteps` | Always 0: a cancel of a deadline leaves its entry dead where the entry's own index says, so it inspects no entry it does not name. |
 | `globalPushes` | Green threads ever pushed onto the global run queue. |
 

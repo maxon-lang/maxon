@@ -625,10 +625,11 @@ function listPush(holder Count, head Count, item Count, link Count)
 	__Raw.storeWord(holder, offset: head, value: item)
 end 'listPush'
 
-// listSplice puts the chain from first to last, linked through the word at link, before a list's first item.
+// listSplice puts the chain from first to last, linked through the word at link, before the first item of a list whose head another thread
+// may read with no lock, to see whether the list has any: the head's store is a release.
 function listSplice(holder Count, head Count, first Count, last Count, link Count)
 	__Raw.storeWord(last, offset: link, value: __Raw.loadWord(holder, offset: head))
-	__Raw.storeWord(holder, offset: head, value: first)
+	__Raw.storeRelease(holder, offset: head, value: first)
 end 'listSplice'
 
 // listPublish is listPush of a list that a thread walks without the holder's lock: the head's store is a release, after the item's
@@ -637,6 +638,19 @@ function listPublish(holder Count, head Count, item Count, link Count)
 	__Raw.storeWord(item, offset: link, value: __Raw.loadWord(holder, offset: head))
 	__Raw.storeRelease(holder, offset: head, value: item)
 end 'listPublish'
+
+// listPublishShared is listPublish of a list that threads push on with no lock, as Go's lfstack push: the exchange of the head is a release
+// too. Go takes allglock here (allgadd), since its allgs is an array that moves as it grows. The list must be one that no item ever leaves:
+// a head that left and came back would be taken for one that never did, with the wrong item behind it.
+function listPublishShared(holder Count, head Count, item Count, link Count)
+	var first = __Raw.loadAcquire(holder, offset: head)
+	while true 'push'
+		__Raw.storeWord(item, offset: link, value: first)
+		let found = __Raw.compareExchange(holder, offset: head, expected: first, desired: item)
+		if found == first then return
+		first = found
+	end 'push'
+end 'listPublishShared'
 
 // listPop takes the first item off a list and gives it, or gives listEnd when the list is empty. A caller's test of what it
 // gives is decided by the pop's own test once it is inlined, so it costs no second compare (the tests/ir pin

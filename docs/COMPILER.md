@@ -12482,7 +12482,11 @@ fault that a full stack of a thread's own ends in (`watchOverflow`, `maxon-bin/d
   and a page whose pieces are all free goes back to the page heap; the larger ones are runs of the page heap. The pages of stacks
   and of the blocks of areas are counted apart (`pagesStacksOffset`), so that the free pages which a release leaves are a tenth of what
   the program's boxes take. After a burst of green threads the release passes give the memory of the stacks back within two periods. What
-  a program keeps is the records, as Go keeps its gs: about 1.4 KB for each green thread that was alive at once.
+  a program keeps is the records, as Go keeps its gs: about 1.4 KB for each green thread that was alive at once. A processor keeps up to
+  64 free records of its own and gives and takes 32 at a time over the scheduler's list (`schedFreeGreensOffset`), as Go's `gfput` and
+  `gfget` do, under a lock of that list's alone, which a take that sees the list empty leaves alone. Where no record is free it carves one
+  from a block of its own with no lock (`carveGreen`), so green threads that are made on several processors at once wait for one another
+  only where the page heap gives a block: 8 KiB for a processor's first, and each next one twice the last, up to 64 KiB.
 - **Nothing guards the low end.** That a function takes no more than its check asked for, and that what lies under the limit is enough for the
   code without a check, is proved by the link (`requireStackRoom`). `MAXON_MOVE_STACKS` gives each stack a mapping of its own above a page
   that nobody may touch (`mappedStack`), so a write below the low end is a fault there.
@@ -12836,10 +12840,11 @@ so the code at `run` must have released and freed what the behaviour holds by th
   through one, and `eventPipe` makes a pipe whose ends it takes (on Windows a named pipe, the one pipe that overlapped
   I/O works on).
 - **What a debugger reads** of the green threads is the `debugger` rows of `maxon-bin/backend/abi.tsv`, figures of every
-  sidecar by name (see "Debug info"), never a copy of its own. Every green thread's record is on one list from the moment it
-  is carved (`carveGreen`, in the critical section of the scheduler's lock that carves it: `schedAllGreensOffset`, linked
-  through `greenAllNextOffset`) and is never unlinked, as Go's `allgs`: records are kept for good and reused, so the list is
-  every record there is, which a debugger reads whole while every thread of the program is stopped. A record's id
+  sidecar by name (see "Debug info"), never a copy of its own. Every green thread's record is on one list from before a
+  green thread first has it (`carveGreen`: `schedAllGreensOffset`, linked through `greenAllNextOffset`) and is never unlinked,
+  as Go's `allgs`: records are kept for good and reused, so the list is every record that a green thread ever had, which a
+  debugger reads whole while every thread of the program is stopped. A record goes on it whole, by one compare-exchange of the
+  head, which every walk (the dump's, the report of a deadlock's) reads with an acquire and no lock. A record's id
   (`greenIdOffset`) is new each time `newGreen` gives it a green thread, stored before its status: ids start at 1
   (`noGreenId`, 0, is a record that has held none), from a batch of `greenIdBatch` (16) that each processor takes with one
   atomic add on the scheduler's counter (Go's `goidcache`), or one at a time by a thread that holds no processor. A finished

@@ -64,12 +64,12 @@ let randomStep = 0x9E3779B97F4A7C15 as Count
 // randomShift keeps the high half of the sequence's word, which varies more from one step to the next than the low.
 let randomShift = 32 as Count
 
-// carveBlockBytes is the block of the process that green threads' and stacks' records are carved from, which the runtime
-// keeps for the life of the process as Go keeps its g records. The first block is firstCarveBlockBytes, a page, and each
-// next one twice the last up to carveBlockBytes, so a program of a few green threads holds a page of their records.
+// carveBlockBytes is the most that a block which records are carved from takes, which the runtime keeps for the life of the process
+// as Go keeps its g records. The first block of a processor, and of the scheduler, is firstCarveBlockBytes, a page of the page heap,
+// and each next one twice the last, so a program of a few green threads holds a page of their records.
 let carveBlockBytes = 65536 as Count
 
-let firstCarveBlockBytes = 4096 as Count
+let firstCarveBlockBytes = pageBytes
 
 #if os(Wasi)
 	let noSchedulerReason = "no scheduler on wasm32-wasi"
@@ -3062,7 +3062,7 @@ function threadSwitch(context Count) returns Count
 end 'threadSwitch'
 
 // carve is a record of a number of bytes from the scheduler's carving block, which the runtime keeps for good, for records that
-// a free list reuses (a green thread's, carveGreen, and a poll's group), so the leak check does not count them.
+// a free list reuses (a poll's group, and a green thread's where the thread has no processor), so the leak check does not count them.
 function carve(scheduler Count, bytes Count) returns Count
 	lock(scheduler, offset: schedLockOffset)
 	let record = carveLocked(scheduler, bytes: bytes)
@@ -3070,28 +3070,35 @@ function carve(scheduler Count, bytes Count) returns Count
 	return record
 end 'carve'
 
-// carveGreen is a green thread's new record, pushed on the list of every record (schedAllGreensOffset) in the critical section
-// that carves it, never unlinked, as Go's allgs, so a debugger that stops the program walks every record there is.
-function carveGreen(scheduler Count) returns Count
-	lock(scheduler, offset: schedLockOffset)
-	let g = carveLocked(scheduler, bytes: greenBytes)
+// carveGreen is a green thread's new record, as the malg and the allgadd of Go's newproc1. It is carved from the processor's own block
+// under no lock, as malg's new takes a g from the processor's mcache, so no thread waits while another touches fresh memory or asks
+// the page heap for the next block. It goes on the list of every record (schedAllGreensOffset) once it is whole, for who walks the
+// list with no lock, and is never unlinked, as in Go's allgs, so a debugger that stops the program walks every record that a thread
+// was given.
+function carveGreen(scheduler Count, proc Count) returns Count
+	let g = carve(scheduler, bytes: greenBytes) if proc == noProc else carveFrom(__Raw.wrappingAdd(proc, right: procCarveOffset), bytes: greenBytes)
 	makeArea(scheduler, g: g)
-	listPublish(scheduler, head: schedAllGreensOffset, item: g, link: greenAllNextOffset)
-	unlock(scheduler, offset: schedLockOffset)
+	listPublishShared(scheduler, head: schedAllGreensOffset, item: g, link: greenAllNextOffset)
 	return g
 end 'carveGreen'
 
 // carveLocked is carve under the scheduler's lock, which its caller holds.
 function carveLocked(scheduler Count, bytes Count) returns Count
-	var next = __Raw.loadWord(scheduler, offset: schedCarveNextOffset)
-	if __Raw.wrappingAdd(next, right: bytes) > __Raw.loadWord(scheduler, offset: schedCarveEndOffset) or next == 0 'block'
-		let block = nextBlockBytes(scheduler, offset: schedCarveBytesOffset, first: firstCarveBlockBytes, most: carveBlockBytes)
-		next = keep(block)
-		__Raw.storeWord(scheduler, offset: schedCarveEndOffset, value: __Raw.wrappingAdd(next, right: block))
-	end 'block'
-	__Raw.storeWord(scheduler, offset: schedCarveNextOffset, value: __Raw.wrappingAdd(next, right: bytes))
-	return next
+	return carveFrom(__Raw.wrappingAdd(scheduler, right: schedCarveOffset), bytes: bytes)
 end 'carveLocked'
+
+// carveFrom is a record of a number of bytes from the block that the words at block name, a processor's own or the scheduler's under
+// its lock, and from a new one where that has too few left.
+function carveFrom(block Count, bytes Count) returns Count
+	var next = __Raw.loadWord(block, offset: carveNextOffset)
+	if __Raw.wrappingAdd(next, right: bytes) > __Raw.loadWord(block, offset: carveEndOffset) or next == 0 'block'
+		let size = nextBlockBytes(block, offset: carveSizeOffset, first: firstCarveBlockBytes, most: carveBlockBytes)
+		next = keep(size)
+		__Raw.storeWord(block, offset: carveEndOffset, value: __Raw.wrappingAdd(next, right: size))
+	end 'block'
+	__Raw.storeWord(block, offset: carveNextOffset, value: __Raw.wrappingAdd(next, right: bytes))
+	return next
+end 'carveFrom'
 
 #if os(Windows)
 	// startThread starts a thread at once, with a stack reserve, the main thread's where none is given, which CreateThread reserves rather than
@@ -3206,7 +3213,7 @@ end 'shiftedUp'
 #endif
 
 // stepCount steps a count that one thread writes at a time (a processor's, by the thread holding it; the monitor's; one
-// under the scheduler's lock), by a whole word that another thread may read at any time.
+// under a lock), by a whole word that another thread may read at any time.
 function stepCount(record Count, offset Count)
 	_ = addShared(record, offset: offset, change: 1)
 end 'stepCount'

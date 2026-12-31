@@ -1,0 +1,81 @@
+// Several green threads take records of green threads at once, more of them than a processor keeps, and give them back, so that their
+// processors make new ones, and give batches to the scheduler's list and take from it, at the same time. A record is one taker's until it
+// gives it back, and the list of every record has each that was ever made once.
+// model-harness: processors 2 3, steps 408266
+//> 3 green threads took 72 records of green threads 3 times, and the list has each that was made
+
+let testTakers = 3 as Count
+
+let testRecords = freeGreensKept + 8
+
+let testRounds = 3 as Count
+
+function main() returns ExitCode
+	let takers = alloc(testTakers * wordBytes)
+	for i in 0 upto testTakers 'start'
+		let g = greenSpawn(__Raw.codeAddress("testTaker"))
+		greenSetArgument(g, index: 0, value: i + 1)
+		__Raw.storeWord(takers, offset: i * wordBytes, value: g)
+		greenReady(g)
+	end 'start'
+	for i in 0 upto testTakers 'ends'
+		_ = greenAwait(__Raw.loadWord(takers, offset: i * wordBytes))
+	end 'ends'
+	free(takers)
+	let carved = schedCounter(schedCounterThreadRecordsCarved)
+	let listed = testListed()
+	if listed != carved then panic("{carved} records of green threads were made, and the list of every record has {listed}")
+	print("{testTakers} green threads took {testRecords} records of green threads {testRounds} times, and the list has each that was made\n")
+	return 0
+end 'main'
+
+// testListed is how many records the list of every record has.
+function testListed() returns Count
+	var count = 0 as Count
+	var record = __Raw.loadAcquire(schedulerOfThread(), offset: schedAllGreensOffset)
+	while record != noGreen 'walk'
+		count = __Raw.wrappingAdd(count, right: 1)
+		record = __Raw.loadWord(record, offset: greenAllNextOffset)
+	end 'walk'
+	return count
+end 'testListed'
+
+// testTaker writes its number, which is no other's and not 0, in the word of each record that it takes in which a green thread that ended
+// leaves its result, 0 for every one here, and in which a new record has 0.
+function testTaker(g Count) returns Count
+	let number = greenArgument(g, index: 0)
+	let taken = alloc(testRecords * wordBytes)
+	for _ in 0 upto testRounds 'rounds'
+		for i in 0 upto testRecords 'takes'
+			let record = testTake()
+			if __Raw.atomicExchange(record, offset: greenResultOffset, value: number) != 0 then panic("a record was given to a second green thread")
+			__Raw.storeWord(taken, offset: i * wordBytes, value: record)
+		end 'takes'
+		for i in 0 upto testRecords 'gives'
+			let record = __Raw.loadWord(taken, offset: i * wordBytes)
+			if __Raw.atomicExchange(record, offset: greenResultOffset, value: 0) != number then panic("a record that a green thread has was given to another")
+			testGive(record)
+		end 'gives'
+	end 'rounds'
+	free(taken)
+	return 0
+end 'testTaker'
+
+// testTake and testGive hold no stop between the read of the processor and the use of its list, as the runtime's callers do, whose code none
+// lands in.
+function testTake() returns Count
+	locksHeldStep(1)
+	let context = __Raw.threadContext()
+	let record = takeFreeGreen(schedulerOfThread(), proc: __Raw.loadWord(context, offset: contextProcOffset))
+	locksHeldStep(stepDown)
+	return record
+end 'testTake'
+
+function testGive(record Count)
+	locksHeldStep(1)
+	let context = __Raw.threadContext()
+	putFreeGreen(schedulerOfThread(), proc: __Raw.loadWord(context, offset: contextProcOffset), g: record)
+	locksHeldStep(stepDown)
+end 'testGive'
+
+// unsupported-targets: wasm32-wasi
