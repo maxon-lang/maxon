@@ -2389,6 +2389,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 03:53:33 | 47b2071d | Timers with one deadline fire in the order of their arms | 542634 | 9405 | 10384 | 9802 | 24540160 | 2050.6 | 2154.3 | eric-pc x64-windows | Lint +4.6% since 1a52e855, Instructions +0.93% since af2ac9f9 | 5592 | 126082 | 2.5 | 2.0 | 1.2 | 32788 | — | 256528712730 (index 91.779025, af2ac9f9) |
 | 2026-12-31 04:01:41 | bc96992c | An array that grows takes the whole of the box that the heap gives it (#678) | 542695 | 11294 | 13680 | 9823 | 24541056 | 2009.4 | 2108.3 | eric-pc x64-windows | busy machine | 5662 | 126129 | 32.9 | 3.0 | 1.8 | 34575 | — | 257470370293 (index 92.066318, af2ac9f9) |
 | 2026-12-31 04:05:42 | b2c25245 | A sum that is read before the carry of its words is taken stays above its reader (#1217) | 542929 | 15722 | 11363 | 9931 | 24551360 | 2020.0 | 2111.6 | eric-pc x64-windows | unsettled, Lint +4.1% since 1a52e855, Instructions +1.20% | 5563 | 126143 | 5.4 | 1.6 | 1.0 | 32656 | — | 257350222893 (index 92.023949, per 1000 lines) |
+| 2026-12-31 04:29:55 | 896833e1 | A local that is not there, not bound or not placed is no LocalID (#723) | 543743 | 11025 | 11004 | 9761 | 24575296 | 2018.4 | 2113.0 | eric-pc x64-windows | Lint +4.5% since 1a52e855, Instructions +0.59% since af2ac9f9 | 5729 | 126232 | 9.8 | 4.1 | 0.4 | 32815 | — | 256144753573 (index 91.469444, per 1000 lines) |
 
 ## Accepted rises
 
@@ -3949,6 +3950,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 03:53:33 | 47b2071d | eric-pc x64-windows | 6 | 50862166 | 11369.6 | 16484 | 1217.5 | 1.999 | 2.25 | 1.84 | — | 31405171 | 2.001 |
 | 2026-12-31 04:01:41 | bc96992c | eric-pc x64-windows | 6 | 50790322 | 11156.9 | 16593 | 1218.8 | 1.999 | 2.47 | 1.86 | — | 31377619 | 2.001 |
 | 2026-12-31 04:05:42 | b2c25245 | eric-pc x64-windows | 6 | 50793812 | 11157.4 | 18421 | 1218.2 | 1.999 | 2.45 | 1.92 | — | 31377647 | 2.001 |
+| 2026-12-31 04:29:55 | 896833e1 | eric-pc x64-windows | 6 | 50802770 | 11167.2 | 17000 | 1224.8 | 1.999 | 2.04 | 1.82 | — | 31377647 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
