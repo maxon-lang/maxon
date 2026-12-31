@@ -2429,6 +2429,7 @@ its row by hand.
 | 2026-12-30 23:41:30 | 60da33d0 | eric-pc x64-windows | Instructions | a gain that 2 quiet rows in turn show |
 | 2026-12-31 02:31:39 | 03768bd0 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 | 2026-12-31 05:12:35 | edf804e2 | eric-pc x64-windows | Peak MB | a gain that 2 quiet rows in turn show |
+| 2026-12-31 06:12:44 | eb50f6bc | eric-pc x64-windows | Lint | three runs each in alternation give +2.1% over 03768bd0 and an exact count +1.7%, with 0.7% more lines and no one commit; the base was one row at the fast end of its compiler |
 
 ## Controls
 
