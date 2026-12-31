@@ -2413,6 +2413,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 08:37:42 | 99cbe550 | A CPU profile on macOS counts a tick until the system has told the time that it was for | 547202 | 10639 | 9992 | 9856 | 24726784 | 2048.6 | 2142.9 | eric-pc x64-windows | Cached +3.4% since 6621cf8d, Instructions +0.70% since af2ac9f9 | 5732 | 126239 | 2.7 | 3.0 | 0.1 | 32381 | — | 257959889317 (index 91.572734, 896833e1) |
 | 2026-12-31 08:45:51 | cf0c7caf | The case of the taker of traced reports waits for the right taker, and a run that dies is reported by how it died | 547220 | 9888 | 9943 | 9893 | 24727936 | 2039.6 | 2130.3 | eric-pc x64-windows | Lint +2.5%, Instructions +0.57% since af2ac9f9 | 5522 | 126239 | 6.3 | 1.5 | 1.4 | 33194 | — | 257913056890 (index 91.453806, 896833e1) |
 | 2026-12-31 08:56:27 | 1645442e | A path, a hold and a bare field say that they name no local without a LocalID (#723) | 547329 | 9612 | 9835 | 9314 | 24737728 | 2036.2 | 2131.7 | eric-pc x64-windows | Lint +0.7% since cf0c7caf, Instructions +0.78% since af2ac9f9 | 5461 | 126239 | 1.0 | 1.6 | 1.4 | 32619 | — | 257901172477 (index 91.643225, 896833e1) |
+| 2026-12-31 09:04:16 | d9e05b3e | The interpreter gives a child that the program starts the shapes of the program's boxes (#1217) | 547332 | 9399 | 9714 | 9717 | 24737856 | 2057.4 | 2156.2 | eric-pc x64-windows | Instructions +0.83% since af2ac9f9 | 5471 | 126239 | 2.1 | 1.4 | 1.6 | 32424 | — | 257749036790 (index 91.694132, 896833e1) |
 
 ## Accepted rises
 
@@ -4000,6 +4001,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 08:37:42 | 99cbe550 | eric-pc x64-windows | 6 | 51059431 | 12043.2 | 67781 | 1316.8 | 1.994 | 6.12 | 4.42 | — | 31428290 | 2.001 |
 | 2026-12-31 08:45:51 | cf0c7caf | eric-pc x64-windows | 6 | 51059430 | 12043.2 | 66328 | 1316.2 | 1.994 | 6.01 | 4.35 | — | 31428290 | 2.001 |
 | 2026-12-31 08:56:27 | 1645442e | eric-pc x64-windows | 6 | 51059430 | 12043.2 | 67328 | 1299.1 | 1.994 | 6.47 | 4.39 | — | 31428290 | 2.001 |
+| 2026-12-31 09:04:16 | d9e05b3e | eric-pc x64-windows | 6 | 51059430 | 12043.2 | 66812 | 1321.1 | 1.994 | 5.79 | 4.30 | — | 31428290 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
