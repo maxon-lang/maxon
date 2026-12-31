@@ -132,6 +132,22 @@ union EditScope
 	directory(path String)
 end 'EditScope'
 
+// CheckedTests are the files of tests among a program's files that a check of it builds; each other one is read for the names
+// it writes alone (readUnbuiltTests).
+union CheckedTests
+	every
+	one(file String)
+	none
+
+	function builds(path String) returns bool
+		return match self 'tests'
+			every gives true
+			one(file) gives project.samePlace(file, b: path)
+			none gives false
+		end 'tests'
+	end 'builds'
+end 'CheckedTests'
+
 // FixProgram is a program being fixed, in memory: one file, or the files of a project's directory at root.
 export type FixProgram
 	var root as String
@@ -173,10 +189,14 @@ export type FixProgram
 	var entry as ast.ProgramEntry
 	// leftOut says which targets the project leaves unjudged (judgedTargets), none where it leaves none.
 	var leftOut as TargetNote
+	// checkedTests are the files of tests among files that a check of the program builds.
+	var checkedTests as CheckedTests
+	// testsFound are the files of tests that the walk of the program's sources found.
+	var testsFound as ast.StringList
 
 	static function make(consumes root String, consumes name String, single bool, consumes files project.SourceFileList, candidates ast.TargetList, given Options) returns FixProgram
 		let judged = judgedTargets(candidates, entries: given.foreignLibraries)
-		return FixProgram{base: given.checking(), root: root, name: name, single: single, files: files, inLibrary: false, stagedModule: "", targets: judged.targets.clone(), kept: Kept.none(), qualifies: false, endsOwners: false, scope: EditScope.all, leavesOutTests: false, checksFrom: ast.StringList.create(0), checkedTier: diag.CodeTier.build, reportsAll: true, entry: ast.ProgramEntry.main(), leftOut: judged.leftOut.clone()}
+		return FixProgram{base: given.checking(), root: root, name: name, single: single, files: files, inLibrary: false, stagedModule: "", targets: judged.targets.clone(), kept: Kept.none(), qualifies: false, endsOwners: false, scope: EditScope.all, leavesOutTests: false, checksFrom: ast.StringList.create(0), checkedTier: diag.CodeTier.build, reportsAll: true, entry: ast.ProgramEntry.main(), leftOut: judged.leftOut.clone(), checkedTests: CheckedTests.every, testsFound: ast.StringList.create(0)}
 	end 'make'
 
 	// ofText is the program of one file of text, path naming it in the diagnostics, for every target of the compiler.
@@ -433,10 +453,15 @@ function testlessProgram(prog FixProgram, scope TestlessScope) returns FixProgra
 	let from = try scope.checksFrom()
 	if prog.changesOnlyAFileOfTests() then throw Miss.notFound
 	var sources = project.SourceFileList.create(0)
+	var buildsTests = false
 	for file in prog.files 'files'
-		if not ast.endsWithMaxtest(file.path) then sources.push(file.clone())
+		if not ast.endsWithMaxtest(file.path) 'source'
+			sources.push(file.clone())
+		end 'source' else if prog.checkedTests.builds(file.path) 'built'
+			buildsTests = true
+		end 'built'
 	end 'files'
-	if sources.isEmpty() or sources.count() == prog.files.count() then throw Miss.notFound
+	if sources.isEmpty() or not buildsTests then throw Miss.notFound
 	var built = prog.clone()
 	built.files = sources
 	built.leavesOutTests = true
@@ -639,9 +664,34 @@ function loadFixing(mutates p ast.Project, prog FixProgram, options Options, mut
 		memory = project.SourceFiles.whole(prog.files.clone())
 		if not project.discoverFilesInto(p, rootPath: prog.root, files: memory, walk: walk, errs: errs) then return memory
 	end 'project'
+	readUnbuiltTests(p, first: first, checked: prog.checkedTests, memory: memory, walk: walk)
 	stageDiscovered(p, first: first, goal: goalOf("", options: options), options: options, memory: memory, walk: walk, errs: errs)
 	return memory
 end 'loadFixing'
+
+// readUnbuiltTests takes from each module of p from first on the files of tests that checked does not build, before any is
+// parsed with the module, and reads them for the names they write. A library's are no program's.
+function readUnbuiltTests(mutates p ast.Project, first Count, checked CheckedTests, memory project.SourceFiles, mutates walk project.Walk)
+	var files = ast.UnbuiltFiles.create(0)
+	for m in first upto p.moduleCount() 'modules'
+		if p.moduleAt(m).tier.isLibrary then continue 'modules'
+		var built = ast.StringList.create(0)
+		var unbuilt = ast.StringList.create(0)
+		for file in p.moduleAt(m).filePaths 'files'
+			if ast.endsWithMaxtest(file) and not checked.builds(file) 'names'
+				unbuilt.push(file.clone())
+			end 'names' else 'built'
+				built.push(file.clone())
+			end 'built'
+		end 'files'
+		if unbuilt.isEmpty() then continue 'modules'
+		p.moduleToChange(m).filePaths = built
+		for file in unbuilt 'unbuilt'
+			files.push(project.unbuiltTestFile(p.moduleAt(m).id, path: file, files: memory, walk: walk))
+		end 'unbuilt'
+	end 'modules'
+	p.unbuiltFiles = freeze(files)
+end 'readUnbuiltTests'
 
 // qualifyFirst is the edits that write, before the program is checked, the module of each declaration of another module that
 // the program names bare, which loadedQualifications finds as the `qualify` command does, for the first target the program is
@@ -1202,7 +1252,7 @@ function programShares(paths ast.StringList) returns ProgramShares
 			let path = paths.get(i).clone()
 			if isSpecPath(path) or project.isDirectoryPath(path) != directories then continue 'arguments'
 			var errs = diag.ErrorList.create(0)
-			let (files, _) = programPaths(path, readsTests: true, errs: errs)
+			let (files, _, _) = programPaths(path, readsTests: true, errs: errs)
 			// A program whose files cannot be listed is a job, which says why.
 			if errs.count() > 0 then continue 'arguments'
 			var others = ast.StringList.create(0)
@@ -1424,7 +1474,7 @@ function programAt(place ProgramPlace, given Options, readsTests bool, readsProg
 	var files = project.SourceFileList.create(0)
 	var errs = diag.ErrorList.create(0)
 	if project.isDirectoryPath(path) 'project'
-		let (names, programs) = programPaths(path, readsTests: readsTests, errs: errs, readsPrograms: readsPrograms, program: given.program)
+		let (names, programs, tests) = programPaths(path, readsTests: readsTests, errs: errs, readsPrograms: readsPrograms, program: given.program)
 		if errs.count() > 0 then return PlacedProgram.refused(projectfile.Refusal.coded(errs, text: ""))
 		for name in names 'files'
 			readSourceFile(name, files: files, errs: errs)
@@ -1432,7 +1482,7 @@ function programAt(place ProgramPlace, given Options, readsTests bool, readsProg
 		for dir in programs 'markers'
 			files.push(project.SourceFile.make(FilePath.joinedSpelling(dir, name: project.ignoreMarkerName), text: ""))
 		end 'markers'
-		return programRead(path, files: files, errs: errs, single: false, given: given, readsPrograms: readsPrograms, scope: place.scope)
+		return programRead(path, files: files, errs: errs, single: false, given: given, readsPrograms: readsPrograms, scope: place.scope, testsFound: tests)
 	end 'project'
 	if ast.endsWithMaxtest(path) 'tests'
 		return match place.testsRoot 'root'
@@ -1447,7 +1497,7 @@ function programAt(place ProgramPlace, given Options, readsTests bool, readsProg
 			readSourceFile(name, files: files, errs: errs)
 		end 'files'
 	end 'tests'
-	return programRead(path, files: files, errs: errs, single: true, given: given, readsPrograms: false, scope: EditScope.file(path.clone()))
+	return programRead(path, files: files, errs: errs, single: true, given: given, readsPrograms: false, scope: EditScope.file(path.clone()), testsFound: ast.StringList.create(0))
 end 'programAt'
 
 // testFilesBeside are the files of tests that `check --tests` of the .maxon file at path, whose text is text, reads with it
@@ -1470,33 +1520,37 @@ function testFilesBeside(path String, text String, given Options) returns ast.St
 	return found
 end 'testFilesBeside'
 
-// The in-memory project needs the markers of exactly the programs whose files it reads.
-function programPaths(path String, readsTests bool, mutates errs diag.ErrorList, readsPrograms bool = true, program ast.ProgramChoice = ast.ProgramChoice.ordinary) returns (ast.StringList, ast.StringList)
+// The in-memory project needs the markers of exactly the programs whose files it reads. The third are the files of tests
+// that the walk of the sources found.
+function programPaths(path String, readsTests bool, mutates errs diag.ErrorList, readsPrograms bool = true, program ast.ProgramChoice = ast.ProgramChoice.ordinary) returns (ast.StringList, ast.StringList, ast.StringList)
 	var programs = ast.StringList.create(0)
 	var names = ast.StringList.create(0)
+	var testsFound = ast.StringList.create(0)
 	if not project.isDirectoryPath(path) 'file'
 		names.push(path.clone())
-		return (names, programs)
+		return (names, programs, testsFound)
 	end 'file'
 	var walk = project.Walk.new()
 	if readsPrograms then programs = project.markedPrograms(path, files: project.SourceFiles.disk(), walk: walk, errs: errs, everyBranch: true, program: program)
 	var dirs = programs.clone()
 	dirs.push(path.clone())
 	for dir in dirs 'directories'
-		names.append(project.sourceFiles(dir, errs: errs))
+		let (sources, tests) = project.sourceAndTestFiles(dir, errs: errs)
+		names.append(sources)
+		testsFound.append(tests)
 		if not readsTests then continue 'directories'
 		var walked = diag.ErrorList.create(0)
 		names.append(project.testFilesUnder(dir, includesManual: true, walk: walk, errs: walked))
 		addNewErrors(errs, found: walked)
 	end 'directories'
 	names.sort()
-	return (names, programs)
+	return (names, programs, testsFound)
 end 'programPaths'
 
 // programRead is the program of the files read at path, started where a check of that path starts it (projectfile.checkedEntryOf),
 // or the refusal of a file that could not be read. A program is checked for the targets that the corpus runs it on
 // (corpusTargetsOf), which are every target for one outside the home's corpus.
-function programRead(path String, consumes files project.SourceFileList, consumes errs diag.ErrorList, single bool, given Options, readsPrograms bool, scope EditScope) returns PlacedProgram
+function programRead(path String, consumes files project.SourceFileList, consumes errs diag.ErrorList, single bool, given Options, readsPrograms bool, scope EditScope, consumes testsFound ast.StringList) returns PlacedProgram
 	if errs.count() > 0 then return PlacedProgram.refused(projectfile.Refusal.coded(errs, text: ""))
 	var candidates as ast.TargetList
 	match consumes corpusTargetsOf(given.home, path: path) 'corpus'
@@ -1507,6 +1561,7 @@ function programRead(path String, consumes files project.SourceFileList, consume
 	prog.entry = projectfile.checkedEntryOf(path, files: project.SourceFiles.disk(), conditions: given.conditions())
 	prog.entry.readsPrograms = readsPrograms
 	prog.scope = scope.clone()
+	prog.testsFound = testsFound
 	return PlacedProgram.read(prog)
 end 'programRead'
 
@@ -1535,6 +1590,7 @@ function testFileProgram(path String, root String, given Options) returns Placed
 	var held = try project.testFileProject(path, root: root, walk: walk, errs: errs, program: given.program) otherwise return PlacedProgram.refused(projectfile.Refusal.coded(errs, text: ""))
 	var prog = FixProgram.make(held.root.clone(), name: path.clone(), single: false, files: held.files.take(), candidates: ast.knownTargets(), given: given)
 	prog.scope = EditScope.file(held.file.clone())
+	prog.testsFound = held.testsFound.clone()
 	return PlacedProgram.read(prog)
 end 'testFileProgram'
 

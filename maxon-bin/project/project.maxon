@@ -6,13 +6,15 @@ type DiscoveredDir
 	export var modPath as String
 	export var dir as String
 	export var filePaths as ast.StringList
+	// testPaths are the files of tests the directory holds.
+	export var testPaths as ast.StringList
 	// projectFiles are the project files the directory holds, which mark it as the root of a project.
 	export var projectFiles as ast.StringList
 	export var subNames as ast.StringList
 	export var children as CountList
 
 	static function make(consumes modPath String, consumes dir String) returns DiscoveredDir
-		return DiscoveredDir{modPath: modPath, dir: dir, filePaths: ast.StringList.create(0), projectFiles: ast.StringList.create(0), subNames: ast.StringList.create(0), children: CountList.create(0)}
+		return DiscoveredDir{modPath: modPath, dir: dir, filePaths: ast.StringList.create(0), testPaths: ast.StringList.create(0), projectFiles: ast.StringList.create(0), subNames: ast.StringList.create(0), children: CountList.create(0)}
 	end 'make'
 
 	function childrenAt(at Count) returns borrowed Count
@@ -1818,6 +1820,7 @@ function scanDirectory(mutates nodes DiscDirList, reach Reach, consumes modPath 
 	let myIdx = nodes.count()
 	nodes.push(DiscoveredDir.make(modPath.clone(), dir: dir.clone()))
 	nodes.get(myIdx).filePaths = exchange(listing.files, value: ast.StringList.create(0))
+	nodes.get(myIdx).testPaths = exchange(listing.tests, value: ast.StringList.create(0))
 	nodes.get(myIdx).projectFiles = exchange(listing.projectFiles, value: ast.StringList.create(0))
 	var childNames = ast.StringList.create(0)
 	var childIdxs = CountList.create(0)
@@ -2554,19 +2557,27 @@ end 'textDigests'
 // sourceFiles are the paths of the source files of the project at dir, directory by directory in the order of the walk, as the
 // project loads them; what refuses its walk is refused in errs, and a directory no qualifier names is left to the load's report.
 export function sourceFiles(dir String, mutates errs diag.ErrorList) returns ast.StringList
+	let (files, _) = sourceAndTestFiles(dir, errs: errs)
+	return files
+end 'sourceFiles'
+
+// sourceAndTestFiles are sourceFiles of dir and the files of tests that the same walk found.
+export function sourceAndTestFiles(dir String, mutates errs diag.ErrorList) returns (ast.StringList, ast.StringList)
 	var nodes = DiscDirList.create(0)
 	var walk = Walk.new()
 	var misnamed = diag.ErrorList.create(0)
 	var marked = Reaches.create(0)
 	try scanDirectory(nodes, reach: Reach.rootOf(dir, walk: walk), modPath: "", isRoot: true, memory: SourceFiles.disk(), walk: walk, marked: marked, errs: errs, misnamed: misnamed) otherwise ignore
 	var files = ast.StringList.create(0)
+	var tests = ast.StringList.create(0)
 	for i in 0 upto nodes.count() 'directories'
 		for filePath in nodes.get(i).filePaths 'files'
 			files.push(filePath.clone())
 		end 'files'
+		tests.append(nodes.get(i).testPaths.clone())
 	end 'directories'
-	return files
-end 'sourceFiles'
+	return (files, tests)
+end 'sourceAndTestFiles'
 
 // loadProject is the project at rootPath, a directory of modules or a single source file, of a compiler whose home is home.
 export function loadProject(rootPath String, home ast.Home, target ast.Target, mutates errs diag.ErrorList) returns ast.Project throws Miss
@@ -2823,18 +2834,28 @@ end 'addRootFile'
 // directory's own files, then each directory below it that may be a module, by name, none where the walk does not go, given
 // being the path at or below dir that the command was given (listedUnder).
 export function sourceFilesUnder(dir String, given String, mutates walk Walk, mutates errs diag.ErrorList) returns ast.StringList
-	var found = ast.StringList.create(0)
-	addFilesUnder(dir, given: given, tests: false, includesManual: false, walk: walk, found: found, errs: errs)
-	return found
+	var sources = ast.StringList.create(0)
+	var tests = ast.StringList.create(0)
+	addFilesUnder(dir, given: given, includesManual: true, walk: walk, sources: sources, tests: tests, errs: errs)
+	return sources
 end 'sourceFilesUnder'
 
 // testFilesUnder are the files of tests of the modules at and under dir, the directory the command was given, in the order
 // discovery walks them, those that are run by hand only when includesManual.
 export function testFilesUnder(dir String, includesManual bool, mutates walk Walk, mutates errs diag.ErrorList) returns ast.StringList
-	var found = ast.StringList.create(0)
-	addFilesUnder(dir, given: dir, tests: true, includesManual: includesManual, walk: walk, found: found, errs: errs)
-	return found
+	var sources = ast.StringList.create(0)
+	var tests = ast.StringList.create(0)
+	addFilesUnder(dir, given: dir, includesManual: includesManual, walk: walk, sources: sources, tests: tests, errs: errs)
+	return tests
 end 'testFilesUnder'
+
+// testFilesIn are the files of tests of the directory dir itself on disk, those run by hand among them; one that cannot be
+// listed gives none.
+export function testFilesIn(dir String) returns ast.StringList
+	var walk = Walk.new()
+	var unreported = diag.ErrorList.create(0)
+	return testFilesOf(dir, files: SourceFiles.disk(), includesManual: true, walk: walk, errs: unreported)
+end 'testFilesIn'
 
 // maxonTextUnder are the files at and under dir that a command which reads files takes, those of each program directory among
 // them.
@@ -2856,14 +2877,11 @@ function addMaxonText(paths ast.StringList, endings StringArray, mutates found a
 	end 'paths'
 end 'addMaxonText'
 
-function addFilesUnder(dir String, given String, tests bool, includesManual bool, mutates walk Walk, mutates found ast.StringList, mutates errs diag.ErrorList)
+function addFilesUnder(dir String, given String, includesManual bool, mutates walk Walk, mutates sources ast.StringList, mutates tests ast.StringList, mutates errs diag.ErrorList)
 	for listed in listedUnder(dir, given: given, walk: walk, errs: errs) 'listed'
 		if not listed.walked then continue 'listed'
-		if tests 'tests'
-			found.append(listed.listing.testFiles(includesManual))
-		end 'tests' else 'sources'
-			found.append(listed.listing.files.clone())
-		end 'sources'
+		sources.append(listed.listing.files.clone())
+		tests.append(listed.listing.testFiles(includesManual))
 	end 'listed'
 end 'addFilesUnder'
 
@@ -2873,9 +2891,11 @@ export type TestFileProject
 	export var root as String
 	export var file as String
 	export var files as SourceFiles
+	// testsFound are the files of tests that the walk of the sources found, which are no part of the project.
+	export var testsFound as ast.StringList
 
-	export static function make(consumes root String, consumes file String, consumes files SourceFiles) returns TestFileProject
-		return TestFileProject{root: root, file: file, files: files}
+	export static function make(consumes root String, consumes file String, consumes files SourceFiles, consumes testsFound ast.StringList) returns TestFileProject
+		return TestFileProject{root: root, file: file, files: files, testsFound: testsFound}
 	end 'make'
 end 'TestFileProject'
 
@@ -2888,13 +2908,16 @@ export function testFileProject(path String, root String, mutates walk Walk, mut
 		ordinary then break
 		marked(name) then files.push(SourceFile.make(FilePath.joinedSpelling(FilePath.joinedSpelling(root, name: name), name: ignoreMarkerName), text: ""))
 	end 'program'
-	for source in sourceFilesUnder(root, given: file, walk: walk, errs: errs) 'sources'
+	var sources = ast.StringList.create(0)
+	var testsFound = ast.StringList.create(0)
+	addFilesUnder(root, given: file, includesManual: true, walk: walk, sources: sources, tests: testsFound, errs: errs)
+	for source in sources 'sources'
 		let text = try readOrRefused(source, walk: walk, errs: errs)
 		files.push(SourceFile.make(source.clone(), text: text))
 	end 'sources'
 	let tests = try readOrRefused(file, walk: walk, errs: errs)
 	files.push(SourceFile.make(file.clone(), text: tests))
-	return TestFileProject.make(root.clone(), file: file, files: SourceFiles.whole(files))
+	return TestFileProject.make(root.clone(), file: file, files: SourceFiles.whole(files), testsFound: testsFound)
 end 'testFileProject'
 
 // readOrRefused is the text of the file at path, which errs refuses where it cannot be read.
@@ -2973,6 +2996,15 @@ export function addEveryTestFile(mutates p ast.Project, first Count, files Sourc
 	return sources > 0 and added > 0
 end 'addEveryTestFile'
 
+// unreadTestText stands for a file of tests that cannot be read: it does not parse, so no finding rests on what it names.
+export let unreadTestText = "\""
+
+// unbuiltTestFile is the file of tests at path, of module, as it reads for its names alone.
+export function unbuiltTestFile(module diag.ModuleID, path String, files SourceFiles, mutates walk Walk) returns ast.UnbuiltFile
+	let text = try files.readText(path, walk: walk) otherwise unreadTestText
+	return ast.UnbuiltFile.make(module, path: path.clone(), text: text)
+end 'unbuiltTestFile'
+
 // addStagedTestFiles adds to the library module of p at the path module, which a program is staged in
 // (ast.ModuleTier.stagedModule), the files of tests that `test` of that module compiles without --manual, as Go compiles an
 // in-package test with every _test.go of its package: their helpers are the program's to call, and their tests are checked and
@@ -3023,6 +3055,19 @@ function libraryFilesOf(files SourceFiles) returns SourceFiles
 		overDisk gives files.clone()
 	end 'mode'
 end 'libraryFilesOf'
+
+// parseUnbuiltTest parses the file of tests, which the compile does not build, for the names that it writes. Nothing that is
+// wrong in it is reported: it is marked broken.
+export function parseUnbuiltTest(p ast.Project, file ast.UnbuiltFile) returns ast.UnbuiltTest
+	let id = file.module
+	var unrecorded = ast.TargetReads.none()
+	let res = syntax.parseModuleFiles(id, path: p.moduleAt(ast.modIndex(id)).path.clone(), filePaths: [file.path.clone()], fileTexts: [file.text.clone()], conditions: syntax.BuildConditions.make(p.targetReadBy(unrecorded), debugStream: p.debugStream, bootstrap: p.bootstrap), order: p.sourceOrder, libraryTier: false, recovers: true, minted: p.minted)
+	return match consumes res 'parse'
+		ok(parsed) gives ast.UnbuiltTest.make(id, parsed: parsed, broken: false)
+		err(unparsed, _) gives ast.UnbuiltTest.make(id, parsed: unparsed, broken: true)
+		recovered(parsed, _) gives ast.UnbuiltTest.make(id, parsed: parsed, broken: true)
+	end 'parse'
+end 'parseUnbuiltTest'
 
 function addModuleTestFiles(mutates p ast.Project, m Count, files SourceFiles, includesManual bool, mutates walk Walk, mutates errs diag.ErrorList) returns Count
 	let tests = testFilesOf(p.moduleAt(m).dir, files: files, includesManual: includesManual, walk: walk, errs: errs)

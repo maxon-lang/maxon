@@ -3393,7 +3393,15 @@ a line stands, in a declaration or on its surface, is its indentation less the `
 `maxon lint` gives the program the verdict of every target that `fix` does (below) and reports what any of its checks finds, a finding that
 nothing uses something only where those checks agree on it (above). The language server publishes
 E3092 and E3219 from its check of the project, which reads every file, and the uses of a library it judges whole as every compile does
-(`stageDiscovered`); it checks no file alone. The repair of an unread local is chosen
+(`stageDiscovered`); it checks no file alone.
+`lint` without `--tests` reads each module's files of
+tests into `ast.Project.unbuiltFiles` (`driver.readUnbuiltTests`). The resolve task of a module parses
+them (`project.parseUnbuiltTest`) and takes from them what they name (`check.unbuiltReferences`), which stands in the module's facts
+beside what its branches that `#if` leaves out name (`check.UnbuiltUses`), is stored and kept with them, and enters the audits as uses
+judged of nothing (`check.joinUnbuilt`). Names are all that is read: one that a dot precedes may call a method of a value, which only a
+check tells, so it credits every exported extension method of that name, and a method that conforms to an interface is credited where
+such a file reaches its type from outside the type's directory. A file that does not parse is no error of such a compile, which drops
+from its module every finding that nothing uses a thing but `E3229` (`check.dropOnHalfView`). The repair of an unread local is chosen
 by the verdict on its value as a discard of it is judged: the check records the value a `let` or a `var` binds as a site of the effect facts
 (`ast.DiscardDoor.bound`), keeps those of the locals nothing reads, and `opt.judgeDiscards` gives each its verdict before the audits run.
 What a value does is answered in one place, `check.deedsOf` (`check/deeds.maxon`), which judges every kind of node: whether it

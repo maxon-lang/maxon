@@ -1,0 +1,244 @@
+// What the code of a module that a compile does not build names, for the audits of unused declarations: the branches that
+// `#if` leaves out (inactiveReferences), and its files of tests where the compile reads them for their names alone
+// (ast.Project.unbuiltFiles). No stage resolves either, so names are read as they are written, and where only a check could
+// tell what a name, or a value that is never named, runs, the side taken is the one that keeps a declaration.
+
+// UnbuiltReferences are those of one file of tests, and whether it does not parse.
+export type UnbuiltReferences
+	var facts as ModuleReferences
+	var broken as bool
+
+	static function make(consumes facts ModuleReferences, broken bool) returns UnbuiltReferences
+		return UnbuiltReferences{facts: facts, broken: broken}
+	end 'make'
+end 'UnbuiltReferences'
+
+export typealias UnbuiltReferencesList = Array with frozen with UnbuiltReferences
+
+// UnbuiltUses are what the code of one module that the compile does not build names.
+export type UnbuiltUses
+	export var branches as TopRefList
+	export var tests as UnbuiltReferencesList
+
+	export static function of(consumes branches TopRefList, consumes tests UnbuiltReferencesList) returns UnbuiltUses
+		return UnbuiltUses{branches: branches, tests: tests}
+	end 'of'
+
+	export static function none() returns UnbuiltUses
+		return UnbuiltUses{branches: TopRefList.create(0), tests: UnbuiltReferencesList.create(0)}
+	end 'none'
+
+	function holdsBrokenTest() returns bool
+		for test in tests 'tests'
+			if test.broken then return true
+		end 'tests'
+		return false
+	end 'holdsBrokenTest'
+end 'UnbuiltUses'
+
+// methodModule stands for the module of a name that may call a method of any module (joinUnbuilt), and is no module's path.
+let methodModule = "*"
+
+// unbuiltReferences are the references of the file of tests test: what it declares, and what every name it writes may name, in
+// a branch of `#if` or out of one. A name that a dot precedes may call a method of a value, which only a check knows, so it is
+// kept beside (methodModule). No tool changes such a file, so a declaration of it that nothing uses keeps what it names.
+export function unbuiltReferences(p ast.Project, test ast.UnbuiltTest) returns UnbuiltReferences
+	let module = p.moduleAt(ast.modIndex(test.module))
+	var walk = ReferenceWalk.over(test.module, t: test.parsed.tree, decls: test.parsed.decls)
+	let decls = topDecls(p, t: test.parsed.tree, written: test.parsed.decls, walk: walk, inLibrary: false)
+	var names = test.parsed.tree.nameUses.clone()
+	names.append(test.parsed.tree.inactiveNames.clone())
+	walk.addInactive(p, names: names, path: module.path)
+	for name in names 'names'
+		let at = name.start as Count
+		if at == 0 or test.parsed.tree.text.byteAt(table.predecessor(at)) != dotByte then continue 'names'
+		_ = walk.addOne(walk.siteAt(name.start), declaredIn: methodModule, name: test.parsed.tree.text.sliceBytes(at, endPos: name.endOffset()).clone())
+	end 'names'
+	let facts = ModuleReferences.make(test.module, path: module.path.clone(), decls: decls, refs: exchange(walk.refs, value: TopRefList.create(0)), unread: UnreadLocalList.create(0))
+	return UnbuiltReferences.make(facts, broken: test.broken)
+end 'unbuiltReferences'
+
+// joinUnbuilt appends to facts, which are by module, the references of every file of tests that inactive holds, judged of
+// none, with each name that may call a method naming every such method, and takes the mark of audited from a module with a
+// file that does not parse. It gives the methods, for creditConformances.
+function joinUnbuilt(p ast.Project, inactive InactiveReferences, mutates facts ModuleReferencesList, mutates audited Marks) returns NamedMethods
+	var methods = NamedMethods.none()
+	var gathered = false
+	let built = facts.count()
+	for (m, unbuilt) in inactive.enumerated() 'modules'
+		if unbuilt.holdsBrokenTest() then table.setItemAt(audited, at: m as Count, value: false)
+		for test in unbuilt.tests 'tests'
+			// Only a file of tests asks for a method by its name.
+			if not gathered 'first'
+				methods = NamedMethods.of(p, facts: facts, built: built)
+				gathered = true
+			end 'first'
+			var held = test.facts.clone()
+			methods.nameCalled(held)
+			facts.push(freeze(held))
+			audited.push(false)
+		end 'tests'
+	end 'modules'
+	return methods
+end 'joinUnbuilt'
+
+// ExtensionMethod is a method that an extension of a module gives and another directory may name: the module's path, the
+// method's name as the audits have it (methodOfExtension), and whether it may be the one that meets an interface's requirement.
+type ExtensionMethod
+	var path as String
+	var name as String
+	var meets as bool
+
+	static function make(consumes path String, consumes name String, meets bool) returns ExtensionMethod
+		return ExtensionMethod{path: path, name: name, meets: meets}
+	end 'make'
+end 'ExtensionMethod'
+
+typealias ExtensionMethodList = Array with ExtensionMethod
+
+typealias MethodPlaces = Array with DeclOrdinals
+
+// NamedMethods are those of the modules of a program, found by the name each is called by.
+type NamedMethods
+	var list as ExtensionMethodList
+	var words as table.StringMap with Count
+	var places as MethodPlaces
+
+	static function none() returns NamedMethods
+		return NamedMethods{list: ExtensionMethodList.create(0), words: table.StringMap.new(), places: MethodPlaces.create(0)}
+	end 'none'
+
+	// of are the methods of the first built modules of facts.
+	static function of(p ast.Project, facts ModuleReferencesList, built Count) returns NamedMethods
+		var methods = NamedMethods.none()
+		let required = requirementNames(p)
+		for (m, module) in facts.enumerated() 'modules'
+			if m >= built then break 'modules'
+			let written = p.moduleAt(ast.modIndex(module.module))
+			for decl in written.decls 'decls'
+				let xd = try extensionOf(decl) otherwise continue 'decls'
+				for method in xd.methods 'methods'
+					if ast.visibilityOf(method.visibility) == ast.Visibility.unexported then continue 'methods'
+					methods.add(ExtensionMethod.make(module.path.clone(), name: methodOfExtension(written.tree, xd: xd, method: method), meets: written.tree.listLen(xd.conforms) > 0 and required.has(method.name)), word: method.name)
+				end 'methods'
+			end 'decls'
+		end 'modules'
+		return methods
+	end 'of'
+
+	function add(mutates self, consumes method ExtensionMethod, word String)
+		if not words.has(word) 'first'
+			words.insert(word.clone(), value: places.count())
+			places.push(DeclOrdinals.create(0))
+		end 'first'
+		let slot = try words.copied(word) otherwise panic("check: a method's name that was not filed")
+		(try places.get(slot) otherwise panic("check: a method's name past the places")).push(list.count())
+		list.push(method)
+	end 'add'
+
+	// nameCalled adds to test, the references of a file of tests, one to each method that a name of it kept beside may call.
+	function nameCalled(mutates test ModuleReferences)
+		var called = TopRefList.create(0)
+		for ref in test.refs 'refs'
+			if ref.module != methodModule then continue 'refs'
+			let slot = try words.copied(ref.name) otherwise continue 'refs'
+			for place in (try places.get(slot) otherwise panic("check: a method's name past the places")) 'methods'
+				let method = try list.get(place) otherwise panic("check: a method past the extensions'")
+				called.push(TopRef.make(ref.hasFrom, from: ref.from, module: method.path.clone(), name: method.name.clone(), surface: ref.surface))
+			end 'methods'
+		end 'refs'
+		test.refs.append(called)
+	end 'nameCalled'
+end 'NamedMethods'
+
+// dropOnHalfView drops each finding of errs from the place from on that nothing uses what stands there (diag.saysUnused) in
+// a module with a file of tests that does not parse, as inactive holds them: what the rest of that file uses is unread. Code
+// that never runs is kept, whatever a file of tests writes.
+export function dropOnHalfView(inactive InactiveReferences, from Count, mutates errs diag.ErrorList)
+	var at = errs.count()
+	while at > from 'findings'
+		at = table.predecessor(at)
+		let found = try errs.get(at) otherwise panic("check: a finding past the list")
+		if not diag.saysUnused(found.code) or found.code == diag.errCodeNeverReached then continue 'findings'
+		let unbuilt = try inactive.get(ast.modIndex(found.site.module)) otherwise panic("check: a finding of a module past the references")
+		if unbuilt.holdsBrokenTest() then _ = try errs.remove(at) otherwise panic("check: a finding past the list")
+	end 'findings'
+end 'dropOnHalfView'
+
+// requirementNames are the names of the requirements of every interface that p holds, the library's and the built-in ones'.
+function requirementNames(p ast.Project) returns table.StringMap with bool
+	var names = table.StringMap.new() as table.StringMap with bool
+	for decl in p.stdlib.decls 'builtins'
+		addRequirementNames(names, decl: decl)
+	end 'builtins'
+	for m in 0 upto p.moduleCount() 'modules'
+		for decl in p.moduleAt(m).decls 'decls'
+			addRequirementNames(names, decl: decl)
+		end 'decls'
+	end 'modules'
+	return names
+end 'requirementNames'
+
+function addRequirementNames(mutates names table.StringMap with bool, decl ast.Decl)
+	match decl 'k'
+		interfaceDecl(ifd) then addNames(names, requirements: ifd.methods)
+		extensionDecl or
+		funcDecl or
+		constDecl or
+		aliasDecl or
+		typeDecl or
+		enumDecl or
+		unionDecl then return
+	end 'k'
+end 'addRequirementNames'
+
+function addNames(mutates names table.StringMap with bool, requirements ast.FuncSigList)
+	for requirement in requirements 'requirements'
+		names.insert(requirement.name.clone(), value: true)
+	end 'requirements'
+end 'addNames'
+
+// creditConformances credits each method that may meet a requirement, and whose type a file of tests outside its directory
+// reaches: code that holds a value of the type may run it writing no name of it, as an interpolation runs `toString`. The
+// entries of facts from built on are those of files of tests.
+function creditConformances(facts ModuleReferencesList, built Count, index ReferenceIndex, methods NamedMethods, mutates credited Marks)
+	var reached = table.StringMap.new() as table.StringMap with Marks
+	for method in methods.list 'methods'
+		if not method.meets then continue 'methods'
+		if not reached.has(method.path) then reached.insert(method.path.clone(), value: reachedFromOutside(facts, built: built, index: index, path: method.path))
+		let slot = try reached.find(method.path) otherwise panic("check: a module's reach that was not filed")
+		if not reached.valueAt(slot).contains(true) then continue 'methods'
+		let own = try index.byName.copied(declKey(method.path, name: method.name)) otherwise continue 'methods'
+		// A type that no module of the program declares is one a test may hold without naming it.
+		let extended = try index.byName.copied(typeKey(method)) otherwise 'foreign'
+			table.setItemAt(credited, at: own, value: true)
+			continue 'methods'
+		end 'foreign'
+		if table.itemAt(reached.valueAt(slot), at: extended) then table.setItemAt(credited, at: own, value: true)
+	end 'methods'
+end 'creditConformances'
+
+// reachedFromOutside marks what the files of tests outside the directory of the module at path name, and what that shows.
+function reachedFromOutside(facts ModuleReferencesList, built Count, index ReferenceIndex, path String) returns Marks
+	var reached = Marks.create(0)
+	for _ in 0 upto index.total() 'flat'
+		reached.push(false)
+	end 'flat'
+	var named = false
+	for reference in index.named 'named'
+		if reference.module < built or ast.isWithin(table.itemAt(facts, at: reference.module).path, under: path) then continue 'named'
+		table.setItemAt(reached, at: reference.target, value: true)
+		named = true
+	end 'named'
+	if named then spreadMarks(facts, index: index, marks: reached, spread: MarkSpread.credit)
+	return reached
+end 'reachedFromOutside'
+
+// typeKey is the key of the type that the extension of method extends, as the extension writes it: a name of its own module's,
+// or one after the module that declares it.
+function typeKey(method ExtensionMethod) returns String
+	let owner = try ownerName(method.name) otherwise panic("check: a method of an extension with no type in its name")
+	let outer = try ownerName(owner) otherwise return declKey(method.path, name: owner)
+	let name = owner.sliceBytes(outer.byteLength() + qualifierDot.byteLength(), endPos: owner.byteLength()).clone()
+	return declKey("" if outer == ast.rootQualifier else outer, name: name)
+end 'typeKey'

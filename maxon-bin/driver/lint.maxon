@@ -99,16 +99,49 @@ end 'LintRead'
 
 function lintRead(place ProgramPlace, options Options) returns LintRead
 	return match consumes programAt(place, given: place.settled(options), readsTests: options.checksTests) 'program'
-		read(held) gives lintTiered(held, options: options)
+		read(held) gives lintTiered(held, place: place, options: options)
 		refused(refusal) gives LintRead.refused(printRefusal(refusal))
 	end 'program'
 end 'lintRead'
 
-function lintTiered(consumes held FixProgram, options Options) returns LintRead
+function lintTiered(consumes held FixProgram, place ProgramPlace, options Options) returns LintRead
 	var prog = held
 	prog.checkedTier = options.checkedTier
+	readTestsForNames(prog, place: place, options: options)
 	return LintRead.read(prog)
 end 'lintTiered'
+
+// readTestsForNames gives prog, the program at place, every file of tests of it that its check does not build, to be read
+// for the names it writes: a lint that left one out would report, and repair, what only its tests use.
+function readTestsForNames(mutates prog FixProgram, place ProgramPlace, options Options)
+	let named = ast.endsWithMaxtest(place.path)
+	if (options.checksTests and not named) or project.isDriverFilePath(place.path) then return
+	prog.checkedTests = CheckedTests.one(place.path.clone()) if named else CheckedTests.none
+	// The one file of tests that the path names is held already, and no other is.
+	var held = ast.StringList.create(0)
+	for file in prog.files 'held'
+		if ast.endsWithMaxtest(file.path) then held.push(file.path.clone())
+	end 'held'
+	for name in programFilesOfTests(prog, place: place) 'tests'
+		if holdsSamePlace(held, path: name) then continue 'tests'
+		let text = try project.readTextFile(name) otherwise project.unreadTestText
+		prog.files.push(project.SourceFile.make(name.clone(), text: text))
+	end 'tests'
+end 'readTestsForNames'
+
+// programFilesOfTests are the files of tests of prog, the program at place: those that the walk of its sources found, and,
+// for a file that is a program of its own, which has no such walk, those of its directory.
+function programFilesOfTests(prog FixProgram, place ProgramPlace) returns ast.StringList
+	if prog.single and not ast.endsWithMaxtest(place.path) then return project.testFilesIn(project.parentDir(place.path))
+	return prog.testsFound.clone()
+end 'programFilesOfTests'
+
+function holdsSamePlace(paths ast.StringList, path String) returns bool
+	for held in paths 'paths'
+		if project.samePlace(held, b: path) then return true
+	end 'paths'
+	return false
+end 'holdsSamePlace'
 
 // lintTargets reports the findings of the program at place for every target fix checks it for, each once: a
 // declaration that only one target's `#if` branch holds is judged where it is compiled, so the findings are the same on

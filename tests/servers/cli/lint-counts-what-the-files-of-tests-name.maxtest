@@ -1,0 +1,78 @@
+// `lint` without `--tests` checks no file of tests and reads what each names, so it says of the source files what
+// `lint --tests` says of them.
+
+let CountedTestsMain = "typealias Sum = int(0 to 1000)\n\nfunction probed() returns Sum\n\treturn 1\nend 'probed'\n\ntype Probe\n\texport var held as Sum\n\n\tstatic function make() returns Probe\n\t\treturn Probe\{held: 2\}\n\tend 'make'\nend 'Probe'\n\nfunction supported() returns Sum\n\treturn 3\nend 'supported'\n\nfunction main() returns ExitCode\n\tprint(\"\{shapes.used()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let CountedTestsOrphan = "\nfunction orphan() returns Sum\n\treturn 9\nend 'orphan'\n"
+
+let CountedTestsTest = "test 'probed'\n\tif probed() != 1 then panic(\"probed\")\n\tif Probe.make().held != 2 then panic(\"probe\")\nend 'probed'\n\ntest 'supported through the helper'\n\tif helped() != 3 then panic(\"helped\")\n\tif shapes.probedArea() != 4 then panic(\"area\")\n\tif shapes.Corner.make().sides != 4 then panic(\"corner\")\n\tif \"a\".shouted() != \"a!\" then panic(\"shouted\")\nend 'supported through the helper'\n"
+
+let CountedTestsSupport = "function helped() returns Sum\n\treturn supported()\nend 'helped'\n"
+
+let CountedTestsIdle = "\nfunction idle() returns Sum\n\treturn 0\nend 'idle'\n"
+
+let CountedTestsArea = "export typealias Area = int(0 to 1000)\n\nexport function used() returns Area\n\treturn 1\nend 'used'\n\nexport function probedArea() returns Area\n\treturn 4\nend 'probedArea'\n\nexport type Corner\n\texport var sides as Area\n\n\texport static function make() returns Corner\n\t\treturn Corner\{sides: 4\}\n\tend 'make'\nend 'Corner'\n\nexport extension String\n\texport function shouted() returns String\n\t\treturn \"\{self\}!\"\n\tend 'shouted'\nend 'String'\n"
+
+let CountedTestsOwnOnly = "\nexport function ownOnly() returns Area\n\treturn 5\nend 'ownOnly'\n"
+
+let CountedTestsOwnTest = "test 'own'\n\tif ownOnly() != 5 then panic(\"own\")\nend 'own'\n"
+
+// CountedTestsDiscarding is CountedTestsArea with a result that its module discards.
+let CountedTestsDiscarding = "export typealias Area = int(0 to 1000)\n\nexport function used() returns Area\n\tprobedArea()\n\treturn 1\nend 'used'\n\nexport function probedArea() returns Area\n\treturn 4\nend 'probedArea'\n\nexport type Corner\n\texport var sides as Area\n\n\texport static function make() returns Corner\n\t\treturn Corner\{sides: 4\}\n\tend 'make'\nend 'Corner'\n\nexport extension String\n\texport function shouted() returns String\n\t\treturn \"\{self\}!\"\n\tend 'shouted'\nend 'String'\n"
+
+let CountedTestsUnparsed = "test 'own'\n\tlet = 1\nend 'own'\n"
+
+let CountedTestsLinted = "Linted app\n"
+
+function countedTestsFiles(main String, support String, area String) returns harness.TreeFileArray
+	return [harness.TreeFile.make("app/main.maxon", content: main), harness.TreeFile.make("app/main.maxtest", content: CountedTestsTest), harness.TreeFile.make("app/support.maxtest", content: support), harness.TreeFile.make("app/shapes/area.maxon", content: area)]
+end 'countedTestsFiles'
+
+test 'a function, a type and an export that the files of tests alone name are used, through a file of their helpers too'
+	let files = countedTestsFiles(CountedTestsMain, support: CountedTestsSupport, area: CountedTestsArea)
+	let treeCase = harness.TreeCase.staged("cli-lint-counts-what-the-files-of-tests-name", files: files)
+	treeCase.expectRun(["lint", "app"], exitCode: 0, stdout: CountedTestsLinted, stderr: "", left: files, what: "`maxon lint app`")
+	treeCase.expectRun(["lint", "--tests", "app"], exitCode: 0, stdout: CountedTestsLinted, stderr: "", left: files, what: "`maxon lint --tests app`")
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: CountedTestsLinted, stderr: "", left: files, what: "`maxon lint --fix app`, which deletes and unexports nothing that a test names")
+	treeCase.discard()
+end 'a function, a type and an export that the files of tests alone name are used, through a file of their helpers too'
+
+test 'lint gives the findings that lint --tests gives outside the files of tests'
+	let source = "{CountedTestsMain}{CountedTestsOrphan}"
+	let support = "{CountedTestsSupport}{CountedTestsIdle}"
+	let files = countedTestsFiles(source, support: support, area: CountedTestsArea)
+	let treeCase = harness.TreeCase.staged("cli-lint-gives-what-lint-with-tests-gives-outside-the-tests", files: files)
+	let outside = "error E3219: app/main.maxon:24:10: unused function: 'orphan' is not exported and nothing live in its directory names it; delete it\n"
+	let inside = "error E3219: app/support.maxtest:5:10: unused function: 'idle' is not exported and nothing live in its directory names it; delete it\n"
+	treeCase.expectRun(["lint", "app"], exitCode: 1, stdout: "", stderr: outside, left: files, what: "`maxon lint app`")
+	treeCase.expectRun(["lint", "--tests", "app"], exitCode: 1, stdout: "", stderr: "{outside}{inside}", left: files, what: "`maxon lint --tests app`")
+	let repaired = countedTestsFiles(CountedTestsMain, support: support, area: CountedTestsArea)
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Fixed 1 finding(s) in app/main.maxon\n{CountedTestsLinted}", stderr: "", left: repaired, what: "`maxon lint --fix app`")
+	treeCase.discard()
+end 'lint gives the findings that lint --tests gives outside the files of tests'
+
+test 'an export that only a file of tests of its own directory names is unused, with --tests and without'
+	let own = harness.TreeFile.make("app/shapes/area.maxtest", content: CountedTestsOwnTest)
+	var files = countedTestsFiles(CountedTestsMain, support: CountedTestsSupport, area: "{CountedTestsArea}{CountedTestsOwnOnly}")
+	files.push(own.clone())
+	let treeCase = harness.TreeCase.staged("cli-lint-of-an-export-only-its-own-tests-name", files: files)
+	let finding = "error E3092: app/shapes/area.maxon:25:17: exported function 'shapes.ownOnly' is never referenced outside its declaring directory\n"
+	treeCase.expectRun(["lint", "app"], exitCode: 1, stdout: "", stderr: finding, left: files, what: "`maxon lint app`")
+	treeCase.expectRun(["lint", "--tests", "app"], exitCode: 1, stdout: "", stderr: finding, left: files, what: "`maxon lint --tests app`")
+	treeCase.discard()
+end 'an export that only a file of tests of its own directory names is unused, with --tests and without'
+
+test 'a module whose file of tests does not parse is found nothing unused, and lint --fix takes nothing from it'
+	let unparsed = harness.TreeFile.make("app/shapes/area.maxtest", content: CountedTestsUnparsed)
+	let area = "{CountedTestsDiscarding}{CountedTestsOwnOnly}"
+	var files = countedTestsFiles("{CountedTestsMain}{CountedTestsOrphan}", support: CountedTestsSupport, area: area)
+	files.push(unparsed.clone())
+	let treeCase = harness.TreeCase.staged("cli-lint-beside-a-file-of-tests-that-does-not-parse", files: files)
+	let elsewhere = "error E3219: app/main.maxon:24:10: unused function: 'orphan' is not exported and nothing live in its directory names it; delete it\n"
+	treeCase.expectRun(["lint", "app"], exitCode: 1, stdout: "", stderr: elsewhere, left: files, what: "`maxon lint app`, which reports no error of the file and no unused declaration or result of its module")
+	treeCase.expectRun(["lint", "--tests", "app"], exitCode: 1, stdout: "", stderr: "error E2010: app/shapes/area.maxtest:2:6: Expected a name but got '='\n", left: files, what: "`maxon lint --tests app`")
+	var repaired = countedTestsFiles(CountedTestsMain, support: CountedTestsSupport, area: area)
+	repaired.push(unparsed)
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Fixed 1 finding(s) in app/main.maxon\n{CountedTestsLinted}", stderr: "", left: repaired, what: "`maxon lint --fix app`")
+	treeCase.discard()
+end 'a module whose file of tests does not parse is found nothing unused, and lint --fix takes nothing from it'
