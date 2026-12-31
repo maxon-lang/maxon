@@ -1,0 +1,1549 @@
+// The program of narrow numbers. Each holder of values (NarrowHolder) is a function of its own, whose steps write one part of
+// what it holds in one of the ways of NarrowWay, or read it, and then print every value of the holder beside what the generator
+// computed. It is written to be accepted and draws from a stream of its own.
+
+let narrowSeedOffset = 961748927 as Count
+
+// narrowSeedsIn is how many seeds take one such program.
+let narrowSeedsIn = 4 as Count
+
+// Of the records' shapes, the first dealt are held one to a variable and as many next in arrays, and then one each as a tuple,
+// an array of tuples, a constant and a constant array. Every program also has a constant array of elements of each of one, two,
+// four, eight, twelve and sixteen bytes, whose clone is written in place before anything else grows it.
+let narrowSingles = 3 as Count
+
+let narrowSeveral = 3 as Count
+
+let narrowNumberArrays = 3 as Count
+
+// narrowConstantSteps is how many steps a constant array of one width takes, the first of which writes the clone in place.
+let narrowConstantSteps = 2 as Count
+
+// narrowDefaultedPercent is how often a program also has coroutines that take a record as a lazy default.
+let narrowDefaultedPercent = 50 as Count
+
+// narrowWholeDefaultPercent is how often such a coroutine gives the record back, and not its text.
+let narrowWholeDefaultPercent = 50 as Count
+
+// narrowItemSetPercent is how often a write to an array that a record holds sets an item and does not push one.
+let narrowItemSetPercent = 50 as Count
+
+let narrowEightNumberPercent = 50 as Count
+
+let narrowStepsLeast = 4 as Count
+
+let narrowStepsExtra = 4 as Count
+
+// narrowThroughPercent is how often a step on a record or a tuple is taken in a function that the value is lent to.
+let narrowThroughPercent = 30 as Count
+
+// An array has this many elements or up to twice narrowElementPairs - 1 more, so its length is odd.
+let narrowElementsLeast = 3 as Count
+
+let narrowElementPairs = 3 as Count
+
+// A coroutine is given 2 numbers or up to this many more, past the words that one holds without an image.
+let narrowArgumentsLeast = 2 as Count
+
+let narrowArgumentsExtra = 9 as Count
+
+let narrowTurnsMost = 3 as Count
+
+// narrowShortFieldPercent is how often a narrow field takes one byte and not two, and narrowFourPercent how often a wide one
+// takes four bytes and not eight.
+let narrowShortFieldPercent = 60 as Count
+
+let narrowFourPercent = 65 as Count
+
+let narrowLongTextPercent = 40 as Count
+
+let narrowAbsentPercent = 30 as Count
+
+let narrowOutsidePercent = 50 as Count
+
+let narrowThrowsPercent = 50 as Count
+
+// narrowWholeCapturePercent is how often a closure holds a copy of the element and not of the part alone.
+let narrowWholeCapturePercent = 50 as Count
+
+let narrowSecondWritePercent = 60 as Count
+
+let narrowEmptiedPercent = 20 as Count
+
+let narrowInnerPercent = 50 as Count
+
+// narrowNestingPercent is how often the array of tuples holds records that hold records.
+let narrowNestingPercent = 50 as Count
+
+// NarrowHolder is what holds the values of a function of the program.
+enum NarrowHolder
+	single
+	several
+	tupled
+	tuples
+	scalars
+	constant
+	table
+	payload
+
+	function isArray() returns bool
+		return match self 'holder'
+			several or
+			tuples or
+			scalars or
+			table gives true
+			single or
+			tupled or
+			constant or
+			payload gives false
+		end 'holder'
+	end 'isArray'
+end 'NarrowHolder'
+
+typealias NarrowHolderList = Array with NarrowHolder
+
+// NarrowWay is how a step writes or reads a part of what a holder keeps.
+enum NarrowWay
+	// assigned by name
+	named
+	// lent to a helper that converts it with a check, which may fail and leave it
+	kept
+	// converted with a check in a try block
+	cast
+	// lent to a helper that may throw after it wrote
+	lent
+	// lent to a coroutine that is awaited
+	awaited
+	// written by a closure
+	closed
+	// lent in a loop
+	stepped
+	// read into a wider sum and into comparisons with a number of another sign
+	reckoned
+	// read by a closure that holds a copy, after it was written
+	captured
+	// read by the arguments of a coroutine, then written before it is awaited
+	started
+	// a union's payload written through a match
+	matched
+	// the whole value that holds it is replaced
+	replaced
+	// a copy is written, or the elements of an array move, swap or sort
+	copied
+	// each element lent by 'for mutates'
+	walked
+	// each element lent by a parallel loop
+	swept
+
+	function takes(part NarrowPart) returns bool
+		return match self 'way'
+			named or
+			replaced or
+			copied gives true
+			kept or
+			cast or
+			reckoned gives part.isInteger()
+			lent or
+			awaited or
+			closed or
+			stepped or
+			captured or
+			started or
+			walked or
+			swept gives part.isScalar()
+			matched gives part.form() == NarrowForm.maybe
+		end 'way'
+	end 'takes'
+
+	function appliesTo(holder NarrowHolder, element NarrowElement) returns bool
+		return match self 'way'
+			named or
+			kept or
+			lent or
+			awaited or
+			closed or
+			stepped or
+			reckoned or
+			captured or
+			started or
+			matched gives true
+			cast gives not (holder.isArray() and element.isScalar())
+			replaced gives not element.isScalar() or holder == NarrowHolder.payload
+			copied gives holder != NarrowHolder.payload
+			walked or
+			swept gives holder.isArray()
+		end 'way'
+	end 'appliesTo'
+end 'NarrowWay'
+
+typealias NarrowWays = Array with NarrowWay
+
+// NarrowCopy is what a step of the way copied does.
+enum NarrowCopy
+	cloned
+	swapped
+	moved
+	duplicated
+	sorted
+	appended
+end 'NarrowCopy'
+
+typealias NarrowCopies = Array with NarrowCopy
+
+// NarrowBeside is what is printed beside a holder's own values: nothing, or a constant that no step changes, with the text it
+// has to be and the expression that shows it.
+union NarrowBeside
+	nothing
+	constant(wanted String, shown String)
+end 'NarrowBeside'
+
+// NarrowReach is how a step reaches the part it takes.
+union NarrowReach
+	// by the holder's name
+	direct
+	// by the holder's name, under the test that proves the index, without which an element is not lent
+	guarded(test String)
+	// as a field of 'x', in a function that the element is lent to
+	lentElement
+	// as a binding, in a function that the numbers of the union's payload are lent to
+	lentPayload
+
+	// read is the expression that reads the leaf of the element at row from where the step is.
+	function read(h NarrowHolding, row Count, leaf Count) returns String
+		return match self 'reach'
+			direct gives h.leafRead(row, leaf: leaf)
+			guarded(_) gives h.leafRead(row, leaf: leaf)
+			lentElement gives "x{h.leafAt(leaf).access}"
+			lentPayload gives carryBinding(leaf)
+		end 'reach'
+	end 'read'
+
+	// element is the expression of the whole element at row.
+	function element(h NarrowHolding, row Count) returns String
+		return match self 'reach'
+			direct gives h.elementRead(row)
+			guarded(_) gives h.elementRead(row)
+			lentElement gives "x"
+			lentPayload gives panic("fuzz: a union's payload is no one element")
+		end 'reach'
+	end 'element'
+
+	// writesByName is whether a write by name goes through the holder's name, and not through what a function is lent.
+	function writesByName() returns bool
+		return match self 'reach'
+			direct gives true
+			guarded(_) gives true
+			lentElement gives false
+			lentPayload gives false
+		end 'reach'
+	end 'writesByName'
+end 'NarrowReach'
+
+// NarrowHolding is one holder: the values it keeps as the generator computes them and the lines of its function.
+type NarrowHolding
+	var holder as NarrowHolder
+	var element as NarrowElement
+	var leaves as NarrowLeaves
+	var rows as NarrowRows
+	var name as String
+	var lines as StringList
+	var beside as NarrowBeside
+
+	static function make(holder NarrowHolder, consumes element NarrowElement, consumes leaves NarrowLeaves, consumes name String) returns NarrowHolding
+		return NarrowHolding{holder: holder, element: element, leaves: leaves, rows: NarrowRows.create(0), name: name, lines: StringList.create(0), beside: NarrowBeside.nothing}
+	end 'make'
+
+	function leafAt(at Count) returns borrowed NarrowLeaf
+		return try self.leaves.get(at) otherwise panic("fuzz: a leaf past the last")
+	end 'leafAt'
+
+	function rowAt(at Count) returns borrowed NarrowHelds
+		return try self.rows.get(at) otherwise panic("fuzz: an element past the last")
+	end 'rowAt'
+
+	function set(mutates self, row Count, leaf Count, consumes held NarrowHeld)
+		narrowPut(try self.rows.get(row) otherwise panic("fuzz: an element past the last"), at: leaf, held: held)
+	end 'set'
+
+	// elementRead is the expression that reads element row, and leafRead the one that reads its leaf.
+	function elementRead(row Count) returns String
+		if not self.holder.isArray() then return self.name.clone()
+		return "(try {self.name}.get(narrowAt({row})) otherwise panic(\"narrow\"))"
+	end 'elementRead'
+
+	function leafRead(row Count, leaf Count) returns String
+		return "{self.elementRead(row)}{self.leafAt(leaf).access}"
+	end 'leafRead'
+
+	// isNumberArray is whether the holder is an array whose elements are the numbers themselves.
+	function isNumberArray() returns bool
+		return self.holder.isArray() and self.element.isScalar()
+	end 'isNumberArray'
+end 'NarrowHolding'
+
+// NarrowTarget is the part a step takes: its element, its leaf, how the step reaches it, and there the expression of the place and
+// the one that reads it.
+type NarrowTarget
+	var row as Count
+	var leaf as Count
+	var part as NarrowPart
+	var place as String
+	var read as String
+	var reach as NarrowReach
+
+	static function make(row Count, leaf Count, consumes part NarrowPart, consumes place String, consumes read String, consumes reach NarrowReach) returns NarrowTarget
+		return NarrowTarget{row: row, leaf: leaf, part: part, place: place, read: read, reach: reach}
+	end 'make'
+
+	// unguarded is the part for a step that lends no element of an array.
+	function unguarded() returns NarrowTarget
+		let lending = match self.reach 'reach'
+			direct gives NarrowReach.direct
+			guarded(_) gives NarrowReach.direct
+			lentElement gives NarrowReach.lentElement
+			lentPayload gives NarrowReach.lentPayload
+		end 'reach'
+		return NarrowTarget.make(self.row, leaf: self.leaf, part: self.part.clone(), place: self.place.clone(), read: self.read.clone(), reach: lending)
+	end 'unguarded'
+end 'NarrowTarget'
+
+// NarrowGiven is a value that a step passes to a helper: the part, the helper's name and the value as it is written.
+type NarrowGiven
+	var target as NarrowTarget
+	var helper as String
+	var value as String
+
+	static function make(consumes target NarrowTarget, consumes helper String, consumes value String) returns NarrowGiven
+		return NarrowGiven{target: target, helper: helper, value: value}
+	end 'make'
+end 'NarrowGiven'
+
+type NarrowGen
+	var rng as Rand
+	var records as NarrowRecords
+	// declared names what the program has declared, and declarations are its lines.
+	var declared as StringList
+	var declarations as StringList
+	var functions as StringList
+	var runs as StringList
+	// ways is the order the ways are dealt in, and dealt where the next one comes from.
+	var ways as NarrowWays
+	var dealt as Count
+	var numbers as Count
+	// What the program was drawn with, which the test of the draws reads.
+	var drawnWays as NarrowWays
+	var drawnShapes as NarrowShapes
+	var drawnTypes as NarrowTypes
+	var drawnHolders as NarrowHolderList
+	var drawnCopies as NarrowCopies
+	// drawnDefaults are the records that coroutines take as lazy defaults.
+	var drawnDefaults as NarrowShapes
+
+	static function new(seed Count) returns NarrowGen
+		return NarrowGen{rng: Rand.new((seed mod maxWord) + narrowSeedOffset), records: NarrowRecords.create(0), declared: StringList.create(0), declarations: StringList.create(0), functions: StringList.create(0), runs: StringList.create(0), ways: NarrowWays.create(0), dealt: 0, numbers: 0, drawnWays: NarrowWays.create(0), drawnShapes: NarrowShapes.create(0), drawnTypes: NarrowTypes.create(0), drawnHolders: NarrowHolderList.create(0), drawnCopies: NarrowCopies.create(0), drawnDefaults: NarrowShapes.create(0)}
+	end 'new'
+
+	function number(mutates self) returns Count
+		self.numbers = table.successor(self.numbers)
+		return self.numbers
+	end 'number'
+
+	// claim says whether name is yet to be declared, and takes it.
+	function claim(mutates self, name String) returns bool
+		if self.declared.contains(name.clone()) then return false
+		self.declared.push(name.clone())
+		return true
+	end 'claim'
+
+	function declare(mutates self, lines StringList)
+		self.declarations.append(lines.clone())
+		self.declarations.push("")
+	end 'declare'
+
+	// declareFunction adds a function of the program's to those it has.
+	function declareFunction(mutates self, header String, name String, body StringList)
+		self.functions.append(block(header, label: name, body: body))
+		self.functions.push("")
+	end 'declareFunction'
+
+	// Types
+	function typeNamed(mutates self, kind NarrowType) returns String
+		if not self.drawnTypes.contains(kind) then self.drawnTypes.push(kind)
+		return kind.typeName()
+	end 'typeNamed'
+
+	function drawnType(mutates self, use NarrowUse) returns NarrowType
+		let kind = narrowType(self.rng, use: use)
+		_ = self.typeNamed(kind)
+		return kind
+	end 'drawnType'
+
+	// narrowField is a field of one or two bytes.
+	function narrowField(mutates self) returns NarrowPart
+		return self.field(NarrowWidth.one if self.rng.chance(narrowShortFieldPercent) else NarrowWidth.two)
+	end 'narrowField'
+
+	function field(mutates self, width NarrowWidth) returns NarrowPart
+		return NarrowPart.number(self.drawnType(NarrowUse.ofWidth(width)))
+	end 'field'
+
+	function wideField(mutates self) returns NarrowPart
+		return self.field(NarrowWidth.four if self.rng.chance(narrowFourPercent) else NarrowWidth.eight)
+	end 'wideField'
+
+	function partsOf(mutates self, shape NarrowShape) returns NarrowParts
+		var parts = NarrowParts.create(0)
+		match shape 'shape'
+			single then parts.push(self.field(NarrowWidth.one))
+			three then parts.append([self.field(NarrowWidth.one), self.field(NarrowWidth.one), self.field(NarrowWidth.one)])
+			padded then parts.append([self.field(NarrowWidth.one), self.field(NarrowWidth.two), self.field(NarrowWidth.one)])
+			shorts then parts.append([self.field(NarrowWidth.two), self.field(NarrowWidth.two), self.field(NarrowWidth.two)])
+			eight then parts.append([self.field(NarrowWidth.four), self.field(NarrowWidth.four)])
+			twelve then parts.append([self.field(NarrowWidth.one), self.field(NarrowWidth.four), self.field(NarrowWidth.one)])
+			sixteen then parts.append([self.field(NarrowWidth.eight), self.field(NarrowWidth.four), self.field(NarrowWidth.four)])
+			mixed then parts.append([self.narrowField(), self.wideField(), self.narrowField(), self.wideField(), self.narrowField()])
+			texted then parts.append([self.narrowField(), NarrowPart.text, self.narrowField()])
+			listed then parts.append([self.narrowField(), NarrowPart.listed(self.drawnType(NarrowUse.number)), self.narrowField()])
+			optional then parts.append([self.narrowField(), NarrowPart.maybe(NarrowType.byte), self.narrowField(), NarrowPart.maybe(NarrowType.spare), self.narrowField()])
+			nesting then parts.append([self.narrowField(), NarrowPart.record(NarrowShape.three), self.narrowField(), NarrowPart.record(NarrowShape.twelve), self.narrowField()])
+		end 'shape'
+		return parts
+	end 'partsOf'
+
+	function recordAt(at Count) returns borrowed NarrowRecord
+		return try self.records.get(at) otherwise panic("fuzz: a record past the last")
+	end 'recordAt'
+
+	// recordOf is where the record type of the shape stands, which the program declares once, and with it what it holds.
+	function recordOf(mutates self, shape NarrowShape) returns Count
+		for i in 0 upto self.records.count() 'records'
+			if self.recordAt(i).shape == shape then return i
+		end 'records'
+		let parts = self.partsOf(shape)
+		var constant = NarrowHelds.create(0)
+		self.drawRow(parts, row: constant)
+		self.drawnShapes.push(shape)
+		self.records.push(NarrowRecord.make(shape, parts: parts, constant: constant))
+		return self.records.count() - 1
+	end 'recordOf'
+
+	// drawRow adds a value of each leaf of the parts to row: a record among them holds what its constant does.
+	function drawRow(mutates self, parts NarrowParts, mutates row NarrowHelds)
+		for part in parts 'parts'
+			if part.form() == NarrowForm.record 'record'
+				let within = self.recordOf(part.shape())
+				row.append(self.recordAt(within).constant.clone())
+			end 'record' else 'leaf'
+				row.push(self.drawnHeld(part))
+			end 'leaf'
+		end 'parts'
+	end 'drawRow'
+
+	function leavesInto(mutates self, shape NarrowShape, prefix String, mutates leaves NarrowLeaves)
+		let at = self.recordOf(shape)
+		let parts = self.recordAt(at).parts.clone()
+		for (i, part) in parts.enumerated() 'parts'
+			let access = "{prefix}.f{i}"
+			if part.form() == NarrowForm.record 'record'
+				self.leavesInto(part.shape(), prefix: access, leaves: leaves)
+			end 'record' else 'leaf'
+				leaves.push(NarrowLeaf.make(access, part: part.clone()))
+			end 'leaf'
+		end 'parts'
+	end 'leavesInto'
+
+	function leavesOf(mutates self, element NarrowElement) returns NarrowLeaves
+		var leaves = NarrowLeaves.create(0)
+		match element 'element'
+			scalar(kind) then leaves.push(NarrowLeaf.make("", part: NarrowPart.number(kind)))
+			record(shape) then self.leavesInto(shape, prefix: "", leaves: leaves)
+			tuple(first, shape, last) then self.tupleLeaves(first, shape: shape, last: last, leaves: leaves)
+		end 'element'
+		return leaves
+	end 'leavesOf'
+
+	function tupleLeaves(mutates self, first NarrowType, shape NarrowShape, last NarrowType, mutates leaves NarrowLeaves)
+		leaves.push(NarrowLeaf.make(".0", part: NarrowPart.number(first)))
+		self.leavesInto(shape, prefix: ".1", leaves: leaves)
+		leaves.push(NarrowLeaf.make(".2", part: NarrowPart.number(last)))
+	end 'tupleLeaves'
+
+	// Values
+	function drawnItems(mutates self, kind NarrowType) returns NarrowValues
+		return [narrowDrawn(self.rng, kind: kind), narrowDrawn(self.rng, kind: kind)]
+	end 'drawnItems'
+
+	function drawnText(mutates self) returns String
+		let n = self.rng.pick(1000)
+		return "narrow-text-past-two-words-{n}" if self.rng.chance(narrowLongTextPercent) else "n{n}"
+	end 'drawnText'
+
+	function drawnHeld(mutates self, part NarrowPart) returns NarrowHeld
+		return match part 'part'
+			number(kind) gives NarrowHeld.number(narrowDrawn(self.rng, kind: kind))
+			text gives NarrowHeld.text(self.drawnText())
+			listed(kind) gives NarrowHeld.items(self.drawnItems(kind))
+			maybe(kind) gives NarrowHeld.absent if self.rng.chance(narrowAbsentPercent) else NarrowHeld.present(narrowDrawn(self.rng, kind: kind))
+			record(_) gives panic("fuzz: a record is no leaf")
+		end 'part'
+	end 'drawnHeld'
+
+	function drawnRow(mutates self, leaves NarrowLeaves) returns NarrowHelds
+		var row = NarrowHelds.create(0)
+		for leaf in leaves 'leaves'
+			row.push(self.drawnHeld(leaf.part))
+		end 'leaves'
+		return row
+	end 'drawnRow'
+
+	// Text
+	function maybeName(mutates self, kind NarrowType) returns String
+		let name = "NarrowMaybe_{kind.name}"
+		if not self.claim(name) then return name
+		let of = self.typeNamed(kind)
+		self.declareUnion(name, cases: ["some(v {of})", "none"], shown: "narrowMaybeShown_{kind.name}", arms: ["some(v) {kwGives} \"some {braced("v")}\"", "none {kwGives} \"none\""])
+		return name
+	end 'maybeName'
+
+	// declareUnion declares a union and the function that shows a value of it, whose arms are those given.
+	function declareUnion(mutates self, name String, cases StringList, shown String, arms StringList)
+		self.declare(block("{kwUnion} {name}", label: name, body: cases))
+		self.declare(block("{kwFunction} {shown}(u {name}) {kwReturns} String", label: shown, body: block("{kwReturn} {kwMatch} u 'u'", label: "u", body: arms)))
+	end 'declareUnion'
+
+	// arrayOf is the typealias of an array of the element type named of.
+	function arrayOf(mutates self, key String, of String) returns String
+		let name = "NarrowArray_{key}"
+		if self.claim(name) then self.declare(["{kwTypealias} {name} = Array {kwWith} {of}"])
+		return name
+	end 'arrayOf'
+
+	function arrayOfType(mutates self, kind NarrowType) returns String
+		let of = self.typeNamed(kind)
+		return self.arrayOf(kind.name, of: of if of.startsWith("Narrow") else "({of})")
+	end 'arrayOfType'
+
+	function written(mutates self, part NarrowPart, held NarrowHeld) returns String
+		return match held 'held'
+			number(value) gives part.scalarType().written(value)
+			text(value) gives quoted(value)
+			items(values) gives "[{self.itemsText(part.scalarType(), values: values, between: ", ")}] {kwAs} {self.arrayOfType(part.scalarType())}"
+			absent gives "{self.maybeName(part.scalarType())}.none"
+			present(value) gives "{self.maybeName(part.scalarType())}.some({value})"
+		end 'held'
+	end 'written'
+
+	function itemsText(kind NarrowType, values NarrowValues, between String) returns String
+		var parts = StringList.create(0)
+		for value in values 'values'
+			parts.push(kind.written(value))
+		end 'values'
+		return parts.joined(separator: between)
+	end 'itemsText'
+
+	// shownHeld is what a value of the part prints.
+	function shownHeld(part NarrowPart, held NarrowHeld) returns String
+		return match held 'held'
+			number(value) gives part.scalarType().written(value)
+			text(value) gives value.clone()
+			items(values) gives self.itemsText(part.scalarType(), values: values, between: ".")
+			absent gives "none"
+			present(value) gives "some {value}"
+		end 'held'
+	end 'shownHeld'
+
+	function shownRow(leaves NarrowLeaves, row NarrowHelds) returns String
+		var parts = StringList.create(0)
+		for (i, leaf) in leaves.enumerated() 'leaves'
+			parts.push(self.shownHeld(leaf.part, held: narrowHeldAt(row, at: i as Count)))
+		end 'leaves'
+		return parts.joined(separator: " ")
+	end 'shownRow'
+
+	function shownRows(leaves NarrowLeaves, rows NarrowRows) returns String
+		var parts = StringList.create(0)
+		for row in rows 'rows'
+			parts.push(self.shownRow(leaves, row: row))
+		end 'rows'
+		return parts.joined(separator: "; ")
+	end 'shownRows'
+
+	// recordLiteral writes the value of the record of the shape that the values from at make, and leaves at past them.
+	function recordLiteral(mutates self, shape NarrowShape, row NarrowHelds, mutates at Count) returns String
+		let found = self.recordOf(shape)
+		let parts = self.recordAt(found).parts.clone()
+		var arguments = StringList.create(0)
+		for (i, part) in parts.enumerated() 'parts'
+			var value = ""
+			if part.form() == NarrowForm.record 'record'
+				value = self.recordLiteral(part.shape(), row: row, at: at)
+			end 'record' else 'leaf'
+				value = self.written(part, held: narrowHeldAt(row, at: at))
+				at = table.successor(at)
+			end 'leaf'
+			arguments.push(value.clone() if i == 0 else "f{i}: {value}")
+		end 'parts'
+		return "{shape.typeName()}.make({arguments.joined(separator: ", ")})"
+	end 'recordLiteral'
+
+	function literalOf(mutates self, element NarrowElement, row NarrowHelds) returns String
+		return match element 'element'
+			scalar(kind) gives kind.written(narrowHeldAt(row, at: 0).value())
+			record(shape) gives self.wholeLiteral(shape, row: row, from: 0)
+			tuple(first, shape, last) gives self.tupleLiteral(first, shape: shape, last: last, row: row)
+		end 'element'
+	end 'literalOf'
+
+	// wholeLiteral writes the record of the values of row from the one at from on.
+	function wholeLiteral(mutates self, shape NarrowShape, row NarrowHelds, from Count) returns String
+		var at = from
+		return self.recordLiteral(shape, row: row, at: at)
+	end 'wholeLiteral'
+
+	function tupleLiteral(mutates self, first NarrowType, shape NarrowShape, last NarrowType, row NarrowHelds) returns String
+		var at = 1 as Count
+		let inner = self.recordLiteral(shape, row: row, at: at)
+		return "({first.written(narrowHeldAt(row, at: 0).value())} {kwAs} {self.typeNamed(first)}, {inner}, {last.written(narrowHeldAt(row, at: at).value())} {kwAs} {self.typeNamed(last)})"
+	end 'tupleLiteral'
+
+	// constantLiteral writes the record of the values as a constant of the data: a record within it is its own constant, whose
+	// values row already holds.
+	function constantLiteral(mutates self, shape NarrowShape, row NarrowHelds) returns String
+		let found = self.recordOf(shape)
+		let parts = self.recordAt(found).parts.clone()
+		var fields = StringList.create(0)
+		var at = 0 as Count
+		for (i, part) in parts.enumerated() 'parts'
+			if part.form() == NarrowForm.record 'record'
+				let within = self.recordOf(part.shape())
+				at = try at + self.recordAt(within).constant.count() otherwise panic("fuzz: a record past memory")
+				fields.push("f{i}: {part.shape().typeName()}.CONST")
+				continue 'parts'
+			end 'record'
+			let held = narrowHeldAt(row, at: at)
+			at = table.successor(at)
+			if part.form() == NarrowForm.listed 'listed'
+				fields.push("f{i}: [{self.itemsText(part.scalarType(), values: held.values(), between: ", ")}]")
+			end 'listed' else 'one'
+				fields.push("f{i}: {self.written(part, held: held)}")
+			end 'one'
+		end 'parts'
+		return "{shape.typeName()}{openBrace}{fields.joined(separator: ", ")}{closeBrace}"
+	end 'constantLiteral'
+
+	// constantRow is a row of the record whose records within hold what their constants do.
+	function constantRow(mutates self, shape NarrowShape) returns NarrowHelds
+		let found = self.recordOf(shape)
+		let parts = self.recordAt(found).parts.clone()
+		var row = NarrowHelds.create(0)
+		self.drawRow(parts, row: row)
+		return row
+	end 'constantRow'
+
+	// Showing
+	function shownExpr(mutates self, element NarrowElement, name String) returns String
+		return match element 'element'
+			scalar(_) gives name.clone()
+			record(_) gives "{name}.shown()"
+			tuple(first, shape, last) gives "{self.tupleShown(first, shape: shape, last: last)}({name})"
+		end 'element'
+	end 'shownExpr'
+
+	// tupleShown is the function that shows such a tuple.
+	function tupleShown(mutates self, first NarrowType, shape NarrowShape, last NarrowType) returns String
+		let show = "narrowShown_{first.name}_{shape.name}_{last.name}"
+		if not self.claim(show) then return show
+		let of = self.tupleName(first, shape: shape, last: last)
+		self.declare(block("{kwFunction} {show}(t {of}) {kwReturns} String", label: show, body: ["{kwReturn} \"{braced("t.0")} {braced("t.1.shown()")} {braced("t.2")}\""]))
+		return show
+	end 'tupleShown'
+
+	function tupleName(mutates self, first NarrowType, shape NarrowShape, last NarrowType) returns String
+		let name = "NarrowTuple_{first.name}_{shape.name}_{last.name}"
+		if self.claim(name) then self.declare(["{kwTypealias} {name} = ({self.typeNamed(first)}, {shape.typeName()}, {self.typeNamed(last)})"])
+		return name
+	end 'tupleName'
+
+	// rowsOf is the typealias of an array of elements of the type, and shownAll the function that shows such an array.
+	function rowsOf(mutates self, element NarrowElement) returns String
+		return match element 'element'
+			scalar(kind) gives self.arrayOfType(kind)
+			record(shape) gives self.arrayOf(shape.typeName(), of: shape.typeName())
+			tuple(first, shape, last) gives self.arrayOf(self.tupleName(first, shape: shape, last: last), of: self.tupleName(first, shape: shape, last: last))
+		end 'element'
+	end 'rowsOf'
+
+	function shownAll(mutates self, element NarrowElement) returns String
+		let rows = self.rowsOf(element)
+		let name = "narrowAll_{rows}"
+		if not self.claim(name) then return name
+		let show = self.shownExpr(element, name: "x")
+		var body = ["{kwVar} parts = NarrowTexts.create(0)"] as StringList
+		body.append(labelled("{kwFor} x {kwIn} xs", label: "each", body: ["parts.push(\"{braced(show)}\")"]))
+		body.push("{kwReturn} parts.joined(separator: \"; \")")
+		self.declare(block("{kwFunction} {name}(xs {rows}) {kwReturns} String", label: name, body: body))
+		return name
+	end 'shownAll'
+
+	// shownOf is the expression that shows the whole of a holder named name.
+	function shownOf(mutates self, h NarrowHolding, name String) returns String
+		if h.holder.isArray() then return "{self.shownAll(h.element)}({name})"
+		if h.holder == NarrowHolder.payload then return "narrowCarried{h.name}({name})"
+		return self.shownExpr(h.element, name: name)
+	end 'shownOf'
+
+	// check prints every value of the holder beside what it has to hold.
+	function check(mutates self, mutates h NarrowHolding)
+		let shown = self.shownOf(h, name: h.name)
+		let wanted = self.shownRows(h.leaves, rows: h.rows)
+		match h.beside 'beside'
+			nothing then h.lines.append(heldToLine(wanted, shown: [printedText(braced(shown))]))
+			constant(kept, expression) then h.lines.append(heldToLine("{wanted} | {kept}", shown: [printedText("{braced(shown)} | {braced(expression)}")]))
+		end 'beside'
+	end 'check'
+
+	// Holders
+	// elements draws the odd number of elements of an array.
+	function elements(mutates self) returns Count
+		return try narrowElementsLeast + 2 * self.rng.pick(narrowElementPairs) otherwise panic("fuzz: an array past memory")
+	end 'elements'
+
+	// held makes a holder of the elements of the type, with what makes it as its function's first lines.
+	function held(mutates self, holder NarrowHolder, consumes element NarrowElement) returns NarrowHolding
+		let name = "h{self.number()}"
+		let leaves = self.leavesOf(element)
+		var h = NarrowHolding.make(holder, element: element.clone(), leaves: leaves, name: name)
+		self.drawnHolders.push(holder)
+		match holder 'holder'
+			single or
+			tupled then self.holdOne(h)
+			several or
+			tuples then self.holdPushed(h)
+			scalars then self.holdListed(h)
+			constant then self.holdConstant(h)
+			table then self.holdTable(h)
+			payload then self.holdPayload(h)
+		end 'holder'
+		return h
+	end 'held'
+
+	function holdOne(mutates self, mutates h NarrowHolding)
+		h.rows.push(self.drawnRow(h.leaves))
+		h.lines.push("{kwVar} {h.name} = {self.literalOf(h.element, row: h.rowAt(0))}")
+	end 'holdOne'
+
+	// holdPushed makes an array of the elements one push at a time.
+	function holdPushed(mutates self, mutates h NarrowHolding)
+		let rows = self.rowsOf(h.element)
+		h.lines.push("{kwVar} {h.name} = {rows}.create(0)")
+		for _ in 0 upto self.elements() 'elements'
+			let row = self.drawnRow(h.leaves)
+			h.lines.push("{h.name}.push({self.literalOf(h.element, row: row)})")
+			h.rows.push(row)
+		end 'elements'
+	end 'holdPushed'
+
+	// holdListed makes an array of numbers of a literal that is built as the program runs.
+	function holdListed(mutates self, mutates h NarrowHolding)
+		let rows = self.rowsOf(h.element)
+		var texts = StringList.create(0)
+		for _ in 0 upto self.elements() 'elements'
+			let row = self.drawnRow(h.leaves)
+			texts.push(self.literalOf(h.element, row: row))
+			h.rows.push(row)
+		end 'elements'
+		h.lines.push("{kwVar} {h.name} = [{texts.joined(separator: ", ")}] {kwAs} {rows}")
+	end 'holdListed'
+
+	function holdConstant(mutates self, mutates h NarrowHolding)
+		let shape = h.element.shape()
+		let found = self.recordOf(shape)
+		let row = self.recordAt(found).constant.clone()
+		h.beside = NarrowBeside.constant(self.shownRow(h.leaves, row: row), shown: "{shape.typeName()}.CONST.shown()")
+		h.rows.push(row)
+		h.lines.push("{kwVar} {h.name} = {shape.typeName()}.CONST.clone()")
+	end 'holdConstant'
+
+	// holdTable declares a constant array, of records among the statics of their type or of numbers at the top of the file, and
+	// makes the holder its clone, printed beside the constant.
+	function holdTable(mutates self, mutates h NarrowHolding)
+		let rows = self.rowsOf(h.element)
+		let count = self.elements()
+		var constants = StringList.create(0)
+		let tableName = "TABLE{self.number()}"
+		var source = ""
+		if h.element.isScalar() 'numbers'
+			for _ in 0 upto count 'elements'
+				let row = self.drawnRow(h.leaves)
+				constants.push(self.literalOf(h.element, row: row))
+				h.rows.push(row)
+			end 'elements'
+			self.declare(["{kwLet} {tableName} = [{constants.joined(separator: ", ")}] {kwAs} {rows}"])
+			source = tableName.clone()
+		end 'numbers' else 'records'
+			let shape = h.element.shape()
+			for _ in 0 upto count 'elements'
+				let row = self.constantRow(shape)
+				constants.push(self.constantLiteral(shape, row: row))
+				h.rows.push(row)
+			end 'elements'
+			let found = self.recordOf(shape)
+			(try self.records.get(found) otherwise panic("fuzz: a record past the last")).tables.push("{kwStatic} {kwLet} {tableName} = [{constants.joined(separator: ", ")}] {kwAs} {rows}")
+			source = "{shape.typeName()}.{tableName}"
+		end 'records'
+		h.beside = NarrowBeside.constant(self.shownRows(h.leaves, rows: h.rows), shown: "{self.shownAll(h.element)}({source})")
+		h.lines.push("{kwVar} {h.name} = {source}.clone()")
+	end 'holdTable'
+
+	// holdPayload declares a union of three numbers, which the holder is, and the function that shows it.
+	function holdPayload(mutates self, mutates h NarrowHolding)
+		let carry = "NarrowCarry{h.name}"
+		var fields = StringList.create(0)
+		h.leaves = NarrowLeaves.create(0)
+		for (i, binding) in carryBindings().enumerated() 'fields'
+			let kind = self.drawnType(NarrowUse.any)
+			fields.push("{binding} {self.typeNamed(kind)}")
+			h.leaves.push(NarrowLeaf.make("{i}", part: NarrowPart.number(kind)))
+		end 'fields'
+		self.declareUnion(carry, cases: ["held({fields.joined(separator: ", ")})", "empty"], shown: "narrowCarried{h.name}", arms: ["held(a, b, c) {kwGives} \"{braced("a")} {braced("b")} {braced("c")}\"", "empty {kwGives} \"empty\""])
+		h.rows.push(self.drawnRow(h.leaves))
+		h.lines.push("{kwVar} {h.name} = {self.carried(h)}")
+	end 'holdPayload'
+
+	// carried writes the union of a payload holder with the values it holds.
+	function carried(h NarrowHolding) returns String
+		var arguments = StringList.create(0)
+		for (i, binding) in carryBindings().enumerated() 'fields'
+			let value = self.shownHeld(h.leafAt(i as Count).part, held: narrowHeldAt(h.rowAt(0), at: i as Count))
+			arguments.push(value.clone() if i == 0 else "{binding}: {value}")
+		end 'fields'
+		return "NarrowCarry{h.name}.held({arguments.joined(separator: ", ")})"
+	end 'carried'
+
+	// Steps
+	function helper(mutates self, helper NarrowHelper, kind NarrowType) returns String
+		let name = helper.calledOf(kind)
+		if not self.claim(name) then return name
+		let rows = self.arrayOfType(kind)
+		self.declare(helper.declared(kind, rows: rows))
+		return name
+	end 'helper'
+
+	// nextWay is the next way dealt that the holder has a part for.
+	function nextWay(mutates self, h NarrowHolding) returns NarrowWay
+		for _ in 0 upto self.ways.count() 'ways'
+			let way = try self.ways.get(self.dealt mod self.ways.count()) otherwise panic("fuzz: a way past the last")
+			self.dealt = table.successor(self.dealt)
+			if way.appliesTo(h.holder, element: h.element) and self.takenLeaves(way, h: h).count() > 0 then return way
+		end 'ways'
+		panic("fuzz: a holder of narrow numbers that no way takes")
+	end 'nextWay'
+
+	function takenLeaves(way NarrowWay, h NarrowHolding) returns project.CountList
+		var found = project.CountList.create(0)
+		for (i, leaf) in h.leaves.enumerated() 'leaves'
+			if way.takes(leaf.part) then found.push(i as Count)
+		end 'leaves'
+		return found
+	end 'takenLeaves'
+
+	function pickedRow(mutates self, h NarrowHolding) returns Count
+		return self.rng.pick(h.rows.count())
+	end 'pickedRow'
+
+	// target draws the part that a step of the way takes, and says how the step reaches it.
+	function target(mutates self, h NarrowHolding, way NarrowWay) returns NarrowTarget
+		let taken = self.takenLeaves(way, h: h)
+		let leaf = try taken.get(self.rng.pick(taken.count())) otherwise panic("fuzz: a leaf past the last")
+		let row = self.pickedRow(h)
+		let part = h.leafAt(leaf).part.clone()
+		if h.holder == NarrowHolder.payload 'payload'
+			let binding = carryBinding(leaf)
+			return NarrowTarget.make(row, leaf: leaf, part: part, place: binding.clone(), read: binding.clone(), reach: NarrowReach.lentPayload)
+		end 'payload'
+		if h.isNumberArray() 'scalar'
+			// A number of an array is lent only where its index is known to lie in it.
+			return NarrowTarget.make(row, leaf: leaf, part: part, place: "{h.name}.get({row})", read: h.leafRead(row, leaf: leaf), reach: NarrowReach.guarded("{row} < {h.name}.count()"))
+		end 'scalar'
+		if way != NarrowWay.copied and self.rng.chance(narrowThroughPercent) 'through'
+			let place = "x{h.leafAt(leaf).access}"
+			return NarrowTarget.make(row, leaf: leaf, part: part, place: place.clone(), read: place.clone(), reach: NarrowReach.lentElement)
+		end 'through'
+		return NarrowTarget.make(row, leaf: leaf, part: part, place: h.leafRead(row, leaf: leaf), read: h.leafRead(row, leaf: leaf), reach: NarrowReach.direct)
+	end 'target'
+
+	// place puts the statements of a step on t into the holder's function, or into one that what holds the part is lent to.
+	function place(mutates self, mutates h NarrowHolding, t NarrowTarget, body StringList)
+		match t.reach 'reach'
+			direct then h.lines.append(body.clone())
+			guarded(test) then self.placeGuarded(h, test: test, body: body)
+			lentElement then self.placeInElement(h, row: t.row, body: body)
+			lentPayload then self.placeInPayload(h, body: body)
+		end 'reach'
+	end 'place'
+
+	function placeGuarded(mutates self, mutates h NarrowHolding, test String, body StringList)
+		let label = "g{self.number()}"
+		h.lines.append(labelled("{kwIf} {test}", label: label, body: body))
+	end 'placeGuarded'
+
+	function placeInElement(mutates self, mutates h NarrowHolding, row Count, body StringList)
+		let name = "narrowThrough{self.number()}"
+		self.declareFunction("{kwFunction} {name}({kwMutates} x {self.elementName(h.element)})", name: name, body: body)
+		h.lines.push("{name}({h.elementRead(row)})")
+	end 'placeInElement'
+
+	function placeInPayload(mutates self, mutates h NarrowHolding, body StringList)
+		let name = "narrowThrough{self.number()}"
+		var parameters = StringList.create(0)
+		var arguments = StringList.create(0)
+		var bound = StringList.create(0)
+		for (i, binding) in carryBindings().enumerated() 'fields'
+			parameters.push("{kwMutates} {binding} {self.typeNamed(h.leafAt(i as Count).part.scalarType())}")
+			arguments.push(binding.clone() if i == 0 else "{binding}: {binding}")
+			bound.push("{kwMutates} {binding}")
+		end 'fields'
+		self.declareFunction("{kwFunction} {name}({parameters.joined(separator: ", ")})", name: name, body: body)
+		let label = "m{self.number()}"
+		h.lines.append(block("{kwMatch} {h.name} '{label}'", label: label, body: ["held({bound.joined(separator: ", ")}) {kwThen} {name}({arguments.joined(separator: ", ")})", "empty {kwThen} {printedText("empty")}"]))
+	end 'placeInPayload'
+
+	function elementName(mutates self, element NarrowElement) returns String
+		return match element 'element'
+			scalar(kind) gives self.typeNamed(kind)
+			record(shape) gives shape.typeName()
+			tuple(first, shape, last) gives self.tupleName(first, shape: shape, last: last)
+		end 'element'
+	end 'elementName'
+
+	// assigned is the statement that gives a scalar part of an element by its name the value, in the value named root.
+	function assigned(h NarrowHolding, row Count, leaf Count, root String, value String) returns String
+		if h.isNumberArray() then return "{kwTry} {root}.set(narrowAt({row}), value: {value}) {kwOtherwise} panic(\"narrow\")"
+		if h.holder.isArray() then return "(try {root}.get(narrowAt({row})) otherwise panic(\"narrow\")){h.leafAt(leaf).access} = {value}"
+		return "{root}{h.leafAt(leaf).access} = {value}"
+	end 'assigned'
+
+	// written draws a new value of the part and gives the statement that writes it at the target, by the part's own name.
+	function assignedAt(mutates self, mutates h NarrowHolding, t NarrowTarget, held NarrowHeld) returns String
+		let value = self.written(t.part, held: held)
+		h.set(t.row, leaf: t.leaf, held: held.clone())
+		if not t.reach.writesByName() then return "{t.place} = {value}"
+		return self.assigned(h, row: t.row, leaf: t.leaf, root: h.name, value: value)
+	end 'assignedAt'
+
+	function step(mutates self, mutates h NarrowHolding)
+		self.stepBy(h, way: self.nextWay(h))
+	end 'step'
+
+	function stepBy(mutates self, mutates h NarrowHolding, way NarrowWay)
+		if not self.drawnWays.contains(way) then self.drawnWays.push(way)
+		match way 'way'
+			named then self.named(h)
+			kept then self.kept(h)
+			cast then self.cast(h)
+			lent then self.lent(h)
+			awaited then self.awaited(h)
+			closed then self.closed(h)
+			stepped then self.stepped(h)
+			reckoned then self.reckoned(h)
+			captured then self.captured(h)
+			started then self.started(h)
+			matched then self.matched(h)
+			replaced then self.replaced(h)
+			copied then self.copied(h)
+			walked then self.looped(h, way: way)
+			swept then self.looped(h, way: way)
+		end 'way'
+		self.check(h)
+	end 'stepBy'
+
+	function named(mutates self, mutates h NarrowHolding)
+		let t = self.target(h, way: NarrowWay.named)
+		if t.part.form() == NarrowForm.listed 'array'
+			let kind = t.part.scalarType()
+			let value = narrowDrawn(self.rng, kind: kind)
+			var items = narrowHeldAt(h.rowAt(t.row), at: t.leaf).values()
+			var statement = "{t.place}.push({kind.written(value)})"
+			if self.rng.chance(narrowItemSetPercent) 'set'
+				let at = self.rng.pick(items.count())
+				try items.set(at, value: value) otherwise panic("fuzz: an item past the last")
+				statement = "{kwTry} {t.place}.set(narrowAt({at}), value: {kind.written(value)}) {kwOtherwise} panic(\"narrow\")"
+			end 'set' else 'push'
+				items.push(value)
+			end 'push'
+			h.set(t.row, leaf: t.leaf, held: NarrowHeld.items(items))
+			self.place(h, t: t, body: [statement])
+			return
+		end 'array'
+		let held = self.drawnHeld(t.part)
+		let statement = self.assignedAt(h, t: t, held: held)
+		self.place(h, t: t, body: [statement])
+	end 'named'
+
+	// pushed adds value to the array of a leaf.
+	function pushed(mutates self, mutates h NarrowHolding, row Count, leaf Count, value NarrowValue)
+		var more = narrowHeldAt(h.rowAt(row), at: leaf).values()
+		more.push(value)
+		h.set(row, leaf: leaf, held: NarrowHeld.items(more))
+	end 'pushed'
+
+	// converted draws a number that the type may not hold, as half of them are, and keeps it at the target where it holds it.
+	function converted(mutates self, mutates h NarrowHolding, t NarrowTarget) returns NarrowValue
+		let kind = t.part.scalarType()
+		if self.rng.chance(narrowOutsidePercent) then return narrowOutside(self.rng, kind: kind)
+		let value = narrowDrawn(self.rng, kind: kind)
+		h.set(t.row, leaf: t.leaf, held: NarrowHeld.number(value))
+		return value
+	end 'converted'
+
+	function kept(mutates self, mutates h NarrowHolding)
+		let t = self.target(h, way: NarrowWay.kept)
+		let keep = self.helper(NarrowHelper.kept, kind: t.part.scalarType())
+		let value = self.converted(h, t: t)
+		self.place(h, t: t, body: ["{keep}({t.place}, from: {value})"])
+	end 'kept'
+
+	function cast(mutates self, mutates h NarrowHolding)
+		let t = self.target(h, way: NarrowWay.cast)
+		let kind = self.typeNamed(t.part.scalarType())
+		let value = self.converted(h, t: t)
+		let n = self.number()
+		var body = ["{kwTry} 'c{n}'"] as StringList
+		body.append(indented(["{t.place} = narrowWhole({value}) {kwAs} {kind}"]))
+		body.push("{kwEnd} 'c{n}' {kwOtherwise} 'k{n}'")
+		body.append(indented([printedText("kept")]))
+		body.push("{kwEnd} 'k{n}'")
+		self.place(h, t: t, body: body)
+	end 'cast'
+
+	function scalarDrawn(mutates self, t NarrowTarget) returns NarrowValue
+		return narrowDrawn(self.rng, kind: t.part.scalarType())
+	end 'scalarDrawn'
+
+	// given draws a value for a step that passes a part to a helper, which the part holds afterwards.
+	function given(mutates self, mutates h NarrowHolding, way NarrowWay, helper NarrowHelper) returns NarrowGiven
+		let t = self.target(h, way: way)
+		let kind = t.part.scalarType()
+		let called = self.helper(helper, kind: kind)
+		let value = self.scalarDrawn(t)
+		h.set(t.row, leaf: t.leaf, held: NarrowHeld.number(value))
+		return NarrowGiven.make(t, helper: called, value: kind.written(value))
+	end 'given'
+
+	function lent(mutates self, mutates h NarrowHolding)
+		let g = self.given(h, way: NarrowWay.lent, helper: NarrowHelper.lent)
+		let fails = kwTrue.clone() if self.rng.chance(narrowThrowsPercent) else kwFalse.clone()
+		let n = self.number()
+		self.place(h, t: g.target, body: block("{kwTry} {g.helper}({g.target.place}, v: {g.value}, fails: {fails}) {kwOtherwise} 'k{n}'", label: "k{n}", body: [printedText("late")]))
+	end 'lent'
+
+	function awaited(mutates self, mutates h NarrowHolding)
+		let g = self.given(h, way: NarrowWay.awaited, helper: NarrowHelper.late)
+		self.place(h, t: g.target, body: ["{kwAwait} {kwAsync} {g.helper}({g.target.place}, v: {g.value})"])
+	end 'awaited'
+
+	// closed has a closure write the part: an element of an array of numbers by its array and index.
+	function closed(mutates self, mutates h NarrowHolding)
+		let g = self.given(h, way: NarrowWay.closed, helper: NarrowHelper.setAt if h.isNumberArray() else NarrowHelper.put)
+		let arguments = "{h.name}, at: narrowAt({g.target.row}), v: {g.value}" if h.isNumberArray() else "{g.target.place}, v: {g.value}"
+		let statement = "narrowRun({kwFunction}() {kwGives} {g.helper}({arguments}))"
+		if h.isNumberArray() 'scalar'
+			h.lines.push(statement)
+			return
+		end 'scalar'
+		self.place(h, t: g.target, body: [statement])
+	end 'closed'
+
+	function stepped(mutates self, mutates h NarrowHolding)
+		let t = self.target(h, way: NarrowWay.stepped)
+		let kind = t.part.scalarType()
+		let next = self.helper(NarrowHelper.stepped, kind: kind)
+		let turns = self.rng.atLeast(1, extra: narrowTurnsMost)
+		var value = narrowHeldAt(h.rowAt(t.row), at: t.leaf).value()
+		for _ in 0 upto turns 'turns'
+			value = kind.stepped(value)
+		end 'turns'
+		h.set(t.row, leaf: t.leaf, held: NarrowHeld.number(value))
+		let n = self.number()
+		self.place(h, t: t, body: labelled("{kwFor} k{n} {kwIn} 0 {kwUpto} {turns}", label: "s{n}", body: ["{next}({t.place})"]))
+	end 'stepped'
+
+	// reckoned reads two numbers, of two signs where the holder has both, into a sum of a word and into comparisons.
+	function reckoned(mutates self, mutates h NarrowHolding)
+		let t = self.target(h, way: NarrowWay.reckoned)
+		let taken = self.takenLeaves(NarrowWay.reckoned, h: h)
+		let signed = t.part.scalarType().lowest() < 0
+		var others = project.CountList.create(0)
+		for leaf in taken 'taken'
+			if (h.leafAt(leaf).part.scalarType().lowest() < 0) != signed then others.push(leaf)
+		end 'taken'
+		if others.count() == 0 then others = taken.clone()
+		let other = try others.get(self.rng.pick(others.count())) otherwise panic("fuzz: a leaf past the last")
+		let otherRow = self.pickedRow(h) if h.isNumberArray() else t.row
+		let otherRead = t.reach.read(h, row: otherRow, leaf: other)
+		let left = narrowHeldAt(h.rowAt(t.row), at: t.leaf).value()
+		let right = narrowHeldAt(h.rowAt(otherRow), at: other).value()
+		let sum = try left + right otherwise panic("fuzz: a sum of narrow numbers past a word")
+		let n = self.number()
+		let a = "a{n}"
+		let b = "b{n}"
+		var body = ["{kwLet} {a} = {t.read}", "{kwLet} {b} = {otherRead}"] as StringList
+		let wanted = "{sum} {left < right} {left >= right} {left == right}"
+		let shown = "{braced("({a} {kwAs} NarrowWhole) + ({b} {kwAs} NarrowWhole)")} {braced("{a} < {b} + 0")} {braced("{a} >= {b} + 0")} {braced("{a} == {b} + 0")}"
+		body.append(heldToLine(wanted, shown: [printedText(shown)]))
+		self.place(h, t: t.unguarded(), body: body)
+	end 'reckoned'
+
+	// captured holds a copy of the part, or of the whole element, in a closure, writes the part and calls the closure.
+	function captured(mutates self, mutates h NarrowHolding)
+		let t = self.target(h, way: NarrowWay.captured)
+		let before = self.shownHeld(t.part, held: narrowHeldAt(h.rowAt(t.row), at: t.leaf))
+		let n = self.number()
+		var body = StringList.create(0)
+		var captured = "k{n}"
+		if h.holder != NarrowHolder.payload and not h.element.isScalar() and self.rng.chance(narrowWholeCapturePercent) 'whole'
+			body.push("{kwLet} c{n} = {t.reach.element(h, row: t.row)}.clone()")
+			captured = "c{n}{h.leafAt(t.leaf).access}"
+		end 'whole' else 'part'
+			body.push("{kwLet} k{n} = {t.read}")
+		end 'part'
+		body.push("{kwLet} say{n} = {kwFunction}() {kwReturns} String {kwGives} \"{braced(captured)}\"")
+		let held = NarrowHeld.number(self.scalarDrawn(t))
+		body.push(self.assignedAt(h, t: t, held: held))
+		body.append(heldToLine(before, shown: [printedText(braced("say{n}()"))]))
+		self.place(h, t: t.unguarded(), body: body)
+	end 'captured'
+
+	// started gives a coroutine numbers of the holder, writes one of them before it awaits, and prints what the coroutine says.
+	function started(mutates self, mutates h NarrowHolding)
+		let t = self.target(h, way: NarrowWay.started)
+		let taken = self.takenLeaves(NarrowWay.started, h: h)
+		let count = self.rng.atLeast(narrowArgumentsLeast, extra: narrowArgumentsExtra)
+		var parameters = StringList.create(0)
+		var arguments = StringList.create(0)
+		var shown = StringList.create(0)
+		var wanted = StringList.create(0)
+		for i in 0 upto count 'arguments'
+			var leaf = t.leaf
+			var row = t.row
+			if i > 0 'other'
+				leaf = try taken.get(self.rng.pick(taken.count())) otherwise panic("fuzz: a leaf past the last")
+				if h.isNumberArray() then row = self.pickedRow(h)
+			end 'other'
+			let read = t.reach.read(h, row: row, leaf: leaf)
+			let part = h.leafAt(leaf).part.clone()
+			parameters.push("a{i} {self.typeNamed(part.scalarType())}")
+			arguments.push(read.clone() if i == 0 else "a{i}: {read}")
+			shown.push(braced("a{i}"))
+			wanted.push(self.shownHeld(part, held: narrowHeldAt(h.rowAt(row), at: leaf)))
+		end 'arguments'
+		let n = self.number()
+		let seen = "narrowSeen{n}"
+		self.declareFunction("{kwFunction} {seen}({parameters.joined(separator: ", ")}) {kwReturns} String", name: seen, body: ["Scheduler.yield()", "{kwReturn} \"{shown.joined(separator: " ")}\""])
+		var body = ["{kwLet} p{n} = {kwAsync} {seen}({arguments.joined(separator: ", ")})"] as StringList
+		let held = NarrowHeld.number(self.scalarDrawn(t))
+		body.push(self.assignedAt(h, t: t, held: held))
+		body.append(heldToLine(wanted.joined(separator: " "), shown: [printedText(braced("{kwAwait} p{n}"))]))
+		self.place(h, t: t.unguarded(), body: body)
+	end 'started'
+
+	function matched(mutates self, mutates h NarrowHolding)
+		let t = self.target(h, way: NarrowWay.matched)
+		let kind = t.part.scalarType()
+		let put = self.helper(NarrowHelper.put, kind: kind)
+		let value = self.scalarDrawn(t)
+		if not narrowIsAbsent(narrowHeldAt(h.rowAt(t.row), at: t.leaf)) then h.set(t.row, leaf: t.leaf, held: NarrowHeld.present(value))
+		let label = "m{self.number()}"
+		self.place(h, t: t, body: block("{kwMatch} {t.place} '{label}'", label: label, body: ["some({kwMutates} v) {kwThen} {put}(v, v: {kind.written(value)})", "none {kwThen} {printedText("none")}"]))
+	end 'matched'
+
+	// replaced gives the whole of an element new values, or a record within it, or a union another case.
+	function replaced(mutates self, mutates h NarrowHolding)
+		if h.holder == NarrowHolder.payload 'payload'
+			if self.rng.chance(narrowEmptiedPercent) 'emptied'
+				h.lines.push("{h.name} = NarrowCarry{h.name}.empty")
+				h.lines.append(heldToLine("empty", shown: [printedText(braced("narrowCarried{h.name}({h.name})"))]))
+			end 'emptied'
+			try h.rows.set(0, value: self.drawnRow(h.leaves)) otherwise panic("fuzz: an element past the last")
+			h.lines.push("{h.name} = {self.carried(h)}")
+			return
+		end 'payload'
+		let t = self.target(h, way: NarrowWay.replaced)
+		let row = self.drawnRow(h.leaves)
+		let within = self.recordsWithin(h.element.shape(), prefix: h.element.within())
+		let whole = t.unguarded()
+		let element = t.reach.element(h, row: t.row)
+		if within.count() > 0 and self.rng.chance(narrowInnerPercent) 'inner'
+			self.replaceWithin(h, t: whole, element: element, access: (try within.get(self.rng.pick(within.count())) otherwise panic("fuzz: a record past the last")).clone(), row: row)
+			return
+		end 'inner'
+		let literal = self.literalOf(h.element, row: row)
+		try h.rows.set(t.row, value: row) otherwise panic("fuzz: an element past the last")
+		if not t.reach.writesByName() 'through'
+			self.place(h, t: whole, body: ["x = {literal}"])
+		end 'through' else if h.holder.isArray() 'array'
+			h.lines.push("{kwTry} {h.name}.set(narrowAt({t.row}), value: {literal}) {kwOtherwise} panic(\"narrow\")")
+		end 'array' else 'one'
+			h.lines.push("{h.name} = {literal}")
+		end 'one'
+	end 'replaced'
+
+	// recordsWithin are the paths of the records that a record of the shape holds, each after prefix.
+	function recordsWithin(mutates self, shape NarrowShape, prefix String) returns StringList
+		var found = StringList.create(0)
+		let at = self.recordOf(shape)
+		for (i, part) in self.recordAt(at).parts.enumerated() 'parts'
+			if part.form() == NarrowForm.record then found.push("{prefix}.f{i}")
+		end 'parts'
+		return found
+	end 'recordsWithin'
+
+	// replaceWithin replaces the record at access in the element with one of the values that row holds there.
+	function replaceWithin(mutates self, mutates h NarrowHolding, t NarrowTarget, element String, access String, row NarrowHelds)
+		var first = 0 as Count
+		var found = false
+		var values = NarrowHelds.create(0)
+		for (i, leaf) in h.leaves.enumerated() 'leaves'
+			if not leaf.access.startsWith("{access}.") then continue 'leaves'
+			if not found then first = i as Count
+			found = true
+			values.push(narrowHeldAt(row, at: i as Count).clone())
+		end 'leaves'
+		for (i, held) in values.enumerated() 'values'
+			h.set(t.row, leaf: try first + i as Count otherwise panic("fuzz: a leaf past memory"), held: held.clone())
+		end 'values'
+		var at = 0 as Count
+		let literal = self.recordLiteral(self.shapeAt(h.element, access: access), row: values, at: at)
+		self.place(h, t: t, body: ["{element}{access} = {literal}"])
+	end 'replaceWithin'
+
+	// shapeAt is which record the field at access of the element's record is.
+	function shapeAt(mutates self, element NarrowElement, access String) returns NarrowShape
+		let at = self.recordOf(element.shape())
+		for (i, part) in self.recordAt(at).parts.enumerated() 'parts'
+			if "{element.within()}.f{i}" == access then return part.shape()
+		end 'parts'
+		panic("fuzz: no record at {access}")
+	end 'shapeAt'
+
+	function copied(mutates self, mutates h NarrowHolding)
+		var copy = NarrowCopy.cloned
+		if h.holder.isArray() 'array'
+			copy = try NarrowCopy.allCases.get(self.rng.pick(NarrowCopy.allCases.count())) otherwise panic("fuzz: a copy past the last")
+			if copy == NarrowCopy.sorted and not (h.element.isScalar() and h.leafAt(0).part.isInteger()) then copy = NarrowCopy.swapped
+		end 'array'
+		if not self.drawnCopies.contains(copy) then self.drawnCopies.push(copy)
+		let n = self.number()
+		let i = self.pickedRow(h)
+		let j = self.pickedRow(h)
+		match copy 'copy'
+			cloned then self.writeCopy(h, number: n)
+			swapped then self.swapElements(h, i: i, j: j)
+			moved then self.moveElement(h, from: i, to: j, number: n)
+			duplicated then self.duplicateElement(h, of: j, over: i, number: n)
+			sorted then self.sortElements(h)
+			appended then self.appendElement(h)
+		end 'copy'
+	end 'copied'
+
+	function swapElements(mutates h NarrowHolding, i Count, j Count)
+		h.rows.swap(i, j: j)
+		h.lines.push("{h.name}.swap({i}, j: {j})")
+	end 'swapElements'
+
+	function moveElement(mutates h NarrowHolding, from Count, to Count, number Count)
+		let row = h.rowAt(from).clone()
+		_ = try h.rows.remove(from) otherwise panic("fuzz: an element past the last")
+		h.rows.insert(to, value: row)
+		h.lines.push("{kwLet} m{number} = {kwTry} {h.name}.remove(narrowAt({from})) {kwOtherwise} panic(\"narrow\")")
+		h.lines.push("{h.name}.insert({to}, value: m{number})")
+	end 'moveElement'
+
+	function duplicateElement(mutates h NarrowHolding, of Count, over Count, number Count)
+		let row = h.rowAt(of).clone()
+		try h.rows.set(over, value: row) otherwise panic("fuzz: an element past the last")
+		let cloned = "" if h.element.isScalar() else ".clone()"
+		h.lines.push("{kwLet} d{number} = {h.elementRead(of)}{cloned}")
+		h.lines.push("{kwTry} {h.name}.set(narrowAt({over}), value: d{number}) {kwOtherwise} panic(\"narrow\")")
+	end 'duplicateElement'
+
+	function sortElements(mutates h NarrowHolding)
+		var values = NarrowValues.create(0)
+		for row in h.rows 'rows'
+			values.push(narrowHeldAt(row, at: 0).value())
+		end 'rows'
+		values.sort()
+		for (at, value) in values.enumerated() 'values'
+			h.set(at as Count, leaf: 0, held: NarrowHeld.number(value))
+		end 'values'
+		h.lines.push("{h.name}.sort()")
+	end 'sortElements'
+
+	function appendElement(mutates self, mutates h NarrowHolding)
+		let row = self.drawnRow(h.leaves)
+		h.lines.push("{h.name}.push({self.literalOf(h.element, row: row)})")
+		h.rows.push(row)
+	end 'appendElement'
+
+	// writeCopy writes a part of a clone of the holder, which leaves the holder as it was.
+	function writeCopy(mutates self, mutates h NarrowHolding, number Count)
+		let t = self.target(h, way: NarrowWay.copied)
+		let copy = "c{number}"
+		h.lines.push("{kwVar} {copy} = {h.name}.clone()")
+		let before = h.rowAt(t.row).clone()
+		let part = t.part.clone()
+		if part.form() == NarrowForm.listed 'items'
+			let kind = part.scalarType()
+			let value = narrowDrawn(self.rng, kind: kind)
+			self.pushed(h, row: t.row, leaf: t.leaf, value: value)
+			let element = "(try {copy}.get(narrowAt({t.row})) otherwise panic(\"narrow\"))" if h.holder.isArray() else copy.clone()
+			h.lines.push("{element}{h.leafAt(t.leaf).access}.push({kind.written(value)})")
+		end 'items' else 'leaf'
+			let held = self.drawnHeld(part)
+			let value = self.written(part, held: held)
+			h.set(t.row, leaf: t.leaf, held: held.clone())
+			h.lines.push(self.assigned(h, row: t.row, leaf: t.leaf, root: copy, value: value))
+		end 'leaf'
+		let shown = self.shownOf(h, name: copy)
+		h.lines.append(heldToLine(self.shownRows(h.leaves, rows: h.rows), shown: [printedText(braced(shown))]))
+		try h.rows.set(t.row, value: before) otherwise panic("fuzz: an element past the last")
+	end 'writeCopy'
+
+	// looped lends each element of an array in a loop, which steps a number of it and may write another by its name.
+	function looped(mutates self, mutates h NarrowHolding, way NarrowWay)
+		let taken = self.takenLeaves(way, h: h)
+		let leaf = try taken.get(self.rng.pick(taken.count())) otherwise panic("fuzz: a leaf past the last")
+		let kind = h.leafAt(leaf).part.scalarType()
+		let next = self.helper(NarrowHelper.stepped, kind: kind)
+		var body = ["{next}(x{h.leafAt(leaf).access})"] as StringList
+		let other = try taken.get(self.rng.pick(taken.count())) otherwise panic("fuzz: a leaf past the last")
+		var assigns = false
+		var value = 0 as NarrowValue
+		if other != leaf and self.rng.chance(narrowSecondWritePercent) 'assigns'
+			let part = h.leafAt(other).part.scalarType()
+			value = narrowDrawn(self.rng, kind: part)
+			assigns = true
+			body.push("x{h.leafAt(other).access} = {part.written(value)}")
+		end 'assigns'
+		for row in 0 upto h.rows.count() 'rows'
+			h.set(row, leaf: leaf, held: NarrowHeld.number(kind.stepped(narrowHeldAt(h.rowAt(row), at: leaf).value())))
+			if assigns then h.set(row, leaf: other, held: NarrowHeld.number(value))
+		end 'rows'
+		let n = self.number()
+		let header = "{kwFor} {kwMutates} x {kwIn} {h.name}" if way == NarrowWay.walked else "{kwParallel} x {kwIn} {h.name}"
+		h.lines.append(labelled(header, label: "w{n}", body: body))
+	end 'looped'
+
+	// Program
+	function holding(mutates self, holder NarrowHolder, consumes element NarrowElement)
+		var h = self.held(holder, element: element)
+		self.check(h)
+		for _ in 0 upto self.rng.atLeast(narrowStepsLeast, extra: narrowStepsExtra) 'steps'
+			self.step(h)
+		end 'steps'
+		self.finished(h)
+	end 'holding'
+
+	// constantArray holds a constant array of the element: its clone is written in place first, and then as any holder is.
+	function constantArray(mutates self, consumes element NarrowElement)
+		var h = self.held(NarrowHolder.table, element: element)
+		self.check(h)
+		let writes = [NarrowWay.named, NarrowWay.lent, NarrowWay.stepped]
+		self.stepBy(h, way: try writes.get(self.rng.pick(writes.count())) otherwise panic("fuzz: a way past the last"))
+		for _ in 1 upto narrowConstantSteps 'steps'
+			self.step(h)
+		end 'steps'
+		self.finished(h)
+	end 'constantArray'
+
+	function finished(mutates self, h NarrowHolding)
+		let name = "narrowHolder{h.name}"
+		self.declareFunction("{kwFunction} {name}()", name: name, body: h.lines.clone())
+		self.runs.push("{name}()")
+	end 'finished'
+
+	function scalarElement(mutates self) returns NarrowElement
+		return NarrowElement.scalar(self.drawnType(NarrowUse.any))
+	end 'scalarElement'
+
+	function numberElement(mutates self, width NarrowWidth) returns NarrowElement
+		return NarrowElement.scalar(self.drawnType(NarrowUse.ofWidth(width)))
+	end 'numberElement'
+
+	// defaulted starts a coroutine that takes a record of the shape as a lazy default, and prints what it gives back: the
+	// record, or its text.
+	function defaulted(mutates self, shape NarrowShape)
+		self.drawnDefaults.push(shape)
+		let leaves = self.leavesOf(NarrowElement.record(shape))
+		let row = self.drawnRow(leaves)
+		let n = self.number()
+		let taker = "narrowDefaulted{n}"
+		let value = self.wholeLiteral(shape, row: row, from: 0)
+		let whole = self.rng.chance(narrowWholeDefaultPercent)
+		let returned = shape.typeName() if whole else "String"
+		let given = "d.clone()" if whole else "d.shown()"
+		self.declareFunction("{kwFunction} {taker}({kwLazy} d {shape.typeName()} = {value}) {kwReturns} {returned}", name: taker, body: ["{kwReturn} {given}"])
+		let shown = "e{n}.shown()" if whole else "e{n}"
+		let runner = "narrowDefault{n}"
+		var body = ["{kwLet} e{n} = {kwAwait} {kwAsync} {taker}()"] as StringList
+		body.append(heldToLine(self.shownRow(leaves, row: row), shown: [printedText(braced(shown))]))
+		self.declareFunction("{kwFunction} {runner}()", name: runner, body: body)
+		self.runs.push("{runner}()")
+	end 'defaulted'
+
+	function tupleElement(mutates self, shape NarrowShape) returns NarrowElement
+		return NarrowElement.tuple(self.drawnType(NarrowUse.any), shape: shape, last: self.drawnType(NarrowUse.any))
+	end 'tupleElement'
+
+	// draw makes the holders of the program, each shape of a record held no more than once but in the constant arrays.
+	function draw(mutates self)
+		for at in self.rng.shuffled(NarrowWay.allCases.count()) 'ways'
+			self.ways.push(try NarrowWay.allCases.get(at) otherwise panic("fuzz: a way past the last"))
+		end 'ways'
+		var shapes = NarrowShapes.create(0)
+		for at in self.rng.shuffled(NarrowShape.allCases.count()) 'shapes'
+			shapes.push(try NarrowShape.allCases.get(at) otherwise panic("fuzz: a shape past the last"))
+		end 'shapes'
+		let manyFrom = narrowSingles
+		let tupledAt = manyFrom + narrowSeveral
+		for (i, shape) in shapes.enumerated() 'records'
+			let record = NarrowElement.record(shape)
+			if i < manyFrom 'single'
+				self.holding(NarrowHolder.single, element: record)
+			end 'single' else if i < tupledAt 'several'
+				self.holding(NarrowHolder.several, element: record)
+			end 'several' else if i == tupledAt 'tupled'
+				self.holding(NarrowHolder.tupled, element: self.tupleElement(shape))
+			end 'tupled' else if i == tupledAt + 1 'tuples'
+				self.holding(NarrowHolder.tuples, element: self.tupleElement(NarrowShape.nesting if self.rng.chance(narrowNestingPercent) else shape))
+			end 'tuples' else if i == tupledAt + 2 'constant'
+				self.holding(NarrowHolder.constant, element: record)
+			end 'constant' else if i == tupledAt + 3 'table'
+				self.holding(NarrowHolder.table, element: record)
+			end 'table'
+		end 'records'
+		for _ in 0 upto narrowNumberArrays 'scalars'
+			self.holding(NarrowHolder.scalars, element: self.scalarElement())
+		end 'scalars'
+		self.holding(NarrowHolder.payload, element: self.scalarElement())
+		self.constantArray(self.numberElement(NarrowWidth.one))
+		self.constantArray(self.numberElement(NarrowWidth.two))
+		self.constantArray(self.numberElement(NarrowWidth.four))
+		self.constantArray(self.numberElement(NarrowWidth.eight) if self.rng.chance(narrowEightNumberPercent) else NarrowElement.record(NarrowShape.eight))
+		self.constantArray(NarrowElement.record(NarrowShape.twelve))
+		self.constantArray(NarrowElement.record(NarrowShape.sixteen))
+		if self.rng.chance(narrowDefaultedPercent) 'defaults'
+			let wider = [NarrowShape.twelve, NarrowShape.sixteen, NarrowShape.mixed, NarrowShape.nesting]
+			self.defaulted(NarrowShape.eight)
+			self.defaulted(try wider.get(self.rng.pick(wider.count())) otherwise panic("fuzz: a shape past the last"))
+		end 'defaults'
+	end 'draw'
+
+	function program(mutates self) returns String
+		var out = StringList.create(0)
+		for kind in NarrowType.allCases 'types'
+			if kind == NarrowType.flag then continue 'types'
+			out.push("{kwTypealias} {kind.typeName()} = int({kind.lowest()} {kwTo} {kind.highest()})")
+			out.push("")
+		end 'types'
+		out.append(["{kwTypealias} NarrowWhole = int(i64.min {kwTo} i64.max)", "", "{kwTypealias} NarrowTexts = Array {kwWith} String", "", "{kwTypealias} NarrowDoes = {kwFunction}() {kwMutates} {kwCaptures}", ""])
+		out.append(block("{kwEnum} NarrowFault {kwImplements} Error", label: "NarrowFault", body: ["late"]))
+		out.push("")
+		// Each is a function, so that the checker knows nothing of what it gives.
+		out.append(block("{kwFunction} narrowAt(n ElementIndex) {kwReturns} ElementIndex", label: "narrowAt", body: ["{kwReturn} n"]))
+		out.push("")
+		out.append(block("{kwFunction} narrowWhole(v NarrowWhole) {kwReturns} NarrowWhole", label: "narrowWhole", body: ["{kwReturn} v"]))
+		out.push("")
+		out.append(block("{kwFunction} narrowRun({kwMutates} does NarrowDoes)", label: "narrowRun", body: ["does()"]))
+		out.push("")
+		// A record's declaration may declare a type that its fields name, so it is written before the declarations are taken.
+		var recordLines = StringList.create(0)
+		for i in 0 upto self.records.count() 'records'
+			recordLines.append(self.recordDeclared(i))
+		end 'records'
+		out.append(self.declarations.clone())
+		out.append(recordLines)
+		out.append(self.functions.clone())
+		out.append(block("{kwFunction} main() {kwReturns} ExitCode", label: "main", body: joined(self.runs, after: ["{kwReturn} 0"])))
+		return "{out.joined(separator: "\n")}\n"
+	end 'program'
+
+	function fieldTypeName(mutates self, part NarrowPart) returns String
+		return match part 'part'
+			number(kind) gives self.typeNamed(kind)
+			text gives "String"
+			listed(kind) gives self.arrayOfType(kind)
+			maybe(kind) gives self.maybeName(kind)
+			record(inner) gives inner.typeName()
+		end 'part'
+	end 'fieldTypeName'
+
+	// recordDeclared is the declaration of the record type that stands at at, with its constants.
+	function recordDeclared(mutates self, at Count) returns StringList
+		let shape = self.recordAt(at).shape
+		let parts = self.recordAt(at).parts.clone()
+		let name = shape.typeName()
+		var members = StringList.create(0)
+		var parameters = StringList.create(0)
+		var stored = StringList.create(0)
+		var shown = StringList.create(0)
+		for (i, part) in parts.enumerated() 'parts'
+			var show = "f{i}"
+			if part.form() == NarrowForm.listed then show = "f{i}.joined(separator: \".\")"
+			if part.form() == NarrowForm.maybe then show = "narrowMaybeShown_{part.scalarType().name}(f{i})"
+			if part.form() == NarrowForm.record then show = "f{i}.shown()"
+			let of = self.fieldTypeName(part)
+			members.push("{kwExport} {kwVar} f{i} {kwAs} {of}")
+			parameters.push("{"" if part.isScalar() else "{kwConsumes} "}f{i} {of}")
+			stored.push("f{i}: f{i}")
+			shown.push(braced(show))
+		end 'parts'
+		members.push("")
+		members.append(block("{kwStatic} {kwFunction} make({parameters.joined(separator: ", ")}) {kwReturns} {name}", label: "make", body: ["{kwReturn} {name}{openBrace}{stored.joined(separator: ", ")}{closeBrace}"]))
+		members.push("")
+		members.push("{kwStatic} {kwLet} CONST = {self.constantLiteral(shape, row: self.recordAt(at).constant.clone())}")
+		for tableLine in self.recordAt(at).tables 'tables'
+			members.push("")
+			members.push(tableLine.clone())
+		end 'tables'
+		members.push("")
+		members.append(block("{kwFunction} shown() {kwReturns} String", label: "shown", body: ["{kwReturn} \"{shown.joined(separator: " ")}\""]))
+		var out = block("{kwType} {name}", label: name, body: members)
+		out.push("")
+		return out
+	end 'recordDeclared'
+end 'NarrowGen'
+
+function narrowIsAbsent(held NarrowHeld) returns bool
+	return match held 'held'
+		number(_) gives false
+		text(_) gives false
+		items(_) gives false
+		absent gives true
+		present(_) gives false
+	end 'held'
+end 'narrowIsAbsent'
+
+// carryBindings are the names of the payload of a holder's union, and of what a match binds of it.
+function carryBindings() returns StringList
+	return ["a", "b", "c"]
+end 'carryBindings'
+
+function carryBinding(leaf Count) returns String
+	let bindings = carryBindings()
+	return (try bindings.get(leaf) otherwise panic("fuzz: a payload past the last")).clone()
+end 'carryBinding'
+
+// drawnNarrow is the program of narrow numbers of a seed as it was drawn, on the seeds that take one.
+function drawnNarrow(seed Count) returns NarrowGen throws Miss
+	var g = NarrowGen.new(seed)
+	if g.rng.pick(narrowSeedsIn) != 0 then throw Miss.notFound
+	g.draw()
+	return g
+end 'drawnNarrow'
+
+// generateNarrow is the program of narrow numbers of a seed, on the seeds that take one.
+export function generateNarrow(seed Count) returns GeneratedProgram throws Miss
+	var g = try drawnNarrow(seed)
+	return GeneratedProgram.oneFile(g.program())
+end 'generateNarrow'

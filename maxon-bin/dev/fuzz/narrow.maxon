@@ -1,0 +1,428 @@
+// The numbers of the program of narrow numbers (narrowsteps.maxon): the integer types whose values take one, two, four or eight
+// bytes, and bool, the records, tuples and arrays that lay them beside each other, and the helpers that change one where it
+// lies. The values are those at which a width or a sign changes.
+
+typealias NarrowValue = int(i64.min to i64.max)
+
+typealias NarrowValues = Array with NarrowValue
+
+// narrowBorders are the numbers at which a value needs another width or sign than the one below it.
+function narrowBorders() returns NarrowValues
+	return [-32769, -32768, -129, -128, -1, 0, 1, 127, 128, 254, 255, 256, 32767, 32768, 65535, 65536, 2147483647, 2147483648, 4294967295]
+end 'narrowBorders'
+
+// narrowEndPercent is how often a value drawn is an end of its range, and narrowLowEndPercent how often that end is the lower.
+let narrowEndPercent = 50 as Count
+
+let narrowLowEndPercent = 50 as Count
+
+// narrowFarPast is a number past every range.
+
+let narrowFarPast = 8589934592 as NarrowValue
+
+// NarrowWidth is how many bytes a value of a type takes where it lies beside others.
+enum NarrowWidth
+	one
+	two
+	four
+	eight
+end 'NarrowWidth'
+
+// NarrowType is a type of a number: each range lies at a border of a width or of a sign, and one byte of spare leaves a value
+// that no number has.
+enum NarrowType
+	byte
+	spare
+	tiny
+	over
+	short
+	low
+	minus
+	past
+	word
+	negative
+	wide
+	flag
+
+	function typeName() returns String
+		return match self 'type'
+			byte gives "NarrowByte"
+			spare gives "NarrowSpare"
+			tiny gives "NarrowTiny"
+			over gives "NarrowOver"
+			short gives "NarrowShort"
+			low gives "NarrowLow"
+			minus gives "NarrowMinus"
+			past gives "NarrowPast"
+			word gives "NarrowWord32"
+			negative gives "NarrowNegative"
+			wide gives "NarrowWide"
+			flag gives "bool"
+		end 'type'
+	end 'typeName'
+
+	function lowest() returns NarrowValue
+		return match self 'type'
+			byte or
+			spare or
+			over or
+			short or
+			past or
+			word or
+			flag gives 0
+			tiny gives -128
+			low gives -129
+			minus or
+			wide gives -1
+			negative gives -32769
+		end 'type'
+	end 'lowest'
+
+	function highest() returns NarrowValue
+		return match self 'type'
+			byte or
+			minus gives 255
+			spare gives 254
+			tiny or
+			low gives 127
+			over gives 256
+			short gives 65535
+			past gives 65536
+			word or
+			wide gives 4294967295
+			negative gives 0
+			flag gives 1
+		end 'type'
+	end 'highest'
+
+	function width() returns NarrowWidth
+		return match self 'type'
+			byte or
+			spare or
+			tiny or
+			flag gives NarrowWidth.one
+			over or
+			short or
+			low or
+			minus gives NarrowWidth.two
+			past or
+			word or
+			negative gives NarrowWidth.four
+			wide gives NarrowWidth.eight
+		end 'type'
+	end 'width'
+
+	function holds(value NarrowValue) returns bool
+		return value >= self.lowest() and value <= self.highest()
+	end 'holds'
+
+	// written is a value as the program writes it and as it prints it.
+	function written(value NarrowValue) returns String
+		if self != NarrowType.flag then return "{value}"
+		if value == 0 then return kwFalse.clone()
+		return kwTrue.clone()
+	end 'written'
+
+	// stepped is what the helper NarrowHelper.stepped makes of value.
+	function stepped(value NarrowValue) returns NarrowValue
+		if value == self.highest() then return self.lowest()
+		return try value + 1 otherwise panic("fuzz: a number of a narrow type past a word")
+	end 'stepped'
+end 'NarrowType'
+
+typealias NarrowTypes = Array with NarrowType
+
+// NarrowUse is which types a draw takes: a bool is no number.
+union NarrowUse
+	any
+	number
+	ofWidth(width NarrowWidth)
+
+	function takes(kind NarrowType) returns bool
+		return match self 'use'
+			any gives true
+			number gives kind != NarrowType.flag
+			ofWidth(width) gives kind.width() == width
+		end 'use'
+	end 'takes'
+end 'NarrowUse'
+
+function narrowType(mutates rng Rand, use NarrowUse) returns NarrowType
+	var types = NarrowTypes.create(0)
+	for kind in NarrowType.allCases 'types'
+		if use.takes(kind) then types.push(kind)
+	end 'types'
+	return try types.get(rng.pick(types.count())) otherwise panic("fuzz: a type past the last")
+end 'narrowType'
+
+// narrowPicked is one of values, which are not empty.
+function narrowPicked(mutates rng Rand, values NarrowValues) returns NarrowValue
+	return try values.get(rng.pick(values.count())) otherwise panic("fuzz: a value past the last")
+end 'narrowPicked'
+
+// narrowDrawn is a value of the type: an end of its range half of the time, and else a border that the range holds.
+function narrowDrawn(mutates rng Rand, kind NarrowType) returns NarrowValue
+	if rng.chance(narrowEndPercent) then return kind.lowest() if rng.chance(narrowLowEndPercent) else kind.highest()
+	var held = NarrowValues.create(0)
+	for border in narrowBorders() 'borders'
+		if kind.holds(border) then held.push(border)
+	end 'borders'
+	return narrowPicked(rng, values: held)
+end 'narrowDrawn'
+
+// narrowOutside is a number that the type does not hold, the nearest ones among them.
+function narrowOutside(mutates rng Rand, kind NarrowType) returns NarrowValue
+	let above = try kind.highest() + 1 otherwise panic("fuzz: a range that ends at the top of a word")
+	let below = try kind.lowest() - 1 otherwise panic("fuzz: a range that starts at the bottom of a word")
+	var outside = [above, below, narrowFarPast] as NarrowValues
+	for border in narrowBorders() 'borders'
+		if not kind.holds(border) then outside.push(border)
+	end 'borders'
+	return narrowPicked(rng, values: outside)
+end 'narrowOutside'
+
+// NarrowShape is what a record type lays beside each other. The first seven are records of one, three, six, six, eight, twelve and
+// sixteen bytes.
+enum NarrowShape
+	single
+	three
+	padded
+	shorts
+	eight
+	twelve
+	sixteen
+	mixed
+	texted
+	listed
+	optional
+	nesting
+
+	function typeName() returns String
+		return match self 'shape'
+			single gives "NarrowSingle"
+			three gives "NarrowThree"
+			padded gives "NarrowPadded"
+			shorts gives "NarrowShorts"
+			eight gives "NarrowEight"
+			twelve gives "NarrowTwelve"
+			sixteen gives "NarrowSixteen"
+			mixed gives "NarrowMixed"
+			texted gives "NarrowTexted"
+			listed gives "NarrowListed"
+			optional gives "NarrowOptional"
+			nesting gives "NarrowNesting"
+		end 'shape'
+	end 'typeName'
+end 'NarrowShape'
+
+typealias NarrowShapes = Array with NarrowShape
+
+// NarrowForm is which case of a NarrowPart one is.
+enum NarrowForm
+	number
+	text
+	listed
+	maybe
+	record
+end 'NarrowForm'
+
+// NarrowPart is what one field of a record holds. A leaf of a value is every part but a record, whose fields are its leaves.
+union NarrowPart
+	number(type NarrowType)
+	text
+	listed(type NarrowType)
+	maybe(type NarrowType)
+	record(shape NarrowShape)
+
+	function form() returns NarrowForm
+		return match self 'part'
+			number(_) gives NarrowForm.number
+			text gives NarrowForm.text
+			listed(_) gives NarrowForm.listed
+			maybe(_) gives NarrowForm.maybe
+			record(_) gives NarrowForm.record
+		end 'part'
+	end 'form'
+
+	// isScalar is whether the part is a number or a bool, which a place lends, a closure copies and a coroutine is given.
+	function isScalar() returns bool
+		return self.form() == NarrowForm.number
+	end 'isScalar'
+
+	// isInteger is whether it is a number that is added, compared and converted.
+	function isInteger() returns bool
+		return self.isScalar() and self.scalarType() != NarrowType.flag
+	end 'isInteger'
+
+	// scalarType is the type of a part that isScalar, or of what a union or an array of the part holds.
+	function scalarType() returns NarrowType
+		return match self 'part'
+			number(kind) gives kind
+			text panic("fuzz: a part with no type of a number")
+			listed(kind) gives kind
+			maybe(kind) gives kind
+			record(_) panic("fuzz: a part with no type of a number")
+		end 'part'
+	end 'scalarType'
+
+	function shape() returns NarrowShape
+		return match self 'part'
+			number(_) panic("fuzz: a part that is no record")
+			text panic("fuzz: a part that is no record")
+			listed(_) panic("fuzz: a part that is no record")
+			maybe(_) panic("fuzz: a part that is no record")
+			record(shape) gives shape
+		end 'part'
+	end 'shape'
+end 'NarrowPart'
+
+typealias NarrowParts = Array with NarrowPart
+
+// NarrowHeld is the value of a leaf.
+union NarrowHeld
+	number(value NarrowValue)
+	text(value String)
+	items(values NarrowValues)
+	absent
+	present(value NarrowValue)
+
+	function value() returns NarrowValue
+		return match self 'held'
+			number(value) gives value
+			text(_) panic("fuzz: a leaf with no number")
+			items(_) panic("fuzz: a leaf with no number")
+			absent panic("fuzz: a leaf with no number")
+			present(value) gives value
+		end 'held'
+	end 'value'
+
+	// values are what the array of a leaf holds.
+	function values() returns NarrowValues
+		return match self 'held'
+			number(_) panic("fuzz: a leaf with no array")
+			text(_) panic("fuzz: a leaf with no array")
+			items(values) gives values.clone()
+			absent panic("fuzz: a leaf with no array")
+			present(_) panic("fuzz: a leaf with no array")
+		end 'held'
+	end 'values'
+end 'NarrowHeld'
+
+// NarrowHelds are the values of the leaves of one value, and NarrowRows those of the elements of a holder.
+typealias NarrowHelds = Array with NarrowHeld
+
+typealias NarrowRows = Array with NarrowHelds
+
+function narrowHeldAt(values NarrowHelds, at Count) returns borrowed NarrowHeld
+	return try values.get(at) otherwise panic("fuzz: a leaf past the last")
+end 'narrowHeldAt'
+
+function narrowPut(mutates values NarrowHelds, at Count, consumes held NarrowHeld)
+	try values.set(at, value: held) otherwise panic("fuzz: a leaf past the last")
+end 'narrowPut'
+
+// NarrowLeaf is one value in a value of a type: the path that reads it there, and what it holds.
+type NarrowLeaf
+	var access as String
+	var part as NarrowPart
+
+	static function make(consumes access String, consumes part NarrowPart) returns NarrowLeaf
+		return NarrowLeaf{access: access, part: part}
+	end 'make'
+end 'NarrowLeaf'
+
+typealias NarrowLeaves = Array with NarrowLeaf
+
+// NarrowRecord is a record type of a program: its fields, the values of its constant's leaves and the constant arrays of it.
+type NarrowRecord
+	var shape as NarrowShape
+	var parts as NarrowParts
+	var constant as NarrowHelds
+	var tables as StringList
+
+	static function make(shape NarrowShape, consumes parts NarrowParts, consumes constant NarrowHelds) returns NarrowRecord
+		return NarrowRecord{shape: shape, parts: parts, constant: constant, tables: StringList.create(0)}
+	end 'make'
+end 'NarrowRecord'
+
+typealias NarrowRecords = Array with NarrowRecord
+
+// NarrowElement is the type of a value that a holder keeps: a number, a record, or a tuple of a record between two numbers.
+union NarrowElement
+	scalar(kind NarrowType)
+	record(shape NarrowShape)
+	tuple(first NarrowType, shape NarrowShape, last NarrowType)
+
+	function typeName() returns String
+		return match self 'element'
+			scalar(kind) gives kind.typeName()
+			record(shape) gives shape.typeName()
+			tuple(first, shape, last) gives "({first.typeName()}, {shape.typeName()}, {last.typeName()})"
+		end 'element'
+	end 'typeName'
+
+	function isScalar() returns bool
+		return match self 'element'
+			scalar(_) gives true
+			record(_) gives false
+			tuple(_, _, _) gives false
+		end 'element'
+	end 'isScalar'
+
+	// shape is that of the record that the element is, or that its tuple holds.
+	function shape() returns NarrowShape
+		return match self 'element'
+			scalar(_) panic("fuzz: a number holds no record")
+			record(shape) gives shape
+			tuple(_, shape, _) gives shape
+		end 'element'
+	end 'shape'
+
+	// within is the path from the element to that record.
+	function within() returns String
+		return match self 'element'
+			scalar(_) panic("fuzz: a number holds no record")
+			record(_) gives ""
+			tuple(_, _, _) gives ".1"
+		end 'element'
+	end 'within'
+end 'NarrowElement'
+
+// NarrowHelper is a function over the places of one type, which a program declares where it calls it.
+enum NarrowHelper
+	put
+	stepped
+	kept
+	lent
+	late
+	setAt
+
+	function calledOf(kind NarrowType) returns String
+		return "narrow{self.name}_{kind.name}"
+	end 'calledOf'
+
+	// declared is the function over the places of the type, whose arrays the program names rows.
+	function declared(kind NarrowType, rows String) returns StringList
+		let name = self.calledOf(kind)
+		let of = kind.typeName()
+		return match self 'helper'
+			put gives block("{kwFunction} {name}({kwMutates} x {of}, v {of})", label: name, body: ["x = v"])
+			stepped gives block("{kwFunction} {name}({kwMutates} x {of})", label: name, body: [narrowStepStatement(kind)])
+			kept gives block("{kwFunction} {name}({kwMutates} into {of}, from NarrowWhole)", label: name, body: narrowKeptBody(of))
+			lent gives block("{kwFunction} {name}({kwMutates} x {of}, v {of}, fails bool) {kwThrows} NarrowFault", label: name, body: ["x = v", "{kwIf} fails {kwThen} {kwThrow} NarrowFault.late"])
+			late gives block("{kwFunction} {name}({kwMutates} x {of}, v {of})", label: name, body: ["Scheduler.yield()", "x = v", "Scheduler.yield()"])
+			setAt gives block("{kwFunction} {name}({kwMutates} xs {rows}, at ElementIndex, v {of})", label: name, body: ["{kwTry} xs.set(at, value: v) {kwOtherwise} panic(\"narrow\")"])
+		end 'helper'
+	end 'declared'
+end 'NarrowHelper'
+
+// narrowStepStatement moves the number x to the next of its type, from the highest to the lowest, and turns a bool over.
+function narrowStepStatement(kind NarrowType) returns String
+	if kind == NarrowType.flag then return "x = {kwNot} x"
+	return "x = {kwTry} x + 1 {kwOtherwise} {kind.lowest()}"
+end 'narrowStepStatement'
+
+// narrowKeptBody converts from with a check, and leaves what into held where it fails.
+function narrowKeptBody(of String) returns StringList
+	return block("into = {kwTry} from {kwAs} {of} {kwOtherwise} 'out'", label: "out", body: [printedText("kept"), kwReturn.clone()])
+end 'narrowKeptBody'
