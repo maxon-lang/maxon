@@ -1,0 +1,251 @@
+// The gate's builds over a checkout whose seed is a stand-in that writes itself as C1, as maxon and as maxon-dev, and that edits
+// a source while a build that a test names runs.
+
+let sharedSource = "maxon-bin/a.maxon"
+
+let developmentSource = "maxon-bin/dev/runner.maxon"
+
+// The processors on which C1 builds the two programs side by side, and those on which it builds one after the other.
+let bothWays = [16 as WorkerCount, 1]
+
+let wholeChain = "c1 maxon maxon-dev"
+
+let bothPrograms = "maxon maxon-dev"
+
+type ChainTree
+	var dir as String
+	var builder as Builder
+	var programs as StandInPair
+	var seed as String
+
+	static function staged() returns ChainTree
+		let dir = twoProgramsCheckout()
+		let builder = localBuilder(dir)
+		let seed = compilerStagedIn(dir, release: pinnedRelease, target: hosts.target())
+		let compiler = try TestCompiler.path() otherwise panic("the test runs under no maxon test")
+		sys.remove(seed)
+		try buildStandIn(compiler.path, at: seed) otherwise (error) 'unbuilt'
+			panic("{error.text()}")
+		end 'unbuilt'
+		let maxon = try sys.absolute(dir, path: compilerPath()) otherwise panic("no path of maxon")
+		let development = try sys.absolute(dir, path: developmentCompilerPath()) otherwise panic("no path of maxon-dev")
+		return ChainTree{dir: dir, builder: builder, programs: StandInPair.make(maxon, development: development), seed: seed}
+	end 'staged'
+
+	// changes has the build of the output write the texts to the source, in their order, while it runs.
+	function changes(source String, during String, texts StringArray)
+		var edits = Edits.create(0)
+		for text in texts 'texts'
+			edits.push(Edit.make(during, path: source, text: text))
+		end 'texts'
+		try editsDuringBuilds(dir, edits: edits) otherwise panic("no edits")
+	end 'changes'
+
+	function settles()
+		sys.remove(FilePath.joinedSpelling(dir, name: editsFile))
+	end 'settles'
+
+	// gate has the gate's step build the compiler, and maxon-dev beside it or, where the processors are few, in a later step.
+	function gate(processors WorkerCount)
+		_ = try builder.buildCompiler(hosts.fixtureTargets(), developmentNeeded: true, processors: processors) otherwise (error) 'failed'
+			panic("{error.text()}")
+		end 'failed'
+		if processors < fewestProcessorsSideBySide then self.takeDevelopment()
+	end 'gate'
+
+	// build is `gate build --dev`.
+	function build()
+		try builder.build(hosts.fixtureTargets()) otherwise (error) 'failed'
+			panic("{error.text()}")
+		end 'failed'
+		self.takeDevelopment()
+	end 'build'
+
+	function takeDevelopment()
+		let refusal = developmentRefusal(builder, compiler: compilerPath())
+		if refusal != "" then panic("{refusal}")
+	end 'takeDevelopment'
+
+	// current are the programs that a stamp says are built through C1 from the sources as they are.
+	function current() returns String
+		let table = hosts.fixtureTargets()
+		var found = StringArray.create(0)
+		let compilerCurrent = try builder.isCurrent(table, producer: chainStampLine) otherwise panic("no verdict")
+		if compilerCurrent then found.push(compilerName.clone())
+		let stamped = try builder.developmentStamp(table, maker: DevelopmentMaker.keptC1) otherwise panic("no stamp of maxon-dev")
+		if stamp.stampHolds(dir, file: developmentStampPath(), stamp: stamped) then found.push(developmentName.clone())
+		return found.joined(separator: " ")
+	end 'current'
+
+	// built are the names of what the stand-ins have written since it was last asked, sorted.
+	function built() returns String
+		var names = StringArray.create(0)
+		for program in [named("c1"), keptC1Path(), compilerPath(), seed.clone()] 'programs'
+			let at = try sys.absolute(dir, path: program) otherwise panic("no path of {program}")
+			for start in try programs.startsOf(at) otherwise panic("no record of {program}") 'starts'
+				for word in start.split("\t") 'words'
+					let output = try word.cutPrefix("--output=") otherwise continue 'words'
+					if output == "" then continue 'words'
+					let name = try sys.baseName(output) otherwise panic("no name of {output}")
+					let stem = try name.cutSuffix(hosts.executableSuffix()) otherwise panic("{name} is no executable")
+					names.push(stem.clone())
+				end 'words'
+			end 'starts'
+			sys.remove("{at}{startsExtension}")
+		end 'programs'
+		names.sort()
+		return names.joined(separator: " ")
+	end 'built'
+
+	function requireCurrent(expected String, after String)
+		let found = self.current()
+		if found != expected then panic("after {after}, \"{found}\" is stamped as current, not \"{expected}\"")
+	end 'requireCurrent'
+
+	function requireBuilt(expected String, after String)
+		let found = self.built()
+		if found != expected then panic("{after} builds \"{found}\", not \"{expected}\"")
+	end 'requireBuilt'
+
+	// requireMended has the next build, during which nothing changes, build what expected names, after which both programs are
+	// current.
+	function requireMended(expected String, after String)
+		self.settles()
+		_ = self.built()
+		self.build()
+		self.requireBuilt(expected, after: "the build after {after}")
+		self.requireCurrent(bothPrograms, after: "the build after {after}")
+	end 'requireMended'
+
+	function remove()
+		sys.removeTree(dir)
+	end 'remove'
+end 'ChainTree'
+
+test 'where nothing changes, each program is built once and is current, and is not built again'
+	for processors in bothWays 'ways'
+		let tree = ChainTree.staged()
+		tree.gate(processors)
+		tree.requireBuilt(wholeChain, after: "the gate on {processors} processors")
+		tree.requireCurrent(bothPrograms, after: "the gate on {processors} processors")
+		tree.build()
+		tree.requireBuilt("", after: "a build of what is current")
+		tree.remove()
+	end 'ways'
+end 'where nothing changes, each program is built once and is current, and is not built again'
+
+test 'a source that changes while the seed builds C1 leaves neither program current, also where it is put back'
+	for processors in bothWays 'ways'
+		for texts in [["two"], ["two", "one"]] 'texts'
+			let tree = ChainTree.staged()
+			let what = "a change to {texts.joined(separator: ", then ")} during the seed's build, on {processors} processors"
+			tree.changes(sharedSource, during: named("c1"), texts: texts)
+			tree.gate(processors)
+			tree.requireCurrent("", after: what)
+			tree.requireMended(wholeChain, after: what)
+			tree.remove()
+		end 'texts'
+	end 'ways'
+end 'a source that changes while the seed builds C1 leaves neither program current, also where it is put back'
+
+test 'a C1 that is kept of other sources builds no maxon-dev, and one of the same sources is not built again'
+	let tree = ChainTree.staged()
+	tree.build()
+	_ = tree.built()
+	writeIn(tree.dir, path: developmentSource, text: "two")
+	tree.build()
+	tree.requireBuilt(developmentName, after: "a build with a C1 of these sources")
+	sys.remove(FilePath.joinedSpelling(tree.dir, name: keptC1Path()))
+	writeIn(tree.dir, path: developmentSource, text: "three")
+	tree.changes(sharedSource, during: named("c1"), texts: ["two"])
+	tree.build()
+	tree.requireCurrent("", after: "a change while the seed built the C1 to keep")
+	writeIn(tree.dir, path: sharedSource, text: "one")
+	tree.requireCurrent(compilerName, after: "the return of the sources")
+	tree.requireMended("c1 maxon-dev", after: "the return of the sources")
+	tree.remove()
+end 'a C1 that is kept of other sources builds no maxon-dev, and one of the same sources is not built again'
+
+test 'a source of both programs that changes while one is built leaves neither current, and not that one where it is put back'
+	for processors in bothWays 'ways'
+		for (name, output) in [(compilerName, compilerPath()), (developmentName, developmentCompilerPath())] 'outputs'
+			for texts in [["two"], ["two", "one"]] 'texts'
+				let tree = ChainTree.staged()
+				let what = "a change to {texts.joined(separator: ", then ")} during the build of {output}, on {processors} processors"
+				tree.changes(sharedSource, during: output, texts: texts)
+				tree.gate(processors)
+				let found = tree.current()
+				// Where the source is put back, the other program may have been made before the change or after it.
+				if found.split(" ").contains(name) or (texts.count() == 1 and found != "") then panic("after {what}, \"{found}\" is stamped as current")
+				tree.settles()
+				tree.build()
+				tree.requireCurrent(bothPrograms, after: "the build after {what}")
+				tree.remove()
+			end 'texts'
+		end 'outputs'
+	end 'ways'
+end 'a source of both programs that changes while one is built leaves neither current, and not that one where it is put back'
+
+test 'a source of maxon-dev alone that changes while that is built leaves maxon current, and only maxon-dev is built again'
+	for processors in bothWays 'ways'
+		let tree = ChainTree.staged()
+		let what = "a change during the build of maxon-dev, on {processors} processors"
+		tree.changes(developmentSource, during: developmentCompilerPath(), texts: ["two"])
+		tree.gate(processors)
+		tree.requireCurrent(compilerName, after: what)
+		tree.requireMended(developmentName, after: what)
+		tree.remove()
+	end 'ways'
+end 'a source of maxon-dev alone that changes while that is built leaves maxon current, and only maxon-dev is built again'
+
+// crossBuiltPath is the program of the name of a cross-build for this host.
+function crossBuiltPath(name String) returns String
+	return FilePath.joinedSpelling(FilePath.joinedSpelling(binDirectory, name: crossBuiltName), name: executableOf(name))
+end 'crossBuiltPath'
+
+// crossBuildRefusal is what a cross-build for this host fails with, empty where it passes.
+function crossBuildRefusal(tree ChainTree) returns String
+	try tree.builder.crossBuild(hosts.fixtureTargets(), target: hosts.target()) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	return ""
+end 'crossBuildRefusal'
+
+test 'a cross-build during which a source changes fails and stamps no pair, and the next one does'
+	for output in [compilerPath(), crossBuiltPath(compilerName), crossBuiltPath(developmentName)] 'outputs'
+		for texts in [["two"], ["two", "one"]] 'texts'
+			let tree = ChainTree.staged()
+			let what = "a change to {texts.joined(separator: ", then ")} during the build of {output}"
+			tree.changes(sharedSource, during: output, texts: texts)
+			let refusal = crossBuildRefusal(tree)
+			let taken = developmentRefusal(tree.builder, compiler: crossBuiltPath(compilerName))
+			if taken == "" then panic("after {what}, the pair is taken for one of the sources as they are")
+			if not refusal.contains("`gate {crossBuildCommand} {hosts.target()}` again") then panic("after {what}, the cross-build says \"{refusal}\"")
+			tree.settles()
+			let after = crossBuildRefusal(tree)
+			if after != "" then panic("the cross-build after {what} fails: {after}")
+			let refused = developmentRefusal(tree.builder, compiler: crossBuiltPath(compilerName))
+			if refused != "" then panic("the pair of the cross-build after {what} is refused: {refused}")
+			tree.remove()
+		end 'texts'
+	end 'outputs'
+end 'a cross-build during which a source changes fails and stamps no pair, and the next one does'
+
+test 'a compiler that the one before it built is current for a local build unless a source changed meanwhile'
+	let tree = ChainTree.staged()
+	for (texts, stamped) in [(["three", "two"], false), (["three"], false), (StringArray.create(0), true)] 'cases'
+		writeIn(tree.dir, path: sharedSource, text: "one")
+		tree.settles()
+		tree.build()
+		_ = tree.built()
+		writeIn(tree.dir, path: sharedSource, text: "two")
+		tree.changes(sharedSource, during: compilerPath(), texts: texts)
+		try tree.builder.buildPreferringLocal(hosts.fixtureTargets()) otherwise (error) 'failed'
+			panic("{error.text()}")
+		end 'failed'
+		tree.requireBuilt(compilerName, after: "a local build")
+		let current = try tree.builder.isCurrent(hosts.fixtureTargets(), producer: localStampLine) otherwise panic("no verdict")
+		if current != stamped then panic("a local build with the edits \"{texts.joined(separator: " ")}\" is current: {current}")
+	end 'cases'
+	tree.remove()
+end 'a compiler that the one before it built is current for a local build unless a source changed meanwhile'

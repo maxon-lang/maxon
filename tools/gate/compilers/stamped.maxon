@@ -1,0 +1,157 @@
+// A stamp keeps the gate from building a program again, so one that says too much keeps a program of other sources in use.
+// Builder.stampBuilt alone stamps what a build made, and holds every build to one rule: the program, and the C1 or the maxon
+// that built it, were made of the sources that the stamp names.
+
+// StampedProgram is a program that the gate builds and stamps, with what the stamp says of who builds it.
+union StampedProgram
+	// c1 is the C1 that is kept beside the compiler.
+	c1
+	maxon(producer String)
+	maxonDev(maker DevelopmentMaker)
+	// pair is a maxon and a maxon-dev for another target, by their absolute paths.
+	pair(maxon String, development String)
+
+	function stampPath() returns String throws sys.Failure
+		return match self 'program'
+			c1 gives keptC1StampPath()
+			maxon gives compilerStampPath()
+			maxonDev gives developmentStampPath()
+			pair(maxon, _) gives try pairStampPath(maxon)
+		end 'program'
+	end 'stampPath'
+
+	function text() returns String
+		return match self 'program'
+			c1 gives keptC1Path()
+			maxon gives compilerPath()
+			maxonDev gives developmentCompilerPath()
+			pair(maxon, development) gives "{maxon} with {development}"
+		end 'program'
+	end 'text'
+end 'StampedProgram'
+
+// MakerSources is what is known of the sources of the compiler that built a program.
+union MakerSources
+	// unclaimed is where the stamp of the program says which compiler built it, and nothing of the sources of that.
+	unclaimed
+	// stamped is by the line of the sources in the compiler's own stamp.
+	stamped(line String)
+	unstamped
+
+	// allows is whether the compiler may have built a program whose stamp has that line of the sources.
+	function allows(line String) returns bool
+		return match self 'sources'
+			unclaimed gives true
+			stamped(own) gives own == line
+			unstamped gives false
+		end 'sources'
+	end 'allows'
+end 'MakerSources'
+
+// MakingCompiler is a compiler that builds a program that the gate stamps, by its absolute path or as a run names it.
+type MakingCompiler
+	var path as String
+	var sources as MakerSources
+
+	static function make(path String, consumes sources MakerSources) returns MakingCompiler
+		return MakingCompiler{path: path.clone(), sources: sources}
+	end 'make'
+end 'MakingCompiler'
+
+// BegunBuild is a build that has not read the sources yet: the stamp of a program of the sources as they are, and the listing
+// of the files that the build reads.
+type BegunBuild
+	var program as StampedProgram
+	var stamp as String
+	var listed as String
+
+	static function make(consumes program StampedProgram, consumes stamp String, consumes listed String) returns BegunBuild
+		return BegunBuild{program: program, stamp: stamp, listed: listed}
+	end 'make'
+
+	function sourcesLine() returns String
+		return try stampedLine(self.stamp, prefix: sourcesStampPrefix) otherwise panic("gate: a stamp names no sources: {self.stamp}")
+	end 'sourcesLine'
+end 'BegunBuild'
+
+// stampedLine is the line of the stamp that begins with the prefix.
+function stampedLine(stamp String, prefix String) returns String throws Miss
+	for line in stamp.split("\n") 'lines'
+		if line.startsWith(prefix) then return line.trim().clone()
+	end 'lines'
+	throw Miss.notFound
+end 'stampedLine'
+
+extension Builder
+	// begin is the build of the program that the caller makes next.
+	function begin(table hosts.Targets, consumes program StampedProgram) returns BegunBuild throws sys.Failure
+		let listed = try self.listedInputs(table, program: program)
+		let stamp = try self.stampOf(table, program: program)
+		return BegunBuild.make(program, stamp: stamp, listed: listed)
+	end 'begin'
+
+	// stampBuilt ends a build whose program is in its place, and is whether it stamped that. A source that was written since the
+	// build began leaves the program with no stamp, and so does a compiler that is not known to be of the same sources: the next
+	// command that needs the program builds it again.
+	//
+	// The figure of a build that took one is recorded before the stamp is written: one that cannot be written then leaves no stamp,
+	// so the next command builds again and fails again.
+	function stampBuilt(table hosts.Targets, begun BegunBuild, maker MakerSources, consumes figure Measurement = Measurement.untimed) returns bool throws sys.Failure
+		let known = maker.allows(begun.sourcesLine()) and (try self.isUnwritten(table, begun: begun))
+		if not known 'other'
+			print("build: {begun.program.text()} gets no stamp: the sources changed while it, or the compiler that built it, was built\n")
+			return false
+		end 'other'
+		match consumes figure 'figure'
+			timed(taken) then try taken.keep(root)
+			untimed then break
+		end 'figure'
+		let text = match begun.program 'program'
+			pair(maxon, development) gives "{try self.pairLine(maxon, development: development)}\n{begun.stamp}"
+			c1 or
+			maxon or
+			maxonDev gives begun.stamp.clone()
+		end 'program'
+		try sys.writeText(try sys.absolute(root, path: try begun.program.stampPath()), text: text)
+		return true
+	end 'stampBuilt'
+
+	// isUnwritten is whether what the build reads is as it was when it began. The content alone would not show a source that was
+	// changed and put back meanwhile, nor the listing alone two writes within one tick of the file system's clock.
+	function isUnwritten(table hosts.Targets, begun BegunBuild) returns bool throws sys.Failure
+		if (try self.listedInputs(table, program: begun.program)) != begun.listed then return false
+		return (try self.stampOf(table, program: begun.program)) == begun.stamp
+	end 'isUnwritten'
+
+	// stampOf is the stamp of the program of the sources as they are, that of a pair without its line of the two files, which
+	// no build has made yet.
+	function stampOf(table hosts.Targets, program StampedProgram) returns String throws sys.Failure
+		return match program 'program'
+			c1 gives try self.sourcesLine(table)
+			maxon(producer) gives try self.compilerStamp(table, producer: producer)
+			maxonDev(maker) gives try self.developmentStamp(table, maker: maker)
+			pair gives try self.pairSources()
+		end 'program'
+	end 'stampOf'
+
+	// listedInputs is the digest of the listing of the files that a build of the program reads.
+	function listedInputs(table hosts.Targets, program StampedProgram) returns String throws sys.Failure
+		let files = match program 'program'
+			c1 or
+			maxon gives try sharedInputs(root, table: table)
+			maxonDev gives try developmentInputs(root, table: table)
+			pair gives try stamp.filesOf(root, paths: compilerTrees(), omit: stamp.Omitted.none())
+		end 'program'
+		return (try stamp.listingOf(files)).digest.clone()
+	end 'listedInputs'
+
+	// stampedMaker is the compiler at the path, whose stamp is in the file at stampFile, both from the root.
+	function stampedMaker(path String, stampFile String) returns MakingCompiler throws sys.Failure
+		let at = try sys.absolute(root, path: path)
+		let stampPath = sys.inRoot(root, path: stampFile)
+		if not File.exists(try sys.pathOf(stampPath)) then return MakingCompiler.make(at, sources: MakerSources.unstamped)
+		let text = try sys.readText(stampPath)
+		let line = try stampedLine(text, prefix: sourcesStampPrefix) otherwise return MakingCompiler.make(at, sources: MakerSources.unstamped)
+		return MakingCompiler.make(at, sources: MakerSources.stamped(line))
+	end 'stampedMaker'
+end 'Builder'

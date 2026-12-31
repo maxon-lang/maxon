@@ -147,7 +147,7 @@ The gate's steps `driver files` and `driver tasks` compile and run `maxon.maxtas
 `tools/scripts/release-tag` names. They install it once with its library beside it
 (`tools/scripts/fetch-seed.sh <tag> --output=.bootstrap/release/maxon`). CI's job `fresh-clone` installs the same release.
 
-The launcher has the seed build `bin\c1.exe` against its release's library and C1 build `maxon-bin\.maxon\maxon.exe` against the tree's (it then moves C1 to `maxon-bin\.maxon\c1.exe`): `maxon-bin/` compiled by itself, with today's code
+The launcher has the seed build `bin\c1.exe` against its release's library, moves that C1 to `maxon-bin\.maxon\c1.exe`, and has it build `maxon-bin\.maxon\maxon.exe` against the tree's: `maxon-bin/` compiled by itself, with today's code
 generator and runtime even where the seed's are older. It is the one compiler every command of the gate uses, and no command of the gate uses one made any other way than
 by that build through C1: a compiler the seed built alone would carry the release's runtime while every program it builds links the tree's.
 On a commit of main, that C1's build is made with the build cache off and recorded as the commit's self compile time ("The self compile time", below).
@@ -158,7 +158,7 @@ already that build through C1. It finds `runtime/` by walking up from its own ex
 
 `gate build --dev` also builds `maxon-dev`, the compiler's development program ([MAXON_DEV.md](MAXON_DEV.md)), as
 `maxon-bin\.maxon\maxon-dev.exe`. The C1 that built `maxon` builds it, with the build cache on, which is why that C1 is kept; where
-it is gone, the seed builds it again. The gate builds `maxon-dev` where a step runs it: the steps that start a
+it is gone, or `c1.stamp` beside it does not say that it is of the sources as they are, the seed builds it again. The gate builds `maxon-dev` where a step runs it: the steps that start a
 command of it (the fuzz lanes, the corpus and the spec tests among them), the generated programs of `gate compare`,
 `selftest`, the comparison of the two compilers (`maxon-dev compiles maxon`), the server tests, the gate's own tests, and a run
 of named files of tests that needs it. In the focused gate, where a selected step takes it and the gate may use four processors
@@ -172,6 +172,13 @@ compiler builds `maxon-dev` itself.
 `maxon-dev.stamp` records who built it, the C1 or a run's compiler by its digest, and what from, and it is built again only where
 either has changed. Its `sources` line is that of the stamp of a `maxon` of the same sources, and a line of its own has the digest of
 `maxon-bin/dev/`: a run of `maxon-dev` that starts the `maxon` beside it refuses one whose `sources` line differs.
+
+One function stamps every program that these builds make, C1, `maxon`, `maxon-dev` and the pair of a cross-build, and by one rule
+(`Builder.stampBuilt`, `tools/gate/compilers/stamped.maxon`): the program, and the C1 or the `maxon` that built it, are of the sources
+that the stamp names. The sources are read before the build begins and again when it has ended. Where one was written meanwhile, even one
+that was put back, or where the compiler that built the program has no stamp of the same sources, the program gets no stamp, the
+gate says so, and the next command that needs the program builds it again. `gate cross-build` fails there, since no later command
+builds its pair. A change below `maxon-bin/dev/` during a build costs `maxon-dev` its stamp alone.
 
 On Windows, `gate build` refuses, before it builds, a checkout where `core.longpaths` is not true and git lists tracked files as
 deleted: git there leaves out every file whose path passes 260 characters and exits 0. The refusal names the commands that set it and

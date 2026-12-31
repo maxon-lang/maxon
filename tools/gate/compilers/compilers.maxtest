@@ -552,21 +552,28 @@ function figureOfHead(dir String) returns Figure
 	end 'recording'
 end 'figureOfHead'
 
+// refusalToStamp is what the end of the build fails with, whose figure is recorded, empty where it passes.
+function refusalToStamp(builder Builder, begun BegunBuild) returns String
+	_ = try builder.stampBuilt(hosts.fixtureTargets(), begun: begun, maker: MakerSources.unclaimed, figure: Measurement.timed(figureOfHead(builder.root))) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	return ""
+end 'refusalToStamp'
+
 test 'a figure that cannot be written fails the build and leaves the compiler with no stamp'
-	let dir = committedCheckout()
+	let dir = sourcesCheckout()
+	let builder = localBuilder(dir)
+	sys.remove(FilePath.joinedSpelling(dir, name: compilerStampPath()))
+	let begun = try builder.begin(hosts.fixtureTargets(), program: StampedProgram.maxon(chainStampLine.clone())) otherwise panic("the build does not begin")
 	let table = try sys.sharedRecordPath(dir, file: "self-compile.txt") otherwise panic("no path of the table")
 	try sys.makeDirectories(try sys.directoryOf(table) otherwise panic("no directory")) otherwise panic("no directory")
 	try sys.writeText(table, text: "no row\n") otherwise panic("the table was not written")
 	let stampPath = try sys.pathOf(FilePath.joinedSpelling(dir, name: compilerStampPath())) otherwise panic("no path of the stamp")
-	var refusal = ""
-	try stampBuilt(dir, stamp: "a stamp", figure: Measurement.timed(figureOfHead(dir))) otherwise (error) 'refused'
-		refusal = error.text()
-	end 'refused'
+	let refusal = refusalToStamp(builder, begun: begun)
 	let stamped = File.exists(stampPath)
 	sys.remove(table)
-	try stampBuilt(dir, stamp: "a stamp", figure: Measurement.timed(figureOfHead(dir))) otherwise (error) 'failed'
-		panic("the build that can record its figure failed: {error.text()}")
-	end 'failed'
+	let failure = refusalToStamp(builder, begun: begun)
+	if failure != "" then panic("the build that can record its figure failed: {failure}")
 	let stampedAfter = File.exists(stampPath)
 	sys.removeTree(dir)
 	if not refusal.contains("no row") then panic("the build does not say what is wrong: \"{refusal}\"")
@@ -582,8 +589,8 @@ function localBuilder(dir String) returns Builder
 	end 'trees'
 	let builder = Builder.make(dir)
 	try sys.writeText(FilePath.joinedSpelling(dir, name: compilerPath()), text: standInContent) otherwise panic("no compiler")
-	let digest = try builder.libraryDigest() otherwise panic("no digest of the library")
-	try sys.writeText(FilePath.joinedSpelling(dir, name: compilerStampPath()), text: "{chainStampLine}\nsources x\ndefines y\n{libraryStampPrefix}{digest}") otherwise panic("no stamp")
+	let library = try builder.libraryLine() otherwise panic("no digest of the library")
+	try sys.writeText(FilePath.joinedSpelling(dir, name: compilerStampPath()), text: "{chainStampLine}\nsources x\ndefines y\n{library}") otherwise panic("no stamp")
 	return builder
 end 'localBuilder'
 
@@ -630,6 +637,12 @@ function sourcesCheckout() returns String
 	return dir
 end 'sourcesCheckout'
 
+// writeKeptC1 writes a stand-in for the C1 beside the compiler, stamped as of the sources as they are.
+function writeKeptC1(dir String, builder Builder)
+	writeIn(dir, path: keptC1Path(), text: standInContent)
+	writeIn(dir, path: keptC1StampPath(), text: try builder.sourcesLine(hosts.fixtureTargets()) otherwise panic("no digest of the sources"))
+end 'writeKeptC1'
+
 // Every program here is a stand-in that no system can run, so maxon-dev is given without a build or not at all.
 test 'maxon-dev of the sources as they are is given with no build, and one of other sources is built by the C1 beside the compiler'
 	let dir = sourcesCheckout()
@@ -640,9 +653,9 @@ test 'maxon-dev of the sources as they are is given with no build, and one of ot
 	writeIn(dir, path: developmentCompilerPath(), text: standInContent)
 	let development = try builder.developmentStamp(table, maker: DevelopmentMaker.keptC1) otherwise panic("no stamp of maxon-dev")
 	writeIn(dir, path: developmentStampPath(), text: development)
-	writeIn(dir, path: keptC1Path(), text: standInContent)
 	let unchanged = developmentRefusal(builder, compiler: compilerPath())
 	writeIn(dir, path: "maxon-bin/a.maxon", text: "one")
+	writeKeptC1(dir, builder: builder)
 	writeIn(dir, path: compilerStampPath(), text: try builder.compilerStamp(table, producer: chainStampLine) otherwise panic("no stamp of the compiler"))
 	let changed = developmentRefusal(builder, compiler: compilerPath())
 	let stampLeft = File.exists(try sys.pathOf(FilePath.joinedSpelling(dir, name: developmentStampPath())) otherwise panic("no path of the stamp"))
@@ -664,7 +677,7 @@ test 'maxon-dev that a run compiler built is given to that compiler with no buil
 	let given = executableOf("given")
 	writeIn(dir, path: given, text: standInContent)
 	writeIn(dir, path: developmentCompilerPath(), text: standInContent)
-	writeIn(dir, path: keptC1Path(), text: standInContent)
+	writeKeptC1(dir, builder: builder)
 	let ofGiven = try builder.developmentStamp(table, maker: DevelopmentMaker.given(given.clone())) otherwise panic("no stamp of maxon-dev")
 	let throughC1 = try builder.developmentStamp(table, maker: DevelopmentMaker.keptC1) otherwise panic("no stamp of maxon-dev")
 	writeIn(dir, path: developmentStampPath(), text: ofGiven)
@@ -735,7 +748,7 @@ test 'the stamps of maxon and of a maxon-dev of the same tree say the same sourc
 	let table = hosts.fixtureTargets()
 	let shipped = sourcesLineOf(try builder.compilerStamp(table, producer: chainStampLine) otherwise panic("no stamp of the compiler"))
 	var said = StringArray.create(0)
-	for maker in [DevelopmentMaker.keptC1, DevelopmentMaker.freshC1("c1"), DevelopmentMaker.given("maxon-bin/a.maxon")] 'makers'
+	for maker in [DevelopmentMaker.keptC1, DevelopmentMaker.freshC1(MakingCompiler.make("c1", sources: MakerSources.unstamped)), DevelopmentMaker.given("maxon-bin/a.maxon")] 'makers'
 		said.push(sourcesLineOf(try builder.developmentStamp(table, maker: maker) otherwise panic("no stamp of maxon-dev")))
 	end 'makers'
 	writeIn(dir, path: "maxon-bin/a.maxon", text: "two")
@@ -801,7 +814,7 @@ end 'writePair'
 function stampBeside(builder Builder, compiler String)
 	let at = try sys.absolute(builder.root, path: compiler) otherwise panic("no path of the pair")
 	let beside = try developmentBeside(at) otherwise panic("no path beside the pair")
-	try builder.stampPair(at, development: try beside.get(0) otherwise panic("no maxon-dev"), stampAt: try beside.get(1) otherwise panic("no stamp path")) otherwise panic("no stamp of the pair")
+	try stampPairOfTree(builder.root, pair: StandInPair.make(at, development: (try beside.get(0) otherwise panic("no maxon-dev")).clone())) otherwise panic("no stamp of the pair")
 end 'stampBeside'
 
 test 'a maxon-dev beside a run\'s compiler is taken where the stamp is of the pair and of the sources, and refused where it is not'
