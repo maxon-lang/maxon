@@ -2173,11 +2173,19 @@ function emitCaptureDrop(mutates u CodeUnit, p ast.Project, mutates ms ast.Modul
 	routinePrologue(u, a: a, locals: 0)
 	for i in 0 upto body.captureOwned.count() 'captures'
 		if body.captureOwned.get(i) 'owned'
-			dropWord(u, a: a, p: p, ms: ms, offset: ownedPartOffset(body.received.layout(), index: i), ty: body.captureTypeAt(i))
+			RoutineOp.load(rWork, base: rFrame, disp: routineArg).emit(u, a: a)
+			dropPart(u, a: a, p: p, ms: ms, base: rWork, start: 0, layout: body.received.layout(), index: i, ty: body.captureTypeAt(i))
 		end 'owned'
 	end 'captures'
 	rEpilogue(u, a: a)
 end 'emitCaptureDrop'
+
+// dropPart drops the value at index of a body's box laid out as layout, which lies at start in what base holds, where it holds something to
+// drop: a union of numbers, which its holder owns as it does any union, may be a number of fewer bytes than a word.
+function dropPart(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, base RoutineReg, start Count, layout ast.BodyLayout, index Count, ty ast.TypeID)
+	if not ir.holderDrops(ms.types, reads: p.types, t: ty) then return
+	dropValueAt(u, a: a, p: p, ms: ms, base: base, offset: addCounts(start, b: ownedPartOffset(layout, index: index)), ty: ty)
+end 'dropPart'
 
 // ownedPartOffset is where a body's box laid out as layout holds its value at index, which a drop ends there. A number of fewer bytes than
 // a word is no reference, whatever the bytes after it are.
@@ -2557,7 +2565,7 @@ function dropOwnedArguments(mutates u CodeUnit, a ast.TargetArch, p ast.Project,
 			settles = settles or ast.dropSettles(ms.types, reads: p.types, t: owned)
 		end 'moved' else if not started 'consumed'
 			loadArgsBase(u, a: a, layout: layout, dst: rThunkBase)
-			dropValueAt(u, a: a, p: p, ms: ms, base: rThunkBase, offset: ownedArgumentAt(layout, place: drop.place), ty: drop.ty)
+			dropPart(u, a: a, p: p, ms: ms, base: rThunkBase, start: argumentsBase(layout), layout: layout, index: drop.place, ty: drop.ty)
 			settles = settles or ast.dropSettles(ms.types, reads: p.types, t: drop.ty)
 		end 'consumed'
 	end 'drops'
@@ -2581,13 +2589,12 @@ end 'ownedArgumentAt'
 // (ir.viewBox).
 function dropMovedArgument(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, layout ast.BodyLayout, place Count, ty ast.TypeID)
 	loadArgsBase(u, a: a, layout: layout, dst: rThunkBase)
-	let offset = ownedArgumentAt(layout, place: place)
 	let owned = movedArgumentType(p, ms: ms, ty: ty)
 	if owned == ty 'value'
-		dropValueAt(u, a: a, p: p, ms: ms, base: rThunkBase, offset: offset, ty: ty)
+		dropPart(u, a: a, p: p, ms: ms, base: rThunkBase, start: argumentsBase(layout), layout: layout, index: place, ty: ty)
 		return
 	end 'value'
-	RoutineOp.load(rThunkBase, base: rThunkBase, disp: imm32Of(offset)).emit(u, a: a)
+	RoutineOp.load(rThunkBase, base: rThunkBase, disp: imm32Of(ownedArgumentAt(layout, place: place))).emit(u, a: a)
 	dropValueAt(u, a: a, p: p, ms: ms, base: rThunkBase, offset: ast.viewSourceOffset, ty: owned)
 	// The drop's call leaves no register as it was, so the box's address is read again.
 	freeCoroutineArgument(u, a: a, layout: layout, place: place)
