@@ -2407,6 +2407,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 07:33:15 | aa1435a3 | The small runtime of the tests of the build cache holds all that the compiler asks for | 546205 | 9994 | 9647 | 9644 | 24689344 | 2026.9 | 2125.0 | eric-pc x64-windows |  | 5481 | 126211 | 6.6 | 2.9 | 0.2 | 32326 | — | 256992717024 (index 91.376117, 896833e1) |
 | 2026-12-31 07:37:46 | bff29de4 | lint without --tests reads the files of tests for the names they use | 546604 | 9915 | 9653 | 9399 | 24711360 | 2036.8 | 2132.4 | eric-pc x64-windows |  | 5447 | 126211 | 1.5 | 1.0 | 1.4 | 32342 | — | 257646463750 (index 91.282498, 896833e1) |
 | 2026-12-31 07:44:47 | 97466135 | Elements of 1, 2 and 4 bytes are read, written, pushed and popped as words are (#1217) | 546758 | 9567 | 9591 | 9385 | 24717440 | 2030.7 | 2128.4 | eric-pc x64-windows | Instructions +0.75% since af2ac9f9 | 5453 | 126211 | 4.9 | 1.4 | 1.7 | 32388 | — | 257774321018 (index 91.620110, 896833e1) |
+| 2026-12-31 07:55:23 | 6621cf8d | The language server counts what the files of tests name, and offers no unused fix another target may need | 546994 | 9616 | 9568 | 9609 | 24724288 | 2065.7 | 2167.1 | eric-pc x64-windows | Cached +4.7%, Lint +1.3%, Instructions +0.60% since af2ac9f9 | 5803 | 126211 | 2.0 | 2.9 | 2.6 | 32806 | — | 258321881768 (index 91.479709, 896833e1) |
 
 ## Accepted rises
 
@@ -3988,6 +3989,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 07:33:15 | aa1435a3 | eric-pc x64-windows | 6 | 51038056 | 12045.1 | 66312 | 1330.3 | 1.994 | 5.68 | 4.27 | — | 31409074 | 2.001 |
 | 2026-12-31 07:37:46 | bff29de4 | eric-pc x64-windows | 6 | 51038413 | 12045.2 | 66578 | 1299.3 | 1.994 | 6.02 | 4.38 | — | 31410849 | 2.001 |
 | 2026-12-31 07:44:47 | 97466135 | eric-pc x64-windows | 6 | 51038413 | 12045.2 | 66375 | 1313.8 | 1.994 | 5.88 | 4.30 | — | 31410849 | 2.001 |
+| 2026-12-31 07:55:23 | 6621cf8d | eric-pc x64-windows | 6 | 51038032 | 12045.3 | 67593 | 1305.1 | 1.994 | 5.88 | 4.25 | — | 31410365 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
