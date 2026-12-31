@@ -1,0 +1,226 @@
+// What the refusal of a float32 and a float that meet at one place advises: a cast of the one to the type of the other. That is the
+// alias of the other, since two aliases are two types, or the whole of its precision where no alias names it. Where the alias may not hold
+// what the cast gives, which would want a 'try', both are cast to the whole of one precision.
+
+// MixedSide is the values that meet others as floats of one precision.
+type MixedSide
+	export let t as ast.TypeID
+	// sources are the types that a cast of each value is one from: the value's, or its operand's where the value is a cast, which no other
+	// cast takes (E2079).
+	let sources as ast.TypeIDList
+	export let hasCast as bool
+
+	// of is the side of the values nodes, of the type t.
+	static function of(c Checker, ms ast.ModuleState, t ast.TypeID, nodes ast.NodeIDList) returns Self
+		var sources = ast.TypeIDList.create(0)
+		var hasCast = false
+		for node in nodes 'each'
+			let isCast = ms.tree().kindOf(node) == ast.NodeKind.castExpr
+			hasCast = hasCast or isCast
+			sources.push(ast.nodeType(c.typing, node: ast.castExprE(ms.tree(), id: node)) if isCast else t)
+		end 'each'
+		if sources.isEmpty() then sources.push(t)
+		return Self{t: t, sources: sources, hasCast: hasCast}
+	end 'of'
+
+	// castsTo is whether the values are floats of the range target by casts, which none misses.
+	function castsTo(p ast.Project, ms ast.ModuleState, target ast.TypeID) returns bool
+		for source in sources 'each'
+			if not isNumberType(p, ms: ms, t: source) or floatConversionFails(p, ms: ms, src: source, dst: target) != ast.failNone then return false
+		end 'each'
+		return true
+	end 'castsTo'
+end 'MixedSide'
+
+// PrecisionCast is a cast that makes floats of two precisions one type.
+type PrecisionCast
+	export let target as ast.TypeID
+	// spelled is how the module being checked writes target.
+	export let spelled as String
+	// ofBoth is whether each side is cast to it.
+	export let ofBoth as bool
+	// replaces is whether a value that is cast is a cast already, in the place of which this one is written.
+	let replaces as bool
+
+	// making is the cast of the side moved that makes it one type with kept. It misses where a value is a cast of what is no number, which
+	// is no float of another type.
+	static function making(c Checker, p ast.Project, ms ast.ModuleState, moved MixedSide, kept MixedSide) returns PrecisionCast throws ast.Miss
+		let precision = precisionOf(p, ms: ms, t: kept.t)
+		let whole = wholeFloat(p, precision: precision)
+		let word = ast.floatPrimitive(precision).fullRangeWord()
+		if not moved.castsTo(p, ms: ms, target: whole) then throw ast.Miss.notFound
+		if not isAliasedFloat(p, ms: ms, t: kept.t) then return Self{target: whole, spelled: word, ofBoth: false, replaces: moved.hasCast}
+		if moved.castsTo(p, ms: ms, target: kept.t) 'alias'
+			if let name = try spelledFloat(c, p: p, ms: ms, t: kept.t) 'spelled'
+				return Self{target: kept.t, spelled: name, ofBoth: false, replaces: moved.hasCast}
+			end 'spelled'
+		end 'alias'
+		if not kept.castsTo(p, ms: ms, target: whole) then throw ast.Miss.notFound
+		return Self{target: whole, spelled: word, ofBoth: true, replaces: moved.hasCast or kept.hasCast}
+	end 'making'
+
+	// into is the cast of what of the two does not go to a place of the float range target, which is written spelled.
+	static function into(target ast.TypeID, spelled String, ofBoth bool, replaces bool) returns PrecisionCast
+		return Self{target: target, spelled: spelled.clone(), ofBoth: ofBoth, replaces: replaces}
+	end 'into'
+
+	// words is the cast of what is called moved, or of both.
+	function words(moved String) returns String
+		let place = " in place of the cast there" if replaces else ""
+		return "{"both" if ofBoth else moved.clone()} with 'as {spelled}'{place}"
+	end 'words'
+end 'PrecisionCast'
+
+// MixedFloats are the values of two precisions that stand at one place.
+type MixedFloats
+	export let single as MixedSide
+	export let double as MixedSide
+
+	static function of(c Checker, p ast.Project, ms ast.ModuleState, a ast.TypeID, first ast.NodeIDList, b ast.TypeID, second ast.NodeIDList) returns Self
+		let one = MixedSide.of(c, ms: ms, t: a, nodes: first)
+		let other = MixedSide.of(c, ms: ms, t: b, nodes: second)
+		if isSingleFloat(p, ms: ms, t: a) then return Self{single: one, double: other}
+		return Self{single: other, double: one}
+	end 'of'
+
+	function widening(c Checker, p ast.Project, ms ast.ModuleState) returns PrecisionCast throws ast.Miss
+		return try PrecisionCast.making(c, p: p, ms: ms, moved: single, kept: double)
+	end 'widening'
+
+	function narrowing(c Checker, p ast.Project, ms ast.ModuleState) returns PrecisionCast throws ast.Miss
+		return try PrecisionCast.making(c, p: p, ms: ms, moved: double, kept: single)
+	end 'narrowing'
+
+	// advice is what the refusal of the values says of the casts that make them one type.
+	function advice(c Checker, p ast.Project, ms ast.ModuleState) returns String
+		var casts = ast.StringList.create(0)
+		if let cast = try self.widening(c, p: p, ms: ms) 'widening'
+			// A cast to the float32 rounded already.
+			casts.push(cast.words("the float32") if single.hasCast else "{cast.words("the float32")}, which keeps {"each" if cast.ofBoth else "its"} value")
+		end 'widening'
+		if let cast = try self.narrowing(c, p: p, ms: ms) 'narrowing'
+			casts.push("{cast.words("the float")}, which rounds {"the float" if cast.ofBoth else "it"}")
+		end 'narrowing'
+		return "{precisionReason}: cast {casts.joined(separator: ", or ")}" if casts.count() > 0 else precisionReason.clone()
+	end 'advice'
+
+	// adviceInto is advice where the place takes a value of the float range target alone.
+	function adviceInto(mutates c Checker, p ast.Project, ms ast.ModuleState, target ast.TypeID) returns String
+		if isSingleFloat(p, ms: ms, t: target) then return placeAdvice(c, p: p, ms: ms, target: target, moved: double, called: "the float", kept: single)
+		return placeAdvice(c, p: p, ms: ms, target: target, moved: single, called: "the float32", kept: double)
+	end 'adviceInto'
+
+	// fix writes the first of the casts that the advice names, where the node one gives the float32 and other the float.
+	function fix(mutates c Checker, p ast.Project, ms ast.ModuleState, one ast.NodeID, other ast.NodeID) returns diag.Fix
+		if let cast = try self.widening(c, p: p, ms: ms) 'widening'
+			return mixedFix(c, p: p, ms: ms, cast: cast, moved: one, src: single.t, kept: other, beside: double.t)
+		end 'widening'
+		let cast = try self.narrowing(c, p: p, ms: ms) otherwise return diag.Fix.none()
+		return mixedFix(c, p: p, ms: ms, cast: cast, moved: other, src: double.t, kept: one, beside: single.t)
+	end 'fix'
+end 'MixedFloats'
+
+// placeAdvice is the cast to the float range target, which a place takes alone, of the values moved, called called, of the other precision, and
+// of kept where they are of another range.
+function placeAdvice(mutates c Checker, p ast.Project, ms ast.ModuleState, target ast.TypeID, moved MixedSide, called String, kept MixedSide) returns String
+	let ofBoth = not assignable(p, ms: ms, src: kept.t, dst: target, targetReads: c.reads)
+	let spelled = try spelledFloat(c, p: p, ms: ms, t: target) otherwise return precisionReason.clone()
+	let isSure = moved.castsTo(p, ms: ms, target: target) and (not ofBoth or kept.castsTo(p, ms: ms, target: target))
+	let cast = PrecisionCast.into(target, spelled: spelled, ofBoth: ofBoth, replaces: moved.hasCast or (ofBoth and kept.hasCast))
+	return "{precisionReason}: cast {cast.words(called)}{"" if isSure else ", which fails for a value outside '{spelled}'"}"
+end 'placeAdvice'
+
+// mixedFix writes the cast at the node moved, of the type src, and where it is of both at the node kept, of the type beside.
+function mixedFix(mutates c Checker, p ast.Project, ms ast.ModuleState, cast PrecisionCast, moved ast.NodeID, src ast.TypeID, kept ast.NodeID, beside ast.TypeID) returns diag.Fix
+	var fix = castRepair(p, ms: ms, node: moved, src: src, target: cast.target, castTarget: cast.spelled, targetReads: c.reads).fix.clone()
+	if cast.ofBoth then fix.joined(castRepair(p, ms: ms, node: kept, src: beside, target: cast.target, castTarget: cast.spelled, targetReads: c.reads).fix)
+	return fix
+end 'mixedFix'
+
+// isAliasedFloat is whether a typealias of a program names the float range t, which another float range is then no value of.
+function isAliasedFloat(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	return typeIsNamedFloat(ms.types, reads: p.types, t: t) and t != p.builtins.fullRangeFloatTy and t != p.builtins.fullRangeFloat32Ty
+end 'isAliasedFloat'
+
+// spelledFloat is how the module being checked writes the float range t. It misses where it cannot name its alias.
+function spelledFloat(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String throws ast.Miss
+	if isAliasedFloat(p, ms: ms, t: t) then return try headBeforeFrom(c, p: p, ms: ms, ty: t, brand: ast.Branding.unbranded)
+	return ast.floatPrimitive(precisionOf(p, ms: ms, t: t)).fullRangeWord()
+end 'spelledFloat'
+
+let precisionReason = "; a float changes its precision by a cast alone"
+
+// precisionAdvice is what the refusal of a join of nodes, of the types types, of which it names a and b, adds where two of them are, or hold
+// at one place, floats of two precisions.
+function precisionAdvice(mutates c Checker, p ast.Project, ms ast.ModuleState, nodes ast.NodeIDList, types ast.TypeIDList, a ast.TypeID, b ast.TypeID, place Want) returns String
+	if let named = try mixedAdvice(c, p: p, ms: ms, nodes: nodes, types: types, a: a, b: b, place: place) 'named'
+		return named
+	end 'named'
+	for (i, first) in types.enumerated() 'first'
+		for j in 0 upto i 'second'
+			return try mixedAdvice(c, p: p, ms: ms, nodes: nodes, types: types, a: first, b: table.itemAt(types, at: j as Count), place: place) otherwise continue 'second'
+		end 'second'
+	end 'first'
+	return ""
+end 'precisionAdvice'
+
+// mixedAdvice is precisionAdvice of the types a and b. It misses where neither they nor what they hold mix two precisions.
+function mixedAdvice(mutates c Checker, p ast.Project, ms ast.ModuleState, nodes ast.NodeIDList, types ast.TypeIDList, a ast.TypeID, b ast.TypeID, place Want) returns String throws ast.Miss
+	if let target = try place.known() 'stated'
+		if mixesPrecisions(p, ms: ms, a: a, b: b) and isFloatRange(p, ms: ms, t: target) 'float'
+			let first = PlacedValues.ofType(nodes, types: types, t: a)
+			let second = PlacedValues.ofType(nodes, types: types, t: b)
+			return MixedFloats.of(c, p: p, ms: ms, a: a, first: first.nodes, b: b, second: second.nodes).adviceInto(c, p: p, ms: ms, target: target)
+		end 'float'
+	end 'stated'
+	return try heldAdvice(c, p: p, ms: ms, a: a, first: PlacedValues.ofType(nodes, types: types, t: a), b: b, second: PlacedValues.ofType(nodes, types: types, t: b))
+end 'mixedAdvice'
+
+function heldAdvice(c Checker, p ast.Project, ms ast.ModuleState, a ast.TypeID, first PlacedValues, b ast.TypeID, second PlacedValues) returns String throws ast.Miss
+	if mixesPrecisions(p, ms: ms, a: a, b: b) 'mixed'
+		if not first.written or not second.written then return precisionReason.clone()
+		return MixedFloats.of(c, p: p, ms: ms, a: a, first: first.nodes, b: b, second: second.nodes).advice(c, p: p, ms: ms)
+	end 'mixed'
+	if isFunction(p, ms: ms, t: a) or not isOneShape(p, ms: ms, a: a, b: b) then throw ast.Miss.notFound
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: a).typeArgs.count() 'args'
+		return try heldAdvice(c, p: p, ms: ms, a: ast.typeArgAt(ms.types, reads: p.types, t: a, index: i), first: first.partAt(ms, index: i), b: ast.typeArgAt(ms.types, reads: p.types, t: b, index: i), second: second.partAt(ms, index: i)) otherwise continue 'args'
+	end 'args'
+	throw ast.Miss.notFound
+end 'heldAdvice'
+
+// PlacedValues are the expressions that give the values of one type at a place, and whether each is written there, where a cast can stand:
+// a part of a tuple or an array that is no literal is not.
+type PlacedValues
+	export let nodes as ast.NodeIDList
+	export let written as bool
+
+	static function ofType(nodes ast.NodeIDList, types ast.TypeIDList, t ast.TypeID) returns Self
+		var found = ast.NodeIDList.create(0)
+		for (i, node) in nodes.enumerated() 'each'
+			if table.itemAt(types, at: i as Count) == t then found.push(node)
+		end 'each'
+		return Self{nodes: found, written: true}
+	end 'ofType'
+
+	// partAt is the values at the place index of those that these hold.
+	function partAt(ms ast.ModuleState, index Count) returns Self
+		var parts = ast.NodeIDList.create(0)
+		var isWritten = written
+		for node in nodes 'each'
+			let value = ast.through(ms.tree(), e: node)
+			let kind = ms.tree().kindOf(value)
+			if kind == ast.NodeKind.tupleExpr 'tuple'
+				parts.push(ms.tree().listAt(ast.tupleExprElemsRef(ms.tree(), id: value), index: index) as ast.NodeID)
+			end 'tuple' else if kind == ast.NodeKind.collectionLitExpr 'elements'
+				let values = ast.collectionLitExprValuesRef(ms.tree(), id: value)
+				let held = values if index == 1 else ast.collectionLitExprElemsRef(ms.tree(), id: value)
+				for i in 0 upto ms.tree().listLen(held) 'parts'
+					parts.push(ms.tree().listAt(held, index: i) as ast.NodeID)
+				end 'parts'
+			end 'elements' else 'unwritten'
+				isWritten = false
+			end 'unwritten'
+		end 'each'
+		return Self{nodes: parts, written: isWritten}
+	end 'partAt'
+end 'PlacedValues'

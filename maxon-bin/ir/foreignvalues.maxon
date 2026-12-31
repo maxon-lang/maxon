@@ -137,12 +137,13 @@ function loadNumber(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	return numberOfC(l, p: p, ms: ms, v: number, t: t, cType: cType)
 end 'loadNumber'
 
-// numberOfC is the number that the program has for v, the word of a value of the type t that crossed as cType: the double of the 32-bit
-// float whose bits v has, and v itself for any other. An end of t that no float is comes back as itself for the float of C's
+// numberOfC is the number that the program has for v, the word of a value of the type t that crossed as cType. A float32 is the 32 bits that
+// C gave, whatever is above them. Of a type of doubles it is the double of the 32-bit float whose bits v has, and v itself for any other. An end of t that no float is comes back as itself for the float of C's
 // nearest to it that lies past it, which is what a value at that end goes to C as. Any other float past an end stays itself, for the range
 // check to refuse.
 function numberOfC(mutates l Lowerer, p ast.Project, ms ast.ModuleState, v Reg, t ast.TypeID, cType ast.CType) returns Reg
 	if cType != ast.CType.float32 then return v
+	if floatPrecisionIn(p, ms: ms, t: t) == ast.FloatPrecision.single then return binConst(l, op: BinOp.binAnd, a: v, value: singleMostWord as Word, unsigned: true)
 	let double = runtime(l, symbol: Rt.rtForeignWidened, kind: IrKind.kindScalar, args: argsOf1(v))
 	let low = heldAtEnd(l, v: double, bound: ast.floatLowBits(ms.types, reads: p.types, t: t), past: ast.FloatOrder.less)
 	return heldAtEnd(l, v: low, bound: ast.floatHighBits(ms.types, reads: p.types, t: t), past: ast.FloatOrder.greater)
@@ -154,7 +155,7 @@ function heldAtEnd(mutates l Lowerer, v Reg, bound Count, past ast.FloatOrder) r
 	let nearest = ast.floatSingleNearest(bound)
 	if ast.floatCompare(nearest, b: bound) != past then return v
 	let atNearest = konst(l, value: floatWord(nearest))
-	let isNearest = fcompare(l, op: CmpOp.cmpEq, a: v, b: atNearest)
+	let isNearest = fcompare(l, op: CmpOp.cmpEq, a: v, b: atNearest, precision: ast.FloatPrecision.double)
 	let atBound = konst(l, value: floatWord(bound))
 	return pickWhen(l, cond: isNearest, a: atBound, b: v)
 end 'heldAtEnd'
@@ -166,15 +167,16 @@ function signExtended(mutates l Lowerer, v Reg, bits Count) returns Reg
 	return binConst(l, op: BinOp.binSub, a: turned, value: sign, unsigned: true)
 end 'signExtended'
 
-// numberToC is the word that C is given for the number v as cType: the bits of the nearest 32-bit float, and v itself for any other. The
-// program makes them, and the double of a float that comes back (numberOfC), and no stub does: in the worker the processor rounds, and
-// flushes denormals to 0, as the library last had it do.
-function numberToC(mutates l Lowerer, v Reg, cType ast.CType) returns Reg
-	return runtime(l, symbol: Rt.rtForeignNarrowed, kind: IrKind.kindScalar, args: argsOf1(v)) if cType == ast.CType.float32 else v
+// numberToC is the word that C is given for the number v of the type t as cType: of a double where C has a float the bits of the nearest
+// 32-bit float, and v itself for any other, a float32 among them. The program makes them, and the double of a float that comes back
+// (numberOfC), and no stub does: in the worker the processor rounds, and flushes denormals to 0, as the library last had it do.
+function numberToC(mutates l Lowerer, p ast.Project, ms ast.ModuleState, v Reg, t ast.TypeID, cType ast.CType) returns Reg
+	if cType != ast.CType.float32 or floatPrecisionIn(p, ms: ms, t: t) == ast.FloatPrecision.single then return v
+	return runtime(l, symbol: Rt.rtForeignNarrowed, kind: IrKind.kindScalar, args: argsOf1(v))
 end 'numberToC'
 
-function storeNumber(mutates l Lowerer, place ForeignPlace, cType ast.CType, v Reg)
-	let word = numberToC(l, v: v, cType: cType)
+function storeNumber(mutates l Lowerer, p ast.Project, ms ast.ModuleState, place ForeignPlace, t ast.TypeID, cType ast.CType, v Reg)
+	let word = numberToC(l, p: p, ms: ms, v: v, t: t, cType: cType)
 	storePlaced(l, place: place, cType: cType, v: word)
 end 'storeNumber'
 
@@ -233,7 +235,7 @@ end 'anyMayBeOutside'
 // writeValue writes v, a value of the type t that the program keeps, to its place in the request.
 function writeValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, place ForeignPlace, t ast.TypeID, v Reg)
 	match consumes ast.foreignShape(p, ms: ms, from: call.from, t: t) 'shape'
-		scalar(cType) then storeNumber(l, place: place, cType: cType, v: v)
+		scalar(cType) then storeNumber(l, p: p, ms: ms, place: place, t: t, cType: cType, v: v)
 		address then writeAddress(l, p: p, ms: ms, call: call, place: place, t: t, v: v)
 		text(wide, nullable) then writeText(l, p: p, ms: ms, call: call, place: place, t: t, v: v, wide: wide, nullable: nullable)
 		record(offsets) then writeFields(l, p: p, ms: ms, call: call, place: place, t: t, offsets: offsets, record: v)

@@ -1,0 +1,359 @@
+// Numbers of no bound, by which the generators judge binary floats (realreckoning.maxon): a natural is its limbs, and a real a
+// fraction of two naturals, which no operation reduces or rounds. Nothing here is shared with the compiler, whose own arithmetic
+// of floats is what they judge.
+
+// ExactLimb is one digit of a natural in base 2^32, so that a word holds the product of two and what is carried into it.
+typealias ExactLimb = int(0 to 4294967295)
+
+typealias ExactLimbs = Array with ExactLimb
+
+let limbBits = 32 as Count
+
+let limbMask = 4294967295 as Count
+
+let limbBase = 4294967296 as Count
+
+let decimalBase = 10 as Count
+
+// DecimalPlaces is how many places a decimal has, or 0 less the zeros that end it.
+typealias DecimalPlaces = int(-2000 to 2000)
+
+// decimalZero is the byte of the digit 0.
+let decimalZero = 48 as Count
+
+// ExactNatural is a natural by its limbs, the lowest first and the highest never 0.
+type ExactNatural
+	var limbs as ExactLimbs
+
+	static function trimmed(consumes limbs ExactLimbs) returns Self
+		var kept = limbs
+		while kept.count() > 0 and kept.get(kept.count() - 1) == 0 'zeros'
+			_ = kept.pop()
+		end 'zeros'
+		return Self{limbs: kept}
+	end 'trimmed'
+
+	static function of(value Count) returns Self
+		return Self.trimmed([limbOf(value), limbOf(value shr limbBits)])
+	end 'of'
+
+	// power is base to the exponent, by the squares that the bits of the exponent take.
+	static function power(base Count, exponent Count) returns Self
+		var square = Self.of(base)
+		var out = Self.of(1)
+		for bit in 0 upto wordBits 'bits'
+			if powerOfTwo(bit) > exponent then break
+			if (exponent and powerOfTwo(bit)) != 0 then out = out.times(square)
+			square = square.times(square)
+		end 'bits'
+		return out
+	end 'power'
+
+	function isZero() returns bool
+		return self.limbs.isEmpty()
+	end 'isZero'
+
+	function isOdd() returns bool
+		return (self.limb(0) and 1) == 1
+	end 'isOdd'
+
+	// limb is the limb at a place, 0 past the highest.
+	function limb(at Count) returns ExactLimb
+		return try self.limbs.get(at) otherwise 0
+	end 'limb'
+
+	// word is the natural as a word, which has to hold it.
+	function word() returns Count throws IntegerFault
+		if self.limbs.count() > 2 then throw IntegerFault.overflow
+		return limbPair(self.limb(1), low: self.limb(0))
+	end 'word'
+
+	function isBelow(other Self) returns bool
+		if self.limbs.count() != other.limbs.count() then return self.limbs.count() < other.limbs.count()
+		var at = self.limbs.count()
+		while at > 0 'limbs'
+			at = table.predecessor(at)
+			if self.limb(at) != other.limb(at) then return self.limb(at) < other.limb(at)
+		end 'limbs'
+		return false
+	end 'isBelow'
+
+	function plus(other Self) returns Self
+		var out = ExactLimbs.create(0)
+		var carry = 0 as Count
+		for at in 0 to larger(self.limbs.count(), b: other.limbs.count()) 'limbs'
+			let sum = wrapAdd(wrapAdd(self.limb(at) as Count, b: other.limb(at) as Count), b: carry)
+			out.push(limbOf(sum))
+			carry = sum shr limbBits
+		end 'limbs'
+		return Self.trimmed(out)
+	end 'plus'
+
+	// less is what is left where other, which is no larger, is taken away.
+	function less(other Self) returns Self
+		var out = ExactLimbs.create(0)
+		var owed = 0 as Count
+		for at in 0 upto self.limbs.count() 'limbs'
+			let taken = wrapAdd(other.limb(at) as Count, b: owed)
+			let had = self.limb(at) as Count
+			owed = 1 as Count if had < taken else 0 as Count
+			let lent = wrapAdd(had, b: limbBase) if had < taken else had
+			out.push(limbOf(try lent - taken otherwise panic("fuzz: a limb below 0")))
+		end 'limbs'
+		if owed != 0 then panic("fuzz: a natural below 0")
+		return Self.trimmed(out)
+	end 'less'
+
+	function times(other Self) returns Self
+		var out = ExactLimbs.create(0)
+		for _ in 0 upto (self.limbs.count() as Count) + (other.limbs.count() as Count) 'places'
+			out.push(0)
+		end 'places'
+		for (low, limb) in self.limbs.enumerated() 'limbs'
+			if limb == 0 then continue 'limbs'
+			var carry = 0 as Count
+			var at = low as Count
+			for factor in other.limbs 'factors'
+				let held = try out.get(at) otherwise panic("fuzz: a limb past a product")
+				let sum = wrapAdd(wrapAdd((limb as Count) * (factor as Count), b: held as Count), b: carry)
+				try out.set(at, value: limbOf(sum)) otherwise panic("fuzz: a limb past a product")
+				carry = sum shr limbBits
+				at = table.successor(at)
+			end 'factors'
+			try out.set(at, value: limbOf(carry)) otherwise panic("fuzz: a limb past a product")
+		end 'limbs'
+		return Self.trimmed(out)
+	end 'times'
+
+	// doubled is the natural times 2 raised to places.
+	function doubled(places Count) returns Self
+		var out = ExactLimbs.create(0)
+		for _ in 0 upto places / limbBits 'whole'
+			out.push(0)
+		end 'whole'
+		let shifted = self.times(Self.of(powerOfTwo(places mod limbBits)))
+		out.append(shifted.limbs.clone())
+		return Self.trimmed(out)
+	end 'doubled'
+
+	// over is the quotient, rounded down, and what it leaves. The highest limbs, one fewer than the divisor has, are below it.
+	function over(divisor Self) returns (Self, Self)
+		if divisor.isZero() then panic("fuzz: a natural over 0")
+		if self.isBelow(divisor) then return (Self.of(0), self.clone())
+		var quotient = Self.of(0)
+		var at = try self.limbs.count() - table.predecessor(divisor.limbs.count()) otherwise panic("fuzz: a quotient below 1")
+		var highest = ExactLimbs.create(0)
+		for place in at upto self.limbs.count() 'highest'
+			highest.push(self.limb(place))
+		end 'highest'
+		var rest = Self.trimmed(highest)
+		while at > 0 'limbs'
+			at = table.predecessor(at)
+			let limb = self.limb(at) as Count
+			var bit = limbBits
+			var digit = 0 as Count
+			while bit > 0 'bits'
+				bit = table.predecessor(bit)
+				rest = rest.plus(rest)
+				if (limb and powerOfTwo(bit)) != 0 then rest = rest.plus(Self.of(1))
+				if rest.isBelow(divisor) then continue 'bits'
+				rest = rest.less(divisor)
+				digit = digit or powerOfTwo(bit)
+			end 'bits'
+			quotient = quotient.doubled(limbBits).plus(Self.of(digit))
+		end 'limbs'
+		return (quotient, rest)
+	end 'over'
+
+	// digits is the natural in base ten.
+	function digits() returns String
+		var lowFirst = ByteArray.create(0)
+		var left = self.limbs.clone()
+		while not left.isEmpty() 'each'
+			var rest = 0 as ExactLimb
+			var at = left.count()
+			while at > 0 'limbs'
+				at = table.predecessor(at)
+				let had = limbPair(rest, low: try left.get(at) otherwise panic("fuzz: a limb past the highest"))
+				try left.set(at, value: limbOf(had / decimalBase)) otherwise panic("fuzz: a limb past the highest")
+				rest = (had mod decimalBase) as ExactLimb
+			end 'limbs'
+			lowFirst.push(try (decimalZero + (rest as Count)) as Byte otherwise panic("fuzz: a digit past 9"))
+			left = Self.trimmed(left).limbs.clone()
+		end 'each'
+		if lowFirst.isEmpty() then return "0"
+		var highFirst = ByteArray.create(0)
+		var at = lowFirst.count()
+		while at > 0 'turned'
+			at = table.predecessor(at)
+			highFirst.push(try lowFirst.get(at) otherwise panic("fuzz: a digit past the last"))
+		end 'turned'
+		return String.from(highFirst)
+	end 'digits'
+end 'ExactNatural'
+
+function larger(a Count, b Count) returns Count
+	return a if a > b else b
+end 'larger'
+
+// limbOf is the low limb of a word.
+function limbOf(word Count) returns ExactLimb
+	return (word and limbMask) as ExactLimb
+end 'limbOf'
+
+// limbPair is the word of two limbs.
+function limbPair(high ExactLimb, low ExactLimb) returns Count
+	return (high as Count) * limbBase + (low as Count)
+end 'limbPair'
+
+// WholeStep is the whole number that a real goes to.
+enum WholeStep
+	down
+	up
+	towardZero
+	// the nearest, the even one of two as near
+	nearest
+end 'WholeStep'
+
+// ExactReal is over / under with a sign. A zero keeps its sign, as a float does.
+type ExactReal
+	var negative as bool
+	var over as ExactNatural
+	var under as ExactNatural
+
+	static function make(negative bool, consumes over ExactNatural, consumes under ExactNatural) returns Self
+		if under.isZero() then panic("fuzz: a real over 0")
+		return Self{negative: negative, over: over, under: under}
+	end 'make'
+
+	static function whole(value ExactInteger) returns Self
+		if value.past then panic("fuzz: an integer past a word")
+		return Self.make(value.negative, over: ExactNatural.of(value.low), under: ExactNatural.of(1))
+	end 'whole'
+
+	// decimal is digits / 10^places.
+	static function decimal(consumes digits ExactNatural, places DecimalPlaces) returns Self
+		if places < 0 then return Self.make(false, over: digits.times(ExactNatural.power(decimalBase, exponent: (-places) as Count)), under: ExactNatural.of(1))
+		return Self.make(false, over: digits, under: ExactNatural.power(decimalBase, exponent: places as Count))
+	end 'decimal'
+
+	// written is the number that a literal writes: digits with or without a sign, a point and an exponent.
+	static function written(text String) returns Self
+		var digits = ExactNatural.of(0)
+		var places = 0 as DecimalPlaces
+		var pointed = false
+		let base = ExactNatural.of(decimalBase)
+		for at in 0 upto text.byteLength() 'bytes'
+			let byte = text.byteAt(at)
+			if byte == '-' and at == 0 then continue 'bytes'
+			if byte == '.' and not pointed 'point'
+				pointed = true
+				continue 'bytes'
+			end 'point'
+			if byte == 'e' or byte == 'E' 'exponent'
+				let power = writtenExponent(text, from: table.successor(at))
+				places = try places - power as DecimalPlaces otherwise panic("fuzz: the exponent of {text} is past any float")
+				break 'bytes'
+			end 'exponent'
+			if byte < '0' or byte > '9' then panic("fuzz: {text} is no number")
+			digits = digits.times(base).plus(ExactNatural.of((byte as Count) - decimalZero))
+			if pointed then places = nextPlaces(places)
+		end 'bytes'
+		return Self.decimal(digits, places: places).signed(text.startsWith("-"))
+	end 'written'
+
+	// signed is the number with its sign as isNegative says.
+	function signed(isNegative bool) returns Self
+		return Self.make(isNegative, over: self.over.clone(), under: self.under.clone())
+	end 'signed'
+
+	function isZero() returns bool
+		return self.over.isZero()
+	end 'isZero'
+
+	function magnitude() returns Self
+		return self.signed(false)
+	end 'magnitude'
+
+	function opposite() returns Self
+		return self.signed(not self.negative)
+	end 'opposite'
+
+	// plus is the sum. One that is 0 is negative where both operands are, as IEEE 754 has it where it rounds to nearest.
+	function plus(other Self) returns Self
+		let mine = self.over.times(other.under)
+		let others = other.over.times(self.under)
+		let both = self.under.times(other.under)
+		if self.negative == other.negative then return Self.make(self.negative, over: mine.plus(others), under: both)
+		if mine.isBelow(others) then return Self.make(other.negative, over: others.less(mine), under: both)
+		let left = mine.less(others)
+		return Self.make(self.negative and not left.isZero(), over: left, under: both)
+	end 'plus'
+
+	function times(other Self) returns Self
+		return Self.make(self.negative != other.negative, over: self.over.times(other.over), under: self.under.times(other.under))
+	end 'times'
+
+	// dividedBy is the quotient by a number that is not 0.
+	function dividedBy(other Self) returns Self
+		return Self.make(self.negative != other.negative, over: self.over.times(other.under), under: self.under.times(other.over))
+	end 'dividedBy'
+
+	// isBelow orders the numbers, by which the two zeros are one.
+	function isBelow(other Self) returns bool
+		if self.isZero() and other.isZero() then return false
+		if self.negative != other.negative then return self.negative
+		let mine = self.over.times(other.under)
+		let others = other.over.times(self.under)
+		return others.isBelow(mine) if self.negative else mine.isBelow(others)
+	end 'isBelow'
+
+	// stepped is the whole number that step takes the number to, which keeps its sign where that is 0.
+	function stepped(step WholeStep) returns Self
+		let (quotient, rest) = self.over.over(self.under)
+		let away = match step 'step'
+			down gives self.negative and not rest.isZero()
+			up gives not self.negative and not rest.isZero()
+			towardZero gives false
+			nearest gives isPastHalf(quotient, rest: rest, under: self.under)
+		end 'step'
+		let whole = quotient.plus(ExactNatural.of(1)) if away else quotient.clone()
+		return Self.make(self.negative, over: whole, under: ExactNatural.of(1))
+	end 'stepped'
+end 'ExactReal'
+
+// isPastHalf is whether quotient and rest / under go up to the next natural where the nearest is taken, the even one of two as near.
+function isPastHalf(quotient ExactNatural, rest ExactNatural, under ExactNatural) returns bool
+	let twice = rest.plus(rest)
+	if twice.isBelow(under) then return false
+	return quotient.isOdd() or under.isBelow(twice)
+end 'isPastHalf'
+
+// writtenExponent is the exponent that a literal ends in, whose sign or first digit stands at from.
+function writtenExponent(text String, from Count) returns FullRangeInt
+	let start = table.successor(from) if text.byteAt(from) == '+' else from
+	return try int.fromString(text.sliceBytes(start, endPos: text.byteLength())) otherwise panic("fuzz: {text} is no number")
+end 'writtenExponent'
+
+function decimalPlaces(places Count) returns DecimalPlaces
+	return try places as DecimalPlaces otherwise panic("fuzz: more places than any float has")
+end 'decimalPlaces'
+
+function nextPlaces(places DecimalPlaces) returns DecimalPlaces
+	return try places + 1 as DecimalPlaces otherwise panic("fuzz: more places than any float has")
+end 'nextPlaces'
+
+// pointedText is digits / 10^places as a literal: with a fraction and no exponent, and no 0 that ends the fraction past its first.
+function pointedText(digits ExactNatural, places Count) returns String
+	var text = digits.digits()
+	while text.byteLength() <= places 'zeros'
+		text = "0{text}"
+	end 'zeros'
+	let point = text.byteLength() - places
+	var finish = text.byteLength()
+	while finish > point and text.byteAt(table.predecessor(finish)) == '0' 'trailing'
+		finish = table.predecessor(finish)
+	end 'trailing'
+	if finish == point then return "{text.sliceBytes(0, endPos: point)}.0"
+	return "{text.sliceBytes(0, endPos: point)}.{text.sliceBytes(point, endPos: finish)}"
+end 'pointedText'

@@ -1,0 +1,365 @@
+// The judge of floats is held to values that nothing of this repository made: exact fractions (Python's), rounded once by the
+// exponent of their value, which agree with the hardware's floats wherever that has the operation. What a table does not write
+// out is held as a digest of the results of many operands, which both calculations draw by the same numbers.
+
+typealias RealWord = bits(64)
+
+enum RealOperation
+	sum
+	difference
+	product
+	quotient
+	root
+	floor
+	ceiling
+	truncated
+	rounded
+
+	function applied(format RealFormat, a Count, b Count) returns Count
+		return match self 'operation'
+			sum gives format.sum(a, b: b)
+			difference gives format.difference(a, b: b)
+			product gives format.product(a, b: b)
+			quotient gives format.quotient(a, b: b)
+			root gives format.root(a)
+			floor gives format.stepped(a, step: WholeStep.down)
+			ceiling gives format.stepped(a, step: WholeStep.up)
+			truncated gives format.stepped(a, step: WholeStep.towardZero)
+			rounded gives format.stepped(a, step: WholeStep.nearest)
+		end 'operation'
+	end 'applied'
+end 'RealOperation'
+
+// RealRow is an operation, its operands, of which some take the first alone, and what it gives.
+typealias RealRow = (RealOperation, Count, Count, Count)
+
+typealias RealRows = Array with RealRow
+
+typealias RealTextRow = (String, Count)
+
+typealias RealTextRows = Array with RealTextRow
+
+typealias RealIntegerRow = (Count, Count)
+
+typealias RealIntegerRows = Array with RealIntegerRow
+
+// RealFixedRow is a float, a count of decimals and the text.
+typealias RealFixedRow = (Count, Count, String)
+
+typealias RealFixedRows = Array with RealFixedRow
+
+// RealEdgeRow is a format, its floats at an edge and the digests of what each pair of them gives, and RealSeededRow a format, a
+// seed, which is also the count of pairs that it draws, and the digests of what they give.
+typealias RealEdgeRow = (RealFormat, project.CountList, project.CountList)
+
+typealias RealEdgeRows = Array with RealEdgeRow
+
+typealias RealSeededRow = (RealFormat, Count, project.CountList)
+
+typealias RealSeededRows = Array with RealSeededRow
+
+// RealEndRow is a number, and the magnitudes of the last float at or below it and of the first at or above it.
+typealias RealEndRow = (String, Count, Count)
+
+typealias RealEndRows = Array with RealEndRow
+
+// RealHeldRow is a float, the ends of a range and whether it has the float.
+typealias RealHeldRow = (Count, String, String, bool)
+
+typealias RealHeldRows = Array with RealHeldRow
+
+// RealDraws are words that a seed gives.
+type RealDraws
+	var state as RealWord
+
+	static function of(seed Count) returns RealDraws
+		return RealDraws{state: seed as RealWord}
+	end 'of'
+
+	function next(mutates self) returns Count
+		state = state * (6364136223846793005 as RealWord) + (1442695040888963407 as RealWord)
+		return (state xor (state shr 29)) as Count
+	end 'next'
+
+	// pattern is a float: any, a subnormal, one beside a power of two, one near before, one near where the format stops having
+	// fractions, or one of few digits.
+	function pattern(mutates self, format RealFormat, before Count) returns Count
+		let drawn = self.next()
+		let far = (drawn and 8) != 0
+		let any = self.next() if format == RealFormat.binary64 else self.next() shr 32
+		let sign = format.signBit()
+		let leading = powerOfTwo(format.fractionBits())
+		let fraction = table.predecessor(leading)
+		let bias = format.bias()
+		if (drawn and 7) == 1 then return any and (sign or fraction)
+		if (drawn and 7) == 2 then return (any and not fraction) or (fraction if far else 0 as Count)
+		if (drawn and 7) == 3 then return before xor (any and (255 as Count if far else sign or 3))
+		if (drawn and 7) == 4 then return (any and (sign or (fraction shr 1) or leading)) or shiftedField(format, exponent: wrapAdd(bias, b: table.predecessor(table.predecessor(format.fractionBits()))))
+		if (drawn and 7) == 5 then return wrapAdd((any and (sign or fraction)) or shiftedField(format, exponent: bias), b: shiftedField(format, exponent: (drawn shr 8) and 31))
+		return any
+	end 'pattern'
+end 'RealDraws'
+
+function shiftedField(format RealFormat, exponent Count) returns Count
+	return ((exponent as RealWord) shl (try format.fractionBits() as RealShift otherwise panic("fuzz: a fraction of a word"))) as Count
+end 'shiftedField'
+
+typealias RealShift = int(0 to 63)
+
+// RealDigest is what a run of results folds to.
+type RealDigest
+	var state as RealWord
+
+	static function empty() returns RealDigest
+		return RealDigest{state: 14695981039346656037 as RealWord}
+	end 'empty'
+
+	function take(mutates self, word Count)
+		state = (state xor (word as RealWord)) * (1099511628211 as RealWord)
+		state = state xor (state shr 32)
+	end 'take'
+
+	function takeText(mutates self, text String)
+		for at in 0 upto text.byteLength() 'bytes'
+			self.take(text.byteAt(at) as Count)
+		end 'bytes'
+	end 'takeText'
+
+	function require(wanted Count, what String)
+		if state as Count != wanted then panic("fuzz: {what} digest to {state as Count:X} and have to digest to {wanted:X}")
+	end 'require'
+end 'RealDigest'
+
+typealias RealDigests = Array with RealDigest
+
+// digestNames name what digestsOf folds apart: the nine operations, the comparisons, the conversions to the other format, and the
+// conversions to integers.
+let digestNames = ["sums", "differences", "products", "quotients", "roots", "floors", "ceilings", "truncations", "roundings", "comparisons", "conversions to the other format", "conversions to integers"]
+
+typealias RealPair = (Count, Count)
+
+typealias RealPairs = Array with RealPair
+
+function requireDigests(format RealFormat, pairs RealPairs, wanted project.CountList, what String)
+	var digests = RealDigests.create(0)
+	for _ in digestNames 'digests'
+		digests.push(RealDigest.empty())
+	end 'digests'
+	let other = RealFormat.binary64 if format == RealFormat.binary32 else RealFormat.binary32
+	for (a, b) in pairs 'pairs'
+		for operation in RealOperation.allCases 'operations'
+			take(digests, at: operation.ordinal, word: operation.applied(format, a: a, b: b))
+		end 'operations'
+		for relation in SideComparison.allCases 'relations'
+			take(digests, at: 9, word: 1 if format.compared(relation, a: a, b: b) else 0)
+		end 'relations'
+		take(digests, at: 10, word: format.converted(a, to: other))
+		for kind in [IntegerKind.whole, IntegerKind.natural, IntegerKind.narrow] 'kinds'
+			take(digests, at: 11, word: integerWord(format, a: a, kind: kind))
+		end 'kinds'
+	end 'pairs'
+	for (at, name) in digestNames.enumerated() 'names'
+		let digest = try digests.get(at) otherwise panic("fuzz: no digest of the {name}")
+		digest.require(try wanted.get(at) otherwise panic("fuzz: no digest wanted of the {name}"), what: "the {name} of {what} of {format.name}")
+	end 'names'
+end 'requireDigests'
+
+function take(mutates digests RealDigests, at Count, word Count)
+	var digest = try digests.get(at).clone() otherwise panic("fuzz: a digest past the last")
+	digest.take(word)
+	try digests.set(at, value: digest) otherwise panic("fuzz: a digest past the last")
+end 'take'
+
+// integerWord is the word of the integer that a float goes to, or one that no pattern of 32 bits has where the kind does not hold it.
+function integerWord(format RealFormat, a Count, kind IntegerKind) returns Count
+	let value = try format.toInteger(a, lowest: kind.lowest(), highest: kind.highest()) otherwise return 1099511627776
+	return value.pattern()
+end 'integerWord'
+
+function pairsOf(patterns project.CountList) returns RealPairs
+	var pairs = RealPairs.create(0)
+	for a in patterns 'left'
+		for b in patterns 'right'
+			pairs.push((a, b))
+		end 'right'
+	end 'left'
+	return pairs
+end 'pairsOf'
+
+function drawnPairs(format RealFormat, seed Count, count Count) returns RealPairs
+	var draws = RealDraws.of(seed)
+	var pairs = RealPairs.create(0)
+	var a = 0 as Count
+	for _ in 0 upto count 'pairs'
+		a = draws.pattern(format, before: a)
+		let b = draws.pattern(format, before: a)
+		pairs.push((a, b))
+	end 'pairs'
+	return pairs
+end 'drawnPairs'
+
+test 'an operation gives its exact result rounded once, and what IEEE 754 says of a zero, an infinity and a NaN'
+	let rows = [(RealOperation.sum, 0x3F800000, 0x33800000, 0x3F800000), (RealOperation.sum, 0x3F800001, 0x33800000, 0x3F800002), (RealOperation.sum, 0x3F800000, 0x33800001, 0x3F800001), (RealOperation.sum, 0x7F7FFFFF, 0x73000000, 0x7F800000), (RealOperation.sum, 0x7F7FFFFF, 0x72FFFFFF, 0x7F7FFFFF), (RealOperation.sum, 0x0, 0x80000000, 0x0), (RealOperation.sum, 0x80000000, 0x80000000, 0x80000000), (RealOperation.sum, 0x3F800000, 0xBF800000, 0x0), (RealOperation.sum, 0xBF800000, 0x3F800000, 0x0), (RealOperation.sum, 0x7F800000, 0xFF800000, 0x7FC00000), (RealOperation.difference, 0x3F800000, 0x33000000, 0x3F800000), (RealOperation.difference, 0x800000, 0x1, 0x7FFFFF), (RealOperation.product, 0x1, 0x3F000000, 0x0), (RealOperation.product, 0x3, 0x3F000000, 0x2), (RealOperation.product, 0x80000001, 0x1, 0x80000000), (RealOperation.product, 0x7F7FFFFF, 0x3F800001, 0x7F800000), (RealOperation.product, 0x0, 0xFF800000, 0x7FC00000), (RealOperation.product, 0x80000000, 0x40200000, 0x80000000), (RealOperation.quotient, 0x3F800000, 0x40400000, 0x3EAAAAAB), (RealOperation.quotient, 0xBF800000, 0x0, 0xFF800000), (RealOperation.quotient, 0x0, 0x80000000, 0x7FC00000), (RealOperation.quotient, 0x3F800000, 0xFF800000, 0x80000000), (RealOperation.quotient, 0xFFFFFF, 0x40000000, 0x800000), (RealOperation.root, 0x40000000, 0x0, 0x3FB504F3), (RealOperation.root, 0x1, 0x0, 0x1A3504F3), (RealOperation.root, 0x80000000, 0x0, 0x80000000), (RealOperation.root, 0xBF800000, 0x0, 0x7FC00000), (RealOperation.root, 0x7F7FFFFF, 0x0, 0x5F7FFFFF), (RealOperation.floor, 0xC0200000, 0x0, 0xC0400000), (RealOperation.ceiling, 0xBF000000, 0x0, 0x80000000), (RealOperation.rounded, 0x40200000, 0x0, 0x40000000), (RealOperation.rounded, 0x40600000, 0x0, 0x40800000), (RealOperation.rounded, 0xBF000000, 0x0, 0x80000000), (RealOperation.truncated, 0xC02CCCCD, 0x0, 0xC0000000), (RealOperation.ceiling, 0x1, 0x0, 0x3F800000), (RealOperation.floor, 0x80000001, 0x0, 0xBF800000)] as RealRows
+	for (operation, a, b, wanted) in rows 'rows'
+		let got = operation.applied(RealFormat.binary32, a: a, b: b)
+		if got != wanted then panic("fuzz: the {operation.name} of {a:X} and {b:X} is reckoned as {got:X} and is {wanted:X}")
+	end 'rows'
+end 'an operation gives its exact result rounded once, and what IEEE 754 says of a zero, an infinity and a NaN'
+
+test 'every pair of the floats at the edges of a format is reckoned right'
+	for (format, patterns, wanted) in [(RealFormat.binary32, [0x0, 0x80000000, 0x1, 0x80000001, 0x7FFFFF, 0x800000, 0x3F800000, 0xBF800000, 0x3F800001, 0x3F7FFFFF, 0x3F000000, 0x40200000, 0x4B7FFFFF, 0x4B800000, 0x4B800001, 0x7F7FFFFF, 0xFF7FFFFF, 0x7F800000, 0xFF800000, 0x7FC00000, 0x33800000, 0x73000000, 0x3DCCCCCD], [0xB49AD1F668E56BF6, 0xADBBEEA1B67E2595, 0x2EC0265F9AE9D9DA, 0xD776F94414B5CA05, 0x1C538660723F9CBB, 0x95DEED6EA1C7FB9, 0x87BFB0DDFC7698AC, 0x17FF1EC75FE15E0F, 0x447EC5B6BB7A8A1, 0xE01BD6CB5CD238DD, 0x99E84914F877439E, 0x96B8718D3CAFE517]), (RealFormat.binary64, [0x0, 0x8000000000000000, 0x1, 0x8000000000000001, 0xFFFFFFFFFFFFF, 0x10000000000000, 0x3FF0000000000000, 0xBFF0000000000000, 0x3FF0000000000001, 0x3FE0000000000000, 0x4340000000000000, 0x7FEFFFFFFFFFFFFF, 0x7FF0000000000000, 0xFFF0000000000000, 0x7FF8000000000000, 0x3CA0000000000000, 0x7C90000000000000], [0x53E6CFE6FF6CD404, 0xF01205647E5136DE, 0x1A7FD02C60E16316, 0x56BB8727E922255D, 0x9812692DD47E07A, 0xFEAE1B834C7A5AF7, 0x3CB28BC6D80D39C1, 0x8FBB8ECE643C9660, 0x8FBB8ECE643C9660, 0x78B142C9D209B404, 0xCF5D4521CA808542, 0x8CEE845CDD994F0A])] as RealEdgeRows 'formats'
+		requireDigests(format, pairs: pairsOf(patterns), wanted: wanted, what: "the edges")
+	end 'formats'
+end 'every pair of the floats at the edges of a format is reckoned right'
+
+test 'seeded floats are reckoned right'
+	for (format, count, wanted) in [(RealFormat.binary32, 2000, [0x8F46090E8AF84C4A, 0xB867391204BCDB98, 0xBF3E91FF8D85F830, 0x6FDA4E3A9F67999, 0x15688CD01482C52, 0x7B0033627DDA7390, 0xD18C490416F8E8BA, 0x7BABEEA567D6A41D, 0x4AA9BBCD3578337C, 0xFAF13546643DC432, 0xA7FD386F0E22F8F2, 0xB58D61E7AB3C6094]), (RealFormat.binary64, 300, [0xDDBC8F95132DC868, 0x7FBC0AC400B0085, 0x5DA7F7DDFAE0DC0C, 0xF3C2EB57A61FA8E7, 0xFFFC3354F6709C9C, 0x56ADE491C3F22318, 0xC4DECB13DB5C39F, 0x8248D71C17B745B9, 0x7E18D800253B7D49, 0x52ADED177B569A07, 0x8A4530AF216EEC2, 0x49C8DCB198545D63])] as RealSeededRows 'formats'
+		requireDigests(format, pairs: drawnPairs(format, seed: count, count: count), wanted: wanted, what: "seeded pairs")
+	end 'formats'
+end 'seeded floats are reckoned right'
+
+test 'an integer is rounded once, though a double would round it before'
+	let rows = [(0x1000000, 0x4B800000), (0x1000001, 0x4B800000), (0x1000003, 0x4B800002), (0x7FFFFFFFFFFFFFFF, 0x5F000000), (0x8000000000000000, 0x5F000000), (0x8000008000000000, 0x5F000000), (0x8000008000000001, 0x5F000001), (0x8000018000000000, 0x5F000002), (0xFFFFFFFFFFFFFFFF, 0x5F800000), (0xFFFFFF8000000000, 0x5F800000), (0xFFFFFF7FFFFFFFFF, 0x5F7FFFFF)] as RealIntegerRows
+	for (value, wanted) in rows 'rows'
+		let got = RealFormat.binary32.ofInteger(ExactInteger.counted(value))
+		if got != wanted then panic("fuzz: the single of {value} is reckoned as {got:X} and is {wanted:X}")
+		Expect.equal(RealFormat.binary32.ofInteger(ExactInteger.below(value)), expected: RealFormat.binary32.opposite(wanted))
+	end 'rows'
+	requireIntegers(RealFormat.binary32, seed: 7, count: 2000, wanted: 0xB5D8FE6CAEBC4DFB)
+	requireIntegers(RealFormat.binary64, seed: 7, count: 500, wanted: 0x24FF63E4D2D011D6)
+end 'an integer is rounded once, though a double would round it before'
+
+// requireIntegers holds integers of every length to a digest, a half of them at or beside a point halfway between two floats.
+function requireIntegers(format RealFormat, seed Count, count Count, wanted Count)
+	var draws = RealDraws.of(seed)
+	var digest = RealDigest.empty()
+	for _ in 0 upto count 'integers'
+		var value = draws.next() as RealWord
+		value = value shr ((draws.next() and 63) as RealShift)
+		let form = draws.next()
+		var length = 0 as Count
+		while length < wordBits and (value shr (length as RealShift)) != 0 'bits'
+			length = length + 1
+		end 'bits'
+		if (form and 1) == 1 and length > wrapAdd(format.fractionBits(), b: 2) 'halfway'
+			let dropped = (try length - format.fractionBits() - 1 otherwise panic("fuzz: a length below that of a float")) as RealShift
+			value = (value shr dropped shl dropped) or ((1 as RealWord) shl dropped shr 1)
+			let beside = (form shr 1) and 3
+			if beside == 1 then value = value + 1
+			if beside == 2 then value = value - 1
+		end 'halfway'
+		digest.take(format.ofInteger(ExactInteger.counted(value as Count)))
+		digest.take(format.ofInteger(ExactInteger.below(value as Count)))
+	end 'integers'
+	digest.require(wanted, what: "the {format.name} of seeded integers")
+end 'requireIntegers'
+
+test 'a literal is rounded once from its decimal'
+	for (text, wanted) in [("0.1", 0x3DCCCCCD), ("1.00000005960464477539062500000", 0x3F800000), ("1.00000005960464477539062500001", 0x3F800001), ("1.00000017881393432617187500000", 0x3F800002), ("1.00000017881393432617187499999", 0x3F800001), ("16777217.0", 0x4B800000), ("3.4028235677973366e38", 0x7F7FFFFF), ("3.4028235677973365e38", 0x7F7FFFFF), ("1.0e39", 0x7F800000), ("7.0064923216240854e-46", 0x1), ("7.0064923216240853e-46", 0x0), ("1.0e-400", 0x0), ("-0.0", 0x80000000), ("-2.5E+0", 0xC0200000), ("0.000001e6", 0x3F800000)] as RealTextRows 'rows'
+		let got = RealFormat.binary32.ofLiteral(text)
+		if got != wanted then panic("fuzz: {text} is reckoned as {got:X} and is {wanted:X}")
+	end 'rows'
+	requireLiterals(RealFormat.binary32, count: 1000, span: 100, lowest: 60, wanted: 0x113FC792DDB359BC)
+	requireLiterals(RealFormat.binary64, count: 200, span: 660, lowest: 350, wanted: 0xD9071F4F6857BD26)
+end 'a literal is rounded once from its decimal'
+
+// requireLiterals holds literals of up to 64 bits of digits to a digest, whose exponents go from lowest below 0 on, span of them.
+function requireLiterals(format RealFormat, count Count, span Count, lowest FullRangeInt, wanted Count)
+	var draws = RealDraws.of(11)
+	var digest = RealDigest.empty()
+	for _ in 0 upto count 'literals'
+		var digits = draws.next()
+		digits = digits shr ((draws.next() and 63) as RealShift)
+		let exponent = try ((try draws.next() mod span otherwise panic("fuzz: no exponents")) as FullRangeInt) - lowest otherwise panic("fuzz: an exponent past a word")
+		let text = "{digits / 1000}.{digits mod 1000}e{exponent}" if (draws.next() and 1) == 1 else "-{digits}.0E{exponent}"
+		digest.take(format.ofLiteral(text))
+	end 'literals'
+	digest.require(wanted, what: "the {format.name} of seeded literals")
+end 'requireLiterals'
+
+test 'the decimal of a point halfway goes to the even float, and one beside it to the float on its side'
+	Expect.equal(RealFormat.binary32.halfwayText(0x3F800000, side: HalfwaySide.on), expected: "1.000000059604644775390625")
+	Expect.equal(RealFormat.binary32.halfwayText(0x7F7FFFFF, side: HalfwaySide.on), expected: "340282356779733661637539395458142568448.0")
+	requireHalfways(RealFormat.binary32, count: 300, wanted: 0x865F5E3DB3791E1A)
+	requireHalfways(RealFormat.binary64, count: 20, wanted: 0xACB56342B5DCF3A0)
+end 'the decimal of a point halfway goes to the even float, and one beside it to the float on its side'
+
+// requireHalfways holds the decimals at and beside points halfway between two seeded floats, and the floats that they are, to a digest.
+function requireHalfways(format RealFormat, count Count, wanted Count)
+	var draws = RealDraws.of(13)
+	var digest = RealDigest.empty()
+	var drawn = 0 as Count
+	for _ in 0 upto count 'points'
+		drawn = draws.pattern(format, before: drawn)
+		var magnitude = format.magnitude(drawn)
+		if magnitude >= format.infinity() then magnitude = table.predecessor(format.infinity())
+		for side in HalfwaySide.allCases 'sides'
+			let text = format.halfwayText(magnitude, side: side)
+			digest.takeText(text)
+			digest.take(format.ofLiteral(text))
+		end 'sides'
+	end 'points'
+	digest.require(wanted, what: "the points halfway between seeded {format.name}")
+end 'requireHalfways'
+
+test 'the text of a float has the fewest digits that read back as it'
+	let rows = [("0.1", 0x3DCCCCCD), ("0.099999994", 0x3DCCCCCC), ("0.10000001", 0x3DCCCCCE), ("16777216.0", 0x4B800000), ("33554450.0", 0x4C000004), ("340282350000000000000000000000000000000.0", 0x7F7FFFFF), ("0.000000000000000000000000000000000000000000001", 0x1), ("0.000000000000000000000000000000000000011754942", 0x7FFFFF), ("0.000000000000000000000000000000000000011754944", 0x800000), ("2097152.2", 0x4A000001), ("2097152.8", 0x4A000003), ("-0.0", 0x80000000), ("inf", 0x7F800000), ("-inf", 0xFF800000), ("nan", 0x7FC00001), ("-100.0", 0xC2C80000)] as RealTextRows
+	for (text, a) in rows 'rows'
+		Expect.equal(RealFormat.binary32.shortestText(a), expected: text)
+		Expect.isTrue(RealFormat.binary32.isShortest(text, a: a), message: "{text} is a shortest text of {a:X}")
+	end 'rows'
+	requireTexts(RealFormat.binary32, count: 1000, wanted: 0x73F49C4C379DB79F)
+	requireTexts(RealFormat.binary64, count: 60, wanted: 0x969170B990A31470)
+end 'the text of a float has the fewest digits that read back as it'
+
+test 'a text that reads back is told from one that does not, and a shortest one from a longer one'
+	let single = RealFormat.binary32
+	Expect.isTrue(single.readsBack("0.10000000149", a: 0x3DCCCCCD))
+	Expect.isFalse(single.isShortest("0.10000000149", a: 0x3DCCCCCD))
+	Expect.isFalse(single.readsBack("0.1", a: 0x3DCCCCCE))
+	Expect.isFalse(single.readsBack("0.1", a: 0xBDCCCCCD))
+	Expect.isFalse(single.readsBack("0.0", a: 0x80000000))
+	Expect.isFalse(single.readsBack("inf", a: 0xFF800000))
+	Expect.isFalse(single.readsBack("inf", a: 0x7F7FFFFF))
+	Expect.isFalse(single.readsBack("340282350000000000000000000000000000000.0", a: 0x7F800000))
+	Expect.isFalse(single.readsBack("nan", a: 0x7F800000))
+	Expect.isTrue(single.isShortest("2097152.3", a: 0x4A000001), message: "both decimals of 8 digits beside 2097152.25 are as near")
+	Expect.isTrue(single.isShortest("1.0e-45", a: 1))
+end 'a text that reads back is told from one that does not, and a shortest one from a longer one'
+
+test 'a float is written with a count of decimals from its exact value'
+	let rows = [(0x3F000000, 0, "0"), (0x3FC00000, 0, "2"), (0x3E000000, 2, "0.12"), (0x3EC00000, 2, "0.38"), (0xBA83126F, 2, "-0.00"), (0x3DCCCCCD, 10, "0.1000000015"), (0x80000000, 1, "-0.0"), (0x4B800001, 1, "16777218.0")] as RealFixedRows
+	for (a, places, text) in rows 'rows'
+		Expect.equal(RealFormat.binary32.fixedText(a, places: places), expected: text)
+	end 'rows'
+end 'a float is written with a count of decimals from its exact value'
+
+// requireTexts holds the texts of seeded floats to a digest: the shortest, and one of up to 6 decimals.
+function requireTexts(format RealFormat, count Count, wanted Count)
+	var draws = RealDraws.of(17)
+	var digest = RealDigest.empty()
+	var drawn = 0 as Count
+	for _ in 0 upto count 'texts'
+		drawn = draws.pattern(format, before: drawn)
+		digest.takeText(format.shortestText(drawn))
+		if format.isFinite(drawn) then digest.takeText(format.fixedText(drawn, places: draws.next() mod 7))
+	end 'texts'
+	digest.require(wanted, what: "the texts of seeded {format.name}")
+end 'requireTexts'
+
+test 'an end of a range goes inward to the nearest float'
+	let single = RealFormat.binary32
+	for (text, last, first) in [("0.1", 0x3DCCCCCC, 0x3DCCCCCD), ("-0.1", 0x3DCCCCCD, 0x3DCCCCCC), ("16777217.0", 0x4B800000, 0x4B800001), ("0.5", 0x3F000000, 0x3F000000), ("1.0e-400", 0x0, 0x1), ("-1.0e-400", 0x1, 0x0), ("340282346638528859811704183484516925440.0", 0x7F7FFFFF, 0x7F7FFFFF)] as RealEndRows 'ends'
+		let number = ExactReal.written(text)
+		Expect.equal(single.magnitude(single.lastAtMost(number)), expected: last, message: "the last at most {text}")
+		Expect.equal(single.magnitude(single.firstAtLeast(number)), expected: first, message: "the first at least {text}")
+	end 'ends'
+	Expect.equal(single.lastAtMost(ExactReal.written("1.0e39")), expected: table.predecessor(single.infinity()))
+	Expect.equal(single.firstAtLeast(ExactReal.written("-1.0e39")), expected: single.opposite(table.predecessor(single.infinity())))
+end 'an end of a range goes inward to the nearest float'
+
+test 'a range holds the floats from the one number that it writes to the other'
+	for (a, lowest, highest, wanted) in [(0x3DCCCCCC, "0.0", "0.1", true), (0x3DCCCCCD, "0.0", "0.1", false), (0x3DCCCCCD, "0.1", "0.5", true), (0x3DCCCCCC, "0.1", "0.5", false), (0x80000000, "0.0", "0.1", true), (0x80000001, "0.0", "0.1", false), (0x3F000000, "0.1", "0.5", true), (0x7FC00000, "0.0", "0.1", false), (0x7F800000, "0.0", "1.0e39", false), (0x7F7FFFFF, "0.0", "1.0e39", true), (0xBF800000, "-1.0", "0.0", true), (0xBF800001, "-1.0", "0.0", false), (0x0, "-1.0", "1.0e-400", true)] as RealHeldRows 'rows'
+		Expect.equal(RealFormat.binary32.holds(a, lowest: ExactReal.written(lowest), highest: ExactReal.written(highest)), expected: wanted, message: "{a:X} in {lowest} to {highest}")
+	end 'rows'
+end 'a range holds the floats from the one number that it writes to the other'

@@ -17,6 +17,8 @@ typealias Port = int(0 to 65535)
 
 typealias Percentage = float(0.0 to 100.0)
 
+typealias Gain = float32(0.0 to 4.0)
+
 typealias Temperature = int(-273 to 1000)
 
 typealias Score = int(0 upto 100) // 0 to 99
@@ -46,8 +48,8 @@ typealias Offset = int(0 to i64.max)
 
 `.min` and `.max` are also integer expressions anywhere a literal is valid: `let limit = u16.max`.
 
-**Primitives in `with` clauses.** A generic type argument must be an alias, never a bare `int` or
-`float` (**E2061**):
+**Primitives in `with` clauses.** A generic type argument must be an alias, never a bare `int`
+(**E2061**), `float` or `float32` (**E2062**):
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -159,14 +161,18 @@ end 'main'
   as the ancestor: `let hi = xs.count() as ElementIndex` is an `ElementIndex`.
 - The relation is one way: an ancestor value needs a cast to become the subtype, and that cast keeps its
   run-time range check. Two subtypes of one parent are two different types.
-- The subtype's range lies inside the parent's, over the same primitive, `int` or `float` (**E3178**). Whether
+- The subtype's range lies inside the parent's, over the same primitive, `int`, `float` or `float32`
+  (**E3178**). Whether
   either holds negative values does not matter: `int(0 to 100)` implements `int(i32.min to i32.max)`, and
   `int(0 to u64.max)` implements no range with negative values, since none holds it. Its own range is what a
   subtype's values are checked against and stored by; where an ancestor is declared, or joined to, its values are
   computed on as the ancestor's are.
 - A parent is a ranged typealias (**E2003** otherwise), and may be qualified (`typealias Id = int(0 to 9)
   implements shapes.Index`). A chain that returns to itself is **E3091**.
-- `implements` applies to `int` and `float` ranges. An alias of an alias, `typealias X = Y`, is **E2015**.
+- `implements` applies to `int`, `float` and `float32` ranges. An alias of an alias, `typealias X = Y`, is **E2015**.
+- A `float32` range may implement [`CFloat`](/docs/language/foreign-libraries/), a `float` range, and no other range of the other
+  precision. The clause says that it crosses to C as C's `float`, and lets no value of it into a place of `CFloat`
+  without `as`.
 
 **Joins.** The arms of a `match` or a ternary that give different aliases have the type of their nearest
 common ancestor; arms with no common ancestor are refused (see [One type for the branches](/docs/language/expressions/#one-type-for-the-branches)).
@@ -326,6 +332,7 @@ same pattern and exports a small set of cross-cutting aliases:
 | `Count` | `int(0 to u64.max) implements ElementIndex` | a collection's `count()` |
 | `SourceLineNumber` | `int(1 to i32.max)` | caller line numbers (`__line__`) |
 | `FullRangeFloat` | `float(f64.min to f64.max)` | general floating-point values |
+| `FullRangeFloat32` | `float32(f32.min to f32.max)` | every float32, what an operation on two float32 gives |
 
 Because every alias is its own type, a quantity crossing from one module's alias to another's is cast at
 the crossing.

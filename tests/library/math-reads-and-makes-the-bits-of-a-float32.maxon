@@ -1,0 +1,119 @@
+// tier: stdlib
+// Math.float32BitsOf gives the 32 bits of a float32, unsigned, and Math.float32FromBits the float32 of 32 bits: every
+// pattern goes there and back, a NaN's payload included, and a pattern is the number that IEEE 754 binary32 says. The bits
+// are numbers like any other in the function that holds the float32 too. The expected figures were computed apart from the
+// compiler, by Python's struct.
+//> 3f800000 80000000 1 7f7fffff
+//> 7f800000 ff800000
+//> 3f800000 4607182418800017408
+//> 80000000 -9223372036854775808
+//> 1 3936146074321813504
+//> 7f7fffff 5183643170566569984
+//> 7f800000 9218868437227405312
+//> ff800000 -4503599627370496
+//> 7fc00123 is no number
+//> ffc00abc is no number
+//> 7f800001 is no number
+//> 4096 4077 19 8782117984256 -5166739496770732032
+//> 127 4194304 1069547520 40400000
+//> 128 4788187 3226013659 c0c90fdb
+//> 411de9e7 1078530012 1078530011
+//> 40555555 1092616193
+
+typealias Patterns = Array with Float32Bits
+
+typealias Wide = int(0 to i64.max)
+
+typealias Fraction32 = int(0 to 8388607)
+
+typealias Exponent32 = int(0 to 255)
+
+typealias Sweep = int(0 to 4096)
+
+let sweepLength = 4096 as Sweep
+
+// 1.0, -0.0, the least subnormal, f32.max, the infinities, a quiet NaN with a payload, one with its sign set and a
+// signalling one.
+let specials = [0x3F800000, 0x80000000, 0x00000001, 0x7F7FFFFF, 0x7F800000, 0xFF800000, 0x7FC00123, 0xFFC00ABC, 0x7F800001] as Patterns
+
+// shown is the pattern as it comes back, and the bits of the double that the float32 widens to where it is a number.
+function shown(bits Float32Bits) returns String
+	let value = Math.float32FromBits(bits)
+	let back = Math.float32BitsOf(value)
+	if value != value then return "{back:x} is no number"
+	return "{back:x} {Math.bitsOf(value as FullRangeFloat)}"
+end 'shown'
+
+function literals()
+	print("{Math.float32BitsOf(1.0):x} {Math.float32BitsOf(-0.0):x} {Math.float32BitsOf(1.0e-45):x} {Math.float32BitsOf(3.4028235e38):x}\n")
+	let most = Math.float32FromBits(0x7F7FFFFF)
+	print("{Math.float32BitsOf(most + most):x} {Math.float32BitsOf(-most - most):x}\n")
+end 'literals'
+
+// draw is the next of a sequence of 32-bit patterns, a linear congruential generator's.
+function draw(after Float32Bits) returns Float32Bits
+	let next = (after as Wide) * 1664525 + 1013904223
+	return (next mod 0x100000000) as Float32Bits
+end 'draw'
+
+function sweep()
+	var bits = 0x12345678 as Float32Bits
+	var back = 0 as Sweep
+	var again = 0 as Sweep
+	var noNumbers = 0 as Sweep
+	var sum = 0 as Wide
+	var digest = 0 as FloatBits
+	for _ in 0 upto sweepLength 'draws'
+		bits = draw(bits)
+		let value = Math.float32FromBits(bits)
+		sum = try sum + (bits as Wide) otherwise panic("the sum of the draws is past the word")
+		if Math.float32BitsOf(value) == bits then back = try back + 1 otherwise panic("more draws than the sweep has")
+		if value != value 'noNumber'
+			noNumbers = try noNumbers + 1 otherwise panic("more draws than the sweep has")
+		end 'noNumber' else 'number'
+			let wide = value as FullRangeFloat
+			digest = (digest xor Math.bitsOf(wide)) as FloatBits
+			if Math.float32BitsOf(wide as FullRangeFloat32) == bits then again = try again + 1 otherwise panic("more draws than the sweep has")
+		end 'number'
+	end 'draws'
+	print("{back} {again} {noNumbers} {sum} {digest}\n")
+end 'sweep'
+
+// taken is the parts of a float32, taken out of its bits while the float32 is still calculated with, and the double that
+// has the same bits as its own.
+function taken(value FullRangeFloat32) returns String
+	let bits = Math.float32BitsOf(value)
+	let fraction = (bits and 0x7FFFFF) as Fraction32
+	let exponent = ((bits shr 23) and 0xFF) as Exponent32
+	let asDouble = Math.fromBits(Math.float32BitsOf(value) as FloatBits)
+	return "{exponent} {fraction} {Math.bitsOf(asDouble)} {Math.float32BitsOf(value + value):x}"
+end 'taken'
+
+// made is a float32 of bits that are calculated with as a number too: a word of a wider number, masked.
+function made(word Wide) returns String
+	let bits = (word and 0xFFFFFFFF) as Float32Bits
+	let value = Math.float32FromBits(bits)
+	return "{Math.float32BitsOf(value * value):x} {(bits as Wide) + 1} {Math.bitsOf(Math.fromBits(bits as FloatBits))}"
+end 'made'
+
+// read is the same for a word that is read from bytes, four of them as they lie.
+function read(data ByteArray) returns String
+	let word = try data.readWord32(0) otherwise panic("four bytes")
+	let value = Math.float32FromBits(word as Float32Bits)
+	return "{Math.float32BitsOf(value / 3.0):x} {(word as Wide) + 1}"
+end 'read'
+
+function main() returns ExitCode
+	literals()
+	for bits in specials 'specials'
+		print("{shown(bits)}\n")
+	end 'specials'
+	sweep()
+	print("{taken(1.5)}\n")
+	print("{taken(Math.float32FromBits(0xC0490FDB))}\n")
+	print("{made(0x1234567840490FDB)}\n")
+	var data = ByteArray.create(0)
+	data.appendWord32(0x41200000 as Word32)
+	print("{read(data)}\n")
+	return 0
+end 'main'

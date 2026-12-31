@@ -525,6 +525,43 @@ test 'a value of fewer bytes than a word is read from its own, whatever lies bes
 	if splitVerdict(host, reader: narrowSidecar(), reading: reading, spelled: "small == 200") != ConditionVerdict.holds then panic("a condition on a byte beside other values does not hold")
 end 'a value of fewer bytes than a word is read from its own, whatever lies beside it'
 
+typealias SlotLocal = (String, mxdbg.MxdbgRecordFigure, mxdbg.MxdbgIndex)
+
+typealias SlotLocals = Array with SlotLocal
+
+// addSlots adds to main each local of slots, by its name, where it lies from the frame pointer and its type.
+function addSlots(mutates w mxdbg.MxdbgWriter, slots SlotLocals)
+	for (name, disp, typeId) in slots 'slots'
+		w.addLocal(name, locKind: mxdbg.MxdbgLocKind.stackSlot, locValue: disp, typeId: typeId, scopeStart: 0, scopeEnd: 16, flags: 0, site: mxdbg.MxdbgNoInlineSite, pieceOffset: mxdbg.MxdbgWholeLocal)
+	end 'slots'
+end 'addSlots'
+
+// floatSidecar describes main with a float32 beside a number of four bytes in the word below the frame pointer, another in register 0 and
+// a double in the word below those.
+function floatSidecar() returns mxdbg.MxdbgReader
+	var w = mainSidecarWriter()
+	addNumberType(w, name: "Wide", size: 4, flags: 0)
+	w.addType("Single", kind: mxdbg.MxdbgTypeKindFloatRanged, size: 4, align: 4, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
+	w.addType("Real", kind: mxdbg.MxdbgTypeKindFloatRanged, size: 8, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: mxdbg.MxdbgTypeFlagSigned)
+	addSlots(w, slots: [("single", -8, 2), ("beside", -4, 1), ("double", -16, 3)])
+	addOverMain(w, name: "held", kind: mxdbg.MxdbgLocKind.register, value: 0, typeId: 2, flags: 0)
+	return readSidecar(w)
+end 'floatSidecar'
+
+// The texts are the shortest that read back as each number in its own precision, by Python's struct and decimal.
+test 'a float32 is read from its own four bytes and written with the fewest digits that read back as one'
+	var tree = ValueTree.new()
+	for (bits, wanted) in [(0x3DCCCCCD as Count, "0.1"), (0xBDCCCCCD, "-0.1"), (0x3EAAAAAB, "0.33333334"), (0x80000000, "-0.0"), (0x7F7FFFFF, "340282350000000000000000000000000000000.0"), (1, "0.000000000000000000000000000000000000000000001"), (0x4B800000, "16777216.0"), (0x7F800000, "inf"), (0xFF800000, "-inf"), (0x7FC00000, "nan")] 'floats'
+		let host = WordMemory.of(splitFramePointer - 16, words: [0x3FB999999999999A, 0xEE6B280000000000 or bits, 0])
+		let reading = readingOf(FrameRegisters.held(splitRegisters(bits)))
+		for name in ["single", "held"] 'places'
+			_ = renderSplitLocal(tree, reader: floatSidecar(), host: host, reading: reading, name: name, display: wanted)
+		end 'places'
+		_ = renderSplitLocal(tree, reader: floatSidecar(), host: host, reading: reading, name: "beside", display: "4000000000")
+		_ = renderSplitLocal(tree, reader: floatSidecar(), host: host, reading: reading, name: "double", display: "0.1")
+	end 'floats'
+end 'a float32 is read from its own four bytes and written with the fewest digits that read back as one'
+
 // addNumberType adds an integer of size bytes, whose sign a read extends where flags says so.
 function addNumberType(mutates w mxdbg.MxdbgWriter, name String, size mxdbg.MxdbgIndex, flags mxdbg.MxdbgIndex)
 	w.addType(name, kind: mxdbg.MxdbgTypeKindIntRanged, size: size, align: size, elementTypeId: mxdbg.MxdbgNoElementType, flags: flags)
@@ -552,9 +589,7 @@ function absentSidecar() returns mxdbg.MxdbgReader
 	addStructType(w, name: "One", size: 1, inPlace: true)
 	w.addField("only", offset: 0, typeId: 2)
 	w.addType("Array with One", kind: mxdbg.MxdbgTypeKindArray, size: 1, align: 8, elementTypeId: 7, flags: 0)
-	for (name, disp, typeId) in [("absent", -8 as mxdbg.MxdbgRecordFigure, 5 as mxdbg.MxdbgIndex), ("present", -4, 5), ("least", -10, 6), ("nothing", -12, 6)] 'slots'
-		w.addLocal(name, locKind: mxdbg.MxdbgLocKind.stackSlot, locValue: disp, typeId: typeId, scopeStart: 0, scopeEnd: 16, flags: 0, site: mxdbg.MxdbgNoInlineSite, pieceOffset: mxdbg.MxdbgWholeLocal)
-	end 'slots'
+	addSlots(w, slots: [("absent", -8, 5), ("present", -4, 5), ("least", -10, 6), ("nothing", -12, 6)])
 	addOverMain(w, name: "ones", kind: mxdbg.MxdbgLocKind.register, value: 0, typeId: 8, flags: 0)
 	addOverMain(w, name: "given", kind: mxdbg.MxdbgLocKind.register, value: 0, typeId: 6, flags: mxdbg.MxdbgLocalFlagPayload)
 	return readSidecar(w)

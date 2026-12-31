@@ -165,7 +165,7 @@ A type is needed of a kind the name does not have: a typealias implements a rang
 
 The compiler reports it as:
 
-- `'{parentName}' is not a ranged typealias: a typealias implements one declared over 'int(low to high)' or 'float(low to high)'`
+- `'{parentName}' is not a ranged typealias: {implementer} implements one declared over {forms}`
 - `Cannot infer type for closure parameter '{name}'. Add an explicit type annotation.`
 
 ### E2004 — `parserExpressionError`
@@ -419,7 +419,7 @@ The compiler reports it as:
 
 ### E2061 — `genericBarePrimitiveArg`
 
-A type argument is a bare int, which names no range; FullRangeInt names the whole range, and a ranged typealias a narrower one.
+A type argument is a bare int, or a bare float or float32 as the element of an Array or a FixedArray, which names no range; FullRangeInt, FullRangeFloat or FullRangeFloat32 names the whole range, and a ranged typealias a narrower one.
 
 The compiler reports it as:
 
@@ -427,11 +427,11 @@ The compiler reports it as:
 
 ### E2062 — `genericFloatTypeArg`
 
-A type argument is a bare float, which names no range; FullRangeFloat names the whole range, and a ranged float typealias a narrower one.
+A type argument is a bare float or float32, which names no range; FullRangeFloat or FullRangeFloat32 names the whole range, and a ranged typealias a narrower one.
 
 The compiler reports it as:
 
-- `Cannot use bare type 'float' as a type argument; use FullRangeFloat for the whole range, or a ranged typealias instead (e.g. typealias MyType = float(...))`
+- `Cannot use bare type '{name}' as a type argument; use {fullRange} for the whole range, or a ranged typealias instead (e.g. typealias MyType = {name}(...))`
 
 ### E2063 — `directiveUnbalanced`
 
@@ -607,7 +607,7 @@ The compiler reports it as:
 - `Value {value} is outside the range of '{alias}' (int({low} to {high}))`
 - `The constant receiver '{constant}' of '{method}' takes the signed word int({low} to {high}), which binds 'Self', and the argument '{argument}' of '{param}' is outside it; cast the receiver to a type that holds both, as '({constant} as Full).{method}({argument})' with 'typealias Full = int(0 to u64.max)' does`
 - `The constant receiver '{constant}' of '{method}' takes the word int({low} to {high}), which binds 'Self', and the argument '{argument}' of '{param}' is outside it; no integer type holds both a negative number and one above i64.max, so no 'Self' takes both: compare them with an operator, which takes each as its own number`
-- `The constant receiver '{constant}' of '{method}' is an integer, which binds 'Self' to the signed word int({low} to {high}), and the argument '{argument}' of '{param}' is a float; give the receiver a float type, as a float literal or a cast to a float typealias does`
+- `The constant receiver '{constant}' of '{method}' is an integer, which binds 'Self' to the signed word int({low} to {high}), and the argument '{argument}' of '{param}' is a {word}; give the receiver a {word} type, as {means} does`
 - `The result of {operation} is outside the range of '{alias}' (int({low} to {high}))`
 - `Value {value} is outside the range of '{alias}' (bits({width}))`
 - `otherwise value {value} is outside the range of '{alias}' (int({low} to {high}))`
@@ -623,8 +623,8 @@ The compiler reports it as:
 - `throw requires an error enum value`
 - `Cannot use bare 'int' as a type. Define a typealias with range constraints, e.g., typealias MyInt = int(0 to 100)`
 - `Cannot cast to bare 'int'. Define a typealias with range constraints, e.g., 'value as MyInt' where 'typealias MyInt = int(0 to 100)'`
-- `Cannot cast to bare 'float'. Define a typealias with range constraints, e.g., 'value as MyFloat' where 'typealias MyFloat = float(0.0 to 1.0)'`
-- `Cannot use bare 'float' as a type. Define a typealias with range constraints, e.g., typealias MyFloat = float(0.0 to 1.0)`
+- `Cannot cast to bare '{name}'. Define a typealias with range constraints, e.g., 'value as MyFloat' where 'typealias MyFloat = {name}(0.0 to 1.0)'`
+- `Cannot use bare '{name}' as a type. Define a typealias with range constraints, e.g., typealias MyFloat = {name}(0.0 to 1.0)`
 - `no common integer type for {low} and {high}: cast the elements to an alias`
 - `the {noun} of this literal are '{first}' and '{second}', and no one type holds both: give them one type`
 - `operator '{op}' is not defined for type '{typeName}'`
@@ -673,7 +673,7 @@ A cast or a conversion between number types that loses what the value is: a floa
 
 The compiler reports it as:
 
-- `cannot implicitly convert 'float' to '{alias}': the conversion is lossy and must be explicit — use trunc(x) to truncate toward zero (or round/floor/ceil)`
+- `cannot implicitly convert '{word}' to '{alias}': the conversion is lossy and must be explicit — use trunc(x) to truncate toward zero (or round/floor/ceil)`
 - `function type mismatch in cast: expected '{expected}', got '{got}'`
 - `Cannot cast from {source} to {target}`
 - `Cannot cast from {source} to {target} — {remedy}`
@@ -1192,7 +1192,7 @@ A service's handle becomes an interface handle while one of its messages takes, 
 
 ### E3178 — `aliasImplementsRangeDoesNotFit`
 
-A typealias implements one whose range does not hold its own, or that is over the other primitive (`int` or `float`). Which of the two ranges has negative values does not matter: `int(0 to 100)` implements any `int` range that holds it.
+A typealias implements one whose range does not hold its own, or that is over another primitive (`int`, `float` or `float32`); a `float32` range implements a `float32` range that holds it, or `CFloat`. Which of the two ranges has negative values does not matter: `int(0 to 100)` implements any `int` range that holds it.
 
 The compiler reports it as:
 
@@ -1536,7 +1536,7 @@ A clause of a foreign declaration is not text that it can be. The `has library` 
 
 ### E3934 — `notForeignCrossing`
 
-A parameter or a result of a C function of a `foreign type` does not cross to C, or a field or an element of it does not; the message names the place, what C would get and what to write instead. A number crosses as the C type that its typealias implements (`CInt8` to `CUint64`, `CInt`, `CUint`, `CLong`, `CUlong`, `CSize`, `CFloat` and `CDouble` of module `foreign`), and never by its range, also where that is exactly a C type's. A number, a `bool` and a `ForeignPointer` are passed by value, or by their address with `mutates`. A record is a `type` without type parameters or a destructor, whose every field is such a value, another such record or a `FixedArray` of these; it is lent or `mutates` by its address, and moved with `consumes` or returned by value, up to 65536 bytes. Each field of it, at any depth, is visible where the C function is declared, since C reads and writes them all: mark one `export`, or declare the function in the record's own module. A record that goes to C may also hold a `String` or a `WideText`. An `Array` of numbers or of records without a text is lent or `mutates`. A `String` and a `WideText` are lent, and a `String` is returned. A foreign pointer is lent, `consumes` or returned. `ForeignMaybeNull` stands for C's null around a lent or returned text, a lent record and a foreign pointer that is lent, `consumes` or returned; where C writes a foreign pointer, declare `mutates ForeignPointer` and make it yours with the foreign pointer's `taking`. A function that C calls is lent, or `mutates` where its type `mutates captures`, and is given for that one call: its type is a function type whose first parameter is `mutates` the foreign type, whose other parameters are what a C function may be lent, except an array, with no word, and whose result is none, a number, a `bool`, a record by value or a pointer. `keep` takes a function of such a type. Where C stores the function or takes null for it, declare a `ForeignPointer`, which takes `pointer()` of a kept function. C gets a block of the worker's memory by its `pointer()` too, and never the `ForeignBlock` itself. No parameter is `lazy`. A type parameter of the foreign type stands in no parameter and no result: every instance of the type calls the one C function, so write the type that C takes.
+A parameter or a result of a C function of a `foreign type` does not cross to C, or a field or an element of it does not; the message names the place, what C would get and what to write instead. A number crosses as the C type that its typealias implements (`CInt8` to `CUint64`, `CInt`, `CUint`, `CLong`, `CUlong`, `CSize`, `CFloat` and `CDouble` of module `foreign`), and never by its range, also where that is exactly a C type's. A `float32` range implements `CFloat` and crosses as C's `float`. A number, a `bool` and a `ForeignPointer` are passed by value, or by their address with `mutates`. A record is a `type` without type parameters or a destructor, whose every field is such a value, another such record or a `FixedArray` of these; it is lent or `mutates` by its address, and moved with `consumes` or returned by value, up to 65536 bytes. Each field of it, at any depth, is visible where the C function is declared, since C reads and writes them all: mark one `export`, or declare the function in the record's own module. A record that goes to C may also hold a `String` or a `WideText`. An `Array` of numbers or of records without a text is lent or `mutates`. A `String` and a `WideText` are lent, and a `String` is returned. A foreign pointer is lent, `consumes` or returned. `ForeignMaybeNull` stands for C's null around a lent or returned text, a lent record and a foreign pointer that is lent, `consumes` or returned; where C writes a foreign pointer, declare `mutates ForeignPointer` and make it yours with the foreign pointer's `taking`. A function that C calls is lent, or `mutates` where its type `mutates captures`, and is given for that one call: its type is a function type whose first parameter is `mutates` the foreign type, whose other parameters are what a C function may be lent, except an array, with no word, and whose result is none, a number, a `bool`, a record by value or a pointer. `keep` takes a function of such a type. Where C stores the function or takes null for it, declare a `ForeignPointer`, which takes `pointer()` of a kept function. C gets a block of the worker's memory by its `pointer()` too, and never the `ForeignBlock` itself. No parameter is `lazy`. A type parameter of the foreign type stands in no parameter and no result: every instance of the type calls the one C function, so write the type that C takes.
 
 ### E3935 — `foreignFieldEnded`
 

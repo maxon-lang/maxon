@@ -87,6 +87,19 @@ release's version as its heading when the release is cut.
   names the command that does. 0.8.0 rewrote the blocks of the file.
   Fix: build the compiler from its checkout and run `maxon-dev fix <path>`.
 
+### Added
+
+#### Language, numbers and text
+
+- **`float32`**: `typealias Sample = float32(0.0 to 1.0)` is a float of IEEE 754 binary32, four bytes, calculated in
+  single precision, on every target. It converts to and from `float` with `as`, the built-ins `sqrt`, `abs`, `floor`,
+  `ceil`, `trunc`, `round`, `min` and `max` keep its precision, and `FullRangeFloat32` is all of it. A range that
+  implements `CFloat` crosses to C as `float` with its own bits.
+- `extension float32` adds methods to it. It is `Hashable`, `Equatable`, `Comparable`, `Stringable` and `Cloneable`, and
+  `float32.fromString` reads a text with one rounding.
+- `Math.float32BitsOf` and `Math.float32FromBits` give the 32 bits of a float32 and the float32 of 32 bits, as
+  `Float32Bits` (`int(0 to u32.max)`).
+
 ## 0.8.0 — 2026-12-31
 
 Maxon programs can now call C libraries, make and extract archives, and profile themselves. Green threads start small, so

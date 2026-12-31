@@ -44,6 +44,8 @@ export enum TypeKind
 	intRange
 	constInt
 	floatRange
+	// float32Range is a range of IEEE-754's binary32, whose ends are held as the bits of the doubles that they are.
+	float32Range
 	constFloat
 	record
 	enumTy
@@ -93,6 +95,7 @@ export enum TypeKind
 			intRange gives false
 			constInt gives false
 			floatRange gives false
+			float32Range gives false
 			constFloat gives false
 			record gives false
 			enumTy gives false
@@ -126,6 +129,7 @@ export enum TypeKind
 			intRange gives false
 			constInt gives false
 			floatRange gives false
+			float32Range gives false
 			constFloat gives false
 			enumTy gives false
 			builtinSlotKey gives false
@@ -140,6 +144,63 @@ export enum TypeKind
 			funcTy gives false
 		end 'k'
 	end 'hasParts'
+
+	// floatPrecision is the precision that the values of a float type of the kind are held and computed in: the one owner of
+	// which kinds are floats, and which of them is a binary32. A float constant is a double until a place takes it.
+	export function floatPrecision() returns FloatPrecision throws Miss
+		return match self 'k'
+			floatRange or
+			constFloat gives FloatPrecision.double
+			float32Range gives FloatPrecision.single
+			invalid or
+			primBool or
+			primString or
+			primCharacter or
+			primCString or
+			primVoid or
+			primNever or
+			intRange or
+			constInt or
+			record or
+			enumTy or
+			unionTy or
+			builtinArray or
+			builtinSlotKey or
+			builtinLogSink or
+			builtinVector128 or
+			builtinVector256 or
+			builtinFrozen or
+			builtinCursor or
+			builtinView or
+			builtinGroups or
+			builtinPromise or
+			builtinReply or
+			builtinService or
+			builtinOwner or
+			typeParam or
+			interfaceTy or
+			funcTy throws Miss.notFound
+		end 'k'
+	end 'floatPrecision'
+
+	export function isFloat() returns bool
+		let precision = try self.floatPrecision() otherwise return false
+		return precision == FloatPrecision.double or precision == FloatPrecision.single
+	end 'isFloat'
+
+	// isFloatRange is whether the kind is that of a range of floats, of either precision.
+	export function isFloatRange() returns bool
+		return self.isFloat() and self != TypeKind.constFloat
+	end 'isFloatRange'
+
+	// isRange is whether the kind is that of a range of numbers, which a typealias declares a type of its own by.
+	export function isRange() returns bool
+		return self == TypeKind.intRange or self.isFloatRange()
+	end 'isRange'
+
+	export function isNumber() returns bool
+		return self.isRange() or self == TypeKind.constInt or self == TypeKind.constFloat
+	end 'isNumber'
 end 'TypeKind'
 
 // CpuLevel is the processor a function's code may assume (docs/COMPILER.md, "CPU levels"): every x64 processor the compiler targets, or
@@ -285,6 +346,8 @@ export typealias CaseFieldList = Array with CaseFieldInfo
 export enum RawKind
 	integer
 	float
+	// single is a float32, which the type of a constant that a case writes makes it: a literal writes a float.
+	single
 	string
 	character
 	value
@@ -294,6 +357,7 @@ export enum RawKind
 		return match self 'k'
 			integer gives Primitive.integer.word()
 			float gives Primitive.floating.word()
+			single gives Primitive.single.word()
 			string gives Primitive.string.word()
 			character gives Primitive.character.word()
 			value gives panic("a raw value that is no literal is named by its type")
@@ -301,8 +365,8 @@ export enum RawKind
 	end 'noun'
 end 'RawKind'
 
-// FoldedValue is the raw value of a case as the constants stage knows it before the program runs: the integer or the bits of
-// the float in value, the text of the string or the cluster of the character in text.
+// FoldedValue is the raw value of a case as the constants stage knows it before the program runs: the integer, the bits of the float
+// or the 32 bits of the float32 in value, the text of the string or the cluster of the character in text.
 export type FoldedValue
 	export var kind as RawKind
 	export var value as I128
@@ -319,9 +383,26 @@ export type FoldedValue
 		return FoldedValue{kind: RawKind.integer, value: v, text: "", runs: 0 as NodeID}
 	end 'ofInteger'
 
-	export static function ofFloat(bits Count) returns FoldedValue
-		return FoldedValue{kind: RawKind.float, value: I128.fromCount(bits), text: "", runs: 0 as NodeID}
+	// ofFloat is a constant of floats that nothing makes a float32, which a cast of it still may: its raw value is the double alone.
+	export static function ofFloat(number FloatConstant) returns FoldedValue
+		return FoldedValue{kind: RawKind.float, value: number.word(), text: "", runs: 0 as NodeID}
 	end 'ofFloat'
+
+	export static function ofSingle(bits SingleBits) returns FoldedValue
+		return FoldedValue{kind: RawKind.single, value: I128.fromCount(bits as Count), text: "", runs: 0 as NodeID}
+	end 'ofSingle'
+
+	// number is the number that the raw value of a case is held as: of a float its double alone, whatever its literal is as a float32.
+	export function number() returns I128
+		return I128.fromCount(value.lo) if kind == RawKind.float else value.clone()
+	end 'number'
+
+	// asFloat is a value of floats as a constant of either precision.
+	export function asFloat() returns FloatConstant
+		if kind == RawKind.float then return FloatConstant.ofWord(value)
+		if kind != RawKind.single then panic("ast: a raw value of a {kind.name} read as a float")
+		return FloatConstant.computed(singleWiden(try value.lo as SingleBits otherwise panic("ast: a float32 past its 32 bits")))
+	end 'asFloat'
 
 	export static function ofString(consumes text String) returns FoldedValue
 		return FoldedValue{kind: RawKind.string, value: I128.zero(), text: text, runs: 0 as NodeID}
@@ -777,17 +858,31 @@ export union RequestUnion
 	end 'made'
 end 'RequestUnion'
 
-// Supertype is whether a ranged alias implements another, and which.
+// Supertype is whether a ranged alias implements another, and which. One that crosses as another is no subtype of it: a
+// float32 range that implements the C library's `CFloat` crosses to C as that alias does, and its values go into the alias's
+// places with a cast alone, since the two are of two precisions.
 export union Supertype
 	topmost
 	below(parent TypeID)
+	crossesAs(parent TypeID)
 
+	// parent is the alias whose places take the values with no cast.
 	export function parent() returns TypeID throws Miss
 		return match self 'supertype'
 			topmost throws Miss.notFound
+			crossesAs(_) throws Miss.notFound
 			below(parent) gives parent
 		end 'supertype'
 	end 'parent'
+
+	// written is the alias that the declaration's 'implements' names.
+	export function written() returns TypeID throws Miss
+		return match self 'supertype'
+			topmost throws Miss.notFound
+			below(parent) gives parent
+			crossesAs(parent) gives parent
+		end 'supertype'
+	end 'written'
 end 'Supertype'
 
 // TypeOrigin is whether a type is its own origin, or an instance of another type.
@@ -2695,39 +2790,107 @@ end 'internBounded'
 
 // boundedName is the name of a bounded shape's entry: its alias's, or the one of the constant it is.
 function boundedName(kind TypeKind, consumes aliasName String, minVal I128) returns String
-	if kind == TypeKind.intRange or kind == TypeKind.floatRange then return aliasName
+	if kind.isRange() then return aliasName
 	if kind == TypeKind.constInt then return "const({minVal.toString()})"
 	if kind == TypeKind.constFloat then return Primitive.floating.word()
 	panic("a type of kind {kind.name} is no bounded shape")
 end 'boundedName'
 
 export function internConstInt(mutates tt TypeSlot, reads TypeTable, consumes val I128) returns TypeID
-	let word = constIntWord(val)
-	let found = constIntUnder(tt, reads: reads, word: word, val: val)
-	return internBounded(tt, reads: reads, found: found, word: word, kind: TypeKind.constInt, aliasName: "", range: TargetRange.single(val.clone(), hi: val), inferred: false)
+	return internConstant(tt, reads: reads, word: constIntWord(val), kind: TypeKind.constInt, val: val)
 end 'internConstInt'
 
-// internFloatRange is the float type of a range, whose bounds are the bits of the doubles that end it. One that runs from
-// f64.min to f64.max holds every double, the infinities and NaN among them. An inferred one is what the branches of an
-// expression span between them (isSpannedFloat).
-export function internFloatRange(mutates tt TypeSlot, reads TypeTable, consumes aliasName String, lo Count, hi Count, inferred bool) returns TypeID
-	let word = floatRangeWord(aliasName, lo: lo, hi: hi, inferred: inferred)
-	let found = floatRangeUnder(tt, reads: reads, word: word, aliasName: aliasName, lo: lo, hi: hi, inferred: inferred)
-	return internBounded(tt, reads: reads, found: found, word: word, kind: TypeKind.floatRange, aliasName: aliasName, range: TargetRange.ofBits(lo, hi: hi), inferred: inferred)
+// internConstant is the type of the constant of the kind, constInt or constFloat, that is val, whose word is word.
+function internConstant(mutates tt TypeSlot, reads TypeTable, word Count, kind TypeKind, consumes val I128) returns TypeID
+	let found = constantUnder(tt, reads: reads, word: word, kind: kind, val: val)
+	return internBounded(tt, reads: reads, found: found, word: word, kind: kind, aliasName: "", range: TargetRange.single(val.clone(), hi: val), inferred: false)
+end 'internConstant'
+
+// floatRangeKind is the kind of a range of floats of the precision.
+function floatRangeKind(precision FloatPrecision) returns TypeKind
+	return match precision 'precision'
+		double gives TypeKind.floatRange
+		single gives TypeKind.float32Range
+	end 'precision'
+end 'floatRangeKind'
+
+// internFloatRange is the float type of a range of the precision, whose bounds are the bits of the doubles that end it, each a
+// value of the precision. One that runs from the precision's least number to its greatest holds every float of it, the infinities
+// and NaN among them. An inferred one is what the branches of an expression span between them (isSpannedFloat).
+export function internFloatRange(mutates tt TypeSlot, reads TypeTable, consumes aliasName String, lo Count, hi Count, precision FloatPrecision, inferred bool) returns TypeID
+	return internFloats(tt, reads: reads, kind: floatRangeKind(precision), aliasName: aliasName, lo: I128.fromCount(lo), hi: I128.fromCount(hi), inferred: inferred)
 end 'internFloatRange'
 
-// internConstFloat is the type of a float constant, whose value is the bits of its double.
+function internFloats(mutates tt TypeSlot, reads TypeTable, kind TypeKind, consumes aliasName String, consumes lo I128, consumes hi I128, inferred bool) returns TypeID
+	let word = floatRangeWord(kind, aliasName: aliasName, lo: lo, hi: hi, inferred: inferred)
+	let found = floatRangeUnder(tt, reads: reads, word: word, kind: kind, aliasName: aliasName, lo: lo, hi: hi, inferred: inferred)
+	return internBounded(tt, reads: reads, found: found, word: word, kind: kind, aliasName: aliasName, range: TargetRange.single(lo, hi: hi), inferred: inferred)
+end 'internFloats'
+
+// internUntypedFloats is the type of an expression that gives one of several numbers which nothing gives a precision, constants and
+// integers, from lo to hi: a range of doubles that branches span, whose ends say what they are as a float32 too.
+export function internUntypedFloats(mutates tt TypeSlot, reads TypeTable, lo FloatConstant, hi FloatConstant) returns TypeID
+	return internFloats(tt, reads: reads, kind: TypeKind.floatRange, aliasName: "", lo: lo.wholeWord(), hi: hi.wholeWord(), inferred: true)
+end 'internUntypedFloats'
+
+// isUntypedFloats is whether t is a range of numbers that nothing gives a precision (internUntypedFloats).
+export function isUntypedFloats(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	return typeKind(tt, reads: reads, t: t) == TypeKind.floatRange and typeEntry(tt, reads: reads, t: t).minVal.hi != 0
+end 'isUntypedFloats'
+
+// internConstFloat is the type of the float constant that is the double of the bits (FloatConstant.computed).
 export function internConstFloat(mutates tt TypeSlot, reads TypeTable, bits Count) returns TypeID
-	let word = constFloatWord(bits)
-	let found = constFloatUnder(tt, reads: reads, word: word, bits: bits)
-	return internBounded(tt, reads: reads, found: found, word: word, kind: TypeKind.constFloat, aliasName: "", range: TargetRange.ofBits(bits, hi: bits), inferred: false)
+	return internFloatConstant(tt, reads: reads, value: FloatConstant.computed(bits))
 end 'internConstFloat'
 
-export function isFloatType(tt TypeSlot, reads TypeTable, t TypeID) returns bool
-	if t == noType then return false
-	let k = typeKind(tt, reads: reads, t: t)
-	return k == TypeKind.floatRange or k == TypeKind.constFloat
-end 'isFloatType'
+export function internFloatConstant(mutates tt TypeSlot, reads TypeTable, value FloatConstant) returns TypeID
+	let held = value.word()
+	return internConstant(tt, reads: reads, word: constFloatWord(held), kind: TypeKind.constFloat, val: held)
+end 'internFloatConstant'
+
+// floatConstantOf is what the number constant of the type t is as a float.
+export function floatConstantOf(tt TypeSlot, reads TypeTable, t TypeID) returns FloatConstant
+	if typeKind(tt, reads: reads, t: t) == TypeKind.constInt then return FloatConstant.ofInteger(typeEntry(tt, reads: reads, t: t).minVal)
+	if typeKind(tt, reads: reads, t: t) != TypeKind.constFloat then panic("ast: {typeName(tt, reads: reads, t: t)} is no number constant")
+	return FloatConstant.ofWord(typeEntry(tt, reads: reads, t: t).minVal)
+end 'floatConstantOf'
+
+// untypedFloatLow and untypedFloatHigh are the ends of a range of numbers that nothing gives a precision.
+export function untypedFloatLow(tt TypeSlot, reads TypeTable, t TypeID) returns FloatConstant
+	return FloatConstant.ofWord(typeEntry(tt, reads: reads, t: t).minVal)
+end 'untypedFloatLow'
+
+export function untypedFloatHigh(tt TypeSlot, reads TypeTable, t TypeID) returns FloatConstant
+	return FloatConstant.ofWord(typeEntry(tt, reads: reads, t: t).maxVal)
+end 'untypedFloatHigh'
+
+// floatPrecisionOf is the precision of the float type t. A caller that computes with a float asks it, and does what the
+// precision says; isAnyFloat is for one that only asks what kind of value it has.
+export function floatPrecisionOf(tt TypeSlot, reads TypeTable, t TypeID) returns FloatPrecision throws Miss
+	if t == noType then throw Miss.notFound
+	return try typeKind(tt, reads: reads, t: t).floatPrecision()
+end 'floatPrecisionOf'
+
+export function isAnyFloat(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	return t != noType and typeKind(tt, reads: reads, t: t).isFloat()
+end 'isAnyFloat'
+
+export function isDoubleFloat(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	return try (floatPrecisionOf(tt, reads: reads, t: t) == FloatPrecision.double) otherwise false
+end 'isDoubleFloat'
+
+// floatRangePrecision is the precision of a range of floats of the type t.
+function floatRangePrecision(tt TypeSlot, reads TypeTable, t TypeID) returns FloatPrecision
+	return try floatPrecisionOf(tt, reads: reads, t: t) otherwise panic("ast: {typeName(tt, reads: reads, t: t)} is no float")
+end 'floatRangePrecision'
+
+// greatestFloatBits is the double that is the greatest number of the precision.
+function greatestFloatBits(precision FloatPrecision) returns Count
+	return match precision 'precision'
+		double gives floatMaxBits
+		single gives f32MaxBits
+	end 'precision'
+end 'greatestFloatBits'
 
 // A float constant holds its bits in the same word as the low bound of a float range.
 export function floatLowBits(tt TypeSlot, reads TypeTable, t TypeID) returns Count
@@ -2741,34 +2904,52 @@ end 'floatHighBits'
 // isSpannedFloat is whether t is the range that the branches of an expression span between them. It says what the value can
 // be, and no type is chosen from it: what holds the value later is a float (concreteType).
 export function isSpannedFloat(tt TypeSlot, reads TypeTable, t TypeID) returns bool
-	return typeKind(tt, reads: reads, t: t) == TypeKind.floatRange and typeEntry(tt, reads: reads, t: t).inferred
+	return typeKind(tt, reads: reads, t: t).isFloatRange() and typeEntry(tt, reads: reads, t: t).inferred
 end 'isSpannedFloat'
 
-// isFullFloatRange is whether a float range runs from f64.min to f64.max, and so holds every double.
+// isFullFloatRange is whether a float range runs from its precision's least number to its greatest, and so holds every float of
+// it.
 export function isFullFloatRange(tt TypeSlot, reads TypeTable, t TypeID) returns bool
-	return typeKind(tt, reads: reads, t: t) == TypeKind.floatRange and floatLowBits(tt, reads: reads, t: t) == floatNegate(floatMaxBits) and floatHighBits(tt, reads: reads, t: t) == floatMaxBits
+	if not typeKind(tt, reads: reads, t: t).isFloatRange() then return false
+	let greatest = greatestFloatBits(floatRangePrecision(tt, reads: reads, t: t))
+	return floatLowBits(tt, reads: reads, t: t) == floatNegate(greatest) and floatHighBits(tt, reads: reads, t: t) == greatest
 end 'isFullFloatRange'
 
-// floatRangeHolds is whether the float range t holds the double of the bits.
+// floatRangeHolds is whether the float range t holds the double of the bits. A range of float32 is asked of a value of its own
+// alone, which a number becomes by one rounding first: a double that is none is a rounding left out.
 export function floatRangeHolds(tt TypeSlot, reads TypeTable, t TypeID, bits Count) returns bool
+	if floatRangePrecision(tt, reads: reads, t: t) == FloatPrecision.single and not isSingleValue(bits) then panic("float32: {typeName(tt, reads: reads, t: t)} asked of a double that is no float32")
 	if isFullFloatRange(tt, reads: reads, t: t) then return true
 	let low = floatCompare(bits, b: floatLowBits(tt, reads: reads, t: t))
 	let high = floatCompare(bits, b: floatHighBits(tt, reads: reads, t: t))
 	return (low == FloatOrder.greater or low == FloatOrder.equal) and (high == FloatOrder.less or high == FloatOrder.equal)
 end 'floatRangeHolds'
 
-// floatRangeCovers is whether the float range dst holds every value of the float range src.
+// floatRangeCovers is whether the float range dst holds every value of the float range src. A range of doubles holds the values of
+// a range of float32, and none of these is asked to hold one of doubles, which a rounding makes its values of.
 export function floatRangeCovers(tt TypeSlot, reads TypeTable, dst TypeID, src TypeID) returns bool
+	if floatRangePrecision(tt, reads: reads, t: dst) == FloatPrecision.single and floatRangePrecision(tt, reads: reads, t: src) == FloatPrecision.double then return false
 	if isFullFloatRange(tt, reads: reads, t: dst) then return true
 	if isFullFloatRange(tt, reads: reads, t: src) then return false
 	return floatRangeHolds(tt, reads: reads, t: dst, bits: floatLowBits(tt, reads: reads, t: src)) and floatRangeHolds(tt, reads: reads, t: dst, bits: floatHighBits(tt, reads: reads, t: src))
 end 'floatRangeCovers'
 
-// floatSpelling is how a float type's range is written: FullRangeFloat for the whole of it, as maxon names it.
+// floatSpelling is how a float type's range is written: FullRangeFloat or FullRangeFloat32 for the whole of it, as maxon names it.
 function floatSpelling(tt TypeSlot, reads TypeTable, t TypeID) returns String
-	if isFullFloatRange(tt, reads: reads, t: t) then return "FullRangeFloat"
-	return "float({floatDiagnosticText(floatLowBits(tt, reads: reads, t: t), precision: FloatPrecision.double)} to {floatDiagnosticText(floatHighBits(tt, reads: reads, t: t), precision: FloatPrecision.double)})"
+	if isFullFloatRange(tt, reads: reads, t: t) then return floatPrimitive(floatRangePrecision(tt, reads: reads, t: t)).fullRangeWord()
+	return floatRangeSpelling(tt, reads: reads, t: t)
 end 'floatSpelling'
+
+// floatRangeSpelling is a float range as a source writes it, each end in the shortest decimal that reads back as it.
+function floatRangeSpelling(tt TypeSlot, reads TypeTable, t TypeID) returns String
+	return "{floatPrimitive(floatRangePrecision(tt, reads: reads, t: t)).word()}({floatBoundsText(tt, reads: reads, t: t)})"
+end 'floatRangeSpelling'
+
+// floatBoundsText is the ends of a float range, as a source writes them between the parentheses.
+export function floatBoundsText(tt TypeSlot, reads TypeTable, t TypeID) returns String
+	let precision = floatRangePrecision(tt, reads: reads, t: t)
+	return "{floatEndText(floatLowBits(tt, reads: reads, t: t), precision: precision)} to {floatEndText(floatHighBits(tt, reads: reads, t: t), precision: precision)}"
+end 'floatBoundsText'
 
 // extendsInterface is whether an implementation of the interface have is one of want: have is want, or extends it,
 // directly or through the interfaces it extends, at the associated types that have binds. The interfaces an interface
@@ -3371,7 +3552,7 @@ export function isInstanceMember(tt TypeSlot, reads TypeTable, t TypeID) returns
 	let h = t as Count
 	if t == noType or (h and structuralBit) != 0 then return false
 	let kind = handleKind(reads, h: h)
-	if kind != TypeKind.intRange and kind != TypeKind.floatRange then return false
+	if not kind.isRange() then return false
 	return typeEntry(tt, reads: reads, t: t).instanceMemberOf.isMember()
 end 'isInstanceMember'
 
@@ -3382,7 +3563,7 @@ export function mayCarryBrand(tt TypeSlot, reads TypeTable, t TypeID) returns bo
 	let h = t as Count
 	if (h and structuralBit) == 0 then return isInstanceMember(tt, reads: reads, t: t)
 	let kind = handleKind(reads, h: h)
-	return kind != TypeKind.intRange and kind != TypeKind.constInt and kind != TypeKind.floatRange and kind != TypeKind.constFloat and kind != TypeKind.funcTy
+	return not kind.isNumber() and kind != TypeKind.funcTy
 end 'mayCarryBrand'
 
 // FuncBrand is the typealias that makes a function type a brand of its own, as in maxon: a typealias at the top of a
@@ -3800,9 +3981,9 @@ end 'selfPermits'
 // concreteType is the type that a value of the type t is held as where a type must be chosen for it, which a receiver, an
 // interface value's table and the `Self` of a member of an extension of a family all take: an integer constant is a value of
 // the 64-bit word its number takes, as a bare number in a literal is, a float constant and a float that branches span one of
-// the float, and any other value one of t itself.
+// the float of its precision, and any other value one of t itself.
 export function concreteType(b Builtins, tt TypeSlot, reads TypeTable, t TypeID) returns TypeID
-	if typeKind(tt, reads: reads, t: t) == TypeKind.constFloat or isSpannedFloat(tt, reads: reads, t: t) then return b.anonFloatTy
+	if typeKind(tt, reads: reads, t: t) == TypeKind.constFloat or isSpannedFloat(tt, reads: reads, t: t) then return floatPrimitive(floatRangePrecision(tt, reads: reads, t: t)).familyIn(b)
 	if typeKind(tt, reads: reads, t: t) != TypeKind.constInt then return t
 	if needsUnsignedWord(tt, reads: reads, l: t, r: t) then return b.anonU64Ty
 	return b.anon64Ty
@@ -4039,6 +4220,7 @@ function partChangesInPlace(mutates tt TypeSlot, reads TypeTable, t TypeID, muta
 		intRange gives false
 		constInt gives false
 		floatRange gives false
+		float32Range gives false
 		constFloat gives false
 		builtinSlotKey gives false
 		builtinVector128 gives false
@@ -4126,6 +4308,7 @@ export function isManagedType(tt TypeSlot, reads TypeTable, t TypeID) returns bo
 		intRange gives false
 		constInt gives false
 		floatRange gives false
+		float32Range gives false
 		constFloat gives false
 		enumTy gives false
 		builtinSlotKey gives false
@@ -4167,15 +4350,17 @@ end 'intSpelling'
 export function aliasedSpelling(tt TypeSlot, reads TypeTable, t TypeID, ref DeclRef) returns String
 	let kind = typeKind(tt, reads: reads, t: t)
 	let entry = typeEntry(tt, reads: reads, t: t).clone()
-	let ranged = kind == TypeKind.intRange or kind == TypeKind.floatRange
-	if not ranged or not entry.hasDecl or entry.decl != ref then return typeName(tt, reads: reads, t: t)
+	if not kind.isRange() or not entry.hasDecl or entry.decl != ref then return typeName(tt, reads: reads, t: t)
 	var parent = ""
-	if let above = try entry.supertype.parent() 'implements'
+	if let above = try entry.supertype.written() 'implements'
 		parent = " implements {typeName(tt, reads: reads, t: above)}"
 	end 'implements'
-	if kind == TypeKind.floatRange 'float'
-		let range = "float(f64.min to f64.max)" if isFullFloatRange(tt, reads: reads, t: t) else floatSpelling(tt, reads: reads, t: t)
-		return "{range}{parent}"
+	if kind.isFloatRange() 'float'
+		if not isFullFloatRange(tt, reads: reads, t: t) then return "{floatRangeSpelling(tt, reads: reads, t: t)}{parent}"
+		return match floatRangePrecision(tt, reads: reads, t: t) 'precision'
+			double gives "float(f64.min to f64.max){parent}"
+			single gives "float32(f32.min to f32.max){parent}"
+		end 'precision'
 	end 'float'
 	if entry.bitsWidth > 0 then return "{bitsKeyword}({entry.bitsWidth}){parent}"
 	return "int({limitSpelling(entry.minVal)} to {limitSpelling(entry.maxVal)}){parent}"
@@ -4294,6 +4479,8 @@ end 'Qualifiers'
 export function unbrandedName(tt TypeSlot, reads TypeTable, t TypeID, q Qualifiers = Qualifiers.none()) returns String
 	if typeKind(tt, reads: reads, t: t) == TypeKind.constInt then return Primitive.integer.word()
 	if typeKind(tt, reads: reads, t: t) == TypeKind.constFloat then return Primitive.floating.word()
+	// A constant that a float32 is needed of.
+	if isSpannedFloat(tt, reads: reads, t: t) and floatRangePrecision(tt, reads: reads, t: t) == FloatPrecision.single and floatLowBits(tt, reads: reads, t: t) == floatHighBits(tt, reads: reads, t: t) then return Primitive.single.word()
 	return typeName(tt, reads: reads, t: t, q: q.closingOpen())
 end 'unbrandedName'
 
@@ -4376,7 +4563,7 @@ function leafName(tt TypeSlot, reads TypeTable, t TypeID, q Qualifiers) returns 
 		if typeEntry(tt, reads: reads, t: t).name != "" then return q.ofType(tt, reads: reads, t: t, name: typeEntry(tt, reads: reads, t: t).name)
 		return intSpelling(tt, reads: reads, t: t)
 	end 'rng'
-	if k == TypeKind.floatRange and typeEntry(tt, reads: reads, t: t).name == "" 'anonFloat'
+	if k.isFloatRange() and typeEntry(tt, reads: reads, t: t).name == "" 'anonFloat'
 		return floatSpelling(tt, reads: reads, t: t)
 	end 'anonFloat'
 	return q.ofType(tt, reads: reads, t: t, name: typeEntry(tt, reads: reads, t: t).name)
@@ -5001,7 +5188,7 @@ export function hasZero(tt TypeSlot, reads TypeTable, t TypeID, mutates targetRe
 	let kind = typeKind(tt, reads: reads, t: t)
 	if kind == TypeKind.primBool then return true
 	if kind == TypeKind.record then return packedRecordHasZero(tt, reads: reads, t: t, targetReads: targetReads)
-	if kind == TypeKind.floatRange then return floatRangeHolds(tt, reads: reads, t: t, bits: 0)
+	if kind.isFloatRange() then return floatRangeHolds(tt, reads: reads, t: t, bits: 0)
 	if kind == TypeKind.enumTy then return enumZeroIsFirstCase(tt, reads: reads, t: t)
 	if kind == TypeKind.intRange then return intRangeHolds(tt, reads: reads, dst: t, v: I128.zero(), targetReads: targetReads)
 	return false

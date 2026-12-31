@@ -1,0 +1,628 @@
+// The programs of floats of one format. A program has functions that calculate, each statement of which makes one operation or a few
+// written into each other, prints the text of what it gives and compares it with a literal of it and with the floats beside it;
+// functions that take a float into a range and through the places that hold a value; and functions that write constants of the module
+// (realconstants.maxon). Before each line stands what the generator reckons that it has to be (heldToLine), from the statements alone
+// and with no float of the compiler's (realreckoning.maxon).
+//
+// The format is a parameter, so what goes wrong in one format alone lies in the compiler's and not in the generator's reading of the
+// language. A seed of the standard lane has one program: of float32 where the seed is even, and of float where it is odd.
+
+let realSeedOffset = 715827883 as Count
+
+// A program has this many functions that calculate, each of this many statements, and as many functions of places.
+let realCalculations = 3 as Count
+
+let realStatementsLeast = 5 as Count
+
+let realStatementsExtra = 5 as Count
+
+let realPlaceFunctions = 3 as Count
+
+// realCallsOfPlaces is how many floats each function of places is called with.
+let realCallsOfPlaces = 4 as Count
+
+let realPlacesLeast = 6 as Count
+
+let realPlacesExtra = 5 as Count
+
+// realNestedPercent is how often what a statement gives is written into the statements after it and not bound, where its text is no
+// longer than realNestedMost.
+let realNestedPercent = 35 as Count
+
+let realNestedMost = 90 as Count
+
+let realLiteralPercent = 30 as Count
+
+let realIntegerPercent = 25 as Count
+
+let realFullPercent = 25 as Count
+
+let realZeroPercent = 25 as Count
+
+let realOutward = 40 as Count
+
+let realFixedMost = 9 as Count
+
+// The literal that a program falls back on where reading a text back fails, which shows as another float.
+let realFallback = "0.25"
+
+// RealStep is what a statement of a function that calculates makes.
+enum RealStep
+	plus
+	minus
+	times
+	over
+	// a product and a sum in one expression, which no target may round once
+	productAndSum
+	negated
+	absolute
+	root
+	down
+	up
+	nearest
+	smaller
+	larger
+	chosen
+	// an operation of binary64 between two conversions
+	widely
+	ofInteger
+	toInteger
+	readBack
+	readText
+end 'RealStep'
+
+typealias RealSteps = Array with RealStep
+
+// RealShown is what is printed of a bound float beside its text.
+enum RealShown
+	beside
+	reciprocal
+	fixed
+	ordered
+	againstInteger
+	matched
+end 'RealShown'
+
+typealias RealShowns = Array with RealShown
+
+// RealPlace is a place that a value of a range goes through.
+enum RealPlace
+	parameter
+	many
+	defaulted
+	result
+	field
+	assignedField
+	row
+	element
+	pushedElement
+	fixedElement
+	sorted
+	payload
+	absent
+	generic
+	captured
+	written
+	suspended
+	key
+	mapped
+	constant
+	rawValue
+	related
+	bits
+	inverted
+end 'RealPlace'
+
+typealias RealPlaces = Array with RealPlace
+
+// RealWhole is an integer of the program: its name or literal, and its value.
+type RealWhole
+	var text as String
+	var value as ExactInteger
+
+	static function make(consumes text String, value ExactInteger) returns Self
+		return Self{text: text, value: value.clone()}
+	end 'make'
+end 'RealWhole'
+
+typealias RealWholes = Array with RealWhole
+
+// RealRange is a range as it is declared: its ends as they are written, and the numbers that they are.
+type RealRange
+	var lowest as RealGiven
+	var highest as RealGiven
+	var full as bool
+
+	static function make(consumes lowest RealGiven, consumes highest RealGiven, full bool) returns Self
+		return Self{lowest: lowest, highest: highest, full: full}
+	end 'make'
+end 'RealRange'
+
+// RealTaken is what a function of places prints for one float: its line where the range holds the float.
+type RealTaken
+	var given as RealGiven
+	var wanted as StringList
+
+	static function make(consumes given RealGiven) returns Self
+		return Self{given: given, wanted: StringList.create(0)}
+	end 'make'
+end 'RealTaken'
+
+typealias RealTakens = Array with RealTaken
+
+// RealProgram is one program as it is written. drawn names all that its draws took, for the tests of the generator.
+type RealProgram
+	var rng as Rand
+	var format as RealFormat
+	var declarations as StringList
+	var calls as StringList
+	var body as StringList
+	var reals as RealGivens
+	var wholes as RealWholes
+	var bound as Count
+	var constants as Count
+	var drawn as StringList
+
+	static function of(seed Count, format RealFormat) returns Self
+		return Self{rng: Rand.new((seed mod maxWord) + realSeedOffset), format: format, declarations: StringList.create(0), calls: StringList.create(0), body: StringList.create(0), reals: RealGivens.create(0), wholes: RealWholes.create(0), bound: 0, constants: 0, drawn: StringList.create(0)}
+	end 'of'
+
+	function took(mutates self, what String)
+		self.drawn.push(what.clone())
+	end 'took'
+
+	// text is what the program prints of a float.
+	function text(pattern Count) returns String
+		return self.format.shortestText(pattern)
+	end 'text'
+
+	function named(prefix String) returns String
+		return "{prefix}{self.bound}"
+	end 'named'
+
+	// literal draws a finite float and how it is written.
+	function literal(mutates self) returns RealGiven
+		let classes = [RealClass.edge, RealClass.subnormal, RealClass.whole, RealClass.near, RealClass.near, RealClass.any, RealClass.decimal, RealClass.decimal] as RealClasses
+		let from = chosen(self.rng, from: classes)
+		self.took("a float of the class {from.name}")
+		let magnitude = drawnMagnitude(self.rng, format: self.format, of: from)
+		return self.spelled(self.format.signed(self.rng.chance(realNegativePercent), magnitude: magnitude))
+	end 'literal'
+
+	// spelled writes a finite float in one of the ways, of which some are of a float beside it.
+	function spelled(mutates self, pattern Count) returns RealGiven
+		let spelling = chosen(self.rng, from: RealSpelling.allCases as RealSpellings) if self.rng.chance(realSpellingPercent) else RealSpelling.shortest
+		self.took("a literal spelled {spelling.name}")
+		return spelledFloat(self.format, pattern: pattern, spelling: spelling)
+	end 'spelled'
+
+	// argument draws any float: one with no literal is what a division by 0 gives.
+	function argument(mutates self) returns RealGiven
+		if not self.rng.chance(quarterTheTime) then return self.literal()
+		if self.rng.chance(halfTheTime) 'none'
+			self.took("a float of the class {RealClass.noNumber.name}")
+			return RealGiven.make("realOver(0.0, under: 0.0)", pattern: self.format.noNumber())
+		end 'none'
+		self.took("a float of the class {RealClass.infinite.name}")
+		let isNegative = self.rng.chance(halfTheTime)
+		return RealGiven.make("realOver({"-" if isNegative else ""}1.0, under: 0.0)", pattern: self.format.signed(isNegative, magnitude: self.format.infinity()))
+	end 'argument'
+
+	function real(mutates self) returns RealGiven
+		return try self.reals.get(self.rng.pick(self.reals.count())).clone() otherwise panic("fuzz: a float past the last")
+	end 'real'
+
+	function whole(mutates self) returns RealWhole
+		return try self.wholes.get(self.rng.pick(self.wholes.count())).clone() otherwise panic("fuzz: an integer past the last")
+	end 'whole'
+
+	// beside is what stands beside a float that is no constant: another, a literal or an integer, which goes to the float nearest it.
+	function beside(mutates self) returns RealGiven
+		if self.rng.chance(realLiteralPercent) then return grouped(self.literal())
+		if self.rng.chance(realIntegerPercent) 'integer'
+			let whole = self.whole()
+			self.took("an integer beside a float")
+			return RealGiven.make(whole.text.clone(), pattern: self.format.ofInteger(whole.value))
+		end 'integer'
+		return self.real()
+	end 'beside'
+
+	// calculated is an expression of two operands, of which the second or, turned, the first may be a literal or an integer.
+	function calculated(mutates self, step RealStep) returns RealGiven
+		var left = self.real()
+		var right = self.beside()
+		if self.rng.chance(halfTheTime) 'turned'
+			let first = left.clone()
+			left = right.clone()
+			right = first
+		end 'turned'
+		return combined(self.format, step: step, left: left, right: right)
+	end 'calculated'
+
+	// step writes one statement, or what a later one holds.
+	function step(mutates self, step RealStep)
+		self.took("the step {step.name}")
+		match step 'steps'
+			plus or
+			minus or
+			times or
+			over then self.kept(self.calculated(step))
+			productAndSum then self.productAndSum()
+			negated then self.applied("-", to: function(format RealFormat, a Count) gives format.opposite(a))
+			absolute then self.applied("abs", to: function(format RealFormat, a Count) gives format.magnitude(a))
+			root then self.applied("sqrt", to: function(format RealFormat, a Count) gives format.root(a))
+			down then self.applied("floor", to: function(format RealFormat, a Count) gives format.stepped(a, step: WholeStep.down))
+			up then self.applied("ceil", to: function(format RealFormat, a Count) gives format.stepped(a, step: WholeStep.up))
+			nearest then self.applied("round", to: function(format RealFormat, a Count) gives format.stepped(a, step: WholeStep.nearest))
+			smaller then self.picked("min", smaller: true)
+			larger then self.picked("max", smaller: false)
+			chosen then self.conditional()
+			widely then self.widely()
+			ofInteger then self.fromInteger(self.whole())
+			toInteger then self.toInteger()
+			readBack then self.readBack()
+			readText then self.readText()
+		end 'steps'
+	end 'step'
+
+	function productAndSum(mutates self)
+		let product = self.calculated(RealStep.times)
+		let last = self.real()
+		let step = RealStep.plus if self.rng.chance(halfTheTime) else RealStep.minus
+		self.kept(combined(self.format, step: step, left: grouped(product), right: last))
+	end 'productAndSum'
+
+	function applied(mutates self, by String, to RealOperation1)
+		let given = self.real()
+		self.kept(RealGiven.make("{by}({given.text})", pattern: to(self.format, given.pattern)))
+	end 'applied'
+
+	// picked takes min or max, which gives its second where the first is neither below nor above it: of two zeros and beside a NaN.
+	function picked(mutates self, by String, smaller bool)
+		var left = self.real()
+		var right = grouped(self.literal()) if self.rng.chance(realLiteralPercent) else self.real()
+		if self.rng.chance(realZeroPercent) 'zeros'
+			self.took("the smaller or the larger of two zeros")
+			left = grouped(combined(self.format, step: RealStep.times, left: left, right: self.zero()))
+			right = self.zero()
+		end 'zeros'
+		let takesLeft = self.format.compared(SideComparison.less if smaller else SideComparison.greater, a: left.pattern, b: right.pattern)
+		self.kept(RealGiven.make("{by}({left.text}, {right.text})", pattern: left.pattern if takesLeft else right.pattern))
+	end 'picked'
+
+	function zero(mutates self) returns RealGiven
+		return grouped(spelledFloat(self.format, pattern: self.format.signed(self.rng.chance(halfTheTime), magnitude: 0), spelling: RealSpelling.shortest))
+	end 'zero'
+
+	function conditional(mutates self)
+		let relation = chosen(self.rng, from: SideComparison.allCases as SideComparisons)
+		let left = self.real()
+		let right = self.beside()
+		let yes = self.real()
+		let no = grouped(self.literal()) if self.rng.chance(realLiteralPercent) else self.real()
+		let holds = self.format.compared(relation, a: left.pattern, b: right.pattern)
+		self.kept(RealGiven.make("{yes.text} {kwIf} {left.text} {relation.rawValue} {right.text} {kwElse} {no.text}", pattern: yes.pattern if holds else no.pattern))
+	end 'conditional'
+
+	// widely calculates in binary64 with what a float is there and a literal of binary64, and rounds the result to the format.
+	function widely(mutates self)
+		let given = self.real()
+		let wide = RealFormat.binary64
+		let name = self.named("wide")
+		let step = chosen(self.rng, from: [RealStep.plus, RealStep.minus, RealStep.times, RealStep.over] as RealSteps)
+		let literal = self.literal()
+		let widened = RealGiven.make(name.clone(), pattern: self.format.converted(given.pattern, to: wide))
+		let result = combined(wide, step: step, left: widened, right: grouped(RealGiven.make(literal.text.clone(), pattern: wide.ofLiteral(literal.text))))
+		self.body.push("{kwLet} {name} = {given.text} {kwAs} {wide.fullName()}")
+		self.body.push("{kwLet} {name}r = {result.text}")
+		self.body.append(heldToLine(wide.shortestText(result.pattern), shown: [printed("{name}r")]))
+		self.bind(RealGiven.make("{name}r {kwAs} {self.format.fullName()}", pattern: wide.converted(result.pattern, to: self.format)))
+	end 'widely'
+
+	function fromInteger(mutates self, whole RealWhole)
+		self.bind(RealGiven.make("{whole.text} {kwAs} {self.format.fullName()}", pattern: self.format.ofInteger(whole.value)))
+	end 'fromInteger'
+
+	// toInteger takes the whole part of a float into an integer of a word, or its low byte's type, which the statements after it use.
+	function toInteger(mutates self)
+		let given = self.real()
+		let name = self.named("whole")
+		let narrow = self.rng.chance(quarterTheTime)
+		let fallback = self.rng.pick(100)
+		let lowest = ExactInteger.counted(0) if narrow else IntegerKind.whole.lowest()
+		let highest = ExactInteger.counted(255) if narrow else IntegerKind.whole.highest()
+		var value = ExactInteger.counted(fallback)
+		if let held = try self.format.toInteger(given.pattern, lowest: lowest, highest: highest) 'held'
+			value = held
+			self.took("a whole part that fits")
+		end 'held' else 'missed'
+			self.took("a whole part that does not fit")
+		end 'missed'
+		let cast = " {kwAs} RealByte" if narrow else ""
+		self.body.push("{kwLet} {name} = {kwTry} trunc({given.text}){cast} {kwOtherwise} {fallback}")
+		self.body.append(heldToLine(value.bare(), shown: [printed(name)]))
+		self.wholes.push(RealWhole.make(name.clone(), value: value))
+		self.bound = table.successor(self.bound)
+	end 'toInteger'
+
+	// readBack has the library read the program's own text of a float, which has to be the same float, the sign of a 0 among it.
+	function readBack(mutates self)
+		let given = self.real()
+		if not self.format.isFinite(given.pattern) then return
+		let name = self.named("text")
+		self.body.push("{kwLet} {name} = {quoted(braced(given.text))}")
+		self.bind(RealGiven.make(tried("{self.format.rawValue}.fromString({name})", fallback: realFallback), pattern: given.pattern))
+	end 'readBack'
+
+	// readText has the library read a decimal that may be the point halfway between two floats, or beside it.
+	function readText(mutates self)
+		let given = self.literal()
+		self.bind(RealGiven.make(tried("{self.format.rawValue}.fromString({quoted(given.text)})", fallback: realFallback), pattern: given.pattern))
+	end 'readText'
+
+	// kept holds what a statement gives: as an expression that later ones hold, or bound.
+	function kept(mutates self, consumes given RealGiven)
+		if given.text.byteLength() <= realNestedMost and self.rng.chance(realNestedPercent) 'nested'
+			self.reals.push(grouped(given))
+			self.took("an expression in an expression")
+			return
+		end 'nested'
+		self.bind(given)
+	end 'kept'
+
+	// bind names a float and prints it, and its bits, but those of a NaN, which the machines make with other bits.
+	function bind(mutates self, given RealGiven)
+		let name = self.named("real")
+		self.bound = table.successor(self.bound)
+		self.body.push("{kwLet} {name} = {given.text}")
+		let held = RealGiven.make(name.clone(), pattern: given.pattern)
+		if self.format.isNoNumber(held.pattern) 'noNumber'
+			self.showLine(self.text(held.pattern), of: name)
+		end 'noNumber' else 'number'
+			self.body.append(heldToLine("{self.text(held.pattern)} {self.format.bitsText(held.pattern)}", shown: [printedText("{braced(name)} {braced(self.format.bitsOf(name))}")]))
+		end 'number'
+		self.show(held)
+		self.reals.push(held)
+	end 'bind'
+
+	function show(mutates self, held RealGiven)
+		let shown = chosen(self.rng, from: RealShown.allCases as RealShowns)
+		self.took("shown {shown.name}")
+		match shown 'shown'
+			beside then self.showBeside(held)
+			reciprocal then self.showLine(self.text(self.format.quotient(self.format.ofLiteral("1.0"), b: held.pattern)), of: "1.0 / {held.text}")
+			fixed then self.showFixed(held)
+			ordered then self.showOrdered(held, other: self.beside())
+			againstInteger then self.showAgainstInteger(held)
+			matched then self.showMatched(held)
+		end 'shown'
+	end 'show'
+
+	// showAll writes every float of a function at its end, so that each lives across all the calls between.
+	function showAll(mutates self)
+		var shown = StringList.create(0)
+		var wanted = StringList.create(0)
+		for held in self.reals 'reals'
+			shown.push(braced(held.text))
+			wanted.push(self.text(held.pattern))
+		end 'reals'
+		self.body.append(heldToLine(wanted.joined(separator: " "), shown: [printedText(shown.joined(separator: " "))]))
+	end 'showAll'
+
+	function showLine(mutates self, wanted String, of String)
+		self.body.append(heldToLine(wanted, shown: [printed(of)]))
+	end 'showLine'
+
+	// showBeside compares a float with a literal of it and with the floats on its two sides, which tells it from every other but the
+	// other zero, and says nothing by its text.
+	function showBeside(mutates self, held RealGiven)
+		if not self.format.isFinite(held.pattern) 'unbounded'
+			self.showOrdered(held, other: held.clone())
+			return
+		end 'unbounded'
+		let magnitude = self.format.magnitude(held.pattern)
+		var others = [grouped(spelledFloat(self.format, pattern: held.pattern, spelling: RealSpelling.scaled))] as RealGivens
+		if magnitude < self.format.greatest() then others.push(grouped(spelledFloat(self.format, pattern: table.successor(held.pattern), spelling: RealSpelling.shortest)))
+		if magnitude > 0 then others.push(grouped(spelledFloat(self.format, pattern: table.predecessor(held.pattern), spelling: RealSpelling.widened)))
+		self.showCompared(held, relations: [SideComparison.equal, SideComparison.less], others: others)
+	end 'showBeside'
+
+	function showFixed(mutates self, held RealGiven)
+		let places = self.rng.pick(realFixedMost)
+		self.showLine(self.format.fixedText(held.pattern, places: places), of: "{held.text}:.{places}")
+	end 'showFixed'
+
+	function showOrdered(mutates self, held RealGiven, other RealGiven)
+		self.showCompared(held, relations: SideComparison.allCases as SideComparisons, others: [other.clone()])
+	end 'showOrdered'
+
+	// showCompared prints in one line what each of the relations gives of a float and each of the others.
+	function showCompared(mutates self, held RealGiven, relations SideComparisons, others RealGivens)
+		var shown = StringList.create(0)
+		var wanted = StringList.create(0)
+		for other in others 'others'
+			for relation in relations 'relations'
+				shown.push(braced("{held.text} {relation.rawValue} {other.text}"))
+				wanted.push("{self.format.compared(relation, a: held.pattern, b: other.pattern)}")
+			end 'relations'
+		end 'others'
+		self.body.append(heldToLine(wanted.joined(separator: " "), shown: [printedText(shown.joined(separator: " "))]))
+	end 'showCompared'
+
+	function showAgainstInteger(mutates self, held RealGiven)
+		let whole = self.whole()
+		self.showOrdered(held, other: RealGiven.make(whole.text.clone(), pattern: self.format.ofInteger(whole.value)))
+	end 'showAgainstInteger'
+
+	// showMatched takes a float through a match of a value and a range, whose three literals are three floats in order.
+	function showMatched(mutates self, held RealGiven)
+		let from = self.format.magnitude(held.pattern) if self.format.isFinite(held.pattern) else self.format.powerPattern(0)
+		let most = try self.format.greatest() - 2 otherwise panic("fuzz: a format of few floats")
+		let first = from if from < most else most
+		let point = spelledFloat(self.format, pattern: first, spelling: RealSpelling.widened)
+		let lowest = spelledFloat(self.format, pattern: table.successor(first), spelling: RealSpelling.halfwayBelow)
+		let highest = spelledFloat(self.format, pattern: table.successor(table.successor(first)), spelling: RealSpelling.shortest)
+		var wanted = "other"
+		if self.format.compared(SideComparison.equal, a: held.pattern, b: point.pattern) then wanted = "point"
+		let isAbove = self.format.compared(SideComparison.greaterOrEqual, a: held.pattern, b: lowest.pattern)
+		if isAbove and self.format.compared(SideComparison.lessOrEqual, a: held.pattern, b: highest.pattern) then wanted = "between"
+		let name = "told{held.text}"
+		self.body.append(block("{kwLet} {name} = {kwMatch} {held.text} '{name}m'", label: "{name}m", body: ["{point.text} {kwGives} {quoted("point")}", "{lowest.text} {kwTo} {highest.text} {kwGives} {quoted("between")}", "{kwDefault} {kwGives} {quoted("other")}"]))
+		self.showLine(wanted, of: name)
+	end 'showMatched'
+
+	// calculates writes the function number of those that calculate, and calls it.
+	function calculates(mutates self, number Count)
+		let name = "realCalculated{number}"
+		self.body = StringList.create(0)
+		self.reals = RealGivens.create(0)
+		self.wholes = RealWholes.create(0)
+		self.bound = 0
+		var arguments = StringList.create(0)
+		for parameter in ["a", "b", "c"] 'reals'
+			let given = self.argument()
+			arguments.push(given.text.clone() if parameter == "a" else "{parameter}: {given.text}")
+			self.reals.push(RealGiven.make(parameter.clone(), pattern: given.pattern))
+		end 'reals'
+		for (parameter, kind) in [("i", IntegerKind.whole), ("j", IntegerKind.natural)] 'wholes'
+			let border = chosen(self.rng, from: [RealBorder.small, RealBorder.fractions, RealBorder.halfway, RealBorder.halfway, RealBorder.top, RealBorder.any] as RealBorders)
+			self.took("an integer at the border {border.name}")
+			let value = realInteger(self.rng, format: self.format, kind: kind, border: border)
+			arguments.push("{parameter}: {value.bare()}")
+			self.wholes.push(RealWhole.make(parameter.clone(), value: value))
+		end 'wholes'
+		for whole in self.wholes.clone() 'converted'
+			self.fromInteger(whole)
+		end 'converted'
+		for _ in 0 upto self.rng.atLeast(realStatementsLeast, extra: realStatementsExtra) 'statements'
+			self.step(chosen(self.rng, from: RealStep.allCases as RealSteps))
+		end 'statements'
+		self.bind(self.calculated(RealStep.plus))
+		self.showAll()
+		let full = self.format.fullName()
+		eitherDeclared(self.declarations, lines: block("{kwFunction} {name}(a {full}, b {full}, c {full}, i RealSigned, j RealNatural)", label: name, body: self.body))
+		self.calls.push("{name}({arguments.joined(separator: ", ")})")
+	end 'calculates'
+
+	// range draws a range that has at least two floats.
+	function range(mutates self) returns RealRange
+		if self.rng.chance(realFullPercent) 'full'
+			let limit = "f64" if self.format == RealFormat.binary64 or self.rng.chance(halfTheTime) else "f32"
+			self.took("a range of every float")
+			return RealRange.make(RealGiven.make("{limit}.min", pattern: self.format.opposite(self.format.greatest())), highest: RealGiven.make("{limit}.max", pattern: self.format.greatest()), full: true)
+		end 'full'
+		self.took("a range of some floats")
+		var lowest = self.literal()
+		var highest = self.literal()
+		let isOrdered = writtenEnd(self.format, limit: lowest).isBelow(writtenEnd(self.format, limit: highest))
+		if not isOrdered 'turned'
+			let first = lowest.clone()
+			lowest = highest.clone()
+			highest = first
+		end 'turned'
+		let first = self.format.firstAtLeast(writtenEnd(self.format, limit: lowest))
+		let last = self.format.lastAtMost(writtenEnd(self.format, limit: highest))
+		if self.format.compared(SideComparison.less, a: first, b: last) then return RealRange.make(lowest, highest: highest, full: false)
+		return RealRange.make(RealGiven.make("0.0", pattern: 0), highest: RealGiven.make("0.1", pattern: self.format.ofLiteral("0.1")), full: false)
+	end 'range'
+
+	// takenBeside is a float at an end of a range or the one on either side of it, or any.
+	function takenBeside(mutates self, range RealRange) returns RealGiven
+		if not self.rng.chance(realOutward) or range.full then return self.argument()
+		let last = self.format.firstAtLeast(writtenEnd(self.format, limit: range.lowest)) if self.rng.chance(halfTheTime) else self.format.lastAtMost(writtenEnd(self.format, limit: range.highest))
+		let pattern = nudged(self.rng, value: last)
+		return spelledFloat(self.format, pattern: pattern if self.format.isFinite(pattern) else last, spelling: RealSpelling.shortest)
+	end 'takenBeside'
+
+	// goesThrough writes the function number of those that take a float into a range and through places, and calls it.
+	function goesThrough(mutates self, number Count)
+		let range = self.range()
+		var way = RealWay.of(self.format, number: number, range: range)
+		eitherDeclared(self.declarations, lines: way.aliased())
+		var takens = RealTakens.create(0)
+		for _ in 0 upto realCallsOfPlaces 'calls'
+			takens.push(RealTaken.make(self.takenBeside(range)))
+		end 'calls'
+		var shown = StringList.create(0)
+		var statements = StringList.create(0)
+		var places = RealPlace.allCases as RealPlaces
+		for _ in 0 upto self.rng.atLeast(realPlacesLeast, extra: realPlacesExtra) 'places'
+			let place = try places.remove(self.rng.pick(places.count())) otherwise panic("fuzz: a place past the last")
+			self.took("the place {place.name}")
+			let through = way.taken(place)
+			self.declarations.append(through.declarations.clone())
+			statements.append(through.body.clone())
+			shown.append(through.shown.clone())
+			for at in 0 upto takens.count() 'calls'
+				let pattern = takens.get(at).given.pattern
+				let line = way.wanted(place, pattern: pattern)
+				var taken = takens.get(at).clone()
+				taken.wanted.push(line)
+				takens.set(at, value: taken)
+			end 'calls'
+		end 'places'
+		let name = "realThrough{number}"
+		eitherDeclared(self.declarations, lines: block("{kwFunction} {name}(x {self.format.fullName()}) {kwReturns} String", label: name, body: joined(way.entered(), after: joined(statements, after: ["{kwReturn} {quoted(shown.joined(separator: " "))}"]))))
+		for taken in takens 'takens'
+			let holds = way.holds(taken.given.pattern)
+			self.took("a float in the range" if holds else "a float past the range")
+			self.calls.append(heldToLine(taken.wanted.joined(separator: " ") if holds else "overflow", shown: [printed("{name}({taken.given.text})")]))
+		end 'takens'
+	end 'goesThrough'
+
+	function lines(mutates self) returns GeneratedProgram
+		eitherDeclared(self.declarations, lines: ["{kwTypealias} RealByte = int(0 {kwTo} 255)"])
+		eitherDeclared(self.declarations, lines: ["{kwTypealias} RealSigned = int(i64.min {kwTo} i64.max)"])
+		eitherDeclared(self.declarations, lines: ["{kwTypealias} RealNatural = int(0 {kwTo} u64.max)"])
+		eitherDeclared(self.declarations, lines: ["{kwTypealias} RealDoes = {kwFunction}() {kwMutates} {kwCaptures}"])
+		let full = self.format.fullName()
+		eitherDeclared(self.declarations, lines: block("{kwFunction} realOver(x {full}, under {full}) {kwReturns} {full}", label: "realOver", body: ["{kwReturn} x / under"]))
+		eitherDeclared(self.declarations, lines: block("{kwFunction} realRun({kwMutates} does RealDoes)", label: "realRun", body: ["does()"]))
+		let make = block("{kwStatic} {kwFunction} make({kwConsumes} held T) {kwReturns} Self", label: "make", body: ["{kwReturn} Self{braced("held: held")}"])
+		eitherDeclared(self.declarations, lines: block("{kwType} RealHold {kwUses} T", label: "RealHold", body: joined(["{kwExport} {kwVar} held {kwAs} T", ""], after: make)))
+		for number in 0 upto realCalculations 'calculations'
+			self.calculates(number)
+		end 'calculations'
+		for number in 0 upto realPlaceFunctions 'places'
+			self.goesThrough(number)
+		end 'places'
+		self.declarations.append(realPartTypes(self.format))
+		for number in 0 upto realConstantsWritten 'constants'
+			self.keeps(number)
+		end 'constants'
+		return calledProgram(self.declarations, calls: self.calls)
+	end 'lines'
+end 'RealProgram'
+
+typealias RealOperation1 = function(RealFormat, Count) returns Count
+
+// grouped is an expression that any operator may stand beside.
+function grouped(given RealGiven) returns RealGiven
+	return RealGiven.make("({given.text})", pattern: given.pattern)
+end 'grouped'
+
+// writtenEnd is the number that an end of a range stands for. That of float32 is the one written, to which no float32 is rounded, and
+// that of float the double nearest it.
+function writtenEnd(format RealFormat, limit RealGiven) returns ExactReal
+	return match format 'format'
+		binary32 gives ExactReal.written(limit.text)
+		binary64 gives format.real(limit.pattern)
+	end 'format'
+end 'writtenEnd'
+
+// combined is one of the four operations of arithmetic.
+function combined(format RealFormat, step RealStep, left RealGiven, right RealGiven) returns RealGiven
+	let a = left.pattern
+	let b = right.pattern
+	if step == RealStep.plus then return RealGiven.make("{left.text} + {right.text}", pattern: format.sum(a, b: b))
+	if step == RealStep.minus then return RealGiven.make("{left.text} - {right.text}", pattern: format.difference(a, b: b))
+	if step == RealStep.times then return RealGiven.make("{left.text} * {right.text}", pattern: format.product(a, b: b))
+	if step == RealStep.over then return RealGiven.make("{left.text} / {right.text}", pattern: format.quotient(a, b: b))
+	panic("fuzz: the step {step.name} has no operator")
+end 'combined'
+
+// generateReals is the program of floats of a seed and a format.
+export function generateReals(seed Count, format RealFormat) returns GeneratedProgram
+	var program = RealProgram.of(seed, format: format)
+	return program.lines()
+end 'generateReals'

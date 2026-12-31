@@ -280,7 +280,8 @@ Both take a **type** and produce a compile-time `Count`.
 
 - `sizeof(T)` is the bytes that a value of type `T` takes by its declaration, the same on every target:
   - an integer alias, `bits(n)`, `bool`, a float or an enum: its bytes as [Storage](/docs/language/types/#storage) gives them.
-    `sizeof(int)` and `sizeof(float)` are `8`, `sizeof(bool)` is `1`, and `sizeof(ExitCode)` is `4`.
+    `sizeof(int)` and `sizeof(float)` are `8`, `sizeof(float32)` is `4`, `sizeof(bool)` is `1`, and `sizeof(ExitCode)`
+    is `4`.
   - a record or a tuple: its parts laid out as [Storage](/docs/language/types/#storage) says, padding counted. A field that is a record or
     a tuple counts by its own parts, whatever holds it, but for one that leads back to the record around it, which is
     a reference and counts `8`. A record with no fields is `8`.

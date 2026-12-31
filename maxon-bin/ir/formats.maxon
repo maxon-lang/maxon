@@ -34,19 +34,20 @@ function integerText(mutates l Lowerer, p ast.Project, v Reg, unsigned bool, spe
 	return TextPart.make(runtime(l, symbol: Rt.rtFmtInt, kind: IrKind.kindManaged, args: argsOf4(v, b: radix, c: flagsReg, d: width)), owner: TextOwner.textFresh)
 end 'integerText'
 
-// formattedFloat is the text of a double with the places the specifier asks for, or the shortest text that reads back as it
-// where it asks for none, in the field it says.
-function formattedFloat(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, spec ast.FormatSpec) returns TextPart
+// floatText is the text of v, a float of the precision: with the places the specifier asks for, those of the double that a float32 is, or
+// the shortest text that reads back as v where it asks for none, in the field it says.
+function floatText(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, precision ast.FloatPrecision, spec ast.FormatSpec) returns TextPart
 	let string = p.builtins.stringTy
 	var text = noReg
 	if spec.hasPrecision 'fixed'
-		let exact = runtime(l, symbol: Rt.rtFtoaExact, kind: IrKind.kindManaged, args: argsOf1(v))
-		let negative = compareWith(l, op: CmpOp.cmpLt, a: v, value: 0 as Word, unsigned: false)
+		let double = v if precision == ast.FloatPrecision.double else widened(l, single: v)
+		let exact = runtime(l, symbol: Rt.rtFtoaExact, kind: IrKind.kindManaged, args: argsOf1(double))
+		let negative = compareWith(l, op: CmpOp.cmpLt, a: double, value: 0 as Word, unsigned: false)
 		let places = konst(l, value: countWord(spec.precision))
 		text = runtime(l, symbol: Rt.rtFmtFixed, kind: IrKind.kindManaged, args: argsOf3(exact, b: negative, c: places))
 		dropValue(l, p: p, ms: ms, v: exact, t: string)
 	end 'fixed' else 'shortest'
-		text = runtime(l, symbol: Rt.rtFtoa, kind: IrKind.kindManaged, args: argsOf1(v))
+		text = runtime(l, symbol: Rt.rtFtoa if precision == ast.FloatPrecision.double else Rt.rtFtoa32, kind: IrKind.kindManaged, args: argsOf1(v))
 	end 'shortest'
 	if spec.width == 0 then return TextPart.make(text, owner: TextOwner.textFresh)
 	let width = konst(l, value: countWord(spec.width))
@@ -56,7 +57,7 @@ function formattedFloat(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let padded = runtime(l, symbol: Rt.rtFmtPad, kind: IrKind.kindManaged, args: argsOf3(text, b: width, c: fillReg))
 	dropValue(l, p: p, ms: ms, v: text, t: string)
 	return TextPart.make(padded, owner: TextOwner.textFresh)
-end 'formattedFloat'
+end 'floatText'
 
 // quotedText is the String v written as a literal, in single quotes or double, in the field the specifier says.
 function quotedText(mutates l Lowerer, v Reg, spec ast.FormatSpec, single bool) returns TextPart

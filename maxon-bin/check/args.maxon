@@ -691,8 +691,8 @@ function coerceArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	let t = ast.nodeType(c.typing, node: value)
 	// maxon refuses a float operand of an intrinsic of __Builtins by one sentence for the whole surface, at its name (E3005),
 	// where any other function's integer parameter refuses a float as a lossy conversion (E3009).
-	if builtinsOperand(callee) and t != ast.noType and ast.isFloatType(ms.types, reads: p.types, t: t) and ast.isIntType(ms.types, reads: p.types, t: spec.ty) 'builtinFloat'
-		failAt(c, p: p, ms: ms, node: call, code: diag.errTypeMismatch, msg: "'{callee}' requires an integer, but its argument is float", errs: errs)
+	if builtinsOperand(callee) and t != ast.noType and ast.isAnyFloat(ms.types, reads: p.types, t: t) and ast.isIntType(ms.types, reads: p.types, t: spec.ty) 'builtinFloat'
+		failAt(c, p: p, ms: ms, node: call, code: diag.errTypeMismatch, msg: "'{callee}' requires an integer, but its argument is {ast.floatPrimitive(precisionOf(p, ms: ms, t: t)).word()}", errs: errs)
 		return false
 	end 'builtinFloat'
 	if spec.has(ast.ParamFlag.writtenNumber) then return takesWrittenNumber(c, p: p, ms: ms, call: call, value: value, callee: callee, spec: spec, errs: errs)
@@ -742,9 +742,9 @@ function coerceArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 			var msg = wrong.words(expected, got: got, advice: MismatchAdvice.none)
 			if t != ast.noType and ast.isSubtypeOf(ms.types, reads: p.types, sub: t, sup: spec.ty) 'subtype'
 				msg = "{msg}: the callee may write any '{expected}' through a by-reference parameter, which a '{got}' variable cannot hold. Declare the variable or field it names as {expected}, or pass a {expected} local"
-			end 'subtype' else if ast.isIntType(ms.types, reads: p.types, t: t) and ast.isIntType(ms.types, reads: p.types, t: spec.ty) 'integers'
+			end 'subtype' else if (ast.isIntType(ms.types, reads: p.types, t: t) and ast.isIntType(ms.types, reads: p.types, t: spec.ty)) or mixesPrecisions(p, ms: ms, a: t, b: spec.ty) 'numbers'
 				msg = "{msg}: the parameter writes the place it is given, which a cast does not make; declare the variable or field it names as {expected}, or pass a {expected} variable and copy it back"
-			end 'integers'
+			end 'numbers'
 			var fix = diag.Fix.none()
 			if spec.conv == ast.Convention.convMutates and viewForArray(p, ms: ms, src: t, target: spec.ty) then fix = viewCopyAt(c, p: p, ms: ms, e: value, bound: true)
 			checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: call), code: diag.errTypeMismatch, msg: msg, fix: fix, errs: errs)
@@ -800,7 +800,7 @@ function refusesConstantReceiverWord(mutates c Checker, p ast.Project, ms ast.Mo
 	if spec.ty != ast.concreteType(p.builtins, tt: ms.types, reads: p.types, t: receiverTy) then return false
 	let at = try ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).paramRoster().positionOfName(spec.name) otherwise return false
 	if not typeHasKind(p, ms: ms, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).paramAt(at).ty, kind: ast.TypeKind.typeParam) then return false
-	let isFloat = ast.isFloatType(ms.types, reads: p.types, t: t)
+	let isFloat = ast.isAnyFloat(ms.types, reads: p.types, t: t)
 	if not isFloat and (not ast.isIntegerFor(ms.types, reads: p.types, t: t, use: ast.SelfUse.conversion) or assignable(p, ms: ms, src: t, dst: spec.ty, targetReads: c.reads)) then return false
 	let word = fitSpan(ms.types, reads: p.types, t: spec.ty, targetReads: c.reads)
 	let constant = argumentWords(ms.tree(), e: receiver)
@@ -814,7 +814,12 @@ function refusesConstantReceiverWord(mutates c Checker, p ast.Project, ms ast.Mo
 	var msg = diag.unmetReceiverWord(constant, method: method, low: low, high: high, argument: argument, param: spec.name)
 	if isFloat 'float'
 		code = diag.errUnsafeCast
-		msg = diag.floatReceiverWord(constant, method: method, low: low, high: high, argument: argument, param: spec.name)
+		let precision = precisionOf(p, ms: ms, t: t)
+		let means = match precision 'precision'
+			double gives "a float literal or a cast to a float typealias"
+			single gives "a cast to a float32 typealias"
+		end 'precision'
+		msg = diag.floatReceiverWord(constant, method: method, low: low, high: high, argument: argument, param: spec.name, word: ast.floatPrimitive(precision).word(), means: means)
 	end 'float' else if not ast.isNegativeConstant(ms.types, reads: p.types, t: receiverTy) and not word.hi.gt(ast.I128.i64Max()) 'reachable'
 		msg = diag.constantReceiverWord(constant, method: method, low: low, high: high, argument: argument, param: spec.name)
 	end 'reachable'

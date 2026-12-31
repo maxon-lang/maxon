@@ -1,22 +1,28 @@
-// The typing of floats. A float constant is the double of its literal, folded through arithmetic as the hardware would
-// compute it; any other float has the range of its alias, and an operation on one gives FullRangeFloat. An integer
-// beside a float converts to it, and a float never converts to an integer.
+// The typing of floats. A float constant is the number of its literal, folded through arithmetic as the hardware would compute it;
+// any other float has the range of its alias, and an operation on one gives the whole float of its precision, FullRangeFloat or
+// FullRangeFloat32. An integer beside a float converts to it, and a float never converts to an integer. A number that nothing gives
+// a precision, a constant or a choice between constants, takes that of its place or of what it stands beside (takeAsSingle), and is
+// a double where neither has one. A float of one precision becomes one of the other by a cast alone.
 
 // isNumberType is whether a value of the type takes part in arithmetic: an integer or a float.
 function isNumberType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
-	return ast.isIntType(ms.types, reads: p.types, t: t) or ast.isFloatType(ms.types, reads: p.types, t: t)
+	return ast.isIntType(ms.types, reads: p.types, t: t) or ast.isAnyFloat(ms.types, reads: p.types, t: t)
 end 'isNumberType'
 
 function isConstFloat(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
 	return t != ast.noType and kindOfType(p, ms: ms, t: t) == ast.TypeKind.constFloat
 end 'isConstFloat'
 
+function isFloatRange(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	return t != ast.noType and kindOfType(p, ms: ms, t: t).isFloatRange()
+end 'isFloatRange'
+
 function typeIsNamedFloat(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
-	return t != ast.noType and ast.typeKind(tt, reads: reads, t: t) == ast.TypeKind.floatRange and ast.typeEntry(tt, reads: reads, t: t).name != ""
+	return t != ast.noType and ast.typeKind(tt, reads: reads, t: t).isFloatRange() and ast.typeEntry(tt, reads: reads, t: t).name != ""
 end 'typeIsNamedFloat'
 
 function typeIsAnonFloat(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
-	return t != ast.noType and ast.typeKind(tt, reads: reads, t: t) == ast.TypeKind.floatRange and ast.typeEntry(tt, reads: reads, t: t).name == ""
+	return t != ast.noType and ast.typeKind(tt, reads: reads, t: t).isFloatRange() and ast.typeEntry(tt, reads: reads, t: t).name == ""
 end 'typeIsAnonFloat'
 
 // Type the argument before giving it the built-in's float parameter. An integer must keep its low bits, and a
@@ -30,12 +36,12 @@ function callTrunc(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	var typed = info
 	if ast.isIntType(ms.types, reads: p.types, t: src) 'identity'
 		typed.ordered = ordered.clone()
-		(try typed.paramSpecs.get(0) otherwise panic("check: trunc has no parameter")).ty = src
+		takeFloat(typed, t: src)
 		c.typing.calls.insert(call as Count, value: freeze(typed))
 		return src
 	end 'identity'
-	let operand = src if ast.isFloatType(ms.types, reads: p.types, t: src) else p.builtins.anonFloatTy
-	let bounds = FloatEnds.of(p, ms: ms, t: operand)
+	let operand = src if ast.isAnyFloat(ms.types, reads: p.types, t: src) else p.builtins.anonFloatTy
+	let bounds = FloatEnds.of(p, ms: ms, t: operand, precision: ast.FloatPrecision.double)
 	var arithmetic = operationOver(operand)
 	if not ast.floatTruncFits(bounds.lo) or not ast.floatTruncFits(bounds.hi) 'overflow'
 		if isConstFloat(p, ms: ms, t: src) 'constant'
@@ -44,10 +50,15 @@ function callTrunc(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 		typed.failure = p.builtins.arithmeticErrorTy
 		arithmetic.fails = ast.failOverflow
 	end 'overflow'
-	if not recordsCall(c, p: p, ms: ms, call: call, callee: callee, info: typed, names: names, argsChecked: true, sends: false, errs: errs) then return ast.failedType
+	if not recordsOfPrecision(c, p: p, ms: ms, call: call, callee: callee, info: typed, given: operand, errs: errs) then return ast.failedType
 	c.typing.arith.insert(call as Count, value: arithmetic)
 	return p.builtins.fullRangeIntTy
 end 'callTrunc'
+
+// takeFloat makes t the type of the one parameter of info, a call of a built-in that declares a double and takes a number of any type.
+function takeFloat(mutates info ast.CallInfo, t ast.TypeID)
+	(try info.paramSpecs.get(0) otherwise panic("check: a built-in of floats has no parameter")).ty = t
+end 'takeFloat'
 
 // callPick types a call of min or max, whose arguments are typed by themselves first. Two integers give an integer, as an
 // operator on them would: they are compared in the word that holds both, two aliases with no common ancestor are refused
@@ -75,9 +86,44 @@ function callPick(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		c.typing.calls.insert(call as Count, value: freeze(typed))
 		return picked
 	end 'integers'
+	var result = p.builtins.anonFloatTy
+	if isNumberType(p, ms: ms, t: l) and isNumberType(p, ms: ms, t: r) 'floats'
+		if not sharesPrecision(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), op: callee, left: left, right: right, l: l, r: r, errs: errs) then return ast.failedType
+		if precisionBeside(p, ms: ms, a: l, b: r) == ast.FloatPrecision.single 'singles'
+			result = p.builtins.anonFloat32Ty
+			let taken = specsTyped(typed.paramSpecs, first: result, second: result)
+			typed.takeSpecs(taken)
+		end 'singles'
+	end 'floats'
 	if not recordsCall(c, p: p, ms: ms, call: call, callee: callee, info: typed, names: names, argsChecked: true, sends: false, errs: errs) then return ast.failedType
-	return p.builtins.anonFloatTy
+	return result
 end 'callPick'
+
+// keepsPrecision is whether the built-in op gives a float of the precision of the one float that it takes, and declares the double.
+function keepsPrecision(op ast.Intrinsic) returns bool
+	return op == ast.Intrinsic.intrFloatSqrt or op == ast.Intrinsic.intrFloatAbs or op == ast.Intrinsic.intrFloatRound or op == ast.Intrinsic.intrFloatFloor or op == ast.Intrinsic.intrFloatCeil
+end 'keepsPrecision'
+
+// callKeepingPrecision types a call of a built-in that gives the float of the precision of its argument (keepsPrecision): the argument is
+// read as the double that the built-in declares, and one that is a float32 makes the call of float32s.
+function callKeepingPrecision(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, specs ast.ParamSpecList, consumes info ast.CallInfo, mutates errs diag.ErrorList) returns ast.TypeID
+	let names = ParamNames.declared(info.fn)
+	let ordered = try orderArgs(c, p: p, ms: ms, call: call, callee: callee, names: names, specs: specs, errs: errs) otherwise return ast.failedType
+	let arg = try ordered.first() otherwise panic("check: '{callee}' takes one argument")
+	let given = checkArgExpecting(c, p: p, ms: ms, call: call, e: arg, want: Want.typed(p.builtins.anonFloatTy), errs: errs)
+	if given == ast.failedType then return ast.failedType
+	if not recordsOfPrecision(c, p: p, ms: ms, call: call, callee: callee, info: info, given: given, errs: errs) then return ast.failedType
+	return p.builtins.anonFloat32Ty if isSingleFloat(p, ms: ms, t: given) else p.builtins.anonFloatTy
+end 'callKeepingPrecision'
+
+// recordsOfPrecision records the call info of a built-in that declares a double, and is whether it could: a float32 given makes it the call
+// of float32s.
+function recordsOfPrecision(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, consumes info ast.CallInfo, given ast.TypeID, mutates errs diag.ErrorList) returns bool
+	var typed = info
+	if isSingleFloat(p, ms: ms, t: given) then takeFloat(typed, t: p.builtins.anonFloat32Ty)
+	let names = ParamNames.declared(typed.fn)
+	return recordsCall(c, p: p, ms: ms, call: call, callee: callee, info: typed, names: names, argsChecked: true, sends: false, errs: errs)
+end 'recordsOfPrecision'
 
 // pickedInteger is the type of min or max of integers of the types l and r, compared in word: the alias one of them names,
 // which must hold the other, or the exact range of the result where neither names one.
@@ -106,8 +152,7 @@ end 'specsTyped'
 
 // constantBits is the double of a constant: a float constant's, or an integer constant's converted.
 function constantBits(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Count
-	if isConstFloat(p, ms: ms, t: t) then return ast.floatLowBits(ms.types, reads: p.types, t: t)
-	return ast.floatFromInt(heldLo(ms.types, reads: p.types, t: t))
+	return ast.floatConstantOf(ms.types, reads: p.types, t: t).double
 end 'constantBits'
 
 // floatConstant is the type of the number constant t where a float is needed, the double of its value.
@@ -115,30 +160,214 @@ function floatConstant(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) 
 	return ast.internConstFloat(ms.types, reads: p.types, bits: constantBits(p, ms: ms, t: t))
 end 'floatConstant'
 
-// floatHoldsConstant is whether the float range dst holds the double of the constant src.
+function precisionOf(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.FloatPrecision
+	return try ast.floatPrecisionOf(ms.types, reads: p.types, t: t) otherwise panic("check: a precision asked of what is no float")
+end 'precisionOf'
+
+function isSingleFloat(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	return ast.isAnyFloat(ms.types, reads: p.types, t: t) and precisionOf(p, ms: ms, t: t) == ast.FloatPrecision.single
+end 'isSingleFloat'
+
+// floatHoldsConstant is whether the float range dst holds the constant src as a float of its precision. No range holds a literal
+// that no float32 is near.
 function floatHoldsConstant(p ast.Project, ms ast.ModuleState, src ast.TypeID, dst ast.TypeID) returns bool
-	return ast.floatRangeHolds(ms.types, reads: p.types, t: dst, bits: constantBits(p, ms: ms, t: src))
+	let bits = try ast.floatConstantOf(ms.types, reads: p.types, t: src).bitsIn(precisionOf(p, ms: ms, t: dst)) otherwise return false
+	return ast.floatRangeHolds(ms.types, reads: p.types, t: dst, bits: bits)
 end 'floatHoldsConstant'
+
+// sharePrecision is whether the floats a and b are of one precision.
+function sharePrecision(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID) returns bool
+	return precisionOf(p, ms: ms, t: a) == precisionOf(p, ms: ms, t: b)
+end 'sharePrecision'
+
+// NumberPrecision is what the type of a number says of the precision that it is computed in: none for a constant, a choice between
+// constants and an integer, which take that of a float beside them.
+enum NumberPrecision
+	double
+	single
+	ungiven
+end 'NumberPrecision'
+
+function numberPrecision(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns NumberPrecision
+	if t == ast.noType or not ast.isAnyFloat(ms.types, reads: p.types, t: t) or isConstFloat(p, ms: ms, t: t) or ast.isUntypedFloats(ms.types, reads: p.types, t: t) then return NumberPrecision.ungiven
+	return match precisionOf(p, ms: ms, t: t) 'precision'
+		double gives NumberPrecision.double
+		single gives NumberPrecision.single
+	end 'precision'
+end 'numberPrecision'
+
+// mixesPrecisions is whether one of the types a and b is of floats of one precision and the other of the other, which no number is
+// both of.
+function mixesPrecisions(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID) returns bool
+	let first = numberPrecision(p, ms: ms, t: a)
+	let second = numberPrecision(p, ms: ms, t: b)
+	return first != second and first != NumberPrecision.ungiven and second != NumberPrecision.ungiven
+end 'mixesPrecisions'
+
+// precisionBeside is the precision of a float that numbers of the types a and b, which mix none, are computed in or meet as.
+function precisionBeside(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID) returns ast.FloatPrecision
+	let isSingle = numberPrecision(p, ms: ms, t: a) == NumberPrecision.single or numberPrecision(p, ms: ms, t: b) == NumberPrecision.single
+	return ast.FloatPrecision.single if isSingle else ast.FloatPrecision.double
+end 'precisionBeside'
 
 // floatFits is whether a value of src goes where dst, a float range, is needed with no cast.
 function floatFits(p ast.Project, ms ast.ModuleState, src ast.TypeID, dst ast.TypeID) returns bool
 	if ast.isNumberConstant(ms.types, reads: p.types, t: src) then return floatHoldsConstant(p, ms: ms, src: src, dst: dst)
-	if ast.typeKind(ms.types, reads: p.types, t: src) == ast.TypeKind.floatRange 'range'
-		return (typeIsAnonFloat(ms.types, reads: p.types, t: src) or typeIsAnonFloat(ms.types, reads: p.types, t: dst)) and ast.floatRangeCovers(ms.types, reads: p.types, dst: dst, src: src)
-	end 'range'
-	return false
+	if not ast.typeKind(ms.types, reads: p.types, t: src).isFloatRange() then return false
+	if sharePrecision(p, ms: ms, a: src, b: dst) then return (typeIsAnonFloat(ms.types, reads: p.types, t: src) or typeIsAnonFloat(ms.types, reads: p.types, t: dst)) and ast.floatRangeCovers(ms.types, reads: p.types, dst: dst, src: src)
+	// A float of one precision becomes one of the other by a cast alone, whichever of the two an alias names. A choice between
+	// constants is of neither: each of them is rounded where it is given (takeAsSingle).
+	if not ast.isUntypedFloats(ms.types, reads: p.types, t: src) then return false
+	let ends = FloatEnds.of(p, ms: ms, t: src, precision: ast.FloatPrecision.single)
+	return ends.isBounded() and ends.isWithin(p, ms: ms, t: dst)
 end 'floatFits'
+
+// singleRange is the type that a number of the type t, a constant or a choice between constants, has where a float32 is needed: the
+// range of what its constants become.
+function singleRange(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
+	let ends = FloatEnds.of(p, ms: ms, t: t, precision: ast.FloatPrecision.single)
+	return ast.internFloatRange(ms.types, reads: p.types, aliasName: "", lo: ends.lo, hi: ends.hi, precision: ast.FloatPrecision.single, inferred: true)
+end 'singleRange'
+
+// takeAsSingle records that the number that node gives goes where a float32 is needed, and gives the type that it has there. Each
+// constant that it may give becomes one by the one rounding of its number (Typing.singles), whose float32 every pass after this one
+// reads for it, and an integer that runs is converted where it is taken. It throws, after it refused it, at a literal that no float32
+// is near.
+function takeAsSingle(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID throws Reported
+	let value = ast.through(ms.tree(), e: node)
+	let t = ast.nodeType(c.typing, node: value)
+	if t == p.builtins.neverTy then return t
+	let isConstant = ast.isNumberConstant(ms.types, reads: p.types, t: t)
+	if not isConstant and not ast.isUntypedFloats(ms.types, reads: p.types, t: t) then return t
+	if isConstant 'constant'
+		if ast.floatConstantOf(ms.types, reads: p.types, t: t).isPastSingle() 'past'
+			checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: node), code: diag.errTypeMismatch, msg: pastSingleText(p, ms: ms, t: t), errs: errs)
+			throw Reported.refused
+		end 'past'
+		ast.recordConversion(c.typing.singles, tree: ms.tree(), node: node, to: t)
+	end 'constant' else if ms.tree().kindOf(value) == ast.NodeKind.unaryExpr 'negation'
+		let operand = try takeAsSingle(c, p: p, ms: ms, node: ast.unaryExprE(ms.tree(), id: value), errs: errs)
+		setOperand(c, node: value, operand: operand)
+	end 'negation' else 'choice'
+		for given in choicesOf(ms.tree(), e: value) 'given'
+			_ = try takeAsSingle(c, p: p, ms: ms, node: given, errs: errs)
+		end 'given'
+	end 'choice'
+	let taken = singleRange(p, ms: ms, t: t)
+	retype(c, ms: ms, node: node, t: taken)
+	return taken
+end 'takeAsSingle'
+
+// releaseSingles gives back their own types to the constants among parts, the values of one place, that were read for a float32 there
+// (takeAsSingle), where another of them is a double: they join as if the place stated nothing, and it refuses what they join at.
+function releaseSingles(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates parts JoinedParts)
+	var isDouble = false
+	for part in parts 'doubles'
+		isDouble = isDouble or numberPrecision(p, ms: ms, t: part.ty) == NumberPrecision.double
+	end 'doubles'
+	if not isDouble then return
+	for i in 0 upto parts.count() 'constants'
+		let node = table.itemAt(parts, at: i).node
+		let own = try c.typing.singles.get(node as Count) otherwise continue 'constants'
+		ast.forgetConversion(c.typing.singles, tree: ms.tree(), node: node)
+		retype(c, ms: ms, node: node, t: own)
+		parts.get(i).ty = own
+	end 'constants'
+end 'releaseSingles'
+
+// takesSingle is whether a value of the type t, a number that nothing gives a precision, goes to the float32 target with no cast, where
+// singleTaken makes it one.
+function takesSingle(p ast.Project, ms ast.ModuleState, t ast.TypeID, target ast.TypeID) returns bool
+	if t == ast.noType or t == ast.failedType or not isSingleFloat(p, ms: ms, t: target) then return false
+	if not ast.isNumberConstant(ms.types, reads: p.types, t: t) and not ast.isUntypedFloats(ms.types, reads: p.types, t: t) then return false
+	return floatFits(p, ms: ms, src: t, dst: target)
+end 'takesSingle'
+
+// singleTaken is takeAsSingle of the number that node gives, which a float32 range holds.
+function singleTaken(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID) returns ast.TypeID
+	var untold = diag.ErrorList.create(0)
+	return try takeAsSingle(c, p: p, ms: ms, node: node, errs: untold) otherwise panic("check: a number that a float32 range holds is past it")
+end 'singleTaken'
+
+// doubleTaken records the number constant that node gives, of the type t, as the double of its value, which every pass after this one reads for
+// it, and gives the type that it has then.
+function doubleTaken(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, t ast.TypeID) returns ast.TypeID
+	let double = floatConstant(p, ms: ms, t: t)
+	retype(c, ms: ms, node: node, t: double)
+	return double
+end 'doubleTaken'
+
+// retype records t as the type of node and of each expression whose value it gives (ast.through).
+function retype(mutates c Checker, ms ast.ModuleState, node ast.NodeID, t ast.TypeID)
+	let made = ast.through(ms.tree(), e: node)
+	var at = node
+	recordType(c, e: at, t: t)
+	while at != made 'down'
+		at = ast.tryExprE(ms.tree(), id: at)
+		recordType(c, e: at, t: t)
+	end 'down'
+end 'retype'
+
+// choicesOf are the values that e, a conditional, a match or a try with a fallback, gives one of.
+function choicesOf(t ast.Tree, e ast.NodeID) returns ast.NodeIDList
+	if t.kindOf(e) != ast.NodeKind.tryExpr then return ast.branchValues(t, e: e)
+	var values = ast.NodeIDList from [ast.tryExprE(t, id: e)]
+	let fallback = ast.tryFallback(t, e: e)
+	if fallback != 0 then values.push(fallback)
+	return values
+end 'choicesOf'
+
+// choosesNumbers is whether an expression of the kind may be of a range of numbers that nothing gives a precision
+// (ast.isUntypedFloats), whose constants takeAsSingle finds: what any other expression reads was held as a double.
+function choosesNumbers(kind ast.NodeKind) returns bool
+	return kind == ast.NodeKind.condExpr or kind == ast.NodeKind.matchExpr or kind == ast.NodeKind.tryExpr or kind == ast.NodeKind.unaryExpr
+end 'choosesNumbers'
+
+// heldAsDoubles is the range t of numbers that nothing gave a precision, as that of the doubles that hold them.
+function heldAsDoubles(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
+	return ast.internFloatRange(ms.types, reads: p.types, aliasName: "", lo: ast.floatLowBits(ms.types, reads: p.types, t: t), hi: ast.floatHighBits(ms.types, reads: p.types, t: t), precision: ast.FloatPrecision.double, inferred: true)
+end 'heldAsDoubles'
 
 // floatValueText is how a diagnostic writes the double of a constant.
 function floatValueText(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
 	return ast.floatDiagnosticText(constantBits(p, ms: ms, t: t), precision: ast.FloatPrecision.double)
 end 'floatValueText'
 
+// constantText is how the refusal of a constant by a float32 range writes it: an integer whole, whatever a double keeps of it.
+function constantText(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
+	if isConstInt(p, ms: ms, t: t) then return heldLo(ms.types, reads: p.types, t: t).toString()
+	return floatValueText(p, ms: ms, t: t)
+end 'constantText'
+
+function pastSingleText(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
+	let limit = "f32.min" if ast.floatIsNegative(constantBits(p, ms: ms, t: t)) else "f32.max"
+	return "{constantText(p, ms: ms, t: t)} is past {limit}; a float32 literal is finite"
+end 'pastSingleText'
+
 function floatOutOfRange(p ast.Project, ms ast.ModuleState, value ast.TypeID, target ast.TypeID) returns String
-	let lo = ast.floatDiagnosticText(ast.floatLowBits(ms.types, reads: p.types, t: target), precision: ast.FloatPrecision.double)
-	let hi = ast.floatDiagnosticText(ast.floatHighBits(ms.types, reads: p.types, t: target), precision: ast.FloatPrecision.double)
-	return diag.floatOutOfRange(floatValueText(p, ms: ms, t: value), alias: nameOfType(p, ms: ms, t: target), low: lo, high: hi)
+	let alias = nameOfType(p, ms: ms, t: target)
+	return match precisionOf(p, ms: ms, t: target) 'precision'
+		double gives diag.floatOutOfRange(floatValueText(p, ms: ms, t: value), alias: alias, low: ast.floatDiagnosticText(ast.floatLowBits(ms.types, reads: p.types, t: target), precision: ast.FloatPrecision.double), high: ast.floatDiagnosticText(ast.floatHighBits(ms.types, reads: p.types, t: target), precision: ast.FloatPrecision.double))
+		single gives singleOutOfRange(p, ms: ms, value: value, target: target, alias: alias)
+	end 'precision'
 end 'floatOutOfRange'
+
+// singleOutOfRange refuses the constant value by the float32 range target, called alias. The number that is written may lie within the
+// ends that the declaration writes, so it says the float32 that the number becomes, the end of the range that this is past, and the end
+// that admits it.
+function singleOutOfRange(p ast.Project, ms ast.ModuleState, value ast.TypeID, target ast.TypeID, alias String) returns String
+	let written = constantText(p, ms: ms, t: value)
+	let bits = try ast.floatConstantOf(ms.types, reads: p.types, t: value).bitsIn(ast.FloatPrecision.single) otherwise return pastSingleText(p, ms: ms, t: value)
+	let becomes = ast.singleApartText(bits)
+	let said = "Value {written} is" if becomes == written else "Value {written} is {becomes} as a float32,"
+	let range = "'{alias}' (float32({floatRangeText(p, ms: ms, t: target)}))"
+	if ast.floatIsInfinite(bits) or ast.floatIsNaN(bits) then return "{said} outside the range of {range}, which holds finite values alone"
+	let isAbove = ast.floatCompare(bits, b: ast.floatHighBits(ms.types, reads: p.types, t: target)) == ast.FloatOrder.greater
+	let last = ast.singleApartText(ast.floatHighBits(ms.types, reads: p.types, t: target) if isAbove else ast.floatLowBits(ms.types, reads: p.types, t: target))
+	let admitting = ast.admittingEnd(bits, isUpper: isAbove)
+	if isAbove then return "{said} above the range of {range}, whose last value is {last}; to admit it, end the range at {admitting}"
+	return "{said} below the range of {range}, whose first value is {last}; to admit it, start the range at {admitting}"
+end 'singleOutOfRange'
 
 // floatMismatch is the error for a value of src where the float range target is needed, which it does not fit.
 function floatMismatch(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, at diag.U32, src ast.TypeID, target ast.TypeID, wrong Mismatch, mutates errs diag.ErrorList)
@@ -147,24 +376,48 @@ function floatMismatch(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		return
 	end 'constant'
 	let tName = nameOfType(p, ms: ms, t: target)
-	let castable = typeIsAnonFloat(ms.types, reads: p.types, t: src) or ast.isIntType(ms.types, reads: p.types, t: src)
+	let mixes = ast.isAnyFloat(ms.types, reads: p.types, t: src) and not sharePrecision(p, ms: ms, a: src, b: target)
+	let castable = mixes or typeIsAnonFloat(ms.types, reads: p.types, t: src) or ast.isIntType(ms.types, reads: p.types, t: src)
 	var fix = diag.Fix.none()
 	var advice = MismatchAdvice.none
 	if castable 'cast'
 		let repair = castRepair(p, ms: ms, node: node, src: src, target: target, castTarget: tName, targetReads: c.reads)
-		if not repair.keepsValue then advice = unkeptAdvice(p, ms: ms, src: src, target: target, targetReads: c.reads)
+		if mixes or not repair.keepsValue then advice = unkeptAdvice(p, ms: ms, src: src, target: target, targetReads: c.reads)
 		fix = repair.fix
 	end 'cast'
 	failMismatch(c, p: p, ms: ms, at: at, node: node, src: src, target: target, brand: ast.Branding.unbranded, wrong: wrong, advice: advice, fix: fix, errs: errs)
 end 'floatMismatch'
 
-// requireFloatOperands refuses the operands of the float operator or comparison e that share no float alias, and records
-// the float that they are computed in as its operand.
-function requireFloatOperands(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, off diag.U32, op String, l ast.TypeID, r ast.TypeID, mutates errs diag.ErrorList) returns bool
+// requireFloatOperands refuses the operands of the float operator or comparison e that share no float alias or are of two precisions,
+// and records the float that they are computed in as its operand. An operand that nothing gives a precision takes that.
+function requireFloatOperands(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, off diag.U32, op String, l ast.TypeID, r ast.TypeID, mutates errs diag.ErrorList) returns bool
+	if not sharesPrecision(c, p: p, ms: ms, off: off, op: op, left: ast.binaryExprL(ms.tree(), id: e), right: ast.binaryExprR(ms.tree(), id: e), l: l, r: r, errs: errs) then return false
 	if not requireOneAlias(c, p: p, ms: ms, off: off, clash: Clash.operator(op.clone()), l: l, r: r, errs: errs) then return false
-	setOperand(c, node: e, operand: p.builtins.anonFloatTy)
+	setOperand(c, node: e, operand: wholeFloat(p, precision: precisionBeside(p, ms: ms, a: l, b: r)))
 	return true
 end 'requireFloatOperands'
+
+// wholeFloat is the type of every float of the precision, which no alias names.
+function wholeFloat(p ast.Project, precision ast.FloatPrecision) returns ast.TypeID
+	return ast.floatPrimitive(precision).familyIn(p.builtins)
+end 'wholeFloat'
+
+// sharesPrecision makes the numbers left and right, of the types l and r, which op computes with, floats of one precision, and is whether
+// they are: it refuses two that mix.
+function sharesPrecision(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, op String, left ast.NodeID, right ast.NodeID, l ast.TypeID, r ast.TypeID, mutates errs diag.ErrorList) returns bool
+	if mixesPrecisions(p, ms: ms, a: l, b: r) 'mixed'
+		let names = clashOfValues(c, p: p, ms: ms, left: left, l: l, right: right, r: r)
+		let mixed = MixedFloats.of(c, p: p, ms: ms, a: l, first: ast.NodeIDList from [left], b: r, second: ast.NodeIDList from [right])
+		let isLeft = isSingleFloat(p, ms: ms, t: l)
+		let fix = mixed.fix(c, p: p, ms: ms, one: left if isLeft else right, other: right if isLeft else left)
+		checkFailFixed(c.modID, off: off, code: diag.errTypeMismatch, msg: "'{op}' mixes a float32 and a float: '{names.first}' and '{names.second}'{mixed.advice(c, p: p, ms: ms)}", fix: fix, errs: errs)
+		return false
+	end 'mixed'
+	if precisionBeside(p, ms: ms, a: l, b: r) == ast.FloatPrecision.double then return true
+	_ = try takeAsSingle(c, p: p, ms: ms, node: left, errs: errs) otherwise return false
+	_ = try takeAsSingle(c, p: p, ms: ms, node: right, errs: errs) otherwise return false
+	return true
+end 'sharesPrecision'
 
 // checkFloatOp types an arithmetic operator one of whose operands is a float.
 function checkFloatOp(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, op String, l ast.TypeID, r ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
@@ -182,7 +435,7 @@ function checkFloatOp(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	if ast.isNumberConstant(ms.types, reads: p.types, t: l) and ast.isNumberConstant(ms.types, reads: p.types, t: r) 'folded'
 		return ast.internConstFloat(ms.types, reads: p.types, bits: foldFloat(op, a: constantBits(p, ms: ms, t: l), b: constantBits(p, ms: ms, t: r)))
 	end 'folded'
-	return p.builtins.anonFloatTy
+	return wholeFloat(p, precision: precisionBeside(p, ms: ms, a: l, b: r))
 end 'checkFloatOp'
 
 function foldFloat(op String, a Count, b Count) returns Count
@@ -207,75 +460,118 @@ function checkFloatComparison(mutates c Checker, p ast.Project, mutates ms ast.M
 	return p.builtins.boolTy
 end 'checkFloatComparison'
 
-// checkFloatNegation types '-' on a float: the sign of the double flips, so a constant stays one and a range turns over.
+// checkFloatNegation types '-' on a float: the sign flips, so a constant stays one and a range turns over.
 function checkFloatNegation(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
-	if isConstFloat(p, ms: ms, t: t) 'constant'
-		return ast.internConstFloat(ms.types, reads: p.types, bits: ast.floatNegate(ast.floatLowBits(ms.types, reads: p.types, t: t)))
-	end 'constant'
+	if isConstFloat(p, ms: ms, t: t) then return ast.internFloatConstant(ms.types, reads: p.types, value: ast.floatConstantOf(ms.types, reads: p.types, t: t).negated())
+	if ast.isUntypedFloats(ms.types, reads: p.types, t: t) then return ast.internUntypedFloats(ms.types, reads: p.types, lo: ast.untypedFloatHigh(ms.types, reads: p.types, t: t).negated(), hi: ast.untypedFloatLow(ms.types, reads: p.types, t: t).negated())
 	let lo = ast.floatNegate(ast.floatHighBits(ms.types, reads: p.types, t: t))
 	let hi = ast.floatNegate(ast.floatLowBits(ms.types, reads: p.types, t: t))
-	return ast.internFloatRange(ms.types, reads: p.types, aliasName: "", lo: lo, hi: hi, inferred: ast.isSpannedFloat(ms.types, reads: p.types, t: t))
+	return ast.internFloatRange(ms.types, reads: p.types, aliasName: "", lo: lo, hi: hi, precision: precisionOf(p, ms: ms, t: t), inferred: ast.isSpannedFloat(ms.types, reads: p.types, t: t))
 end 'checkFloatNegation'
 
-// FloatEnds are the bits of the least and the greatest double that a number becomes where it is used as a float.
+// UntypedEnds are the least and the greatest of the numbers of a type that says no precision: a constant's, an integer's or a choice's.
+type UntypedEnds
+	export let lo as ast.FloatConstant
+	export let hi as ast.FloatConstant
+
+	static function of(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Self
+		if ast.isNumberConstant(ms.types, reads: p.types, t: t) 'constant'
+			let value = ast.floatConstantOf(ms.types, reads: p.types, t: t)
+			return Self{lo: value.clone(), hi: value}
+		end 'constant'
+		if ast.isUntypedFloats(ms.types, reads: p.types, t: t) then return Self{lo: ast.untypedFloatLow(ms.types, reads: p.types, t: t), hi: ast.untypedFloatHigh(ms.types, reads: p.types, t: t)}
+		return Self{lo: ast.FloatConstant.ofInteger(heldLo(ms.types, reads: p.types, t: t)), hi: ast.FloatConstant.ofInteger(heldHi(ms.types, reads: p.types, t: t))}
+	end 'of'
+end 'UntypedEnds'
+
+// FloatEnds are the bits of the doubles that are the least and the greatest float of a precision that a number becomes where it is used
+// as one. A rounding keeps the order of numbers, so every value between the two ends of a type becomes one between these.
 type FloatEnds
 	export let lo as Count
 	export let hi as Count
 
-	static function of(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Self
-		if ast.isFloatType(ms.types, reads: p.types, t: t) then return Self{lo: ast.floatLowBits(ms.types, reads: p.types, t: t), hi: ast.floatHighBits(ms.types, reads: p.types, t: t)}
-		return Self{lo: ast.floatFromInt(heldLo(ms.types, reads: p.types, t: t)), hi: ast.floatFromInt(heldHi(ms.types, reads: p.types, t: t))}
+	static function of(p ast.Project, ms ast.ModuleState, t ast.TypeID, precision ast.FloatPrecision) returns Self
+		if numberPrecision(p, ms: ms, t: t) == NumberPrecision.ungiven 'untyped'
+			let ends = UntypedEnds.of(p, ms: ms, t: t)
+			return Self{lo: ends.lo.roundedIn(precision), hi: ends.hi.roundedIn(precision)}
+		end 'untyped'
+		let lo = ast.FloatConstant.computed(ast.floatLowBits(ms.types, reads: p.types, t: t))
+		let hi = ast.FloatConstant.computed(ast.floatHighBits(ms.types, reads: p.types, t: t))
+		return Self{lo: lo.roundedIn(precision), hi: hi.roundedIn(precision)}
 	end 'of'
 
 	// isBounded is whether both ends are numbers, as the ends of the range of a type are.
 	function isBounded() returns bool
 		return not (ast.floatIsInfinite(lo) or ast.floatIsNaN(lo) or ast.floatIsInfinite(hi) or ast.floatIsNaN(hi))
 	end 'isBounded'
+
+	// isWithin is whether the float range t, of the precision of the ends, holds both, and so what lies between them.
+	function isWithin(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+		return ast.floatRangeHolds(ms.types, reads: p.types, t: t, bits: lo) and ast.floatRangeHolds(ms.types, reads: p.types, t: t, bits: hi)
+	end 'isWithin'
 end 'FloatEnds'
 
-// spanningFloat is the float range of the doubles that the numbers of the types a and b become between them, or the whole
-// float where no range holds them all.
+// spanningFloat is the float range of what the numbers of the types a and b, which mix no precisions, become between them, or the whole
+// float where no range holds them all. It is of no precision where neither type gives one.
 function spanningFloat(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b ast.TypeID) returns ast.TypeID
-	let ea = FloatEnds.of(p, ms: ms, t: a)
-	let eb = FloatEnds.of(p, ms: ms, t: b)
-	let full = p.builtins.anonFloatTy
+	if mixesPrecisions(p, ms: ms, a: a, b: b) then panic("check: a range of floats of two precisions")
+	let precision = precisionBeside(p, ms: ms, a: a, b: b)
+	let ea = FloatEnds.of(p, ms: ms, t: a, precision: precision)
+	let eb = FloatEnds.of(p, ms: ms, t: b, precision: precision)
+	let full = wholeFloat(p, precision: precision)
 	if not ea.isBounded() or not eb.isBounded() then return full
-	let lo = eb.lo if ast.floatCompare(eb.lo, b: ea.lo) == ast.FloatOrder.less else ea.lo
-	let hi = eb.hi if ast.floatCompare(eb.hi, b: ea.hi) == ast.FloatOrder.greater else ea.hi
-	if lo == ast.floatLowBits(ms.types, reads: p.types, t: full) and hi == ast.floatHighBits(ms.types, reads: p.types, t: full) then return full
-	return ast.internFloatRange(ms.types, reads: p.types, aliasName: "", lo: lo, hi: hi, inferred: true)
+	if numberPrecision(p, ms: ms, t: a) == NumberPrecision.ungiven and numberPrecision(p, ms: ms, t: b) == NumberPrecision.ungiven 'untyped'
+		let first = UntypedEnds.of(p, ms: ms, t: a)
+		let second = UntypedEnds.of(p, ms: ms, t: b)
+		let isWhole = isWholeSpan(p, ms: ms, full: full, lo: lesserBits(ea.lo, b: eb.lo), hi: greaterBits(ea.hi, b: eb.hi))
+		return full if isWhole else ast.internUntypedFloats(ms.types, reads: p.types, lo: second.lo if comesBefore(second.lo, b: first.lo) else first.lo, hi: second.hi if comesBefore(first.hi, b: second.hi) else first.hi)
+	end 'untyped'
+	let lo = lesserBits(ea.lo, b: eb.lo)
+	let hi = greaterBits(ea.hi, b: eb.hi)
+	if isWholeSpan(p, ms: ms, full: full, lo: lo, hi: hi) then return full
+	return ast.internFloatRange(ms.types, reads: p.types, aliasName: "", lo: lo, hi: hi, precision: precision, inferred: true)
 end 'spanningFloat'
 
+function isWholeSpan(p ast.Project, ms ast.ModuleState, full ast.TypeID, lo Count, hi Count) returns bool
+	return lo == ast.floatLowBits(ms.types, reads: p.types, t: full) and hi == ast.floatHighBits(ms.types, reads: p.types, t: full)
+end 'isWholeSpan'
+
+function lesserBits(a Count, b Count) returns Count
+	return b if ast.floatCompare(b, b: a) == ast.FloatOrder.less else a
+end 'lesserBits'
+
+function greaterBits(a Count, b Count) returns Count
+	return b if ast.floatCompare(b, b: a) == ast.FloatOrder.greater else a
+end 'greaterBits'
+
+// comesBefore is whether the number a is below b, as doubles, or as what they are as float32s where one double is nearest both.
+function comesBefore(a ast.FloatConstant, b ast.FloatConstant) returns bool
+	let doubles = ast.floatCompare(a.double, b: b.double)
+	if doubles != ast.FloatOrder.equal then return doubles == ast.FloatOrder.less
+	return ast.floatCompare(a.roundedIn(ast.FloatPrecision.single), b: b.roundedIn(ast.FloatPrecision.single)) == ast.FloatOrder.less
+end 'comesBefore'
+
 // convertsFloat is whether a value of src is converted to the float range dst where it is returned, as an 'as' would:
-// an integer or another float, which the range analysis checks.
+// an integer or another float of its precision, which the range analysis checks.
 function convertsFloat(p ast.Project, ms ast.ModuleState, src ast.TypeID, dst ast.TypeID) returns bool
 	if src == ast.failedType or dst == ast.failedType then return false
-	if ast.typeKind(ms.types, reads: p.types, t: dst) != ast.TypeKind.floatRange then return false
+	if not ast.typeKind(ms.types, reads: p.types, t: dst).isFloatRange() then return false
 	let sk = ast.typeKind(ms.types, reads: p.types, t: src)
-	if sk != ast.TypeKind.floatRange and sk != ast.TypeKind.intRange then return false
+	if not sk.isRange() or (sk.isFloatRange() and not sharePrecision(p, ms: ms, a: src, b: dst)) then return false
 	return not floatFits(p, ms: ms, src: src, dst: dst)
 end 'convertsFloat'
 
-// floatConversionFails is how a conversion of a value of src to the float range dst can fail: where the value may lie
-// outside it.
+// floatConversionFails is how a conversion of a value of src to the float range dst can fail: where what the value becomes in the
+// precision of dst may lie outside it.
 function floatConversionFails(p ast.Project, ms ast.ModuleState, src ast.TypeID, dst ast.TypeID) returns Byte
 	if ast.isFullFloatRange(ms.types, reads: p.types, t: dst) then return ast.failNone
-	if ast.isNumberConstant(ms.types, reads: p.types, t: src) and floatHoldsConstant(p, ms: ms, src: src, dst: dst) then return ast.failNone
-	let sk = ast.typeKind(ms.types, reads: p.types, t: src)
-	if sk == ast.TypeKind.floatRange and ast.floatRangeCovers(ms.types, reads: p.types, dst: dst, src: src) 'covered'
-		return ast.failNone
-	end 'covered'
-	if sk == ast.TypeKind.intRange 'integer'
-		let lo = ast.floatFromInt(heldLo(ms.types, reads: p.types, t: src))
-		let hi = ast.floatFromInt(heldHi(ms.types, reads: p.types, t: src))
-		if ast.floatRangeHolds(ms.types, reads: p.types, t: dst, bits: lo) and ast.floatRangeHolds(ms.types, reads: p.types, t: dst, bits: hi) 'held'
-			return ast.failNone
-		end 'held'
-	end 'integer'
-	return ast.failBelow or ast.failAbove
+	// The whole of a float holds the infinities and NaN, which its ends do not say.
+	if ast.isFullFloatRange(ms.types, reads: p.types, t: src) then return ast.failBelow or ast.failAbove
+	let ends = FloatEnds.of(p, ms: ms, t: src, precision: precisionOf(p, ms: ms, t: dst))
+	return ast.failNone if ends.isWithin(p, ms: ms, t: dst) else ast.failBelow or ast.failAbove
 end 'floatConversionFails'
 
 // floatRangeText is how the range analysis's errors write a float range.
 function floatRangeText(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
-	return "{ast.floatDiagnosticText(ast.floatLowBits(ms.types, reads: p.types, t: t), precision: ast.FloatPrecision.double)} to {ast.floatDiagnosticText(ast.floatHighBits(ms.types, reads: p.types, t: t), precision: ast.FloatPrecision.double)}"
+	return ast.floatBoundsText(ms.types, reads: p.types, t: t)
 end 'floatRangeText'

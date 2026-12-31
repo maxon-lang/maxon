@@ -354,7 +354,8 @@ let big = 1.5e3 // 1500.0
 ```
 
 A float literal contains a decimal point, optionally followed by an exponent (`e` or `E`, with an optional
-sign). `1e10` without a decimal point is not a float literal. A value beyond the float range is **E2011**.
+sign). `1e10` without a decimal point is not a float literal. A value beyond the float range is **E2011**. Where a
+[`float32`](#single-precision--float32) takes a literal, it is rounded once, to the nearest float32.
 
 ### Boolean Literals
 
@@ -530,6 +531,7 @@ typealias** — the name documents what the number means and the range documents
 |------|------------|-----------------------------|
 | `int(lo to hi)` | integer quantity restricted to a range | a typealias: `typealias Age = int(0 to 150)` |
 | `float(lo to hi)` | IEEE-754 double (64-bit) restricted to a range | a typealias: `typealias Ratio = float(0.0 to 1.0)` |
+| `float32(lo to hi)` | IEEE-754 single (32-bit) restricted to a range | a typealias: `typealias Sample = float32(0.0 to 1.0)` |
 | `bits(n)` | raw bit pattern of width 1, 2, 4, 8, 16, 32 or 64 | a typealias: `typealias Hash = bits(64)` |
 | `bool` | `true` or `false` | `bool` |
 | `Character` | one user-perceived character (an extended grapheme cluster) | `Character` |
@@ -541,7 +543,7 @@ one byte (see [Storage](#storage)).
 
 ### Primitives Go Through a Typealias
 
-The keywords `int` and `float` may appear only on the right-hand side of a `typealias`. Everywhere else — a
+The words `int`, `float` and `float32` take a range only on the right-hand side of a `typealias`. Everywhere else — a
 parameter, a return type, a field, a cast target, a generic type argument — name an alias instead:
 
 ```maxon
@@ -576,8 +578,8 @@ See [Variables](#variables) for the rules.
 
 The standard library declares a few aliases every file can use, among them `ExitCode`, `Byte`
 (`int(0 to u8.max)`), `ByteArray` (`Array with Byte`), `Codepoint` (`int(0 to 1114111)`), `HashValue`
-(`int(0 to u32.max)`), `Count` (what a collection's `count()` returns), `SourceLineNumber` and `FullRangeFloat`
-(`float(f64.min to f64.max)`).
+(`int(0 to u32.max)`), `Count` (what a collection's `count()` returns), `SourceLineNumber`, `FullRangeFloat`
+(`float(f64.min to f64.max)`) and `FullRangeFloat32` (`float32(f32.min to f32.max)`, built in).
 [Ranged Type Aliases](#ranged-type-aliases) covers declaring your own.
 
 ### Integers
@@ -627,7 +629,9 @@ typealias Tally = int(0 to u64.max)
 
 ### Floats
 
-`float` is a 64-bit IEEE-754 double. A float literal needs a decimal point (`3.14`, `1.0`, `1.5e3`).
+Maxon has two floats. `float` is IEEE-754's binary64, a 64-bit double, and [`float32`](#single-precision--float32)
+is its binary32, four bytes wide. The word of the declaration says which one a type is, and its range never does:
+`float(0.0 to 1.0)` is a double. A float literal needs a decimal point (`3.14`, `1.0`, `1.5e3`).
 
 ```maxon
 typealias Real = float(f64.min to f64.max)
@@ -654,6 +658,99 @@ end 'main'
   holds it, and `as` of one that fits cannot fail, so it takes no `try`. One the alias does not hold is
   **E3005** at compile time. There is no interval analysis: the result of any other float operation is a
   `FullRangeFloat`.
+
+#### Single Precision — `float32`
+
+`typealias Sample = float32(low to high)` declares a float of binary32. It takes four bytes, and every operation on it
+is calculated in single precision: each rounds its result to a float32, and no two are fused into one rounding.
+`float32` is no keyword. It is the word of a type only where a type stands, so a variable, a function or a type of the
+program's may be called `float32`.
+
+```maxon
+typealias Sample = float32(0.0 to 1.0)
+
+function mean(a Sample, b Sample) returns FullRangeFloat32
+	return (a + b) * 0.5
+end 'mean'
+
+function main() returns ExitCode
+	print("{mean(0.1, b: 0.2)}\n") // 0.15
+	let big = 16777216.0 as FullRangeFloat32
+	print("{big + 1.0}\n") // 16777216.0: no float32 is 16777217
+	return 0
+end 'main'
+```
+
+**The ends of a range move inward, to values that a float32 has.** The lower end is the first float32 at or above the
+number written, and the upper end the last at or below it. 0.1 is no float32, so `float32(0.0 to 0.1)` ends at
+`0.099999994`, and the literal `0.1`, which becomes the float32 `0.100000001`, is above it and is refused (**E3005**):
+
+```maxon error
+typealias Tenth = float32(0.0 to 0.1)
+
+function main() returns ExitCode
+	let level = 0.1 as Tenth // E3005: Value 0.1 is 0.100000001 as a float32, above the range of 'Tenth' (float32(0 to 0.099999994)), whose last value is 0.099999994; to admit it, end the range at 0.100000002
+	print("{level}\n")
+	return 0
+end 'main'
+```
+
+End the range at the number the message names, and it holds what `0.1` becomes:
+
+```maxon
+typealias Tenth = float32(0.0 to 0.100000002)
+
+function main() returns ExitCode
+	print("{0.1 as Tenth}\n") // 0.1
+	return 0
+end 'main'
+```
+
+- The bounds are those of a `float` range: literals, `f32.min`, `f32.max`, `f64.min` and `f64.max`, with `to`; `upto`
+  is refused. An end past `f32.max` moves to it. A range with no float32 between its ends, such as
+  `float32(0.1 to 0.1)`, is refused. Every message spells the type by the ends it has.
+- **A constant is rounded once.** A literal, or a `let` constant that is one, becomes the float32 nearest the number
+  written, ties to even, and not by way of the nearest double: `1.00000005960464477539062500001` becomes `1.0000001`,
+  where the double nearest it would round to `1.0`. An integer constant is rounded once too (`16777217` becomes
+  `16777216.0`). Arithmetic on constants alone is computed as a double, and its result is then rounded. A literal that
+  rounds past `f32.max` is **E3005** (`1E+39 is past f32.max; a float32 literal is finite`).
+  The parts of a tuple that a name holds are of `float` already, so `p as (Sample, Sample)` rounds each from its double;
+  a tuple written in the cast itself rounds each literal once.
+- **Two float32 give a `FullRangeFloat32`**, the whole of float32, which a narrower alias takes through `as`. As with
+  `float`, two different aliases need a cast on one side. A literal or an integer beside a float32 becomes a float32,
+  the integer by one rounding of its exact value.
+- **The precisions never mix without `as`.** A float32 beside a `float`, in an operator, a comparison, `min`, `max` or
+  the branches of a conditional or a `match`, and a value of one where the other is declared, is **E3005**.
+  `x as FullRangeFloat` keeps the value of a float32; `y as FullRangeFloat32` rounds a double to the nearest float32.
+  Beside a value of an alias, the cast is to that alias, which the message names.
+- A float32 becomes an integer only by [`trunc` and the roundings](#floats-to-integers).
+- `sqrt`, `abs`, `floor`, `ceil`, `round`, `min` and `max` of a float32 are calculated in single precision and give a
+  `FullRangeFloat32`. The [`Math`](STDLIB_REFERENCE.md) library calculates in 64 bits: give it `x as FullRangeFloat`,
+  and convert its result back with `as`.
+- **A conversion rounds, then checks the range**: a value outside it, a NaN and the infinities among them, fails with
+  `ArithmeticError.overflow`. A range whose ends are `-f32.max` and `f32.max` is the whole of float32, holds NaN and
+  the infinities, and every conversion into it succeeds: a double that rounds past `f32.max` becomes `inf`.
+- A float32 prints as the shortest decimal that reads back as the same float32, with a fractional part: `0.1` of a
+  float32 prints `0.1`, and the same value `as FullRangeFloat` prints `0.10000000149011612`. `{x:.N}` writes its exact
+  value to `N` places, and `float32.fromString` reads a text with one rounding.
+
+```maxon
+typealias Angle = float32(0.0 to 6.5)
+
+typealias Count = int(0 to u32.max)
+
+function sine(angle Angle) returns FullRangeFloat32
+	return Math.sin(angle as FullRangeFloat) as FullRangeFloat32
+end 'sine'
+
+function main() returns ExitCode
+	let angle = 0.5 as Angle
+	let steps = 3 as Count
+	print("{sine(angle)} {angle * steps} {sqrt(angle)}\n") // 0.47942555 1.5 0.70710677
+	print("{angle} {angle:.10} {angle as FullRangeFloat}\n") // 0.5 0.5000000000 0.5
+	return 0
+end 'main'
+```
 
 ### Booleans
 
@@ -749,7 +846,7 @@ it is below 0:
 - `bits(n)` takes the bytes of its `n` bits, at least one: `bits(4)` takes 1 and `bits(16)` takes 2.
 - An enum takes 1 byte where it has at most 256 cases and 2 where it has up to 65536. The count of its cases decides,
   never their raw values.
-- A float takes 8 bytes, whatever its range.
+- A `float` takes 8 bytes and a `float32` takes 4, whatever their ranges.
 - `ExitCode`, whose range depends on the target, takes 1 byte on Linux, macOS and WASI and 4 on Windows.
 
 A record's fields lie in the order of their declaration, each at the next multiple of its alignment, and the record
@@ -771,19 +868,19 @@ A record whose every field is a scalar or such a record is held in place, in an 
 
 ### Primitive Conformances
 
-The primitives implement the standard interfaces directly: `int` and `float` are `Hashable`, `Equatable`,
+The primitives implement the standard interfaces directly: `int`, `float` and `float32` are `Hashable`, `Equatable`,
 `Comparable`, `Stringable` and `Cloneable`; `bool` is `Equatable`, `Comparable`, `Stringable` and
 `Cloneable`; `Character` is `Hashable`, `Equatable`, `Comparable` and `Cloneable`; `String` is `Hashable`,
 `Equatable`, `Comparable` (byte order, a shorter prefix first), `Stringable`, `Cloneable` and `Iterable`.
-Every alias of `int` or `float` conforms as its primitive does. Every integer alias therefore works as a `Map` key or `Set` element. You can add methods to
+Every alias of `int`, `float` or `float32` conforms as its primitive does. Every integer alias therefore works as a `Map` key or `Set` element. You can add methods to
 a primitive with an [extension](#extensions-over-primitives).
 
 ### Type Conversions
 
 #### Explicit Conversions (`as`)
 
-`value as Alias` converts to a named alias. The target is always an alias (or `bool`); a bare `int` or
-`float` target is **E3005**. The result has the alias as its type, a full-range one included: `10 as Integer`
+`value as Alias` converts to a named alias. The target is always an alias (or `bool`); a bare `int`,
+`float` or `float32` target is **E3005**. The result has the alias as its type, a full-range one included: `10 as Integer`
 is an `Integer`, and it reaches a place declared with another alias over the same range only through a cast.
 
 ```maxon
@@ -808,6 +905,8 @@ end 'main'
 | integer alias → integer alias | legal; widening needs no check, narrowing can fail and needs a `try` unless the range analysis proves it fits. A narrowing cast fails with `ArithmeticError`, so under one `try` with a call that throws another error it is two error types (**E3991**, see [One Error Type per `try`](#one-error-type-per-try)) |
 | integer alias or literal → float alias | legal; a value of an unsigned alias converts as the unsigned value, and the converted value is checked against the target's range (a constant out of range is **E3005**) |
 | float alias → float alias | legal; the value is checked against the target's range |
+| float ↔ float32 | legal: to float32 the value is rounded to the nearest float32, ties to even, and then checked against the target's range; to `float` it keeps its value |
+| integer alias → float32 alias | legal; one rounding of the exact integer, then the range check |
 | integer alias ↔ `bits(n)` | legal (see [Bit Patterns](#bit-patterns--bitsn)) |
 | literal → alias | checked at compile time: `256 as Byte` is **E3005** (`Value 256 is outside the range of 'Byte'`) |
 | float → integer | **E3009** `Cannot cast from float to int` — use a rounding function |
@@ -822,7 +921,7 @@ A cast takes one step. Where two steps each do work — a range check, then a re
 
 #### Floats to Integers
 
-A float never converts to an integer implicitly (**E3009** `cannot implicitly convert 'float' to 'Count'` for a `Count` destination).
+A float of either precision never converts to an integer implicitly (**E3009** `cannot implicitly convert 'float' to 'Count'` for a `Count` destination).
 Choose the rounding explicitly:
 
 | Function | Result | Example |
@@ -842,9 +941,10 @@ Apply `trunc` to the result of `round`, `floor` or `ceil` to get
 an integer from those. Its result is a `FullRangeInt` (`int(i64.min to i64.max)`); cast it to reach a
 narrower alias. In `try trunc(x) as Count otherwise 0`, one handler covers both operations.
 
-`round`, `floor`, `ceil`, `sqrt`, `abs` and the float `min` and `max` also accept a value of
-an integer alias, which they convert. Their float result is a `FullRangeFloat`, which a narrower alias takes
-through `as`. A function the file can see that shares
+`round`, `floor`, `ceil`, `sqrt`, `abs` and the float `min` and `max` take a float or an integer constant:
+`sqrt(9)` is `3.0`. An integer that the program holds, a value of an integer alias or a loop counter, is cast first
+(`sqrt(count as FullRangeFloat)`), and without the cast is **E3005**. Their float result is a `FullRangeFloat`, or a
+`FullRangeFloat32` where an argument is a float32, which a narrower alias takes through `as`. A function the file can see that shares
 one of these names, a generic one included, is the function a bare call of that name runs.
 
 #### Implicit Conversions
@@ -853,9 +953,11 @@ Maxon converts implicitly in only these places:
 
 - **Integer to float in mixed arithmetic and float slots.** `let x = 5` then `x + 2.0` is `7.0`, and an
   unaliased integer (a literal, or a `let` constant) is accepted where a float is expected. A value of a
-  *named* integer alias beside a float operand converts too, and the result is a `FullRangeFloat`. A named
+  *named* integer alias beside a float operand converts too, and the result is a `FullRangeFloat`; beside a
+  float32 operand it becomes a float32, and the result is a `FullRangeFloat32`. A named
   integer value reaches a float-alias parameter through `as`, and so does a value of one float alias at a
-  place declared with another — the standard library's `FullRangeFloat` among them.
+  place declared with another — the standard library's `FullRangeFloat` among them. No value converts between
+  `float` and `float32` implicitly.
 - **A character literal beside an integer** is that character's codepoint, an integer constant: `'a' + 1` is 98, and a
   place whose type does not hold 98 refuses it (**E3005**):
 
@@ -892,6 +994,8 @@ typealias Port = int(0 to 65535)
 
 typealias Percentage = float(0.0 to 100.0)
 
+typealias Gain = float32(0.0 to 4.0)
+
 typealias Temperature = int(-273 to 1000)
 
 typealias Score = int(0 upto 100) // 0 to 99
@@ -921,8 +1025,8 @@ typealias Offset = int(0 to i64.max)
 
 `.min` and `.max` are also integer expressions anywhere a literal is valid: `let limit = u16.max`.
 
-**Primitives in `with` clauses.** A generic type argument must be an alias, never a bare `int` or
-`float` (**E2061**):
+**Primitives in `with` clauses.** A generic type argument must be an alias, never a bare `int`
+(**E2061**), `float` or `float32` (**E2062**):
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1034,14 +1138,18 @@ end 'main'
   as the ancestor: `let hi = xs.count() as ElementIndex` is an `ElementIndex`.
 - The relation is one way: an ancestor value needs a cast to become the subtype, and that cast keeps its
   run-time range check. Two subtypes of one parent are two different types.
-- The subtype's range lies inside the parent's, over the same primitive, `int` or `float` (**E3178**). Whether
+- The subtype's range lies inside the parent's, over the same primitive, `int`, `float` or `float32`
+  (**E3178**). Whether
   either holds negative values does not matter: `int(0 to 100)` implements `int(i32.min to i32.max)`, and
   `int(0 to u64.max)` implements no range with negative values, since none holds it. Its own range is what a
   subtype's values are checked against and stored by; where an ancestor is declared, or joined to, its values are
   computed on as the ancestor's are.
 - A parent is a ranged typealias (**E2003** otherwise), and may be qualified (`typealias Id = int(0 to 9)
   implements shapes.Index`). A chain that returns to itself is **E3091**.
-- `implements` applies to `int` and `float` ranges. An alias of an alias, `typealias X = Y`, is **E2015**.
+- `implements` applies to `int`, `float` and `float32` ranges. An alias of an alias, `typealias X = Y`, is **E2015**.
+- A `float32` range may implement [`CFloat`](#foreign-libraries), a `float` range, and no other range of the other
+  precision. The clause says that it crosses to C as C's `float`, and lets no value of it into a place of `CFloat`
+  without `as`.
 
 **Joins.** The arms of a `match` or a ternary that give different aliases have the type of their nearest
 common ancestor; arms with no common ancestor are refused (see [One type for the branches](#one-type-for-the-branches)).
@@ -1201,6 +1309,7 @@ same pattern and exports a small set of cross-cutting aliases:
 | `Count` | `int(0 to u64.max) implements ElementIndex` | a collection's `count()` |
 | `SourceLineNumber` | `int(1 to i32.max)` | caller line numbers (`__line__`) |
 | `FullRangeFloat` | `float(f64.min to f64.max)` | general floating-point values |
+| `FullRangeFloat32` | `float32(f32.min to f32.max)` | every float32, what an operation on two float32 gives |
 
 Because every alias is its own type, a quantity crossing from one module's alias to another's is cast at
 the crossing.
@@ -1985,7 +2094,7 @@ functions.
 
 ### Parsable
 
-`Parsable` is the interface for types that parse themselves from text. `int`, `float` and `bool` provide
+`Parsable` is the interface for types that parse themselves from text. `int`, `float`, `float32` and `bool` provide
 `fromString`, which throws `ParseError.invalidFormat`:
 
 ```maxon
@@ -2148,10 +2257,9 @@ end 'main'
 - Wrong argument count is **E2056**; a bare `int` argument is **E2061**; a type argument to a non-generic
   type, or to an interface that declares no `uses`, is **E2055**. A `with` list names at most 64 type
   arguments; a longer one is **E2015**.
-- A `float` type argument, bare or through a ranged float alias such as `FullRangeFloat`, is **E2062**
-  (`Box with FullRangeFloat`). The element of an `Array` or a `FixedArray` is the exception, because it is stored
-  inline in a buffer: `Array with FullRangeFloat` and `FixedArray with 2 FullRangeFloat` compile, and there a bare `float` is
-  **E2061**.
+- A bare `float` or `float32` type argument is **E2062** (`Box with float`); a ranged alias of either,
+  `FullRangeFloat` and `FullRangeFloat32` among them, is a type argument as any other. As the element of an `Array`
+  or a `FixedArray` the bare word is **E2061**.
 - A container element at an interface type (`Array with Named`, `Box with Named`) is **E2015**: a value at an
   interface type is two machine words (the value and its witness table), which no element holds.
   It is reported once, where the instance is written, however many uses the typealias that names it has.
@@ -2554,8 +2662,9 @@ Integer` is too and can be a `Map` key; if not, an instantiation used where the 
 
 ### Extensions Over Primitives
 
-`extension int`, `extension float` and `extension bool` add methods to a primitive, and may declare
-conformances. Inside, `self` is the value and `Self` the primitive: for `int`, the integer type of the receiver (a
+`extension int`, `extension float`, `extension float32` and `extension bool` add methods to a primitive, and may
+declare conformances. `float32` is a primitive of its own: what an `extension float` adds is no method of a float32,
+and what an `extension float32` adds is none of a `float`. Inside, `self` is the value and `Self` the primitive: for `int`, the integer type of the receiver (a
 `Port` where the method is called on a `Port`, so `other Self` takes a `Port` and `returns Self` gives one back). The body
 is checked once for every integer type, so it compares `self`, writes it in an interpolation and converts it with `as`,
 and takes no arithmetic on it (**E2004**): convert it first.
@@ -3008,7 +3117,7 @@ declared requirement; writing the clause is a statement of intent, not a demand 
 
 ## Raw-Value Enums
 
-A raw value gives each case a constant: an integer, a float, a string, a character, a record, or a
+A raw value gives each case a constant: an integer, a float of either precision, a string, a character, a record, or a
 function.
 
 ### Declaration
@@ -3064,6 +3173,10 @@ end 'Escape'
 ```
 
 `.rawValue` has the backing type — `ContentType.json.rawValue` is the `String` `"application/json"`.
+
+A float literal is a `float`. A raw value that is a float32, `low = 0.1 as Sample` or a constant of such a type,
+makes the enum one of float32: its cases are told apart by the float32 that each becomes, so two that become one are
+a duplicate (**E3031**), and raw values of both precisions are **E3032**.
 
 A raw value that is a record or a function is built where it is read, the body of a closure in it included, so
 a raw value whose closure reads what holds it, `one = function(n Count) gives apply(n, step:
@@ -4848,7 +4961,8 @@ Both take a **type** and produce a compile-time `Count`.
 
 - `sizeof(T)` is the bytes that a value of type `T` takes by its declaration, the same on every target:
   - an integer alias, `bits(n)`, `bool`, a float or an enum: its bytes as [Storage](#storage) gives them.
-    `sizeof(int)` and `sizeof(float)` are `8`, `sizeof(bool)` is `1`, and `sizeof(ExitCode)` is `4`.
+    `sizeof(int)` and `sizeof(float)` are `8`, `sizeof(float32)` is `4`, `sizeof(bool)` is `1`, and `sizeof(ExitCode)`
+    is `4`.
   - a record or a tuple: its parts laid out as [Storage](#storage) says, padding counted. A field that is a record or
     a tuple counts by its own parts, whatever holds it, but for one that leads back to the record around it, which is
     a reference and counts `8`. A record with no fields is `8`.
@@ -5441,7 +5555,8 @@ value. Covering a value or case twice is also an error.
 
 A float pattern compares as `==` and `<=` do, so `0.0` matches `-0.0` and a NaN matches no pattern and reaches `default`. An integer
 literal on a float subject is its double (`1 to 5`, `0 then`), and a pattern outside the range of a ranged float subject (`float(0.0 to 1.0)`)
-is **E3005**, as it is for an integer. A bound of a range is held to the subject's type as a value pattern is: `-1 to 2` over a
+is **E3005**, as it is for an integer. On a float32 subject a literal is rounded to a float32, as
+[everywhere](#single-precision--float32). A bound of a range is held to the subject's type as a value pattern is: `-1 to 2` over a
 `Count`, a `bits(64)` value or an `int(0 to u64.max)` is **E3005** at `-1`.
 
 **Alternatives.** An arm covering several patterns joins them with `or`, **one alternative per line**; the
@@ -6204,7 +6319,7 @@ end 'failed'
 | `MapError` | `keyNotFound`, `keyAlreadyExists` | `Map.get`, `Map.insert` |
 | `IterationError` | `exhausted`, `atStart` | iterators |
 | `StringError` | `notFound`, `invalidIndex` | `String` search and indexing |
-| `ParseError` | `invalidFormat` | `int.fromString`, `float.fromString`, `bool.fromString` |
+| `ParseError` | `invalidFormat` | `int.fromString`, `float.fromString`, `float32.fromString`, `bool.fromString` |
 | `ArithmeticError` | `divisionByZero`, `overflow`, `negativeShift` | arithmetic, a shift or a narrowing cast that can fail |
 | enum lookups | `noSuchCaseName`, `noSuchRawValue` | `fromName`, `fromRawValue` |
 
@@ -6723,7 +6838,9 @@ of the built-in type adds are still reached, and `String.create` is no member of
 type's, so `u16.max` reads the limit unless the program declares a type, an enum, a union, an interface or a
 typealias `u16`, which is then what is named. A directory of either kind of name is reached through it, as above.
 A value takes either kind of name over too: a local, a parameter, a field or a top-level binding named `u16` or
-`float` is what stands before the `.`, and so is a type parameter of the name.
+`float` is what stands before the `.`, and so is a type parameter of the name. `float32` is no such built-in name: a
+type, an enum, a union, an interface or a typealias of the program's called `float32` is what the name means, at the
+head of a member and wherever a type is written, and where there is none it is the built-in type.
 
 A bare name resolves the same way for every kind of declaration, and the first step that has a declaration
 decides:
@@ -6764,7 +6881,7 @@ project declaration of a library name is what the bare name means in every proje
 for the protocols the library defines — `Stringable`, `FormattedStringable`, `Hashable`, `Equatable`,
 `Comparable`, `Cloneable` and `Error`: a project's own `interface Comparable` is what `implements Comparable`
 names in project files, while the library's generics, such as `sort` and `contains`, keep their library
-constraints. `int`, `float`, `bool`, `Character`, `String`, arrays and payload-free enums meet the library's
+constraints. `int`, `float`, `float32`, `bool`, `Character`, `String`, arrays and payload-free enums meet the library's
 protocols. A `b"…"` literal's element is the type the file's bare `Byte` names when that is an integer alias —
 the file's own, else the one project alias it sees, else the library's; a `type Byte` leaves the literal on the
 library's, and an ambiguous bare `Byte` refuses the literal with an error.
@@ -10372,6 +10489,17 @@ rounded to the nearest `float` where it crosses, whatever rounding the library l
 comes back from C as that end, so a value sent and given back unchanged is in its range, and any other `float` past an end
 is outside it.
 
+A [`float32`](#single-precision--float32) range crosses as C's `float` when it implements `CFloat`, itself or through
+another range of float32:
+
+```maxon
+typealias Gain = float32(0.0 to 4.0) implements CFloat
+```
+
+It is C's `float` already, so its 32 bits go across with no rounding and no conversion. What C gives is checked against
+the range in single precision, and NaN and the infinities cross where the range is the whole of float32. A float32
+goes into no place of `CFloat`, which is held as a double, without `as`.
+
 #### Records
 
 A record crosses when it is a `type` with no type parameters and no [destructor](#destructors), has at least one field,
@@ -12933,7 +13061,7 @@ These rules cover the mistakes code generators make most often when writing Maxo
 1. **Label every block and repeat the label on `end`.** `if x > 0 'positive'` … `end 'positive'`. Choose
    labels that say what the block does.
 
-2. **Never use bare `int` or `float` in a declaration.** Declare a typealias named for the purpose and use
+2. **Never use bare `int`, `float` or `float32` in a declaration.** Declare a typealias named for the purpose and use
    it for parameters, returns, fields and type arguments:
 
    ```maxon

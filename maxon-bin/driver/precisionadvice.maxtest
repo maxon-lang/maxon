@@ -1,0 +1,151 @@
+// The refusal of a float32 and a float that meet names the casts that make them one type. Each cast that it names is written here where the
+// message says it goes, and the program that comes of it compiles, as does the one that fix writes.
+
+// MixedMeeting is one place where a float32 and a float meet, in a function of its own.
+type MixedMeeting
+	// result is the range that the function returns, which the place is then of, or nothing.
+	let result as String
+	let context as String
+	let single as String
+	let double as String
+	// singleFirst is whether the float32 is the first of the two.
+	let singleFirst as bool
+
+	static function make(context String, result String, single String, double String, singleFirst bool) returns Self
+		return Self{result: result.clone(), context: context.clone(), single: single.clone(), double: double.clone(), singleFirst: singleFirst}
+	end 'make'
+
+	// body is the function called name where the two values meet.
+	function body(name String) returns String
+		let first = single.clone() if singleFirst else double.clone()
+		let second = double.clone() if singleFirst else single.clone()
+		let met = context.replace("$1", with: first).replace("$2", with: second)
+		let head = "function {name}(s S, d D, e E, t T, w FullRangeFloat32, v FullRangeFloat, yes bool, n Count)"
+		if result != "" then return "{head} returns {result}\n\treturn {met}\nend '{name}'\n\n"
+		return "{head}\n\tlet r = {met}\n\ttaken(r)\nend '{name}'\n\n"
+	end 'body'
+
+	// taking is this meeting with the cast that one part of an advice names written at each value that it is of.
+	function taking(advised String) returns MixedMeeting
+		let target = quotedCast(advised)
+		let both = advised.contains("both with")
+		let ofSingle = both or advised.contains("the float32 with")
+		if not ofSingle and not advised.contains("the float with") then panic("the advice names no value to cast: {advised}")
+		return MixedMeeting.make(context, result: result, single: castTo(single, target: target) if ofSingle else single.clone(), double: castTo(double, target: target) if both or not ofSingle else double.clone(), singleFirst: singleFirst)
+	end 'taking'
+end 'MixedMeeting'
+
+typealias MixedMeetings = Array with MixedMeeting
+
+// quotedCast is the type of the 'as T' that advised quotes.
+function quotedCast(advised String) returns String
+	let after = advised.split("'as ")
+	if after.count() != 2 then panic("an advice of one cast names {after.count()}: {advised}")
+	let ends = after.get(1).split("'")
+	return (try ends.get(0) otherwise panic("a text split into nothing")).clone()
+end 'quotedCast'
+
+// castTo is value cast to target, in the place of the cast that it is, since a cast takes no other.
+function castTo(value String, target String) returns String
+	let parts = value.split(" as ")
+	if parts.count() == 2 then return "{parts.get(0)} as {target})"
+	return "(({value}) as {target})" if value.contains(" ") or value.contains("-") else "({value} as {target})"
+end 'castTo'
+
+// meetingsProgram is the declarations of the ranges and a function, called meet and its place, for each of meetings, in their order.
+function meetingsProgram(single String, double String, meetings MixedMeetings) returns String
+	var text = "typealias S = float32({single})\n\ntypealias D = float({double})\n\ntypealias E = float(0.25 to 0.5)\n\ntypealias T = float32(0.25 to 0.5)\n\ntypealias R = float32(-100.0 to 100.0)\n\ntypealias Q = float(-100.0 to 100.0)\n\nfunction same(a V, b V) uses V returns bool\n\treturn true\nend 'same'\n\nfunction taken(v V) uses V\n\tprint(\"\")\nend 'taken'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n\n"
+	for (i, meeting) in meetings.enumerated() 'each'
+		text = "{text}{meeting.body("meet{i}")}"
+	end 'each'
+	return text
+end 'meetingsProgram'
+
+// everyMeeting is each of the ways in which contexts puts the two values together, with a value of an alias, one that none names, one that is
+// a cast and one of the whole precision for each of the two, in a function that returns each of results.
+function everyMeeting(contexts StringArray, results StringArray) returns MixedMeetings
+	var meetings = MixedMeetings.create(0)
+	for context in contexts 'contexts'
+		for single in ["s", "-s", "(e as S)", "w"] 'singles'
+			for double in ["d", "d * 2.0", "(t as D)", "v"] 'doubles'
+				for singleFirst in [true, false] 'order'
+					for result in results 'results'
+						meetings.push(MixedMeeting.make(context, result: result, single: single, double: double, singleFirst: singleFirst))
+					end 'results'
+				end 'order'
+			end 'doubles'
+		end 'singles'
+	end 'contexts'
+	return meetings
+end 'everyMeeting'
+
+let noResult = [""]
+
+let mixedOperations = ["$1 + $2", "$1 - $2 * 0.5", "$1 < $2", "$1 == $2", "min($1, $2)"]
+
+let mixedBranches = ["$1 if yes else $2", "match n 'n'\n\t\t0 gives $1\n\t\t1 gives 0.5\n\t\tdefault gives $2\n\tend 'n'"]
+
+let mixedParts = ["[$1, 0.5, $2]", "[\"a\": $1, \"b\": $2]", "[($1, 1), ($2, 2)]", "[[$1], [$2]]", "same($1, b: $2)"]
+
+// MixedRanges are the ranges of the two aliases: whole, or one of them wider than the other.
+type MixedRanges
+	let single as String
+	let double as String
+
+	static function make(single String, double String) returns Self
+		return Self{single: single.clone(), double: double.clone()}
+	end 'make'
+end 'MixedRanges'
+
+let everyMixedRange = [MixedRanges.make("f32.min to f32.max", double: "f64.min to f64.max"), MixedRanges.make("0.0 to 1.0", double: "-10.0 to 10.0"), MixedRanges.make("-10.0 to 10.0", double: "0.0 to 1.0")]
+
+// advisedOf is what the one refusal of each of meetings advises, in their order.
+function advisedOf(text String, count Count) returns StringArray
+	let errs = loweredInTest("mixed.maxon", text: text)
+	if errs.count() != count then panic("{errs.count()} refusals of {count} meetings: {joinErrors(errs)}")
+	var advised = StringArray.create(0)
+	for e in errs 'each'
+		let parts = e.message.split("by a cast alone: cast ")
+		if parts.count() != 2 then panic("a refusal advises no cast: {e.message}")
+		advised.push(parts.get(1).clone())
+	end 'each'
+	return advised
+end 'advisedOf'
+
+// expectAdviceTaken holds each cast that the refusals of the meetings in contexts, in functions that return results, advise to one that
+// compiles, but for one that is said to fail for some values, which wants a 'try'.
+function expectAdviceTaken(contexts StringArray, results StringArray)
+	let meetings = everyMeeting(contexts, results: results)
+	for ranges in everyMixedRange 'ranges'
+		let advised = advisedOf(meetingsProgram(ranges.single, double: ranges.double, meetings: meetings), count: meetings.count())
+		var mended = MixedMeetings.create(0)
+		for (i, meeting) in meetings.enumerated() 'each'
+			for part in (try advised.get(i) otherwise panic("a meeting with no advice")).split(", or ") 'parts'
+				if not part.contains("which fails for") then mended.push(meeting.taking(part))
+			end 'parts'
+		end 'each'
+		if mended.count() < meetings.count() / 2 then panic("{mended.count()} casts compile, of {meetings.count()} meetings")
+		let errs = loweredInTest("mended.maxon", text: meetingsProgram(ranges.single, double: ranges.double, meetings: mended))
+		if errs.count() > 0 then panic("a program that takes the advice is refused: {joinErrors(errs)}")
+	end 'ranges'
+end 'expectAdviceTaken'
+
+test 'each cast that the refusal of an operation on a float32 and a float advises compiles, written where it says'
+	expectAdviceTaken(mixedOperations, results: noResult)
+end 'each cast that the refusal of an operation on a float32 and a float advises compiles, written where it says'
+
+test 'each cast that the refusal of a join of a float32 and a float advises compiles, written where it says'
+	expectAdviceTaken(mixedParts, results: noResult)
+end 'each cast that the refusal of a join of a float32 and a float advises compiles, written where it says'
+
+test 'each cast that the refusal of branches of a float32 and a float advises compiles, also where the place states a type'
+	expectAdviceTaken(mixedBranches, results: ["", "S", "D", "R", "Q"])
+end 'each cast that the refusal of branches of a float32 and a float advises compiles, also where the place states a type'
+
+test 'fix writes a cast that makes a float32 and a float one type'
+	for ranges in everyMixedRange 'ranges'
+		let meetings = everyMeeting(mixedOperations, results: noResult)
+		let outcome = fixedInTest("mixed.maxon", text: meetingsProgram(ranges.single, double: ranges.double, meetings: meetings), choices: true)
+		if not outcome.leaves(ExpectedCode.clean) then panic("fix left {outcome.leftReport()}")
+	end 'ranges'
+end 'fix writes a cast that makes a float32 and a float one type'

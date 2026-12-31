@@ -1,41 +1,115 @@
-// The lowering of floats. A float is the 64 bits of its double in a scalar register; an integer that meets a float
-// converts to it where it meets it, and the float functions are instructions of their own.
+// The lowering of floats. A float is a word in a scalar register: the 64 bits of its double, or the 32 bits of its float32 with 0
+// above them, which each operation that gives one leaves so. The precision is in the instruction and never in the register, so what
+// chooses an instruction or a constant here is told it. An integer that meets a float converts to it where it meets it, and the float
+// functions are instructions of their own.
 
-// floatWord is the word that the bits of a double are.
+// floatWord is the word that the bits of a float are.
 function floatWord(bits Count) returns Word
 	return wordOf(ast.I128.fromCount(bits))
 end 'floatWord'
 
-// floatOf is the double of the value v of the node e, whose type is an integer or a float, or an enum whose value e reads
-// as the number behind it (rawReads), which v is: an integer constant is its double, and any other integer converts.
-function floatOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, e ast.NodeID) returns Reg
-	let t = appliedContent(l, p: p, ms: ms, node: e)
-	let kind = ast.typeKind(ms.types, reads: p.types, t: t)
-	if kind == ast.TypeKind.enumTy and p.typingAt(l.mi).rawReads.has(e as Count) 'raw'
+// floatWordIn is the word of the float of the precision that the double of the bits, one of its values, is.
+function floatWordIn(precision ast.FloatPrecision, bits Count) returns Word
+	return match precision 'precision'
+		double gives floatWord(bits)
+		single gives floatWord(ast.singleNarrow(bits) as Count)
+	end 'precision'
+end 'floatWordIn'
+
+// floatPrecisionIn is the precision of the floats of the type t.
+function floatPrecisionIn(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.FloatPrecision
+	return try ast.floatPrecisionOf(ms.types, reads: p.types, t: t) otherwise panic("lower: {ast.typeName(ms.types, reads: p.types, t: t)} is no float")
+end 'floatPrecisionIn'
+
+// NumberSource is what a number that becomes a float is.
+union NumberSource
+	// constant is a number constant, whose register holds its double where isDouble says.
+	constant(value ast.FloatConstant, isDouble bool)
+	integer(unsigned bool)
+	float(precision ast.FloatPrecision)
+
+	// ofNode is the source of the value of the node e: an enum whose value e reads as the number behind it (rawReads) is that number.
+	static function ofNode(l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns NumberSource
+		let t = appliedContent(l, p: p, ms: ms, node: e)
+		if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.enumTy or not p.typingAt(l.mi).rawReads.has(e as Count) then return NumberSource.ofType(p, ms: ms, t: t)
 		let origin = ast.typeEntry(ms.types, reads: p.types, t: t).effectiveOrigin()
-		if ast.rawKindOf(p, ms: ms, t: origin) == ast.RawKind.float then return v
-		let d = newReg(l, kind: IrKind.kindScalar)
-		emit(l, i: newIntToFloat(d, src: v, unsigned: ast.rawIntegersUnsigned(p, ms: ms, t: origin)))
-		return d
-	end 'raw'
-	return floatOfType(l, p: p, ms: ms, v: v, t: t)
+		return match ast.rawKindOf(p, ms: ms, t: origin) 'raw'
+			integer gives NumberSource.integer(ast.rawIntegersUnsigned(p, ms: ms, t: origin))
+			float gives NumberSource.float(ast.FloatPrecision.double)
+			single gives NumberSource.float(ast.FloatPrecision.single)
+			string or
+			character or
+			value gives panic("lower: the raw values of {ast.typeName(ms.types, reads: p.types, t: t)} are no numbers")
+		end 'raw'
+	end 'ofNode'
+
+	static function ofType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns NumberSource
+		let kind = ast.typeKind(ms.types, reads: p.types, t: t)
+		if ast.isNumberConstant(ms.types, reads: p.types, t: t) then return NumberSource.constant(ast.floatConstantOf(ms.types, reads: p.types, t: t), isDouble: kind == ast.TypeKind.constFloat)
+		if kind == ast.TypeKind.intRange then return NumberSource.integer(ast.isUnsignedInt(ms.types, reads: p.types, t: t))
+		return NumberSource.float(floatPrecisionIn(p, ms: ms, t: t))
+	end 'ofType'
+end 'NumberSource'
+
+// floatOf is the value v of the node e, a number, as a float of the precision that e is used in (floatOfSource).
+function floatOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, e ast.NodeID, precision ast.FloatPrecision) returns Reg
+	let source = NumberSource.ofNode(l, p: p, ms: ms, e: e)
+	return floatOfSource(l, v: v, source: source, precision: precision)
 end 'floatOf'
 
-// floatOfType is the double of the value v of the number type t: an integer constant is its double, and any other integer
-// converts.
-function floatOfType(mutates l Lowerer, p ast.Project, ms ast.ModuleState, v Reg, t ast.TypeID) returns Reg
-	let kind = ast.typeKind(ms.types, reads: p.types, t: t)
-	if kind == ast.TypeKind.constInt 'constant'
-		return konst(l, value: floatWord(ast.floatFromInt(ast.typeEntry(ms.types, reads: p.types, t: t).minVal)))
-	end 'constant'
-	if kind == ast.TypeKind.intRange 'integer'
-		let d = newReg(l, kind: IrKind.kindScalar)
-		emit(l, i: newIntToFloat(d, src: v, unsigned: ast.isUnsignedInt(ms.types, reads: p.types, t: t)))
-		return d
-	end 'integer'
-	if kind == ast.TypeKind.constFloat or kind == ast.TypeKind.floatRange then return v
-	panic("lower: {ast.typeName(ms.types, reads: p.types, t: t)} is no number to make a float of")
-end 'floatOfType'
+// floatOfSource is the number v of the source as a float of the precision, which each number goes to in one rounding: a constant is the
+// float that it is there, and an integer that runs converts. The check has each float that meets one of the other precision converted by
+// a cast (convertedFloat).
+function floatOfSource(mutates l Lowerer, v Reg, source NumberSource, precision ast.FloatPrecision) returns Reg
+	return match source 'source'
+		constant(value, isDouble) gives v if isDouble and precision == ast.FloatPrecision.double else konst(l, value: constantIn(precision, value: value))
+		integer(unsigned) gives integerAsFloat(l, v: v, unsigned: unsigned, precision: precision)
+		float(own) gives v if own == precision else panic("lower: a float of one precision used as one of the other")
+	end 'source'
+end 'floatOfSource'
+
+// constantIn is the word of a number constant where a float of the precision is needed.
+function constantIn(precision ast.FloatPrecision, value ast.FloatConstant) returns Word
+	return match precision 'precision'
+		double gives floatWord(value.double)
+		single gives floatWord((try value.asSingle() otherwise panic("lower: a literal past the greatest float32 where one is needed")) as Count)
+	end 'precision'
+end 'constantIn'
+
+function integerAsFloat(mutates l Lowerer, v Reg, unsigned bool, precision ast.FloatPrecision) returns Reg
+	let d = newReg(l, kind: IrKind.kindScalar)
+	match precision 'precision'
+		double then emit(l, i: newIntToFloat(d, src: v, unsigned: unsigned))
+		single then emit(l, i: newIntToF32(d, src: v, unsigned: unsigned))
+	end 'precision'
+	return d
+end 'integerAsFloat'
+
+// convertedFloat is floatOfSource for a conversion that the program writes, which takes a float of the other precision too.
+function convertedFloat(mutates l Lowerer, v Reg, source NumberSource, precision ast.FloatPrecision) returns Reg
+	let isAcross = match source 'source'
+		constant or
+		integer gives false
+		float(own) gives own != precision
+	end 'source'
+	if not isAcross then return floatOfSource(l, v: v, source: source, precision: precision)
+	return match precision 'precision'
+		double gives widened(l, single: v)
+		single gives narrowedFloat(l, double: v)
+	end 'precision'
+end 'convertedFloat'
+
+function widened(mutates l Lowerer, single Reg) returns Reg
+	let d = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newF32Widen(d, src: single))
+	return d
+end 'widened'
+
+function narrowedFloat(mutates l Lowerer, double Reg) returns Reg
+	let d = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newF64Narrow(d, src: double))
+	return d
+end 'narrowedFloat'
 
 function fBinOpOfText(op String) returns FBinOp
 	return match op 'op'
@@ -48,34 +122,45 @@ function fBinOpOfText(op String) returns FBinOp
 end 'fBinOpOfText'
 
 // floatOperator lowers an arithmetic operator or a comparison on floats, whose operands are left and right. A division
-// by 0 is IEEE's: an infinity, or a NaN for 0.0 / 0.0.
-function floatOperator(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, op String, left Reg, right Reg) returns Reg
-	let a = floatOf(l, p: p, ms: ms, v: left, e: ast.binaryExprL(p.moduleAt(l.mi).tree, id: e))
-	let b = floatOf(l, p: p, ms: ms, v: right, e: ast.binaryExprR(p.moduleAt(l.mi).tree, id: e))
-	if ast.isComparisonOp(op) then return fcompare(l, op: cmpOpOfText(op), a: a, b: b)
+// by 0 is IEEE's: an infinity, or a NaN for 0.0 / 0.0. They are computed as floats of the precision.
+function floatOperator(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, op String, left Reg, right Reg, precision ast.FloatPrecision) returns Reg
+	let a = floatOf(l, p: p, ms: ms, v: left, e: ast.binaryExprL(p.moduleAt(l.mi).tree, id: e), precision: precision)
+	let b = floatOf(l, p: p, ms: ms, v: right, e: ast.binaryExprR(p.moduleAt(l.mi).tree, id: e), precision: precision)
+	if ast.isComparisonOp(op) then return fcompare(l, op: cmpOpOfText(op), a: a, b: b, precision: precision)
 	let d = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newFBin(d, op: fBinOpOfText(op), left: a, right: b))
+	match precision 'precision'
+		double then emit(l, i: newFBin(d, op: fBinOpOfText(op), left: a, right: b))
+		single then emit(l, i: newF32Bin(d, op: fBinOpOfText(op), left: a, right: b))
+	end 'precision'
 	return d
 end 'floatOperator'
 
-// lowerFloatToBits is __Builtins.floatToBits: a float is the 64 bits of its double already, so its bits are its register.
-function lowerFloatToBits(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return argAt(args, index: 0)
-end 'lowerFloatToBits'
+// floatNegated is the float v with its sign flipped, as IEEE-754 negates: -(0.0) is -0.0 and a NaN keeps its payload.
+function floatNegated(mutates l Lowerer, v Reg, precision ast.FloatPrecision) returns Reg
+	return binConst(l, op: BinOp.binXor, a: v, value: floatWord(ast.floatSignMask(precision)), unsigned: false)
+end 'floatNegated'
 
-// lowerBitsToFloat is __Builtins.bitsToFloat, the inverse of floatToBits: the integer is the 64 bits of the double already.
-function lowerBitsToFloat(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+// lowerSameWord is the family of the rows lower=SameWord, whose value is its argument's register: a double and its bits.
+function lowerSameWord(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	return argAt(args, index: 0)
-end 'lowerBitsToFloat'
+end 'lowerSameWord'
+
+// lowerSingleWord is the family of the rows lower=SingleWord, whose value is the 32 bits of its argument with 0 above them: a float32 and
+// its bits. The mask gives a register of its own, since one that the program has as a number is no float32's to the verifier (floatFaults).
+function lowerSingleWord(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return binConst(l, op: BinOp.binAnd, a: argAt(args, index: 0), value: singleMostWord as Word, unsigned: true)
+end 'lowerSingleWord'
 
 // floatConverted is a value of the node e converted to the float range target: where the range analysis says it may lie
-// outside it, a double below the range, above it, or a NaN, fails with overflow at the node at.
+// outside it, what it becomes in the precision of target fails with overflow at the node at where that is below the range, above it,
+// or a NaN.
 function floatConverted(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, e ast.NodeID, target ast.TypeID, fails Byte, at ast.NodeID) returns Reg
-	let d = floatOf(l, p: p, ms: ms, v: v, e: e)
+	let source = NumberSource.ofNode(l, p: p, ms: ms, e: e)
+	let d = convertedFloat(l, v: v, source: source, precision: floatPrecisionIn(p, ms: ms, t: target))
 	return floatFitted(l, p: p, ms: ms, d: d, target: target, fails: fails, at: at)
 end 'floatConverted'
 
-// floatFitted is the double d checked against the range of the float type target, where fails says it may lie outside.
+// floatFitted is d, a float of the precision of the float type target, checked against its range, where fails says it may lie outside.
 function floatFitted(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, d Reg, target ast.TypeID, fails Byte, at ast.NodeID) returns Reg
 	if (fails and (ast.failBelow or ast.failAbove)) == 0 then return d
 	// Tuple elements share failure flags. A sibling's check must leave infinities and NaNs in a full float range.
@@ -85,24 +170,33 @@ function floatFitted(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	return d
 end 'floatFitted'
 
-// floatInside is whether the double d is in the range of the float type target, which no NaN is.
+// floatInside is whether d, a float of the precision of the float type target, is in its range, which no NaN is.
 function floatInside(mutates l Lowerer, p ast.Project, ms ast.ModuleState, d Reg, target ast.TypeID) returns Reg
-	let lo = konst(l, value: floatWord(ast.floatLowBits(ms.types, reads: p.types, t: target)))
-	let atLeast = fcompare(l, op: CmpOp.cmpGe, a: d, b: lo)
-	let hi = konst(l, value: floatWord(ast.floatHighBits(ms.types, reads: p.types, t: target)))
-	let atMost = fcompare(l, op: CmpOp.cmpLe, a: d, b: hi)
+	let precision = floatPrecisionIn(p, ms: ms, t: target)
+	let lo = konst(l, value: floatWordIn(precision, bits: ast.floatLowBits(ms.types, reads: p.types, t: target)))
+	let atLeast = fcompare(l, op: CmpOp.cmpGe, a: d, b: lo, precision: precision)
+	let hi = konst(l, value: floatWordIn(precision, bits: ast.floatHighBits(ms.types, reads: p.types, t: target)))
+	let atMost = fcompare(l, op: CmpOp.cmpLe, a: d, b: hi, precision: precision)
 	return wrappingBin(l, op: BinOp.binAnd, a: atLeast, b: atMost, unsigned: true)
 end 'floatInside'
 
-// floatArg is the double of the argument of a float function.
-function floatArg(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, args RegList) returns Reg
-	return floatOf(l, p: p, ms: ms, v: argAt(args, index: 0), e: c.info(p).orderedAt(0))
+// callPrecision is the precision that a call of a float function computes in, which the check made its parameters' type say.
+function callPrecision(p ast.Project, ms ast.ModuleState, c CallSite) returns ast.FloatPrecision
+	return floatPrecisionIn(p, ms: ms, t: c.info(p).paramSpecAt(0).ty)
+end 'callPrecision'
+
+// floatArg is the argument at index of a float function.
+function floatArg(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, args RegList, index Count) returns Reg
+	return floatOf(l, p: p, ms: ms, v: argAt(args, index: index), e: c.info(p).orderedAt(index), precision: callPrecision(p, ms: ms, c: c))
 end 'floatArg'
 
 function floatUnary(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, args RegList, op FUnaryOp) returns Reg
-	let a = floatArg(l, p: p, ms: ms, c: c, args: args)
+	let a = floatArg(l, p: p, ms: ms, c: c, args: args, index: 0)
 	let d = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newFUnary(d, op: op, src: a))
+	match callPrecision(p, ms: ms, c: c) 'precision'
+		double then emit(l, i: newFUnary(d, op: op, src: a))
+		single then emit(l, i: newF32Unary(d, op: op, src: a))
+	end 'precision'
 	return d
 end 'floatUnary'
 
@@ -110,11 +204,14 @@ end 'floatUnary'
 function lowerFloatTrunc(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let argTy = appliedTypeOf(l, p: p, ms: ms, node: c.info(p).orderedAt(0))
 	if ast.isIntType(ms.types, reads: p.types, t: argTy) then return argAt(args, index: 0)
-	let a = floatArg(l, p: p, ms: ms, c: c, args: args)
+	let a = floatArg(l, p: p, ms: ms, c: c, args: args, index: 0)
 	let d = newReg(l, kind: IrKind.kindScalar)
 	let fails = arithInfoAt(p, module: l.module, node: c.node).fails
 	let fail = overflowTo(l, p: p, ms: ms, fails: fails, at: c.node)
-	emit(l, i: newFloatToInt(d, src: a, fail: fail))
+	match callPrecision(p, ms: ms, c: c) 'precision'
+		double then emit(l, i: newFloatToInt(d, src: a, fail: fail))
+		single then emit(l, i: newF32ToInt(d, src: a, fail: fail))
+	end 'precision'
 	return d
 end 'lowerFloatTrunc'
 
@@ -136,15 +233,15 @@ end 'lowerFloatSqrt'
 
 // lowerFloatAbs clears the sign bit, as IEEE-754's abs does.
 function lowerFloatAbs(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let a = floatArg(l, p: p, ms: ms, c: c, args: args)
-	return binConst(l, op: BinOp.binAnd, a: a, value: floatWord(ast.floatMagnitudeMask), unsigned: false)
+	let a = floatArg(l, p: p, ms: ms, c: c, args: args, index: 0)
+	return binConst(l, op: BinOp.binAnd, a: a, value: floatWord(ast.floatMagnitudeMaskOf(callPrecision(p, ms: ms, c: c))), unsigned: false)
 end 'lowerFloatAbs'
 
 // floatPick is the first argument where it compares as op to the second, and the second otherwise, a NaN among them.
 function floatPick(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, args RegList, op CmpOp) returns Reg
-	let a = floatOf(l, p: p, ms: ms, v: argAt(args, index: 0), e: c.info(p).orderedAt(0))
-	let b = floatOf(l, p: p, ms: ms, v: argAt(args, index: 1), e: c.info(p).orderedAt(1))
-	let cond = fcompare(l, op: op, a: a, b: b)
+	let a = floatArg(l, p: p, ms: ms, c: c, args: args, index: 0)
+	let b = floatArg(l, p: p, ms: ms, c: c, args: args, index: 1)
+	let cond = fcompare(l, op: op, a: a, b: b, precision: callPrecision(p, ms: ms, c: c))
 	return pickWhen(l, cond: cond, a: a, b: b)
 end 'floatPick'
 

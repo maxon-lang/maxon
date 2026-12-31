@@ -1066,8 +1066,8 @@ end 'main'
 ```maxoncstderr
 error E3005: <fragment>:9:18: Value 1.5 is outside the range of 'Ratio' (float(0 to 1))
 error E3005: <fragment>:10:16: Value 2 is outside the range of 'Ratio' (float(0 to 1))
-error E3005: <fragment>:11:24: Value 0xfff8000000000000 is outside the range of 'Ratio' (float(0 to 1))
-error E3005: <fragment>:12:29: Value 0x7ff0000000000000 is outside the range of 'Positive' (float(0 to 1.7976931348623157E+308))
+error E3005: <fragment>:11:24: Value NaN is outside the range of 'Ratio' (float(0 to 1))
+error E3005: <fragment>:12:29: Value infinity is outside the range of 'Positive' (float(0 to 1.7976931348623157E+308))
 error E3005: <fragment>:13:29: Value 3.4028235E+38 is outside the range of 'Single' (float(-3.4028234663852886E+38 to 3.4028234663852886E+38))
 ```
 
@@ -1110,8 +1110,8 @@ error E3057: <fragment>:7:45: the value may not fit Ratio (0 to 1); check the op
 error E3057: <fragment>:8:18: the value may not fit Ratio (0 to 1); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
-<!-- test: float-builtins-accept-an-integer-alias -->
-`sqrt`, `floor`, `ceil`, `round`, `abs`, `min` and `max` take an integer alias, convert it, and answer a `FullRangeFloat`; the mixed arithmetic `count + 1.5` converts the same way.
+<!-- test: float-builtins-take-an-integer-through-a-cast -->
+`sqrt`, `floor`, `ceil`, `round`, `abs`, `min` and `max` take an integer that is cast to a float, and answer a `FullRangeFloat`; the mixed arithmetic `count + 1.5` converts with no cast.
 ```maxon
 function echo(v FullRangeFloat) returns FullRangeFloat
 	return v

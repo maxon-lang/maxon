@@ -85,7 +85,8 @@ end 'checkTypeRawValues'
 // literal or a constant: an integer, a float, a String or a Character, and a value for any other type.
 function literalKindOf(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.RawKind
 	if ast.isIntType(ms.types, reads: p.types, t: t) then return ast.RawKind.integer
-	if ast.isFloatType(ms.types, reads: p.types, t: t) then return ast.RawKind.float
+	if isSingleFloat(p, ms: ms, t: t) then return ast.RawKind.single
+	if ast.isAnyFloat(ms.types, reads: p.types, t: t) then return ast.RawKind.float
 	if t == p.builtins.stringTy then return ast.RawKind.string
 	if t == p.builtins.characterTy then return ast.RawKind.character
 	return ast.RawKind.value
@@ -108,9 +109,10 @@ function foldRawValues(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 				return
 			end 'unknown'
 			let written = cases.get(i).raw
-			let number = kind == ast.RawKind.integer or kind == ast.RawKind.float
+			let number = kind == ast.RawKind.integer or kind == ast.RawKind.float or kind == ast.RawKind.single
 			runs = written if number and ast.constantRuns(p, ms: ms, t: ms.tree(), typing: c.typing, e: written) else 0 as ast.NodeID
 		end 'written'
+		held.value = held.number()
 		held.runs = runs
 		next = held.value.add(ast.I128.one())
 		let name = ast.typeEntry(ms.types, reads: p.types, t: tid).caseAt(i).name.clone()
@@ -142,6 +144,7 @@ function foldedOfKind(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	return match kind 'k'
 		integer gives try foldedInteger(c, p: p, ms: ms, raw: raw, errs: errs)
 		float or
+		single or
 		string or
 		character gives try foldedLiteralOf(c, p: p, ms: ms, e: raw, t: t)
 		value panic("the raw values of a type of values are not folded")
@@ -158,18 +161,40 @@ function foldedInteger(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 end 'foldedInteger'
 
 // foldedLiteralOf is the float, String or Character that the expression e, of type t, is before the program runs: a literal, a float
-// whose type holds its value, or the constant or the part of one that e reads where that is one. It misses for any other
-// expression.
+// whose type holds its value, a cast of one to a range of float32, or the constant or the part of one that e reads where that is
+// one. It misses for any other expression.
 function foldedLiteralOf(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID) returns ast.FoldedValue throws ast.Miss
-	if isConstFloat(p, ms: ms, t: t) then return ast.FoldedValue.ofFloat(ast.floatLowBits(ms.types, reads: p.types, t: t))
 	let n = ast.through(ms.tree(), e: e)
 	let k = ms.tree().kindOf(n)
-	if k == ast.NodeKind.floatLit then return ast.FoldedValue.ofFloat(ast.floatLitBits(ms.tree(), id: n))
+	if ast.isAnyFloat(ms.types, reads: p.types, t: t) then return try floatIn(try foldedFloat(c, p: p, ms: ms, e: n, t: t), precision: precisionOf(p, ms: ms, t: t))
 	if k == ast.NodeKind.strLit or k == ast.NodeKind.charLit then return try foldedText(ms.tree(), e: n)
 	let held = try ast.constantHeld(p, ms: ms, tree: ms.tree(), typing: c.typing, e: n) otherwise throw ast.Miss.notFound
 	if held.hasFolded then return held.folded.clone()
 	throw ast.Miss.notFound
 end 'foldedLiteralOf'
+
+// foldedFloat is the number that the expression e, a float of the type t, is before the program runs, as it is in either precision. It
+// misses for one that is not known.
+function foldedFloat(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID) returns ast.FloatConstant throws ast.Miss
+	if ast.isNumberConstant(ms.types, reads: p.types, t: t) then return ast.floatConstantOf(ms.types, reads: p.types, t: t)
+	// No literal is a float32 by itself, as one is a float, so the cast of a constant to one is what writes it.
+	let isCast = ms.tree().kindOf(e) == ast.NodeKind.castExpr and isSingleFloat(p, ms: ms, t: t)
+	let number = ast.castExprE(ms.tree(), id: e) if isCast else e
+	if let written = try c.typing.singles.get(number as Count) 'single'
+		return ast.floatConstantOf(ms.types, reads: p.types, t: written)
+	end 'single'
+	let held = try ast.constantHeld(p, ms: ms, tree: ms.tree(), typing: c.typing, e: e) otherwise throw ast.Miss.notFound
+	if not held.hasFolded then throw ast.Miss.notFound
+	return held.folded.asFloat()
+end 'foldedFloat'
+
+// floatIn is the number as a value of a type of floats of the precision.
+function floatIn(number ast.FloatConstant, precision ast.FloatPrecision) returns ast.FoldedValue throws ast.Miss
+	return match precision 'precision'
+		double gives ast.FoldedValue.ofFloat(number)
+		single gives ast.FoldedValue.ofSingle(try number.asSingle())
+	end 'precision'
+end 'floatIn'
 
 // foldedText is the String or Character that the literal e writes. It misses where e interpolates.
 function foldedText(tree ast.Tree, e ast.NodeID) returns ast.FoldedValue throws ast.Miss
@@ -184,6 +209,7 @@ end 'foldedText'
 function foldConstant(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID, mutates value ast.ConstValue)
 	match literalKindOf(p, ms: ms, t: t) 'k'
 		float or
+		single or
 		string or
 		character then break
 		integer or
@@ -287,6 +313,7 @@ export function rawValueType(p ast.Project, ms ast.ModuleState, t ast.TypeID) re
 		string gives p.builtins.stringTy
 		character gives p.builtins.characterTy
 		float gives p.builtins.fullRangeFloatTy
+		single gives p.builtins.fullRangeFloat32Ty
 		integer gives integerRawType(p, ms: ms, t: orig)
 	end 'kind'
 end 'rawValueType'

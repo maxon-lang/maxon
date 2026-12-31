@@ -273,6 +273,17 @@ rounded to the nearest `float` where it crosses, whatever rounding the library l
 comes back from C as that end, so a value sent and given back unchanged is in its range, and any other `float` past an end
 is outside it.
 
+A [`float32`](/docs/language/types/#single-precision--float32) range crosses as C's `float` when it implements `CFloat`, itself or through
+another range of float32:
+
+```maxon
+typealias Gain = float32(0.0 to 4.0) implements CFloat
+```
+
+It is C's `float` already, so its 32 bits go across with no rounding and no conversion. What C gives is checked against
+the range in single precision, and NaN and the infinities cross where the range is the whole of float32. A float32
+goes into no place of `CFloat`, which is held as a double, without `as`.
+
 ### Records
 
 A record crosses when it is a `type` with no type parameters and no [destructor](/docs/language/ownership-and-borrowing/#destructors), has at least one field,

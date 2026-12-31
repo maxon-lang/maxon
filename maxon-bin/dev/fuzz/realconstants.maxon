@@ -1,0 +1,367 @@
+// The constants of a program of reals.maxon whose parts are converted to a float where they stand or by a cast over the whole: an
+// integer or a float, written out or by the name of another constant, in a tuple, an array, a record or an enum of the module. The same
+// expression stands in a function, and the generator reckons what either has to hold.
+
+// RealPartForm is how a part of a constant is written.
+enum RealPartForm
+	integer
+	namedInteger
+	typedInteger
+	real
+	namedReal
+	typedReal
+	negatedReal
+	// a float of the other precision
+	otherReal
+end 'RealPartForm'
+
+typealias RealPartForms = Array with RealPartForm
+
+// RealShape is a constant of floats.
+enum RealShape
+	alone
+	pair
+	nested
+	list
+	pairs
+	castPairs
+	// a tuple by its name as an element of another
+	namedPair
+	fixedList
+	filled
+	record
+	// a factory that casts its parameters
+	factory
+	payload
+	staticField
+	defaultedFields
+	argument
+	rawValues
+end 'RealShape'
+
+typealias RealShapes = Array with RealShape
+
+// A program has this many constants of these shapes.
+let realConstantsWritten = 6 as Count
+
+let realPartName = "RealPart"
+
+function otherFormat(format RealFormat) returns RealFormat
+	return match format 'format'
+		binary32 gives RealFormat.binary64
+		binary64 gives RealFormat.binary32
+	end 'format'
+end 'otherFormat'
+
+function fullRange(format RealFormat) returns String
+	return match format 'format'
+		binary32 gives "{format.rawValue}(f32.min {kwTo} f32.max)"
+		binary64 gives "{format.rawValue}(f64.min {kwTo} f64.max)"
+	end 'format'
+end 'fullRange'
+
+// realPartTypes are the types that the shapes share.
+function realPartTypes(format RealFormat) returns StringList
+	var lines = StringList.create(0)
+	for line in ["{realPartName} = {fullRange(format)}", "RealOther = {fullRange(otherFormat(format))}", "RealPair = ({realPartName}, {realPartName})", "RealNest = ((RealByte, {realPartName}), {realPartName})", "RealParts = Array {kwWith} {realPartName}", "RealPairs = Array {kwWith} RealPair", "RealThreeParts = FixedArray {kwWith} 3 {realPartName}", "RealTwoPairs = FixedArray {kwWith} 2 RealPair", "RealNamed = (RealPair, {realPartName})", "RealSmall = int(-100 {kwTo} 100)", "RealSmalls = (RealSmall, RealSmall)", "RealWides = (RealSigned, RealNatural)"] 'aliases'
+		eitherDeclared(lines, lines: ["{kwTypealias} {line}"])
+	end 'aliases'
+	let make = block("{kwStatic} {kwFunction} make(first {realPartName}, last {realPartName}) {kwReturns} Self", label: "make", body: ["{kwReturn} Self{braced("first: first, last: last")}"])
+	eitherDeclared(lines, lines: block("{kwType} RealEnds", label: "RealEnds", body: joined(["{kwExport} {kwVar} first {kwAs} {realPartName}", "{kwExport} {kwVar} last {kwAs} {realPartName}", ""], after: make)))
+	let cast = block("{kwStatic} {kwFunction} make(x RealSigned, y {realPartName}) {kwReturns} Self", label: "make", body: ["{kwReturn} Self{braced("both: (x, y) {kwAs} RealPair")}"])
+	eitherDeclared(lines, lines: block("{kwType} RealCast", label: "RealCast", body: joined(["{kwExport} {kwVar} both {kwAs} RealPair", ""], after: cast)))
+	eitherDeclared(lines, lines: block("{kwUnion} RealSome", label: "RealSome", body: ["some(both RealPair)", "none"]))
+	return lines
+end 'realPartTypes'
+
+extension RealProgram
+	// named declares a constant of the module, which it names.
+	function namedConstant(mutates self, value String) returns String
+		let name = "REALPART{self.constants}"
+		self.constants = table.successor(self.constants)
+		eitherDeclared(self.declarations, lines: ["{kwLet} {name} = {value}"])
+		return name
+	end 'namedConstant'
+
+	// part is a number as a constant that stands where a float is wanted names it. An integer with a type of its own and a float
+	// of the other precision go there by a cast alone.
+	function part(mutates self) returns RealGiven
+		let form = chosen(self.rng, from: RealPartForm.allCases as RealPartForms)
+		let part = self.writtenAs(form)
+		return converted(part) if form == RealPartForm.typedInteger or form == RealPartForm.otherReal else part
+	end 'part'
+
+	// anyPart is a number as a constant below a cast names it.
+	function anyPart(mutates self) returns RealGiven
+		return self.writtenAs(chosen(self.rng, from: RealPartForm.allCases as RealPartForms))
+	end 'anyPart'
+
+	function writtenAs(mutates self, form RealPartForm) returns RealGiven
+		self.took("a part of a constant as {form.name}")
+		return match form 'form'
+			integer or
+			namedInteger or
+			typedInteger gives self.integerPart(form)
+			real or
+			namedReal or
+			typedReal or
+			negatedReal or
+			otherReal gives self.realPart(form)
+		end 'form'
+	end 'writtenAs'
+
+	function integerPart(mutates self, form RealPartForm) returns RealGiven
+		let isWhole = self.rng.chance(halfTheTime)
+		let border = chosen(self.rng, from: RealBorder.allCases as RealBorders)
+		let value = realInteger(self.rng, format: self.format, kind: IntegerKind.whole if isWhole else IntegerKind.natural, border: border)
+		let pattern = self.format.ofInteger(value)
+		if form == RealPartForm.integer then return RealGiven.make(value.bare(), pattern: pattern)
+		let typed = " {kwAs} {"RealSigned" if isWhole else "RealNatural"}" if form == RealPartForm.typedInteger else ""
+		return RealGiven.make(self.namedConstant("{value.bare()}{typed}"), pattern: pattern)
+	end 'integerPart'
+
+	function realPart(mutates self, form RealPartForm) returns RealGiven
+		let given = self.literal()
+		if form == RealPartForm.real then return given
+		let other = otherFormat(self.format)
+		let there = other.ofLiteral(given.text)
+		if form == RealPartForm.otherReal and other.isFinite(there) 'other'
+			return RealGiven.make(self.namedConstant("{given.text} {kwAs} RealOther"), pattern: other.converted(there, to: self.format))
+		end 'other'
+		let typed = " {kwAs} {realPartName}" if form == RealPartForm.typedReal else ""
+		let name = self.namedConstant("{given.text}{typed}")
+		if form != RealPartForm.negatedReal then return RealGiven.make(name, pattern: given.pattern)
+		return RealGiven.make("-{name}", pattern: self.format.opposite(given.pattern))
+	end 'realPart'
+
+	function parts(mutates self, count Count) returns RealGivens
+		var parts = RealGivens.create(0)
+		for _ in 0 upto count 'each'
+			parts.push(self.part())
+		end 'each'
+		return parts
+	end 'parts'
+
+	// keeps writes the function number of those that hold constants, and calls it.
+	function keeps(mutates self, number Count)
+		let shape = chosen(self.rng, from: RealShape.allCases as RealShapes)
+		self.took("a constant of the shape {shape.name}")
+		match shape 'shape'
+			alone then self.keepsParts(number, parts: [converted(self.anyPart())], open: "", close: "", kind: realPartName, told: ["held"])
+			pair then self.keepsParts(number, parts: [self.anyPart(), self.anyPart()], open: "(", close: ") {kwAs} RealPair", kind: "RealPair", told: ["held.0", "held.1"])
+			nested then self.keepsParts(number, parts: [self.anyPart(), self.anyPart()], open: "((7, ", close: ") {kwAs} RealNest", kind: "RealNest", told: ["held.0.1", "held.1"])
+			list then self.keepsParts(number, parts: self.parts(3), open: "[", close: "] {kwAs} RealParts", kind: "RealParts", told: StringList.create(0))
+			pairs then self.keepsParts(number, parts: self.parts(4), open: "[(", close: ")] {kwAs} RealPairs", kind: "RealPairs", told: StringList.create(0))
+			castPairs then self.keepsParts(number, parts: [self.anyPart(), self.anyPart(), self.anyPart(), self.anyPart()], open: "[(", close: ") {kwAs} RealPair] {kwAs} RealPairs", kind: "RealCastPairs", told: StringList.create(0))
+			fixedList then self.keepsParts(number, parts: self.parts(3), open: "RealThreeParts {kwFrom} [", close: "]", kind: "RealThreeParts", told: ["held.get(0)", "held.get(1)", "held.get(2)"])
+			namedPair then self.keepsNamedPair(number)
+			filled then self.keepsParts(number, parts: [self.anyPart(), self.anyPart()], open: "RealTwoPairs.create(value: (", close: ") {kwAs} RealPair)", kind: "RealTwoPairs", told: ["held.get(1).0", "held.get(1).1"])
+			factory then self.keepsFactory(number)
+			payload then self.keepsPayload(number)
+			staticField then self.keepsStatic(number)
+			record then self.keepsParts(number, parts: self.parts(2), open: "RealEnds.make(", close: ")", kind: "RealEnds", told: ["held.first", "held.last"])
+			defaultedFields then self.keepsDefaults(number)
+			argument then self.keepsArgument(number)
+			rawValues then self.keepsRawValues(number)
+		end 'shape'
+	end 'keeps'
+
+	// keepsParts writes a constant of parts between open and close in the module and in a function, and shows it where it stands and as a
+	// function of a parameter held reads it.
+	function keepsParts(mutates self, number Count, parts RealGivens, open String, close String, kind String, told StringList)
+		var expression = open.clone()
+		for (i, part) in parts.enumerated() 'parts'
+			expression = "{expression}{separated(kind, at: i as Count)}{part.text}"
+		end 'parts'
+		let start = self.toldBy(number, kind: "RealPairs" if kind == "RealCastPairs" else kind.clone(), told: told)
+		self.shown(number, value: "{expression}{close}", told: start, direct: told, parts: parts)
+	end 'keepsParts'
+
+	// toldBy declares the function that writes a constant of the type, which it names.
+	function toldBy(mutates self, number Count, kind String, told StringList) returns String
+		let name = "realTold{number}"
+		var lines = ["{kwReturn} {quoted(bracedEach(told).joined(separator: " "))}"] as StringList
+		if told.isEmpty() 'listed'
+			let texts = ["each.0", "each.1"] if kind == "RealPairs" else ["each"] as StringList
+			lines = joined(["{kwVar} text = {quoted("")}"], after: labelled("{kwFor} each {kwIn} held", label: "all", body: ["text = \"{braced("text")}{" "}{bracedEach(texts).joined(separator: " ")}\""]))
+			lines.push("{kwReturn} text")
+		end 'listed'
+		eitherDeclared(self.declarations, lines: block("{kwFunction} {name}(held {kind}) {kwReturns} String", label: name, body: lines))
+		return name
+	end 'toldBy'
+
+	// keptConstant declares the constant of the module, which it names.
+	function keptConstant(mutates self, number Count, value String) returns String
+		let kept = "REALKEPT{number}"
+		eitherDeclared(self.declarations, lines: ["{kwLet} {kept} = {value}"])
+		return kept
+	end 'keptConstant'
+
+	function textOf(parts RealGivens) returns String
+		var texts = StringList.create(0)
+		for each in parts 'parts'
+			texts.push(self.text(each.pattern))
+		end 'parts'
+		return texts.joined(separator: " ")
+	end 'textOf'
+
+	// shown declares the constant and the function that writes it and its twin, and calls that.
+	function shown(mutates self, number Count, value String, told String, direct StringList, parts RealGivens)
+		let kept = self.keptConstant(number, value: value)
+		let wanted = "{" " if direct.isEmpty() else ""}{self.textOf(parts)}"
+		var lines = ["{kwLet} here = {value}"] as StringList
+		lines.append(heldToLine("{wanted}|{wanted}", shown: [printedText("{braced("{told}({kept})")}|{braced("{told}(here)")}")]))
+		if not direct.isEmpty() 'direct'
+			var read = StringList.create(0)
+			for each in direct 'each'
+				read.push(each.replace("held", with: kept))
+			end 'each'
+			lines.append(heldToLine(wanted, shown: [printedText(bracedEach(read).joined(separator: " "))]))
+		end 'direct'
+		self.calledAs(number, lines: lines)
+	end 'shown'
+
+	function calledAs(mutates self, number Count, lines StringList)
+		let name = "realKept{number}"
+		eitherDeclared(self.declarations, lines: block("{kwFunction} {name}()", label: name, body: lines))
+		self.calls.push("{name}()")
+	end 'calledAs'
+
+	// keepsNamedPair names a pair of integers of narrow or of wide types, or of floats, in a cast that converts it.
+	function keepsNamedPair(mutates self, number Count)
+		let last = self.anyPart()
+		var first = self.held()
+		var second = self.held()
+		var typed = ""
+		if self.rng.chance(halfTheTime) 'wide'
+			let signed = realInteger(self.rng, format: self.format, kind: IntegerKind.whole, border: RealBorder.any)
+			let natural = realInteger(self.rng, format: self.format, kind: IntegerKind.natural, border: RealBorder.any)
+			first = self.wholeNumber(signed)
+			second = self.wholeNumber(natural)
+			typed = " {kwAs} RealWides"
+		end 'wide' else if self.rng.chance(halfTheTime) 'narrow'
+			first = self.wholeNumber(ExactInteger.counted(self.rng.pick(100)))
+			second = self.wholeNumber(ExactInteger.below(table.successor(self.rng.pick(100))))
+			typed = " {kwAs} RealSmalls"
+		end 'narrow'
+		let name = self.namedConstant("({first.text}, {second.text}){typed}")
+		let told = ["held.0.0", "held.0.1", "held.1"] as StringList
+		let start = self.toldBy(number, kind: "RealNamed", told: told)
+		self.shown(number, value: "({name}, {last.text}) {kwAs} RealNamed", told: start, direct: told, parts: [first, second, last])
+	end 'keepsNamedPair'
+
+	// held is a literal as an element of a tuple that a name holds, a float of binary64 whatever the program makes of it then.
+	function held(mutates self) returns RealGiven
+		let given = self.literal()
+		let wide = RealFormat.binary64
+		return RealGiven.make(given.text.clone(), pattern: wide.converted(wide.ofLiteral(given.text), to: self.format))
+	end 'held'
+
+	function wholeNumber(value ExactInteger) returns RealGiven
+		return RealGiven.make(value.bare(), pattern: self.format.ofInteger(value))
+	end 'wholeNumber'
+
+	function keepsFactory(mutates self, number Count)
+		let first = self.wholeNumber(realInteger(self.rng, format: self.format, kind: IntegerKind.whole, border: RealBorder.halfway))
+		let last = self.part()
+		let told = ["held.both.0", "held.both.1"] as StringList
+		let start = self.toldBy(number, kind: "RealCast", told: told)
+		self.shown(number, value: "RealCast.make({first.text}, y: {last.text})", told: start, direct: told, parts: [first, last])
+	end 'keepsFactory'
+
+	function keepsPayload(mutates self, number Count)
+		let first = self.anyPart()
+		let second = self.anyPart()
+		let name = "realTold{number}"
+		let matched = block("{kwReturn} {kwMatch} held 'held'", label: "held", body: ["some(both) {kwGives} {quoted("{braced("both.0")} {braced("both.1")}")}", "none {kwGives} {quoted("none")}"])
+		eitherDeclared(self.declarations, lines: block("{kwFunction} {name}(held RealSome) {kwReturns} String", label: name, body: matched))
+		let value = "RealSome.some(({first.text}, {second.text}) {kwAs} RealPair)"
+		let kept = self.keptConstant(number, value: value)
+		let wanted = self.textOf([first, second])
+		self.calledAs(number, lines: joined(["{kwLet} here = {value}"], after: heldToLine("{wanted}|{wanted}", shown: [printedText("{braced("{name}({kept})")}|{braced("{name}(here)")}")])))
+	end 'keepsPayload'
+
+	function keepsStatic(mutates self, number Count)
+		let kind = "RealStatic{number}"
+		let first = self.anyPart()
+		let second = self.anyPart()
+		eitherDeclared(self.declarations, lines: block("{kwType} {kind}", label: kind, body: ["{kwExport} {kwStatic} {kwLet} both = ({first.text}, {second.text}) {kwAs} RealPair"]))
+		self.calledAs(number, lines: heldToLine(self.textOf([first, second]), shown: [printedText("{braced("{kind}.both.0")} {braced("{kind}.both.1")}")]))
+	end 'keepsStatic'
+
+	// keepsDefaults has the defaults of a record's fields convert.
+	function keepsDefaults(mutates self, number Count)
+		let kind = "RealDefaults{number}"
+		let first = converted(self.anyPart())
+		let last = converted(self.anyPart())
+		let left = self.anyPart()
+		let right = self.anyPart()
+		let make = block("{kwStatic} {kwFunction} make() {kwReturns} Self", label: "make", body: ["{kwReturn} Self{braced("")}"])
+		eitherDeclared(self.declarations, lines: block("{kwType} {kind}", label: kind, body: joined(["{kwExport} {kwVar} first = {first.text}", "{kwExport} {kwVar} last = {last.text}", "{kwExport} {kwVar} both = ({left.text}, {right.text}) {kwAs} RealPair", ""], after: make)))
+		let told = ["held.first", "held.last", "held.both.0", "held.both.1"] as StringList
+		let start = self.toldBy(number, kind: kind, told: told)
+		self.shown(number, value: "{kind}.make()", told: start, direct: told, parts: [first, last, left, right])
+	end 'keepsDefaults'
+
+	function keepsArgument(mutates self, number Count)
+		let part = self.part()
+		let name = "realArgued{number}"
+		eitherDeclared(self.declarations, lines: block("{kwFunction} {name}(a RealByte, x {realPartName} = {part.text}) {kwReturns} String", label: name, body: ["{kwReturn} \"{braced("a")} {braced("x")}\""]))
+		self.calledAs(number, lines: heldToLine("7 {self.text(part.pattern)}", shown: [printed("{name}(7)")]))
+	end 'keepsArgument'
+
+	// caseValue is a raw value of an enum. A cast there takes a constant with no type of its own, and none makes a float of binary64,
+	// which a literal is by itself.
+	function caseValue(mutates self) returns RealGiven
+		let forms = match self.format 'format'
+			binary32 gives [RealPartForm.integer, RealPartForm.namedInteger, RealPartForm.real, RealPartForm.namedReal, RealPartForm.typedReal, RealPartForm.negatedReal] as RealPartForms
+			binary64 gives [RealPartForm.real, RealPartForm.namedReal] as RealPartForms
+		end 'format'
+		let form = chosen(self.rng, from: forms)
+		let part = self.writtenAs(form)
+		return part if self.format == RealFormat.binary64 or form == RealPartForm.typedReal else converted(part)
+	end 'caseValue'
+
+	// keepsRawValues has the cases of an enum convert. Two raw values of the same bits are refused.
+	function keepsRawValues(mutates self, number Count)
+		let kind = "RealCases{number}"
+		var cases = StringList.create(0)
+		var lines = StringList.create(0)
+		var patterns = project.CountList.create(0)
+		for _ in 0 upto 3 'cases'
+			let part = self.caseValue()
+			if patterns.contains(part.pattern) then continue 'cases'
+			let name = "case{patterns.count()}"
+			patterns.push(part.pattern)
+			cases.push("{name} = {part.text}")
+			let text = self.text(part.pattern)
+			lines.append(heldToLine("{text} {text}", shown: [printedText("{braced("{kind}.{name}.rawValue")} {braced("realTold{number}({kind}.{name})")}")]))
+		end 'cases'
+		eitherDeclared(self.declarations, lines: block("{kwEnum} {kind}", label: kind, body: cases))
+		_ = self.toldBy(number, kind: kind, told: ["held.rawValue"])
+		self.calledAs(number, lines: lines)
+	end 'keepsRawValues'
+end 'RealProgram'
+
+// converted is a part with a cast of its own.
+function converted(part RealGiven) returns RealGiven
+	return RealGiven.make("{part.text} {kwAs} {realPartName}", pattern: part.pattern)
+end 'converted'
+
+// separated is what stands before the part at at of a constant of the type.
+function separated(kind String, at Count) returns String
+	if at == 0 then return ""
+	if kind == "RealEnds" then return ", last: "
+	if kind == "RealNest" then return "), "
+	if kind == "RealPairs" and at == 2 then return "), ("
+	if kind == "RealCastPairs" and at == 2 then return ") {kwAs} RealPair, ("
+	return ", "
+end 'separated'
+
+function bracedEach(expressions StringList) returns StringList
+	var texts = StringList.create(0)
+	for each in expressions 'each'
+		texts.push(braced(each))
+	end 'each'
+	return texts
+end 'bracedEach'

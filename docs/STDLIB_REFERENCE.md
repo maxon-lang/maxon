@@ -67,6 +67,7 @@ end 'main'
 | `ForeignStatusArray` | `Array with CInt64` | Build |
 | `FullRangeInt` / `FullRangeIntArray` | `int(i64.min to i64.max)` / `Array with FullRangeInt` | Builtins |
 | `FullRangeFloat` | `float(f64.min to f64.max)` | Builtins |
+| `FullRangeFloat32` | `float32(f32.min to f32.max)` | Builtins |
 | `IndentDepth` | `int(0 to u64.max)` — a nesting depth while `Json` renders | Json |
 | `RandomDraw` / `RandomBound` / `RandomByteCount` | `int(0 to u64.max)` / `int(1 to u64.max)` / `int(0 to u64.max)` | RandomSource |
 | `RandomInteger` / `RandomFraction` | `int(i64.min to i64.max)` / `float(0.0 to 1.0)` | RandomSource |
@@ -205,7 +206,7 @@ A program reaches the same facilities through the library:
 | The machine's uptime, a thread's CPU time | `Clock.osTickMs()`, `Clock.threadCpuTicks()` |
 | This process's id, namespace and priority; whether another process has ended | `Process.id()`, `Process.namespace()`, `Process.setPriority(level)`, `Process.priority()`, and for a process the program started its handle (`runDetached()`, `StreamingSubprocess.openProcess()`) or for one named by text a `ProcessIdentity`: `hasEnded()` or `waitExit(deadline)` |
 | Logical CPUs, scheduler counters, pinning | `Scheduler.machineCpuCount()`, `Scheduler.counters()`, `Scheduler.pinToMachine()`, [`MachinePin`](#machinepin) |
-| A float's IEEE 754 bits | `Math.bitsOf(x)`, `Math.fromBits(bits)` |
+| A float's IEEE 754 bits | `Math.bitsOf(x)`, `Math.fromBits(bits)`; of a float32, `Math.float32BitsOf(x)`, `Math.float32FromBits(bits)` |
 | Terminal colour, what a standard stream is open on, raw standard input | `Console.stdoutWantsColor()`, `Console.kind(StandardStream.output)`, `Console.stdin().readBytes(n)` |
 | Whether a promise has finished; the first of several | `p.isComplete()`, `promises.awaitAny()` |
 | Asking a coroutine to end early, its promise still awaited | [`p.requestCancel()`](LANGUAGE_REFERENCE.md#cancellation-and-dropped-promises) |
@@ -259,7 +260,8 @@ character. A pipe or a file gets the bytes as they were written.
 ### Numeric builtins
 
 The [numeric builtins](BUILTINS_gen.md#functions) include `abs`, `sqrt`, `floor`, `ceil`, `round`, `trunc`,
-`min` and `max`. A floating-point result has type `FullRangeFloat`. Use `as` to narrow it to a float alias.
+`min` and `max`. A floating-point result has type `FullRangeFloat`, or `FullRangeFloat32` where an operand is a float32,
+which these calculate in single precision. Use `as` to narrow it to a float alias.
 For example, `round(2.5)` gives `2.0`. To convert a float to a narrower integer alias, apply `trunc` before the cast.
 In `try trunc(x) as Count otherwise 0`, one handler covers both the conversion to `FullRangeInt` and the cast.
 NaN, infinities and values outside [−2⁶³, 2⁶³) overflow. A constant or declared range that proves the
@@ -339,6 +341,7 @@ group of an IP address is read.
 | `float.fromString(input String)` | `float` | `ParseError` | The double the text is, correctly rounded, in the type the call names: an optional `-` and then a float literal as the language writes it, or a whole number, with or without an exponent. A digit comes first on each side of the point, `_` may follow a digit of either side, and the exponent is `e` or `E`, an optional sign and digits with no `_`: `0.5`, `5`, `1_000.5` and `1e-3` are read, and `.5`, `5.`, `1.0e` and `1.0e1_0` are not. Other text is `invalidFormat`; a magnitude past `f64.max`, or a number outside the range of the type, is `outOfRange`. |
 | `float.bitsFromText(text String)` | `FullRangeInt` | `ParseError` | The 64 bits of the double the text is, read as `fromString` reads it, as the signed integer whose sign is the double's: `invalidFormat` for text not of that form, `outOfRange` for a magnitude past `f64.max`. |
 | `float.textFromBits(bits FullRangeInt)` | `String` | — | The shortest text that reads back as the double of the 64 bits: no point a whole number does not need (`100`), the sign of a negative zero (`-0`), and an exponent where the first digit would stand more than seventeen places before the point or more than four after it (`1E+17`, `1E-05`). An infinity or a NaN is its bits in hexadecimal. |
+| `float32.fromString(input String)` | `float32` | `ParseError` | The float32 the text is, in the type the call names, read in the form `float.fromString` reads and rounded once, from the text itself, to the nearest float32 with ties to even: never by way of the nearest double. Other text is `invalidFormat`; a magnitude that rounds past `f32.max`, or a number outside the range of the type, is `outOfRange`. |
 
 ### ParseError
 
@@ -11150,7 +11153,9 @@ end 'main'
 ## Math
 
 `Math` provides the elementary functions over `FullRangeFloat`, which is `float(f64.min to f64.max)`. The rounding and
-`sqrt`/`abs`/`min`/`max` builtins are in [Core Functions](#core-functions).
+`sqrt`/`abs`/`min`/`max` builtins are in [Core Functions](#core-functions). The functions calculate in 64 bits: give a
+[float32](LANGUAGE_REFERENCE.md#single-precision--float32) to one as `x as FullRangeFloat`, and convert the result back
+with `as`.
 
 | Method | Returns | Description |
 |--------|---------|-------------|
@@ -11171,10 +11176,13 @@ end 'main'
 | `Math.quietNaN()` | `FullRangeFloat` | A quiet NaN. |
 | `Math.bitsOf(x FullRangeFloat)` | `FloatBits` | The 64-bit IEEE 754 pattern of `x`, as a signed word: `Math.bitsOf(1.0)` is `0x3FF0000000000000`, and every negative value, `-0.0` included, has a negative pattern. |
 | `Math.fromBits(bits FloatBits)` | `FullRangeFloat` | The double whose IEEE 754 pattern is `bits`; the inverse of `bitsOf`. |
+| `Math.float32BitsOf(x FullRangeFloat32)` | `Float32Bits` | The 32-bit IEEE 754 pattern of `x`, unsigned: `Math.float32BitsOf(1.0)` is `0x3F800000`, and that of a negative value, `-0.0` included, is `0x80000000` or above. |
+| `Math.float32FromBits(bits Float32Bits)` | `FullRangeFloat32` | The float32 whose IEEE 754 pattern is `bits`; the inverse of `float32BitsOf`. |
 
 | Name | Definition |
 |------|------------|
 | `FloatBits` | `int(i64.min to i64.max)` |
+| `Float32Bits` | `int(0 to u32.max)` |
 
 These are implemented in Maxon from series expansions, so results can differ from a C library in the last
 bit.
@@ -11216,13 +11224,14 @@ end 'main'
 
 ## Primitive Extensions
 
-`int`, `float` and `bool` conform to the core interfaces, so they work as `Map` keys, `Set` elements, in
-`sort()` and in generic code. Every alias of `int` or `float` conforms as its primitive does.
+`int`, `float`, `float32` and `bool` conform to the core interfaces, so they work as `Map` keys, `Set` elements,
+in `sort()` and in generic code. Every alias of `int`, `float` or `float32` conforms as its primitive does.
 
 | Type | Conforms to | Notes |
 |------|-------------|-------|
 | `int` | `Hashable`, `Equatable`, `Comparable`, `Stringable`, `Cloneable` | `hash()` is the [`Hasher`](#hasher) fold of the value's 64 bits, so it differs between processes. Within one, values with the same 64 bits hash alike, whatever their type. |
 | `float` | `Hashable`, `Equatable`, `Comparable`, `Stringable`, `Cloneable` | `compare` is a total order: NaN equals NaN and sorts below every other value. `hash()` is the [`Hasher`](#hasher) fold of the 64-bit IEEE-754 pattern, so it differs between processes; `-0.0` hashes as `0.0` does. |
+| `float32` | `Hashable`, `Equatable`, `Comparable`, `Stringable`, `Cloneable` | As `float`, at binary32: `hash()` folds the 32-bit pattern, and the text is the shortest decimal that reads back as the same float32. |
 | `bool` | `Equatable`, `Comparable`, `Stringable`, `Cloneable` | `false` sorts before `true`. |
 
 Each conformance is a public method of the type, listed per type. `clone()` of each type answers the value itself.
@@ -11240,13 +11249,20 @@ Each conformance is a public method of the type, listed per type. `clone()` of e
 | `compare(other Self)` | `Ordering` | Through `Comparable`: a total order in which NaN equals NaN and sorts below every other value. |
 | `toString()` | `String` | Through `Stringable`: the same text as interpolation. |
 
+| `float32` member | Returns | Description |
+|------------------|---------|-------------|
+| `hash()` | `HashValue` | Through `Hashable`: the seeded fold of the 32-bit IEEE-754 pattern, with `-0.0` hashing as `0.0` does. |
+| `equals(other Self)` | `bool` | Through `Equatable`: `==`, so NaN differs from every value, itself included. |
+| `compare(other Self)` | `Ordering` | Through `Comparable`: a total order in which NaN equals NaN and sorts below every other value. |
+| `toString()` | `String` | Through `Stringable`: the same text as interpolation. |
+
 | `int` member | Returns | Description |
 |--------------|---------|-------------|
 | `hash()` | `HashValue` | Through `Hashable`: the seeded fold of the value's 64 bits. |
 | `equals(other Self)` | `bool` | Through `Equatable`. |
 | `compare(other Self)` | `Ordering` | Through `Comparable`. |
 | `toString()` | `String` | Through `Stringable`: the same text as interpolation. |
-| `int.fromString(input String, base Radix = 10)` | `FullRangeInt` | Takes one optional leading `-` and the digits of `base`, 2 to 36, the digits past 9 being the letters `a` to `z` in either case, as Go's `strconv.ParseInt` reads them with its base given (a `-` is part of the number, also for a type with no negative member); throws `ParseError.invalidFormat` for text that is not written as an integer, and `ParseError.outOfRange` for a well-formed integer outside `i64.min` to `i64.max`. Likewise `float.fromString`, `bool.fromString`, `byte.fromString`. |
+| `int.fromString(input String, base Radix = 10)` | `FullRangeInt` | Takes one optional leading `-` and the digits of `base`, 2 to 36, the digits past 9 being the letters `a` to `z` in either case, as Go's `strconv.ParseInt` reads them with its base given (a `-` is part of the number, also for a type with no negative member); throws `ParseError.invalidFormat` for text that is not written as an integer, and `ParseError.outOfRange` for a well-formed integer outside `i64.min` to `i64.max`. Likewise `float.fromString`, `float32.fromString`, `bool.fromString`, `byte.fromString`. |
 | `int.fromDigits(input String, base Radix = 10)` | `FullRangeInt` | `fromString` with no sign allowed, as Go's `strconv.ParseUint` reads digits: a `-` is `ParseError.invalidFormat`, even before a zero. |
 
 ```maxon
@@ -11287,7 +11303,7 @@ A number crosses to C as one of these aliases or a typealias that implements one
 | `CLong` | `long` | `int(i32.min to i32.max)` on Windows and wasm32, `int(i64.min to i64.max)` elsewhere |
 | `CUlong` | `unsigned long` | `int(0 to u32.max)` on Windows and wasm32, `int(0 to u64.max)` elsewhere |
 | `CSize` | `size_t` | `int(0 to u64.max)` |
-| `CFloat` | `float` | `float(f32.min to f32.max)`, held as a double and narrowed where it crosses |
+| `CFloat` | `float` | `float(f32.min to f32.max)`, held as a double and narrowed where it crosses. A [float32](LANGUAGE_REFERENCE.md#single-precision--float32) range may implement it, and crosses with its own 32 bits |
 | `CDouble` | `double` | `float(f64.min to f64.max)` |
 | `WideText` | `const wchar_t *` | with a terminator, UTF-16 on Windows and UTF-32 on Linux and macOS, never a result |
 | `WorkerExitCode` | — | `int(0 to u32.max)`, the code a worker process ends with: on Windows its exit code, on Linux and macOS the number of the signal that ended it or the code that it gave to `exit` |

@@ -1,0 +1,120 @@
+// A float32 is a key and a value of a map, beside a byte and beside a String, through growth and removal: the two zeros are one key, and a
+// NaN is found by none. A set holds the same. An array of an odd number of them keeps the others where one moves, by a push, an insert, a
+// slice, a remove and a sort, which puts a NaN first.
+typealias Single = float32(f32.min to f32.max)
+
+typealias Byte8 = int(0 to 255)
+
+typealias Singles = Array with Single
+
+typealias ByKey = Map with (Single, Byte8)
+
+typealias ByValue = Map with (Byte8, Single)
+
+typealias Names = Map with (Single, String)
+
+typealias Pairs = Map with (Single, Single)
+
+typealias SingleSet = Set with Single
+
+typealias Total = int(0 to 1000000)
+
+let named = [0.1: "a tenth", 0.33333334: "a third", -0.0: "nothing"] as Names
+
+let halves = [0.5, 0.1, 1.0e-45, -0.0, 3.4028235e38] as Singles
+
+function listed(values Array with T) uses T returns String where T implements Stringable
+	var text = ""
+	for value in values 'values'
+		text = "{text}[{value}]"
+	end 'values'
+	return text
+end 'listed'
+
+function quotient(a Single, b Single) returns Single
+	return a / b
+end 'quotient'
+
+function keys(nan Single)
+	var numbers = ByKey.create()
+	var singles = ByValue.create()
+	var pairs = Pairs.create()
+	for i in 0 upto 200 'fill'
+		let key = quotient(i as Single, b: 3.0)
+		numbers.upsert(key, value: i as Byte8)
+		singles.upsert(i as Byte8, value: key)
+		pairs.upsert(key, value: -key)
+	end 'fill'
+	var wrong = 0 as Total
+	for i in 0 upto 200 'thin'
+		if i mod 3 == 0 then continue 'thin'
+		numbers.remove(quotient(i as Single, b: 3.0))
+		singles.remove(i as Byte8)
+		pairs.remove(quotient(i as Single, b: 3.0))
+	end 'thin'
+	for i in 0 upto 200 'read'
+		let key = quotient(i as Single, b: 3.0)
+		let isHeld = i mod 3 == 0
+		if numbers.contains(key) != isHeld or singles.contains(i as Byte8) != isHeld or pairs.contains(key) != isHeld then wrong = try wrong + 1 otherwise 0
+		if not isHeld then continue 'read'
+		if (try numbers.get(key) otherwise 255) != i then wrong = try wrong + 1 otherwise 0
+		if (try singles.get(i as Byte8) otherwise -1.0) != key then wrong = try wrong + 1 otherwise 0
+		if (try pairs.get(key) otherwise 7.0) != -key then wrong = try wrong + 1 otherwise 0
+	end 'read'
+	print("{numbers.count()} {singles.count()} {pairs.count()} {wrong}\n")
+	numbers.upsert(-0.0, value: 200)
+	numbers.upsert(nan, value: 201)
+	print("{numbers.count()} {try numbers.get(0.0) otherwise 255} {numbers.contains(nan)}\n")
+	print("{try named.get(0.1) otherwise "none"} {try named.get(quotient(1.0, b: 3.0)) otherwise "none"} {try named.get(0.0) otherwise "none"} {named.contains(0.2)}\n")
+	var seen = SingleSet.create()
+	seen.insert(0.1)
+	seen.insert(quotient(1.0, b: 10.0))
+	seen.insert(0.0)
+	seen.insert(-0.0)
+	seen.insert(1.0e-45)
+	print("{seen.count()} {seen.contains(0.1)} {seen.contains(-0.0)} {seen.contains(1.0e-45)} {seen.contains(2.8e-45)}\n")
+end 'keys'
+
+function elements(nan Single)
+	var xs = halves.clone()
+	xs.push(nan)
+	xs.push(-0.1)
+	print("{listed(xs)}\n")
+	xs.insert(1, value: 0.7)
+	_ = xs.remove(2)
+	print("{listed(xs)} {listed((try xs.slice(1, endIndex: 4) otherwise panic("no slice")).toArray())}\n")
+	xs.sort()
+	print("{listed(xs)} {xs.contains(0.7)} {xs.contains(0.1)} {xs.contains(nan)}\n")
+	xs.swap(0, j: 6)
+	print("{listed(xs)} {xs.count()}\n")
+	let ys = xs.clone()
+	print("{ys.hash() == xs.hash()} {listed(halves)}\n")
+	var many = Singles.create(0)
+	for i in 0 upto 100 'many'
+		many.push(quotient(i as Single, b: 7.0))
+	end 'many'
+	var sum = 0.0 as Single
+	for x in many 'sum'
+		sum = sum + x
+	end 'sum'
+	print("{sum}\n")
+end 'elements'
+
+function main() returns ExitCode
+	let zero = quotient(0.0, b: 1.0)
+	let nan = quotient(zero, b: zero)
+	keys(nan)
+	elements(nan)
+	return 0
+end 'main'
+
+//> 67 67 67 0
+//> 68 200 false
+//> a tenth a third nothing false
+//> 3 true true true false
+//> [0.5][0.1][0.000000000000000000000000000000000000000000001][-0.0][340282350000000000000000000000000000000.0][nan][-0.1]
+//> [0.5][0.7][0.000000000000000000000000000000000000000000001][-0.0][340282350000000000000000000000000000000.0][nan][-0.1] [0.7][0.000000000000000000000000000000000000000000001][-0.0]
+//> [nan][-0.1][-0.0][0.000000000000000000000000000000000000000000001][0.5][0.7][340282350000000000000000000000000000000.0] true false false
+//> [340282350000000000000000000000000000000.0][-0.1][-0.0][0.000000000000000000000000000000000000000000001][0.5][0.7][nan] 7
+//> true [0.5][0.1][0.000000000000000000000000000000000000000000001][-0.0][340282350000000000000000000000000000000.0]
+//> 707.1429

@@ -113,7 +113,7 @@ export function holdsForeignScalar(alias AliasDecl, scalar ForeignScalar, scope 
 		uint16 gives coversNumbers(alias, lo: I128.zero(), hi: I128.fromInt(u16.max), modID: scope.module, tree: tree, exact: exact)
 		uint32 gives coversNumbers(alias, lo: I128.zero(), hi: I128.fromInt(u32.max), modID: scope.module, tree: tree, exact: exact)
 		uint64 gives coversNumbers(alias, lo: I128.zero(), hi: I128.u64Max(), modID: scope.module, tree: tree, exact: exact)
-		float32 gives writesWholeFloat(alias, limit: f32MaxBits, modID: scope.module, tree: tree)
+		float32 gives writesWholeFloat(alias, limit: f32MaxBits, modID: scope.module, tree: tree) or (not exact and writesWholeSingle(alias, modID: scope.module, tree: tree))
 		float64 gives writesWholeFloat(alias, limit: floatMaxBits, modID: scope.module, tree: tree)
 		byteBool or
 		pointer panic("ast: a C scalar alias of no number")
@@ -127,12 +127,24 @@ function coversNumbers(alias AliasDecl, lo I128, hi I128, modID diag.ModuleID, t
 end 'coversNumbers'
 
 function writesWholeFloat(alias AliasDecl, limit Count, modID diag.ModuleID, tree Tree) returns bool
-	if alias.number != Primitive.floating.word() or not alias.inclusive then return false
-	var errs = diag.ErrorList.create(0)
-	let low = try floatBound(modID, tree: tree, b: alias.low, errs: errs) otherwise return false
-	let high = try floatBound(modID, tree: tree, b: alias.high, errs: errs) otherwise return false
+	let (low, high) = try writtenEnds(alias, primitive: Primitive.floating, modID: modID, tree: tree) otherwise return false
 	return low == floatNegate(limit) and high == limit
 end 'writesWholeFloat'
+
+// writesWholeSingle is whether alias writes a range of every float32: its ends move inward to the greatest where they are past them.
+function writesWholeSingle(alias AliasDecl, modID diag.ModuleID, tree Tree) returns bool
+	let (low, high) = try writtenEnds(alias, primitive: Primitive.single, modID: modID, tree: tree) otherwise return false
+	return floatCompare(low, b: floatNegate(f32MaxBits)) != FloatOrder.greater and floatCompare(high, b: f32MaxBits) != FloatOrder.less
+end 'writesWholeSingle'
+
+// writtenEnds are the doubles nearest the ends that alias, a range of the primitive with both of them in it, writes.
+function writtenEnds(alias AliasDecl, primitive Primitive, modID diag.ModuleID, tree Tree) returns (Count, Count) throws Miss
+	if alias.number != primitive.word() or not alias.inclusive then throw Miss.notFound
+	var errs = diag.ErrorList.create(0)
+	let low = try writtenEnd(modID, tree: tree, b: alias.low, errs: errs)
+	let high = try writtenEnd(modID, tree: tree, b: alias.high, errs: errs)
+	return (low.nearest(), high.nearest())
+end 'writtenEnds'
 
 // ForeignCrossing is how a parameter or the result of a C function crosses.
 export union ForeignCrossing
@@ -366,12 +378,31 @@ function scalarCType(p Project, ms ModuleState, from ForeignScope, t TypeID) ret
 end 'scalarCType'
 
 function foreignScalarOf(p Project, ms ModuleState, t TypeID) returns ForeignScalar throws Miss
+	let named = crossingAlias(p, ms: ms, t: t)
 	for scalar in ForeignScalar.allCases 'scalars'
 		let alias = try libraryType(p, ms: ms, row: libraryScalar(scalar)) otherwise continue 'scalars'
-		if t == alias or isSubtypeOf(ms.types, reads: p.types, sub: t, sup: alias) then return scalar
+		if named == alias or isSubtypeOf(ms.types, reads: p.types, sub: named, sup: alias) then return scalar
 	end 'scalars'
 	throw Miss.notFound
 end 'foreignScalarOf'
+
+// crossingAlias is the alias of doubles that t, a range of float32 or a subtype of one, crosses as (Supertype.crossesAs), and t itself
+// for any other type.
+function crossingAlias(p Project, ms ModuleState, t TypeID) returns TypeID
+	var at = t
+	while true 'up'
+		match typeEntry(ms.types, reads: p.types, t: at).supertype 'supertype'
+			crossesAs(parent) then return parent
+			below(parent) then at = parent
+			topmost then return t
+		end 'supertype'
+	end 'up'
+end 'crossingAlias'
+
+// isForeignFloat is whether t is the library's alias of C's float, the one alias that a range of float32 crosses as.
+export function isForeignFloat(p Project, ms ModuleState, t TypeID) returns bool
+	return t == (try libraryType(p, ms: ms, row: libraryScalar(ForeignScalar.CFloat)) otherwise return false)
+end 'isForeignFloat'
 
 // foreignScalarName is the alias of 'foreign' that the number type t is, or is a subtype of.
 export function foreignScalarName(p Project, ms ModuleState, t TypeID) returns String throws Miss
@@ -383,9 +414,14 @@ export function isForeignPointerAddress(p Project, ms ModuleState, t TypeID) ret
 	return try (t == libraryType(p, ms: ms, row: LibraryDecl.foreignPointer)) otherwise false
 end 'isForeignPointerAddress'
 
-// foreignScalarsHolding names the C scalar aliases that hold every value of the number type t.
+// foreignScalarsHolding names the C scalar aliases that a range of the number type t may implement: those that hold every value of it, and
+// of a float32 the one of C's float.
 export function foreignScalarsHolding(p Project, ms ModuleState, t TypeID) returns StringList
 	var names = StringList.create(0)
+	if typeKind(ms.types, reads: p.types, t: t) == TypeKind.float32Range 'single'
+		names.push(ForeignScalar.CFloat.name.clone())
+		return names
+	end 'single'
 	for scalar in ForeignScalar.allCases 'scalars'
 		let alias = try libraryType(p, ms: ms, row: libraryScalar(scalar)) otherwise continue 'scalars'
 		if holdsNumbersOf(p, ms: ms, wide: alias, t: t) then names.push(scalar.name.clone())
@@ -600,6 +636,7 @@ end 'heldCrossing'
 
 // spansCType is whether the number type t, whose alias crosses as cType, has every number of it, so that no word of C's is outside t.
 export function spansCType(p Project, ms ModuleState, from ForeignScope, t TypeID, cType CType) returns bool
+	if typeKind(ms.types, reads: p.types, t: t) == TypeKind.float32Range then return isFullFloatRange(ms.types, reads: p.types, t: t)
 	for scalar in ForeignScalar.allCases 'scalars'
 		let alias = try libraryType(p, ms: ms, row: libraryScalar(scalar)) otherwise continue 'scalars'
 		if scalar.cType(from) == cType then return holdsNumbersOf(p, ms: ms, wide: t, t: alias)
@@ -685,7 +722,7 @@ function laidOut(p Project, ms ModuleState, t TypeID, place String, mutates walk
 		return LaidOut.laid(CValue.scalar(cType))
 	end 'scalar'
 	let kind = typeKind(ms.types, reads: p.types, t: t)
-	if kind == TypeKind.intRange or kind == TypeKind.floatRange then return faultAt(place, kind: ForeignFaultKind.unnamedNumber, t: t)
+	if kind.isRange() then return faultAt(place, kind: ForeignFaultKind.unnamedNumber, t: t)
 	if kind == TypeKind.funcTy then return faultAt(place, kind: ForeignFaultKind.functionHeld, t: t)
 	match foreignKindOf(p, ms: ms, t: t) 'held'
 		kept then return faultAt(place, kind: ForeignFaultKind.keptItself, t: t)

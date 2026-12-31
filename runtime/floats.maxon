@@ -1,18 +1,12 @@
-// The text of a float, in maxon's notation: the shortest decimal that reads back as the same double, or the exact decimal
-// of its value, with a fraction and no exponent. floatShortest (floatdigits.maxon) finds the shortest digits. The exact ones
-// are those of a big integer, which, as the runtime has no arrays, is in one scratch box with them.
+// The text of a float, in maxon's notation: the shortest decimal that reads back as the same float of its precision, or the
+// exact decimal of a double's value, with a fraction and no exponent. floatShortest (floatdigits.maxon) finds the shortest
+// digits. The exact ones are those of a big integer, which, as the runtime has no arrays, is in one scratch box with them.
 
 typealias FloatLimb = int(0 to 4294967295)
 
 typealias FloatDivisor = int(1 to 4294967295)
 
 typealias FloatShift = int(0 to 31)
-
-let floatSignMask = 0x8000000000000000 as Count
-
-let floatMagnitudeBits = 0x7FFFFFFFFFFFFFFF as Count
-
-let floatInfinity = 0x7FF0000000000000 as Count
 
 let floatLimbMask = 0xFFFFFFFF as Count
 
@@ -189,24 +183,35 @@ end 'floatDecimal'
 
 // ftoa is the text of the double of the bits.
 function ftoa(bits Count) returns String
-	let magnitude = bits and floatMagnitudeBits
-	let negative = bits >= floatSignMask and magnitude <= floatInfinity
-	if magnitude > floatInfinity then return floatTextOf(negative, digits: 0, count: 0, scale: 0, word: "nan")
-	if magnitude == floatInfinity then return floatTextOf(negative, digits: 0, count: 0, scale: 0, word: "inf")
+	return floatShortestText(bits, precision: FloatPrecision.double)
+end 'ftoa'
+
+// ftoa32 is the text of the float32 of the bits, its 32 bits with zeros above them.
+function ftoa32(bits Count) returns String
+	return floatShortestText(bits, precision: FloatPrecision.single)
+end 'ftoa32'
+
+// floatShortestText is the shortest text that reads back as the float of the precision that the bits are.
+function floatShortestText(bits Count, precision FloatPrecision) returns String
+	let magnitude = bits and floatMagnitudeMaskOf(precision)
+	let infinity = floatInfinityOf(precision)
+	let negative = bits >= floatSignMask(precision) and magnitude <= infinity
+	if magnitude > infinity then return floatTextOf(negative, digits: 0, count: 0, scale: 0, word: "nan")
+	if magnitude == infinity then return floatTextOf(negative, digits: 0, count: 0, scale: 0, word: "inf")
 	if magnitude == 0 then return floatTextOf(negative, digits: 0, count: 0, scale: 0, word: "0.0")
-	let (digits, power) = floatShortest(magnitude, precision: FloatPrecision.double)
+	let (digits, power) = floatShortest(magnitude, precision: precision)
 	let text = __Raw.frameBuffer(floatShortestBytes)
 	let count = storeNextDecimal(text, offset: 0, n: digits)
 	let scale = try (count as FullRangeInt) + (power as FullRangeInt) otherwise panic("runtime: a scale past the word")
 	return floatTextOf(negative, digits: text, count: count, scale: scale, word: "")
-end 'ftoa'
+end 'floatShortestText'
 
 // ftoaExact is the exact decimal of the magnitude of the double of the bits, written with its point and no exponent, always
 // with a fraction, or "inf" or "nan" for a double that is not finite.
 function ftoaExact(bits Count) returns String
-	let magnitude = bits and floatMagnitudeBits
-	if magnitude > floatInfinity then return "nan"
-	if magnitude == floatInfinity then return "inf"
+	let magnitude = bits and floatMagnitudeMaskOf(FloatPrecision.double)
+	if magnitude > floatInfinityOf(FloatPrecision.double) then return "nan"
+	if magnitude == floatInfinityOf(FloatPrecision.double) then return "inf"
 	if magnitude == 0 then return "0.0"
 	let scratch = allocUncounted(floatScratchBytes)
 	let exact = __Raw.wrappingAdd(scratch, right: floatExactOffset)
@@ -217,11 +222,17 @@ function ftoaExact(bits Count) returns String
 end 'ftoaExact'
 
 // rtScaleFloatDecimal is the IEEE-754 magnitude bits of digits * 10^power, rounded to nearest with ties to even: 0 for
-// underflow and floatInfinity for overflow.
+// underflow and the infinity for overflow.
 function rtScaleFloatDecimal(digits Count, power FullRangeInt) returns FullRangeInt
 	let (bits, _) = floatFromDecimal(digits as FloatWord, power: power, precision: FloatPrecision.double)
 	return try bits as FullRangeInt otherwise panic("runtime: float magnitude past signed word")
 end 'rtScaleFloatDecimal'
+
+// rtScaleFloat32Decimal is the same for a float32, rounded once from the digits: its 32 bits.
+function rtScaleFloat32Decimal(digits Count, power FullRangeInt) returns Word32
+	let (bits, _) = floatFromDecimal(digits as FloatWord, power: power, precision: FloatPrecision.single)
+	return try bits as Word32 otherwise panic("runtime: float32 magnitude past 32 bits")
+end 'rtScaleFloat32Decimal'
 
 // floatTextOf is a new string of the sign and either the word, or the count digit characters at digits with the scale,
 // written with a point: 0.000ddd, ddd000.0 or dd.ddd.

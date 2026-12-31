@@ -12,7 +12,7 @@ union Unchecked
 	// and within whether it proved endIndex at most the count.
 	run(receiver ast.NodeID, start ast.NodeID, endIndex ast.NodeID, ordered bool, within bool, count String, guard AccessGuard)
 	operation(op String, fails Byte, node ast.NodeID, ty ast.TypeID)
-	truncation
+	truncation(precision ast.FloatPrecision)
 	cast(ty ast.TypeID)
 	// recovered is a cast of a value of the interface iface to the type ty, which fails when it holds another.
 	recovered(iface ast.TypeID, ty ast.TypeID)
@@ -756,7 +756,7 @@ function rangeCallFailure(mutates r Ranges, p ast.Project, ms ast.ModuleState, e
 	let err = callErrorType(p, ms: ms, info: info)
 	if err == ast.noType or ast.isLentCursorCall(ms.tree(), call: e) then return
 	if info.intrinsic == ast.Intrinsic.intrFloatTrunc 'trunc'
-		rangeFallible(r, p: p, ms: ms, site: e, err: err, why: Unchecked.truncation)
+		rangeFallible(r, p: p, ms: ms, site: e, err: err, why: Unchecked.truncation(precisionOf(p, ms: ms, t: info.paramSpecAt(0).ty)))
 		return
 	end 'trunc'
 	rangeFallible(r, p: p, ms: ms, site: e, err: err, why: Unchecked.call(callTargetName(p, ms: ms, info: info)))
@@ -1810,7 +1810,7 @@ end 'operandFix'
 
 // castText is the error for a conversion to ty that can fail where no try covers it.
 function castText(p ast.Project, ms ast.ModuleState, ty ast.TypeID, mutates targetReads ast.TargetReads) returns String
-	if ast.isFloatType(ms.types, reads: p.types, t: ty) 'float'
+	if ast.isAnyFloat(ms.types, reads: p.types, t: ty) 'float'
 		return "the value may not fit {nameOfType(p, ms: ms, t: ty)} ({floatRangeText(p, ms: ms, t: ty)}){unguardedFix}"
 	end 'float'
 	if ast.isTupleType(ms.types, reads: p.types, t: ty) 'tuple'
@@ -1943,7 +1943,7 @@ end 'ownTryFix'
 function uncheckedText(mutates r Ranges, p ast.Project, ms ast.ModuleState, why Unchecked, site ast.NodeID) returns String
 	return match why 'why'
 		call(name) gives diag.throwingCallRequiresTry(name)
-		truncation gives "the result of 'trunc' may not fit FullRangeInt. Handle overflow with 'try trunc(x) otherwise …' or give the argument a narrower float alias such as 'typealias Ratio = float(0.0 to 1.0)'"
+		truncation(precision) gives truncationText(ast.floatPrimitive(precision).word())
 		index(method, count) gives "{diag.throwingCallRequiresTry(method)} — its index is not proven inside the fixed array's {count} elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to {ast.I128.fromCount(count).sub(ast.I128.one()).toString()})`"
 		access(receiver, index, requirement, width, count, guard) gives accessText(ms.tree(), call: site, receiver: receiver, index: index, requirement: requirement, width: width, measure: count, guard: guard)
 		run(receiver, start, endIndex, ordered, within, count, guard) gives runText(ms.tree(), call: site, receiver: receiver, start: start, endIndex: endIndex, ordered: ordered, within: within, measure: count, guard: guard)
@@ -1954,6 +1954,11 @@ function uncheckedText(mutates r Ranges, p ast.Project, ms ast.ModuleState, why 
 		thrown panic("ranges: a throw is always covered")
 	end 'why'
 end 'uncheckedText'
+
+// truncationText is the error of a `trunc` of a float of the word, whose advice keeps its precision.
+function truncationText(word String) returns String
+	return "the result of 'trunc' may not fit FullRangeInt. Handle overflow with 'try trunc(x) otherwise …' or give the argument a narrower {word} alias such as 'typealias Ratio = {word}(0.0 to 1.0)'"
+end 'truncationText'
 
 function recoveredText(names ClashNames) returns String
 	return "the value of '{names.first}' may hold a value of another type than '{names.second}', and then the cast fails with CastError.otherType; handle the failure with 'try'"
@@ -2229,7 +2234,8 @@ function rangeCastExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 		tuple(_) gives rangeElementsFail(r, p: p, ms: ms, e: e, src: src, ty: ty, form: form)
 		integerFit or
 		integerToFloat or
-		floatFit gives rangeNumberCast(r, p: p, ms: ms, e: e, operand: operand, v: v, src: src, ty: ty)
+		floatFit or
+		floatConversion gives rangeNumberCast(r, p: p, ms: ms, e: e, operand: operand, v: v, src: src, ty: ty)
 	end 'form'
 end 'rangeCastExpr'
 
@@ -2357,7 +2363,7 @@ end 'reinterpreted'
 
 // rangeConverted is the conversion of the value of the span v to ty, at the node e that records how it can fail.
 function rangeConverted(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, v Span, src ast.TypeID, ty ast.TypeID, why Unchecked) returns Span
-	if ast.isFloatType(ms.types, reads: p.types, t: ty) 'float'
+	if ast.isAnyFloat(ms.types, reads: p.types, t: ty) 'float'
 		rangeFail(r, p: p, ms: ms, e: e, fails: ConversionFails.same(floatConversionFails(p, ms: ms, src: src, dst: ty)), why: why)
 		return anySpan()
 	end 'float'
@@ -2376,7 +2382,8 @@ function castConversionFails(p ast.Project, ms ast.ModuleState, src ast.TypeID, 
 		recovery gives ConversionFails.same(ast.failNone)
 		family gives ConversionFails.same(ast.failBelow or ast.failAbove)
 		integerToFloat or
-		floatFit gives ConversionFails.same(floatConversionFails(p, ms: ms, src: src, dst: ty))
+		floatFit or
+		floatConversion gives ConversionFails.same(floatConversionFails(p, ms: ms, src: src, dst: ty))
 		integerFit gives conversionFails(p, ms: ms, v: heldSpan(ms.types, reads: p.types, t: src), src: src, ty: ty, targetReads: targetReads)
 		tuple(forms) gives elementConversionFails(p, ms: ms, src: src, ty: ty, forms: forms, targetReads: targetReads)
 	end 'form'

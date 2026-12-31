@@ -207,15 +207,17 @@ end 'IntegersMet'
 
 // BareNumbers are the numbers among the parts of a join that no alias names: integers the hull of the integers, floats the
 // range of the floats, or noType, and isWhole whether one of the floats is a constant that is an argument by itself, which
-// one of the values of a literal or of a branching expression (ofValues) is not.
+// one of the values of a literal or of a branching expression (ofValues) is not. mixed is the first of the floats of another
+// precision than one before it, or noType, whose range is no part of floats.
 type BareNumbers
 	var integers as IntegersMet
 	var floats as ast.TypeID
 	var isWhole as bool
 	var ofValues as bool
+	var mixed as ast.TypeID
 
 	static function new(ofValues bool) returns Self
-		return Self{integers: IntegersMet.noInteger, floats: ast.noType, isWhole: false, ofValues: ofValues}
+		return Self{integers: IntegersMet.noInteger, floats: ast.noType, isWhole: false, ofValues: ofValues, mixed: ast.noType}
 	end 'new'
 
 	function add(mutates self, t ast.TypeID, p ast.Project, mutates ms ast.ModuleState)
@@ -229,6 +231,10 @@ type BareNumbers
 			return
 		end 'constant'
 		let range = rangeOfNumber(p, ms: ms, t: t)
+		if floats != ast.noType and mixesPrecisions(p, ms: ms, a: floats, b: range) 'mixed'
+			if mixed == ast.noType then mixed = range
+			return
+		end 'mixed'
 		floats = range if floats == ast.noType else spanningFloat(p, ms: ms, a: floats, b: range)
 	end 'add'
 
@@ -236,11 +242,14 @@ type BareNumbers
 		return not integers.isSpanning() and floats == ast.noType and not isWhole
 	end 'isEmpty'
 
-	// joined is what the numbers join at: the range that the integers span, and the range of floats where one is a float, as which
-	// an integer in a literal is read there. It is noType where there is no number.
-	function joined(p ast.Project, mutates ms ast.ModuleState) returns ast.TypeID
-		let bounds = try integers.span() otherwise return p.builtins.anonFloatTy if isWhole else floats
-		if isWhole then return p.builtins.anonFloatTy
+	// joined is what the numbers join at beside a part of the type other, or noType: the range that the integers span, and the range of
+	// floats where one is a float, as which an integer in a literal is read there. It is noType where there is no number. An argument
+	// that is a constant is of the whole float of the precision of the others.
+	function joined(p ast.Project, mutates ms ast.ModuleState, other ast.TypeID = ast.noType) returns ast.TypeID
+		let isSingle = (floats != ast.noType and isSingleFloat(p, ms: ms, t: floats)) or (other != ast.noType and isSingleFloat(p, ms: ms, t: other))
+		let whole = p.builtins.anonFloat32Ty if isSingle else p.builtins.anonFloatTy
+		let bounds = try integers.span() otherwise return whole if isWhole else floats
+		if isWhole then return whole
 		var range = ast.noType
 		// A range that is a whole word is the word, so that a value of the word is a value of the join as it stands.
 		for word in ast.TypeIDList from [p.builtins.anon64Ty, p.builtins.anonU64Ty] 'words'
@@ -300,8 +309,8 @@ end 'isOpenForm'
 function rangeOfNumber(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
 	if isConstInt(p, ms: ms, t: t) then return bareRange(p, ms: ms, t: t)
 	if not isConstFloat(p, ms: ms, t: t) then return t
-	let bits = constantBits(p, ms: ms, t: t)
-	return ast.internFloatRange(ms.types, reads: p.types, aliasName: "", lo: bits, hi: bits, inferred: true)
+	let number = ast.floatConstantOf(ms.types, reads: p.types, t: t)
+	return ast.internUntypedFloats(ms.types, reads: p.types, lo: number, hi: number)
 end 'rangeOfNumber'
 
 // joinWhole is what parts, the types of whole values, join at all at once without being taken apart, or noType. Numbers join at
@@ -351,6 +360,14 @@ function joinNumbers(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeID
 		if isNamedNumber(p, ms: ms, t: part) then numbers.push(part)
 		if typeIsAnonFloat(ms.types, reads: p.types, t: part) then computed.push(part)
 	end 'kinds'
+	var typed = ast.noType
+	for part in parts 'precisions'
+		if numberPrecision(p, ms: ms, t: part) == NumberPrecision.ungiven then continue 'precisions'
+		if typed == ast.noType then typed = part
+		if not mixesPrecisions(p, ms: ms, a: typed, b: part) then continue 'precisions'
+		join.noteApart(ast.TypeIDList from [typed, part])
+		return ast.noType
+	end 'precisions'
 	if isChosen and not floats.isEmpty() then numbers = floats.clone()
 	let common = commonAlias(p, ms: ms, numbers: numbers)
 	let isFloat = not computed.isEmpty() and floats.count() == numbers.count()
@@ -428,7 +445,7 @@ function goesInto(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, targe
 		noEnumNumber or
 		refusedRaws then return false
 		integerRaws(_) then break
-		floatRaws then break
+		floatRaws(_) then break
 	end 'number'
 	let raw = try numberGoing(p, ms: ms, t: t, dk: ast.typeKind(ms.types, reads: p.types, t: target)) otherwise return false
 	return assignable(p, ms: ms, src: raw, dst: target, targetReads: targetReads)
@@ -520,13 +537,15 @@ function joinWritten(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeID
 		// A long literal gives one type at many of its elements.
 		if declared.isEmpty() or table.itemAt(declared, at: table.predecessor(declared.count())) != part then declared.push(part)
 	end 'parts'
-	let bare = numbers.joined(p, ms: ms)
+	if numbers.mixed != ast.noType then join.noteApart(ast.TypeIDList from [numbers.floats, numbers.mixed])
+	var bare = numbers.joined(p, ms: ms)
 	var at = bare
 	// Numbers that no word holds are refused only where nothing says what they are.
 	if declared.isEmpty() 'bare'
 		join.noteUnheld(numbers)
 	end 'bare' else 'declared'
 		at = joinParts(p, ms: ms, parts: declared, over: over, outer: outer, join: join, targetReads: targetReads)
+		bare = numbers.joined(p, ms: ms, other: at)
 		if bare != ast.noType then at = joinBeside(p, ms: ms, other: at, bare: bare, over: over, join: join, targetReads: targetReads)
 	end 'declared'
 	if at == ast.noType then at = p.builtins.erasedTy
@@ -548,11 +567,17 @@ function joinBeside(p ast.Project, mutates ms ast.ModuleState, other ast.TypeID,
 		return other
 	end 'other'
 	if over == Joining.fixed or other == p.builtins.byteTy then return other
-	let isFloat = ast.isFloatType(ms.types, reads: p.types, t: other)
-	if not isFloat and ast.isFloatType(ms.types, reads: p.types, t: bare) then return bare if bare == p.builtins.anonFloatTy else other
+	if mixesPrecisions(p, ms: ms, a: other, b: bare) 'mixed'
+		join.noteApart(ast.TypeIDList from [other, bare])
+		return other
+	end 'mixed'
+	let isFloat = ast.isAnyFloat(ms.types, reads: p.types, t: other)
+	if not isFloat and ast.isAnyFloat(ms.types, reads: p.types, t: bare) then return bare if bare == p.builtins.anonFloatTy or bare == p.builtins.anonFloat32Ty else other
 	if isFloat 'float'
-		let floats = spanningFloat(p, ms: ms, a: bare, b: bare)
-		return other if ast.floatRangeCovers(ms.types, reads: p.types, dst: other, src: floats) else spanningFloat(p, ms: ms, a: other, b: floats)
+		let precision = precisionOf(p, ms: ms, t: other)
+		let floats = FloatEnds.of(p, ms: ms, t: bare, precision: precision)
+		let isHeld = ast.isFullFloatRange(ms.types, reads: p.types, t: other) or (not ast.isFullFloatRange(ms.types, reads: p.types, t: bare) and floats.isBounded() and floats.isWithin(p, ms: ms, t: other))
+		return other if isHeld else spanningFloat(p, ms: ms, a: other, b: bare)
 	end 'float'
 	if assignable(p, ms: ms, src: bare, dst: other, targetReads: targetReads) then return other
 	var both = BareNumbers.new(join.ofValues)
@@ -769,7 +794,7 @@ function joinedForm(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	var floats = false
 	if kind.converts() 'converts'
 		for value in values 'kinds'
-			floats = floats or ast.isFloatType(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: value))
+			floats = floats or ast.isAnyFloat(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: value))
 		end 'kinds'
 	end 'converts'
 	let meeting = Meeting.make(kind, floats: floats, held: beside)
@@ -971,8 +996,8 @@ function isEnumWithNumbers(p ast.Project, mutates ms ast.ModuleState, t ast.Type
 	return match enumNumber(p, ms: ms, t: t) 'number'
 		integerRaws(_) gives true
 		noEnumNumber or
-		refusedRaws or
-		floatRaws gives false
+		refusedRaws gives false
+		floatRaws(_) gives false
 	end 'number'
 end 'isEnumWithNumbers'
 
@@ -1576,7 +1601,7 @@ function bareSpans(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 			if declared == ast.noType or not ast.mentionsType(ms.types, reads: p.types, t: declared, target: param) then continue 'given'
 			if partsGiven(p, ms: ms, param: param, declared: declared, arg: each.own).isEmpty() then continue 'params'
 		end 'given'
-		table.setItemAt(spans, at: pi as Count, value: bareRange(p, ms: ms, t: at) if ast.isIntType(ms.types, reads: p.types, t: at) else p.builtins.fullRangeFloatTy)
+		table.setItemAt(spans, at: pi as Count, value: bareRange(p, ms: ms, t: at) if ast.isIntType(ms.types, reads: p.types, t: at) else fullRangeOf(p, family: ast.floatPrimitive(precisionOf(p, ms: ms, t: at))))
 	end 'params'
 	return spans
 end 'bareSpans'

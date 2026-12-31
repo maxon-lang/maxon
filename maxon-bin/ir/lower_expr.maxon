@@ -142,9 +142,9 @@ function exprValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	let iface = ast.boxedTo(p.typingAt(l.mi), node: e)
 	let applied = applyType(l, p: p, ms: ms, t: ty)
 	let boxes = iface != ast.noType and not standsForInterface(p, ms: ms, t: applied)
-	if ast.isNumberConstant(ms.types, reads: p.types, t: ty) 'constant'
+	if ast.isNumberConstant(ms.types, reads: p.types, t: ast.constantTypeOf(p.typingAt(l.mi), node: e)) 'constant'
 		if l.constantRuns.of(p, ms: ms, t: p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), e: e) then runConstant(l, p: p, ms: ms, e: e)
-		let c = konst(l, value: constantWord(p, ms: ms, t: ty))
+		let c = konst(l, value: constantWord(p, ms: ms, typing: p.typingAt(l.mi), e: e))
 		if boxes then return lowerBoxed(l, p: p, ms: ms, e: e, v: c, ty: ty, iface: iface)
 		return c
 	end 'constant'
@@ -179,8 +179,10 @@ function exprValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	return v
 end 'exprValue'
 
-// constantWord is the word of the number that the constant type t is.
-function constantWord(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Word
+// constantWord is the word of the number that the expression e, a constant of the module of typing, is where it goes.
+function constantWord(p ast.Project, ms ast.ModuleState, typing ast.Typing, e ast.NodeID) returns Word
+	let t = ast.constantTypeOf(typing, node: e)
+	if typing.singles.has(e as Count) then return constantIn(ast.FloatPrecision.single, value: ast.floatConstantOf(ms.types, reads: p.types, t: t))
 	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.constFloat then return floatWord(ast.floatLowBits(ms.types, reads: p.types, t: t))
 	return wordOf(ast.typeEntry(ms.types, reads: p.types, t: t).minVal)
 end 'constantWord'
@@ -416,9 +418,7 @@ function converted(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	if ast.lendsAsView(ms.types, reads: p.types, b: p.builtins, have: have, want: want) 'view'
 		return wholeView(l, p: p, ms: ms, site: siteOf(l, p: p, node: e), arr: v, t: have)
 	end 'view'
-	if ast.isFloatType(ms.types, reads: p.types, t: want) and ast.isIntType(ms.types, reads: p.types, t: have) 'toFloat'
-		return floatOf(l, p: p, ms: ms, v: v, e: e)
-	end 'toFloat'
+	if ast.isAnyFloat(ms.types, reads: p.types, t: want) and ast.isIntType(ms.types, reads: p.types, t: have) then return floatOf(l, p: p, ms: ms, v: v, e: e, precision: floatPrecisionIn(p, ms: ms, t: want))
 	return v
 end 'converted'
 
@@ -496,7 +496,8 @@ function visitCastExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		family panic("ir: a cast to the Self of a family at an instance's types, where Self is a number type")
 		tuple(_) gives takenCast(l, p: p, ms: ms, e: e, src: exprType(p, module: l.module, node: inner), target: written, form: form)
 		integerToFloat or
-		floatFit gives floatCast(l, p: p, ms: ms, e: e, target: castTy)
+		floatFit or
+		floatConversion gives floatCast(l, p: p, ms: ms, e: e, target: castTy)
 		integerFit gives integerCast(l, p: p, ms: ms, e: e, written: written, source: source, target: castTy)
 	end 'form'
 end 'visitCastExpr'
@@ -553,7 +554,8 @@ function checkedCast(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	match form 'form'
 		integerFit then numbers.push(fitted(l, p: p, ms: ms, v: v, src: src, target: target, fails: fails, at: at))
 		integerToFloat or
-		floatFit then numbers.push(floatOfNumber(l, p: p, ms: ms, v: v, src: src, target: target, fails: fails, at: at))
+		floatFit or
+		floatConversion then numbers.push(floatOfNumber(l, p: p, ms: ms, v: v, src: src, target: target, fails: fails, at: at))
 		recovery then passIfHolds(l, p: p, ms: ms, box: v, ty: target, at: at)
 		tuple(forms) then checkedTuple(l, p: p, ms: ms, obj: v, src: src, target: target, forms: forms, fails: fails, numbers: numbers, at: at)
 		rebrand or
@@ -582,7 +584,8 @@ function movedCast(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	return match form 'form'
 		integerFit or
 		integerToFloat or
-		floatFit gives checkedNumber(numbers, next: next)
+		floatFit or
+		floatConversion gives checkedNumber(numbers, next: next)
 		rebrand gives v
 		interfaceBox or
 		handleWidening gives boxConsumed(l, p: p, ms: ms, e: site, v: v, ty: src, iface: target)
@@ -657,7 +660,7 @@ end 'fitted'
 
 // floatOfNumber is the number v of the type src as a float of the type target, checked to fit it where fails says it may not.
 function floatOfNumber(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, src ast.TypeID, target ast.TypeID, fails Byte, at ast.NodeID) returns Reg
-	let d = floatOfType(l, p: p, ms: ms, v: v, t: src)
+	let d = convertedFloat(l, v: v, source: NumberSource.ofType(p, ms: ms, t: src), precision: floatPrecisionIn(p, ms: ms, t: target))
 	return floatFitted(l, p: p, ms: ms, d: d, target: target, fails: fails, at: at)
 end 'floatOfNumber'
 
@@ -698,6 +701,7 @@ function literalElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 		integerFit or
 		integerToFloat or
 		floatFit or
+		floatConversion or
 		recovery or
 		family then break
 		tuple(_) then break
@@ -1363,7 +1367,7 @@ end 'requirementOwnership'
 // result are whether the requirement lends and the type of what the call gives.
 function requirementSignature(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, lends bool, result ast.TypeID) returns FloatSignature
 	let args = argumentFloats(l, p: p, ms: ms, c: c)
-	return FloatSignature.make(args, result: not lends and ast.isFloatType(ms.types, reads: p.types, t: result))
+	return FloatSignature.make(args, result: not lends and ast.isAnyFloat(ms.types, reads: p.types, t: result))
 end 'requirementSignature'
 
 // lentInByte is whether a place of the type t, which the body names, that a call lends by address is one byte wide: where
@@ -2556,12 +2560,7 @@ function strPart(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, p
 	if ast.isIntType(ms.types, reads: p.types, t: t) 'int'
 		return integerText(l, p: p, v: v, unsigned: ast.isUnsignedInt(ms.types, reads: p.types, t: t), spec: spec)
 	end 'int'
-	if (kind == ast.TypeKind.constFloat or kind == ast.TypeKind.floatRange) and spec.present 'formattedFloat'
-		return formattedFloat(l, p: p, ms: ms, v: v, spec: spec)
-	end 'formattedFloat'
-	if kind == ast.TypeKind.constFloat or kind == ast.TypeKind.floatRange 'float'
-		return TextPart.make(runtime(l, symbol: Rt.rtFtoa, kind: IrKind.kindManaged, args: argsOf1(v)), owner: TextOwner.textFresh)
-	end 'float'
+	if kind.isFloat() then return floatText(l, p: p, ms: ms, v: v, precision: floatPrecisionIn(p, ms: ms, t: t), spec: spec)
 	if p.typingAt(l.mi).rawReads.has(e as Count) then return rawText(l, p: p, ms: ms, t: t, raw: v, spec: spec)
 	if kind == ast.TypeKind.enumTy 'enum'
 		return TextPart.make(names(l, index: v, names: caseNames(p, ms: ms, t: t)), owner: TextOwner.textImmortal)
@@ -2577,7 +2576,7 @@ end 'strPart'
 // lowered, the library's own of a primitive (`extension int`), whose text the compiler writes itself, with the specifier and with
 // no String of its own. Any other is the author's, whatever the type: one that a type declares, or an extension of an interface adds.
 function hookIsLibrarys(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID) returns bool
-	let numeric = ast.isIntType(ms.types, reads: p.types, t: t) or ast.isFloatType(ms.types, reads: p.types, t: t)
+	let numeric = ast.isIntType(ms.types, reads: p.types, t: t) or ast.isAnyFloat(ms.types, reads: p.types, t: t)
 	if not numeric and t != p.builtins.boolTy and t != p.builtins.stringTy and t != p.builtins.characterTy then return false
 	let info = hookInfoAt(p, module: l.module, node: e)
 	let method = callee(l, p: p, ms: ms, node: e, info: info, receiver: 0 as ast.NodeID)
@@ -2609,10 +2608,8 @@ function rawText(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t
 	let kind = ast.rawKindOf(p, ms: ms, t: t)
 	if kind == ast.RawKind.string then return TextPart.make(raw, owner: TextOwner.textImmortal)
 	if kind == ast.RawKind.character then return characterText(l, p: p, ms: ms, v: raw, spec: spec)
-	if kind == ast.RawKind.float 'float'
-		if spec.present then return formattedFloat(l, p: p, ms: ms, v: raw, spec: spec)
-		return TextPart.make(runtime(l, symbol: Rt.rtFtoa, kind: IrKind.kindManaged, args: argsOf1(raw)), owner: TextOwner.textFresh)
-	end 'float'
+	if kind == ast.RawKind.float then return floatText(l, p: p, ms: ms, v: raw, precision: ast.FloatPrecision.double, spec: spec)
+	if kind == ast.RawKind.single then return floatText(l, p: p, ms: ms, v: raw, precision: ast.FloatPrecision.single, spec: spec)
 	return integerText(l, p: p, v: raw, unsigned: ast.rawIntegersUnsigned(p, ms: ms, t: t), spec: spec)
 end 'rawText'
 
@@ -2735,9 +2732,7 @@ function lowerOperator(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		return characterOrder(l, op: cmpOpOfText(op), left: lent, right: other)
 	end 'character'
 	let c = lowerRead(l, p: p, ms: ms, e: right)
-	if ast.isFloatType(ms.types, reads: p.types, t: arith.operand) 'float'
-		return floatOperator(l, p: p, ms: ms, e: e, op: op, left: lent, right: c)
-	end 'float'
+	if ast.isAnyFloat(ms.types, reads: p.types, t: arith.operand) then return floatOperator(l, p: p, ms: ms, e: e, op: op, left: lent, right: c, precision: floatPrecisionIn(p, ms: ms, t: arith.operand))
 	if ast.isIntegerSelf(ms.types, reads: p.types, t: arith.operand) 'self'
 		let leftTy = appliedLeft(l, p: p, ms: ms, e: e)
 		let rightTy = appliedRight(l, p: p, ms: ms, e: e)
@@ -2837,8 +2832,7 @@ function visitUnaryExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let v = lowerExpr(l, p: p, ms: ms, e: operand)
 	let ty = exprType(p, module: l.module, node: e)
 	if op == "not" and ty == p.builtins.boolTy then return negatedTruth(l, v: v)
-	// The sign bit flips as IEEE-754 negates: -(0.0) is -0.0 and a NaN keeps its payload.
-	if ast.isFloatType(ms.types, reads: p.types, t: ty) then return binConst(l, op: BinOp.binXor, a: v, value: floatWord(ast.floatSignBit), unsigned: false)
+	if ast.isAnyFloat(ms.types, reads: p.types, t: ty) then return floatNegated(l, v: v, precision: floatPrecisionIn(p, ms: ms, t: ty))
 	let fails = arithInfoAt(p, module: l.module, node: e).fails
 	let overflow = overflowTo(l, p: p, ms: ms, fails: fails, at: e)
 	let d = newReg(l, kind: IrKind.kindScalar)

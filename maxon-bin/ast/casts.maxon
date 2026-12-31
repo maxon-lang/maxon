@@ -2,8 +2,12 @@
 export union CastForm
 	rebrand
 	integerFit
+	// integerToFloat is an integer rounded once to a float of the target's precision, and held to the range.
 	integerToFloat
+	// floatFit is a float held to another range of its precision.
 	floatFit
+	// floatConversion is a float made the float of the other precision, which it is or is rounded to, and held to the range.
+	floatConversion
 	interfaceBox
 	handleWidening
 	recovery
@@ -17,6 +21,7 @@ export union CastForm
 			integerFit or
 			integerToFloat or
 			floatFit or
+			floatConversion or
 			interfaceBox or
 			handleWidening or
 			recovery or
@@ -33,6 +38,7 @@ export union CastForm
 			integerFit or
 			integerToFloat or
 			floatFit or
+			floatConversion or
 			recovery or
 			family then return true
 			rebrand or
@@ -51,6 +57,7 @@ export union CastForm
 			integerFit or
 			integerToFloat or
 			floatFit or
+			floatConversion or
 			interfaceBox or
 			handleWidening or
 			family then return false
@@ -90,11 +97,15 @@ export function castForm(tt TypeSlot, reads TypeTable, src TypeID, target TypeID
 	if to == TypeKind.funcTy then return CastForm.rebrand
 	let fromInteger = from == TypeKind.intRange or from == TypeKind.constInt or selfPermits(tt, reads: reads, t: src, use: SelfUse.conversion)
 	if to == TypeKind.intRange and fromInteger then return CastForm.integerFit
-	if to == TypeKind.floatRange and fromInteger then return CastForm.integerToFloat
-	if to == TypeKind.floatRange and (from == TypeKind.floatRange or from == TypeKind.constFloat) then return CastForm.floatFit
+	if to.isFloatRange() and fromInteger then return CastForm.integerToFloat
+	if to.isFloatRange() and from.isFloat() then return CastForm.floatFit if sharePrecision(from, other: to) else CastForm.floatConversion
 	if isTupleType(tt, reads: reads, t: src) and isTupleType(tt, reads: reads, t: target) then return tupleForm(tt, reads: reads, src: src, target: target)
 	panic("castForm: a cast from {typeName(tt, reads: reads, t: src)} to {typeName(tt, reads: reads, t: target)}, which the checker does not admit")
 end 'castForm'
+
+function sharePrecision(a TypeKind, other TypeKind) returns bool
+	return try (a.floatPrecision() == other.floatPrecision()) otherwise panic("castForm: a precision asked of what is no float")
+end 'sharePrecision'
 
 // tupleForm is the form of a cast between two tuple types of one arity that do not retag: each element's own form, or a
 // rebrand where no element converts, which moves the operand as a rebrand of any other type does.
@@ -112,6 +123,34 @@ function tupleForm(tt TypeSlot, reads TypeTable, src TypeID, target TypeID) retu
 	return CastForm.tuple(forms)
 end 'tupleForm'
 
+// keepsWords is whether the words that the data lays out for a value of the type src are those of the value that a cast to target
+// makes of it. The place that a value goes to has the target's bytes, and a part of a tuple those of the tuple's own type.
+function keepsWords(tt TypeSlot, reads TypeTable, src TypeID, target TypeID) returns bool
+	return formKeepsWords(castForm(tt, reads: reads, src: src, target: target), ofPart: false)
+end 'keepsWords'
+
+function formKeepsWords(form CastForm, ofPart bool) returns bool
+	match form 'form'
+		rebrand or
+		floatFit then return true
+		integerFit then return not ofPart
+		tuple(forms) then return partsKeepWords(forms)
+		integerToFloat or
+		floatConversion or
+		interfaceBox or
+		handleWidening or
+		recovery or
+		family then return false
+	end 'form'
+end 'formKeepsWords'
+
+function partsKeepWords(forms CastForms) returns bool
+	for form in forms 'each'
+		if not formKeepsWords(form, ofPart: true) then return false
+	end 'each'
+	return true
+end 'partsKeepWords'
+
 // ConstantCast is what a cast in a constant is laid out as: its operand's datum, the word of an integer that fits, or a
 // value built where it is read.
 export enum ConstantCast
@@ -127,6 +166,7 @@ export function constantCast(tt TypeSlot, reads TypeTable, src TypeID, target Ty
 		integerFit gives ConstantCast.word if constIntCastFits(tt, reads: reads, src: src, target: target) else ConstantCast.built
 		integerToFloat or
 		floatFit or
+		floatConversion or
 		interfaceBox or
 		handleWidening or
 		recovery or

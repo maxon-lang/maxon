@@ -1360,7 +1360,7 @@ function assignable(p ast.Project, ms ast.ModuleState, src ast.TypeID, dst ast.T
 	if dk == ast.TypeKind.funcTy and ast.typeKind(ms.types, reads: p.types, t: src) == ast.TypeKind.funcTy 'functions'
 		return funcFits(p, ms: ms, src: src, dst: dst, targetReads: targetReads)
 	end 'functions'
-	if dk == ast.TypeKind.floatRange then return floatFits(p, ms: ms, src: src, dst: dst)
+	if dk.isFloatRange() then return floatFits(p, ms: ms, src: src, dst: dst)
 	return false
 end 'assignable'
 
@@ -1642,12 +1642,9 @@ function takenAsItIs(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	if not assignable(p, ms: ms, src: src, dst: target, targetReads: c.reads) then return false
 	let dk = ast.typeKind(ms.types, reads: p.types, t: target)
 	if dk == ast.TypeKind.intRange then admitWide(c, p: p, ms: ms, e: node, t: src)
-	if dk == ast.TypeKind.floatRange and ast.typeKind(ms.types, reads: p.types, t: src) == ast.TypeKind.constInt and ast.nodeType(c.typing, node: node) == src 'asFloat'
-		// One typed before its place was known, as a payload that a type parameter names, is the double of its value there.
-		let double = floatConstant(p, ms: ms, t: src)
-		recordType(c, e: node, t: double)
-		recordType(c, e: ast.through(ms.tree(), e: node), t: double)
-	end 'asFloat'
+	// One typed before its place was known, as a payload that a type parameter names, is the double of its value there.
+	if dk == ast.TypeKind.floatRange and ast.typeKind(ms.types, reads: p.types, t: src) == ast.TypeKind.constInt and ast.nodeType(c.typing, node: node) == src then _ = doubleTaken(c, p: p, ms: ms, node: node, t: src)
+	if takesSingle(p, ms: ms, t: src, target: target) then _ = singleTaken(c, p: p, ms: ms, node: node)
 	return true
 end 'takenAsItIs'
 
@@ -1684,7 +1681,7 @@ function coerce(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, no
 	if let fits = try refitConstant(c, p: p, ms: ms, node: node, at: at, src: src, target: target, errs: errs) 'constant'
 		return fits
 	end 'constant'
-	if sk == ast.TypeKind.enumTy and (dk == ast.TypeKind.intRange or dk == ast.TypeKind.floatRange) 'enumNumber'
+	if sk == ast.TypeKind.enumTy and (dk == ast.TypeKind.intRange or dk.isFloatRange()) 'enumNumber'
 		// A value of maxon's constants enum, or of one whose cases write floats, goes where a number is expected as the raw
 		// value of its case, as in maxon.
 		if refusesRefusedRaws(c, p: p, ms: ms, e: node, t: src, errs: errs) then return false
@@ -1707,12 +1704,12 @@ function coerce(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, no
 	if takesInterfaceHandle(p, ms: ms, src: src, target: target) 'handle'
 		return boxHandleInto(c, p: p, ms: ms, node: node, at: at, src: src, target: target, wrong: wrong, errs: errs)
 	end 'handle'
-	if dk == ast.TypeKind.floatRange and (ast.isFloatType(ms.types, reads: p.types, t: src) or ast.isIntType(ms.types, reads: p.types, t: src)) 'float'
+	if dk.isFloatRange() and (ast.isAnyFloat(ms.types, reads: p.types, t: src) or ast.isIntType(ms.types, reads: p.types, t: src)) 'float'
 		floatMismatch(c, p: p, ms: ms, node: node, at: at, src: src, target: target, wrong: wrong, errs: errs)
 		return false
 	end 'float'
-	if dk == ast.TypeKind.intRange and ast.isFloatType(ms.types, reads: p.types, t: src) and not typeIsNamedFloat(ms.types, reads: p.types, t: src) 'lossy'
-		let lossy = diag.lossyFloatConversion(nameOfType(p, ms: ms, t: target, b: brand))
+	if dk == ast.TypeKind.intRange and ast.isAnyFloat(ms.types, reads: p.types, t: src) and not typeIsNamedFloat(ms.types, reads: p.types, t: src) 'lossy'
+		let lossy = diag.lossyFloatConversion(ast.floatPrimitive(precisionOf(p, ms: ms, t: src)).word(), alias: nameOfType(p, ms: ms, t: target, b: brand))
 		checkFail(c.modID, off: at, code: diag.errUnsafeCast, msg: wrong.lossyWords(lossy), errs: errs)
 		return false
 	end 'lossy'
@@ -1881,9 +1878,18 @@ function unkeptAdvice(p ast.Project, ms ast.ModuleState, src ast.TypeID, target 
 	return MismatchAdvice.castDistinct if convertsEveryValue(p, ms: ms, src: src, target: target, scope: CastScope.thisTarget, targetReads: targetReads) else MismatchAdvice.castOrType
 end 'unkeptAdvice'
 
-let doubleExactLow = -9007199254740992 as FullRangeInt
+// exactIntegerReach is how far from zero every integer is a value of the float range t.
+function exactIntegerReach(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.I128
+	return match precisionOf(p, ms: ms, t: t) 'precision'
+		double gives ast.I128.fromInt(doubleExactIntegers)
+		single gives ast.I128.fromInt(singleExactIntegers)
+	end 'precision'
+end 'exactIntegerReach'
 
-let doubleExactHigh = 9007199254740992 as FullRangeInt
+// Each is 2 to the bits of the precision's significand.
+let doubleExactIntegers = 9007199254740992 as FullRangeInt
+
+let singleExactIntegers = 16777216 as FullRangeInt
 
 // CastScope is where a cast has to give back every value: on every target, which a fix's rewrite is held to so that the
 // program means the same on each, or on the target compiled for, which a refusal's message speaks of.
@@ -1920,7 +1926,7 @@ end 'castRepair'
 
 // convertsEveryValue is whether a cast of each value of the number type src to the number type target is that value in
 // scope: a range inside the one the target has there, or an integer range that a double holds exactly (within 2^53 of
-// zero) inside a float target's. No integer range holds the fractions of a float's.
+// zero, or 2^24 where the target is a float32) inside a float target's. No integer range holds the fractions of a float's.
 function convertsEveryValue(p ast.Project, ms ast.ModuleState, src ast.TypeID, target ast.TypeID, scope CastScope, mutates targetReads ast.TargetReads) returns bool
 	let sk = ast.typeKind(ms.types, reads: p.types, t: src)
 	let dk = ast.typeKind(ms.types, reads: p.types, t: target)
@@ -1930,14 +1936,15 @@ function convertsEveryValue(p ast.Project, ms ast.ModuleState, src ast.TypeID, t
 			thisTarget gives intRangeCovers(ms.types, reads: p.types, dst: target, src: src, targetReads: targetReads)
 		end 'scope'
 	end 'ints'
-	if sk == ast.TypeKind.floatRange and dk == ast.TypeKind.floatRange then return ast.floatRangeCovers(ms.types, reads: p.types, dst: target, src: src)
-	if sk == ast.TypeKind.intRange and dk == ast.TypeKind.floatRange 'double'
+	if sk.isFloatRange() and dk.isFloatRange() then return ast.floatRangeCovers(ms.types, reads: p.types, dst: target, src: src)
+	if sk == ast.TypeKind.intRange and dk.isFloatRange() 'float'
 		let lo = heldLo(ms.types, reads: p.types, t: src)
 		let hi = heldHi(ms.types, reads: p.types, t: src)
-		if lo.lt(ast.I128.fromInt(doubleExactLow)) or hi.gt(ast.I128.fromInt(doubleExactHigh)) then return false
+		let reach = exactIntegerReach(p, ms: ms, t: target)
+		if lo.lt(reach.neg()) or hi.gt(reach) then return false
 		return ast.floatRangeHolds(ms.types, reads: p.types, t: target, bits: ast.floatFromInt(lo)) and ast.floatRangeHolds(ms.types, reads: p.types, t: target, bits: ast.floatFromInt(hi))
-	end 'double'
-	if sk == ast.TypeKind.floatRange and dk == ast.TypeKind.intRange then return false
+	end 'float'
+	if sk.isFloatRange() and dk == ast.TypeKind.intRange then return false
 	panic("check: a cast fix from a {sk.name} to a {dk.name}")
 end 'convertsEveryValue'
 
@@ -2022,11 +2029,9 @@ function namingBrand(p ast.Project, ms ast.ModuleState, t ast.TypeID, b ast.Bran
 end 'namingBrand'
 
 // nameOfExtended is nameOfType of a type that members or a conformance are declared of. A number's family, which
-// `extension int` and `extension float` extend, is named by that word, not by the widest range that stands for it.
+// `extension int`, `extension float` and `extension float32` extend, is named by that word, not by the widest range that stands for it.
 function nameOfExtended(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
-	if t == p.builtins.anon64Ty then return ast.Primitive.integer.word()
-	if t == p.builtins.anonFloatTy then return ast.Primitive.floating.word()
-	return nameOfType(p, ms: ms, t: t)
+	return primitiveFamilyName(p, ms: ms, t: t) if isWholeFamily(p, ms: ms, t: t) else nameOfType(p, ms: ms, t: t)
 end 'nameOfExtended'
 
 // A Clash is how the place that joins two types words the refusal of types that do not agree.
@@ -2315,6 +2320,7 @@ function typeIsNominal(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) retur
 		intRange gives false
 		constInt gives false
 		floatRange gives false
+		float32Range gives false
 		constFloat gives false
 		typeParam gives false
 		interfaceTy gives false
@@ -3019,13 +3025,13 @@ end 'resolveTupleTypeRef'
 
 // resolveTypeArg resolves a type argument, a binding of an associated type among them. A bare 'int' or 'float' names no
 // range, and a type argument is no place where it means the full range of its kind, not even on the right side of a
-// typealias; the whole kind is spelled FullRangeInt or FullRangeFloat. A bare 'int' is E2061, and so is a bare 'float' as
-// the argument of a buffer, an Array's or a FixedArray's, whose element a ranged float alias is; any other bare 'float' is E2062.
+// typealias; the whole kind is spelled FullRangeInt, FullRangeFloat or FullRangeFloat32. A bare 'int' is E2061, and so is a bare 'float' or 'float32' as
+// the argument of a buffer, an Array's or a FixedArray's, whose element a ranged float alias is; any other of the two is E2062.
 // An instance written in the arguments is one of its own, whose bounds are refused where it is written, not at the alias.
 function resolveTypeArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, selfTy WithinType, buffer bool, mutates errs diag.ErrorList) returns ast.TypeID
-	if let bare = try bareNumber(ms, tr: tr) 'bare'
-		if bare == ast.Primitive.floating and not buffer 'float'
-			checkFail(c.modID, off: ms.tree().startOf(tr), code: diag.errFloatTypeArgument, msg: diag.bareFloatTypeArgument(), errs: errs)
+	if let bare = try bareNumber(p, ms: ms, tr: tr) 'bare'
+		if not isIntegerFamily(bare) and not buffer 'float'
+			checkFail(c.modID, off: ms.tree().startOf(tr), code: diag.errFloatTypeArgument, msg: diag.bareFloatTypeArgument(bare.word(), fullRange: bare.fullRangeWord()), errs: errs)
 		end 'float' else 'int'
 			checkFail(c.modID, off: ms.tree().startOf(tr), code: diag.errBareTypeArgument, msg: diag.bareTypeArgument(bare.word(), fullRange: bare.fullRangeWord()), errs: errs)
 		end 'int'
@@ -3043,11 +3049,11 @@ function resolveTypeArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 end 'resolveTypeArg'
 
 // bareNumber is the number family whose word a type reference is alone.
-function bareNumber(ms ast.ModuleState, tr ast.NodeID) returns ast.Primitive throws ast.Miss
+function bareNumber(p ast.Project, ms ast.ModuleState, tr ast.NodeID) returns ast.Primitive throws ast.Miss
 	let qualified = ms.tree().listLen(ast.typeRefQualifierRef(ms.tree(), id: tr)) > 0
 	let applied = ms.tree().listLen(ast.typeRefTypeArgsRef(ms.tree(), id: tr)) > 0
 	if ast.typeRefIsTuple(ms.tree(), id: tr) or qualified or applied then throw ast.Miss.notFound
-	let primitive = try ast.primitiveNamed(ast.typeRefName(ms.tree(), id: tr)) otherwise throw ast.Miss.notFound
+	let primitive = try ast.primitiveUnless(ast.typeRefName(ms.tree(), id: tr), declared: ast.hasNodeDecl(p, ms: ms, node: tr as Count)) otherwise throw ast.Miss.notFound
 	if primitive.isNumber() then return primitive
 	throw ast.Miss.notFound
 end 'bareNumber'
@@ -3063,7 +3069,7 @@ function resolveNamedTypeRef(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	end 'foundTpSlot'
 	let qualCount = ms.tree().listLen(ast.typeRefQualifierRef(ms.tree(), id: tr))
 	if qualCount == 0 'unqual'
-		if let primitive = try ast.primitiveNamed(tName) 'primitive'
+		if let primitive = try ast.primitiveUnless(tName, declared: ast.hasNodeDecl(p, ms: ms, node: tr as Count)) 'primitive'
 			return primitiveTypeRef(c, p: p, ms: ms, off: off, primitive: primitive, argCount: argCount, errs: errs)
 		end 'primitive'
 		if tName == "Self" 'slf'
@@ -3094,8 +3100,8 @@ end 'resolveNamedTypeRef'
 function primitiveTypeRef(mutates c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, primitive ast.Primitive, argCount Count, mutates errs diag.ErrorList) returns ast.TypeID
 	if primitive.isNumber() 'number'
 		let isInt = isIntegerFamily(primitive)
-		if c.bareNumbers then return p.builtins.fullRangeIntTy if isInt else p.builtins.fullRangeFloatTy
-		return failWith(diag.siteError(diag.errTypeMismatch, message: diag.bareIntType() if isInt else diag.bareFloatType(), module: c.modID, offset: off), errs: errs)
+		if c.bareNumbers then return fullRangeOf(p, family: primitive)
+		return failWith(diag.siteError(diag.errTypeMismatch, message: diag.bareIntType() if isInt else diag.bareFloatType(primitive.word()), module: c.modID, offset: off), errs: errs)
 	end 'number'
 	if refusesArguments(c, off: off, name: primitive.word(), supplied: argCount, errs: errs) then return ast.failedType
 	let t = primitive.familyIn(p.builtins)
@@ -3103,11 +3109,30 @@ function primitiveTypeRef(mutates c Checker, p ast.Project, ms ast.ModuleState, 
 	return t
 end 'primitiveTypeRef'
 
-// isIntegerFamily is whether the number family is the integers' rather than the floats'.
+// fullRangeOf is the alias of the library's that names the whole range of the number family.
+function fullRangeOf(p ast.Project, family ast.Primitive) returns ast.TypeID
+	return match family 'family'
+		integer gives p.builtins.fullRangeIntTy
+		floating gives p.builtins.fullRangeFloatTy
+		single gives p.builtins.fullRangeFloat32Ty
+		boolean or
+		string or
+		character or
+		cString gives panic("check: '{family.word()}' is no family of ranges")
+	end 'family'
+end 'fullRangeOf'
+
+// isIntegerFamily is whether the number family is the integers' rather than one of the floats'.
 function isIntegerFamily(number ast.Primitive) returns bool
-	if number == ast.Primitive.integer then return true
-	if number == ast.Primitive.floating then return false
-	panic("check: '{number.word()}' is no family of ranges")
+	return match number 'number'
+		integer gives true
+		floating or
+		single gives false
+		boolean or
+		string or
+		character or
+		cString gives panic("check: '{number.word()}' is no family of ranges")
+	end 'number'
 end 'isIntegerFamily'
 
 function resolveBoundTP(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, name String, slot Count, argCount Count, mutates errs diag.ErrorList) returns ast.TypeID

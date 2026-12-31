@@ -1236,6 +1236,29 @@ test 'what else C writes beside a foreign pointer that `success:` ends is to be 
 	try Expect.equal(faultsSaid(file, hints: [succeeding("count", outputs: ["rows"], codes: [0])]), expected: "")
 end 'what else C writes beside a foreign pointer that `success:` ends is to be of a type that holds all of it'
 
+function levelHint() returns safeffigen.FunctionHint
+	return ending("open_db", outputs: ["out", "level"], codes: [0], ender: "close_db")
+end 'levelHint'
+
+// declaresLevel is declarations with level_t, a float32 of the range, in the place of CFloat.
+function declaresLevel(declarations String, range String) returns String
+	return replacedIn(declarations.replace("CFloat", with: "level_t"), old: "foreign type Lib", made: "typealias level_t = float32({range}) implements CFloat\n\nforeign type Lib")
+end 'declaresLevel'
+
+test 'an output that a person declares as a float32 holds all that C writes there where its range is of every float32'
+	let header = "typedef struct db db;\nint open_db(db **out, float *level);\nint close_db(db *d);\n"
+	let whole = linuxFile(header, hints: [levelHint()]).text.clone()
+	for range in ["f32.min to f32.max", "f64.min to f64.max"] 'whole'
+		let held = declaresLevel(whole, range: range)
+		try Expect.equal(faultsSaid(held, hints: [levelHint()]), expected: "")
+		expectCompiles(held, cTarget: cheader.CTarget.x64Linux)
+	end 'whole'
+	for range in ["0.0 to 1.0", "f32.min to 1.0"] 'narrowed'
+		let held = declaresLevel(whole, range: range)
+		try Expect.contains(faultsSaid(held, hints: [levelHint()]), needle: "uncallable open_db")
+	end 'narrowed'
+end 'an output that a person declares as a float32 holds all that C writes there where its range is of every float32'
+
 test 'the outputs come back in the order that the hint lists them, and another order is another hint'
 	let header = "void at(int *x, double *y);\n"
 	for outputs in [["y", "x"], ["2", "1"]] 'spellings'

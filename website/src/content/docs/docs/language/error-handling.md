@@ -400,7 +400,7 @@ end 'failed'
 | `MapError` | `keyNotFound`, `keyAlreadyExists` | `Map.get`, `Map.insert` |
 | `IterationError` | `exhausted`, `atStart` | iterators |
 | `StringError` | `notFound`, `invalidIndex` | `String` search and indexing |
-| `ParseError` | `invalidFormat` | `int.fromString`, `float.fromString`, `bool.fromString` |
+| `ParseError` | `invalidFormat` | `int.fromString`, `float.fromString`, `float32.fromString`, `bool.fromString` |
 | `ArithmeticError` | `divisionByZero`, `overflow`, `negativeShift` | arithmetic, a shift or a narrowing cast that can fail |
 | enum lookups | `noSuchCaseName`, `noSuchRawValue` | `fromName`, `fromRawValue` |
 

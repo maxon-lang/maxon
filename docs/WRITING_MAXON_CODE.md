@@ -122,7 +122,7 @@ function describe(x Count)
 end 'describe'
 ```
 
-### 3. NEVER use bare `int` or `float` as types
+### 3. NEVER use bare `int`, `float` or `float32` as types
 
 All numeric types in type positions (parameters, return types, fields, type arguments) MUST use a typealias with range
 constraints (E3005, E2061, E2062). A byte is an `int` alias whose range fits in 8 bits.
@@ -144,7 +144,7 @@ end 'add'
 
 The aliases the compiler and the library declare: `ExitCode`, `Count`, `ElementIndex`, `HashValue`, `Codepoint`, `Byte`,
 `ByteArray`, `ByteCount`, `FileSize`, `Timestamp` (a record of seconds and nanoseconds, not a number), `NetworkPort`,
-`FullRangeInt` and `FullRangeFloat`. `Count` is what a collection's `count()` returns and `ElementIndex` is what its `get`
+`FullRangeInt`, `FullRangeFloat` and `FullRangeFloat32`. `Count` is what a collection's `count()` returns and `ElementIndex` is what its `get`
 takes (a `Count` goes where an `ElementIndex` is taken). For per-domain quantities (tallies, byte offsets, math values), declare a typealias local to your file
 with a name that describes the *purpose* (`Score`, `BytePos`, `Coord`).
 
@@ -539,6 +539,9 @@ end 'shift'
 - A name is declared once per module (E3061 for two typealiases, E3006 otherwise): a `type`, `enum`, `union`, `interface`, `typealias`, top-level `let` and `function` share one namespace, and a method name is declared once per type. Maxon has no overloading.
 - A cast of a cast (`x as A as B`) is **E2079**: cast directly to `B`.
 - A float never becomes an integer by `as` (E3009): use `trunc`, `round`, `floor` or `ceil`.
+- `float32(low to high)` is single precision, four bytes; `float(...)` is 64-bit whatever its range. The two never mix
+  without `as` (E3005). The range keeps the float32 values between its ends, so `float32(0.0 to 0.1)` refuses the
+  literal `0.1`, which rounds up: the message names the end to write instead.
 - The initializer of a module-level `let` or `static let` calls nothing but a literal factory (E3220):
   [Constant Data](LANGUAGE_REFERENCE.md#constant-data).
 
@@ -1367,7 +1370,7 @@ end 'main'
 
 ### Compiler Intrinsics
 
-`abs`, `sqrt`, `floor`, `ceil` and `round` (ties to even) take a float and return a float. `trunc` gives a `FullRangeInt` for a float.
+`abs`, `sqrt`, `floor`, `ceil` and `round` (ties to even) take a float and return a float of its precision. `trunc` gives a `FullRangeInt` for a float.
 Use `try trunc(x) otherwise return 0` unless the constant or declared float range proves the result fits.
 A comparison does not narrow a float. NaN and infinities overflow. In `try trunc(x) as Count otherwise 0` one
 handler covers both operations. An integer argument keeps its type and value.
@@ -1403,7 +1406,8 @@ sleeps the current green thread.
 
 ### Math Library (`Math.*`)
 
-All accept and return `FullRangeFloat`:
+The functions accept and return `FullRangeFloat`. Give a float32 to one as `x as FullRangeFloat` and convert the result
+back; `Math.float32BitsOf` and `Math.float32FromBits` alone are of float32 (a float32's 32 bits and back):
 
 ```maxon
 function main() returns ExitCode
@@ -1458,7 +1462,7 @@ end 'main'
 
 A literal is range-checked at compile time (`256 as Octet` is E3005). Widening needs no check; narrowing fails with
 `overflow` where the value may be outside the range, so it needs `try`. A float to an integer is E3009: use `trunc`, `round`,
-`floor` or `ceil`. A bare `int` or `float` cast target is E3005, and a cast whose operand is a cast is E2079. A cast to a
+`floor` or `ceil`. A bare `int`, `float` or `float32` cast target is E3005, and a cast whose operand is a cast is E2079. A cast to a
 type that is not a number is the value itself, moved or borrowed as the operand is.
 
 ---

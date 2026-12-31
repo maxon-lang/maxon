@@ -1,0 +1,355 @@
+// The floats of the language as the generators compute them, by the rules of IEEE 754 and with no float: a number is an exact
+// fraction (exactreal.maxon), and an operation rounds its exact result once, to the nearest number of the format, the one of an even
+// pattern of two as near. The nearest is found by comparing patterns with the fraction, since the numbers of a format ascend with
+// their patterns from 0 to the infinity, so nothing here takes an exponent, a subnormal or the largest number apart. It shares no
+// code and no method with the compiler, whose evaluator, folds, runtime and library have the two precisions from one arithmetic of
+// their own.
+
+// RealFormat is a binary format of IEEE 754. A pattern is the bits of a float of it, those of binary32 in the low half of a word, and
+// a magnitude a pattern with no sign.
+//
+// Its raw value is the word of the language's type.
+export enum RealFormat
+	binary32 = "float32"
+	binary64 = "float"
+
+	// fractionBits is how many bits of a pattern stand below its exponent.
+	function fractionBits() returns Count
+		return match self 'format'
+			binary32 gives 23
+			binary64 gives 52
+		end 'format'
+	end 'fractionBits'
+
+	// unitPlaces is the places of the unit, 2 raised to the negative of it: the least number above 0, of which each finite one is a
+	// multiple. The least exponent, whose field is 1, is 1 less the bias, and the unit fractionBits below it.
+	function unitPlaces() returns Count
+		return wrapAdd(self.bias(), b: table.predecessor(self.fractionBits()))
+	end 'unitPlaces'
+
+	// bias is the field of the exponent 0: half of the greatest field, rounded down.
+	function bias() returns Count
+		return self.infinity() shr table.successor(self.fractionBits())
+	end 'bias'
+
+	function signBit() returns Count
+		return match self 'format'
+			binary32 gives powerOfTwo(31)
+			binary64 gives powerOfTwo(63)
+		end 'format'
+	end 'signBit'
+
+	// infinity has each bit of the exponent and none of the fraction.
+	function infinity() returns Count
+		return try self.signBit() - powerOfTwo(self.fractionBits()) otherwise panic("fuzz: a fraction wider than a float")
+	end 'infinity'
+
+	// noNumber stands for every NaN: no program can tell two apart by its text or a comparison.
+	function noNumber() returns Count
+		return self.infinity() or powerOfTwo(table.predecessor(self.fractionBits()))
+	end 'noNumber'
+
+	function magnitude(pattern Count) returns Count
+		return pattern and table.predecessor(self.signBit())
+	end 'magnitude'
+
+	function isNoNumber(pattern Count) returns bool
+		return self.magnitude(pattern) > self.infinity()
+	end 'isNoNumber'
+
+	function isInfinite(pattern Count) returns bool
+		return self.magnitude(pattern) == self.infinity()
+	end 'isInfinite'
+
+	function isFinite(pattern Count) returns bool
+		return self.magnitude(pattern) < self.infinity()
+	end 'isFinite'
+
+	function isZero(pattern Count) returns bool
+		return self.magnitude(pattern) == 0
+	end 'isZero'
+
+	function isNegative(pattern Count) returns bool
+		return (pattern and self.signBit()) != 0
+	end 'isNegative'
+
+	function signed(negative bool, magnitude Count) returns Count
+		return self.signBit() or magnitude if negative else magnitude
+	end 'signed'
+
+	// units is how many units the magnitude is. The infinity's is the power of two after the largest number, which lies halfway to it
+	// where a result begins to round to the infinity.
+	function units(magnitude Count) returns ExactNatural
+		let leading = powerOfTwo(self.fractionBits())
+		let exponent = magnitude shr self.fractionBits()
+		let fraction = magnitude and table.predecessor(leading)
+		if exponent == 0 then return ExactNatural.of(fraction)
+		return ExactNatural.of(leading or fraction).doubled(table.predecessor(exponent))
+	end 'units'
+
+	// real is the number of a pattern, for a comparison an infinity's too.
+	function real(pattern Count) returns ExactReal
+		if self.isNoNumber(pattern) then panic("fuzz: a pattern with no number")
+		return ExactReal.make(self.isNegative(pattern), over: self.units(self.magnitude(pattern)), under: ExactNatural.of(1).doubled(self.unitPlaces()))
+	end 'real'
+
+	// greatestAtMost is the greatest finite magnitude whose units raised to power, times under, are at most bound.
+	function greatestAtMost(bound ExactNatural, under ExactNatural, power Count) returns Count
+		var found = 0 as Count
+		var at = wordBits
+		while at > 0 'bits'
+			at = table.predecessor(at)
+			let tried = found or powerOfTwo(at)
+			if tried >= self.infinity() then continue 'bits'
+			if not bound.isBelow(raised(self.units(tried), power: power).times(under)) then found = tried
+		end 'bits'
+		return found
+	end 'greatestAtMost'
+
+	// nearestRoot is the magnitude nearest the root of the magnitude of a real, which is itself where power is 1.
+	function nearestRoot(real ExactReal, power Count) returns Count
+		let bound = real.over.times(raised(ExactNatural.of(1).doubled(self.unitPlaces()), power: power))
+		let below = self.greatestAtMost(bound, under: real.under, power: power)
+		let above = table.successor(below)
+		// The point halfway is half of the sum of the two, so the sum is compared with twice the number.
+		let sum = raised(self.units(below).plus(self.units(above)), power: power).times(real.under)
+		let twice = bound.doubled(power)
+		if twice.isBelow(sum) then return below
+		if sum.isBelow(twice) then return above
+		return below if (below and 1) == 0 else above
+	end 'nearestRoot'
+
+	// nearest is the float that a real rounds to, which keeps its sign where that is 0.
+	function nearest(real ExactReal) returns Count
+		return self.signed(real.negative, magnitude: self.nearestRoot(real, power: 1))
+	end 'nearest'
+
+	function opposite(a Count) returns Count
+		return self.signed(not self.isNegative(a), magnitude: self.magnitude(a))
+	end 'opposite'
+
+	function sum(a Count, b Count) returns Count
+		if self.isNoNumber(a) or self.isNoNumber(b) then return self.noNumber()
+		if self.isInfinite(a) then return self.noNumber() if self.isInfinite(b) and a != b else a
+		if self.isInfinite(b) then return b
+		return self.nearest(self.real(a).plus(self.real(b)))
+	end 'sum'
+
+	function difference(a Count, b Count) returns Count
+		return self.sum(a, b: self.opposite(b))
+	end 'difference'
+
+	function product(a Count, b Count) returns Count
+		if self.isNoNumber(a) or self.isNoNumber(b) then return self.noNumber()
+		if self.isFinite(a) and self.isFinite(b) then return self.nearest(self.real(a).times(self.real(b)))
+		if self.isZero(a) or self.isZero(b) then return self.noNumber()
+		return self.signed(self.isNegative(a) != self.isNegative(b), magnitude: self.infinity())
+	end 'product'
+
+	function quotient(a Count, b Count) returns Count
+		let negative = self.isNegative(a) != self.isNegative(b)
+		if self.isNoNumber(a) or self.isNoNumber(b) then return self.noNumber()
+		if self.isInfinite(a) then return self.noNumber() if self.isInfinite(b) else self.signed(negative, magnitude: self.infinity())
+		if self.isInfinite(b) then return self.signed(negative, magnitude: 0)
+		if self.isZero(b) then return self.noNumber() if self.isZero(a) else self.signed(negative, magnitude: self.infinity())
+		return self.nearest(self.real(a).dividedBy(self.real(b)))
+	end 'quotient'
+
+	function root(a Count) returns Count
+		if self.isZero(a) or a == self.infinity() then return a
+		if self.isNoNumber(a) or self.isNegative(a) then return self.noNumber()
+		return self.nearestRoot(self.real(a), power: 2)
+	end 'root'
+
+	function stepped(a Count, step WholeStep) returns Count
+		if self.isNoNumber(a) then return self.noNumber()
+		if self.isInfinite(a) then return a
+		return self.nearest(self.real(a).stepped(step))
+	end 'stepped'
+
+	// isBelow orders two patterns that each have a number or an infinity.
+	function isBelow(a Count, b Count) returns bool
+		return self.real(a).isBelow(self.real(b))
+	end 'isBelow'
+
+	// compared is what a comparison gives: != alone holds where one operand is no number.
+	function compared(relation SideComparison, a Count, b Count) returns bool
+		if self.isNoNumber(a) or self.isNoNumber(b) then return relation == SideComparison.unequal
+		return match relation 'relation'
+			less gives self.isBelow(a, b: b)
+			lessOrEqual gives not self.isBelow(b, b: a)
+			greater gives self.isBelow(b, b: a)
+			greaterOrEqual gives not self.isBelow(a, b: b)
+			equal gives not self.isBelow(a, b: b) and not self.isBelow(b, b: a)
+			unequal gives self.isBelow(a, b: b) or self.isBelow(b, b: a)
+		end 'relation'
+	end 'compared'
+
+	// converted is a float of this format as one of the other: a wider one holds it, and a narrower one rounds it.
+	function converted(a Count, to RealFormat) returns Count
+		if self.isNoNumber(a) then return to.noNumber()
+		if self.isInfinite(a) then return to.signed(self.isNegative(a), magnitude: to.infinity())
+		return to.nearest(self.real(a))
+	end 'converted'
+
+	function ofInteger(value ExactInteger) returns Count
+		return self.nearest(ExactReal.whole(value))
+	end 'ofInteger'
+
+	function ofLiteral(text String) returns Count
+		return self.nearest(ExactReal.written(text))
+	end 'ofLiteral'
+
+	// toInteger is the whole part, which lowest and highest have to hold.
+	function toInteger(a Count, lowest ExactInteger, highest ExactInteger) returns ExactInteger throws IntegerFault
+		if not self.isFinite(a) then throw IntegerFault.overflow
+		let whole = self.real(a).stepped(WholeStep.towardZero)
+		let value = ExactInteger.make(whole.negative, past: false, low: try whole.over.word())
+		if value.isBelow(lowest) or highest.isBelow(value) then throw IntegerFault.overflow
+		return value
+	end 'toInteger'
+
+	// holds is whether a range that is not the whole format's has the value: its numbers lie from its lowest to its highest end as
+	// they are written, and it has no infinity.
+	function holds(a Count, lowest ExactReal, highest ExactReal) returns bool
+		if not self.isFinite(a) then return false
+		let value = self.real(a)
+		return not value.isBelow(lowest) and not highest.isBelow(value)
+	end 'holds'
+
+	// lastAtMost is the greatest finite float at or below a number, and firstAtLeast the least at or above it. One is of the other
+	// side of 0 or a zero where the number lies between 0 and the first float.
+	function lastAtMost(real ExactReal) returns Count
+		return self.opposite(self.firstAtLeast(real.opposite())) if real.negative else self.greatestWithin(real)
+	end 'lastAtMost'
+
+	function firstAtLeast(real ExactReal) returns Count
+		if real.negative then return self.opposite(self.greatestWithin(real))
+		let below = self.greatestWithin(real)
+		if not self.real(below).isBelow(real) then return below
+		if table.successor(below) == self.infinity() then panic("fuzz: an end of a range past the largest float")
+		return table.successor(below)
+	end 'firstAtLeast'
+
+	// greatestWithin is the greatest finite magnitude at or below that of a number.
+	function greatestWithin(real ExactReal) returns Count
+		return self.greatestAtMost(real.over.doubled(self.unitPlaces()), under: real.under, power: 1)
+	end 'greatestWithin'
+
+	// readsBack is whether a text of the language is that of the float: its number rounds to it.
+	function readsBack(text String, a Count) returns bool
+		if text == noNumberText then return self.isNoNumber(a)
+		let negative = text.startsWith("-")
+		if text.endsWith(infinityText) then return a == self.signed(negative, magnitude: self.infinity())
+		return not self.isNoNumber(a) and self.ofLiteral(text) == a
+	end 'readsBack'
+
+	// isShortest is whether a text reads back as the float and none of fewer digits does.
+	function isShortest(text String, a Count) returns bool
+		if not self.readsBack(text, a: a) then return false
+		if not self.isFinite(a) or self.isZero(a) then return true
+		return significantDigits(text) == significantDigits(self.shortestText(a))
+	end 'isShortest'
+
+	// shortestText is the text that a program prints of the float: of the decimals of the fewest digits that read back as it the
+	// nearest, and of two as near the one whose last digit is even. The coarsest grid of a power of ten that has such a decimal has it
+	// next to the float.
+	function shortestText(a Count) returns String
+		if self.isNoNumber(a) then return noNumberText.clone()
+		let sign = "-" if self.isNegative(a) else ""
+		if self.isInfinite(a) then return "{sign}{infinityText}"
+		if self.isZero(a) then return "{sign}0.0"
+		let real = self.real(a).magnitude()
+		var places = coarsestPlaces(real)
+		while true 'grids'
+			if let digits = try self.nearestReading(real, places: places) 'found'
+				return "{sign}{gridText(digits, places: places)}"
+			end 'found'
+			places = nextPlaces(places)
+		end 'grids'
+	end 'shortestText'
+
+	// nearestReading is the count of 10^-places nearest a real above 0 that reads back as the same float, where one does.
+	function nearestReading(real ExactReal, places DecimalPlaces) returns ExactNatural throws Miss
+		let scale = ExactReal.decimal(ExactNatural.of(1), places: places)
+		let scaled = real.dividedBy(scale)
+		let (below, rest) = scaled.over.over(scaled.under)
+		let above = below.plus(ExactNatural.of(1))
+		let wanted = self.nearest(real)
+		let belowReads = self.nearest(ExactReal.decimal(below.clone(), places: places)) == wanted
+		let aboveReads = self.nearest(ExactReal.decimal(above.clone(), places: places)) == wanted
+		if not belowReads and not aboveReads then throw Miss.notFound
+		if belowReads and aboveReads then return above if isPastHalf(below, rest: rest, under: scaled.under) else below
+		return below if belowReads else above
+	end 'nearestReading'
+
+	// fixedText is the text of a finite float with places decimals, as `{x:.2}` prints it: rounded to the nearest, the even one of two as near.
+	function fixedText(a Count, places Count) returns String
+		if not self.isFinite(a) then return self.shortestText(a)
+		let scaled = self.real(a).magnitude().times(ExactReal.make(false, over: ExactNatural.power(decimalBase, exponent: places), under: ExactNatural.of(1)))
+		var text = scaled.stepped(WholeStep.nearest).over.digits()
+		while text.byteLength() <= places 'zeros'
+			text = "0{text}"
+		end 'zeros'
+		let point = text.byteLength() - places
+		let fraction = "" if places == 0 else ".{text.sliceBytes(point, endPos: text.byteLength())}"
+		return "{"-" if self.isNegative(a) else ""}{text.sliceBytes(0, endPos: point)}{fraction}"
+	end 'fixedText'
+
+	// halfwayText is the exact decimal of the point halfway from a magnitude to the next, as a literal, or of one by the side of it,
+	// which nothing but its last digit tells from it. After the largest number that point is where a literal goes past the format.
+	function halfwayText(magnitude Count, side HalfwaySide) returns String
+		let places = table.successor(self.unitPlaces())
+		let units = self.units(magnitude).plus(self.units(table.successor(magnitude)))
+		let digits = units.times(ExactNatural.power(5, exponent: places))
+		let finer = digits.times(ExactNatural.of(decimalBase))
+		return match side 'side'
+			on gives pointedText(digits, places: places)
+			above gives pointedText(finer.plus(ExactNatural.of(1)), places: table.successor(places))
+			below gives pointedText(finer.less(ExactNatural.of(1)), places: table.successor(places))
+		end 'side'
+	end 'halfwayText'
+end 'RealFormat'
+
+// HalfwaySide is where a decimal lies from a point halfway between two floats.
+enum HalfwaySide
+	below
+	on
+	above
+end 'HalfwaySide'
+
+// noNumberText and infinityText are what a program prints of a NaN, and of an infinity after its sign.
+let noNumberText = "nan"
+
+let infinityText = "inf"
+
+function raised(value ExactNatural, power Count) returns ExactNatural
+	return value.clone() if power == 1 else value.times(value)
+end 'raised'
+
+// coarsestPlaces is the places of a grid of powers of ten whose step is above a real that is above 0, and at most a hundred times it.
+function coarsestPlaces(real ExactReal) returns DecimalPlaces
+	let (whole, _) = real.over.over(real.under)
+	if not whole.isZero() then return -decimalPlaces(whole.digits().byteLength())
+	let (inverse, _) = real.under.over(real.over)
+	return decimalPlaces(table.predecessor(inverse.digits().byteLength()))
+end 'coarsestPlaces'
+
+// gridText is digits / 10^places as a program prints it.
+function gridText(digits ExactNatural, places DecimalPlaces) returns String
+	if places <= 0 then return pointedText(digits.times(ExactNatural.power(decimalBase, exponent: (-places) as Count)), places: 0)
+	return pointedText(digits, places: places as Count)
+end 'gridText'
+
+function significantDigits(text String) returns Count
+	var seen = 0 as Count
+	var counted = 0 as Count
+	for at in 0 upto text.byteLength() 'bytes'
+		let byte = text.byteAt(at)
+		if byte == 'e' or byte == 'E' then break
+		if byte < '0' or byte > '9' then continue 'bytes'
+		if byte != '0' or seen > 0 then seen = table.successor(seen)
+		if byte != '0' then counted = seen
+	end 'bytes'
+	return counted
+end 'significantDigits'

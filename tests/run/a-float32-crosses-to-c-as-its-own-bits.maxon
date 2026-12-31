@@ -1,0 +1,250 @@
+// A range of float32 that implements CFloat, itself or through another range, crosses to C as the 32 bits that it is, with no conversion:
+// as an argument, a result, a number that C changes, a field between two others, one of a fixed array, an element of an array, a
+// record that C returns, and as what C gives a function of the program and gets from it. What C gives is held to the range, a NaN and
+// the infinities too, but for the range of every float32, which keeps the bits of any. A range of floats beside it converts as it does alone.
+// with: foreigners
+// with: dlls
+// with: callbackcode
+// with: sharedobjects
+// with: library_code
+// with: recorded_c
+// with: callinglibraries
+// with: recorded_library
+// with: dylibs
+// with: arm64_callees
+// with: library_search
+// unsupported-targets: wasm32-wasi
+// native-only: foreignLibrary
+
+#if os(Windows)
+	let libraries = ["ucrtbase.dll"]
+#else
+	#if os(macOS)
+		let libraries = ["/usr/lib/libSystem.B.dylib"]
+	#else
+		let libraries = ["libm.so.6", "libc.so.6"]
+	#endif
+#endif
+
+let passing = "mx-passing.dll"
+
+typealias Sample = float32(f32.min to f32.max) implements CFloat
+
+typealias Unit = float32(0.0 to 1.0) implements CFloat
+
+typealias Half = float32(0.0 to 0.5) implements Unit
+
+typealias Bits = Array with CUint32
+
+typealias Samples = Array with Sample
+
+typealias Units = Array with Unit
+
+typealias SamplePair = FixedArray with 2 Sample
+
+type Inner
+	export var tag as CInt8
+	export var one as Sample
+	export var beside as CInt16
+	export var pair as SamplePair
+	export var last as Unit
+
+	static function make(one Sample) returns Self
+		return Self{tag: -7, one: one, beside: -300, pair: SamplePair from [one, 0.25], last: 0.7}
+	end 'make'
+
+	function shown() returns String
+		var text = "{tag} {one} {beside}"
+		for x in pair 'pair'
+			text = "{text} [{x}]"
+		end 'pair'
+		return "{text} {last}"
+	end 'shown'
+end 'Inner'
+
+// Parts is C's `float _Complex` as C lays it out.
+type Parts
+	export var real as Sample
+	export var imaginary as Sample
+
+	static function of(real Sample, imaginary Sample) returns Self
+		return Self{real: real, imaginary: imaginary}
+	end 'of'
+end 'Parts'
+
+type Returned
+	export var first as Sample
+	export var second as Unit
+end 'Returned'
+
+foreign type Numbers has library libraries
+	foreign function powf(x Sample, y CFloat) returns Sample
+	foreign function fmaf(x Half, y Unit, z Sample) returns Unit
+	foreign function memcpy(mutates to Bits, from Samples, bytes CSize)
+	#if os(Windows)
+		foreign function _FCbuild(re Sample, im Sample) returns Returned
+	#else
+		// The projection of a complex number whose parts are finite is that number.
+		foreign function cprojf(consumes z Parts) returns Returned
+	#endif
+end 'Numbers'
+
+foreign type FromBits has library libraries
+	foreign function memcpy(mutates to Samples, from Bits, bytes CSize)
+end 'FromBits'
+
+foreign type OneFromBits has library libraries
+	foreign function memcpy(mutates to Half, from Bits, bytes CSize)
+end 'OneFromBits'
+
+foreign type UnitsFromBits has library libraries
+	foreign function memcpy(mutates to Units, from Bits, bytes CSize)
+end 'UnitsFromBits'
+
+foreign type Records has library libraries
+	foreign function memcpy(mutates to Bits, from Inner, bytes CSize)
+end 'Records'
+
+foreign type RecordFromBits has library libraries
+	foreign function memcpy(mutates to Inner, from Bits, bytes CSize)
+end 'RecordFromBits'
+
+typealias OfSingles = function(mutates Singles, Sample, CFloat, Unit) returns Sample
+
+foreign type Singles has library passing
+	foreign function which_copy(f OfSingles, a Sample, b CFloat, c Unit) returns Sample
+end 'Singles'
+
+function ofSingles(mutates _ Singles, a Sample, b CFloat, c Unit) returns Sample
+	print("[{a} {b} {c}]")
+	return a + (c as Sample)
+end 'ofSingles'
+
+function hexes(bits Bits) returns String
+	var text = ""
+	for b in bits 'bits'
+		text = "{text} {b:08x}"
+	end 'bits'
+	return text
+end 'hexes'
+
+function listed(values Array with T) uses T returns String where T implements Stringable
+	var text = ""
+	for value in values 'values'
+		text = "{text}[{value}]"
+	end 'values'
+	return text
+end 'listed'
+
+function pastUnit(mutates c Numbers) returns String
+	let given = try c.fmaf(0.5, y: 1.0, z: 0.7) otherwise (e) 'past'
+		return callText(e)
+	end 'past'
+	return "{given}"
+end 'pastUnit'
+
+function numbers()
+	var c = try Numbers.open() otherwise panic("a worker did not start")
+	for x in [0.1, -0.0, 3.4028235e38, 1.0e-45, 0.30000001] as Samples 'each'
+		print("{try c.powf(x, y: 1.0) otherwise 9.0} ")
+	end 'each'
+	print("{try c.powf(-1.0, y: 0.5) otherwise 9.0} {try c.powf(10.0, y: 39.0) otherwise 9.0}\n")
+	print("{try c.fmaf(0.1, y: 0.7, z: 0.3) otherwise 0.0} {try c.powf(1.5, y: 2.0) otherwise 9.0} ")
+	print(pastUnit(c))
+	var bits = [0, 0, 0, 0, 0, 7] as Bits
+	try c.memcpy(bits, from: [0.1, -0.0, 3.4028235e38, 1.0e-45, 0.30000001], bytes: 20) otherwise panic("copied")
+	print("{hexes(bits)}\n")
+	#if os(Windows)
+		let given = try c._FCbuild(0.1, im: 0.7) otherwise panic("built")
+	#else
+		let given = try c.cprojf(Parts.of(0.1, imaginary: 0.7)) otherwise panic("built")
+	#endif
+	print("{given.first} {given.second}\n")
+	c.close()
+end 'numbers'
+
+function fromBits()
+	var c = try FromBits.open() otherwise panic("a worker did not start")
+	var to = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0] as Samples
+	// The last is a NaN that signals, which a conversion would quiet.
+	try c.memcpy(to, from: [0x3DCCCCCD, 0x80000000, 0x7F7FFFFF, 0x00000001, 0x3E99999A, 0x7F800000, 0x7FA00001], bytes: 28) otherwise panic("copied")
+	c.close()
+	var back = [0, 0, 0, 0, 0, 0, 0] as Bits
+	var n = try Numbers.open() otherwise panic("a worker did not start")
+	try n.memcpy(back, from: to, bytes: 28) otherwise panic("copied")
+	n.close()
+	print("{listed(to)}{hexes(back)}\n")
+end 'fromBits'
+
+function one(mutates c OneFromBits, bits CUint32) returns String
+	var to = 0.25 as Half
+	try c.memcpy(to, from: [bits], bytes: 4) otherwise (e) 'failed'
+		return "{callText(e)} and {to}"
+	end 'failed'
+	return "{to}"
+end 'one'
+
+function ones()
+	var c = try OneFromBits.open() otherwise panic("a worker did not start")
+	for bits in [0x3DCCCCCD, 0x3F000000, 0x3F000001, 0x80000000, 0x80000001, 0x7FC00000, 0x7F800000, 0xFF800000] as Bits 'each'
+		print("{one(c, bits: bits)}; ")
+	end 'each'
+	c.close()
+	var units = [0.5, 0.25, 0.75] as Units
+	var u = try UnitsFromBits.open() otherwise panic("a worker did not start")
+	try u.memcpy(units, from: [0x3F333333, 0x3F800001, 0x3DCCCCCD], bytes: 12) otherwise 'refused'
+		print("refused ")
+	end 'refused'
+	print("{listed(units)}")
+	try u.memcpy(units, from: [0x3F333333, 0x3F800000, 0x3DCCCCCD], bytes: 8) otherwise 'refused'
+		print("refused ")
+	end 'refused'
+	print("{listed(units)}\n")
+	u.close()
+end 'ones'
+
+function records()
+	var c = try Records.open() otherwise panic("a worker did not start")
+	var bits = [0, 0, 0, 0, 0, 0] as Bits
+	try c.memcpy(bits, from: Inner.make(0.1), bytes: 24) otherwise panic("copied")
+	c.close()
+	print("{(try bits.get(0) otherwise 0) and 0xFF:x} {(try bits.get(2) otherwise 0) and 0xFFFF:x}")
+	for at in [1, 3, 4, 5] 'floats'
+		print(" {try bits.get(at) otherwise 0:08x}")
+	end 'floats'
+	var f = try RecordFromBits.open() otherwise panic("a worker did not start")
+	var inner = Inner.make(1.5)
+	try f.memcpy(inner, from: [5, 0x3DCCCCCD, 6, 1, 0x7F7FFFFF, 0x3F800000], bytes: 24) otherwise panic("copied")
+	print(" {inner.shown()}")
+	try f.memcpy(inner, from: [8, 0x3F800000, 9, 1, 1, 0x3F800001], bytes: 24) otherwise (e) 'failed'
+		print(" {callText(e)}")
+	end 'failed'
+	print(" {inner.shown()}\n")
+	f.close()
+end 'records'
+
+function called()
+	let top = libraryPlaced(passing, image: libraryCalling(CallingC.passes))
+	var c = try Singles.open() otherwise panic("a worker did not start")
+	print(" gives {try c.which_copy(ofSingles, a: 0.1, b: 0.1, c: 0.7) otherwise 9.0}\n")
+	c.close()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+end 'called'
+
+function main() returns ExitCode
+	numbers()
+	fromBits()
+	ones()
+	records()
+	called()
+	return 0
+end 'main'
+
+//> 0.1 -0.0 340282350000000000000000000000000000000.0 0.000000000000000000000000000000000000000000001 0.3 nan inf
+//> 0.37 2.25 outOfRange(fmaf) 3dcccccd 80000000 7f7fffff 00000001 3e99999a 00000007
+//> 0.1 0.7
+//> [0.1][-0.0][340282350000000000000000000000000000000.0][0.000000000000000000000000000000000000000000001][0.3][inf][nan] 3dcccccd 80000000 7f7fffff 00000001 3e99999a 7f800000 7fa00001
+//> 0.1; 0.5; outOfRange(memcpy) and 0.25; -0.0; outOfRange(memcpy) and 0.25; outOfRange(memcpy) and 0.25; outOfRange(memcpy) and 0.25; outOfRange(memcpy) and 0.25; refused [0.5][0.25][0.75][0.7][1.0][0.75]
+//> f9 fed4 3dcccccd 3dcccccd 3e800000 3f333333 5 0.1 6 [0.000000000000000000000000000000000000000000001] [340282350000000000000000000000000000000.0] 1.0 outOfRange(memcpy) 5 0.1 6 [0.000000000000000000000000000000000000000000001] [340282350000000000000000000000000000000.0] 1.0
+//> [0.1 0.10000000149011612 0.7] gives 0.8
+//> left behind: 0

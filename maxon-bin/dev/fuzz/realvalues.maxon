@@ -1,0 +1,232 @@
+// The floats that the programs of reals.maxon calculate with, and how they are written there. They lie where an error of a float
+// shows: at the ends of a format, among its subnormals, beside the powers of two, where its fractions end, at and beside the points
+// halfway between two of them, and at what is no number. A literal's float is reckoned from its text (RealFormat.ofLiteral), never
+// taken from what it was made of.
+
+// RealClass is where a drawn float lies.
+enum RealClass
+	// 0, the least and the greatest of the subnormals and of the others, and the neighbours of 1
+	edge
+	subnormal
+	// at or beside a power of two from which on the format has no fractions, or not every whole number
+	whole
+	// near 1, with any fraction
+	near
+	any
+	// of a few decimal digits
+	decimal
+	infinite
+	noNumber
+end 'RealClass'
+
+typealias RealClasses = Array with RealClass
+
+// RealSpelling is how a finite float is written.
+enum RealSpelling
+	shortest
+	// with an exponent
+	scaled
+	// by the shortest text of the double that it is
+	widened
+	halfwayBelow
+	halfwayOn
+	halfwayAbove
+end 'RealSpelling'
+
+typealias RealSpellings = Array with RealSpelling
+
+let realSpellingPercent = 45 as Count
+
+let realNegativePercent = 35 as Count
+
+// RealGiven is an expression of the program and the float that it is.
+type RealGiven
+	var text as String
+	var pattern as Count
+
+	static function make(consumes text String, pattern Count) returns Self
+		return Self{text: text, pattern: pattern}
+	end 'make'
+end 'RealGiven'
+
+typealias RealGivens = Array with RealGiven
+
+extension RealFormat
+	// fullName is the alias of every float of the format, which is named by the word with a capital.
+	function fullName() returns String
+		return "FullRangeF{self.rawValue.sliceBytes(1, endPos: self.rawValue.byteLength())}"
+	end 'fullName'
+
+	// greatest is the greatest finite float.
+	function greatest() returns Count
+		return table.predecessor(self.infinity())
+	end 'greatest'
+
+	// bitsOf is the expression of the bits of a float, and fromBits that of the float of them.
+	function bitsOf(float String) returns String
+		return "Math.{self.nameOf("float32BitsOf", double: "bitsOf")}({float})"
+	end 'bitsOf'
+
+	function fromBits(bits String) returns String
+		return "Math.{self.nameOf("float32FromBits", double: "fromBits")}({bits})"
+	end 'fromBits'
+
+	function nameOf(single String, double String) returns String
+		return single.clone() if self == RealFormat.binary32 else double.clone()
+	end 'nameOf'
+
+	// bitsText is what a program prints of the bits of a float: those of a double are a signed integer.
+	function bitsText(pattern Count) returns String
+		if self == RealFormat.binary32 or not self.isNegative(pattern) then return "{pattern}"
+		return ExactInteger.below(table.successor(u64.max - pattern)).bare()
+	end 'bitsText'
+
+	function leastNormal() returns Count
+		return powerOfTwo(self.fractionBits())
+	end 'leastNormal'
+
+	// powerPattern is 2 raised to exponent, which is not below 0.
+	function powerPattern(exponent Count) returns Count
+		return wrapAdd(self.ofInteger(ExactInteger.counted(1)), b: fieldStep(self, count: exponent))
+	end 'powerPattern'
+end 'RealFormat'
+
+// fieldStep is count steps of the exponent of a pattern, few enough to stay below the infinity.
+function fieldStep(format RealFormat, count Count) returns Count
+	return try count * powerOfTwo(format.fractionBits()) otherwise panic("fuzz: an exponent past a format")
+end 'fieldStep'
+
+// nudged is value or one of the two patterns beside it.
+function nudged(mutates rng Rand, value Count) returns Count
+	return match rng.pick(3) 'side'
+		0 gives value
+		1 gives table.successor(value)
+		default gives table.predecessor(value) if value > 0 else value
+	end 'side'
+end 'nudged'
+
+// drawnMagnitude is a finite float with no sign, of a class that has one.
+function drawnMagnitude(mutates rng Rand, format RealFormat, of RealClass) returns Count
+	return match of 'class'
+		edge gives edgeMagnitude(rng, format: format)
+		subnormal gives rng.uint64() and table.predecessor(format.leastNormal())
+		whole gives wholeMagnitude(rng, format: format)
+		near gives format.powerPattern(rng.pick(10)) or (rng.uint64() and table.predecessor(format.leastNormal()))
+		any gives anyMagnitude(rng, format: format)
+		decimal gives format.ofLiteral("{rng.pick(1000)}.{rng.pick(100)}")
+		infinite panic("fuzz: an infinity has no literal")
+		noNumber panic("fuzz: a NaN has no literal")
+	end 'class'
+end 'drawnMagnitude'
+
+function edgeMagnitude(mutates rng Rand, format RealFormat) returns Count
+	let one = nudged(rng, value: format.powerPattern(0))
+	let normal = format.leastNormal()
+	return chosen(rng, from: [0, 1, 2, table.predecessor(normal), normal, table.successor(normal), format.greatest(), table.predecessor(format.greatest()), one] as project.CountList)
+end 'edgeMagnitude'
+
+function wholeMagnitude(mutates rng Rand, format RealFormat) returns Count
+	let places = format.fractionBits()
+	let exponent = chosen(rng, from: [1, table.predecessor(places), places, table.successor(places), 31, 32, 62, 63, 64] as project.CountList)
+	return nudged(rng, value: format.powerPattern(exponent))
+end 'wholeMagnitude'
+
+function anyMagnitude(mutates rng Rand, format RealFormat) returns Count
+	let drawn = rng.uint64() and table.predecessor(format.signBit())
+	return drawn if drawn < format.infinity() else format.greatest()
+end 'anyMagnitude'
+
+// scaledText is a decimal with a point as digits and an exponent.
+function scaledText(text String) returns String
+	var digits = ByteArray.create(0)
+	var exponent = 0 as DecimalPlaces
+	var pointed = false
+	for at in 0 upto text.byteLength() 'bytes'
+		let byte = text.byteAt(at)
+		if byte == '.' 'point'
+			pointed = true
+			continue 'bytes'
+		end 'point'
+		if digits.isEmpty() and byte == '0' 'leading'
+			if pointed then exponent = shiftedPlaces(exponent, by: -1)
+			continue 'bytes'
+		end 'leading'
+		digits.push(byte)
+		if not pointed then exponent = shiftedPlaces(exponent, by: 1)
+	end 'bytes'
+	if digits.isEmpty() then return text.clone()
+	let written = String.from(digits)
+	var finish = written.byteLength()
+	while finish > 2 and written.byteAt(table.predecessor(finish)) == '0' 'trailing'
+		finish = table.predecessor(finish)
+	end 'trailing'
+	let fraction = "0" if finish < 2 else written.sliceBytes(1, endPos: finish).clone()
+	return "{written.sliceBytes(0, endPos: 1)}.{fraction}e{shiftedPlaces(exponent, by: -1)}"
+end 'scaledText'
+
+typealias PlacesStep = int(-1 to 1)
+
+function shiftedPlaces(places DecimalPlaces, by PlacesStep) returns DecimalPlaces
+	return try places + by as DecimalPlaces otherwise panic("fuzz: more places than any float has")
+end 'shiftedPlaces'
+
+// spelledMagnitude is a literal at magnitude: one that reads back as it, or the exact decimal of the point halfway from it to the next
+// float or beside that, which may be the next float's.
+function spelledMagnitude(format RealFormat, magnitude Count, spelling RealSpelling) returns String
+	let next = table.predecessor(magnitude) if magnitude == format.greatest() else magnitude
+	return match spelling 'spelling'
+		shortest gives format.shortestText(magnitude)
+		scaled gives scaledText(format.shortestText(magnitude))
+		widened gives RealFormat.binary64.shortestText(format.converted(magnitude, to: RealFormat.binary64))
+		halfwayBelow gives format.halfwayText(magnitude, side: HalfwaySide.below)
+		halfwayOn gives format.halfwayText(next, side: HalfwaySide.on)
+		halfwayAbove gives format.halfwayText(next, side: HalfwaySide.above)
+	end 'spelling'
+end 'spelledMagnitude'
+
+// spelledFloat is a literal at a finite float, with its sign.
+function spelledFloat(format RealFormat, pattern Count, spelling RealSpelling) returns RealGiven
+	let sign = "-" if format.isNegative(pattern) else ""
+	let text = "{sign}{spelledMagnitude(format, magnitude: format.magnitude(pattern), spelling: spelling)}"
+	let read = format.ofLiteral(text)
+	return RealGiven.make(text, pattern: read)
+end 'spelledFloat'
+
+// RealBorder is an integer at which the conversion to a float may go wrong: about it lie integers that no float is.
+enum RealBorder
+	small
+	// where a format stops having every whole number
+	fractions
+	// the point halfway between two floats near the top of a word
+	halfway
+	top
+	any
+end 'RealBorder'
+
+typealias RealBorders = Array with RealBorder
+
+let borderSpread = 5 as Count
+
+// realInteger is an integer of a word, signed or not as kind is.
+function realInteger(mutates rng Rand, format RealFormat, kind IntegerKind, border RealBorder) returns ExactInteger
+	let most = kind.highest().low
+	let finer = table.successor(format.fractionBits())
+	let magnitude = match border 'border'
+		small gives rng.pick(1000)
+		fractions gives try powerOfTwo(table.successor(finer) if rng.chance(halfTheTime) else finer) - 2 + rng.pick(borderSpread) otherwise panic("fuzz: an integer past a word")
+		halfway gives halfwayInteger(rng, finer: finer, top: kind.bits())
+		top gives try most - rng.pick(borderSpread) otherwise panic("fuzz: an integer below 0")
+		any gives rng.uint64() and most
+	end 'border'
+	if kind.isSigned() and rng.chance(realNegativePercent) then return ExactInteger.below(magnitude)
+	return ExactInteger.counted(magnitude)
+end 'realInteger'
+
+// halfwayInteger is an integer of top bits halfway between two floats of finer bits each, or beside that point.
+function halfwayInteger(mutates rng Rand, finer Count, top Count) returns Count
+	let dropped = try top - finer otherwise panic("fuzz: a word narrower than a float")
+	let step = powerOfTwo(dropped)
+	let leading = rng.uint64() and table.predecessor(powerOfTwo(table.predecessor(finer))) or powerOfTwo(table.predecessor(finer))
+	let point = wrapAdd(try leading * step otherwise panic("fuzz: an integer past a word"), b: powerOfTwo(table.predecessor(dropped)))
+	return nudged(rng, value: point)
+end 'halfwayInteger'

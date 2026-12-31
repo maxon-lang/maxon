@@ -487,7 +487,7 @@ functions.
 
 ### Parsable
 
-`Parsable` is the interface for types that parse themselves from text. `int`, `float` and `bool` provide
+`Parsable` is the interface for types that parse themselves from text. `int`, `float`, `float32` and `bool` provide
 `fromString`, which throws `ParseError.invalidFormat`:
 
 ```maxon
@@ -650,10 +650,9 @@ end 'main'
 - Wrong argument count is **E2056**; a bare `int` argument is **E2061**; a type argument to a non-generic
   type, or to an interface that declares no `uses`, is **E2055**. A `with` list names at most 64 type
   arguments; a longer one is **E2015**.
-- A `float` type argument, bare or through a ranged float alias such as `FullRangeFloat`, is **E2062**
-  (`Box with FullRangeFloat`). The element of an `Array` or a `FixedArray` is the exception, because it is stored
-  inline in a buffer: `Array with FullRangeFloat` and `FixedArray with 2 FullRangeFloat` compile, and there a bare `float` is
-  **E2061**.
+- A bare `float` or `float32` type argument is **E2062** (`Box with float`); a ranged alias of either,
+  `FullRangeFloat` and `FullRangeFloat32` among them, is a type argument as any other. As the element of an `Array`
+  or a `FixedArray` the bare word is **E2061**.
 - A container element at an interface type (`Array with Named`, `Box with Named`) is **E2015**: a value at an
   interface type is two machine words (the value and its witness table), which no element holds.
   It is reported once, where the instance is written, however many uses the typealias that names it has.
@@ -1056,8 +1055,9 @@ Integer` is too and can be a `Map` key; if not, an instantiation used where the 
 
 ### Extensions Over Primitives
 
-`extension int`, `extension float` and `extension bool` add methods to a primitive, and may declare
-conformances. Inside, `self` is the value and `Self` the primitive: for `int`, the integer type of the receiver (a
+`extension int`, `extension float`, `extension float32` and `extension bool` add methods to a primitive, and may
+declare conformances. `float32` is a primitive of its own: what an `extension float` adds is no method of a float32,
+and what an `extension float32` adds is none of a `float`. Inside, `self` is the value and `Self` the primitive: for `int`, the integer type of the receiver (a
 `Port` where the method is called on a `Port`, so `other Self` takes a `Port` and `returns Self` gives one back). The body
 is checked once for every integer type, so it compares `self`, writes it in an interpolation and converts it with `as`,
 and takes no arithmetic on it (**E2004**): convert it first.

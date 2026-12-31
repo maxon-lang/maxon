@@ -1,0 +1,113 @@
+// A number constant that no type is given is of either precision until its place says which: a literal's number is rounded once to
+// each, and what an operation of constants computes is the double that it computes, rounded to a float32 where one is needed.
+
+// SingleConstant is the float32 that a constant is: the single nearest it, or none for a literal past the greatest float32, which a
+// program writes no more than one past f64.max. What an operation computes past that is an infinity, as a conversion that runs gives.
+union SingleConstant
+	nearest(bits SingleBits)
+	pastRange
+
+	static function ofLiteral(single SingleBits) returns SingleConstant
+		let isInfinite = ((single as Count) and floatMagnitudeMaskOf(FloatPrecision.single)) == floatInfinityOf(FloatPrecision.single)
+		return SingleConstant.pastRange if isInfinite else SingleConstant.nearest(single)
+	end 'ofLiteral'
+end 'SingleConstant'
+
+// FloatConstant is what a number constant is as a float of either precision.
+export type FloatConstant
+	// double is the bits of the double nearest the number.
+	export let double as Count
+	let single as SingleConstant
+
+	// ofLiteral is the number that a float literal writes, its sign apart.
+	export static function ofLiteral(reading FloatReading, isNegative bool) returns FloatConstant
+		let double = floatNegate(reading.bits) if isNegative else reading.bits
+		return FloatConstant{double: double, single: SingleConstant.ofLiteral(roundedSingle(double, remainder: reading.remainder))}
+	end 'ofLiteral'
+
+	// ofInteger is the integer v. Every integer of a program is within a float32's range.
+	export static function ofInteger(v I128) returns FloatConstant
+		return FloatConstant{double: floatFromInt(v), single: SingleConstant.nearest(singleFromInt(v))}
+	end 'ofInteger'
+
+	// computed is the double of the bits, which an operation of constants gives.
+	export static function computed(bits Count) returns FloatConstant
+		return FloatConstant{double: bits, single: SingleConstant.nearest(singleNarrow(bits))}
+	end 'computed'
+
+	export function negated() returns FloatConstant
+		return match single 'single'
+			nearest(bits) gives FloatConstant{double: floatNegate(double), single: SingleConstant.nearest(signFlipped(bits))}
+			pastRange gives FloatConstant{double: floatNegate(double), single: SingleConstant.pastRange}
+		end 'single'
+	end 'negated'
+
+	// isPastSingle is whether the constant is a literal that no float32 is near.
+	export function isPastSingle() returns bool
+		return match single 'single'
+			nearest(_) gives false
+			pastRange gives true
+		end 'single'
+	end 'isPastSingle'
+
+	// bitsIn is the constant as a float of the precision, as the bits of the double that this is. It misses for a literal that no
+	// float32 is near.
+	export function bitsIn(precision FloatPrecision) returns Count throws Miss
+		return match precision 'precision'
+			double gives self.double
+			single gives singleWiden(try self.asSingle())
+		end 'precision'
+	end 'bitsIn'
+
+	// roundedIn is bitsIn, and an infinity for a literal that no float32 is near.
+	export function roundedIn(precision FloatPrecision) returns Count
+		return try self.bitsIn(precision) otherwise infinity(floatIsNegative(double))
+	end 'roundedIn'
+
+	// asSingle is the constant as a float32, by its 32 bits.
+	export function asSingle() returns SingleBits throws Miss
+		return match single 'single'
+			nearest(bits) gives bits
+			pastRange throws Miss.notFound
+		end 'single'
+	end 'asSingle'
+
+	// isPlain is whether the float32 is the single nearest the double, as it is for almost every number: the double alone then says
+	// what the constant is.
+	function isPlain() returns bool
+		return match single 'single'
+			nearest(bits) gives bits == singleNarrow(double)
+			pastRange gives false
+		end 'single'
+	end 'isPlain'
+
+	// word is the constant as the entry of its type holds it: the double's bits alone where the constant is plain, so that what a
+	// float32 is of a number tells two types apart only where it differs.
+	function word() returns I128
+		return I128.fromCount(double) if self.isPlain() else self.wholeWord()
+	end 'word'
+
+	// wholeWord is word with the float32 whether or not the constant is plain, which never is a double's bits alone.
+	function wholeWord() returns I128
+		return match single 'single'
+			nearest(bits) gives I128.make(double, hi: singleHeld + (bits as FullRangeInt))
+			pastRange gives I128.make(double, hi: singlePast)
+		end 'single'
+	end 'wholeWord'
+
+	static function ofWord(word I128) returns FloatConstant
+		if word.hi == 0 then return FloatConstant.computed(word.lo)
+		if word.hi == singlePast then return FloatConstant{double: word.lo, single: SingleConstant.pastRange}
+		return FloatConstant{double: word.lo, single: SingleConstant.nearest(try (word.hi - singleHeld) as SingleBits otherwise panic("floats: a word that is no constant"))}
+	end 'ofWord'
+end 'FloatConstant'
+
+// singleHeld is what a word that holds a float32 beside the double adds to its 32 bits, and singlePast the upper half of one whose
+// number has none.
+let singleHeld = 4294967296 as FullRangeInt
+
+let singlePast = 1 as FullRangeInt
+
+function signFlipped(bits SingleBits) returns SingleBits
+	return try ((bits as Count) xor floatSignMask(FloatPrecision.single)) as SingleBits otherwise panic("floats: a sign is past a single's bits")
+end 'signFlipped'

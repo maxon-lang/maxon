@@ -1,7 +1,7 @@
 ---
 feature: codegen-internals
 status: selfhosted
-keywords: [rdata, cow, managed-memory, strings, stack-probing, signedness, width, i32, f32]
+keywords: [rdata, cow, managed-memory, strings, stack-probing, signedness, width, i32]
 category: dev
 ---
 
@@ -275,7 +275,7 @@ end 'main'
 7
 ```
 
-<!-- test: f32-arithmetic-uses-ss-instructions -->
+<!-- test: a-float-of-f32-bounds-adds-in-64-bits -->
 ```maxon
 typealias F = float(f32.min to f32.max)
 
@@ -289,7 +289,7 @@ end 'main'
 13
 ```
 
-<!-- test: f32-comparison-uses-ucomiss -->
+<!-- test: a-float-of-f32-bounds-compares-in-64-bits -->
 ```maxon
 typealias F = float(f32.min to f32.max)
 
@@ -306,7 +306,7 @@ end 'main'
 1
 ```
 
-<!-- test: f32-truncation-uses-cvttss2si -->
+<!-- test: a-float-of-f32-bounds-truncates-from-64-bits -->
 ```maxon
 typealias F = float(f32.min to f32.max)
 

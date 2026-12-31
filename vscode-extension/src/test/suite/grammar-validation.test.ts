@@ -146,7 +146,7 @@ suite('TextMate Grammar Validation', () => {
 		const typePattern = typesRepo.patterns.find((p: any) => p.name === 'entity.name.type.maxon' && p.match.includes('bool'));
 		assert.ok(typePattern, 'Built-in type pattern should exist');
 
-		for (const type of ['bool', 'float', 'cstring', 'byte']) {
+		for (const type of ['bool', 'float', 'float32', 'cstring', 'byte']) {
 			assert.ok(typePattern.match.includes(type), `Type pattern should include ${type}`);
 		}
 

@@ -244,7 +244,9 @@ of the built-in type adds are still reached, and `String.create` is no member of
 type's, so `u16.max` reads the limit unless the program declares a type, an enum, a union, an interface or a
 typealias `u16`, which is then what is named. A directory of either kind of name is reached through it, as above.
 A value takes either kind of name over too: a local, a parameter, a field or a top-level binding named `u16` or
-`float` is what stands before the `.`, and so is a type parameter of the name.
+`float` is what stands before the `.`, and so is a type parameter of the name. `float32` is no such built-in name: a
+type, an enum, a union, an interface or a typealias of the program's called `float32` is what the name means, at the
+head of a member and wherever a type is written, and where there is none it is the built-in type.
 
 A bare name resolves the same way for every kind of declaration, and the first step that has a declaration
 decides:
@@ -285,7 +287,7 @@ project declaration of a library name is what the bare name means in every proje
 for the protocols the library defines — `Stringable`, `FormattedStringable`, `Hashable`, `Equatable`,
 `Comparable`, `Cloneable` and `Error`: a project's own `interface Comparable` is what `implements Comparable`
 names in project files, while the library's generics, such as `sort` and `contains`, keep their library
-constraints. `int`, `float`, `bool`, `Character`, `String`, arrays and payload-free enums meet the library's
+constraints. `int`, `float`, `float32`, `bool`, `Character`, `String`, arrays and payload-free enums meet the library's
 protocols. A `b"…"` literal's element is the type the file's bare `Byte` names when that is an integer alias —
 the file's own, else the one project alias it sees, else the library's; a `type Byte` leaves the literal on the
 library's, and an ambiguous bare `Byte` refuses the literal with an error.

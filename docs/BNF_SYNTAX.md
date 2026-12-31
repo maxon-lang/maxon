@@ -492,7 +492,7 @@ qualified_name_or_self = { ( Name | 'export' ) '.' } ( Name | 'Self' )
 alias_arguments = '(' type { ',' type } ')' | type { ',' type }
 ```
 
-`int(a to b)` includes `b`, `int(a upto b)` does not. `float(a to b)` and `bits(n)` are range aliases too.
+`int(a to b)` includes `b`, `int(a upto b)` does not. `float(a to b)`, `float32(a to b)` and `bits(n)` are range aliases too.
 
 ```maxon
 typealias Age = int(0 to 150)
@@ -500,6 +500,8 @@ typealias Age = int(0 to 150)
 typealias Small = int(0 upto i8.max) implements Age
 
 typealias Ratio = float(0.0 to 1.0)
+
+typealias Sample = float32(0.0 to 1.0)
 
 typealias Word = bits(64)
 

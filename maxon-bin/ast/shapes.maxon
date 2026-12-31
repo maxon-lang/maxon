@@ -154,44 +154,42 @@ function intRangeUnder(tt TypeSlot, reads TypeTable, word Count, aliasName Strin
 	return shapeClash(tt, reads: reads, word: word, existing: id, other: "{aliasName} int({range.target.lo.toString()} to {range.target.hi.toString()})")
 end 'intRangeUnder'
 
-function floatRangeWord(aliasName String, lo Count, hi Count, inferred bool) returns Count
-	let h = shapeWordStep(shapeWordStep(shapeTextStep(shapeStart(TypeKind.floatRange, form: ShapeForm.range), s: aliasName), w: lo), w: hi)
-	return shapeWordOf(TypeKind.floatRange, h: shapeFlagStep(h, b: inferred))
+function floatRangeWord(kind TypeKind, aliasName String, lo I128, hi I128, inferred bool) returns Count
+	let h = floatEndStep(floatEndStep(shapeTextStep(shapeStart(kind, form: ShapeForm.range), s: aliasName), bound: lo), bound: hi)
+	return shapeWordOf(kind, h: shapeFlagStep(h, b: inferred))
 end 'floatRangeWord'
 
-function floatRangeUnder(tt TypeSlot, reads TypeTable, word Count, aliasName String, lo Count, hi Count, inferred bool) returns ShapeHit
+// floatEndStep takes a float of a type's entry into the shape word: the bits of the double alone where the entry holds no more.
+function floatEndStep(h Count, bound I128) returns Count
+	return shapeWordStep(h, w: bound.lo) if bound.hi == 0 else shapeI128Step(h, v: bound)
+end 'floatEndStep'
+
+function floatRangeUnder(tt TypeSlot, reads TypeTable, word Count, kind TypeKind, aliasName String, lo I128, hi I128, inferred bool) returns ShapeHit
 	let place = try findShape(tt, reads: reads, word: word) otherwise return ShapeHit.absent
 	let id = shapeID(word)
 	let e = entryAt(tt, reads: reads, place: place)
-	if e.kind == TypeKind.floatRange and e.name == aliasName and e.minVal.eq(I128.fromCount(lo)) and e.maxVal.eq(I128.fromCount(hi)) and e.inferred == inferred 'same'
+	if e.kind == kind and e.name == aliasName and e.minVal.eq(lo) and e.maxVal.eq(hi) and e.inferred == inferred 'same'
 		return ShapeHit.same(id, place: place)
 	end 'same'
-	return shapeClash(tt, reads: reads, word: word, existing: id, other: "{aliasName} float with the bits {lo} to {hi}")
+	return shapeClash(tt, reads: reads, word: word, existing: id, other: "{aliasName} {kind.name} with the bits {lo.toString()} to {hi.toString()}")
 end 'floatRangeUnder'
 
 function constIntWord(val I128) returns Count
 	return shapeWordOf(TypeKind.constInt, h: shapeI128Step(shapeStart(TypeKind.constInt, form: ShapeForm.constant), v: val))
 end 'constIntWord'
 
-function constIntUnder(tt TypeSlot, reads TypeTable, word Count, val I128) returns ShapeHit
+// constantUnder is the constant of the kind, constInt or constFloat, whose entry holds val under word.
+function constantUnder(tt TypeSlot, reads TypeTable, word Count, kind TypeKind, val I128) returns ShapeHit
 	let place = try findShape(tt, reads: reads, word: word) otherwise return ShapeHit.absent
 	let id = shapeID(word)
 	let e = entryAt(tt, reads: reads, place: place)
-	if e.kind == TypeKind.constInt and e.minVal.eq(val) then return ShapeHit.same(id, place: place)
-	return shapeClash(tt, reads: reads, word: word, existing: id, other: "const({val.toString()})")
-end 'constIntUnder'
+	if e.kind == kind and e.minVal.eq(val) then return ShapeHit.same(id, place: place)
+	return shapeClash(tt, reads: reads, word: word, existing: id, other: "{kind.name}({val.toString()})")
+end 'constantUnder'
 
-function constFloatWord(bits Count) returns Count
-	return shapeWordOf(TypeKind.constFloat, h: shapeWordStep(shapeStart(TypeKind.constFloat, form: ShapeForm.constant), w: bits))
+function constFloatWord(value I128) returns Count
+	return shapeWordOf(TypeKind.constFloat, h: floatEndStep(shapeStart(TypeKind.constFloat, form: ShapeForm.constant), bound: value))
 end 'constFloatWord'
-
-function constFloatUnder(tt TypeSlot, reads TypeTable, word Count, bits Count) returns ShapeHit
-	let place = try findShape(tt, reads: reads, word: word) otherwise return ShapeHit.absent
-	let id = shapeID(word)
-	let e = entryAt(tt, reads: reads, place: place)
-	if e.kind == TypeKind.constFloat and e.minVal.eq(I128.fromCount(bits)) then return ShapeHit.same(id, place: place)
-	return shapeClash(tt, reads: reads, word: word, existing: id, other: "the float constant of the bits {bits}")
-end 'constFloatUnder'
 
 // nestedWord is the word of the type of kind that the compiler makes for the type owner under the member's name, as the companion
 // `Calc.request.unionCases` of a service's request union is: its structure is its owner and the member, so every module that

@@ -279,7 +279,7 @@ These rules cover the mistakes code generators make most often when writing Maxo
 1. **Label every block and repeat the label on `end`.** `if x > 0 'positive'` … `end 'positive'`. Choose
    labels that say what the block does.
 
-2. **Never use bare `int` or `float` in a declaration.** Declare a typealias named for the purpose and use
+2. **Never use bare `int`, `float` or `float32` in a declaration.** Declare a typealias named for the purpose and use
    it for parameters, returns, fields and type arguments:
 
    ```maxon

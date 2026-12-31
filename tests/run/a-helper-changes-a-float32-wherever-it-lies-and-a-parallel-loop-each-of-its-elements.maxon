@@ -1,0 +1,150 @@
+// A helper that is lent a float32 changes it where it lies: a local, a field between two bytes, an element, a part of a tuple in a
+// field, a payload and a capture, by itself, through a second helper that it is lent on to, and by a write ahead of a throw. So does each
+// iteration of a parallel loop over float32s that lie side by side, and over records of one between two bytes. Its neighbours stay.
+typealias Single = float32(f32.min to f32.max)
+
+typealias Byte8 = int(0 to 255)
+
+typealias Singles = Array with Single
+
+typealias Rows = Array with Row
+
+enum Refused implements Error
+	refused
+end 'Refused'
+
+union Held
+	held(before Byte8, value Single, after Byte8)
+	bare(value Single)
+	none
+end 'Held'
+
+type Row
+	export var before as Byte8
+	export var value as Single
+	export var after as Byte8
+	export var last as Single
+
+	static function make(value Single) returns Self
+		return Self{before: 255, value: value, after: 254, last: -0.0}
+	end 'make'
+
+	function raise(mutates self)
+		step(value)
+		twice(last)
+	end 'raise'
+
+	function text() returns String
+		return "{before} {value} {after} {last}"
+	end 'text'
+end 'Row'
+
+function step(mutates x Single)
+	x = x * 3.0 + 0.1
+end 'step'
+
+function twice(mutates x Single)
+	step(x)
+	step(x)
+end 'twice'
+
+function refuse(mutates x Single) throws Refused
+	x = 3.4028235e38
+	throw Refused.refused
+end 'refuse'
+
+function changed(consumes held Held) returns Held
+	var one = held
+	match one 'one'
+		held(before, mutates value, after) then step(value)
+		bare(mutates value) then twice(value)
+		none then break
+	end 'one'
+	return one
+end 'changed'
+
+function said(held Held) returns String
+	return match held 'held'
+		held(before, value, after) gives "{before} {value} {after}"
+		bare(value) gives "{value}"
+		none gives "none"
+	end 'held'
+end 'said'
+
+function listed(values Array with T) uses T returns String where T implements Stringable
+	var text = ""
+	for value in values 'values'
+		text = "{text}[{value}]"
+	end 'values'
+	return text
+end 'listed'
+
+function places()
+	var before = 1.5 as Single
+	var x = 0.1 as Single
+	var after = -1.5 as Single
+	step(x)
+	print("{before} {x} {after}\n")
+	twice(x)
+	print("{before} {x} {after}\n")
+	try refuse(x) otherwise ignore
+	step(before)
+	step(after)
+	print("{before} {x} {after}\n")
+	var row = Row.make(0.1)
+	row.raise()
+	twice(row.value)
+	print("{row.text()}\n")
+	try refuse(row.value) otherwise ignore
+	print("{row.text()}\n")
+	var xs = [1.5, 0.1, -1.5] as Singles
+	step(try xs.get(1) otherwise panic("no element"))
+	twice(try xs.get(1) otherwise panic("no element"))
+	print("{listed(xs)}\n")
+	try refuse(try xs.get(1) otherwise panic("no element")) otherwise ignore
+	print("{listed(xs)}\n")
+	for mutates one in xs 'each'
+		one = one / 2.0
+	end 'each'
+	print("{listed(xs)}\n")
+	print("{said(changed(Held.held(7, value: 0.1, after: 8)))} {said(changed(Held.bare(0.1)))} {said(changed(Held.none))}\n")
+end 'places'
+
+function walks()
+	var xs = Singles.create(0)
+	for i in 0 upto 9 'fill'
+		xs.push(i as Single / 10.0)
+	end 'fill'
+	parallel x in xs 'parallel'
+		step(x)
+		x = x - 0.1
+	end 'parallel'
+	print("{listed(xs)}\n")
+	var rows = [Row.make(0.1), Row.make(-0.0), Row.make(1.0e30)] as Rows
+	parallel row in rows 'rows'
+		step(row.value)
+		row.last = row.value
+	end 'rows'
+	for row in rows 'read'
+		print("[{row.text()}]")
+	end 'read'
+	print("\n")
+end 'walks'
+
+function main() returns ExitCode
+	places()
+	walks()
+	return 0
+end 'main'
+
+//> 1.5 0.4 -1.5
+//> 1.5 4.0 -1.5
+//> 4.6 340282350000000000000000000000000000000.0 -4.4
+//> 255 4.0 254 0.4
+//> 255 340282350000000000000000000000000000000.0 254 0.4
+//> [1.5][4.0][-1.5]
+//> [1.5][340282350000000000000000000000000000000.0][-1.5]
+//> [0.75][170141170000000000000000000000000000000.0][-0.75]
+//> 7 0.4 8 1.3000001 none
+//> [0.0][0.3][0.6][0.9][1.2][1.5][1.8000001][2.1][2.4]
+//> [255 0.4 254 0.4][255 0.1 254 0.1][255 3000000200000000000000000000000.0 254 3000000200000000000000000000000.0]

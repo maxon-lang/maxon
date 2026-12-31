@@ -1,0 +1,443 @@
+// The places that a float of a range goes through in a program of reals.maxon, each written as its declarations, its statements and
+// what is shown of it. Beside the float that a function is given, v, a place holds the constant s of the range's first float, so that
+// one written over the other shows.
+
+let realManyParameters = 12 as Count
+
+let realFactor = "3.0"
+
+// RealThrough is a place as it is written: what it declares, its statements, and the parts of the text that shows it.
+type RealThrough
+	var declarations as StringList
+	var body as StringList
+	var shown as StringList
+
+	static function empty() returns Self
+		return Self{declarations: StringList.create(0), body: StringList.create(0), shown: StringList.create(0)}
+	end 'empty'
+end 'RealThrough'
+
+// RealWay writes the places of one function.
+type RealWay
+	var format as RealFormat
+	var number as Count
+	var range as RealRange
+	var first as RealGiven
+	var last as RealGiven
+	var through as RealThrough
+
+	static function of(format RealFormat, number Count, range RealRange) returns Self
+		let start = 0 as Count if range.full else format.firstAtLeast(writtenEnd(format, limit: range.lowest))
+		let finish = format.greatest() if range.full else format.lastAtMost(writtenEnd(format, limit: range.highest))
+		return Self{format: format, number: number, range: range.clone(), first: spelledFloat(format, pattern: start, spelling: RealSpelling.scaled), last: spelledFloat(format, pattern: finish, spelling: RealSpelling.widened), through: RealThrough.empty()}
+	end 'of'
+
+	function typeName() returns String
+		return "RealNear{self.number}"
+	end 'typeName'
+
+	function start() returns String
+		return "REAL{self.number}"
+	end 'start'
+
+	// aliased declares the range and its constant.
+	function aliased() returns StringList
+		return ["{kwTypealias} {self.typeName()} = {self.format.rawValue}({self.range.lowest.text} {kwTo} {self.range.highest.text})", "", "{kwLet} {self.start()} = {self.first.text} {kwAs} {self.typeName()}"]
+	end 'aliased'
+
+	// entered takes the parameter x into the range as v. A range of every float has every x.
+	function entered() returns StringList
+		if self.range.full then return ["{kwLet} v = x {kwAs} {self.typeName()}"]
+		return ["{kwLet} v = {kwTry} x {kwAs} {self.typeName()} {kwOtherwise} {kwReturn} {quoted("overflow")}"]
+	end 'entered'
+
+	function holds(pattern Count) returns bool
+		return self.range.full or self.format.holds(pattern, lowest: writtenEnd(self.format, limit: self.range.lowest), highest: writtenEnd(self.format, limit: self.range.highest))
+	end 'holds'
+
+	function declare(mutates self, lines StringList)
+		eitherDeclared(self.through.declarations, lines: lines)
+	end 'declare'
+
+	// helper declares a function of the place, which it names.
+	function helper(mutates self, place String, parameters String, result String, body StringList) returns String
+		let name = "real{place}{self.number}"
+		self.declare(block("{kwFunction} {name}({parameters}){result}", label: name, body: body))
+		return name
+	end 'helper'
+
+	// taken is what takes v through a place.
+	function taken(mutates self, place RealPlace) returns RealThrough
+		self.go(place)
+		return exchange(self.through, value: RealThrough.empty())
+	end 'taken'
+
+	// go writes the statements that take v through a place.
+	function go(mutates self, place RealPlace)
+		match place 'place'
+			parameter then self.throughParameter()
+			many then self.throughMany()
+			defaulted then self.throughDefault()
+			result then self.throughResult()
+			field then self.throughField()
+			assignedField then self.throughAssignedField()
+			row then self.throughRow()
+			element then self.throughElement()
+			pushedElement then self.throughPushedElement()
+			fixedElement then self.throughFixedElement()
+			sorted then self.throughSort()
+			payload then self.throughPayload()
+			absent then self.throughAbsence()
+			generic then self.throughGeneric()
+			captured then self.throughCapture()
+			written then self.throughClosure()
+			suspended then self.throughSuspension()
+			key then self.throughKey()
+			mapped then self.throughValue()
+			constant then self.shows([self.start()])
+			rawValue then self.throughRawValue()
+			related then self.shows(["v.compare({self.start()}) == Ordering.lessThan", "v.equals({self.start()})", "v.hash() == {self.start()}.hash()"])
+			bits then self.throughBits()
+			inverted then self.throughReciprocal()
+		end 'place'
+	end 'go'
+
+	function throughParameter(mutates self)
+		let kind = self.typeName()
+		let start = self.start()
+		let name = self.helper("Beside", parameters: "a RealByte, x {kind}, b RealByte, y {kind}", result: " {kwReturns} {kind}", body: ["{kwReturn} x {kwIf} a < b {kwElse} y"])
+		self.reckoned("chosen", from: "{name}(7, x: v, b: 9, y: {start})")
+		self.shows(["{name}(9, x: v, b: 7, y: {start})"])
+	end 'throughParameter'
+
+	// throughMany passes more floats than any convention has registers for, with a narrow number among them.
+	function throughMany(mutates self)
+		let kind = self.typeName()
+		var parameters = ["b RealByte"] as StringList
+		var arguments = ["7"] as StringList
+		var texts = [braced("b")] as StringList
+		for at in 0 upto realManyParameters 'each'
+			parameters.push("x{at} {kind}")
+			arguments.push("x{at}: {"v" if (at and 1) == 0 else self.start()}")
+			texts.push(braced("x{at}"))
+		end 'each'
+		for at in [0, table.predecessor(realManyParameters)] 'reckoned'
+			texts.push(braced(tripled("x{at}")))
+		end 'reckoned'
+		let name = self.helper("Many", parameters: parameters.joined(separator: ", "), result: " {kwReturns} String", body: ["{kwReturn} {quoted(texts.joined(separator: " "))}"])
+		self.shows(["{name}({arguments.joined(separator: ", ")})"])
+	end 'throughMany'
+
+	function throughDefault(mutates self)
+		let kind = self.typeName()
+		let name = self.helper("Default", parameters: "a RealByte, x {kind} = {self.last.text}", result: " {kwReturns} {kind}", body: ["{kwReturn} x"])
+		self.shows(["{name}(7)", "{name}(7, x: v)"])
+	end 'throughDefault'
+
+	function throughResult(mutates self)
+		let kind = self.typeName()
+		let start = self.start()
+		let name = self.helper("Three", parameters: "x {kind}, y {kind}", result: " {kwReturns} ({kind}, RealByte, {kind})", body: ["{kwReturn} (x, 7, y)"])
+		self.through.body.push("{kwLet} three = {name}({start}, y: v)")
+		self.shows(["three.0", "three.1"])
+		self.reckoned("third", from: "three.2")
+	end 'throughResult'
+
+	function throughField(mutates self)
+		let start = self.start()
+		let name = self.record("RealRecord")
+		self.through.body.push("{kwLet} record = {name}.make(7, level: v, after: 9, last: {start})")
+		self.shows(["record.before", "record.after", "record.last"])
+		self.reckoned("level", from: "record.level")
+	end 'throughField'
+
+	function throughAssignedField(mutates self)
+		let start = self.start()
+		let name = self.record("RealChanged")
+		self.through.body.push("{kwVar} changed = {name}.make(7, level: {start}, after: 9, last: {start})")
+		self.through.body.push("changed.level = v")
+		self.shows(["changed.before", "changed.after", "changed.last"])
+		self.reckoned("changedLevel", from: "changed.level")
+	end 'throughAssignedField'
+
+	// throughRow holds v in the records of an array, whose fields no register keeps, and calculates with two of each.
+	function throughRow(mutates self)
+		let start = self.start()
+		let name = self.record("RealRow")
+		self.declare(["{kwTypealias} RealRows{self.number} = Array {kwWith} {name}"])
+		self.through.body.push("{kwLet} rows = [{name}.make(7, level: v, after: 9, last: {start}), {name}.make(8, level: {start}, after: 9, last: v)] {kwAs} RealRows{self.number}")
+		let texts = ["row.before", "row.level", tripled("row.level"), "row.last", "row.last - row.level"] as StringList
+		self.gathered("row", from: "rows", texts: texts)
+	end 'throughRow'
+
+	function throughElement(mutates self)
+		let kind = self.typeName()
+		let start = self.start()
+		self.declare(["{kwTypealias} RealList{self.number} = Array {kwWith} {kind}"])
+		self.through.body.push("{kwLet} list = [{start}, v, {start}] {kwAs} RealList{self.number}")
+		self.walked("list")
+	end 'throughElement'
+
+	function throughPushedElement(mutates self)
+		let kind = self.typeName()
+		let start = self.start()
+		self.declare(["{kwTypealias} RealGrown{self.number} = Array {kwWith} {kind}"])
+		self.through.body.push("{kwVar} grown = [{start}, {start}] {kwAs} RealGrown{self.number}")
+		self.through.body.push("{kwTry} grown.set(1, value: v) {kwOtherwise} {panicking("no element")}")
+		self.through.body.push("grown.push({start})")
+		self.walked("grown")
+	end 'throughPushedElement'
+
+	function throughFixedElement(mutates self)
+		let start = self.start()
+		self.declare(["{kwTypealias} RealFixed{self.number} = FixedArray {kwWith} 3 {self.typeName()}"])
+		self.through.body.push("{kwVar} fixed = RealFixed{self.number} {kwFrom} [{start}, {start}, {start}]")
+		self.through.body.push("fixed.set(1, value: v)")
+		self.shows(["fixed.get(0)", "fixed.get(2)"])
+		self.reckoned("middle", from: "fixed.get(1)")
+	end 'throughFixedElement'
+
+	function throughSort(mutates self)
+		self.declare(["{kwTypealias} RealSorted{self.number} = Array {kwWith} {self.typeName()}"])
+		self.through.body.push("{kwVar} sorted = [{self.last.text}, v, {self.start()}] {kwAs} RealSorted{self.number}")
+		self.through.body.push("sorted.sort()")
+		self.walked("sorted")
+	end 'throughSort'
+
+	// throughAbsence holds v in an array of a union that has an empty case.
+	function throughAbsence(mutates self)
+		let name = "RealMaybe{self.number}"
+		self.declare(block("{kwUnion} {name}", label: name, body: ["some(x {self.typeName()})", "none"]))
+		self.declare(["{kwTypealias} RealMaybes{self.number} = Array {kwWith} {name}"])
+		self.through.body.push("{kwLet} maybes = [{name}.some(v), {name}.none, {name}.some({self.start()})] {kwAs} RealMaybes{self.number}")
+		self.through.body.push("{kwVar} maybesShown = {quoted("")}")
+		let told = block("{kwLet} told = {kwMatch} maybe 'told'", label: "told", body: ["some(x) {kwGives} \"{braced("x")} {braced(tripled("x"))}\"", "none {kwGives} {quoted("none")}"])
+		self.through.body.append(labelled("{kwFor} maybe {kwIn} maybes", label: "each", body: joined(told, after: ["maybesShown = \"{braced("maybesShown")}/{braced("told")}\""])))
+		self.shows(["maybesShown"])
+	end 'throughAbsence'
+
+	// cased are the floats of the range that the enum of the place rawValue names, told apart by their bits.
+	function cased() returns project.CountList
+		var patterns = [self.first.pattern] as project.CountList
+		for pattern in [self.last.pattern, 0, self.format.signBit(), self.format.ofLiteral("0.1")] 'others'
+			if self.holds(pattern) and not patterns.contains(pattern) then patterns.push(pattern)
+		end 'others'
+		return patterns
+	end 'cased'
+
+	// throughRawValue looks v up among the raw values of an enum. A literal alone would make them doubles.
+	function throughRawValue(mutates self)
+		let name = "RealRaw{self.number}"
+		let typed = " {kwAs} {self.typeName()}" if self.format == RealFormat.binary32 else ""
+		var cases = StringList.create(0)
+		for pattern in self.cased() 'cases'
+			cases.push("case{cases.count()} = {spelledFloat(self.format, pattern: pattern, spelling: RealSpelling.widened).text}{typed}")
+		end 'cases'
+		self.declare(block("{kwEnum} {name}", label: name, body: cases))
+		let asked = self.helper("Raw", parameters: "x {self.typeName()}", result: " {kwReturns} String", body: ["{kwLet} found = {tried("{name}.fromRawValue(x)", fallback: "{kwReturn} {quoted("none")}")}", "{kwReturn} \"{braced("found.name")} {braced("found.rawValue")}\""])
+		self.shows(["{asked}(v)"])
+	end 'throughRawValue'
+
+	// throughBits shows no bits of a NaN, which the machines make with other bits.
+	function throughBits(mutates self)
+		self.through.body.push("{kwLet} bits = {self.format.bitsOf("v {kwAs} {self.format.fullName()}")}")
+		self.shows([self.format.fromBits("bits"), "0 {kwIf} v != v {kwElse} bits"])
+	end 'throughBits'
+
+	function throughPayload(mutates self)
+		let kind = self.typeName()
+		let start = self.start()
+		let name = "RealCase{self.number}"
+		self.declare(block("{kwUnion} {name}", label: name, body: ["one(before RealByte, x {kind}, last {kind})", "neither"]))
+		self.through.body.push("{kwLet} given = {name}.one(7, x: v, last: {start})")
+		self.through.body.append(block("{kwLet} payload = {kwMatch} given 'payloads'", label: "payloads", body: ["one(before, y, last) {kwGives} \"{braced("before")} {braced("y")} {braced("last")} {braced(tripled("y"))}\"", "neither {kwGives} {quoted("neither")}"]))
+		self.shows(["payload"])
+	end 'throughPayload'
+
+	function throughGeneric(mutates self)
+		let kind = self.typeName()
+		self.declare(["{kwTypealias} RealHeld{self.number} = RealHold {kwWith} {kind}"])
+		self.through.body.push("{kwLet} hold = RealHeld{self.number}.make(v)")
+		self.reckoned("held", from: "hold.held")
+	end 'throughGeneric'
+
+	function throughCapture(mutates self)
+		self.through.body.push("{kwLet} say = {kwFunction}() {kwReturns} String {kwGives} \"{braced("v")}\"")
+		self.shows(["say()"])
+	end 'throughCapture'
+
+	function throughClosure(mutates self)
+		let kind = self.typeName()
+		let start = self.start()
+		let name = self.helper("Put", parameters: "{kwMutates} x {kind}, y {kind}", result: "", body: ["x = y"])
+		self.through.body.push("{kwVar} kept = {start}")
+		self.through.body.push("realRun({kwFunction}() {kwGives} {name}(kept, y: v))")
+		self.reckoned("put", from: "kept")
+	end 'throughClosure'
+
+	function throughSuspension(mutates self)
+		let kind = self.typeName()
+		let start = self.start()
+		let name = self.helper("Later", parameters: "x {kind}, a RealByte, y {kind}", result: " {kwReturns} String", body: ["{kwLet} early = x", "{kwVar} turned = y", "Scheduler.yield()", "turned = x", "Scheduler.yield()", "{kwReturn} \"{braced("early")} {braced("a")} {braced("y")} {braced("turned")} {braced(tripled("early"))}\""])
+		self.shows(["{kwAwait} {kwAsync} {name}(v, a: 7, y: {start})"])
+	end 'throughSuspension'
+
+	function throughKey(mutates self)
+		let kind = self.typeName()
+		let start = self.start()
+		let name = "RealKeyed{self.number}"
+		self.declare(["{kwTypealias} {name} = Map {kwWith} ({kind}, String)"])
+		self.through.body.push("{kwVar} keyed = {name}.create()")
+		self.through.body.push("keyed.upsert({start}, value: {quoted("start")})")
+		self.through.body.push("keyed.upsert(v, value: {quoted("v")})")
+		self.through.body.push("{kwLet} found = {tried("keyed.get(v)", fallback: quoted("none"))}")
+		self.shows(["keyed.count()", "found"])
+	end 'throughKey'
+
+	function throughValue(mutates self)
+		let kind = self.typeName()
+		let start = self.start()
+		let name = "RealMapped{self.number}"
+		self.declare(["{kwTypealias} {name} = Map {kwWith} (String, {kind})"])
+		self.through.body.push("{kwLet} mapped = [\"start\": {start}, \"v\": v] {kwAs} {name}")
+		self.reckoned("mappedLevel", from: tried("mapped.get(\"v\")", fallback: start))
+	end 'throughValue'
+
+	function throughReciprocal(mutates self)
+		// The reciprocal tells the two zeros apart by the sign of an infinity.
+		self.through.body.push("{kwLet} inverse = 1.0 / v")
+		self.shows(["inverse"])
+	end 'throughReciprocal'
+
+	// reckoned binds what a place gives, writes it and calculates with it, so that one load serves both.
+	function reckoned(mutates self, name String, from String)
+		self.through.body.push("{kwLet} {name} = {from}")
+		self.shows([name.clone(), tripled(name)])
+	end 'reckoned'
+
+	function shows(mutates self, expressions StringList)
+		for expression in expressions 'each'
+			self.through.shown.push(braced(expression))
+		end 'each'
+	end 'shows'
+
+	// walked shows the elements of an array, read in a loop.
+	function walked(mutates self, name String)
+		self.gathered("element", from: name, texts: ["element", tripled("element")])
+	end 'walked'
+
+	// gathered shows the texts of each thing in an array, read in a loop.
+	function gathered(mutates self, thing String, from String, texts StringList)
+		var parts = StringList.create(0)
+		for each in texts 'texts'
+			parts.push(braced(each))
+		end 'texts'
+		self.through.body.push("{kwVar} {from}Shown = {quoted("")}")
+		self.through.body.append(labelled("{kwFor} {thing} {kwIn} {from}", label: "{from}s", body: ["{from}Shown = \"{braced("{from}Shown")}/{parts.joined(separator: " ")}\""]))
+		self.shows(["{from}Shown"])
+	end 'gathered'
+
+	// record declares a record of two floats between narrow numbers, which it names.
+	function record(mutates self, prefix String) returns String
+		let kind = self.typeName()
+		let name = "{prefix}{self.number}"
+		let fields = ["{kwExport} {kwVar} before {kwAs} RealByte", "{kwExport} {kwVar} level {kwAs} {kind}", "{kwExport} {kwVar} after {kwAs} RealByte", "{kwExport} {kwVar} last {kwAs} {kind}"] as StringList
+		self.declare(factoryRecord(name, fields: fields, parameters: "before RealByte, level {kind}, after RealByte, last {kind}", stored: ["before: before", "level: level", "after: after", "last: last"]))
+		return name
+	end 'record'
+
+	// wanted is what a place shows for a float that the range has.
+	function wanted(place RealPlace, pattern Count) returns String
+		let v = self.format.shortestText(pattern)
+		let s = self.format.shortestText(self.first.pattern)
+		let v3 = self.tripledText(pattern)
+		return match place 'place'
+			parameter gives "{v} {v3} {s}"
+			many gives "7{" {v} {s}".repeated(realManyParameters / 2)} {v3} {self.tripledText(self.first.pattern)}"
+			defaulted gives "{self.format.shortestText(self.last.pattern)} {v}"
+			result gives "{s} 7 {v} {v3}"
+			field or
+			assignedField gives "7 9 {s} {v} {v3}"
+			row gives "/7 {v} {v3} {s} {self.differenceText(self.first.pattern, b: pattern)}/8 {s} {self.tripledText(self.first.pattern)} {v} {self.differenceText(pattern, b: self.first.pattern)}"
+			element or
+			pushedElement gives self.walkedText([self.first.pattern, pattern, self.first.pattern])
+			fixedElement gives "{s} {s} {v} {v3}"
+			sorted gives self.sortedText(pattern)
+			payload gives "7 {v} {s} {v3}"
+			absent gives "/{v} {v3}/none/{s} {self.tripledText(self.first.pattern)}"
+			captured gives v
+			generic or
+			written or
+			mapped gives "{v} {v3}"
+			suspended gives "{v} 7 {s} {v} {v3}"
+			key gives self.keyed(pattern)
+			constant gives s
+			rawValue gives self.found(pattern)
+			related gives self.relatedText(pattern)
+			bits gives "{v} {"0" if self.format.isNoNumber(pattern) else self.format.bitsText(pattern)}"
+			inverted gives self.format.shortestText(self.format.quotient(self.format.ofLiteral("1.0"), b: pattern))
+		end 'place'
+	end 'wanted'
+
+	function tripledText(pattern Count) returns String
+		return self.format.shortestText(self.format.product(pattern, b: self.format.ofLiteral(realFactor)))
+	end 'tripledText'
+
+	function differenceText(a Count, b Count) returns String
+		return self.format.shortestText(self.format.difference(a, b: b))
+	end 'differenceText'
+
+	// walkedText is what walked shows of an array of the floats.
+	function walkedText(patterns project.CountList) returns String
+		var text = ""
+		for each in patterns 'texts'
+			text = "{text}/{self.format.shortestText(each)} {self.tripledText(each)}"
+		end 'texts'
+		return text
+	end 'walkedText'
+
+	// comesBefore is the order of the library's compare, in which a NaN is below every number.
+	function comesBefore(a Count, b Count) returns bool
+		return self.format.isNoNumber(a) and not self.format.isNoNumber(b) or self.format.compared(SideComparison.less, a: a, b: b)
+	end 'comesBefore'
+
+	// sortedText is the text of the last float, the one given and the first after a sort that keeps the order of equal ones.
+	function sortedText(pattern Count) returns String
+		var sorted = project.CountList.create(0)
+		for each in [self.last.pattern, pattern, self.first.pattern] 'each'
+			var kept = sorted.clone()
+			sorted = project.CountList.create(0)
+			while not kept.isEmpty() 'kept'
+				let next = kept.get(0)
+				if self.comesBefore(each, b: next) then break 'kept'
+				sorted.push(kept.remove(0))
+			end 'kept'
+			sorted.push(each)
+			sorted.append(kept)
+		end 'each'
+		return self.walkedText(sorted)
+	end 'sortedText'
+
+	function relatedText(pattern Count) returns String
+		let isEqual = self.format.compared(SideComparison.equal, a: pattern, b: self.first.pattern)
+		return "{self.comesBefore(pattern, b: self.first.pattern)} {isEqual} {isEqual}"
+	end 'relatedText'
+
+	function found(pattern Count) returns String
+		let cases = self.cased()
+		for (i, each) in cases.enumerated() 'cases'
+			if each == pattern then return "case{i} {self.format.shortestText(pattern)}"
+		end 'cases'
+		return "none"
+	end 'found'
+
+	// keyed is the count of a map with two keys, and what it has at the second: a NaN is found by no key, and the zeros are one key.
+	function keyed(pattern Count) returns String
+		if self.format.isNoNumber(pattern) then return "2 none"
+		return "1 v" if self.format.compared(SideComparison.equal, a: pattern, b: self.first.pattern) else "2 v"
+	end 'keyed'
+end 'RealWay'
+
+function tripled(float String) returns String
+	return "{float} * {realFactor}"
+end 'tripled'

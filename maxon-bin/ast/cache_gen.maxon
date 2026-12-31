@@ -3459,6 +3459,7 @@ function storeKeptTyping(mutates w table.CacheWriter, mutates held HeldPlaces, v
 	storeKeptTypingGenericStores(w, held: held, v: v.genericStores, keep: keep)
 	storeKeptTypingOwnerHandles(w, held: held, v: v.ownerHandles, keep: keep)
 	storeKeptTypingRawReads(w, held: held, v: v.rawReads, keep: keep)
+	storeKeptTypingSingles(w, held: held, v: v.singles, keep: keep)
 	storeKeptTypingMergedStops(w, v: v.mergedStops, keep: keep)
 	storeKeptTypingMergedBusy(w, v: v.mergedBusy, keep: keep)
 	storeCallFacts(w, held: held, v: v.facts)
@@ -3520,6 +3521,7 @@ extension Typing
 		let theGenericStores = loadKeptTypingGenericStores(r)
 		let theOwnerHandles = loadKeptTypingOwnerHandles(r)
 		let theRawReads = loadKeptTypingRawReads(r)
+		let theSingles = loadKeptTypingSingles(r)
 		let theMergedStops = loadKeptTypingMergedStops(r)
 		let theMergedBusy = loadKeptTypingMergedBusy(r)
 		let theFacts = CallFacts.cacheLoad(r)
@@ -3538,7 +3540,7 @@ extension Typing
 		let theRangeSteps = 0 as Count
 		let theReadings = 0 as Count
 		let theDeclared = r.flag()
-		return Typing{module: theModule, types: theTypes, arith: theArith, returnedNumbers: theReturnedNumbers, names: theNames, members: theMembers, calls: theCalls, structLits: theStructLits, patterns: thePatterns, arms: theArms, closures: theClosures, framedClosures: theFramedClosures, iterations: theIterations, hooks: theHooks, jumps: theJumps, matchSubjects: theMatchSubjects, locals: theLocals, nodeLocals: theNodeLocals, indexes: theIndexes, drains: theDrains, expansions: theExpansions, funcLocals: theFuncLocals, valueLocals: theValueLocals, funcUses: theFuncUses, fieldUses: theFieldUses, consumed: theConsumed, copiedConstants: theCopiedConstants, awaitedLends: theAwaitedLends, asyncOwned: theAsyncOwned, asyncHeld: theAsyncHeld, asyncLoose: theAsyncLoose, asyncWide: theAsyncWide, startsEnded: theStartsEnded, sureAwaits: theSureAwaits, lentTries: theLentTries, fallbackHolds: theFallbackHolds, startedFallbacks: theStartedFallbacks, keptValues: theKeptValues, keptInDefaults: theKeptInDefaults, rebrands: theRebrands, partReads: thePartReads, castLiterals: theCastLiterals, undroppableLocals: theUndroppableLocals, elementLocals: theElementLocals, boxes: theBoxes, staticInstances: theStaticInstances, parallelCrossings: theParallelCrossings, startCrossings: theStartCrossings, genericStores: theGenericStores, ownerHandles: theOwnerHandles, rawReads: theRawReads, mergedStops: theMergedStops, mergedBusy: theMergedBusy, facts: theFacts, partyCauses: thePartyCauses, parks: theParks, waitsEntered: theWaitsEntered, closureWaits: theClosureWaits, counts: theCounts, operands: theOperands, discards: theDiscards, inertGenerics: theInertGenerics, flowNotes: theFlowNotes, unsoundBodies: theUnsoundBodies, unsoundValues: theUnsoundValues, refusedTypes: theRefusedTypes, rangeSteps: theRangeSteps, readings: theReadings, declared: theDeclared}
+		return Typing{module: theModule, types: theTypes, arith: theArith, returnedNumbers: theReturnedNumbers, names: theNames, members: theMembers, calls: theCalls, structLits: theStructLits, patterns: thePatterns, arms: theArms, closures: theClosures, framedClosures: theFramedClosures, iterations: theIterations, hooks: theHooks, jumps: theJumps, matchSubjects: theMatchSubjects, locals: theLocals, nodeLocals: theNodeLocals, indexes: theIndexes, drains: theDrains, expansions: theExpansions, funcLocals: theFuncLocals, valueLocals: theValueLocals, funcUses: theFuncUses, fieldUses: theFieldUses, consumed: theConsumed, copiedConstants: theCopiedConstants, awaitedLends: theAwaitedLends, asyncOwned: theAsyncOwned, asyncHeld: theAsyncHeld, asyncLoose: theAsyncLoose, asyncWide: theAsyncWide, startsEnded: theStartsEnded, sureAwaits: theSureAwaits, lentTries: theLentTries, fallbackHolds: theFallbackHolds, startedFallbacks: theStartedFallbacks, keptValues: theKeptValues, keptInDefaults: theKeptInDefaults, rebrands: theRebrands, partReads: thePartReads, castLiterals: theCastLiterals, undroppableLocals: theUndroppableLocals, elementLocals: theElementLocals, boxes: theBoxes, staticInstances: theStaticInstances, parallelCrossings: theParallelCrossings, startCrossings: theStartCrossings, genericStores: theGenericStores, ownerHandles: theOwnerHandles, rawReads: theRawReads, singles: theSingles, mergedStops: theMergedStops, mergedBusy: theMergedBusy, facts: theFacts, partyCauses: thePartyCauses, parks: theParks, waitsEntered: theWaitsEntered, closureWaits: theClosureWaits, counts: theCounts, operands: theOperands, discards: theDiscards, inertGenerics: theInertGenerics, flowNotes: theFlowNotes, unsoundBodies: theUnsoundBodies, unsoundValues: theUnsoundValues, refusedTypes: theRefusedTypes, rangeSteps: theRangeSteps, readings: theReadings, declared: theDeclared}
 	end 'cacheLoadKept'
 end 'Typing'
 
@@ -4748,6 +4750,32 @@ function loadKeptTypingRawReads(mutates r table.CacheReader) returns table.IntMa
 	return m
 end 'loadKeptTypingRawReads'
 
+function storeKeptTypingSingles(mutates w table.CacheWriter, mutates held HeldPlaces, v table.IntMap with TypeID, keep KeptParts)
+	var kept = 0 as Count
+	let order = v.inKeyOrder()
+	for i in order 'count'
+		if keep.keeps(KeptBy.node, at: v.keyAt(i)) then kept = try kept + 1 otherwise panic("cache: more kept entries than memory")
+	end 'count'
+	w.word64(kept as Word64)
+	for i in order 'entries'
+		if keep.keeps(KeptBy.node, at: v.keyAt(i)) 'kept'
+			w.word64(v.keyAt(i) as Word64)
+			storeTypePlace(w, held: held, v: v.valueAt(i), field: "ast.Typing.singles")
+		end 'kept'
+	end 'entries'
+end 'storeKeptTypingSingles'
+
+function loadKeptTypingSingles(mutates r table.CacheReader) returns table.IntMap with TypeID
+	let n = r.items()
+	var m as table.IntMap with TypeID
+	m = table.IntMap.sized(n)
+	for _ in 0 upto n 'entries'
+		let key = r.word64() as Count
+		m.insert(key, value: try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range"))
+	end 'entries'
+	return m
+end 'loadKeptTypingSingles'
+
 function storeKeptTypingMergedStops(mutates w table.CacheWriter, v table.IntMap with Count, keep KeptParts)
 	var kept = 0 as Count
 	let order = v.inKeyOrder()
@@ -5813,6 +5841,7 @@ function storeSupertype(mutates w table.CacheWriter, mutates held HeldPlaces, v 
 	match v 'v'
 		topmost then w.word8(0 as Word64)
 		below(p0) then storeSupertypeBelow(w, held: held, p0: p0)
+		crossesAs(p0) then storeSupertypeCrossesAs(w, held: held, p0: p0)
 	end 'v'
 	w.fill(start, size: 9)
 end 'storeSupertype'
@@ -5821,6 +5850,11 @@ function storeSupertypeBelow(mutates w table.CacheWriter, mutates held HeldPlace
 	w.word8(1 as Word64)
 	storeTypePlace(w, held: held, v: p0, field: "ast.Supertype.below.parent")
 end 'storeSupertypeBelow'
+
+function storeSupertypeCrossesAs(mutates w table.CacheWriter, mutates held HeldPlaces, p0 TypeID)
+	w.word8(2 as Word64)
+	storeTypePlace(w, held: held, v: p0, field: "ast.Supertype.crossesAs.parent")
+end 'storeSupertypeCrossesAs'
 
 function loadSupertype(mutates r table.CacheReader) returns Supertype
 	let tag = r.word8()
@@ -5832,6 +5866,10 @@ function loadSupertype(mutates r table.CacheReader) returns Supertype
 		let theParent = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
 		return Supertype.below(theParent)
 	end 'below'
+	if tag == 2 'crossesAs'
+		let theParent = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		return Supertype.crossesAs(theParent)
+	end 'crossesAs'
 	panic("cache: a stored Supertype has no case {tag}")
 end 'loadSupertype'
 
@@ -6194,6 +6232,7 @@ function storeTyping(mutates w table.CacheWriter, mutates held HeldPlaces, v Typ
 	storeIntMapOfArrayOfGenericStore(w, held: held, v: v.genericStores)
 	storeIntMapOfTypeID(w, held: held, v: v.ownerHandles, field: "ast.Typing.ownerHandles")
 	storeIntMapOfTypeID(w, held: held, v: v.rawReads, field: "ast.Typing.rawReads")
+	storeIntMapOfTypeID(w, held: held, v: v.singles, field: "ast.Typing.singles")
 	storeIntMapOfCount(w, v: v.mergedStops)
 	storeIntMapOfCount(w, v: v.mergedBusy)
 	storeCallFacts(w, held: held, v: v.facts)

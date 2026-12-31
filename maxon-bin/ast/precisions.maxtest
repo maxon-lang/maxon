@@ -1,0 +1,191 @@
+// Which types are floats of which precision, and what keeps a float32 apart from a float of the same bounds.
+
+let halfBits = 0x3FE0000000000000 as Count
+
+// unitRange is the range of the floats of the precision from 0 to 1, under the name of an alias.
+function unitRange(mutates ms ModuleState, p Project, name String, precision FloatPrecision) returns TypeID
+	return internFloatRange(ms.types, reads: p.types, aliasName: name.clone(), lo: 0, hi: oneBits, precision: precision, inferred: false)
+end 'unitRange'
+
+// TwoPrecisions are the ranges from 0 to 1 of the floats of each precision, in a project of their own.
+type TwoPrecisions
+	var p as Project
+	var ms as ModuleState
+	var double as TypeID
+	var single as TypeID
+
+	static function make() returns Self
+		var p = moduleProject("precisions")
+		var ms = lendProject(p)
+		let double = unitRange(ms, p: p, name: "Double", precision: FloatPrecision.double)
+		let single = unitRange(ms, p: p, name: "Single", precision: FloatPrecision.single)
+		return Self{p: p, ms: ms, double: double, single: single}
+	end 'make'
+
+	function covers(dst TypeID, src TypeID) returns bool
+		return floatRangeCovers(ms.types, reads: p.types, dst: dst, src: src)
+	end 'covers'
+end 'TwoPrecisions'
+
+test 'the kinds of a float are the ranges of the two precisions and a constant, which is a double'
+	var said = StringList.create(0)
+	for kind in TypeKind.allCases 'kinds'
+		let precision = try kind.floatPrecision() otherwise continue 'kinds'
+		said.push("{kind.name} {precision.name}")
+	end 'kinds'
+	table.assertEqStr(said.joined(separator: ", "), expected: "floatRange double, float32Range single, constFloat double", label: "the precision of each kind of float")
+	var ranges = StringList.create(0)
+	for kind in TypeKind.allCases 'ranged'
+		if kind.isRange() then ranges.push(kind.name.clone())
+	end 'ranged'
+	table.assertEqStr(ranges.joined(separator: ", "), expected: "intRange, floatRange, float32Range", label: "the kinds of a range")
+end 'the kinds of a float are the ranges of the two precisions and a constant, which is a double'
+
+test 'a float32 range is no float range of the same bounds, whatever names it'
+	var p = moduleProject("precisions")
+	var ms = lendProject(p)
+	for name in ["", "Unit"] 'names'
+		let double = unitRange(ms, p: p, name: name, precision: FloatPrecision.double)
+		let single = unitRange(ms, p: p, name: name, precision: FloatPrecision.single)
+		if double == single then panic("precisions: '{name}' is one type in two precisions")
+		if unitRange(ms, p: p, name: name, precision: FloatPrecision.single) != single then panic("precisions: one float32 range is two types")
+		if not isAnyFloat(ms.types, reads: p.types, t: single) or isDoubleFloat(ms.types, reads: p.types, t: single) then panic("precisions: a float32 range is not of its precision")
+		if not isAnyFloat(ms.types, reads: p.types, t: double) or not isDoubleFloat(ms.types, reads: p.types, t: double) then panic("precisions: a float range is not of its precision")
+		let mark = "{name}{linkAliasMark}" if name != "" else ""
+		table.assertEqStr(floatLinkText(ms.types, reads: p.types, t: double), expected: "{mark}float(0 to 1)", label: "the link name of a float range")
+		table.assertEqStr(floatLinkText(ms.types, reads: p.types, t: single), expected: "{mark}float32(0 to 1)", label: "the link name of a float32 range")
+	end 'names'
+end 'a float32 range is no float range of the same bounds, whatever names it'
+
+test 'the whole range of a precision is the one between its own ends'
+	var p = moduleProject("precisions")
+	var ms = lendProject(p)
+	let whole = p.builtins.anonFloat32Ty
+	table.assertEqStr(typeName(ms.types, reads: p.types, t: whole), expected: "FullRangeFloat32", label: "the name of the whole range")
+	if not isFullFloatRange(ms.types, reads: p.types, t: whole) or not isFullFloatRange(ms.types, reads: p.types, t: p.builtins.fullRangeFloat32Ty) then panic("precisions: a range from f32.min to f32.max of float32 is not whole")
+	let doubles = internFloatRange(ms.types, reads: p.types, aliasName: "", lo: floatNegate(f32MaxBits), hi: f32MaxBits, precision: FloatPrecision.double, inferred: false)
+	if isFullFloatRange(ms.types, reads: p.types, t: doubles) then panic("precisions: a range from f32.min to f32.max of float is whole")
+	table.assertEqStr(typeName(ms.types, reads: p.types, t: doubles), expected: "float(-3.4028234663852886E+38 to 3.4028234663852886E+38)", label: "the name of a range of floats")
+	let unit = unitRange(ms, p: p, name: "", precision: FloatPrecision.single)
+	table.assertEqStr(typeName(ms.types, reads: p.types, t: unit), expected: "float32(0 to 1)", label: "the name of a range of float32")
+end 'the whole range of a precision is the one between its own ends'
+
+test 'a float32 range has a zero where it holds one, and its elements are neither compared nor hashed as they lie'
+	var p = moduleProject("precisions")
+	var ms = lendProject(p)
+	var reads = TargetReads.none()
+	let unit = unitRange(ms, p: p, name: "Unit", precision: FloatPrecision.single)
+	let past = internFloatRange(ms.types, reads: p.types, aliasName: "Past", lo: halfBits, hi: oneBits, precision: FloatPrecision.single, inferred: false)
+	if not hasZero(ms.types, reads: p.types, t: unit, targetReads: reads) then panic("precisions: a float32 range from 0 has no zero")
+	if hasZero(ms.types, reads: p.types, t: past, targetReads: reads) then panic("precisions: a float32 range past 0 has a zero")
+	if comparesInPlace(ms.types, reads: p.types, elem: unit) then panic("precisions: float32 elements are compared by their bits")
+	if storageHashes(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, elem: unit) then panic("precisions: float32 elements are hashed by their bytes")
+end 'a float32 range has a zero where it holds one, and its elements are neither compared nor hashed as they lie'
+
+test 'a cast between the precisions has a form of its own'
+	var of = TwoPrecisions.make()
+	let half = internConstFloat(of.ms.types, reads: of.p.types, bits: halfBits)
+	let whole = of.p.builtins.countTy
+	var said = StringList.create(0)
+	for (src, target) in [(of.double, of.p.builtins.fullRangeFloatTy), (of.single, of.p.builtins.fullRangeFloat32Ty), (of.double, of.single), (of.single, of.double), (half, of.single), (half, of.double), (whole, of.single), (whole, of.double)] 'casts'
+		said.push(formSaid(castForm(of.ms.types, reads: of.p.types, src: src, target: target)))
+	end 'casts'
+	table.assertEqStr(said.joined(separator: ", "), expected: "fits, fits, converts, converts, converts, fits, from an integer, from an integer", label: "the forms")
+end 'a cast between the precisions has a form of its own'
+
+function formSaid(form CastForm) returns String
+	return match form 'form'
+		floatFit gives "fits"
+		floatConversion gives "converts"
+		integerToFloat gives "from an integer"
+		rebrand or
+		integerFit or
+		interfaceBox or
+		handleWidening or
+		recovery or
+		family gives "another form"
+		tuple(_) gives "another form"
+	end 'form'
+end 'formSaid'
+
+test 'a range of floats holds the float32 range inside it, and no float32 range holds one of floats'
+	let of = TwoPrecisions.make()
+	if not of.covers(of.double, src: of.single) then panic("precisions: a float range leaves out a float32 inside it")
+	if of.covers(of.single, src: of.double) then panic("precisions: a float32 range holds every float of its bounds")
+	if of.covers(of.p.builtins.fullRangeFloat32Ty, src: of.double) then panic("precisions: the whole of float32 holds every float of a range")
+	if of.covers(of.double, src: of.p.builtins.fullRangeFloat32Ty) then panic("precisions: a float range holds the infinities")
+	if not of.covers(of.p.builtins.fullRangeFloatTy, src: of.p.builtins.fullRangeFloat32Ty) then panic("precisions: the whole of float leaves out a float32")
+end 'a range of floats holds the float32 range inside it, and no float32 range holds one of floats'
+
+test 'an alias that crosses to C as another is no subtype of it'
+	var p = moduleProject("precisions")
+	let (here, _) = leftAndRight(p)
+	var ms = lendProject(p)
+	let parent = moduleRange(ms, module: here, kind: TypeKind.floatRange, name: "Double", most: I128.fromCount(oneBits))
+	let own = moduleType(ms, module: here, ordinal: 1, e: TypeEntry.make(TypeKind.float32Range, name: "Single"))
+	ms.types.openEntry(own).supertype = Supertype.crossesAs(parent)
+	if isSubtypeOf(ms.types, reads: p.types, sub: own, sup: parent) then panic("precisions: a value of an alias that only crosses as another goes into its places")
+	if let common = try commonSupertype(ms.types, reads: p.types, a: own, b: parent) 'shared'
+		panic("precisions: {typeName(ms.types, reads: p.types, t: common)} joins an alias to the one that it only crosses as")
+	end 'shared'
+	if (try typeEntry(ms.types, reads: p.types, t: own).supertype.written() otherwise noType) != parent then panic("precisions: the alias that a clause names is lost")
+end 'an alias that crosses to C as another is no subtype of it'
+
+// endsOf is the first float32 at or above the number and the last at or below it, as the bits of doubles.
+function endsOf(magnitude FloatReading, isNegative bool) returns String
+	let written = WrittenEnd.make(magnitude.clone(), isNegative: isNegative)
+	return "{written.single(true):x} {written.single(false):x}"
+end 'endsOf'
+
+// The bits are from a search over the float32s by exact fractions, outside the compiler.
+test 'an end of a float32 range moves inward to the float32 beside the number written, whatever a double makes of it'
+	for (text, isNegative, want) in [("0.0", false, "0 0"), ("0.0", true, "0 0"), ("0.1", false, "3fb99999a0000000 3fb9999980000000"), ("0.1", true, "bfb9999980000000 bfb99999a0000000"), ("0.2", false, "3fc99999a0000000 3fc9999980000000"), ("0.2", true, "bfc9999980000000 bfc99999a0000000"), ("0.5", false, "3fe0000000000000 3fe0000000000000"), ("0.5", true, "bfe0000000000000 bfe0000000000000"), ("16777217.0", false, "4170000020000000 4170000000000000"), ("16777217.0", true, "c170000000000000 c170000020000000"), ("1.00000005960464477539062500001", false, "3ff0000020000000 3ff0000000000000"), ("1.00000005960464477539062500001", true, "bff0000000000000 bff0000020000000"), ("1.0000000596046447", false, "3ff0000020000000 3ff0000000000000"), ("1.0000000596046447", true, "bff0000000000000 bff0000020000000"), ("1.0e-400", false, "36a0000000000000 0"), ("1.0e-400", true, "0 b6a0000000000000"), ("1.0e-50", false, "36a0000000000000 0"), ("1.0e-50", true, "0 b6a0000000000000"), ("7.0e-46", false, "36a0000000000000 0"), ("7.0e-46", true, "0 b6a0000000000000"), ("1.0e-45", false, "36a0000000000000 0"), ("1.0e-45", true, "0 b6a0000000000000"), ("1.17549432e-38", false, "3810000000000000 380fffffc0000000"), ("1.17549432e-38", true, "b80fffffc0000000 b810000000000000"), ("3.4028234663852886e38", false, "7ff0000000000000 47efffffe0000000"), ("3.4028234663852886e38", true, "c7efffffe0000000 fff0000000000000"), ("3.4028235677973366e38", false, "7ff0000000000000 47efffffe0000000"), ("3.4028235677973366e38", true, "c7efffffe0000000 fff0000000000000"), ("1.0e39", false, "7ff0000000000000 47efffffe0000000"), ("1.0e39", true, "c7efffffe0000000 fff0000000000000")] 'reals'
+		match consumes floatFromText(text) 'read'
+			read(reading) then table.assertEqStr(endsOf(reading, isNegative: isNegative), expected: want, label: "{"-" if isNegative else ""}{text}")
+			overflow then panic("precisions: {text} is past f64.max")
+		end 'read'
+	end 'reals'
+	for (value, want) in [(I128.fromCount(0), "0 0"), (I128.fromCount(1), "3ff0000000000000 3ff0000000000000"), (I128.fromCount(16777216), "4170000000000000 4170000000000000"), (I128.fromCount(16777217), "4170000020000000 4170000000000000"), (I128.fromCount(16777219), "4170000040000000 4170000020000000"), (I128.fromCount(9007199791611905), "4340000020000000 4340000000000000"), (I128.fromCount(18446744073709551615), "43f0000000000000 43efffffe0000000")] 'integers'
+		let magnitude = FloatReading.ofInteger(value)
+		table.assertEqStr(endsOf(magnitude, isNegative: false), expected: want, label: "the integer {value.toString()}")
+	end 'integers'
+end 'an end of a float32 range moves inward to the float32 beside the number written, whatever a double makes of it'
+
+test 'an end that moved is told with the nine digits that tell any float32 from the number written'
+	for (bits, want) in [(0x3FB99999A0000000 as Count, "0.100000001"), (0x3FB9999980000000 as Count, "0.099999994"), (0xBFB99999A0000000 as Count, "-0.100000001"), (0x47EFFFFFE0000000 as Count, "3.40282347E+38"), (0x36A0000000000000 as Count, "1.40129846E-45"), (0x4170000020000000 as Count, "16777218"), (0x7FF0000000000000 as Count, "infinity"), (0xFFF0000000000000 as Count, "-infinity"), (0 as Count, "0"), (0x3FF0000000000000 as Count, "1"), (0x3B282DB340000000 as Count, "1E-23"), (0x41CDCD6500000000 as Count, "1000000000")] 'ends'
+		table.assertEqStr(singleApartText(bits), expected: want, label: "{bits:x}")
+	end 'ends'
+end 'an end that moved is told with the nine digits that tell any float32 from the number written'
+
+// Two literals that share their nearest double, the point halfway between 1.0 and the next float32: the number at it is even's, and one
+// past it is the next's.
+test 'a constant is of another type than one of its double where a float32 of it is another'
+	var p = moduleProject("precisions")
+	var ms = lendProject(p)
+	let halfway = 4607182419068452864 as Count
+	let exact = internFloatConstant(ms.types, reads: p.types, value: FloatConstant.ofLiteral(FloatReading.make(halfway, remainder: FloatRemainder.exact), isNegative: false))
+	let above = internFloatConstant(ms.types, reads: p.types, value: FloatConstant.ofLiteral(FloatReading.make(halfway, remainder: FloatRemainder.above), isNegative: false))
+	let below = internFloatConstant(ms.types, reads: p.types, value: FloatConstant.ofLiteral(FloatReading.make(halfway, remainder: FloatRemainder.below), isNegative: false))
+	let computed = internConstFloat(ms.types, reads: p.types, bits: halfway)
+	if exact != computed or below != exact then panic("precisions: two constants of one double and one float32 are of two types")
+	if above == exact then panic("precisions: a constant whose float32 is the next is of the type of one at the point halfway")
+	table.assertEqStr("{singleSaid(ms, p: p, t: exact)} {singleSaid(ms, p: p, t: above)}", expected: "3f800000 3f800001", label: "the float32 of each")
+	table.assertEqStr("{floatLowBits(ms.types, reads: p.types, t: above)}", expected: "{halfway}", label: "the double of the constant past the point")
+	let negative = internFloatConstant(ms.types, reads: p.types, value: floatConstantOf(ms.types, reads: p.types, t: above).negated())
+	table.assertEqStr(singleSaid(ms, p: p, t: negative), expected: "bf800001", label: "the float32 of its negative")
+end 'a constant is of another type than one of its double where a float32 of it is another'
+
+// The double is the one nearest 1.0e39.
+test 'a literal past the greatest float32 has none, and what is computed past it is infinite'
+	var p = moduleProject("precisions")
+	var ms = lendProject(p)
+	let past = 5190260616003865117 as Count
+	let literal = internFloatConstant(ms.types, reads: p.types, value: FloatConstant.ofLiteral(FloatReading.make(past, remainder: FloatRemainder.exact), isNegative: true))
+	let computed = internConstFloat(ms.types, reads: p.types, bits: past)
+	table.assertEqStr("{singleSaid(ms, p: p, t: literal)} {singleSaid(ms, p: p, t: computed)}", expected: "none 7f800000", label: "the float32 of each")
+end 'a literal past the greatest float32 has none, and what is computed past it is infinite'
+
+function singleSaid(ms ModuleState, p Project, t TypeID) returns String
+	let bits = try floatConstantOf(ms.types, reads: p.types, t: t).asSingle() otherwise return "none"
+	return "{bits as Count:x}"
+end 'singleSaid'

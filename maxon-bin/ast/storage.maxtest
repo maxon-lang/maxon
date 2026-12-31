@@ -7,6 +7,10 @@ let wasm = Target.make(TargetArch.wasm32, system: TargetSystem.wasi)
 // Saying is a text of the type that a name names.
 typealias Saying = function(mutates LaidTypes, String) returns String
 
+typealias SayingRow = (Saying, String)
+
+typealias SayingRows = Array with SayingRow
+
 // LaidTypes are the types that a test names in the text of its layouts, in a project of its own.
 type LaidTypes
 	var p as Project
@@ -23,6 +27,7 @@ type LaidTypes
 		laid.add("u64", t: laid.p.builtins.countTy)
 		laid.add("bool", t: laid.p.builtins.boolTy)
 		laid.add("float", t: laid.p.builtins.fullRangeFloatTy)
+		laid.add("float32", t: laid.p.builtins.fullRangeFloat32Ty)
 		laid.add("bits16", t: laid.p.builtins.word16Ty)
 		laid.add("bits64", t: laid.p.builtins.word64Ty)
 		laid.add("vector", t: laid.p.builtins.vector128Ty)
@@ -64,6 +69,11 @@ type LaidTypes
 		let t = recordWith(ms, name: name.clone(), fields: self.typesOf(fields))
 		self.add(name, t: t)
 	end 'addRecord'
+
+	function addTuple(mutates self, consumes name String, elements String)
+		let t = tupleType(ms.types, reads: p.types, elems: self.typesOf(elements))
+		self.add(name, t: t)
+	end 'addTuple'
 
 	// addUnion adds a union of the payloads that a text names for each of its cases, a comma between two.
 	function addUnion(mutates self, consumes name String, cases String)
@@ -313,6 +323,29 @@ test 'a bit pattern, a float and a case take the bytes that hold them'
 	if laid.word("bits16", purpose: LayoutPurpose.proposed).kind != StorageKind.pattern then panic("a bit pattern is laid out as another kind")
 end 'a bit pattern, a float and a case take the bytes that hold them'
 
+test 'a float32 takes four bytes in every narrow layout, read with zeros above them, and has no spare pattern'
+	var laid = LaidTypes.make()
+	for (say, want) in [(bytesForEach, "8 8 4 4 4"), (saidNarrow, "4 by 4 unsigned spare none"), (saidWhole, "8 by 8 unsigned spare none"), (strides, "8 4 4 4")] as SayingRows 'said'
+		table.assertEqStr(say(laid, "float32"), expected: want, label: "a float32")
+	end 'said'
+	laid.addTuple("tuple", elements: "u8 float32 u8")
+	for row in ["Sample:u8 float32 u8", "tuple"] 'mixed'
+		laid.expect("{row} | 0 8 16 of 24 by 8 | 0 8 16 of 24 by 8 | 0 4 8 of 12 by 4 | 0 4 8 of 12 by 4 | 0 4 8 of 12 by 4")
+	end 'mixed'
+	laid.expect("Pair:float32 float32 | 0 8 of 16 by 8 | 0 8 of 16 by 8 | 0 4 of 8 by 4 | 0 4 of 8 by 4 | 0 4 of 8 by 4")
+	table.assertEqStr(across(laid, names: "float32 Sample tuple Pair", say: narrowMeasure), expected: "float32 4, Sample 12, tuple 12, Pair 8", label: "the measures")
+end 'a float32 takes four bytes in every narrow layout, read with zeros above them, and has no spare pattern'
+
+test 'a float32 or nothing is held as a float or nothing is'
+	var laid = LaidTypes.make()
+	laid.addUnion("maybeFloat", cases: "float,")
+	laid.addUnion("maybeFloat32", cases: "float32,")
+	let held = unionForm(laid.ms.types, reads: laid.p.types, t: laid.typeOf("maybeFloat"))
+	if held != UnionForm.unionBoxed then panic("storage: a float or nothing is held as {held.name}")
+	if unionForm(laid.ms.types, reads: laid.p.types, t: laid.typeOf("maybeFloat32")) != held then panic("storage: a float32 or nothing is held otherwise")
+	table.assertEqStr(across(laid, names: "maybeFloat maybeFloat32", say: narrowMeasure), expected: "maybeFloat 8, maybeFloat32 8", label: "the measures")
+end 'a float32 or nothing is held as a float or nothing is'
+
 // saidUnion is a union held as its payload in the narrow layout, with the bytes of its case index and where its payload lies.
 function saidUnion(mutates laid LaidTypes, name String) returns String
 	let layout = laid.word(name, purpose: LayoutPurpose.proposed)
@@ -405,9 +438,7 @@ test 'a record lays out its fields in their order, each at the next multiple of 
 	laid.expect("References:array array | 0 8 of 16 by 8 | 0 8 of 16 by 8 | 0 8 of 16 by 8 | 0 4 of 8 by 4 | 0 8 of 16 by 8")
 	laid.expect("Between:u64 array u64 | 0 8 16 of 24 by 8 | 0 8 16 of 24 by 8 | 0 8 16 of 24 by 8 | 0 8 16 of 24 by 8 | 0 8 16 of 24 by 8")
 	laid.expect("Named:u8 text u8 | 0 8 16 of 24 by 8 | 0 8 24 of 32 by 8 | 0 8 24 of 32 by 8 | 0 8 24 of 32 by 8 | 0 8 16 of 24 by 8")
-	let elements = laid.typesOf("u8 u32 u8")
-	let tuple = tupleType(laid.ms.types, reads: laid.p.types, elems: elements)
-	laid.add("tuple", t: tuple)
+	laid.addTuple("tuple", elements: "u8 u32 u8")
 	laid.expect("tuple | 0 8 16 of 24 by 8 | 0 8 16 of 24 by 8 | 0 4 8 of 12 by 4 | 0 4 8 of 12 by 4 | 0 4 8 of 12 by 4")
 end 'a record lays out its fields in their order, each at the next multiple of its alignment'
 
@@ -786,6 +817,7 @@ function samplesOf(kind TypeKind) returns StringList
 		intRange gives ["u8", "u16", "i16", "u32", "u64", "bits16", "bits64", "i8", "most"]
 		constInt gives ["seven", "below"]
 		floatRange gives ["float"]
+		float32Range gives ["float32"]
 		constFloat gives ["half"]
 		record gives ["Mixed", "Small", "Around", "Empty"]
 		enumTy gives ["of1", "of256", "of257"]
@@ -847,9 +879,7 @@ test 'the measure of the language and the narrow layouts of the emitted code agr
 			let t = laid.typeOf(name)
 			if typeKind(laid.ms.types, reads: laid.p.types, t: t) != kind then panic("storage: {name} is no {kind.name}")
 			laid.addRecord("Holds {name}", fields: "u8 {name} u8")
-			let elements = laid.typesOf("u8 {name} u8")
-			let tuple = tupleType(laid.ms.types, reads: laid.p.types, elems: elements)
-			laid.add("tuple of {name}", t: tuple)
+			laid.addTuple("tuple of {name}", elements: "u8 {name} u8")
 			let alone = measuredKind(laid.ms.types, reads: laid.p.types, t: t)
 			let element = elementKind(laid.ms.types, reads: laid.p.types, b: laid.p.builtins, t: t)
 			for target in knownTargets() 'targets'

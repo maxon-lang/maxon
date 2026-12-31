@@ -348,7 +348,8 @@ let big = 1.5e3 // 1500.0
 ```
 
 A float literal contains a decimal point, optionally followed by an exponent (`e` or `E`, with an optional
-sign). `1e10` without a decimal point is not a float literal. A value beyond the float range is **E2011**.
+sign). `1e10` without a decimal point is not a float literal. A value beyond the float range is **E2011**. Where a
+[`float32`](/docs/language/types/#single-precision--float32) takes a literal, it is rounded once, to the nearest float32.
 
 ### Boolean Literals
 

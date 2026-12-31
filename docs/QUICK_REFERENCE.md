@@ -5,7 +5,8 @@
 | Type | Description | Example |
 |------|-------------|---------|
 | `int` | 64-bit signed integer | `42`, `-17` |
-| `float` | Floating-point | `3.14`, `-2.5` |
+| `float` | Floating-point, 64-bit | `3.14`, `-2.5` |
+| `float32` | Floating-point, 32-bit, through a typealias `float32(lo to hi)` | `3.14`, `-2.5` |
 | `bool` | Boolean | `true`, `false` |
 | `character literal` | Grapheme cluster | `'A'`, `'é'` |
 | `string literal` | UTF-8 string | `"hello"` |
@@ -96,7 +97,7 @@ Every typealias declaration is its own type — two files declaring one name ove
 
 A number is stored everywhere (locals, fields, elements, payloads and module-level bindings) in the smallest of 1, 2, 4 and 8 bytes that holds its range, a `bool` in 1. All arithmetic uses 64-bit operations regardless of storage type.
 
-Standard library aliases: `ExitCode`, `HashValue`, `Codepoint`, `NetworkPort`, `Count`, `FullRangeInt` (`int(i64.min to i64.max)`) and `FullRangeFloat` (`float(f64.min to f64.max)`). Each module also defines its own domain-specific numeric aliases (e.g. `String`'s `BytePos` and `GraphemeIndex`, `Json`'s `JsonFloat`) — declare a local typealias for your own domain.
+Standard library aliases: `ExitCode`, `HashValue`, `Codepoint`, `NetworkPort`, `Count`, `FullRangeInt` (`int(i64.min to i64.max)`), `FullRangeFloat` (`float(f64.min to f64.max)`) and `FullRangeFloat32` (`float32(f32.min to f32.max)`). Each module also defines its own domain-specific numeric aliases (e.g. `String`'s `BytePos` and `GraphemeIndex`, `Json`'s `JsonFloat`) — declare a local typealias for your own domain.
 
 ## Literals
 

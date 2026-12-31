@@ -353,9 +353,10 @@ function programValue(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, value 
 		end 'computed'
 		return ProgramValue.boolean(ast.boolLitValue(p.moduleAt(ast.modIndex(ref.module)).tree, id: node))
 	end 'bool'
-	if ast.isFloatType(ms.types, reads: p.types, t: value.ty) 'float'
-		let bits = value.folded.value.lo if value.hasFolded else (try writtenFloat(p.moduleAt(ast.modIndex(ref.module)).tree, e: ast.constantValueNode(p, ref: ref)) otherwise return ProgramValue.unknown)
-		return ProgramValue.floating(crossingBits(p, ms: ms, t: value.ty, bits: bits))
+	if ast.isAnyFloat(ms.types, reads: p.types, t: value.ty) 'float'
+		let number = value.folded.asFloat() if value.hasFolded else (try writtenFloat(p.moduleAt(ast.modIndex(ref.module)).tree, e: ast.constantValueNode(p, ref: ref)) otherwise return ProgramValue.unknown)
+		let precision = try ast.floatPrecisionOf(ms.types, reads: p.types, t: value.ty) otherwise panic("driver: a float of no precision")
+		return ProgramValue.floating(crossingBits(p, ms: ms, t: value.ty, bits: number.roundedIn(precision)))
 	end 'float'
 	if not value.hasFolded then return ProgramValue.unknown
 	return match value.folded.kind 'folded'
@@ -363,6 +364,7 @@ function programValue(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, value 
 		string gives ProgramValue.text(value.folded.text.clone())
 		character gives ProgramValue.character(value.folded.text.clone())
 		float or
+		single or
 		value gives ProgramValue.unknown
 	end 'folded'
 end 'programValue'
@@ -375,13 +377,13 @@ end 'pointerValue'
 
 // writtenFloat is the float that a literal writes under casts and signs, which is how the declarations written of a header hold
 // one, and fails for any other expression.
-function writtenFloat(tree ast.Tree, e ast.NodeID) returns Count throws Miss
+function writtenFloat(tree ast.Tree, e ast.NodeID) returns ast.FloatConstant throws Miss
 	let kind = tree.kindOf(e)
-	if kind == ast.NodeKind.floatLit then return ast.floatLitBits(tree, id: e)
+	if kind == ast.NodeKind.floatLit then return ast.floatLitConstant(tree, id: e)
 	if kind == ast.NodeKind.castExpr then return try writtenFloat(tree, e: ast.castExprE(tree, id: e))
 	if kind != ast.NodeKind.unaryExpr or ast.unaryExprOp(tree, id: e) != "-" then throw Miss.notFound
 	let negated = try writtenFloat(tree, e: ast.unaryExprE(tree, id: e))
-	return ast.floatNegate(negated)
+	return negated.negated()
 end 'writtenFloat'
 
 function oneNumber(number ast.ConstNumber) returns ast.I128 throws Miss

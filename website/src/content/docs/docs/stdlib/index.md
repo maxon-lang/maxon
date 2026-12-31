@@ -73,6 +73,7 @@ end 'main'
 | `ForeignStatusArray` | `Array with CInt64` | Build |
 | `FullRangeInt` / `FullRangeIntArray` | `int(i64.min to i64.max)` / `Array with FullRangeInt` | Builtins |
 | `FullRangeFloat` | `float(f64.min to f64.max)` | Builtins |
+| `FullRangeFloat32` | `float32(f32.min to f32.max)` | Builtins |
 | `IndentDepth` | `int(0 to u64.max)` — a nesting depth while `Json` renders | Json |
 | `RandomDraw` / `RandomBound` / `RandomByteCount` | `int(0 to u64.max)` / `int(1 to u64.max)` / `int(0 to u64.max)` | RandomSource |
 | `RandomInteger` / `RandomFraction` | `int(i64.min to i64.max)` / `float(0.0 to 1.0)` | RandomSource |
@@ -211,7 +212,7 @@ A program reaches the same facilities through the library:
 | The machine's uptime, a thread's CPU time | `Clock.osTickMs()`, `Clock.threadCpuTicks()` |
 | This process's id, namespace and priority; whether another process has ended | `Process.id()`, `Process.namespace()`, `Process.setPriority(level)`, `Process.priority()`, and for a process the program started its handle (`runDetached()`, `StreamingSubprocess.openProcess()`) or for one named by text a `ProcessIdentity`: `hasEnded()` or `waitExit(deadline)` |
 | Logical CPUs, scheduler counters, pinning | `Scheduler.machineCpuCount()`, `Scheduler.counters()`, `Scheduler.pinToMachine()`, [`MachinePin`](/docs/stdlib/runtime/#machinepin) |
-| A float's IEEE 754 bits | `Math.bitsOf(x)`, `Math.fromBits(bits)` |
+| A float's IEEE 754 bits | `Math.bitsOf(x)`, `Math.fromBits(bits)`; of a float32, `Math.float32BitsOf(x)`, `Math.float32FromBits(bits)` |
 | Terminal colour, what a standard stream is open on, raw standard input | `Console.stdoutWantsColor()`, `Console.kind(StandardStream.output)`, `Console.stdin().readBytes(n)` |
 | Whether a promise has finished; the first of several | `p.isComplete()`, `promises.awaitAny()` |
 | Asking a coroutine to end early, its promise still awaited | [`p.requestCancel()`](/docs/language/async/#cancellation-and-dropped-promises) |
@@ -265,7 +266,8 @@ character. A pipe or a file gets the bytes as they were written.
 ### Numeric builtins
 
 The [numeric builtins](/docs/stdlib/builtins/#functions) include `abs`, `sqrt`, `floor`, `ceil`, `round`, `trunc`,
-`min` and `max`. A floating-point result has type `FullRangeFloat`. Use `as` to narrow it to a float alias.
+`min` and `max`. A floating-point result has type `FullRangeFloat`, or `FullRangeFloat32` where an operand is a float32,
+which these calculate in single precision. Use `as` to narrow it to a float alias.
 For example, `round(2.5)` gives `2.0`. To convert a float to a narrower integer alias, apply `trunc` before the cast.
 In `try trunc(x) as Count otherwise 0`, one handler covers both the conversion to `FullRangeInt` and the cast.
 NaN, infinities and values outside [−2⁶³, 2⁶³) overflow. A constant or declared range that proves the
@@ -345,6 +347,7 @@ group of an IP address is read.
 | `float.fromString(input String)` | `float` | `ParseError` | The double the text is, correctly rounded, in the type the call names: an optional `-` and then a float literal as the language writes it, or a whole number, with or without an exponent. A digit comes first on each side of the point, `_` may follow a digit of either side, and the exponent is `e` or `E`, an optional sign and digits with no `_`: `0.5`, `5`, `1_000.5` and `1e-3` are read, and `.5`, `5.`, `1.0e` and `1.0e1_0` are not. Other text is `invalidFormat`; a magnitude past `f64.max`, or a number outside the range of the type, is `outOfRange`. |
 | `float.bitsFromText(text String)` | `FullRangeInt` | `ParseError` | The 64 bits of the double the text is, read as `fromString` reads it, as the signed integer whose sign is the double's: `invalidFormat` for text not of that form, `outOfRange` for a magnitude past `f64.max`. |
 | `float.textFromBits(bits FullRangeInt)` | `String` | — | The shortest text that reads back as the double of the 64 bits: no point a whole number does not need (`100`), the sign of a negative zero (`-0`), and an exponent where the first digit would stand more than seventeen places before the point or more than four after it (`1E+17`, `1E-05`). An infinity or a NaN is its bits in hexadecimal. |
+| `float32.fromString(input String)` | `float32` | `ParseError` | The float32 the text is, in the type the call names, read in the form `float.fromString` reads and rounded once, from the text itself, to the nearest float32 with ties to even: never by way of the nearest double. Other text is `invalidFormat`; a magnitude that rounds past `f32.max`, or a number outside the range of the type, is `outOfRange`. |
 
 ### ParseError
 

@@ -1,0 +1,234 @@
+// A float32 comes back with the bits that it went in with from every place that keeps one: a parameter, a result, a field, an element
+// of a tuple, of an array and of a fixed array, a value of a module and of a type, a capture, a payload with and without an empty case,
+// an interface value, a frozen value and a type parameter's. The bytes beside it stay as they were. The values are those whose bits a
+// wrong width would lose: a rounded decimal, the two zeros, the least and the greatest number, the infinities and a NaN.
+typealias Single = float32(f32.min to f32.max)
+
+typealias Byte8 = int(0 to 255)
+
+typealias Singles = Array with Single
+
+typealias ThreeSingles = FixedArray with 3 Single
+
+typealias Mixes = Array with Mixed
+
+typealias Pair = (Byte8, Single, Byte8)
+
+typealias Pairs = Array with Pair
+
+typealias SingleSource = function() returns Single
+
+typealias Writing = function() returns bool mutates captures
+
+typealias Absences = Array with (Maybe with Single)
+
+let tenth = 0.1 as Single
+
+let leastSingle = 1.0e-45 as Single
+
+let greatest = [0.1, -0.0, 3.4028235e38, 1.0e-45] as Singles
+
+union Maybe uses T
+	some(value T)
+	none
+end 'Maybe'
+
+union Shape
+	dot(size Single)
+	square(before Byte8, side Single, after Byte8)
+	label(name String)
+	none
+end 'Shape'
+
+interface Measured
+	function measure() returns Single
+end 'Measured'
+
+type Row
+	export var before as Byte8
+	export var value as Single
+	export var after as Byte8
+
+	static function make(value Single) returns Self
+		return Self{before: 255, value: value, after: 254}
+	end 'make'
+
+	function text() returns String
+		return "{before} {value} {after}"
+	end 'text'
+end 'Row'
+
+type Mixed implements Measured
+	export var flag as bool
+	export var value as Single
+	export var small as Byte8
+	export var held as Maybe with Single
+	export var past as Byte8
+
+	static function make(value Single) returns Self
+		return Self{flag: true, value: value, small: 253, held: Maybe.some(value), past: 252}
+	end 'make'
+
+	function measure() returns Single
+		return value
+	end 'measure'
+end 'Mixed'
+
+type Settings
+	export static let unit = 0.1 as Single
+	export static let beside = 251 as Byte8
+	export static let least = 1.0e-45 as Single
+end 'Settings'
+
+type Holder uses T
+	export var before as Byte8
+	export var value as T
+	export var after as Byte8
+
+	static function make(consumes value T) returns Self
+		return Self{before: 1, value: value, after: 2}
+	end 'make'
+end 'Holder'
+
+function put(mutates place Single, x Single) returns bool
+	place = x
+	return true
+end 'put'
+
+function calls(mutates write Writing) returns bool
+	return write()
+end 'calls'
+
+function same(x Single) returns Single
+	return x
+end 'same'
+
+function given(value T) uses T returns T where T implements Copyable
+	return value.clone()
+end 'given'
+
+function said(held Maybe with T) uses T returns String where T implements Stringable
+	return match held 'held'
+		some(value) gives "{value}"
+		none gives "none"
+	end 'held'
+end 'said'
+
+function listed(values Array with T) uses T returns String where T implements Stringable
+	var text = ""
+	for value in values 'values'
+		text = "{text}[{value}]"
+	end 'values'
+	return text
+end 'listed'
+
+function shown(shape Shape) returns String
+	return match shape 'shape'
+		dot(size) gives "dot {size}"
+		square(before, side, after) gives "square {before} {side} {after}"
+		label(name) gives name.clone()
+		none gives "none"
+	end 'shape'
+end 'shown'
+
+function measured(value Measured) returns Single
+	return value.measure()
+end 'measured'
+
+function frozenText(row frozen with Row) returns String
+	return "{row.before} {row.value} {row.after}"
+end 'frozenText'
+
+function inPlaces(x Single)
+	let row = Row.make(x)
+	let mixed = Mixed.make(x)
+	print("{same(x)}|{row.text()}|{mixed.flag} {mixed.value} {mixed.small} {said(mixed.held)} {mixed.past}|{measured(mixed)}\n")
+	let pair = (255, x, 254) as Pair
+	var pairs = [pair.clone(), (1, same(x), 2)] as Pairs
+	pairs.push((3, x, 4))
+	print("{pair.0} {pair.1} {pair.2}|")
+	for one in pairs 'pairs'
+		print("[{one.0} {one.1} {one.2}]")
+	end 'pairs'
+	print("\n")
+	var singles = [1.0, x, 2.0] as Singles
+	singles.push(x)
+	let fixed = ThreeSingles from [x, 1.5, x]
+	print("{listed(singles)}|")
+	for value in fixed 'fixed'
+		print("[{value}]")
+	end 'fixed'
+	print("\n")
+	let source = (function() gives x) as SingleSource
+	var local = 1.0 as Single
+	let puts = calls(function() gives put(local, x: x))
+	print("{source()} {puts} {local}\n")
+	print("{shown(Shape.dot(x))}|{shown(Shape.square(1, side: x, after: 2))}|{shown(Shape.none)}|{said(Maybe.some(x))}\n")
+	let kept = freeze(Row.make(x))
+	print("{frozenText(kept)}|{given(x)}|{Holder.make(x).before} {Holder.make(x).value} {Holder.make(x).after}\n")
+end 'inPlaces'
+
+function main() returns ExitCode
+	let zero = same(0.0)
+	let one = same(1.0)
+	inPlaces(same(0.1))
+	inPlaces(same(-0.0))
+	inPlaces(leastSingle)
+	inPlaces(3.4028235e38)
+	inPlaces(one / zero)
+	inPlaces(-one / zero)
+	inPlaces(zero / zero)
+	print("{tenth} {leastSingle} {listed(greatest)} {Settings.unit} {Settings.beside} {Settings.least}\n")
+	var absences = [Maybe.some(0.1), Maybe.none, Maybe.some(-0.0)] as Absences
+	absences.swap(0, j: 1)
+	for absence in absences 'absences'
+		print("[{said(absence)}]")
+	end 'absences'
+	print("\n")
+	return 0
+end 'main'
+
+//> 0.1|255 0.1 254|true 0.1 253 0.1 252|0.1
+//> 255 0.1 254|[255 0.1 254][1 0.1 2][3 0.1 4]
+//> [1.0][0.1][2.0][0.1]|[0.1][1.5][0.1]
+//> 0.1 true 0.1
+//> dot 0.1|square 1 0.1 2|none|0.1
+//> 255 0.1 254|0.1|1 0.1 2
+//> -0.0|255 -0.0 254|true -0.0 253 -0.0 252|-0.0
+//> 255 -0.0 254|[255 -0.0 254][1 -0.0 2][3 -0.0 4]
+//> [1.0][-0.0][2.0][-0.0]|[-0.0][1.5][-0.0]
+//> -0.0 true -0.0
+//> dot -0.0|square 1 -0.0 2|none|-0.0
+//> 255 -0.0 254|-0.0|1 -0.0 2
+//> 0.000000000000000000000000000000000000000000001|255 0.000000000000000000000000000000000000000000001 254|true 0.000000000000000000000000000000000000000000001 253 0.000000000000000000000000000000000000000000001 252|0.000000000000000000000000000000000000000000001
+//> 255 0.000000000000000000000000000000000000000000001 254|[255 0.000000000000000000000000000000000000000000001 254][1 0.000000000000000000000000000000000000000000001 2][3 0.000000000000000000000000000000000000000000001 4]
+//> [1.0][0.000000000000000000000000000000000000000000001][2.0][0.000000000000000000000000000000000000000000001]|[0.000000000000000000000000000000000000000000001][1.5][0.000000000000000000000000000000000000000000001]
+//> 0.000000000000000000000000000000000000000000001 true 0.000000000000000000000000000000000000000000001
+//> dot 0.000000000000000000000000000000000000000000001|square 1 0.000000000000000000000000000000000000000000001 2|none|0.000000000000000000000000000000000000000000001
+//> 255 0.000000000000000000000000000000000000000000001 254|0.000000000000000000000000000000000000000000001|1 0.000000000000000000000000000000000000000000001 2
+//> 340282350000000000000000000000000000000.0|255 340282350000000000000000000000000000000.0 254|true 340282350000000000000000000000000000000.0 253 340282350000000000000000000000000000000.0 252|340282350000000000000000000000000000000.0
+//> 255 340282350000000000000000000000000000000.0 254|[255 340282350000000000000000000000000000000.0 254][1 340282350000000000000000000000000000000.0 2][3 340282350000000000000000000000000000000.0 4]
+//> [1.0][340282350000000000000000000000000000000.0][2.0][340282350000000000000000000000000000000.0]|[340282350000000000000000000000000000000.0][1.5][340282350000000000000000000000000000000.0]
+//> 340282350000000000000000000000000000000.0 true 340282350000000000000000000000000000000.0
+//> dot 340282350000000000000000000000000000000.0|square 1 340282350000000000000000000000000000000.0 2|none|340282350000000000000000000000000000000.0
+//> 255 340282350000000000000000000000000000000.0 254|340282350000000000000000000000000000000.0|1 340282350000000000000000000000000000000.0 2
+//> inf|255 inf 254|true inf 253 inf 252|inf
+//> 255 inf 254|[255 inf 254][1 inf 2][3 inf 4]
+//> [1.0][inf][2.0][inf]|[inf][1.5][inf]
+//> inf true inf
+//> dot inf|square 1 inf 2|none|inf
+//> 255 inf 254|inf|1 inf 2
+//> -inf|255 -inf 254|true -inf 253 -inf 252|-inf
+//> 255 -inf 254|[255 -inf 254][1 -inf 2][3 -inf 4]
+//> [1.0][-inf][2.0][-inf]|[-inf][1.5][-inf]
+//> -inf true -inf
+//> dot -inf|square 1 -inf 2|none|-inf
+//> 255 -inf 254|-inf|1 -inf 2
+//> nan|255 nan 254|true nan 253 nan 252|nan
+//> 255 nan 254|[255 nan 254][1 nan 2][3 nan 4]
+//> [1.0][nan][2.0][nan]|[nan][1.5][nan]
+//> nan true nan
+//> dot nan|square 1 nan 2|none|nan
+//> 255 nan 254|nan|1 nan 2
+//> 0.1 0.000000000000000000000000000000000000000000001 [0.1][-0.0][340282350000000000000000000000000000000.0][0.000000000000000000000000000000000000000000001] 0.1 251 0.000000000000000000000000000000000000000000001
+//> [none][0.1][-0.0]

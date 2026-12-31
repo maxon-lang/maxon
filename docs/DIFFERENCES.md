@@ -1100,6 +1100,10 @@
   another operator, a comparison) the result is an anonymous range, the exact interval of the operation, which goes into an alias
   that holds all of it and is `E3005` at the place where it does not (see "Integers" in SUBSET.md). A `var` and a constant bound
   to arithmetic keep the nearest alias that their operands share, where maxon's keep the first operand's.
+- **`float32(low to high)` is a float of binary32**, four bytes, calculated in single precision, where maxon has the
+  double alone. It mixes with a `float` through `as` alone, its range keeps the float32 values between the numbers written,
+  it is a primitive of its own for extensions, text and hashing, and `FullRangeFloat32`, `Math.float32BitsOf` and
+  `Math.float32FromBits` come with it. `float32` is no reserved word (see "Single precision" in SUBSET.md).
 - **An integer beside a float converts to the float.** maxon refuses one in `+ - * /` or a comparison (`E3005`, `cannot compare int
   with float`); here the integer is its double, and an integer constant where a float is expected is its double too. Two different
   float aliases are still `E3005`, and a float never becomes an integer implicitly (`E3009`; see "Floats" in SUBSET.md).
@@ -1879,7 +1883,8 @@
   point a whole number does not need (`100`), a negative zero's sign (`-0`), an exponent when the first digit would stand
   more than seventeen places before the point or more than four after it (`1E+17`, `1E-05`), and an infinity
   or a NaN as its bits in hexadecimal (`0x7ff0000000000000`).
-  There is no `f32` storage. `trunc` throws overflow for NaN, infinity or a whole part outside
+  A float alias bounded by `f32.min to f32.max` is a double like any other: single precision is `float32` (below).
+  `trunc` throws overflow for NaN, infinity or a whole part outside
   `FullRangeInt`. A constant that overflows is a compile error.
 - A type takes no capability word in a nested position: the converter leaves out maxon's `immutable` (or `isolated`)
   before a type argument (`Array with immutable Key`), a tuple's element (`(immutable Key, Value)`), a field's or a

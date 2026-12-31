@@ -1,0 +1,209 @@
+// The runtime's two doors to a float32: its shortest text (ftoa32), alone and in a field, and the float32 nearest a decimal
+// whose digits fit a word (rtScaleFloat32Decimal). Every expected value was computed apart from the compiler, by exact
+// fractions and one rounding (Python): tables of the hard ones, and sweeps held to a digest of what each of their results
+// has to be, over numbers that a seed gives both calculations.
+//> wrong texts of the table: 0
+//> [     0.1] [-00001.0] [     inf]
+//> wrong decimals of the table: 0
+//> digest of the texts of 4000 patterns: 86b6051162e0eb9c
+//> patterns that do not read back: 0
+//> digest of 4000 decimals: 80f3cef3742f74d0
+//> wrong of the neighbourhoods of 440 midpoints: 0
+
+typealias SweepWord = bits(64)
+
+typealias DigitCount = int(1 to 20)
+
+typealias SweepWords = Array with Count
+
+typealias SweepTexts = Array with String
+
+typealias SweepPowers = Array with FullRangeInt
+
+// Draws are the 64-bit numbers that splitmix64 gives from a seed.
+type Draws
+	var state as SweepWord
+
+	static function make(seed Count) returns Draws
+		return Draws{state: seed as SweepWord}
+	end 'make'
+
+	function next(mutates self) returns Count
+		state = state + (0x9E3779B97F4A7C15 as SweepWord)
+		var z = state
+		z = (z xor (z shr 30)) * (0xBF58476D1CE4E5B9 as SweepWord)
+		z = (z xor (z shr 27)) * (0x94D049BB133111EB as SweepWord)
+		return (z xor (z shr 31)) as Count
+	end 'next'
+end 'Draws'
+
+// Digest folds the results of a sweep, in order, into one word.
+type Digest
+	var state as SweepWord
+
+	static function make() returns Digest
+		return Digest{state: 0xCBF29CE484222325 as SweepWord}
+	end 'make'
+
+	function take(mutates self, word SweepWord)
+		state = (state xor word) * (0x100000001B3 as SweepWord)
+		state = state xor (state shr 29)
+	end 'take'
+
+	function text(mutates self, value String)
+		for i in 0 upto value.byteLength() 'bytes'
+			self.take(value.byteAt(i) as SweepWord)
+		end 'bytes'
+		self.take(0x100)
+	end 'text'
+
+	function result() returns Count
+		return state as Count
+	end 'result'
+end 'Digest'
+
+let singles = [0x00000000, 0x80000000, 0x7F800000, 0xFF800000, 0x7FC00000, 0xFFC00000, 0x7F800001, 0xFFFFFFFF, 0x3F800000, 0xBF800000, 0x3DCCCCCD, 0x3DCCCCCC, 0x3EAAAAAB, 0x7F7FFFFF, 0xFF7FFFFF, 0x00000001, 0x80000001, 0x007FFFFF, 0x00800000, 0x4B800000, 0x4B800001, 0x47C35000, 0x0C000000, 0x6C000000, 0x501502F9, 0x38D1B717, 0x4CEB79A3, 0x322BCC77, 0x5F000000, 0x42F6E979] as SweepWords
+
+let written = ["0.0", "-0.0", "inf", "-inf", "nan", "nan", "nan", "nan", "1.0", "-1.0", "0.1", "0.099999994", "0.33333334", "340282350000000000000000000000000000000.0", "-340282350000000000000000000000000000000.0", "0.000000000000000000000000000000000000000000001", "-0.000000000000000000000000000000000000000000001", "0.000000000000000000000000000000000000011754942", "0.000000000000000000000000000000000000011754944", "16777216.0", "16777218.0", "100000.0", "0.000000000000000000000000000000098607613", "618970020000000000000000000.0", "10000000000.0", "0.0001", "123456790.0", "0.00000001", "9223372000000000000.0", "123.456"] as SweepTexts
+
+let decimalDigits = [0, 1, 1, 16777217, 16777219, 83886085, 1000000059604644775, 1000000059604644776, 1000000178813934326, 1000000178813934327, 3402823466385288598, 3402823567797336616, 3402823567797336617, 1, 34, 1, 1, 1, 1401298464324817, 7006492321624085354, 7006492321624085355, 1, 1, 1, 1, 18446744073709551615, 9007199791611905] as SweepWords
+
+let decimalPowers = [0, 0, -1, 0, 0, -1, -18, -18, -18, -18, 20, 20, 20, 38, 37, 39, 309, 400, -60, -64, -64, -46, -47, -342, -400, -10, 0] as SweepPowers
+
+let decimalSingles = [0x00000000, 0x3F800000, 0x3DCCCCCD, 0x4B800000, 0x4B800002, 0x4B000000, 0x3F800000, 0x3F800001, 0x3F800001, 0x3F800002, 0x7F7FFFFF, 0x7F7FFFFF, 0x7F800000, 0x7E967699, 0x7F7FC99E, 0x7F800000, 0x7F800000, 0x7F800000, 0x00000001, 0x00000000, 0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x4EDBE6FF, 0x5A000001] as SweepWords
+
+let patterns = 4000 as Count
+
+let decimals = 4000 as Count
+
+let midpointsEach = 8 as Count
+
+// The exponents of the unit of a single whose midpoints with the next are decimals of a word of digits.
+let leastUnit = -15
+
+let mostUnit = 39
+
+// pattern is the 32 bits that a draw gives: any, one near zero, a power of two or a neighbour of one, one of a middle size.
+function pattern(i Count, r Count) returns Count
+	let low = r and 0xFFFFFFFF
+	let kind = i mod 4
+	if kind == 0 then return low
+	if kind == 1 then return r and 0x80FFFFFF
+	if kind == 2 'power'
+		let field = (r shr 32) mod 254 + 1
+		return (field shl 23) + (r mod 3) - 1
+	end 'power'
+	return (low and 0x807FFFFF) or ((((r shr 32) mod 48) + 103) shl 23)
+end 'pattern'
+
+function scaled(digits Count, power FullRangeInt) returns Count
+	return rtScaleFloat32Decimal(digits, power: power) as Count
+end 'scaled'
+
+function tables()
+	var wrong = 0 as Count
+	for row in 0 upto singles.count() 'texts'
+		let bits = try singles.get(row) otherwise panic("a row past the last")
+		let due = try written.get(row) otherwise panic("a row past the last")
+		let given = ftoa32(bits)
+		if given != due 'wrong'
+			print("the single {bits} gave {given} and not {due}\n")
+			wrong = wrong + 1
+		end 'wrong'
+	end 'texts'
+	print("wrong texts of the table: {wrong}\n")
+	print("[{formatPadded(ftoa32(0x3DCCCCCD), width: 8, zeroFill: false)}] [{formatPadded(ftoa32(0xBF800000), width: 8, zeroFill: true)}] [{formatPadded(ftoa32(0x7F800000), width: 8, zeroFill: false)}]\n")
+	var strayed = 0 as Count
+	for row in 0 upto decimalDigits.count() 'decimals'
+		let digits = try decimalDigits.get(row) otherwise panic("a row past the last")
+		let power = try decimalPowers.get(row) otherwise panic("a row past the last")
+		let due = try decimalSingles.get(row) otherwise panic("a row past the last")
+		let given = scaled(digits, power: power)
+		if given != due 'wrong'
+			print("{digits}e{power} gave {given} and not {due}\n")
+			strayed = strayed + 1
+		end 'wrong'
+	end 'decimals'
+	print("wrong decimals of the table: {strayed}\n")
+end 'tables'
+
+// readsBack is whether the digits of the shortest text of a finite single that is not 0 give its magnitude again.
+function readsBack(magnitude Count) returns bool
+	let (digits, power) = floatShortest(magnitude, precision: FloatPrecision.single)
+	return scaled(digits, power: power as FullRangeInt) == magnitude
+end 'readsBack'
+
+function textSweep()
+	var draws = Draws.make(4145)
+	var digest = Digest.make()
+	var unread = 0 as Count
+	for i in 0 upto patterns 'patterns'
+		let bits = pattern(i, r: draws.next())
+		digest.text(ftoa32(bits))
+		let magnitude = bits and 0x7FFFFFFF
+		if magnitude != 0 and magnitude < 0x7F800000 and not readsBack(magnitude) then unread = unread + 1
+	end 'patterns'
+	print("digest of the texts of {patterns} patterns: {digest.result():x}\n")
+	print("patterns that do not read back: {unread}\n")
+end 'textSweep'
+
+// The digits and the power of ten of a number from below the least single to past the largest.
+function decimalSweep()
+	var draws = Draws.make(50)
+	var digest = Digest.make()
+	for _ in 0 upto decimals 'decimals'
+		let r1 = draws.next()
+		let r2 = draws.next()
+		let digits = r1 shr (r2 mod 64)
+		var length = 1 as DigitCount
+		var rest = digits / 10
+		while rest != 0 'length'
+			length = try length + 1 otherwise panic("a word of more digits")
+			rest = rest / 10
+		end 'length'
+		let target = (r2 shr 8) mod 88
+		let power = (target as FullRangeInt) - 47 - (length as FullRangeInt)
+		digest.take(scaled(digits, power: power) as SweepWord)
+	end 'decimals'
+	print("digest of {decimals} decimals: {digest.result():x}\n")
+end 'decimalSweep'
+
+// Around the midpoint of m * 2^unit and the single above it: at it, the one whose m is even; a unit of the last digit above
+// it, the upper one; below it, the lower one. The expected bits are the construction's.
+function midpointSweep()
+	var draws = Draws.make(9266)
+	var wrong = 0 as Count
+	var met = 0 as Count
+	for unit in leastUnit to mostUnit 'units'
+		for _ in 0 upto midpointsEach 'each'
+			let m = 0x800000 + draws.next() mod 0x800000
+			let lower = ((unit + 149) as Count) * 0x800000 + m
+			let odd = m * 2 + 1
+			var digits = odd
+			var power = 0 as FullRangeInt
+			if unit >= 1 'whole'
+				digits = odd shl ((unit - 1) as Count)
+			end 'whole' else 'fraction'
+				for _ in unit upto 1 'fives'
+					digits = try digits * 5 otherwise panic("a midpoint past a word")
+				end 'fives'
+				power = unit - 1
+			end 'fraction'
+			let below = try digits - 1 otherwise panic("a midpoint of no digits")
+			let above = try digits + 1 otherwise panic("a midpoint past a word")
+			let upper = lower + 1
+			let even = upper if m mod 2 == 1 else lower
+			if scaled(digits, power: power) != even or scaled(above, power: power) != upper or scaled(below, power: power) != lower then wrong = wrong + 1
+			met = met + 1
+		end 'each'
+	end 'units'
+	print("wrong of the neighbourhoods of {met} midpoints: {wrong}\n")
+end 'midpointSweep'
+
+function main() returns ExitCode
+	tables()
+	textSweep()
+	decimalSweep()
+	midpointSweep()
+	return 0
+end 'main'

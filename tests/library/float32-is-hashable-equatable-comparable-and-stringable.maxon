@@ -1,0 +1,54 @@
+// tier: stdlib
+// A float32 has float's hash, equality, order and text, at its own precision: the hash is the Hasher fold of its 32 bits with
+// -0.0 folded as 0.0, == is IEEE's, the order puts NaN below every number and equal to itself, and the text is the shortest
+// that reads back as a float32. The texts are computed apart from the compiler, by exact fractions (Python).
+//> true true true true
+//> true false true false
+//> greaterThan lessThan equalTo equalTo lessThan greaterThan greaterThan
+//> 0.1 0.1 -0.0 inf nan
+//> [0.100] [     1.0] [-00001.0] [0.1000000015]
+//> nan -0.0 0.1 1.0 inf
+//> true true 0.1
+
+typealias Singles = Array with FullRangeFloat32
+
+function single(bits Word32) returns FullRangeFloat32
+	return __Builtins.bitsToFloat32(bits)
+end 'single'
+
+function keyOf(x T) uses T returns HashValue where T implements Hashable
+	return x.hash()
+end 'keyOf'
+
+function textOf(x T) uses T returns String where T implements Stringable
+	return x.toString()
+end 'textOf'
+
+function folded(word HashDigest) returns HashValue
+	var hasher = Hasher.create()
+	hasher.combine(word)
+	return hasher.finalize()
+end 'folded'
+
+function main() returns ExitCode
+	let tenth = single(0x3DCCCCCD as Word32)
+	let zero = single(0 as Word32)
+	let negativeZero = single(0x80000000 as Word32)
+	let nan = single(0x7FC00000 as Word32)
+	let one = single(0x3F800000 as Word32)
+	let infinity = single(0x7F800000 as Word32)
+	print("{tenth.hash() == folded(0x3DCCCCCD)} {negativeZero.hash() == zero.hash()} {zero.hash() == folded(0)} {keyOf(tenth) == tenth.hash()}\n")
+	print("{zero.equals(negativeZero)} {nan.equals(nan)} {tenth.equals(tenth)} {tenth.equals(one)}\n")
+	print("{one.compare(tenth)} {tenth.compare(one)} {zero.compare(negativeZero)} {nan.compare(nan)} {nan.compare(one)} {one.compare(nan)} {infinity.compare(one)}\n")
+	print("{tenth} {tenth.toString()} {negativeZero} {infinity} {nan}\n")
+	print("[{tenth:.3}] [{one:8}] [{single(0xBF800000 as Word32):08}] [{tenth:.10}]\n")
+	var values = [one, infinity, nan, tenth, negativeZero] as Singles
+	values.sort()
+	var sorted = ""
+	for value in values 'values'
+		sorted = "{sorted}{value} "
+	end 'values'
+	print("{sorted.trim()}\n")
+	print("{values.contains(tenth)} {values.contains(zero)} {textOf(tenth)}\n")
+	return 0
+end 'main'

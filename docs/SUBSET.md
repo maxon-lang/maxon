@@ -112,7 +112,7 @@ is rewritten from; where a rule differs from the old compiler, `DIFFERENCES.md` 
   named by a keyword, as in Maxon, apart from `from` and `to`, which name a value wherever a name does; a type is named
   by no keyword.
 - Built in: `print`, `printError`, `panic` (which takes a string literal or an interpolated string), `freeze`, `share`, `thaw`, `exchange`, the OS functions of maxon's stdlib (see "The OS"), the float functions (see "Floats"), the aliases `ExitCode`, `Count`,
-  `ElementIndex` (an index that a `Count` goes where one is taken, and the other way only by `as`), `TableKey` (the parent of a `Table`'s keys, see "Tables"), `FullRangeInt`, `FullRangeFloat`, `Byte`, `ByteArray` (`Array with Byte`), `ByteArrays` (`Array with ByteArray`), `StringArray` (`Array with String`), the limits of the sized integers as constants (`u64.max`, `i32.min`, ...), the `String` methods `byteLength()`, `byteAt(index)`, `sliceBytes(start, endPos: end)` and `toByteArray()` and the static `String.from(bytes)`, and maxon's `isEmpty`, `equals`, `append`, `count`, `contains`, `startsWith`, `endsWith`, `findFirst`, `findLast`, `startIndex`, `endIndex`, `slice`, `sliceLength`, `replace`, `replaceFirst`, `trim`, `trimStart`, `trimEnd`, `toLower` and `toUpper` with the type `StringIndex` (`charIndex()`, `bytePos()`) and the error `StringError`, the enums `ArithmeticError`, `ArrayError`, `MapError` and `IterationError`, the interface `Error`, and the generic types `Array`, `FixedArray`, `Map`, `List`, `SlotMap`, `SlotKey` (see "Primitives"), `Table`, `KeyRange` and `SideTable` (see "Tables") with `sizeof(T)` and `countof(T)`,
+  `ElementIndex` (an index that a `Count` goes where one is taken, and the other way only by `as`), `TableKey` (the parent of a `Table`'s keys, see "Tables"), `FullRangeInt`, `FullRangeFloat`, `FullRangeFloat32`, `Byte`, `ByteArray` (`Array with Byte`), `ByteArrays` (`Array with ByteArray`), `StringArray` (`Array with String`), the limits of the sized integers as constants (`u64.max`, `i32.min`, ...), the `String` methods `byteLength()`, `byteAt(index)`, `sliceBytes(start, endPos: end)` and `toByteArray()` and the static `String.from(bytes)`, and maxon's `isEmpty`, `equals`, `append`, `count`, `contains`, `startsWith`, `endsWith`, `findFirst`, `findLast`, `startIndex`, `endIndex`, `slice`, `sliceLength`, `replace`, `replaceFirst`, `trim`, `trimStart`, `trimEnd`, `toLower` and `toUpper` with the type `StringIndex` (`charIndex()`, `bytePos()`) and the error `StringError`, the enums `ArithmeticError`, `ArrayError`, `MapError` and `IterationError`, the interface `Error`, and the generic types `Array`, `FixedArray`, `Map`, `List`, `SlotMap`, `SlotKey` (see "Primitives"), `Table`, `KeyRange` and `SideTable` (see "Tables") with `sizeof(T)` and `countof(T)`,
   `frozen` (see "Immutable values"). Every built-in is public, so a public signature names
   one. The rest of the stdlib is the library source of `stdlib/` (see "Modules" in COMPILER.md). A lookup that can miss
   throws. A stored absence is a case of a union declared beside its owner.
@@ -228,9 +228,9 @@ wherever one of them is declared with no cast; `as` converts the other way, with
 are two types, but they meet in an operator and in the branches of a conditional at their nearest common ancestor
 rather than being `E3005`, and an operation whose context expects one of them is that one, as any operation is. A
 `mutates` parameter takes exactly its type, so a subtype's variable is refused there: the callee could write
-any value of the parent. The parent is a ranged typealias, `int` or `float` (`E2003`), possibly of another module
-(`implements shapes.Index`); the subtype's range lies inside the parent's and is over the same primitive (`E3178`), whether
-or not either holds a negative value; a chain that comes back to the alias is `E3091`. The
+any value of the parent. The parent is a ranged typealias, `int`, `float` or `float32` (`E2003`), possibly of another module
+(`implements shapes.Index`); the subtype's range lies inside the parent's and is over the same primitive (`E3178`, but for
+`implements CFloat` of a float32 range, see "Single precision"), whether or not either holds a negative value; a chain that comes back to the alias is `E3091`. The
 built-in `Count` is a subtype of `ElementIndex`, and so is `BytePos`, maxon's position in a string's or a buffer's bytes.
 
 ### Bit patterns
@@ -2579,10 +2579,37 @@ extension int
 end 'int'
 ```
 
+### Single precision
+
+`typealias Sample = float32(0.0 to 1.0)` declares a float of IEEE-754's binary32 ("Single Precision" in
+LANGUAGE_REFERENCE.md), and `FullRangeFloat32` (`float32(f32.min to f32.max)`) is built in. `float32` is no reserved word:
+it is a type where a range or a type stands, and a type, an enum, a union, an interface or a typealias of the program's of
+that name takes its place (`ast.Primitive.yieldsToDeclaration`).
+
+- **A declaration.** The bounds are those of `float`. The type keeps its ends moved inward to float32 values, the first at
+  or above the written lower end and the last at or below the upper one (`ast/floatends.maxon`), and every message spells
+  those. A range with no float32 between its ends is `E3005`.
+- **A constant** that a float32 place takes is rounded once, from the number written, to nearest with ties to even; what is
+  computed of constants alone is a double, then rounded. A literal that rounds past `f32.max` is `E3005`.
+- **Operations.** Two float32 give `FullRangeFloat32`; two different aliases are `E3005`, as for `float`. A float32 beside
+  a `float`, in an operator, a comparison, `min`, `max` or a join, and a value of one precision where the other is declared,
+  is `E3005`: `as` converts. An integer beside a float32 converts by one rounding. A float32 becomes an integer by `trunc`
+  and the roundings alone (`E3009` otherwise). `sqrt`, `abs`, `floor`, `ceil`, `trunc`, `round`, `min` and `max` keep the
+  precision. `Math` is of `float`.
+- **Conversions** round, then check the range, and fail with `overflow`. A range whose ends are `-f32.max` and `f32.max`
+  holds NaN and the infinities, and no conversion into it fails.
+- **A family of its own** for extensions, text and hashing: `extension float32`, `float32.fromString`, and a text that is
+  the shortest decimal that reads back as the same float32.
+- **Storage.** 4 bytes at a multiple of 4. A float32 range that implements `CFloat` crosses to C as `float` (see the
+  foreign functions of LANGUAGE_REFERENCE.md).
+- **Code.** Each operation is the target's single-precision one (SSE's `addss` and its kin, A64's S registers, wasm's
+  `f32`), and no two are fused. A float32 in a register or a generic word is its 32 bits with zeros above them.
+
 An `extension` adds the methods it declares, and the interfaces it `implements`, to the type it names: a `type`, an `enum`
 or a `union` of any module (`extension shapes.Counter`), the built-in `Array` and `List`, `String`, `bool`, `int`,
-which stands for every integer type (`self` has the type of the receiver), and `float`, which stands for every float type
-(`self` is a `FullRangeFloat`), as maxon's `PrimitiveExtensions.maxon` extends them. The end label is the extended type's name.
+which stands for every integer type (`self` has the type of the receiver), `float`, which stands for every float type of 64
+bits (`self` is a `FullRangeFloat`), as maxon's `PrimitiveExtensions.maxon` extends them, and `float32`, which stands for
+every float32 type (`self` is a `FullRangeFloat32`). The end label is the extended type's name.
 The target is `int` or a name, with its module in front where another module declares the type, and takes no `with`: an extension of a
 generic type extends every instance of it (`extension Array`), and a `where` limits its methods to the instances whose type arguments
 meet it. A `with`, an `int(...)` range, a tuple, a function type or `Self` after `extension` is a syntax error, as any other word there.
@@ -2928,8 +2955,8 @@ A fixed array is an array's box with its count of elements: the instance states 
 element, the integer constant (`ast.countedType`, `ast.statedCount`), spelled before the element in a type's name and its link
 name (`FixedArray with 3 Int`), and a count the type states is a constant wherever the lowering reads it.
 
-**`sizeof(T)` and `countof(T)`.** Both take a type; `sizeof` admits the bare `int` and `float` as maxon's does, since it asks
-about a representation and not a range (`sizeof(int)` is 8). `countof` of a fixed array that states its count is that count, an integer
+**`sizeof(T)` and `countof(T)`.** Both take a type; `sizeof` admits the bare `int` and `float` as maxon's does, and the bare
+`float32`, since it asks about a representation and not a range (`sizeof(int)` is 8, `sizeof(float32)` 4). `countof` of a fixed array that states its count is that count, an integer
 constant, and of any other type `E2015`, a runtime-sized fixed array's and the own `Self` of an extension of `FixedArray` written through
 an alias (`FixedArray with Element`) included. Inside an `extension FixedArray`, `countof(Self)` (or of the container's own name) is a
 `Count` from 1 to 4294967295: a method's is its receiver's, and a static that reads it, builds `Self{}` or calls such a static through
@@ -3342,8 +3369,8 @@ nor a constant holding one, such as a cast of a float or a Character (`0.5 as Ra
 that is no literal type (a record, a function) is a value: where any case writes one, every case that writes a raw value writes
 a value, typed as that one is, and a case that writes none stays an integer, `E3032` by its type, with no duplicate check, since
 two records or functions have no value to compare.
-`.rawValue` has the type of the values: a `Count` or a `FullRangeInt` for integers, a `FullRangeFloat`, a
-`String`, a `Character`; but the `.rawValue` of a case written out (`Flag.first.rawValue`) of an enum or a union whose raw values are
+`.rawValue` has the type of the values: a `Count` or a `FullRangeInt` for integers, a `FullRangeFloat` (a
+`FullRangeFloat32` where the values are float32 constants, a literal alone being a `float`), a `String`, a `Character`; but the `.rawValue` of a case written out (`Flag.first.rawValue`) of an enum or a union whose raw values are
 integers is that integer as a constant with no alias, as maxon types it, so it takes the alias of the operand it meets
 (`flags or Flag.first.rawValue` is a `Flags` where `Flags = int(0 to 15)`, and the value must fit it), while the
 `.rawValue` of a value that runs stays a `Count` or a `FullRangeInt`. A float or a string raw value is read when the program

@@ -453,18 +453,20 @@ function declareSupertype(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	var own = ast.noType
 	own = try ast.declType(p, ms: ms, ref: ref) otherwise return
 	if let parent = try implementedAlias(c, p: p, ms: ms, a: a, own: own, errs: errs) 'implemented'
-		ms.types.openEntry(own).supertype = ast.Supertype.below(parent)
+		ms.types.openEntry(own).supertype = parent
 	end 'implemented' else 'refused'
 		// Marked refused, so that what needs the link the typealias lacks is a consequence (restsOnRefusal).
 		ast.refuseDecl(ms, ref: ref)
 	end 'refused'
 end 'declareSupertype'
 
-// implementedAlias is the ranged typealias that a, whose type is own, implements. It throws where the clause is refused.
-function implementedAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, a ast.AliasDecl, own ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID throws Reported
+// implementedAlias is the ranged typealias that a, whose type is own, implements, and how: a float32 range implements the C library's
+// `CFloat` in crossing to C as it alone, whatever its range. It throws where the clause is refused.
+function implementedAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, a ast.AliasDecl, own ast.TypeID, mutates errs diag.ErrorList) returns ast.Supertype throws Reported
 	let off = ms.tree().startOf(a.parent)
+	let isSingle = isSingleFloat(p, ms: ms, t: own)
 	if ast.typeRefIsTuple(ms.tree(), id: a.parent) 'tuple'
-		checkFail(c.modID, off: off, code: diag.errExpectedType, msg: diag.notARangedAlias(ast.typeRefWritten(ms.tree(), tr: a.parent)), errs: errs)
+		checkFail(c.modID, off: off, code: diag.errExpectedType, msg: notAParentText(ast.typeRefWritten(ms.tree(), tr: a.parent), isSingle: isSingle), errs: errs)
 		throw Reported.refused
 	end 'tuple'
 	let parentName = ast.typeRefWritten(ms.tree(), tr: a.parent)
@@ -473,7 +475,7 @@ function implementedAlias(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		// binds, or names nothing this module sees.
 		if ms.tree().listLen(ast.typeRefQualifierRef(ms.tree(), id: a.parent)) == 0 'bare'
 			if ast.isPrimitiveName(parentName) 'primitive'
-				checkFail(c.modID, off: off, code: diag.errExpectedType, msg: diag.notARangedAlias(parentName), errs: errs)
+				checkFail(c.modID, off: off, code: diag.errExpectedType, msg: notAParentText(parentName, isSingle: isSingle), errs: errs)
 			end 'primitive' else 'unknown'
 				failUnknownType(c, p: p, ms: ms, tr: a.parent, errs: errs)
 			end 'unknown'
@@ -481,13 +483,15 @@ function implementedAlias(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		throw Reported.refused
 	end 'unbound'
 	let parent = try rangedAliasDeclared(p, ms: ms, ref: pref) otherwise 'notRanged'
-		checkFail(c.modID, off: off, code: diag.errExpectedType, msg: diag.notARangedAlias(parentName), errs: errs)
+		checkFail(c.modID, off: off, code: diag.errExpectedType, msg: notAParentText(parentName, isSingle: isSingle), errs: errs)
 		throw Reported.refused
 	end 'notRanged'
 	let ownKind = rangePrimitiveName(p, ms: ms, t: own)
 	let parentKind = rangePrimitiveName(p, ms: ms, t: parent)
+	if isSingle and ast.isForeignFloat(p, ms: ms, t: parent) then return ast.Supertype.crossesAs(parent)
 	if ownKind != parentKind 'primitive'
-		checkFail(c.modID, off: off, code: diag.errAliasRangeDoesNotFit, msg: diag.implementsPrimitiveDiffers(a.name, parentName: parentName, own: ownKind, parents: parentKind), errs: errs)
+		let rule = ": a float32 range implements a float32 range, or `{ast.ForeignScalar.CFloat.name}` to cross to C as it" if isSingle else ""
+		checkFail(c.modID, off: off, code: diag.errAliasRangeDoesNotFit, msg: "{diag.implementsPrimitiveDiffers(a.name, parentName: parentName, own: ownKind, parents: parentKind)}{rule}", errs: errs)
 		throw Reported.refused
 	end 'primitive'
 	if not rangeInside(p, ms: ms, inner: own, outer: parent, targetReads: c.reads) 'outside'
@@ -498,8 +502,14 @@ function implementedAlias(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		checkFail(c.modID, off: ms.tree().reportStartOf(a.id), code: diag.errResolutionCycle, msg: diag.aliasCycle(a.name), errs: errs)
 		throw Reported.refused
 	end 'cycle'
-	return parent
+	return ast.Supertype.below(parent)
 end 'implementedAlias'
+
+// notAParentText is the refusal of parentName, which is no ranged typealias, naming what the range that implements may name.
+function notAParentText(parentName String, isSingle bool) returns String
+	if isSingle then return diag.notARangedAlias(parentName, implementer: "a float32 range", forms: "`float32(low to high)`, or `{ast.ForeignScalar.CFloat.name}` to cross to C as it")
+	return diag.notARangedAlias(parentName, implementer: "a typealias", forms: "`int(low to high)` or `float(low to high)`")
+end 'notAParentText'
 
 // rangedAliasDeclared is the ranged alias that ref declares.
 function rangedAliasDeclared(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns ast.TypeID throws ast.Miss
@@ -508,20 +518,22 @@ function rangedAliasDeclared(p ast.Project, ms ast.ModuleState, ref ast.DeclRef)
 	return t
 end 'rangedAliasDeclared'
 
-// isRangedAlias is whether t is a typealias of an int or a float range.
+// isRangedAlias is whether t is a typealias of a range of integers or of floats.
 function isRangedAlias(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
 	let kind = ast.typeKind(ms.types, reads: p.types, t: t)
-	return (kind == ast.TypeKind.intRange or kind == ast.TypeKind.floatRange) and ast.typeEntry(ms.types, reads: p.types, t: t).name != ""
+	return kind.isRange() and ast.typeEntry(ms.types, reads: p.types, t: t).name != ""
 end 'isRangedAlias'
 
 // rangePrimitiveName names the primitive a ranged alias is over.
 function rangePrimitiveName(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
-	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.floatRange then return "a `float` range"
+	if let precision = try ast.floatPrecisionOf(ms.types, reads: p.types, t: t) 'float'
+		return "a `{ast.floatPrimitive(precision).word()}` range"
+	end 'float'
 	return "an `int` range"
 end 'rangePrimitiveName'
 
 function rangeInside(p ast.Project, ms ast.ModuleState, inner ast.TypeID, outer ast.TypeID, mutates targetReads ast.TargetReads) returns bool
-	if ast.typeKind(ms.types, reads: p.types, t: inner) == ast.TypeKind.floatRange 'float'
+	if ast.typeKind(ms.types, reads: p.types, t: inner).isFloatRange() 'float'
 		return ast.floatRangeCovers(ms.types, reads: p.types, dst: outer, src: inner)
 	end 'float'
 	return intRangeCovers(ms.types, reads: p.types, dst: outer, src: inner, targetReads: targetReads)

@@ -791,11 +791,11 @@ function typedWord(reader mxdbg.MxdbgReader, typeId Count, raw Count) returns Co
 end 'typedWord'
 
 // takesFewerBytes is whether a value of a type is a number, a bool, an enum or a union's word that memory keeps in fewer bytes than a
-// word.
+// word. The one float that does is a float32.
 function takesFewerBytes(reader mxdbg.MxdbgReader, typeId Count) returns bool
 	let kindWord = reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord)
 	let size = reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeSize) as Count
-	return (isGivenKind(kindWord) or kindWord == mxdbg.MxdbgTypeKindUnionWord) and size > 0 and size < wordBytes
+	return (isGivenKind(kindWord) or kindWord == mxdbg.MxdbgTypeKindFloatRanged or kindWord == mxdbg.MxdbgTypeKindUnionWord) and size > 0 and size < wordBytes
 end 'takesFewerBytes'
 
 function bytesWord(consumes read RecordedBytes) returns ProgramWord
@@ -856,7 +856,8 @@ function renderTyped(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, h
 		return rendered(tree, name: name, typeName: typeName, kind: kind, display: "{raw}")
 	end 'integer'
 	if kindWord == mxdbg.MxdbgTypeKindFloatRanged 'float'
-		return rendered(tree, name: name, typeName: typeName, kind: kind, display: floatText(raw))
+		let precision = ast.FloatPrecision.single if takesFewerBytes(reader, typeId: typeId) else ast.FloatPrecision.double
+		return rendered(tree, name: name, typeName: typeName, kind: kind, display: ast.floatText(raw, precision: precision))
 	end 'float'
 	if kindWord == mxdbg.MxdbgTypeKindEnum 'enum'
 		return rendered(tree, name: name, typeName: typeName, kind: kind, display: caseName(reader, typeId: typeId, tag: raw))
@@ -1299,42 +1300,6 @@ export function signedText(raw Count) returns String
 	if raw < signBit then return "{raw}"
 	return "-{((0 as Word) - (raw as Word)) as Count}"
 end 'signedText'
-
-// The fields of a double: its sign, its exponent's 11 bits with their bias, and its 52 bits of fraction.
-let fractionBits = 52 as Count
-
-let exponentMask = 0x7FF as Count
-
-let fractionMask = 0xFFFFFFFFFFFFF as Count
-
-let exponentBias = 1075 as Count
-
-let implicitBit = 0x10000000000000 as Count
-
-// floatText is a double from its bits, as interpolation spells it: its fraction scaled by its power of two.
-function floatText(raw Count) returns String
-	let exponent = (raw shr fractionBits) and exponentMask
-	let fraction = raw and fractionMask
-	if exponent == exponentMask then return "nan" if fraction != 0 else ("-inf" if raw >= signBit else "inf")
-	let mantissa = fraction if exponent == 0 else fraction or implicitBit
-	var value = mantissa as FullRangeFloat
-	let biased = exponent if exponent > 0 else 1
-	var up = 0 as Count
-	var down = 0 as Count
-	if biased >= exponentBias 'large'
-		up = biased - exponentBias
-	end 'large' else 'small'
-		down = exponentBias - biased
-	end 'small'
-	for i in 0 upto up 'up'
-		value = value * 2.0
-	end 'up'
-	for i in 0 upto down 'down'
-		value = value / 2.0
-	end 'down'
-	if raw >= signBit then value = 0.0 - value
-	return "{value}"
-end 'floatText'
 
 // renderPath renders a local and then the value each dotted name after it names, maxon's `print` of a path: a field of a
 // record, the payload of the case a union holds, by the case's name, or an element of an array, `[N]`, among those it shows.

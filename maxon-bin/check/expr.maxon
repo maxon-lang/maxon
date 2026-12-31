@@ -85,10 +85,16 @@ function checkExpecting(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		if not recalled and t != ast.failedType and not failedSince(errs, mark: mark) then noteJoin(c, p: p, ms: ms, e: e, from: stated, stores: stores, expected: Expected.make(want.clone(), brand: brand, isHint: hinted))
 		c.partsStated.truncate(stated)
 	end 'joined'
+	if t != ast.failedType and ast.isUntypedFloats(ms.types, reads: p.types, t: t) and not choosesNumbers(ms.tree().kindOf(ast.through(ms.tree(), e: e))) then t = heldAsDoubles(p, ms: ms, t: t)
 	if let told = try want.known() 'told'
-		if isConstInt(p, ms: ms, t: t) and ast.isFloatType(ms.types, reads: p.types, t: told) then t = floatConstant(p, ms: ms, t: t)
+		if isConstInt(p, ms: ms, t: t) and ast.isDoubleFloat(ms.types, reads: p.types, t: told) then t = floatConstant(p, ms: ms, t: t)
 	end 'told'
 	recordType(c, e: e, t: t)
+	// What another reading of e made of it for its place then is not what this one gives.
+	try c.typing.singles.remove(e as Count) otherwise ignore
+	if let told = try want.known() 'told'
+		if takesSingle(p, ms: ms, t: t, target: told) then t = singleTaken(c, p: p, ms: ms, node: e)
+	end 'told'
 	if t != ast.failedType then recordUseBrand(c, p: p, ms: ms, e: e, t: t)
 	// Every expression of a constant's value that has a type naming a parameter is noted, which makes it one per instance.
 	noteConstantType(c, p: p, ms: ms, t: t)
@@ -120,7 +126,7 @@ function visitExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 		return ast.internConstInt(ms.types, reads: p.types, val: v)
 	end 'intLit'
 	if k == ast.NodeKind.floatLit 'floatLit'
-		return ast.internConstFloat(ms.types, reads: p.types, bits: ast.floatLitBits(ms.tree(), id: e))
+		return ast.internFloatConstant(ms.types, reads: p.types, value: ast.floatLitConstant(ms.tree(), id: e))
 	end 'floatLit'
 	if k == ast.NodeKind.boolLit then return p.builtins.boolTy
 	if k == ast.NodeKind.strLit then return checkStrLit(c, p: p, ms: ms, e: e, errs: errs)
@@ -668,7 +674,7 @@ function checkOperator(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	admitBeside(c, p: p, ms: ms, e: rNode, t: r, other: l)
 	let off = offsetOf(c, p: p, ms: ms, node: e)
 	if refusesOperandBrands(c, p: p, ms: ms, e: e, op: op, l: l, r: r, errs: errs) then return ast.failedType
-	if ast.isFloatType(ms.types, reads: p.types, t: l) or ast.isFloatType(ms.types, reads: p.types, t: r) 'floats'
+	if ast.isAnyFloat(ms.types, reads: p.types, t: l) or ast.isAnyFloat(ms.types, reads: p.types, t: r) 'floats'
 		if ast.isComparisonOp(op) then return checkFloatComparison(c, p: p, ms: ms, e: e, op: op, l: l, r: r, errs: errs)
 		if ast.isArithmetic(op) or isLogicalOp(op) 'arithmetic'
 			return checkFloatOp(c, p: p, ms: ms, e: e, op: op, l: l, r: r, errs: errs)
@@ -729,7 +735,7 @@ function numberRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		noEnumNumber then panic("numberRead: readsNumber reads a value of '{nameOfType(p, ms: ms, t: t)}', which has no number behind it")
 		refusedRaws then return refuseRawsRead(c, p: p, ms: ms, e: e, t: t, errs: errs)
 		integerRaws(raw) then return integerRead(c, p: p, ms: ms, e: e, raw: raw)
-		floatRaws then return runtimeRead(c, p: p, ms: ms, e: e, raw: p.builtins.anonFloatTy)
+		floatRaws(raw) then return runtimeRead(c, p: p, ms: ms, e: e, raw: raw)
 	end 'number'
 end 'numberRead'
 
@@ -783,7 +789,7 @@ function readsNumber(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, ot
 		if ast.sameType(ms.types, reads: p.types, a: t, b: other) then return op != "==" and op != "!="
 		return ast.isArithmetic(op) and enumNumber(p, ms: ms, t: other).isNumber()
 	end 'enums'
-	return ast.isIntegerFor(ms.types, reads: p.types, t: other, use: ast.selfUseOfOperator(op)) or ast.isFloatType(ms.types, reads: p.types, t: other)
+	return ast.isIntegerFor(ms.types, reads: p.types, t: other, use: ast.selfUseOfOperator(op)) or ast.isAnyFloat(ms.types, reads: p.types, t: other)
 end 'readsNumber'
 
 // EnumNumber is what a value of an enum is as a number, as maxon has one behind every enum that is no union.
@@ -795,16 +801,16 @@ union EnumNumber
 	refusedRaws
 	// integerRaws is one of an enum whose cases are integers, written or counted from 0, which raw, their range, holds.
 	integerRaws(raw ast.TypeID)
-	// floatRaws is one of an enum whose cases write floats, read as an unaliased float.
-	floatRaws
+	// floatRaws is one of an enum whose cases write floats, read as raw, the whole float of their precision.
+	floatRaws(raw ast.TypeID)
 
 	// isNumber is whether a read of the value is one of a number, which is a consequence of the refusal where its raw values
 	// are refused.
 	function isNumber() returns bool
 		return match self 'number'
 			noEnumNumber gives false
-			refusedRaws or
-			floatRaws gives true
+			refusedRaws gives true
+			floatRaws(_) gives true
 			integerRaws(_) gives true
 		end 'number'
 	end 'isNumber'
@@ -820,7 +826,9 @@ end 'enumNumber'
 // rawsNumber is what the raw values of the enum or union orig, an origin, are as numbers.
 function rawsNumber(p ast.Project, mutates ms ast.ModuleState, orig ast.TypeID) returns EnumNumber
 	if ast.rawRefused(p, ms: ms, t: orig) then return EnumNumber.refusedRaws
-	if ast.rawKindOf(p, ms: ms, t: orig) == ast.RawKind.float then return EnumNumber.floatRaws
+	let kind = ast.rawKindOf(p, ms: ms, t: orig)
+	if kind == ast.RawKind.float then return EnumNumber.floatRaws(p.builtins.anonFloatTy)
+	if kind == ast.RawKind.single then return EnumNumber.floatRaws(p.builtins.anonFloat32Ty)
 	let span = try ast.rawIntegerSpan(p, ms: ms, t: orig) otherwise return EnumNumber.noEnumNumber
 	return EnumNumber.integerRaws(ast.internIntRange(ms.types, reads: p.types, aliasName: "", range: ast.TargetRange.single(span.lo.clone(), hi: span.hi.clone()), inferred: true))
 end 'rawsNumber'
@@ -835,7 +843,7 @@ function numberGoing(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, dk
 		noEnumNumber then throw ast.Miss.notFound
 		refusedRaws then panic("numberGoing: the raw values of '{nameOfType(p, ms: ms, t: t)}' are refused")
 		integerRaws(raw) then return try numberWhere(raw, goes: dk == ast.TypeKind.intRange and explicit)
-		floatRaws then return try numberWhere(p.builtins.anonFloatTy, goes: dk == ast.TypeKind.floatRange)
+		floatRaws(raw) then return try numberWhere(raw, goes: dk.isFloatRange())
 	end 'number'
 end 'numberGoing'
 
@@ -867,8 +875,8 @@ function caseRawConstant(c Checker, p ast.Project, mutates ms ast.ModuleState, e
 	match rawsNumber(p, ms: ms, orig: orig) 'raws'
 		refusedRaws then panic("caseRawConstant: the raw values of '{nameOfType(p, ms: ms, t: owner)}' are refused")
 		integerRaws(_) then break
-		noEnumNumber or
-		floatRaws then throw ast.Miss.notFound
+		noEnumNumber then throw ast.Miss.notFound
+		floatRaws(_) then throw ast.Miss.notFound
 	end 'raws'
 	let info = (try c.typing.members.get(e as Count) otherwise panic("table: no value was recorded for the key"))
 	return ast.internConstInt(ms.types, reads: p.types, val: ast.caseRaw(p, ms: ms, t: orig, index: info.enumCase).value.clone())
@@ -1141,7 +1149,7 @@ function checkComparison(mutates c Checker, p ast.Project, mutates ms ast.Module
 		setOperand(c, node: e, operand: joined)
 		return methodOperatorCall(c, p: p, ms: ms, e: e, op: op, t: joined, errs: errs)
 	end 'constants'
-	let names = clashNames(c, p: p, ms: ms, a: l, b: r, aBrand: operandBrand(c, p: p, ms: ms, e: left, t: l), bBrand: operandBrand(c, p: p, ms: ms, e: right, t: r))
+	let names = clashOfValues(c, p: p, ms: ms, left: left, l: l, right: right, r: r)
 	failComparison(c, p: p, ms: ms, e: e, l: l, r: r, names: names, errs: errs)
 	return ast.failedType
 end 'checkComparison'
@@ -1179,7 +1187,7 @@ function checkUnary(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		let v = try checkedFold(c, off: off, r: heldLo(ms.types, reads: p.types, t: t).neg(), errs: errs) otherwise return ast.failedType
 		return ast.internConstInt(ms.types, reads: p.types, val: v)
 	end 'constant'
-	if ast.isFloatType(ms.types, reads: p.types, t: t) then return checkFloatNegation(p, ms: ms, t: t)
+	if ast.isAnyFloat(ms.types, reads: p.types, t: t) then return checkFloatNegation(p, ms: ms, t: t)
 	if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.intRange) 'range'
 		return checkNegation(c, p: p, ms: ms, off: off, t: t, want: want, errs: errs)
 	end 'range'
@@ -1294,8 +1302,8 @@ function checkCast(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	if ms.tree().kindOf(operand) == ast.NodeKind.castExpr 'chained'
 		return failWith(diag.siteError(diag.errCastOperandIsACast, message: diag.castOperandIsACast(ast.typeRefWritten(ms.tree(), tr: targetRef)), module: c.modID, offset: ms.tree().castKeywordStart(targetRef)), errs: errs)
 	end 'chained'
-	if let bare = try bareNumber(ms, tr: targetRef) 'bare'
-		return failWith(diag.siteError(diag.errTypeMismatch, message: diag.bareIntCast() if isIntegerFamily(bare) else diag.bareFloatCast(), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: targetRef)), errs: errs)
+	if let bare = try bareNumber(p, ms: ms, tr: targetRef) 'bare'
+		return failWith(diag.siteError(diag.errTypeMismatch, message: diag.bareIntCast() if isIntegerFamily(bare) else diag.bareFloatCast(bare.word()), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: targetRef)), errs: errs)
 	end 'bare'
 	let target = resolveTypeRef(c, p: p, ms: ms, tr: targetRef, selfTy: owner, place: TypePlace.named, errs: errs)
 	if target == ast.failedType 'badTarget'
@@ -1329,7 +1337,7 @@ end 'CastSite'
 // cast is checked for the first time.
 function castOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, cast CastSite, operand ast.NodeID, at diag.U32, target ast.TypeID, brand ast.Branding, queue bool, mutates errs diag.ErrorList) returns ast.TypeID
 	if writesTupleLiteral(p, ms: ms, operand: operand, target: target) then return castTupleLiteral(c, p: p, ms: ms, cast: cast, literal: operand, at: at, target: target, brand: brand, queue: queue, errs: errs)
-	let toFloat = typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.floatRange)
+	let toFloat = isFloatRange(p, ms: ms, t: target)
 	let toInt = typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.intRange)
 	let ofFamily = ast.familyOfSelf(ms.types, reads: p.types, t: target) != ast.noType
 	let toFunction = typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.funcTy)
@@ -1341,6 +1349,10 @@ function castOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		src = checkExpecting(c, p: p, ms: ms, e: operand, want: Want.typed(target), errs: errs)
 	end 'other'
 	if src == ast.failedType then return ast.failedType
+	// Each constant that the operand may give is rounded once, from its own number.
+	if toFloat and isSingleFloat(p, ms: ms, t: target) and ast.isUntypedFloats(ms.types, reads: p.types, t: src) 'untyped'
+		src = try takeAsSingle(c, p: p, ms: ms, node: operand, errs: errs) otherwise return ast.failedType
+	end 'untyped'
 	if toInt then admitWide(c, p: p, ms: ms, e: operand, t: src)
 	if let node = try cast.node() 'operandSite'
 		setOperand(c, node: node, operand: src)
@@ -1385,6 +1397,7 @@ function recordCastSite(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		integerFit or
 		integerToFloat or
 		floatFit or
+		floatConversion or
 		family then return
 	end 'form'
 end 'recordCastSite'
@@ -1404,8 +1417,14 @@ end 'recordElementUse'
 // castConstant types a cast of a constant to a number type, whose value the target must hold where the cast is written. In a
 // function a value that it does not hold is still a value of the type the cast names (checkCast).
 function castConstant(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, cast CastSite, operand ast.NodeID, at diag.U32, src ast.TypeID, target ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	if typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.floatRange) 'float'
-		if floatHoldsConstant(p, ms: ms, src: src, dst: target) then return target
+	if isFloatRange(p, ms: ms, t: target) 'float'
+		if floatHoldsConstant(p, ms: ms, src: src, dst: target) 'held'
+			let taken = singleTaken(c, p: p, ms: ms, node: operand) if isSingleFloat(p, ms: ms, t: target) else doubleTaken(c, p: p, ms: ms, node: operand, t: src)
+			if let node = try cast.node() 'operandSite'
+				setOperand(c, node: node, operand: taken)
+			end 'operandSite'
+			return target
+		end 'held'
 		refuseCastRange(c, p: p, ms: ms, cast: cast, at: at, msg: floatOutOfRange(p, ms: ms, value: src, target: target), errs: errs)
 		return ast.failedType
 	end 'float'
@@ -1462,7 +1481,7 @@ function castBetween(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	let family = ast.familyOfSelf(ms.types, reads: p.types, t: target)
 	if family != ast.noType 'family'
 		let fromInteger = family == p.builtins.anon64Ty and (ast.isIntType(ms.types, reads: p.types, t: src) or ast.selfPermits(ms.types, reads: p.types, t: src, use: ast.SelfUse.conversion))
-		let fromNumber = family == p.builtins.anonFloatTy and isNumberType(p, ms: ms, t: src)
+		let fromNumber = (family == p.builtins.anonFloatTy or family == p.builtins.anonFloat32Ty) and isNumberType(p, ms: ms, t: src)
 		if fromInteger or fromNumber then return true
 		failCast(c, p: p, ms: ms, off: at, src: src, target: target, errs: errs)
 		return false
@@ -1491,7 +1510,7 @@ function castBetween(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		checkFail(c.modID, off: at, code: diag.errCastTargetIsAContainer, msg: "{diag.castTargetIsAContainer(names.first, source: names.second)}{written}", errs: errs)
 		return false
 	end 'container'
-	let toFloat = typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.floatRange)
+	let toFloat = isFloatRange(p, ms: ms, t: target)
 	let toInt = typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.intRange)
 	if toFloat and isNumberType(p, ms: ms, t: src) then return true
 	if toInt and (typeHasKind(p, ms: ms, t: src, kind: ast.TypeKind.intRange) or isConstInt(p, ms: ms, t: src)) then return true
@@ -1587,6 +1606,7 @@ function castWord(p ast.Project, ms ast.ModuleState, t ast.TypeID, side CastSide
 		intRange gives name if source and not typeIsAnonInt(ms.types, reads: p.types, t: t) else ast.Primitive.integer.word()
 		constInt gives ast.Primitive.integer.word()
 		floatRange gives name if source and not typeIsAnonFloat(ms.types, reads: p.types, t: t) else ast.Primitive.floating.word()
+		float32Range gives name if source and not typeIsAnonFloat(ms.types, reads: p.types, t: t) else ast.Primitive.single.word()
 		constFloat gives ast.Primitive.floating.word()
 		record gives name if source else "struct"
 		enumTy gives "enum" if source else name
@@ -1842,13 +1862,13 @@ end 'fallbackGiven'
 // that are all computed. One that is written is a float there, and the others are converted beside it. It names the first
 // by name.
 function refusesFallbackKind(mutates c Checker, p ast.Project, ms ast.ModuleState, branches BranchedValues, from Count, tried TriedCall, mutates errs diag.ErrorList) returns bool
-	let isFloat = ast.isFloatType(ms.types, reads: p.types, t: tried.result)
+	let isFloat = ast.isAnyFloat(ms.types, reads: p.types, t: tried.result)
 	if not isFloat and not ast.isIntType(ms.types, reads: p.types, t: tried.result) then return false
 	var other = ast.noType
 	for i in from upto branches.partCount() 'values'
 		let t = branches.partType(i)
 		if t == ast.noType or not isNumberType(p, ms: ms, t: t) then continue 'values'
-		if isFloat and (ast.isFloatType(ms.types, reads: p.types, t: t) or isConstInt(p, ms: ms, t: t)) then return false
+		if isFloat and (ast.isAnyFloat(ms.types, reads: p.types, t: t) or isConstInt(p, ms: ms, t: t)) then return false
 		if not isFloat and ast.isIntType(ms.types, reads: p.types, t: t) then continue 'values'
 		if other == ast.noType or joinedValueName(p, ms: ms, t: t).compare(joinedValueName(p, ms: ms, t: other)) == Ordering.lessThan then other = t
 	end 'values'

@@ -1,6 +1,6 @@
 // maxon's float.fromString, float.bitsFromText and float.textFromBits: the same grammar and correctly rounded double as a
 // float literal, and the shortest text of a double's bits. floatTextRead is the reader of a prefix of a String, which
-// fromString is built on.
+// fromString is built on; it rounds the text once, to a float of either precision.
 
 typealias FloatTextExponent = int(-2000000 to 2000000)
 
@@ -31,17 +31,15 @@ let floatTextMagnitudeMask = 9223372036854775807 as Count
 
 let floatTextExponentField = 2047 as Count
 
-// The bits of the infinity that a text past f64.max reads as, before the sign.
-let floatTextInfinityBits = 9218868437227405312 as Count
-
 // The scales of the digits that textFromBits writes with a point and no exponent, as maxon's notation of a diagnostic
 // does: 0.<digits> * 10^scale for a scale from floatTextFixedMinScale to floatTextFixedMaxScale, and d.ddE+xx outside.
 let floatTextFixedMaxScale = 17 as FloatTextExponent
 
 let floatTextFixedMinScale = -3 as FloatTextExponent
 
-// FloatTextRead is the number a prefix of a String is: its double's 64 bits (the infinity's once pastRange, the text
-// naming a magnitude past f64.max), and the byte position after the last byte of the literal.
+// FloatTextRead is the number a prefix of a String is: the bits of its float of the precision asked for (the infinity's once
+// pastRange, the text naming a magnitude that rounds past the largest float), and the byte position after the last byte of
+// the literal.
 type FloatTextRead
 	export let bits as Count
 	export let pastRange as bool
@@ -60,7 +58,7 @@ extension float
 	/// are not. Text that is not one is `ParseError.invalidFormat`; a magnitude past `f64.max`, or a number outside the range
 	/// of the type, is `ParseError.outOfRange`.
 	public static function fromString(input String) returns Self throws ParseError
-		let read = try floatTextRead(input, at: 0)
+		let read = try floatTextRead(input, at: 0, precision: FloatPrecision.double)
 		if read.endAt != input.byteLength() then throw ParseError.invalidFormat
 		if read.pastRange then throw ParseError.outOfRange
 		let value = __Builtins.bitsToFloat(floatTextSigned(read.bits))
@@ -72,7 +70,7 @@ extension float
 	/// that is not of that form and `ParseError.outOfRange` for a magnitude past `f64.max`. maxon's library static, the
 	/// inverse of `textFromBits`.
 	public static function bitsFromText(text String) returns FullRangeInt throws ParseError
-		let read = try floatTextRead(text, at: 0)
+		let read = try floatTextRead(text, at: 0, precision: FloatPrecision.double)
 		if read.endAt != text.byteLength() then throw ParseError.invalidFormat
 		if read.pastRange then throw ParseError.outOfRange
 		return floatTextSigned(read.bits)
@@ -112,6 +110,21 @@ extension float
 		return "{sign}{floatTextNotation(digits, scale: scale)}"
 	end 'textFromBits'
 end 'float'
+
+extension float32
+	/// The float32 the text is, in the type the call names, read in the same form as `float.fromString` reads and rounded
+	/// once, from the text itself, to the nearest float32 with ties to even. Text that is not of that form is
+	/// `ParseError.invalidFormat`; a magnitude that rounds past `f32.max`, or a number outside the range of the type, is
+	/// `ParseError.outOfRange`.
+	public static function fromString(input String) returns Self throws ParseError
+		let read = try floatTextRead(input, at: 0, precision: FloatPrecision.single)
+		if read.endAt != input.byteLength() then throw ParseError.invalidFormat
+		if read.pastRange then throw ParseError.outOfRange
+		let bits = try read.bits as Word32 otherwise panic("FloatText: a float32 is past its 32 bits")
+		let value = __Builtins.bitsToFloat32(bits)
+		return try value as Self otherwise throw ParseError.outOfRange
+	end 'fromString'
+end 'float32'
 
 // floatTextSigned is the 64 bits of a double as the signed integer bitsToFloat takes: the sign bit is its sign.
 function floatTextSigned(bits Count) returns FullRangeInt
@@ -171,7 +184,7 @@ end 'floatTextDigitAt'
 // floatTextRead reads the float literal or whole number that starts at a byte position of the text, after an optional `-`,
 // and stops before the first byte that does not go on with it: a point that no digit follows, and an `e` that no digit
 // follows after its sign, are left unread. It is `invalidFormat` where no digit starts the number.
-function floatTextRead(text String, at Count) returns FloatTextRead throws ParseError
+function floatTextRead(text String, at Count, precision FloatPrecision) returns FloatTextRead throws ParseError
 	let n = text.byteLength()
 	let (negative, mantissaStart) = parseSignAt(text, at: at)
 	if not floatTextDigitAt(text, at: mantissaStart) then throw ParseError.invalidFormat
@@ -224,23 +237,33 @@ function floatTextRead(text String, at Count) returns FloatTextRead throws Parse
 			if negativeExponent then exp10 = try -exp10 otherwise panic("FloatText: the exponent is clamped")
 		end 'written'
 	end 'exponent'
-	let sign = floatTextSignBit if negative else 0
+	let sign = floatSignMask(precision) if negative else 0
+	let infinity = floatInfinityOf(precision)
 	if significant == 0 then return FloatTextRead.create(sign, pastRange: false, endAt: cursor)
 	// magnitude is the decimal exponent of the number written as 0.d1d2..., d1 not 0.
 	let magnitude = try exp10 - (fractionDigits as FullRangeInt) + (significant as FullRangeInt) otherwise panic("FloatText: a magnitude is past the word")
 	if magnitude > floatTextOverflowMagnitude 'over'
-		return FloatTextRead.create(floatTextInfinityBits or sign, pastRange: true, endAt: cursor)
+		return FloatTextRead.create(infinity or sign, pastRange: true, endAt: cursor)
 	end 'over'
 	if magnitude < floatTextUnderflowMagnitude then return FloatTextRead.create(sign, pastRange: false, endAt: cursor)
 	let kept = significant if significant < floatTextFastDigits else floatTextFastDigits
 	let scale = magnitude - (kept as FullRangeInt)
 	if not droppedNonZero 'exact19'
-		let bits = try __Builtins.scaleFloatDecimal(d19, scale) as Count otherwise panic("FloatText: magnitude bits are negative")
-		return FloatTextRead.create(bits or sign, pastRange: bits == floatTextInfinityBits, endAt: cursor)
+		let bits = floatTextScaled(d19, power: scale, precision: precision)
+		return FloatTextRead.create(bits or sign, pastRange: bits == infinity, endAt: cursor)
 	end 'exact19'
-	let lo = try __Builtins.scaleFloatDecimal(d19, scale) as Count otherwise panic("FloatText: magnitude bits are negative")
-	let hi = try __Builtins.scaleFloatDecimal(try d19 + 1 otherwise panic("FloatText: 19 digits plus one fit in a Count"), scale) as Count otherwise panic("FloatText: magnitude bits are negative")
-	if lo == hi then return FloatTextRead.create(lo or sign, pastRange: lo == floatTextInfinityBits, endAt: cursor)
-	let (bits, _) = floatExactBits(text, start: mantissaStart, stop: mantissaEnd, magnitude: magnitude, precision: FloatPrecision.double)
-	return FloatTextRead.create(bits or sign, pastRange: bits == floatTextInfinityBits, endAt: cursor)
+	// The number lies between these two, and rounding is monotone: where they agree, it rounds to the same float.
+	let lo = floatTextScaled(d19, power: scale, precision: precision)
+	let hi = floatTextScaled(try d19 + 1 otherwise panic("FloatText: 19 digits plus one fit in a Count"), power: scale, precision: precision)
+	if lo == hi then return FloatTextRead.create(lo or sign, pastRange: lo == infinity, endAt: cursor)
+	let (bits, _) = floatExactBits(text, start: mantissaStart, stop: mantissaEnd, magnitude: magnitude, precision: precision)
+	return FloatTextRead.create(bits or sign, pastRange: bits == infinity, endAt: cursor)
 end 'floatTextRead'
+
+// floatTextScaled is the magnitude bits of the float of the precision nearest digits * 10^power.
+function floatTextScaled(digits Count, power FullRangeInt, precision FloatPrecision) returns Count
+	return match precision 'precision'
+		double gives try __Builtins.scaleFloatDecimal(digits, power) as Count otherwise panic("FloatText: magnitude bits are negative")
+		single gives __Builtins.scaleFloat32Decimal(digits, power) as Count
+	end 'precision'
+end 'floatTextScaled'

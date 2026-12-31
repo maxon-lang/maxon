@@ -7,22 +7,7 @@
 
 export let floatSignBit = 9223372036854775808 as Count
 
-// floatSignMask is the bit that is a float's sign, and floatMagnitudeMaskOf the others.
-export function floatSignMask(precision FloatPrecision) returns Count
-	return match precision 'precision'
-		double gives floatSignBit
-		single gives 0x80000000
-	end 'precision'
-end 'floatSignMask'
-
-export function floatMagnitudeMaskOf(precision FloatPrecision) returns Count
-	return match precision 'precision'
-		double gives floatMagnitudeMask
-		single gives 0x7FFFFFFF
-	end 'precision'
-end 'floatMagnitudeMaskOf'
-
-export let floatMagnitudeMask = 9223372036854775807 as Count
+let floatMagnitudeMask = 9223372036854775807 as Count
 
 export let floatTwoTo63Bits = 0x43E0000000000000 as Count
 
@@ -87,6 +72,13 @@ export type FloatReading
 	static function make(bits Count, remainder FloatRemainder) returns FloatReading
 		return FloatReading{bits: bits, remainder: remainder}
 	end 'make'
+
+	// ofInteger is the integer v, which is not below 0.
+	static function ofInteger(v I128) returns FloatReading
+		if v.isZero() then return FloatReading.make(0, remainder: FloatRemainder.exact)
+		let (bits, remainder) = floatExactRound(bigOf(v.magnitude()), den: bigOf(1), exp2: 0, precision: FloatPrecision.double)
+		return FloatReading.make(bits, remainder: remainder)
+	end 'ofInteger'
 
 	// ofWords is the reading that a node of the tree holds as its bits and its remainder's word.
 	static function ofWords(bits Count, remainder diag.U32) returns FloatReading
@@ -230,7 +222,7 @@ export function floatIsInfinite(bits Count) returns bool
 	return (bits and floatMagnitudeMask) == floatInfinityBits
 end 'floatIsInfinite'
 
-function floatIsNegative(bits Count) returns bool
+export function floatIsNegative(bits Count) returns bool
 	return bits >= floatSignBit
 end 'floatIsNegative'
 
@@ -637,13 +629,17 @@ export function floatExactText(bits Count) returns String
 end 'floatExactText'
 
 // floatDiagnosticText is the text of a float in a diagnostic, as maxon's: no fraction on a whole number, scientific
-// notation past the scales from -3 to 17, and the bits of a float that is not finite.
+// notation past the scales from -3 to 17, and a word for a float that is not finite.
 export function floatDiagnosticText(bits Count, precision FloatPrecision) returns String
 	let magnitude = bits and floatMagnitudeMaskOf(precision)
-	if magnitude >= floatInfinityOf(precision) then return "0x{bits:x}"
+	if magnitude > floatInfinityOf(precision) then return "NaN"
 	let sign = "-" if bits >= floatSignMask(precision) else ""
+	if magnitude == floatInfinityOf(precision) then return "{sign}infinity"
 	if magnitude == 0 then return "{sign}0"
-	let d = shortestDecimal(magnitude, precision: precision)
+	return decimalDiagnosticText(sign, d: shortestDecimal(magnitude, precision: precision))
+end 'floatDiagnosticText'
+
+function decimalDiagnosticText(sign String, d Decimal) returns String
 	if d.scale > fixedMaxScale or d.scale < fixedMinScale 'scientific'
 		let rest = "" if d.digits.count() == 1 else ".{digitText(d.digits, start: 1, stop: d.digits.count())}"
 		let exponent = try d.scale - 1 otherwise panic("floats: a scale is past the word")
@@ -653,11 +649,11 @@ export function floatDiagnosticText(bits Count, precision FloatPrecision) return
 		return "{sign}{digitText(d.digits, start: 0, stop: 1)}{rest}E{exponentSign}{digits}"
 	end 'scientific'
 	return "{sign}{fixedDisplay(d)}"
-end 'floatDiagnosticText'
+end 'decimalDiagnosticText'
 
-// floatScaleDecimal is the IEEE-754 magnitude bits of digits * 10^power, rounded to nearest with ties to even: 0 for
-// underflow and the infinity for overflow.
-export function floatScaleDecimal(digits Count, power FullRangeInt) returns FullRangeInt
-	let (bits, _) = floatFromDecimal(digits as FloatWord, power: power, precision: FloatPrecision.double)
+// floatScaleDecimal is the IEEE-754 magnitude bits of digits * 10^power, rounded once to the nearest float of the
+// precision with ties to even: 0 for underflow and the infinity for overflow.
+export function floatScaleDecimal(digits Count, power FullRangeInt, precision FloatPrecision = FloatPrecision.double) returns FullRangeInt
+	let (bits, _) = floatFromDecimal(digits as FloatWord, power: power, precision: precision)
 	return try bits as FullRangeInt otherwise panic("floats: float magnitude past signed word")
 end 'floatScaleDecimal'

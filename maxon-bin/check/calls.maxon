@@ -227,6 +227,7 @@ function isConstantResult(p ast.Project, ms ast.ModuleState, t ast.TypeID) retur
 		intRange gives true
 		constInt gives true
 		floatRange gives true
+		float32Range gives true
 		constFloat gives true
 		enumTy gives true
 		primBool gives true
@@ -724,20 +725,25 @@ function namesPrimitive(p ast.Project, ms ast.ModuleState, e ast.NodeID) returns
 	return true
 end 'namesPrimitive'
 
-// familySelf is the Self of an extension of the family of the primitive type t: the integers' widest, the floats', or t.
+// familySelf is the Self of an extension of the family of the primitive type t: the integers' widest, that of the floats of its
+// precision, or t.
 function familySelf(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
+	if let precision = try ast.floatPrecisionOf(ms.types, reads: p.types, t: t) 'float'
+		return ast.floatPrimitive(precision).familyIn(p.builtins)
+	end 'float'
 	match literalKindOf(p, ms: ms, t: t) 'kind'
 		integer then return p.builtins.anon64Ty
-		float then return p.builtins.anonFloatTy
+		float or
+		single or
 		string or
 		character or
 		value then return t
 	end 'kind'
 end 'familySelf'
 
-// isFamilyType is whether t is the type that names a primitive family: every integer, every float, or bool.
+// isFamilyType is whether t is the type that names a primitive family: every integer, every float of a precision, or bool.
 function isFamilyType(p ast.Project, t ast.TypeID) returns bool
-	return t == p.builtins.anon64Ty or t == p.builtins.anonFloatTy or t == p.builtins.boolTy
+	return t == p.builtins.anon64Ty or t == p.builtins.anonFloatTy or t == p.builtins.anonFloat32Ty or t == p.builtins.boolTy
 end 'isFamilyType'
 
 // ReachedMethods are the methods that a call on a value finds beside those that the declaration of its type writes: the
@@ -795,20 +801,18 @@ end 'memberHolder'
 function implicitSelfRefusal(p ast.Project, ms ast.ModuleState, qualifier ast.TypeID, name String) returns String
 	let alias = nameOfType(p, ms: ms, t: qualifier)
 	var family = nameOfType(p, ms: ms, t: qualifier)
-	if ast.isIntType(ms.types, reads: p.types, t: qualifier) 'integer'
-		family = ast.Primitive.integer.word()
-	end 'integer' else if ast.isFloatType(ms.types, reads: p.types, t: qualifier) 'float'
-		family = ast.Primitive.floating.word()
-	end 'float'
+	if ast.isIntType(ms.types, reads: p.types, t: qualifier) or ast.isAnyFloat(ms.types, reads: p.types, t: qualifier) then family = primitiveFamilyName(p, ms: ms, t: qualifier)
 	return "Unsupported: '{alias}.{name}' is a static let of the family of '{alias}' whose type is the family's own, which is not the type of '{alias}'; write '{family}.{name}' and convert the result to '{alias}'"
 end 'implicitSelfRefusal'
 
 // languageFamily is the type that head names where it is a primitive's word and the word is the language's
-// (ast.languageHead): String or Character, whose methods the table gives, or the family of `int`, `float` or `bool`, whose
+// (ast.languageHead): String or Character, whose methods the table gives, or the family of `int`, `float`, `float32` or `bool`, whose
 // static functions only extensions add.
 function languageFamily(p ast.Project, res ast.Resolution, tree ast.Tree, head ast.NodeID) returns ast.TypeID throws ast.Miss
 	let word = try ast.languageHead(p, res: res, tree: tree, head: head)
-	return try primitiveWithMembers(word).familyIn(p.builtins)
+	let primitive = try primitiveWithMembers(word)
+	if primitive.yieldsToDeclaration() and res.decls.has(head as Count) then throw ast.Miss.notFound
+	return primitive.familyIn(p.builtins)
 end 'languageFamily'
 
 // primitiveAliasNamed is the type that the typealias e names, where it is an integer, a float or bool, which qualifies a
@@ -818,7 +822,7 @@ function primitiveAliasNamed(p ast.Project, ms ast.ModuleState, e ast.NodeID) re
 	let ref = try ast.nodeDecl(p, ms: ms, node: e as Count)
 	if not ast.declIsAlias(p, ref: ref) or not ast.declVisibleFrom(p, ref: ref, from: ms.module) then throw ast.Miss.notFound
 	let t = try ast.declType(p, ms: ms, ref: ref)
-	if ast.isIntType(ms.types, reads: p.types, t: t) or ast.isFloatType(ms.types, reads: p.types, t: t) or ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.primBool 'primitive'
+	if ast.isIntType(ms.types, reads: p.types, t: t) or ast.isAnyFloat(ms.types, reads: p.types, t: t) or ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.primBool 'primitive'
 		return t
 	end 'primitive'
 	throw ast.Miss.notFound
@@ -1597,6 +1601,9 @@ function callFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	if info.intrinsic == ast.Intrinsic.intrFloatMin or info.intrinsic == ast.Intrinsic.intrFloatMax 'pick'
 		return callPick(c, p: p, ms: ms, call: call, callee: callee, specs: specs, info: info, errs: errs)
 	end 'pick'
+	if keepsPrecision(info.intrinsic) 'precision'
+		return callKeepingPrecision(c, p: p, ms: ms, call: call, callee: callee, specs: specs, info: info, errs: errs)
+	end 'precision'
 	if declares(p, ms: ms, from: c.modID, f: target) 'declared'
 		let ordered = try bindDeclared(c, p: p, ms: ms, call: call, callee: callee, fn: target, specs: specs, argsChecked: false, errs: errs) otherwise return ast.failedType
 		info.ordered = ordered

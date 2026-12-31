@@ -729,7 +729,7 @@ function formOf(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tr
 		return Walked.built()
 	end 'lost'
 	let k = tree.kindOf(e)
-	if isNumberConstant(typesOf(w, ms: ms), reads: p.types, t: ty) then return Walked.built() if constantRuns(p, ms: ms, t: tree, typing: typing, e: e) else Walked.word()
+	if isNumberConstant(typesOf(w, ms: ms), reads: p.types, t: ty) or typing.singles.has(e as Count) then return Walked.built() if constantRuns(p, ms: ms, t: tree, typing: typing, e: e) else Walked.word()
 	if k == NodeKind.intLit or k == NodeKind.floatLit or k == NodeKind.boolLit then return Walked.word()
 	if k == NodeKind.strLit then return textForm(tree, e: e)
 	if isNameRead(tree, typing: typing, e: e) then return nameForm(w, p: p, ms: ms, typing: typing, tree: tree, e: e)
@@ -983,17 +983,12 @@ function walkedArguments(mutates w FormWalk, p Project, ms ModuleState, typing T
 end 'walkedArguments'
 
 // factoryForm is what a call of a literal factory, a function whose body is one return of a record literal, is: built where
-// an argument is, or is an integer converted to a float parameter, which the data does not do; at check its body, which the
-// checker types after the constants, is assumed. Every argument that the literal reads is laid out at the call and
-// counted there, but for the box that the literal copies into another and reaches no other way.
+// an argument is built or left to its default; at check its body, which the checker types after the constants, is assumed.
+// Every argument that the literal reads is laid out at the call and counted there, but for the box that the literal copies
+// into another and reaches no other way.
 function factoryForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, info CallInfo) returns Walked
-	for i in 0 upto info.ordered.count() 'each'
-		let arg = info.ordered.get(i)
+	for arg in info.ordered 'each'
 		if arg == 0 then return Walked.built()
-		if i >= info.paramSpecs.count() then continue 'each'
-		let taken = w.typeOf(p, ms: ms, t: info.paramSpecs.get(i).ty)
-		let passed = w.typeOf(p, ms: ms, t: nodeType(typing, node: arg))
-		if isFloatType(typesOf(w, ms: ms), reads: p.types, t: taken) and isIntType(typesOf(w, ms: ms), reads: p.types, t: passed) then return Walked.built()
 	end 'each'
 	if not w.whole 'atCheck'
 		let parts = together(walkedEach(w, p: p, ms: ms, typing: typing, tree: tree, values: info.ordered))
@@ -1040,11 +1035,18 @@ function literalForm(mutates w FormWalk, p Project, ms ModuleState, typing Typin
 	var within = 0 as Count
 	var unread = 0 as Count
 	var reported = false
+	let converts = typing.castLiterals.has(e as Count)
 	for i in 0 upto lit.ordered.count() 'each'
 		let value = lit.ordered.get(i)
 		var part as Walked
 		if value != 0 'given'
 			part = formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: value)
+			// An element that its column makes another value of (Typing.castLiterals) is built: the data converts none.
+			if converts and part.form != ConstForm.built 'converted'
+				let given = w.typeOf(p, ms: ms, t: nodeType(typing, node: value))
+				let column = typeEntry(typesOf(w, ms: ms), reads: p.types, t: ty).typeArgAt(i)
+				if not keepsWords(typesOf(w, ms: ms), reads: p.types, src: given, target: column) then return Walked.built()
+			end 'converted'
 		end 'given' else if w.whole 'default'
 			let origin = typeEntry(ms.types, reads: p.types, t: lit.ty).effectiveOrigin()
 			let around = w.enter(p, ms: ms, params: typeEntry(ms.types, reads: p.types, t: origin).typeParams, args: typeArgsOf(ms.types, reads: p.types, t: lit.ty))

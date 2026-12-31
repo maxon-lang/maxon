@@ -179,10 +179,12 @@ function typeRawValueArgument(mutates c Checker, p ast.Project, mutates ms ast.M
 		let expected = kind.noun()
 		return failWith(diag.siteError(diag.errTypeMismatch, message: diag.expectedGot(expected, got: nameOfType(p, ms: ms, t: given)), module: c.modID, offset: exprOffset(c, p: p, ms: ms, node: arg)), errs: errs)
 	end 'wrongDomain'
+	// A constant among float32s is the one that it becomes.
+	let taken = given if kind != ast.RawKind.single else try takeAsSingle(c, p: p, ms: ms, node: arg, errs: errs) otherwise return ast.failedType
 	if not requireConstantNamesCase(c, p: p, ms: ms, call: call, nt: nt, kind: kind, given: given, errs: errs) 'namesNoCase'
 		return ast.failedType
 	end 'namesNoCase'
-	var info = lookupCall(c, p: p, ms: ms, call: call, nt: nt, name: ast.fromRawValueMethod, given: given, intrinsic: ast.Intrinsic.intrEnumFromRawValue)
+	var info = lookupCall(c, p: p, ms: ms, call: call, nt: nt, name: ast.fromRawValueMethod, given: taken, intrinsic: ast.Intrinsic.intrEnumFromRawValue)
 	info.ordered = ordered.clone()
 	c.typing.calls.insert(call as Count, value: freeze(info))
 	noteStoredReads(c, p: p, ms: ms, site: call)
@@ -223,7 +225,8 @@ end 'makeLookupFunction'
 function rawValueArgumentSuits(p ast.Project, ms ast.ModuleState, kind ast.RawKind, t ast.TypeID) returns bool
 	return match kind 'k'
 		integer gives ast.isIntType(ms.types, reads: p.types, t: t)
-		float gives ast.isFloatType(ms.types, reads: p.types, t: t)
+		float gives ast.isDoubleFloat(ms.types, reads: p.types, t: t)
+		single gives isSingleFloat(p, ms: ms, t: t) or isConstFloat(p, ms: ms, t: t)
 		string gives t == p.builtins.stringTy
 		character gives t == p.builtins.characterTy
 		value gives panic("an enum whose raw values are values has no lookup by raw value")
@@ -234,14 +237,12 @@ end 'rawValueArgumentSuits'
 // number is a constant here: the text of a String is looked up where the call runs.
 function requireConstantNamesCase(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, nt ast.TypeID, kind ast.RawKind, given ast.TypeID, mutates errs diag.ErrorList) returns bool
 	if not ast.isNumberConstant(ms.types, reads: p.types, t: given) then return true
-	let known = heldLo(ms.types, reads: p.types, t: given)
+	let known = heldLo(ms.types, reads: p.types, t: given) if kind == ast.RawKind.integer else (try floatIn(ast.floatConstantOf(ms.types, reads: p.types, t: given), precision: ast.FloatPrecision.single if kind == ast.RawKind.single else ast.FloatPrecision.double) otherwise panic("check: a constant past a float32 looked up among them")).number()
 	let orig = ast.originOf(ms.types, reads: p.types, t: nt)
 	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: orig).cases.count() 'eachCase'
 		if ast.caseRaw(p, ms: ms, t: orig, index: i).value.eq(known) then return true
 	end 'eachCase'
-	var shown = known.toString()
-	if kind == ast.RawKind.float then shown = ast.floatDiagnosticText(known.lo, precision: ast.FloatPrecision.double)
-	failAt(c, p: p, ms: ms, node: call, code: diag.errEnumUnknownCase, msg: diag.enumNoSuchRawValue(shown, enumName: nameOfType(p, ms: ms, t: nt)), errs: errs)
+	failAt(c, p: p, ms: ms, node: call, code: diag.errEnumUnknownCase, msg: diag.enumNoSuchRawValue(rawValueShown(kind, number: known, text: ""), enumName: nameOfType(p, ms: ms, t: nt)), errs: errs)
 	return false
 end 'requireConstantNamesCase'
 

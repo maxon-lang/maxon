@@ -311,19 +311,19 @@ A colon marks an argument label. Pass arguments without a colon by position.
 
 - `trunc(value float) returns int` or `trunc(value int) returns int` Truncates a float toward zero to FullRangeInt. Handle overflow with 'try trunc(x) otherwise …' unless the constant or declared float range proves the result fits. NaN and infinities overflow. An integer argument keeps its value and type.
 
-- `round(value float) returns float` Rounds value to the nearest integer as a float. Halfway cases round to even.
+- `round(value float) returns float` Rounds value to the nearest integer as a float of its precision. Halfway cases round to even.
 
-- `floor(value float) returns float` Rounds value toward negative infinity to the nearest whole number as a float.
+- `floor(value float) returns float` Rounds value toward negative infinity to the nearest whole number as a float of its precision.
 
-- `ceil(value float) returns float` Rounds value toward positive infinity to the nearest whole number as a float.
+- `ceil(value float) returns float` Rounds value toward positive infinity to the nearest whole number as a float of its precision.
 
-- `sqrt(value float) returns float` Returns the square root of value as a float. Negative inputs give NaN.
+- `sqrt(value float) returns float` Returns the square root of value as a float of its precision. Negative inputs give NaN.
 
-- `abs(value float) returns float` Returns the absolute value as a float.
+- `abs(value float) returns float` Returns the absolute value as a float of its precision.
 
-- `min(value float, other float) returns float` or `min(value int, other int) returns int` Returns the smaller of value and other. The result is an int for two integers and a float otherwise.
+- `min(value float, other float) returns float` or `min(value int, other int) returns int` Returns the smaller of value and other. The result is an int for two integers and a float otherwise, a float32 where one of them is a float32.
 
-- `max(value float, other float) returns float` or `max(value int, other int) returns int` Returns the larger of value and other. The result is an int for two integers and a float otherwise.
+- `max(value float, other float) returns float` or `max(value int, other int) returns int` Returns the larger of value and other. The result is an int for two integers and a float otherwise, a float32 where one of them is a float32.
 
 - `exchange(mutates place T, consumes value: T) uses T returns T` Moves value into place and returns the previous value without dropping it.
 

@@ -3,6 +3,8 @@
 export enum Primitive
 	integer
 	floating
+	// single is the family of IEEE-754's binary32, whose values are of another precision than floating's and so of another family.
+	single
 	boolean
 	string
 	character
@@ -13,6 +15,7 @@ export enum Primitive
 		return match self 'primitive'
 			integer gives "int"
 			floating gives "float"
+			single gives "float32"
 			boolean gives "bool"
 			string gives "String"
 			character gives "Character"
@@ -26,6 +29,7 @@ export enum Primitive
 		return match self 'primitive'
 			integer gives true
 			floating gives true
+			single gives true
 			boolean gives false
 			string gives false
 			character gives false
@@ -38,6 +42,7 @@ export enum Primitive
 		return match self 'primitive'
 			integer gives "FullRangeInt"
 			floating gives "FullRangeFloat"
+			single gives "FullRangeFloat32"
 			boolean gives panic("a bool has no range")
 			string gives panic("a String has no range")
 			character gives panic("a Character has no range")
@@ -51,6 +56,7 @@ export enum Primitive
 		return match self 'primitive'
 			integer gives true
 			floating gives true
+			single gives true
 			boolean gives true
 			string gives true
 			character gives true
@@ -64,6 +70,7 @@ export enum Primitive
 		return match self 'primitive'
 			integer gives true
 			floating gives true
+			single gives true
 			boolean gives true
 			string gives false
 			character gives false
@@ -71,12 +78,28 @@ export enum Primitive
 		end 'primitive'
 	end 'isAliased'
 
+	// yieldsToDeclaration is whether a declaration of the program's that has the word takes it over, so that the word names the
+	// primitive only where none does. `float32` is no word that the language holds to itself, and a program may name what it
+	// declares so.
+	export function yieldsToDeclaration() returns bool
+		return match self 'primitive'
+			integer gives false
+			floating gives false
+			single gives true
+			boolean gives false
+			string gives false
+			character gives false
+			cString gives false
+		end 'primitive'
+	end 'yieldsToDeclaration'
+
 	// familyIn is the type that the word names as the qualifier of a static or the target of an extension: for a number, the
 	// family's unnamed widest range.
 	export function familyIn(b Builtins) returns TypeID
 		return match self 'primitive'
 			integer gives b.anon64Ty
 			floating gives b.anonFloatTy
+			single gives b.anonFloat32Ty
 			boolean gives b.boolTy
 			string gives b.stringTy
 			character gives b.characterTy
@@ -85,12 +108,33 @@ export enum Primitive
 	end 'familyIn'
 end 'Primitive'
 
+// floatPrimitive is the primitive whose values are the floats of the precision.
+export function floatPrimitive(precision FloatPrecision) returns Primitive
+	return match precision 'precision'
+		double gives Primitive.floating
+		single gives Primitive.single
+	end 'precision'
+end 'floatPrimitive'
+
 export function primitiveNamed(word String) returns Primitive throws Miss
 	for primitive in Primitive.allCases 'primitives'
 		if primitive.word() == word then return primitive
 	end 'primitives'
 	throw Miss.notFound
 end 'primitiveNamed'
+
+// primitiveUnless is the primitive that word names where declared says whether a declaration that the module sees has the
+// word: one that yields to a declaration is not named there.
+export function primitiveUnless(word String, declared bool) returns Primitive throws Miss
+	let primitive = try primitiveNamed(word)
+	if declared and primitive.yieldsToDeclaration() then throw Miss.notFound
+	return primitive
+end 'primitiveUnless'
+
+// isNumberWord is whether word is that of a family of ranges, which a parenthesized range may follow.
+function isNumberWord(word String) returns bool
+	return try primitiveNamed(word).isNumber() otherwise false
+end 'isNumberWord'
 
 export function isPrimitiveName(word String) returns bool
 	return Primitive.allCases.containsWhere(function(each Primitive) gives each.word() == word)

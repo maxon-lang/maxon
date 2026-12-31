@@ -154,6 +154,8 @@ export union RoutineOp
 	// loadPlace loads into the register of a place in one, by its number in the register file of the architecture the op
 	// was written for, the word at base plus disp: a float's bits into its vector register.
 	loadPlace(place Count, float bool, base RoutineReg, disp Imm32)
+	// vectorOfRole moves the word of a routine register into the vector register of a place.
+	vectorOfRole(place Count, src RoutineReg)
 	// resultFromFloat moves the bits of the convention's float result into its word result.
 	resultFromFloat
 
@@ -203,6 +205,7 @@ export union RoutineOp
 			roleOfArg or
 			addImmArg or
 			loadPlace or
+			vectorOfRole or
 			resultFromFloat gives false
 		end 'op'
 	end 'synchronises'
@@ -253,6 +256,7 @@ export union RoutineOp
 			roleOfArg or
 			addImmArg or
 			loadPlace or
+			vectorOfRole or
 			resultFromFloat gives RoutineFraming.anywhere
 		end 'op'
 	end 'framing'
@@ -302,6 +306,7 @@ export union RoutineOp
 			roleOfArg or
 			addImmArg or
 			loadPlace or
+			vectorOfRole or
 			resultFromFloat throws Miss.notFound
 		end 'op'
 	end 'boundLabel'
@@ -369,6 +374,7 @@ function routineSymbolOf(op RoutineOp) returns String throws Miss
 		roleOfArg or
 		addImmArg or
 		loadPlace or
+		vectorOfRole or
 		resultFromFloat throws Miss.notFound
 	end 'op'
 end 'routineSymbolOf'
@@ -441,6 +447,7 @@ function takesStackValue(op RoutineOp) returns bool
 		roleOfArg or
 		addImmArg or
 		loadPlace or
+		vectorOfRole or
 		resultFromFloat gives false
 	end 'op'
 end 'takesStackValue'
@@ -493,6 +500,7 @@ function routineStackOf(op RoutineOp, a ast.TargetArch) returns (Count, Count)
 		roleOfArg or
 		addImmArg or
 		loadPlace or
+		vectorOfRole or
 		resultFromFloat or
 		checkStack gives (0, 0)
 	end 'op'
@@ -601,6 +609,7 @@ function x64Op(mutates u CodeUnit, op RoutineOp)
 		roleOfArg(dst, index) then u.asm.mov(x64RoutineRegister(dst), src: x64InternalArg(index))
 		addImmArg(index, imm) then u.asm.addImm(x64InternalArg(index), imm: imm)
 		loadPlace(place, float, base, disp) then x64LoadPlace(u, number: regNumOfCount(place), float: float, base: x64RoutineRegister(base), disp: disp)
+		vectorOfRole(place, src) then u.asm.moveToVector(x64VectorOfNumber(regNumOfCount(place)), src: x64RoutineRegister(src))
 		resultFromFloat then u.asm.moveFromVector(resultWord(), src: x64VectorOfNumber(x64InternalFloatResult))
 	end 'op'
 end 'x64Op'
@@ -650,6 +659,7 @@ function arm64Op(mutates u CodeUnit, op RoutineOp)
 		roleOfArg(dst, index) then u.asm.arm64Mov(arm64RoutineRegister(dst), src: arm64InternalArg(index))
 		addImmArg(index, imm) then u.asm.arm64AddImm(arm64InternalArg(index), src: arm64InternalArg(index), value: imm as FullRangeInt)
 		loadPlace(place, float, base, disp) then arm64LoadPlace(u, number: regNumOfCount(place), float: float, base: arm64RoutineRegister(base), disp: disp)
+		vectorOfRole(place, src) then encodeArm64FmovDX(u.asm.code, dest: arm64VectorOfNumber(arm64PlaceVector(regNumOfCount(place))), src: arm64RoutineRegister(src))
 		resultFromFloat then encodeArm64FmovXD(u.asm.code, dest: arm64ResultWord(), src: arm64VectorOfNumber((arm64InternalFloatResult as Count) - target.arm64FirstVector))
 	end 'op'
 end 'arm64Op'
@@ -1006,11 +1016,16 @@ end 'x64LoadPlace'
 
 function arm64LoadPlace(mutates u CodeUnit, number target.RegNum, float bool, base target.Arm64Register, disp Imm32)
 	if float 'vector'
-		u.asm.arm64LoadVector(try (number as Count) - target.arm64FirstVector otherwise panic("routines: a float in a general register"), base: base, disp: disp as FullRangeInt)
+		u.asm.arm64LoadVector(arm64PlaceVector(number), base: base, disp: disp as FullRangeInt)
 	end 'vector' else 'word'
 		u.asm.arm64Load(target.arm64RegisterOf(number), base: base, disp: disp as FullRangeInt)
 	end 'word'
 end 'arm64LoadPlace'
+
+// arm64PlaceVector is the vector register, by its number among those, of a place in one.
+function arm64PlaceVector(number target.RegNum) returns Count
+	return try (number as Count) - target.arm64FirstVector otherwise panic("routines: a float in a general register")
+end 'arm64PlaceVector'
 
 // wasmTableEntryWords is the size of an entry of the table of an interface value on WebAssembly: one, since the entries are
 // functions that follow one another, and the address of one is its function's index.

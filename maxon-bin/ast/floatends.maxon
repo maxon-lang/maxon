@@ -1,0 +1,123 @@
+// The ends of a range of floats. A range of float32 keeps the values of binary32 between the numbers that its declaration writes,
+// so its lower end is the first of them at or above the one written and its upper end the last at or below the other. Either
+// precision keeps an end as the bits of the double that it is, so that one comparison serves both.
+
+// WrittenEnd is the number that an end of a range of floats writes.
+type WrittenEnd
+	let magnitude as FloatReading
+	let isNegative as bool
+
+	static function make(consumes magnitude FloatReading, isNegative bool) returns Self
+		return Self{magnitude: magnitude, isNegative: isNegative}
+	end 'make'
+
+	// nearest is the double nearest the number.
+	function nearest() returns Count
+		return floatNegate(magnitude.bits) if isNegative else magnitude.bits
+	end 'nearest'
+
+	// single is the float32 that a range starts at, where isLower, or ends at: an infinity where the number lies past every float32. Both
+	// zeros are one value of a range, so it has one spelling.
+	function single(isLower bool) returns Count
+		let beside = singleBeside(magnitude, isAbove: isLower != isNegative)
+		if beside == 0 then return 0
+		return floatNegate(singleWiden(beside)) if isNegative else singleWiden(beside)
+	end 'single'
+end 'WrittenEnd'
+
+// singleBeside is the first float32 at or above a number that is not negative, where isAbove, or the last at or below it.
+function singleBeside(number FloatReading, isAbove bool) returns SingleBits
+	let nearest = roundedSingle(number.bits, remainder: number.remainder)
+	let isShort = match floatCompare(singleWiden(nearest), b: number.bits) 'order'
+		less gives true
+		greater gives false
+		// The single is the double nearest the number.
+		equal gives number.remainder == FloatRemainder.above
+		unordered gives panic("floats: an end of a range is no NaN")
+	end 'order'
+	let isExact = singleWiden(nearest) == number.bits and number.remainder == FloatRemainder.exact
+	if isExact or isShort != isAbove then return nearest
+	// The bits of the singles that are not negative order as they do, the infinity past the greatest among them.
+	return try (nearest + 1 if isAbove else nearest - 1) as SingleBits otherwise panic("floats: a single beside another is past its 32 bits")
+end 'singleBeside'
+
+// isSingleValue is whether a float32 has the value of the double of the bits.
+function isSingleValue(bits Count) returns bool
+	return floatSingleNearest(bits) == bits
+end 'isSingleValue'
+
+// floatEndText is the double of the bits, a value of the precision, in the shortest decimal that reads back as it there.
+function floatEndText(bits Count, precision FloatPrecision) returns String
+	return match precision 'precision'
+		double gives floatDiagnosticText(bits, precision: precision)
+		single gives floatDiagnosticText(roundedSingle(bits, remainder: FloatRemainder.exact) as Count, precision: precision)
+	end 'precision'
+end 'floatEndText'
+
+// singleApartText is the float32 that is the double of the bits with nine significant digits, by which no float32 reads as another,
+// nor as a decimal of fewer digits that it was rounded from.
+export function singleApartText(bits Count) returns String
+	let magnitude = bits and floatMagnitudeMask
+	if magnitude == 0 or magnitude >= floatInfinityBits then return floatDiagnosticText(bits, precision: FloatPrecision.double)
+	let sign = "-" if floatIsNegative(bits) else ""
+	let exact = exactDecimal(significandOf(magnitude), e: floatExponent(magnitude, precision: FloatPrecision.double) as FullRangeInt)
+	return decimalDiagnosticText(sign, d: roundedDecimal(exact, count: singleApartDigits))
+end 'singleApartText'
+
+let singleApartDigits = 9 as Count
+
+// admittingEnd is the shortest number, as a source writes it, that as the upper end of a range of float32, where isUpper, or as its lower
+// one lets in the float32 that is the double of the bits and none past it.
+export function admittingEnd(bits Count, isUpper bool) returns String
+	let magnitude = bits and floatMagnitudeMask
+	if magnitude == 0 then return "0.0"
+	if magnitude == f32MaxBits then return "f32.min" if floatIsNegative(bits) else "f32.max"
+	let sign = "-" if floatIsNegative(bits) else ""
+	let isAway = isUpper != floatIsNegative(bits)
+	let exact = exactDecimal(significandOf(magnitude), e: floatExponent(magnitude, precision: FloatPrecision.double) as FullRangeInt)
+	for count in 1 upto exact.digits.count() 'digits'
+		let text = sourceText(firstDigits(exact, count: count, isAway: isAway))
+		let reading = match floatFromText(text) 'read'
+			read(reading) gives reading.clone()
+			overflow gives panic("floats: a decimal beside a float32 is past f64.max")
+		end 'read'
+		if singleWiden(singleBeside(reading, isAbove: not isAway)) == magnitude then return "{sign}{text}"
+	end 'digits'
+	return "{sign}{sourceText(exact)}"
+end 'admittingEnd'
+
+// sourceText is a positive decimal as a literal of a program writes it: with a point, and with an exponent past the scales that a
+// diagnostic writes without one.
+function sourceText(d Decimal) returns String
+	let count = d.digits.count()
+	if d.scale >= fixedMinScale and d.scale <= fixedMaxScale then return "{fixedDisplay(d)}.0" if d.scale >= (count as FullRangeInt) else fixedDisplay(d)
+	let fraction = "0" if count == 1 else digitText(d.digits, start: 1, stop: count)
+	let exponent = try d.scale - 1 otherwise panic("floats: a scale is past the word")
+	return "{digitText(d.digits, start: 0, stop: 1)}.{fraction}e{exponent}"
+end 'sourceText'
+
+// roundedDecimal is d with its count most significant digits, the last rounded to the nearest, a half upward.
+function roundedDecimal(d Decimal, count Count) returns Decimal
+	if d.digits.count() <= count then return d.clone()
+	return firstDigits(d, count: count, isAway: table.itemAt(d.digits, at: count) >= 5)
+end 'roundedDecimal'
+
+// firstDigits is the count most significant digits of d, which has more, or where isAway the next decimal of as many.
+function firstDigits(d Decimal, count Count, isAway bool) returns Decimal
+	var digits = Digits.create(0)
+	for at in 0 upto count 'kept'
+		digits.push(table.itemAt(d.digits, at: at))
+	end 'kept'
+	if not isAway then return Decimal.make(withoutTrailingZeros(digits), scale: d.scale)
+	var at = count
+	while at > 0 'carry'
+		at = at - 1
+		let digit = table.itemAt(digits, at: at)
+		if digit < 9 'ends'
+			table.setItemAt(digits, at: at, value: (digit + 1) as Digit)
+			return Decimal.make(withoutTrailingZeros(digits), scale: d.scale)
+		end 'ends'
+		table.setItemAt(digits, at: at, value: 0)
+	end 'carry'
+	return Decimal.make(Digits from [1], scale: try d.scale + 1 otherwise panic("floats: a scale is past the word"))
+end 'firstDigits'

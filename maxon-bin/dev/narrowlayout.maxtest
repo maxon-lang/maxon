@@ -7,6 +7,11 @@ let boundsProgram = "numbers-of-every-width-keep-their-bounds-in-every-place-tha
 // recordsProgram keeps records of 12 bytes, 24 in the layout of whole words, in arrays.
 let recordsProgram = "records-of-mixed-widths-held-in-place-keep-their-parts-and-their-neighbours"
 
+// singlesPrograms keep and pass float32s everywhere that a program may, and singlesProgram computes with those that it keeps.
+let singlesPrograms = ["float32-values-keep-their-bits-in-every-place-that-keeps-them", "a-map-and-an-array-of-float32-keep-their-keys-values-and-elements"]
+
+let singlesProgram = "a-helper-changes-a-float32-wherever-it-lies-and-a-parallel-loop-each-of-its-elements"
+
 // LaidFault is a fault of the layout that a test writes into the IR of a program as lowered. The first four are of a number of two bytes that
 // is taken for one of the other layout: for a word in the narrow one, and in that of whole words for its two bytes. Only the narrow layout has a
 // place for the rest.
@@ -23,6 +28,11 @@ enum LaidFault
 	signedReload
 	// joinedPlaces reads two bytes through an address that is on one way that of a place of two and on the other of one.
 	joinedPlaces
+	// signedSingle reads a field that holds a float32 as one whose sign a read extends, wideSingle all of a word at one, and
+	// doubledSingle computes with two float32s as with doubles.
+	signedSingle
+	wideSingle
+	doubledSingle
 end 'LaidFault'
 
 // reachedAs is the place that x goes to, moved in bytes bytes whose sign a read extends where signed says so.
@@ -65,6 +75,9 @@ function plantLayoutFault(mutates f ir.IrFunction, purpose ast.LayoutPurpose, fa
 		signedReload then try plantAccess(f, op: ir.Opcode.opLoadField, held: 2, signed: false, bytes: 2)
 		movedCapture then try plantCapture(f)
 		joinedPlaces then try plantJoin(f)
+		signedSingle then try plantAccess(f, op: ir.Opcode.opLoadField, held: 4, signed: false, bytes: 4)
+		wideSingle then try plantAccess(f, op: ir.Opcode.opLoadField, held: 4, signed: false, bytes: ir.wordBytes)
+		doubledSingle then try plantDoubles(f)
 	end 'fault'
 end 'plantLayoutFault'
 
@@ -76,6 +89,16 @@ function plantAccess(mutates f ir.IrFunction, op ir.Opcode, held Count, signed b
 	x.setPlaced(reachedAs(x, bytes: bytes, signed: not signed))
 	ir.putInstr(f, k: k, x: x)
 end 'plantAccess'
+
+// plantDoubles has the first operation of f on two float32s take them for doubles.
+function plantDoubles(mutates f ir.IrFunction) throws driver.Miss
+	for (k, x) in f.instrs.clone().enumerated() 'operations'
+		if x.op != ir.Opcode.opF32Bin then continue 'operations'
+		ir.putInstr(f, k: k as Count, x: ir.newFBin(x.dst, op: ir.f32BinOp(x), left: ir.f32BinLeft(x), right: ir.f32BinRight(x)))
+		return
+	end 'operations'
+	throw driver.Miss.notFound
+end 'plantDoubles'
 
 // plantShift has the first address of an element of held bytes step by bytes.
 function plantShift(mutates f ir.IrFunction, held Count, bytes Count) throws driver.Miss
@@ -233,6 +256,34 @@ test 'each fault that the narrow layout and that of whole words both have a plac
 	end 'layouts'
 end 'each fault that the narrow layout and that of whole words both have a place for is refused in either'
 
+// singlesRun builds the program name of the corpus in made on shared, the runtime in the narrow layout, and holds the build and the
+// interpreter to what the corpus says that it prints.
+function singlesRun(shared driver.SharedRuntime, made driver.TestDirectory, name String) returns driver.CompiledProgram
+	let compiled = narrowBuild(shared, made: made, name: name, text: corpusText(name))
+	table.assertEqStr(driver.cleanRun(made, name: name), expected: corpusPrints(corpusText(name)), label: "what {name} prints in the narrow layout")
+	interpretsClean(compiled, name: name)
+	return compiled
+end 'singlesRun'
+
+test 'a float32 is four bytes of a place and no double in an operation, in the narrow layout and in that of whole words, and each fault of it is refused'
+	var made = driver.TestDirectory.make("narrow", of: "singles")
+	let shared = narrowRuntime(made, sanitizes: false)
+	for name in singlesPrograms 'programs'
+		_ = singlesRun(shared, made: made, name: name)
+	end 'programs'
+	let compiled = singlesRun(shared, made: made, name: singlesProgram)
+	let signed = plantedProgram(compiled, fault: LaidFault.signedSingle, said: "has the access of 4 bytes as word, its sign extended of part 1 of Row, which its layout keeps as of 4 bytes as word")
+	_ = plantedProgram(compiled, fault: LaidFault.wideSingle, said: "of part 1 of Row, which its layout keeps as of 4 bytes as word")
+	_ = plantedProgram(compiled, fault: LaidFault.doubledSingle, said: "a float32")
+	let found = interpretedViolationOf(signed, name: singlesProgram)
+	if not found.contains("mistyped place") then panic("narrowlayout: the interpreter says `{found}` of a float32 whose sign a read extends")
+	let words = laidRuntime(made, purpose: ast.LayoutPurpose.current, sanitizes: false)
+	let whole = laidProgram(words, made: made, name: singlesProgram, purpose: ast.LayoutPurpose.current)
+	table.assertEqStr(driver.cleanRun(made, name: singlesProgram), expected: corpusPrints(corpusText(singlesProgram)), label: "what {singlesProgram} prints in the layout of whole words")
+	interpretsClean(whole, name: singlesProgram)
+	made.ended()
+end 'a float32 is four bytes of a place and no double in an operation, in the narrow layout and in that of whole words, and each fault of it is refused'
+
 // narrowComponent is the path of the program name of the corpus, built for wasm32 in the narrow layout in made with the IR of it and of its runtime verified.
 function narrowComponent(made driver.TestDirectory, name String) returns String
 	var switches = ast.RuntimeSwitches.none()
@@ -256,6 +307,9 @@ function narrowComponents() returns ast.StringList
 	for name in mapPrograms 'maps'
 		names.push(name.clone())
 	end 'maps'
+	for name in singlesPrograms 'singles'
+		names.push(name.clone())
+	end 'singles'
 	return names
 end 'narrowComponents'
 

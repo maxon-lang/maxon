@@ -247,7 +247,7 @@ declared requirement; writing the clause is a statement of intent, not a demand 
 
 ## Raw-Value Enums
 
-A raw value gives each case a constant: an integer, a float, a string, a character, a record, or a
+A raw value gives each case a constant: an integer, a float of either precision, a string, a character, a record, or a
 function.
 
 ### Declaration
@@ -303,6 +303,10 @@ end 'Escape'
 ```
 
 `.rawValue` has the backing type — `ContentType.json.rawValue` is the `String` `"application/json"`.
+
+A float literal is a `float`. A raw value that is a float32, `low = 0.1 as Sample` or a constant of such a type,
+makes the enum one of float32: its cases are told apart by the float32 that each becomes, so two that become one are
+a duplicate (**E3031**), and raw values of both precisions are **E3032**.
 
 A raw value that is a record or a function is built where it is read, the body of a closure in it included, so
 a raw value whose closure reads what holds it, `one = function(n Count) gives apply(n, step:

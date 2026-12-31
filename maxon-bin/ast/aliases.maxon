@@ -159,12 +159,12 @@ export function declareRangeAlias(mutates ms ModuleState, p Project, ref DeclRef
 		declareBitsAlias(ms, p: p, ref: ref, ad: ad, errs: errs)
 		return
 	end 'noHigh'
-	if ad.number == Primitive.floating.word() 'float'
-		declareFloatAlias(ms, p: p, ref: ref, ad: ad, errs: errs)
+	if let precision = try aliasPrecision(ad.number) 'float'
+		declareFloatAlias(ms, p: p, ref: ref, ad: ad, precision: precision, errs: errs)
 		return
 	end 'float'
 	if ad.number != "" 'otherNumber'
-		diag.pushSiteError(errs, code: diag.errUnknownType, message: "'{ad.number}' is no number type to take a range of; write int(low to high) or float(low to high)", module: ref.module, offset: rangeOff)
+		diag.pushSiteError(errs, code: diag.errUnknownType, message: "'{ad.number}' is no number type to take a range of; write int(low to high), float(low to high) or float32(low to high)", module: ref.module, offset: rangeOff)
 		return
 	end 'otherNumber'
 	// Two bounds that each name a sized integer's limit name two types where they disagree, which maxon refuses before it asks
@@ -239,43 +239,59 @@ function declareBitsAlias(mutates ms ModuleState, p Project, ref DeclRef, ad Ali
 	declareAliasEntry(ms, ref: ref, e: e)
 end 'declareBitsAlias'
 
-// declareFloatAlias gives a typealias of a float range its type, whose bounds are doubles: a float or an integer
-// literal, or the limit of f64 or f32.
-function declareFloatAlias(mutates ms ModuleState, p Project, ref DeclRef, ad AliasDecl, mutates errs diag.ErrorList)
+// aliasPrecision is the precision of the floats that a typealias of a range names by number.
+function aliasPrecision(number String) returns FloatPrecision throws Miss
+	for precision in FloatPrecision.allCases 'precisions'
+		if floatPrimitive(precision).word() == number then return precision
+	end 'precisions'
+	throw Miss.notFound
+end 'aliasPrecision'
+
+// declareFloatAlias gives a typealias of a float range its type, whose bounds are values of the precision: the doubles that a float
+// or an integer literal, or the limit of f64 or f32, writes, or the float32 between those.
+function declareFloatAlias(mutates ms ModuleState, p Project, ref DeclRef, ad AliasDecl, precision FloatPrecision, mutates errs diag.ErrorList)
 	// A fault of the range is reported at the range, where maxon points.
 	let rangeOff = ms.parsed.tree.aliasTypeStart(ad.id)
 	if not ad.inclusive 'exclusive'
-		diag.pushSiteError(errs, code: diag.errTypeMismatch, message: "a float range includes its upper bound: write 'to' in place of 'upto'", module: ref.module, offset: rangeOff)
+		diag.pushSiteError(errs, code: diag.errTypeMismatch, message: "a {ad.number} range includes its upper bound: write 'to' in place of 'upto'", module: ref.module, offset: rangeOff)
 		return
 	end 'exclusive'
-	let lo = try floatBound(ref.module, tree: ms.parsed.tree, b: ad.low, errs: errs) otherwise return
-	let hi = try floatBound(ref.module, tree: ms.parsed.tree, b: ad.high, errs: errs) otherwise return
-	if floatCompare(lo, b: hi) == FloatOrder.greater 'empty'
-		diag.pushSiteError(errs, code: diag.errTypeMismatch, message: "the range float({floatDiagnosticText(lo, precision: FloatPrecision.double)} to {floatDiagnosticText(hi, precision: FloatPrecision.double)}) is empty: its lower bound is above its upper bound", module: ref.module, offset: rangeOff)
+	let low = try writtenEnd(ref.module, tree: ms.parsed.tree, b: ad.low, errs: errs) otherwise return
+	let high = try writtenEnd(ref.module, tree: ms.parsed.tree, b: ad.high, errs: errs) otherwise return
+	if floatCompare(low.nearest(), b: high.nearest()) == FloatOrder.greater 'empty'
+		diag.pushSiteError(errs, code: diag.errTypeMismatch, message: "the range {ad.number}({floatDiagnosticText(low.nearest(), precision: FloatPrecision.double)} to {floatDiagnosticText(high.nearest(), precision: FloatPrecision.double)}) is empty: its lower bound is above its upper bound", module: ref.module, offset: rangeOff)
 		return
 	end 'empty'
-	var e = TypeEntry.make(TypeKind.floatRange, name: ad.name.clone())
+	var lo = low.nearest()
+	var hi = high.nearest()
+	if precision == FloatPrecision.single 'inward'
+		lo = low.single(true)
+		hi = high.single(false)
+	end 'inward'
+	if floatCompare(lo, b: hi) == FloatOrder.greater 'holdsNone'
+		let written = oneLineText(ms.parsed.tree, begin: rangeOff as Count, until: typeEnd(ms.parsed.tree, at: rangeOff as Count))
+		diag.pushSiteError(errs, code: diag.errTypeMismatch, message: "the range {written} holds no float32: its lower end rounds up to {singleApartText(lo)} and its upper end down to {singleApartText(hi)}", module: ref.module, offset: rangeOff)
+		return
+	end 'holdsNone'
+	var e = TypeEntry.make(floatRangeKind(precision), name: ad.name.clone())
 	e.setRange(TargetRange.ofBits(lo, hi: hi))
 	declareAliasEntry(ms, ref: ref, e: e)
 end 'declareFloatAlias'
 
-// floatBound is the double a bound of a float range writes. A bound that
-// is no float literal is an integer literal, whose double it is; both read 0 for 0.
-function floatBound(modID diag.ModuleID, tree Tree, b Bound, mutates errs diag.ErrorList) returns Count throws Miss
-	var bits = b.real.bits
+// writtenEnd is the number that a bound of a float range writes: a float literal, an integer literal, which reads as the float 0,
+// or a limit of f64 or f32.
+function writtenEnd(modID diag.ModuleID, tree Tree, b Bound, mutates errs diag.ErrorList) returns WrittenEnd throws Miss
 	if b.sized != "" 'sized'
 		let limit = floatMaxBits if b.sized == "f64" else f32MaxBits
 		if (b.sized != "f64" and b.sized != "f32") or (b.limit != "min" and b.limit != "max") 'unknown'
 			diag.pushSiteError(errs, code: diag.errUnknownField, message: "'{b.sized}.{b.limit}' is not a bound of a float range; write f64.min, f64.max, f32.min or f32.max", module: modID, offset: tree.startOf(b.id))
 			throw Miss.notFound
 		end 'unknown'
-		bits = limit if b.limit == "max" else floatNegate(limit)
-	end 'sized' else if bits == 0 'integer'
-		bits = floatFromInt(b.value)
-	end 'integer'
-	if b.negative then return floatNegate(bits)
-	return bits
-end 'floatBound'
+		return WrittenEnd.make(FloatReading.make(limit, remainder: FloatRemainder.exact), isNegative: b.negative != (b.limit == "min"))
+	end 'sized'
+	let isReal = b.real.bits != 0 or b.real.remainder != FloatRemainder.exact
+	return WrittenEnd.make(b.real.clone() if isReal else FloatReading.ofInteger(b.value), isNegative: b.negative)
+end 'writtenEnd'
 
 // nestedOwnerSeparator is the dot that ends the owner's name in the name of a typealias declared in the body of a type or in
 // an extension.
@@ -517,8 +533,9 @@ end 'nestedAliasOwner'
 // `bool` of a static that an extension of `bool` adds: no value (a local, a parameter, a field, a top-level binding) and no
 // type parameter has the name, and the resolve refused nothing written on it, as a member that a directory of the name lacks.
 // A type that the program declares is not judged here: the check asks for a primitive's word before the
-// program's types, as `bool` and `String` mean the compiler's types wherever a type is written, and for a sized type's limit
-// after them, as `u16` is no type where the program declares none.
+// program's types, as `bool` and `String` mean the compiler's types wherever a type is written, but for a word that yields
+// to a declaration (Primitive.yieldsToDeclaration), and for a sized type's limit after them, as `u16` is no type where the
+// program declares none.
 export function languageHead(p Project, res Resolution, tree Tree, head NodeID) returns String throws Miss
 	if tree.kindOf(head) != NodeKind.nameExpr or res.valueHeads.has(head as Count) or res.typeParamSlots.has(head as Count) then throw Miss.notFound
 	if res.refusedNames.has(head as Count) then throw Miss.notFound

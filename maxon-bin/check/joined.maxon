@@ -166,6 +166,7 @@ end 'refusesNoValue'
 // they have by default where those leave a part open (joinedForms). A literal takes that as a column stores it. A hint then
 // fills what no value says of a message. The parts of values want the join. Values that never come give none, and are never.
 function joinedType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates values JoinedValues, nodes ast.NodeIDList, place JoinPlace, mutates errs diag.ErrorList) returns ast.TypeID
+	releaseSingles(c, p: p, ms: ms, parts: values.parts)
 	var own = ast.noType
 	var oneType = true
 	var waits = false
@@ -325,7 +326,7 @@ function meetingOf(p ast.Project, mutates ms ast.ModuleState, values JoinedValue
 	for part in values.parts 'parts'
 		if part.waits.isWaiting() or part.ty == p.builtins.neverTy then continue 'parts'
 		held = mergedBeside(p, ms: ms, a: held, b: part.ty)
-		floats = floats or ast.isFloatType(ms.types, reads: p.types, t: part.ty)
+		floats = floats or ast.isAnyFloat(ms.types, reads: p.types, t: part.ty)
 	end 'parts'
 	return Meeting.make(place.meets(), floats: floats and place.converts(), held: held)
 end 'meetingOf'
@@ -586,7 +587,11 @@ function tellUnjoined(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	for node in nodes 'given'
 		types.push(ast.nodeType(c.typing, node: node))
 	end 'given'
-	let advice = joinAdvice(c, p: p, ms: ms, nodes: nodes, types: types, a: a, b: b)
+	let place = match site 'place'
+		elements(_) gives Want.anything
+		branches(_, _) gives statedExpect(c)
+	end 'place'
+	let advice = joinAdvice(c, p: p, ms: ms, nodes: nodes, types: types, a: a, b: b, place: place)
 	match site 'site'
 		elements(noun) then checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: later.node), code: diag.errTypeMismatch, msg: "{noElementTypeText(p, ms: ms, noun: noun, a: a, b: b, isAliases: isAliases)}{advice}", errs: errs)
 		branches(clash, off) then failJoin(c, p: p, ms: ms, off: off, clash: clash, a: a, b: b, errs: errs, advice: advice)
@@ -639,9 +644,11 @@ function readsAgain(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 end 'readsAgain'
 
 // isConvertedAtMerge is whether a branch of the type t is a number that is converted to the float type at as it is stored
-// where the branches join, though it is no value of at as it stands: an integer beside a float.
+// where the branches join, though it is no value of at as it stands: an integer beside a float. A float of another precision is not,
+// since a cast alone converts it.
 function isConvertedAtMerge(mutates c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, at ast.TypeID) returns bool
-	return isNumberType(p, ms: ms, t: t) and ast.isFloatType(ms.types, reads: p.types, t: at) and not assignable(p, ms: ms, src: t, dst: at, targetReads: c.reads)
+	if ast.isAnyFloat(ms.types, reads: p.types, t: t) and ast.isAnyFloat(ms.types, reads: p.types, t: at) and mixesPrecisions(p, ms: ms, a: t, b: at) then return false
+	return isNumberType(p, ms: ms, t: t) and ast.isAnyFloat(ms.types, reads: p.types, t: at) and not assignable(p, ms: ms, src: t, dst: at, targetReads: c.reads)
 end 'isConvertedAtMerge'
 
 // readWaiting reads each of parts that waits, as what it wants, in the order of the source, and puts what each left where it
