@@ -485,7 +485,7 @@ end 'a fetch that leaves a seed not installed whole is refused, naming what it l
 
 test 'a self compile time is of the trees the compiler is built from and of the seed that the pin names'
 	let inputs = selfCompileInputs().joined(separator: " ")
-	if inputs != "maxon-bin runtime stdlib {seedPinFile}" then panic("the inputs are {inputs}")
+	if inputs != "maxon-bin runtime stdlib {seedPinFile} :(exclude,glob)maxon-bin/dev/**/[!.]*" then panic("the inputs are {inputs}")
 end 'a self compile time is of the trees the compiler is built from and of the seed that the pin names'
 
 test 'a scripted second measurement gives the figures of the merge base and the tip, and builds nothing'
@@ -691,6 +691,65 @@ function executableOf(name String) returns String
 	return "{name}{hosts.executableSuffix()}"
 end 'executableOf'
 
+// A build of maxon passes by maxon-bin/dev/, which its marker says, and a build of maxon-dev reads it.
+test 'a change of a source of maxon-dev alone leaves the compiler current, and not maxon-dev'
+	let dir = sourcesCheckout()
+	let builder = localBuilder(dir)
+	let table = hosts.fixtureTargets()
+	try sys.makeDirectories(FilePath.joinedSpelling(dir, name: "maxon-bin/dev")) otherwise panic("no maxon-bin/dev")
+	writeIn(dir, path: "maxon-bin/dev/.maxonignore", text: "marker")
+	writeIn(dir, path: "maxon-bin/dev/runner.maxon", text: "one")
+	writeIn(dir, path: compilerStampPath(), text: try builder.compilerStamp(table, producer: chainStampLine) otherwise panic("no stamp of the compiler"))
+	let development = try builder.developmentStamp(table, maker: DevelopmentMaker.keptC1) otherwise panic("no stamp of maxon-dev")
+	writeIn(dir, path: "maxon-bin/dev/runner.maxon", text: "two")
+	let current = try builder.isCurrent(table, producer: chainStampLine) otherwise panic("no verdict")
+	let developmentAfter = try builder.developmentStamp(table, maker: DevelopmentMaker.keptC1) otherwise panic("no stamp of maxon-dev")
+	writeIn(dir, path: "maxon-bin/dev/.maxonignore", text: "another marker")
+	let currentOverMarker = try builder.isCurrent(table, producer: chainStampLine) otherwise panic("no verdict")
+	sys.removeTree(dir)
+	if not current then panic("a source of maxon-dev made maxon stale")
+	if developmentAfter == development then panic("a source of maxon-dev left maxon-dev current")
+	if currentOverMarker then panic("the marker, by which maxon passes maxon-dev by, left maxon current")
+end 'a change of a source of maxon-dev alone leaves the compiler current, and not maxon-dev'
+
+// heldOverEdit is whether the checkout holds the inputs of the self compile time at HEAD's while the committed file at path,
+// which holds "one", is edited.
+function heldOverEdit(dir String, path String) returns bool
+	writeIn(dir, path: path, text: "two")
+	let held = try sys.unchangedFromHead(dir, paths: selfCompileInputs()) otherwise panic("no listing")
+	writeIn(dir, path: path, text: "one")
+	return held
+end 'heldOverEdit'
+
+test 'a checkout holds the inputs of the self compile time over a change of a source of maxon-dev alone'
+	let dir = committedCheckout()
+	for made in ["maxon-bin/dev/interp", "maxon-bin/check"] 'made'
+		try sys.makeDirectories(FilePath.joinedSpelling(dir, name: made)) otherwise panic("no {made}")
+	end 'made'
+	let developmentSources = ["maxon-bin/dev/runner.maxon", "maxon-bin/dev/interp/run.maxon"]
+	let inputs = ["maxon-bin/check/access.maxon", "maxon-bin/dev/.maxonignore"]
+	for path in developmentSources 'development'
+		writeIn(dir, path: path, text: "one")
+	end 'development'
+	for path in inputs 'compiler'
+		writeIn(dir, path: path, text: "one")
+	end 'compiler'
+	gitRun(dir, args: "add --all".splitOn())
+	gitRun(dir, args: "-c user.name=gate -c user.email=gate@test.invalid commit --quiet -m sources".splitOn())
+	var missed = StringArray.create(0)
+	for path in developmentSources 'edited'
+		if not heldOverEdit(dir, path: path) then missed.push("{path} is an input")
+	end 'edited'
+	for path in inputs 'held'
+		if heldOverEdit(dir, path: path) then missed.push("{path} is no input")
+	end 'held'
+	writeIn(dir, path: "maxon-bin/dev/interp/untracked.maxon", text: "new")
+	let overUntracked = try sys.unchangedFromHead(dir, paths: selfCompileInputs()) otherwise panic("no listing")
+	if not overUntracked then missed.push("an untracked source of maxon-dev is an input")
+	sys.removeTree(dir)
+	if missed.count() > 0 then panic("{missed.joined(separator: "; ")}")
+end 'a checkout holds the inputs of the self compile time over a change of a source of maxon-dev alone'
+
 // The pair of another machine's build lies in one directory, apart from the checkout's own compiler.
 let pairDirectory = "pair"
 
@@ -820,3 +879,128 @@ test 'the commands that maxon-dev runs are the rows of the Commands table of its
 	end 'words'
 	if table.programOf("check") != Program.maxon then panic("check is not run by maxon")
 end 'the commands that maxon-dev runs are the rows of the Commands table of its reference'
+
+typealias Arrivals = Array with Reply with bool
+
+// Meeting holds each that arrives until a second has.
+service Meeting has stopPolicy Drain
+	var waiting as Arrivals
+
+	static function create() returns Self
+		return Self{waiting: Arrivals.create(0)}
+	end 'create'
+
+	export function met(mutates self) returns bool throws ReplyStopped
+		let pending = reply.later()
+		self.waiting.push(pending)
+		self.answerWhereBoth()
+		return
+	end 'met'
+
+	function answerWhereBoth(mutates self)
+		if self.waiting.count() < 2 then return
+		while self.waiting.count() > 0 'arrived'
+			let pending = self.waiting.pop()
+			pending.answer(true)
+		end 'arrived'
+	end 'answerWhereBoth'
+end 'Meeting'
+
+// MarkedBuilds stand in for C1. Each build marks its start in a directory. One that is to run beside the other waits to meet it,
+// and marks that they did: builds that run one after the other never meet. A build of a program that failing names fails.
+type MarkedBuilds implements C1Builds
+	var dir as String
+	var failing as StringArray
+	var waitsForOther as bool
+	var meeting as Meeting.handle
+
+	static function make(dir String, consumes failing StringArray, waitsForOther bool, consumes meeting Meeting.handle) returns MarkedBuilds
+		return MarkedBuilds{dir: dir.clone(), failing: failing, waitsForOther: waitsForOther, meeting: meeting}
+	end 'make'
+
+	function build(mutates self, program Program) returns sys.StepVerdict
+		let name = programNamed(program)
+		mark("{name}.started")
+		if waitsForOther 'beside'
+			_ = try await meeting.met() otherwise panic("the meeting has stopped")
+			mark("{name}.together")
+		end 'beside'
+		if failing.contains(name) then return sys.StepVerdict.failed("the build of {name} failed")
+		return sys.StepVerdict.passed
+	end 'build'
+
+	function mark(name String)
+		try sys.writeText(FilePath.joinedSpelling(dir, name: name), text: "") otherwise panic("no mark written")
+	end 'mark'
+end 'MarkedBuilds'
+
+function programNamed(program Program) returns String
+	return match program 'program'
+		maxon gives compilerName.clone()
+		maxonDev gives developmentName.clone()
+	end 'program'
+end 'programNamed'
+
+function marked(dir String, mark String) returns bool
+	let at = try sys.pathOf(FilePath.joinedSpelling(dir, name: mark)) otherwise panic("no path of a mark")
+	return File.exists(at)
+end 'marked'
+
+// marksOf has the builds of builtByC1 run, and gives the marks they left, in the order of the programs.
+function marksOf(developmentNeeded bool, processors WorkerCount) returns String
+	let dir = try sys.temporaryDirectory("maxon-beside-") otherwise panic("no temporary directory")
+	let meeting = spawn Meeting.create()
+	var builds = MarkedBuilds.make(dir, failing: StringArray.create(0), waitsForOther: developmentNeeded and processors >= 4, meeting: meeting.handle)
+	let verdicts = builtByC1(builds, developmentNeeded: developmentNeeded, processors: processors)
+	meeting.stop()
+	if not verdicts.maxon.isPassed() or not verdicts.development.isPassed() then panic("a build that does not fail failed")
+	var found = StringArray.create(0)
+	for each in [compilerName, developmentName] 'programs'
+		for mark in ["started", "together"] 'marks'
+			if marked(dir, mark: "{each}.{mark}") then found.push("{each}.{mark}")
+		end 'marks'
+	end 'programs'
+	sys.removeTree(dir)
+	return found.joined(separator: " ")
+end 'marksOf'
+
+test 'C1 builds maxon-dev at the same time as maxon where a step needs it, and not where none does or the processors are few'
+	let both = "maxon.started maxon.together maxon-dev.started maxon-dev.together"
+	for processors in [4 as WorkerCount, 16] 'enough'
+		let found = marksOf(true, processors: processors)
+		if found != both then panic("needed, {processors} processors: {found}")
+		let unneeded = marksOf(false, processors: processors)
+		if unneeded != "maxon.started" then panic("not needed, {processors} processors: {unneeded}")
+	end 'enough'
+	let few = marksOf(true, processors: 3)
+	if few != "maxon.started" then panic("needed, 3 processors: {few}")
+end 'C1 builds maxon-dev at the same time as maxon where a step needs it, and not where none does or the processors are few'
+
+// expectFailureOf holds failed to the failure of the build of the program, and passed to none.
+function expectFailureOf(program String, failed sys.StepVerdict, passed sys.StepVerdict)
+	match failed 'verdict'
+		passed then panic("the failing build of {program} passed")
+		failed(why) then expectFailureSays(program, why: why)
+	end 'verdict'
+	if not passed.isPassed() then panic("the failure of {program} is the other build's too")
+end 'expectFailureOf'
+
+function expectFailureSays(program String, why String)
+	if why != "the build of {program} failed" then panic("the build of {program} says {why}")
+end 'expectFailureSays'
+
+test 'each of the builds that C1 runs side by side fails as its own'
+	for failing in [compilerName, developmentName] 'each'
+		let dir = try sys.temporaryDirectory("maxon-beside-") otherwise panic("no temporary directory")
+		let meeting = spawn Meeting.create()
+		var builds = MarkedBuilds.make(dir, failing: [failing.clone()], waitsForOther: false, meeting: meeting.handle)
+		let verdicts = builtByC1(builds, developmentNeeded: true, processors: 16)
+		meeting.stop()
+		if failing == compilerName 'compiler'
+			expectFailureOf(failing, failed: verdicts.maxon, passed: verdicts.development)
+		end 'compiler' else 'development'
+			expectFailureOf(failing, failed: verdicts.development, passed: verdicts.maxon)
+		end 'development'
+		sys.removeTree(dir)
+	end 'each'
+end 'each of the builds that C1 runs side by side fails as its own'

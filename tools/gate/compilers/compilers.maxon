@@ -510,12 +510,17 @@ export function libraryTrees() returns StringArray
 	return ["runtime", "stdlib"]
 end 'libraryTrees'
 
-// madeOf is what the compiler at the path, which is absolute, was made of, where it is the tree's own of the repository at root and
-// stamped: its stamp but for the line of the version's defines, which name HEAD's commit and date. Rerun for another compiler or one
-// with no stamp.
+// madeOf is what the program at the path, which is absolute, was made of, where it is the tree's own maxon or maxon-dev of the
+// repository at root and stamped: its stamp but for the line of the version's defines, which name HEAD's commit and date. Rerun
+// for another program or one with no stamp.
 export function madeOf(root String, compiler String) returns stamp.Reuse throws sys.Failure
-	if compiler != try sys.absolute(root, path: compilerPath()) then return stamp.Reuse.rerun
-	let stampPath = sys.inRoot(root, path: compilerStampPath())
+	var stampFile = compilerStampPath()
+	if compiler == try sys.absolute(root, path: developmentCompilerPath()) 'development'
+		stampFile = developmentStampPath()
+	end 'development' else if compiler != try sys.absolute(root, path: compilerPath()) 'other'
+		return stamp.Reuse.rerun
+	end 'other'
+	let stampPath = sys.inRoot(root, path: stampFile)
 	if not File.exists(try sys.pathOf(stampPath)) then return stamp.Reuse.rerun
 	var kept = StringArray.create(0)
 	for line in (try sys.readText(stampPath)).split("\n") 'lines'
@@ -539,23 +544,24 @@ export function sourceTrees() returns StringArray
 	return trees
 end 'sourceTrees'
 
-// compilerSources are what the compiler is built from: its trees and the seed.
-function compilerSources(root String, table hosts.Targets) returns StringArray throws sys.Failure
-	var sources = compilerTrees()
-	sources.push(try seedFor(root, tree: repositoryTree, table: table))
-	return sources
-end 'compilerSources'
-
-// sourcesDigest identifies the compiler that the sources of the repository at root build: the digest of what compilerSources names. The
-// compiler's stamp holds it, and so does whatever else is kept of a compiler's work (the ladder of `gate scale`, tools/gate/scale).
-export function sourcesDigest(root String, table hosts.Targets) returns String throws sys.Failure
-	return try stamp.pathsDigest(root, paths: try compilerSources(root, table: table), omit: stamp.Omitted.none())
+// sourcesDigest identifies the program that the sources of the repository at root build: the digest of the files of the
+// compiler's trees that its build reads, and of the seed. The program's stamp holds it, and so does whatever else is kept of a
+// compiler's work (the ladder of `gate scale`, tools/gate/scale).
+export function sourcesDigest(root String, table hosts.Targets, program Program) returns String throws sys.Failure
+	var files = StringArray.create(0)
+	for name in try stamp.namesBelow(root, paths: compilerTrees()) 'trees'
+		if program.reads(name) then files.push(sys.inRoot(root, path: name))
+	end 'trees'
+	files.append(try stamp.filesOf(root, paths: [try seedFor(root, tree: repositoryTree, table: table)], omit: stamp.Omitted.none()))
+	return try stamp.filesDigest(files)
 end 'sourcesDigest'
 
-// selfCompileInputs are the paths that a figure of the self compile time is of: what the compiler is built from, as a commit holds it.
+// selfCompileInputs are git's pathspecs of what a figure of the self compile time is of: what a build of maxon reads, as a commit
+// holds it. The last is Program.reads in git's words, the marker being the one file there whose name starts with a dot.
 export function selfCompileInputs() returns StringArray
 	var inputs = compilerTrees()
 	inputs.push(seedPinFile.clone())
+	inputs.push(":(exclude,glob){developmentDirectory}/**/[!.]*")
 	return inputs
 end 'selfCompileInputs'
 
@@ -605,11 +611,39 @@ end 'stampBuilt'
 
 // Builder builds the compilers of the repository at root: the flags of HEAD's version that every build of the compiler takes, asked
 // of git once.
-// DevelopmentMaker is who builds maxon-dev: the C1 that built the current compiler, or a run's own compiler.
+// DevelopmentMaker is who builds maxon-dev: the C1 that built the current compiler, the C1 at c1 that is building it now, or a
+// run's own compiler.
 union DevelopmentMaker
 	keptC1
+	freshC1(c1 String)
 	given(compiler String)
 end 'DevelopmentMaker'
+
+// FreshC1 is the C1 that the seed has just built, with its builds of the two programs.
+type FreshC1 implements C1Builds
+	var builder as Builder
+	var table as hosts.Targets
+	var c1 as String
+
+	static function make(consumes builder Builder, table hosts.Targets, c1 String) returns FreshC1
+		return FreshC1{builder: builder, table: table.clone(), c1: c1.clone()}
+	end 'make'
+
+	function build(mutates self, program Program) returns sys.StepVerdict
+		try builder.buildByC1(table, c1: c1, program: program) otherwise (error) 'failed'
+			return sys.StepVerdict.failed(error.text())
+		end 'failed'
+		return sys.StepVerdict.passed
+	end 'build'
+end 'FreshC1'
+
+// withFailureOf is why the build of maxon failed, followed by the failure of the build beside it where that failed too.
+function withFailureOf(why String, beside sys.StepVerdict) returns String
+	return match beside 'verdict'
+		passed gives why.clone()
+		failed(also) gives "{why}\n\n{also}"
+	end 'verdict'
+end 'withFailureOf'
 
 export type Builder
 	export var root as String
@@ -620,8 +654,8 @@ export type Builder
 	end 'make'
 
 	// compilerStamp is the stamp of a compiler of the sources as they are, producer the line that says who built it.
-	function compilerStamp(table hosts.Targets, producer String) returns String throws sys.Failure
-		let sources = try sourcesDigest(root, table: table)
+	function compilerStamp(table hosts.Targets, producer String, program Program = Program.maxon) returns String throws sys.Failure
+		let sources = try sourcesDigest(root, table: table, program: program)
 		return "{producer}\nsources {sources}\n{definesStampPrefix}{defines.joined(separator: " ")}\n{libraryStampPrefix}{try self.libraryDigest()}"
 	end 'compilerStamp'
 
@@ -643,10 +677,11 @@ export type Builder
 	// the program.
 	function developmentStamp(table hosts.Targets, maker DevelopmentMaker) returns String throws sys.Failure
 		let producer = match maker 'maker'
-			keptC1 gives chainStampLine.clone()
+			keptC1 or
+			freshC1 gives chainStampLine.clone()
 			given(compiler) gives "{givenStampPrefix}{try stamp.fileDigest(root, path: compiler)}"
 		end 'maker'
-		return "{try self.compilerStamp(table, producer: producer)}\n{developmentProgramFlag}"
+		return "{try self.compilerStamp(table, producer: producer, program: Program.maxonDev)}\n{developmentProgramFlag}"
 	end 'developmentStamp'
 
 	// pairStamp is the stamp of the maxon-dev that lies beside a compiler: of the two files and of the sources, by their content
@@ -692,7 +727,10 @@ export type Builder
 	//
 	// Where HEAD is a commit of main and the compiler's inputs are its own, C1's build is the self compile time of HEAD's tree:
 	// it then has the cache off and is recorded. Every other build takes the cache.
-	export function buildCompiler(table hosts.Targets) throws sys.Failure
+	//
+	// Where the run takes maxon-dev, C1 may build it beside the compiler (builtByC1), and the verdict of that build is given: passed
+	// where there was none.
+	export function buildCompiler(table hosts.Targets, developmentNeeded bool = false) returns sys.StepVerdict throws sys.Failure
 		try sys.makeDirectories(sys.inRoot(root, path: binDirectory))
 		try sys.makeDirectories(sys.inRoot(root, path: compilerDirectory))
 		let before = try self.compilerStamp(table, producer: chainStampLine)
@@ -702,17 +740,40 @@ export type Builder
 		// Only C1's build writes the compiler, so sources that the seed refuses leave the one that is there with its stamp.
 		sys.remove(sys.inRoot(root, path: compilerStampPath()))
 		var figure = Measurement.untimed
+		var development = sys.StepVerdict.passed
 		match consumes recording 'recording'
+			// The timed build runs alone: another beside it would be in its figure.
 			started(taking) then figure = Measurement.timed(try self.timedForRecord(c1Program, path: compiler, recording: taking))
-			skipped then printError(try succeededBuild(root, env: sys.noEnvironment(), compiler: c1Program, args: try self.selfBuildArgs(c1Program, path: compiler, extra: StringArray.create(0)), what: "gate: C1's build of {compiler}"))
+			skipped then development = try self.untimedByC1(table, c1: c1Program, developmentNeeded: developmentNeeded)
 		end 'recording'
 		// Kept after the stamp is gone and before the next is written, so that no stamp stands beside a C1 of other sources.
 		_ = try self.keep(c1Program)
 		// The sources are read again: a change while the build ran leaves the compiler with no stamp, so it is built again.
 		let after = try self.compilerStamp(table, producer: chainStampLine)
-		if after != before then return
+		if after != before then return development
 		try stampBuilt(root, stamp: after, figure: figure)
+		return development
 	end 'buildCompiler'
+
+	// untimedByC1 has c1 build the compiler, and maxon-dev beside it where builtByC1 says so, whose verdict is given. It fails
+	// where the build of the compiler does.
+	function untimedByC1(table hosts.Targets, c1 String, developmentNeeded bool) returns sys.StepVerdict throws sys.Failure
+		var builds = FreshC1.make(self.at(root), table: table, c1: c1)
+		let verdicts = builtByC1(builds, developmentNeeded: developmentNeeded, processors: Scheduler.processorCount())
+		match verdicts.maxon 'verdict'
+			passed then return verdicts.development.clone()
+			failed(why) then throw sys.fail(withFailureOf(why, beside: verdicts.development))
+		end 'verdict'
+	end 'untimedByC1'
+
+	// buildByC1 has c1, the C1 of these sources, build the program, with the cache.
+	function buildByC1(table hosts.Targets, c1 String, program Program) throws sys.Failure
+		let compiler = compilerPath()
+		match program 'program'
+			maxon then printError(try succeededBuild(root, env: sys.noEnvironment(), compiler: c1, args: try self.selfBuildArgs(c1, path: compiler, extra: StringArray.create(0)), what: "gate: C1's build of {compiler}"))
+			maxonDev then try self.buildDevelopment(table, maker: DevelopmentMaker.freshC1(c1.clone()))
+		end 'program'
+	end 'buildByC1'
 
 	// timedForRecord is the timed build of the compiler by c1 whose figure the recording keeps.
 	function timedForRecord(c1 String, path String, consumes recording selfcompile.Recording) returns Figure throws sys.Failure
@@ -746,7 +807,7 @@ export type Builder
 
 	function buildThroughC1(table hosts.Targets) throws sys.Failure
 		let start = sys.now()
-		try self.buildCompiler(table)
+		_ = try self.buildCompiler(table)
 		print("build: {compilerPath()} built through C1 from the sources as they are in {sinceText(start)}\n")
 	end 'buildThroughC1'
 
@@ -844,7 +905,8 @@ export type Builder
 	function buildDevelopment(table hosts.Targets, maker DevelopmentMaker) throws sys.Failure
 		let path = developmentCompilerPath()
 		let how = match maker 'maker'
-			keptC1 gives "through C1"
+			keptC1 or
+			freshC1 gives "through C1"
 			given(compiler) gives "by {compiler}"
 		end 'maker'
 		let before = try self.developmentStamp(table, maker: maker)
@@ -855,6 +917,7 @@ export type Builder
 		let start = sys.now()
 		let compiler = match maker 'builder'
 			keptC1 gives try self.keptC1(table)
+			freshC1(c1) gives c1.clone()
 			given(named) gives named.clone()
 		end 'builder'
 		// A checkout whose compiler is elsewhere has no directory for it yet.

@@ -152,21 +152,25 @@ generator and runtime even where the seed's are older. It is the one compiler ev
 by that build through C1: a compiler the seed built alone would carry the release's runtime while every program it builds links the tree's.
 On a commit of main, that C1's build is made with the build cache off and recorded as the commit's self compile time ("The self compile time", below).
 The gate's step `compiler through C1` always builds it, and `.\tools\gate.ps1 build`, as every command of the gate that compiles, builds it unless it is already built from `maxon-bin/`, `runtime/`, `stdlib/`
-and the seed as they are (`maxon-bin\.maxon\maxon.stamp` records what it was built from), which the recording of the spec tests (`gate specs --record`) and
+and the seed as they are, what is below `maxon-bin/dev/` but its marker apart, which `maxon` is not built from (`maxon-bin\.maxon\maxon.stamp` records what it was built from), which the recording of the spec tests (`gate specs --record`) and
 the regeneration (`gate stdlib`) do first, so that nothing is recorded or regenerated with a compiler of other code; `tools/gate.ps1 build` does nothing when it is
 already that build through C1. It finds `runtime/` by walking up from its own executable, so it stays in the tree.
 
 `gate build --dev` also builds `maxon-dev`, the compiler's development program ([MAXON_DEV.md](MAXON_DEV.md)), as
 `maxon-bin\.maxon\maxon-dev.exe`. The C1 that built `maxon` builds it, with the build cache on, which is why that C1 is kept; where
-it is gone, the seed builds it again. The gate builds `maxon-dev` where a step runs it, in that step: the steps that start a
+it is gone, the seed builds it again. The gate builds `maxon-dev` where a step runs it: the steps that start a
 command of it (the fuzz lanes, the corpus and the spec tests among them), the generated programs of `gate compare`,
-`selftest`, the comparison of the two compilers (`maxon-dev compiles maxon`), the server tests, and a run of named files of
-tests that needs it. Where the compiler of the run has a `maxon-dev` beside it, as the pair that `gate cross-build` makes has, the gate takes that
+`selftest`, the comparison of the two compilers (`maxon-dev compiles maxon`), the server tests, the gate's own tests, and a run
+of named files of tests that needs it. In the focused gate, where a selected step takes it and the gate may use four processors
+or more (its affinity, or `MAXON_MAX_PROCS`), C1 builds it beside `maxon`, inside the step `compiler through C1`, and the step
+that takes it finds it made; the two builds hold about 4.5 GB together. Otherwise, as on a build whose time is recorded as the
+self compile time, which runs alone, the first step that takes it builds it. A build of it that fails beside `maxon` fails each
+step that takes it, as that build. Where the compiler of the run has a `maxon-dev` beside it, as the pair that `gate cross-build` makes has, the gate takes that
 one if `maxon-dev.stamp` beside it says it is of that compiler and of the sources as they are, and refuses it otherwise; where
 the compiler of the run was not built through C1 from the sources as they are and has none, as that of a `build --local`, that
 compiler builds `maxon-dev` itself.
-`maxon-dev.stamp` records who built it, the C1 or a run's compiler by its digest, and what from, and it is built again only where
-either has changed.
+`maxon-dev.stamp` records who built it, the C1 or a run's compiler by its digest, and what from, `maxon-bin/dev/` among it, and it
+is built again only where either has changed.
 
 On Windows, `gate build` refuses, before it builds, a checkout where `core.longpaths` is not true and git lists tracked files as
 deleted: git there leaves out every file whose path passes 260 characters and exits 0. The refusal names the commands that set it and
@@ -741,7 +745,8 @@ compiler write the same bytes, for a change that is to change no output. A is th
 through C1, with the same version defines, so that the two differ by their sources alone.
 
 Both build from one staged copy of the working tree in `bin/samebytes-work/`, with the same paths and output names,
-`--rebuild` and the build cache off: `maxon-bin/`, with its debug info sidecar, for each native target (not
+`--rebuild` and the build cache off: `maxon` and `maxon-dev` of `maxon-bin/` (`maxon-dev` with `--program=dev`, so that the
+interpreter and the machine model are among what is compared), each with its debug info sidecar, for each native target (not
 `wasm32-wasi`, which refuses the services that the compiler is made of), and each program of the list in
 `tools/gate/samebytes` for those targets and `wasm32-wasi`, but a target that the program names in
 `// unsupported-targets:`. Where the two revisions' `runtime/` or `stdlib/` differ, A then builds all of it again with
@@ -774,13 +779,15 @@ an edit of that leaf and after one of a constant that another of its leaves read
 source, and `--verify-cache`), the debug info (programs built for each target and `maxon-bin` for x64 Windows with and without `--no-debug-info`, each executable the same and every span verified, and a stack overflow's `rip=` and `diag_base=` symbolized to its line on x64 Windows, x64 and arm64 Linux, and arm64 macOS; see "Debug info"), every spec test (`spec-test specs --sanitize --require-passed`, which fails when a test that `specs/passed.txt` lists does not pass,
 and counts the new passes), the tests that expect a compile error again on a library of their own each (`specs unshared`: `spec-test specs --require-passed --no-shared-library --only-errors`, see below), and the fuzz steps, one for each lane of the table of fuzz lanes (`docs/FUZZ_LANES_gen.md` lists each step's command and hosts). A lane whose seeds one process would run one after another runs through `tools/fuzzshards`, which cuts the same seeds into a range for each of the machine's processors and runs a `fuzz` process for each. A failure names its seed and the command that replays it as an unsharded run does, and every shard that failed is shown whole. A rule over the shares of a whole run's counts is judged by `fuzz` over the whole range in one process wherever a shard breaks it, or the accepted share of the range is too low. A shard's `fuzz` runs a seed that overran its deadline again, and one that then passes is slow and fails nothing. It stops at the
 first step that fails. The gate starts `corpus`, `spec-test`, `interp`, `ircount`, `fuzz` and `waitscan` by one table (`tools/gate/compilers`), which names the program that runs each, `maxon` or `maxon-dev`, and every `corpus` and `spec-test` it starts is given the compiler of the run as `--compiler=`, the one that the command cases and the unshared compile-error cases start. A run whose parts include `main` ends with the step `compiler reproduces itself`: the host's seed builds
-C1 of the tree, C1 builds C2 and C2 builds C3, which must be byte-identical to C2 (about 8 seconds on a desktop). It runs on
+C1 of the tree, C1 builds C2 and C2 builds C3, which must be byte-identical to C2 (about 8 seconds on a desktop). The proof is
+`maxon`'s alone: no step holds `maxon-dev` to reproducing itself. It runs on
 every gate rather than only after a renewal, and is how CI proves each platform's seed (`maxon-bin/AGENTS.md`, "Building and testing").
 
 **The self compile time.** C1's build of `maxon-bin/` with the build cache off, its wall time in milliseconds, is the self compile
 time of a commit on a machine, and two commands make that build and record it. The chain (`gate chain`, the step `compiler
 reproduces itself`), whose C2 is that build, records it for `HEAD`'s tree where nothing under `maxon-bin/`, `runtime/` or
-`stdlib/`, nor `tools/scripts/seed-tag`, differs from `HEAD`, untracked files included, and the chain passes. A build of `maxon-bin/.maxon/maxon` (`gate build`, the step `compiler through C1` and every command that
+`stdlib/`, nor `tools/scripts/seed-tag`, differs from `HEAD`, untracked files included, what is below `maxon-bin/dev/` but its
+marker apart, and the chain passes. A build of `maxon-bin/.maxon/maxon` (`gate build`, the step `compiler through C1` and every command that
 compiles first) records its C1's build, which then has the cache off, where `HEAD` is in the history of `origin/main` and those
 inputs hold what `HEAD` gives them in the same way; any other build takes the cache and records nothing. A build whose checkout changed while it ran records nothing, and neither does one
 outside a git checkout, as in the copy that `driver tasks` runs in. The table is `maxon-gate/self-compile.txt` in the git common
@@ -999,12 +1006,13 @@ program, and the verdict it gives one, is CI's:
 | any other path (a source, a support file, a `.maxon` file of a project of tests below `tests/`, a `.maxtest` file that declares no test), and a deleted case of any other kind | no case |
 
 The focused gate stops at the first step that fails, so it runs the quick steps first: the steps before the suites, the suites' steps but
-`debug info`, the case steps, with `wasm cases` first, then `debug info`, and `compiler reproduces itself` last.
+`debug info` and `maxon-dev builds`, the case steps, with `wasm cases` first, then `debug info`, `maxon-dev builds`, and
+`compiler reproduces itself` last.
 
 **Four project-wide checks** (`projectWideSteps` in `tools/gate/check/focused.maxon`) are of every landing, an earlier one of a task too, each where the change touches
 what it reads: `CI workflows`, `lint maxon-bin`, the duplication ledger and `layers`. `CI workflows` reads files alone and runs in its place, before the compiler is
 built. **The other three run beside the other steps**: they start once the compiler is built, run beside each other and beside the steps that follow, and are waited for
-before `debug info` and `compiler reproduces itself`, or at the end. A failure of one stops no step that runs beside it: it is reported with those of the other steps, and
+before `debug info`, `maxon-dev builds` and `compiler reproduces itself`, or at the end. A failure of one stops no step that runs beside it: it is reported with those of the other steps, and
 stops the run before those two. Each prints its time when it ends, and the time of a landing's steps counts for it only what the gate waited for it once it had no other
 step to run.
 
@@ -1046,7 +1054,8 @@ the step `lint driver files` beside `driver files`: the root's `maxon.maxtasks` 
 
 | Changed path | Adds |
 |---|---|
-| a compiler build input under `maxon-bin/`, `runtime/` or `stdlib/` (sources, project and ignore files, tables and generator inputs), or the seed pin `tools/scripts/seed-tag`; documents alone leave it out | `compiler reproduces itself` (C2 and C3 are the same bytes, and on a clean commit the time of C2's build is recorded) |
+| a compiler build input under `maxon-bin/` but `maxon-bin/dev/` (its marker apart), `runtime/` or `stdlib/` (sources, project and ignore files, tables and generator inputs), or the seed pin `tools/scripts/seed-tag`; documents alone leave it out | `compiler reproduces itself` (C2 and C3 are the same bytes, and on a clean commit the time of C2's build is recorded) |
+| such an input below `maxon-bin/dev/`, a file of tests apart | `maxon-dev builds`: `maxon-dev`, built from the sources as they are unless a step before it has, since no build of `maxon` generates code for what is `maxon-dev`'s alone |
 | a generator change: `tools/gen/`, a generator's input outside it (`maxon-bin/diag/codes.tsv`, `messages.tsv`, `maxon-bin/syntax/Maxon.g4`, `runtime/hashfold.maxon`, `runtime/hashfinish.maxon`, `runtime/growth.maxon`, `runtime/textops.maxon`, `runtime/floatdigits.maxon`, `tools/gate/selftime/size.maxon`, `docs/WRITING_MAXON_CODE.md`, `docs/CANRA_SPECS.md`, the back end's tables) or a `*_gen.*` file | the generators, which fail on a stale generated file, and the generators' tests |
 | `stdlib/crypto/`, `tools/gate/library/` | `curve tables`, the check that the library's one generated file, `stdlib/crypto/curves/CombTables.maxon`, is what `gate stdlib` writes |
 | a `.maxon`, `.maxtest` or `.maxonignore` file under `maxon-bin/`, `runtime/`, `stdlib/`, `tools/` or `apps/`, or any file of `tools/dupes/` | the duplication ledger (above) |
@@ -1353,7 +1362,7 @@ takes a fraction of `gate scale`'s time: the jobs are partitioned over four lane
   changed since the merge base and, for the first, the generator paths of the rebase too, and leave out a step that states a
   stamp of its inputs under which a pass is recorded, saying `<step>: not run again: it passed under the same stamp`
   (`tools/gate/check/steppass.maxon`; every focused gate records, only a built gate reuses). `test files` states one: what the
-  compiler was made of without HEAD's commit and date, each run's arguments and deadline, the step's environment and the
+  compiler was made of, and `maxon-dev` where a file of tests takes it, without HEAD's commit and date, each run's arguments and deadline, the step's environment and the
   variables a test inherits, and the content of each run's project (a tree of the compiler, or the nearest directory with a
   `*.maxproj`, or else the repository's tracked files), of `runtime/` and of `stdlib/`, and where rows of planted faults run that of `tests/runtime/` and `tests/support/`. So a main that moved `tools/gate/` or
   files of its own keeps a branch's compiler tests, and a test of the gate, a changed flag or a changed source runs again. A
@@ -1474,7 +1483,7 @@ terms (`maxon-bin/driver/codegen.maxtest`) compile source through the front end,
 Helpers that the tests of several modules use have one home, the lowest module that may name all they need
 (`maxon-bin/table/testing.maxon`, `maxon-bin/project/testing.maxon`, `maxon-bin/ir/testing.maxon`, `maxon-bin/ir/parttrials.maxon`, `maxon-bin/backend/testing.maxon`), since a module's tests may name only
 what the module may; they are exported source of that module, which the linker leaves out of every executable that does not
-call them. The tests (`test` declarations in each module's `.maxtest` files, run by `maxon test maxon-bin/<module>` or all of them by `maxon test maxon-bin` and `maxon-dev test maxon-bin --program=dev`) test the compiler's parts on programs and IR built by hand. The tests of `tools/gen/`
+call them. The tests (`test` declarations in each module's `.maxtest` files, run by `maxon test maxon-bin/<module>`, a module below `dev/` by `maxon-dev test`, or all of them by `maxon test maxon-bin` and `maxon-dev test maxon-bin --program=dev`) test the compiler's parts on programs and IR built by hand. The tests of `tools/gen/`
 and `tools/gate/` are `.maxtest` files of their modules too (the steps `generators' tests` and `gate's tests`), and `tests/servers/`, the servers' corpus, is a project of its own run by `maxon test tests/servers` (the step `server tests`); the
 encoders are proved against real bytes by `maxon-bin/backend/golden.maxtest`.
 

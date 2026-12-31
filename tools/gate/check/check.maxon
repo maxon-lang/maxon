@@ -75,9 +75,13 @@ type Gate
 	var host as suites.Host
 	// root is the root of the repository the gate runs on.
 	var root as String
+	// developmentNeeded is whether a step of the run takes maxon-dev, which the step that builds the compiler is told.
+	var developmentNeeded as bool
+	// development is the verdict of the build of maxon-dev beside the compiler, passed where there was none.
+	var development as sys.StepVerdict
 
 	static function make(root String, consumes host suites.Host) returns Gate
-		return Gate{host: host, root: root.clone()}
+		return Gate{host: host, root: root.clone(), developmentNeeded: false, development: sys.StepVerdict.passed}
 	end 'make'
 
 	// provesReproduction is whether the run ends with the proof that the host's seed reproduces itself: every run whose parts
@@ -93,7 +97,7 @@ type Gate
 	end 'runsBeforeSuites'
 
 	// failureOfStep does the work of the step and gives its verdict, naming a step that the run leaves to main.
-	function failureOfStep(s Step) returns sys.StepVerdict
+	function failureOfStep(mutates self, s Step) returns sys.StepVerdict
 		if not self.runsBeforeSuites(s) 'otherPart'
 			suites.skip(s.name, why: partMainWhy)
 			return sys.StepVerdict.passed
@@ -104,7 +108,7 @@ type Gate
 		return sys.StepVerdict.passed
 	end 'failureOfStep'
 
-	function perform(work Work) throws sys.Failure
+	function perform(mutates self, work Work) throws sys.Failure
 		match work 'work'
 			compilerThroughC1 then try self.checkAndBuild()
 			generators then try generatedUnchanged(root, table: host.table)
@@ -113,13 +117,18 @@ type Gate
 		end 'work'
 	end 'perform'
 
-	function checkAndBuild() throws sys.Failure
+	function checkAndBuild(mutates self) throws sys.Failure
 		try checkCompilerName(root)
-		try compilers.Builder.make(root).buildCompiler(host.table)
+		development = try compilers.Builder.make(root).buildCompiler(host.table, developmentNeeded: developmentNeeded)
+		// Said here too, as a failure of an earlier step leaves the steps that take maxon-dev unrun.
+		match development 'beside'
+			passed then break
+			failed(why) then print("{why}\n")
+		end 'beside'
 	end 'checkAndBuild'
 
 	// failure runs the gate, each step timed into times, and gives its verdict.
-	function failure(mutates suite suites.Suite, mutates times suites.Times) returns sys.StepVerdict
+	function failure(mutates self, mutates suite suites.Suite, mutates times suites.Times) returns sys.StepVerdict
 		for s in before() 'steps'
 			let start = times.begun(s.name)
 			let verdict = times.ended(s.name, lane: suites.beforePhase, phase: suites.beforePhase, from: start, verdict: self.failureOfStep(s))

@@ -77,6 +77,9 @@ let specsUnsharedPrefix = "specs unshared: "
 // specsOnWasmStep is the step of the wasm lane that runs the spec tests.
 let specsOnWasmStep = "specs on wasm32-wasi"
 
+// developmentBuildStep builds maxon-dev and no more: the focused gate's proof that code is generated for what is maxon-dev's alone.
+export let developmentBuildStep = "maxon-dev builds"
+
 // wasmRunsStep is the step of the wasm lane that runs wasmRunTests.
 let wasmRunsStep = "wasm32-wasi runs"
 
@@ -407,6 +410,25 @@ function selfTestRuns() returns ProgramRuns
 	return [shared, development]
 end 'selfTestRuns'
 
+// programOfTests is the program that runs the file of tests at the path from the repository's root.
+function programOfTests(path String) returns compilers.Program
+	return compilers.Program.maxonDev if runsInDevelopmentProgram(directoryOfFile(path)) else compilers.Program.maxon
+end 'programOfTests'
+
+// programOfTree is maxon-dev for a tree whose tests are told of it, which the step that runs them builds.
+function programOfTree(tree Tree) returns compilers.Program
+	if not treesToldOfDevelopment().contains(tree.root) then return compilers.Program.maxon
+	return match tree.upkeep 'upkeep'
+		tested or
+		testedAndTimed gives compilers.Program.maxonDev
+		checked or
+		checkedForEachTarget or
+		built or
+		seedBuiltAndTested or
+		probed gives compilers.Program.maxon
+	end 'upkeep'
+end 'programOfTree'
+
 // Work is what a step does.
 union Work
 	realGit
@@ -421,6 +443,7 @@ union Work
 	libraryTestsCompile
 	// fileOfTests runs the one file of tests, by its path from the repository's root.
 	fileOfTests(path String)
+	developmentBuild
 	cliLint
 	serverHarness
 	manualList
@@ -489,6 +512,7 @@ union Work
 			libraryTests or
 			libraryTestsCompile or
 			fileOfTests or
+			developmentBuild or
 			cliLint or
 			serverHarness or
 			manualList or
@@ -523,11 +547,16 @@ union Work
 		end 'work'
 	end 'phase'
 
-	// program is the program that the step needs by the table: maxon-dev where the table gives it a command that the step
-	// starts.
+	// program is the program that the step needs: maxon-dev where the step runs it, to start a command that the table gives it, to
+	// run a file of its tests or those of a tree that is told of it, or to build it.
 	function program(commands compilers.Commands) returns compilers.Program
 		return match self 'work'
-			sameCompiler gives compilers.Program.maxonDev
+			selftest or
+			sameCompiler or
+			developmentBuild gives compilers.Program.maxonDev
+			compilesTree(tree) gives programOfTree(tree)
+			fileOfTests(path) gives programOfTests(path)
+			wasmRuns gives programOfTests(wasmRunTests)
 			fuzzLane gives commands.programOf(compilers.fuzzCommand)
 			waitsLedger gives commands.programOf(compilers.waitscanCommand)
 			benchmarksCompile or
@@ -542,12 +571,9 @@ union Work
 			specsOnWasm gives commands.programOf(compilers.specTestCommand)
 			compilesFor gives commands.programOfAny([compilers.corpusCommand, compilers.specTestCommand])
 			realGit or
-			selftest or
-			compilesTree or
 			lintsTree or
 			libraryTests or
 			libraryTestsCompile or
-			fileOfTests or
 			cliLint or
 			serverHarness or
 			manualList or
@@ -574,7 +600,6 @@ union Work
 			crossDigests or
 			stdlibCompilesFor or
 			selftestOn or
-			wasmRuns or
 			memcheck or
 			archives gives compilers.Program.maxon
 		end 'work'
@@ -595,7 +620,7 @@ export type Step implements Phased
 		return work.phase()
 	end 'phase'
 
-	function program(commands compilers.Commands) returns compilers.Program
+	export function program(commands compilers.Commands) returns compilers.Program
 		return work.program(commands)
 	end 'program'
 
@@ -637,6 +662,7 @@ export type Step implements Phased
 			lintsSupportFiles or
 			unwritableOutput or
 			sameCompiler or
+			developmentBuild or
 			layout or
 			canraSpecs or
 			singleLineIfs or
@@ -796,6 +822,8 @@ export type Suite
 		// What no spec test can say of them, since each runs its program once.
 		all.push(Step.make(wasmRunsStep, lane: wasmLane, work: Work.wasmRuns))
 		all.push(Step.make(memcheckStep, lane: fuzzLane if host.target == wslTarget else wslTarget, work: Work.memcheck))
+		// CI builds maxon-dev in the steps that run it.
+		all.push(Step.make(developmentBuildStep, lane: focusedLane, work: Work.developmentBuild))
 		return all
 	end 'steps'
 
@@ -835,7 +863,8 @@ export type Suite
 			lintsTree(tree) then try self.lintTree(tree)
 			libraryTests then try self.testLibrary()
 			libraryTestsCompile then try self.compile(words("test {libraryUnit().root} --compile-only"))
-			fileOfTests(path) then try self.compile(testRunArguments(directoryOfFile(path), files: [path.clone()], manual: false, manualTimeoutMs: 0))
+			fileOfTests(path) then try self.runTestFiles([path.clone()])
+			developmentBuild then _ = try self.launcher().executable(work.program(commands))
 			cliLint then try self.compile(words("test tests/servers/cli --filter=lint-of-the-library-counts-a-staged-test-of-the-library-as-a-user-of-its-module-s-test-helpers.maxtest --filter=lint-reports-a-finding-in-a-branch-only-another-target-compiles.maxtest --filter=lint-an-error-of-one-target-silences-the-unused-declaration-audits-of-another.maxtest --filter=lint-fix-keeps-the-export-words-a-fixed-program-needs.maxtest"))
 			serverHarness then try self.compile(words("test {serverTestsSource} --filter={serverTestsSource}/harness/"))
 			manualList then try self.compile(words("test {programs.ciSource} --filter={programs.ciSource}/manuallist.maxtest"))
@@ -1015,7 +1044,7 @@ export type Suite
 	// treeTestsEnvironment is the environment of the tree's tests: the trees told of maxon-dev have it named to them.
 	function treeTestsEnvironment(tree Tree) returns EnvMap throws sys.Failure
 		var runEnv = env.clone()
-		if treesToldOfDevelopment().contains(tree.root) then runEnv.upsert(compilers.developmentCompilerVariable.clone(), value: try self.launcher().executable(compilers.Program.maxonDev))
+		if programOfTree(tree) == compilers.Program.maxonDev then runEnv.upsert(compilers.developmentCompilerVariable.clone(), value: try self.launcher().executable(compilers.Program.maxonDev))
 		return runEnv
 	end 'treeTestsEnvironment'
 

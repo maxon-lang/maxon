@@ -133,17 +133,52 @@ test 'a freeze over an uncommitted source of the compiler, its runtime or its li
 	end 'sources'
 end 'a freeze over an uncommitted source of the compiler, its runtime or its library is refused'
 
+// freezeDatedLater dates the file of the repository an hour past the clock, and gives its path.
+function freezeDatedLater(repository TestRepository, name String) returns FilePath
+	let later = Timestamp.fromUnixSeconds(try WallClock.nowUnixSeconds() + 3600 otherwise panic("a time past the clock"))
+	let written = standInPath(repository.path(), name: name)
+	try File.setTimes(written, accessedTime: later, modifiedTime: later) otherwise panic("cannot date {name}")
+	return written
+end 'freezeDatedLater'
+
+// freezeNewerRefusal is what a freeze says of a source newer than the compiler.
+function freezeNewerRefusal(source FilePath) returns String
+	return "1 release: {source.path} is newer than {liveHost().compilerProgram()} — remove the compiler and run gate build\n"
+end 'freezeNewerRefusal'
+
 test 'a freeze with a compiler older than a source is refused'
 	for source in [freezeSource, "runtime/runtime.maxon", "stdlib/core/core.maxon"] 'sources'
 		let repository = freezeRepository()
-		let later = Timestamp.fromUnixSeconds(try WallClock.nowUnixSeconds() + 3600 otherwise panic("a time past the clock"))
-		let written = standInPath(repository.path(), name: source)
-		try File.setTimes(written, accessedTime: later, modifiedTime: later) otherwise panic("cannot date {source}")
+		let written = freezeDatedLater(repository, name: source)
 		let ran = try freezeRefused(repository)
-		Expect.equal(ran.refusal(), expected: "1 release: {written.path} is newer than {liveHost().compilerProgram()} — remove the compiler and run gate build\n")
+		Expect.equal(ran.refusal(), expected: freezeNewerRefusal(written))
 		repository.remove()
 	end 'sources'
 end 'a freeze with a compiler older than a source is refused'
+
+// The compiler's build passes by maxon-bin/dev/, which its marker says, so gate build leaves the compiler as it is over a change
+// there.
+test 'a freeze passes by a source of maxon-dev that is newer than the compiler, and not by its marker'
+	let marker = "maxon-bin/dev/.maxonignore"
+	let source = "maxon-bin/dev/runner.maxon"
+	for newer in [source.clone(), marker.clone()] 'newer'
+		let repository = freezeRepository()
+		repository.write(marker, text: "a marker\n")
+		repository.write(source, text: "maxon-dev's source\n")
+		_ = repository.commit("a source of maxon-dev")
+		standInWrite(repository.path(), path: liveHost().compilerProgram(), text: "the built compiler")
+		let written = freezeDatedLater(repository, name: newer)
+		if newer == source 'passed'
+			var processes = freezeProcesses(repository)
+			let ran = freezeRan(repository, args: StringArray.create(0), processes: processes)
+			Expect.equal(ran.status, expected: 0, message: ran.errors)
+		end 'passed' else 'refused'
+			let ran = try freezeRefused(repository)
+			Expect.equal(ran.refusal(), expected: freezeNewerRefusal(written))
+		end 'refused'
+		repository.remove()
+	end 'newer'
+end 'a freeze passes by a source of maxon-dev that is newer than the compiler, and not by its marker'
 
 test 'a freeze with no built compiler is refused'
 	let repository = freezeRepository()

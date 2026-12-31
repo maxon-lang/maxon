@@ -1,0 +1,37 @@
+// C1's builds of maxon and maxon-dev side by side, so that a step that needs maxon-dev waits for one build rather than two.
+
+// fewestProcessorsSideBySide is the fewest processors on which C1 builds maxon-dev beside maxon: at four, the two together take
+// less time than one after the other. Fewer are not measured.
+let fewestProcessorsSideBySide = 4 as WorkerCount
+
+interface C1Builds
+	// build has C1 build the program.
+	function build(mutates self, program Program) returns sys.StepVerdict
+end 'C1Builds'
+
+// C1Verdicts are what C1's builds give, each its own. development is passed where maxon-dev was not built.
+type C1Verdicts
+	var maxon as sys.StepVerdict
+	var development as sys.StepVerdict
+
+	static function make(consumes maxon sys.StepVerdict, consumes development sys.StepVerdict) returns C1Verdicts
+		return C1Verdicts{maxon: maxon, development: development}
+	end 'make'
+end 'C1Verdicts'
+
+// ranBuild is the coroutine of a build beside another.
+function ranBuild(consumes builds B, program Program) uses B returns sys.StepVerdict where B implements C1Builds, B implements Droppable
+	var own = builds
+	return own.build(program)
+end 'ranBuild'
+
+// builtByC1 has C1 build maxon, and maxon-dev beside it where a step of the run needs that and the processors hold two builds.
+// Otherwise a step that needs maxon-dev builds it. Both builds have ended when it returns.
+function builtByC1(mutates builds B, developmentNeeded bool, processors WorkerCount) uses B returns C1Verdicts where B implements C1Builds, B implements Copyable, B implements Droppable
+	if not developmentNeeded or processors < fewestProcessorsSideBySide 'alone'
+		return C1Verdicts.make(builds.build(Program.maxon), development: sys.StepVerdict.passed)
+	end 'alone'
+	let development = async ranBuild(builds.clone(), program: Program.maxonDev)
+	let maxon = builds.build(Program.maxon)
+	return C1Verdicts.make(maxon, development: await development)
+end 'builtByC1'

@@ -233,6 +233,9 @@ beside a changed file, names it or reads it.**
 `layout` (`fmt --check`) over those files on every landing but an `--earlier` one, and the case steps below. The two read a scratch tree of those files and the `.maxonignore` files above
 them, so they check exactly the changed files that the whole-tree run would check.
 
+Where a selected step takes `maxon-dev` (the corpus and the spec tests among them), `compiler through C1` builds it beside `maxon`
+on four processors or more, and that step finds it made (`docs/COMPILER.md`, "Use").
+
 **The change's own cases** (`Selection`, `tools/gate/check/selection.maxon`: one closed table, each path of the first row that holds it):
 
 | Changed path | Runs |
@@ -272,7 +275,8 @@ step that selects nothing prints `ran no case` and why.
 
 | Changed path | Adds |
 |---|---|
-| a compiler build input under `maxon-bin/`, `runtime/` or `stdlib/` (source, project or ignore file, table or generator input), or the seed pin `tools/scripts/seed-tag` | the chain, `compiler reproduces itself`: C2 is built by the changed back end, linked with the changed runtime, and builds a byte-identical C3 |
+| a compiler build input under `maxon-bin/` but `maxon-bin/dev/` (its marker apart), `runtime/` or `stdlib/` (source, project or ignore file, table or generator input), or the seed pin `tools/scripts/seed-tag` | the chain, `compiler reproduces itself`: C2 is built by the changed back end, linked with the changed runtime, and builds a byte-identical C3 |
+| such an input below `maxon-bin/dev/`, a file of tests apart | `maxon-dev builds`: `maxon-dev` built from the sources as they are, once, whatever step needs it first |
 | a generator change: `tools/gen/`, a generator's input or a `*_gen.*` file | `generators`, which fail on a stale generated file, and `generators' tests` |
 | `stdlib/crypto/`, `tools/gate/library/` | `curve tables` |
 | a `.maxon`, `.maxtest` or `.maxonignore` file under `maxon-bin/`, `runtime/`, `stdlib/`, `tools/` or `apps/`, or `tools/dupes/` | `duplication ledger` |
@@ -304,8 +308,8 @@ from before a pull that moved a dependency).
 **In a round that rebased** (step 2.1 of the landing rounds) the focused gate runs over the paths the rebase calls for, not the branch's:
 none for a disjoint rebase, so the steps that always run and no other.
 
-**Left to CI**, named in one line: `selftest`, `maxon-dev compiles maxon` (a landing builds `maxon` alone, and `maxon-dev`
-where one of its own steps runs it), `gate's tests`, `server tests` and `coverage tests` (a changed file of tests of theirs
+**Left to CI**, named in one line: `selftest`, `maxon-dev compiles maxon` (a landing builds `maxon-dev` only where one of its
+own steps runs or builds it, and never compares the bytes the two compilers make), `gate's tests`, `server tests` and `coverage tests` (a changed file of tests of theirs
 runs through `test files`), `real git tests` (likewise), the corpus but the cases the change touches, both spec steps (the whole run with
 `--sanitize`, and `specs unshared`) and every spec file the change does not touch, the behaviours, `benchmarks compile`, the debug info
 outside its own files, `check maxon-bin`, `check runtime`, `check stdlib`, `stdlib's tests` of every module whose files of tests the

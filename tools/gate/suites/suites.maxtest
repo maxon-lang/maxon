@@ -473,13 +473,42 @@ function commandsStartedBy(step String) returns StringArray
 	return StringArray.create(0)
 end 'commandsStartedBy'
 
+// Only maxon-dev runs the tests of maxon-bin/dev/.
+test 'a step that runs one file of tests needs the program of the file\'s directory'
+	let suite = Suite.make(repositoryRoot, host: Host.of("x64-linux", table: hosts.fixtureTargets(), hostOnly: false, part: Part.every), compiler: "maxon")
+	var seen = 0 as Count
+	for s in suite.steps() 'steps'
+		var want = compilers.Program.maxon
+		if s.name == wasmRunsStep or s.name == interpRootsStep 'development'
+			want = compilers.Program.maxonDev
+		end 'development' else if s.name != layersStep 'other'
+			continue 'steps'
+		end 'other'
+		if s.program(suite.commands) != want then panic("the step {s.name} names the wrong program")
+		seen = try seen + 1 otherwise panic("more steps than a count")
+	end 'steps'
+	if seen != 3 then panic("{seen} steps looked at, not 3")
+end 'a step that runs one file of tests needs the program of the file\'s directory'
+
+// filesRunBy are the files of tests that the step runs by their paths, by its name.
+function filesRunBy(step String) returns StringArray
+	if step == interpRootsStep then return [interpRootsTest.clone()]
+	if step == layersStep then return [layersTest.clone()]
+	if step == wasmRunsStep then return words(wasmRunTests)
+	return StringArray.create(0)
+end 'filesRunBy'
+
 // The compiler is given by a name that no file has, so a step that runs it builds nothing.
-test 'a step takes maxon-dev where it compares the two compilers or starts a command that the table gives maxon-dev'
+test 'a step takes maxon-dev where it runs or builds it'
 	for h in hostsOf(hosts.fixtureTargets()) 'hosts'
 		let suite = Suite.make(repositoryRoot, host: h.clone(), compiler: "maxon")
 		for s in suite.steps() 'steps'
 			let program = s.program(suite.commands)
-			var development = s.name == sameCompilerStep
+			// The tests of the gate's tree and of the servers' are told of maxon-dev.
+			var development = [selftestStep, sameCompilerStep, developmentBuildStep, "gate's tests", serverTestsStep].contains(s.name)
+			for file in filesRunBy(s.name) 'files'
+				if runsInDevelopmentProgram(directoryOfFile(file)) then development = true
+			end 'files'
 			for command in commandsStartedBy(s.name) 'commands'
 				if suite.commands.programOf(command) == compilers.Program.maxonDev then development = true
 			end 'commands'
@@ -489,7 +518,7 @@ test 'a step takes maxon-dev where it compares the two compilers or starts a com
 			if runner != "maxon" then panic("{h.target}: the step {s.name} is run by {runner}")
 		end 'steps'
 	end 'hosts'
-end 'a step takes maxon-dev where it compares the two compilers or starts a command that the table gives maxon-dev'
+end 'a step takes maxon-dev where it runs or builds it'
 
 // A check of the compiler's tree meets every module of it only as the development program's compile.
 test 'every step that compiles or lints the compiler\'s tree takes the development program'

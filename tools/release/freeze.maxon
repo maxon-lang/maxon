@@ -14,6 +14,11 @@ let seedDateSeparator = "-"
 // Where the compiler's own sources are, beside its library.
 let compilerDirectoryName = "maxon-bin"
 
+// Where maxon-dev's own modules are. A compile of the compiler passes the directory by where the marker stands in it.
+let developmentDirectory = "maxon-bin/dev"
+
+let markerFile = ".maxonignore"
+
 // A file of this suffix is prose, which no build reads.
 let proseSuffix = ".md"
 
@@ -152,8 +157,9 @@ end 'requireCommittedSources'
 function requireCompilerNewerThanSources(root String, host ReleaseHost) throws Refusal
 	let compiler = host.compilerProgram()
 	let built = try modifiedNanos(try atRoot(root, name: compiler))
+	let development = try atRoot(root, name: developmentDirectory)
 	for directory in compilerSources() 'directories'
-		try requireOlderSources(try atRoot(root, name: directory), since: built, compiler: compiler)
+		try requireOlderSources(try atRoot(root, name: directory), since: built, compiler: compiler, development: development)
 	end 'directories'
 end 'requireCompilerNewerThanSources'
 
@@ -162,18 +168,29 @@ function modifiedNanos(path FilePath) returns UnixNanos throws Refusal
 	return try info.modifiedTime.unixNanos() otherwise panic("modifiedNanos: the time of {path.path} is past the clock")
 end 'modifiedNanos'
 
-function requireOlderSources(directory FilePath, since UnixNanos, compiler String) throws Refusal
+// The compiler's build passes by the development directory, all but the marker that says so, and `gate build` leaves the compiler
+// as it is over a change there.
+function requireOlderSources(directory FilePath, since UnixNanos, compiler String, development FilePath) throws Refusal
 	for entry in try entriesOf(directory) 'entries'
 		let mode = try File.linkMode(entry) otherwise throw Refusal.because(cannotReadMessage(entry.path))
 		if mode.kind == FileKind.directory 'below'
 			if entry.filename() == buildCacheDirectory then continue 'entries'
-			try requireOlderSources(entry, since: since, compiler: compiler)
+			let marker = entry.join(markerFile)
+			if FilePath.toSlash(entry.path) == FilePath.toSlash(development.path) and File.exists(marker) 'passedBy'
+				try requireOlderSource(marker, since: since, compiler: compiler)
+				continue 'entries'
+			end 'passedBy'
+			try requireOlderSources(entry, since: since, compiler: compiler, development: development)
 			continue 'entries'
 		end 'below'
 		if mode.kind != FileKind.regular or entry.filename().endsWith(proseSuffix) then continue 'entries'
-		if (try modifiedNanos(entry)) > since then throw Refusal.because("release: {entry.path} is newer than {compiler} — remove the compiler and run gate build")
+		try requireOlderSource(entry, since: since, compiler: compiler)
 	end 'entries'
 end 'requireOlderSources'
+
+function requireOlderSource(source FilePath, since UnixNanos, compiler String) throws Refusal
+	if (try modifiedNanos(source)) > since then throw Refusal.because("release: {source.path} is newer than {compiler} — remove the compiler and run gate build")
+end 'requireOlderSource'
 
 function seedNotes(commit String, version String) returns String
 	var lines = ["Frozen bootstrap seed, not a release. Built from commit {commit} by `release freeze-seed`.", ""]

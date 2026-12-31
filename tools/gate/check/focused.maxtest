@@ -180,11 +180,111 @@ test 'documents beside the compiler and a spec do not run the chain or the growt
 		if name == chainStep().name or name == suites.growthStep then panic("{changed} chose {name}")
 	end 'steps'
 	let skipped = notNeeded.joined(separator: ", ")
-	if not skipped.contains("{chainStep().name} (needs a change under maxon-bin/, runtime/ or stdlib/ (build inputs only)") then panic("the plan left the chain out without saying why: {skipped}")
+	if not skipped.contains("{chainStep().name} (needs a change under maxon-bin/ but maxon-bin/dev/, runtime/ or stdlib/ (build inputs only)") then panic("the plan left the chain out without saying why: {skipped}")
 	for path in ["maxon-bin/ir/ops_gen.maxon", "runtime/sched.maxon", "stdlib/bytes/bytes.maxon"] 'inputs'
 		if not chooses("{changed} {path}", step: chainStep().name) then panic("the documents hid {path} from the chain")
 	end 'inputs'
 end 'documents beside the compiler and a spec do not run the chain or the growth ladder'
+
+// The build of maxon passes by maxon-bin/dev/, which is maxon-dev's, so a change there calls for what compiles maxon-dev.
+let developmentBuild = "maxon-dev builds"
+
+// chainAndBuild are which of the chain and the build of maxon-dev a change of the paths has the focused gate run.
+function chainAndBuild(changed String) returns String
+	var ran = StringArray.create(0)
+	for name in chosen(changed) 'planned'
+		if name == developmentBuild or name == chainStep().name then ran.push(name.clone())
+	end 'planned'
+	return ran.joined(separator: ", ")
+end 'chainAndBuild'
+
+function expectChainAndBuild(changed String, want String)
+	let got = chainAndBuild(changed)
+	if got != want then panic("{changed} chose \"{got}\", want \"{want}\"")
+end 'expectChainAndBuild'
+
+test 'a change of a source of maxon-dev alone builds maxon-dev and runs no chain'
+	expectChainAndBuild("maxon-bin/dev/runner.maxon", want: developmentBuild)
+	expectChainAndBuild("maxon-bin/dev/fuzzwalk/walk.maxon", want: developmentBuild)
+	expectChainAndBuild("maxon-bin/dev/.maxonignore", want: chainStep().name)
+end 'a change of a source of maxon-dev alone builds maxon-dev and runs no chain'
+
+test 'a change of a file of tests of maxon-dev alone runs no chain and no build of maxon-dev of its own'
+	expectChainAndBuild("maxon-bin/dev/runners.maxtest", want: "")
+end 'a change of a file of tests of maxon-dev alone runs no chain and no build of maxon-dev of its own'
+
+test 'a change of a source of the driver or of the runtime runs the chain and no build of maxon-dev of its own'
+	expectChainAndBuild("maxon-bin/driver/coverage.maxon", want: chainStep().name)
+	expectChainAndBuild("runtime/sched.maxon", want: chainStep().name)
+end 'a change of a source of the driver or of the runtime runs the chain and no build of maxon-dev of its own'
+
+// plannedSteps are the steps that the run plans.
+function plannedSteps(run Focused) returns Candidates
+	var notNeeded = StringArray.create(0)
+	var leftOut = StringArray.create(0)
+	var steps = Candidates.create(0)
+	for p in run.plan(notNeeded, leftOut: leftOut) 'plan'
+		steps.push(p.candidate.clone())
+	end 'plan'
+	return steps
+end 'plannedSteps'
+
+// expectTaken holds a change of the paths to selecting a step that takes maxon-dev, or to selecting none.
+function expectTaken(changed String, want bool)
+	let run = focusedOn(changed)
+	let taken = try run.anyTakesDevelopment(plannedSteps(run)) otherwise panic("{changed}: no answer")
+	if taken != want then panic("{changed} takes maxon-dev: {taken}")
+end 'expectTaken'
+
+test 'a run takes maxon-dev where a step that it selects runs a case, a spec or a test with it, or builds it'
+	expectTaken("tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon", want: true)
+	expectTaken("specs/abs.md", want: true)
+	expectTaken("maxon-bin/dev/runner.maxon", want: true)
+	expectTaken("maxon-bin/dev/corpuslist.maxtest", want: true)
+	expectTaken("maxon-bin/driver/coverage.maxon", want: false)
+	expectTaken("docs/COMPILER.md", want: false)
+	// The waits ledger reads every file of tests, by a command of maxon-dev.
+	expectTaken("maxon-bin/driver/bodies.maxtest", want: true)
+	expectTaken("maxon-bin/driver/coverage.maxon tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon", want: true)
+end 'a run takes maxon-dev where a step that it selects runs a case, a spec or a test with it, or builds it'
+
+function expectPrebuildFailure(why String)
+	if not why.startsWith("the build of maxon-dev failed\n") then panic("the step says {why}")
+end 'expectPrebuildFailure'
+
+test 'a step that takes a maxon-dev whose build beside maxon failed fails as that build, and builds nothing'
+	var run = focusedOn("maxon-bin/dev/runner.maxon")
+	run.gate.development = sys.StepVerdict.failed("the build of maxon-dev failed")
+	var seen = 0 as Count
+	for step in plannedSteps(run) 'planned'
+		if step.name != developmentBuild then continue 'planned'
+		var times = suites.Times.create()
+		match run.ranOne(step, times: times) 'verdict'
+			passed then panic("the step passed")
+			failed(why) then expectPrebuildFailure(why)
+		end 'verdict'
+		seen = try seen + 1 otherwise panic("more steps than a count")
+	end 'planned'
+	if seen != 1 then panic("{seen} steps build maxon-dev")
+end 'a step that takes a maxon-dev whose build beside maxon failed fails as that build, and builds nothing'
+
+test 'a change of a source of the runtime runs the chain and no build of maxon-dev of its own'
+	expectChainAndBuild("runtime/sched.maxon", want: chainStep().name)
+end 'a change of a source of the runtime runs the chain and no build of maxon-dev of its own'
+
+test 'a change of a source of maxon-dev and one of maxon builds maxon-dev before the chain'
+	expectChainAndBuild("maxon-bin/dev/runner.maxon maxon-bin/check/access.maxon", want: "{developmentBuild}, {chainStep().name}")
+end 'a change of a source of maxon-dev and one of maxon builds maxon-dev before the chain'
+
+// `gate land` compares the self compile time of the changes that call for the chain.
+test 'land measures a change only where the build of maxon reads it'
+	for path in ["maxon-bin/check/access.maxon", "runtime/sched.maxon", "stdlib/bytes/bytes.maxon", "maxon-bin/dev/.maxonignore", "tools/scripts/seed-tag"] 'measured'
+		if not callsForChain(repositoryRoot, changed: [path.clone()]) then panic("land measures no change of {path}")
+	end 'measured'
+	for path in ["maxon-bin/dev/runner.maxon", "maxon-bin/dev/fuzzwalk/walk.maxon", "maxon-bin/dev/runners.maxtest", "tools/gate/check/check.maxon"] 'unmeasured'
+		if callsForChain(repositoryRoot, changed: [path.clone()]) then panic("land measures a change of {path}")
+	end 'unmeasured'
+end 'land measures a change only where the build of maxon reads it'
 
 // The documents are those of the step: a fixture's, since the repository's own pages may hold no generated one.
 test 'a change of a checked document calls for the samples of that document'
@@ -904,7 +1004,7 @@ test 'the project-wide checks run beside the steps in turn, and the slow steps o
 		end 'turn'
 	end 'steps'
 	if beside.joined(separator: ", ") != "lint maxon-bin, {suites.duplicationLedgerStep}, {suites.layersStep}" then panic("beside run {beside.joined(separator: ", ")}")
-	if after.joined(separator: ", ") != "debug info, {chainStep().name}" then panic("after them run {after.joined(separator: ", ")}")
+	if after.joined(separator: ", ") != "debug info, {developmentBuild}, {chainStep().name}" then panic("after them run {after.joined(separator: ", ")}")
 end 'the project-wide checks run beside the steps in turn, and the slow steps once they have ended'
 
 // A rule of the harness can be broken by a case that the landing writes, whatever it passes, so it is not left to the last one.

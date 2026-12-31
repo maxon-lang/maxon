@@ -100,7 +100,10 @@ union Match
 	checkedDocument
 	// generated is a file a generator reads outside tools/gen/, or a file a generator writes.
 	generated
+	// compilerInput is a source that a build of maxon reads.
 	compilerInput
+	// developmentInput is a source that a build of maxon-dev reads and one of maxon does not.
+	developmentInput
 	// driverFile is a project file or a file of tasks that the repository ships, not a case of the corpus (suites.isDriverFilePath).
 	driverFile
 	// supportFile is a file that programs of the corpus are compiled with (suites.isSupportFile).
@@ -116,7 +119,8 @@ union Match
 			classedAs(kind) gives classify(root, path: path) == kind
 			checkedDocument gives suites.isCheckedDocument(root, path: path)
 			generated gives isGeneratorInput(path) or sys.isGeneratedPath(path)
-			compilerInput gives isCompilerInput(path)
+			compilerInput gives isCompilerSource(path, program: compilers.Program.maxon)
+			developmentInput gives isCompilerSource(path, program: compilers.Program.maxonDev) and not compilers.Program.maxon.reads(path)
 			driverFile gives suites.isDriverFilePath(path)
 			supportFile gives suites.isSupportFile(path)
 			testedLibraryModule gives hasTestedLibraryModule(root, path: path)
@@ -124,10 +128,11 @@ union Match
 	end 'holds'
 end 'Match'
 
-function isCompilerInput(path String) returns bool
-	if not startsWithOne(path, prefixes: ["maxon-bin/", "runtime/", "stdlib/"]) then return false
+// isCompilerSource is whether the path is a file of a kind that a build of the compiler takes and the program's build reads.
+function isCompilerSource(path String, program compilers.Program) returns bool
+	if not program.reads(path) then return false
 	return endsWithOne(path, suffixes: [programExtension, ".maxonignore", ".maxproj", ".tsv"]) or isGeneratorInput(path)
-end 'isCompilerInput'
+end 'isCompilerSource'
 
 function startsWithOne(path String, prefixes StringArray) returns bool
 	for prefix in prefixes 'prefixes'
@@ -352,9 +357,15 @@ end 'Rule'
 // chainTrigger is what calls for the proof that the compiler reproduces itself. The chain builds the compiler with the pinned
 // seed, so its subject is what that build reads and the pin.
 function chainTrigger() returns Trigger
-	let input = Trigger.of("maxon-bin/, runtime/ or stdlib/ (build inputs only)", kind: Match.compilerInput)
+	let input = Trigger.of("maxon-bin/ but {compilers.developmentDirectory}/, runtime/ or stdlib/ (build inputs only)", kind: Match.compilerInput)
 	return input.plus(Trigger.under("tools/scripts/seed-tag"))
 end 'chainTrigger'
+
+// developmentBuildTrigger calls for a build of maxon-dev. The chain and the step before the suites build maxon, which generates
+// no code for a source that is maxon-dev's alone.
+function developmentBuildTrigger() returns Trigger
+	return Trigger.of("a source below {compilers.developmentDirectory}/ that is no file of tests", kind: Match.developmentInput)
+end 'developmentBuildTrigger'
 
 // callsForChain is whether the changed paths call for that proof, whose build of the compiler by C1 is the self compile time.
 export function callsForChain(root String, changed StringArray) returns bool
@@ -377,6 +388,7 @@ function ruleOf(c Candidate) returns Rule
 		if name == step.name() then return Rule.always
 	end 'cases'
 	if name == chainStep().name then return Rule.when(chainTrigger())
+	if name == suites.developmentBuildStep then return Rule.when(developmentBuildTrigger())
 	if name == generatorsStep then return Rule.onGeneratorChange
 	if name == "generators' tests" then return Rule.when(generatorChange())
 	// The step runs the tests of each module whose file of tests changed (Focused.make).
@@ -451,11 +463,11 @@ function projectWideSteps() returns StringArray
 end 'projectWideSteps'
 
 // turnOf is when the step runs. A project-wide check that needs the compiler runs beside the steps in turn, and one that reads
-// files alone in its place, before the compiler is built. The debug info step and the chain take minutes, so a failure beside them
-// stops the run before them.
+// files alone in its place, before the compiler is built. The debug info step and the builds of the compiler at the end take long,
+// so a failure beside them stops the run before them.
 function turnOf(c Candidate) returns StepTurn
 	if projectWideSteps().contains(c.name) and c.phase().rank() >= suites.StepPhase.checksWithCompiler.rank() then return StepTurn.beside
-	if c.name == debugInfoStep or c.name == chainStep().name then return StepTurn.afterBeside
+	if c.name == debugInfoStep or c.name == suites.developmentBuildStep or c.name == chainStep().name then return StepTurn.afterBeside
 	return StepTurn.inTurn
 end 'turnOf'
 
@@ -566,8 +578,8 @@ export type Focused implements StepRunner
 	end 'make'
 
 	// candidates are every step of the gate, in the order the focused gate runs them: the steps of `gate check` before the
-	// suites, the suites' steps but the debug info step, the case steps, the debug info step, then the proof that the compiler
-	// reproduces itself.
+	// suites, the suites' steps but the debug info step and the build of maxon-dev, the case steps, those two, then the proof
+	// that the compiler reproduces itself. The step that builds maxon-dev alone finds it made where an earlier step took it.
 	function candidates() returns Candidates
 		var all = Candidates.create(0)
 		for s in before() 'before'
@@ -576,7 +588,7 @@ export type Focused implements StepRunner
 		var slow = Candidates.create(0)
 		for s in suite.steps() 'suite'
 			let candidate = Candidate.make(s.name, doing: Doing.suite(s.clone()))
-			if s.name == debugInfoStep 'slow'
+			if s.name == debugInfoStep or s.name == suites.developmentBuildStep 'slow'
 				slow.push(candidate)
 			end 'slow' else 'quick'
 				all.push(candidate)
@@ -641,8 +653,32 @@ export type Focused implements StepRunner
 		end 'doing'
 	end 'alwaysWhy'
 
+	// takesDevelopment is whether the step runs maxon-dev.
+	function takesDevelopment(c Candidate) returns bool throws sys.Failure
+		return match c.doing 'doing'
+			gate(_) gives false
+			suite(s) gives s.program(suite.commands) == compilers.Program.maxonDev
+			cases(step) gives try step.takesDevelopment(suite, selection: selection)
+		end 'doing'
+	end 'takesDevelopment'
+
+	function anyTakesDevelopment(steps Candidates) returns bool throws sys.Failure
+		for c in steps 'steps'
+			let takes = try self.takesDevelopment(c)
+			if takes then return true
+		end 'steps'
+		return false
+	end 'anyTakesDevelopment'
+
 	// failureOf does what the candidate does and gives its verdict.
 	function failureOf(mutates self, c Candidate) returns sys.StepVerdict
+		// A failed build of maxon-dev beside maxon is the failure of each step that takes it, and none builds it again.
+		if not gate.development.isPassed() 'unbuilt'
+			let takes = try self.takesDevelopment(c) otherwise (error) 'unread'
+				return sys.StepVerdict.failed(error.text())
+			end 'unread'
+			if takes then return gate.development.clone()
+		end 'unbuilt'
 		return match c.doing 'doing'
 			gate(work) gives gate.failureOfStep(Step.make(c.name, work: work.clone()))
 			suite(s) gives suite.failureOfStep(s)
@@ -658,6 +694,11 @@ export type Focused implements StepRunner
 
 	export function runStep(mutates self, step PlanStep, index Count, candidates Candidates, mutates times suites.Times) returns sys.StepVerdict
 		let candidate = try candidates.get(index) otherwise panic("check: step {step.name} index {index} out of range")
+		if candidate.name == compilerThroughC1Step 'compiler'
+			gate.developmentNeeded = try self.anyTakesDevelopment(candidates) otherwise (error) 'unread'
+				return sys.StepVerdict.failed(error.text())
+			end 'unread'
+		end 'compiler'
 		return self.ranOne(candidate, times: times)
 	end 'runStep'
 end 'Focused'

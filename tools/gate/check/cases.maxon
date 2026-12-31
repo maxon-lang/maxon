@@ -86,6 +86,19 @@ enum CaseStep
 		return summarize(all)
 	end 'summary'
 
+	// takesDevelopment is whether the step runs maxon-dev for its cases of the selection.
+	function takesDevelopment(suite suites.Suite, selection Selection) returns bool throws sys.Failure
+		if self.cases(selection).count() == 0 then return false
+		return match self 'step'
+			corpus or
+			benchmarks or
+			wasmCases gives suite.commands.programOf(compilers.corpusCommand) == compilers.Program.maxonDev
+			otherTargets gives foreignTargetsRun(suite.host).count() > 0 and suite.commands.programOf(compilers.corpusCommand) == compilers.Program.maxonDev
+			specs gives suite.commands.programOf(compilers.specTestCommand) == compilers.Program.maxonDev
+			testFiles gives try suites.needsDevelopment(suite.root, files: selection.testFiles, chosen: chosenPlants(selection.plantTests))
+		end 'step'
+	end 'takesDevelopment'
+
 	// failure runs the step's cases and gives its verdict.
 	function failure(suite suites.Suite, selection Selection, passes StepPasses) returns sys.StepVerdict
 		if self.cases(selection).count() == 0 'none'
@@ -137,17 +150,24 @@ function runCorpus(suite suites.Suite, step CaseStep, cases StringArray, t Strin
 	return skipped
 end 'runCorpus'
 
+// foreignTargetsRun are the targets, but the host's own, whose executables the host runs.
+function foreignTargetsRun(host suites.Host) returns StringArray
+	var out = StringArray.create(0)
+	for t in host.table.all 'targets'
+		if t != host.target and suites.runsExecutablesOf(host, t: t) then out.push(t.clone())
+	end 'targets'
+	return out
+end 'foreignTargetsRun'
+
 // runHostSkipped runs the cases the host skips, as corpus cases runs the host's, on each other target whose executables the host runs
 // (x64-linux under WSL on Windows), so that a case unsupported on the host runs before main; the runner skips one that names that
 // target too. A host that runs no other target's executables leaves them to CI's lanes of their targets, and says so.
 function runHostSkipped(suite suites.Suite, cases StringArray) throws sys.Failure
-	var ran = false
-	for t in suite.host.table.all 'targets'
-		if t == suite.host.target or not suites.runsExecutablesOf(suite.host, t: t) then continue 'targets'
+	let targets = foreignTargetsRun(suite.host)
+	for t in targets 'targets'
 		_ = try runCorpus(suite, step: CaseStep.otherTargets, cases: cases, t: t, runs: corpusCaseRunFlags(t))
-		ran = true
 	end 'targets'
-	if not ran then print("{CaseStep.otherTargets.name()}: {suite.host.target} runs no other target's executables, so CI's lanes of their targets run {summarize(cases)}\n")
+	if targets.count() == 0 then print("{CaseStep.otherTargets.name()}: {suite.host.target} runs no other target's executables, so CI's lanes of their targets run {summarize(cases)}\n")
 end 'runHostSkipped'
 
 // compileFor compiles the units for each of the targets, running none of them.

@@ -28,7 +28,7 @@ function isToldOfDevelopment(root String, file String) returns bool throws sys.F
 end 'isToldOfDevelopment'
 
 // needsDevelopment is whether the runs of the files and of the chosen tests need maxon-dev.
-function needsDevelopment(root String, files StringArray, chosen ChosenTests) returns bool throws sys.Failure
+export function needsDevelopment(root String, files StringArray, chosen ChosenTests) returns bool throws sys.Failure
 	var held = files.clone()
 	if chosen.names.count() > 0 then held.push(chosen.file.clone())
 	for file in held 'files'
@@ -181,19 +181,25 @@ export type NamedTests implements stamp.Stamped
 		end 'runs'
 	end 'run'
 
-	// stamp is what the runs' verdict follows: what the compiler was made of, the target, each run's arguments and deadline, the
-	// environment the step adds and the variables a test inherits, and the content of the projects the runs compile with the
-	// runtime and the library. Rerun for a compiler that says nothing of what it was made of.
+	// stamp is what the runs' verdict follows: what the compiler was made of, and maxon-dev where the runs take it, the target,
+	// each run's arguments and deadline, the environment the step adds and the variables a test inherits, and the content of the
+	// projects the runs compile with the runtime and the library. Rerun for a program that says nothing of what it was made of.
 	export function stamp() returns stamp.Reuse throws sys.Failure
-		var made as String
-		match try compilers.madeOf(root, compiler: compiler) 'made'
-			rerun then return stamp.Reuse.rerun
-			keyed(text) then made = text.clone()
-		end 'made'
+		var taken = StringArray.create(0)
+		taken.push(compiler.clone())
+		match development 'development'
+			unneeded then break
+			built(named) then taken.push(named.clone())
+		end 'development'
 		var lines = StringArray.create(0)
 		lines.push("target {target}")
 		lines.push("deadline {sys.stepDeadlineMs}")
-		lines.push("compiler\n{made}")
+		for program in taken 'taken'
+			match try compilers.madeOf(root, compiler: program) 'made'
+				rerun then return stamp.Reuse.rerun
+				keyed(text) then lines.push("compiler\n{text}")
+			end 'made'
+		end 'taken'
 		var added = StringArray.create(0)
 		for (name, value) in env 'env'
 			added.push("env {name}={value}")

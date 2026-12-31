@@ -1,7 +1,8 @@
 // gate samebytes shows whether two revisions of the compiler write the same bytes: A, the base, and B, the working tree. It
-// builds the compiler of each through C1 and has both build maxon-bin/ and a list of programs from one staged copy of the
-// working tree, then, where the two revisions' runtime/ and stdlib/ differ, has A build them again with its own in that copy's
-// place. Executables and debug info sidecars are compared whole (docs/COMPILER.md, "Comparing the bytes of two revisions").
+// builds the compiler of each through C1 and has both build maxon and maxon-dev of maxon-bin/ and a list of programs from one
+// staged copy of the working tree, then, where the two revisions' runtime/ and stdlib/ differ, has A build them again with its
+// own in that copy's place. Executables and debug info sidecars are compared whole (docs/COMPILER.md, "Comparing the bytes of two
+// revisions").
 
 let stageDirectory = "stage"
 
@@ -78,12 +79,15 @@ end 'programTargets'
 // Subject is what one build builds.
 union Subject
 	compiler
+	// development is maxon-dev, which holds the modules that are its own beside the compiler's.
+	development
 	program(path String)
 
 	// name is the subject's name in a line of a report, and the directory of its build.
 	function name() returns String
 		return match self 'subject'
 			compiler gives compilerSubject
+			development gives compilers.developmentName.clone()
 			program(path) gives programName(path)
 		end 'subject'
 	end 'name'
@@ -111,6 +115,7 @@ function builds(table hosts.Targets, sources sys.Files) returns Builds
 	var all = Builds.create(0)
 	for target in compilerTargets(table) 'compilerTargets'
 		all.push(Build.make(target, subject: Subject.compiler))
+		all.push(Build.make(target, subject: Subject.development))
 	end 'compilerTargets'
 	for target in programTargets(table) 'programTargets'
 		for (i, path) in sources.paths.enumerated() 'programs'
@@ -146,6 +151,7 @@ type Stage
 		let flags = ["{targetFlag}{job.target}", rebuildFlag.clone()]
 		return match job.subject 'subject'
 			compiler gives try builder.selfBuildArgs(compiler, path: "{out}/{compilerName}", extra: flags, debugInfo: true)
+			development gives try builder.selfBuildArgs(compiler, path: "{out}/{compilers.developmentName}", extra: ["{targetFlag}{job.target}", rebuildFlag.clone(), compilers.developmentProgramFlag.clone()], debugInfo: true)
 			program(path) gives try compilers.buildArgs(tree, compiler: compiler, path: "{out}/{programOutput}", args: [path.clone(), "{targetFlag}{job.target}", rebuildFlag.clone()])
 		end 'subject'
 	end 'argsFor'
@@ -179,7 +185,8 @@ type Stage
 		var small = Builds.create(0)
 		for job in jobs 'jobs'
 			match job.subject 'subject'
-				compiler then large.push(job.clone())
+				compiler or
+				development then large.push(job.clone())
 				program then small.push(job.clone())
 			end 'subject'
 		end 'jobs'

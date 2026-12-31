@@ -210,7 +210,7 @@ and a break that only it shows is fixed forward.
 Maxon's tests are of four kinds, all run by the gate:
 
 - **Tests of a part of the compiler** — `test 'name'` declarations in the `.maxtest` files beside its module, run with
-  `maxon test maxon-bin/<module>` (all of them by `maxon test maxon-bin` and
+  `maxon test maxon-bin/<module>`, a module below `dev/` by `maxon-dev test` (all of them by `maxon test maxon-bin` and
   `maxon-dev test maxon-bin --program=dev`).
 - **The corpus** under [`tests/`](tests/) — whole programs (`tests/run/`), diagnostics (`tests/errors/`, with
   one `// expect-error: CODE [at L:C] [containing text]` per reported error), programs that must only compile (`tests/check/`),
