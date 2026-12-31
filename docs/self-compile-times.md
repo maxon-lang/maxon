@@ -2397,6 +2397,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 05:47:35 | 0cc51243 | Compare back references directly under simple case folding | 544530 | 9573 | 9436 | 9267 | 24611392 | 2025.8 | 2116.0 | eric-pc x64-windows | busy machine | 5594 | 126164 | 2.6 | 3.5 | 1.3 | 32374 | — | 255798743283 (index 91.396543, 896833e1) |
 | 2026-12-31 05:53:46 | 9d37fb1d | A finding that nothing uses a thing stands only where every target that has it says so | 544662 | 14245 | 15684 | 9268 | 24623552 | 2024.1 | 2119.4 | eric-pc x64-windows | busy machine | 5536 | 126164 | 8.0 | 2.4 | 0.2 | 32283 | — | 256181368478 (index 91.404034, 896833e1) |
 | 2026-12-31 06:05:48 | 2f4e8dff | timerPush is held to the release store of its entry's place in arm order | 544676 | 9801 | 10507 | 9317 | 24623680 | 2025.8 | 2117.7 | eric-pc x64-windows | Lint +5.3% since 1a52e855 | 5407 | 126164 | 2.5 | 1.0 | 0.2 | 33120 | — | 256242002004 (index 91.181087, 896833e1) |
+| 2026-12-31 06:12:44 | eb50f6bc | Fold loop guards after rotation before counting trips | 544678 | 9880 | 10128 | 9611 | 24621888 | 2034.2 | 2126.9 | eric-pc x64-windows | Lint +3.4% since 1a52e855 | 5461 | 126164 | 2.1 | 0.9 | 1.4 | 32517 | — | 257045597276 (index 91.378060, 896833e1) |
 
 ## Accepted rises
 
@@ -3966,6 +3967,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 05:47:35 | 0cc51243 | eric-pc x64-windows | 6 | 50826492 | 11163.0 | 16140 | 1273.2 | 1.999 | 2.47 | 1.86 | — | 31405490 | 2.001 |
 | 2026-12-31 05:53:46 | 9d37fb1d | eric-pc x64-windows | 6 | 50826492 | 11163.0 | 16421 | 1226.8 | 1.999 | 2.28 | 1.86 | — | 31405490 | 2.001 |
 | 2026-12-31 06:05:48 | 2f4e8dff | eric-pc x64-windows | 6 | 50826492 | 11163.0 | 16437 | 1218.0 | 1.999 | 1.95 | 1.79 | — | 31405490 | 2.001 |
+| 2026-12-31 06:12:44 | eb50f6bc | eric-pc x64-windows | 6 | 51038047 | 12033.0 | 67687 | 1306.2 | 1.994 | 6.05 | 4.40 | — | 31405490 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
