@@ -3,29 +3,6 @@
 
 let tokensOutput = "maxon-bin/syntax/tokens_gen.maxon"
 
-// A table of the Maxon lexer is a string: Maxon has no array constants, and a string literal is in the executable's data,
-// so reading one allocates nothing. Each entry is tableDigits characters, the digits of the number in base tableBase, each
-// digit the character tableDigitZero plus its value.
-let tableBase = 32 as Count
-
-let tableDigits = 2 as Count
-
-let tableDigitZero = 48 as Count
-
-// tableLimit is the first number an entry cannot hold.
-let tableLimit = 1024 as Count
-
-// tableText is the entries as a table.
-function tableText(what String, entries Ids) returns String throws Problem
-	var b = ByteArray.create(0)
-	for e in entries 'entries'
-		if e >= tableLimit then throw Problem.tableEntry(what.clone(), entry: e)
-		b.push((tableDigitZero + e / tableBase) as Byte)
-		b.push((tableDigitZero + e mod tableBase) as Byte)
-	end 'entries'
-	return String.from(b)
-end 'tableText'
-
 // wordRuleTests are the tests of the token kinds that each word rule takes, which the parser's lookaheads ask.
 function wordRuleTests(m Model) returns String
 	var w = ""
@@ -54,55 +31,49 @@ function emitMaxonTokens(mutates m Model) returns String throws Problem
 		w = "{w}\t{maxonKind(k)}\n"
 	end 'kinds'
 	w = "{w}end 'TokenKind'\n"
-	w = "{w}\n// tokenKindAt is the token kind of a number, as a table holds it.\n"
-	w = "{w}function tokenKindAt(ordinal Count) returns TokenKind\n\treturn match ordinal 'kind'\n"
-	for (i, k) in all.enumerated() 'ordinals'
-		w = "{w}\t\t{i} gives TokenKind.{maxonKind(k)}\n"
-	end 'ordinals'
-	w = "{w}\t\tdefault panic(\"no token kind has this number\")\n\tend 'kind'\nend 'tokenKindAt'\n"
 	w = "{w}\n// tokenSetMember is the character of a kind a set of token kinds holds: a set has a character per token kind the\n"
 	w = "{w}// parser sees, in the order of their numbers.\nlet tokenSetMember = {kindSetMember} as Byte\n"
 	w = "{w}\nfunction inTokenSet(set String, kind TokenKind) returns bool\n"
 	w = "{w}\treturn kind.ordinal < set.byteLength() and set.byteAt(kind.ordinal) == tokenSetMember\nend 'inTokenSet'\n"
 	w = "{w}{wordRuleTests(m)}"
-	w = "{w}\nlet tableBase = {tableBase} as Count\n"
-	w = "{w}\nlet tableDigits = {tableDigits} as Count\n"
-	w = "{w}\nlet tableDigitZero = {tableDigitZero} as Count\n"
-	w = "{w}\n// tableEntry is the entry at index of a table of the lexer: its high digit, then its low one.\n"
-	w = "{w}function tableEntry(table String, index Count) returns Count\n"
-	w = "{w}\tlet at = try index * tableDigits otherwise panic(\"a DFA table index overflows\")\n"
-	w = "{w}\tlet high = try (table.byteAt(at) as Count) - tableDigitZero otherwise panic(\"a DFA table holds a byte that is no digit\")\n"
-	w = "{w}\tlet low = try (table.byteAt(try at + 1 otherwise panic(\"a DFA table index overflows\")) as Count) - tableDigitZero otherwise panic(\"a DFA table holds a byte that is no digit\")\n"
-	w = "{w}\treturn high * tableBase + low\nend 'tableEntry'\n"
 	let a = try buildDfa(m.g, keywords: m.keywords)
 	w = "{w}\n// The lexer's DFA, compiled from every token rule and keyword of {grammarName}. A state is a row of dfaNextTable, a\n"
-	w = "{w}// column per byte class; state 0 is dead, as no token goes on from it, and dfaStart is the start.\n"
+	w = "{w}// column per byte class; state 0 is dead, as no token goes on from it, and dfaStart is the start. Each table is a\n"
+	w = "{w}// constant in the executable's data, so no code runs to make one and a step loads one element of each.\n"
+	w = "{w}typealias DfaClass = int(0 upto {a.numClasses})\n\ntypealias DfaState = int(0 upto {a.next.count()})\n"
+	w = "{w}\ntypealias DfaClassTable = Array with DfaClass\n\ntypealias DfaNextTable = Array with DfaState\n"
+	w = "{w}\ntypealias DfaAcceptTable = Array with TokenKind\n"
 	w = "{w}\nlet dfaClasses = {a.numClasses} as Count\n"
 	w = "{w}\nlet dfaStart = 1 as Count\n"
+	let classes = a.classes.joined(separator: ", ")
 	w = "{w}\n// dfaClassTable is each byte's class: bytes in one class lead to the same state from every state.\n"
-	w = "{w}let dfaClassTable = \"{try tableText("byte classes", entries: a.classes)}\"\n"
+	w = "{w}let dfaClassTable = [{classes}] as DfaClassTable\n"
 	var next = Ids.create(0)
 	for row in a.next 'rows'
 		next.append(row.clone())
 	end 'rows'
+	let states = next.joined(separator: ", ")
 	w = "{w}\n// dfaNextTable is the state each state goes to on each byte class, or 0 when no token goes on.\n"
-	w = "{w}let dfaNextTable = \"{try tableText("transitions", entries: next)}\"\n"
-	var accept = Ids.create(0)
-	let none = all.count() - 1
+	w = "{w}let dfaNextTable = [{states}] as DfaNextTable\n"
+	var accept = StringArray.create(0)
 	for t in a.accept 'accept'
 		let i = try t.token() otherwise 'unaccepting'
-			accept.push(none)
+			accept.push("TokenKind.{maxonKind(noTokenConst)}")
 			continue 'accept'
 		end 'unaccepting'
 		let name = (try a.tokens.get(i) otherwise panic("grammargen: no token {i}")).name.clone()
-		accept.push((try all.findFirst(name) otherwise panic("grammargen: no token kind {name}")) as Count)
+		accept.push("TokenKind.{maxonKind(name)}")
 	end 'accept'
-	w = "{w}\n// dfaAcceptTable is the number of the token kind each state accepts.\n"
-	w = "{w}let dfaAcceptTable = \"{try tableText("accepted tokens", entries: accept)}\"\n"
-	w = "{w}\nfunction dfaClass(b Byte) returns Count\n\treturn tableEntry(dfaClassTable, index: b as Count)\nend 'dfaClass'\n"
-	w = "{w}\nfunction dfaNext(state Count, class Count) returns Count\n"
-	w = "{w}\treturn tableEntry(dfaNextTable, index: try state * dfaClasses + class otherwise panic(\"a DFA state overflows\"))\nend 'dfaNext'\n"
-	w = "{w}\nfunction dfaAccept(state Count) returns TokenKind\n\treturn tokenKindAt(tableEntry(dfaAcceptTable, index: state))\nend 'dfaAccept'\n"
+	let kinds = accept.joined(separator: ", ")
+	w = "{w}\n// dfaAcceptTable is the token kind each state accepts.\n"
+	w = "{w}let dfaAcceptTable = [{kinds}] as DfaAcceptTable\n"
+	w = "{w}\nfunction dfaClass(b Byte) returns DfaClass\n"
+	w = "{w}\treturn try dfaClassTable.get(b as Count) otherwise panic(\"a byte has no DFA class\")\nend 'dfaClass'\n"
+	w = "{w}\nfunction dfaNext(state Count, class DfaClass) returns Count\n"
+	w = "{w}\tlet at = try state * dfaClasses + (class as Count) otherwise panic(\"a DFA state overflows\")\n"
+	w = "{w}\treturn (try dfaNextTable.get(at) otherwise panic(\"the DFA has no such state\")) as Count\nend 'dfaNext'\n"
+	w = "{w}\nfunction dfaAccept(state Count) returns TokenKind\n"
+	w = "{w}\treturn try dfaAcceptTable.get(state) otherwise panic(\"the DFA has no such state\")\nend 'dfaAccept'\n"
 	w = "{w}\n// dfaIncomplete names the token that input stopping in a state leaves unfinished; empty where the input is an\n"
 	w = "{w}// unexpected character instead.\n"
 	w = "{w}function dfaIncomplete(state Count) returns String\n\treturn match state 'state'\n"
