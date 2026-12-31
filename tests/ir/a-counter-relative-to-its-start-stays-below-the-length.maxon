@@ -1,0 +1,62 @@
+// The reader exposes the check to the optimizer only after inlining.
+// expect-ir: offsets has no bounds
+// expect-ir: offsets has some elemat
+// expect-ir: throughLast has no bounds
+// expect-ir: throughLast has some elemat
+// expect-ir: otherArray has no bounds
+// expect-ir: otherArray has some elemat
+// expect-ir: otherStart has some bounds
+
+function item(xs Array with Count, i Count) returns Count
+	return try xs.get(i) otherwise panic("index")
+end 'item'
+
+function offsets(xs Array with Count, start Count) returns Count
+	var total = 0 as Count
+	for i in start upto xs.count() 'each'
+		total = total xor item(xs, i: i - start)
+	end 'each'
+	return total
+end 'offsets'
+
+function throughLast(xs Array with Count, start Count) returns Count
+	let last = try xs.count() - 1 otherwise return 0
+	var total = 0 as Count
+	for i in start to last 'each'
+		total = total xor item(xs, i: i - start)
+	end 'each'
+	return total
+end 'throughLast'
+
+// The loop is bounded by one array, and each read of the other by its own test.
+function otherArray(xs Array with Count, ys Array with Count, start Count) returns Count
+	var total = 0 as Count
+	for i in start upto xs.count() 'each'
+		if i < ys.count() 'within'
+			total = total xor item(ys, i: i - start)
+		end 'within'
+	end 'each'
+	return total
+end 'otherArray'
+
+function otherStart(xs Array with Count, start Count, base Count) returns Count
+	var total = 0 as Count
+	for i in start upto xs.count() 'each'
+		let j = try i - base otherwise base
+		total = total xor item(xs, i: j)
+	end 'each'
+	return total
+end 'otherStart'
+
+function main() returns ExitCode
+	var xs = Array.create(0) as Array with Count
+	xs.push(3)
+	xs.push(6)
+	xs.push(8)
+	var ys = Array.create(0) as Array with Count
+	ys.push(5)
+	ys.push(9)
+	print("{otherArray(xs, ys: ys, start: 1)} {otherArray(ys, ys: xs, start: 0)}\n")
+	print("{offsets(xs, start: 1)} {throughLast(xs, start: 1)} {otherStart(xs, start: 1, base: 0)}\n")
+	return 0
+end 'main'

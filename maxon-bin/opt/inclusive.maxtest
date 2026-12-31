@@ -15,7 +15,23 @@ function passCounter(mutates b ir.Builder, from ir.BlockID, head ir.BlockID, val
 	b.terminate(from, t: edge)
 end 'passCounter'
 
-function inclusiveRead(shape InclusiveLoop) returns ir.IrFunction
+function readAtOffset(mutates b ir.Builder, block ir.BlockID, counter ir.Reg, start ir.Reg, length ir.Reg)
+	let index = fitsBin(b, block: block, op: ir.BinOp.binSub, left: counter, right: start)
+	sumsBounds(b, block: block, index: index, length: length)
+end 'readAtOffset'
+
+// stepBelow goes round to head with next, and what else head takes, while next is below the length, and to exit otherwise.
+function stepBelow(mutates s FitStart, from ir.BlockID, next ir.Reg, head ir.BlockID, exit ir.BlockID, others ir.RegList = ir.RegList.create(0))
+	let done = fitsCmp(s.b, block: from, op: ir.CmpOp.cmpGe, left: next, right: s.length)
+	var args = ir.regs1(next)
+	for other in others 'others'
+		args.push(other)
+	end 'others'
+	let again = s.b.branchWith(done, ifTrue: exit, trueArgs: ir.RegList.create(0), ifFalse: head, falseArgs: args)
+	s.b.terminate(from, t: again)
+end 'stepBelow'
+
+function inclusiveRead(shape InclusiveLoop, relative bool = false) returns ir.IrFunction
 	var s = FitStart.start(shape.name)
 	let step = fitsKonst(s.b, block: s.entry, value: 2 if shape == InclusiveLoop.stepTwo else 1)
 	let margin = fitsKonst(s.b, block: s.entry, value: 0 if shape == InclusiveLoop.noMargin else 1)
@@ -41,7 +57,11 @@ function inclusiveRead(shape InclusiveLoop) returns ir.IrFunction
 		start = fitsKonst(s.b, block: first, value: 0)
 	end 'zero'
 	passCounter(s.b, from: first, head: head, value: start)
-	sumsBounds(s.b, block: head, index: i, length: s.length)
+	if relative 'offset'
+		readAtOffset(s.b, block: head, counter: i, start: s.index, length: s.length)
+	end 'offset' else 'whole'
+		sumsBounds(s.b, block: head, index: i, length: s.length)
+	end 'whole'
 	let counter = s.index if shape == InclusiveLoop.otherCounter else i
 	let limit = s.length if shape == InclusiveLoop.otherTop else top
 	fitsBranch(s.b, block: head, op: ir.CmpOp.cmpEq, left: counter, right: limit, ifTrue: exit, ifFalse: advance)
@@ -60,3 +80,106 @@ test 'a runtime inclusive top proves the read only when every entry and the unit
 		expectOps(f, op: ir.Opcode.opBounds, count: 0 if proven else 1, label: shape.name)
 	end 'cases'
 end 'a runtime inclusive top proves the read only when every entry and the unit step respect the last index'
+
+enum RelativeLoop
+	guardedStart
+	belowStart
+	wrappingStep
+	decreasing
+	reversedDifference
+	otherLength
+end 'RelativeLoop'
+
+function relativeRead(shape RelativeLoop) returns ir.IrFunction
+	var s = FitStart.start(shape.name)
+	let first = s.b.newBlock()
+	let head = s.b.newBlock()
+	let exit = s.b.newBlock()
+	let i = s.b.blockParam(head, kind: ir.IrKind.kindScalar)
+	let start = fitsKonst(s.b, block: s.entry, value: 0) if shape == RelativeLoop.belowStart else s.index
+	fitsBranch(s.b, block: s.entry, op: ir.CmpOp.cmpGe, left: start, right: s.length, ifTrue: exit, ifFalse: first)
+	passCounter(s.b, from: first, head: head, value: start)
+	let reversed = shape == RelativeLoop.reversedDifference
+	readAtOffset(s.b, block: head, counter: s.index if reversed else i, start: i if reversed else s.index, length: s.index if shape == RelativeLoop.otherLength else s.length)
+	// With length at the word maximum, adding two to the last even index can pass the upper test again at zero.
+	let step = fitsKonst(s.b, block: head, value: 2 if shape == RelativeLoop.wrappingStep else 1)
+	let op = ir.BinOp.binSub if shape == RelativeLoop.decreasing else ir.BinOp.binAdd
+	let next = fitsBin(s.b, block: head, op: op, left: i, right: step)
+	stepBelow(s, from: head, next: next, head: head, exit: exit)
+	s.b.terminate(exit, t: ir.newRet(s.index))
+	var f = s.b.finish()
+	_ = eliminated(f)
+	return f
+end 'relativeRead'
+
+test 'a counter minus its start is below the length only while the counter stays between its bounds'
+	for shape in RelativeLoop.allCases 'strict'
+		let f = relativeRead(shape)
+		expectOps(f, op: ir.Opcode.opBounds, count: 0 if shape == RelativeLoop.guardedStart else 1, label: shape.name)
+	end 'strict'
+	for shape in [InclusiveLoop.fromGuardedStart, InclusiveLoop.extraEntry, InclusiveLoop.fromUncheckedStart, InclusiveLoop.fromZero] 'inclusive'
+		let f = inclusiveRead(shape, relative: true)
+		expectOps(f, op: ir.Opcode.opBounds, count: 0 if shape == InclusiveLoop.fromGuardedStart else 1, label: shape.name)
+	end 'inclusive'
+end 'a counter minus its start is below the length only while the counter stays between its bounds'
+
+enum NestedLoop
+	startOfOuterLoop
+	advancedInside
+	changingStart
+	pastItsTest
+end 'NestedLoop'
+
+// nestedRead reads at i - start in a loop from start, which is the counter of the loop around it.
+function nestedRead(shape NestedLoop) returns ir.IrFunction
+	var s = FitStart.start(shape.name)
+	let outer = s.b.newBlock()
+	let first = s.b.newBlock()
+	let head = s.b.newBlock()
+	let last = s.b.newBlock()
+	let after = s.b.newBlock()
+	let past = s.b.newBlock()
+	let start = s.b.blockParam(outer, kind: ir.IrKind.kindScalar)
+	let i = s.b.blockParam(head, kind: ir.IrKind.kindScalar)
+	let changes = shape == NestedLoop.changingStart
+	let base = s.b.blockParam(head, kind: ir.IrKind.kindScalar) if changes else start
+	let one = fitsKonst(s.b, block: s.entry, value: 1)
+	passCounter(s.b, from: s.entry, head: outer, value: s.index)
+	fitsBranch(s.b, block: outer, op: ir.CmpOp.cmpGe, left: start, right: s.length, ifTrue: past, ifFalse: first)
+	let enter = s.b.jumpWith(head, args: ir.regs2(start, b: start) if changes else ir.regs1(start))
+	s.b.terminate(first, t: enter)
+	if shape == NestedLoop.pastItsTest 'enters'
+		passCounter(s.b, from: past, head: head, value: start)
+	end 'enters' else 'leaves'
+		s.b.terminate(past, t: ir.newRet(start))
+	end 'leaves'
+	readAtOffset(s.b, block: head, counter: i, start: base, length: s.length)
+	var counter = i
+	if shape == NestedLoop.advancedInside 'inside'
+		// The inner loop has no upper test, so its counter may wrap to below start before the outer test passes it.
+		let inner = s.b.newBlock()
+		let k = s.b.blockParam(inner, kind: ir.IrKind.kindScalar)
+		passCounter(s.b, from: head, head: inner, value: i)
+		let more = fitsBin(s.b, block: inner, op: ir.BinOp.binAdd, left: k, right: one)
+		let again = fitsCmp(s.b, block: inner, op: ir.CmpOp.cmpNe, left: more, right: s.index)
+		let turn = s.b.branchWith(again, ifTrue: inner, trueArgs: ir.regs1(more), ifFalse: last, falseArgs: ir.RegList.create(0))
+		s.b.terminate(inner, t: turn)
+		counter = k
+	end 'inside' else 'direct'
+		s.b.terminate(head, t: ir.newJump(last))
+	end 'direct'
+	let next = fitsBin(s.b, block: last, op: ir.BinOp.binAdd, left: counter, right: one)
+	stepBelow(s, from: last, next: next, head: head, exit: after, others: ir.regs1(s.length) if changes else ir.RegList.create(0))
+	let following = fitsBin(s.b, block: after, op: ir.BinOp.binAdd, left: start, right: one)
+	passCounter(s.b, from: after, head: outer, value: following)
+	var f = s.b.finish()
+	_ = eliminated(f)
+	return f
+end 'nestedRead'
+
+test 'a counter minus the start of a nested loop is below the length only where every way in and round keeps that start'
+	for shape in NestedLoop.allCases 'cases'
+		let f = nestedRead(shape)
+		expectOps(f, op: ir.Opcode.opBounds, count: 0 if shape == NestedLoop.startOfOuterLoop else 1, label: shape.name)
+	end 'cases'
+end 'a counter minus the start of a nested loop is below the length only where every way in and round keeps that start'

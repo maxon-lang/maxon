@@ -21,6 +21,11 @@ starts strictly below the limit, even when the limit is the largest unsigned wor
 result of a successful subtraction of a positive constant from the length, the counter stays below
 the length on every iteration, including the last.
 
+For an unsigned counter `i` that starts at `start` and advances by one without wrapping,
+`start <= i` holds on every iteration. When `i` is below the array length, `i - start` is also
+below it. The proof requires the same initial value on every entry and checks the step on
+every edge back to the loop header.
+
 ### The shape it exists for
 
 The array length is one value that the loop reads once, and every access's bound is a compare against it. `for i in 0 upto a.count()`

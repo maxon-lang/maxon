@@ -825,7 +825,7 @@ export type Cse
 		end 'params'
 	end 'learnParams'
 
-	function paramLimit(f ir.IrFunction, s Count, j Count, inclusive bool, analysis Analysis) returns ir.Reg throws Miss
+	function paramLimit(f ir.IrFunction, s Count, j Count, inclusive bool, analysis Analysis, start ir.Reg = ir.noReg) returns ir.Reg throws Miss
 		let b = analysis.flow.segBlockAt(s)
 		var limit = ir.noReg
 		for e in analysis.flow.graph.pred.rowStart(s) upto analysis.flow.graph.pred.rowEnd(s) 'edges'
@@ -834,16 +834,21 @@ export type Cse
 			if analysis.flow.endsInFailure(p) then throw Miss.notFound
 			let from = analysis.flow.segBlockAt(p)
 			let arg = try edgeArg(f, from: from, to: b, j: j)
-			let back = inclusive and analysis.flow.graph.dominates(s, b: p)
+			let back = (inclusive or start != ir.noReg) and analysis.flow.graph.dominates(s, b: p)
+			if start != ir.noReg and not back and not self.sameOperand(self.canon(arg), b: start) 'otherStart'
+				throw Miss.notFound
+			end 'otherStart'
 			if inclusive and not back and self.isZero(arg) then continue 'edges'
 			let (cond, holds) = try self.edgeGuard(f, from: from, to: b, analysis: analysis)
-			var n as ir.Reg
 			if back 'step'
-				// If i <= top, the unequal edge has i < top. Even at the word maximum, i + 1 cannot wrap.
+				// Both a strict limit and inequality with an inclusive top leave room for one step.
 				let (base, by, unsigned, _) = try self.sumDefining(f, r: arg, analysis: analysis)
 				if not unsigned or by != 1 or base != f.blockParam(b, i: j) then throw Miss.notFound
-				n = try self.differentFrom(f, cond: cond, holds: holds, value: base, analysis: analysis)
-			end 'step' else 'entry'
+			end 'step'
+			var n as ir.Reg
+			if back and inclusive 'unequal'
+				n = try self.differentFrom(f, cond: cond, holds: holds, value: f.blockParam(b, i: j), analysis: analysis)
+			end 'unequal' else 'entry'
 				n = try self.boundAt(f, cond: cond, holds: holds, index: arg, strict: not inclusive, analysis: analysis)
 			end 'entry'
 			let high = self.canon(n)
@@ -943,17 +948,36 @@ export type Cse
 	end 'canon'
 
 	// provenBelow is whether the path to the segment being walked proved index below length.
-	// An index that is a sum of a proven one and a constant below the proven slack is proven too, and a constant index is
-	// below a length that the path says is above it.
 	function provenBelow(f ir.IrFunction, index ir.Reg, length ir.Reg, analysis Analysis) returns bool
 		let named = self.canon(index)
 		if let fixed = try self.constantCount(named) 'fixed'
 			if fixed < self.leastKnown(length) then return true
 		end 'fixed'
 		if self.provenBy(named, length: length, past: 0) then return true
-		let (base, by, unsigned, _) = try self.sumDefining(f, r: named, analysis: analysis) otherwise return false
-		return unsigned and by >= 0 and self.provenBy(base, length: length, past: ir.bitsOfWord(by))
+		let x = try self.definedBy(f, r: named, op: ir.Opcode.opBin, analysis: analysis) otherwise return false
+		if not ir.binUnsigned(x) then return false
+		if ir.binOp(x) == ir.BinOp.binSub 'difference'
+			return self.offsetBelow(f, counter: self.canon(ir.binLeft(x)), start: self.canon(ir.binRight(x)), length: self.canon(length), analysis: analysis)
+		end 'difference'
+		let (base, by) = try self.sumOf(f, x: x, analysis: analysis) otherwise return false
+		return by >= 0 and self.provenBy(base, length: length, past: ir.bitsOfWord(by))
 	end 'provenBelow'
+
+	// offsetBelow is whether counter - start is below length: counter is, and it never went below start. A bound local to the
+	// read cannot rule out a wrap on an earlier turn, which any limit held on every edge into the header does.
+	function offsetBelow(f ir.IrFunction, counter ir.Reg, start ir.Reg, length ir.Reg, analysis Analysis) returns bool
+		let at = ir.regIndex(counter)
+		if not self.provenBy(counter, length: length, past: 0) or not analysis.flow.defs.definedAt(at) then return false
+		let s = analysis.flow.defs.segAt(at)
+		if s == 0 then return false
+		let b = analysis.flow.segBlockAt(s)
+		for j in 0 upto f.blockAt(b).paramCount 'params'
+			if f.blockParam(b, i: j) != counter then continue 'params'
+			_ = try self.paramLimit(f, s: s, j: j, inclusive: false, analysis: analysis, start: start) otherwise try self.paramLimit(f, s: s, j: j, inclusive: true, analysis: analysis, start: start) otherwise return false
+			return true
+		end 'params'
+		return false
+	end 'offsetBelow'
 
 	// provenBy is whether the path proved index below length with a slack of more than past, so that index + past is below
 	// it too.
