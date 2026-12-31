@@ -811,6 +811,50 @@ test 'a part that was written in some of its bytes is no value, and a copy of it
 	end 'holders'
 end 'a part that was written in some of its bytes is no value, and a copy of it whole is none'
 
+// Tearing writes the option of its first holder, of a second one like it, in only some of its bytes.
+typealias Tearing = function(mutates Laid, ir.Reg, ir.Reg)
+
+// expectTorn requires that main, which writes the option of a in only some of its bytes, is refused where it reads the option, and, where it reads
+// nothing of it, as it ends.
+function expectTorn(label String, tear Tearing)
+	for typed in [true, false] 'holders'
+		for reads in [true, false] 'reads'
+			var t = Laid.start()
+			// Two options of one case, 255 and 7, whose first bytes are the same.
+			let (a, cut) = firstCut(t, typed: typed)
+			let b = cut.lay(t, typed: typed, first: 20, word: 7 * 256)
+			tear(t, a, b)
+			if reads then t.write(a, offset: cut.optionAt(), bytes: cut.held as Count)
+			let out = t.out()
+			let kind = "use of a moved value" if reads else "mistyped place"
+			let says = "of which only some bytes were written again" if reads else "written in only some of its bytes"
+			expectViolation("{label}, in boxes: {typed}, read: {reads}", out: out, kind: kind, fragments: ast.StringList from ["at byte 3", says])
+		end 'reads'
+	end 'holders'
+end 'expectTorn'
+
+function swapWithoutLast(mutates t Laid, a ir.Reg, b ir.Reg)
+	swapRaw(t, a: a, b: b, bytes: 5, past: 4)
+end 'swapWithoutLast'
+
+function clearOfFirst(mutates t Laid, a ir.Reg, _ ir.Reg)
+	let zero = t.b.konst(0)
+	t.put(a, offset: 0, v: zero, place: ir.rawScalar(4))
+end 'clearOfFirst'
+
+// copyOfLast gives a the last byte of the option of b, whose payload is a's own.
+function copyOfLast(mutates t Laid, a ir.Reg, b ir.Reg)
+	t.store(b, offset: 3, n: byteMost, bytes: 2)
+	let last = t.take(b, offset: 4, place: ir.rawScalar(1))
+	t.put(a, offset: 4, v: last, place: ir.rawScalar(1))
+end 'copyOfLast'
+
+test 'a move that leaves out a piece is seen, also where the piece that it writes has the bytes that were there'
+	expectTorn("a swap without its last piece", tear: swapWithoutLast)
+	expectTorn("a clear of the first piece alone", tear: clearOfFirst)
+	expectTorn("a copy of the last piece alone, of the same payload", tear: copyOfLast)
+end 'a move that leaves out a piece is seen, also where the piece that it writes has the bytes that were there'
+
 test 'the bytes of a part go to the same bytes of such a part and to no other'
 	var other = Laid.start()
 	let (from, _) = firstCut(other, typed: true)

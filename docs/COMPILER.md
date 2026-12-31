@@ -8842,7 +8842,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   that nothing wrote it. Its write gives each byte to the same byte of a part of the same bytes and extension, or, in a box of no type, says what lies there; a
   byte that meets another part, another byte of one or a padding is a mistyped place, and so is an instruction that takes the register for a number. A part that was
   written in only some of its bytes is torn (`Torn`): it is no value until each of its bytes was written, from the first on, so a read of it is refused as one of a part that nothing
-  wrote, but the bytes that are still the old value's may be moved away, as the second half of a swap does. A
+  wrote, but the bytes that are still the old value's may be moved away, as the second half of a swap does. It is torn also where the
+  bytes written are those that were there, so that a move that leaves out a piece is seen whatever the values are, and the function that tore a part may not end before the part is whole. A
   reference and a String's word are copied alone, in a register of their own.
   The entries of the runtime for elements of given bytes (`rt.array.insertSized` and the others) hold an array to the bytes that the first
   such entry gave, or that its type has, and the word that each puts in to what those bytes hold; `rt.recs.open` and `rt.recs.fill`, which
