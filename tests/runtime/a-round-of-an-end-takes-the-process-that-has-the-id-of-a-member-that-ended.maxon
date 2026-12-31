@@ -1,0 +1,136 @@
+// The system gives the id of a process that was waited for to another, so an end that is still under way may meet the id of a member that it
+// has ended on a process of the tree that started since. The end takes that process as any other (foundHolds), looks for no children below
+// the member that ended, and finds a process ended that has the id of one that it had found ended before (endedNoted). An open that finds
+// another process than the listing named has the end list again. The end that follows ends the tree, and has the program track its descendants
+// from its start on each system (descendantsTrackedAlways).
+//
+// No test can have the system give an id again, so the test gives the round of an end the list that such an end has: the record of a process
+// that has ended, with the id that is another's by now.
+// with: runtime/members
+// with: runtime/ends
+// unsupported-targets: x64-windows, wasm32-wasi
+//> an end of another tree finds nothing below the id: true
+//> the round takes the process that has the id: true
+//> the round after it finds nothing more: true
+//> a process that ended is found anew by another start: true, and where its start was not read: true
+//> an open that finds another process than the listed one takes none and lists again: true
+//> an end of what is left is complete: true
+
+let parentMode = "parent"
+
+let parentLine = "parent"
+
+let childLine = "child"
+
+#if os(Linux) or os(macOS)
+	function main() returns ExitCode
+		if servedAsMember() then return 0
+		if streq(ownArgument(1), right: parentMode) then return parent(ownArgument(2))
+		let rendezvous = rendezvousOpen()
+		let tracking = trackingToEnd()
+		_ = spawnMember("gone", rendezvous: rendezvous)
+		let gone = heldMember(rendezvous, line: "gone", step: "the member that ends")
+		let ended = openedAsMember(memberPid(gone))
+		let endedElsewhere = openedAsMember(memberPid(gone))
+		memberLetEnd(gone)
+		osProcessClose(selfStarted(parentMode, second: portOfRendezvous(rendezvous), third: "", flags: spawnFlagDetach))
+		let one = memberMet(rendezvous, step: "a process of the tree")
+		let other = memberMet(rendezvous, step: "the other process of the tree")
+		let pid = memberPid(memberThatSaid(parentLine, one: one, other: other))
+		__Raw.storeWord(ended, offset: openPidOffset, value: pid)
+		__Raw.storeWord(endedElsewhere, offset: openPidOffset, value: pid)
+		_ = spawnMember("root", rendezvous: rendezvous)
+		let root = heldMember(rendezvous, line: "root", step: "the root of another tree")
+		outside(endedElsewhere, root: memberPid(root))
+		rounds(tracking, ended: ended, pid: pid)
+		opens(tracking, pid: pid)
+		let ending = endBegun(0)
+		endReturned(ending)
+		print("an end of what is left is complete: {completeOrSaid(ending)}\n")
+		endDropped(ending)
+		memberLetGo(root)
+		memberLetGo(one)
+		memberLetGo(other)
+		rendezvousClose(rendezvous)
+		return 0
+	end 'main'
+
+	// parent starts a child that no run holds and is held.
+	function parent(port String) returns ExitCode
+		osProcessClose(selfStarted(awaitVerb, second: port, third: childLine, flags: spawnFlagDetach))
+		heldByTest(port, line: parentLine)
+		return 0
+	end 'parent'
+
+	function openedAsMember(pid Count) returns Count
+		var answer = 0 as Count
+		let record = memberOpen(pid, answerAddress: __Raw.addressOf(answer))
+		if record == noMember then panic("the process {pid} did not open: {answer}")
+		return record
+	end 'openedAsMember'
+
+	// outside makes two rounds of the end of another tree than the one that the process with the id is of, whose child is none of its business.
+	function outside(ended Count, root Count)
+		let record = openedAsMember(root)
+		let walk = endWalk(root, deadline: treeEndDeadline())
+		let list = foundAdded(foundNew(root, record: record), member: ended, role: roleEnded, name: 0, nameLength: 0)
+		let (first, _) = roundOf(trackOff, walk: walk, list: list)
+		let (found, again) = roundOf(trackOff, walk: walk, list: first)
+		print("an end of another tree finds nothing below the id: {foundCount(found) == 2 and not again}\n")
+		walkRelease(walk)
+		foundRelease(found)
+		memberRelease(record)
+	end 'outside'
+
+	// roundOf makes a round of an end, and is its list and whether the round found something that a further one has to look for.
+	function roundOf(tracking Count, walk Count, list Count) returns (Count, bool)
+		let before = foundCount(list)
+		var unlisted = 0 as Count
+		var moved = 0 as Count
+		let found = endRound(tracking, walk: walk, found: list, leavers: false, greenThread: true, unlistedAddress: __Raw.addressOf(unlisted), movedAddress: __Raw.addressOf(moved))
+		if unlisted != 0 then panic("the round listed no processes")
+		return (found, foundCount(found) != before or moved != 0)
+	end 'roundOf'
+
+	// rounds makes two rounds of an end whose list holds the member that ended, the second as an end makes it after a first that took a process.
+	function rounds(tracking Count, ended Count, pid Count)
+		let own = openedAsMember(osProcessId())
+		let walk = endWalk(osProcessId(), deadline: treeEndDeadline())
+		let (first, _) = roundOf(tracking, walk: walk, list: foundAdded(foundNew(osProcessId(), record: own), member: ended, role: roleEnded, name: 0, nameLength: 0))
+		print("the round takes the process that has the id: {runsIn(first, pid: pid)}\n")
+		let (found, more) = roundOf(tracking, walk: walk, list: first)
+		print("the round after it finds nothing more: {not more}\n")
+		let identity = hostMemberIdentity(ended)
+		_ = endedNoted(walk, pid: pid, identity: identity)
+		let again = endedNoted(walk, pid: pid, identity: identity)
+		let another = endedNoted(walk, pid: pid, identity: __Raw.wrappingAdd(identity, right: 1))
+		print("a process that ended is found anew by another start: {another and not again}, and where its start was not read: {endedNoted(walk, pid: pid, identity: unreadIdentity)}\n")
+		walkRelease(walk)
+		foundRelease(found)
+		memberRelease(own)
+	end 'rounds'
+
+	// runsIn is whether a member of the list is the process that runs with an id.
+	function runsIn(found Count, pid Count) returns bool
+		for i in 0 upto foundCount(found) 'entries'
+			if foundPid(found, index: i) == pid and not hostEnded(foundRecord(found, index: i)) then return true
+		end 'entries'
+		return false
+	end 'runsIn'
+
+	// opens takes a listed process into an end's list whose id is another process's by the open.
+	function opens(tracking Count, pid Count)
+		let own = openedAsMember(osProcessId())
+		let now = openedAsMember(pid)
+		let start = wordAt(now, offset: openStartOffset)
+		memberRelease(now)
+		let walk = endWalk(osProcessId(), deadline: treeEndDeadline())
+		var unlisted = 0 as Count
+		var moved = 0 as Count
+		let list = adoptChild(tracking, list: foundNew(osProcessId(), record: own), walk: walk, pid: pid, start: __Raw.wrappingSub(start, right: 1), parent: own, orphans: false, name: 0, nameLength: 0, greenThread: true, unlistedAddress: __Raw.addressOf(unlisted), movedAddress: __Raw.addressOf(moved))
+		print("an open that finds another process than the listed one takes none and lists again: {foundCount(list) == 1 and moved != 0}\n")
+		walkRelease(walk)
+		foundRelease(list)
+		memberRelease(own)
+	end 'opens'
+#endif
