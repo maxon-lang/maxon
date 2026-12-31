@@ -29,6 +29,8 @@ typealias MaybeLevel = Maybe with Level
 
 typealias Fars = Array with MaybeFar
 
+typealias Depth = int(0 to 100)
+
 type Held
 	export var signed as MaybeSigned
 	export var zero as MaybeZero
@@ -58,11 +60,58 @@ function shown(filled Held, hollow Held, fars Fars)
 	end 'far'
 end 'shown'
 
+// signedSet calls itself, so no caller has a copy of it.
+function signedSet(mutates place Signed32, depth Depth)
+	if depth > 0 'deeper'
+		signedSet(place, depth: depth - 1)
+		return
+	end 'deeper'
+	place = -7
+	print("signed\n") // stop
+end 'signedSet'
+
+function anyPut(mutates place FullRangeFloat32)
+	place = 1.25
+	print("any\n") // stop
+end 'anyPut'
+
+// A function with a lazy parameter is copied to its call, so that the variable whose payload it lends is in no memory.
+function signedLent(mutates held MaybeSigned, lazy note String)
+	match held 'held'
+		some(mutates x) then signedSet(x, depth: 1)
+		none then print(note)
+	end 'held'
+end 'signedLent'
+
+function anyLent(mutates held MaybeAny)
+	match held 'held'
+		some(mutates x) then anyPut(x)
+		none then print("none\n")
+	end 'held'
+end 'anyLent'
+
+function variablesLent(seed Signed32)
+	var signed = MaybeSigned.some(seed)
+	var any = MaybeAny.some(-2.5)
+	signedLent(signed, note: "none\n")
+	anyLent(any)
+	print("lent\n") // stop
+	match signed 'signed'
+		some(value) then print("{value} ")
+		none then print("none ")
+	end 'signed'
+	match any 'any'
+		some(value) then print("{value}\n")
+		none then print("none\n")
+	end 'any'
+end 'variablesLent'
+
 function main() returns ExitCode
 	var fars = Fars.create(0)
 	fars.push(MaybeFar.some(3000000000))
 	fars.push(MaybeFar.none)
 	shown(Held.full(), hollow: Held.bare(), fars: fars)
+	variablesLent(1)
 	return 0
 end 'main'
 
@@ -70,3 +119,14 @@ end 'main'
 //= filled={…} signed=some some=-1 zero=some some=-2147483648 past=some some=2147483648 far=some some=4294967295 level=some some=0.5 any=some some=-2.5
 //= hollow={…} signed=none zero=none past=none far=none level=none any=none
 //= fars=[2] [0]=some some=3000000000 [1]=none
+//: frame 2;print held;print x;frame 3;print signed;print any
+//= held=some some=-7
+//= x=-7
+//= signed=some some=-7
+//= any=some some=-2.5
+//: print place;frame 2;print signed
+//= place=1.25
+//= signed=some some=-7
+//: print signed;print any
+//= signed=some some=-7
+//= any=some some=1.25

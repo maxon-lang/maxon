@@ -116,6 +116,72 @@ test 'a parameter by reference that has one slot s address on every way names th
 	if names.get(slot) != variable then panic("the slot is entry {names.get(slot)}'s, not the variable's {variable}")
 end 'a parameter by reference that has one slot s address on every way names the slot after its variable'
 
+// heldWordAt holds a word of bits, piece bytes past the address in r, over the code of the entry block of f from instruction 1 up to 4: a call
+// that starts at 2 has it, and gives back what is in register 0. It is the entry of the word.
+function heldWordAt(mutates f IrFunction, r Reg, piece Count, bits AccessCode) returns Count
+	let (place, word) = heldEntries(f, offset: piece, bits: bits)
+	holdIn(f, binding: place, r: r, block: 0, offset: 1)
+	f.debug.push(DebugEntry.valueEnd(word, block: 0, offset: 1))
+	f.debug.push(DebugEntry.lent(word, word: 0, block: 0, offset: 2))
+	holdIn(f, binding: word, r: regOf(0), block: 0, offset: 3)
+	f.debug.push(DebugEntry.release(word, block: 0, offset: 4))
+	f.debug.push(DebugEntry.release(place, block: 0, offset: 4))
+	return word
+end 'heldWordAt'
+
+// saidOf is what the entries of f say of binding, in the order of the list.
+function saidOf(f IrFunction, binding Count) returns String
+	var text = ""
+	for entry in f.debug 'entries'
+		if entry.binding != binding or not entry.anchored() or entry.block == noAnchor then continue 'entries'
+		let said = match entry.kind 'kind'
+			debugValue gives "slot" if entry.reg == noReg else "%{entry.reg}"
+			debugLent gives "payload lent" if entry.isPayload else "lent"
+			debugEnd gives "released" if entry.released else "end"
+			debugSite or
+			debugLocal or
+			debugStatement or
+			debugHeldElsewhere or
+			debugHeld gives panic("an entry of a binding that says nothing of its value")
+		end 'kind'
+		text = "{text}{said}@{entry.offset};"
+	end 'entries'
+	return text
+end 'saidOf'
+
+test 'a held word whose place becomes a slot is the word, or the payload, of the variables in the slot'
+	let whole = 0 as Count
+	let beside = 1 as Count
+	var f = constantsFunction([5])
+	for _ in f.instrs 'spans'
+		f.spans.push(noSpan)
+	end 'spans'
+	_ = f.newSlot(IrKind.kindScalar)
+	_ = f.newSlot(IrKind.kindScalar)
+	let variable = declaredLocal(f, name: "variable", slot: whole)
+	let union_ = declaredLocal(f, name: "union", slot: beside)
+	var copied = f.debugAt(variable).clone()
+	copied.body = 1
+	let elsewhere = f.debug.count()
+	f.debug.push(copied)
+	f.debug.push(DebugEntry.site(3 as ast.FuncID, call: noSpan))
+	let word = heldWordAt(f, r: regOf(1), piece: 0, bits: wholeSlot)
+	let payload = heldWordAt(f, r: regOf(2), piece: 4, bits: movedAs(4, signed: true))
+	let inMemory = heldWordAt(f, r: regOf(3), piece: 0, bits: wholeSlot)
+	let either = heldWordAt(f, r: regOf(1), piece: 0, bits: wholeSlot)
+	holdIn(f, binding: f.debugAt(either).binding, r: regOf(2), block: 0, offset: 2)
+	let slotOf = function(r Reg, _ Count) gives notInSlot if r == regOf(3) else (whole if r == regOf(1) else beside)
+	nameSlots(f, ends: true, slotOf: slotOf)
+	table.assertEqStr(saidOf(f, binding: variable), expected: "end@1;lent@2;%0@3;slot@4;", label: "what is said of the variable whose word is held")
+	table.assertEqStr(saidOf(f, binding: union_), expected: "end@1;payload lent@2;end@3;slot@4;", label: "what is said of the union whose payload is held")
+	table.assertEqStr(saidOf(f, binding: elsewhere), expected: "", label: "what is said of a variable in the slot whose body is not around the call")
+	for gone in [word, payload] 'gone'
+		table.assertEqStr("{saidOf(f, binding: gone)}{saidOf(f, binding: f.debugAt(gone).binding)}", expected: "", label: "what is said of a held word that is a variable's")
+	end 'gone'
+	table.assertEqStr(saidOf(f, binding: f.debugAt(inMemory).binding), expected: "%3@1;released@4;", label: "what is said of a place in memory")
+	table.assertEqStr(saidOf(f, binding: f.debugAt(either).binding), expected: "end@1;released@4;end@2;", label: "what is said of a place that is one of two slots")
+end 'a held word whose place becomes a slot is the word, or the payload, of the variables in the slot'
+
 // GivenFunction is a function being built whose first block, entry, loads its parameter, given.
 type GivenFunction
 	export var p as ast.Project

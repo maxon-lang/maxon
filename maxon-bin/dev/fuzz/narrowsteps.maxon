@@ -16,6 +16,9 @@ let narrowSeveral = 3 as Count
 
 let narrowNumberArrays = 3 as Count
 
+// narrowOptionals is how many variables of a program hold a union of a number and an empty case.
+let narrowOptionals = 3 as Count
+
 // narrowConstantSteps is how many steps a constant array of one width takes, the first of which writes the clone in place.
 let narrowConstantSteps = 2 as Count
 
@@ -85,6 +88,7 @@ enum NarrowHolder
 	constant
 	table
 	payload
+	optional
 
 	function isArray() returns bool
 		return match self 'holder'
@@ -95,7 +99,8 @@ enum NarrowHolder
 			single or
 			tupled or
 			constant or
-			payload gives false
+			payload or
+			optional gives false
 		end 'holder'
 	end 'isArray'
 end 'NarrowHolder'
@@ -168,7 +173,7 @@ enum NarrowWay
 			started or
 			matched gives true
 			cast gives not (holder.isArray() and element.isScalar())
-			replaced gives not element.isScalar() or holder == NarrowHolder.payload
+			replaced gives element.holdsRecord() or holder == NarrowHolder.payload
 			copied gives holder != NarrowHolder.payload
 			walked or
 			swept gives holder.isArray()
@@ -456,6 +461,7 @@ type NarrowGen
 		var leaves = NarrowLeaves.create(0)
 		match element 'element'
 			scalar(kind) then leaves.push(NarrowLeaf.make("", part: NarrowPart.number(kind)))
+			maybe(kind) then leaves.push(NarrowLeaf.make("", part: NarrowPart.maybe(kind)))
 			record(shape) then self.leavesInto(shape, prefix: "", leaves: leaves)
 			tuple(first, shape, last) then self.tupleLeaves(first, shape: shape, last: last, leaves: leaves)
 		end 'element'
@@ -529,7 +535,7 @@ type NarrowGen
 			text(value) gives quoted(value)
 			items(values) gives "[{self.itemsText(part.scalarType(), values: values, between: ", ")}] {kwAs} {self.arrayOfType(part.scalarType())}"
 			absent gives "{self.maybeName(part.scalarType())}.none"
-			present(value) gives "{self.maybeName(part.scalarType())}.some({value})"
+			present(value) gives "{self.maybeName(part.scalarType())}.some({part.scalarType().written(value)})"
 		end 'held'
 	end 'written'
 
@@ -548,7 +554,7 @@ type NarrowGen
 			text(value) gives value.clone()
 			items(values) gives self.itemsText(part.scalarType(), values: values, between: ".")
 			absent gives "none"
-			present(value) gives "some {value}"
+			present(value) gives "some {part.scalarType().written(value)}"
 		end 'held'
 	end 'shownHeld'
 
@@ -589,6 +595,7 @@ type NarrowGen
 	function literalOf(mutates self, element NarrowElement, row NarrowHelds) returns String
 		return match element 'element'
 			scalar(kind) gives kind.written(narrowHeldAt(row, at: 0).value())
+			maybe(kind) gives self.written(NarrowPart.maybe(kind), held: narrowHeldAt(row, at: 0))
 			record(shape) gives self.wholeLiteral(shape, row: row, from: 0)
 			tuple(first, shape, last) gives self.tupleLiteral(first, shape: shape, last: last, row: row)
 		end 'element'
@@ -644,6 +651,7 @@ type NarrowGen
 	function shownExpr(mutates self, element NarrowElement, name String) returns String
 		return match element 'element'
 			scalar(_) gives name.clone()
+			maybe(kind) gives "narrowMaybeShown_{kind.name}({name})"
 			record(_) gives "{name}.shown()"
 			tuple(first, shape, last) gives "{self.tupleShown(first, shape: shape, last: last)}({name})"
 		end 'element'
@@ -668,6 +676,7 @@ type NarrowGen
 	function rowsOf(mutates self, element NarrowElement) returns String
 		return match element 'element'
 			scalar(kind) gives self.arrayOfType(kind)
+			maybe(kind) gives self.arrayOf("maybe_{kind.name}", of: self.maybeName(kind))
 			record(shape) gives self.arrayOf(shape.typeName(), of: shape.typeName())
 			tuple(first, shape, last) gives self.arrayOf(self.tupleName(first, shape: shape, last: last), of: self.tupleName(first, shape: shape, last: last))
 		end 'element'
@@ -716,7 +725,8 @@ type NarrowGen
 		self.drawnHolders.push(holder)
 		match holder 'holder'
 			single or
-			tupled then self.holdOne(h)
+			tupled or
+			optional then self.holdOne(h)
 			several or
 			tuples then self.holdPushed(h)
 			scalars then self.holdListed(h)
@@ -911,6 +921,7 @@ type NarrowGen
 	function elementName(mutates self, element NarrowElement) returns String
 		return match element 'element'
 			scalar(kind) gives self.typeNamed(kind)
+			maybe(kind) gives self.maybeName(kind)
 			record(shape) gives shape.typeName()
 			tuple(first, shape, last) gives self.tupleName(first, shape: shape, last: last)
 		end 'element'
@@ -1150,11 +1161,13 @@ type NarrowGen
 	function matched(mutates self, mutates h NarrowHolding)
 		let t = self.target(h, way: NarrowWay.matched)
 		let kind = t.part.scalarType()
-		let put = self.helper(NarrowHelper.put, kind: kind)
+		let fails = self.rng.chance(narrowThrowsPercent)
+		let put = self.helper(NarrowHelper.lent if fails else NarrowHelper.put, kind: kind)
 		let value = self.scalarDrawn(t)
+		let call = "{kwTry} {put}(v, v: {kind.written(value)}, fails: {kwTrue}) {kwOtherwise} {kwIgnore}" if fails else "{put}(v, v: {kind.written(value)})"
 		if not narrowIsAbsent(narrowHeldAt(h.rowAt(t.row), at: t.leaf)) then h.set(t.row, leaf: t.leaf, held: NarrowHeld.present(value))
 		let label = "m{self.number()}"
-		self.place(h, t: t, body: block("{kwMatch} {t.place} '{label}'", label: label, body: ["some({kwMutates} v) {kwThen} {put}(v, v: {kind.written(value)})", "none {kwThen} {printedText("none")}"]))
+		self.place(h, t: t, body: block("{kwMatch} {t.place} '{label}'", label: label, body: ["some({kwMutates} v) {kwThen} {call}", "none {kwThen} {printedText("none")}"]))
 	end 'matched'
 
 	// replaced gives the whole of an element new values, or a record within it, or a union another case.
@@ -1426,6 +1439,9 @@ type NarrowGen
 			self.holding(NarrowHolder.scalars, element: self.scalarElement())
 		end 'scalars'
 		self.holding(NarrowHolder.payload, element: self.scalarElement())
+		for _ in 0 upto narrowOptionals 'optionals'
+			self.holding(NarrowHolder.optional, element: NarrowElement.maybe(self.drawnType(NarrowUse.any)))
+		end 'optionals'
 		self.constantArray(self.numberElement(NarrowWidth.one))
 		self.constantArray(self.numberElement(NarrowWidth.two))
 		self.constantArray(self.numberElement(NarrowWidth.four))

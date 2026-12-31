@@ -5262,7 +5262,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   for it, whether the callee reads it or not. A `mutates` parameter of a copy is passed an address, and names what is
   there before a pass takes the place out of memory and the address with it. Where the address is a slot's, the parameter becomes
   another name of the slot (`ir.bindPlaces`, as the copy is spliced in; `ir.nameSlots`), by value, as the caller's variable
-  names it. SSA construction defines the variable at each store, and each other name of the slot (`Namesakes`,
+  names it. A held word whose place becomes such a slot is from then on the word, or the payload, of the variables in it
+  (`ir.nameHeldSlots`). SSA construction defines the variable at each store, and each other name of the slot (`Namesakes`,
   `opt/namesakes.maxon`) only before code of the copy that declares it, where the slot holds another value than the name was
   last given; past a join that different values of the slot meet at and nothing reads it from, where no block parameter is
   placed, the slot's value is not known (`Ssa.staleJoins`). Where the address is a field's, the parameter gets a second name
@@ -10007,7 +10008,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   of its own, of narrow numbers: bool and integers whose ranges take one, two, four or eight bytes, at the borders of a width
   and of a sign, with their values at those borders. They lie in records of 1, 3, 6, 8, 12 and 16 bytes and in others with a
   narrow field on each side of a wide one, a String, an array, a union of a byte or a record; in tuples; in arrays of odd length;
-  in constants and constant arrays; and in the payload of a union. A step writes one part (by its name, through a check that can
+  in constants and constant arrays; in the payload of a union; and in three variables that each hold a union of a number or
+  bool and an empty case. A step writes one part (by its name, through a check that can
   fail and leave the old value, by a lend to a helper that may throw after it wrote, in a loop or a parallel loop, by a closure,
   over an await), reads it (into a wider sum, comparisons with a number of another sign, a closure's copy or a coroutine's
   arguments), replaces what holds it, or writes a copy and moves, sorts or grows an array. After each step every value that lies

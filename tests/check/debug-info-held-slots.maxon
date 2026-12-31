@@ -1,0 +1,237 @@
+// Exercises debug info for a union in a variable whose payload a function lends on, where the function is copied to its call: the function was
+// passed the address of the variable's place, and the copy leaves the variable in registers, which have none. Each payload is a number, a bool
+// or an enum, beside its case or in a word that stands for both, and what has it is copied too, stays a call, or is a function value.
+typealias Turns = int(0 to 1000)
+
+typealias Small = int(-128 to 127)
+
+typealias Depth = int(0 to 100)
+
+enum Tone
+	low
+	mid
+	high
+end 'Tone'
+
+enum Stop implements Error
+	now
+end 'Stop'
+
+union Maybe uses T
+	some(value T)
+	none
+end 'Maybe'
+
+// Last has its empty case first, so that its word has the case beside the payload.
+union Last uses T
+	missing
+	given(value T)
+end 'Last'
+
+typealias TurnsChanger = function(mutates Turns)
+
+// The functions that write what they are lent and print a text of their own are small enough to be copied to their calls.
+function turnsPut(mutates place Turns)
+	place = 9
+	print("turns\n") // stop
+end 'turnsPut'
+
+function flagPut(mutates place bool)
+	place = not place
+	print("flag\n") // stop
+end 'flagPut'
+
+function tonePut(mutates place Tone)
+	place = Tone.high
+	print("tone\n") // stop
+end 'tonePut'
+
+function turnsFailed(mutates place Turns, fails bool) throws Stop
+	place = 77
+	if fails then throw Stop.now
+end 'turnsFailed'
+
+// Each Set gives what it is lent the value and stops: it calls itself, so no caller has a copy of it.
+function turnsSet(mutates place Turns, depth Depth)
+	if depth > 0 'deeper'
+		turnsSet(place, depth: depth - 1)
+		return
+	end 'deeper'
+	place = 12
+	print("set {place}\n") // stop
+end 'turnsSet'
+
+function smallSet(mutates place Small, depth Depth)
+	if depth > 0 'deeper'
+		smallSet(place, depth: depth - 1)
+		return
+	end 'deeper'
+	place = -5
+	print("small {place}\n") // stop
+end 'smallSet'
+
+function turnsLent(mutates held Maybe with Turns)
+	match held 'held'
+		some(mutates x) then turnsPut(x)
+		none then print("no turns\n")
+	end 'held'
+	print("lent\n") // stop
+end 'turnsLent'
+
+function flagLent(mutates held Maybe with bool)
+	match held 'held'
+		some(mutates x) then flagPut(x)
+		none then print("no flag\n")
+	end 'held'
+end 'flagLent'
+
+function toneLent(mutates held Maybe with Tone)
+	match held 'held'
+		some(mutates x) then tonePut(x)
+		none then print("no tone\n")
+	end 'held'
+end 'toneLent'
+
+function failedLent(mutates held Maybe with Turns, fails bool) throws Stop
+	match held 'held'
+		some(mutates x) then try turnsFailed(x, fails: fails)
+		none then print("no turns\n")
+	end 'held'
+end 'failedLent'
+
+// A function with a lazy parameter is copied to each of its calls, whatever it calls.
+function turnsCalled(mutates held Maybe with Turns, lazy note String)
+	match held 'held'
+		some(mutates x) then turnsSet(x, depth: 1)
+		none then print(note)
+	end 'held'
+	print("called\n") // stop
+end 'turnsCalled'
+
+function turnsChanged(mutates held Maybe with Turns, change TurnsChanger, lazy note String)
+	match held 'held'
+		some(mutates x) then change(x)
+		none then print(note)
+	end 'held'
+end 'turnsChanged'
+
+function lastCalled(mutates held Last with Small, lazy note String)
+	match held 'held'
+		given(mutates x) then smallSet(x, depth: 1)
+		missing then print(note)
+	end 'held'
+end 'lastCalled'
+
+function turnsShown(of Maybe with Turns)
+	match of 'of'
+		some(n) then print("{n}\n")
+		none then print("none\n")
+	end 'of'
+end 'turnsShown'
+
+function flagShown(of Maybe with bool)
+	match of 'of'
+		some(on) then print("{on}\n")
+		none then print("none\n")
+	end 'of'
+end 'flagShown'
+
+// eachCopied has two copies of a function, each with a variable of its own.
+function eachCopied()
+	var turns = Maybe.some(1) as Maybe with Turns
+	var others = Maybe.some(2) as Maybe with Turns
+	turnsLent(turns)
+	turnsLent(others)
+	print("both\n") // stop
+	turnsShown(turns)
+	turnsShown(others)
+end 'eachCopied'
+
+function othersCopied(on bool)
+	var flag = Maybe.some(on) as Maybe with bool
+	var tone = Maybe.some(Tone.low) as Maybe with Tone
+	flagLent(flag)
+	toneLent(tone)
+	print("others\n") // stop
+	flagShown(flag)
+end 'othersCopied'
+
+function failedCopied(fails bool)
+	var turns = Maybe.some(1) as Maybe with Turns
+	try failedLent(turns, fails: fails) otherwise ignore
+	print("failed\n") // stop
+	turnsShown(turns)
+end 'failedCopied'
+
+function callsCopied(change TurnsChanger)
+	var turns = Maybe.some(1) as Maybe with Turns
+	var last = Last.given(1) as Last with Small
+	turnsCalled(turns, note: "no turns\n")
+	turnsChanged(turns, change: change, note: "no turns\n")
+	lastCalled(last, note: "no small\n")
+	print("calls\n") // stop
+	turnsShown(turns)
+end 'callsCopied'
+
+function main() returns ExitCode
+	eachCopied()
+	othersCopied("on".count() == 2)
+	failedCopied("on".count() == 2)
+	callsCopied(turnsPut)
+	return 0
+end 'main'
+
+// What a debug session is asked at each stop, and what it shows (maxon-bin/dev/heldwidths.maxtest).
+//: frame 1;print held;print x;frame 2;print turns;print others
+//= held=some some=9
+//= x=9
+//= turns=some some=9
+//= others=some some=2
+//: print held;frame 1;print turns;print others
+//= held=some some=9
+//= turns=some some=9
+//= others=some some=2
+//: frame 1;print held;print x;frame 2;print turns;print others
+//= held=some some=9
+//= x=9
+//= turns=some some=9
+//= others=some some=9
+//: print held;frame 1;print turns;print others
+//= held=some some=9
+//= turns=some some=9
+//= others=some some=9
+//: print turns;print others
+//= turns=some some=9
+//= others=some some=9
+//: frame 1;print held;print x;frame 2;print flag;print tone
+//= held=some some=false
+//= x=false
+//= flag=some some=false
+//= tone=some some=low
+//: frame 1;print held;print x;frame 2;print flag;print tone
+//= held=some some=high
+//= x=high
+//= flag=some some=false
+//= tone=some some=high
+//: print flag;print tone
+//= flag=some some=false
+//= tone=some some=high
+//: print turns
+//= turns=some some=77
+//: frame 2;print held;print x;frame 3;print turns
+//= held=some some=12
+//= x=12
+//= turns=some some=12
+//: print held;frame 1;print turns
+//= held=some some=12
+//= turns=some some=12
+//: frame 1;print held;frame 2;print turns
+//= held=some some=9
+//= turns=some some=9
+//: frame 2;print held;print x;frame 3;print last
+//= held=given given=-5
+//= x=-5
+//= last=given given=-5
+//: print turns;print last
+//= turns=some some=9
+//= last=given given=-5

@@ -363,15 +363,18 @@ end 'NarrowRecord'
 
 typealias NarrowRecords = Array with NarrowRecord
 
-// NarrowElement is the type of a value that a holder keeps: a number, a record, or a tuple of a record between two numbers.
+// NarrowElement is the type of a value that a holder keeps: a number, a union of a number and an empty case, a record, or a tuple of a
+// record between two numbers.
 union NarrowElement
 	scalar(kind NarrowType)
+	maybe(kind NarrowType)
 	record(shape NarrowShape)
 	tuple(first NarrowType, shape NarrowShape, last NarrowType)
 
 	function typeName() returns String
 		return match self 'element'
 			scalar(kind) gives kind.typeName()
+			maybe(kind) gives "{kind.typeName()} or none"
 			record(shape) gives shape.typeName()
 			tuple(first, shape, last) gives "({first.typeName()}, {shape.typeName()}, {last.typeName()})"
 		end 'element'
@@ -380,15 +383,27 @@ union NarrowElement
 	function isScalar() returns bool
 		return match self 'element'
 			scalar(_) gives true
+			maybe(_) gives false
 			record(_) gives false
 			tuple(_, _, _) gives false
 		end 'element'
 	end 'isScalar'
 
+	// holdsRecord is whether the element is a record or holds one, which a step replaces whole.
+	function holdsRecord() returns bool
+		return match self 'element'
+			scalar(_) gives false
+			maybe(_) gives false
+			record(_) gives true
+			tuple(_, _, _) gives true
+		end 'element'
+	end 'holdsRecord'
+
 	// shape is that of the record that the element is, or that its tuple holds.
 	function shape() returns NarrowShape
 		return match self 'element'
 			scalar(_) panic("fuzz: a number holds no record")
+			maybe(_) panic("fuzz: a union of a number holds no record")
 			record(shape) gives shape
 			tuple(_, shape, _) gives shape
 		end 'element'
@@ -398,6 +413,7 @@ union NarrowElement
 	function within() returns String
 		return match self 'element'
 			scalar(_) panic("fuzz: a number holds no record")
+			maybe(_) panic("fuzz: a union of a number holds no record")
 			record(_) gives ""
 			tuple(_, _, _) gives ".1"
 		end 'element'

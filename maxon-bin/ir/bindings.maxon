@@ -1571,6 +1571,15 @@ extension IrFunction
 		let binding = self.debugAt(self.debugAt(i).binding)
 		return binding.byRef and not binding.byAddress
 	end 'definesByReference'
+
+	// definesHeldPlace is whether entry i of the debug list gives the address that a held word is found from.
+	function definesHeldPlace(i Count) returns bool
+		return self.debugAt(i).definesRegisterValue() and self.isHeldPlace(self.debugAt(i).binding)
+	end 'definesHeldPlace'
+
+	function isHeldPlace(binding Count) returns bool
+		return binding != noBinding and self.debugAt(binding).kind == DebugKind.debugHeld and self.debugAt(binding).piece == noPiece
+	end 'isHeldPlace'
 end 'IrFunction'
 
 // notInSlot is what a SlotOfPlace gives for a place that it knows no slot of.
@@ -1583,11 +1592,12 @@ export typealias SlotOfPlace = function(Reg, Count) returns Count
 // nameSlots makes each parameter by reference whose every definition has its place in one slot another name of that slot,
 // by value: it holds what the slot does wherever that goes, into registers too, where the address is no value any more.
 // A parameter with a definition elsewhere, or with an end, where a pass lost one, is no slot's name: its definitions in
-// slots stay as they are, or end where the slots take their addresses away (ends).
+// slots stay as they are, or end where the slots take their addresses away (ends). A held word whose place is such a slot is then
+// one of the variables in it (nameHeldSlots).
 export function nameSlots(mutates f IrFunction, ends bool, slotOf SlotOfPlace)
 	var slots = Array.create(0) as Array with Count
 	for i in 0 upto f.debug.count() 'definitions'
-		if not f.definesByReference(i) then continue 'definitions'
+		if not f.definesByReference(i) and not (ends and f.definesHeldPlace(i)) then continue 'definitions'
 		let slot = slotOf(f.debugAt(i).reg, f.debugAt(f.debugAt(i).binding).placeOffset())
 		if slot == notInSlot then continue 'definitions'
 		if slots.count() == 0 then slots = Array.filled(f.debug.count(), value: notInSlot)
@@ -1603,6 +1613,7 @@ export function nameSlots(mutates f IrFunction, ends bool, slotOf SlotOfPlace)
 			if ends then endValue(f, i: i)
 			continue 'places'
 		end 'unnamed'
+		if f.isHeldPlace(binding) then continue 'places'
 		var named = f.debugAt(binding).clone()
 		named.slot = slot
 		named.binding = noBinding
@@ -1612,7 +1623,89 @@ export function nameSlots(mutates f IrFunction, ends bool, slotOf SlotOfPlace)
 		defined.reg = noReg
 		try f.debug.set(i, value: defined) otherwise panic("ir: a definition past the debug list")
 	end 'places'
+	if ends then nameHeldSlots(f, home: home)
 end 'nameSlots'
+
+// nameHeldSlots says what the entries of each held word say of its place, which home, by the entry of its address, has in a slot that is no
+// memory from here on, of the variables in that slot instead, as lowering says it of a word that it takes out of a variable (holdPlace).
+function nameHeldSlots(mutates f IrFunction, home Array with Count)
+	let listed = home.count()
+	var bodies = Array.create(0) as Array with Count
+	var around = Array.create(0) as Array with Count
+	var holdsWord = Array.create(0) as Array with bool
+	for i in 0 upto listed 'definitions'
+		if not f.definesHeldPlace(i) then continue 'definitions'
+		let place = f.debugAt(i).binding
+		if table.itemAt(home, at: place) == notInSlot then continue 'definitions'
+		if bodies.isEmpty() 'first'
+			bodies = Array.filled(listed, value: noBinding)
+			around = bodiesAround(f)
+			holdsWord = Array.filled(f.slots.count(), value: false)
+		end 'first'
+		table.setItemAt(holdsWord, at: table.itemAt(home, at: place), value: true)
+		table.setItemAt(bodies, at: place, value: bodyBefore(f, block: f.debugAt(i).block, offset: f.debugAt(i).offset))
+	end 'definitions'
+	if bodies.isEmpty() then return
+	var variables = Array.create(0) as Array with Count
+	for i in 0 upto listed 'locals'
+		let slot = f.debugAt(i).slot
+		if f.debugAt(i).kind == DebugKind.debugLocal and slot != noBinding and table.itemAt(holdsWord, at: slot) then variables.push(i)
+	end 'locals'
+	for i in 0 upto listed 'entries'
+		let word = f.debugAt(i).binding
+		if not f.debugAt(i).anchored() or f.debugAt(i).block == noAnchor or word == noBinding then continue 'entries'
+		let isPlace = f.isHeldPlace(word)
+		if not isPlace and not f.debugAt(word).isHeldElement() then continue 'entries'
+		let place = word if isPlace else f.debugAt(word).binding
+		if table.itemAt(bodies, at: place) == noBinding then continue 'entries'
+		if isPlace 'gone'
+			dropEntry(f, i: i)
+			continue 'entries'
+		end 'gone'
+		let slot = table.itemAt(home, at: place)
+		let isPayload = f.debugAt(word).piece != 0 or bytesHeldIn(f.debugAt(word).bits) != f.slotBytesAt(slot)
+		let said = saidOfVariable(f.debugAt(i), isPayload: isPayload)
+		dropEntry(f, i: i)
+		for variable in variables 'variables'
+			if f.debugAt(variable).slot != slot or not holdsBody(around, body: f.debugAt(variable).body, inner: table.itemAt(bodies, at: place)) then continue 'variables'
+			var shared = said.clone()
+			shared.binding = variable
+			pushDebug(f, entry: shared)
+		end 'variables'
+	end 'entries'
+end 'nameHeldSlots'
+
+// saidOfVariable is what entry, of a held word whose place is a variable's slot, says of the variable, or of the union in it whose payload
+// the word is: a payload's register holds no union, and a word back in its place is what the slot has.
+function saidOfVariable(entry DebugEntry, isPayload bool) returns DebugEntry
+	var said = entry.clone()
+	if entry.kind == DebugKind.debugLent 'lent'
+		said.isPayload = isPayload
+	end 'lent' else if entry.released 'released'
+		said = DebugEntry.value(entry.binding, reg: noReg, block: entry.block, offset: entry.offset)
+		said.edge = entry.edge
+	end 'released' else if entry.holdsRegister() and isPayload 'payload'
+		said = DebugEntry.valueEnd(entry.binding, block: entry.block, offset: entry.offset)
+		said.edge = entry.edge
+	end 'payload'
+	return said
+end 'saidOfVariable'
+
+// bodyBefore is the body whose code is next at offset of block.
+function bodyBefore(f IrFunction, block Count, offset Count) returns Count
+	let k = try f.blockAt(block).first + offset otherwise panic("ir: an anchor past memory")
+	let span = f.spanAt(k) if k < f.blockAt(block).endAt else f.blockAt(block).term.span
+	return ownBody if span == noSpan else spanSite(f.origins, s: span)
+end 'bodyBefore'
+
+// holdsBody is whether body is inner or one of the bodies that inner's copy is in, as around has them (bodiesAround).
+function holdsBody(around Array with Count, body Count, inner Count) returns bool
+	var at = inner
+	while at != body and at != ownBody 'out'
+		at = table.itemAt(around, at: at)
+	end 'out'
+	return at == body
+end 'holdsBody'
 
 // soleSlots is, by entry of f's debug list, the slot that every definition of the binding it is has its place in, slots
 // being that of each definition, or notInSlot.
@@ -1622,6 +1715,8 @@ function soleSlots(f IrFunction, slots Array with Count) returns Array with Coun
 	for i in 0 upto slots.count() 'definitions'
 		let entry = f.debugAt(i)
 		if not entry.changesBinding() or entry.endsScopes() or entry.block == noAnchor then continue 'definitions'
+		// An end of a held word's address says nothing of where the word is: its memory is current from there on, or a path parted from it.
+		if entry.kind == DebugKind.debugEnd and f.isHeldPlace(entry.binding) then continue 'definitions'
 		let slot = table.itemAt(slots, at: i)
 		let before = table.itemAt(home, at: entry.binding)
 		if slot == notInSlot or slot == noBinding or (before != notInSlot and before != slot) then table.setItemAt(apart, at: entry.binding, value: true)
