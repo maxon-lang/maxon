@@ -1,9 +1,9 @@
 // The programs that stand beside the main program of a seed, each a generator's own on the seeds that it takes. BesideProgram is the one
 // place that says of each which lane's seeds have it, who writes it, what it is kept and told as and how it ends: a run generates,
-// records, judges and lists them by it.
+// records, judges and lists them by it. A generator may say more of how one of its programs ends (GeneratedProgram.ending).
 
-// BesideProgram is one of them, in the order they are listed. It is written to be accepted and to end as it says, so whatever else
-// comes of it is a fault. Its raw value ends the name it is kept under.
+// BesideProgram is one of them, in the order they are listed. It is written to be accepted and to end as it and its generator
+// say, so whatever else comes of it is a fault. Its raw value ends the name it is kept under.
 enum BesideProgram
 	emptied = "-emptied"
 	parted = "-parted"
@@ -72,7 +72,8 @@ enum BesideProgram
 		end 'program'
 	end 'told'
 
-	// endsInPanic is whether it ends in a panic or an exit, which shows only in an executable, and not in its last line.
+	// endsInPanic is whether every such program ends in a panic or an exit, which shows only in an executable, and not in its
+	// last line.
 	function endsInPanic() returns bool
 		return match self 'program'
 			emptied or
@@ -178,8 +179,25 @@ end 'besideKept'
 
 // besideRunFault throws why the run of program, which stands beside a seed's main one, fails the run.
 function besideRunFault(outcome GeneratedRun, beside BesideProgram, program dev.fuzz.GeneratedProgram) throws driver.RunFault
-	try writtenRunFault(outcome, judged: outcome.oracleFailures, claims: true, refusal: "the checker refuses it", written: "a program {beside.told()}", endsInPanic: beside.endsInPanic() or program.panics)
+	match program.ending 'ending'
+		unstated then try besideEndingFault(outcome, beside: beside, endsInPanic: beside.endsInPanic())
+		panicking(message, wanted) then try writtenPanicFault(outcome, beside: beside, message: message, wanted: wanted)
+	end 'ending'
 end 'besideRunFault'
+
+// besideEndingFault is writtenRunFault of a program beside a seed's main one, which ends in a panic where endsInPanic is.
+function besideEndingFault(outcome GeneratedRun, beside BesideProgram, endsInPanic bool) throws driver.RunFault
+	try writtenRunFault(outcome, judged: outcome.oracleFailures, claims: true, refusal: "the checker refuses it", written: "a program {beside.told()}", endsInPanic: endsInPanic)
+end 'besideEndingFault'
+
+// writtenPanicFault throws why the run of a program that is written to print wanted lines of claims and then to panic with
+// message fails the run: a program that stops short of them has claims that nothing held it to.
+function writtenPanicFault(outcome GeneratedRun, beside BesideProgram, message String, wanted Count) throws driver.RunFault
+	try besideEndingFault(outcome, beside: beside, endsInPanic: true)
+	let printed = dev.fuzz.wantedLines(outcome.stdout)
+	if printed != wanted then throw driver.RunFault.failed("the program prints {printed} of the {wanted} lines that say what one is to be, all of which it is written to print before its panic:\n{outcome.stdout}")
+	if not outcome.stderr.contains(message) then throw driver.RunFault.failed("the program is written to panic with '{message}', and what it ends with is exit code {outcome.exitCode} and:\n{outcome.stderr}")
+end 'writtenPanicFault'
 
 // judgedBeside checks and runs a program that stands beside a seed's main one, under the name it is kept as.
 function judgedBeside(options FuzzOptions, consumes program dev.fuzz.GeneratedProgram, beside BesideProgram, libraries driver.FixLibraries) returns JudgedProgram
@@ -198,7 +216,7 @@ function fixedFiles(program dev.fuzz.GeneratedProgram, outcome driver.FixOutcome
 	for (at, file) in program.files.enumerated() 'files'
 		files.push(dev.fuzz.GeneratedFile.make(file.path.clone(), text: outcome.fileAt(at as Count).text.clone()))
 	end 'files'
-	return dev.fuzz.GeneratedProgram.told(files, panics: program.panics, reports: program.reports)
+	return dev.fuzz.GeneratedProgram.told(files, ending: program.ending.clone(), reports: program.reports)
 end 'fixedFiles'
 
 // lintFixFault throws why what `lint --fix` leaves of a program beside a seed's main one, whose run first is, fails the run,
@@ -226,7 +244,8 @@ function fixedFault(options FuzzOptions, fixed dev.fuzz.GeneratedProgram, beside
 end 'fixedFault'
 
 // judgeBesides judges the programs that stand beside a seed's main one and are judged by no lane, whatever the main one came to,
-// until one has failed the seed. A run that builds no executable leaves a program that ends in a panic be.
+// until one has failed the seed. A run that builds no executable leaves a program of a kind that ends in a panic be
+// (BesideProgram.endsInPanic).
 function judgeBesides(mutates options FuzzOptions, seed Count, others FormPrograms, libraries driver.FixLibraries, shared driver.SharedRuntime, mutates tally FuzzTally) throws ast.OutputRefusal
 	for held in others 'beside'
 		let beside = try held.judge.beside() otherwise continue 'beside'

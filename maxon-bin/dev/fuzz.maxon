@@ -53,6 +53,12 @@ let minProgramsForAcceptedShare = 100 as Count
 
 let minAcceptedDivisor = 10 as Count
 
+// A standard run of at least minSeedsForTakenShare seeds must have had `lint --fix` take 1 statement and 1 declaration out
+// of the programs held to it for every takenShareSeeds seeds: a fix that finds nothing passes every program.
+let minSeedsForTakenShare = 100 as Count
+
+let takenShareSeeds = 8 as Count
+
 // leakMessage is what an executable that counts its allocations says when main returns with a heap box still live.
 let leakMessage = "leaked allocations"
 
@@ -137,16 +143,17 @@ function laneLibrary(home ast.Home, lane FuzzLane) returns String throws driver.
 	return try libraryText(home, name: file)
 end 'laneLibrary'
 
-// EditedProgram is a program of the modules lane after an edit, what the edit changed, whether the program prints otherwise, and
-// whether it is one the program was before an earlier edit.
+// EditedProgram is a program of the modules lane after an edit, what the edit changed, whether the program prints otherwise,
+// whether it is one the program was before an earlier edit, and the discards that its lint refuses.
 type EditedProgram
 	var program as dev.fuzz.GeneratedProgram
 	var kind as dev.fuzz.ModuleEditKind
 	var prints as bool
 	var revisits as bool
+	var discards as dev.fuzz.ExpectedDiscards
 
-	static function make(consumes program dev.fuzz.GeneratedProgram, kind dev.fuzz.ModuleEditKind, prints bool, revisits bool) returns EditedProgram
-		return EditedProgram{program: program, kind: kind, prints: prints, revisits: revisits}
+	static function make(consumes program dev.fuzz.GeneratedProgram, kind dev.fuzz.ModuleEditKind, prints bool, revisits bool, consumes discards dev.fuzz.ExpectedDiscards) returns EditedProgram
+		return EditedProgram{program: program, kind: kind, prints: prints, revisits: revisits, discards: discards}
 	end 'make'
 end 'EditedProgram'
 
@@ -908,6 +915,7 @@ type GeneratedRun
 	var timedOut as bool
 	var exitCode as ExitCode
 	var stdout as String
+	var stderr as String
 	var behaviours as Count
 	// scheduleSeed is the schedule that gave the result, which for a program that breaks a rule is the first that did.
 	var scheduleSeed as Count
@@ -929,7 +937,7 @@ type GeneratedRun
 	end 'refuse'
 
 	static function new() returns GeneratedRun
-		return GeneratedRun{rejected: false, syntaxFail: false, rejectedCode: "", rejectedText: "", rejectedCodes: ast.StringList.create(0), rejectedLines: project.CountList.create(0), violations: dev.interp.ViolationReports.create(0), oracleFailures: dev.interp.OracleFailures.create(0), deadlocked: false, timedOut: false, exitCode: 0, stdout: "", behaviours: 0, scheduleSeed: 0, everySchedule: false, scheduleMismatch: ""}
+		return GeneratedRun{rejected: false, syntaxFail: false, rejectedCode: "", rejectedText: "", rejectedCodes: ast.StringList.create(0), rejectedLines: project.CountList.create(0), violations: dev.interp.ViolationReports.create(0), oracleFailures: dev.interp.OracleFailures.create(0), deadlocked: false, timedOut: false, exitCode: 0, stdout: "", stderr: "", behaviours: 0, scheduleSeed: 0, everySchedule: false, scheduleMismatch: ""}
 	end 'new'
 end 'GeneratedRun'
 
@@ -1024,6 +1032,7 @@ function runLoaded(compiled driver.CompiledProgram, schedules Count, runs bool, 
 	outcome.timedOut = out.timedOut
 	outcome.exitCode = interpretedExitCode(out)
 	outcome.stdout = out.stdout.clone()
+	outcome.stderr = out.stderr.clone()
 	outcome.behaviours = out.behaviours
 end 'runLoaded'
 
@@ -1298,6 +1307,8 @@ type FuzzTally
 	var judged as UnitTally
 	// warmBuilds is how many seeds of the modules lane built after each edit warm and clean to one executable and one sidecar.
 	var warmBuilds as Count
+	// lintedSeeds is how many of the warmBuilds seeds had their edited programs linted too.
+	var lintedSeeds as Count
 	// sharedCompared is how many seeds had a check for the interpreter compared with one made beside it (InterpreterChecks).
 	var sharedCompared as Count
 	// debugTwins is how many executables were compared with a build without debug info (DebugTwin).
@@ -1321,7 +1332,7 @@ type FuzzTally
 	var failedBefore as Count
 
 	static function new() returns FuzzTally
-		return FuzzTally{accepted: 0, trapped: 0, timedOut: 0, failures: 0, unexited: 0, compared: 0, comparedConcurrent: 0, concurrent: 0, behaviours: 0, accesses: 0, proven: 0, judged: UnitTally.new(), warmBuilds: 0, sharedCompared: 0, debugTwins: 0, takenStatements: 0, takenDeclarations: 0, joins: JoinTally.new(), rejectedCodes: ast.StringList.create(0), rejectedCounts: table.StringMap.new(), slow: 0, findings: Findings.new(), left: dev.fuzzwalk.SeedSet.empty(), overrunReport: ExecutableOverrun.ranInTime, failedBefore: 0}
+		return FuzzTally{accepted: 0, trapped: 0, timedOut: 0, failures: 0, unexited: 0, compared: 0, comparedConcurrent: 0, concurrent: 0, behaviours: 0, accesses: 0, proven: 0, judged: UnitTally.new(), warmBuilds: 0, lintedSeeds: 0, sharedCompared: 0, debugTwins: 0, takenStatements: 0, takenDeclarations: 0, joins: JoinTally.new(), rejectedCodes: ast.StringList.create(0), rejectedCounts: table.StringMap.new(), slow: 0, findings: Findings.new(), left: dev.fuzzwalk.SeedSet.empty(), overrunReport: ExecutableOverrun.ranInTime, failedBefore: 0}
 	end 'new'
 
 	// ofSeed is the tally of one seed of a worker, after failedBefore of its seeds failed.
@@ -1386,6 +1397,10 @@ type FuzzTally
 		warmBuilds = table.successor(warmBuilds)
 	end 'countWarmBuild'
 
+	function countLintedSeed(mutates self)
+		lintedSeeds = table.successor(lintedSeeds)
+	end 'countLintedSeed'
+
 	// countAccesses adds the accesses of a proof program and the share the analysis proved: proofAccessTally's two numbers.
 	function countAccesses(mutates self, counts project.CountList)
 		accesses = try accesses + (try counts.get(0) otherwise panic("counts: index out of range")) otherwise panic("fuzz: more accesses than memory")
@@ -1409,6 +1424,7 @@ type FuzzTally
 		line.count(dev.fuzzwalk.TallyField.refused, more: judged.refused)
 		line.count(dev.fuzzwalk.TallyField.conservative, more: judged.conservative)
 		line.count(dev.fuzzwalk.TallyField.warmBuilds, more: warmBuilds)
+		line.count(dev.fuzzwalk.TallyField.lintedSeeds, more: lintedSeeds)
 		line.count(dev.fuzzwalk.TallyField.sharedCompared, more: sharedCompared)
 		line.count(dev.fuzzwalk.TallyField.debugTwins, more: debugTwins)
 		line.count(dev.fuzzwalk.TallyField.takenStatements, more: takenStatements)
@@ -1451,6 +1467,7 @@ type FuzzTally
 		judged.refused = tallied(judged.refused, line: line, field: dev.fuzzwalk.TallyField.refused)
 		judged.conservative = tallied(judged.conservative, line: line, field: dev.fuzzwalk.TallyField.conservative)
 		warmBuilds = tallied(warmBuilds, line: line, field: dev.fuzzwalk.TallyField.warmBuilds)
+		lintedSeeds = tallied(lintedSeeds, line: line, field: dev.fuzzwalk.TallyField.lintedSeeds)
 		sharedCompared = tallied(sharedCompared, line: line, field: dev.fuzzwalk.TallyField.sharedCompared)
 		debugTwins = tallied(debugTwins, line: line, field: dev.fuzzwalk.TallyField.debugTwins)
 		takenStatements = tallied(takenStatements, line: line, field: dev.fuzzwalk.TallyField.takenStatements)
@@ -2297,6 +2314,13 @@ function fuzzSummary(mutates tally FuzzTally, options FuzzOptions) returns ExitC
 		print("the checker refused {total} of {options.count} programs for what it knows of their code, more than 1 in {maxRefusedDivisor}: the generator writes too many accesses that the code makes wrong\n")
 		failed = true
 	end 'refused'
+	let ran = try reached + total otherwise panic("fuzz: more programs than memory")
+	let fewestTaken = tally.takenDeclarations if tally.takenDeclarations < tally.takenStatements else tally.takenStatements
+	let taken = try fewestTaken * takenShareSeeds otherwise panic("fuzz: more statements than memory")
+	if options.lane == FuzzLane.standard and ran >= minSeedsForTakenShare and taken < ran 'untaken'
+		print("`lint --fix` took {tally.takenStatements} statements and {tally.takenDeclarations} declarations out of the programs of {ran} seeds, fewer than 1 of each for every {takenShareSeeds}: a run whose fixes find next to nothing tests no fix\n")
+		failed = true
+	end 'untaken'
 	let provenWanted = try tally.proven * minProvenDivisor otherwise panic("fuzz: more accesses than memory")
 	if options.lane == FuzzLane.proofs and tally.accesses > 0 and provenWanted < tally.accesses 'unproven'
 		print("the analysis proved {tally.proven} of {tally.accesses} accesses, fewer than 1 in {minProvenDivisor}: a run whose programs prove almost nothing tests no proof, so the generator is biased toward what the analysis refuses\n")

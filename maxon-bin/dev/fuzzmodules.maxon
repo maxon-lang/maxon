@@ -9,9 +9,9 @@
 // executable of one runs otherwise than that of the program before it is what shows an old copy of a module; after an edit that prints
 // nothing else and changes nothing another module holds, that the edited module alone is lowered again is what shows that the other
 // modules keep their copies of its code. Of some seeds (lintsEdits) each edited program is linted too, warm, from the facts that
-// the build cache holds (opt.ModuleEffects, check.ModuleReferences), and clean, and the two give the same findings. After an edit
-// more, which the checker refuses, a warm build and one that has compiled the runtime in the same process report one and the same
-// error, of the code that the edit is written for.
+// the build cache holds (opt.ModuleEffects, check.ModuleReferences), and clean: the clean lint gives the findings that the program
+// holds (dev.fuzz.ExpectedDiscard), and the warm one the same. After an edit more, which the checker refuses, a warm build and one
+// that has compiled the runtime in the same process report one and the same error, of the code that the edit is written for.
 
 let splitForm = "split program"
 
@@ -19,13 +19,41 @@ let twinForm = "one-module twin"
 
 let editedForm = "split program after edit"
 
+// relayPath is the file of relay in a split program (dev.fuzz).
+let relayPath = "relay/relay.maxon"
+
+// turnSeeds is how many seeds of the lane there are for each that one of its costly checks judges besides the builds. The store's
+// checks (judgeStoreChecks) and the lints of the edited programs each take a turn of their own among them, so that their costs
+// fall on other seeds.
+let turnSeeds = 4 as Count
+
+let storeTurn = 2 as Count
+
+let lintTurn = 3 as Count
+
+function takesTurn(seed Count, turn Count) returns bool
+	return seed mod turnSeeds == turn
+end 'takesTurn'
+
+// turnsEffect is whether one of edits turns the branch of a dropped callee (dev.fuzz.ModuleEditKind.turnedEffect), after which a
+// verdict of the lint, or its fix, is another.
+function turnsEffect(edits EditedPrograms) returns bool
+	return edits.containsWhere(function(edited EditedProgram) gives edited.kind == dev.fuzz.ModuleEditKind.turnedEffect)
+end 'turnsEffect'
+
+// lintsEdits is whether the split program of seed is linted after each of edits, warm and clean: on the seeds of the lint's turn,
+// and on every seed whose edits turn the branch of a dropped callee (turnsEffect).
+function lintsEdits(seed Count, edits EditedPrograms) returns bool
+	return takesTurn(seed, turn: lintTurn) or turnsEffect(edits)
+end 'lintsEdits'
+
 // modulesPrograms are the programs of a seed as the modules generator wrote them.
 function modulesPrograms(consumes generated dev.fuzz.ModulePrograms) returns SeedPrograms
 	var written = generated
 	let split = dev.fuzz.GeneratedProgram.make(exchange(written.split, value: dev.fuzz.GeneratedFileList.create(0)))
 	var edits = EditedPrograms.create(0)
 	for edited in written.edits 'edits'
-		edits.push(EditedProgram.make(dev.fuzz.GeneratedProgram.make(edited.files.clone()), kind: edited.kind, prints: edited.prints, revisits: edited.revisits))
+		edits.push(EditedProgram.make(dev.fuzz.GeneratedProgram.make(edited.files.clone()), kind: edited.kind, prints: edited.prints, revisits: edited.revisits, discards: edited.discards.clone()))
 	end 'edits'
 	return SeedPrograms.ofModules(split, twin: dev.fuzz.GeneratedProgram.oneFile(exchange(written.joined, value: "")), edits: edits, refused: RefusedProgram.make(dev.fuzz.GeneratedProgram.make(written.refused.files.clone()), kind: written.refused.kind))
 end 'modulesPrograms'
@@ -33,7 +61,7 @@ end 'modulesPrograms'
 // modulesSummary is what a run of the modules lane came to, after the line every lane prints.
 function modulesSummary(tally FuzzTally, options FuzzOptions) returns String
 	var text = "{tally.accepted} programs split into modules and as one module were accepted and gave one output and exit code, {tally.concurrent} of them scheduling behaviours, each under {options.schedules} schedules\n"
-	if options.native then text = "{text}{tally.warmBuilds} of them were built again after each of their edits, warm and with no cache, into executables and sidecars equal byte for byte, those that are linted to the same findings warm and with no cache, and after an edit more were refused alike warm and by a whole build\n"
+	if options.native then text = "{text}{tally.warmBuilds} of them were built again after each of their edits, warm and with no cache, into executables and sidecars equal byte for byte, and after an edit more were refused alike warm and by a whole build; the edits of {tally.lintedSeeds} of those were linted too, to the findings that the program holds, warm and with no cache\n"
 	if tally.failures > 0 then text = "{text}a failed seed N runs alone with {fuzzModulesFlag} {fuzzSeedFlag}N {fuzzCountFlag}1, and {fuzzDumpFlag} prints its programs\n"
 	return text
 end 'modulesSummary'
@@ -395,31 +423,57 @@ function fillLintFacts(options FuzzOptions, program dev.fuzz.GeneratedProgram, n
 	directory.settle()
 end 'fillLintFacts'
 
-// findingText is a finding as two lints of one program are compared by: its code, place and message, and the fix it carries with its
-// standing and each of its edits.
-function findingText(found diag.CompileError) returns String
-	let fixed = match found.fix.kind 'kind'
-		unnamed gives "no fix"
-		named(kind) gives kind.name
-	end 'kind'
-	var edits = ""
-	for edit in found.fix.edits 'edits'
-		edits = "{edits} {edit.file}:{edit.fileBegin}..{edit.fileUntil} '{edit.text}'"
-	end 'edits'
-	return "{found.format()} [{fixed}, {found.fix.standing.name}{edits}]"
-end 'findingText'
-
 // lintFindings are the findings of the compile of program with options, in the order of their places, codes and messages
 // (diag.sortErrors). One that gives none links its executable at output.
-function lintFindings(linted driver.SharedRuntime, program dev.fuzz.GeneratedProgram, output String, options driver.Options) returns ast.StringList
+function lintFindings(linted driver.SharedRuntime, program dev.fuzz.GeneratedProgram, output String, options driver.Options) returns diag.ErrorList
 	var errs = diag.ErrorList.create(0)
 	_ = buildGenerated(linted, program: program, output: output, options: options, errs: errs)
-	var findings = ast.StringList.create(0)
-	for found in errs 'findings'
-		findings.push(findingText(found))
-	end 'findings'
-	return findings
+	return errs
 end 'lintFindings'
+
+// expectedLines are the places in relay's file of program of the discards of expected, each with whether its fix deletes, as
+// heldFindingsFault writes those of the findings.
+function expectedLines(program dev.fuzz.GeneratedProgram, expected dev.fuzz.ExpectedDiscards) returns ast.StringList
+	let relay = try textOfFile(program, path: relayPath) otherwise panic("fuzz: a split program of the modules lane has no {relayPath}")
+	var lines = ast.StringList.create(0)
+	for (at, line) in relay.split("\n").enumerated() 'lines'
+		for discard in expected 'discards'
+			if line.trim() == discard.statement then lines.push("{table.successor(at as Count)} {discard.deletes}")
+		end 'discards'
+	end 'lines'
+	if lines.count() != expected.count() then panic("fuzz: {relayPath} holds {lines.count()} of the {expected.count()} discards of the program")
+	return lines
+end 'expectedLines'
+
+function textOfFile(program dev.fuzz.GeneratedProgram, path String) returns String throws driver.Miss
+	for file in program.files 'files'
+		if file.path == path then return file.text.clone()
+	end 'files'
+	throw driver.Miss.notFound
+end 'textOfFile'
+
+// heldFindingsFault throws why found, the findings of a lint of program, are not those that the program holds: an E3064 at each
+// discard of expected and no other, with a fix where it deletes, and where there is none, the E3092s of the program's exports,
+// which a finding of a discard keeps from being looked for.
+function heldFindingsFault(found diag.ErrorList, program dev.fuzz.GeneratedProgram, expected dev.fuzz.ExpectedDiscards, named String) throws driver.RunFault
+	var discards = ast.StringList.create(0)
+	var unused = 0 as Count
+	var others = 0 as Count
+	for finding in found 'findings'
+		if finding.code == diag.errDiscardedPureResult and finding.file.endsWith("/{relayPath}") 'discard'
+			discards.push("{finding.line} {finding.fix.isSome()}")
+		end 'discard' else if finding.code == diag.errUnusedExportedSymbol 'export'
+			unused = table.successor(unused)
+		end 'export' else 'other'
+			others = table.successor(others)
+		end 'other'
+	end 'findings'
+	let held = expectedLines(program, expected: expected)
+	let audited = unused > 0 if expected.isEmpty() else unused == 0
+	if others == 0 and audited and discards.joined(separator: ", ") == held.joined(separator: ", ") then return
+	let audit = "the E3092s of the exports that nothing outside uses" if expected.isEmpty() else "no E3092"
+	throw driver.RunFault.failed("the clean lint of the {named} does not give what the program holds, which is {audit} and an E3064 at these lines of {relayPath}, each with whether its fix deletes: [{held.joined(separator: ", ")}]. It gives:\n{driver.findingTexts(found).joined(separator: "\n")}")
+end 'heldFindingsFault'
 
 // differingFindingsFault throws the first finding in which the warm lint of named and the clean one differ.
 function differingFindingsFault(warm ast.StringList, clean ast.StringList, named String) throws driver.RunFault
@@ -435,20 +489,23 @@ end 'differingFindingsFault'
 // unloadedFactsFault throws why the warm lint of named, whose metrics say what it lowered, compares nothing: after the compile that
 // fills the cache it takes every module from there, and with it the module's facts.
 function unloadedFactsFault(metrics String, named String) throws driver.RunFault
-	for lowered in driver.loweredByCompile(try FilePath.from(metrics) otherwise panic("fuzz: the metrics {metrics} have no path")) 'compiles'
+	let counts = driver.loweredByCompile(try FilePath.from(metrics) otherwise panic("fuzz: the metrics {metrics} have no path"))
+	if counts.isEmpty() then throw driver.RunFault.failed("the warm lint of the {named} wrote no count of the modules that it lowered")
+	for lowered in counts 'compiles'
 		if lowered > 0 then throw driver.RunFault.failed("the warm lint of the {named} lowered {lowered} modules, so it took no facts of those from the build cache")
 	end 'compiles'
 end 'unloadedFactsFault'
 
-// warmLintFault throws why the lint of program, whose facts it first puts in directory's cache, fails the seed.
-function warmLintFault(options FuzzOptions, program dev.fuzz.GeneratedProgram, named String, directory WarmDirectory, linted driver.SharedRuntime) throws driver.RunFault
-	try fillLintFacts(options, program: program, named: named, directory: directory, linted: linted)
+// warmLintFault throws why the lint of edited, whose facts it first puts in directory's cache, fails the seed.
+function warmLintFault(options FuzzOptions, edited EditedProgram, named String, directory WarmDirectory, linted driver.SharedRuntime) throws driver.RunFault
+	try fillLintFacts(options, program: edited.program, named: named, directory: directory, linted: linted)
 	var warmOptions = cachedLintOptions(linted, lane: options.lane, directory: directory)
 	warmOptions.metrics = directory.emptiedMetrics()
-	let warm = lintFindings(linted, program: program, output: directory.executable(lintedBuildName), options: warmOptions)
+	let warm = lintFindings(linted, program: edited.program, output: directory.executable(lintedBuildName), options: warmOptions)
 	try unloadedFactsFault(directory.metrics(), named: named)
-	let clean = lintFindings(linted, program: program, output: directory.executable(lintedBuildName), options: lintOptions(linted, lane: options.lane))
-	try differingFindingsFault(warm, clean: clean, named: named)
+	let clean = lintFindings(linted, program: edited.program, output: directory.executable(lintedBuildName), options: lintOptions(linted, lane: options.lane))
+	try heldFindingsFault(clean, program: edited.program, expected: edited.discards, named: named)
+	try differingFindingsFault(driver.findingTexts(warm), clean: driver.findingTexts(clean), named: named)
 end 'warmLintFault'
 
 // judgeWarmLints adds why the lint of the split program after an edit fails the seed, at the first edit that does. The facts of
@@ -460,7 +517,7 @@ function judgeWarmLints(options FuzzOptions, split dev.fuzz.GeneratedProgram, ed
 	end 'unfilled'
 	for (at, edited) in edits.enumerated() 'edits'
 		let named = "{editedForm} {table.successor(at as Count)} ({edited.kind.name})"
-		try warmLintFault(options, program: edited.program, named: named, directory: directory, linted: linted) otherwise (fault) 'failed'
+		try warmLintFault(options, edited: edited, named: named, directory: directory, linted: linted) otherwise (fault) 'failed'
 			faults.push(fault.message())
 			return
 		end 'failed'
@@ -488,13 +545,17 @@ function judgeModules(options FuzzOptions, seed Count, programs SeedPrograms, li
 		if splitRan and twinRan then tally.countCompared(forms.split.outcome)
 		directory.settle()
 		judgeWarmBuilds(options, edits: programs.edits, split: forms.split.outcome, directory: directory, shared: shared, faults: faults, tally: tally)
-		if lintsEdits(seed, edits: programs.edits) then judgeWarmLints(options, split: programs.program, edits: programs.edits, directory: directory, linted: linted, faults: faults)
+		let lints = lintsEdits(seed, edits: programs.edits)
+		if lints then judgeWarmLints(options, split: programs.program, edits: programs.edits, directory: directory, linted: linted, faults: faults)
 		let refused = try programs.companions.refused() otherwise panic("fuzz: a seed of the modules lane has no refused edit")
 		try refusedEditFault(options, refused: refused, directory: directory, shared: shared, whole: whole) otherwise (refusal) 'refused'
 			faults.push(refusal.message())
 		end 'refused'
 		judgeStoreChecks(options, seed: seed, split: programs.program, faults: faults)
-		if faults.count() == 0 then tally.countWarmBuild()
+		if faults.count() == 0 'sound'
+			tally.countWarmBuild()
+			if lints then tally.countLintedSeed()
+		end 'sound'
 	end 'alike'
 	directory.removed()
 	try joinedFaults(faults) otherwise (wrong) 'refused'

@@ -10,6 +10,9 @@ let moduleEditSeedOffset = 7919 as Count
 // refusedEditSeedOffset keeps the draws of the refused edit apart from those of the others.
 let refusedEditSeedOffset = 104729 as Count
 
+// droppedSeedOffset keeps the draws of the branch of a dropped callee apart from those of the edits.
+let droppedSeedOffset = 32452843 as Count
+
 let relayModule = "relay"
 
 // apartModule names no module and no edit changes it, so every warm build takes it from the cache, whatever names the edited side.
@@ -83,6 +86,23 @@ let spareStem = "Spare"
 let droppedStem = "Dropped"
 
 let soundedStem = "Sounded"
+
+let stayedStem = "Stayed"
+
+// stayedLoop labels the loop around the drop of relay's function of stayedStem.
+let stayedLoop = "once"
+
+let writtenStem = "Written"
+
+let faceStem = "Face"
+
+let boxStem = "Box"
+
+let keeperStem = "Keeper"
+
+// effectFreePercent is on how many in a hundred of the seeds that turn no branch of a dropped callee the branch may start with
+// no effect.
+let effectFreePercent = 25 as Count
 
 // pastArgument is a number that no argument of a function of the addition reaches: what is asked of a larger one never runs.
 let pastArgument = 900 as Count
@@ -203,8 +223,9 @@ export enum ModuleEditKind
 	laidDefault
 	laidConstant
 	laidMoved
-	// turnedEffect has the private function in which a side's dropped ends write a line where it never comes, or return there
-	// instead. It changes no header, and whether relay's `_ =` of dropped drops the result of a function that has an effect.
+	// turnedEffect turns on or off what the private function in which a side's dropped ends does where it never comes
+	// (DroppedBranch). It changes no header, and whether relay's `_ =` of dropped drops the result of a function that has an effect,
+	// or one whose statement may be deleted.
 	turnedEffect
 
 	// isDrawn is whether a seed draws the edit among its others: the edits at two levels come after those, in their order.
@@ -396,6 +417,86 @@ export enum RefusedEditKind
 	end 'codes'
 end 'RefusedEditKind'
 
+// DroppedBranch is what the private function in which dropped ends does where it never comes, while the branch is on. Off, what
+// it does there has no effect and returns.
+enum DroppedBranch
+	// printing writes a line, which is an effect.
+	printing
+	// panicking ends the program, which is no effect: relay's drop is of a pure function still, and its statement may not be deleted.
+	panicking
+	// writing writes a field of a record that relay holds and hands through dropped.
+	writing
+	// releasing drops a value whose release runs the drop of an interface value.
+	releasing
+end 'DroppedBranch'
+
+typealias DroppedBranchList = Array with DroppedBranch
+
+// BranchText is what a DroppedBranch adds to a side and to relay: the side's declarations for it, what dropped and the function it
+// ends in take after their number and what a call passes there, the lines of relay before such a call, and the lines of the branch
+// where it is on and off.
+type BranchText
+	var declarations as String
+	var taken as String
+	var passed as String
+	var making as String
+	var on as String
+	var off as String
+
+	static function of(branch DroppedBranch, each Owner, form Form) returns BranchText
+		return match branch 'branch'
+			printing gives Self.alone(neverDoes("{printCall}\"sounded\"{printClose}"))
+			panicking gives Self.alone(neverDoes("panic(\"sounded\")"))
+			writing gives Self.written(each, form: form)
+			releasing gives Self.released(each, form: form)
+		end 'branch'
+	end 'of'
+
+	// alone is a branch of one line that takes nothing and declares nothing.
+	static function alone(consumes on String) returns BranchText
+		return BranchText{declarations: "", taken: "", passed: "", making: "", on: on, off: neverDoes("{kwReturn} 0")}
+	end 'alone'
+
+	static function written(each Owner, form Form) returns BranchText
+		let record = declaredType(writtenStem, side: each, form: form)
+		let creating = "\t{kwExport} {kwStatic} {kwFunction} create() {kwReturns} Self\n\t\t{kwReturn} Self{openBrace}count: 0{closeBrace}\n\t{kwEnd} 'create'\n"
+		let declarations = "{kwExport} {kwType} {record}\n\t{kwVar} count {kwAs} Count\n\n{creating}{kwEnd} '{record}'\n\n"
+		let making = "\t{kwVar} held = {namedType(writtenStem, side: each, form: form)}.create()\n"
+		return BranchText{declarations: declarations, taken: ", {kwMutates} held {record}", passed: ", held: held", making: making, on: neverDoes("held.count = n"), off: neverDoes("{kwReturn} held.count")}
+	end 'written'
+
+	static function released(each Owner, form Form) returns BranchText
+		let face = declaredType(faceStem, side: each, form: form)
+		let box = declaredType(boxStem, side: each, form: form)
+		let keeper = declaredType(keeperStem, side: each, form: form)
+		let asked = "{kwInterface} {face}\n\t{kwFunction} weigh() {kwReturns} Count\n{kwEnd} '{face}'\n\n"
+		let boxed = "{kwType} {box} {kwImplements} {face}\n\t{kwVar} size {kwAs} Count\n\n\t{kwExport} {kwStatic} {kwFunction} create() {kwReturns} Self\n\t\t{kwReturn} Self{openBrace}size: 1{closeBrace}\n\t{kwEnd} 'create'\n\n\t{kwExport} {kwFunction} weigh() {kwReturns} Count\n\t\t{kwReturn} size\n\t{kwEnd} 'weigh'\n{kwEnd} '{box}'\n\n"
+		let kept = "{kwType} {keeper}\n\t{kwVar} face {kwAs} {face}\n\t{kwVar} size {kwAs} Count\n\n\t{kwExport} {kwStatic} {kwFunction} create() {kwReturns} Self\n\t\t{kwReturn} Self{openBrace}face: {box}.create(), size: 0{closeBrace}\n\t{kwEnd} 'create'\n{kwEnd} '{keeper}'\n\n"
+		let on = "\t{kwIf} n > {pastArgument} 'held'\n\t\t{kwLet} keeper = {keeper}.create()\n\t\t{kwReturn} keeper.size\n\t{kwEnd} 'held'\n"
+		// Where the branch is off a box is made too: a type of an interface that an edit makes reached has other modules compiled again.
+		let off = "\t{kwIf} n > {pastArgument} 'held'\n\t\t{kwLet} box = {box}.create()\n\t\t{kwReturn} box.size\n\t{kwEnd} 'held'\n"
+		return BranchText{declarations: "{asked}{boxed}{kept}", taken: "", passed: "", making: "", on: on, off: off}
+	end 'released'
+end 'BranchText'
+
+// neverDoes is the line that does statement where the number n never comes.
+function neverDoes(statement String) returns String
+	return "\t{kwIf} n > {pastArgument} {kwThen} {statement}\n"
+end 'neverDoes'
+
+// ExpectedDiscard is an E3064 that the lint of a split program gives: at the line of relay's file that reads statement, with a fix
+// that deletes the line where deletes.
+export type ExpectedDiscard
+	export var statement as String
+	export var deletes as bool
+
+	static function make(consumes statement String, deletes bool) returns ExpectedDiscard
+		return ExpectedDiscard{statement: statement, deletes: deletes}
+	end 'make'
+end 'ExpectedDiscard'
+
+export typealias ExpectedDiscards = Array with ExpectedDiscard
+
 // SideValues are the numbers in the declarations of one side, and how often each edit of its noted was made.
 type SideValues
 	var step as Count
@@ -414,8 +515,9 @@ type SideValues
 	var handled as Count
 	var instances as Count
 	var spares as Count
-	// quiet is whether dropped has no effect.
-	var quiet as bool
+	// branch is what dropped ends in where its number never comes, and sounds whether that branch is on.
+	var branch as DroppedBranch
+	var sounds as bool
 	var copied as CopiedValues
 	var generic as GenericValues
 
@@ -427,8 +529,35 @@ type SideValues
 		let reply = drawnValue(rng, least: leastReply, offset: offset)
 		let picked = drawnValue(rng, least: leastPicked, offset: offset)
 		let defers = rng.chance(50)
-		return SideValues{step: step, lift: lift, pad: pad, weight: weight, lines: 0, comments: 0, letters: 0, conditions: 0, defers: defers, reply: reply, raws: 0, picked: picked, handled: 0, instances: 0, spares: 0, quiet: false, copied: CopiedValues.drawn(rng, offset: offset), generic: GenericValues.drawn(rng, offset: offset)}
+		return SideValues{step: step, lift: lift, pad: pad, weight: weight, lines: 0, comments: 0, letters: 0, conditions: 0, defers: defers, reply: reply, raws: 0, picked: picked, handled: 0, instances: 0, spares: 0, branch: DroppedBranch.printing, sounds: true, copied: CopiedValues.drawn(rng, offset: offset), generic: GenericValues.drawn(rng, offset: offset)}
 	end 'drawn'
+
+	// drawBranch draws what dropped ends in and whether that branch is on. A discard of a call with no effect is a finding of the
+	// lint, which keeps it from auditing the program's declarations, so where no edit turns the branch (turns) dropped starts with
+	// an effect, but on a share of the seeds (effectFreePercent).
+	function drawBranch(mutates self, mutates rng Rand, turns bool)
+		branch = chosen(rng, from: DroppedBranch.allCases.clone())
+		sounds = rng.chance(50)
+		if turns then return
+		if rng.chance(effectFreePercent) 'free'
+			// Both ways a call has no effect: the branch is off, where the fix of its discard deletes, or it panics, where it has none.
+			sounds = rng.chance(50)
+			if sounds then branch = DroppedBranch.panicking
+		end 'free' else 'effectful'
+			sounds = true
+			if branch == DroppedBranch.panicking then branch = chosen(rng, from: [DroppedBranch.printing, DroppedBranch.writing, DroppedBranch.releasing] as DroppedBranchList)
+		end 'effectful'
+	end 'drawBranch'
+
+	// dropsEffect is whether a call of dropped has an effect.
+	function dropsEffect() returns bool
+		return sounds and branch != DroppedBranch.panicking
+	end 'dropsEffect'
+
+	// mayStop is whether a call of dropped may end the program.
+	function mayStop() returns bool
+		return sounds and branch == DroppedBranch.panicking
+	end 'mayStop'
 
 	// take makes the change of an edit drawn for this side.
 	function take(mutates self, edit EditStep)
@@ -465,7 +594,7 @@ type SideValues
 			constantBack then self.copied.secret = try self.copied.secret - edit.change otherwise panic("fuzz: a constant taken back past what it was")
 			climbedStop then self.copied.bars = true
 			stopBack then self.copied.bars = false
-			turnedEffect then self.quiet = not self.quiet
+			turnedEffect then self.sounds = not self.sounds
 			laidLiteral or
 			laidStatement or
 			laidDefault or
@@ -515,15 +644,34 @@ function tellerText(values SideValues, each Owner, form Form) returns String
 	return "{kwExport} {kwService} {teller} {drainClause}\n\t{kwExport} {kwStatic} {kwFunction} create() {kwReturns} Self\n\t\t{kwReturn} Self{openBrace}{closeBrace}\n\t{kwEnd} 'create'\n\n\t{kwExport} {kwFunction} tell(n Count) {kwReturns} Count {kwThrows} ReplyStopped\n{longText(2)}{answer}\t{kwEnd} 'tell'\n{kwEnd} '{teller}'\n\n"
 end 'tellerText'
 
-// droppedText are the function of the side each whose result relay drops, too long for a module to copy, and the private one that
-// it ends in, which decides whether either has an effect.
+// droppedText are the function of the side each whose result relay drops, too long for a module to copy, the private one that it
+// ends in, whose branch (DroppedBranch) decides what either does, and what that branch needs declared.
 function droppedText(values SideValues, each Owner, form Form) returns String
 	let sounded = declaredAs(soundedStem, side: each, form: form)
-	let never = "{kwReturn} 0" if values.quiet else "{printCall}\"sounded\"{printClose}"
-	let helper = privateFunction(sounded, parameters: "n Count", body: "\t{kwIf} n > {pastArgument} {kwThen} {never}\n\t{kwReturn} n\n")
-	let dropped = countFunction(declaredAs(droppedStem, side: each, form: form), parameters: "n Count", body: "{longText(1, quiet: true)}\t{kwReturn} {sounded}(n)\n")
-	return "{helper}{dropped}"
+	let branch = BranchText.of(values.branch, each: each, form: form)
+	let never = branch.on.clone() if values.sounds else branch.off.clone()
+	let helper = privateFunction(sounded, parameters: "n Count{branch.taken}", body: "{never}\t{kwReturn} n\n")
+	let dropped = countFunction(declaredAs(droppedStem, side: each, form: form), parameters: "n Count{branch.taken}", body: "{longText(1, quiet: true)}\t{kwReturn} {sounded}(n{branch.passed})\n")
+	return "{branch.declarations}{helper}{dropped}"
 end 'droppedText'
+
+// droppingStatement is relay's statement that takes none of what dropped of the side each gives for number.
+function droppingStatement(values SideValues, each Owner, form Form, number String) returns String
+	return "_ = {calledAs(droppedStem, side: each, form: form)}({number}{BranchText.of(values.branch, each: each, form: form).passed})"
+end 'droppingStatement'
+
+// stayingNumber is a number whose computing may leave the loop around the statement that holds it, which may then not be deleted.
+// Its lowering neither fails nor returns, so that the lint keeps the statement for what the statement does (opt.DiscardFact.stays)
+// alone.
+function stayingNumber(each Owner, form Form) returns String
+	return "{kwTry} {calledAs(riskyStem, side: each, form: form)}(n) {kwOtherwise} {kwContinue} '{stayedLoop}'"
+end 'stayingNumber'
+
+// droppingRelay is the function of relay of name that runs dropping, the lines that drop the result of the side each's dropped, and
+// gives its number.
+function droppingRelay(consumes name String, values SideValues, each Owner, form Form, dropping String) returns RelayFunction
+	return RelayFunction.make(name, body: "{BranchText.of(values.branch, each: each, form: form).making}{dropping}\t{kwReturn} n\n")
+end 'droppingRelay'
 
 // storedText are the declarations of the side each that hold code which relay is compiled with, past the first line of a declaration or
 // in a case: the raw values of the cases of step, an enum on the left and a union on the right, the default of picked and the
@@ -721,6 +869,9 @@ type ModuleEdit
 	var refused as RefusedEdit
 	// climbSide is the side that has a door, whose private declarations the edit at two levels changes.
 	var climbSide as Owner
+	// droppingSide is the side whose dropped callee has a drawn branch, which the turned edit turns on or off. The other side's
+	// writes a line throughout.
+	var droppingSide as Owner
 	var laid as LaidValues
 	// refuses is whether the texts are those after the refused edit too.
 	var refuses as bool
@@ -729,12 +880,21 @@ type ModuleEdit
 		var rng = Rand.new(wrapAdd(seed, b: moduleEditSeedOffset))
 		let leftValues = SideValues.drawn(rng, offset: 0)
 		let rightValues = SideValues.drawn(rng, offset: rightOffset)
-		var edit = ModuleEdit{steps: EditSteps.create(0), leftValues: leftValues, rightValues: rightValues, tells: false, refused: RefusedEdit.draw(seed), climbSide: Owner.left, laid: LaidValues.draw(seed), refuses: false}
+		var branches = Rand.new(wrapAdd(seed, b: droppedSeedOffset))
+		let droppingSide = chosen(branches, from: [Owner.left, Owner.right] as OwnerList)
+		var edit = ModuleEdit{steps: EditSteps.create(0), leftValues: leftValues, rightValues: rightValues, tells: false, refused: RefusedEdit.draw(seed), climbSide: Owner.left, droppingSide: droppingSide, laid: LaidValues.draw(seed), refuses: false}
 		for _ in 0 upto drawnEdits 'steps'
 			var step = EditStep.drawn(rng, earlier: edit.steps)
+			if step.kind == ModuleEditKind.turnedEffect then step.side = droppingSide
 			if edit.bringsSidesTogether(step) then step.change = wrapAdd(step.change, b: 1)
 			edit.steps.push(step)
 		end 'steps'
+		let turns = edit.steps.containsWhere(function(step EditStep) gives step.kind == ModuleEditKind.turnedEffect)
+		if droppingSide == Owner.left 'left'
+			edit.leftValues.drawBranch(branches, turns: turns)
+		end 'left' else 'right'
+			edit.rightValues.drawBranch(branches, turns: turns)
+		end 'right'
 		edit.tells = rng.intn(2) == 0
 		edit.drawClimb(rng, climbs: climbsLevels(seed))
 		if edit.refused.kind == RefusedEditKind.returningBesideError then edit.refused.side = edit.climbSide
@@ -888,6 +1048,16 @@ type ModuleEdit
 		return summitText(climbSide, form: form, value: value)
 	end 'summitAt'
 
+	// expectedDiscards are the E3064s that the lint of the split program gives after the first made of the edits.
+	function expectedDiscards(made Count) returns ExpectedDiscards
+		let values = self.valuesOf(droppingSide, made: made)
+		var expected = ExpectedDiscards.create(0)
+		if values.dropsEffect() then return expected
+		expected.push(ExpectedDiscard.make(droppingStatement(values, each: droppingSide, form: Form.split, number: "n"), deletes: not values.mayStop()))
+		expected.push(ExpectedDiscard.make(droppingStatement(values, each: droppingSide, form: Form.split, number: stayingNumber(droppingSide, form: Form.split)), deletes: false))
+		return expected
+	end 'expectedDiscards'
+
 	// valuesOf are the numbers of each after the first made of the edits.
 	function valuesOf(each Owner, made Count) returns SideValues
 		var values = leftValues.clone() if each == Owner.left else rightValues.clone()
@@ -921,8 +1091,8 @@ type ModuleEdit
 
 	// relayFunctions are two thin calls of a side's tally, whose sides the edit of a moved call exchanges, and for each side
 	// the functions that call its lifted, its padded and its picked, read its constant, await the reply of its teller, tell how far
-	// apart the raw values of its step stand, call its guarded and drop what its dropped gives, after one that makes a list of
-	// listed's type.
+	// apart the raw values of its step stand, call its guarded and drop what its dropped gives, twice on droppingSide, the second
+	// time in a statement that may leave a loop, after one that makes a list of listed's type.
 	function relayFunctions(form Form, made Count) returns RelayFunctionList
 		var exchanged = false
 		for at in 0 upto made 'steps'
@@ -943,7 +1113,12 @@ type ModuleEdit
 			let step = namedType(stepStem, side: each, form: form)
 			functions.push(RelayFunction.make(sided("relayRaws", side: each), body: "\t{kwLet} one = {step}.one.rawValue\n\t{kwLet} two = {step}.two.rawValue\n\t{kwReturn} {kwTry} two(n) - one(n) {kwOtherwise} panic(\"a line above\")\n"))
 			functions.push(RelayFunction.make(sided("relayGuarded", side: each), body: "\t{kwIf} n > {pastArgument} {kwThen} {kwReturn} {calledAs(guardedStem, side: each, form: form)}(n)\n\t{kwReturn} n\n"))
-			functions.push(RelayFunction.make(sided("relayDropped", side: each), body: "\t_ = {calledAs(droppedStem, side: each, form: form)}(n)\n\t{kwReturn} n\n"))
+			let dropping = self.valuesOf(each, made: made)
+			functions.push(droppingRelay(sided("relayDropped", side: each), values: dropping, each: each, form: form, dropping: "\t{droppingStatement(dropping, each: each, form: form, number: "n")}\n"))
+			if each == droppingSide 'stays'
+				let staying = droppingStatement(dropping, each: each, form: form, number: stayingNumber(each, form: form))
+				functions.push(droppingRelay(sided("relay{stayedStem}", side: each), values: dropping, each: each, form: form, dropping: "\t{kwFor} _ {kwIn} 0 {kwUpto} 1 '{stayedLoop}'\n\t\t{staying}\n\t{kwEnd} '{stayedLoop}'\n"))
+			end 'stays'
 			for relayed in copiedRelays(each, form: form) 'copied'
 				functions.push(relayed.clone())
 			end 'copied'

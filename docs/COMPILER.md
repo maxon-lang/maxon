@@ -9695,21 +9695,24 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   declarations that nothing uses or that only an export names, which `lint` reports (E3064, E3065, E3219, E3092). Each
   program calls some of the functions that the generator can write: pure ones; ones that throw, print, or write through a
   `mutates` parameter (directly, through a relay, into a field, past the words of one effect mask, into a number, into a
-  number in a field, into a hasher, into numbers that a call lent); ones that move or drop a started coroutine whose
-  cancellation prints, that leave a loop or a round of it by a failure, that panic, or that compare records by a method that
-  prints; built-ins; calls of a function value, of a closure or of an interface method, through one function or more, of a
+  number in a field, into a hasher, into numbers that a call lent, into numbers below more records than the analysis of
+  effects tells apart); ones that move or drop a started coroutine whose cancellation prints, that leave a loop or a round of
+  it by a failure, that panic, or that compare records by a method that prints; built-ins; calls of a function value, of a closure or of an interface method, through one function or more, of a
   function value picked out of two or given back by a call, and functions that call each other;
   and generic functions and methods of a module of their own (`maxon-bin/dev/fuzz/discardedgeneric.maxon`), whose bound's
   method prints at one type argument and shows nothing at another. What a call does is printed, written where main prints it
   at its end, or told by the exit code. In most programs no statement is of a form that `lint` reports and cannot repair,
   since such a report keeps it from judging what the program leaves unused; one in four has such statements, and some of
-  those end in a panic. The program is written to be accepted and to end with no fault, or in the panic that it is written
-  to end in, and it is no program of the run's counts. It is checked, interpreted and then repaired: the fix pass applies
+  those end in a panic, of the function that the last statement calls or of a cast among its arguments. The program is written
+  to be accepted and to end with no fault, or in the panic that it is written to end in, and it is no program of the run's
+  counts. One written to panic fails its seed where it does not first print every line that says what the one after it is to
+  be, or where the panic reports something else. It is checked, interpreted and then repaired: the fix pass applies
   every fix of `lint` to it at the lint tier, as of a user's program, so that the lint judges the program and no module of
   the library, and the text that is left has to be accepted and to print and end as the program did, or the seed fails,
   saying whether it is refused or ends otherwise, with the first line that differs. A program written with no statement that
   `lint` cannot repair also fails its seed where the fix leaves a discarded pure result. The run's last lines say how many
-  statements and declarations the fixes took out. No executable is built of either text. `--keep` and `--dump` show the
+  statements and declarations the fixes took out, and a run of 100 seeds or more fails where they took out fewer than 1 of
+  each for every 8 seeds. No executable is built of either text. `--keep` and `--dump` show the
   program and what the fix leaves of it, which a failed seed keeps as `seed<N>-discarded.maxon` and
   `seed<N>-discarded-fixed.maxon`, a program of several files as a directory of its name without `.maxon`.
 - **`fuzz --proofs`** writes another kind of program (`maxon-bin/dev/fuzz/proofs.maxon`, over the library `maxon-bin/dev/fuzz/proofs.txt`): a few
@@ -10006,8 +10009,13 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   of the lane holds, beside its shapes, a module `relay` of thin functions that call functions of one name in `left` and `right`, which
   `main` prints, and a module that names none, which every warm build takes from the cache. Each side also holds small exported
   functions that relay copies (`maxon-bin/dev/fuzz/copiededits.maxon`), and private functions that stand in its file or in its second one.
-  Each side holds too a function that no module copies, whose result relay drops with `_ =`, and which ends in a private one that
-  writes a line where it never comes, so it has an effect.
+  Each side holds too a function that no module copies, whose result relay drops with `_ =`, and which ends in a private one with a
+  branch that is never taken. One side is drawn for the edit of that branch: it writes a line, panics, writes through a parameter
+  that the caller holds, or drops a value whose release runs the drop of an interface value, and it starts on or off; the other
+  side's writes a line. Only where an edit of the seed turns that branch, and on about a quarter of the other seeds, may the drawn
+  side start with no effect (the branch off, or a panic); elsewhere it starts with one, which leaves the lint to audit the
+  program's declarations. relay drops the drawn side's result a second time, in a loop, with an argument that may continue the
+  loop.
   Each program also holds a constant of the module `taker`, or of `laid` that `taker` reads, which a literal factory of `laid`
   makes, and whose record holds records that the defaults of fields and of parameters make, one in another, by factories that
   are plain or of a generic type, some of them of the module `deep`, which `taker` does not name; the innermost reads a named
@@ -10023,8 +10031,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   the generic function of the module `reached` that it alone calls, or relay asks for one instance more or fewer; or, of
   what a constant is laid out from: a number that a factory's literal writes, a default's expression or the constant that a
   factory reads changes, a factory gains or loses a statement before its return, or a record moves with its factory to its
-  module's other file or back; or that private function writes its line no longer, or again, which changes no header and whether
-  the function relay drops the result of has an effect. The edit at two levels changes, in one build, a side and
+  module's other file or back; or that branch is turned on or off, which changes no header, and what the lint says of relay's drops
+  of that side. The edit at two levels changes, in one build, a side and
   the module `summit`, which names relay alone: beside what `summit` gives, either the private constant of the side, or whether the
   private function that a method of a type of the side calls comes back, which `summit` reads through a value that relay makes; the
   edit after it takes the side's change back and leaves `summit`'s. The split program is built into a
@@ -10032,7 +10040,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   two executables, and the two sidecars, must be equal byte for byte, and a third build on the cache holds it to its keys
   (`--verify-cache`); where they differ both are run and the failure names the first offset at which they differ and both outputs. A warm
   build that takes no module of the program from the cache, or builds no module again, fails the seed, as does an edit whose
-  executable prints and exits as that of the program before it does. An edit that adds nodes, that turns that effect off or on, or
+  executable prints and exits as that of the program before it does. An edit that adds nodes, that turns that branch on or off, or
   that moves lines no program text tells, must print the same, and its warm build must lower the edited module alone; with `--sanitize`, after an edit that adds a
   line above a side's generic function or inside it, or takes one out, it must lower relay beside the edited module, since
   relay's instance holds the place of every line of it, and no module more; one of what relay copies, but for the
@@ -10045,13 +10053,16 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   of another module's typealias to look up, relay names a module `listed` by one alone.
 
   The lane lints each edited program too of one seed in four, another of the four than the one whose split program the store
-  checks, so that the two costs fall on other seeds, and of every seed whose edits turn that effect off or on. It lints warm on
-  the seed's cache and with no cache, on a runtime of the lint tier, and the two must give the same findings: the codes, places and messages, and the fix that each carries. The facts that the program-wide rules
+  checks, so that the two costs fall on other seeds, and of every seed whose edits turn that branch on or off. It lints warm on
+  the seed's cache and with no cache, on a runtime of the lint tier. The clean lint must give what the program holds: an `E3064` at
+  each of relay's drops of the drawn side where its branch has no effect (it is off, or it panics), with a fix that deletes the
+  line, but where the branch panics or the argument may continue the loop, and no other; and where there is no such drop, the `E3092`s of the
+  exports that nothing outside their directory uses, which a finding of a drop keeps from being looked for. The warm lint must give
+  the same findings as the clean one: the codes, places and messages, and the fix that each carries, with its kind and standing. The facts that the program-wide rules
   judge by (`opt.ModuleEffects`, `check.ModuleReferences`) are made at that tier alone, and a compile that gives a finding writes
   nothing to the cache, so before each lint, and before the edits, the program is compiled at the lint tier as far as its units
-  (`Options.generatesCode`), which judges nothing. The warm lint must then lower no module. The split program gives `E3092` for
-  exports that nothing outside their directory uses; after an edit that takes the effect away it gives the `E3064` of relay's
-  call instead, which keeps the audit of the declarations from running.
+  (`Options.generatesCode`), which judges nothing. The warm lint must then lower no module, and its metrics must say so. The
+  lane's summary counts the seeds that were linted.
 
   After those the seed makes one edit more, which the checker refuses: a side gains an interface whose requirement writes a default, with a call through it that
   omits the argument (`E2015`), or renames the function that relay calls (`E2073`), or makes the constant that relay reads a `String` (`E2004`), or has a private function of a side return a value of another type

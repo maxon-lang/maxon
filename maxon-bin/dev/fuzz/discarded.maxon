@@ -13,7 +13,7 @@ let discardedSeedsIn = 4 as Count
 // from judging what the program leaves unused, so most of them have none.
 let discardedReportsIn = 4 as Count
 
-// discardedOptionalCallees is how many callees a program has beside those that every one has.
+// discardedOptionalCallees is how many callees a program draws beside the few that each program is given (discardedDrawn).
 let discardedOptionalCallees = 7 as Count
 
 // discardedCoinPercent is how often each of two ways is taken.
@@ -45,6 +45,15 @@ let discardedRefusesEvery = 4 as Count
 
 let discardedRefusesAbove = 1 as Count
 
+// discardedSmall is the most that the number which main's statement casts may be, and discardedTooBig what it panics with.
+let discardedSmall = 10 as Count
+
+let discardedTooBig = "too big to be small"
+
+// discardedTiers is how many records stand around the numbers that the deepest write changes: more than the depth below a
+// parameter that the effect analysis tells apart (opt/effects, MaxReachDepth).
+let discardedTiers = 5 as Count
+
 // discardedDescent is what the callees that call each other halve until it is used up.
 let discardedDescent = 9 as Count
 
@@ -58,6 +67,7 @@ enum DiscardedCallee
 	writesStraight
 	writesRelayed
 	writesField
+	writesDeep
 	printing
 	releases
 	panicking
@@ -97,9 +107,23 @@ enum DiscardedCallee
 	genericMethod
 	genericBound
 	genericSpent
-	// crashes panics, so only a program that reports may have it, as its last statement.
+	// crashes and overflows panic, in the callee and in the statement's own lowering, so only a program that reports may
+	// have one, as its last statement (DiscardedCrash).
 	crashes
+	overflows
 end 'DiscardedCallee'
+
+// DiscardedCrash is a way the last statement of main panics: its callee, and what the panic says.
+type DiscardedCrash
+	var callee as DiscardedCallee
+	var message as String
+
+	static function make(callee DiscardedCallee, consumes message String) returns DiscardedCrash
+		return DiscardedCrash{callee: callee, message: message}
+	end 'make'
+end 'DiscardedCrash'
+
+typealias DiscardedCrashes = Array with DiscardedCrash
 
 // DiscardedForm is how a statement takes none of what its call gives.
 enum DiscardedForm
@@ -124,6 +148,7 @@ enum DiscardedPart
 	started
 	ending
 	checks
+	smalls
 	wide
 	values
 	hands
@@ -139,6 +164,8 @@ enum DiscardedPart
 	viaRelent
 	lentOn
 	scratch
+	tiers
+	deepens
 	cells
 	cellsOn
 	cellsField
@@ -176,6 +203,7 @@ enum DiscardedLocal
 	plainKeys
 	rows
 	loudCrate
+	tower
 end 'DiscardedLocal'
 
 typealias DiscardedLocals = Array with DiscardedLocal
@@ -239,6 +267,8 @@ type DiscardedWriter
 	// lent and deep are the pushes through the records that a call gave back, into the shelf's numbers and the case's.
 	var lent as Count
 	var deep as Count
+	// towered are the pushes into the numbers at the foot of the tower.
+	var towered as Count
 	// cell is what the number that callees write through was last given.
 	var cell as Count
 	var written as Count
@@ -246,7 +276,7 @@ type DiscardedWriter
 	var statements as DiscardedStatements
 
 	static function make(consumes rng Rand, reports bool) returns DiscardedWriter
-		return DiscardedWriter{rng: rng, reports: reports, logged: 0, counted: 0, lent: 0, deep: 0, cell: 0, written: 0, locals: DiscardedLocals.create(0), statements: DiscardedStatements.create(0)}
+		return DiscardedWriter{rng: rng, reports: reports, logged: 0, counted: 0, lent: 0, deep: 0, towered: 0, cell: 0, written: 0, locals: DiscardedLocals.create(0), statements: DiscardedStatements.create(0)}
 	end 'make'
 
 	function number(mutates self) returns Count
@@ -317,6 +347,7 @@ type DiscardedWriter
 			writesStraight gives self.wrote("dropAdd(log, n: {value})")
 			writesRelayed gives self.wrote("dropRelay(log, n: {value})")
 			writesField gives self.tallied("dropCount(tally)")
+			writesDeep gives self.deepened(value)
 			printing gives self.routed(value)
 			releases gives DiscardedCall.make("dropRelease({value})")
 			panicking gives self.reported("dropCheck({value})")
@@ -357,6 +388,7 @@ type DiscardedWriter
 			genericBound gives self.generic("dropRelayBound", value: value)
 			genericSpent gives self.spent(value)
 			crashes gives DiscardedCall.make("dropCheck({discardedCrashing})")
+			overflows gives self.overflowed()
 		end 'callee'
 	end 'call'
 
@@ -438,6 +470,20 @@ type DiscardedWriter
 		self.deep = table.successor(self.deep)
 		return DiscardedCall.make("{callee}(crate, n: {value})")
 	end 'lentDeep'
+
+	function deepened(mutates self, value Count) returns DiscardedCall
+		self.uses(DiscardedLocal.tower)
+		self.towered = table.successor(self.towered)
+		return DiscardedCall.make("dropDeep(tower, n: {value})")
+	end 'deepened'
+
+	// overflowed is a call of a pure function whose argument is a cast that fails, so the statement panics before the call.
+	function overflowed() returns DiscardedCall
+		let big = "big{written}"
+		var made = DiscardedCall.make("dropPure(({kwTry} {big} {kwAs} DropSmall {kwOtherwise} panic({quoted(discardedTooBig)})) {kwAs} DropNum)")
+		made.before = ["{kwLet} {big} = dropShown({discardedCrashing})"]
+		return made
+	end 'overflowed'
 
 	// looped is a statement in a loop of a call that only throws, whose handler leaves the loop or the round as leaving says,
 	// and the print of the rounds that came past it.
@@ -530,6 +576,7 @@ type DiscardedWriter
 			plainKeys gives ["{kwVar} plain = DropPlainKeys.create(0)", "plain.push(DropPlainKey.make(1))"]
 			rows gives ["{kwVar} rows = DropRows.create(0)", "rows.push(DropNums.create(0))"]
 			loudCrate gives ["{kwLet} loudCrate = DropLoudCrate.make(DropLoud.make())"]
+			tower gives ["{kwVar} tower = DropTier{discardedTiers}.make()"]
 		end 'local'
 	end 'declared'
 
@@ -540,6 +587,7 @@ type DiscardedWriter
 			crate gives heldToLine("crate {deep}", shown: [printedText("crate {braced("crate.shelf.nums.count()")}")])
 			cell gives heldToLine("cell {cell}", shown: [printedText("cell {braced("cell")}")])
 			hasher gives [printedText("hash {braced("hasher.finalize()")}")]
+			tower gives heldToLine("tower {towered}", shown: [printedText("tower {braced("tower{discardedBelow()}.nums.count()")}")])
 			keys or
 			plainKeys or
 			rows or
@@ -560,13 +608,37 @@ type DiscardedWriter
 	end 'ending'
 end 'DiscardedWriter'
 
+// discardedBelow is the path from the top of the tower to its lowest record.
+function discardedBelow() returns String
+	var path = ""
+	for _ in 0 upto discardedTiers 'tiers'
+		path = "{path}.below"
+	end 'tiers'
+	return path
+end 'discardedBelow'
+
+// discardedTower declares the records of the tower, the lowest of which holds numbers and each of the others the one below it.
+function discardedTower(mutates out StringList)
+	eitherDeclared(out, lines: block("{kwType} DropTier0", label: "DropTier0", body: discardedRecord("{kwExport} {kwVar} nums {kwAs} DropNums", made: "nums: DropNums.create(0)", methods: StringList.create(0))))
+	for tier in 1 upto discardedTiers + 1 'tiers'
+		let below = tier - 1
+		let members = discardedRecord("{kwExport} {kwVar} below {kwAs} DropTier{below}", made: "below: DropTier{below}.make()", methods: StringList.create(0))
+		eitherDeclared(out, lines: block("{kwType} DropTier{tier}", label: "DropTier{tier}", body: members))
+	end 'tiers'
+end 'discardedTower'
+
+// discardedCrashes are the ways a program that is written to panic ends.
+function discardedCrashes() returns DiscardedCrashes
+	return [DiscardedCrash.make(DiscardedCallee.crashes, message: "past {discardedCrashing}"), DiscardedCrash.make(DiscardedCallee.overflows, message: discardedTooBig.clone())]
+end 'discardedCrashes'
+
 // discardedDrawn are the callees of a program: the three that a rule that deletes too much would delete, and pure ones, which
 // the fix does delete, in every program, and some of the others.
 function discardedDrawn(mutates rng Rand) returns DiscardedCallees
-	var drawn = [DiscardedCallee.pure, DiscardedCallee.throwing, chosen(rng, from: [DiscardedCallee.writesStraight, DiscardedCallee.writesRelayed, DiscardedCallee.writesField]), DiscardedCallee.releases] as DiscardedCallees
+	var drawn = [DiscardedCallee.pure, DiscardedCallee.throwing, chosen(rng, from: [DiscardedCallee.writesStraight, DiscardedCallee.writesRelayed, DiscardedCallee.writesField, DiscardedCallee.writesDeep]), DiscardedCallee.releases] as DiscardedCallees
 	var optional = DiscardedCallees.create(0)
 	for callee in DiscardedCallee.allCases 'callees'
-		if callee != DiscardedCallee.crashes then optional.push(callee)
+		if callee != DiscardedCallee.crashes and callee != DiscardedCallee.overflows then optional.push(callee)
 	end 'callees'
 	drawn.append(takenOf(optional, order: rng.shuffled(optional.count()), count: discardedOptionalCallees))
 	return drawn
@@ -583,10 +655,12 @@ function discardedParts(callee DiscardedCallee) returns DiscardedParts
 		throwing gives [DiscardedPart.faults, DiscardedPart.throwing]
 		writesRelayed gives [DiscardedPart.adds, DiscardedPart.relayedAdds]
 		writesField gives [DiscardedPart.counting]
+		writesDeep gives [DiscardedPart.tiers, DiscardedPart.deepens]
 		printing gives [DiscardedPart.routes]
 		releases gives [DiscardedPart.talks, DiscardedPart.releases]
 		panicking or
 		crashes gives [DiscardedPart.checks]
+		overflows gives [DiscardedPart.smalls]
 		wide gives [DiscardedPart.wide]
 		callsValue or
 		passesClosure gives [DiscardedPart.values]
@@ -760,6 +834,7 @@ function discardedPartDeclared(mutates program StringList, mutates other StringL
 		started then eitherDeclared(program, lines: block("{kwFunction} dropStarted(n DropNum) {kwReturns} DropPromises", label: "dropStarted", body: joined(discardedStarted(), after: ["{kwReturn} held"])))
 		ending then eitherDeclared(program, lines: block("{kwFunction} dropEnd({kwConsumes} held DropPromises, n DropNum) {kwReturns} DropNum", label: "dropEnd", body: ["{kwReturn} n"]))
 		checks then eitherDeclared(program, lines: block("{kwFunction} dropCheck(n DropNum) {kwReturns} DropNum", label: "dropCheck", body: ["{kwIf} n > {discardedPanicsAbove} {kwThen} panic({quoted("past {braced("n")}")})", "{kwReturn} n"]))
+		smalls then eitherDeclared(program, lines: ["{kwTypealias} DropSmall = int(0 {kwTo} {discardedSmall})"])
 		wide then discardedWide(program)
 		values then discardedValues(program)
 		hands then eitherDeclared(program, lines: block("{kwFunction} dropHand(f DropStep, n DropNum) {kwReturns} DropNum", label: "dropHand", body: ["{kwReturn} dropApply(f, n: n)"]))
@@ -775,6 +850,8 @@ function discardedPartDeclared(mutates program StringList, mutates other StringL
 		viaRelent then discardedCounted(program, name: "dropViaRelent", params: "{kwMutates} held DropCase", writes: "held.relent().push(n)")
 		lentOn then discardedCounted(program, name: "dropLendOn", params: "{kwMutates} held DropCase", writes: "_ = dropAdd(held.relent(), n: n)")
 		scratch then eitherDeclared(program, lines: block("{kwFunction} dropScratch(n DropNum) {kwReturns} DropNum", label: "dropScratch", body: ["{kwVar} spare = DropCase.make()", "_ = dropAdd(spare.relent(), n: n)", "{kwReturn} n"]))
+		tiers then discardedTower(program)
+		deepens then discardedCounted(program, name: "dropDeep", params: "{kwMutates} held DropTier{discardedTiers}", writes: "held{discardedBelow()}.nums.push(n)")
 		cells then eitherDeclared(program, lines: block("{kwFunction} dropSet({kwMutates} into DropNum, n DropNum) {kwReturns} DropNum", label: "dropSet", body: ["into = n", "{kwReturn} n"]))
 		cellsOn then eitherDeclared(program, lines: block("{kwFunction} dropSetOn({kwMutates} into DropNum, n DropNum) {kwReturns} DropNum", label: "dropSetOn", body: ["{kwReturn} dropSet(into, n: n)"]))
 		cellsField then eitherDeclared(program, lines: block("{kwFunction} dropSetField({kwMutates} held DropTally) {kwReturns} DropNum", label: "dropSetField", body: ["{kwLet} next = {kwTry} (held.count + 1) {kwAs} DropNum {kwOtherwise} panic({quoted("a tally past its range")})", "{kwReturn} dropSet(held.count, n: next)"]))
@@ -844,7 +921,9 @@ function drawDiscarded(seed Count) returns DiscardedProgram throws Miss
 	var rng = Rand.new((seed mod maxWord) + discardedSeedOffset)
 	if rng.pick(discardedSeedsIn) != 0 then throw Miss.notFound
 	let reports = rng.pick(discardedReportsIn) == 0
-	let crashes = reports and rng.chance(discardedCoinPercent)
+	// crash holds the way main ends, where the program is written to panic.
+	var crash = DiscardedCrashes.create(0)
+	if reports and rng.chance(discardedCoinPercent) then crash.push(chosen(rng, from: discardedCrashes()))
 	let drawn = discardedDrawn(rng)
 	var callees = DiscardedCallees.create(0)
 	for callee in drawn 'drawn'
@@ -856,7 +935,9 @@ function drawDiscarded(seed Count) returns DiscardedProgram throws Miss
 	for callee in drawn 'needs'
 		needed.append(discardedParts(callee))
 	end 'needs'
-	if crashes then needed.append(discardedParts(DiscardedCallee.crashes))
+	for way in crash 'crashes'
+		needed.append(discardedParts(way.callee))
+	end 'crashes'
 	var out = ["{kwExport} {kwTypealias} DropNum = int(0 {kwTo} 100000)", "{kwTypealias} DropNums = Array {kwWith} DropNum", ""] as StringList
 	out.append(discardedUnused(rng))
 	out.append(discardedShared())
@@ -880,13 +961,19 @@ function drawDiscarded(seed Count) returns DiscardedProgram throws Miss
 	main.push("{kwLet} seen = dropShown({shown})")
 	main.append(heldToLine("seen {shown}", shown: [printedText("seen {braced("seen")}")]))
 	main.append(writer.ending())
-	if crashes then main.append(writer.statement(DiscardedCallee.crashes))
+	// Each line that says what one is to be is printed once, before the statement that panics.
+	let wanted = main.clone().filter(function(line String) gives line.contains(wantedLine)).count()
+	var ending = WrittenEnding.unstated
+	for way in crash 'last'
+		main.append(writer.statement(way.callee))
+		ending = WrittenEnding.panicking(way.message.clone(), wanted: wanted)
+	end 'last'
 	main.push("{kwReturn} 0")
 	eitherDeclared(out, lines: block("{kwFunction} main() {kwReturns} ExitCode", label: "main", body: main))
 	var files = GeneratedFileList.create(0)
 	files.push(GeneratedFile.make("main.maxon", text: "{out.joined(separator: "\n")}\n"))
 	if not other.isEmpty() then files.push(discardedModuleFile(other, warmed: warmed))
-	return DiscardedProgram.make(GeneratedProgram.told(files, panics: crashes, reports: reports), statements: writer.statements.clone())
+	return DiscardedProgram.make(GeneratedProgram.told(files, ending: ending, reports: reports), statements: writer.statements.clone())
 end 'drawDiscarded'
 
 // generateDiscarded is the program of a seed, on the seeds that take one.

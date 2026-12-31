@@ -39,9 +39,9 @@ test 'a program beside a seed that the checker refuses for a needless try fails 
 	process.ended()
 end 'a program beside a seed that the checker refuses for a needless try fails the seed as refused, in the ownership lane too'
 
-// discardedFixSeeds are seeds with a program of discarded results beside the main one, the last with a statement that `lint`
-// reports and cannot repair.
-let discardedFixSeeds = [1 as Count, 176 as Count]
+// discardedFixSeeds are seeds with a program of discarded results beside the main one: one that writes below the depth that
+// the analysis tells apart, and two that end in a panic, in a callee and in a statement's own lowering.
+let discardedFixSeeds = [1 as Count, 16 as Count, 176 as Count, 11 as Count]
 
 // refusedDiscardedSeed is a seed whose main program the checker refuses and whose program of discarded results stands beside it.
 let refusedDiscardedSeed = 6 as Count
@@ -67,8 +67,8 @@ function mainText(program dev.fuzz.GeneratedProgram) returns String
 	return (try program.files.get(0) otherwise panic("fuzz: a program of no files")).text.clone()
 end 'mainText'
 
-// DiscardedRule is one of the rules that take something out of a program of discarded results: the start of the lines that
-// it takes out, and what of them says that it did.
+// DiscardedRule is one of the rules by which `lint --fix` takes something out of a program of discarded results, each told
+// by the lines that it takes out.
 enum DiscardedRule
 	pureStatement
 	unreadLocal
@@ -122,6 +122,58 @@ test 'each rule that takes something out of a program of discarded results takes
 	end 'met'
 	process.ended()
 end 'each rule that takes something out of a program of discarded results takes it out'
+
+// toldProgram is a program of main.maxon alone, holding text, of which its generator says ending and reports.
+function toldProgram(text String, consumes ending dev.fuzz.WrittenEnding, reports bool) returns dev.fuzz.GeneratedProgram
+	var files = dev.fuzz.GeneratedFileList.create(0)
+	files.push(dev.fuzz.GeneratedFile.make("main.maxon", text: text.clone()))
+	return dev.fuzz.GeneratedProgram.told(files, ending: ending, reports: reports)
+end 'toldProgram'
+
+// unrepairedText is a program with a pure result that a statement discards, which `lint` reports and cannot repair since the
+// callee may panic.
+let unrepairedText = "typealias Num = int(0 to 100)\n\nfunction bounded(n Num) returns Num\n\tif n > 90 then panic(\"past\")\n\treturn n\nend 'bounded'\n\nfunction main() returns ExitCode\n\t_ = bounded(3)\n\treturn 0\nend 'main'\n"
+
+test 'a program written with nothing unrepairable fails its seed where the fix leaves a discarded pure result'
+	var process = driver.TestProcess.start()
+	var options = FuzzOptions.new(process.options(driver.checkoutHome()))
+	options.record = recordDirectory("discarded-unrepaired")
+	var tally = FuzzTally.new()
+	for reports in [false, true] 'written'
+		let program = toldProgram(unrepairedText, ending: dev.fuzz.WrittenEnding.unstated, reports: reports)
+		let first = runRecorded(options, program: program, stem: recordedStem, everySchedule: false, runs: true)
+		var said = ""
+		try lintFixFault(options, program: program, beside: BesideProgram.discarded, first: first, libraries: driver.noFixLibraries(), tally: tally) otherwise (fault) 'refused'
+			said = fault.message()
+		end 'refused'
+		if reports and said != "" then panic("fuzz: a program written with statements that cannot be repaired fails: {said}")
+		if not reports and not said.startsWith("`lint --fix` leaves a discarded pure result") then panic("fuzz: a result that the fix leaves discarded is told as '{said}'")
+	end 'written'
+	removeKept(options.record)
+	process.ended()
+end 'a program written with nothing unrepairable fails its seed where the fix leaves a discarded pure result'
+
+// claimingText is a program that prints one line that says what the next is to be, and then panics.
+let claimingText = "typealias Num = int(0 to 100)\n\nfunction bounded(n Num) returns Num\n\tif n > 90 then panic(\"past\")\n\treturn n\nend 'bounded'\n\nfunction main() returns ExitCode\n\tprint(\"wanted a\\n\")\n\tprint(\"a\\n\")\n\t_ = bounded(95)\n\treturn 0\nend 'main'\n"
+
+test 'a program written to panic fails its seed where it stops short of its claims or panics with another report'
+	var process = driver.TestProcess.start()
+	var options = FuzzOptions.new(process.options(driver.checkoutHome()))
+	options.record = recordDirectory("discarded-panics")
+	let outcome = runRecorded(options, program: dev.fuzz.GeneratedProgram.oneFile(claimingText.clone()), stem: recordedStem, everySchedule: false, runs: true)
+	let written = [("past", 1 as Count, ""), ("past", 2 as Count, "the program prints 1 of the 2 lines"), ("short", 1 as Count, "the program is written to panic with 'short'")]
+	for (message, wanted, told) in written 'endings'
+		let program = toldProgram(claimingText, ending: dev.fuzz.WrittenEnding.panicking(message.clone(), wanted: wanted), reports: true)
+		var said = ""
+		try besideRunFault(outcome, beside: BesideProgram.discarded, program: program) otherwise (fault) 'refused'
+			said = fault.message()
+		end 'refused'
+		if told == "" and said != "" then panic("fuzz: a program that panics as written fails: {said}")
+		if told != "" and not said.startsWith(told) then panic("fuzz: a program that is not as written is told as '{said}', not '{told}'")
+	end 'endings'
+	removeKept(options.record)
+	process.ended()
+end 'a program written to panic fails its seed where it stops short of its claims or panics with another report'
 
 test 'the fix of a program of discarded results deletes statements of it and leaves what it does'
 	var process = driver.TestProcess.start()

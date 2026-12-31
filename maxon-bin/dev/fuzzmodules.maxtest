@@ -22,7 +22,7 @@ test 'the sample seeds of the modules lane drop a result of another module and t
 	for seed in seedsFrom(modulesSampleFirst, count: modulesSampleCount) 'seeds'
 		let programs = modulesPrograms(dev.fuzz.generateModuleEdit(seed))
 		for side in ["left", "right"] as ast.StringList 'sides'
-			if not filesHold(programs.program, path: "relay/relay.maxon", text: "_ = {side}.editDropped(n)") then panic("fuzz: seed {seed}: relay drops no result of {side}")
+			if not filesHold(programs.program, path: relayPath, text: "_ = {side}.editDropped(n") then panic("fuzz: seed {seed}: relay drops no result of {side}")
 			if not filesHold(programs.program, path: "{side}/{side}.maxon", text: "function editDropped(") then panic("fuzz: seed {seed}: {side} does not declare what relay drops the result of")
 		end 'sides'
 		if turnsEffect(programs.edits) then turned = true
@@ -44,11 +44,93 @@ test 'the modules lane lints one seed in four and every seed whose edits turn an
 	requireLinted(34, linted: true, turns: true)
 end 'the modules lane lints one seed in four and every seed whose edits turn an effect'
 
+// countsNothing is whether a metrics file of no row of lowered modules fails the warm lint that wrote it.
+function countsNothing(metrics String) returns bool
+	try unloadedFactsFault(metrics, named: editedForm) otherwise return true
+	return false
+end 'countsNothing'
+
+test 'the lint of each edited program of a modules seed gives the findings that the program holds, before and after a callee gains an effect'
+	var run = ModulesRun.start(1)
+	var errs = diag.ErrorList.create(0)
+	let linted = modulesRuntime(run.options, covers: false, keepsTyping: false, errs: errs, tier: diag.CodeTier.lint)
+	requireNoRuntimeErrors(errs)
+	let seed = 3 as Count
+	let programs = modulesPrograms(dev.fuzz.generateModuleEdit(seed))
+	let first = try programs.edits.get(0) otherwise panic("fuzz: seed {seed} takes no edit")
+	let last = try programs.edits.get(table.predecessor(programs.edits.count())) otherwise panic("fuzz: seed {seed} takes no edit")
+	if first.discards.isEmpty() or not last.discards.isEmpty() then panic("fuzz: seed {seed} of the modules lane gains no effect over its edits")
+	var directory = try WarmDirectory.make(run.shared, seed: seed) otherwise panic("fuzz: the warm directory of seed {seed} cannot be made")
+	var faults = ast.StringList.create(0)
+	judgeWarmLints(run.options, split: programs.program, edits: programs.edits, directory: directory, linted: linted, faults: faults)
+	// The same programs, said to hold no discard: the lane's lint of them has to be held to what it is told.
+	var untold = EditedPrograms.create(0)
+	for edited in programs.edits 'edits'
+		untold.push(EditedProgram.make(dev.fuzz.GeneratedProgram.make(edited.program.files.clone()), kind: edited.kind, prints: edited.prints, revisits: edited.revisits, discards: dev.fuzz.ExpectedDiscards.create(0)))
+	end 'edits'
+	var unheld = ast.StringList.create(0)
+	judgeWarmLints(run.options, split: programs.program, edits: untold, directory: directory, linted: linted, faults: unheld)
+	let uncounted = countsNothing(directory.emptiedMetrics())
+	directory.removed()
+	run.process.ended()
+	if not faults.isEmpty() then panic("{faults.joined(separator: "\n")}")
+	if unheld.isEmpty() then panic("fuzz: a clean lint that gives findings which its program is not said to hold passes")
+	if not uncounted then panic("fuzz: a warm lint whose metrics count no lowered module passes")
+end 'the lint of each edited program of a modules seed gives the findings that the program holds, before and after a callee gains an effect'
+
+// findingAt is a finding of code at the line of file, with a fix that deletes something where deletes.
+function findingAt(code String, file String, line Count, deletes bool) returns diag.CompileError
+	var found = diag.CompileError.at(code.clone(), message: "unused", file: file.clone(), line: line, col: 1 as Count)
+	if deletes then found.fix.edits.push(diag.FixEdit.make(0 as diag.ModuleID, begin: 0 as diag.U32, until: 7 as diag.U32, text: ""))
+	return found
+end 'findingAt'
+
+// discardFinding is a finding of a discarded result of a pure function at the line of relay's file.
+function discardFinding(line Count, deletes bool) returns diag.CompileError
+	return findingAt(diag.errDiscardedPureResult, file: "<generated>/{relayPath}", line: line, deletes: deletes)
+end 'discardFinding'
+
+// heldFails is whether found, as the clean lint of edited's program, fails a seed.
+function heldFails(found diag.ErrorList, edited EditedProgram) returns bool
+	try heldFindingsFault(found, program: edited.program, expected: edited.discards, named: editedForm) otherwise return true
+	return false
+end 'heldFails'
+
+// pastRelaysEnd is a line past the last of relay's file.
+let pastRelaysEnd = 1000 as Count
+
+typealias Verdicts = Array with bool
+
+// heldDiscards are the findings of the discards that edited's program holds.
+function heldDiscards(edited EditedProgram) returns diag.ErrorList
+	let lines = expectedLines(edited.program, expected: edited.discards)
+	var held = diag.ErrorList.create(0)
+	for number in 1 upto pastRelaysEnd 'lines'
+		for deletes in [false, true] as Verdicts 'verdicts'
+			if lines.contains("{number} {deletes}") then held.push(discardFinding(number, deletes: deletes))
+		end 'verdicts'
+	end 'lines'
+	return held
+end 'heldDiscards'
+
+test 'a clean lint fails the seed where it gives nothing, lacks a finding that its program holds or gives one that it does not'
+	let programs = modulesPrograms(dev.fuzz.generateModuleEdit(3))
+	let edited = try programs.edits.get(0) otherwise panic("fuzz: seed 3 takes no edit")
+	let held = heldDiscards(edited)
+	if held.count() < 2 then panic("fuzz: the program of seed 3 holds fewer than two discards")
+	var allButOne = heldDiscards(edited)
+	_ = try allButOne.pop() otherwise panic("fuzz: no finding to take away")
+	var oneMore = heldDiscards(edited)
+	oneMore.push(discardFinding(1, deletes: false))
+	if heldFails(held, edited: edited) then panic("fuzz: the findings that a program holds fail its seed")
+	if not heldFails(diag.ErrorList.create(0), edited: edited) then panic("fuzz: a clean lint with no finding passes")
+	if not heldFails(allButOne, edited: edited) then panic("fuzz: a clean lint that lacks a finding passes")
+	if not heldFails(oneMore, edited: edited) then panic("fuzz: a clean lint with a finding more passes")
+end 'a clean lint fails the seed where it gives nothing, lacks a finding that its program holds or gives one that it does not'
+
 // unusedExport is a finding of an unused export, with a fix that deletes something where deletes.
 function unusedExport(deletes bool) returns String
-	var found = diag.CompileError.at(diag.errUnusedExportedSymbol, message: "unused", file: "left.maxon", line: 1 as Count, col: 1 as Count)
-	if deletes then found.fix.edits.push(diag.FixEdit.make(0 as diag.ModuleID, begin: 0 as diag.U32, until: 7 as diag.U32, text: ""))
-	return findingText(found)
+	return driver.findingText(findingAt(diag.errUnusedExportedSymbol, file: "left.maxon", line: 1 as Count, deletes: deletes))
 end 'unusedExport'
 
 // findingsDiffer is whether the warm findings and the clean ones fail a seed.
@@ -137,7 +219,7 @@ function lowersRefused(count Count, kind dev.fuzz.ModuleEditKind, sanitizes bool
 	var lowered = project.CountList.create(0)
 	lowered.push(count)
 	let program = dev.fuzz.GeneratedProgram.make(dev.fuzz.GeneratedFileList.create(0))
-	let edited = EditedProgram.make(program, kind: kind, prints: false, revisits: false)
+	let edited = EditedProgram.make(program, kind: kind, prints: false, revisits: false, discards: dev.fuzz.ExpectedDiscards.create(0))
 	try loweredFault(lowered, modules: 4, sanitizes: sanitizes, edited: edited) otherwise return true
 	return false
 end 'lowersRefused'

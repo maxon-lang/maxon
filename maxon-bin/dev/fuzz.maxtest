@@ -751,12 +751,13 @@ test 'the supervisor reads back each count of a worker line, and the rejected co
 	worker.judged.conservative = 23
 	worker.reject(diag.errExclusivity, programs: 24)
 	worker.warmBuilds = 25
+	worker.lintedSeeds = 28
 	worker.sharedCompared = 26
 	worker.debugTwins = 27
 	var supervisor = FuzzTally.new()
 	if not supervisor.add(worker.line()) then panic("fuzz: a worker's line is not read")
 	if supervisor.line() != worker.line() then panic("fuzz: the supervisor reads {supervisor.line()} of {worker.line()}")
-	if supervisor.warmBuilds != 25 or supervisor.sharedCompared != 26 or supervisor.debugTwins != 27 then panic("fuzz: the counts of warm builds, compared seeds or debug twins of a worker's line are lost")
+	if supervisor.warmBuilds != 25 or supervisor.lintedSeeds != 28 or supervisor.sharedCompared != 26 or supervisor.debugTwins != 27 then panic("fuzz: the counts of warm builds, linted seeds, compared seeds or debug twins of a worker's line are lost")
 	if supervisor.judged.conservative != 23 or (try supervisor.rejectedCounts.copied(diag.errExclusivity) otherwise panic("StringMap.copied found nothing")) != 24 then panic("fuzz: the last count or the rejected codes of a worker's line are lost")
 end 'the supervisor reads back each count of a worker line, and the rejected codes after them'
 
@@ -1905,6 +1906,22 @@ test 'a worker with no blamed seed replays its chunk with the hash seed and a ti
 	end 'tiers'
 	process.ended()
 end 'a worker with no blamed seed replays its chunk with the hash seed and a tier only where named'
+
+test 'a standard run whose fixes take next to nothing out fails, and a run of few seeds does not'
+	var process = driver.TestProcess.start()
+	var options = FuzzOptions.new(process.options(driver.checkoutHome()))
+	options.record = recordDirectory("untaken-record")
+	for (seeds, statements, declarations, passes) in [(100 as Count, 0 as Count, 0 as Count, false), (100 as Count, 13 as Count, 12 as Count, false), (100 as Count, 12 as Count, 13 as Count, false), (100 as Count, 13 as Count, 13 as Count, true), (99 as Count, 0 as Count, 0 as Count, true)] 'runs'
+		options.count = seeds
+		var tally = FuzzTally.new()
+		tally.accepted = seeds
+		tally.takenStatements = statements
+		tally.takenDeclarations = declarations
+		if (fuzzSummary(tally, options: options) == 0) != passes then panic("fuzz: a run of {seeds} seeds that took {statements} statements and {declarations} declarations out is judged otherwise")
+	end 'runs'
+	removeKept(options.record)
+	process.ended()
+end 'a standard run whose fixes take next to nothing out fails, and a run of few seeds does not'
 
 test 'a worker that gives its counts and does not exit fails the run and no seed'
 	var process = driver.TestProcess.start()
