@@ -2393,6 +2393,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 04:51:35 | 179d0595 | waitscan is a command of maxon-dev, and selftest is gone | 543071 | 14205 | 12626 | 9267 | 24542336 | 2018.3 | 2111.6 | eric-pc x64-windows | busy machine | 5672 | 126244 | 3.8 | 5.5 | 1.1 | 33370 | — | 255957116921 (index 91.447319, 896833e1) |
 | 2026-12-31 05:07:10 | 8c9128bd | A test of the gate names waitscan's file where it is | 543071 | 10661 | 10692 | 9410 | 24542336 | 2044.4 | 2138.2 | eric-pc x64-windows | busy machine | 5544 | 126244 | 8.2 | 1.0 | 0.6 | 39565 | — | 255494628532 (index 91.270459, 896833e1) |
 | 2026-12-31 05:12:35 | edf804e2 | A compiler without its runtime or library refuses what compiles, saying what is missing | 543185 | 9577 | 9683 | 9242 | 24549120 | 2020.2 | 2112.8 | eric-pc x64-windows | Lint +1.9% since 1a52e855, Instructions +0.52% since af2ac9f9 | 5491 | 126244 | 1.2 | 3.2 | 0.4 | 31967 | — | 255721918820 (index 91.411670, 896833e1) |
+| 2026-12-31 05:39:53 | 36230810 | The interpreter sees a move that leaves out a piece whatever the values are (#1217) | 544529 | 9563 | 10118 | 9467 | 24618816 | 2027.2 | 2117.9 | eric-pc x64-windows | Lint +5.4% since 1a52e855 | 5509 | 126164 | 3.0 | 1.7 | 0.3 | 33142 | — | 255978175988 (index 91.356075, 896833e1) |
 
 ## Accepted rises
 
@@ -3958,6 +3959,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 04:51:35 | 179d0595 | eric-pc x64-windows | 6 | 50820494 | 11167.4 | 17140 | 1215.9 | 1.999 | 2.81 | 1.92 | — | 31376813 | 2.001 |
 | 2026-12-31 05:07:10 | 8c9128bd | eric-pc x64-windows | 6 | 50820494 | 11167.4 | 16718 | 1225.7 | 1.999 | 2.29 | 1.85 | — | 31376813 | 2.001 |
 | 2026-12-31 05:12:35 | edf804e2 | eric-pc x64-windows | 6 | 50820500 | 11167.4 | 16640 | 1227.2 | 1.999 | 1.99 | 1.80 | — | 31376820 | 2.001 |
+| 2026-12-31 05:39:53 | 36230810 | eric-pc x64-windows | 6 | 50826492 | 11163.0 | 16937 | 1219.3 | 1.999 | 1.84 | 1.77 | — | 31405490 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
