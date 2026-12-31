@@ -2438,6 +2438,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 14:37:58 | 759e2224 | The interpreter, the machine model, cells and specresults are modules of maxon-dev | 476244 | 8618 | 8779 | 8231 | 21769024 | 1420.8 | 1457.8 | eric-pc x64-windows | C2 +5.7%, Cached +9.6%, Lint +9.7% | 5235 | 126446 | 1.9 | 2.5 | 0.5 | 29108 | — | 230722598308 (index 91.677079, aeb347fe) |
 | 2026-12-31 15:23:42 | b3bc7846 | The gate tells maxon's inputs from maxon-dev's | 476244 | 11742 | 13917 | 8545 | 21769024 | 1420.0 | 1459.5 | eric-pc x64-windows | busy machine | 5285 | 126446 | 9.4 | 11.0 | 0.2 | 30085 | — | 230900961444 (index 91.726998, aeb347fe) |
 | 2026-12-31 15:42:12 | 04dfd176 | A program with a type that an error refused is refused, and no later phase sees the type | 476307 | 8728 | 8890 | 8712 | 21771392 | 1421.7 | 1461.0 | eric-pc x64-windows | busy machine | 5319 | 126446 | 5.2 | 3.1 | 0.9 | 30332 | — | 230694085491 (index 91.750720, aeb347fe) |
+| 2026-12-31 16:40:08 | 824d8ca6 | The test of what gate samebytes builds runs no compiler | 479896 | 8780 | 12268 | 8982 | 21887104 | 1427.2 | 1466.1 | eric-pc x64-windows | busy machine | 5327 | 126542 | 5.7 | 1.6 | 0.9 | 30012 | — | 233175152168 (index 91.942340, aeb347fe) |
 
 ## Accepted rises
 
@@ -4057,6 +4058,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 14:37:58 | 759e2224 | eric-pc x64-windows | 6 | 50878916 | 9243.5 | 64843 | 1001.5 | 1.994 | 5.87 | 4.39 | — | 31363838 | 2.001 |
 | 2026-12-31 15:23:42 | b3bc7846 | eric-pc x64-windows | 6 | 50878916 | 9243.5 | 76375 | 1001.6 | 1.994 | 4.00 | 3.68 | — | 31363838 | 2.001 |
 | 2026-12-31 15:42:12 | 04dfd176 | eric-pc x64-windows | 6 | 50895948 | 9244.0 | 65968 | 1002.8 | 1.994 | 5.87 | 4.35 | — | 31369160 | 2.001 |
+| 2026-12-31 16:40:08 | 824d8ca6 | eric-pc x64-windows | 6 | 50904004 | 9245.2 | 66156 | 1001.9 | 1.994 | 5.33 | 4.12 | — | 31369323 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
