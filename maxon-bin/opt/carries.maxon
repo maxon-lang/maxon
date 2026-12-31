@@ -67,9 +67,10 @@ export type CarryPairs
 	var loneWords as ir.RegList
 	var taken as Array with bool
 	var editor as Editor
+	var moves as ir.AnchorMoves
 
 	export static function new() returns CarryPairs
-		return CarryPairs{paired: 0, defAt: Array.create(0), first: 0, xs: ir.InstrList.create(0), spans: ir.SpanList.create(0), before: Array.create(0), after: Array.create(0), moved: Array.create(0), inPair: Array.create(0), order: Array.create(0), at: Array.create(0), chainFirst: Array.create(0), lifted: Array.create(0), nextLifted: Array.create(0), firstLifted: Array.create(0), lastLifted: Array.create(0), arranged: Array.create(0), reads: ir.RegList.create(0), loneOuts: ir.RegList.create(0), loneWords: ir.RegList.create(0), taken: Array.create(0), editor: Editor.new()}
+		return CarryPairs{paired: 0, defAt: Array.create(0), first: 0, xs: ir.InstrList.create(0), spans: ir.SpanList.create(0), before: Array.create(0), after: Array.create(0), moved: Array.create(0), inPair: Array.create(0), order: Array.create(0), at: Array.create(0), chainFirst: Array.create(0), lifted: Array.create(0), nextLifted: Array.create(0), firstLifted: Array.create(0), lastLifted: Array.create(0), arranged: Array.create(0), reads: ir.RegList.create(0), loneOuts: ir.RegList.create(0), loneWords: ir.RegList.create(0), taken: Array.create(0), editor: Editor.new(), moves: ir.AnchorMoves.new()}
 	end 'new'
 
 	// arrange puts the carry pairs of f in the backend's order and their chains side by side, and gives whether it moved any
@@ -89,12 +90,40 @@ export type CarryPairs
 
 	function arrangeBlocks(mutates self, mutates f ir.IrFunction) returns bool
 		self.findDefs(f)
+		if f.keepsSpans then moves.begin(f)
 		var changed = false
 		for b in 0 upto f.blocks.count() 'blocks'
-			if self.arrangeBlock(f, b: b) then changed = true
+			let arranges = self.arrangeBlock(f, b: b)
+			if arranges then changed = true
+			if f.keepsSpans then self.carryAnchors(f, b: b, laidAnew: arranges)
 		end 'blocks'
+		if changed and f.keepsSpans then self.settleNames(f)
 		return changed
 	end 'arrangeBlocks'
+
+	// carryAnchors tells the moves where the instructions of block b are: in the order that the block was arranged in, where it was, an
+	// anchor at one that left its place being at the next one that did not.
+	function carryAnchors(mutates self, f ir.IrFunction, b Count, laidAnew bool)
+		let n = try f.blockAt(b).endAt - f.blockAt(b).first otherwise panic("opt: a block that ends before it starts")
+		for p in 0 upto n 'places'
+			let i = table.itemAt(order, at: p) if laidAnew else p
+			if laidAnew and (table.itemAt(moved, at: i) or table.itemAt(lifted, at: i)) then continue 'places'
+			moves.reach(b, offset: i, block: b, to: p)
+		end 'places'
+		moves.close(b, block: b, to: n)
+	end 'carryAnchors'
+
+	// settleNames moves the anchors of f with its instructions. A definition of debug whose instruction was moved down past it defines its
+	// binding behind the instruction.
+	function settleNames(mutates self, mutates f ir.IrFunction)
+		moves.apply(f)
+		self.findDefs(f)
+		for i in 0 upto f.debug.count() 'entries'
+			if not f.debugAt(i).definesRegisterValue() then continue 'entries'
+			let made = table.itemAt(defAt, at: ir.regIndex(f.debugAt(i).reg))
+			if made != noCarryPlace then ir.nameBehind(f, i: i, made: made)
+		end 'entries'
+	end 'settleNames'
 
 	// pairAcross pairs each lone out with a lone word in a block that dominates its own or that its own dominates, moving the
 	// later of the two up beside the earlier, and gives whether it paired any.

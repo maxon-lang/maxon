@@ -66,30 +66,32 @@ function verifyInto(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.B
 	end 'bodies'
 end 'verifyInto'
 
-// strayTexts is a line for each definition of f's debug list that strays, flow being built of f.
-function strayTexts(f IrFunction, flow Flow) returns ast.StringList
+// strayTexts is a line for each definition of f's debug list that strays, and, where ordered says that f holds to that, for each that stands
+// before what makes its register (isEarly), flow being built of f.
+function strayTexts(f IrFunction, flow Flow, ordered bool) returns ast.StringList
 	var texts = ast.StringList.create(0)
 	if f.debug.count() == 0 then return texts
 	var constants = Array.create(0) as Array with Count
 	constantDefinitions(f, defAt: constants)
 	for i in 0 upto f.debug.count() 'entries'
 		if strays(f, flow: flow, constants: constants, i: i) then texts.push("debug entry {i} names %{f.debugAt(i).reg} in b{f.debugAt(i).block}, which not every path to it defines")
+		if ordered and isEarly(f, flow: flow, constants: constants, i: i) then texts.push("debug entry {i} names %{f.debugAt(i).reg} in b{f.debugAt(i).block} before the instruction that makes it")
 	end 'entries'
 	return texts
 end 'strayTexts'
 
 // strayDefinitions is strayTexts of f and of its bodies, which a pass is held to as soon as it ran: the fold that follows
 // may read a register as one that dominates, which hides a stray definition from the IR it leaves.
-export function strayDefinitions(f IrFunction, mutates flow Flow) returns ast.StringList
+export function strayDefinitions(f IrFunction, mutates flow Flow, ordered bool) returns ast.StringList
 	var texts = ast.StringList.create(0)
 	for i in 0 upto f.bodies.count() 'bodies'
-		for line in strayDefinitions(f.bodies.get(i), flow: flow) 'inside'
+		for line in strayDefinitions(f.bodies.get(i), flow: flow, ordered: ordered) 'inside'
 			texts.push("in {panicName(f.bodies.get(i))}: {line}")
 		end 'inside'
 	end 'bodies'
 	if f.debug.count() == 0 or f.blocks.count() == 0 then return texts
 	flow.build(f)
-	texts.append(strayTexts(f, flow: flow))
+	texts.append(strayTexts(f, flow: flow, ordered: ordered))
 	return texts
 end 'strayDefinitions'
 
@@ -529,7 +531,7 @@ type Verifier
 		self.reducible()
 		self.definedOnce()
 		self.checkReads(f)
-		for line in strayTexts(f, flow: flow) 'strays'
+		for line in strayTexts(f, flow: flow, ordered: true) 'strays'
 			self.problem(line)
 		end 'strays'
 		self.midBlockEdges()

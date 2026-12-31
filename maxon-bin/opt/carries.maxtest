@@ -131,6 +131,44 @@ function guardFinish(mutates b ir.Builder, g GuardBlocks, length ir.Reg, result 
 	return f
 end 'guardFinish'
 
+// debugAnchors are what the debug list of f says of binding, in its order: the place in the one block of f before which each entry stands, with
+// the register that it gives.
+function debugAnchors(f ir.IrFunction, binding Count) returns String
+	var said = ""
+	for entry in f.debug 'entries'
+		if entry.binding != binding or not entry.changesBinding() then continue 'entries'
+		said = "{said}{entry.offset}:{"none" if entry.reg == ir.noReg else "%{entry.reg}"} "
+	end 'entries'
+	return said
+end 'debugAnchors'
+
+// The out's carry in is defined behind the word, so the word goes down to the out, past the xor, whose name goes with it, and past where its own
+// name stood.
+test 'a word that is moved down to its out is named behind it, and what it passed keeps its names'
+	var f = ir.IrFunction.new(0 as ast.FuncID, name: "named", paramCount: 2)
+	f.keepsSpans = true
+	let a = pairsParam(f, param: 0)
+	let b = pairsParam(f, param: 1)
+	let word = pairsBin(f, op: ir.BinOp.binAdd, left: a, right: b)
+	let between = pairsBin(f, op: ir.BinOp.binXor, left: a, right: b)
+	let zero = pairsZero(f)
+	let out = pairsCarry(f, op: ir.CarryOp.carryCarryOut, left: a, right: b, carryIn: zero)
+	let all = pairsBin(f, op: ir.BinOp.binXor, left: out, right: between)
+	for _ in 0 upto f.instrs.count() 'spans'
+		f.spans.push(ir.noSpan)
+	end 'spans'
+	let sum = ir.declaredLocal(f, name: "sum", slot: ir.noBinding)
+	let other = ir.declaredLocal(f, name: "other", slot: ir.noBinding)
+	ir.holdIn(f, binding: sum, r: word, block: 0, offset: 3)
+	ir.holdIn(f, binding: other, r: between, block: 0, offset: 4)
+	if not pairsClose(f, r: all) then panic("nothing moved")
+	expectRightAfter(f, first: word, then: out, label: "the word and its out")
+	table.assertEqStr(debugAnchors(f, binding: other), expected: "{table.successor(pairsPlace(f, r: between))}:%{between} ", label: "the name of what the word passed")
+	table.assertEqStr(debugAnchors(f, binding: sum), expected: "{pairsPlace(f, r: between)}:none {table.successor(pairsPlace(f, r: word))}:%{word} ", label: "the name of the word")
+	var flow = ir.Flow.new()
+	table.assertEqStr(ir.strayDefinitions(f, flow: flow, ordered: true).joined(separator: "\n"), expected: "", label: "what the verifier says of the names")
+end 'a word that is moved down to its out is named behind it, and what it passed keeps its names'
+
 test 'a subtract written borrow first is one chain'
 	var f = ir.IrFunction.new(0 as ast.FuncID, name: "subtract", paramCount: 8)
 	var a = ir.RegList.create(0)

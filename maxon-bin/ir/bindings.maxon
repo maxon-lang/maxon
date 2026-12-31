@@ -422,6 +422,40 @@ export function strays(f IrFunction, flow Flow, constants Array with Count, i Co
 	return flow.graph.reachedAt(entered) and flow.segBlockAt(flow.defs.segAt(regIndex(r))) != block and not flow.reaches(r, seg: entered, key: 0)
 end 'strays'
 
+// isEarly is whether the definition i of f's debug list stands before the instruction of its own block that makes its register: the binding
+// would have no value from there on, and a pass that cuts the block between the two would leave the definition straying. A parameter has its
+// value before the instruction that reads it. flow and constants are those of strays.
+function isEarly(f IrFunction, flow Flow, constants Array with Count, i Count) returns bool
+	let entry = f.debugAt(i)
+	if not entry.definesRegisterValue() or table.itemAt(constants, at: regIndex(entry.reg)) != notConstant then return false
+	if not flow.defs.definedAt(regIndex(entry.reg)) then return false
+	let made = flow.defs.instrAt(regIndex(entry.reg))
+	return made != noDef and standsBefore(f, i: i, made: made as Count)
+end 'isEarly'
+
+// standsBefore is whether the definition i of f's debug list, of a register that the instruction made gives, is early (isEarly).
+function standsBefore(f IrFunction, i Count, made Count) returns bool
+	let here = f.blockAt(f.debugAt(i).block)
+	let at = try here.first + f.debugAt(i).offset otherwise panic("ir: an anchor past memory")
+	return f.debugAt(i).edge == noAnchor and made >= at and made < here.endAt and f.instrAt(made).op != Opcode.opLoadParam and not f.makesConstant(f.instrAt(made))
+end 'standsBefore'
+
+// nameBehind gives the binding of the definition i of f's debug list no value where the definition stands, if that is before the instruction made of
+// its block, which gives its register, and has it define the binding behind that one, unless something said there does before.
+export function nameBehind(mutates f IrFunction, i Count, made Count)
+	if not standsBefore(f, i: i, made: made) then return
+	var behind = f.debugAt(i).clone()
+	let from = behind.offset
+	behind.offset = try made + 1 - f.blockAt(behind.block).first otherwise panic("ir: an instruction before its block")
+	endValue(f, i: i)
+	for (j, other) in f.debug.enumerated() 'others'
+		let follows = other.offset > from or (other.offset == from and j as Count > i)
+		if other.block != behind.block or other.edge != noAnchor or not other.changesBinding() or not follows or other.offset > behind.offset then continue 'others'
+		if other.binding == behind.binding or other.endsScopeOf(f.debugAt(behind.binding)) then return
+	end 'others'
+	pushDebug(f, entry: behind)
+end 'nameBehind'
+
 // DefinitionsByReg is the definitions of a function's debug list by the register they name, for a pass that gives the reads
 // of a register over part of the function another one: a definition names the register's value at its anchor, as a read there
 // would, so it is renamed as one (renameDefinition), or ended where the part has no register for it. A register that goes on being
