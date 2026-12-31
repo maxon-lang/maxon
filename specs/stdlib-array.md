@@ -549,8 +549,9 @@ end 'main'
 
 <!-- test: every-growing-door-grows-by-one-policy -->
 `push`, `insert` and `growFilled` each raise the capacity one element at a time, and every one of them
-lands on the same capacities: doubling from a floor of 4 up to 256, then easing toward 1.25×. A door
-growing by a policy of its own prints a different ladder.
+lands on the same capacities: doubling from a floor of 4 up to 256, then easing toward 1.25×, each
+rounded up to the room of the box that the heap gives it. A door growing by a policy of its own prints a
+different ladder.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -591,9 +592,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```stdout
-push: 4 8 16 32 64 128 256 512 832 1232 1732
-insert: 4 8 16 32 64 128 256 512 832 1232 1732
-growFilled: 4 8 16 32 64 128 256 512 832 1232 1732
+push: 4 8 16 32 64 128 256 512 896 2040
+insert: 4 8 16 32 64 128 256 512 896 2040
+growFilled: 4 8 16 32 64 128 256 512 896 2040
 ```
 ```exitcode
 0

@@ -8,6 +8,10 @@
 // that eases toward 1.25, since a doubled big buffer holds up to a whole buffer of slack. An ask that outruns doubling is
 // taken as it is, and no capacity is below minimumCapacity, so a small ask does not climb 1, 2, 3. A reserve is exact and
 // takes none of it.
+//
+// A buffer that grows takes the whole of the box that the heap gives it (grownElements), Go's growslice, which rounds a new
+// capacity up to its size class. The sizes of the heap's boxes are said here and only here: the heap lays out its classes by
+// sizeClassBytes, and each module that takes the copy declares the figures of the boxes that abi.tsv holds.
 let growthThreshold = 256 as Count
 
 let minimumCapacity = 4 as Count
@@ -32,3 +36,55 @@ function atLeastMinimum(capacity Count) returns Count
 	if capacity < minimumCapacity then return minimumCapacity
 	return capacity
 end 'atLeastMinimum'
+
+// grownElements is the capacity that a buffer of elements of elementBytes bytes each grows to so that it holds required of
+// them: the growth policy's, and as many more as the box of that size holds.
+function grownElements(current Count, required Count, elementBytes Count) returns Count
+	let capacity = grownCapacity(current, required: required)
+	let bytes = try capacity * elementBytes otherwise panicArraySize()
+	if bytes == 0 then return capacity
+	return elementsIn(boxBytesFor(bytes), elementBytes: elementBytes)
+end 'grownElements'
+
+// elementsIn is how many elements of elementBytes bytes each lie whole in a number of bytes: by shifts for a size that is a
+// power of two, so that the growth of an array of scalars or Strings divides nothing.
+function elementsIn(bytes Count, elementBytes Count) returns Count
+	var size = elementBytes
+	var elements = bytes
+	while size > 1 and (size and 1) == 0 'halve'
+		size = size shr 1
+		elements = elements shr 1
+	end 'halve'
+	if size == 1 then return elements
+	return try bytes / elementBytes otherwise panicArraySize()
+end 'elementsIn'
+
+// boxBytesFor is how many bytes the box that the heap makes for a number of bytes holds, Go's roundupsize (msize.go): its
+// class's, or for a box of more than largestSmallBytes what its run of whole pages holds past its pad. A box past every run
+// is the heap's to refuse, and its size is as it is.
+function boxBytesFor(bytes Count) returns Count
+	if bytes > largestRunBytes then return bytes
+	if bytes > largestSmallBytes 'large'
+		let run = roundedUp(bytes + largeBoxPadBytes, unit: pageBytes)
+		return try run - largeBoxPadBytes otherwise panicArraySize()
+	end 'large'
+	return sizeClassBytes(smallestBoxBytes if bytes < smallestBoxBytes else bytes)
+end 'boxBytesFor'
+
+// sizeClassBytes is the least size of a class that holds a number of bytes, Go's size_to_class: a class for each word up to
+// linearLimitBytes, and above it classesPerDoubling to each power of two.
+function sizeClassBytes(bytes Count) returns Count
+	if bytes <= linearLimitBytes then return roundedUp(bytes, unit: wordBytes)
+	var power = linearLimitBytes
+	while bytes > try power + power otherwise panicArraySize() 'doubling'
+		power = try power + power otherwise panicArraySize()
+	end 'doubling'
+	return roundedUp(bytes, unit: power / classesPerDoubling)
+end 'sizeClassBytes'
+
+// roundedUp is the first multiple of unit, a power of two, that is at least bytes.
+function roundedUp(bytes Count, unit Count) returns Count
+	let mask = try unit - 1 otherwise panicArraySize()
+	let past = try bytes + mask otherwise panicArraySize()
+	return past and not mask
+end 'roundedUp'

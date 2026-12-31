@@ -1496,6 +1496,13 @@ release's version as its heading when the release is cut.
   had already found free, so memory freed just before a call waited for a second one.
   Fix: drop the second call. A program that adds the two answers, or takes the first to be 0, reads the first call's alone.
 
+- An `Array` or `ByteArray` that grows takes all the room of the memory block it is given, so `capacity()` answers
+  other numbers than in 0.7.0 as it grows: an array of integers pushed to 833 elements has room for 896 where it had 1232, one pushed to 513 has 896
+  where it had 832, and a byte array's first growth has room for 16 bytes where it had 4. `create(n)`,
+  `create(n, zeroed: false)` and `reserve(n)` give exactly the room asked for.
+  Fix: take `capacity()` for how many elements fit before the array grows, and state a count with `create` or `reserve`
+  where the program depends on it.
+
 ### Added
 
 - `String.padStart` and `String.padEnd` pad by grapheme count with spaces or a nonempty fill string.

@@ -8580,7 +8580,8 @@ nothing.
   of padding or every free a lookup in a map of the address space. A freed large box's run is kept by the freeing thread's
   heap (up to 32 runs and 512 KB, the 64 pages of Go's per-processor page cache, the one kept longest given back to the page heap first to make room, and all of them when the
   thread stops for want of work), and the shortest kept run that holds a large box and is at most a quarter longer serves it;
-  so a program that grows and drops buffers takes no lock for each. A large box that grows (an array's, a byte array's or a
+  so a program that grows and drops buffers takes no lock for each. The sizes of the classes and of a run's room are
+  `runtime/growth.maxon`'s (`sizeClassBytes`, `boxBytesFor`), by which a buffer that grows takes the whole of its box. A large box that grows (an array's, a byte array's or a
   String's buffer, by the one growth policy) takes the free pages after its run where there are some (`growInPlace`), so it is
   neither copied nor faulted in again; else it moves to a new buffer. A buffer that grows, small or large, zeroes none of its
   room past the length (`grownBox`, `allocUnzeroed`): whatever lengthens an array writes each element it adds (a push, an
@@ -8672,7 +8673,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   `capacity()` answers and a read's room is judged by. It is set only by the constructors that mirror the runtime's writers: none
   for a new one (`arrayNew`, `bytesNew`), exactly the room asked for by `newWith`, by every reserve and by a constant of the data
   that has room, the count of a copy (`arrayRoom`), and, for what grows it (an insert, a fill, an append), the one growth policy
-  (`runtime/growth.maxon`, copied to `maxon-bin/interp/growth_gen.maxon` like the text and hash code), which an entry that adds
+  rounded up to what the box holds (`runtime/growth.maxon`, copied to `maxon-bin/interp/growth_gen.maxon` like the text and hash code), which an entry that adds
   many elements applies once to the count it reaches, as the runtime reserves once. A read into a byte array (a file's
   `readAppending` and `readAt`, a socket's `readAppending`, `tryRead` and `readFrom`, and `localAddress`) first asks the one room
   predicate, the interpreter's counterpart of `spareBytes`, and fails (`readFailed` for a file, `bufferOutOfBounds` for a

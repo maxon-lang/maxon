@@ -3535,6 +3535,9 @@ freed only after every part is in, so a later part that reads the place, as in `
 growth policy is maxon's (`__managed_grown_cap`, Go's `nextslicecap`) and the only one, for an array, a byte array and a
 String (`grownCapacity`, `runtime/growth.maxon`): below 256 a buffer doubles, above it the step is
 `(capacity + 3 * 256) / 4`, easing toward 1.25, an ask that outruns doubling is taken as it is, and no capacity is below 4.
+A buffer that grows then takes the whole of its box, as Go's `growslice` rounds its capacity up to the size class
+(`boxBytesFor`, the one statement of the sizes of the heap's boxes): as many whole elements as the class, or the run of
+pages less its pad, holds. A reserve and a count stated at creation are exact.
 Their code is `runtime/textops.maxon`, which the executable links and `tools/gen/builtin` copies to `maxon-bin/interp/textops_gen.maxon`
 for the interpreter, so one text says what each means; a search gives its position plus 1 so that 0 is no match. The two UCD
 intrinsics' readers are `runtime/ucd.maxon`, which `tools/gen/builtin` copies to `maxon-bin/interp/ucd_gen.maxon` alone, since the
