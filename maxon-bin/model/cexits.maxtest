@@ -1,0 +1,142 @@
+// returned is what a ret of a handler leaves: the address that it goes to, with the stack pointer past it.
+function returned(mutates m Machine)
+	let sp = m.thread.regs.sp()
+	let to = storedWord(m, address: sp)
+	m.thread.pc = to
+	m.thread.regs.setSp(ir.wrapAdd(sp, b: bytesPerWord))
+end 'returned'
+
+function expectGapOfC(m Machine, what String) throws TestFailure
+	var how as ModelEnd
+	match m.ending 'run'
+		ended(last) then how = last.clone()
+		unended then panic("the run went on where a gap was due: {what}")
+	end 'run'
+	match how 'end'
+		gap(_, message, _) then try Expect.contains(message, needle: what)
+		default panic("the run ended otherwise than in the gap: {what}")
+	end 'end'
+end 'expectGapOfC'
+
+// The handlers that a test has on_exit take, the first and the second.
+let firstHandler = 0x402000 as Count
+
+let secondHandler = 0x403000 as Count
+
+function registers(mutates m Machine)
+	var state = m.libcState()
+	state.registered.push(ExitHandler.make(firstHandler, argument: 11))
+	state.registered.push(ExitHandler.make(secondHandler, argument: 22))
+	m.process.libc = Libc.libc(state)
+end 'registers'
+
+// expectHalts is that the step of C's where the thread stands is a hlt, at which it goes on standing.
+function expectHalts(mutates m Machine) throws TestFailure
+	let halt = m.thread.pc
+	runsC(m)
+	try expectSegfault(m, code: linuxSiKernel, address: 0)
+	try Expect.equal(m.thread.pc, expected: halt)
+end 'expectHalts'
+
+test 'a main that returns comes to exit, which calls what on_exit registered, the last first, each with the status and its argument'
+	var m = cRig(CFunction.libcStartMain, argument: 0)
+	registers(m)
+	m.thread.pc = cStepAddress(CFunction.libcStartMain, step: mainReturned)
+	m.thread.regs.setSp(callerStack + bytesPerWord)
+	m.thread.regs.setWord(handlerResult(), value: 7)
+	runsC(m)
+	Expect.equal(m.thread.pc, expected: cAddress(CFunction.exit))
+	runsC(m)
+	for (code, argument) in [(secondHandler, 22 as Count), (firstHandler, 11 as Count)] 'handlers'
+		runsC(m)
+		Expect.equal(m.thread.pc, expected: code)
+		Expect.equal(m.thread.regs.word(hostArg(0)), expected: 7)
+		Expect.equal(m.thread.regs.word(hostArg(1)), expected: argument)
+		Expect.equal((m.thread.regs.sp() + bytesPerWord) mod callAlignment, expected: 0)
+		returned(m)
+	end 'handlers'
+	runsC(m)
+	Expect.equal(m.thread.pc, expected: cStepAddress(CFunction.exit, step: exitLeaves))
+	Expect.equal(m.thread.regs.word(hostArg(0)), expected: 7)
+	Expect.isTrue(m.libcState().registered.isEmpty())
+end 'a main that returns comes to exit, which calls what on_exit registered, the last first, each with the status and its argument'
+
+test 'an exit that a handler calls runs what is left with its own status, after which on_exit takes nothing'
+	var m = cRig(CFunction.exit, argument: 3)
+	registers(m)
+	runsC(m)
+	runsC(m)
+	Expect.equal(m.thread.pc, expected: secondHandler)
+	m.thread.regs.setWord(hostArg(0), value: 9)
+	m.thread.pc = cAddress(CFunction.exit)
+	runsC(m)
+	runsC(m)
+	Expect.equal(m.thread.pc, expected: firstHandler)
+	Expect.equal(m.thread.regs.word(hostArg(0)), expected: 9)
+	returned(m)
+	runsC(m)
+	Expect.equal(m.thread.pc, expected: cStepAddress(CFunction.exit, step: exitLeaves))
+	Expect.equal(m.thread.regs.word(hostArg(0)), expected: 9)
+	entersC(m, called: CFunction.onExit, argument: firstHandler)
+	runsC(m)
+	Expect.equal(m.thread.regs.word(handlerResult()) and intArgumentMask, expected: intArgumentMask)
+	Expect.isTrue(m.libcState().registered.isEmpty())
+end 'an exit that a handler calls runs what is left with its own status, after which on_exit takes nothing'
+
+test '_exit whose exit_group the system refuses runs hlt'
+	var m = cRig(CFunction.exit, argument: 3)
+	refuseNumber(m, number: linuxSysExitGroup)
+	try attachFilter(m, flags: 0)
+	m.thread.pc = cStepAddress(CFunction.exit, step: exitLeaves)
+	runsC(m)
+	Expect.equal(m.thread.pc, expected: cStepAddress(CFunction.exit, step: exitHalts))
+	try expectHalts(m)
+end '_exit whose exit_group the system refuses runs hlt'
+
+test 'an on_exit of no function is a gap'
+	var m = cRig(CFunction.onExit, argument: 0)
+	runsC(m)
+	try expectGapOfC(m, what: "an on_exit of C's of no function")
+end 'an on_exit of no function is a gap'
+
+test 'an abort holds its lock but for its first raise, and one that comes while it is held is a gap'
+	var m = cRig(CFunction.abort, argument: 0)
+	runsC(m)
+	Expect.isTrue(m.libcState().abortLocked, message: "the lock is free before the first raise")
+	runsC(m)
+	Expect.equal(m.thread.pc, expected: cAddress(CFunction.raise))
+	Expect.isFalse(m.libcState().abortLocked, message: "the lock is held over the first raise")
+	m.thread.pc = cStepAddress(CFunction.abort, step: abortDefaults)
+	m.thread.regs.setSp(ir.wrapAdd(m.thread.regs.sp(), b: bytesPerWord))
+	runsC(m)
+	Expect.isTrue(m.libcState().abortLocked, message: "the lock is free after the first raise")
+	runsC(m)
+	Expect.isTrue(m.libcState().abortLocked, message: "the lock is free over the second raise")
+	entersC(m, called: CFunction.abort, argument: 0)
+	runsC(m)
+	try expectGapOfC(m, what: "an abort of C's while another holds abort's lock")
+end 'an abort holds its lock but for its first raise, and one that comes while it is held is a gap'
+
+test 'an abort that comes back from its raise while another thread holds its lock is a gap'
+	var m = threadsRig()
+	_ = try madeThread(m)
+	calls(m, called: CFunction.abort, args: Words.create(0))
+	try runsUntilAt(m, address: cAddress(CFunction.raise))
+	returned(m)
+	m.switchTo(firstMade)
+	calls(m, called: CFunction.abort, args: Words.create(0))
+	try runsUntilAt(m, address: cStepAddress(CFunction.abort, step: abortRaises))
+	Expect.isTrue(m.libcState().abortLocked, message: "the other thread does not hold the lock")
+	m.switchTo(maker)
+	while not m.halted() 'steps'
+		runsC(m)
+		if m.current != maker then m.switchTo(maker)
+	end 'steps'
+	try expectGapOfC(m, what: "an abort of C's while another holds abort's lock")
+end 'an abort that comes back from its raise while another thread holds its lock is a gap'
+
+test 'the trap of abort is the fault of a general protection, at which a handler that returns stands again'
+	var m = cRig(CFunction.abort, argument: 0)
+	m.thread.pc = cStepAddress(CFunction.abort, step: abortTraps)
+	try expectHalts(m)
+end 'the trap of abort is the fault of a general protection, at which a handler that returns stands again'

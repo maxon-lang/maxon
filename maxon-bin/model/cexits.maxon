@@ -1,0 +1,155 @@
+// How a process of a foreign library's worker comes to its end by C (cfunctions.tsv): exit, with what on_exit registered, _exit and abort.
+
+// ExitHandler is what on_exit was given: a function of the status and of the argument given with it.
+type ExitHandler
+	var code as Count
+	var argument as Count
+
+	static function make(code Count, argument Count) returns ExitHandler
+		return ExitHandler{code: code, argument: argument}
+	end 'make'
+end 'ExitHandler'
+
+typealias ExitHandlers = Array with ExitHandler
+
+let exitRuns = 1 as Count
+
+let exitLeaves = 2 as Count
+
+let exitHalts = 3 as Count
+
+let abortRaises = 1 as Count
+
+let abortDefaults = 2 as Count
+
+let abortRaisesAgain = 3 as Count
+
+let abortTraps = 4 as Count
+
+// The word that exit keeps its status in while a handler runs, which also leaves the stack pointer where a call may be made.
+let exitFrameBytes = bytesPerWord
+
+// Room for a struct sigaction, and the word past it that leaves the stack pointer where a call may be made.
+let abortFrameBytes = linuxSigactionBytes + bytesPerWord
+
+extension Machine
+	// cCallsExit calls exit with a status from the running step of C's.
+	function cCallsExit(mutates self, status Count)
+		thread.regs.setWord(hostArg(0), value: status)
+		self.pushReturn(thread.pc)
+		thread.pc = cAddress(CFunction.exit)
+	end 'cCallsExit'
+
+	// cExit is exit(status), which runs what on_exit registered, the last first, and goes on into _exit. A handler that calls exit itself runs the rest.
+	// The steps from exitLeaves on are _exit's: exit_group, and hlt where the system refuses that.
+	function cExit(mutates self, step Count)
+		if step == exitRuns 'runs'
+			self.cRunsExitHandler()
+			return
+		end 'runs'
+		if step == exitLeaves 'leaves'
+			if self.cSystem([self.cInt(0)] as Words).isReturned() then self.goesOn()
+			return
+		end 'leaves'
+		if step == exitHalts 'halts'
+			self.cHalts()
+			return
+		end 'halts'
+		let status = self.cInt(0)
+		self.lowerSp(ir.wrapSub(thread.regs.sp(), b: exitFrameBytes))
+		self.storeWord(thread.regs.sp(), value: status)
+		self.goesOn()
+	end 'cExit'
+
+	// cCallsUnderscoreExit goes into _exit(status), which runs nothing that was registered.
+	function cCallsUnderscoreExit(mutates self, status Count)
+		thread.regs.setWord(hostArg(0), value: status)
+		thread.pc = cStepAddress(CFunction.exit, step: exitLeaves)
+	end 'cCallsUnderscoreExit'
+
+	// cHalts is hlt, a general protection fault in a process, at which a thread that returns from a handler of the fault stands again.
+	function cHalts(mutates self)
+		self.raise(Raised.make(target.linuxSignalNumber("SIGSEGV"), code: linuxSiKernel, address: 0))
+	end 'cHalts'
+
+	// cRunsExitHandler calls the newest registration that is left. Once none is, no other is taken (__exit_funcs_done).
+	function cRunsExitHandler(mutates self)
+		var state = self.libcState()
+		let status = self.loadWord(thread.regs.sp())
+		let handler = try state.registered.pop() otherwise 'none'
+			state.registrationsOver = true
+			process.libc = Libc.libc(state)
+			self.cCallsUnderscoreExit(status)
+			return
+		end 'none'
+		process.libc = Libc.libc(state)
+		self.cDestroys()
+		thread.regs.setWord(hostArg(0), value: status)
+		thread.regs.setWord(hostArg(1), value: handler.argument)
+		self.pushReturn(cStepAddress(CFunction.exit, step: exitRuns))
+		thread.pc = handler.code
+	end 'cRunsExitHandler'
+
+	// cOnExit is on_exit(function, argument).
+	function cOnExit(mutates self)
+		let code = self.cArgument(0)
+		if code == 0 'none'
+			self.gap(casewords.GapKind.unmodelled, what: "an on_exit of C's of no function, which C's assert ends the process for")
+			return
+		end 'none'
+		var state = self.libcState()
+		if state.registrationsOver 'over'
+			self.cReturnsInt(cErrorResult)
+			return
+		end 'over'
+		state.registered.push(ExitHandler.make(code, argument: self.cArgument(1)))
+		process.libc = Libc.libc(state)
+		self.cReturnsInt(0)
+	end 'cOnExit'
+
+	// cAbort is abort(), which does not return. SIGABRT goes to the program's action first, and where the process lives on past that, to the
+	// default action.
+	function cAbort(mutates self, step Count)
+		let signal = target.linuxSignalNumber("SIGABRT")
+		if step == abortRaises or step == abortRaisesAgain 'raises'
+			// The first raise is made with the lock given back, so that its handler may call abort.
+			if step == abortRaises then self.abortLocks(false)
+			thread.regs.setWord(hostArg(0), value: signal)
+			self.pushReturn(cStepAddress(CFunction.abort, step: table.successor(step)))
+			thread.pc = cAddress(CFunction.raise)
+			return
+		end 'raises'
+		if step == abortDefaults 'defaults'
+			if not self.abortTakesLock() then return
+			let action = thread.regs.sp()
+			self.storeCAction(action, handler: linuxSigDefault, flags: 0, mask: everySignal)
+			if self.cSystem([signal, action, 0, linuxSignalMaskBytes] as Words).isReturned() then self.goesOn()
+			return
+		end 'defaults'
+		if step == abortTraps 'traps'
+			self.cHalts()
+			return
+		end 'traps'
+		if not self.abortTakesLock() then return
+		self.lowerSp(ir.wrapSub(thread.regs.sp(), b: abortFrameBytes))
+		let set = thread.regs.sp()
+		self.storeWord(set, value: pendingBit(signal))
+		if self.cSystem([linuxSigUnblock, set, 0, linuxSignalMaskBytes] as Words).isReturned() then self.goesOn()
+	end 'cAbort'
+
+	// abortTakesLock is whether abort got its lock, which the run ends in a gap where another holds it.
+	function abortTakesLock(mutates self) returns bool
+		if self.libcState().abortLocked 'held'
+			self.gap(casewords.GapKind.unmodelled, what: "an abort of C's while another holds abort's lock, which waits for it or goes on from where that one is")
+			return false
+		end 'held'
+		self.abortLocks(true)
+		return true
+	end 'abortTakesLock'
+
+	function abortLocks(mutates self, held bool)
+		var state = self.libcState()
+		state.abortLocked = held
+		process.libc = Libc.libc(state)
+	end 'abortLocks'
+end 'Machine'

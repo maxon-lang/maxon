@@ -16,12 +16,17 @@ function cRig(called CFunction, argument Count, seed ir.Word = 0) returns Machin
 	for number in 0 upto generalCount 'registers'
 		m.thread.regs.setWord(number, value: keptWord)
 	end 'registers'
+	entersC(m, called: called, argument: argument)
+	return m
+end 'cRig'
+
+// entersC has the thread about to enter a function of C's, as called from the rig's caller.
+function entersC(mutates m Machine, called CFunction, argument Count)
 	m.thread.regs.setSp(callerStack)
 	store64(m.memory, address: callerStack, value: callerCode)
 	m.thread.regs.setWord(hostArg(0), value: argument)
 	m.thread.pc = cAddress(called)
-	return m
-end 'cRig'
+end 'entersC'
 
 function runsC(mutates m Machine)
 	runC(m, step: try cStepAt(m.thread.pc) otherwise panic("no step of C starts where the thread stands"))
@@ -72,20 +77,25 @@ test 'no mapping reaches C, however it is asked for'
 	Expect.isTrue(m.memory.isFree(cCodeStart, length: linuxPageBytes))
 end 'no mapping reaches C, however it is asked for'
 
+// expectSegfault is that the running thread's step raised the SIGSEGV of a fault, with the si_code and the address given.
+function expectSegfault(m Machine, code Count, address Count) throws TestFailure
+	var raised as Raised
+	match m.thread.raised 'held'
+		raised(signal) then raised = signal.clone()
+		unraised then panic("no signal was raised where one with the code {code} and the address {address:x} was due")
+	end 'held'
+	try Expect.equal(raised.signal, expected: target.linuxSignalNumber("SIGSEGV"))
+	match raised.cause 'cause'
+		fault(of, at) then try Expect.isTrue(of == code and at == address, message: "the fault has the code {of} and the address {at:x}")
+		default panic("a signal of another cause was raised")
+	end 'cause'
+end 'expectSegfault'
+
 test 'a store to a function of C and to a handle of a library is a fault of an address with no mapping'
 	for address in [cAddress(CFunction.signal), cHandle(CLibrary.libc)] as Words 'addresses'
 		var m = cRig(CFunction.abs, argument: 0)
 		m.storeWord(address, value: 7)
-		var raised as Raised
-		match m.thread.raised 'held'
-			raised(signal) then raised = signal.clone()
-			unraised then panic("a store to {address:x} raised no signal")
-		end 'held'
-		Expect.equal(raised.signal, expected: target.linuxSignalNumber("SIGSEGV"))
-		match raised.cause 'cause'
-			fault(code, at) then Expect.isTrue(code == linuxSegvMapErr and at == address, message: "the fault of {address:x} has the code {code} and the address {at:x}")
-			default panic("a store to C raised a signal of another cause")
-		end 'cause'
+		try expectSegfault(m, code: linuxSegvMapErr, address: address)
 	end 'addresses'
 end 'a store to a function of C and to a handle of a library is a fault of an address with no mapping'
 
@@ -168,9 +178,7 @@ test 'the text of an error of the loader is gone with its next call'
 	runsC(m)
 	let text = m.thread.regs.word(handlerResult())
 	Expect.equal(storedText(m, address: text, count: 6), expected: "a text")
-	m.thread.regs.setSp(callerStack)
-	store64(m.memory, address: callerStack, value: callerCode)
-	m.thread.pc = cAddress(CFunction.dlerror)
+	entersC(m, called: CFunction.dlerror, argument: 0)
 	runsC(m)
 	Expect.equal(m.thread.regs.word(handlerResult()), expected: 0)
 	Expect.isTrue(storedText(m, address: text, count: 6) != "a text", message: "the text is still there")

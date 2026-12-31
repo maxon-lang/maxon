@@ -1,5 +1,5 @@
 // The calls of signals that the machine model answers, each made by its number: rt_sigaction, rt_sigprocmask, sigaltstack,
-// kill, tgkill and rt_sigreturn. rt_sigreturn is the restorer's of the runtime, and is seen by what a thread has once its
+// kill, tgkill, pause and rt_sigreturn. rt_sigreturn is the restorer's of the runtime, and is seen by what a thread has once its
 // handler returns. The real system and the model must give these lines alike.
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 //> rt_sigaction: an action is set, and what is read back is what was set: 0, 0, true
@@ -52,6 +52,13 @@
 //> kill: signal 0 to the process: 0
 //> kill: a signal that there is none of: EINVAL
 //> kill: a signal to the process runs its handler once, and the handler is told that a kill of the process sent it: 1, true
+//> pause: a wait that a handler with SA_RESTART broke off: 1 handler, EINTR
+//> pause: a wait that a handler without SA_RESTART broke off: 1 handler, EINTR
+//> pause: an ignored signal that a wait is sent is dropped, and the next that a handler takes ends it: 1 handler, EINTR
+//> pause: a wait that a stop broke off and a continue resumed goes on to the next signal that a handler takes: 1 handler, EINTR
+// with: runtime/callfds
+// with: runtime/forks
+// with: runtime/members
 // with: runtime/modelcalls
 // with: runtime/looks
 // with: runtime/machinemodel
@@ -100,6 +107,9 @@ let sentByTgkill = 4294967290 as Count
 
 let sentByKill = 0 as Count
 
+// WCONTINUED.
+let waitContinued = 8 as Count
+
 #if arch(arm64)
 	// Where a ucontext_t holds uc_sigmask, the mask that the handler's return restores.
 	let ucontextMaskOffset = 40 as Count
@@ -124,6 +134,9 @@ let takenContextFlagsOffset = 72 as Count
 
 let recordBytes = 80 as Count
 
+// What the copy that pauses hands back: the answer of its pause, and how often its handler had run.
+let pauseAnswerBytes = 16 as Count
+
 // The record of the thread whose handler leaves a stack in its context: past the counted signal's words, the stack_t to leave,
 // whether each of the two stacks left there did as it should, and the word that says both are there.
 let leftAskedOffset = 32 as Count
@@ -146,6 +159,7 @@ function main() returns ExitCode
 	alternateStacks(record)
 	leftStacks()
 	sendings(record)
+	pauses()
 	takesNoSignalsEverywhere()
 	free(record)
 	return 0
@@ -439,6 +453,89 @@ function storeStack(record Count, base Count, flags Count, size Count)
 	__Raw.storeWord(record, offset: stackFlagsAt, value: flags)
 	__Raw.storeWord(record, offset: linuxStackSizeOffset, value: size)
 end 'storeStack'
+
+#if arch(arm64)
+	// arm64 has no pause: its C library's is a ppoll of no fds with no end, which a signal breaks off as it does a pause.
+	function paused() returns Count
+		return __Raw.syscall5(linuxSysPpoll, arg1: 0, arg2: 0, arg3: 0, arg4: 0, arg5: linuxSignalMaskBytes)
+	end 'paused'
+#else
+	let linuxSysPause = 34 as Count
+
+	function paused() returns Count
+		return __Raw.syscall0(linuxSysPause)
+	end 'paused'
+#endif
+
+function waitsInPause(context Count) returns Count
+	beginWait(context)
+	endWait(context, result: paused())
+	return 0
+end 'waitsInPause'
+
+function pauses()
+	handleOnThreads(linuxSigusr1, restarts: true)
+	brokenPause("pause: a wait that a handler with SA_RESTART broke off", ignored: false)
+	handleOnThreads(linuxSigusr1, restarts: false)
+	brokenPause("pause: a wait that a handler without SA_RESTART broke off", ignored: false)
+	ignoreSignal(linuxSigusr2)
+	brokenPause("pause: an ignored signal that a wait is sent is dropped, and the next that a handler takes ends it", ignored: true)
+	stoppedPause()
+end 'pauses'
+
+// stoppedPause has a copy of the program pause, stops and continues it, and sends it a signal that a handler takes once it sleeps again. A stop
+// breaks the pause off with no handler run, so it goes on.
+function stoppedPause()
+	let record = countedRecord()
+	__Raw.storeWord(record, offset: takenOwnSignalOffset, value: linuxSigusr1)
+	let answers = __Raw.frameBuffer(pairBytes)
+	let hold = __Raw.frameBuffer(pairBytes)
+	if failed(__Raw.syscall2(linuxSysPipe2, arg1: answers, arg2: 0)) or failed(__Raw.syscall2(linuxSysPipe2, arg1: hold, arg2: 0)) then panic("no pipes for the copy")
+	let words = __Raw.frameBuffer(pauseAnswerBytes)
+	let child = forked()
+	if child == 0 'copy'
+		closeIt(writerOf(hold))
+		takesSignals(__Raw.threadContext(), record: record, code: __Raw.codeAddress("testTaken"))
+		__Raw.storeWord(words, offset: 0, value: paused())
+		__Raw.storeWord(words, offset: wordBytes, value: taken(record))
+		_ = __Raw.syscall3(linuxSysWrite, arg1: writerOf(answers), arg2: words, arg3: pauseAnswerBytes)
+		// The copy sleeps here if its pause came back too soon, so that the program's look and signal still find it.
+		_ = syscallRetrying(linuxSysRead, arg1: readerOf(hold), arg2: words, arg3: wordBytes)
+		_ = __Raw.syscall1(linuxSysExitGroup, arg1: 0)
+		panic("the copy outlived its exit")
+	end 'copy'
+	closeIt(writerOf(answers))
+	closeIt(readerOf(hold))
+	awaitInCall(child)
+	if failed(kill(child, signal: linuxSigstop)) then panic("the copy was not stopped")
+	awaitChange(child, change: linuxWaitStopped)
+	if failed(kill(child, signal: linuxSigcont)) then panic("the copy was not continued")
+	awaitChange(child, change: waitContinued)
+	awaitInCall(child)
+	if failed(kill(child, signal: linuxSigusr1)) then panic("the copy was sent no signal")
+	if syscallRetrying(linuxSysRead, arg1: readerOf(answers), arg2: words, arg3: pauseAnswerBytes) != pauseAnswerBytes then panic("the copy gave no answer")
+	print("pause: a wait that a stop broke off and a continue resumed goes on to the next signal that a handler takes: {__Raw.loadWord(words, offset: wordBytes)} handler, {answerName(__Raw.loadWord(words, offset: 0))}\n")
+	closeIt(writerOf(hold))
+	if forkedOver(child) != 0 then panic("the copy did not end well")
+	closeIt(readerOf(answers))
+	free(record)
+end 'stoppedPause'
+
+function awaitChange(child Count, change Count)
+	let info = __Raw.frameBuffer(linuxSiginfoBytes)
+	if failed(syscallRetrying(linuxSysWaitid, arg1: linuxIdPid, arg2: child, arg3: info, arg4: change)) then panic("the copy's change was not told")
+end 'awaitChange'
+
+// brokenPause sends a thread that pauses SIGUSR1, after SIGUSR2 where that is ignored.
+function brokenPause(how String, ignored bool)
+	let record = alloc(waitRecordBytes)
+	let thread = startWait(__Raw.codeAddress("waitsInPause"), record: record)
+	if ignored then threadSignalled(thread, signal: linuxSigusr2)
+	threadSignalled(thread, signal: linuxSigusr1)
+	let result = awaitWait(record)
+	print("{how}: {__Raw.loadWord(record, offset: waitHandledOffset)} handler, {answerName(result)}\n")
+	free(record)
+end 'brokenPause'
 
 function tgkill(process Count, thread Count, signal Count) returns Count
 	return __Raw.syscall3(linuxSysTgkill, arg1: process, arg2: thread, arg3: signal)

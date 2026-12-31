@@ -1,0 +1,115 @@
+// The two scripts that tests have perl run, which the machine model has as programs of its own: what the program that each executes keeps of
+// the process that executed perl. The first image leaves its group by perl and has that image install a filter by perl, so that the last one
+// is a child of a child.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// with: refused_calls
+// with: runtime/forks
+// with: runtime/leaving
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/members
+// with: runtime/modelcalls
+// with: runtime/rounds
+// with: runtime/threads
+//> perl leaves its group: the program leads a group of its own: true, SIGUSR2 is ignored: true, the descriptors: 0, EBADF
+//> perl installs a filter: the group is kept: true, no_new_privs and the mode: 1, 2, refused and allowed: EPERM, true
+//> the program under the filter: SIGUSR2 is ignored: true, the descriptors: 0, EBADF
+//> the filter in a copy of it: EPERM
+//> perl goes on where it may not leave its group: true
+
+let leftWord = "left"
+
+let filteredWord = "filtered"
+
+let ledWord = "led"
+
+let getNoNewPrivileges = 39 as Count
+
+let getSeccomp = 21 as Count
+
+// The room of the longest vector that the test executes and its null.
+let argumentBytes = 128 as Count
+
+function main() returns ExitCode
+	let word = ownArgument(1)
+	if streq(word, right: leftWord) then return left()
+	if streq(word, right: filteredWord) then return filtered()
+	if streq(word, right: ledWord) 'led'
+		print("perl goes on where it may not leave its group: {__Raw.syscall1(linuxSysGetpgid, arg1: 0) == osProcessId()}\n")
+		return 0
+	end 'led'
+	ignoreSignal(linuxSigusr2)
+	let kept = __Raw.syscall2(linuxSysEventfd2, arg1: 0, arg2: 0)
+	let closed = __Raw.syscall3(linuxSysFcntl, arg1: kept, arg2: linuxFcntlDupCloseOnExec, arg3: 0)
+	if failed(kept) or failed(closed) then panic("no pair of event descriptors")
+	let member = forked()
+	if member == 0 'member'
+		execute([perlPath.clone(), "-e", leaveGroup.clone(), ownPath(), leftWord.clone(), "{kept}", "{closed}"])
+	end 'member'
+	if forkedOver(member) != 0 then panic("the program that left its group failed")
+	let leader = forked()
+	if leader == 0 'leader'
+		if failed(__Raw.syscall0(linuxSysSetsid)) then panic("the copy started no session")
+		execute([perlPath.clone(), "-e", leaveGroup.clone(), ownPath(), ledWord.clone()])
+	end 'leader'
+	if forkedOver(leader) != 0 then panic("the program of a session's leader failed")
+	return 0
+end 'main'
+
+function left() returns ExitCode
+	let group = __Raw.syscall1(linuxSysGetpgid, arg1: 0)
+	print("perl leaves its group: the program leads a group of its own: {group == osProcessId()}, SIGUSR2 is ignored: {isIgnored(linuxSigusr2)}, the descriptors: {descriptors()}\n")
+	execute([perlPath.clone(), "-e", filterScript.clone(), prctlNumber.clone(), "{linuxSysGetsid}", ownPath(), filteredWord.clone(), ownArgument(2), ownArgument(3), "{group}"])
+	return 1
+end 'left'
+
+function filtered() returns ExitCode
+	let group = try Count.fromString(ownArgument(4)) otherwise panic("no group to compare with")
+	let privileges = __Raw.syscall5(linuxSysPrctl, arg1: getNoNewPrivileges, arg2: 0, arg3: 0, arg4: 0, arg5: 0)
+	let mode = __Raw.syscall1(linuxSysPrctl, arg1: getSeccomp)
+	let refused = __Raw.syscall1(linuxSysGetsid, arg1: 0)
+	let allowed = __Raw.syscall1(linuxSysGetpgid, arg1: 0)
+	print("perl installs a filter: the group is kept: {allowed == group}, no_new_privs and the mode: {privileges}, {mode}, refused and allowed: {answerName(refused)}, {not failed(allowed)}\n")
+	print("the program under the filter: SIGUSR2 is ignored: {isIgnored(linuxSigusr2)}, the descriptors: {descriptors()}\n")
+	let copy = forked()
+	if copy == 0 'copy'
+		print("the filter in a copy of it: {answerName(__Raw.syscall1(linuxSysGetsid, arg1: 0))}\n")
+		return 0
+	end 'copy'
+	if forkedOver(copy) != 0 then panic("the copy under the filter failed")
+	return 0
+end 'filtered'
+
+// execute has the program's process execute a vector of arguments, whose first names the image, with the program's own environment.
+function execute(arguments StringArray)
+	let vector = allocUncounted(argumentBytes)
+	var past = 0 as Count
+	for argument in arguments 'arguments'
+		__Raw.storeWord(vector, offset: past, value: cStringOf(argument))
+		past = __Raw.wrappingAdd(past, right: wordBytes)
+	end 'arguments'
+	__Raw.storeWord(vector, offset: past, value: 0)
+	// The process started with the count of its arguments, their vector with its null, and the environment's.
+	let start = __Raw.loadWord(__Raw.processStartAddress(), offset: 0)
+	var environment = fieldAt(start, offset: 2 * wordBytes)
+	for _ in 0 upto __Raw.loadWord(start, offset: 0) 'arguments'
+		environment = fieldAt(environment, offset: wordBytes)
+	end 'arguments'
+	_ = __Raw.syscall3(linuxSysExecve, arg1: __Raw.loadWord(vector, offset: 0), arg2: vector, arg3: environment)
+	panic("perl was not executed")
+end 'execute'
+
+function isIgnored(signal Count) returns bool
+	let action = __Raw.frameBuffer(4 * wordBytes)
+	if failed(__Raw.syscall4(linuxSysRtSigaction, arg1: signal, arg2: 0, arg3: action, arg4: linuxSignalMaskBytes)) then panic("the action of a signal was not told")
+	return wordAt(action, offset: 0) == linuxSigIgnore
+end 'isIgnored'
+
+// descriptors is what a look at the two descriptors answers, whose numbers the arguments after the first word name.
+function descriptors() returns String
+	let kept = try Count.fromString(ownArgument(2)) otherwise panic("no descriptor was kept")
+	let closed = try Count.fromString(ownArgument(3)) otherwise panic("no descriptor was to close")
+	let still = __Raw.syscall3(linuxSysFcntl, arg1: kept, arg2: linuxFcntlGetDescriptorFlags, arg3: 0)
+	let gone = __Raw.syscall3(linuxSysFcntl, arg1: closed, arg2: linuxFcntlGetDescriptorFlags, arg3: 0)
+	return "{answerName(still)}, {answerName(gone)}"
+end 'descriptors'

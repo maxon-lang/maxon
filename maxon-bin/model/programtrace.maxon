@@ -3,11 +3,26 @@ let cacheName = "ld.so.cache"
 
 let libcName = "libc.so.6"
 
+let libmName = "libm.so.6"
+
+let libcryptName = "libcrypt.so.1"
+
+let devicesPath = "/dev"
+
+let randomName = "urandom"
+
 let libcDirectory = "x86_64-linux-gnu"
 
 let cacheLength = 33887 as Count
 
 let libcLength = 2220400 as Count
+
+let libmLength = 952616 as Count
+
+let libcryptLength = 198664 as Count
+
+// What perl reads of the random device for a seed of its hashes.
+let randomBytes = 4 as Count
 
 let catBufferBytes = 131072 as Count
 
@@ -20,6 +35,10 @@ let traceEmpty = tracePath + pathBytes
 let traceTimespec = traceEmpty + bytesPerWord
 
 let traceRemainder = traceTimespec + 2 * bytesPerWord
+
+let traceAction = traceRemainder + 2 * bytesPerWord
+
+let traceOldAction = traceAction + signalWords * bytesPerWord
 
 let headerRead = 832 as Count
 
@@ -35,41 +54,31 @@ let notesAt = 896 as Count
 
 let notesBytes = 68 as Count
 
-extension NodeBody
-	function traceSteps() returns ProgramSteps throws Miss
-		return match self 'image'
-			systemProgram(name) gives try programSteps(name)
-			directory or
-			link or
-			image or
-			ownProcess or
-			fifo or
-			device or
-			program or
-			regular or
-			fixed or
-			own or
-			descriptor throws Miss.notFound
-		end 'image'
-	end 'traceSteps'
-end 'NodeBody'
-
 extension Tree
-	function namesLibraries(mutates self, mutates memory Memory)
+	// namesSystemFiles names the files that only a program of the system opens: the loader's, and the random device that perl draws from.
+	function namesSystemFiles(mutates self, mutates memory Memory)
 		let etc = self.directoryIn(rootEntry, name: "etc", permissions: executableMode, owner: rootUserId, listing: Listing.partly)
 		let lib = self.directoryIn(rootEntry, name: "lib", permissions: executableMode, owner: rootUserId, listing: Listing.partly)
 		let host = self.directoryIn(lib, name: libcDirectory, permissions: executableMode, owner: rootUserId, listing: Listing.partly)
 		self.loaderFile(memory, holder: etc, name: cacheName, size: cacheLength, permissions: readableMode)
 		self.loaderFile(memory, holder: host, name: libcName, size: libcLength, permissions: executableMode)
-	end 'namesLibraries'
+		self.loaderFile(memory, holder: host, name: libmName, size: libmLength, permissions: readableMode)
+		self.loaderFile(memory, holder: host, name: libcryptName, size: libcryptLength, permissions: readableMode)
+		let random = self.madeIn(self.entryAt(devicesPath), name: randomName, body: NodeBody.device(Device.urandom), permissions: everyReadWriteMode, owner: rootUserId, now: systemMadeAt)
+		self.keptForSystemPrograms(random)
+	end 'namesSystemFiles'
 
 	function loaderFile(mutates self, mutates memory Memory, holder EntryIndex, name String, size Count, permissions Count)
 		let contents = memory.contentsMade()
 		memory.contentsSized(contents, length: size)
 		let at = self.madeIn(holder, name: name, body: NodeBody.regular(contents), permissions: permissions, owner: rootUserId, now: systemMadeAt)
-		let slot = self.entry(at).node as ElementIndex
-		(try nodes.get(slot) otherwise panic("model: missing loader file")).forLoader = true
+		self.keptForSystemPrograms(at)
 	end 'loaderFile'
+
+	function keptForSystemPrograms(mutates self, at EntryIndex)
+		let slot = self.entry(at).node as ElementIndex
+		(try nodes.get(slot) otherwise panic("model: missing system file")).forSystemPrograms = true
+	end 'keptForSystemPrograms'
 end 'Tree'
 
 function sleepSpan(text String) returns Count throws Miss
@@ -162,10 +171,9 @@ type ProgramTrace
 	var bytes = 0 as Count
 	var written = 0 as Count
 	var output = TraceOutput.unknownOutput
+	var exec = TraceExec.noExec
 
-	static function start(consumes body ProgramSteps, args Texts) returns ProgramTrace
-		var steps = loaderSteps.clone()
-		steps.append(body)
+	static function start(consumes steps ProgramSteps, args Texts) returns ProgramTrace
 		var trace = ProgramTrace{steps: steps}
 		if args.count() > 1 then trace.operand = TraceOperand.operand(table.itemAt(args, at: 1).clone())
 		return trace
@@ -205,7 +213,9 @@ type ProgramTrace
 		let out = backend.linuxStdoutFd as Count
 		return match action 'args'
 			openCache gives traceOpen(memory, path: "/etc/{cacheName}", flags: linuxOpenCloseOnExec)
+			openLibm gives traceOpen(memory, path: "/lib/{libcDirectory}/{libmName}", flags: linuxOpenCloseOnExec)
 			openLibc gives traceOpen(memory, path: "/lib/{libcDirectory}/{libcName}", flags: linuxOpenCloseOnExec)
+			openLibcrypt gives traceOpen(memory, path: "/lib/{libcDirectory}/{libcryptName}", flags: linuxOpenCloseOnExec)
 			statLibrary gives traceStat(self.libraryFd())
 			closeLibrary gives [self.libraryFd()] as Words
 			readHeader gives [self.libraryFd(), traceBuffer, headerRead] as Words
@@ -225,6 +235,15 @@ type ProgramTrace
 			closeError gives [backend.linuxStderrFd as Count] as Words
 			exitSuccess gives [0] as Words
 			exitFailure gives [1] as Words
+			ignoreFpe gives traceIgnore(memory, signal: target.linuxSigfpe as Count)
+			restoreFpe gives [target.linuxSigfpe as Count, traceOldAction, 0, linuxSignalMaskBytes] as Words
+			openRandom gives traceOpen(memory, path: "{devicesPath}/{randomName}", flags: linuxOpenCloseOnExec)
+			readRandom gives [input, traceBuffer, randomBytes] as Words
+			openScript gives traceOpen(memory, path: "{devicesPath}/null", flags: linuxOpenCloseOnExec)
+			setProcessGroup gives [0, 0] as Words
+			setNoNewPrivileges gives [linuxPrSetNoNewPrivileges, 1, 0, 0, 0] as Words
+			setSeccompFilter gives traceFilter(memory, filter: exec.filter())
+			execArguments gives traceExecve(memory, exec: exec)
 		end 'args'
 	end 'argsFor'
 end 'ProgramTrace'
@@ -240,10 +259,24 @@ function traceOpen(mutates memory Memory, path String, flags Count) returns Word
 	return [ir.wrapSub(0, b: linuxAtCwdNegated), tracePath, flags, 0] as Words
 end 'traceOpen'
 
+function traceIgnore(mutates memory Memory, signal Count) returns Words
+	try memory.storeWords(traceAction, words: [linuxSigIgnore, 0, 0, 0] as Words) otherwise panic("model: a program's action outside its stack")
+	return [signal, traceAction, traceOldAction, linuxSignalMaskBytes] as Words
+end 'traceIgnore'
+
+// The filter and its sock_fprog lie where the program reads into, which it no longer does once it installs one.
+function traceFilter(mutates memory Memory, filter Words) returns Words
+	let instructions = traceBuffer + 2 * bytesPerWord
+	try memory.storeWords(traceBuffer, words: [filter.count(), instructions] as Words) otherwise panic("model: a filter outside its program's stack")
+	try memory.storeWords(instructions, words: filter) otherwise panic("model: a filter outside its program's stack")
+	return [linuxPrSetSeccomp, linuxSeccompModeFilter, traceBuffer, 0, 0] as Words
+end 'traceFilter'
+
 extension Machine
 	function receivedTrace(mutates self, mutates trace ProgramTrace, answer Count)
 		let step = trace.action()
-		if step != ProgramStep.fadvise64 'checked'
+		// The program goes on whatever these answer.
+		if not unfailingSteps.contains(step) 'checked'
 			try requireSuccess(answer) otherwise (refusal) 'failed'
 				let errno = refusal.errno()
 				if (step == ProgramStep.readInput or step == ProgramStep.writeOutput) and errno == linuxEintr then return
@@ -278,8 +311,12 @@ extension Machine
 		end 'input'
 		match step 'answer'
 			openCache or
-			openLibc then trace.library = TraceLibrary.library(answer)
-			openInput then trace.input = answer
+			openLibm or
+			openLibc or
+			openLibcrypt then trace.library = TraceLibrary.library(answer)
+			openInput or
+			openRandom or
+			openScript then trace.input = answer
 			closeLibrary then trace.library = TraceLibrary.unopened
 			statOutput then trace.readsOutput(memory)
 			statInput or
@@ -295,9 +332,16 @@ extension Machine
 			fadvise64 or
 			closeInput or
 			closeOutput or
-			closeError then break
+			closeError or
+			ignoreFpe or
+			restoreFpe or
+			readRandom or
+			setProcessGroup or
+			setNoNewPrivileges or
+			setSeccompFilter then break
 			exitSuccess or
-			exitFailure then panic("model: exit_group returned")
+			exitFailure or
+			execArguments then panic("model: {step.name} returned")
 		end 'answer'
 		trace.at = table.successor(trace.at)
 		if trace.action() == ProgramStep.openInput and trace.operand.namesNoFile() then trace.at = table.successor(trace.at)
@@ -317,11 +361,11 @@ extension Machine
 	end 'startTrace'
 
 	function traceArguments(mutates self, image ExecImage)
-		let body = match image.steps 'image'
-			traced(steps) gives steps.clone()
+		let steps = match image.steps 'image'
+			traced(body) gives body.clone()
 			ownCode gives panic("model: a trace of an image that runs its own code")
 		end 'image'
-		let trace = ProgramTrace.start(body, args: image.args)
+		var trace = ProgramTrace.start(steps, args: image.args)
 		let first = table.itemAt(trace.steps, at: loaderSteps.count())
 		if (first == ProgramStep.exitSuccess or first == ProgramStep.exitFailure) and image.args.count() == 2 'constant'
 			let option = table.itemAt(image.args, at: 1)
@@ -354,6 +398,12 @@ extension Machine
 				end 'unknown'
 			end 'file'
 		end 'cat'
+		if trace.steps.contains(ProgramStep.execArguments) 'script'
+			trace.exec = try perlExec(image.args, filters: trace.steps.contains(ProgramStep.setSeccompFilter), sp: thread.regs.sp()) otherwise (refusal) 'refused'
+				self.gap(casewords.GapKind.processes, what: refusal.reason())
+				return
+			end 'refused'
+		end 'script'
 		process.trace = Tracing.tracing(trace)
 	end 'traceArguments'
 

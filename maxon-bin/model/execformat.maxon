@@ -1,0 +1,173 @@
+// What a file is to an execve, as Linux v6.18's search_binary_handler asks its handlers of binary formats: that of scripts
+// (fs/binfmt_script.c) and those of ELF files (fs/binfmt_elf.c, and for a 32-bit program fs/compat_binfmt_elf.c, which IA32 emulation
+// gives an x86-64 kernel). The model's system has no x32 ABI and no format of binfmt_misc.
+
+// formatBytes is how much of the start of a file the handlers are given (BINPRM_BUF_SIZE), with zeros where the file ends before it.
+let formatBytes = 256 as Count
+
+let scriptMarkBytes = 2 as Count
+
+// mostProgramHeaderBytes is the most that the program headers of an ELF file may take (load_elf_phdrs).
+let mostProgramHeaderBytes = 65536 as Count
+
+let elfMachine386 = 3 as Count
+
+let elfMachine486 = 6 as Count
+
+// ScriptArgument is the argument that the first line of a script gives its interpreter, the rest of the line as one string.
+union ScriptArgument
+	noArgument
+	given(text String)
+end 'ScriptArgument'
+
+// ScriptLine is what the first line of a script names.
+type ScriptLine
+	var interpreter as String
+	var argument as ScriptArgument
+
+	static function make(consumes interpreter String, consumes argument ScriptArgument) returns ScriptLine
+		return ScriptLine{interpreter: interpreter, argument: argument}
+	end 'make'
+end 'ScriptLine'
+
+// ImageFormat is what the handlers make of a file: one of ELF takes it, that of scripts does, or none does.
+union ImageFormat
+	elf
+	script(line ScriptLine)
+	unknown
+end 'ImageFormat'
+
+// ElfLoader is one of the kernel's loaders of ELF files: the processors that it takes, and where its class of header keeps the size of a
+// program header, the offset of the first and their count.
+type ElfLoader
+	var machines as Counts
+	var programHeaderBytes as Count
+	var offsetAt as Count
+	var offsetWidth as target.FieldBytes
+	var sizeAt as Count
+	var countAt as Count
+
+	static function native() returns ElfLoader
+		return ElfLoader{machines: [target.elfMachineX64] as Counts, programHeaderBytes: target.elfProgramHeaderBytes, offsetAt: target.elfProgramHeadersAt, offsetWidth: target.u64FieldBytes, sizeAt: target.elfProgramHeaderSizeAt, countAt: target.elfProgramHeaderCountAt}
+	end 'native'
+
+	static function compat() returns ElfLoader
+		return ElfLoader{machines: [elfMachine386, elfMachine486] as Counts, programHeaderBytes: 32, offsetAt: 28, offsetWidth: target.u32FieldBytes, sizeAt: 42, countAt: 44}
+	end 'compat'
+
+	// readsHeaders is whether it finds the program headers of a file of a length, of the sizes that it takes, all before the end.
+	function readsHeaders(head ByteArray, length Count) returns bool
+		if headField(head, at: sizeAt, width: target.u16FieldBytes) != programHeaderBytes then return false
+		let bytes = ir.wrapMul(programHeaderBytes, b: headField(head, at: countAt, width: target.u16FieldBytes))
+		if bytes == 0 or bytes > mostProgramHeaderBytes or bytes > length then return false
+		return headField(head, at: offsetAt, width: offsetWidth) <= ir.wrapSub(length, b: bytes)
+	end 'readsHeaders'
+end 'ElfLoader'
+
+function headField(head ByteArray, at Count, width target.FieldBytes) returns Count
+	return try target.readNumber(head, at: at, width: width, order: target.ByteOrder.little, what: "a header") otherwise panic("model: a field past the start of a file")
+end 'headField'
+
+// isElfProgram is whether a loader of ELF files takes a file of a length that starts with head (load_elf_binary up to its program
+// headers). Neither asks for a class or a byte order.
+function isElfProgram(head ByteArray, length Count) returns bool
+	if headField(head, at: 0, width: target.u32FieldBytes) != target.elfMagic then return false
+	let kind = headField(head, at: target.elfTypeAt, width: target.u16FieldBytes)
+	if kind != target.elfTypeExecutable and kind != target.elfTypeShared then return false
+	let machine = headField(head, at: target.elfMachineAt, width: target.u16FieldBytes)
+	for loader in [ElfLoader.native(), ElfLoader.compat()] 'loaders'
+		if loader.machines.contains(machine) then return loader.readsHeaders(head, length: length)
+	end 'loaders'
+	return false
+end 'isElfProgram'
+
+function isBlankByte(byte Byte) returns bool
+	return byte == ' ' or byte == '\t'
+end 'isBlankByte'
+
+function headByte(head ByteArray, at Count) returns Byte
+	return table.itemAt(head, at: at)
+end 'headByte'
+
+// firstNonBlank is the first place from one to another, both among them, whose byte is no blank (next_non_spacetab).
+function firstNonBlank(head ByteArray, from Count, last Count) returns Count throws Miss
+	for at in from to last 'places'
+		if not isBlankByte(headByte(head, at: at)) then return at
+	end 'places'
+	throw Miss.notFound
+end 'firstNonBlank'
+
+// A blank or a zero ends a word of a script's line (next_terminator).
+function isTerminator(byte Byte) returns bool
+	return isBlankByte(byte) or byte == 0
+end 'isTerminator'
+
+// firstTerminator is the first place from one to another, both among them, whose byte ends a word.
+function firstTerminator(head ByteArray, from Count, last Count) returns Count throws Miss
+	for at in from to last 'places'
+		if isTerminator(headByte(head, at: at)) then return at
+	end 'places'
+	throw Miss.notFound
+end 'firstTerminator'
+
+// lineEnd is the place of the newline that ends the first line, which a zero hides (strnchr).
+function lineEnd(head ByteArray) returns Count throws Miss
+	for at in 0 upto formatBytes 'places'
+		if headByte(head, at: at) == '\n' then return at
+		if headByte(head, at: at) == 0 then break 'places'
+	end 'places'
+	throw Miss.notFound
+end 'lineEnd'
+
+// textUpTo is the string of C that starts at a place, cut at another.
+function textUpTo(head ByteArray, from Count, past Count) returns String
+	var bytes = ByteArray.create(0)
+	for at in from upto past 'bytes'
+		if headByte(head, at: at) == 0 then break 'bytes'
+		bytes.push(headByte(head, at: at))
+	end 'bytes'
+	return String.from(bytes)
+end 'textUpTo'
+
+// scriptFormat is load_script's reading of the start of a file that begins with "#!". A line that does not end within it names an
+// interpreter only if a blank or a zero shows that its name is whole. A name may be empty.
+function scriptFormat(head ByteArray) returns ImageFormat
+	let last = formatBytes - 1
+	var stop as Count
+	if let newline = try lineEnd(head) 'line'
+		stop = newline
+	end 'line' else 'cut'
+		let start = try firstNonBlank(head, from: scriptMarkBytes, last: last) otherwise return ImageFormat.unknown
+		let cut = try head.slice(start, endIndex: formatBytes) otherwise panic("model: a script's line past what the handlers are given")
+		if not cut.containsWhere(isTerminator) then return ImageFormat.unknown
+		stop = last
+	end 'cut'
+	// The mark is no blank, which ends the walk back.
+	while isBlankByte(headByte(head, at: ir.wrapSub(stop, b: 1))) 'trailing'
+		stop = ir.wrapSub(stop, b: 1)
+	end 'trailing'
+	let name = try firstNonBlank(head, from: scriptMarkBytes, last: stop) otherwise return ImageFormat.unknown
+	if name == stop then return ImageFormat.unknown
+	var nameEnd = stop
+	var argument = ScriptArgument.noArgument
+	if let separator = try firstTerminator(head, from: name, last: stop) 'separated'
+		nameEnd = separator
+		if headByte(head, at: separator) != 0 'blank'
+			if let start = try firstNonBlank(head, from: separator, last: stop) 'argued'
+				argument = ScriptArgument.given(textUpTo(head, from: start, past: stop))
+			end 'argued'
+		end 'blank'
+	end 'separated'
+	return ImageFormat.script(ScriptLine.make(textUpTo(head, from: name, past: nameEnd), argument: argument))
+end 'scriptFormat'
+
+extension Memory
+	// formatOf is what a file of some contents is to an execve.
+	function formatOf(mutates self, at ContentsIndex) returns ImageFormat
+		let length = self.contentsAt(at).length
+		var head = self.bytesOf(at, from: 0, count: smaller(length, b: formatBytes))
+		head.growFilled(formatBytes, value: 0 as Byte)
+		if headByte(head, at: 0) == '#' and headByte(head, at: 1) == '!' then return scriptFormat(head)
+		return ImageFormat.elf if isElfProgram(head, length: length) else ImageFormat.unknown
+	end 'formatOf'
+end 'Memory'

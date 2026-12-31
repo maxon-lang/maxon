@@ -38,6 +38,10 @@ enum CFunction
 	thrdJoin
 	pthreadExit
 	daemon
+	ftruncate
+	pause
+	abort
+	onExit
 	fabs
 	cos
 end 'CFunction'
@@ -81,6 +85,10 @@ function cFunctionName(called CFunction) returns String
 		thrdJoin gives "thrd_join"
 		pthreadExit gives "pthread_exit"
 		daemon gives "daemon"
+		ftruncate gives "ftruncate"
+		pause gives "pause"
+		abort gives "abort"
+		onExit gives "on_exit"
 		fabs gives "fabs"
 		cos gives "cos"
 	end 'called'
@@ -120,7 +128,11 @@ function cLibraryOf(called CFunction) returns String throws Miss
 		thrdCreate or
 		thrdJoin or
 		pthreadExit or
-		daemon gives "libc.so.6"
+		daemon or
+		ftruncate or
+		pause or
+		abort or
+		onExit gives "libc.so.6"
 		restoreRt or
 		dlFini or
 		startThread or
@@ -132,7 +144,7 @@ end 'cLibraryOf'
 
 function cCallsOf(called CFunction) returns CCalls
 	return match called 'called'
-		libcStartMain gives [CCall.unasked, CCall.asks(SystemCall.exitGroup), CCall.unasked, CCall.unasked, CCall.asks(SystemCall.exit)] as CCalls
+		libcStartMain gives [CCall.unasked, CCall.unasked, CCall.unasked, CCall.unasked, CCall.asks(SystemCall.exit)] as CCalls
 		dlopen or
 		dlsym or
 		dlerror or
@@ -149,9 +161,10 @@ function cCallsOf(called CFunction) returns CCalls
 		memmove or
 		getenv or
 		pthreadExit or
+		onExit or
 		fabs gives [CCall.unasked] as CCalls
 		signal gives [CCall.asks(SystemCall.rtSigaction)] as CCalls
-		exit gives [CCall.asks(SystemCall.exitGroup)] as CCalls
+		exit gives [CCall.unasked, CCall.unasked, CCall.asks(SystemCall.exitGroup), CCall.unasked] as CCalls
 		calloc or
 		strdup gives [CCall.asks(SystemCall.mmap)] as CCalls
 		free gives [CCall.asks(SystemCall.munmap)] as CCalls
@@ -170,7 +183,10 @@ function cCallsOf(called CFunction) returns CCalls
 		usleep gives [CCall.unasked, CCall.asks(SystemCall.clockNanosleep), CCall.unasked] as CCalls
 		thrdCreate gives [CCall.asks(SystemCall.mmap), CCall.asks(SystemCall.mprotect), CCall.asks(SystemCall.rtSigprocmask), CCall.asks(SystemCall.clone), CCall.asks(SystemCall.rtSigprocmask), CCall.asks(SystemCall.munmap)] as CCalls
 		thrdJoin gives [CCall.unasked, CCall.asks(SystemCall.futex), CCall.unasked, CCall.asks(SystemCall.munmap)] as CCalls
-		daemon gives [CCall.asks(SystemCall.clone), CCall.unasked, CCall.asks(SystemCall.exitGroup), CCall.asks(SystemCall.setsid)] as CCalls
+		daemon gives [CCall.asks(SystemCall.clone), CCall.unasked, CCall.unasked, CCall.asks(SystemCall.setsid)] as CCalls
+		ftruncate gives [CCall.asks(SystemCall.ftruncate)] as CCalls
+		pause gives [CCall.asks(SystemCall.pause), CCall.unasked] as CCalls
+		abort gives [CCall.asks(SystemCall.rtSigprocmask), CCall.unasked, CCall.asks(SystemCall.rtSigaction), CCall.unasked, CCall.unasked] as CCalls
 	end 'called'
 end 'cCallsOf'
 
@@ -200,7 +216,7 @@ extension Machine
 			dlerror then self.cDlerror()
 			errnoLocation then self.cErrnoLocation()
 			signal then self.cSignal()
-			exit then self.cExit()
+			exit then self.cExit(step)
 			calloc then self.cCalloc()
 			free then self.cFree()
 			pthreadKeyCreate then self.cPthreadKeyCreate()
@@ -232,6 +248,10 @@ extension Machine
 			thrdJoin then self.cThrdJoin(step)
 			pthreadExit then self.cPthreadExit()
 			daemon then self.cDaemon(step)
+			ftruncate then self.cFtruncate()
+			pause then self.cPause(step)
+			abort then self.cAbort(step)
+			onExit then self.cOnExit()
 			fabs then self.cFabs()
 		end 'called'
 	end 'callC'
@@ -243,11 +263,12 @@ let missingLibraries = ["libnothere.so", "libmx-no-such-library.so"] as Texts
 function cAbsentFrom(name String) returns String throws Miss
 	if name == "no_such_function" then return "libm.so.6"
 	if name == "a_name_that_covers_the_bindings_of_the_call_before" then return "libc.so.6"
+	if name == "noSuchFunction" then return "libc.so.6"
 	throw Miss.notFound
 end 'cAbsentFrom'
 
 // cHeldNames are the names that a case holds.
-let cHeldNames = ["__libc_start_main", "dlopen", "dlsym", "dlerror", "__errno_location", "signal", "exit", "calloc", "free", "pthread_key_create", "pthread_getspecific", "pthread_setspecific", "__restore_rt", "start_thread", "__nptl_deallocate_tsd", "abs", "div", "strlen", "strnlen", "strchr", "memcpy", "memmove", "strdup", "getenv", "close", "dup2", "getpid", "getpgrp", "fork", "wait", "raise", "usleep", "thrd_create", "thrd_join", "pthread_exit", "daemon", "fabs", "no_such_function", "a_name_that_covers_the_bindings_of_the_call_before", "libnothere.so", "libmx-no-such-library.so"] as Texts
+let cHeldNames = ["__libc_start_main", "dlopen", "dlsym", "dlerror", "__errno_location", "signal", "exit", "calloc", "free", "pthread_key_create", "pthread_getspecific", "pthread_setspecific", "__restore_rt", "start_thread", "__nptl_deallocate_tsd", "abs", "div", "strlen", "strnlen", "strchr", "memcpy", "memmove", "strdup", "getenv", "close", "dup2", "getpid", "getpgrp", "fork", "wait", "raise", "usleep", "thrd_create", "thrd_join", "pthread_exit", "daemon", "ftruncate", "pause", "abort", "on_exit", "fabs", "no_such_function", "a_name_that_covers_the_bindings_of_the_call_before", "noSuchFunction", "libnothere.so", "libmx-no-such-library.so"] as Texts
 
 // cHeldBy is the column `held` of a name's row.
 function cHeldBy(name String) returns String throws Miss
@@ -287,9 +308,14 @@ function cHeldBy(name String) returns String throws Miss
 	if name == "thrd_join" then return "calls-of-c"
 	if name == "pthread_exit" then return "calls-of-c"
 	if name == "daemon" then return "calls-of-c"
+	if name == "ftruncate" then return "calls-of-c"
+	if name == "pause" then return "calls-of-c"
+	if name == "abort" then return "calls-of-c"
+	if name == "on_exit" then return "calls-of-c"
 	if name == "fabs" then return "calls-of-c"
 	if name == "no_such_function" then return "calls-of-c"
 	if name == "a_name_that_covers_the_bindings_of_the_call_before" then return "calls-of-c"
+	if name == "noSuchFunction" then return "calls-of-c"
 	if name == "libnothere.so" then return "calls-of-c"
 	if name == "libmx-no-such-library.so" then return "calls-of-c"
 	throw Miss.notFound

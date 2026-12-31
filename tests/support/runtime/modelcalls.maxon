@@ -91,6 +91,9 @@
 		if not failed(result) then return "{result}"
 		let errno = errnoOf(result)
 		if errno == linuxEperm then return "EPERM"
+		if errno == linuxE2big then return "E2BIG"
+		if errno == linuxEnoexec then return "ENOEXEC"
+		if errno == linuxEtxtbsy then return "ETXTBSY"
 		if errno == linuxEnoent then return "ENOENT"
 		if errno == linuxEsrch then return "ESRCH"
 		if errno == linuxEintr then return "EINTR"
@@ -311,8 +314,8 @@
 		return thread
 	end 'startWait'
 
-	// awaitAsleep comes back once the thread of an id sleeps in a system call. The machine model has no file that says so,
-	// and there the sleeps of the caller end with every other thread asleep (modelSettleNanos).
+	// awaitAsleep comes back once the thread of an id sleeps in a system call. On the machine model it sleeps instead, which ends
+	// with every other thread asleep too (modelSettleNanos).
 	export function awaitAsleep(thread Count)
 		if onMachineModel() 'model'
 			for _ in 0 upto modelTurns 'turns'
@@ -320,9 +323,14 @@
 			end 'turns'
 			greenSleep(modelSettleNanos)
 		end 'model' else 'system'
-			if not lookUntil(UnsignalledState.sleepsInCall(thread), withinNanos: asleepNanos) then panic("the thread never slept in its call")
+			awaitInCall(thread)
 		end 'system'
 	end 'awaitAsleep'
+
+	// awaitInCall comes back once the file of its system call says that the thread of an id sleeps in one, on the system and on the model alike.
+	export function awaitInCall(thread Count)
+		if not lookUntil(UnsignalledState.sleepsInCall(thread), withinNanos: asleepNanos) then panic("the thread never slept in its call")
+	end 'awaitInCall'
 
 	// awaitHandled comes back once the handler of a waiting thread has run and the thread sleeps again, as it does where the
 	// call that the signal broke off is made again.

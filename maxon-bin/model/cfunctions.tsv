@@ -12,13 +12,13 @@
 # name	library	part	calls	held	source
 
 # The functions that the worker itself calls, as the image imports them.
-__libc_start_main	libc.so.6	answered	- ExitGroup - - Exit	calls-of-c	glibc 2.39 csu/libc-start.c and sysdeps/nptl/libc_start_call_main.h: exit(main(argc, argv, environ)), and for a main that pthread_exit leaves the thread's end, with exit(0) where it is the last; the image has no init and no fini
+__libc_start_main	libc.so.6	answered	- - - - Exit	calls-of-c	glibc 2.39 csu/libc-start.c and sysdeps/nptl/libc_start_call_main.h: exit(main(argc, argv, environ)), and for a main that pthread_exit leaves the thread's end, with exit(0) where it is the last; the image has no init and no fini
 dlopen	libc.so.6	answered	-	calls-of-c	glibc 2.39 dlfcn/dlopen.c and elf/dl-load.c; the handle is C's choice (POSIX dlopen)
 dlsym	libc.so.6	answered	-	calls-of-c	glibc 2.39 elf/dl-sym.c do_sym and elf/dl-lookup.c: the library and those that it needs
 dlerror	libc.so.6	answered	-	calls-of-c	glibc 2.39 dlfcn/dlerror.c: a failure is told once, and errno is its error where it has one
 __errno_location	libc.so.6	answered	-	calls-of-c	glibc 2.39 csu/errno-loc.c; the place in the thread's own memory is C's choice
 signal	libc.so.6	answered	RtSigaction	calls-of-c	glibc 2.39 sysdeps/posix/signal.c, signal/sigaction.c and sysdeps/unix/sysv/linux/internal-signals.h
-exit	libc.so.6	answered	ExitGroup	calls-of-c	glibc 2.39 stdlib/exit.c and sysdeps/unix/sysv/linux/_exit.c, for a process that registered nothing and wrote nothing by stdio
+exit	libc.so.6	answered	- - ExitGroup -	calls-of-c	glibc 2.39 stdlib/exit.c __run_exit_handlers: what on_exit registered, the last first, one that a handler registers next, and then _exit (sysdeps/unix/sysv/linux/_exit.c), which runs hlt (sysdeps/x86_64/abort-instr.h) where exit_group comes back. _dl_fini, which csu/libc-start.c registers first of all, finds no destructor in the libraries of the model, and nothing was written by stdio
 calloc	libc.so.6	answered	Mmap	calls-of-c	glibc 2.39 malloc/malloc.c sysmalloc_mmap; that a small block has pages of its own too is C's choice (POSIX calloc)
 free	libc.so.6	answered	Munmap	calls-of-c	glibc 2.39 malloc/malloc.c __libc_free and munmap_chunk
 pthread_key_create	libc.so.6	answered	-	calls-of-c	glibc 2.39 nptl/pthread_key_create.c: the lowest key that is free, and EAGAIN past PTHREAD_KEYS_MAX. The destructor runs as a thread ends by C (__nptl_deallocate_tsd)
@@ -52,11 +52,16 @@ usleep	libc.so.6	answered	- ClockNanosleep -	calls-of-c	glibc 2.39 sysdeps/posix
 thrd_create	libc.so.6	answered	Mmap Mprotect RtSigprocmask Clone RtSigprocmask Munmap	calls-of-c	glibc 2.39 sysdeps/pthread/thrd_create.c, nptl/pthread_create.c, nptl/allocatestack.c and sysdeps/pthread/thrd_priv.h, with clone3's flags as clone takes them. That no stack of a thread that ended is used again, which glibc keeps for that, is C's choice (C11 7.26.5.1). The handler of SIGSETXID that the first thread sets has no signal here
 thrd_join	libc.so.6	answered	- Futex - Munmap	calls-of-c	glibc 2.39 sysdeps/pthread/thrd_join.c and nptl/pthread_join_common.c, by CLONE_CHILD_CLEARTID (clone(2)): thrd_error for the thread itself. A second join of one thread, which glibc refuses nothing of and C11 leaves undefined (7.26.5.6), is a gap. That the stack is unmapped at once is C's choice (C11 7.26.5.6)
 pthread_exit	libc.so.6	answered	-	calls-of-c	glibc 2.39 nptl/pthread_exit.c and nptl/unwind.c, with gcc's _Unwind_ForcedUnwind (libgcc/unwind.inc) by the image's .eh_frame: past each frame up to where the thread's code began, asking the personality of one that has it
-daemon	libc.so.6	answered	Clone - ExitGroup Setsid	calls-of-c	glibc 2.39 misc/daemon.c, where it changes no directory and closes nothing
+daemon	libc.so.6	answered	Clone - - Setsid	calls-of-c	glibc 2.39 misc/daemon.c, where it changes no directory and closes nothing
+ftruncate	libc.so.6	answered	Ftruncate	calls-of-c	glibc 2.39 sysdeps/unix/sysv/linux/ftruncate64.c; off_t is a word
+pause	libc.so.6	answered	Pause -	calls-of-c	glibc 2.39 sysdeps/unix/sysv/linux/pause.c
+abort	libc.so.6	answered	RtSigprocmask - RtSigaction - -	calls-of-c	glibc 2.39 stdlib/abort.c and sysdeps/x86_64/abort-instr.h: SIGABRT unblocked and raised, its default action set and raised again, then hlt, whose fault the kernel gives as SIGSEGV with SI_KERNEL (Linux v6.12 arch/x86/kernel/traps.c exc_general_protection and gp_user_force_sig_segv). All of it but the first raise holds its lock: an abort that comes to take that, at its start or back from the raise, while another holds it waits for it, or in a handler on the same thread goes on from where that one is: a gap
+on_exit	libc.so.6	answered	-	calls-of-c	glibc 2.39 stdlib/on_exit.c and stdlib/cxa_atexit.c __new_exitfn: -1 once an exit has found nothing more to call. The ENOMEM of a block past the first of the list is never given by the model. A null function, which its assert ends the process for, is a gap
 fabs	libm.so.6	answered	-	calls-of-c	C11 7.12.7.2
 cos	libm.so.6	gap	-	-	-
 no_such_function	libm.so.6	absent	-	calls-of-c	glibc 2.39 elf/dl-lookup.c _dl_lookup_symbol_x: neither the library nor one that it needs
 a_name_that_covers_the_bindings_of_the_call_before	libc.so.6	absent	-	calls-of-c	glibc 2.39 elf/dl-lookup.c _dl_lookup_symbol_x
+noSuchFunction	libc.so.6	absent	-	calls-of-c	glibc 2.39 elf/dl-lookup.c _dl_lookup_symbol_x
 
 # The libraries that the tests need to be missing.
 libnothere.so	-	missing	-	calls-of-c	glibc 2.39 elf/dl-load.c _dl_map_object

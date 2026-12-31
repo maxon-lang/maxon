@@ -67,3 +67,259 @@ test 'an execve may close its files while it has its old memory and counts as on
 	Expect.isTrue(m.system.children.get(at).execed)
 	Expect.isFalse(m.locksGone(m.current))
 end 'an execve may close its files while it has its old memory and counts as one that has only forked'
+
+// The room of the tests of what an execve refuses, past the paths that they put: the strings and the vectors of one, and a string that is
+// too long.
+let execStrings = scratch + 0x2000
+
+let execVectors = scratch + 0x2800
+
+let longString = scratch + 0x100000
+
+let unmappedPointer = 8 as Count
+
+let fileContent = scratch + 0x200000
+
+// fileHolding makes a file of bytes and a mode by the calls of a program, and leaves it closed.
+function fileHolding(mutates m Machine, path String, bytes ByteArray, mode Count = executableMode)
+	putTreePath(m, path: path)
+	let fd = callOn(m, number: linuxSysOpenat, args: [currentDirectory, treePath, linuxOpenCreate or linuxOpenTruncate or linuxAccessWriteOnly, mode] as Words)
+	if not bytes.isEmpty() 'bytes'
+		m.memory.map(fileContent, length: 32 * linuxPageBytes, protection: linuxProtReadWrite)
+		putBytes(m, address: fileContent, text: bytes)
+		if callOn(m, number: linuxSysWrite, args: [fd, fileContent, bytes.count()] as Words) != bytes.count() then panic("{path} was not written")
+	end 'bytes'
+	_ = callOn(m, number: linuxSysClose, args: [fd] as Words)
+end 'fileHolding'
+
+function scriptMade(mutates m Machine, path String, line String)
+	fileHolding(m, path: path, bytes: line.toByteArray())
+end 'scriptMade'
+
+// execErrno is the errno that an execve of a path fails with, its vectors at two addresses.
+function execErrno(mutates m Machine, path String, argv Count = 0, envp Count = 0) returns Count
+	putTreePath(m, path: path)
+	return failedWith(m, number: linuxSysExecve, args: [treePath, argv, envp] as Words)
+end 'execErrno'
+
+// vectorOf puts a vector of pointers, and the null behind them, at a place among the vectors.
+function vectorOf(mutates m Machine, at Count, pointers Words) returns Count
+	var words = pointers.clone()
+	words.push(0)
+	putWords(m, address: ir.wrapAdd(execVectors, b: at), words: words)
+	return ir.wrapAdd(execVectors, b: at)
+end 'vectorOf'
+
+// loading is the image that an execve which is past its refusals has yet to load.
+function loading(mutates m Machine, path String, argv Count = 0) returns ExecImage
+	m.system.execClosesFirst = true
+	putTreePath(m, path: path)
+	_ = m.outcomeOfCall(linuxSysExecve, args: [treePath, argv, 0] as Words)
+	let image = match m.process.execPending 'exec'
+		pending(entered) gives entered.clone()
+		noExec gives panic("the execve of {path} loads nothing")
+	end 'exec'
+	m.process.execPending = PendingExec.noExec
+	return image
+end 'loading'
+
+// ElfFields are the two widths of a class of ELF header that differ, and where its program headers begin.
+enum ElfFields
+	bits32
+	bits64
+end 'ElfFields'
+
+// elfOf is the start of an ELF file of a type, a machine and some program headers of a size, and after it room for them.
+function elfOf(kind Count, machine Count, headerBytes Count, headers Count, class ElfFields = ElfFields.bits64) returns ByteArray
+	var bytes = ByteArray.create(0)
+	target.pushU32(bytes, v: target.elfMagic)
+	target.pushZeros(bytes, n: 12)
+	target.pushU16(bytes, v: kind)
+	target.pushU16(bytes, v: machine)
+	target.pushU32(bytes, v: 1)
+	// The entry, the offset of the program headers and that of the sections, each a word of the class, then the flags and the header's size.
+	match class 'class'
+		bits32 then target.pushU32(bytes, v: 0)
+		bits64 then target.pushU64(bytes, v: 0)
+	end 'class'
+	match class 'class'
+		bits32 then target.pushU32(bytes, v: 52)
+		bits64 then target.pushU64(bytes, v: 64)
+	end 'class'
+	target.pushZeros(bytes, n: 10 if class == ElfFields.bits32 else 14)
+	target.pushU16(bytes, v: headerBytes)
+	target.pushU16(bytes, v: headers)
+	target.pushZeros(bytes, n: ir.wrapAdd(6, b: ir.wrapMul(headerBytes, b: headers)))
+	return bytes
+end 'elfOf'
+
+test 'an execve of a file that no format takes is ENOEXEC, and leaves the process as it was'
+	var m = newRig()
+	let kept = newEventfd(m, flags: linuxOpenCloseOnExec)
+	var ignored = SignalAction.unset()
+	ignored.handler = linuxSigIgnore
+	m.process.setAction(usr1(), action: ignored.clone())
+	let name = m.thread.comm.clone()
+	let x64 = target.elfMachineX64
+	let run = target.elfTypeExecutable
+	let ofAnotherProcessor = elfOf(run, machine: 0xfefe, headerBytes: 56, headers: 1)
+	let pastItsEnd = (try elfOf(run, machine: x64, headerBytes: 56, headers: 1).slice(0, endIndex: 64) otherwise panic("a header of 64 bytes")).toArray() as ByteArray
+	let files = [("empty", ByteArray.create(0)), ("text", "no program\n".toByteArray()), ("cut-short", (try elfOf(run, machine: x64, headerBytes: 56, headers: 1).slice(0, endIndex: 8) otherwise panic("8 bytes")).toArray() as ByteArray), ("another-processor", ofAnotherProcessor), ("relocatable", elfOf(1, machine: x64, headerBytes: 56, headers: 1)), ("no-headers", elfOf(run, machine: x64, headerBytes: 56, headers: 0)), ("headers-of-another-size", elfOf(run, machine: x64, headerBytes: 55, headers: 1)), ("headers-past-the-end", pastItsEnd), ("too-many-headers", elfOf(run, machine: x64, headerBytes: 56, headers: 1171))]
+	for (what, bytes) in files 'files'
+		fileHolding(m, path: "/tmp/{what}", bytes: bytes)
+		Expect.equal(execErrno(m, path: "/tmp/{what}"), expected: linuxEnoexec, message: what)
+	end 'files'
+	Expect.isTrue(m.process.fds.isOpen(kept))
+	Expect.isFalse(m.process.execPending.isPending())
+	Expect.equal(m.process.action(usr1()).handler, expected: linuxSigIgnore)
+	Expect.equal(m.thread.comm, expected: name)
+end 'an execve of a file that no format takes is ENOEXEC, and leaves the process as it was'
+
+test 'an ELF file that the model has no code for is a gap'
+	var m = newRig()
+	let x64 = target.elfMachineX64
+	fileHolding(m, path: "/tmp/x64", bytes: elfOf(target.elfTypeExecutable, machine: x64, headerBytes: 56, headers: 1))
+	fileHolding(m, path: "/tmp/position-independent", bytes: elfOf(target.elfTypeShared, machine: x64, headerBytes: 56, headers: 73))
+	fileHolding(m, path: "/tmp/i386", bytes: elfOf(target.elfTypeExecutable, machine: 3, headerBytes: 32, headers: 1, class: ElfFields.bits32))
+	fileHolding(m, path: "/tmp/i486", bytes: elfOf(target.elfTypeExecutable, machine: 6, headerBytes: 32, headers: 1, class: ElfFields.bits32))
+	for path in ["/tmp/x64", "/tmp/position-independent", "/tmp/i386", "/tmp/i486", "/usr/bin/grep", "/lib/x86_64-linux-gnu/libc.so.6"] 'paths'
+		putTreePath(m, path: path)
+		Expect.equal(metGap(m, number: linuxSysExecve, args: [treePath, 0, 0] as Words).what, expected: "execve of {path}")
+	end 'paths'
+end 'an ELF file that the model has no code for is a gap'
+
+test 'the path of an execve is refused before its vectors, and they before the format of the file'
+	var m = newRig()
+	fileHolding(m, path: "/tmp/text", bytes: "text\n".toByteArray())
+	fileHolding(m, path: "/tmp/plain", bytes: "text\n".toByteArray(), mode: readableMode)
+	let bad = unmappedPointer
+	Expect.equal(execErrno(m, path: "/tmp/none", argv: bad), expected: linuxEnoent)
+	Expect.equal(execErrno(m, path: "/tmp/plain", argv: bad), expected: linuxEacces)
+	Expect.equal(execErrno(m, path: "/tmp", argv: bad), expected: linuxEacces)
+	putTreePath(m, path: "/tmp/text")
+	let writer = callOn(m, number: linuxSysOpenat, args: [currentDirectory, treePath, linuxAccessWriteOnly, 0] as Words)
+	Expect.equal(execErrno(m, path: "/tmp/text", argv: bad), expected: linuxEtxtbsy)
+	_ = callOn(m, number: linuxSysClose, args: [writer] as Words)
+	Expect.equal(execErrno(m, path: "/tmp/text", argv: bad), expected: linuxEfault)
+	Expect.equal(execErrno(m, path: "/tmp/text", envp: bad), expected: linuxEfault)
+	Expect.equal(execErrno(m, path: "/tmp/text"), expected: linuxEnoexec)
+	putTreePath(m, path: "/tmp/text")
+	_ = callOn(m, number: linuxSysOpenat, args: [currentDirectory, treePath, linuxAccessReadOnly, 0] as Words)
+	Expect.equal(execErrno(m, path: "/tmp/text"), expected: linuxEnoexec)
+end 'the path of an execve is refused before its vectors, and they before the format of the file'
+
+test 'a file that a mapping may still write is ETXTBSY to execute'
+	var m = newRig()
+	fileHolding(m, path: "/tmp/text", bytes: "text\n".toByteArray())
+	putTreePath(m, path: "/tmp/text")
+	let fd = callOn(m, number: linuxSysOpenat, args: [currentDirectory, treePath, linuxOpenReadWrite, 0] as Words)
+	let at = callOn(m, number: linuxSysMmap, args: [0, linuxPageBytes, linuxProtReadWrite, linuxMapShared, fd, 0] as Words)
+	_ = callOn(m, number: linuxSysClose, args: [fd] as Words)
+	Expect.equal(execErrno(m, path: "/tmp/text"), expected: linuxEtxtbsy)
+	_ = callOn(m, number: linuxSysMunmap, args: [at, linuxPageBytes] as Words)
+	Expect.equal(execErrno(m, path: "/tmp/text"), expected: linuxEnoexec)
+end 'a file that a mapping may still write is ETXTBSY to execute'
+
+test 'the strings of an execve are copied from the last to the first, those of the environment before those of the arguments'
+	var m = newRig()
+	fileHolding(m, path: "/tmp/text", bytes: "text\n".toByteArray())
+	m.memory.map(longString, length: 48 * linuxPageBytes, protection: linuxProtReadWrite)
+	var long = ByteArray.filled(linuxMaxArgStrlen, value: 'a')
+	long.push(0)
+	putBytes(m, address: longString, text: long)
+	let bad = unmappedPointer
+	let badThenLong = vectorOf(m, at: 0, pointers: [bad, longString] as Words)
+	Expect.equal(execErrno(m, path: "/tmp/text", argv: badThenLong), expected: linuxE2big)
+	let longThenBad = vectorOf(m, at: 0, pointers: [longString, bad] as Words)
+	Expect.equal(execErrno(m, path: "/tmp/text", argv: longThenBad), expected: linuxEfault)
+	let onlyLong = vectorOf(m, at: 0, pointers: [longString] as Words)
+	let onlyBad = vectorOf(m, at: 64, pointers: [bad] as Words)
+	Expect.equal(execErrno(m, path: "/tmp/text", argv: onlyLong, envp: onlyBad), expected: linuxEfault)
+	Expect.equal(execErrno(m, path: "/tmp/text", argv: onlyBad, envp: onlyLong), expected: linuxE2big)
+	// Both vectors are counted before a string of either is copied.
+	Expect.equal(execErrno(m, path: "/tmp/text", argv: onlyLong, envp: bad), expected: linuxEfault)
+end 'the strings of an execve are copied from the last to the first, those of the environment before those of the arguments'
+
+test 'a script runs its interpreter in its place, with the argument of its line and its own path'
+	var m = newRig()
+	scriptMade(m, path: "/tmp/s", line: "#!/maxon/program  one  two \nbody\n")
+	scriptMade(m, path: "/tmp/outer", line: "#!/tmp/s\n")
+	scriptMade(m, path: "/tmp/unended", line: "#!/maxon/program")
+	let program = m.system.tree.entryAt(programPath)
+	var at = execStrings
+	putVector(m, address: execVectors, texts: ["zero", "last"] as Texts, at: at)
+	for (path, arguments) in [("/tmp/s", "/maxon/program|one  two|/tmp/s|last"), ("/tmp/outer", "/maxon/program|one  two|/tmp/s|/tmp/outer|last"), ("/tmp/unended", "/maxon/program|/tmp/unended|last")] 'scripts'
+		let image = loading(m, path: path, argv: execVectors)
+		Expect.equal(image.args.joined(separator: "|"), expected: arguments)
+		Expect.equal(image.path, expected: path)
+		Expect.isTrue(image.image == program)
+	end 'scripts'
+	// An execve with no argument is given an empty one, which the script's path takes the place of too.
+	Expect.equal(loading(m, path: "/tmp/unended").args.joined(separator: "|"), expected: "/maxon/program|/tmp/unended")
+end 'a script runs its interpreter in its place, with the argument of its line and its own path'
+
+test 'a script is refused as what it names is'
+	var m = newRig()
+	fileHolding(m, path: "/tmp/plain", bytes: "text\n".toByteArray(), mode: readableMode)
+	fileHolding(m, path: "/tmp/text", bytes: "text\n".toByteArray())
+	for (line, errno) in [("#!/tmp/none\n", linuxEnoent), ("#!none", linuxEnoent), ("#!/tmp/plain\n", linuxEacces), ("#!/tmp\n", linuxEacces), ("#!/tmp/text\n", linuxEnoexec), ("#!", linuxEacces), ("#!   ", linuxEacces), ("#!\0/tmp/text\n", linuxEacces), ("#!\n", linuxEnoexec), ("#!   \n", linuxEnoexec), ("#!{" ".repeated(300)}", linuxEnoexec), ("#!/{"a".repeated(300)}", linuxEnoexec), ("#!/tmp/none {"a".repeated(300)}", linuxEnoent)] 'lines'
+		scriptMade(m, path: "/tmp/s", line: line)
+		Expect.equal(execErrno(m, path: "/tmp/s"), expected: errno, message: line)
+	end 'lines'
+	scriptMade(m, path: "/tmp/s", line: "#!/tmp/text\n")
+	putTreePath(m, path: "/tmp/text")
+	_ = callOn(m, number: linuxSysOpenat, args: [currentDirectory, treePath, linuxAccessWriteOnly, 0] as Words)
+	Expect.equal(execErrno(m, path: "/tmp/s"), expected: linuxEtxtbsy)
+	scriptMade(m, path: "/tmp/s", line: "#!/bin/sh -e\n")
+	putTreePath(m, path: "/tmp/s")
+	Expect.equal(metGap(m, number: linuxSysExecve, args: [treePath, 0, 0] as Words).what, expected: "execve of /usr/bin/sh, the interpreter of the script /tmp/s")
+end 'a script is refused as what it names is'
+
+test 'an execve follows five scripts to their interpreter, and six are ELOOP'
+	var m = newRig()
+	var last = "/maxon/program"
+	var missing = "/tmp/none"
+	for at in 1 to 6 'scripts'
+		scriptMade(m, path: "/tmp/to-program{at}", line: "#!{last}\n")
+		scriptMade(m, path: "/tmp/to-none{at}", line: "#!{missing}\n")
+		last = "/tmp/to-program{at}"
+		missing = "/tmp/to-none{at}"
+	end 'scripts'
+	Expect.equal(loading(m, path: "/tmp/to-program5").args.count(), expected: 6)
+	Expect.equal(execErrno(m, path: "/tmp/to-program6"), expected: linuxEloop)
+	// The interpreter of the sixth is opened before it is one too many.
+	Expect.equal(execErrno(m, path: "/tmp/to-none6"), expected: linuxEnoent)
+end 'an execve follows five scripts to their interpreter, and six are ELOOP'
+
+test 'the strings that a script adds take their room'
+	var m = newRig()
+	// The room is the default stack limit's quarter. Twenty strings of 100000 bytes and one more that fill it leave the script none.
+	let strings = 21 as Count
+	let each = 100001 as Count
+	m.memory.map(longString, length: 32 * linuxPageBytes, protection: linuxProtReadWrite)
+	var long = ByteArray.filled(each - 1, value: 'a')
+	long.push(0)
+	putBytes(m, address: longString, text: long)
+	fileHolding(m, path: "/tmp/t", bytes: "text\n".toByteArray())
+	scriptMade(m, path: "/tmp/s", line: "#!/maxon/program\n")
+	let path = 7 as Count
+	let rest = execArgumentBytes - (strings + 1) * bytesPerWord - path - 2 - (strings - 1) * each
+	var pointers = [longString + each - 2] as Words
+	for _ in 1 upto strings 'strings'
+		pointers.push(longString)
+	end 'strings'
+	pointers.push(longString + each - rest)
+	let argv = vectorOf(m, at: 0, pointers: pointers)
+	Expect.equal(execErrno(m, path: "/tmp/t", argv: argv), expected: linuxEnoexec)
+	Expect.equal(execErrno(m, path: "/tmp/s", argv: argv), expected: linuxE2big)
+	pointers.push(longString + each - 1)
+	let longer = vectorOf(m, at: 0, pointers: pointers)
+	Expect.equal(execErrno(m, path: "/tmp/t", argv: longer), expected: linuxE2big)
+end 'the strings that a script adds take their room'
+
+test 'an execve that is refused leaves a foreign library s worker and the other threads of its process be'
+	var m = threadsRig()
+	_ = try madeThread(m) otherwise panic("no thread was made")
+	fileHolding(m, path: "/tmp/text", bytes: "text\n".toByteArray())
+	Expect.equal(execErrno(m, path: "/tmp/text"), expected: linuxEnoexec)
+end 'an execve that is refused leaves a foreign library s worker and the other threads of its process be'

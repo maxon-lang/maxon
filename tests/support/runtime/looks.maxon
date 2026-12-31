@@ -52,6 +52,8 @@
 		mainReturned
 		// A process of Linux's sleeps in a system call: the kernel shows it in the process's directory, and tells nobody as it begins.
 		sleepsInCall(pid Count)
+		// A process of Linux's sleeps in the system call of a number: as sleepsInCall, for a process that sleeps in others too.
+		sleepsInCallNumbered(pid Count, number Count)
 		// The word at an address is no longer what it was, by a store of a signal's handler, which can wake nobody, or of a thread that goes
 		// into a loop with no call in it to be stopped there.
 		storedAtNoCall(address Count, was Count)
@@ -169,6 +171,7 @@
 			takeAwaitsHolder(entry, taker) gives awaitsHolder(entry, taker: taker)
 			mainReturned gives __Raw.loadAcquire(schedulerOfThread(), offset: schedMainEndedOffset) != unset
 			sleepsInCall(pid) gives isInCall(pid)
+			sleepsInCallNumbered(pid, number) gives isInCallNumbered(pid, number: number)
 			storedAtNoCall(address, was) gives __Raw.loadAcquire(address, offset: 0) != was
 			goneFromContext(thread, number) gives __Raw.loadAcquire(thread, offset: contextEndOffset) == threadEndGone or threadNumber(thread) != number
 			birthsOver gives noProcHandedOver(schedulerOfThread())
@@ -321,6 +324,18 @@
 			return __Raw.loadByte(line, offset: 0) != lineRuns
 		end 'isInCall'
 
+		// isInCallNumbered is whether the line of a process begins with a call's number and the space after it.
+		function isInCallNumbered(pid Count, number Count) returns bool
+			let line = __Raw.frameBuffer(callLineBytes)
+			_ = callLine(pid, buffer: line)
+			let start = __Raw.frameBuffer(callPathBytes)
+			let length = storeNextText(start, offset: storeNextDecimal(start, offset: 0, n: number), text: " ")
+			for at in 0 upto length 'bytes'
+				if __Raw.loadByte(line, offset: at) != __Raw.loadByte(start, offset: at) then return false
+			end 'bytes'
+			return true
+		end 'isInCallNumbered'
+
 		// isAsleepInSystem is isInCall for a function in C's place too (awaitAsleepInSystem), which may not panic.
 		function isAsleepInSystem(thread Count) returns bool
 			let line = __Raw.frameBuffer(callLineBytes)
@@ -345,6 +360,10 @@
 		function isInCall(pid Count) returns bool
 			panic("the system call of process {pid} is shown on Linux alone")
 		end 'isInCall'
+
+		function isInCallNumbered(pid Count, number Count) returns bool
+			panic("the system call of process {pid}, looked for as {number}, is shown on Linux alone")
+		end 'isInCallNumbered'
 
 		function hasThreadLeft(id Count) returns bool
 			panic("the thread {id} is looked for on Linux alone")

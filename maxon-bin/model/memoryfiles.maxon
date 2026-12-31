@@ -27,7 +27,11 @@ extension Machine
 		let contents = memory.contentsMade(Seals.inMemory(seals))
 		let node = system.tree.made(FileSystem.memory, body: NodeBody.regular(contents), permissions: everyReadWriteMode if unexecuted else everyonesMode, owner: modelUserId, now: self.nowOfFiles())
 		let entry = system.tree.entryMade(Entry.make(rootEntry, name: "memfd:{name}", node: node, isNamed: false))
-		return self.treeOpened(RegularFile.of(contents), entry: entry, flags: linuxOpenReadWrite or (linuxOpenCloseOnExec if (flags and linuxMfdCloexec) != 0 else 0))
+		let opening = linuxOpenReadWrite or (linuxOpenCloseOnExec if (flags and linuxMfdCloexec) != 0 else 0)
+		let made = try self.openedNew(RegularFile.of(contents), access: linuxOpenReadWrite, flags: opening, kept: keptOfOpen(opening), entry: TreeEntry.at(entry)) otherwise return failure(linuxEmfile)
+		let own = try process.fds.at(made.number) otherwise panic("model: memfd_create gave an fd that the process does not have")
+		system.files.leavesWriteAccess(own.file)
+		return SyscallOutcome.returned(made.number)
 	end 'memfdCreateCall'
 
 	// memoryFileNamed is fileNamed of a call that the model answers of a file of memory alone.

@@ -1,0 +1,140 @@
+let perlPath = "/usr/bin/perl"
+
+let leaveScript = "setpgrp(0, 0); exec @ARGV"
+
+// perlExecve is an execve of perl with the arguments after its name, in a new machine, and what the call came to.
+function perlExecve(mutates m Machine, arguments Texts, env Texts) returns SyscallOutcome
+	var args = [perlPath.clone()] as Texts
+	args.append(arguments.clone())
+	let exec = execOf(m, path: perlPath, args: args, env: env)
+	return m.outcomeOfCall(linuxSysExecve, args: exec)
+end 'perlExecve'
+
+function expectPerlGap(arguments Texts, env Texts, what String) throws TestFailure
+	var m = newRig()
+	match perlExecve(m, arguments: arguments, env: env) 'outcome'
+		gap(met) then try Expect.equal(met.what, expected: "execve of {perlPath} {what}")
+		returned or
+		blocked or
+		exited or
+		threadEnded or
+		signals or
+		signalled or
+		restored then try Expect.fail("the execve of perl is no gap: {what}")
+	end 'outcome'
+end 'expectPerlGap'
+
+// expectPerlRuns is that the execve of a script of the tests is under way with an environment.
+function expectPerlRuns(env Texts) throws TestFailure
+	var m = newRig()
+	_ = perlExecve(m, arguments: ["-e", leaveScript.clone(), "/bin/true"] as Texts, env: env)
+	try Expect.isTrue(m.process.execPending.isPending())
+end 'expectPerlRuns'
+
+function expectUnmodelledScript(arguments Texts, said String) throws TestFailure
+	try expectPerlGap(arguments, env: Texts.create(0), what: "with arguments that the model has no run of it for: {perlPath}{said}")
+end 'expectUnmodelledScript'
+
+test 'perl runs the scripts of the tests alone, each known by its text, and another run is a gap that names it'
+	try expectUnmodelledScript(Texts.create(0), said: "")
+	try expectUnmodelledScript(["-e", "print 1"] as Texts, said: " -e print 1")
+	try expectUnmodelledScript(["-we", leaveScript.clone(), "/bin/true"] as Texts, said: " -we {leaveScript} /bin/true")
+	try expectPerlRuns(["PATH=/usr/bin", "LANG=C", "LC_ALL=POSIX", "LC_CTYPE="] as Texts)
+end 'perl runs the scripts of the tests alone, each known by its text, and another run is a gap that names it'
+
+test 'a variable by which perl may do something else is a gap that names it'
+	for variable in ["PERL5OPT=-w", "PERL_HASH_SEED=0", "LANG=xx_XX", "LC_ALL=en_US.UTF-8"] as Texts 'variables'
+		try expectPerlGap(["-e", leaveScript.clone(), "/bin/true"] as Texts, env: ["HOME=/", variable.clone()] as Texts, what: "with {variable} in its environment")
+	end 'variables'
+end 'a variable by which perl may do something else is a gap that names it'
+
+test 'a name that the environment has twice is a gap, but of an entry that perl takes for no variable'
+	try expectPerlGap(["-e", leaveScript.clone(), "/bin/true"] as Texts, env: ["Z=1", "B=2", "Z=4", "NOEQUALS"] as Texts, what: "with Z twice in its environment")
+	try expectPerlRuns(["Z=1", "ZZ=1", "Z", "NOEQUALS", "NOEQUALS", "=x", "=y"] as Texts)
+end 'a name that the environment has twice is a gap, but of an entry that perl takes for no variable'
+
+function refusalOf(args Texts, filters bool) returns String
+	_ = try perlExec(args, filters: filters, sp: scratch) otherwise (refusal) 'refused'
+		return refusal.reason()
+	end 'refused'
+	panic("the model has a run of the script with these arguments")
+end 'refusalOf'
+
+test 'a script takes its program and what it shifts before it from its arguments, and refuses what perl would do otherwise'
+	Expect.equal(refusalOf(["perl", "-e", "s"] as Texts, filters: false), expected: "perl's exec of no program")
+	Expect.equal(refusalOf(["perl", "-e", "s", "157", "62"] as Texts, filters: true), expected: "perl's exec of no program")
+	Expect.equal(refusalOf(["perl", "-e", "s", "-x", "/bin/true"] as Texts, filters: false), expected: "perl's switch -x after its script")
+	Expect.equal(refusalOf(["perl", "-e", "s", "true"] as Texts, filters: false), expected: "perl's search of PATH for true")
+	Expect.equal(refusalOf(["perl", "-e", "s", "/bin/true;x"] as Texts, filters: false), expected: "perl's shell for /bin/true;x")
+	Expect.equal(refusalOf(["perl", "-e", "s", "167", "62", "/bin/true"] as Texts, filters: true), expected: "perl's syscall 167")
+	Expect.equal(refusalOf(["perl", "-e", "s", "157", "62,kill", "/bin/true"] as Texts, filters: true), expected: "perl's filter of the calls 62,kill")
+	let taken = try perlExec(["perl", "-e", "s", "157", "62", "/bin/true", "an operand;"] as Texts, filters: true, sp: scratch) otherwise panic("the model has no run of the script")
+	match taken 'exec'
+		exec(arguments, environment, filter) then Expect.equal("{arguments - scratch} {environment - scratch} {filter.count()}", expected: "{6 * bytesPerWord} {9 * bytesPerWord} 4")
+		noExec then Expect.fail("the script executes nothing")
+	end 'exec'
+end 'a script takes its program and what it shifts before it from its arguments, and refuses what perl would do otherwise'
+
+function answerOfFilter(filter Words, number Count) returns Count
+	return filterResult(filter, number: number, args: [0, 0, 0, 0, 0, 0] as Words)
+end 'answerOfFilter'
+
+test 'the filter of a list answers EPERM to its calls and allows the rest'
+	let refused = linuxSeccompErrno or linuxEperm
+	let filter = try refusingFilter("62,424,,") otherwise panic("the list makes no filter")
+	Expect.equal(filter.count(), expected: 5)
+	Expect.equal(answerOfFilter(filter, number: 62), expected: refused)
+	Expect.equal(answerOfFilter(filter, number: 424), expected: refused)
+	Expect.equal(answerOfFilter(filter, number: 63), expected: linuxSeccompAllow)
+	let none = try refusingFilter("") otherwise panic("an empty list makes no filter")
+	Expect.equal(answerOfFilter(none, number: 62), expected: linuxSeccompAllow)
+end 'the filter of a list answers EPERM to its calls and allows the rest'
+
+function perlTrace() returns ProgramTrace
+	let steps = try scriptSteps("perl", script: leaveScript) otherwise panic("model: the script has no trace")
+	return ProgramTrace.start(steps, args: ["perl", "-e", leaveScript.clone(), "/bin/true"] as Texts)
+end 'perlTrace'
+
+test 'perl goes on where it may not leave its group, and stops where its execve is refused'
+	var m = traceRig()
+	var trace = perlTrace()
+	trace.toStep(ProgramStep.setProcessGroup)
+	m.receivedTrace(trace, answer: errnoWord(linuxEperm))
+	Expect.isFalse(m.ended())
+	Expect.isTrue(trace.action() == ProgramStep.restoreFpe)
+	trace.toStep(ProgramStep.execArguments)
+	m.receivedTrace(trace, answer: errnoWord(linuxEacces))
+	try expectTraceGap(m, what: ProgramStep.execArguments.name)
+end 'perl goes on where it may not leave its group, and stops where its execve is refused'
+
+// actionAfter is the handler of a signal once the call of a step of the trace has been made.
+function actionAfter(mutates m Machine, trace ProgramTrace, step ProgramStep, signal Count) returns Count throws TestFailure
+	let args = trace.argsFor(step, memory: m.memory)
+	try expectDone(m, number: step.number(), args: args, expected: 0)
+	return table.itemAt(m.process.actions, at: signal).handler
+end 'actionAfter'
+
+test 'perl ignores SIGFPE while it runs and executes with the action that it was given'
+	let signal = target.linuxSigfpe as Count
+	for given in [linuxSigDefault, linuxSigIgnore] as Words 'inherited'
+		var m = traceRig()
+		// The actions that a program hands over lie past the page that the rig maps.
+		m.memory.map(traceBuffer + linuxPageBytes, length: catBufferBytes + pathBytes, protection: linuxProtReadWrite)
+		var trace = perlTrace()
+		var action = SignalAction.unset()
+		action.handler = given
+		m.process.setAction(signal, action: action)
+		Expect.equal(try actionAfter(m, trace: trace, step: ProgramStep.ignoreFpe, signal: signal), expected: linuxSigIgnore)
+		Expect.equal(try actionAfter(m, trace: trace, step: ProgramStep.restoreFpe, signal: signal), expected: given)
+	end 'inherited'
+end 'perl ignores SIGFPE while it runs and executes with the action that it was given'
+
+test 'the loader\'s files and the random device have a status, and an open of one by the program is a gap'
+	var m = newRig()
+	for path in ["/lib/x86_64-linux-gnu/libm.so.6", "/lib/x86_64-linux-gnu/libcrypt.so.1", "/dev/urandom"] as Texts 'kept'
+		putTreePath(m, path: path)
+		Expect.equal(errnoOfStat(m, path: path, flags: 0), expected: 0)
+		let gap = metGap(m, number: linuxSysOpenat, args: [currentDirectory, treePath, 0, 0] as Words)
+		try Expect.isTrue(gap.kind == casewords.GapKind.files, message: gap.what)
+	end 'kept'
+end 'the loader\'s files and the random device have a status, and an open of one by the program is a gap'

@@ -27,8 +27,8 @@ let imageName = "exe"
 
 let processesName = "proc"
 
-// The programs of the system, whose bytes a run may not ask for.
-let otherPrograms = ["sh", "perl", "setsid", "grep"]
+// The programs of the system but those that the model traces, whose bytes a run may not ask for.
+let otherPrograms = ["sh", "setsid", "grep"]
 
 let systemLoader = "ld-linux-x86-64.so.2"
 
@@ -99,6 +99,7 @@ enum Device
 	zero
 	// controllingTerminal is /dev/tty, the terminal of the session of the process that opens it.
 	controllingTerminal
+	urandom
 
 	// number is the device that it is: its major and its minor number.
 	function number() returns Count
@@ -106,6 +107,7 @@ enum Device
 			null gives 0x103
 			zero gives 0x105
 			controllingTerminal gives 0x500
+			urandom gives 0x109
 		end 'device'
 	end 'number'
 end 'Device'
@@ -148,6 +150,23 @@ enum FileSystem
 	function isInMemory() returns bool
 		return self == FileSystem.sharedMemory or self == FileSystem.memory or self == FileSystem.groupMounts
 	end 'isInMemory'
+
+	// holdsRunsFiles is whether its files are those that a run finds there and makes, so that a whole directory of it holds no other.
+	function holdsRunsFiles() returns bool
+		return match self 'system'
+			program or
+			temporary or
+			sharedMemory gives true
+			root or
+			memory or
+			processes or
+			kernel or
+			groupMounts or
+			groups or
+			cpuGroups or
+			namedGroups gives false
+		end 'system'
+	end 'holdsRunsFiles'
 
 	// isMade is whether the kernel makes its files as they are asked for, so that it has no room of its own.
 	function isMade() returns bool
@@ -278,7 +297,9 @@ end 'NodeBody'
 // how many of its entries something holds (holders), how many processes run it, when its bytes and when it itself last changed, by
 // CLOCK_REALTIME, and when it was made, which is its last access too: every file system is mounted noatime.
 type Node
-	var forLoader = false
+	var forSystemPrograms = false
+	// isProgramImage is whether it is the file of the program of the run, whose own code an execve of it runs.
+	var isProgramImage = false
 	var system as FileSystem
 	var inode as Count
 	var body as NodeBody
@@ -472,7 +493,8 @@ type Tree
 
 	function namesProgram(mutates self)
 		let home = self.mounted(rootEntry, name: programDirectory, system: FileSystem.program, permissions: executableMode, owner: modelUserId)
-		_ = self.madeIn(home, name: programName, body: NodeBody.program(0), permissions: executableMode, owner: modelUserId, now: systemMadeAt)
+		let program = self.madeIn(home, name: programName, body: NodeBody.program(0), permissions: executableMode, owner: modelUserId, now: systemMadeAt)
+		(try nodes.get(self.entry(program).node as ElementIndex) otherwise panic("model: a missing program")).isProgramImage = true
 		_ = self.directoryIn(home, name: workingName, permissions: executableMode, owner: modelUserId, listing: Listing.whole)
 		_ = self.mounted(rootEntry, name: "tmp", system: FileSystem.temporary, permissions: everyonesMode or stickyBit, owner: rootUserId)
 		let devices = self.directoryIn(rootEntry, name: "dev", permissions: executableMode, owner: rootUserId, listing: Listing.partly)

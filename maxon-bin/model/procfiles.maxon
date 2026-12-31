@@ -476,10 +476,23 @@ extension Machine
 			return refusal
 		end 'refused'
 		let listing = system.tree.directory(directory).listing
-		if listing != Listing.ofThreads and listing != Listing.ofDescriptors and listing != Listing.ofProcesses 'other'
+		let listsAll = match listing 'whose'
+			ofProcesses or
+			ofThreads or
+			ofDescriptors gives true
+			// A directory of the system's may hold more than the model names in it.
+			whole gives system.tree.nodeAt(directory).system.holdsRunsFiles()
+			partly or
+			ofGroup or
+			ofProcess or
+			ofThread gives false
+		end 'whose'
+		if not listsAll 'other'
 			let isOfProcesses = system.tree.nodeAt(directory).system == FileSystem.processes
 			return gapOf(casewords.GapKind.processes if isOfProcesses else casewords.GapKind.files, what: "getdents64 of {system.tree.pathOf(directory)}")
 		end 'other'
+		// A directory that was removed has no names to give (IS_DEADDIR).
+		if listing == Listing.whole and not system.tree.entry(directory).isNamed then return failure(linuxEnoent)
 		if listing == Listing.ofDescriptors then self.descriptorsNamed()
 		let object = system.files.objectOf(file)
 		var open = system.files.directoryTaken(object)
@@ -510,23 +523,26 @@ extension Machine
 		if from == 0 then items.push(ListedItem.make(0, inode: system.tree.nodeAt(directory).inode, kind: directoryEntryKind, name: "."))
 		if from <= 1 then items.push(ListedItem.make(1, inode: system.tree.nodeAt(above).inode, kind: directoryEntryKind, name: ".."))
 		let names = system.tree.directory(directory).names.clone()
-		if system.tree.directory(directory).listing == Listing.ofProcesses 'processes'
+		let listing = system.tree.directory(directory).listing
+		// These give each name a place of its own, which stays when others come and go: the process's number, or the name's own, so that
+		// the names of a directory come in the order they were made, one of those that Linux leaves to the file system.
+		if listing == Listing.ofProcesses or listing == Listing.whole 'placed'
 			for entry in names 'entries'
 				let name = system.tree.entry(entry).name.clone()
-				let place = processPlace(name)
+				let place = processPlace(name) if listing == Listing.ofProcesses else ir.wrapAdd(entry as Count, b: firstListedPlace)
 				if place < from then continue 'entries'
-				let kind = linkEntryKind if system.tree.isLink(entry) else directoryEntryKind
-				items.push(ListedItem.make(place, inode: system.tree.nodeAt(entry).inode, kind: kind, name: name))
+				items.push(ListedItem.make(place, inode: system.tree.nodeAt(entry).inode, kind: self.entryKind(entry), name: name))
 			end 'entries'
 			items.sortBy(function(a ListedItem, b ListedItem) gives table.countOrder(a.place, b: b.place))
-			items.push(ListedItem.make(larger(from, b: processIdOffset + processIdLimit), inode: 0, kind: 0, name: ""))
+			let past = processIdOffset + processIdLimit if listing == Listing.ofProcesses else pastEveryName
+			items.push(ListedItem.make(larger(from, b: past), inode: 0, kind: 0, name: ""))
 			return items
-		end 'processes'
+		end 'placed'
 		let past = ir.wrapSub(from, b: firstListedPlace) if from > firstListedPlace else 0
-		if system.tree.directory(directory).listing == Listing.ofDescriptors 'descriptors'
+		if listing == Listing.ofDescriptors 'descriptors'
 			for at in names 'links'
 				let number = (try system.tree.descriptorAt(at) otherwise panic("model: a name in a directory of fds that is no link of one")).number
-				if number >= past then items.push(ListedItem.make(ir.wrapAdd(number, b: firstListedPlace), inode: system.tree.nodeAt(at).inode, kind: linkEntryKind, name: system.tree.entry(at).name.clone()))
+				if number >= past then items.push(ListedItem.make(ir.wrapAdd(number, b: firstListedPlace), inode: system.tree.nodeAt(at).inode, kind: self.entryKind(at), name: system.tree.entry(at).name.clone()))
 			end 'links'
 			let room = larger(descriptorRoomOf(process.fds.slots.count()), b: past)
 			items.push(ListedItem.make(ir.wrapAdd(room, b: firstListedPlace), inode: 0, kind: 0, name: ""))
@@ -535,13 +551,17 @@ extension Machine
 		var place = larger(from, b: firstListedPlace)
 		for at in self.placeListed(names, past: past, next: next) upto names.count() as Count 'threads'
 			let entry = table.itemAt(names, at: at)
-			let kind = linkEntryKind if system.tree.isLink(entry) else directoryEntryKind
-			items.push(ListedItem.make(place, inode: system.tree.nodeAt(entry).inode, kind: kind, name: system.tree.entry(entry).name.clone()))
+			items.push(ListedItem.make(place, inode: system.tree.nodeAt(entry).inode, kind: self.entryKind(entry), name: system.tree.entry(entry).name.clone()))
 			place = table.successor(place)
 		end 'threads'
 		items.push(ListedItem.make(place, inode: 0, kind: 0, name: ""))
 		return items
 	end 'itemsOf'
+
+	// entryKind is the kind that a record of a listing gives a file (IFTODT).
+	function entryKind(at EntryIndex) returns Count
+		return system.tree.nodeAt(at).body.typeBits() shr direntKindShift
+	end 'entryKind'
 
 	// placeListed is where among the threads a listing goes on: at the one that it could not give last, or, where that has ended, past as many as it
 	// gave (first_tid).
@@ -602,12 +622,15 @@ extension Machine
 	end 'worksIn'
 end 'Machine'
 
-// The kinds of an entry of a directory (DT_DIR, DT_LNK), and the place of the first name behind `.` and `..`.
+// The kind of a directory among the entries of one (DT_DIR), how far a mode's type lies above its kind, the place of the first name behind
+// `.` and `..`, and one past that of every name of a directory, which are numbered from it on.
 let directoryEntryKind = 4 as Count
 
-let linkEntryKind = 10 as Count
+let direntKindShift = 12 as Count
 
 let firstListedPlace = 2 as Count
+
+let pastEveryName = firstListedPlace + 0x100000000 as Count
 
 // Linux proc_pid_readdir resumes at the first PID at or above the saved number, even if its owner has gone.
 let firstProcessEntry = 256 as Count

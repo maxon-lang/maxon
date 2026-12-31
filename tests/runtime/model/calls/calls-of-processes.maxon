@@ -6,6 +6,7 @@
 // with: runtime/machinemodel
 // with: runtime/members
 // with: runtime/modelcalls
+// with: runtime/modelpaths
 // with: runtime/rounds
 // with: runtime/signals
 // with: runtime/threads
@@ -21,6 +22,11 @@
 //> wait4: peak memory agrees with the waitid snapshot: true
 //> pidfd_send_signal: after the reap: ESRCH
 //> prlimit64: after the reap: ESRCH
+//> execve: a file of no format, one that may not be run, and one that is open to be written: ENOEXEC, EACCES, ETXTBSY
+//> execve: a script whose interpreter is not there, one that names none, and one of an empty line: ENOENT, EACCES, ENOEXEC
+//> execve: arguments that are not mapped, of a file of no format and of a path of no file: EFAULT, ENOENT
+//> execve: a script that is its own interpreter is one too many: ELOOP
+//> execve: a file of memory of no format, by the fd that memfd_create gave and reopened to be written: ENOEXEC, ETXTBSY
 
 let childArgument = "group"
 
@@ -34,6 +40,9 @@ let childOpenFiles = 5 as Count
 
 let unwrittenPeak = 0xFFFFFFFFFFFFFFFF as Count
 
+// A mode that leaves the owner alone to read, write and run a file.
+let runnableMode = 448 as Count
+
 function main() returns ExitCode
 	keepRuntimeSignals()
 	let argument = ownArgument(1)
@@ -46,6 +55,8 @@ function main() returns ExitCode
 	end 'child'
 	groupExit()
 	killedChild()
+	refusedImages()
+	refusedMemoryImage()
 	return 0
 end 'main'
 
@@ -152,3 +163,75 @@ function killedChild()
 	closeIt(fd)
 	closeIt(writerOf(pipe))
 end 'killedChild'
+
+// imageMade makes a file of a text and a mode, which is not open when it returns.
+function imageMade(path String, text String, mode Count)
+	let fd = pathCall(linuxSysOpenat, path: path, arg3: linuxOpenWriteOnly or openCreate or openTruncate, arg4: mode)
+	required(fd)
+	written(fd, text: text)
+	closeIt(fd)
+end 'imageMade'
+
+function written(fd Count, text String)
+	let bytes = cStringOf(text)
+	required(__Raw.syscall3(linuxSysWrite, arg1: fd, arg2: bytes, arg3: text.byteLength()))
+	freeUncounted(bytes)
+end 'written'
+
+function executed(path String, vector Count = 0) returns String
+	let name = cStringOf(path)
+	let result = __Raw.syscall3(linuxSysExecve, arg1: name, arg2: vector, arg3: 0)
+	freeUncounted(name)
+	return answerName(result)
+end 'executed'
+
+// answerWhileWritten is the answer of an execve of a file of no format that is open to be written. Linux 6.11 and 6.12 alone look at the
+// file's format then.
+function answerWhileWritten(path String) returns String
+	let answer = executed(path)
+	return "ETXTBSY" if answer == "ENOEXEC" and kernelBefore(6, minor: 13) else answer.clone()
+end 'answerWhileWritten'
+
+// refusedMemoryImage executes a file of memory, which the open file that memfd_create gives may write but does not hold open to be written.
+function refusedMemoryImage()
+	let name = cStringOf("no-program")
+	let own = __Raw.syscall2(linuxSysMemfdCreate, arg1: name, arg2: linuxMfdCloexec)
+	freeUncounted(name)
+	required(own)
+	written(own, text: "no program\n")
+	let path = "/proc/self/fd/{own}"
+	let unheld = executed(path)
+	let reopened = openAt(path, flags: linuxOpenReadWrite)
+	required(reopened)
+	let held = answerWhileWritten(path)
+	closeIt(reopened)
+	closeIt(own)
+	print("execve: a file of memory of no format, by the fd that memfd_create gave and reopened to be written: {unheld}, {held}\n")
+end 'refusedMemoryImage'
+
+// refusedImages makes the calls of execve that are refused, which leave the process as it is, its threads too.
+function refusedImages()
+	let base = "/tmp/maxon-model-exec-{osProcessId()}"
+	let text = "{base}-text"
+	let plain = "{base}-plain"
+	let script = "{base}-script"
+	imageMade(text, text: "no program\n", mode: runnableMode)
+	imageMade(plain, text: "no program\n", mode: ownerMode)
+	let held = openAt(text, flags: linuxOpenWriteOnly)
+	required(held)
+	let busy = answerWhileWritten(text)
+	closeIt(held)
+	print("execve: a file of no format, one that may not be run, and one that is open to be written: {executed(text)}, {executed(plain)}, {busy}\n")
+	imageMade(script, text: "#!{base}-none\n", mode: runnableMode)
+	let missing = executed(script)
+	imageMade(script, text: "#!", mode: runnableMode)
+	let unnamed = executed(script)
+	imageMade(script, text: "#!\n", mode: runnableMode)
+	print("execve: a script whose interpreter is not there, one that names none, and one of an empty line: {missing}, {unnamed}, {executed(script)}\n")
+	print("execve: arguments that are not mapped, of a file of no format and of a path of no file: {executed(text, vector: faultingAddress)}, {executed("{base}-none", vector: faultingAddress)}\n")
+	imageMade(script, text: "#!{script}\n", mode: runnableMode)
+	print("execve: a script that is its own interpreter is one too many: {executed(script)}\n")
+	for path in [text.clone(), plain.clone(), script.clone()] 'files'
+		required(unlinkAt(path))
+	end 'files'
+end 'refusedImages'

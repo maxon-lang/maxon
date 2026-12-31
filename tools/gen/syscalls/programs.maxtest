@@ -1,15 +1,33 @@
 function programProblem(table String) returns String
-	let taken = try generatedPrograms(table) otherwise (error) 'refused'
+	let taken = try generatedPrograms("../../..", table: table) otherwise (error) 'refused'
 		return error.text()
 	end 'refused'
 	panic("the program table was accepted: it generated {taken.path}")
 end 'programProblem'
 
 test 'programs need a single loader and one sourced row per name'
-	let loader = "start\topenCache\tglibc\n"
-	let program = "true\texitSuccess\tcoreutils\n"
-	Expect.contains(programProblem(program), needle: "no start row")
-	Expect.contains(programProblem("{loader}{loader}{program}"), needle: "start has two rows")
+	let loader = "@start\topenCache\t-\tglibc\n"
+	let program = "true\t@start exitSuccess\t-\tcoreutils\n"
+	Expect.contains(programProblem("true\texitSuccess\t-\tcoreutils\n"), needle: "no @start row")
+	Expect.contains(programProblem(program), needle: "true takes @start, which no row above it names")
+	Expect.contains(programProblem("{loader}{loader}{program}"), needle: "@start has two rows")
 	Expect.contains(programProblem("{loader}{program}{program}"), needle: "true has two rows")
-	Expect.contains(programProblem("{loader}true\texitSuccess\t-\n"), needle: "true has no trace source")
+	Expect.contains(programProblem("{loader}true\texitSuccess\t-\t-\n"), needle: "true has no trace source")
+	Expect.contains(programProblem(loader), needle: "no programs")
 end 'programs need a single loader and one sourced row per name'
+
+test 'a script is the one literal that its constant of a support file holds, with one row of steps'
+	let loader = "@start\topenCache\t-\tglibc\n"
+	let leave = "perl\t@start exitSuccess\ttests/support/runtime/leaving.maxon leaveGroup\tperl\n"
+	Expect.contains(programProblem("{loader}{leave}{leave}"), needle: "perl has two rows")
+	Expect.contains(programProblem("{loader}{leave}perl\texitSuccess\t-\tperl\n"), needle: "perl has two rows")
+	Expect.contains(programProblem("{loader}perl\texitSuccess\t-\tperl\n{leave}"), needle: "perl has a row with no script")
+	Expect.contains(programProblem("{loader}perl\texitSuccess\ttests/support/runtime/leaving.maxon noScript\tperl\n"), needle: "declares no one string literal noScript")
+	Expect.contains(programProblem("{loader}perl\texitSuccess\ttests/support/runtime/leaving.maxon\tperl\n"), needle: "a file and a constant of it")
+	Expect.contains(programProblem("@start\topenCache\ttests/support/runtime/leaving.maxon leaveGroup\tglibc\n"), needle: "which runs no script")
+	let taken = try generatedPrograms("../../..", table: "{loader}{leave}") otherwise (error) 'refused'
+		panic("the small table is refused: {error.text()}")
+	end 'refused'
+	Expect.contains(taken.code, needle: "if name == \"perl\" and script == \"setpgrp(0, 0); exec @ARGV\" 'script0'")
+	Expect.contains(taken.code, needle: "let tracedPrograms = [\"perl\"] as Texts")
+end 'a script is the one literal that its constant of a support file holds, with one row of steps'

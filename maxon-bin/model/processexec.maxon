@@ -1,6 +1,9 @@
 // bprm_stack_limits counts the pointers and the terminating zeros. The model uses the default stack limit.
 let execArgumentBytes = initialStackBytes / 4
 
+// mostRewrites is how often the file of an execve may be taken for another, each script for its interpreter (exec_binprm).
+let mostRewrites = 5 as Count
+
 // ExecPart is how far an execve is that no longer fails, as another process sees it (begin_new_exec of fs/exec.c): the flag that says that the
 // process has only forked is gone before it has its new name and actions. The files that it closes are closed between the two up to v7.2, and
 // before the old memory is given up in v7.3 (System.execClosesFirst), so that there the end of a pipe tells nothing of the memory or the flag.
@@ -24,6 +27,43 @@ union ImageSteps
 	end 'isTraced'
 end 'ImageSteps'
 
+// ExecArguments are the strings that an execve copies for its image, and what is left of the room that they may take.
+type ExecArguments
+	var argv as Texts
+	var env as Texts
+	var room as Count
+
+	static function empty(room Count) returns ExecArguments
+		return ExecArguments{argv: Texts.create(0), env: Texts.create(0), room: room}
+	end 'empty'
+
+	// takesRoom takes a string, its zero with it, out of the room (bprm_hit_stack_limit).
+	function takesRoom(mutates self, text String) throws SyscallOutcome
+		let bytes = table.successor(text.byteLength())
+		if bytes > room then throw failure(linuxE2big)
+		room = ir.wrapSub(room, b: bytes)
+	end 'takesRoom'
+
+	// putsFirst takes the room of a string that becomes the first argument.
+	function putsFirst(mutates self, text String) throws SyscallOutcome
+		try self.takesRoom(text)
+		argv.insert(0, value: text.clone())
+	end 'putsFirst'
+
+	// interpretedBy is load_script's change of the arguments: the interpreter of a script, its argument and the name that the script was run
+	// by take the place of the first argument, whose room is free again.
+	function interpretedBy(mutates self, line ScriptLine, script String) throws SyscallOutcome
+		let first = try argv.remove(0) otherwise panic("model: an execve with no first argument")
+		room = ir.wrapAdd(room, b: table.successor(first.byteLength()))
+		try self.putsFirst(script)
+		match line.argument 'argument'
+			given(text) then try self.putsFirst(text)
+			noArgument then break
+		end 'argument'
+		try self.putsFirst(line.interpreter)
+	end 'interpretedBy'
+end 'ExecArguments'
+
 type ExecImage
 	var image as EntryIndex
 	var path as String
@@ -40,71 +80,166 @@ type ExecImage
 end 'ExecImage'
 
 extension Machine
-	function readVector(mutates self, address Count, mutates parts Texts, mutates room Count) throws SyscallOutcome
-		if address == 0 then return
-		var at = address
-		while true 'pointers'
-			let stringAt = try memory.loadWord(at, width: ir.RawWidth.width64) otherwise throw failure(linuxEfault)
-			if stringAt == 0 then return
-			if room <= bytesPerWord then throw failure(linuxE2big)
-			room = room - bytesPerWord
-			let most = smaller(room, b: linuxMaxArgStrlen)
+	// vectorAt is a pointer of a vector of strings.
+	function vectorAt(mutates self, vector Count, index Count) returns Count throws SyscallOutcome
+		return try memory.loadWord(ir.wrapAdd(vector, b: ir.wrapMul(index, b: bytesPerWord)), width: ir.RawWidth.width64) otherwise throw failure(linuxEfault)
+	end 'vectorAt'
+
+	// pointersIn is how many pointers a vector of strings has before its null (count of fs/exec.c).
+	function pointersIn(mutates self, vector Count) returns Count throws SyscallOutcome
+		if vector == 0 then return 0
+		var pointers = 0 as Count
+		while try self.vectorAt(vector, index: pointers) != 0 'pointers'
+			pointers = table.successor(pointers)
+		end 'pointers'
+		return pointers
+	end 'pointersIn'
+
+	// copiedVector are the strings of a vector of some pointers, which are copied from the last to the first (copy_strings).
+	function copiedVector(mutates self, vector Count, pointers Count, mutates arguments ExecArguments) returns Texts throws SyscallOutcome
+		var backwards = Texts.create(0)
+		var left = pointers
+		while left > 0 'strings'
+			left = table.predecessor(left)
+			let address = try self.vectorAt(vector, index: left)
 			var text as String
-			match consumes wordsAt(memory, address: stringAt, limit: most) 'text'
+			match consumes wordsAt(memory, address: address, limit: linuxMaxArgStrlen) 'text'
 				refused(outcome) then throw outcome
 				path(value) then text = value
 			end 'text'
-			if text.byteLength() >= most then throw failure(linuxE2big)
-			room = ir.wrapSub(room, b: table.successor(text.byteLength()))
-			parts.push(text)
-			at = ir.wrapAdd(at, b: bytesPerWord)
-		end 'pointers'
-	end 'readVector'
+			if text.byteLength() >= linuxMaxArgStrlen then throw failure(linuxE2big)
+			try arguments.takesRoom(text)
+			backwards.push(text)
+		end 'strings'
+		var strings = Texts.create(0)
+		while not backwards.isEmpty() 'turned'
+			strings.push(backwards.pop())
+		end 'turned'
+		return strings
+	end 'copiedVector'
 
+	// copiedArguments are what an execve of a path copies of its two vectors, in the order of do_execveat_common: both are counted, the room
+	// that their pointers take is held to the limit, the path takes its own, and then the environment's strings are copied, before those of
+	// the arguments. They can be in the waiting parent's stack, so every read is over before the old memory is given up.
+	function copiedArguments(mutates self, path String, args Words) returns ExecArguments throws SyscallOutcome
+		let argvAt = argumentAt(args, at: 1)
+		let envAt = argumentAt(args, at: 2)
+		let argc = try self.pointersIn(argvAt)
+		let envc = try self.pointersIn(envAt)
+		let pointerBytes = ir.wrapMul(ir.wrapAdd(larger(argc, b: 1), b: envc), b: bytesPerWord)
+		if execArgumentBytes <= pointerBytes then throw failure(linuxE2big)
+		var arguments = ExecArguments.empty(ir.wrapSub(execArgumentBytes, b: pointerBytes))
+		try arguments.takesRoom(path)
+		let env = try self.copiedVector(envAt, pointers: envc, arguments: arguments)
+		var argv = try self.copiedVector(argvAt, pointers: argc, arguments: arguments)
+		if argv.isEmpty() 'empty'
+			try arguments.takesRoom("")
+			argv.push("")
+		end 'empty'
+		arguments.env = env
+		arguments.argv = argv
+		return arguments
+	end 'copiedArguments'
+
+	// openedForExec is the file that an execve of a path opens (do_open_execat): a regular one that the program may execute, and that no
+	// open file may write (deny_write_access, which Linux 6.11 and 6.12 alone did without).
+	function openedForExec(mutates self, path String, args Words) returns EntryIndex throws SyscallOutcome
+		let cwd = ir.wrapSub(0, b: linuxAtCwdNegated)
+		var walk as Walk
+		match consumes self.walkFrom(cwd, path: path, call: SystemCall.execve, args: args) 'asked'
+			refused(outcome) then throw outcome
+			walk(given) then walk = given
+		end 'asked'
+		var image as EntryIndex
+		match consumes self.walkedTo(walk, follows: true) 'found'
+			refused(outcome) then throw outcome
+			entry(at) then image = at
+		end 'found'
+		let file = system.tree.nodeAt(image)
+		if file.body.typeBits() != linuxModeRegular or not file.allows(mayExecute) then throw failure(linuxEacces)
+		if self.isOpenToWrite(system.tree.entry(image).node) then throw failure(linuxEtxtbsy)
+		return image
+	end 'openedForExec'
+
+	// formatOfFile is what a file that an execve opened is to the handlers of binary formats. The programs of the system, the program of
+	// the run and the libraries are ELF files, whose bytes the model mostly has not.
+	function formatOfFile(mutates self, at EntryIndex) returns ImageFormat
+		if system.tree.nodeAt(at).forSystemPrograms then return ImageFormat.elf
+		let body = system.tree.nodeAt(at).body.clone()
+		return match consumes body 'body'
+			program or
+			systemProgram gives ImageFormat.elf
+			regular(contents) gives memory.formatOf(contents)
+			directory or
+			link or
+			image or
+			ownProcess or
+			fifo or
+			device or
+			fixed or
+			own or
+			descriptor gives panic("model: an execve of a file that is no regular one, or of one of /proc, which nothing may execute")
+		end 'body'
+	end 'formatOfFile'
+
+	// loadedBy is the file whose code an execve of an opened file runs: that file, or of a script its interpreter, or that one's, each of
+	// which adds to the arguments (exec_binprm).
+	function loadedBy(mutates self, opened EntryIndex, path String, mutates arguments ExecArguments, args Words) returns EntryIndex throws SyscallOutcome
+		var image = opened
+		var script = path.clone()
+		var rewrites = 0 as Count
+		while rewrites <= mostRewrites 'formats'
+			var line as ScriptLine
+			match consumes self.formatOfFile(image) 'format'
+				elf then return image
+				unknown then throw failure(linuxEnoexec)
+				script(found) then line = found
+			end 'format'
+			try arguments.interpretedBy(line, script: script)
+			// The kernel opens an empty name as the working directory, which no execve takes.
+			image = try self.openedForExec("." if line.interpreter == "" else line.interpreter.clone(), args: args)
+			script = line.interpreter.clone()
+			rewrites = table.successor(rewrites)
+		end 'formats'
+		throw failure(linuxEloop)
+	end 'loadedBy'
+
+	// execveCall refuses what Linux refuses before the execve is past its point of no return, in Linux's order, and only then what the model
+	// has no meaning for, so that a refusal leaves the process whole.
 	function execveCall(mutates self, args Words) returns SyscallOutcome
 		var path as String
 		match consumes pathAt(memory, address: argumentAt(args, at: 0)) 'name'
 			refused(outcome) then return outcome
 			path(name) then path = name
 		end 'name'
-		let cwd = ir.wrapSub(0, b: linuxAtCwdNegated)
-		var walk as Walk
-		match consumes self.walkFrom(cwd, path: path, call: SystemCall.execve, args: args) 'asked'
-			refused(outcome) then return outcome
-			walk(given) then walk = given
-		end 'asked'
-		var image as EntryIndex
-		match consumes self.walkedTo(walk, follows: true) 'found'
-			refused(outcome) then return outcome
-			entry(at) then image = at
-		end 'found'
-		let file = system.tree.nodeAt(image)
-		if file.body.typeBits() != linuxModeRegular or not file.allows(mayExecute) then return failure(linuxEacces)
+		let opened = try self.openedForExec(path, args: args) otherwise (unopened) 'unopened'
+			return unopened
+		end 'unopened'
+		var arguments = try self.copiedArguments(path, args: args) otherwise (uncopied) 'uncopied'
+			return uncopied
+		end 'uncopied'
+		let image = try self.loadedBy(opened, path: path, arguments: arguments, args: args) otherwise (unloaded) 'unloaded'
+			return unloaded
+		end 'unloaded'
 		var steps = ImageSteps.ownCode
 		let byLoader = system.tree.entry(image).node == system.tree.entry(system.tree.entryAt(systemLoaderPath)).node
 		if process.libc.isLoaded() then return gapOf(casewords.GapKind.processes, what: "execve of {path} by a foreign library's worker")
-		if system.tree.entry(image).node != system.tree.entry(process.image).node 'other'
-			if let trace = try file.body.traceSteps() 'traced'
-				steps = ImageSteps.traced(trace)
-			end 'traced'
-			if not steps.isTraced() and not byLoader then return gapOf(casewords.GapKind.processes, what: "execve of {path}")
-		end 'other'
+		let ofSystem = not byLoader and not system.tree.nodeAt(image).isProgramImage
+		if ofSystem and not system.tree.nodeAt(image).body.isTracedProgram() 'unmodelled'
+			let named = path.clone() if image == opened else "{system.tree.pathOf(image)}, the interpreter of the script {path}"
+			return gapOf(casewords.GapKind.processes, what: "execve of {named}")
+		end 'unmodelled'
 		if current != process.main or othersLive(thread, slots: system.threads, current: current) then return gapOf(casewords.GapKind.processes, what: "execve in a process with other threads")
-		// These vectors can be in the waiting parent's stack. Finish every read before mm_release.
-		var room = ir.wrapSub(execArgumentBytes, b: table.successor(path.byteLength()))
-		var argv = Texts.create(0)
-		var env = Texts.create(0)
-		try self.readVector(argumentAt(args, at: 1), parts: argv, room: room) otherwise (arguments) 'refused'
-			return arguments
-		end 'refused'
-		if argv.isEmpty() 'empty'
-			argv.push("")
-			room = ir.wrapSub(room, b: bytesPerWord + 1)
-		end 'empty'
-		try self.readVector(argumentAt(args, at: 2), parts: env, room: room) otherwise (environment) 'refused'
-			return environment
-		end 'refused'
-		var pending = ExecImage.make(image, path: path, args: argv, env: env)
+		if ofSystem 'traced'
+			let trace = try system.tree.nodeAt(image).body.tracedSteps(arguments.argv) otherwise return gapOf(casewords.GapKind.processes, what: "execve of {path} with arguments that the model has no run of it for: {arguments.argv.joined(separator: " ")}")
+			if trace.contains(ProgramStep.execArguments) 'script'
+				if let variable = try perlChangedBy(arguments.env) 'changed'
+					return gapOf(casewords.GapKind.processes, what: "execve of {path} with {variable} in its environment")
+				end 'changed'
+			end 'script'
+			steps = ImageSteps.traced(trace)
+		end 'traced'
+		var pending = ExecImage.make(image, path: path, args: arguments.argv.clone(), env: arguments.env.clone())
 		pending.steps = steps
 		pending.byLoader = byLoader
 		if byLoader 'loader'
@@ -142,6 +277,7 @@ extension Machine
 		process.image = image
 		system.tree.setsImage(process.id, entry: TreeEntry.at(image))
 		process.hasOwnRuntime = false
+		process.trace = Tracing.untraced
 		pending.part = ExecPart.memoryReleased
 		process.execPending = PendingExec.pending(pending)
 	end 'releaseForImage'

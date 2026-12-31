@@ -1,38 +1,48 @@
 let programTable = "maxon-bin/model/programs.tsv"
 
-let startRow = "start"
+// A row whose name starts with sequenceMark is a sequence of steps, not a program.
+let sequenceMark = "@"
 
-let traceShape = tsv.Shape.of(3)
+let loaderSequence = "@start"
+
+let traceShape = tsv.Shape.of(4)
 
 let traceColumn = 1 as Count
 
-let traceSource = 2 as Count
+let scriptColumn = 2 as Count
 
-// LoaderSteps is what the loader's row writes, once the table's walk has met it.
-union LoaderSteps
-	unread
-	read(body String)
+let traceSource = 3 as Count
 
-	function isRead() returns bool
-		return match self 'steps'
-			unread gives false
-			read(_) gives true
-		end 'steps'
-	end 'isRead'
+// Sequences are the steps of each row that a later row takes by the row's name.
+typealias Sequences = Map with (String, StringArray)
 
-	// body is for a caller that has read the loader's row.
-	function body() returns String
-		return match self 'steps'
-			unread gives panic("syscalls: no loader row is read")
-			read(body) gives body.clone()
-		end 'steps'
-	end 'body'
-end 'LoaderSteps'
+// scriptLiteral is the string literal, quotes and all, of the constant of a support file that a `script` cell names.
+function scriptLiteral(root String, cell String, here String) returns String throws SyscallsError
+	let words = cell.split(" ")
+	if words.count() != 2 then throw SyscallsError.refused("{here} names its script by a file and a constant of it")
+	let path = words.get(0).clone()
+	let constant = words.get(1).clone()
+	let text = try output.readText(root, path: path) otherwise (error) 'unread'
+		throw SyscallsError.file(error)
+	end 'unread'
+	var declared = StringArray.create(0)
+	for line in text.split("\n") 'lines'
+		let trimmed = line.trim().clone()
+		let rest = (try trimmed.cutPrefix(output.exportWord) otherwise trimmed).clone()
+		declared.push((try rest.cutPrefix("let {constant} = ") otherwise continue 'lines').clone())
+	end 'lines'
+	let literal = (try declared.get(0) otherwise "").clone()
+	if declared.count() != 1 or not literal.startsWith("\"") or not literal.endsWith("\"") then throw SyscallsError.refused("{here}: {path} declares no one string literal {constant}")
+	return literal
+end 'scriptLiteral'
 
-function generatedPrograms(table String) returns output.Output throws SyscallsError
+function generatedPrograms(root String, table String) returns output.Output throws SyscallsError
+	var sequences = Sequences.create()
 	var names = StringArray.create(0)
+	var scripted = StringArray.create(0)
+	var scripts = StringArray.create(0)
 	var entries = ""
-	var start = LoaderSteps.unread
+	var scriptEntries = ""
 	for row in tsv.rows(table) 'rows'
 		try row.shaped(traceShape) otherwise (error) 'shape'
 			throw SyscallsError.refused("{programTable}:{error.text()}")
@@ -44,21 +54,42 @@ function generatedPrograms(table String) returns output.Output throws SyscallsEr
 		var steps = StringArray.create(0)
 		for step in row.column(traceColumn).split(" ") 'steps'
 			if step == "" or step == tsv.noneCell then throw SyscallsError.refused("{here} needs a trace step")
+			if step.startsWith(sequenceMark) 'taken'
+				let taken = try sequences.get(step) otherwise throw SyscallsError.refused("{here} takes {step}, which no row above it names")
+				steps.append(taken.clone())
+				continue 'steps'
+			end 'taken'
 			steps.push("ProgramStep.{step}")
 		end 'steps'
 		let body = "[{steps.joined(separator: ", ")}] as ProgramSteps"
-		if name == startRow 'loader'
-			if start.isRead() then throw SyscallsError.refused("{here} has two rows")
-			start = LoaderSteps.read(body)
-		end 'loader' else 'program'
-			let quoted = output.literal(name)
+		let script = row.column(scriptColumn).trim().clone()
+		if name.startsWith(sequenceMark) 'sequence'
+			if script != tsv.noneCell then throw SyscallsError.refused("{here} is a sequence, which runs no script")
+			if sequences.contains(name) then throw SyscallsError.refused("{here} has two rows")
+			sequences.upsert(name.clone(), value: steps)
+			continue 'rows'
+		end 'sequence'
+		let quoted = output.literal(name)
+		if script == tsv.noneCell 'program'
 			if names.contains(quoted) then throw SyscallsError.refused("{here} has two rows")
 			names.push(quoted.clone())
 			entries = "{entries}\tif name == {quoted} then return {body}\n"
+			continue 'rows'
 		end 'program'
+		if names.contains(quoted) and not scripted.contains(quoted) then throw SyscallsError.refused("{here} has a row with no script")
+		let literal = try scriptLiteral(root, cell: script, here: here)
+		let key = "{quoted} {literal}"
+		if scripts.contains(key) then throw SyscallsError.refused("{here} has two rows")
+		let label = "script{scripts.count()}"
+		scripts.push(key.clone())
+		if not scripted.contains(quoted) 'first'
+			scripted.push(quoted.clone())
+			names.push(quoted.clone())
+		end 'first'
+		scriptEntries = "{scriptEntries}\tif name == {quoted} and script == {literal} '{label}'\n\t\treturn {body}\n\tend '{label}'\n"
 	end 'rows'
-	if not start.isRead() then throw SyscallsError.refused("{programTable}: no {startRow} row")
+	let loader = try sequences.get(loaderSequence) otherwise throw SyscallsError.refused("{programTable}: no {loaderSequence} row")
 	if names.isEmpty() then throw SyscallsError.refused("{programTable}: no programs")
-	let code = "// Code generated by tools/gen/syscalls from {programTable}; DO NOT EDIT.\n\nlet tracedPrograms = [{names.joined(separator: ", ")}] as Texts\n\nlet loaderSteps = {start.body()}\n\nfunction programSteps(name String) returns ProgramSteps throws Miss\n{entries}\tthrow Miss.notFound\nend 'programSteps'\n"
+	let code = "// Code generated by tools/gen/syscalls from {programTable}; DO NOT EDIT.\n\nlet tracedPrograms = [{names.joined(separator: ", ")}] as Texts\n\nlet loaderSteps = [{loader.joined(separator: ", ")}] as ProgramSteps\n\nfunction programSteps(name String) returns ProgramSteps throws Miss\n{entries}\tthrow Miss.notFound\nend 'programSteps'\n\nfunction scriptSteps(name String, script String) returns ProgramSteps throws Miss\n{scriptEntries}\tthrow Miss.notFound\nend 'scriptSteps'\n"
 	return output.Output.make("maxon-bin/model/programs_gen.maxon", code: code)
 end 'generatedPrograms'

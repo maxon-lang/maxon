@@ -30,6 +30,13 @@ typealias CCalls = Array with CCall
 enum CLibrary
 	libc = "libc.so.6"
 	libm = "libm.so.6"
+	libdl = "libdl.so.2"
+
+	// definesWith is the library whose names, with those of what it needs, are all that a look up in this one can find: libdl.so.2 of glibc 2.39 is a
+	// stub that needs libc.so.6 and defines only a placeholder for its symbol versions.
+	function definesWith() returns CLibrary
+		return CLibrary.libc if self == CLibrary.libdl else self
+	end 'definesWith'
 
 	// finds is whether a look up in the library finds the names of another: its own, and those of the library that it needs.
 	function finds(other CLibrary) returns bool
@@ -73,7 +80,7 @@ type LoaderFailure
 	end 'make'
 end 'LoaderFailure'
 
-// LibcState is what libc keeps for a process that the system's loader started: the room of the text that dlerror gives, the environment that __libc_start_main was given, and why the last call of the loader failed, until dlerror tells it.
+// LibcState is what libc keeps for a process that the system's loader started: the room of the text that dlerror gives, the environment that __libc_start_main was given, why the last call of the loader failed, until dlerror tells it, and what its threads and its end go by.
 type LibcState
 	var textAt as Count
 	var environment = 0 as Count
@@ -86,6 +93,12 @@ type LibcState
 	var stacks = Words.create(0)
 	// told is whether dlerror has given the text of the last failure, which the next call of the loader's frees.
 	var told = false
+	// registered has what on_exit was given and exit has not called, the oldest first.
+	var registered = ExitHandlers.create(0)
+	// registrationsOver is whether an exit has found nothing more to call.
+	var registrationsOver = false
+	// abortLocked is whether a thread is in abort and holds its lock.
+	var abortLocked = false
 
 	static function make(textAt Count) returns LibcState
 		return LibcState{textAt: textAt}
@@ -225,6 +238,8 @@ let raiseSent = 3 as Count
 let sleepWaits = 1 as Count
 
 let sleepOver = 2 as Count
+
+let pauseOver = 1 as Count
 
 let cForked = 1 as Count
 
@@ -380,7 +395,7 @@ extension Machine
 	// cLibcStartMain is __libc_start_main(main, argc, argv, init, fini, rtld_fini, stack_end): main(argc, argv, environ), and exit of what it gives.
 	function cLibcStartMain(mutates self, step Count)
 		if step == mainReturned 'returned'
-			self.cExits(thread.regs.word(handlerResult()))
+			self.cCallsExit(thread.regs.word(handlerResult()))
 			return
 		end 'returned'
 		if step == mainLeft 'left'
@@ -408,10 +423,6 @@ extension Machine
 		self.lowerSp(target.alignDown(thread.regs.sp(), alignment: callAlignment))
 		self.cBegins(main, returned: cStepAddress(CFunction.libcStartMain, step: mainReturned), left: cStepAddress(CFunction.libcStartMain, step: mainLeft))
 	end 'cLibcStartMain'
-
-	function cExit(mutates self)
-		self.cExits(self.cInt(0))
-	end 'cExit'
 
 	function cExits(mutates self, status Count)
 		_ = self.cSystem([status and intArgumentMask] as Words)
@@ -506,7 +517,7 @@ extension Machine
 		end 'functions'
 		var lacked = false
 		if let lacking = try cAbsentFrom(name) 'absent'
-			lacked = libraryNamed(lacking).finds(library)
+			lacked = libraryNamed(lacking).finds(library.definesWith())
 		end 'absent'
 		if not lacked 'other'
 			self.gap(casewords.GapKind.processes, what: "a look up of C's {name} in {library.rawValue}")
@@ -569,15 +580,20 @@ extension Machine
 		let sp = thread.regs.sp()
 		let new = ir.wrapSub(target.alignDown(sp, alignment: callAlignment), b: 2 * linuxSigactionBytes)
 		let old = ir.wrapAdd(new, b: linuxSigactionBytes)
-		self.storeWord(ir.wrapAdd(new, b: linuxSigactionHandlerOffset), value: self.cArgument(1))
-		self.storeWord(ir.wrapAdd(new, b: linuxSigactionFlagsOffset), value: linuxSaRestart or linuxSaRestorer)
-		self.storeWord(ir.wrapAdd(new, b: linuxSigactionRestorerOffset), value: cAddress(CFunction.restoreRt))
-		self.storeWord(ir.wrapAdd(new, b: linuxSigactionMaskOffset), value: pendingBit(signal))
+		self.storeCAction(new, handler: self.cArgument(1), flags: linuxSaRestart, mask: pendingBit(signal))
 		match self.cSystem([signal, new, old, linuxSignalMaskBytes] as Words) 'answer'
 			returned(answer) then self.signalSet(answer, old: old)
 			unreturned then return
 		end 'answer'
 	end 'cSignal'
+
+	// storeCAction writes the struct sigaction that glibc's __libc_sigaction gives the kernel, with C's restorer.
+	function storeCAction(mutates self, at Count, handler Count, flags Count, mask Count)
+		self.storeWord(ir.wrapAdd(at, b: linuxSigactionHandlerOffset), value: handler)
+		self.storeWord(ir.wrapAdd(at, b: linuxSigactionFlagsOffset), value: flags or linuxSaRestorer)
+		self.storeWord(ir.wrapAdd(at, b: linuxSigactionRestorerOffset), value: cAddress(CFunction.restoreRt))
+		self.storeWord(ir.wrapAdd(at, b: linuxSigactionMaskOffset), value: mask)
+	end 'storeCAction'
 
 	function signalSet(mutates self, answer Count, old Count)
 		if answer != 0 'refused'
@@ -757,6 +773,20 @@ extension Machine
 		end 'variables'
 	end 'cGetenv'
 
+	// cFtruncate is ftruncate(fd, length), whose length is a word.
+	function cFtruncate(mutates self)
+		self.cCallReturned([self.cInt(0), self.cArgument(1)] as Words)
+	end 'cFtruncate'
+
+	// cPause is pause(), which goes on only where a signal broke its call off.
+	function cPause(mutates self, step Count)
+		if step == pauseOver 'over'
+			self.cAnswers(thread.regs.word(syscallResult()))
+			return
+		end 'over'
+		self.callStep(self.cCalled(), bytes: cStepBytes)
+	end 'cPause'
+
 	function cClose(mutates self)
 		self.cCallReturned([self.cInt(0)] as Words)
 	end 'cClose'
@@ -880,7 +910,7 @@ extension Machine
 
 	function cDaemon(mutates self, step Count)
 		if step == cDaemonParent 'parent'
-			self.cExits(0)
+			self.cCallsUnderscoreExit(0)
 			return
 		end 'parent'
 		if step == cDaemonChild 'child'

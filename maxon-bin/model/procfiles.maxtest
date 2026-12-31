@@ -162,3 +162,43 @@ test 'a directory that nobody may enter is none to work in, and the one that a p
 	end 'paths'
 	Expect.equal(m.system.tree.shownPath(m.process.working), expected: "/maxon/run")
 end 'a directory that nobody may enter is none to work in, and the one that a process works in is held'
+
+// nextName is the name of the next record that a listing gives, with room for one, and "" at its end.
+function nextName(mutates m Machine, fd Count) returns String
+	let record = listedNames(m, fd: fd, bytes: 24).trim().clone()
+	return (try record.split(">").get(0) otherwise panic("a split of a record gave nothing")).clone()
+end 'nextName'
+
+test 'a directory that a run makes is listed in the order its names were made, whatever goes and comes meanwhile'
+	var m = newRig()
+	putTreePath(m, path: "/tmp/d")
+	try expectDone(m, number: linuxSysMkdirat, args: [currentDirectory, treePath, everyonesMode] as Words, expected: 0)
+	for name in ["b", "a", "c"] 'files'
+		_ = fileMade(m, path: "/tmp/d/{name}")
+	end 'files'
+	let fd = openedToRead(m, path: "/tmp/d")
+	Expect.equal(nextName(m, fd: fd), expected: ".")
+	Expect.equal(nextName(m, fd: fd), expected: "..")
+	Expect.equal(nextName(m, fd: fd), expected: "b")
+	try unnames(m, path: "/tmp/d/b")
+	_ = fileMade(m, path: "/tmp/d/0")
+	Expect.equal(nextName(m, fd: fd), expected: "a")
+	Expect.equal(nextName(m, fd: fd), expected: "c")
+	Expect.equal(nextName(m, fd: fd), expected: "0")
+	Expect.equal(nextName(m, fd: fd), expected: "")
+	_ = fileMade(m, path: "/tmp/d/late")
+	Expect.equal(nextName(m, fd: fd), expected: "", message: "the listing had come to its end")
+	for name in ["a", "c", "0", "late"] 'gone'
+		try unnames(m, path: "/tmp/d/{name}")
+	end 'gone'
+	try unnames(m, path: "/tmp/d", flags: linuxAtRemoveDirectory)
+	try expectErrno(m, number: linuxSysGetdents64, args: [fd, treeBuffer, listRoom] as Words, errno: linuxEnoent)
+end 'a directory that a run makes is listed in the order its names were made, whatever goes and comes meanwhile'
+
+test 'the listing of a directory that the system fills is a gap'
+	var m = newRig()
+	for path in ["/usr/bin", "/tmp/.."] 'paths'
+		let fd = openedToRead(m, path: path)
+		Expect.isTrue(metGap(m, number: linuxSysGetdents64, args: [fd, treeBuffer, listRoom] as Words).kind == casewords.GapKind.files, message: path)
+	end 'paths'
+end 'the listing of a directory that the system fills is a gap'

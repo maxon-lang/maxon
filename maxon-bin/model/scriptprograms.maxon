@@ -1,0 +1,152 @@
+// The scripts that tests have perl run. The calls that each run makes are rows of programs.tsv, and what a script does with its arguments is
+// here. A script is known by its text, and any other run of perl is a gap.
+
+// perl's arguments are its name, -e, the script, and then @ARGV.
+let perlScriptAt = 2 as Count
+
+let perlArgumentsAt = 3 as Count
+
+// The script that installs a filter shifts the number of prctl and the list of calls off @ARGV before it executes what is left.
+let filterScriptShifts = 2 as Count
+
+// The characters for which Perl's exec of a single argument goes by the shell, or splits it in words (Perl_do_exec3).
+let shellCharacters = " \t\n$&*()\{\}[]'\";\\|?<>~`="
+
+// TraceExec is what a script's exec is given: where the vector of its arguments and that of its environment lie, which are in the
+// image's own, and the filter that the script installs first, empty where it installs none.
+union TraceExec
+	noExec
+	exec(arguments Count, environment Count, filter Words)
+
+	function filter() returns Words
+		return match self 'exec'
+			exec(_, _, filter) gives filter.clone()
+			noExec gives panic("model: a filter of a program that executes none")
+		end 'exec'
+	end 'filter'
+end 'TraceExec'
+
+// ScriptRefusal is why the model has no run of a script with its arguments.
+union ScriptRefusal implements Error
+	refused(reason String)
+
+	function reason() returns String
+		return match self 'refusal'
+			refused(reason) gives reason.clone()
+		end 'refusal'
+	end 'reason'
+end 'ScriptRefusal'
+
+extension NodeBody
+	// systemName is the name of the program of the system that a file is, and throws for a file that is none.
+	function systemName() returns String throws Miss
+		return match self 'body'
+			systemProgram(name) gives name.clone()
+			directory or
+			link or
+			image or
+			ownProcess or
+			fifo or
+			device or
+			program or
+			regular or
+			fixed or
+			own or
+			descriptor throws Miss.notFound
+		end 'body'
+	end 'systemName'
+
+	function isTracedProgram() returns bool
+		let name = try self.systemName() otherwise return false
+		return tracedPrograms.contains(name)
+	end 'isTracedProgram'
+
+	// tracedSteps are the calls of a system program that is run with args, which throws where the model has no run of it with them.
+	function tracedSteps(args Texts) returns ProgramSteps throws Miss
+		let name = try self.systemName()
+		if let steps = try programSteps(name) 'plain'
+			return steps
+		end 'plain'
+		if args.count() <= perlScriptAt or table.itemAt(args, at: 1) != "-e" then throw Miss.notFound
+		return try scriptSteps(name, script: table.itemAt(args, at: perlScriptAt))
+	end 'tracedSteps'
+end 'NodeBody'
+
+// perlChangedBy is the first thing of env by which perl does other than the model has it do: a variable of perl's own, a locale that it
+// may find missing and warn of, or a name given twice, of which perl keeps one variable.
+function perlChangedBy(env Texts) returns String throws Miss
+	var names = Texts.create(0)
+	for variable in env 'variables'
+		if variable.startsWith("PERL") then return variable.clone()
+		let isLocale = variable.startsWith("LANG=") or variable.startsWith("LC_")
+		if isLocale and not (variable.endsWith("=C") or variable.endsWith("=POSIX") or variable.endsWith("=")) then return variable.clone()
+		let parts = variable.split("=")
+		let name = table.itemAt(parts, at: 0)
+		// perl leaves an entry with no name or no `=` as it is, however often it is there.
+		if parts.count() == 1 or name.isEmpty() then continue 'variables'
+		if names.contains(name) then return "{name} twice"
+		names.push(name.clone())
+	end 'variables'
+	throw Miss.notFound
+end 'perlChangedBy'
+
+// refusingFilter is the BPF program that the script packs from a list of call numbers: it loads the number of a call, answers EPERM to
+// a number of the list and allows the rest.
+function refusingFilter(list String) returns Words throws Miss
+	var fields = list.split(",")
+	// Perl's split drops the empty fields at the end.
+	while not fields.isEmpty() and table.itemAt(fields, at: table.predecessor(fields.count())).isEmpty() 'trailing'
+		_ = fields.pop()
+	end 'trailing'
+	var calls = Words.create(0)
+	for field in fields 'fields'
+		calls.push(try Count.fromString(field) otherwise throw Miss.notFound)
+	end 'fields'
+	var filter = [filterInstruction(FilterOp.loadWord, constant: 0)] as Words
+	for (at, call) in calls.enumerated() 'calls'
+		let past = ir.wrapSub(calls.count(), b: at as Count) and (byteMask as Count)
+		filter.push(filterInstruction(FilterOp.equal, constant: call and intArgumentMask, yes: past))
+	end 'calls'
+	filter.push(filterInstruction(FilterOp.answer, constant: linuxSeccompAllow))
+	filter.push(filterInstruction(FilterOp.answer, constant: linuxSeccompErrno or linuxEperm))
+	if filter.count() > filterLimit then throw Miss.notFound
+	return filter
+end 'refusingFilter'
+
+// perlExec is what a script executes, of the arguments of a run of perl whose stack starts at sp.
+function perlExec(args Texts, filters bool, sp Count) returns TraceExec throws ScriptRefusal
+	let first = perlArgumentsAt + (filterScriptShifts if filters else 0)
+	if args.count() > perlArgumentsAt 'switch'
+		let following = table.itemAt(args, at: perlArgumentsAt)
+		if following.startsWith("-") then throw ScriptRefusal.refused("perl's switch {following} after its script")
+	end 'switch'
+	if args.count() <= first then throw ScriptRefusal.refused("perl's exec of no program")
+	var filter = Words.create(0)
+	if filters 'filters'
+		let number = table.itemAt(args, at: perlArgumentsAt)
+		if number != "{linuxSysPrctl}" then throw ScriptRefusal.refused("perl's syscall {number}")
+		let list = table.itemAt(args, at: table.successor(perlArgumentsAt))
+		filter = try refusingFilter(list) otherwise throw ScriptRefusal.refused("perl's filter of the calls {list}")
+	end 'filters'
+	let command = table.itemAt(args, at: first)
+	if args.count() == table.successor(first) and hasShellCharacter(command) then throw ScriptRefusal.refused("perl's shell for {command}")
+	if not command.contains("/") then throw ScriptRefusal.refused("perl's search of PATH for {command}")
+	// The stack has the count of the arguments, their vector with its null, and the vector of the environment.
+	let vector = wordsPast(sp, words: 1)
+	return TraceExec.exec(wordsPast(vector, words: first), environment: wordsPast(vector, words: table.successor(args.count())), filter: filter)
+end 'perlExec'
+
+function hasShellCharacter(command String) returns bool
+	for byte in command.toByteArray() 'bytes'
+		if shellCharacters.toByteArray().contains(byte) then return true
+	end 'bytes'
+	return false
+end 'hasShellCharacter'
+
+// traceExecve is the execve of the first argument that is left, with those left and the program's environment.
+function traceExecve(mutates memory Memory, exec TraceExec) returns Words
+	return match exec 'exec'
+		exec(arguments, environment, _) gives [try memory.loadWord(arguments, width: ir.RawWidth.width64) otherwise panic("model: a program's argument outside its stack"), arguments, environment] as Words
+		noExec gives panic("model: an execve of a program that executes none")
+	end 'exec'
+end 'traceExecve'

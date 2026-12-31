@@ -2,6 +2,7 @@
 // colon of a line are the rows that it holds: what the worker calls by itself is held by the start and the end of one.
 // with: foreigners
 // with: runtime/foreigners
+// with: runtime/looks
 // with: runtime/members
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 //> __libc_start_main, dlopen, dlsym, abs: a worker starts, and the absolute value of -7 is 7
@@ -27,8 +28,14 @@
 //> usleep: of a microsecond: 0
 //> pthread_exit: exited 0
 //> __nptl_deallocate_tsd: exited(5)
+//> ftruncate: of the section to its own length: 0, shorter: -1, errno 1, longer: -1, errno 1, to a negative one: -1, errno 22, of no descriptor: -1, errno 9, of no descriptor to a negative one: -1, errno 22, and of the standard input: -1, errno 22
+//> pause: until a signal that the worker's handler takes: -1, errno 4
+//> abort: crashed 6, with SIGABRT ignored: crashed 6, with a handler that returns: crashed 6, with one that exits: exited 6, and with SIGABRT blocked: crashed 6
+//> on_exit: registered: 0 and 0, and exit runs the last first, each with its status and its argument: exited 10, and the first alone: crashed 10, and one that calls exit has the rest run: crashed 10
+//> libdl.so.2: its handle finds what libc has: true, and not a name that is nowhere: null, and the text names it: true
 //> no_such_function: not found, and the text names it: true
 //> a_name_that_covers_the_bindings_of_the_call_before: not found, and the text names it: true
+//> noSuchFunction: not found, and the text names it: true
 //> libnothere.so, dlerror: not found, and the text names it: true
 //> libmx-no-such-library.so: not found, and the text names it: true
 
@@ -66,6 +73,7 @@ foreign type C has library "libc.so.6"
 	foreign function dlsym(library Address, name String) returns Address
 	foreign function thrd_create(thread Address, code Address, argument Address) returns CInt
 	foreign function thrd_join(thread Address, result Address) returns CInt
+	foreign function dlerror() returns ForeignMaybeNull with String
 end 'C'
 
 foreign type Maths has library "libm.so.6"
@@ -106,7 +114,35 @@ let freeNumber = 90 as Count
 
 let closedNumber = 91 as Count
 
+let abortSignal = 6 as Count
+
+// The bit of SIGABRT in a set of signals.
+let abortSignalBit = 32 as Count
+
+let userSignal = 10 as Count
+
+// The index of dlsym, by which the address of a function of C's is found, and that of an abort whose stub blocks SIGABRT first.
+let symbolIndex = 1 as Count
+
+let blockedIndex = 2 as Count
+
+// -1 as a word.
+let lessOne = 0xFFFFFFFFFFFFFFFF as Count
+
+// Where the table of the image's stubs has that of C's dlerror.
+let dlerrorStubAt = workerImportDlerror * wordBytes
+
+let pauseNanos = 8000000000 as Count
+
+// callOfPause is the system call that C's pause waits in: arm64, which has no pause(), waits by ppoll.
+#if arch(arm64)
+	let callOfPause = linuxSysPpoll
+#else
+	let callOfPause = 34 as Count
+#endif
+
 function main() returns ExitCode
+	leaveNoCore()
 	var c = try C.open() otherwise (e) 'failed'
 		panic("{openText(e)}")
 	end 'failed'
@@ -137,7 +173,18 @@ function main() returns ExitCode
 	end 'ended'
 	print("__nptl_deallocate_tsd: {how}\n")
 	keyed.close()
-	for name in ["no_such_function", "a_name_that_covers_the_bindings_of_the_call_before"] as ListOfTexts 'absent'
+	truncations(worker)
+	print("pause: until a signal that the worker's handler takes: {pausedUntilSignalled(worker)}\n")
+	aborts()
+	exitHandlers()
+	var searched = try C.open() otherwise (e) 'failed'
+		panic("{openText(e)}")
+	end 'failed'
+	try libraryOfDl(searched) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	searched.close()
+	for name in ["no_such_function", "a_name_that_covers_the_bindings_of_the_call_before", "noSuchFunction"] as ListOfTexts 'absent'
 		print("{name}: {missing(worker, status: lookUpNamed(worker, index: absIndex, name: name, stub: stubOf(0)), name: name)}\n")
 	end 'absent'
 	print("libnothere.so, dlerror: {missing(worker, status: foreignLoad(worker, library: "libnothere.so"), name: "libnothere.so")}\n")
@@ -280,6 +327,122 @@ function forks(worker Count)
 	let ended = resultOf(worker, name: "wait", words: 1) and lowHalfMask
 	print("fork, wait: C waits for the process that it forked: {child != 0 and ended == child}, and there is no other: {answer(worker, name: "wait", words: 1)}\n")
 end 'forks'
+
+// truncations cuts the section, which is sealed against a change of its length, by its descriptor, which the worker has under the program's number.
+function truncations(worker Count)
+	let section = wordAt(worker, offset: foreignSection)
+	let same = answer(worker, name: "ftruncate", words: 2, first: section, second: foreignSectionBytes)
+	let shorter = answer(worker, name: "ftruncate", words: 2, first: section, second: 0)
+	let longer = answer(worker, name: "ftruncate", words: 2, first: section, second: __Raw.wrappingAdd(foreignSectionBytes, right: 1))
+	let negative = answer(worker, name: "ftruncate", words: 2, first: section, second: lessOne)
+	let closed = answer(worker, name: "ftruncate", words: 2, first: noFd, second: 0)
+	let both = answer(worker, name: "ftruncate", words: 2, first: noFd, second: lessOne)
+	print("ftruncate: of the section to its own length: {same}, shorter: {shorter}, longer: {longer}, to a negative one: {negative}, of no descriptor: {closed}, of no descriptor to a negative one: {both}, and of the standard input: {answer(worker, name: "ftruncate", words: 2)}\n")
+end 'truncations'
+
+// pausedUntilSignalled has C pause, while a green thread sends the worker a signal that its handler takes once the pause sleeps.
+function pausedUntilSignalled(worker Count) returns String
+	let sender = greenSpawn(__Raw.codeAddress("signalsThePause"))
+	greenSetArgument(sender, index: 0, value: workerPid(worker))
+	greenReady(sender)
+	let told = answer(worker, name: "pause", words: 0)
+	_ = greenAwait(sender)
+	return told
+end 'pausedUntilSignalled'
+
+function signalsThePause(g Count) returns Count
+	let pid = greenArgument(g, index: 0)
+	if not lookUntil(UnsignalledState.sleepsInCallNumbered(pid, number: callOfPause), withinNanos: pauseNanos) then panic("the worker never slept in its pause")
+	if failed(signalProcess(pid, signal: handled)) then panic("the worker took no signal")
+	return 0
+end 'signalsThePause'
+
+function aborts()
+	let plain = abortEnding(clibrary())
+	let ignoring = abortEnding(withSignal(abortSignal, handler: ignored))
+	let returning = withDlsym()
+	handles(returning, signal: abortSignal, by: "abs")
+	let returned = abortEnding(returning)
+	let exiting = withDlsym()
+	handles(exiting, signal: abortSignal, by: "exit")
+	let exited = abortEnding(exiting)
+	let blocked = clibrary()
+	done(blocked, status: lookUpNamed(blocked, index: blockedIndex, name: "abort", stub: __Raw.codeAddress("abortsBlocked")), step: "the look up of abort")
+	let unblocked = endingName(blocked, status: callOfWords(blocked, index: blockedIndex, words: 0))
+	foreignClose(blocked)
+	print("abort: {plain}, with SIGABRT ignored: {ignoring}, with a handler that returns: {returned}, with one that exits: {exited}, and with SIGABRT blocked: {unblocked}\n")
+end 'aborts'
+
+// abortsBlocked is a stub for abort, which blocks SIGABRT in the worker before the call.
+function abortsBlocked(record Count) returns Count
+	__Raw.standsForC()
+	let mask = __Raw.frameBuffer(linuxSignalMaskBytes)
+	__Raw.storeWord(mask, offset: 0, value: abortSignalBit)
+	if failed(__Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigBlock, arg2: mask, arg3: 0, arg4: linuxSignalMaskBytes)) then __Raw.exitProcess(1)
+	// The stub of the image's that calls a function of no words.
+	let stubs = __Raw.foreignRoleStubsAddress()
+	return __Raw.callCode1(__Raw.wrappingSub(stubs, right: __Raw.loadWord(stubs, offset: dlerrorStubAt)), arg1: record)
+end 'abortsBlocked'
+
+// abortEnding calls abort in a worker, and says how it ended.
+function abortEnding(worker Count) returns String
+	let ending = endingName(worker, status: calledOf(worker, name: "abort", words: 0))
+	foreignClose(worker)
+	return ending
+end 'abortEnding'
+
+function withSignal(signal Count, handler Count) returns Count
+	let worker = clibrary()
+	_ = resultOf(worker, name: "signal", words: 2, first: signal, second: handler)
+	return worker
+end 'withSignal'
+
+function withDlsym() returns Count
+	let worker = clibrary()
+	known(worker, index: symbolIndex, name: "dlsym", words: 2)
+	return worker
+end 'withDlsym'
+
+// addressIn is the address of a function of C's in a worker that has dlsym, by the handle 0, RTLD_DEFAULT.
+function addressIn(worker Count, name String) returns Count
+	return wordAfter(worker, index: symbolIndex, leads: true, word: 0, text: name)
+end 'addressIn'
+
+function handles(worker Count, signal Count, by String)
+	_ = resultOf(worker, name: "signal", words: 2, first: signal, second: addressIn(worker, name: by))
+end 'handles'
+
+// exitHandlers has exit run raise, which ends the worker by the signal of the status, after signal, which has that signal ignored where the
+// argument that it gets says so.
+function exitHandlers()
+	let both = withDlsym()
+	let first = resultOf(both, name: "on_exit", words: 2, first: addressIn(both, name: "raise")) and lowHalfMask
+	let second = resultOf(both, name: "on_exit", words: 2, first: addressIn(both, name: "signal"), second: ignored) and lowHalfMask
+	let run = endingName(both, status: calledOf(both, name: "exit", words: 1, first: userSignal))
+	foreignClose(both)
+	let alone = withDlsym()
+	_ = resultOf(alone, name: "on_exit", words: 2, first: addressIn(alone, name: "raise"))
+	let raised = endingName(alone, status: calledOf(alone, name: "exit", words: 1, first: userSignal))
+	foreignClose(alone)
+	let again = withDlsym()
+	_ = resultOf(again, name: "on_exit", words: 2, first: addressIn(again, name: "raise"))
+	_ = resultOf(again, name: "on_exit", words: 2, first: addressIn(again, name: "exit"))
+	let rest = endingName(again, status: calledOf(again, name: "exit", words: 1, first: userSignal))
+	foreignClose(again)
+	print("on_exit: registered: {first} and {second}, and exit runs the last first, each with its status and its argument: {run}, and the first alone: {raised}, and one that calls exit has the rest run: {rest}\n")
+end 'exitHandlers'
+
+// libraryOfDl looks names up by the handle of libdl.so.2.
+function libraryOfDl(mutates c C) throws ForeignError
+	let library = try c.dlopen("libdl.so.2", how: bindsAtOnce)
+	let found = try c.dlsym(library, name: "abs") == try c.dlsym(0, name: "abs")
+	let lacked = try c.dlsym(library, name: "a_name_that_covers_the_bindings_of_the_call_before")
+	let text = match try c.dlerror() 'text'
+		value(given) gives given.clone()
+		null gives ""
+	end 'text'
+	print("libdl.so.2: its handle finds what libc has: {found}, and not a name that is nowhere: {nullOr(lacked)}, and the text names it: {says(text, part: "libdl.so.2: undefined symbol: a_name_that_covers_the_bindings_of_the_call_before")}\n")
+end 'libraryOfDl'
 
 function ended(name String, words Count, first Count)
 	let worker = clibrary()

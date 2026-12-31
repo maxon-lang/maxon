@@ -54,7 +54,8 @@ end 'TreeEntry'
 
 // OpenFile is an open file: its object, its access mode, its status flags, those of them that it was opened with and that nothing
 // changes (kept), how many descriptors, mappings and calls that wait refer to it, its entry in the tree, which only a file with an inode of
-// its own has, and its position, which only a file that has places moves; and, of a FIFO, how many openings for writing there had been where
+// its own has, and its position, which only a file that has places moves; whether it holds write access to its file, so that no execve takes
+// that meanwhile (FMODE_WRITER); and, of a FIFO, how many openings for writing there had been where
 // it was opened for reading with no writer there, till the next of which it does not hang up (Pipe), 0 of any other file, and whether its open
 // is over, which it is not while it waits for the other end.
 type OpenFile
@@ -66,10 +67,11 @@ type OpenFile
 	var position as Count
 	var references as Count
 	var writersBefore as Count
+	var holdsWrite as bool
 	var begun as bool
 
 	static function make(object ObjectIndex, access Count, flags Count) returns OpenFile
-		return OpenFile{object: object, access: access, flags: flags and settableFlags, kept: 0, entry: TreeEntry.outsideTree, position: 0, references: 1, writersBefore: 0, begun: true}
+		return OpenFile{object: object, access: access, flags: flags and settableFlags, kept: 0, entry: TreeEntry.outsideTree, position: 0, references: 1, writersBefore: 0, holdsWrite: access != linuxAccessReadOnly, begun: true}
 	end 'make'
 
 	function allows(direction Direction) returns bool
@@ -632,6 +634,14 @@ type OpenFiles
 		if slot >= files.count() then panic("model: the open file {at}, which the run has not made")
 		files.get(slot).flags = flags and settableFlags
 	end 'setFlags'
+
+	// leavesWriteAccess is of an open file that may write and took no write access for it, as the one that memfd_create makes, which no
+	// open did (alloc_file_pseudo).
+	function leavesWriteAccess(mutates self, at OpenFileIndex)
+		let slot = at as ElementIndex
+		if slot >= files.count() then panic("model: the open file {at}, which the run has not made")
+		files.get(slot).holdsWrite = false
+	end 'leavesWriteAccess'
 
 	// keeps gives an open file what stands in it from its opening on: the flags that nothing changes, its entry in the tree, and writersBefore.
 	function keeps(mutates self, at OpenFileIndex, flags Count, entry TreeEntry, writersBefore Count)
