@@ -1,5 +1,6 @@
 // The tokens of a line of the shell. The lexer refuses what no line of the model's shell has: an expansion, a redirection or
-// an operator that it does not know, a comment, a pattern of file names and a tilde.
+// an operator that it does not know, a comment, a pattern of file names and a tilde. Its tokens end at the first such, which the
+// parser refuses as it comes to it, after what it refuses of the tokens before.
 
 typealias ShellFd = int(0 to 9)
 
@@ -22,17 +23,19 @@ union ShellToken
 	word(word ShellWord)
 	operator(operator ShellOperator)
 	redirection(operator ShellRedirectOperator, fd ShellFd, written String)
+	refused(refusal ShellRefusal)
 	ends
 
-	// written is the token as a refusal names it, and the end of the line is named by what was left open before it.
-	function written(opener String) returns String
+	// refusal is of the token where the parser has no place for it, and the end of the line is named by what was left open before it.
+	function refusal(opener String) returns ShellRefusal
 		return match self 'token'
-			word(word) gives word.source.clone()
-			operator(operator) gives operator.rawValue
-			redirection(_, _, written) gives written.clone()
-			ends gives opener.clone()
+			word(word) gives ShellRefusal.unknownWord(word.source.clone())
+			operator(operator) gives ShellRefusal.unknownWord(operator.rawValue)
+			redirection(_, _, written) gives ShellRefusal.unknownWord(written.clone())
+			refused(refusal) gives refusal.clone()
+			ends gives ShellRefusal.unknownWord(opener.clone())
 		end 'token'
-	end 'written'
+	end 'refusal'
 end 'ShellToken'
 
 typealias ShellTokens = Array with ShellToken
@@ -49,38 +52,44 @@ let quotedEscapes = "$`\"\\"
 // The special parameters that the model has no value of.
 let unknownParameters = "@*#-"
 
-// ShellLexer reads a line. rows are the rows of the line, from 1, that its tokens end in, and expanded takes the name of each variable
-// that a word expands.
+// ShellLexer reads a line. rows are the rows of the line, from 1, that its tokens end in.
 type ShellLexer
 	var line as ByteArray
 	var at as Count
 	var tokens as ShellTokens
 	var rows as Counts
-	var expanded as Texts
 
 	static function make(text String) returns ShellLexer
-		return ShellLexer{line: text.toByteArray(), at: 0, tokens: ShellTokens.create(0), rows: Counts.create(0), expanded: Texts.create(0)}
+		return ShellLexer{line: text.toByteArray(), at: 0, tokens: ShellTokens.create(0), rows: Counts.create(0)}
 	end 'make'
 
-	function lex(mutates self) throws ShellRefusal
+	function lex(mutates self)
 		while self.reaches() 'tokens'
 			self.countsRows()
-			let byte = self.current()
-			if byte == ' ' or byte == '\t' 'blank'
-				at = table.successor(at)
-				continue 'tokens'
-			end 'blank'
-			if byte == '#' then throw ShellRefusal.unknownWord("#")
-			if isOneOf(byte, set: wordEnds) 'operator'
-				try self.lexOperator()
-				continue 'tokens'
-			end 'operator'
-			try self.lexWord()
+			try self.lexToken() otherwise (refusal) 'refused'
+				tokens.push(ShellToken.refused(refusal))
+				self.countsRows()
+				return
+			end 'refused'
 		end 'tokens'
 		self.countsRows()
 		tokens.push(ShellToken.ends)
 		self.countsRows()
 	end 'lex'
+
+	function lexToken(mutates self) throws ShellRefusal
+		let byte = self.current()
+		if byte == ' ' or byte == '\t' 'blank'
+			at = table.successor(at)
+			return
+		end 'blank'
+		if byte == '#' then throw ShellRefusal.unknownWord("#")
+		if isOneOf(byte, set: wordEnds) 'operator'
+			try self.lexOperator()
+			return
+		end 'operator'
+		try self.lexWord()
+	end 'lexToken'
 
 	// countsRows gives the token that was read last, where one was, its row.
 	function countsRows(mutates self)
@@ -280,9 +289,7 @@ type ShellLexer
 				source.push(next)
 				name.push(next)
 			end 'name'
-			let named = String.from(name)
-			expanded.push(named.clone())
-			parameter = ShellParameter.variable(named)
+			parameter = ShellParameter.variable(String.from(name))
 		end 'variable' else 'literal'
 			pending.push('$')
 			return

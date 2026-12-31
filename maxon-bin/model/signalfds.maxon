@@ -127,15 +127,35 @@ extension Machine
 		self.waitersMoved()
 	end 'signalQueued'
 
+	// masks gives the running thread its mask of signals. Each change of one goes through it: a thread that blocks a signal holds it from no
+	// reader any more.
+	function masks(mutates self, mask Count)
+		self.releasesToReaders(thread.heldFromReaders() and mask)
+		thread.sigmask = mask
+	end 'masks'
+
+	// releasesToReaders marks the signalfds where the running thread holds some signals from their readers no longer. It moves no waiter, since a call
+	// that is made again for a waiter may be what releases them: the run does so before its next step (movesReleased).
+	function releasesToReaders(mutates self, released Count)
+		if released == 0 then return
+		system.files.signalfdsWoke()
+		system.signalsReleased = true
+	end 'releasesToReaders'
+
+	function movesReleased(mutates self)
+		if not system.signalsReleased then return
+		self.waitersMoved()
+		self.dueMoved()
+	end 'movesReleased'
+
 	// processSignals are the signals of the process that the running thread may take whatever its mask, among them those that were given to
-	// a thread that has not taken them. A thread that waits does not get one that the search says the other takes first (ModelThread.keeps),
-	// for as long as that one may.
+	// a thread that has not taken them. A thread that waits does not get one that another is to take first (ModelThread.heldFromReaders).
 	function processSignals() returns Count
 		var signals = process.sharedPending
 		for index in liveInProcess(thread, slots: system.threads, current: current) 'threads'
 			let t = threadAt(thread, slots: system.threads, current: current, index: index)
-			let kept = t.keeps and not t.sigmask if thread.waits() and index != current else 0
-			signals = signals or (t.forProcess and not kept)
+			let held = t.heldFromReaders() if thread.waits() and index != current else 0
+			signals = signals or (t.forProcess and not held)
 		end 'threads'
 		return signals
 	end 'processSignals'

@@ -345,9 +345,10 @@ function shellPrintf(arguments ShellArguments) returns ShellCommand throws Shell
 end 'shellPrintf'
 
 function shellRead(arguments ShellArguments) returns ShellCommand throws ShellRefusal
-	if arguments.count() != 1 then throw miscounted(ShellBuiltin.read, arguments: arguments, most: 1)
+	if arguments.isEmpty() then throw miscounted(ShellBuiltin.read, arguments: arguments, most: 1)
 	let name = try requiredText(arguments, at: 0)
 	if not isShellName(name) or shellsOwnVariables.contains(name) or name.startsWith(localeVariablePrefix) then throw ShellRefusal.unknownWord(name)
+	if arguments.count() > 1 then throw miscounted(ShellBuiltin.read, arguments: arguments, most: 1)
 	return ShellCommand.reads(name)
 end 'shellRead'
 
@@ -359,15 +360,29 @@ function isShellName(name String) returns bool
 	return not bytes.isEmpty()
 end 'isShellName'
 
+// ShellLastNumber is the number that the last argument of a builtin is, or that an expansion has yet to make.
+union ShellLastNumber
+	later
+	number(value Count)
+end 'ShellLastNumber'
+
+// lastNumber is the argument at a place, which the builtin has, takes for a number and takes none after. What is wrong with the number
+// is said before what is wrong with those after it, which stand later in the line.
+function lastNumber(builtin ShellBuiltin, arguments ShellArguments, at Count) returns ShellLastNumber throws ShellRefusal
+	var number = 0 as Count
+	if isKnownAt(arguments, at: at) then number = try shellNumber(writtenAt(arguments, at: at), most: mostShellNumber)
+	if arguments.count() > table.successor(at) then throw miscounted(builtin, arguments: arguments, most: table.successor(at))
+	return ShellLastNumber.number(number) if isKnownAt(arguments, at: at) else ShellLastNumber.later
+end 'lastNumber'
+
 // shellWaitOrExit is what `wait` or `exit` does, each of which takes a number or nothing.
 function shellWaitOrExit(builtin ShellBuiltin, arguments ShellArguments) returns ShellCommand throws ShellRefusal
-	if arguments.count() > 1 then throw miscounted(builtin, arguments: arguments, most: 1)
 	let waits = builtin == ShellBuiltin.wait
 	if arguments.isEmpty() then return ShellCommand.waitsForJobs if waits else ShellCommand.exitsAsLast
-	if not isKnownAt(arguments, at: 0) then return ShellCommand.unexpanded
-	let number = try shellNumber(writtenAt(arguments, at: 0), most: mostShellNumber)
-	if waits then return ShellCommand.waitsFor(number)
-	return ShellCommand.exits((number mod statusValues) as ShellStatus)
+	return match try lastNumber(builtin, arguments: arguments, at: 0) 'number'
+		later gives ShellCommand.unexpanded
+		number(value) gives ShellCommand.waitsFor(value) if waits else ShellCommand.exits((value mod statusValues) as ShellStatus)
+	end 'number'
 end 'shellWaitOrExit'
 
 // shellSignalNamed is the signal that dash has a name for.
@@ -382,9 +397,11 @@ function shellKill(arguments ShellArguments) returns ShellCommand throws ShellRe
 	if not option.startsWith("-") then throw ShellRefusal.unknownWord(option)
 	let named = option.sliceBytes(1, endPos: option.byteLength()).clone()
 	let signal = try killSignal(named) otherwise throw ShellRefusal.unknownWord(option)
-	if arguments.count() != 2 then throw miscounted(ShellBuiltin.kill, arguments: arguments, most: 2)
-	if not isKnownAt(arguments, at: 1) then return ShellCommand.unexpanded
-	return ShellCommand.kills(signal, pid: try shellNumber(writtenAt(arguments, at: 1), most: mostShellNumber))
+	if arguments.count() < 2 then throw miscounted(ShellBuiltin.kill, arguments: arguments, most: 2)
+	return match try lastNumber(ShellBuiltin.kill, arguments: arguments, at: 1) 'pid'
+		later gives ShellCommand.unexpanded
+		number(pid) gives ShellCommand.kills(signal, pid: pid)
+	end 'pid'
 end 'shellKill'
 
 // killSignal is the signal of `kill -SIG`, a number or a name.
@@ -402,36 +419,52 @@ function shellUlimit(arguments ShellArguments) returns ShellCommand throws Shell
 		if given != option then throw ShellRefusal.unknownWord(given)
 	end 'options'
 	if arguments.count() == options.count() then return ShellCommand.printsFileLimit
-	if arguments.count() > 3 then throw miscounted(ShellBuiltin.ulimit, arguments: arguments, most: 3)
-	if not isKnownAt(arguments, at: 2) then return ShellCommand.unexpanded
-	return ShellCommand.setsFileLimit(try shellNumber(writtenAt(arguments, at: 2), most: mostShellNumber))
+	return match try lastNumber(ShellBuiltin.ulimit, arguments: arguments, at: 2) 'limit'
+		later gives ShellCommand.unexpanded
+		number(limit) gives ShellCommand.setsFileLimit(limit)
+	end 'limit'
 end 'shellUlimit'
 
 // tested knows `[ -f F ]` and `[ ! -f F ]`.
 function shellTest(arguments ShellArguments) returns ShellCommand throws ShellRefusal
-	let unclosed = ShellRefusal.unknownWord(ShellBuiltin.bracket.rawValue)
-	if arguments.isEmpty() then throw unclosed
-	let last = table.predecessor(arguments.count())
-	let closer = try requiredText(arguments, at: last)
-	if closer != "]" then throw unclosed
 	var at = 0 as Count
 	var negated = false
-	let first = try requiredText(arguments, at: 0)
-	if last > 0 and first == "!" 'negated'
+	let first = try testText(arguments, at: at)
+	if first == "!" 'negated'
 		negated = true
 		at = 1
 	end 'negated'
-	if at >= last then throw unclosed
-	let test = try requiredText(arguments, at: at)
+	let test = try testText(arguments, at: at)
 	if test != "-f" then throw ShellRefusal.unknownWord(test)
 	let path = table.successor(at)
-	if path >= last then throw unclosed
-	if table.successor(path) < last then throw ShellRefusal.unknownWord(writtenAt(arguments, at: table.successor(path)))
+	if path >= arguments.count() then throw unclosedTest()
+	var named = ""
+	if isKnownAt(arguments, at: path) 'known'
+		named = try testText(arguments, at: path)
+		if named.startsWith("-") or testOperators.contains(named) then throw ShellRefusal.unknownWord(named)
+	end 'known' else if table.successor(path) == arguments.count() 'alone'
+		throw ShellRefusal.unknownWord(writtenAt(arguments, at: path))
+	end 'alone'
+	let closing = table.successor(path)
+	if closing >= arguments.count() then throw unclosedTest()
+	let closer = try requiredText(arguments, at: closing)
+	if closer != "]" then throw ShellRefusal.unknownWord(closer)
+	if table.successor(closing) < arguments.count() then throw ShellRefusal.unknownWord(writtenAt(arguments, at: table.successor(closing)))
 	if not isKnownAt(arguments, at: path) then return ShellCommand.unexpanded
-	let named = writtenAt(arguments, at: path)
-	if named.startsWith("-") or testOperators.contains(named) then throw ShellRefusal.unknownWord(named)
 	return ShellCommand.testsFile(named, negated: negated)
 end 'shellTest'
+
+// testText is an argument of `[` where a word of its test is due, which the `]` that ends it is not.
+function testText(arguments ShellArguments, at Count) returns String throws ShellRefusal
+	if at >= arguments.count() then throw unclosedTest()
+	let text = try requiredText(arguments, at: at)
+	if text == "]" and table.successor(at) == arguments.count() then throw unclosedTest()
+	return text
+end 'testText'
+
+function unclosedTest() returns ShellRefusal
+	return ShellRefusal.unknownWord(ShellBuiltin.bracket.rawValue)
+end 'unclosedTest'
 
 // ShellTrapRequest is what a `trap` of the model asks: an action, empty to ignore, for some signals.
 type ShellTrapRequest
@@ -445,12 +478,14 @@ end 'ShellTrapRequest'
 
 // shellTrapRequest is what the arguments of a `trap` ask, all of which the line has to say, since the action is parsed
 // with the line.
-function shellTrapRequest(arguments ShellArguments) returns ShellTrapRequest throws ShellRefusal
+function shellTrapRequest(arguments ShellArguments, mutates names ShellNames) returns ShellTrapRequest throws ShellRefusal
 	if arguments.isEmpty() then throw ShellRefusal.unknownWord("trap")
 	let action = try requiredText(arguments, at: 0)
 	// A first argument that is a number, or the only one, names signals whose action dash resets.
 	let isNumber = not action.isEmpty() and isDigit(action.byteAt(0))
 	if arguments.count() < 2 or action.startsWith("-") or isNumber then throw ShellRefusal.unknownWord(action)
+	// The action stands before the signals in the line.
+	_ = try parsedShellText(action, names: names)
 	var signals = ShellSignals.create(0)
 	for at in 1 upto arguments.count() 'signals'
 		let name = try requiredText(arguments, at: at)

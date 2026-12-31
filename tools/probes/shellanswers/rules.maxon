@@ -109,9 +109,15 @@ function addSignalRules(mutates r Rules)
 	end 'signals'
 	r.add("last-child-ended-by-9", line: "sh -c 'kill -9 $$'")
 	r.add("subshell-child-ended-by-9", line: "( sh -c 'kill -9 $$' ); echo $?")
-	// dash reaps after a builtin without a message, so a job that the shell's own `kill` ends may be reaped before `wait` asks for it.
-	r.add("job-ended-by-9-waited", line: "sh -c 'sleep 0.1; kill -9 $$' & wait $!; echo $?")
-	r.add("job-ended-by-term-waited", line: "sh -c 'sleep 0.1; kill -TERM $$' & wait $!; echo $?")
+	// dash reaps after a builtin without a message. A job that the shell's own `kill` ends is yet to die as the `kill` ends, so `wait`
+	// reaps it and says how it ended.
+	r.add("job-ended-by-9-waited", line: "sleep 5 & sleep 0.1; kill -9 $!; wait $!; echo $?")
+	r.add("job-ended-by-term-waited", line: "sleep 5 & sleep 0.1; kill -TERM $!; wait $!; echo $?")
+	r.add("job-ends-itself-by-9-waited", line: "sh -c 'sleep 0.1; kill -9 $$' & wait $!; echo $?")
+	r.add("job-ends-itself-by-term-waited", line: "sh -c 'sleep 0.1; kill -TERM $$' & wait $!; echo $?")
+	// The job has ended by the time the loop's file is there, and a builtin of the loop has reaped it.
+	r.add("job-reaped-by-a-builtin-is-not-told-of", line: "( sleep 0.3; : >F ) & sleep 0.1; sh -c 'kill -9 $$' & while [ ! -f F ]; do :; done; wait $!; echo $?")
+	r.add("job-reaped-by-a-builtin-is-gone", line: "( sleep 0.3; : >F ) & sleep 0.1; true & while [ ! -f F ]; do :; done; kill -0 $!; echo $?")
 	r.add("job-ended-by-9-wait-all", line: "sleep 5 & sleep 0.1; kill -9 $!; wait; echo $?")
 	r.add("job-ended-by-9-not-waited", line: "sleep 5 & sleep 0.1; kill -9 $!; sleep 0.1; echo $?")
 	for signal in ["9", "TERM", "INT", "QUIT", "HUP", "USR1"] 'own'
@@ -129,7 +135,7 @@ function addJobRules(mutates r Rules)
 	r.add("subshell-input", line: "( cat )", input: "one\n")
 	r.add("job-ignores-int", line: "sleep 0.3 & sleep 0.1; kill -INT $!; wait $!; echo $?")
 	r.add("job-ignores-quit", line: "sleep 0.3 & sleep 0.1; kill -QUIT $!; wait $!; echo $?")
-	r.add("job-takes-term", line: "sleep 0.3 & sleep 0.1; kill -TERM $!; wait; echo $?")
+	r.add("job-takes-term", line: "sleep 0.3 & sleep 0.1; kill -TERM $!; wait $!; echo $?")
 	r.add("job-shell-keeps-int-ignored", line: "sh -c 'kill -INT $$; echo alive' & wait $!; echo $?")
 	r.add("job-shell-keeps-quit-ignored", line: "sh -c 'kill -QUIT $$; echo alive' & wait $!; echo $?")
 	r.add("job-subshell", line: "( sleep 0; sleep 0 ) & wait")

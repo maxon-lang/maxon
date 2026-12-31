@@ -349,7 +349,8 @@ end 'every line that the real shell answered parses'
 test 'the lines of the WSL launcher are refused'
 	let framed = "trap 'printf '\\''@@maxon-spec@@!start-failed status %s\\t%s\\n'\\'' \"$?\" '\\''token'\\'' >&2' EXIT; exec '/maxon/program' \"$(printf '\\001maxon-launch-end')\" 'token' '/bin/sh' '-c' '\"$0\" await \"$1\" left >/dev/null 2>&1 &' '/maxon/program' '4000'"
 	let asked = "exec '/maxon/program' \"$(printf '\\001maxon-launch-ask')\" 'token' \"$0\""
-	try expectShellRefusal(framed, word: "$(")
+	// The escapes of the format in the trap's action stand before the substitution.
+	try expectShellRefusal(framed, word: "@@maxon-spec@@!start-failed status %s\\t%s\\n")
 	try expectShellRefusal(asked, word: "$(")
 end 'the lines of the WSL launcher are refused'
 
@@ -477,7 +478,7 @@ test 'no option or argument of a builtin is guessed'
 	try expectShellRefusal("printf 'a\\t'", word: "a\\t")
 	try expectShellRefusal("printf \"$0\"", word: "\"$0\"")
 	try expectShellRefusal("read", word: "read")
-	try expectShellRefusal("read -r x", word: "x")
+	try expectShellRefusal("read -r x", word: "-r")
 	try expectShellRefusal("read -r", word: "-r")
 	try expectShellRefusal("read a b", word: "b")
 	try expectShellRefusal("read PATH", word: "PATH")
@@ -622,3 +623,36 @@ function commandOf(line String, values ShellValues) returns String
 	end 'refused'
 	return bracketed(fields)
 end 'commandOf'
+
+test 'the word named is the first that the shell does not know, in the order of the line'
+	try expectShellRefusal("read -r a", word: "-r")
+	try expectShellRefusal("case a in a) echo b;; esac", word: "case")
+	try expectShellRefusal("for i in *; do :; done", word: "for")
+	try expectShellRefusal("if [ x ]; then echo $(date); fi", word: "if")
+	try expectShellRefusal("cd $(pwd)", word: "cd")
+	try expectShellRefusal("cd /; echo *", word: "cd")
+	try expectShellRefusal("echo -n a; case x in esac", word: "-n")
+	try expectShellRefusal("read -r a | cat", word: "-r")
+	try expectShellRefusal("read -r a >>x", word: "-r")
+	try expectShellRefusal("read -r a >&x", word: "-r")
+	try expectShellRefusal("read >>x", word: ">>")
+	try expectShellRefusal("read a >>x", word: ">>")
+	try expectShellRefusal("wait 1 >>x", word: ">>")
+	try expectShellRefusal("kill -9 >>x", word: ">>")
+	try expectShellRefusal("[ -f F >>x", word: ">>")
+	try expectShellRefusal("[ -d x", word: "-d")
+	try expectShellRefusal("[ -f F ] x", word: "x")
+	try expectShellRefusal("wait -n 1", word: "-n")
+	try expectShellRefusal("wait %1 %2", word: "%1")
+	try expectShellRefusal("kill -9 %1 2", word: "%1")
+	try expectShellRefusal("ulimit -S -n x y", word: "x")
+	try expectShellRefusal("trap 'case x in esac' EXIT", word: "case")
+	try expectShellRefusal("trap 'echo a | b' HUP; for x", word: "|")
+	try expectShellRefusal("trap ':' EXIT; a | b", word: "EXIT")
+	try expectShellRefusal("exec -a b >>x", word: "-a")
+	try expectShellRefusal("echo $HOME; for x in a", word: "$HOME")
+	try expectShellRefusal("echo $HOME | cat", word: "$HOME")
+	try expectShellRefusal("read x; echo $x | cat", word: "|")
+	try expectShellRefusal("echo $x; read x | cat", word: "|")
+	try expectShellRefusal("while :; do echo $x; read x; done | cat", word: "|")
+end 'the word named is the first that the shell does not know, in the order of the line'

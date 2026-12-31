@@ -90,6 +90,10 @@ union ShellReaped
 	end 'wasInterrupted'
 end 'ShellReaped'
 
+// dash runs a trap's action inside the action that its signal came in, as deep as the signals come, till its stack is spent and SIGSEGV
+// ends it, at a depth that the stack's limit and the action decide. The model has no run past this depth, which no line with an end comes near.
+let mostTrapsRunning = 1000 as Count
+
 // ShellTrace is a shell that runs. A clone of it is a copy of all this, whose child goes on at the same step. acts has the next
 // one last. `at` is the step that is taken once there are none, and lineNumber the line that the shell names in a message.
 type ShellTrace
@@ -168,6 +172,7 @@ type ShellTrace
 	end 'proceeds'
 
 	function takesStep(mutates self) throws ShellRefusal
+		if trapRuns.count() > mostTrapsRunning then throw ShellRefusal.unmodelled("a shell's traps that run inside one another more than {mostTrapsRunning} deep")
 		let here = at as Count
 		at = try table.successor(here) as ShellStepIndex otherwise panic("model: a shell's line of too many steps")
 		lineNumber = table.itemAt(line.rows, at: here)
@@ -312,6 +317,7 @@ type ShellTrace
 	end 'handles'
 
 	function setsTraps(mutates self, trapped ShellSignals, action ShellTrapAction)
+		self.reapsAfterBuiltin()
 		var next = ShellActs.create(0)
 		for signal in trapped 'signals'
 			next.push(ShellAct.does(ShellDeed.holdsInterrupts))
@@ -429,6 +435,13 @@ type ShellTrace
 
 	// Waits (dowait, waitone and waitproc of jobs.c).
 
+	// reapsAfterBuiltin is what a builtin ends with (waitforjob of jobs.c with no job): a look for the children that have ended, where a
+	// SIGCHLD came, which says nothing of them. It is asked for before the builtin acts, so that all that the builtin does comes first, and
+	// an end of the shell leaves it out.
+	function reapsAfterBuiltin(mutates self)
+		self.follows([ShellAct.does(ShellDeed.reaps(ShellReap.make(ShellWaiting.looks, wanted: ShellReapFor.builtin)))] as ShellActs)
+	end 'reapsAfterBuiltin'
+
 	function reapsFor(mutates self, consumes given ShellReap)
 		var reap = given
 		if self.isOver(reap) then reap.waiting = ShellWaiting.looks
@@ -525,6 +538,7 @@ type ShellTrace
 			foreground(slot) then self.foregroundIsOver(slot)
 			named(slot) then self.namedIsOver(slot, isWhole: reap.isWhole)
 			every then self.everyIsOver(reap.isWhole)
+			builtin then return
 		end 'wanted'
 	end 'reapIsOver'
 

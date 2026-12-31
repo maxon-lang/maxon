@@ -445,3 +445,45 @@ test 'a shell gives its programs its variables in the order of its lists, with t
 	let env = ["Z=1", "PATH=/usr/bin", "A=1", "B=2", "x-y=3", "HOME=/", "Q=9", "TERM=xterm", "A=7", "LC_ALL=C", "LANG=C", "MAIL=/m", "PS1=x", "none=", "valueless"] as Texts
 	Expect.equal(shellEnvironment(env, directory: "/tmp").joined(separator: " "), expected: "MAIL=/m HOME=/ none= Z=1 PS1=x Q=9 A=7 TERM=xterm PATH=/usr/bin LANG=C B=2 LC_ALL=C PWD=/tmp")
 end 'a shell gives its programs its variables in the order of its lists, with the directory that it works in'
+
+// expectShellWrites holds the shell of a line to what it writes.
+function expectShellWrites(line String, output String, error String = "") throws TestFailure
+	var m = keptShell(line, arguments: Texts.create(0), input: ByteArray.create(0))
+	let (seen, _) = shellRun(m)
+	try Expect.equal(seen.output, expected: output, message: seen.error)
+	try Expect.equal(seen.error, expected: error)
+end 'expectShellWrites'
+
+// What the real shell says of a child that each signal number from 1 ended, and nothing where it says nothing of one.
+let saidOfSignals = ["Hangup", "", "Quit", "Illegal instruction", "Trace/breakpoint trap", "Aborted", "Bus error", "Floating point exception", "Killed", "User defined signal 1", "Segmentation fault", "User defined signal 2", "", "Alarm clock", "Terminated", "Stack fault", "", "", "", "", "", "", "", "CPU time limit exceeded", "File size limit exceeded", "Virtual timer expired", "Profiling timer expired", "", "I/O possible", "Power failure", "Bad system call", "Unknown signal 32", "Unknown signal 33", "Real-time signal 0", "Real-time signal 1", "Real-time signal 2", "Real-time signal 3", "Real-time signal 4", "Real-time signal 5", "Real-time signal 6", "Real-time signal 7", "Real-time signal 8", "Real-time signal 9", "Real-time signal 10", "Real-time signal 11", "Real-time signal 12", "Real-time signal 13", "Real-time signal 14", "Real-time signal 15", "Real-time signal 16", "Real-time signal 17", "Real-time signal 18", "Real-time signal 19", "Real-time signal 20", "Real-time signal 21", "Real-time signal 22", "Real-time signal 23", "Real-time signal 24", "Real-time signal 25", "Real-time signal 26", "Real-time signal 27", "Real-time signal 28", "Real-time signal 29", "Real-time signal 30"] as Texts
+
+// The signals whose default action leaves a process as it was, and those that stop one.
+let passedSignals = [17, 18, 23, 28] as Counts
+
+let stoppingSignals = [19, 20, 21, 22] as Counts
+
+test 'a child that each signal number ends has the status and the words that the real shell gives'
+	var commands = Texts.create(0)
+	var statuses = Texts.create(0)
+	var said = Texts.create(0)
+	for (at, words) in saidOfSignals.enumerated() 'numbers'
+		let number = table.successor(at as Count)
+		if stoppingSignals.contains(number) then continue 'numbers'
+		commands.push("sh -c 'kill -{number} $$'; echo $?")
+		statuses.push("{0 as Count if passedSignals.contains(number) else signalledBase + number}\n")
+		if not words.isEmpty() then said.push("{words}\n")
+	end 'numbers'
+	try expectShellWrites(commands.joined(separator: "; "), output: statuses.joined(separator: ""), error: said.joined(separator: ""))
+end 'a child that each signal number ends has the status and the words that the real shell gives'
+
+// A terminal's stop of a group that may be orphaned is a gap of the kernel's model, so SIGSTOP alone is asked of the shell here.
+test 'a job that SIGSTOP stops goes on when it is continued, with no words for the stop'
+	try expectShellWrites("sh -c 'kill -19 $$; echo on' & sleep 0.2; kill -18 $!; wait $!; echo $?", output: "on\n0\n")
+end 'a job that SIGSTOP stops goes on when it is continued, with no words for the stop'
+
+// The real shell runs such a trap inside itself till its stack is spent and SIGSEGV ends it.
+test 'a trap that raises its own signal every time is a gap, and one that does so once runs inside itself'
+	let gap = shellGapInRun("trap 'kill -TERM $$; echo t; exit 4' TERM; kill -TERM $$; echo $?")
+	Expect.isTrue(gap.contains("a shell's traps that run inside one another more than"), message: gap)
+	try expectShellWrites("trap '[ ! -f F ] && : >F && kill -TERM $$; echo t' TERM; kill -TERM $$; echo $?", output: "t\nt\n0\n")
+end 'a trap that raises its own signal every time is a gap, and one that does so once runs inside itself'

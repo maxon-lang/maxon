@@ -236,3 +236,59 @@ test 'a poll wakes for a connection that a listener is asked for, and for the by
 	Expect.equal(callOn(m, number: linuxSysRead, args: [server, bulk, 1] as Words), expected: 1)
 	try expectCloseWakes(m, polled: server, closed: client, woke: linuxEpollIn)
 end 'a poll wakes for a connection that a listener is asked for, and for the bytes and the close of a peer over the loopback'
+
+// SignalfdWaiter is how a thread waits for a signalfd.
+enum SignalfdWaiter
+	poll
+	queue
+	read
+end 'SignalfdWaiter'
+
+// Release is how a thread that was to take a signal of its process before the readers of a signalfd comes to take it no longer.
+enum Release
+	blocks
+	suspends
+	polls
+	exits
+end 'Release'
+
+function releasedBy(mutates m Machine, how Release)
+	putWords(m, address: valueBuffer, words: [askedSignals()] as Words)
+	match how 'how'
+		blocks then _ = callOn(m, number: linuxSysRtSigprocmask, args: [linuxSigBlock, valueBuffer, 0, linuxSignalMaskBytes] as Words)
+		suspends then _ = m.outcomeOfCall(linuxSysRtSigsuspend, args: [valueBuffer, linuxSignalMaskBytes] as Words)
+		polls then _ = m.outcomeOfCall(linuxSysPpoll, args: [pollEntry, 0, 0, valueBuffer, linuxSignalMaskBytes] as Words)
+		exits then m.threadEnded()
+	end 'how'
+end 'releasedBy'
+
+// The search says for some seeds that the thread a signal was given to takes it before a reader of a signalfd that waits.
+test 'a wait for a signalfd is told of a signal once the thread that was to take it first blocks it or ends'
+	let seeds = 16 as Count
+	for waiting in SignalfdWaiter.allCases 'waiting'
+		for how in Release.allCases 'releases'
+			var held = 0 as Count
+			for seed in 0 upto seeds 'seeds'
+				var m = blockingSignals(breakingRig("", seed: seed))
+				m.thread.sigmask = 0
+				let fd = newSignalfd(m, flags: 0)
+				let queue = newQueue(m)
+				try watch(m, queue: queue, fd: fd, events: linuxEpollIn, data: 3)
+				var waiter = match waiting 'waiter'
+					poll gives polls(m, fd: fd, timed: false)
+					queue gives blockedInWait(m, queue: queue, timeout: noTimeout)
+					read gives blockedIn(m, number: linuxSysRead, args: [fd, reportBuffer, linuxSiginfoBytes] as Words)
+				end 'waiter'
+				waiter.sigmask = askedSignals()
+				m.system.threads = slotsWith(waiter)
+				try killed(m)
+				if not table.itemAt(m.system.threads, at: 1).runnable() then held = table.successor(held)
+				releasedBy(m, how: how)
+				// What the run does before its next step.
+				m.movesReleased()
+				try expectGoneOn(m.system.threads, answer: linuxSiginfoBytes if waiting == SignalfdWaiter.read else 1)
+			end 'seeds'
+			Expect.isTrue(held > 0 and held < seeds, message: "the waiter was held back for {held} of {seeds} signals")
+		end 'releases'
+	end 'waiting'
+end 'a wait for a signalfd is told of a signal once the thread that was to take it first blocks it or ends'

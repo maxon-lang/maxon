@@ -11089,9 +11089,10 @@ same routines and the same image.
   knows, which `execvp` gives to a shell, and a program that every Ubuntu has and the model has not are `processes` gaps.
 
   `/bin/sh -c line args...` runs too, as dash 0.5.12 of Ubuntu 24.04 does it (`shellline.maxon`, `shelltrace.maxon`). The shell parses the
-  whole line before its first command and lowers it to steps, so a word that the model does not know is a gap of the execve that names it, with
-  nothing run by then: `the shell's word "case"`. The other forms of `sh` (a script, options, a line from its input) are gaps, and so is a
-  command that every Ubuntu has and the model has not. Each system call that dash makes for a command goes through the model's kernel, in dash's order: a `( )` and a job
+  whole line before its first command and lowers it to steps, so a word that the model does not know is a gap of the execve that names the first
+  such in the order of the line, with nothing run by then: `the shell's word "case"`. The other forms of `sh` (a script, options, a line from its
+  input) are gaps, and so is a command that every Ubuntu has and the model has not, and so is a trap's action that runs inside itself far past
+  what a line with an end does, which dash runs till its stack is spent. Each system call that dash makes for a command goes through the model's kernel, in dash's order: a `( )` and a job
   are a `clone` whose child goes on with a copy of the shell, and any other program is a `vfork`. The threads of the other processes may run before each of
   them, before each turn of a `while`, and before the shell looks for the signals whose trap it is to run. The shell's handler has no code: the kernel makes its frame, the model
   notes the signal as dash's handler does, and `rt_sigreturn` takes the frame off. `shellanswers.tsv` holds the lines that the real shell was run on, with what it wrote and how each of its

@@ -417,6 +417,11 @@ type ModelThread
 		end 'state'
 	end 'lockOf'
 
+	// heldFromReaders are the signals of the process that the thread is to take before a reader of a signalfd that waits.
+	function heldFromReaders() returns Count
+		return forProcess and keeps and not sigmask
+	end 'heldFromReaders'
+
 	// allPending is the signals pending for the thread, those of its timers among them.
 	function allPending() returns Count
 		return pending or forProcess or timerBits
@@ -845,6 +850,7 @@ extension Machine
 
 	function threadEnded(mutates self)
 		if table.itemAt(system.children, at: processAt as Count).state == ChildState.live then self.passOffspring()
+		self.releasesToReaders(thread.heldFromReaders())
 		process.sharedPending = process.sharedPending or thread.forProcess
 		thread.forProcess = 0
 		// The leader's directory stays until the process is reaped. Autoreap removes the whole tree before the last thread leaves.
@@ -1198,7 +1204,7 @@ extension Machine
 		if argumentAt(args, at: 1) != linuxSignalMaskBytes then return failure(linuxEinval)
 		let mask = try maskAt(memory, address: argumentAt(args, at: 0)) otherwise return failure(linuxEfault)
 		thread.savedMask = SavedMask.saved(thread.sigmask)
-		thread.sigmask = mask
+		self.masks(mask)
 		return waitsForSignal(SystemCall.rtSigsuspend)
 	end 'rtSigsuspendCall'
 
