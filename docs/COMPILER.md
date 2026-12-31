@@ -6901,7 +6901,11 @@ what a later pass such as reference counting or an optimization changes.
   also holds a slot that a store gives a frame area as its own (a `storeslot` of a `framearea`'s register that does not
   borrow) to that one area: every store to the slot gives it such an area, of the same first box and the same bytes, so a
   slot that only names words that lie elsewhere, as the one a conditional joins in or that of a local bound to a lent tuple,
-  borrows them (`ir.homeFaults`, `maxon-bin/ir/verifyhomes.maxon`). On the IR the optimizer leaves it also checks that a
+  borrows them (`ir.homeFaults`, `maxon-bin/ir/verifyhomes.maxon`). On the IR the optimizer leaves it holds the area that a
+  call is given for its result, where the function shows the code that is called, to the box or area it is an address in: an
+  owned result ends inside it, and no other argument of the call is an address in it; the area of a lent result, which the
+  callee may leave unwritten, is a frame area or the function's own area whole (`ir.handedFaults`,
+  `maxon-bin/ir/verifyhanded.maxon`). There it also checks that a
   register holding a module constant (`datum`), or a projection of one (a use `ir.operandUse` calls `projects`), is never
   written or changed, and, where it may own something, is not taken, nor returned by a function that does not lend its
   result (`Verifier.datumsStayFrozen`;

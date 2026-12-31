@@ -1,0 +1,345 @@
+// The verifier's rule of the result areas of optimized code (handedFaults).
+
+// Passing is how a function of the tests gives a call an argument and the area of its result.
+enum Passing
+	pastABox
+	pastABoxByAnOffset
+	pastAFrameArea
+	pastAFrameAreaByAnOffset
+	pastTheOwnArea
+	pastTheOwnAreaByAnOffset
+	pastAFrameAreaThroughATable
+	pastAFrameAreaOfAFunctionValue
+	areaItself
+	areaNamedAgain
+	fieldOfAFieldOfTheArea
+	otherFieldOfTheBox
+	ownArea
+	secondArgument
+	earlierResult
+	joinedByABlock
+	heldInASlot
+	areaThroughATable
+	areaOfAFunctionValue
+	lentIntoAPartOfABox
+	endingWhereTheBoxDoes
+	theWholeOfItsOwnArea
+	twoAreas
+	twoBoxes
+	ownAreaAndAFrameArea
+	wordReadFromTheArea
+	resultInAnotherArea
+	lentIntoAFrameArea
+	lentIntoItsOwnArea
+	noCodeShown
+end 'Passing'
+
+// taker is a function named name that takes count values of the type t, after a receiver where hasReceiver says so, and
+// gives one of t in the area its caller passes, which it lends where result says so.
+function taker(mutates p ast.Project, name String, count Count, t ast.TypeID, hasReceiver bool = false, result ast.ResultConv = ast.ResultConv.resultOwned) returns ast.FuncID
+	var entry = interpEntry(p, name: name, convs: convs0())
+	for i in 0 upto count 'params'
+		entry.addParam(ast.ParamSpec.make("p{i}", ty: t, conv: ast.Convention.convLet))
+		entry.paramTypes.push(t)
+	end 'params'
+	entry.retTy = t
+	entry.result = result
+	entry.hasReceiver = hasReceiver
+	if hasReceiver then entry.ownerTy = p.builtins.countTy
+	return ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
+end 'taker'
+
+// givenArea calls callee in block with args and the result area area, and is what it gives.
+function givenArea(mutates b BpFn, block BlockID, callee ast.FuncID, args RegList, area Reg) returns Reg
+	let dst = b.b.f.newReg(IrKind.kindScalar)
+	let call = b.b.call(dst, target: callee, args: args, area: area, err: noReg, sig: FloatSignature.words())
+	b.b.emit(block, i: call)
+	return dst
+end 'givenArea'
+
+// fieldIn is the address offset bytes past the address in obj.
+function fieldIn(mutates b BpFn, block BlockID, obj Reg, offset Count) returns Reg
+	let field = b.b.f.newReg(IrKind.kindScalar)
+	b.b.emit(block, i: newFieldAddr(field, obj: obj, offset: offset, place: rawArea()))
+	return field
+end 'fieldIn'
+
+// Passer is a function that gives a record of Counts in its caller's area, and whose entry has made two frame areas of a
+// pair of Counts.
+type Passer
+	var b as BpFn
+	// step takes one pair and both takes two, and each gives one. method is step behind a receiver, and lender lends a tuple
+	// of two Counts.
+	var step as ast.FuncID
+	var both as ast.FuncID
+	var method as ast.FuncID
+	var lender as ast.FuncID
+	var start as BlockID
+	// home is the frame box of area.
+	var home as Count
+	var area as Reg
+	var other as Reg
+
+	// new builds a function whose own result is a record of own Counts.
+	static function new(mutates p ast.Project, own Count) returns Self
+		let pair = plainRecord(p, name: "Pair", fields: ast.TypeIDList from [p.builtins.countTy, p.builtins.countTy])
+		let fields = ast.TypeIDList.filled(own, value: p.builtins.countTy)
+		let given = plainRecord(p, name: "Given", fields: fields)
+		let step = taker(p, name: "step", count: 1, t: pair)
+		let both = taker(p, name: "both", count: 2, t: pair)
+		let method = taker(p, name: "method", count: 1, t: pair, hasReceiver: true)
+		let tuple = pairOfCounts(p)
+		let lender = taker(p, name: "lender", count: 1, t: tuple, result: ast.ResultConv.resultBorrowed)
+		let decl = taker(p, name: "gives", count: 0, t: given)
+		var b = bodyOf(decl, encloses: false)
+		b.b.f.takesArea = true
+		let start = block(0)
+		let home = b.b.f.newFrameBoxes(frameBoxesOf(16))
+		let area = areaIn(b, block: start, bytes: 16, box: home)
+		let apart = b.b.f.newFrameBoxes(frameBoxesOf(16))
+		let other = areaIn(b, block: start, bytes: 16, box: apart)
+		return Self{b: b, step: step, both: both, method: method, lender: lender, start: start, home: home, area: area, other: other}
+	end 'new'
+
+	// give calls step in the entry with the argument arg and the result area into, and is what it gives.
+	function give(mutates self, arg Reg, into Reg) returns Reg
+		return givenArea(b, block: start, callee: step, args: regs1(arg), area: into)
+	end 'give'
+
+	function freshArea(mutates self, bytes Count) returns Reg
+		let boxes = b.b.f.newFrameBoxes(frameBoxesOf(bytes))
+		return areaIn(b, block: start, bytes: bytes, box: boxes)
+	end 'freshArea'
+
+	function ownResultArea(mutates self) returns Reg
+		return b.loadedParam(start, param: 0)
+	end 'ownResultArea'
+
+	// intoAFreshArea and those named after it give a call of two Counts a frame area of one.
+	function intoAFreshArea(mutates self)
+		let into = self.freshArea(8)
+		_ = self.give(other, into: into)
+	end 'intoAFreshArea'
+
+	function throughATableIntoAFreshArea(mutates self, p ast.Project)
+		let into = self.freshArea(8)
+		callsMethod(b, p: p, method: method, args: regs2(other, b: into))
+	end 'throughATableIntoAFreshArea'
+
+	function ofAFunctionValueIntoAFreshArea(mutates self)
+		let into = self.freshArea(8)
+		self.ofAFunctionValue(other, into: into)
+	end 'ofAFunctionValueIntoAFreshArea'
+
+	function lendsIntoItsOwn(mutates self)
+		let into = self.ownResultArea()
+		self.lends(into)
+	end 'lendsIntoItsOwn'
+
+	// intoPart gives step the other area and the area offset bytes into a box of bytes bytes.
+	function intoPart(mutates self, bytes Count, offset Count)
+		let box = b.allocated(start, bytes: bytes)
+		let into = fieldIn(b, block: start, obj: box, offset: offset)
+		_ = self.give(other, into: into)
+	end 'intoPart'
+
+	function intoPartOfAFrameArea(mutates self, offset Count)
+		let into = fieldIn(b, block: start, obj: area, offset: offset)
+		_ = self.give(other, into: into)
+	end 'intoPartOfAFrameArea'
+
+	function intoPartOfItsOwn(mutates self, offset Count)
+		let own = self.ownResultArea()
+		let into = fieldIn(b, block: start, obj: own, offset: offset)
+		_ = self.give(other, into: into)
+	end 'intoPartOfItsOwn'
+
+	// ofAFunctionValue calls a value that the function makes of step.
+	function ofAFunctionValue(mutates self, arg Reg, into Reg)
+		let value = b.b.f.newReg(IrKind.kindManaged)
+		let made = b.b.funcValueInstr(value, fn: step)
+		b.b.emit(start, i: made)
+		let dst = b.b.f.newReg(IrKind.kindScalar)
+		callsMade(b, value: value, args: regs2(arg, b: into), dst: dst)
+	end 'ofAFunctionValue'
+
+	function namedAgain(mutates self)
+		let named = areaIn(b, block: start, bytes: 16, box: home)
+		_ = self.give(named, into: area)
+	end 'namedAgain'
+
+	function fieldOfAField(mutates self)
+		let inner = fieldIn(b, block: start, obj: area, offset: 8)
+		let field = fieldIn(b, block: start, obj: inner, offset: 0)
+		_ = self.give(field, into: area)
+	end 'fieldOfAField'
+
+	function fieldOfABox(mutates self)
+		let box = b.allocated(start, bytes: 48)
+		let field = fieldIn(b, block: start, obj: box, offset: 32)
+		let into = fieldIn(b, block: start, obj: box, offset: 8)
+		_ = self.give(field, into: into)
+	end 'fieldOfABox'
+
+	function itsOwnArea(mutates self)
+		let given = self.ownResultArea()
+		let into = self.ownResultArea()
+		_ = self.give(given, into: into)
+	end 'itsOwnArea'
+
+	function besideAnother(mutates self)
+		_ = givenArea(b, block: start, callee: both, args: regs2(other, b: area), area: area)
+	end 'besideAnother'
+
+	function resultAsArgument(mutates self)
+		let made = self.give(other, into: area)
+		_ = self.give(made, into: area)
+	end 'resultAsArgument'
+
+	// joined passes the parameter of a block that one edge gives the other area and one the area of the result, and is the block.
+	function joined(mutates self) returns BlockID
+		let left = b.block()
+		let right = b.block()
+		let join = b.block()
+		let either = b.param(join)
+		let zero = b.konst(start, value: 0)
+		b.branchOn(start, op: CmpOp.cmpEq, left: zero, right: zero, ifTrue: left, ifFalse: right)
+		b.jumpTo(left, target: join, args: regs1(other))
+		b.jumpTo(right, target: join, args: regs1(area))
+		_ = givenArea(b, block: join, callee: step, args: regs1(either), area: area)
+		return join
+	end 'joined'
+
+	function throughASlot(mutates self)
+		let (_, held) = b.throughSlot(start, src: area, borrow: true, into: start)
+		_ = self.give(held, into: area)
+	end 'throughASlot'
+
+	function lends(mutates self, into Reg)
+		_ = givenArea(b, block: start, callee: lender, args: regs1(other), area: into)
+	end 'lends'
+
+	function lendsIntoABox(mutates self)
+		let box = b.allocated(start, bytes: 48)
+		let into = fieldIn(b, block: start, obj: box, offset: 8)
+		self.lends(into)
+	end 'lendsIntoABox'
+
+	function betweenBoxes(mutates self)
+		let box = b.allocated(start, bytes: 16)
+		let into = b.allocated(start, bytes: 16)
+		_ = self.give(box, into: into)
+	end 'betweenBoxes'
+
+	function betweenOwnAndFrame(mutates self)
+		let given = self.ownResultArea()
+		_ = self.give(area, into: given)
+		_ = self.give(given, into: other)
+	end 'betweenOwnAndFrame'
+
+	function wordOfTheArea(mutates self)
+		let word = b.b.f.newReg(IrKind.kindScalar)
+		b.b.emit(start, i: newLoadField(word, obj: area, offset: 0, place: rawAccess()))
+		_ = self.give(word, into: area)
+	end 'wordOfTheArea'
+
+	function resultIntoAnother(mutates self)
+		let made = self.give(other, into: area)
+		let third = self.freshArea(16)
+		_ = self.give(made, into: third)
+	end 'resultIntoAnother'
+
+	// ofAnUnseenValue calls a value that the function does not show, with an argument in the box that is its area and too small.
+	function ofAnUnseenValue(mutates self)
+		let value = b.emptyManaged(start)
+		let box = b.allocated(start, bytes: 8)
+		let dst = b.b.f.newReg(IrKind.kindScalar)
+		callsMade(b, value: value, args: regs2(box, b: box), dst: dst)
+	end 'ofAnUnseenValue'
+end 'Passer'
+
+// passing is the function whose calls are given their arguments and their result areas as how says.
+function passing(mutates p ast.Project, how Passing) returns IrFunction
+	let own = 1 as Count if how == Passing.pastTheOwnArea else 2 as Count
+	var f = Passer.new(p, own: own)
+	var last = f.start
+	match how 'how'
+		pastABox then f.intoPart(8, offset: 0)
+		pastABoxByAnOffset then f.intoPart(24, offset: 16)
+		pastAFrameArea then f.intoAFreshArea()
+		pastAFrameAreaByAnOffset then f.intoPartOfAFrameArea(8)
+		pastTheOwnArea then f.intoPartOfItsOwn(0)
+		pastTheOwnAreaByAnOffset then f.intoPartOfItsOwn(8)
+		pastAFrameAreaThroughATable then f.throughATableIntoAFreshArea(p)
+		pastAFrameAreaOfAFunctionValue then f.ofAFunctionValueIntoAFreshArea()
+		areaItself then _ = f.give(f.area, into: f.area)
+		areaNamedAgain then f.namedAgain()
+		fieldOfAFieldOfTheArea then f.fieldOfAField()
+		otherFieldOfTheBox then f.fieldOfABox()
+		ownArea then f.itsOwnArea()
+		secondArgument then f.besideAnother()
+		earlierResult then f.resultAsArgument()
+		joinedByABlock then last = f.joined()
+		heldInASlot then f.throughASlot()
+		areaThroughATable then callsMethod(f.b, p: p, method: f.method, args: regs2(f.area, b: f.area))
+		areaOfAFunctionValue then f.ofAFunctionValue(f.area, into: f.area)
+		lentIntoAPartOfABox then f.lendsIntoABox()
+		endingWhereTheBoxDoes then f.intoPart(24, offset: 8)
+		theWholeOfItsOwnArea then f.intoPartOfItsOwn(0)
+		twoAreas then _ = f.give(f.other, into: f.area)
+		twoBoxes then f.betweenBoxes()
+		ownAreaAndAFrameArea then f.betweenOwnAndFrame()
+		wordReadFromTheArea then f.wordOfTheArea()
+		resultInAnotherArea then f.resultIntoAnother()
+		lentIntoAFrameArea then f.lends(f.area)
+		lentIntoItsOwnArea then f.lendsIntoItsOwn()
+		noCodeShown then f.ofAnUnseenValue()
+	end 'how'
+	f.b.returnsConstant(last, value: 0)
+	return f.b.b.clone().finish()
+end 'passing'
+
+// passingRefused requires the verifier to refuse the function that passes as how says, as optimized, for the reason fragment names.
+function passingRefused(how Passing, fragment String)
+	var p = irProject()
+	let f = passing(p, how: how)
+	bpRefused(how.name, p: p, f: f, fragment: fragment)
+end 'passingRefused'
+
+test 'the result of a call ends inside the object that its area is an address in'
+	passingRefused(Passing.pastABox, fragment: "gives 'step' an area 0 bytes into the box made by instruction 2, of 8 bytes, where the result takes 16")
+	passingRefused(Passing.pastABoxByAnOffset, fragment: "an area 16 bytes into the box made by instruction 2, of 24 bytes")
+	passingRefused(Passing.pastAFrameArea, fragment: "an area 0 bytes into the frame area at frame box 2, of 8 bytes")
+	passingRefused(Passing.pastAFrameAreaByAnOffset, fragment: "an area 8 bytes into the frame area at frame box 0, of 16 bytes")
+	passingRefused(Passing.pastTheOwnArea, fragment: "an area 0 bytes into the area of the function's own result, of 8 bytes")
+	passingRefused(Passing.pastTheOwnAreaByAnOffset, fragment: "an area 8 bytes into the area of the function's own result, of 16 bytes")
+	passingRefused(Passing.pastAFrameAreaThroughATable, fragment: "gives 'method' an area 0 bytes into the frame area")
+	passingRefused(Passing.pastAFrameAreaOfAFunctionValue, fragment: "gives 'step' an area 0 bytes into the frame area")
+end 'the result of a call ends inside the object that its area is an address in'
+
+test 'a call is given no argument in the object that its result area lies in'
+	passingRefused(Passing.areaItself, fragment: "gives 'step' its result area in the frame area at frame box 0, and argument 0")
+	passingRefused(Passing.areaNamedAgain, fragment: "in the frame area at frame box 0, and argument 0")
+	passingRefused(Passing.fieldOfAFieldOfTheArea, fragment: "in the frame area at frame box 0, and argument 0")
+	passingRefused(Passing.otherFieldOfTheBox, fragment: "in the box made by instruction 2, and argument 0")
+	passingRefused(Passing.ownArea, fragment: "in the area of the function's own result, and argument 0")
+	passingRefused(Passing.secondArgument, fragment: "gives 'both' its result area in the frame area at frame box 0, and argument 1")
+	passingRefused(Passing.earlierResult, fragment: "instruction 3, gives 'step' its result area in the frame area at frame box 0")
+	passingRefused(Passing.joinedByABlock, fragment: "in the frame area at frame box 0, and argument 0")
+	passingRefused(Passing.heldInASlot, fragment: "in the frame area at frame box 0, and argument 0")
+	passingRefused(Passing.areaThroughATable, fragment: "gives 'method' its result area in the frame area at frame box 0, and argument 1")
+	passingRefused(Passing.areaOfAFunctionValue, fragment: "gives 'step' its result area in the frame area at frame box 0, and argument 1")
+end 'a call is given no argument in the object that its result area lies in'
+
+test 'a lent result is given a frame area or the whole of the function s own'
+	passingRefused(Passing.lentIntoAPartOfABox, fragment: "gives 'lender', which lends its result, an area that is neither a frame area nor the whole area")
+end 'a lent result is given a frame area or the whole of the function s own'
+
+test 'a call whose result fits and whose arguments lie in other objects than its area is accepted'
+	for how in [Passing.endingWhereTheBoxDoes, Passing.theWholeOfItsOwnArea, Passing.twoAreas, Passing.twoBoxes, Passing.ownAreaAndAFrameArea, Passing.wordReadFromTheArea, Passing.resultInAnotherArea, Passing.lentIntoAFrameArea, Passing.lentIntoItsOwnArea, Passing.noCodeShown] 'kept'
+		var p = irProject()
+		var f = passing(p, how: how)
+		markOrigins(f)
+		expectVerified(how.name, p: p, f: f, optimized: true)
+	end 'kept'
+end 'a call whose result fits and whose arguments lie in other objects than its area is accepted'

@@ -82,7 +82,7 @@ type LendTrial
 		match by 'by'
 			callByName then callsLender(fn, lender: lender, address: address)
 			callOfValue then self.callsValueOf(lender, args: none, dst: address)
-			callThroughTable then self.callsMethod(lender, args: none, dst: address)
+			callThroughTable then callsMethod(fn, p: p, method: lender, args: none, dst: address)
 			awaitOfCall then self.awaitsCall(lender, dst: address, symbol: Rt.rtAsyncAwait)
 			takeOfCall then self.awaitsCall(lender, dst: address, symbol: Rt.rtAsyncTake)
 			awaitOfStart then self.awaitsStart(lender, dst: address)
@@ -121,16 +121,6 @@ type LendTrial
 		awaitsPromise(fn, promise: promise, dst: dst, symbol: Rt.rtAsyncAwait)
 	end 'awaitsStart'
 
-	// callsMethod calls method through the table of an interface value that the function makes.
-	function callsMethod(mutates self, method ast.FuncID, args RegList, dst Reg = noReg)
-		let value = fn.konst(block(0), value: 0)
-		let boxed = fn.b.f.newReg(IrKind.kindManaged)
-		let made = fn.b.frameBox(boxed, t: WitnessTable.make("table", concrete: p.builtins.countTy, iface: p.builtins.copyableTy, methods: ast.FuncIDList from [method]), src: value)
-		fn.b.emit(block(0), i: made)
-		let call = fn.b.callWitness(dst, conv: ReceiverConv.receiverLent, slot: 0, recv: boxed, args: args, err: noReg, sig: FloatSignature.words(), owns: table.noArgs, lends: dst != noReg)
-		fn.b.emit(block(0), i: call)
-	end 'callsMethod'
-
 	function callsValue(mutates self, address Reg)
 		let room = roomIn(fn)
 		self.callsValueOf(moves, args: regs2(address, b: room))
@@ -149,7 +139,7 @@ type LendTrial
 	function callsTable(mutates self, address Reg)
 		let method = lendee(p, name: "method", t: number, conv: ast.Convention.convMutates, gives: spot, leads: LeadingWord.receiver)
 		let room = roomIn(fn)
-		self.callsMethod(method, args: regs2(address, b: room))
+		callsMethod(fn, p: p, method: method, args: regs2(address, b: room))
 	end 'callsTable'
 
 	function captures(mutates self, address Reg)
@@ -286,6 +276,17 @@ function callsMade(mutates fn BpFn, value Reg, args RegList, dst Reg = noReg)
 	let call = fn.b.callValueInstr(dst, target: value, args: args, sig: FloatSignature.words(), owns: table.noArgs)
 	fn.b.emit(block(0), i: call)
 end 'callsMade'
+
+// callsMethod has the first block of fn call method through the table of an interface value that it makes. A call that is
+// given dst lends its result.
+function callsMethod(mutates fn BpFn, p ast.Project, method ast.FuncID, args RegList, dst Reg = noReg)
+	let value = fn.konst(block(0), value: 0)
+	let boxed = fn.b.f.newReg(IrKind.kindManaged)
+	let made = fn.b.frameBox(boxed, t: WitnessTable.make("table", concrete: p.builtins.countTy, iface: p.builtins.copyableTy, methods: ast.FuncIDList from [method]), src: value)
+	fn.b.emit(block(0), i: made)
+	let call = fn.b.callWitness(dst, conv: ReceiverConv.receiverLent, slot: 0, recv: boxed, args: args, err: noReg, sig: FloatSignature.words(), owns: table.noArgs, lends: dst != noReg)
+	fn.b.emit(block(0), i: call)
+end 'callsMethod'
 
 let bothLayouts = [ast.LayoutPurpose.numeric, ast.LayoutPurpose.current]
 
