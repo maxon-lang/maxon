@@ -12939,7 +12939,7 @@ so the code at `run` must have released and freed what the behaviour holds by th
   scheduler to go quiet, so a green thread held in a blocking call does not hold it. `__Builtins.schedRunLogDrain` writes the
   records of the scheduler's list into a byte array and takes them out of the log, and `__Builtins.schedRunLogGreenId` is the
   id of the running green thread that its records name. Off, each end of a switch reads one word of the scheduler's record.
-- **The monitor** (Go's sysmon) is a thread of its own that holds no processor and allocates nothing. It wakes every 20 µs
+- **The monitor** (Go's sysmon) is a thread of its own that holds no processor and allocates within a round alone, as it reaps a child. It wakes every 20 µs
   to 10 ms, the sleep short again only after it took a processor (Go's sysmon) or left a trim of the heaps' central record or a release pass under way, and on Windows sleeps on a high-resolution
   waitable timer as Go's does, since `Sleep` counts in the system's 15.6 ms ticks. On Windows its thread runs at
   `THREAD_PRIORITY_HIGHEST`, the level of Go's profileLoop, set while the thread is made suspended, before its first run
@@ -13556,7 +13556,7 @@ the scheduler), for the SIGQUIT dump and for the `freed at` and `allocated at` l
   and an ask to stop has it give the processor up and go on (`stopAsked`). A lock that it needs is waited for as long as its holder runs, and
   for a second once a thread has failed under a lock (`lockLost`); then the process ends with `fatal error: runtime lock: held for
   good, and needed to end the failed program` (`endingLockAwaited`). The wait for the other threads to park before the leaks are counted
-  (`quiesceForCount`) ends where one of them has failed meanwhile, and nothing is counted: main's end came first. Neither wait ends the process
+  (`quiesceForCount`), and then for the monitor's round to end (`stopMonitor`), ends where one of them has failed meanwhile, and nothing is counted: main's end came first. Neither wait ends the process
   while the dump of SIGQUIT is written, which ends it itself.
 - **The names** (`runtime/tracenames.maxon`; the text is in CLI_REFERENCE.md). Once every offset of every thread is written,
   the same walks run again (`traceFrames`), and `traceCall` writes a line for each call in place of its offset, so the names

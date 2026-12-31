@@ -355,7 +355,8 @@ on Linux and macOS what Go does on Windows:
   the system's timer, and the reference promises steps of 100 ns.
 - **Runtime code is never stopped by the monitor** (the link's map of the code gives it another kind than the program's), so an allocation,
   a queue operation or a lock's hold always ends on the thread it began on. An ask that finds a green thread there is taken as
-  the call returns to the program (below). The monitor allocates nothing and holds no processor.
+  the call returns to the program (below). The monitor holds no processor, and allocates within a round
+  alone, as it reaps a child.
 
 ## The close of an open file
 
@@ -616,7 +617,7 @@ goroutine's is. Where it differs from Go, and why:
   heap per processor, as Go's mcache is, would have to answer what a heap per thread does not: a processor has one thread
   at a time (a thread takes one only from the idle list or by a hand-off, under the lock, or back from a blocking call by a
   compare-exchange the monitor's retake races), but a thread in a blocking call, one stopped with no processor, and the
-  monitor hold none, and allocate (the monitor never does); the threads can outnumber the processors (a hand-off starts
+  monitor hold none, and allocate; the threads can outnumber the processors (a hand-off starts
   one); and the leak check sums every thread's heap (`liveBoxes`
   walks `schedAllThreadsOffset`), which a per-processor heap must replace with a sum over the processors and the threads
   that hold none.

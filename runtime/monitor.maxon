@@ -1,5 +1,5 @@
-// The monitor, Go's sysmon: a thread of its own that holds no processor, runs no green thread and allocates no heap box
-// (its heap stays noHeap but on macOS, where it may free one, and a sum of the boxes walks it: firstHeapThread), and
+// The monitor, Go's sysmon: a thread of its own that holds no processor and runs no green thread, whose reaps of ended children may
+// allocate and free boxes of its own heap within a round (a sum of the boxes walks it: firstHeapThread), and
 // wakes every monitorFirstMicros, sleeping longer while it finds nothing to do, up to monitorLongestMicros; while every processor
 // is idle and no green thread is held it sleeps until the earliest timer or the page heap's next release pass, or until a thread takes a processor
 // (monitorRest). Each round it first stops for good once the dump of the runtime's state is under way (dump.maxon), which on
@@ -110,13 +110,8 @@ function monitorMain(context Count)
 			idle = 0
 			delay = monitorFirstMicros
 		end 'woken'
-		if dumpAsked(scheduler) 'frozen'
-			#if os(Windows)
-				dumpAndExit(scheduler, writer: context, signalContext: noSignalContext)
-			#else
-				freezeStop(context)
-			#endif
-		end 'frozen'
+		monitorFrozen(context, scheduler: scheduler)
+		monitorRoundBegins(context, scheduler: scheduler)
 		let now = nanotime(context)
 		__Raw.storeRelease(scheduler, offset: schedClockOffset, value: now)
 		takeEventsIfStale(context, scheduler: scheduler, now: now)
@@ -139,8 +134,67 @@ function monitorMain(context Count)
 		end 'none'
 		// The rounds of a trim or a release pass that is not finished follow one another at the shortest sleep.
 		if pagesTick(pages, now: now) then idle = 0
+		monitorRoundEnds(context, scheduler: scheduler)
 	end 'rounds'
 end 'monitorMain'
+
+// monitorFrozen stops the monitor for good once the dump of the runtime's state is under way, which on Windows it writes itself.
+function monitorFrozen(context Count, scheduler Count)
+	if not dumpAsked(scheduler) then return
+	#if os(Windows)
+		dumpAndExit(scheduler, writer: context, signalContext: noSignalContext)
+	#else
+		freezeStop(context)
+	#endif
+end 'monitorFrozen'
+
+// The states of the word of the monitor's rounds (schedMonitorRoundOffset), Go's sched.sysmonlock, which sysmon holds for each of its rounds
+// and whoever takes it keeps sysmon from beginning another. It is no lock here: the one that stops the monitor never lets it go on, and it
+// may meet a monitor that failed in its round, which a lock's wait would take for a lock held for good.
+//
+// monitorBetween is no round under way, monitorInRound one, and monitorAwaited one whose end stopMonitor sleeps until. None begins
+// after monitorAwaited or monitorStopped.
+let monitorBetween = 0 as Count
+
+let monitorInRound = 1 as Count
+
+let monitorAwaited = 2 as Count
+
+let monitorStopped = 3 as Count
+
+// monitorRoundBegins marks a round under way, or stops the monitor for good where the leaks are counted.
+function monitorRoundBegins(context Count, scheduler Count)
+	if __Raw.compareExchange(scheduler, offset: schedMonitorRoundOffset, expected: monitorBetween, desired: monitorInRound) == monitorBetween then return
+	monitorFrozen(context, scheduler: scheduler)
+	freezeStop(context)
+end 'monitorRoundBegins'
+
+// monitorRoundEnds ends a round, whose boxes are all given back. The exchange is a release, so what the round did to the monitor's heap is
+// seen by the count that finds it over. The monitor of a round that the count waits for stops here, and looks for a dump before its wake,
+// after which the process may end.
+function monitorRoundEnds(context Count, scheduler Count)
+	if __Raw.compareExchange(scheduler, offset: schedMonitorRoundOffset, expected: monitorInRound, desired: monitorBetween) == monitorInRound then return
+	monitorFrozen(context, scheduler: scheduler)
+	notewakeup(scheduler, offset: schedStopNoteOffset)
+	freezeStop(context)
+end 'monitorRoundEnds'
+
+// stopMonitor stops the monitor for good between two of its rounds, for the count of the leaks once every other thread has parked, whose
+// wait has ended with its note (schedStopNoteOffset), which this one sleeps on. A round under way is waited for, but not where the monitor
+// has failed in it: nothing is counted then (checkLeaks). On Windows a monitor that failed writes no dump either, so none is waited for.
+function stopMonitor(context Count, scheduler Count)
+	noteclear(scheduler, offset: schedStopNoteOffset)
+	// A round may end, or the next begin, between the two exchanges.
+	while __Raw.compareExchange(scheduler, offset: schedMonitorRoundOffset, expected: monitorInRound, desired: monitorAwaited) != monitorInRound 'between'
+		if __Raw.compareExchange(scheduler, offset: schedMonitorRoundOffset, expected: monitorBetween, desired: monitorStopped) == monitorBetween then return
+	end 'between'
+	testMarkOnce(scheduler, hold: testHoldTracedLook, mark: testMonitorAwaited)
+	#if os(Windows)
+		_ = stopNoteAwaited(context, scheduler: scheduler, dumpEnds: false)
+	#else
+		_ = stopNoteAwaited(context, scheduler: scheduler, dumpEnds: true)
+	#endif
+end 'stopMonitor'
 
 // timersOwnedByWaiter is whether the thread that holds the event queue's claim owns the earliest timer: its wait ends at that
 // timer's when, since every arm or move that makes a timer its heap's earliest breaks the wait (wakeEventQueue), and every give-back

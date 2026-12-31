@@ -3391,9 +3391,10 @@ end 'requestedWorkers'
 // its kept runs and waiting, touches no word heapLive reads), so the lock that takes it off is its acknowledgement, a full
 // barrier that publishes those changes. Taken off, it waits for good, since only a thread that took it off the list hands it
 // a processor or wakes it (takeThreadFor, letHandGo, startPinned for a pinned one, and none is pinned). Neither the monitor
-// nor the template thread is on the list. liveBoxes walks the monitor's heap too (firstHeapThread): it frees a heap box only as it
-// takes events, which it ends before the drain's end is decided, and with nothing left it readies, wakes and starts nothing. The
-// template allocates none, and only starts threads that are on the list already.
+// nor the template thread is on the list. liveBoxes walks the monitor's heap too (firstHeapThread), and a round of the monitor may have
+// boxes out though the drain's end is decided: it reaps the children that nothing waits for (unwatchedLooked) and may begin a take of
+// events as the end is decided. So it is stopped last, between two rounds (stopMonitor), once no thread is left that it could
+// be needed for. The template allocates none, and only starts threads that are on the list already.
 //
 // The wait ends because every other thread reaches the idle list once the drain has ended with every processor idle and
 // mainRun has found no behaviour or green thread live (nothingLeft), and since the drain's end is decided no thread is given a processor
@@ -3430,17 +3431,25 @@ function quiesceForCount(context Count) returns Count
 		let others = otherThreadCount(scheduler)
 		if parked >= others 'all'
 			unlock(scheduler, offset: schedLockOffset)
+			stopMonitor(context, scheduler: scheduler)
 			return parked
 		end 'all'
 		__Raw.storeWord(scheduler, offset: schedStopWaitOffset, value: __Raw.wrappingSub(others, right: parked))
 		noteclear(scheduler, offset: schedStopNoteOffset)
 		unlock(scheduler, offset: schedLockOffset)
 		if __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) == 0 then breakEventWait(scheduler)
-		while not notetsleep(scheduler, offset: schedStopNoteOffset, nanos: endingNapNanos) 'parking'
-			if exitClaimWaited(scheduler) and not stopsAtFreeze(scheduler, context: context) then return parked
-		end 'parking'
+		if not stopNoteAwaited(context, scheduler: scheduler, dumpEnds: true) then return parked
 	end 'quiesce'
 end 'quiesceForCount'
+
+// stopNoteAwaited sleeps until the stop note is woken and says whether it was: not where a thread has failed meanwhile, which waits for the
+// exit claim that the main thread has. With dumpEnds a dump under way is waited for then too, since its writer ends the process.
+function stopNoteAwaited(context Count, scheduler Count, dumpEnds bool) returns bool
+	while not notetsleep(scheduler, offset: schedStopNoteOffset, nanos: endingNapNanos) 'stopping'
+		if exitClaimWaited(scheduler) and not (dumpEnds and stopsAtFreeze(scheduler, context: context)) then return false
+	end 'stopping'
+	return true
+end 'stopNoteAwaited'
 
 // otherThreadCount is the threads that run green threads besides main's, the ones quiesceForCount waits for.
 function otherThreadCount(scheduler Count) returns Count

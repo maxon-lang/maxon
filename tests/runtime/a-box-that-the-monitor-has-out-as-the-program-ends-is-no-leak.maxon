@@ -1,0 +1,34 @@
+// The monitor reaps the children that nothing waits for, and its look at one that this process traces has boxes out, which it frees
+// before its round ends. A count of the leaks made meanwhile finds them, so the count stops the monitor between two rounds first
+// (stopMonitor). Here the run's reaper is traced and killed, and the event queue refuses to watch it (testRefuseDetachedWatch), so it is on the
+// record that the monitor looks at, its end owed to the trace. A take of events that met it would be in a hand, which the drain's end waits
+// for. The monitor is held in that look (testHoldTracedLook) until the count waits for its round: a count that did not would find both boxes. Nothing waits for a report of the
+// trace, so no taker of the reports runs, which would take the reaper's end before the monitor looks.
+// The tracer of a process is a thread, so main keeps its own.
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/reapers
+// with: runtime/wakes
+// with: runtime/watches
+// with: runtime/trees
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: processes ptrace
+//> the monitor has the boxes of its look out: true
+
+function main() returns ExitCode
+	if not schedPin() then panic("main cannot keep its thread")
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: 0, add: testHoldTracedLook)
+	testHoldsChange(scheduler, clear: 0, add: testRefuseDetachedWatch)
+	let handle = shellStarted("exit 0")
+	let wait = runWaitOf(handle)
+	exitSeen(wait)
+	let reaper = wordAt(wait, offset: waitReaperOffset)
+	reaperTraced(ptraceSeize, pid: reaper)
+	if failed(signalProcess(reaper, signal: killSignal)) then panic("the reaper was not killed")
+	subprocessReleaseHandle(handle)
+	holdUntil(scheduler, hold: testHoldTracedLook, bits: testTracedLookHeld, value: testTracedLookHeld)
+	write(standardOutputStream, text: "the monitor has the boxes of its look out: {testHeld(scheduler, bits: testTracedLookHeld)}\n")
+	schedUnpin()
+	return 0
+end 'main'

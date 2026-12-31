@@ -264,7 +264,7 @@ profiled form (`ir.heapProfileSwaps`), so no other build carries a branch of the
 
 `HeapStats` reads per-heap plain counters (`heapAllocsOffset`, `heapFreesOffset`, `heapAllocBytesOffset`).
 Under `--count-allocations`, `liveBoxes()` (`runtime/heap.maxon`) runs after `quiesceForCount` parks all
-worker threads and sums `heapOutOffset` minus stacked slots (`heapStackedSlots`) across all thread heaps. A heap's `heapOutOffset` counts the
+worker threads and stops the monitor between two of its rounds (`stopMonitor`), and sums `heapOutOffset` minus stacked slots (`heapStackedSlots`) across all thread heaps. A heap's `heapOutOffset` counts the
 slots it carves and takes from the central record, less those it gives to it, so the slots on the central record are in no
 heap's figure, and one heap's figure is below 0 where its thread freed what others allocated. When the sum is not 0,
 `checkLeaks` writes those figures per heap after the count's line.
