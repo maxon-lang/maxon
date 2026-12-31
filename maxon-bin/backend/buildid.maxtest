@@ -68,3 +68,42 @@ test 'the build id in an image without debug info is that of its sidecar with it
 		refused(reason) then panic("the sidecar does not read: {reason}")
 	end 'sidecar'
 end 'the build id in an image without debug info is that of its sidecar with it'
+
+// filled is a file of count bytes of filler, none of them a zero digit.
+function filled(count Count) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for _ in 0 upto count 'bytes'
+		bytes.appendString("x")
+	end 'bytes'
+	return bytes
+end 'filled'
+
+// withField is file with text, then zeros zero digits, at its end.
+function withField(consumes file ByteArray, text String, zeros Count) returns ByteArray
+	var bytes = file
+	bytes.appendString(text)
+	for _ in 0 upto zeros 'zeros'
+		bytes.appendString("0")
+	end 'zeros'
+	return bytes
+end 'withField'
+
+function requireFieldAt(file ByteArray, expected Count, what String)
+	let at = buildIdField(file)
+	if at != expected then panic("{what}: the field is at {at}, not {expected}")
+end 'requireFieldAt'
+
+test 'the field of the build id is the first place where its prefix is followed by all its zeros, wherever it lies'
+	let width = buildIdPrefix.byteLength()
+	for lead in 0 upto 3 * buildIdDigits 'leads'
+		let at = target.sum(lead, b: width)
+		requireFieldAt(withField(filled(lead), text: buildIdPrefix, zeros: buildIdDigits), expected: at, what: "a field that ends the file after {lead} bytes")
+		requireFieldAt(withField(withField(filled(lead), text: buildIdPrefix, zeros: buildIdDigits), text: "tail{buildIdPrefix}", zeros: buildIdDigits), expected: at, what: "the first of two fields after {lead} bytes")
+		requireFieldAt(withField(filled(lead), text: buildIdPrefix, zeros: 3 * buildIdDigits), expected: at, what: "a field in a long run of zeros after {lead} bytes")
+		requireFieldAt(withField(withField(filled(lead), text: "", zeros: 3 * buildIdDigits), text: buildIdPrefix, zeros: buildIdDigits), expected: target.sum(at, b: 3 * buildIdDigits), what: "a field behind zeros that no prefix begins, after {lead} bytes")
+		requireFieldAt(withField(withField(filled(lead), text: buildIdPrefix, zeros: buildIdDigits - 1), text: "x", zeros: 0), expected: noBuildIdField, what: "a prefix with a zero too few after {lead} bytes")
+		requireFieldAt(withField(filled(lead), text: "maxon build if ", zeros: buildIdDigits), expected: noBuildIdField, what: "zeros after another text after {lead} bytes")
+	end 'leads'
+	requireFieldAt(filled(0), expected: noBuildIdField, what: "an empty file")
+	requireFieldAt(withField(filled(0), text: "", zeros: buildIdDigits), expected: noBuildIdField, what: "a file that is zeros alone")
+end 'the field of the build id is the first place where its prefix is followed by all its zeros, wherever it lies'

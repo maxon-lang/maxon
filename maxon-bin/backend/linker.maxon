@@ -810,9 +810,10 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	var depths = StackDepths.of(links, kind: StackDepthKind.returningChains, onOwnStack: false)
 	let places = TablePlaces.make(tableAt, waitsAt: waitsAt, factsAt: factsAt, foreignAt: foreignAt, roleAt: roleAt, lateAt: lateAt, partsAt: partsAt, codeSize: sizes.code)
 	for i in 0 upto links.count() 'copy'
-		copyAndPatch(code, parts: parts, links: links, unit: i, u: units.at(i), defined: defined, image: image, imports: imports, places: places, arch: platform.arch, depths: depths, units: units, symbols: symbols, veneers: veneers)
+		copyData(parts, links: links, unit: i, u: units.at(i), defined: defined, depths: depths, units: units, symbols: symbols)
 	end 'copy'
-	veneers.write(code, start: sizes.code, links: links, defined: defined, image: image, places: places)
+	patchCode(code, links: links, units: units, defined: defined, image: image, imports: imports, places: places, arch: platform.arch, veneers: veneers, shares: shares)
+	veneers.write(code, origin: 0, start: sizes.code, links: links, defined: defined, image: image, places: places)
 	map.write(parts.data, at: tableAt, codeBelow: belowTable(image.textRva, table: target.sum(image.dataRva, b: tableAt)))
 	target.copyInto(parts.data, at: lateAt, src: late.bytes)
 	waits.write(parts.constants, at: waitsAt, image: image)
@@ -1636,18 +1637,16 @@ function stampBuildIdAt(mutates data ByteArray, links LinkUnitList, symbols Symb
 	mxdbg.stampBuildId(data, at: target.sum(pieceDataOffset(l, piece: at.part, offset: at.offset), b: within), buildId: buildId)
 end 'stampBuildIdAt'
 
-// copyRange puts the bytes of src from one offset up to another at an offset of dest.
-function copyRange(mutates dest ByteArray, at Count, src ByteArray, begin Count, finish Count)
-	for i in begin upto finish 'each'
-		try dest.set(try at + (i - begin) otherwise panic("link: a copy past memory"), value: try src.get(i) otherwise panic("src: index out of range")) otherwise panic("dest: index out of range")
-	end 'each'
-end 'copyRange'
-
-// appendRange puts the bytes of src from one offset up to another at the end of dest.
+// appendRange puts the bytes of src from one offset up to another at the end of dest, a word at a time.
 function appendRange(mutates dest ByteArray, src ByteArray, begin Count, finish Count)
-	for i in begin upto finish 'each'
+	var from = begin
+	while target.sum(from, b: wordBytes) <= finish 'words'
+		dest.appendWord64(try src.readWord64(from) otherwise panic("src: a word out of range"))
+		from = target.sum(from, b: wordBytes)
+	end 'words'
+	for i in from upto finish 'rest'
 		dest.push(try src.get(i) otherwise panic("src: index out of range"))
-	end 'each'
+	end 'rest'
 end 'appendRange'
 
 // StackDepthKind is which chains of callees a stack depth counts.
@@ -1925,11 +1924,9 @@ function isLiveTarget(links LinkUnitList, t LinkTarget) returns bool
 	end 'kind'
 end 'isLiveTarget'
 
-// copyAndPatch puts the live sections and pieces of a unit, u at place unit of the layout, into the code and the data of the
-// image and fills in the addresses they refer to. What the image keeps of a section moves as a whole. The units
-// come in the order of their places, so the code is written in that order, with the veneers between the sections and traps in the gaps
-// that align a section.
-function copyAndPatch(mutates code ByteArray, mutates parts ImageParts, links LinkUnitList, unit Count, u CodeUnit, defined LinkTargetList, image Image, imports LinkImports, places TablePlaces, arch ast.TargetArch, mutates depths StackDepths, units LinkUnits, symbols SymbolIds, veneers Veneers)
+// copyData puts the live pieces of a unit, u at place unit of the layout, into the read-only data and the data of the image, and in them
+// the words of the stack depths of the calls that they hold the words of.
+function copyData(mutates parts ImageParts, links LinkUnitList, unit Count, u CodeUnit, defined LinkTargetList, mutates depths StackDepths, units LinkUnits, symbols SymbolIds)
 	let l = try links.get(unit) otherwise panic("links: index out of range")
 	for p in 0 upto l.liveData.count() 'pieces'
 		if not l.liveData.get(p) then continue 'pieces'
@@ -1951,41 +1948,115 @@ function copyAndPatch(mutates code ByteArray, mutates parts ImageParts, links Li
 		let area = depths.areaBelow(destination.unit, section: destination.part)
 		target.writeLittle(parts.constants, at: try l.constBase + l.dataAtAt(piece) + (u.data.depths.get(d).pos - l.pieceAt(piece)) otherwise panic("link: data past memory"), width: wordBytes, value: stackDepthsWord(bytes, area: area))
 	end 'depths'
+end 'copyData'
+
+// leastShareCodeBytes is how much code a share copies and patches at least: about a millisecond of work.
+let leastShareCodeBytes = 262144 as Count
+
+// CodeRun is the image's code of the units from first up to stop: from origin, where the code of the units before them ends, to
+// the end of theirs, with the traps and veneers that lie there. A link of one run writes it where the image's code is.
+type CodeRun
+	var first as Count
+	var stop as Count
+	var origin as Count
+	var code as ByteArray
+
+	static function make(first Count, stop Count, origin Count, consumes code ByteArray) returns CodeRun
+		return CodeRun{first: first, stop: stop, origin: origin, code: code}
+	end 'make'
+end 'CodeRun'
+
+typealias CodeRuns = Array with CodeRun
+
+// patchCode appends to code, which is empty, the live sections of every unit with the addresses they refer to filled in, in runs of
+// units that are written at once and joined in their order.
+function patchCode(mutates code ByteArray, links LinkUnitList, units LinkUnits, defined LinkTargetList, image Image, imports LinkImports, places TablePlaces, arch ast.TargetArch, veneers Veneers, mutates shares table.Shares)
+	var weights = project.CountList.create(0)
+	for i in 0 upto links.count() 'weights'
+		weights.push(linkAt(links, i: i).codeSize)
+	end 'weights'
+	let starts = shares.starts(table.SharedWork.patching, weights: weights, first: 0, leastShare: leastShareCodeBytes)
+	var runs = CodeRuns.create(0)
+	var origin = 0 as Count
+	for s in 1 upto starts.count() 'runs'
+		let first = table.itemAt(starts, at: table.predecessor(s))
+		let stop = table.itemAt(starts, at: s)
+		var finish = origin
+		for i in first upto stop 'units'
+			finish = try codeFinish(linkAt(links, i: i)) otherwise finish
+		end 'units'
+		let buffer = exchange(code, value: ByteArray.create(0)) if s == 1 else ByteArray.create(after(origin, at: finish), zeroed: false)
+		runs.push(CodeRun.make(first, stop: stop, origin: origin, code: buffer))
+		origin = finish
+	end 'runs'
+	parallel run in runs 'patch'
+		for i in run.first upto run.stop 'units'
+			patchUnit(run, links: links, unit: i, u: units.at(i), defined: defined, image: image, imports: imports, places: places, arch: arch, veneers: veneers)
+		end 'units'
+	end 'patch'
+	for mutates run in runs 'join'
+		if run.first == 0 'start'
+			code = exchange(run.code, value: ByteArray.create(0))
+		end 'start' else 'after'
+			if code.count() != run.origin then panic("link: a run of the code at {run.origin}, after code of {code.count()} bytes")
+			code.append(exchange(run.code, value: ByteArray.create(0)))
+		end 'after'
+	end 'join'
+end 'patchCode'
+
+// codeFinish is where the image's code of a unit ends: that of its last live section.
+function codeFinish(l LinkUnit) returns Count throws Miss
+	var s = l.liveCode.count()
+	while s > 0 'sections'
+		s = table.predecessor(s)
+		if l.liveCodeAt(s) then return target.sum(l.placedStart(s), b: l.keptLength(s))
+	end 'sections'
+	throw Miss.notFound
+end 'codeFinish'
+
+// patchUnit appends to run the live sections of a unit, u at place unit of the layout, and fills in the addresses they refer to.
+// What the image keeps of a section moves as a whole. The units of a run come in the order of their places, so the code is written
+// in that order, with the veneers between the sections and traps in the gaps that align a section.
+function patchUnit(mutates run CodeRun, links LinkUnitList, unit Count, u CodeUnit, defined LinkTargetList, image Image, imports LinkImports, places TablePlaces, arch ast.TargetArch, veneers Veneers)
+	let l = linkAt(links, i: unit)
+	let textRva = target.sum(image.textRva, b: run.origin)
 	for s in 0 upto l.liveCode.count() 'sections'
 		if not l.liveCode.get(s) then continue 'sections'
-		let begin = l.sectionAt(s).clone()
-		let finish = l.sectionAt(s + 1).clone()
+		let begin = l.sectionAt(s)
+		let finish = l.sectionAt(table.successor(s))
 		let from = l.keptStart(s)
 		let to = finish.code
 		let start = l.placedStart(s)
-		veneers.write(code, start: start, links: links, defined: defined, image: image, places: places)
-		encodeTraps(code, arch: arch, bytes: try start - code.count() otherwise panic("link: sections out of the order of their places"))
-		appendRange(code, src: u.asm.code, begin: from, finish: to)
+		veneers.write(run.code, origin: run.origin, start: start, links: links, defined: defined, image: image, places: places)
+		encodeTraps(run.code, arch: arch, bytes: try start - (run.origin + run.code.count()) otherwise panic("link: sections out of the order of their places"))
+		appendRange(run.code, src: u.asm.code, begin: from, finish: to)
 		for j in begin.dataFixups upto finish.dataFixups 'dataFixups'
-			let fixup = u.asm.dataFixupAt(j).clone()
+			let fixup = u.asm.dataFixupAt(j)
 			if fixup.pos < from or fixup.pos >= to then continue 'dataFixups'
 			let destination = pieceRva(l, piece: l.dataPieceAt(j), offset: fixup.dataOffset, image: image)
-			linkPatch(code, kind: fixup.kind, pos: placedWithin(fixup.pos, code: begin.code, finish: to, kept: from, start: start), textRva: image.textRva, target: destination)
+			let pos = placedWithin(fixup.pos, code: begin.code, finish: to, kept: from, start: start)
+			linkPatch(run.code, kind: fixup.kind, pos: after(run.origin, at: pos), textRva: textRva, target: destination)
 		end 'dataFixups'
 		for j in begin.importFixups upto finish.importFixups 'importFixups'
-			let fixup = u.asm.importFixupAt(j).clone()
+			let fixup = u.asm.importFixupAt(j)
 			if fixup.pos < from or fixup.pos >= to then continue 'importFixups'
-			linkPatch(code, kind: fixup.kind, pos: placedWithin(fixup.pos, code: begin.code, finish: to, kept: from, start: start), textRva: image.textRva, target: importRva(imports, name: fixup.name, image: image, places: places))
+			let pos = placedWithin(fixup.pos, code: begin.code, finish: to, kept: from, start: start)
+			linkPatch(run.code, kind: fixup.kind, pos: after(run.origin, at: pos), textRva: textRva, target: importRva(imports, name: fixup.name, image: image, places: places))
 		end 'importFixups'
 		for j in begin.symbolFixups upto finish.symbolFixups 'symbolFixups'
-			let fixup = u.asm.symbolFixupAt(j).clone()
+			let fixup = u.asm.symbolFixupAt(j)
 			if fixup.pos < from or fixup.pos >= to then continue 'symbolFixups'
-			let destination = (try defined.get(l.targetAt(j)) otherwise panic("defined: index out of range")).clone()
+			let destination = targetOf(defined, id: l.targetAt(j))
 			if not isLiveTarget(links, t: destination) then panic("link: a live fixup has a destination the link drops, of kind {destination.kind.name}")
 			if fixup.addend != 0 and entersCheck(links, t: destination) then panic("link: a reference past the start of {fixup.symbol}, which has an entry check")
 			let address = targetRva(links, t: destination, image: image, places: places)
 			let pos = placedWithin(fixup.pos, code: begin.code, finish: to, kept: from, start: start)
 			var reached = try address + fixup.addend otherwise panic("link: an address past the image")
 			if fixup.kind == FixupKind.branch26 then reached = target.sum(image.textRva, b: veneers.wayTo(l.targetAt(j), pos: pos, start: start, to: after(image.textRva, at: reached)))
-			linkPatch(code, kind: fixup.kind, pos: pos, textRva: image.textRva, target: reached)
+			linkPatch(run.code, kind: fixup.kind, pos: after(run.origin, at: pos), textRva: textRva, target: reached)
 		end 'symbolFixups'
 	end 'sections'
-end 'copyAndPatch'
+end 'patchUnit'
 
 // importRva is the address, from the image's base, of the word that a call of the library function name takes the function's address from: its slot,
 // or its word in the table of the late functions.
@@ -2004,7 +2075,7 @@ function importRva(imports LinkImports, name String, image Image, places TablePl
 end 'importRva'
 
 function copyPiece(mutates into ByteArray, base Count, l LinkUnit, p Count, src ByteArray)
-	copyRange(into, at: try base + l.dataAtAt(p) otherwise panic("link: data past memory"), src: src, begin: l.pieceAt(p), finish: l.pieceAt(table.successor(p)))
+	target.copyRange(into, at: try base + l.dataAtAt(p) otherwise panic("link: data past memory"), src: src, begin: l.pieceAt(p), finish: l.pieceAt(table.successor(p)))
 end 'copyPiece'
 
 union ImportProfile
@@ -2222,7 +2293,7 @@ type TextPool
 		var next = head
 		for text in texts 'texts'
 			offsets.push(next)
-			copyRange(data, at: try at + next otherwise panic("link: data past memory"), src: text.toByteArray(), begin: 0, finish: text.byteLength())
+			target.copyRange(data, at: try at + next otherwise panic("link: data past memory"), src: text.toByteArray(), begin: 0, finish: text.byteLength())
 			next = try next + text.byteLength() otherwise panic("link: data past memory")
 		end 'texts'
 	end 'write'

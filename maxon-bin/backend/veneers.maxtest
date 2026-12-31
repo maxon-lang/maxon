@@ -192,8 +192,10 @@ test 'the reach of each kind of arm64 branch ends at its last word, and a b past
 end 'the reach of each kind of arm64 branch ends at its last word, and a b past it in one function is left to the link'
 
 // steppingUnits are a program whose functions, each of steppingBytes but the entry, call and jump to each other across the ones between
-// them: the exit code counts the functions that ran, step7 by 20, home by 10 and each other by 1.
-function steppingUnits(system ast.TargetSystem) returns UnitList
+// them: the exit code counts the functions that ran, step7 by 20, home by 10 and each other by 1. They are one unit, or with unitEach
+// each function a unit of its own.
+function steppingUnits(system ast.TargetSystem, unitEach bool = false) returns UnitList
+	var own = UnitList.create(0)
 	let count = arm64StubArg(0)
 	let kept = target.Arm64Register.x9
 	var u = CodeUnit.new()
@@ -202,9 +204,11 @@ function steppingUnits(system ast.TargetSystem) returns UnitList
 	u.asm.arm64CallSymbol("step7")
 	u.asm.arm64CallSymbol("step7")
 	emitArm64Exit(u, system: system)
+	if unitEach then endUnit(own, u: u)
 	beginStep(u, symbol: "home", counts: 10)
 	u.asm.arm64Ret()
 	for step in 1 upto 7 'steps'
+		if unitEach then endUnit(own, u: u)
 		beginStep(u, symbol: "step{step}", counts: 1)
 		if step == 6 'last'
 			u.asm.arm64Ret()
@@ -212,16 +216,21 @@ function steppingUnits(system ast.TargetSystem) returns UnitList
 			u.asm.arm64JumpSymbol("step{step + 1}")
 		end 'next'
 	end 'steps'
+	if unitEach then endUnit(own, u: u)
 	beginStep(u, symbol: "step7", counts: 20)
 	u.asm.arm64Mov(kept, src: arm64LinkRegister)
 	u.asm.arm64CallSymbol("step1")
 	u.asm.arm64Mov(arm64LinkRegister, src: kept)
 	u.asm.arm64JumpSymbol("home")
-	u.asm.endLabels()
-	var own = UnitList.create(0)
-	own.push(u)
+	endUnit(own, u: u)
 	return own
 end 'steppingUnits'
+
+// endUnit puts u, ended, at the end of units, and leaves it a new unit.
+function endUnit(mutates units UnitList, mutates u CodeUnit)
+	u.asm.endLabels()
+	units.push(exchange(u, value: CodeUnit.new()))
+end 'endUnit'
 
 let steppingBytes = 2004 as Count
 

@@ -252,7 +252,7 @@ end 'placeData'
 // it is with them, before Mach-O signs it: the first sixteen bytes of its SHA-256, which sha256sum of the image with its zeros
 // gives. So the ID is the same for the same image on every machine (c2 == c3 holds), and the compiler reads its own identity
 // from its constant instead of hashing its executable. An image without the field, any program's, is written as it is. The
-// search reads the image once, and the digest is taken only of an image with the field.
+// search looks at few of the image's bytes, and the digest is taken only of an image with the field.
 export let buildIdPrefix = "maxon build id "
 
 export let buildIdDigits = 32 as Count
@@ -272,36 +272,44 @@ end 'stampBuildId'
 let noBuildIdField = 0xFFFFFFFFFFFFFFFF as Count
 
 // buildIdField is the offset of the zeros of the build ID's field in file: the first place where buildIdPrefix is followed
-// by buildIdDigits zeros, or noBuildIdField.
+// by buildIdDigits zeros, or noBuildIdField. A run of so many zero digits holds one of the bytes that lie buildIdDigits
+// apart, so only those are looked at. The prefix ends with a byte that is no zero digit, so the field begins its run.
 function buildIdField(file ByteArray) returns Count
-	let prefix = buildIdPrefix
-	let width = prefix.byteLength()
-	let first = prefix.byteAt(0)
-	let n = file.count()
-	if n < target.sum(width, b: buildIdDigits) then return noBuildIdField
-	let last = try n - width - buildIdDigits otherwise return noBuildIdField
-	for i in 0 upto target.sum(last, b: 1) 'scan'
-		if (try file.get(i) otherwise panic("file: index out of range")) != first then continue 'scan'
-		var matches = true
-		for k in 1 upto width 'prefix'
-			if (try file.get(target.sum(i, b: k)) otherwise panic("file: index out of range")) != prefix.byteAt(k) 'differs'
-				matches = false
-				break 'prefix'
-			end 'differs'
-		end 'prefix'
-		if not matches then continue 'scan'
-		let digits = target.sum(i, b: width)
-		var zeros = true
-		for k in 0 upto buildIdDigits 'zeros'
-			if (try file.get(target.sum(digits, b: k)) otherwise panic("file: index out of range")) != zeroDigit 'digit'
-				zeros = false
-				break 'zeros'
-			end 'digit'
-		end 'zeros'
-		if zeros then return digits
-	end 'scan'
+	var looked = buildIdDigits - 1
+	while looked < file.count() 'looks'
+		if isZeroDigit(file, at: looked) 'zero'
+			var start = looked
+			var back = 0 as Count
+			while start > 0 and back < buildIdDigits and isZeroDigit(file, at: table.predecessor(start)) 'back'
+				start = table.predecessor(start)
+				back = table.successor(back)
+			end 'back'
+			// A run that goes back as far as the byte looked at before this one was looked at there.
+			if back < buildIdDigits and holdsBuildIdField(file, at: start) then return start
+		end 'zero'
+		looked = target.sum(looked, b: buildIdDigits)
+	end 'looks'
 	return noBuildIdField
 end 'buildIdField'
+
+// holdsBuildIdField is whether buildIdPrefix ends at at of file and buildIdDigits zeros start there.
+function holdsBuildIdField(file ByteArray, at Count) returns bool
+	let prefix = buildIdPrefix
+	let width = prefix.byteLength()
+	if at < width or target.sum(at, b: buildIdDigits) > file.count() then return false
+	let begin = at - width
+	for k in 0 upto width 'prefix'
+		if (try file.get(target.sum(begin, b: k)) otherwise panic("file: index out of range")) != prefix.byteAt(k) then return false
+	end 'prefix'
+	for k in 0 upto buildIdDigits 'zeros'
+		if not isZeroDigit(file, at: target.sum(at, b: k)) then return false
+	end 'zeros'
+	return true
+end 'holdsBuildIdField'
+
+function isZeroDigit(file ByteArray, at Count) returns bool
+	return (try file.get(at) otherwise panic("file: index out of range")) == zeroDigit
+end 'isZeroDigit'
 
 // deliveredBytesOf is the bytes of the files that the image and the bytes beside it (sidecar, symbolMap) make of the delivery's
 // executable. A Mach-O image is signed under the executable's name first, with the get-task-allow entitlement where it is

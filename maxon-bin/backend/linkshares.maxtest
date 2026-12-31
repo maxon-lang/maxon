@@ -1,0 +1,126 @@
+// A link that copies and patches its units' code in runs of units (SharedWork.patching) holds to one of a single run: the same image
+// and the same map of its symbols.
+
+// The modules of a chained program, and the functions of each.
+let chainModules = 6 as Count
+
+let chainFunctions = 5 as Count
+
+typealias DeclList = Array with ast.FuncID
+
+typealias DeclLists = Array with DeclList
+
+// chainLink gives the first byte of a text of its own, which the link places with the data of its module, added to what the function
+// of its place in the next module gives, where there is one.
+function chainLink(p ast.Project, decl ast.FuncID, name String, next DeclList) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: name.clone(), paramCount: 0)
+	let line = b.str("the text of {name}, which no String holds in its words")
+	let bytes = b.reg()
+	let box = b.f.newFrameBox()
+	b.emit(ir.newStrBytes(bytes, src: line, box: box))
+	var total = b.reg()
+	b.emit(ir.newLoadRaw(total, addr: bytes, width: ir.RawWidth.width8))
+	for callee in next 'next'
+		let called = b.call(callee, args: ir.RegList.create(0), errReg: ir.noReg)
+		total = b.add(total, right: called)
+	end 'next'
+	b.finish(ir.newRet(total))
+	return b.f
+end 'chainLink'
+
+// chainedProgram are modules each of whose functions reads a text and calls the function of its place in the next module, and a main,
+// in the first, that calls each function of the module after its own.
+function chainedProgram(mutates p ast.Project) returns (FunctionLists, ast.FuncID)
+	let main = addFunction(p, name: "main", errTy: ast.noType)
+	var decls = DeclLists.create(0)
+	for m in 0 upto chainModules 'declared'
+		var module = DeclList.create(0)
+		for i in 0 upto chainFunctions 'functions'
+			module.push(addFunction(p, name: "chain{m}x{i}", errTy: ast.noType))
+		end 'functions'
+		decls.push(module)
+	end 'declared'
+	var modules = FunctionLists.create(0)
+	var b = ir.FnBuilder.new(main, name: "main", paramCount: 0)
+	for callee in try decls.get(0) otherwise panic("linkshares: a program of no module") 'calls'
+		_ = b.call(callee, args: ir.RegList.create(0), errReg: ir.noReg)
+	end 'calls'
+	let code = b.constant(0)
+	b.finish(ir.newRet(code))
+	modules.push(ir.oneFunction(b.f))
+	for m in 0 upto chainModules 'modules'
+		var fns = ir.IrFunctionList.create(0)
+		for i in 0 upto chainFunctions 'functions'
+			var next = DeclList.create(0)
+			if table.successor(m) < chainModules then next.push(try (try decls.get(table.successor(m)) otherwise panic("linkshares: no next module")).get(i) otherwise panic("linkshares: no function of its place"))
+			let decl = try (try decls.get(m) otherwise panic("linkshares: no module")).get(i) otherwise panic("linkshares: no function")
+			fns.push(chainLink(p, decl: decl, name: "chain{m}x{i}", next: next))
+		end 'functions'
+		modules.push(fns)
+	end 'modules'
+	return (modules, main)
+end 'chainedProgram'
+
+// SharedLink is what a link of a chained program gave, and how many of its runs of work patched code in runs of units.
+type SharedLink
+	var file as ByteArray
+	var symbolMap as String
+	var splits as Count
+
+	static function of(platform ast.Target, forced table.ForcedSharing) returns SharedLink
+		var p = ir.irProject(target: platform)
+		let (modules, main) = chainedProgram(p)
+		var shares = table.Shares.make(forced)
+		var unrecorded = ast.TargetReads.none()
+		let units = emittedUnits(p, modules: modules)
+		let linked = accepted(linkStamped(p, modules: units, ready: testReady(p.targetReadBy(unrecorded), count: false), entry: ast.funcLinkName(p, fid: main), options: RuntimeOptions.make(false), stamp: ImageStamp.unnamed(), coverage: CoveragePlan.off, heapProfile: HeapProfiling.off, shares: shares, mapsSymbols: true, describes: false, foreignParts: ForeignParts.create(0)))
+		return SharedLink{file: linked.image.file.clone(), symbolMap: linked.symbolMap.clone(), splits: shares.splitsOf(table.SharedWork.patching)}
+	end 'of'
+end 'SharedLink'
+
+// requireSameLink holds the image and the map of a link whose runs are forced to those of a link of one run, and gives how many runs
+// of patching the forced link split.
+function requireSameLink(platform ast.Target) returns Count
+	let whole = SharedLink.of(platform, forced: table.ForcedSharing.never)
+	let split = SharedLink.of(platform, forced: table.ForcedSharing.always)
+	if whole.splits != 0 then panic("{platform.name()}: a link told to split nothing split its patching {whole.splits} times")
+	if let differs = try table.differingOffset(whole.file, other: split.file) 'differs'
+		panic("{platform.name()}: the image of a link whose code is patched in runs differs at {differs}")
+	end 'differs'
+	table.assertEqStr(split.symbolMap, expected: whole.symbolMap, label: "{platform.name()}: the map of the symbols")
+	return split.splits
+end 'requireSameLink'
+
+test 'a link whose code is patched in runs of units gives the image of x64-linux, x64-windows and arm64-macos that one run gives'
+	for platform in [ast.Target.linuxX64(), ast.Target.windowsX64(), ast.Target.make(arm64Arch, system: ast.TargetSystem.macos)] 'targets'
+		let splits = requireSameLink(platform)
+		if splits != 1 then panic("{platform.name()}: a link told to split everything split its patching {splits} times")
+	end 'targets'
+end 'a link whose code is patched in runs of units gives the image of x64-linux, x64-windows and arm64-macos that one run gives'
+
+test 'the wasm link, which writes a module function by function, patches in no runs and gives one module for wasm32-wasi'
+	let splits = requireSameLink(ast.Target.make(ast.TargetArch.wasm32, system: ast.TargetSystem.wasi))
+	if splits != 0 then panic("wasm32-wasi: the wasm link split its patching {splits} times")
+end 'the wasm link, which writes a module function by function, patches in no runs and gives one module for wasm32-wasi'
+
+test 'the veneers between runs of units are those of one run'
+	let platform = ast.Target.make(arm64Arch, system: ast.TargetSystem.linux)
+	var files = Array.create(0) as Array with ByteArray
+	var codeBytes = 0 as Count
+	for forced in [table.ForcedSharing.never, table.ForcedSharing.always] 'links'
+		var shares = table.Shares.make(forced)
+		let units = LinkUnits.make(freeze(UnitList.create(0)), own: steppingUnits(platform.system, unitEach: true))
+		let linked = accepted(linkSharing(units, entry: ir.rtSymbol(ir.Rt.rtEntry), platform: platform, shares: shares, branchReach: 4096))
+		if (shares.splitsOf(table.SharedWork.patching) > 0) != (forced == table.ForcedSharing.always) then panic("a link told to split {forced.name} split its patching {shares.splitsOf(table.SharedWork.patching)} times")
+		files.push(linked.image.file.clone())
+		codeBytes = linked.codeBytes
+		if forced == table.ForcedSharing.never then continue 'links'
+		if platform.name() == ast.Target.host().name() then runImage(linked.image, name: "maxon_veneers_runs", expectedCode: 73, expectedOutput: "")
+	end 'links'
+	let veneerless = accepted(linkResult(LinkUnits.make(freeze(UnitList.create(0)), own: steppingUnits(platform.system, unitEach: true)), entry: ir.rtSymbol(ir.Rt.rtEntry), platform: platform))
+	let whole = try files.get(0) otherwise panic("linkshares: no image of one run")
+	if veneerless.codeBytes >= codeBytes then panic("the link that reaches 4096 bytes laid no veneer: {codeBytes} bytes of code")
+	if let differs = try table.differingOffset(whole, other: try files.get(1) otherwise panic("linkshares: no image of several runs")) 'differs'
+		panic("the image of a link with veneers whose code is patched in runs differs at {differs}")
+	end 'differs'
+end 'the veneers between runs of units are those of one run'
