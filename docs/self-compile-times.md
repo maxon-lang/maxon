@@ -2445,6 +2445,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 18:46:22 | 6b616f5c | The gate stamps a program only where it and the C1 that made it are of the sources that the stamp names | 480710 | 9198 | 8738 | 8437 | 21911808 | 1422.3 | 1460.2 | eric-pc x64-windows | Lint +0.8% | 5279 | 126590 | 2.2 | 1.8 | 0.6 | 29392 | — | 232646314342 (index 91.919854, aeb347fe) |
 | 2026-12-31 18:53:49 | e2d2fdd9 | Two macOS tests give imageBlock the length of the path, and a row of word sizes goes | 480752 | 8681 | 8857 | 8253 | 21912832 | 1436.7 | 1474.8 | eric-pc x64-windows |  | 5358 | 126590 | 6.4 | 4.0 | 1.8 | 29063 | — | 233119646875 (index 91.889625, aeb347fe) |
 | 2026-12-31 19:06:31 | 81e5ce4a | A 32-bit float is written float32(low to high) | 482126 | 8609 | 8989 | 8388 | 21973120 | 1432.2 | 1472.0 | eric-pc x64-windows | Lint +0.3% | 5335 | 126676 | 1.7 | 0.8 | 1.1 | 29326 | — | 234069766964 (index 92.042874, per 1000 lines) |
+| 2026-12-31 19:12:16 | 914c1f10 | The test of a foreign thread that ends alone gives C's second thread a function of C's | 482248 | 8824 | 9097 | 8451 | 21976512 | 1434.6 | 1475.8 | eric-pc x64-windows | Lint +1.0% | 5437 | 126702 | 2.8 | 3.4 | 2.0 | 29521 | — | 233862536846 (index 91.955312, 81e5ce4a) |
 
 ## Accepted rises
 
@@ -4072,6 +4073,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 18:46:22 | 6b616f5c | eric-pc x64-windows | 6 | 50904802 | 9245.2 | 62734 | 1001.1 | 1.994 | 5.84 | 4.30 | — | 31369323 | 2.001 |
 | 2026-12-31 18:53:49 | e2d2fdd9 | eric-pc x64-windows | 6 | 50904802 | 9245.2 | 64296 | 1002.6 | 1.994 | 6.49 | 4.43 | — | 31369323 | 2.001 |
 | 2026-12-31 19:06:31 | 81e5ce4a | eric-pc x64-windows | 6 | 51004919 | 9248.5 | 62968 | 1001.8 | 1.994 | 5.96 | 4.24 | — | 31505060 | 2.001 |
+| 2026-12-31 19:12:16 | 914c1f10 | eric-pc x64-windows | 6 | 51005248 | 9248.5 | 65578 | 1000.9 | 1.994 | 5.92 | 4.42 | — | 31505060 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
