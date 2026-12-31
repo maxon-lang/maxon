@@ -14,8 +14,13 @@
 // (expand.maxon): a test that passes costs a compare and a branch. What each read gave is then tested too, by a test that
 // comes back to the code (sanitizereads.maxon).
 //
+// A division with a proof that some operands belie (ir.isTestableDivision) is tested the same way, right before it, on the
+// registers it reads, as the interpreter's requireProvenDivision tests it.
+//
 // One test is written earlier, into the module's code itself and before any pass (testShifts): that of a proven shift's
-// count, since a pass may run the shift above the test that proved it, where the count says nothing of the proof.
+// count. A shift faults on nothing, so a pass may run it above the test that proved it, where the count says nothing of the
+// proof. A division faults on a divisor of 0, so no pass runs one above what guards it, and its test here also meets a
+// proof that a pass made false.
 
 // noSource is the source of a register that no Buffer or StrBytes defines.
 let noSource = ir.noReg
@@ -53,10 +58,10 @@ export type Sanitizer
 	// The checks of the accesses come first: what they read is then checked with the rest of the reads (sanitizereads.maxon).
 	export function sanitize(mutates self, mutates f ir.IrFunction, p ast.Project, ms ast.ModuleState) returns bool
 		let name = ir.irSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: f)
-		let accesses = holdsSite(f)
-		if accesses then self.testAccesses(f, p: p, name: name)
+		let operations = holdsTest(f)
+		if operations then self.testOperations(f, p: p, name: name)
 		let read = reads.test(f, p: p, name: name)
-		return accesses or read
+		return operations or read
 	end 'sanitize'
 
 	// testShifts writes, before each shift of f that is emitted with no test of its count, the test that the count is below
@@ -97,13 +102,12 @@ export type Sanitizer
 
 	// testShiftCount writes the test that count is below 64, failing to a report of the shift by it.
 	function testShiftCount(mutates self, mutates f ir.IrFunction, count ir.Reg)
-		let limit = f.newReg(ir.IrKind.kindScalar)
-		f.instrs.push(ir.newConst(limit, value: ir.wordBits))
+		let limit = constReg(f, value: ir.wordBits)
 		self.testBelow(f, value: count, limit: limit, symbol: ir.Rt.rtSanitizeShift, what: ir.provenShiftSubject, details: [count])
 	end 'testShiftCount'
 
-	// testAccesses writes the checks of the accesses of f, whose symbol is name.
-	function testAccesses(mutates self, mutates f ir.IrFunction, p ast.Project, name String)
+	// testOperations writes the checks of the accesses and divisions of f, whose symbol is name.
+	function testOperations(mutates self, mutates f ir.IrFunction, p ast.Project, name String)
 		self.findSources(f)
 		var old = rw.begin(f)
 		for x in old.drain() 'instrs'
@@ -111,6 +115,7 @@ export type Sanitizer
 			if testsAt(x) then place = ir.namedPlace(p, f: f, name: name, span: ir.spanAt(f, k: rw.k))
 			self.testIndex(f, x: x)
 			self.testProven(f, x: x)
+			self.testDivision(f, x: x)
 			let filled = x.op == ir.Opcode.opElemAt and ir.elemAtFilled(x)
 			let dst = x.dst
 			let index = ir.elemAtIndex(x) if filled else ir.noReg
@@ -122,7 +127,43 @@ export type Sanitizer
 			rw.next(f)
 		end 'instrs'
 		rw.finish(f, old: old)
-	end 'testAccesses'
+	end 'testOperations'
+
+	// testDivision writes, before x where x is a division with a proof that some operands belie, the tests of them.
+	function testDivision(mutates self, mutates f ir.IrFunction, x ir.Instr)
+		if ir.isProvenNarrowDivision(x) then self.testHalfOperands(f, x: x)
+		if ir.isProvenSignedOverflowFree(x) then self.testOverflowPair(f, x: x)
+	end 'testDivision'
+
+	// testHalfOperands writes the test that both operands of x are values of 32 bits: an unsigned one is below 2^32, a
+	// signed one plus 2^31 is, and two words are both below 2^32 exactly where their or is.
+	function testHalfOperands(mutates self, mutates f ir.IrFunction, x ir.Instr)
+		let unsigned = ir.binUnsigned(x)
+		var left = ir.binLeft(x)
+		var right = ir.binRight(x)
+		if not unsigned 'signed'
+			let bias = constReg(f, value: (ast.maxSigned32 + 1) as ir.Word)
+			left = uncheckedOp(f, op: ir.BinOp.binAdd, left: left, right: bias)
+			right = uncheckedOp(f, op: ir.BinOp.binAdd, left: right, right: bias)
+		end 'signed'
+		let either = uncheckedOp(f, op: ir.BinOp.binOr, left: left, right: right)
+		let limit = constReg(f, value: (ast.maxUnsigned32 + 1) as ir.Word)
+		let readsUnsigned = f.newReg(ir.IrKind.kindScalar)
+		rw.traps.push(ir.newConst(readsUnsigned, value: 1 if unsigned else 0))
+		self.testBelow(f, value: either, limit: limit, symbol: ir.Rt.rtSanitizeDivisionOperand, what: ir.provenDivisionSubject(x), details: [ir.binLeft(x), ir.binRight(x), readsUnsigned])
+	end 'testHalfOperands'
+
+	// testOverflowPair writes the test that x does not divide the least value of its width by -1: the word made of the two
+	// operands is 0 exactly at that pair, so a word not above 0 fails the test.
+	function testOverflowPair(mutates self, mutates f ir.IrFunction, x ir.Instr)
+		let least = constReg(f, value: ir.leastDividend(x))
+		let minusOne = constReg(f, value: -1)
+		let dividendOther = uncheckedOp(f, op: ir.BinOp.binXor, left: ir.binLeft(x), right: least)
+		let divisorOther = uncheckedOp(f, op: ir.BinOp.binXor, left: ir.binRight(x), right: minusOne)
+		let other = uncheckedOp(f, op: ir.BinOp.binOr, left: dividendOther, right: divisorOther)
+		let zero = constReg(f, value: 0)
+		self.testBelow(f, value: zero, limit: other, symbol: ir.Rt.rtSanitizeDivisionOverflow, what: ir.provenDivisionSubject(x), details: [ir.binLeft(x)])
+	end 'testOverflowPair'
 
 	// findSources finds, by register of f, the collection each Buffer and StrBytes addresses, each Datum, and what each
 	// store through an address writes.
@@ -229,8 +270,7 @@ export type Sanitizer
 	end 'testAt'
 
 	function testWordStore(mutates self, mutates f ir.IrFunction, at ir.Reg, bytes Count, length ir.Reg, access ir.AccessKind)
-		let width = f.newReg(ir.IrKind.kindScalar)
-		f.instrs.push(ir.newConst(width, value: try bytes as ir.Word otherwise panic("opt: a width of a word past a word")))
+		let width = constReg(f, value: try bytes as ir.Word otherwise panic("opt: a width of a word past a word"))
 		self.testRoom(f, index: at, width: width, length: length, access: access)
 	end 'testWordStore'
 
@@ -250,8 +290,7 @@ export type Sanitizer
 
 	// testNonEmpty writes the test that length is not 0: that 0 is below it, which a report gives as the index.
 	function testNonEmpty(mutates self, mutates f ir.IrFunction, length ir.Reg, access ir.AccessKind)
-		let zero = f.newReg(ir.IrKind.kindScalar)
-		f.instrs.push(ir.newConst(zero, value: 0))
+		let zero = constReg(f, value: 0)
 		self.testOutside(f, value: zero, limit: length, access: access, index: zero, length: length)
 	end 'testNonEmpty'
 
@@ -259,17 +298,16 @@ export type Sanitizer
 	// width not past length. The sum could wrap, so it is tested as width below length plus 1 and then index below what is
 	// left of length past width, plus 1. A failure block has one edge in, so each test has a trap of its own.
 	function testRoom(mutates self, mutates f ir.IrFunction, index ir.Reg, width ir.Reg, length ir.Reg, access ir.AccessKind)
-		let one = f.newReg(ir.IrKind.kindScalar)
-		f.instrs.push(ir.newConst(one, value: 1))
+		let one = constReg(f, value: 1)
 		self.testAtMost(f, value: width, bound: length, one: one, access: access, index: index, length: length)
-		let rest = wrapping(f, op: ir.BinOp.binSub, left: length, right: width)
+		let rest = uncheckedOp(f, op: ir.BinOp.binSub, left: length, right: width)
 		self.testAtMost(f, value: index, bound: rest, one: one, access: access, index: index, length: length)
 	end 'testRoom'
 
 	// testAtMost writes the test that value is at most bound, as value below bound plus one, which cannot wrap for a bound no
 	// more than a length, failing to a report of the access at index outside length.
 	function testAtMost(mutates self, mutates f ir.IrFunction, value ir.Reg, bound ir.Reg, one ir.Reg, access ir.AccessKind, index ir.Reg, length ir.Reg)
-		let limit = wrapping(f, op: ir.BinOp.binAdd, left: bound, right: one)
+		let limit = uncheckedOp(f, op: ir.BinOp.binAdd, left: bound, right: one)
 		self.testOutside(f, value: value, limit: limit, access: access, index: index, length: length)
 	end 'testAtMost'
 
@@ -284,8 +322,7 @@ export type Sanitizer
 	function testNotEmpty(mutates self, mutates f ir.IrFunction, element ir.Reg, symbol ir.Rt, access ir.AccessKind, details Array with ir.Reg)
 		let word = ir.emptySlotWord(f, made: made, element: element)
 		self.writeMade(f)
-		let zero = f.newReg(ir.IrKind.kindScalar)
-		f.instrs.push(ir.newConst(zero, value: 0))
+		let zero = constReg(f, value: 0)
 		// The word is 0 exactly at the empty slot, so a word not above 0 fails the test.
 		self.testBelow(f, value: zero, limit: word, symbol: symbol, what: ir.accessName(access), details: details)
 	end 'testNotEmpty'
@@ -341,13 +378,19 @@ function isShiftTest(f ir.IrFunction, x ir.Instr) returns bool
 	return false
 end 'isShiftTest'
 
-// wrapping is the register of an unsigned op of left and right that f's instructions then end in, which the caller knows
-// cannot wrap.
-function wrapping(mutates f ir.IrFunction, op ir.BinOp, left ir.Reg, right ir.Reg) returns ir.Reg
+// constReg is a register of value, which f's instructions then end in.
+function constReg(mutates f ir.IrFunction, value ir.Word) returns ir.Reg
+	let r = f.newReg(ir.IrKind.kindScalar)
+	f.instrs.push(ir.newConst(r, value: value))
+	return r
+end 'constReg'
+
+// uncheckedOp is the register of an unsigned op of left and right with no check, which f's instructions then end in.
+function uncheckedOp(mutates f ir.IrFunction, op ir.BinOp, left ir.Reg, right ir.Reg) returns ir.Reg
 	let r = f.newReg(ir.IrKind.kindScalar)
 	f.instrs.push(ir.newBin(r, op: op, left: left, right: right, unsigned: true, fail: ir.noBlock))
 	return r
-end 'wrapping'
+end 'uncheckedOp'
 
 // textReg is a register of a String of text, which out makes.
 function textReg(mutates f ir.IrFunction, mutates out ir.InstrList, consumes text String) returns ir.Reg
@@ -368,17 +411,18 @@ function indexPlus(mutates f ir.IrFunction, mutates out ir.InstrList, index ir.R
 	return sum
 end 'indexPlus'
 
-// holdsSite is whether f, not counting the bodies it holds, has an access that the pass tests.
-function holdsSite(f ir.IrFunction) returns bool
+// holdsTest is whether f, not counting the bodies it holds, has an access or a division that the pass tests.
+function holdsTest(f ir.IrFunction) returns bool
 	for x in f.instrs 'instrs'
 		if testsAt(x) then return true
 	end 'instrs'
 	return false
-end 'holdsSite'
+end 'holdsTest'
 
-// testsAt is whether x is an access that the pass tests: a check site, a proven call or a filled read through an address.
+// testsAt is whether the pass tests x before or after it: a check site, a proven call, a filled read through an address or a
+// division with a proof that some operands belie.
 function testsAt(x ir.Instr) returns bool
-	return isSite(x.op) or ir.isProvenCall(x) or filledThroughAddress(x)
+	return isSite(x.op) or ir.isProvenCall(x) or filledThroughAddress(x) or ir.isTestableDivision(x)
 end 'testsAt'
 
 // filledThroughAddress is whether x reads an element through its address and takes its slot to be filled, which the

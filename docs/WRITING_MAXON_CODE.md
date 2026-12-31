@@ -152,6 +152,8 @@ An alias of your own that shares a stdlib alias's name is a second type, and eve
 
 Wide ranges like `int(0 to u64.max)` are fine when no concrete upper bound exists. Use tight ranges only for concrete domain limits (`Port = int(0 to 65535)`).
 
+A range that fits 32 bits also makes a division faster: where both operands of a `/` or a `mod` by a value lie from 0 to 4294967295, or both from -2147483648 to 2147483647, x64 and arm64 divide in 32 bits (arm64 not where a signed pair could be -2147483648 and -1).
+
 ### 4. `bool` is the exception: use it directly
 
 `bool` does NOT require a typealias. Use it directly in parameters, return types, and fields.

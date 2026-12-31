@@ -1,0 +1,522 @@
+// Integer division: loops that are nothing but divisions and remainders. The kernels named 32 have operands whose declared
+// ranges fit 32 bits. Those named 64 have operands of the whole word's ranges, and run on values that all fit 32 bits
+// (small), that all take more (large), and that are each the one or the other at random (mixed).
+typealias Narrow = int(0 to 4294967295)
+
+typealias NarrowDivisor = int(1 to 4294967295)
+
+typealias NarrowSigned = int(-2147483648 to 2147483647)
+
+typealias NarrowPositive = int(1 to 2147483647)
+
+typealias NarrowNegative = int(-2147483648 to -1)
+
+typealias Wide = int(0 to u64.max)
+
+typealias WideDivisor = int(1 to u64.max)
+
+typealias WideSigned = int(i64.min to i64.max)
+
+typealias WidePositive = int(1 to i64.max)
+
+typealias WideNegative = int(i64.min to -1)
+
+typealias Radix = int(2 to 36)
+
+typealias Seed = int(0 to 2147483647)
+
+typealias Narrows = Array with Narrow
+
+typealias NarrowDivisors = Array with NarrowDivisor
+
+typealias NarrowSigneds = Array with NarrowSigned
+
+typealias NarrowPositives = Array with NarrowPositive
+
+typealias NarrowNegatives = Array with NarrowNegative
+
+typealias Wides = Array with Wide
+
+typealias WideDivisors = Array with WideDivisor
+
+typealias WideSigneds = Array with WideSigned
+
+typealias WidePositives = Array with WidePositive
+
+typealias WideNegatives = Array with WideNegative
+
+// Many enough that no branch predictor learns which of the mixed operands are large.
+let elements = 65536 as ElementIndex
+
+// Odd, so that a result xored each round does not cancel itself.
+let rounds = 625 as ElementIndex
+
+// Operands is one set of data for the kernels of the whole word.
+type Operands
+	var x as Wides
+	var y as WideDivisors
+	var signedX as WideSigneds
+	var positiveY as WidePositives
+	var negativeY as WideNegatives
+
+	static function create() returns Self
+		return Self{x: Wides.create(0), y: WideDivisors.create(0), signedX: WideSigneds.create(0), positiveY: WidePositives.create(0), negativeY: WideNegatives.create(0)}
+	end 'create'
+
+	function push(mutates self, a Wide, b WidePositive, signed WideSigned)
+		x.push(a)
+		y.push(b as WideDivisor)
+		signedX.push(signed)
+		positiveY.push(b)
+		negativeY.push((0 - b) as WideNegative)
+	end 'push'
+end 'Operands'
+
+function next(seed Seed) returns Seed
+	return (seed * 1103515245 + 12345) and 2147483647
+end 'next'
+
+// draw is 32 random bits of two steps of the seed, taken above its lowest 15, which repeat soon.
+function draw(mutates seed Seed) returns Narrow
+	seed = next(seed)
+	let high = ((seed shr 15) and 65535) as Wide
+	seed = next(seed)
+	return ((high shl 16) or (((seed shr 15) and 65535) as Wide)) as Narrow
+end 'draw'
+
+function narrowDividends(mutates out Narrows)
+	var seed = 1 as Seed
+	for i in 0 upto elements 'fill'
+		out.push(draw(seed))
+	end 'fill'
+end 'narrowDividends'
+
+function narrowDivisorData(mutates out NarrowDivisors)
+	var seed = 7 as Seed
+	for i in 0 upto elements 'fill'
+		seed = next(seed)
+		out.push((((seed shr 15) and 65535) + 3) as NarrowDivisor)
+	end 'fill'
+end 'narrowDivisorData'
+
+// Every large value takes more than 32 bits: a dividend up to 64, a divisor up to 49.
+function fillSets(x Narrows, y NarrowDivisors, mutates small Operands, mutates large Operands, mutates mixed Operands)
+	var seed = 3 as Seed
+	var choice = 5 as Seed
+	for i in 0 upto elements 'fill'
+		let a = try x.get(i) otherwise panic("x")
+		let b = try y.get(i) otherwise panic("y")
+		let smallSigned = (a - 2147483648) as WideSigned
+		small.push(a as Wide, b: b as WidePositive, signed: smallSigned)
+		let highA = (draw(seed) or 65536) as Wide
+		let largeA = (highA shl 32) or (draw(seed) as Wide)
+		let highB = ((draw(seed) and 65535) as Wide) + 1
+		let largeB = (highB shl 32) or (draw(seed) as Wide)
+		let half = (largeA shr 1) as WideSigned
+		let largeSigned = (0 - half) as WideSigned if (largeA and 1) == 1 else half
+		large.push(largeA, b: largeB as WidePositive, signed: largeSigned)
+		choice = next(choice)
+		if (choice shr 30) == 1 'takeLarge'
+			mixed.push(largeA, b: largeB as WidePositive, signed: largeSigned)
+		end 'takeLarge' else 'takeSmall'
+			mixed.push(a as Wide, b: b as WidePositive, signed: smallSigned)
+		end 'takeSmall'
+	end 'fill'
+end 'fillSets'
+
+function udiv32(x Narrows, y NarrowDivisors) returns Wide
+	var mix = 0 as Wide
+	for r in 0 upto rounds 'rounds'
+		for i in 0 upto elements 'each'
+			let a = try x.get(i) otherwise panic("x")
+			let b = try y.get(i) otherwise panic("y")
+			mix = mix xor ((a / (b as Narrow)) + r)
+		end 'each'
+	end 'rounds'
+	return mix
+end 'udiv32'
+
+function umod32(x Narrows, y NarrowDivisors) returns Wide
+	var mix = 0 as Wide
+	for r in 0 upto rounds 'rounds'
+		for i in 0 upto elements 'each'
+			let a = try x.get(i) otherwise panic("x")
+			let b = try y.get(i) otherwise panic("y")
+			mix = mix xor ((a mod (b as Narrow)) + r)
+		end 'each'
+	end 'rounds'
+	return mix
+end 'umod32'
+
+// Each divisor comes of the quotient before it, so the divisions run one after another.
+function udiv32Chain(x Narrows) returns Wide
+	var q = 1 as Narrow
+	var mix = 0 as Wide
+	for _ in 0 upto rounds 'rounds'
+		for i in 0 upto elements 'each'
+			let a = try x.get(i) otherwise panic("x")
+			q = a / ((q and 255) + 1)
+			mix = mix xor (q as Wide)
+		end 'each'
+	end 'rounds'
+	return mix
+end 'udiv32Chain'
+
+function sdiv32(x NarrowSigneds, y NarrowPositives) returns WideSigned
+	var mix = 0 as WideSigned
+	for r in 0 upto rounds 'rounds'
+		for i in 0 upto elements 'each'
+			let a = try x.get(i) otherwise panic("x")
+			let b = try y.get(i) otherwise panic("y")
+			mix = mix xor ((a / (b as NarrowSigned)) as WideSigned) xor (r as WideSigned)
+		end 'each'
+	end 'rounds'
+	return mix
+end 'sdiv32'
+
+function smod32(x NarrowSigneds, y NarrowPositives) returns WideSigned
+	var mix = 0 as WideSigned
+	for r in 0 upto rounds 'rounds'
+		for i in 0 upto elements 'each'
+			let a = try x.get(i) otherwise panic("x")
+			let b = try y.get(i) otherwise panic("y")
+			mix = mix xor ((a mod (b as NarrowSigned)) as WideSigned) xor (r as WideSigned)
+		end 'each'
+	end 'rounds'
+	return mix
+end 'smod32'
+
+function sdiv32Chain(x NarrowSigneds) returns WideSigned
+	var q = 1 as NarrowSigned
+	var mix = 0 as WideSigned
+	for _ in 0 upto rounds 'rounds'
+		for i in 0 upto elements 'each'
+			let a = try x.get(i) otherwise panic("x")
+			q = a / ((q and 255) + 1)
+			mix = mix xor (q as WideSigned)
+		end 'each'
+	end 'rounds'
+	return mix
+end 'sdiv32Chain'
+
+// The declared ranges let the divisor be -1 while the dividend is -2147483648, whose quotient 32 bits do not hold. The
+// data holds neither.
+function sdiv32Negative(x NarrowSigneds, y NarrowNegatives) returns WideSigned
+	var mix = 0 as WideSigned
+	for r in 0 upto rounds 'rounds'
+		for i in 0 upto elements 'each'
+			let a = try x.get(i) otherwise panic("x")
+			let b = try y.get(i) otherwise panic("y")
+			mix = mix xor ((a / (b as NarrowSigned)) as WideSigned) xor (r as WideSigned)
+		end 'each'
+	end 'rounds'
+	return mix
+end 'sdiv32Negative'
+
+function smod32Negative(x NarrowSigneds, y NarrowNegatives) returns WideSigned
+	var mix = 0 as WideSigned
+	for r in 0 upto rounds 'rounds'
+		for i in 0 upto elements 'each'
+			let a = try x.get(i) otherwise panic("x")
+			let b = try y.get(i) otherwise panic("y")
+			mix = mix xor ((a mod (b as NarrowSigned)) as WideSigned) xor (r as WideSigned)
+		end 'each'
+	end 'rounds'
+	return mix
+end 'smod32Negative'
+
+function digits32(x Narrows, radix Radix) returns Wide
+	var mix = 0 as Wide
+	for r in 0 upto rounds / 8 'rounds'
+		for i in 0 upto elements 'each'
+			var n = try x.get(i) otherwise panic("x")
+			while n > 0 'digits'
+				mix = mix xor (n as Wide) xor ((n mod (radix as Narrow)) + r)
+				n = n / (radix as Narrow)
+			end 'digits'
+		end 'each'
+	end 'rounds'
+	return mix
+end 'digits32'
+
+function gcd32(x Narrows, y NarrowDivisors) returns Wide
+	var mix = 0 as Wide
+	for r in 0 upto rounds / 16 'rounds'
+		for i in 0 upto elements 'each'
+			var a = try x.get(i) otherwise panic("x")
+			var b = (try y.get(i) otherwise panic("y")) as Narrow
+			while b > 0 'euclid'
+				let rest = a mod b
+				a = b
+				b = rest
+			end 'euclid'
+			mix = mix xor (a + r)
+		end 'each'
+	end 'rounds'
+	return mix
+end 'gcd32'
+
+function udiv64(x Wides, y WideDivisors) returns Wide
+	var mix = 0 as Wide
+	for r in 0 upto rounds 'rounds'
+		for i in 0 upto elements 'each'
+			let a = try x.get(i) otherwise panic("x")
+			let b = try y.get(i) otherwise panic("y")
+			mix = mix xor ((a / (b as Wide)) as Wide) xor (r as Wide)
+		end 'each'
+	end 'rounds'
+	return mix
+end 'udiv64'
+
+function umod64(x Wides, y WideDivisors) returns Wide
+	var mix = 0 as Wide
+	for r in 0 upto rounds 'rounds'
+		for i in 0 upto elements 'each'
+			let a = try x.get(i) otherwise panic("x")
+			let b = try y.get(i) otherwise panic("y")
+			mix = mix xor ((a mod (b as Wide)) as Wide) xor (r as Wide)
+		end 'each'
+	end 'rounds'
+	return mix
+end 'umod64'
+
+// Each dividend takes its low bits from the quotient before it, so the divisions run one after another, and both operands
+// keep the size of their set.
+function udiv64Fed(x Wides, y WideDivisors) returns Wide
+	var q = 0 as Wide
+	var mix = 0 as Wide
+	for _ in 0 upto rounds 'rounds'
+		for i in 0 upto elements 'each'
+			let a = try x.get(i) otherwise panic("x")
+			let b = try y.get(i) otherwise panic("y")
+			q = (a xor (q and 255)) / (b as Wide)
+			mix = mix xor q
+		end 'each'
+	end 'rounds'
+	return mix
+end 'udiv64Fed'
+
+// Each divisor comes of the quotient before it and is at most 256, whatever the dividends are.
+function udiv64Chain(x Wides) returns Wide
+	var q = 1 as Wide
+	var mix = 0 as Wide
+	for _ in 0 upto rounds 'rounds'
+		for i in 0 upto elements 'each'
+			let a = try x.get(i) otherwise panic("x")
+			q = a / ((q and 255) + 1)
+			mix = mix xor q
+		end 'each'
+	end 'rounds'
+	return mix
+end 'udiv64Chain'
+
+function sdiv64(x WideSigneds, y WidePositives) returns WideSigned
+	var mix = 0 as WideSigned
+	for r in 0 upto rounds 'rounds'
+		for i in 0 upto elements 'each'
+			let a = try x.get(i) otherwise panic("x")
+			let b = try y.get(i) otherwise panic("y")
+			mix = mix xor ((a / (b as WideSigned)) as WideSigned) xor (r as WideSigned)
+		end 'each'
+	end 'rounds'
+	return mix
+end 'sdiv64'
+
+function smod64(x WideSigneds, y WidePositives) returns WideSigned
+	var mix = 0 as WideSigned
+	for r in 0 upto rounds 'rounds'
+		for i in 0 upto elements 'each'
+			let a = try x.get(i) otherwise panic("x")
+			let b = try y.get(i) otherwise panic("y")
+			mix = mix xor ((a mod (b as WideSigned)) as WideSigned) xor (r as WideSigned)
+		end 'each'
+	end 'rounds'
+	return mix
+end 'smod64'
+
+function sdiv64Fed(x WideSigneds, y WidePositives) returns WideSigned
+	var q = 0 as WideSigned
+	var mix = 0 as WideSigned
+	for _ in 0 upto rounds 'rounds'
+		for i in 0 upto elements 'each'
+			let a = try x.get(i) otherwise panic("x")
+			let b = try y.get(i) otherwise panic("y")
+			q = (a xor (q and 255)) / (b as WideSigned)
+			mix = mix xor q
+		end 'each'
+	end 'rounds'
+	return mix
+end 'sdiv64Fed'
+
+function sdiv64Negative(x WideSigneds, y WideNegatives) returns WideSigned
+	var mix = 0 as WideSigned
+	for r in 0 upto rounds 'rounds'
+		for i in 0 upto elements 'each'
+			let a = try x.get(i) otherwise panic("x")
+			let b = try y.get(i) otherwise panic("y")
+			mix = mix xor (try a / (b as WideSigned) otherwise panic("overflow")) xor (r as WideSigned)
+		end 'each'
+	end 'rounds'
+	return mix
+end 'sdiv64Negative'
+
+function smod64Negative(x WideSigneds, y WideNegatives) returns WideSigned
+	var mix = 0 as WideSigned
+	for r in 0 upto rounds 'rounds'
+		for i in 0 upto elements 'each'
+			let a = try x.get(i) otherwise panic("x")
+			let b = try y.get(i) otherwise panic("y")
+			mix = mix xor ((a mod (b as WideSigned)) as WideSigned) xor (r as WideSigned)
+		end 'each'
+	end 'rounds'
+	return mix
+end 'smod64Negative'
+
+// A number's digits shrink as the loop runs, and so do the operands of Euclid's algorithm, so a set says where these two
+// start.
+function digits64(x Wides, radix Radix) returns Wide
+	var mix = 0 as Wide
+	for r in 0 upto rounds / 8 'rounds'
+		for i in 0 upto elements 'each'
+			var n = try x.get(i) otherwise panic("x")
+			while n > 0 'digits'
+				mix = mix xor n xor ((n mod (radix as Wide)) + r)
+				n = n / (radix as Wide)
+			end 'digits'
+		end 'each'
+	end 'rounds'
+	return mix
+end 'digits64'
+
+function gcd64(x Wides, y WideDivisors) returns Wide
+	var mix = 0 as Wide
+	for r in 0 upto rounds / 16 'rounds'
+		for i in 0 upto elements 'each'
+			var a = try x.get(i) otherwise panic("x")
+			var b = (try y.get(i) otherwise panic("y")) as Wide
+			while b > 0 'euclid'
+				let rest = a mod b
+				a = b
+				b = rest
+			end 'euclid'
+			mix = mix xor a xor (r as Wide)
+		end 'each'
+	end 'rounds'
+	return mix
+end 'gcd64'
+
+// lap prints the time of the phase that began at since, which benchrun reads from the line, and the phase's result,
+// and gives the time the next one begins.
+function lap(phase String, mix String, since InstantNanos) returns InstantNanos
+	let elapsed = try (Clock.nowNanos() - since) otherwise panic("the clock went backwards")
+	print("{phase} ns {elapsed}\n")
+	print("{phase} {mix}\n")
+	return Clock.nowNanos()
+end 'lap'
+
+// wideKernels runs the kernels of the whole word on one set, a phase for each.
+function wideKernels(set String, data Operands, radix Radix, since InstantNanos) returns InstantNanos
+	var at = since
+	at = lap("udiv64-{set}", mix: "{udiv64(data.x, y: data.y)}", since: at)
+	at = lap("umod64-{set}", mix: "{umod64(data.x, y: data.y)}", since: at)
+	at = lap("udiv64fed-{set}", mix: "{udiv64Fed(data.x, y: data.y)}", since: at)
+	at = lap("sdiv64-{set}", mix: "{sdiv64(data.signedX, y: data.positiveY)}", since: at)
+	at = lap("smod64-{set}", mix: "{smod64(data.signedX, y: data.positiveY)}", since: at)
+	at = lap("sdiv64fed-{set}", mix: "{sdiv64Fed(data.signedX, y: data.positiveY)}", since: at)
+	at = lap("sdiv64neg-{set}", mix: "{sdiv64Negative(data.signedX, y: data.negativeY)}", since: at)
+	at = lap("smod64neg-{set}", mix: "{smod64Negative(data.signedX, y: data.negativeY)}", since: at)
+	at = lap("digits64-{set}", mix: "{digits64(data.x, radix: radix)}", since: at)
+	return lap("gcd64-{set}", mix: "{gcd64(data.x, y: data.y)}", since: at)
+end 'wideKernels'
+
+function work() returns ExitCode
+	var at = Clock.nowNanos()
+	var x = Narrows.create(0)
+	narrowDividends(x)
+	var y = NarrowDivisors.create(0)
+	narrowDivisorData(y)
+	var signedX = NarrowSigneds.create(0)
+	var positiveY = NarrowPositives.create(0)
+	var negativeY = NarrowNegatives.create(0)
+	for i in 0 upto elements 'copy'
+		let a = try x.get(i) otherwise panic("x")
+		let b = try y.get(i) otherwise panic("y")
+		signedX.push((a - 2147483648) as NarrowSigned)
+		positiveY.push(try b as NarrowPositive otherwise panic("divisor"))
+		negativeY.push(try (0 - b) as NarrowNegative otherwise panic("divisor"))
+	end 'copy'
+	var small = Operands.create()
+	var large = Operands.create()
+	var mixed = Operands.create()
+	fillSets(x, y: y, small: small, large: large, mixed: mixed)
+	// The count of the arguments and 9: 10 as benchrun runs it, and no compiler knows it, so the digit loops divide.
+	let radix = try (CommandLine.args().count() + 9) as Radix otherwise panic("radix")
+	at = lap("fill", mix: "{elements}", since: at)
+	at = lap("udiv32", mix: "{udiv32(x, y: y)}", since: at)
+	at = lap("umod32", mix: "{umod32(x, y: y)}", since: at)
+	at = lap("udiv32chain", mix: "{udiv32Chain(x)}", since: at)
+	at = lap("sdiv32", mix: "{sdiv32(signedX, y: positiveY)}", since: at)
+	at = lap("smod32", mix: "{smod32(signedX, y: positiveY)}", since: at)
+	at = lap("sdiv32chain", mix: "{sdiv32Chain(signedX)}", since: at)
+	at = lap("sdiv32neg", mix: "{sdiv32Negative(signedX, y: negativeY)}", since: at)
+	at = lap("smod32neg", mix: "{smod32Negative(signedX, y: negativeY)}", since: at)
+	at = lap("digits32", mix: "{digits32(x, radix: radix)}", since: at)
+	at = lap("gcd32", mix: "{gcd32(x, y: y)}", since: at)
+	at = lap("udiv64chain-small", mix: "{udiv64Chain(small.x)}", since: at)
+	at = wideKernels("small", data: small, radix: radix, since: at)
+	at = wideKernels("large", data: large, radix: radix, since: at)
+	_ = wideKernels("mixed", data: mixed, radix: radix, since: at)
+	return 0
+end 'work'
+
+// main times the work, which benchrun reads from the line it prints after the results.
+function main() returns ExitCode
+	let started = Clock.nowNanos()
+	let code = work()
+	let elapsed = try Clock.nowNanos() - started otherwise panic("the clock went backwards")
+	print("work ns {elapsed}\n")
+	return code
+end 'main'
+
+//> fill 65536
+//> udiv32 161014204
+//> umod32 120846
+//> udiv32chain 1259834740
+//> sdiv32 -50326085
+//> smod32 -15306
+//> sdiv32chain -407392367
+//> sdiv32neg -50306907
+//> smod32neg -15306
+//> digits32 94
+//> gcd32 28308
+//> udiv64chain-small 1259834740
+//> udiv64-small 159770076
+//> umod64-small 40206
+//> udiv64fed-small 159769909
+//> sdiv64-small -50326085
+//> smod64-small -15306
+//> sdiv64fed-small -50326036
+//> sdiv64neg-small -50306907
+//> smod64neg-small -15306
+//> digits64-small 94
+//> gcd64-small 26712
+//> udiv64-large 4165680845
+//> umod64-large 66859077075723
+//> udiv64fed-large 4165680845
+//> sdiv64-large -2082836476
+//> smod64-large 135036339815664
+//> sdiv64fed-large -2082836476
+//> sdiv64neg-large -2082972260
+//> smod64neg-large 135036339815664
+//> digits64-large 82
+//> gcd64-large 7678
+//> udiv64-mixed 429417825
+//> umod64-mixed 75773737165266
+//> udiv64fed-mixed 429417874
+//> sdiv64-mixed -452326925
+//> smod64-mixed 117104335309322
+//> sdiv64fed-mixed -452326947
+//> sdiv64neg-mixed 452404561
+//> smod64neg-mixed 117104335309322
+//> digits64-mixed 95
+//> gcd64-mixed 31690

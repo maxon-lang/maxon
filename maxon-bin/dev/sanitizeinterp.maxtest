@@ -1,5 +1,5 @@
 // The reports of --sanitize held to the interpreter's: what a sanitized build reports of a planted access, of a heap, of a
-// read of a freed box, of a leak and of a shift, `maxon-dev interp` reports of the same program.
+// read of a freed box, of a leak, of a shift and of a division, `maxon-dev interp` reports of the same program.
 
 // The programs a plant goes into. Each keeps room past its collection's count that holds what its elements held, so a
 // plain build that reads or writes at the count prints what the program prints unplanted.
@@ -501,7 +501,7 @@ test 'a shift wrongly proven below 64 is reported by a sanitized build as the in
 	var made = driver.TestDirectory.make("sanitize", of: "shifts")
 	let plain = driver.runtimeSanitizing(made, sanitizes: false)
 	let sanitized = driver.runtimeSanitizing(made, sanitizes: true)
-	let (planted, printed) = plantedPrograms(made, plain: plain, sanitized: sanitized, label: "shift", source: shiftSource, plant: driver.Plant.shiftPlant)
+	let (planted, printed) = plantedPrograms(made, plain: plain, sanitized: sanitized, label: "shift", source: shiftSource, plant: driver.Plant.proofPlant(driver.ProofPlant.shiftCount))
 	table.assertEqStr(printed, expected: "0\n", label: "what a plain build of a shift by 64 prints")
 	// The processor reads the low bits of a count, so a plain build runs past the plant with a wrong word.
 	table.assertEqStr(driver.cleanRun(made, name: "shift-planted"), expected: "5\n", label: "what a plain build of a shift wrongly proven prints")
@@ -527,3 +527,108 @@ function plantedPrograms(made driver.TestDirectory, plain driver.SharedRuntime, 
 	table.assertEqStr(driver.cleanRun(made, name: "{label}-checked"), expected: printed, label: "what a sanitized build of {label} prints unplanted")
 	return (planted, printed)
 end 'plantedPrograms'
+
+// signedRange and unsignedRange are the ranges that the two sides of a division are cast to, whose sign the division takes.
+let signedRange = "int(i64.min to i64.max)"
+
+let unsignedRange = "int(0 to u64.max)"
+
+// quotientSource prints n op d for the n that a list gives as dividend, of the range dividends, and the d that another gives
+// as divisor, of the range divisors, so that no pass knows either, each cast to common.
+function quotientSource(common String, dividends String, dividend String, op String, divisors String, divisor String) returns String
+	return "typealias Both = {common}\n\ntypealias Top = {dividends}\n\ntypealias By = {divisors}\n\ntypealias Tops = Array with Top\n\ntypealias Bys = Array with By\n\nfunction main() returns ExitCode\n\tlet tops = [{dividend}] as Tops\n\tlet bys = [{divisor}] as Bys\n\tfor n in tops 'tops'\n\t\tfor d in bys 'bys'\n\t\t\tprint(\"\{(n as Both) {op} (d as Both)\}\\n\")\n\t\tend 'bys'\n\tend 'tops'\n\treturn 0\nend 'main'\n"
+end 'quotientSource'
+
+// unreachedSource is quotientSource whose division runs only for a dividend that no run has.
+function unreachedSource(dividends String, dividend String, divisors String, divisor String) returns String
+	return "typealias Both = {signedRange}\n\ntypealias Top = {dividends}\n\ntypealias By = {divisors}\n\ntypealias Tops = Array with Top\n\ntypealias Bys = Array with By\n\nfunction main() returns ExitCode\n\tlet tops = [{dividend}] as Tops\n\tlet bys = [{divisor}] as Bys\n\tfor n in tops 'tops'\n\t\tfor d in bys 'bys'\n\t\t\tif n > 5 then print(\"\{(n as Both) / (d as Both)\}\\n\")\n\t\t\tprint(\"done\\n\")\n\t\tend 'bys'\n\tend 'tops'\n\treturn 0\nend 'main'\n"
+end 'unreachedSource'
+
+// DivisionOracles plants wrong proofs of divisions, and gathers what a sanitized build and the interpreter say of each
+// beside what they are to say.
+type DivisionOracles
+	var made as driver.TestDirectory
+	var plain as driver.SharedRuntime
+	var sanitized as driver.SharedRuntime
+	var kind as String
+	var observed as String
+	var wanted as String
+
+	static function make(of String, consumes kind String) returns Self
+		var made = driver.TestDirectory.make("sanitize", of: of)
+		let plain = driver.runtimeSanitizing(made, sanitizes: false)
+		let sanitized = driver.runtimeSanitizing(made, sanitizes: true)
+		return Self{made: made, plain: plain, sanitized: sanitized, kind: kind, observed: "", wanted: ""}
+	end 'make'
+
+	// reports holds both oracles to report the plant in source as kind with detail.
+	function reports(mutates self, label String, source String, plant driver.ProofPlant, detail String)
+		let found = self.observe(label, source: source, plant: plant)
+		let reported = found.startsWith("{interpretedViolationStart}{kind} in function {driver.plantedFunction}") and found.endsWith(": {detail}")
+		self.note(label, interpreted: "the report" if reported else found)
+		wanted = "{wanted}{label}: sanitized exit {backend.sanitizerExitCode} {driver.sanitizerReportStart}{kind}{driver.sanitizerSiteStart}{driver.plantedFunction}: {detail}\n{label}: interpreter the report\n"
+	end 'reports'
+
+	// staysSilent holds both oracles to say nothing of the plant in source.
+	function staysSilent(mutates self, label String, source String, plant driver.ProofPlant)
+		self.note(label, interpreted: self.observe(label, source: source, plant: plant))
+		wanted = "{wanted}{label}: sanitized exit 0 \n{label}: interpreter none\n"
+	end 'staysSilent'
+
+	// observe plants plant in source, notes what a sanitized build of it ends with, and gives what the interpreter finds.
+	function observe(mutates self, label String, source String, plant driver.ProofPlant) returns String
+		let (planted, _) = plantedPrograms(made, plain: plain, sanitized: sanitized, label: label, source: source, plant: driver.Plant.proofPlant(plant))
+		let out = driver.builtRun(made, name: "{label}-caught")
+		let line = (try out.stderr.split(driver.newlineText).get(0) otherwise panic("sanitize: no first line of {label}")).clone()
+		observed = "{observed}{label}: sanitized exit {target.shellExitCodeOf(out.status)} {line}\n"
+		let run = interpretedRun(planted)
+		if run.violations.count() == 0 then return "none"
+		return run.violations.get(0).text.clone()
+	end 'observe'
+
+	function note(mutates self, label String, interpreted String)
+		observed = "{observed}{label}: interpreter {interpreted}\n"
+	end 'note'
+
+	function hold(destructs self, what String)
+		table.assertEqStr(observed, expected: wanted, label: what)
+		made.ended()
+	end 'hold'
+end 'DivisionOracles'
+
+test 'a division wrongly proven to be of 32 bits is reported by a sanitized build and by the interpreter at the first value past each edge of 32 bits, read as unsigned and as signed'
+	var oracles = DivisionOracles.make("narrowdivisions", kind: ir.violationName(ir.provenDivisionOperandViolation))
+	let tail = ir.provenDivisionOperandViolationTail
+	oracles.reports("dividend", source: quotientSource(unsignedRange, dividends: "int(0 to 10000000000)", dividend: "4294967296", op: "/", divisors: "int(1 to 10)", divisor: "3"), plant: driver.ProofPlant.narrowDivision, detail: "a quotient of 4294967296 by 3{tail}")
+	oracles.reports("divisor", source: quotientSource(unsignedRange, dividends: "int(0 to 10)", dividend: "7", op: "mod", divisors: "int(1 to 10000000000)", divisor: "4294967296"), plant: driver.ProofPlant.narrowDivision, detail: "a remainder of 7 by 4294967296{tail}")
+	oracles.reports("below", source: quotientSource(signedRange, dividends: "int(-10000000000 to 10000000000)", dividend: "-2147483649", op: "/", divisors: "int(1 to 10)", divisor: "3"), plant: driver.ProofPlant.narrowDivision, detail: "a quotient of -2147483649 by 3{tail}")
+	oracles.reports("above", source: quotientSource(signedRange, dividends: "int(-10 to 10)", dividend: "-7", op: "mod", divisors: "int(1 to 10000000000)", divisor: "2147483648"), plant: driver.ProofPlant.narrowDivision, detail: "a remainder of -7 by 2147483648{tail}")
+	oracles.hold("what the oracles say of a division wrongly proven to be of 32 bits")
+end 'a division wrongly proven to be of 32 bits is reported by a sanitized build and by the interpreter at the first value past each edge of 32 bits, read as unsigned and as signed'
+
+test 'a division wrongly proven never to overflow is reported by a sanitized build and by the interpreter at the pair of its width, and a wrong proof in code that never runs is not'
+	var oracles = DivisionOracles.make("pairs", kind: ir.violationName(ir.provenDivisionOverflowViolation))
+	let tail = ir.provenDivisionOverflowViolationTail
+	oracles.reports("word", source: quotientSource(signedRange, dividends: "int(i64.min to i64.max)", dividend: "-9223372036854775808", op: "mod", divisors: "int(-5 to -1)", divisor: "-1"), plant: driver.ProofPlant.overflowFreeDivision, detail: "a remainder of -9223372036854775808{tail}")
+	oracles.reports("half", source: quotientSource(signedRange, dividends: "int(-2147483648 to 2147483647)", dividend: "-2147483648", op: "/", divisors: "int(-5 to -1)", divisor: "-1"), plant: driver.ProofPlant.overflowFreeDivision, detail: "a quotient of -2147483648{tail}")
+	oracles.staysSilent("unreached", source: unreachedSource("int(-10000000000 to 10000000000)", dividend: "-5000000000", divisors: "int(1 to 10)", divisor: "3"), plant: driver.ProofPlant.narrowDivision)
+	oracles.staysSilent("unreachedpair", source: unreachedSource("int(-2147483648 to 2147483647)", dividend: "-2147483648", divisors: "int(-5 to -1)", divisor: "-1"), plant: driver.ProofPlant.overflowFreeDivision)
+	oracles.hold("what the oracles say of a division wrongly proven never to overflow")
+end 'a division wrongly proven never to overflow is reported by a sanitized build and by the interpreter at the pair of its width, and a wrong proof in code that never runs is not'
+
+// provenEdgesSource divides values at the edges of what the checker proves of a division: both operands the least and the
+// greatest of 32 bits, the pair of 32 bits where the proof is of 32 bits alone, and the values beside each pair.
+let provenEdgesSource = "typealias Signed = int(i64.min to i64.max)\n\ntypealias Natural = int(0 to u64.max)\n\ntypealias Half = int(-2147483648 to 2147483647)\n\ntypealias AboveHalf = int(-2147483647 to 2147483647)\n\ntypealias Whole = int(0 to 4294967295)\n\ntypealias Divisor = int(1 to 4294967295)\n\ntypealias Negative = int(-5 to -1)\n\ntypealias Word = int(i64.min to i64.max)\n\ntypealias AboveWord = int(-9223372036854775807 to i64.max)\n\ntypealias Small = int(2 to 10)\n\ntypealias Halves = Array with Half\n\ntypealias AboveHalves = Array with AboveHalf\n\ntypealias Wholes = Array with Whole\n\ntypealias Divisors = Array with Divisor\n\ntypealias Negatives = Array with Negative\n\ntypealias Words = Array with Word\n\ntypealias AboveWords = Array with AboveWord\n\ntypealias Smalls = Array with Small\n\nfunction main() returns ExitCode\n\tlet negatives = [-1] as Negatives\n\tlet halves = [-2147483648, 2147483647] as Halves\n\tlet aboveHalves = [-2147483647] as AboveHalves\n\tlet aboveWords = [-9223372036854775807] as AboveWords\n\tfor d in negatives 'negatives'\n\t\tfor n in halves 'halves'\n\t\t\tprint(\"\{(n as Signed) / (d as Signed)\} \{(n as Signed) mod (d as Signed)\}\\n\")\n\t\tend 'halves'\n\t\tfor n in aboveHalves 'aboveHalves'\n\t\t\tprint(\"\{(n as Signed) / (d as Signed)\} \{(n as Signed) mod (d as Signed)\}\\n\")\n\t\tend 'aboveHalves'\n\t\tfor n in aboveWords 'aboveWords'\n\t\t\tprint(\"\{(n as Signed) / (d as Signed)\} \{(n as Signed) mod (d as Signed)\}\\n\")\n\t\tend 'aboveWords'\n\tend 'negatives'\n\tlet divisors = [1, 4294967295] as Divisors\n\tlet wholes = [4294967295] as Wholes\n\tfor d in divisors 'divisors'\n\t\tfor n in wholes 'wholes'\n\t\t\tprint(\"\{(n as Natural) / (d as Natural)\} \{(n as Natural) mod (d as Natural)\}\\n\")\n\t\tend 'wholes'\n\tend 'divisors'\n\tlet smalls = [2] as Smalls\n\tlet words = [-9223372036854775808] as Words\n\tfor d in smalls 'smalls'\n\t\tfor n in words 'words'\n\t\t\tprint(\"\{(n as Signed) / (d as Signed)\} \{(n as Signed) mod (d as Signed)\}\\n\")\n\t\tend 'words'\n\tend 'smalls'\n\treturn 0\nend 'main'\n"
+
+let provenEdgesPrinted = "2147483648 0\n-2147483647 0\n2147483647 0\n9223372036854775807 0\n4294967295 0\n1 0\n-4611686018427387904 0\n"
+
+test 'a sanitized build and the interpreter report nothing of a division whose proofs are right at the edges of what they claim'
+	var made = driver.TestDirectory.make("sanitize", of: "edges")
+	let plain = driver.runtimeSanitizing(made, sanitizes: false)
+	let sanitized = driver.runtimeSanitizing(made, sanitizes: true)
+	driver.expectSanitizedRunsAsPlain(made, plain: plain, sanitized: sanitized, label: "edges", source: provenEdgesSource)
+	table.assertEqStr(driver.cleanRun(made, name: "edges-plain"), expected: provenEdgesPrinted, label: "what the quotients and remainders at the edges are")
+	let lowered = driver.plantedBuild(plain, made: made, name: "edges-interpreted", source: provenEdgesSource, plant: driver.TestPlant.clean, debugInfo: false)
+	table.assertEqStr(interpretedVerdict(lowered, printed: provenEdgesPrinted).name, expected: LeakVerdict.clean.name, label: "what the interpreter finds at the edges")
+	made.ended()
+end 'a sanitized build and the interpreter report nothing of a division whose proofs are right at the edges of what they claim'

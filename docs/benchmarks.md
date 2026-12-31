@@ -1,6 +1,6 @@
 # Benchmarks against Go
 
-The comparison covers the seventeen programs of `tests/bench/` ([COMPILER.md](COMPILER.md#tests) says what they are).
+The comparison covers the eighteen programs of `tests/bench/` ([COMPILER.md](COMPILER.md#tests) says what they are).
 `tests/bench/go/<name>/main.go` holds the Go counterpart of each, which does the same work (the same sizes, keys and
 scrambling) and prints the same checksum. Both print the time of each phase of the work as a `<phase> ns <nanoseconds>`
 line, and the time of the whole program last as `work ns <nanoseconds>`; the Go programs share `tests/bench/go/phase` for

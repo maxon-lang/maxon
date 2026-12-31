@@ -4,8 +4,17 @@ export union Plant
 	accessPlant(kind AccessPlant)
 	heapPlant(kind HeapPlant)
 	freedReadPlant(kind FreedReadPlant)
-	shiftPlant
+	proofPlant(kind ProofPlant)
 end 'Plant'
+
+// ProofPlant is a wrong proof of an operation's operands, claimed of the first of the entry that can take the claim:
+// shiftCount that a shift's count is below 64, narrowDivision that the operands of a quotient or a remainder are values of
+// 32 bits, and overflowFreeDivision that a signed one never overflows.
+export enum ProofPlant
+	shiftCount
+	narrowDivision
+	overflowFreeDivision
+end 'ProofPlant'
 
 // AccessPlant is a wrong access. Every one but emptySlot and emptyPop moves the index of the first access of its kind to the
 // collection's count and marks a call of it proven, as a wrong proof of the checker would leave it: a test's collection keeps
@@ -75,7 +84,7 @@ function plantIn(p ast.Project, ms ast.ModuleState, mutates fns ir.IrFunctionLis
 			accessPlant(kind) then accessPlantIn(p, ms: ms, f: fns.get(i), entry: entry, plant: kind)
 			heapPlant(kind) then heapPlantIn(p, ms: ms, f: fns.get(i), entry: entry, plant: kind)
 			freedReadPlant(kind) then freedReadPlantIn(p, ms: ms, f: fns.get(i), entry: entry, plant: kind)
-			shiftPlant then shiftPlantIn(p, ms: ms, f: fns.get(i), entry: entry)
+			proofPlant(kind) then proofPlantIn(p, ms: ms, f: fns.get(i), entry: entry, plant: kind)
 		end 'plant'
 	end 'functions'
 end 'plantIn'
@@ -106,19 +115,36 @@ function plantSite(p ast.Project, ms ast.ModuleState, f ir.IrFunction, entry Str
 	panic("driver: {entry} has no access that the plant {plant.name} changes:\n{irOf(p, ms: ms, f: f)}")
 end 'plantSite'
 
-// shiftPlantIn marks the first shift of f, the entry, proven, as a wrong proof of the checker would leave a shift by a count
-// of 64 or more.
-function shiftPlantIn(p ast.Project, ms ast.ModuleState, mutates f ir.IrFunction, entry String)
+// proofPlantIn claims the proof of plant of the first operation of f, the entry, that can take it.
+function proofPlantIn(p ast.Project, ms ast.ModuleState, mutates f ir.IrFunction, entry String, plant ProofPlant)
 	for k in 0 upto f.instrs.count() 'instrs'
 		let x = f.instrAt(k)
-		if x.op != ir.Opcode.opBin or (ir.binOp(x) != ir.BinOp.binShl and ir.binOp(x) != ir.BinOp.binShr) then continue 'instrs'
+		if x.op != ir.Opcode.opBin or not takesProof(x, plant: plant) then continue 'instrs'
 		var proven = x.clone()
-		proven.flags = proven.flags or ir.flagProven
+		proven.flags = proven.flags or proofFlag(plant)
 		ir.putInstr(f, k: k, x: proven)
 		return
 	end 'instrs'
-	panic("driver: {entry} has no shift to mark proven:\n{irOf(p, ms: ms, f: f)}")
-end 'shiftPlantIn'
+	panic("driver: {entry} has no operation that the plant {plant.name} marks:\n{irOf(p, ms: ms, f: f)}")
+end 'proofPlantIn'
+
+// takesProof is whether the Bin x can take the claim of plant: a proof of a division stands only where no check is
+// (ir.verify).
+function takesProof(x ir.Instr, plant ProofPlant) returns bool
+	return match plant 'plant'
+		shiftCount gives ir.binOp(x) == ir.BinOp.binShl or ir.binOp(x) == ir.BinOp.binShr
+		narrowDivision gives ir.isDivisionOp(ir.binOp(x)) and not ir.binHasFail(x)
+		overflowFreeDivision gives ir.isDivisionOp(ir.binOp(x)) and not ir.binHasFail(x) and not ir.binUnsigned(x)
+	end 'plant'
+end 'takesProof'
+
+function proofFlag(plant ProofPlant) returns ir.FlagBits
+	return match plant 'plant'
+		shiftCount or
+		narrowDivision gives ir.flagProven
+		overflowFreeDivision gives ir.flagFits
+	end 'plant'
+end 'proofFlag'
 
 // wordPastEnd puts in place of the word read k of f, which is load, the read of its collection's count and the word read at it.
 function wordPastEnd(mutates f ir.IrFunction, mutates edit opt.Editor, k Count, load ir.Instr)

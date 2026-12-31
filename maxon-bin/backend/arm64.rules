@@ -236,11 +236,17 @@
 r:(bin.mul.!unsigned.checked x y [f])
 	=> (MulRegReg r x y) (SmulhRegReg h x y) (SbfmRegReg s r [arm64SignShift] [arm64SignShift]) (CmpRegReg h s) (BCond [MCond.notEqual] [f])
 r:(bin.mul.unsigned.checked x y [f]) => (MulRegReg r x y) (UmulhRegReg h x y) (Cbnz h [f])
-// A divisor is never 0 here: a guard or the range analysis has made sure. sdiv gives i64.min for i64.min / -1, which
-// wraps as the unchecked division does and a checked one fails on (emitArm64CheckedDivide); the remainder is the
-// dividend less the divisor's multiple, which is 0 there.
+// A divisor is never 0 here: a guard or the range analysis has made sure. sdiv gives i64.min for i64.min / -1, which only
+// a checked division meets and fails on (emitArm64CheckedDivide); the remainder is the dividend less the divisor's
+// multiple, which is 0 there. Operands proven to lie in 32 bits divide in 32, where udiv's quotient fills the word and
+// sdiv's is sign-extended to it (sxtw), before the word's mul and sub give a remainder. sdiv of 32 bits gives -2147483648
+// for that by -1, so a signed division takes it only where it fits, and else divides the word.
+(bin.div.unsigned.proven x y) => (UdivWRegReg r x y)
+(bin.mod.unsigned.proven x y) => (UdivWRegReg q x y) (MulRegReg m q y) (SubRegReg r x m)
 (bin.div.unsigned x y) => (UdivRegReg r x y)
 (bin.mod.unsigned x y) => (UdivRegReg q x y) (MulRegReg m q y) (SubRegReg r x m)
+(bin.div.proven.fits x y) => (SdivWRegReg q x y) (SbfmRegReg r q [0] [arm64NarrowSignBit])
+(bin.mod.proven.fits x y) => (SdivWRegReg t x y) (SbfmRegReg q t [0] [arm64NarrowSignBit]) (MulRegReg m q y) (SubRegReg r x m)
 (bin.div.!checked x y) => (SdivRegReg r x y)
 (bin.div) => (emitArm64CheckedDivide)
 (bin.mod x y) => (SdivRegReg q x y) (MulRegReg m q y) (SubRegReg r x m)

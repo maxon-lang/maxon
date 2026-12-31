@@ -295,10 +295,12 @@ extension Selector
 	end 'x64TableJump'
 end 'Selector'
 
-// emitSignedDivide divides by a divisor that is not 0, into the quotient or the remainder. A division by -1 is the one
-// that the processor faults on, for i64.min: the quotient is then the negation, which a checked division fails on, and
-// the remainder is 0.
+// emitSignedDivide divides by a divisor that is not 0, into the quotient or the remainder, in 32 bits where the operands
+// are proven to lie in them. The least value of that width by -1 is what the processor faults on, so a division by -1 is
+// branched around: the quotient is then the word's negation, which holds what 32 bits do not and which a checked division
+// fails on for i64.min, and the remainder is 0.
 function emitSignedDivide(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	let narrow = ir.isProvenNarrowDivision(ins)
 	let remainder = ir.binOp(ins) == ir.BinOp.binMod
 	let x = vregOf(ir.binLeft(ins))
 	let y = vregOf(ir.binRight(ins))
@@ -316,10 +318,16 @@ function emitSignedDivide(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	end 'negate'
 	sel.mir.writeBlock(divide)
 	sel.copy(x64PhysReg(rax), src: x)
-	sel.target(X64Form.cqo, a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0)
-	sel.target(X64Form.idivReg, a: y, b: noMReg, c: noMReg, aux: 0, imm: 0)
-	let result = sel.newTemp()
-	sel.copy(result, src: x64PhysReg(rdx if remainder else rax))
+	sel.target(X64Form.cdq if narrow else X64Form.cqo, a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0)
+	sel.target(X64Form.idiv32Reg if narrow else X64Form.idivReg, a: y, b: noMReg, c: noMReg, aux: 0, imm: 0)
+	let given = x64PhysReg(rdx if remainder else rax)
+	var result as MReg
+	if narrow 'extended'
+		result = sel.define(X64Form.movsxdRegReg, b: given, c: noMReg, aux: 0, imm: 0)
+	end 'extended' else 'word'
+		result = sel.newTemp()
+		sel.copy(result, src: given)
+	end 'word'
 	sel.jumpWith(done, value: result)
 	sel.join(done, r: ins.dst)
 end 'emitSignedDivide'

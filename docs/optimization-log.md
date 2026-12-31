@@ -3590,3 +3590,65 @@ The longest single insert into a map growing to 1,000,000 `Count` entries, the b
 - *A table for each entry, with no marks,* where the insert that fills one table splits them all: the map would no longer grow one table at a time.
 
 **What the attribution above promised and this did not give.** Its arm of a directory of references read 0.78 to 2.59 ns; the change gives 0.1 to 1.4. The probe in the loop (**K**) over the changed map is still 4.3 to 4.7 ns over Go's lookup of copied keys at 62,500 and 2.3 to 3.3 at 1,000. What is left is the checks of a lookup and `spread`, not the directory.
+
+### Result — 2026-12-31, a division of operands proven to fit 32 bits divides in 32 (#1243)
+
+A loop of independent divisions and remainders whose operands have declared ranges within 32 bits runs 1.13 to 1.19 times as fast on a Ryzen 7 5800X, and a chain of them, each waiting for the last, runs no faster there (1.02 and 1.03 times, inside the spread). On an i7-8700 the instructions themselves, timed on their own, have 20 to 32% less latency and 3.1 to 3.7 times the throughput. A program gets this from what it says about its values: a typealias whose range fits 32 bits, or a guard before the division.
+
+**What is proven.** For a `/` or a `mod` that cannot fail (a divisor that may be 0 is tested before it), the range analysis takes the range of each operand where the division stands, declared ranges narrowed by flow guards. Both operands from 0 to 4294967295 make an unsigned 32-bit division, whatever their types' signedness; both from -2147483648 to 2147483647 make a signed one. A signed division is also marked where it can never be the least value of its width over -1, which x64 faults on.
+
+**What is emitted.**
+
+| proven | x64 | arm64 |
+|---|---|---|
+| both unsigned 32 | `xor edx, edx; div r32` | `udiv w` (`mul` and `sub` for a remainder) |
+| both signed 32, never -2147483648 / -1 | `cdq; idiv r32; movsxd` | `sdiv w; sxtw` (`mul` and `sub` for a remainder) |
+| both signed 32, may be -2147483648 / -1 | a test for -1 around `cdq; idiv r32; movsxd`; the -1 answers by a 64-bit negation | the 64-bit `sdiv`, which gives +2147483648 |
+| signed, never the 64-bit least value over -1 | `cqo; idiv r64`, with no test | `sdiv x`, which needs none |
+
+arm64's forms were compiled and not timed.
+
+**Cycles a division**, from a program that runs each sequence as machine code over 65,536 operand pairs (latency: each result feeds the next dividend, with about 2 cycles of the loop's own; throughput: independent divisions). The 64-bit column is the sequence the compiler emitted for these operands without a proof.
+
+i7-8700, median of three runs, 32-bit values:
+
+| division | latency, 64 bits | latency, 32 bits | throughput, 64 bits | throughput, 32 bits |
+|---|---:|---:|---:|---:|
+| signed quotient | 43.8 | 29.7 | 27.2 | 7.5 |
+| signed quotient, tested for -1 | 43.8 | 29.8 | 27.2 | 8.7 |
+| signed remainder | 43.2 | 30.5 | 27.8 | 7.5 |
+| signed remainder, tested for -1 | 43.2 | 30.5 | 27.8 | 8.4 |
+| unsigned quotient | 36.1 | 27.6 | 21.7 | 6.5 |
+| unsigned remainder | 35.3 | 28.4 | 21.6 | 6.5 |
+
+Ryzen 7 5800X, median of three runs, each cell for quotients of 1 to 7 and then of 2^20 to 2^29:
+
+| division | latency, 64 bits | latency, 32 bits | throughput, 64 bits | throughput, 32 bits |
+|---|---:|---:|---:|---:|
+| signed quotient | 11.4, 13.5 | 12.4, 14.4 | 7.0, 7.0 | 6.0, 6.1 |
+| signed quotient, tested for -1 | 11.4, 13.5 | 12.0, 14.0 | 7.0, 7.0 | 6.0, 6.0 |
+| signed remainder | 12.0, 14.0 | 13.0, 15.0 | 7.0, 7.0 | 6.0, 6.1 |
+| signed remainder, tested for -1 | 12.0, 14.0 | 13.0, 15.0 | 7.0, 7.0 | 6.0, 6.0 |
+| unsigned quotient | 11.0, 13.0 | 11.0, 13.0 | 7.0, 7.0 | 6.0, 6.0 |
+| unsigned remainder | 12.0, 14.0 | 12.0, 14.0 | 7.0, 7.0 | 6.0, 6.0 |
+
+On the Ryzen the gain is throughput alone: latency is unchanged unsigned, and 0.6 to 1 cycle more signed, where the sign extension of the result is another instruction. On the i7, leaving out the test for -1 from a 64-bit signed division moves latency by 0.1 cycle at most and throughput by at most 1.
+
+**A Maxon program** of loops that are nothing but divisions, 4,096 operand pairs, on the Ryzen: a compiler without the proven forms against one with them, nine interleaved runs of each, milliseconds, median (least to greatest).
+
+| kernel, operands within 32 bits | without | with | without / with |
+|---|---:|---:|---:|
+| unsigned quotient | 62.9 (61.8..64.5) | 53.6 (52.6..54.9) | 1.17 |
+| unsigned remainder | 62.7 (61.4..70.3) | 54.2 (52.1..57.0) | 1.16 |
+| signed quotient | 64.9 (62.9..67.4) | 54.3 (52.4..55.2) | 1.19 |
+| signed remainder | 64.1 (60.6..70.4) | 55.9 (54.4..57.9) | 1.15 |
+| signed quotient by a negative | 64.5 (62.7..71.9) | 55.8 (53.9..63.3) | 1.16 |
+| signed remainder by a negative | 62.8 (61.8..66.7) | 55.8 (52.4..62.5) | 1.13 |
+| Euclid's algorithm | 50.6 (46.0..57.2) | 44.8 (40.7..50.6) | 1.13 |
+| unsigned chain | 118.6 (115.9..137.6) | 116.8 (113.4..120.1) | 1.02 |
+| signed chain | 136.0 (130.0..139.7) | 132.1 (127.5..133.5) | 1.03 |
+| digit loop | 47.6 (45.3..56.7) | 48.3 (46.8..49.7) | 0.99 |
+
+The digit loop is no change: its radix was a constant once inlined, so it held no division. The nine kernels of the same shapes over 64-bit ranges, which keep their 64-bit divisions, read 0.99 to 1.03. The benchmark `tests/bench/integer-division.maxon` is these loops, over 65,536 pairs, with a radix no compiler knows, beside kernels over 64-bit ranges whose values are small, large and mixed.
+
+Operands that only an analysis of the optimized IR would prove, after inlining and folding, keep their 64-bit divisions; that analysis is maxon-lang/maxon#1247.

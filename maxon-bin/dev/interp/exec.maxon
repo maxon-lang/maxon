@@ -304,7 +304,8 @@ end 'execLoadGlobal'
 
 // execBin computes an operation in a word, and sets failTo when a checked one does not fit. The range analysis proved
 // that an operation without a check fits, and a guard before it rules out a divisor of 0, so finding one is
-// a compiler bug, as is a count of 64 or more of a shift the analysis proved below it.
+// a compiler bug, as are a count of 64 or more of a shift the analysis proved below it and operands that belie what it
+// proved of a division.
 function execBin(mutates vm Vm, x ir.Instr) throws Halt
 	if vm.h.narrow 'numbers'
 		try requireNumber(vm, r: x.a, what: "an operation")
@@ -313,6 +314,7 @@ function execBin(mutates vm Vm, x ir.Instr) throws Halt
 	if ir.isProvenShift(x) and ir.isPastWord(vm.num(x.b)) 'wrongProof'
 		throw violation(vm, kind: provenShift, message: "{ir.provenShiftSubject}{ir.bitsOfWord(vm.num(x.b))}{ir.provenShiftViolationTail}")
 	end 'wrongProof'
+	if ir.isTestableDivision(x) then try requireProvenDivision(vm, x: x)
 	let result = try ir.evalBin(ir.binOp(x), a: vm.num(x.a), b: vm.num(x.b), unsigned: ir.binUnsigned(x), checked: ir.binHasFail(x)) otherwise (fault) 'faulted'
 		match fault 'fault'
 			outcomeFails then vm.failTo = x.c as ir.Word
@@ -323,6 +325,29 @@ function execBin(mutates vm Vm, x ir.Instr) throws Halt
 	end 'faulted'
 	vm.setNum(x.dst, n: result)
 end 'execBin'
+
+// requireProvenDivision throws where the operands of the quotient or remainder x belie what the checker proved of them: one
+// past 32 bits in a division proven to be of 32 bits, or the pair that overflows the width of one proven never to.
+function requireProvenDivision(mutates vm Vm, x ir.Instr) throws Halt
+	let a = vm.num(x.a)
+	let b = vm.num(x.b)
+	if ir.isProvenNarrowDivision(x) 'narrow'
+		let unsigned = ir.binUnsigned(x)
+		if ir.isPast32Bits(a, unsigned: unsigned) or ir.isPast32Bits(b, unsigned: unsigned) 'past'
+			let operands = "{dividedText(a, unsigned: unsigned)}{ir.reportDivisorText}{dividedText(b, unsigned: unsigned)}"
+			throw violation(vm, kind: provenDivisionOperand, message: "{ir.provenDivisionSubject(x)}{operands}{ir.provenDivisionOperandViolationTail}")
+		end 'past'
+	end 'narrow'
+	if ir.isProvenSignedOverflowFree(x) and b == -1 and a == ir.leastDividend(x) 'pair'
+		throw violation(vm, kind: provenDivisionOverflow, message: "{ir.provenDivisionSubject(x)}{a}{ir.provenDivisionOverflowViolationTail}")
+	end 'pair'
+end 'requireProvenDivision'
+
+// dividedText is an operand of a division as a report gives it, read as the division reads it.
+function dividedText(value ir.Word, unsigned bool) returns String
+	if unsigned then return "{ir.bitsOfWord(value)}"
+	return "{value}"
+end 'dividedText'
 
 function execCmp(mutates vm Vm, x ir.Instr) throws Halt
 	if vm.h.narrow 'numbers'

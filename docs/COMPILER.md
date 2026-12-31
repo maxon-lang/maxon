@@ -1728,7 +1728,7 @@ CI never runs the full unshared run, which would add about 7, 15 and 14 minutes 
 a name that the reach lost stops the compiler there, and a member that a module gives without being named counts there only where the module is reached, so it is missing there too. The step holds what only a compile with a library of its own does,
 the scan of the library and the second compile of a program that names what the library hides (`hiddenModules`), and the full run guards the two files that decide the reach. The step keeps and replays no results, which are of the shared run.
 
-`tests/bench/` holds the benchmarks: a counted loop, nested loops over an array, string building, records and unions, P-256 key agreement and signatures, P-384 signatures, compression, tar archives and a
+`tests/bench/` holds the benchmarks: a counted loop, nested loops over an array, string building, records and unions, P-256 key agreement and signatures, P-384 signatures, compression, tar archives, integer divisions and a
 recursive function, each deterministic and ending in the checksum it prints (its `//>` line). The corpus runner leaves
 the directory out, since the programs run long enough to time. Each times its work with `Clock.nowNanos` and prints it last,
 as a `work ns` line. The gate builds `tools/benchrun/` as `bin\benchrun.exe` (`bin/benchrun` on Linux and macOS). To measure a code generator change,
@@ -2734,7 +2734,8 @@ sign-extend at a base and a displacement, `or` and `xor` with an immediate, the 
 shifts by a constant, `cmp` of a register with memory, and the forms of the VEX prefix,
 BMI2 and the search of bytes: `rorx`, `shlx`, `shrx`, `sarx` and `andn` of 64 and of 32 bits, `vzeroupper`, the VEX twins of
 the xmm forms (below), `pcmpeqb`, `pmovmskb` and `xgetbv`) at encodings written from the Intel manual and read back with
-LLVM's disassembler, the VEX, BMI2 and search forms at the bytes LLVM's assembler, clang 22, wrote for them
+LLVM's disassembler, the VEX, BMI2 and search forms at the bytes LLVM's assembler, clang 22, wrote for them, and `movsxd` of a
+register, the 32-bit `div` and `idiv` and `cdq` at those clang 21 wrote
 (`maxon-bin/backend/testdata/x64.literal`); `maxon-bin/backend/pe.maxtest` holds some of them as well. A rule picks among its immediate
 sizes by a condition (`fitsImm8`), since a choice is compared with the golden file at every value.
 
@@ -2800,8 +2801,9 @@ as one instruction that makes its result from its immediate alone, so the alloca
 spill it. arm64's forms are the FormIDs from 512. `maxon-bin/backend/golden.maxtest` holds every form's shipped encoder,
 at the registers 0, 1, 30 and `sp`, the limits of each field and every condition, to the words that the Go toolchain's arm64
 assembler wrote (`maxon-bin/backend/testdata/arm64.golden`); the words no assembler syntax gives (adrp, adr, a write of `sp`) are
-written from the Arm manual, as are the loads that sign-extend at an unscaled offset or a register index, and the search of
-bytes and the scalar single forms are LLVM's (`arm64.literal`), and `arm64IsLogicalImmediate` is held to
+written from the Arm manual, as are the loads that sign-extend at an unscaled offset or a register index; the search of
+bytes and the scalar single forms are LLVM's, as are the 32-bit `udiv` and `sdiv`, which clang 21 wrote
+(`arm64.literal`), and `arm64IsLogicalImmediate` is held to
 logical immediates of every element size and to words that are none. A test of the compiler runs the generated Maxon on a set of them
 by name as well (`maxon-bin/backend/arm64.maxtest`).
 
@@ -2925,6 +2927,13 @@ unsigned add's carry is `aboveEqual`; after `fcmp` the negation of an ordered co
 checked signed division is the one that branches, for -1, since `sdiv` does not fault; a shift by a count that is not
 `proven` branches past the word as x64's does, since `lslv` counts modulo it; `casal`, `ldaddal` and `swpal` are the atomics; and on Linux the
 thread's context is `tpidr_el0`.
+
+A quotient or a remainder is selected by what its Bin says is proven of it. Operands proven to be values of 32 bits divide in
+32: x64's `div`, or `cdq` and `idiv` with the result sign-extended by `movsxd`, and arm64's `udiv`, or `sdiv` and `sxtw`.
+x64's `idiv` faults on the least value of its width over -1, so a signed division that is not proven never to meet that pair
+tests the divisor for -1 and branches around it (`emitSignedDivide`), and one that is proven is the division alone. arm64's
+`sdiv` of 32 bits gives -2147483648 for the pair, so a signed division takes it only where it is proven never to meet it,
+and else divides the words.
 
 ## Pipeline
 
@@ -9019,7 +9028,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   contents), exclusivity (two argument
   words that reach one place where the callee changes or owns what one of them reaches, or a change to a place that a borrow a
   call is still waiting to use reaches), a proven access out of range, a read of an empty slot, a mistyped place (an access that is not of
-  what its place holds, or a layout that disagrees with itself), a change of a let field (above), a lost value (below), a proven shift count past the word (below), and three that only threads can break (below). A violation in a program the checker
+  what its place holds, or a layout that disagrees with itself), a change of a let field (above), a lost value (below), a proven shift count past the word, a proven division operand past 32 bits or a proven division
+  that overflows (below), and three that only threads can break (below). A violation in a program the checker
   accepted is a hole in the checker or in lowering. It stops the run; a leak is found at the end. A caller that judges a
   run takes the violations as data, each a kind and its text (`Outcome.violations`), and matches the kind.
 - **Destructors.** A box of a type with a destructor is freed only while a destructor of that type runs: a drop of one
@@ -9043,6 +9053,14 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   `proven shift count past the word`, which names the count. A native build may run such a shift before the test that proved
   it, where nothing reads what it gives: the machines' shifts take their count modulo 64 and fault on none. `--sanitize`
   tests the count where the program wrote the shift ("The sanitizer").
+- **Proven divisions.** A `div` or `mod` may carry what the range analysis proved of its operands (the IR's `bin` row,
+  below), and native code may rely on it to emit a 32-bit division or to leave the test of the divisor out. The interpreter
+  computes every division in a word and holds each proof to the operands: a `proven` one with an operand that is no value of
+  32 bits, read as the division reads it (0 to 4294967295 for a `.u` one, -2147483648 to 2147483647 for a signed one), is
+  the violation `proven division operand past 32 bits`, which names both operands; a signed one proven never to overflow
+  (`fits`) with the least value of its width and -1, that width being 32 bits for a `proven` one and a word for any other, is
+  `proven division overflows`, which names the dividend. A division in code that never runs may hold operands that belie its
+  proof and is reported by neither oracle.
 - **Proven accesses.** The expanded IR (`maxon-bin/opt/expand.maxon`) reads an element or a byte with no `bounds` before it where the
   checker proved the index in range; the interpreter keeps the length test on that read and on the address that a store
   goes through (`ElemAddr`, `ElemLoad`, `LoadByte`), and an index that fails it is the violation `proven access out of range`, which names the access, the index and the count
@@ -11419,6 +11437,14 @@ interpreter, which marks what lies in a frame freed as the frame returns, is wha
   below 64 gets none. These tests are part of the module's inline source, so the optimizer sees them: a caller's inline copies
   them with the shift, CSE removes one that a branch on the path decides, and the sizes that inlining, rotation and unrolling
   judge count them. The report names the function that wrote the shift.
+- **Proven divisions.** A `div` or `mod` with a proof that some operands belie (`ir.isTestableDivision`) is tested as the
+  accesses are, in the copy, right before it and so after every pass (`Sanitizer.testDivision`): a `proven` one by one
+  `bounds` of its two operands against the values of 32 bits, failing to `rt.sanitizeDivisionOperand`, and a signed one
+  that is `proven` not to overflow by one `bounds` against its width's pair, failing to `rt.sanitizeDivisionOverflow`, each
+  with the interpreter's kind and words. A shift's test stands before the optimizer because a shift faults on nothing, so a
+  pass may run it above what proved it. A division faults on a divisor of 0, so no pass runs one above what guards it, and
+  testing the divisions that the code runs also meets a proof that a pass made false. The report names the function whose
+  code holds the division.
 - **The access sites.** The sites are a closed set over a Buffer, a StrBytes or a Datum, the data of a collection: `ElemAt`, `ElemAddrAt`,
   `ByteAt` and `WordAt data, index, width, disp`, the read of a word of a byte array or a string (`maxon-bin/opt/buffers.maxon` splits a
   word read into its data and a `WordAt`, never an add and a raw load, so a `LoadRaw` is always the code's own read). The index plus the
@@ -11581,7 +11607,7 @@ interpreter, which marks what lies in a frame freed as the frame returns, is wha
   bytes first, then by count, label and frames, at most `maxLeaksReported` groups and then `and <n> more`, so every run writes the same
   report; a `main` that returns with behaviours or threads still to run (`liveAtMainEnd`) reports as a leak through the same door.
 - **A plain build carries nothing of it.** No call of `rt.sanitizeOutside`, `rt.sanitizeEmpty`, `rt.sanitizeEmptyAddress`,
-  `rt.sanitizeRead`, `rt.allocTyped`, `rt.sanitizeShare`, `rt.sanitizeRelease` or `rt.sanitizeFreeString` is in a build without the switch,
+  `rt.sanitizeDivisionOperand`, `rt.sanitizeDivisionOverflow`, `rt.sanitizeRead`, `rt.allocTyped`, `rt.sanitizeShare`, `rt.sanitizeRelease` or `rt.sanitizeFreeString` is in a build without the switch,
   nor any other trace of a test; the type an `alloc` names reaches no code of it. `wasm32-wasi` declares a local for each register of a
   function, so a few of the runtime's functions there keep locals that no instruction uses, of the registers the emptied hooks left.
   `maxon-bin/backend/routines.maxtest` holds the drop and copy routines to it, `maxon-bin/driver/sanitize.maxtest` the doors of the
@@ -11589,8 +11615,9 @@ interpreter, which marks what lies in a frame freed as the frame returns, is wha
   `--emit-map`.
 - **Plants.** A test of the sanitizer plants the defect its checks are for: `Options.plant`, which no command line sets, mutates the lowered
   IR of the program's entry (`maxon-bin/driver/plant.maxon`) where the interpreter's copy is kept, before the optimizer, moving the index of
-  an access to the collection's count and marking a call proven as a wrong proof would, or emptying the slot that a filled read takes. A
-  plant is held four ways in `dev/sanitizeinterp.maxtest`: the planted program is silent without `--sanitize`, the sanitized build reports the
+  an access to the collection's count and marking a call proven as a wrong proof would, emptying the slot that a filled read takes, or
+  claiming of a shift or a division a proof that its operands belie (`ProofPlant`). A
+  plant of an access is held four ways in `dev/sanitizeinterp.maxtest`: the planted program is silent without `--sanitize`, the sanitized build reports the
   kind with exit 66, `dev.interp.run` of the same planted IR reports the same kind, and the program unplanted is clean under `--sanitize`. A
   planted build is compiled with no cache (`uncached`), since no key holds a plant.
   The heap's plants (`HeapPlant`) are wrong ownerships: `doubleDrop` drops a String twice, `copyAfterDrop` puts the drop of a frozen value
