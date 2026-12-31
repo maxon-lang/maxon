@@ -9,7 +9,7 @@ Every agent lands its own work, on every machine. A landing is a fast-forward pu
 `origin/main`. Never force-push, never push a merge commit, never move `tools/scripts/seed-tag` by hand (a new seed goes through the
 coordinating session).
 
-**`.\tools\gate.ps1 land` (`./tools/gate.sh land` on Linux and macOS: tools/gate/'s `land`, `tools/gate/land`, which the script builds with the seed and runs) does steps 3 to 5 below and is how every agent lands**, so that four agents (three machines and
+**`.\tools\gate.ps1 land` (`./tools/gate.sh land` on Linux and macOS: tools/gate/'s `land`, `tools/gate/land`; the script has `bin/gate` build itself anew where its sources changed, and then runs it) does steps 3 to 5 below and is how every agent lands**, so that four agents (three machines and
 the cloud agent) never push a tip on a main it was not checked against: see "The landing rounds".
 
 ## The order of a landing
@@ -290,7 +290,8 @@ step that selects nothing prints `ran no case` and why.
 | a `.manual.maxtest` file (added, removed or renamed too), `tools/gate/suites/suites.maxon`, `tools/ci/manualtests.tsv` | `manual tests list`: `test tools/ci --filter=tools/ci/manuallist.maxtest`, the list of manual tests held to the tree |
 | `stdlib/archive/`, `stdlib/compress/`, `tools/probes/` | `archive probe`: `probes archives` over a few hundred seeds (`tools/probes/README.md`); CI's `fuzz archives` runs many more |
 | `.github/workflows/`, `.github/actions/`, `tools/ci/`, `tools/scripts/targets/targets.tsv`, a `.sh` file anywhere, the seed pin or `tools/gate/seed-build-flags` | `CI workflows`: `tools/ci/` built by the seed, then `bin/ci workflows`, which holds every workflow to its rule |
-| `docs/`, `website/`, `maxon-bin/`, `runtime/`, `stdlib/`, `tools/`, `apps/`, `specs/`, `tests/`, `vscode-extension/`, `RELEASE_NOTES.md` | `site pages` (`gate site --check`, `tools/sitesync/` built by the seed, which checks every repository path the documents cite: regenerate with `./tools/gate.sh site` and commit the pages) |
+| `docs/`, `website/`, `maxon-bin/`, `runtime/`, `stdlib/`, `tools/`, `apps/`, `specs/`, `tests/`, `vscode-extension/`, any `.md`, `.mdx` or `.maxtest` file | `site pages` (`gate site --check`, `tools/sitesync/` built by the seed, checks generated pages, links and repository citations in prose and test comments. Regenerate with `./tools/gate.sh site` and commit the pages.) |
+| `website/public/install.*`, `tools/scripts/fetch-seed.*`, `tools/scripts/lib/` | `release tool's tests`, which run the installers and the fetch of the seed |
 | `vscode-extension/` | `extension types` (`node node_modules/typescript/bin/tsc --noEmit` there, what `npx tsc --noEmit` and its `npm run check-types` run: it fails on any type error of the extension's TypeScript, its tests' included) |
 | a support file of the corpus (a `.maxon` file below `tests/support/`) | `lint support files`, of the changed ones alone |
 | a checked document (every `.md` or `.mdx` file that git tracks but those below `specs/`, `tests/` or the site's blog, and the pages that `tools/sitesync/` generates) | `samples`, of the changed documents alone |
@@ -307,7 +308,7 @@ none for a disjoint rebase, so the steps that always run and no other.
 runs through `test files`), `real git tests` (likewise), the corpus but the cases the change touches, both spec steps (the whole run with
 `--sanitize`, and `specs unshared`) and every spec file the change does not touch, the behaviours, `benchmarks compile`, the debug info
 outside its own files, `check maxon-bin`, `check runtime`, `check stdlib`, `stdlib's tests` of every module whose files of tests the
-change does not touch, `generators' tests` but for a generator change, `CI tool's tests`, the converter, `driver tasks`, `examples and benchmarks`,
+change does not touch, `generators' tests` but for a generator change, `CI tool's tests`, `release tool's tests` but for a change of the installers or of the seed's fetch, the converter, `driver tasks`, `examples and benchmarks`,
 `lint support files` but for the changed ones, `compile grows linearly`, the fuzz steps (`fuzz scheduler` among them), the fuzz, bench and nightly runners,
 `TMPDIR unset`, `unwritable output`, `self compiles for arm64`, the cache and `cache after a rerun`, `stdlib compiles for
 <target>` and the chain for a change outside what calls for them, and every cross and other-target lane: the compiles of the corpus and of
