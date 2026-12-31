@@ -1190,7 +1190,7 @@ end 'main'
 ```
 
 <!-- test: a-clone-of-a-packed-fixed-array-copies-its-bits -->
-A clone of a sub-byte-packed fixed array is a copy: writing it leaves the fixed array's bits alone, and the other way round.
+A clone of a fixed array of `bool` is a copy: writing it leaves the elements of the fixed array alone, and the other way round.
 ```maxon
 typealias Flags = FixedArray with 16 bool
 

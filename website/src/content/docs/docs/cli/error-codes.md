@@ -1120,7 +1120,7 @@ A bits(n) typealias has a width the language does not have.
 
 The compiler reports it as:
 
-- `'bits({width})' is not a legal width: bits(n) takes 1, 2, 4, 8, 16, 32 or 64 — the widths a slot or a sub-byte packed field can hold`
+- `'bits({width})' is not a legal width: bits(n) takes 1, 2, 4, 8, 16, 32 or 64, the powers of two up to the 64 bits of a word`
 
 ### E3149 — `defineNoSuchConstant`
 

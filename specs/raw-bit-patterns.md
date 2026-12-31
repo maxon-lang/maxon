@@ -24,8 +24,8 @@ two spellings are separate and each says which it is.
 
 ### The legal widths are 1, 2, 4, 8, 16, 32 and 64 — and they are not an arbitrary list
 
-They are exactly the widths a slot or a sub-byte field can hold: 8/16/32/64 are the 1/2/4/8-byte
-slots, and 1/2/4 are the widths that DIVIDE a byte. A width outside that set is **E3148**. An array of a
+They are the powers of two up to the 64 bits of a word: 8, 16, 32 and 64 are 1, 2, 4 and 8 whole bytes,
+and 1, 2 and 4 are the widths that DIVIDE a byte. A width outside that set is **E3148**. An array of a
 pattern holds one byte to an element when its values fit a byte (widths 1 to 8) and a word otherwise;
 it is not packed narrower than a byte.
 
@@ -343,7 +343,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3148: specs/raw-bit-patterns/error.an-illegal-width-is-refused.maxon:2:22: 'bits(5)' is not a legal width: bits(n) takes 1, 2, 4, 8, 16, 32 or 64 — the widths a slot or a sub-byte packed field can hold
+error E3148: specs/raw-bit-patterns/error.an-illegal-width-is-refused.maxon:2:22: 'bits(5)' is not a legal width: bits(n) takes 1, 2, 4, 8, 16, 32 or 64, the powers of two up to the 64 bits of a word
 ```
 
 <!-- test: error.a-zero-width-is-refused -->
@@ -356,7 +356,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3148: specs/raw-bit-patterns/error.a-zero-width-is-refused.maxon:2:26: 'bits(0)' is not a legal width: bits(n) takes 1, 2, 4, 8, 16, 32 or 64 — the widths a slot or a sub-byte packed field can hold
+error E3148: specs/raw-bit-patterns/error.a-zero-width-is-refused.maxon:2:26: 'bits(0)' is not a legal width: bits(n) takes 1, 2, 4, 8, 16, 32 or 64, the powers of two up to the 64 bits of a word
 ```
 
 <!-- test: error.a-width-past-the-machine-word-is-refused -->
@@ -369,7 +369,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3148: specs/raw-bit-patterns/error.a-width-past-the-machine-word-is-refused.maxon:2:23: 'bits(128)' is not a legal width: bits(n) takes 1, 2, 4, 8, 16, 32 or 64 — the widths a slot or a sub-byte packed field can hold
+error E3148: specs/raw-bit-patterns/error.a-width-past-the-machine-word-is-refused.maxon:2:23: 'bits(128)' is not a legal width: bits(n) takes 1, 2, 4, 8, 16, 32 or 64, the powers of two up to the 64 bits of a word
 ```
 
 <!-- test: error.bare-bits-is-not-a-type -->

@@ -50,7 +50,7 @@ typealias Hash = bits(64) // every pattern is a value; no door check
 
 typealias Flags = bits(32) // narrower than 64: checked like a narrow range
 
-typealias Nibble = bits(4) // sub-byte, packed
+typealias Nibble = bits(4) // four bits
 ```
 
 Range identifiers as expressions:

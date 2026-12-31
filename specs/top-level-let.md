@@ -3489,7 +3489,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3148: <fragment>:2:22: 'bits(5)' is not a legal width: bits(n) takes 1, 2, 4, 8, 16, 32 or 64 — the widths a slot or a sub-byte packed field can hold
+error E3148: specs/top-level-let/error.a-type-name-of-a-refused-alias-written-in-a-healthy-body-reports-only-the-refusal.maxon:2:22: 'bits(5)' is not a legal width: bits(n) takes 1, 2, 4, 8, 16, 32 or 64, the powers of two up to the 64 bits of a word
 ```
 
 <!-- test: error.a-type-refused-in-one-file-and-written-in-a-healthy-file-reports-only-the-refusal -->
@@ -3505,7 +3505,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3148: <fragment>:3:29: 'bits(5)' is not a legal width: bits(n) takes 1, 2, 4, 8, 16, 32 or 64 — the widths a slot or a sub-byte packed field can hold
+error E3148: specs/top-level-let/error.a-type-refused-in-one-file-and-written-in-a-healthy-file-reports-only-the-refusal.maxon:3:29: 'bits(5)' is not a legal width: bits(n) takes 1, 2, 4, 8, 16, 32 or 64, the powers of two up to the 64 bits of a word
 ```
 
 <!-- test: error.a-call-to-a-refused-reserved-name-from-a-healthy-function-reports-only-the-refusal -->
@@ -3537,8 +3537,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3148: <fragment>:2:22: 'bits(5)' is not a legal width: bits(n) takes 1, 2, 4, 8, 16, 32 or 64 — the widths a slot or a sub-byte packed field can hold
-error E3011: <fragment>:5:12: Unknown type 'Missing'
+error E3148: specs/top-level-let/error.an-unknown-type-no-refused-declaration-names-is-still-reported-beside-a-refusal.maxon:2:22: 'bits(5)' is not a legal width: bits(n) takes 1, 2, 4, 8, 16, 32 or 64, the powers of two up to the 64 bits of a word
+error E3011: specs/top-level-let/error.an-unknown-type-no-refused-declaration-names-is-still-reported-beside-a-refusal.maxon:5:12: Unknown type 'Missing'
 ```
 
 <!-- test: a-clone-handed-to-a-let-field-is-moved-in -->
@@ -3585,7 +3585,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3148: specs/top-level-let/error.a-program-that-folds-twice-with-an-explained-consequence-does-not-panic.maxon:4:22: 'bits(5)' is not a legal width: bits(n) takes 1, 2, 4, 8, 16, 32 or 64 — the widths a slot or a sub-byte packed field can hold
+error E3148: specs/top-level-let/error.a-program-that-folds-twice-with-an-explained-consequence-does-not-panic.maxon:4:22: 'bits(5)' is not a legal width: bits(n) takes 1, 2, 4, 8, 16, 32 or 64, the powers of two up to the 64 bits of a word
 ```
 
 <!-- test: error.a-broken-body-keeps-a-discarded-pure-result-elsewhere -->
@@ -4009,7 +4009,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3148: specs/top-level-let/error.a-fold-redone-with-a-stdlib-body-demand-reports-only-the-width.maxon:4:22: 'bits(5)' is not a legal width: bits(n) takes 1, 2, 4, 8, 16, 32 or 64 — the widths a slot or a sub-byte packed field can hold
+error E3148: specs/top-level-let/error.a-fold-redone-with-a-stdlib-body-demand-reports-only-the-width.maxon:4:22: 'bits(5)' is not a legal width: bits(n) takes 1, 2, 4, 8, 16, 32 or 64, the powers of two up to the 64 bits of a word
 ```
 
 <!-- test: error.a-refused-extension-keeps-an-undefined-call-on-an-unrelated-type -->
