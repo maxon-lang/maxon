@@ -2399,6 +2399,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 06:05:48 | 2f4e8dff | timerPush is held to the release store of its entry's place in arm order | 544676 | 9801 | 10507 | 9317 | 24623680 | 2025.8 | 2117.7 | eric-pc x64-windows | Lint +5.3% since 1a52e855 | 5407 | 126164 | 2.5 | 1.0 | 0.2 | 33120 | — | 256242002004 (index 91.181087, 896833e1) |
 | 2026-12-31 06:12:44 | eb50f6bc | Fold loop guards after rotation before counting trips | 544678 | 9880 | 10128 | 9611 | 24621888 | 2034.2 | 2126.9 | eric-pc x64-windows | Lint +3.4% since 1a52e855 | 5461 | 126164 | 2.1 | 0.9 | 1.4 | 32517 | — | 257045597276 (index 91.378060, 896833e1) |
 | 2026-12-31 06:25:04 | 9697ea70 | A tree that a server test stages is written into a directory that the copy makes | 544984 | 9630 | 11517 | 9637 | 24644544 | 2030.7 | 2122.5 | eric-pc x64-windows | Lint +6.4% since 1a52e855, Instructions +0.53% since af2ac9f9 | 5494 | 126164 | 6.2 | 1.0 | 1.2 | 33467 | — | 256867615466 (index 91.416470, 896833e1) |
+| 2026-12-31 06:40:40 | f7d7cef9 | The fuzzer's shapes that test no rule run as a program of their own | 545635 | 13578 | 14418 | 10233 | 24676416 | 2052.5 | 2148.4 | eric-pc x64-windows | busy machine | 5603 | 126211 | 72.0 | 7.6 | 0.9 | 34433 | — | 257045458940 (index 91.375341, 896833e1) |
 
 ## Accepted rises
 
@@ -3970,6 +3971,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 06:05:48 | 2f4e8dff | eric-pc x64-windows | 6 | 50826492 | 11163.0 | 16437 | 1218.0 | 1.999 | 1.95 | 1.79 | — | 31405490 | 2.001 |
 | 2026-12-31 06:12:44 | eb50f6bc | eric-pc x64-windows | 6 | 51038047 | 12033.0 | 67687 | 1306.2 | 1.994 | 6.05 | 4.40 | — | 31405490 | 2.001 |
 | 2026-12-31 06:25:04 | 9697ea70 | eric-pc x64-windows | 6 | 51038047 | 12033.0 | 67453 | 1303.9 | 1.994 | 5.95 | 4.38 | — | 31405490 | 2.001 |
+| 2026-12-31 06:40:40 | f7d7cef9 | eric-pc x64-windows | 6 | 51034311 | 12045.1 | 68531 | 1308.6 | 1.994 | 6.23 | 4.37 | — | 31405489 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
