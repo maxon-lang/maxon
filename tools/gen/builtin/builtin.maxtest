@@ -1022,17 +1022,24 @@ test 'a row that says a fact twice is refused, but for a fact said once for each
 end 'a row that says a fact twice is refused, but for a fact said once for each thing it names'
 
 test 'a constant operand of a row is a Count parameter of it, and the checker dispatches the call to the bounds'
-	let b = Tables.read().loaded()
+	let tables = Tables.read()
+	let b = tables.loaded()
 	let clmul = intrinsicNamed(b, name: "RawVectorClmul")
 	if not clmul.constant.isWritten() or clmul.constant.held("a constant").index != 2 or clmul.constant.held("a constant").bounds != "ast.ConstantBounds.among(ast.OperandValues from [0, 1, 16, 17])" then panic("the selection of a carry-less product")
 	let frame = intrinsicNamed(b, name: "RawFrameBuffer")
 	if not frame.constant.isWritten() or frame.constant.held("a constant").index != 0 or frame.constant.held("a constant").bounds != "ast.ConstantBounds.range(1, last: 4096)" then panic("the size of a frame buffer")
-	let dispatch = checkText(b)
+	let dispatch = checkText(tables.types, built: b)
 	if not dispatch.contains("\t\tcheckConstantOperand(c, p: p, ms: ms, call: call, target: target, ordered: ordered, index: 0, bounds: ast.ConstantBounds.range(1, last: 4096), errs: errs)\n") then panic("the check of a frame buffer's size")
 	changed("Raw", name: "frameBuffer", column: "params", value: "bytes String").expectRefused("the constant operand is argument 0, which is no Count parameter of the row")
 	changed("Raw", name: "vectorWord", column: "params", value: "value Count").expectRefused("the constant operand is argument 1, which is no Count parameter of the row")
 	expectParseRefused([["function\tRaw\tx\tstatic\tvalue Count\tCount\t-\tX\tconstant=0:3..1\t-\n", "t.tsv:1: \"constant=0:3..1\" is no fact of a function row"], ["function\tRaw\tx\tstatic\tvalue Count\tCount\t-\tX\tconstant=0\t-\n", "t.tsv:1: \"constant=0\" is no fact of a function row"]])
 end 'a constant operand of a row is a Count parameter of it, and the checker dispatches the call to the bounds'
+
+test 'a row that names a shared check is dispatched to it with its type and method as a program writes them'
+	let tables = Tables.read()
+	let dispatch = checkText(tables.types, built: tables.loaded())
+	if not dispatch.contains("\t\tcheckOrderedWordWidth(c, p: p, ms: ms, call: call, ordered: ordered, owner: \"__Builtins\", method: \"readBigEndian\", errs: errs)\n") then panic("the check of an ordered word")
+end 'a row that names a shared check is dispatched to it with its type and method as a program writes them'
 
 // unprovidedRowOf is the row of a member that this compiler does not provide, parsed from the text of its table.
 function unprovidedRowOf(owner String, name String, why String = "it does what it does", instead String = "write it another way") returns UnprovidedRow
@@ -1082,7 +1089,7 @@ test 'the systems and the architectures a row lowers on are read, held to the ta
 	if intrinsicNamed(b, name: "RawStdoutAddress").on.isWritten() then panic("an intrinsic every system lowers names no system")
 	let declared = declaredHolding(tables, built: b, wanted: ["function intrinsicRunsOn(op Intrinsic, system TargetSystem) returns bool\n", "\tif op == Intrinsic.intrRawSyscall 'intrRawSyscall'\n\t\treturn system == TargetSystem.linux\n\tend 'intrRawSyscall'\n", "\tif op == Intrinsic.intrRawCallImport 'intrRawCallImport'\n\t\treturn system == TargetSystem.windows or system == TargetSystem.macos or system == TargetSystem.wasi\n\tend 'intrRawCallImport'\n"])
 	if declared.contains("\tif op == Intrinsic.intrRawStdoutAddress 'intrRawStdoutAddress'\n\t\treturn system") then panic("the predicate holds an intrinsic that names no system")
-	let dispatch = checkText(b)
+	let dispatch = checkText(tables.types, built: b)
 	for each in ["function refusesIntrinsicReach(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, target ast.FuncID, mutates errs diag.ErrorList) returns bool\n", "op == ast.Intrinsic.intrRawSyscall", "\t\treturn refusesUnreachedIntrinsic(c, p: p, ms: ms, call: call, target: target, errs: errs)\n"] 'reach'
 		if not dispatch.contains(each) then panic("the checker's dispatch lacks {output.quoted(each)}")
 	end 'reach'
@@ -1093,7 +1100,7 @@ test 'the systems and the architectures a row lowers on are read, held to the ta
 	changed("Raw", name: "syscall1", column: "on", value: "windows").expectRefused("the rows of intrinsic RawSyscall disagree")
 	changed("Raw", name: "syscall1", column: "on", value: "-").expectRefused("the rows of intrinsic RawSyscall disagree")
 	_ = declaredHolding(tables, built: b, wanted: ["function intrinsicRunsOnArch(op Intrinsic, arch TargetArch) returns bool\n", "\tif op == Intrinsic.intrRawCpuid 'intrRawCpuid'\n\t\treturn arch == TargetArch.x64\n\tend 'intrRawCpuid'\n", "\tif op == Intrinsic.intrRawVectorClmul 'intrRawVectorClmul'\n\t\treturn arch == TargetArch.x64 or arch == TargetArch.arm64\n\tend 'intrRawVectorClmul'\n"])
-	if not checkText(b).contains("op == ast.Intrinsic.intrRawCpuid") then panic("the checker's reach call lacks an intrinsic that names its architectures")
+	if not checkText(tables.types, built: b).contains("op == ast.Intrinsic.intrRawCpuid") then panic("the checker's reach call lacks an intrinsic that names its architectures")
 	changed("Raw", name: "cpuid", column: "arch", value: "x64,sparc").expectRefused("Raw.cpuid: arch names sparc, which is no architecture of the target table")
 	changed("Raw", name: "callHost1", column: "arch", value: "x64").expectRefused("the rows of intrinsic RawCallHost disagree")
 end 'the systems and the architectures a row lowers on are read, held to the target table, and become predicates of the ast and the reach call of the checker'

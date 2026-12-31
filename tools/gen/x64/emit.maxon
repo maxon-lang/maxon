@@ -104,25 +104,20 @@ function vexEncodingText(f Form) returns String
 	return "VEX.{length}{pp}.{escape}.{w} {op:02X}{modrmText(f)}"
 end 'vexEncodingText'
 
+// encoderName is the name of a form's encoder.
+function encoderName(name String) returns String
+	return "encode{name}"
+end 'encoderName'
+
 function signature(consumes b String, name String, ps insn.Params) returns String
 	var list = codeParam.clone()
 	if ps.count() > 0 then list = "{list}, {insn.paramList(ps)}"
-	return "{b}function encode{name}({list})\n"
+	return "{b}function {encoderName(name)}({list})\n"
 end 'signature'
 
 function endFunction(consumes b String, name String) returns String
-	return "{b}end 'encode{name}'\n\n"
+	return "{b}end '{encoderName(name)}'\n\n"
 end 'endFunction'
-
-// call is a call of an encoder with the given arguments, labelled by the parameter names.
-function call(name String, ps insn.Params, args StringArray) returns String
-	var text = "encode{name}(code"
-	for (i, p) in ps.enumerated() 'params'
-		let arg = try args.get(i) otherwise panic("x64: a parameter with no argument")
-		text = "{text}, {p.name}: {arg}"
-	end 'params'
-	return "{text})"
-end 'call'
 
 function emitForm(consumes b String, f Form) returns String throws insn.Problem
 	var texts = StringArray.create(0)
@@ -282,7 +277,7 @@ function emitChoice(consumes b String, t Table, c Choice) returns String throws 
 				args.push(p.name.clone())
 			end 'plain'
 		end 'params'
-		let callText = call(name, ps: paramsOf(f.operands), args: args)
+		let callText = insn.callText(encoderName(name), ps: paramsOf(f.operands), args: args)
 		if i == 0 'first'
 			w = "{w}\tif {guard(imm)} '{label}'\n\t\t{callText}\n\tend '{label}'"
 		end 'first' else if i == last 'last'
@@ -311,7 +306,7 @@ function emitSequence(consumes b String, t Table, s Sequence) returns String thr
 				args.push(a.clone())
 			end 'param'
 		end 'args'
-		w = "{w}\t{call(st.form, ps: paramsOf(f.operands), args: args)}\n"
+		w = "{w}\t{insn.callText(encoderName(st.form), ps: paramsOf(f.operands), args: args)}\n"
 	end 'steps'
 	return endFunction(w, name: s.name)
 end 'emitSequence'
@@ -335,7 +330,7 @@ function emitAlloc(consumes b String, t Table) returns String throws insn.Proble
 	w = "{w}// encodeMachineForm encodes a form from the fields of a machine instruction: a defines, a reused register is\n// the same as a, and the registers a form does not have are not read.\n"
 	w = "{w}function encodeMachineForm(mutates code ByteArray, form FormID, a target.X64Register, b target.X64Register, c target.X64Register, aux Imm32, imm FullRangeInt, cond MCond)\n\tmatch form 'form'\n"
 	for (i, f) in t.forms.enumerated() 'forms'
-		w = "{w}\t\t{i} then {call(f.core.name, ps: paramsOf(f.operands), args: machineArgs(f))}\n"
+		w = "{w}\t\t{i} then {insn.callText(encoderName(f.core.name), ps: paramsOf(f.operands), args: machineArgs(f))}\n"
 	end 'forms'
 	return "{w}\t\tdefault then panic(\"backend: a machine instruction of a form of no x64 form\")\n\tend 'form'\nend 'encodeMachineForm'\n"
 end 'emitAlloc'

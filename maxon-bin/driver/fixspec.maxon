@@ -31,21 +31,12 @@ function expectsTrap(test SpecTest, text String) returns bool
 	return stderr.contains(panicWord)
 end 'expectsTrap'
 
-// withoutFinalNewline is a file's text as a block of a spec holds it, which ends before the newline that ends the file.
-function withoutFinalNewline(text String) returns borrowed String
-	var finish = text.byteLength()
-	while finish > 0 and text.byteAt(finish - 1) == newlineByte 'trim'
-		finish = finish - 1
-	end 'trim'
-	return text.sliceBytes(0, endPos: finish)
-end 'withoutFinalNewline'
-
 // withoutSpecText is the fixed text of a one-file case without line, the declaration that the runner puts after its block. It is
 // found by its place, since a fix may add a declaration after it.
 function withoutSpecText(text String, line String) returns String
 	let at = try topLevelDeclaration(text, name: specTextName) otherwise panic("fix: a fix deleted the declaration that the runner puts after a block")
 	if not matchesAt(text, at: at, needle: line) then panic("fix: a fix changed the declaration that the runner puts after a block")
-	return "{withoutFinalNewline(text.sliceBytes(0, endPos: at))}\n{text.sliceBytes(offsetBy(at, by: line.byteLength()), endPos: text.byteLength())}"
+	return "{table.withoutFinalNewlines(text.sliceBytes(0, endPos: at))}\n{text.sliceBytes(offsetBy(at, by: line.byteLength()), endPos: text.byteLength())}"
 end 'withoutSpecText'
 
 // fixedBlock is the maxon block of a test after fixing: the file, which is checked between the header line that the runner
@@ -61,13 +52,13 @@ function fixedBlock(source String, sections SourceSections, outcome FixOutcome, 
 		while at < text.byteLength() and text.byteAt(at) != newlineByte 'header'
 			at = offsetBy(at, by: 1)
 		end 'header'
-		return withoutFinalNewline(text.sliceBytes(backend.minCount(offsetBy(at, by: 1), b: text.byteLength()), endPos: text.byteLength())).clone()
+		return table.withoutFinalNewlines(text.sliceBytes(backend.minCount(offsetBy(at, by: 1), b: text.byteLength()), endPos: text.byteLength())).clone()
 	end 'single'
 	var edits = syntax.Edits.create(0)
 	for i in 0 upto sections.count() 'sections'
 		if outcome.changedAt(i) 'changed'
 			let finish = offsetBy(sections.get(i).start, by: sections.get(i).text.byteLength())
-			edits.push(syntax.Edit.make(sections.get(i).start, until: finish, replacement: withoutFinalNewline(outcome.fileAt(i).text).clone()))
+			edits.push(syntax.Edit.make(sections.get(i).start, until: finish, replacement: table.withoutFinalNewlines(outcome.fileAt(i).text).clone()))
 		end 'changed'
 	end 'sections'
 	return syntax.applyEdits(source, edits: edits)

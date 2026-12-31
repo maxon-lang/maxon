@@ -1482,24 +1482,19 @@ export type OtherBuild
 
 	function held(first String, said BuildText, again BuildText) throws BuildDifference
 		match kind 'kind'
-			withDebugInfo then try self.changeOfDebugInfo(first, again: again)
-			withoutDebugInfo then try self.changeOfPlainBuild(first, again: again)
+			withDebugInfo then try self.changeByDebugInfo(again, built: "with", described: exe, plain: first)
+			withoutDebugInfo then try self.changeByDebugInfo(again, built: "without", described: first, plain: exe)
 			alone then try self.changeOfAlone(first, said: said, again: again)
 		end 'kind'
 	end 'held'
 
-	function changeOfDebugInfo(first String, again BuildText) throws BuildDifference
-		if again.diagnostics != "" then throw BuildDifference.differs("built with debug info, the program is refused:\n{again.diagnostics}")
-		if executableBytes(first).equals(executableBytes(exe)) then return
-		throw debugInfoDifference(exe, plain: first)
-	end 'changeOfDebugInfo'
-
-	// changeOfPlainBuild is changeOfDebugInfo where the first build is the one with debug info.
-	function changeOfPlainBuild(first String, again BuildText) throws BuildDifference
-		if again.diagnostics != "" then throw BuildDifference.differs("built without debug info, the program is refused:\n{again.diagnostics}")
-		if executableBytes(first).equals(executableBytes(exe)) then return
-		throw debugInfoDifference(first, plain: exe)
-	end 'changeOfPlainBuild'
+	// changeByDebugInfo compares the executables of two builds of which one has debug info: described is that one, and built is
+	// how the second, whose text is again, was built.
+	function changeByDebugInfo(again BuildText, built String, described String, plain String) throws BuildDifference
+		if again.diagnostics != "" then throw BuildDifference.differs("built {built} debug info, the program is refused:\n{again.diagnostics}")
+		if executableBytes(described).equals(executableBytes(plain)) then return
+		throw debugInfoDifference(described, plain: plain)
+	end 'changeByDebugInfo'
 
 	// changeOfAlone holds the texts to each other before the files: of a program whose refusal differs, one build made none.
 	function changeOfAlone(first String, said BuildText, again BuildText) throws BuildDifference
@@ -1971,7 +1966,7 @@ function freeLogResult(out ProgramOutput, hold SanitizedHold) returns TestResult
 	for line in out.stderr.split(newlineText) 'lines'
 		if line.startsWith(sanitizerFreePrefix) then logged.push(line.sliceBytes(sanitizerFreePrefix.byteLength(), endPos: line.byteLength()).clone())
 	end 'lines'
-	if ast.sameStrings(logged, b: hold.frees) then return TestResult.of(TestOutcome.testPassed)
+	if logged.equals(hold.frees) then return TestResult.of(TestOutcome.testPassed)
 	return TestResult.failedIn(FailedRun.sanitized, detail: "the build with {commandline.sanitizeFlag} freed in another order\n--- expected\n{hold.frees.joined(separator: newlineText)}\n--- actual\n{logged.joined(separator: newlineText)}")
 end 'freeLogResult'
 
@@ -2121,7 +2116,7 @@ function runFixTest(file String, expected String, given Options) returns TestRes
 		prog.qualifies = ofSpec and spansDirectories(prog.files)
 		let built = fixProgram(prog, libraries: noFixLibraries(), lanes: CheckLanes.ownLane, expected: left, only: FixSelection.all, choices: ofSpec)
 		print(built.said)
-		return fixedResult(built, expected: expected, left: left, wanted: withoutFinalNewline(wanted), actual: withoutFinalNewline(fixedBlock(text, sections: sections, outcome: built, declaration: CaseDeclaration.undeclared)))
+		return fixedResult(built, expected: expected, left: left, wanted: table.withoutFinalNewlines(wanted), actual: table.withoutFinalNewlines(fixedBlock(text, sections: sections, outcome: built, declaration: CaseDeclaration.undeclared)))
 	end 'project'
 	let outcome = fixSource(file, text: text, given: given, lanes: CheckLanes.ownLane, choices: false)
 	print(outcome.said)

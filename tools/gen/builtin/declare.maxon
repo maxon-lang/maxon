@@ -224,23 +224,30 @@ function paramsOf(mutates m Body, t Types, f Fn, scope Scope) returns String
 	for (i, p) in f.params.enumerated() 'params'
 		let ty = try tys.get(i) otherwise panic("builtin: a parameter has no type")
 		var maker = "make"
-		if p.labelled then maker = "labelledFirst"
-		if p.mayOmitLabel then maker = "omittingLabel"
-		if p.byteBuffer then maker = "ofByteBuffer"
-		if p.judged then maker = "ofJudged"
-		if takesView(f, i: i as Count, p: p) then maker = "ofByteBufferView" if p.byteBuffer else "viewable"
 		var extra = ""
+		let view = takesView(f, i: i as Count, p: p)
+		let viewOfBytes = view and p.byteBuffer
+		if p.labelled or p.mayOmitLabel or p.byteBuffer or p.judged or view 'flagged'
+			var flag = "labelled"
+			if p.mayOmitLabel then flag = "mayOmitLabel"
+			if p.byteBuffer then flag = "byteBuffer"
+			if p.judged then flag = "judged"
+			if view and not p.byteBuffer then flag = "takesView"
+			maker = "flagged"
+			extra = ", flag: ParamFlag.{flag}"
+		end 'flagged'
 		if p.defaultCase.isWritten() 'default'
 			let index = defaultIndex(t, p: p, defaultCase: p.defaultCase.held("a default case"))
 			maker = "withCaseDefault"
 			extra = ", defaultCase: {index}"
 		end 'default'
 		let made = "ParamSpec.{maker}({output.quoted(p.name)}, ty: {ty}, conv: {maxonConv(p.conv)}{extra})"
-		if p.ty.brand.isWritten() or p.positionalOnly 'marked'
+		if p.ty.brand.isWritten() or p.positionalOnly or viewOfBytes 'marked'
 			let spec = m.fresh("spec")
 			m.line("var {spec} = {made}")
 			if p.ty.brand.isWritten() then m.line("{spec}.brand = b.{p.ty.brand.held("a brand")}")
 			if p.positionalOnly then m.line("{spec}.set(ParamFlag.positionalOnly, on: true)")
+			if viewOfBytes then m.line("{spec}.set(ParamFlag.takesView, on: true)")
 			m.line("{v}.push({spec})")
 			continue 'params'
 		end 'marked'

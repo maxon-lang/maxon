@@ -30,7 +30,8 @@ let streamMosts = [1 as Count, 2, 257, 258, 259, 65535, 65536, i64.max as Count]
 
 // readingOfStream reads a compressed stream of `inputBytes` bytes to its end or its fault, and holds the reader to what
 // they do afterwards and to the bounds.
-function readingOfStream(mutates reader R, inputBytes Count, mutates style ContentStyle, mutates faults StringArray) uses R returns ArchiveReading where R implements ByteSource
+function readingOfStream(consumes opened R, inputBytes Count, mutates style ContentStyle, mutates faults StringArray) uses R returns ArchiveReading where R implements ByteSource and Droppable
+	var reader = opened
 	var reading = ArchiveReading.empty()
 	var content = ByteArray.create(0)
 	let most = try inputBytes * expansionMost + expansionSlack otherwise panic("readingOfStream: a bound past a Count")
@@ -89,22 +90,12 @@ function requireStreamStays(mutates reader R, fault StreamEnd, mutates faults St
 	end 'again'
 end 'requireStreamStays'
 
-function rawReading(consumes stream ByteArray, chunking Chunking, seed RandomDraw, mutates style ContentStyle, mutates faults StringArray) returns ArchiveReading
-	let length = stream.count()
-	var reader = InflateChunks.over(ChunkedSource.over(stream, chunking: chunking, seed: seed))
-	return readingOfStream(reader, inputBytes: length, style: style, faults: faults)
-end 'rawReading'
-
-function zippedReading(consumes stream ByteArray, chunking Chunking, seed RandomDraw, mutates style ContentStyle, mutates faults StringArray) returns ArchiveReading
-	let length = stream.count()
-	var reader = GzipOfChunks.over(ChunkedSource.over(stream, chunking: chunking, seed: seed))
-	return readingOfStream(reader, inputBytes: length, style: style, faults: faults)
-end 'zippedReading'
-
 function streamReading(format DataFormat, consumes stream ByteArray, chunking Chunking, seed RandomDraw, mutates style ContentStyle, mutates faults StringArray) returns ArchiveReading
+	let length = stream.count()
+	let source = ChunkedSource.over(stream, chunking: chunking, seed: seed)
 	return match format 'format'
-		deflate gives rawReading(stream, chunking: chunking, seed: seed, style: style, faults: faults)
-		gzip gives zippedReading(stream, chunking: chunking, seed: seed, style: style, faults: faults)
+		deflate gives readingOfStream(InflateChunks.over(source), inputBytes: length, style: style, faults: faults)
+		gzip gives readingOfStream(GzipOfChunks.over(source), inputBytes: length, style: style, faults: faults)
 		tar or
 		tarGzip or
 		zip panic("streamReading: {format.name} is no stream")

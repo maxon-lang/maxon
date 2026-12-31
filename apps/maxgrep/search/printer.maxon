@@ -88,7 +88,7 @@ export type Printer
 	function pushName(mutates self)
 		let isColored = settings.colored and not settings.colors.path.isEmpty()
 		if isColored then self.push(settings.colors.path.clone())
-		pushSlice(out, bytes: path, first: 0, last: path.count())
+		zstd.appendPart(out, bytes: path, first: 0, last: path.count())
 		if isColored then self.push(settings.colors.ended.clone())
 	end 'pushName'
 
@@ -114,9 +114,9 @@ export type Printer
 	function pushPathField(mutates self, isMatch bool)
 		self.makePathField(isMatch)
 		if isMatch 'match'
-			pushSlice(out, bytes: pathFields, first: 0, last: pathFields.count())
+			zstd.appendPart(out, bytes: pathFields, first: 0, last: pathFields.count())
 		end 'match' else 'around'
-			pushSlice(out, bytes: contextPathFields, first: 0, last: contextPathFields.count())
+			zstd.appendPart(out, bytes: contextPathFields, first: 0, last: contextPathFields.count())
 		end 'around'
 	end 'pushPathField'
 
@@ -288,9 +288,9 @@ export type Printer
 		let lead = pathFields.count()
 		for i in 0 upto count 'lines'
 			let (start, stop, before) = finder.hits.line(i)
-			if isNamed then pushSlice(out, bytes: pathFields, first: 0, last: lead)
+			if isNamed then zstd.appendPart(out, bytes: pathFields, first: 0, last: lead)
 			if isNumbered then self.pushNumber(plus(first, other: before))
-			pushSlice(out, bytes: bytes, first: start, last: stop)
+			zstd.appendPart(out, bytes: bytes, first: start, last: stop)
 		end 'lines'
 	end 'plainLines'
 
@@ -460,7 +460,7 @@ export type Printer
 		var places = Matches.create(0)
 		var at = first
 		for (i, hit) in matches.enumerated() 'matches'
-			pushSlice(text, bytes: bytes, first: at, last: hit.start)
+			zstd.appendPart(text, bytes: bytes, first: at, last: hit.start)
 			let start = text.count()
 			let slots = try groups.get(i) otherwise panic("Printer.replaced: the groups of each match")
 			for part in replacement 'parts'
@@ -472,24 +472,19 @@ export type Printer
 			places.push(regex.Match.make(start, stop: text.count()))
 			at = hit.stop
 		end 'matches'
-		pushSlice(text, bytes: bytes, first: at, last: last)
+		zstd.appendPart(text, bytes: bytes, first: at, last: last)
 		return (text, places)
 	end 'replaced'
 end 'Printer'
 
 export typealias GroupLists = Array with regex.Counts
 
-function pushSlice(mutates text ByteArray, bytes ByteArray, first Count, last Count)
-	if first >= last then return
-	text.append((try bytes.slice(first, endIndex: last) otherwise panic("pushSlice: a part of the bytes")).toArray())
-end 'pushSlice'
-
 function pushGroup(mutates text ByteArray, bytes ByteArray, slots regex.Counts, index Count)
 	let slot = try index * 2 otherwise return
 	let start = try slots.get(slot) otherwise return
 	let stop = try slots.get(after(slot)) otherwise return
 	if start == regex.unset or stop == regex.unset then return
-	pushSlice(text, bytes: bytes, first: start, last: stop)
+	zstd.appendPart(text, bytes: bytes, first: start, last: stop)
 end 'pushGroup'
 
 function columnOf(hit regex.Match, block Block) returns Count

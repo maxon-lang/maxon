@@ -203,15 +203,15 @@ function codeLines(t ast.Tree) returns CodeLines
 	for line in t.lines 'lines'
 		let begin = line.begin as Count
 		let first = afterTabs(t.text, at: begin)
-		if startsWith(t.text, at: first, word: directiveStart) 'directive'
-			if startsWith(t.text, at: first, word: ifWord) then branches = table.successor(branches)
-			if startsWith(t.text, at: first, word: endifWord) and branches > 0 then branches = table.predecessor(branches)
+		if holdsAt(t.text, at: first, word: directiveStart) 'directive'
+			if holdsAt(t.text, at: first, word: ifWord) then branches = table.successor(branches)
+			if holdsAt(t.text, at: first, word: endifWord) and branches > 0 then branches = table.predecessor(branches)
 			continue 'lines'
 		end 'directive'
 		// A branch that falls back to its `#if` is refused (E2001), and the audits of a refused program report nothing.
 		let tabs = tabCount(t.text, at: begin)
 		let depth = tabs - branches if tabs > branches else 0 as Count
-		if depth == 0 and not startsWith(t.text, at: first, word: endWord) then top = line.begin
+		if depth == 0 and not holdsAt(t.text, at: first, word: endWord) then top = line.begin
 		lines.push(CodeLine.make(line.begin, depth: depth, top: top))
 	end 'lines'
 	return lines
@@ -599,7 +599,7 @@ end 'placedDecl'
 // exportAt is the `export` at at with the blanks after it, empty at at where none stands there.
 function exportAt(t ast.Tree, at Count) returns ExportWord
 	var until = at
-	if startsWith(t.text, at: at, word: exportWord) then until = ast.pastLineBlanks(t.text, at: try at + exportWord.byteLength() otherwise panic("check: a declaration past a module"))
+	if holdsAt(t.text, at: at, word: exportWord) then until = ast.pastLineBlanks(t.text, at: try at + exportWord.byteLength() otherwise panic("check: a declaration past a module"))
 	return ExportWord.make(ast.textOffset(at), until: ast.textOffset(until))
 end 'exportAt'
 
@@ -637,7 +637,7 @@ function memberExportsOf(t ast.Tree, lines CodeLines, members MemberExports, beg
 		let line = table.itemAt(lines, at: i)
 		if line.begin as Count >= until then break 'lines'
 		let first = afterTabs(t.text, at: line.begin as Count)
-		if line.depth != 1 or not startsWith(t.text, at: first, word: exportWord) then continue 'lines'
+		if line.depth != 1 or not holdsAt(t.text, at: first, word: exportWord) then continue 'lines'
 		let word = exportAt(t, at: first)
 		if members == MemberExports.allButMessages and t.text.sliceBytes(word.until as Count, endPos: ast.wordEnd(t.text, at: word.until as Count)) == functionWord then continue 'lines'
 		words.push(word)
@@ -724,7 +724,7 @@ end 'tabCount'
 
 // closesAt is whether the line that starts at at is the `end` of a declaration whose first line is depth tabs in.
 function closesAt(text String, at Count, depth Count) returns bool
-	return tabCount(text, at: at) == depth and startsWith(text, at: afterTabs(text, at: at), word: endWord)
+	return tabCount(text, at: at) == depth and holdsAt(text, at: afterTabs(text, at: at), word: endWord)
 end 'closesAt'
 
 // indentsPast is whether the line that starts at at stands further in than a line depth tabs in: a space counts as one more tab.
@@ -733,11 +733,6 @@ function indentsPast(text String, at Count, depth Count) returns bool
 	let tabs = tabCount(text, at: at)
 	return tabs > depth or (tabs == depth and first < text.byteLength() and text.byteAt(first) == spaceByte)
 end 'indentsPast'
-
-function startsWith(text String, at Count, word String) returns bool
-	let until = try at + word.byteLength() otherwise panic("check: a word past a module")
-	return until <= text.byteLength() and text.sliceBytes(at, endPos: until) == word
-end 'startsWith'
 
 // unreadLocals are the locals of the module that a `let` or a `var` binds and that nothing reads, but those of its support files.
 function unreadLocals(p ast.Project, ms ast.ModuleState, t ast.Tree, typing ast.Typing) returns UnreadLocalList
@@ -782,12 +777,12 @@ function exposureOf(text String, line CodeLine, kind ast.DeclKind) returns Expos
 	if line.depth != 1 or kind == ast.DeclKind.funcDecl or kind == ast.DeclKind.constDecl then return Exposure.inside
 	let first = afterTabs(text, at: line.begin as Count)
 	for word in visibleWords 'visible'
-		if startsWith(text, at: first, word: word) then return Exposure.member
+		if holdsAt(text, at: first, word: word) then return Exposure.member
 	end 'visible'
-	if kind == ast.DeclKind.interfaceDecl then return Exposure.inside if ast.startsLineComment(text, at: first) or startsWith(text, at: first, word: endWord) else Exposure.declared
+	if kind == ast.DeclKind.interfaceDecl then return Exposure.inside if ast.startsLineComment(text, at: first) or holdsAt(text, at: first, word: endWord) else Exposure.declared
 	if ast.leadsForeign(text, at: first, after: ast.wordEnd(text, at: first)) then return Exposure.inside
 	for word in memberWords 'member'
-		if startsWith(text, at: first, word: word) then return Exposure.inside
+		if holdsAt(text, at: first, word: word) then return Exposure.inside
 	end 'member'
 	return Exposure.declared
 end 'exposureOf'

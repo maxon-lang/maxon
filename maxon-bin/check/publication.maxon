@@ -58,15 +58,12 @@ function placeCalled(c Checker, p ast.Project, ms ast.ModuleState, edge WaitCall
 	end 'edge'
 end 'placeCalled'
 
-// Judged is what a publication has judged so far: the functions, and the stored code by its node; and those that reach a call nested too deep, which is judged apart (pastdepth.maxon).
-type Judged
+type RootSet
 	var functions as BoolIntMap
 	var stored as BoolIntMap
-	var leaves as BoolIntMap
-	var storedLeaves as BoolIntMap
 
-	static function new() returns Judged
-		return Judged{functions: BoolIntMap.new(), stored: BoolIntMap.new(), leaves: BoolIntMap.new(), storedLeaves: BoolIntMap.new()}
+	static function new() returns RootSet
+		return RootSet{functions: BoolIntMap.new(), stored: BoolIntMap.new()}
 	end 'new'
 
 	function has(root JudgedRoot) returns bool
@@ -80,14 +77,17 @@ type Judged
 			self.functions.insert(root.key(), value: true)
 		end 'function'
 	end 'notes'
+end 'RootSet'
 
-	function notesLeaving(mutates self, root JudgedRoot)
-		if root.isStored() 'stored'
-			self.storedLeaves.insert(root.key(), value: true)
-		end 'stored' else 'function'
-			self.leaves.insert(root.key(), value: true)
-		end 'function'
-	end 'notesLeaving'
+// Judged is what a publication has judged so far, the functions and the stored code by its node, and of those the ones that
+// reach a call nested too deep, which is judged apart (pastdepth.maxon).
+type Judged
+	var all as RootSet
+	var leaving as RootSet
+
+	static function new() returns Judged
+		return Judged{all: RootSet.new(), leaving: RootSet.new()}
+	end 'new'
 end 'Judged'
 
 // factOf is what the check found of the body of root.
@@ -125,7 +125,7 @@ function judgeAll(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		var roots = JudgedRoots.create(0)
 		for place in members 'members'
 			let root = table.itemAt(order.roots, at: place)
-			if not walk.judged.has(root) then roots.push(root.clone())
+			if not walk.judged.all.has(root) then roots.push(root.clone())
 		end 'members'
 		judgeComponent(c, p: p, ms: ms, roots: roots, past: past, walk: walk)
 	end 'components'
@@ -162,9 +162,9 @@ function keepWalked(mutates c Checker, p ast.Project, ms ast.ModuleState, root J
 	if walk.left.count() > 0 and not (walk.goal == WalkGoal.verdict and walk.stops()) 'left'
 		let bounds = WalkedBounds.of(walk)
 		past.keepLeft(root, kept: KeptLeft.make(exchange(walk.left, value: LeftCalls.create(0)), bounds: bounds))
-		walk.judged.notesLeaving(root)
+		walk.judged.leaving.notes(root)
 	end 'left'
-	walk.judged.notes(root)
+	walk.judged.all.notes(root)
 end 'keepWalked'
 
 // judgeTogether judges each function and stored code in graph, which holds the roots that a walk left an open call of and is settled.
@@ -183,13 +183,13 @@ function judgeTogether(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	end 'nodes'
 	for g in 0 upto graph.nodes.count() 'judged'
 		let root = table.itemAt(graph.nodes, at: g).root.clone()
-		walk.judged.notes(root)
+		walk.judged.all.notes(root)
 		let isOver = graph.goal == WalkGoal.verdict and table.itemAt(graph.nodes, at: g).ended and table.itemAt(graph.nodes, at: g).params.count() == 0
 		if isOver or not table.itemAt(graph.nodes, at: g).leaves then continue 'judged'
 		var calls = table.itemAt(graph.nodes, at: g).left.clone()
 		calls.truncate(table.itemAt(graph.nodes, at: g).begun)
 		past.keepLeft(root, kept: KeptLeft.make(calls, bounds: table.itemAt(graph.nodes, at: g).walkedBounds.clone()))
-		walk.judged.notesLeaving(root)
+		walk.judged.leaving.notes(root)
 	end 'judged'
 end 'judgeTogether'
 

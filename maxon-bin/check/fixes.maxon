@@ -379,15 +379,6 @@ function offsetPast(at Count, by Count) returns Count
 	return try at + by otherwise panic("fixes: an offset past a module")
 end 'offsetPast'
 
-// indentWidth is how many tabs start the line that starts at begin.
-function indentWidth(text String, begin Count) returns Count
-	var i = begin
-	while i < text.byteLength() and text.byteAt(i) == tabByte 'tabs'
-		i = i + 1
-	end 'tabs'
-	return try i - begin otherwise panic("fixes: a line before its start")
-end 'indentWidth'
-
 // LineHead is the line that holds an offset, as the lexer reads it: where it begins, and where the tabs that indent it end
 // (start), which a binding written before its statement is indented by.
 type LineHead
@@ -435,7 +426,7 @@ end 'countedTries'
 // statementHead is the text of the line that holds at, as the lexer reads it, from past its indentation until at, trimmed.
 function statementHead(t ast.Tree, at Count) returns String
 	let begin = ast.logicalLineBegin(t, at: at)
-	return table.blankTrimmed(t.text.sliceBytes(offsetPast(begin, by: indentWidth(t.text, begin: begin)), endPos: at), fromStart: true, fromEnd: true).clone()
+	return table.blankTrimmed(t.text.sliceBytes(offsetPast(begin, by: tabCount(t.text, at: begin)), endPos: at), fromStart: true, fromEnd: true).clone()
 end 'statementHead'
 
 // isWholeStatement is whether the try is all of its statement's value: nothing follows it on its line, and what is before it
@@ -1223,10 +1214,10 @@ end 'deletedLinesFix'
 function unreachableFix(t ast.Tree, first ast.NodeID) returns diag.Fix
 	let begin = t.startOf(first) as Count
 	let lineStart = ast.logicalLineBegin(t, at: begin)
-	let indent = indentWidth(t.text, begin: lineStart)
+	let indent = tabCount(t.text, at: lineStart)
 	if indent == 0 or not isGrouping(t.text, begin: offsetPast(lineStart, by: indent), until: begin) then return diag.Fix.none()
 	var at = lineStart
-	while at < t.text.byteLength() and indentWidth(t.text, begin: at) >= indent 'lines'
+	while at < t.text.byteLength() and tabCount(t.text, at: at) >= indent 'lines'
 		at = ast.logicalLineAfter(t, at: at)
 	end 'lines'
 	return replaceFix(t, kind: diag.FixKind.unreachable, begin: ast.textOffset(lineStart), until: ast.textOffset(at), text: "")

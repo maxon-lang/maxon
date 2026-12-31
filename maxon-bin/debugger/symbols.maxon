@@ -511,11 +511,11 @@ function isAuthoredAt(reader mxdbg.MxdbgReader, offset Count) returns bool
 	return false
 end 'isAuthoredAt'
 
-// isStubAt is whether the function at an offset is one that the compiler makes to call another in its place.
-function isStubAt(reader mxdbg.MxdbgReader, offset Count) returns bool
+// isOriginAt is whether the function at an offset is of the origin.
+function isOriginAt(reader mxdbg.MxdbgReader, offset Count, origin mxdbg.MxdbgOrigin) returns bool
 	let f = try reader.functionAt(offset) otherwise return false
-	return mxdbg.mxdbgOriginName(reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncOrigin)) == "stub"
-end 'isStubAt'
+	return mxdbg.mxdbgOriginName(reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncOrigin)) == origin.name
+end 'isOriginAt'
 
 // isRuntimeAt is whether no frame a stop at an offset shows is the program's or the library's: its function is the runtime's
 // or synthesized, and so is every copy that holds the offset. A test's body can be copied into what the compiler wrote.
@@ -530,12 +530,6 @@ function isRuntimeAt(reader mxdbg.MxdbgReader, offset Count) returns bool
 	end 'sites'
 	return true
 end 'isRuntimeAt'
-
-// isCompilerCode is whether the function at an offset is one the compiler wrote or synthesized.
-function isCompilerCode(reader mxdbg.MxdbgReader, offset Count) returns bool
-	let f = try reader.functionAt(offset) otherwise return false
-	return mxdbg.mxdbgOriginName(reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncOrigin)) == "synthesized"
-end 'isCompilerCode'
 
 // sharedDepth is how many copies, from the function's own body inwards, hold the code at both offsets.
 function sharedDepth(reader mxdbg.MxdbgReader, one Count, other Count) returns Count
@@ -612,7 +606,7 @@ typealias LogicalFrames = Array with LogicalFrame
 
 // logicalsOf is the frames that a backtrace shows of a walk's physical frame, the one at an index of it, numbered from first on, as
 // `frame` selects them: its inlined bodies, innermost first, then its function, those of physical frame 0 as its stop's view shows them.
-// A stub (isStubAt) is no call of the program's, so its own frame is left out, but where the stop is in its code and in no copy there.
+// A stub is no call of the program's, so its own frame is left out, but where the stop is in its code and in no copy there.
 function logicalsOf(reader mxdbg.MxdbgReader, textBase Count, frame PhysicalFrame, physical Count, first Count, view StopView) returns LogicalFrames
 	var frames = LogicalFrames.create(0)
 	let offset = minus(frame.pc, by: textBase)
@@ -629,7 +623,7 @@ function logicalsOf(reader mxdbg.MxdbgReader, textBase Count, frame PhysicalFram
 		column = reader.word(reader.sites, i: s, field: mxdbg.MxdbgInlineSiteCallCol) as Count
 		site = parentSite(reader, site: s)
 	end 'sites'
-	if isStubAt(reader, offset: lookupOffset(frame, textBase: textBase)) and (physical > 0 or frames.count() > 0) then return frames
+	if isOriginAt(reader, offset: lookupOffset(frame, textBase: textBase), origin: mxdbg.MxdbgOrigin.stub) and (physical > 0 or frames.count() > 0) then return frames
 	let own = try shown.position.func.index() otherwise panic("debugger: a frame at {offset}, which no function holds")
 	frames.push(LogicalFrame.make(Frame.make(plus(first, by: frames.count()), functionName: reader.displayNameOf(own), file: file, line: line, column: column, offset: offset, inlined: false), physical: physical, site: InlineHolder.ownBody))
 	return frames

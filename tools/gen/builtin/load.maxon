@@ -188,6 +188,20 @@ union Lowering
 	end 'of'
 end 'Lowering'
 
+// SharedCheck is the function of check/ that several intrinsics name to judge their arguments (checked=name), given the type
+// and the name of the row's method; unwritten for an intrinsic with a check of its own, or with none.
+union SharedCheck
+	unwritten
+	written(judge String, owner String, member String)
+
+	static function of(f FunctionRow) returns SharedCheck
+		return match f.checkedBy 'by'
+			written(judge) gives SharedCheck.written(judge.clone(), owner: f.methodOwner(), member: f.name.clone())
+			unwritten gives SharedCheck.unwritten
+		end 'by'
+	end 'of'
+end 'SharedCheck'
+
 // Intrinsic is a value of the Intrinsic enum, with what every row that lowers to it says about it: requirement, count, measure
 // and width are what its rows say (Said), or the default where none says it; changesSelf is whether a row of it mutates or
 // consumes its receiver; spans is the span entry its rows name, unwritten where none does; lowering is how a call of
@@ -195,6 +209,7 @@ end 'Lowering'
 type Intrinsic
 	export var name as String
 	export var checked as bool
+	export var sharedCheck as SharedCheck
 	export var first as String
 	export var runtimeOnly as bool
 	export var mayOverlap as bool
@@ -223,11 +238,11 @@ type Intrinsic
 		// Only a runtimeOnly row says nothing of waiting (checkWaits).
 		var waits = WaitWord.never
 		if said.waits.isWritten() then waits = try WaitWord.fromName(said.waits.held("a waits")) otherwise panic("builtin: a row's waits is no word, which loading refuses")
-		return Intrinsic{name: f.intrinsic.clone(), checked: f.checked, first: f.first.textOr(firstByValue), runtimeOnly: f.runtimeOnly, mayOverlap: f.mayOverlap, needsAvx2: f.needsAvx2, atCall: f.atCall, requirement: said.requirement.textOr(requiresNone), count: count, measure: said.measure.textOr(measureNone), width: width, changesSelf: said.changesSelf, spans: said.spans.clone(), lowering: Lowering.of(first, args: lowerArgs), reaches: f.reaches.clone(), constant: f.constant.clone(), on: f.on.clone(), arch: f.arch.clone(), waits: waits, familyFacts: sortedFacts(f)}
+		return Intrinsic{name: f.intrinsic.clone(), checked: f.checked, sharedCheck: SharedCheck.of(f), first: f.first.textOr(firstByValue), runtimeOnly: f.runtimeOnly, mayOverlap: f.mayOverlap, needsAvx2: f.needsAvx2, atCall: f.atCall, requirement: said.requirement.textOr(requiresNone), count: count, measure: said.measure.textOr(measureNone), width: width, changesSelf: said.changesSelf, spans: said.spans.clone(), lowering: Lowering.of(first, args: lowerArgs), reaches: f.reaches.clone(), constant: f.constant.clone(), on: f.on.clone(), arch: f.arch.clone(), waits: waits, familyFacts: sortedFacts(f)}
 	end 'ofRows'
 
 	static function synthesized(consumes name String, waits WaitWord) returns Intrinsic
-		return Intrinsic{name: name, checked: false, first: firstByValue.clone(), runtimeOnly: false, mayOverlap: false, needsAvx2: false, atCall: false, requirement: requiresNone.clone(), count: countKeep.clone(), measure: measureNone.clone(), width: defaultWidth, changesSelf: false, spans: tsv.CellText.unwritten, lowering: Lowering.handler, reaches: tsv.CellText.unwritten, constant: ConstantSaid.unwritten, on: TargetList.unwritten, arch: TargetList.unwritten, waits: waits, familyFacts: StringArray.create(0)}
+		return Intrinsic{name: name, checked: false, sharedCheck: SharedCheck.unwritten, first: firstByValue.clone(), runtimeOnly: false, mayOverlap: false, needsAvx2: false, atCall: false, requirement: requiresNone.clone(), count: countKeep.clone(), measure: measureNone.clone(), width: defaultWidth, changesSelf: false, spans: tsv.CellText.unwritten, lowering: Lowering.handler, reaches: tsv.CellText.unwritten, constant: ConstantSaid.unwritten, on: TargetList.unwritten, arch: TargetList.unwritten, waits: waits, familyFacts: StringArray.create(0)}
 	end 'synthesized'
 end 'Intrinsic'
 
@@ -239,7 +254,9 @@ function sameLowering(a Fn, b Fn) returns bool
 	let f = a.row.clone()
 	let g = b.row.clone()
 	let sameEntry = f.entry.sameAs(g.entry) and (not f.entry.isWritten() or EntryCall.ofRow(a).same(EntryCall.ofRow(b)))
-	return sameEntry and f.reaches.sameAs(g.reaches) and f.lower.sameAs(g.lower) and sortedFacts(f).joined(separator: wordSeparator) == sortedFacts(g).joined(separator: wordSeparator) and f.checked == g.checked and f.first.sameAs(g.first) and f.runtimeOnly == g.runtimeOnly and f.mayOverlap == g.mayOverlap and f.needsAvx2 == g.needsAvx2 and f.atCall == g.atCall and f.on.sameAs(g.on) and f.arch.sameAs(g.arch)
+	// A shared check is told the row's type and method, so the rows of its intrinsic are of one method.
+	let sameCheck = f.checked == g.checked and f.checkedBy.sameAs(g.checkedBy) and (not f.checkedBy.isWritten() or (f.owner.sameAs(g.owner) and f.name == g.name))
+	return sameEntry and sameCheck and f.reaches.sameAs(g.reaches) and f.lower.sameAs(g.lower) and sortedFacts(f).joined(separator: wordSeparator) == sortedFacts(g).joined(separator: wordSeparator) and f.first.sameAs(g.first) and f.runtimeOnly == g.runtimeOnly and f.mayOverlap == g.mayOverlap and f.needsAvx2 == g.needsAvx2 and f.atCall == g.atCall and f.on.sameAs(g.on) and f.arch.sameAs(g.arch)
 end 'sameLowering'
 
 // Said is what the rows of an intrinsic read so far say of its columns, a column unwritten where none of them says it,
@@ -365,6 +382,7 @@ export union FnError implements Error
 	spansNoFunction(key String, spans String)
 	constantParam(key String, index Count)
 	constantChecked(key String)
+	freeSharedCheck(key String)
 	waitsUnsaid(key String)
 	waitsExempt(key String)
 	onSystem(key String, system String)
@@ -437,6 +455,7 @@ export union FnError implements Error
 			spansNoFunction(key, spans) gives "{key}: Spans names {spans}, which no function of the runtime defines"
 			constantParam(key, index) gives "{key}: the constant operand is argument {index}, which is no Count parameter of the row"
 			constantChecked(key) gives "{key}: a row with a constant operand is not also checked, whose own check would refuse its arguments"
+			freeSharedCheck(key) gives "{key}: checked=name gives the check the type of the method, and a free function has none"
 			waitsUnsaid(key) gives "{key}: says no waits fact; every row but a runtimeOnly one says waits=never, waits=parked or waits=party"
 			waitsExempt(key) gives "{key}: a runtimeOnly row says no waits fact, since no program calls it"
 			onSystem(key, system) gives "{key}: on names {system}, which is no system of the target table"
@@ -769,6 +788,7 @@ function checkColumns(types Types, f Fn, runtime RuntimeTable) throws FnError
 	try checkEntry(f, key: key, runtime: runtime)
 	try checkReaches(f, key: key, runtime: runtime)
 	try checkConstant(f, key: key)
+	if f.row.checkedBy.isWritten() and not f.row.owner.isWritten() then throw FnError.freeSharedCheck(key.clone())
 	try checkWaits(f, key: key)
 end 'checkColumns'
 

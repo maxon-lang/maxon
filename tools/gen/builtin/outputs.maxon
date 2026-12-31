@@ -53,7 +53,7 @@ function outputs(root String, t Types, runtime RuntimeTable, built Built) return
 	outs.push(output.Output.make(recordOutput.clone(), code: recordText(t, built: built)))
 	outs.push(output.Output.make(runtimeOutput.clone(), code: runtimeText(t, runtime: runtime, built: built)))
 	outs.push(output.Output.make(intrinsicsOutput.clone(), code: intrinsicsText(built)))
-	outs.push(output.Output.make(checkOutput.clone(), code: checkText(built)))
+	outs.push(output.Output.make(checkOutput.clone(), code: checkText(t, built: built)))
 	outs.push(output.Output.make(interpOutput.clone(), code: try interpText(runtime, runs: built.interpRuns, headers: try interpHeaders(root))))
 	outs.push(output.Output.make(haltReasonsOutput.clone(), code: "{header(entriesPath)}{haltReasonText(runtime)}"))
 	outs.push(output.Output.make(failuresOutput.clone(), code: failuresText(t)))
@@ -390,14 +390,14 @@ function joinedIfs(conds StringArray, prefix String, body String) returns String
 end 'joinedIfs'
 
 // checkText is self's dispatch from each intrinsic to the check of the arguments its signature alone cannot refuse.
-function checkText(built Built) returns String
+function checkText(t Types, built Built) returns String
 	var sb = "{header(builtinTables)}// checkIntrinsicArgs refuses an argument of a built-in that its signature alone cannot.\n"
 	sb = "{sb}function checkIntrinsicArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, target ast.FuncID, ordered ast.NodeIDList, mutates errs diag.ErrorList)\n"
 	sb = "{sb}\tlet op = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).intrinsic\n"
 	var unchecked = StringArray.create(0)
 	for each in built.intrinsics 'intrinsics'
 		if each.checked 'checked'
-			sb = "{sb}\tif op == ast.Intrinsic.intr{each.name} 'check{each.name}'\n\t\tcheck{each.name}Args(c, p: p, ms: ms, call: call, ordered: ordered, errs: errs)\n\t\treturn\n\tend 'check{each.name}'\n"
+			sb = "{sb}\tif op == ast.Intrinsic.intr{each.name} 'check{each.name}'\n\t\t{checkCall(t, each: each)}\n\t\treturn\n\tend 'check{each.name}'\n"
 		end 'checked' else if each.constant.isWritten() 'constant'
 			let operand = each.constant.held("a constant")
 			sb = "{sb}\tif op == ast.Intrinsic.intr{each.name} 'check{each.name}'\n\t\tcheckConstantOperand(c, p: p, ms: ms, call: call, target: target, ordered: ordered, index: {operand.index}, bounds: {operand.bounds}, errs: errs)\n\t\treturn\n\tend 'check{each.name}'\n"
@@ -417,6 +417,16 @@ function checkText(built Built) returns String
 	sb = "{sb}{joinedIfs(restricted, prefix: "reach", body: "\t\treturn refusesUnreachedIntrinsic(c, p: p, ms: ms, call: call, target: target, errs: errs)\n")}"
 	return "{sb}\treturn false\nend 'refusesIntrinsicReach'\n"
 end 'checkText'
+
+// checkCall is the call of the check of each's arguments: its own, or the one it shares, which is also told the row's type
+// and method as a program writes them.
+function checkCall(t Types, each Intrinsic) returns String
+	let args = "c, p: p, ms: ms, call: call, ordered: ordered"
+	return match each.sharedCheck 'check'
+		unwritten gives "check{each.name}Args({args}, errs: errs)"
+		written(judge, owner, member) gives "{judge}({args}, owner: {output.quoted(sourceNameOf(t, key: owner))}, method: {output.quoted(member)}, errs: errs)"
+	end 'check'
+end 'checkCall'
 
 // interpHeaders are the header lines of the interpreter's functions by their names, which say how a call of one is made: a
 // call of one that throws needs a try, and a try on a call of one that does not is an error. The interpreter's files are read

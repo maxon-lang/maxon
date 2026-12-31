@@ -1858,7 +1858,7 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 			broken then throw DebugFault.refused("frame {frame} is not on the stack as it stands now: ask for the backtrace again")
 		end 'chosen'
 		// A body copied straight into what the compiler wrote has no caller of the program's, as one the compiler calls has none.
-		if chosen.depth == 1 and isCompilerCode(reader, offset: lookupOffset(chosen.frame, textBase: frameWalk.textBase)) then throw DebugFault.refused(noCallerFrame(frame))
+		if chosen.depth == 1 and isOriginAt(reader, offset: lookupOffset(chosen.frame, textBase: frameWalk.textBase), origin: mxdbg.MxdbgOrigin.synthesized) then throw DebugFault.refused(noCallerFrame(frame))
 		if chosen.depth > 0 and not chosen.called.hasCallee() 'uncalled'
 			try self.walk(WalkMode.out, framesOut: frame)
 			return
@@ -1881,12 +1881,12 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	end 'callerOf'
 
 	// throughStubs is the frame that returns where a frame of the stopped thread's walk does for the program: that of the outermost stub
-	// (isStubAt) of those that called it one after the other, and the frame itself where none did.
+	// of those that called it one after the other, and the frame itself where none did.
 	function throughStubs(frame PhysicalFrame) returns PhysicalFrame
 		var outer = frame.clone()
 		while true 'stubs'
 			let caller = try self.callerOf(outer) otherwise return outer
-			if not isStubAt(reader, offset: lookupOffset(caller.clone(), textBase: frameWalk.textBase)) then return outer
+			if not isOriginAt(reader, offset: lookupOffset(caller.clone(), textBase: frameWalk.textBase), origin: mxdbg.MxdbgOrigin.stub) then return outer
 			outer = caller
 		end 'stubs'
 	end 'throughStubs'
@@ -2065,7 +2065,7 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 			let called = try veneerTarget(frameWalk.arch, code: self, offset: offset, textBase: frameWalk.textBase) otherwise offset
 			let f = try reader.functionAt(called) otherwise return self.runOver(w, call: call)
 			// What a stub calls in its place, or holds a copy of, is what the step is to go into.
-			if not (w.mode == WalkMode.into and (isAuthored(reader, f: f) or isStubAt(reader, offset: called))) then return self.runOver(w, call: call)
+			if not (w.mode == WalkMode.into and (isAuthored(reader, f: f) or isOriginAt(reader, offset: called, origin: mxdbg.MxdbgOrigin.stub))) then return self.runOver(w, call: call)
 			w.entering = true
 			w.callee = f
 		end 'called'
@@ -2129,7 +2129,7 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		if let _ = try veneerTarget(frameWalk.arch, code: self, offset: offset, textBase: frameWalk.textBase) 'veneer'
 			return self.goOn(w)
 		end 'veneer'
-		if w.entering and isStubAt(reader, offset: reader.word(reader.funcs, i: w.callee, field: mxdbg.MxdbgFuncCodeStart) as Count) 'stub'
+		if w.entering and isOriginAt(reader, offset: reader.word(reader.funcs, i: w.callee, field: mxdbg.MxdbgFuncCodeStart) as Count, origin: mxdbg.MxdbgOrigin.stub) 'stub'
 			let copied = siteDepth(reader, offset: offset) > 0
 			let begun = callEntriesAt(reader, offset: offset)
 			w.entering = try (reader.functionAt(offset) == w.callee) otherwise false
@@ -2153,10 +2153,10 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		let depth = siteDepth(reader, offset: offset)
 		let entries = callEntriesAt(reader, offset: offset)
 		// A stub's own code is no place of the source.
-		if depth == 0 and isStubAt(reader, offset: offset) then return self.goOn(w)
+		if depth == 0 and isOriginAt(reader, offset: offset, origin: mxdbg.MxdbgOrigin.stub) then return self.goOn(w)
 		let shared = sharedDepth(reader, one: offset, other: w.startOffset)
 		// Out of every copy it started in, a step is not to go into what the compiler's code calls, as at the end of a test.
-		let mode = WalkMode.over if w.mode == WalkMode.into and shared == 0 and isCompilerCode(reader, offset: offset) else w.mode
+		let mode = WalkMode.over if w.mode == WalkMode.into and shared == 0 and isOriginAt(reader, offset: offset, origin: mxdbg.MxdbgOrigin.synthesized) else w.mode
 		// A copy the walk did not start in is a call, however deep it is: one that follows the body the walk left is as deep.
 		let allowed = shared if shared < w.startDepth else w.startDepth
 		var shownHidden = 0 as Count
