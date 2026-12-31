@@ -2908,7 +2908,9 @@ module's files by path and then the offset, never by the order they were read in
 every seed and worker count but for the stamp of the library's names index, the time the compile that wrote it began. A compile's
 allocation figures (`--metrics=`' `compile` rows) are the same from run to run only at one worker with `MAXON_PREEMPT=off`, the
 condition `gate scale` measures under, and they end before the output is delivered, so a first build to a new output and one over
-an existing output count the same; with several workers or with preemption, another task's allocations fall into whichever
+an existing output count the same. The figures are the process's, so what its services allocate is kept on one side of them: a build
+waits for each service before its first compile, and for the cache's writer before its program's figures begin and before they end
+("The modules phase"); with several workers or with preemption, another task's allocations fall into whichever
 compile's window is open, and only the bytes and the diagnostics are held. The `build-*` cases of `tests/servers/cli` named for
 these axes hold each (`build-at-one-worker-and-at-every-worker-*`, `build-under-three-hash-seeds-*`,
 `build-by-one-compiler-installed-in-two-directories-*`, `build-of-one-program-from-two-working-directories-and-two-spellings-*`,
@@ -3221,8 +3223,10 @@ prepared first (`prepareCompile`: `compileOf`, the task graph, and each compiled
 blocks and never waits, so a message of a service makes it (`BuildWork.prepare` for a build, `StoreWork.prepareCheck` for the
 language server's check), and then started (`PreparedCompile.start`: the services spawned, the first arrivals sent, and the
 wait for the compile's end), which only the coordinator does. A build's coordinator is `buildPath` (`driver/compile.maxon`):
-it sends one `prepare` (the gate, the build cache's setup, the runtime, discovery, the files of tests and the compile's
-preparation), starts the compile it gets back, and prepares again for the retry and the redo. Each
+it takes the build cache once (`BuildWork.takeCache`, which gives back at once the options of a build that took it to look for its
+record), waits for an answer from each service of the process (`awaitServices`: the registry, the cache's writer and the watch of
+the signals), sends one `prepare` (the gate, the reading of the store's index, the runtime, discovery, the files of tests and the
+compile's preparation), starts the compile it gets back, and prepares again for the retry and the redo. Each
 module the compile compiles has a service whose state is its work and the gate of each of its tasks (`Station`), and the
 project has one whose state is the project, the gates of the tasks of the project and what became of every task; a service
 holds a gate for each of its own tasks only, at the task's seat (`Task.seat`, its place among its service's tasks, decided with the service when the graph adds the task: `Task.onStation`, false for a task of the project and of a kept module)
@@ -3236,7 +3240,9 @@ core that has its data, and the report goes first so that the last send, the wor
 frozen context (`Context`: the compile, the graph and who waits on each task, and the services' handles), which the order
 replaces by one of the graph it extended. The compile's caller owns the services (`CompileRoot`, linear for the owners it
 holds), sends the first arrivals and waits. The last task of the graph, a task of the project, ends the compile
-(`finishCompile`): every task reported before it, so it keeps the errors in task order and prints them; where nothing is left
+(`finishCompile`), at once or, where its figures are read (`--timings`, `--metrics=`) and it writes the cache, once the cache's
+writer has written what it was sent and tells the project so (`finishSettled`, `StoreReader`), since a message can await no reply:
+every task reported before it, so it keeps the errors in task order and prints them; where nothing is left
 to do it exits the process there, and else it keeps what the caller does next (`CompileEnd`: the exit code and the count of
 tests to run, or, where a module's inline refuted what the order took from the cache or an entry failed its digest, to compile again) and ends a service that runs nothing
 (`CompileSignal`), which is what the caller waits for, since the compiler's own source names no library module and so no
@@ -4371,6 +4377,8 @@ or changes a record without naming the store's layout. None of the four makes a 
   `settleThenExit`, `scratch.Settler`); a panic does not, and the records it leaves unindexed are misses for a later compile.
   A compile reads the records that are written as it begins, so one made once more in the same build (a refuted prediction, a
   retry with more library modules) begins only once that writer has taken every record of the compile before it (`awaitKept`).
+  A build reads the index once for the runtime's compile and its program's (`Options.storeIndex`), before the first, whose records
+  the writer may still be adding as the second begins.
   A run of tests whose scratch directory holds its cache (`Scratch.buildCache`) removes the directory only once that writer has
   taken every record it was sent (`Scratch.finish`), and a writer makes its directory again after a trim but never the
   directory that holds it, so a cache removed with its owner's directory is written no more. `MAXON_STORE_DELAY` delays each
@@ -8894,9 +8902,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   work as on a machine whose instruction takes about a nanosecond, and a sleeper wakes while another thread spins; a sleep
   sets a timer on it, and when no thread can run the scheduler moves the clock to the earliest
   timer, so a run of sleeps takes no time and wakes threads in the order of their deadlines (those due at once in the order
-  they slept). Every time a program reads comes from this clock, so an interval means the same on each: a reading of the
-  monotonic clock, of a thread's processor time or of the calendar (which starts at 2027-01-01T00:00:00Z, the second a
-  response's Date field gives first) moves it by 1000 ns,
+  their timers were armed, a cancel that ends a sleep arming it anew). Every time a program reads comes from this clock, so
+  an interval means the same on each: a reading of the monotonic clock, of a thread's processor time or of the calendar
+  (which starts at 2027-01-01T00:00:00Z, the second a response's Date field gives first) moves it by 1000 ns,
   and `Process.machineCpu` is the time of one processor (`Scheduler.machineCpuCount()` is 1), idle for the clock's skips to
   a timer and busy for the rest of it. The times of a file are its file system's. A timer that posts a message (`Timer`, `Ticker`) is set on the same clock, and a posted message is a behaviour of
   its service that no send queued, queued by its timer's fire, a cancel or a watched service's end (`posted.maxon`): its start
@@ -12832,7 +12840,8 @@ so the code at `run` must have released and freed what the behaviour holds by th
   the drain's end after `main` waits for (`drainDue`), until the call's return gives it a processor or queues it, in one hold of the lock
   (`idleProcOrQueued`, Go's exitsyscallNoP);
   and takes the events no thread has taken for 10 ms, until the drain's end is decided. With `MAXON_PREEMPT=off`, read once
-  before `main` runs as maxon's runtime reads it, it does neither the stop nor the taking of a processor (unset, empty and
+  before `main` runs as maxon's runtime reads it, it makes no ask, so neither the stop nor the taking of a processor whose slice
+  is over, and still takes a processor from a call that it has stayed in since the monitor's last look (unset, empty and
   `on` are the ordinary monitor; any other value is maxon's runtime abort 116, `schedulerPreemptSwitchUnreadable`). While the tick
   does not move the monitor asks again 100 µs later, then after twice as long each time up to 1 ms (Go re-signals every
   round, its sleep growing), since an ask may change nothing: a thread in the entry stub's code, in a DLL's or libSystem's

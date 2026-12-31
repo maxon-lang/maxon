@@ -231,10 +231,26 @@ union ReachPause
 	end 'isReached'
 end 'ReachPause'
 
+// PausedFinish holds what finishCompile takes while the store writes what the compile kept, and when the wait began.
+type PausedFinish
+	var ctx as frozen with Context
+	var known as Known
+	var since as InstantNanos
+
+	static function make(consumes ctx frozen with Context, consumes known Known) returns PausedFinish
+		return PausedFinish{ctx: ctx, known: known, since: Clock.nowNanos()}
+	end 'make'
+end 'PausedFinish'
+
+union FinishPause
+	running
+	waiting(finish PausedFinish)
+end 'FinishPause'
+
 // ProjectStation is the service of the project, whose state is the project, with the modules' homes while a task of the project that
 // reads it whole runs, the gates of the tasks of the project, and, by task,
 // what became of every task and the errors it found.
-service ProjectStation has stopPolicy Drain
+service ProjectStation implements StoreReader has stopPolicy Drain
 	var p as ast.Project
 	// errs are the errors found before the compile began (earlier of them), and the compile's when it ends.
 	var errs as diag.ErrorList
@@ -256,6 +272,7 @@ service ProjectStation has stopPolicy Drain
 	// pendingRequests and paused hold a pending Station spawn request from Stage.reach.
 	var pendingRequests as Array with StationRequest
 	var paused as ReachPause
+	var finishing as FinishPause
 	var timings as Timings
 	// orderParts, stale and reached are what the order kept of what it decided (Ordered), and endedAtOrder whether the compile ended there.
 	var orderParts as OrderParts
@@ -284,7 +301,7 @@ service ProjectStation has stopPolicy Drain
 		scannedTexts = Array.create(0)
 		var pendingRequests as Array with StationRequest
 		pendingRequests = Array.create(0)
-		return Self{p: p, errs: errs, earlier: earlier, gates: Gates.create(0), states: TaskStates.create(0), errors: ErrorLists.create(0), entryPlan: check.EntryPlan.none(makesProgram), units: units, homeOut: homeOut, scannedTexts: scannedTexts, activeStations: activeStations, wake: wake, pendingRequests: pendingRequests, paused: ReachPause.running, timings: timings, orderParts: OrderParts.create(0), stale: project.CountList.create(0), endedAtOrder: false, reached: ReachedModules.all, ended: CompileEnd.of(PathBuild.ended(0), tests: 0), answered: false, stopped: false, delivered: BuildDelivery.unplaced, pending: backend.DeliveryState.idle, statics: StaticLibraries.none()}
+		return Self{p: p, errs: errs, earlier: earlier, gates: Gates.create(0), states: TaskStates.create(0), errors: ErrorLists.create(0), entryPlan: check.EntryPlan.none(makesProgram), units: units, homeOut: homeOut, scannedTexts: scannedTexts, activeStations: activeStations, wake: wake, pendingRequests: pendingRequests, paused: ReachPause.running, finishing: FinishPause.running, timings: timings, orderParts: OrderParts.create(0), stale: project.CountList.create(0), endedAtOrder: false, reached: ReachedModules.all, ended: CompileEnd.of(PathBuild.ended(0), tests: 0), answered: false, stopped: false, delivered: BuildDelivery.unplaced, pending: backend.DeliveryState.idle, statics: StaticLibraries.none()}
 	end 'create'
 
 	// arrive takes in what an input gave task, and runs the task once every input of it arrived.
@@ -447,6 +464,10 @@ service ProjectStation has stopPolicy Drain
 		end 'pause'
 		if next.dependentCount(task) == 0 'last'
 			holdForTest(ctx.compile.options, hold: TraceHold.task)
+			if timings.enabled 'measured'
+				finishSettled(next, known: outcome.known)
+				return
+			end 'measured'
 			finishCompile(next, known: outcome.known)
 			return
 		end 'last'
@@ -543,6 +564,28 @@ service ProjectStation has stopPolicy Drain
 		self.pending = exchange(linked.pending, value: backend.DeliveryState.idle)
 		timings.addLink(linked)
 	end 'linkOrDrop'
+
+	// finishSettled is finishCompile of a compile whose figures are read, once the store has written what the compile kept: they are the
+	// process's, and would count as many of the writer's records as it happened to have written.
+	function finishSettled(mutates self, consumes ctx frozen with Context, consumes known Known)
+		let store = ctx.compile.cache.store.clone()
+		let own = ctx.project.clone()
+		finishing = FinishPause.waiting(PausedFinish.make(ctx, known: known))
+		match store 'store'
+			retained(writer) then try writer.tellSettled(own) otherwise panic("driver: the writer of the build cache ended before its process")
+			unopened then self.storeSettled()
+		end 'store'
+	end 'finishSettled'
+
+	export function storeSettled(mutates self)
+		var finish as PausedFinish
+		match consumes exchange(finishing, value: FinishPause.running) 'finishing'
+			waiting(held) then finish = held
+			running then panic("driver: the store settled for a compile that waits for none")
+		end 'finishing'
+		timings.addWait(Clock.elapsedNanos(finish.since) as Count)
+		finishCompile(share(finish.ctx), known: finish.known)
+	end 'storeSettled'
 
 	// endedTimings are the reports of the timings of the runtime's compile (Ready.timed) and, where shown, of this one, at each end
 	// of the compile. Each is reported at once, except where the compile's end is a verdict, which takes them undelivered: then
@@ -895,7 +938,9 @@ type PreparedCompile
 		return self.startWithPause(noReachPause)
 	end 'start'
 
+	// Where the compile's figures are read, the store writes first what the compiles before it kept, the runtime's among them.
 	function startWithPause(destructs self, onReachPause ReachPauseHook) returns CompileEnd
+		if c.options.measuresCompile() then awaitKept(c.cache.store)
 		var owners as Array with Station.owner
 		owners = Array.create(0)
 		var handles as StationSeats

@@ -182,8 +182,9 @@ rather than a walk of the list.
 ⭐ **THE MARKER IS WHAT MAKES THE START DETERMINISTIC.** The count is a live gauge, and the monitor preempts
 a thread that has held its processor for 10 ms of wall time. A loaded host can spend that long between the
 scheduler's bring-up and `main`'s first line, and the preempted `main` goes to the global queue and wakes a
-spinning machine that holds a processor until it parks. With `preempt: off` the monitor takes no processor
-from `main` and requests no yield of it, so the read finds every other processor on the idle list.
+spinning machine that holds a processor until it parks. With `preempt: off` the monitor requests no yield of
+`main`, and `main` makes no blocking call before it reads, so nothing takes its processor and the read finds every
+other processor on the idle list.
 
 ⚠ **IT ASSERTS AN AGREEMENT AND NOT A NUMBER.** The scheduler takes `procs: 4` exactly on every host, and
 the case checks the idle count against `Scheduler.processorCount() - 1`, the count the scheduler itself resolved,

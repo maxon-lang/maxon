@@ -62,6 +62,38 @@ test 'the clock orders timers by their deadlines'
 	end 'wrong'
 end 'the clock orders timers by their deadlines'
 
+// addNapper adds a parked member of a strand, which a test sets a timer for.
+function addNapper(mutates vm Vm, strand Count) returns Count
+	let t = vm.addThread(Thread.new(0, behaviour: 0))
+	vm.threadAt(t).strand = strand
+	vm.threadAt(t).parked = true
+	return t
+end 'addNapper'
+
+// A pass that finds several sleepers due readies them as the runtime's heap fires them: by when they are due, those due at
+// once in the order of their arms, and a timer that is armed anew takes its place among its equals by that arm.
+test 'a timer pass readies its sleepers by deadline and then by arm'
+	var vm = Vm.new(Program.new(ast.RuntimeSwitches.none().emittedLayout), limit: defaultStepLimit, argv: ast.StringList.create(0), seed: 0, stdin: ByteArray.create(0), machine: Machine.starting(ast.Target.host(), rootSeed: 0))
+	let root = vm.addThread(Thread.new(0, behaviour: 0))
+	let strand = strandOf(vm, t: root)
+	let first = addNapper(vm, strand: strand)
+	let moved = addNapper(vm, strand: strand)
+	let soonest = addNapper(vm, strand: strand)
+	let last = addNapper(vm, strand: strand)
+	armTimer(vm, t: first, wake: 20)
+	armTimer(vm, t: moved, wake: 30)
+	armTimer(vm, t: soonest, wake: 10)
+	armTimer(vm, t: last, wake: 20)
+	armTimer(vm, t: moved, wake: 20)
+	vm.clockNanos = 40
+	wakeDue(vm)
+	let wanted = "{soonest},{first},{last},{moved}"
+	let readied = vm.strands.queueAt(strand).clone()
+	var got = "{readied.count()} threads"
+	if readied.count() == 4 then got = "{readied.get(0)},{readied.get(1)},{readied.get(2)},{readied.get(3)}"
+	if got != wanted then panic("readied {got}, not {wanted}")
+end 'a timer pass readies its sleepers by deadline and then by arm'
+
 let machineCpuBufferBytes = 16 as ir.Word
 
 // writeMachineCpu reads the machine's processor time into the buffer and writes its bytes in decimal, each followed by a comma.

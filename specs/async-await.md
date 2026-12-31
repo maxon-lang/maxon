@@ -2558,9 +2558,10 @@ end 'main'
 <!-- AsyncTrace -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
+<!-- schedule: held -->
 Verify the trace of a green thread that does a file probe while `main` awaits it, in Go's `runtime/trace` names: the
 probe is a blocking system call, which parks nothing, as Go's file I/O does not, so the spawned thread runs to its end
-while `main` is blocked on the await. One processor and no preemption order every line.
+while `main` is blocked on the await. One processor and the held schedule order every line.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

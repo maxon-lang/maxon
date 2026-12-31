@@ -1429,6 +1429,12 @@ release's version as its heading when the release is cut.
   a sleep counting as arms; 0.7.0 could fire the last before the second.
   Fix: nothing, for a program that orders its work by its own awaits and messages; one that relied on the old order orders
   that work itself.
+- With `MAXON_PREEMPT=off`, the monitor still takes the processor of a green thread that stays in a blocking call, and hands
+  it to the green threads queued behind it, as Go does under `GODEBUG=asyncpreemptoff=1`; only its asks to stop a green
+  thread are off. In 0.7.0 the variable turned that off too, so a green thread in a blocking call kept its processor until
+  the call returned, and a program on one processor stood still while one call blocked.
+  Fix: a program that needs work to wait for a blocking call says so with an `await` or a message, not by holding the
+  processor through the call.
 
 #### Logging
 

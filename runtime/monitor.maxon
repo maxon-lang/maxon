@@ -132,7 +132,7 @@ function monitorMain(context Count)
 			end 'started'
 		end 'timer'
 		nap = preemptSlice()
-		if preempts and retake(scheduler, now: now, nap: nap) 'retook'
+		if retake(scheduler, now: now, nap: nap, preempts: preempts) 'retook'
 			idle = 0
 		end 'retook' else 'none'
 			idle = __Raw.wrappingAdd(idle, right: 1)
@@ -237,19 +237,24 @@ function takeEventsIfStale(context Count, scheduler Count, now Count)
 	incidleLocked(scheduler)
 end 'takeEventsIfStale'
 
-// retake is Go's: for each processor, a green thread that has run on the same schedule tick for preemptNanos is asked to
-// stop, and asked again while the tick does not move (askAgain), and a processor in a blocking call since the monitor's
+// retake is Go's (proc.go): for each processor, a green thread that has run on the same schedule tick for preemptNanos is asked
+// to stop, and asked again while the tick does not move (askAgain), and a processor in a blocking call since the monitor's
 // last look, or on a tick a slice old, is taken from it, unless it has nothing queued, a thread spins or a processor is
 // idle, and the call is younger than syscallRetakeNanos. It says whether it took a processor, the only thing that keeps
-// the monitor waking often, as Go's sysmon counts only retake's n, and lowers nap to how soon an ask again is due. The monitor
-// does not call it when MAXON_PREEMPT is off (schedPreemptOffOffset).
-function retake(scheduler Count, now Count, mutates nap Count) returns bool
+// the monitor waking often, as Go's sysmon counts only retake's n, and lowers nap to how soon an ask again is due.
+//
+// Without preempts (MAXON_PREEMPT=off) nothing is asked and no tick is found a slice old, and the processor of a call is still
+// taken: no green code runs on it, and what is queued there may be what the call waits for. Go's debug.asyncpreemptoff=1
+// drops preemptM's signal alone: preemptone still asks, and sysretake still takes a call's processor once its slice is over.
+// A goroutine takes that ask at its next prologue; a green thread takes one only at the runtime's own checks, so here both
+// would fall by the monitor's clock, in a run that the switch is there to order by the program alone.
+function retake(scheduler Count, now Count, mutates nap Count, preempts bool) returns bool
 	var retook = false
 	for i in 0 upto madeProcs(scheduler) 'procs'
 		let proc = procAt(scheduler, index: i)
 		let status = __Raw.loadAcquire(proc, offset: procStatusOffset)
 		var sliceOver = false
-		if status == procRunning or status == procSyscall 'held'
+		if preempts and (status == procRunning or status == procSyscall) 'held'
 			let tick = __Raw.loadAcquire(proc, offset: procSchedTickOffset)
 			if __Raw.loadWord(proc, offset: procSeenTickOffset) != tick 'moved'
 				__Raw.storeWord(proc, offset: procSeenTickOffset, value: tick)

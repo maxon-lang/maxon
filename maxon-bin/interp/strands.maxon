@@ -185,32 +185,33 @@ function readyOffClock(mutates vm Vm, t Count)
 	readyThread(vm, t: t)
 end 'readyOffClock'
 
-// wakeDue readies every sleeper whose timer is due, in the order they went to sleep, a sleep woken and a wait on a socket or on
-// an interrupt watch ended at its deadline, and then queues the messages of the timers that are due (fireTimers).
+// wakeDue readies every sleeper whose timer is due, in the order of sleepers (armTimer), a sleep woken and a wait on a socket
+// or on an interrupt watch ended at its deadline, and then queues the messages of the timers that are due (fireTimers).
 function wakeDue(mutates vm Vm)
-	var i = 0 as Count
-	while i < vm.sleepers.count() 'sleepers'
-		let t = vm.sleepers.get(i)
-		if vm.threadAt(t).wakeAt <= vm.clockNanos 'due'
-			vm.sleepers.remove(i)
-			vm.threadAt(t).wakeAt = noTimer
-			if not (socketDeadlinePassed(vm, t: t) or watchDeadlinePassed(vm, t: t)) then vm.threadAt(t).woke = true
-			readyThread(vm, t: t)
-		end 'due' else 'later'
-			i = i + 1
-		end 'later'
+	while vm.sleepers.count() > 0 'sleepers'
+		let t = sleeperAt(vm, at: 0)
+		if vm.threadAt(t).wakeAt > vm.clockNanos then break 'sleepers'
+		vm.sleepers.remove(0)
+		vm.threadAt(t).wakeAt = noTimer
+		if not (socketDeadlinePassed(vm, t: t) or watchDeadlinePassed(vm, t: t)) then vm.threadAt(t).woke = true
+		readyThread(vm, t: t)
 	end 'sleepers'
 	fireTimers(vm)
 end 'wakeDue'
+
+// sleeperAt is the thread at a place of sleepers.
+function sleeperAt(vm Vm, at Count) returns Count
+	return try vm.sleepers.get(at) otherwise panic("interp: a place {at} past the sleepers")
+end 'sleeperAt'
 
 // advanceClock moves the clock to the earliest timer, a sleep's or one that posts a message, or to the stop that ends the process,
 // which is what time does when nothing can run.
 function advanceClock(mutates vm Vm)
 	var earliest = vm.timers.earliest()
-	for t in vm.sleepers 'sleepers'
-		let at = vm.threadAt(t).wakeAt
+	if vm.sleepers.count() > 0 'sleeping'
+		let at = vm.threadAt(sleeperAt(vm, at: 0)).wakeAt
 		if earliest == noTimer or at < earliest then earliest = at
-	end 'sleepers'
+	end 'sleeping'
 	if vm.stopAt != noTimer and (earliest == noTimer or vm.stopAt < earliest) then earliest = vm.stopAt
 	if earliest == noTimer or earliest <= vm.clockNanos then return
 	vm.idleNanos = try vm.idleNanos + (earliest - vm.clockNanos) otherwise panic("interp: the idle time is past a word")
@@ -410,7 +411,7 @@ end 'endCoroutineWaits'
 function endThreadWaits(mutates vm Vm, row Count, t Count)
 	try vm.promises.cancelled.set(row, value: true) otherwise panic("Promises.cancelled: an index past the end")
 	if socketWaitCancelled(vm, t: t) or watchWaitCancelled(vm, t: t) or sendWaitCancelled(vm, t: t) then return
-	if vm.threadAt(t).wakeAt > vm.clockNanos then vm.threadAt(t).wakeAt = vm.clockNanos
+	if vm.threadAt(t).wakeAt > vm.clockNanos then armTimer(vm, t: t, wake: vm.clockNanos)
 	if t == vm.quiescer then answerQuiescer(vm)
 	if vm.threadAt(t).awaits then readyThread(vm, t: t)
 end 'endThreadWaits'
@@ -726,10 +727,18 @@ function wakeTaken(mutates vm Vm) returns bool
 	return false
 end 'wakeTaken'
 
-// armTimer sets the timer of the clock that readies the thread t at wake, in the order timers were set.
+// armTimer sets the timer of the clock that readies the thread t at wake, moving the one it is parked on: every sleep and
+// every deadline of a wait is armed here, and a cancel that ends one arms it anew. sleepers is in the order the runtime's heap
+// fires them, which wakeDue goes by: by when they are due, and at one time in the order of their arms.
 function armTimer(mutates vm Vm, t Count, wake ir.Word)
+	if vm.threadAt(t).wakeAt != noTimer then _ = takeOut(vm.sleepers, value: t)
 	vm.threadAt(t).wakeAt = wake
-	vm.sleepers.push(t)
+	var at = vm.sleepers.count()
+	while at > 0 'back'
+		if vm.threadAt(sleeperAt(vm, at: at - 1)).wakeAt <= wake then break 'back'
+		at = at - 1
+	end 'back'
+	vm.sleepers.insert(at, value: t)
 end 'armTimer'
 
 // sleepTill parks the running thread on a timer of the clock due at wake.

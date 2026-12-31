@@ -1471,8 +1471,9 @@ another OS thread between that call and the report.
   and never inside the runtime's: a green thread asked while it runs a call into the runtime stops as the call returns.
   So it keeps its processor no longer than those 10 to 20 ms and one such call, longer where the system is busy with other
   programs, and a long call (a comparison of megabytes of text)
-  runs to its end. `MAXON_PREEMPT=off` disables preemption; `on`, or unset, is the
-  default, and any other value makes the program exit at start-up with `fatal error: runtime abort 116 (schedulerPreemptSwitchUnreadable)` and code 2.
+  runs to its end. `MAXON_PREEMPT=off` disables preemption, and a blocking call still gives its processor back; `on`, or
+  unset, is the default, and any other value makes the program exit at start-up with
+  `fatal error: runtime abort 116 (schedulerPreemptSwitchUnreadable)` and code 2.
 - **Coroutines of one green thread switch only where they wait**: at `await`, `sleep`, `Scheduler.yield()`, I/O, and a
   send that parks for backpressure.
 

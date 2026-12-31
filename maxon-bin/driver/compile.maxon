@@ -196,14 +196,20 @@ service BuildWork has stopPolicy Drain
 		return Self{unused: false}
 	end 'create'
 
-	// prepare is, where the gate of hold does not hold the build, the build cache's setup, the runtime, discovery, the files of
-	// tests of a compile of tests, whose program starts in the entry that a run of `test` staged beside them (testrun.maxon),
-	// and the compile, prepared.
+	// takeCache is withCache as a message, since it blocks on files.
+	export function takeCache(options Options, makesProgram bool) returns Options
+		return withCache(options, makesProgram: makesProgram)
+	end 'takeCache'
+
+	// prepare is, where the gate of hold does not hold the build, the runtime, discovery, the files of tests of a compile of
+	// tests, whose program starts in the entry that a run of `test` staged beside them (testrun.maxon), and the compile,
+	// prepared. The runtime's compile and the program's go by one reading of the store: the process's writer is still adding
+	// the runtime's records when the program's begins.
 	export function prepare(path String, output String, options Options, hold BuildControl, consumes traced Trace) returns BuildStep
 		if gateHolds(hold, path: path) then return BuildStep.held
 		if traced.enabled() then holdForTest(options, hold: TraceHold.prepare)
-		let makesProgram = output != ""
-		var cached = withCache(options, makesProgram: makesProgram)
+		var cached = options.clone()
+		if output != "" and usesBuildCache(options) then cached.storeIndex = HeldIndex.read(freeze(StoreIndex.load(options.cacheDir)))
 		var errs = diag.ErrorList.create(0)
 		var p = projectFor(cached)
 		var walk = discoveryWalk(cached.buildRecord)
@@ -265,13 +271,26 @@ function buildWith(work BuildWork.handle, path String, output String, options Op
 	return ended
 end 'buildWith'
 
-// buildsOf tests hold's stop before each message, and starts the compile prepared, each with its trace begun where it is traced
+// awaitServices waits until each service of the process has started and done what it was sent, so that what it allocates for that
+// is never among the figures of the compile that starts next (MetricsMark): those are the process's.
+function awaitServices(options Options)
+	scratch.runsOn(options.scratches)
+	awaitKept(options.store)
+	match options.signals 'signals'
+		connected(watch) then toolchild.awaitStarted(watch)
+		detached then return
+	end 'signals'
+end 'awaitServices'
+
+// buildsOf takes the build cache once, and only then waits for the services, since the registry is sent the cache's hold. It tests
+// hold's stop before each prepare, and starts the compile prepared, each with its trace begun where it is traced
 // (Trace.start). A compile that failed on names that modules it did not reach hide is done again with them, once
 // (hiddenModules), and one that a module has done again (doneAgain) is done again, taking no summary before it is made, both once the
 // store has written what the compile before them kept (compileTimed).
 function buildsOf(work BuildWork.handle, path String, output String, options Options, hold BuildControl) returns BuildEnd
 	var at = path.clone()
-	var built = options.clone()
+	var built = await (try work.takeCache(options.clone(), makesProgram: output != "") otherwise panic("driver: the build's service ended before its build"))
+	awaitServices(built)
 	while true 'builds'
 		let traced = Trace.start(built)
 		if stopAsked(hold) then return BuildEnd.stopped
@@ -1376,6 +1395,7 @@ function runtimeOptionsOf(options Options) returns Options
 	runtimeOptions.cacheDir = options.cacheDir.clone()
 	runtimeOptions.cacheUse = options.cacheUse
 	runtimeOptions.cacheTemporary = options.cacheTemporary.clone()
+	runtimeOptions.storeIndex = options.storeIndex.clone()
 	runtimeOptions.verifiesCache = options.verifiesCache
 	runtimeOptions.forcedSharing = options.forcedSharing.clone()
 	runtimeOptions.keepsTyping = options.keepsTyping

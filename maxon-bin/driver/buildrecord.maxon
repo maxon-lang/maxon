@@ -269,13 +269,13 @@ end 'deliveredBuild'
 // once (CompileReason).
 function lockedBuild(path String, output String, options Options) returns ExitCode
 	let cached = withCache(options, makesProgram: true)
-	if not usesBuildCache(cached) then return unrecordedBuild(path, output: output, options: options, reason: CompileReason.cacheUnused)
-	return recordedBuild(path, output: output, options: options, compiler: cached.compiler, cacheDir: cached.cacheDir, records: cacheFolder(buildRecordsFolder, mode: CacheRootMode.make))
+	if not usesBuildCache(cached) then return unrecordedBuild(path, output: output, options: cached, reason: CompileReason.cacheUnused)
+	return recordedBuild(path, output: output, options: cached, records: cacheFolder(buildRecordsFolder, mode: CacheRootMode.make))
 end 'lockedBuild'
 
-// recordedBuild is lockedBuild where the build cache allows a record, by the compiler of the digest compiler, whose record is kept
-// in records, unless the output's place is unkept (placeByIdentity).
-export function recordedBuild(path String, output String, options Options, compiler table.Digest, cacheDir String, consumes records CacheFolder) returns ExitCode
+// recordedBuild is lockedBuild where the build cache, which options have taken, allows a record, which is kept in records, unless
+// the output's place is unkept (placeByIdentity).
+export function recordedBuild(path String, output String, options Options, consumes records CacheFolder) returns ExitCode
 	match records 'folder'
 		unmade(failure) then return unkeptRecordBuild(path, output: output, options: options, why: failure.text(), reason: CompileReason.noCacheRoot)
 		off or
@@ -290,9 +290,9 @@ export function recordedBuild(path String, output String, options Options, compi
 		unidentified(why) then return unkeptRecordBuild(path, output: output, options: options, why: why, reason: CompileReason.outputUnidentified(why.clone()))
 	end 'place'
 	let record = "{place}{buildRecordExtension}"
-	let key = buildKeyOf(options, compiler: compiler, program: path)
+	let key = buildKeyOf(options, compiler: options.compiler, program: path)
 	var reason as CompileReason
-	match consumes decision(record, key: key, compiler: compiler, cacheDir: cacheDir, options: options, output: output) 'decided'
+	match consumes decision(record, key: key, compiler: options.compiler, cacheDir: options.cacheDir, options: options, output: output) 'decided'
 		stale(why) then reason = why
 		fresh(held) then return upToDate(output, options: options, record: record, held: held)
 	end 'decided'
@@ -300,7 +300,7 @@ export function recordedBuild(path String, output String, options Options, compi
 	// A compile that fails, or writes an output it cannot read back, leaves no record that could find the output up to date.
 	_ = deleteAll([record.clone()])
 	var planned = options.clone()
-	planned.buildRecord = BuildRecording.kept(BuildPlan.make(record.clone(), key: key, compiler: compiler.clone()))
+	planned.buildRecord = BuildRecording.kept(BuildPlan.make(record.clone(), key: key, compiler: options.compiler.clone()))
 	return declaredBuild(path, output: output, options: planned)
 end 'recordedBuild'
 

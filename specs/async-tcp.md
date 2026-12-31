@@ -76,8 +76,8 @@ end 'main'
 <!-- schedule: held -->
 Verify that a connect to a single-family address parks once, to dial it, and that its failure still reaches `try await`. The
 address is a literal, so the dial has no fallback address and runs inline as Go's dialParallel does, whatever families the
-host's resolver gives a name, and starts no racer; with preemption off
-the monitor never takes the processor from the dial, so no processor's stop or start lands among the lines. The dial is to port 1, which nothing listens on, so it is refused
+host's resolver gives a name, and starts no racer. The held schedule holds the monitor, which makes no round, so it never
+takes the processor from the dial, and no processor's stop or start lands among the lines. The dial is to port 1, which nothing listens on, so it is refused
 without a live host: a port a listener let go is free to any program running beside the case, which may
 answer the dial, but port 1 is below the range of ports every system hands out. The held schedule keeps the processor until
 the refusal has come, so the dial always parks and nothing stops meanwhile.

@@ -57,8 +57,8 @@ case died at the same `E3004` would witness nothing about that.
 ⚠ **THE CASE RUNS WITH THE MONITOR LIVE, AND THE MONITOR ALSO ANSWERS HOST LOAD.** It fires on wall time: a
 host that holds the process off a core for 10 ms preempts the running thread, and a bracketed call that is
 slow only because the host is slow is retaken after two monitor laps — both count as `stuck` though neither
-is a socket read holding the machine. `preempt: off` is no answer, because with the monitor withdrawn *"the
-monitor never had to rescue a machine"* is vacuous. So one ATTEMPT owns its disturbance: a fresh listener,
+is a socket read holding the machine. `preempt: off` is no answer: it removes the preemptions and leaves the
+retake of a bracketed call that is slow only because the host is slow. So one ATTEMPT owns its disturbance: a fresh listener,
 its peer, the warm-up, the four round-trips and both counter readings; an attempt the monitor disturbed is
 not tolerated but DISCARDED — its peer awaited, its listener dropped — and repeated, up to `attemptCap`
 times, and only an attempt with EXACTLY ZERO retakes and preemptions prints. A genuine defect fails

@@ -795,9 +795,9 @@ wrong=0 preempted=true
 <!-- test: sched-preempt.the-switch-keeps-the-processor-with-main -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
-**WITH `MAXON_PREEMPT=off` THE MONITOR TAKES NO PROCESSOR FROM THE THREAD HOLDING IT.** Neither the 10 ms
-yield request nor the syscall retake is issued, so `main` keeps the only processor across 30 ms of work and
-the service it spawned first runs only when `main` parks. The hold is a LOWER bound of wall time — a loop
+**WITH `MAXON_PREEMPT=off` THE MONITOR ASKS NO GREEN THREAD TO STOP.** No 10 ms yield request is issued, and
+`main` makes no blocking call in its hold, so nothing is retaken either: `main` keeps the only processor across
+30 ms of work and the service it spawned first runs only when `main` parks. The hold is a LOWER bound of wall time — a loop
 until 30 ms have elapsed, three monitor thresholds — and never a budget, so host load can only lengthen it.
 The witness rides the reply: `ping()` answers `Scheduler.counters().preempts` as the service saw it, so a
 service that ran while `main` was off its processor answers the count that put it there, and `main`'s own

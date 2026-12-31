@@ -508,6 +508,12 @@ export type StoreIndex
 	end 'locatorsOf'
 end 'StoreIndex'
 
+// HeldIndex is whether a compile is given the index of its store, or reads it as it begins.
+union HeldIndex
+	unread
+	read(index frozen with StoreIndex)
+end 'HeldIndex'
+
 // readRecordText is the bytes of the record at, throwing Miss where its segment is gone or shorter than the index says.
 // A read refused for a moment is made again (readCacheFile): taken as a miss, it would give a lookup an older record of the key.
 function readRecordText(at StoreLocator, refusal CacheRefusal = CacheAccess.allowed) returns String throws Miss
@@ -824,6 +830,12 @@ function boundedStore(root String, bound StoreBound, owned StringArray, remove S
 	return done
 end 'boundedStore'
 
+// StoreReader is a service that goes on once the store has written what it was sent, in a message of its own, since a message
+// can await no reply.
+export interface StoreReader
+	function storeSettled(mutates self)
+end 'StoreReader'
+
 export union HeldStore
 	retained(writer SegmentStore.handle)
 	unopened
@@ -913,6 +925,11 @@ export service SegmentStore implements scratch.Settler has stopPolicy Drain
 	export function settled() returns bool
 		return true
 	end 'settled'
+
+	// tellSettled is settled for a service.
+	export function tellSettled(reader StoreReader.handle)
+		try reader.storeSettled() otherwise panic("driver: a service ended while it waited for the store")
+	end 'tellSettled'
 
 	export function settle(mutates self, registry scratch.Registry.handle, ending scratch.ProcessEnd, lead String)
 		holdSettledForTest(self.writers)

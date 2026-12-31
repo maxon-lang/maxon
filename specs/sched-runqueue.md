@@ -68,9 +68,10 @@ ACROSS ITS SPAWNS CARRIES `<!-- preempt: off -->` AS WELL.** One processor does 
 system monitor asks any strand that has held its processor for 10 ms of WALL time to yield, and a preempted `main`
 goes to the GLOBAL queue's tail while its machine takes `runnext`, so a ring order written against "`main` spawns
 three services and then parks" is broken by the host holding the process off a core for 10 ms between two of the
-spawns. `preempt: off` (`MAXON_PREEMPT=off`, read once at start) withdraws the request and the syscall retake, so
-the premise holds by construction; the cases below whose pinned output is an ORDER carry it, and the ones pinning a
-count, a sum or a `steals=0` do not, because those hold whoever runs when.
+spawns. `preempt: off` (`MAXON_PREEMPT=off`, read once at start) withdraws the request, and a retake needs a
+blocking call, which none of the order cases makes inside its window, so the premise holds by construction; the cases
+below whose pinned output is an ORDER carry it, and the ones pinning a count, a sum or a `steals=0` do not, because
+those hold whoever runs when.
 
 ⛔ **A COROUTINE NEVER EXECUTES WHILE THE CODE THAT CANCELS OR DROPS IT RUNS**, at any processor count: both are
 members of one strand, which executes one member at a time. `tools/stress/drop-running-torture.maxon` drops
@@ -173,8 +174,8 @@ ring in its own order. The slot is what keeps a reply beside the thread that wok
 ⚠ **THE ORDER ASSUMES `main` KEEPS THE PROCESSOR ACROSS ALL THREE `spawn`s, WHICH ONLY `preempt: off` MAKES
 TRUE.** The monitor asks a strand that has held its processor for 10 ms of WALL time to yield; a preempted
 `main` goes to the global tail and its machine takes `runnext`, so a `main` held off a core between the second
-and third spawn sees the FIRST service answer first, and reads `first=1 sum=6` against this pin. With the switch off nothing takes `main`'s processor until it
-parks in `awaitAny()`; `specs/sched-preempt.md`'s
+and third spawn sees the FIRST service answer first, and reads `first=1 sum=6` against this pin. With the switch off `main` is asked nothing, and it makes no
+blocking call before it parks in `awaitAny()`, so nothing takes its processor until then; `specs/sched-preempt.md`'s
 `a-main-preempted-between-two-spawns-runs-the-earlier-one-first` is the same program with the preemption
 forced, pinning the other order.
 ```maxon
@@ -1161,7 +1162,7 @@ order — the same discrimination a shared word would make, through a channel wi
 above turns on; a collector spawned ahead of them would take `y`'s.
 
 ⚠ **NOTHING OF `main`'S ENTERS A QUEUE BEFORE `y` AND `s` HAVE RUN.** All three services are runnable from their
-spawns, one processor with preemption off runs none of them while `main` runs, and a ready of a runnable green
+spawns, one processor with preemption off runs none of them while `main` runs without a blocking call, and a ready of a runnable green
 thread queues nothing (it leaves a permit), so the three sends and `awaitCount` put no one on the processor's
 queues. `main` then parks on `awaitCount`, which `Tally` answers (`reply.later()`) once both notes are in, as the
 fairness case's does; the drain has no bound, so a note that never arrives is a TIMEOUT.

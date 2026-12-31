@@ -114,9 +114,11 @@ type Timings
 	var copies as backend.InstanceCopies
 	// started is the clock and the process's heap activity when the timing started, which a metrics row takes its deltas from.
 	var started as MetricsMark
+	// waitedNanos is what the end of the compile waited for the build cache's writer, which the compile's wall time leaves out.
+	var waitedNanos as Count
 
 	static function off() returns Timings
-		return Timings{enabled: false, stageNames: TimingNames.create(0), stageNanos: TimeTotals.create(0), moduleNanos: TimeTotals.create(0), stageAllocations: AllocationTotals.create(0), lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlinedCalls: 0, ranges: table.PhaseClock.off(), modulesLowered: 0, linesCompiled: 0, checkedKept: 0, work: WorkCounts.none(), copies: backend.InstanceCopies.make(false), started: MetricsMark.none(), split: table.Shares.make(table.ForcedSharing.asWorthwhile)}
+		return Timings{enabled: false, stageNames: TimingNames.create(0), stageNanos: TimeTotals.create(0), moduleNanos: TimeTotals.create(0), stageAllocations: AllocationTotals.create(0), lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlinedCalls: 0, ranges: table.PhaseClock.off(), modulesLowered: 0, linesCompiled: 0, checkedKept: 0, work: WorkCounts.none(), copies: backend.InstanceCopies.make(false), started: MetricsMark.none(), split: table.Shares.make(table.ForcedSharing.asWorthwhile), waitedNanos: 0}
 	end 'off'
 
 	// start is a table for the stages named, in order, and for modules modules, whose count of checked states kept starts at
@@ -132,7 +134,7 @@ type Timings
 		for _ in 0 upto modules 'modules'
 			moduleNanos.push(0)
 		end 'modules'
-		return Timings{enabled: true, stageNames: stageNames, stageNanos: stageNanos, moduleNanos: moduleNanos, stageAllocations: stageAllocations, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlinedCalls: 0, ranges: table.PhaseClock.start(check.rangesPhases), modulesLowered: 0, linesCompiled: 0, checkedKept: checkedKeptBefore, work: WorkCounts.none(), copies: backend.InstanceCopies.make(false), started: MetricsMark.now(), split: table.Shares.make(table.ForcedSharing.asWorthwhile)}
+		return Timings{enabled: true, stageNames: stageNames, stageNanos: stageNanos, moduleNanos: moduleNanos, stageAllocations: stageAllocations, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlinedCalls: 0, ranges: table.PhaseClock.start(check.rangesPhases), modulesLowered: 0, linesCompiled: 0, checkedKept: checkedKeptBefore, work: WorkCounts.none(), copies: backend.InstanceCopies.make(false), started: MetricsMark.now(), split: table.Shares.make(table.ForcedSharing.asWorthwhile), waitedNanos: 0}
 	end 'start'
 
 	// addProject charges a task of a stage of the project as a whole.
@@ -181,6 +183,10 @@ type Timings
 		copies = exchange(linked.copies, value: backend.InstanceCopies.make(false))
 		split.add(linked.shares)
 	end 'addLink'
+
+	function addWait(mutates self, nanos Count)
+		waitedNanos = try waitedNanos + nanos otherwise panic("driver: the waits of a compile pass a word of nanoseconds")
+	end 'addWait'
 
 	// total is the time of every task.
 	function total() returns Count
@@ -243,7 +249,7 @@ type Timings
 	// rows that belong to it. Every number is a whole one, the times in nanoseconds; the task time is the sum of the tasks' wall
 	// times across workers, which exceeds the wall time of a compile that runs them at once.
 	function metrics(goal String, names TimingNames, compiled ast.CompiledSet, ended MetricsMark) returns String
-		let wall = try ended.nanos - started.nanos otherwise panic("driver: the clock went backwards")
+		let wall = try ended.nanos - started.nanos - waitedNanos otherwise panic("driver: the clock went backwards")
 		let made = try ended.allocations - started.allocations otherwise panic("driver: the heap's allocations went backwards")
 		let freed = try ended.frees - started.frees otherwise panic("driver: the heap's frees went backwards")
 		let bytes = try ended.bytes - started.bytes otherwise panic("driver: the heap's bytes went backwards")

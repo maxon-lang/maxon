@@ -2322,8 +2322,8 @@ receive pairs on one thread, where no other line can arrive between them.
 ⚠ **THE `sleep` COMES LAST, BECAUSE NOTHING ORDERS A TIMER AGAINST A POLLER.** `main` sleeps after
 `try await` has returned, with every other thread finished, so its `GoSleep`, the processor's stop and start
 while nothing runs, and its wake are ordered by `main` alone. The held schedule ends the dial's park before the
-processor stops and the sleep's after it. No preemption, so the monitor never takes the processor from the file probe's
-system call.
+processor stops and the sleep's after it. It also holds the monitor, which makes no round, so the processor is never
+taken from the file probe's system call.
 
 Both addresses are literals, which wait on no resolver, so the bind does not park and the HTTP connect
 parks once, for the dial.

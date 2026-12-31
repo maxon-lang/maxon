@@ -296,20 +296,19 @@ type CacheSetup
 	var now as CacheClock
 	// keeping decides which modules' places are kept (cachePlaceOf).
 	var keeping as CacheKeeping
-	// index is every record of the store at dir, read as the compile began (StoreIndex.load), and store the process's writer.
-	var index as StoreIndex
+	// index is every record of the store at dir, read before the compile began (HeldIndex), and store the process's writer.
+	var index as frozen with StoreIndex
 	var store as HeldStore
 	// writes is whether the compile puts records in the store. One that only reads it (CacheUse.reads) has no time and no writer
 	// either, so it copies no record forward, trims nothing and bounds nothing.
 	var writes as bool
 
 	static function off() returns CacheSetup
-		return CacheSetup{dir: "", base: table.Digest.none(), modules: backend.UnitModules.none(), verifies: false, speculates: false, now: CacheClock.unknown, keeping: CacheKeeping.everything, index: StoreIndex.none(), store: HeldStore.unopened, writes: false}
+		return CacheSetup{dir: "", base: table.Digest.none(), modules: backend.UnitModules.none(), verifies: false, speculates: false, now: CacheClock.unknown, keeping: CacheKeeping.everything, index: freeze(StoreIndex.none()), store: HeldStore.unopened, writes: false}
 	end 'off'
 
-	static function make(consumes dir String, consumes base table.Digest, consumes modules backend.UnitModules, verifies bool, speculates bool, consumes now CacheClock, consumes store HeldStore, writes bool, temporary CacheTemporary = CacheTemporary.system) returns CacheSetup
+	static function make(consumes dir String, consumes index frozen with StoreIndex, consumes base table.Digest, consumes modules backend.UnitModules, verifies bool, speculates bool, consumes now CacheClock, consumes store HeldStore, writes bool, temporary CacheTemporary = CacheTemporary.system) returns CacheSetup
 		let keeping = CacheKeeping.of(dir, temporary: temporary)
-		let index = StoreIndex.load(dir)
 		return CacheSetup{dir: dir, base: base, modules: modules, verifies: verifies, speculates: speculates, now: now, keeping: keeping, index: index, store: store, writes: writes}
 	end 'make'
 
@@ -444,7 +443,11 @@ function cacheSetupOf(p ast.Project, compiled ast.CompiledSet, options Options) 
 		now = try CacheClock.stamped(try fileSystemNow(options.cacheDir)) otherwise CacheClock.unknown
 		store = options.store.clone()
 	end 'writing'
-	return CacheSetup.make(options.cacheDir.clone(), base: h.digest(), modules: backend.UnitModules.of(p), verifies: options.verifiesCache, speculates: options.speculates and not options.verifiesCache, now: now, store: store, writes: writes, temporary: options.cacheTemporary)
+	let index = match options.storeIndex 'index'
+		read(held) gives share(held)
+		unread gives freeze(StoreIndex.load(options.cacheDir))
+	end 'index'
+	return CacheSetup.make(options.cacheDir.clone(), index: index, base: h.digest(), modules: backend.UnitModules.of(p), verifies: options.verifiesCache, speculates: options.speculates and not options.verifiesCache, now: now, store: store, writes: writes, temporary: options.cacheTemporary)
 end 'cacheSetupOf'
 
 // ModuleDigests are what a module's key and summary are made from: its source and the place of its directory, which its parse

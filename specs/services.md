@@ -4290,6 +4290,11 @@ turn's worth is queued the runtime parks the send of `main`. Its wait is what le
 to stop while the queue is full and `main` still waits. The request lets `main` go, so its next send fails
 `serviceStopped` before `Store`, which first runs after the request, has started a message, and `Store` still runs every
 message that was queued: a `Counter` that each one adds to says every send that succeeded was run.
+
+`Counter` also keeps the order of three events, each sent to it as it happens: `closing` by `Closer` as it asks for the
+stop, `stopped` by `main` at its refused send, and `kept m0` by `Store` as it starts `m0`. `main` prints them once
+`Store` has ended. Nothing is printed before that, since a print is a blocking call, at which the processor may go to
+`Store`.
 ```maxon
 typealias Count = int(0 to 1000000)
 
@@ -4297,18 +4302,27 @@ let flood = 200 as Count
 
 service Counter has stopPolicy Drain
 	var n as Count
+	var events as String
 
 	static function create() returns Self
-		return Self{n: 0}
+		return Self{n: 0, events: ""}
 	end 'create'
 
 	export function add(mutates self)
 		self.n = try self.n + 1 otherwise panic("out of range")
 	end 'add'
 
+	export function note(mutates self, event String)
+		self.events = "{self.events}{event}\n"
+	end 'note'
+
 	export function total() returns Count
 		return self.n
 	end 'total'
+
+	export function history() returns String
+		return "{self.events}"
+	end 'history'
 end 'Counter'
 
 service Store has stopPolicy Drain
@@ -4320,7 +4334,9 @@ service Store has stopPolicy Drain
 
 	export function keep(mutates self, s String)
 		try self.counter.add() otherwise panic("the counter runs")
-		if s == "m0" then print("kept m0\n")
+		if s == "m0" 'first'
+			try self.counter.note("kept m0") otherwise panic("the counter runs")
+		end 'first'
 	end 'keep'
 end 'Store'
 
@@ -4329,8 +4345,8 @@ service Closer has stopPolicy Drain
 		return Self{}
 	end 'create'
 
-	export function close(target Store.handle)
-		print("closing\n")
+	export function close(target Store.handle, counter Counter.handle)
+		try counter.note("closing") otherwise panic("the counter runs")
 		target.requestStop()
 	end 'close'
 end 'Closer'
@@ -4342,14 +4358,14 @@ function main() returns ExitCode
 	var sent = 0 as Count
 	try h.keep("m0") otherwise panic("a service that has never run takes the first send")
 	sent = 1
-	try closer.close(h.handle) otherwise panic("an open service takes the send")
+	try closer.close(h.handle, counter: counter.handle) otherwise panic("an open service takes the send")
 	var refused = false
 
 	for i in 1 upto flood 'fill'
 		try h.keep("m{i}") otherwise (e) 'stopped'
 			match e 'why'
 				serviceStopped or
-				cancelled then print("stopped\n")
+				cancelled then try counter.note("stopped") otherwise panic("the counter runs")
 			end 'why'
 			refused = true
 			break
@@ -4357,10 +4373,14 @@ function main() returns ExitCode
 		sent = try sent + 1 otherwise panic("out of range")
 	end 'fill'
 
-	if not refused then print("all sent\n")
+	if not refused 'admitted'
+		try counter.note("all sent") otherwise panic("the counter runs")
+	end 'admitted'
+
 	h.stop()
+	let events = try await counter.history() otherwise panic("the counter runs")
 	let ran = try await counter.total() otherwise panic("the counter runs")
-	print("every message that was sent ran: {ran == sent}\n")
+	print("{events}every message that was sent ran: {ran == sent}\n")
 	closer.stop()
 	counter.stop()
 	return 0

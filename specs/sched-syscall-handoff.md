@@ -558,6 +558,88 @@ retaken=yes
 0
 ```
 
+<!-- test: a-blocking-call-gives-its-processor-back-with-preemption-off -->
+<!-- procs: 1 -->
+<!-- preempt: off -->
+<!-- stdin: after "S: sentinel ran" -->
+⭐ **`MAXON_PREEMPT=off` WITHDRAWS THE MONITOR'S REQUESTS TO STOP, NOT ITS RETAKE FROM A BLOCKING CALL.** The read
+holds the only processor in the kernel with the sentinel queued behind it, and the line that ends the read is fed
+only once the sentinel has printed. A monitor that leaves the processor with the call makes the case time out.
+
+`retaken=yes`: the processor left the call by a retake. `preempted=0`: no green thread honoured a request to stop.
+No yield loop guards the order, as the case above needs: with no request, nothing puts the reader behind the
+sentinel before its read.
+```maxon
+function textOf(read LineOrEnd) returns String
+	return match read 'read'
+		line(text) gives text.clone()
+		ended gives ""
+	end 'read'
+end 'textOf'
+
+typealias Integer = int(i64.min to i64.max)
+
+service Reader has stopPolicy Drain
+	var id as Integer
+
+	static function create() returns Self
+		return Self{id: 0}
+	end 'create'
+
+	export function read(sentinel Sentinel.handle) returns Integer
+		print("R: reading\n")
+		try sentinel.ping() otherwise panic("an open mailbox with room takes the send")
+		var streamReader = Console.stdin()
+		let line = textOf(try streamReader.readLine() otherwise LineOrEnd.ended)
+		print("R: read returned\n")
+		let n = line.count()
+		print("done read={n}\n")
+		return n
+	end 'read'
+end 'Reader'
+
+service Sentinel has stopPolicy Drain
+	var n as Integer
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function ping()
+		print("S: sentinel ran\n")
+	end 'ping'
+end 'Sentinel'
+
+function main() returns ExitCode
+	let sentinel = spawn Sentinel.create()
+	let reader = spawn Reader.create()
+	let n = try await reader.read(sentinel) otherwise 0
+	if n == 0 'unread'
+		reader.stop()
+		sentinel.stop()
+		return 1
+	end 'unread'
+	var mark = "no"
+	if Scheduler.counters().retakes > 0 'retaken'
+		mark = "yes"
+	end 'retaken'
+	print("retaken={mark} preempted={Scheduler.counters().preempts}\n")
+	reader.stop()
+	sentinel.stop()
+	return 0
+end 'main'
+```
+```stdout
+R: reading
+S: sentinel ran
+R: read returned
+done read=5
+retaken=yes preempted=0
+```
+```exitcode
+0
+```
+
 <!-- test: an-async-child-wait-leaves-the-sleeping-coroutine-running -->
 <!-- manual: runs 2.3 s: the sleeping coroutine outlives a child that ends after seconds, which is waiting -->
 <!-- procs: 1 -->
