@@ -106,6 +106,18 @@ type Build
 	static function make(target String, consumes subject Subject) returns Build
 		return Build{target: target.clone(), subject: subject}
 	end 'make'
+
+	// flags are the arguments that tell this build from another of the same compiler, but for its output.
+	function flags() returns StringArray
+		var all = StringArray.create(0)
+		match subject 'subject'
+			compiler then break
+			development then all.push(compilers.developmentProgramFlag.clone())
+			program(path) then all.push(path.clone())
+		end 'subject'
+		all.append(["{targetFlag}{target}", rebuildFlag.clone()])
+		return all
+	end 'flags'
 end 'Build'
 
 typealias Builds = Array with Build
@@ -148,11 +160,11 @@ type Stage
 	// argsFor are the arguments of the build whose outputs go to the directory out. A build of maxon-bin/ is what every build
 	// of the compiler is, but with its sidecar.
 	function argsFor(compiler String, job Build, out String) returns StringArray throws sys.Failure
-		let flags = ["{targetFlag}{job.target}", rebuildFlag.clone()]
+		let flags = job.flags()
 		return match job.subject 'subject'
 			compiler gives try builder.selfBuildArgs(compiler, path: "{out}/{compilerName}", extra: flags, debugInfo: true)
-			development gives try builder.selfBuildArgs(compiler, path: "{out}/{compilers.developmentName}", extra: ["{targetFlag}{job.target}", rebuildFlag.clone(), compilers.developmentProgramFlag.clone()], debugInfo: true)
-			program(path) gives try compilers.buildArgs(tree, compiler: compiler, path: "{out}/{programOutput}", args: [path.clone(), "{targetFlag}{job.target}", rebuildFlag.clone()])
+			development gives try builder.selfBuildArgs(compiler, path: "{out}/{compilers.developmentName}", extra: flags, debugInfo: true)
+			program gives try compilers.buildArgs(tree, compiler: compiler, path: "{out}/{programOutput}", args: flags)
 		end 'subject'
 	end 'argsFor'
 
