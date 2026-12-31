@@ -95,16 +95,13 @@ function judgedLaunch(reruns AloneRuns, group TestGroup, expected Indices, launc
 	var unreached = Indices.create(0)
 	var settled = UnitResults.create(0)
 	for index in expected 'expected'
-		var seen = false
-		for o in walk.observed 'observed'
-			if o.index != index then continue 'observed'
-			seen = true
-			settled.push(resultFor(group, observation: o, stray: stray))
-			break 'observed'
-		end 'observed'
-		if not seen then unreached.push(index)
+		let observation = try walk.observationOf(index) otherwise 'unseen'
+			unreached.push(index)
+			continue 'expected'
+		end 'unseen'
+		settled.push(resultFor(group, observation: observation, stray: stray))
 	end 'expected'
-	settled = withProcessEnd(reruns, group: group, results: settled, launch: launch, walk: walk, reachedAll: unreached.count() == 0)
+	settled = withProcessEnd(reruns, group: group, results: settled, launch: launch, walk: walk, ranItsTests: unreached.count() == 0 or walk.stoppedBeginning)
 	if unreached.count() < expected.count() then return LaunchJudgement.make(settled, unreached: unreached)
 	for index in unreached 'each'
 		var result = unitResultOf(group, index: index, outcome: UnitOutcome.didNotRun, nanos: 0, output: stray)
@@ -128,10 +125,11 @@ end 'unitResultOf'
 // withProcessEnd are the results of the tests that a process reached, with what the process showed at its end: a death once
 // the last of them had ended fails that one, since no other can be named and a run of each alone need not repeat it, while one in
 // a test that never ended is that test's crash already (resultFor), which is told of the death only where it has no output to
-// show for it; a process that came to its end may show faults that name no test, what it left behind only where it reached every
-// test and each passed. A process whose exit code was lost and that did not come to its end failed no test that had told its
-// result, since nothing says how it ended, and the test under way is told of the loss.
-function withProcessEnd(reruns AloneRuns, group TestGroup, consumes results UnitResults, launch Launch, walk StreamWalk, reachedAll bool) returns UnitResults
+// show for it; a process that came to its end may show faults that name no test, what it left behind only where it ran every test
+// it was to run, all of them or those before it said it begins no more, and each passed. A process whose exit code was lost and
+// that did not come to its end failed no test that had told its result, since nothing says how it ended, and the test under way
+// is told of the loss.
+function withProcessEnd(reruns AloneRuns, group TestGroup, consumes results UnitResults, launch Launch, walk StreamWalk, ranItsTests bool) returns UnitResults
 	var settled = results
 	if launch.lostExit() and not walk.completed 'lostUnderWay'
 		if not walk.lastUnended() then return settled
@@ -146,10 +144,10 @@ function withProcessEnd(reruns AloneRuns, group TestGroup, consumes results Unit
 	try launch.leakFault(walk) otherwise (leak) 'refused'
 		settled = withProcessFaultAttribution(reruns, group: group, results: settled, fault: leak)
 	end 'refused'
-	if launch.leftovers.count() > 0 and reachedAll and everyResultPassed(settled) 'leftEntries'
+	if launch.leftovers.count() > 0 and ranItsTests and everyResultPassed(settled) 'leftEntries'
 		settled = withProcessFaultAttribution(reruns, group: group, results: settled, fault: ProcessFault.leftEntries(launch.leftovers.clone()))
 	end 'leftEntries'
-	if walk.leftAtExit.count() > 0 and reachedAll and everyResultPassed(settled) 'leftAtExit'
+	if walk.leftAtExit.count() > 0 and ranItsTests and everyResultPassed(settled) 'leftAtExit'
 		settled = withProcessFaultAttribution(reruns, group: group, results: settled, fault: ProcessFault.leftProcesses(walk.leftAtExit.clone()))
 	end 'leftAtExit'
 	return settled

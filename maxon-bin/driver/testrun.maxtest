@@ -215,6 +215,114 @@ test 'tests that pass and write more together than is kept of a process s output
 	if not report.contains("  ✓ a ledger\n  ✓ a journal\n") then panic("testrun: the report of two tests that write much is\n{shownStream(report)}")
 end 'tests that pass and write more together than is kept of a process s output each pass'
 
+// The stand-in's process of all three tests writes three bytes more than is kept, the last of them the end record of the second.
+test 'the tests that had ended when output past the limit ended their process keep their results, and the one whose end was cut off runs again'
+	var standIn = StandIn.make("a stand-in whose output is cut inside a record")
+	standIn.group.tests.push(DiscoveredTest.make("an audit", line: 9, index: 2))
+	let first = asSourceText(testRecords(0, output: "", token: "\{token\}", nanos: 1234))
+	let cut = asSourceText(testRecords(1, output: "", token: "\{token\}", nanos: 5678))
+	let head = "{first}{asSourceText(beganRecordOf(1, token: "\{token\}"))}"
+	let tail = asSourceText(endedRecordOf(1, token: "\{token\}", nanos: 5678))
+	let together = "\tif selection == \"{selectionOf([0, 1, 2])}\" 'together'\n\t\tlet head = \"{head}\"\n\t\tlet tail = \"{tail}\"\n\t\tlet piece = StringArray.filled(1048577, value: \"\").joined(\"a\")\n\t\tlet padding = try {keptStreamBytes + 3} - head.byteLength() - tail.byteLength() otherwise panic(\"the records are too long\")\n\t\tprintError(head)\n\t\tfor _ in 0 upto padding / 1048576 'pieces'\n\t\t\tprintError(piece)\n\t\tend 'pieces'\n\t\tprintError(piece.sliceBytes(0, endPos: padding mod 1048576).clone())\n\t\tprintError(tail)\n\t\treturn 0\n\tend 'together'\n"
+	let alone = "\tif selection.contains(\"{selectionOf([1])}\") then printError(\"{cut}\")\n\tif selection.contains(\"{testSelectBracket}2{testSelectBracket}\") then printError(\"{asSourceText(testRecords(2, output: "", token: "\{token\}"))}\")\n"
+	let results = passedInLaunches(standIn, statements: "{together}{alone}", indices: [0, 1, 2], selections: "{selectionOf([0, 1, 2])}\n{selectionOf([1])}\n{selectionOf([2])}\n")
+	if results.get(0).nanos != 1234 or results.get(1).nanos != 5678 then panic("testrun: the results carry the times {results.get(0).nanos} and {results.get(1).nanos}, not those of the runs that settled them")
+	standIn.ended()
+end 'the tests that had ended when output past the limit ended their process keep their results, and the one whose end was cut off runs again'
+
+// No record says where standard output stood, so a test that ended may be the one that wrote past the limit.
+test 'tests that together write more on standard output than is kept each run again alone'
+	var standIn = StandIn.make("a stand-in that writes much on standard output")
+	var tests = ""
+	for index in [0, 1] 'each'
+		tests = "{tests}\tif selection.contains(\"{testSelectBracket}{index}{testSelectBracket}\") 'test{index}'\n\t\tprintError(\"{asSourceText(testRecords(index, output: "", token: "\{token\}"))}\")\n\t\tfor _ in 0 upto 9 'parts{index}'\n\t\t\tprint(piece)\n\t\tend 'parts{index}'\n\tend 'test{index}'\n"
+	end 'each'
+	let statements = "\tlet piece = StringArray.filled(1048577, value: \"\").joined(\"a\")\n{tests}"
+	_ = passedInLaunches(standIn, statements: statements, indices: [0, 1], selections: "{selectionOf([0, 1])}\n{selectionOf([0])}\n{selectionOf([1])}\n")
+	standIn.ended()
+end 'tests that together write more on standard output than is kept each run again alone'
+
+test 'a test has ended only where the record of its end was wholly received'
+	let whole = endedRecordOf(0).trimEnd().clone()
+	for length in 0 upto whole.byteLength() 'parts'
+		let part = whole.sliceBytes(0, endPos: length).clone()
+		let walk = walkStream(outlivedLaunch("{beganRecordOf(0)}{part}"))
+		let observation = try walk.observationOf(0) otherwise panic("testrun: the test never began")
+		if observation.ended then panic("testrun: a test ended by the first {length} bytes of the record of its end")
+	end 'parts'
+	let walk = walkStream(outlivedLaunch("{beganRecordOf(0)}{whole}"))
+	let observation = try walk.observationOf(0) otherwise panic("testrun: the test never began")
+	if not observation.ended then panic("testrun: a test whose record of its end is whole, with no line break, has not ended")
+end 'a test has ended only where the record of its end was wholly received'
+
+test 'a process at its deadline keeps what had ended, runs the one under way again alone and leaves those not begun'
+	let cutRecord = endedRecordOf(1).sliceBytes(0, endPos: 20).clone()
+	let judged = judgedOfThree("a stand-in for a test under way at a deadline", stderr: "{testRecords(0, output: "", nanos: 1234)}{beganRecordOf(1)}{cutRecord}", ranAgain: "{selectionOf([1])}\n")
+	let report = textReport(oneFile(judged.results.clone()))
+	if not report.contains("  ✓ a ledger\n  ✓ a journal\n") then panic("testrun: the results of a process at its deadline are\n{report}")
+	if judged.results.get(0).nanos != 1234 then panic("testrun: the test that had ended is given the time {judged.results.get(0).nanos}")
+end 'a process at its deadline keeps what had ended, runs the one under way again alone and leaves those not begun'
+
+// A process that hangs after its last test, or before its first, shows no test that it could have hung in.
+test 'where the deadline leaves no test to run again, each test of the process runs alone'
+	var standIn = StandIn.make("a stand-in for a process that hangs outside its tests")
+	let selections = standIn.selectionsFile()
+	let exe = standIn.built(passingBody(selections, indices: [0, 1]))
+	let plan = standIn.plan(exe)
+	let ended = outlivedLaunch("{testRecords(0, output: "")}{testRecords(1, output: "")}")
+	_ = judgedProcess(plan, group: standIn.group, expected: [0, 1], launch: ended)
+	_ = judgedProcess(plan, group: standIn.group, expected: [0, 1], launch: outlivedLaunch(""))
+	let each = "{selectionOf([0])}\n{selectionOf([1])}\n"
+	table.assertEqStr(selectionsRun(selections), expected: "{each}{each}", label: "what runs again")
+	standIn.ended()
+end 'where the deadline leaves no test to run again, each test of the process runs alone'
+
+test 'a process that hung once it had said it begins no more runs each test it began again alone, and leaves the rest'
+	let stderr = "{testRecords(0, output: "")}{testRecords(1, output: "")}{stoppedRecordOf(launchToken)}"
+	_ = judgedOfThree("a stand-in for a process that hangs at its end", stderr: stderr, ranAgain: "{selectionOf([0])}\n{selectionOf([1])}\n")
+end 'a process that hung once it had said it begins no more runs each test it began again alone, and leaves the rest'
+
+// The end of a process that began no more tests is its own, so what it left is judged as at the end of one that ran them all.
+test 'a process that said it begins no more is judged by what it left at its end, and one that did not say so is not'
+	var leftovers = ast.StringList.create(0)
+	leftovers.push("left a-file")
+	var sleeper = ast.StringList.create(0)
+	sleeper.push("41 sleeper")
+	let ran = testRecords(0, output: "")
+	let stopped = "{ran}{stoppedRecordOf(launchToken)}{endRecordOf(launchToken)}"
+	expectStoppedJudged(stopped, leftovers: leftovers, left: ast.StringList.create(0), said: scratchLeftoverReport(leftAloneText, leftovers: leftovers))
+	expectStoppedJudged(stopped, leftovers: ast.StringList.create(0), left: sleeper, said: leftRunningReport(testReportSubject, entries: sleeper))
+	expectStoppedJudged("{ran}{endRecordOf(launchToken)}", leftovers: leftovers, left: ast.StringList.create(0), said: "")
+	let within = "{beganRecordOf(0)}{stoppedRecordOf(launchToken)}{endedRecordOf(0)}"
+	if walkStream(endedLaunch(within, status: TerminationStatus.exited(0))).stoppedBeginning then panic("testrun: a record written while a test runs says that no more tests begin")
+	if walkStream(endedLaunch(stoppedRecordOf("7-20"), status: TerminationStatus.exited(0))).stoppedBeginning then panic("testrun: the record of another launch says that no more tests begin")
+end 'a process that said it begins no more is judged by what it left at its end, and one that did not say so is not'
+
+test 'a process whose bound on beginning tests has gone begins the first it is to run, says that it begins no more, and ends'
+	table.assertEqStr(table.testBeginWithinArgument, expected: "--{testBeginWithinOption}=", label: "the argument of the bound, which a second run of a test executable leaves out")
+	var made = TestDirectory.make("testrun", of: "a dispatcher past its bound")
+	let file = FilePath.joinedSpelling(made.path, name: "a.maxtest")
+	writeTestFile(file, text: "test 'a ledger'\nend 'a ledger'\n\ntest 'a journal'\nend 'a journal'\n")
+	let options = made.process.options(checkoutHome())
+	var files = ast.StringList.create(0)
+	files.push(file.clone())
+	let discovery = discoverTests(files, conditions: options.conditions())
+	let subject = TestSubject.make("", file: file.clone(), root: made.path.clone())
+	let scratch = RunScratch.prepare(made.process.scratches(), buildDirectory: made.path)
+	let exe = scratch.runBinary(options.target)
+	if not buildTestBinary(subject, groups: discovery.groups, options: options, flags: TestFlags.new(commandline.testCommandName), scratch: scratch, exe: exe) then panic("testrun: the tests did not compile")
+	var arguments = testProcessArguments(selectionOf([0, 1]), token: launchToken)
+	arguments.push("--{testBeginWithinOption}=0")
+	let out = try MxSubprocess.run(Executable.path(FilePath.init(exe)), arguments: arguments, deadline: testRunDeadlineMs as WaitDeadlineMs) otherwise (failure) 'failed'
+		panic("testrun: the tests did not run: {failure.displayReason()}")
+	end 'failed'
+	let walk = walkStream(endedLaunch(out.stderr, status: out.status))
+	if walk.observed.count() != 1 or not walk.stoppedBeginning or not walk.completed then panic("testrun: a process past its bound wrote\n{out.stderr.replace(ir.testProtocolWrapper, with: "<marker>")}")
+	if walk.lastIndex() != 0 then panic("testrun: a process past its bound began the test {walk.lastIndex()}")
+	scratch.end()
+	made.ended()
+end 'a process whose bound on beginning tests has gone begins the first it is to run, says that it begins no more, and ends'
+
 test 'a test that writes more than is kept of its process s output fails, which says so and shows how the output begins and ends'
 	let report = textReport(standInWriting([0], mebibytes: 17))
 	for part in ["  ✗ a ledger", "FAIL  a.maxtest > a ledger\n  {muchLine}\n", "\n  ...\n", "  stderr exceeded its collection limit of 16777216 bytes\n", " 0 pass\n 1 fail\n"] 'parts'
@@ -309,6 +417,42 @@ test 'a test that told its result keeps it where the exit code of its process wa
 	end 'told'
 end 'a test that told its result keeps it where the exit code of its process was lost after it'
 
+function outlivedLaunch(stderr String) returns Launch
+	return Launch.make(LaunchEnd.outlived(""), stderr: stderr.clone(), token: launchToken.clone(), exitLeft: ast.StringList.create(0))
+end 'outlivedLaunch'
+
+// passingBody is the main of a stand-in that logs the selection of each launch and writes the record of each test at indices
+// that it was told to run as passed, then the record of its own end.
+function passingBody(selections String, indices Indices) returns String
+	var tests = ""
+	for index in indices 'each'
+		tests = "{tests}\tif selection.contains(\"{testSelectBracket}{index}{testSelectBracket}\") then printError(\"{asSourceText(testRecords(index, output: "", token: "\{token\}"))}\")\n"
+	end 'each'
+	return loggingBody(selections, statements: tests)
+end 'passingBody'
+
+// loggingBody is the main of a stand-in that logs the selection of each launch, does statements and writes the record of its
+// own end.
+function loggingBody(selections String, statements String) returns String
+	return "{readsToken()}{logsSelection(selections)}{statements}\tprintError(\"{asSourceText(endRecordOf("\{token\}"))}\")\n\treturn 0\n"
+end 'loggingBody'
+
+// passedInLaunches are the results of the tests at indices from the stand-in of loggingBody, which holds its launches to
+// those that selections spells and each test of the group to have passed.
+function passedInLaunches(mutates standIn StandIn, statements String, indices Indices, selections String) returns UnitResults
+	let log = standIn.selectionsFile()
+	let exe = standIn.built(loggingBody(log, statements: statements))
+	let results = executeShard(standIn.plan(exe), group: standIn.group, indices: indices)
+	table.assertEqStr(selectionsRun(log), expected: selections, label: "what each process was told to run")
+	let report = textReport(oneFile(results.clone()))
+	var passed = ""
+	for test in standIn.group.tests 'each'
+		passed = "{passed}  ✓ {test.name}\n"
+	end 'each'
+	if not report.contains(passed) then panic("testrun: the report of the stand-in's tests is\n{shownStream(report)}")
+	return results
+end 'passedInLaunches'
+
 function lostLaunch(stderr String) returns Launch
 	return Launch.make(LaunchEnd.lost, stderr: stderr.clone(), token: launchToken.clone(), exitLeft: ast.StringList.create(0))
 end 'lostLaunch'
@@ -325,11 +469,70 @@ function beganRecordOf(index Count, token String = launchToken) returns String
 	return "{ir.testProtocolWrapper}{protocolBeganTag}{ir.testProtocolSeparator}{token}{ir.testProtocolSeparator}{index}{ir.testProtocolWrapper}\n"
 end 'beganRecordOf'
 
-// testRecords are what a test of the index that ends with the outcome writes, output among it.
-function testRecords(index Count, output String, outcome String = protocolPass, token String = launchToken) returns String
+function stoppedRecordOf(token String) returns String
+	return "{ir.testProtocolWrapper}{protocolStoppedTag}{ir.testProtocolSeparator}{token}{ir.testProtocolWrapper}\n"
+end 'stoppedRecordOf'
+
+// judgedOfThree is the judgement of a process of three tests that was ended at its deadline having written stderr, held to
+// have run ranAgain, to answer for two of the tests and to leave the third to run.
+function judgedOfThree(what String, stderr String, ranAgain String) returns LaunchJudgement
+	var standIn = StandIn.make(what.clone())
+	standIn.group.tests.push(DiscoveredTest.make("an audit", line: 9, index: 2))
+	let selections = standIn.selectionsFile()
+	let exe = standIn.built(passingBody(selections, indices: [0, 1, 2]))
+	let judged = judgedProcess(standIn.plan(exe), group: standIn.group, expected: [0, 1, 2], launch: outlivedLaunch(stderr.clone()))
+	table.assertEqStr(selectionsRun(selections), expected: ranAgain, label: "what runs again")
+	if judged.results.count() != 2 or judged.unreached.count() != 1 or judged.unreached.get(0) != 2 then panic("testrun: {judged.results.count()} results and {judged.unreached.count()} tests left to run")
+	standIn.ended()
+	return judged
+end 'judgedOfThree'
+
+// expectStoppedJudged judges the first of the two tests of a process that wrote stderr, exited with 0 and left the entries of
+// leftovers and the processes of left, and holds that test to have failed with said, or to have passed where said is empty.
+function expectStoppedJudged(stderr String, leftovers ast.StringList, left ast.StringList, said String)
+	var launch = Launch.make(LaunchEnd.ran(TerminationStatus.exited(0)), stderr: stderr.clone(), token: launchToken.clone(), exitLeft: left.clone())
+	launch.leftovers = leftovers.clone()
+	var expected = Indices.create(0)
+	expected.push(0)
+	expected.push(1)
+	let judged = judgedLaunch(AloneRuns.oneTest, group: twoTests(), expected: expected, launch: launch, walk: walkStream(launch))
+	let outcome = UnitOutcome.passed if said == "" else UnitOutcome.failed
+	let result = try judged.results.get(0) otherwise panic("testrun: the test that ran has no result")
+	table.assertEqStr("{result.outcome.name}: {result.said}", expected: "{outcome.name}: {said}", label: "a process that wrote {stderr.replace(ir.testProtocolWrapper, with: "<marker>")}")
+	if judged.unreached.count() != 1 or judged.unreached.get(0) != 1 then panic("testrun: {judged.unreached.count()} tests are left to run")
+end 'expectStoppedJudged'
+
+// endedRecordOf is the record that ends the test of the index.
+function endedRecordOf(index Count, outcome String = protocolPass, token String = launchToken, nanos Count = 0) returns String
 	let apart = ir.testProtocolSeparator
-	return "{beganRecordOf(index, token: token)}{output}{ir.testProtocolWrapper}{protocolEndedTag}{apart}{token}{apart}{index}{apart}{outcome}{apart}0{apart}0{ir.testProtocolWrapper}\n"
+	return "{ir.testProtocolWrapper}{protocolEndedTag}{apart}{token}{apart}{index}{apart}{outcome}{apart}{nanos}{apart}0{ir.testProtocolWrapper}\n"
+end 'endedRecordOf'
+
+// testRecords are what a test of the index that ends with the outcome writes, output among it.
+function testRecords(index Count, output String, outcome String = protocolPass, token String = launchToken, nanos Count = 0) returns String
+	return "{beganRecordOf(index, token: token)}{output}{endedRecordOf(index, outcome: outcome, token: token, nanos: nanos)}"
 end 'testRecords'
+
+// selectionOf is what `--select=` names the tests at indices by.
+function selectionOf(indices Indices) returns String
+	var select = testSelectBracket.clone()
+	for index in indices 'each'
+		select = "{select}{index}{testSelectBracket}"
+	end 'each'
+	return select
+end 'selectionOf'
+
+// logsSelection are the statements of a stand-in's main that read the selection of its launch into `selection` and add a line
+// of it to the file at selections.
+function logsSelection(selections String) returns String
+	let spelled = selections.replace("\\", with: "/")
+	return "\tlet selection = try CommandLine.getOptionValue(\"{testSelectOption}\") otherwise panic(\"no selection\")\n\tlet log = try FilePath.from(\"{spelled}\") otherwise panic(\"the log has no path\")\n\tlet before = try File.readText(log) otherwise \"\"\n\ttry File.writeText(log, content: \"\{before\}\{selection\}\\n\") otherwise panic(\"the log cannot be written\")\n"
+end 'logsSelection'
+
+function selectionsRun(selections String) returns String
+	let path = try FilePath.from(selections) otherwise panic("testrun: the log has no path")
+	return try File.readText(path) otherwise ""
+end 'selectionsRun'
 
 function endedLaunch(stderr String, status TerminationStatus) returns Launch
 	return Launch.make(LaunchEnd.ran(status.clone()), stderr: stderr.clone(), token: launchToken.clone(), exitLeft: ast.StringList.create(0))
@@ -409,6 +612,11 @@ type StandIn
 		if built.errors.count() > 0 then panic("testrun: the stand-in does not compile: {joinErrors(built.errors)}")
 		return exe
 	end 'built'
+
+	// selectionsFile is where a stand-in logs the selections of its launches (logsSelection).
+	function selectionsFile() returns String
+		return FilePath.joinedSpelling(made.path, name: "selections")
+	end 'selectionsFile'
 
 	function plan(exe String) returns LaunchPlan
 		let compiler = try TestCompiler.path() otherwise panic("testrun: the test runs under no maxon test")

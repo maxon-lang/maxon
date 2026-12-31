@@ -5831,7 +5831,12 @@ staged tree (`<dir>/.maxon/test/maxon-test` for `--list --build`, which delivers
 the runner starts it once for each file of tests with that file's selection and a deadline,
 reads the markers, and attributes a process that died to the test that began and never ended (CRASHED), runs the tests that a
 process did not reach, those after a failed test or a crash, in a new process, and reports a test the remaining runs never
-reached as DID NOT RUN and a process past its deadline as TIMED OUT, with the test's output and the error that had failed it. The runtime of an executable
+reached as DID NOT RUN. A dispatcher begins no test but the first once half of its process's deadline has gone since the
+entry read the clock, the bound that the runner gives it with `--begin-within=<ms>`: it writes a record that says so and
+returns, the process comes to its own end with every check made there, and the runner runs the tests not begun in another.
+A process past its deadline is ended: the tests that had told their end keep their results, the one
+under way runs again in a process of its own, where it is TIMED OUT, with its output and the error that had failed it, if it
+outlives the deadline there, and those not begun run together in another (`judgedKeepingEnded`). The runtime of an executable
 of tests writes one record more, the last act of the exit door at an end that `main`'s return or `Process.exit` gave
 (`runtime/output.maxon`, `testEndWrite`; every other build calls an empty hook in its place, copied as nothing, `ir.testEndSwaps`), with the token of its
 launch, which no process that a test starts is given: a process without it died, by a panic, a fault or a signal, whatever its
@@ -5841,8 +5846,9 @@ for this run and for the one test that `maxon dap` launches); a test that was ru
 the process ended too. A process whose exit code is lost (`LaunchEnd.lost`) has no end to judge, only its records: a test
 that told its result keeps it, the one under way is CRASHED and told of the loss, each is DID NOT RUN where none began, and
 the run fails, since the leak verdict went with the code. Standard output and standard error may each reach 16 MiB.
-A byte past either limit ends the process's run (`StartedRun.cut`). A process of several tests has each run again
-alone, as after a deadline. A test that exceeds either limit alone is FAIL even if it reported success. The report
+A byte past either limit ends the process's run (`StartedRun.cut`). A process of several tests whose standard error passed
+its limit is judged as one past its deadline; one whose standard output did, which holds no record, has each test run again
+alone. A test that exceeds either limit alone is FAIL even if it reported success. The report
 names the stream and the limit. `corpus` and `spec-test` fail such a program whatever its case compares.
 The record comes after the exit claim, so a panic that begins as `main` ends either
 ends the process, and there is no record, or writes nothing. The executable of tests counts its allocations (`--count-allocations`), so a process that ends with a box live

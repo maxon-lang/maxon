@@ -6,7 +6,7 @@
   been printed, as maxon's ordered report, so the output is the same at any width. A process that crashed is run again within its
   file's turn. A file of tests with a line `// runs: alone`, the corpus's spelling, runs after the others, one process at a time, for
   a test that needs the machine to itself, and so does a file of tests that is run by hand (`<name>.manual.maxtest`) but has no line
-  `// runs: isolated`. A file whose process hits its deadline is run again test by test, which a line on standard error says. There is no
+  `// runs: isolated`. A process begins no test once half of its deadline has gone, and the tests it did not begin run in another; one that hits its deadline keeps the results of the tests that had ended and runs the others again, which a line on standard error says (CLI_REFERENCE.md, `maxon test`). There is no
   `--workers`, as maxon has none; `--bail` is judged as each file (each test, with `--isolate`) is about to start, and the
   timeout stays per process. `selftest` takes 11 s where one process for all the tests took 16. A run's scratch
   directories are maxon's, named by the runner's pid space and process id (`<temporary area>/maxon-test-<space>-<pid>`, `<build directory>/scratch-<space>-<pid>`),

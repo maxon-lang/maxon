@@ -1,0 +1,317 @@
+typealias DeadlineRun = (MxCollectedOutput, WaitDeadlineMs)
+
+// RunsSaid is what a run writes on standard error and on standard output where the deadline was long enough for it.
+typealias RunsSaid = (String, String)
+
+let RoundsCaseDirName = "cli-test-keeps-what-had-ended-when-a-files-process-hit-its-deadline"
+
+let RoundsMarkDirName = "cli-test-keeps-what-had-ended-when-a-files-process-hit-its-deadline-marks"
+
+let HangingCaseDirName = "cli-test-fails-by-its-deadline-only-the-test-that-hangs"
+
+let HangingMarkDirName = "cli-test-fails-by-its-deadline-only-the-test-that-hangs-marks"
+
+let RoundsTestFile = "rounds.maxtest"
+
+let HangingTestFile = "hangs.maxtest"
+
+let PortFileName = "port"
+
+let EndingName = "a test that ends"
+
+let FirstHeldName = "a test that never ends the first time"
+
+let BetweenName = "a test between them"
+
+let SecondHeldName = "another test that never ends the first time"
+
+let LastName = "the last test"
+
+let BeforeHangName = "a test before the hang"
+
+let HangingName = "a test that never ends"
+
+let AfterHangName = "a test after the hang"
+
+let FirstHeldSaid = "the first held test waits"
+
+let SecondHeldSaid = "the second held test waits"
+
+let HungSaid = "the hanging test waits"
+
+let FirstDeadlineMs = 5000
+
+let HalfCaseDirName = "cli-test-begins-no-test-once-half-of-its-deadline-has-gone"
+
+let HalfMarkDirName = "cli-test-begins-no-test-once-half-of-its-deadline-has-gone-marks"
+
+let HalfLeakCaseDirName = "cli-test-reports-the-leak-of-a-process-that-began-no-more-tests"
+
+let HalfLeakMarkDirName = "cli-test-reports-the-leak-of-a-process-that-began-no-more-tests-marks"
+
+let SelfExitCaseDirName = "cli-test-crashes-a-test-that-exits-its-process-with-zero"
+
+let SelfExitMarkDirName = "cli-test-crashes-a-test-that-exits-its-process-with-zero-marks"
+
+let BoundTestFile = "slow.maxtest"
+
+let ExitTestFile = "exits.maxtest"
+
+let HoldFileName = "hold"
+
+let QuickName = "a quick test"
+
+let SlowName = "a test that outlasts the bound"
+
+let SecondSlowName = "another test that outlasts the bound"
+
+let AfterSlowName = "the test after them"
+
+let LeakName = "a test whose clerk is never released"
+
+let ExitName = "a test that exits its process"
+
+// markingSource is what a file of tests of these cases declares besides its tests: marked, which leaves one `x` more in the
+// file of the mark's name in marks for each run of its test and is whether that run is the first, and hangsSaying, which says so
+// at the port that PortFileName there holds and never ends.
+function markingSource(marks FilePath) returns String
+	let spelled = marks.path.split("\\").joined(separator: "/")
+	let marked = "function marked(name String) returns bool\n\tlet path = try FilePath.from(\"{spelled}/\{name\}\") otherwise panic(\"a mark has no path\")\n\tlet before = try File.readText(path) otherwise \"\"\n\ttry File.writeText(path, content: \"\{before\}x\") otherwise panic(\"a mark cannot be written\")\n\treturn before == \"\"\nend 'marked'\n"
+	let hangs = "function hangsSaying(said String)\n\tlet path = try FilePath.from(\"{spelled}/{PortFileName}\") otherwise panic(\"the port has no file\")\n\tlet port = try File.readText(path) otherwise panic(\"the port cannot be read\")\n\t_ = cameTo(port, said: said, held: false)\n\twhile true 'forever'\n\t\tsleep(1000)\n\tend 'forever'\nend 'hangsSaying'\n"
+	return "{marked}\n{hangs}\n{harness.cameToSource()}"
+end 'markingSource'
+
+function markingTest(name String, mark String) returns String
+	return "test '{name}'\n\t_ = marked(\"{mark}\")\nend '{name}'\n"
+end 'markingTest'
+
+function heldOnceTest(name String, mark String, said String) returns String
+	return "test '{name}'\n\tif marked(\"{mark}\") then hangsSaying(\"{said}\")\nend '{name}'\n"
+end 'heldOnceTest'
+
+function roundsSource(marks FilePath) returns String
+	let tests = [markingTest(EndingName, mark: "first"), heldOnceTest(FirstHeldName, mark: "second", said: FirstHeldSaid), markingTest(BetweenName, mark: "third"), heldOnceTest(SecondHeldName, mark: "fourth", said: SecondHeldSaid), markingTest(LastName, mark: "fifth")]
+	return "{tests.joined(separator: "\n")}\n{markingSource(marks)}"
+end 'roundsSource'
+
+function hangingSource(marks FilePath) returns String
+	let hanging = "test '{HangingName}'\n\t_ = marked(\"hang\")\n\thangsSaying(\"{HungSaid}\")\nend '{HangingName}'\n"
+	let tests = [markingTest(BeforeHangName, mark: "before"), hanging, markingTest(AfterHangName, mark: "after")]
+	return "{tests.joined(separator: "\n")}\n{markingSource(marks)}"
+end 'hangingSource'
+
+// keptLine is what the runner says of a process of tests tests that its deadline ended, having kept the results of kept of them.
+function keptLine(file String, tests Count, deadlineMs WaitDeadlineMs, kept Count, alone String, next Count) returns String
+	return "test: {file}: the process of {tests} tests hit its deadline of {deadlineMs} ms; results kept: {kept}; run again alone: '{alone}'; run together next: {next}\n"
+end 'keptLine'
+
+function removeMarks(marks FilePath, names StringArray)
+	for name in names 'eachMark'
+		let mark = marks.join(name)
+		if File.exists(mark) then try File.delete(mark) otherwise panic("the gate could not run: could not delete {mark.path}")
+	end 'eachMark'
+end 'removeMarks'
+
+function runsMarked(marks FilePath, names StringArray) returns String
+	var runs = StringArray.create(0)
+	for name in names 'eachMark'
+		runs.push(try File.readText(marks.join(name)) otherwise "")
+	end 'eachMark'
+	return runs.joined(separator: " ")
+end 'runsMarked'
+
+function ranWithDeadline(consumes staged harness.CommandCase, file String, deadlineMs WaitDeadlineMs) returns MxCollectedOutput
+	return staged.run(testRunArguments([file.clone(), "--timeout={deadlineMs}"]), deadline: harness.attemptBoundMs(deadlineMs))
+end 'ranWithDeadline'
+
+// judgedRun runs the file until every test that is to be held said so before the deadline of its process could come, and no
+// other test is said to have been ended by one. No process begins a test past half of its deadline, so the first held test is
+// said within half of it, and each later one, whose process starts no earlier than the first deadline, within one and a half.
+function judgedRun(staged harness.CommandCase, file String, marks FilePath, markNames StringArray, holds Count, timedOutBlocks Count) returns DeadlineRun
+	var attempts = harness.Attempts.from(FirstDeadlineMs)
+	while true 'retry'
+		removeMarks(marks, names: markNames)
+		var meeting = harness.Rendezvous.open()
+		harness.writeStagedFile(marks.join(PortFileName), content: "{meeting.port()}")
+		let attempt = attempts.next()
+		let running = async ranWithDeadline(staged.clone(), file: file.clone(), deadlineMs: attempt.deadlineMs)
+		let answering = async harness.answeredAt(running, attempt: attempt.clone(), port: harness.AnswerNotice.at(meeting.port()))
+		var seen = attempt.cameBy(meeting, step: "the first process of the file's tests", byMs: (attempt.deadlineMs as DurationMs) / 2)
+		let laterByMs = try (attempt.deadlineMs as DurationMs) * 3 / 2 otherwise panic("one and a half deadlines inside the bound are too long")
+		for _ in 1 upto holds 'laterHolds'
+			if not seen.isInTime() then break 'laterHolds'
+			seen = attempt.cameBy(meeting, step: "a later held test", byMs: laterByMs)
+		end 'laterHolds'
+		let (ran, answeredMs) = await answering
+		meeting.close()
+		attempt.requireNotEarly(answeredMs)
+		if seen.isInTime() and ran.stdout.split("\nTIMED OUT  ").count() != try timedOutBlocks + 1 otherwise panic("more timed out tests than a file holds") then seen = harness.Came.notInTime("another test hit its deadline: {ran.stdout}{ran.stderr}")
+		if not attempts.judges(seen) then continue 'retry'
+		// Each held test cost a whole deadline, that of its file's process and, for the one that hangs, that of its own.
+		let leastMs = try (attempt.deadlineMs as DurationMs) * (holds as DurationMs) otherwise panic("the deadlines of a judged attempt are too long")
+		if answeredMs < leastMs then panic("the run of {holds} deadlines of {attempt.deadlineMs} ms answered after {answeredMs} ms")
+		return (ran, attempt.deadlineMs)
+	end 'retry'
+	panic("the attempt returns once judged")
+end 'judgedRun'
+
+test 'maxon test keeps what had ended when a file s process hit its deadline, and runs each of the rest once, in rounds'
+	let marks = harness.freshOutsideCheckoutDir(RoundsMarkDirName)
+	let markNames = ["first", "second", "third", "fourth", "fifth"]
+	let files = [harness.TreeFile.make(RoundsTestFile, content: roundsSource(marks))]
+	let staged = harness.CommandCase.stagedIn(RoundsCaseDirName, files: files)
+	// Built before the attempts, so that a deadline is spent on the runs and not on the build of the file.
+	_ = staged.run(testRunArguments([RoundsTestFile, "--compile-only"]))
+	let (ran, deadlineMs) = judgedRun(staged, file: RoundsTestFile, marks: marks, markNames: markNames, holds: 2, timedOutBlocks: 0)
+	let what = "`maxon test {RoundsTestFile} --timeout={deadlineMs}`"
+	let report = passingRunOutput(RoundsTestFile, names: [EndingName, FirstHeldName, BetweenName, SecondHeldName, LastName])
+	let said = "{keptLine(RoundsTestFile, tests: 5, deadlineMs: deadlineMs, kept: 1, alone: FirstHeldName, next: 3)}{keptLine(RoundsTestFile, tests: 3, deadlineMs: deadlineMs, kept: 1, alone: SecondHeldName, next: 1)}"
+	harness.expectRun(ran, staged: staged.tree, exitCode: 0, stdout: report, stderr: said, tree: treeAfterTestRun(files, root: ""), what: what)
+	try Expect.equal(runsMarked(marks, names: markNames), expected: "x xx x xx x", message: "{what}: only a test that was running at a deadline runs twice")
+	try staged.expectTemporaryAreaEmpty(what)
+	staged.discard()
+	harness.discardStagedDir(marks)
+end 'maxon test keeps what had ended when a file s process hit its deadline, and runs each of the rest once, in rounds'
+
+test 'maxon test fails by its deadline only the test that hangs, run again alone, and the others pass'
+	let marks = harness.freshOutsideCheckoutDir(HangingMarkDirName)
+	let markNames = ["before", "hang", "after"]
+	let files = [harness.TreeFile.make(HangingTestFile, content: hangingSource(marks))]
+	let staged = harness.CommandCase.stagedIn(HangingCaseDirName, files: files)
+	_ = staged.run(testRunArguments([HangingTestFile, "--compile-only"]))
+	let (ran, deadlineMs) = judgedRun(staged, file: HangingTestFile, marks: marks, markNames: markNames, holds: 2, timedOutBlocks: 1)
+	let what = "`maxon test {HangingTestFile} --timeout={deadlineMs}`"
+	let wrote = harness.withoutCarriageReturns(ran.stdout)
+	for part in ["{HangingTestFile}:\n  ✓ {BeforeHangName}\n  ✗ {HangingName}", "TIMED OUT\n  ✓ {AfterHangName}\n", "TIMED OUT  {HangingTestFile} > {HangingName}\n", "still running when the process hit its deadline, and was killed", " 2 pass\n 1 fail\n\n 3 tests across 1 file.\n"] 'parts'
+		try Expect.contains(wrote, needle: part, message: "{what}. It wrote {wrote}{ran.stderr}")
+	end 'parts'
+	try Expect.equal(harness.withoutCarriageReturns(ran.stderr), expected: keptLine(HangingTestFile, tests: 3, deadlineMs: deadlineMs, kept: 1, alone: HangingName, next: 1), message: "{what} wrote another standard error")
+	try Expect.isTrue(ran.status.exitedWith(1), message: "{what}: a run in which a test timed out fails")
+	try Expect.equal(runsMarked(marks, names: markNames), expected: "x xx x", message: "{what}: only the test that was running at the deadline runs twice")
+	try staged.expectTemporaryAreaEmpty(what)
+	staged.discard()
+	harness.discardStagedDir(marks)
+end 'maxon test fails by its deadline only the test that hangs, run again alone, and the others pass'
+
+// timedSource is what a file of tests of these cases declares besides its tests: ranIn, which adds the identity of its process
+// to the file of the mark's name in marks, and outlastsTheBound, which takes the time that HoldFileName there states.
+function timedSource(marks FilePath) returns String
+	let spelled = marks.path.split("\\").joined(separator: "/")
+	let ran = "function ranIn(name String)\n\tlet path = try FilePath.from(\"{spelled}/\{name\}\") otherwise panic(\"a mark has no path\")\n\tlet own = try Process.open(Process.id()) otherwise panic(\"the test cannot open its process\")\n\tlet before = try File.readText(path) otherwise \"\"\n\ttry File.writeText(path, content: \"\{before\}\{own.identity()\}\\n\") otherwise panic(\"a mark cannot be written\")\n\town.close()\nend 'ranIn'\n"
+	let outlasts = "function outlastsTheBound()\n\tlet path = try FilePath.from(\"{spelled}/{HoldFileName}\") otherwise panic(\"the hold has no file\")\n\tlet text = try File.readText(path) otherwise panic(\"the hold cannot be read\")\n\tlet ms = try int.fromString(text) otherwise panic(\"the hold is no number\")\n\tsleep(try ms as Milliseconds otherwise panic(\"the hold is too long\"))\nend 'outlastsTheBound'\n"
+	return "{ran}\n{outlasts}"
+end 'timedSource'
+
+function timedTest(name String, mark String, statements String) returns String
+	return "test '{name}'\n\tranIn(\"{mark}\")\n{statements}end '{name}'\n"
+end 'timedTest'
+
+function slowTest(name String, mark String) returns String
+	return timedTest(name, mark: mark, statements: "\toutlastsTheBound()\n")
+end 'slowTest'
+
+// processesOf are the processes that the test of the mark ran in, one for each run of it, in order.
+function processesOf(marks FilePath, name String) returns StringArray
+	let text = harness.withoutCarriageReturns(try File.readText(marks.join(name)) otherwise "")
+	var processes = StringArray.create(0)
+	for line in text.split("\n") 'runs'
+		if line != "" then processes.push(line.clone())
+	end 'runs'
+	return processes
+end 'processesOf'
+
+function firstProcessOf(marks FilePath, name String) returns String
+	return try processesOf(marks, name: name).get(0).clone() otherwise "no process ran '{name}'"
+end 'firstProcessOf'
+
+// ranPastTheBound runs the file until no process of it hits its deadline and its first two tests run in one process, as they do
+// unless the machine holds the first up for half of the deadline. Each test that outlasts the bound takes three fifths of the
+// attempt's deadline, so it ends past the half and leaves its process two fifths to end in.
+function ranPastTheBound(staged harness.CommandCase, file String, marks FilePath, markNames StringArray) returns DeadlineRun
+	var attempts = harness.Attempts.from(FirstDeadlineMs)
+	while true 'retry'
+		removeMarks(marks, names: markNames)
+		let attempt = attempts.next()
+		let holdMs = try (attempt.deadlineMs as DurationMs) * 3 / 5 otherwise panic("three fifths of a deadline inside the bound are too long")
+		harness.writeStagedFile(marks.join(HoldFileName), content: "{holdMs}")
+		let ran = ranWithDeadline(staged.clone(), file: file.clone(), deadlineMs: attempt.deadlineMs)
+		var seen = harness.Came.inTime("the run answered")
+		let first = try markNames.get(0) otherwise panic("the case has no marks")
+		let second = try markNames.get(1) otherwise panic("the case has one mark")
+		if firstProcessOf(marks, name: first) != firstProcessOf(marks, name: second) then seen = harness.Came.notInTime("the second test began in another process than the first: {ran.stdout}{ran.stderr}")
+		if ran.stdout.contains("TIMED OUT") or ran.stderr.contains("hit its deadline") then seen = harness.Came.notInTime("a process hit its deadline: {ran.stdout}{ran.stderr}")
+		if not attempts.judges(seen) then continue 'retry'
+		return (ran, attempt.deadlineMs)
+	end 'retry'
+	panic("the attempt returns once judged")
+end 'ranPastTheBound'
+
+// expectRuns holds the test of the mark to runs runs.
+function expectRuns(marks FilePath, name String, runs Count, what String) throws TestFailure
+	try Expect.equal(processesOf(marks, name: name).count(), expected: runs, message: "{what}: the runs of the test marked '{name}'")
+end 'expectRuns'
+
+test 'maxon test begins no test in a process once half of its deadline has gone, and runs the rest in another, with none timed out'
+	let marks = harness.freshOutsideCheckoutDir(HalfMarkDirName)
+	let markNames = ["first", "second", "third", "fourth"]
+	let tests = [timedTest(QuickName, mark: "first", statements: ""), slowTest(SlowName, mark: "second"), slowTest(SecondSlowName, mark: "third"), timedTest(AfterSlowName, mark: "fourth", statements: "")]
+	let files = [harness.TreeFile.make(BoundTestFile, content: "{tests.joined(separator: "\n")}\n{timedSource(marks)}")]
+	let staged = harness.CommandCase.stagedIn(HalfCaseDirName, files: files)
+	_ = staged.run(testRunArguments([BoundTestFile, "--compile-only"]))
+	let (ran, deadlineMs) = ranPastTheBound(staged, file: BoundTestFile, marks: marks, markNames: markNames)
+	let what = "`maxon test {BoundTestFile} --timeout={deadlineMs}`"
+	let report = passingRunOutput(BoundTestFile, names: [QuickName, SlowName, SecondSlowName, AfterSlowName])
+	harness.expectRun(ran, staged: staged.tree, exitCode: 0, stdout: report, stderr: "", tree: treeAfterTestRun(files, root: ""), what: what)
+	for name in markNames 'eachMark'
+		try expectRuns(marks, name: name, runs: 1, what: what)
+	end 'eachMark'
+	let first = firstProcessOf(marks, name: "first")
+	let third = firstProcessOf(marks, name: "third")
+	try Expect.isTrue(third != first, message: "{what}: the third test began once the half had gone, in the process of the first two")
+	try Expect.isTrue(firstProcessOf(marks, name: "fourth") != third, message: "{what}: the last test began once the half had gone, in the process of the third")
+	try staged.expectTemporaryAreaEmpty(what)
+	staged.discard()
+	harness.discardStagedDir(marks)
+end 'maxon test begins no test in a process once half of its deadline has gone, and runs the rest in another, with none timed out'
+
+test 'maxon test reports the leak of a test of a process that began no more tests past half of its deadline'
+	let marks = harness.freshOutsideCheckoutDir(HalfLeakMarkDirName)
+	let markNames = ["leak", "second", "third"]
+	let tests = [timedTest(LeakName, mark: "leak", statements: "\tkeepsAClerk()\n"), slowTest(SlowName, mark: "second"), slowTest(SecondSlowName, mark: "third")]
+	let files = [harness.TreeFile.make(BoundTestFile, content: "{tests.joined(separator: "\n")}\n{timedSource(marks)}\n{LeakingClerk}")]
+	let staged = harness.CommandCase.stagedIn(HalfLeakCaseDirName, files: files)
+	_ = staged.run(testRunArguments([BoundTestFile, "--compile-only"]))
+	let (ran, deadlineMs) = ranPastTheBound(staged, file: BoundTestFile, marks: marks, markNames: markNames)
+	let what = "`maxon test {BoundTestFile} --timeout={deadlineMs}`"
+	let wrote = harness.withoutCarriageReturns(ran.stdout)
+	for part in ["{BoundTestFile}:\n  ✗ {LeakName}", "  ✓ {SlowName}\n  ✓ {SecondSlowName}\n", "LEAKED  {BoundTestFile} > {LeakName}\n  {noteAfter(LeakedFault)}\n  leaked allocations: ", " 2 pass\n 1 fail\n\n 3 tests across 1 file.\n"] 'parts'
+		try Expect.contains(wrote, needle: part, message: "{what}. It wrote {wrote}{ran.stderr}")
+	end 'parts'
+	try Expect.equal(ran.stderr, expected: "", message: "{what} writes nothing to standard error")
+	try Expect.isTrue(ran.status.exitedWith(1), message: "{what}: a run in which a test leaked fails")
+	// The two tests of the first process run again alone, to find which leaked.
+	try expectRuns(marks, name: "leak", runs: 2, what: what)
+	try expectRuns(marks, name: "second", runs: 2, what: what)
+	try expectRuns(marks, name: "third", runs: 1, what: what)
+	try Expect.isTrue(firstProcessOf(marks, name: "third") != firstProcessOf(marks, name: "leak"), message: "{what}: the third test began once the half had gone, in the process of the first two")
+	try staged.expectTemporaryAreaEmpty(what)
+	staged.discard()
+	harness.discardStagedDir(marks)
+end 'maxon test reports the leak of a test of a process that began no more tests past half of its deadline'
+
+test 'maxon test reports a test that exits its process with zero as crashed, and runs the tests after it in another'
+	let marks = harness.freshOutsideCheckoutDir(SelfExitMarkDirName)
+	let tests = [timedTest(QuickName, mark: "first", statements: ""), timedTest(ExitName, mark: "second", statements: "\tProcess.exit(0)\n"), timedTest(AfterSlowName, mark: "third", statements: "")]
+	let files = [harness.TreeFile.make(ExitTestFile, content: "{tests.joined(separator: "\n")}\n{timedSource(marks)}")]
+	let staged = harness.CommandCase.stagedIn(SelfExitCaseDirName, files: files)
+	let ran = staged.run(testRunArguments([ExitTestFile]))
+	let what = "`maxon test {ExitTestFile}`"
+	let wrote = harness.withoutCarriageReturns(ran.stdout)
+	for part in ["{ExitTestFile}:\n  ✓ {QuickName}\n  ✗ {ExitName}", "CRASHED\n  ✓ {AfterSlowName}\n", "CRASHED  {ExitTestFile} > {ExitName}\n", " 2 pass\n 1 fail\n\n 3 tests across 1 file.\n"] 'parts'
+		try Expect.contains(wrote, needle: part, message: "{what}. It wrote {wrote}{ran.stderr}")
+	end 'parts'
+	try Expect.isTrue(ran.status.exitedWith(1), message: "{what}: a run in which a test ended its process fails")
+	try Expect.isTrue(firstProcessOf(marks, name: "third") != firstProcessOf(marks, name: "second"), message: "{what}: the test after the exit ran in the process that exited")
+	staged.discard()
+	harness.discardStagedDir(marks)
+end 'maxon test reports a test that exits its process with zero as crashed, and runs the tests after it in another'

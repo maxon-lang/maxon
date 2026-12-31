@@ -340,7 +340,7 @@ function executableRunOf(consumes started StartedRun, deadlineMs Count, environm
 		unstarted(reason) gives ExecutableRun.cannotStart(reason)
 		outlived(survivors, stdout, stderr) gives ExecutableRun.timedOut(timedOutReport(deadlineMs, environment: environment, survivors: survivors, stdout: stdout, stderr: stderr))
 		lost(stdout, stderr) gives ExecutableRun.lost("{lostStatusReport()}{streamsNote(stdout, stderr: stderr)}")
-		cut(reason, stdout, stderr) gives ExecutableRun.cut("{reason}{shownStreams(shownPrefix(stdout), stderr: shownPrefix(stderr))}")
+		cut(reason, stdout, stderr, _) gives ExecutableRun.cut("{reason}{shownStreams(shownPrefix(stdout), stderr: shownPrefix(stderr))}")
 	end 'started'
 end 'executableRunOf'
 
@@ -409,7 +409,8 @@ union StartedRun
 	unstarted(reason String)
 	outlived(survivors String, stdout String, stderr String)
 	lost(stdout String, stderr String)
-	cut(reason String, stdout String, stderr String)
+	// errorOutput is whether the stream past its limit is known to be standard error.
+	cut(reason String, stdout String, stderr String, errorOutput bool)
 end 'StartedRun'
 
 // startedRun is the one start of a program by a runner: the executable at exe, through runner, with the arguments and the
@@ -809,7 +810,7 @@ function unranOf(start RunStart, e MxSubprocessError) returns StartedRun
 			deadline gives endedRun(start, survivors: survivorsNote(toolchild.leftReason(left)), stdout: stdout, stderr: stderr)
 			start gives StartedRun.unstarted("{e.displayReason()}{streamsNote(stdout, stderr: stderr)}")
 			#if not bootstrap(true)
-				outputTooLong gives StartedRun.cut(e.displayReason(), stdout: stdout.clone(), stderr: stderr.clone())
+				outputTooLong gives StartedRun.cut(e.displayReason(), stdout: stdout.clone(), stderr: stderr.clone(), errorOutput: false)
 			#endif
 		end 'cause'
 		executableNotFound gives StartedRun.unstarted(executableNotFoundReason.clone())
@@ -820,7 +821,7 @@ function unranOf(start RunStart, e MxSubprocessError) returns StartedRun
 		detachRefused gives StartedRun.unstarted("SubprocessError.detachRefused")
 		inputTooLarge gives StartedRun.unstarted("SubprocessError.inputTooLarge")
 		#if not bootstrap(true)
-			outputTooLong(_, _, stdout, stderr) gives StartedRun.cut(e.displayReason(), stdout: stdout.clone(), stderr: stderr.clone())
+			outputTooLong(stream, _, stdout, stderr) gives StartedRun.cut(e.displayReason(), stdout: stdout.clone(), stderr: stderr.clone(), errorOutput: stream == StdioStream.stderr)
 		#endif
 		statusLost(stdout, stderr) gives StartedRun.lost(stdout.clone(), stderr: stderr.clone())
 		outputHeld(streams, status, stdout, stderr, exitTreeEnd) gives exitedRun(start, status: status, stdout: stdout, stderr: stderr, treeEnd: exitTreeEnd, held: heldEntries(streams))
