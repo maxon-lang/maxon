@@ -47,6 +47,20 @@ release's version as its heading when the release is cut.
   accepted each of these.
   Fix: write the parameter, the field or the variable of the value's typealias, or re-brand the value with `as`
   (`wants(ids as Nums)`).
+- `sizeof` reports the selected integer and bit-pattern widths and the aligned declared layout of records and tuples. An
+  integer or `bits` alias takes 1, 2, 4 or 8 bytes by its range or width, an enum 1 or 2 by its count of cases, a union
+  what the value it is held as takes, and `ExitCode` 4 on every target. A record or a tuple takes its parts at their
+  natural alignment, in the order of their declaration, padding counted. 0.8.0 gave 8 for every integer alias, enum and
+  union, and 8 for each field of a record and each element of a tuple. Values take those bytes in memory too: an array
+  of 50,000 numbers of 16 bits takes 100,024 bytes where it took 400,024, one of 50,000 records of a byte, a 32-bit
+  number, a `bool` and a 16-bit number 600,024 where it took 1,600,024, and a map of 50,000 pairs of 16-bit numbers
+  333,400 where it took 1,119,832. The compiler builds its own source in 2.58 GB at most, where it took 3.36. Programs
+  that rely on eight bytes to a field can compute different constants and sizes: a record of two `int(0 to u32.max)`
+  fields is 8, where it was 16. One that takes such a constant for a bound of a range, for the raw value of an enum's
+  case or for what it divides by can stop compiling, as where two raw values are now one.
+  Fix: use the sizes that the protocol states for encoded data. For a count of eight-byte fields, use the count of fields
+  times 8. Use `sizeof` where the language's layout is the measure wanted. A record that crosses to C has C's layout there,
+  as before, and what a program reads and writes with the library's calls has the same bytes: neither needs a change.
 
 #### Closures
 

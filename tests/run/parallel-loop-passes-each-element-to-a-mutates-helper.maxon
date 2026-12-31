@@ -1,10 +1,46 @@
 // The body of a parallel loop over an array may pass its element to a helper's mutates parameter, the normal way to write
 // a body: the helper is given the element itself, so it changes a number, a part of a record and a whole record in its
-// array, and the loop's variable reads what the helper left there.
+// array, and the loop's variable reads what the helper left there. A narrow number of an element of two and of four bytes,
+// signed or unsigned, and a narrow field of a record are changed so too, and what lies beside each stays.
 //> 3 3 c10 c30 7 true
+//> -32768 32766 -2 299, 65535 1 32768 65534
+//> 2147483647 -2147483648 -1 65535, 4294967295 1 2147483648 4294967294
+//> 200 -101 65535 -2147483648 255;0 -32768 0 2147483647 1;7 32766 2 -1 2;
 typealias Num = int(0 to 1000000)
 
 typealias Nums = Array with Num
+
+typealias Byte8 = int(0 to 255)
+
+typealias Half = int(0 to 65535)
+
+typealias SignedHalf = int(-32768 to 32767)
+
+typealias Word32 = int(0 to u32.max)
+
+typealias Signed32 = int(i32.min to i32.max)
+
+typealias Halves = Array with Half
+
+typealias SignedHalves = Array with SignedHalf
+
+typealias Words = Array with Word32
+
+typealias SignedWords = Array with Signed32
+
+type Narrow
+	export var first as Byte8
+	export var second as SignedHalf
+	export var third as Half
+	export var fourth as Signed32
+	export var canary as Byte8
+
+	static function make(first Byte8, second SignedHalf, third Half, fourth Signed32, canary Byte8) returns Self
+		return Self{first: first, second: second, third: third, fourth: fourth, canary: canary}
+	end 'make'
+end 'Narrow'
+
+typealias Narrows = Array with Narrow
 
 type Cell
 	export var value as Num
@@ -30,6 +66,58 @@ function replace(mutates c Cell)
 	c = Cell.create(7)
 end 'replace'
 
+function upHalf(mutates n Half)
+	n = try n + 1 otherwise 0
+end 'upHalf'
+
+function downSignedHalf(mutates n SignedHalf)
+	n = try n - 1 otherwise 32767
+end 'downSignedHalf'
+
+function upWord(mutates n Word32)
+	n = try n + 1 otherwise 0
+end 'upWord'
+
+function downSignedWord(mutates n Signed32)
+	n = try n - 1 otherwise 2147483647
+end 'downSignedWord'
+
+function listed(values Array with T) uses T returns String where T implements Stringable
+	var text = ""
+	for value in values 'values'
+		text = "{text}{value} "
+	end 'values'
+	return text.trim().clone()
+end 'listed'
+
+function narrow()
+	var signedHalves = [-32767, 32767, -1, 300] as SignedHalves
+	parallel s in signedHalves 'signedHalves'
+		downSignedHalf(s)
+	end 'signedHalves'
+	var halves = [65534, 0, 32767, 65533] as Halves
+	parallel h in halves 'halves'
+		upHalf(h)
+	end 'halves'
+	var signedWords = [-2147483648, -2147483647, 0, 65536] as SignedWords
+	parallel s in signedWords 'signedWords'
+		downSignedWord(s)
+	end 'signedWords'
+	var words = [4294967294, 0, 2147483647, 4294967293] as Words
+	parallel w in words 'words'
+		upWord(w)
+	end 'words'
+	print("{listed(signedHalves)}, {listed(halves)}\n{listed(signedWords)}, {listed(words)}\n")
+	var records = [Narrow.make(200, second: -100, third: 65535, fourth: -2147483648, canary: 255), Narrow.make(0, second: -32767, third: 0, fourth: 2147483647, canary: 1), Narrow.make(7, second: 32767, third: 2, fourth: -1, canary: 2)] as Narrows
+	parallel record in records 'records'
+		downSignedHalf(record.second)
+	end 'records'
+	for record in records 'readRecords'
+		print("{record.first} {record.second} {record.third} {record.fourth} {record.canary};")
+	end 'readRecords'
+	print("\n")
+end 'narrow'
+
 function main() returns ExitCode
 	var xs = Nums.filled(4, value: 1)
 	parallel x in xs 'nums'
@@ -51,5 +139,6 @@ function main() returns ExitCode
 	end 'others'
 	let relabelled = others.get(0).label == "seven" and others.get(1).label == "seven"
 	print("{try xs.get(0) otherwise panic("xs: index out of range")} {try xs.get(3) otherwise panic("xs: index out of range")} {(try cells.get(0) otherwise panic("cells: index out of range")).label} {(try cells.get(2) otherwise panic("cells: index out of range")).label} {others.get(1).value} {relabelled}\n")
+	narrow()
 	return 0
 end 'main'

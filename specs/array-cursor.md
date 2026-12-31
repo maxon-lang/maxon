@@ -355,7 +355,7 @@ end 'main'
 ```
 
 <!-- test: cursor-bool-array -->
-Cursor over a bit-packed `Array with bool` must extract individual bits rather than loading whole bytes. Using a pattern that differs at every bit position catches the bug where `current()` and `peek()` read a byte instead of a single bit.
+Cursor over an `Array with bool` must read the one byte of its element. Using a pattern that differs at every position catches the bug where `current()` and `peek()` read past it.
 ```maxon
 typealias BoolArray = Array with bool
 

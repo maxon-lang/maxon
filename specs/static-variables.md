@@ -4246,8 +4246,8 @@ end 'main'
 0
 ```
 ```stdout
-u8 u8 u8 u8 u8 w8 n8 x
-u16 u16 u16 u16 u16 w8 n16 x
+u4 u4 u4 u4 u4 w4 n4 x
+u8 u8 u8 u8 u8 w4 n8 x
 ```
 
 <!-- test: static-variables.a-static-lets-value-names-a-parameter-wherever-it-is-written-across-modules -->
@@ -4324,8 +4324,8 @@ end 'main'
 0
 ```
 ```stdout
-u8 u8 u8 u8 u8 w8 n8 x
-u16 u16 u16 u16 u16 w8 n16 x
+u4 u4 u4 u4 u4 w4 n4 x
+u8 u8 u8 u8 u8 w4 n8 x
 ```
 
 <!-- test: static-variables.a-unions-or-an-extensions-static-named-bare-names-the-parameters -->
@@ -4380,7 +4380,7 @@ end 'main'
 0
 ```
 ```stdout
-p8 p16 e8 e16 e8
+p4 p8 e4 e8 e4
 ```
 
 <!-- test: static-variables.a-unions-or-an-extensions-static-named-bare-names-the-parameters-across-modules -->
@@ -4435,5 +4435,5 @@ end 'main'
 0
 ```
 ```stdout
-p8 p16 e8 e16 e8
+p4 p8 e4 e8 e4
 ```

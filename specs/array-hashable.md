@@ -17,8 +17,8 @@ An array whose element's equality is bitwise — an integer of any width, or a p
 neither `hash` nor `equals` — hashes as one run of bytes over its storage:
 a `Hasher` that folds `storage` with `combineBytes`, and the `HashValue` its `finalize()` answers. A `ByteArray`'s
 storage is its bytes, so it answers the hash a `String` of the same bytes does where that `String` is 16 bytes or more (a shorter one hashes as its two words), and an `int(i64.min to i64.max)` element is stored as its
-eight bytes, little-endian. How many bytes a narrower integer element or an enum element occupies is not part of
-the language, so its array's hash is defined by its properties alone: equal arrays hash equal, and a call made
+eight bytes, little-endian. A narrower integer element or an enum element is stored in fewer bytes, and its array
+folds those; the cases here pin its hash by its properties alone: equal arrays hash equal, and a call made
 directly, through a `Hashable` value and through a generic `T` all answer the same hash.
 
 An array whose element's equality is not bitwise, or whose element type declares its own `hash` — a float

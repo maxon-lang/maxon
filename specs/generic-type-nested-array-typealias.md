@@ -3029,7 +3029,7 @@ end 'main'
 0
 ```
 ```stdout
-8 1
+2 1
 ```
 
 <!-- test: a-closure-capturing-a-tuple-of-the-parameter-releases-it -->
@@ -3114,7 +3114,7 @@ end 'main'
 0
 ```
 ```stdout
-81
+21
 ```
 
 <!-- test: a-closure-in-an-extension-method-of-a-generic-type-calls-a-descriptor-reader -->
@@ -3155,7 +3155,7 @@ end 'main'
 0
 ```
 ```stdout
-8 1
+2 1
 ```
 
 <!-- test: a-closure-calls-a-generic-method-that-reads-the-descriptor -->
@@ -3202,7 +3202,7 @@ end 'main'
 0
 ```
 ```stdout
-9 2
+3 2
 ```
 
 <!-- test: a-closure-calls-the-statics-of-a-generic-type -->
@@ -3255,7 +3255,7 @@ end 'main'
 0
 ```
 ```stdout
-12 5 11 4 3 11 6
+6 5 5 4 3 5 6
 ```
 
 <!-- test: the-parameter-default-of-a-second-generic-method-reads-sizeof -->
@@ -3295,7 +3295,7 @@ end 'main'
 0
 ```
 ```stdout
-10
+3
 ```
 
 <!-- test: the-parameter-default-of-a-second-generic-method-builds-a-container -->
@@ -4007,7 +4007,7 @@ type Gauge uses T
 	end 'widthText'
 end 'Gauge'
 
-typealias IntGauge = Gauge with Level
+typealias IntGauge = Gauge with Count
 
 typealias FlagGauge = Gauge with bool
 
@@ -4050,7 +4050,7 @@ type Gauge uses T
 	end 'viaClosure'
 end 'Gauge'
 
-typealias IntGauge = Gauge with Level
+typealias IntGauge = Gauge with Count
 
 typealias FlagGauge = Gauge with bool
 
@@ -4096,7 +4096,7 @@ extension Gauge
 	end 'probe'
 end 'Gauge'
 
-typealias IntGauge = Gauge with Level
+typealias IntGauge = Gauge with Count
 
 typealias FlagGauge = Gauge with bool
 
@@ -4138,7 +4138,7 @@ type Gauge uses T
 	end 'widthText'
 end 'Gauge'
 
-typealias IntGauge = Gauge with Level
+typealias IntGauge = Gauge with Count
 
 typealias FlagGauge = Gauge with bool
 
@@ -4183,7 +4183,7 @@ true false
 <!-- test: a-service-message-default-takes-its-subject-from-the-service-not-the-first-argument -->
 The message's first written argument is itself a generic instance, over a type that is not the service's. The default reads the service's own `T`.
 ```maxon
-typealias Level = int(0 to 125)
+typealias Level = int(0 to 100000)
 
 type Cell uses U
 	export var item as U
@@ -4236,7 +4236,7 @@ service Sink uses T has stopPolicy Drain
 	end 'width'
 end 'Sink'
 
-typealias Small = int(0 to 255)
+typealias Small = int(0 to 65535)
 
 function main() returns ExitCode
 	let h = spawn Sink.create(5 as Small)
@@ -4253,12 +4253,12 @@ end 'main'
 0
 ```
 ```stdout
-8 1
+2 1
 ```
 
 <!-- test: a-factory-with-an-inferred-instance-fills-a-default-that-reads-sizeof -->
 ```maxon
-typealias Small = int(0 to 255)
+typealias Small = int(0 to 65535)
 
 type Box uses T
 	var item as T
@@ -4278,12 +4278,12 @@ end 'main'
 0
 ```
 ```stdout
-8 1
+2 1
 ```
 
 <!-- test: a-factory-with-an-inferred-instance-fills-a-default-inside-another-generic-type -->
 ```maxon
-typealias Small = int(0 to 255)
+typealias Small = int(0 to 65535)
 
 type Box uses T
 	var item as T
@@ -4318,7 +4318,7 @@ end 'main'
 0
 ```
 ```stdout
-8
+2
 ```
 
 <!-- test: an-interface-extension-method-takes-the-alias-of-the-conformer-it-was-folded-for -->
@@ -4374,7 +4374,7 @@ end 'main'
 0
 ```
 ```stdout
-8 1
+2 1
 ```
 
 <!-- test: a-closure-in-a-plain-type-builds-the-type-with-a-field-default -->

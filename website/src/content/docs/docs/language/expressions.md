@@ -278,10 +278,24 @@ iterated (see [For Loop](/docs/language/statements/#for-loop)).
 
 Both take a **type** and produce a compile-time `Count`.
 
-- `sizeof(T)` is the size of a value of type `T` in bytes: `sizeof(int)` and `sizeof(float)` are `8`,
-  `sizeof(bool)` is `1`, and a record type is the size of its fields. Inside a generic body,
-  `sizeof` of any of its type parameters is the size of that parameter's argument: in
+- `sizeof(T)` is the bytes that a value of type `T` takes by its declaration, the same on every target:
+  - an integer alias, `bits(n)`, `bool`, a float or an enum: its bytes as [Storage](/docs/language/types/#storage) gives them.
+    `sizeof(int)` and `sizeof(float)` are `8`, `sizeof(bool)` is `1`, and `sizeof(ExitCode)` is `4`.
+  - a record or a tuple: its parts laid out as [Storage](/docs/language/types/#storage) says, padding counted. A field that is a record or
+    a tuple counts by its own parts, whatever holds it, but for one that leads back to the record around it, which is
+    a reference and counts `8`. A record with no fields is `8`.
+  - a union, by the value it is held as (see [Representation](/docs/language/enums-unions/#representation)). With no payload, it takes what an
+    enum of as many cases takes. Held as the value of its one payload, an integer, an enum or a `bool`, it takes that
+    value's bytes where they have a pattern to spare, and twice as many where the type fills them: beside a case
+    without a payload, a payload of `int(0 to 254)` makes a union of `1` byte and one of `int(0 to u8.max)` a union of
+    `2`. Any other union is `8`, one with a payload of `int(i32.min to 0)` too, whose lower bound puts it in a box, where
+    one of `int(-2147483647 to 0)` makes a union of `4`.
+  - anything else, such as a `String`, an array or a function value, is `8`, whatever it takes in memory (an array
+    element that is a `String` takes 16).
+- Inside a generic body, `sizeof` of any of its type parameters is the size of that parameter's argument: in
   `type Holder uses T, U`, `sizeof(T)` and `sizeof(U)` each answer for their own argument.
+- `sizeof` is not the size of any encoded form of a value. For data that leaves the program, such as a file's or a
+  protocol's, write the sizes that the format states.
 - `countof(T)` is the number of elements a **fixed-size** container type holds: `countof(FixedArray with 3 Int)`
   is `3`. Inside such a container's own body, `countof(Self)` is the count of the instance a method is
   called on: the number its type states, or the record's length for a

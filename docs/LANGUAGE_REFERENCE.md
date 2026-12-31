@@ -528,7 +528,7 @@ typealias** — the name documents what the number means and the range documents
 
 | Type | What it is | Written in a declaration as |
 |------|------------|-----------------------------|
-| `int(lo to hi)` | 64-bit integer quantity restricted to a range | a typealias: `typealias Age = int(0 to 150)` |
+| `int(lo to hi)` | integer quantity restricted to a range | a typealias: `typealias Age = int(0 to 150)` |
 | `float(lo to hi)` | IEEE-754 double (64-bit) restricted to a range | a typealias: `typealias Ratio = float(0.0 to 1.0)` |
 | `bits(n)` | raw bit pattern of width 1, 2, 4, 8, 16, 32 or 64 | a typealias: `typealias Hash = bits(64)` |
 | `bool` | `true` or `false` | `bool` |
@@ -536,8 +536,8 @@ typealias** — the name documents what the number means and the range documents
 | `String` | UTF-8 text | `String` |
 | `cstring` | NUL-terminated byte pointer, for runtime interop only | `cstring` |
 
-There is no separate `byte` or `short` type: a byte is an `int` alias whose range fits in 8 bits, and the
-compiler stores it in one byte where that matters (see [Storage](#storage)).
+There is no separate `byte` or `short` type: a byte is an `int` alias whose range fits in 8 bits, and it takes
+one byte (see [Storage](#storage)).
 
 ### Primitives Go Through a Typealias
 
@@ -732,22 +732,39 @@ end 'main'
 
 ### Storage
 
-Integer arithmetic is always 64-bit, but an alias with a **non-negative** range is stored in the smallest
-unsigned width that holds it wherever values are packed: array elements and module-level `let`s.
+A value takes the fewest bytes that its type needs, wherever it is stored: in a variable, a field of a record, an
+element of a tuple or of an array, the payload of a union and a module-level binding. An integer alias takes the
+first of 1, 2, 4 and 8 bytes that holds both its bounds, unsigned where the lower bound is 0 or more and signed where
+it is below 0:
 
-| Range of the alias | Array element storage |
-|--------------------|-----------------------|
-| `0 to 1` | 1 bit |
-| `0 to 3` | 2 bits |
-| `0 to 15` | 4 bits |
-| `0 to u8.max` | 1 byte |
-| `0 to u16.max` | 2 bytes |
-| `0 to u32.max` | 4 bytes |
-| anything wider, or a negative lower bound | 8 bytes |
+| Bytes | Lower bound 0 or more: upper bound at most | Lower bound below 0: both bounds within |
+|-------|--------------------------------------------|-----------------------------------------|
+| 1 | `u8.max` | `i8.min to i8.max` |
+| 2 | `u16.max` | `i16.min to i16.max` |
+| 4 | `u32.max` | `i32.min to i32.max` |
+| 8 | `u64.max` | `i64.min to i64.max` |
 
-`bool` array elements take one bit, and `bits(n)` packs like the unsigned range of the same width. Struct
-fields and local variables use 8 bytes. `sizeof(T)` reports a type's size in bytes (see
-[Expressions](#sizeof-and-countof)).
+- Nothing is taken off a range to make it fit: `int(1000 to 1001)` takes 2 bytes, and so does `int(-1 to 255)`.
+- `bool` takes one byte, 0 for `false` and 1 for `true`.
+- `bits(n)` takes the bytes of its `n` bits, at least one: `bits(4)` takes 1 and `bits(16)` takes 2.
+- An enum takes 1 byte where it has at most 256 cases and 2 where it has up to 65536. The count of its cases decides,
+  never their raw values.
+- A float takes 8 bytes, whatever its range.
+- `ExitCode`, whose range depends on the target, takes 1 byte on Linux, macOS and WASI and 4 on Windows.
+
+A record's fields lie in the order of their declaration, each at the next multiple of its alignment, and the record
+ends at a multiple of its own. A number's alignment is its bytes, and a record's or a tuple's is the greatest among its
+parts. A union that takes twice the bytes of its payload, to say which case it is (see [Representation](#representation)),
+has the payload's alignment: one of `int(0 to u32.max)` takes 8 bytes at a multiple of 4. One that holds its number in
+a box, as that of a lower bound under -2147483647 or over 2147483647, takes the 8 bytes of an address. The elements of a tuple and
+the payloads of a union's case lie the same way. The bytes left between are padding, which no program reads. An array's
+elements lie one after another, each taking its value's bytes, padding included.
+
+The bytes change nothing about arithmetic. It is computed at 64 bits, and a range check or an arithmetic error goes by
+the bounds of the alias, not by its bytes: two values of `int(0 to 40000)` add up to 80000, which is checked against
+40000 where it is stored as that alias again, although 2 bytes hold up to 65535.
+
+[`sizeof(T)`](#sizeof-and-countof) reports the bytes of a type.
 
 A record whose every field is a scalar or such a record is held in place, in an array's element as anywhere else
 (see [Records of Words](#records-of-words)).
@@ -1802,10 +1819,10 @@ end 'main'
 ```
 
 ```stdout
-7 9 16
+7 9 8
 ```
 
-- `sizeof` is eight bytes for each field, whatever its range.
+- `sizeof` is 8: each field takes 4 bytes.
 - A field's range is checked where the value arrives, as for any record.
 - In all else it is a record: it has one owner and moves, `clone()` copies it, and `==` calls the type's own
   `equals`.
@@ -2135,8 +2152,8 @@ end 'main'
   (`Box with FullRangeFloat`). The element of an `Array` or a `FixedArray` is the exception, because it is stored
   inline in a buffer: `Array with FullRangeFloat` and `FixedArray with 2 FullRangeFloat` compile, and there a bare `float` is
   **E2061**.
-- A container element at an interface type (`Array with Named`, `Box with Named`) is **E2015**: an element
-  slot is one machine word, and a value at an interface type is two (the value and its witness table).
+- A container element at an interface type (`Array with Named`, `Box with Named`) is **E2015**: a value at an
+  interface type is two machine words (the value and its witness table), which no element holds.
   It is reported once, where the instance is written, however many uses the typealias that names it has.
   An interface base's arguments bind its associated types instead; one bound to an interface is
   **E2015** only where a requirement takes that associated type as a parameter.
@@ -2739,8 +2756,8 @@ end 'main'
 A tuple is a record with one owner, like a `type`. Assigning a tuple moves it, and so does a cast between tuple
 types, which builds a new one only when an element converts (see [Tuple Casts](#tuple-casts)); a tuple holding
 managed values (strings, records) releases them when its owner drops it. A tuple whose every element is a
-word with nothing to drop (an integer, a float, a `bool`, an enum) is held in place, whatever its length, and
-allocates nothing: every holder that keeps the value copies the words. A function called by its name returns such a tuple
+value with nothing to drop (an integer, a float, a `bool`, an enum) is held in place, whatever its length, and
+allocates nothing: every holder that keeps the value copies it. A function called by its name returns such a tuple
 of up to four integers, `bool`s or enums in registers. A longer one, one with a float, and one that comes back through a
 function value or an interface are written to an area in the caller's frame, whether or not the function throws. A tuple
 with any other element is a heap record, which returning one allocates where the call is not inlined. The result of an
@@ -3477,10 +3494,13 @@ of a union adds methods under the rules of an [enum's extension](#enum-methods).
 
 ### Representation
 
-A union with no payload is a bare tag. A union of two cases, one that carries a value and one that carries
-nothing, is that value alone where the value's type has a bit pattern that no value of it has (a record, an
-array, a `String`, an integer with room below its range, an enum or a `bool`, among others): the pattern stands
-for the empty case, as in `NextTask` above. Otherwise, a union of at most seven cases, each with no payload
+A union with no payload is its case's number, held as an enum is. A union of two cases, one that carries a value and
+one that carries nothing, holds the value itself, with no box, where the value is a record, an array, a `String`, an
+enum, a `bool` or an integer whose lower bound is from -2147483647 to 2147483647 and whose upper bound is at most
+`i64.max`, among others. An integer of any other range is in a box, such as one of `int(i32.min to i32.max)`, of
+`int(2147483648 to u32.max)` or of `int(0 to u64.max)`. A pattern that no value of the
+type has stands for the empty case, as in `NextTask` above; where the value's bytes have no such pattern (a range that
+fills them, such as `int(0 to u8.max)`), the union takes twice as many to say which case it is. Otherwise, a union of at most seven cases, each with no payload
 or exactly one heap value (a record, an array, a map, a function value, an interface value, a frozen value, a
 service handle or a promise), is one machine word: the payload's address with the case's key in its low three
 bits, or the key alone for a case with no payload. Making such a case allocates nothing beyond the payload,
@@ -4826,10 +4846,24 @@ iterated (see [For Loop](#for-loop)).
 
 Both take a **type** and produce a compile-time `Count`.
 
-- `sizeof(T)` is the size of a value of type `T` in bytes: `sizeof(int)` and `sizeof(float)` are `8`,
-  `sizeof(bool)` is `1`, and a record type is the size of its fields. Inside a generic body,
-  `sizeof` of any of its type parameters is the size of that parameter's argument: in
+- `sizeof(T)` is the bytes that a value of type `T` takes by its declaration, the same on every target:
+  - an integer alias, `bits(n)`, `bool`, a float or an enum: its bytes as [Storage](#storage) gives them.
+    `sizeof(int)` and `sizeof(float)` are `8`, `sizeof(bool)` is `1`, and `sizeof(ExitCode)` is `4`.
+  - a record or a tuple: its parts laid out as [Storage](#storage) says, padding counted. A field that is a record or
+    a tuple counts by its own parts, whatever holds it, but for one that leads back to the record around it, which is
+    a reference and counts `8`. A record with no fields is `8`.
+  - a union, by the value it is held as (see [Representation](#representation)). With no payload, it takes what an
+    enum of as many cases takes. Held as the value of its one payload, an integer, an enum or a `bool`, it takes that
+    value's bytes where they have a pattern to spare, and twice as many where the type fills them: beside a case
+    without a payload, a payload of `int(0 to 254)` makes a union of `1` byte and one of `int(0 to u8.max)` a union of
+    `2`. Any other union is `8`, one with a payload of `int(i32.min to 0)` too, whose lower bound puts it in a box, where
+    one of `int(-2147483647 to 0)` makes a union of `4`.
+  - anything else, such as a `String`, an array or a function value, is `8`, whatever it takes in memory (an array
+    element that is a `String` takes 16).
+- Inside a generic body, `sizeof` of any of its type parameters is the size of that parameter's argument: in
   `type Holder uses T, U`, `sizeof(T)` and `sizeof(U)` each answer for their own argument.
+- `sizeof` is not the size of any encoded form of a value. For data that leaves the program, such as a file's or a
+  protocol's, write the sizes that the format states.
 - `countof(T)` is the number of elements a **fixed-size** container type holds: `countof(FixedArray with 3 Int)`
   is `3`. Inside such a container's own body, `countof(Self)` is the count of the instance a method is
   called on: the number its type states, or the record's length for a
@@ -10345,8 +10379,8 @@ A record that goes to C, lent or moved with `consumes`, may also hold a `String`
 pointer to the text, good for the call.
 
 **C's layout.** In C the record has C's natural layout: the fields in the order of their declaration, each at the next
-multiple of its own alignment, and a size that is a multiple of the largest. The program's own record is not laid out
-that way, and the call converts. A union, a bit field or a packed layout has no Maxon declaration: use a fixed array of
+multiple of its own alignment, and a size that is a multiple of the largest. The program's own record need not be laid
+out that way (a `CFloat` is held as a double), and the call converts. A union, a bit field or a packed layout has no Maxon declaration: use a fixed array of
 bytes, or C of your own.
 
 A record is lent or `mutates` by its address. `consumes` passes it to C by value, and a function may return one by

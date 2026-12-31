@@ -8,10 +8,10 @@ category: memory
 
 ## Documentation
 
-An `Array with` a ranged-integer typealias whose range lies within `0 to 255` stores each element in one byte: no
-element is narrower than a byte. A range that reaches past 255 takes a word, and so does a `bool`. The record's
-`elementSize` is that stride, a positive number, and `int(0 to 3)`, `int(0 to 15)`, `int(0 to 16)`, `int(0 to 255)`
-and a range that starts above 0 are all one byte per element.
+An `Array with` a ranged-integer typealias whose range lies within `0 to 255` stores each element in one byte, and so
+does an `Array with bool`: no element is narrower than a byte. A wider range takes the first of 2, 4 and 8 bytes that
+holds it. The record's `elementSize` is that stride, a positive number, and `int(0 to 3)`, `int(0 to 15)`,
+`int(0 to 16)`, `int(0 to 255)` and a range that starts above 0 are all one byte per element.
 
 The stride is transparent to the `get`/`set`/iterate API: the cases below read it through `arr.managed.elementSize()`
 and round-trip values across the growth of the array. `.managed` is reachable only from a source file under `stdlib/`
@@ -163,7 +163,7 @@ end 'main'
 
 <!-- test: dynamic-bool-takes-one-byte -->
 <!-- tier: stdlib -->
-A `bool` array is stored one word to an element.
+A `bool` array is stored one byte to an element.
 ```maxon
 typealias BoolArray = Array with bool
 
@@ -172,9 +172,9 @@ function main() returns ExitCode
 	a.push(true)
 	a.push(false)
 	a.push(true)
-	if a.managed.elementSize() != 8 'strideIsOneWord'
+	if a.managed.elementSize() != 1 'strideIsOneByte'
 		return 99
-	end 'strideIsOneWord'
+	end 'strideIsOneByte'
 	return 5
 end 'main'
 ```

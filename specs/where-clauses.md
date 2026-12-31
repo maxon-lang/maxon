@@ -4266,7 +4266,7 @@ end 'main'
 0
 ```
 ```stdout
-9 10
+2 3
 ```
 
 <!-- test: where-clauses.a-static-reading-a-witness-called-in-a-closure-passed-to-map -->
@@ -4414,7 +4414,7 @@ end 'main'
 0
 ```
 ```stdout
-1961
+1954
 ```
 
 <!-- test: where-clauses.a-closure-written-for-a-descriptor-it-never-reads-leaves-its-static-a-non-carrier -->

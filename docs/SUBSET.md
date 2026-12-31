@@ -1077,21 +1077,11 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   every `return` lies in `self` gives nothing that a method lending to be read lends (`E3926`). It publishes with the module's facts the positions of each method that lends to be read, whatever they
   are, and of none that lends to be changed (`ast.CallFacts.lentFrom`), so a body that starts or stops lending so has the
   modules that call it checked and lowered again.
-- **A place of a byte-sized type that a call lends by address is one byte wide** (`ir.lentInByte`): of a type that an array
-  packs into a byte (a byte range, an enum of at most 256 cases; `holding` for an element answers `heldPacked`), wherever
-  the place lies. A packed element is lent as the address of its byte, `rt.bytes.elem` as a word's is `rt.array.elem`: the
-  same entry with the same check, which the expansion makes the same bounds test and the same address, base plus index
-  with no scale (`elemaddr ... shl 0`, `byteElementShift`). A read of the place is `loadbyteat`, and a callee that takes it
-  by address is given a slot that holds the byte, stored back with `storebyteat` when the call returns, as an element of a
-  byte array passed `mutates` is. An `async` call returns before its callee runs, so its coroutine is given the byte's
-  address and makes the call in a start body (see "Coroutines: async and await"), which holds the
-  slot in the coroutine's own frame and stores the byte back when the callee returns or throws; a coroutine cancelled before
-  it starts never runs it. A place of such a type that lies in a word, a field that a method lends, is read and
-  written one byte wide as well, which is sound: every target is little-endian, so the word's lowest-addressed byte is its
-  low byte; the value is from 0 to 255, so that byte is all of it and the upper bytes are 0; and no byte access writes the
-  upper bytes, so they stay 0. The interpreter gives each byte address a cell of the byte array that names the byte by its
-  index, so a change of the array's structure makes it stale as an element's address is. A place of any other type is its
-  word, lowered as before.
+- **A place that a call lends by address is as wide as its type**: 1, 2, 4 or 8 bytes for a number, a `bool` or an enum. A
+  field or an element is lent as its own address, wherever it lies, and the callee reads and writes those bytes alone: no
+  neighbour is touched, and nothing is copied back over one. A local that a register holds is written first to a slot of its
+  width, which stands for it for as long as it is lent and is read back where the call returns or throws. Every target is
+  little-endian, and a failed checked assignment through such a place leaves the value that was there.
 - **A `let` bound to a borrowed result borrows it** (`check.bindsLent`): `let t = s.trim()` or `let e = entryOf(table)`
   binds the place, or the view (see "Text"), with no copy, and owns nothing, so nothing drops at its end. It is read as a
   `let` parameter is: moving it anywhere is `E3900`, whose fix is `.clone()`. Until
@@ -2552,11 +2542,12 @@ table's keys and reads the side table by each. `side` and `extend` are methods o
 their own, `V` and the table's element, which a call infers from its arguments (`maxon-bin/ast/builtins_functions.tsv`, `generic=` on a method
 row).
 
-A union with cases `root` and `node(key K)` takes one word (see "The IR", `ast.UnionForm`). The key's range leaves
--1 free for `root`, and `node(k)` is `k` itself. The same representation works for an integer payload with room below
-its range. It allocates nothing, a record of such fields and words is held in place, and a `match` tests the case by
-comparing the word with -1 (the fold turns `(cmp.eq (cmp.eq x y) 0)` into `cmp.ne x y`). Taking it out of a lent field
-copies it with `.clone()`, a word.
+A union with cases `root` and `node(key K)` takes the bytes of `K` where they have a pattern that no key has, which stands
+for `root`, and `node(k)` is `k` itself (see "The IR", `ast.UnionForm`). The same representation works for an integer payload
+whose lower bound is from -2147483647 to 2147483647 and whose upper bound is at most `i64.max`, so that a compare holds the number below its
+range as an immediate; an integer of any other range is in a box. It allocates nothing, a record of such fields and other scalars is held in place, and a `match`
+tests the case by one compare with that pattern (the fold turns `(cmp.eq (cmp.eq x y) 0)` into `cmp.ne x y`). Taking it out of
+a lent field copies it with `.clone()`, a scalar.
 
 ### Extensions
 
@@ -2943,15 +2934,14 @@ an alias (`FixedArray with Element`) included. Inside an `extension FixedArray`,
 `Self` takes the count first, before its parameters, as a hidden argument (a static that reads none takes none). A call through a sized
 alias (`Vec3.blank()`) passes the alias's count, one through `Self` (or the container's own name) passes the receiver's count from a
 method and its own from a static, a closure carries the count of the function it is written in, and a call through a runtime-sized
-alias, or through `FixedArray` from a function with no count to forward, is the old compiler's `E2015`. `sizeof` is the bytes of a value as this compiler lays it out: 1 for a `bool`, a word (8)
-for an integer, a float, an enum, a slot key and a function, a word to each field for a record or a tuple (the words of its box, which
-a record has whether the compiled code holds it in a box or in place, `ast.heldInPlace`), and a word for
-any other value, which a place holds as the address of its box. Of a concrete type it is an integer constant; of a type that a
-generic's parameters build it is a `Count` that each instance computes from its arguments.
+alias, or through `FixedArray` from a function with no count to forward, is the old compiler's `E2015`. `sizeof` is the bytes that a value takes by its declaration,
+the same on every target (LANGUAGE_REFERENCE.md, "`sizeof` and `countof`"): a number, a `bool` or an enum the bytes of its type,
+a record or a tuple its parts at their natural alignment, a union the value it is held as, and 8 for any other value. Of a
+concrete type it is an integer constant; of a type that a generic's parameters build it is a `Count` that each instance computes
+from its arguments.
 
-An array of an integer type whose range fits in a `Byte`, or of an enum of at most 256 cases, holds one byte to an element,
-natively and under the
-interpreter, and any other array a word; the program cannot tell, except by how much memory it takes.
+An array holds each element in the bytes of its type, natively and under the interpreter ("Storage" in LANGUAGE_REFERENCE.md);
+the program cannot tell, except by how much memory it takes.
 
 **Array and map literals.** `[a, b, c]` is an `Array` and `[k: v, l: w]` the standard library's `Map`, written on one line with at least one element:
 `[]` is `E2015`, as in maxon (its element type cannot be inferred). A literal is what the explicit code
@@ -3151,8 +3141,8 @@ taken out; a library slot array's (`__SlotArray`) makes no test, as the slot tab
   it may move the elements' storage, which is why a place `get` lends does not outlive a change of the map (`E3186`). A
   slot whose generation would pass the most a key holds is retired, never reused. A slot key of one slot map used on
   another slot map of the same element type is not a soundness issue: the lookup fails or finds that slot map's element at
-  the same slot. A slot key of another element type is refused (`E3005`). A SlotMap of byte-sized elements (a byte range,
-  an enum of at most 256 cases) lends each element's byte (see "Ownership"). A linked structure, whose nodes keep their places while others are linked and unlinked around
+  the same slot. A slot key of another element type is refused (`E3005`). A SlotMap of numbers, `bool`s or enums lends each
+  element's own bytes (see "Ownership"). A linked structure, whose nodes keep their places while others are linked and unlinked around
   them (a linked list, a tree, a graph, a cache in order of use), is a `SlotMap` of nodes that name each other by key, as
   `tests/run/lru-cache.maxon` builds one: a `List` is a sequence, with no key or handle of its own.
 - **The List is the library's** (`stdlib/collections/list/List.maxon`, this compiler's own), with the old compiler's value API: `List with T` is a
@@ -3169,7 +3159,7 @@ taken out; a library slot array's (`__SlotArray`) makes no test, as the slot tab
   moving elements, so it holds an element of any type. `List from [a, b]` adopts the literal's array as its ring, and
   `for x in list` walks it front to back through the iteration protocol (`ListIterator with T`, a cursor over the ring), each
   element lent, the list held while the body runs (`E3186`). A place `get` lends does not outlive a change of the list. A
-  List of byte-sized elements lends each element's byte, as a SlotMap of them does (see "Ownership").
+  List of numbers, `bool`s or enums lends each element's own bytes, as a SlotMap of them does (see "Ownership").
 - **Slots are the library's** (`stdlib/collections/slots/Slots.maxon`, this compiler's own): `Slots with T` is a fixed number of
   slots, each holding one `T` or none, at indexes that never move, over a slot array, so it holds a value of any type with
   no `Copyable` bound; whether a slot is filled is a flag of its own, never read off the value, which may be 0. `create(count)` makes `count` empty slots and `count()` says how many there are;

@@ -3937,8 +3937,7 @@ error E3215: specs/sendable-bounds/a-sendable-bound-refuses-a-record-too-wide-to
 ```
 
 <!-- test: a-sendable-bound-accepts-an-immutable-record-too-wide-to-pack-in-a-word -->
-`immutable Triple` is shared read-only, so the bound holds. A `Triple` is a three-slot heap record, as its size
-shows.
+`immutable Triple` is shared read-only, so the bound holds. A `Triple` is three 4-byte fields, as its size shows.
 
 ```maxon
 typealias Half = int(0 to u32.max)
@@ -3973,7 +3972,7 @@ end 'main'
 0
 ```
 ```stdout
-1 2 3 24
+1 2 3 12
 ```
 
 <!-- test: a-sendable-bound-refuses-a-unique-record-packed-in-a-word -->

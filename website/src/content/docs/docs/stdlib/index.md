@@ -283,7 +283,7 @@ Trigonometry, logarithms and powers are in [Math](/docs/stdlib/runtime/#math).
 
 | Builtin | Description |
 |---------|-------------|
-| `sizeof(TypeName)` | Storage size of a type in bytes, as a constant `Count`: `int` and `float` are 8, `bool` and `Byte` are 1. |
+| `sizeof(TypeName)` | Bytes that a value of the type takes by its declaration, the same on every target, as a constant `Count`: `int` and `float` are 8, `bool` and `Byte` are 1 ([rules](/docs/language/expressions/#sizeof-and-countof)). |
 | `countof(TypeName)` | How many elements a fixed-size container type holds, as a `Count`, such as `FixedArray with 3 Coord`. A type with no fixed element count, a runtime-sized `FixedArray with Coord` among them, is refused (E2015); ask the value for `count()`. |
 | `__file__`, `__line__` | Legal only as a parameter's default value; each expands at the **call site**. |
 

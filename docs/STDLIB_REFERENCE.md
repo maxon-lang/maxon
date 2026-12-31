@@ -277,7 +277,7 @@ Trigonometry, logarithms and powers are in [Math](#math).
 
 | Builtin | Description |
 |---------|-------------|
-| `sizeof(TypeName)` | Storage size of a type in bytes, as a constant `Count`: `int` and `float` are 8, `bool` and `Byte` are 1. |
+| `sizeof(TypeName)` | Bytes that a value of the type takes by its declaration, the same on every target, as a constant `Count`: `int` and `float` are 8, `bool` and `Byte` are 1 ([rules](LANGUAGE_REFERENCE.md#sizeof-and-countof)). |
 | `countof(TypeName)` | How many elements a fixed-size container type holds, as a `Count`, such as `FixedArray with 3 Coord`. A type with no fixed element count, a runtime-sized `FixedArray with Coord` among them, is refused (E2015); ask the value for `count()`. |
 | `__file__`, `__line__` | Legal only as a parameter's default value; each expands at the **call site**. |
 
@@ -937,7 +937,7 @@ Zero-initializing those elements is E3106.
 | Member | Returns | Description |
 |--------|---------|-------------|
 | `[a, b, c]` | `Array` | A literal; its element type is inferred from context or from the first element. |
-| `clone()` | `Array` | An independent copy. Each record, `String` or union element is cloned; an array of scalars shares its storage copy-on-write, which separates on the first write to either, unless the storage was created at a known size of at most 256 bytes, which is copied at once. An element that is a record holding a field at an interface type is copied through that field's conformer; an element held at an interface type itself is refused (an element slot is one machine word). A copy of an element that is or holds a promise is E3141. |
+| `clone()` | `Array` | An independent copy. Each record, `String` or union element is cloned; an array of scalars shares its storage copy-on-write, which separates on the first write to either, unless the storage was created at a known size of at most 256 bytes, which is copied at once. An element that is a record holding a field at an interface type is copied through that field's conformer; an element held at an interface type itself is refused (a value at an interface type is two machine words, which no element holds). A copy of an element that is or holds a promise is E3141. |
 | `Array.from(source Iterable)` | `Array` | Collect every element of an iterable, called through an alias (`ScoreArray.from(range)`). The iterable must bind `Element` to the alias's own element (E3127). |
 | `Array.ElementArray` | alias | `Array with Element`, the array of the same element; declared where `Element` is `Equatable`. A program's extension of `Array` may name it bare. |
 | `managed` | field | The array's raw storage, for `appendMemory` and library code. Library tier: reading it elsewhere is E3185. |

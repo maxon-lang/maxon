@@ -1,0 +1,172 @@
+// Each field of a constant record of mixed widths, and each element of constant arrays of tuples, numbers and unions, is the same read at a
+// place that the compiler knows and at an index that only the run does.
+//> 255 -32768 true 4294967295 right | -128 -2147483648 false | -1 3000000000 true | by -7 -9223372036854775808 a name go -5 -70000 true 2.25 -1
+//> 255 -32768 true 4294967295 right | -128 -2147483648 false | -1 3000000000 true | by -7 -9223372036854775808 a name go -5 -70000 true 2.25 -1
+//> 200 -2 false 2147483648 middle | -9 -70000 true | -3 4000000000 true | stay -1 bare rest -0.5 -128
+//> 200 -2 false 2147483648 middle | -9 -70000 true | -3 4000000000 true | stay -1 bare rest -0.5 -128
+//> -1 7 true -1 stay
+//> 127 -2147483648 false 32767 by -32768
+//> -128 2147483647 true -32768 by 32767
+//> 255 -32768 true 4294967295 right | -128 -2147483648 false | -1 3000000000 true | by -7 -9223372036854775808 a name go -5 -70000 true 2.25 -1
+//> 200 -2 false 2147483648 middle | -9 -70000 true | -3 4000000000 true | stay -1 bare rest -0.5 -128
+//> -1 7 true -1 stay
+//> 127 -2147483648 false 32767 by -32768
+//> -128 2147483647 true -32768 by 32767
+typealias ExitCode = int(0 to 125)
+
+typealias Tiny = int(0 to 255)
+
+typealias Small = int(-128 to 127)
+
+typealias Low = int(-32768 to 32767)
+
+typealias Wide = int(0 to u32.max)
+
+typealias Deep = int(-2147483648 to 2147483647)
+
+typealias Whole = int(i64.min to i64.max)
+
+typealias Real = float(f64.min to f64.max)
+
+enum Side
+	left
+	middle
+	right
+end 'Side'
+
+union Step
+	by(n Low)
+	stay
+end 'Step'
+
+union Move
+	go(from Small, to Deep, fast bool)
+	turn(side Side)
+	rest
+end 'Move'
+
+union Label
+	named(text String)
+	bare
+end 'Label'
+
+type Spot
+	export var least as Small
+	export var deep as Deep
+	export var on as bool
+	static let EDGES = Self{least: -128, deep: -2147483648, on: false}
+	static let MIDDLE = Self{least: -9, deep: -70000, on: true}
+
+	static function of(least Small, deep Deep, on bool) returns Self
+		return Self{least: least, deep: deep, on: on}
+	end 'of'
+end 'Spot'
+
+type Mixed
+	static let EDGES = Self{tiny: 255, low: -32768, on: true, wide: 4294967295, side: Side.right, spot: Spot.EDGES, pair: (-1, 3000000000, true), step: Step.by(-7), whole: i64.min, label: Label.named("a name"), move: Move.go(-5, to: -70000, fast: true), real: 2.25, past: -1}
+	export var tiny as Tiny
+	export var low as Low
+	export var on as bool
+	export var wide as Wide
+	export var side as Side
+	export var spot as Spot
+	export var pair as (Small, Wide, bool)
+	export var step as Step
+	export var whole as Whole
+	export var label as Label
+	export var move as Move
+	export var real as Real
+	export var past as Small
+
+	static function of(tiny Tiny, low Low, on bool, wide Wide, side Side) returns Self
+		return Self{tiny: tiny, low: low, on: on, wide: wide, side: side, spot: Spot.MIDDLE, pair: (-3, 4000000000, true), step: Step.stay, whole: -1, label: Label.bare, move: Move.rest, real: -0.5, past: -128}
+	end 'of'
+end 'Mixed'
+
+typealias Mixeds = Array with Mixed
+
+typealias Triple = (Small, Deep, bool)
+
+typealias Pairs = Array with Triple
+
+typealias Lows = Array with Low
+
+typealias Steps = Array with Step
+
+let first = Mixed.EDGES
+
+let second = Mixed.of(200, low: -2, on: false, wide: 2147483648, side: Side.middle)
+
+let all = [Mixed.EDGES, Mixed.of(200, low: -2, on: false, wide: 2147483648, side: Side.middle)] as Mixeds
+
+let pairs = [(-1, 7, true), (127, -2147483648, false), (-128, 2147483647, true)] as Pairs
+
+let lows = [-1, 32767, -32768] as Lows
+
+let steps = [Step.stay, Step.by(-32768), Step.by(32767)] as Steps
+
+function stepText(step Step) returns String
+	return match step 'step'
+		by(n) gives "by {n}"
+		stay gives "stay"
+	end 'step'
+end 'stepText'
+
+function moveText(move Move) returns String
+	return match move 'move'
+		go(from, to, fast) gives "go {from} {to} {fast}"
+		turn(side) gives "turn {side}"
+		rest gives "rest"
+	end 'move'
+end 'moveText'
+
+function labelText(label Label) returns String
+	return match label 'label'
+		named(text) gives text.clone()
+		bare gives "bare"
+	end 'label'
+end 'labelText'
+
+// shown reads each field of the element at i, which only the run knows.
+function shown(i Count) returns String
+	let m = try all.get(i) otherwise panic("no record")
+	return "{m.tiny} {m.low} {m.on} {m.wide} {m.side} | {m.spot.least} {m.spot.deep} {m.spot.on} | {m.pair.0} {m.pair.1} {m.pair.2} | {stepText(m.step)} {m.whole} {labelText(m.label)} {moveText(m.move)} {m.real} {m.past}"
+end 'shown'
+
+function element(i Count) returns String
+	let p = try pairs.get(i) otherwise panic("no tuple")
+	let step = try steps.get(i) otherwise panic("no union")
+	return "{p.0} {p.1} {p.2} {try lows.get(i) otherwise panic("no number")} {stepText(step)}"
+end 'element'
+
+function main() returns ExitCode
+	let m0 = try all.get(0) otherwise panic("no record")
+	let m1 = try all.get(1) otherwise panic("no record")
+	let p0 = try pairs.get(0) otherwise panic("no tuple")
+	let l0 = try lows.get(0) otherwise panic("no number")
+	let s0 = try steps.get(0) otherwise panic("no union")
+	let p1 = try pairs.get(1) otherwise panic("no tuple")
+	let l1 = try lows.get(1) otherwise panic("no number")
+	let s1 = try steps.get(1) otherwise panic("no union")
+	let p2 = try pairs.get(2) otherwise panic("no tuple")
+	let l2 = try lows.get(2) otherwise panic("no number")
+	let s2 = try steps.get(2) otherwise panic("no union")
+	print("{first.tiny} {first.low} {first.on} {first.wide} {first.side} | {first.spot.least} {first.spot.deep} {first.spot.on} | {first.pair.0} {first.pair.1} {first.pair.2} | {stepText(first.step)} {first.whole} {labelText(first.label)} {moveText(first.move)} {first.real} {first.past}\n")
+	print("{m0.tiny} {m0.low} {m0.on} {m0.wide} {m0.side} | {m0.spot.least} {m0.spot.deep} {m0.spot.on} | {m0.pair.0} {m0.pair.1} {m0.pair.2} | {stepText(m0.step)} {m0.whole} {labelText(m0.label)} {moveText(m0.move)} {m0.real} {m0.past}\n")
+	print("{second.tiny} {second.low} {second.on} {second.wide} {second.side} | {second.spot.least} {second.spot.deep} {second.spot.on} | {second.pair.0} {second.pair.1} {second.pair.2} | {stepText(second.step)} {second.whole} {labelText(second.label)} {moveText(second.move)} {second.real} {second.past}\n")
+	print("{m1.tiny} {m1.low} {m1.on} {m1.wide} {m1.side} | {m1.spot.least} {m1.spot.deep} {m1.spot.on} | {m1.pair.0} {m1.pair.1} {m1.pair.2} | {stepText(m1.step)} {m1.whole} {labelText(m1.label)} {moveText(m1.move)} {m1.real} {m1.past}\n")
+	print("{p0.0} {p0.1} {p0.2} {l0} {stepText(s0)}\n")
+	print("{p1.0} {p1.1} {p1.2} {l1} {stepText(s1)}\n")
+	print("{p2.0} {p2.1} {p2.2} {l2} {stepText(s2)}\n")
+	var i = 0 as Count
+	while i < all.count() 'records'
+		print("{shown(i)}\n")
+		i = i + 1
+	end 'records'
+	i = 0
+	while i < pairs.count() 'elements'
+		print("{element(i)}\n")
+		i = i + 1
+	end 'elements'
+	return 0
+end 'main'

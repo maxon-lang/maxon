@@ -680,6 +680,15 @@ test 'a closure that captures and is leaked is reported beside named functions t
 	expectReport(out, name: "a leaked closure", start: "sanitizer: leak at the end of the program: 1 box", sections: ["\n1 function value of "] as StringArray)
 end 'a closure that captures and is leaked is reported beside named functions that are not'
 
+// mixedSource is a record of a byte, a number of 4 bytes, one of 2 and a flag, and its made gives one that no fold of main sees.
+let mixedSource = "\ntypealias Tiny = int(0 to 255)\n\ntypealias Wide = int(0 to u32.max)\n\ntypealias Low = int(-32768 to 32767)\n\ntype Mixed\n\texport var tiny as Tiny\n\texport var wide as Wide\n\texport var low as Low\n\texport var isSet as bool\n\n\tstatic function made(isSet bool) returns Self\n\t\treturn Self\{tiny: 7, wide: 4000000000, low: -30000, isSet: isSet\}\n\tend 'made'\nend 'Mixed'\n"
+
+test 'a closure that is leaked is reported with the record of mixed widths that it captured'
+	let body = "\tlet mixed = Mixed.made(CommandLine.args().count() > 0)\n\tlet held = function(mutates _ Host) returns CInt gives 1 if mixed.isSet and mixed.wide == 4000000000 and mixed.low == -30000 else 0\n\t__Raw.storeWord(boxOf(held, record: record), offset: closureCountOffset, value: 2)\n"
+	let out = probeRun("leaked-record", source: "{boxedBody(body)}{mixedSource}", sanitizes: true, options: "")
+	expectReport(out, name: "a leaked record", start: "sanitizer: leak at the end of the program: 2 boxes", sections: ["\n1 function value of ", "\n1 Mixed of "] as StringArray)
+end 'a closure that is leaked is reported with the record of mixed widths that it captured'
+
 test 'a function value on the heap that is dropped once more than it is owned is a double free'
 	let body = "\tlet base = 2 as CInt\n\tlet held = function(mutates _ Host) returns CInt gives base\n\tlet box = boxOf(held, record: record)\n\t_ = __Raw.callCode1(__Raw.loadWord(record, offset: foreignCallbackTypeDropOffset), arg1: box)\n"
 	let out = probeRun("dropped-twice", source: boxedBody(body), sanitizes: true, options: "")

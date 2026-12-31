@@ -56,7 +56,7 @@ function swap(t (Integer, Integer)) returns (Integer, Integer)
 end 'swap'
 ```
 
-A tuple whose every element is a word with nothing to drop, an integer or a `bool`, is held in place: a function that returns one writes it into an area of its caller's frame, and the tuple built to hand one to a function that takes a tuple is such an area, so none of these allocates. A tuple with an element that owns heap, such as a `String`, is a heap record at a site that needs one, and is freed with its elements.
+A tuple whose every element is a value with nothing to drop, an integer or a `bool`, is held in place: a function that returns one writes it into an area of its caller's frame, and the tuple built to hand one to a function that takes a tuple is such an area, so none of these allocates. A tuple with an element that owns heap, such as a `String`, is a heap record at a site that needs one, and is freed with its elements.
 
 ### Ownership
 
@@ -471,7 +471,7 @@ end 'main'
 ```
 
 <!-- test: a-bool-half-pair-is-returned-without-an-allocation -->
-A `bool` is a word like any other: a pair of a bool and a word is held in place in the caller's frame, so the call allocates nothing. Both `return` shapes of `classify` build the pair in the area the caller gave it, and `main`'s only uses of the pair are the two half reads. `classify` calls `churn`, which is too large to be spliced, so the call stands between the two readings.
+A `bool` is a value with nothing to drop like any other: a pair of a bool and a word is held in place in the caller's frame, so the call allocates nothing. Both `return` shapes of `classify` build the pair in the area the caller gave it, and `main`'s only uses of the pair are the two half reads. `classify` calls `churn`, which is too large to be spliced, so the call stands between the two readings.
 ```maxon
 typealias Word = bits(64)
 

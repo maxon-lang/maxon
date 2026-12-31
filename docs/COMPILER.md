@@ -5214,8 +5214,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   its entry says (`byRef`). An entry behind the store of the word (`DebugEntry.returned`) has the register that the word came back in named from the
   return on, up to that store, where a step out of the function stops. Where a call by address runs a stub (`ast.addressStub`), the stub names the words itself (`ir.nameStubWords`), and holds the
   word of each place that it was passed the address of, whatever the place is. A place that a call changes through a copy in a slot
-  (`ir.WriteBack`: a `bool` field, an element of a packed array, a union's numeric payload) is a held word from before the call
-  until the copy is stored back (`ir.holdCopied`): what the function called has where the slot's word comes back in a register or a stub has
+  (`ir.WriteBack`: a union's numeric payload, and in the layout of whole words a `bool` field and an element of a packed array) is a held
+  word from before the call until the copy is stored back (`ir.holdCopied`): what the function called has where the slot's word comes back in a register or a stub has
   it, and otherwise optimized out, as the number of its `lent` record says (`mxdbgGivenCopy`, `mxdbgCopiedWord`). Where the slot has the payload
   of a union whose word holds it beside its case (`ast.CaseImage`), the held word is the payload's own bytes inside the union, and the case is
   read from memory; for a variable, which may be in no memory, the entries of the call say that the word is its payload
@@ -6942,7 +6942,7 @@ as many words as the call's places need, made only for such a set. `table.withAr
 and `table.copiedArgs` copies a set into another owner, which is how inlining and the interpreter's coroutines move one.
 
 Records, and unions held in a box (but a case without a payload, an immortal box of the data, see "The layout table" below),
-are heap boxes of 8-byte words (a union's first word is its case index), allocated by the running
+are heap boxes whose parts lie where the layout owner places them (a union's first word is its case index), allocated by the running
 thread's heap (`runtime::alloc`, see "Native freeing") and freed by it (`runtime::free`) where their owner dies (see "Drops"); a box is
 zeroed when it is allocated. A String is two words (see "The IR"): a literal's bytes live in the executable's read-only data
 and are never freed, and any other string's bytes are a buffer on the heap. An enum value is its case index. A constant
@@ -6952,9 +6952,9 @@ data: PE's `.rdata`, a read-only ELF `PT_LOAD` between the code's and the data's
 lays out each piece of a unit's data (`DataSection.readOnly`) in one or the other, so a write through a literal faults.
 
 **How a value is held** is decided in `maxon-bin/ast/holding.maxon`, below the checker, with
-what an async call gives the coroutine that it starts, each argument and the way it is held (`ast.coroutineParts`): a value's form (a word of nothing to drop, a managed word whose 0 is the empty place, or a String's two
+what an async call gives the coroutine that it starts, each argument and the way it is held (`ast.coroutineParts`): a value's form (a scalar with nothing to drop, a managed word whose 0 is the empty place, or a String's two
 words; `ast.valueForm`, `ast.unionForm` and `ast.heldInPlace`), its
-niche (a bit pattern no value has: a managed word's 0, a ranged integer's word below its least value, an enum's past its
+niche (a bit pattern no value has: a managed word's 0, a ranged integer's pattern below its least value, an enum's past its
 last case, a bool's past true, a String's String niche), and the way each holder keeps it (`ast.holdingKind`), on which lowering, the
 drop and copy routines, the datums, a map's groups, the register kinds and the debug info all match.
 
@@ -6965,14 +6965,15 @@ size and each offset is the layout owner's.
 
 **The layout owner** (`ast.storageLayout`, `maxon-bin/ast/storage.maxon`) answers for one value: a concrete type, the way its
 holder keeps it (`ast.HoldingKind`, which `ast.holdingKind` decides), a target and a purpose
-(`ast.LayoutPurpose`). `language` is what `sizeof` gives, `current` what the emitted code keeps, `proposed` the narrow layout, where
-a scalar takes the least of 1, 2, 4 and 8 bytes that hold its values and an address the target's, `numeric` that one with an address of
-8 bytes on every target, and `proposedLanguage` the measure of `proposed`, the same on every target: a union held as a value measures that
+(`ast.LayoutPurpose`). `numeric` is what the emitted code keeps: a scalar takes the least of 1, 2, 4 and 8 bytes that hold its values and
+an address 8 bytes on every target. `proposed` is that one with an address of the target's bytes, and `proposedLanguage`, which `sizeof`
+gives, the measure of both, the same on every target: a union held as a value measures that
 value's bytes, an integer by its bounds over every system, and an address a word. The three narrow ones share one descriptor: a purpose
 changes the room of an address and the bounds of an integer, and nothing else. A union of a scalar and nothing whose scalar has no pattern to
 spare in its bytes, as a full byte has none, is the index of its case in one byte and then the scalar at its own alignment. One access moves
 both, at whatever byte they lie, and a register holds the little-endian word of their bytes (`ast.CaseImage`): lowering puts a payload into
-it and takes it out (`ir.carriedWord`, `carriedPayload`), and the empty case is the word of its index. No program sees the narrow ones. Lowering and
+it and takes it out (`ir.carriedWord`, `carriedPayload`), and the empty case is the word of its index. `current` is the layout of whole words, a word to each scalar and
+each address, and `language` its measure. Lowering and
 the back end ask for the emitted code by the project, which gives the target compiled for and the purpose (`Project.layoutPurpose`):
 the constant `ast.emittedPurpose`, which decides what `sizeof` measures too (`ast.valueSize`), or what a test sets in
 `ast.RuntimeSwitches.emittedLayout`. No command line sets it. As every switch
@@ -7015,8 +7016,7 @@ a field declared as a union over its parameters (`Maybe with T`) is held in a bo
 parallel loop lends its chunks, the record of a message's behaviour or of a `when`'s, and a coroutine's arguments, in its green thread or in an argument image
 (`ast.BodyBox`). `ast.bodyLayout` lays it out from its kind, which says where the first value lies, and the list of what it holds, a type and a way for
 each (`ast.HeldPart`): the offset, the bytes and the extension of each value, and the bytes of the box (`ast.BodyLayout`). In the emitted
-layout a capture and a value of an environment each have the room of the widest value (`closureCaptureBytes`), and what a message or a coroutine is given
-follows closely. A reference takes a word in every layout, so that a drop or a copy of what the box owns finds it by the way that its part is held.
+layout each value takes the bytes of its type, at the next multiple of them after the value before it. A reference takes a word in every layout, so that a drop or a copy of what the box owns finds it by the way that its part is held.
 Lowering computes the layout once, as it makes the body, and keeps it with the body (`IrFunction.received`, an `ast.GivenBox`, which code that is
 given no box has none of). The code that fills the box, the body's reads, the routine that drops it, the interpreter and the model machine
 all go by that one, and none of them counts. A thunk, which every start of a function shares, has no such body: `ast.coroutineParts` gives its list,
@@ -7031,11 +7031,11 @@ the member is held then, and holds the layout to it: a member that lies anywhere
 it, or a type that ends elsewhere than its last member, is a fault of the map, so where a map has none no two of its places meet. The instances that this makes go in a type slot of the caller's own (`ast.TypeSlot.scratch`). The
 interpreter checks the boxes of a run against it (see "The interpreter").
 
-A union is held as its form says (`ast.UnionForm`): where no case carries a payload, as its case index, a word like an enum's;
+A union is held as its form says (`ast.UnionForm`): where no case carries a payload, as its case index, in the bytes of an enum of as many cases;
 where one case carries one integer, enum or bool that has a niche and the only other case carries nothing,
 as that payload, with the niche standing for the other case (a `Count`'s
--1, an enum's case count, a bool's 2; an integer's niche is the word below its least value where an immediate reaches it, so
-the test of the case is one compare); where that one payload is a managed word whose 0 no value of it is (`ast.nicheOf`: a
+-1, an enum's case count, a bool's 2; an integer's niche is the pattern below its least value where an immediate reaches it, so
+the test of the case is one compare, and where the payload's own bytes have no spare pattern the union takes twice as many); where that one payload is a managed word whose 0 no value of it is (`ast.nicheOf`: a
 record, an array, an interface value, a closure, a frozen value, a cursor, a map's groups, a promise or a deferred reply,
 whose sender's dropped reply is a word that is no cell and not 0; not a union, whose own form may give its 0 a meaning, nor
 an unbound type parameter), as in `union Slot` of `held(thing Thing)` and
@@ -7110,8 +7110,8 @@ decision (its inlining, boxes to slots, frame areas) and the runtime's represent
 so every HeapStats entry halts an interpreted run with the reason `heapCounts` (the family `HeapCounts` of
 `maxon-bin/ir/runtime_entries.tsv`).
 
-A record with no destructor whose every field is a word of nothing to drop or a record held in place, and a tuple whose
-every element is a word of nothing to drop, is held in place (`ast.heldInPlace`, `maxon-bin/ir/inplace.maxon`), so a function
+A record with no destructor whose every field is a scalar with nothing to drop or a record held in place, and a tuple whose
+every element is such a scalar, is held in place (`ast.heldInPlace`, `maxon-bin/ir/inplace.maxon`), so a function
 that returns such a tuple, as ChaCha20's quarter round its four words, gives it to its caller with no box, in registers where
 it is a few numbers ("A returned tuple of numbers comes back in registers") and otherwise in the caller's area: a register holds the address of its bytes, a scalar of the IR that nothing drops, and every
 holder that keeps the value copies its parts (`ir.copyPlaced`, "Accesses and places"). A literal and a `.clone()` are a frame area of their own (`framearea`, the
@@ -7491,9 +7491,9 @@ runtime each implement the entries. The element is always visible in the call:
 
 **Native.** The array, the byte array and the OS entries have code: the entries are functions of `runtime/` (`arrays.maxon`,
 `bytes.maxon`, `os.maxon`, `subprocess.maxon`) that the program links like any other function. An array is a box of three
-words, the length, the capacity and the address of its elements, which are 8-byte words; `rt.array.insert` grows it by the growth policy
+words, the length, the capacity and the address of its elements, each of which takes the bytes of its type; `rt.array.insert` grows it by the growth policy
 (see "Text" in SUBSET.md) and shifts what follows, and frees the buffer it leaves (the elements moved to the new one, so only the buffer goes), and
-`rt.array.remove` hands the element it removes to the caller, who owns it. `rt.array.fill` appends a number of copies of a word that needs no copy of its own, and `rt.bytes.fill` of a byte, each making the room once and writing it in one pass, sixteen bytes to a store: an array of a scalar that `create(n)`, `resize`, `filled`, `growFilled` or an `Array`'s `refill` makes or grows, and the words of a buffer of groups (its units, by `rt.array.fillSized`, where they are no words), are that one call (a `FixedArray`'s `refill` grows nothing and writes each element where it lies, `ir.arrayPlaceMoving`), and so are the zeroed elements of an array of Strings (`rt.strs.fill`) or of records held in place (`rt.recs.fill`), whose zero is all zero bytes too (`ir.arrayFillZero`). A scalar held as a word in under a word's bytes, and a record held in place whose bytes are no whole words, are given room by the entries that take the element's bytes and write no byte beside it (`rt.array.insertSized`, `rt.array.fillSized`, `rt.recs.openSized`, `rt.recs.fillSized`), and are found, removed and reserved by `rt.recs.elem`, `rt.recs.close` and `rt.recs.reserve` (`ir.elementRoom`); no element is of either kind in the current layout. Only an element that has a copy of its own (a String, a record, anything managed) is filled one copy at a time. `rt.array.shrink` sets the length of an array or a byte array and keeps the buffer: `clear` and `truncate` of an element that needs no drop are that one call, and of an element that owns something they drop each element in place, last first, in one loop in the IR (`arrayShrinkTo`), and then call it. A byte array has the same three words, with a buffer
+`rt.array.remove` hands the element it removes to the caller, who owns it. `rt.array.fill` appends a number of copies of a word that needs no copy of its own, and `rt.bytes.fill` of a byte, each making the room once and writing it in one pass, sixteen bytes to a store: an array of a scalar that `create(n)`, `resize`, `filled`, `growFilled` or an `Array`'s `refill` makes or grows, and the words of a buffer of groups (its units, by `rt.array.fillSized`, where they are no words), are that one call (a `FixedArray`'s `refill` grows nothing and writes each element where it lies, `ir.arrayPlaceMoving`), and so are the zeroed elements of an array of Strings (`rt.strs.fill`) or of records held in place (`rt.recs.fill`), whose zero is all zero bytes too (`ir.arrayFillZero`). A scalar held as a word in under a word's bytes, and a record held in place whose bytes are no whole words, are given room by the entries that take the element's bytes and write no byte beside it (`rt.array.insertSized`, `rt.array.fillSized`, `rt.recs.openSized`, `rt.recs.fillSized`), and are found, removed and reserved by `rt.recs.elem`, `rt.recs.close` and `rt.recs.reserve` (`ir.elementRoom`). Only an element that has a copy of its own (a String, a record, anything managed) is filled one copy at a time. `rt.array.shrink` sets the length of an array or a byte array and keeps the buffer: `clear` and `truncate` of an element that needs no drop are that one call, and of an element that owns something they drop each element in place, last first, in one loop in the IR (`arrayShrinkTo`), and then call it. A byte array has the same three words, with a buffer
 of one byte to an element; its copy and drop routines copy and free the buffer whole.
 
 **Co-allocated buffers.** An array or a byte array made for a count it is told, `create(n)`, `create(n, zeroed: false)`,
@@ -7626,7 +7626,7 @@ are made (`ast.behaviourName`).
 
 The instruction allocates the behaviour's **record** (`backend.emitWhen`; layouts `behaviour*Offset` and `request*Offset`
 of `maxon-bin/backend/abi.tsv`): a link for the run queue, `run` (the address of the body's thunk) and a request slot
-`{service, next, owner}` that the runtime fills in, then the service's record and the captures, a word each, which move
+`{service, next, owner}` that the runtime fills in, then the service's record and the captures, each in the bytes of its type, which move
 into the record. It hands the record to `rt.service.acquire` (`runtime/mailbox.maxon`): the slot is
 exchanged into the service's `tail`, and the behaviour is runnable at once when the service was idle, or else
 when the release of the behaviour ahead of it finds it linked. There is no lock word: a service's mailbox is the chain of
@@ -7639,7 +7639,7 @@ services run in parallel.
 ### Function values in the IR
 
 A function value is one word, the address of a **closure**: a box of a count of the values that share it, the address of
-the code to call, the address of the routine that drops what it owns (0 for none), and then what it captured, two words each
+the code to call, the address of the routine that drops what it owns (0 for none), and then what it captured, each in the bytes of its type
 (`maxon-bin/backend/abi.tsv`'s `closure*` rows). A function named as a value is a closure too, with nothing captured and nothing
 to drop: one representation means a call through any value is the same indirect call. The box of a closure that captures
 something is on the heap, except that of one that is only lent, which lies in the frame of the function that makes it (below).
@@ -13763,7 +13763,7 @@ descriptor of its element's size and layout, and only a thin typed wrapper is pe
 
 **Layouts.** `runtime/layout_gen.maxon` holds, as named constants, the layouts that the compiler's code and the runtime
 share: the word, the string box (its length at 0, its bytes at 8), the array and byte array box (its length, its
-capacity and the address of its buffer, with a buffer of 8-byte words or of bytes), the first capacities and the empty
+capacity and the address of its buffer, with a buffer of elements in the bytes of their type), the first capacities and the empty
 box. A generator (`tools/gen/abi`, see "Generated code") writes it, and `maxon-bin/backend`'s, `maxon-bin/ir`'s and `maxon-bin/ast`'s
 layout constants, from one table, so the runtime and the backend cannot disagree. The array entries
 (`runtime/arrays.maxon`, `bytes.maxon`) are thin functions over one set of routines that take the size of an element

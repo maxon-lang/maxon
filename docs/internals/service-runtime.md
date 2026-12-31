@@ -79,8 +79,8 @@ A send lowers to two steps. First it takes a **place** in the mailbox, `rt.servi
 compare-exchange of the gate that fails with `SendError` once the service is closed, dropping the arguments, and that slows
 the sender when the service is behind; a task's cancelled coroutine, where it would park, fails with `SendError.cancelled`
 instead, and so does a parked one's at its cancel, which gives its place back. Then the `when` instruction allocates the behaviour's **record**: the run queue's link,
-`run` (the address of the thunk), a request slot `{service, next, owner}`, the service, then the captures, a word each, which
-move into it. A reply is a cell shaped like an awaited green thread that the behaviour finishes with what the handler gave,
+`run` (the address of the thunk), a request slot `{service, next, owner}`, the service, then the captures, each in the bytes of its type,
+which move into it. A reply is a cell shaped like an awaited green thread that the behaviour finishes with what the handler gave,
 so an await of a reply is an await of a coroutine.
 
 A spawn whose factory cannot throw runs it as the service's first behaviour, which stores the state; one whose factory throws

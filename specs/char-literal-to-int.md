@@ -1712,7 +1712,7 @@ error E3005: specs/char-literal-to-int/error.negmin2.maxon:37:2: Value 922337203
 ```
 
 <!-- test: error.nested -->
-A program of the review of constant fits, `review-char/k1/nested.maxon`, is refused: Value 11 is outside the range of 'Index' (int(0 to 3)).
+A program of the review of constant fits, `review-char/k1/nested.maxon`, is refused: Value 4 is outside the range of 'Index' (int(0 to 3)).
 ```maxon
 typealias Index = int(0 to 3)
 
@@ -1750,7 +1750,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/char-literal-to-int/error.nested.maxon:33:10: Value 11 is outside the range of 'Index' (int(0 to 3))
+error E3005: specs/char-literal-to-int/error.nested.maxon:33:10: Value 4 is outside the range of 'Index' (int(0 to 3))
 ```
 
 <!-- test: error.nested2 -->
@@ -1787,7 +1787,7 @@ function run(f MakeIndex) returns Index
 end 'run'
 
 function main() returns ExitCode
-	print("{idx((('a' + 1) * 2 - 190) / 2 + sizeof(Byt) - 1)}\n")
+	print("{idx((('a' + 1) * 2 - 190) / 2 + sizeof(Word) - 1)}\n")
 	return 0
 end 'main'
 ```

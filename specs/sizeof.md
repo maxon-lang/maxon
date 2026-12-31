@@ -8,7 +8,7 @@ category: intrinsic
 
 ## Documentation
 
-Returns the size of a type in bytes as a compile-time integer constant: 1 for a `bool`, a word (8) for an integer range, a float, an enum and a `String` (which a place holds as the address of its box), and a word to each field for a record. It is an integer constant fitted where it is used, so a parameter of another alias takes it with no cast.
+Returns the bytes that a value of a type takes by its declaration, the same on every target, as a compile-time integer constant: 1 for a `bool`; the 1, 2, 4 or 8 bytes that hold an integer alias's range or a `bits(n)`'s width, with `ExitCode` 4; 1 or 2 for an enum by its count of cases; 8 for a float; for a record or a tuple its parts at their natural alignment, in the order of their declaration, padding counted; for a union the value it is held as; and 8 for anything else, a `String` among them. It is an integer constant fitted where it is used, so a parameter of another alias takes it with no cast.
 
 ## Tests
 
@@ -261,7 +261,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-8
+1
 ```
 
 <!-- test: sizeof.arithmetic -->
@@ -300,7 +300,7 @@ end 'main'
 <!-- tier: stdlib -->
 ### A buffer field is one word
 
-A field that holds a buffer holds the address of it, as every field here is a word: a buffer and a `bool` make two.
+A field that holds a buffer holds the address of it, a word. The `bool` after it takes one byte, and the record is padded to the address's alignment: 16.
 ```maxon
 type Plain
 	var managed as __ManagedMemory with Byte
@@ -395,7 +395,7 @@ end 'main'
 0
 ```
 ```stdout
-8 8 1 8
+1 8 1 8
 1 8 2 16 2 16 true 1
 ```
 
@@ -458,10 +458,10 @@ end 'main'
 Each parameter's block of the descriptor holds that parameter's own size.
 
 <!-- test: sizeof-of-each-parameter-of-a-two-parameter-generic -->
-Each parameter's block of the descriptor holds that parameter's own size. The two arguments differ in size (an integer
-range is a word, a `bool` is 1), so reading the wrong parameter's block gives the wrong number.
+Each parameter's block of the descriptor holds that parameter's own size. The two arguments differ in size (a range of
+0 to 65535 takes two bytes, a `bool` one), so reading the wrong parameter's block gives the wrong number.
 ```maxon
-typealias Small = int(0 to 255)
+typealias Small = int(0 to 65535)
 
 type Holder uses T, U
 	var tag as T
@@ -497,7 +497,7 @@ end 'main'
 0
 ```
 ```stdout
-8 1 8001 8 1
+2 1 2001 2 1
 ```
 
 ### `sizeof` of a two-parameter generic's parameter reached through forwarded descriptors
@@ -507,7 +507,7 @@ A sibling call forwards the whole descriptor, and a nested instance over a run o
 <!-- test: sizeof-of-a-two-parameter-generic-through-forwarded-descriptors -->
 A sibling call forwards the whole descriptor, and a nested instance over a run of the caller's parameters forwards the block the run begins at.
 ```maxon
-typealias Small = int(0 to 255)
+typealias Small = int(0 to 65535)
 
 type Probe uses A, B
 	var a as A
@@ -556,14 +556,14 @@ end 'main'
 0
 ```
 ```stdout
-1 8001
+1 2001
 ```
 
 ### `sizeof` of a two-parameter generic's parameter through a permuted instance, a closure and a static
 
 <!-- test: sizeof-of-a-two-parameter-generic-through-a-permutation-a-closure-and-a-static -->
 ```maxon
-typealias Small = int(0 to 255)
+typealias Small = int(0 to 65535)
 
 type Probe uses A, B
 	var a as A
@@ -613,7 +613,7 @@ end 'main'
 0
 ```
 ```stdout
-1008 1 2
+1002 1 2
 ```
 
 ### `sizeof` read by a call chained on a method's result
@@ -666,7 +666,7 @@ end 'main'
 0
 ```
 ```stdout
-8 1
+2 1
 ```
 
 <!-- test: sizeof-read-through-a-methods-result -->
@@ -810,7 +810,7 @@ end 'main'
 0
 ```
 ```stdout
-8 1
+2 1
 ```
 
 <!-- test: sizeof.error.a-static-of-a-generic-type-is-not-a-function-value-from-main -->
@@ -839,4 +839,671 @@ end 'main'
 ```
 ```maxoncstderr
 error E2078: specs/sizeof/sizeof.error.a-static-of-a-generic-type-is-not-a-function-value-from-main.maxon:19:19: 'SmallBox.width' is a method, and a method is not a function value: wrap the call in a closure, such as 'function(...) gives SmallBox.width(...)'
+```
+
+<!-- test: sizeof-of-each-integer-alias-and-bit-pattern -->
+An integer alias takes the first of 1, 2, 4 and 8 bytes that holds both its bounds, with no sign where the lower bound is 0 or more, and a `bits(n)` the bytes of its width.
+```maxon
+typealias Byte8 = int(0 to 255)
+
+typealias Signed8 = int(-128 to 127)
+
+typealias Half = int(0 to 65535)
+
+typealias SignedHalf = int(-32768 to 32767)
+
+typealias Word32 = int(0 to u32.max)
+
+typealias Signed32 = int(i32.min to i32.max)
+
+typealias Unsigned = int(0 to u64.max)
+
+typealias Wide = int(i64.min to i64.max)
+
+typealias Past8 = int(0 to 256)
+
+typealias Under0 = int(-129 to 0)
+
+typealias Past16 = int(0 to 65536)
+
+typealias Both = int(-1 to 255)
+
+typealias Narrow = int(1000 to 1001)
+
+typealias Past32 = int(0 to 4294967296)
+
+typealias Bits1 = bits(1)
+
+typealias Bits2 = bits(2)
+
+typealias Bits4 = bits(4)
+
+typealias Bits8 = bits(8)
+
+typealias Bits16 = bits(16)
+
+typealias Bits32 = bits(32)
+
+typealias Bits64 = bits(64)
+
+function main() returns ExitCode
+	print("{sizeof(Byte8)} {sizeof(Signed8)} {sizeof(Half)} {sizeof(SignedHalf)} {sizeof(Word32)} {sizeof(Signed32)} {sizeof(Unsigned)} {sizeof(Wide)}\n")
+	print("{sizeof(Past8)} {sizeof(Under0)} {sizeof(Past16)} {sizeof(Both)} {sizeof(Narrow)} {sizeof(Past32)}\n")
+	print("{sizeof(Bits1)} {sizeof(Bits2)} {sizeof(Bits4)} {sizeof(Bits8)} {sizeof(Bits16)} {sizeof(Bits32)} {sizeof(Bits64)}\n")
+	print("{sizeof(bool)} {sizeof(ExitCode)} {sizeof(float)} {sizeof(int)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+1 1 2 2 4 4 8 8
+2 2 4 2 2 8
+1 1 1 1 2 4 8
+1 4 8 8
+```
+
+<!-- test: sizeof-of-records-and-tuples-counts-their-padding -->
+A record or a tuple is its parts in the order they are declared, each at a multiple of its alignment, padded to the largest one. A record held in another counts by its own parts, a String or an array is 8, and a record with no fields is 8.
+```maxon
+typealias Byte8 = int(0 to 255)
+
+typealias Signed8 = int(-128 to 127)
+
+typealias Half = int(0 to 65535)
+
+typealias SignedHalf = int(-32768 to 32767)
+
+typealias Word32 = int(0 to u32.max)
+
+typealias Signed32 = int(i32.min to i32.max)
+
+typealias Unsigned = int(0 to u64.max)
+
+typealias Wide = int(i64.min to i64.max)
+
+typealias Halves = Array with Half
+
+typealias Two = (Byte8, Word32)
+
+typealias Three = (Byte8, Byte8, bool)
+
+type Padded
+	export var a as Byte8
+	export var b as Word32
+	export var c as Byte8
+end 'Padded'
+
+type Close
+	export var a as Byte8
+	export var b as Half
+	export var c as Byte8
+end 'Close'
+
+type Flags
+	export var a as bool
+	export var b as bool
+	export var c as bool
+end 'Flags'
+
+type Inner
+	export var a as Byte8
+	export var b as Byte8
+end 'Inner'
+
+type Outer
+	export var inner as Inner
+	export var tail as Half
+end 'Outer'
+
+type Empty
+end 'Empty'
+
+type Named
+	export var a as Byte8
+	export var name as String
+end 'Named'
+
+type Listed
+	export var items as Halves
+	export var count as Half
+end 'Listed'
+
+function main() returns ExitCode
+	print("{sizeof(Padded)} {sizeof(Close)} {sizeof(Flags)} {sizeof(Outer)} {sizeof(Empty)} {sizeof(Named)} {sizeof(Listed)}\n")
+	print("{sizeof(Two)} {sizeof(Three)} {sizeof(String)} {sizeof(Halves)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+12 6 3 4 8 16 16
+8 3 8 8
+```
+
+<!-- test: sizeof-of-a-record-in-another-counts-its-parts-whatever-they-hold -->
+A record in a record or in a tuple counts by its own parts where it holds a String, an array, a function or a union in a box too, each of which is 8, and at any depth. A record that leads back to itself does so through a union, an array or a function, which is 8.
+```maxon
+typealias Byte8 = int(0 to 255)
+
+typealias Word32 = int(0 to u32.max)
+
+typealias Bytes = Array with Byte8
+
+typealias Action = function(Byte8) returns Byte8
+
+union Either
+	left(value Byte8)
+	right(value Word32)
+	neither
+end 'Either'
+
+type Texted
+	export var a as Word32
+	export var text as String
+	export var b as Word32
+end 'Texted'
+
+type Listed
+	export var a as Byte8
+	export var items as Bytes
+	export var b as Byte8
+end 'Listed'
+
+type Called
+	export var a as Byte8
+	export var action as Action
+	export var b as Byte8
+end 'Called'
+
+type Chosen
+	export var a as Byte8
+	export var either as Either
+	export var b as Byte8
+end 'Chosen'
+
+type AroundText
+	export var inner as Texted
+	export var tail as Byte8
+end 'AroundText'
+
+type AroundList
+	export var head as Byte8
+	export var inner as Listed
+end 'AroundList'
+
+type AroundCall
+	export var inner as Called
+end 'AroundCall'
+
+type AroundChoice
+	export var inner as Chosen
+	export var tail as Byte8
+end 'AroundChoice'
+
+type Deep
+	export var head as Byte8
+	export var inner as AroundText
+	export var tail as Byte8
+end 'Deep'
+
+typealias Tagged = (Byte8, String)
+
+type AroundTuple
+	export var inner as Tagged
+	export var tail as Byte8
+end 'AroundTuple'
+
+typealias Digit = int(0 to 7)
+
+type Digits
+	export var value as Digit
+end 'Digits'
+
+typealias Signed = int(-160 to 250)
+
+typealias Sample = int(-1 to 32767)
+
+typealias DigitBetween = (Signed, Digits, Sample)
+
+typealias TextFirst = (Texted, Byte8)
+
+typealias ListLast = (Byte8, AroundList)
+
+union Link
+	some(node Node)
+	none
+end 'Link'
+
+type Node
+	export var value as Byte8
+	export var next as Link
+end 'Node'
+
+type AroundNode
+	export var head as Byte8
+	export var node as Node
+	export var tail as Byte8
+end 'AroundNode'
+
+typealias Branches = Array with Branch
+
+type Tree
+	export var branches as Branches
+	export var value as Byte8
+end 'Tree'
+
+type Branch
+	export var tree as Tree
+	export var value as Byte8
+end 'Branch'
+
+type AroundBranch
+	export var head as Byte8
+	export var branch as Branch
+end 'AroundBranch'
+
+function main() returns ExitCode
+	print("{sizeof(Texted)} {sizeof(Listed)} {sizeof(Called)} {sizeof(Chosen)}\n")
+	print("{sizeof(AroundText)} {sizeof(AroundList)} {sizeof(AroundCall)} {sizeof(AroundChoice)} {sizeof(Deep)}\n")
+	print("{sizeof(Tagged)} {sizeof(AroundTuple)} {sizeof(TextFirst)} {sizeof(ListLast)} {sizeof(DigitBetween)}\n")
+	print("{sizeof(Node)} {sizeof(AroundNode)} {sizeof(Tree)} {sizeof(Branch)} {sizeof(AroundBranch)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+24 24 24 24
+32 32 24 32 48
+16 24 32 40 6
+16 32 16 24 32
+```
+
+<!-- test: sizeof-of-a-generic-at-a-record-that-holds-a-string -->
+`sizeof` of an instance counts an argument that is a record by its parts, in a field of the parameter's type and in one that is an instance over the parameter, and it is the same in a file-scope `let`, in a constant of the instance and in the generic body.
+```maxon
+typealias Byte8 = int(0 to 255)
+
+typealias Word32 = int(0 to u32.max)
+
+type Texted
+	export var a as Word32
+	export var text as String
+	export var b as Word32
+end 'Texted'
+
+type Cell uses T
+	static let BYTES = sizeof(T)
+	static let OWN = sizeof(Cell with T)
+	export var value as T
+	export var mark as Byte8
+
+	static function sizes() returns (Count, Count)
+		return (sizeof(T), sizeof(Self))
+	end 'sizes'
+end 'Cell'
+
+type Wrap uses T
+	static let OWN = sizeof(Wrap with T)
+	export var cell as Cell with T
+	export var mark as Byte8
+
+	static function sizes() returns (Count, Count)
+		return (sizeof(Cell with T), sizeof(Self))
+	end 'sizes'
+end 'Wrap'
+
+typealias TextCell = Cell with Texted
+
+typealias ByteCell = Cell with Byte8
+
+typealias TextWrap = Wrap with Texted
+
+typealias ByteWrap = Wrap with Byte8
+
+let cellBytes = sizeof(TextCell)
+
+let wrapBytes = sizeof(TextWrap)
+
+function main() returns ExitCode
+	print("{sizeof(TextCell)} {sizeof(ByteCell)} {sizeof(TextWrap)} {sizeof(ByteWrap)}\n")
+	print("{cellBytes} {wrapBytes} {TextCell.BYTES} {TextCell.OWN} {TextWrap.OWN} {ByteCell.OWN} {ByteWrap.OWN}\n")
+	let text = TextCell.sizes()
+	let textWrap = TextWrap.sizes()
+	let byteWrap = ByteWrap.sizes()
+	print("{text.0} {text.1} {textWrap.0} {textWrap.1} {byteWrap.0} {byteWrap.1}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+32 2 40 3
+32 40 24 32 40 2 3
+24 32 32 40 2 3
+```
+
+<!-- test: sizeof-of-an-enum-and-of-each-form-of-a-union -->
+An enum takes what its count of cases needs, whatever its raw values. A union held as its one payload takes the payload's bytes where they have a pattern to spare and twice as many where they have none; any other union with a payload is 8. One of twice its payload's bytes lies at a multiple of the payload's.
+```maxon
+typealias Byte8 = int(0 to 255)
+
+typealias Signed8 = int(-128 to 127)
+
+typealias Half = int(0 to 65535)
+
+typealias SignedHalf = int(-32768 to 32767)
+
+typealias Word32 = int(0 to u32.max)
+
+typealias Signed32 = int(i32.min to i32.max)
+
+typealias Unsigned = int(0 to u64.max)
+
+typealias Wide = int(i64.min to i64.max)
+
+typealias Spared = int(0 to 254)
+
+enum Colour
+	red
+	green
+	blue
+end 'Colour'
+
+enum Code
+	low = 1
+	high = 100000
+end 'Code'
+
+type Point
+	export var x as Byte8
+	export var y as Byte8
+end 'Point'
+
+union Blank
+	first
+	second
+end 'Blank'
+
+union SparedByte
+	some(value Spared)
+	none
+end 'SparedByte'
+
+union FullByte
+	some(value Byte8)
+	none
+end 'FullByte'
+
+union FullSigned
+	some(value Signed8)
+	none
+end 'FullSigned'
+
+union FullHalf
+	some(value Half)
+	none
+end 'FullHalf'
+
+union FullWord
+	some(value Word32)
+	none
+end 'FullWord'
+
+union Truth
+	some(value bool)
+	none
+end 'Truth'
+
+typealias Late = int(1000 to 65535)
+
+type BesideWord
+	export var word as FullWord
+	export var late as Late
+end 'BesideWord'
+
+union Painted
+	some(value Colour)
+	none
+end 'Painted'
+
+union Placed
+	some(value Point)
+	none
+end 'Placed'
+
+union Either
+	left(value Byte8)
+	right(value Byte8)
+end 'Either'
+
+union Said
+	some(value String)
+	none
+end 'Said'
+
+function main() returns ExitCode
+	print("{sizeof(Colour)} {sizeof(Code)} {sizeof(Blank)}\n")
+	print("{sizeof(SparedByte)} {sizeof(FullByte)} {sizeof(FullSigned)} {sizeof(FullHalf)} {sizeof(FullWord)}\n")
+	print("{sizeof(Truth)} {sizeof(Painted)} {sizeof(Placed)} {sizeof(Either)} {sizeof(Said)} {sizeof(BesideWord)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+1 1 1
+1 2 2 4 8
+1 1 8 8 8 12
+```
+
+<!-- test: sizeof-of-a-union-of-an-integer-at-each-border-of-what-it-holds-itself -->
+A union of an integer and an empty case holds the integer itself where its lower bound is from -2147483647 to 2147483647 and its upper bound at most `i64.max`, in the integer's bytes or in twice as many; one of any other range is a box, whose address is 8 bytes at a multiple of 8. The second number of each is a record of such a union and a `bool`.
+```maxon
+typealias FromLeast = int(i32.min to i32.max)
+
+typealias AboveLeast = int(-2147483647 to i32.max)
+
+typealias LeastToZero = int(i32.min to 0)
+
+typealias AboveToZero = int(-2147483647 to 0)
+
+typealias Unsigned32 = int(0 to u32.max)
+
+typealias LastStart = int(2147483647 to u32.max)
+
+typealias PastStart = int(2147483648 to u32.max)
+
+typealias AllSigned = int(0 to i64.max)
+
+typealias PastSigned = int(0 to u64.max)
+
+union MaybeFromLeast
+	some(value FromLeast)
+	none
+end 'MaybeFromLeast'
+
+type BesideFromLeast
+	export var held as MaybeFromLeast
+	export var on as bool
+end 'BesideFromLeast'
+
+union MaybeAboveLeast
+	some(value AboveLeast)
+	none
+end 'MaybeAboveLeast'
+
+type BesideAboveLeast
+	export var held as MaybeAboveLeast
+	export var on as bool
+end 'BesideAboveLeast'
+
+union MaybeLeastToZero
+	some(value LeastToZero)
+	none
+end 'MaybeLeastToZero'
+
+type BesideLeastToZero
+	export var held as MaybeLeastToZero
+	export var on as bool
+end 'BesideLeastToZero'
+
+union MaybeAboveToZero
+	some(value AboveToZero)
+	none
+end 'MaybeAboveToZero'
+
+type BesideAboveToZero
+	export var held as MaybeAboveToZero
+	export var on as bool
+end 'BesideAboveToZero'
+
+union MaybeUnsigned32
+	some(value Unsigned32)
+	none
+end 'MaybeUnsigned32'
+
+type BesideUnsigned32
+	export var held as MaybeUnsigned32
+	export var on as bool
+end 'BesideUnsigned32'
+
+union MaybeLastStart
+	some(value LastStart)
+	none
+end 'MaybeLastStart'
+
+type BesideLastStart
+	export var held as MaybeLastStart
+	export var on as bool
+end 'BesideLastStart'
+
+union MaybePastStart
+	some(value PastStart)
+	none
+end 'MaybePastStart'
+
+type BesidePastStart
+	export var held as MaybePastStart
+	export var on as bool
+end 'BesidePastStart'
+
+union MaybeAllSigned
+	some(value AllSigned)
+	none
+end 'MaybeAllSigned'
+
+type BesideAllSigned
+	export var held as MaybeAllSigned
+	export var on as bool
+end 'BesideAllSigned'
+
+union MaybePastSigned
+	some(value PastSigned)
+	none
+end 'MaybePastSigned'
+
+type BesidePastSigned
+	export var held as MaybePastSigned
+	export var on as bool
+end 'BesidePastSigned'
+
+function main() returns ExitCode
+	print("{sizeof(MaybeFromLeast)} {sizeof(BesideFromLeast)} {sizeof(MaybeAboveLeast)} {sizeof(BesideAboveLeast)} {sizeof(MaybeLeastToZero)} {sizeof(BesideLeastToZero)}\n")
+	print("{sizeof(MaybeAboveToZero)} {sizeof(BesideAboveToZero)} {sizeof(MaybeUnsigned32)} {sizeof(BesideUnsigned32)} {sizeof(MaybeLastStart)} {sizeof(BesideLastStart)}\n")
+	print("{sizeof(MaybePastStart)} {sizeof(BesidePastStart)} {sizeof(MaybeAllSigned)} {sizeof(BesideAllSigned)} {sizeof(MaybePastSigned)} {sizeof(BesidePastSigned)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+8 16 4 8 8 16
+4 8 8 12 4 8
+8 16 8 16 8 16
+```
+
+<!-- test: sizeof-of-a-generic-argument-and-of-a-constant -->
+`sizeof` of an instance lays out its arguments, `sizeof` of a type parameter is that of its argument, and a file-scope `let` takes it as any constant. `ExitCode` is 4 on every target, however many bytes a target stores it in.
+```maxon
+typealias Byte8 = int(0 to 255)
+
+typealias Signed8 = int(-128 to 127)
+
+typealias Half = int(0 to 65535)
+
+typealias SignedHalf = int(-32768 to 32767)
+
+typealias Word32 = int(0 to u32.max)
+
+typealias Signed32 = int(i32.min to i32.max)
+
+typealias Unsigned = int(0 to u64.max)
+
+typealias Wide = int(i64.min to i64.max)
+
+type Slot uses T
+	export var value as T
+	export var on as bool
+
+	static function held() returns Count
+		return sizeof(T)
+	end 'held'
+end 'Slot'
+
+type Pairing uses T, U
+	export var first as T
+	export var second as U
+
+	static function parts() returns (Count, Count)
+		return (sizeof(T), sizeof(U))
+	end 'parts'
+end 'Pairing'
+
+union Maybe uses T
+	some(value T)
+	none
+end 'Maybe'
+
+typealias MaybeByte = Maybe with Byte8
+
+typealias ByteSlot = Slot with Byte8
+
+typealias WordSlot = Slot with Word32
+
+typealias HalfSlot = Slot with Half
+
+typealias Mixed = Pairing with (Byte8, Word32)
+
+typealias ExitSlot = Slot with ExitCode
+
+let slotBytes = sizeof(WordSlot)
+
+let exitBytes = sizeof(ExitCode)
+
+function main() returns ExitCode
+	print("{sizeof(ByteSlot)} {sizeof(WordSlot)} {sizeof(HalfSlot)} {sizeof(Mixed)} {sizeof(MaybeByte)}\n")
+	let parts = Mixed.parts()
+	print("{ByteSlot.held()} {WordSlot.held()} {HalfSlot.held()} {parts.0} {parts.1}\n")
+	print("{slotBytes} {slotBytes * 3}\n")
+	print("{sizeof(ExitSlot)} {ExitSlot.held()} {exitBytes}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+2 8 4 8 2
+1 4 2 1 4
+8 24
+8 4 4
 ```

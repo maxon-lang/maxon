@@ -11,7 +11,7 @@ category: memory
 
 A `type` whose every field is a word that has nothing to drop (a ranged integer, a `bits(n)` alias, a `bool`) and which declares no destructor is held in place wherever a function holds it. A literal, a `.clone()`, a local, a parameter, a result, an element of an array, a field of a record and a captured variable allocate nothing: an array keeps the words of its elements in its own buffer, and a call passes them as it passes numbers. A program that counts its allocations with `HeapStats.allocationsLive()` reads the same count before and after building, passing, cloning and pushing such records.
 
-Each field takes a word of its own, whatever its range: `sizeof` of a record is eight bytes for each field, so a record of two `int(0 to u32.max)` fields is 16 and a `bits(64)` field alone is 8. An array of such a record has the same size per element.
+Each field takes the bytes of its type at the next multiple of them, in the order of the declaration, and the record is padded to its widest: `sizeof` of a record of two `int(0 to u32.max)` fields is 8 and of a `bits(64)` field alone is 8. An array of such a record has the same size per element.
 
 A field's range is checked where the value arrives, as for every record: a literal past the range is refused (`E3005`), as is a value of another type, and a computed value that may not fit is refused (`E3057`). A field's alias is resolved as the file declaring the `type` sees the name.
 
@@ -62,7 +62,7 @@ end 'main'
 ```
 
 <!-- test: inline-records.mixed-widths-round-trip -->
-Five fields of five different widths read back as written, and the record is five words, so the exit code is 40. The wide fields carry every bit set, so a read that masked short would print the wrong number.
+Five fields of five different ranges read back as written, and the record is four single bytes and two at offset 4, so the exit code is 6. The wide fields carry every bit set, so a read that masked short would print the wrong number.
 ```maxon
 typealias Quad = int(0 to 3)
 
@@ -93,7 +93,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-40
+6
 ```
 ```stdout
 true 3 15 255 65535
@@ -101,7 +101,7 @@ false 0 0 0 0
 ```
 
 <!-- test: inline-records.bits-alias-field -->
-Four `bits(n)` fields read back as written, and the record is four words, so the exit code is 32. The two wide fields carry every bit set, so a read that sign-extended or masked short would print the wrong number.
+Four `bits(n)` fields read back as written. They lie at 0, 1, 4 and 8, and the record is padded to the 4 of its widest, so the exit code is 12. The two wide fields carry every bit set, so a read that sign-extended or masked short would print the wrong number.
 ```maxon
 typealias Nib4 = bits(4)
 
@@ -127,7 +127,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-32
+12
 ```
 ```stdout
 15 9 4294967295 65535
@@ -135,7 +135,7 @@ end 'main'
 
 <!-- test: inline-records.array-of-word-records-pushes-allocate-nothing -->
 <!-- tier: stdlib -->
-A record of two word fields is held in an array's buffer in place, two words to an element, so 500 pushes into a reserved array allocate nothing and the stride is 16 bytes; boxing every element would exit 3.
+A record of two `Half` fields is held in an array's buffer in place, four bytes to a field, so 500 pushes into a reserved array allocate nothing and the stride is 8 bytes; boxing every element would exit 3.
 ```maxon
 typealias Half = int(0 to u32.max)
 
@@ -158,7 +158,7 @@ function main() returns ExitCode
 		arr.push(Pair.create(i, hi: i))
 	end 'push'
 	let after = HeapStats.allocationsLive()
-	if arr.managed.elementSize() != 16 'stride'
+	if arr.managed.elementSize() != 8 'stride'
 		return 2
 	end 'stride'
 	if after != before 'alloc'
@@ -458,7 +458,7 @@ end 'main'
 ```
 
 <!-- test: inline-records.a-var-field-stays-a-heap-record -->
-Control: a record of two `Half` fields is two words, so `sizeof` is 16 whether the fields are `var` or `let`.
+Control: a record of two `Half` fields is two 4-byte numbers, so `sizeof` is 8 whether the fields are `var` or `let`.
 ```maxon
 typealias Half = int(0 to u32.max)
 
@@ -472,11 +472,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-16
+8
 ```
 
 <!-- test: inline-records.a-signed-field-stays-a-heap-record -->
-Control: a record of two signed fields is two words, 16, like any other record of two fields.
+Control: a record of two signed fields over the whole of 64 bits is two words, 16.
 ```maxon
 typealias Signed = int(i64.min to i64.max)
 
@@ -498,7 +498,7 @@ end 'main'
 ```
 
 <!-- test: inline-records.sixty-five-bits-stays-a-heap-record -->
-Control: a whole-word field beside a single flag is a word for each, so `sizeof` is 16.
+Control: a whole-word field beside a single flag is 9 bytes, padded to the word's alignment, so `sizeof` is 16.
 ```maxon
 typealias Word = bits(64)
 
@@ -557,7 +557,7 @@ end 'main'
 ```
 
 <!-- test: inline-records.a-nonzero-lower-bound-stays-a-heap-record -->
-Control: a range that starts at 1 takes a word like any other, so two such fields are 16.
+Control: a range that starts at 1 takes the bytes of its bounds like any other, one here, so two such fields are 2.
 ```maxon
 typealias Tri = int(1 to 3)
 
@@ -575,7 +575,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-16
+2
 ```
 
 <!-- test: inline-records.field-range-check-at-the-door -->
@@ -648,7 +648,7 @@ error E3057: <fragment>:9:20: the result of '+' may be above the maximum of Nib,
 ```
 
 <!-- test: inline-records.as-a-field-of-a-heap-record -->
-Control: a record of two words held by another record is one slot of it, so the outer record's size is two slots, 16.
+Control: a record held by another counts by its own fields, 8 bytes aligned to 4, and the word after it lies at 8, so the outer record's size is 16.
 ```maxon
 typealias Half = int(0 to u32.max)
 
@@ -834,7 +834,7 @@ end 'main'
 ```
 
 <!-- test: inline-records.a-contested-alias-is-read-in-the-declaring-file -->
-A field's range is read through the alias the declaring file means. `wide/wide.maxon` declares `Wide` as the whole signed span and never names `Packed`; `packed/packed.maxon`, in another directory, declares its own `Wide` and the type built on it, so `Packed` is two fields of `int(0 to u32.max)`. Both declarations are unmarked, so each file sees one `Wide`, and `main` names each through its module. `Packed` is two words, so its size is 16.
+A field's range is read through the alias the declaring file means. `wide/wide.maxon` declares `Wide` as the whole signed span and never names `Packed`; `packed/packed.maxon`, in another directory, declares its own `Wide` and the type built on it, so `Packed` is two fields of `int(0 to u32.max)`. Both declarations are unmarked, so each file sees one `Wide`, and `main` names each through its module. `Packed` is two 4-byte numbers, so its size is 8.
 ```maxon
 // --- file: wide/wide.maxon
 typealias Wide = int(i64.min to i64.max)
@@ -885,7 +885,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-16
+8
 ```
 
 <!-- test: inline-records.a-factory-handed-another-inline-record-for-a-field -->

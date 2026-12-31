@@ -1,0 +1,123 @@
+// Records, tuples, unions and frozen values of mixed widths that a service made are read by the service it sent them to and by main after their
+// maker has ended, beside values of the same types that are made later.
+// schedules: 4
+// unsupported-targets: wasm32-wasi
+//> the maker answered 200 -30000 4000000000 [-7 true] name
+//> the maker has ended
+//> kept 201 -29999 4000000001 [-6 false] name; pair 2 4000000002 true; 203 -29997 4000000003 [-4 false] name;
+//> frozen 204 -29996 4000000004 [-3 true] name
+//> kept 205 -29995 4000000005 [-2 false] name; pair 6 4000000006 true; 207 -29993 4000000007 [0 false] name;
+//> frozen 204 -29996 4000000004 [-3 true] name
+
+typealias Tiny = int(0 to 255)
+
+typealias Low = int(-32768 to 32767)
+
+typealias Wide = int(0 to u32.max)
+
+typealias Small = int(-128 to 127)
+
+typealias Step = int(0 to 9)
+
+type Inner
+	export var least as Small
+	export var isEven as bool
+
+	static function of(step Step) returns Self
+		return Self{least: step - 7, isEven: step mod 2 == 0}
+	end 'of'
+end 'Inner'
+
+type Mixed
+	export var tiny as Tiny
+	export var low as Low
+	export var wide as Wide
+	export var inner as Inner
+	export var name as String
+
+	static function of(step Step) returns Self
+		return Self{tiny: 200 + step, low: step - 30000, wide: 4000000000 + step, inner: Inner.of(step), name: "name"}
+	end 'of'
+
+	function shown() returns String
+		return "{tiny} {low} {wide} [{inner.least} {inner.isEven}] {name}"
+	end 'shown'
+end 'Mixed'
+
+union Parcel
+	empty
+	one(record Mixed)
+	pair(tiny Tiny, wide Wide, isEven bool)
+end 'Parcel'
+
+typealias Parcels = Array with Parcel
+
+function text(parcel Parcel) returns String
+	return match parcel 'parcel'
+		empty gives "empty"
+		one(record) gives record.shown()
+		pair(tiny, wide, isEven) gives "pair {tiny} {wide} {isEven}"
+	end 'parcel'
+end 'text'
+
+service Keeper has stopPolicy Drain
+	var parcels as Parcels
+	var last as frozen with Mixed
+
+	static function create() returns Self
+		return Self{parcels: Parcels.create(0), last: freeze(Mixed.of(9))}
+	end 'create'
+
+	export function keep(mutates self, consumes parcel Parcel)
+		self.parcels.push(parcel)
+	end 'keep'
+
+	export function share(mutates self, consumes record frozen with Mixed)
+		self.last = record
+	end 'share'
+
+	export function kept(mutates self) returns String
+		var shown = "kept"
+		for parcel in self.parcels.drain() 'parcels'
+			shown = "{shown} {text(parcel)};"
+		end 'parcels'
+		return "{shown}\nfrozen {self.last.shown()}"
+	end 'kept'
+end 'Keeper'
+
+service Maker has stopPolicy Drain
+	let to as Keeper.handle
+
+	static function create(consumes to Keeper.handle) returns Self
+		return Self{to: to}
+	end 'create'
+
+	export function make(step Step) returns Mixed
+		try self.to.keep(Parcel.one(Mixed.of(1))) otherwise panic("the keeper outlives the maker")
+		try self.to.keep(Parcel.pair(2, wide: 4000000002, isEven: true)) otherwise panic("the keeper outlives the maker")
+		try self.to.keep(Parcel.one(Mixed.of(3))) otherwise panic("the keeper outlives the maker")
+		try self.to.share(freeze(Mixed.of(4))) otherwise panic("the keeper outlives the maker")
+		return Mixed.of(step)
+	end 'make'
+end 'Maker'
+
+// answered starts a maker, takes a record from it and returns once the maker has ended.
+function answered(keeper Keeper.handle) returns Mixed
+	let maker = spawn Maker.create(keeper.clone())
+	let made = try await maker.make(0) otherwise panic("the maker runs")
+	maker.stop()
+	return made
+end 'answered'
+
+function main() returns ExitCode
+	let keeper = spawn Keeper.create()
+	let made = answered(keeper)
+	print("the maker answered {made.shown()}\nthe maker has ended\n")
+	print("{try await keeper.kept() otherwise "stopped"}\n")
+	try keeper.keep(Parcel.one(Mixed.of(5))) otherwise panic("the keeper runs")
+	try keeper.keep(Parcel.pair(6, wide: 4000000006, isEven: true)) otherwise panic("the keeper runs")
+	try keeper.keep(Parcel.one(Mixed.of(7))) otherwise panic("the keeper runs")
+	print("{try await keeper.kept() otherwise "stopped"}\n")
+	keeper.stop()
+	return 0
+end 'main'

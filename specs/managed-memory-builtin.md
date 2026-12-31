@@ -365,7 +365,7 @@ end 'main'
 <!-- test: create-takes-the-stride-that-element-size-gives -->
 <!-- tier: stdlib -->
 `elementSize()` is the bytes from one element to the next in the buffer, and `create(n, elementSize:)` takes that
-number for the same element: 8 for a `bool`, which is 1 by `sizeof`, a `String`'s two words, one byte for a `Byte`,
+number for the same element: one byte for a `bool` and for a `Byte`, a `String`'s two words,
 the words of both `Point`s for a `Segment`, which is held in place, and a word for a `Named`, which is held by its
 address.
 ```maxon
@@ -443,10 +443,105 @@ end 'main'
 0
 ```
 ```stdout
-bool 8
+bool 1
 String 16
 Byte 1
 Segment 48
 Named 8
 2 2 2 2 2
+```
+
+<!-- test: an-element-takes-the-bytes-that-hold-its-value -->
+<!-- tier: stdlib -->
+A buffer strides by the bytes of its element: a number by those of its range, a union by those of the value it is held as, a record held in place by its parts with their padding, and a String by 16.
+```maxon
+typealias Byte8 = int(0 to 255)
+
+typealias Signed8 = int(-128 to 127)
+
+typealias Half = int(0 to 65535)
+
+typealias SignedHalf = int(-32768 to 32767)
+
+typealias Word32 = int(0 to u32.max)
+
+typealias Signed32 = int(i32.min to i32.max)
+
+typealias Unsigned = int(0 to u64.max)
+
+typealias Wide = int(i64.min to i64.max)
+
+typealias Spared = int(0 to 254)
+
+typealias Signed8s = Array with Signed8
+
+typealias Bytes8 = Array with Byte8
+
+typealias Halves = Array with Half
+
+typealias SignedHalves = Array with SignedHalf
+
+typealias Words = Array with Word32
+
+typealias SignedWords = Array with Signed32
+
+typealias Unsigneds = Array with Unsigned
+
+typealias Wides = Array with Wide
+
+typealias Flags = Array with bool
+
+union SparedByte
+	some(value Spared)
+	none
+end 'SparedByte'
+
+union FullByte
+	some(value Byte8)
+	none
+end 'FullByte'
+
+union FullHalf
+	some(value Half)
+	none
+end 'FullHalf'
+
+type Padded
+	export var a as Byte8
+	export var b as Word32
+	export var c as Byte8
+end 'Padded'
+
+type Close
+	export var a as Byte8
+	export var b as Half
+	export var c as Byte8
+end 'Close'
+
+typealias SparedBytes = Array with SparedByte
+
+typealias FullBytes = Array with FullByte
+
+typealias FullHalves = Array with FullHalf
+
+typealias PaddedRecords = Array with Padded
+
+typealias CloseRecords = Array with Close
+
+typealias Texts = Array with String
+
+function main() returns ExitCode
+	print("{Bytes8.create(1).managed.elementSize()} {Signed8s.create(1).managed.elementSize()} {Halves.create(1).managed.elementSize()} {SignedHalves.create(1).managed.elementSize()} ")
+	print("{Words.create(1).managed.elementSize()} {SignedWords.create(1).managed.elementSize()} {Unsigneds.create(1).managed.elementSize()} {Wides.create(1).managed.elementSize()}\n")
+	print("{Flags.create(1).managed.elementSize()} {SparedBytes.create(0).managed.elementSize()} {FullBytes.create(0).managed.elementSize()} {FullHalves.create(0).managed.elementSize()} ")
+	print("{PaddedRecords.create(0).managed.elementSize()} {CloseRecords.create(0).managed.elementSize()} {Texts.create(0).managed.elementSize()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+1 1 2 2 4 4 8 8
+1 1 2 4 12 6 16
 ```

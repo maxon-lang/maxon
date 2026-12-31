@@ -11,9 +11,9 @@ category: stdlib
 
 ### Overview
 
-`FixedArray` is a generic fixed-size collection. An integer element type that fits a byte, and an enum of at
-most 256 cases, takes one byte per element; every other element, a `bool` among them, takes a word. The width is
-transparent to the `get`/`set`/iterate API.
+`FixedArray` is a generic fixed-size collection. An element takes the bytes of its type: 1, 2, 4 or 8 for a number by
+its range, 1 for a `bool`, and 1 or 2 for an enum by its count of cases. The width is transparent to the
+`get`/`set`/iterate API.
 
 ### Creating Fixed Arrays
 

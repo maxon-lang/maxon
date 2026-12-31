@@ -1,0 +1,154 @@
+// Each growth of an array whose elements take fewer bytes than a word, or no whole words, asks the heap for the bytes of its new capacity:
+// so many elements of the bytes that sizeof gives, and no word to each.
+// native-only: heapCounts
+//> one byte: 12 growths, the last of 16320 bytes
+//> a bool: 12 growths, the last of 16320 bytes
+//> two bytes: 11 growths, the last of 16320 bytes
+//> four bytes: 10 growths, the last of 16320 bytes
+//> a record of three bytes: 11 growths, the last of 16320 bytes
+//> a record of six bytes: 10 growths, the last of 16320 bytes
+//> a record of twelve bytes: 8 growths, the last of 16320 bytes
+typealias Low = int(-32768 to 32767)
+
+typealias Long = int(0 to u32.max)
+
+typealias Tiny = int(0 to 255)
+
+typealias Place = int(0 to 10000)
+
+typealias Wide = int(0 to 20000)
+
+typealias Tinies = Array with Tiny
+
+typealias Lows = Array with Low
+
+typealias Longs = Array with Long
+
+typealias Flags = Array with bool
+
+typealias Threes = Array with Three
+
+typealias Sixes = Array with Six
+
+typealias Twelves = Array with Twelve
+
+type Three implements Equatable
+	let a as Tiny
+	let b as Tiny
+	let c as Tiny
+
+	static function of(i Place) returns Three
+		let w = i as Wide
+		return Three{a: tiny(w), b: tiny(w + 85), c: tiny(w + 170)}
+	end 'of'
+
+	export function equals(other Self) returns bool
+		return a == other.a and b == other.b and c == other.c
+	end 'equals'
+end 'Three'
+
+type Six implements Equatable
+	let a as Low
+	let b as Low
+	let c as Tiny
+
+	static function of(i Place) returns Six
+		let w = i as Wide
+		return Six{a: low(w), b: low(w + 11), c: tiny(w)}
+	end 'of'
+
+	export function equals(other Self) returns bool
+		return a == other.a and b == other.b and c == other.c
+	end 'equals'
+end 'Six'
+
+type Twelve implements Equatable
+	let a as Long
+	let b as Tiny
+	let c as Long
+
+	static function of(i Place) returns Twelve
+		let w = i as Wide
+		return Twelve{a: long(w), b: tiny(w), c: long(w + 9)}
+	end 'of'
+
+	export function equals(other Self) returns bool
+		return a == other.a and b == other.b and c == other.c
+	end 'equals'
+end 'Twelve'
+
+function tiny(i Wide) returns Tiny
+	return (i * 7 + 3) mod 251
+end 'tiny'
+
+function low(i Wide) returns Low
+	return (i * 7919 + 3) mod 65521 - 32768
+end 'low'
+
+function long(i Wide) returns Long
+	return (i * 16777259 + 3) mod 4294967291
+end 'long'
+
+// growths is how many times an array grows that the elements of all, of size bytes each, are pushed to after the first of them, and how many
+// bytes the last asks for.
+function growths(all Array with T, size Count) uses T returns String where T implements Copyable
+	var held = try all.slice(0, endIndex: 1).toArray() otherwise panic("a pattern of no element")
+	held.push((try all.get(1) otherwise panic("a pattern of one element")).clone())
+	var seen = held.capacity()
+	var count = 0 as Place
+	var last = 0 as Count
+	for i in 2 upto all.count() 'pushes'
+		let element = all.get(i).clone()
+		let before = HeapStats.threadBytes()
+		held.push(element)
+		let asked = try HeapStats.threadBytes() - before otherwise panic("a heap that gave bytes back")
+		if held.capacity() == seen 'room'
+			if asked != 0 then panic("a push with room asked for {asked} bytes")
+			continue 'pushes'
+		end 'room'
+		seen = held.capacity()
+		last = asked as Count
+		if last != (try (seen as Count) * size otherwise panic("past memory")) then panic("a growth to {seen} elements of {size} bytes asked for {last}")
+		count = try count + 1 as Place otherwise panic("past the growths")
+	end 'pushes'
+	return "{count} growths, the last of {last} bytes"
+end 'growths'
+
+function main() returns ExitCode
+	var bytes = Tinies.create(9000, zeroed: false)
+	for i in 0 upto 9000 'bytes'
+		bytes.push(tiny(i))
+	end 'bytes'
+	var flags = Flags.create(9000, zeroed: false)
+	for i in 0 upto 9000 'flags'
+		flags.push((i * 7 + 3) mod 5 < 2)
+	end 'flags'
+	var lows = Lows.create(5000, zeroed: false)
+	for i in 0 upto 5000 'lows'
+		lows.push(low(i))
+	end 'lows'
+	var longs = Longs.create(2600, zeroed: false)
+	for i in 0 upto 2600 'longs'
+		longs.push(long(i))
+	end 'longs'
+	var threes = Threes.create(3000, zeroed: false)
+	for i in 0 upto 3000 'threes'
+		threes.push(Three.of(i))
+	end 'threes'
+	var sixes = Sixes.create(1600, zeroed: false)
+	for i in 0 upto 1600 'sixes'
+		sixes.push(Six.of(i))
+	end 'sixes'
+	var twelves = Twelves.create(900, zeroed: false)
+	for i in 0 upto 900 'twelves'
+		twelves.push(Twelve.of(i))
+	end 'twelves'
+	print("one byte: {growths(bytes, size: sizeof(Tiny))}\n")
+	print("a bool: {growths(flags, size: sizeof(bool))}\n")
+	print("two bytes: {growths(lows, size: sizeof(Low))}\n")
+	print("four bytes: {growths(longs, size: sizeof(Long))}\n")
+	print("a record of three bytes: {growths(threes, size: sizeof(Three))}\n")
+	print("a record of six bytes: {growths(sixes, size: sizeof(Six))}\n")
+	print("a record of twelve bytes: {growths(twelves, size: sizeof(Twelve))}\n")
+	return 0
+end 'main'

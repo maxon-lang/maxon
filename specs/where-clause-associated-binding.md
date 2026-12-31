@@ -1081,7 +1081,7 @@ end 'main'
 0
 ```
 ```stdout
-108 101
+102 101
 ```
 
 <!-- test: associated-binding.a-witness-read-only-inside-a-closure-the-callee-builds-is-supplied-from-the-callers-table -->
@@ -1149,7 +1149,7 @@ end 'main'
 0
 ```
 ```stdout
-108 101
+102 101
 ```
 
 <!-- test: associated-binding.a-constraint-binding-a-generic-alias-is-met-by-a-conformer-binding-that-alias -->

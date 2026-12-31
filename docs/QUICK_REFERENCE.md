@@ -50,7 +50,7 @@ typealias Hash = bits(64) // every pattern is a value; no door check
 
 typealias Flags = bits(32) // narrower than 64: checked like a narrow range
 
-typealias Nibble = bits(4) // four bits
+typealias Nibble = bits(4) // four bits, stored in a byte
 ```
 
 Range identifiers as expressions:
@@ -94,7 +94,7 @@ which implements `ElementIndex`.
 Every typealias declaration is its own type — two files declaring one name over one range included — and
 `as` converts between them.
 
-Storage in arrays and globals uses the smallest fitting integer width (u8/i8, u16/i16, u32/i32, or i64). All arithmetic uses 64-bit operations regardless of storage type.
+A number is stored everywhere (locals, fields, elements, payloads and module-level bindings) in the smallest of 1, 2, 4 and 8 bytes that holds its range, a `bool` in 1. All arithmetic uses 64-bit operations regardless of storage type.
 
 Standard library aliases: `ExitCode`, `HashValue`, `Codepoint`, `NetworkPort`, `Count`, `FullRangeInt` (`int(i64.min to i64.max)`) and `FullRangeFloat` (`float(f64.min to f64.max)`). Each module also defines its own domain-specific numeric aliases (e.g. `String`'s `BytePos` and `GraphemeIndex`, `Json`'s `JsonFloat`) — declare a local typealias for your own domain.
 

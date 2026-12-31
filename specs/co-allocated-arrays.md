@@ -466,9 +466,9 @@ end 'main'
 ```
 
 <!-- test: a-sized-fixed-array-is-as-large-as-its-elements-at-every-width -->
-A sized fixed array asks the heap for its elements at their own width: an element that fits in a byte takes one, and any
-other, a 16-bit or 32-bit integer or a `bool`, takes a word. A hundred of the second kind take 700 bytes more than a hundred
-of the first, and elements of one width take the same bytes whatever their range. Each array is moved into a holder, so none
+A sized fixed array asks the heap for its elements at their own width: a `bool` and a range that fits a byte take one byte,
+a 16-bit integer two and a 32-bit integer four. A hundred 16-bit elements take 100 bytes more than a hundred of one byte,
+and a hundred 32-bit ones 300 more, and elements of one width take the same bytes whatever their range. Each array is moved into a holder, so none
 is a frame area.
 ```maxon
 typealias Half = int(0 to 65535)
@@ -554,15 +554,15 @@ function main() returns ExitCode
 	if halvesHeld.get(0).get(99) != 7 or widesHeld.get(0).get(99) != 7 or not flagsHeld.get(0).get(99) or crumbsHeld.get(0).get(99) != 3 or nibblesHeld.get(0).get(99) != 15 'values'
 		return 1
 	end 'values'
-	if wideBytes != halfBytes or flagBytes != halfBytes 'words'
+	if flagBytes != crumbBytes or nibbleBytes != crumbBytes 'bytes'
 		return 2
-	end 'words'
-	if nibbleBytes != crumbBytes 'bytes'
-		return 3
 	end 'bytes'
-	if (try halfBytes - crumbBytes otherwise 0) != 700 'width'
+	if (try halfBytes - crumbBytes otherwise 0) != 100 'halves'
+		return 3
+	end 'halves'
+	if (try wideBytes - crumbBytes otherwise 0) != 300 'wides'
 		return 4
-	end 'width'
+	end 'wides'
 	return 0
 end 'main'
 ```
@@ -572,8 +572,8 @@ end 'main'
 
 <!-- test: a-generic-born-array-is-as-large-as-its-elements-at-every-width -->
 An array a shared generic body creates with a known capacity asks the heap for its elements at the width the instantiation
-binds, the bytes the same array takes when a concrete body creates it: a hundred `Byte`s and a hundred 2-bit-range elements
-take the same bytes, a hundred 16-bit elements and a hundred `bool`s take the same, and the second kind take 700 more.
+binds, the bytes the same array takes when a concrete body creates it: a hundred `Byte`s, a hundred `bool`s and a hundred
+2-bit-range elements take the same bytes, and a hundred 16-bit elements take 100 more.
 **If a shared body stamps a machine word per element instead, the byte-sized elements take as many bytes as the words.**
 Each record is moved into a holder, so none is a frame area.
 ```maxon
@@ -627,10 +627,10 @@ function main() returns ExitCode
 	if byteHeld.get(0).items.capacity() < 100 or halfHeld.get(0).items.capacity() < 100 or flagHeld.get(0).items.capacity() < 100 or crumbHeld.get(0).items.capacity() < 100 'capacities'
 		return 1
 	end 'capacities'
-	if crumbBytes != byteBytes or flagBytes != halfBytes 'widths'
+	if crumbBytes != byteBytes or flagBytes != byteBytes 'widths'
 		return 2
 	end 'widths'
-	if (try halfBytes - byteBytes otherwise 0) != 700 'wider'
+	if (try halfBytes - byteBytes otherwise 0) != 100 'wider'
 		return 3
 	end 'wider'
 	return 0

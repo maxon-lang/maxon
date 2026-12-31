@@ -24,10 +24,9 @@ two spellings are separate and each says which it is.
 
 ### The legal widths are 1, 2, 4, 8, 16, 32 and 64 — and they are not an arbitrary list
 
-They are the powers of two up to the 64 bits of a word: 8, 16, 32 and 64 are 1, 2, 4 and 8 whole bytes,
-and 1, 2 and 4 are the widths that DIVIDE a byte. A width outside that set is **E3148**. An array of a
-pattern holds one byte to an element when its values fit a byte (widths 1 to 8) and a word otherwise;
-it is not packed narrower than a byte.
+They are the powers of two up to the 64 bits of a word: 8, 16, 32 and 64 fill 1, 2, 4 and 8 bytes, and 1, 2 and
+4 are the widths that DIVIDE a byte. A width outside that set is **E3148**. A pattern takes the bytes of its width, at
+least one, wherever it is stored.
 
 ### `bits` is an ordinary identifier, not a keyword
 
@@ -406,10 +405,10 @@ end 'main'
 1
 ```
 
-<!-- test: a-width-up-to-eight-takes-a-byte-and-a-wider-one-a-word -->
+<!-- test: a-width-up-to-eight-takes-a-byte-and-a-wider-one-its-own-bytes -->
 <!-- tier: stdlib -->
-### Storage follows the value set — one byte up to 8 bits, a word above
-`bits(n)` adds no storage rule of its own: it lands where a ranged `int` of the same value set does. An element whose values fit a byte takes one byte (widths 1 to 8) and every other element takes a word (16, 32 and 64); no element is packed narrower than a byte, so `elementSize()` is never negative.
+### Storage follows the value set — the bytes of the width, at least one
+`bits(n)` adds no storage rule of its own: it lands where a ranged `int` of the same value set does. An element takes one byte up to 8 bits, two at 16, four at 32 and eight at 64; no element is packed narrower than a byte, so `elementSize()` is never negative.
 ```maxon
 typealias W64 = bits(64)
 
@@ -456,7 +455,7 @@ end 'main'
 0
 ```
 ```stdout
-8 8 8 1
+8 4 2 1
 1 1 1
 ```
 

@@ -282,8 +282,8 @@ A record that goes to C, lent or moved with `consumes`, may also hold a `String`
 pointer to the text, good for the call.
 
 **C's layout.** In C the record has C's natural layout: the fields in the order of their declaration, each at the next
-multiple of its own alignment, and a size that is a multiple of the largest. The program's own record is not laid out
-that way, and the call converts. A union, a bit field or a packed layout has no Maxon declaration: use a fixed array of
+multiple of its own alignment, and a size that is a multiple of the largest. The program's own record need not be laid
+out that way (a `CFloat` is held as a double), and the call converts. A union, a bit field or a packed layout has no Maxon declaration: use a fixed array of
 bytes, or C of your own.
 
 A record is lent or `mutates` by its address. `consumes` passes it to C by value, and a function may return one by

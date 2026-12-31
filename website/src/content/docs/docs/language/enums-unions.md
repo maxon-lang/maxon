@@ -731,10 +731,13 @@ of a union adds methods under the rules of an [enum's extension](#enum-methods).
 
 ### Representation
 
-A union with no payload is a bare tag. A union of two cases, one that carries a value and one that carries
-nothing, is that value alone where the value's type has a bit pattern that no value of it has (a record, an
-array, a `String`, an integer with room below its range, an enum or a `bool`, among others): the pattern stands
-for the empty case, as in `NextTask` above. Otherwise, a union of at most seven cases, each with no payload
+A union with no payload is its case's number, held as an enum is. A union of two cases, one that carries a value and
+one that carries nothing, holds the value itself, with no box, where the value is a record, an array, a `String`, an
+enum, a `bool` or an integer whose lower bound is from -2147483647 to 2147483647 and whose upper bound is at most
+`i64.max`, among others. An integer of any other range is in a box, such as one of `int(i32.min to i32.max)`, of
+`int(2147483648 to u32.max)` or of `int(0 to u64.max)`. A pattern that no value of the
+type has stands for the empty case, as in `NextTask` above; where the value's bytes have no such pattern (a range that
+fills them, such as `int(0 to u8.max)`), the union takes twice as many to say which case it is. Otherwise, a union of at most seven cases, each with no payload
 or exactly one heap value (a record, an array, a map, a function value, an interface value, a frozen value, a
 service handle or a promise), is one machine word: the payload's address with the case's key in its low three
 bits, or the key alone for a case with no payload. Making such a case allocates nothing beyond the payload,

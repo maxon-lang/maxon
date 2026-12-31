@@ -11,7 +11,7 @@ typealias** — the name documents what the number means and the range documents
 
 | Type | What it is | Written in a declaration as |
 |------|------------|-----------------------------|
-| `int(lo to hi)` | 64-bit integer quantity restricted to a range | a typealias: `typealias Age = int(0 to 150)` |
+| `int(lo to hi)` | integer quantity restricted to a range | a typealias: `typealias Age = int(0 to 150)` |
 | `float(lo to hi)` | IEEE-754 double (64-bit) restricted to a range | a typealias: `typealias Ratio = float(0.0 to 1.0)` |
 | `bits(n)` | raw bit pattern of width 1, 2, 4, 8, 16, 32 or 64 | a typealias: `typealias Hash = bits(64)` |
 | `bool` | `true` or `false` | `bool` |
@@ -19,8 +19,8 @@ typealias** — the name documents what the number means and the range documents
 | `String` | UTF-8 text | `String` |
 | `cstring` | NUL-terminated byte pointer, for runtime interop only | `cstring` |
 
-There is no separate `byte` or `short` type: a byte is an `int` alias whose range fits in 8 bits, and the
-compiler stores it in one byte where that matters (see [Storage](#storage)).
+There is no separate `byte` or `short` type: a byte is an `int` alias whose range fits in 8 bits, and it takes
+one byte (see [Storage](#storage)).
 
 ## Primitives Go Through a Typealias
 
@@ -215,22 +215,39 @@ end 'main'
 
 ## Storage
 
-Integer arithmetic is always 64-bit, but an alias with a **non-negative** range is stored in the smallest
-unsigned width that holds it wherever values are packed: array elements and module-level `let`s.
+A value takes the fewest bytes that its type needs, wherever it is stored: in a variable, a field of a record, an
+element of a tuple or of an array, the payload of a union and a module-level binding. An integer alias takes the
+first of 1, 2, 4 and 8 bytes that holds both its bounds, unsigned where the lower bound is 0 or more and signed where
+it is below 0:
 
-| Range of the alias | Array element storage |
-|--------------------|-----------------------|
-| `0 to 1` | 1 bit |
-| `0 to 3` | 2 bits |
-| `0 to 15` | 4 bits |
-| `0 to u8.max` | 1 byte |
-| `0 to u16.max` | 2 bytes |
-| `0 to u32.max` | 4 bytes |
-| anything wider, or a negative lower bound | 8 bytes |
+| Bytes | Lower bound 0 or more: upper bound at most | Lower bound below 0: both bounds within |
+|-------|--------------------------------------------|-----------------------------------------|
+| 1 | `u8.max` | `i8.min to i8.max` |
+| 2 | `u16.max` | `i16.min to i16.max` |
+| 4 | `u32.max` | `i32.min to i32.max` |
+| 8 | `u64.max` | `i64.min to i64.max` |
 
-`bool` array elements take one bit, and `bits(n)` packs like the unsigned range of the same width. Struct
-fields and local variables use 8 bytes. `sizeof(T)` reports a type's size in bytes (see
-[Expressions](/docs/language/expressions/#sizeof-and-countof)).
+- Nothing is taken off a range to make it fit: `int(1000 to 1001)` takes 2 bytes, and so does `int(-1 to 255)`.
+- `bool` takes one byte, 0 for `false` and 1 for `true`.
+- `bits(n)` takes the bytes of its `n` bits, at least one: `bits(4)` takes 1 and `bits(16)` takes 2.
+- An enum takes 1 byte where it has at most 256 cases and 2 where it has up to 65536. The count of its cases decides,
+  never their raw values.
+- A float takes 8 bytes, whatever its range.
+- `ExitCode`, whose range depends on the target, takes 1 byte on Linux, macOS and WASI and 4 on Windows.
+
+A record's fields lie in the order of their declaration, each at the next multiple of its alignment, and the record
+ends at a multiple of its own. A number's alignment is its bytes, and a record's or a tuple's is the greatest among its
+parts. A union that takes twice the bytes of its payload, to say which case it is (see [Representation](/docs/language/enums-unions/#representation)),
+has the payload's alignment: one of `int(0 to u32.max)` takes 8 bytes at a multiple of 4. One that holds its number in
+a box, as that of a lower bound under -2147483647 or over 2147483647, takes the 8 bytes of an address. The elements of a tuple and
+the payloads of a union's case lie the same way. The bytes left between are padding, which no program reads. An array's
+elements lie one after another, each taking its value's bytes, padding included.
+
+The bytes change nothing about arithmetic. It is computed at 64 bits, and a range check or an arithmetic error goes by
+the bounds of the alias, not by its bytes: two values of `int(0 to 40000)` add up to 80000, which is checked against
+40000 where it is stored as that alias again, although 2 bytes hold up to 65535.
+
+[`sizeof(T)`](/docs/language/expressions/#sizeof-and-countof) reports the bytes of a type.
 
 A record whose every field is a scalar or such a record is held in place, in an array's element as anywhere else
 (see [Records of Words](/docs/language/composite-types/#records-of-words)).

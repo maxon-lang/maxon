@@ -321,10 +321,10 @@ end 'main'
 ```
 
 ```stdout
-7 9 16
+7 9 8
 ```
 
-- `sizeof` is eight bytes for each field, whatever its range.
+- `sizeof` is 8: each field takes 4 bytes.
 - A field's range is checked where the value arrives, as for any record.
 - In all else it is a record: it has one owner and moves, `clone()` copies it, and `==` calls the type's own
   `equals`.
@@ -654,8 +654,8 @@ end 'main'
   (`Box with FullRangeFloat`). The element of an `Array` or a `FixedArray` is the exception, because it is stored
   inline in a buffer: `Array with FullRangeFloat` and `FixedArray with 2 FullRangeFloat` compile, and there a bare `float` is
   **E2061**.
-- A container element at an interface type (`Array with Named`, `Box with Named`) is **E2015**: an element
-  slot is one machine word, and a value at an interface type is two (the value and its witness table).
+- A container element at an interface type (`Array with Named`, `Box with Named`) is **E2015**: a value at an
+  interface type is two machine words (the value and its witness table), which no element holds.
   It is reported once, where the instance is written, however many uses the typealias that names it has.
   An interface base's arguments bind its associated types instead; one bound to an interface is
   **E2015** only where a requirement takes that associated type as a parameter.
@@ -1232,8 +1232,8 @@ end 'main'
 A tuple is a record with one owner, like a `type`. Assigning a tuple moves it, and so does a cast between tuple
 types, which builds a new one only when an element converts (see [Tuple Casts](#tuple-casts)); a tuple holding
 managed values (strings, records) releases them when its owner drops it. A tuple whose every element is a
-word with nothing to drop (an integer, a float, a `bool`, an enum) is held in place, whatever its length, and
-allocates nothing: every holder that keeps the value copies the words. A function called by its name returns such a tuple
+value with nothing to drop (an integer, a float, a `bool`, an enum) is held in place, whatever its length, and
+allocates nothing: every holder that keeps the value copies it. A function called by its name returns such a tuple
 of up to four integers, `bool`s or enums in registers. A longer one, one with a float, and one that comes back through a
 function value or an interface are written to an area in the caller's frame, whether or not the function throws. A tuple
 with any other element is a heap record, which returning one allocates where the call is not inlined. The result of an

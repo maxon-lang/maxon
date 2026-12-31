@@ -35,8 +35,8 @@ ordinary programs.
 ## Tests
 
 <!-- test: refill-packed-bool -->
-### refill writes every field of a bit-packed bool array
-8 bools share a byte, so a fill that wrote bytes rather than fields would set neighbours it was
+### refill writes every element of a bool array
+A `bool` takes one byte, so a fill that moved more than that would set neighbours it was
 never given — and the count below would not be the length.
 ```maxon
 typealias BoolArray = Array with bool

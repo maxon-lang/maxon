@@ -759,9 +759,8 @@ end 'main'
 ```
 
 <!-- test: a-bit-packed-bool-fixed-array-at-constant-indexes -->
-A `FixedArray with N bool` is bit-packed (8 elements to a byte), which has no slot ADDRESS at
-all — the shared element load is what makes the packed case correct, and the constants
-here cross a byte boundary.
+A `FixedArray with N bool` holds one byte to an element, and constant indexes on both sides of
+its middle read and write their own elements alone.
 ```maxon
 typealias Bits16 = FixedArray with 16 bool
 

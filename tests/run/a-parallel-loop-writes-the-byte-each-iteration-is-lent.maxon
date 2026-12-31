@@ -1,11 +1,48 @@
 // Each iteration of a parallel loop writes the byte it is lent: of a byte array, and of an array whose elements take one byte
-// each, by assignment and through a function that changes it. The caller reads the bytes after the loop.
+// each, by assignment and through a function that changes it. So does each iteration over signed and unsigned numbers of two
+// and of four bytes that lie side by side, and over records, each of which changes one narrow field between two that keep
+// their values. The caller reads them after the loop.
 //> 7777
 //> blueblueblueblue
 //> 5555
+//> [32767][-2][-1][32766][-301][299]
+//> [0][1][32769][2][4661][65535]
+//> [2147483647][-2][-1][2147483646][-65537]
+//> [0][1][2147483649][65536][2]
+//> 255 -301 65535,0 32767 1,128 -2 32768,
 typealias Small = int(0 to 200)
 
 typealias Smalls = Array with Small
+
+typealias Byte8 = int(0 to 255)
+
+typealias Half = int(0 to 65535)
+
+typealias SignedHalf = int(-32768 to 32767)
+
+typealias Word32 = int(0 to u32.max)
+
+typealias Signed32 = int(i32.min to i32.max)
+
+typealias Halves = Array with Half
+
+typealias SignedHalves = Array with SignedHalf
+
+typealias Words = Array with Word32
+
+typealias SignedWords = Array with Signed32
+
+type Between
+	export var left as Byte8
+	export var middle as SignedHalf
+	export var right as Half
+
+	static function make(left Byte8, middle SignedHalf, right Half) returns Self
+		return Self{left: left, middle: middle, right: right}
+	end 'make'
+end 'Between'
+
+typealias Betweens = Array with Between
 
 enum Colour
 	red
@@ -17,6 +54,58 @@ typealias Colours = Array with Colour
 function up(mutates n Small)
 	n = n + 1 if n < 100 else 0
 end 'up'
+
+function stepHalf(mutates n Half)
+	n = try n + 1 otherwise 0
+end 'stepHalf'
+
+function stepSignedHalf(mutates n SignedHalf)
+	n = try n - 1 otherwise 32767
+end 'stepSignedHalf'
+
+function stepWord(mutates n Word32)
+	n = try n + 1 otherwise 0
+end 'stepWord'
+
+function stepSignedWord(mutates n Signed32)
+	n = try n - 1 otherwise 2147483647
+end 'stepSignedWord'
+
+function listed(values Array with T) uses T returns String where T implements Stringable
+	var text = ""
+	for value in values 'values'
+		text = "{text}[{value}]"
+	end 'values'
+	return text
+end 'listed'
+
+function wider()
+	var signedHalves = [-32768, -1, 0, 32767, -300, 300] as SignedHalves
+	parallel s in signedHalves 'signedHalves'
+		stepSignedHalf(s)
+	end 'signedHalves'
+	var halves = [65535, 0, 32768, 1, 4660, 65534] as Halves
+	parallel h in halves 'halves'
+		stepHalf(h)
+	end 'halves'
+	var signedWords = [-2147483648, -1, 0, 2147483647, -65536] as SignedWords
+	parallel s in signedWords 'signedWords'
+		stepSignedWord(s)
+	end 'signedWords'
+	var words = [4294967295, 0, 2147483648, 65535, 1] as Words
+	parallel w in words 'words'
+		stepWord(w)
+	end 'words'
+	print("{listed(signedHalves)}\n{listed(halves)}\n{listed(signedWords)}\n{listed(words)}\n")
+	var records = [Between.make(255, middle: -300, right: 65535), Between.make(0, middle: -32768, right: 1), Between.make(128, middle: -1, right: 32768)] as Betweens
+	parallel record in records 'records'
+		stepSignedHalf(record.middle)
+	end 'records'
+	for record in records 'readRecords'
+		print("{record.left} {record.middle} {record.right},")
+	end 'readRecords'
+	print("\n")
+end 'wider'
 
 function main() returns ExitCode
 	var bytes = ByteArray.filled(4, value: 1)
@@ -44,5 +133,6 @@ function main() returns ExitCode
 		print("{s}")
 	end 'readSmalls'
 	print("\n")
+	wider()
 	return 0
 end 'main'
