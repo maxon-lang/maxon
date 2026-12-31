@@ -1,0 +1,67 @@
+// An inner loop that reads fields of a record a call made, and stores to a record of the heap, reads none of the made
+// record's: each field is read once, behind the call, and the loop reads a register (opt/frameareas.maxon). The callee
+// recurses so that it is not copied, and small is copied, which is what has the frame areas looked at.
+// expect-ir: scalars calls window
+// expect-ir: scalars does not call small
+// The count is one field for each of lo, hi, step, mask and add, and three of the loop's own record: the two the loop adds
+// to and the one the function returns.
+// expect-ir: scalars has 8 field
+
+typealias Word = bits(64)
+
+type Window
+	export var lo as Word
+	export var hi as Word
+	export var step as Word
+	export var mask as Word
+	export var add as Word
+	export var spare as Word
+	export var x as Word
+	export var y as Word
+
+	static function of(x Word) returns Window
+		return Window{lo: 0, hi: 4 + (x and 1), step: 1, mask: 0xffff, add: x xor 7, spare: x, x: x, y: x xor 9}
+	end 'of'
+end 'Window'
+
+type Cell
+	export var total as Word
+	export var name as String
+
+	static function start() returns Cell
+		return Cell{total: 1, name: "cell"}
+	end 'start'
+end 'Cell'
+
+function window(x Word, depth Word) returns Window
+	if depth == 0x7fffffff 'deep'
+		let again = window(x + 1, depth: depth xor x)
+		return again
+	end 'deep'
+	return Window.of(x)
+end 'window'
+
+function small(x Word) returns Word
+	return x xor 3
+end 'small'
+
+function scalars(mutates cell Cell, rounds Word) returns Word
+	var i = 0 as Word
+	while i != rounds 'outer'
+		let w = window(small(i), depth: i and 255)
+		var j = w.lo
+		while j != w.hi 'inner'
+			cell.total = cell.total + ((j and w.mask) xor w.add)
+			cell.total = cell.total + (w.add and w.mask)
+			j = j + w.step
+		end 'inner'
+		i = i + 1
+	end 'outer'
+	return cell.total
+end 'scalars'
+
+function main() returns ExitCode
+	var cell = Cell.start()
+	print("{scalars(cell, rounds: 2)}\n")
+	return 0
+end 'main'

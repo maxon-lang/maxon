@@ -1,0 +1,158 @@
+// A local held in place that is bound to what a call just wrote takes the call's frame area as its own, so the function has
+// that one area and no copy into another: for a let, a var given no other value, the parts of a destructured tuple, the
+// binding of an 'if let' of a try, one passed on to a call, and the results of a call through a table and of a function
+// value, and one whose handler leaves through another such call, which has an area of its own. A var that is assigned keeps
+// the one area, which the assignment names again and copies into from the area of its own call: two areas in the frame, the
+// eight setfields of the one copy.
+// Every callee calls itself, so that none is copied into its caller and no promotion of areas to registers, which follows
+// a copy, hides an area.
+// expect-ir: bound has 1 framearea
+// expect-ir: bound has no setfield
+// expect-ir: unwritten has 1 framearea
+// expect-ir: unwritten has no setfield
+// expect-ir: destructured has 1 framearea
+// expect-ir: destructured has no setfield
+// expect-ir: tried has 1 framearea
+// expect-ir: tried has no setfield
+// expect-ir: passedOn has 1 framearea
+// expect-ir: passedOn has no setfield
+// expect-ir: viaTable has 1 framearea
+// expect-ir: viaTable has no setfield
+// expect-ir: viaValue has 1 framearea
+// expect-ir: viaValue has no setfield
+// expect-ir: handled has 2 framearea
+// expect-ir: handled has no setfield
+// expect-ir: assigned has 3 framearea
+// expect-ir: assigned has 6 frame boxes
+// expect-ir: assigned has 8 setfield
+
+typealias Word = bits(64)
+
+typealias Eight = (Word, Word, Word, Word, Word, Word, Word, Word)
+
+typealias Making = function(Word) returns Octet
+
+type Octet
+	export var a as Word
+	export var b as Word
+	export var c as Word
+	export var d as Word
+	export var e as Word
+	export var f as Word
+	export var g as Word
+	export var h as Word
+
+	static function of(n Word) returns Self
+		return Self{a: n, b: n + 1, c: n + 2, d: n + 3, e: n + 4, f: n + 5, g: n + 6, h: n + 7}
+	end 'of'
+end 'Octet'
+
+enum Fault implements Error
+	past
+end 'Fault'
+
+interface Maker
+	function produce(n Word) returns Octet
+end 'Maker'
+
+type Rising implements Maker
+	var step as Word
+
+	static function make(step Word) returns Self
+		return Self{step: step}
+	end 'make'
+
+	function produce(n Word) returns Octet
+		return octet(n + self.step)
+	end 'produce'
+end 'Rising'
+
+type Falling implements Maker
+	var step as Word
+
+	static function make(step Word) returns Self
+		return Self{step: step}
+	end 'make'
+
+	function produce(n Word) returns Octet
+		return octet(n - self.step)
+	end 'produce'
+end 'Falling'
+
+function octet(n Word) returns Octet
+	if n == 1000 then return octet(n + 1)
+	return Octet.of(n)
+end 'octet'
+
+function eight(n Word) returns Eight
+	if n == 1000 then return eight(n + 1)
+	return (n, n + 1, n + 2, n + 3, n + 4, n + 5, n + 6, n + 7)
+end 'eight'
+
+function maybe(n Word) returns Octet throws Fault
+	if n == 1000 then return try maybe(n + 1)
+	if n == 1001 then throw Fault.past
+	return Octet.of(n)
+end 'maybe'
+
+function sum(o Octet, deep Word) returns Word
+	if deep == 1000 then return sum(o, deep: deep + 1)
+	return o.a + o.h
+end 'sum'
+
+function bound(n Word) returns Word
+	let p = octet(n)
+	return p.a xor p.d xor p.h
+end 'bound'
+
+function unwritten(n Word) returns Word
+	var p = octet(n)
+	return p.a xor p.d xor p.h
+end 'unwritten'
+
+function destructured(n Word) returns Word
+	let (a, b, c, d, e, f, g, h) = eight(n)
+	return a xor b xor c xor d xor e xor f xor g xor h
+end 'destructured'
+
+function tried(n Word) returns Word
+	if let p = try maybe(n) 'made'
+		return p.a xor p.h
+	end 'made'
+	return n
+end 'tried'
+
+function passedOn(n Word) returns Word
+	let p = octet(n)
+	return sum(p, deep: n) + p.b
+end 'passedOn'
+
+function viaTable(m Maker, n Word) returns Word
+	let p = m.produce(n)
+	return p.a xor p.h
+end 'viaTable'
+
+function viaValue(m Making, n Word) returns Word
+	let p = m(n)
+	return p.a xor p.h
+end 'viaValue'
+
+function handled(n Word) returns Word
+	let p = try maybe(n) otherwise return octet(n).b
+	return p.a xor p.h
+end 'handled'
+
+function assigned(n Word) returns Word
+	var p = octet(n)
+	let before = p.a
+	p = octet(n + 1)
+	return before xor p.h
+end 'assigned'
+
+function main() returns ExitCode
+	let up = Rising.make(1)
+	let down = Falling.make(1)
+	print("{bound(1)} {unwritten(2)} {destructured(3)} {tried(4)} {passedOn(5)} {handled(1001)} {assigned(6)}\n")
+	print("{viaTable(up, n: 7)} {viaTable(down, n: 8)} {viaValue(function(x Word) gives octet(x), n: 9)}\n")
+	return 0
+end 'main'

@@ -288,6 +288,60 @@ test 'an address held over a call is made again after it where its place is know
 	expectFaults("not known", given: heldIndexed, expected: "frame, area")
 end 'an address held over a call is made again after it where its place is known, and else the object lies in the area'
 
+// addressRemade passes the addresses of count objects to calls, and stores by the one that lies last in the area once more words were in
+// registers than there are. It holds spilling to making that address again right there, by one instruction that reads no register, and
+// to leaving no address of the area that nothing reads.
+function addressRemade(arch ast.TargetArch, count Count)
+	var c = HomeCode.make(arch, count: count)
+	let offset = try fullOf(count) * 8 - 8 otherwise panic("a frame past memory")
+	// x64's frame lies downward, so its first object is the last of the area.
+	let last = 0 as Count if arch == ast.TargetArch.x64 else table.predecessor(count)
+	let at = c.addressOf(last)
+	c.pass(at)
+	for n in 0 upto count 'others'
+		if n == last then continue 'others'
+		let other = c.addressOf(n)
+		c.pass(other)
+	end 'others'
+	var words = MRegList.create(0)
+	for _ in 0 upto 40 'words'
+		words.push(c.loaded(c.memory, disp: 0))
+	end 'words'
+	var sum = c.word
+	for word in words 'sum'
+		sum = mirAdd(c.code.fn, left: sum, right: word)
+	end 'sum'
+	c.code.store(at, disp: 0, src: sum)
+	mirReturn(c.code.fn, value: sum)
+	_ = c.settle()
+	_ = spillUnder("remade", fn: c.code.fn, convs: Conventions.make(ast.Target.make(arch, system: ast.TargetSystem.linux)), rule: HotLoops.refuse)
+	var read = BoolList.filled(c.code.fn.vregCount(), value: false)
+	var remade = 0 as Count
+	for k in 0 upto c.code.fn.instrs.count() 'reads'
+		let x = c.code.fn.instrAt(k)
+		if x.kind == MKind.areaBase and x.aux as FullRangeInt == offset then remade = table.successor(remade)
+		var first = 0 as Count
+		if defines(x) then first = 1
+		for i in first upto operandCount(x) 'operands'
+			if isVirtual(operandAt(x, index: i)) then table.setItemAt(read, at: vregIndex(operandAt(x, index: i)), value: true)
+		end 'operands'
+	end 'reads'
+	if remade != 1 then panic("{ast.archName(arch)}: the address {offset} bytes into the area is made again {remade} times")
+	for k in 0 upto c.code.fn.instrs.count() 'definitions'
+		let x = c.code.fn.instrAt(k)
+		if not defines(x) or not isVirtual(x.a) then continue 'definitions'
+		let into = try c.code.fn.areaPlaceIn(x.a) otherwise continue 'definitions'
+		if not table.itemAt(read, at: vregIndex(x.a)) then panic("{ast.archName(arch)}: instruction {k} makes the address {into} bytes into the area, which nothing reads")
+	end 'definitions'
+end 'addressRemade'
+
+test 'an address in the area is made again by one instruction where registers run out'
+	addressRemade(ast.TargetArch.x64, count: 2)
+	addressRemade(ast.TargetArch.arm64, count: 2)
+	// The last object of so many lies past the 12 bits of an addition, so two make its address.
+	addressRemade(ast.TargetArch.arm64, count: 520)
+end 'an address in the area is made again by one instruction where registers run out'
+
 // testedPastCall makes the address of an object, known or not, calls with that of another one, and goes on to a block that has no other
 // use of the first than a branch that reads it itself, which passes it on as well where passes. The layout has that block first where
 // early.

@@ -1,0 +1,219 @@
+// Which frame areas that calls are given become slots (frameareas.maxon): one that a single call fills, with no access that may run
+// before it and no read of the call's result.
+
+// Filled is main of a project, built around the frame areas that calls are given, and the function they call.
+type Filled
+	export var p as ast.Project
+	export var fn as ir.BpFn
+	export var callee as ast.FuncID
+
+	static function make() returns Filled
+		var p = ir.irProject()
+		let fn = ir.BpFn.new(p)
+		let callee = ir.interpFunction(p, name: "fill", convs: ir.ConvList.create(0))
+		return Filled{p: p, fn: fn, callee: callee}
+	end 'make'
+
+	function block(mutates self) returns ir.BlockID
+		return fn.block()
+	end 'block'
+
+	// area is a frame area of two words of its own.
+	function area(mutates self, at ir.BlockID) returns ir.Reg
+		let box = fn.b.f.newFrameBoxes(ir.frameBoxesOf(16))
+		return self.areaIn(at, box: box)
+	end 'area'
+
+	// areaIn is another instruction that gives the address of the area in the frame box box.
+	function areaIn(mutates self, at ir.BlockID, box Count) returns ir.Reg
+		let r = fn.b.f.newReg(ir.IrKind.kindScalar)
+		fn.b.emit(at, i: ir.newFrameArea(r, bytes: 16, box: box))
+		return r
+	end 'areaIn'
+
+	// callOnAnother calls with the address that another FrameArea of the frame box box gives.
+	function callOnAnother(mutates self, at ir.BlockID, box Count)
+		let other = self.areaIn(at, box: box)
+		emitWordCall(fn, block: at, callee: callee, args: ir.regs1(other))
+	end 'callOnAnother'
+
+	// fillingWithResult is a first block, an area of its own and the result of the call there that is given the area.
+	function fillingWithResult(mutates self) returns (ir.BlockID, ir.Reg, ir.Reg)
+		let entry = fn.block()
+		let area = self.area(entry)
+		let result = fn.b.f.newReg(ir.IrKind.kindScalar)
+		emitWordCall(fn, block: entry, callee: callee, args: ir.regs1(area), result: result)
+		return (entry, area, result)
+	end 'fillingWithResult'
+
+	function jump(mutates self, at ir.BlockID, to ir.BlockID)
+		fn.jumpTo(at, target: to, args: ir.RegList.create(0))
+	end 'jump'
+
+	function branch(mutates self, at ir.BlockID, ifTrue ir.BlockID, ifFalse ir.BlockID)
+		let c = fn.konst(at, value: 1)
+		fn.branchWith(at, cond: c, ifTrue: ifTrue, trueArgs: ir.RegList.create(0), ifFalse: ifFalse, falseArgs: ir.RegList.create(0))
+	end 'branch'
+
+	// expect returns from the block last, and holds what the pass leaves of the calls of the function, of the accesses of its
+	// areas and of the slots, in their order, to want.
+	function expect(mutates self, last ir.BlockID, want String)
+		fn.returnsConstant(last, value: 0)
+		var f = fn.b.clone().finish()
+		var split = SplitDebug.new()
+		var ssa = Ssa.new()
+		var areas = FrameAreas.new()
+		_ = areas.promote(f, split: split, ssa: ssa)
+		ir.expectVerified("a filled area", p: p, f: f, optimized: false)
+		var said = ast.StringList.create(0)
+		for k in 0 upto f.instrs.count() 'instrs'
+			let op = f.instrAt(k).op
+			if op == ir.Opcode.opCall or op == ir.Opcode.opCallValue or op == ir.Opcode.opCallWitness then said.push("call")
+			if op == ir.Opcode.opTakeWord then said.push("take")
+			if op == ir.Opcode.opLoadField then said.push("field")
+			if op == ir.Opcode.opStoreField then said.push("setfield")
+			if op == ir.Opcode.opLoadSlot then said.push("load")
+			if op == ir.Opcode.opStoreSlot then said.push("store")
+		end 'instrs'
+		table.assertEqStr(said.joined(separator: " "), expected: want, label: "what is left")
+	end 'expect'
+end 'Filled'
+
+// AreaStep is an instruction of a block that names the area of a trial.
+enum AreaStep
+	// call gives the area's address to a call once, and callTwice as two of its arguments.
+	call
+	callTwice
+	// callAgain is a call given the address as another FrameArea of the same frame box gives it.
+	callAgain
+	// read and write reach the first word of the area, and readSecond and writeSecond the second.
+	read
+	readSecond
+	write
+	writeSecond
+end 'AreaStep'
+
+typealias AreaSteps = Array with AreaStep
+
+// inOneBlock holds what the pass leaves of a function of one block, which takes the steps with an area of its own, to want.
+function inOneBlock(steps AreaSteps, want String)
+	var t = Filled.make()
+	let entry = t.block()
+	let box = t.fn.b.f.newFrameBoxes(ir.frameBoxesOf(16))
+	let area = t.areaIn(entry, box: box)
+	for step in steps 'steps'
+		match step 'step'
+			call then emitWordCall(t.fn, block: entry, callee: t.callee, args: ir.regs1(area))
+			callTwice then emitWordCall(t.fn, block: entry, callee: t.callee, args: ir.regs2(area, b: area))
+			callAgain then t.callOnAnother(entry, box: box)
+			read then _ = emitLoadField(t.fn, blk: entry, obj: area, offset: 0)
+			readSecond then _ = emitLoadField(t.fn, blk: entry, obj: area, offset: 8)
+			write then _ = storeFieldWord(t.fn, blk: entry, obj: area, offset: 0, value: 7)
+			writeSecond then _ = storeFieldWord(t.fn, blk: entry, obj: area, offset: 8, value: 7)
+		end 'step'
+	end 'steps'
+	t.expect(entry, want: want)
+end 'inOneBlock'
+
+test 'each part of an area that one call fills is read into its slot behind the call'
+	inOneBlock([AreaStep.call, AreaStep.read, AreaStep.writeSecond, AreaStep.readSecond, AreaStep.read], want: "call field store field store load store load load")
+end 'each part of an area that one call fills is read into its slot behind the call'
+
+test 'an area stays in the frame where it is written before its call or its address is given twice'
+	inOneBlock([AreaStep.write, AreaStep.call, AreaStep.read], want: "setfield call field")
+	inOneBlock([AreaStep.callTwice, AreaStep.read], want: "call field")
+	inOneBlock([AreaStep.call, AreaStep.callAgain, AreaStep.read], want: "call call field")
+end 'an area stays in the frame where it is written before its call or its address is given twice'
+
+test 'a call through a table and one of a function value fill an area as a direct call does'
+	var t = Filled.make()
+	let entry = t.block()
+	let receiver = t.fn.konst(entry, value: 1)
+	let first = t.area(entry)
+	let x = t.fn.b.callWitness(ir.noReg, conv: ir.ReceiverConv.receiverLent, slot: 0, recv: receiver, args: ir.regs1(first), err: ir.noReg, sig: ir.FloatSignature.words(), owns: table.noArgs, lends: false)
+	t.fn.b.emit(entry, i: x)
+	_ = emitLoadField(t.fn, blk: entry, obj: first, offset: 0)
+	let second = t.area(entry)
+	let start = ir.regOf(t.fn.b.f.args.count())
+	t.fn.b.f.args.push(receiver)
+	t.fn.b.f.args.push(second)
+	t.fn.b.emit(entry, i: ir.newCallValue(ir.noReg, argsStart: start, argsCount: ir.regOf(2), floatResult: false, ownedResult: false))
+	_ = emitLoadField(t.fn, blk: entry, obj: second, offset: 0)
+	t.expect(entry, want: "call field store load call field store load")
+end 'a call through a table and one of a function value fill an area as a direct call does'
+
+test 'the parts of a filled area are read behind the words that the call gives back'
+	var t = Filled.make()
+	let entry = t.block()
+	let bump = ir.interpFunction(t.p, name: "bump", convs: ir.ConvList from [ast.Convention.convMutates])
+	let area = t.area(entry)
+	let word = t.fn.konst(entry, value: 1)
+	emitWordCall(t.fn, block: entry, callee: bump, args: ir.regs2(word, b: area))
+	_ = t.fn.takenWord(entry, param: 0)
+	_ = emitLoadField(t.fn, blk: entry, obj: area, offset: 0)
+	t.expect(entry, want: "call take field store load")
+end 'the parts of a filled area are read behind the words that the call gives back'
+
+// aroundALoop holds what the pass leaves of a loop that calls in its header and reads and writes the area in its body, the
+// header reading it first too where readsAhead, to want.
+function aroundALoop(readsAhead bool, want String)
+	var t = Filled.make()
+	let entry = t.block()
+	let header = t.block()
+	let body = t.block()
+	let done = t.block()
+	let area = t.area(entry)
+	t.jump(entry, to: header)
+	if readsAhead then _ = emitLoadField(t.fn, blk: header, obj: area, offset: 0)
+	emitWordCall(t.fn, block: header, callee: t.callee, args: ir.regs1(area))
+	t.branch(header, ifTrue: body, ifFalse: done)
+	_ = emitLoadField(t.fn, blk: body, obj: area, offset: 0)
+	_ = storeFieldWord(t.fn, blk: body, obj: area, offset: 0, value: 7)
+	t.jump(body, to: header)
+	_ = emitLoadField(t.fn, blk: done, obj: area, offset: 0)
+	t.expect(done, want: want)
+end 'aroundALoop'
+
+test 'an area accessed where its call runs ahead is filled by it, and one that a loop reads ahead of the call is not'
+	aroundALoop(false, want: "call field store load store load")
+	aroundALoop(true, want: "field call field setfield field")
+end 'an area accessed where its call runs ahead is filled by it, and one that a loop reads ahead of the call is not'
+
+test 'an area read where only one way there makes the call stays in the frame'
+	var t = Filled.make()
+	let entry = t.block()
+	let called = t.block()
+	let other = t.block()
+	let joined = t.block()
+	let area = t.area(entry)
+	t.branch(entry, ifTrue: called, ifFalse: other)
+	emitWordCall(t.fn, block: called, callee: t.callee, args: ir.regs1(area))
+	t.jump(called, to: joined)
+	t.jump(other, to: joined)
+	_ = emitLoadField(t.fn, blk: joined, obj: area, offset: 0)
+	t.expect(joined, want: "call field")
+end 'an area read where only one way there makes the call stays in the frame'
+
+test 'an area stays in the frame where something reads the result of its call, which may be its address'
+	var t = Filled.make()
+	let (entry, area, result) = t.fillingWithResult()
+	_ = storeFieldWord(t.fn, blk: entry, obj: area, offset: 0, value: 7)
+	_ = emitLoadField(t.fn, blk: entry, obj: result, offset: 0)
+	t.expect(entry, want: "call setfield field")
+end 'an area stays in the frame where something reads the result of its call, which may be its address'
+
+test 'a local that only the debug info has of the result of a filling call is ended there'
+	var t = Filled.make()
+	t.fn.b.f.keepsSpans = true
+	let (entry, area, result) = t.fillingWithResult()
+	_ = emitLoadField(t.fn, blk: entry, obj: area, offset: 0)
+	t.fn.returnsConstant(entry, value: 0)
+	var f = finishKept(t.fn)
+	let local = addLocal(f, name: "made", ty: t.p.builtins.countTy, body: ir.ownBody, reg: result, block: 0, offset: 2)
+	var split = SplitDebug.new()
+	var ssa = Ssa.new()
+	var areas = FrameAreas.new()
+	if not areas.promote(f, split: split, ssa: ssa) then panic("expected the area to be filled")
+	expectDebugAt(f, kind: ir.DebugKind.debugEnd, binding: local, reg: ir.noReg, block: 0, label: "the value of the result")
+	expectNoDebugAt(f, kind: ir.DebugKind.debugValue, binding: local, block: 0, label: "the value of the result")
+end 'a local that only the debug info has of the result of a filling call is ended there'

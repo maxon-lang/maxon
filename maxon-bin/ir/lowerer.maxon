@@ -643,6 +643,11 @@ type Lowerer
 	var slotSizes as PlacedSizes
 	var slotLent as LentContents
 	var slotAreas as Array with Index
+	// madeAreas are the frame areas that hold a value just made, by the register of the value (MadeArea), which bindFirst gives
+	// to the local first bound to it.
+	var madeAreas as table.IntMap with MadeArea
+	// areaRegs are the registers that are frame areas' addresses, whether or not a local may take the area.
+	var areaRegs as table.IntMap with bool
 	// settledLent is the latest lent value that a local may be bound to where it lies (settleLent).
 	var settledLent as Reg
 	// elementLend is the latest element that a built-in get, first or last lends, its place or its value, and elementSlots the
@@ -715,7 +720,7 @@ type Lowerer
 	// their bounds: the function's own when it is an instance of a generic function, and those of the function around it for
 	// a body inside that one.
 	static function new(consumes instances LoweringSet, consumes bindParams ast.TypeIDList, consumes bindArgs ast.TypeIDList, consumes bindWitnesses ast.WitnessList) returns Lowerer
-		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotLocals: ast.LocalIDList.create(0), slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), heldCopies: HeldCopies.create(0), startsOwed: table.IntMap.new(), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, placed: PlacedRuns.none(), slotSizes: PlacedSizes.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), slotScopes: table.IntMap.new(), keepScope: KeepScope.outsideBinding, keptSites: KeptSites.create(0), keptGroups: KeptGroups.create(0), keeping: DefaultKeeping.none(), writtenElsewhere: false, slotBindings: SlotNames.create(0), resultSize: PlacedSize.none(), lentBytes: 0, captured: ast.GivenBox.none, chunk: ChunkState.none(), given: GivenCall.none(), wipes: WipeList.create(0), words: WordPlan.new(), firstWordSlot: 0 as Count, callWords: WordPlan.new(), elementBox: 0 as Count, retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new(), constantRuns: ast.ConstantRuns.new(), inStored: false, taken: TakenExpr.untaken, crossingBoxes: CrossingBoxes.of(ExprRefList.create(0))}
+		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotLocals: ast.LocalIDList.create(0), slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), heldCopies: HeldCopies.create(0), startsOwed: table.IntMap.new(), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, placed: PlacedRuns.none(), slotSizes: PlacedSizes.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), madeAreas: table.IntMap.new(), areaRegs: table.IntMap.new(), slotScopes: table.IntMap.new(), keepScope: KeepScope.outsideBinding, keptSites: KeptSites.create(0), keptGroups: KeptGroups.create(0), keeping: DefaultKeeping.none(), writtenElsewhere: false, slotBindings: SlotNames.create(0), resultSize: PlacedSize.none(), lentBytes: 0, captured: ast.GivenBox.none, chunk: ChunkState.none(), given: GivenCall.none(), wipes: WipeList.create(0), words: WordPlan.new(), firstWordSlot: 0 as Count, callWords: WordPlan.new(), elementBox: 0 as Count, retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new(), constantRuns: ast.ConstantRuns.new(), inStored: false, taken: TakenExpr.untaken, crossingBoxes: CrossingBoxes.of(ExprRefList.create(0))}
 	end 'new'
 
 	// targetReads and callRecord are the parts of the module's set that lowering writes.
@@ -961,7 +966,8 @@ end 'kindOf'
 
 // emit adds an instruction to the block being lowered. A store that gives a local held in place a value copies its words to
 // the local's frame area (storeLocal), and one that binds a local to a lent tuple or interface value does so unless the value
-// is settled (keepLent): this is the one way every lowering gives a local a value.
+// is settled (keepLent): this is the way every lowering gives a local a value, but for the first of a binding (bindFirst). A
+// store of a frame area's address to any other slot borrows it, since the slot only names words that lie elsewhere.
 function emit(mutates l Lowerer, consumes i Instr)
 	if i.op == Opcode.opStoreSlot and storesLent(l, i: i) 'lent'
 		keepLent(l, slot: storeSlotSlot(i), v: storeSlotSrc(i), borrow: storeSlotBorrow(i))
@@ -974,10 +980,23 @@ function emit(mutates l Lowerer, consumes i Instr)
 			storeLocal(l, slot: slot, size: size, v: storeSlotSrc(i))
 			return
 		end 'inPlace'
+		let src = storeSlotSrc(i)
+		if namesArea(l, v: src) 'names'
+			l.b.emit(l.cur, i: newStoreSlot(slot, src: src, borrow: true))
+			return
+		end 'names'
 	end 'store'
+	if i.op == Opcode.opFrameArea then l.areaRegs.insert(regIndex(i.dst), value: true)
 	let block = l.cur
 	l.b.emit(block, i: i)
 end 'emit'
+
+// namesArea is whether v is the address of a frame area that a slot would only name: a scalar, as a FrameArea or a call
+// that was given one gives it. The borrow of a managed register says who drops it, which this is not to decide.
+function namesArea(l Lowerer, v Reg) returns bool
+	if v == noReg or regKind(l, v: v) != IrKind.kindScalar then return false
+	return l.areaRegs.has(regIndex(v)) or l.madeAreas.has(regIndex(v))
+end 'namesArea'
 
 // push adds the value of an argument to the call being lowered. The value is computed before the push, because computing
 // it can push too, and the stack may move.
@@ -1268,6 +1287,7 @@ function emitCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	let held = holdLent(l, p: p, ms: ms, callee: callee, args: args, passed: passed)
 	let instr = l.b.call(first, target: callee, args: passed, area: area, err: err, sig: sig)
 	emit(l, i: instr)
+	madeIn(l, v: first, area: area)
 	let taken = takeElements(l, first: first, count: elements)
 	takeWordsBack(l, p: p, ms: ms, callee: callee, args: args, held: held)
 	placeElements(l, p: p, ms: ms, area: dst, tuple: retTy, elements: taken)

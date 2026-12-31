@@ -1,0 +1,80 @@
+// The verifier's rule of the frame areas that lowered code gives its slots as their own (homeFaults).
+
+// Stored is what a function of the tests stores in its slot, after the frame area of the slot's own where it gives one.
+enum Stored
+	sameAreaTwice
+	twoBorrowedAreas
+	secondArea
+	otherBytes
+	callResult
+	callResultFirst
+	borrowedAfterOwn
+end 'Stored'
+
+// areaIn is the register of a frame area of bytes bytes at the frame box box, which the block block makes.
+function areaIn(mutates b BpFn, block BlockID, bytes Count, box Count) returns Reg
+	let area = b.b.f.newReg(IrKind.kindScalar)
+	b.b.emit(block, i: newFrameArea(area, bytes: bytes, box: box))
+	return area
+end 'areaIn'
+
+// resultIn is the result of a call that the block block makes and gives the area area.
+function resultIn(mutates p ast.Project, mutates b BpFn, block BlockID, area Reg) returns Reg
+	let callee = interpFunction(p, name: "make", convs: convs0())
+	let dst = b.b.f.newReg(IrKind.kindScalar)
+	let sig = FloatSignature.make(table.noArgs, result: false)
+	let call = b.b.call(dst, target: callee, args: RegList.create(0), area: area, err: noReg, sig: sig)
+	b.b.emit(block, i: call)
+	return dst
+end 'resultIn'
+
+// storingSlot is a function that stores in its slot as way says.
+function storingSlot(mutates p ast.Project, way Stored) returns IrFunction
+	var b = BpFn.new(p)
+	let slot = b.b.f.newSlot(IrKind.kindScalar)
+	let start = b.block()
+	let boxes = frameBoxesOf(16)
+	let home = b.b.f.newFrameBoxes(boxes)
+	let other = b.b.f.newFrameBoxes(boxes)
+	let area = areaIn(b, block: start, bytes: 16, box: home)
+	var first = area
+	let borrowsFirst = way == Stored.twoBorrowedAreas
+	var second = area
+	let borrowsSecond = way == Stored.twoBorrowedAreas or way == Stored.borrowedAfterOwn
+	match way 'way'
+		sameAreaTwice then second = areaIn(b, block: start, bytes: 16, box: home)
+		twoBorrowedAreas or
+		secondArea then second = areaIn(b, block: start, bytes: 16, box: other)
+		otherBytes then second = areaIn(b, block: start, bytes: 8, box: home)
+		callResult then second = resultIn(p, b: b, block: start, area: area)
+		callResultFirst then first = resultIn(p, b: b, block: start, area: area)
+		borrowedAfterOwn then break
+	end 'way'
+	b.b.emit(start, i: newStoreSlot(slot, src: first, borrow: borrowsFirst))
+	b.b.emit(start, i: newStoreSlot(slot, src: second, borrow: borrowsSecond))
+	b.returnsConstant(start, value: 0)
+	return b.b.finish()
+end 'storingSlot'
+
+// homesRefused requires the verifier to refuse the function that stores as way says, as lowered, for the reason fragment names.
+function homesRefused(way Stored, fragment String)
+	var p = irProject()
+	let f = storingSlot(p, way: way)
+	loweredRefused(way.name, p: p, f: f, fragment: fragment)
+end 'homesRefused'
+
+test 'a slot given one area of its own at every store, and one that borrows the areas it joins, are accepted'
+	for way in [Stored.sameAreaTwice, Stored.twoBorrowedAreas] 'kept'
+		var p = irProject()
+		let f = storingSlot(p, way: way)
+		expectVerified(way.name, p: p, f: f, optimized: false)
+	end 'kept'
+end 'a slot given one area of its own at every store, and one that borrows the areas it joins, are accepted'
+
+test 'a slot with an area of its own is given no second area, no other bytes and no address from elsewhere'
+	homesRefused(Stored.secondArea, fragment: "gives slot 0 the 16 bytes of frame box 1")
+	homesRefused(Stored.otherBytes, fragment: "gives slot 0 the 8 bytes of frame box 0")
+	homesRefused(Stored.callResult, fragment: "gives slot 0 no area of its own, and instruction 2 gives it the 16 bytes of frame box 0")
+	homesRefused(Stored.callResultFirst, fragment: "gives slot 0 the 16 bytes of frame box 0, and instruction 2 gives it no area of its own")
+	homesRefused(Stored.borrowedAfterOwn, fragment: "gives slot 0 no area of its own")
+end 'a slot with an area of its own is given no second area, no other bytes and no address from elsewhere'

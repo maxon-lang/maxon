@@ -3652,3 +3652,28 @@ On the Ryzen the gain is throughput alone: latency is unchanged unsigned, and 0.
 The digit loop is no change: its radix was a constant once inlined, so it held no division. The nine kernels of the same shapes over 64-bit ranges, which keep their 64-bit divisions, read 0.99 to 1.03. The benchmark `tests/bench/integer-division.maxon` is these loops, over 65,536 pairs, with a radix no compiler knows, beside kernels over 64-bit ranges whose values are small, large and mixed.
 
 Operands that only an analysis of the optimized IR would prove, after inlining and folding, keep their 64-bit divisions; that analysis is maxon-lang/maxon#1247.
+
+### Result — 2026-12-31, a local takes the area its first value was made in (#623)
+
+A `let` or a `var` bound to what a call wrote in its caller's frame copied every word into a second area of its own. The local now takes the area that its first value was made in, a call's, a literal's or a clone's, and later stores copy into that one. The issue had been closed on figures of the compiler (0.11% smaller) and of one benchmark; these are of programs full of the shape.
+
+x64-linux, a cloud machine of 4 cores, 30,000,000 passes of a loop that calls a function that is not inlined and reads every part of its result, the best of 5 runs by turns with the base, in ms:
+
+| what the pass does | before | after | |
+|---|---:|---:|---:|
+| `let` of a tuple of 8 words | 124.5 | 75.8 | −39% |
+| the same taken apart, `let (a, b, …)` | 122.2 | 74.4 | −39% |
+| `let` of a tuple of 16 words | 253.4 | 187.7 | −26% |
+| `let` of a tuple of 32 words | 515.9 | 433.6 | −16% |
+| `let` of a record of 8 fields | 190.2 | 148.8 | −22% |
+| the same passed on to a function that reads it | 205.2 | 140.8 | −31% |
+| `var` that every pass assigns, which still copies | 191.5 | 197.4 | +3% |
+| `f(g())`, which never copied | 146.3 | 150.7 | +3% |
+
+The last row's functions have the same IR before and after, so 3% is what the placement of the code alone moves, and nothing is claimed of the row above it, whose loop differs in the offsets of its areas only. A tuple that holds a tuple is a box and does not take this path.
+
+**The optimizer had to follow.** The copy's area was named by reads and writes alone, so in a function with an inlined copy `FrameAreas` made it registers; the call's own area is named by the call and stayed in memory. With the adoption alone an inner loop that reads four fields of such a record went from 61 to 69 ms. An area that one call fills is now read into registers behind the call: that loop is at 61 to 63 ms against 59 to 62, and 32 words with an inlined helper at 392 to 397 against 376 to 391.
+
+**And the spiller.** The area that a call is given lies in the function's second stack, where an address was a base and an addition that only a register or a spill slot could keep. Each such record that a tight loop reads took a register round it, and loops that compiled were refused (`E5001`): of loops that compute n words from K records that calls made, x64 compiled n = 10 for every K of 1 to 5 before, and with the adoption alone 10, 9, 8, 7 and 6. The address is now made again before a use where registers run out, as one of the frame is, and n is 11 for each K.
+
+**Not taken.** *Views.* A built-in view bound to a local keeps its copy: with its area adopted, a loop over lent views needs more registers than x64 has (`E5001`). *An assignment.* `p = f(p)` reads the words that it would write.

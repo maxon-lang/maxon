@@ -1,0 +1,53 @@
+// A variable whose record a call made, and that a method copied into the loop changes, holds its fields in registers: the
+// frame area is filled by that one call, so each field is read into a register once, behind it, and no pass writes memory
+// (opt/frameareas.maxon). The callee recurses so that it is not copied.
+// expect-ir: run calls seeded
+// expect-ir: run has no setfield
+
+typealias Word = bits(64)
+
+type Rng
+	export var a as Word
+	export var b as Word
+	export var c as Word
+	export var d as Word
+	export var e as Word
+	export var f as Word
+
+	static function of(x Word) returns Rng
+		return Rng{a: x, b: x xor 1, c: x xor 2, d: x xor 3, e: x xor 4, f: x xor 5}
+	end 'of'
+
+	function next(mutates self) returns Word
+		let t = a xor (a shl 11)
+		a = b
+		b = c
+		c = d
+		d = d xor (d shr 19) xor t xor (t shr 8)
+		return d
+	end 'next'
+end 'Rng'
+
+function seeded(x Word, depth Word) returns Rng
+	if depth == 0x7fffffff 'deep'
+		let again = seeded(x + 1, depth: depth xor x)
+		return again
+	end 'deep'
+	return Rng.of(x)
+end 'seeded'
+
+function run(seed Word, rounds Word) returns Word
+	var rng = seeded(seed, depth: rounds)
+	var sum = 0 as Word
+	var i = 0 as Word
+	while i != rounds 'hot'
+		sum = sum + rng.next()
+		i = i + 1
+	end 'hot'
+	return sum
+end 'run'
+
+function main() returns ExitCode
+	print("{run(5, rounds: 3)}\n")
+	return 0
+end 'main'

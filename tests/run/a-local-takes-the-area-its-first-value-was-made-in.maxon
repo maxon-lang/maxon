@@ -1,0 +1,252 @@
+// A local held in place takes as its own the frame area that its first value was made in, and every later store copies into
+// that area. What the local reads is unchanged: an assignment from the local's own value reads all of it before it is written,
+// a copy stays what it was when the local is given another, and a call that fails leaves the local as it was. The callees call
+// themselves, so that each writes the area that its caller passes it.
+//> turned 4123 28 again 4123 28 4123
+//> from a copy 3412 28 2341 28
+//> last of a loop 12 82 copies 5 47 12 82
+//> deferred 100 522 200 1022 302 1532
+//> captured 10 45 bumped 1005 33
+//> handled 10 72 90 472
+//> thrown 7 57 after 7 57
+//> from a table 9 67 from a value 9 67 parts 36 tried 11 77
+//> from a table 9 67 from a value 14 80 parts 36 tried 13 87
+//> cloned 1234 28 9234
+//> parallel 36
+
+typealias Word = bits(64)
+
+typealias Octets = Array with Octet
+
+typealias Making = function(Word) returns Octet
+
+typealias Eight = (Word, Word, Word, Word, Word, Word, Word, Word)
+
+enum Fault implements Error
+	past
+end 'Fault'
+
+type Octet
+	export var a as Word
+	export var b as Word
+	export var c as Word
+	export var d as Word
+	export var e as Word
+	export var f as Word
+	export var g as Word
+	export var h as Word
+
+	static function of(n Word) returns Self
+		return Self{a: n, b: n + 1, c: n + 2, d: n + 3, e: n + 4, f: n + 5, g: n + 6, h: n + 7}
+	end 'of'
+
+	static function turn(o Self, deep Word) returns Self
+		if deep > 0 then return Self.turn(o, deep: deep - 1)
+		return Self{a: o.d, b: o.a, c: o.b, d: o.c, e: o.h, f: o.e, g: o.f, h: o.g}
+	end 'turn'
+
+	function order() returns Word
+		return self.a * 1000 + self.b * 100 + self.c * 10 + self.d
+	end 'order'
+
+	function ends() returns Word
+		return self.e + self.f + self.g + self.h
+	end 'ends'
+end 'Octet'
+
+interface Maker
+	function produce(n Word) returns Octet
+end 'Maker'
+
+type Plain implements Maker
+	var step as Word
+
+	static function make(step Word) returns Self
+		return Self{step: step}
+	end 'make'
+
+	function produce(n Word) returns Octet
+		return octet(n + self.step)
+	end 'produce'
+end 'Plain'
+
+type Shifted implements Maker
+	var step as Word
+
+	static function make(step Word) returns Self
+		return Self{step: step}
+	end 'make'
+
+	function produce(n Word) returns Octet
+		return octet(n - self.step)
+	end 'produce'
+end 'Shifted'
+
+function octet(n Word) returns Octet
+	if n == 999 then return octet(n + 1)
+	return Octet.of(n)
+end 'octet'
+
+function eight(n Word) returns Eight
+	if n == 999 then return eight(n + 1)
+	return (n, n + 1, n + 2, n + 3, n + 4, n + 5, n + 6, n + 7)
+end 'eight'
+
+function maybe(n Word) returns Octet throws Fault
+	if n == 999 then return try maybe(n + 1)
+	if n >= 50 then throw Fault.past
+	return Octet.of(n)
+end 'maybe'
+
+function sumOf(o Octet) returns Word
+	return o.a + o.ends()
+end 'sumOf'
+
+function shown(o Octet) returns String
+	return "{o.a} {sumOf(o)}"
+end 'shown'
+
+function bump(mutates o Octet)
+	o.a = o.a + 1000
+	o.h = o.h + 1
+end 'bump'
+
+// The var is written from itself and keeps what an assignment from it reads.
+function turned()
+	var p = octet(1)
+	for i in 0 upto 9 'turns'
+		p = Octet.turn(p, deep: 0 if i < 0 else 1)
+	end 'turns'
+	var again = Octet.turn(Octet.turn(octet(1), deep: 1), deep: 2)
+	for _ in 0 upto 7 'turns'
+		again = Octet.turn(again, deep: 1)
+	end 'turns'
+	let first = p.order()
+	let ends = p.ends()
+	let last = p
+	print("turned {first} {ends + 2} again {again.order()} {again.ends() + 2} {last.order()}\n")
+end 'turned'
+
+function fromACopy()
+	var p = octet(1)
+	for _ in 0 upto 2 'turns'
+		let q = p
+		p = Octet.turn(q, deep: 1)
+	end 'turns'
+	let q = p
+	p = Octet.turn(q, deep: 1)
+	print("from a copy {q.order()} {q.ends() + 2 - q.a + q.a} {p.order()} {p.ends() + 2 - p.a + p.a}\n")
+end 'fromACopy'
+
+// Each pass makes the let anew in the area that the pass before made it in.
+function lastOfALoop()
+	var last = octet(0)
+	var copies = Octets.create(0)
+	for i in 5 upto 13 'passes'
+		let p = octet(i as Word)
+		if i == 5 or i == 12 then copies.push(p.clone())
+		last = p
+	end 'passes'
+	let first = try copies.get(0) otherwise panic("no first copy")
+	let second = try copies.get(1) otherwise panic("no second copy")
+	print("last of a loop {shown(last)} copies {shown(first)} {shown(second)}\n")
+end 'lastOfALoop'
+
+function arms(high bool) returns String
+	var p as Octet
+	if high 'high'
+		p = octet(200)
+	end 'high' else 'low'
+		p = octet(100)
+	end 'low'
+	return shown(p)
+end 'arms'
+
+function deferred()
+	var p as Octet
+	var seen = ""
+	for i in 0 upto 3 'passes'
+		p = octet((300 + i) as Word)
+		if i == 2 then seen = shown(p)
+	end 'passes'
+	print("deferred {arms(false)} {arms(true)} {seen}\n")
+end 'deferred'
+
+function captured()
+	let p = octet(3)
+	let seven = p.a + 7
+	let read = function() gives sumOf(p) + p.a * 5 - 7
+	var m = octet(5)
+	bump(m)
+	print("captured {seven} {read()} bumped {m.a} {m.h + m.b + m.c + m.d - 1}\n")
+end 'captured'
+
+function handledOr(n Word) returns Octet
+	let p = try maybe(n) otherwise return octet(90)
+	return p
+end 'handledOr'
+
+function handled()
+	let good = handledOr(10)
+	let bad = handledOr(60)
+	print("handled {shown(good)} {shown(bad)}\n")
+end 'handled'
+
+// The second pass throws, and the local that the first pass made is as it was.
+function thrown()
+	var kept = octet(0)
+	try 'tries'
+		for i in 0 upto 4 'passes'
+			let p = try maybe((7 + i * 100) as Word)
+			kept = p
+		end 'passes'
+	end 'tries' otherwise 'past'
+		print("thrown {shown(kept)}")
+	end 'past'
+	var held = octet(7)
+	for i in 0 upto 2 'passes'
+		held = try maybe((60 + i) as Word) otherwise continue 'passes'
+	end 'passes'
+	print(" after {shown(held)}\n")
+end 'thrown'
+
+function results(maker Maker, making Making, n Word)
+	let fromTable = maker.produce(n)
+	let fromValue = making(n + 1)
+	let (a, b, c, d, e, f, g, h) = eight(1)
+	print("from a table {shown(fromTable)} from a value {shown(fromValue)} parts {a + b + c + d + e + f + g + h}")
+	if let tried = try maybe(n + 3) 'made'
+		print(" tried {shown(tried)}\n")
+	end 'made'
+end 'results'
+
+function cloned()
+	var source = octet(1)
+	let copy = source.clone()
+	source.a = 9
+	print("cloned {copy.order()} {copy.ends() + 2 - copy.a + copy.a} {source.order()}\n")
+end 'cloned'
+
+function inParallel()
+	let shared = octet(1)
+	parallel i in 0 upto 64 'each'
+		let p = octet(i as Word)
+		if sumOf(p) != (i as Word) * 5 + 22 or sumOf(shared) != 27 then panic("a chunk reads what another writes")
+	end 'each'
+	print("parallel {shared.a + shared.b + shared.c + shared.d + shared.e + shared.f + shared.g + shared.h}\n")
+end 'inParallel'
+
+function main() returns ExitCode
+	turned()
+	fromACopy()
+	lastOfALoop()
+	deferred()
+	captured()
+	handled()
+	thrown()
+	results(Plain.make(1), making: function(x Word) gives octet(x), n: 8)
+	results(Shifted.make(1), making: function(x Word) gives Octet.turn(octet(x), deep: 0), n: 10)
+	cloned()
+	inParallel()
+	return 0
+end 'main'

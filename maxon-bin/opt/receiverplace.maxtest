@@ -47,11 +47,6 @@ type Method
 		return count
 	end 'lengthOf'
 
-	export function call(mutates self, block ir.BlockID, callee ast.FuncID, args ir.RegList)
-		let made = bp.b.call(ir.noReg, target: callee, args: args, area: ir.noReg, err: ir.noReg, sig: ir.FloatSignature.words())
-		bp.b.emit(block, i: made)
-	end 'call'
-
 	// returned ends block in a return and is the function.
 	export function returned(mutates self, block ir.BlockID) returns ir.IrFunction
 		bp.returnsConstant(block, value: 0)
@@ -75,7 +70,7 @@ end 'growingMethod'
 
 // callingMethod is a method that passes the address of its place to callee and reads the place again.
 function callingMethod(mutates m Method, callee ast.FuncID) returns ir.IrFunction
-	m.call(m.entry, callee: callee, args: ir.regs1(m.address))
+	emitWordCall(m.bp, block: m.entry, callee: callee, args: ir.regs1(m.address))
 	_ = m.read(m.entry, filled: false)
 	return m.returned(m.entry)
 end 'callingMethod'
@@ -221,7 +216,7 @@ test 'a method that only passes its place on reads nothing and keeps self by ref
 	let kept = keeper.decl
 	var m = Method.bare(p)
 	let address = m.bp.loadedParam(m.entry, param: 0)
-	m.call(m.entry, callee: kept, args: ir.regs1(address))
+	emitWordCall(m.bp, block: m.entry, callee: kept, args: ir.regs1(address))
 	var built = m.returned(m.entry)
 	built.keepsSpans = true
 	ir.spanEach(built, span: ir.noSpan)
@@ -294,8 +289,8 @@ function useAddress(mutates m Method, use AddressUse, keeper ast.FuncID)
 		passesToReadingEntry then callEntry(m, symbol: ir.Rt.rtArrayLen, args: ir.regs1(address))
 		captures then capture(m, captured: address)
 		addsOffset then addOffset(m)
-		passesSecond then m.call(entry, callee: keeper, args: ir.regs2(other, b: address))
-		passesTwice then m.call(entry, callee: keeper, args: ir.regs2(address, b: address))
+		passesSecond then emitWordCall(m.bp, block: entry, callee: keeper, args: ir.regs2(other, b: address))
+		passesTwice then emitWordCall(m.bp, block: entry, callee: keeper, args: ir.regs2(address, b: address))
 	end 'use'
 end 'useAddress'
 

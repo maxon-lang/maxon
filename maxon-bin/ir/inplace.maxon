@@ -1,5 +1,6 @@
 // A value held in place (ast.heldInPlace) is the address of its words in a register: borrowed, so nothing drops it, and every
-// holder that keeps it copies the words. A local keeps them in a frame area of its own (storeLocal), a result in the area
+// holder that keeps it copies the words. A local keeps them in a frame area of its own, the one its first value was made in
+// (bindFirst) or else one that its stores copy into (storeLocal), a result in the area
 // its caller passes (returnPlaced), and any other holder in a box of its own (boxed), which it owns and drops as before, and
 // which it gives up as a copy in a frame area (unboxed).
 
@@ -21,9 +22,45 @@ function fieldHeld(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	return ast.holdingKind(ms.types, reads: p.types, b: p.builtins, t: ty, holder: ast.Holder.inField(record, index: index))
 end 'fieldHeld'
 
+// MadeArea is a frame area that holds a value just made there, which no local has yet: its address, the first of its frame
+// boxes and its bytes.
+type MadeArea
+	let area as Reg
+	let box as Count
+	let bytes as Count
+
+	static function make(area Reg, box Count, bytes Count) returns Self
+		return Self{area: area, box: box, bytes: bytes}
+	end 'make'
+end 'MadeArea'
+
+// makeArea makes area the address of a new frame area of bytes bytes, which a value is made in and the local first bound to
+// that value may take as its own (bindFirst).
+function makeArea(mutates l Lowerer, area Reg, bytes Count)
+	let instr = l.b.frameArea(area, bytes: bytes)
+	l.madeAreas.insert(regIndex(area), value: MadeArea.make(area, box: frameAreaBox(instr), bytes: bytes))
+	emit(l, i: instr)
+end 'makeArea'
+
+// madeIn says that v, the result of a call that was given area for it, is the value made in that area: the callee returns the
+// address it was given. An area that makeArea did not make, as that of a lent result, holds no value for a local to take.
+function madeIn(mutates l Lowerer, v Reg, area Reg)
+	if v == noReg or area == noReg or v == area then return
+	let made = (try l.madeAreas.get(regIndex(area)) otherwise return).clone()
+	l.madeAreas.insert(regIndex(v), value: made)
+end 'madeIn'
+
+// newMadeArea is makeArea in a register of its own.
+function newMadeArea(mutates l Lowerer, bytes Count) returns Reg
+	let area = newReg(l, kind: IrKind.kindScalar)
+	makeArea(l, area: area, bytes: bytes)
+	return area
+end 'newMadeArea'
+
 // placedArea is a new frame area for a value of the type t, an instance's, held in place.
 function placedArea(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns Reg
-	return newArea(l, bytes: ast.emittedStride(p, tt: ms.types, t: t, holding: ast.HoldingKind.inPlace))
+	let size = placedSize(l, p: p, ms: ms, t: t)
+	return newMadeArea(l, bytes: size.bytes)
 end 'placedArea'
 
 // newArea is a frame area of bytes bytes of its own, in a register of the kind kind.
@@ -68,10 +105,11 @@ function heldPlace(mutates l Lowerer, v Reg, kind IrKind) returns Reg
 end 'heldPlace'
 
 // pushResultArea gives the arguments args of a call whose result, of the type t that is an instance's, is not lent, the
-// frame area the callee writes the result to where it is held in place.
-function pushResultArea(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates args RegList, t ast.TypeID)
+// frame area the callee writes the result to where it is held in place, and is that area, or noReg for none.
+function pushResultArea(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates args RegList, t ast.TypeID) returns Reg
+	var area = noReg
 	match heldAs(p, ms: ms, t: t) 'holding'
-		address then args.push(placedArea(l, p: p, ms: ms, t: t))
+		address then area = placedArea(l, p: p, ms: ms, t: t)
 		word or
 		text or
 		box or
@@ -79,12 +117,14 @@ function pushResultArea(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 		inPlace or
 		packed panic("ir: a variable that holds words of its own or a byte of a buffer")
 	end 'holding'
+	if area != noReg then args.push(area)
+	return area
 end 'pushResultArea'
 
 // copyOfWords is a copy of the value of the size size at v in a frame area of its own, and placedCopy one of a value of the type t, an
 // instance's, held in place.
 function copyOfWords(mutates l Lowerer, size PlacedSize, v Reg) returns Reg
-	let area = newArea(l, bytes: size.bytes)
+	let area = newMadeArea(l, bytes: size.bytes)
 	copyPlaced(l, dst: area, src: v, size: size)
 	return area
 end 'copyOfWords'
@@ -241,6 +281,42 @@ function slotBoxes(mutates l Lowerer, slot Count, count Count) returns Count
 	if l.slotAreaAt(slot) == noArea then try l.slotAreas.set(slot, value: indexOf(l.b.f.newFrameBoxes(count))) otherwise panic("Lowerer.slotAreas: an index past the end")
 	return slotIndex(l.slotAreaAt(slot))
 end 'slotBoxes'
+
+// bindFirst gives the slot slot the value v that its binding is first given. A local held in place takes the area that v was
+// just made in (madeAreas) as its own, and every later store copies into it; any other store is emit's. An assignment never
+// comes here: its value may be made from the slot's own words, as that of `p = f(p)` is.
+function bindFirst(mutates l Lowerer, slot Count, v Reg)
+	if slot < l.slotSizes.count() and not l.slotSizes.get(slot).isNone() and l.slotAreaAt(slot) == noArea and holdsNothingLent(l, slot: slot) and v != noReg 'held'
+		if l.madeAreas.has(regIndex(v)) 'made'
+			let made = (try l.madeAreas.get(regIndex(v)) otherwise panic("ir: a made area that is not there to take")).clone()
+			if made.bytes == l.slotSizes.get(slot).bytes 'fits'
+				adoptArea(l, slot: slot, v: v, made: made)
+				return
+			end 'fits'
+		end 'made'
+	end 'held'
+	emit(l, i: newStoreSlot(slot, src: v, borrow: false))
+end 'bindFirst'
+
+// holdsNothingLent is whether the slot slot, one that placeLocal made, is bound to no lent value.
+function holdsNothingLent(l Lowerer, slot Count) returns bool
+	return match try l.slotLent.get(slot) otherwise panic("Lowerer.slotLent: an index past the end") 'content'
+		plainWord gives true
+		interfaceBox or
+		viewArea or
+		tupleArea gives false
+	end 'content'
+end 'holdsNothingLent'
+
+// adoptArea makes the area made, which holds v, the own area of the slot slot, and forgets both names of it, so that no other
+// slot takes it.
+function adoptArea(mutates l Lowerer, slot Count, v Reg, consumes made MadeArea)
+	try l.slotAreas.set(slot, value: indexOf(made.box)) otherwise panic("Lowerer.slotAreas: an index past the end")
+	for name in argsOf2(v, b: made.area) 'names'
+		if l.madeAreas.has(regIndex(name)) then _ = try l.madeAreas.remove(regIndex(name)) otherwise panic("ir: a made area that is not there to forget")
+	end 'names'
+	l.b.emit(l.cur, i: newStoreSlot(slot, src: made.area, borrow: false))
+end 'adoptArea'
 
 // storeLocal gives a local slot that holds a value held in place of the size size the value v: it is copied to the
 // slot's frame area, whose address the slot then holds. lends is copyPlaced's.

@@ -6345,13 +6345,19 @@ what a later pass such as reference counting or an optimization changes.
   `tests/ir/a-straight-addition-a-loop-calls-copies-its-wrappers-and-word-helpers.maxon`), and the compiler is 1% smaller
   (8,161,280 to 8,082,944 bytes). A kernel that a loop of another module calls keeps its calls, and bodies over `maxBodyOps` stay calls (#439).
 - **Frame areas made slots** (`maxon-bin/opt/frameareas.maxon`): after the copies into a function, each frame area (the
-  words a caller lends a function that returns a tuple in place) that nothing but reads and writes of its parts names,
+  words a caller lends a function that returns a record or a tuple in place) that nothing but reads and writes of its parts names,
   whose parts are each read and written in one way and as no vector, with no access across two ("Accesses and places"), and whose frame boxes no other area and no instruction of another kind
   (string bytes, an interface value, a frame buffer's wipe: `ir.instrFrameBoxes`) names, becomes a slot for each part, and
   SSA construction runs again and makes them registers; so the elements of a
-  tuple that a copy returns are registers, not a store and a load each. ChaCha20's block loop, whose quarter round returns
-  four words, goes from 9.8 to 5.9 ns/B at 64 KiB. It runs before inlining too, on a function that returns or calls a tuple
-  in registers.
+  tuple that a copy returns are registers, not a store and a load each. An area that one call fills becomes slots too: its
+  address is one argument of one call (a direct call, one through a table or one of a function value), and no access of it
+  is reached unless that call has run (by the dominators). The call's result may be the area's address, and lead to its
+  words in memory, so an area is kept where anything reads that result, and a debug definition of the result is ended.
+  Each part that is read or written is read into its slot right behind the call, and the area stays for the call to
+  write, so a loop over a record that a call made reads registers
+  (`tests/ir/a-record-that-a-call-made-is-read-once-behind-it-and-not-in-the-loop.maxon`). ChaCha20's block loop, whose
+  quarter round returns four words, goes from 9.8 to 5.9 ns/B at 64 KiB. It runs before inlining too, on a function that
+  returns or calls a tuple in registers.
 - **Slot addresses made slots** (`maxon-bin/opt/slotaddrs.maxon`): after the copies into a function, each scalar slot whose
   address (`addr`) only reads and writes of the slot's own kind name, each of the same bits, and each managed slot (a local array that
   a helper reads or writes the elements of) whose address only `loadat`s name (`loadat`, `storeat`, `loadbyteat`,
@@ -6854,9 +6860,14 @@ what a later pass such as reference counting or an optimization changes.
   `__Raw.addressOf` may make of a slot. A closure in the frame (`frameclosure`) it holds to its one owner (`ir.framedFaults`,
   `maxon-bin/ir/framedclosures.maxon`): one `endclosure` of its body ends it on each path that made it, before its frame boxes
   are filled again and before the function is left, and no instruction keeps or takes it; in IR as lowered, only calls are
-  given it, besides its `endclosure`. An access is held to its place (see "Accesses and places"). On the IR the optimizer leaves it also checks that a register holding a module
-  constant (`datum`), or a projection of one (a use `ir.operandUse` calls `projects`), is never written or changed, and, where
-  it may own something, is not taken, nor returned by a function that does not lend its result (`Verifier.datumsStayFrozen`;
+  given it, besides its `endclosure`. An access is held to its place (see "Accesses and places"). On the IR as lowered it
+  also holds a slot that a store gives a frame area as its own (a `storeslot` of a `framearea`'s register that does not
+  borrow) to that one area: every store to the slot gives it such an area, of the same first box and the same bytes, so a
+  slot that only names words that lie elsewhere, as the one a conditional joins in or that of a local bound to a lent tuple,
+  borrows them (`ir.homeFaults`, `maxon-bin/ir/verifyhomes.maxon`). On the IR the optimizer leaves it also checks that a
+  register holding a module constant (`datum`), or a projection of one (a use `ir.operandUse` calls `projects`), is never
+  written or changed, and, where it may own something, is not taken, nor returned by a function that does not lend its
+  result (`Verifier.datumsStayFrozen`;
   a register that owns nothing may hold a number that a call lent of a constant). Of a function the fold ran
   on (one with no refusal) it checks that no block but the entry has as its one edge in the jump of another block, which the fold
   lays out in that block (`Verifier.noLoneJumps`), so a pass after the last fold that leaves one fails `--verify-ir`. A
@@ -7233,11 +7244,17 @@ every element is such a scalar, is held in place (`ast.heldInPlace`, `maxon-bin/
 that returns such a tuple, as ChaCha20's quarter round its four words, gives it to its caller with no box, in registers where
 it is a few numbers ("A returned tuple of numbers comes back in registers") and otherwise in the caller's area: a register holds the address of its bytes, a scalar of the IR that nothing drops, and every
 holder that keeps the value copies its parts (`ir.copyPlaced`, "Accesses and places"). A literal and a `.clone()` are a frame area of their own (`framearea`, the
-same words each time the frame reaches it) filled with `setfield`s, with no allocation. A local that owns its value keeps
-the words in a frame area of its own, which every store to it copies into (`Lowerer.emit` turns the store of a value into
-the copy, `storeLocal`), and the slot holds the area's address; a local that borrows (a binding of a part, a `let` of a lent
-result) holds the lender's address, but for a lent value whose words may be written again: an interface value's box is copied
-to a frame box of the local's own, a view's words to an area of the local's own, and a lent tuple's borrows likewise
+same words each time the frame reaches it) filled with `setfield`s, with no allocation. A local that owns its value
+keeps the words in one frame area, and the slot holds the area's address. Where the value that the local is first bound
+to was just made in a frame area of its own (a literal, a `.clone()`, an element taken out of an array, an await, the
+result that a call wrote), the local takes that area as its own and nothing is copied (`ir.bindFirst`); a view that a
+built-in makes is not taken: it is written by its parts and copied as plain words, so a local that had its area would
+stay in memory. Every other store copies into the local's area (`Lowerer.emit` turns the store of a value into the copy,
+`storeLocal`), and an assignment never takes an area, since its value may be made from the local's own words. A store of
+a frame area's address to a slot that is no such local's borrows it. A local that borrows (a binding of a part, a `let`
+of a lent result) holds the lender's address, but for a lent value whose words may be written again: an interface
+value's box is copied to a frame box of the local's own, a view's words to an area of the local's own, and a lent
+tuple's borrows likewise
 (`keepLent`, `storeLocal`, `ast.LentForm`). A tuple or an interface value that a call just wrote in its site's area is read where it lies
 (`lendsInArea`), and so are an element that
 `get`, `first`, `last` or `for` lends out of an array or a view and a match's payload, which
@@ -12136,7 +12153,11 @@ The pass follows addresses from the frame pointer through registers, copies and 
 column that the check reads (`addresses.maxon`), so it asks no selection rule how it uses a slot. It then writes every access and every
 address of an object of the area over to a register with the area's base (`MKind.areaBase`), which it reads again from a word of the frame
 in each stretch between two calls: spilling drops such a register and reads the word again where registers run out, and `E5001` counts
-none of them. A String is an object of two words, so its inline bytes have one home as its words have. What empties the slots at a function's
+none of them. The address of an object further in is the base and a displacement, one addition from the base that the stretch has. The
+pass notes how far in each such register points (`MirFunction.areaAt`), so to spilling it is a constant as well: where registers run
+out, one `MKind.areaBase` with the displacement makes it again before its use, the read of the word and the addition both into the
+register it makes, and the base is dropped where only that addition read it. So the address of a record that a call wrote its result in
+takes no register round a hot loop (`tests/run/a-hot-loop-holds-ten-words-beside-five-records-that-calls-made.maxon`). A String is an object of two words, so its inline bytes have one home as its words have. What empties the slots at a function's
 start (`slotzero.maxon`) and what wipes a frame buffer name the objects as any instruction does, so both follow the object home. The
 words of the frame past the last object that stays go to spill slots, so the pass holds each access from the frame pointer to one object
 that stays before it ends (`holdFrame`): afterwards a missed one would read a spill slot.

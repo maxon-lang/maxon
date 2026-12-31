@@ -1,42 +1,66 @@
-// Frame areas made slots: a function that returns a tuple in place fills the area its caller lends from the caller's
-// frame (FrameArea), and the caller reads its elements back. Once the inliner has copied such a function into its caller,
-// the area's parts are written and read by the caller alone, a store and a load of memory for each part every time, which
-// no read may be merged across. Where nothing but those writes and reads names an area, each of its parts becomes a slot
-// of its own, which SSA construction (ssa.maxon) then makes registers, so the tuple's elements stay in registers. The areas
-// that a tuple returned in registers passes through, the function's own and its caller's, are made slots so before any copy
+// Frame areas made slots: a function that returns a record or a tuple in place fills the area its caller lends from the
+// caller's frame (FrameArea), and the caller reads its parts back. Once the inliner has copied such a function into its
+// caller, the area's parts are written and read by the caller alone, a store and a load of memory for each part every time,
+// which no read may be merged across. Where nothing but those writes and reads names an area, each of its parts becomes a
+// slot of its own, which SSA construction (ssa.maxon) then makes registers, so the parts stay in registers. The areas that
+// a tuple returned in registers passes through, the function's own and its caller's, are made slots so before any copy
 // (promoteTupleAreas).
 //
-// An area is kept when its address goes anywhere else (a call, a store, a block's argument, a return), when one of its
-// parts is read or written in two ways, as a vector or across another (Parts), or when its frame boxes are shared with another area or with an
-// instruction of another kind that names them: a string's bytes, an interface value or the wipe of a frame buffer. Each
-// FrameArea instruction is left as it is, with no reader, for the fold to remove, and frameboxes.maxon drops its boxes.
+// An area that one call fills becomes slots too: one call is given its address, once, and no access runs unless that call
+// has. Each part is read into its slot behind the call, every time it runs, and the area stays for the call to write. The
+// result of the call may be the area's address, so where anything reads it the area is kept: what it reaches is memory,
+// which the slots leave behind. The callee needs no looking at: one that reads an area it is given needs it written first,
+// by an access that runs ahead of the call, and one that only writes it keeps no address.
+//
+// An area is kept when its address goes anywhere else (a second call or a second argument, a store, a block's argument, a
+// return), when one of its parts is read or written in two ways, as a vector or across another (Parts), or when its frame
+// boxes are shared with another area or with an instruction of another kind that names them: a string's bytes, an interface
+// value or the wipe of a frame buffer. Each FrameArea instruction is left as it is, for the fold to remove where nothing
+// reads it, and frameboxes.maxon drops the boxes that nothing names.
 
 // noArea is what areaOfReg holds for a register that is no frame area's address.
 let noArea = 0 as Count
+
+// noCall is what filledBy holds for an area whose address no call is given.
+let noCall = 0 as Count
+
+typealias Placements = Array with ir.Placed
 
 type FrameAreas
 	// The areas found, by their first box and their words; whether each is kept in the frame.
 	var areaBox as Array with Count
 	var areaBytes as Array with Count
 	var kept as Array with bool
+	// By area: the call that is given its address, as its place among the instructions plus 1, or noCall; and the register
+	// it is given it in, or noReg.
+	var filledBy as Array with Count
+	var givenIn as ir.RegList
 	// By register: the area, plus 1, whose address it is, or noArea.
 	var areaOfReg as Array with Count
+	// By register: whether an instruction or a terminator reads it.
+	var isRead as Array with bool
 	// By frame box: the area, plus 1, that takes it, or noArea; and whether a string's bytes or an interface value use it.
 	var boxArea as Array with Count
 	var boxForeign as Array with bool
 	// The parts of the areas that are read or written.
 	var parts as Parts
+	// By part: the place and the access of the first access of it, whose bytes each of the others moves the same way.
+	var partPlaced as Placements
+	// By instruction: its segment of the flow.
+	var segmentOf as Array with Count
 	var reads as ir.RegList
+	var edit as Editor
 
 	static function new() returns FrameAreas
-		return FrameAreas{areaBox: Array.create(0), areaBytes: Array.create(0), kept: Array.create(0), areaOfReg: Array.create(0), boxArea: Array.create(0), boxForeign: Array.create(0), parts: Parts.new(), reads: ir.RegList.create(0)}
+		return FrameAreas{areaBox: Array.create(0), areaBytes: Array.create(0), kept: Array.create(0), filledBy: Array.create(0), givenIn: ir.RegList.create(0), areaOfReg: Array.create(0), isRead: Array.create(0), boxArea: Array.create(0), boxForeign: Array.create(0), parts: Parts.new(), partPlaced: Placements.create(0), segmentOf: Array.create(0), reads: ir.RegList.create(0), edit: Editor.new()}
 	end 'new'
 
-	// promote makes slots of the parts of each frame area of f that nothing but their reads and writes names, and gives
-	// whether it made any.
+	// promote makes slots of the parts of each frame area of f that nothing names but their reads and writes, and at most one
+	// call that fills it, and gives whether it made any.
 	function promote(mutates self, mutates f ir.IrFunction, mutates split SplitDebug, mutates ssa Ssa) returns bool
 		if not self.findAreas(f) then return false
 		self.findUses(f)
+		self.keepUnfillable(f, analysis: ssa.analysis)
 		var any = false
 		for a in 0 upto areaBox.count() 'areas'
 			any = any or not (try kept.get(a) otherwise panic("kept: index out of range"))
@@ -60,9 +84,71 @@ type FrameAreas
 			let a = try self.promotedArea(obj) otherwise continue 'rewrite'
 			ir.putInstr(f, k: k, x: inSlot(x, slot: parts.slotFor(a, at: offset)))
 		end 'rewrite'
+		// Behind the rewrite, which would take these reads for accesses, and ahead of the debug info, which follows every store
+		// of a part.
+		self.fill(f)
 		if f.keepsSpans then parts.describe(f, split: split, ssa: ssa, numbered: areaOfReg, none: noArea, kept: kept)
 		return true
 	end 'promote'
+
+	// fill reads each part of each area that a call fills into its slot, behind the call and what it takes back. The words
+	// are the area's, so a slot of a managed one only borrows.
+	function fill(mutates self, mutates f ir.IrFunction)
+		edit.begin(f)
+		for a in 0 upto areaBox.count() 'areas'
+			let call = table.itemAt(filledBy, at: a)
+			if call == noCall or table.itemAt(kept, at: a) then continue 'areas'
+			// A local of the result, which nothing but the debug info reads, is read through memory. Its value is ended, as
+			// keeping the area would have the debug info choose the code.
+			let result = f.instrAt(call - 1).dst
+			if result != ir.noReg then endValuesOf(f, r: result)
+			var next = parts.startOf(a)
+			while next != noPart 'parts'
+				let part = next - 1
+				let word = f.newReg(parts.kindAt(part))
+				edit.follow(f, k: call - 1, x: ir.newLoadField(word, obj: table.itemAt(givenIn, at: a), offset: parts.offsetAt(part), place: table.itemAt(partPlaced, at: part)))
+				edit.follow(f, k: call - 1, x: ir.newStoreSlot(parts.slotAt(part), src: word, borrow: true))
+				next = parts.nextOf(part)
+			end 'parts'
+		end 'areas'
+		edit.finish(f)
+	end 'fill'
+
+	// keepUnfillable keeps each area a call is given that an access may reach before the call has run, that the call's
+	// result, which something reads, may be the address of, or that nothing reads or writes, which has no part to fill.
+	function keepUnfillable(mutates self, f ir.IrFunction, mutates analysis Analysis)
+		var anyFilled = false
+		for a in 0 upto areaBox.count() 'areas'
+			let call = table.itemAt(filledBy, at: a)
+			if call == noCall or table.itemAt(kept, at: a) then continue 'areas'
+			let result = f.instrAt(call - 1).dst
+			if parts.startOf(a) == noPart or result != ir.noReg and table.itemAt(isRead, at: ir.regIndex(result)) 'whole'
+				table.setItemAt(kept, at: a, value: true)
+				continue 'areas'
+			end 'whole'
+			anyFilled = true
+		end 'areas'
+		if not anyFilled then return
+		analysis.dominators(f)
+		segmentsByInstr(analysis.flow, count: f.instrs.count(), segmentOf: segmentOf)
+		for k in 0 upto f.instrs.count() 'accesses'
+			let x = f.instrAt(k)
+			if not isFieldAccess(x) then continue 'accesses'
+			let (obj, _, _) = fieldAccess(x)
+			let a = try self.promotedArea(obj) otherwise continue 'accesses'
+			let call = table.itemAt(filledBy, at: a)
+			if call != noCall and not self.runsBehind(analysis.flow, call: call - 1, k: k) then table.setItemAt(kept, at: a, value: true)
+		end 'accesses'
+	end 'keepUnfillable'
+
+	// runsBehind is whether the instruction at k runs only where the one at call has run before it.
+	function runsBehind(flow ir.Flow, call Count, k Count) returns bool
+		let from = table.itemAt(segmentOf, at: call)
+		let to = table.itemAt(segmentOf, at: k)
+		if from == to then return call < k
+		if not flow.graph.reachedAt(to) then return true
+		return flow.graph.reachedAt(from) and flow.graph.dominates(from, b: to)
+	end 'runsBehind'
 
 	// debugSlot is the slot of the part that is offset past the promoted area's address r, as ir.nameSlots takes it: no slot is
 	// a place that nothing reads or writes.
@@ -76,7 +162,10 @@ type FrameAreas
 		areaBox.clear()
 		areaBytes.clear()
 		kept.clear()
+		filledBy.clear()
+		givenIn.clear()
 		areaOfReg.clear()
+		isRead.clear()
 		boxArea.clear()
 		boxForeign.clear()
 		var found = false
@@ -86,6 +175,7 @@ type FrameAreas
 		if not found then return false
 		for _ in 0 upto f.regs.count() 'regs'
 			areaOfReg.push(noArea)
+			isRead.push(false)
 		end 'regs'
 		for _ in 0 upto f.frameBoxes 'boxes'
 			boxArea.push(noArea)
@@ -128,25 +218,36 @@ type FrameAreas
 		areaBox.push(box)
 		areaBytes.push(bytes)
 		kept.push(false)
+		filledBy.push(noCall)
+		givenIn.push(ir.noReg)
 		return areaBox.count() - 1
 	end 'areaOf'
 
 	// findUses keeps each area whose address an instruction or a terminator of f reads as anything but that of a part it reads or
-	// writes, or whose parts cannot each be a slot, and records the parts.
+	// writes or as an argument of the one call that is given it, or whose parts cannot each be a slot, and records the parts
+	// and the calls.
 	function findUses(mutates self, f ir.IrFunction)
+		partPlaced.clear()
 		for k in 0 upto f.instrs.count() 'instrs'
 			let x = f.instrAt(k).clone()
+			reads.clear()
+			ir.instrReads(f, x: x, out: reads)
+			self.noteReads()
 			if isFieldAccess(x) 'field'
 				self.useAccess(f, x: x)
 			end 'field' else 'other'
-				reads.clear()
-				ir.instrReads(f, x: x, out: reads)
-				self.keepReads()
+				// Each of these calls may be given an area for its result.
+				if x.op == ir.Opcode.opCall or x.op == ir.Opcode.opCallWitness or x.op == ir.Opcode.opCallValue 'call'
+					self.noteFilled(k)
+				end 'call' else 'read'
+					self.keepReads()
+				end 'read'
 			end 'other'
 		end 'instrs'
 		for b in 0 upto f.blocks.count() 'terms'
 			reads.clear()
 			ir.termReads(f, t: f.blocks.get(b).term, out: reads)
+			self.noteReads()
 			self.keepReads()
 		end 'terms'
 	end 'findUses'
@@ -159,10 +260,35 @@ type FrameAreas
 			let a = area - 1
 			let inside = areaSum(offset, b: ir.placedBytes(x.placed())) <= table.itemAt(areaBytes, at: a)
 			if not inside or not parts.addAccess(a, f: f, x: x) then table.setItemAt(kept, at: a, value: true)
+			if parts.count() > partPlaced.count() then partPlaced.push(x.placed())
 		end 'area'
 		let given = fieldSource(x)
 		if given != ir.noReg then self.keepRead(given)
 	end 'useAccess'
+
+	// noteFilled records the call k as the one that is given each area whose address is in reads, and keeps an area that
+	// another call or another argument of this one is given.
+	function noteFilled(mutates self, k Count)
+		for i in 0 upto reads.count() 'reads'
+			let r = table.itemAt(reads, at: i)
+			let area = table.itemAt(areaOfReg, at: ir.regIndex(r))
+			if area == noArea then continue 'reads'
+			let a = area - 1
+			if table.itemAt(filledBy, at: a) == noCall 'first'
+				table.setItemAt(filledBy, at: a, value: table.successor(k))
+				table.setItemAt(givenIn, at: a, value: r)
+			end 'first' else 'again'
+				table.setItemAt(kept, at: a, value: true)
+			end 'again'
+		end 'reads'
+	end 'noteFilled'
+
+	// noteReads records that each register in reads is read.
+	function noteReads(mutates self)
+		for i in 0 upto reads.count() 'reads'
+			table.setItemAt(isRead, at: ir.regIndex(table.itemAt(reads, at: i)), value: true)
+		end 'reads'
+	end 'noteReads'
 
 	// keepReads keeps the area of each register in reads (keepRead).
 	function keepReads(mutates self)

@@ -397,7 +397,7 @@ function storeConverted(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let mark = l.pending.count()
 	let v = lowerConverted(l, p: p, ms: ms, e: e, target: target)
 	let kept = ownWords(l, p: p, ms: ms, e: e, v: v)
-	emit(l, i: newStoreSlot(slot, src: kept, borrow: false))
+	bindFirst(l, slot: slot, v: kept)
 	popPending(l, n: mark)
 end 'storeConverted'
 
@@ -1314,11 +1314,12 @@ function emitCallOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		let conv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info(p).method).result
 		let lends = conv == ast.ResultConv.resultBorrowed
 		let result = appliedTypeOf(l, p: p, ms: ms, node: c.node)
-		pushWitnessArea(l, p: p, ms: ms, args: rest, result: conv, t: result)
+		let area = pushWitnessArea(l, p: p, ms: ms, args: rest, result: conv, t: result)
 		let sig = requirementSignature(l, p: p, ms: ms, c: c, lends: lends, result: result)
 		let owns = requirementOwnership(l, info: c.info(p))
 		let instr = l.b.callWitness(dst, conv: receiverConv(c.info(p).selfConv), slot: slot, recv: argAt(args, index: 0), args: rest, err: err, sig: sig, owns: owns, lends: lends)
 		emit(l, i: instr)
+		madeIn(l, v: dst, area: area)
 		return
 	end 'witness'
 	emitCall(l, p: p, ms: ms, dst: dst, target: target, args: args, err: err)
@@ -1326,10 +1327,12 @@ end 'emitCallOf'
 
 // pushWitnessArea gives the arguments args of a call through a table the frame area that its result, of the type t that is
 // an instance's and given by the convention result, goes to, which the method that meets the requirement takes at the
-// instance the call sees.
-function pushWitnessArea(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates args RegList, result ast.ResultConv, t ast.TypeID)
-	if not ast.takesResultArea(ms.types, reads: p.types, result: result, t: t) then return
-	args.push(callArea(l, p: p, ms: ms, result: result, t: t, kind: kindOfType(p, ms: ms, t: t)))
+// instance the call sees. It is that area, or noReg for none.
+function pushWitnessArea(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates args RegList, result ast.ResultConv, t ast.TypeID) returns Reg
+	if not ast.takesResultArea(ms.types, reads: p.types, result: result, t: t) then return noReg
+	let area = callArea(l, p: p, ms: ms, result: result, t: t, kind: kindOfType(p, ms: ms, t: t))
+	args.push(area)
+	return area
 end 'pushWitnessArea'
 
 // argumentFloats is which of the arguments of a call through a table, the value the table holds being the first, pass a float,
@@ -1422,9 +1425,10 @@ function visitCallExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		var args = argsSince(l, base: base)
 		let fnTy = appliedTypeOf(l, p: p, ms: ms, node: ast.callExprCallee(p.moduleAt(l.mi).tree, id: node))
 		let result = ast.funcResult(ms.types, reads: p.types, t: fnTy)
-		pushResultArea(l, p: p, ms: ms, args: args, t: result)
+		let area = pushResultArea(l, p: p, ms: ms, args: args, t: result)
 		fillPlaces(l, p: p, ms: ms, mark: places)
 		emitValueCall(l, p: p, ms: ms, dst: dst, target: closure, t: fnTy, args: args)
+		madeIn(l, v: dst, area: area)
 		markAddressed(l, p: p, ms: ms, c: c)
 		popArgs(l, n: base)
 		writeBack(l, p: p, ms: ms, mark: places)

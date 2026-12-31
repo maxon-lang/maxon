@@ -121,8 +121,8 @@ enum MKind
 	// end of a bracket that a spill of a opened. It is not a definition of a, which keeps its one definition and its
 	// register; only the bracketed instruction may leave that register holding something else.
 	restore
-	// areaBase sets a to the address of the function's area (MirFunction.areaBytes), which the prologue keeps in a word of the frame:
-	// it can be made again before any use, so no register need keep it.
+	// areaBase sets a to the address aux bytes from the start of the function's area (MirFunction.areaBytes), whose own address the
+	// prologue keeps in a word of the frame: it can be made again before any use, so no register need keep it.
 	areaBase
 	// areaTake takes the function's area, and areaGive gives it back before a return, where the function takes it in its body and not in
 	// its prologue (MirFunction.takesInBody).
@@ -214,9 +214,15 @@ function newSlotMove(kind MKind, reg MReg, slot SpillSlot) returns MInstr
 	return x
 end 'newSlotMove'
 
-// newAreaBaseRead sets reg to the address of the function's area (MKind.areaBase).
-function newAreaBaseRead(reg MReg) returns MInstr
-	return MInstr.make(MKind.areaBase, form: noForm, a: reg, b: noMReg, c: noMReg)
+// outsideArea is what MirFunction.areaAt holds for a register that is not known to hold an address of the area: further from its
+// start than any displacement reaches.
+let outsideArea = 1099511627776 as FullRangeInt
+
+// newAreaBaseRead sets reg to the address at bytes from the start of the function's area (MKind.areaBase).
+function newAreaBaseRead(reg MReg, at Imm32 = 0) returns MInstr
+	var x = MInstr.make(MKind.areaBase, form: noForm, a: reg, b: noMReg, c: noMReg)
+	x.aux = at
+	return x
 end 'newAreaBaseRead'
 
 // newAreaMove is the take of the function's area or a give of it, as an instruction of its body.
@@ -465,12 +471,13 @@ type MirFunction
 	// then move whole (a ymm register's move also moves an xmm value's low half, so no copy needs to know which it is).
 	var wide as Array with bool
 	var holdsWide as bool
-	// areaBase is, by virtual register, whether it holds the address of the function's area (MKind.areaBase), and areaBases those that do.
-	var areaBase as Array with bool
+	// areaAt is, by virtual register, how far from the start of the function's area the address lies that it holds, or outsideArea where
+	// it is not known to hold one there, and areaBases are those that hold the start itself.
+	var areaAt as Array with FullRangeInt
 	var areaBases as MRegList
 
 	static function new(symbol String, canThrow bool, arch ast.TargetArch) returns MirFunction
-		return MirFunction{symbol: symbol.clone(), origin: ir.originUnmarked, arch: arch, instrs: MInstrList.create(0), blocks: MBlockList.create(0), order: MBlockIDList.create(0), blockParams: MRegList.create(0), edges: MEdgeList.create(0), edgeArgs: MRegList.create(0), copies: MCopyList.create(0), symbols: NameList.create(0), symbolAddends: project.CountList.create(0), classes: RegClassList.create(0), fixedSlots: 0, spillSlots: 0, savedRegs: 0, canThrow: canThrow, floatResult: false, stringResult: false, wordResults: 0, level: ast.CpuLevel.baseline, outgoingBytes: 0, incomingStack: false, belowFrame: 0, readsContext: false, callsRegister: false, standsForC: false, keepsSpans: false, pos: ir.noSpan, spans: ir.SpanList.create(0), anchorBlock: project.CountList.create(0), anchorOffset: project.CountList.create(0), anchorEdge: project.CountList.create(0), anchorRank: project.CountList.create(0), lengthened: Array.create(0), wide: Array.create(0), holdsWide: false, areaBytes: 0, areaObjects: AreaObjects.create(0), takesInBody: false, takePlace: AreaTakePlace.prologue, asksForCallees: false, areaBase: Array.create(0), areaBases: MRegList.create(0)}
+		return MirFunction{symbol: symbol.clone(), origin: ir.originUnmarked, arch: arch, instrs: MInstrList.create(0), blocks: MBlockList.create(0), order: MBlockIDList.create(0), blockParams: MRegList.create(0), edges: MEdgeList.create(0), edgeArgs: MRegList.create(0), copies: MCopyList.create(0), symbols: NameList.create(0), symbolAddends: project.CountList.create(0), classes: RegClassList.create(0), fixedSlots: 0, spillSlots: 0, savedRegs: 0, canThrow: canThrow, floatResult: false, stringResult: false, wordResults: 0, level: ast.CpuLevel.baseline, outgoingBytes: 0, incomingStack: false, belowFrame: 0, readsContext: false, callsRegister: false, standsForC: false, keepsSpans: false, pos: ir.noSpan, spans: ir.SpanList.create(0), anchorBlock: project.CountList.create(0), anchorOffset: project.CountList.create(0), anchorEdge: project.CountList.create(0), anchorRank: project.CountList.create(0), lengthened: Array.create(0), wide: Array.create(0), holdsWide: false, areaBytes: 0, areaObjects: AreaObjects.create(0), takesInBody: false, takePlace: AreaTakePlace.prologue, asksForCallees: false, areaAt: Array.create(0), areaBases: MRegList.create(0)}
 	end 'new'
 
 	// noteBelowFrame says that the function's code takes bytes of the stack below its frame for a call.
@@ -482,7 +489,7 @@ type MirFunction
 		let r = try (firstVirtual as Count + classes.count()) as MReg otherwise panic("backend: more virtual registers than an operand names")
 		classes.push(class)
 		wide.push(false)
-		areaBase.push(false)
+		areaAt.push(outsideArea)
 		return r
 	end 'newVReg'
 
@@ -498,26 +505,30 @@ type MirFunction
 	// newAreaBase is a new virtual register that holds the address of the function's area.
 	function newAreaBase(mutates self) returns MReg
 		let r = self.newVReg(RegClass.gpr)
-		self.noteAreaBase(r)
+		self.noteAreaPlace(r, at: 0)
 		return r
 	end 'newAreaBase'
 
-	// noteAreaBase says that the virtual register r holds the address of the function's area.
-	function noteAreaBase(mutates self, r MReg)
-		try areaBase.set(vregIndex(r), value: true) otherwise panic("backend: a virtual register past the function's")
-		areaBases.push(r)
-	end 'noteAreaBase'
+	// noteAreaPlace says that the virtual register r holds the address at bytes from the start of the function's area.
+	function noteAreaPlace(mutates self, r MReg, at FullRangeInt)
+		try areaAt.set(vregIndex(r), value: at) otherwise panic("backend: a virtual register past the function's")
+		if at == 0 then areaBases.push(r)
+	end 'noteAreaPlace'
 
-	// isAreaBase is whether the virtual register numbered v holds the address of the function's area.
-	function isAreaBase(v Count) returns bool
-		return try areaBase.get(v) otherwise panic("backend: a virtual register past the function's")
-	end 'isAreaBase'
+	// areaPlaceIn is how far from the start of the function's area the address lies that r holds, where it is known to hold one there.
+	function areaPlaceIn(r MReg) returns FullRangeInt throws Miss
+		if not isVirtual(r) then throw Miss.notFound
+		let at = try areaAt.get(vregIndex(r)) otherwise panic("backend: a virtual register past the function's")
+		if at == outsideArea then throw Miss.notFound
+		return at
+	end 'areaPlaceIn'
 
 	// newVRegLike is a new virtual register of the class and the width of r, which a piece of r's live range is given.
 	function newVRegLike(mutates self, r MReg) returns MReg
 		if self.isWide(vregIndex(r)) then return self.newWideVReg()
-		if self.isAreaBase(vregIndex(r)) then return self.newAreaBase()
-		return self.newVReg(self.classOfVReg(vregIndex(r)))
+		let like = self.newVReg(self.classOfVReg(vregIndex(r)))
+		self.noteAreaPlace(like, at: try self.areaPlaceIn(r) otherwise return like)
+		return like
 	end 'newVRegLike'
 
 	// classOfVReg is the class of the virtual register numbered v.

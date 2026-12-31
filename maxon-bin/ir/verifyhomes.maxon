@@ -1,0 +1,37 @@
+// The verifier's rule of the frame areas that lowered code gives its slots as their own. A store that does not borrow and whose
+// value is a frame area's register gives the slot that area as its own, where the slot's value lies for as long as the slot
+// lives: every store to such a slot gives it an area as its own, of the same first box and the same bytes. A slot that only
+// names words that lie elsewhere, as the one that a conditional joins in, borrows them.
+
+// homeFaults adds to problems each store of f, the function name as lowered, that gives its slot another area than the slot's
+// first store gives it, or one where the first gives none, or none where the first gives one.
+function homeFaults(name String, f IrFunction, mutates problems ast.StringList)
+	let defs = definitionsOf(f)
+	// One past the first store to each slot, or undefinedAt.
+	var firsts = Array.filled(f.slots.count(), value: undefinedAt) as Array with Count
+	for (k, x) in f.instrs.enumerated() 'stores'
+		if x.op != Opcode.opStoreSlot then continue 'stores'
+		let slot = storeSlotSlot(x)
+		let first = table.itemAt(firsts, at: slot)
+		if first == undefinedAt 'earliest'
+			table.setItemAt(firsts, at: slot, value: table.successor(k as Count))
+			continue 'stores'
+		end 'earliest'
+		let held = homeGiven(f, x: f.instrAt(table.predecessor(first)), defs: defs)
+		let given = homeGiven(f, x: x, defs: defs)
+		if held != given then problems.push("{name}: instruction {k} gives slot {slot} {given}, and instruction {table.predecessor(first)} gives it {held}: a slot that a store gives a frame area as its own has that one area at every store")
+	end 'stores'
+end 'homeFaults'
+
+// homeGiven names the area that the store x of f gives its slot as its own, by its first box and its bytes, which are what
+// make two of them one area.
+function homeGiven(f IrFunction, x Instr, defs Array with Count) returns String
+	let nothing = "no area of its own"
+	let src = storeSlotSrc(x)
+	if storeSlotBorrow(x) or src == noReg then return nothing
+	let at = table.itemAt(defs, at: regIndex(src))
+	if at == undefinedAt then return nothing
+	let made = f.instrAt(table.predecessor(at))
+	if made.op != Opcode.opFrameArea then return nothing
+	return "the {frameAreaBytes(made)} bytes of frame box {frameAreaBox(made)}"
+end 'homeGiven'

@@ -775,7 +775,7 @@ type FrameHomes implements InstrRewriter
 		let offset = self.areaOffset(place)
 		if offset == 0 'base'
 			self.readBase(fn, dst: dst)
-			if isVirtual(dst) then fn.noteAreaBase(dst)
+			if isVirtual(dst) then fn.noteAreaPlace(dst, at: 0)
 			return
 		end 'base'
 		let from = self.areaBase(fn)
@@ -972,14 +972,22 @@ function frameWordsTo(arch ast.TargetArch, object FrameObject) returns Count
 	return slotsOver(try bytes as Count otherwise panic("backend: an object outside the frame"))
 end 'frameWordsTo'
 
-// emitDisplaced sets dst to src plus value, a displacement of a frame, and leaves the flags as they are.
+// emitDisplaced sets dst to src plus value, a displacement of a frame or of its area, and leaves the flags as they are.
 function emitDisplaced(mutates fn MirFunction, dst MReg, src MReg, value FullRangeInt)
 	match fn.arch 'arch'
 		x64 then fn.emit(newX64Target(X64Form.leaRegBaseDisp, a: dst, b: src, c: noMReg, aux: try value as Imm32 otherwise panic("backend: a frame past 2 GiB"), imm: 0))
 		arm64 then emitArm64FrameAddress(fn, dst: dst, src: src, value: value)
 		wasm32 then panic("backend: wasm32 has no frame")
 	end 'arch'
+	noteDisplaced(fn, dst: dst, src: src, value: value)
 end 'emitDisplaced'
+
+// noteDisplaced says of dst, which is src plus value, that it holds an address of the area where src does: spilling then makes it again
+// before a use with one instruction (MKind.areaBase), as it does an address of the frame's own words.
+function noteDisplaced(mutates fn MirFunction, dst MReg, src MReg, value FullRangeInt)
+	let from = try fn.areaPlaceIn(src) otherwise return
+	if isVirtual(dst) then fn.noteAreaPlace(dst, at: areaDisp(try from + value otherwise panic("backend: an area past memory")) as FullRangeInt)
+end 'noteDisplaced'
 
 function emitArm64FrameAddress(mutates fn MirFunction, dst MReg, src MReg, value FullRangeInt)
 	let below = value < 0
@@ -992,6 +1000,7 @@ function emitArm64FrameAddress(mutates fn MirFunction, dst MReg, src MReg, value
 	end 'one'
 	let low = apart and arm64Imm12Max
 	let high = dst if low == 0 else fn.newVReg(RegClass.gpr)
+	if low != 0 then noteDisplaced(fn, dst: high, src: src, value: try value + (low if below else -low) otherwise panic("backend: a frame past the reach of an add"))
 	fn.emit(newArm64Target(Arm64Form.subRegImmHigh if below else Arm64Form.addRegImmHigh, a: high, b: src, c: noMReg, aux: 0, imm: apart shr arm64Imm12Bits))
 	if low != 0 then fn.emit(newArm64Target(near, a: dst, b: high, c: noMReg, aux: 0, imm: low))
 end 'emitArm64FrameAddress'
