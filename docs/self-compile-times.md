@@ -2376,6 +2376,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 01:51:06 | 5f38406f | An expression whose check reported an error has the failed type, made with its diagnostic (#723) | 541263 | 10618 | 9864 | 9936 | 24498816 | 2049.4 | 2151.2 | eric-pc x64-windows | busy machine | 5743 | 125838 | 2.8 | 9.6 | 0.5 | 33024 | — | 254384193406 (index 91.391486, af2ac9f9) |
 | 2026-12-31 01:58:27 | 4f931b91 | A take of released pages commits them with the page heap's lock let go (#678) | 541257 | 9606 | 9753 | 9956 | 24498816 | 2047.1 | 2151.2 | eric-pc x64-windows | busy machine | 6021 | 125858 | 2.1 | 10.0 | 1.5 | 33054 | — | 254395419158 (index 91.526193, af2ac9f9) |
 | 2026-12-31 02:19:30 | 12af2127 | A CI test takes the statuses of a saved spec from the union's cases | 542244 | 9806 | 9813 | 9413 | 24535680 | 2027.1 | 2130.8 | eric-pc x64-windows | busy machine | 5663 | 125887 | 3.9 | 7.6 | 0.9 | 31936 | — | 254991144023 (index 91.516508, af2ac9f9) |
+| 2026-12-31 02:31:39 | 03768bd0 | The case of a file call broken off by EINTR has a row for each rename of the at family | 542244 | 9811 | 9963 | 9771 | 24535680 | 2042.5 | 2153.1 | eric-pc x64-windows | Instructions +0.62% since af2ac9f9 | 5498 | 125887 | 6.3 | 1.8 | 1.5 | 31320 | — | 255233524425 (index 91.495900, af2ac9f9) |
 
 ## Accepted rises
 
@@ -2400,6 +2401,7 @@ its row by hand.
 | 2026-12-30 13:56:29 | a1c9d3bb | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 | 2026-12-30 23:16:09 | a327bc24 | eric-pc x64-windows | Cached, Lint | the fuzzer left maxon at d081a17f, so there are fewer lines for the same fixed work; about 4% of the rise of Lint came before that, in small steps from a1c9d3bb to f5fc8161, over half of it more source and no one commit |
 | 2026-12-30 23:41:30 | 60da33d0 | eric-pc x64-windows | Instructions | a gain that 2 quiet rows in turn show |
+| 2026-12-31 02:31:39 | 03768bd0 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 
 ## Controls
 
@@ -3922,6 +3924,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 01:51:06 | 5f38406f | eric-pc x64-windows | 6 | 50821999 | 11365.4 | 16546 | 1210.2 | 1.999 | 2.56 | 1.85 | — | 31358389 | 2.001 |
 | 2026-12-31 01:58:27 | 4f931b91 | eric-pc x64-windows | 6 | 50822289 | 11365.4 | 17390 | 1212.8 | 1.999 | 2.07 | 1.80 | — | 31358389 | 2.001 |
 | 2026-12-31 02:19:30 | 12af2127 | eric-pc x64-windows | 6 | 50828223 | 11366.2 | 17265 | 1208.8 | 1.999 | 2.11 | 1.82 | — | 31362623 | 2.001 |
+| 2026-12-31 02:31:39 | 03768bd0 | eric-pc x64-windows | 6 | 50828223 | 11366.2 | 16437 | 1209.7 | 1.999 | 2.71 | 1.92 | — | 31362623 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
