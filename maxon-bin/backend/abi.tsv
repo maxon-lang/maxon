@@ -1196,7 +1196,7 @@ const	procSyscallsOffset	287	words	runtime	-	where a processor holds how many bl
 # other processors take the lock to steal what is due or to cancel or reset a timer on the heap, and the thread that
 # waits in the event queue and the monitor read the earliest.
 const	procTimersLockOffset	288	words	runtime	-	where a processor holds its timers' lock (Go's timers.mu): 1 while a thread holds it. It guards the processor's heap and the index of each entry on it, and, with the entry's own lock, the processor word of each entry on it (a timer's in its timerHoldsOffset, greenTimerHeapOffset) and the when its slot says. It comes after a service's armedLock and before an entry's own lock (a timer's, a green thread's timer lock: Go's timers < timer) and the page heap's lock; no thread holds two processors' timers' locks at once, takes one while it holds an entry's lock, takes the scheduler's lock while it holds one, or takes one while it holds the scheduler's.
-const	procTimersOffset	289	words	runtime	-	where a processor holds the address of its timers' heap, a 4-ary min-heap of 16-byte slots {when, entry} (Go's timerWhen) by when each is due, whose entries are the sleeping green threads and the timers that post a message, under the processor's timers' lock.
+const	procTimersOffset	289	words	runtime	-	where a processor holds the address of its timers' heap, a 4-ary min-heap of 24-byte slots {when, entry, seq} (Go's timerWhen, and the entry's place in arm order) by when each is due, equal whens in arm order, whose entries are the sleeping green threads and the timers that post a message, under the processor's timers' lock.
 const	procTimerCountOffset	290	words	runtime	-	where a processor holds how many timers its heap holds, under its timers' lock.
 const	procTimerCapacityOffset	291	words	runtime	-	where a processor holds how many timers its heap has room for, under its timers' lock.
 const	procTimerNextOffset	292	words	runtime	-	where a processor holds when the earliest timer of its heap is due, in nanoseconds, or 0 when there is none (Go's minWhenHeap): written under its timers' lock and read without it.
@@ -1225,7 +1225,10 @@ const	procStartDoublingsOffset	310	words	runtime	-	where a processor holds how o
 const	procStartCountOffset	311	words	runtime	-	where a processor holds the count that raises and lowers procStartDoublingsOffset, between 0 and startCountTop, startCountMiddle as a size begins, which only the thread that holds the processor reads and writes.
 # The processor's free stacks start a line of their own.
 const	procStacksOffset	312	words	runtime	-	where a processor holds its caches of free stacks (stackCaches of stackCacheBytes each), which only the thread that holds the processor reads and writes.
-const	procBytes	336	words	runtime model	-	the size of a processor.
+# The count of the arms of the processor's timers starts a line of its own past the free stacks: an arm of an entry on the
+# processor's heap adds to it from whichever processor makes the arm.
+const	procTimerSeqOffset	336	words	runtime	-	where a processor holds how many arms have taken a place in the arm order of the entries of its heap (stampArm): added to atomically, under the entry's lock, by every arm of an entry that is on the heap or goes onto it.
+const	procBytes	352	words	runtime model	-	the size of a processor.
 
 # A green thread (Go's g): its state, the code it runs and the word it runs it with, the arguments the code reads, the
 # word the code gave back, the stack it runs on once it runs and the registers of that stack while it does not.
@@ -1269,7 +1272,7 @@ const	greenMuteOffset	71	words	runtime	-	where a task readied from a list of slo
 const	greenMarkOffset	72	words	runtime	-	where a task parked on a service that slows it holds its mark: the count of the service's messages that must start before it is let go.
 const	greenSendOnOffset	85	words	runtime	-	where a task parked at a send holds the service whose ring of slowed senders it is on, 0 (noService) while it is on none, and 1 (sendWithdrawn) from a cancel that gave its place back until the task, let go, reads it and clears it: written, but for that clear, only under that service's lock, by the park that joins the ring and by whoever takes it off, which readies it, so that a cancel that finds it named takes it off itself (cancelSendWait).
 const	greenTimerHeapOffset	73	words	runtime	-	where a green thread holds the processor whose timers' heap holds its timer, live or dead (Go's t.ts), 0 while it is on none, written under that processor's timers' lock and the green thread's timer lock.
-const	greenTimerLockOffset	74	words	runtime	-	where a green thread holds the lock of its timer (Go's t.mu): 1 while a thread holds it. It guards its wake (greenWhenOffset) and the when its slot says (greenTimerKeyedOffset), and the clear of its state word's address after a wait with a deadline, against the claim of the deadline's wake; it comes after the lock of the heap its timer is on.
+const	greenTimerLockOffset	74	words	runtime	-	where a green thread holds the lock of its timer (Go's t.mu): 1 while a thread holds it. It guards its wake (greenWhenOffset), its place in arm order (greenTimerSeqOffset) and the when its slot says (greenTimerKeyedOffset), and the clear of its state word's address after a wait with a deadline, against the claim of the deadline's wake; it comes after the lock of the heap its timer is on.
 const	greenTimerKeyedOffset	75	words	runtime	-	where a green thread holds when the slot of its timer on a heap says it is due, written under that heap's lock and its timer lock.
 const	greenSemTimedOffset	76	words	runtime	-	where a green thread that waits for a semaphore until a deadline holds the semaphore's address, 0 in every other wait: its timer then takes it off the semaphore's queue in place of readying a sleeper, and a cancel leaves the timer. It is written before the timer is armed and cleared under the timer lock (greenTimerLockOffset).
 # What a debugger reads of every green thread (docs/COMPILER.md, "Green threads"): the list of every record ever carved, the
@@ -1308,6 +1311,7 @@ const	greenDropHeadOffset	95	words	runtime	-	where a green thread holds the firs
 const	greenDropTailOffset	96	words	runtime	-	where a green thread holds the last of the promises its drops have cancelled and not settled, 0 (noGreen) for none.
 const	greenDropLinkOffset	3	words	runtime	-	where a dropped promise's record holds the next of the queue it is on, 0 (noGreen) for the last.
 const	greenDropSettleOffset	2	words	runtime	-	where a dropped promise's record holds the address of the settle routine of the promise's type, which asyncSettleDrops calls with the promise.
+const	greenTimerSeqOffset	98	words	runtime	-	where a green thread holds the place in arm order of the last arm of its timer, of the arms on the heap that the timer is on or goes onto (procTimerSeqOffset), written under its timer lock (greenTimerLockOffset); its slot on the heap keeps a copy.
 const	greenPartOffset	99	words	runtime	-	where a green thread holds the part of the parallel loop whose chunk it runs, or that the green thread that started it as a coroutine ran, 0 for none: where its reports go (writeReport).
 const	greenSemWaiterOffset	100	words	runtime	-	where a green thread holds its entry in the queue of a semaphore (the semWaiter rows up to the note, which only a thread's has).
 # A return into the program's code that the runtime changed to rt.returnPreempt, so that the call into the runtime that was running when

@@ -1,0 +1,68 @@
+// Timer.reset and Timer.rearm arm a timer anew, in the executable and under the interpreter alike: of three timers set for
+// one wait, the first, reset for the same wait, and the second, rearmed for it, are told after the third. The interpreter's
+// clock can stand still from one arm to the next, so there they are due at one moment and only the order of the arms tells
+// them apart.
+//> told 3
+//> told 1
+//> told 2
+// processors: 1
+
+typealias Tag = int(1 to 3)
+
+typealias ArmedTimers = Array with Timer
+
+// waitMs is the wait of the three timers, and pastThemMs a wait that ends after it.
+let waitMs = 100 as DurationMs
+
+let pastThemMs = 300 as Milliseconds
+
+service Alarms implements Ends has stopPolicy Drain
+	var timers as ArmedTimers
+
+	static function create() returns Self
+		return Self{timers: ArmedTimers.create(0)}
+	end 'create'
+
+	export function arm(mutates self) returns bool
+		var first = Timer.notifyAfter(waitMs, message: self.handle.post(Alarms.Message.told(1)))
+		var second = Timer.notifyAfter(waitMs, message: self.handle.post(Alarms.Message.told(2)))
+		let third = Timer.notifyAfter(waitMs, message: self.handle.post(Alarms.Message.told(3)))
+		let moved = first.reset(waitMs)
+		second.rearm(waitMs, message: self.handle.post(Alarms.Message.told(2)))
+		self.timers.push(first)
+		self.timers.push(second)
+		self.timers.push(third)
+		return moved
+	end 'arm'
+
+	export function told(tag Tag)
+		print("told {tag}\n")
+	end 'told'
+
+	export function heard() returns bool
+		return true
+	end 'heard'
+
+	function finish(consumes self)
+		var held = self.timers
+		while not held.isEmpty() 'cancel'
+			let t = held.pop()
+			t.cancel()
+		end 'cancel'
+		held.dropEmpty()
+	end 'finish'
+end 'Alarms'
+
+function main() returns ExitCode
+	let alarms = spawn Alarms.create()
+	let arming = try alarms.arm() otherwise panic("a send to a service that runs")
+	let moved = await arming
+	if not moved then print("the reset of an armed timer did not move it\n")
+	sleep(pastThemMs)
+	let after = try alarms.heard() otherwise panic("a send to a service that runs")
+	_ = await after
+	alarms.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

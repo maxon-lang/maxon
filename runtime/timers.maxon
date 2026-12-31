@@ -9,22 +9,29 @@
 // breaks the wait of, as Go's wakeNetPoller does, and the monitor starts a thread for a timer that is due while no thread
 // waits there.
 //
-// Each heap is Go's timers.heap: 4-ary (timerHeapN), of 16-byte slots {when, entry} (timerWhen), so a sift compares the
-// whens in the heap's own array and never loads an entry. An entry is a green thread or a timer that posts a message
-// (below) plus timerEntryTag. Each has its own lock (greenTimerLockOffset, timerLockOffset, Go's t.mu), when it is due
-// (greenWhenOffset, timerWhenOffset), when its slot says (greenTimerKeyedOffset, timerKeyedOffset), its index in the heap
-// and the processor whose heap it is on (greenTimerHeapOffset, the top bits of timerHoldsOffset; Go's t.ts), which is
-// written under both that heap's lock and the entry's, as it goes on and as it comes off, and read under the entry's.
+// Each heap is Go's timers.heap: 4-ary (timerHeapN), of 24-byte slots {when, entry, seq} (Go's timerWhen and a copy of the
+// entry's place in arm order), so a sift compares in the heap's own array and never loads an entry. An entry is a green
+// thread or a timer that posts a message (below) plus timerEntryTag. Each has its own lock (greenTimerLockOffset,
+// timerLockOffset, Go's t.mu), when it is due (greenWhenOffset, timerWhenOffset), when its slot says (greenTimerKeyedOffset,
+// timerKeyedOffset), its place in arm order (greenTimerSeqOffset, timerSeqOffset), its index in the heap and the processor
+// whose heap it is on (greenTimerHeapOffset, the top bits of timerHoldsOffset; Go's t.ts), which is written under both that
+// heap's lock and the entry's, as it goes on and as it comes off, and read under the entry's.
+//
+// Entries of a heap that are due at one time fire in the order of their arms, which Maxon's sleep promises (async-sleep, and
+// the interpreter) and Go's heap does not give. Every arm takes its place as it is made, one that finds its entry on a heap
+// too, as Go's modtimer makes a modify a new arm: from a count of the heap that the entry is on or goes onto
+// (procTimerSeqOffset), which is atomic because that arm holds the entry's lock alone and no timers' lock is taken under it.
 //
 // Go's lazy delete and modify (time.go's timerZombie and timerModified): a change to an entry that is on a heap takes the
 // entry's lock alone, from whichever processor makes it, and never the heap's. A cancel, a disarm, a deadline's clear
 // marks the entry dead (a timer with no record armed, a green thread with no wake: Go's zombie) and counts it among its
 // heap's dead (procTimerZombiesOffset, Go's ts.zombies); an arm of a dead entry on a heap makes it live again where it is.
-// A move (modifyEntry) changes only the entry's when, and its slot keeps the when it had, and lowers its heap's earliest
-// modified when (procTimerModifiedOffset, Go's minWhenModified) to the new when where that is earlier; the wait in the event
-// queue and the monitor read it with the heap's earliest (timersWake, Go's wakeTime), and once it is due the heap's owner,
-// or a thief, scans the heap for the moved entries (timersAdjust, Go's adjust); a slot that comes to the top of its heap
-// with an entry moved is put at the entry's when first.
+// A move (modifyEntry) changes only the entry, its when and its place in arm order, and its slot keeps what it had, and
+// lowers its heap's earliest modified when (procTimerModifiedOffset, Go's minWhenModified) to the new when where that is
+// earlier; the wait in the event queue and the monitor read it with the heap's earliest (timersWake, Go's wakeTime), and
+// once it is due the heap's owner, or a thief, scans the heap for the moved entries (timersAdjust, Go's adjust). An arm that
+// leaves the when as it was leaves the slot stale all the same (slotStale). A slot that comes to the top of its heap stale
+// is written anew from its entry first.
 // The heap's owner takes the dead off as they come to the top and in that scan, and scans the heap for them when they are
 // more than a quarter of it (Go's check's force): as it searches for work, and as it arms an entry that goes on the heap,
 // where it first takes the dead off the tail and the top (lockForArm, Go's maybeAdd and cleanHead), so that a green thread
@@ -54,8 +61,12 @@ let timerSlotWhenOffset = 0 as Count
 // timerSlotEntryOffset is where a slot of the heap holds its entry, a green thread or a timer plus timerEntryTag.
 let timerSlotEntryOffset = 8 as Count
 
+// timerSlotSeqOffset is where a slot of the heap holds a copy of its entry's place in arm order, by which the heap is ordered
+// where two whens are equal.
+let timerSlotSeqOffset = 16 as Count
+
 // timerSlotBytes is the size of a slot of the heap.
-let timerSlotBytes = 16 as Count
+let timerSlotBytes = 24 as Count
 
 // timerHeapShift is the log2 of how many children a slot of the heap has, 4 (Go's timerHeapN).
 let timerHeapShift = 2 as Count
@@ -103,10 +114,29 @@ function entryDead(entry Count) returns bool
 	return __Raw.loadAcquire(entry, offset: greenWhenOffset) == noTimer
 end 'entryDead'
 
-// entryChanged is whether an entry on a heap is dead or due at another time than its slot says (Go's timerModified). Read
-// without the entry's lock it is a hint, which the heap's owner reads again under the lock.
-function entryChanged(entry Count) returns bool
-	return entryDead(entry) or entryWhen(entry) != entryKeyed(entry)
+// entrySeq is an entry's place in the order of the arms of its heap's entries (stampArm).
+function entrySeq(entry Count) returns Count
+	let offset = taggedOffset(entry, tag: timerEntryTag, record: timerSeqOffset, green: greenTimerSeqOffset)
+	return __Raw.loadAcquire(entry, offset: offset)
+end 'entrySeq'
+
+// stampArm gives an entry the next place in arm order of a processor's heap, the one that it is on or goes onto, under the
+// entry's lock.
+function stampArm(proc Count, entry Count)
+	let seq = __Raw.wrappingAdd(__Raw.atomicAdd(proc, offset: procTimerSeqOffset, value: 1), right: 1)
+	let offset = taggedOffset(entry, tag: timerEntryTag, record: timerSeqOffset, green: greenTimerSeqOffset)
+	__Raw.storeRelease(entry, offset: offset, value: seq)
+end 'stampArm'
+
+// slotStale is whether the slot at an index of a heap no longer says what its entry does: moved to another when (Go's
+// timerModified), or armed anew. Read without the entry's lock it is a hint, which the heap's owner reads again under the lock.
+function slotStale(proc Count, index Count, entry Count) returns bool
+	return entryWhen(entry) != entryKeyed(entry) or entrySeq(entry) != timerSeq(proc, index: index)
+end 'slotStale'
+
+// entryChanged is whether the entry at an index of a heap is dead or its slot stale, so that the heap's owner has to see to it.
+function entryChanged(proc Count, index Count, entry Count) returns bool
+	return entryDead(entry) or slotStale(proc, index: index, entry: entry)
 end 'entryChanged'
 
 // entryHeap is the processor whose heap an entry is on, or noProc, under the entry's lock: a green thread's word, or for a
@@ -144,8 +174,8 @@ end 'countDead'
 
 // publishWhen writes the when of an entry on a heap moved to earlier, before lowerModified reads its heap's modified when,
 // as Go's modify stores t.astate before it loads minWhenModified (storeSequential). Against timersAdjust's exchange of the
-// modified when for 0, then, either the scan that follows the exchange reads the new when, or lowerModified reads 0 and
-// lowers it again.
+// modified when for 0, then, either the scan that follows the exchange reads the new when and the arm's place, which is
+// written before it (stampArm), or lowerModified reads 0 and lowers it again.
 function publishWhen(entry Count, due Count)
 	let offset = taggedOffset(entry, tag: timerEntryTag, record: timerWhenOffset, green: greenWhenOffset)
 	storeSequential(entry, offset: offset, value: due)
@@ -165,14 +195,16 @@ function lowerModified(proc Count, due Count) returns bool
 	panic("the lowering of a heap's modified when ended")
 end 'lowerModified'
 
-// modifyEntry is Go's modify of an entry on a heap, live or dead, under the entry's lock alone: its when is written
-// (publishWhen) and its heap's modified when lowered to it when it is earlier, which it says (lowerModified). As in Go the
+// modifyEntry is Go's modify of an entry on a heap, live or dead, under the entry's lock alone: its place in arm order
+// (stampArm) and its when (publishWhen) are written and its heap's modified when lowered to it when it is earlier, which it says (lowerModified). As in Go the
 // new when is compared with the heap's modified when, which a thread reads from its cache, and not with the when its slot
 // says, which a reset of a random timer misses in it; a move to later that lowers the modified when only makes the heap's
 // owner put its entries in their places sooner.
 function modifyEntry(entry Count, due Count) returns bool
+	let proc = entryHeap(entry)
+	stampArm(proc, entry: entry)
 	publishWhen(entry, due: due)
-	return lowerModified(entryHeap(entry), due: due)
+	return lowerModified(proc, due: due)
 end 'modifyEntry'
 
 // lockForArm takes an entry's lock for an arm, and, when the entry is on no heap, first the lock of the running
@@ -426,7 +458,7 @@ function timersCleanHead(proc Count, freed Count) returns Count
 			end 'off'
 		end 'tail'
 		let top = timerAt(proc, index: 0)
-		if not entryChanged(top) then break 'clean'
+		if not entryChanged(proc, index: 0, entry: top) then break 'clean'
 		lockEntry(top)
 		let updated = timerUpdate(proc, entry: top)
 		let off = entryHeap(top) == noProc
@@ -438,15 +470,15 @@ function timersCleanHead(proc Count, freed Count) returns Count
 end 'timersCleanHead'
 
 // timerUpdate is Go's updateHeap, for the top of a processor's heap, under its timers' lock and the entry's own: a dead entry is
-// taken off, for the caller to let go of once it has let the entry go, and one due at another time than its slot says is put
-// back at its true when. It says whether it did either.
+// taken off, for the caller to let go of once it has let the entry go, and one whose slot is stale is put back at its true
+// when and place. It says whether it did either.
 function timerUpdate(proc Count, entry Count) returns bool
 	if entryDead(entry) 'dead'
 		timerDropDead(proc, entry: entry)
 		return true
 	end 'dead'
+	if not slotStale(proc, index: 0, entry: entry) then return false
 	let trueWhen = entryWhen(entry)
-	if trueWhen == entryKeyed(entry) then return false
 	setEntryKeyed(entry, due: trueWhen)
 	timerRekey(proc, at: 0, due: trueWhen, entry: entry)
 	return true
@@ -480,8 +512,8 @@ end 'deadlineWakes'
 
 // runTimersAt is runTimers at a time now on a processor's heap, its own (own) or another's: the moved entries are put in
 // their places (timersAdjust) when one of them may be due, then the top of the heap is looked at until it is not due,
-// under its lock and each top entry's: a dead entry is taken off, one due at another time than its slot says is put back
-// at its true when, and one due fires. The timer of a deadline readies its green thread only when it claims the
+// under its lock and each top entry's: a dead entry is taken off, one whose slot is stale is put back at its true when and
+// place, and one due fires. The timer of a deadline readies its green thread only when it claims the
 // wake before what the green thread waits for does (deadlineWakes), under the green thread's timer lock, which the clear of what
 // the wait is on takes too (greenTimerClear). The timers that were let go of last as they came off are
 // freed once the heap's lock is let go.
@@ -501,7 +533,7 @@ function runTimersAt(context Count, proc Count, now Count, own bool)
 	var freed = timersAdjust(proc, now: now, force: false, freed: noRecord)
 	while __Raw.loadWord(proc, offset: procTimerCountOffset) > 0 'top'
 		let entry = timerAt(proc, index: 0)
-		if timerWhen(proc, index: 0) > now and not entryChanged(entry) then break 'top'
+		if timerWhen(proc, index: 0) > now and not entryChanged(proc, index: 0, entry: entry) then break 'top'
 		lockEntry(entry)
 		if timerUpdate(proc, entry: entry) 'updated'
 			let off = entryHeap(entry) == noProc
@@ -554,8 +586,8 @@ function linkBehind(item Count, head Count, last Count, link Count) returns Coun
 end 'linkBehind'
 
 // timersAdjust is Go's adjust, under a processor's timers' lock: when the heap's earliest modified when is due, or when
-// forced, every entry is looked at, the dead taken off and the moved given their true whens in their slots, and the heap
-// is made a heap again. The next timer is first lowered to the modified when, which is then exchanged for 0, so that no
+// forced, every entry is looked at, the dead taken off and the stale slots given their entries' whens and places, and the
+// heap is made a heap again. The next timer is first lowered to the modified when, which is then exchanged for 0, so that no
 // modification made meanwhile is lost: one whose lowering came before the exchange is read by the scan after it, and one after
 // finds 0 and lowers it again. A lowering between the two stores is in neither word until the scan ends, so the heap's wake
 // (timersWake) is late meanwhile, as in Go: a thread that reads it then may wait in the event queue past the moved entry, and the
@@ -575,7 +607,7 @@ function timersAdjust(proc Count, now Count, force bool, freed Count) returns Co
 	var i = 0 as Count
 	while i < __Raw.loadWord(proc, offset: procTimerCountOffset) 'scan'
 		let entry = timerAt(proc, index: i)
-		if not entryChanged(entry) 'same'
+		if not entryChanged(proc, index: i, entry: entry) 'same'
 			i = __Raw.wrappingAdd(i, right: 1)
 			continue 'scan'
 		end 'same'
@@ -583,7 +615,7 @@ function timersAdjust(proc Count, now Count, force bool, freed Count) returns Co
 		if entryDead(entry) 'dead'
 			let last = countEntryOff(proc)
 			if i != last 'moved'
-				timerPlace(proc, index: i, due: timerWhen(proc, index: last), entry: timerAt(proc, index: last))
+				timerPlace(proc, index: i, due: timerWhen(proc, index: last), seq: timerSeq(proc, index: last), entry: timerAt(proc, index: last))
 			end 'moved'
 			setEntryHeap(entry, proc: noProc)
 			countDead(proc, change: stepDown)
@@ -592,12 +624,12 @@ function timersAdjust(proc Count, now Count, force bool, freed Count) returns Co
 			changed = true
 			continue 'scan'
 		end 'dead'
-		let trueWhen = entryWhen(entry)
-		if trueWhen != entryKeyed(entry) 'moved'
+		if slotStale(proc, index: i, entry: entry) 'stale'
+			let trueWhen = entryWhen(entry)
 			setEntryKeyed(entry, due: trueWhen)
-			__Raw.storeWord(timerSlot(proc, index: i), offset: timerSlotWhenOffset, value: trueWhen)
+			timerPlace(proc, index: i, due: trueWhen, seq: entrySeq(entry), entry: entry)
 			changed = true
-		end 'moved'
+		end 'stale'
 		unlockEntry(entry)
 		i = __Raw.wrappingAdd(i, right: 1)
 	end 'scan'
@@ -606,7 +638,7 @@ function timersAdjust(proc Count, now Count, force bool, freed Count) returns Co
 		var at = __Raw.wrappingAdd(timerParent(__Raw.wrappingSub(count, right: 1)), right: 1)
 		while at > 0 'down'
 			at = __Raw.wrappingSub(at, right: 1)
-			timerSiftDown(proc, at: at, due: timerWhen(proc, index: at), entry: timerAt(proc, index: at), count: count)
+			timerSiftDown(proc, at: at, due: timerWhen(proc, index: at), seq: timerSeq(proc, index: at), entry: timerAt(proc, index: at), count: count)
 		end 'down'
 	end 'heapify'
 	var next = noTimer
@@ -689,13 +721,26 @@ function timerWhen(proc Count, index Count) returns Count
 	return __Raw.loadWord(timerSlot(proc, index: index), offset: timerSlotWhenOffset)
 end 'timerWhen'
 
+// timerSeq is the place in arm order of the entry at an index of the heap.
+function timerSeq(proc Count, index Count) returns Count
+	return __Raw.loadWord(timerSlot(proc, index: index), offset: timerSlotSeqOffset)
+end 'timerSeq'
+
+// timerBefore is whether an entry due at due, of the place seq in arm order, fires before one due at otherDue, of the place
+// otherSeq: the one order of a heap, which every sift compares by. The places are lazy, so that a sift loads one only where
+// the deadlines are equal.
+function timerBefore(due Count, lazy seq Count, otherDue Count, lazy otherSeq Count) returns bool
+	return due < otherDue or (due == otherDue and seq < otherSeq)
+end 'timerBefore'
+
 // timerPush puts an entry due at due on a processor's heap, under its timers' lock and the entry's own, names the processor
 // in the entry, for a timer takes the hold of its slot, and keeps the processor's next timer.
 function timerPush(proc Count, due Count, entry Count)
 	let count = __Raw.loadWord(proc, offset: procTimerCountOffset)
 	if count == __Raw.loadWord(proc, offset: procTimerCapacityOffset) then growTimers(proc, count: count)
 	__Raw.storeRelease(proc, offset: procTimerCountOffset, value: __Raw.wrappingAdd(count, right: 1))
-	timerSiftUp(proc, at: count, due: due, entry: entry)
+	stampArm(proc, entry: entry)
+	timerSiftUp(proc, at: count, due: due, seq: entrySeq(entry), entry: entry)
 	setEntryKeyed(entry, due: due)
 	setEntryHeap(entry, proc: proc)
 	if isTimerEntry(entry) 'hold'
@@ -712,7 +757,7 @@ function timerRemove(proc Count, entry Count)
 	let at = timerIndexOf(entry)
 	let count = countEntryOff(proc)
 	if at != count 'moved'
-		timerPlaceAt(proc, at: at, due: timerWhen(proc, index: count), entry: timerAt(proc, index: count), count: count)
+		timerPlaceAt(proc, at: at, due: timerWhen(proc, index: count), seq: timerSeq(proc, index: count), entry: timerAt(proc, index: count), count: count)
 	end 'moved'
 	setEntryHeap(entry, proc: noProc)
 	if count == 0 'empty'
@@ -732,19 +777,21 @@ function countEntryOff(proc Count) returns Count
 	return left
 end 'countEntryOff'
 
-// timerRekey moves an entry on the heap to a new when, under its timers' lock, and keeps the processor's next timer.
+// timerRekey puts an entry on the heap at its when and its place in arm order, under its timers' lock and the entry's own,
+// and keeps the processor's next timer.
 function timerRekey(proc Count, at Count, due Count, entry Count)
-	timerPlaceAt(proc, at: at, due: due, entry: entry, count: __Raw.loadWord(proc, offset: procTimerCountOffset))
+	timerPlaceAt(proc, at: at, due: due, seq: entrySeq(entry), entry: entry, count: __Raw.loadWord(proc, offset: procTimerCountOffset))
 	__Raw.storeRelease(proc, offset: procTimerNextOffset, value: timerWhen(proc, index: 0))
 end 'timerRekey'
 
-// timerPlaceAt places an entry due at due at an index of a heap of count, from where it rises or sinks to its place.
-function timerPlaceAt(proc Count, at Count, due Count, entry Count, count Count)
-	if at > 0 and timerWhen(proc, index: timerParent(at)) > due 'up'
-		timerSiftUp(proc, at: at, due: due, entry: entry)
+// timerPlaceAt places an entry due at due, of the place seq in arm order, at an index of a heap of count, from where it rises
+// or sinks to its place.
+function timerPlaceAt(proc Count, at Count, due Count, seq Count, entry Count, count Count)
+	if at > 0 and timerBefore(due, seq: seq, otherDue: timerWhen(proc, index: timerParent(at)), otherSeq: timerSeq(proc, index: timerParent(at))) 'up'
+		timerSiftUp(proc, at: at, due: due, seq: seq, entry: entry)
 		return
 	end 'up'
-	timerSiftDown(proc, at: at, due: due, entry: entry, count: count)
+	timerSiftDown(proc, at: at, due: due, seq: seq, entry: entry, count: count)
 end 'timerPlaceAt'
 
 // timerParent is the index of the parent of a slot of the heap past the first.
@@ -752,22 +799,23 @@ function timerParent(index Count) returns Count
 	return __Raw.wrappingSub(index, right: 1) shr timerHeapShift
 end 'timerParent'
 
-// timerSiftUp places an entry due at due at an index of the heap or above it, past the parents that are due no earlier.
-function timerSiftUp(proc Count, at Count, due Count, entry Count)
+// timerSiftUp places an entry due at due, of the place seq in arm order, at an index of the heap or above it, past the parents
+// that it fires before.
+function timerSiftUp(proc Count, at Count, due Count, seq Count, entry Count)
 	var index = at
 	while index > 0 'up'
 		let parent = timerParent(index)
-		let parentWhen = timerWhen(proc, index: parent)
-		if parentWhen <= due then break 'up'
-		timerPlace(proc, index: index, due: parentWhen, entry: timerAt(proc, index: parent))
+		let parentDue = timerWhen(proc, index: parent)
+		if not timerBefore(due, seq: seq, otherDue: parentDue, otherSeq: timerSeq(proc, index: parent)) then break 'up'
+		timerPlace(proc, index: index, due: parentDue, seq: timerSeq(proc, index: parent), entry: timerAt(proc, index: parent))
 		index = parent
 	end 'up'
-	timerPlace(proc, index: index, due: due, entry: entry)
+	timerPlace(proc, index: index, due: due, seq: seq, entry: entry)
 end 'timerSiftUp'
 
-// timerSiftDown places an entry due at due at an index of a heap of count or below it, past the children that are due
-// earlier: of the up to four children, the earliest.
-function timerSiftDown(proc Count, at Count, due Count, entry Count, count Count)
+// timerSiftDown places an entry due at due, of the place seq in arm order, at an index of a heap of count or below it, past the
+// children that fire before it: of the up to four children, the first to fire.
+function timerSiftDown(proc Count, at Count, due Count, seq Count, entry Count, count Count)
 	var index = at
 	while true 'down'
 		let first = __Raw.wrappingAdd(try index * timerHeapArity otherwise panic("the timers outgrow memory"), right: 1)
@@ -775,25 +823,26 @@ function timerSiftDown(proc Count, at Count, due Count, entry Count, count Count
 		var past = __Raw.wrappingAdd(first, right: timerHeapArity)
 		if past > count then past = count
 		var child = first
-		var childWhen = timerWhen(proc, index: first)
+		var childDue = timerWhen(proc, index: first)
 		for other in __Raw.wrappingAdd(first, right: 1) upto past 'children'
-			let otherWhen = timerWhen(proc, index: other)
-			if otherWhen < childWhen 'earlier'
+			let otherDue = timerWhen(proc, index: other)
+			if timerBefore(otherDue, seq: timerSeq(proc, index: other), otherDue: childDue, otherSeq: timerSeq(proc, index: child)) 'earlier'
 				child = other
-				childWhen = otherWhen
+				childDue = otherDue
 			end 'earlier'
 		end 'children'
-		if due <= childWhen then break 'down'
-		timerPlace(proc, index: index, due: childWhen, entry: timerAt(proc, index: child))
+		if timerBefore(due, seq: seq, otherDue: childDue, otherSeq: timerSeq(proc, index: child)) then break 'down'
+		timerPlace(proc, index: index, due: childDue, seq: timerSeq(proc, index: child), entry: timerAt(proc, index: child))
 		index = child
 	end 'down'
-	timerPlace(proc, index: index, due: due, entry: entry)
+	timerPlace(proc, index: index, due: due, seq: seq, entry: entry)
 end 'timerSiftDown'
 
-// timerPlace puts an entry due at due at an index of the heap, which the entry keeps.
-function timerPlace(proc Count, index Count, due Count, entry Count)
+// timerPlace puts an entry due at due, of the place seq in arm order, at an index of the heap, which the entry keeps.
+function timerPlace(proc Count, index Count, due Count, seq Count, entry Count)
 	let slot = timerSlot(proc, index: index)
 	__Raw.storeWord(slot, offset: timerSlotWhenOffset, value: due)
+	__Raw.storeWord(slot, offset: timerSlotSeqOffset, value: seq)
 	__Raw.storeWord(slot, offset: timerSlotEntryOffset, value: entry)
 	let offset = taggedOffset(entry, tag: timerEntryTag, record: timerIndexOffset, green: greenTimerIndexOffset)
 	__Raw.storeWord(entry, offset: offset, value: index)
@@ -816,6 +865,7 @@ function growTimers(proc Count, count Count)
 		let to = __Raw.wrappingAdd(grown, right: slotsBytes(i))
 		__Raw.storeWord(to, offset: timerSlotWhenOffset, value: __Raw.loadWord(from, offset: timerSlotWhenOffset))
 		__Raw.storeWord(to, offset: timerSlotEntryOffset, value: __Raw.loadWord(from, offset: timerSlotEntryOffset))
+		__Raw.storeWord(to, offset: timerSlotSeqOffset, value: __Raw.loadWord(from, offset: timerSlotSeqOffset))
 	end 'copy'
 	__Raw.storeWord(proc, offset: procTimersOffset, value: grown)
 	__Raw.storeWord(proc, offset: procTimerCapacityOffset, value: capacity)
@@ -866,7 +916,7 @@ let timerIndexOffset = 32 as Count
 
 // timerHoldsOffset counts the handle, the posted records that name the timer and its slot while it is on a heap, in its low
 // bits (timerHoldsMask), and holds in its top bits (from timerProcShift) the id plus one of the processor whose heap the
-// timer is on (Go's t.ts), 0 while it is on none: kept in this word so that the record stays 56 bytes. Each change once the timer
+// timer is on (Go's t.ts), 0 while it is on none: kept in this word so that the record stays 64 bytes. Each change once the timer
 // is made is an atomic add: a hold is taken and the processor changed under the timer's lock, but a hold is given up without it
 // (timerLetGo).
 let timerHoldsOffset = 40 as Count
@@ -881,7 +931,10 @@ let timerProcUnit = 0x0001000000000000 as Count
 // timerKeyedOffset is when the timer's slot on its heap says it is due, written under both locks.
 let timerKeyedOffset = 48 as Count
 
-let timerBytes = 56 as Count
+// timerSeqOffset is the place in arm order of the timer's last arm, written under its lock (stampArm).
+let timerSeqOffset = 56 as Count
+
+let timerBytes = 64 as Count
 
 let timerInFlightTag = 1 as Count
 

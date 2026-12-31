@@ -1425,6 +1425,8 @@ release's version as its heading when the release is cut.
   room of their processor's run queue: 256 slots less what the queue already holds. Beyond that the order is the run
   queue's, as in Go. Timer messages (`Timer.notifyAfter`, `Ticker`) that fall due together reach their service in
   deadline order. 0.7.0 resumed the earliest and then the rest latest first, and delivered such messages latest first.
+  Timers due at the same moment fire in the order they were armed, a reset or a rearm of a `Timer` and a cancel that ends
+  a sleep counting as arms; 0.7.0 could fire the last before the second.
   Fix: nothing, for a program that orders its work by its own awaits and messages; one that relied on the old order orders
   that work itself.
 

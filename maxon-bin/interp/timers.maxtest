@@ -1,18 +1,16 @@
-// ListedTimers is the store of the armed timers as a list swept by a scan: the order in which Timers makes timers due is the one
+// ListedTimers is the store of the armed timers as a list in the order of their arms, swept by a scan: the order in which Timers makes timers due is the one
 // that this holds it to, whatever Timers keeps them in.
 type ListedTimers
 	var whens as ir.WordList
 	var armedRecords as project.CountList
-	var onList as BoolList
 	var list as project.CountList
 	var next as ir.Word
 
 	static function new(timers Count) returns ListedTimers
-		var t = ListedTimers{whens: ir.WordList.create(0), armedRecords: project.CountList.create(0), onList: BoolList.create(0), list: project.CountList.create(0), next: noTimer}
+		var t = ListedTimers{whens: ir.WordList.create(0), armedRecords: project.CountList.create(0), list: project.CountList.create(0), next: noTimer}
 		while t.whens.count() <= timers 'rows'
 			t.whens.push(0)
 			t.armedRecords.push(0)
-			t.onList.push(false)
 		end 'rows'
 		return t
 	end 'new'
@@ -27,16 +25,14 @@ type ListedTimers
 
 	function setWhen(mutates self, t Count, at ir.Word)
 		try whens.set(t, value: at) otherwise panic("timers: no timer {t}")
+		if takeOut(list, value: t) then list.push(t)
 		if next == noTimer or at < next then next = at
 	end 'setWhen'
 
 	function arm(mutates self, t Count, record Count, at ir.Word)
 		try armedRecords.set(t, value: record) otherwise panic("timers: no timer {t}")
-		let listed = try onList.get(t) otherwise panic("timers: no timer {t}")
-		if not listed 'list'
-			try onList.set(t, value: true) otherwise panic("timers: no timer {t}")
-			list.push(t)
-		end 'list'
+		_ = takeOut(list, value: t)
+		list.push(t)
 		self.setWhen(t, at: at)
 	end 'arm'
 
@@ -52,7 +48,6 @@ type ListedTimers
 		for t in current 'timers'
 			let at = self.when(t)
 			if self.armed(t) == 0 or at <= now 'off'
-				try onList.set(t, value: false) otherwise panic("timers: no timer {t}")
 				if self.armed(t) != 0 then due.push(t)
 				continue 'timers'
 			end 'off'
@@ -106,9 +101,8 @@ function armedCountOf(listed ListedTimers) returns Count
 	return count
 end 'armedCountOf'
 
-// Timers become due in the order of their times, and those due at once in the order they were put on the list, where a timer that
-// was disarmed keeps its place until a sweep takes it off: held to the list that swept by a scan, under arms, disarms, moves
-// and sweeps that draw many equal times.
+// Timers become due in the order of their times, and those due at once in the order of their arms, a move being an arm anew:
+// held to the list swept by a scan, under arms, disarms, moves and sweeps that draw many equal times.
 test 'timers come due in the order that a swept list gives'
 	let timerCount = 8 as Count
 	var timers = Timers.new()

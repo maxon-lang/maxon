@@ -8880,7 +8880,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   a timer and busy for the rest of it. The times of a file are its file system's. A timer that posts a message (`Timer`, `Ticker`) is set on the same clock, and a posted message is a behaviour of
   its service that no send queued, queued by its timer's fire, a cancel or a watched service's end (`posted.maxon`): its start
   takes no place in the gate, a mark counts it while it is queued, and a cancel, a reset or a rearm drops a fire that is queued
-  and has not started. Timers due at once fire in the order they are due, then in the order they were armed. Members of one
+  and has not started. Timers due at once fire in the order they are due, then in the order they were armed, a reset and a rearm being arms anew. Members of one
   strand reach each other's data, and a coroutine reaches the state its root's message holds. A root that ends while a coroutine of
   its strand has still to run is a **data race**: the native runtime keeps the strand in the root's record, and gives the record to
   another green thread, so a promise that leaves the thread that started it (in the error of an iteration of a parallel loop) breaks

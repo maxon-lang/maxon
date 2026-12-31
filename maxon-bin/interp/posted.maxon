@@ -5,8 +5,8 @@
 // own service does, and it then runs as a message whose start (rt.service.postedStart) takes no place in the gate and says
 // whether it runs or drops what it holds. A timer is a row of its own that holds the record it is armed with, or the one of
 // its last fire, queued and not started; a cancel, a reset or an arm anew drops that fire, as Go 1.23's Stop and Reset do.
-// The armed timers are on a list in the order they were armed, as the runtime's heap holds them, swept lazily: a cancel or a
-// disarm leaves its timer dead where it is, and the sweep that a due timer brings on takes it off (Go's zombies). A socket's
+// The armed timers are a heap by when each is due and then by the order of their arms, as the runtime's heaps order them, a
+// reset or a rearm being an arm anew; a disarm takes its timer off it. A socket's
 // readiness on the loopback (socket.maxon) queues the record armed on it as a timer's fire does, and so does a signal that the
 // interrupt hub gives a watch (interrupts.maxon).
 
@@ -142,10 +142,8 @@ end 'PostedWatches'
 
 // Timers are the timers that post a message, by their id from 1: when each is due, or was at its last fire, its period in
 // nanoseconds (0 for a Timer), the record it is armed with or 0, the record of its last fire while that is queued and has
-// not started or 0, and whether it is on the list of the armed. The list is the order the timers were put on it, which seqs
-// keeps, and the armed timers are a min-heap by when each is due and then by that order. A timer that is disarmed stays on
-// the list, dead and off the heap, keeping its place if it is armed again, until the next takeDue sweeps the dead off. next is
-// no later than the earliest armed timer is due, or noTimer while none is armed, so that a turn looks at the heap only once a
+// not started or 0, and its place in the order of the arms, which seqs keeps and each arm and reset take anew. The armed
+// timers are a min-heap by when each is due and then by that place. next is no later than the earliest armed timer is due, or noTimer while none is armed, so that a turn looks at the heap only once a
 // timer may be due. ended is whether the timer's handle was ended (entryTimerCancel), which its owner does once and names it no more.
 type Timers
 	var pool as RowPool
@@ -154,18 +152,15 @@ type Timers
 	var periods as ir.WordList
 	var armedRecords as project.CountList
 	var inFlights as project.CountList
-	var onList as BoolList
 	var seqs as project.CountList
 	var heap as project.CountList
 	var heapPlaces as project.CountList
-	var dead as project.CountList
-	var deadPlaces as project.CountList
-	var listed as Count
+	var arms as Count
 	var next as ir.Word
 	var armedCount as Count
 
 	static function new() returns Timers
-		var t = Timers{pool: RowPool.new(), ended: BoolList.create(0), whens: ir.WordList.create(0), periods: ir.WordList.create(0), armedRecords: project.CountList.create(0), inFlights: project.CountList.create(0), onList: BoolList.create(0), seqs: project.CountList.create(0), heap: project.CountList.create(0), heapPlaces: project.CountList.create(0), dead: project.CountList.create(0), deadPlaces: project.CountList.create(0), listed: 0, next: noTimer, armedCount: 0}
+		var t = Timers{pool: RowPool.new(), ended: BoolList.create(0), whens: ir.WordList.create(0), periods: ir.WordList.create(0), armedRecords: project.CountList.create(0), inFlights: project.CountList.create(0), seqs: project.CountList.create(0), heap: project.CountList.create(0), heapPlaces: project.CountList.create(0), arms: 0, next: noTimer, armedCount: 0}
 		t.heap.push(0)
 		t.writeRow(PutRow.row, id: 0)
 		return t
@@ -184,16 +179,12 @@ type Timers
 		row.number(periods, at: id, value: 0)
 		row.count(armedRecords, at: id, value: 0)
 		row.count(inFlights, at: id, value: 0)
-		row.flag(onList, at: id, value: false)
 		row.count(seqs, at: id, value: 0)
 		row.count(heapPlaces, at: id, value: 0)
-		row.count(deadPlaces, at: id, value: 0)
 	end 'writeRow'
 
-	// giveBack gives back the row of a timer whose handle was ended: it is swept off the list if it is still dead on it, which
-	// loses no place, since nothing arms it again.
+	// giveBack gives back the row of a timer whose handle was ended.
 	function giveBack(mutates self, id Count, poisoning bool)
-		unlistPlaced(dead, places: deadPlaces, value: id)
 		pool.giveBack(id, again: not poisoning)
 		if poisoning then self.writeRow(PoisonedRow.row, id: id)
 	end 'giveBack'
@@ -206,9 +197,11 @@ type Timers
 		return try whens.get(t) otherwise panic("interp: no timer {t}")
 	end 'when'
 
-	// setWhen moves the fire of a timer, and its place on the heap while it is on it.
+	// setWhen arms timer t anew at at: it takes the last place in the order of the arms, and moves on the heap while it is on it.
 	function setWhen(mutates self, t Count, at ir.Word)
 		try whens.set(t, value: at) otherwise panic("interp: no timer {t}")
+		arms = table.successor(arms)
+		try seqs.set(t, value: arms) otherwise panic("interp: no timer {t}")
 		self.lowerNext(at)
 		let place = self.heapPlace(t)
 		if place != 0 then self.reseat(place)
@@ -239,43 +232,28 @@ type Timers
 		if next == noTimer or at < next then next = at
 	end 'lowerNext'
 
-	// arm arms timer t with record at at: one that was armed already keeps its place on the list, and so does one that was
-	// disarmed and has not been swept off it, as an entry on the runtime's heap is modified where it is.
+	// arm arms timer t with record at at.
 	function arm(mutates self, t Count, record Count, at ir.Word)
 		if self.armed(t) == 0 then armedCount = table.successor(armedCount)
 		try armedRecords.set(t, value: record) otherwise panic("interp: no timer {t}")
-		let listedAlready = try onList.get(t) otherwise panic("interp: no timer {t}")
-		if not listedAlready 'list'
-			try onList.set(t, value: true) otherwise panic("interp: no timer {t}")
-			listed = table.successor(listed)
-			try seqs.set(t, value: listed) otherwise panic("interp: no timer {t}")
-		end 'list'
 		self.setWhen(t, at: at)
 		if self.heapPlace(t) == 0 then self.heapPut(t)
 	end 'arm'
 
-	// disarm takes the record off an armed timer, which is left dead on the list.
+	// disarm takes the record off an armed timer, and the timer off the heap.
 	function disarm(mutates self, t Count)
 		try armedRecords.set(t, value: 0) otherwise panic("interp: no timer {t}")
 		armedCount = table.predecessor(armedCount)
 		self.heapTake(t)
-		let listedAlready = try onList.get(t) otherwise panic("interp: no timer {t}")
-		if listedAlready then listPlaced(dead, places: deadPlaces, value: t)
 	end 'disarm'
 
-	// takeDue takes the armed timers due at now off the list, in the order they are due, those due at once in the order they
-	// are on it, and sweeps the dead off; next becomes the earliest of those left.
+	// takeDue takes the armed timers due at now off the heap, in the order they are due, those due at once in the order of
+	// their arms; next becomes the earliest of those left.
 	function takeDue(mutates self, now ir.Word) returns project.CountList
-		let swept = exchange(dead, value: project.CountList.create(0))
-		for t in swept 'sweep'
-			try deadPlaces.set(t, value: 0) otherwise panic("interp: no timer {t}")
-			if self.armed(t) == 0 then try onList.set(t, value: false) otherwise panic("interp: no timer {t}")
-		end 'sweep'
 		var due = project.CountList.create(0)
 		while self.heap.count() > 1 and self.when(self.top()) <= now 'due'
 			let t = self.top()
 			self.heapTake(t)
-			try onList.set(t, value: false) otherwise panic("interp: no timer {t}")
 			due.push(t)
 		end 'due'
 		_ = self.earliest()
@@ -305,7 +283,7 @@ type Timers
 		return try heap.get(place) otherwise panic("interp: a place {place} past the heap of timers")
 	end 'heapAt'
 
-	// dueBefore is whether timer a is due before timer b: by when, and at one time in the order they are on the list.
+	// dueBefore is whether timer a is due before timer b: by when, and at one time in the order of their arms.
 	function dueBefore(a Count, b Count) returns bool
 		let wa = self.when(a)
 		let wb = self.when(b)

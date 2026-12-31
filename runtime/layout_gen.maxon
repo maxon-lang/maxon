@@ -1902,7 +1902,7 @@ let procSyscallsOffset = 2296 as Count
 // procTimersLockOffset is where a processor holds its timers' lock (Go's timers.mu): 1 while a thread holds it. It guards the processor's heap and the index of each entry on it, and, with the entry's own lock, the processor word of each entry on it (a timer's in its timerHoldsOffset, greenTimerHeapOffset) and the when its slot says. It comes after a service's armedLock and before an entry's own lock (a timer's, a green thread's timer lock: Go's timers < timer) and the page heap's lock; no thread holds two processors' timers' locks at once, takes one while it holds an entry's lock, takes the scheduler's lock while it holds one, or takes one while it holds the scheduler's.
 let procTimersLockOffset = 2304 as Count
 
-// procTimersOffset is where a processor holds the address of its timers' heap, a 4-ary min-heap of 16-byte slots {when, entry} (Go's timerWhen) by when each is due, whose entries are the sleeping green threads and the timers that post a message, under the processor's timers' lock.
+// procTimersOffset is where a processor holds the address of its timers' heap, a 4-ary min-heap of 24-byte slots {when, entry, seq} (Go's timerWhen, and the entry's place in arm order) by when each is due, equal whens in arm order, whose entries are the sleeping green threads and the timers that post a message, under the processor's timers' lock.
 let procTimersOffset = 2312 as Count
 
 // procTimerCountOffset is where a processor holds how many timers its heap holds, under its timers' lock.
@@ -1959,8 +1959,11 @@ let procStartCountOffset = 2488 as Count
 // procStacksOffset is where a processor holds its caches of free stacks (stackCaches of stackCacheBytes each), which only the thread that holds the processor reads and writes.
 let procStacksOffset = 2496 as Count
 
+// procTimerSeqOffset is where a processor holds how many arms have taken a place in the arm order of the entries of its heap (stampArm): added to atomically, under the entry's lock, by every arm of an entry that is on the heap or goes onto it.
+let procTimerSeqOffset = 2688 as Count
+
 // procBytes is the size of a processor.
-let procBytes = 2688 as Count
+let procBytes = 2816 as Count
 
 // greenStatusOffset is where a green thread holds its status (greenIdle, greenRunnable, ...), changed by a compare-exchange or an exchange where another thread may change it at once, and otherwise by its one writer's release store.
 let greenStatusOffset = 0 as Count
@@ -2064,7 +2067,7 @@ let greenSendOnOffset = 680 as Count
 // greenTimerHeapOffset is where a green thread holds the processor whose timers' heap holds its timer, live or dead (Go's t.ts), 0 while it is on none, written under that processor's timers' lock and the green thread's timer lock.
 let greenTimerHeapOffset = 584 as Count
 
-// greenTimerLockOffset is where a green thread holds the lock of its timer (Go's t.mu): 1 while a thread holds it. It guards its wake (greenWhenOffset) and the when its slot says (greenTimerKeyedOffset), and the clear of its state word's address after a wait with a deadline, against the claim of the deadline's wake; it comes after the lock of the heap its timer is on.
+// greenTimerLockOffset is where a green thread holds the lock of its timer (Go's t.mu): 1 while a thread holds it. It guards its wake (greenWhenOffset), its place in arm order (greenTimerSeqOffset) and the when its slot says (greenTimerKeyedOffset), and the clear of its state word's address after a wait with a deadline, against the claim of the deadline's wake; it comes after the lock of the heap its timer is on.
 let greenTimerLockOffset = 592 as Count
 
 // greenTimerKeyedOffset is where a green thread holds when the slot of its timer on a heap says it is due, written under that heap's lock and its timer lock.
@@ -2135,6 +2138,9 @@ let greenDropLinkOffset = 24 as Count
 
 // greenDropSettleOffset is where a dropped promise's record holds the address of the settle routine of the promise's type, which asyncSettleDrops calls with the promise.
 let greenDropSettleOffset = 16 as Count
+
+// greenTimerSeqOffset is where a green thread holds the place in arm order of the last arm of its timer, of the arms on the heap that the timer is on or goes onto (procTimerSeqOffset), written under its timer lock (greenTimerLockOffset); its slot on the heap keeps a copy.
+let greenTimerSeqOffset = 784 as Count
 
 // greenPartOffset is where a green thread holds the part of the parallel loop whose chunk it runs, or that the green thread that started it as a coroutine ran, 0 for none: where its reports go (writeReport).
 let greenPartOffset = 792 as Count

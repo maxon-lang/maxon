@@ -58,8 +58,10 @@ load, a coarse OS timer, or a park that overslept. In that pass the timer store 
 ⇒ **Threads resume in `(deadline, arm order)` order: deadline order, then arm order, within one pass whose sleepers
 fit in the room of their processor's run queue.** Room means 256 slots less what the queue already holds. Beyond that
 the order is the run queue's, as in Go. An earlier deadline resumes first, and among threads whose deadlines are
-equal, the one that armed its timer first resumes first. The messages of timers (`Timer.notifyAfter`, `Ticker`) that
-one pass finds due are queued on their services in the same order.
+equal, the one that armed its timer first resumes first. Ties fire in arm order, and a reset or a rearm of a
+`Timer` and a cancel that ends a sleep count as arms: each takes a new place in that order, though its timer is on a
+heap already. The messages of timers (`Timer.notifyAfter`, `Ticker`) that one pass finds due are queued on their
+services in the same order.
 `coalesced-pass-fires-in-deadline-order` below holds it for coroutines,
 `a-coalesced-pass-runs-sleeping-services-in-deadline-order` for green threads,
 `a-coalesced-pass-tells-a-service-its-timers-in-deadline-order` for timers' messages, and
