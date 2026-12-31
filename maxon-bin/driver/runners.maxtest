@@ -65,7 +65,7 @@ test 'the launcher of a run through WSL starts the program it is given and ends 
 		let run = runExecutable(launcher, runner: TargetRunner.native, directory: inheritedDirectory, environment: StringArray.create(0), arguments: arguments, input: StandardInput.text(""), deadlineMs: table.toolDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: HeldRunEnd.unheld)
 		let out = match consumes run 'run'
 			ran(value) gives value
-			leftRunning(_, running) gives panic("runners: the launched program left {running.joined(separator: ", ")} running")
+			leftRunning(out, running) gives panic("runners: {endedLeavingReport("launched program", out: out, entries: running)}")
 			cannotStart(reason) gives panic("runners: the launcher is reported as not started: {reason}")
 			timedOut(report) gives panic("runners: the launched program outlived its deadline: {report}")
 			lost(report) gives panic("runners: the launched program lost its exit code: {report}")
@@ -910,7 +910,7 @@ test '`interp` refuses the aes tier that is named for the program it runs'
 	made.ended()
 	match consumes run 'run'
 		ran(out) then table.assertEqStr(out.stderr, expected: "{ir.hashTierVariable}={ir.hashTierAesName} is not available on this host: its best hash tier is software\n", label: "what `interp` says of a named aes tier")
-		leftRunning(_, running) then panic("runners: the compiler left {running.joined(separator: ", ")} running")
+		leftRunning(out, running) then panic("runners: {endedLeavingReport("compiler", out: out, entries: running)}")
 		cannotStart(reason) then panic("runners: the compiler did not start: {reason}")
 		timedOut(report) then panic("runners: the compiler timed out: {report}")
 		lost(report) then panic("runners: the compiler lost its exit code: {report}")
@@ -927,7 +927,7 @@ function compilerStdout(arguments StringArray, pins HashPins) returns String
 	let run = compilerRun(compiler.path, directory: inheritedDirectory, arguments: arguments, pins: pins, serial: 0)
 	return match consumes run 'run'
 		ran(out) gives out.stdout
-		leftRunning(_, running) gives panic("runners: the compiler left {running.joined(separator: ", ")} running")
+		leftRunning(out, running) gives panic("runners: {endedLeavingReport("compiler", out: out, entries: running)}")
 		cannotStart(reason) gives panic("runners: the compiler did not start: {reason}")
 		timedOut(report) gives panic("runners: the compiler timed out: {report}")
 		lost(report) gives panic("runners: the compiler lost its exit code: {report}")
@@ -1132,6 +1132,19 @@ end 'requireLeaverReported'
 test 'a program that leaves a process running is reported naming it, and the process has ended'
 	requireLeaverReported("leaver", source: leaverSource(returnsEnding), what: "the program that leaves a sleeper")
 end 'a program that leaves a process running is reported naming it, and the process has ended'
+
+test 'a program that dies and so leaves a process running is reported by how it died, and then by what it left'
+	let died = ProgramOutput.make(TerminationStatus.exited(2), stdout: "", stderr: "panic: the cause\n")
+	let ended = ProgramOutput.make(TerminationStatus.exited(0), stdout: "", stderr: "")
+	var running = ast.StringList.create(0)
+	running.push("41 sleeper")
+	let left = leftRunningReport(programReportSubject, entries: running)
+	let expect = Expectation.new()
+	let cause = checkProgramRun(died, running: ast.StringList.create(0), exe: "leaver", expect: expect).detail.clone()
+	Expect.contains(cause, needle: "panic: the cause")
+	Expect.equal(checkProgramRun(died, running: running, exe: "leaver", expect: expect).detail, expected: "{cause}\n{left}")
+	Expect.equal(checkProgramRun(ended, running: running, exe: "leaver", expect: expect).detail, expected: left)
+end 'a program that dies and so leaves a process running is reported by how it died, and then by what it left'
 
 test 'a program that panics after it starts a process is reported naming it, and the process has ended'
 	requireLeaverReported("panicker", source: leaverSource(panicsEnding), what: "the program that panics leaving a sleeper")
@@ -1384,7 +1397,7 @@ test 'a report of a sanitized build fails as that build, and the rerun command o
 	made.ended()
 	let again = match consumes rerun 'rerun'
 		ran(out) gives sanitizedOutput(out, hold: SanitizedHold.none())
-		leftRunning(_, running) gives panic("sanitize: the rerun left {running.joined(separator: ", ")} running")
+		leftRunning(out, running) gives panic("sanitize: {endedLeavingReport("rerun", out: out, entries: running)}")
 		cannotStart(reason) gives panic("sanitize: the rerun did not start: {reason}")
 		timedOut(timeout) gives panic("sanitize: the rerun timed out: {timeout}")
 		lost(report) gives panic("sanitize: the rerun lost its exit code: {report}")

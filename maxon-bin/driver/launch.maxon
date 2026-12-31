@@ -275,10 +275,16 @@ function framesTakenOut(stderr String) returns FramedStream
 end 'framesTakenOut'
 
 // leftRunningReport says what processes the subject left running, maxon's.
-export function leftRunningReport(subject String, entries ast.StringList) returns String
+function leftRunningReport(subject String, entries ast.StringList) returns String
 	let noun = "process" if entries.count() == 1 else "processes"
 	return "the {subject} left {entries.count()} {noun} running: {entries.joined(separator: ", ")}; {leftRunningAdvice}"
 end 'leftRunningReport'
+
+// endedLeavingReport is leftRunningReport after how the program itself ended, for a run that is held to no expected end: one that dies leaves
+// running what it had yet to end.
+export function endedLeavingReport(subject String, out ProgramOutput, entries ast.StringList) returns String
+	return "exit {target.exitCodeText(target.shellExitCodeOf(out.status) as Count)}{streamsNote(out.stdout, stderr: out.stderr)}\n{leftRunningReport(subject, entries: entries)}"
+end 'endedLeavingReport'
 
 // inheritedDirectory is the directory of runExecutable that starts the executable in the runner's working directory.
 export let inheritedDirectory = ""
@@ -374,7 +380,7 @@ function runForReport(exe String, dataPath String, directory String, environment
 	let started = collectedRun(start, text: "", processId: processId)
 	return match consumes executableRunOf(started, deadlineMs: deadlineMs, environment: environment) 'run'
 		ran(out) gives forwardedRun(out, processId: processId)
-		leftRunning(_, running) gives ReportedRun.refused("{exe}: {leftRunningReport(programReportSubject, entries: running)}")
+		leftRunning(out, running) gives ReportedRun.refused("{exe}: {endedLeavingReport(programReportSubject, out: out, entries: running)}")
 		cannotStart(reason) gives ReportedRun.refused("could not run {exe}: {reason}")
 		timedOut(report) gives ReportedRun.refused("{exe}: {report}. It wrote no {wrote}: raise the deadline with {commandline.testTimeoutFlagPrefix}<ms> and run again")
 		lost(report) gives ReportedRun.refused("{exe}: {report}")

@@ -34,16 +34,20 @@
 
 	let ownChildren = 20 as Count
 
-	// waitHeld starts a wait for a child's report, and gives it once the taker is held at a hold.
+	// waitHeld starts a wait for a child's report, and gives it once the taker is held at a hold. No other wait is there as it is called, so
+	// the last wait's taker is on its way out, and may come to the hold in the new one's place: its end comes first.
 	function waitHeld(child Count, hold Count) returns Count
+		awaitTakerEnded()
 		testHoldsChange(schedulerOfThread(), clear: 0, add: hold)
 		let waits = partySpawned(__Raw.codeAddress("awaitsReport"), argument: child, cancelled: false)
 		if not awaitHeld(hold) then panic("the taker of the reports was never held")
 		return waits
 	end 'waitHeld'
 
-	// takerHeldAtEnd has a wait for a child's report begin and end, and comes back once its taker is held at its end.
+	// takerHeldAtEnd has a wait for a child's report begin and end, and comes back once its taker is held at its end. The last wait's taker ends
+	// first (waitHeld): held there, it would keep the new one from starting.
 	function takerHeldAtEnd(child Count)
+		awaitTakerEnded()
 		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldTakerEnds)
 		_ = cancelledAnswer(partyStarted(__Raw.codeAddress("awaitsReport"), argument: child, cancelled: false))
 		if not awaitHeld(testHoldTakerEnds) then panic("the taker of the reports was never held at its end")
@@ -146,12 +150,10 @@
 		let cancelled = waitHeld(child, hold: testHoldTakerParks)
 		print("a cancel as it parks: {cancelledAnswer(cancelled)}\n")
 		takerLetGo(testHoldTakerParks)
-		awaitTakerEnded()
 		broughtToStop(child)
 		let detached = waitHeld(child, hold: testHoldTakerParks)
 		print("a detach as it parks: {letsGoOf(child)}, the wait gave {answer(detached)}\n")
 		takerLetGo(testHoldTakerParks)
-		awaitTakerEnded()
 		endedChild(child)
 		let one = tracedChild()
 		let other = tracedChild()
@@ -171,7 +173,6 @@
 		_ = cancelledAnswer(waitHeld(child, hold: testHoldTakerParks))
 		quietOnceLetGo(testHoldTakerParks)
 		print("a quiesce as it parks is answered\n")
-		awaitTakerEnded()
 		let waits = waitHeld(child, hold: testHoldTakerParks)
 		overOnceLetGo(testHoldTakerParks)
 		print("the end of the traced waits as it parks: over\n")
@@ -237,7 +238,7 @@
 		let waits = waitHeld(child, hold: testHoldTakerParks)
 		let asked = traceWaitsMade(traceCountMade)
 		takerLetGo(testHoldTakerParks)
-		awaitParked(__Raw.loadWord(traceHub(), offset: traceTakerOffset))
+		awaitTakerParked()
 		print("at rest beside a stopped child that nothing traces: {heldQuietly()}, with no question asked: {traceWaitsMade(traceCountMade) == asked}\n")
 		for _ in 0 upto ownChildren 'children'
 			endedChild(testChild())
