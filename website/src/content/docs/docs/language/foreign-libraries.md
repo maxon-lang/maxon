@@ -1800,10 +1800,13 @@ and not on 13 and 14.
 
 1. what the C support library that comes with the compiler defines itself: the security cookie and the checks of `/GS`,
    `atexit`, `at_quick_exit` and `_onexit`, the pointers that `/guard:cf` and `/guard:xfg` call through (they pass each call on: the worker
-   has no table of guarded calls), and clang's helpers for 128-bit integers and `_Complex` numbers;
+   has no table of guarded calls), clang's helpers for 128-bit integers and `_Complex` numbers, what gives a thread its
+   thread-local variables, what initializes a local `static` of C++ once, and what `std::call_once` asks for;
 2. the static libraries of the type, in their order;
-3. what the C support library has as another name of something: `__chkstk`, `_fltused`, and the old names of Microsoft's
-   `oldnames.lib` whose function `ucrtbase.dll` has with an underscore, as `strdup`, `stricmp`, `access` or `fileno`;
+3. what the C support library has as another name of something: `__chkstk`, `_fltused`, the old names of Microsoft's
+   `oldnames.lib` whose function `ucrtbase.dll` has with an underscore, as `strdup`, `stricmp`, `access` or `fileno`, and
+   what Visual C++ has in no DLL: the forms of `operator new` and `delete`, of which a library's own take their place, and
+   what `type_info` asks for;
 4. what `ucrtbase.dll`, `kernel32.dll` and `ntdll.dll` export, by a list of their names that ships with the compiler: the C
    standard library, and the functions of Windows that these have;
 5. the dynamic libraries that the type names, which are asked when the program opens the type: a name that none of them
@@ -1945,7 +1948,7 @@ taken is judged.
 | a file that cannot be read, or that lies outside its scriptlib package; a name that is no path of the target's system, or that rests on the working directory or the current drive | **E3932** |
 | a file that is no static library: not an archive, a thin archive, a damaged one, a linker script, as glibc's `libm.a`, a universal file of macOS in a program for another system, one with no part for arm64, an import library, where the DLL is what to name, or a whole C library, as a `libc.a` | **E3912** |
 | a member for another system or processor, or compiled for link-time optimisation (`/GL`, `-flto`) or for .NET (`/clr`) | **E3913** |
-| on Windows, a member with thread-local variables (`thread_local`, `__declspec(thread)`, `__thread`) | **E3913** |
+| on Windows, a member that uses a thread-local variable as though it were not one, or the other way round, or that aligns one past 16 bytes | **E3913** |
 | on Linux, a member that uses a thread-local variable of a dynamic library otherwise than by general dynamic (on x64 as `-ftls-model=initial-exec` and `-mtls-dialect=gnu2` write it, on arm64 as GCC and clang do unless GCC is told `-mtls-dialect=trad`), or one as though it were not thread-local, or that asks for one weakly which nothing defines, keeps an offset of one in its data, reaches one in a form that is not linked, or aligns one past a page | **E3913** |
 | on macOS, a member that uses a thread-local variable of a dynamic library, or one as though it were not thread-local, or that asks for one weakly which nothing defines, reaches one in a form that is not linked, or aligns one past a page | **E3913** |
 | a member with code that may be written to, or with an address that an image which moves cannot hold, as a 32-bit one, or on Linux one compiled without `-fPIC` | **E3913** |
@@ -1957,23 +1960,23 @@ taken is judged.
 | a name that nothing defines, where the type names no dynamic library, a declared function among them; a declared name that is a variable. The functions of a library for x86 are among them, since its names are others, and the error says which processor it is for | **E3914** |
 | a name that two of the members that are taken define | **E3915** |
 
-A static library is for C. On Windows C++ works in it only as far as it needs nothing of C++'s own runtime, which is not
-supplied: `new`, `delete`, `throw`, a virtual destructor and, unless its file is compiled with `/GR-`, a class with virtual
-functions use names that neither the DLLs nor the C support library has (**E3914**). A local `static` with a constructor uses
-thread-local storage (**E3913**) unless the file is compiled with `/Zc:threadSafeInit-`. A missing function that a library
-defines as a C++ function is said to be one: declare it `extern "C"`. Other C++ goes in a dynamic library. On Linux C++ works
-where the type names its runtime, as `libstdc++.so.6`, in its array, and on macOS the same with
-`/usr/lib/libc++.1.dylib`: exceptions that are thrown and caught inside the library, virtual destructors, and a local
-`static` with a constructor.
+A static library is for C, and C++ works in it where the type names C++'s runtime in its array: `msvcp140.dll` on Windows,
+which the Visual C++ Redistributable installs, `libstdc++.so.6` on Linux and `/usr/lib/libc++.1.dylib` on macOS. Exceptions
+that are thrown and caught inside the library, virtual destructors, and a local `static` with a constructor then work. On
+Windows compile the C++ with `/MD`. An exception that nothing in the library catches ends the worker. A missing function
+that a library defines as a C++ function is said to be one: declare it `extern "C"`.
 
-On Linux and macOS a static library's thread-local variables are linked: each thread that runs its code has its own copy, with
-the first values that the C gives. On Linux a thread-local variable of a dynamic library, as those of libstdc++ by which
-`std::call_once` hands over its function, is reached by general dynamic, which GCC and clang write on x64 with `-fPIC`, and
-GCC on arm64 with `-mtls-dialect=trad`; and where a first value is the address of a name of a dynamic library, as of
-`malloc`, `open` fails with `workerNotStarted` if a library of the type has started a thread. On macOS each thread gets its
-copy as it first uses one of the variables, so a thread that a library started before the open has the right values too, and
-C++'s `thread_local` object of a thread is made at its first use and destroyed as the thread ends, that of the thread that
-opened the type at the close.
+A static library's thread-local variables are linked: each thread that runs its code has its own copy, with the first values
+that the C gives. On Windows every thread of the process has its copy: a thread that is there as the type opens gets the
+first values then, and one that starts later as it starts, where C++'s `thread_local` objects are constructed, as in every
+program of Windows, and the callbacks of `.CRT$XL*` run. A thread that was there constructs such an object as it first uses
+one. A thread destroys its objects as it ends, and the thread that opened the type at the close. On Linux a thread-local
+variable of a dynamic library, as those of libstdc++ by which `std::call_once` hands over its function, is reached by
+general dynamic, which GCC and clang write on x64 with `-fPIC`, and GCC on arm64 with `-mtls-dialect=trad`; and where a
+first value is the address of a name of a dynamic library, as of `malloc`, `open` fails with `workerNotStarted` if a library
+of the type has started a thread. On macOS each thread gets its copy as it first uses one of the variables, so a thread that
+a library started before the open has the right values too, and C++'s `thread_local` object of a thread is made at its first
+use and destroyed as the thread ends, that of the thread that opened the type at the close.
 
 **The way out on Linux.** An archive that is refused can be made a dynamic library instead, where its objects are compiled
 with `-fPIC` and none with `-ftls-model=local-exec`:
@@ -2016,7 +2019,8 @@ and closed. And it confines the C in no way beyond [what is isolated](#what-is-i
 
 **Initializers and ends.** On Windows the initializers that the library has for C's start (`.CRT$XI*`, then `.CRT$XC*`, as
 `#pragma section` writes them) run in the worker before `open` returns. One of `.CRT$XI*` that returns other than 0 ends the
-worker, and `open` fails with `workerNotStarted`. What the C registers with `atexit` runs at `close`. On Linux the functions
+worker, and `open` fails with `workerNotStarted`. What the C registers with `atexit` runs at `close`, after the
+destructors of the `thread_local` objects of the thread that opened the type. On Linux the functions
 with the attribute `constructor` and C++'s static constructors run in the worker before `open` returns, in the order of their
 priorities, and `__attribute__((destructor))` and static destructors run at `close`, after what the C registered with `atexit`.
 On macOS they run before `open` returns too, by the order of the libraries in the array and in one library by that in which

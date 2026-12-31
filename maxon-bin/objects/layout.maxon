@@ -146,7 +146,7 @@ export type ThreadBlock
 end 'ThreadBlock'
 
 // TemplateHome is where the image has the held bytes of a part's template: in the block that a format's writer places for
-// every part, or, as of Mach-O, at a place among the part's constants that the open writes, from which a routine of the
+// every part, or, as of Mach-O and PE, at a place among the part's constants that the open writes, from which a routine of the
 // support archive fills each thread's block.
 union TemplateHome
 	inImage
@@ -192,6 +192,9 @@ export type PartLayout
 	// What runs at the end: terminators from the last to the first, and then the forward ones.
 	var terminators as TableRange
 	var forwardTerminators as TableRange
+	// What runs for each thread that comes, from the first to the last.
+	var threadCallbacks as TableRange
+	var threadInitializers as TableRange
 	// Where each set of the reach stands, unlaid for one whose ends nothing asks for.
 	var setRanges as SetRanges
 	// The size of each run.
@@ -208,7 +211,7 @@ export type PartLayout
 	var personalities as PartPersonalities
 
 	static function of(consumes reach PartReach, consumes order table.Places, consumes pieces PieceOrders) returns PartLayout
-		return PartLayout{reach: reach, order: order, pieces: pieces, offsets: table.IntMap.new(), commons: table.Places.create(0), jumps: table.IntMap.new(), slots: table.Places.create(0), slotOffsets: table.IntMap.new(), wordOffsets: table.Places.create(0), pairOffsets: table.Places.create(0), rows: TableRange.make(0, count: 0), statusInitializers: TableRange.make(0, count: 0), initializers: TableRange.make(0, count: 0), reversedInitializers: TableRange.make(0, count: 0), terminators: TableRange.make(0, count: 0), forwardTerminators: TableRange.make(0, count: 0), setRanges: SetRanges.create(0), sizes: Array.create(0), addresses: 0, importedAddresses: 0, frames: 0, thread: ThreadBlock.empty(), templateHome: TemplateHome.inImage, unwinds: CodeUnwinds.create(0), personalities: PartPersonalities.create(0)}
+		return PartLayout{reach: reach, order: order, pieces: pieces, offsets: table.IntMap.new(), commons: table.Places.create(0), jumps: table.IntMap.new(), slots: table.Places.create(0), slotOffsets: table.IntMap.new(), wordOffsets: table.Places.create(0), pairOffsets: table.Places.create(0), rows: TableRange.make(0, count: 0), statusInitializers: TableRange.make(0, count: 0), initializers: TableRange.make(0, count: 0), reversedInitializers: TableRange.make(0, count: 0), terminators: TableRange.make(0, count: 0), forwardTerminators: TableRange.make(0, count: 0), threadCallbacks: TableRange.make(0, count: 0), threadInitializers: TableRange.make(0, count: 0), setRanges: SetRanges.create(0), sizes: Array.create(0), addresses: 0, importedAddresses: 0, frames: 0, thread: ThreadBlock.empty(), templateHome: TemplateHome.inImage, unwinds: CodeUnwinds.create(0), personalities: PartPersonalities.create(0)}
 	end 'of'
 
 	export function sizeOf(segment PartSegment) returns borrowed SegmentSize
@@ -338,7 +341,7 @@ export function laidPart(consumes reach PartReach) returns PartLayout throws Par
 	try layJumps(layout, cursors: cursors, room: room)
 	if table.itemAt(cursors, at: PieceRun.code.ordinal as Count).at > layout.code().most then throw PartRefusal.codeTooLarge
 	try layWords(layout, cursors: cursors, room: room)
-	if layout.reach.selection.request.image.format == LinkedFormat.macho then try layTemplateInConstants(layout, cursors: cursors, room: room)
+	if layout.reach.selection.request.image.format != LinkedFormat.elf then try layTemplateInConstants(layout, cursors: cursors, room: room)
 	for cursor in cursors 'sizes'
 		layout.sizes.push(SegmentSize.make(cursor.held, size: cursor.at))
 	end 'sizes'
@@ -364,12 +367,13 @@ function beginThreadZeros(mutates layout PartLayout, mutates cursors Array with 
 end 'beginThreadZeros'
 
 // layTemplateInConstants gives the held bytes of a part's template their place among its constants, where its pointers are
-// rebased and its imports written as any others are. A part with descriptors has a block of a byte at least, since its start
-// routine makes the key that they are reached by only where it has one.
+// rebased and its imports written as any others are. A part with descriptors, or with what runs for each thread, has a block of a
+// byte at least: the start of a part of Mach-O makes the key that descriptors are reached by, and the image of Windows has
+// its thread-local directory and the open, only where it has one.
 function layTemplateInConstants(mutates layout PartLayout, mutates cursors Array with RunCursor, mutates room PartRoom) throws PartRefusal
 	let place = PieceRun.threadTemplate.ordinal as Count
 	if table.itemAt(cursors, at: place).at == 0 'empty'
-		if not hasDescriptors(layout) then return
+		if layout.threadCallbacks.count == 0 and layout.threadInitializers.count == 0 and not hasDescriptors(layout) then return
 		_ = try takeRoom(PieceRun.threadTemplate, alignment: 1, size: 1, cursors: cursors, room: room)
 	end 'empty'
 	let held = table.itemAt(cursors, at: place).held
@@ -440,6 +444,8 @@ function pieceOrder(section ObjectSection, addressed table.StringMap with bool, 
 		reversedInitializers gives PieceOrder.make(PieceRun.relocatedConstants, rank: 2)
 		terminators gives PieceOrder.make(PieceRun.relocatedConstants, rank: 3)
 		forwardTerminators gives PieceOrder.make(PieceRun.relocatedConstants, rank: 4)
+		threadCallbacks gives PieceOrder.make(PieceRun.relocatedConstants, rank: 9)
+		threadInitializers gives PieceOrder.make(PieceRun.relocatedConstants, rank: 10)
 		constants gives PieceOrder.make(constants, rank: 5)
 		// Each descriptor holds the address of its routine, which the open writes.
 		threadDescriptors gives PieceOrder.make(PieceRun.relocatedConstants, rank: 5)
@@ -580,6 +586,8 @@ function countEntries(mutates layout PartLayout, kind SectionKind, at Count, cou
 		reversedInitializers then layout.reversedInitializers = extended(layout.reversedInitializers, at: at, count: count)
 		terminators then layout.terminators = extended(layout.terminators, at: at, count: count)
 		forwardTerminators then layout.forwardTerminators = extended(layout.forwardTerminators, at: at, count: count)
+		threadCallbacks then layout.threadCallbacks = extended(layout.threadCallbacks, at: at, count: count)
+		threadInitializers then layout.threadInitializers = extended(layout.threadInitializers, at: at, count: count)
 		code or
 		constants or
 		data or
@@ -693,6 +701,11 @@ end 'wordDutyOf'
 
 // resolverOf is where the routine is that a descriptor calls, which the object that asks for a descriptor includes.
 function resolverOf(reach PartReach) returns LinkTarget
-	let slot = try reach.selection.names.places.find(threadResolverRoutine) otherwise panic("objects: a descriptor without its resolver")
-	return reach.known(reach.selection.names.places.valueAt(slot)).clone()
+	return includedRoutine(reach, text: threadResolverRoutine)
 end 'resolverOf'
+
+// includedRoutine is where a routine of a support archive's is that selection included.
+function includedRoutine(reach PartReach, text String) returns LinkTarget
+	let slot = try reach.selection.names.places.find(text) otherwise panic("objects: a routine that the part was to include: {text}")
+	return reach.known(reach.selection.names.places.valueAt(slot)).clone()
+end 'includedRoutine'

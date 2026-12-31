@@ -53,6 +53,17 @@ let peIatDirectory = 12 as Count
 
 let peRelocDirectory = 5 as Count
 
+let peTlsDirectory = 9 as Count
+
+// The directory of an image's thread-local block, and the list of the routines that the loader calls for each thread, which
+// here is one and the zero that ends it.
+let peTlsDirectoryBytes = 40 as Count
+
+let peTlsCallbacksBytes = 16 as Count
+
+// The strictest alignment that the block's own bytes ask.
+let peTlsBlockAlignment = 16 as Count
+
 // peRelocFlags are a section of initialized data that is read and then discarded.
 let peRelocFlags = peConstFlags or peDiscardable
 
@@ -237,16 +248,69 @@ function pushSectionHeader(mutates w ByteArray, s Section, fileOffset Count)
 	target.pushU32(w, v: s.flags)
 end 'pushSectionHeader'
 
-// buildRelocations lays out the base relocations of the words at the offsets relocated of the data, at dataRva, which are
-// in increasing order: a block for each page that holds one, its entries in the order of their places, padded to 32 bits.
-function buildRelocations(dataRva Count, relocated project.CountList) returns ByteArray
+// ThreadDirectory is where a PE image whose threads have a block has what its loader reads: the directory and the list of its
+// one routine among the read-only data, and past the data, in no byte of the file, the word that the loader writes the block's
+// index into, the word that the routine jumps through, and the zeros that every thread's block is copied from. The sizes are
+// those of the two sections with these in them, which of an image without a block are its own.
+type ThreadDirectory
+	var block as Count
+	var directoryAt as Count
+	var callbacksAt as Count
+	var indexAt as Count
+	var hookAt as Count
+	var blockAt as Count
+	var constLength as Count
+	var dataLength as Count
+
+	static function of(constLength Count, dataLength Count, block Count) returns ThreadDirectory
+		if block == 0 then return ThreadDirectory{block: 0, directoryAt: 0, callbacksAt: 0, indexAt: 0, hookAt: 0, blockAt: 0, constLength: constLength, dataLength: dataLength}
+		let directoryAt = table.alignUp(constLength, alignment: wordBytes)
+		let callbacksAt = target.sum(directoryAt, b: peTlsDirectoryBytes)
+		let indexAt = table.alignUp(dataLength, alignment: wordBytes)
+		let hookAt = target.sum(indexAt, b: wordBytes)
+		let blockAt = table.alignUp(target.sum(hookAt, b: wordBytes), alignment: peTlsBlockAlignment)
+		return ThreadDirectory{block: block, directoryAt: directoryAt, callbacksAt: callbacksAt, indexAt: indexAt, hookAt: hookAt, blockAt: blockAt, constLength: target.sum(callbacksAt, b: peTlsCallbacksBytes), dataLength: target.sum(blockAt, b: block)}
+	end 'of'
+
+	// relocatedPlaces are the words of the directory and of its list that hold addresses, from the image's start.
+	function relocatedPlaces(constRva Count) returns project.CountList
+		var places = project.CountList.create(0)
+		if block == 0 then return places
+		let directory = target.sum(constRva, b: directoryAt)
+		for i in 0 upto 4 'addresses'
+			places.push(target.sum(directory, b: target.product(i, b: wordBytes)))
+		end 'addresses'
+		places.push(target.sum(constRva, b: callbacksAt))
+		return places
+	end 'relocatedPlaces'
+
+	// bytes are the directory and its list, with the addresses of an image at its base: of the block's zeros, which the file
+	// does not say are zeros past them, of the index's word, of the list, and of the routine in the code.
+	function bytes(constRva Count, dataRva Count, routineRva Count) returns ByteArray
+		var out = ByteArray.create(0)
+		let start = target.sum(peImageBase, b: target.sum(dataRva, b: blockAt))
+		target.pushU64(out, v: start)
+		target.pushU64(out, v: target.sum(start, b: block))
+		target.pushU64(out, v: target.sum(peImageBase, b: target.sum(dataRva, b: indexAt)))
+		target.pushU64(out, v: target.sum(peImageBase, b: target.sum(constRva, b: callbacksAt)))
+		target.pushU32(out, v: 0)
+		target.pushU32(out, v: 0)
+		target.pushU64(out, v: target.sum(peImageBase, b: routineRva))
+		target.pushU64(out, v: 0)
+		return out
+	end 'bytes'
+end 'ThreadDirectory'
+
+// buildRelocations lays out the base relocations of the words at the places relocated, counted from the image's start and in
+// increasing order: a block for each page that holds one, its entries in the order of their places, padded to 32 bits.
+function buildRelocations(relocated project.CountList) returns ByteArray
 	var w = ByteArray.create(0)
 	var i = 0 as Count
 	while i < relocated.count() 'blocks'
-		let first = target.sum(dataRva, b: relocated.get(i))
+		let first = relocated.get(i)
 		let page = try first - first mod peRelocPage otherwise panic("a page before the image")
 		var stop = i
-		while stop < relocated.count() and target.sum(dataRva, b: relocated.get(stop)) < target.sum(page, b: peRelocPage) 'page'
+		while stop < relocated.count() and relocated.get(stop) < target.sum(page, b: peRelocPage) 'page'
 			stop = target.sum(stop, b: 1)
 		end 'page'
 		let count = try stop - i otherwise panic("a block that ends before it starts")
@@ -254,7 +318,7 @@ function buildRelocations(dataRva Count, relocated project.CountList) returns By
 		target.pushU32(w, v: page)
 		target.pushU32(w, v: target.sum(peRelocBlockHeader, b: target.product(padded, b: peRelocEntrySize)))
 		for j in i upto stop 'entries'
-			let rva = target.sum(dataRva, b: try relocated.get(j) otherwise panic("relocated: index out of range"))
+			let rva = try relocated.get(j) otherwise panic("relocated: index out of range")
 			target.pushU16(w, v: target.sum(peRelocDir64, b: try rva - page otherwise panic("an entry before its page")))
 		end 'entries'
 		if count < padded 'pad'
@@ -279,21 +343,27 @@ function buildPeImage(layout ImageLayout, dll String, imports NameList, stamp Im
 	let codeSpan = codeSize if codeSize > 0 else 1
 	let dataSpan = dataSize if dataSize > 0 else 1
 	// A section with no data still has bytes in the file.
-	let constLength = layout.constSize if layout.constSize > 0 else peEmptyDataSize
+	let ownConstLength = layout.constSize if layout.constSize > 0 else peEmptyDataSize
+	let threads = ThreadDirectory.of(ownConstLength, dataLength: dataSpan, block: layout.loaderBlock)
+	let constLength = threads.constLength
 	let constRva = target.sum(peTextRva, b: table.alignUp(codeSpan, alignment: target.peSectionAlignment))
 	let dataRva = target.sum(constRva, b: table.alignUp(constLength, alignment: target.peSectionAlignment))
-	let idataRva = target.sum(dataRva, b: table.alignUp(dataSpan, alignment: target.peSectionAlignment))
+	let idataRva = target.sum(dataRva, b: table.alignUp(threads.dataLength, alignment: target.peSectionAlignment))
 	let imported = buildImports(idataRva, dll: dll, imports: imports)
 	let idataSize = imported.bytes.count()
 	let relocRva = target.sum(idataRva, b: table.alignUp(idataSize, alignment: target.peSectionAlignment))
-	let relocations = buildRelocations(dataRva, relocated: relocated)
+	var places = threads.relocatedPlaces(constRva)
+	for at in relocated 'words'
+		places.push(target.sum(dataRva, b: at))
+	end 'words'
+	let relocations = buildRelocations(places)
 	let relocSize = relocations.count()
 	// A section with no data still has bytes in the file.
 	let dataLength = dataSize if dataSize > 0 else peEmptyDataSize
 	var sections = SectionList.create(0)
 	sections.push(Section.make(".text", size: codeSize, rva: peTextRva, flags: peTextFlags))
 	sections.push(Section.make(".rdata", size: constLength, rva: constRva, flags: peConstFlags))
-	sections.push(Section.make(".data", size: dataLength, rva: dataRva, flags: peDataFlags))
+	sections.push(Section.partial(".data", size: threads.dataLength if layout.loaderBlock > 0 else dataLength, held: dataLength, rva: dataRva, flags: peDataFlags))
 	sections.push(Section.make(".idata", size: idataSize, rva: idataRva, flags: peDataFlags))
 	if relocSize > 0 then sections.push(Section.make(".reloc", size: relocSize, rva: relocRva, flags: peRelocFlags))
 	var rsrcRva = relocRva
@@ -383,7 +453,10 @@ function buildPeImage(layout ImageLayout, dll String, imports NameList, stamp Im
 		end 'reloc' else if i == target.peResourceDirectory 'resources'
 			target.pushU32(w, v: rsrcRva)
 			target.pushU32(w, v: rsrcSize)
-		end 'resources' else 'none'
+		end 'resources' else if i == peTlsDirectory and layout.loaderBlock > 0 'threads'
+			target.pushU32(w, v: target.sum(constRva, b: threads.directoryAt))
+			target.pushU32(w, v: peTlsDirectoryBytes)
+		end 'threads' else 'none'
 			target.pushU32(w, v: 0)
 			target.pushU32(w, v: 0)
 		end 'none'
@@ -396,10 +469,15 @@ function buildPeImage(layout ImageLayout, dll String, imports NameList, stamp Im
 	target.copyInto(file, at: try fileOffsets.get(peIdataSection) otherwise panic("fileOffsets: index out of range"), src: imported.bytes)
 	if relocSize > 0 then target.copyInto(file, at: try fileOffsets.get(peRelocSection) otherwise panic("fileOffsets: index out of range"), src: relocations)
 	target.copyInto(file, at: try fileOffsets.get(rsrcSection) otherwise panic("pe: the resources have no section"), src: resources)
+	if layout.loaderBlock > 0 'threads'
+		let constAt = try fileOffsets.get(peConstSection) otherwise panic("fileOffsets: index out of range")
+		target.copyInto(file, at: target.sum(constAt, b: threads.directoryAt), src: threads.bytes(constRva, dataRva: dataRva, routineRva: target.sum(peTextRva, b: layout.loaderStubAt)))
+	end 'threads'
 	var image = Image.make(file, format: ast.ImageFormat.pe, base: peImageBase, textRva: peTextRva, constRva: constRva, dataRva: dataRva, iatRva: target.sum(idataRva, b: imported.iatOffset), importSlots: imports.count(), codeOffset: try fileOffsets.get(peTextSection) otherwise panic("fileOffsets: index out of range"), constOffset: try fileOffsets.get(peConstSection) otherwise panic("fileOffsets: index out of range"), dataOffset: try fileOffsets.get(peDataSection) otherwise panic("fileOffsets: index out of range"))
 	for i in firstPartSection upto sections.count() 'partPlaces'
 		image.partSections.push(ImageSection.make(sections.get(i).rva, size: sections.get(i).size, fileOffset: (try fileOffsets.get(i) otherwise panic("pe: a section with no place")) if sections.get(i).held > 0 else 0, number: target.sum(i, b: 1)))
 	end 'partPlaces'
+	if layout.loaderBlock > 0 then image.threads = ImageThreads.loader(target.sum(dataRva, b: threads.indexAt), hookAt: target.sum(dataRva, b: threads.hookAt))
 	image.peLoad = PeLayout.loaded(PeLoad.make(entryRva, sections: sections, offsets: fileOffsets))
 	return image
 end 'buildPeImage'

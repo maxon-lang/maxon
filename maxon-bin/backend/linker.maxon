@@ -753,6 +753,7 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	var partRooms = SectionRooms.create(0)
 	var partUnwinds = PartUnwindPlan.omitted
 	var threadTemplate = ThreadTemplate.none()
+	var loaderBlock = 0 as Count
 	if foreignParts.count() > 0 'libraries'
 		let shapes = shapesOf(foreignParts)
 		let pageBytes = target.segmentPageBytes(ast.imageFormatOf(platform.system))
@@ -763,7 +764,11 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 			return Linked.refusingPart(RefusedPart.make(table.itemAt(foreignParts, at: past).owner.clone(), why: objects.PartRefusal.tooLarge), copies: copies, format: ast.imageFormatOf(platform.system))
 		end 'past'
 		partRooms = roomsOf(shapes, pageBytes: pageBytes)
-		threadTemplate = ThreadTemplate.of(foreignParts, arch: platform.arch)
+		if ast.imageFormatOf(platform.system) == ast.ImageFormat.pe 'blocks'
+			loaderBlock = loaderBlockBytes(foreignParts)
+		end 'blocks' else 'templates'
+			threadTemplate = ThreadTemplate.of(foreignParts, arch: platform.arch)
+		end 'templates'
 		if ast.imageFormatOf(platform.system) == ast.ImageFormat.machO 'unwinds'
 			try firstFramesPast(callFrameSizesOf(foreignParts), frames: frames) otherwise (fault) 'tooLarge'
 				let framesPast = match fault 'part'
@@ -782,11 +787,15 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	for room in partRooms 'rooms'
 		imageBytes = target.sum(imageBytes, b: room.size)
 	end 'rooms'
-	imageBytes = target.sum(imageBytes, b: threadTemplate.size)
+	imageBytes = target.sum(imageBytes, b: target.sum(threadTemplate.size, b: loaderBlock))
 	if imageBytes > imageMostBytes then return Linked.refusing([tooLargeText(imageBytes, platform: platform)], copies: copies, format: format)
 	let live = livePointers(links, units: units, defined: defined)
 	let positions = dataPositions(links, live: live)
-	var imageLayout = ImageLayout.make(sizes.code, constSize: constSize, dataSize: dataSize, entryOffset: codeOffset(links, t: start), relocated: positions.clone(), frames: frames)
+	// The routine of a PE image's thread-local block stands past all other code, which it is no part of.
+	let loaderStubAt = table.alignUp(sizes.code, alignment: loaderStubAlignment) if loaderBlock > 0 else 0
+	var imageLayout = ImageLayout.make(target.sum(loaderStubAt, b: loaderStubBytes) if loaderBlock > 0 else sizes.code, constSize: constSize, dataSize: dataSize, entryOffset: codeOffset(links, t: start), relocated: positions.clone(), frames: frames)
+	imageLayout.loaderBlock = loaderBlock
+	imageLayout.loaderStubAt = loaderStubAt
 	imageLayout.partRooms = partRooms.clone()
 	imageLayout.threadTemplate = threadTemplate
 	imageLayout.partUnwinds = partUnwinds
@@ -815,6 +824,7 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 		end 'stubs'
 	end 'role'
 	writePointers(platform.system, image: image, data: parts.data, pointers: imagePointers(links, live: live, positions: positions, image: image, places: places))
+	appendLoaderStub(code, image: image, at: loaderStubAt)
 	// The code is patched, so its hash is what a reader of the executable finds.
 	let buildId = codeBuildId(code)
 	if factsWanted then writeTraceFacts(parts.constants, at: factsAt, links: links, symbols: symbols, defined: defined, image: image, buildId: buildId)
@@ -847,6 +857,33 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	end 'map'
 	return Linked.make(image, symbolMap: symbolMap, lines: lines, buildId: buildId, codeBytes: sizes.code, scheduled: scheduled, startsHostProcess: startsHostProcess, copies: copies, parts: described)
 end 'link'
+
+// The routine that the system's loader calls for each thread of a PE image with a thread-local block, with the arguments of
+// a callback of a DLL: it jumps to what the hook's word holds and returns where that is 0, as it is in every process but a
+// worker whose type has such a block. It is `mov rax, [rip + hook]; test rax, rax; jz +2; jmp rax; ret`.
+let loaderStubAlignment = 16 as Count
+
+let loaderStubBytes = 15 as Count
+
+// appendLoaderStub puts the routine past the code, where an image has a block of threads.
+function appendLoaderStub(mutates code ByteArray, image Image, at Count)
+	let hookAt = match image.threads 'threads'
+		loader(_, held) gives held
+		unplaced or
+		template gives 0 as Count
+	end 'threads'
+	if hookAt == 0 then return
+	target.pushZeros(code, n: try at - code.count() otherwise panic("link: a routine before the code's end"))
+	// The distance is from the end of the first instruction, 7 bytes long, and the data is past the code.
+	let distance = try hookAt - (target.sum(image.textRva, b: target.sum(at, b: 7))) otherwise panic("link: a hook's word before the code")
+	for opcode in [0x48, 0x8B, 0x05] 'load'
+		target.pushU8(code, v: opcode)
+	end 'load'
+	target.pushU32(code, v: distance)
+	for opcode in [0x48, 0x85, 0xC0, 0x74, 0x02, 0xFF, 0xE0, 0xC3] 'jump'
+		target.pushU8(code, v: opcode)
+	end 'jump'
+end 'appendLoaderStub'
 
 // imageMostBytes is the most code, read-only data and data that an image is laid out with. A reference of the code to any of it has 32
 // bits with a sign on x64, and so have the tables that unwind the code; what the formats put around it stays below imageRoomBytes.

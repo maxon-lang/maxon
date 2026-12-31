@@ -310,6 +310,15 @@ function expectReading(consumes file ByteArray, expected String) throws TestFail
 	try Expect.equal(readingOf(file), expected: expected)
 end 'expectReading'
 
+test 'a template and what runs for each thread are read, a template that starts as zeros as such'
+	for name in ["tls.lib", "tls_threads.lib", "tls_cxx.lib", "edge.lib"] as ast.StringList 'archives'
+		try expectReading(staticFixture(name.clone()), expected: "models")
+	end 'archives'
+	// IMAGE_SCN_CNT_UNINITIALIZED_DATA.
+	let zeros = craftedModelLines(craftedObject(oneSection(".tls$", characteristics: craftedData or 0x80, bytes: zeros(8)), symbols: CraftedObjectSymbols.create(0), strings: ByteArray.create(0)))
+	try Expect.equal(zeros, expected: "section 1 .tls$ threadZero align=8 size=8")
+end 'a template and what runs for each thread are read, a template that starts as zeros as such'
+
 test 'an import library is refused with the DLL it names'
 	try expectReading(fixture(importX64), expected: "import library of total.dll")
 	try expectReading(fixture(importX86), expected: "import library of total32.dll")
@@ -326,7 +335,6 @@ test 'each archive that is there to be refused is refused for its reason'
 	try expectReading(staticFixture("gl.lib"), expected: "gl.obj: link-time code of msvc")
 	try expectReading(staticFixture("bitcode.lib"), expected: "bitcode.o: link-time code of llvm")
 	try expectReading(staticFixture("clr.lib"), expected: "clr.o: .NET")
-	try expectReading(staticFixture("tls.lib"), expected: "tls.obj: thread-local .tls$")
 	try expectReading(staticFixture("addr32.lib"), expected: "addr32.obj: absolute32 in .data to addr32_cell")
 	try expectReading(staticFixture("abscode.lib"), expected: "abscode.obj: absolute address in code .text$mn to abs_cell")
 	try expectReading(staticFixture("badreloc.lib"), expected: "badreloc.obj: relocation 200 in .text$mn")
@@ -621,7 +629,6 @@ end 'sections that hang on each other are damage, and an unknown selection is re
 test 'code that may be written to, and a table of terminators, are refused'
 	Expect.equal(craftedReading(oneSection(".text", characteristics: 0xE0500020, bytes: zeros(1)), symbols: CraftedObjectSymbols.create(0)), expected: "0.obj: writable code .text")
 	Expect.equal(craftedReading(oneSection(".CRT$XPU", characteristics: craftedData, bytes: zeros(8)), symbols: CraftedObjectSymbols.create(0)), expected: "0.obj: terminators .CRT$XPU")
-	Expect.equal(craftedReading(oneSection(".CRT$XLB", characteristics: craftedData, bytes: zeros(8)), symbols: CraftedObjectSymbols.create(0)), expected: "0.obj: thread-local .CRT$XLB")
 	var members = DamagedFiles.create(0)
 	for name in [".data", ".idata$4"] 'members'
 		members.push(craftedObject(oneSection(name, characteristics: craftedData, bytes: zeros(8)), symbols: CraftedObjectSymbols.create(0), strings: ByteArray.create(0)))
@@ -848,10 +855,10 @@ function namedReading(name String, characteristics Count) returns String
 end 'namedReading'
 
 test 'what a section is for is said by its name up to its first $ or its second dot'
-	for (name, kind) in [(".ctors", "reversedInitializers"), (".ctors.65434", "reversedInitializers"), (".pdata.unlikely", "unwindRows"), (".pdata$x", "unwindRows"), (".xdata.hot", "unwindData"), (".pdata.startup$x", "unwindRows"), (".pdataX", "data"), (".ctorsX", "data")] 'kinds'
+	for (name, kind) in [(".ctors", "reversedInitializers"), (".ctors.65434", "reversedInitializers"), (".pdata.unlikely", "unwindRows"), (".pdata$x", "unwindRows"), (".xdata.hot", "unwindData"), (".pdata.startup$x", "unwindRows"), (".pdataX", "data"), (".ctorsX", "data"), (".tls", "threadData"), (".tls$x", "threadData"), (".tls.x", "threadData"), (".CRT$XLB", "threadCallbacks"), (".CRT$XDU", "threadInitializers"), (".tlsX", "data")] 'kinds'
 		Expect.equal(namedReading(name, characteristics: craftedData), expected: "section 1 {name} {kind} align=8 size=8 contents")
 	end 'kinds'
-	for (name, refused) in [(".dtors", "terminators"), (".dtors.00100", "terminators"), (".tls.x", "thread-local"), (".idata.x", "import table"), (".cormeta.x", ".NET")] 'refusals'
+	for (name, refused) in [(".dtors", "terminators"), (".dtors.00100", "terminators"), (".idata.x", "import table"), (".cormeta.x", ".NET")] 'refusals'
 		let expected = refused.clone() if refused == "import table" or refused == ".NET" else "{refused} {name}"
 		Expect.equal("{name}: {namedReading(name, characteristics: craftedData)}", expected: "{name}: 0.obj: {expected}")
 	end 'refusals'
@@ -1061,7 +1068,7 @@ test 'what would be dropped or written twice is read or refused'
 	apart.push(CraftedRelocation.make(0, symbol: 0, relocationType: 3))
 	Expect.equal(craftedReading(relocatedSection(craftedData, relocations: apart), symbols: symbols), expected: "models")
 	for flag in [0x800, 0x200] as table.Places 'removed'
-		Expect.equal(craftedReading(oneSection(".tls$", characteristics: craftedData or flag, bytes: zeros(8)), symbols: CraftedObjectSymbols.create(0)), expected: "0.obj: thread-local .tls$")
+		Expect.equal(craftedModelLines(craftedObject(oneSection(".tls$", characteristics: craftedData or flag, bytes: zeros(8)), symbols: CraftedObjectSymbols.create(0), strings: ByteArray.create(0))).contains(" discarded "), expected: true)
 	end 'removed'
 end 'what would be dropped or written twice is read or refused'
 

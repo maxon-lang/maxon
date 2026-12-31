@@ -19,17 +19,25 @@ let assemblerId = 0x010390A8 as Word32
 
 let assemblerFeatures = 0x10 as Word32
 
-let oldNamesResponse = "oldnames.rsp"
-
 let importForm = "__imp_"
+
+// What starts a name of C++ as MSVC writes it.
+let mangledMark = "?"
 
 type OldName
 	var name as String
 	var target as String
+	// The member of the archive that stands for the name.
+	var file as String
 
 	static function make(form String, name String, target String) returns OldName
-		return OldName{name: "{form}{name}", target: "{form}{target}"}
+		return OldName{name: "{form}{name}", target: "{form}{target}", file: "{form}{name}.obj"}
 	end 'make'
+
+	// A name of C++ is no name of a file, and nothing asks for it through an import word, so it has the one form.
+	static function mangled(name String, target String, file String) returns OldName
+		return OldName{name: name.clone(), target: target.clone(), file: file.clone()}
+	end 'mangled'
 
 	function objectBytes() returns ByteArray
 		var object = Coff.make(aliasSections)
@@ -54,32 +62,41 @@ typealias OldNames = Array with OldName
 
 let nameCharacters = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
 
-function identifier(word String) returns bool
+let mangledCharacters = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_?@$"
+
+function writtenOf(word String, characters ByteArray) returns bool
 	for b in word.bytes() 'letters'
-		if not nameCharacters.contains(b) then return false
+		if not characters.contains(b) then return false
 	end 'letters'
 	return not word.isEmpty()
-end 'identifier'
+end 'writtenOf'
 
 function aliases(text String) returns OldNames throws Failure
 	var names = OldNames.create(0)
-	for line in text.lines() 'lines'
+	for (i, line) in text.lines().enumerated() 'lines'
 		let words = line.split(" ")
-		if words.count() != 2 or not identifier(words.get(0)) or not identifier(words.get(1)) then throw Failure.because("expected a name and its target, got {line:q}")
-		for form in ["", importForm.clone()] 'forms'
-			names.push(OldName.make(form, name: words.get(0), target: words.get(1)))
-		end 'forms'
+		if words.count() != 2 or not writtenOf(words.get(1), characters: nameCharacters) then throw Failure.because("expected a name and its target, got {line:q}")
+		let name = words.get(0)
+		if name.startsWith(mangledMark) and writtenOf(name, characters: mangledCharacters) 'mangled'
+			names.push(OldName.mangled(name, target: words.get(1), file: "cxx{i}.obj"))
+		end 'mangled' else if writtenOf(name, characters: nameCharacters) 'plain'
+			for form in ["", importForm.clone()] 'forms'
+				names.push(OldName.make(form, name: name, target: words.get(1)))
+			end 'forms'
+		end 'plain' else 'neither'
+			throw Failure.because("expected a name and its target, got {line:q}")
+		end 'neither'
 	end 'lines'
 	return names
 end 'aliases'
 
+// writeAliases writes a member for each name of a list, and the response file that names them to lib, which has the list's name.
 function writeAliases(path FilePath) throws Failure
 	let text = try File.readText(path) otherwise throw Failure.because("cannot read {path.path}")
 	var response = ByteArray.create(0)
 	for alias in try aliases(text) 'names'
-		let file = "{alias.name}.obj"
-		try writeObject(FilePath.init(file), bytes: alias.objectBytes())
-		response.appendString("{file}\r\n")
+		try writeObject(FilePath.init(alias.file), bytes: alias.objectBytes())
+		response.appendString("{alias.file}\r\n")
 	end 'names'
-	try writeObject(FilePath.init(oldNamesResponse), bytes: response)
+	try writeObject(path.changeExtension(".rsp"), bytes: response)
 end 'writeAliases'

@@ -1,0 +1,96 @@
+// Each thread that runs the code of a static library of Windows has its own copy of each __declspec(thread) variable of it, with the variable's
+// first value, at its alignment: the thread that opened the type, threads that the library makes, and such a thread that calls the program back.
+// A first value may be the address of the library's own data or of a name of a DLL. A callback of .CRT$XLB of the library's runs once for the
+// process, on the thread that opens the type, and once for each thread that starts later. The program starts threads of its own while the type is
+// open, and none of them runs or reads any of it.
+// with: foreigners
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> a variable of the library's own: 6 7
+//> first values: 7, 7, 8, zeros 0, misaligned 0
+//> pointers of the opening thread: to its own data 1234, to malloc 1
+//> added: 12, and read again 12
+//> changed and put back: 0
+//> wrong on eight new threads that run at once: 0, and the opening thread still has 12
+//> called back on a thread of the library: 10012 12012 13013
+//> after threads of the program's own, the opening thread still has 12
+//> attaches: 1 for the process, 8 more for eight threads, 1 more for one
+
+typealias OfNumber = function(mutates Threaded, CInt) returns CInt
+
+foreign type Threaded has library "../support/objects/static/tls_threads.lib"
+	foreign function tls_threads_number() returns CInt
+	foreign function tls_threads_add(by CInt) returns CInt
+	foreign function tls_threads_wide() returns CInt
+	foreign function tls_threads_lined() returns CInt
+	foreign function tls_threads_own() returns CInt
+	foreign function tls_threads_allocates() returns CInt
+	foreign function tls_threads_zeros() returns CInt
+	foreign function tls_threads_misaligned() returns CInt
+	foreign function tls_threads_change() returns CInt
+	foreign function tls_threads_apart() returns CInt
+	foreign function tls_threads_callback(of OfNumber, x CInt) returns CInt
+	foreign function tls_threads_process_attaches() returns CInt
+	foreign function tls_threads_thread_attaches() returns CInt
+end 'Threaded'
+
+foreign type Read has library "../support/objects/static/tls.lib"
+	foreign function tls_read(x CInt) returns CInt
+end 'Read'
+
+// The iterations that the program runs on threads of its own.
+let programIterations = 64
+
+function doubled(mutates library Threaded, x CInt) returns CInt
+	return try x * 2 otherwise 0
+end 'doubled'
+
+// reads and adds run on the thread of the library that calls them, whose variable they reach.
+function reads(mutates library Threaded, x CInt) returns CInt
+	return try library.tls_threads_number() otherwise 0
+end 'reads'
+
+function adds(mutates library Threaded, x CInt) returns CInt
+	return try library.tls_threads_add(1) otherwise 0
+end 'adds'
+
+function values(mutates library Threaded) throws ForeignError
+	print("first values: {try library.tls_threads_number()}, {try library.tls_threads_wide()}, {try library.tls_threads_lined()}, zeros {try library.tls_threads_zeros()}, misaligned {try library.tls_threads_misaligned()}\n")
+	print("pointers of the opening thread: to its own data {try library.tls_threads_own()}, to malloc {try library.tls_threads_allocates()}\n")
+	print("added: {try library.tls_threads_add(5)}, and read again {try library.tls_threads_number()}\n")
+	print("changed and put back: {try library.tls_threads_change()}\n")
+	print("wrong on eight new threads that run at once: {try library.tls_threads_apart()}, and the opening thread still has {try library.tls_threads_number()}\n")
+	print("called back on a thread of the library: {try library.tls_threads_callback(doubled, x: 5)} {try library.tls_threads_callback(reads, x: 5)} {try library.tls_threads_callback(adds, x: 5)}\n")
+end 'values'
+
+function attaches(mutates library Threaded) throws ForeignError
+	let before = try library.tls_threads_thread_attaches()
+	_ = try library.tls_threads_apart()
+	let eight = try library.tls_threads_thread_attaches()
+	_ = try library.tls_threads_callback(doubled, x: 5)
+	let one = try library.tls_threads_thread_attaches()
+	print("attaches: {try library.tls_threads_process_attaches()} for the process, {eight - before} more for eight threads, {one - eight} more for one\n")
+end 'attaches'
+
+function main() returns ExitCode
+	var read = try Read.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	print("a variable of the library's own: {try read.tls_read(1) otherwise 0} {try read.tls_read(2) otherwise 0}\n")
+	var library = try Threaded.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	try values(library) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	parallel i in 0 upto programIterations 'threads'
+		if i >= programIterations then print("never\n")
+	end 'threads'
+	print("after threads of the program's own, the opening thread still has {try library.tls_threads_number() otherwise 0}\n")
+	try attaches(library) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	library.close()
+	read.close()
+	return 0
+end 'main'

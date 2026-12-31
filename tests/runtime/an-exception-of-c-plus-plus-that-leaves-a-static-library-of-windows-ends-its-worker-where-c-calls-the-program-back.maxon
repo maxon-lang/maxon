@@ -1,0 +1,89 @@
+// In a program whose functions C calls, an exception of C++ that nothing in a static library of Windows catches still ends the worker: out of a
+// function that the program calls, on a thread of the library's, and out of a call that a function of the program makes while C waits for it,
+// by the protocol that C broke, which that call says, before the catch that stands around the function in the library. An exception that the
+// library throws and catches around such a function is caught.
+// with: foreigners
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> around a function of the program: 101 10
+//> thrown out of a function: crashed(3765269347), then ended
+//> thrown on a thread of the library: crashed(3221226505), then ended
+//> inside the function of the program: protocolBroken
+//> thrown through a function of the program into a catch: ended, then ended
+//> inside the function of the program: protocolBroken
+//> thrown through a function of the program past a frame: ended, then ended
+
+typealias OfNumber = function(mutates Edge, CInt) returns CInt
+
+foreign type Edge has library ["../support/objects/static/edge.lib", "msvcp140.dll"]
+	foreign function edge_throws(x CInt) returns CInt
+	foreign function edge_thread_throws() returns CInt
+	foreign function edge_catches(of OfNumber, x CInt) returns CInt
+	foreign function edge_guards(of OfNumber, x CInt) returns CInt
+end 'Edge'
+
+function doubled(mutates library Edge, x CInt) returns CInt
+	return try x * 2 otherwise 0
+end 'doubled'
+
+// Calls a function that throws while C waits for it, and that call says how the worker ended: the call around it then finds it ended.
+function throwing(mutates library Edge, x CInt) returns CInt
+	return try library.edge_throws(x) otherwise (e) 'ended'
+		print("inside the function of the program: {callText(e)}\n")
+		return 0
+	end 'ended'
+end 'throwing'
+
+// A way for an exception to be thrown in the library.
+enum Way
+	outOfFunction
+	onThread
+	intoCatch
+	pastFrame
+end 'Way'
+
+function opened() returns Edge
+	return try Edge.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+end 'opened'
+
+function called(mutates library Edge, way Way) returns CInt throws ForeignError
+	return match way 'way'
+		outOfFunction gives try library.edge_throws(1)
+		onThread gives try library.edge_thread_throws()
+		intoCatch gives try library.edge_catches(throwing, x: 5)
+		pastFrame gives try library.edge_guards(throwing, x: 5)
+	end 'way'
+end 'called'
+
+function said(mutates library Edge, way Way) returns String
+	let given = try called(library, way: way) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "{given}"
+end 'said'
+
+// thrown calls a function that throws in a worker of its own, and then once more.
+function thrown(where String, way Way)
+	var library = opened()
+	let first = said(library, way: way)
+	print("thrown {where}: {first}, then {said(library, way: way)}\n")
+	library.close()
+end 'thrown'
+
+function caught(mutates library Edge) throws ForeignError
+	print("around a function of the program: {try library.edge_catches(doubled, x: 5)} {try library.edge_guards(doubled, x: 5)}\n")
+end 'caught'
+
+function main() returns ExitCode
+	var library = opened()
+	try caught(library) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	library.close()
+	thrown("out of a function", way: Way.outOfFunction)
+	thrown("on a thread of the library", way: Way.onThread)
+	thrown("through a function of the program into a catch", way: Way.intoCatch)
+	thrown("through a function of the program past a frame", way: Way.pastFrame)
+	return 0
+end 'main'

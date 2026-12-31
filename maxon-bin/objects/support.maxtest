@@ -9,28 +9,31 @@ function supportArchive() returns ByteArray
 	return try File.readBinary(FilePath.init(supportArchivePath)) otherwise panic("objects test: {supportArchivePath} cannot be read")
 end 'supportArchive'
 
-// OldName is a line of oldnames.txt: a name and the function of the system that it is another name of.
-type OldName
+let cxxNamesPath = "../../runtime/foreign/x64-windows-support/cxxnames.txt"
+
+// AliasLine is a line of oldnames.txt or cxxnames.txt: a name and the function that it is another name of, which is one of the
+// system's for an old name and one of the archive's for a name of C++.
+type AliasLine
 	var name as String
 	var target as String
 
-	static function make(consumes name String, consumes target String) returns OldName
-		return OldName{name: name, target: target}
+	static function make(consumes name String, consumes target String) returns AliasLine
+		return AliasLine{name: name, target: target}
 	end 'make'
-end 'OldName'
+end 'AliasLine'
 
-typealias OldNames = Array with OldName
+typealias AliasLines = Array with AliasLine
 
-function oldNames() returns OldNames
-	let text = try File.readText(FilePath.init(oldNamesPath)) otherwise panic("objects test: {oldNamesPath} cannot be read")
-	var names = OldNames.create(0)
+function aliasLines(path String) returns AliasLines
+	let text = try File.readText(FilePath.init(path)) otherwise panic("objects test: {path} cannot be read")
+	var names = AliasLines.create(0)
 	for line in text.lines() 'lines'
 		let words = line.split(" ")
-		if words.count() != 2 then panic("objects test: '{line}' is no line of {oldNamesPath}")
-		names.push(OldName.make(table.itemAt(words, at: 0).clone(), target: table.itemAt(words, at: 1).clone()))
+		if words.count() != 2 then panic("objects test: '{line}' is no line of {path}")
+		names.push(AliasLine.make(table.itemAt(words, at: 0).clone(), target: table.itemAt(words, at: 1).clone()))
 	end 'lines'
 	return names
-end 'oldNames'
+end 'aliasLines'
 
 // sortedNames are the names, each once, in the order of their bytes.
 function sortedNames(names ast.StringList) returns String
@@ -54,6 +57,16 @@ function pushDefined(name String, rank DefinitionRank, mutates defined ast.Strin
 	end 'own'
 end 'pushDefined'
 
+// What the members for the thread-local variables of a static library define and need, and those for what Visual C++ puts in no
+// DLL. A name `__maxon_replaceable_*` and `__maxon_throw_bad_alloc` are what a directive of the object has stand for another.
+let windowsThreadNames = "__dyn_tls_dtor __dyn_tls_dtor_callback __dyn_tls_init __dyn_tls_init_callback __dyn_tls_on_demand_init __maxon_exit_destructors_initializer __maxon_opening_thread_initializer __maxon_thread_callback __maxon_thread_initializer_count __maxon_thread_initializers __maxon_thread_open __tlregdtor __tls_guard _tls_index"
+
+let windowsCxxNames = "_Init_global_epoch _Init_thread_abort _Init_thread_epoch _Init_thread_footer _Init_thread_header __imp___std_init_once_begin_initialize __imp___std_init_once_complete __imp___std_init_once_link_alternate_names_and_abort __maxon_delete __maxon_delete_aligned __maxon_delete_aligned_nothrow __maxon_delete_array __maxon_delete_array_aligned __maxon_delete_array_aligned_nothrow __maxon_delete_array_nothrow __maxon_delete_array_sized __maxon_delete_array_sized_aligned __maxon_delete_nothrow __maxon_delete_sized __maxon_delete_sized_aligned __maxon_new __maxon_new_aligned __maxon_new_aligned_nothrow __maxon_new_array __maxon_new_array_aligned __maxon_new_array_aligned_nothrow __maxon_new_array_nothrow __maxon_new_nothrow __maxon_type_info_root_node __maxon_type_info_vftable __std_init_once_begin_initialize __std_init_once_complete __std_init_once_link_alternate_names_and_abort"
+
+let windowsThreadNeeds = "__imp_CloseHandle __imp_GetThreadContext __imp_NtGetNextThread __imp_NtQueryInformationThread __imp_ResumeThread __imp_SuspendThread __imp__register_thread_local_exe_atexit_callback __imp_free __imp_malloc"
+
+let windowsCxxNeeds = "__imp_AcquireSRWLockExclusive __imp_InitOnceBeginInitialize __imp_InitOnceComplete __imp_ReleaseSRWLockExclusive __imp_SleepConditionVariableSRW __imp_WakeAllConditionVariable __imp__aligned_free __imp__aligned_malloc __imp__callnewh __imp_abort __maxon_replaceable_delete __maxon_replaceable_delete_aligned __maxon_replaceable_delete_array __maxon_replaceable_delete_array_aligned __maxon_replaceable_new __maxon_replaceable_new_aligned __maxon_replaceable_new_array __maxon_replaceable_new_array_aligned __maxon_throw_bad_alloc"
+
 test 'the support archive defines, stands in for and needs these names'
 	let externals = try archiveExternals(supportArchive()) otherwise panic("objects test: the support archive is not read")
 	var defined = ast.StringList.create(0)
@@ -73,29 +86,62 @@ test 'the support archive defines, stands in for and needs these names'
 	// The division and conversions of 128-bit integers and the product and quotient of _Complex numbers, the constants
 	// that they read, what /GS and the stack's growth call, the pointers of /guard:cf and /guard:xfg, atexit, at_quick_exit and
 	// _onexit, and the symbols that _fltused and __chkstk are other names of.
-	try Expect.equal(sortedNames(defined), expected: "__GSHandlerCheck __GSHandlerCheck_SEH __divdc3 __divsc3 __divti3 __fixdfti __fixsfti __fixunsdfti __fixunssfti __floattidf __floattisf __floatuntidf __floatuntisf __guard_check_icall_fptr __guard_dispatch_icall_fptr __guard_xfg_check_icall_fptr __guard_xfg_dispatch_icall_fptr __guard_xfg_table_dispatch_icall_fptr __maxon_chkstk __maxon_fltused __modti3 __muldc3 __mulsc3 __real@0370000000000000 __real@7f800000 __real@7fc0000000000000 __real@7ff0000000000000 __report_rangecheckfailure __security_check_cookie __security_cookie __security_cookie_initializer __udivti3 __umodti3 _onexit at_quick_exit atexit")
+	let arithmeticAndChecks = "__GSHandlerCheck __GSHandlerCheck_SEH __divdc3 __divsc3 __divti3 __fixdfti __fixsfti __fixunsdfti __fixunssfti __floattidf __floattisf __floatuntidf __floatuntisf __guard_check_icall_fptr __guard_dispatch_icall_fptr __guard_xfg_check_icall_fptr __guard_xfg_dispatch_icall_fptr __guard_xfg_table_dispatch_icall_fptr __maxon_chkstk __maxon_fltused __modti3 __muldc3 __mulsc3 __real@0370000000000000 __real@7f800000 __real@7fc0000000000000 __real@7ff0000000000000 __report_rangecheckfailure __security_check_cookie __security_cookie __security_cookie_initializer __udivti3 __umodti3 _onexit at_quick_exit atexit"
+	try Expect.equal(sortedNames(defined), expected: sortedWords("{arithmeticAndChecks} {windowsThreadNames}", second: windowsCxxNames))
 	var others = ["__chkstk", "_fltused"] as ast.StringList
 	var wanted = ["__C_specific_handler", "__imp_GetCurrentProcessId", "__imp_GetCurrentThreadId", "__imp_GetSystemTimeAsFileTime", "__imp_QueryPerformanceCounter", "__imp__crt_at_quick_exit", "__imp__crt_atexit", "__imp_logb", "__imp_scalbn"] as ast.StringList
-	for old in oldNames() 'old'
+	for old in aliasLines(oldNamesPath) 'old'
 		others.push(old.name.clone())
 		others.push("__imp_{old.name}")
 		wanted.push(old.target.clone())
 		wanted.push("__imp_{old.target}")
 	end 'old'
+	for mangled in aliasLines(cxxNamesPath) 'mangled'
+		others.push(mangled.name.clone())
+	end 'mangled'
 	try Expect.equal(sortedNames(standing), expected: sortedNames(others))
-	try Expect.equal(sortedNames(needed), expected: sortedNames(wanted))
+	try Expect.equal(sortedNames(needed), expected: sortedWords("{wanted.joined(separator: " ")} {windowsThreadNeeds}", second: windowsCxxNeeds))
 end 'the support archive defines, stands in for and needs these names'
 
 test 'each old name stands for a function of the system, which has no name of its own like it'
 	let system = systemIndex()
 	var wrong = ast.StringList.create(0)
-	for old in oldNames() 'old'
+	for old in aliasLines(oldNamesPath) 'old'
 		let calls = try (not system.placeOf(old.target).data) otherwise false
 		if not calls or system.has(old.name) then wrong.push(old.name.clone())
 	end 'old'
 	Expect.equal(wrong.joined(separator: " "), expected: "")
-	Expect.equal(oldNames().count(), expected: 103)
+	Expect.equal(aliasLines(oldNamesPath).count(), expected: 103)
 end 'each old name stands for a function of the system, which has no name of its own like it'
+
+// neededByMember are the names that the object of one member of the archive needs.
+function neededByMember(member String) returns String
+	var held = openedArchive("support", file: supportArchive())
+	let model = try held.archive.object(memberNamed(held.archive, name: member)) otherwise (refusal) 'unread'
+		panic("objects test: {member}: {refusalText(refusal)}")
+	end 'unread'
+	var needed = ast.StringList.create(0)
+	for symbol in model.symbols 'symbols'
+		match symbol.binding 'binding'
+			undefined or
+			pointer then needed.push(symbol.name.clone())
+			local or
+			strong or
+			weak or
+			weakExternal or
+			common or
+			imageStart or
+			threadBase then continue 'symbols'
+		end 'binding'
+	end 'symbols'
+	return sortedNames(needed)
+end 'neededByMember'
+
+// The open writes into the block of a thread that it has suspended, which may hold any lock of the process: between SuspendThread
+// and ResumeThread it calls the system alone, not even memcpy, and its object needs nothing else.
+test 'the object that opens the thread-local variables needs nothing but functions of the system'
+	try Expect.equal(neededByMember("tls.obj"), expected: "__imp_CloseHandle __imp_GetCurrentThreadId __imp_GetThreadContext __imp_NtGetNextThread __imp_NtQueryInformationThread __imp_ResumeThread __imp_SuspendThread")
+end 'the object that opens the thread-local variables needs nothing but functions of the system'
 
 // The checked-in support archives of Linux (runtime/foreign/linux-support), held against redirected.txt there: the names
 // that glibc's headers put in place of a program's and that its two C libraries do not both have.

@@ -245,3 +245,82 @@ test 'x 64 encoder'
 	encodeVinserti128YmmRegRegRegImm8(c, dest: target.X64Register.rcx, left: r9, src: target.X64Register.rdx, imm: 0)
 	expectEncoded(c, expected: "c4e33538ca00", label: "vinserti128YmmRegRegRegImm8")
 end 'x 64 encoder'
+
+// The places of a PE image that a test reads: of its data directories, which follow the signature, the header of COFF and the
+// optional header's own words, and of its section headers, past the optional header. An entry of a directory is two words of 32 bits.
+let peDirectoriesAt = 200 as Count
+
+let peSectionHeadersAt = 328 as Count
+
+function directoryOf(file ByteArray, index Count) returns (Count, Count)
+	let at = target.sum(peDirectoriesAt, b: target.product(index, b: 8))
+	return (fileWord32(file, at: at), fileWord32(file, at: target.sum(at, b: 4)))
+end 'directoryOf'
+
+// fileAt is where the file has the byte of a section at rva, with how much memory the section takes and how much the file holds.
+function fileAt(file ByteArray, rva Count) returns (Count, Count, Count)
+	for i in 0 upto fileWord16(file, at: 70) 'sections'
+		let header = target.sum(peSectionHeadersAt, b: target.product(i, b: target.peSectionHeaderSize))
+		let start = fileWord32(file, at: target.sum(header, b: 12))
+		let size = fileWord32(file, at: target.sum(header, b: 8))
+		if rva < start or rva >= target.sum(start, b: size) then continue 'sections'
+		let at = target.sum(fileWord32(file, at: target.sum(header, b: 20)), b: rva - start)
+		return (at, size, fileWord32(file, at: target.sum(header, b: 16)))
+	end 'sections'
+	panic("pe test: no section at {rva}")
+end 'fileAt'
+
+function fileWord16(file ByteArray, at Count) returns Count
+	return target.readLittle(file, at: at, width: target.u16FieldBytes as Count)
+end 'fileWord16'
+
+// threadedImage is the image of 64 bytes of code and 24 of data, one word of which holds an address, whose parts ask for a
+// block of 48 bytes for each thread, with its routine at the code's end.
+function threadedImage(block Count) returns Image
+	var layout = testLayout(64, dataBytes: 24, relocated: [8 as Count] as project.CountList)
+	layout.loaderBlock = block
+	layout.loaderStubAt = 48
+	return buildPeImage(layout, dll: "kernel32.dll", imports: NameList.create(0), stamp: ImageStamp.unnamed())
+end 'threadedImage'
+
+test 'a PE image whose parts have thread-local variables has the directory of their block, and one without has none'
+	let image = threadedImage(48)
+	let file = image.file.clone()
+	let base = 5368709120 as Count
+	// The data's own 24 bytes, the index's word, the hook's word, and the block on 16 bytes, of which the file has the first alone.
+	let (_, dataSize, dataHeld) = fileAt(file, rva: image.dataRva)
+	Expect.equal("{dataSize} {dataHeld}", expected: "96 512")
+	let (directory, bytes) = directoryOf(file, index: 9)
+	Expect.equal(bytes, expected: 40)
+	let (at, _, _) = fileAt(file, rva: directory)
+	let start = target.sum(base, b: target.sum(image.dataRva, b: 48))
+	let callbacks = target.sum(base, b: target.sum(directory, b: 40))
+	for (field, value) in [(0 as Count, start), (8, target.sum(start, b: 48)), (16, target.sum(base, b: target.sum(image.dataRva, b: 24))), (24, callbacks), (32, 0), (40, target.sum(base, b: target.sum(image.textRva, b: 48))), (48, 0)] 'words'
+		Expect.equal(fileWord64(file, at: target.sum(at, b: field)), expected: value, message: "the word at {field}")
+	end 'words'
+	// The four addresses of the directory and the routine of its list, and the data's own, are moved with the image.
+	let (relocations, relocationBytes) = directoryOf(file, index: 5)
+	let (relocationsAt, _, _) = fileAt(file, rva: relocations)
+	let places = [target.sum(directory, b: 0), target.sum(directory, b: 8), target.sum(directory, b: 16), target.sum(directory, b: 24), target.sum(directory, b: 40), target.sum(image.dataRva, b: 8)] as project.CountList
+	let expected = buildRelocations(places)
+	Expect.equal(relocationBytes, expected: expected.count())
+	Expect.equal(Hex.encode((try file.slice(relocationsAt, endIndex: target.sum(relocationsAt, b: relocationBytes)) otherwise panic("pe test: relocations past the file")).toArray()), expected: Hex.encode(expected))
+	match image.threads 'threads'
+		loader(indexAt, hookAt) then Expect.equal("{indexAt} {hookAt}", expected: "{image.dataRva + 24} {image.dataRva + 32}")
+		unplaced then panic("pe test: no words of the loader")
+		template then panic("pe test: a template that the image places")
+	end 'threads'
+	// The routine loads the hook's word, returns where it is 0 and otherwise jumps to what it holds.
+	var code = ByteArray.create(50)
+	appendLoaderStub(code, image: image, at: 64)
+	let distance = try (image.dataRva + 32) - (image.textRva + 71) otherwise panic("pe test: a hook before the code")
+	var displacement = ByteArray.create(0)
+	target.pushU32(displacement, v: distance)
+	Expect.equal(code.count(), expected: 79 as Count)
+	Expect.equal(Hex.encode((try code.slice(64, endIndex: 79) otherwise panic("pe test: no routine")).toArray()), expected: "488b05{Hex.encode(displacement)}4885c07402ffe0c3")
+	let without = threadedImage(0)
+	let (none, noBytes) = directoryOf(without.file, index: 9)
+	Expect.equal("{none} {noBytes}", expected: "0 0")
+	let (_, plainSize, _) = fileAt(without.file, rva: without.dataRva)
+	Expect.equal(plainSize, expected: 24 as Count)
+end 'a PE image whose parts have thread-local variables has the directory of their block, and one without has none'

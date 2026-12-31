@@ -20,12 +20,17 @@ test 'the shapes object matches the archive linked by the COFF tests'
 	expectMember(archive, name: shapesFile, object: shapes())
 end 'the shapes object matches the archive linked by the COFF tests'
 
-test 'each old name precedes its import in source order'
-	let names = aliases("fstat _fstat32\r\naccess _access\r\n")
+// Each name with what it is another name of, in the order that they are made.
+function pairsOf(names OldNames) returns StringArray
 	var rows = StringArray.create(0)
 	for alias in names 'forms'
 		rows.push("{alias.name}={alias.target}")
 	end 'forms'
+	return rows
+end 'pairsOf'
+
+test 'each old name precedes its import in source order'
+	let rows = pairsOf(aliases("fstat _fstat32\r\naccess _access\r\n"))
 	if not rows.equals(["fstat=_fstat32", "__imp_fstat=__imp__fstat32", "access=_access", "__imp_access=__imp__access"]) then panic("unexpected alias order")
 end 'each old name precedes its import in source order'
 
@@ -38,6 +43,25 @@ test 'every old name and its import match the support archive'
 		expectMember(archive, name: "{alias.name}.obj", object: alias.objectBytes())
 	end 'objects'
 end 'every old name and its import match the support archive'
+
+test 'a name of C++ has its one form, in a member named by its line'
+	let names = aliases("??2@YAPEAX_K@Z __maxon_new\r\nfstat _fstat32\r\n??_7type_info@@6B@ __maxon_table\r\n")
+	if not pairsOf(names).equals(["??2@YAPEAX_K@Z=__maxon_new", "fstat=_fstat32", "__imp_fstat=__imp__fstat32", "??_7type_info@@6B@=__maxon_table"]) then panic("unexpected names of C++")
+	var files = StringArray.create(0)
+	for alias in names 'members'
+		files.push(alias.file.clone())
+	end 'members'
+	if not files.equals(["cxx0.obj", "fstat.obj", "__imp_fstat.obj", "cxx2.obj"]) then panic("unexpected members of the names of C++")
+end 'a name of C++ has its one form, in a member named by its line'
+
+test 'every name of C++ matches the support archive'
+	let archive = File.readBinary(FilePath.init("{supportFolder}.lib"))
+	let names = aliases(File.readText(FilePath.init("{supportFolder}/cxxnames.txt")))
+	if names.count() == 0 then panic("missing aliases")
+	for alias in names 'objects'
+		expectMember(archive, name: alias.file, object: alias.objectBytes())
+	end 'objects'
+end 'every name of C++ matches the support archive'
 
 function debugObject(consumes records ByteArray) returns ByteArray
 	var object = Coff.make(1)

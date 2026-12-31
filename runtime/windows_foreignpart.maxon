@@ -94,13 +94,15 @@
 		return (__Raw.loadWord32(information, offset: memoryProtection) and pageExecutes) != 0
 	end 'isExecutable'
 
-	// partStarted runs the part's initializers, as the start of a C program runs them: those that give a status first, of which one that is not
-	// zero ends the worker by C's exit with it, so that what it printed is written, then the others, and last those that run from the last to the first.
+	// partStarted first gives the threads of the process the type's thread-local variables (partThreadsStarted), which an initializer may use. Then it
+	// runs the part's initializers, as the start of a C program runs them: those that give a status first, of which one that is not zero ends the
+	// worker by C's exit with it, so that what it printed is written, then the others, and last those that run from the last to the first.
 	function partStarted(served Count, serving Count, table Count) returns bool
 		let base = partBase(table)
 		// An exception in an initializer is dispatched by the rows too.
 		let rows = wordAt(table, offset: partTableRowsOffset + wordBytes)
 		if rows != 0 then functionsAdded(partPlace(table, base: base, offset: partTableRowsOffset), rows: rows, base: base)
+		if not partThreadsStarted(table, base: base) then return partNotStarted(served, serving: serving, error: 0, refused: "Windows did not let every thread of the process be given the thread-local variables of its static libraries")
 		for i in 0 upto wordAt(table, offset: partTableStatusInitializersOffset + wordBytes) 'statuses'
 			let status = initialized(partPlace(table, base: base, offset: partTableStatusInitializersOffset), index: i)
 			if status != 0 then _ = roleCalled(served, kind: workerImportExit, address: wordAt(served, offset: servedExit), first: status, second: 0)
@@ -122,4 +124,23 @@
 		let initializer = wordAt(list, offset: servedEntries(index, each: wordBytes))
 		return 0 if initializer == noPartAddress else dword(__Raw.callHost0(initializer))
 	end 'initialized'
+
+	// The words that __maxon_thread_open takes, in the order of the struct that the support archive declares for them (tls.c).
+	let threadOpenBytes = 9 * wordBytes
+
+	// partThreadsStarted has the support archive's routine give every thread of the process the type's thread-local variables, where it has any, and
+	// says whether every thread has them. The routine takes where the image starts, the template and how many bytes it holds, the image's index word
+	// and hook word, and the lists of the callbacks and of the initializers that run for each thread.
+	function partThreadsStarted(table Count, base Count) returns bool
+		if wordAt(table, offset: partTableStartRoutineOffset) == 0 then return true
+		let words = __Raw.frameBuffer(threadOpenBytes)
+		__Raw.storeWord(words, offset: 0, value: base)
+		__Raw.storeWord(words, offset: wordBytes, value: partPlace(table, base: base, offset: partTableThreadTemplateOffset))
+		__Raw.storeWord(words, offset: 2 * wordBytes, value: wordAt(table, offset: partTableThreadTemplateOffset + wordBytes))
+		__Raw.storeWord(words, offset: 3 * wordBytes, value: partPlace(table, base: base, offset: partTableThreadPlaceOffset))
+		__Raw.storeWord(words, offset: 4 * wordBytes, value: partPlace(table, base: base, offset: partTableThreadHookOffset))
+		partListStored(fieldAt(words, offset: 5 * wordBytes), table: table, base: base, range: partTableThreadCallbacksOffset)
+		partListStored(fieldAt(words, offset: 7 * wordBytes), table: table, base: base, range: partTableThreadInitializersOffset)
+		return dword(__Raw.callHost1(partPlace(table, base: base, offset: partTableStartRoutineOffset), arg1: words)) == 0
+	end 'partThreadsStarted'
 #endif

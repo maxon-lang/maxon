@@ -27,6 +27,22 @@ export union ThreadPlacing
 	inImage(place ThreadPlace)
 end 'ThreadPlacing'
 
+// LoaderThreadWords is where a PE image has, from its start, the words by which the system's loader and the open of a part
+// share the image's thread-local block: the index that the loader writes, and the word that the open sets to the routine
+// which the image's callback is to call. Both are 0 in an image without such a block.
+export type LoaderThreadWords
+	var index as Count
+	var hook as Count
+
+	export static function make(index Count, hook Count) returns LoaderThreadWords
+		return LoaderThreadWords{index: index, hook: hook}
+	end 'make'
+
+	export static function none() returns LoaderThreadWords
+		return LoaderThreadWords{index: 0, hook: 0}
+	end 'none'
+end 'LoaderThreadWords'
+
 // The two words of arm64's control block, past which the block of the program's own module starts.
 let arm64ControlBlockBytes = 16 as Count
 
@@ -52,10 +68,15 @@ export type PartPlacement
 	var sectionStarts as table.Places
 	var callFrames as CallFramesPlace
 	var thread as ThreadPlacing
+	var loader as LoaderThreadWords
 
-	export static function make(base Count, consumes starts table.Places, consumes sections table.Places, consumes sectionStarts table.Places, consumes callFrames CallFramesPlace = CallFramesPlace.inPart, consumes thread ThreadPlacing = ThreadPlacing.unplaced) returns PartPlacement
-		return PartPlacement{base: base, starts: starts, sections: sections, sectionStarts: sectionStarts, callFrames: callFrames, thread: thread}
+	export static function make(base Count, consumes starts table.Places, consumes sections table.Places, consumes sectionStarts table.Places, consumes callFrames CallFramesPlace = CallFramesPlace.inPart, consumes thread ThreadPlacing = ThreadPlacing.unplaced, consumes loader LoaderThreadWords = LoaderThreadWords.none()) returns PartPlacement
+		return PartPlacement{base: base, starts: starts, sections: sections, sectionStarts: sectionStarts, callFrames: callFrames, thread: thread, loader: loader}
 	end 'make'
+
+	export function loaderWords() returns borrowed LoaderThreadWords
+		return loader
+	end 'loaderWords'
 
 	export function threadPlace() returns borrowed ThreadPlace
 		match self.thread 'thread'
@@ -307,13 +328,30 @@ export function placedPart(consumes layout PartLayout, consumes placement PartPl
 end 'placedPart'
 
 // placeTemplateInConstants says where a template is that stands among its part's constants, whose pieces are at their offsets
-// in a thread's block.
+// in a thread's block past what the block has before them.
 function placeTemplateInConstants(mutates placement PartPlacement, layout PartLayout)
 	match layout.templateHome 'home'
 		inImage then return
-		inConstants(at) then placement.thread = ThreadPlacing.inImage(ThreadPlace.make(target.sum(placement.startOf(PartSegment.relocatedConstants), b: at), dataAt: 0, zerosAt: layout.thread.zerosAt, toBlock: 0))
+		inConstants(at) then placement.thread = ThreadPlacing.inImage(placeAmongConstants(target.sum(placement.startOf(PartSegment.relocatedConstants), b: at), layout: layout))
 	end 'home'
 end 'placeTemplateInConstants'
+
+function placeAmongConstants(templateAt Count, layout PartLayout) returns ThreadPlace
+	let before = blockBytesBefore(layout.reach.selection.request.image.format)
+	return ThreadPlace.make(templateAt, dataAt: before, zerosAt: target.sum(before, b: layout.thread.zerosAt), toBlock: 0)
+end 'placeAmongConstants'
+
+// windowsMarkBytes is what each thread's block of a PE image has before the types' own: the word by which the callback says
+// that it has copied the template, and what brings the block to a multiple of 16 bytes past it.
+export let windowsMarkBytes = 16 as Count
+
+function blockBytesBefore(format LinkedFormat) returns Count
+	return match format 'format'
+		coff gives windowsMarkBytes
+		macho gives 0
+		elf gives panic("objects: a template among the constants of ELF")
+	end 'format'
+end 'blockBytesBefore'
 
 // moveTemplateToConstants puts the bytes of such a template, once its relocations are written, where the image has them.
 function moveTemplateToConstants(mutates part PlacedPart)
@@ -449,6 +487,8 @@ function sectionBlockOffset(part PlacedPart, section Count, at Count) returns Co
 		terminators or
 		forwardTerminators or
 		threadDescriptors or
+		threadCallbacks or
+		threadInitializers or
 		discarded or
 		directives gives panic("objects: a place in no template")
 	end 'kind'

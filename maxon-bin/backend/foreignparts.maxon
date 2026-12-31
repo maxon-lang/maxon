@@ -118,17 +118,32 @@ type ThreadTemplate
 	end 'roomBytes'
 end 'ThreadTemplate'
 
-// ImageThreads is what an image has of its parts' thread-local variables: its block, the section that holds the template, and
-// what is added to a thread's pointer to reach the block's start. Only a format whose writer places a template has one.
+// loaderBlockBytes is what each thread of a process of a PE image has for its parts' thread-local variables, of which a worker
+// uses that of its own type past the mark, 0 where no part has any.
+function loaderBlockBytes(parts ForeignParts) returns Count
+	var most = 0 as Count
+	for part in parts 'parts'
+		most = max(most, part.layout.threadSize().size)
+	end 'parts'
+	if most == 0 then return 0
+	return table.alignUp(target.sum(objects.windowsMarkBytes, b: most), alignment: objects.windowsMarkBytes)
+end 'loaderBlockBytes'
+
+// ImageThreads is what an image has of its parts' thread-local variables. Where the image places their templates, as an ELF:
+// its block, the section that holds the template, and what is added to a thread's pointer to reach the block's start. Where
+// the system's loader gives each thread its block, as of a PE image: where from the image's start the index of the block and
+// the hook's word are.
 union ImageThreads
 	unplaced
 	template(block ThreadTemplate, section ImageSection, toBlock Count)
+	loader(indexAt Count, hookAt Count)
 end 'ImageThreads'
 
 // threadPlacingOf is where the part at an index has its template and its variables, in an image that places them.
 function threadPlacingOf(threads ImageThreads, part Count) returns objects.ThreadPlacing
 	return match threads 'threads'
-		unplaced gives objects.ThreadPlacing.unplaced
+		unplaced or
+		loader gives objects.ThreadPlacing.unplaced
 		template(block, section, toBlock) gives objects.ThreadPlacing.inImage(objects.ThreadPlace.make(target.sum(section.rva, b: partTemplateOffset(block, part: part)), dataAt: partTemplateOffset(block, part: part), zerosAt: table.itemAt(block.zerosAt, at: part) if block.size > 0 else 0, toBlock: toBlock))
 	end 'threads'
 end 'threadPlacingOf'
@@ -137,12 +152,22 @@ function partTemplateOffset(block ThreadTemplate, part Count) returns Count
 	return table.itemAt(block.dataAt, at: part) if block.size > 0 else 0
 end 'partTemplateOffset'
 
+// loaderWordsOf are the words of an image whose loader gives each thread its block, none for another.
+function loaderWordsOf(threads ImageThreads) returns objects.LoaderThreadWords
+	return match threads 'threads'
+		loader(indexAt, hookAt) gives objects.LoaderThreadWords.make(indexAt, hook: hookAt)
+		unplaced or
+		template gives objects.LoaderThreadWords.none()
+	end 'threads'
+end 'loaderWordsOf'
+
 // partRanges are the sections of an image that its parts take, the template's among them.
 function partRanges(image Image) returns ImageSections
 	var ranges = image.partSections.clone()
 	match image.threads 'threads'
 		template(_, section, _) then ranges.push(section.clone())
-		unplaced then break 'threads'
+		unplaced or
+		loader then break 'threads'
 	end 'threads'
 	return ranges
 end 'partRanges'
@@ -263,7 +288,7 @@ end 'partSectionsFrom'
 
 // partPlacementOf is where the image puts the segments of the part at a place among the parts, whose addresses count from base, and its call
 // frames, where the image has them among its own.
-function partPlacementOf(rooms SectionRooms, sections ImageSections, part Count, base Count, consumes callFrames objects.CallFramesPlace, consumes thread objects.ThreadPlacing = objects.ThreadPlacing.unplaced) returns objects.PartPlacement
+function partPlacementOf(rooms SectionRooms, sections ImageSections, part Count, base Count, consumes callFrames objects.CallFramesPlace, consumes thread objects.ThreadPlacing = objects.ThreadPlacing.unplaced, consumes loader objects.LoaderThreadWords = objects.LoaderThreadWords.none()) returns objects.PartPlacement
 	var starts = table.Places.create(0)
 	var numbers = table.Places.create(0)
 	var sectionStarts = table.Places.create(0)
@@ -274,7 +299,7 @@ function partPlacementOf(rooms SectionRooms, sections ImageSections, part Count,
 		numbers.push(section.number)
 		sectionStarts.push(section.rva)
 	end 'segments'
-	return objects.PartPlacement.make(base, starts: starts, sections: numbers, sectionStarts: sectionStarts, callFrames: callFrames, thread: thread)
+	return objects.PartPlacement.make(base, starts: starts, sections: numbers, sectionStarts: sectionStarts, callFrames: callFrames, thread: thread, loader: loader)
 end 'partPlacementOf'
 
 // PlacedParts is what the link has of parts that are in the image: an ID of their bytes and their tables, or the part that cannot be placed.
@@ -296,7 +321,7 @@ function placeParts(mutates image Image, consumes parts ForeignParts, rooms Sect
 		let part = rest.pop()
 		let owner = part.owner.clone()
 		let callFrames = try objects.CallFramesPlace.inImage(image.partFramesAt(index)) otherwise objects.CallFramesPlace.inPart
-		let placement = partPlacementOf(rooms, sections: image.partSections, part: index, base: part.layout.placementBase(image.base), callFrames: callFrames.clone(), thread: threadPlacingOf(image.threads, part: index))
+		let placement = partPlacementOf(rooms, sections: image.partSections, part: index, base: part.layout.placementBase(image.base), callFrames: callFrames.clone(), thread: threadPlacingOf(image.threads, part: index), loader: loaderWordsOf(image.threads))
 		let placed = try objects.placedPart(part.layout, placement: placement) otherwise (why) 'refused'
 			return PlacedParts.refused(RefusedPart.make(owner, why: why))
 		end 'refused'
@@ -338,7 +363,8 @@ end 'writeTemplateBytes'
 function templateFileOffset(threads ImageThreads, part Count) returns Count
 	match threads 'threads'
 		template(block, section, _) then return target.sum(section.fileOffset, b: table.itemAt(block.dataAt, at: part))
-		unplaced then panic("link: a template in an image that places none")
+		unplaced or
+		loader then panic("link: a template in an image that places none")
 	end 'threads'
 end 'templateFileOffset'
 

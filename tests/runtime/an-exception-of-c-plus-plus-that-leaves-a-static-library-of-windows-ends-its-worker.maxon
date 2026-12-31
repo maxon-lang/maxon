@@ -1,0 +1,48 @@
+// An exception of C++ that nothing in a static library of Windows catches ends the worker of the library's type. Thrown in a function that the
+// program calls, it ends the worker as Windows ends a process of an exception of C++ that nothing handles, and on a thread of C++ that the
+// library made, as std::terminate does. Either way the next call says that the worker has ended. The program here gives C no function to call.
+// with: foreigners
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> thrown out of a function: crashed(3765269347), then ended
+//> thrown on a thread of the library: crashed(3221226505), then ended
+
+foreign type Edge has library ["../support/objects/static/edge.lib", "msvcp140.dll"]
+	foreign function edge_throws(x CInt) returns CInt
+	foreign function edge_thread_throws() returns CInt
+end 'Edge'
+
+// A way for an exception to be thrown in the library.
+enum Way
+	outOfFunction
+	onThread
+end 'Way'
+
+function called(mutates library Edge, way Way) returns CInt throws ForeignError
+	return match way 'way'
+		outOfFunction gives try library.edge_throws(1)
+		onThread gives try library.edge_thread_throws()
+	end 'way'
+end 'called'
+
+function said(mutates library Edge, way Way) returns String
+	let given = try called(library, way: way) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "{given}"
+end 'said'
+
+// thrown calls a function that throws in a worker of its own, and then once more.
+function thrown(where String, way Way)
+	var library = try Edge.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	let first = said(library, way: way)
+	print("thrown {where}: {first}, then {said(library, way: way)}\n")
+	library.close()
+end 'thrown'
+
+function main() returns ExitCode
+	thrown("out of a function", way: Way.outOfFunction)
+	thrown("on a thread of the library", way: Way.onThread)
+	return 0
+end 'main'

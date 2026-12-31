@@ -637,6 +637,174 @@ function craftedMaking(objects Craftings, opens bool = false) returns Making
 	return makingOf(requestOf(oneLink(objects), functions: ["main"], opens: opens))
 end 'craftedMaking'
 
+// Where an image of these tests has the words by which the loader and the open share its thread-local block.
+let indexWordAt = 0x9000 as Count
+
+let hookWordAt = 0x9008 as Count
+
+function threadedMaking(objects Craftings) returns Making
+	let placement = PartPlacement.make(0, starts: [codeStart, constantsStart, relocatedStart, dataStart], sections: [7 as Count, 8, 9, 10], sectionStarts: [codeStart, constantsStart, relocatedStart, dataStart], loader: LoaderThreadWords.make(indexWordAt, hook: hookWordAt))
+	return makingOf(requestOf(oneLink(objects), functions: ["main"], opens: false), placement: placement)
+end 'threadedMaking'
+
+// wordsText are words of a part's table, in hex.
+function wordsText(bytes ByteArray, at table.Places) returns String
+	var words = StringArray.create(0)
+	for place in at 'words'
+		words.push("{wordIn(bytes, at: place):x}")
+	end 'words'
+	return words.joined(separator: " ")
+end 'wordsText'
+
+// windowsThreadWords are the words of a part's table that say its thread-local variables and what runs for each thread: those
+// of the template (threadWordsOf), the routine that opens them, and the two lists, each as where it is and how many.
+function windowsThreadWords(bytes ByteArray) returns String
+	let lists = [target.partTableStartRoutineOffset as Count, target.partTableThreadCallbacksOffset, target.partTableThreadCallbacksOffset + 8, target.partTableThreadInitializersOffset, target.partTableThreadInitializersOffset + 8] as table.Places
+	return "{threadWordsOf(bytes)} {wordsText(bytes, at: lists)}"
+end 'windowsThreadWords'
+
+// runsForThreads gives an object a section that lists main among what runs for each thread.
+function runsForThreads(mutates object Crafting, section String)
+	let listed = object.section(section, characteristics: craftedData, bytes: zeros(8))
+	object.refer(listed, at: 0, name: "main", relocationType: coffRelocationAddr64)
+end 'runsForThreads'
+
+test 'the template of a part of Windows stands among its constants that the open writes, and its variables past the mark of each block'
+	var object = Crafting.start()
+	let code = object.section(".text", characteristics: craftedCode, bytes: zeros(24))
+	_ = object.defined("main", section: code)
+	var values = zeros(16)
+	target.writeLittle(values, at: 0, width: 8, value: 5)
+	let data = object.section(".tls$", characteristics: craftedData, bytes: values)
+	let first = object.defined("first", section: data)
+	let zeroed = object.section(".tls$ZZ", characteristics: craftedData or 0x80, bytes: zeros(8))
+	let later = object.defined("later", section: zeroed)
+	object.refer(data, at: 8, name: "main", relocationType: coffRelocationAddr64)
+	object.refer(code, at: 4, name: "_tls_index", relocationType: coffRelocationRel32)
+	object.relocate(code, at: 12, symbol: first, relocationType: coffRelocationSecrel)
+	object.relocate(code, at: 20, symbol: later, relocationType: coffRelocationSecrel)
+	runsForThreads(object, section: ".CRT$XLB")
+	runsForThreads(object, section: ".CRT$XDU")
+	let making = threadedMaking([object])
+	try Expect.equal(making.refusal, expected: "")
+	let part = making.placed()
+	let numbers = linkNumbers(part)
+	let main = sectionAddress(part, numbers: numbers, member: "0.obj", section: "1")
+	// The block starts 16 bytes into a thread's, past the mark: first is at 16, and later past the data's 16 bytes.
+	try Expect.equal(numberAt(part, address: target.sum(main, b: 12), width: 4), expected: 16)
+	try Expect.equal(numberAt(part, address: target.sum(main, b: 20), width: 4), expected: 32)
+	let template = wordIn(making.tableBytes, at: target.partTableThreadTemplateOffset)
+	try Expect.isTrue(segmentAt(part, address: template) == PartSegment.relocatedConstants, message: "the template among the constants that the open writes")
+	try Expect.equal(numberAt(part, address: template, width: 8), expected: 5)
+	// The address that the template holds is rebased as any other of the constants is.
+	try Expect.equal(numberAt(part, address: target.sum(template, b: 8), width: 8), expected: main)
+	try Expect.equal(listedAddresses(making.tableBytes).has(target.sum(template, b: 8)), expected: true)
+	let open = nameAddress(part, name: "__maxon_thread_open")
+	let callbacksAt = sectionAddress(part, numbers: numbers, member: "0.obj", section: "4")
+	let initializersAt = sectionAddress(part, numbers: numbers, member: "0.obj", section: "5")
+	try Expect.equal(windowsThreadWords(making.tableBytes), expected: "{template:x} 10 18 8 9000 9008 {open:x} {callbacksAt:x} 1 {initializersAt:x} 1")
+end 'the template of a part of Windows stands among its constants that the open writes, and its variables past the mark of each block'
+
+test 'a part of Windows with what runs for each thread and no variable has a block of one byte, and one with neither has no block and takes no routine'
+	var object = caller(ast.StringList.create(0))
+	runsForThreads(object, section: ".CRT$XLB")
+	let making = threadedMaking([object])
+	try Expect.equal(making.refusal, expected: "")
+	try Expect.equal(wordIn(making.tableBytes, at: target.partTableThreadTemplateOffset + 8), expected: 0)
+	try Expect.equal(wordIn(making.tableBytes, at: target.partTableThreadBlockOffset), expected: 1)
+	try Expect.equal(wordIn(making.tableBytes, at: target.partTableThreadCallbacksOffset + 8), expected: 1)
+	try Expect.equal(wordIn(making.tableBytes, at: target.partTableThreadPlaceOffset), expected: indexWordAt)
+	let without = threadedMaking([caller(ast.StringList.create(0))])
+	try Expect.equal(without.refusal, expected: "")
+	try Expect.equal(windowsThreadWords(without.tableBytes), expected: "0 0 0 0 0 0 0 0 0 0 0")
+	// The support archive's routines are taken for a part with thread-local variables or what runs for each thread alone.
+	try Expect.equal(takenText(without), expected: "a(0.obj)")
+	try Expect.equal(takenText(making), expected: "a(0.obj) the C support library that comes with Maxon(tls.obj)")
+end 'a part of Windows with what runs for each thread and no variable has a block of one byte, and one with neither has no block and takes no routine'
+
+test 'a thread-local variable of Windows aligned past 16 is refused'
+	var object = caller(["_tls_index"] as ast.StringList)
+	// IMAGE_SCN_ALIGN_32BYTES in place of the 8 of craftedData.
+	let data = object.section(".tls$", characteristics: 0xC0600040, bytes: zeros(8))
+	_ = object.defined("first", section: data)
+	expectRefusal([object], expected: "a(0.obj): thread-local alignment 32 of .tls$")
+end 'a thread-local variable of Windows aligned past 16 is refused'
+
+// The search of a weak external that is another name of its fallback, and the names of the operators of C++ and of the
+// function of msvcp140 that throws where there is no memory.
+let searchAlias = 3 as Count
+
+let newName = "??2@YAPEAX_K@Z"
+
+let newArrayName = "??_U@YAPEAX_K@Z"
+
+let badAllocName = "?_Xbad_alloc@std@@YAXXZ"
+
+// aliasObject is a member of a support archive that stands one name for another, as cxxnames.txt has one made.
+function aliasObject(name String, of String) returns Crafting
+	var object = Crafting.start()
+	let fallback = object.wanted(of.clone())
+	_ = object.weak(name.clone(), fallback: fallback, search: searchAlias)
+	return object
+end 'aliasObject'
+
+// operatorsSupport is the support archive's operators of C++ as new.c has them: each function a COMDAT of its own, the form for
+// an array calling the plain one by a name that stands for operator new, and that calling what throws by a name that stands for
+// msvcp140's function.
+function operatorsSupport() returns Craftings
+	var object = Crafting.start()
+	object.directive("/alternatename:__maxon_replaceable_new={newName} /alternatename:__maxon_throw_bad_alloc={badAllocName}")
+	let plain = object.copy(".text$mn", selection: 2, leader: "__maxon_new", bytes: zeros(16))
+	object.refer(plain, at: 0, name: "__maxon_throw_bad_alloc", relocationType: coffRelocationRel32)
+	let array = object.copy(".text$mn", selection: 2, leader: "__maxon_new_array", bytes: zeros(16))
+	object.refer(array, at: 0, name: "__maxon_replaceable_new", relocationType: coffRelocationRel32)
+	return [object, aliasObject(newName, of: "__maxon_new"), aliasObject(newArrayName, of: "__maxon_new_array")] as Craftings
+end 'operatorsSupport'
+
+function supportedMaking(own Craftings, consumes support Craftings, opens bool) returns Making
+	return makingOf(PartRequest.make(["main"] as ast.StringList, own: oneLink(own), support: craftedLink("support", objects: support), system: systemIndex(), opensLibraries: opens, platform: ast.Target.windowsX64()))
+end 'supportedMaking'
+
+// slotNames are the names that a part asks dynamic libraries for.
+function slotNames(bytes ByteArray) returns String
+	var names = ast.StringList.create(0)
+	for i in 0 upto rowCount(bytes, range: target.partTableSlotsOffset) 'slots'
+		names.push(tableText(bytes, row: tableRow(bytes, range: target.partTableSlotsOffset, index: i, rowBytes: target.partTableSlotBytes)))
+	end 'slots'
+	return names.joined(separator: " ")
+end 'slotNames'
+
+test 'a name that stands for another through two of the support archive leads to what they stand for, which may be a function of a dynamic library'
+	let main = caller([newArrayName] as ast.StringList)
+	// ??_U stands for __maxon_new_array, whose __maxon_replaceable_new stands for ??2, which stands for __maxon_new.
+	let through = supportedMaking([main.clone()] as Craftings, support: operatorsSupport(), opens: true)
+	try Expect.equal(through.refusal, expected: "")
+	try Expect.equal(slotNames(through.tableBytes), expected: badAllocName)
+	// Where the type names no library, the name that nobody has is msvcp140's, not the one that stands for it.
+	let none = supportedMaking([main.clone()] as Craftings, support: operatorsSupport(), opens: false)
+	try Expect.equal(none.refusal, expected: "1 missing: {badAllocName} by the C support library that comes with Maxon(0.obj)")
+	// A library's own operator new cuts the chain: the form for an array calls it, and nothing of msvcp140's is asked for.
+	let own = supportedMaking([main.clone(), definer(newName, size: 8, fill: 0xC3)] as Craftings, support: operatorsSupport(), opens: false)
+	try Expect.equal(own.refusal, expected: "")
+	try Expect.equal(slotNames(own.tableBytes), expected: "")
+end 'a name that stands for another through two of the support archive leads to what they stand for, which may be a function of a dynamic library'
+
+test 'the operator new of the support archive asks for the function of msvcp140 that throws where there is no memory'
+	try expectRefusal([caller(["??2@YAPEAX_K@Z"] as ast.StringList)], expected: "1 missing: ?_Xbad_alloc@std@@YAXXZ by the C support library that comes with Maxon(new.obj)")
+end 'the operator new of the support archive asks for the function of msvcp140 that throws where there is no memory'
+
+test 'names that stand for one another in a circle are refused, whether an alias or a directive says so'
+	let main = caller(["one"] as ast.StringList)
+	let aliases = supportedMaking([main.clone()] as Craftings, support: [aliasObject("one", of: "two"), aliasObject("two", of: "one")] as Craftings, opens: false)
+	try Expect.isTrue(aliases.refusal.contains("stands for itself"), message: aliases.refusal)
+	var directives = Crafting.start()
+	directives.directive("/alternatename:one=two /alternatename:two=one")
+	_ = directives.definedIn(".text", name: "kept", characteristics: craftedCode, bytes: zeros(8))
+	let asking = caller(["kept", "one"] as ast.StringList)
+	let said = supportedMaking([asking] as Craftings, support: [directives] as Craftings, opens: true)
+	try Expect.isTrue(said.refusal.contains("stands for itself"), message: said.refusal)
+end 'names that stand for one another in a circle are refused, whether an alias or a directive says so'
+
 // takenText are the members of a part in the order they were taken, or why there is none.
 function takenText(making Making) returns String
 	if not making.isPlaced() then return making.refusal.clone()
@@ -666,6 +834,29 @@ function mainOffset(part PlacedPart) returns Count
 	end 'functions'
 	panic("part test: no main")
 end 'mainOffset'
+
+// nameAddress is where the code is that a name of the link leads to, one of the support archive too.
+function nameAddress(part PlacedPart, name String) returns Count
+	for i in 0 upto part.layout.reach.selection.names.names.count() 'names'
+		if part.layout.reach.selection.names.at(i).text != name then continue 'names'
+		match part.layout.reach.known(i) 'target'
+			section(number, at) then return target.sum(codeStart, b: target.sum(part.layout.offsetOf(number), b: at))
+			absolute or
+			common or
+			imageStart or
+			threadBase or
+			imported or
+			importedWord or
+			importedAddress or
+			libraryPair or
+			word or
+			setStart or
+			setStop or
+			missing then panic("part test: {name} is in no section")
+		end 'target'
+	end 'names'
+	panic("part test: no {name}")
+end 'nameAddress'
 
 function expectRefusal(objects Craftings, expected String) throws TestFailure
 	try Expect.equal(takenText(craftedMaking(objects)), expected: expected)

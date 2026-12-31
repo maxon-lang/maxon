@@ -8334,10 +8334,13 @@ zeros of the others are bytes of the file. After the dynamic libraries the `open
    routines, three at most, into `g.foreignPersonalities`, the words of the program's data that the image's `__unwind_info` names them by
    (`partTablePersonalitiesOffset`);
 5. the initializers run. On Windows the runtime gives the system the part's unwind rows first, so that an exception in what comes next is
-   dispatched by them, then runs those that give a status, of which one other than 0 ends the worker by C's `exit`, then the others. On
-   Linux and macOS it calls the part's own routine, `__maxon_part_start` of the support archive, which registers the terminators with C before
-   the first initializer, so that C's `exit` at the close runs them after all that the initializers registered. On macOS, where the part
-   has thread-local variables, that routine first makes the key by which each thread finds its own of them (`__maxon_thread_open`);
+   dispatched by them; where the part has a block of thread-local storage, it then calls `__maxon_thread_open` of the support
+   archive, which gives every thread its variables (below); then it runs those that give a status, of which one other than 0
+   ends the worker by C's `exit`, then the others, among which the support archive's own construct the `thread_local` objects
+   of the opening thread. On Linux and macOS it calls the part's own routine, `__maxon_part_start` of the support archive, which
+   registers the terminators with C before the first initializer, so that C's `exit` at the close runs them after all that the
+   initializers registered. On macOS, where the part has thread-local variables, that routine first makes the key by which each
+   thread finds its own of them (`__maxon_thread_open`);
 6. each declared C function that the part defines is bound under its index, so the look ups that follow find it before any of a dynamic
    library.
 
@@ -8346,6 +8349,17 @@ of a part's template (its `__thread_data`) lie among its constants that hold add
 Code reaches a thread-local variable through its descriptor in the same constants, whose routine is `__tlv_bootstrap` of the support
 archive in place of dyld's: it gives a thread a block of its own at its first access, the template copied and zeros past it, which the
 thread's end frees. A part without such variables takes nothing of this.
+
+A PE image with a part that has a thread-local variable, or a function of `.CRT$XL*` or `.CRT$XD*`, has what Windows asks
+for thread-local storage (`maxon-bin/backend/pe.maxon`): a TLS directory with a list of one callback, an index word and a
+hook word, and zeros past the file's bytes of its writable data, which the loader gives every thread of the process as its
+block: 16 bytes for a mark, then the largest block of the image's parts. An image without such a part has none of this. The
+callback is a stub in the image's code that jumps to the address in the hook word, and returns where that is 0, as it is in
+the program and in a worker that has opened no such part. The held bytes of a part's template lie among its constants that
+hold addresses, rebased and given their imports as those are, and a `SECREL` of a thread-local variable is its place in the
+block past the mark. `__maxon_thread_open` sets the hook, writes the template into the blocks of the threads that are there,
+each suspended while it is written, and runs the process's callbacks; `__maxon_thread_callback`, which the hook names, marks
+a new thread's block, copies the template into it and runs the callbacks. A marked block is left alone by the open.
 
 The link reads the archives of a type and lays their part at each link: the build cache holds no laid part.
 
@@ -12134,12 +12148,18 @@ in the same registers. `runtime/README.md` lists the files and the rules a runti
 shipped with it. `x64-windows-support.lib` is the support archive, made of the C and assembly sources in
 `x64-windows-support/` by the commands in its `command.txt`: the security cookie, its initializer in `.CRT$XIB` and its
 checks, the handlers that the unwind tables of a `/GS` function name, the failure of a range check, `__chkstk`,
-`_fltused`, `atexit`, `at_quick_exit`, `_onexit`, the pointers that `/guard:cf` and `/guard:xfg` call through, and clang's helpers for 128-bit
-integers and `_Complex`. It has as another name of something, as a weak external of COFF's alias kind, the old names of
+`_fltused`, `atexit`, `at_quick_exit`, `_onexit`, the pointers that `/guard:cf` and `/guard:xfg` call through, clang's helpers for 128-bit
+integers and `_Complex`, what gives a thread its thread-local variables (`tls.c`, `tlsdyn.c`, `tlsdtor.c`: `_tls_index`,
+`__dyn_tls_init`, `__tlregdtor` and the destructors that run at a thread's end), what initializes a local `static` of C++
+once (`threadsafe.c`) and the names of `std::call_once` (`initonce.c`). It has as another name of something, as a weak external of COFF's alias kind, the old names of
 Microsoft's `oldnames.lib` for functions that `ucrtbase.dll` has with an underscore (`oldnames.txt`, of which
 `tools/objects` makes a member for each name and for its import with `objects aliases oldnames.txt`), and `__chkstk` and `_fltused`, whose own symbols have other
-names, so that a library's definition of either is the one that its members use. A link takes what the archive defines
-itself before the archives of the type, and what it has as another name after them. `objects nameless <file.obj>...`
+names, so that a library's definition of either is the one that its members use; and the names by which C++ asks for what
+Visual C++ has in no DLL, the forms of `operator new` and `delete` and the table and list of `type_info` (`cxxnames.txt`,
+with `objects aliases cxxnames.txt`), whose functions call one another by those names too, so that a library's own operator
+takes its place in all of them. An operator new that finds no memory throws `std::bad_alloc` through `msvcp140.dll`. A link
+takes what the archive defines itself before the archives of the type, and what it has as another name after them.
+`objects nameless <file.obj>...`
 removes the assembler's path and stamp from the objects in place, keeping the signature of `.debug$S`.
 The same tool writes the COFF reader's fixture with `objects shapes` (`tests/support/objects/static/shapes.txt`).
 `x64-windows-system-names.txt` is the names

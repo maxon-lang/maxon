@@ -434,6 +434,8 @@ function isCarried(kind SectionKind) returns bool
 		reversedInitializers or
 		terminators or
 		forwardTerminators or
+		threadCallbacks or
+		threadInitializers or
 		threadData or
 		threadZero or
 		threadDescriptors gives true
@@ -572,10 +574,13 @@ function stepFrom(reach PartReach, name Count) returns ResolveStep
 	end 'setEnd'
 	if system then return ResolveStep.ends(LinkTarget.imported(name))
 	if let pair = try asked.alternate.standing() 'alternate'
-		// What stands for a name is a name that something has, and none that another stands for.
+		// What stands for a name is a name that something has, and none that another stands for. What the support archive says
+		// stands for a name may be a function of a dynamic library's, which nothing has before the open: it is then the name
+		// that is looked for, or told of as missing.
 		let said = table.pairValue(pair)
 		let other = reach.selection.names.at(said)
-		if other.isDefined() or other.hasFallback() or reach.selection.request.isSystems(other) then return ResolveStep.goes(said)
+		let isSupports = table.itemAt(reach.selection.members, at: table.pairFirst(pair)).archive == reach.selection.request.supportPlace()
+		if isSupports or other.isDefined() or other.hasFallback() or reach.selection.request.isSystems(other) then return ResolveStep.goes(said)
 	end 'alternate'
 	if reach.selection.request.imports(asked) then return ResolveStep.ends(LinkTarget.imported(name))
 	return ResolveStep.ends(targetOfNobody(asked, name: name))
@@ -903,7 +908,8 @@ end 'wishesOf'
 // checkShape holds a section to what the layout and the tables that the system reads need of it.
 function checkShape(reach PartReach, section Count) throws PartRefusal
 	let held = reach.sectionAt(section)
-	let most = reach.selection.request.image.pageBytes
+	let image = reach.selection.request.image.clone()
+	let most = image.threadAlignmentMost() if held.kind.isThreadStorage() else image.pageBytes
 	if held.alignment > most 'aligned'
 		let why = PartFault.threadLocalAlignment(held.name.clone(), bytes: held.alignment, most: most) if held.kind.isThreadStorage() else PartFault.alignment(held.name.clone(), bytes: held.alignment, most: most)
 		throw reach.memberFault(section, why: why)
@@ -925,7 +931,9 @@ function isTableKind(kind SectionKind) returns bool
 		initializers or
 		reversedInitializers or
 		terminators or
-		forwardTerminators gives true
+		forwardTerminators or
+		threadCallbacks or
+		threadInitializers gives true
 		code or
 		constants or
 		data or

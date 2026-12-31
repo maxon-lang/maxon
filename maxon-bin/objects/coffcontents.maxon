@@ -85,9 +85,6 @@ let coffRelocationSection = 10 as Count
 
 let coffRelocationSecrel = 11 as Count
 
-// The symbol of the slot by which the threads' data is found.
-let tlsIndexSymbol = "_tls_index"
-
 // The symbol of the image's first byte, which every linker defines.
 let imageBaseSymbol = "__ImageBase"
 
@@ -164,10 +161,11 @@ end 'sectionGroupName'
 
 function sectionKindOf(name String, group String, characteristics Count) returns SectionKind
 	if group == directiveSection then return SectionKind.directives
-	// Thread-local storage is refused whatever its flags say.
-	if group == ".tls" or name.startsWith(".CRT$XL") or name.startsWith(".CRT$XD") then return SectionKind.threadData
 	if group.startsWith(".debug") or (characteristics and (coffSectionRemove or coffSectionInfo)) != 0 then return SectionKind.discarded
 	if guardTableGroups.contains(group) then return SectionKind.discarded
+	if group == ".tls" then return SectionKind.threadZero if (characteristics and coffSectionUninitialized) != 0 else SectionKind.threadData
+	if name.startsWith(".CRT$XL") then return SectionKind.threadCallbacks
+	if name.startsWith(".CRT$XD") then return SectionKind.threadInitializers
 	if name.startsWith(".CRT$XI") then return SectionKind.statusInitializers
 	if name.startsWith(".CRT$XC") then return SectionKind.initializers
 	if group == ".ctors" then return SectionKind.reversedInitializers
@@ -186,7 +184,6 @@ function sectionRefusalOf(name String, group String, kind SectionKind, character
 	if name.startsWith(coffLinkTimePrefix) then throw MemberRefusal.linkTimeCode(LinkTimeCompiler.gcc)
 	// The tables of functions that run when the program ends.
 	if group == ".dtors" or name.startsWith(".CRT$XP") or name.startsWith(".CRT$XT") then throw MemberRefusal.terminators(name.clone())
-	if kind.isThreadStorage() then throw MemberRefusal.threadLocal(name.clone())
 	if kind == SectionKind.code and (characteristics and coffSectionWritable) != 0 then throw MemberRefusal.writableCode(name.clone())
 end 'sectionRefusalOf'
 
@@ -202,7 +199,7 @@ end 'coffAlignmentOf'
 // any other kind but zeros holds its bytes unless it is discarded.
 function coffHoldsBytes(section CoffSection, kind SectionKind) returns bool throws target.FieldError
 	if (section.characteristics and coffSectionUninitialized) == 0 or kind == SectionKind.directives then return true
-	if section.rawBytes > 0 and kind != SectionKind.zero and kind != SectionKind.discarded then throw target.FieldError.impossible(unfilledSection, at: section.header.start)
+	if section.rawBytes > 0 and kind != SectionKind.zero and kind != SectionKind.threadZero and kind != SectionKind.discarded then throw target.FieldError.impossible(unfilledSection, at: section.header.start)
 	return false
 end 'coffHoldsBytes'
 
@@ -302,7 +299,6 @@ function coffCommonAlignment(size Count) returns Count
 end 'coffCommonAlignment'
 
 function undefinedBinding(record CoffSymbolRecord, name String) returns Bound
-	if name == tlsIndexSymbol then return Bound.refused(MemberRefusal.threadLocal(name.clone()))
 	if record.value == 0 then return Bound.bound(undefinedNamed(name))
 	return Bound.bound(SymbolBinding.common(record.value, alignment: coffCommonAlignment(record.value)))
 end 'undefinedBinding'
