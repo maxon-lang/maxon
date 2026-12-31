@@ -62,7 +62,7 @@ let heapSampledBit = 0x200 as Count
 
 let heapRecordMask = 0xFFFFFFFFFFFFFC00 as Count
 
-// The classes (sizeClassBytes, growth.maxon): up to linearLimitBytes, one per word of size (8, 16, ..., 256), since most
+// The classes (newClassRecord): up to linearLimitBytes, one per word of size (8, 16, ..., 256), since most
 // boxes are records of a few words; above it, classesPerDoubling per power of two (320, 384, 448, 512, 640, ...), which
 // keeps a slot at most a quarter larger than its box, up to largestSmallBytes. A buffer that an array doubles is a power
 // of two, which the ladder holds exactly. The class of the n-th size has the key n words, so a linear class's key is its
@@ -819,7 +819,10 @@ end 'newHeapRecord'
 
 // newClassRecord makes a heap's record of the page heap's pages, which are aligned to heapAlignBytes, kept for the life of the
 // process, with every stack the empty one, no chunk yet, and the size of each class's boxes; it holds the ladder's
-// constants to the keys and the record they lay out.
+// constants to the keys and the record they lay out. Each class's size is the one before it and its step, not a call of
+// sizeClassBytes (growth.maxon), which would find each size's power of two anew: every heap makes a record, so the start of every
+// program would pay for it. tests/runtime/the-heap-s-record-of-a-class-s-size-and-its-key-agree-with-what-a-growth-takes-a-box-to-hold.maxon
+// holds the sizes here to sizeClassBytes, and doublingKey to both.
 function newClassRecord(pages Count) returns Count
 	let heap = pageAlloc(pages, count: pagesFor(heapRecordRoom()), zeroFrom: 0, zeroTo: heapRecordRoom())
 	__Raw.storeWord(heap, offset: heapPagesOffset, value: pages)
@@ -827,6 +830,7 @@ function newClassRecord(pages Count) returns Count
 	let empty = __Raw.wrappingAdd(heap, right: heapEmptyStackOffset)
 	var key = 0 as Count
 	var boxBytes = 0 as Count
+	var base = linearLimitBytes
 	while key <= lastKey 'classes'
 		__Raw.storeWord(heap, offset: key, value: empty)
 		__Raw.storeWord(heap, offset: __Raw.wrappingAdd(key, right: heapLimitsOffset), value: __Raw.wrappingAdd(empty, right: wordBytes))
@@ -834,7 +838,12 @@ function newClassRecord(pages Count) returns Count
 		var slotBoxBytes = boxBytes
 		if slotBoxBytes < smallestBoxBytes then slotBoxBytes = smallestBoxBytes
 		__Raw.storeWord(heap, offset: __Raw.wrappingAdd(key, right: heapBoxBytesOffset), value: slotBoxBytes)
-		boxBytes = sizeClassBytes(__Raw.wrappingAdd(boxBytes, right: 1))
+		var step = classStepBytes
+		if boxBytes >= linearLimitBytes 'doubling'
+			if boxBytes == __Raw.wrappingAdd(base, right: base) then base = boxBytes
+			step = base / classesPerDoubling
+		end 'doubling'
+		boxBytes = __Raw.wrappingAdd(boxBytes, right: step)
 		key = __Raw.wrappingAdd(key, right: classStepBytes)
 	end 'classes'
 	__Raw.storeWord(heap, offset: __Raw.wrappingAdd(heapLargeKey, right: heapLimitsOffset), value: wordBytes)
@@ -1082,7 +1091,7 @@ function giveCentralOnWorker(call Count) returns Count
 	unlockHeap(pages, offset: pagesCentralLockOffset)
 	freeSegment(pages, segment: loose)
 	let kept = __Raw.wrappingSub(__Raw.wrappingSub(top, right: base), right: bytes)
-	if kept != 0 then copyForward(__Raw.wrappingAdd(from, right: bytes), target: from, count: kept)
+	if kept != 0 then moveForward(__Raw.wrappingAdd(from, right: bytes), target: from, count: kept)
 	__Raw.storeWord(heap, offset: key, value: __Raw.wrappingSub(top, right: bytes))
 	_ = addWord(heap, offset: heapOutOffset, change: __Raw.wrappingSub(0, right: slots))
 	return 0

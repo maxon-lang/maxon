@@ -1,9 +1,10 @@
-// A sandbox's filter of a program's calls may answer pidfd_open with EPERM. A detached start succeeds all the same, and its child is reaped once it has
-// ended, though the program starts and ends nothing more. The filter is of the test's OS thread and is put before the program's first process
-// operation, since the runtime asks for a pidfd once and keeps the answer.
+// A sandbox's filter of a program's calls may answer pidfd_open with EPERM. A detached start succeeds all the same, and its child is reaped
+// once it has ended, though the program starts and ends nothing more.
 // with: runtime/denials
 // with: runtime/looks
 // with: runtime/members
+// with: runtime/pidfdless
+// with: runtime/runs
 // model-gap: processes shell
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 // deadline-ms: 60000
@@ -11,29 +12,6 @@
 //> the child ran to its end
 //> the child left no zombie: true
 
-let endsWithinNanos = memberEndsWithinMs * nanosPerMilli
-
 function main() returns ExitCode
-	let pin = schedPinToken()
-	callRefused(linuxSysPidfdOpen, errno: linuxEperm)
-	print("the system gives no pidfd: {(pidfdProbe() and pidfdOpenRefused) != 0}\n")
-	let child = detachedEnded()
-	print("the child ran to its end\n")
-	print("the child left no zombie: {lookUntil(UnsignalledState.reapedByAnother(child), withinNanos: endsWithinNanos)}\n")
-	schedUnpinToken(pin)
-	return 0
+	return detachedWithoutPidfd(linuxEperm)
 end 'main'
-
-// detachedEnded starts a detached child that ends at once, and gives its id once it has ended.
-function detachedEnded() returns Count
-	let argv = bytesWithOwnBox()
-	token(argv, text: "/bin/sh")
-	token(argv, text: "-c")
-	token(argv, text: "exit 0")
-	let open = tokensSpawned(argv, argc: 3, output: spawnOutputDiscard, flags: spawnFlagDetach)
-	if open == noHandle or open == detachRefused then panic("the detached child did not start: Win32 error {subprocessLastErrorCode()}")
-	let pid = osProcessIdentityPid(open)
-	if not lookUntil(UnsignalledState.exitOver(open), withinNanos: endsWithinNanos) then panic("the process {pid} did not end")
-	osProcessClose(open)
-	return pid
-end 'detachedEnded'

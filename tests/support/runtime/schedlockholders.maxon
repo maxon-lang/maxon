@@ -1,0 +1,67 @@
+// A thread of a test holds the scheduler's lock while main does what must not wait for it. The thread lets the lock go once main says
+// that it has done, or once a thread waits for the lock, which is main's where the caller has the monitor held and nothing else
+// has a reason to take it. So whether main waited is told by the lock's own word, and by no clock. A test that names this file names the
+// file below too.
+// with: runtime/threads
+
+// wasm32-wasi has none of the facilities this file reaches (threads): what follows is compiled for the other systems alone, as the runtime's own files are.
+#if os(Windows) or os(Linux) or os(macOS)
+	// The record main shares with the thread: that the thread holds the lock, that main has done, that main came to wait for the lock and
+	// that the thread has let it go.
+	let holderHeldOffset = 0 as Count
+
+	let holderDoneOffset = 8 as Count
+
+	let holderWaitedOffset = 16 as Count
+
+	let holderEndedOffset = 24 as Count
+
+	let holderRecordBytes = 32 as Count
+
+	// schedulerLockHeld starts the thread and comes back once it holds the scheduler's lock, with the record that schedulerLockFreed takes.
+	export function schedulerLockHeld(scheduler Count) returns Count
+		let shared = alloc(holderRecordBytes)
+		__Raw.storeWord(shared, offset: holderHeldOffset, value: unset)
+		__Raw.storeWord(shared, offset: holderDoneOffset, value: unset)
+		__Raw.storeWord(shared, offset: holderWaitedOffset, value: unset)
+		__Raw.storeWord(shared, offset: holderEndedOffset, value: unset)
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("holdsTheSchedulerLock"), argument: shared)
+		holderWordAwaited(shared, offset: holderHeldOffset)
+		return shared
+	end 'schedulerLockHeld'
+
+	// schedulerLockFreed tells the thread that main has done, waits until it has let the lock go, gives back the record and is whether main
+	// never waited for the lock.
+	export function schedulerLockFreed(shared Count) returns bool
+		__Raw.storeRelease(shared, offset: holderDoneOffset, value: set)
+		holderWordAwaited(shared, offset: holderEndedOffset)
+		let waited = __Raw.loadWord(shared, offset: holderWaitedOffset) != unset
+		free(shared)
+		return not waited
+	end 'schedulerLockFreed'
+
+	function holderWordAwaited(shared Count, offset Count)
+		while __Raw.loadAcquire(shared, offset: offset) == unset 'waiting'
+			__Raw.spinPause()
+		end 'waiting'
+	end 'holderWordAwaited'
+
+	function holdsTheSchedulerLock(context Count) returns Count
+		setThreadIdentity(context)
+		let shared = testThreadArgument(context)
+		let scheduler = schedulerOf(context)
+		lock(scheduler, offset: schedLockOffset)
+		__Raw.storeRelease(shared, offset: holderHeldOffset, value: set)
+		while __Raw.loadAcquire(shared, offset: holderDoneOffset) == unset 'holding'
+			if bitsSet(scheduler, offset: schedLockOffset, bits: mutexSpinning or mutexSleeping) 'waited'
+				__Raw.storeWord(shared, offset: holderWaitedOffset, value: set)
+				break 'holding'
+			end 'waited'
+			__Raw.spinPause()
+		end 'holding'
+		unlock(scheduler, offset: schedLockOffset)
+		__Raw.storeRelease(shared, offset: holderEndedOffset, value: set)
+		endTestThread(context)
+		return 0
+	end 'holdsTheSchedulerLock'
+#endif

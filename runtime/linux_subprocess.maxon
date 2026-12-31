@@ -704,14 +704,34 @@
 	end 'noteRusage'
 
 	// waitChild waits for a child to end, or with waitNoHang asks whether it has, its wait status at an address (0 for none). A child that
-	// it waited for leaves the tracking's list of started ones (descendantReaped).
+	// it waited for leaves the tracking's list of started ones (descendantReaped). A report that is a tracer's it leaves in the kernel
+	// (childReport).
 	function waitChild(pid Count, status Count, options Count) returns ChildAnswer
+		let report = childReport(pid, options: options)
+		if report != ChildAnswer.ended then return report
 		let result = syscallRetrying(linuxSysWait4, arg1: pid, arg2: status, arg3: options, arg4: noUsage)
 		if result == 0 then return ChildAnswer.runs
 		if result != pid then return ChildAnswer.gone
 		descendantReaped(pid)
 		return ChildAnswer.ended
 	end 'waitChild'
+
+	// childReport is what a wait with the options of waitChild would find of a child, taking nothing: waitid takes wait4's WNOHANG. Linux
+	// gives the stop of a tracee to a wait of any thread of its tracer's process, and its end too where the tracee is that process's child,
+	// so a wait4 alone would take the report of a child that this process traces. A stop is its tracer's, and so is the end that a trace
+	// of this process is owed (traceEndOwed): each is held. No tracer attaches to a child that has ended, so a child that this finds
+	// ended, its end owed to no trace, has no report for anybody else by the time of the wait4 that follows.
+	function childReport(pid Count, options Count) returns ChildAnswer
+		let info = __Raw.frameBuffer(linuxSiginfoBytes)
+		__Raw.storeWord32(info, offset: linuxSiginfoPidOffset, value: 0)
+		let answered = syscallRetrying(linuxSysWaitid, arg1: linuxIdPid, arg2: pid, arg3: info, arg4: linuxWaitExited or linuxWaitNoWait or options, arg5: noUsage)
+		if failed(answered) then return ChildAnswer.gone
+		if __Raw.loadWord32(info, offset: linuxSiginfoPidOffset) != pid then return ChildAnswer.runs
+		// The codes of the stops are past those of the ends.
+		if __Raw.loadWord32(info, offset: linuxSiginfoCodeOffset) > linuxChildDumped then return ChildAnswer.held
+		if traceEndOwed(pid) then return ChildAnswer.held
+		return ChildAnswer.ended
+	end 'childReport'
 
 	// orphanArmed is whether the event queue watches the process of an orphan's entry, which a pidfd always does.
 	function orphanArmed(entry Count) returns bool

@@ -1,0 +1,56 @@
+// Three rules say how large the box of a size is: the heap's record of each class, laid out step by step (newClassRecord), the key
+// that an allocation finds the class by (linearKey, doublingKey), and the size that a growth takes a box to have (sizeClassBytes,
+// boxBytesFor). Each class is held to one size by its least ask and its largest, and a large box to the room of its run.
+//> every class has one size by each rule
+//> a box holds what a growth takes it to hold
+
+function main() returns ExitCode
+	requireClasses(newClassRecord(runningPages()))
+	print("every class has one size by each rule\n")
+	let firstRun = boxBytesFor(__Raw.wrappingAdd(largestSmallBytes, right: 1))
+	// The sizes at which a rule turns: the smallest box, the last linear class, the last class, and the ends of a large box's runs. They
+	// rise, so no box is served by the longer run of one that was freed before it.
+	for bound in [smallestBoxBytes, linearLimitBytes, largestSmallBytes, firstRun, __Raw.wrappingAdd(firstRun, right: pageBytes), chunkBytes] 'bounds'
+		requireBox(__Raw.wrappingSub(bound, right: 1))
+		requireBox(bound)
+		requireBox(__Raw.wrappingAdd(bound, right: 1))
+	end 'bounds'
+	requireBox(1)
+	let pastRuns = __Raw.wrappingAdd(largestRunBytes, right: 1)
+	if boxBytesFor(pastRuns) != pastRuns then panic("a size past every run is rounded")
+	print("a box holds what a growth takes it to hold\n")
+	return 0
+end 'main'
+
+// requireClasses holds each class of a heap's record to the ladder: its least ask is a byte more than the class before it holds.
+function requireClasses(heap Count)
+	var before = 0 as Count
+	var key = classStepBytes
+	while key <= lastKey 'classes'
+		let least = __Raw.wrappingAdd(before, right: 1)
+		let most = sizeClassBytes(least)
+		requireClass(heap, key: key, bytes: least, size: most)
+		requireClass(heap, key: key, bytes: most, size: most)
+		before = most
+		key = __Raw.wrappingAdd(key, right: classStepBytes)
+	end 'classes'
+	if before != largestSmallBytes then panic("the last class is of {before} bytes")
+end 'requireClasses'
+
+// requireClass holds an ask of bytes to the class of a key, whose size is size: in the record no less than the smallest box.
+function requireClass(heap Count, key Count, bytes Count, size Count)
+	if sizeClassBytes(bytes) != size then panic("sizeClassBytes({bytes}) is {sizeClassBytes(bytes)}, and the class of key {key} is of {size} bytes")
+	let found = linearKey(bytes) if bytes <= linearLimitBytes else doublingKey(bytes)
+	if found != key then panic("an ask of {bytes} bytes finds the key {found}, and the class of {size} bytes has {key}")
+	let recorded = __Raw.loadWord(heap, offset: __Raw.wrappingAdd(heapBoxBytesOffset, right: key))
+	let held = smallestBoxBytes if size < smallestBoxBytes else size
+	if recorded != held then panic("the record says {recorded} bytes of the class of key {key}, and sizeClassBytes {size}")
+	if boxBytesFor(bytes) != held then panic("boxBytesFor({bytes}) is {boxBytesFor(bytes)}, and the class holds {held}")
+end 'requireClass'
+
+function requireBox(bytes Count)
+	let box = alloc(bytes)
+	let held = boxCapacity(box)
+	free(box)
+	if held != boxBytesFor(bytes) then panic("a box of {bytes} bytes holds {held}, and boxBytesFor says {boxBytesFor(bytes)}")
+end 'requireBox'

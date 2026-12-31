@@ -1,9 +1,9 @@
 // A Linux that has no pidfd_open answers ENOSYS: a kernel before 5.3, and a sandbox's filter of its calls. A run starts all the same, its child's
-// output and exit code arrive, and its release leaves no process of it behind. The filter is of the test's OS thread and is put before the program's
-// first process operation, since the runtime asks for a pidfd once and keeps the answer.
+// output and exit code arrive, and its release leaves no process of it behind.
 // with: runtime/denials
 // with: runtime/looks
 // with: runtime/members
+// with: runtime/pidfdless
 // with: runtime/runs
 // model-gap: processes shell
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
@@ -14,24 +14,5 @@
 //> after the release the reaper is gone: true
 
 function main() returns ExitCode
-	let pin = schedPinToken()
-	callRefused(linuxSysPidfdOpen, errno: linuxEnosys)
-	print("the system gives no pidfd: {(pidfdProbe() and pidfdOpenRefused) != 0}\n")
-	let argv = bytesWithOwnBox()
-	token(argv, text: "/bin/sh")
-	token(argv, text: "-c")
-	token(argv, text: "echo said; exit 7")
-	let run = tokensSpawned(argv, argc: 3, output: spawnOutputCollect, flags: 0)
-	if run == noHandle 'refused'
-		print("the run did not start: Win32 error {subprocessLastErrorCode()}\n")
-		return 1
-	end 'refused'
-	let reaper = wordAt(runWaitOf(run), offset: waitReaperOffset)
-	let result = runCollected(run, ms: memberEndsWithinMs)
-	print("exited: {subprocessResultStatusKind(result) == resultExited}, code: {subprocessResultStatusCode(result)}\n")
-	print("output: {takenText(subprocessResultStdout(result))}")
-	subprocessResultRelease(result)
-	print("after the release the reaper is gone: {lookUntil(UnsignalledState.reapedByAnother(reaper), withinNanos: memberEndsWithinMs * nanosPerMilli)}\n")
-	schedUnpinToken(pin)
-	return 0
+	return ranWithoutPidfd(linuxEnosys)
 end 'main'

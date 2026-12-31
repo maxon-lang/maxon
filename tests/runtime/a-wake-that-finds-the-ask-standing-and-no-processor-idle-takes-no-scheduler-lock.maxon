@@ -2,32 +2,16 @@
 // (wakeProc). Main takes every idle processor as the monitor takes one from a blocking call, until a take finds none, which asks as a
 // wake that finds none does (idleProcGetSpinning). A thread of the test's own then holds the lock while main wakes, and lets it go once
 // the wake has returned, or once main waits for the lock.
+// with: runtime/schedlockholders
 // with: runtime/threads
 // with: runtime/watches
 //> the wake returned while another thread held the scheduler's lock
-
-// The record main shares with the thread: that it holds the lock, that the wake has returned, that main came to wait for the lock and
-// that the thread has let it go.
-let testHeldOffset = 0 as Count
-
-let testWokeOffset = 8 as Count
-
-let testWaitedOffset = 16 as Count
-
-let testEndedOffset = 24 as Count
-
-let testRecordBytes = 32 as Count
 
 function main() returns ExitCode
 	let scheduler = schedulerOfThread()
 	testHoldsChange(scheduler, clear: everyHold, add: testHoldNoPreempt)
 	// A round of the monitor could come to wait for the lock, which the thread would take for main's wait.
 	holdMonitor(scheduler)
-	let shared = alloc(testRecordBytes)
-	__Raw.storeWord(shared, offset: testHeldOffset, value: unset)
-	__Raw.storeWord(shared, offset: testWokeOffset, value: unset)
-	__Raw.storeWord(shared, offset: testWaitedOffset, value: unset)
-	__Raw.storeWord(shared, offset: testEndedOffset, value: unset)
 	let taken = alloc(try procCount(scheduler) * wordBytes otherwise panic("too many processors for memory"))
 	var used = 0 as Count
 	lock(scheduler, offset: schedLockOffset)
@@ -38,12 +22,9 @@ function main() returns ExitCode
 		proc = idleProcGetSpinning(scheduler)
 	end 'idle'
 	unlock(scheduler, offset: schedLockOffset)
-	_ = startTestThread(scheduler, code: __Raw.codeAddress("holdsSchedulerLock"), argument: shared)
-	testAwaitSet(shared, offset: testHeldOffset)
+	let held = schedulerLockHeld(scheduler)
 	wakeProc(scheduler)
-	__Raw.storeRelease(shared, offset: testWokeOffset, value: set)
-	testAwaitSet(shared, offset: testEndedOffset)
-	if __Raw.loadWord(shared, offset: testWaitedOffset) != unset then panic("the wake with the ask standing and no processor idle waited for the scheduler's lock")
+	if not schedulerLockFreed(held) then panic("the wake with the ask standing and no processor idle waited for the scheduler's lock")
 	lock(scheduler, offset: schedLockOffset)
 	var at = 0 as Count
 	while at != used 'taken'
@@ -54,35 +35,9 @@ function main() returns ExitCode
 	releaseMonitor(scheduler)
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	free(taken)
-	free(shared)
 	print("the wake returned while another thread held the scheduler's lock\n")
 	return 0
 end 'main'
-
-function testAwaitSet(shared Count, offset Count)
-	while __Raw.loadAcquire(shared, offset: offset) == unset 'waiting'
-		__Raw.spinPause()
-	end 'waiting'
-end 'testAwaitSet'
-
-function holdsSchedulerLock(context Count) returns Count
-	setThreadIdentity(context)
-	let shared = testThreadArgument(context)
-	let scheduler = schedulerOf(context)
-	lock(scheduler, offset: schedLockOffset)
-	__Raw.storeRelease(shared, offset: testHeldOffset, value: set)
-	while __Raw.loadAcquire(shared, offset: testWokeOffset) == unset 'waking'
-		if bitsSet(scheduler, offset: schedLockOffset, bits: mutexSpinning or mutexSleeping) 'waits'
-			__Raw.storeWord(shared, offset: testWaitedOffset, value: set)
-			break 'waking'
-		end 'waits'
-		__Raw.spinPause()
-	end 'waking'
-	unlock(scheduler, offset: schedLockOffset)
-	__Raw.storeRelease(shared, offset: testEndedOffset, value: set)
-	endTestThread(context)
-	return 0
-end 'holdsSchedulerLock'
 
 // wasm32-wasi has one thread and no scheduler.
 // unsupported-targets: wasm32-wasi

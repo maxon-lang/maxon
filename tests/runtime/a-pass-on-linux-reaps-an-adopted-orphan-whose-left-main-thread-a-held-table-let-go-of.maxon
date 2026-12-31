@@ -1,0 +1,49 @@
+// A held table lets go of the left main thread of an orphan that this program adopted: the kernel detaches no such thread, so the OS
+// thread that traced it traces its end too, which no trace of this program is owed. The process's end is its parent's to take, and a
+// pass leaves no zombie of it. The orphan is a leaver that a detached start of this program's own detached child started. The
+// program ends its descendants at last, so it tracks them from its start and adopts the orphan.
+// with: runtime/ends
+// with: runtime/leavers
+// with: runtime/looks
+// with: runtime/members
+// with: runtime/tracees
+// with: runtime/untilkilled
+// with: runtime/wakes
+// with: runtime/watches
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: processes ptrace
+// deadline-ms: 60000
+//> the orphan is this program's child: true
+//> once it has ended, a pass leaves no zombie of it: true
+
+// The mode of the detached child that starts the leaver and ends.
+let parentMode = "parent"
+
+let parentPortArgument = 2 as Count
+
+function main() returns ExitCode
+	if servedAsLeaver() then return 0
+	if streq(ownArgument(verbArgument), right: parentMode) 'parent'
+		_ = leaverStarted(ownArgument(parentPortArgument), flags: spawnFlagDetach)
+		return 0
+	end 'parent'
+	let pin = schedPinToken()
+	let rendezvous = rendezvousOpen()
+	let parent = selfStarted(parentMode, second: portOfRendezvous(rendezvous), third: "", flags: spawnFlagDetach)
+	let parentPid = osProcessIdentityPid(parent)
+	osProcessClose(parent)
+	let base = leaverHeld(rendezvous, what: "the orphan")
+	let orphan = heldProcessOf(base)
+	if not lookUntil(UnsignalledState.reapedByAnother(parentPid), withinNanos: leaverLooksNanos) then panic("the orphan's parent {parentPid} is still there")
+	print("the orphan is this program's child: {parentOf(orphan) == osProcessId()}\n")
+	profileHeldRelease(base)
+	endedUnreported(orphan)
+	strayChildrenReaped(true)
+	print("once it has ended, a pass leaves no zombie of it: {hasLeftTable(orphan)}\n")
+	rendezvousClose(rendezvous)
+	let report = reportNew()
+	if not descendantsEndComplete(osEndDescendantsForExit(report, capacity: reportRoom)) then panic("the end of the descendants was not complete")
+	dropBytes(report)
+	schedUnpinToken(pin)
+	return 0
+end 'main'

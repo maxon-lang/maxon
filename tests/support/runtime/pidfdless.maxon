@@ -1,0 +1,66 @@
+// What the tests of a Linux that gives no pidfd share: the run and the detached start that such a system, whatever errno it answers
+// pidfd_open with, is held to. The filter is of the test's OS thread and is put before the program's first process operation, since the
+// runtime asks for a pidfd once and keeps the answer. A test that names this file names the files below too.
+// with: runtime/denials
+// with: runtime/looks
+// with: runtime/members
+// with: runtime/runs
+
+#if os(Linux)
+	// The system reaps and lets go within this, a bound against a hang alone.
+	let endsWithinNanos = memberEndsWithinMs * nanosPerMilli
+
+	function pidfdRefused(errno Count)
+		callRefused(linuxSysPidfdOpen, errno: errno)
+		print("the system gives no pidfd: {(pidfdProbe() and pidfdOpenRefused) != 0}\n")
+	end 'pidfdRefused'
+
+	// ranWithoutPidfd has a run start, give its child's output and exit code, and leave no reaper once released.
+	export function ranWithoutPidfd(errno Count) returns ExitCode
+		let pin = schedPinToken()
+		pidfdRefused(errno)
+		let argv = bytesWithOwnBox()
+		token(argv, text: "/bin/sh")
+		token(argv, text: "-c")
+		token(argv, text: "echo said; exit 7")
+		let run = tokensSpawned(argv, argc: 3, output: spawnOutputCollect, flags: 0)
+		if run == noHandle 'refused'
+			print("the run did not start: Win32 error {subprocessLastErrorCode()}\n")
+			return 1
+		end 'refused'
+		let reaper = wordAt(runWaitOf(run), offset: waitReaperOffset)
+		let result = runCollected(run, ms: memberEndsWithinMs)
+		print("exited: {subprocessResultStatusKind(result) == resultExited}, code: {subprocessResultStatusCode(result)}\n")
+		print("output: {takenText(subprocessResultStdout(result))}")
+		subprocessResultRelease(result)
+		print("after the release the reaper is gone: {lookUntil(UnsignalledState.reapedByAnother(reaper), withinNanos: endsWithinNanos)}\n")
+		schedUnpinToken(pin)
+		return 0
+	end 'ranWithoutPidfd'
+
+	// detachedWithoutPidfd has a detached start succeed and its child, once it has ended, leave no zombie though the program starts and
+	// ends nothing more.
+	export function detachedWithoutPidfd(errno Count) returns ExitCode
+		let pin = schedPinToken()
+		pidfdRefused(errno)
+		let child = detachedEnded()
+		print("the child ran to its end\n")
+		print("the child left no zombie: {lookUntil(UnsignalledState.reapedByAnother(child), withinNanos: endsWithinNanos)}\n")
+		schedUnpinToken(pin)
+		return 0
+	end 'detachedWithoutPidfd'
+
+	// detachedEnded starts a detached child that ends at once, and gives its id once it has ended.
+	function detachedEnded() returns Count
+		let argv = bytesWithOwnBox()
+		token(argv, text: "/bin/sh")
+		token(argv, text: "-c")
+		token(argv, text: "exit 0")
+		let open = tokensSpawned(argv, argc: 3, output: spawnOutputDiscard, flags: spawnFlagDetach)
+		if open == noHandle or open == detachRefused then panic("the detached child did not start: Win32 error {subprocessLastErrorCode()}")
+		let pid = osProcessIdentityPid(open)
+		if not lookUntil(UnsignalledState.exitOver(open), withinNanos: endsWithinNanos) then panic("the process {pid} did not end")
+		osProcessClose(open)
+		return pid
+	end 'detachedEnded'
+#endif

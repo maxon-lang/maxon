@@ -25,11 +25,22 @@
 	// stoppedUnreported stops a child from outside and comes back once the kernel holds its stop, which this leaves there.
 	export function stoppedUnreported(child Count)
 		_ = signalProcess(child, signal: linuxSigstop)
-		enterBlocking()
-		let answered = __Raw.syscall5(linuxSysWaitid, arg1: linuxIdPid, arg2: child, arg3: 0, arg4: linuxWaitStopped or linuxWaitNoWait or linuxWaitAll, arg5: noUsage)
-		exitBlocking()
-		if failed(answered) then panic("the stop of the child {child} cannot be awaited: {errnoOf(answered)}")
+		reportAwaited(child, options: linuxWaitStopped)
 	end 'stoppedUnreported'
+
+	// endedUnreported ends a child from outside and comes back once the kernel holds its end, which this leaves there.
+	export function endedUnreported(child Count)
+		_ = signalProcess(child, signal: heldKillSignal)
+		reportAwaited(child, options: linuxWaitExited)
+	end 'endedUnreported'
+
+	// reportAwaited waits until the kernel has a report of a child to give, of the kinds that waitid's options name, and takes none.
+	function reportAwaited(child Count, options Count)
+		enterBlocking()
+		let answered = __Raw.syscall5(linuxSysWaitid, arg1: linuxIdPid, arg2: child, arg3: 0, arg4: options or linuxWaitNoWait or linuxWaitAll, arg5: noUsage)
+		exitBlocking()
+		if failed(answered) then panic("the report of the child {child} cannot be awaited: {errnoOf(answered)}")
+	end 'reportAwaited'
 
 	// awaitsReport is a party's wait for a report of a traced child, which it leaves for the next wait, until a cancel.
 	export function awaitsReport(child Count) returns Count

@@ -1,0 +1,106 @@
+// A wait of the runtime's for an ended child that nothing waits for takes no report of a child that this program traces: Linux gives a
+// tracee's stop to a wait of any thread of its tracer's process, and its end too where the tracee is that process's child. Both are the
+// tracer's. A child that the tracer has let go of, or whose trace has closed, leaves no zombie once it ends. The children are detached
+// where the system gives no pidfd, so that the passes reap them; the reap that the event of a process's end makes leaves the end to the
+// tracer as well.
+// with: runtime/denials
+// with: runtime/members
+// with: runtime/looks
+// with: runtime/tracees
+// with: runtime/untilkilled
+// with: runtime/wakes
+// with: runtime/watches
+// model-gap: processes ptrace
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// deadline-ms: 60000
+//> the system gives no pidfd: true
+//> the stop reached the tracer: true
+//> let go, it ended and left no zombie: true
+//> the end reached the tracer: true
+//> collected by the tracer, it left no zombie: true
+//> the end that an event told of reached the tracer: true
+//> ended with its trace closed, it left no zombie: true
+
+// A report that the tracer is to get is there within this, a bound against a lost one alone.
+let reportWithinNanos = memberWithinMs * nanosPerMilli
+
+function main() returns ExitCode
+	let pin = schedPinToken()
+	let scheduler = schedulerOfThread()
+	// The passes of this test are its own calls alone: the monitor would make one in each period.
+	holdMonitor(scheduler)
+	callRefused(linuxSysPidfdOpen, errno: linuxEnosys)
+	print("the system gives no pidfd: {(pidfdProbe() and pidfdOpenRefused) != 0}\n")
+	stoppedAndLetGo()
+	endedWhileTraced()
+	endedForTheEvent()
+	endedWithItsTraceClosed()
+	releaseMonitor(scheduler)
+	schedUnpinToken(pin)
+	return 0
+end 'main'
+
+function stoppedAndLetGo()
+	let pid = seizedSleeper()
+	stoppedUnreported(pid)
+	unwatchedReaped()
+	print("the stop reached the tracer: {reported(pid)}\n")
+	if not letsGoOf(pid) then panic("the child {pid} was not let go")
+	endedUnreported(pid)
+	unwatchedReaped()
+	print("let go, it ended and left no zombie: {hasLeftTable(pid)}\n")
+end 'stoppedAndLetGo'
+
+function endedWhileTraced()
+	let pid = seizedSleeper()
+	endedUnreported(pid)
+	unwatchedReaped()
+	print("the end reached the tracer: {reported(pid)}\n")
+	unwatchedReaped()
+	print("collected by the tracer, it left no zombie: {hasLeftTable(pid)}\n")
+end 'endedWhileTraced'
+
+function endedForTheEvent()
+	let child = testChild()
+	seize(child)
+	endedUnreported(child)
+	orphanReap(child)
+	print("the end that an event told of reached the tracer: {reported(child)}\n")
+end 'endedForTheEvent'
+
+function endedWithItsTraceClosed()
+	let pid = seizedSleeper()
+	stoppedUnreported(pid)
+	var status = 0 as Count
+	// The trace follows the child by the word that its waits store a status in, which its close names.
+	if traceAwaited(__Raw.wrappingSub(0, right: pid), statusAddress: __Raw.addressOf(status), deadline: eventDeadline(reportWithinNanos), looks: false, leaves: false, cancels: false) != pid then panic("the child {pid} did not stop")
+	traceClosed(__Raw.addressOf(status))
+	endedUnreported(pid)
+	unwatchedReaped()
+	print("ended with its trace closed, it left no zombie: {hasLeftTable(pid)}\n")
+end 'endedWithItsTraceClosed'
+
+// seizedSleeper is a detached child that sleeps, traced by the calling OS thread.
+function seizedSleeper() returns Count
+	let argv = bytesWithOwnBox()
+	token(argv, text: "/bin/sh")
+	token(argv, text: "-c")
+	token(argv, text: "exec sleep 30")
+	let open = tokensSpawned(argv, argc: 3, output: spawnOutputDiscard, flags: spawnFlagDetach)
+	if open == noHandle or open == detachRefused then panic("the detached child did not start: Win32 error {subprocessLastErrorCode()}")
+	let pid = osProcessIdentityPid(open)
+	osProcessClose(open)
+	seize(pid)
+	return pid
+end 'seizedSleeper'
+
+function seize(child Count)
+	let seized = traceSeized(child, options: linuxPtraceExitKill)
+	if failed(seized) then panic("the child {child} cannot be traced: {errnoOf(seized)}")
+end 'seize'
+
+// reported is whether the tracer's wait is given a report of the child, which it reads.
+function reported(child Count) returns bool
+	var status = 0 as Count
+	return traceAwaited(child, statusAddress: __Raw.addressOf(status), deadline: eventDeadline(reportWithinNanos), looks: false, leaves: false, cancels: false) == child
+end 'reported'

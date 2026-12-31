@@ -1,0 +1,50 @@
+// A new green thread's record is carved, and a free one taken from the scheduler's list, while another thread holds the scheduler's
+// lock: Go's malg takes a new g from the processor's mcache, and gfget takes one of sched.gFree under that list's own lock,
+// neither under sched.lock.
+// with: runtime/schedlockholders
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+//> a new record was carved: true
+//> the free one was taken from the scheduler's list: true
+//> neither waited for the scheduler's lock: true
+
+function main() returns ExitCode
+	let context = __Raw.threadContext()
+	let scheduler = schedulerOfThread()
+	let proc = runningProc(context)
+	// Nothing stops main, and no round of the monitor's comes to wait for the lock.
+	keepThread(scheduler)
+	drainFreeRecords(scheduler, proc: proc)
+	let held = schedulerLockHeld(scheduler)
+	let before = recordsCarved(scheduler)
+	let first = newGreen(context, code: __Raw.codeAddress("neverRuns"), kind: greenAwaited)
+	let carved = recordsCarved(scheduler) == __Raw.wrappingAdd(before, right: 1)
+	// The processor's own list is empty, so the next is the scheduler's.
+	putFreeGreen(scheduler, proc: noProc, g: first)
+	let second = newGreen(context, code: __Raw.codeAddress("neverRuns"), kind: greenAwaited)
+	let taken = second == first and recordsCarved(scheduler) == __Raw.wrappingAdd(before, right: 1)
+	putFreeGreen(scheduler, proc: proc, g: second)
+	let unwaited = schedulerLockFreed(held)
+	letThreadGo(scheduler)
+	print("a new record was carved: {carved}\n")
+	print("the free one was taken from the scheduler's list: {taken}\n")
+	print("neither waited for the scheduler's lock: {unwaited}\n")
+	return 0
+end 'main'
+
+function recordsCarved(scheduler Count) returns Count
+	return __Raw.loadAcquire(scheduler, offset: schedRecordsCarvedOffset)
+end 'recordsCarved'
+
+// drainFreeRecords takes every free record that the processor and the scheduler list, and one new one.
+function drainFreeRecords(scheduler Count, proc Count)
+	let before = recordsCarved(scheduler)
+	while recordsCarved(scheduler) == before 'free'
+		_ = takeFreeGreen(scheduler, proc: proc)
+	end 'free'
+end 'drainFreeRecords'
+
+function neverRuns(_ Count) returns Count
+	panic("a green thread that was never readied ran")
+end 'neverRuns'
