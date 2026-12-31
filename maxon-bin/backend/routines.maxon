@@ -159,13 +159,14 @@ end 'KindSymbols'
 // routine is made once for each type.
 export type RoutineSet
 	export var list as TypeRoutineList
+	var spellings as ast.EmittedNames
 	var symbols as KindSymbols
 	// droppingCycles and copyingCycles are the cycles found of the types the code asked of, so that each is walked once.
 	var droppingCycles as ast.TypeCycles
 	var copyingCycles as ast.TypeCycles
 
 	export static function new() returns RoutineSet
-		return RoutineSet{list: TypeRoutineList.create(0), symbols: KindSymbols.new(), droppingCycles: ast.TypeCycles.new(ast.PartWalk.dropping), copyingCycles: ast.TypeCycles.new(ast.PartWalk.copying)}
+		return RoutineSet{list: TypeRoutineList.create(0), spellings: ast.EmittedNames.new(), symbols: KindSymbols.new(), droppingCycles: ast.TypeCycles.new(ast.PartWalk.dropping), copyingCycles: ast.TypeCycles.new(ast.PartWalk.copying)}
 	end 'new'
 
 	// partOrder is ast.partOrder.
@@ -213,7 +214,7 @@ export type RoutineSet
 			symbols.remember(kind, ty: ty, symbol: payload)
 			return payload
 		end 'payload'
-		let name = routineSymbol(kind, typeLinkName: ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: ty))
+		let name = routineSymbol(kind, typeLinkName: spellings.link(p, ms: ms, t: ty))
 		symbols.remember(kind, ty: ty, symbol: name)
 		list.push(TypeRoutine.make(kind, ty: ty, symbol: name.clone()))
 		return name
@@ -307,6 +308,7 @@ function emitTypeRoutines(p ast.Project, mutates ms ast.ModuleState, units LinkU
 		pending = addNew(known, list: pending, routines: units.at(i).needed.list)
 	end 'units'
 	var made = UnitList.create(0)
+	var spellings = ast.EmittedNames.new()
 	while pending.count() > 0 'waves'
 		var wave = UnitList.create(0)
 		var start = 0 as Count
@@ -317,7 +319,7 @@ function emitTypeRoutines(p ast.Project, mutates ms ast.ModuleState, units LinkU
 			for i in start upto stop 'slice'
 				chunk.push(pending.get(i).clone())
 			end 'slice'
-			wave.push(emitRoutines(p, ms: ms, routines: chunk))
+			wave.push(emitRoutines(p, ms: ms, routines: chunk, spellings: spellings))
 			start = stop
 		end 'chunks'
 		var next = TypeRoutineList.create(0)
@@ -346,16 +348,19 @@ export function carryRoutines(p ast.Project, mutates ms ast.ModuleState, mutates
 		i = i + 1
 	end 'routines'
 	u.needed.list.clear()
+	u.needed.spellings = ast.EmittedNames.new()
 end 'carryRoutines'
 
-function emitRoutines(p ast.Project, mutates ms ast.ModuleState, routines TypeRoutineList) returns CodeUnit
+function emitRoutines(p ast.Project, mutates ms ast.ModuleState, routines TypeRoutineList, mutates spellings ast.EmittedNames) returns CodeUnit
 	var unrecorded = ast.TargetReads.none()
 	let a = p.targetReadBy(unrecorded).arch
 	var u = CodeUnit.new()
+	u.needed.spellings = exchange(spellings, value: ast.EmittedNames.new())
 	u.origin = "the routines of the types that the units ask for"
 	for i in 0 upto routines.count() 'each'
 		emitRoutine(u, a: a, p: p, ms: ms, routine: routines.get(i))
 	end 'each'
+	spellings = exchange(u.needed.spellings, value: ast.EmittedNames.new())
 	return u
 end 'emitRoutines'
 

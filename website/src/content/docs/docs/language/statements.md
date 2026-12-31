@@ -85,13 +85,13 @@ Nothing is reported in these cases:
 
 - **An `#if` may decide.** A function whose call leaves holds an `#if` or is declared inside one, or never returns by
   way of such a function, so another target or build option may let the call come back. Nor is anything reported where a
-  directive stands in what leaves or among the statements after it, or in a function that writes a `return` only inside
-  an `#if` of its own. An `#if` around the whole function changes nothing.
+  directive stands in what leaves or among the statements after it, or in a function that writes a `return`, or without
+  `throws` a `throw`, only inside an `#if` of its own. An `#if` around the whole function changes nothing.
 - **The call may reach another function.** A call counts only by a function's own name, outside a type: `fail()` of a
-  function of the same module, `util.fail()` or `Process.exit`. A method, a static of a type or an alias, a call
-  through a value, a call inside a `type` or an `extension`, a bare name of another module's function, and a name that
-  a branch left out also writes are taken to come back, since a `#if` may choose what they reach. So is a call of a
-  function that never returns only by way of such a call.
+  function of the same module, or after one word, as `util.fail()` or `Process.exit`. A method, a static of a type or
+  an alias, a call through a value, a call inside a `type` or an `extension`, a bare name of another module's function,
+  a longer path such as `a.b.fail()`, and a name that a branch left out also writes are taken to come back, since a
+  `#if` may choose what they reach. So is a call of a function that never returns only by way of such a call.
 - **The language needs the statement as the end of the path.** After a `while true` loop inside another block, a
   `return`, `throw`, `panic` or other statement that leaves is what ends that block, since the loop alone does not. The
   statement after such a loop that makes its function one that never returns stays too, as does the last `throw` that

@@ -185,6 +185,149 @@ function copyText(record ByteArray, start Count, past Count, mutates out ByteArr
 	end 'bytes'
 end 'copyText'
 
+// EmittedNames belongs to one type table. A display name and a link name can leave different holes for the same type.
+export type EmittedNames
+	var display as SpellingStore
+	var links as SpellingStore
+
+	export static function new() returns EmittedNames
+		return EmittedNames{display: SpellingStore.shortOnly, links: SpellingStore.shortOnly}
+	end 'new'
+
+	export function name(mutates self, p Project, ms ModuleState, t TypeID) returns String
+		if let text = try display.known(t as Count) 'hit'
+			return text
+		end 'hit'
+		let q = Qualifiers.none()
+		if let text = try wholeName(ms.types, reads: p.types, t: t, q: q) 'whole'
+			return text
+		end 'whole'
+		return spellLong(display, t: t as Count, recordOf: function(each Count) gives nameRecord(ms.types, reads: p.types, t: typeSpelt(each), q: q))
+	end 'name'
+
+	export function link(mutates self, p Project, ms ModuleState, t TypeID) returns String
+		if let text = try links.known(t as Count) 'hit'
+			return text
+		end 'hit'
+		if let text = try wholeLinkName(p, tt: ms.types, reads: p.types, t: t) 'whole'
+			return text
+		end 'whole'
+		return spellLong(links, t: t as Count, recordOf: function(each Count) gives linkRecord(p, tt: ms.types, reads: p.types, t: typeSpelt(each)))
+	end 'link'
+end 'EmittedNames'
+
+union SpellingStore
+	shortOnly
+	longNames(names SpineNames)
+
+	function known(t Count) returns String throws Miss
+		return match self 'store'
+			shortOnly throws Miss.notFound
+			longNames(names) gives try names.known(t)
+		end 'store'
+	end 'known'
+end 'SpellingStore'
+
+function spellLong(mutates store SpellingStore, t Count, recordOf Recorder) returns String
+	match store 'store'
+		longNames(mutates names) then return names.spell(t, recordOf: recordOf)
+		shortOnly then store = SpellingStore.longNames(SpineNames.new())
+	end 'store'
+	return spellLong(store, t: t, recordOf: recordOf)
+end 'spellLong'
+
+type SpineNode
+	var record as ByteArray
+	var holes as HoleList
+	var holds as bool
+
+	static function make(consumes record ByteArray, consumes holes HoleList, holds bool) returns SpineNode
+		return SpineNode{record: record, holes: holes, holds: holds}
+	end 'make'
+end 'SpineNode'
+
+type SpellingSpan
+	var source as Count
+	var start as Count
+	var past as Count
+
+	static function make(source Count, start Count, past Count) returns SpellingSpan
+		return SpellingSpan{source: source, start: start, past: past}
+	end 'make'
+
+	function text(texts StringList) returns borrowed String
+		return table.itemAt(texts, at: source).sliceBytes(start, endPos: past)
+	end 'text'
+end 'SpellingSpan'
+
+typealias SpellingSpans = table.IntMap with SpellingSpan
+
+type SpineNames
+	var nodes as table.IntMap with SpineNode
+	var texts as StringList
+	var spans as SpellingSpans
+
+	static function new() returns SpineNames
+		return SpineNames{nodes: table.IntMap.new(), texts: StringList.create(0), spans: SpellingSpans.new()}
+	end 'new'
+
+	function known(t Count) returns String throws Miss
+		let slot = try spans.find(t) otherwise throw Miss.notFound
+		return spans.valueAt(slot).text(texts).clone()
+	end 'known'
+
+	function spell(mutates self, t Count, recordOf Recorder) returns String
+		try self.learn(t, recordOf: recordOf) otherwise return referredSpelling(t, recordOf: recordOf)
+		var out = ByteArray.create(0)
+		writeSpine(t, nodes: nodes, texts: texts, spans: spans, out: out)
+		let text = String.from(out)
+		texts.push(text.clone())
+		return text
+	end 'spell'
+
+	// With at most one non-leaf child at each step, no term that takes a number can repeat. At a fork the numbering
+	// belongs to the root, even when the two children have distinct handles.
+	function learn(mutates self, t Count, recordOf Recorder) throws Miss
+		if nodes.has(t) then return
+		let record = recordOf(t)
+		let holes = holesOf(record)
+		var holds = holdsPartListFrom(record, start: 0)
+		var extended = false
+		for hole in holes 'holes'
+			try self.learn(hole.part, recordOf: recordOf)
+			let slot = try nodes.find(hole.part) otherwise panic("ast: a spine lacks its child")
+			if nodes.valueAt(slot).holds then holds = true
+			if nodes.valueAt(slot).holes.isEmpty() then continue 'holes'
+			if extended then throw Miss.notFound
+			extended = true
+		end 'holes'
+		nodes.insert(t, value: SpineNode.make(record, holes: holes, holds: holds))
+	end 'learn'
+end 'SpineNames'
+
+// A span excludes its parent's parentheses. A repeated leaf can name the text still being written.
+function writeSpine(t Count, nodes table.IntMap with SpineNode, texts StringList, mutates spans SpellingSpans, mutates out ByteArray)
+	if let slot = try spans.find(t) 'held'
+		if spans.valueAt(slot).source < texts.count() 'ready'
+			out.appendString(spans.valueAt(slot).text(texts))
+			return
+		end 'ready'
+	end 'held'
+	let slot = try nodes.find(t) otherwise panic("ast: an unrecorded spine")
+	let start = out.count()
+	var at = 0 as Count
+	for hole in nodes.valueAt(slot).holes 'holes'
+		copyText(nodes.valueAt(slot).record, start: at, past: hole.start, out: out)
+		let wrapped = hole.wraps and nodes.expect(hole.part, what: "ast: an unrecorded part").holds
+		if wrapped then out.push(40 as Byte)
+		writeSpine(hole.part, nodes: nodes, texts: texts, spans: spans, out: out)
+		if wrapped then out.push(41 as Byte)
+		at = hole.next
+	end 'holes'
+	copyText(nodes.valueAt(slot).record, start: at, past: nodes.valueAt(slot).record.count(), out: out)
+	spans.insert(t, value: SpellingSpan.make(texts.count(), start: start, past: out.count()))
+end 'writeSpine'
+
 // ReferringSpelling makes the text of a type of the records of the types it names, each recorded once (wants, next, learn): a
 // term is a record whose holes are filled with terms, so two types of one text are one term, whichever their TypeIDs.
 type ReferringSpelling

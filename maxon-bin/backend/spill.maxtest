@@ -1508,6 +1508,36 @@ test 'a value taken past a loop is counted out of it with no other round'
 	expectCount("idleUntil", what: "rounds of twice as many loops", got: idleRounds(idleSegments * 2), want: idleRounds(idleSegments))
 end 'a value taken past a loop is counted out of it with no other round'
 
+// A counter is idle in the next loop and used immediately after it.
+function nestedIdleSteps(depth Count) returns SpillResult
+	var fn = newTestMir("nestedIdle", arch: ast.TargetArch.x64)
+	var headers = MBlockIDList.create(0)
+	var counters = MRegList.create(0)
+	for i in 0 upto depth 'headers'
+		let zero = mirConst(fn, value: 0)
+		headers.push(blockIdOf(fn.blocks.count()))
+		let blocks = try (depth - i) * countedBlocks otherwise panic("too many nested blocks")
+		let head = mirOpenLoop(fn, args: MRegList from [zero], exitAfter: table.predecessor(blocks))
+		counters.push(head.counter)
+	end 'headers'
+	while not headers.isEmpty() 'latches'
+		let counter = try counters.pop() otherwise panic("missing counter")
+		mirStepBack(fn, header: headers.pop(), counter: counter, carried: MRegList.create(0))
+	end 'latches'
+	mirReturnZero(fn)
+	let result = spillOf("nestedIdle", fn: fn)
+	if addCounts(result.reloads, b: x64Pool) < depth then panic("only {result.reloads} reloads in {depth} nested loops")
+	return result
+end 'nestedIdleSteps'
+
+test 'idle counters in nested loops share one analysis across levels'
+	let small = nestedIdleSteps(idleSegments)
+	let large = nestedIdleSteps(idleSegments * 2)
+	expectNearLinear("nested loop analyses", small: small.analysisSteps, large: large.analysisSteps)
+	expectNearLinear("nested loop liveness", small: small.liveSteps, large: large.liveSteps)
+	expectCount("nested loops", what: "rounds at twice the depth", got: large.rounds, want: small.rounds)
+end 'idle counters in nested loops share one analysis across levels'
+
 // crowdSize is how many values the tests of picking victims hold at once, far more than x64 has registers. Twice as many
 // take about twice the steps, and would take about four times as many if each pick read them all.
 let crowdSize = 200

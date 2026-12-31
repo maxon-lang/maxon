@@ -22,27 +22,18 @@ let twiceExit = 5 as Count
 
 let twiceBlocks = 6 as Count
 
-// Hoisted is what a run of the pass did: whether it moved anything, and whether it carries a place.
-type Hoisted
-	var moved as bool
-	var carried as bool
-
-	static function make(moved bool, carried bool) returns Hoisted
-		return Hoisted{moved: moved, carried: carried}
-	end 'make'
-end 'Hoisted'
-
 // hoistVerified runs the pass on the loops of f, which c found, and holds what it leaves to the verifier's rules.
-function hoistVerified(p ast.Project, mutates f ir.IrFunction, c Counting) returns Hoisted
+function hoistVerified(p ast.Project, mutates f ir.IrFunction, c Counting) returns (bool, Licm)
 	var licm = Licm.new(ast.TargetArch.x64)
 	let moved = licm.hoist(f, analysis: c.analysis, facts: c.facts)
 	ir.expectVerified("hoisted", p: p, f: f, optimized: false)
-	return Hoisted.make(moved, carried: licm.carried)
+	return (moved, licm)
 end 'hoistVerified'
 
 // expectHoisted moves what is invariant out of the loops of f, which c found, and holds it to have moved something.
 function expectHoisted(p ast.Project, mutates f ir.IrFunction, c Counting)
-	if not hoistVerified(p, f: f, c: c).moved then panic("licm: nothing moved out of the loop")
+	let (moved, _) = hoistVerified(p, f: f, c: c)
+	if not moved then panic("licm: nothing moved out of the loop")
 end 'expectHoisted'
 
 // ownsAt is the OwnAt, in into, of growing's array, which it stores to its place; it gives what the place then holds.
@@ -373,7 +364,8 @@ type KeyedPushes
 
 	// hoisted runs the pass on f and says whether it carries a place.
 	function hoisted(p ast.Project, mutates f ir.IrFunction) returns bool
-		return hoistVerified(p, f: f, c: built).carried
+		let (_, licm) = hoistVerified(p, f: f, c: built)
+		return licm.carried
 	end 'hoisted'
 end 'KeyedPushes'
 
@@ -489,6 +481,35 @@ test 'the word is loaded once, before a guard on its key and the payload that fo
 		if unpacked == loaded or f.blockAt(loaded).term.kind != ir.TermKind.termBranch then panic("{label}: no guard is between the load of the word and the payload")
 	end 'places'
 end 'the word is loaded once, before a guard on its key and the payload that follows it'
+
+test 'each nested invariant leaves only its current move for enclosing loops to visit'
+	let depth = 16 as Count
+	let exit = 2 * depth + 1
+	var p = ir.irProject()
+	var c = Counting.open(p, count: exit + 1)
+	let spins = c.bp.loadedParam(c.block(0), param: 0)
+	c.jump(0, to: 1, args: ir.RegList.create(0))
+	for head in 1 to depth 'headers'
+		let latch = exit - head
+		c.bp.b.terminate(c.block(head), t: ir.newBranch(spins, ifTrue: c.block(head + 1), ifFalse: c.block(latch + 1)))
+	end 'headers'
+	for latch in (depth + 1) upto exit 'latches'
+		_ = c.added(latch, left: c.ten, right: c.one)
+		c.jump(latch, to: exit - latch, args: ir.RegList.create(0))
+	end 'latches'
+	var f = c.found(exit, result: c.one)
+	let (_, licm) = hoistVerified(p, f: f, c: c)
+	if licm.hoisted != depth * (depth + 1) / 2 then panic("licm: only {licm.hoisted} moves up the nest")
+	var links = 0 as Count
+	for first in licm.leftFirst 'loops'
+		var link = first
+		while link != noChain 'moves'
+			links = table.successor(links)
+			link = table.itemAt(licm.leftNext, at: link - 1)
+		end 'moves'
+	end 'loops'
+	if links != depth then panic("licm: {links} moves left to visit for {depth} invariants")
+end 'each nested invariant leaves only its current move for enclosing loops to visit'
 
 // The inner loop's condition does not change, so where it holds the loop goes round for ever: what follows it never runs, and
 // its condition may be all that proves the read there. A program shows it only by not ending.

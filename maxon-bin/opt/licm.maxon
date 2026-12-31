@@ -91,7 +91,7 @@ export type Licm
 	var lastAt as Array with Count
 	// The instructions in the order they moved, an instruction again each time it leaves another loop.
 	var order as Array with Count
-	// The places in order of what left each loop: from leftFirst[l] (plus 1, or noChain), each one's next in leftNext.
+	// Only moves still at this loop need another look. Placement uses the full order independently.
 	var leftFirst as Array with Count
 	var leftLast as Array with Count
 	var leftNext as Array with Count
@@ -270,14 +270,19 @@ export type Licm
 	// fromInner considers again, for loop l, what left its inner loop inner and went no further.
 	function fromInner(mutates self, f ir.IrFunction, inner Count, l Count, analysis Analysis, facts LoopFacts)
 		let mark = table.successor(inner)
-		var link = try leftFirst.get(inner) otherwise panic("leftFirst: index out of range")
+		var link = table.itemAt(leftFirst, at: inner)
+		if link == noChain then return
+		table.setItemAt(leftFirst, at: inner, value: noChain)
+		table.setItemAt(leftLast, at: inner, value: noChain)
 		while link != noChain 'moved'
 			let i = link - 1
-			link = try leftNext.get(i) otherwise panic("leftNext: index out of range")
-			let k = try order.get(i) otherwise panic("order: index out of range")
-			if (try target.get(k) otherwise panic("target: index out of range")) == mark and (try lastAt.get(k) otherwise panic("lastAt: index out of range")) == table.successor(i) 'there'
-				_ = self.consider(f, x: f.instrAt(k), k: k, l: l, inPrefix: false, stored: false, analysis: analysis, facts: facts)
-			end 'there'
+			let here = link
+			link = table.itemAt(leftNext, at: i)
+			let k = table.itemAt(order, at: i)
+			if table.itemAt(target, at: k) != mark or table.itemAt(lastAt, at: k) != here then continue 'moved'
+			if self.consider(f, x: f.instrAt(k), k: k, l: l, inPrefix: false, stored: false, analysis: analysis, facts: facts) then continue 'moved'
+			table.setItemAt(leftNext, at: i, value: noChain)
+			chainAppend(leftFirst, tail: leftLast, next: leftNext, at: inner, link: here)
 		end 'moved'
 	end 'fromInner'
 

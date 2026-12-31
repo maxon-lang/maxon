@@ -997,7 +997,6 @@ function classify(value Count) returns Count
 		4 to 10 then return 30
 		default then return 0
 	end 'label'
-	return 0
 end 'classify'
 ```
 

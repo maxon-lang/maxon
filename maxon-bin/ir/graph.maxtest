@@ -60,6 +60,40 @@ test 'the outer header precedes a nested self loop and an unreachable predecesso
 	if loops.depthAt(0) != 0 or loops.depthAt(3) != 0 then panic("a predecessor outside both loops was included")
 end 'the outer header precedes a nested self loop and an unreachable predecessor stays outside'
 
+typealias LoopLevelCount = int(0 to 10000)
+
+function nestedLoopWork(mutates loops GraphLoops, levels LoopLevelCount) returns Count
+	var g = Graph.new()
+	let exit = 2 * levels + 1
+	for n in 0 upto exit 'chain'
+		g.addEdge(n, dest: n + 1)
+	end 'chain'
+	for loop in 0 upto levels 'edges'
+		let head = loop + 1
+		g.addEdge(try (exit - head) as Count otherwise panic("a header past the exit"), dest: head)
+		if head < levels then g.addEdge(levels + 1, dest: head)
+	end 'edges'
+	g.build(exit + 1)
+	loops.find(g)
+	if loops.loopCount() != levels as Count or loops.depthAt(exit) != 0 then panic("expected {levels} loops before the exit")
+	for loop in 0 upto levels 'check'
+		let head = loop + 1
+		let tail = try (exit - head) as Count otherwise panic("a header past the exit")
+		if loops.headerAt(loop as Count) != head or loops.depthAt(head) != head then panic("misplaced loop header {head}")
+		if loops.loopOfAt(tail) != loop as Index or loops.depthAt(tail) != head then panic("misplaced latch {tail}")
+		if not loops.holds(loop as Count, node: levels + 1) then panic("loop {loop} lost its innermost latch")
+	end 'check'
+	return loops.loopWork
+end 'nestedLoopWork'
+
+test 'finding nested loops with a shared latch takes near-linear work'
+	var loops = GraphLoops.new()
+	let small = nestedLoopWork(loops, levels: 300)
+	let large = nestedLoopWork(loops, levels: 600)
+	if large >= 3 * small then panic("twice the loops took {large} steps against {small}")
+	if nestedLoopWork(loops, levels: 0) != 0 then panic("the acyclic graph still has loop work")
+end 'finding nested loops with a shared latch takes near-linear work'
+
 test 'a loop holds the nodes of itself and of the loops in it, and none of the loops beside it'
 	// Node 0 enters the loop of 1, which holds the loops of 2 and 5, one after the other; that of 2 holds the loop of 3. The loop
 	// of 7 comes after them all.

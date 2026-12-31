@@ -391,13 +391,12 @@ export type GraphLoops
 	// included: a loop holds exactly the loops whose places are from the one up to the other.
 	var place as Array with Count
 	var placeEnd as Array with Count
-	var isHeader as Array with bool
-	var latches as table.Csr
-	var stamp as Array with Count
+	var representative as Array with Count
 	var work as Array with Count
+	var loopWork as Count
 
 	export static function new() returns GraphLoops
-		return GraphLoops{place: Array.create(0), placeEnd: Array.create(0), header: Array.create(0), parent: Array.create(0), loopOf: Array.create(0), depth: Array.create(0), isHeader: Array.create(0), latches: table.Csr.new(), stamp: Array.create(0), work: Array.create(0)}
+		return GraphLoops{place: Array.create(0), placeEnd: Array.create(0), header: Array.create(0), parent: Array.create(0), loopOf: Array.create(0), depth: Array.create(0), representative: Array.create(0), work: Array.create(0), loopWork: 0}
 	end 'new'
 
 	export function loopCount() returns Count
@@ -407,9 +406,10 @@ export type GraphLoops
 	// find finds the natural loop of each header of g, the nodes that reach one of its back edges without passing through
 	// it. A retreating edge whose target does not dominate its source would make the graph irreducible, which lowering
 	// cannot make: Maxon has no goto, every loop is entered at its header, and a failure edge or a break only leaves a loop.
-	// Taking the headers in reverse postorder, the loops that hold a header are found before its own loop, the innermost
-	// last, which is what makes the innermost loop of a node the last one to claim it.
+	// The headers must be numbered outermost first for findPlaces, but claimed innermost first so that each enclosing
+	// loop need visit only the header of a loop already claimed.
 	export function find(mutates self, g Graph)
+		loopWork = 0
 		let nodes = g.nodeCount()
 		header.clear()
 		parent.clear()
@@ -418,47 +418,86 @@ export type GraphLoops
 			loopOf.push(noLoop)
 		end 'none'
 		table.resetCounts(depth, n: nodes)
-		resetFlags(isHeader, n: nodes)
+		if g.retreatTo.isEmpty() 'acyclic'
+			place.clear()
+			placeEnd.clear()
+			return
+		end 'acyclic'
 		try g.requireReducible() otherwise (edge) 'irreducible'
 			match edge 'edge'
 				into(k) then panic("ir: an edge back to node {g.retreatToAt(k)} from node {g.retreatFromAt(k)}, which it does not dominate: the control flow is irreducible")
 			end 'edge'
 		end 'irreducible'
 		for k in 0 upto g.retreatTo.count() 'marks'
-			try isHeader.set(g.retreatToAt(k), value: true) otherwise panic("isHeader: index out of range")
+			table.setItemAt(depth, at: g.retreatToAt(k), value: 1)
 		end 'marks'
-		latches.build(g.retreatTo, targets: g.retreatFrom, nodes: nodes)
-		table.resetCounts(stamp, n: nodes)
-		for i in 0 upto g.order.count() 'headers'
-			let head = g.orderAt(i)
-			if not (try isHeader.get(head) otherwise panic("isHeader: index out of range")) then continue 'headers'
-			let loop = header.count()
-			let mark = table.successor(loop)
+		for head in g.order 'headers'
+			if self.depthAt(head) == 0 then continue 'headers'
+			let id = try header.count() as Index otherwise panic("ir: more loops than an index")
+			table.setItemAt(loopOf, at: head, value: id)
 			header.push(head)
-			parent.push(try loopOf.get(head) otherwise panic("loopOf: index out of range"))
-			let id = try loop as Index otherwise panic("ir: more loops than an index")
-			self.admit(head, mark: mark, loop: id)
-			work.clear()
-			for e in latches.rowStart(head) upto latches.rowEnd(head) 'latches'
-				let tail = latches.entryAt(e)
-				if self.stampAt(tail) != mark 'new'
-					self.admit(tail, mark: mark, loop: id)
-					work.push(tail)
-				end 'new'
-			end 'latches'
-			while work.count() > 0 'members'
-				let n = work.pop()
-				for e in g.pred.rowStart(n) upto g.pred.rowEnd(n) 'preds'
-					let q = g.pred.entryAt(e)
-					if g.reachedAt(q) and self.stampAt(q) != mark 'new'
-						self.admit(q, mark: mark, loop: id)
-						work.push(q)
-					end 'new'
-				end 'preds'
-			end 'members'
+			parent.push(noLoop)
 		end 'headers'
+		table.fillPlaces(representative, n: nodes)
+		work.clear()
+		var next = header.count()
+		while next > 0 'loops'
+			next = next - 1
+			self.collect(g, head: self.headerAt(next))
+		end 'loops'
+		for n in g.order 'depths'
+			let id = self.loopOfAt(n)
+			if id == noLoop then continue 'depths'
+			let head = self.headerAt(id as Count)
+			if n == head 'header'
+				let up = self.parentAt(id as Count)
+				if up != noLoop then table.setItemAt(depth, at: n, value: table.successor(self.depthAt(self.headerAt(up as Count))))
+			end 'header' else 'member'
+				table.setItemAt(depth, at: n, value: self.depthAt(head))
+			end 'member'
+		end 'depths'
 		self.findPlaces()
 	end 'find'
+
+	// Only retreating edges into the header belong to this loop. Every other member, including a nested header,
+	// can only be entered from within this loop.
+	function collect(mutates self, g Graph, head Count)
+		let id = self.loopOfAt(head)
+		let first = g.rpoAt(head)
+		work.push(head)
+		while not work.isEmpty() 'members'
+			let n = work.pop()
+			for e in g.pred.rowStart(n) upto g.pred.rowEnd(n) 'preds'
+				loopWork = table.successor(loopWork)
+				let q = g.pred.entryAt(e)
+				if not g.reachedAt(q) or (n == head and g.rpoAt(q) < first) then continue 'preds'
+				let member = self.root(q)
+				if member == head then continue 'preds'
+				let inner = self.loopOfAt(member)
+				if inner == noLoop 'ordinary'
+					table.setItemAt(loopOf, at: member, value: id)
+				end 'ordinary' else 'nested'
+					table.setItemAt(parent, at: inner as Count, value: id)
+				end 'nested'
+				table.setItemAt(representative, at: member, value: head)
+				work.push(member)
+			end 'preds'
+		end 'members'
+	end 'collect'
+
+	// An edge may leave any number of inner loops. Halve the path to the outermost one already claimed.
+	function root(mutates self, node Count) returns Count
+		var n = node
+		var up = table.itemAt(representative, at: n)
+		while up != n 'climb'
+			loopWork = table.successor(loopWork)
+			let above = table.itemAt(representative, at: up)
+			table.setItemAt(representative, at: n, value: above)
+			n = above
+			up = table.itemAt(representative, at: n)
+		end 'climb'
+		return n
+	end 'root'
 
 	// findPlaces finds the places of the loops, whose parents come before them: from the last loop up, placeEnd counts the loops
 	// that each holds, and from the first down each takes the next of its parent's places that is free, which work holds.
@@ -489,12 +528,6 @@ export type GraphLoops
 			try work.set(at, value: table.successor(first)) otherwise panic("work: index out of range")
 		end 'places'
 	end 'findPlaces'
-
-	function admit(mutates self, n Count, mark Count, loop Index)
-		try stamp.set(n, value: mark) otherwise panic("stamp: index out of range")
-		try loopOf.set(n, value: loop) otherwise panic("loopOf: index out of range")
-		table.countUp(depth, at: n)
-	end 'admit'
 
 	// holds is whether the loop holds the node.
 	export function holds(loop Count, node Count) returns bool
@@ -527,8 +560,4 @@ export type GraphLoops
 	export function parentAt(at Count) returns borrowed Index
 		return try parent.get(at) otherwise panic("GraphLoops.parent: an index past the end")
 	end 'parentAt'
-
-	function stampAt(at Count) returns borrowed Count
-		return try stamp.get(at) otherwise panic("GraphLoops.stamp: an index past the end")
-	end 'stampAt'
 end 'GraphLoops'

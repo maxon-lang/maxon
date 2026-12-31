@@ -6,6 +6,24 @@
 // in the depth gives 1.49, and one that does the work of each occurrence of a type, 4.
 let depthGrowthBound = 1.35 as FullRangeFloat
 
+enum DepthProgram
+	ladder
+	nestedTuple
+	nestedArray
+
+	function source(depth Count) returns String
+		match self 'shape'
+			ladder then return ladderProgram(depth)
+			nestedTuple then return literalProgram(depth, opening: "(", closing: ", n)", read: "value.1")
+			nestedArray then return literalProgram(depth, opening: "[", closing: "]", read: "value.count()")
+		end 'shape'
+	end 'source'
+end 'DepthProgram'
+
+function literalProgram(depth Count, opening String, closing String, read String) returns String
+	return "function main() returns ExitCode\n\tlet n = CommandLine.args().count()\n\tlet value = {opening.repeated(depth)}n{closing.repeated(depth)}\n\tprint(\"\{{read}\}\\n\")\n\treturn 0\nend 'main'\n"
+end 'literalProgram'
+
 // DepthCost is what the compile of one rung of the ladder to an executable with debug info cost: its allocations, and the
 // bytes of the debug info.
 type DepthCost
@@ -13,10 +31,10 @@ type DepthCost
 	var sidecarBytes as FullRangeFloat
 
 	// of compiles the rung of depth on the runtime already compiled, which costs the same at every depth.
-	static function of(work TestDirectory, depth Count, runtime SharedRuntime, options Options) returns DepthCost
+	static function of(work TestDirectory, program DepthProgram, depth Count, runtime SharedRuntime, options Options) returns DepthCost
 		let dir = FilePath.joinedSpelling(work.path, name: "depth{depth}")
 		makeTestDirectory(dir)
-		writeSource(FilePath.joinedSpelling(dir, name: "main.maxon"), text: ladderProgram(depth))
+		writeSource(FilePath.joinedSpelling(dir, name: "main.maxon"), text: program.source(depth))
 		let exe = stagedExecutable(work.path, name: "out{depth}", target: hostTarget())
 		var errs = diag.ErrorList.create(0)
 		let before = HeapStats.allocationsMade()
@@ -30,23 +48,40 @@ type DepthCost
 end 'DepthCost'
 
 test 'the build of a type nested in both of its arguments costs by the level and not by the occurrence'
-	var work = TestDirectory.make("maxon-typedepth", of: "ladder")
+	requireDepthCosts(DepthProgram.ladder, start: 8, step: 2)
+end 'the build of a type nested in both of its arguments costs by the level and not by the occurrence'
+
+test 'the build of nested tuple literals allocates by the level'
+	requireDepthCosts(DepthProgram.nestedTuple, start: 80, step: 80)
+end 'the build of nested tuple literals allocates by the level'
+
+test 'the build of nested array literals allocates by the level'
+	requireDepthCosts(DepthProgram.nestedArray, start: 80, step: 80)
+end 'the build of nested array literals allocates by the level'
+
+function requireDepthCosts(program DepthProgram, start Count, step Count)
+	var work = TestDirectory.make("maxon-typedepth", of: program.name)
 	var options = work.process.options(checkoutHome(), cache: TestCache.cold)
 	options.debugInfo = true
 	let runtime = compiledRuntime(options)
+	let second = try start + step otherwise panic("depth overflow")
+	let third = try second + step otherwise panic("depth overflow")
 	// What the process does once, whatever it compiles, is not a rung's.
-	_ = DepthCost.of(work, depth: 8, runtime: runtime, options: options)
-	let shallow = DepthCost.of(work, depth: 8, runtime: runtime, options: options)
-	let middle = DepthCost.of(work, depth: 10, runtime: runtime, options: options)
-	let deep = DepthCost.of(work, depth: 12, runtime: runtime, options: options)
+	_ = DepthCost.of(work, program: program, depth: start, runtime: runtime, options: options)
+	let shallow = DepthCost.of(work, program: program, depth: start, runtime: runtime, options: options)
+	let middle = DepthCost.of(work, program: program, depth: second, runtime: runtime, options: options)
+	let deep = DepthCost.of(work, program: program, depth: third, runtime: runtime, options: options)
 	work.ended()
 	requireByTheLevel(shallow.allocations, middle: middle.allocations, deep: deep.allocations, figure: "allocations")
-	requireByTheLevel(shallow.sidecarBytes, middle: middle.sidecarBytes, deep: deep.sidecarBytes, figure: "bytes of debug info")
-end 'the build of a type nested in both of its arguments costs by the level and not by the occurrence'
+	// The debug info of a nested literal spells every distinct suffix in full.
+	if program == DepthProgram.ladder 'ladder'
+		requireByTheLevel(shallow.sidecarBytes, middle: middle.sidecarBytes, deep: deep.sidecarBytes, figure: "bytes of debug info")
+	end 'ladder'
+end 'requireDepthCosts'
 
 function requireByTheLevel(shallow FullRangeFloat, middle FullRangeFloat, deep FullRangeFloat, figure String)
 	let g = growthRatio(shallow, second: middle, third: deep, figure: figure)
-	if g > depthGrowthBound then panic("the {figure} grow {g:.3} times as fast from depth 10 to 12 as from 8 to 10, past {depthGrowthBound} ({shallow}, {middle}, {deep})")
+	if g > depthGrowthBound then panic("the {figure} grow {g:.3} times as fast over the second depth interval as over the first, past {depthGrowthBound} ({shallow}, {middle}, {deep})")
 end 'requireByTheLevel'
 
 // ladderProgram is a program that counts the leaves of a P{depth}, each level's count by the conformance that its arguments give it.
