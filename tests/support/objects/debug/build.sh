@@ -133,3 +133,8 @@ $LINK /OUT:$W/shapes.dll /PDB:$W/shapes.pdb $W/shapes.obj $W/shapes_other.obj
 # the PDB of another build, for a mismatched GUID
 mkdir $W/other-build
 $LINK /OUT:$W/other-build/shapes.dll /PDB:$W/other-build/shapes.pdb $W/shapes.obj
+
+# DWARF in COFF, as GCC and Clang write it for the GNU system on Windows: an object, and a DLL whose symbol table lld leaves out
+WG="$CLANG --target=x86_64-w64-windows-gnu -gdwarf-5 -mno-incremental-linker-compatible"
+$WG -c shapes_other.c -o $W/dwarf.obj
+lld-link /lldmingw /DLL /NOENTRY /NODEFAULTLIB /Brepro /NOIMPLIB /DEBUG:DWARF /OUT:$W/dwarf.dll $W/dwarf.obj

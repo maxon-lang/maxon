@@ -23,12 +23,13 @@ let readsOnly = "C only reads it; write no word"
 let whereWritten = "; where it does, write 'mutates'"
 
 // compareValue adds to r what keeps the parameter or result here from being C's there.
-function compareValue(mutates r FunctionReading, run HeaderRun, d cheader.HeaderDeclarations, here Crossing, there CUse, place ReadingPlace)
-	let at = place.against(d.types, id: there.written)
+function compareValue(mutates r FunctionReading, run HeaderRun, d cheader.CPlacedTypes, here Crossing, there CUse, place ReadingPlace)
+	if r.source.isOfRecords() and not here.passesRecord() then return
+	let at = place.against(d.ctypes(), id: there.written)
 	if undecideValue(r, d: d, id: there.typeId, place: at) then return
 	match here.form 'form'
-		number(cType) then compareNumber(r, types: d.types, cType: cType, id: there.typeId, place: at)
-		address then compareAddress(r, types: d.types, id: there.typeId, place: at)
+		number(cType) then compareNumber(r, types: d.ctypes(), cType: cType, id: there.typeId, place: at)
+		address then compareAddress(r, types: d.ctypes(), id: there.typeId, place: at)
 		record(value) then compareMoved(r, run: run, d: d, here: value, id: there.typeId, place: at)
 		behind(value, direction) then compareBehind(r, run: run, d: d, here: value, direction: direction, mayChange: here.mayChange, there: there, place: at)
 		elements(element, direction) then compareElements(r, run: run, d: d, here: element, direction: direction, id: there.typeId, place: at)
@@ -39,13 +40,14 @@ function compareValue(mutates r FunctionReading, run HeaderRun, d cheader.Header
 end 'compareValue'
 
 // compareResult adds to r what keeps a result, or none, from being C's there.
-function compareResult(mutates r FunctionReading, run HeaderRun, d cheader.HeaderDeclarations, here CrossingResult, there cheader.CTypeId, place ReadingPlace)
+function compareResult(mutates r FunctionReading, run HeaderRun, d cheader.CPlacedTypes, here CrossingResult, there cheader.CTypeId, place ReadingPlace)
+	if r.source.isOfRecords() and not here.passesRecord() then return
 	let returnsValue = match here 'form'
 		returned gives true
 		voidResult gives false
 	end 'form'
-	if returnsValue == d.types.isVoid(there) 'one'
-		r.differ(place.against(d.types, id: there), reason: "")
+	if returnsValue == d.ctypes().isVoid(there) 'one'
+		r.differ(place.against(d.ctypes(), id: there), reason: "")
 		return
 	end 'one'
 	match here 'result'
@@ -98,18 +100,18 @@ union UndefinedType implements Error
 end 'UndefinedType'
 
 // undecideValue is whether it is not known what C's type is, which it adds.
-function undecideValue(mutates r FunctionReading, d cheader.HeaderDeclarations, id cheader.CTypeId, place ReadingPlace) returns bool
-	if let why = try d.types.undecidedByValue(id) 'undecided'
+function undecideValue(mutates r FunctionReading, d cheader.CPlacedTypes, id cheader.CTypeId, place ReadingPlace) returns bool
+	if let why = try d.ctypes().undecidedByValue(id) 'undecided'
 		undecideType(r, d: d, place: place, why: why, isWhole: true)
 		return true
 	end 'undecided'
 	return undecideUndefined(r, d: d, id: id, place: place)
 end 'undecideValue'
 
-function undecideUndefined(mutates r FunctionReading, d cheader.HeaderDeclarations, id cheader.CTypeId, place ReadingPlace) returns bool
-	try UndefinedType.requireDefinition(d.types, id: id) otherwise (undefined) 'undefined'
+function undecideUndefined(mutates r FunctionReading, d cheader.CPlacedTypes, id cheader.CTypeId, place ReadingPlace) returns bool
+	try UndefinedType.requireDefinition(d.ctypes(), id: id) otherwise (undefined) 'undefined'
 		match consumes undefined 'reason'
-			missing(text, at) then r.undecide("{place.onlyHere()}, and no given header defines {text}", parameter: place.parameter, at: d.positionOf(at))
+			missing(text, at) then r.undecide("{place.onlyHere()}, and {r.source.undefinedText(text)}", parameter: place.parameter, at: siteOf(d, place: at))
 		end 'reason'
 		return true
 	end 'undefined'
@@ -117,23 +119,27 @@ function undecideUndefined(mutates r FunctionReading, d cheader.HeaderDeclaratio
 end 'undecideUndefined'
 
 // undecideBehind is whether the bytes of a value of the type id, which C's pointer points at, are not known, which it adds.
-function undecideBehind(mutates r FunctionReading, d cheader.HeaderDeclarations, id cheader.CTypeId, place ReadingPlace, definitionChecked bool = false) returns bool
-	if let why = try d.types.undecidedOf(id) 'undecided'
+function undecideBehind(mutates r FunctionReading, d cheader.CPlacedTypes, id cheader.CTypeId, place ReadingPlace, definitionChecked bool = false) returns bool
+	if let why = try d.ctypes().undecidedOf(id) 'undecided'
 		undecideType(r, d: d, place: place, why: why, isWhole: false)
 		return true
 	end 'undecided'
 	if not definitionChecked and undecideUndefined(r, d: d, id: id, place: place) then return true
-	if d.types.hasSize(id) then return false
-	r.undecideHere("{place.onlyHere()}, and the header does not say how long {d.types.textOf(id)} is", parameter: place.parameter)
+	if d.ctypes().hasSize(id) then return false
+	r.undecideHere("{place.onlyHere()}, and {r.source.name()} does not say how long {d.ctypes().textOf(id)} is", parameter: place.parameter)
 	return true
 end 'undecideBehind'
 
 // undecideType adds why C's type at a place is not known, which isWhole says is the type itself and not what it points at or holds.
-function undecideType(mutates r FunctionReading, d cheader.HeaderDeclarations, place ReadingPlace, why cheader.CUndecidedId, isWhole bool)
-	let held = d.types.undecidedAt(why).clone()
+function undecideType(mutates r FunctionReading, d cheader.CPlacedTypes, place ReadingPlace, why cheader.CUndecidedId, isWhole bool)
+	let held = d.ctypes().undecidedAt(why).clone()
+	if held.kind == cheader.CUndecidedKind.layouts 'layouts'
+		r.undecide("it has {held.why} and does not say which '{r.declared.symbol}' passes", parameter: place.parameter, at: HeaderSite.unplaced)
+		return
+	end 'layouts'
 	let isNoType = isWhole and held.kind == cheader.CUndecidedKind.noMaxonType
 	let text = "{place.around}{place.words} is {held.subject}, which Maxon has no type for" if isNoType else "{place.onlyHere()}, and {cheader.undecidedText(held)}"
-	r.undecide(text, parameter: place.parameter, at: d.positionOf(held.place))
+	r.undecide(text, parameter: place.parameter, at: siteOf(d, place: held.place))
 end 'undecideType'
 
 function compareNumber(mutates r FunctionReading, types cheader.CTypes, cType ast.CType, id cheader.CTypeId, place ReadingPlace)
@@ -171,14 +177,14 @@ function compareAddress(mutates r FunctionReading, types cheader.CTypes, id chea
 end 'compareAddress'
 
 // compareMoved compares a record that a call passes or gives back.
-function compareMoved(mutates r FunctionReading, run HeaderRun, d cheader.HeaderDeclarations, here CrossingValue, id cheader.CTypeId, place ReadingPlace)
-	if d.types.isRecord(id) 'record'
+function compareMoved(mutates r FunctionReading, run HeaderRun, d cheader.CPlacedTypes, here CrossingValue, id cheader.CTypeId, place ReadingPlace)
+	if d.ctypes().isRecord(id) 'record'
 		compareBytes(r, run: run, d: d, here: here, id: id, place: place, rule: BytesRule.passed)
 		return
 	end 'record'
 	var reason = ""
-	if let pointee = try d.types.pointedAt(id) 'pointer'
-		reason = movedAdvice(d.types, to: pointee, place: place)
+	if let pointee = try d.ctypes().pointedAt(id) 'pointer'
+		reason = movedAdvice(d.ctypes(), to: pointee, place: place)
 	end 'pointer'
 	r.differ(place, reason: reason)
 end 'compareMoved'
@@ -189,29 +195,29 @@ function movedAdvice(types cheader.CTypes, to cheader.CTypeId, place ReadingPlac
 end 'movedAdvice'
 
 // compareBehind compares the address of a value.
-function compareBehind(mutates r FunctionReading, run HeaderRun, d cheader.HeaderDeclarations, here CrossingValue, direction CrossingDirection, mayChange bool, there CUse, place ReadingPlace)
-	let to = try d.types.pointedAt(there.typeId) otherwise 'value'
-		r.differ(place, reason: valueAdvice(d.types, here: here, id: there.typeId, place: place))
+function compareBehind(mutates r FunctionReading, run HeaderRun, d cheader.CPlacedTypes, here CrossingValue, direction CrossingDirection, mayChange bool, there CUse, place ReadingPlace)
+	let to = try d.ctypes().pointedAt(there.typeId) otherwise 'value'
+		r.differ(place, reason: valueAdvice(d.ctypes(), here: here, id: there.typeId, place: place))
 		return
 	end 'value'
-	let isConst = d.types.isConst(to)
+	let isConst = d.ctypes().isConst(to)
 	let address = here.isAddress()
-	if d.types.isFunction(to) or address and UndefinedType.isUndefined(d.types, id: to) 'other'
+	if d.ctypes().isFunction(to) or address and UndefinedType.isUndefined(d.ctypes(), id: to) 'other'
 		r.differ(place, reason: "")
 		return
 	end 'other'
 	if isConst and direction != CrossingDirection.lent then r.differ(place, reason: readsOnly if here.isRecord or here.isAddress() else "C only reads it; write a record or an Array")
-	if not d.types.isVoid(to) 'bytes'
+	if not d.ctypes().isVoid(to) 'bytes'
 		if undecideBehind(r, d: d, id: to, place: place, definitionChecked: address) then return
-		let isArray = standsForArray(d.types, here: here, to: to, there: there)
+		let isArray = standsForArray(d.ctypes(), here: here, to: to, there: there)
 		var at = place.clone()
 		// A program lends the room, and C sets the address in it: what a condition says of it is what C gives.
 		if here.isAddress() and direction == CrossingDirection.changed then at.isGivenByC = true
 		compareBytes(r, run: run, d: d, here: here, id: there.written if isArray else to, place: at, rule: BytesRule.several)
-		if not isArray and not place.isGivenByC then compareCount(r, types: d.types, here: here, to: to, count: there.count, place: place)
+		if not isArray and not place.isGivenByC then compareCount(r, types: d.ctypes(), here: here, to: to, count: there.count, place: place)
 	end 'bytes'
 	if isConst or direction != CrossingDirection.lent then return
-	askWhetherWritten(r, types: d.types, mayChange: mayChange, place: place, typeId: there.typeId)
+	askWhetherWritten(r, types: d.ctypes(), mayChange: mayChange, place: place, typeId: there.typeId)
 end 'compareBehind'
 
 // standsForArray is whether a record of more than one element is compared with the whole array that the header writes, whose
@@ -253,21 +259,21 @@ function compareCount(mutates r FunctionReading, types cheader.CTypes, here Cros
 end 'compareCount'
 
 // compareElements compares the address of the elements of an array.
-function compareElements(mutates r FunctionReading, run HeaderRun, d cheader.HeaderDeclarations, here CrossingValue, direction CrossingDirection, id cheader.CTypeId, place ReadingPlace)
-	let isOfElements = try (not d.types.isFunction(d.types.pointedAt(id))) otherwise false
+function compareElements(mutates r FunctionReading, run HeaderRun, d cheader.CPlacedTypes, here CrossingValue, direction CrossingDirection, id cheader.CTypeId, place ReadingPlace)
+	let isOfElements = try (not d.ctypes().isFunction(d.ctypes().pointedAt(id))) otherwise false
 	if not isOfElements 'other'
 		r.differ(place, reason: "")
 		return
 	end 'other'
-	let to = try d.types.pointedAt(id) otherwise panic("CTypes.pointedAt found nothing")
-	let isConst = d.types.isConst(to)
+	let to = try d.ctypes().pointedAt(id) otherwise panic("CTypes.pointedAt found nothing")
+	let isConst = d.ctypes().isConst(to)
 	let isLent = direction == CrossingDirection.lent
 	if isConst and not isLent then r.differ(place, reason: readsOnly)
-	if not d.types.isVoid(to) 'bytes'
+	if not d.ctypes().isVoid(to) 'bytes'
 		if undecideBehind(r, d: d, id: to, place: place) then return
 		compareBytes(r, run: run, d: d, here: here, id: to, place: place, rule: BytesRule.one)
 	end 'bytes'
-	if isLent and not isConst then askWhetherWritten(r, types: d.types, mayChange: true, place: place, typeId: id)
+	if isLent and not isConst then askWhetherWritten(r, types: d.ctypes(), mayChange: true, place: place, typeId: id)
 end 'compareElements'
 
 // TextAt is what a type of C is to a text of the program's.
@@ -333,13 +339,13 @@ function hasScalar(types cheader.CTypes, id cheader.CTypeId, cType ast.CType) re
 	return try (types.scalarOf(id) == cType) otherwise false
 end 'hasScalar'
 
-function compareText(mutates r FunctionReading, run HeaderRun, d cheader.HeaderDeclarations, wide bool, id cheader.CTypeId, place ReadingPlace)
+function compareText(mutates r FunctionReading, run HeaderRun, d cheader.CPlacedTypes, wide bool, id cheader.CTypeId, place ReadingPlace)
 	let unit = run.wideUnit.clone() if wide else narrowUnit
 	let advice = "; where it does, write 'mutates' and an Array with {unit}"
-	match textAt(d.types, run: run, id: id, wide: wide) 'text'
-		characters(isConst) then compareCharacters(r, types: d.types, isConst: isConst, id: id, advice: advice, place: place)
-		byteNumbers(isConst) then compareByteNumbers(r, types: d.types, isConst: isConst, id: id, advice: advice, place: place)
-		bytes(isConst) then compareUntyped(r, types: d.types, isConst: isConst, id: id, advice: advice, place: place)
+	match textAt(d.ctypes(), run: run, id: id, wide: wide) 'text'
+		characters(isConst) then compareCharacters(r, types: d.ctypes(), isConst: isConst, id: id, advice: advice, place: place)
+		byteNumbers(isConst) then compareByteNumbers(r, types: d.ctypes(), isConst: isConst, id: id, advice: advice, place: place)
+		bytes(isConst) then compareUntyped(r, types: d.ctypes(), isConst: isConst, id: id, advice: advice, place: place)
 		other then r.differ(place, reason: "")
 		undecided(why) then undecideType(r, d: d, place: place, why: why, isWhole: false)
 	end 'text'
@@ -367,19 +373,19 @@ end 'compareUntyped'
 
 let narrowUnit = "CUint8"
 
-function comparePointer(mutates r FunctionReading, run HeaderRun, d cheader.HeaderDeclarations, here CrossingPointer, there CUse, place ReadingPlace)
-	if let pointee = try d.types.pointedAt(there.typeId) 'address'
+function comparePointer(mutates r FunctionReading, run HeaderRun, d cheader.CPlacedTypes, here CrossingPointer, there CUse, place ReadingPlace)
+	if let pointee = try d.ctypes().pointedAt(there.typeId) 'address'
 		compareIdentity(r, run: run, d: d, here: here, to: pointee, text: place.written, place: place)
 		return
 	end 'address'
 	let verb = "gives" if place.isGivenByC else "takes"
-	r.differ(place, reason: "C {verb} a number; write it, or a ForeignPointer" if isWord(d.types, id: there.typeId) else "")
+	r.differ(place, reason: "C {verb} a number; write it, or a ForeignPointer" if isWord(d.ctypes(), id: there.typeId) else "")
 end 'comparePointer'
 
 // compareIdentity holds a foreign pointer to the one type of C that its first use gives it. text is how the header writes the pointer
 // to the type to.
-function compareIdentity(mutates r FunctionReading, run HeaderRun, d cheader.HeaderDeclarations, here CrossingPointer, to cheader.CTypeId, text String, place ReadingPlace)
-	if d.types.isVoid(to) then return
+function compareIdentity(mutates r FunctionReading, run HeaderRun, d cheader.CPlacedTypes, here CrossingPointer, to cheader.CTypeId, text String, place ReadingPlace)
+	if d.ctypes().isVoid(to) then return
 	var use as PointerUse
 	try 'run'
 		use = try run.pointers.copied(here.identity)
@@ -389,7 +395,7 @@ function compareIdentity(mutates r FunctionReading, run HeaderRun, d cheader.Hea
 			return
 		end 'first'
 	end 'unused'
-	let answer = d.types.sameness(use.pointee, b: to, by: cheader.CSameRule.identical)
+	let answer = d.ctypes().sameness(use.pointee, b: to, by: cheader.CSameRule.identical)
 	if answer == cheader.CSameness.same then return
 	let user = "'{here.name}' is {use.text} at '{use.user.symbol}' ({use.user.at.file}:{use.user.at.line})"
 	if answer == cheader.CSameness.notKnown 'unknown'
@@ -400,28 +406,28 @@ function compareIdentity(mutates r FunctionReading, run HeaderRun, d cheader.Hea
 end 'compareIdentity'
 
 // compareCallback compares a function of the program's that C calls by the address it is given.
-function compareCallback(mutates r FunctionReading, run HeaderRun, d cheader.HeaderDeclarations, here CrossingFunction, id cheader.CTypeId, place ReadingPlace)
-	let to = try d.types.pointedAt(id) otherwise 'value'
-		r.differ(place, reason: "C takes a number; write a ForeignPointer" if isWord(d.types, id: id) else "")
+function compareCallback(mutates r FunctionReading, run HeaderRun, d cheader.CPlacedTypes, here CrossingFunction, id cheader.CTypeId, place ReadingPlace)
+	let to = try d.ctypes().pointedAt(id) otherwise 'value'
+		r.differ(place, reason: "C takes a number; write a ForeignPointer" if isWord(d.ctypes(), id: id) else "")
 		return
 	end 'value'
-	if let why = try d.types.undecidedOf(to) 'undecided'
+	if let why = try d.ctypes().undecidedOf(to) 'undecided'
 		undecideType(r, d: d, place: place, why: why, isWhole: false)
 		return
 	end 'undecided'
-	if d.types.isVoid(to) 'untyped'
+	if d.ctypes().isVoid(to) 'untyped'
 		r.undecideHere("{place.line()}, which names no function: write ForeignPointer", parameter: place.parameter)
 		return
 	end 'untyped'
-	if let signature = try d.types.signatureOf(to) 'signature'
-		compareCalled(r, run: run, d: d, here: here, signature: d.types.signatureAt(signature).clone(), id: id, place: place)
+	if let signature = try d.ctypes().signatureOf(to) 'signature'
+		compareCalled(r, run: run, d: d, here: here, signature: d.ctypes().signatureAt(signature).clone(), id: id, place: place)
 	end 'signature' else 'none'
 		r.differ(place, reason: "")
 	end 'none'
 end 'compareCallback'
 
-function compareCalled(mutates r FunctionReading, run HeaderRun, d cheader.HeaderDeclarations, here CrossingFunction, signature cheader.CSignature, id cheader.CTypeId, place ReadingPlace)
-	if not signature.hasPrototype then r.undecideHere("the header does not say what parameters '{codeText(d.types, id: id)}' takes", parameter: place.parameter)
+function compareCalled(mutates r FunctionReading, run HeaderRun, d cheader.CPlacedTypes, here CrossingFunction, signature cheader.CSignature, id cheader.CTypeId, place ReadingPlace)
+	if not signature.hasPrototype then r.undecideHere("the header does not say what parameters '{codeText(d.ctypes(), id: id)}' takes", parameter: place.parameter)
 	let isKnown = undecideCall(r, d: d, signature: signature, why: signature.undecided, before: "{place.line()}: ", parameter: place.parameter)
 	if not isKnown then return
 	if isOtherCount(signature, here: here.parameters.count()) 'count'
@@ -438,11 +444,11 @@ end 'compareCalled'
 
 // undecideCall adds why it is not known how a function is called, and is whether its parameters and its result are what the header
 // says all the same, so that a difference in one is certain. A function with no prototype has its own line.
-function undecideCall(mutates r FunctionReading, d cheader.HeaderDeclarations, signature cheader.CSignature, why cheader.CDecision, before String, parameter FindingName) returns bool
+function undecideCall(mutates r FunctionReading, d cheader.CPlacedTypes, signature cheader.CSignature, why cheader.CDecision, before String, parameter FindingName) returns bool
 	if not signature.hasPrototype then return true
 	let undecided = try why.why() otherwise return true
-	let held = d.types.undecidedAt(undecided).clone()
-	r.undecide("{before}it {held.why}", parameter: parameter, at: d.positionOf(held.place))
+	let held = d.ctypes().undecidedAt(undecided).clone()
+	r.undecide("{before}it {held.why}", parameter: parameter, at: siteOf(d, place: held.place))
 	return signature.isVariadic or not signature.convention.isEmpty()
 end 'undecideCall'
 
@@ -454,23 +460,41 @@ end 'isOtherCount'
 
 // compareFunction compares the foreign function declared, of the parameters and the result here, with C's there.
 function compareFunction(declared PlacedName, parameters Crossings, result CrossingResult, run HeaderRun, d cheader.HeaderDeclarations, there cheader.CFunction) returns FunctionReading
-	var r = FunctionReading.of(declared, position: d.positionOf(there.place))
+	var r = FunctionReading.of(declared, site: siteOf(d, place: there.place), source: ReadingSource.headers)
 	let signature = d.types.signatureAt(there.signature)
 	let isKnown = undecideCall(r, d: d, signature: signature, why: there.undecided, before: "", parameter: FindingName.unnamed)
 	if not isKnown and not there.isInline then return r
 	if not signature.hasPrototype then r.undecideHere("the header does not say what parameters it takes: '{d.types.declaredText(there.typeId, inner: there.name)}'", parameter: FindingName.unnamed)
-	if isOtherCount(signature, here: parameters.count()) 'count'
-		r.say("it has {counted(parameters.count(), one: "parameter", many: "parameters")} here and {signature.parameters.count()} there", parameter: FindingName.unnamed)
-	end 'count' else 'parameters'
-		for (i, parameter) in parameters.enumerated() 'each'
-			let held = try signature.parameters.get(i) otherwise break 'each'
-			compareValue(r, run: run, d: d, here: parameter, there: CUse.ofParameter(held), place: ReadingPlace.ofParameter(table.successor(i as Count), crossing: parameter))
-		end 'each'
-		compareParameterNames(r, run: run, d: d, parameters: parameters, there: there)
-	end 'parameters'
+	if compareParameters(r, run: run, d: d, parameters: parameters, signature: signature) then compareParameterNames(r, run: run, d: d, parameters: parameters, there: there)
 	compareResult(r, run: run, d: d, here: result, there: signature.result, place: ReadingPlace.ofResult(result))
 	return r
 end 'compareFunction'
+
+// compareParameters compares the parameters of a foreign function with C's, and is whether C's has as many.
+function compareParameters(mutates r FunctionReading, run HeaderRun, d cheader.CPlacedTypes, parameters Crossings, signature cheader.CSignature) returns bool
+	if isOtherCount(signature, here: parameters.count()) 'count'
+		r.say("it has {counted(parameters.count(), one: "parameter", many: "parameters")} here and {signature.parameters.count()} there", parameter: FindingName.unnamed)
+		return false
+	end 'count'
+	for (i, parameter) in parameters.enumerated() 'each'
+		let held = try signature.parameters.get(i) otherwise break 'each'
+		compareValue(r, run: run, d: d, here: parameter, there: CUse.ofParameter(held), place: ReadingPlace.ofParameter(table.successor(i as Count), crossing: parameter))
+	end 'each'
+	return true
+end 'compareParameters'
+
+// compareLayouts compares the records that a foreign function passes with those that the debug information of the library says.
+function compareLayouts(here ComparedFunction, run HeaderRun, d cheader.CDebugTypes, there cheader.CDebugFunction, library String) returns FunctionReading
+	var r = FunctionReading.of(here.declared, site: siteOf(d, place: there.place), source: ReadingSource.debugInformation(library.clone()))
+	let signature = d.ctypes().signatureAt(there.signature)
+	if signature.undecided.isUndecided() 'several'
+		_ = undecideCall(r, d: d, signature: signature, why: signature.undecided, before: "", parameter: FindingName.unnamed)
+		return r
+	end 'several'
+	_ = compareParameters(r, run: run, d: d, parameters: here.parameters, signature: signature)
+	compareResult(r, run: run, d: d, here: here.result, there: signature.result, place: ReadingPlace.ofResult(here.result))
+	return r
+end 'compareLayouts'
 
 // compareParameterNames adds each parameter that has the name of another of C's that it could be. A parameter of C has each name
 // that one of the function's declarations gives it, and the one that a generated declaration writes it with: a parameter that

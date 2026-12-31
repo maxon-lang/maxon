@@ -1,0 +1,408 @@
+// What becomes of the types of a library's debug information, given as the tables that its readers fill (objects.DebugModel).
+
+function debugTypesOn(cTarget CTarget, consumes model objects.DebugModel) returns CDebugTypes
+	return CDebugTypes.of(model.indexed(), cTarget: cTarget)
+end 'debugTypesOn'
+
+// passed is what the function takes: the type, then the record behind its pointers with its parts.
+function passed(mutates types CDebugTypes, name String) returns String
+	let found = try types.functionNamed(name) otherwise return "no function"
+	let signature = types.types.signatureAt(found.signature)
+	if signature.parameters.isEmpty() then return "nothing"
+	let taken = table.itemAt(signature.parameters, at: 0).typeId
+	if let why = try signature.undecided.why() 'undecided'
+		return undecidedText(types.types.undecidedAt(why))
+	end 'undecided'
+	var id = taken
+	while types.types.isPointer(id) 'pointers'
+		id = try types.types.pointedAt(id) otherwise panic("a pointer to nothing")
+	end 'pointers'
+	return "{types.types.textOf(taken)}: {layoutText(types, id: id)}"
+end 'passed'
+
+// layoutText is `size/alignment` and the parts of a type, `? ` before an alignment that is not known, and ` ! ` before why the type or
+// its passing by value is not known.
+function layoutText(types CDebugTypes, id CTypeId) returns String
+	if let why = try types.types.undecidedOf(id) 'undecided'
+		let held = types.types.undecidedAt(why)
+		return "! {held.why.clone() if held.kind == CUndecidedKind.layouts else undecidedText(held)}{sited(types, place: held.place)}"
+	end 'undecided'
+	if not types.types.isDefined(id) then return "not defined"
+	var words = StringArray.create(0)
+	let alignment = try "{types.types.alignmentOf(id)}" otherwise "?"
+	words.push("{try types.types.sizeOf(id) otherwise return "of no size"}/{alignment}")
+	for part in try types.types.partsOf(id) otherwise panic("a type of no parts") 'parts'
+		let what = match part.form 'form'
+			scalar(_, typeId, count) gives types.types.textOf(typeId) if not part.isArray else "{types.types.textOf(typeId)}[{count}]"
+			overlap(record, size) gives "{types.types.recordText(record)}({size})"
+			bits(paths, size) gives "bits({size}) {paths.joined(separator: "+")}"
+		end 'form'
+		words.push("{part.path}@{part.offset} {what}{sited(types, place: placeIn(part))}")
+	end 'parts'
+	if let why = try types.types.undecidedByValue(id) 'byValue'
+		words.push("! {undecidedText(types.types.undecidedAt(why))}")
+	end 'byValue'
+	return words.joined(separator: ", ")
+end 'layoutText'
+
+function placeIn(part CPart) returns Place
+	return match part.field 'field'
+		whole gives unknownPlace
+		field(at) gives at
+	end 'field'
+end 'placeIn'
+
+function sited(types CDebugTypes, place Place) returns String
+	return " ({(try types.placeOf(place) otherwise return "").text()})"
+end 'sited'
+
+function expectPassed(mutates types CDebugTypes, name String, gives String)
+	table.assertEqStr(passed(types, name: name), expected: gives, label: name)
+end 'expectPassed'
+
+test 'a record has the places that the debug information says, and the alignment that they give'
+	var model = objects.DebugModel.dwarf()
+	model.records(["padded 32: a char 0, b int 4, c char 8, d long long int 16, e short 24", "holder 48: tag char 0, in padded 8, ok _Bool 40"])
+	model.array("three", of: "padded", extent: objects.DebugExtent.elements(3))
+	model.array("name7", of: "char", extent: objects.DebugExtent.elements(7))
+	model.records(["arrays 104: name name7 0, rows three 8"])
+	model.addUsers(["padded", "holder"])
+	model.addFunction("use_arrays", takes: "arrays**")
+	var types = debugTypesOn(CTarget.x64Linux, model: model)
+	expectPassed(types, name: "use_padded", gives: "struct padded *: 32/8, a@0 char (shapes.c:1), b@4 int (shapes.c:1), c@8 char (shapes.c:1), d@16 long long (shapes.c:1), e@24 short (shapes.c:1)")
+	expectPassed(types, name: "use_holder", gives: "struct holder *: 48/8, tag@0 char (shapes.c:2), in.a@8 char (shapes.c:1), in.b@12 int (shapes.c:1), in.c@16 char (shapes.c:1), in.d@24 long long (shapes.c:1), in.e@32 short (shapes.c:1), ok@40 _Bool (shapes.c:2)")
+	Expect.equal(passed(types, name: "use_arrays").split(", ").count(), expected: 17)
+	let found = try types.functionNamed("use_holder") otherwise panic("no function is called use_holder")
+	table.assertEqStr(sited(types, place: found.place), expected: " (shapes.c:5)", label: "the place of a function")
+	expectPassed(types, name: "use_nothing", gives: "no function")
+end 'a record has the places that the debug information says, and the alignment that they give'
+
+test 'a record that a pointer of another record leads to is named and not defined'
+	var model = objects.DebugModel.dwarf()
+	model.declare(["node"])
+	model.records(["node  16: next node* 0, value int 8", "other 8: first node* 0"])
+	model.addUsers(["other", "node"])
+	var types = debugTypesOn(CTarget.x64Linux, model: model)
+	expectPassed(types, name: "use_other", gives: "struct other *: 8/8, first@0 struct node * (shapes.c:2)")
+	expectPassed(types, name: "use_node", gives: "struct node *: 16/8, next@0 struct node * (shapes.c:1), value@8 int (shapes.c:1)")
+end 'a record that a pointer of another record leads to is named and not defined'
+
+test 'a number is the one of C that is as wide, and by its name of two'
+	var model = objects.DebugModel.dwarf()
+	model.record("numbers", bytes: 40, members: "a long int 0, b long long int 8, c double 16, d signed char 24, e short 26, f unsigned int 28, g void* 32".replace("void*", with: "int*"))
+	model.records(["wide 16: a long double 0", "wider 16: a __int128 0"])
+	model.addUsers(["numbers", "wide", "wider"])
+	var types = debugTypesOn(CTarget.x64Linux, model: model.clone())
+	expectPassed(types, name: "use_numbers", gives: "struct numbers *: 40/8, a@0 long (shapes.c:1), b@8 long long (shapes.c:1), c@16 double (shapes.c:1), d@24 signed char (shapes.c:1), e@26 short (shapes.c:1), f@28 unsigned int (shapes.c:1), g@32 int * (shapes.c:1)")
+	expectPassed(types, name: "use_wide", gives: "struct wide *: ! struct wide has a long double, 'a' (shapes.c:2)")
+	expectPassed(types, name: "use_wider", gives: "struct wider *: ! struct wider has a __int128, 'a' (shapes.c:3)")
+	var onWindows = debugTypesOn(CTarget.x64Windows, model: model)
+	table.assertEqStr(passed(onWindows, name: "use_numbers").split(", ").get(1), expected: "a@0 long long (shapes.c:1)", label: "eight bytes on Windows")
+end 'a number is the one of C that is as wide, and by its name of two'
+
+test 'bit fields in a row are one part, from the byte of the first bit to that of the last'
+	var model = objects.DebugModel.dwarf()
+	model.records(["after 8: tag char 0, a int 8+4, b int 12+12, s short 4, c int 48+3", "crossing 12: a unsigned int 0+20, b unsigned int 32+20, c unsigned int 64+20", "within 12: first int 0, in after 4"])
+	model.record("choice", bytes: 4, members: "all unsigned int 0, low unsigned int 0+8", isUnion: true)
+	model.addUsers(["after", "crossing", "within", "choice"])
+	var types = debugTypesOn(CTarget.x64Linux, model: model)
+	expectPassed(types, name: "use_after", gives: "struct after *: 8/4, tag@0 char (shapes.c:1), a@1 bits(2) a+b (shapes.c:1), s@4 short (shapes.c:1), c@6 bits(1) c (shapes.c:1)")
+	expectPassed(types, name: "use_crossing", gives: "struct crossing *: 12/4, a@0 bits(11) a+b+c (shapes.c:2)")
+	expectPassed(types, name: "use_within", gives: "struct within *: 12/4, first@0 int (shapes.c:3), in.tag@4 char (shapes.c:1), in.a@5 bits(2) in.a+in.b (shapes.c:1), in.s@8 short (shapes.c:1), in.c@10 bits(1) in.c (shapes.c:1)")
+	expectPassed(types, name: "use_choice", gives: "union choice *: 4/4, @0 union choice(4)")
+end 'bit fields in a row are one part, from the byte of the first bit to that of the last'
+
+test 'a record whose fields stand at no multiple of their alignment has none, and is not known by value'
+	var model = objects.DebugModel.dwarf()
+	let why = "is packed, and nothing states the alignment that a call passes it by"
+	model.records(["packed1 16: a char 0, b int 1, c short 5, d long long int 7, e char 15", "holds_packed 21: a char 0, p packed1 1, b int 17", "short_end 5: a int 0, b char 4", "packed_bits 10: a char 0, x unsigned int 8+3, y unsigned int 11+30, b char 9"])
+	model.record("said", bytes: 8, members: "a int 0, b char 4", isPacked: true)
+	model.record("over", bytes: 32, members: "a int 0, b char 4", stated: 32)
+	model.records(["holds_over 64: a char 0, o over 32"])
+	model.typedef("line16", to: "int", stated: 16)
+	model.records(["lined 32: a char 0, b line16 16"])
+	model.addUsers(["packed1", "holds_packed", "short_end", "packed_bits", "said", "over", "holds_over", "lined"])
+	var types = debugTypesOn(CTarget.x64Linux, model: model)
+	expectPassed(types, name: "use_packed1", gives: "struct packed1 *: 16/?, a@0 char (shapes.c:1), b@1 int (shapes.c:1), c@5 short (shapes.c:1), d@7 long long (shapes.c:1), e@15 char (shapes.c:1), ! struct packed1 {why}")
+	table.assertEqStr(passed(types, name: "use_holds_packed").split(", ! ").get(1), expected: "struct holds_packed has 'p', and struct packed1 {why}", label: "a packed record in a record")
+	for name in ["short_end", "packed_bits", "said"] 'packed'
+		table.assertEqStr(passed(types, name: "use_{name}").split(", ! ").get(1), expected: "struct {name} {why}", label: name)
+	end 'packed'
+	expectPassed(types, name: "use_over", gives: "struct over *: 32/32, a@0 int (shapes.c:6), b@4 char (shapes.c:6)")
+	expectPassed(types, name: "use_holds_over", gives: "struct holds_over *: 64/32, a@0 char (shapes.c:7), o.a@32 int (shapes.c:6), o.b@36 char (shapes.c:6)")
+	expectPassed(types, name: "use_lined", gives: "struct lined *: 32/16, a@0 char (shapes.c:9), b@16 line16 (shapes.c:9)")
+end 'a record whose fields stand at no multiple of their alignment has none, and is not known by value'
+
+test 'a record with more room than its fields need has no known alignment'
+	var model = objects.DebugModel.codeview()
+	let why = "has more room than its fields need, and nothing states the alignment that a call passes it by"
+	model.records(["tail 32: a int 0, b char 4", "gap 32: a char 0, b int 16, c char 20", "inner_tail 24: a long long int 0, b char 8, c char 16", "unit 16: tag char 0, a int 32+4, s short 8, c int 96+3"])
+	model.record("wide", bytes: 16, members: "a int 0, b char 0", isUnion: true)
+	model.addUsers(["tail", "gap", "inner_tail", "unit", "wide"])
+	var types = debugTypesOn(CTarget.x64Windows, model: model)
+	expectPassed(types, name: "use_tail", gives: "struct tail *: 32/?, a@0 int (shapes.c:1), b@4 char (shapes.c:1), ! struct tail {why}")
+	expectPassed(types, name: "use_gap", gives: "struct gap *: 32/?, a@0 char (shapes.c:2), b@16 int (shapes.c:2), c@20 char (shapes.c:2), ! struct gap {why}")
+	expectPassed(types, name: "use_inner_tail", gives: "struct inner_tail *: 24/8, a@0 long long (shapes.c:3), b@8 char (shapes.c:3), c@16 char (shapes.c:3)")
+	expectPassed(types, name: "use_unit", gives: "struct unit *: 16/4, tag@0 char (shapes.c:4), a@4 bits(1) a (shapes.c:4), s@8 short (shapes.c:4), c@12 bits(1) c (shapes.c:4)")
+	expectPassed(types, name: "use_wide", gives: "union wide *: 16/?, @0 union wide(16), ! union wide {why}")
+end 'a record with more room than its fields need has no known alignment'
+
+test 'a declaration is completed by its name where the library has one layout of it'
+	var model = objects.DebugModel.dwarf()
+	model.declare(["elsewhere", "opaque", "shared", "twin"])
+	model.declared("twin union", tag: "elsewhere", isUnion: true)
+	model.addUsers(["elsewhere", "opaque", "shared", "twin", "twin union"])
+	model.records(["own twin 8: a int 0, b char 4"])
+	model.enter("other.c")
+	model.records(["shared 8: x int 0, y int 4", "shared 8: x int 0, y int 4", "elsewhere 8: m double 0", "twin 8: a int 0, b char 4", "twin 16: a double 0, b char 8"])
+	var types = debugTypesOn(CTarget.x64Linux, model: model)
+	expectPassed(types, name: "use_elsewhere", gives: "struct elsewhere *: 8/8, m@0 double (other.c:9)")
+	expectPassed(types, name: "use_opaque", gives: "struct opaque *: not defined")
+	expectPassed(types, name: "use_shared", gives: "struct shared *: 8/4, x@0 int (other.c:7), y@4 int (other.c:7)")
+	expectPassed(types, name: "use_twin", gives: "struct twin *: ! 2 layouts of struct twin (other.c:10, other.c:11)")
+	expectPassed(types, name: "use_twin union", gives: "union elsewhere *: not defined")
+end 'a declaration is completed by its name where the library has one layout of it'
+
+test 'a record that holds one of several layouts is not decided for that alone'
+	var model = objects.DebugModel.dwarf()
+	model.declare(["twin"])
+	model.records(["twin  8: a int 0, b char 4", "twin   16: a double 0, b char 8"])
+	model.enumeration("color", isDefinition: false, bytes: 0)
+	model.enumeration("color ", isDefinition: true, bytes: 4)
+	model.enumeration("mode", isDefinition: false, bytes: 0)
+	model.enumeration("mode ", isDefinition: true, bytes: 4)
+	model.enumeration("mode  ", isDefinition: true, bytes: 1)
+	model.records(["holder 24: tag int 0, in twin 8", "colored 4: c color 0", "moded 4: m mode 0"])
+	model.addUsers(["holder", "colored", "moded"])
+	var types = debugTypesOn(CTarget.x64Linux, model: model)
+	expectPassed(types, name: "use_holder", gives: "struct holder *: ! 2 layouts of struct twin (shapes.c:1, shapes.c:2)")
+	expectPassed(types, name: "use_colored", gives: "struct colored *: 4/4, c@0 enum color (shapes.c:9)")
+	expectPassed(types, name: "use_moded", gives: "struct moded *: ! 2 layouts of enum mode (shapes.c:6, shapes.c:7)")
+end 'a record that holds one of several layouts is not decided for that alone'
+
+test 'a unit of CodeView has the one of several layouts that a file of its own holds'
+	var model = objects.DebugModel.codeview()
+	model.declare(["twin"])
+	model.records(["twin  16: a long long int 0, b char 8", "holder 16: in twin 0"])
+	model.addUsers(["twin", "holder"])
+	model.enter("other.c")
+	model.records(["twin   16: a double 0, b char 8"])
+	model.addFunction("use_other_twin", takes: "twin*")
+	model.addFunction("use_other_holder", takes: "holder*")
+	model.enter("third.c")
+	model.addFunction("use_third_twin", takes: "twin*")
+	var types = debugTypesOn(CTarget.x64Linux, model: model)
+	expectPassed(types, name: "use_twin", gives: "struct twin *: 16/8, a@0 long long (shapes.c:1), b@8 char (shapes.c:1)")
+	expectPassed(types, name: "use_other_twin", gives: "struct twin *: 16/8, a@0 double (other.c:5), b@8 char (other.c:5)")
+	expectPassed(types, name: "use_holder", gives: "struct holder *: 16/8, in.a@0 long long (shapes.c:1), in.b@8 char (shapes.c:1)")
+	expectPassed(types, name: "use_other_holder", gives: "struct holder *: 16/8, in.a@0 double (other.c:5), in.b@8 char (other.c:5)")
+	expectPassed(types, name: "use_third_twin", gives: "struct twin *: ! 2 layouts of struct twin (shapes.c:1, other.c:5)")
+end 'a unit of CodeView has the one of several layouts that a file of its own holds'
+
+test 'fields of a struct that lie over each other are an unnamed union'
+	var model = objects.DebugModel.codeview()
+	model.records(["flat 24: kind int 0, as_integer long long int 8, low int 8, high int 12, b0 unsigned int 64+8, b1 unsigned int 72+8, first char 16, second char 17, last int 20"])
+	model.record("nested_union", bytes: 8, members: "as_integer long long int 0, low int 0, high int 4", isUnion: true)
+	model.records(["nested 16: kind int 0, _ nested_union 8"])
+	model.addUsers(["flat", "nested"])
+	var types = debugTypesOn(CTarget.x64Linux, model: model)
+	expectPassed(types, name: "use_flat", gives: "struct flat *: 24/8, kind@0 int (shapes.c:1), @8 union with no name(8) (shapes.c:1), first@16 char (shapes.c:1), second@17 char (shapes.c:1), last@20 int (shapes.c:1)")
+	expectPassed(types, name: "use_nested", gives: "struct nested *: 16/8, kind@0 int (shapes.c:3), @8 union nested_union(8) (shapes.c:3)")
+end 'fields of a struct that lie over each other are an unnamed union'
+
+test 'an array has its elements by its bytes too, and one of none ends its record'
+	var model = objects.DebugModel.codeview()
+	model.array("row", of: "int", extent: objects.DebugExtent.bytes(16))
+	model.array("grid", of: "row", extent: objects.DebugExtent.bytes(48))
+	model.array("broken", of: "int", extent: objects.DebugExtent.bytes(6))
+	model.array("open", of: "double", extent: objects.DebugExtent.unstated)
+	model.array("none", of: "double", extent: objects.DebugExtent.bytes(0))
+	model.records(["grids 48: g grid 0", "breaks 8: g broken 0", "flexible 8: n int 0, items open 8", "empty_end 8: n int 0, items none 8", "holds_open 16: n int 0, in flexible 8"])
+	model.addUsers(["grids", "breaks", "flexible", "empty_end", "holds_open"])
+	var types = debugTypesOn(CTarget.x64Linux, model: model)
+	expectPassed(types, name: "use_grids", gives: "struct grids *: 48/4, g@0 int[12] (shapes.c:1)")
+	expectPassed(types, name: "use_breaks", gives: "struct breaks *: ! struct breaks has 'g', and the length of an array of 6 bytes is no number of its elements (shapes.c:2)")
+	expectPassed(types, name: "use_flexible", gives: "struct flexible *: 8/8, n@0 int (shapes.c:3), ! struct flexible has an array of no elements, 'items'")
+	expectPassed(types, name: "use_empty_end", gives: "struct empty_end *: 8/8, n@0 int (shapes.c:4), ! struct empty_end has an array of no elements, 'items'")
+	expectPassed(types, name: "use_holds_open", gives: "struct holds_open *: ! struct holds_open has 'in', a record that ends in an array of no written length (shapes.c:5)")
+end 'an array has its elements by its bytes too, and one of none ends its record'
+
+test 'a record that no compiler makes is not decided'
+	var model = objects.DebugModel.codeview()
+	model.declare(["cycle"])
+	model.records(["cycle  8: a int 0, again cycle 4", "past 8: a int 0, b long long int 4", "far 8: a int 18446744073709551615", "far_bits 8: a int 18446744073709551615+18446744073709551615", "huge 18446744073709551615: a int 0", "no_bits 4: a int 0+0"])
+	model.array("endless", of: "far", extent: objects.DebugExtent.elements(18446744073709551615))
+	model.records(["many 8: a endless 0"])
+	model.addUsers(["cycle", "past", "far", "far_bits", "huge", "no_bits", "many"])
+	var types = debugTypesOn(CTarget.x64Linux, model: model)
+	expectPassed(types, name: "use_cycle", gives: "struct cycle *: ! struct cycle has 'again', which holds itself (shapes.c:1)")
+	expectPassed(types, name: "use_past", gives: "struct past *: ! struct past has 'b', which ends past its 8 bytes (shapes.c:2)")
+	expectPassed(types, name: "use_far", gives: "struct far *: ! struct far has 'a', which ends past its 8 bytes (shapes.c:3)")
+	expectPassed(types, name: "use_far_bits", gives: "struct far_bits *: ! struct far_bits has 'a', which ends past its 8 bytes (shapes.c:4)")
+	expectPassed(types, name: "use_huge", gives: "struct huge *: ! struct huge is larger than any that the reader measures (shapes.c:5)")
+	expectPassed(types, name: "use_many", gives: "struct many *: ! struct many has 'a', and struct far has 'a', which ends past its 8 bytes (shapes.c:7)")
+	expectPassed(types, name: "use_no_bits", gives: "struct no_bits *: ! struct no_bits has 'a', a bit field of no bits (shapes.c:6)")
+end 'a record that no compiler makes is not decided'
+
+let deepest = objects.deepestDebugType
+
+test 'a chain of records past the deepest is not decided, and ends no reading'
+	var model = objects.DebugModel.codeview()
+	model.records(["r0 4: a int 0"])
+	for i in 1 to deepest + 5 'chain'
+		model.records(["r{i} 4: a r{i - 1} 0"])
+	end 'chain'
+	model.addFunction("use_deep", takes: "r{deepest + 5}*")
+	var types = debugTypesOn(CTarget.x64Linux, model: model)
+	let said = passed(types, name: "use_deep")
+	if not said.contains("! struct r{deepest + 5} has 'a', and ") then panic("a chain of records says {said}")
+end 'a chain of records past the deepest is not decided, and ends no reading'
+
+test 'one record that two units define from one header is one, and two that differ are two'
+	var model = objects.DebugModel.dwarf()
+	model.typedef("alias one", to: "int")
+	model.records(["_a 8: x int 0, y int 4"])
+	model.typedef("pair_t", to: "_a")
+	model.addFunction("one", takes: "pair_t*")
+	model.enter("other.c")
+	model.addFunction("two", takes: "pair_t*")
+	model.records(["_b 8: x int 0, z int 4"])
+	model.typedef("pair_t", to: "_b")
+	model.addFunction("three", takes: "pair_t*")
+	var types = debugTypesOn(CTarget.x64Linux, model: model)
+	expectPassed(types, name: "one", gives: "pair_t *: 8/4, x@0 int (shapes.c:2), y@4 int (shapes.c:2)")
+	expectPassed(types, name: "three", gives: "pair_t *: 8/4, x@0 int (other.c:6), z@4 int (other.c:6)")
+	let one = recordPassed(types, name: "one")
+	Expect.equal(recordPassed(types, name: "two"), expected: one)
+	Expect.notEqual(recordPassed(types, name: "three"), expected: one)
+	table.assertEqStr(types.types.recordText(one), expected: "pair_t", label: "a record with no tag")
+end 'one record that two units define from one header is one, and two that differ are two'
+
+// recordPassed is the record that the one pointer parameter of a function points at.
+function recordPassed(mutates types CDebugTypes, name String) returns CRecordId
+	let found = try types.functionNamed(name) otherwise panic("no function is called {name}")
+	let signature = types.types.signatureAt(found.signature)
+	let to = try types.types.pointedAt(table.itemAt(signature.parameters, at: 0).typeId) otherwise panic("{name} takes no pointer")
+	return try types.types.recordOf(to) otherwise panic("{name} takes no record")
+end 'recordPassed'
+
+test 'a function that units define with other records is not decided'
+	var model = objects.DebugModel.dwarf()
+	model.records(["one 4: x int 0"])
+	model.addFunction("use", takes: "one*")
+	model.addFunction("again", takes: "one*")
+	model.enter("other.c")
+	model.records(["two 8: x double 0"])
+	model.addFunction("use", takes: "two*")
+	model.addFunction("again", takes: "one*")
+	var types = debugTypesOn(CTarget.x64Linux, model: model)
+	expectPassed(types, name: "use", gives: "'use' is defined 2 times (shapes.c:2, other.c:5), and what it passes is not the same in each")
+	expectPassed(types, name: "again", gives: "struct one *: 4/4, x@0 int (shapes.c:1)")
+end 'a function that units define with other records is not decided'
+
+// shapeFunctions are the names of the functions of shapes.c, each of which passes a record of its own.
+function shapeFunctions() returns StringArray
+	var names = StringArray.create(0)
+	for line in String.from(table.supportFile("objects/debug/shapes.c")).split("\n") 'lines'
+		if line.startsWith("EXPORTED ") then names.push("use_{table.itemAt(table.itemAt(line.split("use_"), at: 1).split("("), at: 0)}")
+	end 'lines'
+	if names.count() < 30 then panic("shapes.c has only {names.count()} functions")
+	return names
+end 'shapeFunctions'
+
+// unplacedText is what a function takes without the places, of which the containers say more and fewer.
+function unplacedText(mutates types CDebugTypes, name String) returns String
+	var kept = StringArray.create(0)
+	for part in passed(types, name: name).split(" (") 'parts'
+		if not part.contains(".c:") 'text'
+			kept.push(part.clone())
+			continue 'parts'
+		end 'text'
+		let after = part.split(")")
+		let last = table.predecessor(kept.count())
+		let rest = (try after.slice(1, endIndex: after.count()) otherwise panic("a place that does not end")).toArray().joined(separator: ")")
+		table.setItemAt(kept, at: last, value: "{table.itemAt(kept, at: last)}{rest}")
+	end 'parts'
+	return kept.joined(separator: " (")
+end 'unplacedText'
+
+// The compilers name the enum that a typedef alone names each in a way of its own.
+test 'the containers of one target give each function the same record'
+	let macos = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)
+	for (platform, files) in [(ast.Target.linuxX64(), ["elf-x64/gcc-dw4.so", "elf-x64/gcc-dw2.so", "elf-x64/clang-dw5.a"]), (macos, ["macho/dw4.a", "macho/universal.a"]), (ast.Target.windowsX64(), ["msvc/x64/z7/shapes.lib", "msvc/x64/z7/shapes.pdb", "coff/shapes.lib", "coff/shapes.pdb"])] 'targets'
+		var first = StringArray.create(0)
+		for file in files 'files'
+			let debug = try objects.readDebugTypes(table.supportFile("objects/debug/{file}"), platform: platform) otherwise (fault) 'refused'
+				panic("{file} is not read: {fault.describe()}")
+			end 'refused'
+			var types = CDebugTypes.of(debug, cTarget: cTargetOf(platform))
+			for (i, name) in shapeFunctions().enumerated() 'functions'
+				let text = unplacedText(types, name: name).replace("enum with no name", with: "enum mode_type")
+				if first.count() == i as Count then first.push(text.clone())
+				table.assertEqStr(text, expected: table.itemAt(first, at: i as Count), label: "{file}: {name}")
+			end 'functions'
+		end 'files'
+	end 'targets'
+end 'the containers of one target give each function the same record'
+
+// How many copies of each library are damaged, from a seed of their own.
+let damagedLibraries = 2000 as Count
+
+let libraryDamageSeed = 1039 as Count
+
+// firstUnit is where the first unit of a library of DWARF 4 starts, by what follows its length: the version, the offset of its
+// abbreviations and the size of an address.
+function firstUnit(library ByteArray) returns Count
+	let header = [4, 0, 0, 0, 0, 0, 8] as ByteArray
+	for at in 4 as Count upto library.count() 'bytes'
+		var isHeader = true
+		for (i, held) in header.enumerated() 'header'
+			isHeader = isHeader and table.itemAt(library, at: target.sum(at, b: i as Count)) == held
+		end 'header'
+		if isHeader then return at - 4
+	end 'bytes'
+	panic("the library has no unit of DWARF 4")
+end 'firstUnit'
+
+// expectDamageEnds holds that the types of each copy of a library, damaged in a part of its bytes, are converted or refused.
+function expectDamageEnds(name String, library ByteArray, platform ast.Target, start Count, finish Count)
+	let names = shapeFunctions()
+	let part = (try library.slice(start, endIndex: finish) otherwise panic("a part past the library")).toArray()
+	var random = table.DamageRandom.seeded(libraryDamageSeed)
+	var refused = 0 as Count
+	var undecided = 0 as Count
+	var whole = 0 as Count
+	for _ in 0 upto damagedLibraries 'copies'
+		var copy = library.clone()
+		target.copyInto(copy, at: start, src: table.bytesChanged(part, random: random))
+		let debug = try objects.readDebugTypes(copy, platform: platform) otherwise 'refused'
+			refused = table.successor(refused)
+			continue 'copies'
+		end 'refused'
+		var types = CDebugTypes.of(debug, cTarget: cTargetOf(platform))
+		for wanted in names 'names'
+			if passed(types, name: wanted).contains("! ") 'open'
+				undecided = table.successor(undecided)
+			end 'open' else 'known'
+				whole = table.successor(whole)
+			end 'known'
+		end 'names'
+	end 'copies'
+	if refused == 0 or undecided == 0 or whole == 0 then panic("{name}: {refused} copies refused, {undecided} records not decided and {whole} known")
+end 'expectDamageEnds'
+
+test 'the types of a damaged ELF library are converted or refused, and end no reading'
+	let library = table.supportFile("objects/debug/elf-x64/gcc-dw4.so")
+	let start = firstUnit(library)
+	expectDamageEnds("gcc-dw4.so", library: library, platform: ast.Target.linuxX64(), start: start, finish: target.sum(start, b: target.readLittle(library, at: start, width: 4)))
+end 'the types of a damaged ELF library are converted or refused, and end no reading'
+
+test 'the types of a damaged Mach-O library are converted or refused, and end no reading'
+	let library = table.supportFile("objects/debug/macho/dw4.a")
+	expectDamageEnds("dw4.a", library: library, platform: ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos), start: 0, finish: library.count())
+end 'the types of a damaged Mach-O library are converted or refused, and end no reading'
+
+test 'the types of a damaged COFF library are converted or refused, and end no reading'
+	let library = table.supportFile("objects/debug/msvc/x64/z7/shapes.lib")
+	expectDamageEnds("shapes.lib", library: library, platform: ast.Target.windowsX64(), start: 0, finish: library.count())
+end 'the types of a damaged COFF library are converted or refused, and end no reading'

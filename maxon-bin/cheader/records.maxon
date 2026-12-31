@@ -10,6 +10,10 @@ type CMember
 	static function make(consumes name String, typeId CTypeId, place Place) returns CMember
 		return CMember{name: name, typeId: typeId, place: place, isPacked: false, alignment: CAlignment.natural}
 	end 'make'
+
+	function shown() returns String
+		return "a member with no name" if name.isEmpty() else "'{name}'"
+	end 'shown'
 end 'CMember'
 
 typealias CMembers = Array with CMember
@@ -406,23 +410,16 @@ extension CParser
 
 	// addMember gives a member its place in the record, or throws why the reader does not know it.
 	function addMember(mutates self, mutates layout CLayout, member CMember, isLast bool, isFirst bool) throws CFault
-		let shown = "'{member.name}'" if not member.name.isEmpty() else "a member with no name"
-		if let why = try types.undecidedOf(member.typeId) 'undecided'
-			throw self.spread(types.undecidedAt(why), shown: shown, place: member.place)
-		end 'undecided'
-		let alignment = try types.alignmentOf(member.typeId) otherwise throw CFault.because("has {shown}, of type {types.textOf(member.typeId)}, which is not defined", at: member.place)
+		let shown = member.shown()
+		try types.requireMember(member, isUnion: layout.isUnion, isFirst: isFirst, isLast: isLast)
 		if self.hasUnsureElements(member.typeId) then throw CFault.because("has {shown}, which {unsureElements}", at: member.place)
-		let isOpen = types.isArray(member.typeId) and not types.hasLength(member.typeId)
-		let size = 0 as Count if isOpen else (try types.sizeOf(member.typeId) otherwise panic("cheader: CTypes.sizeOf found nothing"))
-		let isTail = isOpen or (try (types.lengthOf(member.typeId) == 0) otherwise false)
-		if isTail and (layout.isUnion or isFirst or (isOpen and not isLast) or (not isLast and unit.cTarget.isCl())) then throw CFault.because("has {shown}, an array of no elements where C has none", at: member.place)
-		if let inner = try types.recordWithin(member.typeId) 'inner'
-			if types.recordAt(inner).tail.isFlexible() then throw CFault.because("has {shown}, a record that ends in an array of no written length", at: member.place)
-		end 'inner'
-		if let why = try types.undecidedByValue(member.typeId) 'byValue'
-			blame(layout.byValue, why: "has {shown}, and {self.reasonText(why)}", place: member.place)
+		try types.requireByValue(member) otherwise (fault) 'byValue'
+			blameWith(layout.byValue, fault: fault.clone())
 		end 'byValue'
-		if isTail then blame(layout.byValue, why: "has an array of no elements, {shown}", place: member.place)
+		let alignment = try types.alignmentOf(member.typeId) otherwise panic("cheader: a member that is defined has no alignment")
+		let isTail = types.isWithoutElements(member.typeId)
+		let isOpen = isTail and not types.hasLength(member.typeId)
+		let size = 0 as Count if isOpen else (try types.sizeOf(member.typeId) otherwise panic("cheader: CTypes.sizeOf found nothing"))
 		let kept = self.requiredOf(member.typeId)
 		if (layout.isPacked or member.isPacked) and kept > 1 then throw CFault.because("is packed and has {shown}, whose type has an alignment of its own", at: member.place)
 		// cl and clang for its target do not lay out one place for such a tail.
@@ -468,16 +465,6 @@ extension CParser
 		return self.isAligned(element)
 	end 'isAligned'
 
-	// spread is why a record is not decided that has something undecided in it.
-	function spread(why CUndecided, shown String, place Place) returns CFault
-		return match why.kind 'kind'
-			noMaxonType gives CFault.because("has a {why.subject}, {shown}", at: place)
-			contents or
-			declaration or
-			constant gives CFault.because("has {shown}, and {undecidedText(why)}", at: place)
-		end 'kind'
-	end 'spread'
-
 	// readAssertion reads a `_Static_assert`. One that does not hold ends the reading, as it ends every compiler's: the headers are
 	// not for this target, or are not read as they are meant.
 	function readAssertion(mutates self) throws Stop
@@ -502,3 +489,60 @@ extension CParser
 		if isFalse then throw Stop.at(place, why: "a _Static_assert that does not hold{said}")
 	end 'readAssertion'
 end 'CParser'
+
+extension CTypes
+	// requireMember throws why a record is not decided that has such a member, whatever its layout is.
+	function requireMember(member CMember, isUnion bool, isFirst bool, isLast bool) throws CFault
+		let shown = member.shown()
+		if let why = try self.undecidedOf(member.typeId) 'undecided'
+			throw spreadFault(self.undecidedAt(why), shown: shown, place: member.place)
+		end 'undecided'
+		if not self.isDefined(member.typeId) then throw CFault.because("has {shown}, of type {self.textOf(member.typeId)}, which is not defined", at: member.place)
+		let isMisplaced = isUnion or isFirst or (not isLast and (cTarget.isCl() or not self.hasLength(member.typeId)))
+		if self.isWithoutElements(member.typeId) and isMisplaced then throw CFault.because("has {shown}, an array of no elements where C has none", at: member.place)
+		let inner = try self.recordWithin(member.typeId) otherwise return
+		if self.recordAt(inner).tail.isFlexible() then throw CFault.because("has {shown}, a record that ends in an array of no written length", at: member.place)
+	end 'requireMember'
+
+	// requireByValue throws why it is not known how a call passes a record that has such a member, which requireMember takes.
+	function requireByValue(member CMember) throws CFault
+		if let why = try self.undecidedByValue(member.typeId) 'byValue'
+			throw CFault.because("has {member.shown()}, and {undecidedText(self.undecidedAt(why))}", at: member.place)
+		end 'byValue'
+		if self.isWithoutElements(member.typeId) then throw CFault.because("has an array of no elements, {member.shown()}", at: member.place)
+	end 'requireByValue'
+
+	// isWithoutElements is whether the type is `T [0]` or `T []`.
+	function isWithoutElements(id CTypeId) returns bool
+		if not self.isArray(id) then return false
+		return try (self.lengthOf(id) == 0) otherwise true
+	end 'isWithoutElements'
+
+	// isDefined is whether the type, or what the elements of an array are, is no record and no enum that is only named.
+	function isDefined(id CTypeId) returns bool
+		return match self.formOf(self.innermost(id)) 'form'
+			record(record) gives self.recordAt(record).isDefined
+			enumeration(enumeration) gives self.enumAt(enumeration).isDefined
+			void or
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			array or
+			function or
+			typedef or
+			undecided gives true
+		end 'form'
+	end 'isDefined'
+end 'CTypes'
+
+// spreadFault is why a record is not decided that has something undecided in it.
+function spreadFault(why CUndecided, shown String, place Place) returns CFault
+	return match why.kind 'kind'
+		noMaxonType gives CFault.because("has a {why.subject}, {shown}", at: place)
+		contents or
+		declaration or
+		constant or
+		layouts gives CFault.because("has {shown}, and {undecidedText(why)}", at: place)
+	end 'kind'
+end 'spreadFault'

@@ -1,0 +1,109 @@
+// What the debug information of a library says of the records of a program, given as the tables that its readers fill.
+
+let layoutTypes = "typealias Four = FixedArray with 4 CUint8\n\ntypealias Two = FixedArray with 2 CUint8\n\ntypealias Eight = FixedArray with 8 CUint8\n\ntype Padded\n\tvar a as CInt8\n\tvar b as CInt32\n\tvar c as CInt8\n\tvar d as CInt64\n\tvar e as CInt16\nend 'Padded'\n\ntype Moved\n\tvar a as CInt8\n\tvar b as CInt32\n\tvar c as CInt8\n\tvar d as CInt32\nend 'Moved'\n\ntypealias Paddeds = Array with Padded\n\ntype Twin\n\tvar a as CInt32\n\tvar b as CInt8\nend 'Twin'\n\ntype Tagged\n\tvar tag as CInt8\n\tvar flags as CUint16\n\tvar last as CInt32\nend 'Tagged'\n\ntype Bytes\n\tvar tag as CInt8\n\tvar flags as Two\n\tvar last as CInt32\nend 'Bytes'\n\ntype Unflagged\n\tvar tag as CInt8\n\tvar last as CInt32\nend 'Unflagged'\n\ntype Kinded\n\tvar kind as CInt32\n\tvar gap as Four\n\tvar value as Eight\n\tvar last as CInt32\n\tvar rest as Four\nend 'Kinded'\n\ntype Real\n\tvar kind as CInt32\n\tvar value as CDouble\n\tvar last as CInt32\nend 'Real'\n\ntypealias Visit = function(mutates Lib, Moved) returns CInt\n\n"
+
+// layoutLines is what the debug information of a library says of the functions, a line each, and none of one that passes no record.
+// Each is a name and, after a space, its parameters and its result as the program declares them.
+function layoutLines(consumes model objects.DebugModel, functions StringArray, cTarget cheader.CTarget = cheader.CTarget.x64Linux) returns String
+	var source = "{layoutTypes}foreign type Lib has library \"libshapes.so\"\n"
+	for declared in functions 'functions'
+		source = "{source}\tforeign function {declared}\n"
+	end 'functions'
+	let checked = CheckedProgram.on(cTarget, source: "{source}end 'Lib'\n")
+	let program = ComparedProgram.of(checked.p, types: checked.types, defines: projectfile.Defines.create(0))
+	var types = cheader.CDebugTypes.of(model.indexed(), cTarget: cTarget)
+	var run = HeaderRun.of(program)
+	var report = LayoutReport.none()
+	var layouts = FunctionLayouts.create(0)
+	for here in table.itemAt(program.types, at: 0).functions 'answers'
+		if not passRecord(here.parameters, result: here.result) then continue 'answers'
+		let answer = layoutAnswer(here, declared: PlacedName.make(here.declared.name.clone(), at: ast.ErrorLocation.make("window.maxon", line: 1, col: 1)), library: 0, name: "libshapes.so", types: types, run: run)
+		layouts.push(FunctionLayout.answered(answer))
+	end 'answers'
+	report.types = [layouts]
+	let said = report.text().replace("window.maxon:1:1: ", with: "")
+	return "{said}{"holds" if report.complete() else "fails"}"
+end 'layoutLines'
+
+// shapesModel is a library whose functions each take a pointer to the record of their name.
+function shapesModel(consumes format objects.DebugFormat, records StringArray) returns objects.DebugModel
+	var model = objects.DebugModel.of(format)
+	for record in records 'records'
+		match record 'record'
+			"padded" then model.record("padded", bytes: 32, members: "a char 0, b int 4, c char 8, d long long int 16, e short 24")
+			"after" then model.record("after", bytes: 8, members: "tag char 0, a int 8+4, b int 12+12, last int 4")
+			"flat" then model.record("flat", bytes: 24, members: "kind int 0, real double 8, low int 8, high int 12, last int 16")
+			"packed" then model.record("packed", bytes: 5, members: "a char 0, b int 1")
+			default then panic("no record is called {record}")
+		end 'record'
+		model.addFunction("use_{record}", takes: "{record}*")
+	end 'records'
+	return model
+end 'shapesModel'
+
+test 'a record with a field that moved differs, and one that is as C has it agrees'
+	let model = shapesModel(objects.DebugFormat.dwarf(5), records: ["padded"])
+	let said = layoutLines(model.clone(), functions: ["use_padded(mutates r Moved) returns CInt"])
+	table.assertEqStr(said, expected: "'use_padded' differs from the debug information of libshapes.so (shapes.c:2): parameter 1 'r' is mutates Moved here and struct padded * there: field 4 'd' is CInt32 at byte 12 here and long long at byte 16 there (shapes.c:1)\nlayouts: 1 differs\nfails", label: "a moved field")
+	table.assertEqStr(layoutLines(model, functions: ["use_padded(mutates r Padded) returns CInt"]), expected: "layouts: 1 agrees\nholds", label: "the record as it is")
+end 'a record with a field that moved differs, and one that is as C has it agrees'
+
+test 'a record is compared wherever a function passes it, and nothing else that it passes'
+	var model = shapesModel(objects.DebugFormat.dwarf(5), records: ["padded"])
+	model.addFunction("rows", takes: "padded*")
+	model.addFunction("whole", takes: "padded")
+	model.addFunction("number", takes: "double")
+	model.callback("visitor", takes: "padded*")
+	model.addFunction("visit", takes: "visitor*")
+	let functions = ["use_padded(mutates r Moved) returns CInt", "rows(rows Paddeds) returns CInt", "whole(consumes r Padded) returns CInt", "number(n CInt)", "visit(c Visit)"]
+	let said = layoutLines(model, functions: functions, cTarget: cheader.CTarget.x64Windows)
+	table.assertEqStr(said, expected: "'use_padded' differs from the debug information of libshapes.so (shapes.c:2): parameter 1 'r' is mutates Moved here and struct padded * there: field 4 'd' is CInt32 at byte 12 here and long long at byte 16 there (shapes.c:1)\n'visit' differs from the debug information of libshapes.so (shapes.c:6): parameter 1 'c' is Visit here and int (*)(struct padded *) there: its parameter 1: 'Moved' is not struct padded, as at 'use_padded'\nlayouts: 2 agree; 2 differ\nfails", label: "each place of a record")
+end 'a record is compared wherever a function passes it, and nothing else that it passes'
+
+test 'bytes over bit fields agree, and a number there is not decided'
+	let model = shapesModel(objects.DebugFormat.dwarf(5), records: ["after"])
+	table.assertEqStr(layoutLines(model.clone(), functions: ["use_after(mutates r Bytes) returns CInt"]), expected: "layouts: 1 agrees\nholds", label: "bytes over bits")
+	table.assertEqStr(layoutLines(model.clone(), functions: ["use_after(mutates r Tagged) returns CInt"]), expected: "'use_after' is not decided by the debug information of libshapes.so: field 2 'flags' is CUint16 here, and bytes 1 to 2 of struct after are bit fields 'a', 'b' (shapes.c:1): write a FixedArray with 2 CUint8 there\nlayouts: 1 not decided\nholds", label: "a number over bits")
+	table.assertEqStr(layoutLines(model, functions: ["use_after(mutates r Unflagged) returns CInt"]), expected: "'use_after' differs from the debug information of libshapes.so (shapes.c:2): parameter 1 'r' is mutates Unflagged here and struct after * there: field 2 'a', bit fields 'a', 'b' at byte 1 (shapes.c:1), is missing here\nlayouts: 1 differs\nfails", label: "no field for bits")
+end 'bytes over bit fields agree, and a number there is not decided'
+
+test 'fields that lie over each other are an unnamed union'
+	let model = shapesModel(objects.DebugFormat.codeview, records: ["flat"])
+	table.assertEqStr(layoutLines(model.clone(), functions: ["use_flat(mutates r Kinded) returns CInt"], cTarget: cheader.CTarget.x64Windows), expected: "layouts: 1 agrees\nholds", label: "bytes over a union")
+	table.assertEqStr(layoutLines(model, functions: ["use_flat(mutates r Real) returns CInt"], cTarget: cheader.CTarget.x64Windows), expected: "'use_flat' is not decided by the debug information of libshapes.so: parameter 1 'r' is mutates Real here, and bytes 8 to 15 of struct flat are a union (shapes.c:1): write a FixedArray with 8 CUint8 there\nlayouts: 1 not decided\nholds", label: "a number over a union")
+end 'fields that lie over each other are an unnamed union'
+
+test 'what the debug information leaves open fails nothing'
+	var model = shapesModel(objects.DebugFormat.codeview, records: ["packed"])
+	model.addFunction("move_packed", takes: "packed")
+	model.declared("twin", tag: "twin")
+	model.declared("opaque", tag: "opaque")
+	model.addFunction("use_twin", takes: "twin*")
+	model.addFunction("use_opaque", takes: "opaque*")
+	model.enter("shapes_other.c")
+	model.record("twin ", bytes: 8, members: "a int 0, b char 4")
+	model.enter("shapes_third.c")
+	model.record("twin  ", bytes: 16, members: "a double 0, b char 8")
+	let functions = ["move_packed(consumes r Twin) returns CInt", "use_twin(mutates r Twin) returns CInt", "use_opaque(mutates r Twin) returns CInt", "use_asm(mutates r Twin) returns CInt"]
+	let said = layoutLines(model, functions: functions, cTarget: cheader.CTarget.x64Windows)
+	table.assertEqStr(said, expected: "'move_packed' is not decided by the debug information of libshapes.so: parameter 1 'r' is consumes Twin here, and struct packed is packed, and nothing states the alignment that a call passes it by (shapes.c:1)\n'use_twin' is not decided by the debug information of libshapes.so: it has 2 layouts of struct twin (shapes_other.c:6, shapes_third.c:7) and does not say which 'use_twin' passes\n'use_opaque' is not decided by the debug information of libshapes.so: parameter 1 'r' is mutates Twin here, and it has no definition of struct opaque\n'use_asm' is in no debug information of libshapes.so\nlayouts: 3 not decided; 1 in no debug information\nholds", label: "what is left open")
+end 'what the debug information leaves open fails nothing'
+
+// filesNaming are the sources of the driver that hold the words, in order.
+function filesNaming(words String) returns String
+	var names = StringArray.create(0)
+	let here = try FilePath.from(".") otherwise panic("the module's directory has no path")
+	for path in try Directory.list(here) otherwise panic("the module's directory cannot be listed") 'files'
+		if not path.path.endsWith(".maxon") or Directory.isDirectory(path) then continue 'files'
+		let text = try File.readText(path) otherwise panic("{path.path} cannot be read")
+		if text.contains(words) then names.push(ast.lastComponent(path.path).clone())
+	end 'files'
+	names.sort()
+	return names.joined(separator: " ")
+end 'filesNaming'
+
+// comparedEntry, which a build, `check`, `lint` and the language server compare by, is in none of these.
+test 'debug information is read by safeffi check alone'
+	table.assertEqStr(filesNaming("objects.readDebugTypes("), expected: "safeffilayouts.maxon", label: "who reads it")
+	table.assertEqStr(filesNaming("LayoutCheck.of("), expected: "safeffi.maxon", label: "who asks for it")
+end 'debug information is read by safeffi check alone'

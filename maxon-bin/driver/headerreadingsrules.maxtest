@@ -150,6 +150,8 @@ function recordPairs() returns Pairs
 	pairs.push(Pair.make("pathNamed", here: "(p Pathed)", there: "void pathNamed(const struct boxed *p);", answer: "agrees"))
 	pairs.push(Pair.make("wordRows", here: "(p Listed)", there: "struct listed \{struct \{long long w;\} list[3];\}; void wordRows(const struct listed *p);", answer: "agrees if field 1 'list[0].w' of 'Listed' is an address: ForeignPointer here, long long there (@)"))
 	pairs.push(Pair.make("unionRows", here: "(p RealRows)", there: "struct unions \{union \{double d; int i;\} u[2];\}; void unionRows(const struct unions *p);", answer: "is not decided: parameter 1 'p' is RealRows here, and bytes 0 to 7 of struct unions are a union, 'u[0]': write a FixedArray with 8 CUint8 there (@)"))
+	pairs.push(Pair.make("unionUnnamed", here: "(p Real)", there: "struct unnamed \{signed char kind; union \{double d; int i;\};\}; void unionUnnamed(const struct unnamed *p);", answer: "is not decided: parameter 1 'p' is Real here, and bytes 8 to 15 of struct unnamed are a union: write a FixedArray with 8 CUint8 there (@)"))
+	pairs.push(Pair.make("unionOfOneByte", here: "(p Real)", there: "struct small \{union \{signed char c;\} u; double d;\}; void unionOfOneByte(const struct small *p);", answer: "is not decided: parameter 1 'p' is Real here, and byte 0 of struct small is a union, 'u': write a FixedArray with 1 CUint8 there (@)"))
 	pairs.push(Pair.make("manySwapped", here: "(p ManySwapped)", there: "struct many \{struct \{int a; int b;\} v[5000];\}; void manySwapped(const struct many *p);", answer: "differs from @: parameter 1 'p' is ManySwapped here and const struct many * there: field 1 is named 'v[0].b', which is field 2 there (@): swapped?"))
 	pairs.push(Pair.make("manyRenamed", here: "(p ManyRenamed)", there: "void manyRenamed(const struct many *p);", answer: "agrees\nNOTE'ManyRenamed' reads struct many by position (LINE<manySwapped>): 'v[0].c' is 'v[0].a', 'v[0].d' is 'v[0].b'"))
 	pairs.push(Pair.make("underscored", here: "(p Styled)", there: "struct styled \{int line_width; int LineHeight;\}; void underscored(const struct styled *p);", answer: "agrees"))
@@ -279,3 +281,10 @@ test 'a block is not decided where it crosses'
 	let source = "foreign type Lib has library \"ucrtbase.dll\"\n\tforeign function f(b ForeignPointer)\n\tforeign function g(n CInt)\nend 'Lib'\n"
 	table.assertEqStr(comparedText(source, header: "void f(void (^ _Nonnull)(void));\nvoid g(int n);\n", cTarget: cheader.CTarget.arm64Macos), expected: "'f' is not decided: parameter 1 'b' is ForeignPointer here, and a block is no pointer to a function (pairs.h:1)\n'g' agrees", label: "a block")
 end 'a block is not decided where it crosses'
+
+test 'each of two unions with no name is told of'
+	let source = "type Reals\n\tvar a as CDouble\n\tvar b as CDouble\nend 'Reals'\n\nforeign type Lib has library \"ucrtbase.dll\"\n\tforeign function f(p Reals)\nend 'Lib'\n"
+	let header = "struct two \{\n\tunion \{ double d; int i; \};\n\tunion \{ double e; int j; \};\n\};\nvoid f(const struct two *p);\n"
+	let lead = "'f' is not decided: parameter 1 'p' is Reals here, and bytes"
+	table.assertEqStr(comparedText(source, header: header, cTarget: cheader.CTarget.x64Linux), expected: "{lead} 0 to 7 of struct two are a union: write a FixedArray with 8 CUint8 there (pairs.h:2)\n{lead} 8 to 15 of struct two are a union: write a FixedArray with 8 CUint8 there (pairs.h:3)", label: "two unions")
+end 'each of two unions with no name is told of'

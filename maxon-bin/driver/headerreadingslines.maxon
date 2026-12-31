@@ -257,22 +257,74 @@ type HeaderRun
 	end 'firstSaid'
 end 'HeaderRun'
 
+// ReadingSource is what says how C has the types that a function is compared with.
+union ReadingSource
+	headers
+	// debugInformation is that of a library. It is a second opinion on records alone.
+	debugInformation(library String)
+
+	function isOfRecords() returns bool
+		return match self 'source'
+			headers gives false
+			debugInformation gives true
+		end 'source'
+	end 'isOfRecords'
+
+	function name() returns String
+		return match self 'source'
+			headers gives "the header"
+			debugInformation gives "the debug information"
+		end 'source'
+	end 'name'
+
+	// undefinedText is that a record or an enum has a name and no definition.
+	function undefinedText(text String) returns String
+		return match self 'source'
+			headers gives "no given header defines {text}"
+			debugInformation gives "it has no definition of {text}"
+		end 'source'
+	end 'undefinedText'
+
+	// differsAt says of a function that it is not C's, whose declaration stands at site.
+	function differsAt(site HeaderSite, text String) returns String
+		return match self 'source'
+			headers gives match site 'site'
+				located(at) gives differenceText(at, text: text)
+				unplaced gives panic("driver: a header declares a function at no place")
+			end 'site'
+			debugInformation(library) gives "differs from the debug information of {library}{site.inBrackets()}: {text}"
+		end 'source'
+	end 'differsAt'
+
+	// undecidedAt says of a function why it is not decided, by what stands at site, and what to write instead.
+	function undecidedAt(site HeaderSite, why String, fix String) returns String
+		return match self 'source'
+			headers gives match site 'site'
+				located(at) gives notDecidedText(at, why: "{why}{fix}")
+				unplaced gives panic("driver: a header leaves something open at no place")
+			end 'site'
+			debugInformation(library) gives "is not decided by the debug information of {library}: {why}{site.inBrackets()}{fix}"
+		end 'source'
+	end 'undecidedAt'
+end 'ReadingSource'
+
 // FunctionReading gathers what the comparison of one function finds.
 type FunctionReading
 	var declared as PlacedName
-	// position is where C declares the function.
-	var position as cheader.HeaderPosition
+	// site is where C declares the function.
+	var site as HeaderSite
+	var source as ReadingSource
 	var lines as ReadingLines
 	var pointers as PointerUses
 	var differences as RecordDifferences
 
-	static function of(declared PlacedName, position cheader.HeaderPosition) returns FunctionReading
-		return FunctionReading{declared: declared.clone(), position: position.clone(), lines: ReadingLines.create(0), pointers: PointerUses.new(), differences: RecordDifferences.create(0)}
+	static function of(declared PlacedName, consumes site HeaderSite, consumes source ReadingSource) returns FunctionReading
+		return FunctionReading{declared: declared.clone(), site: site, source: source, lines: ReadingLines.create(0), pointers: PointerUses.new(), differences: RecordDifferences.create(0)}
 	end 'of'
 
 	// again is a reading of the same function that has found nothing yet but the uses of its foreign pointers.
 	function again() returns FunctionReading
-		var empty = FunctionReading.of(declared, position: position)
+		var empty = FunctionReading.of(declared, site: site.clone(), source: source.clone())
 		empty.pointers = pointers.clone()
 		return empty
 	end 'again'
@@ -290,16 +342,16 @@ type FunctionReading
 	end 'status'
 
 	// add adds a line. A place of the header that a line names is where the function is declared, or a field of a record.
-	function add(mutates self, kind HeaderFindingKind, text String, parameter FindingName, at cheader.HeaderPosition)
-		var finding = HeaderFinding.make(kind, text: text.clone(), place: HeaderSite.located(at.clone()))
+	function add(mutates self, kind HeaderFindingKind, text String, parameter FindingName, at HeaderSite)
+		var finding = HeaderFinding.make(kind, text: text.clone(), place: at.clone())
 		finding.parameter = parameter.clone()
 		lines.push(ReadingLine.make(finding, isOfRecord: false))
 	end 'add'
 
 	// say adds a difference in its own words.
 	function say(mutates self, text String, parameter FindingName)
-		let own = position.clone()
-		self.add(HeaderFindingKind.difference, text: differenceText(own, text: text), parameter: parameter, at: own)
+		let own = site.clone()
+		self.add(HeaderFindingKind.difference, text: source.differsAt(own, text: text), parameter: parameter, at: own)
 	end 'say'
 
 	// differ adds that the types at a place differ, and why where the types do not say it.
@@ -307,37 +359,37 @@ type FunctionReading
 		self.say(place.line() if reason.isEmpty() else "{place.line()}: {reason}", parameter: place.parameter)
 	end 'differ'
 
-	// undecide adds why the function is not decided, and where in the header stands what is not known.
-	function undecide(mutates self, why String, parameter FindingName, at cheader.HeaderPosition)
-		self.add(HeaderFindingKind.undecided, text: notDecidedText(at, why: why), parameter: parameter, at: at)
+	// undecide adds why the function is not decided, where in the header stands what is not known, and what to write instead.
+	function undecide(mutates self, why String, parameter FindingName, at HeaderSite, fix String = "")
+		self.add(HeaderFindingKind.undecided, text: source.undecidedAt(at, why: why, fix: fix), parameter: parameter, at: at)
 	end 'undecide'
 
 	// undecideHere is undecide where what is not known stands in the function's own declaration.
 	function undecideHere(mutates self, why String, parameter FindingName)
-		let own = position.clone()
+		let own = site.clone()
 		self.undecide(why, parameter: parameter, at: own)
 	end 'undecideHere'
 
 	// depend adds a condition on which the function agrees, and where in the header stands what it is about.
-	function depend(mutates self, condition HeaderCondition, asks String, place ReadingPlace, at cheader.HeaderPosition)
-		self.add(HeaderFindingKind.condition, text: "agrees if {asks} ({at.text()})", parameter: place.parameter, at: at)
+	function depend(mutates self, condition HeaderCondition, asks String, place ReadingPlace, at HeaderSite)
+		self.add(HeaderFindingKind.condition, text: "agrees if {asks}{at.inBrackets()}", parameter: place.parameter, at: at)
 		var line = try lines.pop() otherwise panic("driver: a condition that was just added is gone")
 		line.finding.condition = FindingCondition.required(condition)
 		lines.push(line)
 	end 'depend'
 
 	// ofField makes the line that was added last one about a field of a record, which stands in the header there.
-	function ofField(mutates self, name String, at cheader.HeaderPosition)
+	function ofField(mutates self, name String, at HeaderSite)
 		var line = try lines.pop() otherwise panic("driver: a line about a field that no line is added for")
 		if not name.isEmpty() then line.finding.field = FindingName.named(name.clone())
-		line.finding.place = HeaderSite.located(at.clone())
+		line.finding.place = at.clone()
 		line.isOfRecord = line.finding.kind == HeaderFindingKind.condition
 		lines.push(line)
 	end 'ofField'
 
 	// note adds a line about the record subject, which changes no answer.
-	function note(mutates self, subject PlacedName, text String, at cheader.HeaderPosition)
-		var finding = HeaderFinding.make(HeaderFindingKind.note, text: text.clone(), place: HeaderSite.located(at.clone()))
+	function note(mutates self, subject PlacedName, text String, at HeaderSite)
+		var finding = HeaderFinding.make(HeaderFindingKind.note, text: text.clone(), place: at.clone())
 		finding.subject = CrossingDeclaration.named(subject.clone())
 		lines.push(ReadingLine.make(finding, isOfRecord: true))
 	end 'note'

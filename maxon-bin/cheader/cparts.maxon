@@ -4,6 +4,8 @@ export union CPartForm
 	scalar(cType ast.CType, typeId CTypeId, count Count)
 	// overlap is a union, of which no header says what member is in use.
 	overlap(record CRecordId, size Count)
+	// bits is a run of bit fields, whose paths these are: the bytes from that of the first bit to that of the last.
+	bits(paths StringArray, size Count)
 end 'CPartForm'
 
 // CPartPlace is where the field of a part is declared.
@@ -34,6 +36,7 @@ export type CPart
 		return match form 'form'
 			scalar(cType, _, count) gives target.product(cType.size() as Count, b: count)
 			overlap(_, size) gives size
+			bits(_, size) gives size
 		end 'form'
 	end 'size'
 end 'CPart'
@@ -50,14 +53,44 @@ type PartPath
 	end 'none'
 
 	function to(field CField) returns PartPath
-		if field.name.isEmpty() then return self.clone()
-		return PartPath{name: field.name.clone(), path: field.name.clone() if path.isEmpty() else "{path}.{field.name}", place: CPartPlace.field(field.place)}
+		let at = CPartPlace.field(field.place)
+		if field.name.isEmpty() then return PartPath{name: name.clone(), path: path.clone(), place: at}
+		return PartPath{name: field.name.clone(), path: field.name.clone() if path.isEmpty() else "{path}.{field.name}", place: at}
 	end 'to'
 
 	function element(at Count) returns PartPath
 		return PartPath{name: name.clone(), path: "{path}[{at}]", place: place.clone()}
 	end 'element'
 end 'PartPath'
+
+// BitRun is a run of bit fields that follow each other, as far as it is read.
+type BitRun
+	var paths as StringArray
+	var at as PartPath
+	var offset as Count
+	var last as Count
+
+	static function none() returns BitRun
+		return BitRun{paths: StringArray.create(0), at: PartPath.none(), offset: 0, last: 0}
+	end 'none'
+
+	// add takes the next bit field, whose last bit is in the byte ending. The run is named and placed as its first field.
+	function add(mutates self, field CField, consumes fieldAt PartPath, ending Count)
+		let isFirst = paths.isEmpty()
+		paths.push(fieldAt.path.clone())
+		offset = field.offset if isFirst else min(offset, field.offset)
+		last = ending if isFirst else max(last, ending)
+		if isFirst then at = fieldAt
+	end 'add'
+
+	// end adds the run to parts, whose record starts at base, and starts the next one.
+	function end(mutates self, mutates parts CParts, base Count)
+		if paths.isEmpty() then return
+		let size = table.successor(try last - offset otherwise panic("cheader: a run of bit fields ends before it starts"))
+		parts.push(CPart.make(CPartForm.bits(paths.clone(), size: size), offset: target.sum(base, b: offset), at: at, isArray: false))
+		paths = StringArray.create(0)
+	end 'end'
+end 'BitRun'
 
 // mostParts is how many parts of one value are told apart.
 let mostParts = 65536 as Count
@@ -96,9 +129,16 @@ extension CTypes
 			parts.push(CPart.make(CPartForm.overlap(record, size: held.size), offset: offset, at: at, isArray: false))
 			return
 		end 'overlap'
+		var run = BitRun.none()
 		for field in held.fields 'fields'
+			if let last = try field.lastBitsByte() 'bits'
+				run.add(field, fieldAt: at.to(field), ending: last)
+				continue 'fields'
+			end 'bits'
+			run.end(parts, base: offset)
 			self.addParts(parts, id: field.typeId, offset: target.sum(offset, b: field.offset), at: at.to(field))
 		end 'fields'
+		run.end(parts, base: offset)
 	end 'addRecord'
 
 	function addElements(mutates parts CParts, element CTypeId, count Count, offset Count, at PartPath)
@@ -117,7 +157,10 @@ extension CTypes
 		let size = try self.sizeOf(inner) otherwise panic("cheader: CTypes.sizeOf found nothing")
 		for i in 0 upto inARow 'elements'
 			if parts.count() > mostParts then return
+			let before = parts.count()
 			self.addParts(parts, id: inner, offset: target.sum(offset, b: target.product(i, b: size)), at: at.element(i))
+			// An element without parts is one of as many as the array has, which may be more than a walk ends in.
+			if parts.count() == before then return
 		end 'elements'
 	end 'addElements'
 end 'CTypes'

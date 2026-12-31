@@ -4,7 +4,22 @@
 union CrossingResult
 	returned(value Crossing)
 	voidResult
+
+	function passesRecord() returns bool
+		return match self 'result'
+			returned(value) gives value.passesRecord()
+			voidResult gives false
+		end 'result'
+	end 'passesRecord'
 end 'CrossingResult'
+
+// passRecord is whether one of the parameters or the result passes a record.
+function passRecord(parameters Crossings, result CrossingResult) returns bool
+	for parameter in parameters 'parameters'
+		if parameter.passesRecord() then return true
+	end 'parameters'
+	return result.passesRecord()
+end 'passRecord'
 
 union CrossingDeclaration
 	named(value PlacedName)
@@ -95,6 +110,12 @@ type CrossingValue
 		return CrossingValue{identity: identity, name: name, declared: declared, isRecord: value.isRecord, size: value.size, alignment: value.alignment, parts: parts}
 	end 'make'
 
+	// isOfFields is whether the value is a record, whose parts have names, and no fixed array.
+	function isOfFields() returns bool
+		let first = try parts.get(0) otherwise return isRecord
+		return isRecord and not first.path.isEmpty()
+	end 'isOfFields'
+
 	// isAddress is whether the value is a ForeignPointer.
 	function isAddress() returns bool
 		if isRecord then return false
@@ -163,6 +184,20 @@ type Crossing
 	static function make(consumes name String, consumes text String, consumes form CrossingForm) returns Crossing
 		return Crossing{name: name, text: text, form: form, mayChange: false}
 	end 'make'
+
+	// passesRecord is whether C gets or gives a record by it, itself or through a function that C calls.
+	function passesRecord() returns bool
+		return match form 'form'
+			record(value) gives value.isOfFields()
+			behind(value, _) gives value.isOfFields()
+			elements(element, _) gives element.isOfFields()
+			callback(called) gives called.passesRecord()
+			number or
+			address or
+			text or
+			pointer gives false
+		end 'form'
+	end 'passesRecord'
 end 'Crossing'
 
 typealias Crossings = Array with Crossing
@@ -178,6 +213,10 @@ type CrossingFunction
 	static function make(consumes name String, consumes library String, consumes parameters Crossings, consumes result CrossingResult) returns CrossingFunction
 		return CrossingFunction{name: name, library: library, parameters: parameters, result: result}
 	end 'make'
+
+	function passesRecord() returns bool
+		return passRecord(parameters, result: result)
+	end 'passesRecord'
 end 'CrossingFunction'
 
 // CrossingSource is where the types of the foreign types' functions are read, those of one foreign type after another.

@@ -1,0 +1,93 @@
+// The debug information of a library's file, whatever container holds it: the one door to the readers of it.
+
+let coffDwarfRefusal = "it is DWARF in a COFF file, which Maxon does not read"
+
+// What the names of the sections of DWARF start with, in COFF as in ELF.
+let dwarfSectionPrefix = ".debug_"
+
+typealias FileImages = Array with target.FileSpan
+
+// readDebugTypes are the types of the debug information of a file for a target: an image, an object, an archive of objects, whose
+// functions are those that a link takes from it, or a PDB. A file without debug information has no units.
+export function readDebugTypes(file ByteArray, platform ast.Target) returns DebugTypes throws DebugFault
+	if isTextStub(file) then return DebugTypes.empty()
+	var types = match linkedFormatOf(platform) 'format'
+		elf gives try elfDebugTypes(file)
+		coff gives try coffDebugTypes(file)
+		macho gives try machoDebugTypes(file, arch: platform.arch)
+	end 'format'
+	if types.unitCount() == 0 then return types
+	// A file that is no archive, or one that no link takes, answers for no name, and its functions stay as they are.
+	let archive = try readObjectArchive(file.clone(), platform: platform) otherwise return types
+	types.keepTaken(archive)
+	return types
+end 'readDebugTypes'
+
+// coffDebugTypes are the types of the CodeView of a PDB, of an object, or of the members of an archive, each by its place among
+// them. An image holds none: it names the PDB that does.
+function coffDebugTypes(file ByteArray) returns DebugTypes throws DebugFault
+	let whole = target.wholeFile(file)
+	if startsAt(file, span: whole, at: 0, prefix: msfMagic) or startsAt(file, span: whole, at: 0, prefix: msf2Magic) then return try pdbDebugTypes(file)
+	let images = try coffImagesOf(file) otherwise (fault) 'damaged'
+		throw DebugFault.damaged(fault, section: "the archive")
+	end 'damaged'
+	var reader = CodeViewReader.new()
+	let servers = CvTypeServers.new()
+	var isRead = false
+	for (at, image) in images.enumerated() 'images'
+		// An object without types has no debug information, though MSVC names itself in the symbols of each, and the members of an import
+		// library have symbols of an older CodeView.
+		if (try cvObjectSectionsOf(file, image: image)).types.isEmpty() then continue 'images'
+		try addCodeViewObject(reader, servers: servers, file: file, image: image, member: at as Count)
+		isRead = true
+	end 'images'
+	if isRead then return reader.finished()
+	for image in images 'images'
+		if holdsCoffDwarf(file, image: image) then throw DebugFault.unread(coffDwarfRefusal.clone())
+	end 'images'
+	return DebugTypes.empty()
+end 'coffDebugTypes'
+
+// coffImagesOf are the members of an archive, or the whole of another file.
+function coffImagesOf(file ByteArray) returns FileImages throws target.FieldError
+	let whole = target.wholeFile(file)
+	var images = FileImages.create(0)
+	if not isArchive(file, image: whole) 'image'
+		images.push(whole)
+		return images
+	end 'image'
+	var budget = NameBudget.forObjects(whole.length)
+	for member in try archiveMembersOf(file, image: whole, budget: budget) 'members'
+		images.push(member.span.clone())
+	end 'members'
+	return images
+end 'coffImagesOf'
+
+// holdsCoffDwarf is whether an object or a PE image has a section of DWARF, as GCC writes it for Windows. What cannot be read of its
+// headers shows none.
+function holdsCoffDwarf(file ByteArray, image target.FileSpan) returns bool
+	return try findsCoffDwarf(file, image: image) otherwise false
+end 'holdsCoffDwarf'
+
+function findsCoffDwarf(file ByteArray, image target.FileSpan) returns bool throws target.FieldError
+	match try coffFormOf(file, image: image) 'form'
+		object(header) then return try hasCoffSection(file, image: image, header: header, prefix: dwarfSectionPrefix)
+		shortImport or
+		linkTimeObject or
+		unknownForm then return false
+		notCoff then break
+	end 'form'
+	// The offsets of an image's symbols are the file's own.
+	match try peImageOf(file) 'image'
+		dosProgram then return false
+		windows(pe) then return try sectionsStartWith(file, image: pe, prefix: dwarfSectionPrefix)
+	end 'image'
+end 'findsCoffDwarf'
+
+function sectionsStartWith(file ByteArray, image PeImage, prefix String) returns bool throws target.FieldError
+	for section in image.sections 'sections'
+		let matches = try coffSectionNameStartsWith(file, image: target.wholeFile(file), header: image.header, entry: section.header, prefix: prefix)
+		if matches then return true
+	end 'sections'
+	return false
+end 'sectionsStartWith'

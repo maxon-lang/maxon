@@ -114,6 +114,15 @@ export type CTypedef
 	end 'make'
 end 'CTypedef'
 
+let byteBits = 8 as Count
+
+// CFieldBits are the bits of its record that a field has, counted from the least significant of the record's first byte.
+export union CFieldBits implements Cloneable
+	// whole is a field of bytes.
+	whole
+	bits(first Count, width Count)
+end 'CFieldBits'
+
 // CField is a member of a record. An anonymous struct or union is a field with no name, whose own fields are named as if they
 // were the outer's.
 export type CField
@@ -121,10 +130,25 @@ export type CField
 	export let typeId as CTypeId
 	export let offset as Count
 	export let place as Place
+	// bits are those of a bit field, which debug information alone gives: a header's leaves its record undecided. offset is then the
+	// byte of the first.
+	export let bits as CFieldBits
 
 	static function make(consumes name String, typeId CTypeId, offset Count, place Place) returns CField
-		return CField{name: name, typeId: typeId, offset: offset, place: place}
+		return CField{name: name, typeId: typeId, offset: offset, place: place, bits: CFieldBits.whole}
 	end 'make'
+
+	static function ofBits(consumes name String, typeId CTypeId, first Count, width Count, place Place) returns CField
+		return CField{name: name, typeId: typeId, offset: first / byteBits, place: place, bits: CFieldBits.bits(first, width: width)}
+	end 'ofBits'
+
+	// lastBitsByte is the byte of the last bit of a bit field, which no other field has.
+	function lastBitsByte() returns Count throws Miss
+		return match bits 'bits'
+			whole throws Miss.notFound
+			bits(first, width) gives table.predecessor(target.sum(first, b: width)) / byteBits
+		end 'bits'
+	end 'lastBitsByte'
 end 'CField'
 
 export typealias CFieldList = Array with CField
@@ -162,6 +186,8 @@ export type CRecord
 	// The size, the alignment and the fields are those of a record that is defined and decided.
 	export var size as Count
 	export var alignment as Count
+	// isAlignmentKnown is false of a packed record of debug information, which says no alignment and whose fields give none.
+	export var isAlignmentKnown as bool
 	export var fields as CFieldList
 	export var tail as CRecordTail
 	// undecided is why the record's layout is not known.
@@ -171,7 +197,7 @@ export type CRecord
 	export var byValue as CDecision
 
 	static function named(consumes tag String, isUnion bool, place Place) returns CRecord
-		return CRecord{isUnion: isUnion, tag: tag, alias: "", place: place, isDefined: false, size: 0, alignment: 1, fields: CFieldList.create(0), tail: CRecordTail.sized, undecided: CDecision.decided, byValue: CDecision.decided}
+		return CRecord{isUnion: isUnion, tag: tag, alias: "", place: place, isDefined: false, size: 0, alignment: 1, isAlignmentKnown: true, fields: CFieldList.create(0), tail: CRecordTail.sized, undecided: CDecision.decided, byValue: CDecision.decided}
 	end 'named'
 end 'CRecord'
 
@@ -300,6 +326,8 @@ export enum CUndecidedKind
 	// constant is a number that has no value, or not the same one in each compiler: subject is what it is of, `the length of 'x'`, and
 	// why goes on after it.
 	constant
+	// layouts is a record or an enum that debug information has in more than one layout: subject is the type, and why the places.
+	layouts
 end 'CUndecidedKind'
 
 // CUndecided is why the reader does not decide something, and what stands in the header there.
@@ -313,6 +341,13 @@ export type CUndecided
 		return CUndecided{kind: kind, subject: subject, why: why, place: place}
 	end 'make'
 end 'CUndecided'
+
+// CPlacedTypes are types and where the source that they are read from declares them.
+export interface CPlacedTypes requires service
+	function ctypes() returns borrowed CTypes
+	// placeOf is a miss for what debug information does not place.
+	function placeOf(place Place) returns HeaderPosition throws Miss
+end 'CPlacedTypes'
 
 typealias CTypeNodes = Array with CTypeNode
 

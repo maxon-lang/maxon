@@ -1,0 +1,175 @@
+// Helpers that the tests of this module and of the modules above it share: the lowest module that may name all they
+// need is their one home, as a module's tests may name only what the module may name. Nothing else calls them, so the
+// linker leaves them out of every executable but a compile of tests.
+
+typealias DebugTypesByName = table.StringMap with DebugTypeID
+
+// DebugModel fills the tables as a reader does. A type goes by a name of the test's, and a record's members are written
+// `name type place`, apart by `, `: the place is a byte, or the first bit and the count of them, `8+3`. A name of `_` is none.
+export type DebugModel
+	var debug as DebugTypes
+	var named as DebugTypesByName
+	var file as DebugFileID
+	var line as Count
+
+	export static function of(consumes format DebugFormat) returns DebugModel
+		var debug = DebugTypes.empty()
+		debug.format = format
+		var model = DebugModel{debug: debug, named: DebugTypesByName.new(), file: 0, line: 0}
+		model.enter("shapes.c")
+		for (name, encoding, bytes) in [("char", DebugEncoding.plainChar, 1 as Count), ("signed char", DebugEncoding.signed, 1), ("short", DebugEncoding.signed, 2), ("int", DebugEncoding.signed, 4), ("unsigned int", DebugEncoding.unsigned, 4), ("long int", DebugEncoding.signed, 8), ("long long int", DebugEncoding.signed, 8), ("double", DebugEncoding.floating, 8), ("long double", DebugEncoding.floating, 16), ("_Bool", DebugEncoding.boolean, 1), ("__int128", DebugEncoding.signed, 16)] 'bases'
+			let id = model.debug.nameId(name)
+			model.add(name, form: DebugType.base(encoding, bytes: bytes, name: id))
+		end 'bases'
+		return model
+	end 'of'
+
+	export static function dwarf() returns DebugModel
+		return DebugModel.of(DebugFormat.dwarf(5))
+	end 'dwarf'
+
+	export static function codeview() returns DebugModel
+		return DebugModel.of(DebugFormat.codeview)
+	end 'codeview'
+
+	// enter goes on in another source, which is a unit of its own.
+	export function enter(mutates self, source String)
+		file = debug.fileId(source)
+		let name = debug.nameId(source)
+		_ = debug.addUnit(DebugUnit.make(name, member: 0, sources: [file]))
+	end 'enter'
+
+	function add(mutates self, name String, consumes form DebugType)
+		// A pointer to another type of the name is no pointer to this one.
+		if named.has("{name}*") then try named.remove("{name}*") otherwise ignore
+		named.insert(name.clone(), value: debug.addType(form))
+	end 'add'
+
+	// typeOf is the type that a name stands for, with `*` after it for each pointer to it.
+	function typeOf(mutates self, name String) returns DebugTypeID
+		if let slot = try named.find(name) 'known'
+			return named.valueAt(slot)
+		end 'known'
+		if not name.endsWith("*") then panic("no type is called {name}")
+		let to = self.typeOf(name.sliceBytes(0, endPos: table.predecessor(name.byteLength())))
+		self.add(name, form: DebugType.pointer(to, bytes: 8))
+		return self.typeOf(name)
+	end 'typeOf'
+
+	function nextPlace(mutates self) returns DebugPlace
+		line = table.successor(line)
+		return DebugPlace.line(file, line: line)
+	end 'nextPlace'
+
+	function tagOf(mutates self, name String) returns DebugNameID
+		return debugNoName if name.startsWith("_") else debug.nameId(name.trim())
+	end 'tagOf'
+
+	function fields(mutates self, members String) returns DebugFields
+		var fields = DebugFields.create(0)
+		for member in members.split(", ") 'members'
+			let words = member.split(" ")
+			let last = table.predecessor(words.count())
+			let name = table.itemAt(words, at: 0).clone()
+			let place = table.itemAt(words, at: last).split("+")
+			var numbers = Array.create(0) as Array with Count
+			for word in place 'place'
+				numbers.push(try Count.fromString(word) otherwise panic("{member} has no place"))
+			end 'place'
+			let first = table.itemAt(numbers, at: 0)
+			let at = DebugFieldPlace.byte(first) if numbers.count() == 1 else DebugFieldPlace.bits(first, width: table.itemAt(numbers, at: 1))
+			let typeName = (try words.slice(1, endIndex: last) otherwise panic("{member} is no member")).toArray().joined(separator: " ")
+			let typeId = self.typeOf(typeName)
+			fields.push(DebugField.make(self.tagOf(name), typeId: typeId, at: at, alignment: DebugAlignment.unstated, place: DebugPlace.unplaced))
+		end 'members'
+		return fields
+	end 'fields'
+
+	// record adds a definition with the tag name, which the type goes by, `_` and what follows it for none.
+	export function record(mutates self, name String, bytes Count, members String, isUnion bool = false, stated Count = 0, isPacked bool = false)
+		let fields = self.fields(members)
+		let held = DebugRecord.make(isUnion, name: self.tagOf(name), place: self.nextPlace(), isDefinition: true, isLocal: false, bytes: bytes, alignment: alignmentOf(stated), isPacked: isPacked)
+		let id = debug.addRecord(held, members: fields)
+		self.add(name, form: DebugType.record(id))
+	end 'record'
+
+	// records adds plain definitions of structs, each written `name bytes: members`.
+	export function records(mutates self, written StringArray)
+		for record in written 'each'
+			let parts = record.split(": ")
+			let head = table.itemAt(parts, at: 0)
+			let size = (try head.split(" ").last() otherwise panic("{record} has no size")).clone()
+			let name = try head.cutSuffix(" {size}") otherwise panic("{record} has no name")
+			self.record(name.clone(), bytes: try Count.fromString(size) otherwise panic("{record} has no size"), members: table.itemAt(parts, at: 1))
+		end 'each'
+	end 'records'
+
+	// declared adds a declaration of a struct with the tag, which the type name is.
+	export function declared(mutates self, name String, tag String, isUnion bool = false)
+		let held = DebugRecord.make(isUnion, name: debug.nameId(tag), place: DebugPlace.unplaced, isDefinition: false, isLocal: false, bytes: 0, alignment: DebugAlignment.unstated, isPacked: false)
+		let id = debug.addRecord(held, members: DebugFields.create(0))
+		self.add(name, form: DebugType.record(id))
+	end 'declared'
+
+	// declare adds a declaration of a struct for each tag, which the type goes by.
+	export function declare(mutates self, tags StringArray)
+		for tag in tags 'tags'
+			self.declared(tag, tag: tag)
+		end 'tags'
+	end 'declare'
+
+	export function enumeration(mutates self, name String, isDefinition bool, bytes Count)
+		let held = DebugEnum.make(self.tagOf(name), place: self.nextPlace(), isDefinition: isDefinition, isLocal: false, bytes: bytes, isSigned: false, fitsBothSigns: true)
+		let id = debug.addEnum(held)
+		self.add(name, form: DebugType.enumeration(id))
+	end 'enumeration'
+
+	export function typedef(mutates self, name String, to String, stated Count = 0)
+		let held = DebugTypedef.make(debug.nameId(name), to: self.typeOf(to), alignment: alignmentOf(stated), place: self.nextPlace())
+		let id = debug.addTypedef(held)
+		self.add(name, form: DebugType.typedef(id))
+	end 'typedef'
+
+	export function array(mutates self, name String, of String, consumes extent DebugExtent)
+		let element = self.typeOf(of)
+		self.add(name, form: DebugType.array(element, extent: extent))
+	end 'array'
+
+	// addUsers adds a function for each of the types, `use_` and its name, that takes a pointer to it.
+	export function addUsers(mutates self, types StringArray)
+		for name in types 'types'
+			self.addFunction("use_{name}", takes: "{name}*")
+		end 'types'
+	end 'addUsers'
+
+	// callback adds the type of a function that takes one value of a type and gives an int.
+	export function callback(mutates self, name String, takes String)
+		let signature = self.signature(takes, result: self.typeOf("int"))
+		self.add(name, form: DebugType.function(signature))
+	end 'callback'
+
+	function signature(mutates self, takes String, result DebugTypeID) returns DebugSignatureID
+		var parameters = DebugParameters.create(0)
+		parameters.push(DebugParameter.make(debug.nameId("r"), typeId: self.typeOf(takes)))
+		return debug.addSignature(result, taken: parameters, isVariadic: false)
+	end 'signature'
+
+	// addFunction adds the definition of a function that takes one value of a type and gives an int.
+	export function addFunction(mutates self, name String, takes String)
+		let signature = self.signature(takes, result: self.typeOf("int"))
+		let held = DebugFunction.make(debug.nameId(name), signature: signature, unit: file as DebugUnitID, place: self.nextPlace())
+		debug.addFunction(held)
+	end 'addFunction'
+
+	// indexed are the tables as a reader gives them.
+	export function indexed(consumes self) returns DebugTypes
+		var held = debug
+		held.index()
+		return held
+	end 'indexed'
+end 'DebugModel'
+
+// alignmentOf is that which the source asks for, 0 for none.
+function alignmentOf(stated Count) returns DebugAlignment
+	return DebugAlignment.unstated if stated == 0 else DebugAlignment.stated(stated)
+end 'alignmentOf'

@@ -1,0 +1,355 @@
+// What the debug information of the libraries says of the records that cross to C, which `maxon safeffi check` prints after the
+// answers of the headers. No other command reads debug information: a build rests on the header alone.
+
+enum LayoutStatus
+	agrees
+	differs
+	notDecided
+	notInDebugInformation
+end 'LayoutStatus'
+
+// DebugReading is what became of the debug information of a library's file.
+union DebugReading
+	read(format String)
+	none
+	// notRead is a form that no reader reads, which leaves the records to the header.
+	notRead(reason String)
+	damaged(reason String)
+
+	function name() returns String
+		return match self 'reading'
+			read gives "read"
+			none gives "none"
+			notRead gives "notRead"
+			damaged gives "damaged"
+		end 'reading'
+	end 'name'
+
+	function isRead() returns bool
+		return match self 'reading'
+			read gives true
+			none or
+			notRead or
+			damaged gives false
+		end 'reading'
+	end 'isRead'
+
+	// line is what the report says of the library called name.
+	function line(library String) returns String
+		return match self 'reading'
+			read(format) gives "layouts read from the debug information of {library} ({format})\n"
+			none gives "{library} has no debug information: no layout is compared\n"
+			notRead(reason) gives "{library}'s debug information is not read: {reason}\n"
+			damaged(reason) gives "{library}'s debug information is damaged: {reason}\n"
+		end 'reading'
+	end 'line'
+end 'DebugReading'
+
+// DebugLibrary is a library's file, whose debug information was asked for.
+type DebugLibrary
+	// name is the one that the program declares, or that of the file of a library which a declared one needs.
+	var name as String
+	// file is the path as the report of the libraries has it.
+	var file as String
+	var reading as DebugReading
+
+	static function make(consumes name String, consumes file String, consumes reading DebugReading) returns Self
+		return Self{name: name, file: file, reading: reading}
+	end 'make'
+end 'DebugLibrary'
+
+typealias DebugLibraries = Array with DebugLibrary
+
+// LayoutAnswer is what the debug information of a library, by its place among those asked for, says of a function that passes a record.
+type LayoutAnswer
+	var declared as PlacedName
+	var library as Count
+	var status as LayoutStatus
+	// site is where the function is defined.
+	var site as HeaderSite
+	// findings are the differences and what is not decided, or the one of a function that is not there.
+	var findings as HeaderFindings
+
+	static function make(consumes declared PlacedName, library Count, status LayoutStatus, consumes site HeaderSite) returns Self
+		return Self{declared: declared, library: library, status: status, site: site, findings: HeaderFindings.create(0)}
+	end 'make'
+end 'LayoutAnswer'
+
+typealias LayoutAnswers = Array with LayoutAnswer
+
+// FunctionLayout is whether a function was asked for: one that passes no record is not, nor one in no library whose types were read.
+union FunctionLayout
+	answered(answer LayoutAnswer)
+	unasked
+end 'FunctionLayout'
+
+typealias FunctionLayouts = Array with FunctionLayout
+
+typealias TypeLayouts = Array with FunctionLayouts
+
+// LayoutReport is what the report of `safeffi check` says of the records.
+type LayoutReport
+	var libraries as DebugLibraries
+	// types are the answers for the types of the document, one for each function in the order of LibraryFindings, and beside those for the
+	// types that the entries of a project file cover, which the document has not.
+	var types as TypeLayouts
+	var beside as TypeLayouts
+
+	static function none() returns Self
+		return Self{libraries: DebugLibraries.create(0), types: TypeLayouts.create(0), beside: TypeLayouts.create(0)}
+	end 'none'
+
+	// complete is whether no record is known to differ and no debug information is damaged.
+	function complete() returns bool
+		for library in libraries 'libraries'
+			match library.reading 'reading'
+				damaged then return false
+				read or
+				none or
+				notRead then continue 'libraries'
+			end 'reading'
+		end 'libraries'
+		return not self.answers().containsWhere(function(answer LayoutAnswer) gives answer.status == LayoutStatus.differs)
+	end 'complete'
+
+	function answers() returns LayoutAnswers
+		var all = answersIn(beside)
+		all.append(answersIn(types))
+		return all
+	end 'answers'
+
+	function text() returns String
+		return "{self.libraryLines()}{layoutLinesOf(self.answers())}{self.summaryLine()}"
+	end 'text'
+
+	function libraryLines() returns String
+		var lines = StringArray.create(0)
+		for library in libraries 'libraries'
+			lines.push(library.reading.line(library.name))
+		end 'libraries'
+		return lines.joined(separator: "")
+	end 'libraryLines'
+
+	function summaryLine() returns String
+		let counts = layoutCounts(self.answers())
+		return "" if counts.isEmpty() else "layouts: {counts}\n"
+	end 'summaryLine'
+
+	// addFunction adds to the object of a function what is said of its records, the function placed as by HeaderReport.addFunction.
+	function addFunction(mutates fields JsonFields, mutates doc JsonDoc, typeAt Count, functionAt Count)
+		let held = try types.get(typeAt) otherwise return
+		match table.itemAt(held, at: functionAt) 'layout'
+			unasked then return
+			answered(answer) then addLayoutAnswer(fields, doc: doc, answer: answer)
+		end 'layout'
+	end 'addFunction'
+
+	function addLibraries(mutates fields JsonFields, mutates doc JsonDoc)
+		if libraries.isEmpty() then return
+		var items = JsonNodeIdArray.create(0)
+		for (at, library) in libraries.enumerated() 'libraries'
+			var held = JsonFields.new()
+			held.text(doc, key: "library", value: library.name)
+			held.text(doc, key: "file", value: library.file)
+			held.text(doc, key: "status", value: library.reading.name())
+			match library.reading 'reading'
+				read(format) then held.text(doc, key: "format", value: format)
+				none then break
+				notRead(reason) then held.text(doc, key: "reason", value: reason)
+				damaged(reason) then held.text(doc, key: "reason", value: reason)
+			end 'reading'
+			var answers = LayoutAnswers.create(0)
+			for answer in self.answers() 'answers'
+				if answer.library == at as Count then answers.push(answer.clone())
+			end 'answers'
+			let counts = layoutCounts(answers)
+			if not counts.isEmpty() then held.text(doc, key: "summary", value: counts)
+			items.push(held.object(doc))
+		end 'libraries'
+		fields.array(doc, key: "layouts", items: items)
+	end 'addLibraries'
+end 'LayoutReport'
+
+function answersIn(types TypeLayouts) returns LayoutAnswers
+	var answers = LayoutAnswers.create(0)
+	for functions in types 'types'
+		for layout in functions 'functions'
+			match layout 'layout'
+				answered(answer) then answers.push(answer.clone())
+				unasked then continue 'functions'
+			end 'layout'
+		end 'functions'
+	end 'types'
+	return answers
+end 'answersIn'
+
+function layoutLinesOf(answers LayoutAnswers) returns String
+	var lines = StringArray.create(0)
+	for answer in answers 'answers'
+		for finding in answer.findings 'findings'
+			lines.push(findingLine(finding, function_: answer.declared))
+		end 'findings'
+	end 'answers'
+	return lines.joined(separator: "")
+end 'layoutLinesOf'
+
+// layoutCounts counts the functions by their answers, and is empty where there are none.
+function layoutCounts(answers LayoutAnswers) returns String
+	var counts = StringArray.create(0)
+	for (status, one, many) in [(LayoutStatus.agrees, "agrees", "agree"), (LayoutStatus.differs, "differs", "differ"), (LayoutStatus.notDecided, "not decided", "not decided"), (LayoutStatus.notInDebugInformation, "in no debug information", "in no debug information")] 'statuses'
+		var count = 0 as Count
+		for answer in answers 'answers'
+			if answer.status == status then count = table.successor(count)
+		end 'answers'
+		addCount(counts, count: count, one: one, many: many)
+	end 'statuses'
+	return counts.joined(separator: "; ")
+end 'layoutCounts'
+
+function addLayoutAnswer(mutates fields JsonFields, mutates doc JsonDoc, answer LayoutAnswer)
+	fields.text(doc, key: "layoutStatus", value: answer.status.name)
+	addSite(fields, doc: doc, site: answer.site, fileKey: "layoutFile", lineKey: "layoutLine")
+	addFindings(fields, doc: doc, findings: answer.findings, kind: HeaderFindingKind.difference, key: "layoutDifferences")
+	addFindings(fields, doc: doc, findings: answer.findings, kind: HeaderFindingKind.undecided, key: "layoutUndecided")
+end 'addLayoutAnswer'
+
+// LibraryTypes are the types of a library whose debug information was read, and what its functions tell each other.
+union LibraryTypes
+	held(types cheader.CDebugTypes, run HeaderRun)
+	nothing
+end 'LibraryTypes'
+
+typealias LibraryTypesList = Array with LibraryTypes
+
+// LayoutCheck reads the debug information of libraries, each file once, as the types that are declared for them are added.
+type LayoutCheck
+	var platform as ast.Target
+	var disk as LibraryDisk
+	var report as LayoutReport
+	// opened are the types of each library of the report, by its place.
+	var opened as LibraryTypesList
+	var places as table.StringMap with Count
+
+	static function of(platform ast.Target) returns Self
+		return Self{platform: platform.clone(), disk: LibraryDisk.new(), report: LayoutReport.none(), opened: LibraryTypesList.create(0), places: table.StringMap.new()}
+	end 'of'
+
+	// answersFor are those for the types of program, of which findings say in which file each function is, type by type.
+	function answersFor(mutates self, program ComparedProgram, findings LibraryFindings) returns TypeLayouts
+		for library in findings.reports 'libraries'
+			if library.answer.holds() then _ = self.placeOf(library, run: HeaderRun.of(program))
+		end 'libraries'
+		var types = TypeLayouts.create(0)
+		for (t, compared) in program.types.enumerated() 'types'
+			let found = table.itemAt(findings.types, at: t as Count)
+			var functions = FunctionLayouts.create(0)
+			for (f, here) in compared.functions.enumerated() 'functions'
+				functions.push(self.layoutOf(here, finding: table.itemAt(found.functions, at: f as Count), libraries: found.libraries, findings: findings, run: HeaderRun.of(program)))
+			end 'functions'
+			types.push(functions)
+		end 'types'
+		return types
+	end 'answersFor'
+
+	function layoutOf(mutates self, here ComparedFunction, finding FunctionFinding, libraries project.CountList, findings LibraryFindings, run HeaderRun) returns FunctionLayout
+		if not passRecord(here.parameters, result: here.result) then return FunctionLayout.unasked
+		var place as Count
+		match finding.verdict 'verdict'
+			found(library) then place = self.placeOf(declaredReport(library, libraries: libraries, reports: findings.reports), run: run)
+			foundNeeded(_, file) then place = self.placeOfFile(file, name: ast.lastComponent(file), path: file, run: run)
+			missing or
+			notFound or
+			notChecked then return FunctionLayout.unasked
+		end 'verdict'
+		let name = table.itemAt(report.libraries, at: place).name.clone()
+		return layoutIn(try opened.get(place) otherwise panic("driver: a library that no debug information was asked for"), here: here, declared: finding.declared, library: place, name: name)
+	end 'layoutOf'
+
+	// placeOf is the place of the library of a report that holds a file.
+	function placeOf(mutates self, library LibraryReport, run HeaderRun) returns Count
+		let file = try library.answer.file() otherwise panic("driver: a library that was read has no file")
+		// A static library is read by its whole path, and shown as the program spells it.
+		let path = project.absolutePath(file) if ast.namesStaticLibrary(library.declared) else file.clone()
+		return self.placeOfFile(file, name: library.declared, path: path, run: run)
+	end 'placeOf'
+
+	// placeOfFile is the place of the file at path, which is read where no function asked for it yet.
+	function placeOfFile(mutates self, file String, name String, path String, run HeaderRun) returns Count
+		if let slot = try places.find(path) 'known'
+			return places.valueAt(slot)
+		end 'known'
+		let place = report.libraries.count()
+		places.insert(path.clone(), value: place)
+		var types = LibraryTypes.nothing
+		var reading as DebugReading
+		try 'reading'
+			let read = try self.typesAt(path)
+			reading = readingOf(read.format)
+			if reading.isRead() then types = LibraryTypes.held(cheader.CDebugTypes.of(read, cTarget: cheader.cTargetOf(platform)), run: run.clone())
+		end 'reading' otherwise (fault) 'fault'
+			reading = match fault 'why'
+				damaged gives DebugReading.damaged(fault.describe())
+				unread(reason) gives DebugReading.notRead(reason.clone())
+			end 'why'
+		end 'fault'
+		opened.push(types)
+		report.libraries.push(DebugLibrary.make(name.clone(), file: file.clone(), reading: reading))
+		return place
+	end 'placeOfFile'
+
+	function typesAt(mutates self, path String) returns objects.DebugTypes throws objects.DebugFault
+		return match self.disk.bytes(path) 'bytes'
+			read(bytes) gives try objects.readDebugTypes(bytes, platform: platform)
+			absent throws objects.DebugFault.unread(objects.noFileThere.clone())
+			unread(reason) throws objects.DebugFault.unread(reason.clone())
+		end 'bytes'
+	end 'typesAt'
+end 'LayoutCheck'
+
+// declaredReport is the report of the library that a type declares by a name.
+function declaredReport(name String, libraries project.CountList, reports LibraryReports) returns borrowed LibraryReport
+	for place in libraries 'libraries'
+		if reportAt(reports, place: place).declared == name then return reportAt(reports, place: place)
+	end 'libraries'
+	panic("driver: a function is found in {name}, which its type does not declare")
+end 'declaredReport'
+
+function readingOf(format objects.DebugFormat) returns DebugReading
+	return match format 'format'
+		noUnits gives DebugReading.none
+		dwarf(version) gives DebugReading.read("DWARF {version}")
+		codeview gives DebugReading.read("CodeView")
+	end 'format'
+end 'readingOf'
+
+function layoutIn(mutates opened LibraryTypes, here ComparedFunction, declared PlacedName, library Count, name String) returns FunctionLayout
+	return match opened 'opened'
+		held(mutates types, mutates run) gives FunctionLayout.answered(layoutAnswer(here, declared: declared, library: library, name: name, types: types, run: run))
+		nothing gives FunctionLayout.unasked
+	end 'opened'
+end 'layoutIn'
+
+// layoutAnswer is what the types of a library called name say of a function, which findings place on disk as declared.
+function layoutAnswer(here ComparedFunction, declared PlacedName, library Count, name String, mutates types cheader.CDebugTypes, mutates run HeaderRun) returns LayoutAnswer
+	let there = try types.functionNamed(here.declared.symbol) otherwise 'absent'
+		var absent = LayoutAnswer.make(declared.clone(), library: library, status: LayoutStatus.notInDebugInformation, site: HeaderSite.unplaced)
+		absent.findings.push(HeaderFinding.make(HeaderFindingKind.absent, text: "is in no debug information of {name}", place: HeaderSite.unplaced))
+		return absent
+	end 'absent'
+	let reading = compareLayouts(here, run: run, d: types, there: there, library: name)
+	run.learn(reading)
+	let status = match reading.status() 'status'
+		agrees gives LayoutStatus.agrees
+		differs gives LayoutStatus.differs
+		notDecided gives LayoutStatus.notDecided
+		inNoHeader gives panic("driver: a function that is found is in no debug information")
+	end 'status'
+	var answer = LayoutAnswer.make(declared.clone(), library: library, status: status, site: reading.site.clone())
+	// The conditions and the notes of a reading are for its header to say.
+	for kind in [HeaderFindingKind.difference, HeaderFindingKind.undecided] 'kinds'
+		for line in reading.lines 'lines'
+			if line.finding.kind == kind then answer.findings.push(line.finding.clone())
+		end 'lines'
+	end 'kinds'
+	return answer
+end 'layoutAnswer'

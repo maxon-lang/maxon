@@ -1,0 +1,43 @@
+// A project over a library of tests/support/objects/debug whose debug information is not what its header says, for the cases of the
+// commands that read it and of those that read none.
+
+let ShapesTarget = "x64-linux"
+
+let ShapesDir = "debug/elf-x64"
+
+let ShapesFixture = "gcc-dw4.so"
+
+let ShapesHeaderName = "c/shapes.h"
+
+public let ShapesDeclarationsName = "src/shapes/Shapes.maxon"
+
+// A header that has `d` as an int, as the declarations have it, where the library was built with a long long.
+let OldShapesHeader = "struct padded \{ signed char a; int b; signed char c; int d; \};\nint use_padded(struct padded *r);\n"
+
+let OldShapes = "type padded\n\tvar a as CInt8\n\tvar b as CInt\n\tvar c as CInt8\n\tvar d as CInt\n\n\tstatic function create() returns Self\n\t\treturn Self\{a: 0, b: 0, c: 0, d: 0\}\n\tend 'create'\nend 'padded'\n\nforeign type Shapes has library \"gcc-dw4.so\"\n\tforeign function use_padded(mutates r padded) returns CInt\nend 'Shapes'\n"
+
+let ShapesCaller = "export function used() returns CInt\n\tvar lib = try Shapes.open() otherwise panic(\"the library does not open\")\n\tvar row = padded.create()\n\tlet made = try lib.use_padded(row) otherwise panic(\"use_padded failed\")\n\tlib.close()\n\treturn made\nend 'used'\n"
+
+// shapesBuild is the project, whose declarations are those of its header.
+public function shapesBuild(name String) returns ForeignBuild
+	let entry = "ForeignLibrary.create(\"Shapes\", header: \"{ShapesHeaderName}\", library: \"{ShapesFixture}\", output: \"{ShapesDeclarationsName}\", target: \"{ShapesTarget}\")"
+	let files = [harness.TreeFile.make(harness.StagedProjectFileName, content: foreignProject(entry)), harness.TreeFile.make(ShapesHeaderName, content: OldShapesHeader), harness.TreeFile.make(ShapesDeclarationsName, content: OldShapes), harness.TreeFile.make("src/shapes/used.maxon", content: ShapesCaller), harness.TreeFile.make(ForeignMainName, content: "function main() returns ExitCode\n\tprint(\"\{shapes.used()\}\\n\")\n\treturn 0\nend 'main'\n")]
+	return ForeignBuild.madeIn(name, files: files, library: ShapesFixture, holds: checkedLibraryBytes("{ShapesDir}/{ShapesFixture}"))
+end 'shapesBuild'
+
+// withLongFirstUnit is an ELF file whose first unit of DWARF 4 says that it is longer than its section. What follows the length is
+// the version, the offset of the first abbreviations and the size of an address.
+public function withLongFirstUnit(consumes file ByteArray) returns ByteArray
+	let after = [4, 0, 0, 0, 0, 0, 8] as ByteArray
+	var bytes = file
+	let last = try bytes.count() - after.count() otherwise panic("the library is shorter than the header of a unit")
+	for at in UnitLengthBytes upto last 'places'
+		let held = (try bytes.slice(at, endIndex: at + after.count()) otherwise panic("a byte past the library")).toArray()
+		if held != after then continue 'places'
+		try bytes.set(at - 2, value: 0xFF) otherwise panic("the gate could not run — the length of a unit past the library")
+		return bytes
+	end 'places'
+	panic("the library holds no unit of DWARF 4")
+end 'withLongFirstUnit'
+
+let UnitLengthBytes = 4 as Count

@@ -350,17 +350,19 @@ function headerSummary(answers HeaderAnswers) returns String
 		if conditional > 0 then agreed = "{agreed}, {conditional} of them on a condition"
 		counts.push(agreed)
 	end 'agreeing'
-	let differing = answers.count(HeaderStatus.differs)
-	if differing > 0 then counts.push("{differing} {"differs" if differing == 1 else "differ"}")
-	let undecided = answers.count(HeaderStatus.notDecided)
-	if undecided > 0 then counts.push("{undecided} not decided")
-	let absent = answers.count(HeaderStatus.inNoHeader)
-	if absent > 0 then counts.push("{absent} in no given header")
+	addCount(counts, count: answers.count(HeaderStatus.differs), one: "differs", many: "differ")
+	addCount(counts, count: answers.count(HeaderStatus.notDecided), one: "not decided", many: "not decided")
+	addCount(counts, count: answers.count(HeaderStatus.inNoHeader), one: "in no given header", many: "in no given header")
 	if counts.isEmpty() then counts.push("no function is compared with the headers")
 	addConstantCounts(counts, answers: answers, kind: ConstantKind.constant, one: "constant", many: "constants")
 	addConstantCounts(counts, answers: answers, kind: ConstantKind.enumType, one: "enum type", many: "enum types")
 	return counts.joined(separator: "; ")
 end 'headerSummary'
+
+// addCount adds how many there are of something, unless there are none.
+function addCount(mutates counts StringArray, count Count, one String, many String)
+	if count > 0 then counts.push(counted(count, one: one, many: many))
+end 'addCount'
 
 function addConstantCounts(mutates counts StringArray, answers HeaderAnswers, kind ConstantKind, one String, many String)
 	let agreeing = answers.countOf(kind, status: HeaderStatus.agrees)
@@ -380,16 +382,9 @@ end 'addConstantCounts'
 // addHeaderAnswer adds what the headers say of one function to its object.
 function addHeaderAnswer(mutates fields JsonFields, mutates doc JsonDoc, answer HeaderAnswer)
 	fields.text(doc, key: "headerStatus", value: answer.status.name)
-	match answer.header 'header'
-		located(at) then addHeaderPlace(fields, doc: doc, at: at, lineKey: "headerLine")
-		unplaced then break
-	end 'header'
+	addSite(fields, doc: doc, site: answer.header, fileKey: headerKey, lineKey: "headerLine")
 	for (kind, key) in [(HeaderFindingKind.difference, "differences"), (HeaderFindingKind.undecided, "undecided"), (HeaderFindingKind.condition, "conditions"), (HeaderFindingKind.note, "notes"), (HeaderFindingKind.absent, "absent")] 'kinds'
-		var items = JsonNodeIdArray.create(0)
-		for finding in answer.findings 'findings'
-			if finding.kind == kind then items.push(findingJson(finding, doc: doc))
-		end 'findings'
-		if not items.isEmpty() then fields.array(doc, key: key, items: items)
+		addFindings(fields, doc: doc, findings: answer.findings, kind: kind, key: key)
 	end 'kinds'
 	var parameters = JsonNodeIdArray.create(0)
 	for names in answer.names 'names'
@@ -401,10 +396,29 @@ function addHeaderAnswer(mutates fields JsonFields, mutates doc JsonDoc, answer 
 	if not parameters.isEmpty() then fields.array(doc, key: "parameters", items: parameters)
 end 'addHeaderAnswer'
 
-function addHeaderPlace(mutates fields JsonFields, mutates doc JsonDoc, at cheader.HeaderPosition, lineKey String)
-	fields.text(doc, key: "header", value: at.file)
+// addFindings adds the findings of one kind under a key, unless there are none.
+function addFindings(mutates fields JsonFields, mutates doc JsonDoc, findings HeaderFindings, kind HeaderFindingKind, key String)
+	var items = JsonNodeIdArray.create(0)
+	for finding in findings 'findings'
+		if finding.kind == kind then items.push(findingJson(finding, doc: doc))
+	end 'findings'
+	if not items.isEmpty() then fields.array(doc, key: key, items: items)
+end 'addFindings'
+
+let headerKey = "header"
+
+// addSite adds the file and the line of a place, unless it is not known.
+function addSite(mutates fields JsonFields, mutates doc JsonDoc, site HeaderSite, fileKey String, lineKey String)
+	match site 'site'
+		located(at) then addFileAndLine(fields, doc: doc, at: at, fileKey: fileKey, lineKey: lineKey)
+		unplaced then break
+	end 'site'
+end 'addSite'
+
+function addFileAndLine(mutates fields JsonFields, mutates doc JsonDoc, at cheader.HeaderPosition, fileKey String, lineKey String)
+	fields.text(doc, key: fileKey, value: at.file)
 	fields.number(doc, key: lineKey, value: at.line)
-end 'addHeaderPlace'
+end 'addFileAndLine'
 
 function findingJson(finding HeaderFinding, mutates doc JsonDoc) returns JsonNodeId
 	var fields = JsonFields.new()
@@ -425,10 +439,7 @@ function findingJson(finding HeaderFinding, mutates doc JsonDoc) returns JsonNod
 		unnamed then break
 	end 'field'
 	fields.text(doc, key: "text", value: finding.text)
-	match finding.place 'place'
-		located(at) then addHeaderPlace(fields, doc: doc, at: at, lineKey: "line")
-		unplaced then break
-	end 'place'
+	addSite(fields, doc: doc, site: finding.place, fileKey: headerKey, lineKey: "line")
 	match finding.saidUnder 'said'
 		named(first) then fields.node("saidUnder", value: placedNameJson(first, doc: doc))
 		unnamed then break

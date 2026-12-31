@@ -1,0 +1,789 @@
+// The types that a library's debug information gives, as CTypes: those of the functions that are asked for alone, since the tables hold
+// the types of every unit. A record that only a pointer of another record leads to is named and not defined.
+
+// CDebugFunction is the definition of a function in a library.
+export type CDebugFunction
+	export let signature as CSignatureId
+	export let place as Place
+
+	static function make(signature CSignatureId, place Place) returns CDebugFunction
+		return CDebugFunction{signature: signature, place: place}
+	end 'make'
+end 'CDebugFunction'
+
+// unknownPlace is that of what the debug information does not place.
+let unknownPlace = startPlace
+
+// RecordFill is how far the fields of a record are converted.
+union RecordFill
+	waiting(definition objects.DebugRecordID)
+	filling
+	filled
+end 'RecordFill'
+
+typealias RecordFills = Array with RecordFill
+
+typealias HeaderPositions = Array with HeaderPosition
+
+typealias CTypeIds = Array with CTypeId
+
+typealias DebugPlaceOf = function(Count) returns objects.DebugPlace
+
+// UnlaidOut is why the layout of a record is not known.
+union UnlaidOut implements Error
+	fault(fault CFault)
+	// known is a reason that a member has, and that says enough of the record too.
+	known(why CUndecidedId)
+end 'UnlaidOut'
+
+// DebugMember is a member of a record with its bits, from the first up to past.
+type DebugMember
+	var member as CMember
+	var first as Count
+	var past as Count
+	var isOfBits as bool
+
+	// make holds a place that no record reaches to the greatest one, so that it is past every record.
+	static function make(member CMember, first Count, width Count, isOfBits bool) returns DebugMember
+		let start = min(first, mostSize)
+		return DebugMember{member: member.clone(), first: start, past: target.sum(start, b: min(width, mostSize)), isOfBits: isOfBits}
+	end 'make'
+
+	// field is the member in a record that starts at the byte base of the one that it is read in.
+	function field(base Count) returns CField
+		let offset = try first - target.product(base, b: byteBits) otherwise panic("cheader: a member before its record")
+		if isOfBits then return CField.ofBits(member.name.clone(), typeId: member.typeId, first: offset, width: try past - first otherwise panic("cheader: bits that end before they start"), place: member.place)
+		return CField.make(member.name.clone(), typeId: member.typeId, offset: offset / byteBits, place: member.place)
+	end 'field'
+end 'DebugMember'
+
+typealias DebugMembers = Array with DebugMember
+
+// DebugAlignments gathers the alignment that the members of a record give it, which is its own where each stands at a multiple of its
+// own.
+type DebugAlignments
+	var most as Count
+	var isNatural as bool
+
+	static function none() returns DebugAlignments
+		return DebugAlignments{most: 1, isNatural: true}
+	end 'none'
+end 'DebugAlignments'
+
+export type CDebugTypes implements CPlacedTypes
+	var debug as objects.DebugTypes
+	var types as CTypes
+	var positions as HeaderPositions
+	// fills are those of the records of types, by their numbers.
+	var fills as RecordFills
+	// unit is the one that defines the function that was asked for last, and typeIds holds the types that were converted for it alone.
+	var unit as objects.DebugUnitID
+	var typeIds as table.IntMap with CTypeId
+	var recordIds as table.IntMap with CRecordId
+	// layouts gives each record the number of its layout, and layoutKeys the number of each layout.
+	var layouts as table.IntMap with Count
+	var layoutKeys as table.StringMap with Count
+
+	export static function of(consumes debug objects.DebugTypes, cTarget CTarget) returns CDebugTypes
+		return CDebugTypes{debug: debug, types: CTypes.new(cTarget), positions: HeaderPositions.create(0), fills: RecordFills.create(0), unit: 0, typeIds: table.IntMap.new(), recordIds: table.IntMap.new(), layouts: table.IntMap.new(), layoutKeys: table.StringMap.new()}
+	end 'of'
+
+	export function ctypes() returns borrowed CTypes
+		return types
+	end 'ctypes'
+
+	export function placeOf(place Place) returns HeaderPosition throws Miss
+		if place == unknownPlace then throw Miss.notFound
+		return table.itemAt(positions, at: table.predecessor(table.predecessor(place as Count))).clone()
+	end 'placeOf'
+
+	// functionNamed is the definition of the function that a program finds by the name, with the types of what it passes.
+	export function functionNamed(mutates self, name String) returns CDebugFunction throws Miss
+		let listed = debug.functionsNamed(name)
+		let first = debug.functionAt(try listed.get(0) as objects.DebugFunctionID otherwise throw Miss.notFound).clone()
+		self.enter(first.unit)
+		let signature = self.signatureId(first.signature)
+		let place = self.placed(first.place, fallback: unknownPlace)
+		let key = self.signatureKey(first.signature)
+		let places = self.placesOf(listed, placeOf: function(at Count) gives debug.functionAt(at as objects.DebugFunctionID).place.clone())
+		var isOne = true
+		for at in listed 'definitions'
+			isOne = isOne and self.signatureKey(debug.functionAt(at as objects.DebugFunctionID).signature) == key
+		end 'definitions'
+		if not isOne 'several'
+			var held = types.signatureAt(signature).clone()
+			held.undecided = CDecision.undecided(self.note(CUndecidedKind.declaration, subject: "'{name}'", why: "is defined {listed.count()} times{inBrackets(places)}, and what it passes is not the same in each", place: unknownPlace))
+			table.setItemAt(types.signatures, at: signature as Count, value: held)
+		end 'several'
+		self.fillReached(signature)
+		return CDebugFunction.make(signature, place: place)
+	end 'functionNamed'
+
+	// enter goes on to the types of a unit. In CodeView a record holds another by its name, which each unit may complete in a way of its
+	// own (ofUnit), so what was made of the records holds for one unit too.
+	function enter(mutates self, entered objects.DebugUnitID)
+		if entered == unit then return
+		unit = entered
+		typeIds = table.IntMap.new()
+		if self.isCodeview() then recordIds = table.IntMap.new()
+	end 'enter'
+
+	function isCodeview() returns bool
+		return match debug.format 'format'
+			codeview gives true
+			noUnits or
+			dwarf gives false
+		end 'format'
+	end 'isCodeview'
+
+	function addPlace(mutates places StringArray, place objects.DebugPlace)
+		match place 'place'
+			unplaced then return
+			line(file, line) then places.push("{debug.fileText(file)}:{line}")
+		end 'place'
+	end 'addPlace'
+
+	function placed(mutates self, place objects.DebugPlace, fallback Place) returns Place
+		return match place 'place'
+			unplaced gives fallback
+			line(file, line) gives self.positioned(HeaderPosition.make(debug.fileText(file), line: line, column: 1))
+		end 'place'
+	end 'placed'
+
+	function positioned(mutates self, consumes position HeaderPosition) returns Place
+		positions.push(position)
+		return try table.successor(positions.count()) as Place otherwise panic("cheader: more places of debug information than types")
+	end 'positioned'
+
+	function note(mutates self, kind CUndecidedKind, subject String, consumes why String, place Place) returns CUndecidedId
+		types.undecideds.push(CUndecided.make(kind, subject: table.shownText(subject, most: mostReasonBytes), why: why, place: place))
+		return try table.predecessor(types.undecideds.count()) as CUndecidedId otherwise panic("cheader: more reasons than types")
+	end 'note'
+
+	function newType(mutates self, consumes form CTypeForm, qualifiers CQualifiers = CQualifiers.none()) returns CTypeId
+		types.nodes.push(CTypeNode.make(form, qualifiers: qualifiers))
+		return try table.predecessor(types.nodes.count()) as CTypeId otherwise panic("cheader: more types of debug information than are told apart")
+	end 'newType'
+
+	// unknownType is a type that Maxon has none for, by what it is.
+	function unknownType(mutates self, subject String) returns CTypeForm
+		return CTypeForm.undecided(self.note(CUndecidedKind.noMaxonType, subject: subject, why: "", place: unknownPlace))
+	end 'unknownType'
+
+	function newRecord(mutates self, consumes record CRecord, consumes fill RecordFill) returns CRecordId
+		types.records.push(record)
+		fills.push(fill)
+		return try table.predecessor(types.records.count()) as CRecordId otherwise panic("cheader: more records of debug information than are told apart")
+	end 'newRecord'
+end 'CDebugTypes'
+
+// inBrackets is each of the places once, after a space, or nothing where there is none.
+function inBrackets(places StringArray) returns String
+	var once = StringArray.create(0)
+	for place in places 'places'
+		if not once.contains(place) then once.push(place.clone())
+	end 'places'
+	return "" if once.isEmpty() else " ({once.joined(separator: ", ")})"
+end 'inBrackets'
+
+// The types as they are written.
+extension CDebugTypes
+	function typeId(mutates self, id objects.DebugTypeID) returns CTypeId
+		if let known = try typeIds.copied(id as Count) 'known'
+			return known
+		end 'known'
+		let form = debug.typeAt(id).clone()
+		let made = match form 'form'
+			void gives self.newType(CTypeForm.void)
+			base(encoding, bytes, name) gives self.newType(self.numberForm(encoding, bytes: bytes, name: debug.nameText(name)))
+			pointer(to, bytes) gives self.newType(self.pointerForm(to, bytes: bytes))
+			array(element, extent) gives self.newType(self.arrayForm(element, extent: extent))
+			record(record) gives self.newType(CTypeForm.record(self.recordId(record, alias: objects.debugNoName)))
+			enumeration(enumeration) gives self.newType(self.enumForm(enumeration, alias: objects.debugNoName))
+			typedef(typedef) gives self.newType(CTypeForm.typedef(self.typedefId(typedef)))
+			qualified(qualifier, to) gives self.qualifiedType(qualifier, to: to)
+			function(signature) gives self.newType(CTypeForm.function(self.signatureId(signature)))
+			other(what) gives self.newType(self.unknownType(what))
+		end 'form'
+		typeIds.insert(id as Count, value: made)
+		return made
+	end 'typeId'
+
+	function numberForm(mutates self, encoding objects.DebugEncoding, bytes Count, name String) returns CTypeForm
+		let shown = "a number of {bytes} bytes" if name.isEmpty() else name.clone()
+		return match encoding 'encoding'
+			boolean gives CTypeForm.integer(CInteger.boolean) if bytes == 1 else self.unknownType(shown)
+			plainChar gives CTypeForm.integer(CInteger.plainChar) if bytes == 1 else self.unknownType(shown)
+			signed gives try CTypeForm.integer(self.integerOf(bytes, isSigned: true, name: name)) otherwise self.unknownType(shown)
+			unsigned gives try CTypeForm.integer(self.integerOf(bytes, isSigned: false, name: name)) otherwise self.unknownType(shown)
+			floating gives match bytes 'bytes'
+				4 gives CTypeForm.float32
+				8 gives CTypeForm.float64
+				default gives self.unknownType(shown)
+			end 'bytes'
+			other gives self.unknownType(shown)
+		end 'encoding'
+	end 'numberForm'
+
+	// integerOf is the integer type of a width and a sign. The name, `long unsigned int`, tells apart two that are as wide.
+	function integerOf(bytes Count, isSigned bool, name String) returns CInteger throws Miss
+		let isLong = types.cTarget.longBits() == target.product(bytes, b: byteBits)
+		return match bytes 'bytes'
+			1 gives CInteger.signedChar if isSigned else CInteger.unsignedChar
+			2 gives CInteger.signedShort if isSigned else CInteger.unsignedShort
+			4 gives longInteger(isSigned) if isLong and name.contains("long") else (CInteger.signedInt if isSigned else CInteger.unsignedInt)
+			8 gives longInteger(isSigned) if isLong and not name.contains("long long") else (CInteger.signedLongLong if isSigned else CInteger.unsignedLongLong)
+			default throws Miss.notFound
+		end 'bytes'
+	end 'integerOf'
+
+	function pointerForm(mutates self, to objects.DebugTypeID, bytes Count) returns CTypeForm
+		if bytes != ast.CType.pointer.size() as Count then return self.unknownType("a pointer of {bytes} bytes")
+		return CTypeForm.pointer(self.typeId(to))
+	end 'pointerForm'
+
+	function arrayForm(mutates self, element objects.DebugTypeID, extent objects.DebugExtent) returns CTypeForm
+		let length = match extent 'extent'
+			elements(count) gives CArrayLength.exactly(count)
+			unstated gives CArrayLength.unwritten
+			bytes(size) gives try CArrayLength.exactly(self.elementsIn(size, element: element)) otherwise CArrayLength.undecided(self.note(CUndecidedKind.constant, subject: "the length of an array of {size} bytes", why: "is no number of its elements", place: unknownPlace))
+		end 'extent'
+		return CTypeForm.array(self.typeId(element), length: length)
+	end 'arrayForm'
+
+	function elementsIn(size Count, element objects.DebugTypeID) returns Count throws Miss
+		if size == 0 then return 0
+		let bytes = try self.bytesOf(element)
+		if bytes == 0 or size mod bytes != 0 then throw Miss.notFound
+		return size / bytes
+	end 'elementsIn'
+
+	// bytesOf is the size of a type, whatever of its layout is known.
+	function bytesOf(id objects.DebugTypeID) returns Count throws Miss
+		return match debug.typeAt(id) 'form'
+			base(_, bytes, _) gives bytes
+			pointer(_, bytes) gives bytes
+			array(element, extent) gives match extent 'extent'
+				elements(count) gives try productIn(self.bytesOf(element), b: count)
+				unstated throws Miss.notFound
+				bytes(size) gives size
+			end 'extent'
+			record(record) gives debug.recordAt(try self.definitionsOf(record).get(0) as objects.DebugRecordID otherwise throw Miss.notFound).bytes
+			enumeration(enumeration) gives debug.enumAt(enumeration).bytes
+			typedef(typedef) gives try self.bytesOf(debug.typedefAt(typedef).to)
+			qualified(_, to) gives try self.bytesOf(to)
+			void or
+			function or
+			other throws Miss.notFound
+		end 'form'
+	end 'bytesOf'
+
+	function qualifiedType(mutates self, qualifier objects.DebugQualifier, to objects.DebugTypeID) returns CTypeId
+		let behind = self.typeId(to)
+		var qualifiers = types.node(behind).qualifiers.clone()
+		// An _Atomic record may have another size and another alignment than the record.
+		var isAtomic = false
+		match qualifier 'qualifier'
+			constant then qualifiers.isConst = true
+			volatile then qualifiers.isVolatile = true
+			restrict then qualifiers.isRestrict = true
+			atomic then isAtomic = true
+		end 'qualifier'
+		if isAtomic and types.isRecord(behind) then return self.newType(self.unknownType("_Atomic {types.textOf(behind)}"))
+		return self.newType(types.node(behind).form.clone(), qualifiers: qualifiers)
+	end 'qualifiedType'
+
+	function typedefId(mutates self, id objects.DebugTypedefID) returns CTypedefId
+		let held = debug.typedefAt(id).clone()
+		let made = CTypedef.make(debug.nameText(held.name), typeId: self.namedType(held.to, alias: held.name), place: self.placed(held.place, fallback: unknownPlace), alignment: askedAlignment(held.alignment))
+		types.typedefs.push(made)
+		return try table.predecessor(types.typedefs.count()) as CTypedefId otherwise panic("cheader: more typedefs of debug information than are told apart")
+	end 'typedefId'
+
+	// namedType is the type that a typedef names, which a record or an enum with no tag goes by.
+	function namedType(mutates self, id objects.DebugTypeID, alias objects.DebugNameID) returns CTypeId
+		let form = debug.typeAt(id).clone()
+		return match form 'form'
+			record(record) gives self.newType(CTypeForm.record(self.recordId(record, alias: alias)))
+			enumeration(enumeration) gives self.newType(self.enumForm(enumeration, alias: alias))
+			void or
+			base or
+			pointer or
+			array or
+			typedef or
+			qualified or
+			function or
+			other gives self.typeId(id)
+		end 'form'
+	end 'namedType'
+
+	function signatureId(mutates self, id objects.DebugSignatureID) returns CSignatureId
+		let held = debug.signatureAt(id).clone()
+		let result = self.typeId(held.result)
+		var parameters = CParameters.create(0)
+		for at in 0 upto held.parameterCount 'parameters'
+			let parameter = debug.parameterAt(target.sum(held.firstParameter, b: at)).clone()
+			let typeId = self.typeId(parameter.typeId)
+			parameters.push(CParameter.make(debug.nameText(parameter.name), typeId: typeId, written: typeId, writtenCount: CWrittenCount.unstated, place: unknownPlace, annotations: CAnnotations.create(0)))
+		end 'parameters'
+		types.signatures.push(CSignature.make(result, parameters: parameters, isVariadic: held.isVariadic, hasPrototype: true))
+		return try table.predecessor(types.signatures.count()) as CSignatureId otherwise panic("cheader: more function types of debug information than are told apart")
+	end 'signatureId'
+end 'CDebugTypes'
+
+function longInteger(isSigned bool) returns CInteger
+	return CInteger.signedLong if isSigned else CInteger.unsignedLong
+end 'longInteger'
+
+// Which record or enum a name is.
+extension CDebugTypes
+	function recordId(mutates self, id objects.DebugRecordID, alias objects.DebugNameID) returns CRecordId
+		let held = debug.recordAt(id).clone()
+		let name = alias if held.name == objects.debugNoName else held.name
+		var definition = id
+		if not held.isDefinition 'declaration'
+			let listed = self.definitionsOf(id)
+			let first = try listed.get(0) otherwise return self.newRecord(self.namedRecord(held, alias: alias), fill: RecordFill.filled)
+			if self.layoutsOf(listed) > 1 then return self.severalRecord(held, listed: listed)
+			definition = first as objects.DebugRecordID
+		end 'declaration' else if not held.isLocal and name != objects.debugNoName 'alike'
+			definition = self.firstAlike(id, name: name)
+		end 'alike'
+		if let known = try recordIds.copied(definition as Count) 'known'
+			return known
+		end 'known'
+		let made = self.newRecord(self.namedRecord(debug.recordAt(definition).clone(), alias: name), fill: RecordFill.waiting(definition))
+		recordIds.insert(definition as Count, value: made)
+		return made
+	end 'recordId'
+
+	function namedRecord(mutates self, held objects.DebugRecord, alias objects.DebugNameID) returns CRecord
+		var record = CRecord.named(debug.nameText(held.name), isUnion: held.isUnion, place: self.placed(held.place, fallback: unknownPlace))
+		if held.name == objects.debugNoName then record.alias = debug.nameText(alias)
+		return record
+	end 'namedRecord'
+
+	// severalRecord is a declaration of a record that the library has more than one layout of.
+	function severalRecord(mutates self, held objects.DebugRecord, listed Tallies) returns CRecordId
+		var record = self.namedRecord(held, alias: objects.debugNoName)
+		record.isDefined = true
+		let subject = taggedText("union" if held.isUnion else "struct", tag: record.tag, alias: "")
+		let places = self.placesOf(listed, placeOf: function(at Count) gives debug.recordAt(at as objects.DebugRecordID).place.clone())
+		record.undecided = self.severalLayouts(subject, count: self.layoutsOf(listed), places: places)
+		return self.newRecord(record, fill: RecordFill.filled)
+	end 'severalRecord'
+
+	function placesOf(listed Tallies, placeOf DebugPlaceOf) returns StringArray
+		var places = StringArray.create(0)
+		for at in listed 'definitions'
+			self.addPlace(places, place: placeOf(at))
+		end 'definitions'
+		return places
+	end 'placesOf'
+
+	function severalLayouts(mutates self, subject String, count Count, places StringArray) returns CDecision
+		return CDecision.undecided(self.note(CUndecidedKind.layouts, subject: subject, why: "{count} layouts of {subject}{inBrackets(places)}", place: unknownPlace))
+	end 'severalLayouts'
+
+	// firstAlike is the first definition that is the same record: units that include one header each define it. Functions of all of
+	// them then pass one record.
+	function firstAlike(mutates self, id objects.DebugRecordID, name objects.DebugNameID) returns objects.DebugRecordID
+		let layout = self.layoutOf(id)
+		let place = debug.recordAt(id).place.clone()
+		for at in debug.recordsNamed(name) 'definitions'
+			let other = at as objects.DebugRecordID
+			if isSamePlace(debug.recordAt(other).place, b: place) and self.layoutOf(other) == layout then return other
+		end 'definitions'
+		return id
+	end 'firstAlike'
+
+	// definitionsOf are the records that a declaration may be of, or a definition itself.
+	function definitionsOf(id objects.DebugRecordID) returns Tallies
+		let held = debug.recordAt(id)
+		if held.isDefinition then return [id as Count]
+		var listed = Tallies.create(0)
+		if held.name == objects.debugNoName or held.isLocal then return listed
+		for at in debug.recordsNamed(held.name) 'definitions'
+			if debug.recordAt(at as objects.DebugRecordID).isUnion == held.isUnion then listed.push(at)
+		end 'definitions'
+		return self.ofUnit(listed, placeOf: function(at Count) gives debug.recordAt(at as objects.DebugRecordID).place.clone())
+	end 'definitionsOf'
+
+	// ofUnit are those of the definitions that a file of the unit holds. A PDB says of no type which of two with one tag it is, but
+	// where each stands; DWARF has a definition in the unit wherever the unit has one.
+	function ofUnit(listed Tallies, placeOf DebugPlaceOf) returns Tallies
+		if not self.isCodeview() or listed.count() < 2 then return listed.clone()
+		var held = Tallies.create(0)
+		let sources = debug.unitAt(unit).sources.clone()
+		for at in listed 'definitions'
+			let isHeld = match placeOf(at) 'place'
+				unplaced gives false
+				line(file, _) gives sources.contains(file)
+			end 'place'
+			if isHeld then held.push(at)
+		end 'definitions'
+		return listed.clone() if held.isEmpty() else held
+	end 'ofUnit'
+
+	function layoutsOf(mutates self, listed Tallies) returns Count
+		var numbers = Tallies.create(0)
+		for at in listed 'definitions'
+			let number = self.layoutOf(at as objects.DebugRecordID)
+			if not numbers.contains(number) then numbers.push(number)
+		end 'definitions'
+		return numbers.count()
+	end 'layoutsOf'
+
+	function enumForm(mutates self, id objects.DebugEnumID, alias objects.DebugNameID) returns CTypeForm
+		var held = debug.enumAt(id).clone()
+		var made = CEnum.named(debug.nameText(held.name), place: self.placed(held.place, fallback: unknownPlace))
+		if held.name == objects.debugNoName then made.alias = debug.nameText(alias)
+		if not held.isDefinition and held.name != objects.debugNoName and not held.isLocal 'declaration'
+			let listed = self.ofUnit(debug.enumsNamed(held.name), placeOf: function(at Count) gives debug.enumAt(at as objects.DebugEnumID).place.clone())
+			var keys = StringArray.create(0)
+			for at in listed 'definitions'
+				held = debug.enumAt(at as objects.DebugEnumID).clone()
+				if not keys.contains(enumKey(held)) then keys.push(enumKey(held))
+			end 'definitions'
+			if keys.count() > 1 'several'
+				let places = self.placesOf(listed, placeOf: function(at Count) gives debug.enumAt(at as objects.DebugEnumID).place.clone())
+				made.undecided = self.severalLayouts("enum {made.tag}", count: keys.count(), places: places)
+			end 'several'
+		end 'declaration'
+		made.isDefined = held.isDefinition
+		made.fitsBothSigns = held.fitsBothSigns
+		if not made.undecided.isUndecided() and made.isDefined 'integer'
+			if let integer = try self.integerOf(held.bytes, isSigned: held.isSigned, name: "") 'known'
+				made.integer = integer
+			end 'known' else 'none'
+				made.undecided = CDecision.undecided(self.note(CUndecidedKind.contents, subject: taggedText("enum", tag: made.tag, alias: made.alias), why: "has {held.bytes} bytes, as no integer has", place: made.place))
+			end 'none'
+		end 'integer'
+		types.enums.push(made)
+		return CTypeForm.enumeration(try table.predecessor(types.enums.count()) as CEnumId otherwise panic("cheader: more enums of debug information than are told apart"))
+	end 'enumForm'
+end 'CDebugTypes'
+
+function isSamePlace(a objects.DebugPlace, b objects.DebugPlace) returns bool
+	return match a 'a'
+		unplaced gives match b 'b'
+			unplaced gives true
+			line gives false
+		end 'b'
+		line(file, line) gives match b 'b'
+			unplaced gives false
+			line(otherFile, otherLine) gives file == otherFile and line == otherLine
+		end 'b'
+	end 'a'
+end 'isSamePlace'
+
+// Which types have one layout. Each layout has a key that names what it is made of, a record in it by the number of its own.
+extension CDebugTypes
+	function layoutOf(mutates self, id objects.DebugRecordID) returns Count
+		if let known = try layouts.copied(id as Count) 'known'
+			return known
+		end 'known'
+		let held = debug.recordAt(id).clone()
+		var parts = StringArray.create(0)
+		parts.push("{held.isUnion} {held.bytes}")
+		for at in 0 upto held.fieldCount 'fields'
+			let field = debug.fieldAt(target.sum(held.firstField, b: at)).clone()
+			let place = match field.at 'at'
+				byte(offset) gives "{offset}"
+				bits(first, width) gives "{first}+{width}"
+			end 'at'
+			parts.push("{field.name}@{place}:{self.typeKey(field.typeId)}")
+		end 'fields'
+		let key = parts.joined(separator: " ")
+		let number = try layoutKeys.copied(key) otherwise layoutKeys.count()
+		layoutKeys.insert(key, value: number)
+		layouts.insert(id as Count, value: number)
+		return number
+	end 'layoutOf'
+
+	// typeKey tells the layout of a type from every other. What a pointer points at is none of it.
+	function typeKey(mutates self, id objects.DebugTypeID) returns String
+		let form = debug.typeAt(id).clone()
+		return match form 'form'
+			void gives "v"
+			base(encoding, bytes, _) gives "b{encoding.ordinal}/{bytes}"
+			pointer(_, bytes) gives "p{bytes}"
+			array(element, extent) gives "[{extentKey(extent)}]{self.typeKey(element)}"
+			record(record) gives self.recordKey(record)
+			enumeration(enumeration) gives enumKey(debug.enumAt(enumeration))
+			typedef(typedef) gives self.typeKey(debug.typedefAt(typedef).to)
+			qualified(_, to) gives self.typeKey(to)
+			function gives "f"
+			other(what) gives "o{what}"
+		end 'form'
+	end 'typeKey'
+
+	// recordKey names a declaration, of which CodeView has one for each record, by its tag.
+	function recordKey(mutates self, id objects.DebugRecordID) returns String
+		let held = debug.recordAt(id)
+		return "r{self.layoutOf(id)}" if held.isDefinition else "d{held.name}"
+	end 'recordKey'
+
+	// signatureKey tells what a function passes from every other, and passedKey a type that it passes, with what its pointers lead to.
+	function signatureKey(mutates self, id objects.DebugSignatureID) returns String
+		let held = debug.signatureAt(id).clone()
+		var parts = StringArray.create(0)
+		parts.push(self.passedKey(held.result))
+		for at in 0 upto held.parameterCount 'parameters'
+			parts.push(self.passedKey(debug.parameterAt(target.sum(held.firstParameter, b: at)).typeId))
+		end 'parameters'
+		return "({parts.joined(separator: ",")}{held.isVariadic})"
+	end 'signatureKey'
+
+	function passedKey(mutates self, id objects.DebugTypeID) returns String
+		let form = debug.typeAt(id).clone()
+		return match form 'form'
+			pointer(to, _) gives "*{self.passedKey(to)}"
+			function(signature) gives self.signatureKey(signature)
+			typedef(typedef) gives self.passedKey(debug.typedefAt(typedef).to)
+			qualified(_, to) gives self.passedKey(to)
+			void or
+			base or
+			array or
+			record or
+			enumeration or
+			other gives self.typeKey(id)
+		end 'form'
+	end 'passedKey'
+end 'CDebugTypes'
+
+function extentKey(extent objects.DebugExtent) returns String
+	return match extent 'extent'
+		elements(count) gives "{count}"
+		unstated gives ""
+		bytes(size) gives "/{size}"
+	end 'extent'
+end 'extentKey'
+
+function enumKey(held objects.DebugEnum) returns String
+	return "e{held.bytes}{held.isSigned}{held.fitsBothSigns}"
+end 'enumKey'
+
+// The layouts of records.
+extension CDebugTypes
+	// fillReached gives each record that a call of the signature passes its fields: those of its parameters and its result, behind
+	// pointers too, and those of a function that one of them points at.
+	function fillReached(mutates self, signature CSignatureId)
+		var seen = table.IntMap.new() as table.IntMap with bool
+		var next = self.passedTypes(signature)
+		while not next.isEmpty() 'types'
+			let id = next.pop()
+			if seen.has(id as Count) then continue 'types'
+			seen.insert(id as Count, value: true)
+			let form = types.formOf(id).clone()
+			match form 'form'
+				record(record) then self.fill(record, depth: 0)
+				pointer(to) then next.push(to)
+				array(element, _) then next.push(element)
+				function(called) then next.append(self.passedTypes(called))
+				void or
+				integer or
+				float32 or
+				float64 or
+				enumeration or
+				typedef or
+				undecided then break
+			end 'form'
+		end 'types'
+	end 'fillReached'
+
+	function passedTypes(signature CSignatureId) returns CTypeIds
+		var ids = CTypeIds.create(0)
+		let held = types.signatureAt(signature)
+		ids.push(held.result)
+		for parameter in held.parameters 'parameters'
+			ids.push(parameter.typeId)
+		end 'parameters'
+		return ids
+	end 'passedTypes'
+
+	// fill gives a record its fields, those that it holds before it, and says why where its layout is not known.
+	function fill(mutates self, id CRecordId, depth Count)
+		var definition as objects.DebugRecordID
+		match table.itemAt(fills, at: id as Count) 'state'
+			waiting(held) then definition = held
+			filling or
+			filled then return
+		end 'state'
+		table.setItemAt(fills, at: id as Count, value: RecordFill.filling)
+		var held = types.recordAt(id).clone()
+		try self.layOut(held, from: debug.recordAt(definition).clone(), depth: depth) otherwise (why) 'unlaidOut'
+			let reason = match why 'why'
+				fault(fault) gives self.note(CUndecidedKind.contents, subject: types.recordText(id), why: fault.why(), place: fault.place())
+				known(known) gives known
+			end 'why'
+			held.undecided = CDecision.undecided(reason)
+		end 'unlaidOut'
+		held.isDefined = true
+		table.setItemAt(types.records, at: id as Count, value: held)
+		table.setItemAt(fills, at: id as Count, value: RecordFill.filled)
+	end 'fill'
+
+	function layOut(mutates self, mutates held CRecord, from objects.DebugRecord, depth Count) throws UnlaidOut
+		if from.bytes > mostSize / byteBits then throw UnlaidOut.fault(CFault.because("is larger than any that the reader measures", at: held.place))
+		if from.fieldCount == 0 then throw UnlaidOut.fault(CFault.because("has no member", at: held.place))
+		var members = DebugMembers.create(0)
+		var alignments = DebugAlignments.none()
+		var byValue = CBlame.clean
+		held.size = from.bytes
+		for at in 0 upto from.fieldCount 'fields'
+			let field = debug.fieldAt(target.sum(from.firstField, b: at)).clone()
+			let isLast = table.successor(at) == from.fieldCount
+			let read = try self.memberOf(field, place: held.place, depth: depth)
+			try types.requireMember(read, isUnion: held.isUnion, isFirst: at == 0, isLast: isLast) otherwise (fault) 'undecided'
+				throw UnlaidOut.fault(fault)
+			end 'undecided'
+			try types.requireByValue(read) otherwise (fault) 'byValue'
+				blameWith(byValue, fault: fault)
+			end 'byValue'
+			let member = try self.bitsOf(read, at: field.at, size: from.bytes)
+			self.align(alignments, member: member, stated: field.alignment)
+			if isLast and types.isWithoutElements(read.typeId) 'tail'
+				held.tail = CRecordTail.flexible(member.field(0))
+			end 'tail' else 'member'
+				members.push(member)
+			end 'member'
+		end 'fields'
+		let order = placedOrder(members, isUnion: held.isUnion)
+		held.fields = self.fieldsOf(members, order: order, isUnion: held.isUnion)
+		let asked = askedAlignment(from.alignment)
+		held.alignment = try asked.bytes() otherwise alignments.most
+		let isPacked = from.isPacked or not alignments.isNatural or table.alignUp(from.bytes, alignment: alignments.most) != from.bytes
+		held.isAlignmentKnown = asked.isAsked() or not (isPacked or isRoomy(members, order: order, size: from.bytes, alignment: alignments.most))
+		if not held.isAlignmentKnown then blame(byValue, why: "{"is packed" if isPacked else "has more room than its fields need"}, and nothing states the alignment that a call passes it by", place: held.place)
+		try byValue.check() otherwise (fault) 'passed'
+			held.byValue = CDecision.undecided(self.note(CUndecidedKind.contents, subject: taggedText("union" if held.isUnion else "struct", tag: held.tag, alias: held.alias), why: fault.why(), place: fault.place()))
+		end 'passed'
+	end 'layOut'
+
+	// memberOf is a field with its type, whose own records have their layouts first.
+	function memberOf(mutates self, field objects.DebugField, place Place, depth Count) returns CMember throws UnlaidOut
+		let member = CMember.make(debug.nameText(field.name), typeId: self.typeId(field.typeId), place: self.placed(field.place, fallback: place))
+		if let inner = try types.recordWithin(member.typeId) 'record'
+			try self.fillWithin(inner, member: member, depth: depth)
+		end 'record'
+		let why = try types.undecidedOf(member.typeId) otherwise return member
+		if types.undecidedAt(why).kind == CUndecidedKind.layouts then throw UnlaidOut.known(why)
+		return member
+	end 'memberOf'
+
+	function fillWithin(mutates self, inner CRecordId, member CMember, depth Count) throws UnlaidOut
+		let isOpen = match table.itemAt(fills, at: inner as Count) 'state'
+			filling gives true
+			waiting or
+			filled gives false
+		end 'state'
+		if isOpen then throw UnlaidOut.fault(CFault.because("has {member.shown()}, which holds itself", at: member.place))
+		if depth == objects.deepestDebugType then throw UnlaidOut.fault(CFault.because("has {member.shown()}, more than {objects.deepestDebugType} records deep", at: member.place))
+		self.fill(inner, depth: table.successor(depth))
+	end 'fillWithin'
+
+	// bitsOf is where a member lies in a record of size bytes.
+	function bitsOf(member CMember, at objects.DebugFieldPlace, size Count) returns DebugMember throws UnlaidOut
+		let made = match at 'at'
+			bits(first, width) gives DebugMember.make(member, first: first, width: width, isOfBits: true)
+			byte(offset) gives DebugMember.make(member, first: try productIn(offset, b: byteBits) otherwise mostSize, width: target.product(try self.memberSize(member), b: byteBits), isOfBits: false)
+		end 'at'
+		if made.isOfBits and made.past == made.first then throw UnlaidOut.fault(CFault.because("has {member.shown()}, a bit field of no bits", at: member.place))
+		if made.past <= target.product(size, b: byteBits) then return made
+		throw UnlaidOut.fault(CFault.because("has {member.shown()}, which ends past its {size} bytes", at: member.place))
+	end 'bitsOf'
+
+	function memberSize(member CMember) returns Count throws UnlaidOut
+		if types.isWithoutElements(member.typeId) then return 0
+		let bytes = try types.sizeOf(member.typeId) otherwise mostSize
+		if bytes <= mostSize / byteBits then return bytes
+		throw UnlaidOut.fault(CFault.because("has {member.shown()}, of type {types.textOf(member.typeId)}, which has no size that the reader measures", at: member.place))
+	end 'memberSize'
+
+	// align takes the alignment of a member: that of its type, or a greater one that the source asks of the member.
+	function align(mutates alignments DebugAlignments, member DebugMember, stated objects.DebugAlignment)
+		let natural = try types.alignmentOf(member.member.typeId) otherwise 'unknown'
+			alignments.isNatural = false
+			return
+		end 'unknown'
+		let own = askedAlignment(stated).atLeast(natural)
+		let ownBits = target.product(own, b: byteBits)
+		let isPlaced = table.alignUp(member.first, alignment: ownBits) == member.first
+		// The bits of a field lie in one unit of its type.
+		let isWithin = member.isOfBits and table.alignUp(table.successor(member.first), alignment: ownBits) >= member.past
+		alignments.isNatural = alignments.isNatural and (isPlaced or isWithin)
+		alignments.most = max(alignments.most, own)
+	end 'align'
+
+	// fieldsOf are the members in the order of their places. CodeView names the members of an unnamed union as the record's own, so
+	// members of a struct that lie over each other are those of a union with no name.
+	function fieldsOf(mutates self, members DebugMembers, order Tallies, isUnion bool) returns CFieldList
+		var fields = CFieldList.create(0)
+		var i = 0 as Count
+		while i < order.count() 'groups'
+			let first = table.itemAt(members, at: table.itemAt(order, at: i)).clone()
+			var reached = first.past
+			var next = table.successor(i)
+			while not isUnion and next < order.count() and table.itemAt(members, at: table.itemAt(order, at: next)).first < reached 'over'
+				reached = max(reached, table.itemAt(members, at: table.itemAt(order, at: next)).past)
+				next = table.successor(next)
+			end 'over'
+			if next == table.successor(i) 'alone'
+				fields.push(first.field(0))
+			end 'alone' else 'union'
+				let base = first.first / byteBits
+				var inner = CFieldList.create(0)
+				for at in i upto next 'inner'
+					inner.push(table.itemAt(members, at: table.itemAt(order, at: at)).field(base))
+				end 'inner'
+				let bytes = try table.alignUp(reached, alignment: byteBits) / byteBits - base otherwise panic("cheader: a union that ends before it starts")
+				fields.push(self.unnamedUnion(inner, offset: base, size: bytes, place: first.member.place))
+			end 'union'
+			i = next
+		end 'groups'
+		return fields
+	end 'fieldsOf'
+
+	function unnamedUnion(mutates self, consumes fields CFieldList, offset Count, size Count, place Place) returns CField
+		var held = CRecord.named("", isUnion: true, place: place)
+		held.isDefined = true
+		held.size = size
+		held.fields = fields
+		return CField.make("", typeId: self.newType(CTypeForm.record(self.newRecord(held, fill: RecordFill.filled))), offset: offset, place: place)
+	end 'unnamedUnion'
+end 'CDebugTypes'
+
+// placedOrder is the order of the places of a struct's members.
+function placedOrder(members DebugMembers, isUnion bool) returns Tallies
+	var order = Tallies.create(0)
+	for i in 0 upto members.count() 'members'
+		order.push(i)
+	end 'members'
+	if not isUnion then order.sortBy(function(a Count, b Count) gives table.itemAt(members, at: a).first.compare(table.itemAt(members, at: b).first) if table.itemAt(members, at: a).first != table.itemAt(members, at: b).first else a.compare(b))
+	return order
+end 'placedOrder'
+
+// isRoomy is whether a record has more room before a member, or after its last, than the alignment of its members leaves. The source
+// then asks for a greater one, which CodeView never says, or has bit fields without a name there.
+function isRoomy(members DebugMembers, order Tallies, size Count, alignment Count) returns bool
+	let bits = target.product(alignment, b: byteBits)
+	var reached = 0 as Count
+	for at in order 'members'
+		let member = table.itemAt(members, at: at)
+		if member.first > table.alignUp(reached, alignment: bits) then return true
+		reached = max(reached, member.past)
+	end 'members'
+	return target.product(size, b: byteBits) > table.alignUp(reached, alignment: bits)
+end 'isRoomy'
+
+// mostStatedAlignment is the greatest that a compiler of C takes.
+let mostStatedAlignment = 4294967296 as Count
+
+// askedAlignment is an alignment that the source asks for, where it is one that a source can ask for.
+function askedAlignment(alignment objects.DebugAlignment) returns CAlignment
+	return match alignment 'alignment'
+		stated(bytes) gives CAlignment.asked(bytes) if bytes <= mostStatedAlignment and table.isPowerOfTwo(bytes) else CAlignment.natural
+		unstated gives CAlignment.natural
+	end 'alignment'
+end 'askedAlignment'

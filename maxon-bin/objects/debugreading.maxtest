@@ -1,0 +1,45 @@
+// What the one door to debug information says of a library's file, by its container.
+
+function debugAnswer(file ByteArray, platform ast.Target) returns String
+	let types = try readDebugTypes(file, platform: platform) otherwise (fault) 'refused'
+		return fault.describe()
+	end 'refused'
+	return "{types.unitCount()} units"
+end 'debugAnswer'
+
+test 'a library has the units of its debug information, none where it holds none, or why a form of it is not read'
+	let elf = [("debug/elf-x64/gcc-dw4.so", "2 units"), ("debug/elf-x64/clang-dw5.a", "2 units"), ("debug/elf-x64/gcc-dw5-gz-zstd.so", "it is compressed with zstd, which Maxon does not read"), ("libtotal-elf-x64.so", "0 units")]
+	let elfArm64 = [("debug/elf-arm64/clang-dw5.so", "2 units"), ("libtotal-elf-arm64-no-sections.so", "0 units")]
+	let coff = [("debug/coff/shapes.lib", "2 units"), ("debug/coff/shapes.obj", "1 units"), ("debug/msvc/x64/z7/shapes.lib", "2 units"), ("debug/coff/shapes.pdb", "3 units"), ("debug/msvc/x64/z7/shapes.dll", "0 units"), ("debug/msvc/x64/zi/shapes.lib", "its types are in the type server C:\\fixtures\\x64\\zi\\compiler.pdb"), ("debug/coff/dwarf.obj", "it is DWARF in a COFF file, which Maxon does not read"), ("debug/coff/dwarf.dll", "it is DWARF in a COFF file, which Maxon does not read"), ("total.dll", "0 units"), ("total.lib", "0 units"), ("static/gl.lib", "0 units"), ("static/glue_md.lib", "0 units")]
+	let macho = [("debug/macho/dw4.a", "2 units"), ("debug/macho/universal.a", "2 units"), ("debug/macho/dw4.dylib", "its debug map names object files; make a dSYM beside it with `dsymutil dw4.dylib`"), ("libtotal-macho-arm64.dylib", "0 units"), ("libtotal-macho-universal.a", "0 units"), ("libtotal-v4.tbd", "0 units")]
+	for (platform, files) in [(ast.Target.linuxX64(), elf), (ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux), elfArm64), (ast.Target.windowsX64(), coff), (ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos), macho)] 'containers'
+		for (name, answer) in files 'files'
+			table.assertEqStr(debugAnswer(fixture(name), platform: platform), expected: answer, label: name)
+		end 'files'
+	end 'containers'
+end 'a library has the units of its debug information, none where it holds none, or why a form of it is not read'
+
+// Two members of an archive may define one function, of which a link takes the first.
+test 'a function of an archive is that of the member that a link takes it from, in each container'
+	for (name, platform) in [("elf-x64/clang-dw5.a", ast.Target.linuxX64()), ("msvc/x64/z7/shapes.lib", ast.Target.windowsX64()), ("macho/dw4.a", ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos))] 'archives'
+		let file = debugFixture(name)
+		let whole = target.wholeFile(file)
+		var budget = NameBudget.forObjects(whole.length)
+		var members = DamagedFiles.create(0)
+		for _ in 0 upto 2 'twice'
+			for member in try archiveMembersOf(file, image: whole, budget: budget) otherwise panic("{name} is not read") 'members'
+				members.push(spanBytes(file, span: member.span))
+			end 'members'
+		end 'twice'
+		let types = try readDebugTypes(craftedArchive(members), platform: platform) otherwise (fault) 'refused'
+			panic("{name} is not read: {fault.describe()}")
+		end 'refused'
+		Expect.equal(types.unitCount(), expected: 4, message: name)
+		for wanted in ["use_padded", "use_other_twin"] 'functions'
+			let listed = types.functionsNamed(wanted)
+			Expect.equal(listed.count(), expected: 1, message: "{name}: {wanted}")
+			let member = types.unitAt(types.functionAt(table.itemAt(listed, at: 0) as DebugFunctionID).unit).member
+			Expect.isTrue(member < 2, message: "{name}: {wanted} is that of member {member}")
+		end 'functions'
+	end 'archives'
+end 'a function of an archive is that of the member that a link takes it from, in each container'

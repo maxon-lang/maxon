@@ -1,6 +1,6 @@
 // `maxon safeffi check`: each `foreign function` of the program's foreign types is looked up in the files of the libraries that
 // its type names, and of those that they re-export or need. A library is read, never loaded or run. With `--header=` each is
-// compared with its declaration in C headers too.
+// compared with its declaration in C headers too, and the records that it passes always with the library's own debug information.
 
 // safeffiCommand is `safeffi <check|generate>`. rest holds the command's name, then its words and the options that the driver
 // leaves it, and output is what `--output=` names, "" where the command line has none.
@@ -144,19 +144,39 @@ function printReportLine(line String, json bool)
 end 'printReportLine'
 
 // printedUncovered prints what the libraries of the types of declared that no entry for the target covers have of their
-// functions. p compiled what plans hold, so each place is moved to its line on disk.
+// functions, and what the debug information of all of them says of their records. p compiled what plans hold, so each place is moved
+// to its line on disk.
 function printedUncovered(p ast.Project, declared ast.TypeIDList, plans DeclarationsPlans, named StringArray, json bool, options Options) returns ExitCode
 	var coveringFile = CoveringFile.uncovered
 	for entry in options.foreignLibraries 'entries'
 		if entry.isFor(options.target) then coveringFile = CoveringFile.projectFile(entry.projectFileName())
 	end 'entries'
-	var types = DeclaredLibraryTypes.create(0)
-	for each in declaredLibraryTypes(p, types: uncoveredTypes(p, declared: declared, entries: options.foreignLibraries, target: options.target)) 'uncovered'
-		types.push(each.onDisk(plans))
-	end 'uncovered'
-	let findings = lookedUpOnHost(types, named: named, target: options.target, coveringFile: coveringFile)
-	return printedComparison(findings, headers: HeaderReport.notAsked(options.target.clone()), json: json)
+	let uncovered = uncoveredTypes(p, declared: declared, entries: options.foreignLibraries, target: options.target)
+	let findings = lookedUpOnHost(typesOnDisk(p, types: uncovered, plans: plans), named: named, target: options.target, coveringFile: coveringFile)
+	var check = LayoutCheck.of(options.target)
+	var beside = TypeLayouts.create(0)
+	for entry in options.foreignLibraries 'covered'
+		if not entry.isFor(options.target) then continue 'covered'
+		let covered = entryTypes(p, declared: declared, typeName: entry.name, output: entry.output)
+		let none = StringArray.create(0)
+		let looked = checkDeclarations(typesOnDisk(p, types: covered, plans: plans), named: [entry.library.clone()], target: options.target, host: hostTarget(), places: none, overrides: none)
+		beside.append(check.answersFor(ComparedProgram.of(p, types: covered, defines: options.defines), findings: looked))
+	end 'covered'
+	let types = check.answersFor(ComparedProgram.of(p, types: uncovered, defines: options.defines), findings: findings)
+	var layouts = check.report.clone()
+	layouts.types = types
+	layouts.beside = beside
+	return printedComparison(findings, headers: HeaderReport.notAsked(options.target.clone()), layouts: layouts, json: json)
 end 'printedUncovered'
+
+// typesOnDisk are types as the lookup takes them, each place moved to its line on disk.
+function typesOnDisk(p ast.Project, types ast.TypeIDList, plans DeclarationsPlans) returns DeclaredLibraryTypes
+	var placed = DeclaredLibraryTypes.create(0)
+	for each in declaredLibraryTypes(p, types: types) 'types'
+		placed.push(each.onDisk(plans))
+	end 'types'
+	return placed
+end 'typesOnDisk'
 
 // generateOnly refuses of `safeffi check` an option that only `safeffi generate` takes.
 function generateOnly(option String) returns ExitCode
@@ -227,17 +247,34 @@ union CheckedDirectory
 	end 'acceptsEntry'
 end 'CheckedDirectory'
 
-// checkedForeignFunctions compiles the program at place and looks its C functions up, reading no library where the program has
-// an error.
+// checkedForeignFunctions compiles the program at place, looks its C functions up and compares its records with the debug information
+// of their libraries, reading no library where the program has an error.
 function checkedForeignFunctions(place ProgramPlace, subject String, named StringArray, headers HeaderRequest, json bool, options Options) returns ExitCode
-	let checked = checkedDirectory(place, files: project.SourceFiles.disk(), named: named, headers: headers, options: options)
-	return printedCheck(checked, subject: subject, json: json)
+	let compiled = declarationsOptions(place, options: options)
+	var errs = diag.ErrorList.create(0)
+	let p = compiledDeclarations(place, files: project.SourceFiles.disk(), options: compiled, errs: errs)
+	let checked = comparedDirectory(p, errors: errs, named: named, headers: headers, target: compiled.target, options: options, kept: KeptBare.unheld)
+	var layouts = LayoutReport.none()
+	match checked 'checked'
+		compared(findings, _) then layouts = programLayouts(p, findings: findings, options: compiled)
+		uncompiled or
+		noForeignType then break
+	end 'checked'
+	return printedCheck(checked, subject: subject, json: json, layouts: layouts)
 end 'checkedForeignFunctions'
 
+// programLayouts is the report on the records of the functions that findings are of, which are all that p declares for libraries.
+function programLayouts(p ast.Project, findings LibraryFindings, options Options) returns LayoutReport
+	var check = LayoutCheck.of(options.target)
+	let types = check.answersFor(ComparedProgram.of(p, types: foreignLibraryTypes(p), defines: options.defines), findings: findings)
+	check.report.types = types
+	return check.report.clone()
+end 'programLayouts'
+
 // printedCheck prints what the check of the declarations of subject found, and gives the code that it exits with.
-function printedCheck(checked CheckedDirectory, subject String, json bool) returns ExitCode
+function printedCheck(checked CheckedDirectory, subject String, json bool, layouts LayoutReport = LayoutReport.none()) returns ExitCode
 	return match checked 'checked'
-		compared(findings, headers) gives printedComparison(findings, headers: headers, json: json)
+		compared(findings, headers) gives printedComparison(findings, headers: headers, layouts: layouts, json: json)
 		uncompiled(errors) gives printedErrorList(errors.clone())
 		noForeignType gives refusedWithoutForeignType(subject)
 	end 'checked'
@@ -247,15 +284,17 @@ function refusedWithoutForeignType(subject String) returns ExitCode
 	return refusedSafeffi(commandline.safeffiCheckVerb, reason: "'{subject}' declares no foreign type", code: diagnosticsExitCode)
 end 'refusedWithoutForeignType'
 
-function printedComparison(findings LibraryFindings, headers HeaderReport, json bool) returns ExitCode
+function printedComparison(findings LibraryFindings, headers HeaderReport, layouts LayoutReport, json bool) returns ExitCode
 	if json 'json'
-		print(findings.json(headers))
+		// The document has no place for a function that an entry covers.
+		printError(layoutLinesOf(answersIn(layouts.beside)))
+		print(findings.json(headers, layouts: layouts))
 	end 'json' else 'text'
-		print("{findings.text(headers)}{headers.text()}")
+		print("{findings.text(headers)}{headers.text()}{layouts.text()}")
 	end 'text'
 	printRefusals(findings.optionErrors)
 	printRefusals(headers.errors())
-	if findings.complete() and headers.complete() then return 0
+	if findings.complete() and headers.complete() and layouts.complete() then return 0
 	return diagnosticsExitCode
 end 'printedComparison'
 
@@ -291,14 +330,19 @@ function checkedDirectory(place ProgramPlace, consumes files project.SourceFiles
 	let checked = declarationsOptions(place, options: options)
 	var errs = diag.ErrorList.create(0)
 	let p = compiledDeclarations(place, files: files, options: checked, errs: errs)
-	if errs.count() > 0 then return CheckedDirectory.uncompiled(errs)
+	return comparedDirectory(p, errors: errs, named: named, headers: headers, target: checked.target, options: options, kept: kept)
+end 'checkedDirectory'
+
+// comparedDirectory is checkedDirectory of p, a compile that found the errors.
+function comparedDirectory(p ast.Project, consumes errors diag.ErrorList, named StringArray, headers HeaderRequest, target ast.Target, options Options, kept KeptBare) returns CheckedDirectory
+	if errors.count() > 0 then return CheckedDirectory.uncompiled(errors)
 	let declared = foreignLibraryTypes(p)
 	if declared.isEmpty() then return CheckedDirectory.noForeignType
 	let types = declaredLibraryTypes(p, types: declared)
-	let findings = lookedUpOnHost(types, named: named, target: checked.target)
-	let headersReport = headerReport(p, types: declared, request: headers, target: checked.target, options: options, path: table.itemAt(types, at: 0).declared.at.file, kept: kept)
+	let findings = lookedUpOnHost(types, named: named, target: target)
+	let headersReport = headerReport(p, types: declared, request: headers, target: target, options: options, path: table.itemAt(types, at: 0).declared.at.file, kept: kept)
 	return CheckedDirectory.compared(findings, headers: headersReport)
-end 'checkedDirectory'
+end 'comparedDirectory'
 
 function printRefusals(refusals StringArray)
 	for refusal in refusals 'refusals'
@@ -2166,8 +2210,8 @@ type LibraryFindings
 		end 'said'
 	end 'missingLine'
 
-	// json is the findings as one document, with what is said of the headers.
-	function json(headers HeaderReport) returns String
+	// json is the findings as one document, with what is said of the headers and of the records.
+	function json(headers HeaderReport, layouts LayoutReport = LayoutReport.none()) returns String
 		var doc = JsonDoc.create()
 		var fields = JsonFields.new()
 		fields.text(doc, key: "target", value: target.name())
@@ -2185,6 +2229,7 @@ type LibraryFindings
 			for (f, finding) in declaredType.functions.enumerated() 'functions'
 				var member = functionFields(finding, doc: doc)
 				headers.addFunction(member, doc: doc, typeAt: t as Count, functionAt: f as Count)
+				layouts.addFunction(member, doc: doc, typeAt: t as Count, functionAt: f as Count)
 				functions.push(member.object(doc))
 			end 'functions'
 			entry.array(doc, key: "functions", items: functions)
@@ -2196,6 +2241,7 @@ type LibraryFindings
 			fields.text(doc, key: "summary", value: summary)
 		end 'summary'
 		headers.addReading(fields, doc: doc)
+		layouts.addLibraries(fields, doc: doc)
 		return "{fields.root(doc)}\n"
 	end 'json'
 end 'LibraryFindings'

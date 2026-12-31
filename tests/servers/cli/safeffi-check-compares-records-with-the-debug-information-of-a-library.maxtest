@@ -1,0 +1,142 @@
+// The records of a program against the debug information of the libraries of tests/support/objects/debug, which are of x64 Linux and
+// are read on every host. Their C sources, whose lines the reports name, stand beside them.
+
+let ShapesCaseDirName = "cli-safeffi-check-compares-records-with-debug-information"
+
+let ShapesTargetFlag = "--target=x64-linux"
+
+let MachoTargetFlag = "--target=arm64-macos"
+
+let ShapesLibrary = "libshapes.so"
+
+// The records as C has them on x64 Linux, but that Moved has an int where C has a long long, and Flagged a number over bit fields.
+let ShapeRecords = "typealias One = FixedArray with 1 CUint8\n\ntypealias Two = FixedArray with 2 CUint8\n\ntype Padded\n\texport var a as CInt8\n\texport var b as CInt\n\texport var c as CInt8\n\texport var d as CInt64\n\texport var e as CInt16\nend 'Padded'\n\ntype Moved\n\texport var a as CInt8\n\texport var b as CInt\n\texport var c as CInt8\n\texport var d as CInt\nend 'Moved'\n\ntype Twin\n\texport var a as CInt\n\texport var b as CInt8\nend 'Twin'\n\ntype OtherTwin\n\texport var wide as CInt64\n\texport var b as CInt8\n\texport var a as CInt\nend 'OtherTwin'\n\ntype Elsewhere\n\texport var c as CInt8\n\texport var found as CInt\nend 'Elsewhere'\n\ntype Flagged\n\texport var tag as CInt8\n\texport var flags as CUint16\n\texport var s as CInt16\n\texport var c as One\nend 'Flagged'\n\ntype BitBytes\n\texport var tag as CInt8\n\texport var flags as Two\n\texport var s as CInt16\n\texport var c as One\nend 'BitBytes'\n\n"
+
+// shapesProgram declares functions over library, the first of them on line shapesLine.
+function shapesProgram(library String, functions StringArray) returns String
+	var lines = [ShapeRecords.trimEnd().clone(), "", "foreign type Shapes has library \"{library}\""]
+	for declared in functions 'functions'
+		lines.push("\tforeign function {declared} returns CInt")
+	end 'functions'
+	lines.append(["end 'Shapes'", ""])
+	return safeffiProgram(lines)
+end 'shapesProgram'
+
+// shapesPlace is where the function of a number, from 0, stands.
+function shapesPlace(number Count) returns String
+	let line = try ShapeRecords.split("\n").count() + 1 + number otherwise panic("more lines than a program has")
+	return "window.maxon:{line}:2: "
+end 'shapesPlace'
+
+// stagedShapes is a program over a library of tests/support/objects/debug, which it names libshapes.so.
+function stagedShapes(name String, fixture String, functions StringArray) returns SafeffiCase
+	let staged = SafeffiCase.staged("{ShapesCaseDirName}-{name}", program: shapesProgram(ShapesLibrary, functions: functions), libraries: StringArray.create(0))
+	staged.stageBeside(ShapesLibrary, content: checkedLibraryBytes("debug/{fixture}"))
+	return staged
+end 'stagedShapes'
+
+// expectShapes holds `safeffi check` of the functions over a library to code and to what it says after the line of the library's
+// functions.
+function expectShapes(name String, fixture String, functions StringArray, code Count, said String, targetFlag String = ShapesTargetFlag)
+	let checking = stagedShapes(name, fixture: fixture, functions: functions)
+	let total = functions.count()
+	let found = "{ShapesLibrary} (../{ShapesLibrary}): {total} of {total} function{"" if total == 1 else "s"} found\n"
+	checking.expect(checking.run([librarySpelledBeside(ShapesLibrary)], target: targetFlag), exitCode: code, stdout: "{found}{said}", stderr: "", what: "`maxon safeffi check` of {name}")
+	checking.discard()
+end 'expectShapes'
+
+let ReadDwarf4 = "layouts read from the debug information of libshapes.so (DWARF 4)\n"
+
+// The unit that defines a function settles which `struct twin` it passes, and `struct elsewhere` is found by its name in the other
+// unit.
+test 'safeffi check of records that are as the library has them agrees and exits 0'
+	let functions = ["use_padded(mutates r Padded)", "use_twin(mutates r Twin)", "use_other_twin(mutates r OtherTwin)", "use_other_elsewhere(mutates r Elsewhere)", "use_bits_after_field(mutates r BitBytes)"]
+	expectShapes("agreeing", fixture: "elf-x64/gcc-dw4.so", functions: functions, code: 0, said: "{ReadDwarf4}layouts: 5 agree\n")
+end 'safeffi check of records that are as the library has them agrees and exits 0'
+
+test 'safeffi check of a record with a field that moved differs and exits 1, and a number over bit fields is not decided'
+	let functions = ["use_padded(mutates r Moved)", "use_bits_after_field(mutates r Flagged)"]
+	let differs = "{shapesPlace(0)}'use_padded' differs from the debug information of libshapes.so (shapes.c:109): parameter 1 'r' is mutates Moved here and struct padded * there: field 4 'd' is CInt at byte 12 here and long long at byte 16 there (shapes.c:21)\n"
+	let undecided = "{shapesPlace(1)}'use_bits_after_field' is not decided by the debug information of libshapes.so: field 2 'flags' is CUint16 here, and bytes 1 to 2 of struct bits_after_field are bit fields 'a', 'b' (shapes.c:41): write a FixedArray with 2 CUint8 there\n"
+	expectShapes("moved", fixture: "elf-x64/gcc-dw4.so", functions: functions, code: 1, said: "{ReadDwarf4}{differs}{undecided}layouts: 1 differs; 1 not decided\n")
+	expectShapes("undecided", fixture: "elf-x64/gcc-dw4.so", functions: [functions.get(1).clone()], code: 0, said: "{ReadDwarf4}{undecided.replace(shapesPlace(1), with: shapesPlace(0))}layouts: 1 not decided\n")
+end 'safeffi check of a record with a field that moved differs and exits 1, and a number over bit fields is not decided'
+
+// expectStaticShapes holds `safeffi check` to one difference and one record that agrees, in the objects of a library for a target. CodeView
+// gives a function no line, and MSVC gives a file its whole path.
+function expectStaticShapes(library String, fixture String, targetFlag String, format String, definedAt String, source String)
+	let declared = "../{library}"
+	let checking = SafeffiCase.staged("{ShapesCaseDirName}-{library}", program: shapesProgram(declared, functions: ["use_padded(mutates r Moved)", "use_other_twin(mutates r OtherTwin)"]), libraries: StringArray.create(0))
+	checking.stageBeside(library, content: checkedLibraryBytes("debug/{fixture}"))
+	let differs = "{shapesPlace(0)}'use_padded' differs from the debug information of {declared}{definedAt}: parameter 1 'r' is mutates Moved here and struct padded * there: field 4 'd' is CInt at byte 12 here and long long at byte 16 there ({source}:21)\n"
+	checking.expect(checking.run(StringArray.create(0), target: targetFlag), exitCode: 1, stdout: "{declared} ({declared}): 2 of 2 functions found\nlayouts read from the debug information of {declared} ({format})\n{differs}layouts: 1 agrees; 1 differs\n", stderr: "", what: "`maxon safeffi check` of {fixture}")
+	checking.discard()
+end 'expectStaticShapes'
+
+test 'safeffi check reads the objects of a static library, in ELF, Mach-O and COFF'
+	expectStaticShapes("shapes.a", fixture: "elf-x64/clang-dw5.a", targetFlag: ShapesTargetFlag, format: "DWARF 5", definedAt: " (shapes.c:109)", source: "shapes.c")
+	expectStaticShapes("macho.a", fixture: "macho/dw4.a", targetFlag: MachoTargetFlag, format: "DWARF 4", definedAt: " (shapes.c:109)", source: "shapes.c")
+	expectStaticShapes("universal.a", fixture: "macho/universal.a", targetFlag: MachoTargetFlag, format: "DWARF 5", definedAt: " (shapes.c:109)", source: "shapes.c")
+	expectStaticShapes("shapes.lib", fixture: "coff/shapes.lib", targetFlag: X64WindowsFlag, format: "CodeView", definedAt: "", source: "shapes.c")
+	expectStaticShapes("msvc.lib", fixture: "msvc/x64/z7/shapes.lib", targetFlag: X64WindowsFlag, format: "CodeView", definedAt: "", source: "C:/fixtures/shapes.c")
+end 'safeffi check reads the objects of a static library, in ELF, Mach-O and COFF'
+
+test 'safeffi check says why no record is compared, and fails only where the debug information is damaged'
+	let functions = ["use_padded(mutates r Moved)"]
+	expectShapes("stripped", fixture: "elf-x64/stripped.so", functions: functions, code: 0, said: noLayouts([ShapesLibrary.clone()]))
+	expectShapes("zstd", fixture: "elf-x64/gcc-dw5-gz-zstd.so", functions: functions, code: 0, said: "libshapes.so's debug information is not read: it is compressed with zstd, which Maxon does not read\n")
+	expectShapes("debug-map", fixture: "macho/dw4.dylib", functions: functions, code: 0, said: "libshapes.so's debug information is not read: its debug map names object files; make a dSYM beside it with `dsymutil dw4.dylib`\n", targetFlag: MachoTargetFlag)
+	expectShapes("dll", fixture: "msvc/x64/z7/shapes.dll", functions: functions, code: 0, said: noLayouts([ShapesLibrary.clone()]), targetFlag: X64WindowsFlag)
+	let checking = stagedShapes("damaged", fixture: "elf-x64/gcc-dw4.so", functions: functions)
+	checking.stageBeside(ShapesLibrary, content: withLongFirstUnit(checkedLibraryBytes("{ShapesDir}/gcc-dw4.so")))
+	checking.expect(checking.run([librarySpelledBeside(ShapesLibrary)], target: ShapesTargetFlag), exitCode: 1, stdout: "libshapes.so (../libshapes.so): 1 of 1 function found\nlibshapes.so's debug information is damaged: at offset 4 of .debug_info, past the end of what holds it: a unit\n", stderr: "", what: "`maxon safeffi check` of damaged debug information")
+	checking.discard()
+end 'safeffi check says why no record is compared, and fails only where the debug information is damaged'
+
+test 'safeffi check --json says of each function that passes a record what the debug information says'
+	let checking = stagedShapes("json", fixture: "elf-x64/gcc-dw4.so", functions: ["use_padded(mutates r Moved)", "use_twin(mutates r Twin)", "use_bits_after_field(mutates r Flagged)"])
+	let ran = checking.run([librarySpelledBeside(ShapesLibrary), JsonOutputFlag], target: ShapesTargetFlag)
+	let lines = ShapeRecords.split("\n").count()
+	let found = "\"status\":\"found\",\"library\":\"libshapes.so\""
+	let differs = "\"layoutStatus\":\"differs\",\"layoutFile\":\"shapes.c\",\"layoutLine\":109,\"layoutDifferences\":[\{\"parameter\":\"r\",\"field\":\"d\",\"text\":\"differs from the debug information of libshapes.so (shapes.c:109): parameter 1 'r' is mutates Moved here and struct padded * there: field 4 'd' is CInt at byte 12 here and long long at byte 16 there (shapes.c:21)\",\"header\":\"shapes.c\",\"line\":21\}]"
+	let undecided = "\"layoutStatus\":\"notDecided\",\"layoutFile\":\"shapes.c\",\"layoutLine\":119,\"layoutUndecided\":[\{\"parameter\":\"r\",\"text\":\"is not decided by the debug information of libshapes.so: field 2 'flags' is CUint16 here, and bytes 1 to 2 of struct bits_after_field are bit fields 'a', 'b' (shapes.c:41): write a FixedArray with 2 CUint8 there\",\"header\":\"shapes.c\",\"line\":41\}]"
+	var functions = StringArray.create(0)
+	for (name, said) in [("use_padded", differs), ("use_twin", "\"layoutStatus\":\"agrees\",\"layoutFile\":\"shapes.c\",\"layoutLine\":135"), ("use_bits_after_field", undecided)] 'functions'
+		functions.push("\{\"name\":\"{name}\",\"file\":\"window.maxon\",\"line\":{lines + 1 + functions.count()},\"col\":2,{found},{said}\}")
+	end 'functions'
+	let types = "[\{\"name\":\"Shapes\",\"file\":\"window.maxon\",\"line\":{lines},\"col\":1,\"libraries\":[\{\"name\":\"libshapes.so\",\"file\":\"../libshapes.so\"\}],\"functions\":[{functions.joined(separator: ",")}]\}]"
+	let layouts = "[\{\"library\":\"libshapes.so\",\"file\":\"../libshapes.so\",\"status\":\"read\",\"format\":\"DWARF 4\",\"summary\":\"1 agrees; 1 differs; 1 not decided\"\}]"
+	checking.expect(ran, exitCode: 1, stdout: "\{\"target\":\"x64-linux\",\"types\":{types},\"layouts\":{layouts}\}\n", stderr: "", what: "`maxon safeffi check --json` of records")
+	checking.discard()
+end 'safeffi check --json says of each function that passes a record what the debug information says'
+
+// A build rests on the header alone: the library that the entry names is of another version, and only `safeffi check` reads that of
+// its debug information.
+test 'safeffi check says what the debug information says of a type that an entry covers, and no other command reads it'
+	let library = ShapesFixture
+	let held = checkedLibraryBytes("{ShapesDir}/{library}")
+	let project = shapesBuild("safeffi-layouts")
+	let differs = "{placeIn(ShapesDeclarationsName, at: "13:2")}'use_padded' differs from the debug information of gcc-dw4.so (shapes.c:109): parameter 1 'r' is mutates padded here and struct padded * there: field 4 'd' is CInt at byte 12 here and long long at byte 16 there (shapes.c:21)\n"
+	for damaged in [false, true] 'libraries'
+		if damaged then harness.writeStagedBytes(project.path(library), content: withLongFirstUnit(held.clone()))
+		let checked = try project.expectAccepted([harness.CheckCommandName, ShapesTargetFlag, "src"], what: "`maxon check`")
+		try Expect.equal(checked, expected: "", message: "`maxon check` says something of the library: {checked}")
+		#if os(Linux) and arch(x64)
+			let linted = try project.expectAccepted([LintCommandName, "src"], what: "`maxon lint`")
+			try Expect.equal(linted, expected: "", message: "`maxon lint` says something of the library: {linted}")
+		#endif
+		let built = project.build([ShapesTargetFlag])
+		try Expect.isTrue(built.succeeded(), message: "the build {built.status.description()}: {built.stdout}{built.stderr}")
+		try Expect.isFalse("{built.stdout}{built.stderr}".contains("debug information"), message: "the build read the debug information: {built.stdout}{built.stderr}")
+	end 'libraries'
+	let words = [SafeffiCommandWord, SafeffiVerb, ShapesTargetFlag, "src"]
+	let broken = try safeffiSaid(project, words: words, code: 1, what: "safeffi check over a damaged library")
+	try Expect.equal(harness.withoutCarriageReturns(broken.stdout), expected: "gcc-dw4.so's debug information is damaged: at offset 4 of .debug_info, past the end of what holds it: a unit\n")
+	harness.writeStagedBytes(project.path(library), content: held)
+	let compared = try safeffiSaid(project, words: words, code: 1, what: "safeffi check over the library")
+	try Expect.equal(harness.withoutCarriageReturns(compared.stdout), expected: "layouts read from the debug information of gcc-dw4.so (DWARF 4)\n{differs}layouts: 1 differs\n")
+	let json = try safeffiSaid(project, words: [SafeffiCommandWord, SafeffiVerb, ShapesTargetFlag, JsonOutputFlag, "src"], code: 1, what: "safeffi check --json over the library")
+	try Expect.equal(harness.withoutCarriageReturns(json.stderr), expected: differs)
+	try Expect.contains(json.stdout, needle: "\"layouts\":[\{\"library\":\"gcc-dw4.so\",\"file\":")
+	project.discard()
+end 'safeffi check says what the debug information says of a type that an entry covers, and no other command reads it'
