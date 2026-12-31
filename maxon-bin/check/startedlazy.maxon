@@ -46,12 +46,11 @@ function lendLazyRead(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	let borrows = holdsBorrowOf(o, p: p, ms: ms, t: t)
 	if read.path.steps.count() == 0 and not borrows and not ast.isManagedType(ms.types, reads: p.types, t: t) then return s
 	let argSite = offsetOfOwn(o, p: p, ms: ms, node: read.node)
-	var lent = ast.LocalIDList.create(0)
-	lent.push(read.path.root)
+	var named = lend(o, p: p, ms: ms, path: read.path.whole(), exclusive: false, site: site, argSite: argSite, s: s)
 	// What a loop or a match lends a local from a lazy parameter lives as long as the local.
-	let lender = lentRoot(o, path: read.path)
-	if not lent.contains(lender) and not o.c.typing.localAt(lender as Count).isLazy then lent.push(lender)
-	let named = lendToReadEach(o, p: p, ms: ms, locals: lent, site: site, argSite: argSite, s: s)
+	if let lender = try lentRoot(o, path: read.path) 'lent'
+		if not read.path.rootedAt(lender) and not o.c.typing.localAt(lender as Count).isLazy then named = lend(o, p: p, ms: ms, path: AccessPath.at(lender), exclusive: false, site: site, argSite: argSite, s: named)
+	end 'lent'
 	let out = lendFunctionPlaces(o, p: p, ms: ms, arg: read.node, site: site, s: named)
 	return lendWhatItBorrows(o, p: p, ms: ms, e: read.node, site: site, argSite: argSite, s: out) if borrows else out
 end 'lendLazyRead'
@@ -60,7 +59,8 @@ end 'lendLazyRead'
 // it did. What that parameter's argument reads is the caller's of this function, whose call is no async call: neither here nor there
 // could it be held to what another green thread may read (requireReadElsewhere).
 function refusesPassedOn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, read OwnLazyRead) returns bool
-	let root = o.c.typing.localAt(read.path.root as Count).clone()
+	if not read.path.isPlace() then return false
+	let root = o.c.typing.localAt(read.path.rootLocal() as Count).clone()
 	if not root.isLazy then return false
 	let callee = calleeText(ms.tree(), call: call)
 	let name = root.name

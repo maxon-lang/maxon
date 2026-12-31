@@ -1,0 +1,122 @@
+// What names no place (a call's result, a literal, a conditional, a match, a constant, a static, an element of a temporary) is
+// refused where a place is changed: assigned through, passed 'mutates', walked or matched to change, lent to a coroutine to
+// change, and in a parallel loop, a lazy argument and a closure.
+typealias Nums = Array with Count
+
+typealias Rows = Array with Nums
+
+union Slot
+	full(ns Nums)
+	empty
+end 'Slot'
+
+type Held
+	export var ns as Nums
+	export var inner as Slot
+	export static let fixed = Nums from [1, 2, 3]
+
+	static function make(k Count) returns Self
+		return Self{ns: Nums from [k, k], inner: Slot.empty}
+	end 'make'
+
+	function lent() returns borrowed Held
+		return self
+	end 'lent'
+end 'Held'
+
+let shared = Nums from [1, 2]
+
+function changes(mutates ns Nums, k Count) returns Count
+	ns.push(k)
+	return k
+end 'changes'
+
+function late(lazy k Count) returns Count
+	return k
+end 'late'
+
+function assigned(k Count, h Held)
+	Held.make(k).ns = Nums.create(0)
+	(h if k > 1 else Held.make(1)).ns = Nums.create(0)
+	h.lent().ns = Nums.create(0)
+	Held.make(k).lent().ns = Nums.create(0)
+	Held.make(k).lent().inner = Slot.empty
+end 'assigned'
+
+function passed(k Count, h Held)
+	_ = changes(Nums.create(0), k: 1)
+	_ = changes(shared, k: 1)
+	_ = changes(Held.fixed, k: 1)
+	_ = changes(Held.make(k).ns, k: 1)
+	_ = changes(Held.make(k).lent().ns, k: 1)
+	_ = changes(h.ns if k > 1 else shared, k: 1)
+	_ = late(changes(shared, k: 1))
+	_ = late(changes(Held.make(k).ns, k: 1))
+	let p = async changes(Held.fixed, k: 1)
+	let q = async changes(Held.make(k).lent().ns, k: 1)
+	_ = await p
+	_ = await q
+end 'passed'
+
+function walked(k Count, h Held)
+	for mutates n in Held.make(k).ns 'a'
+		n = 1
+	end 'a'
+	for mutates n in shared 'b'
+		n = 1
+	end 'b'
+	for mutates n in Held.make(k).lent().ns 'c'
+		n = 1
+	end 'c'
+	match Held.make(k).inner 'd'
+		full(mutates ns) then ns.push(1)
+		empty then return
+	end 'd'
+	match Held.make(k).lent().inner 'e'
+		full(mutates ns) then ns.push(1)
+		empty then return
+	end 'e'
+end 'walked'
+
+function around(k Count)
+	var rows = Rows from [[k]]
+	parallel row in rows 'each'
+		row.push(changes(shared, k: 1))
+		Held.make(k).lent().ns = Nums.create(0)
+	end 'each'
+	let f = function(n Count) gives changes(Held.make(n).lent().ns, k: n)
+	_ = f(1)
+end 'around'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E2013 at 39:2
+// expect-error: E2013 at 40:2
+// expect-error: E2013 at 41:2
+// expect-error: E2013 at 42:2
+// expect-error: E2013 at 43:2
+// expect-error: E2013 at 47:19
+// expect-error: E2013 at 48:14
+// expect-error: E2013 at 49:14
+// expect-error: E2013 at 50:27
+// expect-error: E2013 at 51:34
+// expect-error: E3900 at 52:16
+// expect-error: E2013 at 52:19
+// expect-error: E2013 at 53:19
+// expect-error: E2013 at 54:32
+// expect-error: E2013 at 55:24
+// expect-error: E2013 at 56:44
+// expect-error: E3990 at 62:32
+// expect-error: E2013 at 63:3
+// expect-error: E2013 at 65:19
+// expect-error: E2013 at 66:3
+// expect-error: E2013 at 68:39
+// expect-error: E2013 at 69:3
+// expect-error: E2013 at 72:8
+// expect-error: E2013 at 76:8
+// expect-error: E2013 at 84:20
+// expect-error: E2013 at 85:3
+// expect-error: E2013 at 87:62
+// unsupported-targets: wasm32-wasi

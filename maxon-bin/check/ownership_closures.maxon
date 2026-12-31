@@ -178,7 +178,7 @@ function changesOf(o Ownership, closure ast.NodeID, local ast.LocalID) returns P
 	var out = PlaceChanges.create(0)
 	let slot = try o.closureChanges.find(closure as Count) otherwise return out
 	for change in o.closureChanges.valueAt(slot) 'changes'
-		if change.path.root == local then out.push(change.clone())
+		if change.path.rootedAt(local) then out.push(change.clone())
 	end 'changes'
 	return out
 end 'changesOf'
@@ -189,20 +189,15 @@ function requireLetsApart(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 	let slot = try o.closureChanges.find(closure as Count) otherwise return
 	for change in o.closureChanges.valueAt(slot).clone() 'changes'
 		for i in 0 upto o.projections.count() 'lends'
-			if o.projectionAt(i).lender == ast.noLocal or not projectionOverlaps(o, p: p, ms: ms, index: i, path: change.path) then continue 'lends'
-			var lets = ast.LocalIDList.create(0)
-			lets.push(o.projectionAt(i).lender)
-			var next = 0 as Count
-			while next < lets.count() 'lets'
-				let local = lets.get(next)
+			let holder = try o.projectionAt(i).lender.boundLocal() otherwise continue 'lends'
+			if not projectionOverlaps(o, p: p, ms: ms, index: i, path: change.path) then continue 'lends'
+			for local in lentOnFrom(o, p: p, ms: ms, holder: holder) 'lets'
 				if capturedBy(o, p: p, ms: ms, e: closure, local: local) 'captured'
 					let lent = o.projectionAt(i).clone()
 					let name = o.c.typing.localAt(local as Count).name.clone()
-					failLentHeld(o, p: p, ms: ms, site: change.site, place: pathText(o, p: p, ms: ms, path: lent.subject), holder: name.clone(), hold: LetHold.make("this closure captures '{name}' as well", ends: HoldEnd.lastUse), bound: lent.bound, root: change.path.root)
+					failLentHeld(o, p: p, ms: ms, site: change.site, place: pathText(o, p: p, ms: ms, path: lent.subject), holder: name.clone(), hold: LetHold.make("this closure captures '{name}' as well", ends: HoldEnd.lastUse), bound: lent.bound, root: change.path.rootLocal())
 					break 'lets'
 				end 'captured'
-				lendsOn(o, p: p, ms: ms, local: local, into: lets)
-				next = table.successor(next)
 			end 'lets'
 		end 'lends'
 	end 'changes'
@@ -257,7 +252,7 @@ function placesIn(o Ownership, p ast.Project, mutates ms ast.ModuleState, body d
 		if writesPlace(o, ms: ms, e: e) 'place'
 			let used = usedPlace(o, p: p, ms: ms, e: e)
 			if used.isPlace() 'found'
-				if used.root == local then addReached(out, path: used, node: e, method: methodRun(o, call: receivers.getOr(e as Count, fallback: 0 as ast.NodeID)))
+				if used.rootedAt(local) then addReached(out, path: used, node: e, method: methodRun(o, call: receivers.getOr(e as Count, fallback: 0 as ast.NodeID)))
 				continue 'nodes'
 			end 'found'
 		end 'place'
@@ -374,7 +369,7 @@ function namedInside(captures ast.CaptureList, held OwnBorrows) returns OwnBorro
 	out.places.truncate(0)
 	out.inherits.truncate(0)
 	for place in held.places 'places'
-		out.add(held.mutableName.clone() if place.changes else held.name.clone(), path: place.path.rebased(localInside(captures, local: place.path.root)), changes: place.changes)
+		out.add(held.mutableName.clone() if place.changes else held.name.clone(), path: place.path.rebased(localInside(captures, local: place.path.rootLocal())), changes: place.changes)
 	end 'places'
 	for local in held.inherits 'inherits'
 		out.inherit(localInside(captures, local: local))
@@ -572,7 +567,7 @@ function borrowedParamText(o Ownership, p ast.Project, mutates ms ast.ModuleStat
 	let noun = "a borrowed tuple{lent}, whose function values" if ofTuple else "a borrowed function value{lent}, which"
 	let holds = "{noun} may hold borrows of its caller's values"
 	let path = pathOf(o, p: p, ms: ms, e: e)
-	if path.root == param.id and path.isPlace() 'itself'
+	if path.rootedAt(param.id) 'itself'
 		let part = " an element of '{param.name}'," if path.steps.count() > 0 else ""
 		return "'{pathText(o, p: p, ms: ms, path: path)}' is{part} {holds}"
 	end 'itself'
@@ -592,7 +587,7 @@ end 'borrowedParamText'
 // which a closure would own were it a 'let'.
 function borrowsVariable(o Ownership, b OwnBorrows) returns bool
 	for held in b.places 'places'
-		let root = o.c.typing.localAt(held.path.root as Count)
+		let root = o.c.typing.localAt(held.path.rootLocal() as Count)
 		if held.changes and root.name == b.mutableName then return not root.isParam
 	end 'places'
 	panic("ownership: a function value changes '{b.mutableName}', which it did not capture")
@@ -601,7 +596,7 @@ end 'borrowsVariable'
 // borrowedRoot is the variable the borrow a message names (b.name) is of.
 function borrowedRoot(o Ownership, b OwnBorrows) returns ast.LocalID
 	for held in b.places 'places'
-		if not held.changes and o.c.typing.localAt(held.path.root as Count).name == b.name then return held.path.root
+		if not held.changes and o.c.typing.localAt(held.path.rootLocal() as Count).name == b.name then return held.path.rootLocal()
 	end 'places'
 	panic("ownership: a function value borrows '{b.name}', which it did not capture")
 end 'borrowedRoot'
@@ -662,7 +657,7 @@ end 'holdArgument'
 // moved out, or replaced with the variable it lies in (mayBeReplaced). What a variable that can be neither holds stays.
 function holdBorrows(mutates o Ownership, p ast.Project, ms ast.ModuleState, b OwnBorrows, holder String)
 	for held in b.places 'places'
-		let root = o.c.typing.localAt(held.path.root as Count).clone()
+		let root = o.c.typing.localAt(held.path.rootLocal() as Count).clone()
 		if held.changes 'changed'
 			o.projections.push(OwnProjection.capture(held.path.clone(), kind: OwnProjectionKind.projectMutableCapture, ty: root.ty, holder: holder.clone()))
 			o.mutableHeld = true

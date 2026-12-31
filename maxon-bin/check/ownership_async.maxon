@@ -152,7 +152,7 @@ end 'LendSide'
 function isLendWith(lend OwnLend, local ast.LocalID, side LendSide) returns bool
 	return match side 'side'
 		holder gives lend.holder.holds(local)
-		root gives lend.path.root == local
+		root gives lend.path.rootedAt(local)
 	end 'side'
 end 'isLendWith'
 
@@ -445,7 +445,7 @@ function outcomeRoots(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	var out = ast.LocalIDList.create(0)
 	if lent 'lent'
 		for path in lentPaths(o, p: p, ms: ms, e: call) 'places'
-			out.push(path.root)
+			out.push(path.rootLocal())
 		end 'places'
 	end 'lent'
 	if holds 'borrows'
@@ -466,7 +466,7 @@ function leaveFallbacks(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	if walk.holding.count() == 0 then return
 	var roots = ast.LocalIDList.create(0)
 	for path in lentPaths(o, p: p, ms: ms, e: arg) 'places'
-		roots.push(path.root)
+		roots.push(path.rootLocal())
 	end 'places'
 	if holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: arg)) 'borrows'
 		let borrowed = valueBorrows(o, p: p, ms: ms, e: arg, fallback: false)
@@ -496,7 +496,7 @@ function readsTemporary(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	if lies and liesInTemporary(o, p: p, ms: ms, e: arg, fallback: false) then return true
 	if not borrows and not lies then return false
 	for path in lentPaths(o, p: p, ms: ms, e: arg) 'places'
-		if endsWithRead(o, local: path.root) then return true
+		if endsWithRead(o, local: path.rootLocal()) then return true
 	end 'places'
 	return false
 end 'readsTemporary'
@@ -687,11 +687,11 @@ function lendToChange(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	for path in places 'places'
 		if not path.isPlace() or not mayChange(o, p: p, ms: ms, path: path) then continue 'places'
 		// The variable of a for that lends its elements, or a payload that a match lends, is a part of what lends it.
-		var root = path.root
+		var root = path.rootLocal()
 		for _ in 0 to o.lenders.count() 'lenders'
 			out = lend(o, p: p, ms: ms, path: path, exclusive: true, site: site, argSite: argSite, s: out, whole: BorrowedVariable.lender(root))
 			let lender = try lenderOf(o, local: root) otherwise break 'lenders'
-			root = lender.source.root
+			root = lender.source.rootLocal()
 		end 'lenders'
 	end 'places'
 	return out
@@ -726,7 +726,7 @@ function lend(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, pa
 	var kept = path.clone()
 	if caller == "" 'variable'
 		kept = match whole 'whole'
-			rootOfPlace gives AccessPath.at(path.root)
+			rootOfPlace gives path.whole()
 			lender(local) gives AccessPath.at(local)
 		end 'whole'
 	end 'variable'
@@ -773,7 +773,7 @@ function tiedEscapesText(o Ownership, lend OwnLend) returns String
 end 'tiedEscapesText'
 
 function calledEscapesText(o Ownership, lend OwnLend, ends String) returns String
-	let entry = o.c.typing.localAt(lend.path.root as Count).clone()
+	let entry = o.c.typing.localAt(lend.path.rootLocal() as Count).clone()
 	let from = "which this closure captured and only borrows" if entry.isCapture else "a borrowed parameter"
 	let own = "" if entry.isCapture else "; to hand the promise on, take the parameter with 'consumes {entry.name}'"
 	return "the coroutine of this `async` call may call {lend.caller} until it ends, and that may come from '{entry.name}', {from}, so the promise stays in this scope: {ends}{own}"
@@ -875,7 +875,8 @@ function liesInLent(o Ownership, path AccessPath, lent AccessPath) returns bool
 	var at = path.clone()
 	for _ in 0 to o.lenders.count() 'lenders'
 		if at.overlaps(lent) then return true
-		let lender = try lenderOf(o, local: at.root) otherwise return false
+		let local = try at.root.local() otherwise return false
+		let lender = try lenderOf(o, local: local) otherwise return false
 		at = lender.through(at)
 	end 'lenders'
 	return false
@@ -901,7 +902,7 @@ function lentText(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 	var lends = false
 	if let holder = try lend.holder.bound() 'held'
 		if let slot = try o.promised.find(holder as Count) 'promised'
-			borrows = o.promised.valueAt(slot).roots.contains(lend.path.root) or o.promised.valueAt(slot).inherits.contains(lend.path.root)
+			borrows = o.promised.valueAt(slot).roots.contains(lend.path.rootLocal()) or o.promised.valueAt(slot).inherits.contains(lend.path.rootLocal())
 		end 'promised'
 		lends = boundLend(o.c, p: p, ms: ms, local: holder) != 0
 	end 'held'
@@ -912,7 +913,7 @@ function lentText(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 		change = "change it after the last use of what that await gives"
 	end 'place'
 	let lead = "'{name}' is lent to the coroutine of the `async` call at {at.line}:{at.col}, which reads it until that promise is awaited"
-	let t = o.c.typing.localAt(lend.path.root as Count).ty
+	let t = o.c.typing.localAt(lend.path.rootLocal() as Count).ty
 	if ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinPromise) then return "{lead}, so '{name}' cannot be awaited, cancelled or passed on here; await the promise of that call first"
 	let copies = ", or {lentCopyFix(lends or borrows)}" if canCopy(o, p: p, ms: ms, t: t) else ""
 	return "{lead}, so it cannot be changed or moved here; {change}{copies}"
@@ -947,8 +948,8 @@ function noteStartEnded(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	let path = pathOf(o, p: p, ms: ms, e: promise)
 	if not path.isPlace() or path.steps.count() > 0 then return
 	for lend in s.lends 'lends'
-		if not lend.holder.holds(path.root) or not lend.exclusive then continue 'lends'
-		let init = ast.letStmtInit(ms.tree(), id: o.c.typing.localAt(path.root as Count).definedAt)
+		if not lend.holder.holds(path.rootLocal()) or not lend.exclusive then continue 'lends'
+		let init = ast.letStmtInit(ms.tree(), id: o.c.typing.localAt(path.rootLocal() as Count).definedAt)
 		o.c.typing.startsEnded.insert(at as Count, value: ast.throughPlace(ms.tree(), typing: o.c.typing, e: init))
 		return
 	end 'lends'

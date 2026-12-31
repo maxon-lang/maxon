@@ -51,43 +51,57 @@ function verifyOwner(c Checker, p ast.Project, ms ast.ModuleState, tid ast.TypeI
 	end 'fields'
 end 'verifyOwner'
 
+// BareHolder is the local that holds a part which is a field written bare in a method, where the part is one.
+union BareHolder
+	notBare
+	receiver(local ast.LocalID)
+end 'BareHolder'
+
 // Holder is what holds a part of a value: the expression whose part it is, or, for a field written bare in a method, the local
 // that holds it, the receiver. unread says what of the step from the part to it nothing reads. copied is whether the part is a value of its own that was taken from what holds it, which may change
 // while the part lives, and binding is the statement or the pattern that bound the local that the step goes through, or 0.
 type Holder
 	export var found as bool
 	export var node as ast.NodeID
-	export var local as ast.LocalID
+	export var bareField as BareHolder
 	export var unread as Unread
 	export var copied as bool
 	export var binding as ast.NodeID
 
 	static function none() returns Holder
-		return Holder{found: false, node: 0 as ast.NodeID, local: ast.noLocal, unread: Unread.nothing, copied: false, binding: 0 as ast.NodeID}
+		return Holder{found: false, node: 0 as ast.NodeID, bareField: BareHolder.notBare, unread: Unread.nothing, copied: false, binding: 0 as ast.NodeID}
 	end 'none'
 
 	static function at(node ast.NodeID) returns Holder
-		return Holder{found: true, node: node, local: ast.noLocal, unread: Unread.nothing, copied: false, binding: 0 as ast.NodeID}
+		return Holder{found: true, node: node, bareField: BareHolder.notBare, unread: Unread.nothing, copied: false, binding: 0 as ast.NodeID}
 	end 'at'
 
 	static function bare(local ast.LocalID) returns Holder
-		return Holder{found: true, node: 0 as ast.NodeID, local: local, unread: Unread.nothing, copied: false, binding: 0 as ast.NodeID}
+		return Holder{found: true, node: 0 as ast.NodeID, bareField: BareHolder.receiver(local), unread: Unread.nothing, copied: false, binding: 0 as ast.NodeID}
 	end 'bare'
 
 	// lending is the receiver node of a function that lends a place somewhere in it, which unread says the type of.
 	static function lending(node ast.NodeID, consumes unread Unread) returns Holder
-		return Holder{found: true, node: node, local: ast.noLocal, unread: unread, copied: false, binding: 0 as ast.NodeID}
+		return Holder{found: true, node: node, bareField: BareHolder.notBare, unread: unread, copied: false, binding: 0 as ast.NodeID}
 	end 'lending'
 
 	// copiedFrom is the value node that a copy was taken from.
 	static function copiedFrom(node ast.NodeID) returns Holder
-		return Holder{found: true, node: node, local: ast.noLocal, unread: Unread.nothing, copied: true, binding: 0 as ast.NodeID}
+		return Holder{found: true, node: node, bareField: BareHolder.notBare, unread: Unread.nothing, copied: true, binding: 0 as ast.NodeID}
 	end 'copiedFrom'
 
 	// boundBy is this holder reached through a local that the statement or the pattern at by bound.
 	function boundBy(by ast.NodeID) returns Holder
-		return Holder{found: found, node: node, local: local, unread: unread.clone(), copied: copied, binding: by}
+		return Holder{found: found, node: node, bareField: bareField.clone(), unread: unread.clone(), copied: copied, binding: by}
 	end 'boundBy'
+
+	// bareLocal is the local of a holder that is found and is no expression (node is 0).
+	function bareLocal() returns ast.LocalID
+		return match bareField 'field'
+			notBare panic("check: a holder that is no bare field's is asked for the local of one")
+			receiver(held) gives held
+		end 'field'
+	end 'bareLocal'
 end 'Holder'
 
 // Unread is what of a step from a part to what holds it the walk does not read: an owner may lie between the two there
@@ -142,8 +156,7 @@ function holderOf(r Ranges, p ast.Project, ms ast.ModuleState, part ast.NodeID, 
 	if k == ast.NodeKind.nameExpr 'name'
 		let name = nameInfoOf(r.typing, node: e)
 		if name.kind == ast.NameKind.nameSelfField 'selfField'
-			if name.local != ast.noLocal then return Holder.bare(name.local)
-			return Holder.bare(ast.receiverLocal(p, ms: ms, f: walkedFunction(r)))
+			return Holder.bare(try name.capturedReceiver() otherwise ast.receiverLocal(p, ms: ms, f: walkedFunction(r)))
 		end 'selfField'
 		if name.kind == ast.NameKind.nameLocal then return lentFrom(r, ms: ms, local: name.local).boundBy(r.typing.localAt(name.local as Count).definedAt)
 		return Holder.none()
@@ -236,13 +249,13 @@ end 'walkedHolder'
 // holderType is the type of what the holder h names.
 function holderType(r Ranges, h Holder) returns ast.TypeID
 	if h.node != 0 then return typeOf(r, e: h.node)
-	return r.typing.localType(h.local)
+	return r.typing.localType(h.bareLocal())
 end 'holderType'
 
 // heldPlace is the place of what the holder h names, where the analysis follows it.
 function heldPlace(r Ranges, p ast.Project, ms ast.ModuleState, h Holder) returns Place throws ast.Miss
 	if h.node != 0 then return try rangePlaceOf(r, p: p, ms: ms, e: h.node)
-	return Place.local(slotOf(r, local: h.local))
+	return Place.local(slotOf(r, local: h.bareLocal()))
 end 'heldPlace'
 
 // holderText is how the code names what the holder h names.
@@ -472,7 +485,7 @@ end 'uncast'
 function isLetName(r Ranges, ms ast.ModuleState, e ast.NodeID) returns bool
 	if not r.fn.isInside() or ms.tree().kindOf(e) != ast.NodeKind.nameExpr then return false
 	let name = nameInfoOf(r.typing, node: e)
-	if name.kind != ast.NameKind.nameLocal or name.local == ast.noLocal then return false
+	if name.kind != ast.NameKind.nameLocal then return false
 	let entry = try r.typing.locals.get(name.local as Count) otherwise panic("ranges: a local past the typing's")
 	return not entry.isCapture and not isMutableLocal(entry)
 end 'isLetName'

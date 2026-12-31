@@ -194,21 +194,21 @@ end 'followValue'
 // to what the local stands for (standingOf).
 function followLocal(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, path AccessPath, asked Asked, site diag.U32, mutates walk ReturnedWalk)
 	let of = Asked.placeToChange if walk.law.changing else asked
-	match standingOf(o, p: p, ms: ms, local: path.root, asked: of) 'stands'
+	match standingOf(o, p: p, ms: ms, local: path.rootLocal(), asked: of) 'stands'
 		itself then followItself(o, p: p, ms: ms, e: e, path: path, asked: of, site: site, walk: walk)
 		payload(_) then followBinding(o, p: p, ms: ms, e: e, path: path, asked: of, site: site, walk: walk)
-		element(source) then followElement(o, p: p, ms: ms, local: path.root, source: source, asked: of, site: site, walk: walk)
-		given(values) then followValues(o, p: p, ms: ms, local: path.root, values: values, asked: of, site: site, walk: walk)
+		element(source) then followElement(o, p: p, ms: ms, local: path.rootLocal(), source: source, asked: of, site: site, walk: walk)
+		given(values) then followValues(o, p: p, ms: ms, local: path.rootLocal(), values: values, asked: of, site: site, walk: walk)
 	end 'stands'
 end 'followLocal'
 
 // followItself is followLocal of a local that stands for itself. What the local of the function borrows, as the name of a
 // caught error does, the pass alone may know (heldBy): the law follows that, and the summary takes every position (meetRoot).
 function followItself(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, path AccessPath, asked Asked, site diag.U32, mutates walk ReturnedWalk)
-	let root = o.c.typing.localAt(path.root as Count).clone()
+	let root = o.c.typing.localAt(path.rootLocal() as Count).clone()
 	let outside = root.isParam or root.isSelf or root.isCapture
 	if walk.judges and asked == Asked.borrows and not outside 'held'
-		if let held = try heldBy(o, local: path.root, kind: HeldKind.ofType) 'holder'
+		if let held = try heldBy(o, local: path.rootLocal(), kind: HeldKind.ofType) 'holder'
 			followFound(o, p: p, ms: ms, e: e, found: held, site: site, walk: walk)
 			return
 		end 'holder'
@@ -220,7 +220,7 @@ end 'followItself'
 function followBinding(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, path AccessPath, asked Asked, site diag.U32, mutates walk ReturnedWalk)
 	if walk.law.changing 'throughBinding'
 		// A binding whose subject was refused where its arm began is lent nothing.
-		if o.refusedLends.has(path.root as Count) then return
+		if o.refusedLends.has(path.rootLocal() as Count) then return
 		let text = pathText(o, p: p, ms: ms, path: path)
 		if refusedLentPlace(o, p: p, ms: ms, e: e, path: path, text: text, lender: 0 as ast.NodeID, site: site, frozenSite: site, walk: walk.law) then return
 	end 'throughBinding'
@@ -231,10 +231,10 @@ end 'followBinding'
 // be changed takes 'mutates' too, which is asked for only where the subject may be lent, so that writing it is what is left
 // to do.
 function followSubject(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, asked Asked, site diag.U32, mutates walk ReturnedWalk)
-	let root = o.c.typing.localAt(path.root as Count).clone()
+	let root = o.c.typing.localAt(path.rootLocal() as Count).clone()
 	let subject = boundSubject(o.c.typing, root: root)
 	let refusals = o.walkRefusals
-	let past = walkPast(o, ms: ms, walk: walk.law, local: path.root, site: site, link: LentLink.matched)
+	let past = walkPast(o, ms: ms, walk: walk.law, local: path.rootLocal(), site: site, link: LentLink.matched)
 	let outer = exchange(walk.law, value: past)
 	if asked == Asked.borrows 'borrows'
 		followBorrows(o, p: p, ms: ms, e: subject, site: site, walk: walk)
@@ -323,7 +323,7 @@ function followMade(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	let n = placeThrough(o, ms: ms, e: e)
 	let path = pathOf(o, p: p, ms: ms, e: n)
 	if path.isPlace() 'named'
-		followLocal(o, p: p, ms: ms, e: n, path: AccessPath.at(path.root), asked: Asked.borrows, site: site, walk: walk)
+		followLocal(o, p: p, ms: ms, e: n, path: path.whole(), asked: Asked.borrows, site: site, walk: walk)
 		return
 	end 'named'
 	var from = ast.NodeIDList.create(0)
@@ -441,7 +441,7 @@ function meetRoot(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 		requireRootLent(o, p: p, ms: ms, e: e, path: path, asked: asked, site: site, walk: walk.law)
 		return
 	end 'law'
-	let root = o.c.typing.localAt(path.root as Count).clone()
+	let root = o.c.typing.localAt(path.rootLocal() as Count).clone()
 	if passedByCaller(root) 'passed'
 		walk.found.positions.push(lentPosition(o, p: p, ms: ms, root: root))
 	end 'passed' else 'local'

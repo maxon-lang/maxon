@@ -1,0 +1,134 @@
+// A call's result, a literal, a conditional, a match, a cast, a constant, a static and an element of a temporary, which name
+// no place, given where the ownership pass holds places: to a lazy parameter beside a change, to a coroutine, to a parallel
+// loop's body, to a borrowed result's receiver, to a let that borrows and to a closure.
+//> 1 2 3 2 2
+//> 2 1 3 1
+//> 4 1 2
+//> 2 2 2
+//> 6 2
+//> 3 3 1 3 
+typealias Nums = Array with Count
+
+typealias Rows = Array with Nums
+
+let shared = Nums from [1, 2]
+
+type Held
+	export var ns as Nums
+	export static let fixed = Nums from [1, 2, 3]
+
+	static function make(k Count) returns Self
+		return Self{ns: Nums from [k, k]}
+	end 'make'
+
+	function lent() returns borrowed Nums
+		return ns
+	end 'lent'
+end 'Held'
+
+function size(ns Nums) returns Count
+	return ns.count()
+end 'size'
+
+function late(lazy ns Nums, mutates into Nums) returns Count
+	into.push(1)
+	return ns.count()
+end 'late'
+
+function lazies(k Count)
+	var into = Nums.create(0)
+	let a = late(Nums from [k], into: into)
+	let b = late(shared, into: into)
+	let c = late(Held.fixed, into: into)
+	let d = late(Held.make(k).ns, into: into)
+	let e = late(Held.make(k).lent(), into: into)
+	print("{a} {b} {c} {d} {e}\n")
+end 'lazies'
+
+function started(k Count)
+	let a = async size(shared if k > 1 else Held.fixed)
+	let b = async size(Nums from [k])
+	let c = async size(Held.fixed)
+	let d = async size(match k 'm'
+		0 gives Nums.create(0)
+		default gives [k] as Nums
+	end 'm')
+	print("{await a} {await b} {await c} {await d}\n")
+end 'started'
+
+function iterated(k Count)
+	var rows = Rows from [[k], [k, k]]
+	var counts = Nums from [0, 0]
+	parallel row in rows 'rows'
+		row.push(size(Nums from [k]))
+	end 'rows'
+	for row in rows 'each'
+		counts.push(row.count())
+	end 'each'
+	print("{counts.count()} {size(Nums from [k])} {size(try rows.get(0) otherwise shared)}\n")
+end 'iterated'
+
+function lends(k Count)
+	let a = Held.make(k)
+	let held = a.lent()
+	let views = function() gives size(Held.make(k).lent())
+	print("{size(Held.make(k).lent())} {held.count()} {views()}\n")
+end 'lends'
+
+typealias Helds = Array with Held
+
+type Boxes
+	export var all as Helds
+
+	static function make(k Count) returns Self
+		return Self{all: [Held.make(k), Held.make(k)]}
+	end 'make'
+
+	function at(mutates self, i ElementIndex) returns borrowed Held requires i < self.all.count()
+		return self.all.get(i)
+	end 'at'
+
+	function puts(mutates self, i ElementIndex, k Count)
+		if i < self.all.count() then self.at(i).ns = Nums from [k]
+	end 'puts'
+
+	function writes(mutates self, k Count)
+		self.puts(0, k: k)
+		if self.all.count() > 1 then self.at(1).ns.push(k)
+		var boxes = Helds from [Held.make(k), Held.make(k)]
+		parallel box in boxes 'each'
+			box.ns = Nums from [k, k, k]
+		end 'each'
+		for box in boxes 'read'
+			print("{box.ns.count()} ")
+		end 'read'
+		for held in self.all 'all'
+			print("{held.ns.count()} ")
+		end 'all'
+		print("\n")
+	end 'writes'
+end 'Boxes'
+
+function walked(k Count)
+	var sum = 0 as Count
+	for n in Held.fixed 'fixed'
+		sum = try sum + n otherwise 0
+	end 'fixed'
+	var seen = 0 as Count
+	for _ in Held.fixed if k > 5 else shared 'temporary'
+		seen = try seen + 1 otherwise 0
+	end 'temporary'
+	print("{sum} {seen}\n")
+end 'walked'
+
+function main() returns ExitCode
+	lazies(2)
+	started(2)
+	iterated(2)
+	lends(2)
+	walked(2)
+	var boxes = Boxes.make(2)
+	boxes.writes(2)
+	return 0
+end 'main'
+// unsupported-targets: wasm32-wasi

@@ -158,21 +158,21 @@ function movePart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 	end 'refused'
 	let m = OwnMove.make(fieldsOf(path), ty: MovedType.taken(ownType(o, node: e)), site: site, dest: dest)
 	var moves = OwnMoves.create(0)
-	if s.hasPartial(path.root) 'earlier'
-		let fact = s.factOf(path.root)
+	if s.hasPartial(path.rootLocal()) 'earlier'
+		let fact = s.factOf(path.rootLocal())
 		for i in 0 upto fact.moves.count() 'each'
 			if not m.covers(fact.moves.get(i).fields) then moves.push(fact.moves.get(i).clone())
 		end 'each'
 	end 'earlier'
 	moves.insert(0, value: m)
 	o.partials = table.successor(o.partials)
-	return withFact(withChanges(o, s: s), fact: OwnFact.partly(path.root, site: site, moves: moves))
+	return withFact(withChanges(o, s: s), fact: OwnFact.partly(path.rootLocal(), site: site, moves: moves))
 end 'movePart'
 
 // movedPartRefusal is the message of a use of path, a part of the local that move m took a part out of: how path lies to the
 // field m took (that very field, a part inside it, or a field that overlaps it), where it went, and what to do.
 function movedPartRefusal(o Ownership, p ast.Project, ms ast.ModuleState, m OwnMove, path AccessPath, inside bool, remedy String) returns String
-	let moved = moveText(o, p: p, ms: ms, m: m, root: path.root)
+	let moved = moveText(o, p: p, ms: ms, m: m, root: path.rootLocal())
 	let read = pathText(o, p: p, ms: ms, path: path)
 	var relation = "overlaps '{moved}', which was moved"
 	if inside then relation = "lies inside '{moved}', which was moved"
@@ -185,13 +185,13 @@ end 'movedPartRefusal'
 function readPart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, s OwnState) returns bool
 	let path = pathOf(o, p: p, ms: ms, e: e)
 	if not path.isPlace() or path.crossesElement() then return false
-	if not s.hasPartial(path.root) then return false
-	let fact = s.factOf(path.root)
+	if not s.hasPartial(path.rootLocal()) then return false
+	let fact = s.factOf(path.rootLocal())
 	for i in 0 upto fact.moves.count() 'each'
 		if fact.moves.get(i).overlapsPath(path) 'gone'
 			o.refusedValue = RefusedValue.refused(e)
 			let refusal = movedPartRefusal(o, p: p, ms: ms, m: fact.moves.get(i), path: path, inside: false, remedy: "before using it")
-			keepRefusal(o, p: p, ms: ms, node: e, l: path.root, refusal: refusal.clone(), site: fact.moves.get(i).site, s: s)
+			keepRefusal(o, p: p, ms: ms, node: e, l: path.rootLocal(), refusal: refusal.clone(), site: fact.moves.get(i).site, s: s)
 			fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: diag.errUseAfterMove, msg: refusal)
 			break 'each'
 		end 'gone'
@@ -204,8 +204,8 @@ end 'readPart'
 // dropped in its remaining parts. It misses when the local has lost nothing that the assignment touches.
 function assignPart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, target ast.NodeID, path AccessPath, s OwnState) returns OwnState throws ast.Miss
 	if o.partials == 0 or s.dead or path.crossesElement() then throw ast.Miss.notFound
-	if not s.hasPartial(path.root) then throw ast.Miss.notFound
-	let fact = s.factOf(path.root)
+	if not s.hasPartial(path.rootLocal()) then throw ast.Miss.notFound
+	let fact = s.factOf(path.rootLocal())
 	let site = offsetOfOwn(o, p: p, ms: ms, node: st)
 	var kept = OwnMoves.create(0)
 	var partlyGone = false
@@ -227,8 +227,8 @@ function assignPart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 		requireOverwriteDroppable(o, p: p, ms: ms, st: st, target: target, s: s)
 		if not partlyGone then return s.clone()
 	end 'kept'
-	if kept.count() == 0 then return whole(s.clone(), l: path.root)
-	return withFact(s.clone(), fact: OwnFact.partly(path.root, site: fact.site, moves: kept))
+	if kept.count() == 0 then return whole(s.clone(), l: path.rootLocal())
+	return withFact(s.clone(), fact: OwnFact.partly(path.rootLocal(), site: fact.site, moves: kept))
 end 'assignPart'
 
 // requireRemainder is the drop of what a value of type ty keeps when the moves have taken their fields out of it: each
@@ -318,7 +318,8 @@ end 'nothingLeftIn'
 // nothingLeftInside are those of nothingLeftIn that lie inside the place path, a part of a local.
 function nothingLeftInside(s OwnState, path AccessPath) returns OwnMoves
 	var out = OwnMoves.create(0)
-	for move in nothingLeftIn(s, l: path.root) 'moves'
+	if not path.isPlace() then return out
+	for move in nothingLeftIn(s, l: path.rootLocal()) 'moves'
 		if move.fields.count() > path.steps.count() and move.overlapsPath(path) then out.push(move.clone())
 	end 'moves'
 	return out

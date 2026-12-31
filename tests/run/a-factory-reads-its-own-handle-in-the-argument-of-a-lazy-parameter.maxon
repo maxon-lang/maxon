@@ -1,0 +1,29 @@
+// A service's factory, which binds no receiver, may read its own handle in the argument of a lazy parameter, of a plain call
+// and of one that async starts: the argument names no place of the factory's.
+//> started 2
+typealias Amount = int(0 to 1000)
+
+// late reads target only where wanted says to, which no call here does.
+function late(lazy target Pinger.handle, wanted bool) returns Amount
+	if wanted then target.requestStop()
+	return 1
+end 'late'
+
+service Pinger has stopPolicy Drain
+	var started as Amount
+
+	static function create() returns Self
+		var count = late(self.handle, wanted: false)
+		let other = async late(self.handle, wanted: false)
+		count = try count + await other otherwise panic("create: the count of calls is past its range")
+		print("started {count}\n")
+		return Self{started: count}
+	end 'create'
+end 'Pinger'
+
+function main() returns ExitCode
+	let pinger = spawn Pinger.create()
+	pinger.stop()
+	return 0
+end 'main'
+// unsupported-targets: wasm32-wasi

@@ -292,9 +292,9 @@ function viewAssignOwn(mutates o Ownership, p ast.Project, mutates ms ast.Module
 			if heldByBinding(o, bound: bound, path: held) then continue 'each'
 			// One local stands for what the statement keeps on every run: reached through what lends it, it is what the run
 			// before kept, which this run ends.
-			let retired = held.root != path.root and ended.contains(held.root)
-			if not retired and madeWithin(o, holder: local, made: held.root) 'given'
-				given.push(held.root)
+			let retired = not held.sharesRoot(path) and ended.contains(held.rootLocal())
+			if not retired and madeWithin(o, holder: local, made: held.rootLocal()) 'given'
+				given.push(held.rootLocal())
 				continue 'each'
 			end 'given'
 			let lender = pathText(o, p: p, ms: ms, path: held)
@@ -426,7 +426,7 @@ end 'boundPaths'
 // heldThrough are the places that a binding to a borrowed result lent from path holds, as boundPaths says.
 function heldThrough(o Ownership, ms ast.ModuleState, path AccessPath, s OwnState) returns AccessPaths
 	var out = AccessPaths.create(0)
-	let bound = lentBinding(o, ms: ms, local: path.root)
+	let bound = lentBinding(o, ms: ms, local: path.rootLocal())
 	if bound == 0 'owner'
 		out.push(path.clone())
 		return out
@@ -437,7 +437,7 @@ function heldThrough(o Ownership, ms ast.ModuleState, path AccessPath, s OwnStat
 		end 'same'
 	end 'held'
 	for h in s.holds 'given'
-		if h.holder == path.root then out.push(AccessPath.at(h.held))
+		if path.rootedAt(h.holder) then out.push(AccessPath.at(h.held))
 	end 'given'
 	return out
 end 'heldThrough'
@@ -731,7 +731,7 @@ function liftCaptured(mutates o Ownership, inner Ownership, captures ast.Capture
 	for capture in captures 'captures'
 		if capture.conv == ast.Convention.convMutates and isChangedCapture(inner, local: capture.innerLocal) then o.changedCaptures.insert(capture.outerLocal as Count, value: true)
 		for place in inner.changedPlaces 'places'
-			if place.path.root != capture.innerLocal then continue 'places'
+			if not place.path.rootedAt(capture.innerLocal) then continue 'places'
 			changed.push(PlaceChange.make(place.path.rebased(capture.outerLocal), site: place.site))
 			noteChangedPlace(o, path: place.path.rebased(capture.outerLocal), site: place.site)
 		end 'places'
@@ -747,7 +747,7 @@ end 'liftCaptured'
 function noteChangedPlace(mutates o Ownership, path AccessPath, site diag.U32)
 	if not o.closureTy.isClosure() then return
 	let place = lentPlace(o, path: path)
-	if not o.c.typing.localAt(place.root as Count).isCapture then return
+	if not place.isPlace() or not o.c.typing.localAt(place.rootLocal() as Count).isCapture then return
 	for noted in o.changedPlaces 'noted'
 		if noted.path.contains(place) then return
 	end 'noted'
@@ -1461,7 +1461,7 @@ end 'requireLentToChange'
 // it. The advice names what lies where the caller lent it, for a local that holds it in the frame (adviceInPlaceOf), and
 // is otherwise instead.
 function refuseUnlentRoot(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, walk LentWalk, site diag.U32, root ast.LocalEntry, path AccessPath, lies String, instead String)
-	let advice = try adviceInPlaceOf(o, p: p, ms: ms, e: e, walk: walk, root: root, local: path.root) otherwise instead.clone()
+	let advice = try adviceInPlaceOf(o, p: p, ms: ms, e: e, walk: walk, root: root, local: path.rootLocal()) otherwise instead.clone()
 	refuseReturn(o, p: p, walk: walk, site: site, code: walk.code, msg: "{lies}; {advice}, or declare 'returns T' to give a value")
 end 'refuseUnlentRoot'
 
@@ -1501,7 +1501,7 @@ function lendsThroughMarker(o Ownership, p ast.Project, ms ast.ModuleState, walk
 end 'lendsThroughMarker'
 
 function rootsInMarker(o Ownership, ms ast.ModuleState, path AccessPath) returns bool
-	return path.isPlace() and ast.isMutatesBinding(ms.tree(), v: o.c.typing.localAt(path.root as Count))
+	return path.isPlace() and ast.isMutatesBinding(ms.tree(), v: o.c.typing.localAt(path.rootLocal() as Count))
 end 'rootsInMarker'
 
 // refusedLentPlace refuses the return, to be changed, of the place text, which e names, or selects from what the call
@@ -1562,7 +1562,7 @@ end 'requireReturnedInPlace'
 function requireValueInPlace(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID)
 	let path = pathOf(o, p: p, ms: ms, e: e)
 	if not path.isPlace() or path.steps.count() > 0 then return
-	let root = o.c.typing.localAt(path.root as Count).clone()
+	let root = o.c.typing.localAt(path.rootLocal() as Count).clone()
 	let bound = boundSubject(o.c.typing, root: root) != 0
 	if not root.isSelf and not bound then return
 	let generic = ast.mentionsTypeParam(ms.types, reads: p.types, t: root.ty)
@@ -1570,7 +1570,7 @@ function requireValueInPlace(mutates o Ownership, p ast.Project, ms ast.ModuleSt
 	let fnName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: ownFunction(o)).name.clone()
 	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
 	if bound 'payload'
-		if (inPlace and not generic) or o.refusedLends.has(path.root as Count) then return
+		if (inPlace and not generic) or o.refusedLends.has(path.rootLocal() as Count) then return
 		let unmarked = " and drop 'mutates'" if ast.isMutatesBinding(ms.tree(), v: root) else ""
 		let advice = ", or take 'self' as a let{unmarked} to lend it to be read" if letSelfCompiles(o, p: p, ms: ms, lender: 0 as ast.NodeID) else ""
 		// Nothing in a frozen payload is lent to be changed, so no part of it is one to return.
@@ -1615,9 +1615,9 @@ function failLentReadOnly(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 			return
 		end 'lent'
 		if path.isPlace() 'named'
-			let root = o.c.typing.localAt(path.root as Count).clone()
+			let root = o.c.typing.localAt(path.rootLocal() as Count).clone()
 			if boundSubject(o.c.typing, root: root) != 0 'bound'
-				if o.refusedLends.has(path.root as Count) then return
+				if o.refusedLends.has(path.rootLocal() as Count) then return
 				if not ast.isMutatesBinding(ms.tree(), v: root) 'plain'
 					followSubject(o, p: p, ms: ms, path: path, asked: Asked.placeToChange, site: site, walk: walk)
 					return
@@ -1638,7 +1638,7 @@ end 'failLentReadOnly'
 // failPlainBinding refuses the lend, to be changed, of what lies in the binding at the root of path, written without
 // 'mutates': it holds a copy of the payload's word, so what it is lent from has no address.
 function failPlainBinding(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, site diag.U32, walk LentWalk)
-	let name = o.c.typing.localAt(path.root as Count).name.clone()
+	let name = o.c.typing.localAt(path.rootLocal() as Count).name.clone()
 	let fix = matchMutatesFix(o, p: p, ms: ms, path: path, change: ChangeKind.inPlace, site: walk.at(site))
 	refuseReturn(o, p: p, walk: walk, site: site, code: walk.code, msg: "'{walk.fnName}' lends a place to be changed, and '{name}' is bound without 'mutates', which only reads the payload; write 'mutates {name}' in the pattern to lend what lies in it", fix: fix)
 end 'failPlainBinding'
@@ -1710,7 +1710,7 @@ end 'walkPast'
 // stands for itself: a parameter lent for the call holds it past the return, and nothing else does. asked says which of the two
 // it is: a parameter that the function takes over ends with it, and what that borrows is the caller's.
 function requireRootLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, path AccessPath, asked Asked, site diag.U32, walk LentWalk)
-	let root = o.c.typing.localAt(path.root as Count).clone()
+	let root = o.c.typing.localAt(path.rootLocal() as Count).clone()
 	// A value borrows the local, whichever part of it a call on the way was given.
 	let text = root.name.clone() if walk.borrowedAt.isBorrows() else pathText(o, p: p, ms: ms, path: path)
 	if root.isLazy 'lazy'
@@ -2330,7 +2330,7 @@ end 'isCaptureOf'
 // liesInSelf is whether path lies in 'self'. A borrow of a self that no method replaces holds nothing (holdBorrows), so
 // its function values are found among the holders.
 function liesInSelf(o Ownership, path AccessPath) returns bool
-	let root = lentRoot(o, path: path)
+	let root = try lentRoot(o, path: path) otherwise return false
 	return o.c.typing.localAt(root as Count).isSelf
 end 'liesInSelf'
 
@@ -2368,7 +2368,7 @@ end 'lendSubject'
 // and is nothing otherwise, or where the marker would not make the change legal: one that drops a payload that cannot be
 // dropped, or one of a binding that something else has (markedStaysHeld).
 function matchMutatesFix(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, change ChangeKind, site diag.U32) returns diag.Fix
-	let root = o.c.typing.localAt(path.root as Count).clone()
+	let root = o.c.typing.localAt(path.rootLocal() as Count).clone()
 	let binding = root.definedAt
 	if ms.tree().kindOf(binding) != ast.NodeKind.patternBinding or ast.patternBindingIsMutates(ms.tree(), id: binding) then return diag.Fix.none()
 	if rebindsVariable(change, path: path) and droppableLack(o, p: p, ms: ms, t: root.ty).missing then return diag.Fix.none()
@@ -2377,7 +2377,7 @@ function matchMutatesFix(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 	while i > 0 'matches'
 		i = i - 1
 		let entry = o.borrowingMatchAt(i).clone()
-		let arm = try armBinding(o, ms: ms, core: entry.core, l: path.root) otherwise continue 'matches'
+		let arm = try armBinding(o, ms: ms, core: entry.core, l: path.rootLocal()) otherwise continue 'matches'
 		if not takesMutates(o, p: p, ms: ms, entry: entry, arm: arm, site: site) or markedStaysHeld(o, p: p, ms: ms, path: path, site: site) then break 'matches'
 		return insertFix(ms.tree(), kind: diag.FixKind.matchMutates, at: ms.tree().startOf(binding), text: "mutates ")
 	end 'matches'
@@ -2413,15 +2413,9 @@ end 'takesMutates'
 function refusesChange(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, held Count, path AccessPath, site diag.U32) returns bool
 	for i in 0 upto held 'held'
 		if not projectionOverlaps(o, p: p, ms: ms, index: i, path: path) then continue 'held'
-		if o.projectionAt(i).lender == ast.noLocal then return true
-		var lets = ast.LocalIDList.create(0)
-		lets.push(o.projectionAt(i).lender)
-		var next = 0 as Count
-		while next < lets.count() 'lets'
-			let local = lets.get(next)
+		let holder = try o.projectionAt(i).lender.boundLocal() otherwise return true
+		for local in lentOnFrom(o, p: p, ms: ms, holder: holder) 'lets'
 			if isHeld(o, p: p, ms: ms, local: local) or readAfter(o, p: p, ms: ms, local: local, site: site) then return true
-			lendsOn(o, p: p, ms: ms, local: local, into: lets)
-			next = next + 1
 		end 'lets'
 	end 'held'
 	return false
@@ -2465,7 +2459,7 @@ end 'localsNamedAt'
 function markedStaysHeld(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, site diag.U32) returns bool
 	if refusesChange(o, p: p, ms: ms, held: o.projections.count(), path: path, site: site) then return true
 	// A function value reads the parts of what it borrows when it is called, so they may change.
-	return path.steps.count() == 0 and isHeld(o, p: p, ms: ms, local: path.root)
+	return path.steps.count() == 0 and isHeld(o, p: p, ms: ms, local: path.rootLocal())
 end 'markedStaysHeld'
 
 // usesAny is whether the code at e uses a place that overlaps one of paths: by a name, a member or self, through a let bound
@@ -2487,7 +2481,7 @@ function usesAny(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 			for path in paths 'overlapping'
 				if closes(o, subject: path, path: used) then return true
 				for i in 0 upto o.projections.count() 'lets'
-					if o.projectionAt(i).lender == used.root and closes(o, subject: path, path: o.projectionAt(i).subject) then return true
+					if o.projectionAt(i).lender.holds(used.rootLocal()) and closes(o, subject: path, path: o.projectionAt(i).subject) then return true
 				end 'lets'
 			end 'overlapping'
 			return false
@@ -2606,7 +2600,7 @@ function subjectConsumesFix(o Ownership, p ast.Project, ms ast.ModuleState, core
 	let path = pathOf(o, p: p, ms: ms, e: subject)
 	if not path.isPlace() then return matchConsumesFix(ms.tree(), subject: subject, param: 0 as ast.NodeID)
 	if path.steps.count() > 0 then return diag.Fix.none()
-	let root = o.c.typing.localAt(path.root as Count).clone()
+	let root = o.c.typing.localAt(path.rootLocal() as Count).clone()
 	if root.isSelf or root.isCapture or root.projected then return diag.Fix.none()
 	if root.isParam and root.conv == ast.Convention.convLet 'lent'
 		return matchConsumesFix(ms.tree(), subject: subject, param: root.definedAt)
@@ -2812,7 +2806,7 @@ end 'namesOwn'
 
 // copiedPlace is what to copy for a read of source: source as far as fields reach, which a program can name, where that has a copy.
 function copiedPlace(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, source AccessPath) returns AccessPath throws ast.Miss
-	var named = AccessPath.at(source.root)
+	var named = source.whole()
 	for step in source.steps 'steps'
 		if step.kind != StepKind.stepField then break 'steps'
 		named.steps.push(step.clone())
@@ -2890,9 +2884,9 @@ end 'noteOutsideRead'
 // liftOutside rewrites place as the code around the parallel loop at the index at reaches it, and is whether that code does:
 // not where place lies in what an iteration declares or in the element that it is lent, by whichever name.
 function liftOutside(o Ownership, at Count, mutates place AccessPath) returns bool
-	while (place.root as Count) >= (o.parallelAt(at).from as Count) 'inside'
-		if place.root == o.parallelAt(at).element then return false
-		let lender = try lenderOf(o, local: place.root) otherwise return false
+	while place.isPlace() and (place.rootLocal() as Count) >= (o.parallelAt(at).from as Count) 'inside'
+		if place.rootedAt(o.parallelAt(at).element) then return false
+		let lender = try lenderOf(o, local: place.rootLocal()) otherwise return false
 		place = lender.through(place)
 	end 'inside'
 	return true
@@ -2957,7 +2951,8 @@ function lentPlace(o Ownership, path AccessPath) returns AccessPath
 	var rounds = o.lenders.count()
 	while rounds > 0 'lenders'
 		rounds = rounds - 1
-		let lender = try lenderOf(o, local: out.root) otherwise return out
+		let local = try out.root.local() otherwise return out
+		let lender = try lenderOf(o, local: local) otherwise return out
 		out = lender.through(out)
 	end 'lenders'
 	return out
@@ -2966,13 +2961,14 @@ end 'lentPlace'
 // Each question below answers for lentPlace of path, and makes that place only where path starts at a lent variable.
 function startsAtLent(o Ownership, path AccessPath) returns bool
 	for i in 0 upto o.lenders.count() 'lenders'
-		if o.lenders.get(i).local == path.root then return true
+		if path.rootedAt(o.lenders.get(i).local) then return true
 	end 'lenders'
 	return false
 end 'startsAtLent'
 
-function lentRoot(o Ownership, path AccessPath) returns ast.LocalID
-	return lentPlace(o, path: path).root if startsAtLent(o, path: path) else path.root
+function lentRoot(o Ownership, path AccessPath) returns ast.LocalID throws ast.Miss
+	if not startsAtLent(o, path: path) then return try path.root.local()
+	return try lentPlace(o, path: path).root.local()
 end 'lentRoot'
 
 function lentCrossesFrozen(o Ownership, path AccessPath) returns bool

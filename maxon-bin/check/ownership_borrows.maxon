@@ -370,7 +370,7 @@ function addPlaceBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 	let places = unrefusedLentPlaces(o, p: p, ms: ms, e: place)
 	if places.lost then out.unfollow()
 	for path in places.paths 'lent'
-		out.add(o.c.typing.localAt(path.root as Count).name, path: path.clone(), changes: false)
+		out.add(o.c.typing.localAt(path.rootLocal() as Count).name, path: path.clone(), changes: false)
 	end 'lent'
 	if out.lasting or not liesInTemporary(o, p: p, ms: ms, e: place, fallback: fallback) then return
 	out.untracked = true
@@ -443,11 +443,11 @@ function addMatchBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 		end 'bindings'
 		let given = valueBorrows(o, p: p, ms: ms, e: ast.matchArmValue(ms.tree(), id: arm), fallback: false)
 		for held in given.places 'places'
-			if bound.contains(held.path.root) 'payload'
+			if bound.contains(held.path.rootLocal()) 'payload'
 				addSubjectBorrows(o, p: p, ms: ms, subject: subject, place: true, out: out)
 				continue 'places'
 			end 'payload'
-			out.add(o.c.typing.localAt(held.path.root as Count).name, path: held.path.clone(), changes: held.changes)
+			out.add(o.c.typing.localAt(held.path.rootLocal() as Count).name, path: held.path.clone(), changes: held.changes)
 		end 'places'
 		for local in given.inherits 'inherits'
 			if bound.contains(local) 'carried'
@@ -547,21 +547,25 @@ function holdBorrowed(mutates o Ownership, ms ast.ModuleState, b OwnBorrows, by 
 	end 'locals'
 end 'holdBorrowed'
 
-// copyBorrows is whether a copy of the value of e, a borrowed result, may borrow the place of the local root, itself or through
-// a let that is lent it, or what the compiler cannot follow, as a value that the statement drops is.
-function copyBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, root ast.LocalID) returns bool
+// copyBorrows is whether a copy of the value of e, a borrowed result, may borrow the variable that the place apart lies in,
+// itself or through a let that is lent it, or what the compiler cannot follow, as a value that the statement drops is. Where
+// apart is no place, only the latter counts.
+function copyBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, apart AccessPath) returns bool
 	var b = OwnBorrows.new()
 	_ = addCarriedBorrows(o, p: p, ms: ms, e: e, fallback: false, out: b)
-	if b.untracked or b.roots.contains(root) then return true
+	if b.untracked then return true
+	for root in b.roots 'roots'
+		if apart.rootedAt(root) then return true
+	end 'roots'
 	var lets = b.roots.clone()
 	lets.append(b.inherits.clone())
 	var next = 0 as Count
 	while next < lets.count() 'lets'
 		let local = lets.get(next)
 		for i in 0 upto o.projections.count() 'lends'
-			if o.projectionAt(i).lender != local then continue 'lends'
-			let lent = o.projectionAt(i).subject.root
-			if lent == root then return true
+			if not o.projectionAt(i).lender.holds(local) then continue 'lends'
+			if apart.sharesRoot(o.projectionAt(i).subject) then return true
+			let lent = o.projectionAt(i).subject.rootLocal()
 			if not lets.contains(lent) then lets.push(lent)
 		end 'lends'
 		next = next + 1
@@ -682,7 +686,7 @@ function storedRoots(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	var out = ast.LocalIDList.create(0)
 	if not holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: typed)) then return out
 	for path in lentPaths(o, p: p, ms: ms, e: target) 'paths'
-		if not out.contains(path.root) then out.push(path.root)
+		if not out.contains(path.rootLocal()) then out.push(path.rootLocal())
 	end 'paths'
 	return out
 end 'storedRoots'
@@ -963,7 +967,7 @@ function standsFor(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 	let entry = o.c.typing.localAt(local as Count).clone()
 	if not isLentLet(ms.tree(), l: entry) or offsetOfOwn(o, p: p, ms: ms, node: entry.definedAt) < from then throw ast.Miss.notFound
 	for i in 0 upto o.projections.count() 'lends'
-		if o.projectionAt(i).lender == local then out.add(entry.name, path: o.projectionAt(i).subject.clone(), changes: false)
+		if o.projectionAt(i).lender.holds(local) then out.add(entry.name, path: o.projectionAt(i).subject.clone(), changes: false)
 	end 'lends'
 	for hold in s.holds 'keeps'
 		if hold.holder == local then out.add(entry.name, path: AccessPath.at(hold.held), changes: false)

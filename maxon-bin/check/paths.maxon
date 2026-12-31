@@ -65,28 +65,78 @@ end 'PathStep'
 
 typealias PathSteps = Array with PathStep
 
-// AccessPath names a place: a local or parameter followed by selections from it. A path whose root is noLocal names no
-// place: the expression computes a fresh value.
+// PathRoot is the local that a path starts at, or nowhere where it names no place.
+union PathRoot
+	nowhere
+	of(local ast.LocalID)
+
+	// local is the local, and misses for nowhere.
+	function local() returns ast.LocalID throws ast.Miss
+		return match self 'root'
+			nowhere throws ast.Miss.notFound
+			of(held) gives held
+		end 'root'
+	end 'local'
+
+	// same is whether both are one local, or both nowhere.
+	function same(other PathRoot) returns bool
+		return match self 'root'
+			nowhere gives not other.isLocal()
+			of(held) gives (try (other.local() == held) otherwise false)
+		end 'root'
+	end 'same'
+
+	function isLocal() returns bool
+		return match self 'root'
+			nowhere gives false
+			of(_) gives true
+		end 'root'
+	end 'isLocal'
+end 'PathRoot'
+
+// AccessPath names a place: a local or parameter followed by selections from it. A path rooted nowhere names no place: the
+// expression computes a fresh value.
 type AccessPath
-	var root as ast.LocalID
+	var root as PathRoot
 	var steps as PathSteps
 
 	static function none() returns AccessPath
-		return AccessPath{root: ast.noLocal, steps: PathSteps.create(0)}
+		return AccessPath{root: PathRoot.nowhere, steps: PathSteps.create(0)}
 	end 'none'
 
 	static function at(root ast.LocalID) returns AccessPath
-		return AccessPath{root: root, steps: PathSteps.create(0)}
+		return AccessPath{root: PathRoot.of(root), steps: PathSteps.create(0)}
 	end 'at'
+
+	// whole is the variable that the place lies in, with no step into it, and no place where this is none.
+	function whole() returns AccessPath
+		return AccessPath{root: root.clone(), steps: PathSteps.create(0)}
+	end 'whole'
 
 	// rebased is the same part of another local.
 	function rebased(onto ast.LocalID) returns AccessPath
-		return AccessPath{root: onto, steps: steps.clone()}
+		return AccessPath{root: PathRoot.of(onto), steps: steps.clone()}
 	end 'rebased'
 
 	function isPlace() returns bool
-		return root != ast.noLocal
+		return root.isLocal()
 	end 'isPlace'
+
+	// rootLocal is the local that a path that is a place starts at.
+	function rootLocal() returns ast.LocalID
+		return try root.local() otherwise panic("paths: a path that names no place is asked for its local")
+	end 'rootLocal'
+
+	// rootedAt is whether the path is a place in local.
+	function rootedAt(local ast.LocalID) returns bool
+		return try (root.local() == local) otherwise false
+	end 'rootedAt'
+
+	// sharesRoot is whether both are places in one local.
+	function sharesRoot(q AccessPath) returns bool
+		let local = try root.local() otherwise return false
+		return q.rootedAt(local)
+	end 'sharesRoot'
 
 	// crossesFrozen is whether a place lies inside a frozen value, whose contents nothing may change or take.
 	function crossesFrozen() returns bool
@@ -106,7 +156,7 @@ type AccessPath
 
 	// overlaps is whether two accesses can reach the same storage: one path is a prefix of the other.
 	function overlaps(q AccessPath) returns bool
-		if root != q.root then return false
+		if not self.sharesRoot(q) then return false
 		var n = steps.count()
 		if q.steps.count() < n then n = q.steps.count()
 		for i in 0 upto n 'each'
@@ -187,7 +237,7 @@ end 'crossesLetField'
 
 function pathText(o Ownership, p ast.Project, ms ast.ModuleState, path AccessPath) returns String
 	var b = ByteArray.create(0)
-	b.appendString(o.c.typing.localAt(path.root as Count).name)
+	b.appendString(o.c.typing.localAt(path.rootLocal() as Count).name)
 	for i in 0 upto path.steps.count() 'each'
 		let k = path.steps.get(i).kind
 		if k == StepKind.stepElement 'element'
@@ -207,7 +257,10 @@ function fieldPathType(o Ownership, p ast.Project, mutates ms ast.ModuleState, p
 	for step in path.steps 'steps'
 		if step.kind != StepKind.stepField then return ast.noType
 	end 'steps'
-	if path.steps.isEmpty() then return o.c.typing.localAt(path.root as Count).ty
+	if path.steps.isEmpty() 'whole'
+		if not path.isPlace() then return ast.noType
+		return o.c.typing.localAt(path.rootLocal() as Count).ty
+	end 'whole'
 	let last = path.stepAt(table.predecessor(path.steps.count()))
 	return ast.fieldType(ms.types, reads: p.types, owner: last.owner, index: last.field)
 end 'fieldPathType'
@@ -835,7 +888,7 @@ end 'addWrittenPaths'
 function addValuePaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates out LentPlaces)
 	let path = pathOf(o, p: p, ms: ms, e: e)
 	if path.isPlace() 'named'
-		if endsWithRead(o, local: path.root) then out.lazyRead = LazyRead.parameter(path.root)
+		if endsWithRead(o, local: path.rootLocal()) then out.lazyRead = LazyRead.parameter(path.rootLocal())
 		out.add(path, read: false)
 		return
 	end 'named'

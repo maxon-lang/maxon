@@ -423,6 +423,7 @@ type OwnState
 
 	// isEmptied is whether the place is an array that a drain left empty.
 	function isEmptied(path AccessPath) returns bool
+		if not path.isPlace() then return false
 		let at = emptiedSlot(emptied, path: path)
 		return at < emptied.count() and samePath(emptied.get(at), b: path)
 	end 'isEmptied'
@@ -478,7 +479,7 @@ end 'emptiedSlot'
 // pathBefore is whether the path a, of fields only, comes before the path b: by root, then field by field, a path before
 // the longer ones it begins.
 function pathBefore(a AccessPath, b AccessPath) returns bool
-	if a.root != b.root then return a.root < b.root
+	if not a.sharesRoot(b) then return a.rootLocal() < b.rootLocal()
 	for i in 0 upto a.steps.count() 'each'
 		if i >= b.steps.count() then return false
 		if a.steps.get(i).field != b.steps.get(i).field then return a.steps.get(i).field < b.steps.get(i).field
@@ -557,7 +558,7 @@ function onlyFields(path AccessPath) returns bool
 end 'onlyFields'
 
 function samePath(a AccessPath, b AccessPath) returns bool
-	if a.root != b.root or a.steps.count() != b.steps.count() then return false
+	if not a.root.same(b.root) or a.steps.count() != b.steps.count() then return false
 	for i in 0 upto a.steps.count() 'each'
 		if not a.steps.get(i).same(b.steps.get(i)) then return false
 	end 'each'
@@ -568,7 +569,7 @@ end 'samePath'
 function emptiedMoves(s OwnState, l ast.LocalID) returns OwnMoves
 	var out = OwnMoves.create(0)
 	for i in 0 upto s.emptied.count() 'each'
-		if s.emptied.get(i).root == l and s.emptied.get(i).steps.count() > 0 'field'
+		if s.emptied.get(i).rootedAt(l) and s.emptied.get(i).steps.count() > 0 'field'
 			out.push(OwnMove.emptied(s.emptied.get(i).steps.clone()))
 		end 'field'
 	end 'each'
@@ -871,6 +872,36 @@ union Borrower
 	ofType(ty ast.TypeID)
 end 'Borrower'
 
+// HoldingLet is the let that holds a projection's place until its last use, where a let does: any other hold lasts for a
+// scope or an expression.
+union HoldingLet
+	noLet
+	bound(local ast.LocalID)
+
+	function isLet() returns bool
+		return match self 'holding'
+			noLet gives false
+			bound(_) gives true
+		end 'holding'
+	end 'isLet'
+
+	// holds is whether the let is local.
+	function holds(local ast.LocalID) returns bool
+		return match self 'holding'
+			noLet gives false
+			bound(held) gives held == local
+		end 'holding'
+	end 'holds'
+
+	// boundLocal is the let, and misses where none holds the place.
+	function boundLocal() returns ast.LocalID throws ast.Miss
+		return match self 'holding'
+			noLet throws ast.Miss.notFound
+			bound(held) gives held
+		end 'holding'
+	end 'boundLocal'
+end 'HoldingLet'
+
 // OwnProjection is a place that stays borrowed while code runs which must not change it: a match subject whose payload
 // bindings borrow from it while an arm runs, the collection a for walks while its body runs, or a place that an expression has evaluated to a borrow and uses again once
 // the rest of the expression has run: an argument of a call while the arguments after it are evaluated, the target of an
@@ -903,8 +934,8 @@ type OwnProjection
 	// a refusal has copied (apartCopy).
 	var at as ast.NodeID
 	// lender is, for a let bound to a borrowed result or to what a lent tuple holds, the let, which holds the place until
-	// its last use rather than for its scope (requireNotProjected); ast.noLocal for every other hold.
-	var lender as ast.LocalID
+	// its last use rather than for its scope (requireNotProjected).
+	var lender as HoldingLet
 	// lentFrom is whether subject is a place that the held expression was lent from, or that a value it made borrows, rather
 	// than the place it names (keepsItsPlace).
 	var lentFrom as bool
@@ -914,7 +945,7 @@ type OwnProjection
 	var arguing as Count
 
 	static function make(consumes subject AccessPath, place ast.NodeID, kind OwnProjectionKind, ty ast.TypeID) returns OwnProjection
-		return OwnProjection{subject: subject, place: place, kind: kind, ty: ty, holder: "", againstMoves: false, bound: 0 as ast.NodeID, borrower: Borrower.noValue, walked: false, madeFrom: AccessPath.none(), at: place, lender: ast.noLocal, lentFrom: false, byAddress: false, arguing: 0 as Count}
+		return OwnProjection{subject: subject, place: place, kind: kind, ty: ty, holder: "", againstMoves: false, bound: 0 as ast.NodeID, borrower: Borrower.noValue, walked: false, madeFrom: AccessPath.none(), at: place, lender: HoldingLet.noLet, lentFrom: false, byAddress: false, arguing: 0 as Count}
 	end 'make'
 
 	// known is the hold by the expression at of the place subject, found already.
@@ -925,7 +956,7 @@ type OwnProjection
 	end 'known'
 
 	static function capture(consumes subject AccessPath, kind OwnProjectionKind, ty ast.TypeID, consumes holder String) returns OwnProjection
-		return OwnProjection{subject: subject, place: 0 as ast.NodeID, kind: kind, ty: ty, holder: holder, againstMoves: false, bound: 0 as ast.NodeID, borrower: Borrower.noValue, walked: false, madeFrom: AccessPath.none(), at: 0 as ast.NodeID, lender: ast.noLocal, lentFrom: false, byAddress: false, arguing: 0 as Count}
+		return OwnProjection{subject: subject, place: 0 as ast.NodeID, kind: kind, ty: ty, holder: holder, againstMoves: false, bound: 0 as ast.NodeID, borrower: Borrower.noValue, walked: false, madeFrom: AccessPath.none(), at: 0 as ast.NodeID, lender: HoldingLet.noLet, lentFrom: false, byAddress: false, arguing: 0 as Count}
 	end 'capture'
 
 	// lent is the hold of the place subject by the let local, bound to bound: a borrowed result (projectLent), or what a
@@ -933,7 +964,7 @@ type OwnProjection
 	static function lent(consumes subject AccessPath, kind OwnProjectionKind, ty ast.TypeID, consumes holder String, bound ast.NodeID, local ast.LocalID) returns OwnProjection
 		var held = OwnProjection.capture(subject, kind: kind, ty: ty, holder: holder)
 		held.bound = bound
-		held.lender = local
+		held.lender = HoldingLet.bound(local)
 		return held
 	end 'lent'
 
@@ -1051,7 +1082,7 @@ type HeldPlace
 
 	// alike is whether other is the same place, reached in the same way.
 	function alike(other HeldPlace) returns bool
-		if changes != other.changes or path.root != other.path.root or path.steps.count() != other.path.steps.count() then return false
+		if changes != other.changes or not path.root.same(other.path.root) or path.steps.count() != other.path.steps.count() then return false
 		for i in 0 upto path.steps.count() 'steps'
 			if not path.stepAt(i).alike(other.path.stepAt(i)) then return false
 		end 'steps'
@@ -1142,7 +1173,8 @@ type OwnBorrows
 		end 'firstMutable' else if not changes and self.name == "" 'first'
 			self.name = borrowed.clone()
 		end 'first'
-		if not roots.contains(path.root) then roots.push(path.root)
+		let root = path.rootLocal()
+		if not roots.contains(root) then roots.push(root)
 		self.addPlace(HeldPlace.make(path, changes: changes))
 	end 'add'
 
@@ -1212,7 +1244,7 @@ type OwnBorrows
 	function placeIn(root ast.LocalID) returns AccessPath
 		var found = AccessPath.none()
 		for place in places 'places'
-			if place.path.root != root then continue 'places'
+			if not place.path.rootedAt(root) then continue 'places'
 			if found.isPlace() then return AccessPath.at(root)
 			found = place.path.clone()
 		end 'places'
@@ -1944,8 +1976,7 @@ end 'selfLocalOf'
 
 // fieldHolderOf is the local whose field a bare field name reads: the receiver, or what a closure in a method captured of it.
 function fieldHolderOf(o Ownership, p ast.Project, ms ast.ModuleState, name ast.NameInfo) returns ast.LocalID
-	if name.local != ast.noLocal then return name.local
-	return selfLocalOf(o, p: p, ms: ms)
+	return try name.capturedReceiver() otherwise selfLocalOf(o, p: p, ms: ms)
 end 'fieldHolderOf'
 
 // droppableLack is why a value of type t cannot be dropped, if it cannot.
@@ -1983,7 +2014,7 @@ end 'failCopyAdvised'
 // failApartAdvised is failCopyAdvised where the copy must live apart from the local that the place apart is rooted at, or,
 // where apart is no place, from what the statement drops: fallback alone is offered where a copy of e would not (copyBorrows).
 function failApartAdvised(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, code String, lead String, e ast.NodeID, t ast.TypeID, apart AccessPath, ifCopyable String, fallback String)
-	if copyBorrows(o, p: p, ms: ms, e: e, root: apart.root) 'borrows'
+	if copyBorrows(o, p: p, ms: ms, e: e, apart: apart) 'borrows'
 		fail(o, p: p, site: site, code: code, msg: "{lead}; {fallback}")
 		return
 	end 'borrows'
@@ -1996,7 +2027,7 @@ end 'failApartAdvised'
 // (copyBorrows).
 function apartCopy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, held AccessPath) returns String throws ast.Miss
 	if pathOf(o, p: p, ms: ms, e: e).isPlace() then return "{pathText(o, p: p, ms: ms, path: held)}.clone()"
-	if copyBorrows(o, p: p, ms: ms, e: e, root: held.root) then throw ast.Miss.notFound
+	if copyBorrows(o, p: p, ms: ms, e: e, apart: held) then throw ast.Miss.notFound
 	return try editedText(ms.tree(), e: e, edits: cloneEdits(ms.tree(), e: e))
 end 'apartCopy'
 
@@ -2613,7 +2644,7 @@ function copySource(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 		return copySource(o, p: p, ms: ms, e: receiver)
 	end 'lent'
 	let path = pathOf(o, p: p, ms: ms, e: e)
-	if not path.isPlace() or path.crossesFrozen() or isLentConstant(ms.tree(), typing: o.c.typing, l: o.c.typing.localAt(path.root as Count)) then return CopySource.unseen
+	if not path.isPlace() or path.crossesFrozen() or isLentConstant(ms.tree(), typing: o.c.typing, l: o.c.typing.localAt(path.rootLocal() as Count)) then return CopySource.unseen
 	return CopySource.place
 end 'copySource'
 
