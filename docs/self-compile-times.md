@@ -2432,6 +2432,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 12:00:53 | 8903a276 | The verifier holds the address of a field in an element to how far the elements are apart (#1217) | 542194 | 9141 | 9077 | 8585 | 21764864 | 1555.3 | 1603.6 | eric-pc x64-windows |  | 5377 | 126422 | 4.4 | 3.0 | 0.7 | 29446 | — | 254009879543 (index 91.763927, aeb347fe) |
 | 2026-12-31 12:23:28 | 8b2c6240 | The smaller findings of the review of the split are mended | 542265 | 9076 | 9528 | 8637 | 21768960 | 1548.9 | 1595.8 | eric-pc x64-windows | Lint +0.3% | 5319 | 126446 | 0.4 | 2.0 | 1.1 | 29654 | — | 254302618953 (index 91.725421, aeb347fe) |
 | 2026-12-31 12:38:19 | b2cb9964 | A signal that the model's search holds back is taken by the thread's next return from a call | 542279 | 9420 | 9435 | 8581 | 21768960 | 1556.5 | 1604.1 | eric-pc x64-windows |  | 5318 | 126446 | 5.3 | 1.5 | 0.6 | 29350 | — | 254006208002 (index 91.824592, aeb347fe) |
+| 2026-12-31 13:39:27 | 37c284e3 | Mend the two failures left by moving commands from maxon to maxon-dev | 542277 | 9022 | 9437 | 8559 | 21768960 | 1560.0 | 1608.6 | eric-pc x64-windows |  | 5259 | 126446 | 1.6 | 0.9 | 1.2 | 29451 | — | 254457478043 (index 91.770772, aeb347fe) |
 
 ## Accepted rises
 
@@ -2465,6 +2466,7 @@ its row by hand.
 | 2026-12-31 11:21:28 | 0b0c4892 | eric-pc x64-windows | Instructions | numbers kept in the bytes that hold their values (maxon#1217) and small steps before it, for 23% less peak memory |
 | 2026-12-31 11:32:55 | 1b086231 | eric-pc x64-windows | C2, Cached, Lint | a gain that 2 quiet rows in turn show |
 | 2026-12-31 11:47:22 | d1634891 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
+| 2026-12-31 13:39:27 | 37c284e3 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 
 ## Controls
 
@@ -4043,6 +4045,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 12:00:53 | 8903a276 | eric-pc x64-windows | 6 | 50873527 | 9242.0 | 62546 | 999.5 | 1.994 | 5.65 | 4.25 | — | 31363838 | 2.001 |
 | 2026-12-31 12:23:28 | 8b2c6240 | eric-pc x64-windows | 6 | 50878916 | 9243.5 | 64921 | 999.8 | 1.994 | 5.87 | 4.39 | — | 31363838 | 2.001 |
 | 2026-12-31 12:38:19 | b2cb9964 | eric-pc x64-windows | 6 | 50878916 | 9243.5 | 64515 | 1000.0 | 1.994 | 5.98 | 4.43 | — | 31363838 | 2.001 |
+| 2026-12-31 13:39:27 | 37c284e3 | eric-pc x64-windows | 6 | 50878916 | 9243.5 | 64390 | 1000.2 | 1.994 | 5.80 | 4.34 | — | 31363838 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
