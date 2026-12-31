@@ -570,12 +570,12 @@ export type Bound
 	export var id as NodeID
 	export var negative as bool
 	export var value as I128
-	export var real as I128
+	export var real as FloatReading
 	export var sized as String
 	export var limit as String
 
 	export static function make(id NodeID) returns Bound
-		return Bound{id: id, negative: false, value: I128.fromCount(0 as Count), real: I128.fromCount(0 as Count), sized: "", limit: ""}
+		return Bound{id: id, negative: false, value: I128.fromCount(0 as Count), real: FloatReading.ofWords(0 as Count, remainder: 0 as diag.U32), sized: "", limit: ""}
 	end 'make'
 end 'Bound'
 
@@ -2212,6 +2212,8 @@ end 'setIntLitMagnitude'
 
 export function newFloatLit(mutates t Tree, start diag.U32) returns NodeID
 	let id = t.alloc(NodeKind.floatLit, start: start)
+	let blk = t.reserve(2 as Count)
+	(try t.records.get(id as Count) otherwise panic("an AST node past the tree's records")).b = blk
 	return id
 end 'newFloatLit'
 
@@ -2223,15 +2225,16 @@ export function setFloatLitNegative(mutates t Tree, id NodeID)
 	(try t.records.get(id as Count) otherwise panic("an AST node past the tree's records")).flags = (try t.records.get(id as Count) otherwise panic("an AST node past the tree's records")).flags or (1 as Byte)
 end 'setFloatLitNegative'
 
-function floatLitMagnitude(t Tree, id NodeID) returns I128
+function floatLitMagnitude(t Tree, id NodeID) returns FloatReading
 	let lo = (try t.records.get(id as Count) otherwise panic("an AST node past the tree's records")).a as Count
-	let hi = (try t.records.get(id as Count) otherwise panic("an AST node past the tree's records")).b as Count
-	return I128.fromCount(lo or (hi shl 32))
+	let hi = t.blockWordAt(id, offset: 0 as Count) as Count
+	return FloatReading.ofWords(lo or (hi shl 32), remainder: t.blockWordAt(id, offset: 1 as Count))
 end 'floatLitMagnitude'
 
-export function setFloatLitMagnitude(mutates t Tree, id NodeID, value I128)
-	(try t.records.get(id as Count) otherwise panic("an AST node past the tree's records")).a = (value.lo and (4294967295 as Count)) as diag.U32
-	(try t.records.get(id as Count) otherwise panic("an AST node past the tree's records")).b = (value.lo / 4294967296) as diag.U32
+export function setFloatLitMagnitude(mutates t Tree, id NodeID, value FloatReading)
+	(try t.records.get(id as Count) otherwise panic("an AST node past the tree's records")).a = (value.bits and (4294967295 as Count)) as diag.U32
+	t.setBlockWordAt(id, offset: 0 as Count, value: (value.bits / 4294967296) as diag.U32)
+	t.setBlockWordAt(id, offset: 1 as Count, value: value.remainderWord())
 end 'setFloatLitMagnitude'
 
 export function newStrLit(mutates t Tree, start diag.U32) returns NodeID
@@ -2971,6 +2974,7 @@ function heldOf(t Tree, id NodeID, mutates out TreeParts)
 		rangeExpr then rangeExprHeld(t, id: id, out: out)
 		condExpr then condExprHeld(t, id: id, out: out)
 		tryExpr then tryExprHeld(t, id: id, out: out)
+		floatLit then floatLitHeld(t, id: id, out: out)
 		strLit then strLitHeld(t, id: id, out: out)
 		byteStrLit then byteStrLitHeld(t, id: id, out: out)
 		charLit then charLitHeld(t, id: id, out: out)
@@ -3010,7 +3014,6 @@ function heldOf(t Tree, id NodeID, mutates out TreeParts)
 		continueStmt or
 		patternBinding or
 		intLit or
-		floatLit or
 		boolLit or
 		nameExpr or
 		selfExpr then return
@@ -3223,6 +3226,10 @@ function tryExprHeld(t Tree, id NodeID, mutates out TreeParts)
 	pushHeld(out, id: tryExprThr(t, id: id))
 	pushHeld(out, id: tryExprValue(t, id: id))
 end 'tryExprHeld'
+
+function floatLitHeld(t Tree, id NodeID, mutates out TreeParts)
+	out.push(TreePart.block(t.recordAt(id as Count).b, words: 2 as Count))
+end 'floatLitHeld'
 
 function strLitHeld(t Tree, id NodeID, mutates out TreeParts)
 	out.push(TreePart.parts(strLitPartsRef(t, id: id)))

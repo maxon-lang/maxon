@@ -1,0 +1,321 @@
+// Every expected value here is computed apart from the compiler, by exact fractions and one rounding (Python's fractions). A
+// sweep is held to a digest of what each of its results has to be, over numbers that a seed gives both calculations.
+
+// Draws are the 64-bit numbers that splitmix64 gives from a seed.
+type Draws
+	var state as FloatWord
+
+	static function make(seed Count) returns Draws
+		return Draws{state: seed as FloatWord}
+	end 'make'
+
+	function next(mutates self) returns Count
+		state = state + (0x9E3779B97F4A7C15 as FloatWord)
+		var z = state
+		z = (z xor (z shr 30)) * (0xBF58476D1CE4E5B9 as FloatWord)
+		z = (z xor (z shr 27)) * (0x94D049BB133111EB as FloatWord)
+		return (z xor (z shr 31)) as Count
+	end 'next'
+end 'Draws'
+
+// Digest folds the results of a sweep, in order, into one word.
+type Digest
+	var state as FloatWord
+
+	static function make() returns Digest
+		return Digest{state: 0xCBF29CE484222325 as FloatWord}
+	end 'make'
+
+	function take(mutates self, word FloatWord)
+		state = (state xor word) * (0x100000001B3 as FloatWord)
+		state = state xor (state shr 29)
+	end 'take'
+
+	function expect(wanted Count, what String)
+		if state as Count != wanted then panic("{what}: the digest is {state as Count:x}, not {wanted:x}")
+	end 'expect'
+end 'Digest'
+
+// PairRow is two operands and the result, SingleRow one and the result, IntegerRow a 64-bit word and the result, and NarrowRow a
+// double and the singles of a number below it, of itself and of one above it.
+typealias PairRow = (SingleBits, SingleBits, Count)
+
+typealias PairRows = Array with PairRow
+
+typealias PairOperation = function(SingleBits, SingleBits) returns SingleBits
+
+typealias SingleOperation = function(SingleBits) returns SingleBits
+
+typealias SingleRow = (SingleBits, Count)
+
+typealias SingleRows = Array with SingleRow
+
+typealias IntegerRow = (Count, Count)
+
+typealias IntegerRows = Array with IntegerRow
+
+typealias NarrowRow = (Count, Count, Count, Count)
+
+typealias NarrowRows = Array with NarrowRow
+
+// WholeRow is a single, its nearest whole number, its floor and its ceiling.
+typealias WholeRow = (SingleBits, Count, Count, Count)
+
+typealias WholeRows = Array with WholeRow
+
+// TextRow is a literal, its magnitude (the scale of 0.d1d2..., d1 not 0), its double, its side of it and its single.
+typealias TextRow = (String, FullRangeInt, Count, FloatRemainder, Count)
+
+typealias TextRows = Array with TextRow
+
+typealias ShownRow = (Count, String)
+
+typealias ShownRows = Array with ShownRow
+
+// BlockRow is the digests of a block of rows: of the sums, differences, products, quotients, roots, nearest whole numbers, floors,
+// ceilings, comparisons, doubles and whole parts.
+typealias BlockRow = (Count, Count, Count, Count, Count, Count, Count, Count, Count, Count, Count)
+
+typealias BlockRows = Array with BlockRow
+
+let sweepRows = 4096 as Count
+
+let blockRows = 1024 as Count
+
+function expectSingle(got SingleBits, wanted Count, what String)
+	if got as Count != wanted then panic("{what} is the single {got:x}, not {wanted:x}")
+end 'expectSingle'
+
+function expectPairs(rows PairRows, operation PairOperation, what String)
+	for (a, b, wanted) in rows 'pairs'
+		expectSingle(operation(a, b), wanted: wanted, what: "{what} of the singles {a:x} and {b:x}")
+	end 'pairs'
+end 'expectPairs'
+
+function expectSingles(rows SingleRows, operation SingleOperation, what String)
+	for (a, wanted) in rows 'singles'
+		expectSingle(operation(a), wanted: wanted, what: "{what} of the single {a:x}")
+	end 'singles'
+end 'expectSingles'
+
+test 'the sum, difference, product, quotient and root of singles are rounded once, ties to even'
+	expectPairs([(0x4B800000, 0x3F800000, 0x4B800000), (0x4B800001, 0x3F800000, 0x4B800002), (0x7F7FFFFF, 0x73000000, 0x7F800000), (0x7F7FFFFF, 0x72FFFFFF, 0x7F7FFFFF), (0x3F800000, 0xBF800000, 0x00000000), (0x80000000, 0x80000000, 0x80000000), (0x80000000, 0x00000000, 0x00000000), (0x00000001, 0x00000001, 0x00000002), (0x007FFFFF, 0x00000001, 0x00800000), (0x00800000, 0x80000001, 0x007FFFFF), (0x7F800000, 0xFF800000, 0xFFC00000), (0x7F800001, 0x3F800000, 0x7FC00001), (0x3F800000, 0xFFC00005, 0xFFC00005), (0x4B800000, 0x00000001, 0x4B800000), (0x3F800000, 0x33800000, 0x3F800000), (0x3F800001, 0x33800000, 0x3F800002), (0x3F800000, 0x33800001, 0x3F800001)], operation: function(a SingleBits, b SingleBits) gives singleAdd(a, b: b), what: "the sum")
+	expectPairs([(0x3F800000, 0x3F800000, 0x00000000), (0x00000000, 0x00000000, 0x00000000), (0x00000000, 0x80000000, 0x00000000), (0x7F800000, 0x7F800000, 0xFFC00000), (0x3F800000, 0x33000000, 0x3F800000), (0x3F800000, 0x33000001, 0x3F7FFFFF), (0x00800000, 0x00000001, 0x007FFFFF)], operation: function(a SingleBits, b SingleBits) gives singleSub(a, b: b), what: "the difference")
+	expectPairs([(0x1A000000, 0x1A000000, 0x00000000), (0x1A000001, 0x1A000000, 0x00000001), (0x00800000, 0x3F000000, 0x00400000), (0x00000003, 0x3F000000, 0x00000002), (0x00000001, 0x3F000000, 0x00000000), (0x00000001, 0x3F000001, 0x00000001), (0x7F7FFFFF, 0x40000000, 0x7F800000), (0x7F7FFFFF, 0x3F800001, 0x7F800000), (0x00000000, 0x7F800000, 0xFFC00000), (0xBF800000, 0x00000000, 0x80000000), (0x00800001, 0x3F000000, 0x00400000), (0x00FFFFFF, 0x3F000000, 0x00800000), (0x3F800001, 0x3F800001, 0x3F800002)], operation: function(a SingleBits, b SingleBits) gives singleMul(a, b: b), what: "the product")
+	expectPairs([(0x3F800000, 0x40400000, 0x3EAAAAAB), (0x00000001, 0x40000000, 0x00000000), (0x00000003, 0x40000000, 0x00000002), (0x00000001, 0x3FFFFFFF, 0x00000001), (0x3F800000, 0x00000000, 0x7F800000), (0x3F800000, 0x80000000, 0xFF800000), (0x00000000, 0x00000000, 0xFFC00000), (0x3F800000, 0xFF800000, 0x80000000), (0x7F7FFFFF, 0x3F000000, 0x7F800000), (0x00FFFFFF, 0x40000000, 0x00800000), (0x00800001, 0x40400000, 0x002AAAAB), (0x4B7FFFFF, 0x4B800000, 0x3F7FFFFF)], operation: function(a SingleBits, b SingleBits) gives singleDiv(a, b: b), what: "the quotient")
+	expectSingles([(0x40000000, 0x3FB504F3), (0x80000000, 0x80000000), (0xBF800000, 0xFFC00000), (0x00000001, 0x1A3504F3), (0x007FFFFF, 0x1FFFFFFF), (0x7F7FFFFF, 0x5F7FFFFF), (0x7F800000, 0x7F800000), (0x7F800001, 0x7FC00001), (0x407FFFFF, 0x3FFFFFFF), (0x40800001, 0x40000000)], operation: function(a SingleBits) gives singleSqrt(a), what: "the root")
+end 'the sum, difference, product, quotient and root of singles are rounded once, ties to even'
+
+test 'a single is rounded to a whole number, a half to the even one'
+	for (a, nearest, floor, ceiling) in [(0x3F000000, 0x00000000, 0x00000000, 0x3F800000), (0x3FC00000, 0x40000000, 0x3F800000, 0x40000000), (0x40200000, 0x40000000, 0x40000000, 0x40400000), (0xBF000000, 0x80000000, 0xBF800000, 0x80000000), (0xBFC00000, 0xC0000000, 0xC0000000, 0xBF800000), (0x4AFFFFFF, 0x4B000000, 0x4AFFFFFE, 0x4B000000), (0x4B000001, 0x4B000001, 0x4B000001, 0x4B000001), (0x80000000, 0x80000000, 0x80000000, 0x80000000), (0x00000001, 0x00000000, 0x00000000, 0x3F800000), (0x80000001, 0x80000000, 0xBF800000, 0x80000000), (0xFF800001, 0xFFC00001, 0xFFC00001, 0xFFC00001), (0x7F800000, 0x7F800000, 0x7F800000, 0x7F800000)] as WholeRows 'each'
+		expectSingle(singleRound(a, mode: FloatRounding.nearest), wanted: nearest, what: "the nearest whole number of the single {a:x}")
+		expectSingle(singleRound(a, mode: FloatRounding.down), wanted: floor, what: "the floor of the single {a:x}")
+		expectSingle(singleRound(a, mode: FloatRounding.up), wanted: ceiling, what: "the ceiling of the single {a:x}")
+	end 'each'
+end 'a single is rounded to a whole number, a half to the even one'
+
+// Of these some lie on the other side of a point halfway between two singles than the double nearest them, which is at it.
+test 'an integer is rounded to a single once'
+	for (v, wanted) in [(16777217, 0x4B800000), (16777219, 0x4B800002), (9223372036854775807, 0x5F000000), (18446744073709551615, 0x5F800000), (615534268818391041, 0x5D08AD13), (7422974248051802111, 0x5ECE0767), (9007199791611905, 0x5A000001), (1152921573326323713, 0x5D800001), (1152921573326323712, 0x5D800000), (1152921710765277184, 0x5D800002), (1152921710765277183, 0x5D800001), (18446743523953737728, 0x5F800000), (18446743523953737727, 0x5F7FFFFF)] as IntegerRows 'whole'
+		expectSingle(singleFromInt(I128.fromCount(v)), wanted: wanted, what: "the integer {v}")
+	end 'whole'
+	for (v, wanted) in [(16777217, 0xCB800000), (9223372036854775808, 0xDF000000), (1152921573326323713, 0xDD800001)] as IntegerRows 'negative'
+		expectSingle(singleFromInt(I128.fromCount(v).neg()), wanted: wanted, what: "the integer -{v}")
+	end 'negative'
+	expectSingle(singleFromInt(I128.zero()), wanted: 0, what: "the integer 0")
+end 'an integer is rounded to a single once'
+
+test 'a double and what its own rounding dropped give the single nearest the number'
+	for (bits, below, exact, above) in [(0x3690000000000000, 0x00000000, 0x00000000, 0x00000001), (0x3690000000000001, 0x00000001, 0x00000001, 0x00000001), (0x368FFFFFFFFFFFFF, 0x00000000, 0x00000000, 0x00000000), (0x36A8000000000000, 0x00000001, 0x00000002, 0x00000002), (0x3690000000000000, 0x00000000, 0x00000000, 0x00000001), (0x380FFFFFE0000000, 0x007FFFFF, 0x00800000, 0x00800000), (0x380FFFFFDFFFFFFF, 0x007FFFFF, 0x007FFFFF, 0x007FFFFF), (0x47EFFFFFF0000000, 0x7F7FFFFF, 0x7F800000, 0x7F800000), (0x47EFFFFFEFFFFFFF, 0x7F7FFFFF, 0x7F7FFFFF, 0x7F7FFFFF), (0x3FF0000010000000, 0x3F800000, 0x3F800000, 0x3F800001), (0x3FF0000030000000, 0x3F800001, 0x3F800002, 0x3F800002), (0x0000000000000001, 0x00000000, 0x00000000, 0x00000000), (0x0000000000000000, 0x00000000, 0x00000000, 0x00000000), (0x47E0000000000000, 0x7F000000, 0x7F000000, 0x7F000000), (0x7FEFFFFFFFFFFFFF, 0x7F800000, 0x7F800000, 0x7F800000)] as NarrowRows 'each'
+		expectSingle(roundedSingle(bits, remainder: FloatRemainder.below), wanted: below, what: "a number below the double {bits:x}")
+		expectSingle(roundedSingle(bits, remainder: FloatRemainder.exact), wanted: exact, what: "the double {bits:x}")
+		expectSingle(roundedSingle(bits, remainder: FloatRemainder.above), wanted: above, what: "a number above the double {bits:x}")
+	end 'each'
+	for (bits, wanted) in [(0x7FF0000000000001, 0x7FC00000), (0xFFF8000020000000, 0xFFC00001), (0xFFF0000000000000, 0xFF800000), (floatSignBit, 0x80000000), (0xB690000000000001, 0x80000001)] as IntegerRows 'signed'
+		expectSingle(singleNarrow(bits), wanted: wanted, what: "the double {bits:x}")
+	end 'signed'
+end 'a double and what its own rounding dropped give the single nearest the number'
+
+function readingOf(text String) returns FloatReading
+	match consumes floatFromText(text) 'read'
+		read(reading) then return reading
+		overflow panic("{text} is read as past f64.max")
+	end 'read'
+end 'readingOf'
+
+// The digits before the exponent of a text without one are the text.
+function exactSingle(text String, magnitude FullRangeInt) returns SingleBits
+	let (bits, _) = floatExactBits(text, start: 0, stop: text.byteLength(), magnitude: magnitude, precision: FloatPrecision.single)
+	return try bits as SingleBits otherwise panic("{text} is no single")
+end 'exactSingle'
+
+test 'a literal is read as the double nearest it, the side it lies on, and the single nearest it'
+	let zerosBelowDouble = zeros(323)
+	for (text, magnitude, bits, remainder, wanted) in [("1.000000059604644775390625", 1, 0x3FF0000010000000, FloatRemainder.exact, 0x3F800000), ("1.0000000596046447753906251", 1, 0x3FF0000010000000, FloatRemainder.above, 0x3F800001), ("1.0000000596046447753906249", 1, 0x3FF0000010000000, FloatRemainder.below, 0x3F800000), ("1.000000178813934326171875", 1, 0x3FF0000030000000, FloatRemainder.exact, 0x3F800002), ("1.0000001788139343261718751", 1, 0x3FF0000030000000, FloatRemainder.above, 0x3F800002), ("1.0000001788139343261718749", 1, 0x3FF0000030000000, FloatRemainder.below, 0x3F800001), ("340282356779733661637539395458142568448.0", 39, 0x47EFFFFFF0000000, FloatRemainder.exact, 0x7F800000), ("340282356779733661637539395458142568448.01", 39, 0x47EFFFFFF0000000, FloatRemainder.above, 0x7F800000), ("340282356779733661637539395458142568447.9999999999999999999", 39, 0x47EFFFFFF0000000, FloatRemainder.below, 0x7F7FFFFF), ("0.{zeros(45)}700649232162408535461864791644958065640130970938257885878534141944895541342930300743319094181060791015625", -45, 0x3690000000000000, FloatRemainder.exact, 0x00000000), ("0.{zeros(45)}7006492321624085354618647916449580656401309709382578858785341419448955413429303007433190941810607910156251", -45, 0x3690000000000000, FloatRemainder.above, 0x00000001), ("0.{zeros(45)}7006492321624085354618647916449580656401309709382578858785341419448955413429303007433190941810607910156249", -45, 0x3690000000000000, FloatRemainder.below, 0x00000000), ("0.{zeros(44)}2101947696487225606385594374934874196920392912814773657635602425834686624028790902229957282543182373046875", -44, 0x36A8000000000000, FloatRemainder.exact, 0x00000002), ("0.{zeros(44)}21019476964872256063855943749348741969203929128147736576356024258346866240287909022299572825431823730468751", -44, 0x36A8000000000000, FloatRemainder.above, 0x00000002), ("0.{zeros(44)}21019476964872256063855943749348741969203929128147736576356024258346866240287909022299572825431823730468749", -44, 0x36A8000000000000, FloatRemainder.below, 0x00000001), ("0.{zeros(37)}11754942807573642917278829910357665133228589927589904276829631184250030649651730385585324256680905818939208984375", -37, 0x380FFFFFE0000000, FloatRemainder.exact, 0x00800000), ("0.{zeros(37)}117549428075736429172788299103576651332285899275899042768296311842500306496517303855853242566809058189392089843751", -37, 0x380FFFFFE0000000, FloatRemainder.above, 0x00800000), ("0.{zeros(37)}117549428075736429172788299103576651332285899275899042768296311842500306496517303855853242566809058189392089843749", -37, 0x380FFFFFE0000000, FloatRemainder.below, 0x007FFFFF), ("0.{zeros(37)}11754944208872107242095900834087248423144721207851846153345402941318314539442813071445925743319094181060791015625", -37, 0x3810000010000000, FloatRemainder.exact, 0x00800000), ("0.{zeros(37)}117549442088721072420959008340872484231447212078518461533454029413183145394428130714459257433190941810607910156251", -37, 0x3810000010000000, FloatRemainder.above, 0x00800001), ("0.{zeros(37)}117549442088721072420959008340872484231447212078518461533454029413183145394428130714459257433190941810607910156249", -37, 0x3810000010000000, FloatRemainder.below, 0x00800000), ("16777217.0", 8, 0x4170000010000000, FloatRemainder.exact, 0x4B800000), ("16777217.01", 8, 0x417000001028F5C3, FloatRemainder.below, 0x4B800001), ("16777216.9999999999999999999", 8, 0x4170000010000000, FloatRemainder.below, 0x4B800000), ("1.00000005960464477539062500001", 1, 0x3FF0000010000000, FloatRemainder.above, 0x3F800001), ("0.1", 0, 0x3FB999999999999A, FloatRemainder.below, 0x3DCCCCCD), ("0.3", 0, 0x3FD3333333333333, FloatRemainder.above, 0x3E99999A), ("3.4028235", 1, 0x400B38FB86F47B67, FloatRemainder.above, 0x4059C7DC), ("340282346638528859811704183484516925440.0", 39, 0x47EFFFFFE0000000, FloatRemainder.exact, 0x7F7FFFFF), ("340282356779733661637539395458142568447.0", 39, 0x47EFFFFFF0000000, FloatRemainder.below, 0x7F7FFFFF), ("340282356779733661637539395458142568449.0", 39, 0x47EFFFFFF0000000, FloatRemainder.above, 0x7F800000), ("340282366920938463463374607431768211456.0", 39, 0x47F0000000000000, FloatRemainder.exact, 0x7F800000), ("0.{zeros(45)}70064923216240853546186479164495806564013097093825788587853", -45, 0x3690000000000000, FloatRemainder.below, 0x00000000), ("0.{zeros(45)}7006492321624086", -45, 0x3690000000000000, FloatRemainder.above, 0x00000001), ("0.{zeros(420)}5", -420, 0x0000000000000000, FloatRemainder.above, 0x00000000), ("0.0", 0, 0x0000000000000000, FloatRemainder.exact, 0x00000000), ("0.{zerosBelowDouble}4", -323, 0x0000000000000001, FloatRemainder.below, 0x00000000), ("0.{zerosBelowDouble}2470328229206232720882843964341106861825299013071623822127928412503377536351043", -323, 0x0000000000000000, FloatRemainder.above, 0x00000000), ("0.{zerosBelowDouble}2470328229206232720", -323, 0x0000000000000000, FloatRemainder.above, 0x00000000)] as TextRows 'each'
+		let reading = readingOf(text)
+		if reading.bits != bits then panic("{text} is read as the double {reading.bits:x}, not {bits:x}")
+		if reading.remainder != remainder then panic("{text} is read as {reading.remainder.name}, not {remainder.name}")
+		expectSingle(roundedSingle(reading.bits, remainder: reading.remainder), wanted: wanted, what: text)
+		expectSingle(exactSingle(text, magnitude: magnitude), wanted: wanted, what: "by exact fractions {text}")
+	end 'each'
+end 'a literal is read as the double nearest it, the side it lies on, and the single nearest it'
+
+// The second operand is any single at one row of four, and at the others one whose exponent makes a sum that cancels or that has a
+// part far below the first operand's last place, a product near the subnormal singles, or a quotient there.
+function drawnOperands(mutates draws Draws, row Count) returns (SingleBits, SingleBits)
+	let drawn = draws.next()
+	let a = (drawn and 0xFFFFFFFF) as SingleBits
+	let b = (drawn shr 32) as SingleBits
+	let field = ((a as Count) shr 23 and 255) as FullRangeInt
+	let near = ((b as Count) shr 23 and 31) as FullRangeInt
+	if row mod 4 == 0 then return (a, b)
+	var fieldOfB = field + near - 16
+	if row mod 4 == 2 then fieldOfB = 131 - field - near
+	if row mod 4 == 3 then fieldOfB = field + 122 + near
+	let held = (0 as FullRangeInt if fieldOfB < 0 else 254 as FullRangeInt if fieldOfB > 254 else fieldOfB) as Count
+	return (a, (((b as Count) and 0x807FFFFF) or (held shl 23)) as SingleBits)
+end 'drawnOperands'
+
+test 'the arithmetic of seeded singles gives the bits that exact fractions give'
+	var draws = Draws.make(20260101)
+	var row = 0 as Count
+	for (add, sub, mul, div, sqrt, nearest, down, up, compare, widen, trunc) in [(0x544C5178597E72C2, 0xE47461754A01BC17, 0xB34F3D2BF10DE0BD, 0xB3531839966A7D6C, 0xA5D3C7F34A2BC213, 0xEFBD465094C577CE, 0xD0246F1D10FB18A6, 0x4F4C8CE11ECF1A58, 0x8C622D21F04CE4BE, 0x360DFB05A1F41AE0, 0x247763904FAAA620), (0x9B6855C65320BA27, 0x588C6A671801B974, 0xF08F53A428CC46BD, 0x6FE8A18A413422CB, 0x5E63D11D29073438, 0x834C29AECEA0551F, 0x9958C99CA89688EF, 0xAA296F267402BADC, 0xD96C2BF56816D1CA, 0x2DC8E477AD069267, 0xB07B7E65AB22B2E4), (0x1CCF2FC499D7C5D0, 0x5DC94F7F5ADB8B13, 0xABA7CC424F1F3BFD, 0x2477AB6C7E46318E, 0x13E768913F950AF6, 0x4E8FEB7AE84310E3, 0x1B70AC649D8417D4, 0xAA2444D2E73540B3, 0xBBF0ACD73CFD25EA, 0x55214949742A57FC, 0xA3D7F26010DA93E3), (0xB562457AB8E5D4F7, 0xDEE2B6CC1C5E095A, 0xB9A1F5DE9BC2A6DE, 0x152029BEABCAE3DC, 0x9799FB5B634D8D0C, 0xD431AC6B8488AFC3, 0x2D0129001CDE3B00, 0xC469B4D64AC58B8C, 0x5010027FA347FEAB, 0x2B5B6103847C1D7F, 0x839156BBDC22E37E)] as BlockRows 'blocks'
+		var adds = Digest.make()
+		var subs = Digest.make()
+		var muls = Digest.make()
+		var divs = Digest.make()
+		var roots = Digest.make()
+		var nears = Digest.make()
+		var floors = Digest.make()
+		var ceilings = Digest.make()
+		var orders = Digest.make()
+		var widened = Digest.make()
+		var truncated = Digest.make()
+		for _ in 0 upto blockRows 'rows'
+			let (a, b) = drawnOperands(draws, row: row)
+			adds.take(singleAdd(a, b: b) as FloatWord)
+			subs.take(singleSub(a, b: b) as FloatWord)
+			muls.take(singleMul(a, b: b) as FloatWord)
+			divs.take(singleDiv(a, b: b) as FloatWord)
+			roots.take(singleSqrt(a and 0x7FFFFFFF) as FloatWord)
+			// Every other row is a number small enough to have a fraction more often.
+			let small = a and 0xBFFFFFFF if row mod 2 == 1 else a
+			nears.take(singleRound(small, mode: FloatRounding.nearest) as FloatWord)
+			floors.take(singleRound(small, mode: FloatRounding.down) as FloatWord)
+			ceilings.take(singleRound(small, mode: FloatRounding.up) as FloatWord)
+			orders.take(singleCompare(a, b: b).ordinal as FloatWord)
+			widened.take(singleWiden(a) as FloatWord)
+			truncated.take(singleTrunc(a) as FloatWord if singleTruncFits(a) else 0x8000000000000001 as FloatWord)
+			row = row + 1
+		end 'rows'
+		let what = "the {blockRows} rows before {row}"
+		adds.expect(add, what: "the sums of {what}")
+		subs.expect(sub, what: "the differences of {what}")
+		muls.expect(mul, what: "the products of {what}")
+		divs.expect(div, what: "the quotients of {what}")
+		roots.expect(sqrt, what: "the roots of {what}")
+		nears.expect(nearest, what: "the nearest whole numbers of {what}")
+		floors.expect(down, what: "the floors of {what}")
+		ceilings.expect(up, what: "the ceilings of {what}")
+		orders.expect(compare, what: "the comparisons of {what}")
+		widened.expect(widen, what: "the doubles of {what}")
+		truncated.expect(trunc, what: "the whole parts of {what}")
+	end 'blocks'
+end 'the arithmetic of seeded singles gives the bits that exact fractions give'
+
+// Half of the doubles are a point halfway between two singles, or a neighbour of one.
+test 'seeded doubles narrow to the nearest single on each side of them'
+	var draws = Draws.make(7)
+	var digest = Digest.make()
+	for row in 0 upto sweepRows 'rows'
+		let drawn = draws.next()
+		let field = 868 + draws.next() mod 290
+		var fraction = drawn and floatFractionMask
+		if row mod 2 == 1 'halfway'
+			let below = 29 as Count if field >= 897 else (926 - field) as Count
+			let dropped = below if below < 52 else 52 as Count
+			fraction = ((fraction shr dropped shl dropped) or (1 as Count) shl (dropped - 1)) and floatFractionMask
+		end 'halfway'
+		if row mod 8 == 3 then fraction = ((fraction + floatFractionMask) and floatFractionMask)
+		if row mod 8 == 5 then fraction = (fraction + 1) and floatFractionMask
+		let bits = (drawn and floatSignBit) or (field shl 52) or fraction
+		for remainder in [FloatRemainder.below, FloatRemainder.exact, FloatRemainder.above] 'sides'
+			digest.take(roundedSingle(bits, remainder: remainder) as FloatWord)
+		end 'sides'
+	end 'rows'
+	digest.expect(0x5DC8E40C8AC78CB0, what: "the singles of the seeded doubles")
+end 'seeded doubles narrow to the nearest single on each side of them'
+
+test 'seeded integers, signed and unsigned, are rounded to a single once'
+	var draws = Draws.make(11)
+	var digest = Digest.make()
+	for row in 0 upto sweepRows 'rows'
+		let drawn = draws.next()
+		var v = (drawn as FloatWord) shr ((draws.next() mod 64) as FloatScaleShift)
+		var bits = 0 as Count
+		var rest = v
+		while rest != 0 'bits'
+			rest = rest shr 1
+			bits = bits + 1
+		end 'bits'
+		if row mod 2 == 1 and bits > 26 'halfway'
+			let dropped = (bits - 24) as FloatScaleShift
+			v = (v shr dropped shl dropped) or ((1 as FloatWord) shl ((bits - 25) as FloatScaleShift))
+			if row / 2 mod 4 == 1 then v = v + 1
+			if row / 2 mod 4 == 2 then v = v - 1
+		end 'halfway'
+		digest.take(singleFromInt(I128.fromCount(v as Count)) as FloatWord)
+		let whole = I128.fromCount(v as Count)
+		digest.take(singleFromInt(whole if v < (1 as FloatWord) shl 63 else I128.make(v as Count, hi: -1)) as FloatWord)
+	end 'rows'
+	digest.expect(0xF7F25D168998C0D6, what: "the singles of the seeded integers")
+end 'seeded integers, signed and unsigned, are rounded to a single once'
+
+// A quarter of the singles are subnormal, and a quarter powers of two, whose neighbours are not equally far.
+test 'the shortest digits of seeded singles are the fewest that read back, and read back'
+	var draws = Draws.make(13)
+	var digest = Digest.make()
+	for row in 0 upto sweepRows 'rows'
+		var magnitude = draws.next() and 0x7FFFFFFF
+		if row mod 4 == 1 then magnitude = magnitude and 0x7FFFFF
+		if row mod 4 == 2 then magnitude = magnitude and 0x7F800000
+		if magnitude == 0 or magnitude >= 0x7F800000 then magnitude = 1 + (magnitude and 0xFFFF)
+		let (digits, power) = floatShortest(magnitude, precision: FloatPrecision.single)
+		digest.take(digits as FloatWord)
+		digest.take(power as FloatWord)
+		let (read, _) = floatFromDecimal(digits as FloatWord, power: power as FullRangeInt, precision: FloatPrecision.single)
+		if read != magnitude then panic("the single {magnitude:x} is {digits}e{power}, which reads as the single {read:x}")
+		let text = floatText(magnitude, precision: FloatPrecision.single)
+		let reading = readingOf(text)
+		expectSingle(roundedSingle(reading.bits, remainder: reading.remainder), wanted: magnitude, what: text)
+	end 'rows'
+	digest.expect(0xCB3A621D635613C2, what: "the shortest digits of the seeded singles")
+end 'the shortest digits of seeded singles are the fewest that read back, and read back'
+
+test 'seeded decimals of up to 64 bits are read as the nearest float and the side they lie on, in both precisions'
+	var draws = Draws.make(17)
+	var singles = Digest.make()
+	var doubles = Digest.make()
+	for _ in 0 upto sweepRows 'rows'
+		let drawn = draws.next()
+		let digits = (drawn as FloatWord) shr ((draws.next() mod 64) as FloatScaleShift)
+		let power = ((draws.next() mod 130) as FullRangeInt) - 75
+		let widePower = ((draws.next() mod 651) as FullRangeInt) - 342
+		let (single, singleRemainder) = floatFromDecimal(digits, power: power, precision: FloatPrecision.single)
+		singles.take(single as FloatWord)
+		singles.take(singleRemainder.ordinal as FloatWord)
+		let (double, doubleRemainder) = floatFromDecimal(digits, power: widePower, precision: FloatPrecision.double)
+		doubles.take(double as FloatWord)
+		doubles.take(doubleRemainder.ordinal as FloatWord)
+	end 'rows'
+	singles.expect(0xCBF55427051BE5E7, what: "the singles of the seeded decimals")
+	doubles.expect(0x6816D5ED186E3A19, what: "the doubles of the seeded decimals")
+end 'seeded decimals of up to 64 bits are read as the nearest float and the side they lie on, in both precisions'
+
+test 'the text of a single is the shortest decimal that reads back as it'
+	for (bits, wanted) in [(0x3DCCCCCD, "0.1"), (0x3DCCCCCC, "0.099999994"), (0x3DCCCCCE, "0.10000001"), (0x42C80000, "100.0"), (0x4B800000, "16777216.0"), (0x4C000004, "33554450.0"), (0x33800000, "0.000000059604645"), (0xBF800000, "-1.0"), (0x80000000, "-0.0"), (0, "0.0"), (0x7F800000, "inf"), (0xFF800000, "-inf"), (0x7FC00000, "nan"), (0xFFC00000, "nan"), (0x7F7FFFFF, "340282350000000000000000000000000000000.0"), (1, "0.000000000000000000000000000000000000000000001")] as ShownRows 'each'
+		Expect.equal(floatText(bits, precision: FloatPrecision.single), expected: wanted, message: "the single {bits:x}")
+	end 'each'
+	Expect.equal(floatDiagnosticText(0x7F7FFFFF, precision: FloatPrecision.single), expected: "3.4028235E+38", message: "f32.max")
+	Expect.equal(floatDiagnosticText(0xBDCCCCCC, precision: FloatPrecision.single), expected: "-0.099999994", message: "the single below 0.1, negated")
+end 'the text of a single is the shortest decimal that reads back as it'

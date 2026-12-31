@@ -1,0 +1,122 @@
+// What the optimizer does with the operations of float32s, which it may merge and move and never rewrites into others.
+
+let lowWord = 0xFFFFFFFF as ir.Word
+
+let singleOne = 0x3F800000 as ir.Word
+
+// FloatStep is an operation of a trial: on the values made before it, of which the first four are two parameters, 0 and 1.0.
+union FloatStep
+	pair(op ir.FBinOp, left Count, right Count)
+	one(op ir.FUnaryOp, src Count)
+	integer(unsigned bool)
+	widened
+	narrowed
+	doubles(left Count, right Count)
+end 'FloatStep'
+
+typealias FloatSteps = Array with FloatStep
+
+let valueX = 0 as Count
+
+let valueY = 1 as Count
+
+let valueZero = 2 as Count
+
+let valueOne = 3 as Count
+
+// firstMade is the value that the first step makes.
+let firstMade = 4 as Count
+
+// optimizedSteps is main of two words that does steps, as the optimizer leaves it, which verifies that. The low bits of the values from
+// kept on decide its result.
+function optimizedSteps(steps FloatSteps, kept Count) returns ir.IrFunction
+	var p = ir.irProject()
+	var fn = ir.BpFn.ofTwoWords(p)
+	let entry = fn.block()
+	var values = ir.RegList.create(0)
+	for param in 0 upto 2 'params'
+		let r = fn.b.f.newReg(ir.IrKind.kindScalar)
+		fn.b.emit(entry, i: ir.newLoadParam(r, param: param))
+		values.push(r)
+	end 'params'
+	values.push(fn.konst(entry, value: 0))
+	values.push(fn.konst(entry, value: singleOne))
+	for step in steps 'steps'
+		let dst = fn.b.f.newReg(ir.IrKind.kindScalar)
+		fn.b.emit(entry, i: stepped(step, dst: dst, values: values))
+		values.push(dst)
+	end 'steps'
+	var all = table.itemAt(values, at: valueZero)
+	for (i, r) in values.enumerated() 'kept'
+		if i < kept then continue 'kept'
+		let mask = fn.konst(entry, value: lowWord)
+		let bits = fn.bin(entry, op: ir.BinOp.binAnd, left: r, right: mask, fail: ir.noBlock)
+		all = fn.bin(entry, op: ir.BinOp.binAdd, left: all, right: bits, fail: ir.noBlock)
+	end 'kept'
+	fn.b.terminate(entry, t: ir.newRet(all))
+	var fns = ir.oneFunction(fn.b.clone().finish())
+	var ms = ast.lendProject(p)
+	var optimizer = Optimizer.new(true, arch: ast.TargetArch.x64)
+	optimizeModule(optimizer, fns: fns, p: p, ms: ms)
+	inlineAlone(optimizer, fns: fns, slot: ast.funcSlotOf(fn.decl), p: p, ms: ms)
+	ast.giveBack(p, ms: ms)
+	return (try fns.get(0) otherwise panic("the optimizer leaves no function")).clone()
+end 'optimizedSteps'
+
+// stepped is the instruction of step that gives dst.
+function stepped(step FloatStep, dst ir.Reg, values ir.RegList) returns ir.Instr
+	return match step 'step'
+		pair(op, left, right) gives ir.newF32Bin(dst, op: op, left: table.itemAt(values, at: left), right: table.itemAt(values, at: right))
+		one(op, src) gives ir.newF32Unary(dst, op: op, src: table.itemAt(values, at: src))
+		integer(unsigned) gives ir.newIntToF32(dst, src: table.itemAt(values, at: valueX), unsigned: unsigned)
+		widened gives ir.newF32Widen(dst, src: table.itemAt(values, at: valueX))
+		narrowed gives ir.newF64Narrow(dst, src: table.itemAt(values, at: firstMade))
+		doubles(left, right) gives ir.newFBin(dst, op: ir.FBinOp.fBinAdd, left: table.itemAt(values, at: left), right: table.itemAt(values, at: right))
+	end 'step'
+end 'stepped'
+
+// LeftRows are what a function does, how that is called, the value from which on its result hangs on them, and how many operations on
+// floats it has left.
+typealias LeftRows = Array with ((String, FloatSteps, Count, Count))
+
+function expectOperationsLeft(rows LeftRows)
+	for (label, steps, kept, count) in rows 'rows'
+		var left = 0 as Count
+		let f = optimizedSteps(steps, kept: kept)
+		for x in f.instrs 'instrs'
+			let op = x.op
+			if op == ir.Opcode.opF32Bin or op == ir.Opcode.opF32Unary or op == ir.Opcode.opIntToF32 or op == ir.Opcode.opF32Widen or op == ir.Opcode.opF64Narrow or op == ir.Opcode.opFBin then left = table.successor(left)
+		end 'instrs'
+		if left != count then panic("{label}: the optimizer leaves {left} operations of floats, and not {count}")
+	end 'rows'
+end 'expectOperationsLeft'
+
+test 'an operation of float32s is no other, however the numbers look'
+	let last = firstMade + 1
+	expectOperationsLeft([("x + 0.0, which is no x for -0.0", [FloatStep.pair(ir.FBinOp.fBinAdd, left: valueX, right: valueZero)], firstMade, 1), ("x * 1.0, which quiets a NaN", [FloatStep.pair(ir.FBinOp.fBinMul, left: valueX, right: valueOne)], firstMade, 1), ("x - x, which is no 0 for an infinity", [FloatStep.pair(ir.FBinOp.fBinSub, left: valueX, right: valueX)], firstMade, 1), ("(x + y) - y, which rounds twice", [FloatStep.pair(ir.FBinOp.fBinAdd, left: valueX, right: valueY), FloatStep.pair(ir.FBinOp.fBinSub, left: firstMade, right: valueY)], last, 2), ("x * y + x, whose product is rounded", [FloatStep.pair(ir.FBinOp.fBinMul, left: valueX, right: valueY), FloatStep.pair(ir.FBinOp.fBinAdd, left: firstMade, right: valueX)], last, 2), ("x through a double, which quiets a NaN", [FloatStep.widened, FloatStep.narrowed], last, 2)])
+end 'an operation of float32s is no other, however the numbers look'
+
+test 'two operations of float32s are one where they are of one kind, on the same numbers in one order'
+	expectOperationsLeft([("x / y twice", [FloatStep.pair(ir.FBinOp.fBinDiv, left: valueX, right: valueY), FloatStep.pair(ir.FBinOp.fBinDiv, left: valueX, right: valueY)], firstMade, 1), ("the root of x twice", [FloatStep.one(ir.FUnaryOp.fUnarySqrt, src: valueX), FloatStep.one(ir.FUnaryOp.fUnarySqrt, src: valueX)], firstMade, 1), ("x + y and y + x, which give the NaN of either", [FloatStep.pair(ir.FBinOp.fBinAdd, left: valueX, right: valueY), FloatStep.pair(ir.FBinOp.fBinAdd, left: valueY, right: valueX)], firstMade, 2), ("the floor and the ceiling of x", [FloatStep.one(ir.FUnaryOp.fUnaryFloor, src: valueX), FloatStep.one(ir.FUnaryOp.fUnaryCeil, src: valueX)], firstMade, 2), ("x as a signed and as an unsigned word", [FloatStep.integer(false), FloatStep.integer(true)], firstMade, 2), ("the sum of two words as float32s and as doubles", [FloatStep.pair(ir.FBinOp.fBinAdd, left: valueX, right: valueY), FloatStep.doubles(valueX, right: valueY)], firstMade, 2)])
+end 'two operations of float32s are one where they are of one kind, on the same numbers in one order'
+
+test 'an operation of float32s moves as one that cannot fail, but for a checked truncation'
+	let src = ir.regOf(0)
+	let dst = ir.regOf(1)
+	for made in [ir.newF32Bin(dst, op: ir.FBinOp.fBinDiv, left: src, right: src), ir.newF32Cmp(dst, op: ir.CmpOp.cmpLt, left: src, right: src), ir.newF32Unary(dst, op: ir.FUnaryOp.fUnarySqrt, src: src), ir.newIntToF32(dst, src: src, unsigned: true), ir.newF32Widen(dst, src: src), ir.newF64Narrow(dst, src: src), ir.newF32ToInt(dst, src: src, fail: ir.noBlock)] 'pure'
+		if motionOf(made) != Motion.pure then panic("{made.op.name} does not move as an operation that cannot fail")
+	end 'pure'
+	if motionOf(ir.newF32ToInt(dst, src: src, fail: ir.block(1))) != Motion.check then panic("a checked truncation moves as an operation that cannot fail")
+end 'an operation of float32s moves as one that cannot fail, but for a checked truncation'
+
+test 'a comparison of float32s has an opposite where no NaN tells the two apart'
+	let src = ir.regOf(0)
+	let dst = ir.regOf(1)
+	for op in ir.CmpOp.allCases 'comparisons'
+		let made = ir.newF32Cmp(dst, op: op, left: src, right: src)
+		if invertsExactly(made) == isOrder(op) then panic("f32cmp.{op.name}: the optimizer {"has" if isOrder(op) else "has not"} its opposite")
+		if isOrder(op) then continue 'comparisons'
+		let opposite = invertedCompare(made, dst: dst)
+		if opposite.op != ir.Opcode.opF32Cmp or ir.f32CmpOp(opposite) != negatedCmp(op) then panic("f32cmp.{op.name} is turned into another than its opposite")
+	end 'comparisons'
+end 'a comparison of float32s has an opposite where no NaN tells the two apart'

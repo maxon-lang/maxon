@@ -48,6 +48,16 @@ test 'the small table generates its encoders, its twins, its choice and its sequ
 	Expect.contains(golden, needle: "\tout.push(\"AddRegImm AddRegImm8 AddRegImm32\")\n")
 end 'the small table generates its encoders, its twins, its choice and its sequence'
 
+test 'a form that is given one register twice encodes it in both fields, and its twin in vvvv too'
+	let doubled = fixture.replacedOnce(smallTable(), old: "twins\n", new: "form\tXorpsReg\txorps\t-\t0F 57\t/r\t-\t-\t-\t-\t-\t-\tnone\noperand\tXorpsReg\tdest\txmm\tboth\twrite\t-\ntwins\n")
+	let outs = try outputs(doubled, file: registers()) otherwise panic("the table is refused: {tableProblem(doubled)}")
+	let code = fixture.outputCode(outs, path: outputPath)
+	Expect.contains(code, needle: "function encodeXorpsReg(mutates code ByteArray, dest target.X64Register)\n")
+	Expect.contains(code, needle: "\twriteModRmReg(code, regBits: regLow3(dest), rm: dest)\n")
+	Expect.contains(code, needle: "regField: dest, indexField: target.X64Register.rax, rmField: dest, vvvvField: dest)\n")
+	Expect.contains(fixture.outputCode(outs, path: goldenPath), needle: "\tout.push(\"XorpsReg VxorpsReg merges\")\n")
+end 'a form that is given one register twice encodes it in both fields, and its twin in vvvv too'
+
 test 'a row the reader cannot read is refused at its line'
 	Expect.equal(tableProblem("{smallTable()}bogus\tx\n"), expected: "maxon-bin/backend/x64.tsv:42: \"bogus\" is none of its column's words: write const, cond, form, operand, twins, named, wide, choice, sequence or step")
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\t83\t/0", new: "\t83\t/x")), expected: "maxon-bin/backend/x64.tsv:21: /x is no ModRM byte")
@@ -55,7 +65,7 @@ test 'a row the reader cannot read is refused at its line'
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "operand\tMovRegReg\tdest\treg", new: "operand\tMovRegReg\tdest\tregister")), expected: "maxon-bin/backend/x64.tsv:19: \"register\" is none of its column's words: write reg, byteReg, xmm, mem, memIndex, rip, absolute, imm8, imm32, imm32U, imm64, rel32 or cond")
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "operand\tMovRegReg\tdest", new: "operand\tMovRegRe\tdest")), expected: "maxon-bin/backend/x64.tsv:19: MovRegRe is not the form or sequence above")
 	Expect.equal(tableProblem("{smallTable()}const\tx\t0x\n"), expected: "maxon-bin/backend/x64.tsv:42: \"0x\" is no number")
-	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "dest\treg\trm\twrite", new: "dest\treg\tmodrm\twrite")), expected: "maxon-bin/backend/x64.tsv:19: \"modrm\" is none of its column's words: write reg, rm, opcode or vvvv")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "dest\treg\trm\twrite", new: "dest\treg\tmodrm\twrite")), expected: "maxon-bin/backend/x64.tsv:19: \"modrm\" is none of its column's words: write reg, rm, both, opcode or vvvv")
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "dest\treg\trm\twrite", new: "dest\treg\trm\twrote")), expected: "maxon-bin/backend/x64.tsv:19: \"wrote\" is none of its column's words: write read, write or readWrite")
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "imm\timm8\t-\t-\t-", new: "imm\timm8\t-\t-\tx")), expected: "maxon-bin/backend/x64.tsv:23: \"x\" is no number")
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\tC3\t-\t-\tret", new: "\tC3\t-\t-\treturn")), expected: "maxon-bin/backend/x64.tsv:27: \"return\" is none of its column's words: write rexW, commutes, merges, legacyOnly, call or ret")

@@ -1036,10 +1036,116 @@ function wasmFloatToInt(mutates e WasmFn, x ir.Instr)
 		e.body.i32Eqz()
 		wasmFailWhen(e, block: try ir.instrFail(x) otherwise panic("backend: a checked operation has no failure block"))
 		e.body.localGet(e.tempFloat)
-	end 'checked'
-	e.body.i64TruncF64S()
+		e.body.i64TruncF64S()
+	end 'checked' else 'unchecked'
+		// The optimizer may have moved it ahead of the check that rules a trap out, as an operation that cannot fail.
+		e.body.i64TruncSatF64S()
+	end 'unchecked'
 	e.set(x.dst)
 end 'wasmFloatToInt'
+
+// wasmSingleOf pushes the float32 that a register holds, its bits being the low 32.
+function wasmSingleOf(mutates e WasmFn, r ir.Reg)
+	e.get(r)
+	e.wrap()
+	e.body.f32ReinterpretI32()
+end 'wasmSingleOf'
+
+// wasmSetSingle pops a float32 into a register, which holds its 32 bits with 0 above them.
+function wasmSetSingle(mutates e WasmFn, r ir.Reg)
+	e.body.i32ReinterpretF32()
+	e.body.i64ExtendI32U()
+	e.set(r)
+end 'wasmSetSingle'
+
+function wasmF32Bin(mutates e WasmFn, x ir.Instr)
+	wasmSingleOf(e, r: ir.f32BinLeft(x))
+	wasmSingleOf(e, r: ir.f32BinRight(x))
+	match ir.f32BinOp(x) 'op'
+		fBinAdd then e.body.f32Add()
+		fBinSub then e.body.f32Sub()
+		fBinMul then e.body.f32Mul()
+		fBinDiv then e.body.f32Div()
+	end 'op'
+	wasmSetSingle(e, r: x.dst)
+end 'wasmF32Bin'
+
+function wasmF32Cmp(mutates e WasmFn, x ir.Instr)
+	wasmSingleOf(e, r: ir.f32CmpLeft(x))
+	wasmSingleOf(e, r: ir.f32CmpRight(x))
+	match ir.f32CmpOp(x) 'op'
+		cmpEq then e.body.f32Eq()
+		cmpNe then e.body.f32Ne()
+		cmpLt then e.body.f32Lt()
+		cmpLe then e.body.f32Le()
+		cmpGt then e.body.f32Gt()
+		cmpGe then e.body.f32Ge()
+	end 'op'
+	e.body.i64ExtendI32U()
+	e.set(x.dst)
+end 'wasmF32Cmp'
+
+function wasmF32Unary(mutates e WasmFn, x ir.Instr)
+	wasmSingleOf(e, r: ir.f32UnarySrc(x))
+	match ir.f32UnaryOp(x) 'op'
+		fUnarySqrt then e.body.f32Sqrt()
+		fUnaryRound then e.body.f32Nearest()
+		fUnaryFloor then e.body.f32Floor()
+		fUnaryCeil then e.body.f32Ceil()
+	end 'op'
+	wasmSetSingle(e, r: x.dst)
+end 'wasmF32Unary'
+
+function wasmIntToF32(mutates e WasmFn, x ir.Instr)
+	e.get(ir.intToF32Src(x))
+	if ir.intToF32Unsigned(x) 'unsigned'
+		e.body.f32ConvertI64U()
+	end 'unsigned' else 'signed'
+		e.body.f32ConvertI64S()
+	end 'signed'
+	wasmSetSingle(e, r: x.dst)
+end 'wasmIntToF32'
+
+// wasmF32ToInt truncates a checked float32 by i64.trunc_f32_s, behind a test of the bounds, past which it traps. An unchecked
+// one may stand where no test guards it, the optimiser taking it as pure, so it saturates.
+function wasmF32ToInt(mutates e WasmFn, x ir.Instr)
+	let src = ir.f32ToIntSrc(x)
+	if ir.f32ToIntHasFail(x) 'checked'
+		wasmSingleOf(e, r: src)
+		e.body.f32Const(wasmSingleBits(ast.floatNegate(ast.floatTwoTo63Bits)))
+		e.body.f32Ge()
+		wasmSingleOf(e, r: src)
+		e.body.f32Const(wasmSingleBits(ast.floatTwoTo63Bits))
+		e.body.f32Lt()
+		e.body.i32And()
+		e.body.i32Eqz()
+		wasmFailWhen(e, block: try ir.instrFail(x) otherwise panic("backend: a checked operation has no failure block"))
+		wasmSingleOf(e, r: src)
+		e.body.i64TruncF32S()
+	end 'checked' else 'unchecked'
+		wasmSingleOf(e, r: src)
+		e.body.i64TruncSatF32S()
+	end 'unchecked'
+	e.set(x.dst)
+end 'wasmF32ToInt'
+
+// wasmSingleBits are the bits of the float32 nearest the double of the bits, as f32.const holds them.
+function wasmSingleBits(bits Count) returns diag.U32
+	return ast.singleNarrow(bits) as diag.U32
+end 'wasmSingleBits'
+
+function wasmF32Widen(mutates e WasmFn, x ir.Instr)
+	wasmSingleOf(e, r: ir.f32WidenSrc(x))
+	e.body.f64PromoteF32()
+	e.body.i64ReinterpretF64()
+	e.set(x.dst)
+end 'wasmF32Widen'
+
+function wasmF64Narrow(mutates e WasmFn, x ir.Instr)
+	wasmFloatOf(e, r: ir.f64NarrowSrc(x))
+	e.body.f32DemoteF64()
+	wasmSetSingle(e, r: x.dst)
+end 'wasmF64Narrow'
 
 // wasmNeg negates; a checked one fails for the word's least.
 function wasmNeg(mutates e WasmFn, x ir.Instr)
@@ -2123,6 +2229,13 @@ function wasmInstr(mutates e WasmFn, mutates u CodeUnit, p ast.Project, mutates 
 		opFUnary then wasmFUnary(e, x: x)
 		opIntToFloat then wasmIntToFloat(e, x: x)
 		opFloatToInt then wasmFloatToInt(e, x: x)
+		opF32Bin then wasmF32Bin(e, x: x)
+		opF32Cmp then wasmF32Cmp(e, x: x)
+		opF32Unary then wasmF32Unary(e, x: x)
+		opIntToF32 then wasmIntToF32(e, x: x)
+		opF32ToInt then wasmF32ToInt(e, x: x)
+		opF32Widen then wasmF32Widen(e, x: x)
+		opF64Narrow then wasmF64Narrow(e, x: x)
 		opNeg then wasmNeg(e, x: x)
 		opComplement then wasmUnary(e, src: ir.complementSrc(x), op: WasmUnary.complement, dst: x.dst)
 		opNot then wasmUnary(e, src: ir.notSrc(x), op: WasmUnary.not, dst: x.dst)

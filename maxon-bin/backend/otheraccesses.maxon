@@ -10,6 +10,9 @@ union NarrowAddress
 	element(data MReg, index MReg, shift Count, disp ir.Word)
 end 'NarrowAddress'
 
+// singleElementShift is the shift of an element of 4 bytes.
+let singleElementShift = 2 as Count
+
 extension Selector
 	// addressRead is the address that the register r holds for the access of width being selected: what makes it, where the access alone
 	// reads it and holds it whole, or the register.
@@ -68,7 +71,7 @@ extension Selector
 	function loadNarrow(mutates self, dst MReg, address NarrowAddress, width ir.RawWidth, signed bool)
 		match arch 'arch'
 			x64 then self.x64LoadNarrow(dst, address: address, width: width, signed: signed)
-			arm64 then self.arm64AccessNarrow(dst, address: address, width: width, forms: arm64LoadForms(width, signed: signed))
+			arm64 then self.arm64AccessNarrow(dst, address: address, width: width, forms: arm64LoadForms(width, signed: signed, held: classOfReg(mir, r: dst)))
 			wasm32 then panic("backend: wasm32 has no loadNarrow")
 		end 'arch'
 	end 'loadNarrow'
@@ -77,22 +80,31 @@ extension Selector
 	function storeNarrow(mutates self, src MReg, address NarrowAddress, width ir.RawWidth)
 		match arch 'arch'
 			x64 then self.x64StoreNarrow(src, address: address, width: width)
-			arm64 then self.arm64AccessNarrow(src, address: address, width: width, forms: arm64StoreForms(width))
+			arm64 then self.arm64AccessNarrow(src, address: address, width: width, forms: arm64StoreForms(width, held: classOfReg(mir, r: src)))
 			wasm32 then panic("backend: wasm32 has no storeNarrow")
 		end 'arch'
 	end 'storeNarrow'
 
+	// movesSingle is whether r is an xmm register, which movss gives 32 bits of memory with 0 above them and stores the low 32 of.
+	function movesSingle(r MReg, width ir.RawWidth) returns bool
+		return width == ir.RawWidth.width32 and classOfReg(mir, r: r) == RegClass.xmm
+	end 'movesSingle'
+
+	// movss scales an index by the 4 bytes that it moves alone: an address of another scale takes a general register's form, whose
+	// value legalizeClasses moves.
 	function x64LoadNarrow(mutates self, dst MReg, address NarrowAddress, width ir.RawWidth, signed bool)
+		let single = not signed and self.movesSingle(dst, width: width)
 		match address 'address'
-			offset(base, disp) then self.target(x64LoadOfWidth(width, signed: signed), a: dst, b: base, c: noMReg, aux: x64Disp(disp), imm: 0)
-			element(data, index, shift, disp) then self.target(x64IndexedLoad(width, signed: signed, shift: shift), a: dst, b: data, c: index, aux: x64Disp(elementDisp(disp, shift: shift) as FullRangeInt), imm: 0)
+			offset(base, disp) then self.target(X64Form.movssRegBaseDisp if single else x64LoadOfWidth(width, signed: signed), a: dst, b: base, c: noMReg, aux: x64Disp(disp), imm: 0)
+			element(data, index, shift, disp) then self.target(X64Form.movssRegBaseIndex4Disp if single and shift == singleElementShift else x64IndexedLoad(width, signed: signed, shift: shift), a: dst, b: data, c: index, aux: x64Disp(elementDisp(disp, shift: shift) as FullRangeInt), imm: 0)
 		end 'address'
 	end 'x64LoadNarrow'
 
 	function x64StoreNarrow(mutates self, src MReg, address NarrowAddress, width ir.RawWidth)
+		let single = self.movesSingle(src, width: width)
 		match address 'address'
-			offset(base, disp) then self.target(x64StoreOfWidth(width), a: base, b: src, c: noMReg, aux: x64Disp(disp), imm: 0)
-			element(data, index, shift, disp) then self.target(x64IndexedStore(width, shift: shift), a: data, b: index, c: src, aux: x64Disp(elementDisp(disp, shift: shift) as FullRangeInt), imm: 0)
+			offset(base, disp) then self.target(X64Form.movssBaseDispReg if single else x64StoreOfWidth(width), a: base, b: src, c: noMReg, aux: x64Disp(disp), imm: 0)
+			element(data, index, shift, disp) then self.target(X64Form.movssBaseIndex4DispReg if single and shift == singleElementShift else x64IndexedStore(width, shift: shift), a: data, b: index, c: src, aux: x64Disp(elementDisp(disp, shift: shift) as FullRangeInt), imm: 0)
 		end 'address'
 	end 'x64StoreNarrow'
 
@@ -161,8 +173,10 @@ function x64OfScale(shift Count, one X64Form, two X64Form, four X64Form) returns
 end 'x64OfScale'
 
 // arm64LoadForms are the arm64 loads of the bits that width says, extended to the word, at the scaled offset, at the unscaled one and at a
-// register index of elements as wide, and arm64StoreForms the stores.
-function arm64LoadForms(width ir.RawWidth, signed bool) returns (Arm64Form, Arm64Form, Arm64Form)
+// register index of elements as wide, and arm64StoreForms the stores. held is the class of the register that takes or gives the
+// bits: an s register, a float32's, has its own accesses of 4 bytes, which write 0 above the 32 they load.
+function arm64LoadForms(width ir.RawWidth, signed bool, held RegClass) returns (Arm64Form, Arm64Form, Arm64Form)
+	if width == ir.RawWidth.width32 and held == RegClass.xmm and not signed then return (Arm64Form.ldrSOff, Arm64Form.ldrSUnscaled, Arm64Form.ldrSIdx)
 	return match width 'width'
 		width8 gives (Arm64Form.ldrsbOff, Arm64Form.ldrsbUnscaled, Arm64Form.ldrsbIdx) if signed else (Arm64Form.ldrbOff, Arm64Form.ldrbUnscaled, Arm64Form.ldrbIdx)
 		width16 gives (Arm64Form.ldrshOff, Arm64Form.ldrshUnscaled, Arm64Form.ldrshIdx) if signed else (Arm64Form.ldrhOff, Arm64Form.ldrhUnscaled, Arm64Form.ldrhIdx)
@@ -171,7 +185,8 @@ function arm64LoadForms(width ir.RawWidth, signed bool) returns (Arm64Form, Arm6
 	end 'width'
 end 'arm64LoadForms'
 
-function arm64StoreForms(width ir.RawWidth) returns (Arm64Form, Arm64Form, Arm64Form)
+function arm64StoreForms(width ir.RawWidth, held RegClass) returns (Arm64Form, Arm64Form, Arm64Form)
+	if width == ir.RawWidth.width32 and held == RegClass.xmm then return (Arm64Form.strSOff, Arm64Form.strSUnscaled, Arm64Form.strSIdx)
 	return match width 'width'
 		width8 gives (Arm64Form.strbOff, Arm64Form.strbUnscaled, Arm64Form.strbIdx)
 		width16 gives (Arm64Form.strhOff, Arm64Form.strhUnscaled, Arm64Form.strhIdx)
@@ -180,8 +195,8 @@ function arm64StoreForms(width ir.RawWidth) returns (Arm64Form, Arm64Form, Arm64
 	end 'width'
 end 'arm64StoreForms'
 
-// arm64NarrowOffsetWay is arm64OffsetWay for an access of width, whose scaled field counts its own bytes: a load that extends the sign has
-// the fields of the one that extends with zeros.
+// arm64NarrowOffsetWay is arm64OffsetWay for an access of width, whose scaled field counts its own bytes: a load that extends the sign, and
+// an access of an s register, have the fields of the access of a w register that extends with zeros.
 function arm64NarrowOffsetWay(disp FullRangeInt, width ir.RawWidth) returns Arm64OffsetWay
 	let scaled = match width 'width'
 		width8 gives arm64LdrbOffHolds(disp)

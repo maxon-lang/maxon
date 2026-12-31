@@ -1,10 +1,26 @@
 // The IEEE-754 binary64 arithmetic of the compiler: the bits of a float literal, the constant folding of float
-// operations, the interpreter's float operations and the text of a float. The compiler's own source has no floats, so a
+// operations, the interpreter's float operations and the text of a float of either precision (singles.maxon has binary32's
+// arithmetic). The compiler's own source has no floats, so a
 // double is its 64 bits in a Count and every operation is exact integer arithmetic: a value is a ratio of two big
 // integers times a power of two, rounded once to the nearest double, ties to even, as the hardware rounds. The shortest
 // digits of a text are floatShortest's, the runtime's own.
 
 export let floatSignBit = 9223372036854775808 as Count
+
+// floatSignMask is the bit that is a float's sign, and floatMagnitudeMaskOf the others.
+export function floatSignMask(precision FloatPrecision) returns Count
+	return match precision 'precision'
+		double gives floatSignBit
+		single gives 0x80000000
+	end 'precision'
+end 'floatSignMask'
+
+export function floatMagnitudeMaskOf(precision FloatPrecision) returns Count
+	return match precision 'precision'
+		double gives floatMagnitudeMask
+		single gives 0x7FFFFFFF
+	end 'precision'
+end 'floatMagnitudeMaskOf'
 
 export let floatMagnitudeMask = 9223372036854775807 as Count
 
@@ -19,10 +35,6 @@ export let floatMaxBits = 9218868437227405311 as Count
 
 // f32MaxBits is the double that f32.max is, (2 - 2^-23) * 2^127.
 export let f32MaxBits = 5183643170566569984 as Count
-
-let infiniteExponentField = 2047
-
-let exponentBias = 1023
 
 // The decimal exponents past which a literal is surely past f64.max, or surely rounds to 0.
 let overflowDecimalExponent = 310
@@ -66,9 +78,42 @@ export enum FloatOrder
 	unordered
 end 'FloatOrder'
 
-// FloatParse is the double a literal's text is, or that it is past f64.max.
+// FloatReading is the number that a literal's text without a sign is, as the bits of the double nearest it, ties to even, and
+// where the number lies from that double. The two decide the single nearest the number too (roundedSingle).
+export type FloatReading
+	export var bits as Count
+	export var remainder as FloatRemainder
+
+	static function make(bits Count, remainder FloatRemainder) returns FloatReading
+		return FloatReading{bits: bits, remainder: remainder}
+	end 'make'
+
+	// ofWords is the reading that a node of the tree holds as its bits and its remainder's word.
+	static function ofWords(bits Count, remainder diag.U32) returns FloatReading
+		if remainder == remainderBelow then return FloatReading.make(bits, remainder: FloatRemainder.below)
+		if remainder == remainderAbove then return FloatReading.make(bits, remainder: FloatRemainder.above)
+		if remainder != remainderExact then panic("floats: a word that is no remainder of a literal")
+		return FloatReading.make(bits, remainder: FloatRemainder.exact)
+	end 'ofWords'
+
+	function remainderWord() returns diag.U32
+		return match remainder 'remainder'
+			below gives remainderBelow
+			exact gives remainderExact
+			above gives remainderAbove
+		end 'remainder'
+	end 'remainderWord'
+end 'FloatReading'
+
+let remainderExact = 0 as diag.U32
+
+let remainderBelow = 1 as diag.U32
+
+let remainderAbove = 2 as diag.U32
+
+// FloatParse is what a literal's text is read as, or that it is past f64.max.
 export union FloatParse
-	bits(value Count)
+	read(reading FloatReading)
 	overflow
 end 'FloatParse'
 
@@ -171,7 +216,8 @@ end 'unsignedOf'
 
 // roundRatio is the double nearest num / den * 2^exp2, ties to even, with the sign neg; num and den are not 0.
 function roundRatio(neg bool, num FloatExactLimbs, den FloatExactLimbs, exp2 FullRangeInt) returns Count
-	return floatExactRound(num.clone(), den: den.clone(), exp2: exp2) or signedZero(neg)
+	let (magnitude, _) = floatExactRound(num.clone(), den: den.clone(), exp2: exp2, precision: FloatPrecision.double)
+	return magnitude or signedZero(neg)
 end 'roundRatio'
 
 // --- the parts of a double ---
@@ -196,11 +242,9 @@ export function floatNegate(bits Count) returns Count
 	return bits xor floatSignBit
 end 'floatNegate'
 
-typealias ExponentField = int(0 to 2047)
-
-function exponentField(bits Count) returns ExponentField
-	return ((bits shr floatFractionBits) and floatFieldMask) as ExponentField
-end 'exponentField'
+function significandOf(bits Count) returns FloatExactLimbs
+	return bigOf(floatSignificand(bits, precision: FloatPrecision.double) as Count)
+end 'significandOf'
 
 // --- arithmetic ---
 
@@ -218,12 +262,12 @@ export function floatAdd(a Count, b Count) returns Count
 	if floatIsZero(a) and floatIsZero(b) then return a and b
 	if floatIsZero(b) then return a
 	if floatIsZero(a) then return b
-	let ea = floatExponent(a)
-	let eb = floatExponent(b)
+	let ea = floatExponent(a, precision: FloatPrecision.double)
+	let eb = floatExponent(b, precision: FloatPrecision.double)
 	var e = ea
 	if eb < e then e = eb
-	let ma = floatExactShl(bigOf((floatSignificand(a) as Count)), n: (ea - e) as Count)
-	let mb = floatExactShl(bigOf((floatSignificand(b) as Count)), n: (eb - e) as Count)
+	let ma = floatExactShl(significandOf(a), n: (ea - e) as Count)
+	let mb = floatExactShl(significandOf(b), n: (eb - e) as Count)
 	let na = floatIsNegative(a)
 	let nb = floatIsNegative(b)
 	if na == nb then return roundRatio(na, num: bigAdd(ma, b: mb), den: bigOf(1), exp2: e as FullRangeInt)
@@ -252,8 +296,8 @@ export function floatMul(a Count, b Count) returns Count
 		return infinity(neg)
 	end 'inf'
 	if floatIsZero(a) or floatIsZero(b) then return signedZero(neg)
-	let e = floatExponent(a) + floatExponent(b)
-	return roundRatio(neg, num: bigMul(bigOf((floatSignificand(a) as Count)), b: bigOf((floatSignificand(b) as Count))), den: bigOf(1), exp2: e as FullRangeInt)
+	let e = floatExponent(a, precision: FloatPrecision.double) + floatExponent(b, precision: FloatPrecision.double)
+	return roundRatio(neg, num: bigMul(significandOf(a), b: significandOf(b)), den: bigOf(1), exp2: e as FullRangeInt)
 end 'floatMul'
 
 export function floatDiv(a Count, b Count) returns Count
@@ -269,8 +313,8 @@ export function floatDiv(a Count, b Count) returns Count
 		return infinity(neg)
 	end 'byZero'
 	if floatIsZero(a) then return signedZero(neg)
-	let e = floatExponent(a) - floatExponent(b)
-	return roundRatio(neg, num: bigOf((floatSignificand(a) as Count)), den: bigOf((floatSignificand(b) as Count)), exp2: e as FullRangeInt)
+	let e = floatExponent(a, precision: FloatPrecision.double) - floatExponent(b, precision: FloatPrecision.double)
+	return roundRatio(neg, num: significandOf(a), den: significandOf(b), exp2: e as FullRangeInt)
 end 'floatDiv'
 
 // quieted is the NaN an operation on a NaN gives, as x64's: the first operand that is a NaN, with its quiet bit set.
@@ -285,8 +329,8 @@ export function floatSqrt(a Count) returns Count
 	if floatIsZero(a) then return a
 	if floatIsNegative(a) then return floatDefaultNaN
 	if floatIsInfinite(a) then return a
-	var m = bigOf((floatSignificand(a) as Count))
-	var e = floatExponent(a) as FullRangeInt
+	var m = significandOf(a)
+	var e = floatExponent(a, precision: FloatPrecision.double) as FullRangeInt
 	if e mod 2 != 0 'odd'
 		m = floatExactShl(m, n: 1)
 		e = e - 1
@@ -340,8 +384,8 @@ end 'floatTruncFits'
 
 // The caller proves floatTruncFits before converting.
 export function floatTrunc(bits Count) returns FullRangeInt
-	let e = floatExponent(bits)
-	let m = floatSignificand(bits) as Count
+	let e = floatExponent(bits, precision: FloatPrecision.double)
+	let m = floatSignificand(bits, precision: FloatPrecision.double) as Count
 	var magnitude = 0 as Count
 	if e >= 0 'whole'
 		magnitude = try m shl (e as Count) otherwise panic("floats: a whole part past the word")
@@ -361,10 +405,11 @@ export enum FloatRounding
 end 'FloatRounding'
 
 export function floatRound(bits Count, mode FloatRounding) returns Count
-	if floatIsNaN(bits) or floatIsInfinite(bits) or floatIsZero(bits) then return bits
-	let e = floatExponent(bits)
+	if floatIsNaN(bits) then return quieted(bits, b: bits)
+	if floatIsInfinite(bits) or floatIsZero(bits) then return bits
+	let e = floatExponent(bits, precision: FloatPrecision.double)
 	if e >= 0 then return bits
-	let m = (floatSignificand(bits) as Count)
+	let m = floatSignificand(bits, precision: FloatPrecision.double) as Count
 	let neg = floatIsNegative(bits)
 	var q = 0 as Count
 	var rem = m
@@ -391,28 +436,10 @@ export function floatRound(bits Count, mode FloatRounding) returns Count
 	return roundRatio(neg, num: bigOf(r), den: bigOf(1), exp2: 0)
 end 'floatRound'
 
-// --- C's float ---
-
-// The bits of fraction of C's float, and the exponent of its least normal one, below which its last bit keeps one place.
-let singleFractionBits = 23 as FullRangeInt
-
-let singleLeastNormalExponent = -126 as FullRangeInt
-
-// floatSingleNearest is the double that is the float of C nearest to the finite double of bits, the one with an even last bit
-// where two are as near, for a double that no float is past: what a value of those bits goes to C as, as foreignNarrowed
-// (runtime/foreignfloats) rounds it.
-export function floatSingleNearest(bits Count) returns Count
-	var exponent = floatExponent(bits) as FullRangeInt + floatFractionBits as FullRangeInt
-	if exponent < singleLeastNormalExponent then exponent = singleLeastNormalExponent
-	let lastPlace = (exponent - singleFractionBits + exponentBias) as Count
-	let unit = lastPlace shl floatFractionBits
-	return floatMul(floatRound(floatDiv(bits, b: unit), mode: FloatRounding.nearest), b: unit)
-end 'floatSingleNearest'
-
 // --- text to bits ---
 
 // floatFromText reads a literal's text: digits with '_' between them, a point, the fraction, and an exponent
-// [eE][+-]digits, rounded to the nearest binary64, ties to even.
+// [eE][+-]digits, rounded to the nearest binary64, ties to even, with what the rounding drops.
 export function floatFromText(text String) returns FloatParse
 	var d19 = 0 as Count
 	var significant = 0 as Count
@@ -462,28 +489,30 @@ export function floatFromText(text String) returns FloatParse
 		end 'digits'
 	end 'exponent'
 	if negativeExponent then exp10 = try -exp10 otherwise panic("floats: the exponent is clamped")
-	if significant == 0 then return FloatParse.bits(0)
+	if significant == 0 then return parsed(0, remainder: FloatRemainder.exact)
 	// magnitude is the decimal exponent of the number written as 0.d1d2..., d1 not 0.
 	let magnitude = try exp10 - fractionDigits + (significant as FullRangeInt) otherwise panic("floats: a magnitude is past the word")
 	if magnitude > overflowDecimalExponent then return FloatParse.overflow
-	if magnitude < underflowDecimalExponent then return FloatParse.bits(0)
+	if magnitude < underflowDecimalExponent then return parsed(0, remainder: FloatRemainder.above)
 	let kept = significant if significant < fastDigits else fastDigits
 	let scale = magnitude - (kept as FullRangeInt)
-	if not droppedNonZero 'exact19'
-		let bits = floatFromDecimal(d19 as FloatWord, power: scale)
-		if floatIsInfinite(bits) then return FloatParse.overflow
-		return FloatParse.bits(bits)
-	end 'exact19'
-	let lo = floatFromDecimal(d19 as FloatWord, power: scale)
-	let hi = floatFromDecimal((try d19 + 1 otherwise panic("floats: 19 digits plus one fit in a Count")) as FloatWord, power: scale)
-	if lo == hi 'bracketed'
-		if floatIsInfinite(lo) then return FloatParse.overflow
-		return FloatParse.bits(lo)
+	let (bits, remainder) = floatFromDecimal(d19 as FloatWord, power: scale, precision: FloatPrecision.double)
+	if not droppedNonZero then return parsed(bits, remainder: remainder)
+	// The number is between the 19 digits and the next number of 19, neither of them, so where both round to one double and lie on
+	// one side of it, or one of them is that double, the number does too.
+	let (nextBits, nextRemainder) = floatFromDecimal((try d19 + 1 otherwise panic("floats: 19 digits plus one fit in a Count")) as FloatWord, power: scale, precision: FloatPrecision.double)
+	if bits == nextBits 'bracketed'
+		if remainder != FloatRemainder.below then return parsed(bits, remainder: FloatRemainder.above)
+		if nextRemainder != FloatRemainder.above then return parsed(bits, remainder: FloatRemainder.below)
 	end 'bracketed'
-	let bits = floatExactBits(text, start: 0, stop: mantissaEnd, magnitude: magnitude)
-	if floatIsInfinite(bits) then return FloatParse.overflow
-	return FloatParse.bits(bits)
+	let (exactBits, exactRemainder) = floatExactBits(text, start: 0, stop: mantissaEnd, magnitude: magnitude, precision: FloatPrecision.double)
+	return parsed(exactBits, remainder: exactRemainder)
 end 'floatFromText'
+
+function parsed(bits Count, remainder FloatRemainder) returns FloatParse
+	if floatIsInfinite(bits) then return FloatParse.overflow
+	return FloatParse.read(FloatReading.make(bits, remainder: remainder))
+end 'parsed'
 
 // --- bits to text ---
 
@@ -549,9 +578,9 @@ function exactDecimal(m FloatExactLimbs, e FullRangeInt) returns Decimal
 	return Decimal.make(withoutTrailingZeros(digits), scale: scale)
 end 'exactDecimal'
 
-// shortestDecimal is floatShortest's decimal of a finite double that is not 0, of the bits of its magnitude.
-function shortestDecimal(magnitude Count) returns Decimal
-	let (word, power) = floatShortest(magnitude)
+// shortestDecimal is floatShortest's decimal of a finite float that is not 0, of the bits of its magnitude.
+function shortestDecimal(magnitude Count, precision FloatPrecision) returns Decimal
+	let (word, power) = floatShortest(magnitude, precision: precision)
 	let digits = decimalDigits(bigOf(word))
 	let scale = (digits.count() as FullRangeInt) + (power as FullRangeInt)
 	return Decimal.make(digits, scale: scale)
@@ -582,16 +611,15 @@ function fixedDisplay(d Decimal) returns String
 	return "{digitText(d.digits, start: 0, stop: scale)}.{digitText(d.digits, start: scale, stop: n)}"
 end 'fixedDisplay'
 
-// floatText is the text of a double in a program, in maxon's notation: the shortest decimal that reads back as it, always
+// floatText is the text of a float in a program, in maxon's notation: the shortest decimal that reads back as it, always
 // with a fraction and never with an exponent, "inf", "-inf" and "nan".
-export function floatText(bits Count) returns String
-	let magnitude = bits and floatMagnitudeMask
-	var sign = ""
-	if floatIsNegative(bits) and not floatIsNaN(bits) then sign = "-"
-	if floatIsNaN(bits) then return "nan"
-	if floatIsInfinite(bits) then return "{sign}inf"
+export function floatText(bits Count, precision FloatPrecision) returns String
+	let magnitude = bits and floatMagnitudeMaskOf(precision)
+	if magnitude > floatInfinityOf(precision) then return "nan"
+	let sign = "-" if bits >= floatSignMask(precision) else ""
+	if magnitude == floatInfinityOf(precision) then return "{sign}inf"
 	if magnitude == 0 then return "{sign}0.0"
-	let d = shortestDecimal(magnitude)
+	let d = shortestDecimal(magnitude, precision: precision)
 	if d.scale >= (d.digits.count() as FullRangeInt) then return "{sign}{fixedDisplay(d)}.0"
 	return "{sign}{fixedDisplay(d)}"
 end 'floatText'
@@ -603,19 +631,19 @@ export function floatExactText(bits Count) returns String
 	if floatIsNaN(bits) then return "nan"
 	if floatIsInfinite(bits) then return "inf"
 	if magnitude == 0 then return "0.0"
-	let d = exactDecimal(bigOf(floatSignificand(magnitude) as Count), e: floatExponent(magnitude) as FullRangeInt)
+	let d = exactDecimal(significandOf(magnitude), e: floatExponent(magnitude, precision: FloatPrecision.double) as FullRangeInt)
 	if d.scale >= (d.digits.count() as FullRangeInt) then return "{fixedDisplay(d)}.0"
 	return fixedDisplay(d)
 end 'floatExactText'
 
-// floatDiagnosticText is the text of a double in a diagnostic, as maxon's: no fraction on a whole number, scientific
-// notation past the scales from -3 to 17, and the bits of a double that is not finite.
-export function floatDiagnosticText(bits Count) returns String
-	let magnitude = bits and floatMagnitudeMask
-	if exponentField(bits) == infiniteExponentField then return "0x{bits:x}"
-	let sign = "-" if floatIsNegative(bits) else ""
+// floatDiagnosticText is the text of a float in a diagnostic, as maxon's: no fraction on a whole number, scientific
+// notation past the scales from -3 to 17, and the bits of a float that is not finite.
+export function floatDiagnosticText(bits Count, precision FloatPrecision) returns String
+	let magnitude = bits and floatMagnitudeMaskOf(precision)
+	if magnitude >= floatInfinityOf(precision) then return "0x{bits:x}"
+	let sign = "-" if bits >= floatSignMask(precision) else ""
 	if magnitude == 0 then return "{sign}0"
-	let d = shortestDecimal(magnitude)
+	let d = shortestDecimal(magnitude, precision: precision)
 	if d.scale > fixedMaxScale or d.scale < fixedMinScale 'scientific'
 		let rest = "" if d.digits.count() == 1 else ".{digitText(d.digits, start: 1, stop: d.digits.count())}"
 		let exponent = try d.scale - 1 otherwise panic("floats: a scale is past the word")
@@ -628,7 +656,8 @@ export function floatDiagnosticText(bits Count) returns String
 end 'floatDiagnosticText'
 
 // floatScaleDecimal is the IEEE-754 magnitude bits of digits * 10^power, rounded to nearest with ties to even: 0 for
-// underflow and floatOverflowBits for overflow.
+// underflow and the infinity for overflow.
 export function floatScaleDecimal(digits Count, power FullRangeInt) returns FullRangeInt
-	return try floatFromDecimal(digits as FloatWord, power: power) as FullRangeInt otherwise panic("floats: float magnitude past signed word")
+	let (bits, _) = floatFromDecimal(digits as FloatWord, power: power, precision: FloatPrecision.double)
+	return try bits as FullRangeInt otherwise panic("floats: float magnitude past signed word")
 end 'floatScaleDecimal'

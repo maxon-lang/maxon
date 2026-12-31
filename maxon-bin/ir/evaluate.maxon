@@ -273,22 +273,74 @@ end 'turned'
 
 // intToFloat is the double nearest the integer n, read as unsigned when unsigned is set.
 function intToFloat(n Word, unsigned bool) returns Word
-	var v = ast.I128.fromInt(n as FullRangeInt)
-	if unsigned then v = ast.I128.fromCount(bitsOfWord(n))
-	return wordOfBits(ast.floatFromInt(v))
+	return wordOfBits(ast.floatFromInt(integerOfWord(n, unsigned: unsigned)))
 end 'intToFloat'
+
+// integerOfWord is the integer that a word holds, read as unsigned when unsigned is set.
+function integerOfWord(n Word, unsigned bool) returns ast.I128
+	return ast.I128.fromCount(bitsOfWord(n)) if unsigned else ast.I128.fromInt(n as FullRangeInt)
+end 'integerOfWord'
 
 function floatToIntFits(a Word) returns bool
 	return ast.floatTruncFits(bitsOfWord(a))
 end 'floatToIntFits'
 
 function floatToInt(a Word) returns Word
-	return ast.floatTrunc(bitsOfWord(a)) as Word
+	return ast.floatTrunc(bitsOfWord(a)) as Word if floatToIntFits(a) else truncatedPastWord
 end 'floatToInt'
+
+// truncatedPastWord is what an unchecked truncation gives where the whole part does not fit, as cvttsd2si does. A pass may run
+// one ahead of the check that rules it out, where nothing reads what it gives.
+let truncatedPastWord = minWord
+
+// truncatesPastWord is whether x is an unchecked truncation of a float a whose whole part does not fit the word, for which each
+// target gives a word of its own.
+export function truncatesPastWord(x Instr, a Word) returns bool
+	if x.op == Opcode.opFloatToInt then return not floatToIntHasFail(x) and not floatToIntFits(a)
+	return x.op == Opcode.opF32ToInt and not f32ToIntHasFail(x) and not f32ToIntFits(a)
+end 'truncatesPastWord'
+
+// isNaNOf is whether v, which x gave, is a NaN.
+export function isNaNOf(x Instr, v Word) returns bool
+	if x.op == Opcode.opFBin or x.op == Opcode.opFUnary or x.op == Opcode.opF32Widen then return ast.floatIsNaN(bitsOfWord(v))
+	if x.op != Opcode.opF32Bin and x.op != Opcode.opF32Unary and x.op != Opcode.opF64Narrow then return false
+	return ast.floatIsNaN(ast.singleWiden(singleOfWord(v)))
+end 'isNaNOf'
+
+// singleOfWord is the bits of the float32 that a word holds, which has 0 above them.
+function singleOfWord(w Word) returns ast.SingleBits
+	return try bitsOfWord(w) as ast.SingleBits otherwise panic("ir: a float32 operation reads a word with bits above the 32 of a float32")
+end 'singleOfWord'
+
+function wordOfSingle(bits ast.SingleBits) returns Word
+	return bits as Word
+end 'wordOfSingle'
+
+// intToF32 is the float32 nearest the integer n, rounded once, read as unsigned when unsigned is set.
+function intToF32(n Word, unsigned bool) returns Word
+	return wordOfSingle(ast.singleFromInt(integerOfWord(n, unsigned: unsigned)))
+end 'intToF32'
+
+function f32ToIntFits(a Word) returns bool
+	return ast.singleTruncFits(singleOfWord(a))
+end 'f32ToIntFits'
+
+function f32ToInt(a Word) returns Word
+	return ast.singleTrunc(singleOfWord(a)) as Word if f32ToIntFits(a) else truncatedPastWord
+end 'f32ToInt'
+
+function widenF32(a Word) returns Word
+	return wordOfBits(ast.singleWiden(singleOfWord(a)))
+end 'widenF32'
+
+function narrowF64(a Word) returns Word
+	return wordOfSingle(ast.singleNarrow(bitsOfWord(a)))
+end 'narrowF64'
 
 export function evalCheckedUnary(x Instr, a Word) returns Word throws Outcome
 	if x.op == Opcode.opNeg then return try evalNeg(a, checked: negHasFail(x))
 	if x.op == Opcode.opFloatToInt then return try evalFloatToInt(a, checked: floatToIntHasFail(x))
+	if x.op == Opcode.opF32ToInt then return try evalF32ToInt(a, checked: f32ToIntHasFail(x))
 	panic("ir: expected an arithmetic operation of one operand with an overflow check")
 end 'evalCheckedUnary'
 

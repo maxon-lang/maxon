@@ -187,9 +187,6 @@ end 'isHexBody'
 // signBit is the bit of a double that says it is negative.
 let signBit = 9223372036854775808 as Count
 
-// largestFloatBits are the bits of the double that is the largest float of C.
-let largestFloatBits = 5183643170566569984 as Count
-
 extension CParser
 	// valuesOf is each listed macro with its value.
 	function valuesOf(mutates self, listed CListedMacros) returns COwnMacros
@@ -400,7 +397,7 @@ function isFloatText(text String) returns bool
 end 'isFloatText'
 
 // floatingValue is the value of a floating constant of this text. One with an `f` is a float, which C rounds to from the
-// digits: one that lies where rounding through a double could choose another float is refused.
+// digits.
 function floatingValue(text String, isNegative bool) returns CMacroValue
 	if text.startsWith("0x") or text.startsWith("0X") then return CMacroValue.refused("is a hexadecimal floating constant")
 	let last = text.byteAt(table.predecessor(text.byteLength()))
@@ -413,13 +410,9 @@ function floatingValue(text String, isNegative bool) returns CMacroValue
 	end 'bytes'
 	var bits = 0 as Count
 	match ast.floatFromText(digits) 'read'
-		bits(read) then bits = read
+		read(reading) then bits = ast.singleWiden(ast.roundedSingle(reading.bits, remainder: reading.remainder)) if isSingle else reading.bits
 		overflow then return CMacroValue.refused("has a value outside its type")
 	end 'read'
-	if isSingle 'single'
-		if bits > largestFloatBits then return CMacroValue.refused("has a value outside its type")
-		if bits > 0 and ast.floatSingleNearest(table.predecessor(bits)) != ast.floatSingleNearest(table.successor(bits)) then return CMacroValue.refused("is a float that the reader does not round")
-		bits = ast.floatSingleNearest(bits)
-	end 'single'
+	if ast.floatIsInfinite(bits) then return CMacroValue.refused("has a value outside its type")
 	return CMacroValue.floating(bits or signBit if isNegative else bits, isSingle: isSingle)
 end 'floatingValue'

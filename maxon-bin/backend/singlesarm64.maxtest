@@ -1,0 +1,269 @@
+// The arm64 code of the operations of a float32, held to the words that llvm-mc assembles from the instructions written beside them:
+// the s form of each operation, with no fcvt around it, and no fused multiply-add. Each function is built by hand.
+
+// HandSingleShape is a function of one, two or three words, each of which its operations read as a float32 but where they convert.
+enum HandSingleShape
+	add
+	sub
+	mul
+	div
+	eq
+	ne
+	lt
+	le
+	gt
+	ge
+	sqrt
+	round
+	floor
+	ceil
+	fromSigned
+	fromUnsigned
+	toWord
+	toWordChecked
+	widen
+	narrow
+	// mulThenAdd is the sum of a product and a third float32, two roundings.
+	mulThenAdd
+end 'HandSingleShape'
+
+// handSingleWords is how many words a function of the shape is given.
+function handSingleWords(shape HandSingleShape) returns Count
+	return match shape 'shape'
+		sqrt or
+		round or
+		floor or
+		ceil or
+		fromSigned or
+		fromUnsigned or
+		toWord or
+		toWordChecked or
+		widen or
+		narrow gives 1
+		add or
+		sub or
+		mul or
+		div or
+		eq or
+		ne or
+		lt or
+		le or
+		gt or
+		ge gives 2
+		mulThenAdd gives 3
+	end 'shape'
+end 'handSingleWords'
+
+// The word that a checked conversion's function gives where it fails.
+let handSingleFailedWord = 7 as ir.Word
+
+// handSingleFunction is the function of the shape, which returns what its operation gives.
+function handSingleFunction(decl ast.FuncID, shape HandSingleShape) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "single", paramCount: handSingleWords(shape))
+	var words = ir.RegList.create(0)
+	for i in 0 upto handSingleWords(shape) 'params'
+		words.push(b.loadedParam(i))
+	end 'params'
+	let x = try words.get(0) otherwise panic("a shape of no words")
+	let r = b.reg()
+	match shape 'shape'
+		add then b.emit(ir.newF32Bin(r, op: ir.FBinOp.fBinAdd, left: x, right: handSingleWord(words, at: 1)))
+		sub then b.emit(ir.newF32Bin(r, op: ir.FBinOp.fBinSub, left: x, right: handSingleWord(words, at: 1)))
+		mul then b.emit(ir.newF32Bin(r, op: ir.FBinOp.fBinMul, left: x, right: handSingleWord(words, at: 1)))
+		div then b.emit(ir.newF32Bin(r, op: ir.FBinOp.fBinDiv, left: x, right: handSingleWord(words, at: 1)))
+		eq then b.emit(ir.newF32Cmp(r, op: ir.CmpOp.cmpEq, left: x, right: handSingleWord(words, at: 1)))
+		ne then b.emit(ir.newF32Cmp(r, op: ir.CmpOp.cmpNe, left: x, right: handSingleWord(words, at: 1)))
+		lt then b.emit(ir.newF32Cmp(r, op: ir.CmpOp.cmpLt, left: x, right: handSingleWord(words, at: 1)))
+		le then b.emit(ir.newF32Cmp(r, op: ir.CmpOp.cmpLe, left: x, right: handSingleWord(words, at: 1)))
+		gt then b.emit(ir.newF32Cmp(r, op: ir.CmpOp.cmpGt, left: x, right: handSingleWord(words, at: 1)))
+		ge then b.emit(ir.newF32Cmp(r, op: ir.CmpOp.cmpGe, left: x, right: handSingleWord(words, at: 1)))
+		sqrt then b.emit(ir.newF32Unary(r, op: ir.FUnaryOp.fUnarySqrt, src: x))
+		round then b.emit(ir.newF32Unary(r, op: ir.FUnaryOp.fUnaryRound, src: x))
+		floor then b.emit(ir.newF32Unary(r, op: ir.FUnaryOp.fUnaryFloor, src: x))
+		ceil then b.emit(ir.newF32Unary(r, op: ir.FUnaryOp.fUnaryCeil, src: x))
+		fromSigned then b.emit(ir.newIntToF32(r, src: x, unsigned: false))
+		fromUnsigned then b.emit(ir.newIntToF32(r, src: x, unsigned: true))
+		toWord then b.emit(ir.newF32ToInt(r, src: x, fail: ir.noBlock))
+		toWordChecked then b.emit(ir.newF32ToInt(r, src: x, fail: 1 as ir.BlockID))
+		widen then b.emit(ir.newF32Widen(r, src: x))
+		narrow then b.emit(ir.newF64Narrow(r, src: x))
+		mulThenAdd then emitHandSingleMulThenAdd(b, result: r, words: words)
+	end 'shape'
+	b.finish(ir.newRet(r))
+	if shape == HandSingleShape.toWordChecked 'fails'
+		let failed = b.constant(handSingleFailedWord)
+		b.finish(ir.newRet(failed))
+	end 'fails'
+	return b.f
+end 'handSingleFunction'
+
+function handSingleWord(words ir.RegList, at Count) returns ir.Reg
+	return try words.get(at) otherwise panic("a shape of fewer words")
+end 'handSingleWord'
+
+function emitHandSingleMulThenAdd(mutates b ir.FnBuilder, result ir.Reg, words ir.RegList)
+	let product = b.reg()
+	b.emit(ir.newF32Bin(product, op: ir.FBinOp.fBinMul, left: handSingleWord(words, at: 0), right: handSingleWord(words, at: 1)))
+	b.emit(ir.newF32Bin(result, op: ir.FBinOp.fBinAdd, left: product, right: handSingleWord(words, at: 2)))
+end 'emitHandSingleMulThenAdd'
+
+// The offset of a float32 in a box that no field of an access of 4 bytes holds.
+let handSingleFarOffset = 16400 as Count
+
+// handSingleAccesses reads four float32s of 4 bytes, a field, a far field, one before the box and an element, and stores their
+// sum at places reached the same four ways.
+function handSingleAccesses(decl ast.FuncID) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "accesses", paramCount: 2)
+	let box = b.loadedParam(0)
+	let index = b.loadedParam(1)
+	let single = ir.scalarPlaced(4)
+	let field = b.reg()
+	b.emit(ir.newLoadField(field, obj: box, offset: 8, place: single))
+	let far = b.reg()
+	b.emit(ir.newLoadField(far, obj: box, offset: handSingleFarOffset, place: single))
+	let before = b.addConstant(box, value: -4)
+	let unscaled = b.reg()
+	b.emit(ir.newLoadAt(unscaled, addr: before, filled: false, place: single))
+	let element = b.reg()
+	b.emit(ir.newElemAt(element, data: box, index: index, shift: 2, disp: ir.noDisplacement, filled: false, signed: false))
+	let first = b.reg()
+	b.emit(ir.newF32Bin(first, op: ir.FBinOp.fBinAdd, left: field, right: far))
+	let second = b.reg()
+	b.emit(ir.newF32Bin(second, op: ir.FBinOp.fBinAdd, left: unscaled, right: element))
+	let sum = b.reg()
+	b.emit(ir.newF32Bin(sum, op: ir.FBinOp.fBinAdd, left: first, right: second))
+	b.emit(ir.newStoreField(box, offset: 12, src: sum, borrow: false, place: single))
+	b.emit(ir.newStoreField(box, offset: handSingleFarOffset, src: sum, borrow: false, place: single))
+	let after = b.addConstant(box, value: -8)
+	b.emit(ir.newStoreAt(after, src: sum, place: single))
+	let address = b.reg()
+	b.emit(ir.newElemAddrAt(address, data: box, index: index, shift: 2, disp: ir.noDisplacement, units: false))
+	b.emit(ir.newStoreAt(address, src: sum, place: single))
+	b.finish(ir.newRet(index))
+	return b.f
+end 'handSingleAccesses'
+
+// handSingleBranch returns 1 where the comparison of its two float32s holds and 2 where it does not.
+function handSingleBranch(decl ast.FuncID, op ir.CmpOp) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "branch", paramCount: 2)
+	let left = b.loadedParam(0)
+	let right = b.loadedParam(1)
+	let holds = b.reg()
+	b.emit(ir.newF32Cmp(holds, op: op, left: left, right: right))
+	b.finish(ir.newBranch(holds, ifTrue: 1 as ir.BlockID, ifFalse: 2 as ir.BlockID))
+	let yes = b.constant(1)
+	b.finish(ir.newRet(yes))
+	let no = b.constant(2)
+	b.finish(ir.newRet(no))
+	return b.f
+end 'handSingleBranch'
+
+// handSingleArm64Code is what each shape selects, its parameters in x0, x1 and x2.
+function handSingleArm64Code(shape HandSingleShape) returns String
+	return match shape 'shape'
+		// fmov d0, x0; fmov d1, x1; fadd s0, s0, s1; fmov x0, d0; ret
+		add gives "0000679e2100679e0028211e0000669ec0035fd6"
+		// fsub
+		sub gives "0000679e2100679e0038211e0000669ec0035fd6"
+		// fmul
+		mul gives "0000679e2100679e0008211e0000669ec0035fd6"
+		// fdiv
+		div gives "0000679e2100679e0018211e0000669ec0035fd6"
+		// fmov d0, x0; fmov d1, x1; fcmp s0, s1; cset x0, eq; ret
+		eq gives "0000679e2100679e0020211ee0179f9ac0035fd6"
+		// cset x0, ne
+		ne gives "0000679e2100679e0020211ee0079f9ac0035fd6"
+		// cset x0, lo
+		lt gives "0000679e2100679e0020211ee0279f9ac0035fd6"
+		// cset x0, ls
+		le gives "0000679e2100679e0020211ee0879f9ac0035fd6"
+		// cset x0, gt
+		gt gives "0000679e2100679e0020211ee0d79f9ac0035fd6"
+		// cset x0, ge
+		ge gives "0000679e2100679e0020211ee0b79f9ac0035fd6"
+		// fmov d0, x0; fsqrt s0, s0; fmov x0, d0; ret
+		sqrt gives "0000679e00c0211e0000669ec0035fd6"
+		// frintn s0, s0
+		round gives "0000679e0040241e0000669ec0035fd6"
+		// frintm s0, s0
+		floor gives "0000679e0040251e0000669ec0035fd6"
+		// frintp s0, s0
+		ceil gives "0000679e00c0241e0000669ec0035fd6"
+		// scvtf s0, x0; fmov x0, d0; ret
+		fromSigned gives "0000229e0000669ec0035fd6"
+		// ucvtf s0, x0
+		fromUnsigned gives "0000239e0000669ec0035fd6"
+		// fmov d0, x0; fcvtzs x0, s0; ret
+		toWord gives "0000679e0000389ec0035fd6"
+		// fmov d0, x0; fmov w1, s0; ubfx x2, x1, #0, #31; movz x3, #0x5f00, lsl #16; add x1, x3, x1, lsr #31; cmp x2, x1;
+		// b.hs failed; fmov d0, x0; fcvtzs x0, s0; ret; failed: mov x0, #7; ret
+		toWordChecked gives "0000679e0100261e227840d303e0abd2617c418b5f0001eb820000540000679e0000389ec0035fd6e00080d2c0035fd6"
+		// fmov d0, x0; fcvt d0, s0; fmov x0, d0; ret
+		widen gives "0000679e00c0221e0000669ec0035fd6"
+		// fmov d0, x0; fcvt s0, d0; fmov x0, d0; ret
+		narrow gives "0000679e0040621e0000669ec0035fd6"
+		// fmov d0, x0; fmov d1, x1; fmul s0, s0, s1; fmov d1, x2; fadd s0, s0, s1; fmov x0, d0; ret
+		mulThenAdd gives "0000679e2100679e0008211e4100679e0028211e0000669ec0035fd6"
+	end 'shape'
+end 'handSingleArm64Code'
+
+// fmov d0, x0; fmov d1, x1; fcmp s0, s1; b.<the condition where it fails> no; mov x0, #1; ret; no: mov x0, #2; ret
+function handSingleBranchCode(op ir.CmpOp) returns String
+	let failing = match op 'op'
+		// b.ne
+		cmpEq gives "61000054"
+		// b.eq
+		cmpNe gives "60000054"
+		// b.hs
+		cmpLt gives "62000054"
+		// b.hi
+		cmpLe gives "68000054"
+		// b.le
+		cmpGt gives "6d000054"
+		// b.lt
+		cmpGe gives "6b000054"
+	end 'op'
+	return "0000679e2100679e0020211e{failing}200080d2c0035fd6400080d2c0035fd6"
+end 'handSingleBranchCode'
+
+function expectHandSingleCode(mutates p ast.Project, consumes f ir.IrFunction, expected String, label String)
+	let got = Hex.encode(unitOf(p, f: f).asm.code)
+	if got != expected then panic("{label}: expected {expected}, got {got}")
+end 'expectHandSingleCode'
+
+function handSingleArm64Targets() returns Array with ast.Target
+	return [ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)]
+end 'handSingleArm64Targets'
+
+test 'arm64 selects the s form of each operation of a float32'
+	for target in handSingleArm64Targets() 'targets'
+		var p = ir.irProject(target: target)
+		for shape in HandSingleShape.allCases 'shapes'
+			let id = addFunction(p, name: shape.name, errTy: ast.noType)
+			expectHandSingleCode(p, f: handSingleFunction(id, shape: shape), expected: handSingleArm64Code(shape), label: "{target.system.name} {shape.name}")
+		end 'shapes'
+	end 'targets'
+end 'arm64 selects the s form of each operation of a float32'
+
+test 'arm64 branches on a comparison of float32s by its flags, past the yes side where it fails or a side is a NaN'
+	for target in handSingleArm64Targets() 'targets'
+		var p = ir.irProject(target: target)
+		for op in ir.CmpOp.allCases 'ops'
+			let id = addFunction(p, name: op.name, errTy: ast.noType)
+			expectHandSingleCode(p, f: handSingleBranch(id, op: op), expected: handSingleBranchCode(op), label: "{target.system.name} {op.name}")
+		end 'ops'
+	end 'targets'
+end 'arm64 branches on a comparison of float32s by its flags, past the yes side where it fails or a side is a NaN'
+
+// ldr s0, [x0, #8]; add x2, x0, #4, lsl #12; add x2, x2, #16; ldr s1, [x2]; ldur s2, [x0, #-4]; ldr s3, [x0, x1, lsl #2];
+// fadd s0, s0, s1; fadd s1, s2, s3; fadd s0, s0, s1; str s0, [x0, #12]; add x2, x0, #4, lsl #12; add x2, x2, #16; str s0, [x2];
+// stur s0, [x0, #-8]; str s0, [x0, x1, lsl #2]; mov x0, x1; ret
+let handSingleAccessCode = "000840bd0210409142400091410040bd02c05fbc037861bc0028211e4128231e0028211e000c00bd0210409142400091400000bd00801fbc007821bce00301aac0035fd6"
+
+test 'arm64 loads and stores the 4 bytes of a float32 by its s register'
+	for target in handSingleArm64Targets() 'targets'
+		var p = ir.irProject(target: target)
+		let id = addFunction(p, name: "accesses", errTy: ast.noType)
+		expectHandSingleCode(p, f: handSingleAccesses(id), expected: handSingleAccessCode, label: target.system.name)
+	end 'targets'
+end 'arm64 loads and stores the 4 bytes of a float32 by its s register'

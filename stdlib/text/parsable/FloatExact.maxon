@@ -1,5 +1,5 @@
-// Exact decimal-to-double rounding for inputs whose first 19 significant digits straddle a binary64 halfway point. A copy
-// of this text is the compiler's, so it uses no builtin.
+// Exact rounding of a decimal to a float of either precision, for inputs whose first 19 significant digits straddle a point
+// halfway between two floats, or a float. A copy of this text is the compiler's, so it uses no builtin.
 
 typealias FloatExactLimb = int(0 to 4294967295)
 
@@ -18,37 +18,21 @@ let floatExactLimbBits = 32 as Count
 
 let floatExactLimbBase = 4294967296 as Count
 
-let floatExactPrecision = 53 as FullRangeInt
-
-let floatExactUnitExponent = 1075 as FullRangeInt
-
-let floatExactMinNormalExponent = -1022 as FullRangeInt
-
-let floatExactMaxExponent = 1023 as FullRangeInt
-
-let floatExactExponentBias = 1023 as FullRangeInt
-
-let floatExactSignificandBits = 52 as Count
-
-let floatExactImplicitBit = 4503599627370496 as Count
-
 // The significant digits that are kept, a bound on the big integers. The rounding turns only at a point halfway between
 // two doubles, an odd number below 2^54 times a power of two that is 2^-1075 at least, whose decimal has at most 768
-// significant digits: no such point is strictly between two neighbouring numbers of 768 digits, so of the digits after
-// the kept ones only whether any is not 0 can matter.
+// significant digits, and what is dropped has a sign that turns only at a double, which has no more; the points of a single
+// are among those. No such point is strictly between two neighbouring numbers of 768 digits, so of the digits after the kept
+// ones only whether any is not 0 can matter.
 let floatExactKeptDigits = 768 as Count
-
-// The bits of the infinity that a text past f64.max reads as, before the sign.
-let floatExactInfinityBits = 9218868437227405312 as Count
 
 let floatExactZeroByte = 48 as Count
 
 let floatExactNineByte = 57 as Count
 
 // floatExactBits reads the decimal digits of text[start..stop] (ignoring '.' and '_'), with decimal magnitude already
-// bounded within [-400, 310], and returns the IEEE-754 binary64 magnitude bits rounded to nearest, ties to even (0 on
-// underflow, floatExactInfinityBits on overflow).
-function floatExactBits(text String, start Count, stop Count, magnitude FullRangeInt) returns Count
+// bounded within [-400, 310], and returns the IEEE-754 magnitude bits rounded to the nearest float of the precision, ties to
+// even (0 on underflow, the infinity on overflow), with where the decimal lies from it.
+function floatExactBits(text String, start Count, stop Count, magnitude FullRangeInt, precision FloatPrecision) returns (Count, FloatRemainder)
 	var digits = FloatExactLimbs.create(0)
 	var significant = 0 as Count
 	var droppedNonZero = false
@@ -66,7 +50,7 @@ function floatExactBits(text String, start Count, stop Count, magnitude FullRang
 			end 'counted'
 		end 'digit'
 	end 'mantissa'
-	if digits.count() == 0 then return 0
+	if digits.count() == 0 then return (0, FloatRemainder.exact)
 	let kept = significant if significant < floatExactKeptDigits else floatExactKeptDigits
 	var scale = try (magnitude - (kept as FullRangeInt)) as FloatExactExponent otherwise panic("FloatExact: a scale is past its bound")
 	// A dropped digit that is not 0 is read as one more digit 1: it is strictly between the same two numbers of the kept digits.
@@ -80,7 +64,7 @@ function floatExactBits(text String, start Count, stop Count, magnitude FullRang
 	end 'whole' else 'fraction'
 		floatExactMulPow10(den, n: floatExactShift(-(scale as FullRangeInt)))
 	end 'fraction'
-	return floatExactRound(digits, den: den, exp2: 0)
+	return floatExactRound(digits, den: den, exp2: 0, precision: precision)
 end 'floatExactBits'
 
 function floatExactOne() returns FloatExactLimbs
@@ -177,9 +161,12 @@ function floatExactShift(v FullRangeInt) returns Count
 	return try v as Count otherwise panic("FloatExact: a shift is negative")
 end 'floatExactShift'
 
-// floatExactRound is the bits of the double nearest (num / den) * 2^exp2, ties to even, for a num and a den that are not
-// 0; past f64.max it returns floatExactInfinityBits.
-function floatExactRound(consumes num FloatExactLimbs, consumes den FloatExactLimbs, exp2 FullRangeInt) returns Count
+// floatExactRound is the bits of the float of the precision nearest (num / den) * 2^exp2, ties to even, for a num and a den
+// that are not 0, and where that number lies from it; past the largest float it is the infinity.
+function floatExactRound(consumes num FloatExactLimbs, consumes den FloatExactLimbs, exp2 FullRangeInt, precision FloatPrecision) returns (Count, FloatRemainder)
+	let fraction = floatFractionBits(precision) as FullRangeInt
+	let unitBias = floatUnitBias(precision) as FullRangeInt
+	let greatestExponent = unitBias - fraction
 	var e0 = (floatExactBitLength(num) as FullRangeInt) - (floatExactBitLength(den) as FullRangeInt)
 	if e0 >= 0 'up'
 		if floatExactCompare(num, b: floatExactShl(den, n: floatExactShift(e0))) < 0 then e0 = e0 - 1
@@ -187,10 +174,12 @@ function floatExactRound(consumes num FloatExactLimbs, consumes den FloatExactLi
 		if floatExactCompare(floatExactShl(num, n: floatExactShift(-e0)), b: den) < 0 then e0 = e0 - 1
 	end 'down'
 	let e = try e0 + exp2 otherwise panic("FloatExact: an exponent is past the word")
-	if e > floatExactMaxExponent then return floatExactInfinityBits
-	var p = floatExactPrecision
-	if e < floatExactMinNormalExponent then p = e + floatExactUnitExponent
-	if p < 0 then return 0
+	if e > greatestExponent then return (floatInfinityOf(precision), FloatRemainder.below)
+	// p is how many bits the significand has, fewer for a subnormal.
+	let normal = e > -greatestExponent
+	var p = fraction + 1
+	if not normal then p = e + unitBias
+	if p < 0 then return (0, FloatRemainder.above)
 	let k = p - 1 - e0
 	var n = num
 	var d = den
@@ -210,16 +199,15 @@ function floatExactRound(consumes num FloatExactLimbs, consumes den FloatExactLi
 		end 'set'
 	end 'bits'
 	let half = floatExactCompare(floatExactShl(n, n: 1), b: d)
+	var remainder = FloatRemainder.exact if n.count() == 0 else FloatRemainder.above
 	if half > 0 or (half == 0 and q mod 2 == 1) 'roundUp'
 		q = try q + 1 otherwise panic("FloatExact: a significand is past 53 bits")
+		remainder = FloatRemainder.below
 	end 'roundUp'
-	if p != floatExactPrecision then return q
-	var biased = e + floatExactExponentBias
-	var significand = q
-	if significand == floatExactImplicitBit * 2 'carried'
-		significand = floatExactImplicitBit
-		biased = biased + 1
-	end 'carried'
-	if biased > floatExactMaxExponent + floatExactExponentBias then return floatExactInfinityBits
-	return try (floatExactShift(biased) shl floatExactSignificandBits) + (significand - floatExactImplicitBit) otherwise panic("FloatExact: a significand lost its leading bit")
+	if not normal then return (q, remainder)
+	// The leading bit of the significand adds 1 to the field below it, and one that is carried past it another.
+	let field = floatExactShift(e + greatestExponent - 1)
+	let bits = try (field shl floatExactShift(fraction)) + q otherwise panic("FloatExact: a float is past its word")
+	if bits >= floatInfinityOf(precision) then return (floatInfinityOf(precision), FloatRemainder.below)
+	return (bits, remainder)
 end 'floatExactRound'

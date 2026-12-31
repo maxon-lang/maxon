@@ -1,0 +1,67 @@
+// The operations of float32s in the interpreter, as built and as the fold leaves them, on the numbers of ir.floatCases.
+
+// caseProgram is main of p, which does the operation of c and writes what it gives.
+function caseProgram(mutates p ast.Project, c ir.FloatCase) returns ir.IrFunction
+	var b = Fn.main(p)
+	_ = b.konst(c.left)
+	_ = b.konst(c.right)
+	_ = b.reg(ir.IrKind.kindScalar)
+	b.emit(c.made.clone())
+	writeWhole(b, v: ir.caseResult)
+	return b.idle()
+end 'caseProgram'
+
+// foldedFor is f as the fold leaves it in a build for arch.
+function foldedFor(f ir.IrFunction, arch ast.TargetArch) returns ir.IrFunction
+	var g = f.clone()
+	opt.foldFor(g, arch: arch)
+	return g
+end 'foldedFor'
+
+function holdsOp(f ir.IrFunction, op ir.Opcode) returns bool
+	for x in f.instrs 'instrs'
+		if x.op == op then return true
+	end 'instrs'
+	return false
+end 'holdsOp'
+
+test 'an operation of a float32 gives the bits that one rounding of the exact result has, folded or not'
+	for c in ir.floatCases() 'cases'
+		var p = ir.irProject()
+		let main = caseProgram(p, c: c)
+		expectOutput(c.what(), out: runMain(p, main: main), wanted: "{c.want} ")
+		for arch in [ast.TargetArch.x64, ast.TargetArch.arm64] 'targets'
+			let folded = foldedFor(main, arch: arch)
+			expectOutput("{c.what()}, folded for {arch.name}", out: runMain(p, main: folded), wanted: "{c.want} ")
+			let left = ir.truncatesPastWord(c.made, a: c.left) or (arch == ast.TargetArch.arm64 and ir.isNaNOf(c.made, v: c.want))
+			if holdsOp(folded, op: c.made.op) != left then panic("{c.what()}: the fold for {arch.name} {"leaves" if not left else "folds"} it")
+		end 'targets'
+	end 'cases'
+end 'an operation of a float32 gives the bits that one rounding of the exact result has, folded or not'
+
+// truncated is main of p that writes what a checked truncation of the word of a float32 gives, and -1 where that fails.
+function truncated(mutates p ast.Project, word ir.Word) returns ir.IrFunction
+	var b = Fn.main(p)
+	let src = b.konst(word)
+	let fail = b.b.newBlock()
+	let whole = b.reg(ir.IrKind.kindScalar)
+	b.emit(ir.newF32ToInt(whole, src: src, fail: fail))
+	writeWhole(b, v: whole)
+	let zero = b.konst(0)
+	b.b.terminate(b.cur, t: ir.newRet(zero))
+	b.cur = fail
+	let none = b.konst(-1)
+	writeWhole(b, v: none)
+	return b.idle()
+end 'truncated'
+
+test 'a checked truncation of a float32 fails for a NaN and for a whole part outside the word'
+	for (word, wanted) in [(0x40300000, "2 "), (0xDF000000, "-9223372036854775808 "), (0x5EFFFFFF, "9223371487098961920 "), (0x5F000000, "-1 "), (0xDF000001, "-1 "), (0x7F800000, "-1 "), (0xFFC00000, "-1 ")] 'words'
+		var p = ir.irProject()
+		let main = truncated(p, word: word as ir.Word)
+		expectOutput("the whole part of {word}", out: runMain(p, main: main), wanted: wanted)
+		let folded = foldedFor(main, arch: ast.TargetArch.x64)
+		if holdsOp(folded, op: ir.Opcode.opF32ToInt) then panic("the whole part of {word} is not folded")
+		expectOutput("the whole part of {word}, folded", out: runMain(p, main: folded), wanted: wanted)
+	end 'words'
+end 'a checked truncation of a float32 fails for a NaN and for a whole part outside the word'

@@ -39,6 +39,8 @@ let itemParam = 2 as Count
 let itemKinds = 3 as Count
 
 export type Fold
+	// The architecture the module is compiled for, whose NaNs a fold gives (foldNumber).
+	let arch as ast.TargetArch
 	// What the pass did, over every function it was given: the instructions before and after, the branches and switches
 	// that became jumps, the block parameters removed, and the checks (guards and checked operations) decided.
 	export var instrsBefore as Count
@@ -148,8 +150,8 @@ export type Fold
 	var lostWork as ir.RegList
 	var differing as ir.RegList
 
-	export static function new() returns Fold
-		return Fold{instrsBefore: 0, instrsAfter: 0, branchesFolded: 0, paramsRemoved: 0, checksDecided: 0, defs: ir.Defs.new(), repl: ir.RegList.create(0), known: Array.create(0), value: ir.WordList.create(0), useHead: Array.create(0), useTail: Array.create(0), useItem: Array.create(0), useNext: Array.create(0), regLive: Array.create(0), paramOf: Array.create(0), dead: Array.create(0), instrBlock: Array.create(0), queuedInstr: Array.create(0), liveInstr: Array.create(0), chainFirst: Array.create(0), chainLast: Array.create(0), chainNext: Array.create(0), blockDead: Array.create(0), livePreds: Array.create(0), queuedTerm: Array.create(0), preds: table.Csr.new(), newID: ir.BlockIDList.create(0), reached: Array.create(0), absorbed: Array.create(0), rank: Array.create(0), graph: ir.Graph.new(), asLaidOut: false, failFrom: Array.create(0), failTo: Array.create(0), paramBlock: Array.create(0), paramGone: Array.create(0), queuedParam: Array.create(0), queue: Array.create(0), head: 0, tail: 0, dying: Array.create(0), dyingTop: 0, walk: Array.create(0), walkTop: 0, into: Array.create(0), marks: Array.create(0), marksTop: 0, order: Array.create(0), source: Array.create(0), taken: Array.create(0), orderCount: 0, useCount: 0, regCount: 0, pairFrom: Array.create(0), pairTo: Array.create(0), regs: ir.RegList.create(0), successors: ir.SuccessorVisitor.new(), lowParams: Array.create(0), rewrite: Rewrite.new(), blocks: 0, spans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), raising: false, condition: Condition.new(), landings: ir.Landings.new(), anchors: ir.PastAnchors.new(), indexed: false, lost: Array.create(0), lostWork: ir.RegList.create(0), differing: ir.RegList.create(0)}
+	export static function new(arch ast.TargetArch) returns Fold
+		return Fold{arch: arch, instrsBefore: 0, instrsAfter: 0, branchesFolded: 0, paramsRemoved: 0, checksDecided: 0, defs: ir.Defs.new(), repl: ir.RegList.create(0), known: Array.create(0), value: ir.WordList.create(0), useHead: Array.create(0), useTail: Array.create(0), useItem: Array.create(0), useNext: Array.create(0), regLive: Array.create(0), paramOf: Array.create(0), dead: Array.create(0), instrBlock: Array.create(0), queuedInstr: Array.create(0), liveInstr: Array.create(0), chainFirst: Array.create(0), chainLast: Array.create(0), chainNext: Array.create(0), blockDead: Array.create(0), livePreds: Array.create(0), queuedTerm: Array.create(0), preds: table.Csr.new(), newID: ir.BlockIDList.create(0), reached: Array.create(0), absorbed: Array.create(0), rank: Array.create(0), graph: ir.Graph.new(), asLaidOut: false, failFrom: Array.create(0), failTo: Array.create(0), paramBlock: Array.create(0), paramGone: Array.create(0), queuedParam: Array.create(0), queue: Array.create(0), head: 0, tail: 0, dying: Array.create(0), dyingTop: 0, walk: Array.create(0), walkTop: 0, into: Array.create(0), marks: Array.create(0), marksTop: 0, order: Array.create(0), source: Array.create(0), taken: Array.create(0), orderCount: 0, useCount: 0, regCount: 0, pairFrom: Array.create(0), pairTo: Array.create(0), regs: ir.RegList.create(0), successors: ir.SuccessorVisitor.new(), lowParams: Array.create(0), rewrite: Rewrite.new(), blocks: 0, spans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), raising: false, condition: Condition.new(), landings: ir.Landings.new(), anchors: ir.PastAnchors.new(), indexed: false, lost: Array.create(0), lostWork: ir.RegList.create(0), differing: ir.RegList.create(0)}
 	end 'new'
 
 	// foldFunction folds the function f, which keeps the verifier's rules, and the bodies of its behaviours and closures;
@@ -562,6 +564,13 @@ export type Fold
 			opFUnary gives self.evaluateUnary(f, k: k, src: ir.fUnarySrc(f.instrAt(k)))
 			opIntToFloat gives self.evaluateUnary(f, k: k, src: ir.intToFloatSrc(f.instrAt(k)))
 			opFloatToInt gives self.evaluateCheckedUnary(f, k: k, src: ir.floatToIntSrc(f.instrAt(k)))
+			opF32Bin gives self.evaluatePair(f, k: k, l: ir.f32BinLeft(f.instrAt(k)), r: ir.f32BinRight(f.instrAt(k)))
+			opF32Cmp gives self.evaluatePair(f, k: k, l: ir.f32CmpLeft(f.instrAt(k)), r: ir.f32CmpRight(f.instrAt(k)))
+			opF32Unary gives self.evaluateUnary(f, k: k, src: ir.f32UnarySrc(f.instrAt(k)))
+			opIntToF32 gives self.evaluateUnary(f, k: k, src: ir.intToF32Src(f.instrAt(k)))
+			opF32ToInt gives self.evaluateCheckedUnary(f, k: k, src: ir.f32ToIntSrc(f.instrAt(k)))
+			opF32Widen gives self.evaluateUnary(f, k: k, src: ir.f32WidenSrc(f.instrAt(k)))
+			opF64Narrow gives self.evaluateUnary(f, k: k, src: ir.f64NarrowSrc(f.instrAt(k)))
 			opTrailingZeros gives self.evaluateUnary(f, k: k, src: ir.trailingZerosSrc(f.instrAt(k)))
 			opVecFromWords gives self.evaluateVector(f, k: k)
 			opNone or
@@ -692,7 +701,7 @@ export type Fold
 	end 'evaluateBin'
 
 	function evaluateCheckedUnary(mutates self, mutates f ir.IrFunction, k Count, src ir.Reg) returns bool
-		if not self.isKnown(src) then return false
+		if not self.isKnown(src) or ir.truncatesPastWord(f.instrAt(k), a: self.valueOf(src)) then return false
 		let result = try ir.evalCheckedUnary(f.instrAt(k), a: self.valueOf(src)) otherwise (fault) 'faulted'
 			return self.settle(f, k: k, fault: fault)
 		end 'faulted'
@@ -831,13 +840,20 @@ export type Fold
 	// evaluatePair folds the instruction k, a comparison or a float operation of the registers l and r, where both are known.
 	function evaluatePair(mutates self, mutates f ir.IrFunction, k Count, l ir.Reg, r ir.Reg) returns bool
 		if not self.isKnown(l) or not self.isKnown(r) then return false
-		return self.fold(f, k: k, v: pairValue(f.instrAt(k), a: self.valueOf(l), b: self.valueOf(r)))
+		return self.foldNumber(f, k: k, v: pairValue(f.instrAt(k), a: self.valueOf(l), b: self.valueOf(r)))
 	end 'evaluatePair'
+
+	// foldNumber folds the instruction k to v. A NaN of arm64 is left to its instruction: the evaluators choose a NaN's sign and fraction as
+	// x64 does, arm64 has rules of its own, and WebAssembly takes x64's for one of those that it allows.
+	function foldNumber(mutates self, mutates f ir.IrFunction, k Count, v ir.Word) returns bool
+		if arch == ast.TargetArch.arm64 and ir.isNaNOf(f.instrAt(k), v: v) then return false
+		return self.fold(f, k: k, v: v)
+	end 'foldNumber'
 
 	// evaluateUnary folds the instruction k, an operation of the one register src that cannot fail, where src is known.
 	function evaluateUnary(mutates self, mutates f ir.IrFunction, k Count, src ir.Reg) returns bool
 		if not self.isKnown(src) then return false
-		return self.fold(f, k: k, v: unaryValue(f.instrAt(k), a: self.valueOf(src)))
+		return self.foldNumber(f, k: k, v: unaryValue(f.instrAt(k), a: self.valueOf(src)))
 	end 'evaluateUnary'
 
 	// evaluateVector makes a vector of two constants 16 bytes of the unit's read-only data, read by one load.
@@ -1747,6 +1763,8 @@ function pairValue(x ir.Instr, a ir.Word, b ir.Word) returns ir.Word
 	if x.op == ir.Opcode.opCmp then return truth(ir.evalCmp(ir.cmpOp(x), a: a, b: b, unsigned: ir.cmpUnsigned(x)))
 	if x.op == ir.Opcode.opFBin then return ir.evalFBin(ir.fBinOp(x), a: a, b: b)
 	if x.op == ir.Opcode.opFCmp then return truth(ir.evalFCmp(ir.fCmpOp(x), a: a, b: b))
+	if x.op == ir.Opcode.opF32Bin then return ir.evalF32Bin(ir.f32BinOp(x), a: a, b: b)
+	if x.op == ir.Opcode.opF32Cmp then return truth(ir.evalF32Cmp(ir.f32CmpOp(x), a: a, b: b))
 	panic("opt: an instruction that is no comparison or float operation is folded as one")
 end 'pairValue'
 
@@ -1756,6 +1774,10 @@ function unaryValue(x ir.Instr, a ir.Word) returns ir.Word
 	if x.op == ir.Opcode.opNot then return ir.evalNot(a)
 	if x.op == ir.Opcode.opFUnary then return ir.evalFUnary(ir.fUnaryOp(x), a: a)
 	if x.op == ir.Opcode.opIntToFloat then return ir.evalIntToFloat(a, unsigned: ir.intToFloatUnsigned(x))
+	if x.op == ir.Opcode.opF32Unary then return ir.evalF32Unary(ir.f32UnaryOp(x), a: a)
+	if x.op == ir.Opcode.opIntToF32 then return ir.evalIntToF32(a, unsigned: ir.intToF32Unsigned(x))
+	if x.op == ir.Opcode.opF32Widen then return ir.evalF32Widen(a)
+	if x.op == ir.Opcode.opF64Narrow then return ir.evalF64Narrow(a)
 	if x.op == ir.Opcode.opTrailingZeros then return ir.evalTrailingZeros(a)
 	panic("opt: an instruction that is no operation of one operand is folded as one")
 end 'unaryValue'

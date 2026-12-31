@@ -22,8 +22,8 @@
 #   operation that has the enum computes by its cases (- for nothing): wrap <wrap> <fits unsigned> <fits signed> (a op b
 #   modulo 2^64 by the function wrap, whose exact result fits as the two functions of a, b and that result say), quotient and
 #   remainder (truncated toward zero), bitwise and|or|xor, shift left|right (by a count from 0 on), holds <orders> (whether
-#   the order of a and b is one of less, equal, greater and unordered), double <function> [<parameter> <value>] (a function
-#   of the doubles) and high <function> [<parameter> <value>] (the high 64 bits of the 128-bit product, of a, b and whether
+#   the order of a and b is one of less, equal, greater and unordered), double <function> [<parameter> <value>] single
+#   <function> [<parameter> <value>] (the function of the doubles, and the one of the float32s) and high <function> [<parameter> <value>] (the high 64 bits of the 128-bit product, of a, b and whether
 #   they are unsigned), each given value as its named parameter after the operands, and range zero|bound
 #   signed|unsigned <orders> (whether a compares to its bound, or to 0, by one of the orders).
 # flag	name	doc
@@ -43,8 +43,8 @@
 #   function of its operands, with the one that says whether the value fits for an operation that can be Checked; lanes
 #   <function>: a hand-written function of its enum, its registers as their 64-bit lanes, the lowest first, a word as its one,
 #   a regs operand as the list of those, and its small numbers, which gives the lanes of its value; cases
-#   <operand> words|doubles [<order function>]: as the case of its enum operand says, over 64-bit integers or the doubles
-#   their words hold, the cases of orders of doubles by the function that gives the order of two), what it does with an
+#   <operand> words|doubles|singles [<order function>]: as the case of its enum operand says, over 64-bit integers or the doubles
+#   or the float32s their words hold, the cases of orders of floats by the function that gives the order of two), what it does with an
 #   address into the thread's stack, and the printer's template, where {Name} is an operand and the result, when there is
 #   one, comes before it as `%3 = `. The address cell says first what the result is to an address: drops (none, whatever it
 #   reads), makes [<operand>] (the address of an object of the frame, or the word of the operand where the operation makes
@@ -143,16 +143,16 @@ case	CmpOp	Lt	lt	holds less
 case	CmpOp	Le	le	holds less equal
 case	CmpOp	Gt	gt	holds greater
 case	CmpOp	Ge	ge	holds greater equal
-enum	FBinOp	FBin	FBinOp is the operation of an FBin.
-case	FBinOp	Add	add	double ast.floatAdd
-case	FBinOp	Sub	sub	double ast.floatSub
-case	FBinOp	Mul	mul	double ast.floatMul
-case	FBinOp	Div	div	double ast.floatDiv
-enum	FUnaryOp	FUnary	FUnaryOp is the operation of an FUnary: the square root, and the rounding to an integer\nto the nearest (ties to even), toward negative infinity and toward positive infinity.
-case	FUnaryOp	Sqrt	sqrt	double ast.floatSqrt
-case	FUnaryOp	Round	round	double ast.floatRound mode ast.FloatRounding.nearest
-case	FUnaryOp	Floor	floor	double ast.floatRound mode ast.FloatRounding.down
-case	FUnaryOp	Ceil	ceil	double ast.floatRound mode ast.FloatRounding.up
+enum	FBinOp	FBin	FBinOp is the operation of an FBin or an F32Bin.
+case	FBinOp	Add	add	double ast.floatAdd single ast.singleAdd
+case	FBinOp	Sub	sub	double ast.floatSub single ast.singleSub
+case	FBinOp	Mul	mul	double ast.floatMul single ast.singleMul
+case	FBinOp	Div	div	double ast.floatDiv single ast.singleDiv
+enum	FUnaryOp	FUnary	FUnaryOp is the operation of an FUnary or an F32Unary: the square root, and the rounding to an integer\nto the nearest (ties to even), toward negative infinity and toward positive infinity.
+case	FUnaryOp	Sqrt	sqrt	double ast.floatSqrt single ast.singleSqrt
+case	FUnaryOp	Round	round	double ast.floatRound mode ast.FloatRounding.nearest single ast.singleRound mode ast.FloatRounding.nearest
+case	FUnaryOp	Floor	floor	double ast.floatRound mode ast.FloatRounding.down single ast.singleRound mode ast.FloatRounding.down
+case	FUnaryOp	Ceil	ceil	double ast.floatRound mode ast.FloatRounding.up single ast.singleRound mode ast.FloatRounding.up
 enum	GuardKind	Guard	GuardKind is the range a Guard checks, against its bound.
 case	GuardKind	NonNegative	NonNegative	range zero signed greater equal
 case	GuardKind	SignedAtLeast	SignedAtLeast	range bound signed greater equal
@@ -224,7 +224,7 @@ case	VecShaOp	Sha1Su1	sha1su1	-
 
 flag	Borrow	Borrow is on a StoreSlot whose slot only names a part of the match subject for the arm, and owns nothing, on a\nBox that only lends the value it holds, and on a StoreField of a field that borrows what it holds.
 flag	Unsigned	Unsigned is on a Bin or a Cmp that treats its operands as unsigned.
-flag	Checked	Checked is on a Bin, Neg or FloatToInt whose result may not fit the word. When it does not, the instruction goes\nto its failure block instead of to the next instruction.
+flag	Checked	Checked is on a Bin, Neg, FloatToInt or F32ToInt whose result may not fit the word. When it does not, the instruction goes\nto its failure block instead of to the next instruction.
 flag	Throws	Throws is on a Call of a function that throws: its error register receives 0 when it returned and the\nerror's case plus 1 when it failed.
 flag	Proven	Proven is on a CallRuntime of an entry that reads, writes, addresses or moves out an element at an index that the\nchecker or a check before it has proved inside the collection: its expansion, where it has one, is the access alone,\nwith no bounds check.\nOn a Bin it is on a shift whose count the checker has proved below 64, which is emitted with no test of its count.
 flag	FloatResult	FloatResult is on a call whose result is a float, which native code returns in an xmm register.
@@ -389,6 +389,29 @@ operand	IntToFloat	Unsigned	flag	flags	-	-	Unsigned	".u"
 instr	FloatToInt	value	-	goes	call floatToInt floatToIntFits	drops	ftoi {Src}{Fail}	FloatToInt truncates Src toward zero. When Checked, it goes to Fail for a NaN or a result outside the signed word.
 operand	FloatToInt	Src	reg	a	-	-	-	-
 operand	FloatToInt	Fail	fail	c	-	-	Checked	" else "
+# A float32 is its 32 bits in a register, with 0 above them: every operation that gives one gives it so, and one that reads one
+# takes it so. An operation that rounds does so once, from its exact result.
+instr	F32Bin	value	-	goes	cases Op singles	drops	f32{Op} {Left}, {Right}	F32Bin is Left Op Right on two float32s, rounded to the nearest float32, ties to even.
+operand	F32Bin	Op	enum	sub	-	FBinOp	-	-
+operand	F32Bin	Left	reg	a	-	-	-	-
+operand	F32Bin	Right	reg	b	-	-	-	-
+instr	F32Cmp	value	-	goes	cases Op singles ast.singleCompare	drops	f32cmp.{Op} {Left}, {Right}	F32Cmp gives 1 when Left Op Right holds of two float32s and 0 when it does not; every comparison with a\nNaN but ne does not hold.
+operand	F32Cmp	Op	enum	sub	-	CmpOp	-	-
+operand	F32Cmp	Left	reg	a	-	-	-	-
+operand	F32Cmp	Right	reg	b	-	-	-	-
+instr	F32Unary	value	-	goes	cases Op singles	drops	f32{Op} {Src}	F32Unary is Op of a float32.
+operand	F32Unary	Op	enum	sub	-	FUnaryOp	-	-
+operand	F32Unary	Src	reg	a	-	-	-	-
+instr	IntToF32	value	-	goes	call intToF32	drops	itof32{Unsigned} {Src}	IntToF32 is the float32 nearest the integer Src, rounded once, read as unsigned when Unsigned is set.
+operand	IntToF32	Src	reg	a	-	-	-	-
+operand	IntToF32	Unsigned	flag	flags	-	-	Unsigned	".u"
+instr	F32ToInt	value	-	goes	call f32ToInt f32ToIntFits	drops	f32toi {Src}{Fail}	F32ToInt truncates the float32 Src toward zero. When Checked, it goes to Fail for a NaN or a result outside the\nsigned word.
+operand	F32ToInt	Src	reg	a	-	-	-	-
+operand	F32ToInt	Fail	fail	c	-	-	Checked	" else "
+instr	F32Widen	value	-	goes	call widenF32	drops	f32widen {Src}	F32Widen is the double that the float32 Src is.
+operand	F32Widen	Src	reg	a	-	-	-	-
+instr	F64Narrow	value	-	goes	call narrowF64	drops	f64narrow {Src}	F64Narrow is the float32 nearest the double Src, ties to even: an infinity past the largest by half of its last\nplace or more.
+operand	F64Narrow	Src	reg	a	-	-	-	-
 instr	Neg	value	-	goes	call negateWord negateFits	drops	neg {Src}{Fail}	Neg negates; when Checked, it goes to Fail for i64.min.
 operand	Neg	Src	reg	a	-	-	-	-
 operand	Neg	Fail	fail	c	-	-	Checked	" else "

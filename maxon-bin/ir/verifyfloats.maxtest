@@ -1,0 +1,356 @@
+// The verifier's rules of the precision of floats (verifyfloats.maxon): code that keeps them is accepted, and each mix planted in it refused.
+
+let doubleOne = 0x3FF0000000000000 as Word
+
+let singleOne = 0x3F800000 as Word
+
+let lowWord = 0xFFFFFFFF as Word
+
+let singleSign = 0x80000000 as Word
+
+let singleMagnitude = 0x7FFFFFFF as Word
+
+let doubleSign = -9223372036854775808 as Word
+
+let doubleMagnitude = 9223372036854775807 as Word
+
+typealias OpcodeList = Array with Opcode
+
+// readers are the operations that read a float of a precision, and makers those that give one.
+function readers(precision ast.FloatPrecision) returns OpcodeList
+	return match precision 'precision'
+		double gives OpcodeList from [Opcode.opFBin, Opcode.opFCmp, Opcode.opFUnary, Opcode.opFloatToInt, Opcode.opF64Narrow]
+		single gives OpcodeList from [Opcode.opF32Bin, Opcode.opF32Cmp, Opcode.opF32Unary, Opcode.opF32ToInt, Opcode.opF32Widen]
+	end 'precision'
+end 'readers'
+
+function makers(precision ast.FloatPrecision) returns OpcodeList
+	return match precision 'precision'
+		double gives OpcodeList from [Opcode.opFBin, Opcode.opFUnary, Opcode.opIntToFloat, Opcode.opF32Widen]
+		single gives OpcodeList from [Opcode.opF32Bin, Opcode.opF32Unary, Opcode.opIntToF32, Opcode.opF64Narrow]
+	end 'precision'
+end 'makers'
+
+// instructionOf is the instruction of op, one of readers or makers, that gives dst of r.
+function instructionOf(op Opcode, dst Reg, r Reg) returns Instr
+	if op == Opcode.opFBin then return newFBin(dst, op: FBinOp.fBinAdd, left: r, right: r)
+	if op == Opcode.opFCmp then return newFCmp(dst, op: CmpOp.cmpLt, left: r, right: r)
+	if op == Opcode.opFUnary then return newFUnary(dst, op: FUnaryOp.fUnarySqrt, src: r)
+	if op == Opcode.opIntToFloat then return newIntToFloat(dst, src: r, unsigned: false)
+	if op == Opcode.opFloatToInt then return newFloatToInt(dst, src: r, fail: noBlock)
+	if op == Opcode.opF32Bin then return newF32Bin(dst, op: FBinOp.fBinAdd, left: r, right: r)
+	if op == Opcode.opF32Cmp then return newF32Cmp(dst, op: CmpOp.cmpLt, left: r, right: r)
+	if op == Opcode.opF32Unary then return newF32Unary(dst, op: FUnaryOp.fUnarySqrt, src: r)
+	if op == Opcode.opIntToF32 then return newIntToF32(dst, src: r, unsigned: false)
+	if op == Opcode.opF32ToInt then return newF32ToInt(dst, src: r, fail: noBlock)
+	if op == Opcode.opF32Widen then return newF32Widen(dst, src: r)
+	if op == Opcode.opF64Narrow then return newF64Narrow(dst, src: r)
+	panic("{op.name} is no operation of floats")
+end 'instructionOf'
+
+// PrecisionStep is what a trial does next: each but store gives the register that the next one reads.
+union PrecisionStep
+	constant(value Word)
+	float(precision ast.FloatPrecision)
+	// memory reads raw memory, and place a place of a double.
+	memory(bytes Count, signed bool)
+	place
+	// done is the operation op, one of readers or makers, and bin one of integers with a constant on its right.
+	done(op Opcode)
+	bin(op BinOp, value Word)
+	// below compares with 0, and guarded goes on where the word is one of 32 bits.
+	below
+	guarded
+	// slotted is stored in a slot of so many bytes and read again, and stored in a place of a double.
+	slotted(bytes Count, signed bool)
+	stored
+	// joined is this register on one way to a block and the one before it on the other.
+	joined
+end 'PrecisionStep'
+
+typealias Steps = Array with PrecisionStep
+
+// StepRows are what a trial does, how that is called, and what the verifier says of it, which is nothing where the text is empty.
+typealias StepRows = Array with ((String, Steps, String))
+
+let double = ast.FloatPrecision.double
+
+let single = ast.FloatPrecision.single
+
+let readSingle = PrecisionStep.done(Opcode.opF32Unary)
+
+let readDouble = PrecisionStep.done(Opcode.opFUnary)
+
+// FloatTrial is a function whose first block, or the last that a join opened, takes what a test plants.
+type FloatTrial
+	var p as ast.Project
+	var fn as BpFn
+	var at as BlockID
+	var last as Reg
+	var before as Reg
+
+	static function new() returns Self
+		var p = irProject()
+		let fn = BpFn.new(p)
+		return Self.over(p, fn: fn)
+	end 'new'
+
+	// over is the trial of a function of p that has no block yet.
+	static function over(consumes p ast.Project, consumes fn BpFn) returns Self
+		var made = fn
+		let at = made.block()
+		return Self{p: p, fn: made, at: at, last: noReg, before: noReg}
+	end 'over'
+
+	// reg is a new register, which the next step reads.
+	function reg(mutates self) returns Reg
+		before = last
+		last = fn.b.f.newReg(IrKind.kindScalar)
+		return last
+	end 'reg'
+
+	function emit(mutates self, consumes made Instr)
+		fn.b.emit(at, i: made)
+	end 'emit'
+
+	function float(mutates self, precision ast.FloatPrecision) returns Reg
+		let one = fn.konst(at, value: 1)
+		let dst = self.reg()
+		self.emit(instructionOf(Opcode.opIntToFloat if precision == double else Opcode.opIntToF32, dst: dst, r: one))
+		return dst
+	end 'float'
+
+	function done(mutates self, op Opcode)
+		let src = last
+		let dst = self.reg()
+		self.emit(instructionOf(op, dst: dst, r: src))
+	end 'done'
+
+	function bin(mutates self, op BinOp, value Word)
+		let left = last
+		let right = fn.konst(at, value: value)
+		let dst = self.reg()
+		self.emit(newBin(dst, op: op, left: left, right: right, unsigned: true, fail: noBlock, proven: false))
+	end 'bin'
+
+	function load(mutates self, place Placed)
+		let address = fn.konst(at, value: 0)
+		let dst = self.reg()
+		self.emit(newLoadAt(dst, addr: address, filled: false, place: place))
+	end 'load'
+
+	// doublePlace is a place of a whole double.
+	function doublePlace(mutates self) returns Placed
+		let ty = p.builtins.anonFloatTy
+		let number = fn.b.placeNumber(StoragePlace.make(StoragePlaceKind.whole, owner: ty, holding: ast.HoldingKind.word))
+		return placedAt(number, access: accessOf(p, tt: ast.TypeSlot.none(), t: ty, holding: ast.HoldingKind.word, within: ast.noType))
+	end 'doublePlace'
+
+	function loadDouble(mutates self)
+		let place = self.doublePlace()
+		self.load(place)
+	end 'loadDouble'
+
+	function storeDouble(mutates self)
+		let place = self.doublePlace()
+		let address = fn.konst(at, value: 0)
+		self.emit(newStoreAt(address, src: last, place: place))
+	end 'storeDouble'
+
+	function through(mutates self, bytes Count, signed bool)
+		let slot = fn.b.f.newSlot(IrKind.kindScalar, bits: slotBitsOf(scalarAccess(bytes, signed: signed)))
+		self.emit(newStoreSlot(slot, src: last, borrow: false))
+		let dst = self.reg()
+		self.emit(newLoadSlot(dst, slot: slot))
+	end 'through'
+
+	function compare(mutates self)
+		let zero = fn.konst(at, value: 0)
+		let left = last
+		let dst = self.reg()
+		self.emit(newCmp(dst, op: CmpOp.cmpLt, left: left, right: zero, unsigned: false))
+	end 'compare'
+
+	function guard(mutates self)
+		let fail = fn.block()
+		self.emit(newGuard(last, kind: GuardKind.guardUnsignedAtMost, bound: lowWord, fail: fail))
+		fn.returnsConstant(fail, value: 1)
+	end 'guard'
+
+	function join(mutates self)
+		let cond = fn.konst(at, value: 1)
+		let onLeft = fn.block()
+		let onRight = fn.block()
+		let past = fn.block()
+		let r = fn.param(past)
+		fn.b.terminate(at, t: newBranch(cond, ifTrue: onLeft, ifFalse: onRight))
+		fn.jumpTo(onLeft, target: past, args: regs1(before))
+		fn.jumpTo(onRight, target: past, args: regs1(last))
+		at = past
+		last = r
+	end 'join'
+
+	function constant(mutates self, value Word)
+		let dst = self.reg()
+		self.emit(newConst(dst, value: value))
+	end 'constant'
+
+	function take(mutates self, step PrecisionStep)
+		match step 'step'
+			constant(value) then self.constant(value)
+			float(precision) then _ = self.float(precision)
+			memory(bytes, signed) then self.load(placedAt(rawPlace, access: scalarAccess(bytes, signed: signed)))
+			place then self.loadDouble()
+			done(op) then self.done(op)
+			bin(op, value) then self.bin(op, value: value)
+			below then self.compare()
+			guarded then self.guard()
+			slotted(bytes, signed) then self.through(bytes, signed: signed)
+			stored then self.storeDouble()
+			joined then self.join()
+		end 'step'
+	end 'take'
+
+	// problems is what the verifier says of the function: as lowered all of it, and else of its floats alone, since the function has not the
+	// other forms of optimized code.
+	function problems(mutates self, optimized bool) returns ast.StringList
+		fn.returnsConstant(at, value: 0)
+		if not optimized then return problemsOf(p, f: fn.b.clone().finish(), optimized: false)
+		var found = ast.StringList.create(0)
+		floatFaults(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, name: "main", f: fn.b.clone().finish(), isStrict: false, problems: found)
+		return found
+	end 'problems'
+
+	// expect requires the verifier to say that alone, or nothing where the text is empty.
+	function expect(mutates self, label String, said String, optimized bool)
+		let found = self.problems(optimized)
+		if found.isEmpty() 'kept'
+			if said != "" then panic("{label}: the verifier keeps it")
+			return
+		end 'kept'
+		if said == "" or found.count() != 1 or not table.contains(found.get(0), fragment: said) then panic("{label}: the verifier says {found.count()} faults, the first\n{found.get(0)}\nand not '{said}'")
+	end 'expect'
+end 'FloatTrial'
+
+function expectRows(rows StepRows, optimized bool)
+	for (label, steps, said) in rows 'rows'
+		var trial = FloatTrial.new()
+		for step in steps 'steps'
+			trial.take(step)
+		end 'steps'
+		trial.expect(label, said: said, optimized: optimized)
+	end 'rows'
+end 'expectRows'
+
+test 'each operation takes what gives a float of its precision, and is refused every other'
+	for precision in [double, single] 'made'
+		for maker in makers(precision) 'makers'
+			for wanted in [double, single] 'read'
+				for reader in readers(wanted) 'readers'
+					let read = try operandPrecision(maker) otherwise double
+					let from = PrecisionStep.constant(3) if maker == Opcode.opIntToFloat or maker == Opcode.opIntToF32 else PrecisionStep.float(read)
+					let said = "" if precision == wanted else "which is a {precisionWords(precision)}, for a {precisionWords(wanted)}"
+					expectRows([("{reader.name} of {maker.name}", [from, PrecisionStep.done(maker), PrecisionStep.done(reader)], said)], optimized: false)
+				end 'readers'
+			end 'read'
+		end 'makers'
+	end 'made'
+end 'each operation takes what gives a float of its precision, and is refused every other'
+
+test 'a word that may have bits above the 32 of a float32 is none'
+	let wide = "for a float32, whose word has 0 above its 32 bits, and"
+	let high = "{wide} 64 of its bits may be set"
+	expectRows([("a constant of a double", [PrecisionStep.constant(doubleOne), readSingle], "{wide} it is the constant {doubleOne}"), ("a constant below 0", [PrecisionStep.constant(-1), PrecisionStep.done(Opcode.opF32Widen)], "{wide} it is the constant -1"), ("a constant of a float32", [PrecisionStep.constant(singleOne), readSingle], ""), ("a byte with its sign", [PrecisionStep.memory(1, signed: true), readSingle], high.clone()), ("4 bytes with their sign", [PrecisionStep.memory(4, signed: true), readSingle], high.clone()), ("4 bytes with no sign", [PrecisionStep.memory(4, signed: false), readSingle], ""), ("a whole word, for which its type answers", [PrecisionStep.memory(8, signed: false), readSingle], ""), ("a slot read with its sign", [PrecisionStep.constant(1), PrecisionStep.slotted(4, signed: true), readSingle], high.clone()), ("a sum", [PrecisionStep.constant(singleOne), PrecisionStep.bin(BinOp.binAdd, value: 1), readSingle], high.clone()), ("the low bits of a sum", [PrecisionStep.constant(singleOne), PrecisionStep.bin(BinOp.binAdd, value: 1), PrecisionStep.bin(BinOp.binAnd, value: lowWord), readSingle], ""), ("a join of a float32's word and one past it", [PrecisionStep.constant(singleOne), PrecisionStep.constant(doubleOne), PrecisionStep.joined, readSingle], "{wide} 62 of its bits may be set")], optimized: false)
+end 'a word that may have bits above the 32 of a float32 is none'
+
+test 'the sign of a float is flipped and cleared by the mask of its precision'
+	let mixed = "puts the mask of a double's sign to %1, which is a float32"
+	expectRows([("a float32 by its own masks", [PrecisionStep.float(single), PrecisionStep.bin(BinOp.binXor, value: singleSign), PrecisionStep.bin(BinOp.binAnd, value: singleMagnitude), readSingle], ""), ("a double by its own masks", [PrecisionStep.float(double), PrecisionStep.bin(BinOp.binXor, value: doubleSign), PrecisionStep.bin(BinOp.binAnd, value: doubleMagnitude), readDouble], ""), ("a negated float32 as a double", [PrecisionStep.float(single), PrecisionStep.bin(BinOp.binXor, value: singleSign), readDouble], "which is a float32, for a double"), ("a float32 flipped by a double's mask", [PrecisionStep.float(single), PrecisionStep.bin(BinOp.binXor, value: doubleSign)], mixed.clone()), ("a float32 cleared by a double's mask", [PrecisionStep.float(single), PrecisionStep.bin(BinOp.binAnd, value: doubleMagnitude)], mixed.clone())], optimized: false)
+end 'the sign of a float is flipped and cleared by the mask of its precision'
+
+test 'the bits of a float32 are a number in a word of their own'
+	let number = "which is a float32, for an integer"
+	expectRows([("the bits of a float32 as a number", [PrecisionStep.float(single), PrecisionStep.bin(BinOp.binAnd, value: lowWord), PrecisionStep.bin(BinOp.binAdd, value: 1)], ""), ("the bits of a float32 as those of a double", [PrecisionStep.float(single), PrecisionStep.bin(BinOp.binAnd, value: lowWord), readDouble], ""), ("the sign of a float32's word", [PrecisionStep.float(single), PrecisionStep.below], number.clone()), ("a sum of a float32's word", [PrecisionStep.float(single), PrecisionStep.bin(BinOp.binAdd, value: 1)], number.clone()), ("a float32 converted as an integer", [PrecisionStep.float(single), PrecisionStep.done(Opcode.opIntToFloat)], number.clone()), ("a float32 beside a byte, taken out", [PrecisionStep.float(single), PrecisionStep.bin(BinOp.binShl, value: 8), PrecisionStep.bin(BinOp.binOr, value: 1), PrecisionStep.bin(BinOp.binShr, value: 8), readSingle], ""), ("a float32 beside a byte, taken out a bit too high", [PrecisionStep.float(single), PrecisionStep.bin(BinOp.binShl, value: 8), PrecisionStep.bin(BinOp.binShr, value: 7), readSingle], "33 of its bits may be set")], optimized: false)
+end 'the bits of a float32 are a number in a word of their own'
+
+test 'a slot and a place keep the precision of what is stored, in as many bytes as that takes'
+	expectRows([("a float32 in a slot of 4 bytes", [PrecisionStep.float(single), PrecisionStep.slotted(4, signed: false), readSingle], ""), ("a float32 in a slot of a word", [PrecisionStep.float(single), PrecisionStep.slotted(8, signed: false), readSingle], ""), ("a float32 in a slot of 4 bytes, read as a double", [PrecisionStep.float(single), PrecisionStep.slotted(4, signed: false), readDouble], "which is a float32, for a double"), ("a float32 in a slot of a word, read as a double", [PrecisionStep.float(single), PrecisionStep.slotted(8, signed: false), readDouble], "which is a float32, for a double"), ("a float32 in a slot of 2 bytes", [PrecisionStep.float(single), PrecisionStep.slotted(2, signed: false)], "moves 2 bytes of a float32"), ("a float32 in a slot read with its sign", [PrecisionStep.float(single), PrecisionStep.slotted(4, signed: true)], "extends the sign of a float32"), ("a double in a slot of 4 bytes", [PrecisionStep.float(double), PrecisionStep.slotted(4, signed: false)], "moves 4 bytes of a double"), ("the bits of a double that are a small number", [PrecisionStep.float(double), PrecisionStep.guarded, PrecisionStep.slotted(4, signed: false)], ""), ("a double in its place", [PrecisionStep.float(double), PrecisionStep.stored, PrecisionStep.place, readDouble], ""), ("a float32 in the place of a double", [PrecisionStep.float(single), PrecisionStep.stored], "which is a float32, for a double"), ("the place of a double read as a float32", [PrecisionStep.place, readSingle], "which is a double, for a float32")], optimized: false)
+end 'a slot and a place keep the precision of what is stored, in as many bytes as that takes'
+
+test 'a join of two precisions is a fault as lowered, and shows nothing in optimized code'
+	let both = "which is a double or a float32 by the way to it, for a"
+	expectRows([("a join of both read as a float32", [PrecisionStep.float(single), PrecisionStep.float(double), PrecisionStep.joined, readSingle], both.clone()), ("a join of both read as a double", [PrecisionStep.float(double), PrecisionStep.float(single), PrecisionStep.joined, readDouble], both.clone())], optimized: false)
+	expectRows([("a join of what two cases hold, read as a float32", [PrecisionStep.float(single), PrecisionStep.float(double), PrecisionStep.joined, readSingle], ""), ("a join of what two cases hold, read as a double", [PrecisionStep.float(double), PrecisionStep.float(single), PrecisionStep.joined, readDouble], ""), ("a join of two float32s read as a double", [PrecisionStep.float(single), PrecisionStep.float(single), PrecisionStep.joined, readDouble], "which is a float32, for a double"), ("a join of 0 and a float32 read as a double", [PrecisionStep.constant(0), PrecisionStep.float(single), PrecisionStep.joined, readDouble], "which is a float32, for a double")], optimized: true)
+end 'a join of two precisions is a fault as lowered, and shows nothing in optimized code'
+
+// accessFault is what holdFloatAccess says of an access of a placed of the precision, and nothing readWhere it holds.
+function accessFault(precision ast.FloatPrecision, bytes Count, signed bool) returns String
+	try holdFloatAccess(precision, access: scalarAccess(bytes, signed: signed)) otherwise (fault) 'broken'
+		return fault.words()
+	end 'broken'
+	return ""
+end 'accessFault'
+
+test 'the place of a float is moved in the bytes of its precision, and a float32 with no sign'
+	Expect.equal(accessFault(ast.FloatPrecision.double, bytes: 8, signed: false), expected: "")
+	Expect.equal(accessFault(ast.FloatPrecision.single, bytes: 8, signed: false), expected: "")
+	Expect.equal(accessFault(ast.FloatPrecision.single, bytes: 4, signed: false), expected: "")
+	Expect.equal(accessFault(ast.FloatPrecision.single, bytes: 4, signed: true), expected: "extends the sign of a float32, whose word has 0 above its 32 bits")
+	Expect.equal(accessFault(ast.FloatPrecision.single, bytes: 2, signed: false), expected: "moves 2 bytes of a float32")
+	Expect.equal(accessFault(ast.FloatPrecision.double, bytes: 4, signed: false), expected: "moves 4 bytes of a double")
+end 'the place of a float is moved in the bytes of its precision, and a float32 with no sign'
+
+// halvesDouble is a function of p that takes a double and gives one, and its float signature.
+function halvesDouble(mutates p ast.Project) returns (ast.FuncID, FloatSignature)
+	var entry = interpEntry(p, name: "half", convs: convs0())
+	entry.addParam(ast.ParamSpec.make("x", ty: p.builtins.anonFloatTy, conv: ast.Convention.convLet))
+	entry.paramTypes.push(p.builtins.anonFloatTy)
+	entry.retTy = p.builtins.anonFloatTy
+	let decl = ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
+	var wide = table.WideArgs.none
+	return (decl, funcSignatureIn(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, fid: decl, wide: wide))
+end 'halvesDouble'
+
+test 'a call passes and takes back floats of the precision that its callee declares'
+	for (passed, reader, said) in [(double, readDouble, ""), (single, readDouble, "which is a float32, for a double"), (double, readSingle, "which is a double, for a float32")] 'calls'
+		var trial = FloatTrial.new()
+		let (callee, sig) = halvesDouble(trial.p)
+		let given = trial.float(passed)
+		let dst = trial.reg()
+		let call = trial.fn.b.call(dst, target: callee, args: regs1(given), area: noReg, err: noReg, sig: sig)
+		trial.emit(call)
+		trial.take(reader)
+		trial.expect("a call that passes a {precisionWords(passed)}", said: said, optimized: false)
+	end 'calls'
+end 'a call passes and takes back floats of the precision that its callee declares'
+
+test 'a function reads its parameters and gives its result as it declares them'
+	for (reader, given, said) in [(readDouble, double, ""), (readSingle, double, "which is a double, for a float32"), (readDouble, single, "the return of b0 takes %3, which is a float32, for a double")] 'ways'
+		var p = irProject()
+		let (decl, sig) = halvesDouble(p)
+		var b = Builder.new()
+		b.start(decl, name: "half", paramCount: 1)
+		b.f.takeSignature(sig)
+		var trial = FloatTrial.over(p, fn: BpFn.of(b, decl: decl))
+		let x = trial.reg()
+		trial.emit(newLoadParam(x, param: 0))
+		trial.take(reader)
+		let made = trial.float(given)
+		trial.fn.b.terminate(trial.at, t: newRet(made))
+		let found = problemsOf(trial.p, f: trial.fn.b.finish(), optimized: false)
+		if found.isEmpty() 'kept'
+			if said != "" then panic("a function that gives a {precisionWords(given)}: the verifier keeps it")
+			continue 'ways'
+		end 'kept'
+		if said == "" or not table.contains(found.get(0), fragment: said) then panic("a function that gives a {precisionWords(given)}: the verifier says {found.get(0)} and not '{said}'")
+	end 'ways'
+end 'a function reads its parameters and gives its result as it declares them'
+
+test 'the operations of float32s that the tests run keep the rules'
+	var p = irProject()
+	for c in floatCases() 'cases'
+		var b = caseFunction(p, c: c)
+		b.returnsConstant(block(0), value: 0)
+		expectVerified(c.what(), p: p, f: b.b.clone().finish(), optimized: false)
+	end 'cases'
+end 'the operations of float32s that the tests run keep the rules'

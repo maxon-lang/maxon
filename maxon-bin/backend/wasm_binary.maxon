@@ -4,7 +4,7 @@
 // the module's parts to WasmModuleBuilder. Converted from the old compiler's WasmBinary.maxon (tools/convert), and edited by
 // hand since.
 //
-// Only the opcodes and sections the emitter uses are here: integer and f64 arithmetic and comparisons, structured control
+// Only the opcodes and sections of the emitter are here: integer, f32 and f64 arithmetic and comparisons, structured control
 // flow, calls, loads and stores, bulk memory, globals for the shadow stack, a funcref table and data segments. Nothing in it
 // iterates a map, so the same input gives the same bytes.
 
@@ -91,7 +91,7 @@ end 'patchPaddedLeb'
 // --- Value types ---
 
 // WasmValType is the types of the values an instruction takes. i32 backs a bool and an address's low half, i64 every word,
-// f64 a float; f32 is declared for the encoding's completeness and nothing produces one.
+// f64 a float, f32 a float of single precision.
 enum WasmValType
 	i32
 	i64
@@ -328,6 +328,69 @@ let opI64ReinterpretF64 = 0xBD as Count
 
 let opF64ReinterpretI64 = 0xBF as Count
 
+// The f32 operations answer as the f64 ones do at single precision: a comparison is false for a NaN but f32.ne, and
+// f32.nearest rounds ties to even. f32.const's immediate is 4 raw little-endian bytes.
+let opF32Const = 0x43 as Count
+
+let opF32Eq = 0x5B as Count
+
+let opF32Ne = 0x5C as Count
+
+let opF32Lt = 0x5D as Count
+
+let opF32Gt = 0x5E as Count
+
+let opF32Le = 0x5F as Count
+
+let opF32Ge = 0x60 as Count
+
+let opF32Abs = 0x8B as Count
+
+let opF32Neg = 0x8C as Count
+
+let opF32Ceil = 0x8D as Count
+
+let opF32Floor = 0x8E as Count
+
+let opF32Trunc = 0x8F as Count
+
+let opF32Nearest = 0x90 as Count
+
+let opF32Sqrt = 0x91 as Count
+
+let opF32Add = 0x92 as Count
+
+let opF32Sub = 0x93 as Count
+
+let opF32Mul = 0x94 as Count
+
+let opF32Div = 0x95 as Count
+
+let opI64TruncF32S = 0xAE as Count
+
+// The truncations that saturate are a 0xFC prefix and a sub-opcode: a NaN gives 0 and a value past the word its nearer end,
+// where the others trap.
+let opSaturatingPrefix = 0xFC as Count
+
+let opI64TruncSatF32S = 4 as Count
+let opI64TruncSatF64S = 6 as Count
+
+let opF32ConvertI32S = 0xB2 as Count
+
+let opF32ConvertI32U = 0xB3 as Count
+
+let opF32ConvertI64S = 0xB4 as Count
+
+let opF32ConvertI64U = 0xB5 as Count
+
+let opF32DemoteF64 = 0xB6 as Count
+
+let opF64PromoteF32 = 0xBB as Count
+
+let opI32ReinterpretF32 = 0xBC as Count
+
+let opF32ReinterpretI32 = 0xBE as Count
+
 // WasmMemOp is a load or a store, each of one width and one natural alignment. A load or a store carries a memarg, the
 // alignment's log2 and then the constant offset, with the address being the i32 on the stack. The word forms serve fields and
 // globals, the narrow forms the bytes of a string and the halves of a word: a narrow load zero-extends, or extends the
@@ -336,6 +399,7 @@ let opF64ReinterpretI64 = 0xBF as Count
 enum WasmMemOp
 	i32Load
 	i64Load
+	f32Load
 	f64Load
 	i32Load8U
 	i32Load16U
@@ -347,6 +411,7 @@ enum WasmMemOp
 	i64Load32S
 	i32Store
 	i64Store
+	f32Store
 	f64Store
 	i32Store8
 	i32Store16
@@ -359,6 +424,7 @@ function memOpcode(op WasmMemOp) returns Count
 	return match op 'op'
 		i32Load gives 0x28
 		i64Load gives 0x29
+		f32Load gives 0x2A
 		f64Load gives 0x2B
 		i32Load8U gives 0x2D
 		i32Load16U gives 0x2F
@@ -370,6 +436,7 @@ function memOpcode(op WasmMemOp) returns Count
 		i64Load32S gives 0x34
 		i32Store gives 0x36
 		i64Store gives 0x37
+		f32Store gives 0x38
 		f64Store gives 0x39
 		i32Store8 gives 0x3A
 		i32Store16 gives 0x3B
@@ -384,6 +451,7 @@ function memAlign(op WasmMemOp) returns Count
 	return match op 'op'
 		i32Load gives 2
 		i64Load gives 3
+		f32Load gives 2
 		f64Load gives 3
 		i32Load8U gives 0
 		i32Load16U gives 1
@@ -395,6 +463,7 @@ function memAlign(op WasmMemOp) returns Count
 		i64Load32S gives 2
 		i32Store gives 2
 		i64Store gives 3
+		f32Store gives 2
 		f64Store gives 3
 		i32Store8 gives 0
 		i32Store16 gives 1
@@ -615,6 +684,12 @@ type WasmBody
 		self.op(opF64Const)
 		target.pushU64(self.buf, v: bits)
 	end 'f64Const'
+
+	// f32Const takes the single's IEEE-754 bits, written as 4 little-endian bytes.
+	function f32Const(mutates self, bits diag.U32)
+		self.op(opF32Const)
+		target.pushU32(self.buf, v: bits as Count)
+	end 'f32Const'
 
 	function i64Add(mutates self)
 		self.op(opI64Add)
@@ -853,6 +928,11 @@ type WasmBody
 		self.op(opI64TruncF64S)
 	end 'i64TruncF64S'
 
+	function i64TruncSatF64S(mutates self)
+		self.op(opSaturatingPrefix)
+		pushUleb128(self.buf, v: opI64TruncSatF64S)
+	end 'i64TruncSatF64S'
+
 	function f64Floor(mutates self)
 		self.op(opF64Floor)
 	end 'f64Floor'
@@ -884,6 +964,115 @@ type WasmBody
 	function f64ReinterpretI64(mutates self)
 		self.op(opF64ReinterpretI64)
 	end 'f64ReinterpretI64'
+
+	function f32Eq(mutates self)
+		self.op(opF32Eq)
+	end 'f32Eq'
+
+	function f32Ne(mutates self)
+		self.op(opF32Ne)
+	end 'f32Ne'
+
+	function f32Lt(mutates self)
+		self.op(opF32Lt)
+	end 'f32Lt'
+
+	function f32Gt(mutates self)
+		self.op(opF32Gt)
+	end 'f32Gt'
+
+	function f32Le(mutates self)
+		self.op(opF32Le)
+	end 'f32Le'
+
+	function f32Ge(mutates self)
+		self.op(opF32Ge)
+	end 'f32Ge'
+
+	function f32Abs(mutates self)
+		self.op(opF32Abs)
+	end 'f32Abs'
+
+	function f32Neg(mutates self)
+		self.op(opF32Neg)
+	end 'f32Neg'
+
+	function f32Ceil(mutates self)
+		self.op(opF32Ceil)
+	end 'f32Ceil'
+
+	function f32Floor(mutates self)
+		self.op(opF32Floor)
+	end 'f32Floor'
+
+	function f32Trunc(mutates self)
+		self.op(opF32Trunc)
+	end 'f32Trunc'
+
+	function f32Nearest(mutates self)
+		self.op(opF32Nearest)
+	end 'f32Nearest'
+
+	function f32Sqrt(mutates self)
+		self.op(opF32Sqrt)
+	end 'f32Sqrt'
+
+	function f32Add(mutates self)
+		self.op(opF32Add)
+	end 'f32Add'
+
+	function f32Sub(mutates self)
+		self.op(opF32Sub)
+	end 'f32Sub'
+
+	function f32Mul(mutates self)
+		self.op(opF32Mul)
+	end 'f32Mul'
+
+	function f32Div(mutates self)
+		self.op(opF32Div)
+	end 'f32Div'
+
+	function i64TruncF32S(mutates self)
+		self.op(opI64TruncF32S)
+	end 'i64TruncF32S'
+
+	function i64TruncSatF32S(mutates self)
+		self.op(opSaturatingPrefix)
+		pushUleb128(self.buf, v: opI64TruncSatF32S)
+	end 'i64TruncSatF32S'
+
+	function f32ConvertI32S(mutates self)
+		self.op(opF32ConvertI32S)
+	end 'f32ConvertI32S'
+
+	function f32ConvertI32U(mutates self)
+		self.op(opF32ConvertI32U)
+	end 'f32ConvertI32U'
+
+	function f32ConvertI64S(mutates self)
+		self.op(opF32ConvertI64S)
+	end 'f32ConvertI64S'
+
+	function f32ConvertI64U(mutates self)
+		self.op(opF32ConvertI64U)
+	end 'f32ConvertI64U'
+
+	function f32DemoteF64(mutates self)
+		self.op(opF32DemoteF64)
+	end 'f32DemoteF64'
+
+	function f64PromoteF32(mutates self)
+		self.op(opF64PromoteF32)
+	end 'f64PromoteF32'
+
+	function i32ReinterpretF32(mutates self)
+		self.op(opI32ReinterpretF32)
+	end 'i32ReinterpretF32'
+
+	function f32ReinterpretI32(mutates self)
+		self.op(opF32ReinterpretI32)
+	end 'f32ReinterpretI32'
 
 	function memoryGrow(mutates self)
 		self.op2(opMemoryGrow, immediate: wasmMemoryZero)

@@ -360,6 +360,8 @@ holds every double, the infinities and NaN among them. A float is an IEEE-754 do
 The compiler has no floats of its own, so `maxon-bin/ast/floats.maxon` computes on the 64 bits of a double with exact integer
 arithmetic: a value is a ratio of big integers times a power of two, rounded once, ties to even. It reads literals, folds
 constants, runs the interpreter's float operations and writes the text; `runtime/floats.maxon` writes the text natively.
+A literal is kept as the double nearest it and the side of that double that it lies on, which decide the nearest 32-bit
+float too, with no second rounding (`maxon-bin/ast/singles.maxon`, `roundedSingle`).
 Both find the shortest digits with `runtime/floatdigits.maxon`, one text that the compiler holds a copy of: integer
 arithmetic on words over a table of 128-bit powers of ten, which `tools/gen/floatpowers` computes, giving the fewest
 significant digits that read back as the double and, among those, the nearest. Natively a float is in an xmm register,

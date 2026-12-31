@@ -72,36 +72,34 @@ enum Stands
 	withCall
 end 'Stands'
 
-// Domain is what the operands of an operation that its cases compute are: 64-bit integers, or the doubles their words
+// Precision is how many bits the floats of an operation have.
+enum Precision
+	double
+	single
+end 'Precision'
+
+// Domain is what the operands of an operation that its cases compute are: 64-bit integers, or the floats their words
 // hold, which the function order gives the order of where a case compares them.
 union Domain
 	words
-	doubles(order tsv.CellText)
+	floats(precision Precision, order tsv.CellText)
 
-	function isDoubles() returns bool
+	function isFloats() returns bool
 		return match self 'domain'
 			words gives false
-			doubles gives true
+			floats gives true
 		end 'domain'
-	end 'isDoubles'
+	end 'isFloats'
 
 	function namesOrder() returns bool
 		return match self 'domain'
 			words gives false
-			doubles(order) gives order.isWritten()
+			floats(_, order) gives order.isWritten()
 		end 'domain'
 	end 'namesOrder'
-
-	// orderFunction is the function that gives the order of two doubles, which doubles that are ordered name.
-	function orderFunction() returns String throws Miss
-		return match self 'domain'
-			words throws Miss.notFound
-			doubles(order) gives try order.text() otherwise throw Miss.notFound
-		end 'domain'
-	end 'orderFunction'
 end 'Domain'
 
-// Order is how two numbers compare; a double can also be unordered, when one is a NaN.
+// Order is how two numbers compare; a float can also be unordered, when one is a NaN.
 enum Order
 	less
 	equal
@@ -186,9 +184,13 @@ type CaseCall
 	var func as String
 	var argument as PassedArgument
 
-	static function make(consumes func String, consumes argument PassedArgument) returns CaseCall
-		return CaseCall{func: func, argument: argument}
-	end 'make'
+	static function plain(consumes func String) returns CaseCall
+		return CaseCall{func: func, argument: PassedArgument.unpassed}
+	end 'plain'
+
+	static function passing(consumes func String, consumes name String, consumes value String) returns CaseCall
+		return CaseCall{func: func, argument: PassedArgument.passed(CaseArgument.make(name, value: value))}
+	end 'passing'
 end 'CaseCall'
 
 // CaseArgument is a constant a case passes to its function as the parameter name.
@@ -209,7 +211,7 @@ union CaseEval
 	bitwise(bits BitOp)
 	shift(left bool)
 	order(holds Orders)
-	double(call CaseCall)
+	float(double CaseCall, single CaseCall)
 	range(zero bool, unsigned bool, holds Orders)
 	high(call CaseCall)
 end 'CaseEval'
@@ -498,9 +500,9 @@ function opEval(w StringArray) returns Eval throws Miss
 		var domain as Domain
 		if over == "words" and n == 3 'words'
 			domain = Domain.words
-		end 'words' else if over == "doubles" 'doubles'
-			domain = Domain.doubles(tsv.CellText.written(word(w, at: 3)) if w.count() > 3 else tsv.CellText.unwritten)
-		end 'doubles' else 'unknown'
+		end 'words' else if over == "doubles" or over == "singles" 'floats'
+			domain = Domain.floats(Precision.double if over == "doubles" else Precision.single, order: tsv.CellText.written(word(w, at: 3)) if w.count() > 3 else tsv.CellText.unwritten)
+		end 'floats' else 'unknown'
 			throw Miss.notFound
 		end 'unknown'
 		return Eval.byCase(word(w, at: 1), over: domain)
@@ -586,13 +588,10 @@ function caseEval(w StringArray) returns CaseEval throws Miss
 		let holds = try orders(w, from: 1) otherwise throw Miss.notFound
 		return CaseEval.order(holds)
 	end 'holds'
-	if (n == 2 or n == 4) and (head == "double" or head == "high") 'function'
-		var argument = PassedArgument.unpassed
-		if n == 4 then argument = PassedArgument.passed(CaseArgument.make(word(w, at: 2), value: word(w, at: 3)))
-		let call = CaseCall.make(word(w, at: 1), argument: argument)
-		if head == "double" then return CaseEval.double(call)
-		return CaseEval.high(call)
-	end 'function'
+	if n == 2 and head == "high" then return CaseEval.high(CaseCall.plain(word(w, at: 1)))
+	if n == 4 and head == "high" then return CaseEval.high(CaseCall.passing(word(w, at: 1), name: word(w, at: 2), value: word(w, at: 3)))
+	if n == 4 and head == "double" and word(w, at: 2) == "single" then return CaseEval.float(CaseCall.plain(word(w, at: 1)), single: CaseCall.plain(word(w, at: 3)))
+	if n == 8 and head == "double" and word(w, at: 4) == "single" then return CaseEval.float(CaseCall.passing(word(w, at: 1), name: word(w, at: 2), value: word(w, at: 3)), single: CaseCall.passing(word(w, at: 5), name: word(w, at: 6), value: word(w, at: 7)))
 	if n >= 3 and head == "range" 'range'
 		let bound = word(w, at: 1)
 		let sign = word(w, at: 2)

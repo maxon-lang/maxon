@@ -1,0 +1,478 @@
+// The operations of a float32, as built IR. A program runs each on the host over the cases of testdata/singles.cases, whose results were
+// computed apart from the compiler, by exact fractions rounded once, and prints what it got. Then the code of x64 is held to instructions
+// that LLVM's assembler wrote. A line of the cases is an operation, its two operands and its result, each a word in hex.
+
+let singleCasesPath = "testdata/singles.cases"
+
+// SingleCase is one line of the cases.
+type SingleCase
+	var op as String
+	var left as ir.Word
+	var right as ir.Word
+	var result as Count
+	var line as String
+
+	static function read(line String) returns SingleCase
+		let words = line.split(" ")
+		if words.count() != 4 then panic("{line} is no case of a float32")
+		return SingleCase{op: words.get(0).clone(), left: ir.wordOfBits(hexWord(words.get(1))), right: ir.wordOfBits(hexWord(words.get(2))), result: hexWord(words.get(3)), line: line.clone()}
+	end 'read'
+end 'SingleCase'
+
+typealias SingleCases = Array with SingleCase
+
+// wordAfterByte is the bits of a word that a shift by a byte keeps.
+let wordAfterByte = 0x00FFFFFFFFFFFFFF as Count
+
+// hexWord is the word that 16 hex digits write.
+function hexWord(text String) returns Count
+	let bytes = try Hex.decode(text) otherwise panic("{text} is no hex")
+	if bytes.count() != ir.wordBytes then panic("{text} is no word of 16 digits")
+	var word = 0 as Count
+	for byte in bytes 'bytes'
+		word = ((word and wordAfterByte) shl target.bitsPerByte) or (byte as Count)
+	end 'bytes'
+	return word
+end 'hexWord'
+
+// singleLines are the lines of a file of the cases or of the code.
+function singleLines(path String) returns StringArray
+	let file = try FilePath.from(path) otherwise panic("{path} is not a path")
+	let text = try File.readText(file) otherwise panic("{path} cannot be read")
+	var out = StringArray.create(0)
+	for raw in text.split("\n") 'lines'
+		let line = raw.trimEnd(CharacterSet.newlines)
+		if line.byteLength() > 0 then out.push(line.clone())
+	end 'lines'
+	return out
+end 'singleLines'
+
+function singleCases() returns SingleCases
+	var out = SingleCases.create(0)
+	for line in singleLines(singleCasesPath) 'cases'
+		out.push(SingleCase.read(line))
+	end 'cases'
+	return out
+end 'singleCases'
+
+// A kernel is a function of the address of its operands, at 0 and 8, that leaves its result as a word at 16. A float32 is read by a load
+// of 4 bytes from a word whose upper half is not 0, so that the word of the result shows what is above the result's 32 bits.
+let leftOffset = 0 as Count
+
+let rightOffset = 8 as Count
+
+let resultOffset = 16 as Count
+
+// unreadHalf is what is above the operands of 32 bits, and in the place of a result before a kernel stores one.
+let unreadHalf = 0x0123456789ABCDEF as Count
+
+// failedWord is the result of a checked conversion that fails.
+let failedWord = 0x0BAD0BAD0BAD0BAD as ir.Word
+
+// SingleKernel builds one kernel.
+type SingleKernel
+	var built as ir.BpFn
+	var entry as ir.BlockID
+	var box as ir.Reg
+
+	static function make(decl ast.FuncID, name String, level ast.CpuLevel) returns SingleKernel
+		var b = ir.Builder.new()
+		b.start(decl, name: name.clone(), paramCount: 1)
+		b.f.level = level
+		var built = ir.BpFn.of(b, decl: decl)
+		let entry = built.block()
+		let box = built.loadedParam(entry, param: 0)
+		return SingleKernel{built: built, entry: entry, box: box}
+	end 'make'
+
+	function reg(mutates self) returns ir.Reg
+		return built.b.f.newReg(ir.IrKind.kindScalar)
+	end 'reg'
+
+	function emit(mutates self, consumes i ir.Instr)
+		built.b.emit(entry, i: i)
+	end 'emit'
+
+	function load(mutates self, offset Count, place ir.Placed) returns ir.Reg
+		let r = self.reg()
+		self.emit(ir.newLoadField(r, obj: box, offset: offset, place: place))
+		return r
+	end 'load'
+
+	// single is the float32 of an operand, and word a whole one.
+	function single(mutates self, offset Count) returns ir.Reg
+		return self.load(offset, place: ir.rawScalar(4))
+	end 'single'
+
+	function word(mutates self, offset Count) returns ir.Reg
+		return self.load(offset, place: ir.rawAccess())
+	end 'word'
+
+	function returns(mutates self, block ir.BlockID, r ir.Reg, place ir.Placed)
+		built.b.emit(block, i: ir.newStoreField(box, offset: resultOffset, src: r, borrow: false, place: place))
+		built.b.terminate(block, t: ir.newRet(box))
+	end 'returns'
+
+	function arithmetic(mutates self, op ir.FBinOp, left ir.Reg, right ir.Reg) returns ir.Reg
+		let r = self.reg()
+		self.emit(ir.newF32Bin(r, op: op, left: left, right: right))
+		return r
+	end 'arithmetic'
+
+	function ofTwo(mutates self, op ir.FBinOp)
+		let left = self.single(leftOffset)
+		let right = self.single(rightOffset)
+		let r = self.arithmetic(op, left: left, right: right)
+		self.returns(entry, r: r, place: ir.rawAccess())
+	end 'ofTwo'
+
+	function ofOne(mutates self, op ir.FUnaryOp)
+		let src = self.single(leftOffset)
+		let r = self.reg()
+		self.emit(ir.newF32Unary(r, op: op, src: src))
+		self.returns(entry, r: r, place: ir.rawAccess())
+	end 'ofOne'
+
+	// compares gives the truth of a comparison, or what a branch on it, its one reader, goes to.
+	function compares(mutates self, op ir.CmpOp, branches bool)
+		let left = self.single(leftOffset)
+		let right = self.single(rightOffset)
+		let c = self.reg()
+		self.emit(ir.newF32Cmp(c, op: op, left: left, right: right))
+		if not branches 'truth'
+			self.returns(entry, r: c, place: ir.rawAccess())
+			return
+		end 'truth'
+		let yes = built.block()
+		let no = built.block()
+		built.b.terminate(entry, t: ir.newBranch(c, ifTrue: yes, ifFalse: no))
+		let one = built.konst(yes, value: 1)
+		self.returns(yes, r: one, place: ir.rawAccess())
+		let zero = built.konst(no, value: 0)
+		self.returns(no, r: zero, place: ir.rawAccess())
+	end 'compares'
+
+	// truncates converts to an integer, by a checked conversion or by the plain one.
+	function truncates(mutates self, checked bool)
+		let src = self.single(leftOffset)
+		let r = self.reg()
+		if not checked 'plain'
+			self.emit(ir.newF32ToInt(r, src: src, fail: ir.noBlock))
+			self.returns(entry, r: r, place: ir.rawAccess())
+			return
+		end 'plain'
+		let fails = built.block()
+		self.emit(ir.newF32ToInt(r, src: src, fail: fails))
+		self.returns(entry, r: r, place: ir.rawAccess())
+		let failed = built.konst(fails, value: failedWord)
+		self.returns(fails, r: failed, place: ir.rawAccess())
+	end 'truncates'
+
+	function withConstant(mutates self, op ir.BinOp, left ir.Reg, value ir.Word) returns ir.Reg
+		let right = built.konst(entry, value: value)
+		return built.bin(entry, op: op, left: left, right: right, fail: ir.noBlock)
+	end 'withConstant'
+
+	// masks is a negation or an absolute value, which are operations of the word.
+	function masks(mutates self, op ir.BinOp, mask ir.Word)
+		let src = self.single(leftOffset)
+		let r = self.withConstant(op, left: src, value: mask)
+		self.returns(entry, r: r, place: ir.rawAccess())
+	end 'masks'
+
+	// stores leaves twice its operand in the low half of the word, and the upper half as it was.
+	function stores(mutates self)
+		let src = self.single(leftOffset)
+		let r = self.arithmetic(ir.FBinOp.fBinAdd, left: src, right: src)
+		self.returns(entry, r: r, place: ir.rawScalar(4))
+	end 'stores'
+
+	// reaches reads the float32 at the left operand, or the one after it where the right operand is odd, and stores twice it as far past the
+	// place of a result, by addresses that the accesses alone read: of an element, or a sum of the box and bytes.
+	function reaches(mutates self, byBytes bool)
+		let given = self.word(rightOffset)
+		let index = self.withConstant(ir.BinOp.binAnd, left: given, value: 1)
+		let source = self.reached(index, disp: 0, byBytes: byBytes)
+		let src = self.reg()
+		self.emit(ir.newLoadAt(src, addr: source, filled: false, place: ir.rawScalar(4)))
+		let r = self.arithmetic(ir.FBinOp.fBinAdd, left: src, right: src)
+		let result = self.reached(index, disp: resultOffset as ir.Word / 4, byBytes: byBytes)
+		self.emit(ir.newStoreAt(result, src: r, place: ir.rawScalar(4)))
+		built.b.terminate(entry, t: ir.newRet(box))
+	end 'reaches'
+
+	// reached is the address of the element of 4 bytes at index plus disp.
+	function reached(mutates self, index ir.Reg, disp ir.Word, byBytes bool) returns ir.Reg
+		if not byBytes 'element'
+			let address = self.reg()
+			self.emit(ir.newElemAddrAt(address, data: box, index: index, shift: 2, disp: disp, units: false))
+			return address
+		end 'element'
+		let at = self.withConstant(ir.BinOp.binAdd, left: index, value: disp)
+		let bytes = self.withConstant(ir.BinOp.binMul, left: at, value: 4)
+		return built.bin(entry, op: ir.BinOp.binAdd, left: box, right: bytes, fail: ir.noBlock)
+	end 'reached'
+end 'SingleKernel'
+
+// chainLength is more float32s than there are xmm registers.
+let chainLength = 20 as Count
+
+// foldKinds is the operations that chainKernel folds by in turn.
+let foldKinds = 4 as Count
+
+// chainKernel holds chainLength float32s across a call of callee: the products of its operand and 1 to chainLength, which it folds into
+// twice the operand from the last to the first, each by the next of the four operations.
+function chainKernel(decl ast.FuncID, level ast.CpuLevel, callee ast.FuncID) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "chain", paramCount: 1)
+	b.f.level = level
+	let box = b.loadedParam(0)
+	let src = b.reg()
+	b.emit(ir.newLoadField(src, obj: box, offset: leftOffset, place: ir.rawScalar(4)))
+	var products = ir.RegList.create(0)
+	for i in 1 to chainLength 'products'
+		let n = b.constant(i as ir.Word)
+		let factor = b.reg()
+		b.emit(ir.newIntToF32(factor, src: n, unsigned: false))
+		products.push(chained(b, op: ir.FBinOp.fBinMul, left: src, right: factor))
+	end 'products'
+	_ = b.call(callee, args: ir.regs1(box), errReg: ir.noReg)
+	var folded = chained(b, op: ir.FBinOp.fBinAdd, left: src, right: src)
+	let folds = [ir.FBinOp.fBinAdd, ir.FBinOp.fBinSub, ir.FBinOp.fBinMul, ir.FBinOp.fBinDiv]
+	var i = chainLength
+	while i > 0 'fold'
+		i = i - 1
+		let op = try folds.get(i mod foldKinds) otherwise panic("a fold past its list")
+		let product = try products.get(i) otherwise panic("a product past its list")
+		folded = chained(b, op: op, left: folded, right: product)
+	end 'fold'
+	b.emit(ir.newStoreField(box, offset: resultOffset, src: folded, borrow: false, place: ir.rawAccess()))
+	b.finish(ir.newRet(box))
+	return b.f
+end 'chainKernel'
+
+function chained(mutates b ir.FnBuilder, op ir.FBinOp, left ir.Reg, right ir.Reg) returns ir.Reg
+	let r = b.reg()
+	b.emit(ir.newF32Bin(r, op: op, left: left, right: right))
+	return r
+end 'chained'
+
+// singleSignMask and singleMagnitudeMask are the words that a negation and an absolute value of a float32 take.
+let singleSignMask = 0x80000000 as ir.Word
+
+let singleMagnitudeMask = 0x7FFFFFFF as ir.Word
+
+// singleKernel is the kernel of an operation of the cases. callee is what the chain calls, which leaves no float register as it was.
+function singleKernel(decl ast.FuncID, op String, level ast.CpuLevel, callee ast.FuncID) returns ir.IrFunction
+	if op == "chain" then return chainKernel(decl, level: level, callee: callee)
+	var k = SingleKernel.make(decl, name: op, level: level)
+	if let compared = try comparisonOf(op) 'compares'
+		k.compares(compared, branches: op.startsWith("br"))
+		return k.built.b.finish()
+	end 'compares'
+	match op 'op'
+		"add" then k.ofTwo(ir.FBinOp.fBinAdd)
+		"sub" then k.ofTwo(ir.FBinOp.fBinSub)
+		"mul" then k.ofTwo(ir.FBinOp.fBinMul)
+		"div" then k.ofTwo(ir.FBinOp.fBinDiv)
+		"sqrt" then k.ofOne(ir.FUnaryOp.fUnarySqrt)
+		"round" then k.ofOne(ir.FUnaryOp.fUnaryRound)
+		"floor" then k.ofOne(ir.FUnaryOp.fUnaryFloor)
+		"ceil" then k.ofOne(ir.FUnaryOp.fUnaryCeil)
+		"toint" then k.truncates(true)
+		"trunc" then k.truncates(false)
+		"neg" then k.masks(ir.BinOp.binXor, mask: singleSignMask)
+		"abs" then k.masks(ir.BinOp.binAnd, mask: singleMagnitudeMask)
+		"store" then k.stores()
+		"element" then k.reaches(false)
+		"offset" then k.reaches(true)
+		"int" or
+		"uint" or
+		"widen" or
+		"narrow" then convertsKernel(k, op: op)
+		default panic("no kernel is named {op}")
+	end 'op'
+	return k.built.b.finish()
+end 'singleKernel'
+
+function convertsKernel(mutates k SingleKernel, op String)
+	let src = k.single(leftOffset) if op == "widen" else k.word(leftOffset)
+	let r = k.reg()
+	match op 'op'
+		"int" then k.emit(ir.newIntToF32(r, src: src, unsigned: false))
+		"uint" then k.emit(ir.newIntToF32(r, src: src, unsigned: true))
+		"widen" then k.emit(ir.newF32Widen(r, src: src))
+		"narrow" then k.emit(ir.newF64Narrow(r, src: src))
+		default panic("{op} is no conversion")
+	end 'op'
+	k.returns(k.entry, r: r, place: ir.rawAccess())
+end 'convertsKernel'
+
+// comparisonOf is the comparison that an operation of the cases makes, by its name alone or after br.
+function comparisonOf(op String) returns ir.CmpOp throws Miss
+	return match (try op.cutPrefix("br") otherwise op) 'op'
+		"eq" gives ir.CmpOp.cmpEq
+		"ne" gives ir.CmpOp.cmpNe
+		"lt" gives ir.CmpOp.cmpLt
+		"le" gives ir.CmpOp.cmpLe
+		"gt" gives ir.CmpOp.cmpGt
+		"ge" gives ir.CmpOp.cmpGe
+		default throws Miss.notFound
+	end 'op'
+end 'comparisonOf'
+
+// lineBytes is what a printed result takes: a letter from A on for each half of a byte, the highest first, and a line break.
+let lineBytes = 17 as Count
+
+let halfByteBits = 4 as Count
+
+let letterA = 65 as ir.Word
+
+let lineBreak = 10 as ir.Word
+
+// wordPrinter writes the line of the word that is its first parameter at the address that is its second.
+function wordPrinter(decl ast.FuncID) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "print", paramCount: 2)
+	var rest = b.loadedParam(0)
+	let at = b.loadedParam(1)
+	let half = b.constant(halfByteBits as ir.Word)
+	let mask = b.constant(0xF)
+	let first = b.constant(letterA)
+	var place = lineBytes - 1
+	let ended = b.constant(lineBreak)
+	b.emit(ir.newStoreField(at, offset: place, src: ended, borrow: false, place: ir.rawScalar(1)))
+	while place > 0 'letters'
+		place = place - 1
+		let low = b.bin(ir.BinOp.binAnd, left: rest, right: mask, unsigned: false, fail: ir.noBlock)
+		let letter = b.add(low, right: first)
+		b.emit(ir.newStoreField(at, offset: place, src: letter, borrow: false, place: ir.rawScalar(1)))
+		rest = b.bin(ir.BinOp.binShr, left: rest, right: half, unsigned: true, fail: ir.noBlock)
+	end 'letters'
+	b.finish(ir.newRet(at))
+	return b.f
+end 'wordPrinter'
+
+// printedWord is the word of a line that wordPrinter wrote.
+function printedWord(line String) returns Count
+	if line.byteLength() != lineBytes - 1 then panic("{line} is no printed word")
+	var word = 0 as Count
+	for i in 0 upto lineBytes - 1 'letters'
+		let half = try (line.byteAt(i) as ir.Word - letterA) as Count otherwise panic("{line} is no printed word")
+		word = try word * ((1 as Count) shl halfByteBits) + half otherwise panic("{line} is past a word")
+	end 'letters'
+	return word
+end 'printedWord'
+
+// KernelIds are the kernels of a program by the operations' names.
+typealias KernelIds = table.StringMap with ast.FuncID
+
+// printedResults runs a program that calls the kernel of each case, compiled at a level, and is the lines that it printed.
+function printedResults(cases SingleCases, level ast.CpuLevel) returns StringArray
+	var p = ir.irProject()
+	var fns = ir.IrFunctionList.create(0)
+	let print = addFunction(p, name: "print", errTy: ast.noType)
+	fns.push(wordPrinter(print))
+	let clobbers = addFunction(p, name: "clobbers", errTy: ast.noType)
+	fns.push(singleKernel(clobbers, op: "add", level: level, callee: clobbers))
+	var ids = KernelIds.new()
+	for given in cases 'kernels'
+		if ids.has(given.op) then continue 'kernels'
+		let id = addFunction(p, name: given.op, errTy: ast.noType)
+		fns.push(singleKernel(id, op: given.op, level: level, callee: clobbers))
+		ids.insert(given.op.clone(), value: id)
+	end 'kernels'
+	let main = addFunction(p, name: "main", errTy: ast.noType)
+	var b = ir.FnBuilder.new(main, name: "main", paramCount: 0)
+	let textStart = target.sum(resultOffset, b: ir.wordBytes)
+	let textBytes = target.product(cases.count(), b: lineBytes)
+	let bytes = table.alignUp(target.sum(textStart, b: textBytes), alignment: ir.wordBytes)
+	let box = b.reg()
+	let area = b.f.newFrameBoxes(ir.frameBoxesOf(bytes))
+	b.emit(ir.newFrameArea(box, bytes: bytes, box: area))
+	let unread = b.constant(ir.wordOfBits(unreadHalf))
+	for (i, given) in cases.enumerated() 'cases'
+		let wide = given.op == "int" or given.op == "uint" or given.op == "narrow"
+		let left = b.constant(given.left if wide else withUnreadHalf(given.left))
+		let right = b.constant(withUnreadHalf(given.right))
+		b.storeWord(box, offset: leftOffset, src: left)
+		b.storeWord(box, offset: rightOffset, src: right)
+		b.storeWord(box, offset: resultOffset, src: unread)
+		_ = b.call(try ids.get(given.op) otherwise panic("a case of no kernel"), args: ir.regs1(box), errReg: ir.noReg)
+		let result = b.loadWord(box, offset: resultOffset)
+		let at = b.addConstant(box, value: ir.wordOfBits(target.sum(textStart, b: target.product(i as Count, b: lineBytes))))
+		_ = b.call(print, args: ir.regs2(result, b: at), errReg: ir.noReg)
+	end 'cases'
+	let text = b.addConstant(box, value: ir.wordOfBits(textStart))
+	let word = b.constant(ir.wordOfBits(target.product(textBytes, b: (1 as Count) shl (stringLengthShift as Count))))
+	let printed = b.regOf(ir.IrKind.kindString)
+	b.emit(ir.newStrMake(printed, bytes: text, word: word))
+	let out = b.constant(ir.standardOutputStream as ir.Word)
+	let start = b.pushArgs(ir.regs2(out, b: printed))
+	b.emit(ir.newCallRuntime(ir.noReg, symbol: ir.Rt.rtWrite, argsStart: start, argsCount: 2 as ir.Reg, routine: ir.noRoutine, proven: false, ownedResult: false))
+	let done = b.constant(0)
+	b.finish(ir.newRet(done))
+	fns.push(b.f.clone())
+	let linked = linkIr(p, fns: fns, entry: main, count: false)
+	return runImageOutput(linked.image, name: "maxon_singles_{level.name}.exe", expectedCode: 0).stdout.split("\n")
+end 'printedResults'
+
+function withUnreadHalf(single ir.Word) returns ir.Word
+	return ir.wordOfBits((unreadHalf and 0xFFFFFFFF00000000) or ir.bitsOfWord(single))
+end 'withUnreadHalf'
+
+// isNaNOf is whether a result is a NaN of the precision that an operation gives, with 0 above a float32's bits. The bits of a NaN are the
+// processor's own, and those of the cases x64's.
+function isNaNOf(op String, bits Count) returns bool
+	if op == "widen" then return (bits and 0x7FFFFFFFFFFFFFFF) > 0x7FF0000000000000
+	return bits <= 0xFFFFFFFF and (bits and 0x7FFFFFFF) > 0x7F800000
+end 'isNaNOf'
+
+// caseGivesFloat is whether an operation of the cases gives a float.
+function caseGivesFloat(op String) returns bool
+	return ["add", "sub", "mul", "div", "sqrt", "round", "floor", "ceil", "widen", "narrow", "chain"].contains(op)
+end 'caseGivesFloat'
+
+function expectSingles(level ast.CpuLevel)
+	let cases = singleCases()
+	let lines = printedResults(cases, level: level)
+	if lines.count() != cases.count() + 1 then panic("the program of {cases.count()} cases printed {lines.count()} lines")
+	let x64 = ast.Target.host().arch == ast.TargetArch.x64
+	for (i, given) in cases.enumerated() 'cases'
+		let got = printedWord(try lines.get(i) otherwise panic("a case with no line"))
+		if got == given.result then continue 'cases'
+		if not x64 and caseGivesFloat(given.op) and isNaNOf(given.op, bits: given.result) and isNaNOf(given.op, bits: got) then continue 'cases'
+		panic("{given.line}: the program at level {level.name} gives {got:016x}")
+	end 'cases'
+end 'expectSingles'
+
+test 'an operation of float32s gives the bits of one rounding, with 0 above them'
+	expectSingles(ast.CpuLevel.baseline)
+end 'an operation of float32s gives the bits of one rounding, with 0 above them'
+
+test 'an operation of float32s gives the same bits at level avx2'
+	if ast.Target.host().arch == ast.TargetArch.x64 then expectSingles(ast.CpuLevel.avx2)
+end 'an operation of float32s gives the same bits at level avx2'
+
+// A line of singleCodePath is a level, an operation, and pieces of the code of its kernel at that level: the loads of the operands, the
+// operation and the store of the result with nothing between them, or the comparison and then its branch (0f82 is jb and 0f86 jbe, which an
+// unordered pair takes to the no edge). So no operation is between a widening and a narrowing, a form that keeps the bits above its result
+// has them of a float32 or of a register set to 0 just before it, and an integer goes to a float32 by one conversion.
+let singleCodePath = "testdata/singles.code"
+
+test 'x64 selects the single form of each operation of float32s'
+	let lines = singleLines(singleCodePath)
+	for system in [ast.TargetSystem.linux, ast.TargetSystem.windows] 'systems'
+		var p = ir.irProject(target: ast.Target.make(ast.TargetArch.x64, system: system))
+		for line in lines 'kernels'
+			let words = line.split(" ")
+			if words.count() < 3 then panic("{line} says no code of a kernel")
+			let level = try ast.CpuLevel.fromName(words.get(0)) otherwise panic("{line} names no level")
+			let op = words.get(1)
+			let id = addFunction(p, name: op, errTy: ast.noType)
+			let code = Hex.encode(bodyCode(unitOf(p, f: singleKernel(id, op: op, level: level, callee: id))))
+			for i in 2 upto words.count() 'pieces'
+				let piece = words.get(i)
+				if not code.contains(piece) then panic("{system.name}, level {level.name}: the code of {op} is {code}, without {piece}")
+			end 'pieces'
+		end 'kernels'
+	end 'systems'
+end 'x64 selects the single form of each operation of float32s'

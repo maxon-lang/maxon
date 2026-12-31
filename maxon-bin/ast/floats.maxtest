@@ -13,7 +13,7 @@ end 'longLiteral'
 // bitsOfLiteral is the bits of a literal that is not past f64.max.
 function bitsOfLiteral(text String) returns Count
 	match floatFromText(text) 'read'
-		bits(value) then return value
+		read(reading) then return reading.bits
 		overflow then panic("a literal is read as past f64.max")
 	end 'read'
 end 'bitsOfLiteral'
@@ -72,7 +72,7 @@ end 'floatScaleDecimal scales decimal significands to exact IEEE-754 magnitude b
 
 function expectOverflow(text String, what String)
 	match floatFromText(text) 'read'
-		bits(value) then panic("{what} was read as bits {value}, expected overflow")
+		read(reading) then panic("{what} was read as bits {reading.bits}, expected overflow")
 		overflow then return
 	end 'read'
 end 'expectOverflow'
@@ -94,3 +94,15 @@ test 'floatFromText handles bounds, d19+1==10^19, and >19-digit straddles'
 	Expect.equal(bitsOfLiteral("1.000000000000000111022302462515654042363166809082031251"), expected: 0x3FF0000000000001, message: "just above 1+2^-53")
 	Expect.equal(bitsOfLiteral("1.00000000000000033306690738754696212708950042724609375"), expected: 0x3FF0000000000002, message: "1+3*2^-53 odd tie")
 end 'floatFromText handles bounds, d19+1==10^19, and >19-digit straddles'
+
+test 'a node keeps what its literal is read as'
+	var tree = Tree.new(0 as diag.ModuleID, text: "", lineTable: LineTable.ofText(""))
+	for remainder in [FloatRemainder.below, FloatRemainder.exact, FloatRemainder.above] 'each'
+		let id = newFloatLit(tree, start: 0)
+		setFloatLitMagnitude(tree, id: id, value: FloatReading.make(floatMaxBits, remainder: remainder))
+		setFloatLitNegative(tree, id: id)
+		let held = floatLitMagnitude(tree, id: id)
+		if held.bits != floatMaxBits or held.remainder != remainder then panic("the literal is kept as the bits {held.bits}, on another side or of another double")
+		if floatLitBits(tree, id: id) != floatNegate(floatMaxBits) then panic("the literal lost its sign")
+	end 'each'
+end 'a node keeps what its literal is read as'

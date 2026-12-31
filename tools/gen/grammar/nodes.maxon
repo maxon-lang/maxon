@@ -13,7 +13,7 @@ end 'maxonKindCase'
 function maxonType(m Model, typ String, pkg String) returns String throws Miss
 	if typ == "string" then return "String"
 	if typ == "bool" then return "bool"
-	if typ == "I128" then return "{pkg}I128"
+	if typ == "I128" or typ == "FloatReading" then return "{pkg}{typ}"
 	if typ == "[]string" then return "{pkg}StringList"
 	let list = typ.startsWith(listPrefix)
 	if isRecordType(m, typ: typ) then return u32Type.clone() if list else "{pkg}NodeID"
@@ -29,6 +29,7 @@ function maxonZero(m Model, typ String, pkg String, line Count) returns String t
 	if t == "String" then return "\"\""
 	if t == "bool" then return "false"
 	if t == "{pkg}I128" then return "{pkg}I128.fromCount(0 as Count)"
+	if t == "{pkg}FloatReading" then return "{pkg}FloatReading.ofWords(0 as Count, remainder: 0 as {u32Type})"
 	if t == u32Type or t == "{pkg}NodeID" then return "0 as {t}"
 	if t.endsWith("List") then return "{t}.create(0)"
 	return "{t}.make(0 as {pkg}NodeID)"
@@ -249,7 +250,8 @@ function storedChild(storage WordStorage, getter String, typ String) returns Str
 		text or
 		label or
 		texts or
-		i128 gives ""
+		i128 or
+		reading gives ""
 		node gives "\tpushChild(out, id: {getter}(t, id: id))\n"
 		list gives "\tout.push(Child.{listChild(typ)}({getter}Ref(t, id: id)))\n"
 		word gives "\tpushInterpolations(t, ref: {getter}Ref(t, id: id), out: out)\n"
@@ -274,12 +276,13 @@ function emitMaxonHeld(m Model) returns String
 end 'emitMaxonHeld'
 
 // storedHeld is the line that appends a field kept in words where it names a part of the tree, and "" where it holds the
-// part in its own word: a text's offset, a label's or an integer.
+// part in its own words: a text's offset, a label's, an integer or a float's reading.
 function storedHeld(storage WordStorage, getter String) returns String
 	return match storage 'storage'
 		text or
 		label or
-		i128 gives ""
+		i128 or
+		reading gives ""
 		node gives "\tpushHeld(out, id: {getter}(t, id: id))\n"
 		list gives "\tout.push(TreePart.nodes({getter}Ref(t, id: id)))\n"
 		texts gives "\tout.push(TreePart.words({getter}Ref(t, id: id)))\n"
@@ -323,6 +326,7 @@ function fieldAccessors(p Plan, place FieldPlace, getter String, setter String, 
 			texts or
 			word gives refAccessors(p, word: first, getter: getter, setter: setter, read: true)
 			i128 gives i128Accessors(p, word: first, getter: getter, setter: setter)
+			reading gives readingAccessors(p, word: first, getter: getter, setter: setter)
 		end 'storage'
 	end 'place'
 end 'fieldAccessors'
@@ -389,16 +393,30 @@ function nodeAccessors(p Plan, word Count, getter String, setter String) returns
 end 'nodeAccessors'
 
 function i128Accessors(p Plan, word Count, getter String, setter String) returns String
-	var w = "\nfunction {getter}(t Tree, id NodeID) returns I128\n"
+	return numberAccessors(p, word: word, getter: getter, setter: setter, typ: "I128", made: "I128.fromCount(lo or (hi shl 32))", held: "lo", past: "")
+end 'i128Accessors'
+
+// readingAccessors read and write a FloatReading: its bits, and after them the word of its remainder.
+function readingAccessors(p Plan, word Count, getter String, setter String) returns String
+	let remainder = plusOne(plusOne(word))
+	let made = "FloatReading.ofWords(lo or (hi shl 32), remainder: {maxonWordRead(p, word: remainder)})"
+	let past = "\t{maxonWordWrite(p, word: remainder, value: "value.remainderWord()")}\n"
+	return numberAccessors(p, word: word, getter: getter, setter: setter, typ: "FloatReading", made: made, held: "bits", past: past)
+end 'readingAccessors'
+
+// numberAccessors read and write a value of the type typ that has 64 bits in two words: made is the value of the words lo and
+// hi, held the field of the value that has the bits, and past the lines that write what else it holds.
+function numberAccessors(p Plan, word Count, getter String, setter String, typ String, made String, held String, past String) returns String
+	var w = "\nfunction {getter}(t Tree, id NodeID) returns {typ}\n"
 	w = "{w}\tlet lo = {maxonWordRead(p, word: word)} as Count\n"
 	w = "{w}\tlet hi = {maxonWordRead(p, word: plusOne(word))} as Count\n"
-	w = "{w}\treturn I128.fromCount(lo or (hi shl 32))\n"
+	w = "{w}\treturn {made}\n"
 	w = "{w}end '{getter}'\n"
-	w = "{w}\nfunction {setter}(mutates t Tree, id NodeID, value I128)\n"
-	w = "{w}\t{maxonWordWrite(p, word: word, value: "(value.lo and (4294967295 as Count)) as diag.U32")}\n"
-	w = "{w}\t{maxonWordWrite(p, word: plusOne(word), value: "(value.lo / 4294967296) as diag.U32")}\n"
-	return "{w}end '{setter}'\n"
-end 'i128Accessors'
+	w = "{w}\nfunction {setter}(mutates t Tree, id NodeID, value {typ})\n"
+	w = "{w}\t{maxonWordWrite(p, word: word, value: "(value.{held} and (4294967295 as Count)) as diag.U32")}\n"
+	w = "{w}\t{maxonWordWrite(p, word: plusOne(word), value: "(value.{held} / 4294967296) as diag.U32")}\n"
+	return "{w}{past}end '{setter}'\n"
+end 'numberAccessors'
 
 // refAccessors write the word of a field that holds a reference: of a text, a list or a word, and where read, read it.
 function refAccessors(p Plan, word Count, getter String, setter String, read bool) returns String

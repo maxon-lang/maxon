@@ -1,0 +1,762 @@
+// The verifier's rules of the precision of floats. A register is a word whatever it holds, so what an operation takes for a float32 or
+// for a double is read off what gave the word: an operation of floats, a typed place, a parameter or a result by its declaration. No
+// operation reads a float of one precision as one of the other, but for F32Widen and F64Narrow, which turn one into the other.
+//
+// A float32 is its 32 bits with 0 above them. An operation of float32s reads a word only where nothing shows that it may have bits above
+// those, as a read that extends a sign, a constant of a double and the sum of two words do. A parameter, a call's result and a whole word
+// of memory show nothing, and their types answer for them. So does no register that the program has as a number, whose bits are a
+// float32's only after an `and` with the 32 bits, which gives a word of its own: the bits of a float32 taken as a number are read off
+// such an `and` too, and never off the float32's register.
+//
+// The IR that the optimizer left may join in one register what two cases of a union hold, each of which only its own arm reads, so what the
+// edges into a block or the stores of a slot disagree on shows nothing there. In lowered IR no register or slot has values of two
+// types, and one that is given both is a fault where it is read.
+
+// FloatEvidence is what the definitions of a register or a slot show it to hold.
+enum FloatEvidence
+	// unmet is a register that no way in has given a value yet.
+	unmet
+	// number is a constant, whose bits may be either's.
+	number
+	// word is a word that nothing shows to be a float.
+	word
+	double
+	single
+	// mixed holds a double or a float32, by the way in.
+	mixed
+end 'FloatEvidence'
+
+typealias FloatEvidences = Array with FloatEvidence
+
+// A reach is how many of the low bits of a word its definition shows may be set, or untoldReach.
+let untoldReach = 65 as Count
+
+let wordReach = 64 as Count
+
+let singleReach = 32 as Count
+
+let truthReach = 1 as Count
+
+// passesSingle is whether the definition of a word of the reach shows that it may have bits above a float32's.
+function passesSingle(reach Count) returns bool
+	return reach > singleReach and reach != untoldReach
+end 'passesSingle'
+
+// joinedReach is the reach of what holds a word of one of two reaches. Where isStrict, one that passes a float32's counts, however the
+// other is.
+function joinedReach(a Count, b Count, isStrict bool) returns Count
+	if a == b then return a
+	let larger = a if a > b else b
+	if passesSingle(a) == passesSingle(b) then return larger
+	return (a if passesSingle(a) else b) if isStrict else untoldReach
+end 'joinedReach'
+
+function joinedEvidence(a FloatEvidence, b FloatEvidence, isStrict bool) returns FloatEvidence
+	if a == b or b == FloatEvidence.unmet then return a
+	if a == FloatEvidence.unmet or a == FloatEvidence.number then return b
+	if b == FloatEvidence.number then return a
+	if not isStrict then return FloatEvidence.word
+	if a == FloatEvidence.word then return b
+	if b == FloatEvidence.word then return a
+	return FloatEvidence.mixed
+end 'joinedEvidence'
+
+// Shown is what the definition of a word shows: its evidence and its reach.
+type Shown
+	var evidence as FloatEvidence
+	var reach as Count
+
+	static function of(evidence FloatEvidence, reach Count) returns Shown
+		return Shown{evidence: evidence, reach: reach}
+	end 'of'
+
+	static function word(reach Count) returns Shown
+		return Shown{evidence: FloatEvidence.word, reach: reach}
+	end 'word'
+
+	static function untold() returns Shown
+		return Shown.word(untoldReach)
+	end 'untold'
+
+	static function double() returns Shown
+		return Shown{evidence: FloatEvidence.double, reach: wordReach}
+	end 'double'
+
+	static function single() returns Shown
+		return Shown{evidence: FloatEvidence.single, reach: singleReach}
+	end 'single'
+
+	static function number(value Word) returns Shown
+		return Shown{evidence: FloatEvidence.number, reach: bitsIn(bitsOfWord(value))}
+	end 'number'
+
+	static function ofPrecision(precision ast.FloatPrecision) returns Shown
+		return match precision 'precision'
+			double gives Shown.double()
+			single gives Shown.single()
+		end 'precision'
+	end 'ofPrecision'
+end 'Shown'
+
+// bitsIn is how many of the low bits of a number reach its highest 1 bit.
+function bitsIn(value Count) returns Count
+	var rest = value
+	var bits = 0 as Count
+	while rest != 0 'shift'
+		rest = rest shr 1
+		bits = table.successor(bits)
+	end 'shift'
+	return bits
+end 'bitsIn'
+
+// declaredPrecision is the precision of the float type t.
+function declaredPrecision(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns ast.FloatPrecision throws Miss
+	if ast.isFloatType(tt, reads: reads, t: t) then return ast.FloatPrecision.double
+	throw Miss.notFound
+end 'declaredPrecision'
+
+// PassedFloats are the declared precisions of what the calls of a function pass and give.
+type PassedFloats
+	var args as Array with Count
+	var precisions as Array with ast.FloatPrecision
+
+	static function new() returns PassedFloats
+		return PassedFloats{args: Array.create(0), precisions: Array.create(0)}
+	end 'new'
+
+	// find makes it the parameters of fid that are floats, by their places in a call.
+	function find(mutates self, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, fid ast.FuncID)
+		args.clear()
+		precisions.clear()
+		let entry = ast.funcEntry(ft, funcReads: funcReads, f: fid)
+		let first = ast.leadingParams(entry)
+		for i in 0 upto entry.params.count() 'params'
+			if ast.isByAddress(entry.paramAt(i).conv) then continue 'params'
+			let precision = try declaredPrecision(tt, reads: reads, t: entry.paramTypeAt(i)) otherwise continue 'params'
+			args.push(try first + i otherwise panic("ir: too many parameters"))
+			precisions.push(precision)
+		end 'params'
+	end 'find'
+
+	function at(place Count) returns ast.FloatPrecision throws Miss
+		for i in 0 upto args.count() 'args'
+			if table.itemAt(args, at: i) == place then return table.itemAt(precisions, at: i)
+		end 'args'
+		throw Miss.notFound
+	end 'at'
+end 'PassedFloats'
+
+// givenPrecision is the precision of the float that the function fid gives, and a miss for one that gives none in a register.
+function givenPrecision(tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, fid ast.FuncID) returns ast.FloatPrecision throws Miss
+	let entry = ast.funcEntry(ft, funcReads: funcReads, f: fid)
+	if entry.result == ast.ResultConv.resultBorrowed then throw Miss.notFound
+	return try declaredPrecision(tt, reads: reads, t: entry.retTy)
+end 'givenPrecision'
+
+// placePrecision is the precision of the float that the access x of f goes to, by the type of its place.
+function placePrecision(p ast.Project, tt ast.TypeSlot, f IrFunction, x Instr) returns ast.FloatPrecision throws Miss
+	if not hasPlace(x.op) or x.place() == rawPlace then throw Miss.notFound
+	return try heldPrecision(p, tt: tt, place: f.placeAt(x.place()))
+end 'placePrecision'
+
+function heldPrecision(p ast.Project, tt ast.TypeSlot, place StoragePlace) returns ast.FloatPrecision throws Miss
+	if place.holding != ast.HoldingKind.word or place.kind == StoragePlaceKind.caseTag then throw Miss.notFound
+	return try declaredPrecision(tt, reads: p.types, t: placedType(p, tt: tt, place: place))
+end 'heldPrecision'
+
+// holdFloatAccess holds the access of a place of a float of a precision to the bytes that one has, and those of a float32 to a read that
+// extends no sign. A place of a whole word holds either.
+function holdFloatAccess(precision ast.FloatPrecision, access AccessCode) throws PlaceFault
+	if accessBytes(access) == wordBytes then return
+	let fits = precision == ast.FloatPrecision.single and accessBytes(access) == singleBytes
+	if not fits then throw PlaceFault.broken("moves {accessBytes(access)} bytes of a {precisionWords(precision)}")
+	if accessSigned(access) then throw PlaceFault.broken("extends the sign of a {precisionWords(precision)}, whose word has 0 above its 32 bits")
+end 'holdFloatAccess'
+
+let singleBytes = 4 as Count
+
+function precisionWords(precision ast.FloatPrecision) returns String
+	return match precision 'precision'
+		double gives "double"
+		single gives "float32"
+	end 'precision'
+end 'precisionWords'
+
+// evidenceWords is what the evidence shows a register that an operation takes for another precision to hold.
+function evidenceWords(evidence FloatEvidence) returns String
+	return match evidence 'evidence'
+		double gives "a double"
+		single gives "a float32"
+		mixed gives "a double or a float32 by the way to it"
+		unmet or
+		number or
+		word panic("ir: a register that no float is shown in is of another precision")
+	end 'evidence'
+end 'evidenceWords'
+
+// FloatChecker holds one function to the rules. What it finds is by register, and past the registers by slot.
+type FloatChecker
+	var evidence as FloatEvidences
+	var reach as Array with Count
+	// isNumber is whether a check or a comparison of integers reads the word, so that the program has its bits as a number.
+	var isNumber as Array with bool
+	// byAddress is, by slot, whether something but its loads and stores reaches it.
+	var byAddress as Array with bool
+	var constants as Array with Count
+	var passed as PassedFloats
+	var scratch as RegList
+	var isStrict as bool
+	var changed as bool
+
+	static function of(f IrFunction, isStrict bool) returns FloatChecker
+		let places = f.regs.count() + f.slots.count()
+		var constants = Array.create(0) as Array with Count
+		constantDefinitions(f, defAt: constants)
+		return FloatChecker{evidence: Array.filled(places, value: FloatEvidence.unmet), reach: Array.filled(places, value: 0), isNumber: Array.filled(places, value: false), byAddress: Array.filled(f.slots.count(), value: false), constants: constants, passed: PassedFloats.new(), scratch: RegList.create(0), isStrict: isStrict, changed: false}
+	end 'of'
+
+	function evidenceOf(r Reg) returns FloatEvidence
+		return table.itemAt(evidence, at: regIndex(r))
+	end 'evidenceOf'
+
+	function reachOf(r Reg) returns Count
+		return table.itemAt(reach, at: regIndex(r))
+	end 'reachOf'
+
+	// join adds a value of what is shown to what the register or slot at holds.
+	function join(mutates self, at Count, shown Shown)
+		let had = table.itemAt(evidence, at: at)
+		let joined = joinedEvidence(had, b: shown.evidence, isStrict: isStrict)
+		let far = shown.reach if had == FloatEvidence.unmet else joinedReach(table.itemAt(reach, at: at), b: shown.reach, isStrict: isStrict)
+		if joined == had and far == table.itemAt(reach, at: at) then return
+		table.setItemAt(evidence, at: at, value: joined)
+		table.setItemAt(reach, at: at, value: far)
+		changed = true
+	end 'join'
+
+	// joinFrom adds what the register or slot from holds to what at holds.
+	function joinFrom(mutates self, at Count, from Count)
+		if table.itemAt(isNumber, at: from) then self.markNumber(at)
+		if table.itemAt(evidence, at: from) == FloatEvidence.unmet then return
+		self.join(at, shown: Shown.of(table.itemAt(evidence, at: from), reach: table.itemAt(reach, at: from)))
+	end 'joinFrom'
+
+	function markNumber(mutates self, at Count)
+		if table.itemAt(isNumber, at: at) then return
+		table.setItemAt(isNumber, at: at, value: true)
+		changed = true
+	end 'markNumber'
+
+	function slotPlace(f IrFunction, slot Count) returns Count
+		return try f.regs.count() + slot otherwise panic("ir: too many registers")
+	end 'slotPlace'
+
+	// find follows what the definitions of f show through its slots and the edges between its blocks to the end.
+	function find(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction)
+		for i in 0 upto constants.count() 'constants'
+			let at = table.itemAt(constants, at: i)
+			if at == notConstant or f.constantAt(at).op != Opcode.opConst then continue 'constants'
+			self.join(i, shown: Shown.number(constValue(f.constantAt(at))))
+		end 'constants'
+		if let own = try f.ownDecl() 'declared'
+			passed.find(tt, reads: reads, ft: ft, funcReads: funcReads, fid: own)
+		end 'declared'
+		for x in f.instrs 'instrs'
+			self.findNumbers(x)
+			if instrNamesSlot(x) and x.op != Opcode.opLoadSlot and x.op != Opcode.opStoreSlot then table.setItemAt(byAddress, at: instrSlot(x), value: true)
+			if x.dst == noReg then continue 'instrs'
+			if let shown = try self.shownBy(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, x: x) 'told'
+				self.join(regIndex(x.dst), shown: shown)
+			end 'told'
+		end 'instrs'
+		var edges = SuccessorVisitor.new()
+		changed = true
+		while changed 'fixpoint'
+			changed = false
+			for b in 0 upto f.blocks.count() 'blocks'
+				self.follow(f, b: b, edges: edges)
+			end 'blocks'
+		end 'fixpoint'
+	end 'find'
+
+	// follow carries what is held into the block b of f through its slots, its operations on words and the edges out of it.
+	function follow(mutates self, f IrFunction, b Count, mutates edges SuccessorVisitor)
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+			let x = f.instrAt(k)
+			if x.op == Opcode.opStoreSlot 'store'
+				self.joinFrom(self.slotPlace(f, slot: storeSlotSlot(x)), from: regIndex(storeSlotSrc(x)))
+			end 'store' else if x.op == Opcode.opLoadSlot 'load'
+				self.followLoad(f, x: x)
+			end 'load' else if x.op == Opcode.opBin 'word'
+				if self.evidenceOf(binLeft(x)) == FloatEvidence.unmet or self.evidenceOf(binRight(x)) == FloatEvidence.unmet then continue 'instrs'
+				self.join(regIndex(x.dst), shown: self.shownByBin(f, x: x))
+			end 'word'
+		end 'instrs'
+		visitBlock(edges, f: f, b: b)
+		for e in 0 upto edges.out.count() 'edges'
+			let target = blockIndex(edges.out.get(e))
+			for i in 0 upto table.itemAt(edges.argsCount, at: e) 'args'
+				let arg = f.argAt(try table.itemAt(edges.argsStart, at: e) + i otherwise panic("ir: an edge's arguments past memory"))
+				self.joinFrom(regIndex(f.blockParam(target, i: i)), from: regIndex(arg))
+			end 'args'
+		end 'edges'
+	end 'follow'
+
+	// followLoad joins what the load x reads: what the stores of its slot show, in as many bits as the slot has.
+	function followLoad(mutates self, f IrFunction, x Instr)
+		let slot = loadSlotSlot(x)
+		let place = self.slotPlace(f, slot: slot)
+		let dst = regIndex(x.dst)
+		if table.itemAt(isNumber, at: dst) then self.markNumber(place)
+		if table.itemAt(isNumber, at: place) then self.markNumber(dst)
+		let bits = f.slotBitsAt(slot)
+		if table.itemAt(byAddress, at: slot) 'reached'
+			self.join(dst, shown: Shown.word(untoldReach if bits == wholeSlot else reachRead(bits)))
+			return
+		end 'reached'
+		if bits == wholeSlot 'whole'
+			self.joinFrom(dst, from: place)
+			return
+		end 'whole'
+		let held = table.itemAt(evidence, at: place)
+		if held != FloatEvidence.unmet then self.join(dst, shown: Shown.of(held, reach: reachRead(bits)))
+	end 'followLoad'
+
+	// shownBy is what the instruction x of f shows of the word it gives by itself, and a miss where that hangs on what its operands hold.
+	function shownBy(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, x Instr) returns Shown throws Miss
+		return match x.op 'op'
+			opNone panic("ir: an instruction with no operation")
+			opConst or
+			opLoadSlot or
+			opBin throws Miss.notFound
+			opFBin or
+			opFUnary or
+			opIntToFloat or
+			opF32Widen gives Shown.double()
+			opF32Bin or
+			opF32Unary or
+			opIntToF32 or
+			opF64Narrow gives Shown.single()
+			opLoadParam gives self.shownByParam(f, x: x)
+			opCall gives self.shownByCall(tt, reads: reads, ft: ft, funcReads: funcReads, f: f, x: x)
+			opLoadField or
+			opLoadAt gives shownByAccess(p, tt: tt, f: f, x: x)
+			opElemLoad gives Shown.word(elementReach(elemLoadShift(x), signed: elemLoadSigned(x)))
+			opElemAt gives Shown.word(elementReach(elemAtShift(x), signed: elemAtSigned(x)))
+			opLoadRaw gives Shown.word(widthReach(loadRawWidth(x)))
+			opLoadWord gives Shown.word(untoldReach if loadWordWidth(x) > singleReach else loadWordWidth(x))
+			opWordAt gives Shown.word(widthReach(wordAtWidth(x)))
+			opLoadByte or
+			opLoadByteAt or
+			opByteAt gives Shown.word(bitsOfByte)
+			opCmp or
+			opFCmp or
+			opF32Cmp or
+			opNot or
+			opIsStrNiche or
+			opIsType gives Shown.word(truthReach)
+			opByteSwap gives Shown.word(try byteSwapWidth(x) as Count otherwise panic("ir: a byte swap of a negative width"))
+			opTrailingZeros or
+			opWordTag or
+			opRotateLeft32 or
+			opArm64Crc32 or
+			opCpuid or
+			opXgetbv gives Shown.word(singleReach)
+			opFloatToInt or
+			opF32ToInt or
+			opNeg or
+			opComplement or
+			opRotateLeft or
+			opCarry or
+			opLength or
+			opVecWord or
+			opVecMatchMask or
+			opStr or
+			opDatum or
+			opSlotAddr or
+			opFieldAddr or
+			opGlobalAddr or
+			opCalleeStackDepth or
+			opFramePointer or
+			opCodeAddress or
+			opBodyAddress or
+			opElemAddr or
+			opElemAddrAt or
+			opBuffer or
+			opStrPtr or
+			opStrBytes or
+			opStrWord or
+			opStrMake or
+			opStrNiche or
+			opTagWord or
+			opUntagWord or
+			opAlloc or
+			opClosure or
+			opFuncValue or
+			opBodyValue or
+			opBox or
+			opFrameBox or
+			opFrameCopy or
+			opFrameArea or
+			opFrameClosure or
+			opOwn or
+			opOwnSlot or
+			opOwnAt or
+			opCopy or
+			opAsync or
+			opStart or
+			opWhen or
+			opMemoryGrow or
+			opVecLoad or
+			opVecZero or
+			opVecFromWords or
+			opVecConst or
+			opVecBin or
+			opVecShift or
+			opVecShuffleDwords or
+			opVecAlignBytes or
+			opVecBlendWords or
+			opVecBlendDwords or
+			opVecHalves or
+			opVecPermute128 or
+			opVecAes or
+			opVecAesInvMix or
+			opVecAesArm or
+			opVecAesMix or
+			opVecClmul or
+			opVecSha or
+			opVecSha1Rounds4 gives Shown.word(wordReach)
+			opLazyArg or
+			opLazyRead or
+			opLoadGlobal or
+			opLoadAcquire or
+			opAtomicAdd or
+			opAtomicExchange or
+			opCompareExchange or
+			opCallImport or
+			opSyscall or
+			opThreadContext or
+			opCallCode or
+			opCallHost or
+			opCallRuntime or
+			opCallValue or
+			opCallWitness or
+			opMoveSlot or
+			opMoveAt or
+			opTakeAt or
+			opTakeWord or
+			opTakeElement gives Shown.untold()
+			opStoreSlot or
+			opLazyRelease or
+			opStoreField or
+			opStoreAt or
+			opStoreByteAt or
+			opStoreRaw or
+			opStoreRelease or
+			opExitProcess or
+			opTally or
+			opSpinPause or
+			opGuard or
+			opBounds or
+			opVecStore or
+			opFrameWipe or
+			opEndClosure or
+			opDrop or
+			opDropSlot or
+			opDropAt or
+			opGiveWord or
+			opGiveElement panic("ir: {x.op.name} gives no value")
+		end 'op'
+	end 'shownBy'
+
+	// shownByParam is what the declaration of f says of the parameter that x reads, whose word a caller that passes a float gives.
+	function shownByParam(f IrFunction, x Instr) returns Shown
+		let place = loadParamParam(x)
+		if not table.hasArg(f.floatParams, place: place, wide: f.wideArgs) then return Shown.untold()
+		let precision = try passed.at(place) otherwise return Shown.untold()
+		return Shown.ofPrecision(precision)
+	end 'shownByParam'
+
+	function shownByCall(tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, x Instr) returns Shown
+		if not callReturnsFloat(x) then return Shown.untold()
+		let precision = try givenPrecision(tt, reads: reads, ft: ft, funcReads: funcReads, fid: callCallee(f, x: x)) otherwise return Shown.untold()
+		return Shown.ofPrecision(precision)
+	end 'shownByCall'
+
+	// knownNumber is the constant that the register r of f holds.
+	function knownNumber(f IrFunction, r Reg) returns Word throws Miss
+		let at = table.itemAt(constants, at: regIndex(r))
+		if at == notConstant or f.constantAt(at).op != Opcode.opConst then throw Miss.notFound
+		return constValue(f.constantAt(at))
+	end 'knownNumber'
+
+	// shownByBin is what the operation x on two words shows of its result. Flipping the sign of a float or clearing it, by the mask of its
+	// precision, gives a float of that precision, and any other operation a word.
+	function shownByBin(f IrFunction, x Instr) returns Shown
+		let left = self.reachOf(binLeft(x))
+		let right = self.reachOf(binRight(x))
+		let larger = left if left > right else right
+		let far = match binOp(x) 'op'
+			binAnd gives self.masked(left, b: right)
+			binOr or
+			binXor gives larger
+			binShr gives left if left >= wordReach and not binUnsigned(x) else self.shiftedDown(left, by: try self.knownNumber(f, r: binRight(x)) otherwise 0)
+			binShl gives self.shiftedUp(left, by: try self.knownNumber(f, r: binRight(x)) otherwise wordBits)
+			binDiv or
+			binMod gives left
+			binAdd or
+			binSub or
+			binMul or
+			binMulHi gives wordReach
+		end 'op'
+		let precision = try self.signedPrecision(f, x: x) otherwise return Shown.word(far)
+		return Shown.ofPrecision(precision)
+	end 'shownByBin'
+
+	// masked is the reach of the bits that two words share.
+	function masked(a Count, b Count) returns Count
+		let smaller = a if a < b else b
+		return smaller if smaller <= singleReach or (a != untoldReach and b != untoldReach) else untoldReach
+	end 'masked'
+
+	function shiftedDown(from Count, by Word) returns Count
+		let bits = wordReach if from == untoldReach else from
+		let count = try by as Count otherwise return from
+		let left = try bits - count otherwise return 0
+		return untoldReach if from == untoldReach and passesSingle(left) else left
+	end 'shiftedDown'
+
+	function shiftedUp(from Count, by Word) returns Count
+		let bits = try from + by as Count otherwise return wordReach
+		if from == untoldReach then return from
+		return bits if bits < wordReach else wordReach
+	end 'shiftedUp'
+
+	// signedPrecision is the precision of the float whose sign x flips or clears, and a miss where x does neither.
+	function signedPrecision(f IrFunction, x Instr) returns ast.FloatPrecision throws Miss
+		let op = binOp(x)
+		if op != BinOp.binXor and op != BinOp.binAnd then throw Miss.notFound
+		let (float, mask) = try self.maskedFloat(f, x: x)
+		for precision in [ast.FloatPrecision.double, ast.FloatPrecision.single] 'precisions'
+			if self.evidenceOf(float) != Shown.ofPrecision(precision).evidence then continue 'precisions'
+			let wanted = ast.floatSignMask(precision) if op == BinOp.binXor else ast.floatMagnitudeMaskOf(precision)
+			if bitsOfWord(mask) == wanted then return precision
+		end 'precisions'
+		throw Miss.notFound
+	end 'signedPrecision'
+
+	// maskedFloat is the register that x puts a constant to, and the constant.
+	function maskedFloat(f IrFunction, x Instr) returns (Reg, Word) throws Miss
+		if let mask = try self.knownNumber(f, r: binRight(x)) 'right'
+			return (binLeft(x), mask)
+		end 'right'
+		return (binRight(x), try self.knownNumber(f, r: binLeft(x)))
+	end 'maskedFloat'
+
+	// findNumbers marks the words that x checks or compares as integers.
+	function findNumbers(mutates self, x Instr)
+		if x.op == Opcode.opGuard then self.markNumber(regIndex(guardSrc(x)))
+		if x.op != Opcode.opCmp then return
+		self.markNumber(regIndex(cmpLeft(x)))
+		self.markNumber(regIndex(cmpRight(x)))
+	end 'findNumbers'
+
+	// hold holds the operands of the instruction x of f, whose definitions find has followed, to the rules.
+	function hold(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, x Instr) throws PlaceFault
+		if let precision = try operandPrecision(x.op) 'floats'
+			scratch.clear()
+			instrReads(f, x: x, out: scratch)
+			for i in 0 upto scratch.count() 'operands'
+				try self.holdFloat(f, r: scratch.get(i), precision: precision)
+			end 'operands'
+			return
+		end 'floats'
+		if x.op == Opcode.opStoreSlot 'slot'
+			let bits = f.slotBitsAt(storeSlotSlot(x))
+			if bits != wholeSlot then try self.holdNarrowStore(storeSlotSrc(x), bits: bits)
+			return
+		end 'slot'
+		if x.op == Opcode.opStoreByteAt then try self.holdNarrowStore(storeByteAtSrc(x), bits: movedAs(1, signed: false))
+		if x.op == Opcode.opStoreField or x.op == Opcode.opStoreAt then try self.holdPlaceStore(p, tt: tt, f: f, x: x)
+		if x.op == Opcode.opLoadField or x.op == Opcode.opLoadAt 'load'
+			let precision = try placePrecision(p, tt: tt, f: f, x: x) otherwise return
+			try holdFloatAccess(precision, access: accessIn(x.placed()))
+		end 'load'
+		if x.op == Opcode.opCall then try self.holdPassed(tt, reads: reads, ft: ft, funcReads: funcReads, f: f, x: x)
+		try self.holdInteger(x)
+		try self.holdMask(f, x: x)
+	end 'hold'
+
+	// holdFloat holds the register r of f to being a float of the precision as far as its definitions show.
+	function holdFloat(f IrFunction, r Reg, precision ast.FloatPrecision) throws PlaceFault
+		let held = self.evidenceOf(r)
+		let isOther = held == FloatEvidence.mixed or (held == FloatEvidence.double and precision == ast.FloatPrecision.single) or (held == FloatEvidence.single and precision == ast.FloatPrecision.double)
+		if isOther then throw PlaceFault.broken("takes %{r}, which is {evidenceWords(held)}, for a {precisionWords(precision)}")
+		if precision == ast.FloatPrecision.single and held != FloatEvidence.unmet and passesSingle(self.reachOf(r)) then throw PlaceFault.broken("takes %{r} for a float32, whose word has 0 above its 32 bits, and {self.passingWords(f, r: r)}")
+	end 'holdFloat'
+
+	// passingWords says why the word of r may have bits above the 32 of a float32.
+	function passingWords(f IrFunction, r Reg) returns String
+		if let value = try self.knownNumber(f, r: r) 'constant'
+			return "it is the constant {value}"
+		end 'constant'
+		return "{self.reachOf(r)} of its bits may be set"
+	end 'passingWords'
+
+	// holdNarrowStore holds the store of r in fewer bytes than a word: a float32 takes 4, read with no sign, and a double takes the word,
+	// unless the program has its bits as a number that it has checked.
+	function holdNarrowStore(r Reg, bits AccessCode) throws PlaceFault
+		let held = self.evidenceOf(r)
+		if held == FloatEvidence.single then try holdFloatAccess(ast.FloatPrecision.single, access: bits)
+		if held == FloatEvidence.double and not table.itemAt(isNumber, at: regIndex(r)) then try holdFloatAccess(ast.FloatPrecision.double, access: bits)
+	end 'holdNarrowStore'
+
+	// holdPlaceStore holds the store x to the type of its place, and one of a place of no float to what it writes.
+	function holdPlaceStore(p ast.Project, tt ast.TypeSlot, f IrFunction, x Instr) throws PlaceFault
+		let r = movedRegister(x)
+		if f.kindAt(r) != IrKind.kindScalar then return
+		let precision = try placePrecision(p, tt: tt, f: f, x: x) otherwise 'number'
+			if isNarrow(x.placed()) then try self.holdNarrowStore(r, bits: bitsMoved(x.placed()))
+			return
+		end 'number'
+		try holdFloatAccess(precision, access: accessIn(x.placed()))
+		try self.holdFloat(f, r: r, precision: precision)
+	end 'holdPlaceStore'
+
+	// holdPassed holds the floats that the call x passes to the precisions its callee declares.
+	function holdPassed(mutates self, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, x Instr) throws PlaceFault
+		passed.find(tt, reads: reads, ft: ft, funcReads: funcReads, fid: callCallee(f, x: x))
+		for i in 0 upto passed.args.count() 'floats'
+			let place = table.itemAt(passed.args, at: i)
+			let r = f.argAt(try callArgsStart(x) + place otherwise panic("ir: an argument past the pool"))
+			try self.holdFloat(f, r: r, precision: table.itemAt(passed.precisions, at: i))
+		end 'floats'
+	end 'holdPassed'
+
+	// holdInteger refuses an operation that takes the word of a float32 for an integer whose sign or size it reads: a double's sign is
+	// the word's, and a float32's is not.
+	function holdInteger(x Instr) throws PlaceFault
+		if not readsSize(x) then return
+		if x.op == Opcode.opBin 'bin'
+			try self.holdNoSingle(binLeft(x))
+			try self.holdNoSingle(binRight(x))
+			return
+		end 'bin'
+		if x.op == Opcode.opCmp 'cmp'
+			try self.holdNoSingle(cmpLeft(x))
+			try self.holdNoSingle(cmpRight(x))
+			return
+		end 'cmp'
+		try self.holdNoSingle(x.a)
+	end 'holdInteger'
+
+	function holdNoSingle(r Reg) throws PlaceFault
+		if self.evidenceOf(r) == FloatEvidence.single then throw PlaceFault.broken("takes %{r}, which is a float32, for an integer")
+	end 'holdNoSingle'
+
+	// holdMask refuses the mask of a double's sign put to a float32.
+	function holdMask(f IrFunction, x Instr) throws PlaceFault
+		if x.op != Opcode.opBin or (binOp(x) != BinOp.binXor and binOp(x) != BinOp.binAnd) then return
+		let (float, mask) = try self.maskedFloat(f, x: x) otherwise return
+		if self.evidenceOf(float) != FloatEvidence.single then return
+		let ofDouble = ast.floatSignMask(ast.FloatPrecision.double) if binOp(x) == BinOp.binXor else ast.floatMagnitudeMaskOf(ast.FloatPrecision.double)
+		if bitsOfWord(mask) == ofDouble then throw PlaceFault.broken("puts the mask of a double's sign to %{float}, which is a float32")
+	end 'holdMask'
+end 'FloatChecker'
+
+// readsSize is whether x takes its operands for integers whose sign or size matters: arithmetic and an order, and no move, mask or
+// comparison of bits.
+function readsSize(x Instr) returns bool
+	if x.op == Opcode.opCmp then return cmpOp(x) != CmpOp.cmpEq and cmpOp(x) != CmpOp.cmpNe
+	if x.op == Opcode.opNeg or x.op == Opcode.opComplement or x.op == Opcode.opIntToFloat or x.op == Opcode.opIntToF32 then return true
+	if x.op != Opcode.opBin then return false
+	return match binOp(x) 'op'
+		binAdd or
+		binSub or
+		binMul or
+		binMulHi or
+		binDiv or
+		binMod gives true
+		binAnd or
+		binOr or
+		binXor or
+		binShl or
+		binShr gives false
+	end 'op'
+end 'readsSize'
+
+// operandPrecision is the precision of the floats that an operation reads.
+function operandPrecision(op Opcode) returns ast.FloatPrecision throws Miss
+	if readsDoubles(op) then return ast.FloatPrecision.double
+	if readsSingles(op) then return ast.FloatPrecision.single
+	throw Miss.notFound
+end 'operandPrecision'
+
+function readsDoubles(op Opcode) returns bool
+	return op == Opcode.opFBin or op == Opcode.opFCmp or op == Opcode.opFUnary or op == Opcode.opFloatToInt or op == Opcode.opF64Narrow
+end 'readsDoubles'
+
+function readsSingles(op Opcode) returns bool
+	return op == Opcode.opF32Bin or op == Opcode.opF32Cmp or op == Opcode.opF32Unary or op == Opcode.opF32ToInt or op == Opcode.opF32Widen
+end 'readsSingles'
+
+// shownByAccess is what the load x of f shows by the type of its place, or by how many bits it reads.
+function shownByAccess(p ast.Project, tt ast.TypeSlot, f IrFunction, x Instr) returns Shown
+	if let precision = try placePrecision(p, tt: tt, f: f, x: x) 'typed'
+		return Shown.ofPrecision(precision)
+	end 'typed'
+	return Shown.word(reachRead(accessIn(x.placed())))
+end 'shownByAccess'
+
+// reachRead is the reach of what a read by the access gives, untold for a whole word.
+function reachRead(access AccessCode) returns Count
+	if accessSigned(access) and movesUnderWord(access) then return wordReach
+	return bitsOfAccess(access) if movesUnderWord(access) else untoldReach
+end 'reachRead'
+
+function elementReach(shift Count, signed bool) returns Count
+	return untoldReach if shift >= wordElementShift else reachRead(elementMoved(shift, signed: signed))
+end 'elementReach'
+
+function widthReach(width RawWidth) returns Count
+	return untoldReach if width == RawWidth.width64 else try rawWidthBytes(width) * bitsOfByte otherwise panic("ir: a read past memory")
+end 'widthReach'
+
+// movesFloats is whether f has an operation of floats or a place, a parameter or a result of one, without which nothing in it is shown to
+// be a float.
+function movesFloats(p ast.Project, tt ast.TypeSlot, f IrFunction) returns bool
+	if f.floatParams != table.noArgs or f.floatResult then return true
+	for x in f.instrs 'instrs'
+		if x.op == Opcode.opIntToFloat or x.op == Opcode.opIntToF32 or readsDoubles(x.op) or readsSingles(x.op) then return true
+	end 'instrs'
+	for place in f.places 'places'
+		if isFloatPlace(p, tt: tt, place: place) then return true
+	end 'places'
+	return false
+end 'movesFloats'
+
+function isFloatPlace(p ast.Project, tt ast.TypeSlot, place StoragePlace) returns bool
+	_ = try heldPrecision(p, tt: tt, place: place) otherwise return false
+	return true
+end 'isFloatPlace'
+
+// floatFaults adds to problems what f, the function name, breaks of the rules. isStrict is whether f is as lowered.
+function floatFaults(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, name String, f IrFunction, isStrict bool, mutates problems ast.StringList)
+	if not movesFloats(p, tt: tt, f: f) then return
+	var checker = FloatChecker.of(f, isStrict: isStrict)
+	checker.find(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f)
+	for b in 0 upto f.blocks.count() 'blocks'
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+			let x = f.instrAt(k)
+			try checker.hold(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, x: x) otherwise (fault) 'broken'
+				problems.push("{name}: {opcodeName(x.op)}, instruction {k} of b{b}, {fault.words()}")
+			end 'broken'
+		end 'instrs'
+		if not f.floatResult or f.blockAt(b).term.kind != TermKind.termRet then continue 'blocks'
+		let own = try f.ownDecl() otherwise continue 'blocks'
+		let precision = try givenPrecision(tt, reads: reads, ft: ft, funcReads: funcReads, fid: own) otherwise continue 'blocks'
+		try checker.holdFloat(f, r: retValue(f.blockAt(b).term), precision: precision) otherwise (fault) 'returned'
+			problems.push("{name}: the return of b{b} {fault.words()}")
+		end 'returned'
+	end 'blocks'
+end 'floatFaults'

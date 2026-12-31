@@ -1,0 +1,112 @@
+// The wasm32 code of the operations of a float32, over the shapes of singlesarm64.maxtest: the f32 instruction of each, a
+// register holding a float32 as its 32 bits with 0 above them.
+
+function handSingleWasmCode(shape HandSingleShape) returns String
+	return match shape 'shape'
+		// the two params to locals; each operand local.get, i32.wrap_i64, f32.reinterpret_i32; f32.add; i32.reinterpret_f32, i64.extend_i32_u
+		add gives "20002102200121032002a7be2003a7be92bcad2104200442000f"
+		// f32.sub
+		sub gives "20002102200121032002a7be2003a7be93bcad2104200442000f"
+		// f32.mul
+		mul gives "20002102200121032002a7be2003a7be94bcad2104200442000f"
+		// f32.div
+		div gives "20002102200121032002a7be2003a7be95bcad2104200442000f"
+		// f32.eq, i64.extend_i32_u
+		eq gives "20002102200121032002a7be2003a7be5bad2104200442000f"
+		// f32.ne
+		ne gives "20002102200121032002a7be2003a7be5cad2104200442000f"
+		// f32.lt
+		lt gives "20002102200121032002a7be2003a7be5dad2104200442000f"
+		// f32.le
+		le gives "20002102200121032002a7be2003a7be5fad2104200442000f"
+		// f32.gt
+		gt gives "20002102200121032002a7be2003a7be5ead2104200442000f"
+		// f32.ge
+		ge gives "20002102200121032002a7be2003a7be60ad2104200442000f"
+		// one operand; f32.sqrt
+		sqrt gives "200021012001a7be91bcad2102200242000f"
+		// f32.nearest
+		round gives "200021012001a7be90bcad2102200242000f"
+		// f32.floor
+		floor gives "200021012001a7be8ebcad2102200242000f"
+		// f32.ceil
+		ceil gives "200021012001a7be8dbcad2102200242000f"
+		// f32.convert_i64_s of the word, with no f64 between
+		fromSigned gives "200021012001b4bcad2102200242000f"
+		// f32.convert_i64_u
+		fromUnsigned gives "200021012001b5bcad2102200242000f"
+		// i64.trunc_sat_f32_s, which does not trap
+		toWord gives "200021012001a7befc042102200242000f"
+		// two blocks, so a loop over a br_table; f32.ge -2^63 and f32.lt 2^63 in f32.const's bytes, the fail block where either
+		// does not hold, and past the test i64.trunc_f32_s
+		toWordChecked gives "03400240024020080e020001010b200021012001a7be43000000df602001a7be430000005f5d71450440410121080c020b2001a7beae2102200242000f0b42072103200342000f0b00"
+		// f64.promote_f32, i64.reinterpret_f64
+		widen gives "200021012001a7bebbbd2102200242000f"
+		// f64.reinterpret_i64, f32.demote_f64
+		narrow gives "200021012001bfb6bcad2102200242000f"
+		// f32.mul, the product back to its local, then f32.add
+		mulThenAdd gives "2000210320012104200221052003a7be2004a7be94bcad21072007a7be2005a7be92bcad2106200642000f"
+	end 'shape'
+end 'handSingleWasmCode'
+
+test 'wasm selects the f32 instruction of each operation of a float32'
+	var p = wasmProject()
+	for shape in HandSingleShape.allCases 'shapes'
+		let id = addFunction(p, name: shape.name, errTy: ast.noType)
+		expectHandSingleCode(p, f: handSingleFunction(id, shape: shape), expected: handSingleWasmCode(shape), label: shape.name)
+	end 'shapes'
+end 'wasm selects the f32 instruction of each operation of a float32'
+
+// The bytes are those llvm-mc 18 writes for wasm32.
+test 'wasm the saturating truncation of a float32 is its prefix and its sub-opcode'
+	var body = WasmBody.make()
+	body.i64TruncSatF32S()
+	expectWasmHex(body.bytes(), expected: "fc04", label: "i64.trunc_sat_f32_s")
+end 'wasm the saturating truncation of a float32 is its prefix and its sub-opcode'
+
+// A NaN, both infinities, and 1e30 and its negation, as float32s.
+function handSinglesPastAnyWord() returns ir.WordList
+	return [0x7FC00000, 0x7F800000, 0xFF800000, 0x7149F2CA, 0xF149F2CA] as ir.WordList
+end 'handSinglesPastAnyWord'
+
+// -2.5 as a float32.
+let handSingleMinusTwoAndAHalf = 0xC0200000 as ir.Word
+
+// handSingleUnguarded converts each of handSinglesPastAnyWord with no check, then -2.5, and ends in unreachable where that gives
+// -2, so the words of the trap say that every conversion before it ran and none trapped.
+function handSingleUnguarded(decl ast.FuncID) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "main", paramCount: 0)
+	for bits in handSinglesPastAnyWord() 'values'
+		let single = b.constant(bits)
+		let dropped = b.reg()
+		b.emit(ir.newF32ToInt(dropped, src: single, fail: ir.noBlock))
+	end 'values'
+	let within = b.constant(handSingleMinusTwoAndAHalf)
+	let truncated = b.reg()
+	b.emit(ir.newF32ToInt(truncated, src: within, fail: ir.noBlock))
+	let wanted = b.constant(-2)
+	let same = b.cmp(ir.CmpOp.cmpEq, left: truncated, right: wanted, unsigned: false)
+	b.finish(ir.newBranch(same, ifTrue: 1 as ir.BlockID, ifFalse: 2 as ir.BlockID))
+	b.finish(ir.newTrap())
+	let other = b.constant(0)
+	b.finish(ir.newRet(other))
+	return b.f
+end 'handSingleUnguarded'
+
+// Run under the vendored wasmtime where the checkout has it, and passed over elsewhere.
+test 'wasm a conversion of a float32 to an integer with no check does not trap on a NaN, an infinity or a value past the word'
+	let wasmtime = try project.vendoredTool("wasmtime") otherwise return
+	var p = wasmProject()
+	let main = addFunction(p, name: "main", errTy: ast.noType)
+	let linked = linkIr(p, fns: ir.oneFunction(handSingleUnguarded(main)), entry: main, count: false)
+	let module = imageTempPath("unguardedSingle")
+	writeTestImage(linked.image, path: module, attachable: false)
+	let runner = try FilePath.from(wasmtime) otherwise panic("{wasmtime} is not a path")
+	// The component imports the exit that takes a code, which wasmtime gives only where it is told to.
+	let flags = ["run", "-S", "cli-exit-with-code=y", module.path.clone()] as StringArray
+	let out = try MxSubprocess.run(Executable.path(runner), arguments: flags, deadline: imageRunDeadlineMs) otherwise (failure) 'unrun'
+		panic("cannot run {wasmtime}: {failure.displayReason()}")
+	end 'unrun'
+	project.removeTestTree(module)
+	if not out.stderr.contains("`unreachable`") then panic("the program {target.endWords(out.status)}: {out.stderr}")
+end 'wasm a conversion of a float32 to an integer with no check does not trap on a NaN, an infinity or a value past the word'

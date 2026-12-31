@@ -31,6 +31,9 @@ let floatTextMagnitudeMask = 9223372036854775807 as Count
 
 let floatTextExponentField = 2047 as Count
 
+// The bits of the infinity that a text past f64.max reads as, before the sign.
+let floatTextInfinityBits = 9218868437227405312 as Count
+
 // The scales of the digits that textFromBits writes with a point and no exponent, as maxon's notation of a diagnostic
 // does: 0.<digits> * 10^scale for a scale from floatTextFixedMinScale to floatTextFixedMaxScale, and d.ddE+xx outside.
 let floatTextFixedMaxScale = 17 as FloatTextExponent
@@ -226,18 +229,18 @@ function floatTextRead(text String, at Count) returns FloatTextRead throws Parse
 	// magnitude is the decimal exponent of the number written as 0.d1d2..., d1 not 0.
 	let magnitude = try exp10 - (fractionDigits as FullRangeInt) + (significant as FullRangeInt) otherwise panic("FloatText: a magnitude is past the word")
 	if magnitude > floatTextOverflowMagnitude 'over'
-		return FloatTextRead.create(floatExactInfinityBits or sign, pastRange: true, endAt: cursor)
+		return FloatTextRead.create(floatTextInfinityBits or sign, pastRange: true, endAt: cursor)
 	end 'over'
 	if magnitude < floatTextUnderflowMagnitude then return FloatTextRead.create(sign, pastRange: false, endAt: cursor)
 	let kept = significant if significant < floatTextFastDigits else floatTextFastDigits
 	let scale = magnitude - (kept as FullRangeInt)
 	if not droppedNonZero 'exact19'
 		let bits = try __Builtins.scaleFloatDecimal(d19, scale) as Count otherwise panic("FloatText: magnitude bits are negative")
-		return FloatTextRead.create(bits or sign, pastRange: bits == floatExactInfinityBits, endAt: cursor)
+		return FloatTextRead.create(bits or sign, pastRange: bits == floatTextInfinityBits, endAt: cursor)
 	end 'exact19'
 	let lo = try __Builtins.scaleFloatDecimal(d19, scale) as Count otherwise panic("FloatText: magnitude bits are negative")
 	let hi = try __Builtins.scaleFloatDecimal(try d19 + 1 otherwise panic("FloatText: 19 digits plus one fit in a Count"), scale) as Count otherwise panic("FloatText: magnitude bits are negative")
-	if lo == hi then return FloatTextRead.create(lo or sign, pastRange: lo == floatExactInfinityBits, endAt: cursor)
-	let bits = floatExactBits(text, start: mantissaStart, stop: mantissaEnd, magnitude: magnitude)
-	return FloatTextRead.create(bits or sign, pastRange: bits == floatExactInfinityBits, endAt: cursor)
+	if lo == hi then return FloatTextRead.create(lo or sign, pastRange: lo == floatTextInfinityBits, endAt: cursor)
+	let (bits, _) = floatExactBits(text, start: mantissaStart, stop: mantissaEnd, magnitude: magnitude, precision: FloatPrecision.double)
+	return FloatTextRead.create(bits or sign, pastRange: bits == floatTextInfinityBits, endAt: cursor)
 end 'floatTextRead'

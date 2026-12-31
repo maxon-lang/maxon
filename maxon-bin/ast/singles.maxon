@@ -1,0 +1,127 @@
+// The IEEE-754 binary32 arithmetic of the compiler, of a float32 as its 32 bits. An operation computes the doubles that its
+// operands are, which every single is one of, and rounds the double to a single.
+//
+// That gives the single nearest the exact result, as one rounding does, since the first rounding never moves a result onto a
+// point halfway between two singles that it is not at. A sum of singles that a double cannot hold is a large one and one below
+// 2^-28 of it, too small to reach the point halfway to the next single; a product of two 24-bit significands is a double. A
+// quotient or a root that is not such a point is a 2^-51 part of it away or more, since the point has at most 25 bits, and a double
+// is nearer than a 2^-53 part. The points below the normal singles have fewer bits still. An integer of 64 bits has no such
+// distance, so it is rounded to a single at once (singleFromInt), and a decimal by what its rounding to a double dropped
+// (roundedSingle).
+
+// SingleBits are a single's 32 bits.
+export typealias SingleBits = int(0 to 4294967295)
+
+let singleQuietBit = 0x400000 as Count
+
+let floatFractionMask = 0xFFFFFFFFFFFFF as Count
+
+// The bits of a double's fraction that a single has no place for.
+let singleDroppedBits = 29 as Count
+
+// The bits of a double's significand, with which it is below half of a unit one bit more above its own.
+let doubleSignificandBits = 53 as FullRangeInt
+
+// signedSingle is the single of the sign and the bits of its magnitude.
+function signedSingle(neg bool, magnitude Count) returns SingleBits
+	let bits = magnitude or floatSignMask(FloatPrecision.single) if neg else magnitude
+	return try bits as SingleBits otherwise panic("floats: a single is past its 32 bits")
+end 'signedSingle'
+
+// roundedSingle is the single nearest a number, ties to even, from the bits of the double nearest it, ties to even too, and
+// where the number lies from that double by their magnitudes. Every single and every point halfway between two is a double, the
+// one past the largest single among them, so a number is on the side of such a point that its double is on, or its double is that point
+// and the remainder says the side. A NaN keeps its sign and the first bits of its fraction, quieted, as cvtsd2ss has it.
+export function roundedSingle(bits Count, remainder FloatRemainder) returns SingleBits
+	let neg = floatIsNegative(bits)
+	let infinity = floatInfinityOf(FloatPrecision.single)
+	if floatIsInfinite(bits) then return signedSingle(neg, magnitude: infinity)
+	if floatIsNaN(bits) then return signedSingle(neg, magnitude: infinity or singleQuietBit or ((bits and floatFractionMask) shr singleDroppedBits))
+	let significand = floatSignificand(bits, precision: FloatPrecision.double) as Count
+	let exponent = floatExponent(bits, precision: FloatPrecision.double) as FullRangeInt
+	// The unit of the single's significand is never below the least single.
+	let least = floatLeastExponent(FloatPrecision.single) as FullRangeInt
+	var unit = exponent + (singleDroppedBits as FullRangeInt)
+	if unit < least then unit = least
+	let dropped = unit - exponent
+	if dropped > doubleSignificandBits then return signedSingle(neg, magnitude: 0)
+	let kept = significand shr (dropped as Count)
+	let half = (1 as Count) shl ((dropped - 1) as Count)
+	let rest = significand and (half * 2 - 1)
+	let atHalf = match remainder 'remainder'
+		below gives false
+		exact gives kept mod 2 == 1
+		above gives true
+	end 'remainder'
+	let magnitude = kept + 1 if rest > half or (rest == half and atHalf) else kept
+	// The leading bit of a normal significand adds 1 to the field below it, and one that is carried past it another.
+	let single = (((unit - least) as Count) shl (floatFractionBits(FloatPrecision.single) as Count)) + magnitude
+	return signedSingle(neg, magnitude: single if single < infinity else infinity)
+end 'roundedSingle'
+
+// singleWiden is the bits of the double that a single is. A NaN is quieted, as cvtss2sd has it.
+export function singleWiden(bits SingleBits) returns Count
+	let magnitude = (bits as Count) and floatMagnitudeMaskOf(FloatPrecision.single)
+	let neg = (bits as Count) >= floatSignMask(FloatPrecision.single)
+	let unbounded = floatInfinityOf(FloatPrecision.single)
+	if magnitude == 0 then return signedZero(neg)
+	if magnitude == unbounded then return infinity(neg)
+	if magnitude > unbounded then return infinity(neg) or (((magnitude - unbounded) or singleQuietBit) shl singleDroppedBits)
+	let significand = bigOf(floatSignificand(magnitude, precision: FloatPrecision.single) as Count)
+	return roundRatio(neg, num: significand, den: bigOf(1), exp2: floatExponent(magnitude, precision: FloatPrecision.single) as FullRangeInt)
+end 'singleWiden'
+
+// singleNarrow is the single nearest a double, ties to even: past the largest, by half of its last place or more, an infinity.
+export function singleNarrow(bits Count) returns SingleBits
+	return roundedSingle(bits, remainder: FloatRemainder.exact)
+end 'singleNarrow'
+
+// floatSingleNearest is the double that is the single nearest a double: what a value of those bits goes to C's float as, as
+// foreignNarrowed (runtime/foreignfloats) rounds it.
+export function floatSingleNearest(bits Count) returns Count
+	return singleWiden(singleNarrow(bits))
+end 'floatSingleNearest'
+
+// singleFromInt is the single nearest an integer, rounded once.
+export function singleFromInt(v I128) returns SingleBits
+	if v.isZero() then return 0
+	let (magnitude, _) = floatExactRound(bigOf(v.magnitude()), den: bigOf(1), exp2: 0, precision: FloatPrecision.single)
+	return signedSingle(v.isNeg(), magnitude: magnitude)
+end 'singleFromInt'
+
+export function singleAdd(a SingleBits, b SingleBits) returns SingleBits
+	return singleNarrow(floatAdd(singleWiden(a), b: singleWiden(b)))
+end 'singleAdd'
+
+export function singleSub(a SingleBits, b SingleBits) returns SingleBits
+	return singleNarrow(floatSub(singleWiden(a), b: singleWiden(b)))
+end 'singleSub'
+
+export function singleMul(a SingleBits, b SingleBits) returns SingleBits
+	return singleNarrow(floatMul(singleWiden(a), b: singleWiden(b)))
+end 'singleMul'
+
+export function singleDiv(a SingleBits, b SingleBits) returns SingleBits
+	return singleNarrow(floatDiv(singleWiden(a), b: singleWiden(b)))
+end 'singleDiv'
+
+export function singleSqrt(a SingleBits) returns SingleBits
+	return singleNarrow(floatSqrt(singleWiden(a)))
+end 'singleSqrt'
+
+export function singleRound(a SingleBits, mode FloatRounding) returns SingleBits
+	return singleNarrow(floatRound(singleWiden(a), mode: mode))
+end 'singleRound'
+
+export function singleCompare(a SingleBits, b SingleBits) returns FloatOrder
+	return floatCompare(singleWiden(a), b: singleWiden(b))
+end 'singleCompare'
+
+export function singleTruncFits(a SingleBits) returns bool
+	return floatTruncFits(singleWiden(a))
+end 'singleTruncFits'
+
+// The caller proves singleTruncFits before converting.
+export function singleTrunc(a SingleBits) returns FullRangeInt
+	return floatTrunc(singleWiden(a))
+end 'singleTrunc'

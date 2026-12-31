@@ -362,43 +362,76 @@ function shiftForm(left bool, unsigned bool, bmi2 bool) returns X64Form
 	return X64Form.sarxRegRegReg if bmi2 else X64Form.sarRegCl
 end 'shiftForm'
 
-// Only the exact double -2^63 shares cvttsd2si's indefinite result with an invalid input.
 function emitCheckedTrunc(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	let x = vregOf(ir.floatToIntSrc(ins))
+	truncateChecked(sel, ins: ins, x: vregOf(ir.floatToIntSrc(ins)), forms: (X64Form.cvttsd2siRegReg, X64Form.movqRegXmm), lowest: ast.floatNegate(ast.floatTwoTo63Bits))
+end 'emitCheckedTrunc'
+
+function emitCheckedTruncOfSingle(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	truncateChecked(sel, ins: ins, x: vregOf(ir.f32ToIntSrc(ins)), forms: (X64Form.cvttss2siRegReg, X64Form.movdRegXmm), lowest: ast.singleNarrow(ast.floatNegate(ast.floatTwoTo63Bits)) as Count)
+end 'emitCheckedTruncOfSingle'
+
+// truncateChecked converts x to the integer toward zero, and goes to the failure block of ins where the word does not hold it. Only the
+// float -2^63 shares the indefinite result with an invalid input, a NaN among them: no float of either precision is between it and
+// -2^63 - 1. forms are the conversion and the move of the float's bits, which are lowest for -2^63.
+function truncateChecked(mutates sel Selector, ins ir.Instr, x MReg, forms (X64Form, X64Form), lowest Count)
+	let (convert, moveBits) = forms
 	let result = sel.resultOf(ins.dst)
 	let done = sel.mir.addBlock()
-	sel.target(X64Form.cvttsd2siRegReg, a: result, b: x, c: noMReg, aux: 0, imm: 0)
+	sel.target(convert, a: result, b: x, c: noMReg, aux: 0, imm: 0)
 	let least = sel.constant(ir.wordOfBits(ast.floatSignBit) as FullRangeInt)
 	sel.target(X64Form.cmpRegReg, a: result, b: least, c: noMReg, aux: 0, imm: 0)
 	sel.branchTo(MCond.notEqual, block: done)
-	let bits = sel.define(X64Form.movqRegXmm, b: x, c: noMReg, aux: 0, imm: 0)
-	let exact = sel.constant(ir.wordOfBits(ast.floatNegate(ast.floatTwoTo63Bits)) as FullRangeInt)
+	let bits = sel.define(moveBits, b: x, c: noMReg, aux: 0, imm: 0)
+	let exact = sel.constant(ir.wordOfBits(lowest) as FullRangeInt)
 	sel.target(X64Form.cmpRegReg, a: bits, b: exact, c: noMReg, aux: 0, imm: 0)
 	sel.failTo(MCond.notEqual, block: try ir.instrFail(ins) otherwise panic("backend: a checked operation has no failure block"))
 	sel.jumpBare(done)
 	sel.mir.writeBlock(done)
-end 'emitCheckedTrunc'
+end 'truncateChecked'
 
-// emitUnsignedToFloat converts an unsigned word with cvtsi2sd, which reads a signed one: a word past i64.max is halved
-// first, keeping its low bit so that it rounds as the whole would, and the double doubled.
 function emitUnsignedToFloat(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	let x = vregOf(ir.intToFloatSrc(ins))
+	convertUnsigned(sel, dst: ins.dst, x: vregOf(ir.intToFloatSrc(ins)), precision: ast.FloatPrecision.double)
+end 'emitUnsignedToFloat'
+
+function emitUnsignedToSingle(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	convertUnsigned(sel, dst: ins.dst, x: vregOf(ir.intToF32Src(ins)), precision: ast.FloatPrecision.single)
+end 'emitUnsignedToSingle'
+
+// convertUnsigned converts an unsigned word with cvtsi2sd or cvtsi2ss, which read a signed one: a word past i64.max is halved
+// first, and the float doubled, which rounds nothing. The bit that the half drops is kept in its low bit. The half is 2^62 or more,
+// so every float and every point halfway between two there is even, and the odd half that has the bit is between the same two of them
+// as the exact half is: it rounds as that does.
+function convertUnsigned(mutates sel Selector, dst ir.Reg, x MReg, precision ast.FloatPrecision)
 	let large = sel.mir.addBlock()
 	let done = sel.mir.addBlock()
 	sel.target(X64Form.testRegReg, a: x, b: x, c: noMReg, aux: 0, imm: 0)
 	sel.branchTo(MCond.sign, block: large)
-	let converted = sel.defineXmm(X64Form.cvtsi2sdRegReg, b: x, c: noMReg)
+	let converted = signedToFloat(sel, x: x, precision: precision)
 	sel.jumpWith(done, value: converted)
 	sel.mir.writeBlock(large)
 	let low = sel.define(chooseAndRegImm(1), b: x, c: noMReg, aux: 0, imm: 1)
 	sel.constantInto(x64PhysReg(rcx), value: 1)
 	let half = sel.define(X64Form.shrRegCl, b: x, c: noMReg, aux: 0, imm: 0)
 	let rounded = sel.define(X64Form.orRegReg, b: half, c: low, aux: 0, imm: 0)
-	let halved = sel.defineXmm(X64Form.cvtsi2sdRegReg, b: rounded, c: noMReg)
-	let doubled = sel.defineXmm(X64Form.addsdRegReg, b: halved, c: halved)
+	let halved = signedToFloat(sel, x: rounded, precision: precision)
+	let add = match precision 'precision'
+		double gives X64Form.addsdRegReg
+		single gives X64Form.addssRegReg
+	end 'precision'
+	let doubled = sel.defineXmm(add, b: halved, c: halved)
 	sel.jumpWith(done, value: doubled)
-	sel.join(done, r: ins.dst)
-end 'emitUnsignedToFloat'
+	sel.join(done, r: dst)
+end 'convertUnsigned'
+
+// signedToFloat is the float of a precision nearest a signed word. cvtsi2ss keeps the bits above the float32, which are to be 0.
+function signedToFloat(mutates sel Selector, x MReg, precision ast.FloatPrecision) returns MReg
+	match precision 'precision'
+		double then return sel.defineXmm(X64Form.cvtsi2sdRegReg, b: x, c: noMReg)
+		single then break
+	end 'precision'
+	let zero = sel.defineXmm(X64Form.xorpsReg, b: noMReg, c: noMReg)
+	return sel.defineXmm(X64Form.cvtsi2ssRegReg, b: zero, c: x)
+end 'signedToFloat'
 
 // The address is in the pool of arguments, which no pattern of x64.rules reaches, so the fold that they make of the other
 // accesses is made here: a sum of a register and a constant that only this reads is the instruction's own address operand.

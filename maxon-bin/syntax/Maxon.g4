@@ -39,7 +39,8 @@
 //                      semantic fields and other modules read them. Every other node is a record in its module's
 //                      tree (ast.Tree): a kind, flags, a small field, where it starts and two words, with the rest
 //                      of its fields in a block of the tree's list array. A record holds flags, the offsets of
-//                      names, labels and strings in the module's text, integers that fit 64 bits, the numbers of
+//                      names, labels and strings in the module's text, integers that fit 64 bits, what a float's
+//                      text is read as, the numbers of
 //                      other records, and lists of them; a field of the type Word is one 32-bit word that the
 //                      hand-written conversion makes of a token. Code reads a record through a view of its type
 //                      (`ast.IfStmt`), which has an accessor for each field, and a set of records is a view that
@@ -331,7 +332,7 @@ bound
 
 @ast::Bound {
 	Value I128
-	Real I128
+	Real FloatReading
 }
 
 // A type takes no capability word before it: `mutable Box` is refused at `mutable`, where `mutable` alone and `mutable.Box`
@@ -746,7 +747,7 @@ floatLit
     ;
 
 @ast::FloatLit {
-	Magnitude I128
+	Magnitude FloatReading
 }
 
 strLit
