@@ -500,40 +500,47 @@ function answersAlike(seen TargetChecks, target ast.Target) returns bool
 	return false
 end 'answersAlike'
 
-// holdsError is whether the list has an error of the same code, place and message, which another target's check found.
-function holdsError(errs diag.ErrorList, e diag.CompileError) returns bool
-	for i in 0 upto errs.count() 'errors'
-		if sameCodeAndPlace(errs.get(i), b: e) and errs.get(i).message == e.message then return true
-	end 'errors'
-	return false
-end 'holdsError'
+// SpokenErrors are the keys of the errors that a list holds, by which the merge of another check's finds each at once.
+typealias SpokenErrors = table.StringMap with bool
 
-// holdsErrorAt is whether the list has an error of the same code and place, whatever its message.
-function holdsErrorAt(errs diag.ErrorList, e diag.CompileError) returns bool
-	for i in 0 upto errs.count() 'errors'
-		if sameCodeAndPlace(errs.get(i), b: e) then return true
-	end 'errors'
-	return false
-end 'holdsErrorAt'
+typealias ErrorKey = function(diag.CompileError) returns String
 
-function sameCodeAndPlace(a diag.CompileError, b diag.CompileError) returns bool
-	return a.code == b.code and a.file == b.file and a.line == b.line and a.col == b.col
-end 'sameCodeAndPlace'
+// spokenBy are the keys that key gives the errors of errs.
+function spokenBy(errs diag.ErrorList, key ErrorKey) returns SpokenErrors
+	var spoken = SpokenErrors.new()
+	for e in errs 'errors'
+		spoken.insert(key(e), value: true)
+	end 'errors'
+	return spoken
+end 'spokenBy'
+
+// placeKey is one for the errors of one code at one place, whatever their messages.
+function placeKey(e diag.CompileError) returns String
+	return "{e.code} {e.line}:{e.col} {e.file}"
+end 'placeKey'
+
+// errorKey is one for the errors of one code, place and message, as the checks of two targets find.
+function errorKey(e diag.CompileError) returns String
+	return "{placeKey(e)}\n{e.message}"
+end 'errorKey'
 
 // addErrorsAtNewPlaces adds to errs each error of found at a code and place where errs had none. It merges the check of a
 // program with its files of tests, errs, and the check without them: at one place the two say one thing, in words that the
 // files of tests may change.
 function addErrorsAtNewPlaces(mutates errs diag.ErrorList, found diag.ErrorList)
-	let held = errs.clone()
+	let held = spokenBy(errs, key: placeKey)
 	for e in found 'errors'
-		if not holdsErrorAt(held, e: e) then errs.push(e.clone())
+		if not held.has(placeKey(e)) then errs.push(e.clone())
 	end 'errors'
 end 'addErrorsAtNewPlaces'
 
-// addNewErrors adds to errs each error of found that it does not hold (holdsError).
+// addNewErrors adds to errs each error of found that it does not hold (errorKey).
 function addNewErrors(mutates errs diag.ErrorList, found diag.ErrorList)
+	var held = spokenBy(errs, key: errorKey)
 	for e in found 'errors'
-		if not holdsError(errs, e: e) then errs.push(e.clone())
+		if held.has(errorKey(e)) then continue 'errors'
+		held.insert(errorKey(e), value: true)
+		errs.push(e.clone())
 	end 'errors'
 end 'addNewErrors'
 

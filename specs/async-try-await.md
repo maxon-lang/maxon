@@ -216,7 +216,6 @@ function main() returns ExitCode
 		match e 'which'
 			refused(code) then return try code as ExitCode otherwise panic("out of range")
 		end 'which'
-		return 0
 	end 'failed'
 	return try r as ExitCode otherwise panic("out of range")
 end 'main'

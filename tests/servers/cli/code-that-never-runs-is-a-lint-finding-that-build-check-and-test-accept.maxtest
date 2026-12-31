@@ -1,0 +1,32 @@
+let NeverReachedTiersCaseDirName = "cli-code-that-never-runs-is-a-lint-finding"
+
+let NeverReachedDirectiveCaseDirName = "cli-code-past-a-directive-is-no-lint-finding-after-a-build"
+
+let NeverReachedExit = 3
+
+test 'build, check and test accept code that never runs, and lint refuses it'
+	let main = ["function fail()", "\tprint(\"usage\\n\")", "\tProcess.exit(3)", "end 'fail'", "", "function main() returns ExitCode", "\tfail()", "\treturn 2", "end 'main'", ""].joined(separator: "\n")
+	let checks = ["test 'the sum holds'", "\tExpect.equal(1 + 1, expected: 2)", "end 'the sum holds'", ""].joined(separator: "\n")
+	let files = [harness.TreeFile.make("app/main.maxon", content: main), harness.TreeFile.make("app/sum.maxtest", content: checks)]
+	let treeCase = harness.TreeCase.staged(NeverReachedTiersCaseDirName, files: files)
+	let executable = harness.buildStagedSource(treeCase.tree.join("app"), staged: treeCase.root, what: "the program with code that never runs")
+	let ran = harness.spawnCompiler(StringArray.create(0), staged: treeCase.tree, binary: executable)
+	harness.expectRun(ran, staged: treeCase.tree, exitCode: NeverReachedExit, stdout: "usage\n", stderr: "", tree: files, what: "the built program")
+	treeCase.expectRun([harness.CheckCommandName, "app"], exitCode: 0, stdout: "", stderr: "", left: files, what: "`maxon check app`")
+	treeCase.expectRun(["lint", "app"], exitCode: 1, stdout: "", stderr: "error E3229: app/main.maxon:8:2: unreachable code after the call of 'fail', which never returns\n", left: files, what: "`maxon lint app`")
+	let tested = harness.spawnCompiler(["test", "app"], staged: treeCase.tree)
+	try Expect.isTrue(tested.succeeded(), message: "`maxon test app` of a program with code that never runs: {tested.stdout}{tested.stderr}")
+	treeCase.discard()
+end 'build, check and test accept code that never runs, and lint refuses it'
+
+test 'lint says nothing of code past a call that a directive may keep from returning, before a build and after one'
+	let util = ["function stop()", "\t#if os(Linux) or os(Windows) or os(macOS)", "\t\tpanic(\"stop\")", "\t#endif", "end 'stop'", "", "export function relay()", "\tstop()", "end 'relay'", ""].joined(separator: "\n")
+	let main = ["function inherit()", "\tutil.relay()", "end 'inherit'", "", "function main() returns ExitCode", "\tinherit()", "\tutil.relay()", "\treturn 0", "end 'main'", ""].joined(separator: "\n")
+	let files = [harness.TreeFile.make("app/main.maxon", content: main), harness.TreeFile.make("app/util/util.maxon", content: util)]
+	let staged = harness.CommandCase.stagedIn(NeverReachedDirectiveCaseDirName, files: files)
+	try staged.expectRun(staged.run(["lint", "app"]), exitCode: 0, stdout: "Linted app\n", stderr: "", what: "`maxon lint app` with no build cache filled")
+	let built = staged.run(["build", "app", "--output=../program"])
+	try Expect.isTrue(built.succeeded(), message: "`maxon build app`: {built.stdout}{built.stderr}")
+	try staged.expectRun(staged.run(["lint", "app"]), exitCode: 0, stdout: "Linted app\n", stderr: "", what: "`maxon lint app` after a build filled the cache")
+	staged.discard()
+end 'lint says nothing of code past a call that a directive may keep from returning, before a build and after one'

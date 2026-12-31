@@ -5,8 +5,8 @@
 // finds once the module's functions are declared, in the stage that completes their entries, so that every call of such a function, wherever it stands in the module, ends its
 // block as a panic does. Its fact travels to the modules that call it in the function's entry (FuncFacts.diverges).
 
-// DivergeCandidate is a function of the module that may never come back (ast.mayDiverge) and whose body alone does not
-// show it: its entry, its body, the nodes it spans, and the type whose method it is, or none.
+// DivergeCandidate is a function of the module that may never come back (ast.mayDiverge): its entry, its body, the nodes it
+// spans, and the type whose method it is, or none.
 export type DivergeCandidate
 	export var fn as ast.FuncID
 	export var body as diag.U32
@@ -21,70 +21,426 @@ end 'DivergeCandidate'
 
 export typealias DivergeCandidates = Array with DivergeCandidate
 
-// noteDivergeCandidate keeps the function fid, declared by f, for inferDiverging when it may never come back but its body
-// does not show it alone.
+// noteDivergeCandidate keeps the function fid, declared by f, when it may never come back.
 function noteDivergeCandidate(mutates c Checker, ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, owner ast.TypeID)
 	if not ast.mayDiverge(ms.tree(), f: f) then return
 	c.divergeCandidates.push(DivergeCandidate.make(fid, body: f.body, first: f.id, last: f.closer, owner: owner))
 end 'noteDivergeCandidate'
 
+// NamedCall is a call statement of a candidate that names its function, and namesAlike of it.
+type NamedCall
+	var statement as ast.NodeID
+	var callee as ast.FuncID
+	var alike as bool
+
+	static function make(statement ast.NodeID, callee ast.FuncID, alike bool) returns Self
+		return Self{statement: statement, callee: callee, alike: alike}
+	end 'make'
+end 'NamedCall'
+
+typealias NamedCalls = Array with NamedCall
+
+// Waiter is a call that waits for a candidate to be found to end it: the candidate that holds it, by its place in
+// Checker.divergeCandidates, its statement, and namesAlike of it.
+type Waiter
+	var caller as Count
+	var statement as ast.NodeID
+	var alike as bool
+
+	static function make(caller Count, statement ast.NodeID, alike bool) returns Self
+		return Self{caller: caller, statement: statement, alike: alike}
+	end 'make'
+end 'Waiter'
+
+typealias Waiters = Array with Waiter
+
+// Awaited is what inferDiverging and groundDiverging keep of a candidate: whether its paths all end in calls or panics, how
+// many of those calls are still to be found to end them, whether a directive may be why it does not come back, and the
+// calls that wait for it.
+type Awaited
+	var reaches as bool
+	var pending as Count
+	var byDirective as bool
+	var waiters as Waiters
+
+	static function new() returns Self
+		return Self{reaches: false, pending: 0, byDirective: false, waiters: Waiters.create(0)}
+	end 'new'
+
+	function awaitOne(mutates self)
+		pending = table.successor(pending)
+	end 'awaitOne'
+
+	function metOne(mutates self)
+		pending = table.predecessor(pending)
+	end 'metOne'
+
+	function isMet() returns bool
+		return reaches and pending == 0
+	end 'isMet'
+end 'Awaited'
+
+typealias AwaitedList = Array with Awaited
+
+// Awaiting is what is kept of each of a module's candidates, in the order of Checker.divergeCandidates.
+type Awaiting
+	var list as AwaitedList
+
+	static function none() returns Self
+		return Self{list: AwaitedList.create(0)}
+	end 'none'
+
+	function add(mutates self)
+		list.push(Awaited.new())
+	end 'add'
+
+	function count() returns Count
+		return list.count()
+	end 'count'
+
+	function at(place Count) returns borrowed Awaited
+		return try list.get(place) otherwise panic("check: no candidate at {place}")
+	end 'at'
+end 'Awaiting'
+
+typealias ReadyList = Array with Count
+
+// CandidatePlaces are the places in Checker.divergeCandidates of some of the candidates, by their functions.
+typealias CandidatePlaces = table.IntMap with Count
+
+// candidatePlaces gives awaited an Awaited for each candidate, at its place among Checker.divergeCandidates, and the place of
+// each whose function is known to never come back, or not to be, as diverging asks.
+function candidatePlaces(c Checker, p ast.Project, ms ast.ModuleState, mutates awaited Awaiting, diverging bool) returns CandidatePlaces
+	var found = CandidatePlaces.new()
+	for candidate in c.divergeCandidates 'places'
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: candidate.fn).facts.diverges == diverging then found.insert(candidate.fn as Count, value: awaited.count())
+		awaited.add()
+	end 'places'
+	return found
+end 'candidatePlaces'
+
 // inferDiverging marks each candidate whose every path ends in a call of a function that never comes back, and keeps the
-// call statements that make it so (Checker.divergingCalls), until a round marks nothing: a function that calls one marked
-// in a later round is marked in the round after. A function that only calls itself is never marked. It runs where the
-// entries are written, the declare, which reads the tree as its stage shares it, so the statements are kept in the checker
-// and the check of each call confirms and marks it in the tree (checkExprStmt). The calls it reads are the ones named by a
-// function's name, bare or after its module's, the forms whose function is known before the bodies are typed.
+// call statements that make it so (Checker.divergingCalls). A function that only calls itself is never marked. It runs
+// where the entries are written, the declare, which reads the tree as its stage shares it, so the statements are kept in the
+// checker and the check of each call confirms and marks it in the tree (checkExprStmt). The calls it reads are the ones
+// named by a function's name, bare or after its module's, the forms whose function is known before the bodies are typed.
+// Each candidate's calls are read once, and its callers are asked again as it is marked, and as it gets
+// FuncFacts.leavesByDirective.
 function inferDiverging(mutates c Checker, p ast.Project, mutates ms ast.ModuleState)
 	// The candidates stay: the bodies ask again of those that no rule marks (holdUnknownEnds).
 	let candidates = c.divergeCandidates.clone()
-	var marked = true
-	while marked 'rounds'
-		marked = false
-		for candidate in candidates 'each'
-			let fid = candidate.fn
-			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).facts.diverges then continue 'each'
-			markDivergingCalls(c, p: p, ms: ms, first: candidate.first, last: candidate.last, owner: candidate.owner)
-			if pathsEnd(c, t: ms.tree(), s: ast.lastStatement(ms.tree(), body: candidate.body)) 'ends'
-				ms.funcs.openEntry(fid).mark(ast.FuncMark.diverges)
-				marked = true
+	var awaited = Awaiting.none()
+	// One that arrives never coming back is passed over: what it calls is no part of why.
+	let unmarked = candidatePlaces(c, p: p, ms: ms, awaited: awaited, diverging: false)
+	// The statements that end the paths of a candidate and are not yet known to.
+	var open = BoolIntMap.new()
+	for (at, candidate) in candidates.enumerated() 'reads'
+		if not unmarked.has(candidate.fn as Count) then continue 'reads'
+		let calls = markDivergingCalls(c, p: p, ms: ms, candidate: candidate.clone())
+		var byDirective = meetsDirective(c, t: ms.tree(), first: candidate.first, last: candidate.last)
+		for call in calls 'calls'
+			let never = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: call.callee).facts.diverges
+			let byItsOwn = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: call.callee).facts.leavesByDirective
+			if let place = try unmarked.find(call.callee as Count) 'waits'
+				awaited.at(unmarked.valueAt(place)).waiters.push(Waiter.make(at as Count, statement: call.statement, alike: call.alike))
+			end 'waits' else if never and not (call.alike and not byItsOwn) 'elsewhere'
+				byDirective = true
+			end 'elsewhere'
+		end 'calls'
+		awaited.at(at as Count).byDirective = byDirective
+		var ending = ast.NodeIDList.create(0)
+		if not bodyEndingCalls(c, p: p, ms: ms, ref: candidate.body, ends: PathEnds.asWritten, calls: ending) then continue 'reads'
+		awaited.at(at as Count).reaches = true
+		for statement in ending 'ending'
+			if c.divergingCalls.has(statement as Count) then continue 'ending'
+			open.insert(statement as Count, value: true)
+			awaited.at(at as Count).awaitOne()
+		end 'ending'
+	end 'reads'
+	var ready = ReadyList.create(0)
+	for at in 0 upto awaited.count() 'first'
+		settleCandidate(c, p: p, ms: ms, at: at, awaited: awaited, ready: ready)
+	end 'first'
+	while ready.count() > 0 'marked'
+		let at = ready.pop()
+		let fn = try candidates.get(at) otherwise panic("check: no candidate at {at}")
+		let elsewhere = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn.fn).facts.leavesByDirective
+		for waiter in awaited.at(at).waiters.clone() 'waiters'
+			if not c.divergingCalls.has(waiter.statement as Count) 'ends'
+				c.divergingCalls.insert(waiter.statement as Count, value: true)
+				if open.has(waiter.statement as Count) then awaited.at(waiter.caller).metOne()
 			end 'ends'
-		end 'each'
-	end 'rounds'
+			if not waiter.alike or elsewhere then awaited.at(waiter.caller).byDirective = true
+			settleCandidate(c, p: p, ms: ms, at: waiter.caller, awaited: awaited, ready: ready)
+		end 'waiters'
+	end 'marked'
 end 'inferDiverging'
 
-// markDivergingCalls keeps each call statement between first and last whose function is known to never come back, and,
-// marked as unconfirmed (Checker.divergingCalls holds false), each whose function an error left unknown: a call of a name
-// the resolve refused or of a refused signature. What may never come back is not judged to come back.
-function markDivergingCalls(mutates c Checker, p ast.Project, ms ast.ModuleState, first ast.NodeID, last ast.NodeID, owner ast.TypeID)
+// settleCandidate marks the candidate at at, one that did not arrive never coming back, where what it waits for is met, or
+// gives one already marked FuncFacts.leavesByDirective, and puts it in ready where either tells its callers something.
+function settleCandidate(c Checker, p ast.Project, mutates ms ast.ModuleState, at Count, awaited Awaiting, mutates ready ReadyList)
+	let fid = (try c.divergeCandidates.get(at) otherwise panic("check: no candidate at {at}")).fn
+	let diverges = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).facts.diverges
+	let hangs = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).facts.leavesByDirective
+	let byDirective = awaited.at(at).byDirective
+	if diverges and (hangs or not byDirective) then return
+	if not diverges 'unmarked'
+		if not awaited.at(at).isMet() then return
+		ms.funcs.openEntry(fid).mark(ast.FuncMark.diverges)
+	end 'unmarked'
+	ms.funcs.openEntry(fid).facts.leavesByDirective = byDirective
+	ready.push(at)
+end 'settleCandidate'
+
+// ModuleDirectives are what the module's `#if` lines say, made once by the first that asks: the outermost groups
+// (ast.conditionalGroups) and where each ends, where each directive line starts, and the names that the branches the target
+// leaves out write (ast.Tree.inactiveNames).
+type ModuleDirectives
+	var made as bool
+	var groups as ast.Extents
+	var groupEnds as TextPlaces
+	var lines as TextPlaces
+	var words as LineWords
+	var leftOut as LeftOutNames
+
+	static function unmade() returns Self
+		return Self{made: false, groups: ast.Extents.create(0), groupEnds: TextPlaces.create(0), lines: TextPlaces.create(0), words: LineWords.create(0), leftOut: LeftOutNames.new()}
+	end 'unmade'
+
+	function read(mutates self, t ast.Tree)
+		if made then return
+		made = true
+		groups = ast.conditionalGroups(t)
+		for group in groups 'groups'
+			groupEnds.push(group.until as Count)
+		end 'groups'
+		for line in t.lines 'lines'
+			let word = ast.directiveWordAt(t.text, at: ast.skipSpace(t, at: line.begin as Count))
+			if word == ast.DirectiveWord.absent then continue 'lines'
+			lines.push(line.begin as Count)
+			words.push(word)
+		end 'lines'
+		for name in t.inactiveNames 'names'
+			leftOut.insert(t.text.sliceBytes(name.start as Count, endPos: name.endOffset()).clone(), value: true)
+		end 'names'
+	end 'read'
+
+	// meets is whether the text from begin to the offset last holds any of a group.
+	function meets(begin Count, last Count) returns bool
+		self.requireMade()
+		let at = table.countAtMost(groupEnds, at: begin)
+		return at < groups.count() and groups.get(at).begin as Count <= last
+	end 'meets'
+
+	// linesUpTo is how many directive lines start at or before at, of lineCount of them.
+	function linesUpTo(at Count) returns Count
+		self.requireMade()
+		return table.countAtMost(lines, at: at)
+	end 'linesUpTo'
+
+	function lineCount() returns Count
+		self.requireMade()
+		return lines.count()
+	end 'lineCount'
+
+	// passedBy is the count of groups open after the directive line at place line, of depth open before it.
+	function passedBy(line Count, depth Count) returns Count
+		self.requireMade()
+		match try words.get(line) otherwise panic("check: no directive line at {line}") 'word'
+			opens then return table.successor(depth)
+			closes then return table.predecessor(depth)
+			divides then return depth
+			absent then panic("check: a line with no directive was kept as one")
+		end 'word'
+	end 'passedBy'
+
+	// lineAt is where the directive line at place line starts.
+	function lineAt(line Count) returns Count
+		self.requireMade()
+		return try lines.get(line) otherwise panic("check: no directive line at {line}")
+	end 'lineAt'
+
+	function leavesNamesOut() returns bool
+		self.requireMade()
+		return not leftOut.isEmpty()
+	end 'leavesNamesOut'
+
+	function leavesOut(name String) returns bool
+		self.requireMade()
+		return leftOut.has(name)
+	end 'leavesOut'
+
+	function requireMade()
+		if not made then panic("check: the `#if` lines of a module were not read")
+	end 'requireMade'
+end 'ModuleDirectives'
+
+typealias TextPlaces = Array with Count
+
+typealias LineWords = Array with ast.DirectiveWord
+
+typealias LeftOutNames = table.StringMap with bool
+
+// meetsDirective is whether the text from the node first to the node last, a function's from its declaration to its `end`,
+// holds any of a `#if` group: a group inside it, or one it stands in, whose other branch may declare it otherwise.
+function meetsDirective(mutates c Checker, t ast.Tree, first ast.NodeID, last ast.NodeID) returns bool
+	c.directives.read(t)
+	return c.directives.meets(t.startOf(first) as Count, last: t.startOf(last) as Count)
+end 'meetsDirective'
+
+// exitsHangOnDirectives is whether the function from the node first to the node last writes an exit (ast.isExit), and each
+// one inside a `#if` group of its own: another compile may hold none, in which what ends the function's paths is what shows
+// that it never comes back or only throws. The exits are those that ast.mayDiverge asks for, or with throwing, of a function
+// that states a `throws`, those that ast.bodyAlwaysThrows asks for. A group around the whole function takes it and its
+// exits out together.
+function exitsHangOnDirectives(mutates c Checker, t ast.Tree, first ast.NodeID, last ast.NodeID, throwing bool) returns bool
+	c.directives.read(t)
+	var line = c.directives.linesUpTo(t.startOf(first) as Count)
+	let past = c.directives.linesUpTo(t.startOf(last) as Count)
+	if line == past then return false
+	var depth = 0 as Count
+	var written = false
 	for id in (first as Count) upto (last as Count) 'nodes'
+		if not ast.isExit(t, node: id as ast.NodeID, throws: not throwing) then continue 'nodes'
+		let at = t.startOf(id as ast.NodeID) as Count
+		while line < past and c.directives.lineAt(line) < at 'before'
+			depth = c.directives.passedBy(line, depth: depth)
+			line = table.successor(line)
+		end 'before'
+		if depth == 0 then return false
+		written = true
+	end 'nodes'
+	return written
+end 'exitsHangOnDirectives'
+
+// namesAlike is whether a call of callee, which names the function f and stands in a method of owner or outside every type,
+// reaches f in every compile that holds the call: it stands outside every type and extension, any of which may give a name
+// another meaning; it is a bare name of a function of its own module, where it wins over every other, or a name after one
+// word, since the words past a first are looked up in other modules, whose left-out branches are not read; and no word it
+// writes is one that a branch left out writes, as what such a branch declares may take the name where it is compiled.
+function namesAlike(c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID, owner ast.TypeID, f ast.FuncID) returns bool
+	if owner != ast.noType then return false
+	let t = ms.tree()
+	let bare = t.kindOf(callee) == ast.NodeKind.nameExpr and not isQualifiedName(c, p: p, ms: ms, e: callee)
+	if bare and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).module != c.modID then return false
+	let text = exprText(t, e: callee)
+	var words = 0 as Count
+	var at = 0 as Count
+	while at < text.byteLength() 'words'
+		let past = ast.wordEnd(text, at: at)
+		if past == at 'punctuation'
+			at = table.successor(at)
+			continue 'words'
+		end 'punctuation'
+		words = table.successor(words)
+		if words > 2 or c.directives.leavesOut(text.sliceBytes(at, endPos: past)) then return false
+		at = past
+	end 'words'
+	return true
+end 'namesAlike'
+
+// reachesAlike is whether E3229 may take a call of callee, which names f, to leave: it reaches f in every compile
+// (namesAlike), and no directive may be why f does not come back.
+function reachesAlike(c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID, owner ast.TypeID, f ast.FuncID) returns bool
+	return not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).facts.leavesByDirective and namesAlike(c, p: p, ms: ms, callee: callee, owner: owner, f: f)
+end 'reachesAlike'
+
+// markDivergingCalls keeps each call statement of the candidate whose function is known to never come back, and,
+// marked as unconfirmed (Checker.divergingCalls holds false), each whose function an error left unknown: a call of a name
+// the resolve refused or of a refused signature. What may never come back is not judged to come back. It gives each call
+// statement that names a function.
+function markDivergingCalls(mutates c Checker, p ast.Project, ms ast.ModuleState, candidate DivergeCandidate) returns NamedCalls
+	c.directives.read(ms.tree())
+	var calls = NamedCalls.create(0)
+	for id in (candidate.first as Count) upto (candidate.last as Count) 'nodes'
 		let s = id as ast.NodeID
-		if ms.tree().kindOf(s) != ast.NodeKind.exprStmt or c.divergingCalls.has(id) then continue 'nodes'
+		if ms.tree().kindOf(s) != ast.NodeKind.exprStmt then continue 'nodes'
 		let e = ast.exprStmtE(ms.tree(), id: s)
 		if ms.tree().kindOf(e) != ast.NodeKind.callExpr then continue 'nodes'
+		let callee = ast.callExprCallee(ms.tree(), id: e)
 		var refused = false
-		if let fid = try namedCallee(c, p: p, ms: ms, callee: ast.callExprCallee(ms.tree(), id: e), owner: owner) 'named'
-			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).facts.diverges 'never'
-				c.divergingCalls.insert(id, value: true)
-				continue 'nodes'
-			end 'never'
+		if let fid = try namedCallee(c, p: p, ms: ms, callee: callee, owner: candidate.owner) 'named'
+			calls.push(NamedCall.make(s, callee: fid, alike: namesAlike(c, p: p, ms: ms, callee: callee, owner: candidate.owner, f: fid)))
+			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).facts.diverges and not c.divergingCalls.has(id) then c.divergingCalls.insert(id, value: true)
 			refused = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).refused
 		end 'named'
-		if refused or namesRefused(p, ms: ms, e: e) then c.divergingCalls.insert(id, value: false)
+		if not c.divergingCalls.has(id) and (refused or namesRefused(p, ms: ms, e: e)) then c.divergingCalls.insert(id, value: false)
 	end 'nodes'
+	return calls
 end 'markDivergingCalls'
 
-// pathsEnd is whether every path through the statement s ends in a panic or a call kept in
-// Checker.divergingCalls: ast.terminates with those calls, of the statements a function that cannot return or throw ends with.
-// Any other statement is taken to come back, which proves nothing.
-function pathsEnd(c Checker, t ast.Tree, s ast.NodeID) returns bool
+// PathEnds is what endingCalls reads: the program as it is written, for inferDiverging, or as `lint --fix` would leave it,
+// with the stretch of each block of a method of owner, or of a function of none, deleted.
+union PathEnds
+	asWritten
+	onceDeleted(owner ast.TypeID)
+end 'PathEnds'
+
+// groundDiverging keeps in Checker.grounded each function of the module that still never comes back once every stretch of
+// it is deleted, by a panic, a function of another module or one kept before it, so that functions whose ends rest on calls
+// of one another alone are none. A stretch is deleted only in one it keeps, which the inference then still finds after
+// `lint --fix`; no two modules call each other (E2012).
+function groundDiverging(mutates c Checker, p ast.Project, ms ast.ModuleState)
+	let candidates = c.divergeCandidates.clone()
+	var awaited = Awaiting.none()
+	let never = candidatePlaces(c, p: p, ms: ms, awaited: awaited, diverging: true)
+	for (at, candidate) in candidates.enumerated() 'reads'
+		if not never.has(candidate.fn as Count) then continue 'reads'
+		// A function that its own panic shows never to come back had no call kept.
+		_ = markDivergingCalls(c, p: p, ms: ms, candidate: candidate.clone())
+		var ending = ast.NodeIDList.create(0)
+		if not bodyEndingCalls(c, p: p, ms: ms, ref: candidate.body, ends: PathEnds.onceDeleted(candidate.owner), calls: ending) then continue 'reads'
+		var reaches = true
+		for statement in ending 'ending'
+			let called = try statementCallee(c, p: p, ms: ms, statement: statement) otherwise 'untyped'
+				reaches = false
+				continue 'ending'
+			end 'untyped'
+			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: called).module != c.modID then continue 'ending'
+			// One of the module that is no candidate is never found, so this one is not either.
+			awaited.at(at as Count).awaitOne()
+			if let place = try never.find(called as Count) 'waits'
+				awaited.at(never.valueAt(place)).waiters.push(Waiter.make(at as Count, statement: statement, alike: true))
+			end 'waits'
+		end 'ending'
+		awaited.at(at as Count).reaches = reaches
+	end 'reads'
+	var ready = ReadyList.create(0)
+	for at in 0 upto awaited.count() 'first'
+		if awaited.at(at).isMet() then ready.push(at)
+	end 'first'
+	while ready.count() > 0 'found'
+		let at = ready.pop()
+		c.grounded.insert((try candidates.get(at) otherwise panic("check: no candidate at {at}")).fn as Count, value: true)
+		for waiter in awaited.at(at).waiters.clone() 'waiters'
+			awaited.at(waiter.caller).metOne()
+			if awaited.at(waiter.caller).isMet() then ready.push(waiter.caller)
+		end 'waiters'
+	end 'found'
+end 'groundDiverging'
+
+// statementCallee is the function that the call statement, as it was typed, runs, the generic one of an instance.
+function statementCallee(c Checker, p ast.Project, ms ast.ModuleState, statement ast.NodeID) returns ast.FuncID throws ast.Miss
+	let called = try typedCallee(c, tree: ms.tree(), call: ast.exprStmtE(ms.tree(), id: statement)) otherwise throw ast.Miss.notFound
+	return ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: called)
+end 'statementCallee'
+
+// endingCalls appends to calls the call statements that the paths through the statement s end in, those that end in a panic
+// aside, and gives whether every path ends in one or the other: ast.terminates with those calls, of the statements a
+// function that cannot return or throw ends with. Any other statement is taken to come back, which proves nothing.
+function endingCalls(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, ends PathEnds, mutates calls ast.NodeIDList) returns bool
 	if s == 0 then return false
+	let t = ms.tree()
 	let k = t.kindOf(s)
 	if k == ast.NodeKind.exprStmt 'expr'
 		let e = ast.exprStmtE(t, id: s)
-		return t.kindOf(e) == ast.NodeKind.panicExpr or c.divergingCalls.has(s as Count)
+		if t.kindOf(e) == ast.NodeKind.panicExpr then return true
+		if t.kindOf(e) != ast.NodeKind.callExpr then return false
+		calls.push(s)
+		return true
 	end 'expr'
 	if k == ast.NodeKind.ifStmt 'if'
-		return ast.ifStmtHasElse(t, id: s) and bodyPathsEnd(c, t: t, ref: ast.ifStmtThenRef(t, id: s)) and bodyPathsEnd(c, t: t, ref: ast.ifStmtElseRef(t, id: s))
+		return ast.ifStmtHasElse(t, id: s) and bodyEndingCalls(c, p: p, ms: ms, ref: ast.ifStmtThenRef(t, id: s), ends: ends, calls: calls) and bodyEndingCalls(c, p: p, ms: ms, ref: ast.ifStmtElseRef(t, id: s), ends: ends, calls: calls)
 	end 'if'
 	if k == ast.NodeKind.matchStmt 'match'
 		let core = ast.matchStmtMatch(t, id: s)
@@ -93,17 +449,47 @@ function pathsEnd(c Checker, t ast.Tree, s ast.NodeID) returns bool
 			let arm = t.listAt(arms, index: i) as ast.NodeID
 			if ast.matchArmFalls(t, id: arm) and i + 1 < t.listLen(arms) then continue 'each'
 			let action = ast.matchArmAction(t, id: arm)
-			if not (ast.matchArmForm(t, id: arm) == ast.ArmKind.armPanic or (action != 0 and pathsEnd(c, t: t, s: action))) then return false
+			if not (ast.matchArmForm(t, id: arm) == ast.ArmKind.armPanic or (action != 0 and endingCalls(c, p: p, ms: ms, s: action, ends: ends, calls: calls))) then return false
 		end 'each'
 		return not ast.isBrokenOutOf(t, core: core)
 	end 'match'
 	return false
+end 'endingCalls'
+
+// bodyEndingCalls is endingCalls of the statement that ends the list ref.
+function bodyEndingCalls(c Checker, p ast.Project, ms ast.ModuleState, ref diag.U32, ends PathEnds, mutates calls ast.NodeIDList) returns bool
+	let n = ms.tree().listLen(ref)
+	if n == 0 then return false
+	let at = match ends 'reads'
+		asWritten gives ms.tree().listAt(ref, index: n - 1) as ast.NodeID
+		onceDeleted(owner) gives lastOnceDeleted(c, p: p, ms: ms, body: ref, owner: owner)
+	end 'reads'
+	return endingCalls(c, p: p, ms: ms, s: at, ends: ends, calls: calls)
+end 'bodyEndingCalls'
+
+// pathsEnd is whether every path through the statement s ends in a panic or a call kept in Checker.divergingCalls.
+function pathsEnd(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID) returns bool
+	var calls = ast.NodeIDList.create(0)
+	if not endingCalls(c, p: p, ms: ms, s: s, ends: PathEnds.asWritten, calls: calls) then return false
+	for statement in calls 'calls'
+		if not c.divergingCalls.has(statement as Count) then return false
+	end 'calls'
+	return true
 end 'pathsEnd'
 
-function bodyPathsEnd(c Checker, t ast.Tree, ref diag.U32) returns bool
-	let n = t.listLen(ref)
-	return n > 0 and pathsEnd(c, t: t, s: t.listAt(ref, index: n - 1) as ast.NodeID)
-end 'bodyPathsEnd'
+// pathsEndOnceDeleted is whether every path through the statement s, of a method of owner or of a function of none, still
+// ends once the module's stretches are deleted: in a panic, or in a call kept in Checker.divergingCalls of a function of
+// another module, of a built-in, or of one that groundDiverging has found.
+function pathsEndOnceDeleted(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, owner ast.TypeID) returns bool
+	var calls = ast.NodeIDList.create(0)
+	if not endingCalls(c, p: p, ms: ms, s: s, ends: PathEnds.onceDeleted(owner), calls: calls) then return false
+	for statement in calls 'calls'
+		if not c.divergingCalls.has(statement as Count) then return false
+		let called = try statementCallee(c, p: p, ms: ms, statement: statement) otherwise return false
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: called).module == c.modID and not c.grounded.has(called as Count) then return false
+	end 'calls'
+	return true
+end 'pathsEndOnceDeleted'
 
 // namedCallee is the function a callee names before the body is typed: the declaration its name is bound to, bare or
 // after a module's name, or the row of a built-in type's static (builtinStatic). It misses a bare name in a method of a type

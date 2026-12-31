@@ -309,7 +309,6 @@ function describe(color Color) returns String
 		Color.red then return "red" // E3075: use 'red' instead of 'Color.red' in match
 		green then return "green"
 	end 'c'
-	return ""
 end 'describe'
 ```
 
@@ -324,14 +323,14 @@ function describe(color Color) returns String
 		red then return "red"
 		green then return "green"
 	end 'c'
-	return ""
 end 'describe'
 ```
 
 ### 11. Enum and union match MUST be exhaustive
 
 Cover all cases (E2026). If using `default` on an enum or union match, it MUST be `default throws` or `default panic`
-(E2046):
+(E2046). Where every arm leaves, the function needs no `return` after the `match`, and none is written there: `maxon lint`
+reports one (E3229):
 
 ```maxon
 enum Status
@@ -350,7 +349,6 @@ function code(status Status) returns Count
 		notFound then return 404
 		serverError then return 500
 	end 'handle'
-	return 0
 end 'code'
 
 function strict(status Status) returns Count throws StatusError
@@ -358,7 +356,6 @@ function strict(status Status) returns Count throws StatusError
 		ok then return 200
 		default throws StatusError.unhandled
 	end 'handle'
-	return 0
 end 'strict'
 
 function unreachable(status Status) returns Count
@@ -366,7 +363,6 @@ function unreachable(status Status) returns Count
 		ok then return 200
 		default panic("unexpected status")
 	end 'handle'
-	return 0
 end 'unreachable'
 ```
 
@@ -387,7 +383,6 @@ function report(answer Answer) returns Count
 		failure(c, msg) then return c
 		pending then return 0
 	end 'check'
-	return 0
 end 'report'
 ```
 
@@ -534,6 +529,9 @@ end 'shift'
 
 - Assigning a value to itself (`x = x`) or discarding a value that already exists (`_ = x`) is **E3067**.
 - A statement after a `return`, `throw`, `break`, `continue` or `panic` in its block is **E3071**.
+- A statement that can never run after a call of a function that never returns or always throws, after an `if`, `match`
+  or `try` whose every branch leaves, or after a `while true` that no `break` leaves, is **E3229**, which `maxon lint`
+  reports and `build` accepts.
 - A function that returns a value and can reach its end without one is **E3013**.
 - A `let`, a `let` parameter or a `let` field, one that a method lends included, is never changed through: assigning it,
   a store into its field, a `mutates` method on it or passing it to a `mutates` parameter is **E2013**. Declare it
@@ -922,7 +920,6 @@ function sign(x Count) returns String
 	end 'zero' else 'negative'
 		return "negative"
 	end 'negative'
-	return ""
 end 'sign'
 ```
 
@@ -1024,7 +1021,6 @@ function classify(value Count) returns Count
 		4 to 10 then return 30
 		default then return 0
 	end 'label'
-	return 0
 end 'classify'
 ```
 
@@ -1771,8 +1767,9 @@ Operators: `and`, `or`, `not`, plus parentheses for grouping.
 ### Purity and discarded results
 
 A call's result that exists must be used or discarded on purpose: `_ = call()` discards one (a discard of a value that
-already exists, `_ = x`, is E3067). The rules for unused declarations (E3219, E3092), discarded results (E3064, E3065)
-and `bytes.append(text.toByteArray())`, which is `bytes.appendString(text)` (E3923), are `maxon lint`'s: `build` and `check` do not refuse an unused name.
+already exists, `_ = x`, is E3067). The rules for unused declarations (E3219, E3092), discarded results (E3064, E3065),
+code that can never run after a call or a block that always leaves (E3229) and `bytes.append(text.toByteArray())`, which is
+`bytes.appendString(text)` (E3923), are `maxon lint`'s: `build` and `check` do not refuse an unused name.
 
 ### Files and paths
 

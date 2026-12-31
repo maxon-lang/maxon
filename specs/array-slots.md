@@ -520,7 +520,6 @@ function main() returns ExitCode
 		somethingElse then return 1
 		another then return 2
 	end 'own'
-	return 0
 end 'main'
 ```
 ```exitcode

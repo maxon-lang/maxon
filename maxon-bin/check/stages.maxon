@@ -408,11 +408,18 @@ export function moduleVerify(mutates state ModuleState, p ast.Project, failedBef
 		var inert = inertGenerics(p, ms: state.unit, tree: state.unit.tree(), typing: state.checker.typing, functions: functions)
 		state.checker.typing.inertGenerics = inert
 		judgeStringAppends(state.checker, p: p, ms: state.unit, errs: errs)
+		judgeNeverReached(state.checker, p: p, ms: state.unit, errs: errs)
 	end 'lints'
 end 'moduleVerify'
 
+// reportsNothingAt is whether a finding of the lint tier at offset of module goes unsaid: it stands in a support file, which
+// is linted by itself, or in a file read only for its uses.
+function reportsNothingAt(module ast.Module, offset diag.U32) returns bool
+	return module.inSupportFile(offset) or module.readForUsesOnly(offset)
+end 'reportsNothingAt'
+
 // judgeStringAppends reports (E3923) each call of the module that appends to an array of bytes the array that toByteArray() makes of a
-// String for it, but those in its support files.
+// String for it, where a lint reports (reportsNothingAt).
 function judgeStringAppends(c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList)
 	let t = ms.tree()
 	let module = p.moduleAt(ast.modIndex(c.modID))
@@ -422,7 +429,7 @@ function judgeStringAppends(c Checker, p ast.Project, ms ast.ModuleState, mutate
 		if t.kindOf(call) != ast.NodeKind.callExpr or t.listLen(ast.callExprArgsRef(t, id: call)) != 1 then continue 'calls'
 		let copied = ast.through(t, e: ast.argValue(t, id: t.listAt(ast.callExprArgsRef(t, id: call), index: 0 as Count) as ast.NodeID))
 		let maker = recordedCallee(c, t: t, call: copied)
-		if calledIntrinsic(p, ms: ms, called: maker) != ast.Intrinsic.intrStringToByteArray or module.inSupportFile(t.startOf(call)) then continue 'calls'
+		if calledIntrinsic(p, ms: ms, called: maker) != ast.Intrinsic.intrStringToByteArray or reportsNothingAt(module, offset: t.startOf(call)) then continue 'calls'
 		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: maker).name != toByteArrayMethod then continue 'calls'
 		checkFailFixed(c.modID, off: t.memberNameStart(ast.callExprCallee(t, id: call)), code: diag.errAppendOfStringBytes, msg: "the array that '{toByteArrayMethod}()' makes is only appended — '{appendStringMethod}' appends the String's bytes itself", fix: appendStringFix(t, call: call, copied: copied), errs: errs)
 	end 'calls'
@@ -433,6 +440,184 @@ function calledIntrinsic(p ast.Project, ms ast.ModuleState, called ast.FuncID) r
 	if called == ast.noFunc then return ast.Intrinsic.intrNone
 	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: called).intrinsic
 end 'calledIntrinsic'
+
+// Unreached is a finding of judgeNeverReached: the statement that leaves, the first statement of its block that it keeps from
+// running, and where the block's last statement ends.
+type Unreached
+	var leaving as ast.NodeID
+	var first as ast.NodeID
+	var until as Count
+
+	static function make(leaving ast.NodeID, first ast.NodeID, until Count) returns Self
+		return Self{leaving: leaving, first: first, until: until}
+	end 'make'
+end 'Unreached'
+
+// UnreachedByStart are the findings by where the first statement of each starts.
+typealias UnreachedByStart = table.IntMap with Unreached
+
+// StatementPlaces are the places of some statements in their list.
+typealias StatementPlaces = Array with Count
+
+// judgeNeverReached reports (E3229) the statements of a recorded block that never run after a statement of it that always
+// leaves, in the functions that nothing wrong was found in and where a lint reports (reportsNothingAt). A block among such
+// statements is told of by theirs alone.
+function judgeNeverReached(mutates c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList)
+	if c.recordedBlocks.isEmpty() then return
+	c.directives.read(ms.tree())
+	var groundsFound = false
+	var found = UnreachedByStart.new()
+	for i in c.recordedBlocks.inKeyOrder() 'blocks'
+		let fn = c.recordedBlocks.valueAt(i).fn
+		if c.typing.unsoundBodies.has(fn as Count) then continue 'blocks'
+		let body = try c.recordedBlocks.keyAt(i) as diag.U32 otherwise panic("check: a list of statements past what a tree names")
+		let leaving = leavingForGood(c, p: p, ms: ms, body: body, owner: c.recordedBlocks.valueAt(i).owner)
+		if leaving.isEmpty() then continue 'blocks'
+		// Asked only of a module that has such a statement in a function that never comes back.
+		if not groundsFound and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).facts.diverges 'grounds'
+			groundDiverging(c, p: p, ms: ms)
+			groundsFound = true
+		end 'grounds'
+		let unreached = try unreachedIn(c, p: p, ms: ms, body: body, block: c.recordedBlocks.valueAt(i), leaving: leaving) otherwise continue 'blocks'
+		found.insert(ms.tree().startOf(unreached.first) as Count, value: unreached)
+	end 'blocks'
+	let module = p.moduleAt(ast.modIndex(c.modID))
+	var covered = 0 as Count
+	for i in found.inKeyOrder() 'found'
+		let at = found.keyAt(i)
+		if at <= covered or reportsNothingAt(module, offset: ms.tree().startOf(found.valueAt(i).first)) then continue 'found'
+		covered = found.valueAt(i).until
+		let what = whatLeaves(ms, s: found.valueAt(i).leaving)
+		failAfter(c, tree: ms.tree(), leaving: found.valueAt(i).leaving, next: found.valueAt(i).first, code: diag.errCodeNeverReached, msg: diag.neverReached(what), errs: errs)
+	end 'found'
+end 'judgeNeverReached'
+
+// unreachedIn is the finding of the block whose statements are body, of those that leave for good: at the statement after
+// the first of them that the language does not need those after to count the path as ended. It throws where there is none,
+// and where the block is E3071's, whose keyword leaves it.
+function unreachedIn(c Checker, p ast.Project, ms ast.ModuleState, body diag.U32, block RecordedBlock, leaving StatementPlaces) returns Unreached throws ast.Miss
+	let t = ms.tree()
+	let finish = table.predecessor(t.listLen(body))
+	// The last statement that leaves, or the first of all where none does.
+	var lastLeaving = finish
+	while lastLeaving > 0 and not ast.leaves(t, s: t.listAt(body, index: lastLeaving) as ast.NodeID) 'back'
+		lastLeaving = table.predecessor(lastLeaving)
+	end 'back'
+	for i in leaving 'statements'
+		let s = t.listAt(body, index: i) as ast.NodeID
+		if endsByKeyword(p, ms: ms, s: s) then throw ast.Miss.notFound
+		if countedByTheRest(c, p: p, ms: ms, s: s, restLeaves: lastLeaving > i, block: block) then continue 'statements'
+		return Unreached.make(s, first: t.listAt(body, index: table.successor(i)) as ast.NodeID, until: lastOffsetIn(t, s: t.listAt(body, index: finish) as ast.NodeID))
+	end 'statements'
+	throw ast.Miss.notFound
+end 'unreachedIn'
+
+// leavingForGood are the places of the statements of the list body, its last aside, that leave so that no compile runs what
+// follows them: each leaves or is an endless loop, every call in it that never comes back does so in every compile
+// (mayGoOnElsewhere), and no directive line stands between it and the end of the block's last statement. The block is one of
+// a method of owner, or of a function of none.
+function leavingForGood(c Checker, p ast.Project, ms ast.ModuleState, body diag.U32, owner ast.TypeID) returns StatementPlaces
+	let t = ms.tree()
+	let finish = table.predecessor(t.listLen(body))
+	var found = StatementPlaces.create(0)
+	// Where the last statement ends is walked for once, and only where a directive line stands after a leaving statement.
+	var measured = false
+	var until = 0 as Count
+	for i in 0 upto finish 'statements'
+		let s = t.listAt(body, index: i) as ast.NodeID
+		if not isEndlessLoop(c, tree: t, loop: s) and not ast.leaves(t, s: s) then continue 'statements'
+		if mayGoOnElsewhere(c, p: p, ms: ms, s: s, owner: owner) then continue 'statements'
+		let before = c.directives.linesUpTo(t.startOf(s) as Count)
+		if before < c.directives.lineCount() 'linesAfter'
+			if not measured 'measure'
+				until = lastOffsetIn(t, s: t.listAt(body, index: finish) as ast.NodeID)
+				measured = true
+			end 'measure'
+			if c.directives.linesUpTo(until) > before then continue 'statements'
+		end 'linesAfter'
+		found.push(i)
+	end 'statements'
+	return found
+end 'leavingForGood'
+
+// isEndlessLoop is whether the statement loop is one that only a break leaves (ast.leftByBreakAlone) and that none does.
+function isEndlessLoop(c Checker, tree ast.Tree, loop ast.NodeID) returns bool
+	return ast.leftByBreakAlone(tree, loop: loop) and not c.brokenLoops.has(loop as Count)
+end 'isEndlessLoop'
+
+// lastOnceDeleted is the statement that ends the list body once `lint --fix` has deleted what follows the first of it that
+// leaves for good and ends its paths as written, or its last statement where none does.
+function lastOnceDeleted(c Checker, p ast.Project, ms ast.ModuleState, body diag.U32, owner ast.TypeID) returns ast.NodeID
+	let t = ms.tree()
+	for i in leavingForGood(c, p: p, ms: ms, body: body, owner: owner) 'statements'
+		let s = t.listAt(body, index: i) as ast.NodeID
+		if pathsEnd(c, p: p, ms: ms, s: s) then return s
+	end 'statements'
+	return t.listAt(body, index: table.predecessor(t.listLen(body))) as ast.NodeID
+end 'lastOnceDeleted'
+
+// lastOffsetIn is where the last node of the statement s starts: its `end` or the `end`'s label, where it is a block.
+function lastOffsetIn(t ast.Tree, s ast.NodeID) returns Count
+	var nodes = ast.NodeIDList.create(0)
+	ast.subtreeNodes(t, root: s, out: nodes)
+	var last = t.startOf(s) as Count
+	for node in nodes 'nodes'
+		if t.startOf(node) as Count > last then last = t.startOf(node) as Count
+	end 'nodes'
+	return last
+end 'lastOffsetIn'
+
+// mayGoOnElsewhere is whether a call in the statement s, which leaves in this compile, may come back in another: one that
+// never comes back here and may reach another function there, or the same one by another way (reachesAlike).
+function mayGoOnElsewhere(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, owner ast.TypeID) returns bool
+	let t = ms.tree()
+	var nodes = ast.NodeIDList.create(0)
+	ast.nodesOutsideClosures(t, root: s, out: nodes)
+	for node in nodes 'nodes'
+		if t.kindOf(node) != ast.NodeKind.exprStmt or not ast.exprStmtDiverges(t, id: node) then continue 'nodes'
+		let callee = ast.callExprCallee(t, id: ast.through(t, e: ast.exprStmtE(t, id: node)))
+		let f = try namedCallee(c, p: p, ms: ms, callee: callee, owner: owner) otherwise return true
+		if not reachesAlike(c, p: p, ms: ms, callee: callee, owner: owner, f: f) then return true
+	end 'nodes'
+	return false
+end 'mayGoOnElsewhere'
+
+// countedByTheRest is whether the language counts a statement after s, one of the block's that leaves, not s itself, as the
+// end of the path (E3013, E3059, the facts of the function, here or in another compile), so that the statements after it
+// stay. restLeaves is whether one of them leaves.
+function countedByTheRest(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, restLeaves bool, block RecordedBlock) returns bool
+	// An endless loop ends the path only as the last statement of a function's own body.
+	if restLeaves and not block.isFunctionBody and isEndlessLoop(c, tree: ms.tree(), loop: s) then return true
+	// A compile that holds none of the function's exits may need what ends its paths here to know that it never comes back, or
+	// only throws.
+	if block.exitsHang then return true
+	// A function that can only throw shows it by the `throw` that ends its body.
+	if block.isFunctionBody and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: block.fn).facts.alwaysThrows then return true
+	// Without the stretch a function that never comes back may not be found to, unless it is grounded (groundDiverging).
+	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: block.fn).facts.diverges and not (c.grounded.has(block.fn as Count) and pathsEndOnceDeleted(c, p: p, ms: ms, s: s, owner: block.owner))
+end 'countedByTheRest'
+
+// whatLeaves names the statement s, which leaves, in E3229's message.
+function whatLeaves(ms ast.ModuleState, s ast.NodeID) returns String
+	let t = ms.tree()
+	let kind = t.kindOf(s)
+	if kind == ast.NodeKind.exprStmt 'call'
+		let e = ast.exprStmtE(t, id: s)
+		let how = "always throws" if t.kindOf(e) == ast.NodeKind.tryExpr else "never returns"
+		return "the call of '{exprText(t, e: ast.callExprCallee(t, id: ast.through(t, e: e)))}', which {how}"
+	end 'call'
+	if kind == ast.NodeKind.ifStmt then return "the if{quotedAfter(ast.ifStmtLabel(t, id: s))}, whose every branch leaves"
+	if kind == ast.NodeKind.ifTryStmt then return "the if{quotedAfter(ast.ifTryStmtLabel(t, id: s))}, whose every branch leaves"
+	if kind == ast.NodeKind.matchStmt then return "the match{quotedAfter(ast.matchCoreLabel(t, id: ast.matchStmtMatch(t, id: s)))}, whose every arm leaves"
+	if kind == ast.NodeKind.tryStmt then return "the try{quotedAfter(ast.tryStmtLabel(t, id: s))}, which leaves on every path"
+	if kind == ast.NodeKind.whileStmt then return "the loop{quotedAfter(ast.whileStmtLabel(t, id: s))}, which no 'break' leaves"
+	panic("check: E3229 after a {kind.name}")
+end 'whatLeaves'
+
+// quotedAfter is label quoted and set off by a space, or nothing for a block that has none.
+function quotedAfter(label String) returns String
+	return "" if label == "" else " '{label}'"
+end 'quotedAfter'
 
 // noteUncleanBodies completes, in a lint (Checker.lints), ast.Typing.unsoundBodies, none of which a lint past a failure of the
 // check lowers (ir.hasSoundBody): the functions that the verify's errors since mark stand in, and every other one whose body

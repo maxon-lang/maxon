@@ -901,7 +901,6 @@ function nextThreadBlock(mutates port DebugPort) returns DebuggeeAddress
 			other then continue 'events'
 		end 'event'
 	end 'events'
-	panic("the wait for a thread ended")
 end 'nextThreadBlock'
 
 // terminated ends the child and answers the events up to its end, whose exit code it gives.
@@ -923,7 +922,6 @@ function terminated(mutates port DebugPort, process DebugHandle) returns Debugge
 		_ = port.continueEvent(DebugDisposition.handled)
 		return code
 	end 'events'
-	panic("the wait for the end ended")
 end 'terminated'
 
 // The code that a process which exited ended with.
@@ -1010,7 +1008,6 @@ function exitAfter(mutates port DebugPort) returns DebuggeeExitCode
 		_ = port.continueEvent(DebugDisposition.handled)
 		return code
 	end 'events'
-	panic("the wait for the end ended")
 end 'exitAfter'
 
 // The code that a process which exited ended with.

@@ -1,0 +1,71 @@
+let LintFixNeverReachedCaseDirName = "cli-lint-fix-deletes-code-that-never-runs"
+
+test 'lint --fix deletes the code that never runs, leaves a stretch with a comment, and the program still checks'
+	let head = ["typealias Tally = int(0 to 1000)", "", "function serve(n Tally) returns Tally", "\tvar seen = n", "\twhile true 'serving'", "\t\tif seen > 3 then return seen", "\t\tseen = try seen + n otherwise return 0", "\tend 'serving'"].joined(separator: "\n")
+	let lockFatal = ["end 'serve'", "", "function lockFatal()", "\tpanic(\"locked\")", "end 'lockFatal'", "", "function die()", "\tlockFatal()"].joined(separator: "\n")
+	let demanded = ["end 'die'", "", "function demanded(n Tally) returns Tally", "\tif n < 500 then return n", "\tdie()", "end 'demanded'", "", "function stopped()", "\tdie()"].joined(separator: "\n")
+	let noted = ["end 'stopped'", "", "function noted()", "\tdie()", "\tprint(\"one\\n\")", "\t// why this stays", "\tprint(\"never\\n\")", "end 'noted'", "", "function main() returns ExitCode", "\tprint(\"\{serve(1)\} \{demanded(2)\}\\n\")", "\tif serve(1) == 999 then stopped()", "\tif serve(1) == 998 then noted()", "\treturn 0", "end 'main'", ""].joined(separator: "\n")
+	// A declaration, a blank line and its use go in one round, so that no round leaves the use without its declaration.
+	let dead = ["\tlet word = \"never\"", "", "\tprint(\"\{word\}\\n\")"].joined(separator: "\n")
+	let program = [head.clone(), "\tpanic(\"never\")", lockFatal.clone(), "\tpanic(\"die\")", demanded.clone(), dead, noted.clone()].joined(separator: "\n")
+	let files = [harness.TreeFile.make("app/main.maxon", content: program)]
+	let treeCase = harness.TreeCase.staged(LintFixNeverReachedCaseDirName, files: files)
+	let found = "error E3229: app/main.maxon:9:2: unreachable code after the loop 'serving', which no 'break' leaves\nerror E3229: app/main.maxon:18:2: unreachable code after the call of 'lockFatal', which never returns\nerror E3229: app/main.maxon:28:2: unreachable code after the call of 'die', which never returns\nerror E3229: app/main.maxon:35:2: unreachable code after the call of 'die', which never returns\n"
+	treeCase.expectRun(["lint", "app"], exitCode: 1, stdout: "", stderr: found, left: files, what: "`maxon lint app` of a program with code that never runs")
+	let repaired = [harness.TreeFile.make("app/main.maxon", content: [head, lockFatal, demanded, noted].joined(separator: "\n"))]
+	let left = "error E3229: app/main.maxon:30:2: unreachable code after the call of 'die', which never returns\n"
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 1, stdout: "Fixed 3 finding(s) in app/main.maxon\n", stderr: left, left: repaired, what: "`maxon lint --fix app`, which leaves the stretch with a comment")
+	treeCase.expectRun([harness.CheckCommandName, "app"], exitCode: 0, stdout: "", stderr: "", left: repaired, what: "`maxon check app` of the repaired program, whose callers need no `return`")
+	treeCase.discard()
+end 'lint --fix deletes the code that never runs, leaves a stretch with a comment, and the program still checks'
+
+let LintFixGroundedCaseDirName = "cli-lint-fix-keeps-what-shows-that-a-function-never-comes-back"
+
+test 'lint --fix keeps the panic of a function that nothing else shows never to come back, and its callers still check'
+	// 'pairOne' and 'pairTwo' end in calls of one another, and the inference reads nothing into the 'try' of 'guarded'.
+	let head = ["typealias Tally = int(0 to 1000)", "", "enum Fault implements Error", "\tbad", "end 'Fault'", "", "function risky(n Tally) returns Tally throws Fault", "\tif n > 3 then throw Fault.bad", "\treturn n", "end 'risky'", "", "function pairOne(n Tally)", "\tpairTwo(n)", "\tpanic(\"one\")", "end 'pairOne'", "", "function pairTwo(n Tally)", "\tpairOne(n)", "\tpanic(\"two\")", "end 'pairTwo'", "", "function guarded(n Tally)", "\ttry 'run'", "\t\tlet got = try risky(n)", "\t\tprint(\"\{got\}\\n\")", "\t\tlockFatal()", "\t\tpanic(\"after\")", "\tend 'run' otherwise panic(\"failed\")", "end 'guarded'", "", "function lockFatal()", "\tpanic(\"locked\")", "end 'lockFatal'", "", "function grounded()", "\tother()"].joined(separator: "\n")
+	let other = ["end 'grounded'", "", "function other()", "\tlockFatal()"].joined(separator: "\n")
+	let dead = ["\tgrounded()", "\tpanic(\"other\")"].joined(separator: "\n")
+	let callers = ["end 'other'", "", "function byPair(n Tally) returns Tally", "\tif n > 500 then return n", "\tpairOne(n)", "end 'byPair'", "", "function byGuarded(n Tally) returns Tally", "\tif n > 500 then return n", "\tguarded(n)", "end 'byGuarded'", "", "function byGrounded(n Tally) returns Tally", "\tif n > 500 then return n", "\tgrounded()", "end 'byGrounded'", "", "function main() returns ExitCode", "\tprint(\"\{byPair(600)\} \{byGuarded(600)\} \{byGrounded(600)\}\\n\")", "\treturn 0", "end 'main'", ""].joined(separator: "\n")
+	let files = [harness.TreeFile.make("app/main.maxon", content: [head.clone(), "\tpanic(\"grounded\")", other.clone(), dead, callers.clone()].joined(separator: "\n"))]
+	let treeCase = harness.TreeCase.staged(LintFixGroundedCaseDirName, files: files)
+	let repaired = [harness.TreeFile.make("app/main.maxon", content: [head, other, callers].joined(separator: "\n"))]
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Fixed 2 finding(s) in app/main.maxon\nLinted app\n", stderr: "", left: repaired, what: "`maxon lint --fix app`")
+	treeCase.expectRun([harness.CheckCommandName, "app"], exitCode: 0, stdout: "", stderr: "", left: repaired, what: "`maxon check app` of the repaired program, whose callers need no `return`")
+	treeCase.discard()
+end 'lint --fix keeps the panic of a function that nothing else shows never to come back, and its callers still check'
+
+let LintFixChosenCaseDirName = "cli-lint-fix-keeps-what-a-directive-chooses"
+
+test 'lint --fix leaves a call whose function a directive can choose, and the text after it, as they are'
+	// Built for x64-linux each call below ends the program, and built for another system each returns.
+	let program = ["typealias Tally = int(0 to 1000)", "", "type Quits", "\tvar n as Tally", "", "\tstatic function create() returns Self", "\t\treturn Self\{n: 0\}", "\tend 'create'", "", "\tfunction leave()", "\t\tpanic(\"leave\")", "\tend 'leave'", "end 'Quits'", "", "type Stays", "\tvar n as Tally", "", "\tstatic function create() returns Self", "\t\treturn Self\{n: 0\}", "\tend 'create'", "", "\tfunction leave()", "\t\tprint(\"stays \{self.n\}\\n\")", "\tend 'leave'", "end 'Stays'", "", "function stop()", "\tpanic(\"stop\")", "end 'stop'", "", "type Holder", "\tvar n as Tally", "", "\tstatic function create() returns Self", "\t\treturn Self\{n: 0\}", "\tend 'create'", "", "\t#if not os(Linux)", "\t\tfunction stop()", "\t\t\tprint(\"method \{self.n\}\\n\")", "\t\tend 'stop'", "\t#endif", "", "\tfunction run()", "\t\tstop()", "\t\tprint(\"after\\n\")", "\tend 'run'", "end 'Holder'", "", "function byLocal()", "\t#if os(Linux)", "\t\tlet system = Quits.create()", "\t#else", "\t\tlet system = Stays.create()", "\t#endif", "\tsystem.leave()", "\tprint(\"after\\n\")", "end 'byLocal'", "", "function byField()", "\tlet host = util.Host.create()", "\thost.system.leave()", "\tprint(\"after\\n\")", "end 'byField'", "", "function byShadow()", "\t#if not os(Linux)", "\t\tlet stop = function() gives print(\"local\\n\")", "\t#endif", "\tstop()", "\tprint(\"after\\n\")", "end 'byShadow'", "", "function main() returns ExitCode", "\tbyLocal()", "\tbyField()", "\tbyShadow()", "\tlet holder = Holder.create()", "\tholder.run()", "\treturn 0", "end 'main'", ""].joined(separator: "\n")
+	let util = ["typealias Tally = int(0 to 1000)", "", "export type Quits", "\tvar n as Tally", "", "\tstatic function create() returns Self", "\t\treturn Self\{n: 0\}", "\tend 'create'", "", "\texport function leave()", "\t\tpanic(\"leave\")", "\tend 'leave'", "end 'Quits'", "", "export type Stays", "\tvar n as Tally", "", "\tstatic function create() returns Self", "\t\treturn Self\{n: 0\}", "\tend 'create'", "", "\texport function leave()", "\t\tprint(\"stays \{self.n\}\\n\")", "\tend 'leave'", "end 'Stays'", "", "export type Host", "\t#if os(Linux)", "\t\texport var system as Quits", "\t#else", "\t\texport var system as Stays", "\t#endif", "", "\texport static function create() returns Self", "\t\t#if os(Linux)", "\t\t\treturn Self\{system: Quits.create()\}", "\t\t#else", "\t\t\treturn Self\{system: Stays.create()\}", "\t\t#endif", "\tend 'create'", "end 'Host'", ""].joined(separator: "\n")
+	let files = [harness.TreeFile.make("app/main.maxon", content: program), harness.TreeFile.make("app/util/util.maxon", content: util)]
+	let treeCase = harness.TreeCase.staged(LintFixChosenCaseDirName, files: files)
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Linted app\n", stderr: "", left: files, what: "`maxon lint --fix app`")
+	treeCase.discard()
+end 'lint --fix leaves a call whose function a directive can choose, and the text after it, as they are'
+
+let LintFixCaughtThrowCaseDirName = "cli-lint-fix-keeps-the-panic-that-a-left-out-throw-leaves-to-show"
+
+test 'lint --fix keeps the panic that shows a function never to come back where its only throw is left out'
+	// Built for another system than x64-linux, 'f' holds no 'throw', and its last 'panic' is what its caller 'g' ends by.
+	let files = [harness.TreeFile.make("app/main.maxon", content: ["typealias Tally = int(0 to 1000)", "", "enum Fault implements Error", "\tbad", "end 'Fault'", "", "function risky(n Tally) throws Fault", "\tif n > 5 then throw Fault.bad", "end 'risky'", "", "function f(n Tally)", "\t#if os(Linux)", "\t\ttry 'a'", "\t\t\tif n == 2 then throw Fault.bad", "\t\t\ttry risky(n)", "\t\tend 'a' otherwise 'h'", "\t\t\tprint(\"caught \{n\}\\n\")", "\t\tend 'h'", "\t#endif", "\twhile true 'spin'", "\t\tpanic(\"spin \{n\}\")", "\tend 'spin'", "\tpanic(\"never\")", "end 'f'", "", "function g(n Tally) returns Tally", "\t#if os(Windows)", "\t\tf(n)", "\t#else", "\t\treturn 5", "\t#endif", "end 'g'", "", "function main() returns ExitCode", "\tprint(\"\{g(1)\}\\n\")", "\treturn 0", "end 'main'", ""].joined(separator: "\n"))]
+	let treeCase = harness.TreeCase.staged(LintFixCaughtThrowCaseDirName, files: files)
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Linted app\n", stderr: "", left: files, what: "`maxon lint --fix app`")
+	treeCase.discard()
+end 'lint --fix keeps the panic that shows a function never to come back where its only throw is left out'
+
+let LintFixLongPathCaseDirName = "cli-lint-fix-keeps-the-text-after-a-call-by-a-longer-path"
+
+test 'lint --fix leaves the text after a call by a path of more than one module word, as it is'
+	// Built for x64-windows 'a.b' is the value that module 'a' declares there, and its 'leave' returns.
+	let main = ["function run()", "\ta.b.leave()", "\tprint(\"after\\n\")", "end 'run'", "", "function main() returns ExitCode", "\trun()", "\treturn 0", "end 'main'", ""].joined(separator: "\n")
+	let outer = ["typealias Tally = int(0 to 1000)", "", "#if os(Windows)", "\texport type Thing", "\t\tvar n as Tally", "", "\t\tstatic function create() returns Self", "\t\t\treturn Self\{n: 0\}", "\t\tend 'create'", "", "\t\texport function leave()", "\t\t\tprint(\"stays \{self.n\}\\n\")", "\t\tend 'leave'", "\tend 'Thing'", "", "\texport let b = Thing.create()", "#endif", ""].joined(separator: "\n")
+	let inner = ["public function leave()", "\tpanic(\"leave\")", "end 'leave'", ""].joined(separator: "\n")
+	let files = [harness.TreeFile.make("app/main.maxon", content: main), harness.TreeFile.make("app/a/a.maxon", content: outer), harness.TreeFile.make("app/a/b/b.maxon", content: inner)]
+	let treeCase = harness.TreeCase.staged(LintFixLongPathCaseDirName, files: files)
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Linted app\n", stderr: "", left: files, what: "`maxon lint --fix app`")
+	treeCase.discard()
+end 'lint --fix leaves the text after a call by a path of more than one module word, as it is'

@@ -3404,6 +3404,30 @@ its statement, and its repair is a `let`'s.
 A deletion keeps what a program does, but for one thing: it does not keep a program from ending. A call of a function free of
 effects is deleted though a loop in it, or a recursion, may never return.
 
+E3229, code that can never run after a call or a block that always leaves, reads the bodies and the facts of the functions, not the
+effects. `checkStmts` records each block that it reads as live, keyed by its body, since a trial check may read a block twice, and
+`moduleVerify` judges the records of the functions that no error left unsound (`ast.Typing.unsoundBodies`). The finding is not
+pushed while the body is checked, where it would mark the body as failed and hide the errors of the later stages. A block gives at
+most one finding, at the statement after the first one that leaves (`ast.leaves`, or a loop that no `break` leaves) and after which
+the stretch is not needed as the end of the path; where a keyword at the start of a statement already ends the block, that is E3071
+alone, and a block inside a reported stretch is dead and gives none. The stretch is needed where it holds what E3013, E3059 or the
+enclosing block counts in place of a loop in a nested block, or what makes the function one that never returns or always throws.
+A function that never returns keeps a stretch unless it is grounded (`groundDiverging`): with every stretch deleted its paths
+still end in panics, calls of functions of other modules or calls of grounded ones, so functions whose ends rest only on calls of
+one another keep theirs.
+
+A call counts as leaving only where no directive can choose what it reaches (`check/diverges.maxon`, `namesAlike`): `namedCallee`
+gives its function by name alone, it stands outside every type and extension, it is a bare name of a function of its own module
+or a name after one word, and no word of the callee is one that a branch left out writes (`Tree.inactiveNames`). A longer path
+looks its later words up in other modules, whose left-out branches are not read. `FuncFacts.leavesByDirective` says
+that a `#if` may be why a function never returns or always throws: its text holds a group or stands in one, or it calls such a
+function, or one that never returns by a call that does not count. Every compile sets it beside the two facts, so an entry read
+from the build cache has it. A statement that leaves does not count where a call in it does not count or names such a function, or
+where a directive line stands between its start and the end of the block, since another target or build option may let control
+pass. Nor does any in a function that writes its exits (`ast.isExit`: `return`, and without `throws` a `throw`) only inside
+groups of its own. `lint --fix` deletes the stretch
+with the repair of E3071 (`check/fixes.maxon`, `unreachableFix`), which gives none where a directive stands among the lines.
+
 After a check fails, only a compile that judges discarded results can lower functions for their effects.
 Verification records errors in function bodies in `ast.Typing.unsoundBodies`. The check before lowering
 (`ir.hasSoundBody`) follows the types, calls and stored defaults a body needs. A plain call needs the callee's
@@ -4236,7 +4260,8 @@ or changes a record without naming the store's layout. None of the four makes a 
   stage after the lower that enters a body which no stage up to the lower did stops the compile with an internal error (`giveTask`).
 - **The facts** of a module, made at the end of its verify (`ast.exportedFacts`), are the digest of what the check of a module
   that names it reads of it that its shown text leaves out, because its check infers them from bodies: each function's
-  `FuncFacts` (whether it diverges or only throws, whether its receiver keeps its tables and stores no keys, its CPU level,
+  `FuncFacts` (whether it diverges or only throws and whether a `#if` may be why, whether its receiver keeps its tables and
+  stores no keys, its CPU level,
   whether it takes a count, whether it defers its reply and then the types its senders await), the inferred bits of its
   parameters' flags (`keepsTables`, `storesNoKeys`) and its typing's `CallFacts` (the places its functions lend, which
   parameters the borrowed result of each may lie in, whether its body may replace whole each value of a type parameter's type

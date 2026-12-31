@@ -222,13 +222,10 @@ typealias Integer = int(i64.min to i64.max)
 42
 ```
 
-<!-- test: a-statement-after-a-diverging-call-is-dead-not-refused -->
-A statement after a diverging call is unreachable, and is accepted rather than refused — the same
-answer a statement after an `if`/`else` whose branches all `return` gets. The `if` here is never
-entered, so the dead tail is reached by nothing and `main` answers on the false edge.
-⚠ This case is also the guard on the IMPLEMENTATION: the terminator is a SLOT, so a second one
-would panic the compiler at `emitTerminator`, and `return 7` below is a second one unless the dead
-block after the diverging call is a fresh block of its own.
+<!-- test: a-statement-after-a-diverging-call-is-dead -->
+A statement after a diverging call is unreachable, and `lint` reports it (E3229) — the same answer a
+statement after an `if`/`else` whose branches all `return` gets. `build` accepts it:
+`tests/run/a-statement-after-a-diverging-call-is-dead-not-refused` runs this program.
 ```maxon
 function fatal(tag Integer)
 	panic("fatal {tag}")
@@ -244,8 +241,8 @@ end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
-```exitcode
-3
+```maxoncstderr
+error E3229: specs/diverging-function/a-statement-after-a-diverging-call-is-dead.maxon:9:3: unreachable code after the call of 'fatal', which never returns
 ```
 
 <!-- test: a-body-that-panics-on-only-one-path-does-not-diverge -->
@@ -571,12 +568,10 @@ end 'main'
 6
 ```
 
-<!-- test: a-statement-after-an-always-throwing-call-is-dead-not-refused -->
-A statement after a propagating `try` on an always-throwing callee is unreachable, and is accepted
-rather than refused — the `panic` rule's answer one fact over.
-⚠ This case is also the guard on the IMPLEMENTATION: the terminator is a SLOT, so a second one would
-panic the compiler, and `return 7` below is a second one unless the dead block after the call is a
-fresh block of its own.
+<!-- test: a-statement-after-an-always-throwing-call-is-dead -->
+A statement after a propagating `try` on an always-throwing callee is unreachable, and `lint` reports
+it (E3229) — the `panic` rule's answer one fact over. `build` accepts it:
+`tests/run/a-statement-after-an-always-throwing-call-is-dead-not-refused` runs this program.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -601,8 +596,8 @@ function main() returns ExitCode
 	return try (try pick(false) otherwise 99) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-3
+```maxoncstderr
+error E3229: specs/diverging-function/a-statement-after-an-always-throwing-call-is-dead.maxon:16:3: unreachable code after the call of 'abandon', which always throws
 ```
 
 <!-- test: a-caught-always-throwing-call-still-comes-back -->

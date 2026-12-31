@@ -589,7 +589,6 @@ function drained(mutates reader ChildOutputReader, marker String) returns String
 			ended then return seen
 		end 'read'
 	end 'reading'
-	panic("drained: the loop returns when the stream ends")
 end 'drained'
 
 function main() returns ExitCode
@@ -640,7 +639,6 @@ function drained(mutates reader ChildOutputReader, marker String) returns String
 			ended then return seen
 		end 'read'
 	end 'reading'
-	panic("drained: the loop returns when the stream ends")
 end 'drained'
 
 function main() returns ExitCode

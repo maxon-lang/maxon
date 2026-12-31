@@ -4519,8 +4519,9 @@ elements (`count` and `isEmpty` read none, and are judged), and a generic functi
 parameters, unless it only takes its values to read them and runs nothing of theirs (`Set.count` is
 judged).
 
-`maxon lint --fix` deletes a statement only where doing so keeps what the program does: a statement that may leave (`return`,
-`break`, `continue`, `throw`, a failure passed on or taken by a `try` block), reads a `lazy` parameter or has any effect stays.
+For these two rules, `maxon lint --fix` deletes a statement only where doing so keeps what the program does: a statement that
+may leave (`return`, `break`, `continue`, `throw`, a failure passed on or taken by a `try` block), reads a `lazy` parameter or
+has any effect stays.
 It does not keep a program from ending: a call of a function with no effect is deleted though a loop or a recursion in it may
 never return.
 
@@ -5101,7 +5102,38 @@ off, so a function whose `return`s are all inside such a loop is missing none. A
 uses a bare `return`, or none.
 
 A function whose every path ends in `panic`, `Process.exit` or a call of such a function never returns. A call of it
-ends its path, so no `return` is needed after it, and it may stand as an `otherwise` value.
+ends its path, so no `return` is needed after it, and it may stand as an `otherwise` value. A function that states
+`throws`, writes no `return` and ends with a `throw` always throws, and a `try` that passes its failure on ends its path
+too.
+
+`build`, `check` and `test` accept a statement that can never run after a call or a block that always leaves.
+`maxon lint` reports it as **E3229**:
+
+- after a call of a function that never returns, or a `try` that passes on the failure of one that always throws;
+- after an `if`, a `match` or a `try` whose every branch leaves;
+- after a `while true` loop that no `break` leaves.
+
+Each stretch of such statements gets one finding, at its first statement, and the message names what leaves, as in
+`unreachable code after the call of 'fail', which never returns`. `maxon lint --fix` deletes the stretch. A comment on
+or between the dead statements keeps the fix away; one before the first or after the last stays while the code goes. A
+statement after a `return`, `throw`, `break`, `continue`, `panic` or `Process.exit` is **E3071** instead, an error of
+every compile.
+
+Nothing is reported in these cases:
+
+- **An `#if` may decide.** A function whose call leaves holds an `#if` or is declared inside one, or never returns by
+  way of such a function, so another target or build option may let the call come back. Nor is anything reported where a
+  directive stands in what leaves or among the statements after it, or in a function that writes a `return`, or without
+  `throws` a `throw`, only inside an `#if` of its own. An `#if` around the whole function changes nothing.
+- **The call may reach another function.** A call counts only by a function's own name, outside a type: `fail()` of a
+  function of the same module, or after one word, as `util.fail()` or `Process.exit`. A method, a static of a type or
+  an alias, a call through a value, a call inside a `type` or an `extension`, a bare name of another module's function,
+  a longer path such as `a.b.fail()`, and a name that a branch left out also writes are taken to come back, since a
+  `#if` may choose what they reach. So is a call of a function that never returns only by way of such a call.
+- **The language needs the statement as the end of the path.** After a `while true` loop inside another block, a
+  `return`, `throw`, `panic` or other statement that leaves is what ends that block, since the loop alone does not. The
+  statement after such a loop that makes its function one that never returns stays too, as does the last `throw` that
+  makes a function one that always throws.
 
 ### Variable Declaration and Assignment
 

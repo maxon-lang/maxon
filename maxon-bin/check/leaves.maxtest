@@ -1,0 +1,98 @@
+// What the declare knows of a function whose calls do not go on: whether it never comes back or only throws, and whether a
+// `#if` may be why (ast.FuncFacts). The program is compiled for x64-linux, so `#if os(Linux)` keeps its branch.
+
+let leavesUtil = "export function halt()\n\t#if os(Linux)\n\t\tpanic(\"halt\")\n\t#endif\nend 'halt'\n\nexport function relay()\n\thalt()\nend 'relay'\n"
+
+let leavesRoot = "enum Fault implements Error\n\tbad\nend 'Fault'\n\nfunction plain()\n\tpanic(\"plain\")\nend 'plain'\n\nfunction inBody()\n\t#if os(Linux)\n\t\tprint(\"linux\")\n\t#endif\n\tpanic(\"inBody\")\nend 'inBody'\n\nfunction branchOnly()\n\t#if os(Linux)\n\t\tpanic(\"branchOnly\")\n\t#endif\nend 'branchOnly'\n\nfunction outer()\n\tmiddle()\nend 'outer'\n\nfunction middle()\n\tbranchOnly()\nend 'middle'\n\nfunction early()\n\tlate()\n\tplain()\nend 'early'\n\nfunction late()\n\tbranchOnly()\nend 'late'\n\nfunction certain()\n\tbranchOnly()\n\tpanic(\"certain\")\nend 'certain'\n\nfunction overPlain()\n\tplain()\nend 'overPlain'\n\nfunction across()\n\tutil.relay()\nend 'across'\n\n#if os(Linux)\n\tfunction either()\n\t\tpanic(\"either\")\n\tend 'either'\n#else\n\tfunction either()\n\tend 'either'\n#endif\n\n#if os(Linux)\n\t#if testing(false)\n\t#endif\n\n\tfunction afterNested()\n\t\tpanic(\"afterNested\")\n\tend 'afterNested'\n#endif\n\nfunction afterGroups()\n\tpanic(\"afterGroups\")\nend 'afterGroups'\n\nfunction abandon() throws Fault\n\t#if os(Linux)\n\t\tthrow Fault.bad\n\t#endif\nend 'abandon'\n\nfunction refuse() throws Fault\n\tthrow Fault.bad\nend 'refuse'\n\nfunction comesBack()\n\t#if os(Linux)\n\t\tprint(\"back\")\n\t#endif\nend 'comesBack'\n\ntypealias Slot = int(0 to 10)\n\nfunction stop()\n\tpanic(\"stop\")\nend 'stop'\n\ntype Holder\n\tvar n as Slot\n\n\t#if not os(Linux)\n\t\tfunction stop()\n\t\t\tprint(\"method\")\n\t\tend 'stop'\n\t#endif\n\n\tfunction quit()\n\t\tstop()\n\tend 'quit'\nend 'Holder'\n\nfunction unwritten()\n\tpanic(\"unwritten\")\nend 'unwritten'\n\nfunction overUnwritten()\n\tunwritten()\nend 'overUnwritten'\n\n#if testing(true)\n\tfunction tested()\n\t\tunwritten()\n\tend 'tested'\n#endif\n"
+
+let leavesUtilPath = "util/util.maxon"
+
+typealias LeavesNotes = Array with String
+
+// orderedProgram loads into p, parses and resolves the program whose root is main.maxon, which holds root, with the module
+// util where that holds any text, and gives its modules but the library's, each after those it names.
+function orderedProgram(mutates p ast.Project, root String, util String, mutates errs diag.ErrorList) returns ModuleOrder
+	var memory = project.discoverSourceInto(p, path: "main.maxon", text: root.clone(), errs: errs)
+	if not util.isEmpty() 'util'
+		let utilAt = project.addFilesModule(p, paths: [leavesUtilPath.clone()], modulePath: "util")
+		let main = ast.modIndex(p.rootModule)
+		p.moduleToChange(main).childNames.push("util")
+		p.moduleToChange(main).childIDs.push(p.moduleAt(utilAt).id)
+		memory.add(project.SourceFile.make(leavesUtilPath.clone(), text: util.clone()))
+	end 'util'
+	project.parseModules(p, first: 0, memory: memory, errs: errs)
+	resolve.resolveProject(p, errs: errs)
+	var order = ModuleOrder.create(0)
+	for module in project.topoOrder(project.newGraph(p)) 'ordered'
+		if not p.moduleAt(ast.modIndex(module)).tier.isLibrary then order.push(module)
+	end 'ordered'
+	return order
+end 'orderedProgram'
+
+// runStage lends the module of state its stage of phase and runs it, for the caller to read what it made before giving it back
+// (returnStage).
+function runStage(mutates p ast.Project, mutates state ModuleState, phase ast.Phase, mutates errs diag.ErrorList)
+	state.checker.failedBefore = errs.count() > 0
+	state.unit = ast.lendModule(p, module: state.unit.module, lent: ast.Lent.tree, phase: phase, inputs: ast.Inputs.new())
+	match phase 'stage'
+		aliases then moduleAliases(state, p: p, errs: errs)
+		declare then moduleDeclare(state, p: p, errs: errs)
+		constantOrder then moduleConstantOrder(state, p: p, errs: errs)
+		constants then moduleConstants(state, p: p, errs: errs)
+		bodies then moduleBodies(state, p: p, errs: errs)
+		verify then runVerify(state, p: p, errs: errs)
+		builtins or
+		parse or
+		resolve or
+		lower or
+		inline or
+		emit or
+		project then panic("a test of the check runs no stage {phase}")
+	end 'stage'
+end 'runStage'
+
+function runVerify(mutates state ModuleState, p ast.Project, mutates errs diag.ErrorList)
+	var clock = table.PhaseClock.off()
+	moduleVerify(state, p: p, failedBefore: errs.count() > 0, declared: errs.count() == 0, clock: clock, errs: errs)
+end 'runVerify'
+
+function returnStage(mutates p ast.Project, mutates state ModuleState)
+	let module = state.unit.module
+	ast.giveBack(p, ms: exchange(state.unit, value: ast.ModuleState.idle(module)))
+end 'returnStage'
+
+// declaredLeaves declares every module of the two-module program, each after those it names, and gives a note of each
+// function of the program: its name, then whether it never comes back, whether it only throws and whether a directive may
+// be why.
+function declaredLeaves() returns LeavesNotes
+	var errs = diag.ErrorList.create(0)
+	var p = ast.Project.new("", home: project.findHome(), target: ast.Target.linuxX64())
+	let order = orderedProgram(p, root: leavesRoot, util: leavesUtil, errs: errs)
+	var notes = LeavesNotes.create(0)
+	for module in order 'modules'
+		var state = startModule(module, typing: ast.Typing.new(module), role: EntryRole.none)
+		runStage(p, state: state, phase: ast.Phase.aliases, errs: errs)
+		returnStage(p, state: state)
+		runStage(p, state: state, phase: ast.Phase.declare, errs: errs)
+		noteLeaves(p, state: state, notes: notes)
+		returnStage(p, state: state)
+	end 'modules'
+	if errs.count() > 0 then panic("leaves: {errs.get(0).format()}")
+	return notes
+end 'declaredLeaves'
+
+function noteLeaves(p ast.Project, state ModuleState, mutates notes LeavesNotes)
+	for fid in state.functions 'functions'
+		let entry = ast.funcEntry(state.unit.funcs, funcReads: p.funcs, f: fid)
+		notes.push("{entry.name} {entry.facts.diverges} {entry.facts.alwaysThrows} {entry.facts.leavesByDirective}")
+	end 'functions'
+end 'noteLeaves'
+
+test 'a directive that may be why a function does not come back is kept on its entry'
+	let notes = declaredLeaves()
+	let expected = LeavesNotes from ["plain true false false", "inBody true false true", "branchOnly true false true", "outer true false true", "middle true false true", "early true false true", "late true false true", "certain true false false", "overPlain true false false", "halt true false true", "relay true false true", "across true false true", "either true false true", "afterNested true false true", "afterGroups true false false", "abandon false true true", "refuse false true false", "comesBack false false false", "stop true false false", "quit true false true", "unwritten true false false", "overUnwritten true false true"]
+	for note in expected 'expected'
+		if not notes.contains(note) then panic("leaves: no function is noted '{note}' among {notes.joined(separator: ", ")}")
+	end 'expected'
+	table.assertEqStr("{notes.count()}", expected: "{expected.count()}", label: "the functions of the program")
+end 'a directive that may be why a function does not come back is kept on its entry'

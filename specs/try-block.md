@@ -2343,8 +2343,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-3
+```maxoncstderr
+error E3229: specs/try-block/a-statement-after-a-try-block-whose-both-edges-leave.maxon:14:2: unreachable code after the try 'work', which leaves on every path
 ```
 
 <!-- test: an-error-binding-copied-into-a-let-after-a-boxed-arm -->

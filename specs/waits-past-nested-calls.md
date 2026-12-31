@@ -6040,6 +6040,7 @@ error E3957: specs/waits-past-nested-calls/a-posted-kind-of-a-generic-service-se
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
   has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3229: specs/waits-past-nested-calls/a-posted-kind-of-a-generic-service-sends-past-a-call-nested-too-deep.maxon:68:3: unreachable code after the if 'big', whose every branch leaves
 ```
 
 <!-- test: a-posted-kind-of-a-generic-service-sends-past-a-call-nested-too-deep-within -->
@@ -6135,6 +6136,7 @@ error E3957: specs/waits-past-nested-calls/a-posted-kind-of-a-generic-service-se
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
   has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3229: specs/waits-past-nested-calls/a-posted-kind-of-a-generic-service-sends-past-a-call-nested-too-deep-within.maxon:68:3: unreachable code after the if 'big', whose every branch leaves
 ```
 
 <!-- test: a-posted-kind-of-a-generic-service-sends-past-a-call-nested-too-deep-split -->
@@ -6232,6 +6234,7 @@ error E3957: specs/waits-past-nested-calls/a-posted-kind-of-a-generic-service-se
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
   has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3229: specs/waits-past-nested-calls/a-posted-kind-of-a-generic-service-sends-past-a-call-nested-too-deep-split.maxon:70:3: unreachable code after the if 'big', whose every branch leaves
 ```
 
 <!-- test: every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots -->

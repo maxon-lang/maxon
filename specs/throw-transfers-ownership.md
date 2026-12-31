@@ -327,7 +327,6 @@ function probe(body Body) returns Integer throws Err
 	match w 'o'
 		held(b) then throw b.e.clone()
 	end 'o'
-	return 0
 end 'probe'
 
 function whyLen(e Err) returns Integer

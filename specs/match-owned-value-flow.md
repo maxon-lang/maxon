@@ -53,7 +53,6 @@ function main() returns ExitCode
 		zero then return 0
 		val(n) then return try n as ExitCode otherwise panic("out of range")
 	end 'check'
-	return 0
 end 'main'
 ```
 ```exitcode
@@ -76,7 +75,6 @@ function main() returns ExitCode
 		val(n) then return try n as ExitCode otherwise panic("out of range")
 		zero then return 0
 	end 'check'
-	return 0
 end 'main'
 ```
 ```exitcode
@@ -103,7 +101,6 @@ function main() returns ExitCode
 		silent then return 0
 		text(_, code) then return try code as ExitCode otherwise panic("out of range")
 	end 'check'
-	return 0
 end 'main'
 ```
 ```exitcode

@@ -40,18 +40,19 @@ typealias RangeByName = Map with String, Range
 typealias TypeByName = Map with String, String
 
 // Support is what the backend's source declares about the names that rules use: the ranges of its integer types and of
-// its constants, and the type each function returns.
+// its constants, the type each function returns, and the functions no call of which comes back.
 type Support
 	var types as RangeByName
 	var constants as RangeByName
 	var functions as TypeByName
+	var neverReturning as StringArray
 
 	static function empty() returns Support
 		var types = RangeByName.create()
 		types.upsert("FullRangeInt", value: i64Range())
 		types.upsert("Word", value: i64Range())
 		types.upsert("Count", value: Range.make(source.Bound.exact(false, magnitude: 0), hi: source.Bound.exact(false, magnitude: ascii.maxWord)))
-		return Support{types: types, constants: RangeByName.create(), functions: TypeByName.create()}
+		return Support{types: types, constants: RangeByName.create(), functions: TypeByName.create(), neverReturning: StringArray.create(0)}
 	end 'empty'
 end 'Support'
 
@@ -88,13 +89,13 @@ end 'SupportLine'
 
 typealias SupportLines = Array with SupportLine
 
-// readSupport reads the typealiases, the constants of a literal and the return types of the functions of the backend's
-// hand-written files and target's, in the order of their names.
+// readSupport reads the typealiases, the constants of a literal, the return types of the functions and the functions that
+// never come back of the backend's hand-written files and target's, in the order of their names.
 function readSupport(root String) returns Support throws RuleError
 	var s = Support.empty()
 	var lines = SupportLines.create(0)
-	try readSupportLines(root, dir: backendDir, qualifier: "", lines: lines)
-	try readSupportLines(root, dir: targetDir, qualifier: targetQualifier, lines: lines)
+	try readSupportLines(root, dir: backendDir, qualifier: "", lines: lines, s: s)
+	try readSupportLines(root, dir: targetDir, qualifier: targetQualifier, lines: lines, s: s)
 	// A constant names its type, which may be declared in a file that comes after its own.
 	for line in lines 'types'
 		try readType(s, line: line) otherwise (problem) 'type'
@@ -109,7 +110,7 @@ function readSupport(root String) returns Support throws RuleError
 	return s
 end 'readSupport'
 
-function readSupportLines(root String, dir String, qualifier String, mutates lines SupportLines) throws RuleError
+function readSupportLines(root String, dir String, qualifier String, mutates lines SupportLines, mutates s Support) throws RuleError
 	let names = try output.maxonFiles(root, dir: dir) otherwise (error) 'unlisted'
 		throw RuleError.file(error)
 	end 'unlisted'
@@ -123,6 +124,9 @@ function readSupportLines(root String, dir String, qualifier String, mutates lin
 			let number = try i + 1 otherwise panic("rule: a line past a word")
 			lines.push(SupportLine.make(file.clone(), line: number, text: line.clone(), qualifier: qualifier.clone()))
 		end 'lines'
+		for each in source.neverReturning(src) 'never'
+			s.neverReturning.push("{qualifier}{each}")
+		end 'never'
 	end 'read'
 end 'readSupportLines'
 

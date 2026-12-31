@@ -666,7 +666,8 @@ elements (`count` and `isEmpty` read none, and are judged), and a generic functi
 parameters, unless it only takes its values to read them and runs nothing of theirs (`Set.count` is
 judged).
 
-`maxon lint --fix` deletes a statement only where doing so keeps what the program does: a statement that may leave (`return`,
-`break`, `continue`, `throw`, a failure passed on or taken by a `try` block), reads a `lazy` parameter or has any effect stays.
+For these two rules, `maxon lint --fix` deletes a statement only where doing so keeps what the program does: a statement that
+may leave (`return`, `break`, `continue`, `throw`, a failure passed on or taken by a `try` block), reads a `lazy` parameter or
+has any effect stays.
 It does not keep a program from ending: a call of a function with no effect is deleted though a loop or a recursion in it may
 never return.

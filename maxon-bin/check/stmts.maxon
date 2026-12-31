@@ -22,18 +22,11 @@ function failOutOfRangeAt(mutates c Checker, p ast.Project, ms ast.ModuleState, 
 	checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: valueOutOfRange(p, ms: ms, value: value, target: target, site: site, targetReads: c.reads), errs: errs)
 end 'failOutOfRangeAt'
 
-// endsInEndlessLoop is whether the last statement of a body is a loop that only a break leaves (ast.leftByBreakAlone) and that
-// none does, as maxon has it: its only ways out are a return, a throw or a panic inside it, so the end of the body is never
-// reached. The jumps of the body are resolved by the time it is asked.
+// endsInEndlessLoop is whether the last statement of a body is an endless loop, as maxon has it: its only ways out are a
+// return, a throw or a panic inside it, so the end of the body is never reached.
 function endsInEndlessLoop(c Checker, tree ast.Tree, body diag.U32) returns bool
 	let loop = ast.lastStatement(tree, body: body)
-	if loop == 0 or not ast.leftByBreakAlone(tree, loop: loop) then return false
-	for i in c.typing.jumps.inKeyOrder() 'jumps'
-		if c.typing.jumps.valueAt(i) == loop and tree.kindOf(ast.nodeOf(c.typing.jumps.keyAt(i))) == ast.NodeKind.breakStmt 'leaves'
-			return false
-		end 'leaves'
-	end 'jumps'
-	return true
+	return loop != 0 and ast.leftByBreakAlone(tree, loop: loop) and not c.brokenLoops.has(loop as Count)
 end 'endsInEndlessLoop'
 
 // panicWord is the keyword written as a call, `panic("why")`, that ends a program.
@@ -60,15 +53,22 @@ function keywordTerminator(p ast.Project, ms ast.ModuleState, s ast.NodeID) retu
 	return "{ast.nameExprName(tree, id: ast.memberExprObj(tree, id: member))}.{ast.memberExprName(tree, id: member)}"
 end 'keywordTerminator'
 
+// endsByKeyword is whether the statement s is a keyword terminator, after which only E3071 speaks of its block.
+function endsByKeyword(p ast.Project, ms ast.ModuleState, s ast.NodeID) returns bool
+	_ = try keywordTerminator(p, ms: ms, s: s) otherwise return false
+	return true
+end 'endsByKeyword'
+
 // failUnreachable reports the statement that follows a keyword terminator, where the code after it starts.
 function failUnreachable(mutates c Checker, p ast.Project, ms ast.ModuleState, body diag.U32, index Count, mutates errs diag.ErrorList)
 	if let word = try keywordTerminator(p, ms: ms, s: ms.tree().listAt(body, index: index) as ast.NodeID) 'terminator'
-		failAfter(c, tree: ms.tree(), leaving: ms.tree().listAt(body, index: index) as ast.NodeID, next: ms.tree().listAt(body, index: table.successor(index)) as ast.NodeID, word: word, errs: errs)
+		failAfter(c, tree: ms.tree(), leaving: ms.tree().listAt(body, index: index) as ast.NodeID, next: ms.tree().listAt(body, index: table.successor(index)) as ast.NodeID, code: diag.errUnreachableCode, msg: diag.unreachableCode(word), errs: errs)
 	end 'terminator'
 end 'failUnreachable'
 
-function failAfter(mutates c Checker, tree ast.Tree, leaving ast.NodeID, next ast.NodeID, word String, mutates errs diag.ErrorList)
-	checkFailFixed(c.modID, off: tree.startOf(next), code: diag.errUnreachableCode, msg: diag.unreachableCode(word), fix: unreachableFix(tree, leaving: leaving, first: next), errs: errs)
+// failAfter reports, at next, the statements of a block that the statement leaving keeps from running.
+function failAfter(c Checker, tree ast.Tree, leaving ast.NodeID, next ast.NodeID, consumes code String, consumes msg String, mutates errs diag.ErrorList)
+	checkFailFixed(c.modID, off: tree.startOf(next), code: code, msg: msg, fix: unreachableFix(tree, leaving: leaving, first: next), errs: errs)
 end 'failAfter'
 
 function checkBlock(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, body diag.U32, mutates errs diag.ErrorList)
@@ -103,6 +103,8 @@ function checkStmts(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	end 'each'
 	if errs.count() != seen then _ = haltsBody(c, errs: errs, mark: seen)
 	c.dead = outer
+	// Judged once the module is verified (judgeNeverReached): an error here would make the body one that failed.
+	if c.lints and not outer and count > 1 then c.recordedBlocks.insert(body as Count, value: RecordedBlock.make(c.currentFunction(), owner: c.owner, isFunctionBody: body == c.functionBody, exitsHang: c.exitsHang))
 end 'checkStmts'
 
 // haltsBody is whether the errors after mark, or one met earlier in the body, end the check of the body being checked: the
@@ -378,12 +380,18 @@ end 'callAlwaysThrows'
 
 // calledEntryFact is, of the function the call e calls, whether it can only throw (throws) or never comes back.
 function calledEntryFact(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, throws bool) returns bool
-	if ms.tree().kindOf(call) != ast.NodeKind.callExpr then return false
-	let slot = try c.typing.calls.find(call as Count) otherwise return false
-	if not c.typing.calls.valueAt(slot).kind.runsItsFunction() then return false
-	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.typing.calls.valueAt(slot).fn)
+	let f = try typedCallee(c, tree: ms.tree(), call: call) otherwise return false
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)
 	return entry.facts.alwaysThrows if throws else entry.facts.diverges
 end 'calledEntryFact'
+
+// typedCallee is the function that the expression call, as it was typed, runs.
+function typedCallee(c Checker, tree ast.Tree, call ast.NodeID) returns ast.FuncID throws ast.Miss
+	if tree.kindOf(call) != ast.NodeKind.callExpr then throw ast.Miss.notFound
+	let slot = try c.typing.calls.find(call as Count) otherwise throw ast.Miss.notFound
+	if not c.typing.calls.valueAt(slot).kind.runsItsFunction() then throw ast.Miss.notFound
+	return c.typing.calls.valueAt(slot).fn
+end 'typedCallee'
 
 function checkIf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
 	let cond = ast.ifStmtCond(ms.tree(), id: s)
@@ -2106,6 +2114,7 @@ function refuseParallelJump(mutates c Checker, p ast.Project, ms ast.ModuleState
 		if leaves then break 'blocks'
 	end 'blocks'
 	c.typing.jumps.insert(s as Count, value: target)
+	if isBreak then c.brokenLoops.insert(target as Count, value: true)
 end 'refuseParallelJump'
 
 // resolveJump is the loop or match that a break or a continue leaves or repeats. It throws after it reported why there is

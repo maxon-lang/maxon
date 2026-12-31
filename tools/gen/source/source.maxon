@@ -1,4 +1,9 @@
-// What the generators read of Maxon source as Go's generators read it: an integer and where a bracket closes.
+// What the generators read of Maxon source: an integer as Go reads one, where a bracket closes, and the functions no call of
+// which comes back.
+
+export let functionStart = "function "
+
+let endStart = "end '"
 
 let plusByte = 43 as Byte
 
@@ -132,6 +137,42 @@ function separatorsPlaced(digits String, prefixed bool) returns bool
 	end 'separators'
 	return afterDigit
 end 'separatorsPlaced'
+
+// neverReturning are the names of the functions that src declares at the start of a line that no call comes back from, as
+// their declarations show by themselves: none writes a return, and the last statement is a panic, or in a function that
+// throws, a throw.
+export function neverReturning(src String) returns StringArray
+	var names = StringArray.create(0)
+	var declaration = StringArray.create(0)
+	for line in src.lines() 'lines'
+		if line.startsWith(functionStart) then declaration = StringArray.create(0)
+		declaration.push(line.clone())
+		if not line.startsWith(endStart) then continue 'lines'
+		if neverComesBack(declaration) 'never'
+			let words = line.split("'")
+			let name = try words.get(1) otherwise panic("source: an end with no name")
+			names.push(name.clone())
+		end 'never'
+		declaration = StringArray.create(0)
+	end 'lines'
+	return names
+end 'neverReturning'
+
+// neverComesBack is neverReturning's test of the lines of one declaration, its header first and its end last.
+function neverComesBack(declaration StringArray) returns bool
+	let header = try declaration.first() otherwise panic("source: a declaration of no line")
+	if not header.startsWith(functionStart) then return false
+	let throwing = header.contains(" throws ")
+	var last = ""
+	for (i, line) in declaration.enumerated() 'body'
+		let code = line.trim()
+		if i == 0 or code == "" or code.startsWith("//") or line.startsWith(endStart) then continue 'body'
+		let words = code.splitOn()
+		if words.contains("return") or (not throwing and words.contains("throw")) then return false
+		last = line.clone()
+	end 'body'
+	return last.startsWith("\tthrow " if throwing else "\tpanic(")
+end 'neverComesBack'
 
 // closingAt is where the bracket that opens text at from closes, or a miss where it does not close.
 export function closingAt(text String, from Count, open Byte, close Byte) returns Count throws Miss

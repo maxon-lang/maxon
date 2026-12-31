@@ -521,7 +521,6 @@ end 'child'
 function main() returns ExitCode
 	if CommandLine.args().count() > 1 'iAmTheChild'
 		child()
-		return 0
 	end 'iAmTheChild'
 	let me = try Process.executablePath() otherwise return 2
 	var argv = StringArray.create(0)

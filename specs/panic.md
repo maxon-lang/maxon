@@ -92,7 +92,6 @@ end 'fail'
 
 function main() returns ExitCode
 	fail()
-	return 0
 end 'main'
 ```
 ```exitcode

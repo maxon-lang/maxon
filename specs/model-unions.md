@@ -8853,7 +8853,6 @@ function pull(consumes u Ub) returns Bx
 		u0 then return Bx.create(0)
 		u1(o) then return o.clone()
 	end 'x1'
-	return Bx.create(1)
 end 'pull'
 
 function main() returns ExitCode

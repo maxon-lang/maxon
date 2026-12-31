@@ -4562,7 +4562,6 @@ function drainOf(consumes reader ChildOutputReader) returns Lines throws StreamE
 			ended then return count
 		end 'read'
 	end 'lineLoop'
-	panic("drainOf: the loop above is only left by `return` or `throw`")
 end 'drainOf'
 
 function main() returns ExitCode
@@ -4618,7 +4617,6 @@ function drainOf(consumes reader ChildOutputReader) returns Lines throws StreamE
 			ended then return count
 		end 'read'
 	end 'lineLoop'
-	panic("drainOf: the loop above is only left by `return` or `throw`")
 end 'drainOf'
 
 function main() returns ExitCode
@@ -4992,7 +4990,6 @@ function drainOf(consumes reader ChildOutputReader) returns Lines throws StreamE
 			ended then return count
 		end 'read'
 	end 'lineLoop'
-	panic("drainOf: the loop above is only left by `return` or `throw`")
 end 'drainOf'
 
 function main() returns ExitCode
@@ -5043,7 +5040,6 @@ function drainOf(consumes reader ChildOutputReader) returns Lines throws StreamE
 			ended then return count
 		end 'read'
 	end 'lineLoop'
-	panic("drainOf: the loop above is only left by `return` or `throw`")
 end 'drainOf'
 
 function main() returns ExitCode

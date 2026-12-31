@@ -231,7 +231,6 @@ function acceptedPort(mutates reader ChildOutputReader) returns NetworkPort thro
 			return try address.port() otherwise throw InteropError.noPort
 		end 'listening'
 	end 'reading'
-	panic("acceptedPort: the loop returns or throws")
 end 'acceptedPort'
 
 type OpensslServer
@@ -569,7 +568,6 @@ function acceptedPort(mutates reader ChildOutputReader) returns NetworkPort thro
 			return try address.port() otherwise throw InteropError.noPort
 		end 'listening'
 	end 'reading'
-	panic("acceptedPort: the loop returns or throws")
 end 'acceptedPort'
 
 type OpensslServer
@@ -926,7 +924,6 @@ function acceptedPort(mutates reader ChildOutputReader) returns NetworkPort thro
 			return try address.port() otherwise throw InteropError.noPort
 		end 'listening'
 	end 'reading'
-	panic("acceptedPort: the loop returns or throws")
 end 'acceptedPort'
 
 type OpensslServer
@@ -1264,7 +1261,6 @@ function acceptedPort(mutates reader ChildOutputReader) returns NetworkPort thro
 			return try address.port() otherwise throw InteropError.noPort
 		end 'listening'
 	end 'reading'
-	panic("acceptedPort: the loop returns or throws")
 end 'acceptedPort'
 
 type OpensslServer
@@ -2617,7 +2613,6 @@ function acceptedPort(mutates reader ChildOutputReader) returns NetworkPort thro
 			return try address.port() otherwise throw InteropError.noPort
 		end 'listening'
 	end 'reading'
-	panic("acceptedPort: the loop returns or throws")
 end 'acceptedPort'
 
 type OpensslServer

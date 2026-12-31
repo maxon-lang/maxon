@@ -690,8 +690,10 @@ end 'main'
 0
 ```
 
-<!-- test: a-retain-in-code-nothing-reaches-is-left-alone -->
-The statement after the exhaustive `if`/`else` returns is never reached. Its call to `touch` still compiles, and must neither change the answer nor trouble the checks of the reachable paths.
+<!-- test: a-retain-in-code-nothing-reaches-is-unreachable-code -->
+The statement after the exhaustive `if`/`else` returns is never reached, and `lint` reports it (E3229). `build` accepts it:
+`tests/run/a-retain-in-code-nothing-reaches-is-left-alone` holds that its call to `touch` neither changes the answer nor
+troubles the checks of the reachable paths.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -721,11 +723,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```stdout
-1
-```
-```exitcode
-0
+```maxoncstderr
+error E3229: specs/returned-parameters/a-retain-in-code-nothing-reaches-is-unreachable-code.maxon:17:2: unreachable code after the if 'yes', whose every branch leaves
 ```
 
 <!-- test: a-rebind-in-one-arm-of-a-branch-beside-an-image-literal-in-the-other-is-written-through-a-copy -->

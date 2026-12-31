@@ -1067,7 +1067,6 @@ function readsLines(options TlsClientOptions, port NetworkPort) returns String
 			return armResult1
 		end 'leaving'
 	end 'reading'
-	panic("readsLines: the loop returns when the stream ends")
 end 'readsLines'
 
 function main() returns ExitCode

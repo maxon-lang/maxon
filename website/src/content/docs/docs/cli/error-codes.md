@@ -1370,6 +1370,16 @@ A top-level or `static` `let`, the raw value of an enum's or a union's case, or 
 
 Two `foreign function`s of one `foreign type` call the same C function: each has its name, or the name that its `has symbol` says, and a foreign type declares a C function once. Remove one of the two, or name in `has symbol` the other function of the library that it is meant to call. Two foreign types may each declare the same C function.
 
+### E3229 — `codeNeverReached`
+
+A statement can never run, because an earlier statement of its block always leaves: a call of a function that never returns or that always throws, an `if`, `match` or `try` whose every branch leaves, or a `while true` that no `break` leaves. Delete the statement and those after it, or change the one that leaves so that a run can get past it. `maxon lint --fix` deletes them, to the end of their block, where no comment or `#if` stands among their lines.
+
+A lint rule: `maxon lint`, `maxon spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.
+
+The compiler reports it as:
+
+- `unreachable code after {what}`
+
 ### E3900 — `moveOutOfBorrow`
 
 A borrowed value is moved somewhere that would own it.

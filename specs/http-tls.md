@@ -1533,7 +1533,6 @@ function exchangeAlert(mutates client TcpClient) returns String
 		end 'unended'
 		if chunk.isEmpty() then return "the server ended the connection"
 	end 'reading'
-	return "unreachable"
 end 'exchangeAlert'
 
 function fetch(port NetworkPort) returns String

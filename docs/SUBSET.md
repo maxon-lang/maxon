@@ -44,8 +44,11 @@ is rewritten from; where a rule differs from the old compiler, `DIFFERENCES.md` 
   function that returns nothing, and a `try` block with or without a handler (see "Checked arithmetic").
 - `async f(args)` and `await p`, `Promise with T` and `Promise with (T, E)`, `sleep(ms)` and `Scheduler.yield()` (see
   "Coroutines: async and await").
-- A statement after a `return`, a `throw`, a `break`, a `continue` or a `panic(...)` in its block is `E3071`, once for each
-  such statement, at the statement that follows it; a call of a function that never returns does not count.
+- A statement after a `return`, a `throw`, a `break`, a `continue`, a `panic(...)` or a call of a built-in that never
+  returns (`Process.exit`) in its block is `E3071`, once for each such statement, at the statement that follows it; a call
+  of a function that never returns does not count. What can never run after such a call, or after a block that always
+  leaves, is accepted by `build`, `check` and `test`, and `lint` reports it as `E3229` ("Return" in
+  LANGUAGE_REFERENCE.md).
   Code after an `if`/`else` or `match` whose every branch returns or panics is allowed and type-checked, but never compiled
   (`ast.Live`): its calls make no instance of a generic. A `break` or `continue` inside a branch does not end the code after
   the `if` or `match`, since a `break` can leave a `match`. No statement that no path reaches in this way, after a call of

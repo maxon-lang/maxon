@@ -1934,7 +1934,6 @@ function show(m M) returns Integer
 			text(s) then seen = (s.byteLength() as Integer) and fallthrough
 			silent then continue
 		end 'k'
-		n = 2
 	end 'spin'
 	return n if seen > 0 else 99
 end 'show'
@@ -1974,7 +1973,6 @@ function show(m M) returns Integer throws Boom
 		text(s) then seen = (s.byteLength() as Integer) and fallthrough
 		silent then throw Boom.bad
 	end 'k'
-	return 3 if seen > 0 else 0
 end 'show'
 
 function main() returns ExitCode

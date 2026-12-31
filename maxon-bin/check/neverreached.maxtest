@@ -1,0 +1,201 @@
+// What a lint says of code that can never run after a call or a block that always leaves (E3229), and where it says
+// nothing.
+
+typealias ProgramLines = Array with String
+
+let neverHead = ProgramLines from ["typealias Tally = int(0 to 1000)", "", "enum Fault implements Error", "\tbad", "end 'Fault'", "", "function fail(why String)", "\tprint(why)", "\tProcess.exit(1)", "end 'fail'", "", "function abandon(n Tally) throws Fault", "\tprint(\"\{n\}\")", "\tthrow Fault.bad", "end 'abandon'", ""]
+
+let neverMain = ProgramLines from ["", "function main() returns ExitCode", "\treturn 0", "end 'main'", ""]
+
+// UtilRead is how the program reads its module util: as a part of it, or only for the uses it makes, as a spec case that a
+// lint of the library stages.
+enum UtilRead
+	whole
+	forUses
+end 'UtilRead'
+
+// lintedFindings lints, for target, the program whose root is main.maxon, which holds root, with the module util where that
+// holds any text, and gives each diagnostic as it is printed.
+function lintedFindings(root String, util String, target ast.Target, utilRead UtilRead = UtilRead.whole) returns ProgramLines
+	var errs = diag.ErrorList.create(0)
+	var p = ast.Project.new("", home: project.findHome(), target: target.clone())
+	let order = orderedProgram(p, root: root, util: util, errs: errs)
+	for module in order 'read'
+		if utilRead == UtilRead.forUses and module != p.rootModule then p.moduleToChange(ast.modIndex(module)).tier.addsUsesOnly = true
+	end 'read'
+	for module in order 'modules'
+		var state = startModule(module, typing: ast.Typing.new(module), role: EntryRole.none)
+		state.checker.lints = true
+		for phase in [ast.Phase.aliases, ast.Phase.declare, ast.Phase.constantOrder, ast.Phase.constants, ast.Phase.bodies, ast.Phase.verify] 'stages'
+			runStage(p, state: state, phase: phase, errs: errs)
+			returnStage(p, state: state)
+		end 'stages'
+	end 'modules'
+	ast.locateAllErrors(p, errs: errs)
+	var printed = ProgramLines.create(0)
+	for e in errs 'errors'
+		printed.push(e.format())
+	end 'errors'
+	return printed
+end 'lintedFindings'
+
+// expectLinted holds what a lint of the functions body, under neverHead and over a main that returns, prints for x64-linux.
+function expectLinted(body ProgramLines, expected String)
+	var lines = neverHead.clone()
+	lines.append(body.clone())
+	lines.append(neverMain.clone())
+	let found = lintedFindings(lines.joined(separator: "\n"), util: "", target: ast.Target.linuxX64())
+	table.assertEqStr(found.joined(separator: "\n"), expected: expected, label: body.joined(separator: "\n"))
+end 'expectLinted'
+
+test 'code after a call that never comes back, or that can only throw, is named by that call'
+	expectLinted(["function f(n Tally) returns Tally", "\tif n == 0 'zero'", "\t\tfail(\"usage\")", "\t\treturn 2", "\tend 'zero'", "\treturn n", "end 'f'"], expected: "error E3229: main.maxon:20:3: unreachable code after the call of 'fail', which never returns")
+	expectLinted(["function g(n Tally) returns Tally throws Fault", "\tif n == 0 'zero'", "\t\ttry abandon(1)", "\t\treturn 7", "\tend 'zero'", "\treturn n", "end 'g'"], expected: "error E3229: main.maxon:20:3: unreachable code after the call of 'abandon', which always throws")
+end 'code after a call that never comes back, or that can only throw, is named by that call'
+
+test 'code after a match, an if or a try that always leaves is named by its kind and label'
+	expectLinted(["function f(n Tally) returns Tally", "\tmatch n 'kind'", "\t\t0 then return 1", "\t\tdefault then return 2", "\tend 'kind'", "\tpanic(\"no such kind\")", "end 'f'"], expected: "error E3229: main.maxon:22:2: unreachable code after the match 'kind', whose every arm leaves")
+	expectLinted(["function f(n Tally) returns Tally", "\tif n == 0 'kind'", "\t\treturn 1", "\tend 'kind' else 'other'", "\t\treturn 2", "\tend 'other'", "\tpanic(\"no such kind\")", "end 'f'"], expected: "error E3229: main.maxon:23:2: unreachable code after the if 'kind', whose every branch leaves")
+	expectLinted(["function f(n Tally)", "\ttry 'read'", "\t\ttry abandon(n)", "\tend 'read' otherwise 'why'", "\t\treturn", "\tend 'why'", "\tprint(\"on\")", "end 'f'"], expected: "error E3229: main.maxon:23:2: unreachable code after the try 'read', which leaves on every path")
+end 'code after a match, an if or a try that always leaves is named by its kind and label'
+
+test 'code after an endless loop is unreachable where nothing counts it as the end of the path'
+	expectLinted(["function f(n Tally) returns Tally", "\twhile true 'serve'", "\t\tif n > 3 then return n", "\tend 'serve'", "\treturn 0", "end 'f'"], expected: "error E3229: main.maxon:21:2: unreachable code after the loop 'serve', which no 'break' leaves")
+	expectLinted(["function f(n Tally) returns Tally", "\twhile true 'serve'", "\t\tif n > 3 then break", "\tend 'serve'", "\treturn 0", "end 'f'"], expected: "")
+	expectLinted(["function f(n Tally) returns Tally", "\twhile true 'serve'", "\t\tif n > 3 then return n", "\tend 'serve'", "end 'f'"], expected: "")
+	expectLinted(["function f(n Tally) returns Tally", "\tif n > 3 'big'", "\t\twhile true 'serve'", "\t\t\tif n > 4 then return n", "\t\tend 'serve'", "\t\treturn 0", "\tend 'big'", "\treturn n", "end 'f'"], expected: "")
+	expectLinted(["function f(n Tally) returns Tally", "\tif n > 3 'big'", "\t\twhile true 'serve'", "\t\t\tif n > 4 then return n", "\t\tend 'serve'", "\t\tprint(\"after\")", "\tend 'big'", "\treturn n", "end 'f'"], expected: "error E3229: main.maxon:22:3: unreachable code after the loop 'serve', which no 'break' leaves")
+end 'code after an endless loop is unreachable where nothing counts it as the end of the path'
+
+test 'what a function needs to be known never to come back, or only to throw, is left'
+	expectLinted(["function spin()", "\twhile true 'turn'", "\t\tprint(\"spin\")", "\tend 'turn'", "\tpanic(\"spun\")", "end 'spin'", "", "function f(n Tally) returns Tally", "\tif n > 500 then return n", "\tspin()", "end 'f'"], expected: "")
+	expectLinted(["function die()", "\tlockFatal()", "\tpanic(\"die\")", "end 'die'", "", "function lockFatal()", "\tpanic(\"locked\")", "end 'lockFatal'"], expected: "error E3229: main.maxon:19:2: unreachable code after the call of 'lockFatal', which never returns")
+	expectLinted(["function f(n Tally) returns Tally throws Fault", "\tif n > 3 'big'", "\t\tthrow Fault.bad", "\tend 'big' else 'small'", "\t\tthrow Fault.bad", "\tend 'small'", "\tthrow Fault.bad", "end 'f'"], expected: "")
+end 'what a function needs to be known never to come back, or only to throw, is left'
+
+test 'functions whose ends rest only on calls of one another are left, and one that a panic ends some other way is not'
+	expectLinted(["function again()", "\tagain()", "\tpanic(\"again\")", "end 'again'"], expected: "")
+	expectLinted(["function a()", "\tb()", "\tpanic(\"a\")", "end 'a'", "", "function b()", "\ta()", "\tpanic(\"b\")", "end 'b'"], expected: "")
+	expectLinted(["function a()", "\tb()", "\tpanic(\"a\")", "end 'a'", "", "function b()", "\td()", "\tpanic(\"b\")", "end 'b'", "", "function d()", "\ta()", "\tpanic(\"d\")", "end 'd'"], expected: "")
+	// The panic of 'a' on the path past its call of 'b' grounds neither: without the stretches that path ends in the call alone.
+	expectLinted(["function a(n Tally)", "\tif n == 0 'base'", "\t\tpanic(\"base\")", "\tend 'base'", "\tb(n)", "\tpanic(\"a\")", "end 'a'", "", "function b(n Tally)", "\ta(n)", "\tpanic(\"b\")", "end 'b'"], expected: "")
+	expectLinted(["function a()", "\tb()", "\tpanic(\"a\")", "end 'a'", "", "function b()", "\tlockFatal()", "\ta()", "\tpanic(\"b\")", "end 'b'", "", "function lockFatal()", "\tpanic(\"locked\")", "end 'lockFatal'"], expected: "error E3229: main.maxon:19:2: unreachable code after the call of 'b', which never returns\nerror E3229: main.maxon:24:2: unreachable code after the call of 'lockFatal', which never returns")
+end 'functions whose ends rest only on calls of one another are left, and one that a panic ends some other way is not'
+
+test 'a chain declared callers first is found grounded to its end'
+	expectLinted(["function third()", "\tsecond()", "\tpanic(\"3\")", "end 'third'", "", "function second()", "\tfirst()", "\tpanic(\"2\")", "end 'second'", "", "function first()", "\tpanic(\"1\")", "end 'first'"], expected: "error E3229: main.maxon:19:2: unreachable code after the call of 'second', which never returns\nerror E3229: main.maxon:24:2: unreachable code after the call of 'first', which never returns")
+end 'a chain declared callers first is found grounded to its end'
+
+// Without the panic the inference, which does not read into a 'try', would no longer find that 'guarded' never comes back.
+test 'a function whose end stands in a try block keeps its stretches'
+	expectLinted(["function guarded(n Tally)", "\ttry 'run'", "\t\ttry abandon(n)", "\t\tlockFatal()", "\t\tpanic(\"after\")", "\tend 'run' otherwise panic(\"failed\")", "end 'guarded'", "", "function lockFatal()", "\tpanic(\"locked\")", "end 'lockFatal'"], expected: "")
+end 'a function whose end stands in a try block keeps its stretches'
+
+test 'a stretch gives one finding, and a keyword that leaves is E3071 s alone'
+	expectLinted(["function f(n Tally)", "\tfail(\"x\")", "\tif n > 0 'in'", "\t\tfail(\"y\")", "\t\tprint(\"never\")", "\tend 'in'", "\tprint(\"never\")", "end 'f'"], expected: "error E3229: main.maxon:19:2: unreachable code after the call of 'fail', which never returns")
+	expectLinted(["function f(n Tally)", "\twhile true 'turn'", "\t\tif n > 3 then return", "\tend 'turn'", "\tif n > 0 'in'", "\t\tfail(\"y\")", "\t\tprint(\"never\")", "\tend 'in'", "end 'f'"], expected: "error E3229: main.maxon:21:2: unreachable code after the loop 'turn', which no 'break' leaves")
+	expectLinted(["function f(n Tally) returns Tally", "\treturn n", "\tprint(\"never\")", "end 'f'"], expected: "error E3071: main.maxon:19:2: unreachable code after 'return'")
+end 'a stretch gives one finding, and a keyword that leaves is E3071 s alone'
+
+test 'a finding stands beside an error elsewhere in the program'
+	expectLinted(["function f()", "\tfail(\"x\")", "\tprint(\"never\")", "end 'f'", "", "function g() returns Tally", "\treturn true", "end 'g'"], expected: "error E3229: main.maxon:19:2: unreachable code after the call of 'fail', which never returns\nerror E3005: main.maxon:23:2: Cannot return 'bool' from function declared to return 'Tally'")
+	// Nothing is judged of a function with an error, and no finding marks one as failed, which would hide what only a later
+	// pass finds in it.
+	expectLinted(["function f(n Tally) returns Tally", "\tif n == 0 'zero'", "\t\tfail(\"x\")", "\t\treturn 1", "\tend 'zero'", "\treturn n * 2", "end 'f'"], expected: "error E3057: main.maxon:22:11: the result of '*' may be above the maximum of Tally, 1000; check the operands first with an 'if' that rules it out, or handle the failure with 'try'")
+end 'a finding stands beside an error elsewhere in the program'
+
+let directiveUtil = ProgramLines from ["export function stop()", "\t#if os(Linux)", "\t\tpanic(\"stop\")", "\t#endif", "end 'stop'", "", "export function relay()", "\tstop()", "end 'relay'", ""]
+
+let directiveRoot = ProgramLines from ["function inherit()", "\tutil.relay()", "end 'inherit'", "", "function twice()", "\tinherit()", "end 'twice'", "", "function calleeStops()", "\tutil.stop()", "\tprint(\"after\")", "end 'calleeStops'", "", "function inheritedCallee()", "\ttwice()", "\tprint(\"after\")", "end 'inheritedCallee'", "", "#if os(Linux)", "\tfunction declared()", "\t\tpanic(\"declared\")", "\tend 'declared'", "#else", "\tfunction declared()", "\tend 'declared'", "#endif", "", "function declaresCallee()", "\tdeclared()", "\tprint(\"after\")", "end 'declaresCallee'", "", "function flagged()", "\t#if debugstream(false)", "\t\tpanic(\"flagged\")", "\t#endif", "end 'flagged'", "", "function flagCallee()", "\tflagged()", "\tprint(\"after\")", "end 'flagCallee'", "", "function certain()", "\tpanic(\"certain\")", "end 'certain'", "", "function between()", "\t#if os(Linux)", "\t\tcertain()", "\t#endif", "\tprint(\"after\")", "end 'between'", "", "function main() returns ExitCode", "\treturn 0", "end 'main'", ""]
+
+test 'code that another target or build may reach past a directive is left'
+	for target in [ast.Target.linuxX64(), ast.Target.windowsX64()] 'targets'
+		let found = lintedFindings(directiveRoot.joined(separator: "\n"), util: directiveUtil.joined(separator: "\n"), target: target)
+		table.assertEqStr(found.joined(separator: "\n"), expected: "", label: "the directives of the program")
+	end 'targets'
+end 'code that another target or build may reach past a directive is left'
+
+test 'a directive around the whole block changes nothing'
+	expectLinted(["function certain()", "\tpanic(\"certain\")", "end 'certain'", "", "function f()", "\t#if os(Linux)", "\t\tcertain()", "\t\tprint(\"around\")", "\t#endif", "end 'f'"], expected: "error E3229: main.maxon:24:3: unreachable code after the call of 'certain', which never returns")
+end 'a directive around the whole block changes nothing'
+
+test 'a call of another module is named as the program wrote it'
+	let util = "export function lockFatal()\n\tpanic(\"locked\")\nend 'lockFatal'\n"
+	let root = "function die()\n\tutil.lockFatal()\n\tpanic(\"die\")\nend 'die'\n\nfunction main() returns ExitCode\n\tdie()\n\treturn 0\nend 'main'\n"
+	let found = lintedFindings(root, util: util, target: ast.Target.linuxX64())
+	let expected = "error E3229: main.maxon:3:2: unreachable code after the call of 'util.lockFatal', which never returns\nerror E3229: main.maxon:8:2: unreachable code after the call of 'die', which never returns"
+	table.assertEqStr(found.joined(separator: "\n"), expected: expected, label: "the program of two modules")
+end 'a call of another module is named as the program wrote it'
+
+test 'a file read only for its uses gets no finding'
+	let util = "export function die()\n\tstop()\n\tprint(\"never\")\nend 'die'\n\nfunction stop()\n\tpanic(\"stop\")\nend 'stop'\n"
+	let root = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+	let whole = lintedFindings(root, util: util, target: ast.Target.linuxX64())
+	table.assertEqStr(whole.joined(separator: "\n"), expected: "error E3229: util/util.maxon:3:2: unreachable code after the call of 'stop', which never returns", label: "util as a part of the program")
+	let forUses = lintedFindings(root, util: util, target: ast.Target.linuxX64(), utilRead: UtilRead.forUses)
+	table.assertEqStr(forUses.joined(separator: "\n"), expected: "", label: "util read for its uses")
+end 'a file read only for its uses gets no finding'
+
+let bylocalRoot = ProgramLines from ["typealias Tally = int(0 to 1000)", "", "type Quits", "\tvar n as Tally", "", "\tstatic function create() returns Self", "\t\treturn Self\{n: 0\}", "\tend 'create'", "", "\tfunction leave()", "\t\tpanic(\"leave\")", "\tend 'leave'", "end 'Quits'", "", "type Stays", "\tvar n as Tally", "", "\tstatic function create() returns Self", "\t\treturn Self\{n: 0\}", "\tend 'create'", "", "\tfunction leave()", "\t\tprint(\"stays\")", "\tend 'leave'", "end 'Stays'", "", "function f(n Tally)", "\t#if os(Linux)", "\t\tlet system = Quits.create()", "\t#else", "\t\tlet system = Stays.create()", "\t#endif", "\tif n > 0 'some'", "\t\tsystem.leave()", "\tend 'some' else 'none'", "\t\treturn", "\tend 'none'", "\tprint(\"after the if\")", "end 'f'", "", "function g()", "\t#if os(Linux)", "\t\tlet system = Quits.create()", "\t#else", "\t\tlet system = Stays.create()", "\t#endif", "\tsystem.leave()", "\tprint(\"after\")", "end 'g'", "", "function main() returns ExitCode", "\treturn 0", "end 'main'", ""]
+
+let byfieldRoot = ProgramLines from ["function f()", "\tlet host = util.Host.create()", "\thost.system.leave()", "\tprint(\"after\")", "end 'f'", "", "function main() returns ExitCode", "\treturn 0", "end 'main'", ""]
+
+let byfieldUtil = ProgramLines from ["typealias Tally = int(0 to 1000)", "", "export type Quits", "\tvar n as Tally", "", "\tstatic function create() returns Self", "\t\treturn Self\{n: 0\}", "\tend 'create'", "", "\texport function leave()", "\t\tpanic(\"leave\")", "\tend 'leave'", "end 'Quits'", "", "export type Stays", "\tvar n as Tally", "", "\tstatic function create() returns Self", "\t\treturn Self\{n: 0\}", "\tend 'create'", "", "\texport function leave()", "\t\tprint(\"stays\")", "\tend 'leave'", "end 'Stays'", "", "export type Host", "\t#if os(Linux)", "\t\texport var system as Quits", "\t#else", "\t\texport var system as Stays", "\t#endif", "", "\texport static function create() returns Self", "\t\t#if os(Linux)", "\t\t\treturn Self\{system: Quits.create()\}", "\t\t#else", "\t\t\treturn Self\{system: Stays.create()\}", "\t\t#endif", "\tend 'create'", "end 'Host'", ""]
+
+let bysiblingRoot = ProgramLines from ["typealias Tally = int(0 to 1000)", "", "function stop()", "\tpanic(\"stop\")", "end 'stop'", "", "type Holder", "\tvar n as Tally", "", "\tstatic function create() returns Self", "\t\treturn Self\{n: 0\}", "\tend 'create'", "", "\t#if not os(Linux)", "\t\tfunction stop()", "\t\t\tprint(\"method \{self.n\}\")", "\t\tend 'stop'", "\t#endif", "", "\tfunction run()", "\t\tstop()", "\t\tprint(\"after\")", "\tend 'run'", "end 'Holder'", "", "function main() returns ExitCode", "\treturn 0", "end 'main'", ""]
+
+let byextensionRoot = ProgramLines from ["typealias Tally = int(0 to 1000)", "", "function stop()", "\tpanic(\"stop\")", "end 'stop'", "", "type Holder implements util.Named", "\tvar n as Tally", "", "\tstatic function create() returns Self", "\t\treturn Self\{n: 0\}", "\tend 'create'", "", "\tfunction label()", "\t\tprint(\"holder \{self.n\}\")", "\tend 'label'", "", "\tfunction run()", "\t\tstop()", "\t\tprint(\"after\")", "\tend 'run'", "end 'Holder'", "", "function main() returns ExitCode", "\treturn 0", "end 'main'", ""]
+
+let byextensionUtil = ProgramLines from ["export interface Named", "\tfunction label()", "end 'Named'", "", "#if not os(Linux)", "\texport extension Named", "\t\texport function stop()", "\t\t\tprint(\"extended\")", "\t\tend 'stop'", "\tend 'Named'", "#endif", ""]
+
+let byaliasRoot = ProgramLines from ["typealias Tally = int(0 to 1000)", "", "type Quits uses Element", "\tvar n as Tally", "", "\tstatic function leave()", "\t\tpanic(\"leave\")", "\tend 'leave'", "end 'Quits'", "", "type Stays uses Element", "\tvar n as Tally", "", "\tstatic function leave()", "\t\tprint(\"stays\")", "\tend 'leave'", "end 'Stays'", "", "#if os(Linux)", "\ttypealias System = Quits with Tally", "#else", "\ttypealias System = Stays with Tally", "#endif", "", "function f()", "\tSystem.leave()", "\tprint(\"after\")", "end 'f'", "", "function main() returns ExitCode", "\treturn 0", "end 'main'", ""]
+
+let byshadowRoot = ProgramLines from ["function stop()", "\tpanic(\"stop\")", "end 'stop'", "", "function f()", "\t#if not os(Linux)", "\t\tlet stop = function() gives print(\"local\")", "\t#endif", "\tstop()", "\tprint(\"after\")", "end 'f'", "", "function main() returns ExitCode", "\treturn 0", "end 'main'", ""]
+
+let bythrowRoot = ProgramLines from ["typealias Tally = int(0 to 1000)", "", "enum Fault implements Error", "\tbad", "end 'Fault'", "", "type Quits", "\tvar n as Tally", "", "\tstatic function create() returns Self", "\t\treturn Self\{n: 0\}", "\tend 'create'", "", "\tfunction leave() throws Fault", "\t\tthrow Fault.bad", "\tend 'leave'", "end 'Quits'", "", "type Stays", "\tvar n as Tally", "", "\tstatic function create() returns Self", "\t\treturn Self\{n: 0\}", "\tend 'create'", "", "\tfunction leave() throws Fault", "\t\tif self.n > 0 then throw Fault.bad", "\tend 'leave'", "end 'Stays'", "", "function f() throws Fault", "\t#if os(Linux)", "\t\tlet system = Quits.create()", "\t#else", "\t\tlet system = Stays.create()", "\t#endif", "\ttry system.leave()", "\tprint(\"after\")", "end 'f'", "", "function main() returns ExitCode", "\treturn 0", "end 'main'", ""]
+
+let bybuildRoot = ProgramLines from ["typealias Tally = int(0 to 1000)", "", "type Quits", "\tvar n as Tally", "", "\tstatic function create() returns Self", "\t\treturn Self\{n: 0\}", "\tend 'create'", "", "\tfunction leave()", "\t\tpanic(\"leave\")", "\tend 'leave'", "end 'Quits'", "", "type Stays", "\tvar n as Tally", "", "\tstatic function create() returns Self", "\t\treturn Self\{n: 0\}", "\tend 'create'", "", "\tfunction leave()", "\t\tprint(\"stays\")", "\tend 'leave'", "end 'Stays'", "", "function f()", "\t#if bootstrap(true)", "\t\tlet system = Stays.create()", "\t#else", "\t\tlet system = Quits.create()", "\t#endif", "\tsystem.leave()", "\tprint(\"after\")", "end 'f'", "", "function main() returns ExitCode", "\treturn 0", "end 'main'", ""]
+
+let nameleftoutRoot = ProgramLines from ["typealias Tally = int(0 to 1000)", "", "function fail()", "\tpanic(\"fail\")", "end 'fail'", "", "#if testing(true)", "\tfunction other()", "\t\tfail()", "\tend 'other'", "#endif", "", "function f()", "\tfail()", "\tprint(\"after\")", "end 'f'", "", "function main() returns ExitCode", "\treturn 0", "end 'main'", ""]
+
+let matchcasesRoot = ProgramLines from ["typealias Tally = int(0 to 1000)", "", "enum Kind", "\ta", "\t#if os(Linux)", "\t\tb", "\t#endif", "end 'Kind'", "", "function f(k Kind) returns Tally", "\tmatch k 'm'", "\t\ta then return 1", "\t\t#if os(Linux)", "\t\t\tb then return 2", "\t\t#endif", "\tend 'm'", "\tpanic(\"no kind\")", "end 'f'", "", "function main() returns ExitCode", "\treturn 0", "end 'main'", ""]
+
+let returnleftoutRoot = ProgramLines from ["typealias Tally = int(0 to 1000)", "", "function f(n Tally)", "\t#if os(Windows)", "\t\tif n > 3 then return", "\t#endif", "\twhile true 'turn'", "\t\tprint(\"turn \{n\}\")", "\tend 'turn'", "\tpanic(\"turned\")", "end 'f'", "", "function main() returns ExitCode", "\treturn 0", "end 'main'", ""]
+
+let methodplainRoot = ProgramLines from ["typealias Tally = int(0 to 1000)", "", "type Holder", "\tvar n as Tally", "", "\tfunction fail()", "\t\tpanic(\"fail \{self.n\}\")", "\tend 'fail'", "", "\tfunction run()", "\t\tself.fail()", "\t\tprint(\"after\")", "\tend 'run'", "end 'Holder'", "", "function main() returns ExitCode", "\treturn 0", "end 'main'", ""]
+
+let thrownleftoutRoot = ProgramLines from ["typealias Tally = int(0 to 1000)", "", "enum Fault implements Error", "\tbad", "end 'Fault'", "", "function risky(n Tally) throws Fault", "\tif n > 5 then throw Fault.bad", "end 'risky'", "", "function f(n Tally)", "\t#if os(Linux)", "\t\ttry 'a'", "\t\t\tif n == 2 then throw Fault.bad", "\t\t\ttry risky(n)", "\t\tend 'a' otherwise 'h'", "\t\t\tprint(\"caught \{n\}\\n\")", "\t\tend 'h'", "\t#endif", "\twhile true 'spin'", "\t\tpanic(\"spin \{n\}\")", "\tend 'spin'", "\tpanic(\"never\")", "end 'f'", "", "function g(n Tally) returns Tally", "\t#if os(Windows)", "\t\tf(n)", "\t#else", "\t\treturn 5", "\t#endif", "end 'g'", "", "function main() returns ExitCode", "\tprint(\"\{g(1)\}\\n\")", "\treturn 0", "end 'main'", ""]
+
+// expectNothing holds a lint of the program to say nothing, for each target whose branches differ.
+function expectNothing(root ProgramLines, util ProgramLines)
+	for target in [ast.Target.linuxX64(), ast.Target.windowsX64()] 'targets'
+		let found = lintedFindings(root.joined(separator: "\n"), util: util.joined(separator: "\n"), target: target)
+		table.assertEqStr(found.joined(separator: "\n"), expected: "", label: root.joined(separator: "\n"))
+	end 'targets'
+end 'expectNothing'
+
+test 'no finding follows what a directive may choose or leave out, nor a method'
+	expectNothing(bylocalRoot, util: ProgramLines.create(0))
+	expectNothing(byfieldRoot, util: byfieldUtil)
+	expectNothing(bysiblingRoot, util: ProgramLines.create(0))
+	expectNothing(byextensionRoot, util: byextensionUtil)
+	expectNothing(byaliasRoot, util: ProgramLines.create(0))
+	expectNothing(byshadowRoot, util: ProgramLines.create(0))
+	expectNothing(bythrowRoot, util: ProgramLines.create(0))
+	expectNothing(bybuildRoot, util: ProgramLines.create(0))
+	expectNothing(nameleftoutRoot, util: ProgramLines.create(0))
+	expectNothing(matchcasesRoot, util: ProgramLines.create(0))
+	expectNothing(returnleftoutRoot, util: ProgramLines.create(0))
+	expectNothing(thrownleftoutRoot, util: ProgramLines.create(0))
+	expectNothing(methodplainRoot, util: ProgramLines.create(0))
+end 'no finding follows what a directive may choose or leave out, nor a method'
+
+let methodLoopRoot = ProgramLines from ["typealias Tally = int(0 to 1000)", "", "type Holder", "\tvar n as Tally", "", "\tfunction serve() returns Tally", "\t\twhile true 'serving'", "\t\t\tif self.n > 0 then return self.n", "\t\tend 'serving'", "\t\tpanic(\"served\")", "\tend 'serve'", "end 'Holder'", "", "function main() returns ExitCode", "\treturn 0", "end 'main'", ""]
+
+let returnWithinRoot = ProgramLines from ["typealias Tally = int(0 to 1000)", "", "#if os(Linux)", "\tfunction f(n Tally) returns Tally", "\t\twhile true 'turn'", "\t\t\tif n > 3 then return n", "\t\tend 'turn'", "\t\tpanic(\"turned\")", "\tend 'f'", "#endif", "", "function main() returns ExitCode", "\treturn 0", "end 'main'", ""]
+
+test 'an endless loop is read from its text in a method, and in a function that an "#if" holds whole'
+	let method = lintedFindings(methodLoopRoot.joined(separator: "\n"), util: "", target: ast.Target.linuxX64())
+	let held = lintedFindings(returnWithinRoot.joined(separator: "\n"), util: "", target: ast.Target.linuxX64())
+	table.assertEqStr("{method.joined(separator: "\n")}\n{held.joined(separator: "\n")}", expected: "error E3229: main.maxon:10:3: unreachable code after the loop \'serving\', which no \'break\' leaves\nerror E3229: main.maxon:8:3: unreachable code after the loop \'turn\', which no \'break\' leaves", label: "the method and the function")
+end 'an endless loop is read from its text in a method, and in a function that an "#if" holds whole'

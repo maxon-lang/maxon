@@ -58,6 +58,10 @@ let underscoreByte = 95 as Byte
 
 let withWord = "with"
 
+let ifDirective = "#if"
+
+let endifDirective = "#endif"
+
 function isWordByte(c Byte) returns bool
 	return (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == underscoreByte or c >= 128
 end 'isWordByte'
@@ -961,3 +965,39 @@ function spaceBefore(text String, at Count, from Count) returns Count
 	end 'back'
 	return i
 end 'spaceBefore'
+
+// DirectiveWord is what the word that opens a code line is to the `#if` groups of its module: the `#if` that opens one, the
+// `#endif` that closes it, a directive that divides it, or no directive.
+export enum DirectiveWord
+	opens
+	closes
+	divides
+	absent
+end 'DirectiveWord'
+
+// directiveWordAt is the DirectiveWord of the code line whose first byte of code is at at.
+export function directiveWordAt(text String, at Count) returns DirectiveWord
+	if at >= text.byteLength() or text.byteAt(at) != hashByte then return DirectiveWord.absent
+	let word = text.sliceBytes(at, endPos: wordEnd(text, at: table.successor(at)))
+	if word == ifDirective then return DirectiveWord.opens
+	return DirectiveWord.closes if word == endifDirective else DirectiveWord.divides
+end 'directiveWordAt'
+
+// conditionalGroups are the extents of the outermost `#if` ... `#endif` groups of t, in the order of the text.
+export function conditionalGroups(t Tree) returns Extents
+	var groups = Extents.create(0)
+	var depth = 0 as Count
+	var begin = 0 as diag.U32
+	for line in t.lines 'lines'
+		let word = directiveWordAt(t.text, at: skipSpace(t, at: line.begin as Count))
+		if word == DirectiveWord.opens 'opens'
+			if depth == 0 then begin = line.begin
+			depth = table.successor(depth)
+		end 'opens'
+		if word == DirectiveWord.closes and depth > 0 'closes'
+			depth = table.predecessor(depth)
+			if depth == 0 then groups.push(Extent.make(begin, until: line.until))
+		end 'closes'
+	end 'lines'
+	return groups
+end 'conditionalGroups'

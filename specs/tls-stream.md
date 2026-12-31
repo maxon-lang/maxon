@@ -2337,7 +2337,6 @@ function readToEnd(mutates listener TlsListener) returns String
 		end 'ended'
 		heard = "{heard}{String.from(chunk)}"
 	end 'reading'
-	panic("readToEnd: the loop returns when the stream ends")
 end 'readToEnd'
 
 function closes(options TlsClientOptions, port NetworkPort) returns String
@@ -2491,7 +2490,6 @@ function answerAfterEnd(mutates listener TlsListener) returns String
 		end 'ended'
 		request = "{request}{String.from(chunk)}"
 	end 'reading'
-	panic("answerAfterEnd: the loop returns when the stream ends")
 end 'answerAfterEnd'
 
 function halfCloses(options TlsClientOptions, port NetworkPort) returns String
@@ -5091,7 +5089,6 @@ function drain(mutates stream TlsStream) returns String
 			return "ended"
 		end 'ended'
 	end 'draining'
-	panic("drain: the loop returns when the stream ends")
 end 'drain'
 
 function main() returns ExitCode

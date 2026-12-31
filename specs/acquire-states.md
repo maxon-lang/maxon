@@ -14,7 +14,7 @@ A `match` whose arms all return leaves what follows it unreachable: the tail is 
 ## Tests
 
 <!-- test: a-match-that-returns-on-every-arm-leaves-a-dead-tail -->
-What follows a `match` whose arms all return is unreachable: the tail is accepted and never runs.
+What follows a `match` whose arms all return is unreachable, and `lint` reports the tail (E3229).
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -51,9 +51,6 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-7
+```maxoncstderr
+error E3229: specs/acquire-states/a-match-that-returns-on-every-arm-leaves-a-dead-tail.maxon:28:2: unreachable code after the match 'edit', whose every arm leaves
 ```
