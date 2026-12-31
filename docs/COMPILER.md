@@ -989,7 +989,7 @@ spec steps, the corpus of each other target and the corpus run on `wasm32-wasi`)
 (`ciJobs` in `tools/gate/suites/cilanes.maxon`: main and each item of `gate-parts` of every `gate` row, `--host-only` where the row says
 so, and the same of the `cross-built-compiler` row, which runs `gate suites`), so a change of the table cannot leave one to no lane; `site pages` and
 `extension types`, which only the focused gate has, CI runs in the site's workflow and the extension's end-to-end suite. Always, on every
-landing and in every round of one: the compiler through C1, `single-line ifs` over the changed files, `layout` over the changed files (not on an earlier landing of a task, below), and the case steps.
+landing and in every round of one: the compiler through C1, `single-line ifs` over the changed files, `layout` over the changed files, and the case steps.
 
 `layout` is `fmt --check .` and `single-line ifs` is `rewrite --single-line-if --check` of those of `maxon-bin`, `runtime` and `stdlib` that
 hold a changed file, each run in a scratch tree that holds only the changed files that are still there, at their own paths, with the
@@ -1161,10 +1161,10 @@ in. The machine's lock of the heavy commands (`tools/gate/sys/machinelock.maxon`
 
 **A task that lands more than once** says which landing this is (`check.Part`, `tools/gate/check/part.maxon`), and only the last one is gated in full. `--earlier` is a
 landing of a task that lands again: its focused gate, and the recheck of its rounds, run the compiler through C1, which builds the compiler from its own sources,
-`single-line ifs` over the changed files, what
+`single-line ifs` and `layout` over the changed files, what
 runs the cases that the branch changes (the case steps, `stdlib's tests` for a changed file of tests of the library and `debug info` for a changed program of that step),
 the four project-wide checks (`CI workflows`, `lint maxon-bin`, the duplication ledger and `layers`, each where the change touches what it reads), `lint support files`
-over the support files that the branch changes, and `server harness` for a change of the server tests' sources. It runs no `layout`, and the
+over the support files that the branch changes, and `server harness` for a change of the server tests' sources. The
 plan names every other step that a rule covers as left to the task's last landing. It compares no self compile time (so it refuses `--accept-rise=`), its pass is recorded
 as none that `--gated` may stand on, and its line reads `Landed: <subject> at <sha> (an earlier landing of its task; gate <total>, ...)`. `--completes=<commit>,...` is
 the last landing, with every commit that the task's earlier landings put on `main`, in any order: a commit that `origin/main` does not hold stops it. Its focused gate is
@@ -1335,7 +1335,7 @@ takes a fraction of `gate scale`'s time: the jobs are partitioned over four lane
   The generated files are written again (`gate generate`) and put into the tip's commit when a tool resolved a conflict or a side
   changed a generator (`Rebased.regenerates`); then the focused gate runs on the rebased tip over that set alone, and `generators`
   when a side changed a generator. A **disjoint** rebase, which shares no path and changes no generator, so runs the steps that always
-  run and no other: the compiler through C1, `single-line ifs`, `layout` (not for an earlier landing of a task) and the case steps, which run no case. **Documentation** in that
+  run and no other: the compiler through C1, `single-line ifs`, `layout` and the case steps, which run no case. **Documentation** in that
   set (a `.md` file outside `specs/` and `tests/`, or `maxon-bin/driver/releases_gen.maxon`, whose first line says it is written from
   the release notes and which holds their text alone) calls for the steps that read documents alone, `site pages`, `samples`, `canra
   specs` and `layers`, each by its own rule: no other test, no lint and no proof runs for it, and `generators` holds what is written
