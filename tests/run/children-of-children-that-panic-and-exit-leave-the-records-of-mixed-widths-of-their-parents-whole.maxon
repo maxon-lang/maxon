@@ -1,0 +1,89 @@
+// A program starts itself as a child that starts a child of its own, as one that panics and as one that exits, each while records, unions
+// and closures of mixed widths live in it and in those that started it, and each goes on to read what it held before and to make more.
+// with: bounds
+// with: runs
+// unsupported-targets: wasm32-wasi
+//> grandchild: 206 4000000006 -1 true; 7 false; 208
+//> child: 203 4000000003 -4 false; 4 true; 205
+//> child exited 0
+//> panics: 203 4000000003 -4 false; 4 true; 205
+//> panics exited 2
+//> exits: 203 4000000003 -4 false; 4 true; 205
+//> exits exited 5
+//> parent: 200 4000000000 -7 true; 1 false; 202
+
+typealias Tiny = int(0 to 255)
+
+typealias Wide = int(0 to u32.max)
+
+typealias Small = int(-128 to 127)
+
+typealias Step = int(0 to 9)
+
+type Mixed
+	export var tiny as Tiny
+	export var wide as Wide
+	export var least as Small
+	export var isEven as bool
+
+	static function of(step Step) returns Self
+		return Self{tiny: 200 + step, wide: 4000000000 + step, least: step - 7, isEven: step mod 2 == 0}
+	end 'of'
+end 'Mixed'
+
+union Held
+	empty
+	number(step Step, isEven bool)
+	record(record Mixed)
+end 'Held'
+
+typealias HeldList = Array with Held
+
+typealias Tinies = function() returns Tiny
+
+function text(held Held) returns String
+	return match held 'held'
+		empty gives "empty"
+		number(step, isEven) gives "{step} {isEven}"
+		record(record) gives "{record.tiny} {record.wide} {record.least} {record.isEven}"
+	end 'held'
+end 'text'
+
+function everyText(held HeldList, last Tinies) returns String
+	return "{text(try held.get(0) otherwise Held.empty)}; {text(try held.get(1) otherwise Held.empty)}; {last()}"
+end 'everyText'
+
+let childDeadlineMs = 60000 as WaitDeadlineMs
+
+// startedAgain runs this program with one argument, and gives what it wrote and how it ended.
+function startedAgain(mode String) returns String
+	let me = try Process.executablePath() otherwise panic("the program has no path")
+	let result = try MxSubprocess.run(Executable.path(me), arguments: [mode.clone()], deadline: childDeadlineMs) otherwise panic("the child did not run")
+	return "{result.stdout}{mode} {statusText(result.status)}\n"
+end 'startedAgain'
+
+function run(mode String, step Step) returns ExitCode
+	var held = HeldList.create(0)
+	held.push(Held.record(Mixed.of(step)))
+	let second = (step + 1) mod 10
+	held.push(Held.number(second, isEven: second mod 2 == 0))
+	let third = Mixed.of((step + 2) mod 10)
+	let last = function() gives third.tiny
+	if mode == "parent" 'parent'
+		for child in ["child", "panics", "exits"] 'children'
+			print(startedAgain(child))
+		end 'children'
+	end 'parent'
+	if mode == "child" then print(startedAgain("grandchild").replace("grandchild exited 0\n", with: ""))
+	print("{mode}: {everyText(held, last: last)}\n")
+	if mode == "panics" then panic("the end of this child")
+	if mode == "exits" then Process.exit(5)
+	return 0
+end 'run'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	let mode = try args.get(1) otherwise "parent"
+	if mode == "parent" then return run(mode, step: 0)
+	return run(mode, step: 6 if mode == "grandchild" else 3)
+end 'main'

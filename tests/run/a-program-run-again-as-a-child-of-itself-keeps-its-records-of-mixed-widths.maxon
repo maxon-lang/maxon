@@ -1,0 +1,64 @@
+// A program that starts itself again as a child has records of mixed widths in both, before the child runs, in the child and after it has
+// ended: the interpreter runs the child as a process of its own over the program that the parent runs.
+// unsupported-targets: wasm32-wasi
+//> before: 200 -30000 4000000000 [-7 true] name
+//> child: 201 -29999 4000000001 [-6 false] name
+//> after: 202 -29998 4000000002 [-5 true] name
+
+typealias Tiny = int(0 to 255)
+
+typealias Low = int(-32768 to 32767)
+
+typealias Wide = int(0 to u32.max)
+
+typealias Small = int(-128 to 127)
+
+typealias Step = int(0 to 9)
+
+type Inner
+	export var least as Small
+	export var isEven as bool
+
+	static function of(step Step) returns Self
+		return Self{least: step - 7, isEven: step mod 2 == 0}
+	end 'of'
+end 'Inner'
+
+type Mixed
+	export var tiny as Tiny
+	export var low as Low
+	export var wide as Wide
+	export var inner as Inner
+	export var name as String
+
+	static function of(step Step) returns Self
+		return Self{tiny: 200 + step, low: step - 30000, wide: 4000000000 + step, inner: Inner.of(step), name: "name"}
+	end 'of'
+
+	function shown() returns String
+		return "{tiny} {low} {wide} [{inner.least} {inner.isEven}] {name}"
+	end 'shown'
+end 'Mixed'
+
+typealias MixedList = Array with Mixed
+
+function made(step Step) returns String
+	var kept = MixedList.create(0)
+	kept.push(Mixed.of(step))
+	return kept.get(0).shown()
+end 'made'
+
+let childDeadlineMs = 60000 as WaitDeadlineMs
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 and args.get(1) == "child" 'child'
+		print("child: {made(1)}\n")
+		return 0
+	end 'child'
+	print("before: {made(0)}\n")
+	let me = try Process.executablePath() otherwise return 2
+	let result = try MxSubprocess.run(Executable.path(me), arguments: ["child"], deadline: childDeadlineMs) otherwise return 3
+	print("{result.stdout}after: {made(2)}\n")
+	return 0
+end 'main'
