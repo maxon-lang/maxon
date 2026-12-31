@@ -1,0 +1,38 @@
+// A timer that is due on the heap of a processor whose thread keeps it, while no thread waits in the event queue, is fired by a thread that
+// the monitor starts, as Go's sysmon starts one. Only the monitor can have it fired:
+// - main holds the event queue's claim (claimQueue) until every other thread has stopped, and arms the timer, due at once, under it: an
+//   arm that finds the claim held wakes no thread;
+// - main gives the claim back with a store that wakes nobody (giveClaimBack), and the monitor, which leaves the timers to a claim's
+//   holder, may start a thread from then on;
+// - main keeps its processor, asleep on its thread, and no preemption has it search for work and fire the timer itself (testHoldNoPreempt).
+// A lost start leaves main asleep past the runner's deadline. One processor cannot hold the case: main keeps it.
+// with: runtime/calls
+// with: runtime/drains
+// processors: 2 or more
+//> the timer was fired while main kept its processor
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
+	claimQueue(scheduler)
+	awaitRunning(1)
+	let fired = newWord()
+	let timed = greenSpawn(__Raw.codeAddress("setsWord"))
+	greenSetArgument(timed, index: 0, value: fired)
+	if not greenTimerArm(__Raw.threadContext(), g: timed, due: monotonicNanos(), checkCancel: false) then panic("the timer was not armed")
+	giveClaimBack(scheduler)
+	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: fired)
+	write(standardOutputStream, text: "the timer was fired while main kept its processor\n")
+	_ = greenAwait(timed)
+	free(fired)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	return 0
+end 'main'
+
+function setsWord(g Count) returns Count
+	__Raw.storeRelease(greenArgument(g, index: 0), offset: 0, value: set)
+	testStateChanged(schedulerOfThread())
+	return 0
+end 'setsWord'
+
+// unsupported-targets: wasm32-wasi
