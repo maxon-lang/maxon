@@ -2419,6 +2419,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 09:32:57 | 42c4ee71 | Prove the offset of a loop counter from its symbolic start | 547428 | 9779 | 9561 | 9369 | 24742720 | 2042.2 | 2132.2 | eric-pc x64-windows | Instructions +1.07% | 5551 | 126239 | 0.2 | 0.9 | 0.3 | 32312 | — | 258237344359 (index 91.907772, aeb347fe) |
 | 2026-12-31 09:38:16 | a09302e9 | A test of static libraries on Linux reads the signal of a wait status, not whether the host wrote a core | 547428 | 10122 | 9689 | 9354 | 24742720 | 2034.7 | 2133.1 | eric-pc x64-windows | Instructions +1.02% since 42c4ee71 | 5490 | 126239 | 1.6 | 1.5 | 1.4 | 32437 | — | 258332984359 (index 91.865759, aeb347fe) |
 | 2026-12-31 09:49:29 | 94193945 | The model, the reader of C headers and four chains say absence without a number (#723) | 547643 | 9760 | 9630 | 9322 | 24745600 | 2042.8 | 2136.4 | eric-pc x64-windows | Lint +3.1%, Instructions +0.96% since 42c4ee71 | 5565 | 126239 | 2.1 | 5.1 | 1.2 | 33450 | — | 258770189243 (index 91.811978, aeb347fe) |
+| 2026-12-31 10:12:29 | 672fd98c | The count of the leaks stops the monitor between two of its rounds, whose boxes it took for leaks | 547644 | 10316 | 10678 | 9287 | 24745920 | 2035.6 | 2132.8 | eric-pc x64-windows | Instructions +1.13% since 42c4ee71 | 5483 | 126308 | 2.7 | 1.7 | 1.9 | 32196 | — | 258314012588 (index 91.959881, aeb347fe) |
 
 ## Accepted rises
 
@@ -4012,6 +4013,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 09:32:57 | 42c4ee71 | eric-pc x64-windows | 6 | 51157580 | 12046.0 | 66437 | 1312.5 | 1.994 | 6.00 | 4.35 | — | 31505843 | 2.001 |
 | 2026-12-31 09:38:16 | a09302e9 | eric-pc x64-windows | 6 | 51157580 | 12046.0 | 67890 | 1301.1 | 1.994 | 6.01 | 4.41 | — | 31505843 | 2.001 |
 | 2026-12-31 09:49:29 | 94193945 | eric-pc x64-windows | 6 | 51157580 | 12046.0 | 66937 | 1321.7 | 1.994 | 5.75 | 4.29 | — | 31505843 | 2.001 |
+| 2026-12-31 10:12:29 | 672fd98c | eric-pc x64-windows | 6 | 51164623 | 12047.1 | 66328 | 1349.3 | 1.994 | 5.92 | 4.35 | — | 31505843 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
