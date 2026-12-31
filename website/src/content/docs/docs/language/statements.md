@@ -66,7 +66,7 @@ uses a bare `return`, or none.
 A function whose every path ends in `panic`, `Process.exit` or a call of such a function never returns. A call of it
 ends its path, so no `return` is needed after it, and it may stand as an `otherwise` value. A function that states
 `throws`, writes no `return` and ends with a `throw` always throws, and a `try` that passes its failure on ends its path
-too.
+too. A closure is a function of its own: a `return` in one is none of the function that writes it.
 
 `build`, `check` and `test` accept a statement that can never run after a call or a block that always leaves.
 `maxon lint` reports it as **E3229**:

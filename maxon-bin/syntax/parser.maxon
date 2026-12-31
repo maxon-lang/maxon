@@ -300,8 +300,10 @@ type Parser
 	// minted are the reserved names that the compiler wrote into the files it parses, each as the name of the file that
 	// declares it, a line break and the name (maxon's compilerWrittenSources): those it may declare.
 	var minted as ast.StringList
-	// initializer is the name of the module-level or static let whose initializer is being parsed, or empty outside one.
+	// initializer is the name of the module-level or static let whose initializer is being parsed, or empty outside one, and
+	// closures how many closure bodies hold the code being parsed, each a function of its own, which what stands in it leaves.
 	var initializer as String
+	var closures as Count
 	// nameWords is where each keyword that the parser took as a name starts, in text order: a rename of the keyword leaves
 	// these alone.
 	var nameWords as NameWords
@@ -336,7 +338,7 @@ type Parser
 		let lineTable = src.lines.clone()
 		var prevEnd = 0 as Count
 		if src.files.count() > 0 then prevEnd = src.files.get(0).start as Count
-		return Parser{src: src, toks: toks, tree: ast.Tree.new(module, text: text, lineTable: lineTable), lists: ListStacks.new(), pos: 0 as Count, fileIndex: 0 as Count, errors: diag.ErrorList.create(0), prevEnd: prevEnd, prevKind: TokenKind.fileEnd, joinNext: false, blanks: BlankRule.firstInFile, format: Formatter.new(), formatting: false, layoutOnly: false, directives: DirectiveLines.create(0), directiveNext: 0 as Count, libraryTier: false, minted: ast.StringList.create(0), initializer: "", nameWords: NameWords.create(0), nameUses: ast.NameUses.create(0), bodies: Offsets.create(0), passing: Offsets.create(0), members: Offsets.create(0), passingMembers: MemberSpans.create(0), keptMembers: ast.NodeIDList.create(0), brokenHeader: false, setApart: Offsets.create(0), recovers: false, lostNames: false, parens: ParenTable.new(), door: ast.ParseDoor.off()}
+		return Parser{src: src, toks: toks, tree: ast.Tree.new(module, text: text, lineTable: lineTable), lists: ListStacks.new(), pos: 0 as Count, fileIndex: 0 as Count, errors: diag.ErrorList.create(0), prevEnd: prevEnd, prevKind: TokenKind.fileEnd, joinNext: false, blanks: BlankRule.firstInFile, format: Formatter.new(), formatting: false, layoutOnly: false, directives: DirectiveLines.create(0), directiveNext: 0 as Count, libraryTier: false, minted: ast.StringList.create(0), initializer: "", closures: 0 as Count, nameWords: NameWords.create(0), nameUses: ast.NameUses.create(0), bodies: Offsets.create(0), passing: Offsets.create(0), members: Offsets.create(0), passingMembers: MemberSpans.create(0), keptMembers: ast.NodeIDList.create(0), brokenHeader: false, setApart: Offsets.create(0), recovers: false, lostNames: false, parens: ParenTable.new(), door: ast.ParseDoor.off()}
 	end 'new'
 
 	function fileNumber() returns Count
@@ -1212,9 +1214,18 @@ type Parser
 		return toks.get(openAt).start as Count
 	end 'openingBefore'
 
-	// leavesFunction refuses a return in the initializer of a module-level or static let, which is in no function to leave.
+	function entersClosure(mutates self, _ Token) throws SyntaxError
+		closures = table.successor(closures)
+	end 'entersClosure'
+
+	function leavesClosure(mutates self) throws SyntaxError
+		closures = table.predecessor(closures)
+	end 'leavesClosure'
+
+	// leavesFunction refuses a return with no function around it to leave: one in the initializer of a module-level or static
+	// let and in no closure of it.
 	function leavesFunction(mutates self, t Token) throws SyntaxError
-		if initializer != "" 'initializing'
+		if initializer != "" and closures == 0 'initializing'
 			errors.push(src.errorAt(diag.errReturnInInitializer, message: diag.returnInInitializer(initializer), file: self.fileNumber(), offset: t.start as Count))
 			throw SyntaxError.refused
 		end 'initializing'
@@ -2031,6 +2042,7 @@ function rewindTo(mutates p Parser, mark ParseMark)
 	p.prevKind = mark.prevKind
 	p.joinNext = mark.joinNext
 	p.initializer = ""
+	p.closures = 0 as Count
 	p.lists.reset()
 end 'rewindTo'
 

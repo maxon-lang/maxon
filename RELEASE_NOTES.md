@@ -48,6 +48,14 @@ release's version as its heading when the release is cut.
   Fix: write the parameter, the field or the variable of the value's typealias, or re-brand the value with `as`
   (`wants(ids as Nums)`).
 
+#### Closures
+
+- A closure is a function of its own to what asks what leaves the function around it. So a function that writes a closure and
+  ends in `panic` never returns, one that states `throws` and ends with a `throw` always throws, and a method returning
+  `borrowed` lends its place, as each does without the closure. One program that 0.8.0 compiled is refused: a `try` block
+  whose only operations that can fail stand after a call of such a function covers nothing (`E3944`).
+  Fix: delete the statements after the call, which never run, and the `try` block around them.
+
 ## 0.8.0 — 2026-12-31
 
 Maxon programs can now call C libraries, make and extract archives, and profile themselves. Green threads start small, so

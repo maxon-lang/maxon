@@ -532,7 +532,7 @@ The compiler reports it as:
 
 ### E2080 — `returnInInitializer`
 
-A return stands in the initializer of a module-level or static let, which is in no function to leave.
+A return stands in the initializer of a module-level or static let and in no closure there, so it has no function to leave.
 
 The compiler reports it as:
 

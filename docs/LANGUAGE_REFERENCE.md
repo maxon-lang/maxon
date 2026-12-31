@@ -3818,7 +3818,8 @@ end 'main'
 - In a constant's own expression, a default or a literal factory, a function named as a value and the calls in a
   closure do not count, so a table of handlers may be read by its handlers. A call through an interface value is not
   followed, nor is a send to a service. A cycle through any of these exceptions overflows the stack where a run meets it.
-- An initializer is outside every function, so a `return` in it is **E2080**, naming the binding.
+- An initializer is outside every function, so a `return` in it is **E2080**, naming the binding. A closure written in it is a
+  function of its own, so a `return` in a handler of the closure leaves the closure.
 - A binding that holds a scalar — a number, a `bool` or an enum case — is a compile-time
   constant, inlined at every use. Its initializer must have a value known at compile time, as a body knows
   `2 * WIDTH` or `sqrt(4.0)`. A derived constant keeps its operands' typealias, as in a
@@ -5104,7 +5105,7 @@ uses a bare `return`, or none.
 A function whose every path ends in `panic`, `Process.exit` or a call of such a function never returns. A call of it
 ends its path, so no `return` is needed after it, and it may stand as an `otherwise` value. A function that states
 `throws`, writes no `return` and ends with a `throw` always throws, and a `try` that passes its failure on ends its path
-too.
+too. A closure is a function of its own: a `return` in one is none of the function that writes it.
 
 `build`, `check` and `test` accept a statement that can never run after a call or a block that always leaves.
 `maxon lint` reports it as **E3229**:

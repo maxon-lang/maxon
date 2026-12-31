@@ -841,7 +841,7 @@ typeQueryExpr
 
 // A closure: an anonymous function whose body is one expression, which its call returns.
 closureExpr
-    : 'function' ^'(' (params+=closureParam (',' params+=closureParam)*)? ')' ('returns' returns=typeRef)? 'gives' body+=closureBody
+    : 'function' ^'(' (params+=closureParam (',' params+=closureParam)*)? ')' ('returns' returns=typeRef)? 'gives'{entersClosure} body+=closureBody{leavesClosure}
     ;
 
 /** a closure parameter */
