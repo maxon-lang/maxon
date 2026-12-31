@@ -1,0 +1,422 @@
+// The debug information of ELF files: its sections found by name, decompressed, and in an object relocated, then read as
+// DWARF. A library's file, the file beside it that holds its debug information, an object and an archive of objects are read
+// alike.
+
+let elfDebugInfoName = ".debug_info"
+
+let elfAbbreviationsName = ".debug_abbrev"
+
+let elfStringsName = ".debug_str"
+
+let elfLineStringsName = ".debug_line_str"
+
+let elfStringOffsetsName = ".debug_str_offsets"
+
+let elfLinesName = ".debug_line"
+
+let elfReadSections = [elfDebugInfoName, elfAbbreviationsName, elfStringsName, elfLineStringsName, elfStringOffsetsName, elfLinesName]
+
+// The sections of type units, and how the sections of the file that holds what a split unit does not end.
+let elfTypeUnitsName = ".debug_types"
+
+let elfSplitSuffix = ".dwo"
+
+// The names of the sections that GNU compressed before ELF said how to, and what such a section starts with.
+let elfGnuCompressedPrefix = ".zdebug_"
+
+let elfDebugPrefix = ".debug_"
+
+let elfGnuCompressedMagic = "ZLIB"
+
+let elfGnuCompressedHeaderBytes = 12 as Count
+
+// The fields of the header of a section that ELF says is compressed.
+let elfCompressionHeaderBytes = 24 as Count
+
+let elfCompressedSizeAt = 8 as Count
+
+let elfCompressedWithZlib = 1 as Count
+
+let elfCompressedWithZstd = 2 as Count
+
+let zstdRefusal = "it is compressed with zstd, which Maxon does not read"
+
+// DEFLATE gives at most about this many bytes for each of its own.
+let mostBytesPerDeflatedByte = 1032 as Count
+
+// The bytes before a zlib stream's DEFLATE stream and after it, and what the two before it must be.
+let zlibHeaderBytes = 2 as Count
+
+let zlibChecksumBytes = 4 as Count
+
+let zlibMethodMask = 15 as Count
+
+let zlibDeflate = 8 as Count
+
+let zlibHeaderDivisor = 31 as Count
+
+let zlibDictionaryFlag = 0x20 as Count
+
+let inflatedAtOnce = 65536 as ReadCapacity
+
+let adlerDivisor = 65521 as Count
+
+// The most bytes that Adler-32's two sums take before they are reduced.
+let adlerRun = 5552 as Count
+
+// The relocations by which an object's debug information says where in its own sections something stands: a section's
+// address and an offset, in 8 bytes or in 4.
+let relocationX64Word32 = 10 as Count
+
+let relocationArm64Word32 = 258 as Count
+
+// The relocations by which debug information says where a thread-local variable stands in its thread's block, an address
+// like any other: x64's DTPOFF64 and DTPOFF32, and arm64's TLS_DTPREL64.
+let x64ThreadOffsets = [17 as Count, 21]
+
+let arm64ThreadOffsets = [1029 as Count]
+
+// elfDebugTypes are the types of the debug information of an ELF file, or of the ELF members of an archive of objects, each
+// by its place among the members. A file without debug information has no unit.
+function elfDebugTypes(file ByteArray) returns DebugTypes throws DebugFault
+	var types = DebugTypes.empty()
+	let whole = target.wholeFile(file)
+	if isArchive(file, image: whole) 'archive'
+		var budget = NameBudget.forObjects(whole.length)
+		let members = try archiveMembersOf(file, image: whole, budget: budget) otherwise (fault) 'damaged'
+			throw DebugFault.damaged(fault, section: "the archive")
+		end 'damaged'
+		for (at, member) in members.enumerated() 'members'
+			if member.span.length < magicBytes then continue 'members'
+			if target.readLittle(file, at: member.span.start, width: magicBytes) != target.elfMagic then continue 'members'
+			let sections = try elfDwarfSections(file, image: member.span, within: " in {member.name}")
+			try addDwarf(sections, member: at as Count, types: types)
+		end 'members'
+	end 'archive' else 'file'
+		let sections = try elfDwarfSections(file, image: whole, within: "")
+		try addDwarf(sections, member: 0, types: types)
+	end 'file'
+	types.index()
+	return types
+end 'elfDebugTypes'
+
+// ElfDebugFile is an ELF file whose sections of debug information are being taken.
+type ElfDebugFile
+	var object as ElfObject
+	var kind as Count
+	var machine as Count
+	// within follows a section's name in a fault, naming the member of an archive.
+	var within as String
+	// relocations are the numbers of the tables of relocations, by the number of the section that each relocates.
+	var relocations as table.IntMap with Count
+	// left is how many more bytes of the file may be taken, which sections that lie apart never pass.
+	var left as Count
+
+	static function read(file ByteArray, image target.FileSpan, within String) returns ElfDebugFile throws DebugFault
+		let identity = try elfIdentityOf(file, image: image) otherwise (fault) 'damaged'
+			throw DebugFault.damaged(fault, section: "the file{within}")
+		end 'damaged'
+		if identity.class != ElfClass.bits64 or identity.order != target.ByteOrder.little then throw DebugFault.unread("it is not a 64-bit little-endian ELF file")
+		let object = try ElfObject.read(file, image: image) otherwise (fault) 'unreadable'
+			throw DebugFault.damaged(fault, section: "the file{within}")
+		end 'unreadable'
+		return ElfDebugFile{object: object, kind: identity.kind, machine: identity.machine, within: within.clone(), relocations: table.IntMap.new(), left: image.length}
+	end 'read'
+
+	// sectionName is a section's name, taken from the budget.
+	function sectionName(file ByteArray, section ElfSection, mutates budget NameBudget) returns String throws DebugFault
+		let name = try elfSectionName(file, image: object.image, table: object.table, section: section, budget: budget) otherwise (fault) 'damaged'
+			throw DebugFault.damaged(fault, section: "the file{within}")
+		end 'damaged'
+		return name
+	end 'sectionName'
+
+	// findRelocations notes each table of relocations by the section that it relocates, which a linked file has applied.
+	function findRelocations(mutates self, wanted table.IntMap with bool) throws DebugFault
+		if kind != elfTypeObject then return
+		for (number, header) in object.table.sections.enumerated() 'sections'
+			let isUnread = elfUnreadRelocations.contains(header.kind) or header.kind == arm64UnreadRelocations
+			if (header.kind != elfSectionRelocations and not isUnread) or not wanted.has(header.info) then continue 'sections'
+			if isUnread then throw DebugFault.unread("it has relocations of debug information in a form that Maxon does not read")
+			if relocations.has(header.info) then throw self.damaged("two tables of the relocations of one section", at: header.at)
+			relocations.insert(header.info, value: number as Count)
+		end 'sections'
+	end 'findRelocations'
+
+	function damaged(what String, at Count) returns DebugFault
+		return DebugFault.damaged(target.FieldError.impossible(what.clone(), at: at), section: "the file{within}")
+	end 'damaged'
+
+	// take is the span of a section's bytes, which are held to what no other section has taken.
+	function take(mutates self, offset Count, length Count, at Count, what String) returns target.FileSpan throws DebugFault
+		let span = try target.spanWithin(object.image, at: offset, length: length, what: what) otherwise (fault) 'outside'
+			throw DebugFault.damaged(fault, section: "the file{within}")
+		end 'outside'
+		left = try left - span.length otherwise throw self.damaged("sections that lie on each other", at: at)
+		return span
+	end 'take'
+
+	// contentOf is a section ready to be read: its bytes decompressed, and then relocated.
+	function contentOf(mutates self, file ByteArray, number Count, name String) returns DebugSection throws DebugFault
+		let section = table.itemAt(object.table.sections, at: number).clone()
+		let said = "{name}{within}"
+		if section.kind == elfSectionNoBytes then return DebugSection.absent(said)
+		let span = try self.take(section.offset, length: section.size, at: section.at, what: "a section of debug information")
+		var content = DebugSection.make(said, bytes: spanBytes(file, span: span))
+		if (section.flags and elfFlagCompressed) != 0 'compressed'
+			content = try inflatedByElf(content)
+		end 'compressed' else if name.startsWith(elfGnuCompressedPrefix) 'byGnu'
+			content = try inflatedByGnu(content)
+		end 'byGnu'
+		try self.relocate(file, number: number, content: content)
+		return content
+	end 'contentOf'
+
+	function relocate(mutates self, file ByteArray, number Count, mutates content DebugSection) throws DebugFault
+		let slot = try relocations.find(number) otherwise return
+		let header = table.itemAt(object.table.sections, at: relocations.valueAt(slot)).clone()
+		let what = "a table of relocations"
+		let arch = try target.elfArchOf(machine) otherwise throw DebugFault.unread("it is for a processor whose relocations Maxon does not read")
+		if not object.hasSymbolTable(header.link) then throw self.damaged("the symbols of a table of relocations", at: header.at)
+		if header.entryBytes != target.elfRelocationBytes or header.size mod target.elfRelocationBytes != 0 then throw self.damaged(what, at: header.at)
+		let entries = try self.take(header.offset, length: header.size, at: header.at, what: what)
+		for n in 0 upto entries.length / target.elfRelocationBytes 'relocations'
+			try self.applyRelocation(file, entries: entries, n: n, arch: arch, content: content)
+		end 'relocations'
+	end 'relocate'
+
+	// applyRelocation writes one relocation into a section: the symbol's offset in a section that no image loads, plus the
+	// addend. One of a loaded section, or of a thread's block, is of an address, which is never read: only the expressions of
+	// locations hold one.
+	function applyRelocation(file ByteArray, entries target.FileSpan, n Count, arch ast.TargetArch, mutates content DebugSection) throws DebugFault
+		var entry = try self.entryAt(file, entries: entries, n: n)
+		if isThreadOffset(entry.number, arch: arch) then return
+		var width = target.u64FieldBytes
+		match elfReferenceOf(entry.number, arch: arch) 'reference'
+			nothing then return
+			taken(computes, by) then try requireAddress(computes, by: by, number: entry.number, section: content.name)
+			absolute32 then width = try wordWidth(entry.number, arch: arch, section: content.name)
+			absoluteInCode or
+			largeModel or
+			smallGot or
+			threadLocalForm or
+			threadLocalData or
+			unknown then throw unreadRelocation(entry.number, section: content.name)
+		end 'reference'
+		let symbol = try self.symbolOf(file, index: entry.symbol, at: entry.start)
+		let home = try self.homeOf(file, index: entry.symbol, symbol: symbol, arch: arch)
+		if not self.isOfUnloaded(home) then return
+		let room = try content.count() - entry.at otherwise throw content.pastEnd("the place of a relocation", at: entry.at)
+		if width as Count > room then throw content.pastEnd("the place of a relocation", at: entry.at)
+		target.writeLittle(content.bytes, at: entry.at, width: width as Count, value: wrappingSum(symbol.value, b: ast.signedToU64Bits(entry.addend)))
+	end 'applyRelocation'
+
+	function entryAt(file ByteArray, entries target.FileSpan, n Count) returns ElfRelocation throws DebugFault
+		let span = try target.entryWithin(entries, index: n, entryBytes: target.elfRelocationBytes, what: "a relocation") otherwise (fault) 'short'
+			throw DebugFault.damaged(fault, section: "the file{within}")
+		end 'short'
+		let entry = try ElfRelocation.read(file, entry: span) otherwise (fault) 'damaged'
+			throw DebugFault.damaged(fault, section: "the file{within}")
+		end 'damaged'
+		return entry
+	end 'entryAt'
+
+	function symbolOf(file ByteArray, index Count, at Count) returns ElfSymbol throws DebugFault
+		if index >= object.symbolCount() then throw self.damaged("the symbol of a relocation", at: at)
+		let symbol = try object.symbolAt(file, index: index) otherwise (fault) 'damaged'
+			throw DebugFault.damaged(fault, section: "the file{within}")
+		end 'damaged'
+		return symbol
+	end 'symbolOf'
+
+	function homeOf(file ByteArray, index Count, symbol ElfSymbol, arch ast.TargetArch) returns ElfSymbolHome throws DebugFault
+		let home = try elfSymbolHomeOf(file, object: object, index: index, symbol: symbol, arch: arch) otherwise (fault) 'damaged'
+			throw DebugFault.damaged(fault, section: "the file{within}")
+		end 'damaged'
+		return home
+	end 'homeOf'
+
+	// isOfUnloaded is whether a symbol's home is a section that no image holds, by its place in the model, one before its number.
+	function isOfUnloaded(home ElfSymbolHome) returns bool
+		return match home 'home'
+			section(index) gives (table.itemAt(object.table.sections, at: table.successor(index as Count)).flags and elfFlagLoaded) == 0
+			undefined or
+			absolute or
+			common gives false
+		end 'home'
+	end 'isOfUnloaded'
+end 'ElfDebugFile'
+
+function isThreadOffset(number Count, arch ast.TargetArch) returns bool
+	return match arch 'arch'
+		x64 gives x64ThreadOffsets.contains(number)
+		arm64 gives arm64ThreadOffsets.contains(number)
+		wasm32 gives panic("objects: an ELF object for WebAssembly")
+	end 'arch'
+end 'isThreadOffset'
+
+function unreadRelocation(number Count, section String) returns DebugFault
+	return DebugFault.unread("it has a relocation of the type {number} in {section}, which Maxon does not read")
+end 'unreadRelocation'
+
+// requireAddress is that a relocation that is taken writes a symbol's own address in 8 bytes.
+function requireAddress(computes RelocationKind, by ReferenceRoute, number Count, section String) throws DebugFault
+	match computes 'kind'
+		absolute64 then break
+		imageRelative32 or
+		pcRelative32 or
+		sectionRelative32 or
+		sectionIndex16 or
+		distance64 or
+		behind32 or
+		blockOffset32 or
+		blockOffset64 or
+		pointerOffset32 or
+		pointerOffsetHigh12 or
+		pointerOffsetLow12 or
+		page21 or
+		pageOffset12 or
+		near21 or
+		branch26 or
+		branch19 or
+		branch14 then throw unreadRelocation(number, section: section)
+	end 'kind'
+	if by.kind() != RouteKind.itself then throw unreadRelocation(number, section: section)
+end 'requireAddress'
+
+// wordWidth is the width of a relocation that writes an address in fewer than 8 bytes, of which the 4 bytes of DWARF's
+// offsets are read.
+function wordWidth(number Count, arch ast.TargetArch, section String) returns target.FieldBytes throws DebugFault
+	let word = match arch 'arch'
+		x64 gives relocationX64Word32
+		arm64 gives relocationArm64Word32
+		wasm32 gives panic("objects: an ELF object for WebAssembly")
+	end 'arch'
+	if number != word then throw unreadRelocation(number, section: section)
+	return target.u32FieldBytes
+end 'wordWidth'
+
+// elfDwarfSections are the sections of the file at a span that DWARF is read from.
+function elfDwarfSections(file ByteArray, image target.FileSpan, within String) returns DwarfSections throws DebugFault
+	var debug = try ElfDebugFile.read(file, image: image, within: within)
+	var budget = NameBudget.forObjects(image.length)
+	var names = ast.StringList.create(0)
+	var numbers = Array.create(0) as Array with Count
+	var wanted = table.IntMap.new() as table.IntMap with bool
+	for (at, section) in debug.object.table.sections.enumerated() 'sections'
+		if at == 0 then continue 'sections'
+		let name = try debug.sectionName(file, section: section, budget: budget)
+		if name == elfTypeUnitsName or name == ".zdebug_types" then throw DebugFault.unread(typeUnitsRefusal.clone())
+		if name.startsWith(elfDebugPrefix) and name.endsWith(elfSplitSuffix) then throw DebugFault.unread(splitDwarfRefusal.clone())
+		let plain = plainDebugName(name)
+		if not elfReadSections.contains(plain) then continue 'sections'
+		names.push(name.clone())
+		numbers.push(at as Count)
+		wanted.insert(at as Count, value: true)
+	end 'sections'
+	try debug.findRelocations(wanted)
+	var sections = DwarfSections.withoutContent("{elfAbbreviationsName}{within}", strings: "{elfStringsName}{within}", lineStrings: "{elfLineStringsName}{within}", stringOffsets: "{elfStringOffsetsName}{within}", lines: "{elfLinesName}{within}")
+	var seen = table.StringMap.new() as table.StringMap with bool
+	for (i, name) in names.enumerated() 'taken'
+		let plain = plainDebugName(name)
+		let content = try debug.contentOf(file, number: table.itemAt(numbers, at: i as Count), name: name)
+		if plain == elfDebugInfoName 'entries'
+			sections.infos.push(content)
+			continue 'taken'
+		end 'entries'
+		if seen.has(plain) then throw DebugFault.unread("it has two sections {plain}, which Maxon does not read")
+		seen.insert(plain.clone(), value: true)
+		if plain == elfAbbreviationsName 'abbreviations'
+			sections.abbreviations = content
+		end 'abbreviations' else if plain == elfStringsName 'strings'
+			sections.strings = content
+		end 'strings' else if plain == elfLineStringsName 'lineStrings'
+			sections.lineStrings = content
+		end 'lineStrings' else if plain == elfStringOffsetsName 'offsets'
+			sections.stringOffsets = content
+		end 'offsets' else 'lines'
+			sections.lines = content
+		end 'lines'
+	end 'taken'
+	return sections
+end 'elfDwarfSections'
+
+// plainDebugName is a section's name without the mark that GNU's compression gives it.
+function plainDebugName(name String) returns String
+	let rest = try name.cutPrefix(elfGnuCompressedPrefix) otherwise return name.clone()
+	return "{elfDebugPrefix}{rest}"
+end 'plainDebugName'
+
+// inflatedByElf is the content of a section that ELF's flag says is compressed.
+function inflatedByElf(section DebugSection) returns DebugSection throws DebugFault
+	let what = "the header of a compressed section"
+	var cursor = DebugCursor.make(0, bound: section.count())
+	let method = try cursor.number(section, width: target.u32FieldBytes, what: what)
+	if method == elfCompressedWithZstd then throw DebugFault.unread(zstdRefusal.clone())
+	if method != elfCompressedWithZlib then throw DebugFault.unread("it is compressed by the method {method}, which Maxon does not read")
+	cursor = DebugCursor.make(elfCompressedSizeAt, bound: section.count())
+	let size = try cursor.number(section, width: target.u64FieldBytes, what: what)
+	return try inflated(section, at: elfCompressionHeaderBytes, size: size)
+end 'inflatedByElf'
+
+// inflatedByGnu is the content of a section compressed as GNU did it: a mark, the size from the most significant byte, and a
+// zlib stream.
+function inflatedByGnu(section DebugSection) returns DebugSection throws DebugFault
+	let what = "the header of a compressed section"
+	if section.count() < elfGnuCompressedHeaderBytes or not startsAt(section.bytes, span: target.wholeFile(section.bytes), at: 0, prefix: elfGnuCompressedMagic) then throw section.impossible(what, at: 0)
+	let size = try target.readNumber(section.bytes, at: elfGnuCompressedMagic.byteLength(), width: target.u64FieldBytes, order: target.ByteOrder.big, what: what) otherwise (fault) 'damaged'
+		throw section.faulted(fault)
+	end 'damaged'
+	return try inflated(section, at: elfGnuCompressedHeaderBytes, size: size)
+end 'inflatedByGnu'
+
+// inflated is what the zlib stream (RFC 1950) from an offset of a section holds, which must be of the size that is stated.
+function inflated(section DebugSection, at Count, size Count) returns DebugSection throws DebugFault
+	let what = "a compressed section"
+	let length = try section.count() - at otherwise throw section.pastEnd(what, at: at)
+	if length < zlibHeaderBytes + zlibChecksumBytes then throw section.pastEnd(what, at: at)
+	let method = (try section.bytes.get(at) otherwise panic("objects: a byte past its section")) as Count
+	let flags = (try section.bytes.get(table.successor(at)) otherwise panic("objects: a byte past its section")) as Count
+	if (method and zlibMethodMask) != zlibDeflate or (flags and zlibDictionaryFlag) != 0 or (method * 256 + flags) mod zlibHeaderDivisor != 0 then throw section.impossible("the header of a zlib stream", at: at)
+	// A size that the bytes cannot give is refused before anything is made for it.
+	if size / mostBytesPerDeflatedByte > length then throw section.impossible("the size of a compressed section", at: at)
+	let start = target.sum(at, b: zlibHeaderBytes)
+	let taken = try length - zlibHeaderBytes - zlibChecksumBytes otherwise panic("objects: a zlib stream shorter than its frame")
+	let stream = try target.spanWithin(target.wholeFile(section.bytes), at: start, length: taken, what: what) otherwise (fault) 'outside'
+		throw section.faulted(fault)
+	end 'outside'
+	let deflated = spanBytes(section.bytes, span: stream)
+	var reader = DeflateReader.over(BytesSource.over(deflated))
+	var content = ByteArray.create(0)
+	while true 'pieces'
+		let piece = try reader.readSome(inflatedAtOnce) otherwise throw section.impossible("a zlib stream", at: at)
+		if piece.isEmpty() then break 'pieces'
+		content.append(piece)
+		if content.count() > size then throw section.impossible("the size of a compressed section", at: at)
+	end 'pieces'
+	if content.count() != size then throw section.impossible("the size of a compressed section", at: at)
+	let checksumAt = try section.count() - zlibChecksumBytes otherwise panic("objects: a zlib stream shorter than its checksum")
+	let checksum = try target.readNumber(section.bytes, at: checksumAt, width: target.u32FieldBytes, order: target.ByteOrder.big, what: what) otherwise (fault) 'damaged'
+		throw section.faulted(fault)
+	end 'damaged'
+	if adler32(content) != checksum then throw section.impossible("the checksum of a compressed section", at: checksumAt)
+	return DebugSection.make(section.name.clone(), bytes: content)
+end 'inflated'
+
+// adler32 is zlib's checksum (RFC 1950).
+function adler32(bytes ByteArray) returns Count
+	var low = 1 as Count
+	var high = 0 as Count
+	var at = 0 as Count
+	while at < bytes.count() 'runs'
+		let finish = target.sum(at, b: adlerRun) if target.sum(at, b: adlerRun) < bytes.count() else bytes.count()
+		for i in at upto finish 'run'
+			low = target.sum(low, b: (try bytes.get(i) otherwise panic("objects: a byte past its content")) as Count)
+			high = target.sum(high, b: low)
+		end 'run'
+		low = low mod adlerDivisor
+		high = high mod adlerDivisor
+		at = finish
+	end 'runs'
+	return (try high shl 16 otherwise panic("objects: a checksum past its bits")) or low
+end 'adler32'

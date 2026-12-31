@@ -1,0 +1,106 @@
+#!/bin/sh
+# Builds every container of shapes.c + shapes_other.c that this machine can make, into out/. Run in this folder.
+# Made with gcc 13.3.0, GNU binutils 2.42, clang/lld/llvm 18.1.3 (Ubuntu 24.04, x86_64).
+set -eu
+cd "$(dirname "$0")"
+rm -rf out
+mkdir -p out/elf-x64 out/elf-arm64 out/macho out/coff
+export SOURCE_DATE_EPOCH=0 ZERO_AR_DATE=1
+
+C="-std=c11 -O0 -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables"
+GCC="gcc $C -gno-record-gcc-switches -fdebug-prefix-map=$PWD=."
+CLANG="clang -Qunused-arguments $C -ffile-compilation-dir=."
+SO="-shared -fPIC -nostdlib -Wl,--hash-style=gnu -Wl,-z,noseparate-code -Wl,-z,max-page-size=0x1000"
+E=out/elf-x64
+A=out/elf-arm64
+
+# ---- ELF x86_64: relocatable, static, shared; DWARF 4 and 5
+for cc in gcc clang; do
+  if [ $cc = gcc ]; then CC="$GCC"; LD=""; else CC="$CLANG"; LD="-fuse-ld=lld"; fi
+  for v in 4 5; do
+    n=$E/$cc-dw$v
+    $CC -gdwarf-$v -fPIC -c shapes.c -o $n-shapes.o
+    $CC -gdwarf-$v -fPIC -c shapes_other.c -o $n-other.o
+    llvm-ar rcsD $n.a $n-shapes.o $n-other.o
+    $CC -gdwarf-$v $SO $LD -Wl,--build-id=sha1 -o $n.so shapes.c shapes_other.c
+
+    # split DWARF: the .dwo of each unit, the .so that names them, and the package of both
+    $CC -gdwarf-$v -gsplit-dwarf -fPIC -c shapes.c -o $n-split-shapes.o
+    $CC -gdwarf-$v -gsplit-dwarf -fPIC -c shapes_other.c -o $n-split-other.o
+    $CC $SO $LD -Wl,--build-id=sha1 -o $n-split.so $n-split-shapes.o $n-split-other.o
+    # llvm-dwp 18 never ends on the DWARF 5 .dwo of gcc 13, and dwp 2.42 crashes on it: no package of that pair
+    [ $cc-$v = gcc-5 ] || llvm-dwp -e $n-split.so -o $n-split.dwp
+
+    # type units (.debug_types in DWARF 4, DW_UT_type units in .debug_info in DWARF 5)
+    $CC -gdwarf-$v -fdebug-types-section -fPIC -c shapes.c -o $n-types-shapes.o
+    $CC -gdwarf-$v -fdebug-types-section $SO $LD -Wl,--build-id=sha1 -o $n-types.so shapes.c shapes_other.c
+  done
+done
+
+# the oldest DWARF that GCC still writes, which places a member by an expression, and the 64-bit form of DWARF
+$GCC -gdwarf-2 $SO -Wl,--build-id=sha1 -o $E/gcc-dw2.so shapes.c shapes_other.c
+$GCC -gdwarf-4 -gdwarf64 -fPIC -c shapes.c -o $E/gcc-dw4-64-shapes.o
+$GCC -gdwarf-5 -gdwarf64 $SO -Wl,--build-id=sha1 -o $E/gcc-dw5-64.so shapes.c shapes_other.c
+
+# compressed debug sections: SHF_COMPRESSED zlib and zstd, and the old .zdebug_* of GNU
+for z in zlib zstd; do
+  $GCC -gdwarf-5 -gz=$z -fPIC -c shapes.c -o $E/gcc-dw5-gz-$z-shapes.o
+  $GCC -gdwarf-5 -gz=$z $SO -Wl,--build-id=sha1 -Wl,--compress-debug-sections=$z -o $E/gcc-dw5-gz-$z.so shapes.c shapes_other.c
+done
+# (gcc 13 ignores -gz=zlib-gnu; objcopy makes the sections)
+objcopy --compress-debug-sections=zlib-gnu $E/gcc-dw4-shapes.o $E/gcc-dw4-zdebug-shapes.o
+
+# a thread-local variable in an archive beside a member without one. gcc and clang say its place on x86_64 by DTPOFF32 and
+# DTPOFF64. clang 18 says none on aarch64, so the assembly of its object is given the relocation by which a newer one does,
+# in the bytes that pad the unit's end.
+for cc in gcc clang; do
+  if [ $cc = gcc ]; then CC="$GCC"; else CC="$CLANG"; fi
+  $CC -gdwarf-5 -fPIC -c tls.c -o $E/$cc-tls.o
+  llvm-ar rcsD $E/$cc-tls.a $E/$cc-tls.o $E/$cc-dw5-other.o
+done
+AT="clang -Qunused-arguments $C -ffile-compilation-dir=. --target=aarch64-linux-gnu -gdwarf-5 -fPIC"
+$AT -S tls.c -o $A/clang-tls.s
+sed 's/^\.Ldebug_info_end0:/\t.reloc ., R_AARCH64_TLS_DTPREL64, record+1\n\t.xword 0\n&/' $A/clang-tls.s > $A/clang-tls-located.s
+$AT -c $A/clang-tls-located.s -o $A/clang-tls.o
+$AT -c shapes_other.c -o $A/clang-tls-other.o
+llvm-ar rcsD $A/clang-tls.a $A/clang-tls.o $A/clang-tls-other.o
+
+# stripped library, its debug file, joined by build id and .gnu_debuglink
+$GCC -gdwarf-5 $SO -Wl,--build-id=sha1 -o $E/stripped.so shapes.c shapes_other.c
+objcopy --only-keep-debug $E/stripped.so $E/stripped.so.debug
+objcopy --strip-all $E/stripped.so
+(cd $E && objcopy --add-gnu-debuglink=stripped.so.debug stripped.so)
+
+# ---- ELF aarch64 (clang and ld.lld; no aarch64 gcc here)
+AC="$CLANG --target=aarch64-linux-gnu -gdwarf-5"
+$AC -fPIC -c shapes.c -o $A/clang-dw5-shapes.o
+$AC -fPIC -c shapes_other.c -o $A/clang-dw5-other.o
+$AC $SO -fuse-ld=lld -Wl,--build-id=sha1 -o $A/clang-dw5.so shapes.c shapes_other.c
+
+# ---- Mach-O arm64: objects, static library, dylib with a debug map, dSYM
+M=out/macho
+MC="$CLANG --target=arm64-apple-macos13"
+for v in 4 5; do
+  $MC -gdwarf-$v -c shapes.c -o $M/dw$v-shapes.o
+  $MC -gdwarf-$v -c shapes_other.c -o $M/dw$v-other.o
+  llvm-ar --format=darwin rcsD $M/dw$v.a $M/dw$v-shapes.o $M/dw$v-other.o
+  ld64.lld-18 -dylib -arch arm64 -platform_version macos 13.0 13.0 -oso_prefix . \
+    -install_name @rpath/dw$v.dylib -o $M/dw$v.dylib $M/dw$v-shapes.o $M/dw$v-other.o
+  dsymutil --oso-prepend-path=. $M/dw$v.dylib -o $M/dw$v.dylib.dSYM
+done
+# a debug map whose objects are members of an archive: N_OSO is "archive(member)"
+ld64.lld-18 -dylib -arch arm64 -platform_version macos 13.0 13.0 -oso_prefix . -all_load \
+  -install_name @rpath/from-a.dylib -o $M/from-a.dylib $M/dw4.a
+
+# ---- COFF x86_64: CodeView objects, static library, DLL and PDB
+W=out/coff
+WC="$CLANG --target=x86_64-pc-windows-msvc -gcodeview -g -mno-incremental-linker-compatible"
+$WC -c shapes.c -o $W/shapes.obj
+$WC -c shapes_other.c -o $W/shapes_other.obj
+$WC -c big.c -o $W/big.obj
+llvm-lib /OUT:$W/shapes.lib $W/shapes.obj $W/shapes_other.obj
+LINK="lld-link /DLL /NOENTRY /NODEFAULTLIB /Brepro /NOIMPLIB /DEBUG /PDBALTPATH:%_PDB% /PDBSOURCEPATH:C:\\fixtures"
+$LINK /OUT:$W/shapes.dll /PDB:$W/shapes.pdb $W/shapes.obj $W/shapes_other.obj
+# the PDB of another build, for a mismatched GUID
+mkdir $W/other-build
+$LINK /OUT:$W/other-build/shapes.dll /PDB:$W/other-build/shapes.pdb $W/shapes.obj

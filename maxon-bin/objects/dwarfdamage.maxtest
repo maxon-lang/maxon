@@ -1,0 +1,190 @@
+// Damaged copies of the fixtures that the reader of DWARF reads: whatever a file holds, reading it ends with a model that
+// can be walked, or with a fault that names the section and the offset, or a form that is not read. The damage comes from a
+// fixed seed, so every run reads the same copies.
+
+// The fixtures, in runs that each stay short.
+let damagedLinkedFixtures = ["elf-x64/gcc-dw4.so", "elf-x64/stripped.so.debug", "elf-x64/stripped.so", "elf-arm64/clang-dw5.so", "elf-x64/gcc-dw2.so", "elf-x64/gcc-dw5-64.so"]
+
+let damagedObjectFixtures = ["elf-x64/gcc-dw5-shapes.o", "elf-x64/clang-dw4-shapes.o", "elf-x64/clang-dw5.a", "elf-arm64/clang-dw5-shapes.o", "elf-x64/gcc-dw4-64-shapes.o", "elf-x64/gcc-tls.a", "elf-x64/clang-tls.a", "elf-arm64/clang-tls.a"]
+
+let damagedCompressedFixtures = ["elf-x64/gcc-dw5-gz-zlib-shapes.o", "elf-x64/gcc-dw4-zdebug-shapes.o", "elf-x64/gcc-dw5-gz-zstd.so"]
+
+// The fixtures of forms that no reader reads, whose damage may make one that is read.
+let damagedRefusedFixtures = ["elf-x64/gcc-dw5-split.so", "elf-x64/clang-dw5-split.so", "elf-x64/gcc-dw4-split.so", "elf-x64/gcc-dw5-split-shapes.dwo", "elf-x64/gcc-dw5-split-other.dwo", "elf-x64/clang-dw5-split.dwp", "elf-x64/gcc-dw4-split.dwp", "elf-x64/gcc-dw4-types.so", "elf-x64/gcc-dw5-types-shapes.o"]
+
+let damagedCopiesPerFixture = 2000 as Count
+
+let dwarfDamageSeed = 1031 as Count
+
+// How the names of the sections that the reader takes start, those of their relocations and of the symbols among them.
+let debugSectionStarts = [".debug", ".zdebug", ".rela.debug", ".symtab"]
+
+typealias DebugSpans = Array with target.FileSpan
+
+// debugSpansOf are where those sections stand in a file, or in the members of an archive, at which damage is aimed.
+function debugSpansOf(file ByteArray) returns DebugSpans
+	var images = DebugSpans.create(0)
+	let whole = target.wholeFile(file)
+	if isArchive(file, image: whole) 'archive'
+		var budget = NameBudget.forObjects(whole.length)
+		for member in try archiveMembersOf(file, image: whole, budget: budget) otherwise panic("dwarf damage test: an archive that does not read") 'members'
+			images.push(member.span.clone())
+		end 'members'
+	end 'archive' else 'file'
+		images.push(whole.clone())
+	end 'file'
+	var spans = DebugSpans.create(0)
+	for image in images 'images'
+		let sections = try elfSectionsOf(file, image: image) otherwise panic("dwarf damage test: a file that does not read")
+		var budget = NameBudget.forObjects(image.length)
+		for section in sections.sections 'sections'
+			if section.size < 16 or section.kind == elfSectionNoBytes then continue 'sections'
+			let name = try elfSectionName(file, image: image, table: sections, section: section, budget: budget) otherwise panic("dwarf damage test: a section without a name")
+			for start in debugSectionStarts 'starts'
+				if name.startsWith(start) then spans.push(try target.spanWithin(image, at: section.offset, length: section.size, what: "a section") otherwise panic("dwarf damage test: a section past its file"))
+			end 'starts'
+		end 'sections'
+	end 'images'
+	return spans
+end 'debugSpansOf'
+
+// inSection is a copy with damage within one of the sections: bytes changed, or a field set to an extreme.
+function inSection(file ByteArray, spans DebugSpans, isExtreme bool, mutates random table.DamageRandom) returns ByteArray
+	let span = try spans.get(random.below(spans.count())) otherwise panic("dwarf damage test: no such section")
+	let part = spanBytes(file, span: span)
+	let damaged = extremeSet(part, random: random) if isExtreme else table.bytesChanged(part, random: random)
+	var copy = file.clone()
+	target.copyInto(copy, at: span.start, src: damaged)
+	return copy
+end 'inSection'
+
+// damagedDebugCopy is one of a run of copies: one in six is cut short, one has a field of the whole file set, and the rest
+// are damaged within the sections that are read, where a file has them.
+function damagedDebugCopy(file ByteArray, spans DebugSpans, turn Count, mutates random table.DamageRandom) returns ByteArray
+	let kind = turn mod 6
+	if kind == 0 then return table.cutShort(file, random: random)
+	if kind == 1 or spans.isEmpty() then return extremeSet(file, random: random)
+	return inSection(file, spans: spans, isExtreme: kind >= 4, random: random)
+end 'damagedDebugCopy'
+
+// walkedTypes reads every type of a model, its records, functions and names, and is the count of them: a handle past its
+// table stops the program.
+function walkedTypes(types DebugTypes) returns Count
+	var walked = 0 as Count
+	for at in 0 upto types.typeCount() 'types'
+		for edges in [DebugTypeEdges.heldByValue, DebugTypeEdges.named] 'edges'
+			for k in 0 upto types.edgeCount(at as DebugTypeID, edges: edges) 'under'
+				walked = target.sum(walked, b: walkedName(types.typeAt(types.edgeAt(at as DebugTypeID, k: k, edges: edges)).clone(), types: types))
+			end 'under'
+		end 'edges'
+		walked = target.sum(walked, b: walkedName(types.typeAt(at as DebugTypeID).clone(), types: types))
+	end 'types'
+	for at in 0 upto types.recordCount() 'records'
+		let record = types.recordAt(at as DebugRecordID)
+		walked = target.sum(walked, b: types.recordsNamed(record.name).count())
+		walked = target.sum(walked, b: (try types.placeText(record.place) otherwise "").byteLength())
+		for k in 0 upto record.fieldCount 'fields'
+			walked = target.sum(walked, b: types.nameText(types.fieldAt(target.sum(record.firstField, b: k)).name).byteLength())
+		end 'fields'
+	end 'records'
+	return walked
+end 'walkedTypes'
+
+function walkedName(form DebugType, types DebugTypes) returns Count
+	return match form 'form'
+		base(_, _, name) gives types.nameText(name).byteLength()
+		typedef(id) gives types.nameText(types.typedefAt(id).name).byteLength()
+		record(id) gives types.nameText(types.recordAt(id).name).byteLength()
+		enumeration(id) gives types.nameText(types.enumAt(id).name).byteLength()
+		void or
+		pointer or
+		array or
+		qualified or
+		function or
+		other gives 1
+	end 'form'
+end 'walkedName'
+
+// DwarfDamageTally is how the copies of some fixtures ended.
+type DwarfDamageTally
+	var read as Count
+	var damaged as Count
+	var unread as Count
+	// walked is what reading through the models that were made has found.
+	var walked as Count
+	// placeless are the faults of damage that do not say where.
+	var placeless as ast.StringList
+
+	static function of(fixtures ast.StringList) returns DwarfDamageTally
+		var tally = DwarfDamageTally{read: 0, damaged: 0, unread: 0, walked: 0, placeless: ast.StringList.create(0)}
+		var random = table.DamageRandom.seeded(dwarfDamageSeed)
+		for name in fixtures 'fixtures'
+			let file = debugFixture(name)
+			let spans = debugSpansOf(file)
+			for turn in 0 upto damagedCopiesPerFixture 'copies'
+				tally.take(damagedDebugCopy(file, spans: spans, turn: turn, random: random), name: "{name} {turn}")
+			end 'copies'
+		end 'fixtures'
+		return tally
+	end 'of'
+
+	function take(mutates self, copy ByteArray, name String)
+		let types = try elfDebugTypes(copy) otherwise (fault) 'refused'
+			let said = fault.describe()
+			match fault 'fault'
+				damaged(_, _) then damaged = target.sum(damaged, b: 1)
+				unread then unread = target.sum(unread, b: 1)
+			end 'fault'
+			match fault 'where'
+				damaged(_, _) then self.expectPlaced(said, name: name)
+				unread then return
+			end 'where'
+			return
+		end 'refused'
+		read = target.sum(read, b: 1)
+		walked = target.sum(walked, b: walkedTypes(types))
+	end 'take'
+
+	function expectPlaced(mutates self, said String, name String)
+		if not said.startsWith("at offset ") or not said.contains(" of ") then placeless.push("{name}: {said}")
+	end 'expectPlaced'
+
+	// ends are the ways that some copy ended.
+	function ends() returns String
+		var met = ast.StringList.create(0)
+		if read > 0 then met.push("read")
+		if damaged > 0 then met.push("damaged")
+		if unread > 0 then met.push("unread")
+		return met.joined(separator: " ")
+	end 'ends'
+
+	// expectHeld holds that every copy ended one of the three ways.
+	function expectHeld(fixtures ast.StringList) throws TestFailure
+		try Expect.equal(placeless.joined(separator: "\n"), expected: "")
+		try Expect.equal(target.sum(read, b: target.sum(damaged, b: unread)), expected: target.product(damagedCopiesPerFixture, b: fixtures.count()))
+		try Expect.equal(walked > 0, expected: true)
+	end 'expectHeld'
+end 'DwarfDamageTally'
+
+// expectDamaged holds the copies of some fixtures to the ways that they are to end in, all of which some copy does.
+function expectDamaged(fixtures ast.StringList, ends String) throws TestFailure
+	let tally = DwarfDamageTally.of(fixtures)
+	try tally.expectHeld(fixtures)
+	try Expect.equal(tally.ends(), expected: ends)
+end 'expectDamaged'
+
+test 'every damaged copy of a linked file and of a debug file gives a model or a fault that says where'
+	try expectDamaged(damagedLinkedFixtures, ends: "read damaged unread")
+end 'every damaged copy of a linked file and of a debug file gives a model or a fault that says where'
+
+test 'every damaged copy of an object and of an archive gives a model or a fault that says where'
+	try expectDamaged(damagedObjectFixtures, ends: "read damaged unread")
+end 'every damaged copy of an object and of an archive gives a model or a fault that says where'
+
+test 'every damaged copy of a compressed file gives a model or a fault that says where'
+	try expectDamaged(damagedCompressedFixtures, ends: "read damaged unread")
+end 'every damaged copy of a compressed file gives a model or a fault that says where'
+
+test 'every damaged copy of a file of a form that is not read gives a model or a fault that says where'
+	try expectDamaged(damagedRefusedFixtures, ends: "read damaged unread")
+end 'every damaged copy of a file of a form that is not read gives a model or a fault that says where'

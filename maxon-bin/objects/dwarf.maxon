@@ -1,0 +1,1010 @@
+// The types of the units of DWARF 2 to 5, of both sizes of offsets: each entry that is a type becomes one of the model's, and
+// each definition of a function that other files see is filed by its name. An entry may name one that stands later, or in
+// another unit. No address is read.
+
+let oldestDwarfVersion = 2 as Count
+
+let newestDwarfVersion = 5 as Count
+
+let typeUnitsRefusal = "it has type units, which Maxon does not read"
+
+let splitDwarfRefusal = "it is split DWARF, which Maxon does not read"
+
+function dwarfVersionRefusal(version Count) returns String
+	return "it is DWARF version {version}, which Maxon does not read"
+end 'dwarfVersionRefusal'
+
+// The types of a unit of DWARF 5.
+let unitCompile = 1 as Count
+
+let unitType = 2 as Count
+
+let unitPartial = 3 as Count
+
+let unitSkeleton = 4 as Count
+
+let unitSplitType = 6 as Count
+
+let tagArrayType = 0x01 as Count
+
+let tagClassType = 0x02 as Count
+
+let tagEnumerationType = 0x04 as Count
+
+let tagFormalParameter = 0x05 as Count
+
+let tagLexicalBlock = 0x0B as Count
+
+let tagMember = 0x0D as Count
+
+let tagPointerType = 0x0F as Count
+
+let tagReferenceType = 0x10 as Count
+
+let tagCompileUnit = 0x11 as Count
+
+let tagStringType = 0x12 as Count
+
+let tagStructureType = 0x13 as Count
+
+let tagSubroutineType = 0x15 as Count
+
+let tagTypedef = 0x16 as Count
+
+let tagUnionType = 0x17 as Count
+
+let tagUnspecifiedParameters = 0x18 as Count
+
+let tagInheritance = 0x1C as Count
+
+let tagInlinedSubroutine = 0x1D as Count
+
+let tagPointerToMember = 0x1F as Count
+
+let tagSetType = 0x20 as Count
+
+let tagSubrangeType = 0x21 as Count
+
+let tagBaseType = 0x24 as Count
+
+let tagConstType = 0x26 as Count
+
+let tagEnumerator = 0x28 as Count
+
+let tagSubprogram = 0x2E as Count
+
+let tagVariantPart = 0x33 as Count
+
+let tagVolatileType = 0x35 as Count
+
+let tagRestrictType = 0x37 as Count
+
+let tagInterfaceType = 0x38 as Count
+
+let tagUnspecifiedType = 0x3B as Count
+
+let tagPartialUnit = 0x3C as Count
+
+let tagTypeUnit = 0x41 as Count
+
+let tagRvalueReferenceType = 0x42 as Count
+
+let tagAtomicType = 0x47 as Count
+
+let tagSkeletonUnit = 0x4A as Count
+
+let tagImmutableType = 0x4B as Count
+
+let encodingBoolean = 2 as Count
+
+let encodingFloat = 4 as Count
+
+let encodingSigned = 5 as Count
+
+let encodingSignedChar = 6 as Count
+
+let encodingUnsigned = 7 as Count
+
+let encodingUnsignedChar = 8 as Count
+
+let encodingUtf = 0x10 as Count
+
+let encodingUcs = 0x11 as Count
+
+let encodingAscii = 0x12 as Count
+
+// The name of C's `char`, which DWARF tells from its signed and unsigned kinds by the name alone.
+let plainCharName = "char"
+
+// DW_OP_plus_uconst, the one operation by which a member's place may be written.
+let operationPlusConstant = 0x23 as Count
+
+// The entries that a definition's name and place are taken from, followed this far at most.
+let longestOriginChain = 16 as Count
+
+// The kinds of a value that is a number.
+let numberKinds = [DwarfValueKind.number, DwarfValueKind.signedNumber]
+
+// The default of the least index of an array, C's.
+let cLowerBound = 0 as Count
+
+let bitsPerByteOfMember = 8 as Count
+
+// DwarfScope is what the entries under an entry are read as, with what its end makes of it.
+union DwarfScope
+	unit
+	// other is an entry whose own end makes nothing.
+	other
+	// block is a function's body or a part of it, whose types are its own.
+	block
+	record(header DebugRecord)
+	array(element DebugTypeID)
+	enumeration(header DebugEnum, underlying DebugTypeID, sign DwarfSign)
+	signature(result DebugTypeID)
+	definition(subprogram Count, result DebugTypeID)
+end 'DwarfScope'
+
+union DwarfSign implements Cloneable
+	unstated
+	stated(isSigned bool)
+end 'DwarfSign'
+
+// DwarfFrame is an entry whose children are being read: where its own entries start in the list that gathers them, and what
+// the children have said of it.
+type DwarfFrame
+	var scope as DwarfScope
+	var offset as Count
+	var isLocal as bool
+	var first as Count
+	var isVariadic as bool
+	// isOdd is that C has no form for the record or the array.
+	var isOdd as bool
+	// hasNegative and highest are the values of an enum's enumerators.
+	var hasNegative as bool
+	var highest as Count
+
+	static function make(consumes scope DwarfScope, offset Count, isLocal bool, first Count) returns DwarfFrame
+		return DwarfFrame{scope: scope, offset: offset, isLocal: isLocal, first: first, isVariadic: false, isOdd: false, hasNegative: false, highest: 0}
+	end 'make'
+end 'DwarfFrame'
+
+typealias DwarfFrames = Array with DwarfFrame
+
+// DwarfOrigin is the entry that says what a subprogram's does not.
+union DwarfOrigin implements Cloneable
+	own
+	specification(at Count)
+	concrete(at Count)
+
+	function next() returns Count throws Miss
+		return match self 'origin'
+			own throws Miss.notFound
+			specification(at) gives at
+			concrete(at) gives at
+		end 'origin'
+	end 'next'
+end 'DwarfOrigin'
+
+// DwarfSubprogram is what an entry of a subprogram says of its name, which another may complete.
+type DwarfSubprogram
+	var linkage as DebugNameID
+	var name as DebugNameID
+	var isExternal as bool
+	var origin as DwarfOrigin
+	var place as DebugPlace
+
+	static function make(linkage DebugNameID, name DebugNameID, isExternal bool, consumes origin DwarfOrigin, consumes place DebugPlace) returns DwarfSubprogram
+		return DwarfSubprogram{linkage: linkage, name: name, isExternal: isExternal, origin: origin, place: place}
+	end 'make'
+end 'DwarfSubprogram'
+
+// DwarfDefinition is a subprogram that may be a function's definition: its name is completed once every entry is read.
+type DwarfDefinition
+	var subprogram as Count
+	var signature as DebugSignatureID
+	var unit as DebugUnitID
+
+	static function make(subprogram Count, signature DebugSignatureID, unit DebugUnitID) returns DwarfDefinition
+		return DwarfDefinition{subprogram: subprogram, signature: signature, unit: unit}
+	end 'make'
+end 'DwarfDefinition'
+
+// DwarfBitField is a bit field that is placed from the most significant bit of a unit whose size its type says.
+type DwarfBitField implements Cloneable
+	var member as Count
+	var typeId as DebugTypeID
+	var location as Count
+	var bitOffset as FullRangeInt
+	var width as Count
+	var offset as Count
+
+	static function make(member Count, typeId DebugTypeID, location Count, bitOffset FullRangeInt, width Count, offset Count) returns DwarfBitField
+		return DwarfBitField{member: member, typeId: typeId, location: location, bitOffset: bitOffset, width: width, offset: offset}
+	end 'make'
+end 'DwarfBitField'
+
+typealias DwarfBitFields = Array with DwarfBitField
+
+// DwarfEnum is an enum whose width or sign its underlying type says.
+type DwarfEnum
+	var id as DebugEnumID
+	var underlying as DebugTypeID
+	var sign as DwarfSign
+	var hasNegative as bool
+	var highest as Count
+	var offset as Count
+
+	static function make(id DebugEnumID, underlying DebugTypeID, consumes sign DwarfSign, hasNegative bool, highest Count, offset Count) returns DwarfEnum
+		return DwarfEnum{id: id, underlying: underlying, sign: sign, hasNegative: hasNegative, highest: highest, offset: offset}
+	end 'make'
+end 'DwarfEnum'
+
+// DwarfReader is the reading of the sections of one file or member.
+type DwarfReader
+	var member as Count
+	var abbreviations as DwarfAbbreviations
+	var texts as DwarfTexts
+	var steps as DwarfSteps
+	var values as DwarfValues
+	// bases are where the entries of each section start among all.
+	var bases as Array with Count
+	// The model's types that entries are, by their offsets, and the entry of each type from firstType on.
+	var typesByOffset as table.IntMap with DebugTypeID
+	var firstType as Count
+	var typeOffsets as Array with Count
+	// The entries that are named and not yet read, with the entry that first names each.
+	var unread as table.IntMap with Count
+	var named as Array with Count
+	// What the unit that is being read says of itself.
+	var header as DwarfUnit
+	var here as DebugSection
+	var stringBase as DwarfStringBase
+	var unit as DebugUnitID
+	var files as DwarfFileList
+	var fileLists as DwarfFileLists
+	var listsByOffset as table.IntMap with Count
+	var frames as DwarfFrames
+	var fields as DebugFields
+	var parameters as DebugParameters
+	var extents as Array with DebugExtent
+	var subprograms as Array with DwarfSubprogram
+	var subprogramsByOffset as table.IntMap with Count
+	var definitions as Array with DwarfDefinition
+	// The bit fields and the enums that wait for their types, and the bit fields of the records that are open, by their places
+	// among the fields.
+	var openBitFields as DwarfBitFields
+	var bitFields as DwarfBitFields
+	var enums as Array with DwarfEnum
+
+	static function of(sections DwarfSections, member Count, types DebugTypes) returns DwarfReader
+		let bytes = sections.bytes()
+		return DwarfReader{member: member, abbreviations: DwarfAbbreviations.empty(), texts: DwarfTexts.forSections(bytes), steps: DwarfSteps.forSections(bytes), values: DwarfValues.empty(), bases: Array.create(0), typesByOffset: table.IntMap.new(), firstType: types.typeCount(), typeOffsets: Array.create(0), unread: table.IntMap.new(), named: Array.create(0), header: DwarfUnit.make(0, finish: 0, base: 0, version: oldestDwarfVersion, addressBytes: target.u64FieldBytes, offsetBytes: target.u32FieldBytes, abbreviations: 0), here: DebugSection.absent(""), stringBase: DwarfStringBase.unstated, unit: 0, files: DwarfFileList.empty(), fileLists: DwarfFileLists.create(0), listsByOffset: table.IntMap.new(), frames: DwarfFrames.create(0), fields: DebugFields.create(0), parameters: DebugParameters.create(0), extents: Array.create(0), subprograms: Array.create(0), subprogramsByOffset: table.IntMap.new(), definitions: Array.create(0), openBitFields: DwarfBitFields.create(0), bitFields: DwarfBitFields.create(0), enums: Array.create(0)}
+	end 'of'
+
+	// readSections reads every unit, then what waits for all of them.
+	function readSections(mutates self, sections DwarfSections, mutates types DebugTypes) throws DebugFault
+		var base = 0 as Count
+		for i in 0 upto sections.infos.count() 'sections'
+			bases.push(base)
+			here = table.itemAt(sections.infos, at: i).clone()
+			var at = 0 as Count
+			while at < here.count() 'units'
+				at = try self.readUnit(sections, at: at, base: base, types: types)
+			end 'units'
+			base = target.sum(base, b: here.count())
+		end 'sections'
+		for offset in named 'named'
+			if unread.has(offset) then throw self.faultAt(sections, offset: try unread.copied(offset) otherwise panic("objects: an unread entry without a referrer"), what: "a reference to an entry that is no type")
+		end 'named'
+		try types.checkTypes(firstType as DebugTypeID) otherwise (fault) 'unwalkable'
+			match fault 'fault'
+				holdsItself(at) then throw self.faultAt(sections, offset: self.offsetOfType(at), what: "a type that holds itself")
+				tooDeep(at) then throw self.faultAt(sections, offset: self.offsetOfType(at), what: "types nested too deeply")
+			end 'fault'
+		end 'unwalkable'
+		try self.placeBitFields(sections, types: types)
+		try self.sizeEnums(sections, types: types)
+		try self.nameDefinitions(sections, types: types)
+	end 'readSections'
+
+	// offsetOfType is the entry of a type that this reader has added.
+	function offsetOfType(id DebugTypeID) returns Count
+		let index = try id as Count - firstType otherwise panic("objects: a fault in a type that another file added")
+		return table.itemAt(typeOffsets, at: index)
+	end 'offsetOfType'
+
+	// faultAt is damage at an entry, by its offset among all.
+	function faultAt(sections DwarfSections, offset Count, what String) returns DebugFault
+		var i = table.predecessor(bases.count())
+		while offset < table.itemAt(bases, at: i) 'earlier'
+			i = table.predecessor(i)
+		end 'earlier'
+		let at = try offset - table.itemAt(bases, at: i) otherwise panic("objects: an entry before its section")
+		return table.itemAt(sections.infos, at: i).impossible(what, at: at)
+	end 'faultAt'
+
+	// offsetInSection is an entry's offset in the section of entries that is being read.
+	function offsetInSection(offset Count) returns Count
+		return try offset - header.base otherwise panic("objects: an entry before its section")
+	end 'offsetInSection'
+
+	// readUnit reads the unit at an offset of the section of entries that is being read, and is where the next starts.
+	function readUnit(mutates self, sections DwarfSections, at Count, base Count, mutates types DebugTypes) returns Count throws DebugFault
+		let what = "a unit"
+		var whole = DebugCursor.make(at, bound: here.count())
+		var (cursor, offsetBytes, version) = try whole.versionedBody(here, what: what)
+		let finish = whole.at
+		var addressBytes = target.u64FieldBytes
+		var abbreviationsAt = 0 as Count
+		if version == newestDwarfVersion 'typed'
+			let kind = try cursor.byte(here, what: what)
+			if kind == unitType then throw DebugFault.unread(typeUnitsRefusal.clone())
+			if kind >= unitSkeleton and kind <= unitSplitType then throw DebugFault.unread(splitDwarfRefusal.clone())
+			if kind != unitCompile and kind != unitPartial then throw here.impossible("the type of a unit", at: at)
+			addressBytes = try addressBytesOf(here, cursor: cursor)
+			abbreviationsAt = try cursor.number(here, width: offsetBytes, what: what)
+		end 'typed' else 'untyped'
+			abbreviationsAt = try cursor.number(here, width: offsetBytes, what: what)
+			addressBytes = try addressBytesOf(here, cursor: cursor)
+		end 'untyped'
+		let abbreviationTable = try abbreviations.tableAt(sections.abbreviations, at: abbreviationsAt, steps: steps)
+		header = DwarfUnit.make(at, finish: finish, base: base, version: version, addressBytes: addressBytes, offsetBytes: offsetBytes, abbreviations: abbreviationTable)
+		stringBase = DwarfStringBase.unstated
+		files = DwarfFileList.empty()
+		try self.readEntries(sections, cursor: cursor, types: types)
+		return finish
+	end 'readUnit'
+
+	function readEntries(mutates self, sections DwarfSections, mutates cursor DebugCursor, mutates types DebugTypes) throws DebugFault
+		var isRooted = false
+		while not cursor.isDone() 'entries'
+			let start = cursor.at
+			let code = try cursor.uleb(here, what: "an entry")
+			if code == 0 'end'
+				if frames.isEmpty() then continue 'entries'
+				let frame = frames.pop()
+				try self.close(sections, frame: frame, types: types)
+				continue 'entries'
+			end 'end'
+			let abbreviation = try abbreviations.abbreviation(header.abbreviations, code: code) otherwise throw here.impossible("an abbreviation that its table does not have", at: start)
+			try steps.charge(table.successor(abbreviation.count), section: here, at: start)
+			try self.readValues(cursor, abbreviation: abbreviation)
+			var frame = DwarfFrame.make(DwarfScope.other, offset: target.sum(header.base, b: start), isLocal: false, first: 0)
+			if frames.isEmpty() 'root'
+				if isRooted then throw here.impossible("a second entry at the root of a unit", at: start)
+				isRooted = true
+				try self.readRoot(sections, tag: abbreviation.tag, at: start, types: types)
+				frame.scope = DwarfScope.unit
+			end 'root' else 'child'
+				frame = try self.readEntry(sections, tag: abbreviation.tag, at: start, types: types)
+			end 'child'
+			if abbreviation.hasChildren 'opens'
+				frames.push(frame)
+			end 'opens' else 'closed'
+				try self.close(sections, frame: frame, types: types)
+			end 'closed'
+		end 'entries'
+		if not frames.isEmpty() then throw here.impossible("a unit that ends within an entry", at: header.start)
+	end 'readEntries'
+
+	function readValues(mutates self, mutates cursor DebugCursor, abbreviation DwarfAbbreviation) throws DebugFault
+		values.clear()
+		for i in abbreviation.first upto target.sum(abbreviation.first, b: abbreviation.count) 'attributes'
+			let attribute = abbreviations.attributeAt(i)
+			let (kind, number, length) = try readForm(here, cursor: cursor, form: attribute.form, unit: header, implicit: attribute.implicit)
+			match attribute.slot 'slot'
+				read(taken) then values.set(taken, kind: kind, number: number, length: length)
+				passed then break
+			end 'slot'
+		end 'attributes'
+	end 'readValues'
+
+	function readRoot(mutates self, sections DwarfSections, tag Count, at Count, mutates types DebugTypes) throws DebugFault
+		if tag == tagTypeUnit then throw DebugFault.unread(typeUnitsRefusal.clone())
+		if tag == tagSkeletonUnit or values.has(DwarfAttribute.splitUnit) then throw DebugFault.unread(splitDwarfRefusal.clone())
+		if tag != tagCompileUnit and tag != tagPartialUnit then throw here.impossible("a unit that starts with no unit's entry", at: at)
+		if values.has(DwarfAttribute.stringOffsetsBase) then stringBase = DwarfStringBase.stated(values.numberOf(DwarfAttribute.stringOffsetsBase))
+		let name = try self.nameOf(sections, attribute: DwarfAttribute.name, types: types)
+		var sources = DebugFileIDs.create(0)
+		if values.has(DwarfAttribute.statementList) 'listed'
+			let list = values.numberOf(DwarfAttribute.statementList)
+			if let slot = try listsByOffset.find(list) 'read'
+				files = table.itemAt(fileLists, at: listsByOffset.valueAt(slot)).clone()
+			end 'read' else 'new'
+				var lines = try DwarfLineHeader.read(sections, at: list)
+				files = try lines.files(sections, base: stringBase, texts: texts, types: types)
+				listsByOffset.insert(list, value: fileLists.count())
+				fileLists.push(files.clone())
+			end 'new'
+			// Units that share a table each keep its files.
+			try steps.charge(files.files.count(), section: here, at: at)
+			sources = files.files.clone()
+		end 'listed'
+		types.noteDwarfVersion(header.version)
+		unit = types.addUnit(DebugUnit.make(name, member: member, sources: sources))
+	end 'readRoot'
+
+	// nameOf is the name that an attribute of the entry gives, none where it has not the attribute.
+	function nameOf(mutates self, sections DwarfSections, attribute DwarfAttribute, mutates types DebugTypes) returns DebugNameID throws DebugFault
+		if not values.has(attribute) then return debugNoName
+		return try texts.nameOf(sections, here: here, kind: values.kindOf(attribute), number: values.numberOf(attribute), base: stringBase, offsetBytes: header.offsetBytes, types: types)
+	end 'nameOf'
+
+	// readEntry is what an entry under another is: a type, a part of the one above it, or neither.
+	function readEntry(mutates self, sections DwarfSections, tag Count, at Count, mutates types DebugTypes) returns DwarfFrame throws DebugFault
+		let offset = target.sum(header.base, b: at)
+		let top = table.itemAt(frames, at: table.predecessor(frames.count()))
+		let isLocal = top.isLocal
+		var frame = DwarfFrame.make(DwarfScope.other, offset: offset, isLocal: isLocal, first: 0)
+		if tag == tagMember or tag == tagInheritance 'member'
+			try self.readMember(sections, tag: tag, at: at, types: types)
+		end 'member' else if tag == tagBaseType 'base'
+			try self.readBase(sections, offset: offset, at: at, types: types)
+		end 'base' else if tag == tagPointerType or tag == tagReferenceType or tag == tagRvalueReferenceType 'pointer'
+			let to = try self.typeOf(offset, types: types)
+			let bytes = try self.constantOr(DwarfAttribute.byteSize, fallback: header.addressBytes as Count, at: at)
+			self.define(offset, form: DebugType.pointer(to, bytes: bytes), types: types)
+		end 'pointer' else if tag == tagTypedef 'typedef'
+			let to = try self.typeOf(offset, types: types)
+			let name = try self.nameOf(sections, attribute: DwarfAttribute.name, types: types)
+			let alignment = try self.alignmentOf(at)
+			let place = try self.placeOf(at)
+			let id = types.addTypedef(DebugTypedef.make(name, to: to, alignment: alignment, place: place))
+			self.define(offset, form: DebugType.typedef(id), types: types)
+		end 'typedef' else if tag == tagConstType or tag == tagImmutableType 'constant'
+			try self.readQualified(DebugQualifier.constant, offset: offset, types: types)
+		end 'constant' else if tag == tagVolatileType 'volatile'
+			try self.readQualified(DebugQualifier.volatile, offset: offset, types: types)
+		end 'volatile' else if tag == tagRestrictType 'restrict'
+			try self.readQualified(DebugQualifier.restrict, offset: offset, types: types)
+		end 'restrict' else if tag == tagAtomicType 'atomic'
+			try self.readQualified(DebugQualifier.atomic, offset: offset, types: types)
+		end 'atomic' else if tag == tagStructureType or tag == tagClassType or tag == tagUnionType 'record'
+			frame.scope = DwarfScope.record(try self.readRecord(sections, isUnion: tag == tagUnionType, at: at, isLocal: isLocal, types: types))
+			frame.first = fields.count()
+		end 'record' else if tag == tagArrayType 'array'
+			if not values.has(DwarfAttribute.typeOf) then throw here.impossible("an array without the type of its elements", at: at)
+			frame.scope = DwarfScope.array(try self.typeOf(offset, types: types))
+			frame.first = extents.count()
+			frame.isOdd = values.has(DwarfAttribute.vector) or values.has(DwarfAttribute.stride)
+		end 'array' else if tag == tagSubrangeType 'subrange'
+			match top.scope 'under'
+				array then extents.push(try self.extentOf(at))
+				unit or
+				other or
+				block or
+				record or
+				enumeration or
+				signature or
+				definition then self.define(offset, form: DebugType.other("a range of numbers"), types: types)
+			end 'under'
+		end 'subrange' else if tag == tagEnumerationType 'enumeration'
+			frame = try self.readEnumeration(sections, offset: offset, at: at, isLocal: isLocal, types: types)
+		end 'enumeration' else if tag == tagEnumerator 'enumerator'
+			try self.readEnumerator(at)
+		end 'enumerator' else if tag == tagSubroutineType 'signature'
+			frame.scope = DwarfScope.signature(try self.typeOf(offset, types: types))
+			frame.first = parameters.count()
+		end 'signature' else if tag == tagFormalParameter or tag == tagUnspecifiedParameters 'parameter'
+			try self.readParameter(sections, tag: tag, types: types)
+		end 'parameter' else if tag == tagSubprogram 'subprogram'
+			frame = try self.readSubprogram(sections, offset: offset, at: at, types: types)
+		end 'subprogram' else if tag == tagLexicalBlock or tag == tagInlinedSubroutine 'block'
+			frame.scope = DwarfScope.block
+			frame.isLocal = true
+		end 'block' else if tag == tagVariantPart 'variants'
+			self.markOdd()
+		end 'variants' else if tag == tagStringType or tag == tagSetType or tag == tagPointerToMember or tag == tagUnspecifiedType or tag == tagInterfaceType 'foreign'
+			self.define(offset, form: DebugType.other(otherTypeName(tag)), types: types)
+		end 'foreign'
+		return frame
+	end 'readEntry'
+
+	// typeOf is the type that the entry names, void where it names none.
+	function typeOf(mutates self, referrer Count, mutates types DebugTypes) returns DebugTypeID throws DebugFault
+		return match values.kindOf(DwarfAttribute.typeOf) 'kind'
+			absent gives debugVoid
+			reference gives self.typeAt(values.numberOf(DwarfAttribute.typeOf), referrer: referrer, types: types)
+			typeSignature throws DebugFault.unread(typeUnitsRefusal.clone())
+			number or
+			signedNumber or
+			flag or
+			address or
+			block or
+			inlineText or
+			text or
+			lineText or
+			textIndex throws here.impossible("a type that is no reference", at: self.offsetInSection(referrer))
+		end 'kind'
+	end 'typeOf'
+
+	// typeAt is the model's type of the entry at an offset, which may not be read yet.
+	function typeAt(mutates self, offset Count, referrer Count, mutates types DebugTypes) returns DebugTypeID
+		if let slot = try typesByOffset.find(offset) 'known'
+			return typesByOffset.valueAt(slot)
+		end 'known'
+		let id = self.addType(offset, form: DebugType.void, types: types)
+		unread.insert(offset, value: referrer)
+		named.push(offset)
+		return id
+	end 'typeAt'
+
+	function addType(mutates self, offset Count, consumes form DebugType, mutates types DebugTypes) returns DebugTypeID
+		let id = types.addType(form)
+		typeOffsets.push(offset)
+		typesByOffset.insert(offset, value: id)
+		return id
+	end 'addType'
+
+	// define says what the entry at an offset is.
+	function define(mutates self, offset Count, consumes form DebugType, mutates types DebugTypes)
+		if let slot = try typesByOffset.find(offset) 'named'
+			types.setType(typesByOffset.valueAt(slot), form: form)
+			_ = try unread.remove(offset) otherwise panic("objects: an entry that is read twice")
+			return
+		end 'named'
+		_ = self.addType(offset, form: form, types: types)
+	end 'define'
+
+	// constantOr is the number that an attribute holds, or the fallback where the entry has not the attribute.
+	function constantOr(attribute DwarfAttribute, fallback Count, at Count) returns Count throws DebugFault
+		return match values.kindOf(attribute) 'kind'
+			absent gives fallback
+			number gives values.numberOf(attribute)
+			signedNumber gives try (ast.u64BitsToSigned(values.numberOf(attribute))) as Count otherwise throw here.impossible("a count below 0", at: at)
+			flag or
+			address or
+			block or
+			inlineText or
+			text or
+			lineText or
+			textIndex or
+			reference or
+			typeSignature throws here.impossible("a number that is none", at: at)
+		end 'kind'
+	end 'constantOr'
+
+	// signedOr is constantOr for a number that may be below 0.
+	function signedOr(attribute DwarfAttribute, fallback FullRangeInt, at Count) returns FullRangeInt throws DebugFault
+		if values.kindOf(attribute) == DwarfValueKind.signedNumber then return ast.u64BitsToSigned(values.numberOf(attribute))
+		if not values.has(attribute) then return fallback
+		let held = try self.constantOr(attribute, fallback: 0, at: at)
+		return try held as FullRangeInt otherwise throw here.impossible("a number past its range", at: at)
+	end 'signedOr'
+
+	function alignmentOf(at Count) returns DebugAlignment throws DebugFault
+		if not values.has(DwarfAttribute.alignment) then return DebugAlignment.unstated
+		return DebugAlignment.stated(try self.constantOr(DwarfAttribute.alignment, fallback: 0, at: at))
+	end 'alignmentOf'
+
+	function placeOf(at Count) returns DebugPlace throws DebugFault
+		if not values.has(DwarfAttribute.declFile) or not values.has(DwarfAttribute.declLine) then return DebugPlace.unplaced
+		let number = try self.constantOr(DwarfAttribute.declFile, fallback: 0, at: at)
+		let line = try self.constantOr(DwarfAttribute.declLine, fallback: 0, at: at)
+		let file = try files.numbered(number) otherwise 'unlisted'
+			// Before DWARF 5 the number 0 says that no file is stated.
+			if number == 0 then return DebugPlace.unplaced
+			throw here.impossible("a file that the unit's line table does not list", at: at)
+		end 'unlisted'
+		return DebugPlace.line(file, line: line)
+	end 'placeOf'
+
+	function readBase(mutates self, sections DwarfSections, offset Count, at Count, mutates types DebugTypes) throws DebugFault
+		let name = try self.nameOf(sections, attribute: DwarfAttribute.name, types: types)
+		let written = try self.constantOr(DwarfAttribute.encoding, fallback: 0, at: at)
+		let bytes = try self.constantOr(DwarfAttribute.byteSize, fallback: 0, at: at)
+		var encoding = baseEncodingOf(written)
+		if (written == encodingSignedChar or written == encodingUnsignedChar) and types.nameText(name) == plainCharName then encoding = DebugEncoding.plainChar
+		// One sized in bits alone, as `_BitInt`, is no number of C's headers.
+		if not values.has(DwarfAttribute.byteSize) or values.has(DwarfAttribute.bitSize) then encoding = DebugEncoding.other
+		self.define(offset, form: DebugType.base(encoding, bytes: bytes, name: name), types: types)
+	end 'readBase'
+
+	function readQualified(mutates self, qualifier DebugQualifier, offset Count, mutates types DebugTypes) throws DebugFault
+		let to = try self.typeOf(offset, types: types)
+		self.define(offset, form: DebugType.qualified(qualifier, to: to), types: types)
+	end 'readQualified'
+
+	function readRecord(mutates self, sections DwarfSections, isUnion bool, at Count, isLocal bool, mutates types DebugTypes) returns DebugRecord throws DebugFault
+		let (name, place, bytes) = try self.sizedHead(sections, at: at, types: types)
+		let alignment = try self.alignmentOf(at)
+		return DebugRecord.make(isUnion, name: name, place: place, isDefinition: not values.isSet(DwarfAttribute.declaration), isLocal: isLocal, bytes: bytes, alignment: alignment, isPacked: false, firstField: 0, fieldCount: 0)
+	end 'readRecord'
+
+	// sizedHead is the name, the place and the size of a record's or an enum's entry.
+	function sizedHead(mutates self, sections DwarfSections, at Count, mutates types DebugTypes) returns (DebugNameID, DebugPlace, Count) throws DebugFault
+		let name = try self.nameOf(sections, attribute: DwarfAttribute.name, types: types)
+		let place = try self.placeOf(at)
+		let bytes = try self.constantOr(DwarfAttribute.byteSize, fallback: 0, at: at)
+		return (name, place, bytes)
+	end 'sizedHead'
+
+	// readMember gathers a field of the record above the entry. A member that the whole program shares is none of a record's.
+	function readMember(mutates self, sections DwarfSections, tag Count, at Count, mutates types DebugTypes) throws DebugFault
+		let top = table.itemAt(frames, at: table.predecessor(frames.count()))
+		match top.scope 'under'
+			record then break
+			unit or
+			other or
+			block or
+			array or
+			enumeration or
+			signature or
+			definition then return
+		end 'under'
+		if values.isSet(DwarfAttribute.declaration) or values.isSet(DwarfAttribute.external) then return
+		if not values.has(DwarfAttribute.typeOf) then throw here.impossible("a field without a type", at: at)
+		let name = debugNoName if tag == tagInheritance else try self.nameOf(sections, attribute: DwarfAttribute.name, types: types)
+		let typeId = try self.typeOf(target.sum(header.base, b: at), types: types)
+		let alignment = try self.alignmentOf(at)
+		let place = try self.placeOf(at)
+		let fieldPlace = try self.fieldPlaceOf(typeId, at: at)
+		fields.push(DebugField.make(name, typeId: typeId, at: fieldPlace, alignment: alignment, place: place))
+	end 'readMember'
+
+	// fieldPlaceOf is where the member stands. A bit field that DWARF places from a storage unit's most significant bit, as
+	// before DWARF 4 and as GCC does in DWARF 4, is counted here from the record's first bit, as on the little-endian targets.
+	// One whose unit only its type sizes waits for that type.
+	function fieldPlaceOf(mutates self, typeId DebugTypeID, at Count) returns DebugFieldPlace throws DebugFault
+		let location = try self.memberByte(at)
+		if not values.has(DwarfAttribute.bitSize) 'whole'
+			if not values.has(DwarfAttribute.dataBitOffset) then return DebugFieldPlace.byte(location)
+			let first = try self.constantOr(DwarfAttribute.dataBitOffset, fallback: 0, at: at)
+			if first mod bitsPerByteOfMember != 0 then throw here.impossible("a member that starts within a byte", at: at)
+			return DebugFieldPlace.byte(first / bitsPerByteOfMember)
+		end 'whole'
+		let width = try self.constantOr(DwarfAttribute.bitSize, fallback: 0, at: at)
+		if values.has(DwarfAttribute.dataBitOffset) then return DebugFieldPlace.bits(try self.constantOr(DwarfAttribute.dataBitOffset, fallback: 0, at: at), width: width)
+		if not values.has(DwarfAttribute.bitOffset) then return DebugFieldPlace.bits(try location * bitsPerByteOfMember otherwise throw here.impossible("the place of a member", at: at), width: width)
+		let bitOffset = try self.signedOr(DwarfAttribute.bitOffset, fallback: 0, at: at)
+		if values.has(DwarfAttribute.byteSize) 'sized'
+			let unitBytes = try self.constantOr(DwarfAttribute.byteSize, fallback: 0, at: at)
+			let first = try bitFromStorageTop(location, unitBytes: unitBytes, bitOffset: bitOffset, width: width) otherwise throw here.impossible("the place of a bit field", at: at)
+			return DebugFieldPlace.bits(first, width: width)
+		end 'sized'
+		openBitFields.push(DwarfBitField.make(fields.count(), typeId: typeId, location: location, bitOffset: bitOffset, width: width, offset: target.sum(header.base, b: at)))
+		return DebugFieldPlace.bits(0, width: width)
+	end 'fieldPlaceOf'
+
+	// memberByte is the byte at which a member starts, 0 where the entry says none, as of a union's.
+	function memberByte(at Count) returns Count throws DebugFault
+		if values.kindOf(DwarfAttribute.memberLocation) != DwarfValueKind.block then return try self.constantOr(DwarfAttribute.memberLocation, fallback: 0, at: at)
+		let start = values.numberOf(DwarfAttribute.memberLocation)
+		let length = values.lengthOf(DwarfAttribute.memberLocation)
+		var cursor = DebugCursor.make(start, bound: target.sum(start, b: length))
+		let refusal = "it places a member by a location expression, which Maxon does not read"
+		if cursor.isDone() or (try cursor.byte(here, what: "a location expression")) != operationPlusConstant then throw DebugFault.unread(refusal.clone())
+		let location = try cursor.uleb(here, what: "a location expression")
+		if not cursor.isDone() then throw DebugFault.unread(refusal.clone())
+		return location
+	end 'memberByte'
+
+	// extentOf is how many elements a dimension of an array has.
+	function extentOf(at Count) returns DebugExtent throws DebugFault
+		if values.has(DwarfAttribute.count) 'counted'
+			if not numberKinds.contains(values.kindOf(DwarfAttribute.count)) then return DebugExtent.unstated
+			return DebugExtent.elements(try self.constantOr(DwarfAttribute.count, fallback: 0, at: at))
+		end 'counted'
+		if not numberKinds.contains(values.kindOf(DwarfAttribute.upperBound)) then return DebugExtent.unstated
+		let lower = try self.signedOr(DwarfAttribute.lowerBound, fallback: cLowerBound as FullRangeInt, at: at)
+		let upper = try self.signedOr(DwarfAttribute.upperBound, fallback: 0, at: at)
+		let count = try upper - lower + 1 otherwise throw here.impossible("the bounds of an array", at: at)
+		return DebugExtent.elements(try count as Count otherwise throw here.impossible("the bounds of an array", at: at))
+	end 'extentOf'
+
+	function readEnumeration(mutates self, sections DwarfSections, offset Count, at Count, isLocal bool, mutates types DebugTypes) returns DwarfFrame throws DebugFault
+		let (name, place, bytes) = try self.sizedHead(sections, at: at, types: types)
+		let underlying = try self.typeOf(offset, types: types)
+		var sign = DwarfSign.unstated
+		if values.has(DwarfAttribute.encoding) 'encoded'
+			let written = try self.constantOr(DwarfAttribute.encoding, fallback: 0, at: at)
+			sign = DwarfSign.stated(written == encodingSigned or written == encodingSignedChar)
+		end 'encoded'
+		let held = DebugEnum.make(name, place: place, isDefinition: not values.isSet(DwarfAttribute.declaration), isLocal: isLocal, bytes: bytes, isSigned: false, fitsBothSigns: false)
+		return DwarfFrame.make(DwarfScope.enumeration(held, underlying: underlying, sign: sign), offset: offset, isLocal: isLocal, first: 0)
+	end 'readEnumeration'
+
+	function readEnumerator(mutates self, at Count) throws DebugFault
+		let depth = table.predecessor(frames.count())
+		var frame = table.itemAt(frames, at: depth).clone()
+		match frame.scope 'under'
+			enumeration then break
+			unit or
+			other or
+			block or
+			record or
+			array or
+			signature or
+			definition then return
+		end 'under'
+		let kind = values.kindOf(DwarfAttribute.constValue)
+		if kind == DwarfValueKind.signedNumber 'signed'
+			let value = ast.u64BitsToSigned(values.numberOf(DwarfAttribute.constValue))
+			if value < 0 'negative'
+				frame.hasNegative = true
+			end 'negative' else if value as Count > frame.highest 'higher'
+				frame.highest = value as Count
+			end 'higher'
+		end 'signed' else if kind == DwarfValueKind.number 'unsigned'
+			if values.numberOf(DwarfAttribute.constValue) > frame.highest then frame.highest = values.numberOf(DwarfAttribute.constValue)
+		end 'unsigned' else if kind == DwarfValueKind.block 'wide'
+			frame.highest = u64.max
+		end 'wide' else 'none'
+			throw here.impossible("an enumerator without a value", at: at)
+		end 'none'
+		table.setItemAt(frames, at: depth, value: frame)
+	end 'readEnumerator'
+
+	function markOdd(mutates self)
+		let depth = table.predecessor(frames.count())
+		var frame = table.itemAt(frames, at: depth).clone()
+		frame.isOdd = true
+		table.setItemAt(frames, at: depth, value: frame)
+	end 'markOdd'
+
+	function readParameter(mutates self, sections DwarfSections, tag Count, mutates types DebugTypes) throws DebugFault
+		let depth = table.predecessor(frames.count())
+		var frame = table.itemAt(frames, at: depth).clone()
+		match frame.scope 'under'
+			signature or
+			definition then break
+			unit or
+			other or
+			block or
+			record or
+			array or
+			enumeration then return
+		end 'under'
+		if tag == tagUnspecifiedParameters 'variadic'
+			frame.isVariadic = true
+			table.setItemAt(frames, at: depth, value: frame)
+			return
+		end 'variadic'
+		let name = try self.nameOf(sections, attribute: DwarfAttribute.name, types: types)
+		var typeId = debugVoid
+		if values.has(DwarfAttribute.typeOf) 'typed'
+			typeId = try self.typeOf(frame.offset, types: types)
+		end 'typed' else 'untyped'
+			typeId = types.addType(DebugType.other("a parameter without a type"))
+			typeOffsets.push(frame.offset)
+		end 'untyped'
+		parameters.push(DebugParameter.make(name, typeId: typeId))
+	end 'readParameter'
+
+	// readSubprogram keeps what an entry says of a function's name, and opens a definition where the entry may be one.
+	function readSubprogram(mutates self, sections DwarfSections, offset Count, at Count, mutates types DebugTypes) returns DwarfFrame throws DebugFault
+		let linkage = try self.nameOf(sections, attribute: DwarfAttribute.linkageName, types: types)
+		let name = try self.nameOf(sections, attribute: DwarfAttribute.name, types: types)
+		var origin = DwarfOrigin.own
+		// A concrete instance is code made of another entry, which says its types.
+		var isConcrete = false
+		if values.kindOf(DwarfAttribute.abstractOrigin) == DwarfValueKind.reference 'concrete'
+			origin = DwarfOrigin.concrete(values.numberOf(DwarfAttribute.abstractOrigin))
+			isConcrete = true
+		end 'concrete' else if values.kindOf(DwarfAttribute.specification) == DwarfValueKind.reference 'specified'
+			origin = DwarfOrigin.specification(values.numberOf(DwarfAttribute.specification))
+		end 'specified'
+		let place = try self.placeOf(at)
+		let index = subprograms.count()
+		let isExternal = values.isSet(DwarfAttribute.external)
+		let isCandidate = not values.isSet(DwarfAttribute.declaration) and not isConcrete
+		subprograms.push(DwarfSubprogram.make(linkage, name: name, isExternal: isExternal, origin: origin, place: place))
+		subprogramsByOffset.insert(offset, value: index)
+		var frame = DwarfFrame.make(DwarfScope.block, offset: offset, isLocal: true, first: 0)
+		if isCandidate 'definition'
+			frame.scope = DwarfScope.definition(index, result: try self.typeOf(offset, types: types))
+			frame.first = parameters.count()
+		end 'definition'
+		return frame
+	end 'readSubprogram'
+
+	// close makes what the end of an entry's children completes.
+	function close(mutates self, sections DwarfSections, consumes frame DwarfFrame, mutates types DebugTypes) throws DebugFault
+		var closed = frame
+		match closed.scope 'scope'
+			unit or
+			other or
+			block then break
+			record(pending) then try self.closeRecord(pending.clone(), frame: closed, types: types)
+			array(element) then self.closeArray(element, frame: closed, types: types)
+			enumeration(pending, underlying, sign) then self.closeEnumeration(pending.clone(), underlying: underlying, sign: sign.clone(), frame: closed, types: types)
+			signature(result) then self.closeSignature(result, frame: closed, types: types)
+			definition(subprogram, result) then self.closeDefinition(subprogram, result: result, frame: closed, types: types)
+		end 'scope'
+	end 'close'
+
+	function closeEnumeration(mutates self, consumes pending DebugEnum, underlying DebugTypeID, consumes sign DwarfSign, frame DwarfFrame, mutates types DebugTypes)
+		let id = types.addEnum(pending)
+		enums.push(DwarfEnum.make(id, underlying: underlying, sign: sign, hasNegative: frame.hasNegative, highest: frame.highest, offset: frame.offset))
+		self.define(frame.offset, form: DebugType.enumeration(id), types: types)
+	end 'closeEnumeration'
+
+	function closeSignature(mutates self, result DebugTypeID, frame DwarfFrame, mutates types DebugTypes)
+		let id = types.addSignature(result, taken: self.takeParameters(frame.first), isVariadic: frame.isVariadic)
+		self.define(frame.offset, form: DebugType.function(id), types: types)
+	end 'closeSignature'
+
+	function closeDefinition(mutates self, subprogram Count, result DebugTypeID, frame DwarfFrame, mutates types DebugTypes)
+		let id = types.addSignature(result, taken: self.takeParameters(frame.first), isVariadic: frame.isVariadic)
+		definitions.push(DwarfDefinition.make(subprogram, signature: id, unit: unit))
+	end 'closeDefinition'
+
+	function takeParameters(mutates self, first Count) returns DebugParameters
+		let taken = table.itemsFrom(parameters, from: first)
+		parameters.truncate(first)
+		return taken
+	end 'takeParameters'
+
+	function closeRecord(mutates self, consumes pending DebugRecord, frame DwarfFrame, mutates types DebugTypes) throws DebugFault
+		let members = table.itemsFrom(fields, from: frame.first)
+		let isDefinition = pending.isDefinition
+		fields.truncate(frame.first)
+		let id = types.addRecord(pending, members: members if isDefinition else DebugFields.create(0))
+		let firstField = types.recordAt(id).firstField
+		// The record's own are the last of those that wait, since an inner record takes its own at its end.
+		while openBitFields.count() > 0 'bits'
+			var placed = openBitFields.last().clone()
+			if placed.member < frame.first then break 'bits'
+			_ = openBitFields.pop()
+			if not isDefinition then continue 'bits'
+			placed.member = target.sum(firstField, b: placed.member - frame.first)
+			bitFields.push(placed)
+		end 'bits'
+		let form = DebugType.other("a record with variants") if frame.isOdd else DebugType.record(id)
+		self.define(frame.offset, form: form, types: types)
+	end 'closeRecord'
+
+	// closeArray makes one array of each dimension, the last the innermost.
+	function closeArray(mutates self, element DebugTypeID, frame DwarfFrame, mutates types DebugTypes)
+		var inner = element
+		var at = extents.count()
+		while at > table.successor(frame.first) 'dimensions'
+			at = table.predecessor(at)
+			inner = types.addType(DebugType.array(inner, extent: table.itemAt(extents, at: at).clone()))
+			typeOffsets.push(frame.offset)
+		end 'dimensions'
+		let extent = table.itemAt(extents, at: frame.first).clone() if extents.count() > frame.first else DebugExtent.unstated
+		extents.truncate(frame.first)
+		let form = DebugType.other("a vector") if frame.isOdd else DebugType.array(inner, extent: extent)
+		self.define(frame.offset, form: form, types: types)
+	end 'closeArray'
+
+	// baseBehind is the type behind the typedefs and qualifiers of a type.
+	function baseBehind(id DebugTypeID, types DebugTypes) returns DebugTypeID
+		var at = id
+		while true 'names'
+			match types.typeAt(at) 'form'
+				typedef(held) then at = types.typedefAt(held).to
+				qualified(_, to) then at = to
+				void or
+				base or
+				pointer or
+				array or
+				record or
+				enumeration or
+				function or
+				other then return at
+			end 'form'
+		end 'names'
+	end 'baseBehind'
+
+	function placeBitFields(sections DwarfSections, mutates types DebugTypes) throws DebugFault
+		for pending in bitFields 'bits'
+			let unitBytes = match types.typeAt(self.baseBehind(pending.typeId, types: types)) 'form'
+				base(_, bytes, _) gives bytes
+				enumeration(held) gives types.enumAt(held).bytes
+				void or
+				pointer or
+				array or
+				record or
+				typedef or
+				qualified or
+				function or
+				other throws self.faultAt(sections, offset: pending.offset, what: "a bit field of no number")
+			end 'form'
+			let first = try bitFromStorageTop(pending.location, unitBytes: unitBytes, bitOffset: pending.bitOffset, width: pending.width) otherwise throw self.faultAt(sections, offset: pending.offset, what: "the place of a bit field")
+			types.setFieldPlace(pending.member, at: DebugFieldPlace.bits(first, width: pending.width))
+		end 'bits'
+	end 'placeBitFields'
+
+	// sizeEnums gives each enum its width and sign, from its underlying type where the entry does not say.
+	function sizeEnums(sections DwarfSections, mutates types DebugTypes) throws DebugFault
+		for pending in enums 'enums'
+			let held = types.enumAt(pending.id)
+			if not held.isDefinition then continue 'enums'
+			var bytes = held.bytes
+			var isSigned = pending.hasNegative
+			if pending.underlying != debugVoid 'underlying'
+				let (size, encoding) = match types.typeAt(self.baseBehind(pending.underlying, types: types)) 'form'
+					base(written, width, _) gives (width, written)
+					void or
+					pointer or
+					array or
+					record or
+					enumeration or
+					typedef or
+					qualified or
+					function or
+					other throws self.faultAt(sections, offset: pending.offset, what: "an enum of no number")
+				end 'form'
+				if bytes == 0 then bytes = size
+				isSigned = encoding == DebugEncoding.signed
+			end 'underlying'
+			match pending.sign 'sign'
+				stated(signed) then isSigned = signed
+				unstated then break
+			end 'sign'
+			if bytes < 1 or bytes > 8 then throw self.faultAt(sections, offset: pending.offset, what: "the size of an enum")
+			types.setEnumSigned(pending.id, isSigned: isSigned, bytes: bytes, fitsBothSigns: not pending.hasNegative and pending.highest <= signedMost(bytes))
+		end 'enums'
+	end 'sizeEnums'
+
+	// nameDefinitions files each definition that other files see under its name, which a specification may give.
+	function nameDefinitions(sections DwarfSections, mutates types DebugTypes) throws DebugFault
+		for definition in definitions 'definitions'
+			var held = table.itemAt(subprograms, at: definition.subprogram).clone()
+			var linkage = held.linkage
+			var name = held.name
+			var isExternal = held.isExternal
+			var place = held.place.clone()
+			for _ in 0 upto longestOriginChain 'origins'
+				let next = try held.origin.next() otherwise break 'origins'
+				let slot = try subprogramsByOffset.find(next) otherwise throw self.faultAt(sections, offset: next, what: "a specification that is no subprogram")
+				held = table.itemAt(subprograms, at: subprogramsByOffset.valueAt(slot)).clone()
+				if linkage == debugNoName then linkage = held.linkage
+				if name == debugNoName then name = held.name
+				isExternal = isExternal or held.isExternal
+				match place 'place'
+					unplaced then place = held.place.clone()
+					line then break
+				end 'place'
+			end 'origins'
+			let filed = name if linkage == debugNoName else linkage
+			if isExternal and filed != debugNoName then types.addFunction(DebugFunction.make(filed, signature: definition.signature, unit: definition.unit, place: place))
+		end 'definitions'
+	end 'nameDefinitions'
+end 'DwarfReader'
+
+// addDwarf reads the types of the units of the sections into the model, as those of the file numbered member among the files
+// that are read together.
+function addDwarf(sections DwarfSections, member Count, mutates types DebugTypes) throws DebugFault
+	var reader = DwarfReader.of(sections, member: member, types: types)
+	try reader.readSections(sections, types: types)
+end 'addDwarf'
+
+function addressBytesOf(section DebugSection, mutates cursor DebugCursor) returns target.FieldBytes throws DebugFault
+	let start = cursor.at
+	let bytes = try cursor.byte(section, what: "the size of an address")
+	return try bytes as target.FieldBytes otherwise throw section.impossible("the size of an address", at: start)
+end 'addressBytesOf'
+
+function otherTypeName(tag Count) returns String
+	if tag == tagStringType then return "a text of a length of its own"
+	if tag == tagSetType then return "a set"
+	if tag == tagPointerToMember then return "a pointer to a member"
+	if tag == tagUnspecifiedType then return "a type that is not stated"
+	if tag == tagInterfaceType then return "an interface"
+	panic("objects: a type of the tag {tag} is not named")
+end 'otherTypeName'
+
+function baseEncodingOf(written Count) returns DebugEncoding
+	if written == encodingBoolean then return DebugEncoding.boolean
+	if written == encodingFloat then return DebugEncoding.floating
+	if written == encodingSigned or written == encodingSignedChar then return DebugEncoding.signed
+	if written == encodingUnsigned or written == encodingUnsignedChar or written == encodingUtf or written == encodingUcs or written == encodingAscii then return DebugEncoding.unsigned
+	return DebugEncoding.other
+end 'baseEncodingOf'
+
+// bitFromStorageTop is the first bit of a bit field whose place counts from the most significant bit of a unit of storage.
+function bitFromStorageTop(location Count, unitBytes Count, bitOffset FullRangeInt, width Count) returns Count throws Miss
+	let top = try (location + unitBytes) * bitsPerByteOfMember otherwise throw Miss.notFound
+	let topBit = try top as FullRangeInt otherwise throw Miss.notFound
+	let taken = try width as FullRangeInt otherwise throw Miss.notFound
+	let first = try topBit - bitOffset - taken otherwise throw Miss.notFound
+	return try first as Count otherwise throw Miss.notFound
+end 'bitFromStorageTop'
+
+// signedMost is the greatest number of a signed integer of some bytes.
+function signedMost(bytes Count) returns Count
+	return try ((1 as Count) shl (bytes * 8 - 1)) - 1 otherwise panic("objects: an enum wider than a word")
+end 'signedMost'

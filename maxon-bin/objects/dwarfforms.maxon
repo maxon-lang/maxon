@@ -1,0 +1,452 @@
+// DWARF's abbreviations and the forms of the values of a unit's entries. An entry names an abbreviation, which lists its
+// attributes and the form of each; the values that are read are kept by what they say, and the rest are passed.
+
+// The attributes whose values are read.
+enum DwarfAttribute
+	name
+	linkageName
+	byteSize
+	bitSize
+	bitOffset
+	dataBitOffset
+	memberLocation
+	encoding
+	typeOf
+	upperBound
+	lowerBound
+	count
+	declaration
+	external
+	alignment
+	declFile
+	declLine
+	constValue
+	specification
+	abstractOrigin
+	statementList
+	stringOffsetsBase
+	// splitUnit is the name or the identity of the file that holds what a split unit does not.
+	splitUnit
+	vector
+	stride
+end 'DwarfAttribute'
+
+union DwarfSlot
+	passed
+	read(attribute DwarfAttribute)
+end 'DwarfSlot'
+
+// dwarfSlotOf is what the reader does with the attribute that a number names.
+function dwarfSlotOf(number Count) returns DwarfSlot
+	return match number 'attribute'
+		0x03 gives DwarfSlot.read(DwarfAttribute.name)
+		0x0B gives DwarfSlot.read(DwarfAttribute.byteSize)
+		0x0C gives DwarfSlot.read(DwarfAttribute.bitOffset)
+		0x0D gives DwarfSlot.read(DwarfAttribute.bitSize)
+		0x10 gives DwarfSlot.read(DwarfAttribute.statementList)
+		0x1C gives DwarfSlot.read(DwarfAttribute.constValue)
+		0x22 gives DwarfSlot.read(DwarfAttribute.lowerBound)
+		0x2E or
+		0x51 gives DwarfSlot.read(DwarfAttribute.stride)
+		0x2F gives DwarfSlot.read(DwarfAttribute.upperBound)
+		0x31 gives DwarfSlot.read(DwarfAttribute.abstractOrigin)
+		0x37 gives DwarfSlot.read(DwarfAttribute.count)
+		0x38 gives DwarfSlot.read(DwarfAttribute.memberLocation)
+		0x3A gives DwarfSlot.read(DwarfAttribute.declFile)
+		0x3B gives DwarfSlot.read(DwarfAttribute.declLine)
+		0x3C gives DwarfSlot.read(DwarfAttribute.declaration)
+		0x3E gives DwarfSlot.read(DwarfAttribute.encoding)
+		0x3F gives DwarfSlot.read(DwarfAttribute.external)
+		0x47 gives DwarfSlot.read(DwarfAttribute.specification)
+		0x49 gives DwarfSlot.read(DwarfAttribute.typeOf)
+		0x6B gives DwarfSlot.read(DwarfAttribute.dataBitOffset)
+		// linkage_name, and MIPS_linkage_name by which DWARF 2 and 3 have it.
+		0x6E or
+		0x2007 gives DwarfSlot.read(DwarfAttribute.linkageName)
+		0x72 gives DwarfSlot.read(DwarfAttribute.stringOffsetsBase)
+		// dwo_name, GNU_dwo_name and GNU_dwo_id.
+		0x76 or
+		0x2130 or
+		0x2131 gives DwarfSlot.read(DwarfAttribute.splitUnit)
+		0x88 gives DwarfSlot.read(DwarfAttribute.alignment)
+		0x2107 gives DwarfSlot.read(DwarfAttribute.vector)
+		default gives DwarfSlot.passed
+	end 'attribute'
+end 'dwarfSlotOf'
+
+// DwarfValueKind is what a value that was read says.
+enum DwarfValueKind
+	absent
+	number
+	signedNumber
+	flag
+	// address is one of the program's, which is never read.
+	address
+	// block is bytes in place, by their offset and length.
+	block
+	inlineText
+	text
+	lineText
+	textIndex
+	// reference is an entry, by its offset among all the sections of entries.
+	reference
+	// typeSignature names a type of a type unit.
+	typeSignature
+end 'DwarfValueKind'
+
+// DwarfValues are the values that are read of one entry, by their attributes.
+type DwarfValues
+	var kinds as Array with DwarfValueKind
+	var numbers as Array with Count
+	var lengths as Array with Count
+
+	static function empty() returns DwarfValues
+		var values = DwarfValues{kinds: Array.create(0), numbers: Array.create(0), lengths: Array.create(0)}
+		for _ in DwarfAttribute.allCases 'slots'
+			values.kinds.push(DwarfValueKind.absent)
+			values.numbers.push(0)
+			values.lengths.push(0)
+		end 'slots'
+		return values
+	end 'empty'
+
+	function clear(mutates self)
+		for i in 0 upto kinds.count() 'slots'
+			table.setItemAt(kinds, at: i, value: DwarfValueKind.absent)
+		end 'slots'
+	end 'clear'
+
+	function set(mutates self, attribute DwarfAttribute, kind DwarfValueKind, number Count, length Count)
+		let slot = attribute.ordinal as Count
+		table.setItemAt(kinds, at: slot, value: kind)
+		table.setItemAt(numbers, at: slot, value: number)
+		table.setItemAt(lengths, at: slot, value: length)
+	end 'set'
+
+	function kindOf(attribute DwarfAttribute) returns DwarfValueKind
+		return table.itemAt(kinds, at: attribute.ordinal as Count)
+	end 'kindOf'
+
+	function has(attribute DwarfAttribute) returns bool
+		return self.kindOf(attribute) != DwarfValueKind.absent
+	end 'has'
+
+	function numberOf(attribute DwarfAttribute) returns Count
+		return table.itemAt(numbers, at: attribute.ordinal as Count)
+	end 'numberOf'
+
+	function lengthOf(attribute DwarfAttribute) returns Count
+		return table.itemAt(lengths, at: attribute.ordinal as Count)
+	end 'lengthOf'
+
+	// isSet is whether a flag is there and set.
+	function isSet(attribute DwarfAttribute) returns bool
+		return self.kindOf(attribute) == DwarfValueKind.flag and self.numberOf(attribute) != 0
+	end 'isSet'
+end 'DwarfValues'
+
+// DwarfAbbreviationAttribute is one attribute of an abbreviation: what is done with it, its form, and the value of one whose
+// abbreviation holds it.
+type DwarfAbbreviationAttribute
+	var slot as DwarfSlot
+	var form as Count
+	var implicit as FullRangeInt
+
+	static function make(consumes slot DwarfSlot, form Count, implicit FullRangeInt) returns DwarfAbbreviationAttribute
+		return DwarfAbbreviationAttribute{slot: slot, form: form, implicit: implicit}
+	end 'make'
+end 'DwarfAbbreviationAttribute'
+
+type DwarfAbbreviation
+	var tag as Count
+	var hasChildren as bool
+	var first as Count
+	var count as Count
+
+	static function make(tag Count, hasChildren bool, first Count, count Count) returns DwarfAbbreviation
+		return DwarfAbbreviation{tag: tag, hasChildren: hasChildren, first: first, count: count}
+	end 'make'
+end 'DwarfAbbreviation'
+
+typealias DwarfCodes = table.IntMap with Count
+
+typealias DwarfCodeTables = Array with DwarfCodes
+
+// DwarfAbbreviations are the tables of abbreviations that units have named, each read once.
+type DwarfAbbreviations
+	var tables as DwarfCodeTables
+	var byOffset as table.IntMap with Count
+	var entries as Array with DwarfAbbreviation
+	var attributes as Array with DwarfAbbreviationAttribute
+
+	static function empty() returns DwarfAbbreviations
+		return DwarfAbbreviations{tables: DwarfCodeTables.create(0), byOffset: table.IntMap.new(), entries: Array.create(0), attributes: Array.create(0)}
+	end 'empty'
+
+	// tableAt is the number of the table that starts at an offset of the section.
+	function tableAt(mutates self, section DebugSection, at Count, mutates steps DwarfSteps) returns Count throws DebugFault
+		if let slot = try byOffset.find(at) 'read'
+			return byOffset.valueAt(slot)
+		end 'read'
+		let what = "a table of abbreviations"
+		if at >= section.count() then throw section.pastEnd(what, at: at)
+		var cursor = DebugCursor.make(at, bound: section.count())
+		var codes = DwarfCodes.new()
+		while true 'abbreviations'
+			let start = cursor.at
+			let code = try cursor.uleb(section, what: what)
+			if code == 0 then break 'abbreviations'
+			let tag = try cursor.uleb(section, what: what)
+			let hasChildren = (try cursor.byte(section, what: what)) != 0
+			let first = attributes.count()
+			while true 'attributes'
+				let attribute = try cursor.uleb(section, what: what)
+				let form = try cursor.uleb(section, what: what)
+				if attribute == 0 and form == 0 then break 'attributes'
+				var implicit = 0 as FullRangeInt
+				if form == formImplicitConst then implicit = try cursor.sleb(section, what: what)
+				attributes.push(DwarfAbbreviationAttribute.make(dwarfSlotOf(attribute), form: form, implicit: implicit))
+				try steps.charge(1, section: section, at: cursor.at)
+			end 'attributes'
+			try steps.charge(1, section: section, at: cursor.at)
+			if codes.has(code) then throw section.impossible("two abbreviations of one code", at: start)
+			codes.insert(code, value: entries.count())
+			entries.push(DwarfAbbreviation.make(tag, hasChildren: hasChildren, first: first, count: attributes.count() - first))
+		end 'abbreviations'
+		let number = tables.count()
+		tables.push(codes)
+		byOffset.insert(at, value: number)
+		return number
+	end 'tableAt'
+
+	function abbreviation(tableNumber Count, code Count) returns DwarfAbbreviation throws Miss
+		let codes = table.itemAt(tables, at: tableNumber)
+		let slot = try codes.find(code) otherwise throw Miss.notFound
+		return table.itemAt(entries, at: codes.valueAt(slot)).clone()
+	end 'abbreviation'
+
+	function attributeAt(at Count) returns borrowed DwarfAbbreviationAttribute
+		return table.itemAt(attributes, at: at)
+	end 'attributeAt'
+end 'DwarfAbbreviations'
+
+// DwarfSteps is how many more entries and attributes may be read, which entries that take no bytes would otherwise not be
+// held to.
+type DwarfSteps
+	var left as Count
+
+	static function forSections(bytes Count) returns DwarfSteps
+		return DwarfSteps{left: target.product(bytes, b: stepsPerDebugByte)}
+	end 'forSections'
+
+	function charge(mutates self, steps Count, section DebugSection, at Count) throws DebugFault
+		if steps > left then throw section.impossible("more entries than the sections' bytes allow", at: at)
+		left = left - steps
+	end 'charge'
+end 'DwarfSteps'
+
+// A compiler's attributes mostly take a byte or more each, and a table of abbreviations is read once.
+let stepsPerDebugByte = 4 as Count
+
+// DwarfUnit is a unit's header: where the unit stands in its section, where that section's entries start among all, and the
+// sizes that its forms have.
+type DwarfUnit
+	var start as Count
+	var finish as Count
+	var base as Count
+	var version as Count
+	var addressBytes as target.FieldBytes
+	var offsetBytes as target.FieldBytes
+	var abbreviations as Count
+
+	static function make(start Count, finish Count, base Count, version Count, addressBytes target.FieldBytes, offsetBytes target.FieldBytes, abbreviations Count) returns DwarfUnit
+		return DwarfUnit{start: start, finish: finish, base: base, version: version, addressBytes: addressBytes, offsetBytes: offsetBytes, abbreviations: abbreviations}
+	end 'make'
+
+	function bytes() returns Count
+		return try finish - start otherwise panic("objects: a unit that ends before it starts")
+	end 'bytes'
+end 'DwarfUnit'
+
+let formAddress = 0x01 as Count
+
+let formBlock2 = 0x03 as Count
+
+let formBlock4 = 0x04 as Count
+
+let formData2 = 0x05 as Count
+
+let formData4 = 0x06 as Count
+
+let formData8 = 0x07 as Count
+
+let formString = 0x08 as Count
+
+let formBlock = 0x09 as Count
+
+let formBlock1 = 0x0A as Count
+
+let formData1 = 0x0B as Count
+
+let formFlag = 0x0C as Count
+
+let formSignedData = 0x0D as Count
+
+let formStringOffset = 0x0E as Count
+
+let formUnsignedData = 0x0F as Count
+
+let formReferenceAddress = 0x10 as Count
+
+let formReference1 = 0x11 as Count
+
+let formReference2 = 0x12 as Count
+
+let formReference4 = 0x13 as Count
+
+let formReference8 = 0x14 as Count
+
+let formReferenceUnsigned = 0x15 as Count
+
+let formIndirect = 0x16 as Count
+
+let formSectionOffset = 0x17 as Count
+
+let formExpression = 0x18 as Count
+
+let formFlagPresent = 0x19 as Count
+
+let formStringIndex = 0x1A as Count
+
+let formAddressIndex = 0x1B as Count
+
+let formReferenceSupplement4 = 0x1C as Count
+
+let formStringSupplement = 0x1D as Count
+
+let formData16 = 0x1E as Count
+
+let formLineStringOffset = 0x1F as Count
+
+let formReferenceSignature = 0x20 as Count
+
+let formImplicitConst = 0x21 as Count
+
+let formLocationListIndex = 0x22 as Count
+
+let formRangeListIndex = 0x23 as Count
+
+let formReferenceSupplement8 = 0x24 as Count
+
+let formStringIndex1 = 0x25 as Count
+
+let formStringIndex4 = 0x28 as Count
+
+let formAddressIndex1 = 0x29 as Count
+
+let formAddressIndex4 = 0x2C as Count
+
+let formGnuAddressIndex = 0x1F01 as Count
+
+let formGnuStringIndex = 0x1F02 as Count
+
+let formGnuReferenceSupplement = 0x1F20 as Count
+
+let formGnuStringSupplement = 0x1F21 as Count
+
+let supplementaryRefusal = "it refers to a supplementary file, which Maxon does not read"
+
+// readForm passes one value of a form: what it says, its number, and for bytes in place their length. The number of bytes or
+// a text in place is their offset in the section.
+function readForm(section DebugSection, mutates cursor DebugCursor, form Count, unit DwarfUnit, implicit FullRangeInt) returns (DwarfValueKind, Count, Count) throws DebugFault
+	let what = "a value of an entry"
+	var written = form
+	if written == formIndirect 'indirect'
+		written = try cursor.uleb(section, what: what)
+		if written == formIndirect or written == formImplicitConst then throw section.impossible("a form that names itself", at: cursor.at)
+	end 'indirect'
+	if written == formData1 then return (DwarfValueKind.number, try cursor.byte(section, what: what), 0)
+	if written == formData2 then return (DwarfValueKind.number, try cursor.number(section, width: target.u16FieldBytes, what: what), 0)
+	if written == formData4 then return (DwarfValueKind.number, try cursor.number(section, width: target.u32FieldBytes, what: what), 0)
+	if written == formData8 then return (DwarfValueKind.number, try cursor.number(section, width: target.u64FieldBytes, what: what), 0)
+	if written == formUnsignedData or written == formLocationListIndex or written == formRangeListIndex then return (DwarfValueKind.number, try cursor.uleb(section, what: what), 0)
+	if written == formSectionOffset then return (DwarfValueKind.number, try cursor.number(section, width: unit.offsetBytes, what: what), 0)
+	if written == formSignedData then return (DwarfValueKind.signedNumber, ast.signedToU64Bits(try cursor.sleb(section, what: what)), 0)
+	if written == formImplicitConst then return (DwarfValueKind.signedNumber, ast.signedToU64Bits(implicit), 0)
+	if written == formFlag then return (DwarfValueKind.flag, try cursor.byte(section, what: what), 0)
+	if written == formFlagPresent then return (DwarfValueKind.flag, 1, 0)
+	if written == formString then return (DwarfValueKind.inlineText, try cursor.text(section, what: what), 0)
+	if written == formStringOffset then return (DwarfValueKind.text, try cursor.number(section, width: unit.offsetBytes, what: what), 0)
+	if written == formLineStringOffset then return (DwarfValueKind.lineText, try cursor.number(section, width: unit.offsetBytes, what: what), 0)
+	if written == formStringIndex or written == formGnuStringIndex then return (DwarfValueKind.textIndex, try cursor.uleb(section, what: what), 0)
+	if let width = try indexWidth(written, first: formStringIndex1, last: formStringIndex4) 'textIndex'
+		return (DwarfValueKind.textIndex, try cursor.number(section, width: width, what: what), 0)
+	end 'textIndex'
+	if written == formAddress 'address'
+		_ = try cursor.take(section, bytes: unit.addressBytes as Count, what: what)
+		return (DwarfValueKind.address, 0, 0)
+	end 'address'
+	if written == formAddressIndex or written == formGnuAddressIndex 'addressIndex'
+		_ = try cursor.uleb(section, what: what)
+		return (DwarfValueKind.address, 0, 0)
+	end 'addressIndex'
+	if let width = try indexWidth(written, first: formAddressIndex1, last: formAddressIndex4) 'addressBytes'
+		_ = try cursor.take(section, bytes: width as Count, what: what)
+		return (DwarfValueKind.address, 0, 0)
+	end 'addressBytes'
+	if written == formReferenceSignature then return (DwarfValueKind.typeSignature, try cursor.number(section, width: target.u64FieldBytes, what: what), 0)
+	if written == formReferenceAddress 'global'
+		// DWARF 2 gives such a reference the size of an address.
+		let width = unit.addressBytes if unit.version == 2 else unit.offsetBytes
+		let start = cursor.at
+		let at = try cursor.number(section, width: width, what: what)
+		if at >= section.count() then throw section.impossible("a reference past its section", at: start)
+		return (DwarfValueKind.reference, target.sum(unit.base, b: at), 0)
+	end 'global'
+	if let width = try referenceWidth(written) 'fixed'
+		let within = try cursor.number(section, width: width, what: what)
+		return (DwarfValueKind.reference, try unitReference(section, at: cursor.at, unit: unit, within: within), 0)
+	end 'fixed'
+	if written == formReferenceUnsigned 'variable'
+		let within = try cursor.uleb(section, what: what)
+		return (DwarfValueKind.reference, try unitReference(section, at: cursor.at, unit: unit, within: within), 0)
+	end 'variable'
+	if written == formReferenceSupplement4 or written == formReferenceSupplement8 or written == formStringSupplement or written == formGnuReferenceSupplement or written == formGnuStringSupplement then throw DebugFault.unread(supplementaryRefusal.clone())
+	let length = try blockLength(section, cursor: cursor, form: written)
+	let start = try cursor.take(section, bytes: length, what: what)
+	return (DwarfValueKind.block, start, length)
+end 'readForm'
+
+// indexWidth is the bytes of an index in one of a run of forms, of 1 byte and one more for each after the first.
+function indexWidth(form Count, first Count, last Count) returns target.FieldBytes throws Miss
+	if form < first or form > last then throw Miss.notFound
+	let width = try form - first + 1 otherwise panic("objects: a form before the first of its run")
+	return try width as target.FieldBytes otherwise panic("objects: an index of more than 8 bytes")
+end 'indexWidth'
+
+function blockLength(section DebugSection, mutates cursor DebugCursor, form Count) returns Count throws DebugFault
+	let what = "the length of a value's bytes"
+	if form == formBlock1 then return try cursor.byte(section, what: what)
+	if form == formBlock2 then return try cursor.number(section, width: target.u16FieldBytes, what: what)
+	if form == formBlock4 then return try cursor.number(section, width: target.u32FieldBytes, what: what)
+	if form == formBlock or form == formExpression then return try cursor.uleb(section, what: what)
+	if form == formData16 then return data16Bytes
+	throw DebugFault.unread("it has the DWARF form {form}, which Maxon does not read")
+end 'blockLength'
+
+let data16Bytes = 16 as Count
+
+// referenceWidth is the bytes of a reference within a unit in one of the forms of a fixed size.
+function referenceWidth(form Count) returns target.FieldBytes throws Miss
+	if form == formReference1 then return target.u8FieldBytes
+	if form == formReference2 then return target.u16FieldBytes
+	if form == formReference4 then return target.u32FieldBytes
+	if form == formReference8 then return target.u64FieldBytes
+	throw Miss.notFound
+end 'referenceWidth'
+
+// unitReference is the offset among all entries of a reference within a unit.
+function unitReference(section DebugSection, at Count, unit DwarfUnit, within Count) returns Count throws DebugFault
+	if within >= unit.bytes() then throw section.impossible("a reference past its unit", at: at)
+	return target.sum(unit.base, b: target.sum(unit.start, b: within))
+end 'unitReference'

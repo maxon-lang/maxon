@@ -1,0 +1,560 @@
+// The layouts that the reader of DWARF gives for the fixtures under tests/support/objects/debug, held to layouts.tsv, which
+// the C compilers that made the fixtures gave. Every build of the fixtures is in build.sh there.
+
+let linuxX64 = "linux-x86_64"
+
+let linuxArm64 = "linux-aarch64"
+
+// The sources of the fixtures: a fixture of an object holds the first alone.
+let bothSources = ["shapes.c", "shapes_other.c"]
+
+let firstSource = ["shapes.c"]
+
+function debugFixture(name String) returns ByteArray
+	return table.supportFile("objects/debug/{name}")
+end 'debugFixture'
+
+function typesOf(name String) returns DebugTypes throws TestFailure
+	let types = try elfDebugTypes(debugFixture(name)) otherwise (fault) 'refused'
+		try Expect.equal(fault.describe(), expected: "read", message: name)
+		throw TestFailure.assertion
+	end 'refused'
+	return types
+end 'typesOf'
+
+function refusalOf(name String) returns String
+	let types = try elfDebugTypes(debugFixture(name)) otherwise (fault) 'refused'
+		return fault.describe()
+	end 'refused'
+	return "read, {types.unitCount()} units"
+end 'refusalOf'
+
+// LayoutRow is a line of layouts.tsv: a field of a record, or an unnamed member of one.
+type LayoutRow
+	var unit as String
+	var kind as String
+	var record as String
+	var size as String
+	var alignment as String
+	var field as String
+	var byteOffset as String
+	var bitOffset as String
+	var width as String
+
+	static function of(cells StringArray) returns LayoutRow
+		return LayoutRow{unit: cellOf(cells, at: 1), kind: cellOf(cells, at: 2), record: cellOf(cells, at: 3), size: cellOf(cells, at: 4), alignment: cellOf(cells, at: 5), field: cellOf(cells, at: 6), byteOffset: cellOf(cells, at: 7), bitOffset: cellOf(cells, at: 8), width: cellOf(cells, at: 9)}
+	end 'of'
+
+	// line is what the model is to say of the field: the record, its size, and where the field stands.
+	function line() returns String
+		let place = "byte {byteOffset}" if width.isEmpty() else "bits {bitOffset}+{width}"
+		return "{unit} {kind} {record} ({size}): {field} at {place}"
+	end 'line'
+end 'LayoutRow'
+
+typealias LayoutRows = Array with LayoutRow
+
+function cellOf(cells StringArray, at Count) returns String
+	return table.itemAt(cells, at: at).clone()
+end 'cellOf'
+
+function partOf(text String, separator String, at Count) returns String
+	return cellOf(text.split(separator), at: at)
+end 'partOf'
+
+// layoutRows are the rows of a target and of some sources, without those of unnamed bit fields, which no format records.
+function layoutRows(platform String, sources ast.StringList) returns LayoutRows
+	let text = String.from(debugFixture("layouts.tsv"))
+	var rows = LayoutRows.create(0)
+	for line in text.split("\n") 'lines'
+		let cells = line.split("\t")
+		if cells.count() < 10 or cellOf(cells, at: 0) != platform then continue 'lines'
+		let row = LayoutRow.of(cells)
+		if row.field == "<unnamed>" or not sources.contains(row.unit) then continue 'lines'
+		rows.push(row)
+	end 'lines'
+	return rows
+end 'layoutRows'
+
+function fileOf(types DebugTypes, place DebugPlace) returns String
+	return match place 'place'
+		unplaced gives ""
+		line(file, _) gives types.fileText(file)
+	end 'place'
+end 'fileOf'
+
+function lineOf(place DebugPlace) returns Count
+	return match place 'place'
+		unplaced gives 0
+		line(_, line) gives line
+	end 'place'
+end 'lineOf'
+
+// recordNamedBy is the definition that a row's name says, in the row's source: by its tag, by the typedef that names it, or
+// an unnamed one by its kind and its line.
+function recordNamedBy(types DebugTypes, name String, unit String) returns Count throws TestFailure
+	var candidates = Array.create(0) as Array with Count
+	if name.contains("::<") 'unnamed'
+		// `outer::<struct@54:9>`: the kind, then the line.
+		let kind = partOf(name, separator: "::<", at: 1)
+		let isUnion = kind.startsWith("union")
+		let wanted = partOf(partOf(kind, separator: "@", at: 1), separator: ":", at: 0)
+		for at in 0 upto types.recordCount() 'records'
+			let record = types.recordAt(at as DebugRecordID)
+			if record.isDefinition and record.isUnion == isUnion and record.name == debugNoName and "{lineOf(record.place)}" == wanted then candidates.push(at)
+		end 'records'
+	end 'unnamed' else 'named'
+		var plain = name.clone()
+		if name.startsWith("<unnamed:") then plain = name.sliceBytes(9, endPos: name.byteLength() - 1).clone()
+		let id = try types.names.find(plain) otherwise throw TestFailure.assertion
+		candidates = types.recordsNamed(id as DebugNameID)
+	end 'named'
+	for at in candidates 'candidates'
+		if fileOf(types, place: types.recordAt(at as DebugRecordID).place) == unit then return at
+	end 'candidates'
+	print("no definition of {name} in {unit}\n")
+	throw TestFailure.assertion
+end 'recordNamedBy'
+
+// fieldOf is the field of a record that a row's name says: by its name, or an unnamed member by the kind and the line of its
+// type.
+function fieldOf(types DebugTypes, record DebugRecord, name String) returns DebugField throws TestFailure
+	for k in 0 upto record.fieldCount 'fields'
+		let field = types.fieldAt(target.sum(record.firstField, b: k))
+		var said = types.nameText(field.name)
+		if said.isEmpty() 'member'
+			match types.typeAt(field.typeId) 'form'
+				record(id) then said = unnamedMemberName(types.recordAt(id))
+				void or
+				base or
+				pointer or
+				array or
+				enumeration or
+				typedef or
+				qualified or
+				function or
+				other then said = "an unnamed field of no record"
+			end 'form'
+		end 'member'
+		if said == name or (name.startsWith(said) and name.contains("@")) then return field.clone()
+	end 'fields'
+	print("no field {name}\n")
+	throw TestFailure.assertion
+end 'fieldOf'
+
+// unnamedMemberName is how layouts.tsv names an unnamed member, up to its column.
+function unnamedMemberName(record DebugRecord) returns String
+	let kind = "union" if record.isUnion else "struct"
+	return "<anonymous {kind}@{lineOf(record.place)}:"
+end 'unnamedMemberName'
+
+function fieldPlaceText(at DebugFieldPlace) returns String
+	return match at 'place'
+		byte(offset) gives "byte {offset}"
+		bits(first, width) gives "bits {first}+{width}"
+	end 'place'
+end 'fieldPlaceText'
+
+function statedBytes(alignment DebugAlignment) returns Count
+	return match alignment 'alignment'
+		stated(bytes) gives bytes
+		unstated gives 0
+	end 'alignment'
+end 'statedBytes'
+
+// askedAlignment is the greatest alignment that is stated of a record or of one of its fields, 0 where none is.
+function askedAlignment(types DebugTypes, record DebugRecord) returns Count
+	var asked = statedBytes(record.alignment)
+	for k in 0 upto record.fieldCount 'fields'
+		let bytes = statedBytes(types.fieldAt(target.sum(record.firstField, b: k)).alignment)
+		if bytes > asked then asked = bytes
+	end 'fields'
+	return asked
+end 'askedAlignment'
+
+// expectLayouts holds every row of a target and of the sources to the model, and each record to the alignment that the
+// source asks of it, which GCC states on the record and Clang may state on a member alone.
+function expectLayouts(name String, platform String, sources ast.StringList) throws TestFailure
+	let types = try typesOf(name)
+	var expected = ast.StringList.create(0)
+	var actual = ast.StringList.create(0)
+	var records = table.StringMap.new() as table.StringMap with bool
+	var fieldCounts = table.IntMap.new() as table.IntMap with Count
+	var stated = ast.StringList.create(0)
+	for row in layoutRows(platform, sources: sources) 'rows'
+		let id = try recordNamedBy(types, name: row.record, unit: row.unit)
+		let record = types.recordAt(id as DebugRecordID)
+		let field = try fieldOf(types, record: record, name: row.field)
+		expected.push(row.line())
+		let kind = "union" if record.isUnion else "struct"
+		actual.push("{row.unit} {kind} {row.record} ({record.bytes}): {row.field} at {fieldPlaceText(field.at)}")
+		if not records.has("{row.unit} {row.record}") 'met'
+			records.insert("{row.unit} {row.record}", value: true)
+			fieldCounts.insert(id, value: record.fieldCount)
+			let asked = askedAlignment(types, record: record)
+			if asked > 0 then stated.push("{row.record} {asked} of {row.alignment}")
+		end 'met'
+	end 'rows'
+	try Expect.equal(actual.joined(separator: "\n"), expected: expected.joined(separator: "\n"), message: name)
+	// The records have no field that a row does not name.
+	var fields = 0 as Count
+	for slot in fieldCounts.inTableOrder() 'records'
+		fields = target.sum(fields, b: fieldCounts.valueAt(slot))
+	end 'records'
+	try Expect.equal(fields, expected: expected.count(), message: name)
+	stated.sortBy(function(a String, b String) gives a.compare(b))
+	try Expect.equal(stated.joined(separator: ", "), expected: "holds_over_aligned 32 of 32, member_aligned 16 of 16, over_aligned 32 of 32", message: name)
+end 'expectLayouts'
+
+// LayoutCase is a fixture, the target whose rows it is held to and the sources that it was made from.
+type LayoutCase
+	var fixture as String
+	var platform as String
+	var sources as ast.StringList
+
+	static function make(consumes fixture String, consumes platform String, consumes sources ast.StringList) returns LayoutCase
+		return LayoutCase{fixture: fixture, platform: platform, sources: sources}
+	end 'make'
+end 'LayoutCase'
+
+typealias LayoutCases = Array with LayoutCase
+
+function expectEachLayout(cases LayoutCases) throws TestFailure
+	for held in cases 'cases'
+		try expectLayouts(held.fixture, platform: held.platform, sources: held.sources)
+	end 'cases'
+end 'expectEachLayout'
+
+test 'the layouts of GCC and of Clang in libraries, a debug file, objects and an archive'
+	try expectEachLayout([LayoutCase.make("elf-x64/gcc-dw4.so", platform: linuxX64, sources: bothSources.clone()), LayoutCase.make("elf-x64/stripped.so.debug", platform: linuxX64, sources: bothSources.clone()), LayoutCase.make("elf-x64/gcc-dw5-shapes.o", platform: linuxX64, sources: firstSource.clone()), LayoutCase.make("elf-x64/clang-dw4-shapes.o", platform: linuxX64, sources: firstSource.clone()), LayoutCase.make("elf-x64/clang-dw5.a", platform: linuxX64, sources: bothSources.clone())])
+end 'the layouts of GCC and of Clang in libraries, a debug file, objects and an archive'
+
+test 'the layouts of DWARF 2, whose members are placed by expressions, and of the 64-bit form of DWARF 4 and 5'
+	try expectEachLayout([LayoutCase.make("elf-x64/gcc-dw2.so", platform: linuxX64, sources: bothSources.clone()), LayoutCase.make("elf-x64/gcc-dw4-64-shapes.o", platform: linuxX64, sources: firstSource.clone()), LayoutCase.make("elf-x64/gcc-dw5-64.so", platform: linuxX64, sources: bothSources.clone())])
+end 'the layouts of DWARF 2, whose members are placed by expressions, and of the 64-bit form of DWARF 4 and 5'
+
+test 'the layouts of compressed debug sections, as ELF says and as GNU did'
+	try expectEachLayout([LayoutCase.make("elf-x64/gcc-dw5-gz-zlib-shapes.o", platform: linuxX64, sources: firstSource.clone()), LayoutCase.make("elf-x64/gcc-dw4-zdebug-shapes.o", platform: linuxX64, sources: firstSource.clone())])
+end 'the layouts of compressed debug sections, as ELF says and as GNU did'
+
+test 'the layouts of arm64'
+	try expectEachLayout([LayoutCase.make("elf-arm64/clang-dw5.so", platform: linuxArm64, sources: bothSources.clone()), LayoutCase.make("elf-arm64/clang-dw5-shapes.o", platform: linuxArm64, sources: firstSource.clone())])
+end 'the layouts of arm64'
+
+// recordPassed is the record that the first parameter of a function points at or is.
+function recordPassed(types DebugTypes, name String) returns DebugRecord throws TestFailure
+	let definitions = types.functionsNamed(name)
+	try Expect.equal(definitions.count(), expected: 1)
+	let held = types.functionAt(table.itemAt(definitions, at: 0) as DebugFunctionID)
+	let signature = types.signatureAt(held.signature)
+	var at = types.parameterAt(signature.firstParameter).typeId
+	while true 'names'
+		match types.typeAt(at) 'form'
+			pointer(to, _) then at = to
+			qualified(_, to) then at = to
+			typedef(id) then at = types.typedefAt(id).to
+			record(id) then return types.recordAt(id).clone()
+			void or
+			base or
+			array or
+			enumeration or
+			function or
+			other then throw TestFailure.assertion
+		end 'form'
+	end 'names'
+end 'recordPassed'
+
+// passedText is the record that a function passes as the definitions that it may be completed by give it.
+function passedText(types DebugTypes, name String) returns String throws TestFailure
+	let record = try recordPassed(types, name: name)
+	if record.isDefinition then return "{types.nameText(record.name)}, {record.bytes} bytes, {record.fieldCount} fields at {try types.placeText(record.place) otherwise panic("a definition without a place")}"
+	var found = ast.StringList.create(0)
+	for at in types.recordsNamed(record.name) 'definitions'
+		let definition = types.recordAt(at as DebugRecordID)
+		found.push("{definition.bytes} bytes at {try types.placeText(definition.place) otherwise panic("a definition without a place")}")
+	end 'definitions'
+	return "{types.nameText(record.name)}, declared, defined as: {found.joined(separator: ", ")}"
+end 'passedText'
+
+test 'one tag has two layouts, each passed by its own unit\'s function, and a declaration is completed by its name'
+	for fixture in ["elf-x64/gcc-dw4.so", "elf-x64/clang-dw5.a", "elf-arm64/clang-dw5.so"] 'fixtures'
+		let types = try typesOf(fixture)
+		try Expect.equal(passedText(types, name: "use_twin"), expected: "twin, 8 bytes, 2 fields at shapes.c:95")
+		try Expect.equal(passedText(types, name: "use_other_twin"), expected: "twin, 16 bytes, 3 fields at shapes_other.c:12")
+		try Expect.equal(passedText(types, name: "use_elsewhere"), expected: "elsewhere, declared, defined as: 8 bytes at shapes_other.c:14")
+		try Expect.equal(passedText(types, name: "use_opaque"), expected: "opaque, declared, defined as: ")
+	end 'fixtures'
+end 'one tag has two layouts, each passed by its own unit\'s function, and a declaration is completed by its name'
+
+test 'sections that no reader reads are refused by name'
+	try Expect.equal(refusalOf("elf-x64/gcc-dw5-gz-zstd.so"), expected: "it is compressed with zstd, which Maxon does not read")
+	for split in ["elf-x64/gcc-dw5-split.so", "elf-x64/clang-dw5-split.so", "elf-x64/gcc-dw4-split.so", "elf-x64/gcc-dw5-split-shapes.dwo", "elf-x64/gcc-dw5-split-other.dwo", "elf-x64/clang-dw5-split.dwp", "elf-x64/gcc-dw4-split.dwp"] 'split'
+		try Expect.equal("{split}: {refusalOf(split)}", expected: "{split}: it is split DWARF, which Maxon does not read")
+	end 'split'
+	for typed in ["elf-x64/gcc-dw4-types.so", "elf-x64/gcc-dw5-types-shapes.o"] 'typed'
+		try Expect.equal("{typed}: {refusalOf(typed)}", expected: "{typed}: it has type units, which Maxon does not read")
+	end 'typed'
+end 'sections that no reader reads are refused by name'
+
+test 'a stripped library has no debug information'
+	let types = try typesOf("elf-x64/stripped.so")
+	try Expect.equal(types.unitCount(), expected: 0)
+end 'a stripped library has no debug information'
+
+// typeText is a type as it is written, down to the records, which it names alone.
+function typeText(types DebugTypes, id DebugTypeID) returns String
+	return match types.typeAt(id) 'form'
+		void gives "void"
+		base(encoding, bytes, _) gives "{encoding}{bytes}"
+		pointer(to, _) gives "*{typeText(types, id: to)}"
+		array(element, extent) gives "[{extentText(extent)}]{typeText(types, id: element)}"
+		record(held) gives recordText(types, id: held)
+		enumeration(held) gives enumText(types, id: held)
+		typedef(held) gives "{types.nameText(types.typedefAt(held).name)}={typeText(types, id: types.typedefAt(held).to)}"
+		qualified gives qualifiedText(types, id: id)
+		function(held) gives signatureText(types, id: held)
+		other(what) gives "({what})"
+	end 'form'
+end 'typeText'
+
+// qualifiedText is a run of qualifiers, which compilers write in either order, before the type that they qualify.
+function qualifiedText(types DebugTypes, id DebugTypeID) returns String
+	var qualifiers = ast.StringList.create(0)
+	var at = id
+	while true 'qualifiers'
+		match types.typeAt(at) 'form'
+			qualified(qualifier, _) then qualifiers.push("{qualifier}")
+			void or
+			base or
+			pointer or
+			array or
+			record or
+			enumeration or
+			typedef or
+			function or
+			other then break 'qualifiers'
+		end 'form'
+		at = unqualified(types, id: at)
+	end 'qualifiers'
+	qualifiers.sortBy(function(a String, b String) gives a.compare(b))
+	return "{qualifiers.joined(separator: " ")} {typeText(types, id: at)}"
+end 'qualifiedText'
+
+function unqualified(types DebugTypes, id DebugTypeID) returns DebugTypeID
+	return match types.typeAt(id) 'form'
+		qualified(_, to) gives to
+		void or
+		base or
+		pointer or
+		array or
+		record or
+		enumeration or
+		typedef or
+		function or
+		other gives id
+	end 'form'
+end 'unqualified'
+
+function extentText(extent DebugExtent) returns String
+	return match extent 'extent'
+		elements(count) gives "{count}"
+		unstated gives ""
+		bytes(size) gives "{size} bytes"
+	end 'extent'
+end 'extentText'
+
+function recordText(types DebugTypes, id DebugRecordID) returns String
+	let held = types.recordAt(id)
+	let kind = "union" if held.isUnion else "struct"
+	let name = types.nameText(held.name)
+	return kind if name.isEmpty() else "{kind} {name}"
+end 'recordText'
+
+function enumText(types DebugTypes, id DebugEnumID) returns String
+	let held = types.enumAt(id)
+	let sign = "signed" if held.isSigned else "unsigned"
+	let either = " either" if held.fitsBothSigns else ""
+	return "enum {types.nameText(held.name)}:{sign}{held.bytes}{either}"
+end 'enumText'
+
+function signatureText(types DebugTypes, id DebugSignatureID) returns String
+	let held = types.signatureAt(id)
+	var taken = ast.StringList.create(0)
+	for k in 0 upto held.parameterCount 'parameters'
+		taken.push(typeText(types, id: types.parameterAt(target.sum(held.firstParameter, b: k)).typeId))
+	end 'parameters'
+	if held.isVariadic then taken.push("...")
+	return "({taken.joined(separator: ", ")}) {typeText(types, id: held.result)}"
+end 'signatureText'
+
+// fieldTypes is each field of the record that a function passes, with its type.
+function fieldTypes(types DebugTypes, function_ String) returns String throws TestFailure
+	let record = try recordPassed(types, name: function_)
+	var said = ast.StringList.create(0)
+	for k in 0 upto record.fieldCount 'fields'
+		let field = types.fieldAt(target.sum(record.firstField, b: k))
+		said.push("{types.nameText(field.name)} {typeText(types, id: field.typeId)}")
+	end 'fields'
+	return said.joined(separator: "; ")
+end 'fieldTypes'
+
+function definitionText(types DebugTypes, name String) returns String throws TestFailure
+	let definitions = types.functionsNamed(name)
+	try Expect.equal(definitions.count(), expected: 1)
+	let held = types.functionAt(table.itemAt(definitions, at: 0) as DebugFunctionID)
+	return "{signatureText(types, id: held.signature)} at {try types.placeText(held.place) otherwise panic("a definition without a place")}"
+end 'definitionText'
+
+test 'types are read as they are written'
+	for fixture in ["elf-x64/gcc-dw4.so", "elf-x64/gcc-dw2.so", "elf-x64/stripped.so.debug", "elf-x64/clang-dw5.a"] 'fixtures'
+		let types = try typesOf(fixture)
+		try Expect.equal(definitionText(types, name: "use_padded"), expected: "(*struct padded) signed4 at shapes.c:109")
+		try Expect.equal(definitionText(types, name: "use_opaque"), expected: "(*struct opaque) *struct opaque at shapes.c:130")
+		try Expect.equal(fieldTypes(types, function_: "use_arrays"), expected: "name [7]plainChar1; grid [3][4]signed4; cube [2][3][2]signed2; records [3]struct inner; pointers [2]*void")
+		try Expect.equal(fieldTypes(types, function_: "use_pointers"), expected: "p *signed4; text *constant plainChar1; fixed constant *plainChar1; counter volatile signed4; limit constant signed4; status constant volatile signed2; callback *(signed4, *struct pointers) void; compare compare_fn=*(*constant void, *constant void) signed4; handle *struct opaque; next *struct pointers; table **void; rows *[4]signed4")
+		try Expect.equal(fieldTypes(types, function_: "use_with_enum"), expected: "c plainChar1; color enum color:signed4; mode mode_type=enum :unsigned4 either; colors [2]enum color:signed4; narrow enum color:signed4")
+		try Expect.equal(fieldTypes(types, function_: "use_flexible"), expected: "count signed4; kind plainChar1; items []signed8")
+		try Expect.equal(fieldTypes(types, function_: "use_unnamed_typedef"), expected: "a signed4; b plainChar1")
+	end 'fixtures'
+end 'types are read as they are written'
+
+// unitText is where a function is defined: the member of an archive, the unit and the files that its code is of.
+function unitText(types DebugTypes, name String) returns String throws TestFailure
+	let definitions = types.functionsNamed(name)
+	try Expect.equal(definitions.count(), expected: 1)
+	let unit = types.unitAt(types.functionAt(table.itemAt(definitions, at: 0) as DebugFunctionID).unit)
+	var sources = ast.StringList.create(0)
+	for file in unit.sources 'sources'
+		let path = types.fileText(file)
+		if not sources.contains(path) then sources.push(path)
+	end 'sources'
+	return "member {unit.member}, {types.nameText(unit.name)} of {sources.joined(separator: " ")}"
+end 'unitText'
+
+function versionOf(name String) returns Count throws TestFailure
+	let types = try typesOf(name)
+	return match types.format 'format'
+		dwarf(version) gives version
+		noUnits or
+		codeview throws TestFailure.assertion
+	end 'format'
+end 'versionOf'
+
+test 'a function is found in the unit that defines it, and in an archive in its member'
+	let types = try typesOf("elf-x64/clang-dw5.a")
+	try Expect.equal(unitText(types, name: "use_twin"), expected: "member 0, shapes.c of shapes.c")
+	try Expect.equal(unitText(types, name: "use_other_twin"), expected: "member 1, shapes_other.c of shapes_other.c")
+	try Expect.equal(types.functionsNamed("no_such_function").count(), expected: 0)
+	try Expect.equal(types.enumsNamed((try types.names.find("color") otherwise panic("no enum color")) as DebugNameID).count(), expected: 1)
+	try Expect.equal(versionOf("elf-x64/gcc-dw2.so"), expected: 2)
+	try Expect.equal(versionOf("elf-x64/gcc-dw4.so"), expected: 4)
+	try Expect.equal(versionOf("elf-x64/clang-dw5.a"), expected: 5)
+end 'a function is found in the unit that defines it, and in an archive in its member'
+
+// Entries that no compiler writes, made by hand: a unit of DWARF 4 whose root holds them, the first at offset 12.
+
+// The abbreviations: 1 a unit, 2 a struct of a size in a byte, 3 a member at a place in a byte, 4 a typedef, 5 a const
+// type, 6 a variable, 7 a member placed by an expression, 8 a typedef of a supplementary file's type, 9 a const void.
+let madeAbbreviations = [1 as Byte, 0x11, 1, 0, 0, 2, 0x13, 1, 0x0B, 0x0B, 0, 0, 3, 0x0D, 0, 0x49, 0x13, 0x38, 0x0B, 0, 0, 4, 0x16, 0, 0x49, 0x13, 0, 0, 5, 0x26, 0, 0x49, 0x13, 0, 0, 6, 0x34, 0, 0, 0, 7, 0x0D, 0, 0x49, 0x13, 0x38, 0x18, 0, 0, 8, 0x16, 0, 0x49, 0xA0, 0x3E, 0, 0, 9, 0x26, 0, 0, 0, 0]
+
+let firstMadeEntry = 12 as Count
+
+// madeRefusal is why the sections that hold the entries under a unit's root are not read.
+function madeRefusal(version Count, entries ByteArray) returns String
+	var info = ByteArray.create(0)
+	// The version, the offset of the abbreviations, the size of an address, the root, its entries and their end.
+	var unit = ByteArray.create(0)
+	target.pushU16(unit, v: version)
+	target.pushU32(unit, v: 0)
+	target.pushU8(unit, v: 8)
+	target.pushU8(unit, v: 1)
+	unit.append(entries.clone())
+	target.pushU8(unit, v: 0)
+	target.pushU32(info, v: unit.count())
+	info.append(unit)
+	var sections = DwarfSections.withoutContent(".debug_abbrev", strings: ".debug_str", lineStrings: ".debug_line_str", stringOffsets: ".debug_str_offsets", lines: ".debug_line")
+	sections.abbreviations = DebugSection.make(".debug_abbrev", bytes: madeAbbreviations.clone())
+	sections.infos.push(DebugSection.make(".debug_info", bytes: info))
+	var types = DebugTypes.empty()
+	try addDwarf(sections, member: 0, types: types) otherwise (fault) 'refused'
+		return fault.describe()
+	end 'refused'
+	return "read"
+end 'madeRefusal'
+
+// reference pushes an entry of an abbreviation whose one reference is to the entry at an offset.
+function pushReferring(mutates entries ByteArray, abbreviation Count, to Count)
+	target.pushU8(entries, v: abbreviation)
+	target.pushU32(entries, v: to)
+end 'pushReferring'
+
+function expectMade(entries ByteArray, expected String) throws TestFailure
+	try Expect.equal(madeRefusal(4, entries: entries), expected: expected)
+end 'expectMade'
+
+// madeDamage is what damage at the first made entry is said to be.
+function madeDamage(what String) returns String
+	return "at offset {firstMadeEntry} of .debug_info, not as a file can have it: {what}"
+end 'madeDamage'
+
+test 'a type that holds itself, a reference to no type and a nesting past its bound are damage at their entries'
+	var record = [2 as Byte, 8]
+	pushReferring(record, abbreviation: 3, to: firstMadeEntry)
+	record.push(0)
+	record.push(0)
+	try expectMade(record, expected: madeDamage("a type that holds itself"))
+	var typedef = ByteArray.create(0)
+	pushReferring(typedef, abbreviation: 4, to: firstMadeEntry)
+	try expectMade(typedef, expected: madeDamage("a type that holds itself"))
+	var toVariable = ByteArray.create(0)
+	pushReferring(toVariable, abbreviation: 4, to: 17)
+	toVariable.push(6)
+	try expectMade(toVariable, expected: madeDamage("a reference to an entry that is no type"))
+	// Each const names the next, one more of them than a walk may go down.
+	var chain = ByteArray.create(0)
+	for k in 0 upto deepestDebugType 'links'
+		pushReferring(chain, abbreviation: 5, to: target.sum(firstMadeEntry, b: target.product(table.successor(k), b: 5)))
+	end 'links'
+	chain.push(9)
+	try expectMade(chain, expected: madeDamage("types nested too deeply"))
+	try expectMade([10 as Byte], expected: madeDamage("an abbreviation that its table does not have"))
+end 'a type that holds itself, a reference to no type and a nesting past its bound are damage at their entries'
+
+test 'forms that no reader reads are refused by name'
+	try Expect.equal(madeRefusal(6, entries: ByteArray.create(0)), expected: "it is DWARF version 6, which Maxon does not read")
+	var supplementary = ByteArray.create(0)
+	pushReferring(supplementary, abbreviation: 8, to: 0)
+	try expectMade(supplementary, expected: "it refers to a supplementary file, which Maxon does not read")
+	// A member placed by DW_OP_constu, where only DW_OP_plus_uconst says a place.
+	var expression = [2 as Byte, 8]
+	pushReferring(expression, abbreviation: 7, to: 0)
+	expression.append([2 as Byte, 0x10, 0])
+	expression.push(0)
+	try expectMade(expression, expected: "it places a member by a location expression, which Maxon does not read")
+end 'forms that no reader reads are refused by name'
+
+test 'a thread-local variable in a member of an archive keeps neither it nor the others from being read'
+	for fixture in ["elf-x64/gcc-tls.a", "elf-x64/clang-tls.a", "elf-arm64/clang-tls.a"] 'fixtures'
+		let types = try typesOf(fixture)
+		try Expect.equal(passedText(types, name: "use_tls"), expected: "tls_record, 8 bytes, 2 fields at tls.c:4", message: fixture)
+		try Expect.equal(passedText(types, name: "use_other_twin"), expected: "twin, 16 bytes, 3 fields at shapes_other.c:12", message: fixture)
+	end 'fixtures'
+end 'a thread-local variable in a member of an archive keeps neither it nor the others from being read'
+
+test 'a relocation of debug information that is no offset of a section is refused by its type'
+	let file = debugFixture("elf-x64/gcc-dw5-shapes.o")
+	let whole = target.wholeFile(file)
+	let sections = try elfSectionsOf(file, image: whole)
+	var budget = NameBudget.forObjects(file.count())
+	var changed = file.clone()
+	for section in sections.sections 'sections'
+		if (try elfSectionName(file, image: whole, table: sections, section: section, budget: budget)) != ".rela.debug_info" then continue 'sections'
+		// The type is the low half of the second word of an entry.
+		target.writeLittle(changed, at: target.sum(section.offset, b: 8), width: 4, value: 2)
+	end 'sections'
+	let types = try elfDebugTypes(changed) otherwise (fault) 'refused'
+		try Expect.equal(fault.describe(), expected: "it has a relocation of the type 2 in .debug_info, which Maxon does not read")
+		return
+	end 'refused'
+	try Expect.equal("read, {types.unitCount()} units", expected: "refused")
+end 'a relocation of debug information that is no offset of a section is refused by its type'

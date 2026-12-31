@@ -1,0 +1,660 @@
+// What a library's debug information says of the types that its functions pass: flat tables, each entry named by its place in
+// its table. The reader of each format fills them, from one file or from the members of an archive together, and indexes
+// them by name once all are in. A type stays as it is written, through its typedefs and qualifiers.
+
+typealias DebugTypeID = int(0 to u64.max)
+
+typealias DebugTypeIDs = Array with DebugTypeID
+
+typealias DebugRecordID = int(0 to u64.max)
+
+typealias DebugEnumID = int(0 to u64.max)
+
+typealias DebugTypedefID = int(0 to u64.max)
+
+typealias DebugSignatureID = int(0 to u64.max)
+
+typealias DebugFunctionID = int(0 to u64.max)
+
+typealias DebugUnitID = int(0 to u64.max)
+
+typealias DebugNameID = int(0 to u64.max)
+
+typealias DebugFileID = int(0 to u64.max)
+
+typealias DebugFileIDs = Array with DebugFileID
+
+// The type of no value, which every table of types starts with: the result of a function that returns nothing, and what a
+// `void *` points at.
+let debugVoid = 0 as DebugTypeID
+
+// The name of what has none, which every table of names starts with.
+let debugNoName = 0 as DebugNameID
+
+// How deep the types that a type is made of may nest, which every walk of them may count on.
+let deepestDebugType = 1000 as Count
+
+// The height of a type whose walk is not over, past every height that is kept.
+let onStack = 0xFFFFFFFFFFFFFFFF as Count
+
+// DebugEncoding is what the bytes of a base type hold.
+enum DebugEncoding
+	boolean
+	signed
+	unsigned
+	// plainChar is C's `char`, whose sign is the target's.
+	plainChar
+	floating
+	// other is what C's headers have no number for, as a complex or a decimal number.
+	other
+end 'DebugEncoding'
+
+enum DebugQualifier
+	constant
+	volatile
+	restrict
+	atomic
+end 'DebugQualifier'
+
+union DebugPlace implements Cloneable
+	unplaced
+	line(file DebugFileID, line Count)
+end 'DebugPlace'
+
+// DebugAlignment is the alignment that the source asks of a type or a field.
+union DebugAlignment implements Cloneable
+	unstated
+	stated(bytes Count)
+end 'DebugAlignment'
+
+// DebugExtent is how long an array is: DWARF counts its elements, and CodeView its bytes.
+union DebugExtent implements Cloneable
+	elements(count Count)
+	// unstated is `[]`.
+	unstated
+	bytes(size Count)
+end 'DebugExtent'
+
+// DebugFieldPlace is where a field stands from its record's start. A bit is counted from the least significant of the first
+// byte.
+union DebugFieldPlace implements Cloneable
+	byte(offset Count)
+	bits(first Count, width Count)
+end 'DebugFieldPlace'
+
+union DebugType implements Cloneable
+	void
+	base(encoding DebugEncoding, bytes Count, name DebugNameID)
+	pointer(to DebugTypeID, bytes Count)
+	array(element DebugTypeID, extent DebugExtent)
+	record(record DebugRecordID)
+	enumeration(enumeration DebugEnumID)
+	typedef(typedef DebugTypedefID)
+	qualified(qualifier DebugQualifier, to DebugTypeID)
+	function(signature DebugSignatureID)
+	// other is a type that C's headers have no form for, said as what it is.
+	other(what String)
+end 'DebugType'
+
+typealias DebugTypeList = Array with DebugType
+
+// DebugRecord is a struct or a union, or a declaration of one, which names it and has no fields.
+type DebugRecord
+	var isUnion as bool
+	// name is the tag, empty where there is none.
+	var name as DebugNameID
+	var place as DebugPlace
+	var isDefinition as bool
+	// isLocal is a record of a function's body, whose tag names it there alone.
+	var isLocal as bool
+	var bytes as Count
+	var alignment as DebugAlignment
+	// isPacked is whether the format says so: DWARF never does.
+	var isPacked as bool
+	var firstField as Count
+	var fieldCount as Count
+
+	static function make(isUnion bool, name DebugNameID, consumes place DebugPlace, isDefinition bool, isLocal bool, bytes Count, consumes alignment DebugAlignment, isPacked bool, firstField Count, fieldCount Count) returns DebugRecord
+		return DebugRecord{isUnion: isUnion, name: name, place: place, isDefinition: isDefinition, isLocal: isLocal, bytes: bytes, alignment: alignment, isPacked: isPacked, firstField: firstField, fieldCount: fieldCount}
+	end 'make'
+end 'DebugRecord'
+
+typealias DebugRecords = Array with DebugRecord
+
+// DebugField is a member of a record. One without a name is an unnamed struct or union, whose own fields are named as if they
+// were the outer's. CodeView may state those fields as the outer's, one over another.
+type DebugField implements Cloneable
+	var name as DebugNameID
+	var typeId as DebugTypeID
+	var at as DebugFieldPlace
+	var alignment as DebugAlignment
+	var place as DebugPlace
+
+	static function make(name DebugNameID, typeId DebugTypeID, consumes at DebugFieldPlace, consumes alignment DebugAlignment, consumes place DebugPlace) returns DebugField
+		return DebugField{name: name, typeId: typeId, at: at, alignment: alignment, place: place}
+	end 'make'
+end 'DebugField'
+
+typealias DebugFields = Array with DebugField
+
+type DebugEnum
+	var name as DebugNameID
+	var place as DebugPlace
+	var isDefinition as bool
+	var isLocal as bool
+	var bytes as Count
+	var isSigned as bool
+	// fitsBothSigns is whether each value is one of the signed and of the unsigned type of the enum's width.
+	var fitsBothSigns as bool
+
+	static function make(name DebugNameID, consumes place DebugPlace, isDefinition bool, isLocal bool, bytes Count, isSigned bool, fitsBothSigns bool) returns DebugEnum
+		return DebugEnum{name: name, place: place, isDefinition: isDefinition, isLocal: isLocal, bytes: bytes, isSigned: isSigned, fitsBothSigns: fitsBothSigns}
+	end 'make'
+end 'DebugEnum'
+
+typealias DebugEnums = Array with DebugEnum
+
+type DebugTypedef
+	var name as DebugNameID
+	var to as DebugTypeID
+	var alignment as DebugAlignment
+	var place as DebugPlace
+
+	static function make(name DebugNameID, to DebugTypeID, consumes alignment DebugAlignment, consumes place DebugPlace) returns DebugTypedef
+		return DebugTypedef{name: name, to: to, alignment: alignment, place: place}
+	end 'make'
+end 'DebugTypedef'
+
+typealias DebugTypedefs = Array with DebugTypedef
+
+type DebugParameter implements Cloneable
+	var name as DebugNameID
+	var typeId as DebugTypeID
+
+	static function make(name DebugNameID, typeId DebugTypeID) returns DebugParameter
+		return DebugParameter{name: name, typeId: typeId}
+	end 'make'
+end 'DebugParameter'
+
+typealias DebugParameters = Array with DebugParameter
+
+// DebugSignature is the type of a function: what it returns and takes.
+type DebugSignature
+	var result as DebugTypeID
+	var firstParameter as Count
+	var parameterCount as Count
+	var isVariadic as bool
+
+	static function make(result DebugTypeID, firstParameter Count, parameterCount Count, isVariadic bool) returns DebugSignature
+		return DebugSignature{result: result, firstParameter: firstParameter, parameterCount: parameterCount, isVariadic: isVariadic}
+	end 'make'
+end 'DebugSignature'
+
+typealias DebugSignatures = Array with DebugSignature
+
+// DebugFunction is a definition of a function that is not one file's own, by its name in the object.
+type DebugFunction
+	var name as DebugNameID
+	var signature as DebugSignatureID
+	var unit as DebugUnitID
+	var place as DebugPlace
+
+	static function make(name DebugNameID, signature DebugSignatureID, unit DebugUnitID, consumes place DebugPlace) returns DebugFunction
+		return DebugFunction{name: name, signature: signature, unit: unit, place: place}
+	end 'make'
+end 'DebugFunction'
+
+typealias DebugFunctions = Array with DebugFunction
+
+// DebugUnit is what was compiled together: its source, the files that its code is of, and which of the files read together
+// holds it, as a member of an archive.
+type DebugUnit
+	var name as DebugNameID
+	var member as Count
+	var sources as DebugFileIDs
+
+	static function make(name DebugNameID, member Count, consumes sources DebugFileIDs) returns DebugUnit
+		return DebugUnit{name: name, member: member, sources: sources}
+	end 'make'
+end 'DebugUnit'
+
+typealias DebugUnits = Array with DebugUnit
+
+// DebugFormat is what the units are written in, DWARF of the newest version among them.
+union DebugFormat implements Cloneable
+	noUnits
+	dwarf(version Count)
+	codeview
+end 'DebugFormat'
+
+// DebugTypeFault is what keeps the types from being walked, at one of them.
+union DebugTypeFault implements Error
+	holdsItself(at DebugTypeID)
+	tooDeep(at DebugTypeID)
+end 'DebugTypeFault'
+
+// DebugTypeEdges is which types a walk goes to from a type: those that the type's own bytes hold, or those that writing the
+// type names, which a record's tag ends.
+enum DebugTypeEdges
+	heldByValue
+	named
+end 'DebugTypeEdges'
+
+// DebugFault is why debug information is not read: it is damaged, at an offset of a section, or it has a form that no reader
+// reads.
+union DebugFault implements Error
+	damaged(fault target.FieldError, section String)
+	unread(reason String)
+
+	function describe() returns String
+		return match self 'fault'
+			damaged(fault, section) gives fault.describeIn(section)
+			unread(reason) gives reason.clone()
+		end 'fault'
+	end 'describe'
+end 'DebugFault'
+
+// DebugNameIndex is the entries of a table by their names, each name's in the order of the table.
+type DebugNameIndex
+	var rows as table.IntMap with Count
+	var entries as table.Csr
+
+	static function empty() returns DebugNameIndex
+		return DebugNameIndex{rows: table.IntMap.new(), entries: table.Csr.new()}
+	end 'empty'
+
+	static function of(names Array with Count, listed Array with Count) returns DebugNameIndex
+		var rows = table.IntMap.new() as table.IntMap with Count
+		var sources = Array.create(0) as Array with Count
+		for name in names 'entries'
+			var row = rows.count()
+			if let found = try rows.find(name) 'met'
+				row = rows.valueAt(found)
+			end 'met' else 'new'
+				rows.insert(name, value: row)
+			end 'new'
+			sources.push(row)
+		end 'entries'
+		var entries = table.Csr.new()
+		entries.build(sources, targets: listed, nodes: rows.count())
+		return DebugNameIndex{rows: rows, entries: entries}
+	end 'of'
+
+	function named(name DebugNameID) returns Array with Count
+		var found = Array.create(0) as Array with Count
+		let slot = try rows.find(name as Count) otherwise return found
+		entries.pushRow(rows.valueAt(slot), out: found)
+		return found
+	end 'named'
+end 'DebugNameIndex'
+
+// appendedAt adds an item to a list and is its place.
+function appendedAt(mutates list Array with T, consumes item T) uses T returns Count
+	list.push(item)
+	return table.predecessor(list.count())
+end 'appendedAt'
+
+// DebugTexts are texts, each held once and named by its place among them.
+type DebugTexts
+	var list as ast.StringList
+	var places as table.StringMap with Count
+
+	static function empty() returns DebugTexts
+		return DebugTexts{list: ast.StringList.create(0), places: table.StringMap.new()}
+	end 'empty'
+
+	function place(mutates self, text String) returns Count
+		if let slot = try places.find(text) 'known'
+			return places.valueAt(slot)
+		end 'known'
+		let at = list.count()
+		list.push(text.clone())
+		places.insert(text.clone(), value: at)
+		return at
+	end 'place'
+
+	function text(at Count) returns String
+		return table.itemAt(list, at: at).clone()
+	end 'text'
+
+	function find(text String) returns Count throws Miss
+		let slot = try places.find(text) otherwise throw Miss.notFound
+		return places.valueAt(slot)
+	end 'find'
+end 'DebugTexts'
+
+type DebugTypes
+	var format as DebugFormat
+	var names as DebugTexts
+	var files as DebugTexts
+	var types as DebugTypeList
+	var records as DebugRecords
+	var fields as DebugFields
+	var enums as DebugEnums
+	var typedefs as DebugTypedefs
+	var signatures as DebugSignatures
+	var parameters as DebugParameters
+	var functions as DebugFunctions
+	var units as DebugUnits
+	var functionsByName as DebugNameIndex
+	var recordsByName as DebugNameIndex
+	var enumsByName as DebugNameIndex
+
+	static function empty() returns DebugTypes
+		var made = DebugTypes{format: DebugFormat.noUnits, names: DebugTexts.empty(), files: DebugTexts.empty(), types: DebugTypeList.create(0), records: DebugRecords.create(0), fields: DebugFields.create(0), enums: DebugEnums.create(0), typedefs: DebugTypedefs.create(0), signatures: DebugSignatures.create(0), parameters: DebugParameters.create(0), functions: DebugFunctions.create(0), units: DebugUnits.create(0), functionsByName: DebugNameIndex.empty(), recordsByName: DebugNameIndex.empty(), enumsByName: DebugNameIndex.empty()}
+		made.types.push(DebugType.void)
+		_ = made.nameId("")
+		return made
+	end 'empty'
+
+	function nameId(mutates self, text String) returns DebugNameID
+		return names.place(text) as DebugNameID
+	end 'nameId'
+
+	function nameText(id DebugNameID) returns String
+		return names.text(id as Count)
+	end 'nameText'
+
+	function fileId(mutates self, path String) returns DebugFileID
+		return files.place(path) as DebugFileID
+	end 'fileId'
+
+	function fileText(id DebugFileID) returns String
+		return files.text(id as Count)
+	end 'fileText'
+
+	// placeText is the file and the line of a place, as a sentence names it.
+	function placeText(place DebugPlace) returns String throws Miss
+		return match place 'place'
+			unplaced throws Miss.notFound
+			line(file, line) gives "{self.fileText(file)}:{line}"
+		end 'place'
+	end 'placeText'
+
+	function typeAt(id DebugTypeID) returns borrowed DebugType
+		return table.itemAt(types, at: id as Count)
+	end 'typeAt'
+
+	function addType(mutates self, consumes form DebugType) returns DebugTypeID
+		return appendedAt(types, item: form) as DebugTypeID
+	end 'addType'
+
+	function setType(mutates self, id DebugTypeID, consumes form DebugType)
+		table.setItemAt(types, at: id as Count, value: form)
+	end 'setType'
+
+	// addRecord takes a record with its fields, which stand together in the table of fields.
+	function addRecord(mutates self, consumes record DebugRecord, members DebugFields) returns DebugRecordID
+		var placed = record
+		placed.firstField = fields.count()
+		placed.fieldCount = members.count()
+		for member in members 'members'
+			fields.push(member.clone())
+		end 'members'
+		return appendedAt(records, item: placed) as DebugRecordID
+	end 'addRecord'
+
+	function recordCount() returns Count
+		return records.count()
+	end 'recordCount'
+
+	function recordAt(id DebugRecordID) returns borrowed DebugRecord
+		return table.itemAt(records, at: id as Count)
+	end 'recordAt'
+
+	function fieldAt(at Count) returns borrowed DebugField
+		return table.itemAt(fields, at: at)
+	end 'fieldAt'
+
+	function setFieldPlace(mutates self, index Count, consumes at DebugFieldPlace)
+		(try fields.get(index) otherwise panic("objects: the place of a field past the last")).at = at
+	end 'setFieldPlace'
+
+	function addEnum(mutates self, consumes held DebugEnum) returns DebugEnumID
+		return appendedAt(enums, item: held) as DebugEnumID
+	end 'addEnum'
+
+	function enumAt(id DebugEnumID) returns borrowed DebugEnum
+		return table.itemAt(enums, at: id as Count)
+	end 'enumAt'
+
+	function setEnumSigned(mutates self, id DebugEnumID, isSigned bool, bytes Count, fitsBothSigns bool)
+		var held = table.itemAt(enums, at: id as Count).clone()
+		held.isSigned = isSigned
+		held.bytes = bytes
+		held.fitsBothSigns = fitsBothSigns
+		table.setItemAt(enums, at: id as Count, value: held)
+	end 'setEnumSigned'
+
+	function addTypedef(mutates self, consumes held DebugTypedef) returns DebugTypedefID
+		return appendedAt(typedefs, item: held) as DebugTypedefID
+	end 'addTypedef'
+
+	function typedefAt(id DebugTypedefID) returns borrowed DebugTypedef
+		return table.itemAt(typedefs, at: id as Count)
+	end 'typedefAt'
+
+	function addSignature(mutates self, result DebugTypeID, taken DebugParameters, isVariadic bool) returns DebugSignatureID
+		signatures.push(DebugSignature.make(result, firstParameter: parameters.count(), parameterCount: taken.count(), isVariadic: isVariadic))
+		for parameter in taken 'parameters'
+			parameters.push(parameter.clone())
+		end 'parameters'
+		return table.predecessor(signatures.count()) as DebugSignatureID
+	end 'addSignature'
+
+	function signatureAt(id DebugSignatureID) returns borrowed DebugSignature
+		return table.itemAt(signatures, at: id as Count)
+	end 'signatureAt'
+
+	function parameterAt(at Count) returns borrowed DebugParameter
+		return table.itemAt(parameters, at: at)
+	end 'parameterAt'
+
+	function addFunction(mutates self, consumes held DebugFunction)
+		functions.push(held)
+	end 'addFunction'
+
+	function functionAt(id DebugFunctionID) returns borrowed DebugFunction
+		return table.itemAt(functions, at: id as Count)
+	end 'functionAt'
+
+	function addUnit(mutates self, consumes held DebugUnit) returns DebugUnitID
+		return appendedAt(units, item: held) as DebugUnitID
+	end 'addUnit'
+
+	function unitCount() returns Count
+		return units.count()
+	end 'unitCount'
+
+	function unitAt(id DebugUnitID) returns borrowed DebugUnit
+		return table.itemAt(units, at: id as Count)
+	end 'unitAt'
+
+	function noteDwarfVersion(mutates self, version Count)
+		var newest = version
+		match self.format 'format'
+			dwarf(held) then newest = held if held > version else version
+			noUnits then break
+			codeview then panic("objects: DWARF among CodeView")
+		end 'format'
+		format = DebugFormat.dwarf(newest)
+	end 'noteDwarfVersion'
+
+	// index builds the lookups by name, of what is in the tables now.
+	function index(mutates self)
+		var keys = Array.create(0) as Array with Count
+		var listed = Array.create(0) as Array with Count
+		for (at, held) in functions.enumerated() 'functions'
+			keys.push(held.name as Count)
+			listed.push(at as Count)
+		end 'functions'
+		functionsByName = DebugNameIndex.of(keys, listed: listed)
+		self.indexRecords()
+		keys.clear()
+		listed.clear()
+		for (at, held) in enums.enumerated() 'enums'
+			if not held.isDefinition or held.isLocal or held.name == debugNoName then continue 'enums'
+			keys.push(held.name as Count)
+			listed.push(at as Count)
+		end 'enums'
+		enumsByName = DebugNameIndex.of(keys, listed: listed)
+	end 'index'
+
+	// indexRecords files each definition under its tag, and one without a tag under the first typedef that names it.
+	function indexRecords(mutates self)
+		var aliases = table.IntMap.new() as table.IntMap with DebugNameID
+		for held in typedefs 'typedefs'
+			let record = try self.recordBehindQualifiers(held.to) otherwise continue 'typedefs'
+			if not aliases.has(record as Count) then aliases.insert(record as Count, value: held.name)
+		end 'typedefs'
+		var keys = Array.create(0) as Array with Count
+		var listed = Array.create(0) as Array with Count
+		for (at, held) in records.enumerated() 'records'
+			if not held.isDefinition or held.isLocal then continue 'records'
+			var name = held.name
+			if name == debugNoName 'unnamed'
+				let slot = try aliases.find(at as Count) otherwise continue 'records'
+				name = aliases.valueAt(slot)
+			end 'unnamed'
+			keys.push(name as Count)
+			listed.push(at as Count)
+		end 'records'
+		recordsByName = DebugNameIndex.of(keys, listed: listed)
+	end 'indexRecords'
+
+	function recordBehindQualifiers(id DebugTypeID) returns DebugRecordID throws Miss
+		var at = id
+		for _ in 0 upto deepestDebugType 'qualifiers'
+			match self.typeAt(at) 'form'
+				record(record) then return record
+				qualified(_, to) then at = to
+				void or
+				base or
+				pointer or
+				array or
+				enumeration or
+				typedef or
+				function or
+				other then throw Miss.notFound
+			end 'form'
+		end 'qualifiers'
+		throw Miss.notFound
+	end 'recordBehindQualifiers'
+
+	// functionsNamed are the definitions of a function, several where several units define one name.
+	function functionsNamed(name String) returns Array with Count
+		let id = try names.find(name) otherwise return Array.create(0) as Array with Count
+		return functionsByName.named(id as DebugNameID)
+	end 'functionsNamed'
+
+	// recordsNamed are the definitions of records that a declaration of the name may be completed by.
+	function recordsNamed(name DebugNameID) returns Array with Count
+		return recordsByName.named(name)
+	end 'recordsNamed'
+
+	function enumsNamed(name DebugNameID) returns Array with Count
+		return enumsByName.named(name)
+	end 'enumsNamed'
+
+	function typeCount() returns Count
+		return types.count()
+	end 'typeCount'
+
+	// checkTypes holds the types from the one at first on to what walks of them count on: no record holds itself by value,
+	// nothing is written by naming itself but through a record, and nothing nests past deepestDebugType. No earlier type
+	// leads to one of these.
+	function checkTypes(first DebugTypeID) throws DebugTypeFault
+		try self.checkEdges(first, edges: DebugTypeEdges.heldByValue)
+		try self.checkEdges(first, edges: DebugTypeEdges.named)
+	end 'checkTypes'
+
+	// checkEdges walks the types depth first with a stack of its own, so that no depth of them is a depth of calls.
+	function checkEdges(first DebugTypeID, edges DebugTypeEdges) throws DebugTypeFault
+		let total = types.count()
+		let walked = try total - (first as Count) otherwise panic("objects: a walk from past the last type")
+		// The height of each type from first on: 0 for one not met, and onStack for one whose walk is not over.
+		var heights = Array.create(0) as Array with Count
+		table.resetCounts(heights, n: walked)
+		var walk = Array.create(0) as Array with Count
+		var next = Array.create(0) as Array with Count
+		for root in first as Count upto total 'roots'
+			if self.heightOf(heights, id: root, first: first) != 0 then continue 'roots'
+			self.setHeight(heights, id: root, first: first, height: onStack)
+			walk.push(root)
+			next.push(0)
+			while not walk.isEmpty() 'walk'
+				let depth = table.predecessor(walk.count())
+				let at = table.itemAt(walk, at: depth) as DebugTypeID
+				let child = table.itemAt(next, at: depth)
+				if child == self.edgeCount(at, edges: edges) 'done'
+					var height = 1 as Count
+					for k in 0 upto child 'children'
+						let under = self.edgeAt(at, k: k, edges: edges) as Count
+						if under < first as Count then continue 'children'
+						let below = table.successor(self.heightOf(heights, id: under, first: first))
+						if below > height then height = below
+					end 'children'
+					if height > deepestDebugType then throw DebugTypeFault.tooDeep(at)
+					self.setHeight(heights, id: at as Count, first: first, height: height)
+					_ = walk.pop()
+					_ = try next.pop() otherwise panic("objects: a walk of types without a place")
+					continue 'walk'
+				end 'done'
+				table.setItemAt(next, at: depth, value: table.successor(child))
+				let under = self.edgeAt(at, k: child, edges: edges) as Count
+				if under < first as Count then continue 'walk'
+				let height = self.heightOf(heights, id: under, first: first)
+				if height == onStack then throw DebugTypeFault.holdsItself(under as DebugTypeID)
+				if height != 0 then continue 'walk'
+				self.setHeight(heights, id: under, first: first, height: onStack)
+				walk.push(under)
+				next.push(0)
+			end 'walk'
+		end 'roots'
+	end 'checkEdges'
+
+	// heightOf is the height that a walk from first has kept for a type, which is one from first on.
+	function heightOf(heights Array with Count, id Count, first DebugTypeID) returns Count
+		return table.itemAt(heights, at: try id - (first as Count) otherwise panic("objects: the height of a type before the walk"))
+	end 'heightOf'
+
+	function setHeight(mutates heights Array with Count, id Count, first DebugTypeID, height Count)
+		table.setItemAt(heights, at: try id - (first as Count) otherwise panic("objects: the height of a type before the walk"), value: height)
+	end 'setHeight'
+
+	function edgeCount(at DebugTypeID, edges DebugTypeEdges) returns Count
+		return match self.typeAt(at) 'form'
+			pointer gives 1 if edges == DebugTypeEdges.named else 0
+			array or
+			typedef or
+			qualified gives 1
+			record(record) gives self.recordAt(record).fieldCount if edges == DebugTypeEdges.heldByValue else 0
+			function(signature) gives table.successor(self.signatureAt(signature).parameterCount) if edges == DebugTypeEdges.named else 0
+			void or
+			base or
+			enumeration or
+			other gives 0
+		end 'form'
+	end 'edgeCount'
+
+	function edgeAt(at DebugTypeID, k Count, edges DebugTypeEdges) returns DebugTypeID
+		return match self.typeAt(at) 'form'
+			pointer(to, _) gives to
+			array(element, _) gives element
+			typedef(held) gives self.typedefAt(held).to
+			qualified(_, to) gives to
+			record(record) gives self.fieldAt(target.sum(self.recordAt(record).firstField, b: k)).typeId
+			function(signature) gives self.signatureEdge(signature, k: k)
+			void or
+			base or
+			enumeration or
+			other gives panic("objects: a type without types under it has none at {k} ({edges})")
+		end 'form'
+	end 'edgeAt'
+
+	function signatureEdge(id DebugSignatureID, k Count) returns DebugTypeID
+		let held = self.signatureAt(id)
+		if k == 0 then return held.result
+		return self.parameterAt(target.sum(held.firstParameter, b: table.predecessor(k))).typeId
+	end 'signatureEdge'
+end 'DebugTypes'

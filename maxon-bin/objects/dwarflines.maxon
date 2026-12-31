@@ -1,0 +1,158 @@
+// The files that a unit's line table lists, by which its entries say where they stand in the source.
+
+// The kinds of what an entry of a table of DWARF 5 holds that are read.
+let lineContentPath = 1 as Count
+
+let lineContentDirectory = 2 as Count
+
+// DwarfFileList is a line table's files in its order. DWARF before 5 numbers them from 1.
+type DwarfFileList
+	var first as Count
+	var files as DebugFileIDs
+
+	static function make(first Count, consumes files DebugFileIDs) returns DwarfFileList
+		return DwarfFileList{first: first, files: files}
+	end 'make'
+
+	static function empty() returns DwarfFileList
+		return DwarfFileList{first: 0, files: DebugFileIDs.create(0)}
+	end 'empty'
+
+	// numbered is the file of a number, which there is none of before the first.
+	function numbered(number Count) returns DebugFileID throws Miss
+		let index = try number - first otherwise throw Miss.notFound
+		return try files.get(index) otherwise throw Miss.notFound
+	end 'numbered'
+end 'DwarfFileList'
+
+typealias DwarfFileLists = Array with DwarfFileList
+
+// DwarfEntryFormat is one part of each entry of a table of DWARF 5: what it holds, and its form.
+type DwarfEntryFormat
+	var content as Count
+	var form as Count
+
+	static function make(content Count, form Count) returns DwarfEntryFormat
+		return DwarfEntryFormat{content: content, form: form}
+	end 'make'
+end 'DwarfEntryFormat'
+
+typealias DwarfEntryFormats = Array with DwarfEntryFormat
+
+// DwarfTableEntry is what is read of a directory or a file: its path and, for a file, the number of its directory.
+type DwarfTableEntry
+	var path as DebugNameID
+	var directory as Count
+
+	static function make(path DebugNameID, directory Count) returns DwarfTableEntry
+		return DwarfTableEntry{path: path, directory: directory}
+	end 'make'
+end 'DwarfTableEntry'
+
+typealias DwarfTableEntries = Array with DwarfTableEntry
+
+// DwarfLineHeader is the header of one line table as it is read.
+type DwarfLineHeader
+	var cursor as DebugCursor
+	var unit as DwarfUnit
+
+	// read passes the header up to its tables. The header's own length is the bound of what follows.
+	static function read(sections DwarfSections, at Count) returns DwarfLineHeader throws DebugFault
+		let what = "a line table"
+		if at >= sections.lines.count() then throw sections.lines.pastEnd(what, at: at)
+		var whole = DebugCursor.make(at, bound: sections.lines.count())
+		var (cursor, offsetBytes, version) = try whole.versionedBody(sections.lines, what: what)
+		let finish = whole.at
+		var addressBytes = target.u64FieldBytes
+		if version >= newestDwarfVersion 'sized'
+			addressBytes = try addressBytesOf(sections.lines, cursor: cursor)
+			_ = try cursor.byte(sections.lines, what: what)
+		end 'sized'
+		let headerLength = try cursor.number(sections.lines, width: offsetBytes, what: what)
+		let start = try cursor.take(sections.lines, bytes: headerLength, what: what)
+		cursor = DebugCursor.make(start, bound: cursor.at)
+		// The least instruction's length, from DWARF 4 the most operations of one, and how a statement starts.
+		let skipped = 4 if version >= 4 else 3
+		_ = try cursor.take(sections.lines, bytes: skipped as Count, what: what)
+		_ = try cursor.byte(sections.lines, what: what)
+		let opcodes = try cursor.byte(sections.lines, what: what)
+		let lengths = try opcodes - 1 otherwise throw sections.lines.impossible("the first special opcode", at: cursor.at)
+		_ = try cursor.take(sections.lines, bytes: lengths, what: what)
+		return DwarfLineHeader{cursor: cursor, unit: DwarfUnit.make(at, finish: finish, base: 0, version: version, addressBytes: addressBytes, offsetBytes: offsetBytes, abbreviations: 0)}
+	end 'read'
+
+	// files are the table's files, each with its path: a file of another directory than the compilation's has it before its name.
+	function files(mutates self, sections DwarfSections, base DwarfStringBase, mutates texts DwarfTexts, mutates types DebugTypes) returns DwarfFileList throws DebugFault
+		var directories = DwarfTableEntries.create(0)
+		var listed = DwarfTableEntries.create(0)
+		var first = 0 as Count
+		if unit.version >= newestDwarfVersion 'described'
+			directories = try self.describedTable(sections, base: base, texts: texts, types: types)
+			listed = try self.describedTable(sections, base: base, texts: texts, types: types)
+		end 'described' else 'ended'
+			first = 1
+			// The compilation's directory is number 0 and not listed.
+			directories.push(DwarfTableEntry.make(debugNoName, directory: 0))
+			try self.endedTable(sections.lines, isFiles: false, entries: directories, texts: texts, types: types)
+			try self.endedTable(sections.lines, isFiles: true, entries: listed, texts: texts, types: types)
+		end 'ended'
+		var found = DwarfFileList.make(first, files: DebugFileIDs.create(0))
+		for entry in listed 'listed'
+			var path = types.nameText(entry.path)
+			if entry.directory != 0 and not path.startsWith("/") 'elsewhere'
+				let directory = try directories.get(entry.directory) otherwise throw sections.lines.impossible("the directory of a file", at: unit.start)
+				path = "{types.nameText(directory.path)}/{path}"
+				if not texts.budget.take(path) then throw sections.lines.impossible(namesTooLong, at: unit.start)
+			end 'elsewhere'
+			found.files.push(types.fileId(path))
+		end 'listed'
+		return found
+	end 'files'
+
+	// endedTable reads the directories or the files of a table before DWARF 5, which an empty name ends.
+	function endedTable(mutates self, section DebugSection, isFiles bool, mutates entries DwarfTableEntries, mutates texts DwarfTexts, mutates types DebugTypes) throws DebugFault
+		let what = "the files of a line table"
+		while true 'entries'
+			let at = try self.cursor.text(section, what: what)
+			let path = try budgetedText(section, at: at, budget: texts.budget, types: types)
+			if path == debugNoName then return
+			var directory = 0 as Count
+			if isFiles 'file'
+				directory = try self.cursor.uleb(section, what: what)
+				_ = try self.cursor.uleb(section, what: what)
+				_ = try self.cursor.uleb(section, what: what)
+			end 'file'
+			entries.push(DwarfTableEntry.make(path, directory: directory))
+		end 'entries'
+	end 'endedTable'
+
+	// describedTable reads the directories or the files of a table of DWARF 5, which says what each entry holds.
+	function describedTable(mutates self, sections DwarfSections, base DwarfStringBase, mutates texts DwarfTexts, mutates types DebugTypes) returns DwarfTableEntries throws DebugFault
+		let what = "the files of a line table"
+		var formats = DwarfEntryFormats.create(0)
+		let formatCount = try self.cursor.byte(sections.lines, what: what)
+		for _ in 0 upto formatCount 'formats'
+			let content = try self.cursor.uleb(sections.lines, what: what)
+			let form = try self.cursor.uleb(sections.lines, what: what)
+			formats.push(DwarfEntryFormat.make(content, form: form))
+		end 'formats'
+		var entries = DwarfTableEntries.create(0)
+		let count = try self.cursor.uleb(sections.lines, what: what)
+		for _ in 0 upto count 'entries'
+			let start = self.cursor.at
+			var entry = DwarfTableEntry.make(debugNoName, directory: 0)
+			for format in formats 'parts'
+				let (kind, number, _) = try readForm(sections.lines, cursor: self.cursor, form: format.form, unit: unit, implicit: 0)
+				if format.content == lineContentPath 'path'
+					entry.path = try texts.nameOf(sections, here: sections.lines, kind: kind, number: number, base: base, offsetBytes: unit.offsetBytes, types: types)
+				end 'path' else if format.content == lineContentDirectory 'directory'
+					entry.directory = number
+				end 'directory'
+			end 'parts'
+			// An entry of no bytes would let the count run past every bound.
+			if self.cursor.at == start then throw sections.lines.impossible("an entry of a line table without bytes", at: start)
+			entries.push(entry)
+		end 'entries'
+		return entries
+	end 'describedTable'
+end 'DwarfLineHeader'

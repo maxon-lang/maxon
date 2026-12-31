@@ -1,0 +1,255 @@
+// The sections of DWARF as the readers of ELF and Mach-O hand them over, and the checked reads of their fields. A fault names
+// the section and the offset into it.
+
+// DebugSection is a section of debug information ready to be read: decompressed and relocated, its bytes its own. One that a
+// file does not have has no bytes.
+type DebugSection
+	var name as String
+	var bytes as ByteArray
+
+	static function make(consumes name String, consumes bytes ByteArray) returns DebugSection
+		return DebugSection{name: name, bytes: bytes}
+	end 'make'
+
+	static function absent(consumes name String) returns DebugSection
+		return DebugSection{name: name, bytes: ByteArray.create(0)}
+	end 'absent'
+
+	function count() returns Count
+		return bytes.count()
+	end 'count'
+
+	function impossible(what String, at Count) returns DebugFault
+		return DebugFault.damaged(target.FieldError.impossible(what.clone(), at: at), section: name.clone())
+	end 'impossible'
+
+	function pastEnd(what String, at Count) returns DebugFault
+		return DebugFault.damaged(target.FieldError.pastEnd(what.clone(), at: at), section: name.clone())
+	end 'pastEnd'
+
+	function faulted(fault target.FieldError) returns DebugFault
+		return DebugFault.damaged(fault.clone(), section: name.clone())
+	end 'faulted'
+
+	// textAt is the text at an offset, which a NUL ends.
+	function textAt(at Count, what String) returns String throws DebugFault
+		let text = try target.readText(bytes, at: at, bound: bytes.count(), what: what) otherwise (fault) 'damaged'
+			throw self.faulted(fault)
+		end 'damaged'
+		return text
+	end 'textAt'
+end 'DebugSection'
+
+typealias DebugSections = Array with DebugSection
+
+// DwarfStringBase is where a unit's offsets of texts start, by which it names one by its number.
+union DwarfStringBase implements Cloneable
+	unstated
+	stated(at Count)
+end 'DwarfStringBase'
+
+// DwarfTextCache is the names of the texts of one section, by their offsets.
+type DwarfTextCache
+	var read as table.IntMap with DebugNameID
+
+	static function empty() returns DwarfTextCache
+		return DwarfTextCache{read: table.IntMap.new()}
+	end 'empty'
+
+	function nameAt(mutates self, section DebugSection, at Count, mutates budget NameBudget, mutates types DebugTypes) returns DebugNameID throws DebugFault
+		if let slot = try read.find(at) 'met'
+			return read.valueAt(slot)
+		end 'met'
+		let id = try budgetedText(section, at: at, budget: budget, types: types)
+		read.insert(at, value: id)
+		return id
+	end 'nameAt'
+end 'DwarfTextCache'
+
+// budgetedText is the name of the text at an offset of a section, taken from the budget of names.
+function budgetedText(section DebugSection, at Count, mutates budget NameBudget, mutates types DebugTypes) returns DebugNameID throws DebugFault
+	let text = try section.textAt(at, what: "a name")
+	if not budget.take(text) then throw section.impossible(namesTooLong, at: at)
+	return types.nameId(text)
+end 'budgetedText'
+
+// DwarfTexts are the texts that entries and tables have named, each read once and taken from the budget of names: many entries
+// may name one long text.
+type DwarfTexts
+	var budget as NameBudget
+	var strings as DwarfTextCache
+	var lineStrings as DwarfTextCache
+
+	static function forSections(bytes Count) returns DwarfTexts
+		return DwarfTexts{budget: NameBudget.forFile(bytes), strings: DwarfTextCache.empty(), lineStrings: DwarfTextCache.empty()}
+	end 'forSections'
+
+	// nameOf is the name that a value of an entry says. A text in place is one of the section `here`.
+	function nameOf(mutates self, sections DwarfSections, here DebugSection, kind DwarfValueKind, number Count, base DwarfStringBase, offsetBytes target.FieldBytes, mutates types DebugTypes) returns DebugNameID throws DebugFault
+		return match kind 'kind'
+			inlineText gives try budgetedText(here, at: number, budget: self.budget, types: types)
+			text gives try self.strings.nameAt(sections.strings, at: number, budget: self.budget, types: types)
+			lineText gives try self.lineStrings.nameAt(sections.lineStrings, at: number, budget: self.budget, types: types)
+			textIndex gives try self.strings.nameAt(sections.strings, at: try indexedString(sections, index: number, base: base, offsetBytes: offsetBytes), budget: self.budget, types: types)
+			absent or
+			number or
+			signedNumber or
+			flag or
+			address or
+			block or
+			reference or
+			typeSignature throws here.impossible("a name that is no text", at: number)
+		end 'kind'
+	end 'nameOf'
+end 'DwarfTexts'
+
+// indexedString is where the text of a number starts among the texts.
+function indexedString(sections DwarfSections, index Count, base DwarfStringBase, offsetBytes target.FieldBytes) returns Count throws DebugFault
+	let what = "a text by its number"
+	let start = match base 'base'
+		unstated throws sections.stringOffsets.impossible("a text by its number in a unit that says no start for them", at: 0)
+		stated(at) gives at
+	end 'base'
+	if index >= sections.stringOffsets.count() then throw sections.stringOffsets.pastEnd(what, at: start)
+	let at = try start + index * (offsetBytes as Count) otherwise throw sections.stringOffsets.pastEnd(what, at: start)
+	var cursor = DebugCursor.make(at, bound: sections.stringOffsets.count())
+	return try cursor.number(sections.stringOffsets, width: offsetBytes, what: what)
+end 'indexedString'
+
+// DwarfSections are the sections that the reader of DWARF reads. There are several of the first only where an object has
+// groups of them.
+type DwarfSections
+	var infos as DebugSections
+	var abbreviations as DebugSection
+	var strings as DebugSection
+	var lineStrings as DebugSection
+	var stringOffsets as DebugSection
+	var lines as DebugSection
+
+	// withoutContent are the sections of the names, of a file that has none of them.
+	static function withoutContent(consumes abbreviations String, consumes strings String, consumes lineStrings String, consumes stringOffsets String, consumes lines String) returns DwarfSections
+		return DwarfSections{infos: DebugSections.create(0), abbreviations: DebugSection.absent(abbreviations), strings: DebugSection.absent(strings), lineStrings: DebugSection.absent(lineStrings), stringOffsets: DebugSection.absent(stringOffsets), lines: DebugSection.absent(lines)}
+	end 'withoutContent'
+
+	function bytes() returns Count
+		var total = target.sum(abbreviations.count(), b: strings.count())
+		total = target.sum(total, b: target.sum(lineStrings.count(), b: stringOffsets.count()))
+		total = target.sum(total, b: lines.count())
+		for info in infos 'infos'
+			total = target.sum(total, b: info.count())
+		end 'infos'
+		return total
+	end 'bytes'
+end 'DwarfSections'
+
+// DebugCursor is a place in a section and the bound that reads from it keep to.
+type DebugCursor
+	var at as Count
+	var bound as Count
+
+	static function make(at Count, bound Count) returns DebugCursor
+		return DebugCursor{at: at, bound: bound}
+	end 'make'
+
+	function isDone() returns bool
+		return at >= bound
+	end 'isDone'
+
+	// take is the place of the next bytes, which it passes.
+	function take(mutates self, section DebugSection, bytes Count, what String) returns Count throws DebugFault
+		let start = at
+		let room = try bound - start otherwise throw section.pastEnd(what, at: start)
+		if bytes > room then throw section.pastEnd(what, at: start)
+		at = target.sum(start, b: bytes)
+		return start
+	end 'take'
+
+	function number(mutates self, section DebugSection, width target.FieldBytes, what String) returns Count throws DebugFault
+		let start = try self.take(section, bytes: width as Count, what: what)
+		let value = try target.readNumber(section.bytes, at: start, width: width, order: target.ByteOrder.little, what: what) otherwise (fault) 'damaged'
+			throw section.faulted(fault)
+		end 'damaged'
+		return value
+	end 'number'
+
+	function byte(mutates self, section DebugSection, what String) returns Count throws DebugFault
+		return try self.number(section, width: target.u8FieldBytes, what: what)
+	end 'byte'
+
+	function uleb(mutates self, section DebugSection, what String) returns Count throws DebugFault
+		let read = try target.readUleb(section.bytes, at: at, bound: bound, what: what) otherwise (fault) 'damaged'
+			throw section.faulted(fault)
+		end 'damaged'
+		at = read.next
+		return read.value
+	end 'uleb'
+
+	function sleb(mutates self, section DebugSection, what String) returns FullRangeInt throws DebugFault
+		let start = at
+		var value = 0 as Count
+		var shift = 0 as Count
+		while true 'groups'
+			let b = try self.byte(section, what: what)
+			let group = b and lebGroupMask
+			if shift < lebLastShift 'low'
+				value = value or (try group shl shift otherwise panic("objects: a LEB group past 64 bits"))
+			end 'low' else 'high'
+				// Past the 64th bit every group repeats the sign.
+				if group != 0 and group != lebGroupMask then throw section.impossible(what, at: start)
+				if shift == lebLastShift then value = value or ((group and 1) shl shift)
+			end 'high'
+			shift = target.sum(shift, b: lebGroupBits)
+			if (b and lebMoreBit) == 0 'last'
+				if shift < lebLastShift then value = target.signExtended(value, bits: shift)
+				break 'groups'
+			end 'last'
+		end 'groups'
+		return ast.u64BitsToSigned(value)
+	end 'sleb'
+
+	// text passes a text that stands here, and is where it starts.
+	function text(mutates self, section DebugSection, what String) returns Count throws DebugFault
+		let start = at
+		while true 'bytes'
+			if (try self.byte(section, what: what)) == 0 then break 'bytes'
+		end 'bytes'
+		return start
+	end 'text'
+
+	// initialLength is the length that starts a unit or a table, and the bytes of its offsets, 4 or in the 64-bit form 8.
+	function initialLength(mutates self, section DebugSection, what String) returns (Count, target.FieldBytes) throws DebugFault
+		let start = at
+		var length = try self.number(section, width: target.u32FieldBytes, what: what)
+		if length == dwarf64Escape 'wide'
+			length = try self.number(section, width: target.u64FieldBytes, what: what)
+			return (length, target.u64FieldBytes)
+		end 'wide'
+		if length >= firstReservedLength then throw section.impossible(what, at: start)
+		return (length, target.u32FieldBytes)
+	end 'initialLength'
+
+	// versionedBody passes a whole unit or table: its length, then what it holds, which starts with a version. It is a cursor
+	// over the rest of what it holds, the bytes of its offsets and the version.
+	function versionedBody(mutates self, section DebugSection, what String) returns (DebugCursor, target.FieldBytes, Count) throws DebugFault
+		let (length, offsetBytes) = try self.initialLength(section, what: what)
+		let start = try self.take(section, bytes: length, what: what)
+		var body = DebugCursor.make(start, bound: at)
+		let version = try body.number(section, width: target.u16FieldBytes, what: what)
+		if version < oldestDwarfVersion or version > newestDwarfVersion then throw DebugFault.unread(dwarfVersionRefusal(version))
+		return (body, offsetBytes, version)
+	end 'versionedBody'
+end 'DebugCursor'
+
+let lebGroupBits = 7 as Count
+
+let lebGroupMask = 0x7F as Count
+
+let lebMoreBit = 0x80 as Count
+
+// The shift of the group of a LEB number that holds its 64th bit.
+let lebLastShift = 63 as Count
+
+// The initial length that says that the 64-bit form follows, and the first of those that no file may have.
+let dwarf64Escape = 0xFFFFFFFF as Count
+
+let firstReservedLength = 0xFFFFFFF0 as Count
