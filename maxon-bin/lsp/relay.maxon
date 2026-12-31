@@ -1190,13 +1190,19 @@ function openingExit(mutates opening Opening, call jsonrpc.Call)
 	opening.exited = true
 end 'openingExit'
 
+// ImageLibraries is whether the running compiler's own image has the runtime/ and stdlib/ that a check reads.
+export union ImageLibraries
+	found
+	lacking(reason String)
+end 'ImageLibraries'
+
 // relay runs a session of `maxon lsp` and is its exit code: it hands the session to compilers it starts, from the slot of the
 // checkout its client's roots hold or from its own image (childSourceOf), and holds no session of its own.
-export function relay() returns ExitCode
+export function relay(libraries ImageLibraries) returns ExitCode
 	// Read before anything else: an upgrade writes the next compiler at this path.
 	let image = try RunningImage.located(Process.executablePath()) otherwise RunningImage.gone
 	let input = spawn jsonrpc.ClientInput.create(jsonrpc.Framing.contentLength)
-	let code = match consumes relayedSession(input.handle, image: image) 'end'
+	let code = match consumes relayedSession(input.handle, image: image, libraries: libraries) 'end'
 		ended(shutdownRequested) gives exitCodeOf(shutdownRequested)
 		broken(detail) gives jsonrpc.brokenSession(commandLead(), detail: detail)
 	end 'end'
@@ -1205,7 +1211,7 @@ export function relay() returns ExitCode
 end 'relay'
 
 // relayedSession answers the client that input reads until its `initialize`, and relays the session from there.
-function relayedSession(input jsonrpc.ClientInput.handle, image RunningImage) returns SessionEnd
+function relayedSession(input jsonrpc.ClientInput.handle, image RunningImage, libraries ImageLibraries) returns SessionEnd
 	let methods = openingMethods()
 	var opening = Opening.make()
 	var body = ""
@@ -1224,15 +1230,64 @@ function relayedSession(input jsonrpc.ClientInput.handle, image RunningImage) re
 		if opening.exited then return SessionEnd.ended(opening.shutdownRequested)
 	end 'opening'
 	match consumes jsonrpc.parse(body) 'parsed'
-		accepted(doc, message) then return relayAccepted(input, image: image, initializeBody: body, doc: doc, message: message, shutdownRequested: opening.shutdownRequested)
+		accepted(doc, message) then return relayAccepted(input, image: image, libraries: libraries, initializeBody: body, doc: doc, message: message, shutdownRequested: opening.shutdownRequested)
 		refused panic("relayedSession: the handshake answers `initialize` only for a request it parsed")
 	end 'parsed'
 end 'relayedSession'
 
-function relayAccepted(input jsonrpc.ClientInput.handle, image RunningImage, initializeBody String, doc JsonDoc, consumes message jsonrpc.Message, shutdownRequested bool) returns SessionEnd
+function relayAccepted(input jsonrpc.ClientInput.handle, image RunningImage, libraries ImageLibraries, initializeBody String, doc JsonDoc, consumes message jsonrpc.Message, shutdownRequested bool) returns SessionEnd
 	let source = try childSourceOf(doc, image: image) otherwise return SessionEnd.broken(checkout.imageGoneText.clone())
+	if not source.isSlot() 'ownImage'
+		match libraries 'libraries'
+			lacking(reason) then return refusedSession(input, id: requestIdOf(message), reason: reason, shutdownRequested: shutdownRequested)
+			found then break
+		end 'libraries'
+	end 'ownImage'
 	return relaySource(input, source: source, initializeBody: initializeBody, doc: doc, message: message, shutdownRequested: shutdownRequested)
 end 'relayAccepted'
+
+// refusedSession answers the `initialize` of id, and each request after it, with reason, for a client that no compiler here
+// can serve; `shutdown` and `exit` end it as they end any session.
+function refusedSession(input jsonrpc.ClientInput.handle, id jsonrpc.RequestId, reason String, shutdownRequested bool) returns SessionEnd
+	writeContentLengthFrame(notInitializedText(id, reason: reason))
+	var session = Opening.make()
+	session.shutdownRequested = shutdownRequested
+	while not session.exited 'requests'
+		var body = ""
+		match consumes await jsonrpc.askNext(input) 'read'
+			message(read) then body = read
+			ended then return SessionEnd.ended(session.shutdownRequested)
+			broken(detail) then return SessionEnd.broken(detail)
+		end 'read'
+		match consumes jsonrpc.parse(body) 'parsed'
+			accepted(_, message) then answerRefused(session, message: message, reason: reason)
+			refused(refusal) then writeContentLengthFrame(refusal.responseText())
+		end 'parsed'
+	end 'requests'
+	return SessionEnd.ended(session.shutdownRequested)
+end 'refusedSession'
+
+function answerRefused(mutates session Opening, consumes message jsonrpc.Message, reason String)
+	match consumes message 'message'
+		request(id, method, _) then answerRefusedRequest(session, id: id, method: method, reason: reason)
+		notification(method, _) then session.exited = method == MethodExit
+		result or
+		failure then return
+	end 'message'
+end 'answerRefused'
+
+function answerRefusedRequest(mutates session Opening, id jsonrpc.RequestId, method String, reason String)
+	if method == MethodShutdown 'shutdown'
+		session.shutdownRequested = true
+		writeContentLengthFrame(nullResultText(id))
+		return
+	end 'shutdown'
+	writeContentLengthFrame(notInitializedText(id, reason: reason))
+end 'answerRefusedRequest'
+
+function notInitializedText(id jsonrpc.RequestId, reason String) returns String
+	return jsonrpc.errorResponseText(id, failure: jsonrpc.Failure.of(jsonrpc.ErrorCode.serverNotInitialized, text: reason))
+end 'notInitializedText'
 
 function relaySource(input jsonrpc.ClientInput.handle, source ChildSource, initializeBody String, doc JsonDoc, consumes message jsonrpc.Message, shutdownRequested bool) returns SessionEnd
 	let id = requestIdOf(message)

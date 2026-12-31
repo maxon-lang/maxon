@@ -1,0 +1,68 @@
+let NoHomeCaseDirName = "cli-a-compiler-without-its-runtime-or-library"
+
+typealias CommandLines = Array with StringArray
+
+// refusedWithoutLibraries is the one line a compiler writes where it lacks what a compile reads, `lacked` being what it names.
+function refusedWithoutLibraries(lacked String) returns String
+	return "error: this compiler has {lacked} in {UpgradeInstallRootPlaceholder} or any directory above it. An installed compiler has runtime/ and stdlib/ beside it or above it: keep the installed directory together, or install again with: {upgradeHostInstallCommand()}\n"
+end 'refusedWithoutLibraries'
+
+function programWithATest() returns harness.TreeFileArray
+	return [harness.TreeFile.make(harness.StagedProgramFileName, content: harness.WellFormedMainSource), harness.TreeFile.make("a.maxtest", content: "test 'a sum'\n\tExpect.equal(1 + 1, expected: 2)\nend 'a sum'\n")]
+end 'programWithATest'
+
+function compilingCommandLines() returns CommandLines
+	return [[harness.BuildCommandName, "."], [harness.CheckCommandName, "."], ["lint", "."], [harness.ExecuteCommandName, "."], ["fix", "."], ["interp", "."], ["run"], [harness.StagedProgramFileName], ["corpus"], ["spec-test"], ["qualify", "."], ["rewrite", "--services", "."], ["rewrite", "--owners", "."], ["safeffi", "check", "."], ["lsp", "--relayed"]]
+end 'compilingCommandLines'
+
+// The command lines that compile nothing, each of which a compiler with neither directory still answers.
+function answeredCommandLines() returns CommandLines
+	return [["version"], ["help", harness.BuildCommandName], ["fmt", "--check", "."], ["rewrite", "--single-line-if", "--check", "."]]
+end 'answeredCommandLines'
+
+// expectRefusedWithoutLibraries holds each command line of the install to the refusal that names what it lacks: `test` exits with the code of a
+// run that could not happen.
+function expectRefusedWithoutLibraries(install harness.InstalledCompiler, lacked String) throws TestFailure
+	for line in compilingCommandLines() 'eachCommand'
+		try install.expectRun(install.run(line), exitCode: 1, stdout: "", stderr: refusedWithoutLibraries(lacked), what: "`maxon {harness.joined(line, separator: harness.Space)}` of a compiler with {lacked}")
+	end 'eachCommand'
+	try install.expectRun(install.run(["test"]), exitCode: 2, stdout: "", stderr: refusedWithoutLibraries(lacked), what: "`maxon test` of a compiler with {lacked}")
+end 'expectRefusedWithoutLibraries'
+
+test 'a compiler copied alone refuses every command that compiles with one error, and answers the others'
+	let install = harness.InstalledCompiler.staged(NoHomeCaseDirName, layout: harness.InstallLayout.flatWithoutLibrary, files: programWithATest())
+	try expectRefusedWithoutLibraries(install, lacked: "no runtime/ and no stdlib/")
+	for line in answeredCommandLines() 'compilesNothing'
+		let ran = install.run(line)
+		try Expect.isTrue(ran.succeeded() and ran.stderr.isEmpty(), message: "`maxon {harness.joined(line, separator: harness.Space)}` of a compiler copied alone {ran.status.description()}. It wrote to stderr: {ran.stderr}")
+	end 'compilesNothing'
+	install.discard()
+end 'a compiler copied alone refuses every command that compiles with one error, and answers the others'
+
+test 'a compiler with a runtime and no standard library refuses every command that compiles, naming the library'
+	let install = harness.InstalledCompiler.staged(NoHomeCaseDirName, layout: harness.InstallLayout.flatWithoutLibrary, files: programWithATest())
+	harness.stageStoredTree(harness.runtimeTierIn(harness.checkoutRoot()), into: harness.stagingDir("{harness.runtimeTierIn(install.root).path}"))
+	let withRuntime = harness.InstalledCompiler.holding(install.root, executable: install.executable, commands: install.commands)
+	try expectRefusedWithoutLibraries(withRuntime, lacked: "no stdlib/")
+	install.discard()
+end 'a compiler with a runtime and no standard library refuses every command that compiles, naming the library'
+
+test 'a compiler with a standard library and no runtime refuses every command that compiles, naming the runtime'
+	let install = harness.InstalledCompiler.staged(NoHomeCaseDirName, layout: harness.InstallLayout.flat, files: programWithATest())
+	try expectRefusedWithoutLibraries(install, lacked: "no runtime/")
+	install.discard()
+end 'a compiler with a standard library and no runtime refuses every command that compiles, naming the runtime'
+
+test 'a compiler that may not read the file naming its home refuses a build naming that file'
+	let install = harness.InstalledCompiler.staged(NoHomeCaseDirName, layout: harness.InstallLayout.flatWithoutLibrary, files: programWithATest())
+	let homeStart = try FilePath.from("{install.executable.path}.home") otherwise panic("the gate could not run — {install.executable.path} takes no suffix.")
+	harness.writeStagedFile(homeStart, content: "{install.root.path}")
+	let hold = harness.ReadHold.placedOn(homeStart)
+	let ran = install.commands.runBoundByPermissions([harness.BuildCommandName, "."], binary: install.executable)
+	let version = install.commands.runBoundByPermissions(["version"], binary: install.executable)
+	hold.release()
+	try Expect.isTrue(ran.status.exitedWith(1), message: "a build by a compiler that may not read its home file {ran.status.description()}. It wrote to stderr: {ran.stderr}")
+	try Expect.equal(harness.normalizedOutput(ran.stderr, staged: install.root), expected: "error: cannot read {UpgradeInstallRootPlaceholder}/{harness.installedExecutableName()}.home: permission denied. That file names the directory this compiler's runtime/ and stdlib/ are found from\n", message: "a build by a compiler that may not read its home file wrote another error.")
+	try Expect.isTrue(version.succeeded(), message: "`maxon version` of a compiler that may not read its home file {version.status.description()}. It wrote to stderr: {version.stderr}")
+	install.discard()
+end 'a compiler that may not read the file naming its home refuses a build naming that file'

@@ -2620,8 +2620,15 @@ A directory is refused there, as `check` of a file is ([A target that runs the c
 `E2074`, whichever of the two projects is built, and `maxon init` refuses to create one there. A nested project file is refused
 before any target of it runs, whether `build` or the language server reads it.
 
-The standard library is part of every compilation; the compiler finds it by walking up from its own
-executable, so nothing in the project refers to it. See the [Standard Library](STDLIB_REFERENCE.md).
+The standard library and the runtime are part of every compilation. The compiler finds its `stdlib/` and `runtime/`
+directories by walking up from its own executable, so nothing in the project refers to them: an installed compiler is
+`maxon` with both beside it or above it, and the installed directory is kept together. Where either is not found, every
+command that compiles (`build`, `check`, `lint`, `fix`, `execute`, `interp`, `run`, `test`, `corpus`, `spec-test`,
+`selftest`, `qualify`, `rename`, `rewrite --services` and `--owners`, and `safeffi`) is refused before it starts with one
+error that names the directory that is missing, where it was looked for and how to install again, and exits with `1`
+(`test`: `2`); `maxon lsp` answers `initialize` and each request after it with that error (code `-32002`), and ends on
+`shutdown` and `exit`, unless it serves the build of a checkout its client trusts, which finds its own. `version`, `help`,
+`fmt`, `upgrade` and the other commands that compile nothing need neither. See the [Standard Library](STDLIB_REFERENCE.md).
 
 ### The project file
 

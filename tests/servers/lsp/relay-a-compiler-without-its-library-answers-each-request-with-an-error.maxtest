@@ -1,0 +1,60 @@
+let BareServerCaseDirName = "relay-a-compiler-without-its-library"
+
+let BareServerBinDirName = "bin"
+
+let BareServerStem = "maxon"
+
+let BareServerDocumentUri = "file:///relay-a-compiler-without-its-library.maxon"
+
+// JSON-RPC's code for a server that is not initialized, which the answer to `initialize` and to every request after it carries.
+let ServerNotInitializedCode = -32002 as JsonRpcErrorCode
+
+let MissingLibrariesNeedle = "this compiler has no runtime/ and no stdlib/ in "
+
+test 'relay: a compiler copied alone answers each request with the error that says what is missing, and ends as asked'
+	let caseDir = harness.freshOutsideCheckoutDir(BareServerCaseDirName)
+	let image = harness.executableIn(harness.stagingDir("{caseDir.join(BareServerBinDirName).path}"), stem: BareServerStem)
+	harness.copyTestedCompilerTo(image)
+	var client = LspClient.start(image, routing: SessionRouting.routedOnInitialize)
+	if let seen = try refusedThroughout(client) 'completed'
+		client.release()
+		harness.discardStagedDir(caseDir)
+		let (initialized, hovered, exitCode) = seen
+		try Expect.startsWith(initialized, needle: "{ServerNotInitializedCode}: {MissingLibrariesNeedle}", message: "`initialize` was not answered with the error that says what is missing.")
+		try Expect.equal(hovered, expected: initialized, message: "a request after the refused `initialize` was not answered with the same error.")
+		try Expect.equal(exitCode, expected: 0, message: "the session did not end clean after `shutdown` and `exit`.")
+	end 'completed' else (e) 'broke'
+		abandonedStagedSession(client, staged: caseDir, failure: e, doing: "the session of a compiler copied alone did not complete")
+	end 'broke'
+end 'relay: a compiler copied alone answers each request with the error that says what is missing, and ends as asked'
+
+// refusedThroughout is the refusal `initialize` draws, the one a request after it draws, and how the server ends.
+function refusedThroughout(mutates client LspClient) returns (String, String, ProcessExitCode) throws LspClientError
+	let initialized = try refusalOfInitialize(client)
+	let hovered = try refusalOfHover(client)
+	try client.shutdown()
+	try client.exit()
+	return (initialized, hovered, try client.waitForExit())
+end 'refusedThroughout'
+
+function refusalOfInitialize(mutates client LspClient) returns String throws LspClientError
+	_ = try client.initialize() otherwise (e) 'refused'
+		return try codeAndMessage(e)
+	end 'refused'
+	throw LspClientError.malformedResponse("`initialize` was answered with a result")
+end 'refusalOfInitialize'
+
+function refusalOfHover(mutates client LspClient) returns String throws LspClientError
+	_ = try client.hover(BareServerDocumentUri, line: 0, character: 0) otherwise (e) 'refused'
+		return try codeAndMessage(e)
+	end 'refused'
+	throw LspClientError.malformedResponse("`textDocument/hover` was answered with a result")
+end 'refusalOfHover'
+
+function codeAndMessage(refusal LspClientError) returns String throws LspClientError
+	match refusal 'reason'
+		serverRefused(code, message) then return "{code}: {message}"
+		transportFailed or
+		malformedResponse then throw refusal.clone()
+	end 'reason'
+end 'codeAndMessage'

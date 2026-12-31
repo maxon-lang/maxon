@@ -757,6 +757,11 @@ function run(args Array with String, roster commandline.Roster, commands Program
 		roster.printOverview(hostTarget().name())
 		return 0
 	end 'noCommand'
+	if roster.compilesProgram(command, words: words) 'compiling'
+		try requireLibraries(options.home) otherwise (refusal) 'lacking'
+			return printedRefusal(refusal.message(), code: roster.refusedExitCodeOf(command))
+		end 'lacking'
+	end 'compiling'
 	if options.target.isWasm() 'wasm'
 		try refusedForWasm(seen, target: options.target, refused: roster.refusedExitCodeOf(command)) otherwise (exit) 'refused'
 			return exit.code()
@@ -1236,6 +1241,21 @@ function refusedProgramPath(command String, path String, home ast.Home) throws C
 		throw CommandExit.refused(printedRefusal(reason.message(), code: commandline.refusedExitCodeOf(command)))
 	end 'refused'
 end 'refusedProgramPath'
+
+// requireLibraries refuses where the compiler's home holds no runtime/ or no stdlib/, which every compile reads.
+function requireLibraries(home ast.Home) throws CommandRefusal
+	var lacked = StringArray.create(0)
+	if not home.runtime.isLocated() then lacked.push("no {project.runtimeDirName}/")
+	if not home.library.isLocated() then lacked.push("no {project.libraryDirName}/")
+	if lacked.isEmpty() then return
+	let start = try project.homeStart() otherwise (fault) 'unknown'
+		match fault 'fault'
+			noImage then throw CommandRefusal.refused(checkout.imageGoneText.clone())
+			unreadable(file, failure) then throw CommandRefusal.refused("cannot read {file}: {ast.accessRefusal(failure, act: "read")}. That file names the directory this compiler's {project.runtimeDirName}/ and {project.libraryDirName}/ are found from")
+		end 'fault'
+	end 'unknown'
+	throw CommandRefusal.refused("this compiler has {lacked.joined(separator: " and ")} in {start} or any directory above it. An installed compiler has {project.runtimeDirName}/ and {project.libraryDirName}/ beside it or above it: keep the installed directory together, or install again with: {installOneLiner()}")
+end 'requireLibraries'
 
 // printedRefusal prints the reason a command is refused as an error, and is the code it exits with.
 export function printedRefusal(reason String, code ExitCode) returns ExitCode

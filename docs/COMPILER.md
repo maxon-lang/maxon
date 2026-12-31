@@ -11957,7 +11957,10 @@ paths, made with `Directory.currentPath()`, are equal as the host compares paths
 on Windows, exactly elsewhere), or when the file system names both alike, every link along them followed
 (`FilePath.resolvedPhysically`), so a project named through a symbolic link or a junction is still the runtime; the library and
 the compiler's own source are recognised the same way (`project.tierOf`). A compiler must sit in or below the directory that
-holds `runtime/`. The compiler's own source is not found by its name: it is the `maxon-bin/` of the checkout the running compiler
+holds `runtime/`. A command line that compiles a program (`commandline.Compiling`, its row of the roster) is refused before it
+starts where `runtime/` or `stdlib/` is not found (`driver.requireLibraries`), and a session of the language server that would be
+served from such a compiler's own image answers `initialize` and every request after it with that reason.
+The compiler's own source is not found by its name: it is the `maxon-bin/` of the checkout the running compiler
 belongs to (`project.CheckoutRole`, decided once by `project.homeFrom`), and there are two ways to belong to one. A build of the
 checkout is its own: the runtime and library the compiler found are, as places, the `runtime/` and `stdlib/` of a directory that
 holds `maxon-bin/` (C1 in `bin/`, C2 in `maxon-bin/.maxon/`, a copy under `temp/<task>/` or one whose `<executable>.home` names

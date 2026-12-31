@@ -180,7 +180,8 @@ export let testsDirName = "tests"
 // calls it once, when it starts.
 export function findHome() returns ast.Home
 	let exe = try Process.executablePath() otherwise return ast.Home.none()
-	return homeFrom(homeStartOf(exe), executable: CompilerImage.runsFrom(exe))
+	let start = try homeStartOf(exe) otherwise return ast.Home.none()
+	return homeFrom(start, executable: CompilerImage.runsFrom(exe))
 end 'findHome'
 
 // vendorDirName is the directory of a checkout that the release program places third-party tools in, each in a directory of
@@ -205,18 +206,28 @@ end 'vendoredTool'
 // of the compiler (checkout.compilerOfRun) sits in a scratch directory, and finds the home of the image it was copied from.
 let homeStartSuffix = ".home"
 
-// homeStart is the directory the running compiler's home is found from (homeStartOf); an executable with no path has none.
-export function homeStart() returns String throws Miss
-	let exe = try Process.executablePath() otherwise throw Miss.notFound
-	return homeStartOf(exe)
+// HomeStartFault is why the directory the running compiler's home is found from is not known: its executable has no path,
+// or the file beside it that names that directory cannot be read.
+export union HomeStartFault implements Error
+	noImage
+	unreadable(file String, failure FileFailure)
+end 'HomeStartFault'
+
+// homeStart is the directory the running compiler's home is found from (homeStartOf).
+export function homeStart() returns String throws HomeStartFault
+	let exe = try Process.executablePath() otherwise throw HomeStartFault.noImage
+	return try homeStartOf(exe)
 end 'homeStart'
 
 // homeStartOf is the directory the home of the compiler at executable is found from (homeFrom): the one that the file of
 // homeStartSuffix beside it names, or else its own.
-function homeStartOf(executable FilePath) returns String
+function homeStartOf(executable FilePath) returns String throws HomeStartFault
 	let named = homeStartFileOf(executable)
 	if not File.exists(named) then return parentDir(executable.path)
-	return try File.readText(named) otherwise panic("project: the file {named.path} beside the running compiler cannot be read")
+	let start = try File.readText(named) otherwise (failure) 'unread'
+		throw HomeStartFault.unreadable(named.path.clone(), failure: failure.failure())
+	end 'unread'
+	return start
 end 'homeStartOf'
 
 // homeStartFileOf is the file beside executable that names the directory its home is found from (homeStart).
