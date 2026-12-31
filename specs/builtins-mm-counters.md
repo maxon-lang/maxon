@@ -216,8 +216,8 @@ end 'main'
 **THE EXACT FIGURES FOR A KNOWN ALLOCATION PATTERN, AND THE ONLY CASE HERE THAT PINS A COLUMN TO A NUMBER.**
 Inside a window, one hundred rounds each make an empty array, which is the shared empty array and costs nothing, and a second
 that one byte is pushed into, and drop both. The push costs two requests, the array's box of 24 bytes and its first buffer
-of 4, so the window moves the tracked total by 200, its live count by 0 and its byte column by 2800, and the three per-thread
-columns by 200, 200 and 2800. A box credited to the wrong column, or twice to one, fails exactly one of the seven.
+of 16, the smallest box of the heap, so the window moves the tracked total by 200, its live count by 0 and its byte column by
+4000, and the three per-thread columns by 200, 200 and 4000. A box credited to the wrong column, or twice to one, fails exactly one of the seven.
 ```maxon
 typealias Byte = int(0 to u8.max)
 
@@ -249,7 +249,7 @@ function main() returns ExitCode
 	if (try __Builtins.mmAllocLive() - liveBefore otherwise panic("a cumulative counter falls")) == 0 'trackedLive'
 		score = score + 2
 	end 'trackedLive'
-	if (try __Builtins.mmAllocBytes() - bytesBefore otherwise panic("a cumulative counter falls")) == 2800 'trackedBytes'
+	if (try __Builtins.mmAllocBytes() - bytesBefore otherwise panic("a cumulative counter falls")) == 4000 'trackedBytes'
 		score = score + 4
 	end 'trackedBytes'
 	if (try __Builtins.threadAllocTotal() - threadAllocsBefore otherwise panic("a cumulative counter falls")) == 200 'threadAllocs'
@@ -258,7 +258,7 @@ function main() returns ExitCode
 	if (try __Builtins.threadFreeTotal() - threadFreesBefore otherwise panic("a cumulative counter falls")) == 200 'threadFrees'
 		score = score + 32
 	end 'threadFrees'
-	if (try __Builtins.threadAllocBytes() - threadBytesBefore otherwise panic("a cumulative counter falls")) == 2800 'threadBytes'
+	if (try __Builtins.threadAllocBytes() - threadBytesBefore otherwise panic("a cumulative counter falls")) == 4000 'threadBytes'
 		score = score + 64
 	end 'threadBytes'
 	if seen == 100 'theLoopRan'
