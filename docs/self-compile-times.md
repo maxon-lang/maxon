@@ -2430,6 +2430,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 11:49:00 | 8151c45c | The declarations that only maxon-dev used are in maxon-bin/dev/ | 538631 | 9329 | 9611 | 9055 | 21761088 | 1546.2 | 1593.3 | eric-pc x64-windows | busy machine | 5316 | 126378 | 13.4 | 5.5 | 0.6 | 30502 | — | 252907066372 (index 92.047031, aeb347fe) |
 | 2026-12-31 11:52:39 | 4681d83d | The machine model runs a small shell, which frees 44 cases of processes | 542131 | 9669 | 9472 | 9339 | 21761088 | 1568.4 | 1618.8 | eric-pc x64-windows | busy machine | 5663 | 126378 | 88.4 | 20.1 | 2.1 | 30822 | — | 254046299929 (index 91.687505, aeb347fe) |
 | 2026-12-31 12:00:53 | 8903a276 | The verifier holds the address of a field in an element to how far the elements are apart (#1217) | 542194 | 9141 | 9077 | 8585 | 21764864 | 1555.3 | 1603.6 | eric-pc x64-windows |  | 5377 | 126422 | 4.4 | 3.0 | 0.7 | 29446 | — | 254009879543 (index 91.763927, aeb347fe) |
+| 2026-12-31 12:23:28 | 8b2c6240 | The smaller findings of the review of the split are mended | 542265 | 9076 | 9528 | 8637 | 21768960 | 1548.9 | 1595.8 | eric-pc x64-windows | Lint +0.3% | 5319 | 126446 | 0.4 | 2.0 | 1.1 | 29654 | — | 254302618953 (index 91.725421, aeb347fe) |
 
 ## Accepted rises
 
@@ -4039,6 +4040,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 11:49:00 | 8151c45c | eric-pc x64-windows | 6 | 50873011 | 9241.8 | 65734 | 1002.9 | 1.994 | 5.92 | 4.39 | — | 31363838 | 2.001 |
 | 2026-12-31 11:52:39 | 4681d83d | eric-pc x64-windows | 6 | 50873011 | 9241.8 | 63921 | 1002.9 | 1.994 | 6.21 | 4.39 | — | 31363838 | 2.001 |
 | 2026-12-31 12:00:53 | 8903a276 | eric-pc x64-windows | 6 | 50873527 | 9242.0 | 62546 | 999.5 | 1.994 | 5.65 | 4.25 | — | 31363838 | 2.001 |
+| 2026-12-31 12:23:28 | 8b2c6240 | eric-pc x64-windows | 6 | 50878916 | 9243.5 | 64921 | 999.8 | 1.994 | 5.87 | 4.39 | — | 31363838 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
