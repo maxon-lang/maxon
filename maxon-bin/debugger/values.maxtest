@@ -539,8 +539,8 @@ function addWordUnion(mutates w mxdbg.MxdbgWriter, name String, size mxdbg.Mxdbg
 end 'addWordUnion'
 
 // absentSidecar is the sidecar of main with the locals absent and present, unions held as four bytes whose case with no value is the word of
-// their every bit, nothing and least, the case index and the payload of one of a signed byte, and ones, an array of records of one byte in
-// register 0.
+// their every bit, nothing and least, the case index and the payload of one of a signed byte, ones, an array of records of one byte in
+// register 0, and given, the last of the unions, whose payload alone is there.
 function absentSidecar() returns mxdbg.MxdbgReader
 	var w = mainSidecarWriter()
 	w.addType(voidPayloadName, kind: mxdbg.MxdbgTypeKindPrimitive, size: 0, align: 1, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
@@ -556,6 +556,7 @@ function absentSidecar() returns mxdbg.MxdbgReader
 		w.addLocal(name, locKind: mxdbg.MxdbgLocKind.stackSlot, locValue: disp, typeId: typeId, scopeStart: 0, scopeEnd: 16, flags: 0, site: mxdbg.MxdbgNoInlineSite, pieceOffset: mxdbg.MxdbgWholeLocal)
 	end 'slots'
 	addOverMain(w, name: "ones", kind: mxdbg.MxdbgLocKind.register, value: 0, typeId: 8, flags: 0)
+	addOverMain(w, name: "given", kind: mxdbg.MxdbgLocKind.register, value: 0, typeId: 6, flags: mxdbg.MxdbgLocalFlagPayload)
 	return readSidecar(w)
 end 'absentSidecar'
 
@@ -572,11 +573,13 @@ test 'the absence of a value in under a word is told by its own bytes, and a rec
 	for name in ["absent", "nothing"] 'empty'
 		_ = renderSplitLocal(tree, reader: absentSidecar(), host: host, reading: reading, name: name, display: "none")
 	end 'empty'
-	for (name, payload) in [("present", "7"), ("least", "-128")] 'carried'
-		let held = renderParent(tree, reader: absentSidecar(), host: host, reading: reading, name: name, display: "some", children: 1)
-		expectNode(tree, index: childAt(tree, parent: held, index: 0), display: payload, unavailable: "")
-	end 'carried'
-	expectSplitPaths(host, reader: absentSidecar(), reading: reading, paths: ["ones.[1].only", "least.some"], wanted: ["200|", "-128|"])
+	expectSplitPaths(host, reader: absentSidecar(), reading: reading, paths: ["ones.[1].only", "present", "present.some", "least", "least.some"], wanted: ["200|", "some|", "7|", "some|", "-128|"])
+	// A call has the payload in the register alone, extended through it, and the union is of the case that carries one.
+	for (payload, wanted) in [(0xFFFFFFFFFFFFFFFC as Count, "-4"), (127, "127"), (0, "0"), (0xFFFFFFFFFFFFFF80, "-128")] 'payloads'
+		let given = readingOf(FrameRegisters.held(splitRegisters(payload)))
+		expectSplitPaths(host, reader: absentSidecar(), reading: given, paths: ["given", "given.some"], wanted: ["some|", "{wanted}|"])
+	end 'payloads'
+	expectSplitPaths(host, reader: absentSidecar(), reading: Reading.framed(splitFramePointer), paths: ["given"], wanted: ["|{inRegisterReason}"])
 end 'the absence of a value in under a word is told by its own bytes, and a record of one byte in an array is a record'
 
 test 'a local is optimized out where a record says so, and is not live where none holds'

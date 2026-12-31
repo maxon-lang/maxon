@@ -36,7 +36,7 @@ end 'IncomingCopy'
 // ir.ownBody for the function's own, or s + 1 for the inline site s of the unit, or of the executable once the link has
 // placed it; and, of a parameter whose word the function gives back in a register (ir.WordPlan), which of those words it is, from 1,
 // and 0 of any other local; and whether it is a parameter of the function, and whether the place holds the value's address
-// (ir.DebugEntry's ofParam and byAddress).
+// (ir.DebugEntry's ofParam and byAddress); and whether what is there is the payload of the union that the local holds (isPayload).
 export type DebugLocal
 	export var name as String
 	export var ty as Count
@@ -52,14 +52,15 @@ export type DebugLocal
 	export var given as Count
 	export var ofParam as bool
 	export var byAddress as bool
+	export var isPayload as bool
 
-	static function make(consumes name String, ty Count, kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure, inData bool, start Count, stop Count, second bool, byRef bool, body Count, piece Count, given Count = 0, ofParam bool = false, byAddress bool = false) returns DebugLocal
-		return DebugLocal{name: name, ty: ty, kind: kind, value: value, inData: inData, start: start, stop: stop, second: second, byRef: byRef, body: body, piece: piece, given: given, ofParam: ofParam, byAddress: byAddress}
+	static function make(consumes name String, ty Count, kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure, inData bool, start Count, stop Count, second bool, byRef bool, body Count, piece Count, given Count = 0, ofParam bool = false, byAddress bool = false, isPayload bool = false) returns DebugLocal
+		return DebugLocal{name: name, ty: ty, kind: kind, value: value, inData: inData, start: start, stop: stop, second: second, byRef: byRef, body: body, piece: piece, given: given, ofParam: ofParam, byAddress: byAddress, isPayload: isPayload}
 	end 'make'
 end 'DebugLocal'
 
 // pushLocal adds to u, which is writing f, a record of f's binding: its type's place ty, held as held from start up to stop.
-function pushLocal(mutates u CodeUnit, f ir.IrFunction, binding Count, ty Count, held LocalFold, start Count, stop Count, second bool)
+function pushLocal(mutates u CodeUnit, f ir.IrFunction, binding Count, ty Count, held LocalFold, start Count, stop Count, second bool, isPayload bool = false)
 	let entry = f.debugAt(binding)
 	let body = u.unitBody(entry.body)
 	var piece = entry.piece
@@ -70,7 +71,7 @@ function pushLocal(mutates u CodeUnit, f ir.IrFunction, binding Count, ty Count,
 	end 'splitPiece'
 	// How far a place lies past an address is told of the register or slot that holds it, and an optimized-out record has neither.
 	if entry.byRef and held.kind == mxdbg.MxdbgLocKind.optimizedOut then piece = ir.noPiece
-	u.debugLocals.push(DebugLocal.make(entry.name.clone(), ty: ty, kind: held.kind, value: held.value, inData: held.inData, start: start, stop: stop, second: isSecond, byRef: entry.byRef, body: body, piece: piece, given: entry.given, ofParam: entry.ofParam, byAddress: entry.byAddress))
+	u.debugLocals.push(DebugLocal.make(entry.name.clone(), ty: ty, kind: held.kind, value: held.value, inData: held.inData, start: start, stop: stop, second: isSecond, byRef: entry.byRef, body: body, piece: piece, given: entry.given, ofParam: entry.ofParam, byAddress: entry.byAddress, isPayload: isPayload))
 end 'pushLocal'
 
 // pushReach adds to u a record of f's binding that names the binding and def: an optimized-out stretch from start up to stop
@@ -877,20 +878,21 @@ type LocalHarvest
 				self.lendSlots(u, f: f, binding: binding, held: held, firstRecord: firstRecord, start: start, stop: stop)
 				continue 'lent'
 			end 'address'
-			self.sayHeld(u, f: f, binding: binding, held: held, firstRecord: firstRecord, start: start, stop: stop)
+			self.sayHeld(u, f: f, binding: binding, held: held, firstRecord: firstRecord, start: start, stop: stop, isPayload: f.debugAt(i).isPayload)
 		end 'lent'
 		dropEmpty(u, firstRecord: firstRecord)
 	end 'lendWords'
 
-	// sayHeld says that held has f's binding, a variable, over the code from start up to stop, whatever its records from firstRecord on say.
-	function sayHeld(mutates self, mutates u CodeUnit, f ir.IrFunction, binding Count, held LocalFold, firstRecord Count, start Count, stop Count)
+	// sayHeld says that held has f's binding, a variable, or the payload of the union that it holds, over the code from start up to stop,
+	// whatever its records from firstRecord on say.
+	function sayHeld(mutates self, mutates u CodeUnit, f ir.IrFunction, binding Count, held LocalFold, firstRecord Count, start Count, stop Count, isPayload bool)
 		for r in firstRecord upto u.debugLocals.count() 'records'
 			if isRecordOf(u, r: r, f: f, binding: binding) then takeOut(u, r: r, start: start, stop: stop)
 		end 'records'
 		self.pendWithinBody(binding, def: noValue, kind: held.kind, value: 0, body: f.debugAt(binding).body, start: start, stop: stop)
 		let ty = u.debugTypeOf(f.debugAt(binding).ty)
 		for p in 0 upto pendingStart.count() 'pending'
-			pushLocal(u, f: f, binding: binding, ty: ty, held: held, start: table.itemAt(pendingStart, at: p), stop: table.itemAt(pendingStop, at: p), second: false)
+			pushLocal(u, f: f, binding: binding, ty: ty, held: held, start: table.itemAt(pendingStart, at: p), stop: table.itemAt(pendingStop, at: p), second: false, isPayload: isPayload)
 		end 'pending'
 		self.clearPending()
 	end 'sayHeld'
@@ -917,7 +919,7 @@ type LocalHarvest
 		for r in firstRecord upto u.debugLocals.count() 'slots'
 			if isRecordOf(u, r: r, f: f, binding: entry.binding) and not isInRegister(u, r: r) then takeOut(u, r: r, start: start, stop: back)
 		end 'slots'
-		self.sayHeld(u, f: f, binding: entry.binding, held: held, firstRecord: firstRecord, start: start, stop: stop)
+		self.sayHeld(u, f: f, binding: entry.binding, held: held, firstRecord: firstRecord, start: start, stop: stop, isPayload: entry.isPayload)
 	end 'returnWord'
 
 	// lendSlots says of the slot that f's binding is in over the code from start up to stop that the function called has its word, held,

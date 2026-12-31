@@ -62,10 +62,12 @@ let nameLead = "\"name\":\""
 let escapedQuote = "\\\""
 
 // placesProgram lends a value of two bytes, whose entry in the debug list expectHeldFaults changes, and loopsProgram an element of an array of
-// bytes, whose expectIndexFaults does.
+// bytes, whose expectIndexFaults does. unionsProgram lends payloads of unions, for expectPayloadFaults.
 let placesProgram = "debug-info-held-places"
 
 let loopsProgram = "debug-info-held-loops"
+
+let unionsProgram = "debug-info-held-unions"
 
 // firstHeld is the place in the debug list of f of the first value of two bytes that something has out of its place.
 function firstHeld(f ir.IrFunction) returns Count throws Miss
@@ -83,6 +85,14 @@ function expectHeldRefused(compiled CompiledProgram, f ir.IrFunction, i Count, c
 	if not problems.contains(said) then panic("heldwidths: the verifier says `{problems}`, which holds no `{said}`")
 end 'expectHeldRefused'
 
+// expectPlaceRefused is expectHeldRefused of the held element i, said to lie piece bytes past its address as bits says.
+function expectPlaceRefused(compiled CompiledProgram, f ir.IrFunction, i Count, piece Count, bits ir.AccessCode, said String)
+	var changed = f.debugAt(i).clone()
+	changed.piece = piece
+	changed.bits = bits
+	expectHeldRefused(compiled, f: f, i: i, changed: changed, said: said)
+end 'expectPlaceRefused'
+
 // expectHeldFaults holds the verifier to refusing a debug list that says of a value of two bytes that it takes others, or lies between two
 // places.
 function expectHeldFaults(compiled CompiledProgram)
@@ -90,15 +100,9 @@ function expectHeldFaults(compiled CompiledProgram)
 		for f in functions 'functions'
 			let i = try firstHeld(f) otherwise continue 'functions'
 			table.assertEqStr(layoutProblems(compiled, f: f), expected: "", label: "what the verifier says of the program")
-			var whole = f.debugAt(i).clone()
-			whole.bits = ir.wholeSlot
-			expectHeldRefused(compiled, f: f, i: i, changed: whole, said: "releases a place held in 8 bytes, and its store moves 2")
-			var between = f.debugAt(i).clone()
-			between.piece = 1
-			expectHeldRefused(compiled, f: f, i: i, changed: between, said: "held element {i} is at offset 1, not a multiple of 2")
-			var strange = f.debugAt(i).clone()
-			strange.bits = ir.movedAs(ir.wordBytes, signed: false)
-			expectHeldRefused(compiled, f: f, i: i, changed: strange, said: "held element {i} lies in memory as")
+			expectPlaceRefused(compiled, f: f, i: i, piece: 0, bits: ir.wholeSlot, said: "releases a place held in 8 bytes, and its store moves 2")
+			expectPlaceRefused(compiled, f: f, i: i, piece: 1, bits: f.debugAt(i).bits, said: "held element {i} is at offset 1, not a multiple of 2")
+			expectPlaceRefused(compiled, f: f, i: i, piece: 0, bits: ir.movedAs(ir.wordBytes, signed: false), said: "held element {i} lies in memory as")
 			return
 		end 'functions'
 	end 'modules'
@@ -120,6 +124,39 @@ function expectIndexFaults(compiled CompiledProgram)
 	end 'modules'
 	panic("heldwidths: no function lends an element by its index")
 end 'expectIndexFaults'
+
+// expectPayloadFaults holds the verifier to refusing a debug list that says of a payload that lies beside the case of its union that it is
+// elsewhere there, has another sign, or is the union, and of a word that shares its bits with another that a call has it.
+function expectPayloadFaults(compiled CompiledProgram)
+	var isPlaced = false
+	var isGiven = false
+	var isShared = false
+	for functions in compiled.generated.modules 'modules'
+		for f in functions 'functions'
+			for (i, entry) in f.debug.enumerated() 'entries'
+				let at = i as Count
+				var changed = entry.clone()
+				if not isPlaced and entry.isHeldElement() and entry.piece > 0 and entry.bits == ir.movedAs(1, signed: true) 'placed'
+					isPlaced = true
+					expectPlaceRefused(compiled, f: f, i: at, piece: 0, bits: entry.bits, said: "releases a place held 0 bytes past its address, and its store writes the value 8 bits up")
+					expectPlaceRefused(compiled, f: f, i: at, piece: entry.piece, bits: ir.movedAs(1, signed: false), said: "releases a payload held in 1 bytes, which its store writes at the end of 2 with another sign or width")
+				end 'placed'
+				if entry.kind != ir.DebugKind.debugLent or entry.released then continue 'entries'
+				if not isGiven and entry.isPayload 'given'
+					isGiven = true
+					changed.isPayload = false
+					expectHeldRefused(compiled, f: f, i: at, changed: changed, said: "debug entry {i} says that a call has the whole of a variable, and its store writes that 8 bits up")
+				end 'given'
+				if isShared or not entry.byRef or entry.param != mxdbg.mxdbgCopiedWord(0) then continue 'entries'
+				changed.param = mxdbg.mxdbgGivenCopy(0)
+				var broken = f.clone()
+				table.setItemAt(broken.debug, at: at, value: changed)
+				isShared = layoutProblems(compiled, f: broken).contains("says that a call has a variable whose store writes that among others")
+			end 'entries'
+		end 'functions'
+	end 'modules'
+	if not isPlaced or not isGiven or not isShared then panic("heldwidths: the program lends a payload in a place {isPlaced}, one of a variable {isGiven}, and one that shares its word {isShared}")
+end 'expectPayloadFaults'
 
 let displayLead = "\"display\":\""
 
@@ -212,6 +249,7 @@ test 'a value that a call or a loop has out of its place is shown with what lies
 			debugged(made, name: name, purpose: purpose)
 			if purpose == ast.LayoutPurpose.numeric and name == placesProgram then expectHeldFaults(compiled)
 			if name == loopsProgram then expectIndexFaults(compiled)
+			if purpose == ast.LayoutPurpose.numeric and name == unionsProgram then expectPayloadFaults(compiled)
 		end 'programs'
 		made.ended()
 	end 'layouts'

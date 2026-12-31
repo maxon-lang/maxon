@@ -1,0 +1,360 @@
+// Exercises debug info for a union while a call has its payload, a number, a bool, an array or another union: what a debugger shows is the case
+// and the payload that the call has, whatever word the union takes in memory for the two. The unions lie in a record, a variable, an array, a
+// union, or what a closure captured, and a call has the payload by its name or by a function value.
+typealias Small = int(-128 to 127)
+
+typealias Octet = int(0 to 255)
+
+typealias Half = int(-32768 to 32767)
+
+typealias Depth = int(0 to 100)
+
+union Maybe uses T
+	some(value T)
+	none
+end 'Maybe'
+
+// Last has its empty case first.
+union Last uses T
+	missing
+	given(value T)
+end 'Last'
+
+// Either has a tagged word, which has its payload's address and its case in one.
+union Either uses T
+	absent
+	given(value T)
+	refused
+end 'Either'
+
+typealias Counts = Array with Small
+
+typealias Smalls = Array with Maybe with Small
+
+typealias SmallChanger = function(mutates Small)
+
+typealias UnionChanger = function(mutates Maybe with Small)
+
+type Holder
+	export var before as Small
+	export var small as Maybe with Small
+	export var octet as Last with Octet
+	export var half as Maybe with Half
+	export var flag as Maybe with bool
+	export var after as Small
+
+	static function make(seed Small) returns Self
+		return Self{before: -2, small: Maybe.some(seed), octet: Last.given(7), half: Maybe.some(7), flag: Maybe.some(true), after: -3}
+	end 'make'
+end 'Holder'
+
+// Each gives what it is lent the value and stops: it calls itself, so no caller has a copy of it.
+function smallSet(mutates place Small, value Small, depth Depth)
+	if depth > 0 'deeper'
+		smallSet(place, value: value, depth: depth - 1)
+		return
+	end 'deeper'
+	place = value
+	print("small {place}\n") // stop
+end 'smallSet'
+
+function octetSet(mutates place Octet, value Octet, depth Depth)
+	if depth > 0 'deeper'
+		octetSet(place, value: value, depth: depth - 1)
+		return
+	end 'deeper'
+	place = value
+	print("octet {place}\n") // stop
+end 'octetSet'
+
+function halfSet(mutates place Half, value Half, depth Depth)
+	if depth > 0 'deeper'
+		halfSet(place, value: value, depth: depth - 1)
+		return
+	end 'deeper'
+	place = value
+	print("half {place}\n") // stop
+end 'halfSet'
+
+function flagSet(mutates place bool, value bool, depth Depth)
+	if depth > 0 'deeper'
+		flagSet(place, value: value, depth: depth - 1)
+		return
+	end 'deeper'
+	place = value
+	print("flag {place}\n") // stop
+end 'flagSet'
+
+function smallLent(mutates holder Holder, value Small)
+	match holder.small 'small'
+		some(mutates x) then smallSet(x, value: value, depth: 1)
+		none then return
+	end 'small'
+end 'smallLent'
+
+function octetLent(mutates holder Holder, value Octet)
+	match holder.octet 'octet'
+		given(mutates x) then octetSet(x, value: value, depth: 1)
+		missing then return
+	end 'octet'
+end 'octetLent'
+
+function othersLent(mutates holder Holder)
+	match holder.half 'half'
+		some(mutates x) then halfSet(x, value: -32768, depth: 1)
+		none then return
+	end 'half'
+	match holder.flag 'flag'
+		some(mutates x) then flagSet(x, value: false, depth: 1)
+		none then return
+	end 'flag'
+end 'othersLent'
+
+// carriedOn has a union of its caller's in a variable of its own while the call that it makes has the payload.
+function carriedOn(mutates union_ Maybe with Small, value Small, depth Depth)
+	if depth > 0 'deeper'
+		carriedOn(union_, value: value, depth: depth - 1)
+		return
+	end 'deeper'
+	match union_ 'union'
+		some(mutates x) then smallSet(x, value: value, depth: 1)
+		none then union_ = Maybe.some(value)
+	end 'union'
+	print("carried\n") // stop
+end 'carriedOn'
+
+function variableLent(change SmallChanger, seed Small)
+	var held = Maybe.some(seed) as Maybe with Small
+	match held 'held'
+		some(mutates x) then change(x)
+		none then return
+	end 'held'
+	match held 'again'
+		some(x) then print("variable {x}\n") // stop
+		none then return
+	end 'again'
+end 'variableLent'
+
+function unionSet(mutates union_ Maybe with Small)
+	union_ = Maybe.some(6)
+	print("union set\n") // stop
+end 'unionSet'
+
+function smallPut(mutates place Small)
+	place = -7
+	print("put {place}\n") // stop
+end 'smallPut'
+
+// memoryLent has a union that stays in memory, as a function value has its address, and lends its payload to a function whose code is copied
+// here.
+function memoryLent(change UnionChanger, seed Small)
+	var held = Maybe.some(seed) as Maybe with Small
+	change(held)
+	match held 'held'
+		some(mutates x) then smallPut(x)
+		none then return
+	end 'held'
+	print("put back\n") // stop
+	change(held)
+	match held 'again'
+		some(x) then print("memory {x}\n") // stop
+		none then return
+	end 'again'
+end 'memoryLent'
+
+function smallNegated(mutates place Small)
+	place = -1 if place == 127 else 5
+	print("negated {place}\n") // stop
+end 'smallNegated'
+
+function elementsLent(change SmallChanger, seed Small)
+	var smalls = [Maybe.some(seed), Maybe.none, Maybe.some(127)] as Smalls
+	for mutates each in smalls 'each'
+		match each 'element'
+			some(mutates x) then change(x)
+			none then print("empty\n") // stop
+		end 'element'
+	end 'each'
+	print("after {smalls.count()}\n") // stop
+end 'elementsLent'
+
+function nestedLent(seed Small)
+	var nested = Maybe.some(Last.given(seed)) as Maybe with Last with Small
+	match nested 'outer'
+		some(mutates inner) then innerLent(inner)
+		none then return
+	end 'outer'
+	print("nested\n") // stop
+end 'nestedLent'
+
+function innerLent(mutates inner Last with Small)
+	match inner 'inner'
+		given(mutates x) then smallSet(x, value: -4, depth: 1)
+		missing then return
+	end 'inner'
+end 'innerLent'
+
+function countAdded(mutates counts Counts, depth Depth)
+	if depth > 0 'deeper'
+		countAdded(counts, depth: depth - 1)
+		return
+	end 'deeper'
+	counts.push(4)
+	print("added {counts.count()}\n") // stop
+end 'countAdded'
+
+function taggedLent(mutates either Either with Counts)
+	match either 'either'
+		given(mutates counts) then countAdded(counts, depth: 1)
+		absent then return
+		refused then return
+	end 'either'
+end 'taggedLent'
+
+function taggedVariable()
+	var either = Either.given([1, 2]) as Either with Counts
+	match either 'either'
+		given(mutates counts) then countAdded(counts, depth: 1)
+		absent then return
+		refused then return
+	end 'either'
+	taggedLent(either)
+	print("tagged\n") // stop
+	match either 'again'
+		given(counts) then print("{counts.count()}\n")
+		absent then return
+		refused then return
+	end 'again'
+end 'taggedVariable'
+
+typealias Changed = function() returns bool mutates captures
+
+function ran(mutates changed Changed) returns bool
+	return changed()
+end 'ran'
+
+function captureLent(seed Small)
+	var held = Maybe.some(seed) as Maybe with Small
+	let isSet = ran(function() gives captured(held))
+	print("captured {isSet}\n") // stop
+end 'captureLent'
+
+function captured(mutates held Maybe with Small) returns bool
+	return match held 'held'
+		some(mutates x) gives smallGiven(x)
+		none gives false
+	end 'held'
+end 'captured'
+
+function smallGiven(mutates place Small) returns bool
+	smallSet(place, value: 0, depth: 1)
+	return true
+end 'smallGiven'
+
+function main() returns ExitCode
+	var holder = Holder.make(9)
+	smallLent(holder, value: -4)
+	smallLent(holder, value: 0)
+	smallLent(holder, value: -1)
+	smallLent(holder, value: 127)
+	smallLent(holder, value: -128)
+	octetLent(holder, value: 0)
+	octetLent(holder, value: 1)
+	octetLent(holder, value: 255)
+	othersLent(holder)
+	carriedOn(holder.small, value: -4, depth: 1)
+	holder.small = Maybe.none
+	carriedOn(holder.small, value: 1, depth: 1)
+	variableLent(smallNegated, seed: 127)
+	memoryLent(unionSet, seed: 3)
+	elementsLent(smallNegated, seed: 127)
+	nestedLent(9)
+	taggedVariable()
+	captureLent(9)
+	return 0
+end 'main'
+
+// What a debug session is asked at each stop, and what it shows (maxon-bin/driver/heldwidths.maxtest).
+//: frame 2;print holder;frame 3;print holder
+//= holder=optimized-out
+//= holder={…} before=-2 small=some some=-4 octet=given given=7 half=some some=7 flag=some some=true after=-3
+//: frame 2;print holder;frame 3;print holder
+//= holder=optimized-out
+//= holder={…} before=-2 small=some some=0 octet=given given=7 half=some some=7 flag=some some=true after=-3
+//: frame 2;print holder;frame 3;print holder
+//= holder=optimized-out
+//= holder={…} before=-2 small=some some=-1 octet=given given=7 half=some some=7 flag=some some=true after=-3
+//: frame 2;print holder;frame 3;print holder
+//= holder=optimized-out
+//= holder={…} before=-2 small=some some=127 octet=given given=7 half=some some=7 flag=some some=true after=-3
+//: frame 2;print holder;frame 3;print holder
+//= holder=optimized-out
+//= holder={…} before=-2 small=some some=-128 octet=given given=7 half=some some=7 flag=some some=true after=-3
+//: frame 2;print holder;frame 3;print holder
+//= holder=optimized-out
+//= holder={…} before=-2 small=some some=-128 octet=given given=0 half=some some=7 flag=some some=true after=-3
+//: frame 2;print holder;frame 3;print holder
+//= holder=optimized-out
+//= holder={…} before=-2 small=some some=-128 octet=given given=1 half=some some=7 flag=some some=true after=-3
+//: frame 2;print holder;frame 3;print holder
+//= holder=optimized-out
+//= holder={…} before=-2 small=some some=-128 octet=given given=255 half=some some=7 flag=some some=true after=-3
+//: frame 2;print holder;frame 3;print holder
+//= holder={…} before=-2 small=some some=-128 octet=given given=255 half=some some=-32768 flag=some some=true after=-3
+//= holder={…} before=-2 small=some some=-128 octet=given given=255 half=some some=-32768 flag=some some=true after=-3
+//: frame 2;print holder;frame 3;print holder
+//= holder=optimized-out
+//= holder={…} before=-2 small=some some=-128 octet=given given=255 half=some some=-32768 flag=some some=false after=-3
+//: frame 2;print union_;frame 4;print holder;frame 0;finish;finish;print union_
+//= union_=some some=-4
+//= holder={…} before=-2 small=some some=-4 octet=given given=255 half=some some=-32768 flag=some some=false after=-3
+//= union_=some some=-4
+//: print union_;frame 2;print holder
+//= union_=optimized-out
+//= holder={…} before=-2 small=some some=-4 octet=given given=255 half=some some=-32768 flag=some some=false after=-3
+//: print union_;frame 2;print holder
+//= union_=optimized-out
+//= holder={…} before=-2 small=some some=1 octet=given given=255 half=some some=-32768 flag=some some=false after=-3
+//: frame 1;print held;frame 0;finish;print held
+//= held=some some=-1
+//= held=not-live-here
+//: print held
+//= held=some some=-1
+//: frame 1;print held
+//= held=some some=6
+//: print place
+//= place=-7
+//: print held
+//= held=some some=-7
+//: frame 1;print held
+//= held=some some=6
+//: print held
+//= held=some some=6
+//: frame 1;print smalls;print each
+//= smalls=[3] [0]=some some=-1 [1]=none [2]=some some=127
+//= each=optimized-out
+//: print smalls;print each
+//= smalls=[3] [0]=some some=-1 [1]=none [2]=some some=127
+//= each=optimized-out
+//: frame 1;print smalls;frame 0;finish;print smalls
+//= smalls=[3] [0]=some some=-1 [1]=none [2]=some some=-1
+//= smalls=[3] [0]=some some=-1 [1]=none [2]=optimized-out
+//: print smalls
+//= smalls=[3] [0]=some some=-1 [1]=none [2]=some some=-1
+//: frame 2;print inner;frame 3;print nested
+//= inner=given given=-4
+//= nested=some some=given given=-4
+//: print nested
+//= nested=some some=given given=-4
+//: frame 2;print either
+//= either=optimized-out
+//: frame 2;print either;frame 3;print either
+//= either=optimized-out
+//= either=optimized-out
+//: print either
+//= either=given given=[4] [0]=1 [1]=2 [2]=4 [3]=4
+//: frame 3;print held;frame 6;print held
+//= held=some some=0
+//= held=some some=0
+//: print held
+//= held=some some=0

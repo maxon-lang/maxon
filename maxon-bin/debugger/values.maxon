@@ -651,9 +651,20 @@ function splitPlace(host M, reader mxdbg.MxdbgReader, reading Reading, typeId Co
 	return LocalPlace.placed(typeId, place: Place.box(Source.split(box, offset: 0)))
 end 'splitPlace'
 
-// recordWord is the word a local's record says where to find: a register of the stopped frame, a slot from its frame pointer,
-// the constant it is, or a word that the function called has.
+// recordWord is the word of a local by its record: what the record says where to find, or the word of the union that has that as its payload.
 function recordWord(host M, record Count, reader mxdbg.MxdbgReader, reading Reading) uses M returns ProgramWord where M implements ProgramMemory
+	let found = placedWord(host, record: record, reader: reader, reading: reading)
+	if (reader.word(reader.locals, i: record, field: mxdbg.MxdbgLocalFlags) and mxdbg.MxdbgLocalFlagPayload) == 0 then return found
+	let typeId = reader.word(reader.locals, i: record, field: mxdbg.MxdbgLocalTypeId) as Count
+	return match consumes found 'found'
+		known(payload) gives ProgramWord.known(try carryingWord(reader, typeId: typeId, payload: payload) otherwise return ProgramWord.unread(readFailedReason.clone()))
+		unread(reason) gives ProgramWord.unread(reason)
+	end 'found'
+end 'recordWord'
+
+// placedWord is the word a local's record says where to find: a register of the stopped frame, a slot from its frame pointer,
+// the constant it is, or a word that the function called has.
+function placedWord(host M, record Count, reader mxdbg.MxdbgReader, reading Reading) uses M returns ProgramWord where M implements ProgramMemory
 	let value = reader.figureAt(reader.locals, i: record, field: mxdbg.MxdbgLocalLocValue)
 	return match reader.localKind(record) 'kind'
 		register gives registerWord(reading, value: value)
@@ -666,7 +677,7 @@ function recordWord(host M, record Count, reader mxdbg.MxdbgReader, reading Read
 		lent gives reading.lentWord(value)
 		optimizedOut gives panic("debugger: an optimized-out record has no word, and renderLocal reads none")
 	end 'kind'
-end 'recordWord'
+end 'placedWord'
 
 // areaWord is the word at a displacement into the area of the function func, whose address its frame at fp keeps.
 function areaWord(host M, reader mxdbg.MxdbgReader, held HeldElements, fp Count, func Count, value mxdbg.MxdbgRecordFigure) uses M returns ProgramWord where M implements ProgramMemory
@@ -1133,6 +1144,15 @@ function carriedSource(reader mxdbg.MxdbgReader, typeId Count, field Count, raw 
 	let bytes = reader.word(reader.types, i: payload, field: mxdbg.MxdbgTypeSize) as Count
 	return Source.words(typedWord(reader, typeId: payload, raw: raw shr bitsOf(bytes)), second: 0)
 end 'carriedSource'
+
+// carryingWord is the word of the union typeId that holds the payload past the index of the case that carries one (MxdbgTypeFlagIndexed),
+// which carriedSource takes apart.
+function carryingWord(reader mxdbg.MxdbgReader, typeId Count, payload Count) returns Count throws Miss
+	let carrier = try wordCarrier(reader, typeId: typeId)
+	let bytes = reader.word(reader.types, i: fieldType(reader, field: carrier), field: mxdbg.MxdbgTypeSize) as Count
+	let placed = try narrowed(payload, bytes: bytes, signed: false) shl bitsOf(bytes) otherwise throw Miss.notFound
+	return placed or caseWord(reader, typeId: typeId, field: carrier)
+end 'carryingWord'
 
 // WordCase is the case a union held as a word holds: a case with no payload, the case whose payload the word is, or none the
 // debug info names, each by its field.

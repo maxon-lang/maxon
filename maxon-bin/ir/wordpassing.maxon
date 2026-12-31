@@ -312,30 +312,41 @@ function wordType(p ast.Project, ms ast.ModuleState, f ast.FuncID, word Count) r
 end 'wordType'
 
 // HeldWord says who holds a word of a call while the call has it: the word, by its place among those that come back, and the entry of the
-// debug info of a variable, of the held word of another place, or of a stub's own name for it.
+// debug info of a variable, of the held word of another place, or of a stub's own name for it. isPayload is whether that is the variable of a
+// union whose payload the call has (CopyWay.payload).
 type HeldWord
 	var word as Count
 	var binding as Count
+	var isPayload as bool
 
-	static function make(word Count, binding Count) returns HeldWord
-		return HeldWord{word: word, binding: binding}
+	static function make(word Count, binding Count, isPayload bool = false) returns HeldWord
+		return HeldWord{word: word, binding: binding, isPayload: isPayload}
 	end 'make'
 end 'HeldWord'
 
 typealias HeldWords = Array with HeldWord
 
 // HeldCopy is a slot that a call changes in place of a word elsewhere (WriteBack), and the entry of the word that it stands for
-// (holdPlace). isWord is whether the place takes the slot's word as it is; what shares a word with others has no value for as long as the
-// call runs.
+// (holdPlace). way is what the slot's word is of what that entry has.
 type HeldCopy
 	var slot as Count
 	var word as Count
-	var isWord as bool
+	var way as CopyWay
 
-	static function make(slot Count, word Count, isWord bool) returns HeldCopy
-		return HeldCopy{slot: slot, word: word, isWord: isWord}
+	static function make(slot Count, word Count, way CopyWay) returns HeldCopy
+		return HeldCopy{slot: slot, word: word, way: way}
 	end 'make'
 end 'HeldCopy'
+
+// CopyWay is what a slot that a call changes holds of the place that it stands for.
+enum CopyWay
+	// The place takes the slot's word as it is.
+	whole
+	// The slot has the payload of the union that the place, a variable, holds.
+	payload
+	// The slot's word shares its bits in the place with others: the place has no value for as long as the call runs.
+	shared
+end 'CopyWay'
 
 typealias HeldCopies = Array with HeldCopy
 
@@ -359,7 +370,7 @@ function holdLent(mutates l Lowerer, p ast.Project, ms ast.ModuleState, callee a
 		if slot != noSlotLent 'variable'
 			if slotBinding(l, slot: slot) != noBinding then held.push(HeldWord.make(i, binding: slotBinding(l, slot: slot)))
 			for copy in l.heldCopies 'copies'
-				if copy.slot == slot and copy.isWord then held.push(HeldWord.make(i, binding: copy.word))
+				if copy.slot == slot and copy.way != CopyWay.shared then held.push(HeldWord.make(i, binding: copy.word, isPayload: copy.way == CopyWay.payload))
 			end 'copies'
 		end 'variable' else 'place'
 			let t = wordType(p, ms: ms, f: callee, word: l.callWords.placeAt(i))
@@ -418,7 +429,7 @@ function markAddressed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		let made = l.b.f.instrAt(madeAt(l, r: argAt(l.args, index: first + i)))
 		let slot = slotAddrSlot(made) if made.op == Opcode.opSlotAddr else noSlotLent
 		let binding = slotBinding(l, slot: slot) if slot != noSlotLent else noBinding
-		if binding != noBinding then markLent(l, binding: binding, word: word)
+		if binding != noBinding then markLent(l, binding: binding, word: word, isPayload: false)
 		if slot != noSlotLent then markCopyLent(l, slot: slot, word: word)
 		word = word + 1
 	end 'arguments'
@@ -429,7 +440,7 @@ end 'markAddressed'
 function markCopyLent(mutates l Lowerer, slot Count, word Count)
 	for n in 0 upto l.heldCopies.count() 'copies'
 		let copy = table.itemAt(l.heldCopies, at: n).clone()
-		if copy.slot == slot and copy.isWord then markLent(l, binding: copy.word, word: mxdbg.mxdbgGivenCopy(word))
+		if copy.slot == slot and copy.way != CopyWay.shared then markLent(l, binding: copy.word, word: mxdbg.mxdbgGivenCopy(word), isPayload: copy.way == CopyWay.payload)
 	end 'copies'
 end 'markCopyLent'
 
@@ -437,13 +448,14 @@ end 'markCopyLent'
 // emitted runs.
 function markCopies(mutates l Lowerer)
 	for n in 0 upto l.heldCopies.count() 'copies'
-		markLent(l, binding: table.itemAt(l.heldCopies, at: n).word, word: mxdbg.mxdbgCopiedWord(n))
+		markLent(l, binding: table.itemAt(l.heldCopies, at: n).word, word: mxdbg.mxdbgCopiedWord(n), isPayload: false)
 	end 'copies'
 end 'markCopies'
 
-function markLent(mutates l Lowerer, binding Count, word Count)
+function markLent(mutates l Lowerer, binding Count, word Count, isPayload bool)
 	var lent = DebugEntry.lent(binding, word: word, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur))
 	lent.byRef = true
+	lent.isPayload = isPayload
 	l.b.f.debug.push(lent)
 end 'markLent'
 
@@ -464,7 +476,9 @@ function takeWordsBack(mutates l Lowerer, p ast.Project, ms ast.ModuleState, cal
 	// Of two entries of one place, the later holds: what the call gives back is known where its slot is one of the call's words.
 	markCopies(l)
 	for lent in held 'held'
-		l.b.f.debug.push(DebugEntry.lent(lent.binding, word: lent.word, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur)))
+		var entry = DebugEntry.lent(lent.binding, word: lent.word, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur))
+		entry.isPayload = lent.isPayload
+		l.b.f.debug.push(entry)
 		if isHeldWord(l, binding: lent.binding) then nowHolds(l, binding: lent.binding, r: argAt(taken, index: lent.word))
 	end 'held'
 	for i in 0 upto l.callWords.count() 'places'
@@ -486,9 +500,12 @@ end 'takeWordsBack'
 
 // markBack says for the debug info that the word of the call is in its place from here on, which its register has until then.
 function markBack(mutates l Lowerer, held HeldWords, word Count)
+	let register = try l.callWords.elementRegisters() + word otherwise panic("ir: more words than memory")
 	for lent in held 'held'
-		let register = try l.callWords.elementRegisters() + word otherwise panic("ir: more words than memory")
-		if lent.word == word then l.b.f.debug.push(DebugEntry.returned(lent.binding, register: register, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur)))
+		if lent.word != word then continue 'held'
+		var entry = DebugEntry.returned(lent.binding, register: register, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur))
+		entry.isPayload = lent.isPayload
+		l.b.f.debug.push(entry)
 	end 'held'
 end 'markBack'
 
@@ -499,17 +516,17 @@ function endHold(mutates l Lowerer, binding Count, taken Reg)
 	release(l, binding: binding)
 end 'endHold'
 
-// holdPlace gives the entry of the word at addr, whose store behind the call that is about to be made keeps the address in a register
-// until then: a variable where addr is that of its slot, and otherwise a word held out of memory from here on, which lies there as bits
-// says. It is noBinding for a slot that no variable is in.
-function holdPlace(mutates l Lowerer, addr Reg, bits AccessCode) returns Count
+// holdPlace gives the entry of the word at offset from addr, whose store behind the call that is about to be made keeps the address in a
+// register until then: a variable where addr is that of its slot, and otherwise a word held out of memory from here on, which lies there as
+// bits says. It is noBinding for a slot that no variable is in.
+function holdPlace(mutates l Lowerer, addr Reg, bits AccessCode, offset Count = 0) returns Count
 	var made = l.b.f.instrAt(madeAt(l, r: addr)).clone()
 	if made.op == Opcode.opLoadSlot 'loaded'
 		if let src = try storedOnce(l, slot: loadSlotSlot(made)) 'once'
 			made = l.b.f.instrAt(madeAt(l, r: src)).clone()
 		end 'once'
 	end 'loaded'
-	return slotBinding(l, slot: slotAddrSlot(made)) if made.op == Opcode.opSlotAddr else holdWord(l, base: addr, offset: 0, bits: bits)
+	return slotBinding(l, slot: slotAddrSlot(made)) if made.op == Opcode.opSlotAddr else holdWord(l, base: addr, offset: offset, bits: bits)
 end 'holdPlace'
 
 // storedOnce is what the slot holds where one store alone writes it.
@@ -548,13 +565,13 @@ function heldEntries(mutates l Lowerer, offset Count, bits AccessCode) returns (
 end 'heldEntries'
 
 // holdCopied holds, over the call that is about to be made, the place that owed names, whose word the call changes in a slot.
-function holdCopied(mutates l Lowerer, owed WriteBack)
+function holdCopied(mutates l Lowerer, p ast.Project, ms ast.ModuleState, owed WriteBack)
 	if not l.b.keepsSpans then return
 	match owed 'owed'
 		element(_, arr, index, slot, place) then holdElementCopy(l, arr: arr, index: index, slot: slot, place: place)
-		byteAt(at, slot, place) then holdPlaceCopy(l, addr: at, place: place, slot: slot, isWord: true)
-		word(address, slot, place, _) then holdPlaceCopy(l, addr: address, place: place, slot: slot, isWord: true)
-		retag(address, slot, _, _, place) then holdPlaceCopy(l, addr: address, place: place, slot: slot, isWord: false)
+		byteAt(at, slot, place) then holdPlaceCopy(l, addr: at, place: place, slot: slot, way: CopyWay.whole)
+		word(address, slot, place, t) then holdPayloadCopy(l, p: p, ms: ms, addr: address, place: place, slot: slot, t: t)
+		retag(address, slot, _, _, place) then holdPlaceCopy(l, addr: address, place: place, slot: slot, way: CopyWay.shared)
 		relend(place, _) then endLentVariable(l, place: place)
 	end 'owed'
 end 'holdCopied'
@@ -566,18 +583,30 @@ function holdElementCopy(mutates l Lowerer, arr Reg, index Reg, slot Count, plac
 	l.b.f.debug.push(DebugEntry.held(noBinding, piece: indexPiece, binding: word))
 	nowHolds(l, binding: base, r: arr)
 	nowHolds(l, binding: at, r: index)
-	holdCopy(l, word: word, slot: slot, isWord: true)
+	holdCopy(l, word: word, slot: slot, way: CopyWay.whole)
 end 'holdElementCopy'
 
-function holdPlaceCopy(mutates l Lowerer, addr Reg, place Placed, slot Count, isWord bool)
+function holdPlaceCopy(mutates l Lowerer, addr Reg, place Placed, slot Count, way CopyWay)
 	let word = holdPlace(l, addr: addr, bits: slotBitsOf(bitsMoved(place)))
-	holdCopy(l, word: word, slot: slot, isWord: isWord)
+	holdCopy(l, word: word, slot: slot, way: way)
 end 'holdPlaceCopy'
 
-function holdCopy(mutates l Lowerer, word Count, slot Count, isWord bool)
+// holdPayloadCopy holds the payload of the union t at addr, where it lies in the union: what lies beside it, the index of its case, stays as
+// it is while a call has the payload. A variable may be in no memory, so that it says of itself that the call has its payload alone.
+function holdPayloadCopy(mutates l Lowerer, p ast.Project, ms ast.ModuleState, addr Reg, place Placed, slot Count, t ast.TypeID)
+	let image = try ast.emittedCaseImage(p, tt: ms.types, t: t) otherwise 'whole'
+		holdPlaceCopy(l, addr: addr, place: place, slot: slot, way: CopyWay.whole)
+		return
+	end 'whole'
+	let word = holdPlace(l, addr: addr, bits: slotBitsOf(movedAs(image.payloadBytes(), signed: image.signed)), offset: image.payloadOffset())
+	let isVariable = word != noBinding and not isHeldWord(l, binding: word)
+	holdCopy(l, word: word, slot: slot, way: CopyWay.payload if isVariable else CopyWay.whole)
+end 'holdPayloadCopy'
+
+function holdCopy(mutates l Lowerer, word Count, slot Count, way CopyWay)
 	if word == noBinding then return
-	if isHeldWord(l, binding: word) then l.b.f.debug.push(DebugEntry.valueEnd(word, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur)))
-	l.heldCopies.push(HeldCopy.make(slot, word: word, isWord: isWord))
+	l.b.f.debug.push(DebugEntry.valueEnd(word, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur)))
+	l.heldCopies.push(HeldCopy.make(slot, word: word, way: way))
 end 'holdCopy'
 
 // releaseCopy says for the debug info that what a call left in the slot of owed is back in the place that it stands for.
@@ -593,8 +622,13 @@ function releaseCopy(mutates l Lowerer, owed WriteBack)
 	var i = l.heldCopies.count()
 	while i > 0 'copies'
 		i = i - 1
-		if table.itemAt(l.heldCopies, at: i).slot != slot then continue 'copies'
-		release(l, binding: table.itemAt(l.heldCopies, at: i).word)
+		let copy = table.itemAt(l.heldCopies, at: i).clone()
+		if copy.slot != slot then continue 'copies'
+		if isHeldWord(l, binding: copy.word) 'held'
+			release(l, binding: copy.word)
+		end 'held' else 'variable'
+			l.b.f.debug.push(DebugEntry.value(copy.word, reg: noReg, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur)))
+		end 'variable'
 		_ = try l.heldCopies.remove(i) otherwise panic("ir: a held copy past the list")
 	end 'copies'
 end 'releaseCopy'

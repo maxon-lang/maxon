@@ -71,7 +71,7 @@ type Splicer
 		if not keepsSpans then return
 		moves.begin(f)
 		for i in 0 upto f.debug.count() 'lent'
-			if f.debugAt(i).kind == ir.DebugKind.debugLent and not f.debugAt(i).byRef and f.debugAt(i).block != ir.noAnchor then lentAt.push(i)
+			if f.debugAt(i).kind == ir.DebugKind.debugLent and f.debugAt(i).block != ir.noAnchor then lentAt.push(i)
 		end 'lent'
 	end 'begin'
 
@@ -154,20 +154,22 @@ type Splicer
 	end 'nextBlock'
 
 	// takes has the block after the copy of the call at k of f, which is opened next, take the words that the call takes back as
-	// parameters. The driver passes over their instructions once the copy is made (skipTaken).
+	// parameters. The driver passes over their instructions once the copy is made (skipTaken). What the debug list says of the call goes with
+	// it: a variable whose payload the copy has holds what no register of the copy has.
 	function takes(mutates self, mutates f ir.IrFunction, k Count)
 		if taken.count() > 0 then taken.clear()
 		if lent.count() > 0 then lent.clear()
 		let count = ir.takenAfter(f, k: k)
 		let elements = ir.elementsTaken(f, k: k)
-		if count == 0 then return
 		for i in 0 upto count 'words'
 			taken.push(f.instrAt(try k + 1 + i otherwise panic("opt: a function with more instructions than memory")).dst)
 		end 'words'
 		let behind = try k + 1 + count - ownFirst otherwise panic("opt: a call before its block")
 		for i in lentAt 'lent'
-			if f.debugAt(i).block != ownBlock or f.debugAt(i).offset < behind or takesWord(f, first: ownFirst, from: behind, to: f.debugAt(i).offset) then continue 'lent'
-			if not f.debugAt(i).released then lent.push(ir.LentWord.make(ir.takeWordParam(f.instrAt(try k + 1 + elements + f.debugAt(i).param otherwise panic("opt: a word past memory"))), binding: f.debugAt(i).binding))
+			if f.debugAt(i).kind != ir.DebugKind.debugLent or f.debugAt(i).block != ownBlock or f.debugAt(i).offset < behind then continue 'lent'
+			let until = try ownFirst + f.debugAt(i).offset otherwise panic("opt: an anchor past memory")
+			if callsBetween(f, first: try ownFirst + behind otherwise panic("opt: an anchor past memory"), endAt: until) then continue 'lent'
+			if not f.debugAt(i).released and not f.debugAt(i).byRef and not f.debugAt(i).isPayload then lent.push(ir.LentWord.make(ir.takeWordParam(f.instrAt(try k + 1 + elements + f.debugAt(i).param otherwise panic("opt: a word past memory"))), binding: f.debugAt(i).binding))
 			ir.dropEntry(f, i: i)
 		end 'lent'
 	end 'takes'
@@ -342,14 +344,6 @@ type Splicer
 		end 'spans'
 	end 'finish'
 end 'Splicer'
-
-// takesWord is whether a call takes a word back between the offsets from and to of the block of f that starts at first.
-function takesWord(f ir.IrFunction, first Count, from Count, to Count) returns bool
-	for offset in from upto to 'instrs'
-		if ir.standsWithCall(f.instrAt(try first + offset otherwise panic("opt: an instruction past memory")).op) then return true
-	end 'instrs'
-	return false
-end 'takesWord'
 
 // paramNames are the names in f of the registers of callee that read its parameters, the arguments that call passes,
 // and noReg for every other register.

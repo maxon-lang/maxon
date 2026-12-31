@@ -5200,7 +5200,12 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   word of each place that it was passed the address of, whatever the place is. A place that a call changes through a copy in a slot
   (`ir.WriteBack`: a `bool` field, an element of a packed array, a union's numeric payload) is a held word from before the call
   until the copy is stored back (`ir.holdCopied`): what the function called has where the slot's word comes back in a register or a stub has
-  it, and otherwise optimized out, as the number of its `lent` record says (`mxdbgGivenCopy`, `mxdbgCopiedWord`). The address of an element
+  it, and otherwise optimized out, as the number of its `lent` record says (`mxdbgGivenCopy`, `mxdbgCopiedWord`). Where the slot has the payload
+  of a union whose word holds it beside its case (`ast.CaseImage`), the held word is the payload's own bytes inside the union, and the case is
+  read from memory; for a variable, which may be in no memory, the entries of the call say that the word is its payload
+  (`DebugEntry.isPayload`), and within a copy of the callee nothing does. A variable has no value of its own from before the call until the
+  copy is stored back, where a definition says that its slot has it. `--verify-ir` holds the bytes of a held word, and whether a variable's
+  word is its payload, to what the store writes (`ir.heldFaults`). The address of an element
   of a packed array is formed only as it is stored back, so the element is held by its index: an entry of the piece `ir.indexPiece` names
   the register of the index, and that of the address the array's box (`ir.holdElementCopy`). Selection makes the registers the virtual registers (a String's two, a parameter's the copy
   its prologue takes or its place on the stack), and the dead code removal follows the copies it propagates.
@@ -5346,7 +5351,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   that holds the value, or one that the place is a piece offset past: a parameter taken by `mutates`, whose address is
   the caller's place's or its box's (a parameter whose word comes back in a register is none), and what a closure captured, whose
   address is the closure's environment's. The word at the place of a capture by address, a variable that the closure may change,
-  is the variable's address, which `byAddress` (this compiler's) says. `parameter` (this compiler's) marks each record of a
+  is the variable's address, which `byAddress` (this compiler's) says. `payload` (this compiler's) says of a union that its location has
+  the payload of the case that carries one, as a call has it, from which the debugger makes the word (`carryingWord`). `parameter` (this compiler's) marks each record of a
   parameter of the function, and none of a body inlined into it: what a closure captured is no parameter of its body.
 - **The sidecar** has maxon's layout (`maxon-bin/mxdbg/format.maxon`, its figures the `sidecar` rows of `abi.tsv`), format version 21: a 184-byte header (the target, the
   build id, the root as an absolute path whatever its spelling on the command line, the image base, the compiler), the files (each named by `mxdbg.MxdbgSourcePlaces.recordedName` and read back by its
