@@ -2363,6 +2363,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 22:04:45 | f5fc8161 | Reserve the compiler's protocol output before serving requests | 605582 | 10770 | 11017 | 10895 | 29370880 | 2259.6 | 2374.9 | eric-pc x64-windows | busy machine | 6292 | 125554 | 5.5 | 9.7 | 2.0 | 34410 | — | 289407318545 (index 95.355108, per 1000 lines) |
 | 2026-12-30 22:17:14 | d081a17f | The fuzzer leaves maxon: fuzz is a command of maxon-dev, in maxon-bin/dev/ | 539994 | 9429 | 9765 | 9717 | 24164800 | 2024.7 | 2123.1 | eric-pc x64-windows | busy machine | 5432 | 125561 | 13.4 | 1.5 | 1.7 | 33347 | — | 251034421439 (index 90.861928, per 1000 lines) |
 | 2026-12-30 23:16:09 | a327bc24 | Check citations against tracked paths and repair stale references | 539960 | 9772 | 9848 | 10005 | 24164800 | 2036.8 | 2146.2 | eric-pc x64-windows | C2 +6.1%, Cached +6.5%, Lint +9.1% | 5479 | 125561 | 1.7 | 0.2 | 0.4 | 31839 | — | 251028573952 (index 90.864453, per 1000 lines) |
+| 2026-12-30 23:36:04 | 91e3eff8 | Keep acquire loads when the result has no readers | 539969 | 10115 | 10365 | 10986 | 24166080 | 2024.1 | 2124.9 | eric-pc x64-windows | busy machine | 5587 | 125561 | 5.9 | 2.3 | 1.7 | 33825 | — | 251133891766 (index 90.953253, a327bc24) |
 
 ## Accepted rises
 
@@ -3894,6 +3895,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 22:04:45 | f5fc8161 | eric-pc x64-windows | 6 | 49595403 | 11321.9 | 17375 | 1215.2 | 1.998 | 2.65 | 1.88 | — | 30158166 | 2.000 |
 | 2026-12-30 22:17:14 | d081a17f | eric-pc x64-windows | 6 | 49595229 | 11321.8 | 16703 | 1213.7 | 1.998 | 2.11 | 1.81 | — | 30157992 | 2.000 |
 | 2026-12-30 23:16:09 | a327bc24 | eric-pc x64-windows | 6 | 49595230 | 11321.8 | 16343 | 1214.2 | 1.998 | 2.92 | 1.85 | — | 30157992 | 2.000 |
+| 2026-12-30 23:36:04 | 91e3eff8 | eric-pc x64-windows | 6 | 49595194 | 11321.8 | 17718 | 1208.9 | 1.998 | 1.92 | 1.79 | — | 30157992 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
