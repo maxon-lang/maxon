@@ -72,15 +72,15 @@ test 'a view reads sharedSlot and a kept module in the base, the held module in 
 	models.push(freeze(publish(otherHome, segments: Phase.bodies.ordinal)))
 	let known = ProductTrie.of(freeze(ProductNode.leaf(models)), bits: productBits, slots: compiled.count())
 	let base = freeze(CompileBase.of(p, compiled: compiled, names: freeze(ProjectNames.unbuilt()), mixes: false, settles: false))
-	let view = viewFrom(share(base), models: known.clone(), held: moduleSlot(held), reader: "the check of held", rule: ReadRule.waited, names: freeze(ProjectNames.unbuilt()))
+	let view = viewFrom(share(base), models: known.clone(), held: HeldSlot.ofModule(held), reader: "the check of held", rule: ReadRule.waited, names: freeze(ProjectNames.unbuilt()))
 	let shared = p.types.slotAt(sharedSlot).listLength(nominalTypes)
 	if shared == 0 then panic("the project's sharedSlot holds no types")
 	expectCount(view.types.slotAt(sharedSlot).listLength(nominalTypes), expected: shared, label: "the types of sharedSlot the view reads")
 	table.assertEqStr(view.types.slotAt(sharedSlot).entryIn(nominalTypes, index: shared - 1).name, expected: p.types.slotAt(sharedSlot).entryIn(nominalTypes, index: shared - 1).name, label: "the last type of sharedSlot the view reads")
 	table.assertEqStr(viewedTypeName(view, t: keptType), expected: "Kept", label: "the kept module's type")
 	table.assertEqStr(view.moduleAt(modIndex(kept)).path, expected: keptPath, label: "the kept module's record")
-	expectCount(view.types.slotAt(moduleSlot(held)).slot, expected: noneSlot, label: "the held module's type slot")
-	expectCount(view.funcs.slotAt(moduleSlot(held)).slot, expected: noneSlot, label: "the held module's function slot")
+	expectCount(view.types.slotAt(moduleSlot(held)).listCount(), expected: 0, label: "the lists of the held module's type slot")
+	expectCount(view.funcs.slotAt(moduleSlot(held)).listCount(), expected: 0, label: "the lists of the held module's function slot")
 	table.assertEqStr(typeEntry(heldHome.types, reads: view.types, t: heldType).name, expected: "Held", label: "the held module's type, read in its task's slot")
 	expectCompiled(view, module: held, path: heldPath, lent: true)
 	table.assertEqStr(viewedTypeName(view, t: otherType), expected: "Other", label: "the other compiled module's type")
@@ -88,7 +88,7 @@ test 'a view reads sharedSlot and a kept module in the base, the held module in 
 	expectCount(viewInputs(view).of(moduleSlot(kept), present: 3), expected: 3, label: "the segments of a kept module, read whole")
 	// A task that waited on the declares of the modules it reads sees none of what a later stage of a kept one made, as of any other.
 	for segments in [Phase.declare.ordinal, Phase.project.ordinal + 1] 'cuts'
-		let cut = viewFrom(freeze(base.cutAt(p, segments: segments)), models: known.clone(), held: moduleSlot(held), reader: "the check of held", rule: ReadRule.waited, names: freeze(ProjectNames.unbuilt()))
+		let cut = viewFrom(freeze(base.cutAt(p, segments: segments)), models: known.clone(), held: HeldSlot.ofModule(held), reader: "the check of held", rule: ReadRule.waited, names: freeze(ProjectNames.unbuilt()))
 		let slot = moduleSlot(kept)
 		let made = cut.types.slotAt(slot).listLength(handleList(keptType as Count))
 		expectCount(made, expected: 0 if segments == Phase.declare.ordinal else 1, label: "the types of a kept module that a task sees which waited on {segments} segments")
@@ -141,13 +141,13 @@ end 'a kept module stands beside the one version of a module that it names'
 
 // projectView is the view of two modules with no source, both compiled, that a task holding the slot held reads under rule, where
 // mixes says whether the compile may hold two versions of one.
-function projectView(held Count, rule ReadRule, mixes bool) returns Project
+function projectView(consumes held HeldSlot, rule ReadRule, mixes bool) returns Project
 	return modulesView(pathModule(keptPath), second: pathModule(otherPath), held: held, rule: rule, mixes: mixes)
 end 'projectView'
 
 // modulesView is the view of the compiled modules first and second, as their records are, that a task holding the slot held reads
 // under rule.
-function modulesView(first Module, second Module, held Count, rule ReadRule, mixes bool) returns Project
+function modulesView(first Module, second Module, consumes held HeldSlot, rule ReadRule, mixes bool) returns Project
 	var p = Project.new("", home: Home.none(), target: Target.host())
 	let compiled = marksOf(true, other: true)
 	var models = ModelList.create(0)
@@ -164,17 +164,16 @@ function modulesView(first Module, second Module, held Count, rule ReadRule, mix
 end 'modulesView'
 
 test 'a task of the project alone may meet two versions of a module'
-	let own = moduleSlot(0 as diag.ModuleID)
-	if not mixesVersions(projectView(noneSlot, rule: ReadRule.waited, mixes: true).views) then panic("a task of the project reads across two versions of a module")
-	if mixesVersions(projectView(own, rule: ReadRule.waited, mixes: true).views) then panic("the view of a module is taken for one that holds two versions of another")
-	if mixesVersions(projectView(noneSlot, rule: ReadRule.waited, mixes: false).views) then panic("a compile that holds one version of each module is taken for one that holds two")
+	if not mixesVersions(projectView(HeldSlot.noModule, rule: ReadRule.waited, mixes: true).views) then panic("a task of the project reads across two versions of a module")
+	if mixesVersions(projectView(HeldSlot.ofModule(0 as diag.ModuleID), rule: ReadRule.waited, mixes: true).views) then panic("the view of a module is taken for one that holds two versions of another")
+	if mixesVersions(projectView(HeldSlot.noModule, rule: ReadRule.waited, mixes: false).views) then panic("a compile that holds one version of each module is taken for one that holds two")
 end 'a task of the project alone may meet two versions of a module'
 
 test 'a name is looked up among the modules up to the order alone'
 	for rule in [ReadRule.free, ReadRule.naming] 'may'
-		if not mayName(projectView(noneSlot, rule: rule, mixes: false).views) then panic("the rule {rule.name} keeps a name from being looked up")
+		if not mayName(projectView(HeldSlot.noModule, rule: rule, mixes: false).views) then panic("the rule {rule.name} keeps a name from being looked up")
 	end 'may'
 	for rule in [ReadRule.waited, ReadRule.shown] 'mayNot'
-		if mayName(projectView(noneSlot, rule: rule, mixes: false).views) then panic("the rule {rule.name} lets a stage past the order look a name up")
+		if mayName(projectView(HeldSlot.noModule, rule: rule, mixes: false).views) then panic("the rule {rule.name} lets a stage past the order look a name up")
 	end 'mayNot'
 end 'a name is looked up among the modules up to the order alone'

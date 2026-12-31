@@ -35,14 +35,31 @@ export enum PlaceFaultKind
 	end 'says'
 end 'PlaceFaultKind'
 
+// FaultSlot is the slot of the module whose place a fault names, or none: that of a structural type that no slot holds.
+export union FaultSlot
+	noHolder
+	holder(slot SlotNumber)
+
+	static function holding(slot Count) returns FaultSlot
+		return FaultSlot.holder(slotNumber(slot))
+	end 'holding'
+
+	export function says() returns String
+		return match self 'slot'
+			noHolder gives "of no slot"
+			holder(slot) gives "of slot {slot}"
+		end 'slot'
+	end 'says'
+end 'FaultSlot'
+
 // PlaceFault is a place that a stored field may not hold, of the module of slot, and how many times the state holds one alike.
 export type PlaceFault
 	export var field as String
 	export var kind as PlaceFaultKind
-	export var slot as Count
+	export var slot as FaultSlot
 	export var times as Count
 
-	static function make(consumes field String, kind PlaceFaultKind, slot Count) returns PlaceFault
+	static function make(consumes field String, kind PlaceFaultKind, consumes slot FaultSlot) returns PlaceFault
 		return PlaceFault{field: field, kind: kind, slot: slot, times: 1}
 	end 'make'
 
@@ -174,9 +191,9 @@ export type HeldPlaces
 		return PlacesOf.derived if ((t.id as Count) and structuralBit) != 0 else PlacesOf.own
 	end 'ofType'
 
-	function fault(mutates self, field String, kind PlaceFaultKind, of Count)
+	function fault(mutates self, field String, kind PlaceFaultKind, consumes of FaultSlot)
 		for i in 0 upto faults.count() 'faults'
-			if faults.get(i).kind == kind and faults.get(i).slot == of and faults.get(i).field == field 'alike'
+			if faults.get(i).kind == kind and faults.get(i).field == field and faults.get(i).slot.says() == of.says() 'alike'
 				faults.get(i).times = table.successor(faults.get(i).times)
 				return
 			end 'alike'
@@ -186,18 +203,18 @@ export type HeldPlaces
 
 	function judgeFunc(mutates self, h Count, field String)
 		let of = handleSlot(h)
-		if of != slot and handleList(h) >= firstLaterSegment(of) then self.fault(field, kind: PlaceFaultKind.laterFunction, of: of)
+		if of != slot and handleList(h) >= firstLaterSegment(of) then self.fault(field, kind: PlaceFaultKind.laterFunction, of: FaultSlot.holding(of))
 	end 'judgeFunc'
 
 	function judgeType(mutates self, t TypeID, field String)
 		let h = t as Count
 		if (h and structuralBit) == 0 'nominal'
-			if handleSlot(h) != slot and handleList(h) >= firstLaterList(handleSlot(h)) then self.fault(field, kind: PlaceFaultKind.laterType, of: handleSlot(h))
+			if handleSlot(h) != slot and handleList(h) >= firstLaterList(handleSlot(h)) then self.fault(field, kind: PlaceFaultKind.laterType, of: FaultSlot.holding(handleSlot(h)))
 			return
 		end 'nominal'
 		let at = shapes.probe(h)
 		if not shapes.holds(at, word: h) 'unread'
-			self.fault(field, kind: PlaceFaultKind.unheldShape, of: noneSlot)
+			self.fault(field, kind: PlaceFaultKind.unheldShape, of: FaultSlot.noHolder)
 			return
 		end 'unread'
 		let place = shapes.placeAt(at)
@@ -214,7 +231,7 @@ export type HeldPlaces
 			self.adopt(h, place: place)
 			return
 		end 'taken'
-		self.fault(field, kind: PlaceFaultKind.unheldShape, of: of)
+		self.fault(field, kind: PlaceFaultKind.unheldShape, of: FaultSlot.holding(of))
 	end 'judgeType'
 
 	// adopt takes the entry of the structural type h at place, in a later list of a slot that the module reads.
@@ -236,9 +253,9 @@ export type HeldPlaces
 		let of = moduleSlot(partsBrandModule(viewed))
 		if of == slot then return
 		if let number = try composedIndex(partsBrandNode(viewed)) 'composed'
-			if composedStage(number) >= firstLaterSegment(of) then self.fault(field, kind: PlaceFaultKind.laterBrand, of: of)
+			if composedStage(number) >= firstLaterSegment(of) then self.fault(field, kind: PlaceFaultKind.laterBrand, of: FaultSlot.holding(of))
 		end 'composed' else 'node'
-			if of != sharedSlot then self.fault(field, kind: PlaceFaultKind.brandNode, of: of)
+			if of != sharedSlot then self.fault(field, kind: PlaceFaultKind.brandNode, of: FaultSlot.holding(of))
 		end 'node'
 	end 'judgeBrand'
 end 'HeldPlaces'
@@ -295,6 +312,6 @@ end 'storeBrandPlace'
 
 // storePlace stores v, a node, a local, an offset of a text or a word that may be one, where 0 is none.
 export function storePlace(mutates w table.CacheWriter, mutates held HeldPlaces, v Count, field String)
-	if held.whose != PlacesOf.own and v != 0 then held.fault(field, kind: PlaceFaultKind.derivedPlace if held.whose == PlacesOf.derived else PlaceFaultKind.foreignPlace, of: held.origin)
+	if held.whose != PlacesOf.own and v != 0 then held.fault(field, kind: PlaceFaultKind.derivedPlace if held.whose == PlacesOf.derived else PlaceFaultKind.foreignPlace, of: FaultSlot.holding(held.origin))
 	w.word32(v as Word64)
 end 'storePlace'

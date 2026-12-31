@@ -941,7 +941,7 @@ end 'startedKnown'
 // work before the compile (base), and of each module the products of its stages that the task
 // waited on (ast.viewFrom).
 // Its reads are held to the rule of stage, whose task it is (readRule).
-function taskView(c Compile, known Known, reader String, held Count, stage Stage) returns ast.Project
+function taskView(c Compile, known Known, reader String, consumes held ast.HeldSlot, stage Stage) returns ast.Project
 	var view = ast.viewFrom(c.baseFor(stage), models: known.trie(), held: held, reader: reader.clone(), rule: readRule(c.options, stage: stage), names: share(known.names))
 	if let planted = try stageWork(c.options, stage: stage) 'planted'
 		view.work = planted.clone()
@@ -1079,7 +1079,7 @@ end 'takeRuntimeFacts'
 // adoptShapes has the module's home hold every type that it and its facts name (ast.ModuleHome.adoptShapes), once the last stage of a
 // check of the store ended: the store keeps both past the bodies of the modules that the module reaches.
 function adoptShapes(c Compile, mutates work ModuleWork, known Known, reader String)
-	let view = taskView(c, known: known, reader: reader, held: ast.moduleSlot(work.home.module), stage: Stage.lower)
+	let view = taskView(c, known: known, reader: reader, held: ast.HeldSlot.ofModule(work.home.module), stage: Stage.lower)
 	var w = table.CacheWriter.judging()
 	var held = ast.HeldPlaces.adopting(work.home, reads: view.types)
 	opt.storeModuleEffects(w, held: held, v: work.effects)
@@ -1333,7 +1333,7 @@ end 'takeReachedWork'
 // resolvedLibraryOrder computes once the library modules that resolve after program resolves end, including kept library
 // modules whose resolve errors replay.
 function resolvedLibraryOrder(c Compile, known Known, stationed Placed) returns check.ModuleOrder
-	let view = taskView(c, known: known, reader: "the resolveSet", held: ast.noneSlot, stage: Stage.resolveSet)
+	let view = taskView(c, known: known, reader: "the resolveSet", held: ast.HeldSlot.noModule, stage: Stage.resolveSet)
 	var resolves = resolvedLibrarySet(c, p: view, known: known)
 	for (m, has) in stationed.enumerated() 'stationless'
 		if not has then try resolves.set(m as Count, value: false) otherwise panic("resolves: index out of range")
@@ -1735,7 +1735,7 @@ end 'reachLater'
 // lendTask lends a task of stage what its stage writes of the module's home, with what lent says of the module, and gives its
 // view of the project (taskView) with what is lent. giveTask ends it.
 function lendTask(c Compile, mutates work ModuleWork, stage Stage, lent ast.Lent, known Known, reader String) returns (ast.Project, ast.ModuleState)
-	let view = taskView(c, known: known, reader: reader, held: ast.moduleSlot(work.home.module), stage: stage)
+	let view = taskView(c, known: known, reader: reader, held: ast.HeldSlot.ofModule(work.home.module), stage: stage)
 	let ms = ast.lendHome(work.home, reads: view, lent: lent, phase: phaseOfStage(stage), inputs: ast.viewInputs(view))
 	return (view, ms)
 end 'lendTask'
@@ -2132,7 +2132,7 @@ end 'preemptibleFunctions'
 function emitModule(c Compile, mutates work ModuleWork, known Known, reader String, mutates timing TaskTiming, mutates errs diag.ErrorList) returns frozen with Product throws Miss
 	let m = ast.modIndex(work.home.module)
 	if c.cache.enabled() and work.found.isHit() and not c.cache.verifies 'kept'
-		takeFoundUnit(c, work: work, p: taskView(c, known: known, reader: reader, held: ast.moduleSlot(work.home.module), stage: Stage.emit))
+		takeFoundUnit(c, work: work, p: taskView(c, known: known, reader: reader, held: ast.HeldSlot.ofModule(work.home.module), stage: Stage.emit))
 		if not work.entryFailed then throw Miss.notFound
 		return work.product(known.at(c.compiled.slotOf(m)).segments())
 	end 'kept'
@@ -2342,7 +2342,7 @@ typealias OrderParts = Array with table.Digest
 //
 // found are the errors of the tasks before it, by task of tasks, and earlier those found before the compile began.
 function orderTask(c Compile, known Known, tasks TaskGraph, found ErrorLists, earlier diag.ErrorList, mutates errs diag.ErrorList) returns Ordered throws Miss
-	let view = taskView(c, known: known, reader: "the order", held: ast.noneSlot, stage: Stage.order)
+	let view = taskView(c, known: known, reader: "the order", held: ast.HeldSlot.noModule, stage: Stage.order)
 	let moved = movedOutlines(c, p: view, known: known)
 	if not moved.isEmpty() then return Ordered.ended(moved, modules: view.moduleCount())
 	if c.onLibrary() then holdToReach(c, p: view, known: known, found: found)
@@ -2454,7 +2454,7 @@ end 'refusesHidden'
 // orderView is the project as the order reads it for module: as the module's own tasks read it, or, for a kept one, as the tasks
 // of the others do.
 function orderView(c Compile, known Known, module diag.ModuleID) returns ast.Project
-	return taskView(c, known: known, reader: "the order", held: ast.moduleSlot(module), stage: Stage.order)
+	return taskView(c, known: known, reader: "the order", held: ast.HeldSlot.ofModule(module), stage: Stage.order)
 end 'orderView'
 
 // tablesReached is, by module of p, whether the module may hold a table: whether it or a module it names, directly or through

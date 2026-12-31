@@ -312,7 +312,7 @@ export type ModuleHome
 		let original = try types.parts.sealed.get(list) otherwise panic("ast: module {module} takes types of other modules before its bodies ended")
 		var grown = thaw(share(original))
 		for entry in entries 'entries'
-			types.shapeIndex.repoint(entry.id as Count, place: handleWord(types.slot, list: list, index: grown.count()))
+			types.shapeIndex.repoint(entry.id as Count, place: handleWord(types.slot as Count, list: list, index: grown.count()))
 			grown.push(entry.clone())
 		end 'entries'
 		table.setItemAt(types.parts.sealed, at: list, value: freeze(grown))
@@ -766,7 +766,7 @@ export type CompileBase
 	// that does not stand (driver.movedFacts): only then may a kept module name one that is made again.
 	export static function of(p Project, compiled CompiledSet, consumes names frozen with ProjectNames, mixes bool, settles bool) returns CompileBase
 		if not mixes then requireOneVersion(p, compiled: compiled, settles: settles)
-		return CompileBase{project: baseOf(p, compiled: compiled, waited: everySegment), compiled: compiled.clone(), waited: everySegment, places: viewPlaces(compiled), heldPlace: ViewPlace.make(ViewSource.held, at: noneSlot), mixes: mixes, noTypes: TypeSlot.none(), noFuncs: FuncSlot.none(), names: names}
+		return CompileBase{project: baseOf(p, compiled: compiled, waited: everySegment), compiled: compiled.clone(), waited: everySegment, places: viewPlaces(compiled), heldPlace: ViewPlace.make(ViewSource.held, at: sharedSlot), mixes: mixes, noTypes: TypeSlot.none(), noFuncs: FuncSlot.none(), names: names}
 	end 'of'
 
 	// cutAt is the base for the tasks that wait on the first segments segments of the modules they read: they see of a module of p that
@@ -949,7 +949,40 @@ export type ProductTrie
 	end 'leafOf'
 end 'ProductTrie'
 
-// TaskView is the project as a task reads it that holds the slot held, or none (noneSlot): base, which every task of the
+// HeldSlot is the slot of the compiled module whose task reads a view, or none: that of a task of the project, and of a task
+// of a module that the compile keeps, which reads itself as any other reads it.
+export union HeldSlot
+	noModule
+	module(slot SlotNumber)
+
+	export static function ofModule(module diag.ModuleID) returns HeldSlot
+		return HeldSlot.module(slotNumber(moduleSlot(module)))
+	end 'ofModule'
+
+	function isNone() returns bool
+		return match self 'held'
+			noModule gives true
+			module(_) gives false
+		end 'held'
+	end 'isNone'
+
+	function holds(slot Count) returns bool
+		return match self 'held'
+			noModule gives false
+			module(own) gives own as Count == slot
+		end 'held'
+	end 'holds'
+
+	// compiledIn is this slot where it is that of a module that compiled compiles.
+	function compiledIn(compiled CompiledSet) returns HeldSlot
+		return match self 'held'
+			noModule gives HeldSlot.noModule
+			module(own) gives HeldSlot.module(own) if compiled.compiles(table.predecessor(own as Count)) else HeldSlot.noModule
+		end 'held'
+	end 'compiledIn'
+end 'HeldSlot'
+
+// TaskView is the project as a task reads it that holds the slot held, if it holds one: base, which every task of the
 // compile reads, and of each module the compile compiles, the products of its stages that the task waited on (models, by
 // slot of the compile), shared, as an executor of behaviours gives a task what it captured. A read answers from where
 // placeOf finds the slot, so making a view copies nothing of a module. The tables of the held module are read in the task's
@@ -958,28 +991,28 @@ end 'ProductTrie'
 type TaskView
 	var base as frozen with CompileBase
 	var models as ProductTrie
-	// held is the slot of the compiled module whose task reads the view, or noneSlot, and heldProducts its products, found
-	// once: empty exactly where held is noneSlot. It is a list of at most one because a read lends a place in
-	// them, and a match binding is not a place a function may lend.
-	var held as Count
+	// held is the slot of the compiled module whose task reads the view, and heldProducts its products, found once: empty
+	// exactly where held is noModule. It is a list of at most one because a read lends a place in them, and a match binding is
+	// not a place a function may lend.
+	var held as HeldSlot
 	var heldProducts as ModelList
 	var rule as ReadRule
 	var reader as String
 	var names as frozen with ProjectNames
 
-	static function of(consumes base frozen with CompileBase, consumes models ProductTrie, held Count, rule ReadRule, consumes reader String, consumes names frozen with ProjectNames) returns TaskView
+	static function of(consumes base frozen with CompileBase, consumes models ProductTrie, consumes held HeldSlot, rule ReadRule, consumes reader String, consumes names frozen with ProjectNames) returns TaskView
 		var heldProducts = ModelList.create(0)
-		var direct = noneSlot
-		if held != noneSlot and base.compiled.compiles(table.predecessor(held)) 'compiled'
-			heldProducts.push(share(models.modelAt(base.compiled.slotOf(table.predecessor(held)))))
-			direct = held
-		end 'compiled'
+		let direct = held.compiledIn(base.compiled)
+		match direct 'held'
+			module(own) then heldProducts.push(share(models.modelAt(base.compiled.slotOf(table.predecessor(own as Count)))))
+			noModule then break
+		end 'held'
 		return TaskView{base: base, models: models, held: direct, heldProducts: heldProducts, rule: rule, reader: reader, names: names}
 	end 'of'
 
 	// mixesVersions is whether the view is one of the project that may hold two versions of a module.
 	function mixesVersions() returns bool
-		return base.mixes and held == noneSlot
+		return base.mixes and held.isNone()
 	end 'mixesVersions'
 
 	function moduleAt(at Count) returns borrowed Module
@@ -1071,7 +1104,8 @@ enum ViewSource
 end 'ViewSource'
 
 // ViewPlace is a slot's source and its place there: the kept slot's place in the base tables (baseSlot), or the compiled
-// module's place in the compile. placeOf lends one that the compile made, so that a read through a view makes none.
+// module's place in the compile; the held slot's products are found once (TaskView), so no read takes its place. placeOf lends
+// one that the compile made, so that a read through a view makes none.
 type ViewPlace
 	var from as ViewSource
 	var at as Count
@@ -1086,7 +1120,7 @@ typealias ViewPlaces = Array with ViewPlace
 // placeOf is the one decision of where a view reads a slot from: the held slot in the products it found once, and any other
 // where the compile holds it.
 function placeOf(view TaskView, slot Count) returns borrowed ViewPlace
-	if slot == view.held then return view.base.heldPlace
+	if view.held.holds(slot) then return view.base.heldPlace
 	return view.base.placeAt(slot)
 end 'placeOf'
 
@@ -1130,7 +1164,7 @@ function viewOfTask(views TaskViews) returns borrowed frozen with TaskView
 end 'viewOfTask'
 
 // viewFrom is the project as a task reads it (TaskView): made in constant time, whatever the count of modules.
-export function viewFrom(consumes base frozen with CompileBase, consumes models ProductTrie, held Count, consumes reader String, rule ReadRule, consumes names frozen with ProjectNames) returns Project
+export function viewFrom(consumes base frozen with CompileBase, consumes models ProductTrie, consumes held HeldSlot, consumes reader String, rule ReadRule, consumes names frozen with ProjectNames) returns Project
 	let view = freeze(TaskView.of(base, models: models, held: held, rule: rule, reader: reader, names: names))
 	var views = TaskViews.create(0)
 	views.push(share(view))
