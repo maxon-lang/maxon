@@ -695,46 +695,135 @@ end 'parentTaking'
 
 // takesOperand is whether node is the kind of parent that search names and takes e.
 function takesOperand(t Tree, node NodeID, e NodeID, search ParentSearch) returns bool
-	return match search 'search'
-		spawnCall gives takesSpawnCall(t, node: node, e: e)
-		arithmeticOperand gives takesSpawnCall(t, node: node, e: e) or takesArithmeticOperand(t, node: node, e: e)
-		anyOperand gives takesAnyOperand(t, node: node, e: e)
-		droppingStatement gives takesDropped(t, node: node, e: e)
-	end 'search'
+	return takenAt(t, node: node, search: search).has(e)
 end 'takesOperand'
 
-// takesDropped is whether node is the statement that e is, or the discard '_ = e'.
-function takesDropped(t Tree, node NodeID, e NodeID) returns bool
-	let k = t.kindOf(node)
-	if k == NodeKind.exprStmt then return exprStmtE(t, id: node) == e
-	return k == NodeKind.discardStmt and discardStmtValue(t, id: node) == e
-end 'takesDropped'
+// TakenNodes are the nodes that one node takes, 0 past the last.
+type TakenNodes
+	export var first as NodeID
+	export var second as NodeID
+	export var third as NodeID
 
-function takesSpawnCall(t Tree, node NodeID, e NodeID) returns bool
-	return t.kindOf(node) == NodeKind.spawnExpr and spawnExprCall(t, id: node) == e
-end 'takesSpawnCall'
+	static function none() returns Self
+		return Self{first: 0 as NodeID, second: 0 as NodeID, third: 0 as NodeID}
+	end 'none'
 
-// takesArithmeticOperand is whether node is an arithmetic operation, a negation or a cast that takes e as an operand.
-function takesArithmeticOperand(t Tree, node NodeID, e NodeID) returns bool
-	let k = t.kindOf(node)
-	if k == NodeKind.binaryExpr 'binary'
-		return (binaryExprL(t, id: node) == e or binaryExprR(t, id: node) == e) and isArithmetic(binaryExprOp(t, id: node))
-	end 'binary'
-	if k == NodeKind.unaryExpr then return unaryExprE(t, id: node) == e and unaryExprOp(t, id: node) == "-"
-	return k == NodeKind.castExpr and castExprE(t, id: node) == e
-end 'takesArithmeticOperand'
+	static function one(first NodeID) returns Self
+		return Self{first: first, second: 0 as NodeID, third: 0 as NodeID}
+	end 'one'
 
-// takesAnyOperand is whether node is an expression that e is an operand of. A member whose text writes its value after it (a
-// method named by its type) takes that value as an argument, not as an operand.
-function takesAnyOperand(t Tree, node NodeID, e NodeID) returns bool
+	static function three(first NodeID, second NodeID, third NodeID) returns Self
+		return Self{first: first, second: second, third: third}
+	end 'three'
+
+	static function two(first NodeID, second NodeID) returns Self
+		return Self{first: first, second: second, third: 0 as NodeID}
+	end 'two'
+
+	function has(e NodeID) returns bool
+		return e != 0 and (first == e or second == e or third == e)
+	end 'has'
+end 'TakenNodes'
+
+// takenAt are the nodes that node takes as the kind of parent that search names.
+function takenAt(t Tree, node NodeID, search ParentSearch) returns TakenNodes
+	return match search 'search'
+		spawnCall gives spawnedCall(t, node: node)
+		arithmeticOperand gives spawnedCall(t, node: node) if t.kindOf(node) == NodeKind.spawnExpr else arithmeticOperands(t, node: node)
+		anyOperand gives anyOperands(t, node: node)
+		droppingStatement gives droppedValue(t, node: node)
+	end 'search'
+end 'takenAt'
+
+// OperandParents holds by node what parentTaking finds for it, found once for a whole tree: for who asks of many nodes, since a node
+// that nothing takes has parentTaking walk all of it.
+export type OperandParents
+	var spawning as NodeList
+	var computing as NodeList
+	var any as NodeList
+
+	export static function of(t Tree) returns Self
+		return Self{spawning: parentsIn(t, search: ParentSearch.spawnCall), computing: parentsIn(t, search: ParentSearch.arithmeticOperand), any: parentsIn(t, search: ParentSearch.anyOperand)}
+	end 'of'
+
+	// isOperand is ast.isOperand.
+	export function isOperand(e NodeID) returns bool
+		return parentIn(any, e: e) != 0
+	end 'isOperand'
+
+	// coveredByTry is what a try that covers a failure of e goes around: with arithmetic, the whole arithmetic expression that e is part
+	// of, and the spawn around that if it is a spawn's call.
+	export function coveredByTry(e NodeID, arithmetic bool) returns NodeID
+		var at = e
+		var parent = e
+		while parent != 0 'climb'
+			at = parent
+			parent = parentIn(computing, e: at) if arithmetic else parentIn(spawning, e: at)
+		end 'climb'
+		return at
+	end 'coveredByTry'
+end 'OperandParents'
+
+function parentIn(parents NodeList, e NodeID) returns NodeID
+	return try parents.get(e as Count) otherwise panic("an AST node past the tree's records")
+end 'parentIn'
+
+// parentsIn is by node what parentTaking gives for it. Where two nodes take one, that is the nearer, and of two as near the one before.
+function parentsIn(t Tree, search ParentSearch) returns NodeList
+	var parents = NodeList.filled(t.records.count(), value: 0)
+	for i in 1 upto t.records.count() 'nodes'
+		let node = nodeOf(i)
+		if not t.holds(node) then continue 'nodes'
+		let taken = takenAt(t, node: node, search: search)
+		for e in [taken.first, taken.second, taken.third] 'taken'
+			if e == 0 then continue 'taken'
+			let known = parentIn(parents, e: e)
+			if known == 0 or stepsTo(node, from: e) < stepsTo(known, from: e) then table.setItemAt(parents, at: e as Count, value: node)
+		end 'taken'
+	end 'nodes'
+	return parents
+end 'parentsIn'
+
+// stepsTo is how many nodes parentTaking looks at from e until it comes to node, which it does before the one as far after it.
+function stepsTo(node NodeID, from NodeID) returns Count
+	let after = try (node as Count) - (from as Count) otherwise return try ((from as Count) - (node as Count)) * 2 otherwise panic("ast: more nodes than a tree holds")
+	return after * 2 + 1
+end 'stepsTo'
+
+// droppedValue is the value that node drops: that of an expression statement, or of the discard '_ = e'.
+function droppedValue(t Tree, node NodeID) returns TakenNodes
 	let k = t.kindOf(node)
-	if k == NodeKind.binaryExpr then return binaryExprL(t, id: node) == e or binaryExprR(t, id: node) == e
-	if k == NodeKind.unaryExpr then return unaryExprE(t, id: node) == e
-	if k == NodeKind.castExpr then return castExprE(t, id: node) == e
-	if k == NodeKind.condExpr then return condExprThen(t, id: node) == e or condExprCond(t, id: node) == e or condExprElse(t, id: node) == e
-	if k == NodeKind.callExpr then return callExprCallee(t, id: node) == e
-	return k == NodeKind.memberExpr and memberExprObj(t, id: node) == e and t.startOf(node) > t.startOf(e)
-end 'takesAnyOperand'
+	if k == NodeKind.exprStmt then return TakenNodes.one(exprStmtE(t, id: node))
+	if k == NodeKind.discardStmt then return TakenNodes.one(discardStmtValue(t, id: node))
+	return TakenNodes.none()
+end 'droppedValue'
+
+function spawnedCall(t Tree, node NodeID) returns TakenNodes
+	if t.kindOf(node) != NodeKind.spawnExpr then return TakenNodes.none()
+	return TakenNodes.one(spawnExprCall(t, id: node))
+end 'spawnedCall'
+
+// arithmeticOperands are the operands of an arithmetic operation, a negation or a cast.
+function arithmeticOperands(t Tree, node NodeID) returns TakenNodes
+	let k = t.kindOf(node)
+	if k == NodeKind.binaryExpr and isArithmetic(binaryExprOp(t, id: node)) then return TakenNodes.two(binaryExprL(t, id: node), second: binaryExprR(t, id: node))
+	if k == NodeKind.unaryExpr and unaryExprOp(t, id: node) == "-" then return TakenNodes.one(unaryExprE(t, id: node))
+	if k == NodeKind.castExpr then return TakenNodes.one(castExprE(t, id: node))
+	return TakenNodes.none()
+end 'arithmeticOperands'
+
+// anyOperands are the operands of any expression. A member whose text writes its value after it (a method named by its type) takes
+// that value as an argument, not as an operand.
+function anyOperands(t Tree, node NodeID) returns TakenNodes
+	let k = t.kindOf(node)
+	if k == NodeKind.binaryExpr then return TakenNodes.two(binaryExprL(t, id: node), second: binaryExprR(t, id: node))
+	if k == NodeKind.unaryExpr then return TakenNodes.one(unaryExprE(t, id: node))
+	if k == NodeKind.castExpr then return TakenNodes.one(castExprE(t, id: node))
+	if k == NodeKind.condExpr then return TakenNodes.three(condExprThen(t, id: node), second: condExprCond(t, id: node), third: condExprElse(t, id: node))
+	if k == NodeKind.callExpr then return TakenNodes.one(callExprCallee(t, id: node))
+	if k == NodeKind.memberExpr and memberExprObj(t, id: node) != 0 and t.startOf(node) > t.startOf(memberExprObj(t, id: node)) then return TakenNodes.one(memberExprObj(t, id: node))
+	return TakenNodes.none()
+end 'anyOperands'
 
 export function isArithmetic(op String) returns bool
 	return op == "+" or op == "-" or op == "*" or op == "/" or op == "mod" or op == "shl" or op == "shr"
@@ -759,19 +848,6 @@ export function selfUseOfOperator(op String) returns SelfUse
 	if isArithmetic(op) then return SelfUse.arithmetic
 	panic("ast: '{op}' is no binary operator that a value of an integer Self meets")
 end 'selfUseOfOperator'
-
-// coveredByTry is what a try that covers a failure of e goes around: with arithmetic, the whole arithmetic expression that e
-// is part of, and the spawn around that if it is a spawn's call.
-export function coveredByTry(t Tree, e NodeID, arithmetic bool) returns NodeID
-	let search = ParentSearch.arithmeticOperand if arithmetic else ParentSearch.spawnCall
-	var at = e
-	var parent = parentTaking(t, e: at, search: search)
-	while parent != 0 'climb'
-		at = parent
-		parent = parentTaking(t, e: at, search: search)
-	end 'climb'
-	return at
-end 'coveredByTry'
 
 // BoundForm is how a bound on a type parameter is written into the header of a function: a where clause of its own, a
 // constraint after the others of the where clause, or one more bound of the parameter's own constraint.

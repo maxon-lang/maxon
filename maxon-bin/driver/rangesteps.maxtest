@@ -146,7 +146,17 @@ enum CompareShape
 	ordered
 	// cyclic is two guards for each local against others that lie anywhere, so that they go round, and then assignments of any to any.
 	cyclic
+	// stepped is every local one parameter and a constant, each other than the last in every one of twenty branches, so that a join splits
+	// their one group into many.
+	stepped
+	// nested is each local at least the one before it, and then tests inside tests of locals against others that lie anywhere, many of
+	// which no path reaches as they go round.
+	nested
 end 'CompareShape'
+
+let steppedBranches = 20 as Count
+
+let nestedTests = 6 as Count
 
 typealias LocalCount = int(2 to 1000)
 
@@ -155,28 +165,79 @@ typealias LocalCounts = Array with LocalCount
 // comparedLocals are the rungs of the ladder.
 let comparedLocals = [40, 80, 160] as LocalCounts
 
-// stepsPerPair is more than the searches of either shape look at for each two locals.
-let stepsPerPair = 100 as Count
+// stepsPerPair is more than the searches of a function of the shape look at for each two locals: nested tests ask at each of their
+// many joins.
+function stepsPerPair(shape CompareShape) returns Count
+	return match shape 'shape'
+		ordered or
+		cyclic or
+		stepped gives 100
+		nested gives 200
+	end 'shape'
+end 'stepsPerPair'
 
 let noSteps = 0 as Count
+
+let comparesHead = "export function compares(a0 Count, a1 Count, a2 Count, a3 Count) returns Count\n"
+
+// steppedSource is comparesSource of the shape stepped.
+function steppedSource(count Count) returns String
+	var out = "{comparesHead}\tif a0 > 9 then return 0\n"
+	for i in 0 upto count 'locals'
+		out = "{out}\tvar v{i} = a0 + {i}\n"
+	end 'locals'
+	for branch in 0 upto steppedBranches 'branches'
+		out = "{out}\tif a1 == {branch} 'branch{branch}'\n"
+		for i in 0 upto count 'writes'
+			let by = try (i * 13 + branch * 7) mod 97 otherwise panic("rangesteps: a step past the word")
+			out = "{out}\t\tv{i} = a0 + {by}\n"
+		end 'writes'
+		out = "{out}\tend 'branch{branch}'\n"
+	end 'branches'
+	return "{out}\treturn v0\nend 'compares'\n"
+end 'steppedSource'
+
+// nestedTest is a test of two of the locals, with depth tests in each other in both its arms, and a write in the first, each line behind
+// the tabs. picked numbers it among them all, and picks its locals.
+function nestedTest(depth Count, picked Count, count LocalCount, tabs String) returns String
+	let a = scattered(picked, by: 0 as Count, count: count)
+	let b = scattered(picked, by: 1 as Count, count: count)
+	if depth == 0 then return "{tabs}v{a} = v{b}\n"
+	let inner = depth - 1
+	let left = try picked * 2 otherwise panic("rangesteps: more tests than a count holds")
+	var out = "{tabs}if v{a} < v{b} 'if{picked}'\n{nestedTest(inner, picked: left, count: count, tabs: "{tabs}\t")}"
+	out = "{out}{tabs}\tv{b} = v{scattered(picked, by: 2 as Count, count: count)}\n{tabs}end 'if{picked}' else 'else{picked}'\n"
+	return "{out}{nestedTest(inner, picked: table.successor(left), count: count, tabs: "{tabs}\t")}{tabs}end 'else{picked}'\n"
+end 'nestedTest'
+
+// scattered is a local that picked and by pick, another for each.
+function scattered(picked Count, by Count, count LocalCount) returns Count
+	return ((picked mod 1000) * 37 + (by mod 10) * 17) mod count
+end 'scattered'
 
 // comparesSource is a function of count locals that compare as the shape says.
 function comparesSource(shape CompareShape, locals LocalCount) returns String
 	let count = locals as Count
-	var out = "export function compares(a0 Count, a1 Count, a2 Count, a3 Count) returns Count\n"
+	if shape == CompareShape.stepped then return steppedSource(count)
+	var out = "{comparesHead}"
 	for i in 0 upto count 'locals'
 		out = "{out}\tvar v{i} = a{i mod 4} xor {i}\n"
 	end 'locals'
 	for i in 0 upto count 'guards'
 		match shape 'shape'
-			ordered then out = "{out}\tif v{i} > v{(i + 1) mod count} then panic(\"order\")\n" if i + 1 < count else out
+			ordered or
+			nested then out = "{out}\tif v{i} > v{(i + 1) mod count} then panic(\"order\")\n" if i + 1 < count else out
 			cyclic then out = "{out}\tif v{i} > v{(i * 7 + 3) mod count} then return 0\n\tif v{i} > v{(i * 11 + 5) mod count} then return 0\n"
+			stepped then panic("rangesteps: a stepped function has a source of its own")
 		end 'shape'
 	end 'guards'
+	if shape == CompareShape.nested then return "{out}{nestedTest(nestedTests, picked: 1 as Count, count: locals, tabs: "\t")}\treturn v0\nend 'compares'\n"
 	for i in 0 upto count * 3 'writes'
 		let to = i mod count
 		let from = match shape 'from'
-			ordered gives (to + 1) mod count
+			ordered or
+			stepped or
+			nested gives (to + 1) mod count
 			cyclic gives (i * 13 + 7) mod count
 		end 'from'
 		if to != from then out = "{out}\tif a{i mod 4} == {i} then v{to} = v{from}\n"
@@ -211,7 +272,7 @@ test 'the range analysis finds what comparisons give in steps that grow no faste
 			let locals = rung as Count
 			let now = try steps.get(i) otherwise panic("rangesteps: no count {i}")
 			// Fewer than one a local is a search the count does not see.
-			if now < locals or now > locals * locals * stepsPerPair or (before != noSteps and now * 2 > before * 9) then steep = "{steep}\n{shape}: {now} steps for {locals} locals, after {before} for half as many"
+			if now < locals or now > locals * locals * stepsPerPair(shape) or (before != noSteps and now * 2 > before * 9) then steep = "{steep}\n{shape}: {now} steps for {locals} locals, after {before} for half as many"
 			before = now
 		end 'rungs'
 	end 'shapes'

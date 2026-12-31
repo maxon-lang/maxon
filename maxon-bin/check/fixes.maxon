@@ -155,14 +155,14 @@ end 'withCopyChoice'
 
 // wrapFix writes before and after around the expression, with parentheses around the whole of it when it is an operand.
 function wrapFix(t ast.Tree, kind diag.FixKind, e ast.NodeID, before String, after String) returns diag.Fix
-	return diag.Fix.make(kind, edits: wrapEdits(t, e: e, before: before, after: after))
+	return diag.Fix.make(kind, edits: wrapEdits(t, e: e, before: before, after: after, isOperand: ast.isOperand(t, e: e)))
 end 'wrapFix'
 
-function wrapEdits(t ast.Tree, e ast.NodeID, before String, after String) returns diag.FixEdits
+function wrapEdits(t ast.Tree, e ast.NodeID, before String, after String, isOperand bool) returns diag.FixEdits
 	let extent = try ast.exprExtent(t, e: e) otherwise return diag.FixEdits.create(0)
 	var open = before.clone()
 	var close = after.clone()
-	if ast.isOperand(t, e: e) 'grouped'
+	if isOperand 'grouped'
 		open = "({before}"
 		close = "{after})"
 	end 'grouped'
@@ -188,15 +188,11 @@ end 'isCompound'
 // handling of its own. The try passes the failure to the caller where the function throws its error itself (passes), and
 // panics otherwise. An arithmetic failure goes under a try around the whole arithmetic expression e is part of, every
 // failure of which is an ArithmeticError too; any other failure has an error of its own, and its try goes around e alone.
-function tryFix(typing ast.Typing, ms ast.ModuleState, p ast.Project, fn ast.FuncID, e ast.NodeID, arithmetic bool, passes bool, throwing ast.NodeList) returns diag.Fix
-	var others = ast.NodeList.create(0)
-	for call in throwing 'calls'
-		if not caughtWith(typing, p: p, ms: ms, call: call, e: e) then others.push(call)
-	end 'calls'
+function tryFix(typing ast.Typing, ms ast.ModuleState, p ast.Project, fn ast.FuncID, e ast.NodeID, arithmetic bool, passes bool, sites FixSites, proven JudgedAccessList) returns diag.Fix
 	let after = "" if passes else panicClause()
 	// A try is written around the whole of a written await, one branch of which e may be the await of.
-	let covered = ast.coveredByTry(ms.tree(), e: ms.tree().writtenRootOf(e), arithmetic: arithmetic)
-	return coverFix(ms, p: p, fn: fn, kind: diag.FixKind.tryFailure, e: covered, before: "try ", after: after, castsAfter: false, throwing: others)
+	let covered = sites.parents.coveredByTry(ms.tree().writtenRootOf(e), arithmetic: arithmetic)
+	return coverFix(ms, p: p, fn: fn, kind: diag.FixKind.tryFailure, e: covered, before: "try ", after: after, castsAfter: false, typing: typing, sites: sites, caught: e, proven: proven)
 end 'tryFix'
 
 // caughtWith is whether the try that a fix writes for the failure of e is to catch that of call too: call is e, or each is
@@ -217,15 +213,16 @@ end 'caughtWith'
 // 'and' or 'or', in a branch of a conditional, in a fallback) have no fix, and the diagnostic stays. Where after starts
 // with a cast (castsAfter), a compound e is written in parentheses before it. fn is the declared function that holds e, or
 // noFunc for a value, which takes no binding before it.
-function coverFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, kind diag.FixKind, e ast.NodeID, before String, after String, castsAfter bool, throwing ast.NodeList) returns diag.Fix
+function coverFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, kind diag.FixKind, e ast.NodeID, before String, after String, castsAfter bool, typing ast.Typing, sites FixSites, caught ast.NodeID, proven JudgedAccessList) returns diag.Fix
 	let t = ms.tree()
 	let extent = try ast.exprExtent(t, e: e) otherwise return diag.Fix.none()
-	if coversThrowingCall(t, extent: extent, throwing: throwing) then return diag.Fix.none()
-	let passing = passingTriesIn(t, extent: extent)
+	if sites.coversThrowingCall(typing, p: p, ms: ms, extent: extent, caught: caught, proven: proven) then return diag.Fix.none()
+	let isOperand = sites.parents.isOperand(e)
+	let passing = passingTriesIn(t, tries: sites.triesIn(extent))
 	let compound = castsAfter and isCompound(t, e: e)
 	if passing.count() == 0 'covered'
-		if compound then return wrapFix(t, kind: kind, e: e, before: "{before}(", after: "){after}")
-		return wrapFix(t, kind: kind, e: e, before: before, after: after)
+		if compound then return diag.Fix.make(kind, edits: wrapEdits(t, e: e, before: "{before}(", after: "){after}", isOperand: isOperand))
+		return diag.Fix.make(kind, edits: wrapEdits(t, e: e, before: before, after: after, isOperand: isOperand))
 	end 'covered'
 	let line = LineHead.of(t, at: extent.begin as Count)
 	let start = line.start
@@ -255,44 +252,99 @@ function coverFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, kind diag.Fi
 	if compound and not wholeHoisted then written = "({written})"
 	var open = before.clone()
 	var close = after.clone()
-	if ast.isOperand(t, e: e) 'grouped'
+	if isOperand 'grouped'
 		open = "({before}"
 		close = "{after})"
 	end 'grouped'
 	return bindingFix(t, kind: kind, extent: extent, start: start, prefix: bindings, replacement: "{open}{written}{close}")
 end 'coverFix'
 
-// coversThrowingCall is whether a call of throwing inside extent is outside every try inside extent, so that the try
-// coverFix writes around extent would cover the call's error and the failure's it was written for, which E3991 refuses:
-// such a fix is left out. A passing try covers its call here because coverFix hoists it out of extent.
-function coversThrowingCall(t ast.Tree, extent ast.Extent, throwing ast.NodeList) returns bool
-	let tries = triesIn(t, extent: extent)
-	for call in throwing 'calls'
-		let span = try ast.exprExtent(t, e: call) otherwise continue 'calls'
-		if spanHolds(extent, inner: span) and not insideAnother(t, node: call, span: span, among: tries) then return true
-	end 'calls'
-	return false
-end 'coversThrowingCall'
+// FixSite is an expression that a fix which writes a try around another asks for by the text it is in.
+type FixSite implements table.Keyed
+	export let node as ast.NodeID
+	export let extent as ast.Extent
 
-// throwingCalls are the calls and awaits of the module that fail with an error of their own, as typing records them: a
-// function's throws, an await's, but not the call that an 'async' starts, whose failure is its await's. An access that the
-// range analysis has proven (proven) runs the twin that does not throw, and is not among them; one it has not walked yet is,
-// and a fix that would cover it is left out.
-function throwingCalls(typing ast.Typing, p ast.Project, ms ast.ModuleState, proven ast.NodeBoolMap) returns ast.NodeList
-	var found = ast.NodeList.create(0)
-	let t = ms.tree()
-	var started = ast.NodeBoolMap.new()
-	for i in 1 upto t.records.count() 'starts'
-		let node = ast.nodeOf(i)
-		if t.kindOf(node) == ast.NodeKind.asyncExpr then started.insert(ast.asyncExprCall(t, id: node) as Count, value: true)
-	end 'starts'
-	for i in 1 upto t.records.count() 'nodes'
-		let node = ast.nodeOf(i)
-		if proven.has(node as Count) or started.has(node as Count) then continue 'nodes'
-		if ownFailure(typing, p: p, ms: ms, node: node) != ast.noType then found.push(node)
-	end 'nodes'
-	return found
-end 'throwingCalls'
+	static function make(node ast.NodeID, consumes extent ast.Extent) returns Self
+		return Self{node: node, extent: extent}
+	end 'make'
+
+	function sortKey() returns Count
+		return extent.begin as Count
+	end 'sortKey'
+end 'FixSite'
+
+typealias FixSiteList = Array with FixSite
+
+// FixSites are what the fixes that write a try around an expression ask of a module, found once however many errors have one.
+type FixSites
+	export var parents as ast.OperandParents
+	// throwing are the calls and awaits of the module that fail with an error of their own, as typing records them: a function's throws,
+	// an await's, but not the call that an 'async' starts, whose failure is its await's. tries are its tries. Each is in the order of the
+	// text.
+	var throwing as FixSiteList
+	var tries as FixSiteList
+
+	static function of(typing ast.Typing, p ast.Project, ms ast.ModuleState) returns Self
+		let t = ms.tree()
+		var started = ast.NodeBoolMap.new()
+		for i in 1 upto t.records.count() 'starts'
+			let node = ast.nodeOf(i)
+			if t.kindOf(node) == ast.NodeKind.asyncExpr then started.insert(ast.asyncExprCall(t, id: node) as Count, value: true)
+		end 'starts'
+		var out = Self{parents: ast.OperandParents.of(t), throwing: FixSiteList.create(0), tries: FixSiteList.create(0)}
+		for i in 1 upto t.records.count() 'nodes'
+			let node = ast.nodeOf(i)
+			let isTry = t.kindOf(node) == ast.NodeKind.tryExpr
+			let throwsOwn = not started.has(node as Count) and ownFailure(typing, p: p, ms: ms, node: node) != ast.noType
+			if not isTry and not throwsOwn then continue 'nodes'
+			let extent = try ast.exprExtent(t, e: node) otherwise continue 'nodes'
+			if throwsOwn then out.throwing.push(FixSite.make(node, extent: extent.clone()))
+			if isTry then out.tries.push(FixSite.make(node, extent: extent))
+		end 'nodes'
+		out.throwing.sortBy(function(a FixSite, b FixSite) gives a.sortKey().compare(b.sortKey()))
+		out.tries.sortBy(function(a FixSite, b FixSite) gives a.sortKey().compare(b.sortKey()))
+		return out
+	end 'of'
+
+	function triesIn(extent ast.Extent) returns ast.NodeList
+		return nodesIn(tries, extent: extent)
+	end 'triesIn'
+
+	// coversThrowingCall is whether a call that throws inside extent is outside every try inside extent, so that the try coverFix writes
+	// around extent would cover the call's error and the failure's it was written for, which E3991 refuses: such a fix is left out. A
+	// passing try covers its call here because coverFix hoists it out of extent. The failure of caught, where there is one, is what the
+	// try is written for. An access that the range analysis has proven (proven) runs the twin that does not throw; one it has not walked
+	// yet throws, and a fix that would cover it is left out.
+	function coversThrowingCall(typing ast.Typing, p ast.Project, ms ast.ModuleState, extent ast.Extent, caught ast.NodeID, proven JudgedAccessList) returns bool
+		let tried = self.triesIn(extent)
+		for call in nodesIn(throwing, extent: extent) 'calls'
+			if caught != 0 and caughtWith(typing, p: p, ms: ms, call: call, e: caught) then continue 'calls'
+			if isProven(p, ms: ms, proven: proven, call: call) then continue 'calls'
+			let span = try ast.exprExtent(ms.tree(), e: call) otherwise panic("fix: a call with an extent has none")
+			if not insideAnother(ms.tree(), node: call, span: span, among: tried) then return true
+		end 'calls'
+		return false
+	end 'coversThrowingCall'
+end 'FixSites'
+
+// nodesIn are the nodes of the sites that lie inside extent.
+function nodesIn(sites FixSiteList, extent ast.Extent) returns ast.NodeList
+	var out = ast.NodeList.create(0)
+	for i in table.firstPlace(sites, key: extent.begin as Count) upto sites.count() 'sites'
+		let site = table.itemAt(sites, at: i)
+		if site.extent.begin > extent.until then break 'sites'
+		if spanHolds(extent, inner: site.extent) then out.push(site.node)
+	end 'sites'
+	return out
+end 'nodesIn'
+
+// isProven is whether proven holds the call as one that runs the twin that does not throw.
+function isProven(p ast.Project, ms ast.ModuleState, proven JudgedAccessList, call ast.NodeID) returns bool
+	for access in proven 'accesses'
+		if access.node == call and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: access.fn).errTy == ast.noType then return true
+	end 'accesses'
+	return false
+end 'isProven'
 
 // ownFailure is the error that node fails with of its own, as typing records it, or noType where it fails with none.
 function ownFailure(typing ast.Typing, p ast.Project, ms ast.ModuleState, node ast.NodeID) returns ast.TypeID
@@ -306,24 +358,12 @@ function ownFailure(typing ast.Typing, p ast.Project, ms ast.ModuleState, node a
 	return recordedErrorType(p, ms: ms, typing: typing, e: node)
 end 'ownFailure'
 
-function triesIn(t ast.Tree, extent ast.Extent) returns ast.NodeList
-	var tries = ast.NodeList.create(0)
-	for i in 1 upto t.records.count() 'nodes'
-		let node = ast.nodeOf(i)
-		if t.kindOf(node) != ast.NodeKind.tryExpr then continue 'nodes'
-		if let found = try ast.exprExtent(t, e: node) 'found'
-			if spanHolds(extent, inner: found) then tries.push(node)
-		end 'found'
-	end 'nodes'
-	return tries
-end 'triesIn'
-
-// passingTriesIn are the tries inside extent that pass their failure on, in the order of the text: the outermost ones, and
+// passingTriesIn are, of the tries inside an extent, those that pass their failure on, in the order of the text: the outermost ones, and
 // none that a try inside extent with an otherwise of its own covers, whose failure goes to that otherwise.
-function passingTriesIn(t ast.Tree, extent ast.Extent) returns ast.NodeList
+function passingTriesIn(t ast.Tree, tries ast.NodeList) returns ast.NodeList
 	var passing = ast.NodeList.create(0)
 	var handled = ast.NodeList.create(0)
-	for node in triesIn(t, extent: extent) 'tries'
+	for node in tries 'tries'
 		if ast.tryFailure(t, e: node).handles() 'handles'
 			handled.push(node)
 		end 'handles' else 'passes'
@@ -503,8 +543,8 @@ function unrequireFix(t ast.Tree, s ast.NodeID) returns diag.Fix
 end 'unrequireFix'
 
 // returnFix writes the conversion that a return makes to the integer type named target as a cast that a try covers.
-function returnFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, e ast.NodeID, target String, throwing ast.NodeList) returns diag.Fix
-	return coverFix(ms, p: p, fn: fn, kind: diag.FixKind.tryFailure, e: e, before: "try ", after: " as {target}{panicClause()}", castsAfter: true, throwing: throwing)
+function returnFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, e ast.NodeID, target String, typing ast.Typing, sites FixSites, proven JudgedAccessList) returns diag.Fix
+	return coverFix(ms, p: p, fn: fn, kind: diag.FixKind.tryFailure, e: e, before: "try ", after: " as {target}{panicClause()}", castsAfter: true, typing: typing, sites: sites, caught: 0 as ast.NodeID, proven: proven)
 end 'returnFix'
 
 // castFix converts the value of e to the type named target, as a cast to it is written, the only change where keepsValue
@@ -516,9 +556,9 @@ function castFix(t ast.Tree, e ast.NodeID, target String, keepsValue bool) retur
 		let found = try ast.innerEnd(t, e: e) otherwise return diag.Fix.none()
 		edits.push(diag.FixEdit.make(t.module, begin: t.startOf(ast.castExprTarget(t, id: e)), until: ast.textOffset(found), text: target.clone()))
 	end 'recast' else if isCompound(t, e: e) 'compound'
-		edits = wrapEdits(t, e: e, before: "(", after: ") as {target}")
+		edits = wrapEdits(t, e: e, before: "(", after: ") as {target}", isOperand: ast.isOperand(t, e: e))
 	end 'compound' else 'plain'
-		edits = wrapEdits(t, e: e, before: "", after: " as {target}")
+		edits = wrapEdits(t, e: e, before: "", after: " as {target}", isOperand: ast.isOperand(t, e: e))
 	end 'plain'
 	return diag.Fix.judged(diag.FixKind.cast, edits: edits, rule: diag.FixRule.keepsValue, holds: keepsValue)
 end 'castFix'

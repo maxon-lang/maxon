@@ -1,0 +1,157 @@
+// What the range analysis proves of a function never depends on the form in which it holds how places compare where two paths meet: a
+// table of every gap, or relations that chains lead along (check.GapTable). Each function here is judged with a table at every join,
+// with none, and as every compile has it, in code that a path reaches and in code that none does.
+
+// writtenGaps are functions that one form judged as the other did not. In the first the two paths know that x is at least y by way of
+// another value each, and in the second the guards go round, so that no path gets past them.
+let writtenGaps = "export function byAnotherOnEach(x Count, s Count, t Count, y Count, c Count) returns Count\n\tif x < s then return 0\n\tif x < t then return 0\n\tif y < c then return 0\n\tif c < 5 'low'\n\t\tif s < y then return 0\n\tend 'low' else 'high'\n\t\tif t < y then return 0\n\tend 'high'\n\treturn x - y\nend 'byAnotherOnEach'\n\nexport function round(a Count, b Count, e Count, f Count) returns Count\n\tif a > 100 or b > 100 or f > 100 then return 0\n\tvar v = b\n\tvar w = f + 1\n\tvar u = b\n\tif w > a then return 0\n\tif a >= f then return 0\n\tif e > f 'more'\n\t\tv = v + 3\n\tend 'more' else 'less'\n\t\tw = b\n\t\tu = b + 4\n\t\tif a > v then w = w + 3\n\t\treturn w - u\n\tend 'less'\n\treturn v\nend 'round'\n\n"
+
+// madeFunctions is how many functions madeGaps writes, each of other locals.
+let madeFunctions = 14 as Count
+
+let madeStatements = 6 as Count
+
+let parameters = ["a", "b", "c", "d"]
+
+let comparisonSigns = ["<", "<=", ">", ">=", "=="]
+
+// Picks is numbers that look picked at random, the same ones each time.
+type Picks
+	var last as Count
+
+	static function from(seed Count) returns Self
+		return Self{last: seed mod 65536}
+	end 'from'
+
+	// below is the next number, less than limit.
+	function below(mutates self, limit PickLimit) returns Count
+		last = ((last mod 65536) * 25173 + 13849) mod 65536
+		return (last / 8) mod limit
+	end 'below'
+end 'Picks'
+
+typealias PickLimit = int(1 to 1000)
+
+// MadeFunction writes a function of the locals v0 to the one before v{locals}, all of them numbers up to 160 as it begins.
+type MadeFunction
+	var picks as Picks
+	var locals as PickLimit
+	var text as String
+	var labels as Count
+
+	static function source(number Count) returns String
+		let seed = (number mod 1000) * 977 + 5
+		var made = Self{picks: Picks.from(seed), locals: 5 + (number mod 9) * 4, text: "", labels: 0 as Count}
+		made.text = "export function made{number}(mutates xs Items, a Count, b Count, c Count, d Count) returns Count\n\tif a > 100 or b > 100 or c > 100 or d > 100 then return 0\n"
+		for i in 0 upto made.locals as Count 'locals'
+			let from = try parameters.get(i mod 4) otherwise panic("gaps: no parameter {i}")
+			let written = "var v{i} = {from}{made.moved()}"
+			made.line(written, tabs: "\t")
+		end 'locals'
+		for _ in 0 upto (made.locals as Count) / 2 + 2 'guards'
+			let written = "if {made.compared()} then return 0"
+			made.line(written, tabs: "\t")
+		end 'guards'
+		made.statements(madeStatements, depth: 2 as Count, tabs: "\t")
+		return "{made.text}\treturn 0\nend 'made{number}'\n\n"
+	end 'source'
+
+	function line(mutates self, written String, tabs String)
+		text = "{text}{tabs}{written}\n"
+	end 'line'
+
+	function local(mutates self) returns String
+		return "v{picks.below(locals)}"
+	end 'local'
+
+	function moved(mutates self) returns String
+		let by = picks.below(8)
+		return "" if by < 4 else " + {by}"
+	end 'moved'
+
+	function compared(mutates self) returns String
+		let op = try comparisonSigns.get(picks.below(5)) otherwise panic("gaps: no comparison")
+		let left = self.local()
+		if picks.below(5) == 0 then return "{left} {op} xs.count()"
+		return "{left} {op} {self.local()}"
+	end 'compared'
+
+	function statements(mutates self, count Count, depth Count, tabs String)
+		for _ in 0 upto count 'each'
+			self.statement(depth, tabs: tabs)
+			let difference = "print(\"\{{self.local()} - {self.local()}\} \")"
+			self.line(difference, tabs: tabs)
+			let read = "print(\"\{xs.get({self.local()})\} \")"
+			self.line(read, tabs: tabs)
+		end 'each'
+	end 'statements'
+
+	function statement(mutates self, depth Count, tabs String)
+		let kind = picks.below(10)
+		if kind < 5 and depth > 0 'nests'
+			labels = table.successor(labels)
+			let label = "part{labels}"
+			let inside = "{tabs}\t"
+			let inner = depth - 1
+			let written = "for q{labels} in 0 upto 3 '{label}'" if kind == 0 else "if {self.compared()} '{label}'"
+			self.line(written, tabs: tabs)
+			// A branch moves one local, or most of them.
+			let moves = 1 as PickLimit if picks.below(2) == 0 else locals
+			let base = self.local()
+			for i in 0 upto moves as Count 'moves'
+				let written = "v{((i mod 1000) + picks.below(3) mod 3) mod locals} = {base}{self.moved()}"
+				self.line(written, tabs: inside)
+			end 'moves'
+			self.statements(2, depth: inner, tabs: inside)
+			self.line("end '{label}'", tabs: tabs)
+			return
+		end 'nests'
+		var written = "xs.push(1)"
+		match kind 'plain'
+			9 then break 'plain'
+			8 then written = "if {self.compared()} then return 1"
+			default then written = "{self.local()} = {self.local()}{self.moved()}"
+		end 'plain'
+		self.line(written, tabs: tabs)
+	end 'statement'
+end 'MadeFunction'
+
+// judgedGaps is what the check says of the functions, with the joins of the range analysis in the form tabling, and how many steps the
+// analysis took, which no two forms have alike.
+function judgedGaps(source String, tabling ast.GapTabling) returns (ast.StringList, Count)
+	var files = fixtureProgramFiles("function main() returns ExitCode\n\treturn 0\nend 'main'\n")
+	files.add(fixtureFile(FilePath.joinedSpelling(FilePath.joinedSpelling(fixtureProgram, name: "gaps"), name: "gaps.maxon"), text: source))
+	var errs = diag.ErrorList.create(0)
+	let p = compiledAsAsked(files, judgesClosureWaits: false, gapTabling: tabling, errs: errs)
+	ast.locateAllErrors(p, errs: errs)
+	var said = ast.StringList.create(0)
+	for e in errs 'errors'
+		said.push(e.format())
+	end 'errors'
+	return (said, p.typingAt(modulePlace(p, path: "gaps")).rangeSteps)
+end 'judgedGaps'
+
+// requireSameGaps fails unless the two forms were told the same, in the same order.
+function requireSameGaps(shipped ast.StringList, other ast.StringList, form String)
+	for i in 0 upto max(shipped.count(), other.count()) 'errors'
+		let here = try shipped.get(i) otherwise "nothing"
+		let there = try other.get(i) otherwise "nothing"
+		if here != there then panic("gaps: the compiler as shipped says\n{here}\nand with {form}\n{there}")
+	end 'errors'
+end 'requireSameGaps'
+
+test 'what the range analysis proves does not depend on the form in which it holds how places compare'
+	var source = "export typealias Items = Array with Count\n\n{writtenGaps}"
+	for number in 0 upto madeFunctions 'functions'
+		source = "{source}{MadeFunction.source(number)}"
+	end 'functions'
+	let shipped = judgedGaps(source, tabling: ast.GapTabling.asCheaper)
+	let tabled = judgedGaps(source, tabling: ast.GapTabling.forced(true))
+	let related = judgedGaps(source, tabling: ast.GapTabling.forced(false))
+	requireSameGaps(shipped.0, other: tabled.0, form: "a table at every join")
+	requireSameGaps(shipped.0, other: related.0, form: "no table")
+	if shipped.1 == tabled.1 or shipped.1 == related.1 or tabled.1 == related.1 then panic("gaps: two forms took as many steps, {shipped.1}, {tabled.1} and {related.1}, so a form was not the one asked for")
+	let refused = shipped.0.count()
+	let asked = source.lines().count()
+	if refused < 100 or refused > asked / 2 then panic("gaps: {refused} lines refused of {asked}, so the functions ask too little of the analysis")
+end 'what the range analysis proves does not depend on the form in which it holds how places compare'

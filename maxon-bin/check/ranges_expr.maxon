@@ -1697,7 +1697,7 @@ function rangeDifferenceLow(r Ranges, p ast.Project, ms ast.ModuleState, e ast.N
 	let x = try rangePlaceOf(r, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: e)) otherwise return low.clone()
 	let y = try rangePlaceOf(r, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: e)) otherwise return low.clone()
 	let gap = try r.states.listAt(r.st).compared.least(x, lo: y) otherwise return low.clone()
-	return ast.maxI128(low, b: gap)
+	return ast.maxI128(low, b: cuttingGap(gap))
 end 'rangeDifferenceLow'
 
 function arithOf(r Ranges, e ast.NodeID) returns borrowed ast.ArithInfo
@@ -1861,27 +1861,26 @@ end 'namesHandleSurface'
 // uncheckedFix is the change the error for why names: a try around the operation that passes the failure on (passes) or
 // panics, or a cast that a try covers around the conversion that a return makes, which no fix writes to a range that no
 // alias names.
-function uncheckedFix(r Ranges, p ast.Project, ms ast.ModuleState, fn ast.FuncID, why Unchecked, site ast.NodeID, passes bool) returns diag.Fix
-	let proven = provenAccesses(r, p: p, ms: ms)
-	let throwing = throwingCalls(r.typing, p: p, ms: ms, proven: proven)
+function uncheckedFix(mutates r Ranges, p ast.Project, ms ast.ModuleState, fn ast.FuncID, why Unchecked, site ast.NodeID, passes bool) returns diag.Fix
+	let sites = fixSites(r, p: p, ms: ms)
 	return match why 'why'
-		returned(ty, value) gives integerReturnFix(r.typing, p: p, ms: ms, fn: fn, e: value, target: ty, proven: proven)
+		returned(ty, value) gives integerReturnFix(r.typing, p: p, ms: ms, fn: fn, e: value, target: ty, sites: sites, proven: r.found.accesses)
 		truncation or
 		operation or
-		cast gives tryFix(r.typing, ms: ms, p: p, fn: fn, e: site, arithmetic: true, passes: passes, throwing: throwing)
+		cast gives tryFix(r.typing, ms: ms, p: p, fn: fn, e: site, arithmetic: true, passes: passes, sites: sites, proven: r.found.accesses)
 		call or
 		index or
 		access or
 		run or
 		recovered or
-		thrown gives tryFix(r.typing, ms: ms, p: p, fn: fn, e: site, arithmetic: false, passes: passes, throwing: throwing)
+		thrown gives tryFix(r.typing, ms: ms, p: p, fn: fn, e: site, arithmetic: false, passes: passes, sites: sites, proven: r.found.accesses)
 	end 'why'
 end 'uncheckedFix'
 
 // coveringFix is the change for an operation that fails with err where no try covers it: a try that passes the failure to the
 // caller where the function throws err itself, as the program would write, and else the try that panics (uncheckedFix). A
 // conversion that a return makes is covered as uncheckedFix covers it.
-function coveringFix(r Ranges, p ast.Project, ms ast.ModuleState, why Unchecked, site ast.NodeID, err ast.TypeID) returns diag.Fix
+function coveringFix(mutates r Ranges, p ast.Project, ms ast.ModuleState, why Unchecked, site ast.NodeID, err ast.TypeID) returns diag.Fix
 	let passable = match why 'why'
 		returned or
 		thrown gives false
@@ -1897,27 +1896,24 @@ function coveringFix(r Ranges, p ast.Project, ms ast.ModuleState, why Unchecked,
 	let passes = passable and fnErrorType(r, p: p, ms: ms) == err
 	if not passes and r.unfitArms.count() > 0 'arms'
 		// The arms are known only while the conversion that a return makes of a match is checked.
-		return armsReturnFix(r, p: p, ms: ms, fn: r.declared, arms: r.unfitArms, ty: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: r.fn).retTy)
+		return armsReturnFix(r, p: p, ms: ms, fn: r.declared, arms: r.unfitArms.clone(), ty: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: r.fn).retTy)
 	end 'arms'
 	return uncheckedFix(r, p: p, ms: ms, fn: r.declared, why: why, site: site, passes: passes)
 end 'coveringFix'
 
-// provenAccesses are the accesses that the walk has proven so far, which run the twin that does not throw.
-function provenAccesses(r Ranges, p ast.Project, ms ast.ModuleState) returns ast.NodeBoolMap
-	var proven = ast.NodeBoolMap.new()
-	for access in r.found.accesses 'accesses'
-		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: access.fn).errTy == ast.noType then proven.insert(access.node as Count, value: true)
-	end 'accesses'
-	return proven
-end 'provenAccesses'
+// fixSites are the FixSites of the module, which stay what they are as long as the walk holds the typing.
+function fixSites(mutates r Ranges, p ast.Project, ms ast.ModuleState) returns frozen with FixSites
+	if r.fixSites.isEmpty() then r.fixSites.push(freeze(FixSites.of(r.typing, p: p, ms: ms)))
+	return share(table.itemAt(r.fixSites, at: 0))
+end 'fixSites'
 
 // armsReturnFix converts each of the values of a match's arms that may not fit the type ty that a return converts the match
 // to, as returnFix converts the value of a return.
-function armsReturnFix(r Ranges, p ast.Project, ms ast.ModuleState, fn ast.FuncID, arms ast.U32List, ty ast.TypeID) returns diag.Fix
-	let proven = provenAccesses(r, p: p, ms: ms)
+function armsReturnFix(mutates r Ranges, p ast.Project, ms ast.ModuleState, fn ast.FuncID, arms ast.U32List, ty ast.TypeID) returns diag.Fix
+	let sites = fixSites(r, p: p, ms: ms)
 	var edits = diag.FixEdits.create(0)
 	for i in 0 upto arms.count() 'arms'
-		let one = integerReturnFix(r.typing, p: p, ms: ms, fn: fn, e: arms.get(i) as ast.NodeID, target: ty, proven: proven)
+		let one = integerReturnFix(r.typing, p: p, ms: ms, fn: fn, e: arms.get(i) as ast.NodeID, target: ty, sites: sites, proven: r.found.accesses)
 		if not one.isSome() then return diag.Fix.none()
 		edits.append(one.edits)
 	end 'arms'
@@ -1928,7 +1924,7 @@ end 'armsReturnFix'
 // that takes another error: a try of its own that panics, as one that no try covers gets. Only a failure of the
 // operation's range is such a fault of the program, as maxon's check of a value at a parameter or a cast panics; a
 // call's error, or a throw, is the program's to handle, so it gets no fix.
-function ownTryFix(r Ranges, p ast.Project, ms ast.ModuleState, fn ast.FuncID, why Unchecked, site ast.NodeID) returns diag.Fix
+function ownTryFix(mutates r Ranges, p ast.Project, ms ast.ModuleState, fn ast.FuncID, why Unchecked, site ast.NodeID) returns diag.Fix
 	return match why 'why'
 		call or
 		thrown gives diag.Fix.none()
@@ -2100,7 +2096,8 @@ function rangeFallible(mutates r Ranges, p ast.Project, ms ast.ModuleState, site
 	if r.handlers.count() == 0 'uncovered'
 		if not r.probing 'report'
 			let message = uncheckedText(r, p: p, ms: ms, why: why, site: site)
-			rangeReportFixedAt(r, off: uncheckedStart(ms.tree(), why: why, site: site), code: diag.errUncheckedFailure, msg: message, fix: coveringFix(r, p: p, ms: ms, why: why, site: site, err: err))
+			let fix = coveringFix(r, p: p, ms: ms, why: why, site: site, err: err)
+			rangeReportFixedAt(r, off: uncheckedStart(ms.tree(), why: why, site: site), code: diag.errUncheckedFailure, msg: message, fix: fix)
 		end 'report'
 		return
 	end 'uncovered'
@@ -2113,7 +2110,9 @@ function rangeFallible(mutates r Ranges, p ast.Project, ms ast.ModuleState, site
 		let thrown = fnErrorType(r, p: p, ms: ms)
 		if propagates and thrown != err 'otherError'
 			let names = clashTypes(p, ms: ms, a: err, b: thrown)
-			rangeRaiseFixed(r, p: p, ms: ms, node: tryNode, code: diag.errErrorTypeMismatch, msg: diag.propagateMismatch(names.first, enclosing: names.second), fix: ownTryFix(r, p: p, ms: ms, fn: r.declared, why: why, site: site))
+			let fn = r.declared
+			let fix = ownTryFix(r, p: p, ms: ms, fn: fn, why: why, site: site)
+			rangeRaiseFixed(r, p: p, ms: ms, node: tryNode, code: diag.errErrorTypeMismatch, msg: diag.propagateMismatch(names.first, enclosing: names.second), fix: fix)
 			return
 		end 'otherError'
 		if not propagates then rangeRequireOneError(r, p: p, ms: ms, at: last, site: site, err: err)
