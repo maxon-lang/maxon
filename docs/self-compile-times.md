@@ -2448,6 +2448,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 19:12:16 | 914c1f10 | The test of a foreign thread that ends alone gives C's second thread a function of C's | 482248 | 8824 | 9097 | 8451 | 21976512 | 1434.6 | 1475.8 | eric-pc x64-windows | Lint +1.0% | 5437 | 126702 | 2.8 | 3.4 | 2.0 | 29521 | — | 233862536846 (index 91.955312, 81e5ce4a) |
 | 2026-12-31 19:26:18 | c77191a5 | C++ and thread-local variables in static libraries on arm64 macOS | 482396 | 9107 | 8967 | 8336 | 21981760 | 1433.7 | 1471.8 | eric-pc x64-windows | Lint +0.5% since 914c1f10 | 5285 | 126702 | 0.9 | 2.8 | 0.6 | 29391 | — | 233717793529 (index 91.978775, 81e5ce4a) |
 | 2026-12-31 19:29:37 | ac8084b3 | The lexer's tables are array constants, so a step of its automaton decodes nothing | 482279 | 8685 | 8808 | 8672 | 21978816 | 1437.0 | 1474.7 | eric-pc x64-windows | Lint +0.5% since 914c1f10 | 5218 | 126702 | 4.6 | 4.3 | 0.4 | 29384 | — | 232792444156 (index 91.548022, 81e5ce4a) |
+| 2026-12-31 19:34:08 | 74bf45b2 | Two tests name the line of int.equals and the version of the sidecar as they are | 482279 | 8716 | 9160 | 8462 | 21978816 | 1433.4 | 1472.6 | eric-pc x64-windows | Lint +0.3% since 914c1f10 | 5314 | 126702 | 4.9 | 2.0 | 1.1 | 29343 | — | 232554070805 (index 91.332149, 81e5ce4a) |
 
 ## Accepted rises
 
@@ -4078,6 +4079,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 19:12:16 | 914c1f10 | eric-pc x64-windows | 6 | 51005248 | 9248.5 | 65578 | 1000.9 | 1.994 | 5.92 | 4.42 | — | 31505060 | 2.001 |
 | 2026-12-31 19:26:18 | c77191a5 | eric-pc x64-windows | 6 | 51005248 | 9248.5 | 65343 | 1001.2 | 1.994 | 5.76 | 4.36 | — | 31505060 | 2.001 |
 | 2026-12-31 19:29:37 | ac8084b3 | eric-pc x64-windows | 6 | 51005248 | 9248.5 | 64625 | 1001.5 | 1.994 | 5.80 | 4.35 | — | 31505060 | 2.001 |
+| 2026-12-31 19:34:08 | 74bf45b2 | eric-pc x64-windows | 6 | 51005248 | 9248.5 | 64125 | 1001.3 | 1.994 | 5.65 | 4.28 | — | 31505060 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
