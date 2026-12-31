@@ -7147,7 +7147,11 @@ and read from there (`ir.Datum`, the `datum` instruction). `ir.datumOf` (`maxon-
 it: it lays out integers and floats that the checker knows, `bool`s, enum cases, plain strings, records and tuples (with
 their fields' defaults, and a field held in place as its words among the record's, at any depth), cases of a union with no payload, array literals (a packed one as bytes) of elements that are not held in place (`ast.arrayInData`, which the checker asks too) and byte string literals, `.clone()` of these, the
 other constants they name (laid out again inside this one) and calls of a literal factory, whose body is read with its
-parameters bound to the arguments. An empty or fixed-length array that a module-level or `static let` makes with `create` of an
+parameters bound to the arguments. A default may call the factory of a generic type: each type that such a body writes is taken at the type
+arguments of the call, and one that a default writes at those of the type that declares it (`DatumBuild.typeOf`). The walk that counts
+the bytes does the same (`FormWalk.typeOf`), in types beside its module's (`TypeSlot.beside`) that end with it. It reads each default
+and each body of a factory without parameters once for equal type arguments, so a chain of generic types that each name the one below
+twice takes a walk for each. An empty or fixed-length array that a module-level or `static let` makes with `create` of an
 `Array` or a `FixedArray` (`Names.create(0)`, `Nums.create(3)`, `Buf.create(4)`, `Buf.create(3, value: 7)`), or with an empty
 literal (`Names{}`), and a case of a union with a payload (`Op.add(1)`, `Hold.owned(9)`) are static data too, as maxon's
 initializer may make them: neither calls a function the program or the library declares, so the array is laid out as

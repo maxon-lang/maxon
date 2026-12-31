@@ -206,6 +206,20 @@ end 'DatumValue'
 
 typealias DatumValueList = Array with DatumValue
 
+// TypeBinding is what the type parameters of the generic code being read stand for: args[i], a type of no parameter, for params[i].
+type TypeBinding
+	var params as ast.TypeIDList
+	var args as ast.TypeIDList
+
+	static function make(consumes params ast.TypeIDList, consumes args ast.TypeIDList) returns Self
+		return Self{params: params, args: args}
+	end 'make'
+
+	static function none() returns Self
+		return Self.make(ast.TypeIDList.create(0), args: ast.TypeIDList.create(0))
+	end 'none'
+end 'TypeBinding'
+
 // DatumBuild is a datum being laid out, with the parameters of the literal factory whose body is being read bound to the
 // values of the call's arguments.
 type DatumBuild
@@ -214,16 +228,28 @@ type DatumBuild
 	var purpose as ast.LayoutPurpose
 	var params as ast.LocalIDList
 	var args as DatumValueList
+	var bound as TypeBinding
 	// reads are what the datum's values read whose answer another target gives otherwise (ast.TargetRead), which laidDatum hands on.
 	var reads as ast.TargetReads
 
 	static function make(consumes symbol String, purpose ast.LayoutPurpose) returns DatumBuild
-		return DatumBuild{d: Datum.make(symbol), purpose: purpose, params: ast.LocalIDList.create(0), args: DatumValueList.create(0), reads: ast.TargetReads.none()}
+		return DatumBuild{d: Datum.make(symbol), purpose: purpose, params: ast.LocalIDList.create(0), args: DatumValueList.create(0), bound: TypeBinding.none(), reads: ast.TargetReads.none()}
 	end 'make'
 
 	function argAt(at Count) returns borrowed DatumValue
 		return try args.get(at) otherwise panic("DatumBuild.args: an index past the end")
 	end 'argAt'
+
+	// typeOf is the type t, written in the code being read, at what its type parameters stand for: the one way that the data takes a type of
+	// the source.
+	function typeOf(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
+		return ast.substituteType(ms.types, reads: p.types, t: t, params: bound.params, args: bound.args)
+	end 'typeOf'
+
+	// typeAt is typeOf the type of the expression e of the module.
+	function typeAt(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, e ast.NodeID) returns ast.TypeID
+		return self.typeOf(p, ms: ms, t: exprType(p, module: module, node: e))
+	end 'typeAt'
 
 	// layoutOf is the layout of a place that keeps a value of the type t as holding.
 	function layoutOf(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, holding ast.HoldingKind) returns ast.StorageLayout
@@ -420,7 +446,7 @@ end 'wordAt'
 // in a place (placeValue).
 function datumValue(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, e ast.NodeID) returns DatumValue
 	let mi = ast.modIndex(module)
-	let ty = exprType(p, module: module, node: e)
+	let ty = b.typeAt(p, ms: ms, module: module, e: e)
 	let k = p.moduleAt(mi).tree.kindOf(e)
 	if ast.isNumberConstant(ms.types, reads: p.types, t: ty) and not ast.constantRuns(p, ms: ms, t: p.moduleAt(mi).tree, typing: p.typingAt(mi), e: e) 'constant'
 		return scalarValue(constantWord(p, ms: ms, t: ty))
@@ -442,11 +468,11 @@ function datumValue(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleSt
 	if k == ast.NodeKind.castExpr then return datumCast(b, p: p, ms: ms, module: module, e: e)
 	if k == ast.NodeKind.callExpr then return datumCall(b, p: p, ms: ms, module: module, e: e)
 	if k == ast.NodeKind.structLitExpr or k == ast.NodeKind.tupleExpr 'structLitExpr'
-		let lit = structLitInfoAt(p, module: module, node: e)
-		if ast.typeKind(ms.types, reads: p.types, t: lit.ty) == ast.TypeKind.builtinArray 'emptyArray'
-			return datumArrayOf(b, p: p, ms: ms, module: module, ty: lit.ty, count: 0, value: 0 as ast.NodeID, capacity: 0)
+		let made = b.typeOf(p, ms: ms, t: structLitInfoAt(p, module: module, node: e).ty)
+		if ast.typeKind(ms.types, reads: p.types, t: made) == ast.TypeKind.builtinArray 'emptyArray'
+			return datumArrayOf(b, p: p, ms: ms, module: module, ty: made, count: 0, value: 0 as ast.NodeID, capacity: 0)
 		end 'emptyArray'
-		return datumRecord(b, p: p, ms: ms, t: lit.ty, tag: noTag, module: module, values: literalValues(p, ms: ms, e: e, module: module))
+		return datumRecord(b, p: p, ms: ms, t: made, tag: noTag, module: module, values: literalValues(p, ms: ms, e: e, module: module))
 	end 'structLitExpr'
 	if k == ast.NodeKind.byteStrLit then return datumByteString(b, p: p, ms: ms, module: module, e: e, ty: ty)
 	if k == ast.NodeKind.collectionLitExpr then return datumArray(b, p: p, ms: ms, module: module, tree: p.moduleAt(mi).tree, e: e, ty: ty)
@@ -482,7 +508,11 @@ function datumName(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleSta
 	if name.kind == ast.NameKind.nameConst 'const'
 		let value = constantExpr(p, name: name)
 		ast.enterExpr(p, module: value.module, node: value.node)
-		return datumValue(b, p: p, ms: ms, module: value.module, e: value.node)
+		// A constant is declared outside every generic.
+		let outer = exchange(b.bound, value: TypeBinding.none())
+		let read = datumValue(b, p: p, ms: ms, module: value.module, e: value.node)
+		b.bound = outer
+		return read
 	end 'const'
 	for i in 0 upto b.params.count() 'each'
 		if name.kind == ast.NameKind.nameLocal and b.params.get(i) == name.local then return b.argAt(i).clone()
@@ -495,8 +525,9 @@ end 'datumName'
 function datumCast(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, e ast.NodeID) returns DatumValue
 	let mi = ast.modIndex(module)
 	let inner = ast.castExprE(p.moduleAt(mi).tree, id: e)
-	let source = exprType(p, module: module, node: inner)
-	match ast.constantCast(ms.types, reads: p.types, src: source, target: exprType(p, module: module, node: e)) 'cast'
+	let source = b.typeAt(p, ms: ms, module: module, e: inner)
+	let target = b.typeAt(p, ms: ms, module: module, e: e)
+	match ast.constantCast(ms.types, reads: p.types, src: source, target: target) 'cast'
 		operand then return datumValue(b, p: p, ms: ms, module: module, e: inner)
 		word then return scalarValue(wordOf(ast.typeEntry(ms.types, reads: p.types, t: source).minVal))
 		built then panic("ir: a cast laid out in the data that is computed where it is read")
@@ -515,7 +546,8 @@ function datumCall(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleSta
 		for value in info.ordered 'each'
 			values.push(ExprRef.make(module, node: value))
 		end 'each'
-		return datumRecord(b, p: p, ms: ms, t: exprType(p, module: module, node: e), tag: indexOf(info.unionCase), module: module, values: values)
+		let made = b.typeAt(p, ms: ms, module: module, e: e)
+		return datumRecord(b, p: p, ms: ms, t: made, tag: indexOf(info.unionCase), module: module, values: values)
 	end 'ctor'
 	let fn = info.fn
 	if ast.isArrayCreate(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).intrinsic) 'create'
@@ -534,7 +566,11 @@ function datumCall(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleSta
 	end 'each'
 	let savedParams = exchange(b.params, value: params)
 	let savedArgs = exchange(b.args, value: args)
+	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).generics)
+	let given = ast.substituteTypes(ms.types, reads: p.types, ts: info.typeArgs, params: b.bound.params, args: b.bound.args)
+	let outer = exchange(b.bound, value: TypeBinding.make(generics, args: given))
 	let made = datumValue(b, p: p, ms: ms, module: fm, e: value)
+	b.bound = outer
 	b.params = savedParams
 	b.args = savedArgs
 	return made
@@ -558,7 +594,7 @@ function datumRecord(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleS
 		parts.push(DatumWord.number(tag as Word, bytes: layout.indexBytes, signed: false))
 	end 'case'
 	for i in 0 upto values.count() 'each'
-		let v = datumValue(b, p: p, ms: ms, module: values.get(i).module, e: values.get(i).node)
+		let v = datumPart(b, p: p, ms: ms, owner: t, value: values.get(i))
 		var offset as Count
 		var ty as ast.TypeID
 		var holding as ast.HoldingKind
@@ -577,6 +613,17 @@ function datumRecord(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleS
 	finishWordsBox(b.d, at: at, parts: parts, bytes: bytes)
 	return DatumValue.whole(DatumWord.make(DatumPart.box, value: wordAt(at)))
 end 'datumRecord'
+
+// datumPart is the value of a part of a record or a case of the type owner: a default is written in the declaration of owner, where its
+// type parameters stand for owner's arguments.
+function datumPart(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, value ExprRef) returns DatumValue
+	if not value.site.isDefault() then return datumValue(b, p: p, ms: ms, module: value.module, e: value.node)
+	let declared = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: owner)).typeParams)
+	let outer = exchange(b.bound, value: TypeBinding.make(declared, args: ast.typeArgsOf(ms.types, reads: p.types, t: owner)))
+	let made = datumValue(b, p: p, ms: ms, module: value.module, e: value.node)
+	b.bound = outer
+	return made
+end 'datumPart'
 
 // placeValue adds v to parts after the padding before the byte at, where a holder keeps a value of the type t as holding, in
 // the bytes that layout, the layout of that place, gives it.
@@ -804,7 +851,7 @@ function datumArray(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleSt
 	let elemsRef = ast.collectionLitExprElemsRef(tree, id: e)
 	var elements = DatumElements.forArray(b, p: p, ms: ms, array: ty)
 	for i in 0 upto tree.listLen(elemsRef) 'each'
-		addDatumElement(b, p: p, ms: ms, module: module, e: tree.listAt(elemsRef, index: i) as ast.NodeID, shape: shape, elements: elements)
+		_ = addDatumElement(b, p: p, ms: ms, module: module, e: tree.listAt(elemsRef, index: i) as ast.NodeID, shape: shape, elements: elements)
 	end 'each'
 	return finishDatumArray(b, shape: shape, elements: elements, capacity: 0)
 end 'datumArray'
@@ -848,13 +895,14 @@ function datumElementHolding(p ast.Project, ms ast.ModuleState, ty ast.TypeID) r
 	return ast.holdingKind(ms.types, reads: p.types, b: p.builtins, t: datumElement(p, ms: ms, ty: ty), holder: ast.Holder.inElement)
 end 'datumElementHolding'
 
-// addDatumElement lays out the element e of an array of the shape after elements.
-function addDatumElement(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, shape DatumShape, mutates elements DatumElements)
+// addDatumElement lays out the element e of an array of the shape after elements, and gives its value.
+function addDatumElement(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, shape DatumShape, mutates elements DatumElements) returns DatumValue
 	let v = datumValue(b, p: p, ms: ms, module: module, e: e)
 	if shape == DatumShape.bytes and wholeWord(v).part != DatumPart.scalar 'notByte'
 		panic("ir: an element of a packed array constant is no number")
 	end 'notByte'
 	elements.add(b, p: p, ms: ms, v: v)
+	return v
 end 'addDatumElement'
 
 // finishDatumArray adds the box of an array with its elements, laid out before it, and room for capacity of them, and gives it
@@ -878,7 +926,7 @@ end 'finishDatumArray'
 // otherwise none. `create(n, zeroed: false)` is the empty array; the room it reserves is the runtime's buffer, which is no
 // part of the value (the interpreter does not model it). The count is the one the type states or a constant argument.
 function datumArrayCreate(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, info ast.CallInfo, op ast.Intrinsic) returns DatumValue
-	let ty = exprType(p, module: module, node: e)
+	let ty = b.typeAt(p, ms: ms, module: module, e: e)
 	var count = 0 as Count
 	if op == ast.Intrinsic.intrFixedArrayCreate or op == ast.Intrinsic.intrFixedArrayFilled 'stated'
 		count = ast.statedCount(ms.types, reads: p.types, t: ty)
@@ -910,8 +958,8 @@ function createArgument(info ast.CallInfo, index Count) returns ast.NodeID
 end 'createArgument'
 
 // datumArrayOf lays out an array of the type ty of count elements, with room for capacity of them: each a copy of the value,
-// laid out again for each so that no two share a box, or, where there is no value, a zero, which an element with no zero has
-// none of.
+// laid out again for each so that no two share a box or a text, or, where there is no value, a zero, which an element with no
+// zero has none of.
 function datumArrayOf(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, ty ast.TypeID, count Count, value ast.NodeID, capacity Count) returns DatumValue
 	let shape = datumArrayShape(p, ms: ms, ty: ty)
 	var n = count
@@ -919,12 +967,18 @@ function datumArrayOf(mutates b DatumBuild, p ast.Project, mutates ms ast.Module
 		n = 0
 	end 'noZero'
 	var elements = DatumElements.forArray(b, p: p, ms: ms, array: ty)
-	for _ in 0 upto n 'each'
+	while elements.length < n 'each'
 		if value == 0 'zero'
 			elements.addZero()
-		end 'zero' else 'value'
-			addDatumElement(b, p: p, ms: ms, module: module, e: value, shape: shape, elements: elements)
-		end 'value'
+			continue 'each'
+		end 'zero'
+		let boxes = b.d.boxes.count()
+		let texts = b.d.texts.count()
+		let v = addDatumElement(b, p: p, ms: ms, module: module, e: value, shape: shape, elements: elements)
+		if b.d.boxes.count() != boxes or b.d.texts.count() != texts then continue 'each'
+		while elements.length < n 'same'
+			elements.add(b, p: p, ms: ms, v: v)
+		end 'same'
 	end 'each'
 	return finishDatumArray(b, shape: shape, elements: elements, capacity: capacity)
 end 'datumArrayOf'

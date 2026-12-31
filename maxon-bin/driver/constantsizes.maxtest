@@ -15,9 +15,9 @@ function noteSizes(mutates sizes DatumSizes, functions ir.IrFunctionList)
 	end 'functions'
 end 'noteSizes'
 
-// datumSizes lowers the program of sizedForms in p and gives the bytes of each of its datums.
-function datumSizes(mutates p ast.Project) returns DatumSizes
-	let generated = loweredProgram(p, path: "constantsizes.maxon", text: sizedForms)
+// datumSizes lowers the program of text in p and gives the bytes of each of its datums.
+function datumSizes(mutates p ast.Project, text String) returns DatumSizes
+	let generated = loweredProgram(p, path: "constantsizes.maxon", text: text)
 	var sizes = DatumSizes.create()
 	for functions in generated.modules 'modules'
 		noteSizes(sizes, functions: functions)
@@ -35,9 +35,12 @@ function expectCounted(sizes DatumSizes, name String, walked ast.Walked)
 	panic("constantsizes: no function reads a datum of {name}")
 end 'expectCounted'
 
-test 'the walk of a constant counts the bytes its datum takes'
+// expectSizes holds the walk of each constant and raw value of the program of text to the bytes of its datum, in the layout, and count to
+// how many of them are data.
+function expectSizes(text String, layout ast.LayoutPurpose, count Count)
 	var p = ast.Project.new("", home: checkoutHome(), target: ast.Target.host())
-	let sizes = datumSizes(p)
+	p.switches.emittedLayout = layout
+	let sizes = datumSizes(p, text: text)
 	var ms = ast.lendProject(p)
 	let place = modulePlace(p, path: "")
 	let module = p.moduleAt(place)
@@ -60,8 +63,111 @@ test 'the walk of a constant counts the bytes its datum takes'
 		compared = table.successor(compared)
 	end 'decls'
 	ast.giveBack(p, ms: ms)
-	table.assertEqStr("{compared}", expected: "35", label: "the data that the program's constants and raw values are")
+	table.assertEqStr("{compared}", expected: "{count}", label: "the data that the program's constants and raw values are in the layout {layout.name}")
+end 'expectSizes'
+
+test 'the walk of a constant counts the bytes its datum takes'
+	for layout in [ast.LayoutPurpose.current, ast.LayoutPurpose.numeric] 'layouts'
+		expectSizes(sizedForms, layout: layout, count: 35)
+	end 'layouts'
 end 'the walk of a constant counts the bytes its datum takes'
+
+// genericHead declares what the programs below make constants of: records of narrow numbers, held in place, and a union over
+// a type parameter.
+let genericHead = "typealias Tiny = int(0 to 100)\n\ntypealias Low = int(-100 to 100)\n\ntypealias Mid = int(-30000 to 30000)\n\ntypealias Texts = Array with String\n\nunion Maybe uses T\n\tsome(value T)\n\tnone\nend 'Maybe'\n\ntype Dot\n\texport var x as Tiny\n\n\tstatic function of(x Tiny) returns Self\n\t\treturn Self\{x: x\}\n\tend 'of'\nend 'Dot'\n\ntype Point\n\texport var x as Tiny\n\texport var y as Mid\n\n\tstatic function of(x Tiny, y Mid) returns Self\n\t\treturn Self\{x: x, y: y\}\n\tend 'of'\nend 'Point'\n\ntype Dots\n\texport var a = Dot.of(1)\n\texport var b = Dot.of(2)\n\texport var n = -1 as Low\n\n\tstatic function of() returns Self\n\t\treturn Self\{\}\n\tend 'of'\nend 'Dots'\n\n"
+
+// heldConstant declares the constant name, whose field v is left to its default, made by the call of a factory: a constant's value may
+// call no factory of a generic type itself.
+function heldConstant(name String, call String) returns String
+	return "type Of{name}\n\texport var v = {call}\n\n\tstatic function make() returns Self\n\t\treturn Self\{\}\n\tend 'make'\nend 'Of{name}'\n\nlet {name} = Of{name}.make()\n\n"
+end 'heldConstant'
+
+// genericForms declares generic types whose defaults and factories write types over their type parameters.
+let genericForms = "type Cell uses T\n\texport var way = Maybe.none as Maybe with T\n\texport var n = -7 as Low\n\n\tstatic function of() returns Self\n\t\treturn Self\{\}\n\tend 'of'\nend 'Cell'\n\ntype Ways uses T where T implements Copyable\n\ttypealias List = Array with (Maybe with T)\n\ttypealias Held = Cell with T\n\texport var ways = List.filled(3, value: Maybe.none)\n\texport var cell = Held.of()\n\texport var n = -3 as Low\n\n\tstatic function of() returns Self\n\t\treturn Self\{\}\n\tend 'of'\nend 'Ways'\n\ntype Cells uses T where T implements Copyable\n\ttypealias Held = Cell with T\n\ttypealias List = Array with Held\n\texport var cells = List.filled(2, value: Held.of())\n\texport var n = -4 as Low\n\n\tstatic function of() returns Self\n\t\treturn Self\{\}\n\tend 'of'\nend 'Cells'\n\ntype Room uses T\n\ttypealias List = Array with T\n\texport var room = List.create(5, zeroed: false)\n\texport var n = -5 as Low\n\n\tstatic function of() returns Self\n\t\treturn Self\{\}\n\tend 'of'\nend 'Room'\n\ntype Given uses T\n\texport var way as Maybe with T\n\texport var pair as (Low, Maybe with T)\n\texport var n as Low\n\n\tstatic function of(consumes item T) returns Self\n\t\treturn Self\{way: Maybe.some(item), pair: (-8, Maybe.none), n: -6\}\n\tend 'of'\nend 'Given'\n\n"
+
+// atEachArgument is genericForms with constants of each of its types at type arguments held in every way, and a main that
+// reads them.
+function atEachArgument() returns String
+	var out = "{genericHead}{genericForms}"
+	var reads = "let dots = Dots.of()\n\nfunction main() returns ExitCode\n\tprint(\"\{dots.n\}\\n\")\n"
+	for (i, given) in [("Tiny", "7"), ("bool", "true"), ("Mid", "-300"), ("String", "\"a text\""), ("Texts", "[\"one\"] as Texts"), ("Dot", "Dot.of(1)"), ("Point", "Point.of(1, y: -2)"), ("((String, Tiny))", "(\"pair\", 9)")].enumerated() 'arguments'
+		let (arg, value) = given
+		for (name, passed) in [("Ways", ""), ("Cells", ""), ("Room", ""), ("Given", value.clone())] 'types'
+			out = "{out}typealias {name}{i} = {name} with {arg}\n\n{heldConstant("a{name}{i}", call: "{name}{i}.of({passed})")}"
+			reads = "{reads}\tprint(\"\{a{name}{i}.v.n\}\\n\")\n"
+		end 'types'
+	end 'arguments'
+	out = "{out}{reads}"
+	out = "{out}\treturn 0\nend 'main'\n"
+	return out
+end 'atEachArgument'
+
+test 'the walk of a constant of generic code counts the bytes its datum takes at each type argument'
+	for layout in [ast.LayoutPurpose.current, ast.LayoutPurpose.numeric] 'layouts'
+		expectSizes(atEachArgument(), layout: layout, count: 31)
+	end 'layouts'
+end 'the walk of a constant of generic code counts the bytes its datum takes at each type argument'
+
+// fullForms declares types whose list has the most elements that the limit leaves room for, of a word, of a String's two and of one byte.
+let fullForms = "type Words uses T\n\ttypealias List = Array with (Maybe with T)\n\texport var list = List.create(2097147, zeroed: false)\n\n\tstatic function of() returns Self\n\t\treturn Self\{\}\n\tend 'of'\nend 'Words'\n\ntype Pairs uses T\n\ttypealias List = Array with (Maybe with T)\n\texport var list = List.create(1048573, zeroed: false)\n\n\tstatic function of() returns Self\n\t\treturn Self\{\}\n\tend 'of'\nend 'Pairs'\n\ntype Bytes uses T\n\ttypealias List = Array with T\n\texport var list = List.create(16777176, zeroed: false)\n\n\tstatic function of() returns Self\n\t\treturn Self\{\}\n\tend 'of'\nend 'Bytes'\n\ntypealias TextWords = Words with Texts\n\ntypealias TextPairs = Pairs with String\n\ntypealias ByteList = Bytes with Byte\n\nfunction main() returns ExitCode\n\tprint(\"\{words.v.list.count()\} \{pairs.v.list.count()\} \{bytes.v.list.count()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'a constant of generic code may lay out as many elements as the limit has room for'
+	for layout in [ast.LayoutPurpose.current, ast.LayoutPurpose.numeric] 'layouts'
+		expectSizes("{genericHead}{heldConstant("words", call: "TextWords.of()")}{heldConstant("pairs", call: "TextPairs.of()")}{heldConstant("bytes", call: "ByteList.of()")}{fullForms}", layout: layout, count: 3)
+	end 'layouts'
+end 'a constant of generic code may lay out as many elements as the limit has room for'
+
+// chainLevels is how many generic types name the one below them twice in typeChain.
+let chainLevels = 10 as Count
+
+// typeChain declares a chain of generic types, whose constant holds the lowest of them once more often for each level, each time at the
+// same type arguments, which one of the two names writes out.
+function typeChain() returns String
+	var out = "{genericHead}{genericForms}type L0 uses T, U\n\texport var way = Maybe.none as Maybe with T\n\texport var other = Maybe.none as Maybe with U\n\n\tstatic function of() returns Self\n\t\treturn Self\{\}\n\tend 'of'\nend 'L0'\n\n"
+	for i in 1 to chainLevels 'levels'
+		let below = i - 1
+		out = "{out}type L{i} uses T, U\n\ttypealias Written = L{below} with (T, Cell with T)\n\ttypealias Named = L{below} with (T, U)\n\texport var a = Written.of()\n\texport var b = Named.of()\n\n\tstatic function of() returns Self\n\t\treturn Self\{\}\n\tend 'of'\nend 'L{i}'\n\n"
+	end 'levels'
+	out = "{out}typealias Top = L{chainLevels} with (Texts, Cell with Texts)\n\n{heldConstant("chain", call: "Top.of()")}function main() returns ExitCode\n\tprint(\"\{chain.v.a.b.b.a.a.b.b.a.a.b.way.name\}\\n\")\n\treturn 0\nend 'main'\n"
+	return out
+end 'typeChain'
+
+test 'the walk of a constant reads what generic code makes once at equal type arguments'
+	var p = ast.Project.new("", home: checkoutHome(), target: ast.Target.host())
+	var ms = lentLowered(p, path: "constantchain.maxon", text: typeChain())
+	let place = modulePlace(p, path: "")
+	let module = p.moduleAt(place)
+	for (ord, decl) in module.decls.enumerated() 'decls'
+		if not decl.isConst() then continue 'decls'
+		let ref = ast.DeclRef.make(module.id, ordinal: try ord as ast.DeclOrdinal otherwise panic("too many declarations"))
+		var walk = ast.FormWalk.afterCheck()
+		let walked = ast.walkedConstant(walk, p: p, ms: ms, typing: p.typingAt(place), tree: module.tree, ref: ref)
+		if walked.form != ast.ConstForm.box then panic("constantsizes: the constant {decl.name()} is no data")
+		// The constant, the body it calls and the default there; each level's body and its two defaults, and as many of the lowest type's.
+		let expected = 3 + (chainLevels + 1) * 3
+		table.assertEqStr("{walk.kept()}", expected: "{expected}", label: "the values that the walk of {decl.name()} read")
+	end 'decls'
+	ast.giveBack(p, ms: ms)
+end 'the walk of a constant reads what generic code makes once at equal type arguments'
+
+// endlessForms are constants of generic types that hold one of themselves, at the same type arguments, at the other's, and in a factory with
+// a parameter: each compiles, and has no end as it runs.
+let endlessForms = "type Loop uses T\n\texport var next = Maybe.some(Loop.of()) as Maybe with (Loop with T)\n\texport var n = -5 as Low\n\n\tstatic function of() returns Self\n\t\treturn Self\{\}\n\tend 'of'\nend 'Loop'\n\ntype Swap uses A, B\n\ttypealias Next = Swap with (B, A)\n\texport var next = Maybe.some(Next.of()) as Maybe with Next\n\texport var n = -5 as Low\n\n\tstatic function of() returns Self\n\t\treturn Self\{\}\n\tend 'of'\nend 'Swap'\n\ntype Taken uses T\n\texport var next as Maybe with (Taken with T)\n\texport var n as Low\n\n\tstatic function of(n Low) returns Self\n\t\treturn Self\{next: Maybe.some(Taken.of(n)), n: n\}\n\tend 'of'\nend 'Taken'\n\ntypealias TextLoop = Loop with String\n\ntypealias TextSwap = Swap with (String, Tiny)\n\ntypealias TextTaken = Taken with String\n\nfunction main() returns ExitCode\n\tprint(\"\{loop.v.n\} \{swap.v.n\} \{taken.v.n\}\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'the walk of a constant of a generic type that holds itself ends, and the constant is built'
+	var p = ast.Project.new("", home: checkoutHome(), target: ast.Target.host())
+	var ms = lentLowered(p, path: "constantendless.maxon", text: "{genericHead}{heldConstant("loop", call: "TextLoop.of()")}{heldConstant("swap", call: "TextSwap.of()")}{heldConstant("taken", call: "TextTaken.of(3)")}{endlessForms}")
+	let module = p.moduleAt(modulePlace(p, path: ""))
+	var walked = 0 as Count
+	for (ord, decl) in module.decls.enumerated() 'decls'
+		if not decl.isConst() then continue 'decls'
+		let ref = ast.DeclRef.make(module.id, ordinal: try ord as ast.DeclOrdinal otherwise panic("too many declarations"))
+		if ast.constantForm(p, ms: ms, ref: ref).form != ast.ConstForm.built then panic("constantsizes: the constant {decl.name()}, which has no end, is not built")
+		walked = table.successor(walked)
+	end 'decls'
+	ast.giveBack(p, ms: ms)
+	table.assertEqStr("{walked}", expected: "3", label: "the constants of the program")
+end 'the walk of a constant of a generic type that holds itself ends, and the constant is built'
 
 let assumedForms = "typealias Whole = int(0 to i64.max)\n\ntype Point\n\texport var x = 1 as Whole\n\texport var y = 2 as Whole\n\n\tstatic function make(x Whole) returns Self\n\t\treturn Self\{x: x\}\n\tend 'make'\n\n\tstatic let zero = Self\{\}\nend 'Point'\n\ntype Blank\n\texport var at = Point.make(1)\n\n\tstatic let inPlaceOnly = Self\{\}\nend 'Blank'\n\ntype Named\n\texport var name = \"a name\"\n\texport var at = Point.make(3)\n\texport var n as Whole\n\n\tstatic let textAndPlace = Self\{n: 1\}\nend 'Named'\n\ntype Line\n\texport var from as Point\n\texport var to = Point.make(2)\n\n\tstatic let halfSeen = Self\{from: Point.zero\}\n\n\tstatic let calls = Self\{from: Point.make(9)\}\nend 'Line'\n\nfunction main() returns ExitCode\n\tprint(\"\{Point.zero.x\} \{Blank.inPlaceOnly.at.x\} \{Named.textAndPlace.n\} \{Line.halfSeen.from.x\} \{Line.calls.to.x\}\\n\")\n\treturn 0\nend 'main'\n"
 
