@@ -130,6 +130,26 @@ test 'a foreign type with a static library that is declared twice is refused on 
 	end 'targets'
 end 'a foreign type with a static library that is declared twice is refused on every target, and no part of it is kept'
 
+// The program of a compile reads a view of the modules' products, beside the emits, and asks there for the key that a generic foreign type's part
+// is kept under.
+test 'a generic foreign type with a static library is linked on every target'
+	let linuxArm64 = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)
+	let macos = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)
+	for target in [ast.Target.windowsX64(), ast.Target.linuxX64(), linuxArm64, macos] 'targets'
+		let (fixture, declared) = staticFixtureOf(target)
+		var made = TestDirectory.make("static-libraries", of: "generic")
+		writeLibrary(FilePath.joinedSpelling(made.path, name: "glue.lib"), content: fileBytes("{partFixtureDirectory}/{fixture}"))
+		let program = "type Tag\n\tstatic function create() returns Self\n\t\treturn Self\{\}\n\tend 'create'\nend 'Tag'\n\nforeign type Strings uses Label has library \"glue.lib\"\n\texport var label as Label\n\tforeign function {declared}(k CInt) returns CInt\nend 'Strings'\n\ntypealias Tagged = Strings with Tag\n\nfunction main() returns ExitCode\n\tvar strings = try Tagged.open(Tag.create()) otherwise panic(\"the library does not open\")\n\t_ = try strings.{declared}(1) otherwise panic(\"the call failed\")\n\tstrings.close()\n\treturn 0\nend 'main'\n"
+		writeTestFile(FilePath.joinedSpelling(made.path, name: "main{project.sourceExtension}"), text: program)
+		var options = made.process.options(checkoutHome())
+		options.keepsRunning = true
+		options.target = target.clone()
+		let built = buildPath(made.path, output: stagedExecutable(made.path, name: "linked", target: target), options: options, hold: BuildControl.free).unstopped()
+		made.ended()
+		table.assertEqStr(joinErrors(built.errors), expected: "", label: "{target.name()}")
+	end 'targets'
+end 'a generic foreign type with a static library is linked on every target'
+
 function writeLibrary(path String, content ByteArray)
 	try File.writeBinary(try FilePath.from(path) otherwise panic("{path} is not a path"), content: content) otherwise panic("{path} cannot be written")
 end 'writeLibrary'
