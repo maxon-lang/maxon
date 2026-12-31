@@ -2370,6 +2370,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 00:32:30 | 3b462f40 | A test that never holds keeps how its places compare with others | 540639 | 11167 | 11189 | 10505 | 24202240 | 2018.2 | 2124.1 | eric-pc x64-windows | busy machine | 5782 | 125739 | 16.1 | 3.9 | 1.3 | 35380 | — | 251583166905 (index 91.062979, 91669ff2) |
 | 2026-12-31 00:35:02 | 8690992b | A byte that is lent may be written in the low byte of a word, as it may be read there (#1217) | 540648 | 9424 | 10032 | 9870 | 24202624 | 2042.1 | 2146.4 | eric-pc x64-windows | C2 +4.6%, Cached +6.8% since a327bc24, Lint +8.6% since a327bc24 | 5501 | 125739 | 4.3 | 1.8 | 1.3 | 31746 | — | 251984156388 (index 90.812710, 91669ff2) |
 | 2026-12-31 00:50:40 | fbc6c2fd | The runtime's README names the files and functions that runtime/ has | 540648 | 9659 | 9818 | 9502 | 24202624 | 2044.4 | 2147.9 | eric-pc x64-windows | Cached +9.1% since a327bc24, Lint +9.6% since a327bc24 | 5622 | 125739 | 4.9 | 4.6 | 0.2 | 32046 | — | 252222206359 (index 91.036081, 91669ff2) |
+| 2026-12-31 01:03:40 | 87297ffd | The duplication scan bounds a family by its callables' bodies | 540398 | 10215 | 10560 | 9812 | 24203136 | 2026.4 | 2129.1 | eric-pc x64-windows | Cached +6.1% since a327bc24, Lint +10.0% since a327bc24 | 5463 | 125724 | 1.2 | 0.7 | 0.8 | 32146 | — | 252305784140 (index 90.829770, 91669ff2) |
 
 ## Accepted rises
 
@@ -3910,6 +3911,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 00:32:30 | 3b462f40 | eric-pc x64-windows | 6 | 49610276 | 11323.0 | 17406 | 1208.2 | 1.998 | 2.32 | 1.84 | — | 30158689 | 2.000 |
 | 2026-12-31 00:35:02 | 8690992b | eric-pc x64-windows | 6 | 49610276 | 11323.0 | 16203 | 1217.7 | 1.998 | 2.26 | 1.84 | — | 30158689 | 2.000 |
 | 2026-12-31 00:50:40 | fbc6c2fd | eric-pc x64-windows | 6 | 49610276 | 11323.0 | 17250 | 1213.6 | 1.998 | 2.05 | 1.79 | — | 30158689 | 2.000 |
+| 2026-12-31 01:03:40 | 87297ffd | eric-pc x64-windows | 6 | 49610822 | 11323.0 | 16062 | 1207.3 | 1.998 | 2.22 | 1.82 | — | 30160274 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
