@@ -2478,6 +2478,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 22:52:25 | 66e0e439 | An element of an array of records held in place is found through the hoisted buffer at any stride | 487897 | 8450 | 8892 | 7555 | 21839104 | 1462.1 | 1499.8 | eric-pc x64-windows | Peak MB +4.0% since a7af4157 | 5078 | 126806 | 1.1 | 0.6 | 0.2 | 29063 | — | 228939139964 (index 88.547984, f9abec09) |
 | 2026-12-31 23:02:17 | 70e74ae6 | The corpus case of the sends that wait is formatted | 487897 | 8470 | 8978 | 7593 | 21839104 | 1462.1 | 1499.0 | eric-pc x64-windows | Peak MB +4.0% since a7af4157 | 5079 | 126806 | 0.9 | 1.9 | 0.1 | 29057 | — | 228369988880 (index 88.522645, f9abec09) |
 | 2026-12-31 23:05:18 | d61b9a3c | The list of reserved values holds noNode and noCall | 487897 | 8596 | 8919 | 7532 | 21839104 | 1459.9 | 1494.3 | eric-pc x64-windows | Peak MB +3.8% since a7af4157 | 5066 | 126806 | 5.0 | 1.0 | 0.4 | 29030 | — | 228648624515 (index 88.530643, f9abec09) |
+| 2026-12-31 23:15:25 | 54d9fe05 | The harness of the long compare has a share of the scheduler lane | 487902 | 8403 | 8983 | 7120 | 21839168 | 1463.5 | 1502.5 | eric-pc x64-windows | Peak MB +4.0% since a7af4157 | 5095 | 126806 | 7.0 | 2.2 | 0.1 | 29049 | — | 228380638892 (index 88.570559, f9abec09) |
 
 ## Accepted rises
 
@@ -4144,6 +4145,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 22:52:25 | 66e0e439 | eric-pc x64-windows | 6 | 50631389 | 9306.6 | 62421 | 1005.0 | 1.994 | 5.85 | 4.33 | — | 31395004 | 2.001 |
 | 2026-12-31 23:02:17 | 70e74ae6 | eric-pc x64-windows | 6 | 50631389 | 9306.6 | 62828 | 1004.9 | 1.994 | 5.93 | 4.34 | — | 31395004 | 2.001 |
 | 2026-12-31 23:05:18 | d61b9a3c | eric-pc x64-windows | 6 | 50631389 | 9306.6 | 63015 | 1004.3 | 1.994 | 6.02 | 4.37 | — | 31395004 | 2.001 |
+| 2026-12-31 23:15:25 | 54d9fe05 | eric-pc x64-windows | 6 | 50631389 | 9306.6 | 63328 | 1006.2 | 1.994 | 6.25 | 4.45 | — | 31395004 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
