@@ -1,0 +1,136 @@
+// A take of released pages commits them with the page heap's lock let go, as Go's allocSpan makes its sysUsed after
+// unlock(&h.lock), so no other thread's take or free waits for a commit. A thread of the test takes a run of pages never used,
+// on a page heap of its own that is marked monitored so that no free makes a pass, and then extends it, and testHoldCommit
+// holds it before each commit. Both times main finds the lock free and the pages counted in use. It cannot extend the run
+// below into them, its takes lie past them, and a scavenge gives back the run below, which it has freed, and none of them.
+// with: runtime/calls
+// with: runtime/centralstacks
+// with: runtime/heapparties
+// with: runtime/threads
+// with: runtime/watches
+//> the lock is free while a take commits true
+//> the take's pages are in use then 512
+//> no other run's extension or take has them true
+//> a scavenge then gives back the freed run below them alone true
+//> the lock is free while an extension commits true
+//> the extension's pages are in use then 1024
+//> no other take has them true
+//> the run was extended and holds what is written to it true
+// unsupported-targets: wasm32-wasi
+
+// The run below the taken one, a whole release group of the largest size, a system page of 64 KB.
+let testBelowPages = 8 as Count
+
+let testRunPages = 512 as Count
+
+let testMorePages = 1024 as Count
+
+// A run that main takes while a commit is held, longer than the run below.
+let testBesidePages = 64 as Count
+
+// The record the thread shares with main: the page heap, the gates of its take and of its extension, and whether the run was
+// extended and held what was written to it.
+let sharedPagesOffset = 0 as Count
+
+let sharedTakeOffset = 8 as Count
+
+let sharedExtendOffset = 16 as Count
+
+let sharedWholeOffset = 24 as Count
+
+let sharedBytes = 32 as Count
+
+let testMark = 0x5A as Count
+
+function testRun(pages Count, count Count) returns Count
+	return pageAlloc(pages, count: count, zeroFrom: 0, zeroTo: runBytes(count))
+end 'testRun'
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	_ = schedPin()
+	let pages = newArena(noArena, count: 1)
+	pagesMonitored(pages)
+	// The pages from the header's end to a group's start, so that the run below starts one.
+	let header = headerPages(arenaPages)
+	_ = testRun(pages, count: __Raw.wrappingSub(alignedUp(header, unit: testBelowPages), right: header))
+	let below = testRun(pages, count: testBelowPages)
+	let start = __Raw.wrappingAdd(below, right: runBytes(testBelowPages))
+	let shared = alloc(sharedBytes)
+	__Raw.storeWord(shared, offset: sharedPagesOffset, value: pages)
+	holdMonitor(scheduler)
+	let thread = startTestThread(scheduler, code: __Raw.codeAddress("taker"), argument: shared)
+	let inUse = __Raw.loadAcquire(pages, offset: pagesInUseOffset)
+	awaitHeldCommit(scheduler, shared: shared, gate: sharedTakeOffset)
+	let takeLockFree = pagesLockIsFree(pages)
+	var takeInUse = 0 as Count
+	var takeApart = false
+	var scavenged = false
+	var beside = noBox
+	if takeLockFree 'free'
+		takeInUse = __Raw.wrappingSub(__Raw.loadAcquire(pages, offset: pagesInUseOffset), right: inUse)
+		let extended = pageExtend(pages, run: below, count: testBelowPages, more: 1)
+		beside = testRun(pages, count: testBesidePages)
+		takeApart = not extended and beside == __Raw.wrappingAdd(start, right: runBytes(testRunPages))
+		pageFree(pages, run: below, count: testBelowPages)
+		let first = callOnWorkerStack(__Raw.codeAddress("scavengeNow"), word: pages)
+		scavenged = first == 0 and callOnWorkerStack(__Raw.codeAddress("scavengeNow"), word: pages) == runBytes(testBelowPages)
+	end 'free'
+	testHoldsChange(scheduler, clear: testHoldCommit, add: 0)
+	testHoldsChange(scheduler, clear: testCommitHeld, add: 0)
+	// The extension starts with the pages of the run beside, which are committed, and goes on into pages never used.
+	if beside != noBox then pageFree(pages, run: beside, count: testBesidePages)
+	let inUseBeforeExtension = __Raw.loadAcquire(pages, offset: pagesInUseOffset)
+	awaitHeldCommit(scheduler, shared: shared, gate: sharedExtendOffset)
+	let extendLockFree = pagesLockIsFree(pages)
+	var extendInUse = 0 as Count
+	var extendApart = false
+	if extendLockFree 'free'
+		extendInUse = __Raw.wrappingSub(__Raw.loadAcquire(pages, offset: pagesInUseOffset), right: inUseBeforeExtension)
+		let later = testRun(pages, count: testBesidePages)
+		extendApart = later == __Raw.wrappingAdd(start, right: runBytes(testRunPages + testMorePages))
+	end 'free'
+	testHoldsChange(scheduler, clear: testHoldCommit, add: 0)
+	awaitStopped(thread)
+	releaseMonitor(scheduler)
+	let whole = __Raw.loadAcquire(shared, offset: sharedWholeOffset) == set
+	free(shared)
+	print("the lock is free while a take commits {takeLockFree}\n")
+	print("the take's pages are in use then {takeInUse}\n")
+	print("no other run's extension or take has them {takeApart}\n")
+	print("a scavenge then gives back the freed run below them alone {scavenged}\n")
+	print("the lock is free while an extension commits {extendLockFree}\n")
+	print("the extension's pages are in use then {extendInUse}\n")
+	print("no other take has them {extendApart}\n")
+	print("the run was extended and holds what is written to it {whole}\n")
+	return 0
+end 'main'
+
+// awaitHeldCommit opens one of the taker's gates and sleeps until the taker is held before the commit that follows it.
+function awaitHeldCommit(scheduler Count, shared Count, gate Count)
+	__Raw.storeRelease(shared, offset: gate, value: set)
+	testStateChanged(scheduler)
+	holdUntil(scheduler, hold: testWatch, bits: testCommitHeld, value: testCommitHeld)
+end 'awaitHeldCommit'
+
+// taker arms the hold itself, right before the call whose commit it is to hold, so that no other commit of the program meets it.
+function taker(context Count) returns Count
+	setThreadIdentity(context)
+	let shared = testThreadArgument(context)
+	let scheduler = schedulerOfThread()
+	let pages = __Raw.loadWord(shared, offset: sharedPagesOffset)
+	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(shared, right: sharedTakeOffset))
+	testHoldsChange(scheduler, clear: 0, add: testHoldCommit)
+	let run = testRun(pages, count: testRunPages)
+	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(shared, right: sharedExtendOffset))
+	testHoldsChange(scheduler, clear: 0, add: testHoldCommit)
+	let extended = pageExtend(pages, run: run, count: testRunPages, more: testMorePages)
+	if extended 'holds'
+		let last = __Raw.wrappingSub(runBytes(testRunPages + testMorePages), right: wordBytes)
+		__Raw.storeWord(run, offset: last, value: testMark)
+		if __Raw.loadWord(run, offset: last) == testMark then __Raw.storeRelease(shared, offset: sharedWholeOffset, value: set)
+	end 'holds'
+	endTestThread(context)
+	return 0
+end 'taker'

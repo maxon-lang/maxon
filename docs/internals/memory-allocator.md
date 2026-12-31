@@ -166,6 +166,12 @@ pages while the heap retains more than the goal gives back as many at once, rece
 `scavenge(nbytes)`, it counts what it gave back itself and stops at what the take committed, but for the rest of its last
 group, whatever other threads free or release meanwhile.
 
+A take commits its released pages (`sysUsed`: `VirtualAlloc` on Windows, nothing elsewhere) with the page heap's lock let
+go, after that release, as Go's `allocSpan` does, so no other thread waits for a commit, whose length grows with the run
+(`takeRunAndUnlock`). The run is marked given out and counted under the lock, so no take, extension or release has its pages
+meanwhile. A refused commit ends the process. The map of an arena as it grows (`sysMap`) and the commit of a new arena's
+header stay under the lock, as in Go's `mheap.grow`.
+
 Memory goes back a piece at a time, as Go's `scavengeOne` does it: at most `releasePiecePages` (512 pages, 4 MB) of
 neighbouring groups are marked given out under the page heap's lock, the system is called with the lock let go, and the pages
 are then marked free and released. A take meanwhile finds them in use and goes on to the next free run, and an extension into

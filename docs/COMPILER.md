@@ -8585,7 +8585,10 @@ nothing.
   millisecond a round and at least one hold of the lock, leaving the rest to the next round, which is due at once; a program without the scheduler has no
   monitor, and there a pass is due once 8 MB of pages have been freed since the last, so the run freed last stays committed until the program frees more or
   scavenges. No take or free of pages reads the
-  clock, and no thread holds its lock through a system call that gives memory back. A busy program keeps its free pages and faults none in again; an
+  clock, and no thread holds its lock through a system call that gives memory back. A take that takes released pages commits
+  them (`sysUsed`, a `VirtualAlloc` on Windows and nothing elsewhere) once it has let the lock go and after that release, as
+  Go's `allocSpan` does; the map of an arena as it grows and the commit of a new arena's header stay under the lock, as in
+  Go's `mheap.grow`. A busy program keeps its free pages and faults none in again; an
   idle one gives them back within two seconds, so an idle service holds no more than it did.
 - **Counting allocations.** The runtime knows the heap boxes that are allocated and not freed in every executable, so the
   runtime is the same code whatever the build: each heap counts the slots it carves and the large boxes it holds, less those

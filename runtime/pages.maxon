@@ -20,7 +20,9 @@
 // back by a release (sysUnused). A page past the mapped part faults when read, so a stray access is found where it is made, and a
 // system that charges what is mapped (a data limit, vm.overcommit_memory=2) charges what runs take, not the arena. A call that the
 // system refuses ends the process through the fatal door as Go's throw does, once the page heap's lock is given up
-// (pagesRefused), since the end runs code that allocates.
+// (pagesRefused), since the end runs code that allocates. The reserve, the map and the commit of an arena's header are made
+// under the lock, as Go's mheap.grow makes its sysAlloc and sysMap; the commit of a run's released pages is made once the
+// lock is let go, as Go's mheap.allocSpan makes its sysUsed (takeRunAndUnlock).
 // Pages that are released are zero when the run takes them, and so are the pages of an arena never used; only the dirty
 // pages of a run are zeroed, and only the bytes of them that the caller asks for, as Go's needzero spares memory fresh
 // from the system, and growslice clears only the tail that its copy does not write.
@@ -388,14 +390,13 @@ function lowestRun(pages Count, count Count) returns (Count, Count)
 	return (first, arena)
 end 'lowestRun'
 
-// runTaken takes the free run of count pages at an arena's page first, lets the lock go, releases for the growth that the run
-// made and gives the run's address, its bytes from zeroFrom to zeroTo zeroed.
+// runTaken takes the free run of count pages at an arena's page first (takeRunAndUnlock) and gives the run's address, its
+// bytes from zeroFrom to zeroTo zeroed. The zeroing comes after the take, since its span may cross released pages, which fault
+// until they are committed.
 function runTaken(pages Count, arena Count, first Count, count Count, counted Count, zeroFrom Count, zeroTo Count) returns Count
 	let zeroStart = dirtyStart(arena, first: first, from: zeroFrom, to: zeroTo)
 	let zeroEnd = dirtyEnd(arena, first: first, from: zeroFrom, to: zeroTo)
-	let released = takeRun(pages, arena: arena, first: first, count: count, counted: counted)
-	unlockHeap(pages, offset: pagesLockOffset)
-	if released != 0 then releaseForGrowth(pages, grew: released)
+	takeRunAndUnlock(pages, arena: arena, first: first, count: count, counted: counted)
 	let run = pageAddress(arena, page: first)
 	if zeroEnd > zeroStart then zeroRange(run, from: zeroStart, count: zeroedSpan(zeroStart, to: zeroEnd))
 	return run
@@ -462,9 +463,7 @@ function pageExtendOnWorker(call Count) returns Count
 		unlockHeap(pages, offset: pagesLockOffset)
 		return 0
 	end 'taken'
-	let released = takeRun(pages, arena: arena, first: at, count: more, counted: pagesInUseOffset)
-	unlockHeap(pages, offset: pagesLockOffset)
-	if released != 0 then releaseForGrowth(pages, grew: released)
+	takeRunAndUnlock(pages, arena: arena, first: at, count: more, counted: pagesInUseOffset)
 	return 1
 end 'pageExtendOnWorker'
 
@@ -705,15 +704,33 @@ function findRun(arena Count, count Count) returns Count
 	return noPage
 end 'findRun'
 
-// takeRun marks a free run of an arena given out: it makes the pages of it that are released usable, which are zero, and marks
-// every page of it in use, dirty and counted, under the lock. It gives how many pages it made usable, by which the run grew what the
-// program holds (releaseForGrowth).
-function takeRun(pages Count, arena Count, first Count, count Count, counted Count) returns Count
+// takeRunAndUnlock takes a free run of an arena for its caller, which holds the page heap's lock, and lets the lock go. Under
+// the lock it marks every page of the run in use, dirty, counted and no longer released, and maps the arena as far as its
+// released pages reach, which are zero. Those pages make what the program holds grow, so once the lock is let go it releases
+// for the growth (releaseForGrowth) and then makes them usable, Go's sysUsed, both as Go's mheap.allocSpan (mheap.go) does
+// after unlock(&h.lock) and in its order, since a commit is charged to the system's memory. So no other thread's take or free
+// waits for the commit, whose length grows with the run. The run is marked given out, so no other take, extension or release
+// has its pages, and nothing reads or writes them until the caller has them: what goes through an arena's pages meanwhile
+// reads its header alone. A refused commit ends the process with no lock to give up, and the run stays given out, so the
+// counts stay true of the marks.
+function takeRunAndUnlock(pages Count, arena Count, first Count, count Count, counted Count)
 	let released = countBits(arena, bitmap: bitmapReleased, first: first, count: count)
+	var low = noPage
+	var high = noPage
 	if released != 0 'use'
-		let low = firstBit(arena, bitmap: bitmapReleased, first: first, count: count)
-		let high = endBit(arena, bitmap: bitmapReleased, first: first, count: count)
-		useReleased(pages, arena: arena, low: low, high: high)
+		low = firstBit(arena, bitmap: bitmapReleased, first: first, count: count)
+		high = endBit(arena, bitmap: bitmapReleased, first: first, count: count)
+		// Go's mheap.grow, which maps (sysMap) as the heap grows, under the lock as there, since the mapped part is the arena's
+		// to every take. The map starts at the mapped part and ends at a step's end (mapPagesStep), which is a group's end: no
+		// page past the mapped part has ever held data, which a map over it would zero, and a group is never part mapped, which
+		// a release of the group would not be a whole system page of.
+		let mapped = __Raw.loadWord(arena, offset: arenaMappedOffset)
+		if high > mapped 'grow'
+			let past = alignedUp(high, unit: mapPagesStep)
+			let mapping = mapPages(pageAddress(arena, page: mapped), bytes: runBytes(__Raw.wrappingSub(past, right: mapped)))
+			if mapping != 0 then pagesRefused(pages, errno: mapping, reason: mapRefused)
+			__Raw.storeWord(arena, offset: arenaMappedOffset, value: past)
+		end 'grow'
 		setBits(arena, bitmap: bitmapReleased, first: low, count: __Raw.wrappingSub(high, right: low), value: false)
 	end 'use'
 	setBits(arena, bitmap: bitmapUsed, first: first, count: count, value: true)
@@ -725,8 +742,13 @@ function takeRun(pages Count, arena Count, first Count, count Count, counted Cou
 	if first == __Raw.loadWord(arena, offset: arenaHintOffset) 'past'
 		__Raw.storeWord(arena, offset: arenaHintOffset, value: __Raw.wrappingAdd(first, right: count))
 	end 'past'
-	return released
-end 'takeRun'
+	unlockHeap(pages, offset: pagesLockOffset)
+	if released == 0 then return
+	releaseForGrowth(pages, grew: released)
+	var refused = beforePageCall(testHoldCommit, mark: testCommitHeld)
+	if refused == 0 then refused = usedPages(pageAddress(arena, page: low), bytes: runBytes(__Raw.wrappingSub(high, right: low)))
+	if refused != 0 then pagesRefused(noArena, errno: refused, reason: usedRefused)
+end 'takeRunAndUnlock'
 
 // scavengingNow is whether the running thread is in an explicit scavenge (heapScavenge), none of whose own takes and frees
 // of pages decides a release: the pass that ends the call decides alone, so its answer counts all the call gives back, and
@@ -741,25 +763,8 @@ function scavengingNow() returns bool
 	return __Raw.loadWord(context, offset: contextScavengingOffset) != unset
 end 'scavengingNow'
 
-// useReleased is the system's part of a run that takes the released pages from low up to high: Go's mheap.grow, which maps
-// the arena from what it has mapped (sysMap) as the heap grows, then allocSpan's sysUsed of the pages the scavenger gave back.
-// The map starts at the mapped part and ends at a step's end (mapPagesStep), which is a group's end: no page past the mapped part has ever held data, which a map
-// over it would zero, and a group is never part mapped, which a release of the group would not be a whole system page of.
-// Under the lock.
-function useReleased(pages Count, arena Count, low Count, high Count)
-	let mapped = __Raw.loadWord(arena, offset: arenaMappedOffset)
-	if high > mapped 'grow'
-		let past = alignedUp(high, unit: mapPagesStep)
-		let mapping = mapPages(pageAddress(arena, page: mapped), bytes: runBytes(__Raw.wrappingSub(past, right: mapped)))
-		if mapping != 0 then pagesRefused(pages, errno: mapping, reason: mapRefused)
-		__Raw.storeWord(arena, offset: arenaMappedOffset, value: past)
-	end 'grow'
-	let used = usedPages(pageAddress(arena, page: low), bytes: runBytes(__Raw.wrappingSub(high, right: low)))
-	if used != 0 then pagesRefused(pages, errno: used, reason: usedRefused)
-end 'useReleased'
-
 // releaseForGrowth is Go's scavenging when the heap grows (mheap.go, allocSpan, which scavenges once its lock is let go): a run
-// that committed pages the program did not hold grows what it holds, so as many committed free pages as that go back to the
+// that takes pages the program did not hold grows what it holds, so as many committed free pages as that go back to the
 // system at once, however recently they were freed, down to the tenth of the pages in use that a release pass leaves. A program
 // whose buffers outgrow the free runs then holds what it uses, not that and every smaller run it outgrew.
 //
@@ -866,7 +871,7 @@ function releasePiece(pages Count, goal Count, aged bool, mutates arena Count, m
 	_ = addShared(pages, offset: pagesRetainedOffset, change: __Raw.wrappingSub(0, right: committed))
 	_ = addWord(pages, offset: pagesAwayOffset, change: committed)
 	unlockHeap(pages, offset: pagesLockOffset)
-	holdPieceAway()
+	_ = beforePageCall(testHoldPieceAway, mark: testPieceAwayHeld)
 	let unused = unusedPages(pageAddress(arena, page: first), bytes: runBytes(count))
 	if unused != 0 then pagesRefused(noArena, errno: unused, reason: unusedRefused)
 	lockHeap(pages, offset: pagesLockOffset)
@@ -882,25 +887,34 @@ function releasePiece(pages Count, goal Count, aged bool, mutates arena Count, m
 	return true
 end 'releasePiece'
 
-// holdPieceAway holds a release whose piece is away, where a test holds testHoldPieceAway. The hold is called through its
-// address (schedPieceHoldCodeOffset), so that a program without the scheduler, which allocates as any does, links no hold. A
-// thread with no context, which the system started, has no scheduler to look in.
-function holdPieceAway()
+// beforePageCall holds a thread that is about to make a call of the system on pages with the page heap's lock let go, where a
+// test holds hold (testHoldPieceAway, testHoldCommit), and gives the error number that a test has the call answer in its place
+// (testRefuseCommit), or 0 to make it. The hold is called through its address (schedPageCallHoldCodeOffset), so that a
+// program without the scheduler, which allocates as any does, links no hold. A thread with no context, which the system
+// started, has no scheduler to look in.
+function beforePageCall(hold Count, mark Count) returns Count
 	let context = __Raw.threadContext()
-	if context == 0 then return
+	if context == 0 then return 0
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	if scheduler == noScheduler then return
-	let hold = __Raw.loadWord(scheduler, offset: schedPieceHoldCodeOffset)
-	if hold != 0 then _ = __Raw.callCode1(hold, arg1: context)
-end 'holdPieceAway'
+	if scheduler == noScheduler then return 0
+	let code = __Raw.loadWord(scheduler, offset: schedPageCallHoldCodeOffset)
+	if code == 0 then return 0
+	return __Raw.callCode3(code, arg1: context, arg2: hold, arg3: mark)
+end 'beforePageCall'
 
-// pieceAwayHold is testHoldPieceAway's hold of the thread whose context it is given. It holds one release at a time, so that a
-// test can have another release give back a piece beside the one held.
-function pieceAwayHold(context Count) returns Count
+// testRefusedErrno is the error number of a commit that testRefuseCommit refuses, one that no target reads as out of memory:
+// ERROR_ACCESS_DENIED on Windows, EIO on Linux and macOS.
+let testRefusedErrno = 5 as Count
+
+// pageCallHold is the hold of the thread whose context it is given, before a call on pages (beforePageCall). A hold holds one
+// thread at a time, so that a test can have another release give back a piece, or another take commit, beside the one held.
+// testRefuseCommit refuses one commit: the end of the process that follows may commit too.
+function pageCallHold(context Count, hold Count, mark Count) returns Count
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	if not testHeld(scheduler, bits: testPieceAwayHeld) then _ = holdAt(scheduler, hold: testHoldPieceAway, mark: testPieceAwayHeld, bits: testPieceAwayHeld, value: 0, blocking: false)
+	if not testHeld(scheduler, bits: mark) then _ = holdAt(scheduler, hold: hold, mark: mark, bits: mark, value: 0, blocking: false)
+	if hold == testHoldCommit and holdTaken(testRefuseCommit) then return testRefusedErrno
 	return 0
-end 'pieceAwayHold'
+end 'pageCallHold'
 
 // takePiece looks for the next piece a release gives back, in one hold of the lock, and gives its first page and the one past
 // it, from the highest address down as Go's findScavengeCandidate (mgcscavenge.go) does: the highest neighbouring groups below
