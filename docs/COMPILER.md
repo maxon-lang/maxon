@@ -9648,7 +9648,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   default argument. It is written to be accepted and to end with no fault, and it is no program of the run's counts. What the checker
   decides shows in the interpreter, what the optimizer does only with `--native`. `--keep` holds that of a failed seed as
   `seed<N>-expressed.maxon`.
-  Every seed also has a program of floats of one format (`dev.fuzz.generateReals`: `maxon-bin/dev/fuzz/reals.maxon`, with the
+  One seed in four (`realSeedsIn`), by a draw of its own, also has a program of floats of one format
+  (`dev.fuzz.generateReals`: `maxon-bin/dev/fuzz/reals.maxon`, with the
   values in `realvalues.maxon` and the places in `realplaces.maxon`), of `float32` where the seed is even and of `float` where it
   is odd. It calculates with floats at the ends of the format, among its subnormals, beside its powers of two, at and beside the
   points halfway between two of them, infinite and no number, and with integers at the ends of a word; it takes floats into ranges

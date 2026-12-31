@@ -182,11 +182,12 @@ function requireSampleRun(options FuzzOptions, libraries driver.FixLibraries, se
 	requireBesideRun(options, libraries: libraries, seed: seed, program: program, beside: beside)
 end 'requireSampleRun'
 
-// requireLawfulRuns is requireSampleRuns for the program of code that breaks no rule that each of the seeds gives, which a run may
-// leave out of them.
-function requireLawfulRuns(seeds project.CountList)
-	overSampleSeeds(FuzzLane.standard, seeds: seeds, fixes: BesideProgram.lawful.untries(), step: function(options FuzzOptions, libraries driver.FixLibraries, seed Count) gives requireBesideRun(options, libraries: libraries, seed: seed, program: dev.fuzz.lawfulProgram(seed), beside: BesideProgram.lawful))
-end 'requireLawfulRuns'
+typealias SeedProgram = function(Count) returns dev.fuzz.GeneratedProgram
+
+// requireGivenRuns is requireSampleRuns for the program that given says each of the seeds gives, which a run may leave out of them.
+function requireGivenRuns(beside BesideProgram, seeds project.CountList, given SeedProgram)
+	overSampleSeeds(beside.lane(), seeds: seeds, fixes: beside.untries(), step: function(options FuzzOptions, libraries driver.FixLibraries, seed Count) gives requireBesideRun(options, libraries: libraries, seed: seed, program: given(seed), beside: beside))
+end 'requireGivenRuns'
 
 function requireBesideRun(options FuzzOptions, libraries driver.FixLibraries, seed Count, consumes program dev.fuzz.GeneratedProgram, beside BesideProgram)
 	let judged = judgedBeside(options, program: program, beside: beside, libraries: libraries)
@@ -245,11 +246,11 @@ test 'main generator programs run with no fault'
 end 'main generator programs run with no fault'
 
 test 'programs of code that breaks no rule print what their generator computed'
-	requireLawfulRuns(lawfulSampleSeeds)
+	requireGivenRuns(BesideProgram.lawful, seeds: lawfulSampleSeeds, given: function(seed Count) gives dev.fuzz.lawfulProgram(seed))
 end 'programs of code that breaks no rule print what their generator computed'
 
 test 'programs of code that breaks no rule with a needless try in a loop pass the checker after the fix and run'
-	requireLawfulRuns(lawfulNeedlessSeeds)
+	requireGivenRuns(BesideProgram.lawful, seeds: lawfulNeedlessSeeds, given: function(seed Count) gives dev.fuzz.lawfulProgram(seed))
 end 'programs of code that breaks no rule with a needless try in a loop pass the checker after the fix and run'
 
 test 'the main program has none of the code that breaks no rule, which the program beside it calls'
@@ -318,8 +319,18 @@ test 'programs of discarded results print what their statements were written to 
 end 'programs of discarded results print what their statements were written to leave'
 
 test 'programs of floats of either format print what the generator reckoned by exact fractions'
-	requireSampleRuns(BesideProgram.reals, seeds: realSampleSeeds)
+	requireGivenRuns(BesideProgram.reals, seeds: realSampleSeeds, given: function(seed Count) gives dev.fuzz.realsProgram(seed, format: dev.fuzz.realsFormat(seed)))
 end 'programs of floats of either format print what the generator reckoned by exact fractions'
+
+test 'the seeds that the gate gives the standard lane have programs of floats of both formats, with debug info and without'
+	var ways = ast.StringList.create(0)
+	for seed in seedsFrom(1, count: defaultGeneratedPrograms) 'seeds'
+		if not dev.fuzz.takesReals(seed) then continue 'seeds'
+		let way = "{dev.fuzz.realsFormat(seed).name}, debug info {hasDrawnDebugInfo(seed)}"
+		if not ways.contains(way) then ways.push(way)
+	end 'seeds'
+	if ways.count() != 4 then panic("fuzz: the first {defaultGeneratedPrograms} seeds have only: {ways.joined(separator: "; ")}")
+end 'the seeds that the gate gives the standard lane have programs of floats of both formats, with debug info and without'
 
 test 'programs of switches pass the checker and give what they were computed to give in the interpreter'
 	requireSampleRuns(BesideProgram.switched, seeds: switchSampleSeeds)
