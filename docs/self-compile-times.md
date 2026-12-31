@@ -2383,6 +2383,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 03:04:54 | d79944b5 | Timers that fall due together are handled and run in the order of their deadlines | 542578 | 9504 | 14428 | 9666 | 24540800 | 2046.6 | 2155.6 | eric-pc x64-windows | busy machine | 5458 | 125966 | 9.2 | 2.5 | 0.3 | 31943 | — | 254746660228 (index 91.625345, af2ac9f9) |
 | 2026-12-31 03:09:51 | c796a6d0 | A constant holds what the factory of a generic type makes at the type arguments of the call (#1217) | 542746 | 9304 | 10040 | 9398 | 24546048 | 2028.3 | 2130.5 | eric-pc x64-windows | busy machine | 5663 | 125971 | 5.0 | 49.9 | 1.1 | 32084 | — | 254809091534 (index 91.376078, af2ac9f9) |
 | 2026-12-31 03:17:36 | 1a52e855 | The free lists of green threads have a lock of their own (#678) | 542746 | 10190 | 10133 | 9754 | 24546304 | 2049.1 | 2154.2 | eric-pc x64-windows | Lint +5.4%, Instructions +0.61% since af2ac9f9 | 5570 | 126015 | 6.0 | 1.5 | 1.2 | 33043 | — | 255266545205 (index 91.492684, af2ac9f9) |
+| 2026-12-31 03:24:16 | 3cda8eb1 | A stop of a process empties its threads' store buffers in the machine model (#678) | 542748 | 9494 | 9931 | 9663 | 24546304 | 2045.3 | 2155.7 | eric-pc x64-windows | Lint +2.2% since 1a52e855, Instructions +0.66% since af2ac9f9 | 5575 | 126015 | 3.8 | 4.5 | 1.1 | 32027 | — | 255232318258 (index 91.531584, af2ac9f9) |
 
 ## Accepted rises
 
@@ -3937,6 +3938,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 03:04:54 | d79944b5 | eric-pc x64-windows | 6 | 50829888 | 11366.6 | 16375 | 1205.1 | 1.999 | 2.03 | 1.80 | — | 31362312 | 2.001 |
 | 2026-12-31 03:09:51 | c796a6d0 | eric-pc x64-windows | 6 | 50784533 | 11364.6 | 16562 | 1210.8 | 1.999 | 2.29 | 1.85 | — | 31359732 | 2.001 |
 | 2026-12-31 03:17:36 | 1a52e855 | eric-pc x64-windows | 6 | 50788850 | 11364.8 | 16859 | 1210.1 | 1.999 | 2.11 | 1.83 | — | 31359732 | 2.001 |
+| 2026-12-31 03:24:16 | 3cda8eb1 | eric-pc x64-windows | 6 | 50788850 | 11364.8 | 16296 | 1215.5 | 1.999 | 2.28 | 1.85 | — | 31359732 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
