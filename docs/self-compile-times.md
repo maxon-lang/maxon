@@ -2373,6 +2373,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 01:03:40 | 87297ffd | The duplication scan bounds a family by its callables' bodies | 540398 | 10215 | 10560 | 9812 | 24203136 | 2026.4 | 2129.1 | eric-pc x64-windows | Cached +6.1% since a327bc24, Lint +10.0% since a327bc24 | 5463 | 125724 | 1.2 | 0.7 | 0.8 | 32146 | — | 252305784140 (index 90.829770, 91669ff2) |
 | 2026-12-31 01:21:09 | a3f13177 | An x64 function drops its frame by its size and a pop, not by leave | 540796 | 11688 | 12829 | 11267 | 24454976 | 2037.2 | 2140.3 | eric-pc x64-windows | busy machine | 5706 | 125811 | 52.9 | 15.7 | 1.8 | 34350 | — | 254190030736 (index 91.441518, per 1000 lines) |
 | 2026-12-31 01:26:38 | af2ac9f9 | Locals that many branches move are compared in time that grows with the function | 541338 | 9826 | 9944 | 9246 | 24491840 | 2042.5 | 2149.6 | eric-pc x64-windows | Instructions +0.51% | 5629 | 125811 | 5.3 | 5.6 | 1.1 | 31242 | — | 254284702749 (index 91.401259, per 1000 lines) |
+| 2026-12-31 01:51:06 | 5f38406f | An expression whose check reported an error has the failed type, made with its diagnostic (#723) | 541263 | 10618 | 9864 | 9936 | 24498816 | 2049.4 | 2151.2 | eric-pc x64-windows | busy machine | 5743 | 125838 | 2.8 | 9.6 | 0.5 | 33024 | — | 254384193406 (index 91.391486, af2ac9f9) |
 
 ## Accepted rises
 
@@ -3916,6 +3917,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 01:03:40 | 87297ffd | eric-pc x64-windows | 6 | 49610822 | 11323.0 | 16062 | 1207.3 | 1.998 | 2.22 | 1.82 | — | 30160274 | 2.000 |
 | 2026-12-31 01:21:09 | a3f13177 | eric-pc x64-windows | 6 | 49612465 | 11323.4 | 16859 | 1208.4 | 1.998 | 3.63 | 1.88 | — | 30157476 | 2.000 |
 | 2026-12-31 01:26:38 | af2ac9f9 | eric-pc x64-windows | 6 | 50819986 | 11365.1 | 16687 | 1214.4 | 1.999 | 2.38 | 1.88 | — | 31358389 | 2.001 |
+| 2026-12-31 01:51:06 | 5f38406f | eric-pc x64-windows | 6 | 50821999 | 11365.4 | 16546 | 1210.2 | 1.999 | 2.56 | 1.85 | — | 31358389 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
