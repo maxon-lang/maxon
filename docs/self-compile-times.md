@@ -2480,6 +2480,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 23:05:18 | d61b9a3c | The list of reserved values holds noNode and noCall | 487897 | 8596 | 8919 | 7532 | 21839104 | 1459.9 | 1494.3 | eric-pc x64-windows | Peak MB +3.8% since a7af4157 | 5066 | 126806 | 5.0 | 1.0 | 0.4 | 29030 | — | 228648624515 (index 88.530643, f9abec09) |
 | 2026-12-31 23:15:25 | 54d9fe05 | The harness of the long compare has a share of the scheduler lane | 487902 | 8403 | 8983 | 7120 | 21839168 | 1463.5 | 1502.5 | eric-pc x64-windows | Peak MB +4.0% since a7af4157 | 5095 | 126806 | 7.0 | 2.2 | 0.1 | 29049 | — | 228380638892 (index 88.570559, f9abec09) |
 | 2026-12-31 23:21:53 | 4007ac70 | The layouts of C records are read from the DWARF of ELF files (#1251) | 490425 | 9139 | 8920 | 7613 | 21838976 | 1472.4 | 1507.7 | eric-pc x64-windows | Peak MB +4.1% since a7af4157 | 5047 | 127686 | 1.3 | 1.3 | 0.2 | 29042 | — | 229633683919 (index 88.666432, f9abec09) |
+| 2026-12-31 23:27:09 | 0867f890 | The tasks that a service slows take short turns, and run before it lets more of them go | 490427 | 8601 | 8616 | 7590 | 21841280 | 1468.4 | 1504.7 | eric-pc x64-windows | Peak MB +3.8% since a7af4157 | 5060 | 127712 | 1.5 | 1.6 | 0.1 | 29029 | — | 229223253501 (index 88.207777, f9abec09) |
 
 ## Accepted rises
 
@@ -2522,6 +2523,7 @@ its row by hand.
 | 2026-12-31 22:48:41 | 50712b08 | eric-pc x64-windows | Cached | a gain that 2 quiet rows in turn show |
 | 2026-12-31 22:52:25 | 66e0e439 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 | 2026-12-31 23:02:17 | 70e74ae6 | eric-pc x64-windows | Instructions | a gain that 2 quiet rows in turn show |
+| 2026-12-31 23:27:09 | 0867f890 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 
 ## Controls
 
@@ -4148,6 +4150,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 23:05:18 | d61b9a3c | eric-pc x64-windows | 6 | 50631389 | 9306.6 | 63015 | 1004.3 | 1.994 | 6.02 | 4.37 | — | 31395004 | 2.001 |
 | 2026-12-31 23:15:25 | 54d9fe05 | eric-pc x64-windows | 6 | 50631389 | 9306.6 | 63328 | 1006.2 | 1.994 | 6.25 | 4.45 | — | 31395004 | 2.001 |
 | 2026-12-31 23:21:53 | 4007ac70 | eric-pc x64-windows | 6 | 50771252 | 9313.6 | 64250 | 1010.9 | 1.994 | 5.91 | 4.37 | — | 31395004 | 2.001 |
+| 2026-12-31 23:27:09 | 0867f890 | eric-pc x64-windows | 6 | 50773849 | 9245.6 | 64546 | 1007.6 | 1.994 | 5.68 | 4.30 | — | 31394974 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
