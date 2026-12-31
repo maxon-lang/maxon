@@ -6,9 +6,9 @@ union CheckedCode
 	value(site String)
 end 'CheckedCode'
 
-// enterContext makes the checker ready for the code, whose owner is the type owner. It is the one way into the check of
+// enterContext makes the checker ready for the code, which owner says the type of. It is the one way into the check of
 // code, so no value is checked outside a function without the name of its declaration.
-function enterContext(mutates c Checker, p ast.Project, ms ast.ModuleState, code CheckedCode, owner ast.TypeID, calls bool)
+function enterContext(mutates c Checker, p ast.Project, ms ast.ModuleState, code CheckedCode, consumes owner WithinType, calls bool)
 	let within = match code 'function'
 		body(fn) gives ast.WithinFunction.inside(fn)
 		value(_) gives ast.WithinFunction.outside
@@ -146,7 +146,7 @@ function newFuncEntry(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		ms.funcs.openEntry(fid).facts.alwaysThrows = f.throwsRef != 0
 		ms.funcs.openEntry(fid).facts.leavesByDirective = true
 	end 'unread' else 'candidate'
-		noteDivergeCandidate(c, ms: ms, f: f, fid: fid, owner: ownerTy)
+		noteDivergeCandidate(c, ms: ms, f: f, fid: fid, owner: WithinType.ofOwner(ownerTy))
 	end 'candidate'
 	ast.setNodeFunc(ms, module: c.modID, node: f.id, f: fid)
 	if ownerTy == ast.noType then ast.setDeclFunc(ms, ref: ref, f: fid)
@@ -275,10 +275,11 @@ function declareFunctionSignature(mutates c Checker, p ast.Project, mutates ms a
 			return
 		end 'operandWritten'
 	end 'comparison'
-	var selfTy = ast.noType
+	var selfTy = WithinType.outside
 	if nt != ast.noType 'owned'
-		selfTy = ast.selfType(ms.types, reads: p.types, declTy: nt)
-		ms.funcs.openEntry(fid).ownerTy = selfTy
+		let ownerTy = ast.selfType(ms.types, reads: p.types, declTy: nt)
+		ms.funcs.openEntry(fid).ownerTy = ownerTy
+		selfTy = WithinType.ofOwner(ownerTy)
 	end 'owned'
 	let isForeign = f.foreignWord != ""
 	let mark = errs.count()
@@ -366,7 +367,7 @@ end 'refusesUnnamedTypeParam'
 function returnNames(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, param ast.TypeID) returns bool
 	if f.returnsRef == 0 then return false
 	var probe = diag.ErrorList.create(0)
-	let ret = returnOf(c, p: p, ms: ms, returnsRef: f.returnsRef, selfTy: ast.noType, errs: probe)
+	let ret = returnOf(c, p: p, ms: ms, returnsRef: f.returnsRef, selfTy: WithinType.outside, errs: probe)
 	if ret == ast.failedType then return true
 	return ast.mentionsType(ms.types, reads: p.types, t: ret, target: param)
 end 'returnNames'
@@ -1145,7 +1146,7 @@ end 'declareAwaitError'
 
 // reportHiddenReturn reports, after a parameter of a signature was refused, the return type where it names a declaration
 // that is hidden from this module (keepHidden).
-function reportHiddenReturn(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, returnsRef ast.NodeID, selfTy ast.TypeID, mutates errs diag.ErrorList)
+function reportHiddenReturn(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, returnsRef ast.NodeID, selfTy WithinType, mutates errs diag.ErrorList)
 	if returnsRef == 0 then return
 	var rest = diag.ErrorList.create(0)
 	_ = resolveTypeRef(c, p: p, ms: ms, tr: returnsRef, selfTy: selfTy, place: TypePlace.signed, errs: rest)

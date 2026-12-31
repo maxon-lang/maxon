@@ -6,7 +6,7 @@ export function mentionsKey(p Project, ms ModuleState, t TypeID, mutates known T
 	if let slot = try known.find(t as Count) 'held'
 		return known.valueAt(slot)
 	end 'held'
-	var search = KeySearch.make(noType)
+	var search = KeySearch.make(SoughtKey.anyKey)
 	let found = search.reaches(p, ms: ms, from: t, known: known)
 	if found 'found'
 		known.insert(t as Count, value: true)
@@ -22,20 +22,40 @@ end 'mentionsKey'
 // a run of them, or a value that holds one in a field, a payload or an element, to any depth, but for what an
 // owner of the key inside it holds, which is that owner's, and for a table's own key argument, which is no value.
 export function holdsKey(p Project, ms ModuleState, t TypeID, key TypeID) returns bool
-	var search = KeySearch.make(key)
+	var search = KeySearch.make(SoughtKey.exactly(key))
 	var none = TypeFlagMap.new()
 	return search.reaches(p, ms: ms, from: t, known: none)
 end 'holdsKey'
 
-// KeySearch is a search of the types a value holds for a key: the key it looks for, or none for any key type, which also counts a
-// table's key argument and passes into owners.
+// SoughtKey is the key that a KeySearch looks for.
+export union SoughtKey
+	anyKey
+	exactly(ty TypeID)
+
+	function one() returns TypeID throws Miss
+		return match self 'sought'
+			anyKey throws Miss.notFound
+			exactly(ty) gives ty
+		end 'sought'
+	end 'one'
+
+	function isOne() returns bool
+		return match self 'sought'
+			anyKey gives false
+			exactly(_) gives true
+		end 'sought'
+	end 'isOne'
+end 'SoughtKey'
+
+// KeySearch is a search of the types a value holds for a key: the key it looks for, or any key type, a search for which also
+// counts a table's key argument and passes into owners.
 export type KeySearch
-	export var key as TypeID
+	export var key as SoughtKey
 	export var seen as TypeIDList
 	export var marks as TypeFlagMap
 	export var stack as TypeIDList
 
-	export static function make(key TypeID) returns KeySearch
+	export static function make(consumes key SoughtKey) returns KeySearch
 		return KeySearch{key: key, seen: TypeIDList.create(0), marks: TypeFlagMap.new(), stack: TypeIDList.create(0)}
 	end 'make'
 
@@ -56,8 +76,10 @@ export type KeySearch
 
 	function isSought(p Project, ms ModuleState, t TypeID) returns bool
 		let content = contentType(ms.types, reads: p.types, t: t)
-		if key != noType then return content == key
-		return typeKind(ms.types, reads: p.types, t: content) == TypeKind.intRange and isKeyType(p, ms: ms, t: content)
+		return match key 'sought'
+			exactly(ty) gives content == ty
+			anyKey gives typeKind(ms.types, reads: p.types, t: content) == TypeKind.intRange and isKeyType(p, ms: ms, t: content)
+		end 'sought'
 	end 'isSought'
 
 	// visitParts adds the types a value of the type t holds: its type arguments, but a table's key, which only the search for any
@@ -66,10 +88,12 @@ export type KeySearch
 		let content = contentType(ms.types, reads: p.types, t: t)
 		let kind = typeKind(ms.types, reads: p.types, t: content)
 		if kind == TypeKind.typeParam then return
-		if key != noType and ownsTable(p, ms: ms, t: content, key: key) then return
+		if let sought = try key.one() 'one'
+			if ownsTable(p, ms: ms, t: content, key: sought) then return
+		end 'one'
 		let table = isGrowOnlyTable(p, ms: ms, t: content)
 		for (i, arg) in typeEntry(ms.types, reads: p.types, t: content).typeArgs.enumerated() 'args'
-			if table and i == 1 and key != noType then continue 'args'
+			if table and i == 1 and key.isOne() then continue 'args'
 			self.visit(arg)
 		end 'args'
 		self.visitMembers(p, ms: ms, t: content)
@@ -99,7 +123,7 @@ end 'KeySearch'
 // mentionedKeys are the key types that a value of the type t names anywhere, inside the owners in it too, each once.
 export function mentionedKeys(p Project, ms ModuleState, t TypeID) returns TypeIDList
 	var keys = TypeIDList.create(0)
-	var search = KeySearch.make(noType)
+	var search = KeySearch.make(SoughtKey.anyKey)
 	search.visit(t)
 	while search.stack.count() > 0 'search'
 		let content = contentType(ms.types, reads: p.types, t: search.stack.pop())

@@ -12,13 +12,11 @@ export let arrayLiteralInterface = "InitableFromArrayLiteral"
 function checkFromExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let head = ast.fromExprHead(ms.tree(), id: e)
 	let value = ast.fromExprValue(ms.tree(), id: e)
-	let (stands, ty) = headType(c, p: p, ms: ms, obj: head, errs: errs)
-	if not stands then return ast.failedType
-	if ty == ast.noType 'unnamed'
-		let mark = errs.count()
-		_ = checkExpr(c, p: p, ms: ms, e: head, errs: errs)
-		if failedSince(errs, mark: mark) then return ast.failedType
-		return failWith(nodeError(c, p: p, ms: ms, node: head, code: diag.errUnknownType, msg: "'{placeText(ms.tree(), e: head)}' names no type: 'from' follows the name of the type that is written from the value"), errs: errs)
+	let ty = try headType(c, p: p, ms: ms, obj: head, errs: errs) otherwise (miss) 'unnamed'
+		match miss 'why'
+			refused then return ast.failedType
+			absent then return refuseFromNoType(c, p: p, ms: ms, head: head, errs: errs)
+		end 'why'
 	end 'unnamed'
 	if ast.isLiteralCollection(ms.types, reads: p.types, t: ty) 'collection'
 		return checkFromCollection(c, p: p, ms: ms, e: e, ty: ty, value: value, errs: errs)
@@ -28,6 +26,14 @@ function checkFromExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	end 'arrayLiteral'
 	return checkFromString(c, p: p, ms: ms, head: head, e: e, ty: ty, value: value, errs: errs)
 end 'checkFromExpr'
+
+// refuseFromNoType refuses the from whose head names no type: with the head's own error where it has one.
+function refuseFromNoType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, head ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let mark = errs.count()
+	_ = checkExpr(c, p: p, ms: ms, e: head, errs: errs)
+	if failedSince(errs, mark: mark) then return ast.failedType
+	return failWith(nodeError(c, p: p, ms: ms, node: head, code: diag.errUnknownType, msg: "'{placeText(ms.tree(), e: head)}' names no type: 'from' follows the name of the type that is written from the value"), errs: errs)
+end 'refuseFromNoType'
 
 // refusesKeyedLiteral refuses the array literal value of a from that gives keys, which a map literal does and an array's does not.
 function refusesKeyedLiteral(mutates c Checker, p ast.Project, ms ast.ModuleState, value ast.NodeID, name String, mutates errs diag.ErrorList) returns bool

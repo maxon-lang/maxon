@@ -2,9 +2,9 @@
 function checkStructLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let typeName = ast.structLitExprTypeName(ms.tree(), id: e).clone()
 	let off = offsetOf(c, p: p, ms: ms, node: e)
-	var target = ast.noType
+	var target = ast.failedType
 	if typeName == "Self" 'selfType'
-		target = c.owner
+		target = try c.owner.enclosing() otherwise ast.failedType
 	end 'selfType' else 'named'
 		if let ref = try ast.nodeDecl(p, ms: ms, node: e as Count) 'bound'
 			noteMemberUse(c, p: p, ms: ms, member: ref, instance: ast.noType, receiver: ast.noType, off: off)
@@ -12,7 +12,7 @@ function checkStructLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 				target = declared
 			end 'typed'
 		end 'bound'
-		if namesEnclosingGeneric(c, p: p, ms: ms, t: target) then target = c.owner
+		if namesEnclosingGeneric(c, p: p, ms: ms, t: target) then target = try c.owner.enclosing() otherwise target
 	end 'named'
 	if typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.builtinArray) 'array'
 		if typeName != "Self" and not literalAliasDeclaredInOwner(c, p: p, ms: ms, e: e) 'restricted'
@@ -24,7 +24,7 @@ function checkStructLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		if typeName == selfWord and not checkOwnSelfLiteral(c, p: p, ms: ms, e: e, t: target, errs: errs) then return ast.failedType
 		return checkEmptyArrayLit(c, p: p, ms: ms, e: e, t: target, errs: errs)
 	end 'array'
-	if target != ast.noType and target == c.owner and (typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.enumTy) or typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.unionTy)) 'caseType'
+	if c.owner.is(target) and (typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.enumTy) or typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.unionTy)) 'caseType'
 		return failWith(diag.siteError(diag.errUnsupportedFeature, message: diag.literalOfCaseType(nameOfType(p, ms: ms, t: target)), module: c.modID, offset: off), errs: errs)
 	end 'caseType'
 	if not typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.record) and literalAliasDeclaredInOwner(c, p: p, ms: ms, e: e) 'innerScalar'
@@ -46,12 +46,12 @@ function checkStructLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		return failWith(diag.siteError(diag.errTypeArgumentCount, message: "a literal of the generic '{tName}' is written 'Self\{...\}', which gives it its own type parameters", module: c.modID, offset: off), errs: errs)
 	end 'generic'
 	// A literal of a type of the raw surface outside the library tiers names the type first, as maxon refuses it (E3185).
-	if c.owner != target and refusesRawType(c, p: p, ms: ms, off: off, t: target, keeps: false, errs: errs) then return ast.failedType
-	if c.owner != target and isRawSurfaceType(p, ms: ms, t: target) 'builtin'
+	if not c.owner.is(target) and refusesRawType(c, p: p, ms: ms, off: off, t: target, keeps: false, errs: errs) then return ast.failedType
+	if not c.owner.is(target) and isRawSurfaceType(p, ms: ms, t: target) 'builtin'
 		return failWith(diag.siteError(diag.errBuiltinTypeConstruction, message: diag.builtinTypeConstruction(tName), module: c.modID, offset: restrictionOffset(c, p: p, ms: ms, literal: e)), errs: errs)
 	end 'builtin'
 	if ast.isServiceType(ms.types, reads: p.types, t: target) and refusesStateLiteral(c, p: p, ms: ms, e: e, state: target, errs: errs) then return ast.failedType
-	if not c.rawOwner.isInRawValue() and (c.owner != target or (not c.fn.isInside() and c.constName == "")) 'restricted'
+	if not c.rawOwner.isInRawValue() and (not c.owner.is(target) or (not c.fn.isInside() and c.constName == "")) 'restricted'
 		return refuseRestrictedLiteral(c, p: p, ms: ms, e: e, name: tName, errs: errs)
 	end 'restricted'
 	return checkLiteralFields(c, p: p, ms: ms, e: e, rt: target, errs: errs)
@@ -91,9 +91,9 @@ end 'refusesStateLiteral'
 // namesEnclosingGeneric is whether the type t, the one a name is declared as, is the generic type whose code is checked: its
 // bare name there is the instance over its own parameters, as `Self` is.
 function namesEnclosingGeneric(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
-	if t == ast.noType or c.owner == ast.noType then return false
-	if ast.typeEntry(ms.types, reads: p.types, t: t).typeParams.count() == 0 then return false
-	return ast.originOf(ms.types, reads: p.types, t: c.owner) == t
+	let owner = try c.owner.enclosing() otherwise return false
+	if t == ast.failedType or ast.typeEntry(ms.types, reads: p.types, t: t).typeParams.count() == 0 then return false
+	return ast.originOf(ms.types, reads: p.types, t: owner) == t
 end 'namesEnclosingGeneric'
 
 // restrictionOffset is where a record literal written outside the type's own code is refused, as maxon places it: at the name
@@ -112,8 +112,8 @@ function literalAliasDeclaredInOwner(c Checker, p ast.Project, ms ast.ModuleStat
 end 'literalAliasDeclaredInOwner'
 
 function aliasDeclaredInOwner(c Checker, p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns bool
-	if ref.module != c.modID or c.owner == ast.noType then return false
-	var owner = c.owner
+	var owner = try c.owner.enclosing() otherwise return false
+	if ref.module != c.modID then return false
 	if ast.typeKind(ms.types, reads: p.types, t: owner) == ast.TypeKind.typeParam and ast.typeEntry(ms.types, reads: p.types, t: owner).bounds.count() > 0 'ofInterface'
 		owner = ast.typeEntry(ms.types, reads: p.types, t: owner).boundAt(0).ifaceTy
 	end 'ofInterface'
@@ -306,25 +306,24 @@ function checkMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		if failedSince(errs, mark: mark) then return ast.failedType
 		return refusePrimitiveMember(c, p: p, ms: ms, e: e, obj: obj, primitive: primitive, errs: errs)
 	end 'primitive'
-	let (stands, headed) = headType(c, p: p, ms: ms, obj: obj, errs: errs)
-	if not stands then return ast.failedType
-	var named = headed
-	if ms.tree().kindOf(obj) == ast.NodeKind.nameExpr 'headIsName'
-		if named == ast.noType and refuseInterfaceStatic(c, p: p, ms: ms, e: e, obj: obj, errs: errs) 'interface'
-			return ast.failedType
-		end 'interface'
-		if ast.familyOfSelf(ms.types, reads: p.types, t: named) != ast.noType 'familySelf'
+	if let headed = try headType(c, p: p, ms: ms, obj: obj, errs: errs) 'type'
+		var named = headed
+		if ms.tree().kindOf(obj) == ast.NodeKind.nameExpr and ast.familyOfSelf(ms.types, reads: p.types, t: named) != ast.noType 'familySelf'
 			// A static let is one of the family, which every `Self` reads alike.
 			named = ast.familyOfSelf(ms.types, reads: p.types, t: named)
 		end 'familySelf'
-	end 'headIsName'
-	if named != ast.noType 'type'
 		if ms.tree().kindOf(obj) == ast.NodeKind.memberExpr and typeHasKind(p, ms: ms, t: named, kind: ast.TypeKind.funcTy) 'value'
 			refuseMemberTypeAsValue(c, p: p, ms: ms, obj: obj, errs: errs)
 			return ast.failedType
 		end 'value'
 		return checkTypeMember(c, p: p, ms: ms, e: e, obj: obj, nt: named, errs: errs)
-	end 'type'
+	end 'type' else (miss) 'unnamed'
+		match miss 'why'
+			refused then return ast.failedType
+			absent then break
+		end 'why'
+	end 'unnamed'
+	if ms.tree().kindOf(obj) == ast.NodeKind.nameExpr and refuseInterfaceStatic(c, p: p, ms: ms, e: e, obj: obj, errs: errs) then return ast.failedType
 	if let v = try ast.sizedLimitRead(p, res: ast.resolutionOf(p, ms: ms), tree: ms.tree(), head: obj, member: ast.memberExprName(ms.tree(), id: e)) 'limit'
 		return checkLimitMember(c, p: p, ms: ms, e: e, value: v)
 	end 'limit'
@@ -604,7 +603,7 @@ function readTypeStatic(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		let typeName = nameOfType(p, ms: ms, t: origin)
 		return failWith(diag.siteError(diag.errUnknownStaticMember, message: "'{writtenType(c, p: p, ms: ms, obj: obj)}.{member}' is a static of '{typeName}', which is read through the type itself: write '{typeName}.{member}'", module: c.modID, offset: off), errs: errs)
 	end 'shared'
-	if ast.typeKind(ms.types, reads: p.types, t: origin) != ast.TypeKind.record and familySelf(p, ms: ms, t: nt) != nt and constantType(p, ms: ms, ref: ref) == familySelf(p, ms: ms, t: nt) 'implicitSelf'
+	if ast.typeKind(ms.types, reads: p.types, t: origin) != ast.TypeKind.record and familySelf(p, ms: ms, t: nt) != nt and isConstantOf(p, ms: ms, ref: ref, t: familySelf(p, ms: ms, t: nt)) 'implicitSelf'
 		return failWith(diag.siteError(diag.errUnsupportedFeature, message: implicitSelfRefusal(p, ms: ms, qualifier: nt, name: member), module: c.modID, offset: off), errs: errs)
 	end 'implicitSelf'
 	if perInstance and throughInstance then c.typing.staticInstances.insert(e as Count, value: nt)
@@ -619,9 +618,14 @@ function readTypeStatic(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	return checkDeclaredName(c, p: p, ms: ms, e: e, ref: ref, name: member, bare: false, errs: errs)
 end 'readTypeStatic'
 
-// constantType is the type of the constant ref, or noType before it is typed.
-function constantType(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns ast.TypeID
-	return (try ast.lentDeclConst(p, ms: ms, ref: ref) otherwise return ast.noType).ty
+function isConstantOf(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, t ast.TypeID) returns bool
+	let held = try constantType(p, ms: ms, ref: ref) otherwise return false
+	return held == t
+end 'isConstantOf'
+
+// constantType is the type of the constant ref, which misses before it is typed.
+function constantType(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns ast.TypeID throws ast.Miss
+	return (try ast.lentDeclConst(p, ms: ms, ref: ref) otherwise throw ast.Miss.notFound).ty
 end 'constantType'
 
 // instancingOfConstant is how many there are of the constant ref, one before it is typed.

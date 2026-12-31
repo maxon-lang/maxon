@@ -132,19 +132,19 @@ function namedAliasesOfList(p ast.Project, ms ast.ModuleState, ref diag.U32, mut
 end 'namedAliasesOfList'
 
 // aliasSelf is the type that 'Self' names in the target of a typealias: the type whose body or extension declares it, at its own
-// parameters, or none for a typealias of the module.
-function aliasSelf(p ast.Project, mutates ms ast.ModuleState, a ast.AliasDecl, ref ast.DeclRef) returns ast.TypeID
+// parameters, and none for a typealias of the module.
+function aliasSelf(p ast.Project, mutates ms ast.ModuleState, a ast.AliasDecl, ref ast.DeclRef) returns WithinType
 	if ast.isExtensionAlias(ms.tables, ordinal: ref.ordinal) 'extension'
-		return ast.selfType(ms.types, reads: p.types, declTy: ast.extendedBy(p, ms: ms, ref: ref))
+		return WithinType.ofOwner(ast.selfType(ms.types, reads: p.types, declTy: ast.extendedBy(p, ms: ms, ref: ref)))
 	end 'extension'
-	let ownerName = try ast.nestedAliasOwner(a.name) otherwise return ast.noType
+	let ownerName = try ast.nestedAliasOwner(a.name) otherwise return WithinType.outside
 	return selfOfOwner(p, ms: ms, ownerName: ownerName)
 end 'aliasSelf'
 
-// selfOfOwner is the type that 'Self' names inside the type of the name ownerName, or none where declaredOwnerType has none.
-function selfOfOwner(p ast.Project, mutates ms ast.ModuleState, ownerName String) returns ast.TypeID
-	let declared = try declaredOwnerType(p, ms: ms, ownerName: ownerName) otherwise return ast.noType
-	return ast.selfType(ms.types, reads: p.types, declTy: declared)
+// selfOfOwner is the type that 'Self' names inside the type of the name ownerName: none where declaredOwnerType has none.
+function selfOfOwner(p ast.Project, mutates ms ast.ModuleState, ownerName String) returns WithinType
+	let declared = try declaredOwnerType(p, ms: ms, ownerName: ownerName) otherwise return WithinType.outside
+	return WithinType.ofOwner(ast.selfType(ms.types, reads: p.types, declTy: declared))
 end 'selfOfOwner'
 
 // funcTypeRefs are the type references a function type names: its parameters' types and its result's.
@@ -197,7 +197,7 @@ function declareFuncAlias(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	keepHidden(p, rest: rest, errs: errs)
 	if isRefused then return
 	var shape = ast.FuncShape.make(convs, mutatesCaptures: ast.funcTypeCapturesRef(ms.tree(), id: a.fn) != 0)
-	if selfTy == ast.noType or ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: selfTy)).typeParams.count() == 0 'brand'
+	if not isWithinGeneric(p, ms: ms, within: selfTy) 'brand'
 		shape.brand = ast.FuncBrand.make("{ast.declKey(ref)}", name: a.name.clone())
 	end 'brand'
 	let t = ast.internFuncType(ms.types, reads: p.types, params: params, shape: shape, result: result)
@@ -240,11 +240,17 @@ function declareAliasType(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	end 'named'
 	// A member typealias that is refused refuses the type that declares it, as a refused field does, so a use of the
 	// type's members is a consequence of the refusal.
-	if selfTy != ast.noType and not ast.isExtensionAlias(ms.tables, ordinal: ref.ordinal) 'member'
-		let owner = ast.originOf(ms.types, reads: p.types, t: selfTy)
-		ms.types.openEntry(owner).refused = true
+	if let within = try selfTy.enclosing() 'member'
+		if not ast.isExtensionAlias(ms.tables, ordinal: ref.ordinal) 'body'
+			ms.types.openEntry(ast.originOf(ms.types, reads: p.types, t: within)).refused = true
+		end 'body'
 	end 'member'
 end 'declareAliasType'
+
+function isWithinGeneric(p ast.Project, ms ast.ModuleState, within WithinType) returns bool
+	let owner = try within.enclosing() otherwise return false
+	return ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: owner)).typeParams.count() > 0
+end 'isWithinGeneric'
 
 // isPlainTarget is whether the target of a typealias is a name alone, which gives it nothing to stand for but that name.
 function isPlainTarget(ms ast.ModuleState, tr ast.NodeID) returns bool

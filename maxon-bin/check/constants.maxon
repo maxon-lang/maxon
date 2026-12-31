@@ -68,11 +68,11 @@ type ConstReads
 	export var cases as DeclRefList
 	export var locals as bool
 	export var closures as ast.NodeIDList
-	// selfTy is the type that 'Self' names in what is read, noType outside a static let.
-	export var selfTy as ast.TypeID
+	// selfTy is the type that 'Self' names in what is read: none outside a static let.
+	export var selfTy as WithinType
 
 	static function create() returns ConstReads
-		return ConstReads{refs: DeclRefList.create(0), cases: DeclRefList.create(0), locals: false, closures: ast.NodeIDList.create(0), selfTy: ast.noType}
+		return ConstReads{refs: DeclRefList.create(0), cases: DeclRefList.create(0), locals: false, closures: ast.NodeIDList.create(0), selfTy: WithinType.outside}
 	end 'create'
 end 'ConstReads'
 
@@ -100,8 +100,8 @@ function constRefs(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Res
 		if let boundSlot = try res.decls.find(e as Count) 'foundBound'
 			let ref = res.decls.valueAt(boundSlot)
 			pushIfConstant(p, ms: ms, ref: ref.clone(), out: out)
-		end 'foundBound' else if ast.nameExprName(tree, id: e) == selfWord and out.selfTy != ast.noType 'self'
-			if let nominal = try nominalOrigin(p, ms: ms, t: out.selfTy) 'nominal'
+		end 'foundBound' else if ast.nameExprName(tree, id: e) == selfWord and out.selfTy.isInside() 'self'
+			if let nominal = try nominalOrigin(p, ms: ms, t: try out.selfTy.enclosing()) 'nominal'
 				pushIfConstant(p, ms: ms, ref: ast.typeEntry(ms.types, reads: p.types, t: nominal).decl.clone(), out: out)
 			end 'nominal'
 		end 'self' else 'unbound'
@@ -127,7 +127,7 @@ end 'constRefs'
 // staticReadBy is the static let that the member read e names, Type.member, where the resolve has not made it a name: one
 // that a typealias of the type, an instance of it or a primitive family's name is written before, or that an extension
 // adds. It misses where e names none.
-function staticReadBy(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, selfTy ast.TypeID, mutates members ast.DeclMembersByDecl) returns ast.DeclRef throws ast.Miss
+function staticReadBy(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, selfTy WithinType, mutates members ast.DeclMembersByDecl) returns ast.DeclRef throws ast.Miss
 	let nt = try namedHeadType(p, ms: ms, tree: tree, res: res, head: ast.memberExprObj(tree, id: e), selfTy: selfTy)
 	let member = ast.memberExprName(tree, id: e)
 	if let ref = try bodyStaticOf(members, p: p, ms: ms, nt: nt, member: member) 'body'
@@ -143,14 +143,14 @@ end 'staticReadBy'
 
 // typeFunctionNamed is the method or the function that callee names off a type, `Type.name`: in a call, an instance
 // method, named with its receiver first, outranks a static let of its name. One that the module may not name outranks nothing.
-function typeFunctionNamed(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, callee ast.NodeID, selfTy ast.TypeID) returns ast.FuncID throws ast.Miss
+function typeFunctionNamed(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, callee ast.NodeID, selfTy WithinType) returns ast.FuncID throws ast.Miss
 	if tree.kindOf(callee) != ast.NodeKind.memberExpr then throw ast.Miss.notFound
 	let head = try namedHeadType(p, ms: ms, tree: tree, res: res, head: ast.memberExprObj(tree, id: callee), selfTy: selfTy)
 	return try visibleFunctionOf(p, ms: ms, t: head, name: ast.memberExprName(tree, id: callee))
 end 'typeFunctionNamed'
 
 // namesTypeFunction is whether typeFunctionNamed finds one.
-function namesTypeFunction(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, callee ast.NodeID, selfTy ast.TypeID) returns bool
+function namesTypeFunction(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, callee ast.NodeID, selfTy WithinType) returns bool
 	_ = try typeFunctionNamed(p, ms: ms, tree: tree, res: res, callee: callee, selfTy: selfTy) otherwise return false
 	return true
 end 'namesTypeFunction'
@@ -166,17 +166,14 @@ end 'visibleFunctionOf'
 // namedHeadType is the type that head, the object of a member, stands for: selfTy for 'Self', a primitive family's, the one
 // the declaration a name names declares, or the one that a typealias written Owner.member names. It misses where head
 // names no type.
-function namedHeadType(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, head ast.NodeID, selfTy ast.TypeID) returns ast.TypeID throws ast.Miss
+function namedHeadType(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, head ast.NodeID, selfTy WithinType) returns ast.TypeID throws ast.Miss
 	if tree.kindOf(head) == ast.NodeKind.memberExpr 'member'
 		let owner = try namedHeadType(p, ms: ms, tree: tree, res: res, head: ast.memberExprObj(tree, id: head), selfTy: selfTy)
 		let alias = try quietMemberAlias(p, ms: ms, ownerTy: owner, member: ast.memberExprName(tree, id: head))
 		return try ast.declType(p, ms: ms, ref: alias)
 	end 'member'
 	if tree.kindOf(head) != ast.NodeKind.nameExpr then throw ast.Miss.notFound
-	if ast.nameExprName(tree, id: head) == selfWord 'self'
-		if selfTy == ast.noType then throw ast.Miss.notFound
-		return selfTy
-	end 'self'
+	if ast.nameExprName(tree, id: head) == selfWord then return try selfTy.enclosing()
 	if let family = try languageFamily(p, res: res, tree: tree, head: head) 'family'
 		return family
 	end 'family'
@@ -329,10 +326,10 @@ function constDeclAt(p ast.Project, modIdx Count, ord ast.DeclOrdinal) returns b
 	end 'k'
 end 'constDeclAt'
 
-// readConst is the type that the constant declared at ord of the module checked is a static of (constOwner), and misses
+// readConst is which type the constant declared at ord of the module checked is a static of (constOwner), and misses
 // where it has no value to read, which neither one that a syntax error left by its name alone nor a refused static of an
 // extension has.
-function readConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ord ast.DeclOrdinal) returns ast.TypeID throws Miss
+function readConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ord ast.DeclOrdinal) returns WithinType throws Miss
 	let cd = constDeclAt(p, modIdx: c.modIdx, ord: ord)
 	if ms.tree().isAbandoned(cd.id) or ast.isRefusedExtensionAlias(ms.tables, ordinal: ord) then throw Miss.notFound
 	return constOwner(c, p: p, ms: ms, ord: ord, name: cd.name)
@@ -390,7 +387,7 @@ end 'closureReads'
 
 // declarationRead is the declaration that e, a name or `Type.member`, reads: a constant, a static let or a function named
 // without a call among them.
-function declarationRead(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, selfTy ast.TypeID, mutates members ast.DeclMembersByDecl) returns ast.DeclRef throws ast.Miss
+function declarationRead(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, selfTy WithinType, mutates members ast.DeclMembersByDecl) returns ast.DeclRef throws ast.Miss
 	if tree.kindOf(e) == ast.NodeKind.memberExpr then return try staticReadBy(p, ms: ms, tree: tree, res: res, e: e, selfTy: selfTy, members: members)
 	if tree.kindOf(e) != ast.NodeKind.nameExpr then throw ast.Miss.notFound
 	let ref = try res.decls.get(e as Count) otherwise throw ast.Miss.notFound
@@ -398,7 +395,7 @@ function declarationRead(p ast.Project, ms ast.ModuleState, tree ast.Tree, res a
 end 'declarationRead'
 
 // caseNamed is the enum or union of which the member names a case, `Type.case`. It misses for any other member.
-function caseNamed(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, member ast.NodeID, selfTy ast.TypeID) returns ast.DeclRef throws ast.Miss
+function caseNamed(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, member ast.NodeID, selfTy WithinType) returns ast.DeclRef throws ast.Miss
 	let head = try namedHeadType(p, ms: ms, tree: tree, res: res, head: ast.memberExprObj(tree, id: member), selfTy: selfTy)
 	let nominal = try nominalOrigin(p, ms: ms, t: head)
 	let entry = ast.typeEntry(ms.types, reads: p.types, t: nominal)
@@ -406,11 +403,11 @@ function caseNamed(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Res
 	return entry.decl.clone()
 end 'caseNamed'
 
-// staticSelf is the type whose statics 'Self' names in the value of the static let ref, or noType for a constant of the module.
-function staticSelf(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, name String) returns ast.TypeID
-	if ast.isExtensionAlias(ms.tables, ordinal: ref.ordinal) then return ast.extendedBy(p, ms: ms, ref: ref)
-	let typeName = try ast.nestedAliasOwner(name) otherwise return ast.noType
-	return try declaredOwnerType(p, ms: ms, ownerName: typeName) otherwise return ast.noType
+// staticSelf is the type whose statics 'Self' names in the value of the static let ref: none for a constant of the module.
+function staticSelf(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, name String) returns WithinType
+	if ast.isExtensionAlias(ms.tables, ordinal: ref.ordinal) then return WithinType.ofOwner(ast.extendedBy(p, ms: ms, ref: ref))
+	let typeName = try ast.nestedAliasOwner(name) otherwise return WithinType.outside
+	return WithinType.ofOwner(try declaredOwnerType(p, ms: ms, ownerName: typeName) otherwise return WithinType.outside)
 end 'staticSelf'
 
 // constCycle spells the loop that visiting the constant at ord closes, from the first constant of path that is it.
@@ -570,15 +567,15 @@ function enumConstantNumber(c Checker, p ast.Project, mutates ms ast.ModuleState
 	return ast.ConstNumber.between(held.lo.clone(), high: held.hi.clone())
 end 'enumConstantNumber'
 
-// constOwner is the type that a static let belongs to, which its value is written inside of, or none for a constant of the
-// module: the type whose body declares it, or the type that the extension adding it extends.
-function constOwner(c Checker, p ast.Project, mutates ms ast.ModuleState, ord ast.DeclOrdinal, name String) returns ast.TypeID
+// constOwner is the type that a static let belongs to, which its value is written inside of: the type whose body declares
+// it, or the type that the extension adding it extends, and none for a constant of the module.
+function constOwner(c Checker, p ast.Project, mutates ms ast.ModuleState, ord ast.DeclOrdinal, name String) returns WithinType
 	if ast.isExtensionAlias(ms.tables, ordinal: ord) 'extension'
 		let extended = ast.extendedBy(p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: ord))
-		if ast.typeKind(ms.types, reads: p.types, t: extended) == ast.TypeKind.interfaceTy then return extended
-		return ast.selfType(ms.types, reads: p.types, declTy: extended)
+		if ast.typeKind(ms.types, reads: p.types, t: extended) == ast.TypeKind.interfaceTy then return WithinType.inside(extended)
+		return WithinType.ofOwner(ast.selfType(ms.types, reads: p.types, declTy: extended))
 	end 'extension'
-	let typeName = try ast.nestedAliasOwner(name) otherwise return ast.noType
+	let typeName = try ast.nestedAliasOwner(name) otherwise return WithinType.outside
 	return selfOfOwner(p, ms: ms, ownerName: typeName)
 end 'constOwner'
 
@@ -593,7 +590,7 @@ end 'constRefsUnlessAbandoned'
 
 // startStoredValue begins the check of the value node of a constant or of a case's raw value, which name names: stored code
 // that binds no type parameter as it is checked.
-function startStoredValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, name String, owner ast.TypeID, node ast.NodeID)
+function startStoredValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, name String, consumes owner WithinType, node ast.NodeID)
 	enterContext(c, p: p, ms: ms, code: CheckedCode.value(name.clone()), owner: owner, calls: false)
 	c.constName = name.clone()
 	beginStoredBody(c, code: ast.plainValueCode(c.modID, node: node))
@@ -602,11 +599,13 @@ end 'startStoredValue'
 // checkConst types a constant's value, which gives the constant its type: arithmetic of an unnamed range whose operands
 // share an integer alias that holds its value is of that alias.
 function checkConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ord ast.DeclOrdinal, mutates errs diag.ErrorList)
-	let owner = try readConst(c, p: p, ms: ms, ord: ord) otherwise return
+	let within = try readConst(c, p: p, ms: ms, ord: ord) otherwise return
 	let cd = constDeclAt(p, modIdx: c.modIdx, ord: ord)
-	if refusesStaticLet(c, p: p, ms: ms, cd: cd, owner: owner, errs: errs) then return
+	if refusesStaticLet(c, p: p, ms: ms, cd: cd, within: within, errs: errs) then return
+	// Only a static let's value names a type parameter, so a constant of the module reads no owner.
+	let owner = try within.enclosing() otherwise ast.failedType
 	c.constNamesParams = false
-	startStoredValue(c, p: p, ms: ms, name: cd.name, owner: owner, node: cd.value)
+	startStoredValue(c, p: p, ms: ms, name: cd.name, owner: within, node: cd.value)
 	let mark = errs.count()
 	var t = checkExpr(c, p: p, ms: ms, e: cd.value, errs: errs)
 	noteConstantType(c, p: p, ms: ms, t: t)
@@ -682,12 +681,12 @@ function checkConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	end 'typed'
 end 'checkConst'
 
-// refusesStaticLet refuses, at its 'let', a static let of the type owner that has to be one for each type, and tells whether it did, as Swift
+// refusesStaticLet refuses, at its 'let', a static let of the type within that has to be one for each type, and tells whether it did, as Swift
 // refuses a static stored property of a generic type or in an extension of a protocol: a generic type's would be one for each
 // of its instances, and an interface's one for each type that implements it; and, at its name, one named after a member the
 // compiler gives the type.
-function refusesStaticLet(mutates c Checker, p ast.Project, ms ast.ModuleState, cd ast.ConstDecl, owner ast.TypeID, mutates errs diag.ErrorList) returns bool
-	if owner == ast.noType then return false
+function refusesStaticLet(mutates c Checker, p ast.Project, ms ast.ModuleState, cd ast.ConstDecl, within WithinType, mutates errs diag.ErrorList) returns bool
+	let owner = try within.enclosing() otherwise return false
 	let off = ms.tree().letKeywordStart(cd.id)
 	let ownerName = nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: owner))
 	if ast.typeKind(ms.types, reads: p.types, t: owner) == ast.TypeKind.interfaceTy 'interface'
@@ -738,7 +737,8 @@ function hiddenSpelling(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	if ms.tree().kindOf(value) == ast.NodeKind.castExpr then return try hiddenOwnerIn(p, ms: ms, tr: ast.castExprTarget(ms.tree(), id: value), tier: tier)
 	let callee = try ast.memberCallee(ms.tree(), call: value) otherwise throw ast.Miss.notFound
 	let head = ast.memberExprObj(ms.tree(), id: callee)
-	let (_, named) = headNamedQuietly(c, p: p, ms: ms, obj: head)
+	// A refused value has no type, which a head that names none is taken to spell.
+	let named = try headNamedQuietly(c, p: p, ms: ms, obj: head) otherwise ast.failedType
 	if named != t then throw ast.Miss.notFound
 	return try hiddenName(p, ms: ms, head: head, tier: tier)
 end 'hiddenSpelling'
@@ -871,8 +871,8 @@ function isLiteralFactoryCall(mutates c Checker, p ast.Project, mutates ms ast.M
 	end 'bare'
 	if ms.tree().kindOf(callee) != ast.NodeKind.memberExpr then return false
 	let obj = ast.memberExprObj(ms.tree(), id: callee)
-	let (_, t) = headNamedQuietly(c, p: p, ms: ms, obj: obj)
-	if t == ast.noType or not typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.record) then return false
+	let t = try headNamedQuietly(c, p: p, ms: ms, obj: obj) otherwise return false
+	if not typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.record) then return false
 	let fn = try probedMethod(c, p: p, ms: ms, t: t, name: ast.memberExprName(ms.tree(), id: callee), node: callee) otherwise return false
 	return ast.isLiteralFactory(p, ms: ms, fn: fn)
 end 'isLiteralFactoryCall'
@@ -885,11 +885,13 @@ end 'isLiteralFactoryCall'
 function isBuildingCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, callee ast.NodeID) returns bool
 	if c.rawOwner.isInRawValue() or ms.tree().kindOf(callee) != ast.NodeKind.memberExpr then return false
 	let obj = ast.memberExprObj(ms.tree(), id: callee)
-	let (stands, t) = headNamedQuietly(c, p: p, ms: ms, obj: obj)
-	if not stands then return false
-	if t == ast.noType 'unnamed'
-		// A name that names nothing here runs nothing: typing the call says what it names (E2004, E3008).
-		return ms.tree().kindOf(obj) == ast.NodeKind.nameExpr and isUnboundHead(c, p: p, ms: ms, obj: obj)
+	var dropped = diag.ErrorList.create(0)
+	let t = try headType(c, p: p, ms: ms, obj: obj, errs: dropped) otherwise (miss) 'unnamed'
+		match miss 'why'
+			refused then return false
+			// A name that names nothing here runs nothing: typing the call says what it names (E2004, E3008).
+			absent then return ms.tree().kindOf(obj) == ast.NodeKind.nameExpr and isUnboundHead(c, p: p, ms: ms, obj: obj)
+		end 'why'
 	end 'unnamed'
 	let name = ast.memberExprName(ms.tree(), id: callee)
 	let origin = ast.originOf(ms.types, reads: p.types, t: t)

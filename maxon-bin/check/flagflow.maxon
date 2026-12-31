@@ -217,7 +217,7 @@ function noteElements(c Checker, p ast.Project, ms ast.ModuleState, mutates subj
 	let walked = subjectPlace(c, p: p, ms: ms, subject: subject, e: walkedCollection(ms.tree(), s: loop))
 	if not walked.found then return false
 	let element = lentByName(c, p: p, ms: ms, holder: walked, name: elementMethod)
-	subject.lends.push(BodyLend.make(loop, place: SubjectPlace.at(element.ty, depth: elementDepth)))
+	subject.lends.push(BodyLend.make(loop, place: SubjectPlace.at(element.ty.clone(), depth: elementDepth)))
 	return true
 end 'noteElements'
 
@@ -302,18 +302,44 @@ function holdsTable(p ast.Project, ms ast.ModuleState, t ast.TypeID, depth Count
 	return false
 end 'holdsTable'
 
-// SubjectPlace is what an expression names of a subject, or none: the type of the place, none where the declarations do not say
-// it, and the least number of fields it lies deep, past what the range analysis follows for an element and what it holds.
+// DeclaredType is a type as far as the declarations say it, before any body is typed.
+union DeclaredType
+	unsaid
+	said(ty ast.TypeID)
+
+	// of is what a declaration that holds ty says: nothing where its type was refused.
+	static function of(ty ast.TypeID) returns DeclaredType
+		if ty == ast.failedType then return DeclaredType.unsaid
+		return DeclaredType.said(ty)
+	end 'of'
+
+	function known() returns ast.TypeID throws ast.Miss
+		return match self 'declared'
+			unsaid throws ast.Miss.notFound
+			said(ty) gives ty
+		end 'declared'
+	end 'known'
+
+	function isSaid() returns bool
+		return match self 'declared'
+			unsaid gives false
+			said(_) gives true
+		end 'declared'
+	end 'isSaid'
+end 'DeclaredType'
+
+// SubjectPlace is what an expression names of a subject, or none: the type of the place, and the least number of fields it
+// lies deep, past what the range analysis follows for an element and what it holds.
 type SubjectPlace
 	export var found as bool
-	export var ty as ast.TypeID
+	export var ty as DeclaredType
 	export var depth as Count
 
 	static function none() returns SubjectPlace
-		return SubjectPlace{found: false, ty: ast.noType, depth: 0 as Count}
+		return SubjectPlace{found: false, ty: DeclaredType.unsaid, depth: 0 as Count}
 	end 'none'
 
-	static function at(ty ast.TypeID, depth Count) returns SubjectPlace
+	static function at(consumes ty DeclaredType, depth Count) returns SubjectPlace
 		return SubjectPlace{found: true, ty: ty, depth: depth}
 	end 'at'
 end 'SubjectPlace'
@@ -345,7 +371,8 @@ function subjectPlace(c Checker, p ast.Project, ms ast.ModuleState, subject Flag
 	if k == ast.NodeKind.memberExpr 'member'
 		let holder = subjectPlace(c, p: p, ms: ms, subject: subject, e: ast.memberExprObj(ms.tree(), id: e))
 		if not holder.found then return SubjectPlace.none()
-		return SubjectPlace.at(fieldType(p, ms: ms, t: holder.ty, name: ast.memberExprName(ms.tree(), id: e)), depth: table.successor(holder.depth))
+		let held = try holder.ty.known() otherwise return SubjectPlace.at(DeclaredType.unsaid, depth: table.successor(holder.depth))
+		return SubjectPlace.at(fieldDeclared(p, ms: ms, t: held, name: ast.memberExprName(ms.tree(), id: e)), depth: table.successor(holder.depth))
 	end 'member'
 	if k == ast.NodeKind.callExpr and seenAsWords(p, ms: ms, call: e) then return subjectPlace(c, p: p, ms: ms, subject: subject, e: ast.rebrandedOperand(ms.tree(), e: e))
 	if k == ast.NodeKind.callExpr then return lentSubjectPlace(c, p: p, ms: ms, subject: subject, call: e)
@@ -354,7 +381,7 @@ function subjectPlace(c Checker, p ast.Project, ms ast.ModuleState, subject Flag
 		if started == 0 then return SubjectPlace.none()
 		return subjectPlace(c, p: p, ms: ms, subject: subject, e: started)
 	end 'await'
-	if k == ast.NodeKind.selfExpr and subject.index == ast.selfIndex then return SubjectPlace.at(subject.ty, depth: 0 as Count)
+	if k == ast.NodeKind.selfExpr and subject.index == ast.selfIndex then return SubjectPlace.at(DeclaredType.of(subject.ty), depth: 0 as Count)
 	if k != ast.NodeKind.nameExpr then return SubjectPlace.none()
 	return namedPlace(p, ms: ms, subject: subject, at: e, name: ast.nameExprName(ms.tree(), id: e))
 end 'subjectPlace'
@@ -389,10 +416,10 @@ function namedPlace(p ast.Project, ms ast.ModuleState, subject FlagSubject, at a
 	end 'bound'
 	if not receiver 'parameter'
 		if name != subject.name then return SubjectPlace.none()
-		return SubjectPlace.at(subject.ty, depth: 0 as Count)
+		return SubjectPlace.at(DeclaredType.of(subject.ty), depth: 0 as Count)
 	end 'parameter'
 	if not hasField(p, ms: ms, t: subject.ty, name: name) then return SubjectPlace.none()
-	return SubjectPlace.at(fieldType(p, ms: ms, t: subject.ty, name: name), depth: 1 as Count)
+	return SubjectPlace.at(fieldDeclared(p, ms: ms, t: subject.ty, name: name), depth: 1 as Count)
 end 'namedPlace'
 
 // lentSubjectPlace is the place that the call lends of a place of the subject its method is called on, or, for a sibling method
@@ -404,31 +431,40 @@ function lentSubjectPlace(c Checker, p ast.Project, ms ast.ModuleState, subject 
 		let holder = subjectPlace(c, p: p, ms: ms, subject: subject, e: ast.memberExprObj(ms.tree(), id: callee))
 		if not holder.found then return SubjectPlace.none()
 		let name = ast.memberExprName(ms.tree(), id: callee)
-		if let m = try placeMethod(c, p: p, ms: ms, t: holder.ty, name: name) 'declared'
-			return lentOf(p, ms: ms, holder: holder, m: m)
+		if let lent = try lentThrough(c, p: p, ms: ms, holder: holder, name: name) 'declared'
+			return lent
 		end 'declared'
 		// The copy of a value of a known type that declares no method of the name.
-		if name == ast.cloneMethod and holder.ty != ast.noType then return SubjectPlace.none()
-		return SubjectPlace.at(ast.noType, depth: holder.depth)
+		if name == ast.cloneMethod and holder.ty.isSaid() then return SubjectPlace.none()
+		return SubjectPlace.at(DeclaredType.unsaid, depth: holder.depth)
 	end 'method'
 	if calleeKind != ast.NodeKind.nameExpr or subject.index != ast.selfIndex then return SubjectPlace.none()
-	return lentByName(c, p: p, ms: ms, holder: SubjectPlace.at(subject.ty, depth: 0 as Count), name: ast.nameExprName(ms.tree(), id: callee))
+	return lentByName(c, p: p, ms: ms, holder: SubjectPlace.at(DeclaredType.of(subject.ty), depth: 0 as Count), name: ast.nameExprName(ms.tree(), id: callee))
 end 'lentSubjectPlace'
 
 // lentByName is the place that a call of the method name of the place holder's type lends, none where it has no such method.
 function lentByName(c Checker, p ast.Project, ms ast.ModuleState, holder SubjectPlace, name String) returns SubjectPlace
-	let m = try placeMethod(c, p: p, ms: ms, t: holder.ty, name: name) otherwise return SubjectPlace.none()
-	return lentOf(p, ms: ms, holder: holder, m: m)
+	return try lentThrough(c, p: p, ms: ms, holder: holder, name: name) otherwise SubjectPlace.none()
 end 'lentByName'
+
+// lentThrough is the place that a call of the method name of the place holder's type lends. It misses where the type is not
+// said or has no such method.
+function lentThrough(c Checker, p ast.Project, ms ast.ModuleState, holder SubjectPlace, name String) returns SubjectPlace throws ast.Miss
+	let m = try placeMethod(c, p: p, ms: ms, t: try holder.ty.known(), name: name)
+	return lentOf(p, ms: ms, holder: holder, m: m)
+end 'lentThrough'
 
 // lentOf is the place that a call of the method m lends of the place holder.
 function lentOf(p ast.Project, ms ast.ModuleState, holder SubjectPlace, m ast.FuncID) returns SubjectPlace
 	let part = lentPartOf(p, ms: ms, f: m)
 	if part == LentPart.nothing then return SubjectPlace.none()
-	let ty = typeWithin(p, ms: ms, holder: holder.ty, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).retTy)
+	var ty = DeclaredType.unsaid
+	if let within = try typeWithin(p, ms: ms, holder: holder.ty, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).retTy) 'declared'
+		ty = DeclaredType.said(within)
+	end 'declared'
 	return match part 'part'
-		element gives SubjectPlace.at(ty, depth: elementDepth)
-		somewhere gives SubjectPlace.at(ty, depth: holder.depth)
+		element gives SubjectPlace.at(ty.clone(), depth: elementDepth)
+		somewhere gives SubjectPlace.at(ty.clone(), depth: holder.depth)
 		nothing gives panic("check: a call that lends nothing has no place")
 	end 'part'
 end 'lentOf'
@@ -436,7 +472,6 @@ end 'lentOf'
 // placeMethod is the method name of a place of the type t, or, where t is an interface, the requirement of the name or else the
 // method that an extension of the interface adds.
 function placeMethod(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.FuncID throws ast.Miss
-	if t == ast.noType then throw ast.Miss.notFound
 	let content = ast.contentType(ms.types, reads: p.types, t: t)
 	if ast.typeKind(ms.types, reads: p.types, t: content) != ast.TypeKind.interfaceTy then return try uniqueMethod(c, p: p, ms: ms, t: content, name: name)
 	let named = ast.requirementsNamed(ms.types, reads: p.types, iface: content, name: name)
@@ -455,30 +490,36 @@ function recordFieldIndex(p ast.Project, ms ast.ModuleState, origin ast.TypeID, 
 	return try ast.fieldNamed(p, ms: ms, from: ms.module, t: origin, name: name)
 end 'recordFieldIndex'
 
-// fieldType is the type of the field name of a record of the type t, or none where t has no such field or the declarations do
-// not say its type (typeWithin).
-function fieldType(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.TypeID
-	if t == ast.noType then return ast.noType
+function fieldDeclared(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns DeclaredType
+	let ty = try fieldType(p, ms: ms, t: t, name: name) otherwise return DeclaredType.unsaid
+	return DeclaredType.said(ty)
+end 'fieldDeclared'
+
+// fieldType is the type of the field name of a record of the type t. It misses where t has no such field or the declarations
+// do not say its type (typeWithin).
+function fieldType(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.TypeID throws ast.Miss
 	let origin = ast.originOf(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: t))
-	let at = try recordFieldIndex(p, ms: ms, origin: origin, name: name) otherwise return ast.noType
-	return typeWithin(p, ms: ms, holder: t, t: ast.typeEntry(ms.types, reads: p.types, t: origin).fieldAt(at).ty)
+	let at = try recordFieldIndex(p, ms: ms, origin: origin, name: name)
+	return try typeWithin(p, ms: ms, holder: DeclaredType.of(t), t: ast.typeEntry(ms.types, reads: p.types, t: origin).fieldAt(at).ty)
 end 'fieldType'
 
 // typeWithin is the type t, written in the declaration of the type of holder, as holder has it: the argument that holder gives
-// for a type parameter, and none for any other type that names one, which no instance is made of before the bodies are typed.
-function typeWithin(p ast.Project, ms ast.ModuleState, holder ast.TypeID, t ast.TypeID) returns ast.TypeID
-	if t == ast.noType or not ast.mentionsTypeParam(ms.types, reads: p.types, t: t) then return t
-	let content = ast.contentType(ms.types, reads: p.types, t: holder)
+// for a type parameter. It misses for any other type that names one, which no instance is made of before the bodies are typed,
+// and for a type that was refused.
+function typeWithin(p ast.Project, ms ast.ModuleState, holder DeclaredType, t ast.TypeID) returns ast.TypeID throws ast.Miss
+	if t == ast.failedType then throw ast.Miss.notFound
+	if not ast.mentionsTypeParam(ms.types, reads: p.types, t: t) then return t
+	let content = ast.contentType(ms.types, reads: p.types, t: try holder.known())
 	let origin = ast.originOf(ms.types, reads: p.types, t: content)
 	for (i, param) in ast.typeEntry(ms.types, reads: p.types, t: origin).typeParams.enumerated() 'params'
-		if param == t and i < ast.typeEntry(ms.types, reads: p.types, t: content).typeArgs.count() then return knownType(p, ms: ms, t: ast.typeArgAt(ms.types, reads: p.types, t: content, index: i as Count))
+		if param == t and i < ast.typeEntry(ms.types, reads: p.types, t: content).typeArgs.count() then return try knownType(p, ms: ms, t: ast.typeArgAt(ms.types, reads: p.types, t: content, index: i as Count))
 	end 'params'
-	return ast.noType
+	throw ast.Miss.notFound
 end 'typeWithin'
 
-// knownType is the type t, or none for a type parameter, which any type may be.
-function knownType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
-	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.typeParam then return ast.noType
+// knownType is the type t. It misses for a type parameter, which any type may be, and for a type that was refused.
+function knownType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeID throws ast.Miss
+	if t == ast.failedType or ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.typeParam then throw ast.Miss.notFound
 	return t
 end 'knownType'
 
@@ -493,9 +534,12 @@ end 'breakingPlace'
 function judgedPlace(p ast.Project, ms ast.ModuleState, flow FlagFlow, place SubjectPlace, mutates known FlagKnown) returns SubjectPlace
 	if not place.found then return SubjectPlace.none()
 	let deepest = placeDepth as Count
+	let held = try place.ty.known() otherwise 'unsaid'
+		return SubjectPlace.none() if flow == FlagFlow.keepsTables and place.depth > deepest else place.clone()
+	end 'unsaid'
 	let breaks = match flow 'flow'
-		keepsTables gives place.depth <= deepest and (place.ty == ast.noType or holdsTable(p, ms: ms, t: place.ty, depth: deepest - place.depth, unknown: true))
-		storesNoKeys gives place.ty == ast.noType or ast.mentionsKey(p, ms: ms, t: place.ty, known: known.keys)
+		keepsTables gives place.depth <= deepest and holdsTable(p, ms: ms, t: held, depth: deepest - place.depth, unknown: true)
+		storesNoKeys gives ast.mentionsKey(p, ms: ms, t: held, known: known.keys)
 	end 'flow'
 	return place.clone() if breaks else SubjectPlace.none()
 end 'judgedPlace'
@@ -503,7 +547,7 @@ end 'judgedPlace'
 // subjectBroken is whether a use of the subject in its function's body may break its flag.
 function subjectBroken(c Checker, p ast.Project, ms ast.ModuleState, subject FlagSubject, mutates known FlagKnown) returns bool
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: subject.fn)
-	let owner = entry.ownerTy
+	let owner = WithinType.ofOwner(entry.ownerTy)
 	let body = ast.ownBody(p, ms: ms, f: subject.fn)
 	for id in (body.node as Count) upto (body.closer as Count) 'nodes'
 		let n = id as ast.NodeID
@@ -536,8 +580,8 @@ function walkBreaks(c Checker, p ast.Project, ms ast.ModuleState, subject FlagSu
 	if not walked.found then return false
 	if placeCallBreaks(c, p: p, ms: ms, subject: subject, at: walked, name: createIteratorMethod, known: known) then return true
 	var cursor = walked.clone()
-	if let factory = try placeMethod(c, p: p, ms: ms, t: walked.ty, name: createIteratorMethod) 'made'
-		cursor = lentOf(p, ms: ms, holder: walked, m: factory)
+	if let lent = try lentThrough(c, p: p, ms: ms, holder: walked, name: createIteratorMethod) 'made'
+		cursor = lent.clone()
 	end 'made'
 	for name in [currentMethod, advanceMethod] 'passes'
 		if placeCallBreaks(c, p: p, ms: ms, subject: subject, at: cursor, name: name, known: known) then return true
@@ -550,14 +594,14 @@ end 'walkBreaks'
 function placeCallBreaks(c Checker, p ast.Project, ms ast.ModuleState, subject FlagSubject, at SubjectPlace, name String, mutates known FlagKnown) returns bool
 	let place = judgedPlace(p, ms: ms, flow: subject.flow, place: at, known: known)
 	if not place.found then return false
-	if place.ty == ast.noType then return true
-	let m = try placeMethod(c, p: p, ms: ms, t: place.ty, name: name) otherwise return false
+	let held = try place.ty.known() otherwise return true
+	let m = try placeMethod(c, p: p, ms: ms, t: held, name: name) otherwise return false
 	return changesReceiver(c, p: p, ms: ms, m: m, flag: subject.flow.flag(), known: known)
 end 'placeCallBreaks'
 
 // callBreaks is whether the call may break the flag of a place of the subject it is given: as its receiver, implicitly to a
 // sibling method, or as an argument.
-function callBreaks(c Checker, p ast.Project, ms ast.ModuleState, subject FlagSubject, call ast.NodeID, owner ast.TypeID, mutates known FlagKnown) returns bool
+function callBreaks(c Checker, p ast.Project, ms ast.ModuleState, subject FlagSubject, call ast.NodeID, owner WithinType, mutates known FlagKnown) returns bool
 	let callee = ast.callExprCallee(ms.tree(), id: call)
 	let calleeKind = ms.tree().kindOf(callee)
 	let argsRef = ast.callExprArgsRef(ms.tree(), id: call)
@@ -566,10 +610,9 @@ function callBreaks(c Checker, p ast.Project, ms ast.ModuleState, subject FlagSu
 	if calleeKind == ast.NodeKind.memberExpr 'method'
 		let receiver = breakingPlace(c, p: p, ms: ms, subject: subject, e: ast.memberExprObj(ms.tree(), id: callee), known: known)
 		let name = ast.memberExprName(ms.tree(), id: callee)
-		let nothing = refused and not hasMethodNamed(p, ms: ms, t: receiver.ty, name: name)
-		if receiver.found and not nothing and receiverBreaks(c, p: p, ms: ms, flow: subject.flow, t: receiver.ty, name: name, args: ms.tree().listLen(argsRef), known: known) then return true
+		if receiver.found and callOnReceiverBreaks(c, p: p, ms: ms, flow: subject.flow, receiver: receiver, name: name, args: ms.tree().listLen(argsRef), refused: refused, known: known) then return true
 	end 'method' else if calleeKind == ast.NodeKind.nameExpr and subject.index == ast.selfIndex 'sibling'
-		if let sibling = try methodNamed(p, ms: ms, t: owner, name: ast.nameExprName(ms.tree(), id: callee)) 'declared'
+		if let sibling = try methodNamed(p, ms: ms, t: try owner.enclosing(), name: ast.nameExprName(ms.tree(), id: callee)) 'declared'
 			if changesReceiver(c, p: p, ms: ms, m: sibling, flag: subject.flow.flag(), known: known) then return true
 		end 'declared'
 	end 'sibling'
@@ -611,36 +654,42 @@ end 'reachesError'
 // calleeBeforeBodies is the function that a call in the body of fn names, where it can be named before the bodies are typed:
 // one that its name binds (namedCallee), or a method of a table that a place of a parameter or the receiver of fn holds, whose
 // type the declarations say, as side.extend(to: t) is. It misses any other call.
-function calleeBeforeBodies(c Checker, p ast.Project, ms ast.ModuleState, fn ast.FuncID, callee ast.NodeID, owner ast.TypeID) returns ast.FuncID throws ast.Miss
+function calleeBeforeBodies(c Checker, p ast.Project, ms ast.ModuleState, fn ast.FuncID, callee ast.NodeID, owner WithinType) returns ast.FuncID throws ast.Miss
 	if let named = try namedCallee(c, p: p, ms: ms, callee: callee, owner: owner) 'named'
 		return named
 	end 'named'
 	if ms.tree().kindOf(callee) != ast.NodeKind.memberExpr then throw ast.Miss.notFound
-	let held = declaredPlaceType(c, p: p, ms: ms, fn: fn, e: ast.memberExprObj(ms.tree(), id: callee))
-	if held == ast.noType then throw ast.Miss.notFound
+	let held = try declaredPlaceType(c, p: p, ms: ms, fn: fn, e: ast.memberExprObj(ms.tree(), id: callee))
 	let content = ast.contentType(ms.types, reads: p.types, t: held)
 	if not ast.isGrowOnlyTable(p, ms: ms, t: content) then throw ast.Miss.notFound
 	return try uniqueMethod(c, p: p, ms: ms, t: content, name: ast.memberExprName(ms.tree(), id: callee))
 end 'calleeBeforeBodies'
 
-// declaredPlaceType is the type of the place e names of a parameter or the receiver of fn, as subjectPlace follows it, or none.
-function declaredPlaceType(c Checker, p ast.Project, ms ast.ModuleState, fn ast.FuncID, e ast.NodeID) returns ast.TypeID
+// declaredPlaceType is the type of the place e names of a parameter or the receiver of fn, as subjectPlace follows it.
+function declaredPlaceType(c Checker, p ast.Project, ms ast.ModuleState, fn ast.FuncID, e ast.NodeID) returns ast.TypeID throws ast.Miss
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn)
 	if entry.hasReceiver 'receiver'
 		let place = subjectPlace(c, p: p, ms: ms, subject: FlagSubject.make(fn, flow: FlagFlow.keepsTables, index: ast.selfIndex, ty: entry.ownerTy, name: ""), e: e)
-		if place.found then return place.ty
+		if place.found then return try place.ty.known()
 	end 'receiver'
 	for (i, param) in entry.params.enumerated() 'params'
 		let place = subjectPlace(c, p: p, ms: ms, subject: FlagSubject.make(fn, flow: FlagFlow.keepsTables, index: i as Count, ty: param.ty, name: param.name.clone()), e: e)
-		if place.found then return place.ty
+		if place.found then return try place.ty.known()
 	end 'params'
-	return ast.noType
+	throw ast.Miss.notFound
 end 'declaredPlaceType'
 
+// callOnReceiverBreaks is whether the call of the method name on the place receiver may break its flag. One that the check
+// refused and did not type, of no method of the place's type, does not.
+function callOnReceiverBreaks(c Checker, p ast.Project, ms ast.ModuleState, flow FlagFlow, receiver SubjectPlace, name String, args Count, refused bool, known FlagKnown) returns bool
+	let held = try receiver.ty.known() otherwise return not refused
+	if refused and not hasMethodNamed(p, ms: ms, t: held, name: name) then return false
+	return receiverBreaks(c, p: p, ms: ms, flow: flow, t: held, name: name, args: args, known: known)
+end 'callOnReceiverBreaks'
+
 // receiverBreaks is whether the method name, called with args arguments on a place of the type t that the flow follows, may
-// break the place's flag. A place of no known type may.
+// break the place's flag.
 function receiverBreaks(c Checker, p ast.Project, ms ast.ModuleState, flow FlagFlow, t ast.TypeID, name String, args Count, known FlagKnown) returns bool
-	if t == ast.noType then return true
 	let content = ast.contentType(ms.types, reads: p.types, t: t)
 	return match flow 'flow'
 		keepsTables gives receiverReplaces(c, p: p, ms: ms, t: content, name: name, known: known)

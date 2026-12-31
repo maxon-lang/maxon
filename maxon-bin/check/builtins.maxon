@@ -479,7 +479,7 @@ function hashedElement(mutates c Checker, p ast.Project, ms ast.ModuleState, cal
 	var params = ast.TypeIDList.create(0)
 	if p.library.isLoaded() 'library'
 		let hashable = try requiredLibraryType(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), row: ast.LibraryDecl.hashable, errs: errs) otherwise throw Reported.refused
-		params = ast.hashableParams(p, ms: ms, hashable: hashable, owner: c.owner, f: bounded)
+		params = ast.hashableParams(p, ms: ms, hashable: hashable, holderParams: ownerTypeParams(c, p: p, ms: ms), f: bounded)
 	end 'library'
 	if params.count() == 1 then return params.get(0)
 	if params.count() == 0 'none'
@@ -490,12 +490,17 @@ function hashedElement(mutates c Checker, p ast.Project, ms ast.ModuleState, cal
 	throw Reported.refused
 end 'hashedElement'
 
+// ownerTypeParams are the type parameters of the type that holds the code being checked, and none outside a type.
+function ownerTypeParams(c Checker, p ast.Project, ms ast.ModuleState) returns ast.TypeIDList
+	let owner = try c.owner.enclosing() otherwise return ast.TypeIDList.create(0)
+	return ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: owner)).typeParams)
+end 'ownerTypeParams'
+
 // heldElement is what __Builtins.elementsAreBoxed() asks about: the one type parameter of the enclosing type or of the type that the
 // enclosing extension extends, which needs no bound, as its type alone says how an array holds an element. It throws after it
 // refused code in a type of none or several, in an extension of an interface, or in no type.
 function heldElement(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID throws Reported
-	var params = ast.TypeIDList.create(0)
-	if c.owner != ast.noType then params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: c.owner)).typeParams)
+	let params = ownerTypeParams(c, p: p, ms: ms)
 	if params.count() == 1 then return params.get(0)
 	var has = "has none" if params.count() == 0 else "has several"
 	// The code of an interface's extension is written over the type that implements it, a parameter of no type parameters.

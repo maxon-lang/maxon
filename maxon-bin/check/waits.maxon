@@ -47,9 +47,9 @@ export type WaitFact
 	// blind is whether a call of the function is one the check cannot see into (a function value, an interface that does not
 	// require service), which partyWaits counts as a wait on another party; a method that meets a requirement of an
 	// interface that requires service is refused for it apart from a reply it waits on (requirements.maxon); blindVia is the
-	// interface of its first call through one, none where all are through function values.
+	// interface of its first call through one, throughNone where all are through function values.
 	export var blind as bool
-	export var blindVia as ast.TypeID
+	export var blindVia as ast.ViaInterface
 	export var sends as ast.FuncIDList
 	// params are the function-valued parameters the function calls itself, and passes the function values it passes to its
 	// calls that are not written there, which each call of it, and each of those calls, judges by what it is given.
@@ -60,7 +60,7 @@ export type WaitFact
 	export var named as ast.FuncIDList
 
 	export static function make(waits bool, consumes calls WaitCallList, consumes bounds WaitBoundList) returns WaitFact
-		return WaitFact{waits: waits, calls: calls, bounds: bounds, partyWaits: false, blind: false, blindVia: ast.noType, sends: ast.FuncIDList.create(0), params: ast.ParamIndexList.create(0), passes: PassedValues.create(0), named: ast.FuncIDList.create(0)}
+		return WaitFact{waits: waits, calls: calls, bounds: bounds, partyWaits: false, blind: false, blindVia: ast.ViaInterface.throughNone, sends: ast.FuncIDList.create(0), params: ast.ParamIndexList.create(0), passes: PassedValues.create(0), named: ast.FuncIDList.create(0)}
 	end 'make'
 end 'WaitFact'
 
@@ -590,7 +590,9 @@ function factNoting(notes WaitNotes, vias ast.TypeIDList, consumes calls WaitCal
 	var fact = WaitFact.make(notes.contains(WaitNote.waits), calls: calls, bounds: bounds)
 	fact.blind = notes.contains(WaitNote.unseen)
 	fact.partyWaits = fact.blind or notes.contains(WaitNote.onParty)
-	fact.blindVia = try vias.get(0) otherwise ast.noType
+	if let first = try vias.get(0) 'through'
+		fact.blindVia = ast.ViaInterface.through(first)
+	end 'through'
 	return fact
 end 'factNoting'
 
@@ -1537,7 +1539,7 @@ end 'notedPublished'
 function factWaiting(c Checker, p ast.Project, mutates ms ast.ModuleState, fact WaitFact, place ast.FuncID, mutates walk WaitWalk) returns ast.Waiting
 	var most = ast.Waiting.waitsParked if fact.waits else ast.Waiting.waitsNever
 	if fact.partyWaits 'party'
-		walk.why.noteVia(ast.PartyCause.callUnseen if fact.blind else ast.PartyCause.replyKept, place: place, through: fact.blindVia)
+		walk.why.noteVia(ast.PartyCause.callUnseen if fact.blind else ast.PartyCause.replyKept, place: place, through: fact.blindVia.clone())
 		most = ast.Waiting.waitsOnParty
 		if walk.stops() then return most
 	end 'party'

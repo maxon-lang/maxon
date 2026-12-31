@@ -38,7 +38,7 @@ typealias DeferredTargets = table.IntMap with ast.LocalID
 // value of a path that assigns it and leaves without building the literal.
 function declareDeferredTarget(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, target ast.NodeID, mutates errs diag.ErrorList)
 	let name = ast.memberExprName(ms.tree(), id: target).clone()
-	let owner = c.owner
+	let owner = try c.owner.enclosing() otherwise ast.failedType
 	match consumes nameField(c, p: p, ms: ms, e: target, record: owner, name: name, errs: errs) 'field'
 		field(index) then bindDeferredTarget(c, p: p, ms: ms, target: target, name: name, index: index, errs: errs)
 		refused then break
@@ -47,7 +47,7 @@ function declareDeferredTarget(mutates c Checker, p ast.Project, mutates ms ast.
 end 'declareDeferredTarget'
 
 function bindDeferredTarget(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, target ast.NodeID, name String, index Count, mutates errs diag.ErrorList)
-	let owner = c.owner
+	let owner = try c.owner.enclosing() otherwise ast.failedType
 	let fieldTy = ast.fieldType(ms.types, reads: p.types, owner: owner, index: index)
 	if ast.isManagedType(ms.types, reads: p.types, t: fieldTy) 'heap'
 		failAt(c, p: p, ms: ms, node: target, code: diag.errUnsupportedFeature, msg: diag.deferredFieldOwnsHeap(name.clone(), typeName: declaredNameOfType(p, ms: ms, t: owner), literal: "Self\{…\}"), errs: errs)
@@ -88,7 +88,7 @@ end 'deferredLocalOf'
 // deferredValueFor is the node that reads the field of a literal of the type rt from the factory's variable for it, or 0
 // where the factory gives the field no value, or the literal is not one of the factory's own type.
 function deferredValueFor(c Checker, rt ast.TypeID, field Count) returns ast.NodeID
-	if c.deferred.count() == 0 or c.inClosure or rt != c.owner then return 0 as ast.NodeID
+	if c.deferred.count() == 0 or c.inClosure or not c.owner.is(rt) then return 0 as ast.NodeID
 	for d in c.deferred 'each'
 		if d.field == field then return d.node
 	end 'each'

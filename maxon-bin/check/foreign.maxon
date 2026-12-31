@@ -503,8 +503,9 @@ end 'takingText'
 // An extension's method is none of the type's own (ast.ExtMethod).
 function inForeignBody(c Checker, p ast.Project, ms ast.ModuleState) returns bool
 	let root = try c.rootFn.enclosing() otherwise return false
-	if not ast.isForeignLibrary(p, ms: ms, t: c.owner) then return false
-	let origin = ast.originOf(ms.types, reads: p.types, t: c.owner)
+	let owner = try c.owner.enclosing() otherwise return false
+	if not ast.isForeignLibrary(p, ms: ms, t: owner) then return false
+	let origin = ast.originOf(ms.types, reads: p.types, t: owner)
 	return try (ast.typeEntry(ms.types, reads: p.types, t: origin).findMethod(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: root).name) == root) otherwise false
 end 'inForeignBody'
 
@@ -710,7 +711,7 @@ function crossingAdvice(c Checker, p ast.Project, ms ast.ModuleState, from ast.F
 		keptItself gives "C calls a kept function by its address: write 'ForeignPointer', which 'pointer()' of the 'Kept' gives"
 		blockItself gives "C reads and writes a block by its address: write 'ForeignPointer', which 'pointer()' of the '{ast.LibraryDecl.foreignBlock.written()}' gives"
 		enderItself gives "an ender ends a worker of this program's, which C cannot do with it: give C no ender"
-		callbackReceiver gives callbackReceiverAdvice(p, ms: ms, library: fault.library)
+		callbackReceiver gives callbackReceiverAdvice(p, ms: ms, receiver: fault.receiver)
 		callbackWritten gives "a callback is lent what C gives it, and gives C its result alone: write no convention"
 		callbackArray gives "C would give an address and no length: take a 'ForeignPointer', or a 'type' with a 'FixedArray' of as many elements as its field"
 		callbackResult gives "C would hold a pointer whose end nobody knows: return a number or a record by value"
@@ -725,7 +726,11 @@ function takingAdvice(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns S
 	return "make it yours with '{nameOfType(p, ms: ms, t: t)}.{ast.ForeignMember.taking.name}(...)' in a method of the foreign type"
 end 'takingAdvice'
 
-function callbackReceiverAdvice(p ast.Project, ms ast.ModuleState, library ast.TypeID) returns String
+function callbackReceiverAdvice(p ast.Project, ms ast.ModuleState, receiver ast.FaultReceiver) returns String
+	let library = match receiver 'needed'
+		library(ty) gives ty
+		unneeded gives panic("check: a callbackReceiver fault names no foreign type")
+	end 'needed'
 	let name = nameOfType(p, ms: ms, t: library)
 	return "C calls a function with the library value that it runs in, so the first parameter of its type is 'mutates {name}': write 'function(mutates {name}, ...)'"
 end 'callbackReceiverAdvice'

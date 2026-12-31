@@ -197,11 +197,12 @@ end 'addExtensionMethod'
 // has one (familySelfParam): every member of an extension of the integers, a static one of any other family. The caller judges
 // the extension's 'where' once, as an extension's; one it refused has its methods declared without it, as a refused type's
 // methods are declared, so that neither a method nor a call of one reports it again.
-function addExtensionMethods(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, nt ast.TypeID, familySelf ast.TypeID, key ast.TypeID, atHome bool, conditioned bool, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
-	let ofIntegers = familySelf != ast.noType and ast.familyOfSelf(ms.types, reads: p.types, t: familySelf) == p.builtins.anon64Ty
+function addExtensionMethods(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, nt ast.TypeID, familySelf ExtensionSelf, key ast.TypeID, atHome bool, conditioned bool, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
 	for i in 0 upto xd.methods.count() 'methods'
 		var owner = nt
-		if (xd.methods.get(i).isStatic or ofIntegers) and familySelf != ast.noType then owner = familySelf
+		if let param = try familySelf.param() 'family'
+			if xd.methods.get(i).isStatic or ast.familyOfSelf(ms.types, reads: p.types, t: param) == p.builtins.anon64Ty then owner = param
+		end 'family'
 		addExtensionMethod(c, p: p, ms: ms, xd: xd, method: xd.methods.get(i).clone(), nt: owner, key: key, atHome: atHome, conditioned: conditioned, declared: declared, errs: errs)
 	end 'methods'
 end 'addExtensionMethods'
@@ -224,7 +225,7 @@ function declareExtension(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	let atHome = extensionAtHome(p, ms: ms, xd: xd, key: key)
 	c.extensionScope = try ScopeGuard.guarded(try clauseScope(xd)) otherwise ScopeGuard.unguarded
 	var places = ast.NodeIDList.create(0)
-	let named = conformedInterfaces(c, p: p, ms: ms, interfaces: xd.conforms, capabilities: false, selfTy: nt, places: places, errs: errs)
+	let named = conformedInterfaces(c, p: p, ms: ms, interfaces: xd.conforms, capabilities: false, selfTy: WithinType.ofOwner(nt), places: places, errs: errs)
 	let interfaces = withoutLibraryInterfaces(c, p: p, ms: ms, xd: xd, nt: nt, interfaces: named, places: places, errs: errs)
 	var conditions = ast.ParamBoundList.create(0)
 	let conditioned = extensionConditions(c, p: p, ms: ms, xd: xd, conditions: conditions, errs: errs)
@@ -328,23 +329,36 @@ function refuseAliasTarget(c Checker, p ast.Project, mutates ms ast.ModuleState,
 	ms.tables.refuseExtension(ast.RefusedExtension.ofAnyType(parts))
 end 'refuseAliasTarget'
 
-// familySelfParam is the `Self` of an extension of the primitive family: of every member of an extension of the integers, and
-// of the static functions of an extension of another family, or none where the extension is of another type or adds no
+// ExtensionSelf is whether an extension has a `Self` of its own that some of its members are generic over (familySelfParam).
+union ExtensionSelf
+	noFamilySelf
+	familySelf(param ast.TypeID)
+
+	function param() returns ast.TypeID throws ast.Miss
+		return match self 'self'
+			noFamilySelf throws ast.Miss.notFound
+			familySelf(param) gives param
+		end 'self'
+	end 'param'
+end 'ExtensionSelf'
+
+// familySelfParam makes the `Self` of an extension of the primitive family: of every member of an extension of the integers,
+// and of the static functions of an extension of another family, and none where the extension is of another type or adds no
 // static function to a family of floats or of bool. Such a member is generic over it: a call through the family's name binds
 // it to the family's full type, a call on a value to the type of the value, and one through a typealias of the family to the
 // alias, so that `Port.fromString(text)` returns a `Port` and `port.itself()` is a `Port`. The parameter is bounded by the
 // family alone, so a body converts into it with `as` and compares it, and does no more.
-function familySelfParam(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, family ast.TypeID) returns ast.TypeID
-	if not isFamilyType(p, t: family) then return ast.noType
+function familySelfParam(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, family ast.TypeID) returns ExtensionSelf
+	if not isFamilyType(p, t: family) then return ExtensionSelf.noFamilySelf
 	var needsSelf = family == p.builtins.anon64Ty
 	for i in 0 upto xd.methods.count() 'methods'
 		needsSelf = needsSelf or xd.methods.get(i).isStatic
 	end 'methods'
-	if not needsSelf then return ast.noType
+	if not needsSelf then return ExtensionSelf.noFamilySelf
 	let selfParam = ast.allocType(ms.types, module: c.modID, e: ast.TypeEntry.make(ast.TypeKind.typeParam, name: "Self"))
 	ms.types.openEntry(selfParam).family = ast.SelfFamily.ofFamily(family)
 	if ast.isIntegerSelf(ms.types, reads: p.types, t: selfParam) then ms.types.openEntry(selfParam).setRange(ast.TargetRange.single(ast.I128.i64Min(), hi: ast.I128.u64Max()))
-	return selfParam
+	return ExtensionSelf.familySelf(selfParam)
 end 'familySelfParam'
 
 // declareInterfaceExtension declares the methods that an extension adds to every type that implements the interface iface.
@@ -365,7 +379,7 @@ function declareInterfaceExtension(mutates c Checker, p ast.Project, mutates ms 
 	ms.types.openEntry(selfParam).mayBorrow = true
 	var conditions = ast.ParamBoundList.create(0)
 	let conditioned = extensionConditions(c, p: p, ms: ms, xd: xd, conditions: conditions, errs: errs)
-	addExtensionMethods(c, p: p, ms: ms, xd: xd, nt: selfParam, familySelf: ast.noType, key: iface, atHome: atHome, conditioned: conditioned, declared: declared, errs: errs)
+	addExtensionMethods(c, p: p, ms: ms, xd: xd, nt: selfParam, familySelf: ExtensionSelf.noFamilySelf, key: iface, atHome: atHome, conditioned: conditioned, declared: declared, errs: errs)
 end 'declareInterfaceExtension'
 
 // checkExtensionConformances checks each interface the module's extensions say a type implements against the type's methods,
@@ -818,7 +832,7 @@ end 'refuseExtensionAliases'
 // was refused. A refused alias is filed with no type, so that the aliases stage leaves it without one.
 function fileExtensionAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, a ast.AliasDecl, ord ast.DeclOrdinal, key ast.TypeID, nt ast.TypeID, atHome bool, mutates errs diag.ErrorList)
 	if nt == ast.failedType or refuseExtensionAlias(c, p: p, ms: ms, a: a, key: key, nt: nt, errs: errs) 'refused'
-		ms.tables.pushExtAlias(ast.ExtAlias.make(ast.noType, name: a.name.clone(), ordinal: ord, extended: ast.noType, isStatic: false, site: xd.id, conditional: false, atHome: atHome))
+		ms.tables.pushExtAlias(ast.ExtAlias.make(ast.failedType, name: a.name.clone(), ordinal: ord, extended: ast.failedType, isStatic: false, site: xd.id, conditional: false, atHome: atHome))
 		if not ast.hasDeclType(p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: ord)) then ast.refuseDecl(ms, ref: ast.DeclRef.make(c.modID, ordinal: ord))
 		return
 	end 'refused'
@@ -1134,22 +1148,23 @@ function aliasConformance(mutates c Checker, p ast.Project, mutates ms ast.Modul
 end 'aliasConformance'
 
 // memberAliasType is the type that the expression head e, written Owner.member, names through a typealias of the type owner
-// (memberAlias), bound to e as a type written so is; noType where it names none, and the result of memberAlias otherwise.
-function memberAliasType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, owner ast.TypeID, member String, mutates errs diag.ErrorList) returns ast.TypeID
-	if not ast.typeEntry(ms.types, reads: p.types, t: owner).hasDecl then return ast.noType
+// (memberAlias), bound to e as a type written so is. It misses where owner has no such typealias, and is failedType where
+// memberAlias refused it.
+function memberAliasType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, owner ast.TypeID, member String, mutates errs diag.ErrorList) returns ast.TypeID throws ast.Miss
+	if not ast.typeEntry(ms.types, reads: p.types, t: owner).hasDecl then throw ast.Miss.notFound
 	let decl = ast.typeEntry(ms.types, reads: p.types, t: owner).decl.clone()
-	if not declaresMembers(p, ms: ms, owner: decl) then return ast.noType
+	if not declaresMembers(p, ms: ms, owner: decl) then throw ast.Miss.notFound
 	let off = exprOffset(c, p: p, ms: ms, node: e)
 	match consumes memberAlias(c, p: p, ms: ms, owner: decl, ownerTy: owner, member: member, spelling: MemberSpelling.declaration, off: off, errs: errs) 'alias'
-		found(ref) then return boundMemberAliasType(c, p: p, ms: ms, e: e, owner: decl, instance: owner, member: member, off: off, ref: ref, errs: errs)
+		found(ref) then return try boundMemberAliasType(c, p: p, ms: ms, e: e, owner: decl, instance: owner, member: member, off: off, ref: ref, errs: errs)
 		refused then return ast.failedType
-		absent then return ast.noType
+		absent then throw ast.Miss.notFound
 	end 'alias'
 end 'memberAliasType'
 
-function boundMemberAliasType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, owner ast.DeclRef, instance ast.TypeID, member String, off diag.U32, ref ast.DeclRef, mutates errs diag.ErrorList) returns ast.TypeID
+function boundMemberAliasType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, owner ast.DeclRef, instance ast.TypeID, member String, off diag.U32, ref ast.DeclRef, mutates errs diag.ErrorList) returns ast.TypeID throws ast.Miss
 	ms.tables.bindMemberDecl(e, d: ref.clone())
-	let declared = try ast.declType(p, ms: ms, ref: ref.clone()) otherwise return ast.noType
+	let declared = try ast.declType(p, ms: ms, ref: ref.clone())
 	return memberTypeAt(c, p: p, ms: ms, owner: owner, instance: instance, member: member, off: off, ref: ref, target: declared, errs: errs)
 end 'boundMemberAliasType'
 
@@ -1455,7 +1470,7 @@ function typeConformanceHead(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	let scope = c.extensionScope.clone()
 	c.extensionScope = try ScopeGuard.guarded(try writerScope(p, writer: writer)) otherwise ScopeGuard.unguarded
 	var dropped = diag.ErrorList.create(0)
-	let selfTy = ast.selfType(ms.types, reads: p.types, declTy: typeOfDecl(p, ms: ms, ref: owner))
+	let selfTy = WithinType.ofOwner(ast.selfType(ms.types, reads: p.types, declTy: typeOfDecl(p, ms: ms, ref: owner)))
 	var head = resolveBoundTypeRef(c, p: p, ms: ms, tr: clause, selfTy: selfTy, errs: dropped)
 	dropLeftSince(c, marks: from, until: LeftUntil.verify)
 	c.declaringAlias = declaring

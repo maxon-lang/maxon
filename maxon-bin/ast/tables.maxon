@@ -931,6 +931,19 @@ export function tooDeepWords() returns String
 	return "type arguments that nest more than {maxTypeDepth} levels deep"
 end 'tooDeepWords'
 
+// ViaInterface is the interface that a call the check cannot see into goes through, none where it goes through a function value.
+export union ViaInterface
+	throughNone
+	through(ty TypeID)
+
+	export function iface() returns TypeID throws Miss
+		return match self 'via'
+			throughNone throws Miss.notFound
+			through(ty) gives ty
+		end 'via'
+	end 'iface'
+end 'ViaInterface'
+
 // PartyWhy is the first cause the wait inference found since it was cleared, but a call the check cannot see before any other, so
 // that the refusal of a function does not turn on what a walk of it meets first; the function it was found in, and for a call
 // the check cannot see that goes through an interface, that interface: a method that meets a requirement of an interface
@@ -939,28 +952,28 @@ end 'tooDeepWords'
 export type PartyWhy
 	export var cause as PartyCause
 	export var at as WithinFunction
-	export var via as TypeID
+	export var via as ViaInterface
 	export var depth as CallDepth
 
 	export static function none() returns PartyWhy
-		return PartyWhy{cause: PartyCause.noCause, at: WithinFunction.outside, via: noType, depth: CallDepth.within}
+		return PartyWhy{cause: PartyCause.noCause, at: WithinFunction.outside, via: ViaInterface.throughNone, depth: CallDepth.within}
 	end 'none'
 
 	export function note(mutates self, found PartyCause, place FuncID)
-		self.hold(found, place: WithinFunction.ofWalk(place), through: noType, lies: CallDepth.within)
+		self.hold(found, place: WithinFunction.ofWalk(place), through: ViaInterface.throughNone, lies: CallDepth.within)
 	end 'note'
 
 	// noteAt is note for a cause that lies where lies says.
 	export function noteAt(mutates self, found PartyCause, place FuncID, consumes lies CallDepth)
-		self.hold(found, place: WithinFunction.ofWalk(place), through: noType, lies: lies)
+		self.hold(found, place: WithinFunction.ofWalk(place), through: ViaInterface.throughNone, lies: lies)
 	end 'noteAt'
 
 	// noteUnseen is noteAt for a call the check cannot see.
 	export function noteUnseen(mutates self, place FuncID, consumes lies CallDepth)
-		self.hold(PartyCause.callUnseen, place: WithinFunction.ofWalk(place), through: noType, lies: lies)
+		self.hold(PartyCause.callUnseen, place: WithinFunction.ofWalk(place), through: ViaInterface.throughNone, lies: lies)
 	end 'noteUnseen'
 
-	export function noteVia(mutates self, found PartyCause, place FuncID, through TypeID)
+	export function noteVia(mutates self, found PartyCause, place FuncID, consumes through ViaInterface)
 		self.hold(found, place: WithinFunction.ofWalk(place), through: through, lies: CallDepth.within)
 	end 'noteVia'
 
@@ -970,10 +983,10 @@ export type PartyWhy
 
 	// noteCallee is noteFrom for the cause of what a call at the depth called runs.
 	export function noteCallee(mutates self, other PartyWhy, called CallDepth)
-		if other.cause != PartyCause.noCause then self.hold(other.cause, place: other.at.clone(), through: other.via, lies: called.before(other.depth))
+		if other.cause != PartyCause.noCause then self.hold(other.cause, place: other.at.clone(), through: other.via.clone(), lies: called.before(other.depth))
 	end 'noteCallee'
 
-	function hold(mutates self, found PartyCause, consumes place WithinFunction, through TypeID, consumes lies CallDepth)
+	function hold(mutates self, found PartyCause, consumes place WithinFunction, consumes through ViaInterface, consumes lies CallDepth)
 		if self.cause == PartyCause.noCause or (found == PartyCause.callUnseen and self.cause != PartyCause.callUnseen) 'first'
 			self.cause = found
 			self.at = place
@@ -985,7 +998,7 @@ export type PartyWhy
 	export function clear(mutates self)
 		self.cause = PartyCause.noCause
 		self.at = WithinFunction.outside
-		self.via = noType
+		self.via = ViaInterface.throughNone
 		self.depth = CallDepth.within
 	end 'clear'
 end 'PartyWhy'
@@ -1808,7 +1821,7 @@ export type Typing
 
 	export static function new(module diag.ModuleID) returns Typing
 		var ls = LocalEntryList.create(0)
-		ls.push(LocalEntry.make("<invalid>", ty: noType, isVar: false, isParam: false, conv: Convention.convLet, definedAt: 0 as NodeID))
+		ls.push(LocalEntry.make("<invalid>", ty: failedType, isVar: false, isParam: false, conv: Convention.convLet, definedAt: 0 as NodeID))
 		let tm = NodeTypes.new()
 		let am = NodeArithMap.new()
 		let nm = NodeNameMap.new()

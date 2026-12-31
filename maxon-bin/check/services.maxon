@@ -518,7 +518,7 @@ function requireSpawnableInstance(mutates c Checker, p ast.Project, mutates ms a
 		return false
 	end 'constrained'
 	for arg in ast.typeEntry(ms.types, reads: p.types, t: state).typeArgs 'args'
-		if mentionsParamOf(p, ms: ms, owner: c.owner, t: arg) 'enclosing'
+		if mentionsParamOf(p, ms: ms, within: c.owner, t: arg) 'enclosing'
 			failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "Unsupported: {spawn} fixes `{declared}`'s type arguments to the enclosing declaration's own type parameters, which name no layout — and `{name}.__behave` is synthesized per instantiation, so it has no dictionary to read one from. Spawn the service from a body that knows the concrete type", errs: errs)
 			return false
 		end 'enclosing'
@@ -528,8 +528,8 @@ end 'requireSpawnableInstance'
 
 // mentionsParamOf is whether t names a type parameter of the generic type owner, whose code is checked once for every
 // instance. A generic function's own parameters are not among them: maxon spawns from its instances.
-function mentionsParamOf(p ast.Project, ms ast.ModuleState, owner ast.TypeID, t ast.TypeID) returns bool
-	if owner == ast.noType then return false
+function mentionsParamOf(p ast.Project, ms ast.ModuleState, within WithinType, t ast.TypeID) returns bool
+	let owner = try within.enclosing() otherwise return false
 	for param in ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: owner)).typeParams 'params'
 		if ast.mentionsType(ms.types, reads: p.types, t: t, target: param) then return true
 	end 'params'
@@ -554,7 +554,6 @@ end 'SpawnTarget'
 function spawnTarget(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns SpawnTarget throws ast.Miss
 	let callee = ast.callExprCallee(ms.tree(), id: ast.spawnExprCall(ms.tree(), id: e))
 	let named = try typeNamedQuietly(c, p: p, ms: ms, name: ast.memberExprObj(ms.tree(), id: callee)) otherwise throw ast.Miss.notFound
-	if named == ast.noType then throw ast.Miss.notFound
 	let orig = ast.originOf(ms.types, reads: p.types, t: named)
 	if ast.typeKind(ms.types, reads: p.types, t: orig) != ast.TypeKind.record then throw ast.Miss.notFound
 	return SpawnTarget.make(callee, named: named, orig: orig, method: try methodNamed(p, ms: ms, t: orig, name: ast.memberExprName(ms.tree(), id: callee)))
@@ -588,10 +587,11 @@ function requireSpawnHead(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	let qualifier = ast.memberExprObj(ms.tree(), id: callee)
 	if ms.tree().kindOf(qualifier) == ast.NodeKind.nameExpr 'bare'
 		if isQualifiedName(c, p: p, ms: ms, e: qualifier) or namesTypeParam(c, p: p, ms: ms, e: qualifier) then return true
-		let named = try typeNamedQuietly(c, p: p, ms: ms, name: qualifier) otherwise return true
-		if named != ast.noType then return true
-		if namesPrimitive(p, ms: ms, e: qualifier) then return true
-		return refuseSpawnHead(c, p: p, ms: ms, e: e, reason: "nothing declares `{typeKeyword} {ast.nameExprName(ms.tree(), id: qualifier)}`", errs: errs)
+		_ = try typeNamedQuietly(c, p: p, ms: ms, name: qualifier) otherwise (miss) 'unnamed'
+			if miss == TypeMiss.refused or namesPrimitive(p, ms: ms, e: qualifier) then return true
+			return refuseSpawnHead(c, p: p, ms: ms, e: e, reason: "nothing declares `{typeKeyword} {ast.nameExprName(ms.tree(), id: qualifier)}`", errs: errs)
+		end 'unnamed'
+		return true
 	end 'bare'
 	if ms.tree().kindOf(qualifier) != ast.NodeKind.memberExpr or isQualifiedName(c, p: p, ms: ms, e: qualifier) then return true
 	let head = chainHead(ms.tree(), e: qualifier)
@@ -965,13 +965,14 @@ function verifyHoldersOf(mutates c Checker, p ast.Project, mutates ms ast.Module
 		if not mayWaitOnParty(c, p: p, ms: ms, f: method) or c.crossingsRefused.contains(method) then continue 'methods'
 		let held = "the {kind} '{named}' may wait on another party while holding its own service"
 		let why = c.partyWhy.clone()
-		let via = why.via
-		if why.cause == ast.PartyCause.callUnseen and via != ast.noType 'interface'
-			let name = nameOfType(p, ms: ms, t: via)
-			let chain = inFunction(p, tt: ms.types, ft: ms.funcs, method: method, at: why.at)
-			checkFailFixed(c.modID, off: ms.tree().startOf(entry.declNode()), code: diag.errHolderMayWait, msg: "{held}: it calls through the interface '{name}', whose conformers the check cannot see{chain}; declare the interface 'requires service' (after its 'extends' and 'where' clauses), which holds every method that meets its requirements to a message's rules, or send the request with this service's handle and handle the reply in another message", fix: requiresServiceFix(p, ms: ms, iface: via), errs: errs)
-			continue 'methods'
-		end 'interface'
+		if why.cause == ast.PartyCause.callUnseen 'unseen'
+			if let via = try why.via.iface() 'interface'
+				let name = nameOfType(p, ms: ms, t: via)
+				let chain = inFunction(p, tt: ms.types, ft: ms.funcs, method: method, at: why.at)
+				checkFailFixed(c.modID, off: ms.tree().startOf(entry.declNode()), code: diag.errHolderMayWait, msg: "{held}: it calls through the interface '{name}', whose conformers the check cannot see{chain}; declare the interface 'requires service' (after its 'extends' and 'where' clauses), which holds every method that meets its requirements to a message's rules, or send the request with this service's handle and handle the reply in another message", fix: requiresServiceFix(p, ms: ms, iface: via), errs: errs)
+				continue 'methods'
+			end 'interface'
+		end 'unseen'
 		let fix = "send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for"
 		checkFail(c.modID, off: ms.tree().startOf(entry.declNode()), code: diag.errHolderMayWait, msg: "{held}: {partyWaitText(p, tt: ms.types, ft: ms.funcs, method: method, why: why)}; {fix}", errs: errs)
 	end 'methods'

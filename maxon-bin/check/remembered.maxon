@@ -27,7 +27,7 @@ type Surroundings
 	var names as ast.StringList
 	var variables as ast.LocalEntryList
 	var changing as table.Places
-	var result as ast.TypeID
+	var result as Want
 	var resultHint as Want
 
 	// here are the surroundings of an expression that names no variable, where the code being checked reads it as expected.
@@ -52,7 +52,7 @@ type Surroundings
 	// it among them again.
 	function areHere(c Checker, p ast.Project, ms ast.ModuleState, place Expected) returns bool
 		if not expected.want.tellsAlike(place.want) or not expected.brand.equals(place.brand) or expected.isHint != place.isHint or isWide != c.literalWide then return false
-		if result != resultAround(c, p: p, ms: ms) or not resultHint.tellsAlike(resultHintAround(c)) or not changing.equals(changingAround(c)) then return false
+		if not result.tellsAlike(resultAround(c, p: p, ms: ms)) or not resultHint.tellsAlike(resultHintAround(c)) or not changing.equals(changingAround(c)) then return false
 		for (i, name) in names.enumerated() 'names'
 			let local = try lookupLocal(c, name: name) otherwise return false
 			if not readsAlike(c.typing.localAt(local as Count), b: table.itemAt(variables, at: i as Count)) then return false
@@ -96,11 +96,11 @@ function changingAround(c Checker) returns table.Places
 	return changing
 end 'changingAround'
 
-// resultAround is what the function or the closure being checked returns, as far as its body has said so, and noType in no
+// resultAround is what the function or the closure being checked returns, as far as its body has said so, and anything in no
 // function.
-function resultAround(c Checker, p ast.Project, ms ast.ModuleState) returns ast.TypeID
-	let fn = try c.fn.enclosing() otherwise return ast.noType
-	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).retTy
+function resultAround(c Checker, p ast.Project, ms ast.ModuleState) returns Want
+	let fn = try c.fn.enclosing() otherwise return Want.anything
+	return Want.typed(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).retTy)
 end 'resultAround'
 
 function resultHintAround(c Checker) returns Want
@@ -163,10 +163,10 @@ end 'noteFailedAs'
 typealias ResultsFound = Remembered with ast.TypeID
 
 // resultFound is the result that value, which gives the result of the closure being checked and holds a return of it, gave
-// among these surroundings in an earlier reading, or noType where none did. A closure in d others that each hold a return is
+// among these surroundings in an earlier reading. A closure in d others that each hold a return is
 // so read again for each of the d, and not twice as often at each.
-function resultFound(c Checker, p ast.Project, ms ast.ModuleState, value ast.NodeID) returns ast.TypeID
-	let at = try c.resultsFound.placeOf(c, p: p, ms: ms, e: value, place: expectedOfBody(c)) otherwise return ast.noType
+function resultFound(c Checker, p ast.Project, ms ast.ModuleState, value ast.NodeID) returns ast.TypeID throws ast.Miss
+	let at = try c.resultsFound.placeOf(c, p: p, ms: ms, e: value, place: expectedOfBody(c))
 	return table.itemAt(c.resultsFound.found, at: at)
 end 'resultFound'
 

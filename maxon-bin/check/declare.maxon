@@ -189,7 +189,7 @@ function whereBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 				if failedSince(errs, mark: mark) then return false
 				continue 'bounds'
 			end 'region'
-			let iface = resolveBoundTypeRef(c, p: p, ms: ms, tr: tr, selfTy: ast.noType, errs: errs)
+			let iface = resolveBoundTypeRef(c, p: p, ms: ms, tr: tr, selfTy: WithinType.outside, errs: errs)
 			if failedSince(errs, mark: mark) then return false
 			let off = offsetOf(c, p: p, ms: ms, node: tr)
 			let bound = ast.ParamBound.make(constrained, ifaceTy: iface, brand: brandOfTypeRef(p, ms: ms, tr: tr, t: iface))
@@ -574,7 +574,7 @@ function declareConforms(mutates c Checker, p ast.Project, mutates ms ast.Module
 		ms.types.openEntry(nt).refusedParts.merge(refusedClauses(p, ms: ms, interfaces: interfaces))
 		return false
 	end 'unknown'
-	let selfTy = ast.selfType(ms.types, reads: p.types, declTy: nt)
+	let selfTy = WithinType.ofOwner(ast.selfType(ms.types, reads: p.types, declTy: nt))
 	var places = ast.NodeIDList.create(0)
 	let named = conformedInterfaces(c, p: p, ms: ms, interfaces: interfaces, capabilities: false, selfTy: selfTy, places: places, errs: errs)
 	let recorded = not failedSince(errs, mark: mark)
@@ -607,22 +607,20 @@ function refusedClauses(p ast.Project, ms ast.ModuleState, interfaces diag.U32) 
 	var parts = ast.RefusedParts.none()
 	for i in 0 upto ms.tree().listLen(interfaces) 'each'
 		let tr = ms.tree().listAt(interfaces, index: i) as ast.NodeID
-		var named = ast.noType
 		if let ref = try ast.nodeDecl(p, ms: ms, node: tr as Count) 'bound'
-			named = interfaceOfDecl(p, ms: ms, ref: ref)
+			if let named = try interfaceOfDecl(p, ms: ms, ref: ref) 'interface'
+				parts.clauses.push(named)
+				continue 'each'
+			end 'interface'
 		end 'bound'
-		if named == ast.noType 'none'
-			parts.unknownClause = true
-		end 'none' else 'interface'
-			parts.clauses.push(named)
-		end 'interface'
+		parts.unknownClause = true
 	end 'each'
 	return parts
 end 'refusedClauses'
 
-function interfaceOfDecl(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns ast.TypeID
-	if ast.declKindOf(p, ref: ref) != ast.DeclKind.interfaceDecl then return ast.noType
-	return try ast.declType(p, ms: ms, ref: ref) otherwise ast.noType
+function interfaceOfDecl(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns ast.TypeID throws ast.Miss
+	if ast.declKindOf(p, ref: ref) != ast.DeclKind.interfaceDecl then throw ast.Miss.notFound
+	return try ast.declType(p, ms: ms, ref: ref)
 end 'interfaceOfDecl'
 
 // refusesEndsOffService refuses (E3998), at the conformance, the interface iface that the type t implements where it is Ends
@@ -655,7 +653,7 @@ end 'insteadOfEnds'
 // 'extends', up to the first that is not one, and it pushes to places where each is written. Only an interface names a capability, which every type that implements it
 // then has, so that each value of it has it too. selfTy is the type that names them, whose type parameters a generic
 // written bare among their arguments binds by name (boundByName).
-function conformedInterfaces(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, interfaces diag.U32, capabilities bool, selfTy ast.TypeID, mutates places ast.NodeIDList, mutates errs diag.ErrorList) returns ast.TypeIDList
+function conformedInterfaces(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, interfaces diag.U32, capabilities bool, selfTy WithinType, mutates places ast.NodeIDList, mutates errs diag.ErrorList) returns ast.TypeIDList
 	var named = ast.TypeIDList.create(0)
 	var reach = ast.ClauseReach.new()
 	let mark = errs.count()
@@ -668,7 +666,7 @@ function conformedInterfaces(mutates c Checker, p ast.Project, mutates ms ast.Mo
 			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: tr), code: diag.errCapabilityMisuse, msg: "'{name}' is not implemented by saying so: every type has it unless it opts out or holds a part that lacks it; remove it from 'implements'{optOutAdvice(p, iface: iface)}", errs: errs)
 			continue 'each'
 		end 'capability'
-		if not capabilities and refusesTwoBindings(c, p: p, ms: ms, clause: ReachClause.typeImplements, subject: nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: selfTy)), reach: reach, adding: iface, off: offsetOf(c, p: p, ms: ms, node: tr), errs: errs) then return named
+		if not capabilities and refusesTwoBindings(c, p: p, ms: ms, clause: ReachClause.typeImplements, subject: nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: try selfTy.enclosing() otherwise ast.failedType)), reach: reach, adding: iface, off: offsetOf(c, p: p, ms: ms, node: tr), errs: errs) then return named
 		named.push(iface)
 		places.push(tr)
 	end 'each'
@@ -726,7 +724,7 @@ end 'reachVia'
 // paramSpecs resolves a parameter list, which a function and an interface's method are both written with, into one spec per
 // parameter. Of its faults the first is reported, and of the rest only the hidden names (keepHidden); a parameter that met a
 // fault is a refused spec.
-function paramSpecs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.ParamList, selfTy ast.TypeID, mutates specs ast.ParamSpecList, mutates errs diag.ErrorList)
+function paramSpecs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.ParamList, selfTy WithinType, mutates specs ast.ParamSpecList, mutates errs diag.ErrorList)
 	let mark = errs.count()
 	var names = ast.StringList.create(0)
 	for i in 0 upto params.count() 'names'
@@ -754,7 +752,7 @@ end 'keepHidden'
 
 // paramSpec resolves the parameter prm, the one at index of a list whose names are names, or gives a refused spec where it
 // meets a fault.
-function paramSpec(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, prm ast.Param, index Count, names ast.StringList, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.ParamSpec
+function paramSpec(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, prm ast.Param, index Count, names ast.StringList, selfTy WithinType, mutates errs diag.ErrorList) returns ast.ParamSpec
 	let mark = errs.count()
 	let conv = ast.parseConvention(prm.convention)
 	let off = offsetOf(c, p: p, ms: ms, node: prm.id)
@@ -774,7 +772,7 @@ function paramSpec(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	end 'byAddress'
 	var spec = ast.ParamSpec.withDefault(prm.name.clone(), ty: t, conv: conv, defaultExpr: prm.defaultRef, callerLocation: ast.callerLocationOfDefault(ms.tree(), e: prm.defaultRef))
 	spec.brand = brandOfTypeRef(p, ms: ms, tr: prm.typeRef, t: t)
-	spec.set(ast.ParamFlag.bareBase, on: t == selfTy and writesBareName(ms.tree(), tr: prm.typeRef))
+	spec.set(ast.ParamFlag.bareBase, on: selfTy.is(t) and writesBareName(ms.tree(), tr: prm.typeRef))
 	spec.set(ast.ParamFlag.lazy, on: prm.lazy != "")
 	spec.set(ast.ParamFlag.discard, on: prm.name == "_")
 	return spec
@@ -790,7 +788,7 @@ function refusedSpec(prm ast.Param, conv ast.Convention) returns ast.ParamSpec
 end 'refusedSpec'
 
 // returnOf is the type a function returns, which is void where it writes none.
-function returnOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, returnsRef ast.NodeID, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+function returnOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, returnsRef ast.NodeID, selfTy WithinType, mutates errs diag.ErrorList) returns ast.TypeID
 	if returnsRef == 0 then return p.builtins.voidTy
 	return resolveTypeRef(c, p: p, ms: ms, tr: returnsRef, selfTy: selfTy, place: TypePlace.signed, errs: errs)
 end 'returnOf'
@@ -809,7 +807,7 @@ end 'namesNoType'
 // errorOf is the error a function's 'throws' names, or none for a function that throws nothing. An error is an enum, whose
 // case comes back from a call in a register, or a union, whose box does. A clause that names neither is refused at the
 // function's name, as maxon does.
-function errorOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, throwsRef ast.NodeID, requirement bool, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+function errorOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, throwsRef ast.NodeID, requirement bool, selfTy WithinType, mutates errs diag.ErrorList) returns ast.TypeID
 	if throwsRef == 0 then return ast.noType
 	let off = offsetOf(c, p: p, ms: ms, node: site)
 	var unresolved = diag.ErrorList.create(0)
@@ -873,7 +871,7 @@ function declareSignature(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	fn.isStatic = m.isStatic
 	fn.hasReceiver = not m.isStatic
 	fn.ownerTy = it
-	let selfTy = ast.typeEntry(ms.types, reads: p.types, t: it).selfParam
+	let selfTy = WithinType.ofOwner(ast.typeEntry(ms.types, reads: p.types, t: it).selfParam)
 	let mark = errs.count()
 	var specs = ast.ParamSpecList.create(0)
 	paramSpecs(c, p: p, ms: ms, params: m.params, selfTy: selfTy, specs: specs, errs: errs)
@@ -904,56 +902,55 @@ function requiresBuiltinClone(mutates c Checker, p ast.Project, mutates ms ast.M
 	end 'shape'
 	var unresolved = diag.ErrorList.create(0)
 	let selfTy = ast.typeEntry(ms.types, reads: p.types, t: it).selfParam
-	return resolveTypeRef(c, p: p, ms: ms, tr: m.returnsRef, selfTy: selfTy, place: TypePlace.signed, errs: unresolved) == selfTy and unresolved.count() == 0
+	return resolveTypeRef(c, p: p, ms: ms, tr: m.returnsRef, selfTy: WithinType.ofOwner(selfTy), place: TypePlace.signed, errs: unresolved) == selfTy and unresolved.count() == 0
 end 'requiresBuiltinClone'
 
-// typeNamed is the type that a name written as an expression names, or none for one that names no type and any
-// other expression, and misses where it refused the name: a 'Self' outside a type, a qualifier a local shadows, a
+// typeNamed is the type that a name written as an expression names. It throws TypeMiss.absent for one that names no type and
+// any other expression, and TypeMiss.refused where it refused the name: a 'Self' outside a type, a qualifier a local shadows, a
 // declaration the module may not name, or a raw type. A generic type names its declaration, which only a call or a case that
 // infers the arguments accepts; requireInstance refuses it anywhere else. A typealias of an instance names the instance.
-function typeNamed(mutates c Checker, p ast.Project, ms ast.ModuleState, name ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID throws Miss
-	if ms.tree().kindOf(name) != ast.NodeKind.nameExpr then return ast.noType
+function typeNamed(mutates c Checker, p ast.Project, ms ast.ModuleState, name ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID throws TypeMiss
+	if ms.tree().kindOf(name) != ast.NodeKind.nameExpr then throw TypeMiss.absent
 	let spelling = ast.nameExprName(ms.tree(), id: name)
-	if not checkShadowedQualifier(c, p: p, ms: ms, e: name, name: spelling, errs: errs) then throw Miss.notFound
+	if not checkShadowedQualifier(c, p: p, ms: ms, e: name, name: spelling, errs: errs) then throw TypeMiss.refused
 	if spelling == "Self" 'selfName'
-		if c.owner == ast.noType 'noOwner'
+		let owner = try c.owner.enclosing() otherwise 'noOwner'
 			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: name), code: diag.errUnsupportedFeature, msg: diag.selfOutsideType("Self"), errs: errs)
-			throw Miss.notFound
+			throw TypeMiss.refused
 		end 'noOwner'
-		let owner = c.owner
 		noteConstantType(c, p: p, ms: ms, t: owner)
 		return owner
 	end 'selfName'
 	if not isQualifiedName(c, p: p, ms: ms, e: name) 'bare'
-		if namesLocal(c, name: spelling) then return ast.noType
-		if isSelfFieldName(p, ms: ms, within: c.fn, name: spelling) then return ast.noType
+		if namesLocal(c, name: spelling) then throw TypeMiss.absent
+		if isSelfFieldName(p, ms: ms, within: c.fn, name: spelling) then throw TypeMiss.absent
 	end 'bare'
-	let ref = try ast.nodeDecl(p, ms: ms, node: name as Count) otherwise return ast.noType
-	if ast.declIsType(p, ref: ref) and refusesHiddenDecl(c, p: p, ref: ref, off: offsetOf(c, p: p, ms: ms, node: name), bare: not isQualifiedName(c, p: p, ms: ms, e: name), errs: errs) then throw Miss.notFound
-	if abandonedType(c, p: p, ms: ms, ref: ref, off: ms.tree().startOf(name), name: spelling, errs: errs) then throw Miss.notFound
-	let found = nominalTypeOf(p, ms: ms, ref: ref.clone())
-	if found != ast.noType and not doorsEachCall(p, t: found) and refusesRawType(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: name), t: found, keeps: false, errs: errs) then throw Miss.notFound
-	if found != ast.noType then noteMemberUse(c, p: p, ms: ms, member: ref, instance: ast.noType, receiver: ast.noType, off: offsetOf(c, p: p, ms: ms, node: name))
+	let ref = try ast.nodeDecl(p, ms: ms, node: name as Count) otherwise throw TypeMiss.absent
+	if ast.declIsType(p, ref: ref) and refusesHiddenDecl(c, p: p, ref: ref, off: offsetOf(c, p: p, ms: ms, node: name), bare: not isQualifiedName(c, p: p, ms: ms, e: name), errs: errs) then throw TypeMiss.refused
+	if abandonedType(c, p: p, ms: ms, ref: ref, off: ms.tree().startOf(name), name: spelling, errs: errs) then throw TypeMiss.refused
+	let found = try nominalTypeOf(p, ms: ms, ref: ref.clone()) otherwise throw TypeMiss.absent
+	if not doorsEachCall(p, t: found) and refusesRawType(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: name), t: found, keeps: false, errs: errs) then throw TypeMiss.refused
+	noteMemberUse(c, p: p, ms: ms, member: ref, instance: ast.noType, receiver: ast.noType, off: offsetOf(c, p: p, ms: ms, node: name))
 	noteConstantType(c, p: p, ms: ms, t: found)
 	return found
 end 'typeNamed'
 
 // typeNamedQuietly is typeNamed for a caller that only reads the answer: the error of a refused name is the typing of its
 // expression to report, so it is dropped here.
-function typeNamedQuietly(mutates c Checker, p ast.Project, ms ast.ModuleState, name ast.NodeID) returns ast.TypeID throws Miss
+function typeNamedQuietly(mutates c Checker, p ast.Project, ms ast.ModuleState, name ast.NodeID) returns ast.TypeID throws TypeMiss
 	var dropped = diag.ErrorList.create(0)
 	return try typeNamed(c, p: p, ms: ms, name: name, errs: dropped)
 end 'typeNamedQuietly'
 
-function nominalTypeOf(p ast.Project, ms ast.ModuleState, consumes ref ast.DeclRef) returns ast.TypeID
-	let tid = try ast.declType(p, ms: ms, ref: ref) otherwise return ast.noType
-	return nominalOrNone(p, ms: ms, t: tid)
+function nominalTypeOf(p ast.Project, ms ast.ModuleState, consumes ref ast.DeclRef) returns ast.TypeID throws ast.Miss
+	let tid = try ast.declType(p, ms: ms, ref: ref)
+	return try asNominal(p, ms: ms, t: tid)
 end 'nominalTypeOf'
 
-function nominalOrNone(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
+function asNominal(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeID throws ast.Miss
 	if typeIsNominal(ms.types, reads: p.types, t: t) then return t
-	return ast.noType
-end 'nominalOrNone'
+	throw ast.Miss.notFound
+end 'asNominal'
 
 // needsInstance is whether nt is a generic declaration, no instance of it, which a lookup that infers nothing is refused on.
 export function needsInstance(p ast.Project, ms ast.ModuleState, nt ast.TypeID) returns bool
@@ -983,18 +980,18 @@ end 'defaultHead'
 // static's value is written with. A read through the name of another type keeps that name's type where the value gives
 // none, and where the value is a call, whose result need not be of the type it is written on. A field of its own type
 // would be a cycle, so a read through that is typed by the value or refused.
-function defaultType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+function defaultType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, selfTy WithinType, mutates errs diag.ErrorList) returns ast.TypeID
 	let named = try staticNamed(c, p: p, ms: ms, e: e, selfTy: selfTy) otherwise return shapeType(c, p: p, ms: ms, e: e, selfTy: selfTy, errs: errs)
-	let head = headTypeQuietly(c, p: p, ms: ms, e: e)
-	let byHead = head != ast.noType and head != selfTy
-	let t = staticValueType(c, p: p, ms: ms, ref: named, calls: not byHead)
-	if t != ast.noType then return t
+	var byHead = false
+	if let head = try headTypeQuietly(c, p: p, ms: ms, e: e) 'head'
+		byHead = not selfTy.is(head)
+	end 'head'
+	if let t = try staticValueType(c, p: p, ms: ms, ref: named, calls: not byHead) 'valued'
+		return t
+	end 'valued'
 	if byHead then return shapeType(c, p: p, ms: ms, e: e, selfTy: selfTy, errs: errs)
 	let headNode = defaultHead(ms.tree(), e: e)
-	if headNode != 0 'head'
-		let (stands, _) = defaultHeadType(c, p: p, ms: ms, head: headNode, errs: errs)
-		if not stands then return ast.failedType
-	end 'head'
+	if headNode != 0 and refusesHead(c, p: p, ms: ms, head: headNode, errs: errs) then return ast.failedType
 	refuseUninferrableDefault(c, p: p, ms: ms, e: e, errs: errs)
 	return ast.failedType
 end 'defaultType'
@@ -1003,30 +1000,35 @@ function refuseUninferrableDefault(c Checker, p ast.Project, ms ast.ModuleState,
 	checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: e), code: diag.errExpressionError, msg: diag.uninferrableFieldDefault(), errs: errs)
 end 'refuseUninferrableDefault'
 
-// headTypeQuietly is the type that the head of `Type.member` names, or noType.
-function headTypeQuietly(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns ast.TypeID
+// refusesHead is whether the lookup of the type that head names refused it (headType).
+function refusesHead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, head ast.NodeID, mutates errs diag.ErrorList) returns bool
+	_ = try headType(c, p: p, ms: ms, obj: head, errs: errs) otherwise (miss) 'unnamed'
+		return miss == TypeMiss.refused
+	end 'unnamed'
+	return false
+end 'refusesHead'
+
+// headTypeQuietly is the type that the head of `Type.member` names. `Owner.member` as a head gives a nominal type alone, as a
+// name does (typeNamed), unless it was refused.
+function headTypeQuietly(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns ast.TypeID throws ast.Miss
 	let head = defaultHead(ms.tree(), e: e)
-	if head == 0 then return ast.noType
+	if head == 0 then throw ast.Miss.notFound
 	var dropped = diag.ErrorList.create(0)
-	let (_, named) = defaultHeadType(c, p: p, ms: ms, head: head, errs: dropped)
-	return named
+	let named = try headNamed(c, p: p, ms: ms, obj: head, errs: dropped)
+	if ms.tree().kindOf(head) != ast.NodeKind.memberExpr or failedSince(dropped, mark: 0) then return named
+	return try asNominal(p, ms: ms, t: named)
 end 'headTypeQuietly'
 
-// defaultHeadType is headType for the head of a default value: `Owner.member` gives it a nominal type alone, as a name
-// does (typeNamed).
-function defaultHeadType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, head ast.NodeID, mutates errs diag.ErrorList) returns (bool, ast.TypeID)
-	let (stands, named) = headType(c, p: p, ms: ms, obj: head, errs: errs)
-	if not stands or ms.tree().kindOf(head) != ast.NodeKind.memberExpr then return (stands, named)
-	return (true, nominalOrNone(p, ms: ms, t: named))
-end 'defaultHeadType'
-
 // staticNamed is the static let that the expression e reads as `Type.member`.
-function staticNamed(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, selfTy ast.TypeID) returns ast.DeclRef throws ast.Miss
+function staticNamed(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, selfTy WithinType) returns ast.DeclRef throws ast.Miss
 	let k = ms.tree().kindOf(e)
 	if k == ast.NodeKind.memberExpr 'read'
 		var members = ast.DeclMembersByDecl.new()
 		// The statics of a generic type are its declaration's, whichever instance 'Self' is.
-		let declared = ast.noType if selfTy == ast.noType else ast.originOf(ms.types, reads: p.types, t: selfTy)
+		var declared = WithinType.outside
+		if let within = try selfTy.enclosing() 'within'
+			declared = WithinType.ofOwner(ast.originOf(ms.types, reads: p.types, t: within))
+		end 'within'
 		return try staticReadBy(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), e: e, selfTy: declared, members: members)
 	end 'read'
 	// The resolve makes a name of a static read through the name of its type, as it does of `module.name`.
@@ -1037,46 +1039,51 @@ function staticNamed(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID,
 end 'staticNamed'
 
 // staticValueType is the type that the value of the static let ref is written with: what it would give a field as its
-// default, a record literal's type, or that of the static it names; noType where it gives none. A call gives one only
+// default, a record literal's type, or that of the static it names. It misses where it gives none. A call gives one only
 // where calls.
-function staticValueType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, consumes ref ast.DeclRef, calls bool) returns ast.TypeID
+function staticValueType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, consumes ref ast.DeclRef, calls bool) returns ast.TypeID throws ast.Miss
 	var at = ref
 	var seen = ast.OrdinalList.create(0)
 	// A static of another module is typed by that module's check, and one that names itself by the constants stage.
 	while at.module == c.modID and not seen.contains(at.ordinal) 'chain'
 		seen.push(at.ordinal)
-		let owner = try readConst(c, p: p, ms: ms, ord: at.ordinal) otherwise return ast.noType
+		let owner = try readConst(c, p: p, ms: ms, ord: at.ordinal) otherwise throw ast.Miss.notFound
 		let cd = constDeclAt(p, modIdx: c.modIdx, ord: at.ordinal)
 		if let next = try staticNamed(c, p: p, ms: ms, e: cd.value, selfTy: owner) 'another'
 			at = next
 			continue 'chain'
 		end 'another'
-		if not calls and ast.hasMemberCallee(ms.tree(), call: cd.value) then return ast.noType
-		let fieldOwner = c.owner
-		c.owner = owner
-		let t = staticShape(c, p: p, ms: ms, e: cd.value, owner: owner)
+		if not calls and ast.hasMemberCallee(ms.tree(), call: cd.value) then throw ast.Miss.notFound
+		let fieldOwner = c.owner.clone()
+		c.owner = owner.clone()
+		let shape = try staticShape(c, p: p, ms: ms, e: cd.value, owner: owner) otherwise 'shapeless'
+			c.owner = fieldOwner
+			throw ast.Miss.notFound
+		end 'shapeless'
 		c.owner = fieldOwner
-		return t
+		return shape
 	end 'chain'
-	return ast.noType
+	throw ast.Miss.notFound
 end 'staticValueType'
 
-// staticShape is the type that the value e of a static let of owner is written with, or noType. What refuses the value is
-// the constants stage's to report.
-function staticShape(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, owner ast.TypeID) returns ast.TypeID
+// staticShape is the type that the value e of a static let of owner is written with. It misses where the value is written
+// with none, and where it is refused, which is the constants stage's to report.
+function staticShape(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, owner WithinType) returns ast.TypeID throws ast.Miss
 	if ms.tree().kindOf(e) == ast.NodeKind.structLitExpr 'literal'
-		if ast.structLitExprTypeName(ms.tree(), id: e) == selfWord then return owner
-		let bound = try ast.nodeDecl(p, ms: ms, node: e as Count) otherwise return ast.noType
-		let named = try ast.declType(p, ms: ms, ref: bound) otherwise return ast.noType
-		return owner if namesEnclosingGeneric(c, p: p, ms: ms, t: named) else named
+		if ast.structLitExprTypeName(ms.tree(), id: e) == selfWord then return try owner.enclosing()
+		let bound = try ast.nodeDecl(p, ms: ms, node: e as Count)
+		let named = try ast.declType(p, ms: ms, ref: bound)
+		if namesEnclosingGeneric(c, p: p, ms: ms, t: named) then return try owner.enclosing()
+		return named
 	end 'literal'
 	var dropped = diag.ErrorList.create(0)
 	let t = shapeType(c, p: p, ms: ms, e: e, selfTy: owner, errs: dropped)
-	return ast.noType if dropped.count() > 0 else t
+	if dropped.count() > 0 or t == ast.failedType then throw ast.Miss.notFound
+	return t
 end 'staticShape'
 
 // shapeType is the type that a default is written with: its cast, a bool, a string, or the type it names to make a value of.
-function shapeType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+function shapeType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, selfTy WithinType, mutates errs diag.ErrorList) returns ast.TypeID
 	let k = ms.tree().kindOf(e)
 	if k == ast.NodeKind.castExpr 'cast'
 		return resolveTypeRef(c, p: p, ms: ms, tr: ast.castExprTarget(ms.tree(), id: e), selfTy: selfTy, place: TypePlace.named, errs: errs)
@@ -1088,11 +1095,14 @@ function shapeType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	if k == ast.NodeKind.charLit then return p.builtins.characterTy
 	let head = defaultHead(ms.tree(), e: e)
 	if head != 0 'headed'
-		let (stands, nt) = defaultHeadType(c, p: p, ms: ms, head: head, errs: errs)
-		if not stands then return ast.failedType
-		if nt != ast.noType 'type'
-			return requireInstance(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: head), nt: nt, errs: errs)
-		end 'type'
+		if let nt = try headType(c, p: p, ms: ms, obj: head, errs: errs) 'type'
+			if ms.tree().kindOf(head) != ast.NodeKind.memberExpr or typeIsNominal(ms.types, reads: p.types, t: nt) then return requireInstance(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: head), nt: nt, errs: errs)
+		end 'type' else (miss) 'unnamed'
+			match miss 'why'
+				refused then return ast.failedType
+				absent then break
+			end 'why'
+		end 'unnamed'
 	end 'headed'
 	refuseUninferrableDefault(c, p: p, ms: ms, e: e, errs: errs)
 	return ast.failedType
@@ -1134,10 +1144,10 @@ end 'declareDefaults'
 
 // declareFieldDefaults gives each field that has a default the type its default has.
 function declareFieldDefaults(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates errs diag.ErrorList)
-	let selfTy = ast.selfType(ms.types, reads: p.types, declTy: tid)
+	let selfTy = WithinType.ofOwner(ast.selfType(ms.types, reads: p.types, declTy: tid))
 	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: tid).fields.count() 'each'
 		if ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).hasDefault 'hasDefault'
-			enterContext(c, p: p, ms: ms, code: fieldDefault(p, ms: ms, tid: tid, field: i), owner: selfTy, calls: false)
+			enterContext(c, p: p, ms: ms, code: fieldDefault(p, ms: ms, tid: tid, field: i), owner: selfTy.clone(), calls: false)
 			let mark = errs.count()
 			let defaultExpr = ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).defaultExpr
 			let t = defaultType(c, p: p, ms: ms, e: defaultExpr, selfTy: selfTy, errs: errs)

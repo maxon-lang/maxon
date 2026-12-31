@@ -146,10 +146,12 @@ end 'callTargetName'
 // result is a number, an enum or a bool is the constant evaluator's refusal, as maxon words it, and any other is the refusal of
 // a call at module level, which says what a constant may call.
 function refuseConstantCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee ast.NodeID, mutates errs diag.ErrorList)
-	if c.owner != ast.noType and ms.tree().kindOf(callee) == ast.NodeKind.nameExpr and namesInstanceSibling(c, p: p, ms: ms, callee: callee) 'noReceiver'
-		_ = refuseInstanceMethodWithoutReceiver(c, p: p, ms: ms, node: callee, owner: c.owner, name: ast.nameExprName(ms.tree(), id: callee).clone(), errs: errs)
-		return
-	end 'noReceiver'
+	if let owner = try c.owner.enclosing() 'within'
+		if ms.tree().kindOf(callee) == ast.NodeKind.nameExpr and namesInstanceSibling(c, p: p, ms: ms, callee: callee) 'noReceiver'
+			_ = refuseInstanceMethodWithoutReceiver(c, p: p, ms: ms, node: callee, owner: owner, name: ast.nameExprName(ms.tree(), id: callee).clone(), errs: errs)
+			return
+		end 'noReceiver'
+	end 'within'
 	var scratch = diag.ErrorList.create(0)
 	let t = typeCallAllowed(c, p: p, ms: ms, call: call, errs: scratch)
 	if namesRefused(p, ms: ms, e: call) or (scratch.count() > 0 and not diag.shownSince(scratch, mark: 0)) 'consequence'
@@ -214,8 +216,9 @@ function leavesReceiverUntyped(mutates c Checker, p ast.Project, mutates ms ast.
 	let obj = ast.memberExprObj(ms.tree(), id: callee)
 	if ms.tree().kindOf(obj) == ast.NodeKind.nameExpr or ast.nodeType(c.typing, node: obj) != ast.noType then return false
 	// A head that is refused has its error to report; one that names a type is a name of it, as a plain one is.
-	let (stands, named) = headNamedQuietly(c, p: p, ms: ms, obj: obj)
-	return not stands or named == ast.noType
+	var dropped = diag.ErrorList.create(0)
+	_ = try headType(c, p: p, ms: ms, obj: obj, errs: dropped) otherwise return true
+	return false
 end 'leavesReceiverUntyped'
 
 // isConstantResult is whether a value of type t is a number, an enum or a bool, which a constant may hold.
@@ -293,16 +296,16 @@ end 'typeCall'
 // inside its type, so a bare name there stands for a static function of the type. A method given here needs no visibility
 // check: lookedUp refuses a hidden one, and a requirement of a bound is called whether or not the module may name it.
 function siblingMethod(c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID, mutates errs diag.ErrorList) returns ast.FuncID throws MethodMiss
-	if c.owner == ast.noType then throw MethodMiss.absent
+	let owner = try c.owner.enclosing() otherwise throw MethodMiss.absent
 	let name = ast.nameExprName(ms.tree(), id: callee)
 	if not c.fn.isInside() then return try staticSibling(c, p: p, ms: ms, callee: callee) otherwise throw MethodMiss.absent
-	let family = ast.familyOfSelf(ms.types, reads: p.types, t: c.owner)
-	if family != ast.noType or not typeHasKind(p, ms: ms, t: c.owner, kind: ast.TypeKind.typeParam) 'declared'
-		let holder = c.owner if family == ast.noType else family
+	let family = ast.familyOfSelf(ms.types, reads: p.types, t: owner)
+	if family != ast.noType or not typeHasKind(p, ms: ms, t: owner, kind: ast.TypeKind.typeParam) 'declared'
+		let holder = owner if family == ast.noType else family
 		return try methodOf(c, p: p, ms: ms, t: holder, name: name, node: callee, errs: errs, onType: true)
 	end 'declared'
-	let req = try boundRequirement(p, ms: ms, boundedFn: c.boundedFn, param: c.owner, name: name) otherwise 'absent'
-		return try lookedUp(c, p: p, ms: ms, t: c.owner, name: name, node: callee, lookup: ast.interfaceExtensionMethod(p, ms: ms, from: c.modID, have: c.boundedFn.paramBoundsOf(p, ms: ms, paramTy: c.owner), name: name), errs: errs)
+	let req = try boundRequirement(p, ms: ms, boundedFn: c.boundedFn, param: owner, name: name) otherwise 'absent'
+		return try lookedUp(c, p: p, ms: ms, t: owner, name: name, node: callee, lookup: ast.interfaceExtensionMethod(p, ms: ms, from: c.modID, have: c.boundedFn.paramBoundsOf(p, ms: ms, paramTy: owner), name: name), errs: errs)
 	end 'absent'
 	return req.sig
 end 'siblingMethod'
@@ -318,10 +321,11 @@ end 'staticSibling'
 // constantSibling is the method of the enclosing type that a bare name in the initializer of one of its static lets names,
 // static or not.
 function constantSibling(c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID) returns ast.FuncID throws ast.Miss
-	if c.constName == "" or typeHasKind(p, ms: ms, t: c.owner, kind: ast.TypeKind.typeParam) or typeHasKind(p, ms: ms, t: c.owner, kind: ast.TypeKind.interfaceTy) 'none'
+	let owner = try c.owner.enclosing()
+	if c.constName == "" or typeHasKind(p, ms: ms, t: owner, kind: ast.TypeKind.typeParam) or typeHasKind(p, ms: ms, t: owner, kind: ast.TypeKind.interfaceTy) 'none'
 		throw ast.Miss.notFound
 	end 'none'
-	return try probedMethod(c, p: p, ms: ms, t: c.owner, name: ast.nameExprName(ms.tree(), id: callee), node: callee)
+	return try probedMethod(c, p: p, ms: ms, t: owner, name: ast.nameExprName(ms.tree(), id: callee), node: callee)
 end 'constantSibling'
 
 // namesInstanceSibling is whether a bare name in the initializer of a static let names an instance method of its type, which
@@ -335,7 +339,7 @@ end 'namesInstanceSibling'
 // called as `Self.helper()`. A static method has no `self`, so a bare call of an instance method in it has no receiver.
 function callSibling(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee ast.NodeID, method ast.FuncID, mutates errs diag.ErrorList) returns ast.TypeID
 	let name = ast.nameExprName(ms.tree(), id: callee).clone()
-	let owner = c.owner
+	let owner = try c.owner.enclosing() otherwise ast.failedType
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).isStatic 'static'
 		noteConstantType(c, p: p, ms: ms, t: owner)
 		return callOnType(c, p: p, ms: ms, call: call, nt: owner, name: name, errs: errs)
@@ -508,7 +512,8 @@ end 'unknownFunction'
 
 // ownerMayHaveLost is whether a bare name that names nothing may be a member of the receiver's type that an error refused.
 function ownerMayHaveLost(c Checker, p ast.Project, ms ast.ModuleState, name String) returns bool
-	return c.owner != ast.noType and refusalMayGive(c, p: p, ms: ms, t: c.owner, wanted: ast.Wanted.member(name.clone()))
+	let owner = try c.owner.enclosing() otherwise return false
+	return refusalMayGive(c, p: p, ms: ms, t: owner, wanted: ast.Wanted.member(name.clone()))
 end 'ownerMayHaveLost'
 
 // refuseAbsentFunction refuses the call written of a function that the type t has none of under name.
@@ -829,9 +834,7 @@ function callMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	if let param = try typeParamNamed(c, p: p, ms: ms, e: obj) 'parameter'
 		return callOnTypeParam(c, p: p, ms: ms, call: call, param: param, name: name, errs: errs)
 	end 'parameter'
-	let (stands, named) = headType(c, p: p, ms: ms, obj: obj, errs: errs)
-	if not stands then return ast.failedType
-	if named != ast.noType 'type'
+	if let named = try headType(c, p: p, ms: ms, obj: obj, errs: errs) 'type'
 		// A name of an interface or of a function type heads no member (typeNamed), so neither does `Owner.member` of one.
 		if ms.tree().kindOf(obj) == ast.NodeKind.memberExpr and (typeHasKind(p, ms: ms, t: named, kind: ast.TypeKind.interfaceTy) or typeHasKind(p, ms: ms, t: named, kind: ast.TypeKind.funcTy)) 'value'
 			refuseMemberTypeAsValue(c, p: p, ms: ms, obj: obj, errs: errs)
@@ -839,7 +842,12 @@ function callMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 			return ast.failedType
 		end 'value'
 		return callOnType(c, p: p, ms: ms, call: call, nt: named, name: name, errs: errs)
-	end 'type'
+	end 'type' else (miss) 'unnamed'
+		match miss 'why'
+			refused then return ast.failedType
+			absent then break
+		end 'why'
+	end 'unnamed'
 	let outerChain = c.chainCall
 	c.chainCall = call if chainHead(ms.tree(), e: obj) != 0 as ast.NodeID else 0 as ast.NodeID
 	let checked = checkExpr(c, p: p, ms: ms, e: obj, errs: errs)
@@ -968,23 +976,32 @@ function callPrimitiveStatic(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	return refuseAbsentFunction(c, p: p, ms: ms, call: call, t: t, name: name, written: "{nameOfExtended(p, ms: ms, t: t)}.{name}", errs: errs)
 end 'callPrimitiveStatic'
 
-// headType is whether the object obj of a member stands, and the type that it names: the type a name names (typeNamed), or
-// one named after a type (nestedTypeNamed), or none. It stands unless the name was refused; a refused one that is no bare
-// name may still name a type, which a caller that only reads the answer takes.
-function headType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, obj ast.NodeID, mutates errs diag.ErrorList) returns (bool, ast.TypeID)
-	if ms.tree().kindOf(obj) == ast.NodeKind.nameExpr 'name'
-		let named = try typeNamed(c, p: p, ms: ms, name: obj, errs: errs) otherwise return (false, ast.failedType)
-		return (true, named)
-	end 'name'
+// headType is the type that the object obj of a member names: the type a name names (typeNamed), or one named after a type
+// (nestedTypeNamed). It throws TypeMiss.refused where the lookup refused what it read, and TypeMiss.absent where obj names none.
+function headType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, obj ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID throws TypeMiss
+	if ms.tree().kindOf(obj) == ast.NodeKind.nameExpr then return try typeNamed(c, p: p, ms: ms, name: obj, errs: errs)
 	let mark = errs.count()
-	let named = nestedTypeNamed(c, p: p, ms: ms, e: obj, errs: errs)
-	return (not failedSince(errs, mark: mark), named)
+	let named = try headNamed(c, p: p, ms: ms, obj: obj, errs: errs) otherwise 'unnamed'
+		if failedSince(errs, mark: mark) then throw TypeMiss.refused
+		throw TypeMiss.absent
+	end 'unnamed'
+	if failedSince(errs, mark: mark) then throw TypeMiss.refused
+	return named
 end 'headType'
 
-// headNamedQuietly is headType for a caller that only reads the answer, as typeNamedQuietly is typeNamed.
-function headNamedQuietly(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, obj ast.NodeID) returns (bool, ast.TypeID)
+// headNamed is headType for a caller that takes a type even where the lookup refused it: a refused bare name names none, and a
+// refused head that is no bare name may still name one, which errs tells of.
+function headNamed(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, obj ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID throws ast.Miss
+	if ms.tree().kindOf(obj) == ast.NodeKind.nameExpr then return try typeNamed(c, p: p, ms: ms, name: obj, errs: errs) otherwise throw ast.Miss.notFound
+	let named = try nestedTypeNamed(c, p: p, ms: ms, e: obj, errs: errs)
+	if named == ast.failedType then throw ast.Miss.notFound
+	return named
+end 'headNamed'
+
+// headNamedQuietly is headNamed for a caller that only reads the answer, as typeNamedQuietly is typeNamed.
+function headNamedQuietly(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, obj ast.NodeID) returns ast.TypeID throws ast.Miss
 	var dropped = diag.ErrorList.create(0)
-	return headType(c, p: p, ms: ms, obj: obj, errs: dropped)
+	return try headNamed(c, p: p, ms: ms, obj: obj, errs: dropped)
 end 'headNamedQuietly'
 
 // refuseMemberTypeAsValue refuses the typealias written Owner.member at obj where a value is needed.
@@ -996,24 +1013,21 @@ end 'refuseMemberTypeAsValue'
 // which the parser declares and a program writes before one of its cases to make a message, as a test of a policy's admit
 // does, a member the compiler makes for a service (serviceMemberValue), `Calc.request` or `Worker.work.awaitError`, the
 // companion of any union (unionCasesOf), `Shape.unionCases`, before one of its cases or its lookups, or a typealias of the
-// type (memberAliasType); noType for any other expression.
-function nestedTypeNamed(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
-	if ms.tree().kindOf(e) != ast.NodeKind.memberExpr then return ast.noType
+// type (memberAliasType). It misses for any other expression.
+function nestedTypeNamed(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID throws ast.Miss
+	if ms.tree().kindOf(e) != ast.NodeKind.memberExpr then throw ast.Miss.notFound
 	let member = ast.memberExprName(ms.tree(), id: e).clone()
 	let head = ast.memberExprObj(ms.tree(), id: e)
 	let afterMessage = ms.tree().kindOf(head) == ast.NodeKind.memberExpr and ast.isServiceMemberWord(member, ofMessage: true)
-	let messageOwner = headOwnerType(c, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: head), errs: errs) if afterMessage else ast.noType
 	let message = ast.memberExprName(ms.tree(), id: head).clone() if afterMessage else ""
-	let ofMessage = afterMessage and namesMessage(c, p: p, ms: ms, owner: messageOwner, message: message)
-	let owner = messageOwner if ofMessage else headOwnerType(c, p: p, ms: ms, e: head, errs: errs)
+	let (ofMessage, owner) = try nestedMemberOwner(c, p: p, ms: ms, head: head, afterMessage: afterMessage, message: message, errs: errs)
 	if let t = try serviceMemberValue(c, p: p, ms: ms, e: e, owner: owner, word: member, message: message, ofMessage: ofMessage, errs: errs) 'service'
 		return t
 	end 'service'
-	if owner == ast.noType then return ast.noType
-	if member == ast.unionCasesMember then return try unionCasesOf(ms, p: p, u: owner) otherwise ast.noType
-	if member != ast.messageUnionMember then return memberAliasType(c, p: p, ms: ms, e: e, owner: owner, member: member, errs: errs)
-	if ast.typeKind(ms.types, reads: p.types, t: owner) != ast.TypeKind.record then return ast.noType
-	let messages = try ast.nestedTypeOf(p, ms: ms, nt: owner, member: member) otherwise return ast.noType
+	if member == ast.unionCasesMember then return try unionCasesOf(ms, p: p, u: owner)
+	if member != ast.messageUnionMember then return try memberAliasType(c, p: p, ms: ms, e: e, owner: owner, member: member, errs: errs)
+	if ast.typeKind(ms.types, reads: p.types, t: owner) != ast.TypeKind.record then throw ast.Miss.notFound
+	let messages = try ast.nestedTypeOf(p, ms: ms, nt: owner, member: member)
 	if ast.messageUnionOf(p, ms: ms, nt: owner) != ast.noType 'union'
 		let declaring = try ast.originDecl(p, ms: ms, t: owner) otherwise panic("check: a record with a message union has no declaration")
 		if refusesMessageNames(c, p: p, owner: declaring, off: exprOffset(c, p: p, ms: ms, node: e), errs: errs) then return ast.failedType
@@ -1024,12 +1038,25 @@ function nestedTypeNamed(mutates c Checker, p ast.Project, mutates ms ast.Module
 	return messagesAt(p, ms: ms, instance: owner, u: messages)
 end 'nestedTypeNamed'
 
+// nestedMemberOwner is the type whose member nestedTypeNamed reads off head: where afterMessage says that head may be
+// `Owner.message` and it is, Owner, with true, and else what head names.
+function nestedMemberOwner(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, head ast.NodeID, afterMessage bool, message String, mutates errs diag.ErrorList) returns (bool, ast.TypeID) throws ast.Miss
+	if afterMessage 'message'
+		if let owner = try headOwnerType(c, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: head), errs: errs) 'owned'
+			if namesMessage(c, p: p, ms: ms, owner: owner, message: message) then return (true, owner)
+		end 'owned'
+	end 'message'
+	return (false, try headOwnerType(c, p: p, ms: ms, e: head, errs: errs))
+end 'nestedMemberOwner'
+
 // headOwnerType is the type that e, the head of a member, names: one named after a type (nestedTypeNamed), or the type a name
-// names, or none.
-function headOwnerType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
-	let nested = nestedTypeNamed(c, p: p, ms: ms, e: e, errs: errs)
-	if nested != ast.noType then return nested
-	return try typeNamedQuietly(c, p: p, ms: ms, name: e) otherwise ast.noType
+// names. It misses where e names none, and where what it names was refused.
+function headOwnerType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID throws ast.Miss
+	if let nested = try nestedTypeNamed(c, p: p, ms: ms, e: e, errs: errs) 'nested'
+		if nested == ast.failedType then throw ast.Miss.notFound
+		return nested
+	end 'nested'
+	return try typeNamedQuietly(c, p: p, ms: ms, name: e) otherwise throw ast.Miss.notFound
 end 'headOwnerType'
 
 // namesTypeHead is whether e, the head of a member, names a type, whose member is its static one, rather than a value.
@@ -1037,7 +1064,8 @@ end 'headOwnerType'
 function namesTypeHead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns bool
 	if namesTypeParam(c, p: p, ms: ms, e: e) or namesPrimitive(p, ms: ms, e: e) then return true
 	var dropped = diag.ErrorList.create(0)
-	return headOwnerType(c, p: p, ms: ms, e: e, errs: dropped) != ast.noType
+	_ = try headOwnerType(c, p: p, ms: ms, e: e, errs: dropped) otherwise return false
+	return true
 end 'namesTypeHead'
 
 // typeParamNamed is the type parameter that the expression e names: a type parameter's name outranks a declaration of that
@@ -1938,8 +1966,9 @@ end 'ownMessages'
 // names. A constant's value is no such code: one that names a parameter is one for each instance of the type, and a message
 // that a constant holds is of any (typeOfConstant).
 function checksCodeOver(c Checker, p ast.Project, ms ast.ModuleState, param ast.TypeID) returns bool
-	if c.owner == ast.noType or c.constName != "" then return false
-	return ast.typeArgsOf(ms.types, reads: p.types, t: c.owner).contains(param)
+	let owner = try c.owner.enclosing() otherwise return false
+	if c.constName != "" then return false
+	return ast.typeArgsOf(ms.types, reads: p.types, t: owner).contains(param)
 end 'checksCodeOver'
 
 // messagesHere is the type t of a constant as the code being checked reads it: an open message of the generic type whose code
@@ -2023,8 +2052,7 @@ end 'instanceOfValues'
 // `WordBox.Message`, where that is another than the union's own.
 function messagesWritten(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, head ast.NodeID, ut ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID throws ast.Miss
 	if ms.tree().kindOf(head) != ast.NodeKind.memberExpr then throw ast.Miss.notFound
-	let owner = headOwnerType(c, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: head), errs: errs)
-	if owner == ast.noType then throw ast.Miss.notFound
+	let owner = try headOwnerType(c, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: head), errs: errs)
 	let at = messagesAt(p, ms: ms, instance: owner, u: ut)
 	if at == ut then throw ast.Miss.notFound
 	return at

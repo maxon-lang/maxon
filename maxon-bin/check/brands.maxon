@@ -103,34 +103,59 @@ let failedPart = 1 as Count
 
 let madePromiseParts = 2 as Count
 
+// SeenType is the type of what carries the brand that a member is seen through: unnamed where a typealias alone says it,
+// which names its type.
+union SeenType
+	unnamed
+	at(ty ast.TypeID)
+
+	// holding is what a slot that holds a type, or ast.noType for none, says.
+	static function holding(ty ast.TypeID) returns SeenType
+		if ty == ast.noType then return SeenType.unnamed
+		return SeenType.at(ty)
+	end 'holding'
+
+	function known() returns ast.TypeID throws ast.Miss
+		return match self 'seen'
+			unnamed throws ast.Miss.notFound
+			at(ty) gives ty
+		end 'seen'
+	end 'known'
+end 'SeenType'
+
 // Through is what a member of a generic type is seen through: a brand, and the type of what carries it, which a brand of
 // parts needs since it names none.
 type Through
 	var brand as ast.Branding
-	var ty as ast.TypeID
+	var ty as SeenType
 	// selfBrand is what a written `Self` reads as: brand, but the receiver's own where a member of an interface is seen
 	// through the brand that the receiver's head or bound gives the interface.
 	var selfBrand as ast.Branding
 
 	static function make(brand ast.Branding, ty ast.TypeID) returns Through
-		return Self{brand: brand.clone(), ty: ty, selfBrand: brand.clone()}
+		return Through.implemented(brand, ty: ty, own: brand)
 	end 'make'
+
+	// carried is make where the type is what another Through says.
+	static function carried(brand ast.Branding, consumes ty SeenType) returns Through
+		return Self{brand: brand.clone(), ty: ty, selfBrand: brand.clone()}
+	end 'carried'
 
 	// implemented is what is seen through the brand brand of the interface ty by a receiver of the brand own.
 	static function implemented(brand ast.Branding, ty ast.TypeID, own ast.Branding) returns Through
-		return Self{brand: brand.clone(), ty: ty, selfBrand: own.clone()}
+		return Self{brand: brand.clone(), ty: SeenType.holding(ty), selfBrand: own.clone()}
 	end 'implemented'
 
 	// typealiased is what is seen through the typealias of brand brand, which names its type.
 	static function typealiased(brand ast.Branding) returns Through
-		return Self{brand: brand.clone(), ty: ast.noType, selfBrand: brand.clone()}
+		return Through.carried(brand, ty: SeenType.unnamed)
 	end 'typealiased'
 
 	// over is what is seen through the brand into of the type at, reached from here: a `Self` that reads here as other
 	// than brand reads so there too.
 	function over(into ast.Brand, at ast.TypeID) returns Through
 		let seen = ast.Branding.branded(into)
-		return Self{brand: seen.clone(), ty: at, selfBrand: seen if selfBrand.equals(brand) else selfBrand.clone()}
+		return Self{brand: seen.clone(), ty: SeenType.holding(at), selfBrand: seen if selfBrand.equals(brand) else selfBrand.clone()}
 	end 'over'
 end 'Through'
 
@@ -174,12 +199,14 @@ function calledThrough(c Checker, p ast.Project, mutates ms ast.ModuleState, met
 	let iface = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).declaredOn()
 	var seen = ast.Branding.unbranded
 	if iface != ast.noType and typeHasKind(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: iface), kind: ast.TypeKind.interfaceTy) 'member'
-		let t = ast.contentType(ms.types, reads: p.types, t: receiver.ty)
-		if let implemented = try implementedThrough(c, p: p, ms: ms, t: t, own: receiver.brand, want: iface) 'implemented'
-			seen = implemented.brand
-		end 'implemented'
+		if let held = try receiver.ty.known() 'carried'
+			let t = ast.contentType(ms.types, reads: p.types, t: held)
+			if let implemented = try implementedThrough(c, p: p, ms: ms, t: t, own: receiver.brand, want: iface) 'implemented'
+				seen = implemented.brand
+			end 'implemented'
+		end 'carried'
 	end 'member'
-	if not seen.isBranded() then return Through.make(receiver.brand, ty: receiver.ty)
+	if not seen.isBranded() then return Through.carried(receiver.brand, ty: receiver.ty.clone())
 	return Through.implemented(seen, ty: iface, own: receiver.brand)
 end 'calledThrough'
 
@@ -348,8 +375,7 @@ function seenInstance(p ast.Project, ms ast.ModuleState, t ast.TypeID, through T
 	// A handle is seen through the instance it was spawned through, and a view through its array's.
 	let brand = ast.handleInstanceBrand(ast.viewedBrand(carried))
 	if ast.isPartsBrand(brand) 'written'
-		if through.ty == ast.noType then throw ast.Miss.notFound
-		return through.over(brand, at: ast.argumentsType(ms.types, reads: p.types, t: through.ty))
+		return through.over(brand, at: ast.argumentsType(ms.types, reads: p.types, t: try through.ty.known()))
 	end 'written'
 	if not ast.isDeclBrand(brand) then throw ast.Miss.notFound
 	let target = try brandTarget(p, ms: ms, b: brand)
@@ -362,7 +388,9 @@ function memberArgBrand(p ast.Project, ms ast.ModuleState, t ast.TypeID, instanc
 	if ast.isInstanceMember(ms.types, reads: p.types, t: t) then return instanceMemberBrand(p, ms: ms, owner: instance.brand, t: t)
 	if not typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.typeParam) then return ast.Branding.unbranded
 	let holder = ast.typeEntry(ms.types, reads: p.types, t: t).paramOwner
-	if holder == ast.noType or not isParamHolder(p, ms: ms, holder: holder, target: instance.ty) then return ast.Branding.unbranded
+	if holder == ast.noType then return ast.Branding.unbranded
+	let target = try instance.ty.known() otherwise return ast.Branding.unbranded
+	if not isParamHolder(p, ms: ms, holder: holder, target: target) then return ast.Branding.unbranded
 	return declaredPartBrand(p, ms: ms, b: instance.brand, index: ast.typeEntry(ms.types, reads: p.types, t: t).paramPlace)
 end 'memberArgBrand'
 
@@ -930,14 +958,14 @@ end 'elemBrand'
 function elemBrandOf(p ast.Project, mutates ms ast.ModuleState, through Through) returns ast.Branding
 	let carried = try through.brand.held().brand() otherwise return ast.Branding.unbranded
 	let instance = ast.handleInstanceBrand(ast.viewedBrand(carried))
-	var target = through.ty
+	var seen = through.ty.clone()
 	if not ast.isPartsBrand(instance) 'aliased'
 		// A typealias of no type has no literal init to take elements by.
-		target = try brandTarget(p, ms: ms, b: instance) otherwise return declaredPartBrand(p, ms: ms, b: ast.Branding.branded(instance), index: 0)
+		seen = SeenType.holding(try brandTarget(p, ms: ms, b: instance) otherwise return declaredPartBrand(p, ms: ms, b: ast.Branding.branded(instance), index: 0))
 	end 'aliased'
-	// A tuple and a promise hold parts, and no elements.
-	if target != ast.noType and (ast.isTupleType(ms.types, reads: p.types, t: target) or typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.builtinPromise)) then return ast.Branding.unbranded
-	if target != ast.noType 'written'
+	if let target = try seen.known() 'written'
+		// A tuple and a promise hold parts, and no elements.
+		if ast.isTupleType(ms.types, reads: p.types, t: target) or typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.builtinPromise) then return ast.Branding.unbranded
 		if let init = try declaredMember(p, ms: ms, t: target, member: LanguageMember.literalInit) 'made'
 			// The library's Map is made from two arrays, its keys and its values.
 			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).params.count() == 1 then return takenElemBrand(p, ms: ms, taken: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).paramAt(0).clone(), through: Through.make(ast.Branding.branded(instance), ty: target))
@@ -1482,8 +1510,9 @@ end 'conflictNames'
 // the one before.
 function extendedThrough(p ast.Project, mutates ms ast.ModuleState, consumes at Through, want ast.TypeID) returns Through throws ast.Miss
 	var seen = at
-	while ast.originOf(ms.types, reads: p.types, t: seen.ty) != want 'up'
-		let origin = ast.originOf(ms.types, reads: p.types, t: seen.ty)
+	var reached = try seen.ty.known()
+	while ast.originOf(ms.types, reads: p.types, t: reached) != want 'up'
+		let origin = ast.originOf(ms.types, reads: p.types, t: reached)
 		var next = ast.noType
 		var written = ast.Branding.unbranded
 		for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: origin).conforms.count() 'parents'
@@ -1498,6 +1527,7 @@ function extendedThrough(p ast.Project, mutates ms ast.ModuleState, consumes at 
 		if next == ast.noType then throw ast.Miss.notFound
 		let carried = composedSeenBrand(p, ms: ms, t: next, declared: written, through: seen)
 		seen = Through.make(argumentsAlone(p, ms: ms, b: carried), ty: next)
+		reached = next
 	end 'up'
 	return seen
 end 'extendedThrough'
@@ -1530,15 +1560,15 @@ function implementedThrough(c Checker, p ast.Project, mutates ms ast.ModuleState
 		if not ast.reachesInterface(ms.types, reads: p.types, have: t, want: root) then throw ast.Miss.notFound
 		return try extendedThrough(p, ms: ms, at: Through.make(own, ty: t), want: root)
 	end 'interfaceValue'
-	var written as Through
-	match consumes ast.conformanceSource(p, ms: ms, from: c.modID, t: t, iface: want) 'source'
-		found(conformance) then written = Through.make(conformance.headBrand, ty: conformance.head)
-		ambiguous(_, _) then throw ast.Miss.notFound
-		absent then throw ast.Miss.notFound
+	let conformance = match consumes ast.conformanceSource(p, ms: ms, from: c.modID, t: t, iface: want) 'source'
+		found(only) gives only
+		ambiguous(_, _) throws ast.Miss.notFound
+		absent throws ast.Miss.notFound
 	end 'source'
-	let carried = composedSeenBrand(p, ms: ms, t: written.ty, declared: written.brand, through: Through.make(own, ty: t))
+	let written = try conformance.head.iface()
+	let carried = composedSeenBrand(p, ms: ms, t: written, declared: conformance.headBrand, through: Through.make(own, ty: t))
 	let head = argumentsAlone(p, ms: ms, b: carried)
-	return try extendedThrough(p, ms: ms, at: Through.make(head, ty: written.ty), want: root)
+	return try extendedThrough(p, ms: ms, at: Through.make(head, ty: written), want: root)
 end 'implementedThrough'
 
 // boundThrough is implementedThrough of a type parameter by bound, the first of its bounds that reaches root.
@@ -1551,7 +1581,7 @@ end 'boundThrough'
 // seen through as a value of the interface want: the bound that the interface puts on the factory's result, seen through the
 // bound of the value.
 function madeCursorThrough(c Checker, p ast.Project, mutates ms ast.ModuleState, collection Through, factory ast.FuncID, want ast.TypeID) returns Through throws ast.Miss
-	let source = try implementedThrough(c, p: p, ms: ms, t: collection.ty, own: collection.brand, want: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: factory).ownerTy)
+	let source = try implementedThrough(c, p: p, ms: ms, t: try collection.ty.known(), own: collection.brand, want: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: factory).ownerTy)
 	let root = ast.originOf(ms.types, reads: p.types, t: want)
 	for bound in ast.typeEntry(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: factory).retTy).bounds.clone() 'each'
 		if not ast.reachesInterface(ms.types, reads: p.types, have: bound.ifaceTy, want: root) then continue 'each'

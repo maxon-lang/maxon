@@ -374,37 +374,40 @@ function addLineNames(p ast.Project, module Count, file ModuleFile, locals Local
 	let tree = share(p.moduleAt(module).tree)
 	if lines == 0 then return
 	for i in 0 upto tree.listLen(lines) 'lines'
-		_ = addPlaceNames(p, module: module, file: file, locals: locals, func: func, params: params, e: ast.requiresStmtCond(tree, id: tree.listAt(lines, index: i) as ast.NodeID), into: into)
+		try addPlaceNames(p, module: module, file: file, locals: locals, func: func, params: params, e: ast.requiresStmtCond(tree, id: tree.listAt(lines, index: i) as ast.NodeID), into: into) otherwise ignore
 	end 'lines'
 end 'addLineNames'
 
 // addPlaceNames adds the names that the expression e of a `requires` clause of func writes, and is the type of the place that e
-// names, noType where it names none.
-function addPlaceNames(p ast.Project, module Count, file ModuleFile, locals LocalBindings, func ast.FuncID, params ast.ParamList, e ast.NodeID, mutates into NameSites) returns ast.TypeID
+// names. It misses where e names none.
+function addPlaceNames(p ast.Project, module Count, file ModuleFile, locals LocalBindings, func ast.FuncID, params ast.ParamList, e ast.NodeID, mutates into NameSites) returns ast.TypeID throws ast.Miss
 	let tree = share(p.moduleAt(module).tree)
 	let kind = tree.kindOf(e)
 	if kind == ast.NodeKind.binaryExpr 'compared'
-		_ = addPlaceNames(p, module: module, file: file, locals: locals, func: func, params: params, e: ast.binaryExprL(tree, id: e), into: into)
-		_ = addPlaceNames(p, module: module, file: file, locals: locals, func: func, params: params, e: ast.binaryExprR(tree, id: e), into: into)
-		return ast.noType
+		try addPlaceNames(p, module: module, file: file, locals: locals, func: func, params: params, e: ast.binaryExprL(tree, id: e), into: into) otherwise ignore
+		try addPlaceNames(p, module: module, file: file, locals: locals, func: func, params: params, e: ast.binaryExprR(tree, id: e), into: into) otherwise ignore
+		throw ast.Miss.notFound
 	end 'compared'
-	if kind == ast.NodeKind.selfExpr then return funcEntryOf(p, func: func).ownerTy
-	if kind == ast.NodeKind.nameExpr then return addBareName(p, module: module, file: file, locals: locals, func: func, params: params, e: e, into: into)
+	if kind == ast.NodeKind.selfExpr 'self'
+		let owner = funcEntryOf(p, func: func).ownerTy
+		if owner == ast.noType then throw ast.Miss.notFound
+		return owner
+	end 'self'
+	if kind == ast.NodeKind.nameExpr then return try addBareName(p, module: module, file: file, locals: locals, func: func, params: params, e: e, into: into)
 	if kind == ast.NodeKind.memberExpr 'member'
-		let holder = addPlaceNames(p, module: module, file: file, locals: locals, func: func, params: params, e: ast.memberExprObj(tree, id: e), into: into)
-		if holder == ast.noType then return ast.noType
-		return addPlaceField(p, tree: tree, file: file, node: e, ref: ast.memberExprNameRef(tree, id: e), owner: holder, name: ast.memberExprName(tree, id: e), into: into)
+		let holder = try addPlaceNames(p, module: module, file: file, locals: locals, func: func, params: params, e: ast.memberExprObj(tree, id: e), into: into)
+		return try addPlaceField(p, tree: tree, file: file, node: e, ref: ast.memberExprNameRef(tree, id: e), owner: holder, name: ast.memberExprName(tree, id: e), into: into)
 	end 'member'
 	if kind == ast.NodeKind.callExpr 'counted'
 		let callee = ast.callExprCallee(tree, id: e)
-		if tree.kindOf(callee) == ast.NodeKind.memberExpr then _ = addPlaceNames(p, module: module, file: file, locals: locals, func: func, params: params, e: ast.memberExprObj(tree, id: callee), into: into)
+		if tree.kindOf(callee) == ast.NodeKind.memberExpr then try addPlaceNames(p, module: module, file: file, locals: locals, func: func, params: params, e: ast.memberExprObj(tree, id: callee), into: into) otherwise ignore
 	end 'counted'
-	return ast.noType
+	throw ast.Miss.notFound
 end 'addPlaceNames'
 
 // addBareName adds the site of a name that a `requires` clause writes alone: a parameter of the function, or else a field of
 // its receiver. A constant is what resolve bound it to.
-function addBareName(p ast.Project, module Count, file ModuleFile, locals LocalBindings, func ast.FuncID, params ast.ParamList, e ast.NodeID, mutates into NameSites) returns ast.TypeID
+function addBareName(p ast.Project, module Count, file ModuleFile, locals LocalBindings, func ast.FuncID, params ast.ParamList, e ast.NodeID, mutates into NameSites) returns ast.TypeID throws ast.Miss
 	let m = p.moduleAt(module)
 	let tree = share(m.tree)
 	let entry = funcEntryOf(p, func: func)
@@ -412,24 +415,28 @@ function addBareName(p ast.Project, module Count, file ModuleFile, locals LocalB
 	let ref = ast.nameExprNameRef(tree, id: e)
 	for param in params 'params'
 		if param.name != name then continue 'params'
-		let start = try ast.textStart(ref) otherwise return ast.noType
+		let start = try ast.textStart(ref) otherwise throw ast.Miss.notFound
 		addName(tree, file: file, node: e, start: start, referent: parameterReferent(locals, module: m.id, node: param.id), into: into)
-		let place = try entry.paramRoster().positionOfName(name) otherwise return ast.noType
-		return entry.paramAt(place).ty
+		let place = try entry.paramRoster().positionOfName(name) otherwise throw ast.Miss.notFound
+		let ty = entry.paramAt(place).ty
+		if ty == ast.failedType then throw ast.Miss.notFound
+		return ty
 	end 'params'
-	if not entry.hasReceiver then return ast.noType
-	return addPlaceField(p, tree: tree, file: file, node: e, ref: ref, owner: entry.ownerTy, name: name, into: into)
+	if not entry.hasReceiver then throw ast.Miss.notFound
+	return try addPlaceField(p, tree: tree, file: file, node: e, ref: ref, owner: entry.ownerTy, name: name, into: into)
 end 'addBareName'
 
 // addPlaceField adds the site of the field name of owner that node writes at ref, and is the field's type.
-function addPlaceField(p ast.Project, tree ast.Tree, file ModuleFile, node ast.NodeID, ref diag.U32, owner ast.TypeID, name String, mutates into NameSites) returns ast.TypeID
-	let index = try ast.fieldIndexOf(ast.TypeSlot.none(), reads: p.types, t: owner, name: name) otherwise return ast.noType
-	let start = try ast.textStart(ref) otherwise return ast.noType
+function addPlaceField(p ast.Project, tree ast.Tree, file ModuleFile, node ast.NodeID, ref diag.U32, owner ast.TypeID, name String, mutates into NameSites) returns ast.TypeID throws ast.Miss
+	let index = try ast.fieldIndexOf(ast.TypeSlot.none(), reads: p.types, t: owner, name: name) otherwise throw ast.Miss.notFound
+	let start = try ast.textStart(ref) otherwise throw ast.Miss.notFound
 	addName(tree, file: file, node: node, start: start, referent: Referent.field(owner, index: index), into: into)
 	let slot = ast.TypeSlot.none()
 	let entry = declaredType(p, slot: slot, t: owner)
-	if index >= entry.fields.count() then return ast.noType
-	return entry.fields.get(index).ty
+	if index >= entry.fields.count() then throw ast.Miss.notFound
+	let ty = entry.fields.get(index).ty
+	if ty == ast.failedType then throw ast.Miss.notFound
+	return ty
 end 'addPlaceField'
 
 // addTypeQualifiers adds the names of the types that qualify a type, `Owner.member` and `Owner.message.member`, with the

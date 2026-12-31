@@ -73,25 +73,31 @@ function callsAlike(p ast.Project, ms ast.ModuleState, src ast.TypeID, dst ast.T
 end 'callsAlike'
 
 // joinedCalls is the one of the function types that values of each of types are called as, whatever their parameters' types and
-// results, or noType: the brand where one has it, and one that writes what it captured where one does.
-function joinedCalls(p ast.Project, ms ast.ModuleState, types ast.TypeIDList) returns ast.TypeID
-	var branded = ast.noType
-	var mutating = ast.noType
+// results: the brand where one has it, and one that writes what it captured where one does. It misses where there is none.
+function joinedCalls(p ast.Project, ms ast.ModuleState, types ast.TypeIDList) returns ast.TypeID throws ast.Miss
+	var called = table.itemAt(types, at: 0)
+	var branded = called
+	var hasBrand = false
+	var mutating = called
+	var isMutating = false
 	for t in types 'kinds'
 		if ast.funcIsBrand(ms.types, reads: p.types, t: t) 'brand'
-			if branded != ast.noType and brandsApart(p, ms: ms, a: branded, b: t) then return ast.noType
+			if hasBrand and brandsApart(p, ms: ms, a: branded, b: t) then throw ast.Miss.notFound
 			branded = t
+			hasBrand = true
 		end 'brand'
-		if ast.funcMutatesCaptures(ms.types, reads: p.types, t: t) then mutating = t
+		if ast.funcMutatesCaptures(ms.types, reads: p.types, t: t) 'writes'
+			mutating = t
+			isMutating = true
+		end 'writes'
 	end 'kinds'
-	var called = table.itemAt(types, at: 0)
-	if branded != ast.noType and (mutating == ast.noType or ast.funcMutatesCaptures(ms.types, reads: p.types, t: branded)) 'branded'
+	if hasBrand and (not isMutating or ast.funcMutatesCaptures(ms.types, reads: p.types, t: branded)) 'branded'
 		called = branded
-	end 'branded' else if mutating != ast.noType 'writes'
+	end 'branded' else if isMutating 'writing'
 		called = mutating
-	end 'writes'
+	end 'writing'
 	for t in types 'alike'
-		if not callsAlike(p, ms: ms, src: t, dst: called) then return ast.noType
+		if not callsAlike(p, ms: ms, src: t, dst: called) then throw ast.Miss.notFound
 	end 'alike'
 	return called
 end 'joinedCalls'
@@ -164,7 +170,7 @@ function checkClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	end 'arity'
 	var types = ast.TypeIDList.create(0)
 	var convs = ast.ConventionList.create(0)
-	let owner = c.owner
+	let owner = c.owner.clone()
 	var places = SignaturePlaces.ofClosure()
 	for i in 0 upto n 'params'
 		let param = ms.tree().listAt(paramsRef, index: i) as ast.NodeID
@@ -262,7 +268,7 @@ function closureParam(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	let written = ast.closureParamConvention(ms.tree(), id: param)
 	let tr = ast.closureParamType(ms.tree(), id: param)
 	if tr != 0 'typed'
-		let owner = c.owner
+		let owner = c.owner.clone()
 		let t = resolveTypeRef(c, p: p, ms: ms, tr: tr, selfTy: owner, place: places.parameter, errs: errs)
 		if t == ast.failedType then throw Reported.refused
 		return ast.ParamSpec.make("", ty: t, conv: ast.parseConvention(written))

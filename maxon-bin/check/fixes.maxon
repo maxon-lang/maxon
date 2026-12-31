@@ -201,7 +201,12 @@ end 'tryFix'
 function caughtWith(typing ast.Typing, p ast.Project, ms ast.ModuleState, call ast.NodeID, e ast.NodeID) returns bool
 	if call == e then return true
 	if not ms.tree().inOneWritten(call, b: e) then return false
-	return ownFailure(typing, p: p, ms: ms, node: call) == ownFailure(typing, p: p, ms: ms, node: e)
+	let first = try ownFailure(typing, p: p, ms: ms, node: call) otherwise 'none'
+		_ = try ownFailure(typing, p: p, ms: ms, node: e) otherwise return true
+		return false
+	end 'none'
+	let second = try ownFailure(typing, p: p, ms: ms, node: e) otherwise return false
+	return first == second
 end 'caughtWith'
 
 // coverFix writes before and after around the expression e as wrapFix does, where they cover it with a try of their own. A
@@ -295,7 +300,7 @@ type FixSites
 		for i in 1 upto t.records.count() 'nodes'
 			let node = ast.nodeOf(i)
 			let isTry = t.kindOf(node) == ast.NodeKind.tryExpr
-			let throwsOwn = not started.has(node as Count) and ownFailure(typing, p: p, ms: ms, node: node) != ast.noType
+			let throwsOwn = not started.has(node as Count) and failsOfItsOwn(typing, p: p, ms: ms, node: node)
 			if not isTry and not throwsOwn then continue 'nodes'
 			let extent = try ast.exprExtent(t, e: node) otherwise continue 'nodes'
 			if throwsOwn then out.throwing.push(FixSite.make(node, extent: extent.clone()))
@@ -346,16 +351,25 @@ function isProven(p ast.Project, ms ast.ModuleState, proven JudgedAccessList, ca
 	return false
 end 'isProven'
 
-// ownFailure is the error that node fails with of its own, as typing records it, or noType where it fails with none.
-function ownFailure(typing ast.Typing, p ast.Project, ms ast.ModuleState, node ast.NodeID) returns ast.TypeID
+function failsOfItsOwn(typing ast.Typing, p ast.Project, ms ast.ModuleState, node ast.NodeID) returns bool
+	_ = try ownFailure(typing, p: p, ms: ms, node: node) otherwise return false
+	return true
+end 'failsOfItsOwn'
+
+// ownFailure is the error that node fails with of its own, as typing records it.
+function ownFailure(typing ast.Typing, p ast.Project, ms ast.ModuleState, node ast.NodeID) returns ast.TypeID throws ast.Miss
 	let t = ms.tree()
+	var failure as ast.TypeID
 	if t.kindOf(node) == ast.NodeKind.awaitExpr 'await'
 		let promise = ast.nodeType(typing, node: ast.awaitExprE(t, id: node))
-		if not ast.hasTypeKind(ms.types, reads: p.types, t: promise, kind: ast.TypeKind.builtinPromise) then return ast.noType
-		return ast.promiseError(ms.types, reads: p.types, t: promise)
-	end 'await'
-	if ast.isLentCursorCall(t, call: node) then return ast.noType
-	return recordedErrorType(p, ms: ms, typing: typing, e: node)
+		if not ast.hasTypeKind(ms.types, reads: p.types, t: promise, kind: ast.TypeKind.builtinPromise) then throw ast.Miss.notFound
+		failure = ast.promiseError(ms.types, reads: p.types, t: promise)
+	end 'await' else 'call'
+		if ast.isLentCursorCall(t, call: node) then throw ast.Miss.notFound
+		failure = recordedErrorType(p, ms: ms, typing: typing, e: node)
+	end 'call'
+	if failure == ast.noType then throw ast.Miss.notFound
+	return failure
 end 'ownFailure'
 
 // passingTriesIn are, of the tries inside an extent, those that pass their failure on, in the order of the text: the outermost ones, and

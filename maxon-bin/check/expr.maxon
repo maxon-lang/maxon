@@ -427,8 +427,9 @@ end 'checkNameExpr'
 
 // receiverView is the view of the receiver's type that a bare name names, in a method that has a receiver or a closure in one.
 function receiverView(c Checker, p ast.Project, ms ast.ModuleState, name String) returns ast.BuiltinView throws ast.Miss
-	if c.owner == ast.noType or not methodAround(c).hasReceiver(p, ms: ms) then throw ast.Miss.notFound
-	return match consumes readMemberOf(p, ms: ms, t: c.owner, member: name) 'read'
+	let owner = try c.owner.enclosing()
+	if not methodAround(c).hasReceiver(p, ms: ms) then throw ast.Miss.notFound
+	return match consumes readMemberOf(p, ms: ms, t: owner, member: name) 'read'
 		view(found) gives found
 		field(_) throws ast.Miss.notFound
 		refused throws ast.Miss.notFound
@@ -454,7 +455,8 @@ end 'selfFieldType'
 // it: self.n, so the closure captures the receiver as it does for self.n written out, and the name reads the field of
 // what it captured. It gives noType where the name is no such field.
 function closureSelfField(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
-	let rt = try nominalRecord(p, ms: ms, t: c.owner) otherwise return ast.noType
+	let owner = try c.owner.enclosing() otherwise return ast.noType
+	let rt = try nominalRecord(p, ms: ms, t: owner) otherwise return ast.noType
 	var index = 0 as Count
 	match consumes checkedReadMember(c, p: p, ms: ms, e: e, t: rt, member: name, errs: errs) 'field'
 		field(i) then index = i
@@ -499,7 +501,7 @@ function typeOfConstant(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 			noteConstantType(c, p: p, ms: ms, t: instance)
 			return typeOfInstanceConstant(c, p: p, ms: ms, e: e, ref: ref, ty: ty, instanceOf: instanceOf, instance: instance)
 		end 'foundInstance'
-		if ast.originOf(ms.types, reads: p.types, t: c.owner) != instanceOf 'bare'
+		if ast.originOf(ms.types, reads: p.types, t: try c.owner.enclosing() otherwise ast.failedType) != instanceOf 'bare'
 			failBareInstanceStatic(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), qualified: ast.declName(p, ref: ref), origin: instanceOf, errs: errs)
 			return ast.failedType
 		end 'bare'
@@ -527,7 +529,7 @@ function checkSelfExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		return failWith(diag.siteError(diag.errUnexpectedToken, message: diag.selfOutsideInstanceMethod(), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: e)), errs: errs)
 	end 'outside'
 	requireParallelRead(c, p: p, ms: ms, use: e, local: ast.receiverLocal(p, ms: ms, f: c.currentFunction()), errs: errs)
-	return c.owner
+	return try c.owner.enclosing() otherwise ast.failedType
 end 'checkSelfExpr'
 
 // closureReceiver types the receiver that a bare call of a method in a closure was given: the closure captures the
@@ -846,8 +848,8 @@ end 'numberWhere'
 // passed, stored or returned as one. It throws for any other e, and for a value of such an enum that is no case written
 // out, whose case is not known before it runs.
 function rawCaseConstant(c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns ast.TypeID throws ast.Miss
-	let owner = caseOwner(c, e: e, kind: ast.MemberKind.memberEnumCase)
-	if owner == ast.noType or not ast.hasExplicitRaw(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: owner)) 'unwritten'
+	let owner = try caseOwner(c, e: e, kind: ast.MemberKind.memberEnumCase)
+	if not ast.hasExplicitRaw(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: owner)) 'unwritten'
 		throw ast.Miss.notFound
 	end 'unwritten'
 	return try caseRawConstant(c, p: p, ms: ms, e: e, kind: ast.MemberKind.memberEnumCase)
@@ -858,8 +860,7 @@ end 'rawCaseConstant'
 // e. Its callers have made a read of raw values that were refused a consequence of that refusal (refusesRefusedRaws,
 // enumNumber, readRawType), and none of them reads such a value.
 function caseRawConstant(c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, kind ast.MemberKind) returns ast.TypeID throws ast.Miss
-	let owner = caseOwner(c, e: e, kind: kind)
-	if owner == ast.noType then throw ast.Miss.notFound
+	let owner = try caseOwner(c, e: e, kind: kind)
 	let orig = ast.originOf(ms.types, reads: p.types, t: owner)
 	match rawsNumber(p, ms: ms, orig: orig) 'raws'
 		refusedRaws then panic("caseRawConstant: the raw values of '{nameOfType(p, ms: ms, t: owner)}' are refused")
@@ -871,11 +872,11 @@ function caseRawConstant(c Checker, p ast.Project, mutates ms ast.ModuleState, e
 	return ast.internConstInt(ms.types, reads: p.types, val: ast.caseRaw(p, ms: ms, t: orig, index: info.enumCase).value.clone())
 end 'caseRawConstant'
 
-// caseOwner is the enum or union that the case e names belongs to, where e names a case of that kind of type, and noType otherwise.
-function caseOwner(c Checker, e ast.NodeID, kind ast.MemberKind) returns ast.TypeID
-	if not c.typing.members.has(e as Count) then return ast.noType
+// caseOwner is the enum or union that the case e names belongs to, where e names a case of that kind of type.
+function caseOwner(c Checker, e ast.NodeID, kind ast.MemberKind) returns ast.TypeID throws ast.Miss
+	if not c.typing.members.has(e as Count) then throw ast.Miss.notFound
 	let info = (try c.typing.members.get(e as Count) otherwise panic("table: no value was recorded for the key"))
-	if info.kind != kind then return ast.noType
+	if info.kind != kind then throw ast.Miss.notFound
 	return info.ownerTy
 end 'caseOwner'
 
@@ -968,11 +969,12 @@ function checkIntegerOp(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		return shifted
 	end 'shift'
 	if op == "and" 'masked'
-		let masked = maskedAlias(p, ms: ms, l: l, r: r, targetReads: c.reads)
-		if masked != ast.noType and wordOf(c, p: p, ms: ms, off: off, l: l, r: r, errs: errs) != ast.failedType 'fits'
-			setOperand(c, node: e, operand: masked)
-			return masked
-		end 'fits'
+		if let masked = try maskedAlias(p, ms: ms, l: l, r: r, targetReads: c.reads) 'bounded'
+			if wordOf(c, p: p, ms: ms, off: off, l: l, r: r, errs: errs) != ast.failedType 'fits'
+				setOperand(c, node: e, operand: masked)
+				return masked
+			end 'fits'
+		end 'bounded'
 	end 'masked'
 	if isLogicalOp(op) and (anonymousInt(p, ms: ms, t: l) and anonymousInt(p, ms: ms, t: r)) 'anonymousBitwise'
 		// With no alias to keep, the result is the span its operands' bits give, as any other operator's is.
@@ -990,8 +992,7 @@ function checkIntegerOp(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	end 'bitwise'
 	let word = operandWord(c, p: p, ms: ms, off: off, op: op, l: l, r: r, errs: errs)
 	if word == ast.failedType then return ast.failedType
-	let pattern = patternOf(p, ms: ms, l: l, r: r)
-	if pattern != ast.noType 'pattern'
+	if let pattern = try patternOf(p, ms: ms, l: l, r: r) 'pattern'
 		setOperand(c, node: e, operand: pattern)
 		if let range = try wantedOfKind(p, ms: ms, want: want, kind: ast.TypeKind.intRange) 'ranged'
 			return range
@@ -1039,33 +1040,33 @@ end 'exactWordResult'
 
 // maskedAlias is the alias of the one named operand of an 'and' whose other operand it does not hold, where it holds the
 // result all the same: the bits of a non-negative operand bound the result to between 0 and that operand, whatever the
-// other, so '(index + 1) and mask' is within the mask's alias. It is noType where that does not prove the alias holds the
+// other, so '(index + 1) and mask' is within the mask's alias. It misses where that does not prove the alias holds the
 // result, and the operands are typed as any other bitwise operator's.
-function maskedAlias(p ast.Project, ms ast.ModuleState, l ast.TypeID, r ast.TypeID, mutates targetReads ast.TargetReads) returns ast.TypeID
+function maskedAlias(p ast.Project, ms ast.ModuleState, l ast.TypeID, r ast.TypeID, mutates targetReads ast.TargetReads) returns ast.TypeID throws ast.Miss
 	let lNamed = typeIsNamedInt(ms.types, reads: p.types, t: l)
 	let rNamed = typeIsNamedInt(ms.types, reads: p.types, t: r)
-	if lNamed == rNamed then return ast.noType
+	if lNamed == rNamed then throw ast.Miss.notFound
 	var alias = r
 	if lNamed then alias = l
 	let lBounds = not heldLo(ms.types, reads: p.types, t: l).isNeg()
 	let rBounds = not heldLo(ms.types, reads: p.types, t: r).isNeg()
-	if not lBounds and not rBounds then return ast.noType
+	if not lBounds and not rBounds then throw ast.Miss.notFound
 	var hi = heldHi(ms.types, reads: p.types, t: l)
 	if not lBounds or (rBounds and heldHi(ms.types, reads: p.types, t: r).lt(hi)) 'right'
 		hi = heldHi(ms.types, reads: p.types, t: r)
 	end 'right'
 	if not ast.intRangeHolds(ms.types, reads: p.types, dst: alias, v: ast.I128.zero(), targetReads: targetReads) or not ast.intRangeHolds(ms.types, reads: p.types, dst: alias, v: hi, targetReads: targetReads) 'outside'
-		return ast.noType
+		throw ast.Miss.notFound
 	end 'outside'
 	return alias
 end 'maskedAlias'
 
 // patternOf is the bit pattern, bits(n) of any width, that an arithmetic operation on the operand types l and r computes in,
-// which wraps modulo 2^n where another type fails, or noType where neither operand is one.
-function patternOf(p ast.Project, ms ast.ModuleState, l ast.TypeID, r ast.TypeID) returns ast.TypeID
+// which wraps modulo 2^n where another type fails. It misses where neither operand is one.
+function patternOf(p ast.Project, ms ast.ModuleState, l ast.TypeID, r ast.TypeID) returns ast.TypeID throws ast.Miss
 	if ast.isBitPattern(ms.types, reads: p.types, t: l) then return l
 	if ast.isBitPattern(ms.types, reads: p.types, t: r) then return r
-	return ast.noType
+	throw ast.Miss.notFound
 end 'patternOf'
 
 function foldedType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, rightOff diag.U32, op String, l ast.TypeID, r ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
@@ -1286,7 +1287,7 @@ function checkCast(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	let off = c.defaultAt if e == c.defaultNode else offsetOf(c, p: p, ms: ms, node: e)
 	let targetRef = ast.castExprTarget(ms.tree(), id: e)
 	let operand = ast.castExprE(ms.tree(), id: e)
-	let owner = c.owner
+	let owner = c.owner.clone()
 	let mark = errs.count()
 	if ms.tree().kindOf(operand) == ast.NodeKind.castExpr 'chained'
 		return failWith(diag.siteError(diag.errCastOperandIsACast, message: diag.castOperandIsACast(ast.typeRefWritten(ms.tree(), tr: targetRef)), module: c.modID, offset: ms.tree().castKeywordStart(targetRef)), errs: errs)

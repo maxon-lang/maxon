@@ -12,9 +12,9 @@ export type DivergeCandidate
 	export var body as diag.U32
 	export var first as ast.NodeID
 	export var last as ast.NodeID
-	export var owner as ast.TypeID
+	export var owner as WithinType
 
-	export static function make(fn ast.FuncID, body diag.U32, first ast.NodeID, last ast.NodeID, owner ast.TypeID) returns Self
+	export static function make(fn ast.FuncID, body diag.U32, first ast.NodeID, last ast.NodeID, consumes owner WithinType) returns Self
 		return Self{fn: fn, body: body, first: first, last: last, owner: owner}
 	end 'make'
 end 'DivergeCandidate'
@@ -22,7 +22,7 @@ end 'DivergeCandidate'
 export typealias DivergeCandidates = Array with DivergeCandidate
 
 // noteDivergeCandidate keeps the function fid, declared by f, when it may never come back.
-function noteDivergeCandidate(mutates c Checker, ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, owner ast.TypeID)
+function noteDivergeCandidate(mutates c Checker, ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, consumes owner WithinType)
 	if not ast.mayDiverge(ms.tree(), f: f) then return
 	c.divergeCandidates.push(DivergeCandidate.make(fid, body: f.body, first: f.id, last: f.closer, owner: owner))
 end 'noteDivergeCandidate'
@@ -318,8 +318,8 @@ end 'exitsHangOnDirectives'
 // another meaning; it is a bare name of a function of its own module, where it wins over every other, or a name after one
 // word, since the words past a first are looked up in other modules, whose left-out branches are not read; and no word it
 // writes is one that a branch left out writes, as what such a branch declares may take the name where it is compiled.
-function namesAlike(c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID, owner ast.TypeID, f ast.FuncID) returns bool
-	if owner != ast.noType then return false
+function namesAlike(c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID, owner WithinType, f ast.FuncID) returns bool
+	if owner.isInside() then return false
 	let t = ms.tree()
 	let bare = t.kindOf(callee) == ast.NodeKind.nameExpr and not isQualifiedName(c, p: p, ms: ms, e: callee)
 	if bare and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).module != c.modID then return false
@@ -341,7 +341,7 @@ end 'namesAlike'
 
 // reachesAlike is whether E3229 may take a call of callee, which names f, to leave: it reaches f in every compile
 // (namesAlike), and no directive may be why f does not come back.
-function reachesAlike(c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID, owner ast.TypeID, f ast.FuncID) returns bool
+function reachesAlike(c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID, owner WithinType, f ast.FuncID) returns bool
 	return not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).facts.leavesByDirective and namesAlike(c, p: p, ms: ms, callee: callee, owner: owner, f: f)
 end 'reachesAlike'
 
@@ -373,7 +373,7 @@ end 'markDivergingCalls'
 // with the stretch of each block of a method of owner, or of a function of none, deleted.
 union PathEnds
 	asWritten
-	onceDeleted(owner ast.TypeID)
+	onceDeleted(owner WithinType)
 end 'PathEnds'
 
 // groundDiverging keeps in Checker.grounded each function of the module that still never comes back once every stretch of
@@ -389,7 +389,7 @@ function groundDiverging(mutates c Checker, p ast.Project, ms ast.ModuleState)
 		// A function that its own panic shows never to come back had no call kept.
 		_ = markDivergingCalls(c, p: p, ms: ms, candidate: candidate.clone())
 		var ending = ast.NodeIDList.create(0)
-		if not bodyEndingCalls(c, p: p, ms: ms, ref: candidate.body, ends: PathEnds.onceDeleted(candidate.owner), calls: ending) then continue 'reads'
+		if not bodyEndingCalls(c, p: p, ms: ms, ref: candidate.body, ends: PathEnds.onceDeleted(candidate.owner.clone()), calls: ending) then continue 'reads'
 		var reaches = true
 		for statement in ending 'ending'
 			let called = try statementCallee(c, p: p, ms: ms, statement: statement) otherwise 'untyped'
@@ -480,9 +480,9 @@ end 'pathsEnd'
 // pathsEndOnceDeleted is whether every path through the statement s, of a method of owner or of a function of none, still
 // ends once the module's stretches are deleted: in a panic, or in a call kept in Checker.divergingCalls of a function of
 // another module, of a built-in, or of one that groundDiverging has found.
-function pathsEndOnceDeleted(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, owner ast.TypeID) returns bool
+function pathsEndOnceDeleted(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, owner WithinType) returns bool
 	var calls = ast.NodeIDList.create(0)
-	if not endingCalls(c, p: p, ms: ms, s: s, ends: PathEnds.onceDeleted(owner), calls: calls) then return false
+	if not endingCalls(c, p: p, ms: ms, s: s, ends: PathEnds.onceDeleted(owner.clone()), calls: calls) then return false
 	for statement in calls 'calls'
 		if not c.divergingCalls.has(statement as Count) then return false
 		let called = try statementCallee(c, p: p, ms: ms, statement: statement) otherwise return false
@@ -496,7 +496,7 @@ end 'pathsEndOnceDeleted'
 // that has, or may have, a method of that name, since the check calls the method (siblingMethod), as it misses a callee
 // of any other form. A name after a module's is still the member it is written as (moduleBodies makes it a name), bound
 // to the declaration all the same.
-function namedCallee(c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID, owner ast.TypeID) returns ast.FuncID throws ast.Miss
+function namedCallee(c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID, owner WithinType) returns ast.FuncID throws ast.Miss
 	let k = ms.tree().kindOf(callee)
 	if k != ast.NodeKind.nameExpr and k != ast.NodeKind.memberExpr then throw ast.Miss.notFound
 	if k == ast.NodeKind.memberExpr 'onType'
@@ -504,10 +504,11 @@ function namedCallee(c Checker, p ast.Project, ms ast.ModuleState, callee ast.No
 			return row
 		end 'row'
 	end 'onType'
-	if k == ast.NodeKind.nameExpr and owner != ast.noType and not isQualifiedName(c, p: p, ms: ms, e: callee) 'sibling'
-		if ast.familyOfSelf(ms.types, reads: p.types, t: owner) != ast.noType then throw ast.Miss.notFound
-		if typeHasKind(p, ms: ms, t: owner, kind: ast.TypeKind.typeParam) then throw ast.Miss.notFound
-		if not ast.methodLookup(p, ms: ms, from: c.modID, t: owner, name: ast.nameExprName(ms.tree(), id: callee)).isAbsent() then throw ast.Miss.notFound
+	if k == ast.NodeKind.nameExpr and owner.isInside() and not isQualifiedName(c, p: p, ms: ms, e: callee) 'sibling'
+		let within = try owner.enclosing()
+		if ast.familyOfSelf(ms.types, reads: p.types, t: within) != ast.noType then throw ast.Miss.notFound
+		if typeHasKind(p, ms: ms, t: within, kind: ast.TypeKind.typeParam) then throw ast.Miss.notFound
+		if not ast.methodLookup(p, ms: ms, from: c.modID, t: within, name: ast.nameExprName(ms.tree(), id: callee)).isAbsent() then throw ast.Miss.notFound
 	end 'sibling'
 	let ref = try ast.nodeDecl(p, ms: ms, node: callee as Count)
 	return try ast.declFunc(p, ms: ms, ref: ref)
@@ -518,8 +519,7 @@ end 'namedCallee'
 // rows' facts reach a call wherever it stands.
 function builtinStatic(p ast.Project, ms ast.ModuleState, member ast.NodeID) returns ast.FuncID throws ast.Miss
 	let head = try ast.namedObject(ms.tree(), member: member) otherwise throw ast.Miss.notFound
-	let owner = try nominalTypeOf(p, ms: ms, ref: ast.nodeDecl(p, ms: ms, node: head as Count)) otherwise ast.noType
-	if owner == ast.noType then throw ast.Miss.notFound
+	let owner = try nominalTypeOf(p, ms: ms, ref: ast.nodeDecl(p, ms: ms, node: head as Count)) otherwise throw ast.Miss.notFound
 	let fid = try methodNamed(p, ms: ms, t: owner, name: ast.memberExprName(ms.tree(), id: member))
 	if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isStatic then throw ast.Miss.notFound
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).intrinsic == ast.Intrinsic.intrNone then throw ast.Miss.notFound
@@ -583,7 +583,7 @@ function holdUnknownEnds(mutates c Checker, p ast.Project, mutates ms ast.Module
 		end 'each'
 	end 'rounds'
 	let past = try marked.records.count() as ast.NodeID otherwise panic("check: a tree with more records than a node names")
-	markUnknownCalls(c, p: p, ms: ms, t: marked, first: 0 as ast.NodeID, last: past, untyped: false, owner: ast.noType)
+	markUnknownCalls(c, p: p, ms: ms, t: marked, first: 0 as ast.NodeID, last: past, untyped: false, owner: WithinType.outside)
 	for refusal in c.runOffs 'refusals'
 		let runsOff = match refusal.path 'path'
 			offBody(ref) gives not ast.terminatesBody(marked, ref: ref)
@@ -606,7 +606,7 @@ end 'callsEndPaths'
 // markUnknownCalls marks in t each call statement from the node first up to last whose function's end is unknown, and, where
 // untyped says, each that the check did not type and whose callee may never come back (untypedMayNotReturn), as one that
 // never comes back. owner is the type whose method holds the statements, or none, which only the untyped ask.
-function markUnknownCalls(c Checker, p ast.Project, ms ast.ModuleState, mutates t ast.Tree, first ast.NodeID, last ast.NodeID, untyped bool, owner ast.TypeID)
+function markUnknownCalls(c Checker, p ast.Project, ms ast.ModuleState, mutates t ast.Tree, first ast.NodeID, last ast.NodeID, untyped bool, owner WithinType)
 	for id in (first as Count) upto (last as Count) 'nodes'
 		let s = id as ast.NodeID
 		if t.kindOf(s) != ast.NodeKind.exprStmt then continue 'nodes'
@@ -627,7 +627,7 @@ end 'markUnknownCalls'
 // untypedMayNotReturn is whether a call of callee that the check did not type may never come back: one of a function that
 // does not, that an error refused or whose end is unknown, and one that names nothing, a method of a value among them,
 // since the value's type is unknown. A call of a function value, of print or of printError comes back.
-function untypedMayNotReturn(c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID, owner ast.TypeID) returns bool
+function untypedMayNotReturn(c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID, owner WithinType) returns bool
 	let kind = ms.tree().kindOf(callee)
 	if kind != ast.NodeKind.nameExpr and kind != ast.NodeKind.memberExpr then return false
 	var fid as ast.FuncID
@@ -644,9 +644,9 @@ function untypedMayNotReturn(c Checker, p ast.Project, ms ast.ModuleState, calle
 end 'untypedMayNotReturn'
 
 // bareMethodNamed is the method of the type owner that the bare name callee, written in one of its methods, names.
-function bareMethodNamed(p ast.Project, ms ast.ModuleState, callee ast.NodeID, owner ast.TypeID) returns ast.FuncID throws ast.Miss
-	if ms.tree().kindOf(callee) != ast.NodeKind.nameExpr or owner == ast.noType then throw ast.Miss.notFound
-	return try methodNamed(p, ms: ms, t: owner, name: ast.nameExprName(ms.tree(), id: callee))
+function bareMethodNamed(p ast.Project, ms ast.ModuleState, callee ast.NodeID, owner WithinType) returns ast.FuncID throws ast.Miss
+	if ms.tree().kindOf(callee) != ast.NodeKind.nameExpr then throw ast.Miss.notFound
+	return try methodNamed(p, ms: ms, t: try owner.enclosing(), name: ast.nameExprName(ms.tree(), id: callee))
 end 'bareMethodNamed'
 
 // namesNothing is whether the bare name, which the resolve bound to no declaration, is no local's and no field's either,

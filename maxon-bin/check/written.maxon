@@ -9,7 +9,7 @@
 union WrittenValue
 	unshown
 	typed(t ast.TypeID)
-	tuple(literal ast.NodeID, selfTy ast.TypeID)
+	tuple(literal ast.NodeID, selfTy WithinType)
 	built
 end 'WrittenValue'
 
@@ -29,7 +29,7 @@ type WrittenTexts
 end 'WrittenTexts'
 
 // writtenValue is what the text of e, an expression of the module, shows of its value.
-function writtenValue(p ast.Project, ms ast.ModuleState, e ast.NodeID, selfTy ast.TypeID, mutates texts WrittenTexts) returns WrittenValue
+function writtenValue(p ast.Project, ms ast.ModuleState, e ast.NodeID, selfTy WithinType, mutates texts WrittenTexts) returns WrittenValue
 	if e == 0 then return WrittenValue.unshown
 	let tree = ms.tree()
 	let k = tree.kindOf(e)
@@ -37,7 +37,7 @@ function writtenValue(p ast.Project, ms ast.ModuleState, e ast.NodeID, selfTy as
 	if k == ast.NodeKind.memberExpr then return writtenMemberRead(p, ms: ms, e: e, selfTy: selfTy, texts: texts)
 	if k == ast.NodeKind.callExpr then return writtenCall(p, ms: ms, call: e, selfTy: selfTy, texts: texts)
 	if k == ast.NodeKind.structLitExpr then return writtenLiteral(p, ms: ms, literal: e, selfTy: selfTy)
-	if k == ast.NodeKind.tupleExpr then return WrittenValue.tuple(e, selfTy: selfTy)
+	if k == ast.NodeKind.tupleExpr then return WrittenValue.tuple(e, selfTy: selfTy.clone())
 	if k == ast.NodeKind.fromExpr 'from'
 		return ofType(try namedHeadType(p, ms: ms, tree: tree, res: ast.resolutionOf(p, ms: ms), head: ast.fromExprHead(tree, id: e), selfTy: selfTy) otherwise return WrittenValue.unshown)
 	end 'from'
@@ -65,12 +65,12 @@ function showsNothing(value WrittenValue) returns bool
 end 'showsNothing'
 
 // writtenEither is what one of two arms shows: they are of one type, so the first that shows anything answers for both.
-function writtenEither(p ast.Project, ms ast.ModuleState, first ast.NodeID, second ast.NodeID, selfTy ast.TypeID, mutates texts WrittenTexts) returns WrittenValue
+function writtenEither(p ast.Project, ms ast.ModuleState, first ast.NodeID, second ast.NodeID, selfTy WithinType, mutates texts WrittenTexts) returns WrittenValue
 	let value = writtenValue(p, ms: ms, e: first, selfTy: selfTy, texts: texts)
 	return writtenValue(p, ms: ms, e: second, selfTy: selfTy, texts: texts) if showsNothing(value) else value
 end 'writtenEither'
 
-function writtenMatch(p ast.Project, ms ast.ModuleState, core ast.NodeID, selfTy ast.TypeID, mutates texts WrittenTexts) returns WrittenValue
+function writtenMatch(p ast.Project, ms ast.ModuleState, core ast.NodeID, selfTy WithinType, mutates texts WrittenTexts) returns WrittenValue
 	let armsRef = ast.matchCoreArmsRef(ms.tree(), id: core)
 	for i in 0 upto ms.tree().listLen(armsRef) 'arms'
 		let value = writtenValue(p, ms: ms, e: ast.matchArmValue(ms.tree(), id: ms.tree().listAt(armsRef, index: i) as ast.NodeID), selfTy: selfTy, texts: texts)
@@ -79,15 +79,17 @@ function writtenMatch(p ast.Project, ms ast.ModuleState, core ast.NodeID, selfTy
 	return WrittenValue.unshown
 end 'writtenMatch'
 
-function writtenLiteral(p ast.Project, ms ast.ModuleState, literal ast.NodeID, selfTy ast.TypeID) returns WrittenValue
-	if ast.structLitExprTypeName(ms.tree(), id: literal) == selfWord then return ofType(selfTy)
+function writtenLiteral(p ast.Project, ms ast.ModuleState, literal ast.NodeID, selfTy WithinType) returns WrittenValue
+	if ast.structLitExprTypeName(ms.tree(), id: literal) == selfWord 'self'
+		return WrittenValue.typed(try selfTy.enclosing() otherwise return WrittenValue.unshown)
+	end 'self'
 	let ref = try ast.nodeDecl(p, ms: ms, node: literal as Count) otherwise return WrittenValue.unshown
 	return ofType(try ast.declType(p, ms: ms, ref: ref) otherwise return WrittenValue.unshown)
 end 'writtenLiteral'
 
 // writtenRead is what e, a name or `Type.member`, shows: the value of a constant, or a function, which is a value where it is
 // named without a call.
-function writtenRead(p ast.Project, ms ast.ModuleState, e ast.NodeID, selfTy ast.TypeID, mutates texts WrittenTexts) returns WrittenValue
+function writtenRead(p ast.Project, ms ast.ModuleState, e ast.NodeID, selfTy WithinType, mutates texts WrittenTexts) returns WrittenValue
 	let ref = try declarationRead(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), e: e, selfTy: selfTy, members: texts.members) otherwise return WrittenValue.unshown
 	if ast.declIsConst(p, ref: ref) then return writtenConstant(p, ms: ms, ref: ref, texts: texts)
 	return WrittenValue.built if ast.hasDeclFunc(p, ms: ms, ref: ref) else WrittenValue.unshown
@@ -105,7 +107,7 @@ end 'writtenConstant'
 
 // writtenBehind is writtenValue of an expression that another names, each read once: every way by which a value could lead back
 // to itself goes through one.
-function writtenBehind(p ast.Project, ms ast.ModuleState, e ast.NodeID, selfTy ast.TypeID, mutates texts WrittenTexts) returns WrittenValue
+function writtenBehind(p ast.Project, ms ast.ModuleState, e ast.NodeID, selfTy WithinType, mutates texts WrittenTexts) returns WrittenValue
 	if let known = try texts.behind.find(e as Count) 'held'
 		return texts.behind.valueAt(known).clone()
 	end 'held'
@@ -117,12 +119,12 @@ end 'writtenBehind'
 
 // writtenCall is what the call shows: a copy is what it copies, and any other call is of the type that its function gives or its
 // union's case is of. A constant makes no call that gives a scalar, so one whose function the text does not show is built.
-function writtenCall(p ast.Project, ms ast.ModuleState, call ast.NodeID, selfTy ast.TypeID, mutates texts WrittenTexts) returns WrittenValue
+function writtenCall(p ast.Project, ms ast.ModuleState, call ast.NodeID, selfTy WithinType, mutates texts WrittenTexts) returns WrittenValue
 	let callee = ast.callExprCallee(ms.tree(), id: call)
 	if ast.isCopyCall(ms.tree(), call: call) then return writtenValue(p, ms: ms, e: ast.memberExprObj(ms.tree(), id: callee), selfTy: selfTy, texts: texts)
 	if let fn = try functionCalled(p, ms: ms, callee: callee, selfTy: selfTy) 'function'
 		let given = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).retTy
-		if given != ast.noType and not ast.mentionsTypeParam(ms.types, reads: p.types, t: given) then return WrittenValue.typed(given)
+		if given != ast.failedType and not ast.mentionsTypeParam(ms.types, reads: p.types, t: given) then return WrittenValue.typed(given)
 		return WrittenValue.built
 	end 'function'
 	let ofCase = writtenCaseType(p, ms: ms, e: callee, selfTy: selfTy)
@@ -130,7 +132,7 @@ function writtenCall(p ast.Project, ms ast.ModuleState, call ast.NodeID, selfTy 
 end 'writtenCall'
 
 // writtenCaseType is the enum or union of which e names a case, `Type.case`, and shows nothing for any other expression.
-function writtenCaseType(p ast.Project, ms ast.ModuleState, e ast.NodeID, selfTy ast.TypeID) returns WrittenValue
+function writtenCaseType(p ast.Project, ms ast.ModuleState, e ast.NodeID, selfTy WithinType) returns WrittenValue
 	if ms.tree().kindOf(e) != ast.NodeKind.memberExpr then return WrittenValue.unshown
 	let ref = try caseNamed(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), member: e, selfTy: selfTy) otherwise return WrittenValue.unshown
 	return ofType(try ast.declType(p, ms: ms, ref: ref) otherwise return WrittenValue.unshown)
@@ -138,16 +140,16 @@ end 'writtenCaseType'
 
 // functionCalled is the function that callee names, `Type.name`, a name of the module, or in a type's static let a function of the
 // type by its name alone.
-function functionCalled(p ast.Project, ms ast.ModuleState, callee ast.NodeID, selfTy ast.TypeID) returns ast.FuncID throws ast.Miss
+function functionCalled(p ast.Project, ms ast.ModuleState, callee ast.NodeID, selfTy WithinType) returns ast.FuncID throws ast.Miss
 	if ms.tree().kindOf(callee) == ast.NodeKind.memberExpr then return try typeFunctionNamed(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), callee: callee, selfTy: selfTy)
 	if ms.tree().kindOf(callee) != ast.NodeKind.nameExpr then throw ast.Miss.notFound
-	let bound = try ast.nodeDecl(p, ms: ms, node: callee as Count) otherwise return try visibleFunctionOf(p, ms: ms, t: selfTy, name: ast.nameExprName(ms.tree(), id: callee))
+	let bound = try ast.nodeDecl(p, ms: ms, node: callee as Count) otherwise return try visibleFunctionOf(p, ms: ms, t: try selfTy.enclosing(), name: ast.nameExprName(ms.tree(), id: callee))
 	return try ast.declFunc(p, ms: ms, ref: bound)
 end 'functionCalled'
 
 // writtenMemberRead is what the member e shows: a static let's value, a case's enum or union, and otherwise what it reads off its
 // object: an element of a tuple, a field, or a raw value.
-function writtenMemberRead(p ast.Project, ms ast.ModuleState, e ast.NodeID, selfTy ast.TypeID, mutates texts WrittenTexts) returns WrittenValue
+function writtenMemberRead(p ast.Project, ms ast.ModuleState, e ast.NodeID, selfTy WithinType, mutates texts WrittenTexts) returns WrittenValue
 	let read = writtenRead(p, ms: ms, e: e, selfTy: selfTy, texts: texts)
 	if not showsNothing(read) then return read
 	let ofCase = writtenCaseType(p, ms: ms, e: e, selfTy: selfTy)
@@ -167,7 +169,7 @@ function memberOf(p ast.Project, ms ast.ModuleState, value WrittenValue, member 
 end 'memberOf'
 
 // writtenElement is what the element of the tuple literal that the member names shows.
-function writtenElement(p ast.Project, ms ast.ModuleState, literal ast.NodeID, member String, selfTy ast.TypeID, mutates texts WrittenTexts) returns WrittenValue
+function writtenElement(p ast.Project, ms ast.ModuleState, literal ast.NodeID, member String, selfTy WithinType, mutates texts WrittenTexts) returns WrittenValue
 	let elems = ast.tupleExprElemsRef(ms.tree(), id: literal)
 	let place = try elementNamed(member, count: ms.tree().listLen(elems)) otherwise return WrittenValue.unshown
 	return writtenBehind(p, ms: ms, e: ms.tree().listAt(elems, index: place) as ast.NodeID, selfTy: selfTy, texts: texts)
@@ -194,7 +196,7 @@ function memberOfType(p ast.Project, ms ast.ModuleState, t ast.TypeID, member St
 	end 'tuple'
 	let at = try ast.fieldNamed(p, ms: ms, from: ms.module, t: t, name: member) otherwise return WrittenValue.unshown
 	let held = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).fieldAt(at).ty
-	if held == ast.noType or ast.mentionsTypeParam(ms.types, reads: p.types, t: held) then return WrittenValue.unshown
+	if held == ast.failedType or ast.mentionsTypeParam(ms.types, reads: p.types, t: held) then return WrittenValue.unshown
 	return WrittenValue.typed(held)
 end 'memberOfType'
 
@@ -211,7 +213,7 @@ function writtenRaw(p ast.Project, ms ast.ModuleState, origin ast.TypeID, mutate
 	texts.raws.insert(key, value: WrittenValue.unshown)
 	var value = WrittenValue.unshown
 	for case in entry.cases 'cases'
-		value = writtenBehind(p, ms: ms, e: case.rawExpr, selfTy: ast.noType, texts: texts)
+		value = writtenBehind(p, ms: ms, e: case.rawExpr, selfTy: WithinType.outside, texts: texts)
 		if not showsNothing(value) then break 'cases'
 	end 'cases'
 	texts.raws.insert(key, value: value.clone())
@@ -227,7 +229,7 @@ end 'readsRawOf'
 
 // rawCaseRead is the enum or union whose raw value the member read takes off a value, `Type.case.rawValue` or a field of the raw
 // value. It throws for any other read.
-function rawCaseRead(p ast.Project, ms ast.ModuleState, member ast.NodeID, selfTy ast.TypeID, mutates texts WrittenTexts) returns ast.DeclRef throws ast.Miss
+function rawCaseRead(p ast.Project, ms ast.ModuleState, member ast.NodeID, selfTy WithinType, mutates texts WrittenTexts) returns ast.DeclRef throws ast.Miss
 	if not readsRawOf(ast.memberExprName(ms.tree(), id: member)) then throw ast.Miss.notFound
 	return match writtenValue(p, ms: ms, e: ast.memberExprObj(ms.tree(), id: member), selfTy: selfTy, texts: texts) 'object'
 		typed(t) gives try declOfCases(p, ms: ms, t: t)

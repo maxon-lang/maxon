@@ -127,16 +127,36 @@ type GivenJoin
 	end 'noteClash'
 end 'GivenJoin'
 
+// CaseWritten is the enum case that a value writes, where it writes one, by its number.
+union CaseWritten
+	noCase
+	numbered(number ast.TypeID)
+
+	function number() returns ast.TypeID throws ast.Miss
+		return match self 'case'
+			noCase throws ast.Miss.notFound
+			numbered(number) gives number
+		end 'case'
+	end 'number'
+
+	function isWritten() returns bool
+		return match self 'case'
+			noCase gives false
+			numbered(_) gives true
+		end 'case'
+	end 'isWritten'
+end 'CaseWritten'
+
 // Going is a value of an enum, or a frozen one, that is one of those a join takes all of: writtenCase is the number of the
 // case that it writes where it is a whole value of the join, which alone it goes by where an alias is needed, and noType
 // otherwise. isLent is whether it is a whole argument of a `let` parameter of the type the join chooses, which is lent the
 // contents of a frozen value (lendsContents).
 type Going
 	var ty as ast.TypeID
-	var writtenCase as ast.TypeID
+	var writtenCase as CaseWritten
 	var isLent as bool
 
-	static function make(ty ast.TypeID, writtenCase ast.TypeID, isLent bool) returns Self
+	static function make(ty ast.TypeID, consumes writtenCase CaseWritten, isLent bool) returns Self
 		return Self{ty: ty, writtenCase: writtenCase, isLent: isLent}
 	end 'make'
 end 'Going'
@@ -394,12 +414,13 @@ function goesInto(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, targe
 	if not isNamedNumber(p, ms: ms, t: target) then return false
 	var isWritten = false
 	for going in outer 'written'
-		if going.ty != t or going.writtenCase == ast.noType then continue 'written'
-		if not assignable(p, ms: ms, src: going.writtenCase, dst: target, targetReads: targetReads) then return false
+		if going.ty != t then continue 'written'
+		let number = try going.writtenCase.number() otherwise continue 'written'
+		if not assignable(p, ms: ms, src: number, dst: target, targetReads: targetReads) then return false
 		isWritten = true
 	end 'written'
 	for going in outer 'unwritten'
-		if going.ty == t and going.writtenCase == ast.noType then isWritten = false
+		if going.ty == t and not going.writtenCase.isWritten() then isWritten = false
 	end 'unwritten'
 	if isWritten then return true
 	// numberGoing takes no enum whose raw values are refused.
@@ -801,7 +822,7 @@ function constructedForm(mutates c Checker, p ast.Project, mutates ms ast.Module
 		let t = ast.nodeType(c.typing, node: node)
 		let around = ast.noType if beside == ast.noType else ast.substituteType(ms.types, reads: p.types, t: table.itemAt(specs, at: i as Count).ty, params: params, args: held)
 		let form = openForm(c, p: p, ms: ms, e: node, own: t, beside: around)
-		given.push(GivenArgument.make(i as Count, own: t, form: form, written: true, writtenCase: ast.noType))
+		given.push(GivenArgument.make(i as Count, own: t, form: form, written: true, writtenCase: CaseWritten.noCase))
 	end 'arguments'
 	var forms = ast.TypeIDList.create(0)
 	for (i, form) in joinedEach(p, ms: ms, params: params, specs: specs, given: given, targetReads: c.reads).enumerated() 'params'
@@ -824,8 +845,8 @@ end 'heldOf'
 // namesInstance is whether the call is written after an instance of a generic type, whose type arguments that declares.
 function namesInstance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID) returns bool
 	let head = try calleeObject(ms, call: call) otherwise return false
-	let (stands, named) = headNamedQuietly(c, p: p, ms: ms, obj: head)
-	if not stands or named == ast.noType then return false
+	var unheard = diag.ErrorList.create(0)
+	let named = try headType(c, p: p, ms: ms, obj: head, errs: unheard) otherwise return false
 	if ast.typeEntry(ms.types, reads: p.types, t: named).typeArgs.count() > 0 then return true
 	if not isGenericMessages(p, ms: ms, t: named) then return false
 	var dropped = diag.ErrorList.create(0)
@@ -909,9 +930,9 @@ type GivenArgument
 	var own as ast.TypeID
 	var form as ast.TypeID
 	var written as bool
-	var writtenCase as ast.TypeID
+	var writtenCase as CaseWritten
 
-	static function make(slot Count, own ast.TypeID, form ast.TypeID, written bool, writtenCase ast.TypeID) returns Self
+	static function make(slot Count, own ast.TypeID, form ast.TypeID, written bool, consumes writtenCase CaseWritten) returns Self
 		return Self{slot: slot, own: own, form: form, written: written, writtenCase: writtenCase}
 	end 'make'
 end 'GivenArgument'
@@ -938,10 +959,11 @@ function argumentsGiven(c Checker, p ast.Project, mutates ms ast.ModuleState, or
 	return given
 end 'argumentsGiven'
 
-// writtenCaseOf is the number of the enum case that node, of type own, writes, or noType.
-function writtenCaseOf(c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, own ast.TypeID) returns ast.TypeID
-	if own == ast.noType or not isEnumWithNumbers(p, ms: ms, t: own) then return ast.noType
-	return try rawCaseConstant(c, p: p, ms: ms, e: node) otherwise ast.noType
+// writtenCaseOf is the enum case that node, of type own, writes.
+function writtenCaseOf(c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, own ast.TypeID) returns CaseWritten
+	if own == ast.noType or not isEnumWithNumbers(p, ms: ms, t: own) then return CaseWritten.noCase
+	let number = try rawCaseConstant(c, p: p, ms: ms, e: node) otherwise return CaseWritten.noCase
+	return CaseWritten.numbered(number)
 end 'writtenCaseOf'
 
 // isEnumWithNumbers is whether t is an enum whose cases are integers, written or counted, whose raw values are not refused.
@@ -960,7 +982,7 @@ function goingsOf(p ast.Project, ms ast.ModuleState, param ast.TypeID, specs ast
 	var goings = Goings.create(0)
 	var isNeeded = false
 	for each in given 'needs'
-		isNeeded = isNeeded or each.writtenCase != ast.noType or isFrozenType(p, ms: ms, t: each.own)
+		isNeeded = isNeeded or each.writtenCase.isWritten() or isFrozenType(p, ms: ms, t: each.own)
 	end 'needs'
 	if not isNeeded then return goings
 	for each in given 'given'
@@ -969,7 +991,8 @@ function goingsOf(p ast.Project, ms ast.ModuleState, param ast.TypeID, specs ast
 		let isLent = isWhole and table.itemAt(specs, at: each.slot).conv == ast.Convention.convLet
 		for part in partsGiven(p, ms: ms, param: param, declared: declared, arg: each.own) 'parts'
 			if ast.typeKind(ms.types, reads: p.types, t: part) != ast.TypeKind.enumTy and not isFrozenType(p, ms: ms, t: part) then continue 'parts'
-			goings.push(Going.make(part, writtenCase: each.writtenCase if isWhole else ast.noType, isLent: isLent))
+			let writtenCase = each.writtenCase.clone() if isWhole else CaseWritten.noCase
+			goings.push(Going.make(part, writtenCase: writtenCase, isLent: isLent))
 		end 'parts'
 	end 'given'
 	return goings
@@ -1099,7 +1122,7 @@ function constructedNumbers(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		if node == 0 then continue 'payloads'
 		let stated = ast.substituteType(ms.types, reads: p.types, t: table.itemAt(specs, at: i as Count).ty, params: params, args: wanted)
 		let form = waitingNumbers(c, p: p, ms: ms, e: node, want: stated)
-		given.push(GivenArgument.make(i as Count, own: form, form: form, written: true, writtenCase: ast.noType))
+		given.push(GivenArgument.make(i as Count, own: form, form: form, written: true, writtenCase: CaseWritten.noCase))
 	end 'payloads'
 	var args = ast.TypeIDList.create(0)
 	for at in joinedEach(p, ms: ms, params: params, specs: specs, given: given, targetReads: c.reads) 'params'
@@ -1129,8 +1152,8 @@ function readByItself(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		// A case of an enum written where a number is taken is its own number, as where it is an argument, and a character
 		// written beside integers is its code point, as in any literal.
 		let written = writtenCaseOf(c, p: p, ms: ms, node: e, own: own)
-		if written != ast.noType and typeIsAnonInt(ms.types, reads: p.types, t: beside) 'case'
-			form = written
+		if written.isWritten() and typeIsAnonInt(ms.types, reads: p.types, t: beside) 'case'
+			form = try written.number() otherwise panic("check: a written case with no number")
 		end 'case' else 'other'
 			form = elementForm(c, p: p, ms: ms, e: e, own: own, beside: beside)
 		end 'other'

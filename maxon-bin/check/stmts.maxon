@@ -104,7 +104,7 @@ function checkStmts(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	if errs.count() != seen then _ = haltsBody(c, errs: errs, mark: seen)
 	c.dead = outer
 	// Judged once the module is verified (judgeNeverReached): an error here would make the body one that failed.
-	if c.lints and not outer and count > 1 then c.recordedBlocks.insert(body as Count, value: RecordedBlock.make(c.currentFunction(), owner: c.owner, isFunctionBody: body == c.functionBody, exitsHang: c.exitsHang))
+	if c.lints and not outer and count > 1 then c.recordedBlocks.insert(body as Count, value: RecordedBlock.make(c.currentFunction(), owner: c.owner.clone(), isFunctionBody: body == c.functionBody, exitsHang: c.exitsHang))
 end 'checkStmts'
 
 // haltsBody is whether the errors after mark, or one met earlier in the body, end the check of the body being checked: the
@@ -795,17 +795,17 @@ end 'walkedBrand'
 function recordWalk(c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, source Through, factory ProtocolCall, current ProtocolCall) returns ast.Branding
 	let method = current.info.signature()
 	var cursor = source.brand.clone()
-	var cursorTy = source.ty
+	var cursorTy = source.ty.clone()
 	if factory.found 'made'
 		cursor = calledBrand(c, p: p, ms: ms, method: factory.info.signature(), receiver: source)
-		cursorTy = factory.result
+		cursorTy = SeenType.holding(factory.result)
 	end 'made'
 	var element = ast.Branding.unbranded
 	if let bounded = try cursorBound(c, p: p, ms: ms, source: source, factory: factory, method: method) 'throughBound'
 		let declared = declaredFunc(p, ms: ms, fn: method)
 		element = composedSeenBrand(p, ms: ms, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: declared).retTy, declared: writtenResultBrand(p, ms: ms, declared: declared), through: bounded)
 	end 'throughBound' else 'throughCursor'
-		element = calledBrand(c, p: p, ms: ms, method: method, receiver: Through.make(cursor, ty: cursorTy))
+		element = calledBrand(c, p: p, ms: ms, method: method, receiver: Through.carried(cursor, ty: cursorTy))
 	end 'throughCursor'
 	notePartBrand(ms, node: s, index: usedPart, branding: element)
 	return cursor
@@ -1388,7 +1388,7 @@ function checkLet(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	let initNode = ast.letStmtInit(ms.tree(), id: s)
 	let off = offsetOf(c, p: p, ms: ms, node: s)
 	if initNode == 0 'declaredOnly'
-		let owner = c.owner
+		let owner = c.owner.clone()
 		let declared = resolveTypeRef(c, p: p, ms: ms, tr: ast.letStmtType(ms.tree(), id: s), selfTy: owner, place: TypePlace.local, errs: errs)
 		if declared == ast.failedType 'badType'
 			bindLet(c, p: p, ms: ms, s: s, name: name, t: ast.failedType, isVar: isVar, off: off, errs: errs)
@@ -1722,7 +1722,7 @@ function checkAssign(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	end 'try' else if deferredField 'deferredField'
 		let fieldName = ast.nameExprName(ms.tree(), id: targetNode).clone()
 		target = ast.nodeType(c.typing, node: targetNode)
-		wrong = storedMember(p, ms: ms, holder: c.owner, name: fieldName)
+		wrong = storedMember(p, ms: ms, holder: try c.owner.enclosing() otherwise ast.failedType, name: fieldName)
 	end 'deferredField' else if k == ast.NodeKind.nameExpr 'name'
 		target = checkNameExpr(c, p: p, ms: ms, e: targetNode, errs: errs)
 		if refusesConstantTarget(c, p: p, ms: ms, s: s, targetNode: targetNode, errs: errs) then return
@@ -2028,8 +2028,10 @@ end 'awaitsResult'
 function checkInferredReturn(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, value ast.NodeID, mutates errs diag.ErrorList)
 	let fn = c.currentFunction()
 	c.closureFrameAt(c.activeClosure).bodyValue = value
-	var result = resultFound(c, p: p, ms: ms, value: value)
-	if result == ast.noType 'unknown'
+	var result as ast.TypeID
+	if let found = try resultFound(c, p: p, ms: ms, value: value) 'found'
+		result = found
+	end 'found' else 'unknown'
 		let mark = errs.count()
 		let from = leftNow(c)
 		let around = AroundReading.now(c)
@@ -2038,7 +2040,7 @@ function checkInferredReturn(mutates c Checker, p ast.Project, mutates ms ast.Mo
 		c.closureFrameAt(c.activeClosure).inferring = false
 		result = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).retTy
 		let noted = c.closureFrameAt(c.activeClosure).noted
-		if result == ast.noType or noted == ReturnsNoted.none then return
+		if result == ast.failedType or noted == ReturnsNoted.none then return
 		// What is remembered of the reading, and the next one, start from a result that is not known.
 		ms.funcs.openEntry(fn).retTy = ast.noType
 		if result == p.builtins.neverTy 'never'
@@ -2344,8 +2346,9 @@ end 'checkHandlerScope'
 function handlerError(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, binding String, caught Caught, mutates errs diag.ErrorList) returns ast.TypeID
 	if caught.errors.count() == 0 then return p.builtins.arithmeticErrorTy
 	if caught.errors.count() == 1 then return caught.errors.get(0)
-	let merged = mergedAwaitError(c, p: p, ms: ms, s: s, errors: caught.errors)
-	if merged != ast.noType then return merged
+	if let merged = try mergedAwaitError(c, p: p, ms: ms, s: s, errors: caught.errors) 'merged'
+		return merged
+	end 'merged'
 	let names = clashNames(c, p: p, ms: ms, a: caught.errors.get(0), b: caught.errors.get(1), aBrand: caught.brandAt(0), bBrand: caught.brandAt(1))
 	let first = caughtText(ms.tree(), source: table.itemAt(caught.sources, at: 0), other: table.itemAt(caught.sources, at: 1), err: names.first)
 	let second = caughtText(ms.tree(), source: table.itemAt(caught.sources, at: 1), other: table.itemAt(caught.sources, at: 0), err: names.second)
@@ -2400,7 +2403,7 @@ end 'failingText'
 // mergeUnnamed holds, for a try s whose handler names no error, each send of the awaits that a conditional or a match gives
 // and its await to fail as one (mergedAwaitError), as those of the one send of an await do by themselves.
 function mergeUnnamed(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, errors ast.TypeIDList)
-	if errors.count() == 2 and coveredSends(ms, s: s).count() > 1 then _ = mergedAwaitError(c, p: p, ms: ms, s: s, errors: errors)
+	if errors.count() == 2 and coveredSends(ms, s: s).count() > 1 then try mergedAwaitError(c, p: p, ms: ms, s: s, errors: errors) otherwise ignore
 end 'mergeUnnamed'
 
 // mergedAwaitError is the error that the handler of the try expression s binds where what s covers gives awaited sends
@@ -2411,14 +2414,14 @@ end 'mergeUnnamed'
 // policy, serviceStopped of a type whose stop policy is Discard) are the send's cases of those names; a handler's enum
 // with a serviceStopped, a cancelled or a busy of its own is not merged, since maxon refuses the bare name of two cases
 // (E3085). A send the reserve refuses gives the first of its cases (typing.mergedStops) and one a policy refuses gives
-// busy (typing.mergedBusy); the await's failures keep their indexes. It is noType for any other handler, which names
+// busy (typing.mergedBusy); the await's failures keep their indexes. It misses for any other handler, which names
 // one error.
-function mergedAwaitError(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, errors ast.TypeIDList) returns ast.TypeID
+function mergedAwaitError(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, errors ast.TypeIDList) returns ast.TypeID throws ast.Miss
 	let sends = coveredSends(ms, s: s)
-	if errors.count() != 2 or sends.isEmpty() then return ast.noType
+	if errors.count() != 2 or sends.isEmpty() then throw ast.Miss.notFound
 	for send in sends 'sends'
-		if not c.typing.calls.has(send as Count) then return ast.noType
-		if c.typing.calls.expect(send as Count, what: "call").kind != ast.CallKind.callSend then return ast.noType
+		if not c.typing.calls.has(send as Count) then throw ast.Miss.notFound
+		if c.typing.calls.expect(send as Count, what: "call").kind != ast.CallKind.callSend then throw ast.Miss.notFound
 	end 'sends'
 	var sendTy = ast.noType
 	var reply = ast.noType
@@ -2431,7 +2434,7 @@ function mergedAwaitError(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		end 'reply'
 	end 'sides'
 	if sendTy == ast.noType or reply == ast.noType or ast.typeKind(ms.types, reads: p.types, t: reply) != ast.TypeKind.enumTy 'notEnum'
-		return ast.noType
+		throw ast.Miss.notFound
 	end 'notEnum'
 	let sendCases = ast.sendFailureCaseNames()
 	for send in sends 'messages'
@@ -2440,7 +2443,7 @@ function mergedAwaitError(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		let handlerCases = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: thrown)).cases.clone()
 		for i in 0 upto handlerCases.count() 'shared'
 			let name = handlerCases.get(i).name.clone()
-			if sendCases.contains(name) or name == ast.busyCaseName then return ast.noType
+			if sendCases.contains(name) or name == ast.busyCaseName then throw ast.Miss.notFound
 		end 'shared'
 	end 'messages'
 	let replyOrigin = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: reply))
