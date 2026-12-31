@@ -2404,6 +2404,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 06:57:39 | 3c439838 | The fuzzer's constants use what a factory is given any number of times (#1217) | 545962 | 10107 | 10450 | 9402 | 24684992 | 2049.1 | 2151.5 | eric-pc x64-windows | busy machine | 5517 | 126211 | 49.2 | 0.5 | 1.2 | 33152 | — | 257182639532 (index 91.418616, 896833e1) |
 | 2026-12-31 07:00:07 | e14878e3 | The narrow measure counts a record in another by its parts, whatever holds it (#1217) | 545959 | 10005 | 10011 | 9710 | 24684992 | 2055.1 | 2150.9 | eric-pc x64-windows | Lint +6.7% since 1a52e855 | 5578 | 126211 | 4.4 | 3.1 | 1.2 | 33633 | — | 257063260527 (index 91.335005, 896833e1) |
 | 2026-12-31 07:06:24 | c0aa8b5d | Fourteen more fields and lookups say that there is no local without a LocalID (#723) | 546208 | 10835 | 10752 | 10082 | 24688576 | 2032.4 | 2127.1 | eric-pc x64-windows | busy machine | 5672 | 126211 | 2.4 | 15.2 | 1.9 | 34437 | — | 257034622416 (index 91.402311, 896833e1) |
+| 2026-12-31 07:33:15 | aa1435a3 | The small runtime of the tests of the build cache holds all that the compiler asks for | 546205 | 9994 | 9647 | 9644 | 24689344 | 2026.9 | 2125.0 | eric-pc x64-windows |  | 5481 | 126211 | 6.6 | 2.9 | 0.2 | 32326 | — | 256992717024 (index 91.376117, 896833e1) |
 
 ## Accepted rises
 
@@ -3981,6 +3982,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 06:57:39 | 3c439838 | eric-pc x64-windows | 6 | 51034289 | 12045.1 | 69515 | 1300.1 | 1.994 | 6.14 | 4.40 | — | 31405467 | 2.001 |
 | 2026-12-31 07:00:07 | e14878e3 | eric-pc x64-windows | 6 | 51034289 | 12045.1 | 72015 | 1299.1 | 1.994 | 6.02 | 4.40 | — | 31405467 | 2.001 |
 | 2026-12-31 07:06:24 | c0aa8b5d | eric-pc x64-windows | 6 | 51038056 | 12045.1 | 80953 | 1302.1 | 1.994 | 7.45 | 4.74 | — | 31409074 | 2.001 |
+| 2026-12-31 07:33:15 | aa1435a3 | eric-pc x64-windows | 6 | 51038056 | 12045.1 | 66312 | 1330.3 | 1.994 | 5.68 | 4.27 | — | 31409074 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
