@@ -185,3 +185,122 @@ test 'every damaged copy of an archive of Mach-O makes a part or is refused, wit
 	end 'archives'
 	try expectDamagedParts(archives, platform: macosPlatform, support: openedArchive("support", file: macosSupportArchive(), platform: macosPlatform), system: macosSystemIndex(), placement: machoPlacement(), seed: machoPartDamageSeed)
 end 'every damaged copy of an archive of Mach-O makes a part or is refused, within what its bytes allow'
+
+let damagedMachoThreadArchives = ["tls", "tls_threads", "tls_cxx", "edge"] as ast.StringList
+
+// A function of each of those archives, which a type declares.
+let declaredOfThreadArchives = ["tls_next", "tls_threads_apart", "tls_threads_callback", "tls_cxx_threads", "tls_once", "edge_catches"] as ast.StringList
+
+let machoThreadDamageSeed = 1213 as Count
+
+test 'every damaged copy of an archive of Mach-O with thread-local variables makes a part or is refused, within what its bytes allow'
+	var archives = DamagedFiles.create(0)
+	for name in damagedMachoThreadArchives 'archives'
+		archives.push(staticFixture("macho/{name}.a"))
+	end 'archives'
+	try expectDamagedParts(archives, platform: macosPlatform, support: openedArchive("support", file: macosSupportArchive(), platform: macosPlatform), system: macosSystemIndex(), placement: machoPlacement(), seed: machoThreadDamageSeed, declared: declaredOfThreadArchives)
+end 'every damaged copy of an archive of Mach-O with thread-local variables makes a part or is refused, within what its bytes allow'
+
+// threadTableWords are the words of a part's table about its thread-local variables: how many bytes of the template are held, the
+// size and the alignment of a block, its place from the thread pointer, and whether the open copies it again.
+function threadTableWords(bytes ByteArray) returns String
+	var words = ast.StringList.create(0)
+	for at in [target.sum(target.partTableThreadTemplateOffset, b: ast.wordBytes), target.partTableThreadBlockOffset, target.partTableThreadAlignmentOffset, target.partTableThreadPlaceOffset, target.partTableThreadHookOffset] 'words'
+		words.push("{wordIn(bytes, at: at)}")
+	end 'words'
+	return words.joined(separator: " ")
+end 'threadTableWords'
+
+// numberedSectionPlace is where from the image's start a section of the part is, by the number that its member and its place there give.
+function numberedSectionPlace(part PlacedPart, numbered String) returns Count
+	let section = try linkNumbers(part).get(numbered) otherwise panic("macho placed test: no section {numbered}")
+	return part.placement.placeOf(PartAddress.make(part.layout.runOf(section), at: part.layout.offsetOf(section)))
+end 'numberedSectionPlace'
+
+// descriptorReached is where the descriptor is that code reaches by the two instructions of a TLVP access at an address: the page
+// of a word, and the load of it.
+function descriptorReached(part PlacedPart, address Count) returns Count
+	let page = numberAt(part, address: address, width: 4)
+	let load = numberAt(part, address: target.sum(address, b: 4), width: 4)
+	let word = target.sum(wrappingSum(target.alignDown(address, alignment: 4096), b: timesPowerOfTwo(adrBits(page), power: 12)), b: target.product((load shr 10) and 0xFFF, b: 8))
+	return numberAt(part, address: word, width: 8)
+end 'descriptorReached'
+
+// descriptorWords are the routine, the key and the variable's place in a block of each of the descriptors from an address on.
+function descriptorWords(part PlacedPart, at Count, count Count, routine Count) returns String
+	var said = ast.StringList.create(0)
+	for i in 0 upto count 'descriptors'
+		let descriptor = target.sum(at, b: target.product(i, b: 24))
+		let thunk = "thunk" if numberAt(part, address: descriptor, width: 8) == routine else "{numberAt(part, address: descriptor, width: 8)}"
+		said.push("{thunk} {numberAt(part, address: target.sum(descriptor, b: 8), width: 8)} {numberAt(part, address: target.sum(descriptor, b: 16), width: 8):x}")
+	end 'descriptors'
+	return said.joined(separator: ", ")
+end 'descriptorWords'
+
+// madeWithThreadWords is the part that is made of an archive for functions, whose table says these words of its thread-local
+// variables.
+function madeWithThreadWords(name String, functions ast.StringList, words String) returns Making throws TestFailure
+	let making = fixturePart([name.clone()], functions: functions)
+	try Expect.equal(making.refusal, expected: "")
+	try Expect.equal(threadTableWords(making.tableBytes), expected: words)
+	return making
+end 'madeWithThreadWords'
+
+test 'a part of Mach-O has its template among its constants, and each descriptor the routine of the support archive and its variable\'s place in a block'
+	// tls_set, 4 bytes that start as 9, and then tls_zero, 4 bytes of zeros.
+	let making = try madeWithThreadWords("tls", functions: ["tls_next"], words: "4 8 4 0 0")
+	let part = making.placed()
+	let template = wordIn(making.tableBytes, at: target.partTableThreadTemplateOffset)
+	try Expect.equal(segmentAt(part, address: template) == PartSegment.relocatedConstants, expected: true)
+	try Expect.equal(numberAt(part, address: template, width: 4), expected: 9 as Count)
+	try Expect.equal(part.templateBytes().count(), expected: 0)
+	let descriptors = numberedSectionPlace(part, numbered: "tls.o 3")
+	let routine = numberedSectionPlace(part, numbered: "tlv.o 1")
+	try Expect.equal(descriptorWords(part, at: descriptors, count: 2, routine: routine), expected: "thunk 0 0, thunk 0 4")
+	// The instructions of tls_next that reach tls_zero and then tls_set.
+	let code = numberedSectionPlace(part, numbered: "tls.o 1")
+	try Expect.equal(descriptorReached(part, address: target.sum(code, b: 8)), expected: target.sum(descriptors, b: 24))
+	try Expect.equal(descriptorReached(part, address: target.sum(code, b: 36)), expected: descriptors)
+	// The open adds the image's start to the routine of each descriptor.
+	for at in [descriptors, target.sum(descriptors, b: 24)] 'routines'
+		Expect.equal(part.addresses.contains(at), expected: true)
+	end 'routines'
+end 'a part of Mach-O has its template among its constants, and each descriptor the routine of the support archive and its variable\'s place in a block'
+
+test 'the pointers of a template of Mach-O are written where its bytes stand, and its zeros follow on the alignment of the block'
+	// The data: a number at 0, one of 8 bytes at 8, one at the multiple of 64 and one at that of 4096 that follow, and two pointers.
+	// The 5000 zeros start on the alignment of the block, 4096.
+	let making = try madeWithThreadWords("tls_threads", functions: ["tls_threads_apart"], words: "4120 13192 4096 0 0")
+	let part = making.placed()
+	let template = wordIn(making.tableBytes, at: target.partTableThreadTemplateOffset)
+	for (at, width, value) in [(0 as Count, 4 as Count, 7 as Count), (8, 8, 7000000000), (64, 4, 8), (4096, 4, 9)] 'values'
+		Expect.equal("{at}: {numberAt(part, address: target.sum(template, b: at), width: width)}", expected: "{at}: {value}")
+	end 'values'
+	let descriptors = numberedSectionPlace(part, numbered: "tls_threads.o 3")
+	let routine = numberedSectionPlace(part, numbered: "tlv.o 1")
+	try Expect.equal(descriptorWords(part, at: descriptors, count: 7, routine: routine), expected: "thunk 0 0, thunk 0 8, thunk 0 40, thunk 0 1000, thunk 0 1008, thunk 0 1010, thunk 0 2000")
+	// The pointer to the library's own data holds where that is, to which the open adds the image's start.
+	let own = target.sum(template, b: 4104)
+	try Expect.equal(part.addresses.contains(own), expected: true)
+	try Expect.equal(numberAt(part, address: numberAt(part, address: own, width: 8), width: 4), expected: 1234 as Count)
+	// The pointer to malloc is one that the open writes.
+	Expect.contains(importedRows(making.tableBytes), needle: "{target.sum(template, b: 4112):x} malloc 0")
+end 'the pointers of a template of Mach-O are written where its bytes stand, and its zeros follow on the alignment of the block'
+
+test 'a part of Mach-O without a thread-local variable takes nothing for them, and its start routine goes on past the call of their open'
+	let making = try madeWithThreadWords("complex", functions: ["complex_product"], words: "0 0 0 0 0")
+	let part = making.placed()
+	var taken = ast.StringList.create(0)
+	for member in part.layout.reach.selection.members 'members'
+		taken.push(memberPlaceOf(part.layout.reach.selection.request.archives, member: member).member.clone())
+	end 'members'
+	try Expect.equal(taken.contains("start.o"), expected: true)
+	Expect.equal(taken.contains("threads.o") or taken.contains("tlv.o"), expected: false)
+end 'a part of Mach-O without a thread-local variable takes nothing for them, and its start routine goes on past the call of their open'
+
+test 'a part of Mach-O whose thread-local variables take no byte has a block of one, so that its start routine makes their key'
+	let objects = [machoReachingThread(CraftedMachoSymbol.undefined("_x")), machoThreadVariable("x", bytes: 0)] as CraftedMachos
+	let making = makingOf(machoRequest([machoLink("a", objects: objects)], support: threadedMachoSupport()), placement: machoPlacement())
+	try Expect.equal(making.refusal, expected: "")
+	Expect.equal(threadTableWords(making.tableBytes), expected: "0 1 8 0 0")
+end 'a part of Mach-O whose thread-local variables take no byte has a block of one, so that its start routine makes their key'

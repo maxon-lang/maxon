@@ -1,0 +1,82 @@
+// A static library of C++ for macOS constructs each thread's object of a thread-local variable at the thread's first use of it and destroys it as
+// the thread ends, the opening thread's at the close. Its two members share thread-local variables of inline code, and its static objects, types
+// and exceptions cross them, with the runtime of C++ that the type names.
+// with: foreigners
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// native-only: foreignLibrary
+//> static constructors in their order: 123, objects constructed before any use: 0
+//> the opening thread's object: 6 7, constructed: 1
+//> a thread_local of C++ is destroyed
+//> a thread_local of C++ is destroyed
+//> a thread_local of C++ is destroyed
+//> a thread_local of C++ is destroyed
+//> a thread_local of C++ is destroyed
+//> a thread_local of C++ is destroyed
+//> a thread_local of C++ is destroyed
+//> a thread_local of C++ is destroyed
+//> eight threads: 808, constructed 9, destroyed 8
+//> a function's own: 11 12
+//> an inline variable of both members: 11 22
+//> an inline function's: 12 34
+//> a template's: 306 708
+//> a static object that eight threads reach at once: 108
+//> shapes of the other member: 3111 4201
+//> thrown in one member and caught in the other: 704 701
+//> std::call_once from eight threads: 108
+//> a thread_local of C++ is destroyed
+//> closed
+
+foreign type Library has library ["../support/objects/static/macho/tls_cxx.a", "/usr/lib/libc++.1.dylib"]
+	foreign function tls_cxx_order() returns CInt
+	foreign function tls_cxx_kept(by CInt) returns CInt
+	foreign function tls_cxx_built() returns CInt
+	foreign function tls_cxx_destroyed() returns CInt
+	foreign function tls_cxx_threads() returns CInt
+	foreign function tls_cxx_local() returns CInt
+	foreign function tls_cxx_shared() returns CInt
+	foreign function tls_cxx_tickets() returns CInt
+	foreign function tls_cxx_total(by CInt) returns CInt
+	foreign function tls_cxx_static() returns CInt
+	foreign function tls_cxx_shapes(sides CInt) returns CInt
+	foreign function tls_cxx_caught(depth CInt) returns CInt
+	foreign function tls_once() returns CInt
+end 'Library'
+
+function objects(mutates library Library) throws ForeignError
+	print("static constructors in their order: {try library.tls_cxx_order()}, objects constructed before any use: {try library.tls_cxx_built()}\n")
+	print("the opening thread's object: {try library.tls_cxx_kept(1)} {try library.tls_cxx_kept(1)}, constructed: {try library.tls_cxx_built()}\n")
+	let threads = try library.tls_cxx_threads()
+	print("eight threads: {threads}, constructed {try library.tls_cxx_built()}, destroyed {try library.tls_cxx_destroyed()}\n")
+end 'objects'
+
+function variables(mutates library Library) throws ForeignError
+	print("a function's own: {try library.tls_cxx_local()} {try library.tls_cxx_local()}\n")
+	print("an inline variable of both members: {try library.tls_cxx_shared()} {try library.tls_cxx_shared()}\n")
+	print("an inline function's: {try library.tls_cxx_tickets()} {try library.tls_cxx_tickets()}\n")
+	print("a template's: {try library.tls_cxx_total(3)} {try library.tls_cxx_total(1)}\n")
+end 'variables'
+
+function runtimes(mutates library Library) throws ForeignError
+	print("a static object that eight threads reach at once: {try library.tls_cxx_static()}\n")
+	print("shapes of the other member: {try library.tls_cxx_shapes(3)} {try library.tls_cxx_shapes(4)}\n")
+	print("thrown in one member and caught in the other: {try library.tls_cxx_caught(3)} {try library.tls_cxx_caught(0)}\n")
+	print("std::call_once from eight threads: {try library.tls_once()}\n")
+end 'runtimes'
+
+function main() returns ExitCode
+	var library = try Library.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	try objects(library) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	try variables(library) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	try runtimes(library) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	library.close()
+	print("closed\n")
+	return 0
+end 'main'

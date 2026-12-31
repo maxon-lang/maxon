@@ -435,7 +435,8 @@ function isCarried(kind SectionKind) returns bool
 		terminators or
 		forwardTerminators or
 		threadData or
-		threadZero gives true
+		threadZero or
+		threadDescriptors gives true
 	end 'kind'
 end 'isCarried'
 
@@ -935,6 +936,7 @@ function isTableKind(kind SectionKind) returns bool
 		compactRow or
 		threadData or
 		threadZero or
+		threadDescriptors or
 		discarded or
 		directives gives false
 	end 'kind'
@@ -1036,8 +1038,8 @@ enum ThreadUse
 	asOneVariable
 end 'ThreadUse'
 
-// reachesThreadStorage is whether only a thread-local variable answers a reference. A Mach-O descriptor is a constant, so the
-// word that holds its address is none.
+// reachesThreadStorage is whether only a thread-local variable's storage answers a reference. A Mach-O descriptor is none, so the
+// word that holds its address is not of a thread's.
 function reachesThreadStorage(relocation Relocation) returns bool
 	return match relocation.route 'route'
 		thread(form) gives form != ThreadForm.descriptorAddress
@@ -1048,20 +1050,22 @@ function reachesThreadStorage(relocation Relocation) returns bool
 	end 'route'
 end 'reachesThreadStorage'
 
-// threadUseOf decides once for every reference whether it may reach its target, by whether that is in the template.
+// threadUseOf decides once for every reference whether it may reach its target, by whether that is in the template, or, of
+// one by which code finds a descriptor, whether it is one.
 function threadUseOf(reach PartReach, section Count, relocation Relocation, leads LinkTarget) returns ThreadUse
 	let byThread = reachesThreadStorage(relocation)
+	let byDescriptor = relocation.route.isThreadOf(ThreadForm.descriptorAddress)
 	return match pastWords(reach, target: leads) 'target'
-		section(number, _) gives useOfSection(byThread, isThreads: reach.sectionAt(number).kind.isThreadStorage(), kind: relocation.kind)
-		threadBase gives ThreadUse.fits if byThread else ThreadUse.asOneVariable
+		section(number, _) gives useOfSection(reach.sectionAt(number).kind, relocation: relocation)
+		threadBase gives ThreadUse.fits if byThread else ThreadUse.notThreadLocal if byDescriptor else ThreadUse.asOneVariable
 		imported or
 		importedWord or
-		importedAddress gives ThreadUse.ofLibrary if byThread or relocation.route.isThreadOf(ThreadForm.descriptorAddress) else ThreadUse.fits
-		absolute gives useOfAbsolute(reach, section: section, relocation: relocation, byThread: byThread)
+		importedAddress gives ThreadUse.ofLibrary if byThread or byDescriptor else ThreadUse.fits
+		absolute gives useOfAbsolute(reach, section: section, relocation: relocation, asThreads: byThread or byDescriptor)
 		common or
 		imageStart or
 		setStart or
-		setStop gives ThreadUse.notThreadLocal if byThread else ThreadUse.fits
+		setStop gives ThreadUse.notThreadLocal if byThread or byDescriptor else ThreadUse.fits
 		libraryPair or
 		missing gives ThreadUse.fits
 		word gives panic("objects: a word past the last of a target's")
@@ -1069,14 +1073,16 @@ function threadUseOf(reach PartReach, section Count, relocation Relocation, lead
 end 'threadUseOf'
 
 // useOfSection allows COFF's distance from a section's start to a thread's own, which is its place in the block.
-function useOfSection(byThread bool, isThreads bool, kind RelocationKind) returns ThreadUse
-	if byThread == isThreads then return ThreadUse.fits
-	if byThread then return ThreadUse.notThreadLocal
-	return ThreadUse.fits if isOfSection(kind) and kind.width() == target.u32FieldBytes else ThreadUse.asOneVariable
+function useOfSection(of SectionKind, relocation Relocation) returns ThreadUse
+	if relocation.route.isThreadOf(ThreadForm.descriptorAddress) then return ThreadUse.fits if of == SectionKind.threadDescriptors else ThreadUse.notThreadLocal
+	let byThread = reachesThreadStorage(relocation)
+	if byThread then return ThreadUse.fits if of.isThreadStorage() else ThreadUse.notThreadLocal
+	if of == SectionKind.threadDescriptors then return ThreadUse.asOneVariable
+	return ThreadUse.fits if not of.isThreadStorage() or (isOfSection(relocation.kind) and relocation.kind.width() == target.u32FieldBytes) else ThreadUse.asOneVariable
 end 'useOfSection'
 
-function useOfAbsolute(reach PartReach, section Count, relocation Relocation, byThread bool) returns ThreadUse
-	if not byThread then return ThreadUse.fits
+function useOfAbsolute(reach PartReach, section Count, relocation Relocation, asThreads bool) returns ThreadUse
+	if not asThreads then return ThreadUse.fits
 	return ThreadUse.ofNobody if isOfNobody(reach, section: section, relocation: relocation) else ThreadUse.notThreadLocal
 end 'useOfAbsolute'
 

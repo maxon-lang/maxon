@@ -1,0 +1,82 @@
+// Each thread that runs the code of a static library for macOS has its own copy of each thread-local variable of it, with the variable's first
+// value, at its alignment: the thread that opened the type, threads that the library makes, and such a thread that calls the program back. A
+// first value may be the address of the library's own data or of a name of libSystem. Two types with such libraries each have their own.
+// with: foreigners
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// native-only: foreignLibrary
+//> first values: 7 7 8 9, zeros 0, misaligned 0
+//> pointers of the opening thread: to its own data 1234, to malloc 1
+//> added: 12, and read again 12
+//> changed and put back: 0
+//> wrong on eight new threads that run at once: 0, and the opening thread still has 12
+//> called back on a thread of the library: 10012 12012 13013
+//> the opening thread still has 12
+//> the variables of another type's library: 9 11
+//> each type its own: 12, 13
+
+typealias OfNumber = function(mutates Threaded, CInt) returns CInt
+
+foreign type Threaded has library "../support/objects/static/macho/tls_threads.a"
+	foreign function tls_threads_number() returns CInt
+	foreign function tls_threads_add(by CInt) returns CInt
+	foreign function tls_threads_wide() returns CInt
+	foreign function tls_threads_lined() returns CInt
+	foreign function tls_threads_paged() returns CInt
+	foreign function tls_threads_own() returns CInt
+	foreign function tls_threads_allocates() returns CInt
+	foreign function tls_threads_zeros() returns CInt
+	foreign function tls_threads_misaligned() returns CInt
+	foreign function tls_threads_change() returns CInt
+	foreign function tls_threads_apart() returns CInt
+	foreign function tls_threads_callback(of OfNumber, x CInt) returns CInt
+end 'Threaded'
+
+foreign type Accessed has library "../support/objects/static/macho/tls.a"
+	foreign function tls_next() returns CInt
+end 'Accessed'
+
+function doubled(mutates library Threaded, x CInt) returns CInt
+	return try x * 2 otherwise 0
+end 'doubled'
+
+// reads and adds run on the thread of the library that calls them, whose variable they reach.
+function reads(mutates library Threaded, x CInt) returns CInt
+	return try library.tls_threads_number() otherwise 0
+end 'reads'
+
+function adds(mutates library Threaded, x CInt) returns CInt
+	return try library.tls_threads_add(1) otherwise 0
+end 'adds'
+
+function firstValues(mutates library Threaded) throws ForeignError
+	print("first values: {try library.tls_threads_number()} {try library.tls_threads_wide()} {try library.tls_threads_lined()} {try library.tls_threads_paged()}, zeros {try library.tls_threads_zeros()}, misaligned {try library.tls_threads_misaligned()}\n")
+	print("pointers of the opening thread: to its own data {try library.tls_threads_own()}, to malloc {try library.tls_threads_allocates()}\n")
+end 'firstValues'
+
+function copies(mutates library Threaded) throws ForeignError
+	print("added: {try library.tls_threads_add(5)}, and read again {try library.tls_threads_number()}\n")
+	print("changed and put back: {try library.tls_threads_change()}\n")
+	print("wrong on eight new threads that run at once: {try library.tls_threads_apart()}, and the opening thread still has {try library.tls_threads_number()}\n")
+	print("called back on a thread of the library: {try library.tls_threads_callback(doubled, x: 5)} {try library.tls_threads_callback(reads, x: 5)} {try library.tls_threads_callback(adds, x: 5)}\n")
+	print("the opening thread still has {try library.tls_threads_number()}\n")
+end 'copies'
+
+function main() returns ExitCode
+	var threaded = try Threaded.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	try firstValues(threaded) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	try copies(threaded) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	var other = try Accessed.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	print("the variables of another type's library: {try other.tls_next() otherwise 0} {try other.tls_next() otherwise 0}\n")
+	print("each type its own: {try threaded.tls_threads_number() otherwise 0}, {try other.tls_next() otherwise 0}\n")
+	other.close()
+	threaded.close()
+	return 0
+end 'main'

@@ -1870,8 +1870,8 @@ A variable of a dynamic library is declared as a variable, as its header does.
 
 1. the static libraries of the type, in their order;
 2. what the C support library that comes with the compiler has: the quotients of `_Complex` numbers, the atomic operations
-   that `-moutline-atomics` calls, and what `__builtin_available` asks. A member of yours that defines its one name of
-   Maxon's own, `__maxon_part_start`, is **E3915**;
+   that `-moutline-atomics` calls, what `__builtin_available` asks, and what gives a thread its thread-local variables. A
+   member of yours that defines a name of Maxon's own, one that begins with `__maxon_`, is **E3915**;
 3. what `/usr/lib/libSystem.B.dylib` exports, by a list of its names that ships with the compiler: the C standard library,
    POSIX, `libdispatch` and blocks;
 4. the dynamic libraries that the type names, which are asked when the program opens the type: a name that none of them
@@ -1934,7 +1934,6 @@ On macOS:
 | Compiled with | What to do |
 |---------------|------------|
 | `-flto`, which writes LLVM bitcode | compile without it |
-| `thread_local`, `_Thread_local` or `__thread` | take the thread-local variables out, or name a dynamic library |
 | `target_clones`, `target_version` or the attribute `ifunc` | compile without them |
 | `-fno-register-global-dtors-with-atexit`, `-mkernel`, `-fapple-kext`, where the C has destructors | compile without them |
 | `-fsanitize=address`, `thread`, `undefined`, `type`, `fuzzer` or `-fsanitize-coverage` | compile without them |
@@ -1948,8 +1947,9 @@ taken is judged.
 | a file that cannot be read, or that lies outside its scriptlib package; a name that is no path of the target's system, or that rests on the working directory or the current drive | **E3932** |
 | a file that is no static library: not an archive, a thin archive, a damaged one, a linker script, as glibc's `libm.a`, a universal file of macOS in a program for another system, one with no part for arm64, an import library, where the DLL is what to name, or a whole C library, as a `libc.a` | **E3912** |
 | a member for another system or processor, or compiled for link-time optimisation (`/GL`, `-flto`) or for .NET (`/clr`) | **E3913** |
-| on Windows and macOS, a member with thread-local variables (`thread_local`, `__declspec(thread)`, `__thread`) | **E3913** |
+| on Windows, a member with thread-local variables (`thread_local`, `__declspec(thread)`, `__thread`) | **E3913** |
 | on Linux, a member that uses a thread-local variable of a dynamic library otherwise than by general dynamic (on x64 as `-ftls-model=initial-exec` and `-mtls-dialect=gnu2` write it, on arm64 as GCC and clang do unless GCC is told `-mtls-dialect=trad`), or one as though it were not thread-local, or that asks for one weakly which nothing defines, keeps an offset of one in its data, reaches one in a form that is not linked, or aligns one past a page | **E3913** |
+| on macOS, a member that uses a thread-local variable of a dynamic library, or one as though it were not thread-local, or that asks for one weakly which nothing defines, reaches one in a form that is not linked, or aligns one past a page | **E3913** |
 | a member with code that may be written to, or with an address that an image which moves cannot hold, as a 32-bit one, or on Linux one compiled without `-fPIC` | **E3913** |
 | on Windows, a member with a section of functions to run as the program ends (`.CRT$XT*`), where `atexit` registers them, or one that uses a variable of a DLL of Windows without `__declspec(dllimport)` | **E3913** |
 | on Linux, a member with a function that is chosen when the program starts (`ifunc`), that asks for a stack that runs code, or with a piece of C's own start or end (`.init`, `.fini`) | **E3913** |
@@ -1966,13 +1966,16 @@ thread-local storage (**E3913**) unless the file is compiled with `/Zc:threadSaf
 defines as a C++ function is said to be one: declare it `extern "C"`. Other C++ goes in a dynamic library. On Linux C++ works
 where the type names its runtime, as `libstdc++.so.6`, in its array, and on macOS the same with
 `/usr/lib/libc++.1.dylib`: exceptions that are thrown and caught inside the library, virtual destructors, and a local
-`static` with a constructor. On macOS its code may have no thread-local variables.
+`static` with a constructor.
 
-On Linux a static library's thread-local variables are linked: each thread that runs its code has its own copy, with the
-first values that the C gives. A thread-local variable of a dynamic library, as those of libstdc++ by which `std::call_once`
-hands over its function, is reached by general dynamic, which GCC and clang write on x64 with `-fPIC`, and GCC on arm64 with
-`-mtls-dialect=trad`. Where a first value is the address of a name of a dynamic library, as of `malloc`, `open` fails with
-`workerNotStarted` if a library of the type has started a thread.
+On Linux and macOS a static library's thread-local variables are linked: each thread that runs its code has its own copy, with
+the first values that the C gives. On Linux a thread-local variable of a dynamic library, as those of libstdc++ by which
+`std::call_once` hands over its function, is reached by general dynamic, which GCC and clang write on x64 with `-fPIC`, and
+GCC on arm64 with `-mtls-dialect=trad`; and where a first value is the address of a name of a dynamic library, as of
+`malloc`, `open` fails with `workerNotStarted` if a library of the type has started a thread. On macOS each thread gets its
+copy as it first uses one of the variables, so a thread that a library started before the open has the right values too, and
+C++'s `thread_local` object of a thread is made at its first use and destroyed as the thread ends, that of the thread that
+opened the type at the close.
 
 **The way out on Linux.** An archive that is refused can be made a dynamic library instead, where its objects are compiled
 with `-fPIC` and none with `-ftls-model=local-exec`:

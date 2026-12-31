@@ -242,14 +242,17 @@ let macosSupportPath = "../../runtime/foreign/arm64-macos-support.a"
 
 // The names of the macOS archive that are weak, and those that are not: a library's own definition is used in place of a
 // weak one.
-let macosSupportWeak = "___divdc3 ___divsc3 ___isOSVersionAtLeast ___isPlatformVersionAtLeast"
+let macosSupportWeak = "___divdc3 ___divsc3 ___isOSVersionAtLeast ___isPlatformVersionAtLeast __tlv_bootstrap"
 
-let macosSupportStrong = "___maxon_part_start"
+let macosSupportStrong = "___maxon_part_start ___maxon_thread_block ___maxon_thread_key ___maxon_thread_open"
+
+// Of those the common one, which libtool leaves out of the archive's map.
+let macosSupportCommon = "___maxon_thread_key"
 
 // What the archive needs that the link of a part defines itself, and what libSystem has.
 let macosSupportNeedsOfTheLink = "___dso_handle"
 
-let macosSupportNeeds = "__NSGetEnviron __NSGetProgname ___cxa_atexit _dispatch_once_f _dlsym _logb _scalbn _sysctlbyname"
+let macosSupportNeeds = "__NSGetEnviron __NSGetProgname ___cxa_atexit _abort _dispatch_once_f _dlsym _logb _mmap _munmap _pthread_key_create _pthread_setspecific _scalbn _sysctlbyname"
 
 // MacosExternals are the archive's external symbols, and of its definitions those that are weak.
 type MacosExternals
@@ -314,13 +317,13 @@ function underscored(names ast.StringList) returns ast.StringList
 	return written
 end 'underscored'
 
-test 'the support archive of macOS defines these names, none twice, all weak but the start routine'
+test 'the support archive of macOS defines these names, none twice, all weak but those for its own use'
 	let macos = macosSupportExternals()
 	let atomics = underscored(outlineAtomics()).joined(separator: " ")
 	try Expect.equal(sortedNames(macos.externals.defined), expected: sortedWords("{macosSupportWeak} {macosSupportStrong}", second: atomics))
 	try Expect.equal(sortedNames(macos.weak), expected: sortedWords(macosSupportWeak, second: atomics))
 	try Expect.equal(macos.externals.defined.count(), expected: sortedNames(macos.externals.defined).split(" ").count())
-end 'the support archive of macOS defines these names, none twice, all weak but the start routine'
+end 'the support archive of macOS defines these names, none twice, all weak but those for its own use'
 
 test 'the support archive of macOS needs these names of libSystem and of the link'
 	try Expect.equal(sortedNames(macosSupportExternals().externals.needed), expected: sortedWords(macosSupportNeeds, second: macosSupportNeedsOfTheLink))
@@ -331,7 +334,7 @@ test 'a link reads in the support archive of macOS the names of C that it define
 	try Expect.equal(read.images.count(), expected: 1)
 	let image = try read.images.get(0) otherwise panic("objects test: an archive without an image")
 	try Expect.equal(image.targetName(), expected: "arm64-macos")
-	try Expect.equal(underscored(image.names).joined(separator: " "), expected: sortedNames(macosSupportExternals().externals.defined))
+	try Expect.equal(underscored(image.names).joined(separator: " "), expected: sortedNames(without(macosSupportExternals().externals.defined, others: [macosSupportCommon])))
 end 'a link reads in the support archive of macOS the names of C that it defines'
 
 function macosSystemIndex() returns SystemNameIndex
@@ -341,7 +344,7 @@ function macosSystemIndex() returns SystemNameIndex
 end 'macosSystemIndex'
 
 // The names that a fixture needs of a dynamic library other than libSystem, and those that nobody has, for which it asks weakly.
-let macosNamesOfOthers = "_CFStringGetLength ___CFConstantStringClassReference ___cxa_allocate_exception ___cxa_begin_catch ___cxa_end_catch ___cxa_throw ___gxx_personality_v0 __ZTVN10__cxxabiv117__class_type_infoE"
+let macosNamesOfOthers = "_CFStringGetLength ___CFConstantStringClassReference ___cxa_allocate_exception ___cxa_bad_typeid ___cxa_begin_catch ___cxa_end_catch ___cxa_free_exception ___cxa_guard_acquire ___cxa_guard_release ___cxa_pure_virtual ___cxa_throw ___dynamic_cast ___gxx_personality_v0 __ZNSt11logic_errorC2EPKc __ZNSt12length_errorD1Ev __ZNSt13runtime_errorC1EPKc __ZNSt13runtime_errorD1Ev __ZNSt20bad_array_new_lengthC1Ev __ZNSt20bad_array_new_lengthD1Ev __ZNSt3__111__call_onceERVmPvPFvS2_E __ZNSt3__115__thread_structC1Ev __ZNSt3__115__thread_structD1Ev __ZNSt3__119__thread_local_dataEv __ZNSt3__120__throw_system_errorEiPKc __ZNSt3__16thread4joinEv __ZNSt3__16threadD1Ev __ZSt9terminatev __ZTISt12length_error __ZTISt13runtime_error __ZTISt20bad_array_new_length __ZTVN10__cxxabiv117__class_type_infoE __ZTVN10__cxxabiv120__si_class_type_infoE __ZTVSt12length_error __ZdlPv __Znwm"
 
 let macosNamesOfNobody = "_weak_nobody_function _weak_nobody_variable"
 

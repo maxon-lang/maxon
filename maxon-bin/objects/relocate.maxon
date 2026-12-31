@@ -287,7 +287,9 @@ end 'instructionBits'
 
 export function placedPart(consumes layout PartLayout, consumes placement PartPlacement) returns PlacedPart throws PartRefusal
 	let segments = heldBytes(layout)
-	var part = PlacedPart.make(layout, placement: placement, segments: segments)
+	var placed = placement
+	placeTemplateInConstants(placed, layout: layout)
+	var part = PlacedPart.make(layout, placement: placed, segments: segments)
 	for section in part.layout.order.clone() 'sections'
 		let m = table.itemAt(part.layout.reach.selection.names.memberOf, at: section)
 		for i in 0 upto part.layout.reach.sectionAt(section).relocations.count() 'relocations'
@@ -300,8 +302,32 @@ export function placedPart(consumes layout PartLayout, consumes placement PartPl
 	writeWords(part)
 	sortRows(part)
 	orderFrames(part.frames)
+	moveTemplateToConstants(part)
 	return part
 end 'placedPart'
+
+// placeTemplateInConstants says where a template is that stands among its part's constants, whose pieces are at their offsets
+// in a thread's block.
+function placeTemplateInConstants(mutates placement PartPlacement, layout PartLayout)
+	match layout.templateHome 'home'
+		inImage then return
+		inConstants(at) then placement.thread = ThreadPlacing.inImage(ThreadPlace.make(target.sum(placement.startOf(PartSegment.relocatedConstants), b: at), dataAt: 0, zerosAt: layout.thread.zerosAt, toBlock: 0))
+	end 'home'
+end 'placeTemplateInConstants'
+
+// moveTemplateToConstants puts the bytes of such a template, once its relocations are written, where the image has them.
+function moveTemplateToConstants(mutates part PlacedPart)
+	match part.layout.templateHome 'home'
+		inImage then return
+		inConstants(at) then moveRun(part, from: PieceRun.threadTemplate, into: PieceRun.relocatedConstants, at: at)
+	end 'home'
+end 'moveTemplateToConstants'
+
+function moveRun(mutates part PlacedPart, from PieceRun, into PieceRun, at Count)
+	let bytes = table.itemAt(part.segments, at: from.ordinal as Count).clone()
+	target.copyInto(try part.segments.get(into.ordinal as Count) otherwise panic("objects: a run past the last"), at: at, src: bytes)
+	table.setItemAt(part.segments, at: from.ordinal as Count, value: ByteArray.create(0))
+end 'moveRun'
 
 // heldBytes are the runs as the members' files have them.
 function heldBytes(layout PartLayout) returns SegmentBytes
@@ -422,6 +448,7 @@ function sectionBlockOffset(part PlacedPart, section Count, at Count) returns Co
 		reversedInitializers or
 		terminators or
 		forwardTerminators or
+		threadDescriptors or
 		discarded or
 		directives gives panic("objects: a place in no template")
 	end 'kind'

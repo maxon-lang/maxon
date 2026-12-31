@@ -30,10 +30,25 @@ let machoSectionLargeZeros = 0xC as Count
 
 let machoSectionLiterals16 = 0xE as Count
 
-// The first and the last type of a section of thread-local storage.
-let machoSectionFirstThreadLocal = 0x11 as Count
+// The types of a section of thread-local storage: the bytes of the variables, their zeros, their descriptors, words that hold the
+// addresses of descriptors, and functions that run as a thread first reaches a variable.
+let machoSectionThreadData = 0x11 as Count
 
-let machoSectionLastThreadLocal = 0x15 as Count
+let machoSectionThreadZeros = 0x12 as Count
+
+let machoSectionThreadDescriptors = 0x13 as Count
+
+let machoSectionThreadPointers = 0x14 as Count
+
+let machoSectionThreadInitializers = 0x15 as Count
+
+// A descriptor is three words: the routine to call, the routine's key and the variable's place in a thread's block.
+let machoDescriptorBytes = 24 as Count
+
+let machoDescriptorOffsetAt = 16 as Count
+
+// What is wrong with a section of descriptors that is not whole ones, each of the routine and of its place.
+let strayDescriptors = "a section of thread-local descriptors"
 
 // The attributes that are read beside those of instructions: debugging information, and a section that is kept whoever refers to
 // it.
@@ -380,7 +395,7 @@ end 'machoSectionName'
 
 function isMachoZeros(section MachoSection) returns bool
 	let kind = section.flags and machoSectionTypeMask
-	return kind == machoSectionZeros or kind == machoSectionLargeZeros
+	return kind == machoSectionZeros or kind == machoSectionLargeZeros or kind == machoSectionThreadZeros
 end 'isMachoZeros'
 
 // machoRoleOf decides once for every reader of a section what it is, by its segment, its name, its type and its attributes. The
@@ -404,7 +419,7 @@ function machoRoleOf(section MachoSection) returns MachoRole
 	end 'runtime'
 	// What says which compiler wrote the object, and to no link anything.
 	if section.name == "__objc_imageinfo" then return MachoRole.unloaded
-	if section.name.startsWith("__thread_") or (kind >= machoSectionFirstThreadLocal and kind <= machoSectionLastThreadLocal) then return MachoRole.refused(MemberRefusal.threadLocal(text))
+	if kind == machoSectionThreadPointers or kind == machoSectionThreadInitializers then return MachoRole.refused(MemberRefusal.threadLocalSection(kind, section: text.clone()))
 	if kind == machoSectionTerminators then return MachoRole.refused(MemberRefusal.terminators(text))
 	return machoLoadedRoleOf(section, text: text, kind: kind, runs: runs)
 end 'machoRoleOf'
@@ -419,30 +434,45 @@ end 'machoRuntimeRefusalOf'
 // machoLoadedRoleOf is the role of a section that an image holds, by the protection that its segment has there. Code that is not
 // in the one segment that runs could be written to.
 function machoLoadedRoleOf(section MachoSection, text String, kind Count, runs bool) returns MachoRole
-	let known = [machoSectionRegular, machoSectionZeros, machoSectionStrings, machoSectionLiterals4, machoSectionLiterals8, machoSectionLiteralPointers, machoSectionInitializers, machoSectionCoalesced, machoSectionLargeZeros, machoSectionLiterals16]
-	// dyld runs the functions of a section by its type alone, so one of the name and of another type would never run.
+	let known = [machoSectionRegular, machoSectionZeros, machoSectionStrings, machoSectionLiterals4, machoSectionLiterals8, machoSectionLiteralPointers, machoSectionInitializers, machoSectionCoalesced, machoSectionLargeZeros, machoSectionLiterals16, machoSectionThreadData, machoSectionThreadZeros, machoSectionThreadDescriptors]
+	let ofThreads = kind == machoSectionThreadData or kind == machoSectionThreadZeros or kind == machoSectionThreadDescriptors
+	// dyld runs the functions of a section, and gives threads their variables, by the type of a section alone, so one of such a
+	// name and of another type would never be taken for it.
 	let isNamedForStart = section.name == "__mod_init_func" or section.name == "__mod_term_func"
-	if not known.contains(kind) or (isNamedForStart and kind != machoSectionInitializers) then return MachoRole.refused(MemberRefusal.unknownSection(kind, section: text.clone()))
+	if not known.contains(kind) or (isNamedForStart and kind != machoSectionInitializers) or (section.name.startsWith("__thread_") and not ofThreads) then return MachoRole.refused(MemberRefusal.unknownSection(kind, section: text.clone()))
 	let isText = section.segment == target.machoTextSegment
 	let isConstant = section.segment == "__DATA_CONST" or (section.segment == "__DATA" and section.name == "__const")
 	if not isText and not isConstant and section.segment != "__DATA" and section.segment != "__DATA_DIRTY" then return MachoRole.refused(MemberRefusal.unknownSegment(text.clone()))
 	if runs and not isText then return MachoRole.refused(MemberRefusal.writableCode(text.clone()))
 	if kind == machoSectionInitializers then return MachoRole.loaded(SectionKind.initializers) if not isText else MachoRole.refused(MemberRefusal.unknownSection(kind, section: text.clone()))
+	if ofThreads then return MachoRole.loaded(machoThreadKindOf(kind)) if not isText and not isConstant else MachoRole.refused(MemberRefusal.unknownSection(kind, section: text.clone()))
 	if isMachoZeros(section) then return MachoRole.loaded(SectionKind.zero) if not isText and not isConstant else MachoRole.refused(MemberRefusal.unknownSection(kind, section: text.clone()))
 	if runs then return MachoRole.loaded(SectionKind.code)
 	return MachoRole.loaded(SectionKind.constants if isText or isConstant else SectionKind.data)
 end 'machoLoadedRoleOf'
 
+function machoThreadKindOf(kind Count) returns SectionKind
+	if kind == machoSectionThreadData then return SectionKind.threadData
+	if kind == machoSectionThreadZeros then return SectionKind.threadZero
+	if kind == machoSectionThreadDescriptors then return SectionKind.threadDescriptors
+	panic("objects: a section of thread-local storage of the type {kind}")
+end 'machoThreadKindOf'
+
 // machoAlignmentOf is a section's alignment in the model. An assembler that is not told one writes none for code too, which no
-// place but a multiple of an instruction holds.
+// place but a multiple of an instruction holds, and clang writes none for descriptors, whose words the open rebases.
 function machoAlignmentOf(section MachoSection, role MachoRole) returns Count throws target.FieldError
 	if section.alignment > machoMostAlignment then throw target.FieldError.impossible("a section's alignment", at: section.start)
 	let alignment = (1 as Count) shl section.alignment
 	if target.alignDown(section.address, alignment: alignment) != section.address then throw target.FieldError.impossible("a section at no multiple of its alignment", at: section.start)
-	let least = target.u32FieldBytes as Count
-	if section.size > 0 and alignment < least and role.kindInModel() == SectionKind.code then return least
+	let least = machoLeastAlignmentOf(role.kindInModel())
+	if section.size > 0 and alignment < least then return least
 	return alignment
 end 'machoAlignmentOf'
+
+function machoLeastAlignmentOf(kind SectionKind) returns Count
+	if kind == SectionKind.code then return target.u32FieldBytes as Count
+	return ast.wordBytes if kind == SectionKind.threadDescriptors else 1
+end 'machoLeastAlignmentOf'
 
 // machoBytesOf are the bytes of the file that hold a section. A section of zeros has none.
 function machoBytesOf(section MachoSection, image target.FileSpan) returns target.FileSpan throws target.FieldError
@@ -487,6 +517,8 @@ function readMachoSections(object MachoObject, roles MachoRoles, map MachoMap, m
 		let isKept = runsUnasked(kind) or (section.flags and machoSectionKept) != 0
 		for piece in table.itemAt(map.pieces, at: at) 'pieces'
 			let size = distance(piece.finish, from: piece.start)
+			// A link drops or keeps a piece whole.
+			if kind == SectionKind.threadDescriptors and size mod machoDescriptorBytes != 0 then throw target.FieldError.impossible(strayDescriptors, at: section.start)
 			try names.charge(name, at: section.start)
 			try steps.charge(1, at: section.start)
 			let contents = match table.itemAt(map.contents, at: at) 'mapped'
@@ -581,11 +613,30 @@ function readMachoRelocations(file ByteArray, object MachoObject, roles MachoRol
 			unloaded or
 			refused then continue 'sections'
 		end 'role'
-		let relocations = try machoRelocationsOf(file, object: object, map: map, section: i as Count, parts: parts, steps: steps)
+		var relocations = try machoRelocationsOf(file, object: object, map: map, section: i as Count, parts: parts, steps: steps)
 		if parts.refused() then return
+		if role.kindInModel() == SectionKind.threadDescriptors then try placeDescriptors(relocations, section: table.itemAt(object.sections, at: i as Count), parts: parts)
 		try shareMachoRelocations(relocations, pieces: table.itemAt(map.pieces, at: i as Count), at: table.itemAt(object.sections, at: i as Count).start, parts: parts)
 	end 'sections'
 end 'readMachoRelocations'
+
+// placeDescriptors holds the relocations of a section of descriptors to the two of each, and has the second say the variable's
+// place in a thread's block where the object has its address.
+function placeDescriptors(mutates relocations Relocations, section MachoSection, parts ObjectParts) throws target.FieldError
+	let damaged = target.FieldError.impossible(strayDescriptors, at: section.start)
+	if relocations.count() != 2 * (section.size / machoDescriptorBytes) then throw damaged.clone()
+	for i in 0 upto relocations.count() 'relocations'
+		var relocation = table.itemAt(relocations, at: i).clone()
+		let at = relocation.at as Count mod machoDescriptorBytes
+		if not isAbsolute(relocation.kind) then throw damaged.clone()
+		if at == machoDescriptorOffsetAt 'place'
+			relocation.kind = RelocationKind.blockOffset64
+			table.setItemAt(relocations, at: i, value: relocation)
+			continue 'relocations'
+		end 'place'
+		if at != 0 or relocation.addend != 0 or symbolNameOf(parts, symbol: relocation.symbol) != threadThunkRoutine then throw damaged.clone()
+	end 'relocations'
+end 'placeDescriptors'
 
 // shareMachoRelocations gives the relocations of a section, which are in the order of their places, to its pieces.
 function shareMachoRelocations(relocations Relocations, pieces MachoPieces, at Count, mutates parts ObjectParts) throws target.FieldError
@@ -624,7 +675,8 @@ function machoRelocationsOf(file ByteArray, object MachoObject, map MachoMap, se
 			wordPage or
 			wordPageOffset or
 			wordDistance or
-			threadLocal or
+			threadPage or
+			threadPageOffset or
 			signedPointer or
 			unknown gives false
 		end 'reference'
@@ -703,7 +755,6 @@ function machoPlacedOf(file ByteArray, record MachoRelocation, reference MachoRe
 		none then break
 	end 'prefix'
 	match reference 'reference'
-		threadLocal then return Placed.refused(MemberRefusal.threadLocal(symbolNameOf(parts, symbol: try machoSymbolOf(record, object: object))))
 		signedPointer then return Placed.refused(MemberRefusal.signedPointers)
 		unknown then return Placed.refused(MemberRefusal.unknownRelocation(record.number, section: named))
 		address or
@@ -714,6 +765,8 @@ function machoPlacedOf(file ByteArray, record MachoRelocation, reference MachoRe
 		pageOffset then return try machoInstructionOf(file, field: field, reference: reference, prefix: prefix, route: ReferenceRoute.itself, object: object, map: map)
 		wordPage or
 		wordPageOffset then return try machoInstructionOf(file, field: field, reference: reference, prefix: prefix, route: ReferenceRoute.word, object: object, map: map)
+		threadPage or
+		threadPageOffset then return try machoInstructionOf(file, field: field, reference: reference, prefix: prefix, route: ReferenceRoute.thread(ThreadForm.descriptorAddress), object: object, map: map)
 		subtrahend or
 		addend then panic("objects: a part of a relocation taken for one")
 	end 'reference'
@@ -761,7 +814,8 @@ end 'machoKindOf'
 // machoSaidAddend is what an ADDEND says of the record after it. One to the place of a word would lead to another word.
 function machoSaidAddend(record MachoRelocation, field MachoField, route ReferenceRoute) returns FullRangeInt throws target.FieldError
 	let addend = machoAddendOf(record)
-	if record.at != field.record.at or (route.kind() == RouteKind.word and addend != 0) then throw partedPrefix(record)
+	let leadsByWord = route.kind() == RouteKind.word or route.kind() == RouteKind.thread
+	if record.at != field.record.at or (leadsByWord and addend != 0) then throw partedPrefix(record)
 	return addend
 end 'machoSaidAddend'
 

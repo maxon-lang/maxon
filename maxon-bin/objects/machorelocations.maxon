@@ -84,7 +84,9 @@ enum MachoReference
 	wordPage
 	wordPageOffset
 	wordDistance
-	threadLocal
+	// The page and the place in it of a word that holds the address of a thread-local variable's descriptor.
+	threadPage
+	threadPageOffset
 	signedPointer
 	unknown
 end 'MachoReference'
@@ -111,8 +113,10 @@ function machoReferenceOf(relocation MachoRelocation) returns MachoReference
 		6 gives MachoReference.wordPageOffset if ofPage else MachoReference.unknown
 		// POINTER_TO_GOT
 		7 gives MachoReference.wordDistance if ofPlace else MachoReference.unknown
-		// TLVP_LOAD_PAGE21 and TLVP_LOAD_PAGEOFF12
-		8 to 9 gives MachoReference.threadLocal
+		// TLVP_LOAD_PAGE21
+		8 gives MachoReference.threadPage if ofPlace else MachoReference.unknown
+		// TLVP_LOAD_PAGEOFF12
+		9 gives MachoReference.threadPageOffset if ofPage else MachoReference.unknown
 		// ADDEND
 		10 gives MachoReference.addend if relocation.hasForm(machoLengthOf4, fromPlace: false, ofSymbol: false) else MachoReference.unknown
 		// AUTHENTICATED_POINTER
@@ -214,15 +218,16 @@ function machoInstructionKindOf(reference MachoReference, instruction Count) ret
 	match reference 'reference'
 		branch then return try kindIfHeld(RelocationKind.branch26, instruction: instruction, mask: machoBranchMask or machoBranchField, bits: machoBranchBits)
 		page or
-		wordPage then return try kindIfHeld(RelocationKind.page21, instruction: instruction, mask: machoPageMask or machoPageField, bits: machoPageBits)
-		wordPageOffset then return try kindIfHeld(RelocationKind.pageOffset12(accessScale(machoAccessSizeOf8)), instruction: instruction, mask: machoWordLoadMask or machoOffsetField, bits: machoWordLoadBits)
+		wordPage or
+		threadPage then return try kindIfHeld(RelocationKind.page21, instruction: instruction, mask: machoPageMask or machoPageField, bits: machoPageBits)
+		wordPageOffset or
+		threadPageOffset then return try kindIfHeld(RelocationKind.pageOffset12(accessScale(machoAccessSizeOf8)), instruction: instruction, mask: machoWordLoadMask or machoOffsetField, bits: machoWordLoadBits)
 		pageOffset then return try kindIfHeld(RelocationKind.pageOffset12(try machoAccessScaleOf(instruction)), instruction: instruction, mask: machoOffsetField, bits: 0)
 		address or
 		sectionAddress or
 		subtrahend or
 		addend or
 		wordDistance or
-		threadLocal or
 		signedPointer or
 		unknown then panic("objects: a relocation of no instruction")
 	end 'reference'

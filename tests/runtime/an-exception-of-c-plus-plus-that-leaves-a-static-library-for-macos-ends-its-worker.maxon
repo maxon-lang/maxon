@@ -1,0 +1,86 @@
+// An exception of C++ that nothing of a static library catches ends the worker of its type before any frame of the library is left: thrown out of a
+// call it aborts the process, and so does one on a thread that the library made, while one that would leave a function of the program's that C
+// called ends the worker at that function. Exceptions that the library catches itself go on as in C, past a function of the program's too.
+// with: foreigners
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+//> caught inside, past a function of the program's: 101 10
+//> through a function of the program's: within protocolBroken, the call ended
+//> out of a call: crashed(6), then ended
+//> on a thread of the library: crashed(6), then ended
+
+typealias OfNumber = function(mutates Edge, CInt) returns CInt
+
+foreign type Edge has library ["../support/objects/static/macho/edge.a", "/usr/lib/libc++.1.dylib"]
+	export var within as String
+	foreign function edge_throws(x CInt) returns CInt
+	foreign function edge_thread_throws() returns CInt
+	foreign function edge_catches(of OfNumber, x CInt) returns CInt
+	foreign function edge_guards(of OfNumber, x CInt) returns CInt
+end 'Edge'
+
+function doubled(mutates library Edge, x CInt) returns CInt
+	return try x * 2 otherwise 0
+end 'doubled'
+
+// throwsAgain calls what throws while C, which would catch, waits for it.
+function throwsAgain(mutates library Edge, x CInt) returns CInt
+	return try library.edge_throws(x) otherwise (e) 'failed'
+		library.within = callText(e)
+		return 0
+	end 'failed'
+end 'throwsAgain'
+
+function opened() returns Edge
+	return try Edge.open("") otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+end 'opened'
+
+function insideTheLibrary()
+	var library = opened()
+	let caught = try library.edge_catches(doubled, x: 5) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	let guarded = try library.edge_guards(doubled, x: 5) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	print("caught inside, past a function of the program's: {caught} {guarded}\n")
+	_ = try library.edge_guards(throwsAgain, x: 5) otherwise (e) 'failed'
+		print("through a function of the program's: within {library.within}, the call {callText(e)}\n")
+		library.close()
+		return
+	end 'failed'
+	print("through a function of the program's: the call came back\n")
+	library.close()
+end 'insideTheLibrary'
+
+function nextCall(mutates library Edge) returns String
+	_ = try library.edge_throws(0) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "an answer"
+end 'nextCall'
+
+function outOfACall()
+	var library = opened()
+	print("out of a call: {nextCall(library)}, then {nextCall(library)}\n")
+	library.close()
+end 'outOfACall'
+
+function onAThreadOfTheLibrary()
+	var library = opened()
+	_ = try library.edge_thread_throws() otherwise (e) 'failed'
+		print("on a thread of the library: {callText(e)}, then {nextCall(library)}\n")
+		library.close()
+		return
+	end 'failed'
+	print("on a thread of the library: an answer\n")
+	library.close()
+end 'onAThreadOfTheLibrary'
+
+function main() returns ExitCode
+	insideTheLibrary()
+	outOfACall()
+	onAThreadOfTheLibrary()
+	return 0
+end 'main'

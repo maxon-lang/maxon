@@ -145,6 +145,14 @@ export type ThreadBlock
 	end 'empty'
 end 'ThreadBlock'
 
+// TemplateHome is where the image has the held bytes of a part's template: in the block that a format's writer places for
+// every part, or, as of Mach-O, at a place among the part's constants that the open writes, from which a routine of the
+// support archive fills each thread's block.
+union TemplateHome
+	inImage
+	inConstants(at Count)
+end 'TemplateHome'
+
 // PieceOrder is where a section goes: its run and its place among the kinds there.
 type PieceOrder
 	var run as PieceRun
@@ -194,12 +202,13 @@ export type PartLayout
 	// The entries of call frames that the image's table has a row for.
 	var frames as Count
 	var thread as ThreadBlock
+	var templateHome as TemplateHome
 	// How the unwinder of macOS finds its way out of the code, and the personality routines that it is told of.
 	var unwinds as CodeUnwinds
 	var personalities as PartPersonalities
 
 	static function of(consumes reach PartReach, consumes order table.Places, consumes pieces PieceOrders) returns PartLayout
-		return PartLayout{reach: reach, order: order, pieces: pieces, offsets: table.IntMap.new(), commons: table.Places.create(0), jumps: table.IntMap.new(), slots: table.Places.create(0), slotOffsets: table.IntMap.new(), wordOffsets: table.Places.create(0), pairOffsets: table.Places.create(0), rows: TableRange.make(0, count: 0), statusInitializers: TableRange.make(0, count: 0), initializers: TableRange.make(0, count: 0), reversedInitializers: TableRange.make(0, count: 0), terminators: TableRange.make(0, count: 0), forwardTerminators: TableRange.make(0, count: 0), setRanges: SetRanges.create(0), sizes: Array.create(0), addresses: 0, importedAddresses: 0, frames: 0, thread: ThreadBlock.empty(), unwinds: CodeUnwinds.create(0), personalities: PartPersonalities.create(0)}
+		return PartLayout{reach: reach, order: order, pieces: pieces, offsets: table.IntMap.new(), commons: table.Places.create(0), jumps: table.IntMap.new(), slots: table.Places.create(0), slotOffsets: table.IntMap.new(), wordOffsets: table.Places.create(0), pairOffsets: table.Places.create(0), rows: TableRange.make(0, count: 0), statusInitializers: TableRange.make(0, count: 0), initializers: TableRange.make(0, count: 0), reversedInitializers: TableRange.make(0, count: 0), terminators: TableRange.make(0, count: 0), forwardTerminators: TableRange.make(0, count: 0), setRanges: SetRanges.create(0), sizes: Array.create(0), addresses: 0, importedAddresses: 0, frames: 0, thread: ThreadBlock.empty(), templateHome: TemplateHome.inImage, unwinds: CodeUnwinds.create(0), personalities: PartPersonalities.create(0)}
 	end 'of'
 
 	export function sizeOf(segment PartSegment) returns borrowed SegmentSize
@@ -329,6 +338,7 @@ export function laidPart(consumes reach PartReach) returns PartLayout throws Par
 	try layJumps(layout, cursors: cursors, room: room)
 	if table.itemAt(cursors, at: PieceRun.code.ordinal as Count).at > layout.code().most then throw PartRefusal.codeTooLarge
 	try layWords(layout, cursors: cursors, room: room)
+	if layout.reach.selection.request.image.format == LinkedFormat.macho then try layTemplateInConstants(layout, cursors: cursors, room: room)
 	for cursor in cursors 'sizes'
 		layout.sizes.push(SegmentSize.make(cursor.held, size: cursor.at))
 	end 'sizes'
@@ -352,6 +362,27 @@ end 'threadAlignmentOf'
 function beginThreadZeros(mutates layout PartLayout, mutates cursors Array with RunCursor, mutates room PartRoom) throws PartRefusal
 	layout.thread.zerosAt = try takeRoom(PieceRun.threadTemplate, alignment: layout.thread.alignment, size: 0, cursors: cursors, room: room)
 end 'beginThreadZeros'
+
+// layTemplateInConstants gives the held bytes of a part's template their place among its constants, where its pointers are
+// rebased and its imports written as any others are. A part with descriptors has a block of a byte at least, since its start
+// routine makes the key that they are reached by only where it has one.
+function layTemplateInConstants(mutates layout PartLayout, mutates cursors Array with RunCursor, mutates room PartRoom) throws PartRefusal
+	let place = PieceRun.threadTemplate.ordinal as Count
+	if table.itemAt(cursors, at: place).at == 0 'empty'
+		if not hasDescriptors(layout) then return
+		_ = try takeRoom(PieceRun.threadTemplate, alignment: 1, size: 1, cursors: cursors, room: room)
+	end 'empty'
+	let held = table.itemAt(cursors, at: place).held
+	layout.templateHome = TemplateHome.inConstants(try layPiece(PieceRun.relocatedConstants, alignment: ast.wordBytes, size: held, cursors: cursors, room: room))
+end 'layTemplateInConstants'
+
+function hasDescriptors(layout PartLayout) returns bool
+	for section in layout.order 'sections'
+		let held = layout.reach.sectionAt(section)
+		if held.kind == SectionKind.threadDescriptors and held.size > 0 then return true
+	end 'sections'
+	return false
+end 'hasDescriptors'
 
 // dutyAt is what a relocation of a section leaves to the open.
 function dutyAt(reach PartReach, section Count, relocation Relocation) returns OpenDuty
@@ -410,6 +441,8 @@ function pieceOrder(section ObjectSection, addressed table.StringMap with bool, 
 		terminators gives PieceOrder.make(PieceRun.relocatedConstants, rank: 3)
 		forwardTerminators gives PieceOrder.make(PieceRun.relocatedConstants, rank: 4)
 		constants gives PieceOrder.make(constants, rank: 5)
+		// Each descriptor holds the address of its routine, which the open writes.
+		threadDescriptors gives PieceOrder.make(PieceRun.relocatedConstants, rank: 5)
 		unwindData gives PieceOrder.make(constants, rank: 6)
 		// An entry of code points back at what it shares with others, so that comes first.
 		frameShared gives PieceOrder.make(frames, rank: 7)
@@ -557,6 +590,7 @@ function countEntries(mutates layout PartLayout, kind SectionKind, at Count, cou
 		compactRow or
 		threadData or
 		threadZero or
+		threadDescriptors or
 		discarded or
 		directives then panic("objects: a table of no kind that has one")
 	end 'kind'

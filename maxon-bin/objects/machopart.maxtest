@@ -355,3 +355,87 @@ test 'a piece stands in a part where its section is aligned to have it, so that 
 	try Expect.equal(apart.refusal, expected: "")
 	Expect.equal(apart.placed().layout.sizeOf(PartSegment.data).size, expected: 16)
 end 'a piece stands in a part where its section is aligned to have it, so that a table of them takes no more than its object has'
+
+// machoReachingThread is an object whose code, main, reaches a thread-local variable as clang has it: the address of its descriptor,
+// from a word.
+function machoReachingThread(asked CraftedMachoSymbol) returns CraftedMacho
+	let records = joinedBytes(machoRecord(0, symbol: 1, number: 8, fromPlace: true), second: machoRecord(4, symbol: 1, number: 9))
+	return CraftedMacho.make([machoCode(machoWords([instructionPage, instructionLoad8]), relocations: records)], symbols: [CraftedMachoSymbol.make("_main"), asked.clone()])
+end 'machoReachingThread'
+
+// machoThreadVariable is an object that defines a thread-local variable: its descriptor, by the variable's name, and its first
+// value, of the bytes and the alignment given.
+function machoThreadVariable(name String, bytes Count = 8, alignment CraftedPower = 3) returns CraftedMacho
+	let words = joinedBytes(machoRecord(0, symbol: 1, number: 0, length: 3), second: machoRecord(16, symbol: 2, number: 0, length: 3))
+	let descriptor = CraftedMachoSection.make("__DATA,__thread_vars", flags: machoSectionThreadDescriptors, bytes: zeros(24), alignment: 0, relocations: words)
+	let value = CraftedMachoSection.make("__DATA,__thread_data", flags: machoSectionThreadData, bytes: zeros(bytes), alignment: alignment)
+	return CraftedMacho.make([descriptor, value], symbols: [CraftedMachoSymbol.make("_{name}"), CraftedMachoSymbol.undefined("__tlv_bootstrap"), CraftedMachoSymbol.make("_{name}$tlv$init", flags: localSymbol, section: 2)])
+end 'machoThreadVariable'
+
+// threadedMachoSupport has a routine that starts a part and calls the open of the thread-local variables, that open and the routine of
+// the descriptors, each in a member of its own.
+function threadedMachoSupport() returns LinkArchive
+	let start = machoCalling(partStartRoutine, calls: [threadOpenRoutine])
+	let opened = machoDefining(threadOpenRoutine, section: machoCode(machoReturns(1)))
+	let thunk = machoDefining(threadThunkRoutine, section: machoCode(machoReturns(1)), description: machoSymbolWeakDefinition)
+	return machoLink("support", objects: [start, opened, thunk])
+end 'threadedMachoSupport'
+
+function machoReachingThreads(objects CraftedMachos, opens bool = false, consumes support LinkArchive = threadedMachoSupport()) returns Reaching
+	return reachingOf(machoRequest([machoLink("a", objects: objects)], opens: opens, support: support))
+end 'machoReachingThreads'
+
+// suppliedByMember are the members of the support archive that a part takes, by their names.
+function suppliedByMember(reaching Reaching) returns String
+	var names = ast.StringList.create(0)
+	for member in reaching.part().selection.members 'members'
+		if member.archive != reaching.part().selection.request.supportPlace() then continue 'members'
+		names.push(memberPlaceOf(reaching.part().selection.request.archives, member: member).member.clone())
+	end 'members'
+	names.sort()
+	return names.joined(separator: " ")
+end 'suppliedByMember'
+
+test 'a part of Mach-O has the routines of its thread-local variables where it has one, and none of them where it has none'
+	let threaded = machoReachingThreads([machoReachingThread(CraftedMachoSymbol.undefined("_x")), machoThreadVariable("x")])
+	try Expect.equal(threaded.refusal, expected: "")
+	Expect.equal(suppliedByMember(threaded), expected: "0.obj 1.obj 2.obj")
+	let bare = machoReachingThreads([machoCalling("main", calls: ast.StringList.create(0))])
+	try Expect.equal(bare.refusal, expected: "")
+	Expect.equal(suppliedByMember(bare), expected: "0.obj")
+end 'a part of Mach-O has the routines of its thread-local variables where it has one, and none of them where it has none'
+
+test 'the routine that a descriptor calls is the support archive\'s or the type\'s own, and never a dynamic library\'s'
+	let objects = [machoReachingThread(CraftedMachoSymbol.undefined("_x")), machoThreadVariable("x")] as CraftedMachos
+	for opens in [false, true] 'named'
+		Expect.equal(machoReachingThreads(objects.clone(), opens: opens, support: bareMachoSupport()).refusal, expected: "1 missing: _tlv_bootstrap by a(1.obj)")
+	end 'named'
+	// A definition of the type's own stands before the support archive's weak one.
+	var own = objects.clone()
+	own.push(machoDefining(threadThunkRoutine, section: machoCode(machoReturns(1))))
+	let reaching = machoReachingThreads(own)
+	try Expect.equal(reaching.refusal, expected: "")
+	Expect.equal(suppliedByMember(reaching), expected: "0.obj 1.obj")
+end 'the routine that a descriptor calls is the support archive\'s or the type\'s own, and never a dynamic library\'s'
+
+test 'a thread-local variable of Mach-O is reached through its descriptor alone, and nothing else is'
+	let variable = machoThreadVariable("x")
+	let used = machoReachingThread(CraftedMachoSymbol.undefined("_x"))
+	// One of a dynamic library of the type\'s, and one that is asked for weakly and that nobody has.
+	Expect.equal(machoReachingThreads([used.clone()], opens: true).refusal, expected: "a(0.obj): library's thread-local x in __TEXT,__text")
+	Expect.equal(machoReachingThreads([machoReachingThread(CraftedMachoSymbol.undefined("_x", description: machoSymbolWeakImport))]).refusal, expected: "a(0.obj): weak thread-local x in __TEXT,__text")
+	// A variable that is no thread\'s own, reached as one.
+	let plain = machoDefining("x", section: dataOfMacho(8))
+	Expect.equal(machoReachingThreads([used.clone(), plain]).refusal, expected: "a(0.obj): not thread-local x in __TEXT,__text")
+	// A thread's own reached as the program's one: by the word of its address, and by its page.
+	for number in [machoWordPageNumber, 3 as Count] 'ways'
+		var reaching = machoAsking("main", asked: [CraftedMachoSymbol.undefined("_x")], number: number)
+		Expect.equal(machoReachingThreads([reaching.clone(), variable.clone()]).refusal, expected: "a(0.obj): thread-local address of x in __TEXT,__text")
+	end 'ways'
+end 'a thread-local variable of Mach-O is reached through its descriptor alone, and nothing else is'
+
+test 'a variable of a thread of Mach-O is aligned to a page at the most'
+	let used = machoReachingThread(CraftedMachoSymbol.undefined("_x"))
+	try Expect.equal(machoReachingThreads([used.clone(), machoThreadVariable("x", alignment: 14)]).refusal, expected: "")
+	Expect.equal(machoReachingThreads([used, machoThreadVariable("x", alignment: 15)]).refusal, expected: "a(1.obj): thread-local alignment 32768 of __DATA,__thread_data")
+end 'a variable of a thread of Mach-O is aligned to a page at the most'

@@ -8320,9 +8320,16 @@ zeros of the others are bytes of the file. After the dynamic libraries the `open
 5. the initializers run. On Windows the runtime gives the system the part's unwind rows first, so that an exception in what comes next is
    dispatched by them, then runs those that give a status, of which one other than 0 ends the worker by C's `exit`, then the others. On
    Linux and macOS it calls the part's own routine, `__maxon_part_start` of the support archive, which registers the terminators with C before
-   the first initializer, so that C's `exit` at the close runs them after all that the initializers registered;
+   the first initializer, so that C's `exit` at the close runs them after all that the initializers registered. On macOS, where the part
+   has thread-local variables, that routine first makes the key by which each thread finds its own of them (`__maxon_thread_open`);
 6. each declared C function that the part defines is bound under its index, so the look ups that follow find it before any of a dynamic
    library.
+
+A Mach-O image has no section of thread-local storage and no `MH_HAS_TLV_DESCRIPTORS`, so dyld does nothing for the parts: the held bytes
+of a part's template (its `__thread_data`) lie among its constants that hold addresses, rebased and given their imports as those are.
+Code reaches a thread-local variable through its descriptor in the same constants, whose routine is `__tlv_bootstrap` of the support
+archive in place of dyld's: it gives a thread a block of its own at its first access, the template copied and zeros past it, which the
+thread's end frees. A part without such variables takes nothing of this.
 
 The link reads the archives of a type and lays their part at each link: the build cache holds no laid part.
 
@@ -12144,8 +12151,9 @@ first, while the archive's functions themselves call the system's; the ones that
 has a section of its own, and a part takes of a support archive of Linux or macOS only the sections that something live refers to, so an
 executable grows by what its C uses. The macOS archive has the quotients of
 `_Complex` numbers; the outline atomics; `__maxon_part_start`, which runs a part's initializers and has its terminators
-run; and the routines behind `__builtin_available`, which ask dyld's `_availability_version_check` and, where the system
-has none, compare the version that the kernel gives. `x64-linux-system-names.txt` and `arm64-linux-system-names.txt` are
+run; `__tlv_bootstrap` and `__maxon_thread_open`, by which a part's thread-local variables are reached; and the routines
+behind `__builtin_available`, which ask dyld's `_availability_version_check` and, where the system has none, compare the
+version that the kernel gives. Its names are weak but those that begin with `__maxon_`. `x64-linux-system-names.txt` and `arm64-linux-system-names.txt` are
 the names that glibc 2.31 and musl 1.2.5 both export, a part for each of glibc's libraries under a heading of the versions and
 the SHA-256 of the files, in the order that binds a name: `libc.so.6`, `libm.so.6`, `libpthread.so.0`, `libdl.so.2`,
 `librt.so.1` and `libutil.so.1`, each of which musl takes for itself. After the line `[glibc only]` stands what else glibc 2.31

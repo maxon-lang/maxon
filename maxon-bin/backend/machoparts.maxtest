@@ -181,7 +181,7 @@ end 'the UUID of a Mach-O image is of its static libraries too, and is of the co
 
 // The link takes nothing from the host that it runs on. A change of the hash that is meant is one of a writer or of an archive here.
 test 'the Mach-O image of these static libraries is the file whose hash is here on every host'
-	Expect.equal(Hex.encode(sha256(signedForTest(linkedMachoParts(casePartsOf(machoPartCases(), platform: macosTarget)).image))), expected: "83d2bab01bea68e0f12256094bf95da4197e042ead64b16fb353aba4160520ce")
+	Expect.equal(Hex.encode(sha256(signedForTest(linkedMachoParts(casePartsOf(machoPartCases(), platform: macosTarget)).image))), expected: "5bdd7b44192182135f004d88a27eff8fc050091b0cc4458e6737fd6e7bc79192")
 end 'the Mach-O image of these static libraries is the file whose hash is here on every host'
 
 // TextSection is a section of __TEXT as its header says.
@@ -383,3 +383,35 @@ function expectByEntry(answer UnwindAnswer, frames TextSection, width Count, byt
 	try expectEntryOf(frames, offset: answer.encoding and 0xFFFFFF, width: width, code: answer.start, bytes: bytes)
 	return 1
 end 'expectByEntry'
+
+// The flag of a header by which dyld gives each thread of the image its thread-local variables, and the types of a section of them.
+let machoHeaderFlagsField = 24 as Count
+
+let machoHasThreadDescriptors = 0x00800000 as Count
+
+let machoFirstThreadType = 0x11 as Count
+
+let machoLastThreadType = 0x15 as Count
+
+// sectionTypesOf are the types of the sections of every segment of a file.
+function sectionTypesOf(file ByteArray) returns table.Places
+	var types = table.Places.create(0)
+	for segment in segmentCommandsOf(file) 'segments'
+		for i in 0 upto segmentHalf(file, segment: segment, field: segmentSectionsField) 'sections'
+			let header = target.sum(segment.start, b: target.sum(target.segmentCommandBaseSize, b: target.product(i, b: target.sectionHeaderSize)))
+			types.push(target.readLittle(file, at: target.sum(header, b: sectionFlagsField), width: target.machoU32Bytes) and sectionTypeMask)
+		end 'sections'
+	end 'segments'
+	return types
+end 'sectionTypesOf'
+
+test 'a Mach-O image with thread-local variables in a static library asks dyld for nothing of them: no section of them and no flag'
+	let parts = casePartsOf([PartCase.make(["tls_threads"], functions: ["tls_threads_apart", "tls_threads_callback"])] as PartCases, platform: macosTarget)
+	let file = signedForTest(linkedMachoParts(parts).image)
+	Expect.equal(target.readLittle(file, at: machoHeaderFlagsField, width: target.machoU32Bytes) and machoHasThreadDescriptors, expected: 0 as Count)
+	let types = sectionTypesOf(file)
+	Expect.equal(types.count() > 0, expected: true)
+	for of in types 'sections'
+		Expect.isTrue(of < machoFirstThreadType or of > machoLastThreadType, message: "a section of thread-local variables, of the type {of}")
+	end 'sections'
+end 'a Mach-O image with thread-local variables in a static library asks dyld for nothing of them: no section of them and no flag'

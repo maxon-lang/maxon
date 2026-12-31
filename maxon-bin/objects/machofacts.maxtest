@@ -3,7 +3,7 @@
 // number the sections of the object and have its names with their underscores: they are put in the shape of the model, whose
 // sections are the pieces, to be held to it.
 
-let machoArchives = ["asm", "atomics", "available", "blocks", "common", "complex", "ctors_a", "ctors_b", "cxx", "four", "frames", "glue", "nomap", "prelinked", "private", "universal", "universal_kinds", "weak"]
+let machoArchives = ["asm", "atomics", "available", "blocks", "common", "complex", "ctors_a", "ctors_b", "cxx", "four", "frames", "glue", "nomap", "prelinked", "private", "tls", "tls_cxx", "tls_threads", "edge", "universal", "universal_kinds", "weak"]
 
 let macosPlatform = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)
 
@@ -41,6 +41,7 @@ type FactSection
 		let size = decimal(try table.itemAt(words, at: 5).cutPrefix("size=") otherwise panic("macho facts: a section without its size"))
 		var aligned = decimal(try table.itemAt(words, at: 4).cutPrefix("align=") otherwise panic("macho facts: a section without its alignment"))
 		if held == "code" and size > 0 then aligned = max(aligned, 4)
+		if held == "threadDescriptors" and size > 0 then aligned = max(aligned, 8)
 		let bytes = " contents" if words.count() > 6 else ""
 		return FactSection{name: table.itemAt(words, at: 2).clone(), kind: held, alignment: aligned, contents: bytes, pieces: [FactPiece.make(0, finish: size, leader: "")]}
 	end 'of'
@@ -202,7 +203,7 @@ type MachoSaid
 end 'MachoSaid'
 
 // expectedMachoRelocation is a relocation of the facts as the model has it, after the lines that are a part of it.
-function expectedMachoRelocation(words StringArray, before MachoSaid, facts MachoFacts, weak table.StringMap with bool) returns String
+function expectedMachoRelocation(words StringArray, before MachoSaid, facts MachoFacts, weak table.StringMap with bool, ofDescriptors bool) returns String
 	let raw = table.itemAt(words, at: 2).split("/")
 	let bytes = table.itemAt(raw, at: 1).clone() if raw.count() > 1 else ""
 	let said = table.itemAt(words, at: 3)
@@ -215,6 +216,8 @@ function expectedMachoRelocation(words StringArray, before MachoSaid, facts Mach
 		"ARM64_RELOC_GOT_LOAD_PAGE21" then return "page21 {to} 0 word"
 		"ARM64_RELOC_GOT_LOAD_PAGEOFF12" then return "pageOffset12/{scaleOfBytes(bytes)} {to} 0 word"
 		"ARM64_RELOC_POINTER_TO_GOT" then return "pcRelative32/0 {to} 4 word"
+		"ARM64_RELOC_TLVP_LOAD_PAGE21" then return "page21 {to} 0 thread descriptorAddress"
+		"ARM64_RELOC_TLVP_LOAD_PAGEOFF12" then return "pageOffset12/{scaleOfBytes(bytes)} {to} 0 thread descriptorAddress"
 		"ARM64_RELOC_UNSIGNED" then break
 		default then panic("macho facts: no reading of a relocation {table.itemAt(raw, at: 0)}")
 	end 'name'
@@ -225,6 +228,8 @@ function expectedMachoRelocation(words StringArray, before MachoSaid, facts Mach
 		let addend = try at - origin + own + past otherwise panic("macho facts: a distance past its range")
 		return "{"distance64" if isWide else "pcRelative32/0"} {to} {addend} itself"
 	end 'distance'
+	// The third word of a descriptor is the variable's place in a thread's block, which the object says by the variable's address.
+	if ofDescriptors and decimal(table.itemAt(words, at: 1)) mod 24 == 16 then return "blockOffset64 {to} {own} itself"
 	if not said.contains(",") then return "absolute64 {to} {own} itself"
 	// An address of a section and no symbol is of the piece that holds it.
 	let (name, place) = factTargetOf(said)
@@ -323,7 +328,8 @@ function expectedMachoLines(lines ast.StringList) returns ast.StringList
 			let at = decimal(table.itemAt(words, at: 1))
 			let piece = table.itemAt(table.itemAt(facts.sections, at: section).pieces, at: facts.pieceAt(section, offset: at))
 			var own = table.itemAt(pieces, at: table.predecessor(piece.number)).clone()
-			own.push("reloc {distance(at, from: piece.start)} {expectedMachoRelocation(words, before: said, facts: facts, weak: weak)}")
+			let ofDescriptors = table.itemAt(facts.sections, at: section).kind == "threadDescriptors"
+			own.push("reloc {distance(at, from: piece.start)} {expectedMachoRelocation(words, before: said, facts: facts, weak: weak, ofDescriptors: ofDescriptors)}")
 			table.setItemAt(pieces, at: table.predecessor(piece.number), value: own)
 			said = MachoSaid.nothing()
 		end 'relocation' else if first == "symbol" 'symbol'
@@ -575,7 +581,6 @@ test 'each archive of Mach-O objects that is there to be refused is refused for 
 	Expect.equal(membersReadingOf(machoFixture("ios")), expected: "ios.o: system iOS; simulator.o: system the iOS simulator; catalyst.o: system Mac Catalyst")
 	Expect.equal(membersReadingOf(machoFixture("arm64e")), expected: "arm64e.o: signed pointers")
 	Expect.equal(membersReadingOf(machoFixture("universal_without")), expected: "holds x86_64 and arm64e, and not arm64")
-	Expect.equal(membersReadingOf(machoFixture("tls")), expected: "tls.o: thread-local __DATA,__thread_data")
 	Expect.equal(membersReadingOf(machoFixture("objc")), expected: "objc.o: Objective-C __DATA,__objc_data")
 	Expect.equal(membersReadingOf(machoFixture("swift")), expected: "swift.o: Swift __TEXT,__constg_swiftt")
 	Expect.equal(membersReadingOf(machoFixture("terminators")), expected: "terminators.o: terminators __DATA,__mod_term_func")
