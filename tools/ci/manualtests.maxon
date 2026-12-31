@@ -1,9 +1,10 @@
 // `manual-tests`: the files of tests that are run by hand (`*.manual.maxtest`), each by itself, in the jobs that the nightly runs
 // (docs/COMPILER.md, "Manual tests"). The list (tools/ci/manualtests.tsv) names the files that the first job does not run, and
-// why, so that a file with no row runs.
+// why, so that a file with no row runs. Each file is run by the program that holds it, maxon-dev its own and maxon every other,
+// and one that asks to be told of maxon-dev is told (testrule_gen.maxon).
 //
-//     ci manual-tests <first|second> <compiler>
-//     ci manual-tests plants <k>/<n> <compiler>
+//     ci manual-tests <first|second> <maxon> <maxon-dev>
+//     ci manual-tests plants <k>/<n> <maxon> <maxon-dev>
 //
 // The second form runs the k-th of n shares of the tests of the plants file (testsOfShare), which the nightly runs as a job each.
 //
@@ -37,11 +38,17 @@ let plantsJobRunMs = 2000000 as WaitDeadlineMs
 
 let millisecondsPerSecond = 1000 as Count
 
-let manualCommand = "maxon test"
+// The command of either program that runs a file's tests, which a run with no status is named by.
+let manualCommand = "test"
+
+// The names by which a red run names the program it was of.
+let shippedName = "maxon"
+
+let developmentName = "maxon-dev"
 
 let jsonReportFlag = "--json"
 
-let manualReportName = "the report of `maxon test`"
+let manualReportName = "the report of `test --json`"
 
 // The word by which the report in JSON says that a test passed.
 let passedState = "passed"
@@ -276,45 +283,76 @@ function testsOfShare(tests PlantTests, share PlantShare) returns StringArray
 	return out
 end 'testsOfShare'
 
-// One run of `maxon test`: of the tests of a file that the filters select, named by `subject` in the log and the summary.
+// The two programs that a job is given.
+type ManualPrograms
+	let shipped as String
+	let development as String
+	// developmentFull is maxon-dev's path from any directory.
+	let developmentFull as String
+
+	static function make(consumes shipped String, consumes development String, consumes developmentFull String) returns Self
+		return Self{shipped: shipped, development: development, developmentFull: developmentFull}
+	end 'make'
+end 'ManualPrograms'
+
+// The programs of the command line. maxon-dev's file is looked for before any run, so that a job without it fails as a whole and
+// never only the files that need it.
+function manualPrograms(root String, shipped String, development String) returns ManualPrograms throws CiFault
+	let here = try Directory.currentPath() otherwise throw CiFault.failed("there is no current directory to take {development} from")
+	let base = try FilePath.from(root) otherwise throw CiFault.failed("'{root}' is no repository")
+	let named = try FilePath.from(development) otherwise throw CiFault.failed("'{development}' is no path of maxon-dev")
+	let full = named.resolve(base.resolve(here))
+	if not File.exists(full) then throw CiFault.failed("there is no maxon-dev at {development}: build it beside maxon (`gate build --dev`), since it runs its own manual files and is told to the tests that ask for it")
+	return ManualPrograms.make(shipped.clone(), development: development.clone(), developmentFull: full.path.clone())
+end 'manualPrograms'
+
+// One run of `test`: of the tests of a file that the filters select, named by `subject` in the log and the summary.
 type ManualRun
 	let file as String
 	let filters as StringArray
 	let subject as String
+	let compiler as String
+	// command is the program and its command, as a red run names them.
+	let command as String
+	let development as ToldDevelopment
 
-	static function make(consumes file String, consumes filters StringArray, consumes subject String) returns Self
-		return Self{file: file, filters: filters, subject: subject}
+	static function make(consumes file String, consumes filters StringArray, consumes subject String, programs ManualPrograms, root String) returns Self throws CiFault
+		var compiler = programs.shipped.clone()
+		var program = shippedName
+		if runsInDevelopmentProgram(runDirectoryOf(root, file: file)) 'own'
+			compiler = programs.development.clone()
+			program = developmentName
+		end 'own'
+		var development = ToldDevelopment.untold
+		if asksForDevelopment(try repositoryText(root, name: file)) then development = ToldDevelopment.told(programs.development.clone(), full: programs.developmentFull.clone())
+		return Self{file: file, filters: filters, subject: subject, compiler: compiler, command: "{program} {manualCommand}", development: development}
 	end 'make'
-
-	static function ofFile(file String) returns Self
-		return Self{file: file.clone(), filters: [file.clone()], subject: file.clone()}
-	end 'ofFile'
 end 'ManualRun'
 
 typealias ManualRuns = Array with ManualRun
 
-function runsOfFiles(files StringArray) returns ManualRuns
+function runsOfFiles(files StringArray, programs ManualPrograms, root String) returns ManualRuns throws CiFault
 	var runs = ManualRuns.create(0)
 	for file in files 'files'
-		runs.push(ManualRun.ofFile(file))
+		runs.push(try ManualRun.make(file.clone(), filters: [file.clone()], subject: file.clone(), programs: programs, root: root))
 	end 'files'
 	return runs
 end 'runsOfFiles'
 
 // The runs of the share of the plants file's tests, one for each file that the plants job holds.
-function runsOfShare(files StringArray, share PlantShare, root String, mutates log L) uses L returns ManualRuns throws CiFault where L implements Log
+function runsOfShare(files StringArray, share PlantShare, programs ManualPrograms, root String, mutates log L) uses L returns ManualRuns throws CiFault where L implements Log
 	let tests = try plantTestsIn(root)
 	let taken = testsOfShare(tests, share: share)
 	if taken.count() == 0 then throw CiFault.failed("share {share.text()} of the plants holds none of {tests.count()} tests: run the plants in fewer shares")
 	log.say("share {share.text()} takes {taken.count()} of {tests.count()} tests")
 	var runs = ManualRuns.create(0)
 	for file in files 'files'
-		runs.push(ManualRun.make(file.clone(), filters: taken.clone(), subject: "{file}, share {share.text()}"))
+		runs.push(try ManualRun.make(file.clone(), filters: taken.clone(), subject: "{file}, share {share.text()}", programs: programs, root: root))
 	end 'files'
 	return runs
 end 'runsOfShare'
 
-// Whether the report of `maxon test` counts a test that passed.
+// Whether the report of `test` counts a test that passed.
 function ranATest(report String) returns bool
 	for line in report.lines() 'lines'
 		let counted = try line.cutPrefix(" ") otherwise continue 'lines'
@@ -366,8 +404,8 @@ function runReport(job ManualJob, report String) returns RunReport throws CiFaul
 	return RunReport.counted(passedOne, oneFile: files.count() == 1, said: lines.joined(separator: "\n"))
 end 'runReport'
 
-function checkManualRun(run CompilerRun, report RunReport) throws RunFault
-	try checkRunEnding(run, command: manualCommand)
+function checkManualRun(run CompilerRun, command String, report RunReport) throws RunFault
+	try checkRunEnding(run, command: command)
 	match report 'report'
 		counted(passedOne, oneFile, _) then try checkCounted(passedOne, oneFile: oneFile)
 		unparsed(_) then throw RunFault.failed("it wrote no report in JSON")
@@ -411,13 +449,13 @@ end 'ManualResult'
 typealias ManualResults = Array with ManualResult
 
 // Makes one run with the hash seed of its own, and the tier where one is named, both of which its command carries.
-function runManual(manual ManualRun, compiler String, root String, tier String, job ManualJob, mutates runner R, mutates log L) uses R, L returns ManualResult throws CiFault where R implements CompilerRunner, L implements Log
+function runManual(manual ManualRun, root String, tier String, job ManualJob, mutates runner R, mutates log L) uses R, L returns ManualResult throws CiFault where R implements CompilerRunner, L implements Log
 	let bounds = boundsOf(job)
 	let seed = runner.seed()
 	var arguments = testRunArguments(runDirectoryOf(root, file: manual.file), files: manual.filters, manual: true, manualTimeoutMs: bounds.processMs)
 	if reportsAsJson(job) then arguments.push(jsonReportFlag.clone())
-	let command = CompilerCommand.make(compiler, arguments: arguments, root: root, tier: tier, seed: seed)
-	let run = namedRun(manual.subject, command: command, compiler: compiler, root: root, deadline: bounds.runMs, runner: runner, log: log)
+	let command = CompilerCommand.make(manual.compiler, arguments: arguments, root: root, tier: tier, seed: seed, development: manual.development)
+	let run = namedRun(manual.subject, command: command, compiler: manual.compiler, root: root, deadline: bounds.runMs, runner: runner, log: log)
 	let report = try runReport(job, report: run.stdout)
 	sayWritten(report.said(), log: log)
 	sayWritten(run.stderr, log: log)
@@ -426,7 +464,7 @@ function runManual(manual ManualRun, compiler String, root String, tier String, 
 	let spent = took * percent
 	let near = try Margin.warning(nearLimitWarning(manual.subject, took: took, spent: spent, limit: bound, limitText: durationText(bound as LaneSeconds))) otherwise Margin.within
 	var result = RunOutcome.green
-	try checkManualRun(run, report: report) otherwise (fault) 'failed'
+	try checkManualRun(run, command: manual.command, report: report) otherwise (fault) 'failed'
 		result = RunOutcome.red(fault.message())
 	end 'failed'
 	return ManualResult.make(manual.subject.clone(), command: command.repeated.clone(), seconds: run.seconds(), fault: result, near: near)
@@ -465,31 +503,34 @@ end 'reportManualTimes'
 
 // `args` are the words after `manual-tests`, and `tier` is the hash tier that the environment names, empty where it names none.
 function runManualTests(arguments StringArray, root String, tier String, mutates runner R, mutates log L) uses R, L throws CiFault where R implements CompilerRunner, L implements Log
-	if arguments.count() == 0 then throw CiFault.usage("usage: ci manual-tests <first|second> <compiler> or ci manual-tests plants <k>/<n> <compiler>")
+	if arguments.count() == 0 then throw CiFault.usage("usage: ci manual-tests <first|second> <maxon> <maxon-dev> or ci manual-tests plants <k>/<n> <maxon> <maxon-dev>")
 	let word = argumentAt(arguments, at: 0)
 	let job = try ManualJob.fromRawValue(word) otherwise throw CiFault.usage("`{word}` is no job of manual-tests, which are first, second and plants")
 	var title = word.clone()
 	var share = ManualSelection.whole
+	// The word that names maxon, after the job's own words.
+	var shippedAt = 1 as ElementIndex
 	if job == ManualJob.plants 'shared'
-		try expectArguments(arguments, count: 3, form: "{word} <k>/<n> <compiler>", command: "manual-tests")
+		try expectArguments(arguments, count: 4, form: "{word} <k>/<n> <maxon> <maxon-dev>", command: "manual-tests")
 		let named = try shareArgument(argumentAt(arguments, at: 1))
 		title = "{word} {named.text()}"
 		share = ManualSelection.share(named)
+		shippedAt = 2
 	end 'shared' else 'whole'
-		try expectArguments(arguments, count: 2, form: "{word} <compiler>", command: "manual-tests")
+		try expectArguments(arguments, count: 3, form: "{word} <maxon> <maxon-dev>", command: "manual-tests")
 	end 'whole'
-	let compiler = arguments.last()
+	let programs = try manualPrograms(root, shipped: argumentAt(arguments, at: shippedAt), development: arguments.last())
 	let text = try repositoryText(root, name: manualListPath)
 	let files = try manualJobFiles(job, rows: try manualRows(text), tracked: try trackedManualFiles(root))
 	let runs = match share 'runs'
-		share(taken) gives try runsOfShare(files, share: taken, root: root, log: log)
-		whole gives runsOfFiles(files)
+		share(taken) gives try runsOfShare(files, share: taken, programs: programs, root: root, log: log)
+		whole gives try runsOfFiles(files, programs: programs, root: root)
 	end 'runs'
 	try log.summary("## Manual tests, {title} job\n")
 	var results = ManualResults.create(0)
 	var red = StringArray.create(0)
 	for manual in runs 'each'
-		let result = try runManual(manual, compiler: compiler, root: root, tier: tier, job: job, runner: runner, log: log)
+		let result = try runManual(manual, root: root, tier: tier, job: job, runner: runner, log: log)
 		try reportManualResult(result, log: log)
 		if result.fault.isRed() then red.push(manual.subject.clone())
 		results.push(result)

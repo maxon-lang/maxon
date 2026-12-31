@@ -318,7 +318,7 @@ status of each of them. Any other failure of the query is the command's, and whe
 **What the workflows run is a program, `tools/ci`**, a command for each thing: `targets` (the matrices and lists of the table of
 targets), `verdict` (below), `green <sha> [owner/repo]` (wait for CI's verdict on a commit), `workflows [<dir>|--fresh-clone]` (the
 rule every workflow holds, below), `canra-outdated <owner/repo> <compiler>` (the weekly check of the saved Canra specs, below),
-`manual-tests <first|second> <compiler>` and `manual-tests plants <k>/<n> <compiler>` (the manual files of tests that the nightly
+`manual-tests <first|second> <maxon> <maxon-dev>` and `manual-tests plants <k>/<n> <maxon> <maxon-dev>` (the manual files of tests that the nightly
 runs, "Manual tests" below) and
 `compare-alone <day> <compiler>` (the nightly's shard of the corpus compiled alone too, below). A job that runs one builds the program first with the pinned seed, by the composite action
 `.github/actions/seed-tool` (`source: tools/ci`, giving `bin/ci`), which fetches the seed (`tools/scripts/fetch-seed.sh --if-stale`) and
@@ -497,8 +497,9 @@ appears, when the publication of a seed would start a workflow (the event `relea
 `actions/download-artifact@v7`, the Node 24 releases), when an `upload-artifact` step does not overwrite, as a re-run of its job
 meets the artifact its first attempt kept, when a script that a workflow or an action runs by its path (`./<path>.sh`) is not
 executable in git, when a job has `maxon` run a command of `maxon-dev` (`corpus`, `spec-test`, `interp`, `ircount`, `fuzz`,
-`waitscan`, or `bin/ci compare-alone`, which runs `corpus`), or reads `DEVELOPMENT_COMPILER` and does not ask the nightly's
-action for `maxon-dev`, when a job with a matrix has no `name:` of its key and matrix values (above), and when a lane of a run could not be
+`waitscan`, or `test` of `maxon-bin/dev`), when it starts `bin/ci compare-alone` or `bin/ci manual-tests`, which run or
+name `maxon-dev`, without `DEVELOPMENT_COMPILER` on that line, when it reads `DEVELOPMENT_COMPILER` and does not ask the
+nightly's action for `maxon-dev`, when a job with a matrix has no `name:` of its key and matrix values (above), and when a lane of a run could not be
 mapped to its one job: a job whose `name:` is any other expression, or whose `timeout-minutes:` is not a number, a name that another
 job's lanes begin with, or two lanes of one name. Of `ci.yml` it holds that the job `lanes` makes each matrix as the
 verdict does, that no other job has a matrix, that no lane's name passes 100 characters, where GitHub would cut it, and that every gate job takes the step
@@ -609,8 +610,8 @@ seed. The workflow writes nothing to the repository, and it runs the same locall
 
 The same night runs the files of tests that are run by hand, in the job `manual-tests` ("Manual tests" below): one job of the template
 with a matrix of `first`, `second` and a `plants <k>/<n>` for each share of the plants file, on the services runner, x64 Linux, alone.
-Each takes its compiler through `nightly-fuzz-compiler`, builds `bin/ci` by `seed-tool` and runs `bin/ci manual-tests` with the
-words of its matrix and a compiler, `maxon-dev` for the plants jobs, whose tests run `fuzz`, and `maxon` for the others, the job under `timeout-minutes: 40` and that step under 36, with `GH_TOKEN` empty, so the tests are given no token.
+Each takes its compilers through `nightly-fuzz-compiler`, `maxon-dev` beside `maxon`, builds `bin/ci` by `seed-tool` and runs
+`bin/ci manual-tests` with the words of its matrix and both programs, the job under `timeout-minutes: 40` and that step under 36, with `GH_TOKEN` empty, so the tests are given no token.
 It takes no range of seeds and has no permission beyond the workflow's; a red file makes the job, and so the night's verdict, red.
 
 The same night holds the corpus's shared builds to the builds alone, in the job `compare-alone`, on x64 Linux alone.
@@ -1800,12 +1801,15 @@ job does not run: tab-separated, a header, then a row `file`, `where`, `reason` 
 **A new manual file of tests needs no row**: it runs in the first job, by itself. Give it one only where that job is not to run it. The
 command refuses a list with a row for a file that git does not track, a file listed twice, an unknown `where`, a `plants` row for
 another file or no reason, and a job with no file to run; a test of `tools/ci` holds the repository's list to the same, and each `gate` row to a step of the gate. It then runs
-each file of the job one after another, as `<compiler> --hash-seed=<seed> test <dir> --manual --timeout=<ms> --filter=<file>` (a
+each file of the job one after another, as `<program> --hash-seed=<seed> test <dir> --manual --timeout=<ms> --filter=<file>` (a
 plants job gives one `--filter=` for each test of its share, the test's name, and `--json`, since the report in text gives no output of a
 test that passed; its log then holds each test's state, its name and what it wrote), where
 `<dir>` is the file's directory or its project of tests (`tests/servers`), by the rule the gate runs a named file of tests by
-(`tools/gate/suites/testrule.maxon`, which `gate generate` copies into `tools/ci`); the seed is the one of `MAXON_HASH_SEED`, or one drawn
-for the file, and a tier that `MAXON_HASH_TIER` names is given with `--hash-tier=`. A file is red when `maxon test` exits with anything
+(`tools/gate/suites/testrule.maxon`, which `gate generate` copies into `tools/ci`). The same rule gives the program: `maxon-dev`
+for a file below `maxon-bin/dev/`, whose tests run its commands, and `maxon` for every other; a file that asks to be told of
+`maxon-dev`, by calling a function whose name ends in `DevelopmentCompiler`, as the server tests do, runs with its full path in
+`MAXON_DEV_COMPILER`, which the command said for it names. A job given no `maxon-dev` fails before it runs a file. The seed is the one of `MAXON_HASH_SEED`, or one drawn
+for the file, and a tier that `MAXON_HASH_TIER` names is given with `--hash-tier=`. A file is red when its `test` exits with anything
 but 0, is ended, or does not end, when no test of it passed, and when its filter selected tests of a second file. A red file stops none
 of those after it. The result of each file and its seconds are in the log as its run ends, and a red file's reason and the command
 above, which repeats its run from the repository's root, are in the log and the job's summary at once, so that a step that its bound
@@ -1823,7 +1827,7 @@ Each job bounds a file by its own times, `--timeout=` being the bound of each pr
 A run that takes over 75% of the bound of its whole run is named by a warning `Near its time limit` beside its result, and the
 job's own time is weighed by the verdict as every lane's is.
 
-**The shares of the plants file.** `bin/ci manual-tests plants <k>/<n>` runs one of n shares of the file's tests, which the nightly
+**The shares of the plants file.** `bin/ci manual-tests plants <k>/<n> <maxon> <maxon-dev>` runs one of n shares of the file's tests, which the nightly
 runs as n jobs at once. The share is a rule of the rows of the plants files and no list: the tests whose row changes `maxon-bin/`,
 each of which builds a compiler first, in the order of their names, then the others in the order of their names, dealt in turn to the
 shares from the first. So every test is in one share, each share has its part of the rows that build a compiler, and a new row moves

@@ -33,11 +33,19 @@ type CompilerRun
 	end 'seconds'
 end 'CompilerRun'
 
+// What a run is told of maxon-dev beside what it inherits, in the variable developmentCompilerVariable: nothing, or the program.
+union ToldDevelopment
+	untold
+	// given is the path as the command line has it, by which the command that repeats the run names it, and full is the same
+	// from any directory that a test runs in.
+	told(given String, full String)
+end 'ToldDevelopment'
+
 // What runs the compiler.
 interface CompilerRunner
 	// The hash seed of the next run.
 	function seed(mutates self) returns String
-	function ran(mutates self, compiler String, arguments StringArray, root String, deadline WaitDeadlineMs) returns CompilerRun
+	function ran(mutates self, compiler String, arguments StringArray, root String, deadline WaitDeadlineMs, development ToldDevelopment) returns CompilerRun
 end 'CompilerRunner'
 
 type ProcessRunner implements CompilerRunner
@@ -52,17 +60,28 @@ type ProcessRunner implements CompilerRunner
 		return replay.seedForRun()
 	end 'seed'
 
-	function ran(mutates self, compiler String, arguments StringArray, root String, deadline WaitDeadlineMs) returns CompilerRun
+	function ran(mutates self, compiler String, arguments StringArray, root String, deadline WaitDeadlineMs, development ToldDevelopment) returns CompilerRun
 		let directory = try FilePath.from(root) otherwise return CompilerRun.make(CompilerEnding.unended("'{root}' is no directory to run the compiler in"), stdout: "", stderr: "", milliseconds: 0)
-		return collectedRun(compiler, arguments: arguments, directory: directory, deadline: deadline, failure: "`{self.command}` gave no status")
+		return collectedRun(compiler, arguments: arguments, directory: directory, deadline: deadline, failure: "`{self.command}` gave no status", development: development)
 	end 'ran'
 end 'ProcessRunner'
 
-function collectedRun(compiler String, arguments StringArray, consumes directory FilePath, deadline WaitDeadlineMs, failure String) returns CompilerRun
+// This process's environment with maxon-dev named in it.
+function environmentNaming(development String) returns Environment
+	var added = EnvMap.create()
+	added.upsert(developmentCompilerVariable.clone(), value: development.clone())
+	return Environment.inheritUpdating(added)
+end 'environmentNaming'
+
+function collectedRun(compiler String, arguments StringArray, consumes directory FilePath, deadline WaitDeadlineMs, failure String, development ToldDevelopment = ToldDevelopment.untold) returns CompilerRun
 	var config = Configuration.create(Executable.name(compiler.clone()), deadline: deadline, workingDirectory: WorkingDirectory.at(directory))
 	config.arguments = arguments.clone()
 	config.standardOutput = OutputDestination.collect(keptStreamBytes)
 	config.standardError = OutputDestination.collect(keptStreamBytes)
+	match development 'told'
+		untold then break
+		told(_, full) then config.environment = environmentNaming(full)
+	end 'told'
 	let started = Clock.nowMs()
 	let out = try config.run() otherwise (error) 'unended'
 		let written = writtenBeforeTheEnd(error)
@@ -83,18 +102,24 @@ function namedTier() returns String
 	return try Process.environmentVariable(replay.tierVariable) otherwise ""
 end 'namedTier'
 
-// The words a run of the compiler is given, which pin its hash seed and, where one is named, its tier, and the command that repeats
-// the run from the repository's root.
+// The words a run of the compiler is given, which pin its hash seed and, where one is named, its tier, what it is told of maxon-dev,
+// and the command that repeats the run from the repository's root.
 type CompilerCommand
 	let words as StringArray
 	let repeated as String
+	let development as ToldDevelopment
 
-	static function make(compiler String, arguments StringArray, root String, tier String, seed String) returns Self
+	static function make(compiler String, arguments StringArray, root String, tier String, seed String, development ToldDevelopment = ToldDevelopment.untold) returns Self
 		var words = StringArray.create(0)
 		words.push("{replay.seedPrefix}{seed}")
 		if tier != "" then words.push("{replay.tierPrefix}{tier}")
 		words.append(arguments.clone())
-		return Self{words: words, repeated: replay.line(compiler, seed: seed, tier: tier, arguments: arguments, root: root)}
+		var repeated = replay.line(compiler, seed: seed, tier: tier, arguments: arguments, root: root)
+		match development 'told'
+			untold then break
+			told(given, _) then repeated = "{repeated}\nwith {developmentCompilerVariable} set to the full path of {given}"
+		end 'told'
+		return Self{words: words, repeated: repeated, development: development.clone()}
 	end 'make'
 end 'CompilerCommand'
 
@@ -107,7 +132,7 @@ end 'sayWritten'
 // shows what it was running.
 function namedRun(subject String, command CompilerCommand, compiler String, root String, deadline WaitDeadlineMs, mutates runner R, mutates log L) uses R, L returns CompilerRun where R implements CompilerRunner, L implements Log
 	log.say("== {subject}\n{command.repeated}")
-	return runner.ran(compiler, arguments: command.words, root: root, deadline: deadline)
+	return runner.ran(compiler, arguments: command.words, root: root, deadline: deadline, development: command.development)
 end 'namedRun'
 
 // Runs the command and says what it wrote.

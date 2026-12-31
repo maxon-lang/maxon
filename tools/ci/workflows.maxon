@@ -53,8 +53,13 @@ let developmentAsked = "development: "
 
 let developmentDeclined = "development: \"false\""
 
-// The step of tools/ci that runs a command of maxon-dev with the compiler it is given.
-let compareAloneWord = "compare-alone"
+// CI's own program as a workflow's line starts it, and its commands that run or name maxon-dev, which the line passes to them.
+let ciProgram = "bin/ci"
+
+let developmentSteps = ["compare-alone", "manual-tests"]
+
+// The command of either compiler that runs tests, which only maxon-dev runs of the development program.
+let testsCommand = "test"
 
 // The commands that maxon-dev alone has, held to the Commands table of docs/MAXON_DEV.md.
 function developmentCommands() returns StringArray
@@ -420,28 +425,51 @@ function namesShippedCompiler(word String) returns bool
 	return shippedVariables.contains(word) or word.endsWith("/maxon") or word.endsWith("/maxon.exe")
 end 'namesShippedCompiler'
 
-// The command of maxon-dev that the line has maxon run, or has compare-alone run with maxon.
-function developmentCommandOfMaxon(line String) returns String throws Miss
+// The words of a workflow's line, without their quotes.
+function commandWords(line String) returns StringArray
 	var words = StringArray.create(0)
 	for word in line.split(" ") 'spelled'
 		words.push(word.replace("\"", with: "").replace("'", with: ""))
 	end 'spelled'
+	return words
+end 'commandWords'
+
+// The command of maxon-dev that the line has maxon run: one that maxon-dev alone has, or the tests of the development program.
+function developmentCommandOfMaxon(line String) returns String throws Miss
 	var afterCompiler = false
-	for word in words 'words'
+	var testing = false
+	for word in commandWords(line) 'words'
 		if namesShippedCompiler(word) 'compiler'
-			if words.contains(compareAloneWord) then return compareAloneWord.clone()
 			afterCompiler = true
 			continue 'words'
 		end 'compiler'
 		if not afterCompiler or word.startsWith("-") then continue 'words'
+		if testing and runsInDevelopmentProgram(word) then return "{testsCommand} {word}"
 		if developmentCommands().contains(word) then return word.clone()
-		afterCompiler = false
+		testing = word == testsCommand
+		afterCompiler = testing
 	end 'words'
 	throw Miss.notFound
 end 'developmentCommandOfMaxon'
 
-// checkDevelopmentCommands holds each job to running a command of maxon-dev with maxon-dev, and one that reads maxon-dev's path
-// to asking the action of the nightly's compiler for it.
+// The command of CI's program that the line starts without the path of maxon-dev.
+function developmentStepWithoutIt(line String) returns String throws Miss
+	if line.contains(developmentVariable) then throw Miss.notFound
+	var afterProgram = false
+	for word in commandWords(line) 'words'
+		if afterProgram and developmentSteps.contains(word) then return word.clone()
+		afterProgram = word == ciProgram
+	end 'words'
+	throw Miss.notFound
+end 'developmentStepWithoutIt'
+
+function checkDevelopmentStep(line String, job String, path String, mutates findings Findings)
+	let step = try developmentStepWithoutIt(line) otherwise return
+	findings.fail("{path}: the job {job} starts `{ciProgram} {step}` without maxon-dev, which it runs a command of or names to its tests: pass it \"${developmentVariable}\"")
+end 'checkDevelopmentStep'
+
+// checkDevelopmentCommands holds each job to running a command of maxon-dev with maxon-dev, to passing it to the commands of
+// CI's program that take it, and, where it reads maxon-dev's path, to asking the action of the nightly's compiler for it.
 function checkDevelopmentCommands(workflow Workflow, path String, mutates findings Findings)
 	for job in workflow.jobIds() 'jobs'
 		var reads = false
@@ -450,6 +478,7 @@ function checkDevelopmentCommands(workflow Workflow, path String, mutates findin
 			if line.startsWith("#") then continue 'lines'
 			if line.contains(developmentVariable) then reads = true
 			if line.startsWith(developmentAsked) and line != developmentDeclined then asks = true
+			checkDevelopmentStep(line, job: job, path: path, findings: findings)
 			let command = try developmentCommandOfMaxon(line) otherwise continue 'lines'
 			findings.fail("{path}: the job {job} has maxon run `{command}`, which is a command of maxon-dev alone (docs/MAXON_DEV.md): give it \"${developmentVariable}\"")
 		end 'lines'

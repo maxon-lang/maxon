@@ -1,6 +1,6 @@
 // `manual-tests`: which files a job runs by the list, what is refused of the list, what the run of each file comes to and which
-// tests each share of the plants file takes, with a stand-in for the process that runs the compiler; and the nightly's step that
-// runs the command.
+// tests each share of the plants file takes, with a stand-in for the process that runs the compiler; which program runs each file
+// and what it is told of maxon-dev; and the nightly's step that runs the command.
 
 let manualListHead = "file\twhere\treason"
 
@@ -11,6 +11,8 @@ let oneFile = "a/one.manual.maxtest"
 let twoFile = "a/two.manual.maxtest"
 
 let projectFile = "tests/servers/cli/three.manual.maxtest"
+
+let developmentFile = "maxon-bin/dev/fuzz/four.manual.maxtest"
 
 function manualList(rows StringArray) returns String
 	var lines = [manualListHead.clone()]
@@ -66,6 +68,14 @@ function redReport(file String) returns String
 	return "{file}:\n  ✗ it holds    CRASHED\n\nCRASHED  {file} > it holds\n  panic at one.manual.maxtest:3: broken\n\n 0 pass\n 1 fail\n\n 1 test across 1 file.   compile 1ms, run 2ms\n"
 end 'redReport'
 
+// Makes the files under `root` a repository that the command can be run in: with a list of the rows and a maxon-dev.
+function trackedWithList(root FilePath, rows StringArray)
+	writeUnder(root, name: manualListPath, text: manualList(rows))
+	writeUnder(root, name: standInDevelopment, text: "")
+	git(root, arguments: ["init", "-q"])
+	git(root, arguments: ["add", "."])
+end 'trackedWithList'
+
 // A repository of its own that holds the three files of the first job, the project of tests that one of them is of, and a list
 // of the rows.
 function manualRepository(rows StringArray) returns FilePath
@@ -73,9 +83,7 @@ function manualRepository(rows StringArray) returns FilePath
 	for file in [oneFile.clone(), twoFile.clone(), projectFile.clone(), "tests/servers/servers.maxproj"] 'files'
 		writeUnder(root, name: file, text: "")
 	end 'files'
-	writeUnder(root, name: manualListPath, text: manualList(rows))
-	git(root, arguments: ["init", "-q"])
-	git(root, arguments: ["add", "."])
+	trackedWithList(root, rows: rows)
 	return root
 end 'manualRepository'
 
@@ -92,7 +100,7 @@ end 'manualTestsIn'
 
 // The fault the command stops with over the stand-in's repository, empty where it does not stop.
 function manualTestsOver(mutates runner StandInRunner, mutates log RecordedLog, tier String = "", job String = "first", rows StringArray = StringArray.create(0)) returns String
-	return manualTestsIn(manualRepository(rows), words: [job.clone(), standInCompiler.clone()], runner: runner, log: log, tier: tier)
+	return manualTestsIn(manualRepository(rows), words: [job.clone(), standInCompiler.clone(), standInDevelopment.clone()], runner: runner, log: log, tier: tier)
 end 'manualTestsOver'
 
 function plantRow(name String, file String) returns String
@@ -106,9 +114,7 @@ function plantsRepository() returns FilePath
 	writeUnder(root, name: plantTestsFile, text: "")
 	writeUnder(root, name: "tests/runtime/a.plants", text: "# The faults.\n\n{plantRow("one", file: "runtime/a.maxon")}{plantRow("two", file: "maxon-bin/a.maxon")}")
 	writeUnder(root, name: "tests/runtime/model/b.plants", text: plantRow("three", file: "runtime/a.maxon"))
-	writeUnder(root, name: manualListPath, text: manualList(["{plantTestsFile}\tplants\tits rows take long"]))
-	git(root, arguments: ["init", "-q"])
-	git(root, arguments: ["add", "."])
+	trackedWithList(root, rows: ["{plantTestsFile}\tplants\tits rows take long"])
 	return root
 end 'plantsRepository'
 
@@ -120,7 +126,7 @@ end 'plantsReport'
 // A run of the plants is answered with the run that the test holds for it, and else with a green one.
 function plantsTestsOver(mutates runner StandInRunner, mutates log RecordedLog, share String) returns String
 	runner.hold("--json", run: exitedRun(0, stdout: plantsReport("passed", output: "")))
-	return manualTestsIn(plantsRepository(), words: ["plants", share.clone(), standInCompiler.clone()], runner: runner, log: log)
+	return manualTestsIn(plantsRepository(), words: ["plants", share.clone(), standInCompiler.clone(), standInDevelopment.clone()], runner: runner, log: log)
 end 'plantsTestsOver'
 
 function plantTestName(row String, harness String) returns String
@@ -133,7 +139,7 @@ function plantsCommandOf(names StringArray) returns String
 	for name in names 'names'
 		filters = "{filters} --filter={name}"
 	end 'names'
-	return "{standInCompiler} --hash-seed=0000000000000001 test maxon-bin/dev --manual --timeout=1800000{filters} --json"
+	return "{standInDevelopment} --hash-seed=0000000000000001 test maxon-bin/dev --manual --timeout=1800000{filters} --json"
 end 'plantsCommandOf'
 
 function commandOf(seed String, dir String, file String, timeout String = "600000") returns String
@@ -177,12 +183,48 @@ test 'a file`s result is said as it ends, and a red one`s block is in the summar
 	try Expect.equal(log.summaries, expected: "## Manual tests, first job\n{redBlock(oneFile, command: command)}\n| File | Seconds | Result |\n| --- | --- | --- |\n| `{oneFile}` | 12.3 | red |\n| `{twoFile}` | 12.3 | green |\n| `{projectFile}` | 12.3 | green |\n")
 end 'a file`s result is said as it ends, and a red one`s block is in the summary before the next file starts'
 
-test 'the nightly`s step that runs the manual tests has the job`s time and gives them no token'
+// A repository of the first job that also holds a file of the development program and, in the project of tests, one that asks to be
+// told of maxon-dev.
+function mixedRepository() returns FilePath
+	let root = manualRepository(StringArray.create(0))
+	writeUnder(root, name: developmentFile, text: "")
+	writeUnder(root, name: projectFile, text: "test 'a'\n\t_ = harness.builtDevelopmentCompiler()\nend 'a'\n")
+	git(root, arguments: ["add", "."])
+	return root
+end 'mixedRepository'
+
+test 'each file is run by the program that holds it, and one that asks for maxon-dev is told of it'
+	var runner = StandInRunner.make()
+	var log = RecordedLog.make()
+	runner.hold("--filter={developmentFile}", run: exitedRun(1, stdout: redReport(developmentFile)))
+	let root = mixedRepository()
+	let named = try FilePath.from(standInDevelopment) otherwise panic("{standInDevelopment} is no path")
+	let full = named.resolve(root).path.clone()
+	let words = ["first", standInCompiler.clone(), standInDevelopment.clone()]
+	try Expect.equal(manualTestsIn(root, words: words, runner: runner, log: log), expected: "1: 1 of 4 manual files red: {developmentFile}")
+	let developmentCommand = "{standInDevelopment} --hash-seed=0000000000000003 test maxon-bin/dev/fuzz --manual --timeout=600000 --filter={developmentFile}"
+	let projectCommand = commandOf("0000000000000004", dir: "tests/servers", file: projectFile)
+	try Expect.equal(runner.runs.joined(separator: "\n"), expected: "{commandOf("0000000000000001", dir: "a", file: oneFile)}\n{commandOf("0000000000000002", dir: "a", file: twoFile)}\n{developmentCommand}\n{projectCommand}")
+	try Expect.equal(runner.told.joined(separator: "\n"), expected: "untold\nuntold\nuntold\n{full}")
+	try Expect.contains(log.text(), needle: "red: {developmentFile}: `maxon-dev test` exited 1\n")
+	try Expect.contains(log.text(), needle: "== {projectFile}\n{projectCommand}\nwith MAXON_DEV_COMPILER set to the full path of {standInDevelopment}")
+end 'each file is run by the program that holds it, and one that asks for maxon-dev is told of it'
+
+test 'a job whose maxon-dev is not there runs nothing and says so'
+	for words in [["first", standInCompiler.clone(), "bin/no-such-maxon-dev"], ["plants", "1/1", standInCompiler.clone(), "bin/no-such-maxon-dev"]] 'jobs'
+		var runner = StandInRunner.make()
+		var log = RecordedLog.make()
+		try Expect.equal(manualTestsIn(plantsRepository(), words: words, runner: runner, log: log), expected: "1: there is no maxon-dev at bin/no-such-maxon-dev: build it beside maxon (`gate build --dev`), since it runs its own manual files and is told to the tests that ask for it")
+		try Expect.equal(runner.runs.count(), expected: 0)
+	end 'jobs'
+end 'a job whose maxon-dev is not there runs nothing and says so'
+
+test 'the nightly`s step that runs the manual tests has the job`s time, gives them no token and passes them both programs'
 	let workflow = textUnder(checkoutRoot, name: ".github/workflows/nightly-fuzz.yml")
-	try Expect.contains(workflow, needle: "      - name: Run the manual tests\n        timeout-minutes: 36\n        env:\n          GH_TOKEN: \"\"\n        shell: bash\n        run: |\n          set -euo pipefail\n          case \"$\{\{ matrix.job \}\}\" in\n            plants*) compiler=\"$\{DEVELOPMENT_COMPILER:?\}\" ;;\n            *) compiler=\"$LANE_COMPILER\" ;;\n          esac\n          bin/ci manual-tests $\{\{ matrix.job \}\} \"$compiler\"\n")
-	// The plants jobs run the fuzzer, so they have maxon-dev.
-	try Expect.contains(workflow, needle: "          development: $\{\{ startsWith(matrix.job, 'plants') \}\}\n")
-end 'the nightly`s step that runs the manual tests has the job`s time and gives them no token'
+	try Expect.contains(workflow, needle: "      - name: Run the manual tests\n        timeout-minutes: 36\n        env:\n          GH_TOKEN: \"\"\n        shell: bash\n        run: bin/ci manual-tests $\{\{ matrix.job \}\} \"$LANE_COMPILER\" \"$\{DEVELOPMENT_COMPILER:?\}\"\n")
+	// Every job runs files of the development program or tests that are told of it, so each builds maxon-dev.
+	try Expect.contains(workflow, needle: "          development: \"true\"\n      - uses: ./.github/actions/seed-tool\n        with:\n          source: tools/ci\n      - name: Run the manual tests\n")
+end 'the nightly`s step that runs the manual tests has the job`s time, gives them no token and passes them both programs'
 
 test 'each file is run alone, with the gate`s command and a longer timeout, and all green is green'
 	var runner = StandInRunner.make()
@@ -339,10 +381,10 @@ test 'a word that is no job, and a command line of other than the job`s words, a
 	try Expect.equal(manualTestsOver(runner, log: log, job: "fourth"), expected: "2: `fourth` is no job of manual-tests, which are first, second and plants")
 	try Expect.equal(runner.runs.count(), expected: 0)
 	try runManualTests(["first"], root: ".", tier: "", runner: runner, log: log) otherwise (fault) 'stopped'
-		try Expect.equal(fault.message(), expected: "usage: ci manual-tests first <compiler>")
+		try Expect.equal(fault.message(), expected: "usage: ci manual-tests first <maxon> <maxon-dev>")
 		try Expect.equal(runner.runs.count(), expected: 0)
 		var shareless = StandInRunner.make()
-		try Expect.equal(manualTestsIn(plantsRepository(), words: ["plants", standInCompiler.clone()], runner: shareless, log: log), expected: "2: usage: ci manual-tests plants <k>/<n> <compiler>")
+		try Expect.equal(manualTestsIn(plantsRepository(), words: ["plants", standInCompiler.clone(), standInDevelopment.clone()], runner: shareless, log: log), expected: "2: usage: ci manual-tests plants <k>/<n> <maxon> <maxon-dev>")
 		return
 	end 'stopped'
 	panic("one word was taken")

@@ -60,7 +60,7 @@ The executable finds `stdlib/` and `runtime/` by walking up from where it is, so
   `spec-test` and `ircount` by `maxon-dev`, the two runners with `--compiler=` naming the `maxon` it holds to their cases.
   So do CI and the nightly fuzz.
 - The gate's step `selftest` runs `maxon test maxon-bin`, and then `maxon-dev test maxon-bin --program=dev`: the tests of the
-  development program run commands of `maxon-dev`. A file of tests below `maxon-bin/dev/` that a landing runs is run by
-  `maxon-dev` too.
+  development program run commands of `maxon-dev`. A file of tests below `maxon-bin/dev/` that a landing or the nightly's
+  manual tests run is run by `maxon-dev` too.
 - A server test or a test of the gate that runs a command of `maxon-dev` takes it from the variable `MAXON_DEV_COMPILER`,
-  which the gate sets. To run one by hand, set it to a `maxon-dev` built from your sources.
+  which the gate and the nightly's manual tests set. To run one by hand, set it to a `maxon-dev` built from your sources.
