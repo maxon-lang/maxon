@@ -4,10 +4,10 @@
 
 let cCodeStart = mappingEnd
 
-let cStepBytes = 8 as Count
+let cStepBytes = 4 as Count
 
 // The most steps that a row of the table has.
-let cMostSteps = 8 as Count
+let cMostSteps = 19 as Count
 
 let cFunctionBytes = cMostSteps * cStepBytes
 
@@ -99,6 +99,8 @@ type LibcState
 	var registrationsOver = false
 	// abortLocked is whether a thread is in abort and holds its lock.
 	var abortLocked = false
+	// systemRuns is whether a thread is in system, whose actions of before are in its frame.
+	var systemRuns = false
 
 	static function make(textAt Count) returns LibcState
 		return LibcState{textAt: textAt}
@@ -329,7 +331,7 @@ extension Machine
 	end 'cAnswers'
 
 	function cCallReturned(mutates self, args Words)
-		match self.cSystem(args) 'answer'
+		match self.cKernel(args) 'answer'
 			returned(answer) then self.cAnswers(answer)
 			unreturned then return
 		end 'answer'
@@ -362,11 +364,11 @@ extension Machine
 		end 'part'
 	end 'standsAt'
 
-	// cSystem is what the system call that the row of the running step names comes back with. No function names a call itself, since runC made
+	// cKernel is what the system call that the row of the running step names comes back with. No function names a call itself, since runC made
 	// that of the row a switch point.
-	function cSystem(mutates self, args Words) returns CallReturn
+	function cKernel(mutates self, args Words) returns CallReturn
 		return self.syscall(self.cCalled(), args: args)
-	end 'cSystem'
+	end 'cKernel'
 
 	function cCalled() returns Count
 		let step = match thread.running 'running'
@@ -425,7 +427,7 @@ extension Machine
 	end 'cLibcStartMain'
 
 	function cExits(mutates self, status Count)
-		_ = self.cSystem([status and intArgumentMask] as Words)
+		_ = self.cKernel([status and intArgumentMask] as Words)
 	end 'cExits'
 
 	function cPthreadKeyCreate(mutates self)
@@ -581,7 +583,7 @@ extension Machine
 		let new = ir.wrapSub(target.alignDown(sp, alignment: callAlignment), b: 2 * linuxSigactionBytes)
 		let old = ir.wrapAdd(new, b: linuxSigactionBytes)
 		self.storeCAction(new, handler: self.cArgument(1), flags: linuxSaRestart, mask: pendingBit(signal))
-		match self.cSystem([signal, new, old, linuxSignalMaskBytes] as Words) 'answer'
+		match self.cKernel([signal, new, old, linuxSignalMaskBytes] as Words) 'answer'
 			returned(answer) then self.signalSet(answer, old: old)
 			unreturned then return
 		end 'answer'
@@ -605,7 +607,7 @@ extension Machine
 	end 'signalSet'
 
 	function cRestoreRt(mutates self)
-		_ = self.cSystem(Words.create(0))
+		_ = self.cKernel(Words.create(0))
 	end 'cRestoreRt'
 
 	function cCalloc(mutates self)
@@ -630,7 +632,7 @@ extension Machine
 			self.noBlock()
 			throw Miss.notFound
 		end 'pastAll'
-		let start = match consumes self.cSystem([0, length, linuxProtReadWrite, linuxMapAnonPrivate, ir.bitsOfWord(backend.noFile as ir.Word), 0] as Words) 'asked'
+		let start = match consumes self.cKernel([0, length, linuxProtReadWrite, linuxMapAnonPrivate, ir.bitsOfWord(backend.noFile as ir.Word), 0] as Words) 'asked'
 			returned(answer) gives answer
 			unreturned throws Miss.notFound
 		end 'asked'
@@ -663,7 +665,7 @@ extension Machine
 				self.gap(casewords.GapKind.processes, what: "a free of {block:x}, which is no block of C's")
 				return
 			end 'other'
-			_ = self.cSystem([start, length] as Words)
+			_ = self.cKernel([start, length] as Words)
 		end 'block'
 		self.cReturnsKeeping(0)
 	end 'cFree'
@@ -805,6 +807,15 @@ extension Machine
 		self.cCallReturned(Words.create(0))
 	end 'cGetpid'
 
+	function cSetsid(mutates self)
+		self.cCallReturned(Words.create(0))
+	end 'cSetsid'
+
+	// cExecv is execv(path, vector), with the environment of C's.
+	function cExecv(mutates self)
+		self.cCallReturned([self.cArgument(0), self.cArgument(1), self.libcState().environment] as Words)
+	end 'cExecv'
+
 	function cGetpgrp(mutates self)
 		self.cCallReturned([0] as Words)
 	end 'cGetpgrp'
@@ -851,7 +862,7 @@ extension Machine
 	end 'cRaise'
 
 	function raiseKeeps(mutates self, index Count, args Words)
-		match self.cSystem(args) 'answer'
+		match self.cKernel(args) 'answer'
 			returned(answer) then self.keeps(index, value: answer)
 			unreturned then return
 		end 'answer'
@@ -870,7 +881,7 @@ extension Machine
 	// frames and libc's memory too.
 	function cForks(mutates self)
 		self.goesOn()
-		match self.cSystem([target.linuxSignalNumber("SIGCHLD"), 0, 0, 0, 0] as Words) 'answer'
+		match self.cKernel([target.linuxSignalNumber("SIGCHLD"), 0, 0, 0, 0] as Words) 'answer'
 			returned(answer) then thread.regs.setWord(syscallResult(), value: answer)
 			unreturned then return
 		end 'answer'
@@ -914,7 +925,7 @@ extension Machine
 			return
 		end 'parent'
 		if step == cDaemonChild 'child'
-			match self.cSystem(Words.create(0)) 'session'
+			match self.cKernel(Words.create(0)) 'session'
 				returned(answer) then self.cAnswers(answer if isErrno(answer) else 0)
 				unreturned then return
 			end 'session'

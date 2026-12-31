@@ -1,0 +1,92 @@
+// C's system in a foreign library's worker gives the end of its shell, by an exit or by a signal, and says that there is a shell. While the shell runs, C
+// ignores the signals of the terminal's keys in the worker, whose handler of SIGINT is `exit` here and would end it, and the shell takes them by default,
+// so that a SIGINT to both ends the shell alone. After it the worker has its handler again.
+//
+// The shell tells its id by a FIFO, whose reader then knows that C is in its call. The worker waits for the shell only after that has ended, so the id
+// is the shell's until then.
+// with: runtime/foreigners
+// with: runtime/members
+// with: runtime/runs
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> there is a shell: true
+//> exit 3: exited 3
+//> a shell that a signal ends: signalled 15
+//> the shell's own name: sh
+//> SIGINT to the worker and to the shell: signalled 2
+//> the worker goes on, with its handler of SIGINT again: true
+//> a shell that takes SIGINT after that: signalled 2
+
+let symbolIndex = 1 as Count
+
+// The indexes of the green thread's arguments: the worker and the path of the FIFO.
+let keyWorker = 0
+
+let keyPath = 1
+
+function main() returns ExitCode
+	leaveNoCore()
+	let worker = clibrary()
+	print("there is a shell: {(resultOf(worker, name: "system", words: 1) and lowHalfMask) != 0}\n")
+	print("exit 3: {endOf(worker, command: "exit 3")}\n")
+	print("a shell that a signal ends: {endOf(worker, command: "kill -TERM $$; exit 1")}\n")
+	print("the shell's own name: {nameOfShell(worker)}")
+	known(worker, index: symbolIndex, name: "dlsym", words: 2)
+	let leaves = wordAfter(worker, index: symbolIndex, leads: true, word: 0, text: "exit")
+	_ = resultOf(worker, name: "signal", words: 2, first: linuxSigint, second: leaves)
+	print("SIGINT to the worker and to the shell: {endWithKey(worker)}\n")
+	let handler = resultOf(worker, name: "signal", words: 2, first: linuxSigint, second: leaves)
+	print("the worker goes on, with its handler of SIGINT again: {handler == leaves}\n")
+	print("a shell that takes SIGINT after that: {endOf(worker, command: "kill -INT $$; exit 1")}\n")
+	foreignClose(worker)
+	return 0
+end 'main'
+
+function endOf(worker Count, command String) returns String
+	let status = shellOf(worker, command: command)
+	let kind = "signalled" if statusKindOf(status) == resultSignalled else "exited"
+	return "{kind} {statusCodeOf(status)}"
+end 'endOf'
+
+function pathOfTest() returns String
+	var refused = 0 as Count
+	return "{osTemporaryPath(__Raw.addressOf(refused))}/maxon-system-{osProcessId()}"
+end 'pathOfTest'
+
+function deleted(path String)
+	var refused = 0 as Count
+	osDelete(path, takesLink: false, errorAddress: __Raw.addressOf(refused))
+end 'deleted'
+
+function nameOfShell(worker Count) returns String
+	let path = pathOfTest()
+	if shellOf(worker, command: "echo \"$0\" > {path}") != 0 then panic("the shell wrote no name")
+	let name = fileText(path)
+	deleted(path)
+	return name
+end 'nameOfShell'
+
+function endWithKey(worker Count) returns String
+	let path = pathOfTest()
+	let name = cPathOf(path)
+	if failed(dsFifoMade(name)) then panic("the test has no FIFO")
+	let sender = greenSpawn(__Raw.codeAddress("sendsTheKey"))
+	greenSetArgument(sender, index: keyWorker, value: workerPid(worker))
+	greenSetArgument(sender, index: keyPath, value: name)
+	greenReady(sender)
+	let ending = endOf(worker, command: "echo $$ > {path}; exec sleep 600")
+	_ = greenAwait(sender)
+	freeUncounted(name)
+	deleted(path)
+	return ending
+end 'endWithKey'
+
+// sendsTheKey reads the shell's id and sends SIGINT to the worker and then to the shell, as a key of the terminal does to both.
+function sendsTheKey(g Count) returns Count
+	let name = greenArgument(g, index: keyPath)
+	let path = stringOfBytes(name, length: terminatedLength(name))
+	let told = fileText(path)
+	let shell = decimalOf(stringOfBytes(__Raw.stringBytes(told), length: __Raw.wrappingSub(__Raw.stringLength(told), right: 1)))
+	if failed(signalProcess(greenArgument(g, index: keyWorker), signal: linuxSigint)) then panic("the worker took no signal")
+	if failed(signalProcess(shell, signal: linuxSigint)) then panic("the shell took no signal")
+	return 0
+end 'sendsTheKey'

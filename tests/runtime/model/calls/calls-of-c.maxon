@@ -26,6 +26,9 @@
 //> exit: exited 3
 //> daemon: exited 0
 //> usleep: of a microsecond: 0
+//> system: there is a shell: 1, and one that exits with 3: 768
+//> setsid: of its own: true, and of one that leads a group: -1, errno 1
+//> execv: of a file that nobody may execute: -1, errno 13
 //> pthread_exit: exited 0
 //> __nptl_deallocate_tsd: exited(5)
 //> ftruncate: of the section to its own length: 0, shorter: -1, errno 1, longer: -1, errno 1, to a negative one: -1, errno 22, of no descriptor: -1, errno 9, of no descriptor to a negative one: -1, errno 22, and of the standard input: -1, errno 22
@@ -73,6 +76,7 @@ foreign type C has library "libc.so.6"
 	foreign function dlsym(library Address, name String) returns Address
 	foreign function thrd_create(thread Address, code Address, argument Address) returns CInt
 	foreign function thrd_join(thread Address, result Address) returns CInt
+	foreign function execv(path String, words Address) returns CInt
 	foreign function dlerror() returns ForeignMaybeNull with String
 end 'C'
 
@@ -163,6 +167,14 @@ function main() returns ExitCode
 	ended("exit", words: 1, first: 3)
 	ended("daemon", words: 2, first: 1)
 	print("usleep: of a microsecond: {answer(worker, name: "usleep", words: 1, first: 1)}\n")
+	shells()
+	var executing = try C.open() otherwise (e) 'failed'
+		panic("{openText(e)}")
+	end 'failed'
+	try executes(executing) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	executing.close()
 	ended("pthread_exit", words: 1, first: 0)
 	var keyed = try C.open() otherwise (e) 'failed'
 		panic("{openText(e)}")
@@ -327,6 +339,22 @@ function forks(worker Count)
 	let ended = resultOf(worker, name: "wait", words: 1) and lowHalfMask
 	print("fork, wait: C waits for the process that it forked: {child != 0 and ended == child}, and there is no other: {answer(worker, name: "wait", words: 1)}\n")
 end 'forks'
+
+// shells has C's system run a shell, and then has the worker lead a session, which a process that leads a group cannot begin.
+function shells()
+	let worker = clibrary()
+	let there = answer(worker, name: "system", words: 1)
+	print("system: there is a shell: {there}, and one that exits with 3: {shellOf(worker, command: "exit 3")}\n")
+	let own = resultOf(worker, name: "setsid", words: 0) and lowHalfMask
+	print("setsid: of its own: {own == workerPid(worker)}, and of one that leads a group: {answer(worker, name: "setsid", words: 0)}\n")
+	foreignClose(worker)
+end 'shells'
+
+function executes(mutates c C) throws ForeignError
+	let block = try c.calloc(1, bytes: blockBytes)
+	let refused = try c.execv("/dev/null", words: block)
+	print("execv: of a file that nobody may execute: {refused}, errno {c.lastError().errno}\n")
+end 'executes'
 
 // truncations cuts the section, which is sealed against a change of its length, by its descriptor, which the worker has under the program's number.
 function truncations(worker Count)

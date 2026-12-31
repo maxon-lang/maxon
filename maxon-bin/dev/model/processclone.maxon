@@ -119,16 +119,21 @@ extension Machine
 		self.leaves(system.tree.unnames(at, now: now))
 	end 'forgetProcessEntry'
 
+	// standsInC is whether the running thread is in a function of C's.
+	function standsInC() returns bool
+		return process.libc.isLoaded() and not thread.inFrame
+	end 'standsInC'
+
 	// vforkCall is vfork(), which is clone(CLONE_VM or CLONE_VFORK or SIGCHLD).
 	function vforkCall(mutates self, args Words) returns SyscallOutcome
 		return self.cloneProcess(true)
 	end 'vforkCall'
 
-	// The child of a program of the system has a copy of all that it keeps, and is at the same clone, which gives it 0.
-	function cloneProcess(mutates self, vfork bool) returns SyscallOutcome
-		let inC = process.libc.isLoaded() and not thread.inFrame
+	// The child runs on the caller's stack, or on one that C gave it. The child of a program of the system has a copy of all that it keeps, and is at the same clone, which gives it 0.
+	function cloneProcess(mutates self, vfork bool, stack Count = 0) returns SyscallOutcome
+		let inC = self.standsInC()
 		let traced = process.trace.isTracing()
-		if not thread.inFrame and not traced and (not inC or vfork) then return gapOf(casewords.GapKind.processes, what: "clone of a process outside a function of the IR")
+		if not thread.inFrame and not traced and not inC then return gapOf(casewords.GapKind.processes, what: "clone of a process outside a function of the IR")
 		let owner = try system.processes.count() as ProcessIndex otherwise panic("model: more processes than threads")
 		let index = placeOf(system.threads.count())
 		let pid = self.registerChild(index, vfork: vfork)
@@ -154,6 +159,7 @@ extension Machine
 		// visitSyscall advances before dispatch. The child must resume on clone itself to collect its zero result.
 		// C's code is at its next step already, whose register of the result clonedThread gives the zero.
 		var child = self.clonedThread(pid, pc: thread.pc if inC or traced else self.stoppedInFrame())
+		if stack != 0 then child.regs.setSp(stack)
 		child.frames = thread.frames.clone()
 		if not inC then child.resume = Resume.answered
 		if not inC and not traced then child.frames.atInstr = table.predecessor(child.frames.atInstr)

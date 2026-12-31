@@ -225,7 +225,6 @@ extension Machine
 		end 'unloaded'
 		var steps = ImageSteps.ownCode
 		let byLoader = system.tree.entry(image).node == system.tree.entry(system.tree.entryAt(systemLoaderPath)).node
-		if process.libc.isLoaded() then return gapOf(casewords.GapKind.processes, what: "execve of {path} by a foreign library's worker")
 		let ofSystem = not byLoader and not system.tree.nodeAt(image).isProgramImage
 		if ofSystem and not system.tree.nodeAt(image).body.isTracedProgram() 'unmodelled'
 			let named = path.clone() if image == opened else "{system.tree.pathOf(image)}, the interpreter of the script {path}"
@@ -285,6 +284,7 @@ extension Machine
 		system.tree.setsImage(process.id, entry: TreeEntry.at(image))
 		process.hasOwnRuntime = false
 		process.trace = Tracing.untraced
+		process.libc = Libc.noLoader
 		pending.part = ExecPart.memoryReleased
 		process.execPending = PendingExec.pending(pending)
 	end 'releaseForImage'
@@ -320,11 +320,7 @@ extension Machine
 		// The supplied name survives a symlink lookup even when the executable is the caller's own image.
 		let name = (try pending.path.split("/").last() otherwise panic("model: an exec path with no name")).clone()
 		thread.comm = name.sliceBytes(0, endPos: smaller(name.byteLength(), b: taskNameBytes)).clone()
-		for mutates action in process.actions 'signals'
-			let ignored = action.handler == linuxSigIgnore
-			action = SignalAction.unset()
-			if ignored then action.handler = linuxSigIgnore
-		end 'signals'
+		process.actionsCleared()
 		process.timers.list.clear()
 		if pending.steps.isTraced() 'trace'
 			self.startTrace(pending)

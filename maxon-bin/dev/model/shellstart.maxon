@@ -3,10 +3,8 @@
 
 let shellName = "sh"
 
-// The arguments of `sh -c line name words...`.
+// Where the arguments of `sh -c line name words...` have the line, or the `--` before it.
 let shellLineAt = 2 as Count
-
-let shellWordsAt = 3 as Count
 
 // The directories that dash looks in where the environment has no PATH, as Ubuntu builds it.
 let shellDefaultPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -34,12 +32,18 @@ function isSystemCommand(path String) returns bool
 	return false
 end 'isSystemCommand'
 
+// shellLinePlace is where the arguments of a shell have its line, before which `--`, as the system of C has it, says that no more options come.
+function shellLinePlace(args Texts) returns Count
+	return table.successor(shellLineAt) if table.itemAt(args, at: shellLineAt) == "--" else shellLineAt
+end 'shellLinePlace'
+
 // shellLineOf is the line that `sh`, executed by a path, runs by its arguments, and throws for a form of it that the model has no run of.
 function shellLineOf(args Texts, path String) returns ShellLine throws ShellRefusal
 	if args.count() <= shellLineAt or table.itemAt(args, at: 0).startsWith("-") or table.itemAt(args, at: 1) != "-c" then throw ShellRefusal.unmodelled(unknownRun(path, args: args))
-	let text = table.itemAt(args, at: shellLineAt)
+	let place = shellLinePlace(args)
+	let text = try args.get(place) otherwise throw ShellRefusal.unmodelled(unknownRun(path, args: args))
 	// An option may stand between `-c` and its line.
-	if text.startsWith("-") or text.startsWith("+") then throw ShellRefusal.unmodelled(unknownRun(path, args: args))
+	if place == shellLineAt and (text.startsWith("-") or text.startsWith("+")) then throw ShellRefusal.unmodelled(unknownRun(path, args: args))
 	return try ShellLine.parsed(text)
 end 'shellLineOf'
 
@@ -136,7 +140,7 @@ extension ShellTrace
 	static function start(consumes line ShellLine, args Texts, env Texts, pid Count) returns ShellTrace
 		let steps = try programSteps(shellName) otherwise panic("model: the shell has no row of the programs")
 		var arguments = Texts.create(0)
-		for at in shellWordsAt upto args.count() 'arguments'
+		for at in table.successor(shellLinePlace(args)) upto args.count() 'arguments'
 			arguments.push(table.itemAt(args, at: at).clone())
 		end 'arguments'
 		if arguments.isEmpty() then arguments.push(table.itemAt(args, at: 0).clone())

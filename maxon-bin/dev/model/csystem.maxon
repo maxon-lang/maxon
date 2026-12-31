@@ -1,0 +1,322 @@
+// system of C in a foreign library's worker, as glibc makes it (cfunctions.tsv): the shell's process shares the worker's memory until its execve, and
+// has a stack of its own there, while SIGINT and SIGQUIT are ignored and SIGCHLD is blocked in the worker until the shell has ended.
+
+// SystemWord is a word of the frame of system, which has the words that follow it up to the next: the return address, by which the frame names its
+// caller, the line, the shell's process and why it has none, its status, the mask of before and the one while the process is made, a set of signals,
+// the shell's stack, the actions of SIGINT and SIGQUIT of before and a new one, the vector of
+// the shell and the texts that it names.
+enum SystemWord
+	caller = 0
+	line = 1
+	child = 2
+	errno = 3
+	status = 4
+	mask = 5
+	making = 6
+	set = 7
+	stack = 8
+	interrupt = 9
+	quit = 13
+	action = 17
+	vector = 21
+	path = 26
+	name = 27
+	option = 28
+	lineNext = 29
+	noLine = 30
+end 'SystemWord'
+
+let systemFrameWords = 32 as Count
+
+let systemIgnoresQuit = 1 as Count
+
+let systemBlocksChild = 2 as Count
+
+let systemMaps = 3 as Count
+
+let systemBlocks = 4 as Count
+
+let systemClones = 5 as Count
+
+let systemUnmaps = 6 as Count
+
+let systemUnblocks = 7 as Count
+
+let systemWaits = 8 as Count
+
+let systemWaited = 10 as Count
+
+let systemRestoresInterrupt = 11 as Count
+
+let systemRestoresQuit = 12 as Count
+
+let systemRestoresMask = 13 as Count
+
+let systemReturns = 14 as Count
+
+let systemChild = 15 as Count
+
+let systemChildQuit = 16 as Count
+
+let systemChildMask = 17 as Count
+
+// The stack that posix_spawn maps for the process of a program with four arguments and no attribute that needs more (spawni.c).
+let spawnStackBytes = 36864 as Count
+
+// The status of a shell that did not start, as of one that exits with 127.
+let systemUnstarted = 0x7F00 as Count
+
+extension Machine
+	// systemWord is where a word of the frame of system lies, whose child has the address of the frame in the first word of its own stack.
+	function systemWord(word SystemWord) returns Count
+		return systemPlace(thread.regs.sp(), word: word)
+	end 'systemWord'
+
+	function systemKept(mutates self, word SystemWord) returns Count
+		return self.loadWord(self.systemWord(word))
+	end 'systemKept'
+
+	function systemKeeps(mutates self, word SystemWord, value Count)
+		self.storeWord(self.systemWord(word), value: value)
+	end 'systemKeeps'
+
+	// cSystem is system(line), and system(null), which says whether there is a shell by whether it runs one.
+	function cSystem(mutates self, step Count)
+		if step >= systemChild 'child'
+			self.systemsChild(step)
+			return
+		end 'child'
+		if step == systemIgnoresQuit 'quit'
+			self.systemIgnores("SIGQUIT", old: SystemWord.quit)
+			return
+		end 'quit'
+		if step == systemBlocksChild 'blocks'
+			self.systemKeeps(SystemWord.set, value: pendingBit(target.linuxSignalNumber("SIGCHLD")))
+			self.cGoesOnAfter([linuxSigBlock, self.systemWord(SystemWord.set), self.systemWord(SystemWord.mask), linuxSignalMaskBytes] as Words)
+			return
+		end 'blocks'
+		if step == systemMaps 'maps'
+			self.systemMapped()
+			return
+		end 'maps'
+		if step == systemBlocks 'all'
+			if self.cBlocksSignals(self.systemWord(SystemWord.set), old: self.systemWord(SystemWord.making)) then self.goesOn()
+			return
+		end 'all'
+		if step == systemClones 'clones'
+			self.systemMakesChild()
+			return
+		end 'clones'
+		if step == systemUnmaps 'unmaps'
+			self.systemMade(thread.regs.word(syscallResult()))
+			self.cGoesOnAfter([self.systemKept(SystemWord.stack), spawnStackBytes] as Words)
+			return
+		end 'unmaps'
+		if step == systemUnblocks 'unblocks'
+			self.cGoesOnAfter([linuxSigSetMask, self.systemWord(SystemWord.making), 0, linuxSignalMaskBytes] as Words)
+			if self.systemKept(SystemWord.errno) != 0 then thread.pc = cStepAddress(CFunction.system, step: systemRestoresInterrupt)
+			return
+		end 'unblocks'
+		if step >= systemWaits and step <= systemWaited 'waits'
+			self.systemWaitsAt(step)
+			return
+		end 'waits'
+		if step == systemRestoresInterrupt 'interrupt'
+			self.systemRestores("SIGINT", old: SystemWord.interrupt)
+			return
+		end 'interrupt'
+		if step == systemRestoresQuit 'restoresQuit'
+			self.systemRestores("SIGQUIT", old: SystemWord.quit)
+			return
+		end 'restoresQuit'
+		if step == systemRestoresMask 'mask'
+			self.cGoesOnAfter([linuxSigSetMask, self.systemWord(SystemWord.mask), 0, linuxSignalMaskBytes] as Words)
+			return
+		end 'mask'
+		if step == systemReturns 'returns'
+			self.systemEnds()
+			return
+		end 'returns'
+		self.systemBegins()
+	end 'cSystem'
+
+	// cGoesOnAfter makes the system call of the running step, which cannot fail, and goes on at the next one.
+	function cGoesOnAfter(mutates self, args Words)
+		if self.cKernel(args).isReturned() then self.goesOn()
+	end 'cGoesOnAfter'
+
+	function systemBegins(mutates self)
+		var state = self.libcState()
+		if state.systemRuns 'second'
+			self.gap(casewords.GapKind.processes, what: "a system of C's while another thread of the process is in one")
+			return
+		end 'second'
+		state.systemRuns = true
+		process.libc = Libc.libc(state)
+		let line = self.cArgument(0)
+		let caller = self.loadWord(thread.regs.sp())
+		self.lowerSp(ir.wrapSub(thread.regs.sp(), b: systemFrameWords * bytesPerWord))
+		self.systemKeeps(SystemWord.caller, value: caller)
+		self.systemKeeps(SystemWord.line, value: line)
+		self.systemKeeps(SystemWord.errno, value: 0)
+		self.systemKeeps(SystemWord.status, value: cErrorResult)
+		for (word, text) in [(SystemWord.path, "/bin/sh"), (SystemWord.name, "sh"), (SystemWord.option, "-c"), (SystemWord.lineNext, "--"), (SystemWord.noLine, "exit 0")] 'texts'
+			self.systemKeepsText(word, text: text)
+		end 'texts'
+		let runs = line if line != 0 else self.systemWord(SystemWord.noLine)
+		let vector = self.systemWord(SystemWord.vector)
+		for (at, word) in ([self.systemWord(SystemWord.name), self.systemWord(SystemWord.option), self.systemWord(SystemWord.lineNext), runs, 0] as Words).enumerated() 'vector'
+			self.storeWord(wordsPast(vector, words: at as Count), value: word)
+		end 'vector'
+		self.systemIgnores("SIGINT", old: SystemWord.interrupt)
+	end 'systemBegins'
+
+	function systemKeepsText(mutates self, word SystemWord, text String)
+		var bytes = text.toByteArray()
+		bytes.push(0 as Byte)
+		for (at, byte) in bytes.enumerated() 'bytes'
+			self.store(ir.wrapAdd(self.systemWord(word), b: at as Count), value: byte as Count, width: ir.RawWidth.width8)
+		end 'bytes'
+	end 'systemKeepsText'
+
+	function systemIgnores(mutates self, signal String, old SystemWord)
+		let new = self.systemWord(SystemWord.action)
+		self.storeCAction(new, handler: linuxSigIgnore, flags: 0, mask: 0)
+		self.cGoesOnAfter([target.linuxSignalNumber(signal), new, self.systemWord(old), linuxSignalMaskBytes] as Words)
+	end 'systemIgnores'
+
+	function systemRestores(mutates self, signal String, old SystemWord)
+		self.cGoesOnAfter([target.linuxSignalNumber(signal), self.systemWord(old), 0, linuxSignalMaskBytes] as Words)
+	end 'systemRestores'
+
+	// systemMapped maps the shell's stack. Without one posix_spawn makes no process, and all that is left is to undo.
+	function systemMapped(mutates self)
+		match self.cMapsStack(spawnStackBytes, protection: linuxProtReadWrite) 'mapping'
+			unreturned then return
+			returned(start) then self.systemHasStack(start)
+		end 'mapping'
+	end 'systemMapped'
+
+	function systemHasStack(mutates self, start Count)
+		if isErrno(start) 'refused'
+			self.systemMade(start)
+			thread.pc = cStepAddress(CFunction.system, step: systemRestoresInterrupt)
+			return
+		end 'refused'
+		self.systemKeeps(SystemWord.stack, value: start)
+		self.storeWord(systemChildSp(start), value: thread.regs.sp())
+		self.goesOn()
+	end 'systemHasStack'
+
+	// systemMakesChild makes the process of the shell, which begins at its own step, and waits until that has executed the shell.
+	function systemMakesChild(mutates self)
+		if thread.resume == Resume.answered 'woken'
+			self.callStep(self.cCalled(), bytes: cStepBytes)
+			return
+		end 'woken'
+		let call = self.cCalled()
+		let args = [linuxCloneChildFlags, systemChildSp(self.systemKept(SystemWord.stack)), 0, 0, 0] as Words
+		thread.pc = cStepAddress(CFunction.system, step: systemChild)
+		let made = self.registeredCall(call, args: args)
+		thread.pc = cStepAddress(CFunction.system, step: systemClones)
+		match made 'made'
+			returned(value) then self.callStepDone(value, bytes: cStepBytes)
+			unreturned then return
+		end 'made'
+	end 'systemMakesChild'
+
+	// systemMade notes the process that the shell has, or why it has none.
+	function systemMade(mutates self, answer Count)
+		if isErrno(answer) 'refused'
+			self.systemKeeps(SystemWord.errno, value: ir.wrapSub(0, b: answer))
+			self.systemKeeps(SystemWord.status, value: systemUnstarted)
+			return
+		end 'refused'
+		self.systemKeeps(SystemWord.child, value: answer)
+	end 'systemMade'
+
+	// systemWaitsAt waits for the end of the shell, again after each signal that a handler of the worker's took.
+	function systemWaitsAt(mutates self, step Count)
+		if step == systemWaits 'registers'
+			for (at, word) in ([self.systemKept(SystemWord.child), self.systemWord(SystemWord.status), 0, 0] as Words).enumerated() 'words'
+				thread.regs.setWord(syscallArg(at as Count), value: word)
+			end 'words'
+			self.goesOn()
+			return
+		end 'registers'
+		if step != systemWaited 'call'
+			self.callStep(self.cCalled(), bytes: cStepBytes)
+			return
+		end 'call'
+		let answer = thread.regs.word(syscallResult())
+		if answer == errnoWord(linuxEintr) 'again'
+			thread.pc = cStepAddress(CFunction.system, step: systemWaits)
+			return
+		end 'again'
+		if isErrno(answer) 'lost'
+			self.systemKeeps(SystemWord.errno, value: ir.wrapSub(0, b: answer))
+			self.systemKeeps(SystemWord.status, value: cErrorResult)
+		end 'lost'
+		self.goesOn()
+	end 'systemWaitsAt'
+
+	function systemEnds(mutates self)
+		let status = self.systemKept(SystemWord.status) and intArgumentMask
+		let errno = self.systemKept(SystemWord.errno)
+		let asked = self.systemKept(SystemWord.line) == 0
+		if self.halted() then return
+		thread.regs.setSp(wordsPast(thread.regs.sp(), words: systemFrameWords))
+		var state = self.libcState()
+		state.systemRuns = false
+		process.libc = Libc.libc(state)
+		let result = status if not asked else 1 if status == 0 else 0
+		if errno == 0 'ran'
+			self.cReturnsInt(result)
+			return
+		end 'ran'
+		self.cFails(errno, result: self.cIntResult(result))
+	end 'systemEnds'
+
+	// systemsChild is a step of the process that becomes the shell. The clone of glibc's (CLONE_CLEAR_SIGHAND) leaves it no handler, and it takes by
+	// default those of SIGINT and SIGQUIT that the worker did not ignore before.
+	function systemsChild(mutates self, step Count)
+		let own = thread.regs.sp()
+		if step == systemChild 'interrupt'
+			process.actionsCleared()
+			self.systemDefaults("SIGINT", old: SystemWord.interrupt)
+			return
+		end 'interrupt'
+		if step == systemChildQuit 'quit'
+			self.systemDefaults("SIGQUIT", old: SystemWord.quit)
+			return
+		end 'quit'
+		let frame = self.loadWord(own)
+		if step == systemChildMask 'mask'
+			self.cGoesOnAfter([linuxSigSetMask, systemPlace(frame, word: SystemWord.mask), 0, linuxSignalMaskBytes] as Words)
+			return
+		end 'mask'
+		if self.cKernel([systemPlace(frame, word: SystemWord.path), systemPlace(frame, word: SystemWord.vector), self.libcState().environment] as Words).isReturned() then self.gap(casewords.GapKind.processes, what: "a system of C's whose shell the system does not execute")
+	end 'systemsChild'
+
+	function systemDefaults(mutates self, signal String, old SystemWord)
+		let frame = self.loadWord(thread.regs.sp())
+		let before = self.loadWord(ir.wrapAdd(systemPlace(frame, word: old), b: linuxSigactionHandlerOffset))
+		if self.halted() then return
+		if before == linuxSigIgnore 'ignored'
+			self.goesOn()
+			return
+		end 'ignored'
+		let new = systemPlace(frame, word: SystemWord.action)
+		self.storeCAction(new, handler: 0, flags: 0, mask: 0)
+		self.cGoesOnAfter([target.linuxSignalNumber(signal), new, 0, linuxSignalMaskBytes] as Words)
+	end 'systemDefaults'
+end 'Machine'
+
+function systemPlace(frame Count, word SystemWord) returns Count
+	return wordsPast(frame, words: word.rawValue as Count)
+end 'systemPlace'
+
+// systemChildSp is the stack pointer that the shell's process begins with on its stack.
+function systemChildSp(stack Count) returns Count
+	return ir.wrapSub(ir.wrapAdd(stack, b: spawnStackBytes), b: callAlignment)
+end 'systemChildSp'

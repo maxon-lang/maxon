@@ -11207,6 +11207,9 @@ same routines and the same image.
     (`unmodelled`). An unwinder of C's that asks the personality of the entry has the worker ended by the runtime, as natively.
   - **The stack that C runs the worker on** is the one that the loader mapped for the process, with nothing mapped below it, and `stackEnd` holds C's frames,
     the stubs' and the entry's to it, at every level of callbacks.
+  - **`system` of C** (`csystem.maxon`) is a clone that shares the worker's memory, on a stack that C maps for it, an execve of `/bin/sh -c -- <line>` and a wait for
+    that process alone, as glibc makes them: C ignores SIGINT and SIGQUIT and blocks SIGCHLD meanwhile and then puts back what was there, and the shell
+    takes the two signals by default where C did not ignore them before. A second `system` of the process while one runs is a gap.
   - **The keys of pthread** (`pthread_key_create`, `pthread_getspecific`, `pthread_setspecific`) are the process's, with a value for each thread. The destructor of a key
     runs as a thread ends by C, in the rounds of glibc's `__nptl_deallocate_tsd`. A value of a key from the 33rd on, for which C allocates memory, is a gap.
   - **The threads of C** (`cthreads.maxon`) are made by `thrd_create` as glibc makes them: a mapping with a guard page and the area of C's at its top, so each has its own

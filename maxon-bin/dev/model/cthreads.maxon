@@ -157,8 +157,13 @@ extension Machine
 	// cBlocksSignals blocks every signal and keeps the mask of before at old, 0 for nowhere, and says whether the run goes on.
 	function cBlocksSignals(mutates self, set Count, old Count) returns bool
 		self.storeWord(set, value: everySignal)
-		return self.cSystem([linuxSigBlock, set, old, linuxSignalMaskBytes] as Words).isReturned()
+		return self.cKernel([linuxSigBlock, set, old, linuxSignalMaskBytes] as Words).isReturned()
 	end 'cBlocksSignals'
+
+	// cMapsStack maps the memory of a stack that C makes.
+	function cMapsStack(mutates self, bytes Count, protection Count) returns CallReturn
+		return self.cKernel([0, bytes, protection, linuxMapAnonPrivate or linuxMapStack, ir.bitsOfWord(backend.noFile as ir.Word), 0] as Words)
+	end 'cMapsStack'
 
 	// cThrdCreate is thrd_create(thread, code, argument).
 	function cThrdCreate(mutates self, step Count)
@@ -178,7 +183,7 @@ extension Machine
 			return
 		end 'clones'
 		if step == createUnblocks 'unblocks'
-			if not self.cSystem([linuxSigSetMask, self.keptAt(keptThird), 0, linuxSignalMaskBytes] as Words).isReturned() then return
+			if not self.cKernel([linuxSigSetMask, self.keptAt(keptThird), 0, linuxSignalMaskBytes] as Words).isReturned() then return
 			if self.kept(keptSecond) == cThreadDone 'made'
 				self.cReturnsInt(cThreadDone)
 				return
@@ -187,10 +192,10 @@ extension Machine
 			return
 		end 'unblocks'
 		if step == createUnmaps 'unmaps'
-			if self.cSystem([self.kept(keptFirst), cThreadMappingBytes] as Words).isReturned() then self.cReturnsInt(cThreadError)
+			if self.cKernel([self.kept(keptFirst), cThreadMappingBytes] as Words).isReturned() then self.cReturnsInt(cThreadError)
 			return
 		end 'unmaps'
-		match self.cSystem([0, cThreadMappingBytes, linuxProtNone, linuxMapAnonPrivate or linuxMapStack, ir.bitsOfWord(backend.noFile as ir.Word), 0] as Words) 'mapping'
+		match self.cMapsStack(cThreadMappingBytes, protection: linuxProtNone) 'mapping'
 			unreturned then return
 			returned(start) then self.createdMapping(start)
 		end 'mapping'
@@ -209,7 +214,7 @@ extension Machine
 	function createdArea(mutates self)
 		let start = self.kept(keptFirst)
 		let low = ir.wrapAdd(start, b: linuxPageBytes)
-		match self.cSystem([low, cThreadMappingBytes - linuxPageBytes, linuxProtReadWrite] as Words) 'protected'
+		match self.cKernel([low, cThreadMappingBytes - linuxPageBytes, linuxProtReadWrite] as Words) 'protected'
 			unreturned then return
 			returned(answer) then self.createdMemory(answer, start: start)
 		end 'protected'
@@ -237,7 +242,7 @@ extension Machine
 		self.cThreadsAre(table.successor(self.libcState().threads))
 		thread.pc = cAddress(CFunction.startThread)
 		var made as Count
-		match self.cSystem([linuxCloneCThreadFlags, top, id, id, pointer] as Words) 'clone'
+		match self.cKernel([linuxCloneCThreadFlags, top, id, id, pointer] as Words) 'clone'
 			returned(answer) then made = answer
 			unreturned then return
 		end 'clone'
@@ -302,7 +307,7 @@ extension Machine
 		if step == startGivesStack 'gives'
 			let start = self.loadWord(self.ownWord(DescriptorWord.mapping))
 			let unused = target.alignDown(ir.wrapSub(thread.regs.sp(), b: start), alignment: linuxPageBytes)
-			if unused <= cLeastStack or self.cSystem([start, unused - cLeastStack, linuxMadvDontNeed] as Words).isReturned() then self.goesOn()
+			if unused <= cLeastStack or self.cKernel([start, unused - cLeastStack, linuxMadvDontNeed] as Words).isReturned() then self.goesOn()
 			return
 		end 'gives'
 		if step == startExits 'exits'
@@ -312,7 +317,7 @@ extension Machine
 		let start = self.loadWord(self.ownWord(DescriptorWord.mapping))
 		thread.ofC = CThread.on(StackSpan.make(ir.wrapAdd(start, b: linuxPageBytes), high: ir.wrapAdd(start, b: cThreadMappingBytes - linuxPageBytes)))
 		thread.stack = thread.ofC.stack.clone()
-		if self.cSystem([linuxSigSetMask, self.ownWord(DescriptorWord.mask), 0, linuxSignalMaskBytes] as Words).isReturned() then self.goesOn()
+		if self.cKernel([linuxSigSetMask, self.ownWord(DescriptorWord.mask), 0, linuxSignalMaskBytes] as Words).isReturned() then self.goesOn()
 	end 'cStartThread'
 
 	function startedCode(mutates self)
@@ -441,7 +446,7 @@ extension Machine
 		if place != 0 then self.store(place, value: result and intArgumentMask, width: ir.RawWidth.width32)
 		if self.halted() then return
 		self.stackGiven(pointer)
-		if self.cSystem([mapping, cThreadMappingBytes] as Words).isReturned() then self.cReturnsInt(cThreadDone)
+		if self.cKernel([mapping, cThreadMappingBytes] as Words).isReturned() then self.cReturnsInt(cThreadDone)
 	end 'joined'
 
 	// cPthreadExit is pthread_exit(result). C's unwinder asks each frame of the thread that has a personality before it leaves it, and goes on where C
