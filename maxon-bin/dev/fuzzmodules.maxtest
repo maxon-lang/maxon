@@ -76,3 +76,35 @@ end 'the lent parts shape of the modules generator alone is accepted and gives o
 test 'the lent chain shape of the modules generator alone is accepted and gives one output in both forms'
 	requireShapeAlone(dev.fuzz.ModuleShape.lentChain)
 end 'the lent chain shape of the modules generator alone is accepted and gives one output in both forms'
+
+// lowersRefused is whether a warm build that lowered count modules, of a program of four, fails after an edit of kind that leaves
+// what the program prints.
+function lowersRefused(count Count, kind dev.fuzz.ModuleEditKind, sanitizes bool) returns bool
+	var lowered = project.CountList.create(0)
+	lowered.push(count)
+	let program = dev.fuzz.GeneratedProgram.make(dev.fuzz.GeneratedFileList.create(0))
+	let edited = EditedProgram.make(program, kind: kind, prints: false, revisits: false)
+	try loweredFault(lowered, modules: 4, sanitizes: sanitizes, edited: edited) otherwise return true
+	return false
+end 'lowersRefused'
+
+test 'with --sanitize an edit that moves a line of a side generic has relay lowered beside the edited module, and it alone'
+	if not lowersRefused(1, kind: dev.fuzz.ModuleEditKind.shiftedLines, sanitizes: true) then panic("fuzz: relay's instance is kept past a moved line")
+	if lowersRefused(2, kind: dev.fuzz.ModuleEditKind.shiftedLines, sanitizes: true) then panic("fuzz: lowering relay beside the edited module is refused")
+	if not lowersRefused(3, kind: dev.fuzz.ModuleEditKind.shiftedLines, sanitizes: true) then panic("fuzz: a module that holds no moved line may be lowered")
+end 'with --sanitize an edit that moves a line of a side generic has relay lowered beside the edited module, and it alone'
+
+test 'without --sanitize the lines of a side generic that show no place do not count'
+	if lowersRefused(1, kind: dev.fuzz.ModuleEditKind.shiftedLines, sanitizes: false) then panic("fuzz: lowering the edited module alone is refused")
+	if not lowersRefused(2, kind: dev.fuzz.ModuleEditKind.shiftedLines, sanitizes: false) then panic("fuzz: a module that holds no shown line may be lowered")
+end 'without --sanitize the lines of a side generic that show no place do not count'
+
+test 'with --sanitize an edit that moves no line has the edited module alone lowered'
+	if lowersRefused(1, kind: dev.fuzz.ModuleEditKind.changedString, sanitizes: true) then panic("fuzz: lowering the edited module alone is refused")
+	if not lowersRefused(2, kind: dev.fuzz.ModuleEditKind.changedString, sanitizes: true) then panic("fuzz: a module that holds no edited line may be lowered")
+end 'with --sanitize an edit that moves no line has the edited module alone lowered'
+
+test 'an edit that moves a panic which relay holds an inlined copy of has another module lowered, or several'
+	if not lowersRefused(1, kind: dev.fuzz.ModuleEditKind.movedPrivate, sanitizes: false) then panic("fuzz: an inlined panic is kept past a move")
+	if lowersRefused(3, kind: dev.fuzz.ModuleEditKind.movedPrivate, sanitizes: false) then panic("fuzz: lowering each module that holds the inlined panic is refused")
+end 'an edit that moves a panic which relay holds an inlined copy of has another module lowered, or several'

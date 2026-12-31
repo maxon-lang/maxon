@@ -9788,7 +9788,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   (`--verify-cache`); where they differ both are run and the failure names the first offset at which they differ and both outputs. A warm
   build that takes no module of the program from the cache, or builds no module again, fails the seed, as does an edit whose
   executable prints and exits as that of the program before it does. An edit that adds nodes, or that moves lines no program text
-  tells, must print the same, and its warm build must lower the edited module alone; one of what relay copies, but for the
+  tells, must print the same, and its warm build must lower the edited module alone; with `--sanitize`, after an edit that adds a
+  line above a side's generic function or inside it, or takes one out, it must lower relay beside the edited module, since
+  relay's instance holds the place of every line of it, and no module more; one of what relay copies, but for the
   constant, prints the same too, and its warm build must lower more than the edited module (a second edit that takes the first back
   gives a program that the cache has built, of which neither is asked); after an edit of what a constant is laid out from, but for the move and for a default that nothing reads, the warm build
   must lower more than the edited module; one inside the block that ends a constant closure prints the same too, and moves a line that another module is compiled with. The executables of one seed in four are built with `--coverage`, whose points a warm build names in modules that it takes from the cache. The edited programs are not run under the

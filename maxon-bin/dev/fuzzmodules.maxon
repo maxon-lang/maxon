@@ -200,14 +200,21 @@ function moduleCount(files dev.fuzz.GeneratedFileList) returns Count
 	return directories.count()
 end 'moduleCount'
 
-// cacheUseFault throws why what the compiles of a warm build of edited lowered fails the seed, for a program of modules
-// modules. A module taken from the cache is not lowered, so a build whose last compile lowers as many as the program has took
-// none of them, and one that lowers none built no edited module, but where the edit gives a program that the cache has built.
-// After an edit that stays in its module the build lowers one, and after one that changes what relay copies it lowers relay
-// beside the edited one, as it does after one that changes what relay's instances are made of, and after one of code that another
-// module lays a constant out from (laidedits.maxon) it lowers that module too.
-function cacheUseFault(metrics String, modules Count, edited EditedProgram) throws driver.RunFault
+// cacheUseFault throws why what the compiles of a warm build of edited lowered, as its metrics say, fails the seed
+// (loweredFault).
+function cacheUseFault(metrics String, modules Count, sanitizes bool, edited EditedProgram) throws driver.RunFault
 	let lowered = driver.loweredByCompile(try FilePath.from(metrics) otherwise panic("fuzz: the metrics {metrics} have no path"))
+	try loweredFault(lowered, modules: modules, sanitizes: sanitizes, edited: edited)
+end 'cacheUseFault'
+
+// loweredFault throws why lowered, how many modules each compile of a warm build of edited lowered, fails the seed, for a
+// program of modules modules and builds that sanitizes says were given --sanitize. A module taken from the cache is not
+// lowered, so a build whose last compile lowers as many as the program has took none of them, and one that lowers none built no
+// edited module, but where the edit gives a program that the cache has built. After an edit that stays in its module the build
+// lowers one, and after one that changes what relay copies it lowers relay beside the edited one, as it does after one that
+// changes what relay's instances are made of, the places of their lines among it (ModuleEditKind.movesShown), and after one of
+// code that another module lays a constant out from (laidedits.maxon) it lowers that module too.
+function loweredFault(lowered project.CountList, modules Count, sanitizes bool, edited EditedProgram) throws driver.RunFault
 	var total = 0 as Count
 	var last = 0 as Count
 	for count in lowered 'compiles'
@@ -216,9 +223,13 @@ function cacheUseFault(metrics String, modules Count, edited EditedProgram) thro
 	end 'compiles'
 	if total == 0 and not edited.revisits then throw driver.RunFault.failed("the warm build of the edited program built no module again")
 	if last >= modules then throw driver.RunFault.failed("the warm build took no module of the program from the build cache that the split program's build filled: it lowered {last} modules, and the program has {modules}")
-	if not edited.prints and edited.kind.staysInModule() and total > 1 then throw driver.RunFault.failed("the warm build lowered {total} modules after an edit that no other module is compiled from")
-	if edited.kind.remakes(edited.prints) and not edited.revisits and total < 2 then throw driver.RunFault.failed("the warm build lowered {total} modules after an edit that changes what another module copies, instantiates or lays out of the edited one")
-end 'cacheUseFault'
+	let movesInstance = sanitizes and edited.kind.movesShown()
+	if not edited.prints and edited.kind.staysInModule() 'stays'
+		if movesInstance and total > 2 then throw driver.RunFault.failed("the warm build lowered {total} modules after an edit that moves lines which relay alone holds")
+		if not movesInstance and total > 1 then throw driver.RunFault.failed("the warm build lowered {total} modules after an edit that no other module is compiled from")
+	end 'stays'
+	if (edited.kind.remakes(edited.prints) or movesInstance) and not edited.revisits and total < 2 then throw driver.RunFault.failed("the warm build lowered {total} modules after an edit that changes what another module copies, instantiates or lays out of the edited one")
+end 'loweredFault'
 
 // builtBytes are the bytes of the executable at exe.
 function builtBytes(exe String) returns ByteArray
@@ -296,7 +307,7 @@ function judgeWarmBuild(options FuzzOptions, edited EditedProgram, number Count,
 	if warmErrs.count() > 0 'warmRefused'
 		return try endingFault("the {named} compiles with no cache and not warm: {driver.joinErrors(warmErrs)}", faults: faults)
 	end 'warmRefused'
-	try cacheUseFault(directory.metrics(), modules: moduleCount(edited.program.files), edited: edited) otherwise (unused) 'refused'
+	try cacheUseFault(directory.metrics(), modules: moduleCount(edited.program.files), sanitizes: options.sanitizes, edited: edited) otherwise (unused) 'refused'
 		faults.push(unused.message())
 	end 'refused'
 	let warmBytes = builtBytes(warm)
