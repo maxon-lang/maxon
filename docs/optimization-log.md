@@ -3564,3 +3564,29 @@ The single checks do not add up to all of them (about 0.6 against 2.28 ns for `S
 **Not taken.** `spread` mixes the map's seed into a 32-bit `hash()`, and the cheaper form drops the seed, which is what protects a map of `Count` keys from chosen ones. A directory of table references, the largest single term of a lookup, needs several entries to name one table, and a value has one owner.
 
 **Three rules measured and left out.** `Map`'s mask is a stored field and its check compares a unit of the group's memory with the buffer's length, so no rule on `x and (length - 1)` reaches it; the compiler's own `IntMap` and `StringMap` have that shape. In `Cse.provenBelow`: `n - c` below n where n is at least c, `x and (n - c)` likewise, and a loop's parameter whose every incoming value is one of them. Of the some 620 masked tests of that shape 608 reach their check through such a parameter, the probe loop's index, so the mask alone removes few. The three remove 294, 13 and about 600 of the 38,040 bounds tests in the IR of `maxon-bin/`, and a build of `tools/convert` (callgrind, one thread, a pinned hash seed) runs 27,784,660,256 instructions in place of 27,800,785,941 and 27,795,608,433 in two runs: 0.05% fewer, under the 0.2% set for them beforehand.
+
+### Result — 2026-12-31, the directory of a `Map` holds its tables, and a lookup reads one entry where every table has split (#635)
+
+`tableDirectory` held indices into `tables`, so a lookup read an element of each, the second at the place that the first gave. `tables` is now the directory itself: of the entries that share a table the first owns it and the others hold a mark, a table with no group. `owners` names the owning entry of each, and `marks` counts the marks: while there is none a lookup goes from the hash's top bits to the table in one read, and otherwise through `owners`, two reads as before. A split still touches one table, and a doubling moves only the tables' addresses and allocates the marks.
+
+x64-linux, a cloud machine of 4 cores (Xeon at 2.10 GHz, go1.27.5), the `aes` tier, `benchrun maparms --rounds=5 --repeats=5 --arms=S2,P,R,K`, two sessions, base (**R**) / change (**S2**), ns per operation:
+
+| row | session 1 | session 2 | change − base | Go, sessions 1 and 2 |
+|---|---:|---:|---:|---:|
+| `String` lookup, 62,500 | 27.38 / 26.65 | 26.03 / 25.74 | −0.73, −0.29 | 19.41 / 19.14 |
+| `String` lookup, 1,000 | 15.89 / 15.13 | 14.88 / 14.44 | −0.76, −0.44 | 9.53 / 9.28 |
+| `Count` lookup, 62,500 | 15.58 / 15.47 | 15.46 / 14.39 | −0.11, −1.07 | 11.98 / 11.25 |
+| `Count` lookup, 1,000 | 9.71 / 8.99 | 9.38 / 8.00 | −0.72, −1.38 | 7.01 / 6.11 |
+
+At 1,000,000 entries the rows of a lookup move by more between sessions than between arms (`String` +0.49 and +6.02, `Count` +3.40 and +1.06), so nothing is claimed there; the change runs 1% fewer instructions in a whole run of the program below at that size. The growing insert reads −2.04 to +4.98 ns, `String` at 62,500 and 1,000 slower in both sessions (+1.01, +0.87 and +1.02, +4.98); **K**, whose inserts are the same code, reads +3.18 and −1.25 there at 62,500, so the arms differ by as much with no change between them. By callgrind a growing `Count` insert, with the reads of the clock around it, runs 1.4 instructions fewer at 62,500 and 3.9 more at 1,000.
+
+**The band where the tables split.** With uniform hashes the 64 tables of a map split between about 54,000 and 62,000 entries, and there a lookup reads `owners` besides the test of `marks`. A program of its own over the shared `Map`, the best of 7 passes in each of 3 processes, by turns with the base, `Count` / `String`, change − base in ns: 1,000, −0.22 / +0.39; 1,300, −0.38 / −0.75; 1,800, −0.79 / −0.20; 45,000, −0.10 / −0.64; 55,000, +0.91 / −0.46; 57,500, +0.12 / +0.44; 60,000, +0.07 / +1.16; 62,500, −0.52 / −0.95; 80,000, +0.07 / −0.37. The middle of the band is the worst case of the form, and a map of skewed keys, whose directory is deeper than some of its tables, stays in it.
+
+The longest single insert into a map growing to 1,000,000 `Count` entries, the best of 5 maps in each of 3 processes: 56 to 71 µs before, 82 to 90 µs now, 124 to 224 µs in Go. It is the doubling of the directory, which allocates a mark for each entry. At 62,500 it is 30 to 38 µs on both sides. The peak memory of the program is the same within 0.2 MB.
+
+**Not taken.**
+- *A mark told by the table's own mask, with no count of the marks.* While half of the tables have split, whether an entry holds a mark is a branch that no processor foresees: +2.7 ns (`Count`) and +3.1 ns (`String`) at 57,500 entries. The count of the marks is one test for the whole map, which it does.
+- *The depth of a shared table in its mark, in place of `owners`.* The mark lies in memory of its own, so a lookup in the band reads one more line: +1.3 ns at 57,500.
+- *A table for each entry, with no marks,* where the insert that fills one table splits them all: the map would no longer grow one table at a time.
+
+**What the attribution above promised and this did not give.** Its arm of a directory of references read 0.78 to 2.59 ns; the change gives 0.1 to 1.4. The probe in the loop (**K**) over the changed map is still 4.3 to 4.7 ns over Go's lookup of copied keys at 62,500 and 2.3 to 3.3 at 1,000. What is left is the checks of a lookup and `spread`, not the directory.

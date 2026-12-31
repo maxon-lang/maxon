@@ -203,15 +203,15 @@ error E3014: app/specs/field-visibility-is-directory-scoped/error.a-type-in-anot
 ```
 
 <!-- test: error.an-extension-outside-the-types-directory-cannot-read-an-unmarked-field-of-the-extended-type -->
-`Map` is declared in the standard library, so its unmarked field `tableDirectory` does not exist for a program: in an
-`extension Map`, `self.tableDirectory` is a field the type lacks.
+`Map` is declared in the standard library, so its unmarked field `tables` does not exist for a program: in an
+`extension Map`, `self.tables` is a field the type lacks.
 
 ```maxon
 typealias Index = Map with (String, Count)
 
 extension Map
 	function slots() returns Count
-		return self.tableDirectory.count()
+		return self.tables.count()
 	end 'slots'
 end 'Map'
 
@@ -222,7 +222,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3018: specs/field-visibility-is-directory-scoped/error.an-extension-outside-the-types-directory-cannot-read-an-unmarked-field-of-the-extended-type.maxon:6:15: type 'Map with (Key, Value)' has no field named 'tableDirectory'
+error E3018: specs/field-visibility-is-directory-scoped/error.an-extension-outside-the-types-directory-cannot-read-an-unmarked-field-of-the-extended-type.maxon:6:15: type 'Map with (Key, Value)' has no field named 'tables'
 ```
 
 <!-- test: error.an-extension-outside-the-types-directory-cannot-write-an-unmarked-field-of-the-extended-type -->
@@ -255,7 +255,7 @@ typealias Index = Map with (String, Count)
 
 extension Map
 	function slots() returns Count
-		return tableDirectory.count()
+		return tables.count()
 	end 'slots'
 end 'Map'
 
@@ -266,7 +266,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: specs/field-visibility-is-directory-scoped/error.an-extension-outside-the-types-directory-cannot-read-an-unmarked-field-by-its-bare-name.maxon:6:10: Undefined variable 'tableDirectory'
+error E2004: specs/field-visibility-is-directory-scoped/error.an-extension-outside-the-types-directory-cannot-read-an-unmarked-field-by-its-bare-name.maxon:6:10: Undefined variable 'tables'
 ```
 
 <!-- test: error.an-extension-outside-the-types-directory-cannot-write-an-unmarked-field-by-its-bare-name -->

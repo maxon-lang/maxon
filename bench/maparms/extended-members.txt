@@ -4,12 +4,12 @@
 		map.seed = __Builtins.hashSeed() as MapHash
 		let perTable = __TABLE__.maxGrowth(maxTableCapacity) as Count
 		if entries <= perTable 'one'
-			var capacity = (groupSlots * 2) as Count
+			var capacity = leastTableCapacity as Count
 			while (__TABLE__.maxGrowth(try capacity as TableCount otherwise panic("sized: a capacity past a table's")) as Count) < entries 'double'
 				capacity = try capacity * 2 otherwise panic("sized: a capacity past memory")
 			end 'double'
-			map.tables.push(__TABLE__.create(try capacity as TableCount otherwise panic("sized: a capacity past a table's"), localDepth: 0, firstEntry: 0))
-			map.tableDirectory.push(0)
+			map.tables.push(__TABLE__.create(try capacity as TableCount otherwise panic("sized: a capacity past a table's"), localDepth: 0))
+			map.owners.push(0)
 			return map
 		end 'one'
 		var count = 1 as Count
@@ -20,8 +20,8 @@
 		end 'deeper'
 		let localDepth = try depth as Depth otherwise panic("sized: a directory past the hash's bits")
 		for i in 0 upto count 'tables'
-			map.tables.push(__TABLE__.create(maxTableCapacity, localDepth: localDepth, firstEntry: i))
-			map.tableDirectory.push(i)
+			map.owners.push(i)
+			map.tables.push(__TABLE__.create(maxTableCapacity, localDepth: localDepth))
 		end 'tables'
 		map.globalDepth = localDepth
 		return map
@@ -32,19 +32,19 @@
 		for _ in 0 upto passes 'eachPass'
 			for key in keys 'eachKey'
 				let hash = hashOf(key)
-				let t = tableOf(hash)
+				let table = try tables.get(tableOf(hash)) otherwise panic("tables: index out of range")
 				let wanted = controlOf(hash)
-				let mask = (try tables.get(t) otherwise panic("tables: index out of range")).mask
+				let mask = table.mask
 				var group = firstGroup(hash, mask: mask)
 				var step = 0 as GroupIndex
 				var found = false
 				while not found 'probe'
-					let word = (try tables.get(t) otherwise panic("tables: index out of range")).control(group)
+					let word = table.control(group)
 					var hits = matchControl(word, control: wanted)
 					while hits != 0 'candidates'
 						let slot = slotAt(group, index: firstMatch(hits))
-						if (try tables.get(t) otherwise panic("tables: index out of range")).groups.first(slot) == key 'hit'
-							sum = try sum + (try tables.get(t) otherwise panic("tables: index out of range")).groups.second(slot) otherwise panic("out of range")
+						if table.groups.first(slot) == key 'hit'
+							sum = try sum + table.groups.second(slot) otherwise panic("out of range")
 							found = true
 							break 'candidates'
 						end 'hit'

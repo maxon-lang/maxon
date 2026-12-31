@@ -3216,13 +3216,14 @@ taken out; a library slot array's (`__SlotArray`) makes no test, as the slot tab
   `--hash-env`). A map of at most eight entries is
   one group, where an entry takes the first free slot from the one its hash names, going round the group, so the order of a
   walk follows the seed at every size; past that it is tables, each a `__GroupMemory with (K, V)` (see the table above) of groups of a
-  control word and eight pairs of a key and its value, and the directory names, for the hash's top bits, the table that holds
-  the key. A lookup reads one control word, matches the low seven bits of the hash against its eight bytes at once by word
+  control word and eight pairs of a key and its value, and the directory has an entry for each value of the hash's top bits, in which
+  the table of its keys lies; of several entries that share a table the first holds it and the others hold a mark, and a second
+  array names the entry that holds it for each, which a lookup reads only while the map has a mark. A lookup reads one control word, matches the low seven bits of the hash against its eight bytes at once by word
   arithmetic, and compares the key of each match; a probe goes on through the groups in triangular order until a group with
   an empty slot. A table grows by doubling when its entries and tombstones pass 7/8 of its slots, and one of 1024 slots
   splits into two by the next bit of the hash, the directory doubling where it must, so where hashes differ no insert rehashes
   more than 1024 slots. It splits only where that leaves each half short of all its entries and, where the directory would
-  double, the doubled one has 224 entries of the map for each of its names. A table that does not split, as one whose keys
+  double, the doubled one has 224 entries of the map for each of its entries. A table that does not split, as one whose keys
   share a hash, grows past 1024 slots and never splits after: it is rebuilt at its size while its entries take at most half
   of its load, and at twice its size otherwise, so a map's memory is linear in its entries for any `hash()`.
   A removal leaves a tombstone only in a full group, and an insert into a table with no growth left first empties the

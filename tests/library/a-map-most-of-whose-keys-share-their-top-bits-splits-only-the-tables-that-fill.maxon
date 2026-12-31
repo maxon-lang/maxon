@@ -1,0 +1,111 @@
+// The keys that share a top bit fill their tables first, so the directory doubles several times while the table of the others
+// is shared by several of its entries; that table then fills and splits too, each half taking several entries. Every key is
+// found, removed, copied and walked before and after, and the memory stays linear. Which keys share the bit depends on the
+// process's seed, so the program picks them by the map's own spread.
+// tier: stdlib/core
+typealias Candidate = int(0 to 4294967295)
+
+typealias Wide = int(0 to u64.max)
+
+typealias Keys = Map with (Key, Candidate)
+
+typealias Picked = Array with Candidate
+
+let firstCount = 3500 as Count
+
+let otherFew = 300 as Count
+
+let otherMany = 2500 as Count
+
+let topBit = 63
+
+let removedStride = 3
+
+type Key implements Hashable, Equatable
+	let id as Candidate
+
+	static function create(id Candidate) returns Self
+		return Self{id: id}
+	end 'create'
+
+	function hash() returns HashValue
+		return ((self.id as Wide * 2654435761) mod 4294967296) as HashValue
+	end 'hash'
+
+	function equals(other Key) returns bool
+		return self.id == other.id
+	end 'equals'
+end 'Key'
+
+type Filled
+	var map as Keys
+	var picked as Picked
+	var candidate as Candidate
+	var linear as bool
+
+	static function create() returns Self
+		return Self{map: Keys.create(), picked: Picked.create(0), candidate: 0, linear: true}
+	end 'create'
+
+	// add inserts count new keys whose spread hash has the top bit.
+	function add(mutates self, count Count, bit Count, seed MapHash)
+		var added = 0 as Count
+		while added < count 'pick'
+			let id = candidate
+			candidate = try candidate + 1 otherwise panic("too few candidates have the bit")
+			if (spread(Key.create(id).hash(), seed: seed) shr topBit) as Count != bit then continue 'pick'
+			map.upsert(Key.create(id), value: id)
+			picked.push(id)
+			added = added + 1
+			if map.getCapacity() as Count / 8 > map.count() as Count then linear = false
+		end 'pick'
+	end 'add'
+end 'Filled'
+
+// found is how many of the picked keys the map holds with their own value.
+function found(m Keys, picked Picked) returns Count
+	var count = 0 as Count
+	for id in picked 'each'
+		let value = try m.get(Key.create(id)) otherwise continue 'each'
+		if value == id then count = try count + 1 otherwise panic("more keys than picked")
+	end 'each'
+	return count
+end 'found'
+
+function walked(m Keys) returns Count
+	var count = 0 as Count
+	for (key, value) in m 'walk'
+		if key.id == value then count = try count + 1 otherwise panic("more entries than keys")
+	end 'walk'
+	return count
+end 'walked'
+
+function report(what String, m Keys, picked Picked)
+	print("{what}: {m.count()} keys, {found(m, picked: picked)} found, {walked(m)} walked\n")
+end 'report'
+
+function main() returns ExitCode
+	let seed = __Builtins.hashSeed() as MapHash
+	var filled = Filled.create()
+	filled.add(otherFew, bit: 1, seed: seed)
+	filled.add(firstCount, bit: 0, seed: seed)
+	report("one half split", m: filled.map, picked: filled.picked)
+	filled.add(otherMany, bit: 1, seed: seed)
+	report("both split", m: filled.map, picked: filled.picked)
+	print("at most 8 slots a key {filled.linear}\n")
+	let copy = filled.map.clone()
+	for (at, id) in filled.picked.enumerated() 'remove'
+		if at mod removedStride == 0 and not filled.map.remove(Key.create(id)) then panic("a key was not there to remove")
+	end 'remove'
+	report("removed", m: filled.map, picked: filled.picked)
+	report("copy", m: copy, picked: filled.picked)
+	print("absent {copy.contains(Key.create(filled.candidate))}\n")
+	return 0
+end 'main'
+
+//> one half split: 3800 keys, 3800 found, 3800 walked
+//> both split: 6300 keys, 6300 found, 6300 walked
+//> at most 8 slots a key true
+//> removed: 4200 keys, 4200 found, 4200 walked
+//> copy: 6300 keys, 6300 found, 6300 walked
+//> absent false

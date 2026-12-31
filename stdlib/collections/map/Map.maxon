@@ -37,18 +37,21 @@ typealias TableCount = int(0 to 4294967296) implements Count
 
 // Depth is how many top bits of a hash a directory reads (the map's global depth) or a table is chosen by (its local
 // depth).
-typealias Depth = int(0 to 64) implements Count
+typealias Depth = int(0 to 63) implements Count
 
 let groupSlots = 8
+
+// The capacity of the table that a small map grows into, and the least of any but a small map's.
+let leastTableCapacity = 16
 
 let slotInGroupMask = 7
 
 // The size that tables double up to and split at; one that may not split grows past it.
 let maxTableCapacity = 1024
 
-// The directory doubles only where the doubled one has this many of the map's entries for each of its names, a quarter of
+// The directory doubles only where the doubled one has this many of the map's entries for each of its entries, a quarter of
 // a full table's load: hashes of which each split parts only a few entries would else double it at every bit.
-let leastEntriesPerName = 224
+let leastEntriesPerTable = 224
 
 // A table grows when the slots its entries and tombstones take pass maxGroupLoad of every groupSlots.
 let maxGroupLoad = 7
@@ -198,21 +201,34 @@ export type MapTable uses Key, Value where Key implements core.Hashable and core
 	var used as TableCount
 	var growthLeft as TableCount
 	var localDepth as Depth
-	// firstEntry is the first entry of the map's directory that names the table.
-	var firstEntry as Count
 
-	static function create(capacity TableCount, localDepth Depth, firstEntry Count) returns Self
+	static function create(capacity TableCount, localDepth Depth) returns Self
 		let count = capacity / groupSlots
 		let mask = try (count - 1) as GroupIndex otherwise panic("Map: a table has a group")
-		return Self{groups: Groups.create(count, control: emptyGroup as Count), mask: mask, used: 0, growthLeft: Self.maxGrowth(capacity), localDepth: localDepth, firstEntry: firstEntry}
+		return Self{groups: Groups.create(count, control: emptyGroup as Count), mask: mask, used: 0, growthLeft: Self.maxGrowth(capacity), localDepth: localDepth}
 	end 'create'
 
 	// small is the one group of a map of at most groupSlots entries, which no probe goes past, so all of its slots fill.
 	static function small() returns Self
-		var table = Self.create(groupSlots, localDepth: 0, firstEntry: 0)
+		var table = Self.create(groupSlots, localDepth: 0)
 		table.growthLeft = groupSlots
 		return table
 	end 'small'
+
+	// mark stands in an entry of a map's directory whose table lies in the first of the entries that share it. It has no group,
+	// so nothing but isMark and fullFrom is asked of it.
+	static function mark() returns Self
+		return Self{groups: Groups.create(0, control: emptyGroup as Count), mask: 0, used: 0, growthLeft: 0, localDepth: 0}
+	end 'mark'
+
+	function isMark() returns bool
+		return groups.groups() == 0
+	end 'isMark'
+
+	// isSmall is whether a table that is no mark is the one group of a small map.
+	function isSmall() returns bool
+		return mask == 0
+	end 'isSmall'
 
 	// maxGrowth is how many inserts an empty table of a capacity takes: one group keeps a slot empty to end a probe, and
 	// more keep groupSlots - maxGroupLoad of every groupSlots.
@@ -363,11 +379,11 @@ export type MapTable uses Key, Value where Key implements core.Hashable and core
 	// erase drops the entry of a slot. Only a full group can be passed by a probe, and a group that is not full stays so
 	// until the table is rebuilt, so the slot of a group with an empty one is empty again; in a full group it is a
 	// tombstone, which keeps the probes through the group going. A map of one group has no probe to keep.
-	function erase(mutates self, slot TableSlot, small bool) where Key implements Droppable, Value implements Droppable
+	function erase(mutates self, slot TableSlot) where Key implements Droppable, Value implements Droppable
 		let group = groupOf(slot)
 		groups.clear(slot)
 		used = try used - 1 otherwise panic("Map: an erase from an empty table")
-		if small or matchEmpty(control(group)) != 0 'reusable'
+		if isSmall() or matchEmpty(control(group)) != 0 'reusable'
 			setControl(group, word: withControl(control(group), slot: slotInGroup(slot), control: emptyControl))
 			growthLeft = try growthLeft + 1 otherwise panic("Map: a table past its slots")
 		end 'reusable' else 'tombstone'
@@ -378,7 +394,6 @@ export type MapTable uses Key, Value where Key implements core.Hashable and core
 	// splitBit is the bit of a hash that a split of the table parts its entries by: the one below the top localDepth bits,
 	// which all of them share.
 	function splitBit() returns MapHash
-		if localDepth >= hashBits then panic("Map: a table split past the hash's bits")
 		return 1 as MapHash shl (hashBits - 1 - localDepth)
 	end 'splitBit'
 
@@ -475,8 +490,9 @@ export type MapTable uses Key, Value where Key implements core.Hashable and core
 		return matchEmptyOrDeleted(control(group))
 	end 'spareTombstones'
 
-	// fullFrom is the first slot at or after from that holds an entry, and throws exhausted where none does.
+	// fullFrom is the first slot at or after from that holds an entry, and throws exhausted where none does, as in a mark.
 	function fullFrom(from TableCount) returns TableSlot throws IterationError
+		if isMark() then throw IterationError.exhausted
 		var g = (from / groupSlots) as Count
 		if g > mask then throw IterationError.exhausted
 		let group = g as GroupIndex
@@ -514,10 +530,10 @@ type MovingTable uses Key, Value where Key implements core.Hashable and core.Equ
 
 	// moving bounds the entries a drain can move into each table: a probe of putFresh ends only while some group has a
 	// free slot.
-	static function create(capacity TableCount, localDepth Depth, firstEntry Count, split MapHash, moving TableCount) returns Self
+	static function create(capacity TableCount, localDepth Depth, split MapHash, moving TableCount) returns Self
 		if moving > Table.maxGrowth(capacity) then panic("Map: a drain moves more entries than its table takes")
 		let rightCapacity = capacity if split != 0 else groupSlots as TableCount
-		return Self{left: Table.create(capacity, localDepth: localDepth, firstEntry: firstEntry), right: Table.create(rightCapacity, localDepth: localDepth, firstEntry: firstEntry), split: split}
+		return Self{left: Table.create(capacity, localDepth: localDepth), right: Table.create(rightCapacity, localDepth: localDepth), split: split}
 	end 'create'
 
 	static function putFresh(mutates into Table, hash MapHash, consumes key Key, consumes value Value) where Key implements Droppable, Value implements Droppable
@@ -564,12 +580,15 @@ public type Map uses Key, Value implements core.Iterable with (Entry, MapIterato
 	typealias Table = MapTable with Key, Value
 	typealias Moving = MovingTable with Key, Value
 	typealias Tables = Array with Table
-	typealias TableDirectory = Array with Count
-	// tables holds each table once, in the order the map made them, and tableDirectory names, for each value of a hash's top
-	// globalDepth bits, the index in tables of the table that holds its keys. A map of at most groupSlots entries is one
-	// table of one group and has no directory, and an empty map has no table.
+	typealias TableOwners = Array with Count
+	// tables is the map's directory: an entry for each value of a hash's top globalDepth bits. A table of a lesser local depth
+	// is shared by several entries in a row, of which the first owns it and the others hold a mark. A map of at most
+	// groupSlots entries is one table of one group, and an empty map has no table.
 	var tables = Tables.create(0)
-	var tableDirectory = TableDirectory.create(0)
+	// owners names for each entry the one that owns its table, and marks counts the entries that hold a mark: where there is
+	// none, every entry owns its table and a lookup does not read owners. A small map has no owners.
+	var owners = TableOwners.create(0)
+	var marks = 0 as Count
 	var storedCount = 0 as EntryCount
 	var seed = 0 as MapHash
 	var globalDepth = 0 as Depth
@@ -607,14 +626,18 @@ public type Map uses Key, Value implements core.Iterable with (Entry, MapIterato
 		return spread(key.hash(), seed: seed)
 	end 'hashOf'
 
-	function isSmall() returns bool
-		return tableDirectory.count() == 0
-	end 'isSmall'
+	// entryOf is the entry of the directory that the top bits of hash name. The two shifts give 0 where globalDepth is 0
+	// with no test for a shift past the word, which one shift would need.
+	function entryOf(hash MapHash) returns Count
+		return ((hash shr 1) shr (hashBits - 1 - globalDepth)) as Count
+	end 'entryOf'
 
-	// tableOf is the index in tables of the table that holds the keys of hash.
+	// tableOf is the index in tables of the table that holds the keys of hash. Whether there are marks at all is one test that
+	// a processor foresees; whether an entry holds one is not, while about half of the tables have split.
 	function tableOf(hash MapHash) returns Count
-		if tableDirectory.count() <= 1 then return 0
-		return try tableDirectory.get((hash shr (hashBits - globalDepth)) as Count) otherwise panic("tableDirectory: index out of range")
+		let entry = entryOf(hash)
+		if marks == 0 then return entry
+		return try owners.get(entry) otherwise panic("owners: index out of range")
 	end 'tableOf'
 
 	// allocate makes the one group of a map that has none, and draws its seed.
@@ -656,7 +679,7 @@ public type Map uses Key, Value implements core.Iterable with (Entry, MapIterato
 			t = home
 			slot = free
 		end 'crowded'
-		if isSmall() then slot = (try tables.get(t) otherwise panic("tables: index out of range")).smallVacancy(hash)
+		if (try tables.get(t) otherwise panic("tables: index out of range")).isSmall() then slot = (try tables.get(t) otherwise panic("tables: index out of range")).smallVacancy(hash)
 		(try tables.get(t) otherwise panic("tables: index out of range")).place(slot, key: key, value: value, hash: hash)
 		storedCount = try storedCount + 1 otherwise panic("Map: more entries than slots")
 	end 'put'
@@ -667,8 +690,9 @@ public type Map uses Key, Value implements core.Iterable with (Entry, MapIterato
 	function makeRoom(mutates self, t Count, hash MapHash) returns (Count, TableSlot) where Key implements Droppable, Value implements Droppable
 		var home = t
 		while true 'room'
-			if isSmall() 'small'
-				growToTable()
+			if (try tables.get(home) otherwise panic("tables: index out of range")).isSmall() 'small'
+				rebuild(home, capacity: leastTableCapacity)
+				owners.push(0)
 			end 'small' else 'directory'
 				(try tables.get(home) otherwise panic("tables: index out of range")).pruneTombstones(seed)
 				if (try tables.get(home) otherwise panic("tables: index out of range")).growthLeft == 0 then rehash(home)
@@ -678,13 +702,6 @@ public type Map uses Key, Value implements core.Iterable with (Entry, MapIterato
 			if place == KeyPlace.vacant then return (home, slot)
 		end 'room'
 	end 'makeRoom'
-
-	// growToTable moves the entries of a map's one group into a table of two groups, the first table of its directory.
-	function growToTable(mutates self) where Key implements Droppable, Value implements Droppable
-		rebuild(0, capacity: groupSlots * 2)
-		tableDirectory.push(0)
-		globalDepth = 0
-	end 'growToTable'
 
 	// rehash makes room in a table with no growth left. One of maxTableCapacity slots splits where it may. A table that stays
 	// whole doubles, but from maxTableCapacity slots up it is rebuilt at its size while its entries take at most half of its
@@ -705,65 +722,77 @@ public type Map uses Key, Value implements core.Iterable with (Entry, MapIterato
 	// need not double for it or may. Go's map asks neither, since no program writes a key's hash there, as `hash()` does here.
 	function maySplit(t Count) returns bool
 		let table = try tables.get(t) otherwise panic("tables: index out of range")
-		if table.localDepth == globalDepth and tableDirectory.count() > storedCount / (leastEntriesPerName * 2) then return false
+		if table.localDepth == globalDepth and tables.count() > storedCount / (leastEntriesPerTable * 2) then return false
 		return table.splitParts(seed)
 	end 'maySplit'
 
 	// rebuild replaces a table by one of capacity slots that holds its entries and keeps its place in the directory.
 	function rebuild(mutates self, t Count, capacity TableCount) where Key implements Droppable, Value implements Droppable
 		let source = try tables.get(t) otherwise panic("tables: index out of range")
-		var moving = Moving.create(capacity, localDepth: source.localDepth, firstEntry: source.firstEntry, split: 0, moving: source.used)
+		var moving = Moving.create(capacity, localDepth: source.localDepth, split: 0, moving: source.used)
 		(try tables.get(t) otherwise panic("tables: index out of range")).drain(moving, seed: seed)
 		let table = moving.rebuiltTable()
 		_ = exchange(try tables.get(t) otherwise panic("tables: index out of range"), value: table)
 	end 'rebuild'
 
 	// split replaces a table by the two its keys divide into by the hash's bit below its local depth, as extendible
-	// hashing does: where the table is at the directory's depth, the directory doubles first, each entry twice over.
+	// hashing does: where the table is at the directory's depth, the directory doubles first. Each half goes to the first of
+	// its entries.
 	function split(mutates self, t Count) where Key implements Droppable, Value implements Droppable
-		let bit = (try tables.get(t) otherwise panic("tables: index out of range")).splitBit()
-		let depth = try ((try tables.get(t) otherwise panic("tables: index out of range")).localDepth + 1) as Depth otherwise panic("Map: a table split past the hash's bits")
-		var halves = Moving.create(maxTableCapacity, localDepth: depth, firstEntry: 0, split: bit, moving: (try tables.get(t) otherwise panic("tables: index out of range")).used)
+		let source = try tables.get(t) otherwise panic("tables: index out of range")
+		let shallow = source.localDepth
+		let depth = try (shallow + 1) as Depth otherwise panic("Map: a table split past the hash's bits")
+		var halves = Moving.create(maxTableCapacity, localDepth: depth, split: source.splitBit(), moving: source.used)
 		(try tables.get(t) otherwise panic("tables: index out of range")).drain(halves, seed: seed)
-		(var left, var right) = halves.splitTables()
-		if (try tables.get(t) otherwise panic("tables: index out of range")).localDepth == globalDepth 'deeper'
-			var doubled = TableDirectory.create(0)
-			for i in 0 upto tableDirectory.count() 'entries'
-				doubled.push(tableDirectory.get(i))
-				doubled.push(tableDirectory.get(i))
-			end 'entries'
-			tableDirectory = doubled
-			for k in 0 upto tables.count() 'reindex'
-				tables.get(k).firstEntry = try tables.get(k).firstEntry * 2 otherwise panic("Map: a directory past memory")
-			end 'reindex'
-			globalDepth = try (globalDepth + 1) as Depth otherwise panic("Map: a directory past the hash's bits")
+		(let left, let right) = halves.splitTables()
+		var first = t
+		if shallow == globalDepth 'deeper'
+			doubleDirectory()
+			first = try t * 2 otherwise panic("Map: a directory past memory")
 		end 'deeper'
 		let entries = try (1 as Count) shl (globalDepth - depth) otherwise panic("Map: a table deeper than its directory")
-		left.firstEntry = (try tables.get(t) otherwise panic("tables: index out of range")).firstEntry
-		right.firstEntry = try left.firstEntry + entries otherwise panic("Map: a directory past memory")
-		let r = tables.count()
-		for j in 0 upto entries 'name'
-			try tableDirectory.set(try left.firstEntry + j otherwise panic("Map: a directory past memory"), value: t) otherwise panic("tableDirectory: index out of range")
-			try tableDirectory.set(try right.firstEntry + j otherwise panic("Map: a directory past memory"), value: r) otherwise panic("tableDirectory: index out of range")
-		end 'name'
-		_ = exchange(try tables.get(t) otherwise panic("tables: index out of range"), value: left)
-		tables.push(right)
+		let second = try first + entries otherwise panic("Map: a directory past memory")
+		for j in 0 upto entries 'own'
+			try owners.set(try second + j otherwise panic("Map: a directory past memory"), value: second) otherwise panic("owners: index out of range")
+		end 'own'
+		_ = exchange(try tables.get(first) otherwise panic("tables: index out of range"), value: left)
+		if not (try tables.get(second) otherwise panic("tables: index out of range")).isMark() then panic("Map: a split takes the place of a mark")
+		try tables.set(second, value: right) otherwise panic("tables: index out of range")
+		marks = try marks - 1 otherwise panic("Map: a directory counts its marks")
 	end 'split'
+
+	// doubleDirectory gives each entry's table or mark twice its index, and the entry after it a mark.
+	function doubleDirectory(mutates self) where Key implements Droppable, Value implements Droppable
+		var doubled = Tables.create(0)
+		var entries = exchange(tables, value: Tables.create(0))
+		for entry in entries.drain() 'entries'
+			doubled.push(entry)
+			doubled.push(Table.mark())
+		end 'entries'
+		tables = doubled
+		var doubledOwners = TableOwners.create(0)
+		for owner in owners 'owners'
+			let moved = try owner * 2 otherwise panic("Map: a directory past memory")
+			doubledOwners.push(moved)
+			doubledOwners.push(moved)
+		end 'owners'
+		marks = try marks + owners.count() otherwise panic("Map: a directory past memory")
+		owners = doubledOwners
+		globalDepth = try (globalDepth + 1) as Depth otherwise panic("Map: a directory past the hash's bits")
+	end 'doubleDirectory'
 
 	/// Lend the value for a key where it lies, which the map still owns; throws if not found. A copy is `.clone()`.
 	public function get(key Key) returns borrowed Value throws MapError
 		if storedCount == 0 then throw MapError.keyNotFound
 		let hash = hashOf(key)
-		let t = tableOf(hash)
-		return try (try tables.get(t) otherwise panic("tables: index out of range")).valueOf(key, hash: hash)
+		return try (try tables.get(tableOf(hash)) otherwise panic("tables: index out of range")).valueOf(key, hash: hash)
 	end 'get'
 
 	/// Check if key exists in the map
 	public function contains(key Key) returns bool
 		if storedCount == 0 then return false
 		let hash = hashOf(key)
-		let t = tableOf(hash)
-		_ = try (try tables.get(t) otherwise panic("tables: index out of range")).find(key, hash: hash) otherwise return false
+		_ = try (try tables.get(tableOf(hash)) otherwise panic("tables: index out of range")).find(key, hash: hash) otherwise return false
 		return true
 	end 'contains'
 
@@ -773,7 +802,7 @@ public type Map uses Key, Value implements core.Iterable with (Entry, MapIterato
 		let hash = hashOf(key)
 		let t = tableOf(hash)
 		let slot = try (try tables.get(t) otherwise panic("tables: index out of range")).find(key, hash: hash) otherwise return false
-		(try tables.get(t) otherwise panic("tables: index out of range")).erase(slot, small: isSmall())
+		(try tables.get(t) otherwise panic("tables: index out of range")).erase(slot)
 		storedCount = storedCount - 1
 		return true
 	end 'remove'
@@ -793,6 +822,7 @@ public type Map uses Key, Value implements core.Iterable with (Entry, MapIterato
 	public function getCapacity() returns _helpers.TableCapacity
 		var total = 0 as _helpers.TableCapacity
 		for t in 0 upto tables.count() 'tables'
+			if tables.get(t).isMark() then continue 'tables'
 			total = try total + (tables.get(t).capacity() as _helpers.TableCapacity) otherwise panic("Map: more slots than memory")
 		end 'tables'
 		return total

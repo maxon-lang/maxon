@@ -53,12 +53,12 @@ test 'a copy that lacks the one anchor of the extended members, is refused'
 	if plain.contains("Create an empty map") then panic("the copy that takes no members is {plain:q}")
 end 'a copy that lacks the one anchor of the extended members, is refused'
 
-function dropOf(value String) returns String
-	return "\t\t_ = exchange(try tables.get(t) otherwise panic(\"tables: index out of range\"), value: {value})"
+function dropOf(value String, index String = "t") returns String
+	return "\t\t_ = exchange(try tables.get({index}) otherwise panic(\"tables: index out of range\"), value: {value})"
 end 'dropOf'
 
 function droppingMap() returns String
-	return mapLines(["type Map", "\tvar tables = Tables.create(0)", "\tfunction place()", "\tend 'place'", dropOf("table"), dropOf("halves.left"), "end 'Map'"])
+	return mapLines(["type Map", "\tvar tables = Tables.create(0)", "\tfunction place()", "\tend 'place'", dropOf("table"), dropOf("left", index: "first"), "end 'Map'"])
 end 'droppingMap'
 
 function varied(text String, copy MapCopy) returns String
@@ -78,13 +78,14 @@ end 'requireNoVariant'
 
 test 'the growth variants change both drops of a table, and a Map with any other number of them is refused'
 	let kept = "\t\tretired.push(exchange(try tables.get(t) otherwise panic(\"tables: index out of range\"), value: "
-	let retired = mapLines(["type Map", "\tvar tables = Tables.create(0)", "\tvar retired = Tables.create(0)", "\tfunction place()", "\tend 'place'", "{kept}table))", "{kept}halves.left))", "end 'Map'"])
+	let keptFirst = kept.replace("get(t)", with: "get(first)")
+	let retired = mapLines(["type Map", "\tvar tables = Tables.create(0)", "\tvar retired = Tables.create(0)", "\tfunction place()", "\tend 'place'", "{kept}table))", "{keptFirst}left))", "end 'Map'"])
 	if varied(droppingMap(), copy: MapCopy.retired) != retired then panic("retired: {varied(droppingMap(), copy: MapCopy.retired):q}")
 	let walk = "\t\t(try tables.get(t) otherwise panic(\"tables: index out of range\")).walkCleared()"
-	let walked = mapLines(["type Map", "\tvar tables = Tables.create(0)", "\tfunction place()", "\tend 'place'", "", "\twalk", walk.clone(), dropOf("table"), walk.clone(), dropOf("halves.left"), "end 'Map'"])
+	let walked = mapLines(["type Map", "\tvar tables = Tables.create(0)", "\tfunction place()", "\tend 'place'", "", "\twalk", walk.clone(), dropOf("table"), walk.replace("get(t)", with: "get(first)"), dropOf("left", index: "first"), "end 'Map'"])
 	if varied(droppingMap(), copy: MapCopy.walkTwice) != walked then panic("walked: {varied(droppingMap(), copy: MapCopy.walkTwice):q}")
 	if varied(droppingMap(), copy: MapCopy.extended) != droppingMap() then panic("an extended copy changes the drops")
-	let one = droppingMap().replace(dropOf("halves.left"), with: "{dropOf("halves.left")} // kept")
+	let one = droppingMap().replace(dropOf("left", index: "first"), with: "{dropOf("left", index: "first")} // kept")
 	requireNoVariant(one, copy: MapCopy.retired, part: "retired: expected 2 drops of a grown table in Map.maxon, found 1")
 	requireNoVariant(one, copy: MapCopy.walkTwice, part: "walkTwice: expected 2 drops of a grown table in Map.maxon, found 1")
 	requireNoVariant(droppingMap().replace("end 'Map'", with: "{dropOf("third")}\nend 'Map'"), copy: MapCopy.retired, part: "found 3")
