@@ -1,10 +1,10 @@
 // A compile that splits every run of work into shares (Options.forcedSharing) held to one that splits none: the runtime, the library, the
-// programs of the corpus below and crossedProgram. Their functions share constants, tables of
+// programs of the corpus below, crossedProgram and askedProgram. Their functions share constants, tables of
 // interface values and thunks, start services and coroutines, and hold closures and copies of callees, and one program has a hot loop
 // that only its source form decides on. Each test reads from the metrics of its builds that the work it is about was split
 // (table.SharedWork), since two builds that split none are alike whatever splitting does.
 
-let sharingPrograms = [crossedName, "a-coroutine-and-a-service-given-many-float-and-string-arguments-get-each-as-what-it-is", "a-generic-service-stopped-with-messages-waiting-drops-each-once", "clones-every-part-beside-the-one-that-leads-back", "constants-that-read-one-another-again-are-each-lowered-once", "a-hot-loop-that-fits-only-as-written-compiles-beside-one-that-fits-only-optimized"]
+let sharingPrograms = [crossedName, askedName, "a-coroutine-and-a-service-given-many-float-and-string-arguments-get-each-as-what-it-is", "a-generic-service-stopped-with-messages-waiting-drops-each-once", "clones-every-part-beside-the-one-that-leads-back", "constants-that-read-one-another-again-are-each-lowered-once", "a-hot-loop-that-fits-only-as-written-compiles-beside-one-that-fits-only-optimized"]
 
 // crossedName is the program that crossedProgram writes, whose functions, more than the shares, each name what a module makes once: the
 // table of an interface value, the thunk of a coroutine and the routine that drops its argument, a text and a constant record.
@@ -20,7 +20,27 @@ function crossedProgram() returns String
 	return "{text}\nfunction main() returns ExitCode\n{calls}\treturn 0\nend 'main'\n"
 end 'crossedProgram'
 
+// askedName is the program that askedProgram writes, whose functions have the lowering make functions: each names one of a few
+// functions that give a word back, which its value calls by a stub, puts a value in an interface's table, makes a closure, sends through
+// the handle of an interface, whose stubs have a behaviour each, and asks for instances that no function before it, or one, asked for.
+let askedName = "asked"
+
+function askedProgram() returns String
+	let values = ["n", "\"text\"", "true"]
+	var text = "typealias Num = int(0 to 1000000)\n\ntypealias Change = function(mutates Num) returns Num\n\ninterface Step\n\tfunction stepped(mutates n Num) returns Num\nend 'Step'\n\ninterface Asking\n\tfunction ask(n Num) returns Num\nend 'Asking'\n\ntype Up implements Step\n\tvar by as Num\n\n\tstatic function of(by Num) returns Self\n\t\treturn Self\{by: by\}\n\tend 'of'\n\n\tfunction stepped(mutates n Num) returns Num\n\t\tn = (n + by) mod 1000\n\t\treturn by\n\tend 'stepped'\nend 'Up'\n\nservice Answers implements Asking has stopPolicy Drain\n\tstatic function create() returns Self\n\t\treturn Self\{\}\n\tend 'create'\n\n\texport function ask(n Num) returns Num\n\t\treturn n mod 100\n\tend 'ask'\nend 'Answers'\n\ntype Holding uses Item\n\tvar item as Item\n\n\tstatic function of(consumes item Item) returns Self\n\t\treturn Self\{item: item\}\n\tend 'of'\n\n\tfunction held() returns Num\n\t\treturn 1\n\tend 'held'\nend 'Holding'\n\nfunction told(value Item) uses Item returns Num where Item implements Stringable\n\treturn \"\{value\}\".byteLength() mod 100\nend 'told'\n\nfunction asked(h Asking.handle, n Num) returns Num\n\tlet reply = try h.ask(n) otherwise return 0\n\treturn await reply\nend 'asked'\n\n"
+	for i in 0 upto 5 'changed'
+		text = "{text}function changed{i}(mutates n Num) returns Num\n\tn = (n + {i}) mod 1000\n\treturn n\nend 'changed{i}'\n\n"
+	end 'changed'
+	var calls = ""
+	for i in 0 upto 20 'functions'
+		text = "{text}function run{i}(n Num) returns Num\n\tlet change = changed{i mod 5} as Change\n\tvar at = n\n\tlet given = change(at)\n\tlet step = Up.of({i}) as Step\n\tlet moved = step.stepped(at)\n\tlet added = function(m Num) gives (m + at + moved) mod 1000\n\tlet answers = spawn Answers.create()\n\tlet reply = asked(answers.handle as Asking.handle, n: n)\n\tanswers.stop()\n\treturn (added(given) + reply + Holding.of({table.itemAt(values, at: i mod 3)}).held() + told({table.itemAt(values, at: i mod 3)})) mod 1000\nend 'run{i}'\n\n"
+		calls = "{calls}\tprint(\"\{run{i}({i})\}\\n\")\n"
+	end 'functions'
+	return "{text}function main() returns ExitCode\n{calls}\treturn 0\nend 'main'\n"
+end 'askedProgram'
+
 function sourceOfProgram(name String) returns String
+	if name == askedName then return askedProgram()
 	if name == crossedName then return crossedProgram()
 	return try File.readText(FilePath.init("../../tests/run/{name}.maxon")) otherwise panic("the program {name} cannot be read")
 end 'sourceOfProgram'
@@ -105,21 +125,70 @@ function requireSplitAlike(kind SplitKind, names ast.StringList, works SharedWor
 	made.ended()
 end 'requireSplitAlike'
 
-test 'a build whose emit splits every module writes the executables and the debug info that one with no split does'
-	requireSplitAlike(SplitKind.verified, names: sharingPrograms, works: [table.SharedWork.emitting])
-end 'a build whose emit splits every module writes the executables and the debug info that one with no split does'
+test 'a build whose lowering and emit split every module writes the executables and the debug info that one with no split does'
+	requireSplitAlike(SplitKind.verified, names: sharingPrograms, works: [table.SharedWork.lowering, table.SharedWork.emitting])
+end 'a build whose lowering and emit split every module writes the executables and the debug info that one with no split does'
 
 test 'a build of counted code, of sanitized code and for arm64 is the same with its emit split'
-	let two = [crossedName, table.itemAt(sharingPrograms, at: 1).clone()]
+	let two = [crossedName, table.itemAt(sharingPrograms, at: 2).clone()]
 	requireSplitAlike(SplitKind.counted, names: two, works: [table.SharedWork.emitting])
 	requireSplitAlike(SplitKind.sanitized, names: two, works: [table.SharedWork.emitting])
 	requireSplitAlike(SplitKind.arm64, names: two, works: [table.SharedWork.emitting])
 end 'a build of counted code, of sanitized code and for arm64 is the same with its emit split'
 
-test 'a build that splits the optimizer\'s passes, the emit and the link writes what one of a single share does'
-	let works = [table.SharedWork.optimizing, table.SharedWork.copying, table.SharedWork.emitting, table.SharedWork.patching, table.SharedWork.lines, table.SharedWork.functions, table.SharedWork.places, table.SharedWork.tables]
+test 'a build that splits the lowering, the optimizer\'s passes, the emit and the link writes what one of a single share does'
+	let works = [table.SharedWork.lowering, table.SharedWork.optimizing, table.SharedWork.copying, table.SharedWork.emitting, table.SharedWork.patching, table.SharedWork.lines, table.SharedWork.functions, table.SharedWork.places, table.SharedWork.tables]
 	requireSplitAlike(SplitKind.plain, names: [crossedName], works: works)
-end 'a build that splits the optimizer\'s passes, the emit and the link writes what one of a single share does'
+end 'a build that splits the lowering, the optimizer\'s passes, the emit and the link writes what one of a single share does'
+
+// loweredText is the functions of compiled as they were lowered: of each and of the bodies in it, its handle, its name and the handles of
+// what it names, and then the text of its module's IR.
+function loweredText(compiled CompiledProgram) returns String
+	var text = ByteArray.create(0)
+	for (at, module) in compiled.generated.modules.enumerated() 'modules'
+		text.appendString("module {table.itemAt(compiled.generated.places, at: at as Count)}\n")
+		for f in module 'functions'
+			handlesIn(f, compiled: compiled, text: text)
+		end 'functions'
+		text.appendString(ir.moduleIrText(compiled.p, tt: ast.TypeSlot.none(), reads: compiled.p.types, ft: ast.FuncSlot.none(), funcReads: compiled.p.funcs, functions: module))
+	end 'modules'
+	return String.from(text)
+end 'loweredText'
+
+function handlesIn(f ir.IrFunction, compiled CompiledProgram, mutates text ByteArray)
+	text.appendString("{f.decl} {ir.irSymbol(compiled.p, tt: ast.TypeSlot.none(), reads: compiled.p.types, ft: ast.FuncSlot.none(), funcReads: compiled.p.funcs, f: f)}: {f.callees.joined(separator: " ")}")
+	for made in f.tables 'tables'
+		text.appendString("; {made.symbol}: {made.methods.joined(separator: " ")}")
+	end 'tables'
+	text.appendString("\n")
+	for body in f.bodies 'bodies'
+		handlesIn(body, compiled: compiled, text: text)
+	end 'bodies'
+end 'handlesIn'
+
+test 'the functions that a lowering in shares makes have the handles, the names and the code that one share gives them'
+	var made = TestDirectory.make("split-emit", of: "lowered")
+	var options = splittingOptions(made)
+	options.target = ast.Target.linuxX64()
+	options.keepsLowered = true
+	var told = ast.StringList.create(0)
+	for how in [table.ForcedSharing.never, table.ForcedSharing.always] 'builds'
+		options.forcedSharing = SharePolicy.forced(how)
+		options.metrics = "{made.path}/{how.name}.metrics"
+		var errs = diag.ErrorList.create(0)
+		let exe = stagedExecutable(made.path, name: askedName, target: options.target)
+		let compiled = compileOn(compiledRuntime(options), source: ProgramSource.held("asked.maxon", text: askedProgram()), output: exe, options: options, errs: errs)
+		if errs.count() > 0 then panic("{askedName} does not compile: {joinErrors(errs)}")
+		if (splitsIn(options.metrics, work: table.SharedWork.lowering) > 0) != (how == table.ForcedSharing.always) then panic("a build told to split {how.name} split {splitsIn(options.metrics, work: table.SharedWork.lowering)} lowerings")
+		told.push(loweredText(compiled))
+	end 'builds'
+	let whole = table.itemAt(told, at: 0)
+	for stub in [" by address:", " as export::Asking:", " as export::Asking$when0:", "$fn0:"] 'stubs'
+		if not whole.contains(stub) then panic("the lowering of {askedName} made no function named{stub}")
+	end 'stubs'
+	if table.itemAt(told, at: 1) != whole then panic("a lowering in shares makes other functions than one of a single share")
+	made.ended()
+end 'the functions that a lowering in shares makes have the handles, the names and the code that one share gives them'
 
 // refusedLoops is a program of two functions that each hold a loop past x64's registers, one of them generic with two instances.
 function refusedLoops() returns String

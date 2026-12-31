@@ -489,6 +489,12 @@ export type LoweredOps
 	export static function make(node ast.NodeID) returns LoweredOps
 		return LoweredOps{node: node, effect: false, fails: false, callees: ast.FuncIDList.create(0), drops: ast.TypeIDList.create(0), copies: ast.TypeIDList.create(0)}
 	end 'make'
+
+	function takenBy(taken ast.FuncsTaken) returns LoweredOps
+		var ops = self.clone()
+		nameTakenIn(ops.callees, taken: taken)
+		return ops
+	end 'takenBy'
 end 'LoweredOps'
 
 export typealias LoweredOpsList = Array with LoweredOps
@@ -598,6 +604,23 @@ export type CallRecord
 		table.pushPlace(numbered, key: entry.decl as Count, place: numbers.count())
 		numbers.push(entry)
 	end 'addNumbers'
+
+	// takeRecord adds other, the record of calls that a worker lowered after these, whose functions taken names (ast.takeWork).
+	function takeRecord(mutates self, other CallRecord, taken ast.FuncsTaken)
+		for ops in other.builtins 'builtins'
+			builtins.push(ops.takenBy(taken))
+		end 'builtins'
+		for ops in other.statements 'statements'
+			statements.push(ops.takenBy(taken))
+		end 'statements'
+		for call in other.called 'called'
+			called.push(CalledAt.of(call.node, callee: taken.of(call.callee)))
+		end 'called'
+		witnessed.append(other.witnessed.clone())
+		for entry in other.numbers 'numbers'
+			self.addNumbers(NumberRegs.make(taken.of(entry.decl), name: entry.name.clone(), regs: entry.regs.clone()))
+		end 'numbers'
+	end 'takeRecord'
 
 	// numbersOf are the registers of f that hold a number: those that every lowering of a function of f's declaration and name
 	// recorded, as two bodies may share both, and none where no lowering recorded f.

@@ -1,0 +1,121 @@
+// The lowering of a run of a module's functions, in shares where processors are idle. A share lowers with a state and a set of
+// instances of its own (ast.WorkBase, InstanceSet.ofWorker), and the task takes what the shares made in the functions' order, so that
+// neither the IR nor what the lowering leaves in the module's tables tells how the functions were split.
+
+// leastLoweringShareNodes is how many nodes of the bodies a share holds at least. A node costs the lowering over half a
+// microsecond and a task's start and join some ten, so a share of this many takes some ten milliseconds, beside which its start and
+// the state it copies are little.
+let leastLoweringShareNodes = 15000 as Count
+
+// LoweringShare is a run of the functions to lower and what one worker made of them.
+type LoweringShare
+	var fns as ast.FuncIDList
+	var lowered as IrFunctionList
+	var made as ast.WorkMade
+	var asked as InstanceSet
+	var clock as table.PhaseClock
+
+	static function make(consumes fns ast.FuncIDList, consumes clock table.PhaseClock) returns LoweringShare
+		return LoweringShare{fns: fns, lowered: IrFunctionList.create(0), made: ast.WorkMade.none(), asked: InstanceSet.new(), clock: clock}
+	end 'make'
+end 'LoweringShare'
+
+typealias LoweringShares = Array with LoweringShare
+
+// LoweringTime is where the time of a module's lowering is charged: to the phase at place phase of clock.
+export type LoweringTime
+	export var clock as table.PhaseClock
+	var phase as Count
+
+	export static function make(consumes clock table.PhaseClock, phase Count) returns LoweringTime
+		return LoweringTime{clock: clock, phase: phase}
+	end 'make'
+
+	function lap(mutates self)
+		clock.lap(phase)
+	end 'lap'
+end 'LoweringTime'
+
+// lowerEach adds the IR of each of fns to lowered, in their order.
+function lowerEach(p ast.Project, mutates ms ast.ModuleState, fns ast.FuncIDList, mutates instances LoweringSet, inRuntime bool, mutates shares table.Shares, mutates time LoweringTime, mutates lowered IrFunctionList)
+	var weights = Array.create(0) as Array with Count
+	for fn in fns 'weights'
+		weights.push(ast.nodesLowered(p, ms: ms, f: fn))
+	end 'weights'
+	let starts = shares.starts(table.SharedWork.lowering, weights: weights, first: 0, leastShare: leastLoweringShareNodes)
+	if starts.count() > 2 'split'
+		lowerShares(p, ms: ms, fns: fns, starts: starts, instances: instances, inRuntime: inRuntime, time: time, lowered: lowered)
+		return
+	end 'split'
+	for fn in fns 'each'
+		lowered.push(lowerFunction(p, ms: ms, fn: fn, instances: instances, inRuntime: inRuntime))
+	end 'each'
+end 'lowerEach'
+
+// lowerShares is lowerEach with each run of fns from one of starts to the next lowered by a worker of its own.
+function lowerShares(p ast.Project, mutates ms ast.ModuleState, fns ast.FuncIDList, starts Array with Count, mutates instances LoweringSet, inRuntime bool, mutates time LoweringTime, mutates lowered IrFunctionList)
+	var runs = LoweringShares.create(0)
+	for i in 1 upto starts.count() 'runs'
+		let run = try fns.slice(starts.get(i - 1), endIndex: starts.get(i)) otherwise panic("ir: a share past the functions to lower")
+		runs.push(LoweringShare.make(run.toArray(), clock: time.clock.another()))
+	end 'runs'
+	let base = ast.WorkBase.of(ms)
+	let given = heldSet(instances).ofWorker()
+	let phase = time.phase
+	time.lap()
+	parallel share in runs 'shares'
+		share.clock.restart()
+		var own = base.worker()
+		var asked = LoweringSet.held(given.clone())
+		for fn in share.fns 'each'
+			share.lowered.push(lowerFunction(p, ms: own, fn: fn, instances: asked, inRuntime: inRuntime))
+		end 'each'
+		share.made = ast.WorkMade.of(own, base: base)
+		share.asked = returnedSet(asked)
+		share.clock.lap(phase)
+	end 'shares'
+	// The shares' clocks hold the time since the last lap.
+	time.clock.restart()
+	for mutates share in runs 'take'
+		time.clock.add(share.clock)
+		let taken = ast.takeWork(ms, work: exchange(share.made, value: ast.WorkMade.none()))
+		var fresh = exchange(share.lowered, value: IrFunctionList.create(0))
+		if not taken.isEmpty() 'named'
+			for mutates f in fresh 'each'
+				nameTaken(f, taken: taken)
+			end 'each'
+		end 'named'
+		match instances 'held'
+			held(mutates set) then set.takeAsked(share.asked, taken: taken)
+			away then panic("ir: the module's instances are read where another lowerer has them")
+		end 'held'
+		lowered.append(fresh)
+	end 'take'
+end 'lowerShares'
+
+// nameTaken has f, which a worker lowered, name the functions of the module's slot for those that the worker made.
+function nameTaken(mutates f IrFunction, taken ast.FuncsTaken)
+	f.decl = taken.of(f.decl)
+	nameTakenIn(f.callees, taken: taken)
+	for mutates made in f.tables 'tables'
+		nameTakenIn(made.methods, taken: taken)
+	end 'tables'
+	for mutates entry in f.debug 'debug'
+		entry.callee = taken.of(entry.callee)
+	end 'debug'
+	match f.threadStart 'start'
+		running(target) then f.threadStart = GreenStart.running(taken.of(target))
+		notStart or
+		stateDrop or
+		posted then break
+	end 'start'
+	for mutates body in f.bodies 'bodies'
+		nameTaken(body, taken: taken)
+	end 'bodies'
+end 'nameTaken'
+
+function nameTakenIn(mutates fns ast.FuncIDList, taken ast.FuncsTaken)
+	for i in 0 upto fns.count() 'each'
+		fns.set(i, value: taken.of(fns.get(i)))
+	end 'each'
+end 'nameTakenIn'

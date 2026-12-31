@@ -1729,8 +1729,9 @@ end 'settledTarget'
 // found. Where recordsCalls holds, calls gets the record of the calls that the lowering made (CallRecord), the closures' bodies'
 // among them. Where soundOnly holds, as in a lint past a failure of the check, it lowers only what is sound to lower: the bodies
 // the check found clean, and the instances of their search that reaches no other (findSoundInstances). Where marksLets
-// holds, the registers that select a let field are marked (InstanceSet.marksLets).
-export function lowerModule(p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, callers ast.FuncIDList, soundOnly bool, recordsCalls bool, marksLets bool, mutates calls CallRecord, mutates copies IrFunctionList, mutates errs diag.ErrorList) returns IrFunctionList
+// holds, the registers that select a let field are marked (InstanceSet.marksLets). The functions are lowered in shares where shares
+// says that pays (lowerEach), and time is charged what the lowering took on every processor.
+export function lowerModule(p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, callers ast.FuncIDList, soundOnly bool, recordsCalls bool, marksLets bool, mutates shares table.Shares, mutates time LoweringTime, mutates calls CallRecord, mutates copies IrFunctionList, mutates errs diag.ErrorList) returns IrFunctionList
 	var lowered = IrFunctionList.create(0)
 	var lowers as ast.FuncIDList
 	var instances as InstanceSet
@@ -1751,17 +1752,15 @@ export function lowerModule(p ast.Project, mutates ms ast.ModuleState, functions
 	end 'discarding'
 	let inRuntime = ast.isRuntimeModule(p, modID: ms.module)
 	var lent = LoweringSet.held(instances)
-	for i in 0 upto lowers.count() 'functions'
-		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: lowers.get(i)).generics.count() == 0 and ast.expandedBy(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: lowers.get(i)), tt: ms.types, reads: p.types) == ast.Expansion.notExpanded 'plain'
-			lowered.push(lowerFunction(p, ms: ms, fn: lowers.get(i), instances: lent, inRuntime: inRuntime))
-		end 'plain'
+	var own = ast.FuncIDList.create(0)
+	for fn in lowers 'functions'
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).generics.count() == 0 and hasCode(p, ms: ms, fn: fn) then own.push(fn)
 	end 'functions'
-	let instanced = lowerListed(p, ms: ms, from: 0, instances: lent, inRuntime: inRuntime, lowered: lowered)
+	let instanced = lowerListed(p, ms: ms, after: own, from: 0, instances: lent, inRuntime: inRuntime, shares: shares, time: time, lowered: lowered)
 	let expanded = heldSet(lent).expanded.clone()
-	for i in 0 upto expanded.count() 'expanded'
-		copies.push(lowerFunction(p, ms: ms, fn: expanded.get(i), instances: lent, inRuntime: inRuntime))
-	end 'expanded'
-	_ = lowerListed(p, ms: ms, from: instanced, instances: lent, inRuntime: inRuntime, lowered: lowered)
+	lowerEach(p, ms: ms, fns: expanded, instances: lent, inRuntime: inRuntime, shares: shares, time: time, lowered: copies)
+	let none = ast.FuncIDList.create(0)
+	_ = lowerListed(p, ms: ms, after: none, from: instanced, instances: lent, inRuntime: inRuntime, shares: shares, time: time, lowered: lowered)
 	var done = returnedSet(lent)
 	calls = exchange(done.calls, value: CallRecord.new())
 	return lowered
@@ -1775,14 +1774,25 @@ function returnedSet(consumes instances LoweringSet) returns InstanceSet
 	end 'held'
 end 'returnedSet'
 
-// lowerListed lowers into lowered the functions that instances lists from the place from on, those that the lowering of one adds
-// (needStub) among them, and gives how many are listed.
-function lowerListed(p ast.Project, mutates ms ast.ModuleState, from Count, mutates instances LoweringSet, inRuntime bool, mutates lowered IrFunctionList) returns Count
+// hasCode is whether fn is code of the module that lowers it, as an expanded function, which its calls copy, is not.
+function hasCode(p ast.Project, ms ast.ModuleState, fn ast.FuncID) returns bool
+	return ast.expandedBy(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn), tt: ms.types, reads: p.types) == ast.Expansion.notExpanded
+end 'hasCode'
+
+// lowerListed lowers into lowered the functions after and then those that instances lists from the place from on, those that the
+// lowering of one adds (needStub) among them, and gives how many are listed. What is listed as a run of them begins is lowered in
+// that run, so that nearly all that a module lowers is split as one.
+function lowerListed(p ast.Project, mutates ms ast.ModuleState, after ast.FuncIDList, from Count, mutates instances LoweringSet, inRuntime bool, mutates shares table.Shares, mutates time LoweringTime, mutates lowered IrFunctionList) returns Count
 	var at = from
-	while at < heldSet(instances).list.count() 'listed'
-		let fn = table.itemAt(heldSet(instances).list, at: at)
-		if ast.expandedBy(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn), tt: ms.types, reads: p.types) == ast.Expansion.notExpanded then lowered.push(lowerFunction(p, ms: ms, fn: fn, instances: instances, inRuntime: inRuntime))
-		at = at + 1
+	var run = after.clone()
+	while run.count() > 0 or at < heldSet(instances).list.count() 'listed'
+		while at < heldSet(instances).list.count() 'run'
+			let fn = table.itemAt(heldSet(instances).list, at: at)
+			if hasCode(p, ms: ms, fn: fn) then run.push(fn)
+			at = at + 1
+		end 'run'
+		lowerEach(p, ms: ms, fns: run, instances: instances, inRuntime: inRuntime, shares: shares, time: time, lowered: lowered)
+		run.clear()
 	end 'listed'
 	return at
 end 'lowerListed'
