@@ -6,6 +6,9 @@
 // unsupported-targets: x64-windows, wasm32-wasi
 //> a thread with no green thread: yes
 //> a stack far below that a thread with no green thread may still be on: yes
+//> in a call of the scheduler's by a thread that names a green thread: yes
+//> with no call of that thread's under way: yes
+//> in a call that was made on neither stack: yes
 //> a sample: yes
 //> a stack pointer below a signal stack: yes
 //> a handler on a signal stack below: yes
@@ -23,6 +26,9 @@ function main() returns ExitCode
 	sleepMs(0)
 	testReport("a thread with no green thread", ok: testHeld(stackFaultReach, signalsBelow: 0))
 	testReport("a stack far below that a thread with no green thread may still be on", ok: not testHeld(stackFaultReach + wordBytes, signalsBelow: 0))
+	testReport("in a call of the scheduler's by a thread that names a green thread", ok: testHeld(stackFaultReach + wordBytes, signalsBelow: 0, named: true, calledAbove: testStackBytes))
+	testReport("with no call of that thread's under way", ok: not testHeld(wordBytes, signalsBelow: 0, named: true))
+	testReport("in a call that was made on neither stack", ok: not testHeld(wordBytes, signalsBelow: 0, named: true, calledAbove: testStackBytes + wordBytes))
 	testReport("a sample", ok: not testHeld(wordBytes, signalsBelow: 0, sampled: true))
 	let signals = faultStackGuarantee + 4096
 	testReport("a stack pointer below a signal stack", ok: testHeld(signals + stackGuardBytes + wordBytes, signalsBelow: signals))
@@ -37,15 +43,21 @@ function testReport(what String, ok bool)
 	print("{what}: {"yes" if ok else "no"}\n")
 end 'testReport'
 
-// testHeld is whether a thread that names no green thread is on its own stack with its stack pointer as many bytes below the guard, as the
-// list of a failure or a sample has it. Its signal stack lies signalsBelow bytes below the guard; 0 is none.
-function testHeld(below Count, signalsBelow Count, sampled bool = false) returns bool
+// testHeld is whether a thread that names no green thread, or main's where named says so, is on its own stack with its stack pointer as many
+// bytes below the guard, as the list of a failure or a sample has it. Its signal stack lies signalsBelow bytes below the guard; 0 is none.
+// It is in a call that was made calledAbove bytes above the guard; 0 is none.
+function testHeld(below Count, signalsBelow Count, sampled bool = false, named bool = false, calledAbove Count = 0) returns bool
 	let context = keep(contextBytes)
 	let guard = keep(testStackBytes)
 	let top = __Raw.wrappingAdd(guard, right: testStackBytes)
 	__Raw.storeWord(context, offset: contextStackGuardOffset, value: guard)
 	__Raw.storeWord(context, offset: contextStackRootOffset, value: top)
 	__Raw.storeWord(context, offset: contextSignalStackOffset, value: noStack if signalsBelow == 0 else __Raw.wrappingSub(guard, right: signalsBelow))
+	if calledAbove != 0 'recorded'
+		let record = __Raw.wrappingAdd(context, right: contextSystemRecordOffset)
+		__Raw.storeWord(record, offset: systemRecordSpOffset, value: __Raw.wrappingAdd(guard, right: calledAbove))
+		__Raw.storeWord(record, offset: systemRecordPcOffset, value: __Raw.codeAddress("main"))
+	end 'recorded'
 	let live = __Raw.wrappingSub(guard, right: below)
 	var held = false
 	var low = 0 as Count
@@ -53,7 +65,7 @@ function testHeld(below Count, signalsBelow Count, sampled bool = false) returns
 	if sampled 'strict'
 		(held, low, high) = threadStack(context, live: live)
 	end 'strict' else 'failed'
-		(held, low, high) = failedStackHolds(context, g: noGreen, live: live)
+		(held, low, high) = failedStackHolds(context, g: greenCurrent() if named else noGreen, live: live)
 	end 'failed'
 	if low != __Raw.wrappingAdd(guard, right: stackGuardBytes) then panic("a walk reads from {low}, and the stack's guard is at {guard}")
 	if high != (top if held else noStackTop) then panic("a walk reads up to {high}, and the stack's top is {top}")

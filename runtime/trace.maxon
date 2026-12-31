@@ -168,16 +168,20 @@ end 'failedStackHolds'
 // takes a frame of many pages and touches none on the way down has it there at an overflow. It is not where it lies on the thread's signal
 // stack or in the guard below that, since a handler runs there.
 //
-// A thread that has left the stack of its green thread g is on its own, however far down. One that names no green thread may have
-// yet to switch off the stack of the one that it named last, so there the stack pointer has to be as near to the guard as that of a
-// fault that is a stack overflow (stackFaultReach). A green thread's stack that lies as near below the guard is still taken for the thread's
+// A thread in a call that was made on its green thread g's stack, or on its own by the scheduler while the thread names g, is on its own,
+// however far down. One that names no green thread may have yet to switch off the stack of the one that it named last, so there the
+// stack pointer has to be as near to the guard as that of a fault that is a stack overflow (stackFaultReach). A green thread's stack that lies as near below the guard is still taken for the thread's
 // own: the list then reads the own stack from the guard up, which a frame pointer into the green one's leads nowhere in.
 function pastLowEnd(context Count, g Count, live Count) returns bool
 	#if os(Linux) or os(macOS)
 		let guard = __Raw.loadWord(context, offset: contextStackGuardOffset)
 		if live >= guard then return false
-		let near = __Raw.wrappingSub(guard, right: live) <= stackFaultReach
-		if not (near if g == noGreen else leftGreenStack(context, g: g)) then return false
+		if g == noGreen 'unnamed'
+			if __Raw.wrappingSub(guard, right: live) > stackFaultReach then return false
+		end 'unnamed' else if not leftGreenStack(context, g: g) 'stays'
+			let called = __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordSpOffset)
+			if not recordedCall(context) or called < guard or called > __Raw.loadWord(context, offset: contextStackRootOffset) then return false
+		end 'stays'
 		let signals = __Raw.loadWord(context, offset: contextSignalStackOffset)
 		return signals == noStack or live < __Raw.wrappingSub(signals, right: stackGuardBytes) or live > __Raw.wrappingAdd(signals, right: faultStackGuarantee)
 	#else

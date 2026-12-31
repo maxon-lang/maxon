@@ -766,26 +766,34 @@ type FrameWalk
 
 	// placeIn is placeOf by the context of the thread. A stack pointer that no stack of the thread's holds, below the low end of its own, is of
 	// that one where the thread is on it, as the runtime's listings have it (pastLowEnd, runtime/trace.maxon): code of the system's that takes
-	// a frame of many pages and touches none on the way down has it there at an overflow. A thread that names no green thread may have yet to
-	// switch off the stack of the one that it named last, so there the stack pointer has to be near the low end. One in the guard of the
-	// thread's signal stack is of a handler's, and on no stack.
+	// a frame of many pages and touches none on the way down has it there at an overflow. A thread that names a green thread is on its own in
+	// the call of a door that was used on the stack of that one or, by the scheduler, on its own. One that names none may have yet to switch off the stack of the one that it
+	// named last, so there the stack pointer has to be near the low end. One in the guard of the thread's signal stack is of a handler's, and
+	// on no stack.
 	function placeIn(memory M, context Count, thread Count, sp Count) uses M returns StackPlace where M implements ProgramMemory
 		let records = try stacks.layout() otherwise return StackPlace.of(StackEnds.unrecorded(), sp: sp)
 		let held = records.endsHolding(memory, context: context, thread: thread, sp: sp)
 		if context == 0 or kindOfStack(held.name) != StackKind.unrecorded then return StackPlace.of(held, sp: sp)
 		let own = records.ownEnds(memory, context: context, thread: thread)
 		if sp >= own.low or records.inSignalGuard(memory, context: context, sp: sp) then return StackPlace.of(held, sp: sp)
-		let isOwn = self.hasLeftGreen(memory, context: context) if records.namesGreen(memory, context: context) else target.withinStackFaultReach(sp, b: own.low)
+		let called = self.calledOn(memory, context: context)
+		let isOwn = called == StackKind.green or called == StackKind.own if records.namesGreen(memory, context: context) else target.withinStackFaultReach(sp, b: own.low)
 		return StackPlace.of(own if isOwn else held, sp: sp)
 	end 'placeIn'
 
 	// hasLeftGreen is whether a door that the thread of a context is in the call of has left a green thread's stack.
 	function hasLeftGreen(memory M, context Count) uses M returns bool where M implements ProgramMemory
-		let place = try record.layout() otherwise return false
-		let records = try stacks.layout() otherwise return false
-		let called = try place.calledAt(memory, context: context) otherwise return false
-		return kindOfStack(records.endsHolding(memory, context: context, thread: 0, sp: called).name) == StackKind.green
+		return self.calledOn(memory, context: context) == StackKind.green
 	end 'hasLeftGreen'
+
+	// calledOn is the kind of the stack that the door which the thread of a context is in the call of was used on, unrecorded for a thread in
+	// no door.
+	function calledOn(memory M, context Count) uses M returns StackKind where M implements ProgramMemory
+		let place = try record.layout() otherwise return StackKind.unrecorded
+		let records = try stacks.layout() otherwise return StackKind.unrecorded
+		let called = try place.calledAt(memory, context: context) otherwise return StackKind.unrecorded
+		return kindOfStack(records.endsHolding(memory, context: context, thread: 0, sp: called).name)
+	end 'calledOn'
 
 	// outermostPlace is where the outermost frame of a walk stands, none for a walk of no frame.
 	function outermostPlace(memory M, base ThreadBase, thread Count, physical PhysicalFrames) uses M returns StackPlace throws Miss where M implements ProgramMemory

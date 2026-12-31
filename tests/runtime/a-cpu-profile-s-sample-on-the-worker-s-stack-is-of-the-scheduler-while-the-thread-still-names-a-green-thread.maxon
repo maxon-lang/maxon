@@ -1,0 +1,171 @@
+// A thread that names a green thread may be on its own stack: beside the switch in execute, and as it judges the ask of a green thread that
+// rt.asyncPreempt has switched off its stack. Where the stack pointer lies says which stack a sample is walked on, so a sample there is of the
+// scheduler's code and of its callers, and has nothing of the green thread's.
+//
+// The first sample is a real one, of a thread that a test's hold keeps in the judgement until the sample has come. The others are of
+// registers that the test makes over the real stacks.
+// with: runtime/cpuprofiles
+// with: runtime/frames
+// with: runtime/looks
+// with: runtime/returns
+// with: runtime/signals
+// with: runtime/stops
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// expect-scheduler: used
+//> the loop was stopped: yes
+//> as the ask is judged: yes
+//> with no frame of the green thread's: yes
+//> about to go over to the stack of the green thread that is named: yes
+//> with a frame pointer into the other stack: yes
+
+let testMost = 32 as Count
+
+let testReturnsBytes = 256 as Count
+
+// The words that main shares with the thread that stops it: main's context, the profile, that main is in its loop, and that it may leave it.
+let testContextOffset = 0 as Count
+
+let testProfileOffset = 8 as Count
+
+let testHereOffset = 16 as Count
+
+let testGoOffset = 24 as Count
+
+let testWordsBytes = 32 as Count
+
+let testNanos = 8000000000 as Count
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		// A program that waits has the scheduler, so main runs on a green thread.
+		sleepMs(0)
+		let scheduler = schedulerOfThread()
+		// The one stop is the test's.
+		enterBlocking()
+		holdMonitor(scheduler)
+		exitBlocking()
+		_ = schedPin()
+		stackStands()
+		let profile = ringProfileBegun()
+		testJudged(scheduler, profile: profile)
+		testMade()
+		ringProfileEnded(profile)
+		releaseMonitor(scheduler)
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// testScheduler writes the returns that the thread's own stack holds above the switch to main's green thread, and gives how many.
+	function testScheduler(into Count) returns Count
+		let context = __Raw.threadContext()
+		let kept = threadSwitch(context)
+		var (_, low, high) = threadStack(context, live: __Raw.loadWord(kept, offset: switchSpOffset))
+		var frame = __Raw.loadWord(kept, offset: switchRbpOffset)
+		var slot = 0 as Count
+		var count = 0 as Count
+		while nextFrameRecord(context, g: noGreen, frame: frame, low: low, high: high, slot: slot) 'records'
+			if count == testMost then panic("the scheduler has more callers than the test has room for")
+			let returned = returnHeld(noGreen, slot: slot)
+			if not inCode(placeOfCall(returned)) then break 'records'
+			__Raw.storeWord(into, offset: frameWordsBytes(count), value: returned)
+			count = __Raw.wrappingAdd(count, right: 1)
+		end 'records'
+		if count < 2 then panic("the scheduler has {count} callers")
+		return count
+	end 'testScheduler'
+
+	function testJudged(scheduler Count, profile Count)
+		let context = __Raw.threadContext()
+		let words = keep(testWordsBytes)
+		fillWords(words, bytes: testWordsBytes, word: 0)
+		__Raw.storeWord(words, offset: testContextOffset, value: context)
+		__Raw.storeWord(words, offset: testProfileOffset, value: profile)
+		let proc = __Raw.loadWord(context, offset: contextProcOffset)
+		let stops = __Raw.loadWord(proc, offset: procPreemptsOffset)
+		testHoldsChange(scheduler, clear: testAskedHeld, add: testHoldAsked)
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("testStops"), argument: words)
+		let wanted = __Raw.frameBuffer(testReturnsBytes)
+		let count = testScheduler(wanted)
+		// Called by its address, so that its code is not made a part of this function's.
+		_ = __Raw.callCode1(__Raw.codeAddress("testSpins"), arg1: words)
+		reportIs("the loop was stopped", ok: __Raw.wrappingSub(__Raw.loadWord(proc, offset: procPreemptsOffset), right: stops) == 1)
+		let sample = lastSample(profile)
+		// The first return of the scheduler's is in the function that the held one was called by, or in one that the switch was.
+		let outer = __Raw.wrappingSub(count, right: 1)
+		let frames = sampleFrames(sample)
+		let ends = frames > outer and samplesCallers(sample, index: __Raw.wrappingSub(frames, right: outer), wanted: __Raw.wrappingAdd(wanted, right: wordBytes), count: outer)
+		let judged = sampleFlags(sample) == 0 and ends and allSamplesValid(ringRecords(profile), past: ringPast(profile))
+		reportIs("as the ask is judged", ok: judged)
+		if not judged then print("{sampleText(sample)}\n")
+		var green = false
+		for i in 0 upto frames 'frames'
+			if inFunction(sampleFrame(sample, index: i), code: __Raw.codeAddress("testSpins")) then green = true
+		end 'frames'
+		reportIs("with no frame of the green thread's", ok: not green)
+	end 'testJudged'
+
+	function testSpins(words Count) returns Count
+		__Raw.storeRelease(words, offset: testHereOffset, value: set)
+		var turns = 0 as Count
+		while __Raw.loadAcquire(words, offset: testGoOffset) == unset 'spins'
+			turns = __Raw.wrappingAdd(turns, right: 1)
+		end 'spins'
+		// The call past the loop has the function keep a frame record.
+		osyield()
+		return turns
+	end 'testSpins'
+
+	// testStops asks main's green thread to stop as the monitor does, once it is in its loop, takes the sample while the ask is judged, and
+	// then has main go on.
+	function testStops(context Count)
+		let words = testThreadArgument(context)
+		let scheduler = schedulerOf(context)
+		let spinner = __Raw.loadWord(words, offset: testContextOffset)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testHereOffset), was: unset), withinNanos: testNanos) then panic("main never came to its loop")
+		if not preemptOne(scheduler, proc: __Raw.loadAcquire(spinner, offset: contextProcOffset), again: false) then panic("no green thread was there to stop")
+		if not lookUntil(UnsignalledState.handlerHeld(testAskedHeld), withinNanos: testNanos) then panic("the ask was never judged")
+		sampledHeld(__Raw.loadWord(words, offset: testProfileOffset), spinner: spinner)
+		testHoldsChange(scheduler, clear: testHoldAsked or testAskedHeld, add: 0)
+		__Raw.storeRelease(words, offset: testGoOffset, value: set)
+		endTestThread(context)
+	end 'testStops'
+
+	// sampledHeld takes a sample of the held thread as the system's own source of samples would have it taken.
+	#if os(Windows)
+		function sampledHeld(profile Count, spinner Count)
+			let buffer = __Raw.frameBuffer(windowsContextBytes + windowsContextAlignment)
+			let registers = __Raw.wrappingAdd(buffer, right: __Raw.wrappingSub(windowsContextAlignment, right: buffer mod windowsContextAlignment))
+			let frames = __Raw.frameBuffer(mostFramesBytes)
+			threadHeld(spinner)
+			let taken = sampleTaken(profile, thread: spinner, mark: __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset), registers: registers, frames: frames)
+			threadLetGo(spinner)
+			if not taken then panic("the held thread was not sampled")
+		end 'sampledHeld'
+	#else
+		function sampledHeld(profile Count, spinner Count)
+			sampledBySignal(profile, thread: __Raw.loadAcquire(spinner, offset: contextThreadOffset))
+		end 'sampledHeld'
+	#endif
+
+	function testMade()
+		let context = __Raw.threadContext()
+		let kept = threadSwitch(context)
+		let stackPointer = __Raw.loadWord(kept, offset: switchSpOffset)
+		let framePointer = __Raw.loadWord(kept, offset: switchRbpOffset)
+		let executing = framedAt(__Raw.codeAddress("execute"))
+		let wanted = __Raw.frameBuffer(testReturnsBytes)
+		let count = testScheduler(wanted)
+		let frames = __Raw.frameBuffer(mostFramesBytes)
+		let (flags, found) = sampleStack(context, registers: stoppedWith(executing, stackPointer: stackPointer, framePointer: framePointer, link: 0), into: frames)
+		var same = flags == 0 and found == __Raw.wrappingAdd(count, right: 1) and __Raw.loadWord(frames, offset: 0) == executing
+		for i in 0 upto count 'callers'
+			if __Raw.loadWord(frames, offset: frameWordsBytes(__Raw.wrappingAdd(i, right: 1))) != __Raw.loadWord(wanted, offset: frameWordsBytes(i)) then same = false
+		end 'callers'
+		reportIs("about to go over to the stack of the green thread that is named", ok: same)
+		let (torn, alone) = sampleStack(context, registers: stoppedWith(executing, stackPointer: stackPointer, framePointer: callersFrame(), link: 0), into: frames)
+		reportIs("with a frame pointer into the other stack", ok: torn == 0 and alone == 1 and __Raw.loadWord(frames, offset: 0) == executing)
+	end 'testMade'
+#endif

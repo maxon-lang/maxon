@@ -1062,9 +1062,9 @@
 	// the runtime's (mxcpuSampleSystem) or as code outside the image (mxcpuSampleExternal): Go's sigprof, which names _System or
 	// _ExternalCode there.
 	//
-	// The thread's own words say which stack is whose, and hold still, since only the stopped thread writes them. They are out of step with
-	// the stack pointer while execute and leaveGreen go over to a green thread and back, and while a move of the stack has its records go
-	// over: there the stack pointer is not on the stack that they name.
+	// The thread's own words say where its stacks lie, and hold still, since only the stopped thread writes them. Which of the two the code
+	// stands on, the stack pointer says (stackHolds): the scheduler runs on the thread's own while the thread still names a green thread. While
+	// a move of the stack has its records go over, no word is sure.
 	function sampleStack(context Count, registers Count, into Count) returns (Count, Count)
 		let stopped = stoppedRegister(registers, register: SignalRegister.pc)
 		let g = __Raw.loadWord(context, offset: contextGreenOffset)
@@ -1086,7 +1086,7 @@
 		let kind = rowKind(mapRowFields(map, row: row))
 		if kind == codeOutside then return placeAlone(place, flag: mxcpuSampleExternal, into: into)
 		if kind == codeOpaque then return placeAlone(place, flag: mxcpuSampleSystem, into: into)
-		var (low, high) = try stackHolds(context, g: g, live: stackPointer) otherwise return placeAlone(place, flag: mxcpuSampleSystem, into: into)
+		var (runs, low, high) = try stackHolds(context, g: g, live: stackPointer) otherwise return placeAlone(place, flag: mxcpuSampleSystem, into: into)
 		__Raw.storeWord(into, offset: 0, value: place)
 		var count = 1 as Count
 		// A return that was changed goes to code that has made the call it returns from, and so has its frame.
@@ -1095,7 +1095,7 @@
 		if own != noReturnSlot 'own'
 			if not returnReadable(own, link: link, low: low, high: high) then return (0, count)
 			if own != link then low = __Raw.wrappingAdd(own, right: wordBytes)
-			let returned = returnHeld(g, slot: own)
+			let returned = returnHeld(runs, slot: own)
 			if isStubStart(returned, start: traceFactsGreenStartOffset) then return (0, count)
 			#if os(Windows)
 				if not inCode(placeOfCall(returned)) then return (0, count)
@@ -1103,7 +1103,7 @@
 			__Raw.storeWord(into, offset: wordBytes, value: returned)
 			count = 2
 		end 'own'
-		let flags = sampleCallers(context, g: g, frame: frame, low: low, high: high, into: into, count: count)
+		let flags = sampleCallers(context, g: runs, frame: frame, low: low, high: high, into: into, count: count)
 		return (flags, count)
 	end 'sampleStack'
 
@@ -1113,14 +1113,20 @@
 		return (flag, 1)
 	end 'placeAlone'
 
-	// stackHolds is greenStackHolds of the running green thread's stack, or threadStack where the thread runs none, and throws where
-	// that stack does not hold the address. A stack pointer below the guard of the thread's own stack is on neither: the thread may
-	// have yet to switch off the stack of a green thread that it names no more.
-	function stackHolds(context Count, g Count, live Count) returns (Count, Count) throws Miss
-		if g != noGreen then return try greenStackHolds(g, live: live)
+	// stackHolds is whose stack holds an address of live stack, that of the green thread g which the thread names, or the thread's own for
+	// noGreen, and the bounds of a walk there (greenStackHolds, threadStack). It throws where neither does. A stack pointer below the guard of
+	// the thread's own stack is on neither: the thread may have yet to switch off the stack of a green thread that it names no more. Go's
+	// sigprof (runtime/proc.go) has traceback begin so, on g0 or on the M's curg by the g whose stack the signal came on.
+	function stackHolds(context Count, g Count, live Count) returns (Count, Count, Count) throws Miss
+		if g != noGreen 'named'
+			if let bounds = try greenStackHolds(g, live: live) 'green'
+				let (from, top) = bounds
+				return (g, from, top)
+			end 'green'
+		end 'named'
 		let (held, low, high) = threadStack(context, live: live)
 		if not held then throw Miss.notFound
-		return (low, high)
+		return (noGreen, low, high)
 	end 'stackHolds'
 
 	// sampleOfCall is sampleStack of a thread that is in the system's code, or in a function on its own stack that a green thread called:
@@ -1129,9 +1135,8 @@
 	// the record's stack pointer says whose the call is.
 	function sampleOfCall(context Count, g Count, stopped Count, into Count) returns (Count, Count)
 		let record = __Raw.wrappingAdd(context, right: contextSystemRecordOffset)
-		let caller = g if g != noGreen and leftGreenStack(context, g: g) else noGreen
-		let (low, high) = try stackHolds(context, g: caller, live: __Raw.loadWord(record, offset: systemRecordSpOffset)) otherwise return placeAlone(stopped, flag: mxcpuSampleSystem, into: into)
-		let callPlace = placeOfCall(returnHeld(g, slot: __Raw.wrappingAdd(record, right: systemRecordPcOffset)))
+		let (caller, low, high) = try stackHolds(context, g: g, live: __Raw.loadWord(record, offset: systemRecordSpOffset)) otherwise return placeAlone(stopped, flag: mxcpuSampleSystem, into: into)
+		let callPlace = placeOfCall(returnHeld(caller, slot: __Raw.wrappingAdd(record, right: systemRecordPcOffset)))
 		#if os(Windows)
 			if not inCode(callPlace) then return placeAlone(stopped, flag: mxcpuSampleSystem, into: into)
 		#endif

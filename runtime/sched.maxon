@@ -695,20 +695,32 @@ end 'holdAt'
 // in one step with its look at the hold, and yields until the mark is cleared or the hold ends. Its mark wakes no thread that sleeps on the
 // holds, so a test looks for it.
 function handlerHold(scheduler Count, hold Count, mark Count)
+	if not marksUnlocked(scheduler, hold: hold, mark: mark) then return
+	while testHeld(scheduler, bits: hold) and testHeld(scheduler, bits: mark) 'held'
+		osyield()
+	end 'held'
+end 'handlerHold'
+
+// spinHold is handlerHold for code that may enter no call into the system: it spins where that yields.
+function spinHold(scheduler Count, hold Count, mark Count)
+	if not marksUnlocked(scheduler, hold: hold, mark: mark) then return
+	while testHeld(scheduler, bits: hold) and testHeld(scheduler, bits: mark) 'held'
+		procyield(mutexActiveSpinSize)
+	end 'held'
+end 'spinHold'
+
+// marksUnlocked sets the mark of a hold in one step with its look at the hold, under no lock, and is whether the hold stands.
+function marksUnlocked(scheduler Count, hold Count, mark Count) returns bool
 	let word = holdsWord(hold)
-	if holdsWord(mark) != word then panic("a hold of a signal's handler has its mark in another word of the hold set: put both in one word")
+	if holdsWord(mark) != word then panic("a hold that takes no lock has its mark in another word of the hold set: put both in one word")
 	var seen = __Raw.loadAcquire(scheduler, offset: word)
 	while (seen and hold) != 0 'mark'
 		let was = __Raw.compareExchange(scheduler, offset: word, expected: seen, desired: seen or holdsPlaces(mark))
-		if was == seen 'marked'
-			while testHeld(scheduler, bits: hold) and testHeld(scheduler, bits: mark) 'held'
-				osyield()
-			end 'held'
-			return
-		end 'marked'
+		if was == seen then return true
 		seen = was
 	end 'mark'
-end 'handlerHold'
+	return false
+end 'marksUnlocked'
 
 // holdUntil sleeps until the bits of the hold set that bits names hold value, or the test ends the hold that hold names
 // (holdSleep).
@@ -807,8 +819,8 @@ function holdsChangeLocked(scheduler Count, clear Count, add Count)
 	holdWakeLocked(scheduler)
 end 'holdsChangeLocked'
 
-// holdsWordChange clears and sets places of one word of the hold set, under schedHoldLockOffset, in one exchange, since a handler's mark comes
-// under no lock (handlerHold).
+// holdsWordChange clears and sets places of one word of the hold set, under schedHoldLockOffset, in one exchange, since the mark of some
+// holds comes under no lock (marksUnlocked).
 function holdsWordChange(scheduler Count, word Count, clear Count, add Count)
 	var seen = __Raw.loadAcquire(scheduler, offset: word)
 	while true 'change'
