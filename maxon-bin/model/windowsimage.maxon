@@ -12,7 +12,25 @@ let winFileAttributeNormal = 0x80 as Count
 
 let winFileNotFound = 2 as Count
 
+let windowsWorkingSet = 2 * windowsPageBytes
+
+let windowsCommitCharge = 4 * windowsPageBytes
+
 extension Machine
+	function winK32GetProcessMemoryInfo(mutates self, args Words) returns Count
+		if argumentAt(args, at: 0) != ir.bitsOfWord(backend.currentProcess) then return self.importGap("K32GetProcessMemoryInfo for another process", kind: casewords.GapKind.processes)
+		if (argumentAt(args, at: 2) and cIntMask) != windowsProcessMemoryCountersBytes then return self.importGap("K32GetProcessMemoryInfo outside PROCESS_MEMORY_COUNTERS", kind: casewords.GapKind.processes)
+		let counters = argumentAt(args, at: 1)
+		self.zeroBytes(counters, bytes: windowsProcessMemoryCountersBytes)
+		self.store(counters, value: windowsProcessMemoryCountersBytes, width: ir.RawWidth.width32)
+		// Each current count can include a page that its peak did not yet count.
+		self.storeWord(ir.wrapAdd(counters, b: windowsProcessMemoryCountersPeakWorkingSetOffset), value: windowsWorkingSet - windowsPageBytes)
+		self.storeWord(ir.wrapAdd(counters, b: windowsProcessMemoryCountersWorkingSetOffset), value: windowsWorkingSet)
+		self.storeWord(ir.wrapAdd(counters, b: windowsProcessMemoryCountersPagefileOffset), value: windowsCommitCharge)
+		self.storeWord(ir.wrapAdd(counters, b: windowsProcessMemoryCountersPeakPagefileOffset), value: windowsCommitCharge - windowsPageBytes)
+		return 1
+	end 'winK32GetProcessMemoryInfo'
+
 	function winQueryFullProcessImageNameW(mutates self, args Words) returns Count
 		if argumentAt(args, at: 0) != ir.bitsOfWord(backend.currentProcess) or (argumentAt(args, at: 1) and cIntMask) != 0 then return self.importGap("QueryFullProcessImageNameW outside the running image's Win32 path", kind: casewords.GapKind.processes)
 		let buffer = argumentAt(args, at: 2)

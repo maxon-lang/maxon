@@ -460,10 +460,19 @@ public function writeStagedFile(path FilePath, content String)
 	end 'unwritten'
 end 'writeStagedFile'
 
-public function writeStagedBytes(path FilePath, content ByteArray, mode FilePermission = FilePermission.normal)
-	try File.writeBinary(path, content: content, mode: mode) otherwise (e) 'unwritten'
-		panic("the gate could not run — could not write {path.path}: {e.name}")
-	end 'unwritten'
+// An image may stay open against a write on Windows even after its start was refused.
+public function writeStagedBytes(path FilePath, content ByteArray, mode FilePermission = FilePermission.normal, pausing BusyPauser = sleepsFor)
+	var wait = match Directory.afterRunWait 'bound'
+		within(ms) gives BusyWait.within(ms as DurationMs)
+		none gives BusyWait.within(0)
+	end 'bound'
+	while true 'writing'
+		try File.writeBinary(path, content: content, mode: mode) otherwise (e) 'unwritten'
+			if mode == FilePermission.executable and e == FileWriteError.busy and wait.paused(pausing) then continue 'writing'
+			panic("the gate could not run — could not write {path.path}: {e.name}")
+		end 'unwritten'
+		return
+	end 'writing'
 end 'writeStagedBytes'
 
 export function writeCorpusFile(directory FilePath, fileName String, content String)

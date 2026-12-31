@@ -595,9 +595,13 @@ end 'leftRunningReason'
 public let EndedProcessId = 2147483647 as Pid
 
 #if os(Windows)
-	let HolderShellName = "powershell"
-
 	let HolderAnnouncement = "holding"
+
+	let HolderPathVariable = "HELD_FILE"
+
+	let WatchDirectoryVariable = "HELD_WATCH_DIRECTORY"
+
+	let WatchFilterVariable = "HELD_WATCH_FILTER"
 
 	// The bytes from its start that a locking holder locks, past the end of every file that a case gives it.
 	let HolderLockedBytes = 1048576
@@ -605,10 +609,14 @@ public let EndedProcessId = 2147483647 as Pid
 	// fileHeld starts a process that holds `path` open against deletion and returns once it holds it, which is the hold point: no
 	// clock is waited on before the run starts. `releasedWhen` is the rest of its script, what it waits for before it lets go,
 	// `armed` what it does ahead of saying that it holds the file, and `shares` the FileShare it lets the others have.
-	function fileHeld(path FilePath, releasedWhen String, armed String = "", shares String = "Read") returns StreamingSubprocess
-		let opened = "[System.IO.File]::Open('{path.path}', [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::{shares})"
+	function fileHeld(path FilePath, releasedWhen String, armed String = "", shares String = "Read", watch EnvMap = EnvMap.create()) returns StreamingSubprocess
+		// PowerShell treats even typographic quotes in a path as delimiters in its script.
+		var variables = watch.clone()
+		variables.upsert(HolderPathVariable, value: path.path.clone())
+		let opened = "[System.IO.File]::Open($env:{HolderPathVariable}, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::{shares})"
 		let script = "$ErrorActionPreference = 'Stop'; $held = {opened}; {armed}[Console]::Out.WriteLine('{HolderAnnouncement}'); [Console]::Out.Flush(); {releasedWhen}; $held.Dispose()"
-		var holder = try StreamingSubprocess.spawn(Executable.name(HolderShellName), arguments: ["-NoProfile", "-Command", script]) otherwise (e) 'notStarted'
+		let arguments = [WindowsShellNoProfileFlag, WindowsShellCommandFlag, script]
+		var holder = try StreamingSubprocess.spawnWithEnvironment(Executable.name(WindowsShellName), arguments: arguments, workingDirectory: WorkingDirectory.inherit, environment: compilerEnvironment(variables)) otherwise (e) 'notStarted'
 			panic("{spawnFailureMessage("the file holder", failure: e)}")
 		end 'notStarted'
 		var announcements = serverOutput(holder, what: "the file holder")
@@ -628,15 +636,21 @@ public let EndedProcessId = 2147483647 as Pid
 		return fileHeld(path, releasedWhen: "[void][Console]::In.ReadToEnd()")
 	end 'fileHeldUntilReleased'
 
+	function heldUntilEvent(path FilePath, directory FilePath, filter String, event String, releasedWhen String) returns StreamingSubprocess
+		var watch = EnvMap.create()
+		watch.upsert(WatchDirectoryVariable, value: directory.path.clone())
+		watch.upsert(WatchFilterVariable, value: filter.clone())
+		// The watch starts before the holder announces it holds the file and must release the directory before the file.
+		let armed = "$watch = New-Object System.IO.FileSystemWatcher $env:{WatchDirectoryVariable}, $env:{WatchFilterVariable}; [void](Register-ObjectEvent $watch {event} -SourceIdentifier changed); $watch.EnableRaisingEvents = $true; "
+		return fileHeld(path, releasedWhen: "{releasedWhen}; $watch.Dispose()", armed: armed, watch: watch)
+	end 'heldUntilEvent'
+
 	// fileHeldPastRemovalOf holds `path` until the run has removed `marker`, a file beside it that nothing holds: the entry a
 	// run's removal must wait for. A run removes a directory's entries in name order, so `path` must sort before `marker`
 	// for the first attempt at `path` to be refused before the release.
 	public function fileHeldPastRemovalOf(path FilePath, marker FilePath) returns StreamingSubprocess
 		let directory = try marker.parent() otherwise panic("the gate could not run — the marker {marker.path} has no directory.")
-		// The watch begins before the holder says it holds the file, so no removal of a run that starts then is missed, and ends
-		// before the file is let go, so it holds the directory past no removal.
-		let armed = "$gone = New-Object System.IO.FileSystemWatcher '{directory.path}', '{marker.filename()}'; [void](Register-ObjectEvent $gone Deleted -SourceIdentifier gone); $gone.EnableRaisingEvents = $true; "
-		return fileHeld(path, releasedWhen: "[void](Wait-Event -SourceIdentifier gone); $gone.Dispose()", armed: armed)
+		return heldUntilEvent(path, directory: directory, filter: marker.filename(), event: "Deleted", releasedWhen: "[void](Wait-Event -SourceIdentifier changed)")
 	end 'fileHeldPastRemovalOf'
 
 	// fileLockedAgainstWrites holds `path` with its bytes locked shared: any other may open and read it, and none may write a
@@ -652,9 +666,8 @@ public let EndedProcessId = 2147483647 as Pid
 	// attempts is refused.
 	public function fileHeldPastAReplacementOf(path FilePath) returns StreamingSubprocess
 		let directory = try path.parent() otherwise panic("the gate could not run — {path.path} has no directory.")
-		let armed = "$made = New-Object System.IO.FileSystemWatcher '{directory.path}', 'maxon.tmp-*'; [void](Register-ObjectEvent $made Created -SourceIdentifier made); $made.EnableRaisingEvents = $true; "
-		let releasedWhen = "$first = Wait-Event -SourceIdentifier made; Remove-Event -EventIdentifier $first.EventIdentifier; [void](Wait-Event -SourceIdentifier made); $made.Dispose()"
-		return fileHeld(path, releasedWhen: releasedWhen, armed: armed)
+		let releasedWhen = "$first = Wait-Event -SourceIdentifier changed; Remove-Event -EventIdentifier $first.EventIdentifier; [void](Wait-Event -SourceIdentifier changed)"
+		return heldUntilEvent(path, directory: directory, filter: "maxon.tmp-*", event: "Created", releasedWhen: releasedWhen)
 	end 'fileHeldPastAReplacementOf'
 
 	public function releasedFile(mutates holder StreamingSubprocess)

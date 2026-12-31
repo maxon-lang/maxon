@@ -444,14 +444,37 @@ function completeRelaySlotInPlace(mutates client LspClient, caseDir FilePath, ga
 	while (try client.takeLogMessages(RelayUnstartedNeedle)).isEmpty() 'untilNoneRuns'
 		if (try relayHoverText(client, uri: uri)).contains(RelayHeldAllNeedle) then break 'untilNoneRuns'
 	end 'untilNoneRuns'
-	writeWholeRelaySlot(caseDir, generation: generation)
+	#if os(Windows)
+		// A reader can still hold the partial image against a write, even when no child was made.
+		var reader = harness.fileHeldUntilReleased(relaySlotPath(caseDir))
+		writeHeldRelaySlot(caseDir, generation: generation, reader: reader)
+		harness.releasedFile(reader)
+	#else
+		writeWholeRelaySlot(caseDir, generation: generation)
+	#endif
 	gate.open()
 end 'completeRelaySlotInPlace'
 
+#if os(Windows)
+	function writeHeldRelaySlot(caseDir FilePath, generation RelayGeneration, reader StreamingSubprocess)
+		writeWholeRelaySlot(caseDir, generation: generation, pausing: function(pauseMs) gives releaseSlotReader(reader, pauseMs: pauseMs))
+		if not (try reader.hasEnded() otherwise panic("cannot check the slot reader")) then panic("the write did not wait for the slot reader")
+	end 'writeHeldRelaySlot'
+
+	function releaseSlotReader(reader StreamingSubprocess, pauseMs DurationMs)
+		if (try reader.hasEnded() otherwise panic("cannot check the slot reader")) 'released'
+			sleepsFor(pauseMs)
+			return
+		end 'released'
+		reader.closeStdin()
+		_ = try reader.wait() otherwise panic("the slot reader did not end")
+	end 'releaseSlotReader'
+#endif
+
 // writeWholeRelaySlot writes the whole image, with the generation it serves, over the one in the slot, which nothing starts or runs.
-public function writeWholeRelaySlot(caseDir FilePath, generation RelayGeneration)
+public function writeWholeRelaySlot(caseDir FilePath, generation RelayGeneration, pausing BusyPauser = sleepsFor)
 	writeRelayGeneration(caseDir, generation: generation)
-	harness.writeStagedBytes(relaySlotPath(caseDir), content: relayFakeImage(caseDir), mode: FilePermission.executable)
+	harness.writeStagedBytes(relaySlotPath(caseDir), content: relayFakeImage(caseDir), mode: FilePermission.executable, pausing: pausing)
 end 'writeWholeRelaySlot'
 
 // relayHeldText is what a document says while its project, at root, is held for compilers that ended as manner says.

@@ -1819,6 +1819,13 @@ end 'endHold'
 		notifyRelease(watch)
 	end 'notifyRecordStarts'
 
+	// The host can sample the two counters at different instants. A peak past a signed word stays absent.
+	function includeCurrentMemory(record Count, currentOffset Count, peakOffset Count)
+		let current = __Raw.loadWord(record, offset: currentOffset)
+		let peak = __Raw.loadWord(record, offset: peakOffset)
+		if peak >= 0 and current > peak then __Raw.storeWord(record, offset: peakOffset, value: current)
+	end 'includeCurrentMemory'
+
 	// detailsKnow notes in the details of a work block that a figure is known.
 	function detailsKnow(work Count, figure Count)
 		__Raw.storeWord(work, offset: processDetailsKnownOffset, value: wordAt(work, offset: processDetailsKnownOffset) or figure)
@@ -4905,7 +4912,7 @@ end 'endHold'
 		// The keys of the lines of /proc/<pid>/status that the details read: the real user id first of its four, and the peak size of the
 		// address space, its size, the resident set and the peak of the resident set, which the kernel counts in kB. The resident set is
 		// read here and not from the stat, because the status sums the kernel's per-processor page counters where the stat reads only
-		// their global part, and the peak that the status gives is then never below the resident set that it gives.
+		// their global part.
 		let statusUidKey = "Uid:"
 
 		let statusTracerKey = "TracerPid:"
@@ -5229,6 +5236,13 @@ end 'endHold'
 			noteStatusKib(work, status: status, length: length, key: statusSizeKey, offset: processDetailsVirtualOffset, figure: processDetailVirtual)
 			noteStatusKib(work, status: status, length: length, key: statusResidentKey, offset: processDetailsResidentOffset, figure: processDetailResident)
 			noteStatusKib(work, status: status, length: length, key: statusPeakResidentKey, offset: processDetailsPeakResidentOffset, figure: processDetailPeakResident)
+			let known = wordAt(work, offset: processDetailsKnownOffset)
+			if (known and processDetailPeakCommit) != 0 'commit'
+				includeCurrentMemory(work, currentOffset: processDetailsVirtualOffset, peakOffset: processDetailsPeakCommitOffset)
+			end 'commit'
+			if (known and processDetailPeakResident) != 0 'resident'
+				includeCurrentMemory(work, currentOffset: processDetailsResidentOffset, peakOffset: processDetailsPeakResidentOffset)
+			end 'resident'
 		end 'detailsFromStatus'
 
 		// detailsPathOf notes the target of /proc/<pid>/exe, which the kernel gives with " (deleted)" after it where the file was
@@ -6181,9 +6195,12 @@ end 'endHold'
 			__Raw.storeWord(countAt, offset: 0, value: macosMachTaskBasicInfoCount)
 			let task = __Raw.callImport0("mach_task_self") and machWordMask
 			if (__Raw.callImport4("task_info", arg1: task, arg2: macosMachTaskBasicInfo, arg3: answer, arg4: countAt) and machWordMask) != machSuccess then return
+			// The process's own task port and proc_pidinfo can have seen different resident sizes.
+			includeCurrentMemory(answer, currentOffset: macosTaskBasicInfoResidentOffset, peakOffset: macosTaskBasicInfoResidentMaxOffset)
 			let peak = __Raw.loadWord(answer, offset: macosTaskBasicInfoResidentMaxOffset)
 			if peak >= 0 'peak'
 				__Raw.storeWord(work, offset: processDetailsPeakResidentOffset, value: peak)
+				includeCurrentMemory(work, currentOffset: processDetailsResidentOffset, peakOffset: processDetailsPeakResidentOffset)
 				detailsKnow(work, figure: processDetailPeakResident)
 			end 'peak'
 		end 'detailsOwnPeak'

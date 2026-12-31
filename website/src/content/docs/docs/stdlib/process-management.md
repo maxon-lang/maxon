@@ -117,7 +117,8 @@ rather than 0 where the host does not give it.
 | `peakResident`, `peakCommit` | `Reading with ByteCount` | The most memory the process held resident at once, and the most it had committed at once. |
 
 On Linux and macOS a child's `peakResident` is the largest of its own and of each process it waited for. A program that is to
-know what it held itself asks `details()` of its own [ProcessHandle](#processhandle).
+know what it held itself asks `details()` of its own [ProcessHandle](#processhandle). On Windows each peak includes the current
+size in the same reading of the child's memory counters.
 
 | Type | Definition |
 |------|------------|
@@ -410,5 +411,7 @@ end 'Signal'
 - **Listing.** On Linux the resident memory of a listing's entry is the kernel's approximate figure and can read low, even 0, for a small process,
   while `details()` of an opened process gives the exact one: open the process when the true figure matters. `peakCommit` is Windows's peak
   pagefile usage and Linux's `VmPeak`. macOS gives `peakResident` for this program's own process alone and no `peakCommit`, and Windows has no `virtualSize`.
+  A known peak includes the current size in the same reading, even if the host sampled the peak first. On Linux this means
+  `peakCommit` is at least `virtualSize` when both are known.
 - **Open.** On Linux and macOS any process whose identity the host gives opens, another user's and a setuid one included, and a refusal comes at the
   signal (`notPermitted`). On Windows a process of another user, or a protected one, is `notPermitted` at the open.
