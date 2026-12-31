@@ -2440,6 +2440,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 15:42:12 | 04dfd176 | A program with a type that an error refused is refused, and no later phase sees the type | 476307 | 8728 | 8890 | 8712 | 21771392 | 1421.7 | 1461.0 | eric-pc x64-windows | busy machine | 5319 | 126446 | 5.2 | 3.1 | 0.9 | 30332 | — | 230694085491 (index 91.750720, aeb347fe) |
 | 2026-12-31 16:40:08 | 824d8ca6 | The test of what gate samebytes builds runs no compiler | 479896 | 8780 | 12268 | 8982 | 21887104 | 1427.2 | 1466.1 | eric-pc x64-windows | busy machine | 5327 | 126542 | 5.7 | 1.6 | 0.9 | 30012 | — | 233175152168 (index 91.942340, aeb347fe) |
 | 2026-12-31 17:42:48 | 723d079e | The machine model answers C's system, setsid and execv, and four cases of processes run on it | 479898 | 9401 | 9464 | 8824 | 21887104 | 1426.8 | 1464.7 | eric-pc x64-windows | busy machine | 5264 | 126557 | 5.2 | 3.9 | 0.3 | 30990 | — | 232383026287 (index 91.614545, aeb347fe) |
+| 2026-12-31 18:04:51 | 669a75a2 | fuzz's standard lane has debug info and the program that breaks no rule on one seed in four each | 479898 | 9326 | 9285 | 8289 | 21887104 | 1430.4 | 1467.9 | eric-pc x64-windows |  | 5273 | 126557 | 1.9 | 2.1 | 1.1 | 29112 | — | 232290945766 (index 91.863522, aeb347fe) |
 
 ## Accepted rises
 
@@ -4061,6 +4062,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 15:42:12 | 04dfd176 | eric-pc x64-windows | 6 | 50895948 | 9244.0 | 65968 | 1002.8 | 1.994 | 5.87 | 4.35 | — | 31369160 | 2.001 |
 | 2026-12-31 16:40:08 | 824d8ca6 | eric-pc x64-windows | 6 | 50904004 | 9245.2 | 66156 | 1001.9 | 1.994 | 5.33 | 4.12 | — | 31369323 | 2.001 |
 | 2026-12-31 17:42:48 | 723d079e | eric-pc x64-windows | 6 | 50904010 | 9245.2 | 66453 | 1001.8 | 1.994 | 5.63 | 4.27 | — | 31369323 | 2.001 |
+| 2026-12-31 18:04:51 | 669a75a2 | eric-pc x64-windows | 6 | 50904010 | 9245.2 | 62906 | 1003.0 | 1.994 | 5.76 | 4.28 | — | 31369323 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
