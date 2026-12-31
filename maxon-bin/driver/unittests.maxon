@@ -1,9 +1,6 @@
 // The tests of a project's modules: `test 'name'` declarations in each module's files of tests (`.maxtest`), which only a
 // compile of tests reads. `test` resolves what its words name here, and testrun.maxon stages, compiles and runs the tests.
 
-// selfDirectory is the compiler's own project, from the root of the repository, which selftest tests.
-let selfDirectory = project.compilerDirName
-
 // moduleTests runs the tests of the modules under the directory at path, or of the one file of tests at path, in the project
 // at root, with the flags (testrun.runSubject).
 function moduleTests(path String, root String, options Options, flags TestFlags) returns ExitCode
@@ -11,7 +8,7 @@ function moduleTests(path String, root String, options Options, flags TestFlags)
 	let staged = project.absolutePath(root)
 	match consumes project.programMainRefusal(staged, program: options.program, conditions: options.conditions()) 'main'
 		accepted then break
-		refused(message) then return refuseTestRun(message, command: flags.command)
+		refused(message) then return refuseTestRun(message)
 	end 'main'
 	if project.samePlace(under, b: staged) 'root'
 		match options.program 'program'
@@ -28,7 +25,7 @@ end 'moduleTests'
 function placedTests(path String, options Options, flags TestFlags) returns ExitCode
 	return match consumes projectOfPath(path, options: options) 'project'
 		rooted(root, settings) gives moduleTests(path, root: root, options: options.settledBy(settings), flags: flags)
-		refused(refusal, _) gives refusedTests(refusal, command: flags.command)
+		refused(refusal, _) gives refusedTests(refusal)
 	end 'project'
 end 'placedTests'
 
@@ -51,14 +48,14 @@ function projectTests(words ast.StringList, options Options, flags TestFlags) re
 	return match consumes testPlaceOf(words) 'place'
 		directory(dir, target) gives directoryTests(dir, target: target, options: options, flags: flags)
 		file(path) gives placedTests(path, options: options, flags: flags)
-		refused(problem) gives refuseTestRun(problem, command: flags.command)
-		unreadTargets(refusal, word) gives refuseUnreadTargets(refusal, word: word, command: flags.command)
+		refused(problem) gives refuseTestRun(problem)
+		unreadTargets(refusal, word) gives refuseUnreadTargets(refusal, word: word)
 	end 'place'
 end 'projectTests'
 
-function refuseUnreadTargets(consumes refusal projectfile.Refusal, word String, command String) returns ExitCode
+function refuseUnreadTargets(consumes refusal projectfile.Refusal, word String) returns ExitCode
 	_ = printRefusal(refusal)
-	return refuseTestRun("the targets of the `.maxproj` file here could not be read, so `{word}` could not be told apart from a path", command: command)
+	return refuseTestRun("the targets of the `.maxproj` file here could not be read, so `{word}` could not be told apart from a path")
 end 'refuseUnreadTargets'
 
 // testPlaceOf is what the words of `test` name: a lone word is a target of the working directory's project file where it
@@ -101,7 +98,7 @@ function directoryTests(dir String, target String, options Options, flags TestFl
 		walk gives placedTests(dir, options: options, flags: flags)
 		described(built, settings) gives moduleTests(projectfile.sourceOf(built), root: projectfile.sourceOf(built), options: options.settledBy(settings), flags: recordingProject(flags, described: built))
 		rooted(place) gives moduleTests(place.path, root: place.path, options: place.settled(options), flags: flags)
-		refused(refusal) gives refusedTests(refusal, command: flags.command)
+		refused(refusal) gives refusedTests(refusal)
 	end 'sources'
 end 'directoryTests'
 
@@ -113,42 +110,7 @@ end 'recordingProject'
 
 // refusedTests prints the refusal of a project file whose tests `test` was to run, which it exits from as from a word it
 // cannot take.
-function refusedTests(consumes refusal projectfile.Refusal, command String) returns ExitCode
+function refusedTests(consumes refusal projectfile.Refusal) returns ExitCode
 	_ = printRefusal(refusal)
-	return commandline.refusedExitCodeOf(command)
+	return commandline.refusedExitCodeOf(commandline.testCommandName)
 end 'refusedTests'
-
-// selftestCommand is `selftest [--compile-only] [--manual]`: the tests of own, the program that runs it, and with
-// --compile-only those of the compiler and of its development program both, which neither's tests take in. A file of tests
-// that is run by hand (project.isManualTestFile) is left out unless --manual.
-function selftestCommand(rest StringArray, given Options, own ast.ProgramChoice) returns ExitCode
-	var flags = TestFlags.new(commandline.selftestCommandName)
-	for arg in rest 'arguments'
-		if arg == commandline.compileOnlyFlag 'compileOnly'
-			flags.compilesOnly = true
-		end 'compileOnly' else if arg == commandline.manualFlag 'manual'
-			flags.includesManual = true
-		end 'manual' else if arg != commandline.selftestCommandName 'unknown'
-			printError("selftest: unknown argument '{arg}' (it takes {commandline.compileOnlyFlag} and {commandline.manualFlag})\n")
-			return commandline.refusedExitCodeOf(commandline.selftestCommandName)
-		end 'unknown'
-	end 'arguments'
-	if not project.isOnDisk(selfDirectory) 'elsewhere'
-		printError("selftest: no directory {selfDirectory} here: run it in the repository's root\n")
-		return commandline.refusedExitCodeOf(commandline.selftestCommandName)
-	end 'elsewhere'
-	if flags.compilesOnly 'both'
-		let shared = programTests(ast.ProgramChoice.ordinary, given: given, flags: flags)
-		let developed = programTests(ast.ProgramChoice.marked(project.developmentProgramName.clone()), given: given, flags: flags)
-		return shared if shared != 0 else developed
-	end 'both'
-	let code = programTests(own, given: given, flags: flags)
-	if not own.isMarked() then print("selftest: `{commandline.developmentName} {commandline.selftestCommandName}` runs the others, the tests of the development program\n")
-	return code
-end 'selftestCommand'
-
-function programTests(program ast.ProgramChoice, given Options, flags TestFlags) returns ExitCode
-	var options = given.clone()
-	options.program = program.clone()
-	return placedTests(selfDirectory, options: options, flags: flags)
-end 'programTests'

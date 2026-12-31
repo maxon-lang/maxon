@@ -164,7 +164,8 @@ and a maintainer lands it.
 Maxon's tests are of four kinds, all run by the gate:
 
 - **Tests of a part of the compiler**: `test 'name'` declarations in the `.maxtest` files beside its
-  module, run with `maxon test maxon-bin/<module>`, and all of them with `maxon selftest` and `maxon-dev selftest`.
+  module, run with `maxon test maxon-bin/<module>`, and all of them with `maxon test maxon-bin` and
+  `maxon-dev test maxon-bin --program=dev`.
 - **The corpus** under `tests/`: whole programs, diagnostics (with `// expect-error: CODE`), programs
   that must only compile, claims about the optimized IR, and multi-module projects.
 - **Spec tests** in `specs/`: each language feature's documentation and its executable cases together.

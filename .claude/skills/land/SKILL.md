@@ -19,11 +19,11 @@ the cloud agent) never push a tip on a main it was not checked against: see "The
    duplication ledger** (the step `duplication ledger`, `tools/dupes/`; `maxon-bin/AGENTS.md`, "No duplicated
    logic"): every group the change takes part in is folded, or gets a row with its
    reason, and the landing report says what was folded. `./tools/gate.sh dupes` (`.\tools\gate.ps1 dupes`) runs that step alone, on
-   the compiler built from your sources, and refuses a row as the step does (an unsorted one, a stale one): run it after editing
+   the compiler built from your sources, and refuses a row as the step does (one whose places are not sorted, one out of the order of the rows, a stale one): run it after editing
    `tools/dupes/` and before the focused gate, whose run reaches the step late. **A change to a test is held to the waits ledger**
    (the step `waits ledger`, `tools/waits/README.md`): a loop that sleeps or yields to look again for a state with an event waits
    for that event instead, and any other such loop gets its row. `./tools/gate.sh waits` (`.\tools\gate.ps1 waits`) runs that step
-   alone, on the compiler built from your sources. Squash a task's commits into one before you rebase, and keep
+   alone, by the `maxon-dev` built from your sources. Squash a task's commits into one before you rebase, and keep
    `git rerere` off in a task's worktree: a replayed resolution from an earlier rebase is stale. A red variant (the
    tree with the fix undone, to show a test fails before it) is built as its own binary under `temp/<task>/`, from a
    tree of its own, never by editing the tree you land.
@@ -277,7 +277,7 @@ step that selects nothing prints `ran no case` and why.
 | `stdlib/crypto/`, `tools/gate/library/` | `curve tables` |
 | a `.maxon`, `.maxtest` or `.maxonignore` file under `maxon-bin/`, `runtime/`, `stdlib/`, `tools/` or `apps/`, or `tools/dupes/` | `duplication ledger` |
 | a `.maxon`, `.maxtest` or `.maxonignore` file under `maxon-bin/`, `maxon-bin/resolve/layers.tsv`, `docs/COMPILER.md` | `layers`: `test maxon-bin/resolve --filter=layers.maxtest`, which holds each module of `maxon-bin/` to its row of `layers.tsv`, and the document's table to the same |
-| a source below `tests/`, a spec file, a `.maxtest` or `.maxonignore` file under `maxon-bin/`, `stdlib/`, `tools/` or `apps/`, `tools/waits/`, or the sources of the scan (`maxon-bin/waitscan/`), of the reader of spec files that it uses (`maxon-bin/driver/casefile.maxon`) or of the step (`tools/gate/waits/`) | `waits ledger` |
+| a source below `tests/`, a spec file, a `.maxtest` or `.maxonignore` file under `maxon-bin/`, `stdlib/`, `tools/` or `apps/`, `tools/waits/`, or the sources of the scan (`maxon-bin/dev/waitscan/`, `maxon-bin/dev/waitscan.maxon`), of the reader of spec files that it uses (`maxon-bin/driver/casefile.maxon`) or of the step (`tools/gate/waits/`) | `waits ledger` |
 | a `.maxtest` file but a manual one, a deleted one too, of a module of `stdlib/` whose directory holds files of tests | `stdlib's tests`, `test stdlib/<module>` for each such module, the library's base (`core`, `_helpers`) as any other; a module whose files of tests declare no test (helpers its spec tests compile with) is named and runs none |
 | `stdlib/` | `stdlib compiles for <target>` for every target (`check stdlib --tests --codegen --verify-ir --target=<target>`, a few seconds in all): a branch of the library or of its files of tests that only another target compiles is met here |
 | `stdlib/`, or `maxon-bin/driver/testrun.maxon`, which generates the entry of an executable of tests | `stdlib's tests compile` (`test stdlib --compile-only`, every module's tests built as one program and none run): it meets a cycle that the entry, which calls them all, makes among the modules (`E2012`) and that no one module's tests show |

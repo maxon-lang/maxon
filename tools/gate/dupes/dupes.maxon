@@ -177,6 +177,8 @@ typealias AreaGroups = Array with Groups
 
 typealias Indices = Array with Count
 
+typealias IndexLists = Array with Indices
+
 // Row is a group that an audited area keeps, the reason it stays, and the line of the ledger file it begins on.
 type Row
 	var reason as String
@@ -605,7 +607,7 @@ function indexOfArea(name String, table Areas) returns Count throws sys.Failure
 end 'indexOfArea'
 
 // parsedLedger is the ledger the text writes: its header line, then rows, each after a blank line, each a reason line and the
-// lines of its places, sorted. Every line that breaks the form is a problem.
+// lines of its places, sorted, the rows in the order of those lines. Every line that breaks the form is a problem.
 function parsedLedger(path String, text String, mutates problems StringArray) returns Ledger
 	let lines = text.lines()
 	let header = headerOf(path, line: try lines.get(0) otherwise "", problems: problems)
@@ -632,8 +634,56 @@ function parsedLedger(path String, text String, mutates problems StringArray) re
 		let row = try rowOf(path, block: block, numbers: numbers, problems: problems) otherwise return Ledger.make(Header.malformed, rows: rows)
 		rows.push(row)
 	end 'rows'
+	requireOrder(path, rows: rows, problems: problems)
 	return Ledger.make(header, rows: rows)
 end 'parsedLedger'
+
+// requireOrder holds the rows to the order of their places, so that a row has one place in its file. The rows it names are
+// the fewest whose move puts the file in order.
+function requireOrder(path String, rows Rows, mutates problems StringArray)
+	let kept = orderedRun(rows)
+	for (i, row) in rows.enumerated() 'rows'
+		if kept.contains(i as Count) then continue 'rows'
+		problems.push("{path}:{row.line}: the rows are in the order of their places: this one belongs {placeAmong(row.lines, rows: rows, kept: kept)}")
+	end 'rows'
+end 'requireOrder'
+
+// orderedRun are the indices of a longest set of rows that stand in order, ascending.
+function orderedRun(rows Rows) returns Indices
+	var runs = IndexLists.create(0)
+	var longest = Indices.create(0)
+	for (i, row) in rows.enumerated() 'rows'
+		var run = Indices.create(0)
+		for j in 0 upto i as Count 'before'
+			let before = try runs.get(j) otherwise panic("a row before with no run")
+			if before.count() <= run.count() or precedes(row.lines, b: (try rows.get(j) otherwise panic("a row out of the ledger")).lines) then continue 'before'
+			run = before.clone()
+		end 'before'
+		run.push(i as Count)
+		if run.count() > longest.count() then longest = run.clone()
+		runs.push(run)
+	end 'rows'
+	return longest
+end 'orderedRun'
+
+// precedes is whether a row of the places a stands before one of the places b: the first line in which they differ decides,
+// and places that end first stand first.
+function precedes(a StringArray, b StringArray) returns bool
+	for (i, line) in a.enumerated() 'lines'
+		let order = line.compare(try b.get(i as Count) otherwise return false)
+		if order != Ordering.equalTo then return order == Ordering.lessThan
+	end 'lines'
+	return a.count() < b.count()
+end 'precedes'
+
+// placeAmong says where a row of the places belongs among the kept rows, which are in order.
+function placeAmong(lines StringArray, rows Rows, kept Indices) returns String
+	for at in kept 'kept'
+		let row = try rows.get(at) otherwise panic("a kept row out of the ledger")
+		if precedes(lines, b: row.lines) then return "before the row at line {row.line}"
+	end 'kept'
+	return "at the end of the file"
+end 'placeAmong'
 
 // LineNumbers are the numbers of a row's lines in its ledger file, counted from 1.
 typealias LineNumbers = Array with Count
@@ -711,7 +761,8 @@ function checkRows(at Count, area Area, rows Rows, groups Groups, mutates findin
 	end 'stale'
 	for (g, group) in groups.enumerated() 'unexplained'
 		if (try groupTaken.get(g as Count) otherwise true) then continue 'unexplained'
-		findings.add(at, text: "{area.name} has a group that no row of {area.ledgerPath()} explains:\n{group.shown()}\nfold it, or add the row\n{rowText(reasonPlaceholder, lines: group.rowLines())}")
+		let lines = group.rowLines()
+		findings.add(at, text: "{area.name} has a group that no row of {area.ledgerPath()} explains:\n{group.shown()}\nfold it, or add the row {placeAmong(lines, rows: rows, kept: orderedRun(rows))}\n{rowText(reasonPlaceholder, lines: lines)}")
 	end 'unexplained'
 end 'checkRows'
 

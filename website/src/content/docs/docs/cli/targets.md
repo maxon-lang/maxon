@@ -6,7 +6,7 @@ sidebar:
   order: 5
 ---
 
-`--target=<arch>-<os>` (on `build`, `run`, `check`, `test` and the runners `selftest`, `corpus` and `spec-test`; `execute` takes none) names what a compile is for: `x64-windows`, a PE
+`--target=<arch>-<os>` (on `build`, `run`, `check`, `test` and the runners `corpus` and `spec-test`; `execute` takes none) names what a compile is for: `x64-windows`, a PE
 executable that imports kernel32 (the one it makes for a program that runs a child process needs Windows 10 or later, whose ntdll
 has the wait completion packets that the run watches the child's exit with: `NtCreateWaitCompletionPacket`,
 `NtAssociateWaitCompletionPacket` and `NtCancelWaitCompletionPacket`; on a system without either, as Wine can be, the run stops with a
@@ -37,7 +37,7 @@ in the default distribution, each argument in POSIX single quotes so that an emp
 the executable, and `exec` leaving no shell in its process tree). WSL counts as that runner only once a probe has run a program in its default distribution (`Wsl.requireReady`, asked once by a run that starts executables and never by `--compile-only`): a host whose `wsl.exe` starts and runs nothing, as one with no distribution installed, has no runner for `x64-linux`, and the run is refused as for any target with no runner, naming why and the fix (`test: no runner on x64-windows starts the executables of x64-linux: WSL's default distribution did not run a program (wsl.exe exited with <code>): install one (wsl --install -d Ubuntu) and start it once`). And `--target=arm64-linux` on a host that is not arm64 Linux refuses, as a target with no runner does
 (its executables run only on an arm64 Linux host).
 
-`test` and `selftest` run module tests only on the host target. For another target, pass `--compile-only`
+`test` runs module tests only on the host target. For another target, pass `--compile-only`
 with `--target=<arch>-<os>` to build the tests without running them.
 
 To run `corpus` or `spec-test` with `--target=wasm32-wasi`, install Wasmtime 27.0.0 or later and put
@@ -140,7 +140,7 @@ own. `writeImage` signs a Mach-O image under its file's name, as ld64 does (`cod
 (version 0x20400, its executable segment `__TEXT`) of the SHA-256 of each 4 KB page of the file before the signature, hashed
 by the library's `sha256` (`crypto/sha2`), as the build id of the code and the parts of a sharded spec run are. The output of
 `build` (and of the build tasks of `run`) is linker-signed and carries no entitlement. An image the compiler builds to run
-itself, in its temporary directory (`execute`, `maxon <file>.maxon`, `test`, `corpus`, `spec-test`, `selftest` and `maxon-dev fuzz
+itself, in its temporary directory (`execute`, `maxon <file>.maxon`, `test`, `corpus`, `spec-test` and `maxon-dev fuzz
 --native`), is plain ad-hoc instead and carries the `get-task-allow` entitlement, as a plist blob and a DER blob in the
 CodeDirectory's special slots 5 and 7, so that another process of the same user may take its task, as a debugger does; macOS
 takes no entitlement from a linker-signed signature. The tests of `maxon-bin/backend` build an executable that calls

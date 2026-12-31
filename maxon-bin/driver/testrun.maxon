@@ -157,13 +157,11 @@ type TestFlags
 	var vector as AskedVector
 	// unplaced is whether no word names what to test: no target, directory or file.
 	var unplaced as bool
-	// command is the command the run serves, test or selftest, whose word and refused exit code its refusals take.
-	var command as String
 	// progressFile is where the run writes how many of its tests are done.
 	var progressFile as ProgressFile
 
-	static function new(consumes command String) returns TestFlags
-		return TestFlags{progressFile: ProgressFile.quiet, filters: ast.StringList.create(0), listOnly: false, build: false, json: false, isolate: false, bails: false, bailAfter: 0, timeoutMs: commandline.defaultTestTimeoutMs, showTiming: true, color: TestColor.auto, compilesOnly: false, includesManual: false, recordedProject: ProjectRecord.unkept, vector: AskedVector.everyVector, unplaced: false, command: command}
+	static function new() returns TestFlags
+		return TestFlags{progressFile: ProgressFile.quiet, filters: ast.StringList.create(0), listOnly: false, build: false, json: false, isolate: false, bails: false, bailAfter: 0, timeoutMs: commandline.defaultTestTimeoutMs, showTiming: true, color: TestColor.auto, compilesOnly: false, includesManual: false, recordedProject: ProjectRecord.unkept, vector: AskedVector.everyVector, unplaced: false}
 	end 'new'
 
 	// runsWholeProject is whether nothing narrows the run to a part of the project's tests or of their vectors.
@@ -175,7 +173,7 @@ end 'TestFlags'
 // projectTestCommand is `test [target] [dir|file.maxtest] [options]`: its options are read here, and a bad value of one is
 // refused as maxon refuses it.
 function projectTestCommand(rest StringArray, given Options, consumes progressFile ProgressFile) returns ExitCode
-	var flags = TestFlags.new(commandline.testCommandName)
+	var flags = TestFlags.new()
 	flags.progressFile = progressFile
 	var words = ast.StringList.create(0)
 	for i in 1 upto rest.count() 'arguments'
@@ -199,16 +197,16 @@ function projectTestCommand(rest StringArray, given Options, consumes progressFi
 			flags.bailAfter = 1
 		end 'bail' else if arg.startsWith(commandline.testBailFlagPrefix) 'bailCount'
 			let n = positiveFlagValue(try arg.cutPrefix(commandline.testBailFlagPrefix) otherwise panic("driver: the flag begins with its prefix"))
-			if n == 0 then return refusedTestOptionValue(arg, command: flags.command)
+			if n == 0 then return refusedTestOptionValue(arg, command: commandline.testCommandName)
 			flags.bails = true
 			flags.bailAfter = n
 		end 'bailCount' else if arg.startsWith(commandline.testTimeoutFlagPrefix) 'timeout'
 			let n = positiveFlagValue(try arg.cutPrefix(commandline.testTimeoutFlagPrefix) otherwise panic("driver: the flag begins with its prefix"))
-			if n == 0 then return refusedTestOptionValue(arg, command: flags.command)
+			if n == 0 then return refusedTestOptionValue(arg, command: commandline.testCommandName)
 			flags.timeoutMs = n
 		end 'timeout' else if arg.startsWith(commandline.testColorFlagPrefix) 'color'
 			let mode = try arg.cutPrefix(commandline.testColorFlagPrefix) otherwise panic("driver: the flag begins with its prefix")
-			flags.color = try TestColor.fromName(mode) otherwise return refusedTestOptionValue(arg, command: flags.command)
+			flags.color = try TestColor.fromName(mode) otherwise return refusedTestOptionValue(arg, command: commandline.testCommandName)
 		end 'color' else if arg == commandline.compileOnlyFlag 'compileOnly'
 			flags.compilesOnly = true
 		end 'compileOnly' else if arg == commandline.manualFlag 'manual'
@@ -416,10 +414,10 @@ type Chosen
 end 'Chosen'
 
 // unparsedExit is how a run ends whose files of tests could not be read or parsed: their diagnostics printed.
-function unparsedExit(consumes errs diag.ErrorList, command String) returns ExitCode
+function unparsedExit(consumes errs diag.ErrorList) returns ExitCode
 	var held = errs
 	_ = report(held)
-	return commandline.refusedExitCodeOf(command)
+	return commandline.refusedExitCodeOf(commandline.testCommandName)
 end 'unparsedExit'
 
 // ownTests are the files of tests of the subject that its root holds: its file, or those below its directory that are part of
@@ -434,12 +432,12 @@ end 'ownTests'
 
 // refuseOtherProjects refuses a run of a directory below which other projects hold files of tests, which compile from their
 // own roots and never from the subject's.
-function refuseOtherProjects(subject TestSubject, others ProjectTestsList, command String) returns ExitCode
+function refuseOtherProjects(subject TestSubject, others ProjectTestsList) returns ExitCode
 	var named = ast.StringList.create(0)
 	for other in others 'others'
 		named.push(reportPathDisplay(other.place()))
 	end 'others'
-	return refuseTestRun("{reportPathDisplay(subject.dir)} holds files of tests of other projects, which compile from their own roots: {named.joined(separator: ", ")}; run `{commandline.programName} {command}` on each of them, which `{commandline.programName} {command} {reportPathDisplay(subject.dir)} --list --json` lists as `roots`", command: command)
+	return refuseTestRun("{reportPathDisplay(subject.dir)} holds files of tests of other projects, which compile from their own roots: {named.joined(separator: ", ")}; run `{commandline.programName} {commandline.testCommandName}` on each of them, which `{commandline.programName} {commandline.testCommandName} {reportPathDisplay(subject.dir)} --list --json` lists as `roots`")
 end 'refuseOtherProjects'
 
 // builtTests are the tests of the target's parse of a file of tests, in source order; a parse that found errors adds them
@@ -501,10 +499,10 @@ end 'reportPathDisplay'
 
 // runSubject runs the tests of the subject with the flags, as maxon's runTest does once its subject is resolved.
 function runSubject(subject TestSubject, options Options, flags TestFlags) returns ExitCode
-	if flags.build and not flags.listOnly then return refuseTestRun("--build builds the test binary for --list and runs nothing, so it is given with --list", command: flags.command)
+	if flags.build and not flags.listOnly then return refuseTestRun("--build builds the test binary for --list and runs nothing, so it is given with --list")
 	if not flags.compilesOnly and options.target.name() != hostTarget().name() 'foreign'
-		printError("{flags.command}: the tests of modules run on {hostTarget().name()} only: {commandline.compileOnlyFlag} compiles them for {options.target.name()}\n")
-		return commandline.refusedExitCodeOf(flags.command)
+		printError("{commandline.testCommandName}: the tests of modules run on {hostTarget().name()} only: {commandline.compileOnlyFlag} compiles them for {options.target.name()}\n")
+		return commandline.refusedExitCodeOf(commandline.testCommandName)
 	end 'foreign'
 	var patterns = ast.StringList.create(0)
 	for value in flags.filters 'values'
@@ -517,10 +515,10 @@ function runSubject(subject TestSubject, options Options, flags TestFlags) retur
 	var walkErrs = diag.ErrorList.create(0)
 	let walked = subject.testFiles(flags.includesManual or flags.compilesOnly, errs: walkErrs)
 	let manual = manualLeftOut(subject, includesManual: flags.includesManual, errs: walkErrs)
-	if walkErrs.count() > 0 then return unparsedExit(walkErrs, command: flags.command)
+	if walkErrs.count() > 0 then return unparsedExit(walkErrs)
 	var others = ProjectTestsList.create(0)
 	let files = ownTests(subject, walked: walked, options: options, others: others)
-	if others.count() > 0 and not flags.listOnly then return refuseOtherProjects(subject, others: others, command: flags.command)
+	if others.count() > 0 and not flags.listOnly then return refuseOtherProjects(subject, others: others)
 	let discovery = discoverTests(files, conditions: options.conditions())
 	if not discovery.unparsed.isEmpty() then return unparsedRun(subject, discovery: discovery, options: options, flags: flags)
 	let total = testCount(discovery.groups)
@@ -552,11 +550,11 @@ function runSubject(subject TestSubject, options Options, flags TestFlags) retur
 	end 'notices'
 	if reportRecordedProject(flags.recordedProject) == RecordVerdict.refused then return commandline.refusedExitCode
 	let compileStarted = Clock.nowMs()
-	let scratch = try preparedRun(subject, scratches: options.scratches, command: flags.command) otherwise return commandline.refusedExitCodeOf(flags.command)
+	let scratch = try preparedRun(subject, scratches: options.scratches) otherwise return commandline.refusedExitCodeOf(commandline.testCommandName)
 	let exe = scratch.runBinary(options.target)
 	if not buildTestBinary(subject, groups: discovery.groups, options: options, flags: flags, scratch: scratch, exe: exe) 'unbuilt'
 		scratch.end()
-		return commandline.refusedExitCodeOf(flags.command)
+		return commandline.refusedExitCodeOf(commandline.testCommandName)
 	end 'unbuilt'
 	if flags.compilesOnly 'compileOnly'
 		scratch.end()
@@ -573,14 +571,14 @@ end 'runSubject'
 // program as every run does, so that it reports what the compile finds and not the parse's errors alone; a listing that
 // builds nothing reports those.
 function unparsedRun(subject TestSubject, discovery Discovery, options Options, flags TestFlags) returns ExitCode
-	if flags.listOnly and not flags.build then return unparsedExit(discovery.unparsed.clone(), command: flags.command)
+	if flags.listOnly and not flags.build then return unparsedExit(discovery.unparsed.clone())
 	if not flags.listOnly and reportRecordedProject(flags.recordedProject) == RecordVerdict.refused then return commandline.refusedExitCode
-	let scratch = try preparedRun(subject, scratches: options.scratches, command: flags.command) otherwise return commandline.refusedExitCodeOf(flags.command)
+	let scratch = try preparedRun(subject, scratches: options.scratches) otherwise return commandline.refusedExitCodeOf(commandline.testCommandName)
 	let built = buildTestBinary(subject, groups: discovery.groups, options: options, flags: flags, scratch: scratch, exe: scratch.runBinary(options.target))
 	scratch.end()
 	// The compile refuses every file that discovery could not parse, so one that built took none of them.
-	if built then return unparsedExit(discovery.unparsed.clone(), command: flags.command)
-	return commandline.refusedExitCodeOf(flags.command)
+	if built then return unparsedExit(discovery.unparsed.clone())
+	return commandline.refusedExitCodeOf(commandline.testCommandName)
 end 'unparsedRun'
 
 // admitted is whether the lowered patterns select the test of the name in the file shown so, every test when there are none;
@@ -619,9 +617,9 @@ function noTestsFoundReason(subject TestSubject) returns String
 end 'noTestsFoundReason'
 
 // refuseTestRun is a command line that could not run, in the command's voice, with its refused exit code (maxon's refuseTestRun).
-function refuseTestRun(problem String, command String) returns ExitCode
-	printError("{command}: {problem}\n{commandline.usageBlock(command)}")
-	return commandline.refusedExitCodeOf(command)
+function refuseTestRun(problem String) returns ExitCode
+	printError("{commandline.testCommandName}: {problem}\n{commandline.usageBlock(commandline.testCommandName)}")
+	return commandline.refusedExitCodeOf(commandline.testCommandName)
 end 'refuseTestRun'
 
 enum TestColor
@@ -787,12 +785,12 @@ end 'mergedByLine'
 function listTests(subject TestSubject, discovery Discovery, chosen Chosen, others ProjectTestsList, lowered ast.StringList, options Options, flags TestFlags, color bool) returns ExitCode
 	var binary = ""
 	if flags.build and chosenCount(chosen.selected) > 0 'build'
-		let scratch = try preparedRun(subject, scratches: options.scratches, command: flags.command) otherwise return commandline.refusedExitCodeOf(flags.command)
+		let scratch = try preparedRun(subject, scratches: options.scratches) otherwise return commandline.refusedExitCodeOf(commandline.testCommandName)
 		// The binary is what --build delivers, so it outlives the run's scratch, in the build directory.
 		binary = FilePath.joinedSpelling(scratch.root, name: "{testExecutableStem}{executableExtension(options.target)}")
 		let built = buildTestBinary(subject, groups: discovery.groups, options: options, flags: flags, scratch: scratch, exe: binary)
 		scratch.end()
-		if not built then return commandline.refusedExitCodeOf(flags.command)
+		if not built then return commandline.refusedExitCodeOf(commandline.testCommandName)
 	end 'build'
 	let files = listedFiles(discovery, selected: chosen.selected, leftSelected: chosen.leftSelected)
 	var listed = ListedProjects.create(0)
@@ -953,7 +951,7 @@ export type JsonFields
 		return JsonFields{keys: StringArray.create(0), children: JsonNodeIdArray.create(0)}
 	end 'new'
 
-	function node(mutates self, key String, value JsonNodeId)
+	export function node(mutates self, key String, value JsonNodeId)
 		keys.push(key.clone())
 		children.push(value)
 	end 'node'
@@ -975,7 +973,7 @@ export type JsonFields
 	end 'array'
 
 	// object is the node of the object in doc.
-	function object(consumes self, mutates doc JsonDoc) returns JsonNodeId
+	export function object(consumes self, mutates doc JsonDoc) returns JsonNodeId
 		return doc.add(JsonNode.objectNode(keys, children: children))
 	end 'object'
 
@@ -1008,24 +1006,24 @@ end 'subjectBase'
 // preparedRun makes the subject's test build directory, under the marker that keeps it out of the user's builds, and the run's
 // scratch directories in it and in the system's temporary area (RunScratch), in which the run stages and builds. It throws when
 // one could not be made, having said why.
-function preparedRun(subject TestSubject, scratches scratch.Registry.handle, command String) returns RunScratch throws RefusalSaid
+function preparedRun(subject TestSubject, scratches scratch.Registry.handle) returns RunScratch throws RefusalSaid
 	let base = subjectBase(subject)
 	let marked = FilePath.joinedSpelling(FilePath.joinedSpelling(base, name: productsDirName), name: testBuildDirName)
 	var buildRoot = marked.clone()
 	if subject.isFile() then buildRoot = FilePath.joinedSpelling(marked, name: ast.lastComponent(subject.file))
 	if not makeStagedDirectory(buildRoot) 'noRoot'
-		_ = refuseTestRun("could not create the test build directory {reportPathDisplay(buildRoot)}", command: command)
+		_ = refuseTestRun("could not create the test build directory {reportPathDisplay(buildRoot)}")
 		throw RefusalSaid.said
 	end 'noRoot'
 	let marker = FilePath.joinedSpelling(marked, name: project.ignoreMarkerName)
 	let markerText = "Generated by `maxon test`. Everything under here is a COPY of the sources under test, a project or one test file, with a test dispatcher appended, plus the binary built from it. Nothing here is yours to edit, and this marker is what keeps it out of your own builds.\n"
 	if not writeStagedFile(marker, text: markerText) 'noMarker'
-		_ = refuseTestRun("could not write {reportPathDisplay(marker)}, which is what keeps this run's generated source out of your own build", command: command)
+		_ = refuseTestRun("could not write {reportPathDisplay(marker)}, which is what keeps this run's generated source out of your own build")
 		throw RefusalSaid.said
 	end 'noMarker'
 	let scratch = RunScratch.prepare(scratches, buildDirectory: buildRoot)
 	if scratch.problem != "" 'noScratch'
-		_ = refuseTestRun(scratch.problem, command: command)
+		_ = refuseTestRun(scratch.problem)
 		throw RefusalSaid.said
 	end 'noScratch'
 	return scratch
@@ -1045,7 +1043,7 @@ function buildTestBinary(subject TestSubject, groups TestGroups, options Options
 	var walkErrs = diag.ErrorList.create(0)
 	try stageTests(subject, groups: groups, staged: staged, inLibrary: project.isLibraryDirectory(options.home, path: subject.root), errs: walkErrs) otherwise (problem) 'refused'
 		if walkErrs.count() == 0 'walked'
-			_ = refuseTestRun(problem.message(), command: flags.command)
+			_ = refuseTestRun(problem.message())
 			return false
 		end 'walked'
 	end 'refused'
@@ -1057,7 +1055,7 @@ function buildTestBinary(subject TestSubject, groups TestGroups, options Options
 		let child = FilePath.joinedSpelling(staged, name: projectfile.markedName(options.program))
 		let marker = FilePath.joinedSpelling(child, name: project.ignoreMarkerName)
 		if not writeStagedFile(marker, text: "") 'unmarked'
-			_ = refuseTestRun("could not write {marker}", command: flags.command)
+			_ = refuseTestRun("could not write {marker}")
 			return false
 		end 'unmarked'
 	end 'marked'
@@ -2338,7 +2336,7 @@ function runBuiltTests(exe String, root String, groups TestGroups, selected Sele
 	end 'files'
 	let compiler = try scratch.copyCompiler() otherwise (uncopied) 'uncopied'
 		scratch.end()
-		return refuseTestRun(uncopied.message(), command: flags.command)
+		return refuseTestRun(uncopied.message())
 	end 'uncopied'
 	let progress = startedTestProgress(flags.progressFile)
 	testsBegan(progressHandleOf(progress), selected: chosenCount(selected) as toolchild.TestCount)

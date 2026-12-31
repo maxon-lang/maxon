@@ -135,7 +135,7 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   or language form in the landing that adds it.
 - **Add a test only when** a bug would otherwise come back, or nothing in the corpus covers a feature. A test of a part
   of the compiler is a `test 'name'` declaration in a `.maxtest` file of its module's directory, run by
-  `maxon test maxon-bin/<module>` (all of them by `maxon selftest` and `maxon-dev selftest`); a test of a generator or of the gate is a `.maxtest` file of its module in `tools/gen/` or `tools/gate/`.
+  `maxon test maxon-bin/<module>` (all of them by `maxon test maxon-bin` and `maxon-dev test maxon-bin --program=dev`); a test of a generator or of the gate is a `.maxtest` file of its module in `tools/gen/` or `tools/gate/`.
 - **Corpus tests** under `tests/` run whole programs (`tests/run/`), diagnostics (`tests/errors/`, with
   one `// expect-error: CODE [at L:C] [containing text]` per reported error), programs that must only compile clean (`tests/check/`), claims about the optimized IR
   of a program's functions (`tests/ir/`, with `// expect-ir: <function> has no|has some|has N <op>` and `calls|does not call

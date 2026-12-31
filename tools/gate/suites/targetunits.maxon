@@ -7,7 +7,8 @@ export let testFileExtension = ".maxtest"
 
 // UnitCompile is how a unit is compiled, and run in nothing, for a target.
 union UnitCompile
-	selftest
+	// compilerTests is the compile of the tests of the compiler's modules that are the program's.
+	compilerTests(program compilers.Program)
 	runtime
 	library
 	// project is a program of its own: its tests are compiled when it holds a file of them, and otherwise the program itself is.
@@ -36,7 +37,7 @@ type TargetUnit
 	// command is the compiler's arguments that compile the unit, but the target.
 	export function command() returns StringArray
 		return match compile 'compile'
-			selftest gives words("selftest --compile-only {compilers.verifyIrFlag}")
+			compilerTests(program) gives compilerTestArgs(root, program: program)
 			runtime gives words("check runtime")
 			library gives words("check stdlib --tests --codegen {compilers.verifyIrFlag}")
 			project(withTests) gives projectArgs(root, withTests: withTests)
@@ -59,6 +60,14 @@ function withTarget(command StringArray, t String) returns StringArray
 	out.push("--target={t}")
 	return out
 end 'withTarget'
+
+function compilerTestArgs(root String, program compilers.Program) returns StringArray
+	let programFlag = match program 'program'
+		maxon gives ""
+		maxonDev gives "{compilers.developmentProgramFlag} "
+	end 'program'
+	return words("test {root} {programFlag}--compile-only {compilers.verifyIrFlag}")
+end 'compilerTestArgs'
 
 function projectArgs(root String, withTests bool) returns StringArray
 	if withTests then return words("test {root} --compile-only")
@@ -83,7 +92,8 @@ end 'libraryUnit'
 
 function listedUnits() returns TargetUnits
 	var all = TargetUnits.create(0)
-	all.push(TargetUnit.make(compilerRoot, compile: UnitCompile.selftest))
+	all.push(TargetUnit.make(compilerRoot, compile: UnitCompile.compilerTests(compilers.Program.maxon)))
+	all.push(TargetUnit.make(compilerRoot, compile: UnitCompile.compilerTests(compilers.Program.maxonDev)))
 	all.push(runtimeUnit())
 	all.push(libraryUnit())
 	for tree in trees() 'tools'

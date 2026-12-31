@@ -1,8 +1,8 @@
-// The fuzzer as a command of a program: the rows of `fuzz` and what runs it.
+// The commands of maxon-dev besides the compiler's: their rows of its roster and what runs each.
 
-type FuzzCommands implements driver.ProgramCommands
-	static function make() returns FuzzCommands
-		return FuzzCommands{}
+type DevCommands implements driver.ProgramCommands
+	static function make() returns DevCommands
+		return DevCommands{}
 	end 'make'
 
 	function rows(described bool) returns commandline.Rows
@@ -10,6 +10,8 @@ type FuzzCommands implements driver.ProgramCommands
 		let lanes = fuzzLaneFlags() if described else ""
 		var commands = commandline.CommandEntries.create(0)
 		commands.push(commandline.CommandEntry.make(fuzzCommandName, output: commandline.CommandOutput.ordinary, arguments: "", summary: "Write random programs, check them and run them under the interpreter.", detail: "A program is a pure function of its seed, so a failure is reproduced by its seed alone. Choose one lane per run with one of {lanes}.{commandline.paragraphSeparator}Exit 0 every seed passed; 1 every seed was judged and one failed; 2 the run judged nothing it can be held to: the command line is refused, or the run could not be carried out.", forTheCompiler: true, buildCache: commandline.BuildCache.untaken, least: 0, most: commandline.MostWords.atMost(0), verbs: commandline.Verbs.without, refused: commandline.answeringRefusedExitCode).asRunner())
+		let kinds = driver.fileKinds(driver.SourceKinds.run) if described else ""
+		commands.push(commandline.CommandEntry.make(waitscanCommandName, output: commandline.CommandOutput.ordinary, arguments: "<file|directory>...", summary: "Report the loops that sleep or yield or end on time alone, in programs, tests and spec cases.", detail: "A directory is walked for files with these suffixes: {kinds}. A loop is reported when its body, its nested blocks and the closures written in it included, or the condition of a `while` holds a call that sleeps or yields by name, or a call of a function of the same file that makes one; a call that `async` starts runs beside the loop and does not count. A `while` is also reported when it ends on time alone: every way out of it lies under clock readings and values that the loop cannot change, and at least one under a clock; a call that the scan cannot see into is a way out on a state. Of a spec file, the cases that some target runs are read, and a program that claims a compile error is not. Each loop is named by its function, method, test or spec case and by its label. Also reported: each name of `tests/support/runtime/` that `runtime/` declares too, and how many calls that sleep stand in no loop. A text that does not parse is listed as skipped, with each error.{commandline.paragraphSeparator}Exit 0 when the scan ran, whatever it found; 1 a path cannot be read, or the command line is wrong.", forTheCompiler: true, buildCache: commandline.BuildCache.untaken, least: 1, most: commandline.MostWords.unlimited, verbs: commandline.Verbs.without, refused: commandline.refusedExitCode))
 		var options = commandline.OptionEntries.create(0)
 		options.push(commandline.OptionEntry.make(fuzzSeedFlag, value: "<n>", description: "The first seed of the run.", commands: fuzz))
 		options.push(commandline.OptionEntry.make(fuzzCountFlag, value: "<n>", description: "How many programs the run writes.", commands: fuzz))
@@ -44,18 +46,16 @@ type FuzzCommands implements driver.ProgramCommands
 		options.push(commandline.OptionEntry.make(commandline.modelFlagPrefix, value: "<arch>-<os>", description: commandline.modelImageDescription("With {fuzzSchedulerFlag}, search the harnesses of that image (default {commandline.modelTargetName}). "), commands: fuzz))
 		options.push(commandline.OptionEntry.make(fuzzHarnessFlag, value: "<name>", description: "Run the one harness of {fuzzSchedulerFlag} that <name> names, its place below tests/runtime without .maxon, on every seed.", commands: fuzz))
 		options.push(commandline.OptionEntry.make(commandline.listRacesFlag, value: "", description: commandline.listRacesDescription("{fuzzSchedulerFlag} of fuzz, ", reports: " and, under fuzz, the harnesses and the command that replays the first"), commands: fuzz))
+		options.push(commandline.OptionEntry.make(commandline.jsonFlag, value: "", description: "Print the report as one JSON document on stdout.", commands: [waitscanCommandName]))
 		return commandline.Rows.make(commands, options: options)
 	end 'rows'
 
 	function run(command String, rest StringArray, options driver.Options) returns ExitCode throws ast.OutputRefusal
-		if command != fuzzCommandName then panic("driver: {command} is no command of the fuzzer's")
-		return fuzzCommand(rest, given: options)
+		if command == fuzzCommandName then return fuzzCommand(rest, given: options)
+		if command == waitscanCommandName then return waitscanCommand(rest)
+		panic("driver: {command} is no command of maxon-dev's")
 	end 'run'
-
-	function ownProgram() returns ast.ProgramChoice
-		return ast.ProgramChoice.marked(project.developmentProgramName.clone())
-	end 'ownProgram'
-end 'FuzzCommands'
+end 'DevCommands'
 
 // fuzzLaneFlags lists the flags that choose a lane.
 function fuzzLaneFlags() returns String

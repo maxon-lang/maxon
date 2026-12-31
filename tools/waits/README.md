@@ -4,12 +4,12 @@ A test waits for an event. A loop that sleeps or yields and looks again is eithe
 event was found, and a loop that ends on time alone is a fixed wait, which only a test about time may hold. This ledger says which,
 for every such loop. The gate's step `waits ledger` (`tools/gate/waits/`) holds it to the tree both ways: a loop with no row fails,
 and so does a row with no loop. `./tools/gate.sh waits` (`.\tools\gate.ps1 waits`)
-runs that step alone, on the compiler built from the sources.
+runs that step alone, by the `maxon-dev` built from the sources.
 
 ## What is held
 
 A loop whose body, nested blocks included, or whose `while` condition calls one of these, or a function or a method of the same file
-that calls one, as `maxon waitscan` finds them (`maxon-bin/waitscan/`, whose list this is):
+that calls one, as `maxon-dev waitscan` finds them (`maxon-bin/dev/waitscan/`, whose list this is):
 
 | Call | Who writes it |
 |---|---|
@@ -22,7 +22,7 @@ A call that `async` starts runs beside the loop, which does not wait for it.
 
 Also held is a `while` that **ends on time alone**: at least one way out of it lies under a clock reading (`monotonicNanos`,
 `nanotime`, `eventDeadline`, `foreignTicks`, `Clock.nowMs`, `nowNanos`, `elapsedMs`, `elapsedNanos`, `remainingMs`), and every way out under
-nothing but clock readings and values that the loop cannot change (CLI_REFERENCE.md, `waitscan`). A `for` is never one, since its
+nothing but clock readings and values that the loop cannot change (MAXON_DEV.md, `waitscan`). A `for` is never one, since its
 range or collection ends it. A way out under a state, one under no condition, a call that the scan cannot see into, as one of
 another file, and anything else it cannot tell count as a state's, so the step refuses nothing on a guess.
 
@@ -66,5 +66,5 @@ A case compiled with several support files has one module, so a top-level name o
 - A loop that calls a function of another file which sleeps, as a support file's, or one of its own file that sleeps only through another.
 - A loop that looks again without sleep or yield for a state, as one that spins on `__Raw.spinPause` or repeats a blocking call with
   a deadline.
-- A wait in no loop, as one `sleep`, which `maxon waitscan` counts and no step judges.
+- A wait in no loop, as one `sleep`, which `maxon-dev waitscan` counts and no step judges.
 - Whether a row's reason is true, which its reviewer judges.

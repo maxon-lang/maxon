@@ -280,6 +280,15 @@ function judgeEdge(edge ModuleEdge, rows LayerRows, places RowPlaces, mutates fa
 	faults.push("`{edge.from}` names `{edge.to}`, which does not stand above it: move what it needs to a module that the row of `{edge.from}` in {tablePath} names, or move the row of `{edge.to}` above that row and add `{edge.to}` to it")
 end 'judgeEdge'
 
+let commandsModule = "driver"
+
+// judgeDevelopmentRow faults a row of the development program that stands above that of the commands' module.
+function judgeDevelopmentRow(row LayerRow, at Count, places RowPlaces, mutates faults StringArray)
+	if row.module != project.developmentProgramName and not row.module.startsWith("{project.developmentProgramName}.") then return
+	let commandsAt = try places.get(commandsModule) otherwise return
+	if at < commandsAt then faults.push("the row of `{row.module}` in {tablePath}, a module of the development program, stands above that of `{commandsModule}`, whose `*` is every module above it: move it below the row of `{commandsModule}`")
+end 'judgeDevelopmentRow'
+
 // judgeDocument holds the document's table to the rows: the same modules, in the same order, with the same names.
 function judgeDocument(rows LayerRows, places RowPlaces, cells ImportsCells, mutates faults StringArray)
 	var listed = RowPlaces.new()
@@ -318,6 +327,7 @@ function layerFaults(rows LayerRows, imports CompilerImports, cells ImportsCells
 	let places = rowPlaces(rows, faults: faults)
 	for (at, row) in rows.enumerated() 'rows'
 		judgeRow(row, at: at as Count, places: places, imports: imports, faults: faults)
+		judgeDevelopmentRow(row, at: at as Count, places: places, faults: faults)
 	end 'rows'
 	for module in imports.modules 'modules'
 		if not places.has(module) then faults.push("the module `{module}` has no row in {tablePath}: add one below the rows of the modules it names")
@@ -366,6 +376,15 @@ end 'expectRowFault'
 test 'a table that every module keeps to has no fault'
 	expectFaults(madeUpTable, imports: madeUpImports(), document: madeUpDocument, expected: StringArray.create(0))
 end 'a table that every module keeps to has no fault'
+
+test 'a module of the development program stands below driver'
+	var imports = madeUpImports()
+	imports.modules.push("dev.lane")
+	imports.edges.push(ModuleEdge.make("dev.lane", to: "ast", testsAlone: false))
+	let above = madeUpTable.replace("driver\t*\n", with: "dev.lane\tast\ndriver\t*\n")
+	expectFaults(above, imports: imports, document: madeUpDocument.replace("| `driver` |", with: "| `dev.lane` | a lane | `ast` |\n| `driver` |"), expected: ["the row of `dev.lane` in maxon-bin/resolve/layers.tsv, a module of the development program, stands above that of `driver`, whose `*` is every module above it: move it below the row of `driver`"])
+	expectFaults("{madeUpTable}dev.lane\tast\n", imports: imports, document: madeUpDocument.replace("all of the above |\n", with: "all of the above |\n| `dev.lane` | a lane | `ast` |\n"), expected: StringArray.create(0))
+end 'a module of the development program stands below driver'
 
 // importsWith are madeUpImports with one edge more.
 function importsWith(from String, to String, testsAlone bool) returns CompilerImports

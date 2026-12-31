@@ -381,22 +381,15 @@ function corpusStepArgs(host Host) returns StringArray
 	return args
 end 'corpusStepArgs'
 
-// Program is the compiler's program that a step runs: maxon, which is the suite's compiler, or maxon-dev, the development
-// program, which is built of the same sources when a step first needs it.
-enum Program
-	maxon
-	maxonDev
-end 'Program'
-
 // ProgramRun is a run of one of the programs, with the name and the build flags of its executable, which a step that builds it
 // for another target takes.
 type ProgramRun
-	var program as Program
+	var program as compilers.Program
 	var stem as String
 	var buildFlags as StringArray
 	var args as StringArray
 
-	static function make(program Program, consumes stem String, consumes buildFlags StringArray, consumes args StringArray) returns ProgramRun
+	static function make(program compilers.Program, consumes stem String, consumes buildFlags StringArray, consumes args StringArray) returns ProgramRun
 		return ProgramRun{program: program, stem: stem, buildFlags: buildFlags, args: args}
 	end 'make'
 end 'ProgramRun'
@@ -406,8 +399,8 @@ typealias ProgramRuns = Array with ProgramRun
 // selfTestRuns are the runs of the compiler's own tests: the shared modules' by the compiler under test, and the development
 // program's by maxon-dev, whose commands they run.
 function selfTestRuns() returns ProgramRuns
-	let shared = ProgramRun.make(Program.maxon, stem: compilers.compilerName.clone(), buildFlags: StringArray.create(0), args: words("test {compilerRoot}"))
-	let development = ProgramRun.make(Program.maxonDev, stem: compilers.developmentName.clone(), buildFlags: [compilers.developmentProgramFlag.clone()], args: words("test {compilerRoot} {compilers.developmentProgramFlag}"))
+	let shared = ProgramRun.make(compilers.Program.maxon, stem: compilers.compilerName.clone(), buildFlags: StringArray.create(0), args: words("test {compilerRoot}"))
+	let development = ProgramRun.make(compilers.Program.maxonDev, stem: compilers.developmentName.clone(), buildFlags: [compilers.developmentProgramFlag.clone()], args: words("test {compilerRoot} {compilers.developmentProgramFlag}"))
 	return [shared, development]
 end 'selfTestRuns'
 
@@ -524,9 +517,10 @@ union Work
 		end 'work'
 	end 'phase'
 
-	function program() returns Program
+	function program() returns compilers.Program
 		return match self 'work'
-			fuzzLane gives Program.maxonDev
+			fuzzLane gives compilers.programOf(compilers.fuzzCommand)
+			waitsLedger gives compilers.programOf(compilers.waitscanCommand)
 			realGit or
 			selftest or
 			compilesTree or
@@ -548,7 +542,6 @@ union Work
 			canraSpecs or
 			singleLineIfs or
 			duplicationLedger or
-			waitsLedger or
 			growsLinearly or
 			workflowRules or
 			benchmarksCompile or
@@ -574,7 +567,7 @@ union Work
 			specsOnWasm or
 			wasmRuns or
 			memcheck or
-			archives gives Program.maxon
+			archives gives compilers.Program.maxon
 		end 'work'
 	end 'program'
 end 'Work'
@@ -593,7 +586,7 @@ export type Step implements Phased
 		return work.phase()
 	end 'phase'
 
-	function program() returns Program
+	function program() returns compilers.Program
 		return work.program()
 	end 'program'
 
@@ -843,7 +836,7 @@ export type Suite
 			canraSpecs then try checkCanraSpecs(root)
 			singleLineIfs then try self.singleLineIfsAreWritten()
 			duplicationLedger then try dupes.check(root, compiler: compiler, env: env, change: change)
-			waitsLedger then try waits.check(root, compiler: compiler, env: env)
+			waitsLedger then try waits.check(root, runner: try self.runnerOf(work.program()), env: env)
 			growsLinearly then try scale.requireLinearGrowth(root, compiler: compiler, table: host.table)
 			fuzzLane(run) then try self.fuzz(run, runner: try self.runnerOf(work.program()))
 			benchmarksCompile then try self.benchmarksCompile()
@@ -889,7 +882,7 @@ export type Suite
 	end 'quiet'
 
 	// runnerOf is the executable of the program, maxon-dev built first where it is not of the sources as they are.
-	function runnerOf(program Program) returns String throws sys.Failure
+	function runnerOf(program compilers.Program) returns String throws sys.Failure
 		return match program 'program'
 			maxon gives compiler.clone()
 			maxonDev gives try compilers.Builder.make(root).developmentCompiler(host.table, compiler: compiler)
@@ -907,7 +900,7 @@ export type Suite
 
 	// fuzzAlone runs a lane in one process, with the words of its first seed.
 	function fuzzAlone(run FuzzRun, seed StringArray, runner String) throws sys.Failure
-		var args = ["fuzz"]
+		var args = [compilers.fuzzCommand]
 		args.append(run.flags.clone())
 		args.append(seed.clone())
 		args.push("--count={run.count}")
@@ -961,7 +954,7 @@ export type Suite
 		end 'files'
 		let needed = try needsDevelopment(root, files: declaring, chosen: chosen)
 		var development = Development.unneeded
-		if needed then development = Development.built(try self.runnerOf(Program.maxonDev))
+		if needed then development = Development.built(try self.runnerOf(compilers.Program.maxonDev))
 		return try NamedTests.of(root, compiler: compiler, env: env, target: host.target, files: files, declaring: declaring, chosen: chosen, development: development)
 	end 'namedTests'
 
@@ -994,7 +987,7 @@ export type Suite
 	// testTree runs the tree's tests. The server tests have maxon-dev named for those that run a command of it.
 	function testTree(tree Tree) throws sys.Failure
 		var runEnv = env.clone()
-		if tree.root == serverTestsSource then runEnv.upsert(developmentCompilerVariable.clone(), value: try self.runnerOf(Program.maxonDev))
+		if tree.root == serverTestsSource then runEnv.upsert(developmentCompilerVariable.clone(), value: try self.runnerOf(compilers.Program.maxonDev))
 		_ = try compilers.checked(root, env: runEnv, name: compiler, args: tree.command(testVerb, flags: StringArray.create(0)))
 	end 'testTree'
 

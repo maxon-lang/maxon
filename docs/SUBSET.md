@@ -5827,7 +5827,7 @@ so its end is the one point that gives all of it back, and it is `main`'s ordina
 compiles the staged tree with that entry (`Options.entry`; the names the compiler wrote are the
 only `__` names a file of the program may declare, `Options.minted`), and the copy of the compiler's own source is compiled as the
 compiler is (`Options.stagedFrom`). maxon puts the entry at the project's root; here it sits beside the copy of the directory's
-own files (the root only for `selftest`), because a compile of tests compiles only the modules it reaches, and the root's `main`
+own files, because a compile of tests compiles only the modules it reaches, and the root's `main`
 of a project such as `maxon-bin/` names every module. The dispatcher writes the protocol's lines itself, where maxon's calls its
 `__MaxonTestRun`, which every module of tests would then name and which names them. The executable is `maxon-test` beside the
 staged tree (`<dir>/.maxon/test/maxon-test` for `--list --build`, which delivers it and so builds it where it outlives the run);

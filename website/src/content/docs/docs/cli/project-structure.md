@@ -84,7 +84,7 @@ When reading a directory, `lint`, `lint --fix`, `fix`, `qualify` and `rename` al
 declares a top-level `main`. A call there counts as a use of a shared export. Renaming that export updates the call too.
 A marked fixture without a `main` stays out of these walks.
 
-`fmt`, `dupescan`, `waitscan` and the forms of `rewrite` that compile nothing take no `--program`: they read every
+`fmt`, `dupescan` and the forms of `rewrite` that compile nothing take no `--program`: they read every
 program directory, as [Ignoring directories](#ignoring-directories) says.
 
 ### Building a directory
@@ -703,11 +703,11 @@ fixtures/sample.maxon` compiles that file, and so does `maxon build fixtures` wh
 marker *below* the path you named can exclude anything. `maxon test` of a directory or a file of tests below its project's root
 compiles the source of the walk from the root, which goes into each directory from the root to the path named whatever it holds,
 so `maxon test app/fixtures` runs the tests of `fixtures/` with its source where it holds the marker, which keeps it out of
-`maxon test app`. `maxon corpus`, `maxon fmt`, `maxon rewrite` (both its file and program walks), `maxon dupescan` and `maxon waitscan` walk a directory they are given by the same rule: they skip these
+`maxon test app`. `maxon corpus`, `maxon fmt`, `maxon rewrite` (both its file and program walks), `maxon dupescan` and `maxon-dev waitscan` walk a directory they are given by the same rule: they skip these
 directories below it, so the staged sources of a `.maxon/` products directory and a checkout kept under a dot directory are
 read by none of them, and they read a file or a directory they are given whatever its name.
 
-The commands that read files and compile nothing, `maxon fmt`, `maxon dupescan`, `maxon waitscan` and `maxon rewrite`
+The commands that read files and compile nothing, `maxon fmt`, `maxon dupescan`, `maxon-dev waitscan` and `maxon rewrite`
 with `--keyword=`, `--clauses` or `--single-line-if`, also go into a marked directory that is a program: one whose own
 `main.maxon` (in any letter case) declares a top-level `main`, for any target. A marked directory inside such a program,
 and a marked directory with no `main.maxon` of its own, stay out.
