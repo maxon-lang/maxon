@@ -1,0 +1,378 @@
+// An insert walks its probe once: it takes the first empty or deleted slot on it, a deleted one only once the walk has
+// shown the key absent, and makes room before it writes where the table has none. Keys of one hash share a probe whatever
+// the seed, so which of its slots they take, leave and take again is the program's to say. The model is an array of the
+// pairs by their keys' numbers: every key the map holds keeps the value and the mark the model says, a replaced key is the
+// one that was there first, and String keys and values make every move and drop one of an owned box.
+typealias Class = int(0 to 10000)
+
+// Held is a key that hashes as its class does and is equal by its number; mark tells apart two keys that are equal.
+type Held implements Hashable, Equatable
+	export let name as String
+	export let number as Count
+	export let class as Class
+	export let mark as Count
+
+	static function make(number Count, class Class, mark Count) returns Self
+		return Self{name: "the key numbered {number}", number: number, class: class, mark: mark}
+	end 'make'
+
+	function hash() returns HashValue
+		return class as HashValue
+	end 'hash'
+
+	function equals(other Held) returns bool
+		return number == other.number
+	end 'equals'
+end 'Held'
+
+typealias Table = Map with (Held, String)
+
+typealias Plain = Map with (Count, String)
+
+typealias Members = Set with Held
+
+type Pair
+	export var present as bool
+	export var mark as Count
+	export var value as String
+
+	static function absent() returns Self
+		return Self{present: false, mark: 0, value: ""}
+	end 'absent'
+end 'Pair'
+
+typealias Pairs = Array with Pair
+
+// Model is a map and the pairs it has to hold.
+type Model
+	var table as Table
+	var pairs as Pairs
+	var held as Count
+	var marks as Count
+
+	static function create() returns Self
+		return Self{table: Table.create(), pairs: Pairs.create(0), held: 0, marks: 0}
+	end 'create'
+
+	function has(number Count) returns bool
+		if number >= pairs.count() then return false
+		return pairs.get(number).present
+	end 'has'
+
+	function nextMark(mutates self) returns Count
+		marks = try marks + 1 otherwise panic("a mark past memory")
+		return marks
+	end 'nextMark'
+
+	function record(mutates self, number Count, mark Count, consumes value String)
+		while pairs.count() <= number 'room'
+			pairs.push(Pair.absent())
+		end 'room'
+		let pair = pairs.get(number)
+		let kept = pair.mark if pair.present else mark
+		if not pair.present then held = try held + 1 otherwise panic("a count past memory")
+		var made = Pair.absent()
+		made.present = true
+		made.mark = kept
+		made.value = value
+		pairs.set(number, value: made)
+	end 'record'
+
+	function upsert(mutates self, number Count, class Class)
+		let mark = nextMark()
+		let value = "value of {number} at {mark}, held in a box"
+		table.upsert(Held.make(number, class: class, mark: mark), value: value.clone())
+		record(number, mark: mark, value: value)
+	end 'upsert'
+
+	function insert(mutates self, number Count, class Class)
+		let mark = nextMark()
+		let value = "value of {number} at {mark}, held in a box"
+		var refused = false
+		try table.insert(Held.make(number, class: class, mark: mark), value: value.clone()) otherwise 'present'
+			refused = true
+		end 'present'
+		if refused != has(number) then panic("an insert of {number} was {"refused" if refused else "taken"}")
+		if not refused then record(number, mark: mark, value: value)
+	end 'insert'
+
+	function remove(mutates self, number Count, class Class)
+		let gone = table.remove(Held.make(number, class: class, mark: 0))
+		if gone != has(number) then panic("a removal of {number} said {gone}")
+		if not gone then return
+		try pairs.set(number, value: Pair.absent()) otherwise panic("pairs: index out of range")
+		held = try held - 1 otherwise panic("a removal of a key the model holds")
+	end 'remove'
+
+	function lookUp(number Count, class Class)
+		let key = Held.make(number, class: class, mark: 0)
+		if not has(number) 'absent'
+			if table.contains(key) then panic("{number} is found and is not held")
+			return
+		end 'absent'
+		let value = try table.get(key) otherwise panic("{number} is not found")
+		if value != (try pairs.get(number) otherwise panic("pairs: index out of range")).value then panic("{number} holds {value}")
+	end 'lookUp'
+
+	// check walks the map against the pairs, which finds every key held once, and looks up every key that the walk meets
+	// at a multiple of every.
+	function check(every Bound)
+		if table.count() != held then panic("a count of {table.count()} for {held} pairs")
+		var walked = 0 as Count
+		for (key, value) in table 'walk'
+			if not has(key.number) then panic("the walk meets {key.number}, which is not held")
+			let pair = try pairs.get(key.number) otherwise panic("pairs: index out of range")
+			if key.mark != pair.mark then panic("{key.number} is the key of mark {key.mark}, not the first one, {pair.mark}")
+			if value != pair.value then panic("{key.number} walks with {value}")
+			if walked mod (every as Count) == 0 then lookUp(key.number, class: key.class)
+			walked = try walked + 1 otherwise panic("a count past memory")
+		end 'walk'
+		if walked != held then panic("a walk of {walked} entries for {held}")
+	end 'check'
+
+	function capacity() returns Count
+		return table.getCapacity() as Count
+	end 'capacity'
+end 'Model'
+
+// oneProbe is every state an insert meets on one probe: the keys of one class fill a group of eight and go on into the
+// next, so a removal from the full group leaves a deleted slot that the keys after it lie past.
+function oneProbe()
+	var model = Model.create()
+	// An empty slot is the first open one, in the one group of a small map and then in a table of two groups that has no
+	// growth left at the end.
+	for i in 0 upto 14 'fill'
+		model.insert(i, class: 7)
+	end 'fill'
+	model.check(1)
+	print("filled {model.capacity()}\n")
+	// The first open slot is a deleted one: a key past it is replaced or refused where it lies, and takes nothing.
+	model.remove(0, class: 7)
+	model.remove(3, class: 7)
+	model.upsert(12, class: 7)
+	model.insert(13, class: 7)
+	model.upsert(9, class: 7)
+	model.check(1)
+	// An absent key takes a deleted slot without growth.
+	model.insert(100, class: 7)
+	model.upsert(101, class: 7)
+	model.check(1)
+	print("tombstones {model.capacity()}\n")
+	// With no deleted slot left, the full table grows.
+	model.insert(102, class: 7)
+	model.check(1)
+	print("grown {model.capacity()}\n")
+	// Keys of one hash never part, so their one table grows past the size that tables split at, deleted slots and all.
+	for i in 200 upto 1100 'more'
+		model.insert(i, class: 7)
+	end 'more'
+	model.check(64)
+	print("unsplit {model.capacity()}\n")
+end 'oneProbe'
+
+typealias Numbers = Array with Count
+
+// walked is the numbers of the keys of a model's map in the order of its walk.
+function walked(model Model) returns Numbers
+	var numbers = Numbers.create(0)
+	for (key, _) in model.table 'walk'
+		numbers.push(key.number)
+	end 'walk'
+	return numbers
+end 'walked'
+
+// fullTable is a map of eight groups with no growth left, whose 56 keys of one class fill the first seven groups of their
+// probe. The table was made for the key 28, so the keys from there on lie in the order of their numbers: 32 to 39 fill the
+// fifth group, 40 to 47 the sixth and 48 to 55 the seventh.
+function fullTable() returns Model
+	var model = Model.create()
+	for i in 0 upto 56 'fill'
+		model.insert(i, class: 7)
+	end 'fill'
+	return model
+end 'fullTable'
+
+// firstOpen shows by the order of a walk where an insert puts its key: in the first deleted slot on its probe, not a later
+// one of that group or of a group further on.
+function firstOpen()
+	var model = fullTable()
+	let before = walked(model)
+	model.remove(42, class: 7)
+	model.remove(37, class: 7)
+	model.remove(34, class: 7)
+	model.insert(100, class: 7)
+	model.insert(101, class: 7)
+	model.insert(102, class: 7)
+	let after = walked(model)
+	if after.count() != before.count() then panic("a walk of {after.count()} keys for {before.count()}")
+	for i in 0 upto before.count() 'slots'
+		let was = before.get(i)
+		let expected = 100 if was == 34 else 101 if was == 37 else 102 if was == 42 else was
+		let found = after.get(i)
+		if found != expected then panic("the walk meets {found} where {expected} lies")
+	end 'slots'
+	print("first open {model.capacity()}\n")
+end 'firstOpen'
+
+// pruned is a full table whose last two groups hold deleted slots alone, which no key left lies past. A key of another
+// class takes one of them or meets the empty group first, and then the table frees them and does not grow. Which it does
+// is the seed's to say, so many classes are tried: one in eight meets the empty group first.
+function pruned()
+	for class in 100 upto 300 'classes'
+		var model = fullTable()
+		for i in 40 upto 56 'drain'
+			model.remove(i, class: 7)
+		end 'drain'
+		model.insert(1000, class: class as Class)
+		if model.capacity() != 64 then panic("a table with 16 deleted slots to free grew to {model.capacity()}")
+		model.check(1)
+	end 'classes'
+	print("pruned\n")
+end 'pruned'
+
+// smallOrders shows that a small map's slots are chosen by the keys' hashes: of many pairs of keys, some walk in the order
+// of their inserts and some do not.
+function smallOrders()
+	var inOrder = 0 as Count
+	for i in 0 upto 200 'pairs'
+		var model = Model.create()
+		model.insert(0, class: i as Class)
+		model.insert(1, class: (i + 1000) as Class)
+		if (try walked(model).get(0) otherwise panic("a walk of nothing")) == 0 then inOrder = try inOrder + 1 otherwise panic("a count past memory")
+	end 'pairs'
+	print("small orders {inOrder > 0} {inOrder < 200}\n")
+end 'smallOrders'
+
+// smallMap keeps a map at its one group: removals empty its slots, which later keys take.
+function smallMap()
+	var model = Model.create()
+	for i in 0 upto 8 'fill'
+		model.upsert(i, class: (i mod 2) as Class)
+	end 'fill'
+	for i in 0 upto 100 'churn'
+		model.remove(i, class: (i mod 2) as Class)
+		model.upsert(i + 3, class: ((i + 3) mod 2) as Class)
+		model.insert(i + 5, class: ((i + 5) mod 2) as Class)
+		model.insert(i + 8, class: ((i + 8) mod 2) as Class)
+		model.check(1)
+	end 'churn'
+	print("small {model.capacity()}\n")
+end 'smallMap'
+
+// members is a set of the same keys: an insert of a member keeps the first one, past a deleted slot too.
+function members()
+	var set = Members.create()
+	for i in 0 upto 14 'fill'
+		set.insert(Held.make(i, class: 7, mark: i))
+	end 'fill'
+	_ = set.remove(Held.make(2, class: 7, mark: 0))
+	for i in 3 upto 14 'again'
+		set.insert(Held.make(i, class: 7, mark: 1000 + i))
+	end 'again'
+	set.insert(Held.make(2, class: 7, mark: 2000))
+	var marks = 0 as Count
+	for member in set 'walk'
+		marks = try marks + member.mark otherwise panic("a count past memory")
+	end 'walk'
+	print("members {set.count()} {marks} {set.getCapacity()}\n")
+end 'members'
+
+// manyTables are keys of as many hashes as there are keys, which part: the map splits its tables, and churn near a full
+// table leaves deleted slots that an insert takes, or rebuilds the table over.
+function manyTables()
+	var map = Plain.create()
+	for i in 0 upto 880 'near'
+		map.upsert(i, value: "value of {i}, held in a box")
+	end 'near'
+	for i in 0 upto 6000 'churn'
+		if not map.remove(i) then panic("{i} was not there to remove")
+		let next = i + 880
+		try map.insert(next, value: "value of {next}, held in a box") otherwise panic("{next} is new")
+	end 'churn'
+	for i in 6000 upto 6880 'held'
+		let value = try map.get(i) otherwise panic("{i} is lost")
+		if value != "value of {i}, held in a box" then panic("{i} holds {value}")
+	end 'held'
+	for i in 0 upto 6000 'gone'
+		if map.contains(i) then panic("{i} is back")
+	end 'gone'
+	print("churned {map.count()}\n")
+	for i in 10000 upto 14000 'split'
+		map.upsert(i, value: "value of {i}, held in a box")
+	end 'split'
+	print("split {map.count()} {map.getCapacity() > 1024}\n")
+end 'manyTables'
+
+typealias Draw = bits(64)
+
+typealias Bound = int(1 to 10000)
+
+type Random
+	var state as Draw
+
+	static function seeded(state Draw) returns Self
+		return Self{state: state}
+	end 'seeded'
+
+	function below(mutates self, bound Bound) returns Count
+		state = (state * 0x5851F42D4C957F2D) + 0x14057B7EF767814F
+		return ((state shr 33) as Count) mod (bound as Count)
+	end 'below'
+end 'Random'
+
+// random draws writes and lookups over a few hundred keys, classes of which share a probe, and holds the map to the model
+// after each batch. The share of removals changes from batch to batch, so the map grows and drains by turns.
+function random(seed Draw, classes Bound)
+	var model = Model.create()
+	var draw = Random.seeded(seed)
+	var done = 0 as Count
+	for batch in 0 upto 12 'batches'
+		let removals = 1 + (batch mod 4)
+		for _ in 0 upto 120 'acts'
+			let number = draw.below(250)
+			let class = (number mod (classes as Count)) as Class
+			let act = draw.below(10)
+			if act < removals 'remove'
+				model.remove(number, class: class)
+			end 'remove' else if act < removals + 2 'look'
+				model.lookUp(number, class: class)
+			end 'look' else if act < removals + 4 'insert'
+				model.insert(number, class: class)
+			end 'insert' else 'upsert'
+				model.upsert(number, class: class)
+			end 'upsert'
+			done = try done + 1 otherwise panic("a count past memory")
+		end 'acts'
+		model.check(1)
+	end 'batches'
+	print("random {classes} {done}\n")
+end 'random'
+
+function main() returns ExitCode
+	oneProbe()
+	firstOpen()
+	pruned()
+	smallOrders()
+	smallMap()
+	members()
+	manyTables()
+	random(1, classes: 3)
+	random(2, classes: 40)
+	random(3, classes: 250)
+	return 0
+end 'main'
+
+//> filled 16
+//> tombstones 16
+//> grown 32
+//> unsplit 2048
+//> first open 64
+//> pruned
+//> small orders true true
+//> small 8
+//> members 14 2089 16
+//> churned 880
+//> split 4880 true
+//> random 3 1440
+//> random 40 1440
+//> random 250 1440

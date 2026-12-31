@@ -3495,3 +3495,72 @@ Growth, a large term of the M3's insert gap before #636, is a gain in every colu
 **At 1,000,000 entries the terms are not split.** The lookup's loads miss the cache, and the best of one arm (S2, `aes`) moved from 52.9 to 86.5 ns between sessions, more than any term. The rows' order is what they show (`aes`): `String` lookup 52.83 against 35.91 and insert 157.95 against 203.05, `Count` lookup 34.26 against 28.46 and insert 105.71 against 89.58, where growth is 38.00 against Go's 48.96 and the presized insert 68.90 against 40.62 (#635).
 
 Verdict on #82: **closes.** Every term of 5% or more of a row's gap to Go names an open issue (#635, #439, #120, #602) or the ruling that keeps it, that a borrowed key enters the map only as a copy (E3900).
+
+### Result — 2026-12-31, an insert into a `Map` walks its table once
+
+`put` looked the key up with `find` and, where it was absent, looked the table up again at each step of `putAbsent`, probed a second time by `vacancy`, asked `isDeleted` of the slot twice and then placed. `MapTable.probe` is now the one walk, as Go's `internal/runtime/maps` `Table.PutSlot` is: it gives the slot that holds the key, or where none does the slot the insert takes, the first empty or deleted one on the probe. A group that the walk passes has no empty slot, so an open slot of it is deleted, and the first such is kept while the walk goes on until the key is known absent, as `PutSlot` keeps its first deleted slot. Beside the slot the probe says `held`, `vacant` or `crowded` (an empty slot and no growth left, or the full one group of a small map), an `enum` returned with the slot in registers: a `union` with a slot in its cases is a box, an allocation at each insert. Only a crowded insert goes on, to `makeRoom`, which grows the small map, or prunes, rebuilds or splits and finds the slot again by `vacancy`, which reads no key; `PutSlot` rehashes and starts over. The small map keeps `smallVacancy`. The conditions are those of before, so every slot chosen is the same: a walk's order is byte-identical under a pinned seed (three seeds, maps of 1,000 to 300,000 entries with removals, sets, small maps at every step, and a table of one hash rebuilt at its size, before and after). `Set.insert` asked `contains` and then `insert`, two probes of its own, and is now the one `insert`.
+
+Instructions per operation by callgrind, x64-linux, the `aes` tier, the specialised copy of `benchrun maparms` over `origin/main`'s map (5ff393c5) and over this one; **P** makes its map at its final size:
+
+| row | 62,500 base / change | 1,000 base / change |
+|---|---:|---:|
+| P `Count` insert | 396.3 / 311.3 (−85.0) | 391.7 / 306.7 (−85.0) |
+| P `String` insert | 505.3 / 411.2 (−94.1) | 511.5 / 417.4 (−94.1) |
+| S2 `Count` insert, growing | 662.3 / 574.7 (−87.6) | 636.5 / 559.7 (−76.8) |
+| S2 `String` insert, growing | 953.8 / 858.7 (−95.1) | 959.7 / 874.6 (−85.1) |
+| `Count` lookup | 131.6 / 131.6 | 131.4 / 131.4 |
+| `String` lookup | 230.2 / 230.2 | 241.1 / 241.1 |
+
+`benchrun maparms --tier=aes --rounds=5 --repeats=5 --arms=S2,P,R`, a cloud machine of 4 cores (Xeon at 2.30 GHz, go1.27.5) on which another session was building. Base (**R**) / change (**S2**), ns per operation, three sessions: the third began at a load of 0.01 and met no other heavy process, the second met a build in its last quarter-minute, the first ran at loads of 1.0 to 1.6 beside one for some seconds:
+
+| row | session 1 | session 2 | session 3 | change − base | Go, sessions 1 to 3 |
+|---|---:|---:|---:|---:|---:|
+| `String` insert, 1,000,000 | 157.17 / 147.43 | 149.80 / 139.42 | 139.85 / 131.03 | −9.75, −10.38, −8.82 | 268.48 / 232.31 / 189.82 |
+| `String` insert, 62,500 | 80.71 / 77.28 | 82.01 / 77.24 | 78.52 / 73.14 | −3.43, −4.77, −5.39 | 96.70 / 96.54 / 91.78 |
+| `String` insert, 1,000 | 48.96 / 46.27 | 50.49 / 46.05 | 48.24 / 44.14 | −2.69, −4.44, −4.10 | 60.15 / 59.33 / 56.54 |
+| `Count` insert, 1,000,000 | 109.04 / 99.48 | 104.41 / 97.44 | 94.58 / 93.62 | −9.56, −6.97, −0.96 | 89.71 / 87.44 / 82.62 |
+| `Count` insert, 62,500 | 57.42 / 53.03 | 57.19 / 52.91 | 55.61 / 50.40 | −4.39, −4.28, −5.21 | 53.06 / 53.12 / 52.57 |
+| `Count` insert, 1,000 | 33.71 / 30.60 | 33.42 / 30.06 | 33.52 / 29.24 | −3.11, −3.35, −4.28 | 44.36 / 43.70 / 43.69 |
+| `String` lookup, 1,000,000 | 59.59 / 46.81 | 45.85 / 43.48 | 40.49 / 43.42 | −12.78, −2.37, +2.93 | 52.06 / 37.53 / 30.48 |
+| `String` lookup, 62,500 | 23.19 / 23.39 | 23.50 / 23.87 | 23.04 / 22.93 | +0.20, +0.37, −0.12 | 18.03 / 17.81 / 17.07 |
+| `String` lookup, 1,000 | 11.40 / 11.76 | 11.57 / 11.94 | 11.42 / 11.33 | +0.35, +0.37, −0.09 | 7.19 / 7.34 / 7.21 |
+| `Count` lookup, 1,000,000 | 28.41 / 28.22 | 28.49 / 28.46 | 25.53 / 25.78 | −0.19, −0.03, +0.25 | 26.36 / 25.86 / 21.57 |
+| `Count` lookup, 62,500 | 13.60 / 13.55 | 13.81 / 13.55 | 13.36 / 13.22 | −0.05, −0.26, −0.14 | 11.07 / 11.12 / 10.76 |
+| `Count` lookup, 1,000 | 7.19 / 7.27 | 7.24 / 7.31 | 7.12 / 7.04 | +0.08, +0.06, −0.07 | 5.44 / 5.40 / 5.39 |
+
+Every insert row gains in every session. A lookup runs the same instructions, and its time at 62,500 and 1,000 entries differs by at most 0.37 ns: the `Count` rows read −0.26 to +0.08 ns, the `String` rows +0.20 to +0.37 in sessions 1 and 2 and −0.12 and −0.09 in session 3. At 1,000,000 a row of one arm moves by up to 19 ns between sessions, more than any difference. Two earlier sessions beside another process's callgrind read the insert rows 0.07 to 10.94 ns quicker and the lookup rows of 62,500 and 1,000 entries −0.30 to +0.20.
+
+The presized insert against the base (`benchrun` has no arm for P over the base's map, so its two builds were run by turns, the best of 5 rounds of 5 repeats, two sessions at loads under 1), base / change:
+
+| row | 1,000,000 | 62,500 | 1,000 |
+|---|---:|---:|---:|
+| `String`, session 1 | 92.68 / 101.14 | 40.59 / 36.88 | 25.08 / 19.52 |
+| `String`, session 2 | 92.07 / 87.98 | 41.24 / 36.27 | 25.26 / 19.67 |
+| `Count`, session 1 | 77.05 / 62.62 | 26.84 / 22.31 | 18.14 / 14.18 |
+| `Count`, session 2 | 73.54 / 68.10 | 26.91 / 22.41 | 18.12 / 14.17 |
+
+At 62,500 and 1,000 the presized insert is 3.7 to 5.6 ns quicker; at 1,000,000, where the misses of the cache decide, the rows read from 14 ns quicker to 8 ns slower.
+
+A `String` key's compare on x64 is a call of `runtime::streq`, in the lookup's probe as in the loop of the K arm (15 of a lookup's 230 instructions): it is not inlined, as the entry above on the closing measurement of #82 says of that loop.
+
+### Result — 2026-12-31, the operations of a `Map`'s probe attributed, and three rules for its index that did not land (#635)
+
+The attribution that #635 asks for, on the map before the entry above (a09302e9). x64-linux, a cloud machine of 4 cores, go1.27.5, the `aes` tier: three sessions of `--rounds=5 --repeats=5`, one arm per operation beside K, P and Go. A check's arm is built by a scratch compiler that omits that check alone; `spread`, the directory and the one probe are substitutions in the copy of `Map`. Median ns saved (its share of the gap to Go) / instructions saved by callgrind. "Noise" is a saving that changes sign or is within the 0.3 to 0.5 ns by which an arm moves between sessions; at 1,000,000 entries every row was noise.
+
+| arm, lookup | `String` 62,500 | `String` 1,000 | `Count` 62,500 | `Count` 1,000 |
+|---|---:|---:|---:|---:|
+| the gap, K − Go over copied keys (`Count`: − Go) | 4.04 / 39 | 2.65 / 47 | 2.87 / 21 | 1.65 / 21 |
+| the check of the control word, of the key, of the value, of `tables`, each | noise / −1 to 5 | noise / −1 to 5 | noise / −1 to 9 | noise / −1 to 9 |
+| the check of the directory | noise / 3 | noise / 3 | 0.65 (23%) / 2 | noise / 2 |
+| the empty-slot check of the key's read | 0.35 (9%) / 8 | noise / 8 | none | none |
+| every check | 2.28 (56%) / 16 | 0.94 (36%) / 16 | 1.11 (39%) / 26 | 0.75 (46%) / 26 |
+| `spread` as `h or (h shl 32)` | 0.68 (17%) / 1 | 0.45 (17%) / 1 | 0.70 (24%) / 2 | 0.58 (35%) / 2 |
+| a directory of table references, against K over a sized map | 2.59 (64%) / 14 | 0.78 (29%) / 14 | 1.62 (57%) / 13 | 0.94 (57%) / 13 |
+
+Of a presized insert, the second probe was 4.6 to 5.8 ns and 105 to 112 instructions, 66% to 85% of the gap where Go's row was steady: the entry above removes it.
+
+The single checks do not add up to all of them (about 0.6 against 2.28 ns for `String` at 62,500), and why is not known: no one check accounts for that share.
+
+**Not taken.** `spread` mixes the map's seed into a 32-bit `hash()`, and the cheaper form drops the seed, which is what protects a map of `Count` keys from chosen ones. A directory of table references, the largest single term of a lookup, needs several entries to name one table, and a value has one owner.
+
+**Three rules measured and left out.** `Map`'s mask is a stored field and its check compares a unit of the group's memory with the buffer's length, so no rule on `x and (length - 1)` reaches it; the compiler's own `IntMap` and `StringMap` have that shape. In `Cse.provenBelow`: `n - c` below n where n is at least c, `x and (n - c)` likewise, and a loop's parameter whose every incoming value is one of them. Of the some 620 masked tests of that shape 608 reach their check through such a parameter, the probe loop's index, so the mask alone removes few. The three remove 294, 13 and about 600 of the 38,040 bounds tests in the IR of `maxon-bin/`, and a build of `tools/convert` (callgrind, one thread, a pinned hash seed) runs 27,784,660,256 instructions in place of 27,800,785,941 and 27,795,608,433 in two runs: 0.05% fewer, under the 0.2% set for them beforehand.
