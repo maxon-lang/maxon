@@ -2450,6 +2450,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 19:29:37 | ac8084b3 | The lexer's tables are array constants, so a step of its automaton decodes nothing | 482279 | 8685 | 8808 | 8672 | 21978816 | 1437.0 | 1474.7 | eric-pc x64-windows | Lint +0.5% since 914c1f10 | 5218 | 126702 | 4.6 | 4.3 | 0.4 | 29384 | — | 232792444156 (index 91.548022, 81e5ce4a) |
 | 2026-12-31 19:34:08 | 74bf45b2 | Two tests name the line of int.equals and the version of the sidecar as they are | 482279 | 8716 | 9160 | 8462 | 21978816 | 1433.4 | 1472.6 | eric-pc x64-windows | Lint +0.3% since 914c1f10 | 5314 | 126702 | 4.9 | 2.0 | 1.1 | 29343 | — | 232554070805 (index 91.332149, 81e5ce4a) |
 | 2026-12-31 19:41:15 | 5e791fe2 | --trace shows the shares of a task, and the runtime's compile by name | 482400 | 8730 | 9221 | 8602 | 21997184 | 1436.9 | 1477.6 | eric-pc x64-windows | Lint +0.6% since 914c1f10 | 5296 | 126727 | 4.6 | 0.3 | 1.9 | 29416 | — | 232651858417 (index 91.287657, 81e5ce4a) |
+| 2026-12-31 19:49:50 | 1d229931 | The test of what the fuzzer records of a seed finds its seed again, and the shortest text of a float is found by halving | 482400 | 8689 | 8884 | 8287 | 21997184 | 1439.2 | 1477.4 | eric-pc x64-windows |  | 5278 | 126727 | 1.8 | 1.5 | 0.5 | 29288 | — | 233052571171 (index 91.430339, 81e5ce4a) |
 
 ## Accepted rises
 
@@ -4082,6 +4083,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 19:29:37 | ac8084b3 | eric-pc x64-windows | 6 | 51005248 | 9248.5 | 64625 | 1001.5 | 1.994 | 5.80 | 4.35 | — | 31505060 | 2.001 |
 | 2026-12-31 19:34:08 | 74bf45b2 | eric-pc x64-windows | 6 | 51005248 | 9248.5 | 64125 | 1001.3 | 1.994 | 5.65 | 4.28 | — | 31505060 | 2.001 |
 | 2026-12-31 19:41:15 | 5e791fe2 | eric-pc x64-windows | 6 | 51007927 | 9248.7 | 62484 | 1001.6 | 1.994 | 5.68 | 4.25 | — | 31505060 | 2.001 |
+| 2026-12-31 19:49:50 | 1d229931 | eric-pc x64-windows | 6 | 51007927 | 9248.7 | 64031 | 1001.5 | 1.994 | 5.89 | 4.33 | — | 31505060 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
