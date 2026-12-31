@@ -406,7 +406,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3178: specs/float32/error.implements-stays-in-its-precision.maxon:6:50: typealias 'Twice' does not fit the alias it implements: its range is not inside the range of 'Unit'
-error E3178: specs/float32/error.implements-stays-in-its-precision.maxon:10:49: typealias 'Down' does not fit the alias it implements: it is a `float32` range and 'Real' is a `float` range: a float32 range implements a float32 range, or `CFloat` to cross to C as it
+error E3178: specs/float32/error.implements-stays-in-its-precision.maxon:10:49: typealias 'Down' does not fit the alias it implements: it is a `float32` range and 'Real' is a `float` range
 error E3178: specs/float32/error.implements-stays-in-its-precision.maxon:12:45: typealias 'Up' does not fit the alias it implements: it is a `float` range and 'Unit' is a `float32` range
 ```
 
@@ -1164,7 +1164,7 @@ error E3005: specs/float32/error.the-raw-values-of-an-enum-of-float32.maxon:51:3
 ```
 
 <!-- test: error.what-a-range-of-float32-implements -->
-A float32 range implements one of float32 that holds it, or CFloat and it alone, which says that it crosses to C as that and lets no value of it into a place of the other.
+A float32 range implements one of float32 that holds it, CFloat among them, and its values go into the places of what it implements. A float range implements no float32 range, CFloat among them.
 ```maxon
 typealias Level = float32(0.0 to 1.0) implements CFloat
 
@@ -1172,11 +1172,13 @@ typealias Half = float32(0.0 to 0.5) implements Level
 
 typealias Whole = float32(f32.min to f32.max) implements CFloat
 
-typealias Own = float(0.0 to 1.0) implements CFloat
+typealias Own = float(0.0 to 1.0)
 
 typealias Through = float32(0.0 to 1.0) implements Own
 
 typealias Double = float32(0.0 to 1.0) implements CDouble
+
+typealias Real = float(0.0 to 1.0) implements CFloat
 
 function crossed(c CFloat)
 	print("crossed")
@@ -1184,9 +1186,10 @@ end 'crossed'
 
 function flows(level Level, half Half, whole Whole)
 	let sum = level + half
-	crossed(level as CFloat)
+	crossed(half)
+	crossed(whole)
 	crossed(level)
-	let other = level + whole
+	crossed(level + whole)
 end 'flows'
 
 function main() returns ExitCode
@@ -1194,10 +1197,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3178: specs/float32/error.what-a-range-of-float32-implements.maxon:10:52: typealias 'Through' does not fit the alias it implements: it is a `float32` range and 'Own' is a `float` range: a float32 range implements a float32 range, or `CFloat` to cross to C as it
-error E3178: specs/float32/error.what-a-range-of-float32-implements.maxon:12:51: typealias 'Double' does not fit the alias it implements: it is a `float32` range and 'CDouble' is a `float` range: a float32 range implements a float32 range, or `CFloat` to cross to C as it
-error E3005: specs/float32/error.what-a-range-of-float32-implements.maxon:21:2: argument type mismatch for 'c': expected 'CFloat', got 'Level' — 'CFloat' holds every value of 'Level', but the two are distinct types: cast it with 'as CFloat'
-error E3005: specs/float32/error.what-a-range-of-float32-implements.maxon:22:20: operator '+' requires both operands to be the same type: 'Level' and 'Whole' are different typealiases — cast one side with 'as'
+error E3178: specs/float32/error.what-a-range-of-float32-implements.maxon:10:52: typealias 'Through' does not fit the alias it implements: it is a `float32` range and 'Own' is a `float` range
+error E3178: specs/float32/error.what-a-range-of-float32-implements.maxon:12:51: typealias 'Double' does not fit the alias it implements: it is a `float32` range and 'CDouble' is a `float` range
+error E3178: specs/float32/error.what-a-range-of-float32-implements.maxon:14:47: typealias 'Real' does not fit the alias it implements: it is a `float` range and 'CFloat' is a `float32` range
 ```
 
 <!-- test: float32.a-sum-rounds-in-its-own-precision -->
@@ -2445,7 +2447,7 @@ error E3009: specs/float32/error.a-float32-argument-beside-an-integer-receiver.m
 ```
 
 <!-- test: error.a-float32-range-implements-no-other-name -->
-What a float32 range may implement is a float32 range or `CFloat`, and a name that is no ranged typealias is refused with that.
+What a float32 range may implement is a float32 range, and a name that is no ranged typealias is refused with that.
 ```maxon
 typealias Pair = (Count, Count)
 
@@ -2468,9 +2470,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2003: specs/float32/error.a-float32-range-implements-no-other-name.maxon:8:49: 'float32' is not a ranged typealias: a float32 range implements one declared over `float32(low to high)`, or `CFloat` to cross to C as it
-error E2003: specs/float32/error.a-float32-range-implements-no-other-name.maxon:10:50: 'float' is not a ranged typealias: a float32 range implements one declared over `float32(low to high)`, or `CFloat` to cross to C as it
-error E2003: specs/float32/error.a-float32-range-implements-no-other-name.maxon:12:51: 'Pair' is not a ranged typealias: a float32 range implements one declared over `float32(low to high)`, or `CFloat` to cross to C as it
-error E2003: specs/float32/error.a-float32-range-implements-no-other-name.maxon:14:52: '(Count, Count)' is not a ranged typealias: a float32 range implements one declared over `float32(low to high)`, or `CFloat` to cross to C as it
-error E2003: specs/float32/error.a-float32-range-implements-no-other-name.maxon:16:53: 'Holder' is not a ranged typealias: a float32 range implements one declared over `float32(low to high)`, or `CFloat` to cross to C as it
+error E2003: specs/float32/error.a-float32-range-implements-no-other-name.maxon:8:49: 'float32' is not a ranged typealias: a float32 range implements one declared over `float32(low to high)`
+error E2003: specs/float32/error.a-float32-range-implements-no-other-name.maxon:10:50: 'float' is not a ranged typealias: a float32 range implements one declared over `float32(low to high)`
+error E2003: specs/float32/error.a-float32-range-implements-no-other-name.maxon:12:51: 'Pair' is not a ranged typealias: a float32 range implements one declared over `float32(low to high)`
+error E2003: specs/float32/error.a-float32-range-implements-no-other-name.maxon:14:52: '(Count, Count)' is not a ranged typealias: a float32 range implements one declared over `float32(low to high)`
+error E2003: specs/float32/error.a-float32-range-implements-no-other-name.maxon:16:53: 'Holder' is not a ranged typealias: a float32 range implements one declared over `float32(low to high)`
 ```

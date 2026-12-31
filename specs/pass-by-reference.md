@@ -1798,7 +1798,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/pass-by-reference/pass-by-reference.error.a-float-var-handed-to-an-integer-parameter-is-refused-before-any-cell-is-shared.maxon:12:2: argument type mismatch for 'k': expected 'Count', got 'Real'
+error E3005: specs/pass-by-reference/pass-by-reference.error.a-float-var-handed-to-an-integer-parameter-is-refused-before-any-cell-is-shared.maxon:12:2: argument type mismatch for 'k': expected 'Count', got 'Real': the parameter writes the place it is given, which a cast does not make; declare the variable or field it names as Count, or pass a Count variable and copy it back
 ```
 
 <!-- test: pass-by-reference.error.an-integer-var-handed-to-a-float-parameter-is-refused-before-any-cell-is-shared -->
@@ -1819,7 +1819,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/pass-by-reference/pass-by-reference.error.an-integer-var-handed-to-a-float-parameter-is-refused-before-any-cell-is-shared.maxon:12:2: argument type mismatch for 'k': expected 'Real', got 'Count'
+error E3005: specs/pass-by-reference/pass-by-reference.error.an-integer-var-handed-to-a-float-parameter-is-refused-before-any-cell-is-shared.maxon:12:2: argument type mismatch for 'k': expected 'Real', got 'Count': the parameter writes the place it is given, which a cast does not make; declare the variable or field it names as Real, or pass a Real variable and copy it back
 ```
 
 <!-- test: pass-by-reference.error.a-call-result-handed-to-a-mutates-record-parameter-is-refused -->

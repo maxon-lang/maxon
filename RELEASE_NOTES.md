@@ -81,6 +81,26 @@ release's version as its heading when the release is cut.
   names with `Directory.list`, which looks at no entry, ask `File.linkMode(entry)` for each one's kind, and leave out the
   one that it refuses.
 
+#### C libraries
+
+- `CFloat` is `float32(f32.min to f32.max)`: a value of it is a float32 of four bytes, where 0.8.0 held a `float` of
+  eight and rounded it where it crossed to C. A `float` range that implements `CFloat` is refused (`E3178`). A `float`
+  that is no constant goes where a `CFloat` is declared only through `as`, and a `CFloat` goes where a `float` type is
+  declared only through `as`, a `return` included, which 0.8.0 converted (`E3005`). Arithmetic and `sqrt`, `abs`,
+  `floor`, `ceil`, `round`, `min` and `max` of `CFloat` values are calculated in single precision and give a
+  `FullRangeFloat32`, where 0.8.0 gave a `FullRangeFloat`; `extension float` adds no method to a `CFloat`; and
+  `sizeof(CFloat)` is 4, where it was 8. So results can differ: a literal becomes the nearest float32, and C's `0.1f`
+  prints `0.1`, where it printed `0.10000000149011612`. A conversion to `CFloat` cannot fail: a `float` past `f32.max`
+  becomes infinity, where 0.8.0 failed with `ArithmeticError.overflow`, and a `try` over the conversion alone is
+  `E3944`.
+  Fix: write `float32(...)` for a range that implements `CFloat`
+  (`typealias Gain = float32(0.0 to 4.0) implements CFloat`), and `as` where the two precisions meet: `x as CFloat` for
+  a `float` that goes to C, `y as FullRangeFloat` where a `CFloat` goes to a `float`. Delete the `try` over a conversion
+  to `CFloat`; a program that refused a NaN or a value past `f32.max` by it tests for one before the `as`. A `float32`
+  range moves its ends inward to values that a float32 has: a range that ended at `0.1`, and took C's `0.1f`, ends at
+  `0.100000002`, and the `E3005` of a literal names the end to write. Declare a method of `extension float` that a
+  `CFloat` needs in an `extension float32` too.
+
 #### Commands
 
 - `maxon fix` refuses a spec file, and a directory of them: the compiler's development program fixes them, and `maxon`
@@ -93,8 +113,8 @@ release's version as its heading when the release is cut.
 
 - **`float32`**: `typealias Sample = float32(0.0 to 1.0)` is a float of IEEE 754 binary32, four bytes, calculated in
   single precision, on every target. It converts to and from `float` with `as`, the built-ins `sqrt`, `abs`, `floor`,
-  `ceil`, `trunc`, `round`, `min` and `max` keep its precision, and `FullRangeFloat32` is all of it. A range that
-  implements `CFloat` crosses to C as `float` with its own bits.
+  `ceil`, `trunc`, `round`, `min` and `max` keep its precision, and `FullRangeFloat32` is all of it, as `CFloat` is. A
+  range that implements `CFloat` goes where a `CFloat` does and crosses to C as `float`.
 - `extension float32` adds methods to it. It is `Hashable`, `Equatable`, `Comparable`, `Stringable` and `Cloneable`, and
   `float32.fromString` reads a text with one rounding.
 - `Math.float32BitsOf` and `Math.float32FromBits` give the 32 bits of a float32 and the float32 of 32 bits, as

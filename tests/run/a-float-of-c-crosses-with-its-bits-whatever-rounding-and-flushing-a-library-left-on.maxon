@@ -1,6 +1,7 @@
-// A C function changes how its thread rounds, and has it take and give a denormal as 0, and leaves that on, as C may. A 32-bit float that
-// crosses after it is still the nearest one to the program's number, and comes back as the number that it is: as an argument, as a
-// result, in an array and in a record. The function tells the bits that arrived, and that C still has the mode that it set.
+// A C function changes how its thread rounds, and has it take and give a denormal as 0, and leaves that on, as C may. The thread is
+// the worker's: a float32 that crosses after it still arrives with the bits that it has in the program, and comes back with them, as an
+// argument, a result, in an array and in a record, and what the program computes after such a call rounds to the nearest and keeps
+// denormals. The function tells the bits that arrived, and that C still has the mode that it set.
 // with: foreigners
 // with: dlls
 // with: sharedobjects
@@ -12,21 +13,23 @@
 // with: recorded_library
 // unsupported-targets: wasm32-wasi
 // native-only: foreignLibrary
-//> to the nearest: 3dcccccd 3dcccccd 3dcccccd, 0.10000000149011612 0.10000000149011612 0.10000000149011612
-//> to the nearest: 3f333333 3f333333 3f333333, 0.699999988079071 0.699999988079071 0.699999988079071
-//> to the nearest: 000116c2 000116c2 000116c2, 0.0000000000000000000000000000000000000000999994610111476 0.0000000000000000000000000000000000000000999994610111476 0.0000000000000000000000000000000000000000999994610111476
-//> toward zero: 3dcccccd 3dcccccd 3dcccccd, 0.10000000149011612 0.10000000149011612 0.10000000149011612
-//> toward zero: 3f333333 3f333333 3f333333, 0.699999988079071 0.699999988079071 0.699999988079071
-//> toward zero: 000116c2 000116c2 000116c2, 0.0000000000000000000000000000000000000000999994610111476 0.0000000000000000000000000000000000000000999994610111476 0.0000000000000000000000000000000000000000999994610111476
-//> up: 3dcccccd 3dcccccd 3dcccccd, 0.10000000149011612 0.10000000149011612 0.10000000149011612
-//> up: 3f333333 3f333333 3f333333, 0.699999988079071 0.699999988079071 0.699999988079071
-//> up: 000116c2 000116c2 000116c2, 0.0000000000000000000000000000000000000000999994610111476 0.0000000000000000000000000000000000000000999994610111476 0.0000000000000000000000000000000000000000999994610111476
-//> denormals as 0: 3dcccccd 3dcccccd 3dcccccd, 0.10000000149011612 0.10000000149011612 0.10000000149011612
-//> denormals as 0: 3f333333 3f333333 3f333333, 0.699999988079071 0.699999988079071 0.699999988079071
-//> denormals as 0: 000116c2 000116c2 000116c2, 0.0000000000000000000000000000000000000000999994610111476 0.0000000000000000000000000000000000000000999994610111476 0.0000000000000000000000000000000000000000999994610111476
+//> to the nearest: 3dcccccd 3dcccccd 3dcccccd, 0.1 0.1 0.1, third 3d088889
+//> to the nearest: 3f333333 3f333333 3f333333, 0.7 0.7 0.7, third 3e6eeeef
+//> to the nearest: 000116c2 000116c2 000116c2, 0.0000000000000000000000000000000000000001 0.0000000000000000000000000000000000000001 0.0000000000000000000000000000000000000001, third 00005ceb
+//> toward zero: 3dcccccd 3dcccccd 3dcccccd, 0.1 0.1 0.1, third 3d088889
+//> toward zero: 3f333333 3f333333 3f333333, 0.7 0.7 0.7, third 3e6eeeef
+//> toward zero: 000116c2 000116c2 000116c2, 0.0000000000000000000000000000000000000001 0.0000000000000000000000000000000000000001 0.0000000000000000000000000000000000000001, third 00005ceb
+//> up: 3dcccccd 3dcccccd 3dcccccd, 0.1 0.1 0.1, third 3d088889
+//> up: 3f333333 3f333333 3f333333, 0.7 0.7 0.7, third 3e6eeeef
+//> up: 000116c2 000116c2 000116c2, 0.0000000000000000000000000000000000000001 0.0000000000000000000000000000000000000001 0.0000000000000000000000000000000000000001, third 00005ceb
+//> denormals as 0: 3dcccccd 3dcccccd 3dcccccd, 0.1 0.1 0.1, third 3d088889
+//> denormals as 0: 3f333333 3f333333 3f333333, 0.7 0.7 0.7, third 3e6eeeef
+//> denormals as 0: 000116c2 000116c2 000116c2, 0.0000000000000000000000000000000000000001 0.0000000000000000000000000000000000000001 0.0000000000000000000000000000000000000001, third 00005ceb
 //> left behind: 0
 
 typealias Floats = Array with CFloat
+
+typealias Doubles = Array with CDouble
 
 // Seen is what the function found: the mode without the marks of what C computed since, and the bits of each float that it was given.
 type Seen
@@ -111,12 +114,14 @@ function crossesIn(mutates c Modes, name String, mode CUint32) throws ForeignErr
 	var list = [1.0] as Floats
 	var weight = Weight.of(1.0)
 	_ = try c.which_copy(mode, x: 1.0, seen: seen, list: list, weight: weight)
-	for number in [0.1, 0.7, 1.0e-40] as Floats 'numbers'
+	for double in [0.1, 0.7, 1.0e-40] as Doubles 'numbers'
+		let number = double as CFloat
 		list = [number] as Floats
 		weight = Weight.of(number)
 		let given = try c.which_copy(0, x: number, seen: seen, list: list, weight: weight)
 		if seen.mode != mode then print("C has another mode than it set: {seen.mode:x}\n")
-		print("{name}: {seen.argument:08x} {seen.element:08x} {seen.field:08x}, {given} {list.joined(" ")} {weight.value}\n")
+		let third = given / 3.0
+		print("{name}: {seen.argument:08x} {seen.element:08x} {seen.field:08x}, {given} {list.joined(" ")} {weight.value}, third {Math.float32BitsOf(third):08x}\n")
 	end 'numbers'
 end 'crossesIn'
 

@@ -648,7 +648,7 @@ function lendByValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 		return
 	end 'record'
 	let cType = value.scalarType()
-	let word = checkedAddress(l, p: p, ms: ms, call: call, t: argument.ty, v: argument.given) if cType == ast.CType.pointer else numberToC(l, p: p, ms: ms, v: argument.given, t: argument.ty, cType: cType)
+	let word = checkedAddress(l, p: p, ms: ms, call: call, t: argument.ty, v: argument.given) if cType == ast.CType.pointer else argument.given
 	giveWord(l, call: call, at: argument.at, v: word)
 end 'lendByValue'
 
@@ -792,9 +792,8 @@ function scalarResult(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	if crossed == ast.CType.byteBool then return compareWith(l, op: CmpOp.cmpNe, a: word, value: 0 as Word, unsigned: true)
 	let outside = call.failing(ForeignFailure.outOfRange, l: l)
 	if crossed == ast.CType.float32 then requireSingle(l, word: word, outside: outside)
-	let number = numberOfC(l, p: p, ms: ms, v: word, t: t, cType: crossed)
-	requireNumber(l, p: p, ms: ms, word: number, t: t, crossed: crossed, outside: outside)
-	return number
+	requireNumber(l, p: p, ms: ms, word: word, t: t, crossed: crossed, outside: outside)
+	return word
 end 'scalarResult'
 
 function pointerResult(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, address Reg, t ast.TypeID, nullable bool) returns Reg
@@ -835,25 +834,23 @@ function requireNumber(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		uint16 or
 		uint32 or
 		uint64 then rangeCheck(l, p: p, ms: ms, v: word, t: t, unsigned: true, fails: ast.failBelow or ast.failAbove, fail: outside)
-		float32 then requireFloat(l, p: p, ms: ms, v: word, t: t, largest: ast.f32MaxBits, outside: outside)
-		float64 then requireFloat(l, p: p, ms: ms, v: word, t: t, largest: ast.floatMaxBits, outside: outside)
+		float32 or
+		float64 then requireFloat(l, p: p, ms: ms, v: word, t: t, outside: outside)
 		byteBool or
 		pointer panic("ir: a range of what is no number")
 	end 'crossed'
 end 'requireNumber'
 
-// requireFloat goes to outside where v, a float of the precision of t, is no value of t, which crossed as the C type whose largest number is
-// largest. A type of all its numbers takes its infinities and NaNs too, which C's own functions give; one of fewer does not.
-function requireFloat(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID, largest Count, outside BlockID)
-	if ast.floatLowBits(ms.types, reads: p.types, t: t) != ast.floatNegate(largest) or ast.floatHighBits(ms.types, reads: p.types, t: t) != largest 'bounded'
-		let inRange = floatInside(l, p: p, ms: ms, d: v, target: t)
-		branchUnless(l, cond: inRange, fail: outside)
-		return
-	end 'bounded'
+// requireFloat goes to outside where v, a float of the precision of t, is no value of t. A type of all the numbers of its precision
+// takes its infinities and NaNs too, which C's own functions give; one of fewer does not.
+function requireFloat(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID, outside BlockID)
+	if ast.isFullFloatRange(ms.types, reads: p.types, t: t) then return
+	let inRange = floatInside(l, p: p, ms: ms, d: v, target: t)
+	branchUnless(l, cond: inRange, fail: outside)
 end 'requireFloat'
 
 // requireSingle goes to outside where the word that a C function gave as a float has a bit above the float's 32, which no stub leaves:
-// widened without them it would pass for a value that nobody gave.
+// the program keeps the word as the float32, and a range check reads the low 32 bits alone.
 function requireSingle(mutates l Lowerer, word Reg, outside BlockID)
 	let inside = compareWith(l, op: CmpOp.cmpLe, a: word, value: singleMostWord as Word, unsigned: true)
 	branchUnless(l, cond: inside, fail: outside)

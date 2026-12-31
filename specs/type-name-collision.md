@@ -3089,7 +3089,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: a/specs/type-name-collision/error.crossfile-ranged-alias-beside-a-float-backed-enum-is-not-a-float.maxon:13:10: argument type mismatch for 'f': expected 'Real', got 'W'
+error E3005: a/specs/type-name-collision/error.crossfile-ranged-alias-beside-a-float-backed-enum-is-not-a-float.maxon:13:10: argument type mismatch for 'f': expected 'Real', got 'W' — cast the argument with 'as Real'
 ```
 
 

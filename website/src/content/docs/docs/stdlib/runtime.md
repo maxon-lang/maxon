@@ -886,7 +886,7 @@ A number crosses to C as one of these aliases or a typealias that implements one
 | `CLong` | `long` | `int(i32.min to i32.max)` on Windows and wasm32, `int(i64.min to i64.max)` elsewhere |
 | `CUlong` | `unsigned long` | `int(0 to u32.max)` on Windows and wasm32, `int(0 to u64.max)` elsewhere |
 | `CSize` | `size_t` | `int(0 to u64.max)` |
-| `CFloat` | `float` | `float(f32.min to f32.max)`, held as a double and narrowed where it crosses. A [float32](/docs/language/types/#single-precision--float32) range may implement it, and crosses with its own 32 bits |
+| `CFloat` | `float` | `float32(f32.min to f32.max)` |
 | `CDouble` | `double` | `float(f64.min to f64.max)` |
 | `WideText` | `const wchar_t *` | with a terminator, UTF-16 on Windows and UTF-32 on Linux and macOS, never a result |
 | `WorkerExitCode` | — | `int(0 to u32.max)`, the code a worker process ends with: on Windows its exit code, on Linux and macOS the number of the signal that ended it or the code that it gave to `exit` |

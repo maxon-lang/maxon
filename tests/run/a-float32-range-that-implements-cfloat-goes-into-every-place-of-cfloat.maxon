@@ -1,0 +1,145 @@
+// A range that implements CFloat goes into a place of CFloat with no `as`, as a range that implements CInt goes into one of CInt: a
+// parameter, a field, an element of an array and of a fixed one, and the result of a function that C calls. CFloat is a float32, so
+// the program's arithmetic on it is done in single precision, and a NaN and the infinities cross to C and back.
+// with: foreigners
+// with: dlls
+// with: callbackcode
+// with: sharedobjects
+// with: library_code
+// with: recorded_c
+// with: callinglibraries
+// with: recorded_library
+// with: dylibs
+// with: arm64_callees
+// with: library_search
+// unsupported-targets: wasm32-wasi
+// native-only: foreignLibrary
+//> in single precision: 16777216.0 0.3
+//> a parameter: 0.25 0.1 0.35
+//> a field: 0.25 0.1
+//> an element: [0.25][0.1][0.25] [0.1][0.25]
+//> from a function that C calls: [0.25 0.1 inf] 0.25
+//> left behind: 0
+//> no number and the infinities: 7fc00000 7f800000 ff800000, -inf nan inf
+
+#if os(Windows)
+	let libraries = ["ucrtbase.dll"]
+#else
+	#if os(macOS)
+		let libraries = ["/usr/lib/libSystem.B.dylib"]
+	#else
+		let libraries = ["libm.so.6", "libc.so.6"]
+	#endif
+#endif
+
+let passing = "mx-passing.dll"
+
+typealias Unit = float32(0.0 to 1.0) implements CFloat
+
+typealias Tenth = float32(0.0 to 0.5) implements Unit
+
+typealias CFloats = Array with CFloat
+
+typealias CFloatPair = FixedArray with 2 CFloat
+
+typealias Bits = Array with CUint32
+
+type Weights
+	export var heavy as CFloat
+	export var pair as CFloatPair
+
+	static function of(heavy CFloat, light CFloat) returns Self
+		return Self{heavy: heavy, pair: CFloatPair from [heavy, light]}
+	end 'of'
+end 'Weights'
+
+typealias OfFloats = function(mutates Calls, CFloat, CFloat, CFloat) returns CFloat
+
+foreign type Maths has library libraries
+	foreign function powf(x CFloat, y CFloat) returns CFloat
+	foreign function memcpy(mutates to Bits, from CFloats, bytes CSize)
+end 'Maths'
+
+foreign type Calls has library passing
+	foreign function which_copy(f OfFloats, a CFloat, b CFloat, c CFloat) returns CFloat
+end 'Calls'
+
+function shown(x CFloat) returns String
+	return "{x}"
+end 'shown'
+
+function listed(values CFloats) returns String
+	var text = ""
+	for value in values 'values'
+		text = "{text}[{value}]"
+	end 'values'
+	return text
+end 'listed'
+
+// quarter is a value of Unit, which is the result of a function of CFloat as it stands.
+function quarter() returns Unit
+	return 0.25
+end 'quarter'
+
+function answers(mutates _ Calls, a CFloat, b CFloat, c CFloat) returns CFloat
+	print("[{a} {b} {c}] ")
+	return quarter()
+end 'answers'
+
+function places(mutates c Maths) throws ForeignError
+	let heavy = quarter()
+	let light = 0.1 as Tenth
+	print("a parameter: {shown(heavy)} {shown(light)} {try c.powf(heavy, y: 1.0) + try c.powf(light, y: 1.0)}\n")
+	var weights = Weights.of(0.5, light: 0.5)
+	weights.heavy = heavy
+	weights.pair.set(1, value: light)
+	print("a field: {weights.heavy} {weights.pair.get(1)}\n")
+	var list = [heavy, light] as CFloats
+	list.push(heavy)
+	var bits = [0, 0, 0] as Bits
+	try c.memcpy(bits, from: list, bytes: 12)
+	var two = CFloats from [heavy, heavy]
+	try two.set(0, value: light) otherwise panic("two elements")
+	print("an element: {listed(list)} {listed(two)}\n")
+end 'places'
+
+function called()
+	let top = libraryPlaced(passing, image: libraryCalling(CallingC.passes))
+	var c = try Calls.open() otherwise panic("a worker did not start")
+	print("from a function that C calls: ")
+	print("{try c.which_copy(answers, a: quarter(), b: 0.1 as Tenth, c: Math.positiveInfinity() as CFloat) otherwise 9.0}\n")
+	c.close()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+end 'called'
+
+function unnumbered(mutates c Maths) throws ForeignError
+	let none = Math.float32FromBits(0x7FC00000) as CFloat
+	let most = Math.float32FromBits(0x7F800000) as CFloat
+	let least = Math.float32FromBits(0xFF800000) as CFloat
+	var bits = [0, 0, 0] as Bits
+	try c.memcpy(bits, from: [none, most, least], bytes: 12)
+	var text = ""
+	for b in bits 'bits'
+		text = "{text} {b:08x}"
+	end 'bits'
+	print("no number and the infinities:{text}, {try c.powf(least, y: 1.0)} {try c.powf(-1.0, y: 0.5)} {try c.powf(10.0, y: 39.0)}\n")
+end 'unnumbered'
+
+function run(mutates c Maths) throws ForeignError
+	let large = 16777216.0 as CFloat
+	let one = 1.0 as CFloat
+	let tenth = 0.1 as CFloat
+	print("in single precision: {large + one} {tenth + 0.2}\n")
+	try places(c)
+	called()
+	try unnumbered(c)
+end 'run'
+
+function main() returns ExitCode
+	var c = try Maths.open() otherwise panic("a worker did not start")
+	try run(c) otherwise (e) 'failed'
+		print("{callText(e)}\n")
+	end 'failed'
+	c.close()
+	return 0
+end 'main'

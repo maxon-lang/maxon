@@ -7941,11 +7941,8 @@ since the check lets it be a part of the receiver (`ast.isReadBeforeCall`; a tes
 room for: `rt.foreign.word` writes a number, a `bool` or an address there, `lendText` and `lendWide` lend a text, and `block` makes room for what
 C gets the address of, a number, a record or the elements of an array, and has the word point at it. The parts of a value are written to
 the block, and read from it, at the offsets and in the widths that C has for them (`ast.foreignShape`, `maxon-bin/ir/foreignvalues.maxon`):
-a `CFloat` is narrowed from the double that the program has and widened again (`runtime/foreignfloats.maxon`), where an end of its
-type's range that no float is comes back as itself for the float nearest to it that lies past it (`numberOfC`). A range of `float32` that
-crosses as a `CFloat` (`ast.Supertype.crossesAs`, which `foreignScalarOf` alone follows, so that no value flows into a `CFloat`'s place)
-is C's float already: its bits go and come with no conversion, the 32 of what comes taken by a mask. One that is an argument or
-the result crosses so too, by its bits, and no stub converts it: in the worker the processor rounds, and gives and takes a denormal, as the
+a `CFloat` is a float32, which is C's `float` already, so its bits go and come with no conversion. One that is an argument or
+the result crosses so too, and no stub converts it: in the worker the processor rounds, and gives and takes a denormal, as the
 library last set it to. The elements of an array
 cross in one copy where the program has them with the bytes that C has, and one by one elsewhere (`copiesWhole`). A block with padding, and one
 that only C writes, is cleared first, so that C and the program find the same bytes there in every call.
@@ -7963,7 +7960,7 @@ number of the copy is held to the range of its declared type (`rangeCheck`, `flo
 `outOfRange`, and every pointer that may not be null to that (`nullPointer`); only after the last check is the first value made, and the first
 argument changed. An array that crosses in one copy and whose elements are of a type that takes any bytes needs no check, and is copied from
 the shared memory straight into its buffer. An array gets as many elements as it was lent with, which made its block, and a program whose
-array has another length by then stops there (`rt.foreign.lengthKept`). A NaN and an infinity pass only where the declared type is all of `CFloat` or `CDouble`, or every `float32`. A
+array has another length by then stops there (`rt.foreign.lengthKept`). A NaN and an infinity pass only where the declared type is all of `CFloat` or of `CDouble`. A
 `bool` is false where its byte is 0. A text is a `String` of the bytes C gave, whether or not they are UTF-8.
 
 `open` starts the worker, has it load the libraries of the type's clause in their order, and has it look up the type's C functions
@@ -8249,8 +8246,8 @@ its length and its bytes.
   worker, which ends it with `crashed` as C's own faults do.
 - **The thunk** copies the area out of the shared memory once and then checks all of it before it makes a value: a number by the range of its
   declared type, a null against the parameter's nullability, and each text to lie whole in the copy. A `ForeignMaybeNull`
-  parameter receives its `null` case for a null address. The thunk converts a `CFloat` that is no `float32`, makes the
-  values, calls the function with the library value it may change, and writes the result to the start of the area. It gives `foreignOk`, or
+  parameter receives its `null` case for a null address. The thunk makes the values, calls the function with the library value
+  it may change, and writes the result to the start of the area. It gives `foreignOk`, or
   why the function did not run (`foreignCallbackOutside`, `foreignCallbackNull`, `foreignCallbackOther` for a pointer of another worker that the function
   gave, and `foreignCrashed` for an area that is malformed, which ends the call as a malformed reply does). What it made for the function it drops on every way.
 - **The entry**, which every stub goes to, is a callee of its system's convention to C: of Win64, of System V or of AAPCS64. Each processor's is in a file of

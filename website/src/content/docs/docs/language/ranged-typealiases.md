@@ -170,9 +170,6 @@ end 'main'
 - A parent is a ranged typealias (**E2003** otherwise), and may be qualified (`typealias Id = int(0 to 9)
   implements shapes.Index`). A chain that returns to itself is **E3091**.
 - `implements` applies to `int`, `float` and `float32` ranges. An alias of an alias, `typealias X = Y`, is **E2015**.
-- A `float32` range may implement [`CFloat`](/docs/language/foreign-libraries/), a `float` range, and no other range of the other
-  precision. The clause says that it crosses to C as C's `float`, and lets no value of it into a place of `CFloat`
-  without `as`.
 
 **Joins.** The arms of a `match` or a ternary that give different aliases have the type of their nearest
 common ancestor; arms with no common ancestor are refused (see [One type for the branches](/docs/language/expressions/#one-type-for-the-branches)).

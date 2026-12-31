@@ -1748,11 +1748,10 @@ function coerce(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, no
 	end 'promise'
 	var fix = diag.Fix.none()
 	var advice = MismatchAdvice.claimsEveryInstance if dk == ast.TypeKind.typeParam and sk != ast.TypeKind.typeParam and inGenericBody(c, p: p, ms: ms) else MismatchAdvice.none
-	let integers = sk == ast.TypeKind.intRange and dk == ast.TypeKind.intRange and castNameable(p, ms: ms, target: target) and not spelledAlike(p, ms: ms, a: target, b: src)
-	if integers 'cast'
-		let repair = castRepair(p, ms: ms, node: node, src: src, target: target, castTarget: castTarget, targetReads: c.reads)
-		fix = repair.fix
-		advice = integerAdvice(p, ms: ms, node: node, src: src, target: target, targetReads: c.reads)
+	if sk == ast.TypeKind.intRange and dk == ast.TypeKind.intRange 'cast'
+		let offer = numberCast(p, ms: ms, node: node, src: src, target: target, targetReads: c.reads)
+		advice = offer.advice
+		fix = offer.fix
 	end 'cast' else if viewForArray(p, ms: ms, src: src, target: target) 'view'
 		fix = viewCopyAt(c, p: p, ms: ms, e: node, bound: true)
 	end 'view' else 'frozen'
@@ -1865,13 +1864,27 @@ enum MismatchAdvice
 	selfConversion
 end 'MismatchAdvice'
 
-// integerAdvice is what the refusal of the value of node, of the integer type src, where the integer type target is needed adds.
-// A cast that the fix writes in the place of one the value already is the result of keeps no value, though target holds every
-// value of src: the types are what differ.
-function integerAdvice(p ast.Project, ms ast.ModuleState, node ast.NodeID, src ast.TypeID, target ast.TypeID, mutates targetReads ast.TargetReads) returns MismatchAdvice
-	if castKeepsValue(p, ms: ms, node: node, src: src, target: target, scope: CastScope.thisTarget, targetReads: targetReads) then return MismatchAdvice.cast
-	return unkeptAdvice(p, ms: ms, src: src, target: target, targetReads: targetReads)
-end 'integerAdvice'
+// NumberCast is the cast that the refusal of a number where another number type is needed offers: what its words add, and the fix.
+type NumberCast
+	var advice as MismatchAdvice
+	var fix as diag.Fix
+
+	static function of(advice MismatchAdvice, consumes fix diag.Fix) returns NumberCast
+		return Self{advice: advice, fix: fix}
+	end 'of'
+end 'NumberCast'
+
+// numberCast is what the refusal of the value of node, of the number type src, where the number type target is needed offers:
+// nothing where no cast can be written, or one would name the type that the value has. A cast that the fix writes in the place
+// of one the value already is the result of keeps no value, though target holds every value of src: the types are what differ.
+function numberCast(p ast.Project, ms ast.ModuleState, node ast.NodeID, src ast.TypeID, target ast.TypeID, mutates targetReads ast.TargetReads) returns NumberCast
+	if not castNameable(p, ms: ms, target: target) or spelledAlike(p, ms: ms, a: target, b: src) then return NumberCast.of(MismatchAdvice.none, fix: diag.Fix.none())
+	let castTarget = castName(p, ms: ms, target: target)
+	let repair = castRepair(p, ms: ms, node: node, src: src, target: target, castTarget: castTarget, targetReads: targetReads)
+	let keeps = castKeepsValue(p, ms: ms, node: node, src: src, target: target, scope: CastScope.thisTarget, targetReads: targetReads)
+	let advice = MismatchAdvice.cast if keeps else unkeptAdvice(p, ms: ms, src: src, target: target, targetReads: targetReads)
+	return NumberCast.of(advice, fix: repair.fix)
+end 'numberCast'
 
 // unkeptAdvice is what the refusal adds where the fix keeps no value: whether target holds every value of src all the same.
 function unkeptAdvice(p ast.Project, ms ast.ModuleState, src ast.TypeID, target ast.TypeID, mutates targetReads ast.TargetReads) returns MismatchAdvice

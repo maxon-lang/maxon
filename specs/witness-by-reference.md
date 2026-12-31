@@ -1177,7 +1177,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/witness-by-reference/witness-by-reference.error.a-float-var-handed-to-an-integer-requirement-formal-is-refused-before-any-cell-is-shared.maxon:31:13: argument type mismatch for 'k': expected 'Count', got 'Real'
+error E3005: specs/witness-by-reference/witness-by-reference.error.a-float-var-handed-to-an-integer-requirement-formal-is-refused-before-any-cell-is-shared.maxon:31:13: argument type mismatch for 'k': expected 'Count', got 'Real': the parameter writes the place it is given, which a cast does not make; declare the variable or field it names as Count, or pass a Count variable and copy it back
 ```
 
 <!-- test: witness-by-reference.error.an-integer-var-handed-to-a-float-requirement-formal-is-refused-before-any-cell-is-shared -->
@@ -1225,7 +1225,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/witness-by-reference/witness-by-reference.error.an-integer-var-handed-to-a-float-requirement-formal-is-refused-before-any-cell-is-shared.maxon:31:13: argument type mismatch for 'k': expected 'Real', got 'Count'
+error E3005: specs/witness-by-reference/witness-by-reference.error.an-integer-var-handed-to-a-float-requirement-formal-is-refused-before-any-cell-is-shared.maxon:31:13: argument type mismatch for 'k': expected 'Real', got 'Count': the parameter writes the place it is given, which a cast does not make; declare the variable or field it names as Real, or pass a Real variable and copy it back
 ```
 
 <!-- test: witness-by-reference.error.a-static-function-is-not-an-impl-of-an-instance-requirement -->

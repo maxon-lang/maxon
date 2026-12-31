@@ -1,0 +1,70 @@
+// A `float` goes where C has a `float` only after `as CFloat`, which gives the nearest float32 and, of two that are as near, the one
+// with an even end; numbers too small for a normal float32, too small for any, and at the largest that rounds to a number;
+// infinities, and no number, whose payload keeps its first bits and is quiet. Every float32 widens to a double that goes back to it.
+//> wrong of the table: 0
+//> wrong of 100000 floats there and back: 0
+
+typealias Patterns = Array with Float32Bits
+
+typealias Doubles = Array with FloatBits
+
+typealias Tally = int(0 to 1000000)
+
+// The bits of the magnitude of a double and, at the same place below, of the float32 for it.
+let doubles = [0x0000000000000000, 0x3FF0000000000000, 0x3FF8000000000000, 0x3FB999999999999A, 0x3FF0000010000000, 0x3FF000000FFFFFFF, 0x3FF0000010000001, 0x3FF0000030000000, 0x47EFFFFFE0000000, 0x47EFFFFFEFFFFFFF, 0x47EFFFFFF0000000, 0x7FEFFFFFFFFFFFFF, 0x3810000000000000, 0x380FFFFFFFFFFFFF, 0x380FFFFFC0000000, 0x36A0000000000000, 0x3690000000000000, 0x3690000000000001, 0x36A8000000000000, 0x0000000000000001, 0x7FF0000000000000, 0x7FF8000000000000] as Doubles
+
+// 0.0, 1.0, 1.5 and 0.1; 1.0 and half of a float32's last bit, a little less, a little more, and one and a half; the largest float32,
+// the largest double that rounds to it, the least that rounds to infinity, and the largest double; the least normal float32, the
+// double just below it, the largest of those that are not normal, and the least float32; half of the least, a little more, and one
+// and a half of it; the least double of all; infinity and no number.
+let singles = [0x00000000, 0x3F800000, 0x3FC00000, 0x3DCCCCCD, 0x3F800000, 0x3F800000, 0x3F800001, 0x3F800002, 0x7F7FFFFF, 0x7F7FFFFF, 0x7F800000, 0x7F800000, 0x00800000, 0x00800000, 0x007FFFFF, 0x00000001, 0x00000000, 0x00000001, 0x00000002, 0x00000000, 0x7F800000, 0x7FC00000] as Patterns
+
+let floats = 100000
+
+// A step through the 32 bits that meets every exponent and sign: a prime.
+let floatStep = 42949
+
+let signBit = 0x80000000
+
+let infinity = 0x7F800000
+
+function narrowed(x FullRangeFloat) returns Float32Bits
+	let single = x as CFloat
+	return Math.float32BitsOf(single as FullRangeFloat32)
+end 'narrowed'
+
+function tableStrays() returns Tally
+	var wrong = 0 as Tally
+	for (row, pattern) in doubles.enumerated() 'rows'
+		let double = Math.fromBits(pattern)
+		let due = try singles.get(row) otherwise panic("a row past the last")
+		if narrowed(double) != due or narrowed(-double) != (due or signBit) 'wrong'
+			print("the double {pattern} gave {narrowed(double)} and {narrowed(-double)}, and not {due}\n")
+			wrong = try wrong + 1 otherwise panic("a tally past the rows")
+		end 'wrong'
+	end 'rows'
+	return wrong
+end 'tableStrays'
+
+// isNoNumber is whether the bits are a NaN's.
+function isNoNumber(bits Float32Bits) returns bool
+	let magnitude = bits mod signBit
+	return magnitude > infinity
+end 'isNoNumber'
+
+function roundTripStrays() returns Tally
+	var strayed = 0 as Tally
+	for i in 0 upto floats 'floats'
+		let pattern = (i * floatStep) as Float32Bits
+		let back = narrowed(Math.float32FromBits(pattern) as FullRangeFloat)
+		// What is no number need not have the same bits, and is still none.
+		if back != pattern and not (isNoNumber(pattern) and isNoNumber(back)) then strayed = try strayed + 1 otherwise panic("a tally past the floats")
+	end 'floats'
+	return strayed
+end 'roundTripStrays'
+
+function main() returns ExitCode
+	print("wrong of the table: {tableStrays()}\n")
+	print("wrong of {floats} floats there and back: {roundTripStrays()}\n")
+	return 0
+end 'main'

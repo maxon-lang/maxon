@@ -117,10 +117,10 @@ function storePlaced(mutates l Lowerer, place ForeignPlace, cType ast.CType, v R
 	emit(l, i: newStoreRaw(address, src: v, width: rawWidthOfBits(bitsOfC(cType))))
 end 'storePlaced'
 
-// loadNumber is the word that the program has for the number or the bool of C at place, a value of the type t.
-function loadNumber(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, place ForeignPlace, t ast.TypeID, cType ast.CType) returns Reg
+// loadNumber is the word that the program has for the number or the bool of C at place.
+function loadNumber(mutates l Lowerer, place ForeignPlace, cType ast.CType) returns Reg
 	let raw = loadPlaced(l, place: place, cType: cType)
-	let number = match cType 'type'
+	return match cType 'type'
 		int8 or
 		int16 or
 		int32 gives signExtended(l, v: raw, bits: bitsOfC(cType))
@@ -134,31 +134,7 @@ function loadNumber(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		byteBool gives compareWith(l, op: CmpOp.cmpNe, a: raw, value: 0 as Word, unsigned: true)
 		pointer gives panic("ir: a pointer of C's among its numbers")
 	end 'type'
-	return numberOfC(l, p: p, ms: ms, v: number, t: t, cType: cType)
 end 'loadNumber'
-
-// numberOfC is the number that the program has for v, the word of a value of the type t that crossed as cType. A float32 is the 32 bits that
-// C gave, whatever is above them. Of a type of doubles it is the double of the 32-bit float whose bits v has, and v itself for any other. An end of t that no float is comes back as itself for the float of C's
-// nearest to it that lies past it, which is what a value at that end goes to C as. Any other float past an end stays itself, for the range
-// check to refuse.
-function numberOfC(mutates l Lowerer, p ast.Project, ms ast.ModuleState, v Reg, t ast.TypeID, cType ast.CType) returns Reg
-	if cType != ast.CType.float32 then return v
-	if floatPrecisionIn(p, ms: ms, t: t) == ast.FloatPrecision.single then return binConst(l, op: BinOp.binAnd, a: v, value: singleMostWord as Word, unsigned: true)
-	let double = runtime(l, symbol: Rt.rtForeignWidened, kind: IrKind.kindScalar, args: argsOf1(v))
-	let low = heldAtEnd(l, v: double, bound: ast.floatLowBits(ms.types, reads: p.types, t: t), past: ast.FloatOrder.less)
-	return heldAtEnd(l, v: low, bound: ast.floatHighBits(ms.types, reads: p.types, t: t), past: ast.FloatOrder.greater)
-end 'numberOfC'
-
-// heldAtEnd is the end bound of a type for a double v that is the float nearest to it and past it, on the side that past says, and v
-// itself for any other.
-function heldAtEnd(mutates l Lowerer, v Reg, bound Count, past ast.FloatOrder) returns Reg
-	let nearest = ast.floatSingleNearest(bound)
-	if ast.floatCompare(nearest, b: bound) != past then return v
-	let atNearest = konst(l, value: floatWord(nearest))
-	let isNearest = fcompare(l, op: CmpOp.cmpEq, a: v, b: atNearest, precision: ast.FloatPrecision.double)
-	let atBound = konst(l, value: floatWord(bound))
-	return pickWhen(l, cond: isNearest, a: atBound, b: v)
-end 'heldAtEnd'
 
 // signExtended is the signed number of a number of bits that v has with zeros above it.
 function signExtended(mutates l Lowerer, v Reg, bits Count) returns Reg
@@ -166,19 +142,6 @@ function signExtended(mutates l Lowerer, v Reg, bits Count) returns Reg
 	let turned = binConst(l, op: BinOp.binXor, a: v, value: sign, unsigned: true)
 	return binConst(l, op: BinOp.binSub, a: turned, value: sign, unsigned: true)
 end 'signExtended'
-
-// numberToC is the word that C is given for the number v of the type t as cType: of a double where C has a float the bits of the nearest
-// 32-bit float, and v itself for any other, a float32 among them. The program makes them, and the double of a float that comes back
-// (numberOfC), and no stub does: in the worker the processor rounds, and flushes denormals to 0, as the library last had it do.
-function numberToC(mutates l Lowerer, p ast.Project, ms ast.ModuleState, v Reg, t ast.TypeID, cType ast.CType) returns Reg
-	if cType != ast.CType.float32 or floatPrecisionIn(p, ms: ms, t: t) == ast.FloatPrecision.single then return v
-	return runtime(l, symbol: Rt.rtForeignNarrowed, kind: IrKind.kindScalar, args: argsOf1(v))
-end 'numberToC'
-
-function storeNumber(mutates l Lowerer, p ast.Project, ms ast.ModuleState, place ForeignPlace, t ast.TypeID, cType ast.CType, v Reg)
-	let word = numberToC(l, p: p, ms: ms, v: v, t: t, cType: cType)
-	storePlaced(l, place: place, cType: cType, v: word)
-end 'storeNumber'
 
 // partType is the type of the field at index of the record t.
 function partType(p ast.Project, ms ast.ModuleState, t ast.TypeID, index Count) returns ast.TypeID
@@ -235,7 +198,7 @@ end 'anyMayBeOutside'
 // writeValue writes v, a value of the type t that the program keeps, to its place in the request.
 function writeValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, place ForeignPlace, t ast.TypeID, v Reg)
 	match consumes ast.foreignShape(p, ms: ms, from: call.from, t: t) 'shape'
-		scalar(cType) then storeNumber(l, p: p, ms: ms, place: place, t: t, cType: cType, v: v)
+		scalar(cType) then storePlaced(l, place: place, cType: cType, v: v)
 		address then writeAddress(l, p: p, ms: ms, call: call, place: place, t: t, v: v)
 		text(wide, nullable) then writeText(l, p: p, ms: ms, call: call, place: place, t: t, v: v, wide: wide, nullable: nullable)
 		record(offsets) then writeFields(l, p: p, ms: ms, call: call, place: place, t: t, offsets: offsets, record: v)
@@ -386,7 +349,7 @@ function requireValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 end 'requireValue'
 
 function requirePlaced(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, place ForeignPlace, t ast.TypeID, cType ast.CType)
-	let word = loadNumber(l, p: p, ms: ms, place: place, t: t, cType: cType)
+	let word = loadNumber(l, place: place, cType: cType)
 	let outside = call.failing(ForeignFailure.outOfRange, l: l)
 	requireNumber(l, p: p, ms: ms, word: word, t: t, crossed: cType, outside: outside)
 end 'requirePlaced'
@@ -458,7 +421,7 @@ end 'requireElements'
 // readValue is a new value of the type t, of what C wrote at place.
 function readValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, place ForeignPlace, t ast.TypeID) returns Reg
 	match consumes ast.foreignShape(p, ms: ms, from: call.from, t: t) 'shape'
-		scalar(cType) then return loadNumber(l, p: p, ms: ms, place: place, t: t, cType: cType)
+		scalar(cType) then return loadNumber(l, place: place, cType: cType)
 		address then return readAddress(l, p: p, ms: ms, call: call, place: place, t: t)
 		text(wide, nullable) then return textValue(l, p: p, ms: ms, call: call, place: place, t: t, wide: wide, nullable: nullable)
 		record(offsets) then return readRecord(l, p: p, ms: ms, call: call, place: place, t: t, offsets: offsets)

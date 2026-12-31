@@ -268,21 +268,19 @@ range. The rule is the same wherever a number crosses: a parameter, what a `muta
 field of a record, an element of an array and a result.
 
 `bool` is C's one-byte `bool`: 0 from C is `false` and any other byte is `true`. Windows' `BOOL` is an `int`, so declare
-it `CInt`. NaN and the infinities cross where the type is `CFloat` or `CDouble` itself. A `CFloat` is held as a double and
-rounded to the nearest `float` where it crosses, whatever rounding the library left on. Where an end of a range under `CFloat` is no `float`, the `float` nearest to it
-comes back from C as that end, so a value sent and given back unchanged is in its range, and any other `float` past an end
-is outside it.
+it `CInt`. NaN and the infinities cross where the range of the type is all of `CFloat` or of `CDouble`.
 
-A [`float32`](/docs/language/types/#single-precision--float32) range crosses as C's `float` when it implements `CFloat`, itself or through
-another range of float32:
+`CFloat` is `float32(f32.min to f32.max)`, the whole of [`float32`](/docs/language/types/#single-precision--float32), so a typealias of your
+own that crosses as C's `float` is a `float32` range that implements it:
 
 ```maxon
 typealias Gain = float32(0.0 to 4.0) implements CFloat
 ```
 
-It is C's `float` already, so its 32 bits go across with no rounding and no conversion. What C gives is checked against
-the range in single precision, and NaN and the infinities cross where the range is the whole of float32. A float32
-goes into no place of `CFloat`, which is held as a double, without `as`.
+A `Gain` goes where a `CFloat` is declared with no cast, is calculated with in single precision, and crosses with its 32
+bits, with no rounding and no conversion. What C gives is checked against the range in single precision. A `float`
+crosses after `as`, which rounds it to the nearest float32 (`level as CFloat`), and a `float` range that implements
+`CFloat` is refused (**E3178**).
 
 ### Records
 
@@ -294,7 +292,7 @@ pointer to the text, good for the call.
 
 **C's layout.** In C the record has C's natural layout: the fields in the order of their declaration, each at the next
 multiple of its own alignment, and a size that is a multiple of the largest. The program's own record need not be laid
-out that way (a `CFloat` is held as a double), and the call converts. A union, a bit field or a packed layout has no Maxon declaration: use a fixed array of
+out that way, and the call converts. A union, a bit field or a packed layout has no Maxon declaration: use a fixed array of
 bytes, or C of your own.
 
 A record is lent or `mutates` by its address. `consumes` passes it to C by value, and a function may return one by

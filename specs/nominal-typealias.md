@@ -1640,7 +1640,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/nominal-typealias/error.array-push-across-float-aliases.maxon:11:8: argument type mismatch for 'value': expected 'Real', got 'Ratio'
+error E3005: specs/nominal-typealias/error.array-push-across-float-aliases.maxon:11:8: argument type mismatch for 'value': expected 'Real', got 'Ratio' — cast the argument with 'as Real'
 ```
 
 <!-- test: error.array-literal-element-across-float-aliases -->
@@ -1658,7 +1658,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/nominal-typealias/error.array-literal-element-across-float-aliases.maxon:10:26: argument type mismatch for 'value': expected 'Real', got 'Ratio'
+error E3005: specs/nominal-typealias/error.array-literal-element-across-float-aliases.maxon:10:26: argument type mismatch for 'value': expected 'Real', got 'Ratio' — cast the argument with 'as Real'
 ```
 
 <!-- test: an-array-element-takes-its-own-alias-an-int-and-a-cast -->

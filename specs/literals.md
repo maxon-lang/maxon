@@ -474,7 +474,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/literals/error.a-top-level-float-cast-gives-the-global-its-alias.maxon:13:2: argument type mismatch for 'w': expected 'Weight', got 'Ratio'
+error E3005: specs/literals/error.a-top-level-float-cast-gives-the-global-its-alias.maxon:13:2: argument type mismatch for 'w': expected 'Weight', got 'Ratio' — cast the argument with 'as Weight'
 ```
 
 <!-- test: large-decimal-literal -->
