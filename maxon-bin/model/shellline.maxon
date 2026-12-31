@@ -1,0 +1,596 @@
+// The line that `sh -c` is given, parsed whole and lowered to a flat list of steps that a shell runs one after another,
+// holding its place in the list. A word of the line, an option, an expansion or a piece of syntax that the model does not
+// know is refused before the first step. A trap's action is a line too, whose steps follow those of the line that sets it.
+
+// Where a command starts, the words that end a list.
+let listEnds = ["do", "done"] as Texts
+
+typealias ShellStepIndex = int(0 to 4294967295) implements ElementIndex
+
+typealias ShellStepIndexes = Array with ShellStepIndex
+
+typealias ShellNodeIndex = int(0 to 4294967295) implements ElementIndex
+
+union ShellRedirectTarget
+	reads(path ShellWord)
+	writes(path ShellWord)
+	duplicates(source ShellFd)
+end 'ShellRedirectTarget'
+
+type ShellRedirect
+	var fd as ShellFd
+	var target as ShellRedirectTarget
+
+	static function make(fd ShellFd, consumes target ShellRedirectTarget) returns ShellRedirect
+		return ShellRedirect{fd: fd, target: target}
+	end 'make'
+end 'ShellRedirect'
+
+typealias ShellRedirects = Array with ShellRedirect
+
+// ShellRedirectFailure is what follows where a redirection fails, after the shell has said so and set `$?` to 2.
+union ShellRedirectFailure
+	// The step at which what was redirected is restored.
+	goesOn(at ShellStepIndex)
+	endsShell
+end 'ShellRedirectFailure'
+
+union ShellTrapAction
+	ignored
+	runs(at ShellStepIndex)
+end 'ShellTrapAction'
+
+// ShellStep is a step of a line. dash redirects in the shell itself, before it starts a program as before it runs a
+// builtin, and restores after.
+union ShellStep
+	// The redirections, from left to right, keeping what each replaces.
+	redirect(redirects ShellRedirects, failure ShellRedirectFailure)
+	// What the last redirect replaced is put back, in the order of the fds.
+	restore
+	builtin(builtin ShellBuiltin, words ShellWords)
+	trap(signals ShellSignals, action ShellTrapAction)
+	// A program, which the shell starts by vfork and waits for.
+	command(words ShellWords)
+	// The last command of a job or of a subshell: the program takes the shell's place where no trap of the shell has an
+	// action, and is a `command` where one has.
+	tailCommand(words ShellWords)
+	// The `exec` that the line says. Where it fails the shell ends.
+	exec(words ShellWords)
+	// A job of `&`: a clone, whose child goes on at the next step. The shell goes on at parent, with no wait.
+	background(parent ShellStepIndex)
+	// A subshell: a clone, whose child goes on at the next step. The shell waits for it and goes on at parent.
+	subshell(parent ShellStepIndex)
+	// The last subshell of a job or of a subshell: a `subshell` where a trap of the shell has an action, and where none has,
+	// the shell goes on into it at the next step.
+	tailSubshell(parent ShellStepIndex)
+	// The shell exits with `$?`: the end of the line, of a job or of a subshell.
+	shellEnds
+	// Between two commands, where the action of a signal's trap is run.
+	boundary
+	jumpIfFailed(to ShellStepIndex)
+	negate
+	// A `while` begins, whose status is 0 until its body has run.
+	loopStarts
+	// The body has run: `$?` is kept as the loop's status and the condition is tried again.
+	loopTurns(condition ShellStepIndex)
+	// `$?` is the loop's status.
+	loopEnds
+	// The end of a trap's action: `$?` is as it was, and the shell goes back to where it was.
+	trapReturns
+end 'ShellStep'
+
+typealias ShellSteps = Array with ShellStep
+
+// ShellSimple is a command, at the row of the line that its first word ends in.
+type ShellSimple
+	var words as ShellWords
+	var redirects as ShellRedirects
+	var row as Count
+
+	static function make(consumes words ShellWords, consumes redirects ShellRedirects, row Count) returns ShellSimple
+		return ShellSimple{words: words, redirects: redirects, row: row}
+	end 'make'
+end 'ShellSimple'
+
+type ShellItem
+	var node as ShellNodeIndex
+	var background as bool
+
+	static function make(node ShellNodeIndex, background bool) returns ShellItem
+		return ShellItem{node: node, background: background}
+	end 'make'
+end 'ShellItem'
+
+typealias ShellItems = Array with ShellItem
+
+typealias ShellNodeIndexes = Array with ShellNodeIndex
+
+union ShellNode
+	simple(command ShellSimple)
+	sequence(items ShellItems)
+	andIf(operands ShellNodeIndexes)
+	negated(operand ShellNodeIndex)
+	subshell(body ShellNodeIndex)
+	loop(condition ShellNodeIndex, body ShellNodeIndex)
+end 'ShellNode'
+
+typealias ShellNodes = Array with ShellNode
+
+// ShellParser makes the tree of a line's tokens, whose nodes name one another by their places.
+type ShellParser
+	var tokens as ShellTokens
+	var rows as Counts
+	var at as Count
+	var nodes as ShellNodes
+
+	static function make(consumes tokens ShellTokens, consumes rows Counts) returns ShellParser
+		return ShellParser{tokens: tokens, rows: rows, at: 0, nodes: ShellNodes.create(0)}
+	end 'make'
+
+	function parseLine(mutates self) returns ShellNodeIndex throws ShellRefusal
+		self.skipNewlines()
+		let list = try self.parseList()
+		if not self.atEnd() then throw self.unexpected("")
+		return list
+	end 'parseLine'
+
+	function added(mutates self, consumes node ShellNode) returns ShellNodeIndex
+		let index = try nodes.count() as ShellNodeIndex otherwise panic("model: a shell's line of too many commands")
+		nodes.push(node)
+		return index
+	end 'added'
+
+	function token() returns ShellToken
+		return table.itemAt(tokens, at: at).clone()
+	end 'token'
+
+	function advance(mutates self)
+		at = table.successor(at)
+	end 'advance'
+
+	// unexpected refuses the token that the parser is at, and the line's end by what was left open.
+	function unexpected(opener String) returns ShellRefusal
+		return ShellRefusal.unknownWord(self.token().written(opener))
+	end 'unexpected'
+
+	function atEnd() returns bool
+		match self.token() 'token'
+			ends then return true
+			word or
+			operator or
+			redirection then return false
+		end 'token'
+	end 'atEnd'
+
+	function atOperator(wanted ShellOperator) returns bool
+		match self.token() 'token'
+			operator(found) then return found == wanted
+			word or
+			redirection or
+			ends then return false
+		end 'token'
+	end 'atOperator'
+
+	// atWord is whether the token is a word that the line writes so, with no quote.
+	function atWord(wanted String) returns bool
+		match self.token() 'token'
+			word(word) then return word.source == wanted
+			operator or
+			redirection or
+			ends then return false
+		end 'token'
+	end 'atWord'
+
+	function skipNewlines(mutates self)
+		while self.atOperator(ShellOperator.newline) 'newlines'
+			self.advance()
+		end 'newlines'
+	end 'skipNewlines'
+
+	function startsCommand() returns bool
+		match self.token() 'token'
+			word(word) then return not listEnds.contains(word.source)
+			operator(found) then return found == ShellOperator.open
+			redirection(_, _, _) then return true
+			ends then return false
+		end 'token'
+	end 'startsCommand'
+
+	function parseList(mutates self) returns ShellNodeIndex throws ShellRefusal
+		var items = ShellItems.create(0)
+		while self.startsCommand() 'items'
+			let node = try self.parseAndList()
+			var background = false
+			if self.atOperator(ShellOperator.background) 'job'
+				background = true
+				self.advance()
+				self.skipNewlines()
+			end 'job' else if self.atOperator(ShellOperator.semicolon) 'next'
+				self.advance()
+				self.skipNewlines()
+			end 'next' else if self.atOperator(ShellOperator.newline) 'line'
+				self.skipNewlines()
+			end 'line' else 'last'
+				items.push(ShellItem.make(node, background: false))
+				break 'items'
+			end 'last'
+			items.push(ShellItem.make(node, background: background))
+		end 'items'
+		return self.added(ShellNode.sequence(items))
+	end 'parseList'
+
+	// parseCompoundList is a list inside a compound command, which has a command.
+	function parseCompoundList(mutates self, opener String) returns ShellNodeIndex throws ShellRefusal
+		self.skipNewlines()
+		if not self.startsCommand() then throw self.unexpected(opener)
+		return try self.parseList()
+	end 'parseCompoundList'
+
+	function parseAndList(mutates self) returns ShellNodeIndex throws ShellRefusal
+		let first = try self.parsePipeline("")
+		if not self.atOperator(ShellOperator.andIf) then return first
+		var operands = [first] as ShellNodeIndexes
+		while self.atOperator(ShellOperator.andIf) 'operands'
+			self.advance()
+			self.skipNewlines()
+			operands.push(try self.parsePipeline(ShellOperator.andIf.rawValue))
+		end 'operands'
+		return self.added(ShellNode.andIf(operands))
+	end 'parseAndList'
+
+	function parsePipeline(mutates self, after String) returns ShellNodeIndex throws ShellRefusal
+		if not self.atWord("!") then return try self.parseCommand(after)
+		self.advance()
+		let operand = try self.parseCommand("!")
+		return self.added(ShellNode.negated(operand))
+	end 'parsePipeline'
+
+	function parseCommand(mutates self, after String) returns ShellNodeIndex throws ShellRefusal
+		if self.atOperator(ShellOperator.open) then return try self.parseSubshell()
+		if self.atWord("while") then return try self.parseLoop()
+		match self.token() 'token'
+			word(word) then try refuseReservedWord(word)
+			redirection(_, _, _) then return try self.parseSimple()
+			operator or
+			ends then throw self.unexpected(after)
+		end 'token'
+		return try self.parseSimple()
+	end 'parseCommand'
+
+	function parseSubshell(mutates self) returns ShellNodeIndex throws ShellRefusal
+		self.advance()
+		let body = try self.parseCompoundList(ShellOperator.open.rawValue)
+		if not self.atOperator(ShellOperator.close) then throw self.unexpected(ShellOperator.open.rawValue)
+		self.advance()
+		try self.refuseRedirectedCompound()
+		return self.added(ShellNode.subshell(body))
+	end 'parseSubshell'
+
+	function parseLoop(mutates self) returns ShellNodeIndex throws ShellRefusal
+		self.advance()
+		let condition = try self.parseCompoundList("while")
+		if not self.atWord("do") then throw self.unexpected("while")
+		self.advance()
+		let body = try self.parseCompoundList("do")
+		if not self.atWord("done") then throw self.unexpected("while")
+		self.advance()
+		try self.refuseRedirectedCompound()
+		return self.added(ShellNode.loop(condition, body: body))
+	end 'parseLoop'
+
+	function refuseRedirectedCompound() throws ShellRefusal
+		match self.token() 'token'
+			redirection(_, _, written) then throw ShellRefusal.unknownWord(written.clone())
+			word or
+			operator or
+			ends then return
+		end 'token'
+	end 'refuseRedirectedCompound'
+
+	function parseSimple(mutates self) returns ShellNodeIndex throws ShellRefusal
+		var words = ShellWords.create(0)
+		var redirects = ShellRedirects.create(0)
+		var redirected = ""
+		let row = table.itemAt(rows, at: at)
+		var parts = true
+		while parts 'parts'
+			match self.token() 'token'
+				word(word) then try self.parseSimpleWord(word, words: words)
+				redirection(operator, fd, written) then redirected = try self.parseRedirect(operator, fd: fd, written: written, redirects: redirects)
+				operator(found) then parts = try self.endsSimple(found, words: words)
+				ends then parts = false
+			end 'token'
+		end 'parts'
+		if words.isEmpty() then throw ShellRefusal.unknownWord(redirected)
+		return self.added(ShellNode.simple(ShellSimple.make(words, redirects: redirects, row: row)))
+	end 'parseSimple'
+
+	function parseSimpleWord(mutates self, word ShellWord, mutates words ShellWords) throws ShellRefusal
+		if words.isEmpty() then try refuseAssignment(word)
+		words.push(word.clone())
+		self.advance()
+	end 'parseSimpleWord'
+
+	// endsSimple is false, as an operator ends a command, but for `(`, which after a name defines a function.
+	function endsSimple(found ShellOperator, words ShellWords) returns bool throws ShellRefusal
+		if found != ShellOperator.open then return false
+		if words.count() != 1 then throw self.unexpected("")
+		throw ShellRefusal.unknownWord("{table.itemAt(words, at: 0).source}()")
+	end 'endsSimple'
+
+	// parseRedirect takes a redirection and its target, and is the redirection as it is written.
+	function parseRedirect(mutates self, operator ShellRedirectOperator, fd ShellFd, written String, mutates redirects ShellRedirects) returns String throws ShellRefusal
+		let redirected = written.clone()
+		self.advance()
+		let word = try self.targetWord(redirected)
+		self.advance()
+		redirects.push(ShellRedirect.make(fd, target: try redirectTarget(operator, word: word)))
+		return redirected
+	end 'parseRedirect'
+
+	function targetWord(opener String) returns ShellWord throws ShellRefusal
+		match self.token() 'token'
+			word(word) then return word.clone()
+			operator or
+			redirection or
+			ends then throw self.unexpected(opener)
+		end 'token'
+	end 'targetWord'
+end 'ShellParser'
+
+// refuseReservedWord refuses a word that dash reserves where a command starts. `!` and `while` are read before it.
+function refuseReservedWord(word ShellWord) throws ShellRefusal
+	if reservedWords.contains(word.source) then throw ShellRefusal.unknownWord(word.source.clone())
+end 'refuseReservedWord'
+
+// refuseAssignment refuses an assignment before a command's name, and a reserved word after a redirection there.
+function refuseAssignment(word ShellWord) throws ShellRefusal
+	let equals = word.source.split("=")
+	if equals.count() > 1 and isShellName(table.itemAt(equals, at: 0)) then throw ShellRefusal.unknownWord(word.source.clone())
+	try refuseReservedWord(word)
+end 'refuseAssignment'
+
+function redirectTarget(operator ShellRedirectOperator, word ShellWord) returns ShellRedirectTarget throws ShellRefusal
+	return match operator 'operator'
+		reading gives ShellRedirectTarget.reads(word.clone())
+		writing gives ShellRedirectTarget.writes(word.clone())
+		duplicating gives ShellRedirectTarget.duplicates(try duplicatedFd(word))
+	end 'operator'
+end 'redirectTarget'
+
+// duplicatedFd is the fd that `>&` duplicates, which the model knows as a digit alone.
+function duplicatedFd(word ShellWord) returns ShellFd throws ShellRefusal
+	let source = word.source.toByteArray()
+	if source.count() != 1 then throw ShellRefusal.unknownWord(word.source.clone())
+	let digit = source.get(0)
+	if not isDigit(digit) then throw ShellRefusal.unknownWord(word.source.clone())
+	return try (digit - '0') as ShellFd otherwise panic("model: a digit that is no fd")
+end 'duplicatedFd'
+
+// ShellTrapLine is a trap's action that has yet to be lowered, with the place of the step that sets it.
+type ShellTrapLine
+	var step as ShellStepIndex
+	var signals as ShellSignals
+	var action as String
+
+	static function make(step ShellStepIndex, consumes signals ShellSignals, consumes action String) returns ShellTrapLine
+		return ShellTrapLine{step: step, signals: signals, action: action}
+	end 'make'
+end 'ShellTrapLine'
+
+typealias ShellTrapLines = Array with ShellTrapLine
+
+// ShellLowering lays out the steps of the trees of a line and of the actions of its traps. tail is whether a command is the
+// last that a job or a subshell runs.
+type ShellLowering
+	var steps as ShellSteps
+	// row is that of the command that is laid out, and rows are those of the steps.
+	var row as Count
+	var rows as Counts
+	var traps as ShellTrapLines
+	var reads as Texts
+	var expanded as Texts
+
+	static function new() returns ShellLowering
+		return ShellLowering{steps: ShellSteps.create(0), row: 1, rows: Counts.create(0), traps: ShellTrapLines.create(0), reads: Texts.create(0), expanded: Texts.create(0)}
+	end 'new'
+
+	function lowerText(mutates self, text String) throws ShellRefusal
+		var lexer = ShellLexer.make(text)
+		try lexer.lex()
+		for name in lexer.expanded 'expanded'
+			expanded.push(name.clone())
+		end 'expanded'
+		var parser = ShellParser.make(lexer.tokens.clone(), rows: lexer.rows.clone())
+		let root = try parser.parseLine()
+		try self.lower(parser.nodes, at: root, tail: false)
+	end 'lowerText'
+
+	function here() returns ShellStepIndex
+		return try steps.count() as ShellStepIndex otherwise panic("model: a shell's line of too many steps")
+	end 'here'
+
+	// emit adds a step and gives its place, by which a step that names a later one is set once that one is known.
+	function emit(mutates self, consumes step ShellStep) returns ShellStepIndex
+		let at = self.here()
+		steps.push(step)
+		rows.push(row)
+		return at
+	end 'emit'
+
+	function place(mutates self, at ShellStepIndex, consumes step ShellStep)
+		table.setItemAt(steps, at: at as Count, value: step)
+	end 'place'
+
+	function lower(mutates self, nodes ShellNodes, at ShellNodeIndex, tail bool) throws ShellRefusal
+		match table.itemAt(nodes, at: at as Count) 'node'
+			simple(command) then try self.lowerSimple(command, tail: tail)
+			sequence(items) then try self.lowerSequence(nodes, items: items, tail: tail)
+			andIf(operands) then try self.lowerAndIf(nodes, operands: operands, tail: tail)
+			negated(operand) then try self.lowerNegated(nodes, operand: operand)
+			subshell(body) then try self.lowerSubshell(nodes, body: body, tail: tail)
+			loop(condition, body) then try self.lowerLoop(nodes, condition: condition, body: body)
+		end 'node'
+	end 'lower'
+
+	function lowerNegated(mutates self, nodes ShellNodes, operand ShellNodeIndex) throws ShellRefusal
+		try self.lower(nodes, at: operand, tail: false)
+		_ = self.emit(ShellStep.negate)
+	end 'lowerNegated'
+
+	function lowerSequence(mutates self, nodes ShellNodes, items ShellItems, tail bool) throws ShellRefusal
+		for (i, item) in items.enumerated() 'items'
+			if not item.background 'foreground'
+				try self.lower(nodes, at: item.node, tail: tail and table.successor(i as Count) == items.count())
+				continue 'items'
+			end 'foreground'
+			let start = self.emit(ShellStep.background(self.here()))
+			try self.lower(nodes, at: item.node, tail: true)
+			_ = self.emit(ShellStep.shellEnds)
+			self.place(start, step: ShellStep.background(self.here()))
+			_ = self.emit(ShellStep.boundary)
+		end 'items'
+	end 'lowerSequence'
+
+	function lowerAndIf(mutates self, nodes ShellNodes, operands ShellNodeIndexes, tail bool) throws ShellRefusal
+		var jumps = ShellStepIndexes.create(0)
+		for (i, operand) in operands.enumerated() 'operands'
+			let isLast = table.successor(i as Count) == operands.count()
+			try self.lower(nodes, at: operand, tail: tail and isLast)
+			if not isLast then jumps.push(self.emit(ShellStep.jumpIfFailed(self.here())))
+		end 'operands'
+		for jump in jumps 'jumps'
+			self.place(jump, step: ShellStep.jumpIfFailed(self.here()))
+		end 'jumps'
+	end 'lowerAndIf'
+
+	function lowerSubshell(mutates self, nodes ShellNodes, body ShellNodeIndex, tail bool) throws ShellRefusal
+		let start = self.emit(ShellStep.subshell(self.here()))
+		try self.lower(nodes, at: body, tail: true)
+		_ = self.emit(ShellStep.shellEnds)
+		let parent = self.here()
+		self.place(start, step: ShellStep.tailSubshell(parent) if tail else ShellStep.subshell(parent))
+		_ = self.emit(ShellStep.boundary)
+	end 'lowerSubshell'
+
+	function lowerLoop(mutates self, nodes ShellNodes, condition ShellNodeIndex, body ShellNodeIndex) throws ShellRefusal
+		_ = self.emit(ShellStep.loopStarts)
+		let start = self.here()
+		try self.lower(nodes, at: condition, tail: false)
+		let leaves = self.emit(ShellStep.jumpIfFailed(self.here()))
+		try self.lower(nodes, at: body, tail: false)
+		_ = self.emit(ShellStep.loopTurns(start))
+		self.place(leaves, step: ShellStep.jumpIfFailed(self.here()))
+		_ = self.emit(ShellStep.loopEnds)
+	end 'lowerLoop'
+
+	// lowerSimple gives a command its step: that of the builtin whose name the line says, else that of a program.
+	function lowerSimple(mutates self, command ShellSimple, tail bool) throws ShellRefusal
+		row = command.row
+		let name = table.itemAt(command.words, at: 0)
+		if name.isLiteral() 'named'
+			let text = try name.literal()
+			let arguments = (try command.words.slice(1, endIndex: command.words.count()) otherwise panic("model: a command of no words")).toArray()
+			if text == "exec" 'exec'
+				try self.lowerExec(command.redirects, words: arguments)
+				return
+			end 'exec'
+			if text == "trap" 'trap'
+				try self.lowerTrap(command.redirects, words: arguments)
+				return
+			end 'trap'
+			if dashBuiltins.contains(text) 'builtin'
+				let builtin = try shellBuiltinNamed(text) otherwise throw ShellRefusal.unknownWord(text)
+				try self.lowerBuiltin(command.redirects, builtin: builtin, words: arguments)
+				return
+			end 'builtin'
+		end 'named'
+		let start = ShellStep.tailCommand(command.words.clone()) if tail else ShellStep.command(command.words.clone())
+		_ = self.lowerRedirected(command.redirects, step: start, special: false)
+	end 'lowerSimple'
+
+	function lowerBuiltin(mutates self, redirects ShellRedirects, builtin ShellBuiltin, consumes words ShellWords) throws ShellRefusal
+		let checked = try builtinCommand(builtin, arguments: try writtenArguments(words))
+		if let name = try checked.variableRead() 'reads'
+			reads.push(name)
+		end 'reads'
+		_ = self.lowerRedirected(redirects, step: ShellStep.builtin(builtin, words: words), special: builtin.special())
+	end 'lowerBuiltin'
+
+	// lowerRedirected puts a command that the shell comes back from between its redirections and their end, and is the
+	// place of the command's step.
+	function lowerRedirected(mutates self, redirects ShellRedirects, consumes step ShellStep, special bool) returns ShellStepIndex
+		if redirects.isEmpty() 'plain'
+			let alone = self.emit(step)
+			_ = self.emit(ShellStep.boundary)
+			return alone
+		end 'plain'
+		let start = self.emit(ShellStep.redirect(redirects.clone(), failure: ShellRedirectFailure.endsShell))
+		let inside = self.emit(step)
+		let closing = self.emit(ShellStep.restore)
+		if not special 'goesOn'
+			self.place(start, step: ShellStep.redirect(redirects.clone(), failure: ShellRedirectFailure.goesOn(closing)))
+		end 'goesOn'
+		_ = self.emit(ShellStep.boundary)
+		return inside
+	end 'lowerRedirected'
+
+	function lowerExec(mutates self, redirects ShellRedirects, consumes words ShellWords) throws ShellRefusal
+		// An `exec` of redirections alone keeps them.
+		if words.isEmpty() then throw ShellRefusal.unknownWord("exec")
+		let first = table.itemAt(words, at: 0)
+		if first.source.startsWith("-") then throw ShellRefusal.unknownWord(first.source.clone())
+		if not redirects.isEmpty() 'redirected'
+			_ = self.emit(ShellStep.redirect(redirects.clone(), failure: ShellRedirectFailure.endsShell))
+		end 'redirected'
+		_ = self.emit(ShellStep.exec(words))
+	end 'lowerExec'
+
+	function lowerTrap(mutates self, redirects ShellRedirects, consumes words ShellWords) throws ShellRefusal
+		let request = try shellTrapRequest(try writtenArguments(words))
+		// The step is that of an ignored signal until the action's steps have their place.
+		let step = ShellStep.trap(request.signals.clone(), action: ShellTrapAction.ignored)
+		let at = self.lowerRedirected(redirects, step: step, special: true)
+		if request.action.isEmpty() then return
+		traps.push(ShellTrapLine.make(at, signals: request.signals.clone(), action: request.action.clone()))
+	end 'lowerTrap'
+
+	// lowerTraps lays out the actions, those that an action sets among them.
+	function lowerTraps(mutates self) throws ShellRefusal
+		var next = 0 as Count
+		while next < traps.count() 'actions'
+			let trap = table.itemAt(traps, at: next).clone()
+			self.place(trap.step, step: ShellStep.trap(trap.signals.clone(), action: ShellTrapAction.runs(self.here())))
+			try self.lowerText(trap.action)
+			_ = self.emit(ShellStep.trapReturns)
+			next = table.successor(next)
+		end 'actions'
+	end 'lowerTraps'
+
+	// refuseUnreadVariables refuses the expansion of a variable that no `read` of the line or of its actions sets.
+	function refuseUnreadVariables() throws ShellRefusal
+		for name in expanded 'expanded'
+			if not reads.contains(name) then throw ShellRefusal.unknownWord("${name}")
+		end 'expanded'
+	end 'refuseUnreadVariables'
+end 'ShellLowering'
+
+// ShellLine is the steps of a line, from the first, followed by those of the actions of its traps, and for each the row of the line, or
+// of the action, that the shell names in a message.
+type ShellLine
+	var steps as ShellSteps
+	var rows as Counts
+
+	static function make(consumes steps ShellSteps, consumes rows Counts) returns ShellLine
+		return ShellLine{steps: steps, rows: rows}
+	end 'make'
+
+	static function parsed(text String) returns ShellLine throws ShellRefusal
+		var lowering = ShellLowering.new()
+		try lowering.lowerText(text)
+		_ = lowering.emit(ShellStep.shellEnds)
+		try lowering.lowerTraps()
+		try lowering.refuseUnreadVariables()
+		return ShellLine.make(lowering.steps.clone(), rows: lowering.rows.clone())
+	end 'parsed'
+end 'ShellLine'

@@ -223,8 +223,10 @@ extension Machine
 	end 'fileNamed'
 
 	// inC is whether a function of C's, or one of a test's that stands for C, makes the running thread's call. A library may close any number, twice too, and the runtime's code in
-	// its process has to bear it: a number that C closed is one that the process was told is closed.
+	// its process has to bear it: a number that C closed is one that the process was told is closed. A program of the system asks by its calls
+	// too, as the shell does of an fd that it redirects.
 	function inC() returns bool
+		if process.trace.isTracing() then return true
 		return match thread.running 'running'
 			cRunning gives true
 			irRunning gives self.runsForC()
@@ -253,7 +255,8 @@ extension Machine
 			return Numbered.closed
 		end 'sweep'
 		if not process.fds.has(fd) 'outside'
-			if asks then return Numbered.closed
+			// A program of the system is told of what the model's processes have open, and no more.
+			if asks or process.trace.isTracing() then return Numbered.closed
 			return Numbered.unknown(gapOf(casewords.GapKind.files, what: "{callName(call.rawValue)} of the fd {fd}, which the model has made no file of"))
 		end 'outside'
 		let found = try process.fds.at(fd) otherwise 'closed'
@@ -489,12 +492,27 @@ extension Machine
 		let to = argumentAt(args, at: 1) and intArgumentMask
 		let flags = argumentAt(args, at: 2) and intArgumentMask
 		if (flags and not linuxOpenCloseOnExec) != 0 or from == to then return failure(linuxEinval)
+		return self.placedAt(to, from: from, flags: flags, call: SystemCall.dup3, args: args)
+	end 'dup3Call'
+
+	// dup2Call is dup2(from, to), which onto itself says only whether the fd is open.
+	function dup2Call(mutates self, args Words) returns SyscallOutcome
+		let from = argumentAt(args, at: 0) and intArgumentMask
+		let to = argumentAt(args, at: 1) and intArgumentMask
+		if from != to then return self.placedAt(to, from: from, flags: 0, call: SystemCall.dup2, args: args)
+		return match consumes self.fileNamed(from, call: SystemCall.dup2, args: args, pathAllowed: true) 'itself'
+			refused(outcome) gives outcome
+			file(_) gives SyscallOutcome.returned(to)
+		end 'itself'
+	end 'dup2Call'
+
+	function placedAt(mutates self, to Count, from Count, flags Count, call SystemCall, args Words) returns SyscallOutcome
 		if to >= table.itemAt(process.limits, at: limitsOfFiles) then return failure(linuxEbadf)
-		return match consumes self.fileNamed(from, call: SystemCall.dup3, args: args, pathAllowed: true) 'from'
+		return match consumes self.fileNamed(from, call: call, args: args, pathAllowed: true) 'from'
 			refused(outcome) gives outcome
 			file(at) gives self.placed(at, number: to, flags: flags)
 		end 'from'
-	end 'dup3Call'
+	end 'placedAt'
 
 	function placed(mutates self, file OpenFileIndex, number Count, flags Count) returns SyscallOutcome
 		if process.fds.isReserved(number) then return failure(linuxEbusy)
@@ -571,7 +589,8 @@ extension Machine
 			process.fds.put(fd, descriptor: Descriptor.make(file, closeOnExec: (argument and linuxFdCloseOnExec) != 0))
 			return SyscallOutcome.returned(0)
 		end 'closeOnExec'
-		if command == linuxFcntlDupCloseOnExec then return self.duplicated(file, from: argument)
+		if command == linuxFcntlDupCloseOnExec then return self.duplicated(file, from: argument, flags: linuxOpenCloseOnExec)
+		if command == linuxFcntlDup then return self.duplicated(file, from: argument, flags: 0)
 		if (system.files.file(file).kept and onlyPath) != 0 then return failure(linuxEbadf)
 		if command == linuxFcntlSetFlags 'status'
 			system.files.setFlags(file, flags: argument)
@@ -581,11 +600,11 @@ extension Machine
 		return gapOf(casewords.GapKind.files, what: "fcntl of the command {command}")
 	end 'fcntlOf'
 
-	// duplicated is one more fd of an open file, the lowest from a number up, which an execve closes.
-	function duplicated(mutates self, file OpenFileIndex, from Count) returns SyscallOutcome
+	// duplicated is one more fd of an open file, the lowest from a number up.
+	function duplicated(mutates self, file OpenFileIndex, from Count, flags Count) returns SyscallOutcome
 		if from >= table.itemAt(process.limits, at: limitsOfFiles) then return failure(linuxEinval)
 		let number = try self.numberReserved(from) otherwise return failure(linuxEmfile)
-		self.numberShared(number, file: file, flags: linuxOpenCloseOnExec)
+		self.numberShared(number, file: file, flags: flags)
 		return SyscallOutcome.returned(number)
 	end 'duplicated'
 

@@ -1169,9 +1169,17 @@ extension Machine
 
 	// pauseCall is pause(), which only a signal ends: one that a handler takes, with EINTR, or one that ends the process.
 	function pauseCall(args Words) returns SyscallOutcome
-		let restart = restartOf(SystemCall.pause, deadline: Deadline.endless)
-		return SyscallOutcome.blocked(Wait.make(WaitOn.sleep, deadline: Deadline.endless, restart: restart))
+		return waitsForSignal(SystemCall.pause)
 	end 'pauseCall'
+
+	// rtSigsuspendCall is rt_sigsuspend(mask, size): pause by another mask, which the thread has until a handler's frame takes its own.
+	function rtSigsuspendCall(mutates self, args Words) returns SyscallOutcome
+		if argumentAt(args, at: 1) != linuxSignalMaskBytes then return failure(linuxEinval)
+		let mask = try maskAt(memory, address: argumentAt(args, at: 0)) otherwise return failure(linuxEfault)
+		thread.savedMask = SavedMask.saved(thread.sigmask)
+		thread.sigmask = mask
+		return waitsForSignal(SystemCall.rtSigsuspend)
+	end 'rtSigsuspendCall'
 
 	// deadlineAt is the deadline that a timeout at an address gives a call that waits from now, endless for the address 0.
 	function deadlineAt(mutates self, address Count) returns AskedDeadline
@@ -1306,6 +1314,11 @@ function allBlocked(mutates m Machine, lowered opt.LoweredLists)
 		hang then m.found(interp.Oracle.hang, what: "every thread waits with no end")
 	end 'step'
 end 'allBlocked'
+
+// waitsForSignal is the wait of a call that a signal alone ends.
+function waitsForSignal(call SystemCall) returns SyscallOutcome
+	return SyscallOutcome.blocked(Wait.make(WaitOn.sleep, deadline: Deadline.endless, restart: restartOf(call, deadline: Deadline.endless)))
+end 'waitsForSignal'
 
 // PriorityTarget is the thread that getpriority or setpriority names, by its place, or how the call ends where it names none.
 union PriorityTarget

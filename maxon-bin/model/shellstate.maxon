@@ -1,0 +1,359 @@
+// What a shell that the model runs keeps: the signals that it set, its jobs, the fds that a redirection replaced and the traps
+// that run. The shell is dash 0.5.12 as Ubuntu 24.04 builds it, and what is said of it here is what that one does.
+
+// The shell's handler and the restorer of its signals. Nothing runs there: the model does what the handler does (ShellTrace.handles).
+let shellHandler = 0x555555556000 as Count
+
+let shellRestorer = 0x555555556100 as Count
+
+// The mask of a handler of the shell, and that of a shell that blocks every signal: glibc keeps two signals for itself.
+let shellFullMask = 0xfffffffe7fffffff as Count
+
+// Dash keeps an fd that a redirection replaces at a number from this on.
+let firstKeptFd = 10 as Count
+
+let redirectedFds = 10 as Count
+
+typealias ShellSlot = int(0 to 4294967295) implements ElementIndex
+
+// ShellMode is what the shell has set a signal to.
+enum ShellMode
+	// The shell has not asked how it found the signal.
+	unasked
+	systems
+	caught
+	ignored
+	// The signal was ignored when the shell started, or the shell is a job: no trap changes it.
+	keptIgnored
+
+	function handler() returns Count
+		return match self 'mode'
+			systems gives linuxSigDefault
+			caught gives shellHandler
+			ignored or
+			keptIgnored gives linuxSigIgnore
+			unasked gives panic("model: a shell sets a signal to what it has not asked")
+		end 'mode'
+	end 'handler'
+end 'ShellMode'
+
+typealias ShellModes = Array with ShellMode
+
+union ShellTrap
+	untrapped
+	ignored
+	runs(at ShellStepIndex)
+
+	function action() returns ShellStepIndex throws Miss
+		return match self 'trap'
+			runs(at) gives at
+			untrapped or
+			ignored throws Miss.notFound
+		end 'trap'
+	end 'action'
+
+	function hasAction() returns bool
+		return match self 'trap'
+			runs gives true
+			untrapped or
+			ignored gives false
+		end 'trap'
+	end 'hasAction'
+
+	function isUntrapped() returns bool
+		return match self 'trap'
+			untrapped gives true
+			ignored or
+			runs gives false
+		end 'trap'
+	end 'isUntrapped'
+end 'ShellTrap'
+
+typealias ShellTraps = Array with ShellTrap
+
+// ShellSignalling is what the shell knows of the signals: the mode and the trap of each; those that came and whose trap has not
+// run, a bit for each, with the one that came last, 0 for none; and whether a child has ended since the shell last looked, and
+// whether a SIGINT waits for the shell to let it through.
+type ShellSignalling
+	var modes as ShellModes
+	var traps as ShellTraps
+	var came = 0 as Count
+	var last as Count
+	var childEnded = false
+	var interrupted = false
+	// held is how many parts of the shell that no SIGINT is to end it in it is in, each inside the one before.
+	var held = 0 as Count
+
+	static function new() returns ShellSignalling
+		var modes = ShellModes.filled(signalSlots, value: ShellMode.unasked)
+		// dash takes it that SIGCHLD was at its default.
+		table.setItemAt(modes, at: target.linuxSignalNumber("SIGCHLD"), value: ShellMode.systems)
+		return ShellSignalling{last: noSignal, modes: modes, traps: ShellTraps.filled(signalSlots, value: ShellTrap.untrapped)}
+	end 'new'
+
+	function mode(signal ShellSignal) returns ShellMode
+		return table.itemAt(modes, at: signal as Count)
+	end 'mode'
+
+	function trap(signal ShellSignal) returns ShellTrap
+		return table.itemAt(traps, at: signal as Count).clone()
+	end 'trap'
+
+	// hasActions is whether a trap of the shell has an action.
+	function hasActions() returns bool
+		for trap in traps 'traps'
+			if trap.hasAction() then return true
+		end 'traps'
+		return false
+	end 'hasActions'
+
+	// wanted is what the shell sets a signal to by its trap. Its first shell, and no subshell of it, takes a SIGINT itself.
+	function wanted(signal ShellSignal, isFirst bool) returns ShellMode
+		if signal as Count == target.linuxSignalNumber("SIGCHLD") then return ShellMode.caught
+		return match table.itemAt(traps, at: signal as Count) 'trap'
+			untrapped gives ShellMode.caught if isFirst and signal as Count == target.linuxSignalNumber("SIGINT") else ShellMode.systems
+			ignored gives ShellMode.ignored
+			runs gives ShellMode.caught
+		end 'trap'
+	end 'wanted'
+
+	// takesNext is the first signal past one that came and whose trap has an action, and drops those before it that have none.
+	function takesNext(mutates self, past Count) returns ShellSignal throws Miss
+		for number in table.successor(past) upto signalSlots 'signals'
+			let bit = pendingBit(number)
+			if (came and bit) == 0 then continue 'signals'
+			came = came and not bit
+			if table.itemAt(traps, at: number).hasAction() then return number as ShellSignal
+		end 'signals'
+		throw Miss.notFound
+	end 'takesNext'
+end 'ShellSignalling'
+
+// ShellJobState is a child of the shell that it waits for: a slot that no job has, a child that is yet to be made or runs, or
+// one that has ended, with its wait status.
+union ShellJobState
+	free
+	making
+	running(pid Count)
+	ended(pid Count, status Count)
+
+	function pid() returns Count throws Miss
+		return match self 'job'
+			running(pid) gives pid
+			ended(pid, _) gives pid
+			free or
+			making throws Miss.notFound
+		end 'job'
+	end 'pid'
+
+	function runs() returns bool
+		return match self 'job'
+			making or
+			running gives true
+			free or
+			ended gives false
+		end 'job'
+	end 'runs'
+
+	function isFree() returns bool
+		return match self 'job'
+			free gives true
+			making or
+			running or
+			ended gives false
+		end 'job'
+	end 'isFree'
+end 'ShellJobState'
+
+// ShellJob is a slot of the shell's jobs. waited is whether a `wait` has told of its end, from when on the next job may take the
+// slot, and serial is when the job was made.
+type ShellJob
+	var state as ShellJobState
+	var waited as bool
+	var serial as Count
+
+	static function making(serial Count) returns ShellJob
+		return ShellJob{state: ShellJobState.making, waited: false, serial: serial}
+	end 'making'
+
+	// isTaken is whether no other job may take the slot.
+	function isTaken() returns bool
+		return match state 'state'
+			free gives false
+			ended gives not waited
+			making or
+			running gives true
+		end 'state'
+	end 'isTaken'
+end 'ShellJob'
+
+typealias ShellJobSlots = Array with ShellJob
+
+typealias ShellSlots = Array with ShellSlot
+
+type ShellJobs
+	var slots as ShellJobSlots
+	var made as Count
+
+	static function new() returns ShellJobs
+		return ShellJobs{slots: ShellJobSlots.create(0), made: 0}
+	end 'new'
+
+	// making takes a slot for a job, whose child is yet to be made. A later `wait` for the job that had the slot finds none.
+	function making(mutates self) returns ShellSlot
+		let job = ShellJob.making(made)
+		made = table.successor(made)
+		var place = 0 as Count
+		while place < slots.count() and table.itemAt(slots, at: place).isTaken() 'taken'
+			place = table.successor(place)
+		end 'taken'
+		if place == slots.count() 'more'
+			slots.push(job)
+		end 'more' else 'again'
+			table.setItemAt(slots, at: place, value: job)
+		end 'again'
+		return jobSlotAt(place)
+	end 'making'
+
+	function set(mutates self, slot ShellSlot, consumes state ShellJobState)
+		(try slots.get(slot) otherwise panic("model: a shell has no such job")).state = state
+	end 'set'
+
+	function isWaited(mutates self, slot ShellSlot)
+		var job = table.itemAt(slots, at: slot as Count).clone()
+		job.waited = true
+		table.setItemAt(slots, at: slot as Count, value: job)
+	end 'isWaited'
+
+	function runs(slot ShellSlot) returns bool
+		return table.itemAt(slots, at: slot as Count).state.runs()
+	end 'runs'
+
+	// status is the shell's status of a job that has ended.
+	function status(slot ShellSlot) returns ShellStatus
+		return match table.itemAt(slots, at: slot as Count).state 'state'
+			ended(_, status) gives shellStatusOf(status)
+			free or
+			making or
+			running gives panic("model: the status of a job that has not ended")
+		end 'state'
+	end 'status'
+
+	// named is the last job made whose child has an id, of those that run where running says so.
+	function named(pid Count, running bool = false) returns ShellSlot throws Miss
+		for slot in self.newestFirst() 'jobs'
+			let job = table.itemAt(slots, at: slot as Count)
+			if running and not job.state.runs() then continue 'jobs'
+			let isNamed = try (job.state.pid() == pid) otherwise false
+			if isNamed then return slot
+		end 'jobs'
+		throw Miss.notFound
+	end 'named'
+
+	function newestFirst() returns ShellSlots
+		var ordered = ShellSlots.create(0)
+		for (at, job) in slots.enumerated() 'jobs'
+			if job.state.isFree() then continue 'jobs'
+			var place = 0 as Count
+			while place < ordered.count() and table.itemAt(slots, at: table.itemAt(ordered, at: place) as Count).serial > job.serial 'newer'
+				place = table.successor(place)
+			end 'newer'
+			ordered.insert(place, value: jobSlotAt(at as Count))
+		end 'jobs'
+		return ordered
+	end 'newestFirst'
+end 'ShellJobs'
+
+function jobSlotAt(place Count) returns ShellSlot
+	return try place as ShellSlot otherwise panic("model: a shell of too many jobs")
+end 'jobSlotAt'
+
+// shellStatusOf is the shell's status for a wait status.
+function shellStatusOf(status Count) returns ShellStatus
+	let ends = signalledBase if (status and waitSignalMask) != 0 else 0
+	return try ir.wrapAdd(ends, b: waitStatus(status)) as ShellStatus otherwise panic("model: a status past the shell's")
+end 'shellStatusOf'
+
+// What the status of a child that a signal ended has above the signal's number.
+let signalledBase = 128 as Count
+
+// ShellKept is what a redirection has replaced at an fd.
+union ShellKept
+	nothing
+	// The fd was closed.
+	closed
+	keptAt(number Count)
+end 'ShellKept'
+
+typealias ShellKeeps = Array with ShellKept
+
+typealias ShellClosings = Array with bool
+
+// ShellRedirections are the fds that the redirection which is on has replaced, by their numbers, and which fds the shell knows
+// to be closed since a redirection of one that was closed ended.
+type ShellRedirections
+	var kept as ShellKeeps
+	var closed as ShellClosings
+
+	static function new() returns ShellRedirections
+		return ShellRedirections{kept: ShellKeeps.filled(redirectedFds, value: ShellKept.nothing), closed: ShellClosings.filled(redirectedFds, value: false)}
+	end 'new'
+
+	function forgets(mutates self)
+		kept = ShellKeeps.filled(redirectedFds, value: ShellKept.nothing)
+	end 'forgets'
+
+	// becomes notes whether an fd is closed from now on, and is whether the shell knew it to be closed before.
+	function becomes(mutates self, fd Count, isClosed bool) returns bool
+		let was = table.itemAt(closed, at: fd)
+		table.setItemAt(closed, at: fd, value: isClosed)
+		return was
+	end 'becomes'
+
+	function isKept(fd Count) returns bool
+		return match table.itemAt(kept, at: fd) 'kept'
+			nothing gives false
+			closed or
+			keptAt gives true
+		end 'kept'
+	end 'isKept'
+end 'ShellRedirections'
+
+// ShellTrapRun is a trap's action that runs: the step that the shell goes back to, the status that it has again then, and the
+// signal.
+type ShellTrapRun
+	var back as ShellStepIndex
+	var status as ShellStatus
+	var signal as ShellSignal
+
+	static function make(back ShellStepIndex, status ShellStatus, signal ShellSignal) returns ShellTrapRun
+		return ShellTrapRun{back: back, status: status, signal: signal}
+	end 'make'
+end 'ShellTrapRun'
+
+typealias ShellTrapRuns = Array with ShellTrapRun
+
+// ShellLoop is a `while` that runs: its status by now, and whether something was done since its last turn that a turn like that would not
+// leave as it was.
+type ShellLoop
+	var status as ShellStatus
+	var changed as bool
+
+	static function begun() returns ShellLoop
+		return ShellLoop{status: 0, changed: true}
+	end 'begun'
+end 'ShellLoop'
+
+typealias ShellLoops = Array with ShellLoop
+
+// ShellFound is where the shell found a program: at which directory of PATH.
+type ShellFound
+	var name as String
+	var place as Count
+
+	static function make(consumes name String, place Count) returns ShellFound
+		return ShellFound{name: name, place: place}
+	end 'make'
+end 'ShellFound'
+
+typealias ShellFounds = Array with ShellFound

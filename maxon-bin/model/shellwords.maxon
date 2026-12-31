@@ -1,0 +1,221 @@
+// The words of the line that `sh -c` is given, unexpanded as the line has them, and what each gives with the values of the
+// shell that runs them. The shell is dash as Ubuntu 24.04 has it for /bin/sh. What the model does not know of it is a
+// ShellRefusal and never a guess: a value that dash would split into fields or match against file names among them.
+
+// The characters of a value by which dash splits an expansion that is not quoted, or takes it for a pattern of file names.
+let splitOrMatched = " \t\n*?["
+
+// ShellRefusal is what the model has no run of: a word of a line of the shell, or of a value that the shell expands; or another
+// thing that a shell does, by the words of its gap.
+union ShellRefusal implements Error
+	unknownWord(word String)
+	unmodelled(what String)
+
+	// what is the words of the gap.
+	function what() returns String
+		return match self 'refusal'
+			unknownWord(word) gives "the shell's word \"{word}\""
+			unmodelled(what) gives what.clone()
+		end 'refusal'
+	end 'what'
+end 'ShellRefusal'
+
+// ShellStatus is what `$?` holds: the status of a command, and past 128 the signal that ended it.
+typealias ShellStatus = int(0 to 255)
+
+typealias ShellPosition = int(0 to 9)
+
+union ShellParameter
+	positional(position ShellPosition)
+	shellPid
+	backgroundPid
+	lastStatus
+	variable(name String)
+end 'ShellParameter'
+
+// A text part is what no expansion gives, quoted or not; an empty one is a pair of quotes with nothing between, which
+// makes a field.
+union ShellPart
+	text(characters String)
+	expansion(parameter ShellParameter, quoted bool)
+
+	// makesField is whether a word with this part gives a field though the part gives nothing.
+	function makesField() returns bool
+		return match self 'part'
+			text(_) gives true
+			expansion(_, quoted) gives quoted
+		end 'part'
+	end 'makesField'
+end 'ShellPart'
+
+typealias ShellParts = Array with ShellPart
+
+// ShellWord is a word of a line: its parts, and itself as the line writes it, which a refusal names.
+type ShellWord
+	var source as String
+	var parts as ShellParts
+
+	static function make(consumes source String, consumes parts ShellParts) returns ShellWord
+		return ShellWord{source: source, parts: parts}
+	end 'make'
+
+	// isLiteral is whether the line says what the word is, with no expansion.
+	function isLiteral() returns bool
+		for part in parts 'parts'
+			match part 'part'
+				text(_) then continue 'parts'
+				expansion(_, _) then return false
+			end 'part'
+		end 'parts'
+		return true
+	end 'isLiteral'
+
+	// literal is what the word is where the line says it, and throws for a word with an expansion.
+	function literal() returns String throws ShellRefusal
+		var characters = ""
+		for part in parts 'parts'
+			match part 'part'
+				text(more) then characters = "{characters}{more}"
+				expansion(_, _) then throw ShellRefusal.unknownWord(source.clone())
+			end 'part'
+		end 'parts'
+		return characters
+	end 'literal'
+end 'ShellWord'
+
+typealias ShellWords = Array with ShellWord
+
+// ShellBackground is what `$!` stands for: nothing before the shell has started a job.
+union ShellBackground
+	noJob
+	job(pid Count)
+end 'ShellBackground'
+
+type ShellVariable
+	var name as String
+	var value as String
+
+	static function make(consumes name String, consumes value String) returns ShellVariable
+		return ShellVariable{name: name, value: value}
+	end 'make'
+end 'ShellVariable'
+
+typealias ShellVariables = Array with ShellVariable
+
+// ShellValues are what a shell expands its words with. Its variables are those that `read` set; environment is the shell's
+// own, as NAME=value, whose variables the model expands and sets for none.
+type ShellValues
+	var arguments as Texts
+	var shellPid as Count
+	var background as ShellBackground
+	var status as ShellStatus
+	var variables as ShellVariables
+	var environment as Texts
+
+	// make is the values at a shell's start, where arguments begin with `$0`.
+	static function make(consumes arguments Texts, shellPid Count, consumes environment Texts) returns ShellValues
+		return ShellValues{arguments: arguments, shellPid: shellPid, background: ShellBackground.noJob, status: 0, variables: ShellVariables.create(0), environment: environment}
+	end 'make'
+
+	function assign(mutates self, consumes name String, consumes value String) throws ShellRefusal
+		// dash would change the environment that it gives its programs.
+		if self.environmentHolds(name) then throw ShellRefusal.unknownWord(name)
+		var at = 0 as Count
+		while at < variables.count() and table.itemAt(variables, at: at).name != name 'variables'
+			at = table.successor(at)
+		end 'variables'
+		let variable = ShellVariable.make(name, value: value)
+		if at == variables.count() 'first'
+			variables.push(variable)
+		end 'first' else 'again'
+			table.setItemAt(variables, at: at, value: variable)
+		end 'again'
+	end 'assign'
+
+	function valueOf(parameter ShellParameter) returns String throws ShellRefusal
+		return match parameter 'parameter'
+			positional(position) gives self.positionalValue(position)
+			shellPid gives "{shellPid}"
+			backgroundPid gives self.backgroundValue()
+			lastStatus gives "{status}"
+			variable(name) gives try self.variableValue(name)
+		end 'parameter'
+	end 'valueOf'
+
+	function positionalValue(position ShellPosition) returns String
+		if position as Count >= arguments.count() then return ""
+		return table.itemAt(arguments, at: position as Count).clone()
+	end 'positionalValue'
+
+	function backgroundValue() returns String
+		return match background 'job'
+			noJob gives ""
+			job(pid) gives "{pid}"
+		end 'job'
+	end 'backgroundValue'
+
+	function variableValue(name String) returns String throws ShellRefusal
+		for variable in variables 'variables'
+			if variable.name == name then return variable.value.clone()
+		end 'variables'
+		if self.environmentHolds(name) then throw ShellRefusal.unknownWord("${name}")
+		return ""
+	end 'variableValue'
+
+	function environmentHolds(name String) returns bool
+		for entry in environment 'environment'
+			if entry.startsWith("{name}=") then return true
+		end 'environment'
+		return false
+	end 'environmentHolds'
+end 'ShellValues'
+
+// ShellField is what a word gives: dash drops a word that is all expansions, none of them quoted, which give nothing.
+union ShellField
+	absent
+	field(text String)
+end 'ShellField'
+
+function expandedWord(word ShellWord, values ShellValues) returns ShellField throws ShellRefusal
+	var characters = ""
+	var present = false
+	for part in word.parts 'parts'
+		let value = try partValue(part, word: word, values: values)
+		if part.makesField() or not value.isEmpty() then present = true
+		characters = "{characters}{value}"
+	end 'parts'
+	if not present then return ShellField.absent
+	return ShellField.field(characters)
+end 'expandedWord'
+
+function partValue(part ShellPart, word ShellWord, values ShellValues) returns String throws ShellRefusal
+	match part 'part'
+		text(characters) then return characters.clone()
+		expansion(parameter, quoted) then return try expansionValue(parameter, quoted: quoted, word: word, values: values)
+	end 'part'
+end 'partValue'
+
+function expansionValue(parameter ShellParameter, quoted bool, word ShellWord, values ShellValues) returns String throws ShellRefusal
+	let value = try values.valueOf(parameter)
+	if not quoted and isSplitOrMatched(value) then throw ShellRefusal.unknownWord(word.source.clone())
+	return value
+end 'expansionValue'
+
+function expandedWords(words ShellWords, values ShellValues) returns Texts throws ShellRefusal
+	var fields = Texts.create(0)
+	for word in words 'words'
+		let expanded = try expandedWord(word, values: values)
+		match consumes expanded 'field'
+			absent then continue 'words'
+			field(text) then fields.push(text)
+		end 'field'
+	end 'words'
+	return fields
+end 'expandedWords'
+
+function isSplitOrMatched(value String) returns bool
+	for byte in value.toByteArray() 'bytes'
+		if splitOrMatched.toByteArray().contains(byte) then return true
+	end 'bytes'
+	return false
+end 'isSplitOrMatched'

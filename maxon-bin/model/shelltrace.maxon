@@ -1,0 +1,605 @@
+// The run of a shell of the model: it takes the steps of its line one after another, each of which leaves acts to do, and stops
+// where the next act is a system call, or a turn of a loop, which another thread may run before. A call's answer leaves further
+// acts. What the shell does between two calls no other process sees, so it is done with the call that follows. The one thing that it sees
+// there of another is a signal, which it looks for between two commands: that look is a stop too.
+
+// ShellDeed is a thing that the shell does by itself, with no call.
+union ShellDeed
+	// From here on no SIGINT ends the shell, until as many parts are over as have begun.
+	holdsInterrupts
+	letsInterrupts
+	restoresInterrupts(held Count)
+	setsTrap(signal ShellSignal, trap ShellTrap)
+	ignoresAsJob(signal ShellSignal)
+	appliesTrap(signal ShellSignal)
+	meetsTraps
+	redirects(redirecting ShellRedirecting)
+	installsFd(from Count, opened bool, redirecting ShellRedirecting)
+	restoresFds
+	goesTo(at ShellStepIndex)
+	reaps(reap ShellReap)
+	looksForChild(reap ShellReap)
+	awaitsSignal(reap ShellReap)
+	signalCame(reap ShellReap)
+	waitsForAll
+	// The shell exits with `$?`, its fds restored.
+	ends
+end 'ShellDeed'
+
+// ShellStop is a place of the shell where another thread may run though it makes no call.
+enum ShellStop
+	// A `while` tries its condition again.
+	turn
+	// The shell looks for signals whose trap has an action. One may come as well just before it looks as after.
+	lookForTraps
+end 'ShellStop'
+
+// ShellAct is what the shell has yet to do.
+union ShellAct
+	calls(call ShellCall)
+	stops(stop ShellStop)
+	does(deed ShellDeed)
+
+	function isDeed() returns bool
+		return match self 'act'
+			does gives true
+			calls or
+			stops gives false
+		end 'act'
+	end 'isDeed'
+
+	function isCall() returns bool
+		return match self 'act'
+			calls gives true
+			stops or
+			does gives false
+		end 'act'
+	end 'isCall'
+
+	function call() returns borrowed ShellCall throws Miss
+		return match self 'act'
+			calls(call) gives call
+			stops or
+			does throws Miss.notFound
+		end 'act'
+	end 'call'
+
+	function stop() returns ShellStop throws Miss
+		return match self 'act'
+			stops(stop) gives stop
+			calls or
+			does throws Miss.notFound
+		end 'act'
+	end 'stop'
+end 'ShellAct'
+
+typealias ShellActs = Array with ShellAct
+
+// ShellReaped is what a look for a child that has ended found.
+union ShellReaped
+	nobody
+	interrupted
+	child(pid Count, status Count)
+
+	function wasInterrupted() returns bool
+		return match self 'reaped'
+			interrupted gives true
+			nobody or
+			child gives false
+		end 'reaped'
+	end 'wasInterrupted'
+end 'ShellReaped'
+
+// ShellTrace is a shell that runs. A clone of it is a copy of all this, whose child goes on at the same step. acts has the next
+// one last. `at` is the step that is taken once there are none, and lineNumber the line that the shell names in a message.
+type ShellTrace
+	var loading as ProgramTrace
+	var line as ShellLine
+	var at = 0 as ShellStepIndex
+	var lineNumber = 1 as Count
+	var values as ShellValues
+	var environment as Texts
+	// directories are those of PATH.
+	var directories as Texts
+	// isFirst is whether it is no subshell.
+	var isFirst = true
+	// Between vfork and execve the shell's handler does nothing.
+	var isVforked = false
+	var maskBefore = 0 as Count
+	var signals = ShellSignalling.new()
+	var jobs = ShellJobs.new()
+	var fds = ShellRedirections.new()
+	var loops = ShellLoops.create(0)
+	var trapRuns = ShellTrapRuns.create(0)
+	var found = ShellFounds.create(0)
+	var reading = ShellReading.new()
+	var acts = ShellActs.create(0)
+
+	function isLoading() returns bool
+		return loading.at < loading.steps.count()
+	end 'isLoading'
+
+	// follows has the shell do some acts, from the first, before all that it has yet to do.
+	function follows(mutates self, consumes next ShellActs)
+		var rest = next
+		while not rest.isEmpty() 'acts'
+			acts.push(rest.pop())
+		end 'acts'
+	end 'follows'
+
+	function calls(mutates self, consumes call ShellCall)
+		acts.push(ShellAct.calls(call))
+	end 'calls'
+
+	function takenAct(mutates self) returns ShellAct
+		return try acts.pop() otherwise panic("model: a shell with nothing to do")
+	end 'takenAct'
+
+	function nextAct() returns borrowed ShellAct
+		return table.itemAt(acts, at: table.predecessor(acts.count()))
+	end 'nextAct'
+
+	function point() returns SwitchPoint
+		if self.isLoading() then return SwitchPoint.syscall(loading.action().number())
+		return (try self.nextCall() otherwise panic("model: a shell that is at no call")).point()
+	end 'point'
+
+	// callMade is the number and the arguments of the next call, as the shell makes it. The return of its handler gives the shell no answer.
+	function callMade(mutates memory Memory) returns (Count, Words)
+		if self.isLoading() then return (loading.action().number(), loading.argsFor(loading.action(), memory: memory))
+		let call = try self.nextCall() otherwise panic("model: a shell that is at no call")
+		return (call.number(), call.words(memory, path: directories, environment: environment))
+	end 'callMade'
+
+	// nextCall is the call that the shell is to make, and throws where it has a stop first.
+	function nextCall() returns borrowed ShellCall throws Miss
+		return try self.nextAct().call()
+	end 'nextCall'
+
+	// proceeds does all that comes before the next call or stop.
+	function proceeds(mutates self) throws ShellRefusal
+		while acts.isEmpty() or self.nextAct().isDeed() 'acts'
+			if acts.isEmpty() 'step'
+				try self.takesStep()
+			end 'step' else 'act'
+				try self.doesNext()
+			end 'act'
+		end 'acts'
+	end 'proceeds'
+
+	function takesStep(mutates self) throws ShellRefusal
+		let here = at as Count
+		at = try table.successor(here) as ShellStepIndex otherwise panic("model: a shell's line of too many steps")
+		lineNumber = table.itemAt(line.rows, at: here)
+		let step = table.itemAt(line.steps, at: here).clone()
+		match consumes step 'step'
+			redirect(redirects, failure) then self.startsRedirecting(redirects, failure: failure)
+			restore then self.follows([ShellAct.does(ShellDeed.restoresFds)] as ShellActs)
+			builtin(builtin, words) then try self.runsBuiltin(builtin, words: words)
+			trap(trapped, action) then self.setsTraps(trapped, action: action)
+			command(words) then try self.startsCommand(words, isTail: false)
+			tailCommand(words) then try self.startsCommand(words, isTail: not signals.hasActions())
+			exec(words) then try self.startsExec(words)
+			background(parent) then self.startsSubshell(parent, background: true)
+			subshell(parent) then self.startsSubshell(parent, background: false)
+			tailSubshell(parent) then self.meetsTailSubshell(parent)
+			shellEnds then self.follows([ShellAct.does(ShellDeed.ends)] as ShellActs)
+			boundary then self.meetsBoundary()
+			jumpIfFailed(to) then self.jumps(to)
+			negate then values.status = 0 if values.status != 0 else 1
+			loopStarts then loops.push(ShellLoop.begun())
+			loopTurns(condition) then self.turnsLoop(condition)
+			loopEnds then values.status = (try loops.pop() otherwise panic("model: the end of a loop of the shell that has not begun")).status
+			trapReturns then self.returnsFromTrap()
+		end 'step'
+	end 'takesStep'
+
+	function doesNext(mutates self) throws ShellRefusal
+		match consumes self.takenAct() 'act'
+			does(deed) then try self.performs(deed)
+			calls or
+			stops then panic("model: a shell goes on past what others are to run before")
+		end 'act'
+	end 'doesNext'
+
+	function performs(mutates self, consumes deed ShellDeed) throws ShellRefusal
+		match consumes deed 'deed'
+			holdsInterrupts then signals.held = table.successor(signals.held)
+			letsInterrupts then self.letsInterruptsAt(table.predecessor(signals.held))
+			restoresInterrupts(held) then self.letsInterruptsAt(held)
+			setsTrap(signal, trap) then self.setsTrap(signal, trap: trap)
+			ignoresAsJob(signal) then self.ignoresAsJob(signal)
+			appliesTrap(signal) then self.appliesTrap(signal)
+			meetsTraps then self.meetsTraps()
+			redirects(redirecting) then try self.redirectsNext(redirecting)
+			installsFd(from, opened, redirecting) then self.installsFd(from, opened: opened, redirecting: redirecting)
+			restoresFds then self.restoresFds()
+			goesTo(step) then at = step
+			reaps(reap) then self.reapsFor(reap)
+			looksForChild(reap) then self.looksForChild(reap)
+			awaitsSignal(reap) then self.awaitsSignal(reap)
+			signalCame(reap) then self.signalCame(reap)
+			waitsForAll then self.waitsForAll()
+			ends then self.endsShell()
+		end 'deed'
+	end 'performs'
+
+	function jumps(mutates self, to ShellStepIndex)
+		if values.status != 0 then at = to
+	end 'jumps'
+
+	function meetsBoundary(mutates self)
+		self.follows([ShellAct.stops(ShellStop.lookForTraps) if signals.hasActions() else ShellAct.does(ShellDeed.meetsTraps)] as ShellActs)
+	end 'meetsBoundary'
+
+	function turnsLoop(mutates self, condition ShellStepIndex)
+		let innermost = table.predecessor(loops.count()) as ElementIndex
+		(try loops.get(innermost) otherwise panic("model: a turn of no loop of the shell")).status = values.status
+		at = condition
+		self.follows([ShellAct.stops(ShellStop.turn)] as ShellActs)
+	end 'turnsLoop'
+
+	// passes takes a stop, and is whether it is the turn of a loop whose turn before changed nothing.
+	function passes(mutates self) returns bool
+		let stop = try self.takenAct().stop() otherwise panic("model: a shell passes what is no stop")
+		if stop == ShellStop.lookForTraps 'looks'
+			self.meetsTraps()
+			return false
+		end 'looks'
+		let innermost = table.predecessor(loops.count()) as ElementIndex
+		let idle = not (try loops.get(innermost) otherwise panic("model: a turn of no loop of the shell")).changed
+		(try loops.get(innermost) otherwise panic("model: a turn of no loop of the shell")).changed = false
+		return idle
+	end 'passes'
+
+	// hasChanged notes for every loop that runs that its turn has not been one that changed nothing.
+	function hasChanged(mutates self)
+		for mutates loop in loops 'loops'
+			loop.changed = true
+		end 'loops'
+	end 'hasChanged'
+
+	// Messages.
+
+	// said are the acts of a message, which the shell writes in three calls. by is the builtin that says it, where one does.
+	function said(text String, by String = "") returns ShellActs
+		let name = values.positionalValue(0)
+		let start = "{name}: {lineNumber}: " if by == "" else "{name}: {lineNumber}: {by}: "
+		return [messageAct(start), messageAct(text), messageAct("\n")] as ShellActs
+	end 'said'
+
+	// failsWith has a builtin say why it failed, with a status.
+	function failsWith(mutates self, status ShellStatus, text String, by String)
+		values.status = status
+		self.follows(self.said(text, by: by))
+	end 'failsWith'
+
+	// Interrupts and traps.
+
+	function letsInterruptsAt(mutates self, held Count)
+		signals.held = held
+		if held == 0 and signals.interrupted then self.endsByInterrupt()
+	end 'letsInterruptsAt'
+
+	// endsByInterrupt has the shell end by the SIGINT that it took (onint of error.c).
+	function endsByInterrupt(mutates self)
+		let interrupt = interruptSignal()
+		signals.interrupted = false
+		acts.clear()
+		values.status = shellStatusOf(interrupt as Count)
+		self.follows([ShellAct.calls(ShellCall.setsMask(false)), ShellAct.calls(ShellCall.setsPlainAction(interrupt, mode: ShellMode.systems)), ShellAct.calls(ShellCall.raises(interrupt, pid: values.shellPid)), ShellAct.does(ShellDeed.ends)] as ShellActs)
+	end 'endsByInterrupt'
+
+	// handles is what the shell's handler does with a signal (onsig of trap.c), before it returns.
+	function handles(mutates self, signal ShellSignal)
+		self.hasChanged()
+		if not isVforked 'marks'
+			if signal as Count == target.linuxSignalNumber("SIGCHLD") 'child'
+				signals.childEnded = true
+			end 'child' else 'other'
+				signals.came = signals.came or pendingBit(signal as Count)
+				signals.last = signal as Count
+				if signal == interruptSignal() and signals.trap(signal).isUntrapped() 'interrupt'
+					signals.interrupted = true
+					if signals.held == 0 'ends'
+						self.endsByInterrupt()
+						return
+					end 'ends'
+				end 'interrupt'
+			end 'other'
+		end 'marks'
+		self.calls(ShellCall.leavesHandler)
+	end 'handles'
+
+	function setsTraps(mutates self, trapped ShellSignals, action ShellTrapAction)
+		var next = ShellActs.create(0)
+		for signal in trapped 'signals'
+			next.push(ShellAct.does(ShellDeed.holdsInterrupts))
+			next.push(ShellAct.does(ShellDeed.setsTrap(signal, trap: match action 'action'
+				ignored gives ShellTrap.ignored
+				runs(entry) gives ShellTrap.runs(entry)
+			end 'action')))
+			next.push(ShellAct.does(ShellDeed.letsInterrupts))
+		end 'signals'
+		values.status = 0
+		self.follows(next)
+	end 'setsTraps'
+
+	function setsTrap(mutates self, signal ShellSignal, consumes trap ShellTrap)
+		table.setItemAt(signals.traps, at: signal as Count, value: trap)
+		self.appliesTrap(signal)
+	end 'setsTrap'
+
+	// appliesTrap sets a signal to what its trap asks for, where it is not so already (setsignal of trap.c).
+	function appliesTrap(mutates self, signal ShellSignal)
+		let wanted = signals.wanted(signal, isFirst: isFirst)
+		let mode = signals.mode(signal)
+		if mode == ShellMode.unasked 'asks'
+			self.calls(ShellCall.asksAction(signal, wanted: wanted))
+			return
+		end 'asks'
+		if mode != ShellMode.keptIgnored and mode != wanted then self.setsMode(signal, mode: wanted)
+	end 'appliesTrap'
+
+	function setsMode(mutates self, signal ShellSignal, mode ShellMode)
+		table.setItemAt(signals.modes, at: signal as Count, value: mode)
+		self.calls(ShellCall.setsAction(signal, mode: mode))
+	end 'setsMode'
+
+	// ignoresAsJob is ignoresig of trap.c.
+	function ignoresAsJob(mutates self, signal ShellSignal)
+		let mode = signals.mode(signal)
+		table.setItemAt(signals.modes, at: signal as Count, value: ShellMode.keptIgnored)
+		if mode != ShellMode.ignored and mode != ShellMode.keptIgnored then self.calls(ShellCall.setsPlainAction(signal, mode: ShellMode.keptIgnored))
+	end 'ignoresAsJob'
+
+	// meetsTraps runs the actions of the signals that came (dotrap of trap.c). An action that runs while another does has the
+	// status that this one began with.
+	function meetsTraps(mutates self)
+		if signals.last == noSignal then return
+		signals.last = noSignal
+		self.runsTrapPast(0, back: at, status: self.statusBeforeTraps())
+	end 'meetsTraps'
+
+	function statusBeforeTraps() returns ShellStatus
+		return try trapRuns.last().status otherwise values.status
+	end 'statusBeforeTraps'
+
+	function runsTrapPast(mutates self, past Count, back ShellStepIndex, status ShellStatus)
+		let signal = try signals.takesNext(past) otherwise return
+		trapRuns.push(ShellTrapRun.make(back, status: status, signal: signal))
+		at = try signals.trap(signal).action() otherwise panic("model: a trap with no action runs")
+	end 'runsTrapPast'
+
+	function returnsFromTrap(mutates self)
+		let run = try trapRuns.pop() otherwise panic("model: the end of a trap's action that does not run")
+		values.status = run.status
+		at = run.back
+		self.runsTrapPast(run.signal as Count, back: run.back, status: run.status)
+	end 'returnsFromTrap'
+
+	// Subshells and jobs.
+
+	function startsSubshell(mutates self, parent ShellStepIndex, background bool)
+		let slot = jobs.making()
+		self.follows([ShellAct.does(ShellDeed.holdsInterrupts), ShellAct.calls(ShellCall.clones(slot, parent: parent, background: background))] as ShellActs)
+	end 'startsSubshell'
+
+	function meetsTailSubshell(mutates self, parent ShellStepIndex)
+		if signals.hasActions() then self.startsSubshell(parent, background: false)
+	end 'meetsTailSubshell'
+
+	function cloned(mutates self, slot ShellSlot, parent ShellStepIndex, background bool, pid Count)
+		if pid == 0 'child'
+			self.becomesSubshell(background)
+			return
+		end 'child'
+		jobs.set(slot, state: ShellJobState.running(pid))
+		at = parent
+		if background 'job'
+			values.background = ShellBackground.job(pid)
+			values.status = 0
+			self.follows([ShellAct.does(ShellDeed.letsInterrupts)] as ShellActs)
+			return
+		end 'job'
+		self.follows([ShellAct.does(ShellDeed.reaps(ShellReap.make(ShellWaiting.blocks, wanted: ShellReapFor.foreground(slot)))), ShellAct.does(ShellDeed.letsInterrupts)] as ShellActs)
+	end 'cloned'
+
+	// becomesSubshell is what the child of a clone does before its commands: it has none of the shell's jobs, no fd to restore and
+	// no trap but those that ignore, and a job takes no SIGINT, no SIGQUIT and no input (forkchild of jobs.c).
+	function becomesSubshell(mutates self, background bool)
+		isFirst = false
+		acts.clear()
+		jobs = ShellJobs.new()
+		fds.forgets()
+		var next = ShellActs.create(0)
+		for (number, trap) in signals.traps.enumerated() 'traps'
+			if trap.hasAction() then next.push(ShellAct.does(ShellDeed.setsTrap(try number as ShellSignal otherwise panic("model: a trap past the last signal"), trap: ShellTrap.untrapped)))
+		end 'traps'
+		if background 'job'
+			next.push(ShellAct.does(ShellDeed.ignoresAsJob(interruptSignal())))
+			next.push(ShellAct.does(ShellDeed.ignoresAsJob(signalOf("SIGQUIT"))))
+			next.push(ShellAct.calls(ShellCall.closesFd(backend.linuxStdinFd as Count)))
+			next.push(ShellAct.calls(ShellCall.opensNull))
+		end 'job'
+		next.push(ShellAct.does(ShellDeed.letsInterrupts))
+		next.push(ShellAct.does(ShellDeed.meetsTraps))
+		self.follows(next)
+	end 'becomesSubshell'
+
+	// Waits (dowait, waitone and waitproc of jobs.c).
+
+	function reapsFor(mutates self, consumes given ShellReap)
+		var reap = given
+		if self.isOver(reap) then reap.waiting = ShellWaiting.looks
+		if reap.waiting == ShellWaiting.looks and not signals.childEnded 'nothing'
+			self.reapIsOver(reap)
+			return
+		end 'nothing'
+		self.follows([ShellAct.does(ShellDeed.looksForChild(reap))] as ShellActs)
+	end 'reapsFor'
+
+	// isOver is whether the job that the shell waits for has ended.
+	function isOver(reap ShellReap) returns bool
+		let slot = try reap.wanted.slot() otherwise return false
+		return not jobs.runs(slot)
+	end 'isOver'
+
+	function looksForChild(mutates self, reap ShellReap)
+		signals.held = table.successor(signals.held)
+		signals.childEnded = false
+		self.calls(ShellCall.waits(reap.clone()))
+	end 'looksForChild'
+
+	function awaitsSignal(mutates self, reap ShellReap)
+		if signals.childEnded or signals.last != noSignal 'came'
+			self.follows([ShellAct.calls(ShellCall.setsMask(false)), ShellAct.does(ShellDeed.signalCame(reap.clone()))] as ShellActs)
+			return
+		end 'came'
+		self.follows([ShellAct.calls(ShellCall.suspends(maskBefore)), ShellAct.does(ShellDeed.awaitsSignal(reap.clone()))] as ShellActs)
+	end 'awaitsSignal'
+
+	function signalCame(mutates self, reap ShellReap)
+		if not signals.childEnded 'other'
+			self.hasReaped(ShellReaped.interrupted, given: reap)
+			return
+		end 'other'
+		signals.childEnded = false
+		self.calls(ShellCall.waits(reap.clone()))
+	end 'signalCame'
+
+	// waited is the answer of a wait4.
+	function waited(mutates self, reap ShellReap, value Count, mutates memory Memory)
+		try requireSuccess(value) otherwise (refusal) 'failed'
+			if refusal.errno() == linuxEintr 'again'
+				self.calls(ShellCall.waits(reap.clone()))
+				return
+			end 'again'
+			self.hasReaped(ShellReaped.nobody, given: reap)
+			return
+		end 'failed'
+		if value != 0 'child'
+			let status = shellWord(memory, address: traceBuffer, width: ir.RawWidth.width32)
+			self.hasReaped(ShellReaped.child(value, status: status), given: reap)
+			return
+		end 'child'
+		if reap.waiting == ShellWaiting.looks 'nobody'
+			self.hasReaped(ShellReaped.nobody, given: reap)
+			return
+		end 'nobody'
+		self.follows([ShellAct.calls(ShellCall.setsMask(true)), ShellAct.does(ShellDeed.awaitsSignal(reap.clone()))] as ShellActs)
+	end 'waited'
+
+	// hasReaped is a look for a child that is over: the shell says how the child that it waits for ended where a signal ended
+	// it, and looks again as long as one may have ended.
+	function hasReaped(mutates self, reaped ShellReaped, given ShellReap)
+		var reap = given.clone()
+		var next = [ShellAct.does(ShellDeed.letsInterrupts)] as ShellActs
+		var more = true
+		match reaped 'reaped'
+			nobody then more = false
+			interrupted then reap.isWhole = false
+			child(pid, status) then self.noteEnded(pid, status: status, reap: reap, next: next)
+		end 'reaped'
+		if reap.waiting == ShellWaiting.suspendsOnce or reaped.wasInterrupted() or self.isOver(reap) then reap.waiting = ShellWaiting.looks
+		if more 'looksOn'
+			self.follows([ShellAct.does(ShellDeed.looksForChild(reap))] as ShellActs)
+		end 'looksOn' else 'over'
+			self.reapIsOver(reap)
+		end 'over'
+		self.follows(next)
+	end 'hasReaped'
+
+	function noteEnded(mutates self, pid Count, status Count, reap ShellReap, mutates next ShellActs)
+		let slot = try jobs.named(pid, running: true) otherwise return
+		jobs.set(slot, state: ShellJobState.ended(pid, status: status))
+		let isWanted = try (reap.wanted.slot() == slot) otherwise false
+		if not isWanted then return
+		if let text = try endedText(status) 'signalled'
+			next.push(messageAct("{text}\n"))
+		end 'signalled'
+	end 'noteEnded'
+
+	function reapIsOver(mutates self, reap ShellReap)
+		match reap.wanted 'wanted'
+			foreground(slot) then self.foregroundIsOver(slot)
+			named(slot) then self.namedIsOver(slot, isWhole: reap.isWhole)
+			every then self.everyIsOver(reap.isWhole)
+		end 'wanted'
+	end 'reapIsOver'
+
+	function foregroundIsOver(mutates self, slot ShellSlot)
+		values.status = jobs.status(slot)
+		jobs.set(slot, state: ShellJobState.free)
+	end 'foregroundIsOver'
+
+	function namedIsOver(mutates self, slot ShellSlot, isWhole bool)
+		if not isWhole 'interrupted'
+			values.status = shellStatusOf(signals.last)
+			return
+		end 'interrupted'
+		jobs.isWaited(slot)
+		values.status = jobs.status(slot)
+	end 'namedIsOver'
+
+	function everyIsOver(mutates self, isWhole bool)
+		if isWhole 'whole'
+			self.follows([ShellAct.does(ShellDeed.waitsForAll)] as ShellActs)
+		end 'whole' else 'interrupted'
+			values.status = shellStatusOf(signals.last)
+		end 'interrupted'
+	end 'everyIsOver'
+
+	function waitsForAll(mutates self)
+		for slot in jobs.newestFirst() 'jobs'
+			if jobs.runs(slot) 'running'
+				self.follows([ShellAct.does(ShellDeed.reaps(ShellReap.make(ShellWaiting.suspendsOnce, wanted: ShellReapFor.every)))] as ShellActs)
+				return
+			end 'running'
+			jobs.isWaited(slot)
+		end 'jobs'
+		values.status = 0
+	end 'waitsForAll'
+
+	function waitsForJob(mutates self, pid Count)
+		let slot = try jobs.named(pid) otherwise 'none'
+			values.status = notFoundStatus
+			return
+		end 'none'
+		self.follows([ShellAct.does(ShellDeed.reaps(ShellReap.make(ShellWaiting.suspends, wanted: ShellReapFor.named(slot))))] as ShellActs)
+	end 'waitsForJob'
+
+	// The end.
+
+	function endsShell(mutates self)
+		for fd in 0 upto redirectedFds 'fds'
+			if not fds.isKept(fd) then continue 'fds'
+			self.follows([ShellAct.does(ShellDeed.restoresFds), ShellAct.does(ShellDeed.ends)] as ShellActs)
+			return
+		end 'fds'
+		self.calls(ShellCall.exits(values.status))
+	end 'endsShell'
+end 'ShellTrace'
+
+// The shell's status of a program that is not there, and of one that it could not start.
+let notFoundStatus = 127 as ShellStatus
+
+let notStartedStatus = 126 as ShellStatus
+
+let shellErrorStatus = 2 as ShellStatus
+
+function messageAct(text String) returns ShellAct
+	return ShellAct.calls(ShellCall.writes(backend.linuxStderrFd as Count, bytes: text.toByteArray(), writing: ShellWriting.message))
+end 'messageAct'
+
+function signalOf(name String) returns ShellSignal
+	return try target.linuxSignalNumber(name) as ShellSignal otherwise panic("model: a signal past the last number")
+end 'signalOf'
+
+function interruptSignal() returns ShellSignal
+	return signalOf("SIGINT")
+end 'interruptSignal'
+
+function shellWord(mutates memory Memory, address Count, width ir.RawWidth = ir.RawWidth.width64) returns Count
+	return try memory.loadWord(address, width: width) otherwise panic("model: a shell reads outside its stack")
+end 'shellWord'

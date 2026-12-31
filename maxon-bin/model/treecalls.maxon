@@ -109,9 +109,18 @@ extension Machine
 		if self.mayDescribe(fd, path: path) then self.descriptorsNamed()
 		return match consumes self.startOf(fd, path: path, call: call, args: args) 'start'
 			refused(outcome) gives Asked.refused(outcome)
-			directory(at) gives Asked.walk(Walk.make(at, path: path, call: call, asker: process.asker(thread.tid())))
+			directory(at) gives Asked.walk(Walk.make(at, path: path, call: call, asker: self.askerFrom(at, path: path)))
 		end 'start'
 	end 'walkFrom'
+
+	// askerFrom is the process as it asks for a path from a directory, with the open files of the other processes named where the path may lead
+	// to them.
+	function askerFrom(mutates self, at EntryIndex, path String) returns Asker
+		var asker = process.asker(thread.tid())
+		let leadsToDescriptors = path.contains(descriptorsName) and (path.contains(processesName) or system.tree.nodeAt(at).system == FileSystem.processes)
+		if leadsToDescriptors or system.tree.linksToDescriptors or system.tree.holdsDescriptors(at) then asker.shown = self.othersDescriptorsNamed()
+		return asker
+	end 'askerFrom'
 
 	// mayDescribe is whether a path from the directory of an fd may lead through /proc/self/fd: by that name, by a link that says it, or from there
 	// on.
@@ -629,11 +638,7 @@ extension Machine
 		if not system.tree.nodeAt(at).allows(wanted) then return failure(linuxEacces)
 		if system.tree.nodeAt(at).runs > 0 and (wanted and mayWrite) != 0 then return failure(linuxEtxtbsy)
 		if system.tree.nodeAt(at).forSystemPrograms 'kept'
-			let opening = match process.trace 'image'
-				tracing(active) gives systemFileSteps.contains(active.action())
-				untraced gives false
-			end 'image'
-			if not opening then return walk.gap()
+			if not process.trace.opensSystemFile() then return walk.gap()
 		end 'kept'
 		let body = system.tree.nodeAt(at).body.clone()
 		return match consumes body 'body'

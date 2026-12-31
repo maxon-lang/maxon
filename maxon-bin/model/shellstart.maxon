@@ -1,0 +1,180 @@
+// The start of a shell of the model: which forms of `sh` it runs, what dash does before the first command of its line, and the
+// environment that it gives its programs.
+
+let shellName = "sh"
+
+// The arguments of `sh -c line name words...`.
+let shellLineAt = 2 as Count
+
+let shellWordsAt = 3 as Count
+
+// The directories that dash looks in where the environment has no PATH, as Ubuntu builds it.
+let shellDefaultPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+// The programs of the packages that every Ubuntu 24.04 has, by their names in /usr/bin.
+let systemCommands = "addpart arch awk b2sum base32 base64 basename basenc bash bashbug captoinfo cat chcon chgrp chmod choom chown chrt cksum clear clear_console cmp comm cp csplit cut dash date dd deb-systemd-helper deb-systemd-invoke delpart df diff diff3 dir dircolors dirname dmesg dnsdomainname domainname dpkg dpkg-deb dpkg-divert dpkg-maintscript-helper dpkg-query dpkg-realpath dpkg-split dpkg-statoverride dpkg-trigger du echo egrep env expand expr factor faillog fallocate false fgrep find findmnt flock fmt fold free getconf getent getopt grep groups gunzip gzexe gzip hardlink head hostid hostname i386 iconv id infocmp infotocap install ionice ipcmk ipcrm ipcs ischroot join kill last lastb lastlog ld.so ldd link linux32 linux64 ln locale locale-check localedef logger login logname ls lsblk lscpu lsipc lslocks lslogins lsmem lsns mawk mcookie md5sum mesg mkdir mkfifo mknod mktemp more mount mountpoint mv namei nawk newgrp nice nisdomainname nl nohup nproc nsenter numfmt od partx passwd paste pathchk perl pgrep pidof pidwait pinky pkill pldd pmap pr printenv printf prlimit ps ptx pwd pwdx rbash readlink realpath renice reset resizepart rev rgrep rm rmdir run-parts runcon savelog script scriptlive scriptreplay sdiff sed seq setarch setpriv setsid setterm sg sh sha1sum sha224sum sha256sum sha384sum sha512sum shred shuf skill slabtop sleep snice sort split stat stdbuf stty su sum sync tabs tac tail tar taskset tee tempfile test tic timeout tload toe top touch tput tr true truncate tset tsort tty tzselect umount uname uncompress unexpand uniq unlink unshare update-alternatives uptime users utmpdump vdir vmstat w wall watch wc wdctl whereis which who whoami x86_64 xargs yes ypdomainname zcat zcmp zdiff zdump zegrep zfgrep zforce zgrep zless zmore znew"
+
+// The variables that dash sets for itself at its start, and exports with its own value where it was given one.
+let shellReplacedVariables = ["IFS", "LINENO", "OPTIND", "PPID"] as Texts
+
+let shellDirectoryVariable = "PWD"
+
+// How many lists dash keeps its variables in (VTABSIZE), whose order is that of the environment that it gives, and those that it
+// has before it reads its own, the last first.
+let shellVariableLists = 39 as Count
+
+let shellFirstVariables = ["LINENO", "OPTIND", "PS4", "PS2", "PS1", "PATH", "MAILPATH", "MAIL", "IFS"] as Texts
+
+// isSystemCommand is whether a path is that of a program that an Ubuntu has.
+function isSystemCommand(path String) returns bool
+	for directory in ["/usr/bin/", "/bin/"] as Texts 'directories'
+		let name = try path.cutPrefix(directory) otherwise continue 'directories'
+		return systemCommands.split(" ").contains(name)
+	end 'directories'
+	return false
+end 'isSystemCommand'
+
+// shellLineOf is the line that `sh`, executed by a path, runs by its arguments, and throws for a form of it that the model has no run of.
+function shellLineOf(args Texts, path String) returns ShellLine throws ShellRefusal
+	if args.count() <= shellLineAt or table.itemAt(args, at: 0).startsWith("-") or table.itemAt(args, at: 1) != "-c" then throw ShellRefusal.unmodelled(unknownRun(path, args: args))
+	let text = table.itemAt(args, at: shellLineAt)
+	// An option may stand between `-c` and its line.
+	if text.startsWith("-") or text.startsWith("+") then throw ShellRefusal.unmodelled(unknownRun(path, args: args))
+	return try ShellLine.parsed(text)
+end 'shellLineOf'
+
+// refuseShellEnvironment refuses what makes dash do other than the model has it do.
+function refuseShellEnvironment(env Texts, path String) throws ShellRefusal
+	for variable in env 'variables'
+		let name = variableName(variable)
+		if shellReplacedVariables.contains(name) or (name == "PATH" and variable.contains("%")) then throw ShellRefusal.unmodelled("execve of {path} with {variable} in its environment")
+	end 'variables'
+end 'refuseShellEnvironment'
+
+// variableName is the name of a variable of an environment, and empty for an entry that is none.
+function variableName(variable String) returns String
+	let parts = variable.split("=")
+	let name = table.itemAt(parts, at: 0)
+	return name.clone() if parts.count() > 1 and isShellName(name) else ""
+end 'variableName'
+
+// variableOf is the value of a variable of an environment, of which dash takes the last.
+function variableOf(env Texts, name String) returns String throws Miss
+	var at = env.count()
+	while at > 0 'variables'
+		at = table.predecessor(at)
+		let variable = table.itemAt(env, at: at)
+		if variableName(variable) == name then return variable.sliceBytes(table.successor(name.byteLength()), endPos: variable.byteLength()).clone()
+	end 'variables'
+	throw Miss.notFound
+end 'variableOf'
+
+// ShellExport is the text of a variable of dash's lists where the shell exports it.
+union ShellExport
+	kept
+	exported(text String)
+end 'ShellExport'
+
+type ShellListedVariable
+	var name as String
+	var list as Count
+	var value as ShellExport
+
+	static function make(name String, consumes value ShellExport) returns ShellListedVariable
+		return ShellListedVariable{name: name.clone(), list: variableList(name), value: value}
+	end 'make'
+end 'ShellListedVariable'
+
+typealias ShellListedVariables = Array with ShellListedVariable
+
+// shellEnvironment is what the shell gives its programs of the environment that it was given: its variables alone, with the
+// directory that it works in, in the order of its lists (listvars of var.c).
+function shellEnvironment(env Texts, directory String) returns Texts
+	var variables = ShellListedVariables.create(0)
+	for name in shellFirstVariables 'first'
+		variables.push(ShellListedVariable.make(name, value: ShellExport.kept))
+	end 'first'
+	for variable in env 'given'
+		let name = variableName(variable)
+		if not name.isEmpty() then exportVariable(variables, name: name, text: variable)
+	end 'given'
+	exportVariable(variables, name: shellDirectoryVariable, text: "{shellDirectoryVariable}={directory}")
+	var texts = Texts.create(0)
+	for list in 0 upto shellVariableLists 'lists'
+		for variable in variables 'variables'
+			if variable.list != list then continue 'variables'
+			match variable.value 'value'
+				exported(text) then texts.push(text.clone())
+				kept then continue 'variables'
+			end 'value'
+		end 'variables'
+	end 'lists'
+	return texts
+end 'shellEnvironment'
+
+function exportVariable(mutates variables ShellListedVariables, name String, text String)
+	for mutates variable in variables 'variables'
+		if variable.name != name then continue 'variables'
+		variable.value = ShellExport.exported(text.clone())
+		return
+	end 'variables'
+	variables.push(ShellListedVariable.make(name, value: ShellExport.exported(text.clone())))
+end 'exportVariable'
+
+// variableList is hashvar of var.c.
+function variableList(name String) returns Count
+	let bytes = name.toByteArray()
+	var hash = ir.wrapMul(name.byteAt(0) as Count, b: 16)
+	for byte in bytes 'bytes'
+		hash = ir.wrapAdd(hash, b: byte as Count)
+	end 'bytes'
+	return hash mod shellVariableLists
+end 'variableList'
+
+extension ShellTrace
+	// start is a shell whose loader is yet to run.
+	static function start(consumes line ShellLine, args Texts, env Texts, pid Count) returns ShellTrace
+		let steps = try programSteps(shellName) otherwise panic("model: the shell has no row of the programs")
+		var arguments = Texts.create(0)
+		for at in shellWordsAt upto args.count() 'arguments'
+			arguments.push(table.itemAt(args, at: at).clone())
+		end 'arguments'
+		if arguments.isEmpty() then arguments.push(table.itemAt(args, at: 0).clone())
+		var directories = Texts.create(0)
+		for directory in (try variableOf(env, name: "PATH") otherwise shellDefaultPath).split(":") 'directories'
+			directories.push(directory.clone())
+		end 'directories'
+		var shell = ShellTrace{loading: ProgramTrace.start(steps, args: args), line: line, values: ShellValues.make(arguments, shellPid: pid, environment: env.clone()), environment: env.clone(), directories: directories}
+		shell.follows([ShellAct.does(ShellDeed.appliesTrap(signalOf("SIGCHLD"))), shell.findsDirectory(env), ShellAct.does(ShellDeed.appliesTrap(interruptSignal())), ShellAct.does(ShellDeed.appliesTrap(signalOf("SIGQUIT"))), ShellAct.does(ShellDeed.appliesTrap(signalOf("SIGTERM")))] as ShellActs)
+		return shell
+	end 'start'
+
+	// findsDirectory asks for the working directory, unless the environment names it (setpwd of cd.c).
+	function findsDirectory(env Texts) returns ShellAct
+		let named = try variableOf(env, name: shellDirectoryVariable) otherwise return ShellAct.calls(ShellCall.readsDirectory)
+		if not named.startsWith("/") then return ShellAct.calls(ShellCall.readsDirectory)
+		return ShellAct.calls(ShellCall.findsNamed(named))
+	end 'findsDirectory'
+
+	function namedFound(mutates self, path String, value Count, mutates memory Memory)
+		if isFailure(value) 'missing'
+			self.calls(ShellCall.readsDirectory)
+			return
+		end 'missing'
+		self.calls(ShellCall.findsHere(path.clone(), named: TraceFile.found(memory)))
+	end 'namedFound'
+
+	function hereFound(mutates self, path String, named TraceFile, value Count, mutates memory Memory)
+		if isFailure(value) or TraceFile.found(memory) != named 'elsewhere'
+			self.calls(ShellCall.readsDirectory)
+			return
+		end 'elsewhere'
+		environment = shellEnvironment(environment, directory: path)
+	end 'hereFound'
+
+	function directoryRead(mutates self, value Count, mutates memory Memory) throws ShellRefusal
+		if isFailure(value) then throw ShellRefusal.unmodelled("a shell in a directory that has no name")
+		let bytes = try memory.readBytes(traceBuffer, count: table.predecessor(value)) otherwise panic("model: a shell reads outside its stack")
+		environment = shellEnvironment(environment, directory: String.from(bytes))
+	end 'directoryRead'
+end 'ShellTrace'

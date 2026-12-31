@@ -1,0 +1,624 @@
+typealias ShellLines = Array with String
+
+// The real shell's answers, from the directory that a test of the model runs in.
+let answersPath = "shellanswers.tsv"
+
+// The cells of a row of the answers: its line, and the first of those of its processes.
+let lineCell = 1 as Count
+
+let firstProcessCell = 7 as Count
+
+// The lines that the cases of the runtime give their shell, with a path of the run's own program and a port.
+function caseLines() returns ShellLines
+	var lines = ShellLines.create(0)
+	lines.push("exec \"/maxon/program\" await 4000 ran")
+	lines.push("exit 0")
+	lines.push("exit 3")
+	lines.push("exit 7")
+	lines.push("sleep 60")
+	lines.push("sleep 60; true")
+	lines.push("exec sleep 600")
+	lines.push("sleep 600 & exit 0")
+	lines.push("sleep 600 & sleep 600 & exit 0")
+	lines.push("\"$0\" await \"$1\" grandchild & exec \"$0\" await \"$1\" child")
+	lines.push("\"$0\" await \"$1\" orphan & exit 0")
+	lines.push("\"$0\" await \"$1\" leaves; exit 7")
+	lines.push("\"$0\" await \"$1\" stays & \"$0\" await \"$1\" leaves; exit 7")
+	lines.push("\"$0\" await \"$1\" child & exec \"$0\" await \"$1\" parent")
+	lines.push("\"$0\" await \"$1\" root & exec \"$0\" await \"$1\" parent")
+	lines.push("exec \"$0\" await \"$1\" child")
+	lines.push("\"$0\" await \"$1\" held & \"$0\" await \"$1\" held & \"$0\" await \"$1\" held & wait")
+	lines.push("\"$0\" await \"$1\" held & wait")
+	lines.push("\"$0\" await \"$1\" sleeper & wait")
+	lines.push("\"$0\" await \"$1\" sleeper & \"$0\" await \"$1\" leaves")
+	lines.push("printf partial; \"$0\" await \"$1\" holds & exit 0")
+	lines.push("trap '' QUIT; \"$0\" say \"$1\" deaf; exec sleep 600")
+	lines.push("ulimit -S -n")
+	lines.push("ulimit -S -n 256 && exec \"$0\" child")
+	lines.push("while [ ! -f parked-child.flag ]; do sleep 0.05; done")
+	lines.push("\"$0\" await \"$1\" held; :")
+	lines.push("echo said; exit 7")
+	lines.push("echo anchor; read line; sleep 600 & \"$0\" say \"$1\" came; exit 7")
+	lines.push("echo anchor; read line; sleep 600 & \"$0\" await \"$1\" leaves; exit 7")
+	lines.push("kill -9 $$")
+	lines.push("trap 'exec \"$0\" await \"$1\" executed' HUP; \"$0\" await \"$1\" trapped; while :; do :; done")
+	lines.push("sleep 0.3; echo out; echo err 1>&2; exit 3")
+	lines.push("sleep 0.3; echo child 17")
+	lines.push("\"$0\" await \"$1\" grandchild >/dev/null 2>&1 & printf 'pid:%s\\n' \"$!\"; sleep 60")
+	lines.push("sh -c \"$2\" \"$0\" \"$1\" \"$3\" \"$4\" & exit 0")
+	lines.push("sh -c \"$2\" \"$0\" \"$1\" \"$3\" & wait")
+	lines.push("\"$0\" await \"$1\" $$ & wait")
+	lines.push("( \"$0\" await \"$1\" left & ) ; setsid sh -c '\"$0\" await \"$1\" away &' \"$0\" \"$1\"; exec \"$0\" await \"$1\" child")
+	lines.push("\"$0\" await \"$1\" away &")
+	lines.push("( \"$0\" await \"$1\" orphan & ) ; exec \"$0\" await \"$1\" child")
+	lines.push("( \"$0\" await \"$1\" orphan & ) ; exit 0")
+	lines.push("\"$0\" await \"$1\" left >/dev/null 2>&1 &")
+	lines.push("sleep 600 & echo $! > /tmp/maxon-left-7")
+	lines.push("setsid sleep 600 & echo $! > /tmp/maxon-left-7")
+	lines.push("kill -INT $$; exit 1")
+	lines.push(": > /tmp/p-there; : < /tmp/p-never")
+	return lines
+end 'caseLines'
+
+// cellText is what a cell of the answers holds, or a word of one.
+function cellText(cell String) returns String
+	if cell == "-" then return ""
+	if cell == "\\-" then return "-"
+	let bytes = cell.toByteArray()
+	var text = ByteArray.create(0)
+	var at = 0 as Count
+	while at < bytes.count() 'bytes'
+		var byte = bytes.get(at)
+		at = table.successor(at)
+		if byte == '\\' 'escape'
+			let named = try bytes.get(at) otherwise panic("model: a cell of the answers ends in a backslash")
+			at = table.successor(at)
+			if named == 'n' 'newline'
+				byte = '\n'
+			end 'newline' else if named == 't' 'tab'
+				byte = '\t'
+			end 'tab' else if named == 's' 'blank'
+				byte = ' '
+			end 'blank' else if named != '\\' 'other'
+				panic("model: an escape of the answers that the test does not know in {cell}")
+			end 'other'
+		end 'escape'
+		text.push(byte)
+	end 'bytes'
+	return String.from(text)
+end 'cellText'
+
+// answeredLines are the lines that the rules of the answers give a shell, those of a shell inside a shell among them.
+function answeredLines() returns ShellLines
+	let answers = try File.readText(FilePath.init(answersPath)) otherwise panic("model: {answersPath} cannot be read")
+	var lines = ShellLines.create(0)
+	for row in answers.split("\n") 'rows'
+		if row.isEmpty() or row.startsWith("#") then continue 'rows'
+		let cells = row.split("\t")
+		lines.push(cellText(table.itemAt(cells, at: lineCell)))
+		for at in firstProcessCell upto cells.count() 'processes'
+			let words = table.itemAt(cells, at: at).split(" ")
+			for (index, word) in words.enumerated() 'words'
+				if word != "arg=-c" then continue 'words'
+				let line = table.itemAt(words, at: table.successor(index as Count))
+				lines.push(cellText(line.sliceBytes("arg=".byteLength(), endPos: line.byteLength()).clone()))
+			end 'words'
+		end 'processes'
+	end 'rows'
+	return lines
+end 'answeredLines'
+
+// shellRefusalText is what refuses a line, and nothing for a line that parses into steps.
+function shellRefusalText(line String) returns String
+	let parsed = try ShellLine.parsed(line) otherwise (refusal) 'refused'
+		return "{line}: {refusal.what()}\n"
+	end 'refused'
+	return "{line}: no step\n" if parsed.steps.isEmpty() else ""
+end 'shellRefusalText'
+
+// ShellListed is a list of which each item is written after the one before.
+union ShellListed
+	words(words ShellWords)
+	redirects(redirects ShellRedirects)
+	signals(signals ShellSignals)
+	lines(lines ShellLines)
+
+	function count() returns Count
+		return match self 'list'
+			words(words) gives words.count()
+			redirects(redirects) gives redirects.count()
+			signals(signals) gives signals.count()
+			lines(lines) gives lines.count()
+		end 'list'
+	end 'count'
+
+	function itemWritten(at Count) returns String
+		return match self 'list'
+			words(words) gives " {table.itemAt(words, at: at).source}"
+			redirects(redirects) gives " {table.itemAt(redirects, at: at).fd}{targetWritten(table.itemAt(redirects, at: at).target)}"
+			signals(signals) gives " {table.itemAt(signals, at: at)}"
+			lines(lines) gives shellRefusalText(table.itemAt(lines, at: at))
+		end 'list'
+	end 'itemWritten'
+end 'ShellListed'
+
+function allWritten(list ShellListed) returns String
+	var written = ""
+	for at in 0 upto list.count() 'items'
+		written = "{written}{list.itemWritten(at)}"
+	end 'items'
+	return written
+end 'allWritten'
+
+function targetWritten(target ShellRedirectTarget) returns String
+	return match target 'target'
+		reads(path) gives "<{path.source}"
+		writes(path) gives ">{path.source}"
+		duplicates(source) gives ">&{source}"
+	end 'target'
+end 'targetWritten'
+
+function failureWritten(failure ShellRedirectFailure) returns String
+	return match failure 'failure'
+		goesOn(at) gives "else {at}"
+		endsShell gives "else end"
+	end 'failure'
+end 'failureWritten'
+
+function actionWritten(action ShellTrapAction) returns String
+	return match action 'action'
+		ignored gives "ignored"
+		runs(at) gives "runs {at}"
+	end 'action'
+end 'actionWritten'
+
+function stepWritten(step ShellStep) returns String
+	return match step 'step'
+		redirect(redirects, failure) gives "redirect{allWritten(ShellListed.redirects(redirects.clone()))} {failureWritten(failure)}"
+		restore gives "restore"
+		builtin(builtin, words) gives "builtin {builtin.rawValue}{allWritten(ShellListed.words(words.clone()))}"
+		trap(signals, action) gives "trap{allWritten(ShellListed.signals(signals.clone()))} {actionWritten(action)}"
+		command(words) gives "command{allWritten(ShellListed.words(words.clone()))}"
+		tailCommand(words) gives "tail{allWritten(ShellListed.words(words.clone()))}"
+		exec(words) gives "exec{allWritten(ShellListed.words(words.clone()))}"
+		background(parent) gives "background, parent {parent}"
+		subshell(parent) gives "subshell, parent {parent}"
+		tailSubshell(parent) gives "tail subshell, parent {parent}"
+		shellEnds gives "shell ends"
+		boundary gives "boundary"
+		jumpIfFailed(to) gives "jump if failed {to}"
+		negate gives "negate"
+		loopStarts gives "loop starts"
+		loopTurns(condition) gives "loop turns {condition}"
+		loopEnds gives "loop ends"
+		trapReturns gives "trap returns"
+	end 'step'
+end 'stepWritten'
+
+function parsedLine(line String) returns ShellLine
+	return try ShellLine.parsed(line) otherwise panic("model: the line {line} is refused")
+end 'parsedLine'
+
+// expectShellSteps holds a line to its steps, each written after its place.
+function expectShellSteps(line String, steps ShellLines) throws TestFailure
+	var written = ShellLines.create(0)
+	for step in parsedLine(line).steps 'steps'
+		written.push(stepWritten(step))
+	end 'steps'
+	try Expect.equal(written.joined(separator: "\n"), expected: steps.joined(separator: "\n"), message: line)
+end 'expectShellSteps'
+
+// refusedWord is the word that a refusal names.
+function refusedWord(refusal ShellRefusal) returns String
+	return match refusal 'refusal'
+		unknownWord(word) gives word.clone()
+		unmodelled(what) gives panic("model: a refusal that names no word: {what}")
+	end 'refusal'
+end 'refusedWord'
+
+function shellRefusedWord(line String) returns String
+	let parsed = try ShellLine.parsed(line) otherwise (refusal) 'refused'
+		return refusedWord(refusal)
+	end 'refused'
+	panic("model: the line {line} is not refused and has {parsed.steps.count()} steps")
+end 'shellRefusedWord'
+
+function expectShellRefusal(line String, word String) throws TestFailure
+	try Expect.equal(shellRefusedWord(line), expected: word, message: line)
+end 'expectShellRefusal'
+
+function shellValues() returns ShellValues
+	return ShellValues.make(["/maxon/program", "4000", "a b", "", "*"] as Texts, shellPid: 71, environment: ["HOME=/root", "line=kept"] as Texts)
+end 'shellValues'
+
+// firstWords are the words of the first step of a line, which is a builtin's or a program's.
+function firstWords(line String) returns ShellWords
+	let parsed = parsedLine(line)
+	let step = try parsed.steps.first() otherwise panic("model: the line {line} has no step")
+	match step 'step'
+		builtin(_, words) then return words.clone()
+		command(words) then return words.clone()
+		tailCommand(words) then return words.clone()
+		exec(words) then return words.clone()
+		redirect or
+		restore or
+		trap or
+		background or
+		subshell or
+		tailSubshell or
+		shellEnds or
+		boundary or
+		jumpIfFailed or
+		negate or
+		loopStarts or
+		loopTurns or
+		loopEnds or
+		trapReturns then panic("model: the first step of {line} has no words")
+	end 'step'
+end 'firstWords'
+
+// bracketed is each field between brackets. A command has a field at least.
+function bracketed(fields Texts) returns String
+	return "[{fields.joined(separator: "][")}]"
+end 'bracketed'
+
+function fieldsOf(line String, values ShellValues) returns String
+	let fields = try expandedWords(firstWords(line), values: values) otherwise (refusal) 'refused'
+		return "refused {refusedWord(refusal)}"
+	end 'refused'
+	return bracketed(fields)
+end 'fieldsOf'
+
+function commandWritten(command ShellCommand) returns String
+	return match command 'command'
+		unexpanded gives "unexpanded"
+		succeeds gives "succeeds"
+		fails gives "fails"
+		exitsAsLast gives "exits as last"
+		exits(status) gives "exits {status}"
+		waitsForJobs gives "waits for jobs"
+		waitsFor(pid) gives "waits for {pid}"
+		writes(text) gives "writes [{text}]"
+		reads(name) gives "reads {name}"
+		kills(signal, pid) gives "kills {signal} {pid}"
+		printsFileLimit gives "prints the limit"
+		setsFileLimit(limit) gives "sets the limit {limit}"
+		testsFile(path, negated) gives "tests {path}, negated {negated}"
+	end 'command'
+end 'commandWritten'
+
+// ran is what the first builtin of a line does with values.
+function ran(line String, values ShellValues) returns String
+	for step in parsedLine(line).steps 'steps'
+		match step 'step'
+			builtin(builtin, words) then return ranBuiltin(builtin, words: words, values: values)
+			redirect or
+			restore or
+			trap or
+			command or
+			tailCommand or
+			exec or
+			background or
+			subshell or
+			tailSubshell or
+			shellEnds or
+			boundary or
+			jumpIfFailed or
+			negate or
+			loopStarts or
+			loopTurns or
+			loopEnds or
+			trapReturns then continue 'steps'
+		end 'step'
+	end 'steps'
+	panic("model: the line {line} has no builtin")
+end 'ran'
+
+function ranBuiltin(builtin ShellBuiltin, words ShellWords, values ShellValues) returns String
+	let command = try shellCommandOf(builtin, words: words, values: values) otherwise (refusal) 'refused'
+		return "refused {refusedWord(refusal)}"
+	end 'refused'
+	return commandWritten(command)
+end 'ranBuiltin'
+
+// readOf is what `read` gives its variable from an input, and whether a newline of the input ended the line.
+function readOf(input String) returns String
+	var reading = ShellReading.new()
+	var ended = false
+	for byte in input.toByteArray() 'bytes'
+		if reading.takes(byte) then continue 'bytes'
+		ended = true
+		break 'bytes'
+	end 'bytes'
+	let value = try reading.value() otherwise (refusal) 'refused'
+		return "refused {refusedWord(refusal)}"
+	end 'refused'
+	return "[{value}]{" line" if ended else " end"}"
+end 'readOf'
+
+test 'the lines of the runtime cases parse'
+	Expect.equal(allWritten(ShellListed.lines(caseLines())), expected: "")
+end 'the lines of the runtime cases parse'
+
+test 'every line that the real shell answered parses'
+	let lines = answeredLines()
+	Expect.isFalse(lines.isEmpty())
+	Expect.equal(allWritten(ShellListed.lines(lines.clone())), expected: "")
+end 'every line that the real shell answered parses'
+
+test 'the lines of the WSL launcher are refused'
+	let framed = "trap 'printf '\\''@@maxon-spec@@!start-failed status %s\\t%s\\n'\\'' \"$?\" '\\''token'\\'' >&2' EXIT; exec '/maxon/program' \"$(printf '\\001maxon-launch-end')\" 'token' '/bin/sh' '-c' '\"$0\" await \"$1\" left >/dev/null 2>&1 &' '/maxon/program' '4000'"
+	let asked = "exec '/maxon/program' \"$(printf '\\001maxon-launch-ask')\" 'token' \"$0\""
+	try expectShellRefusal(framed, word: "$(")
+	try expectShellRefusal(asked, word: "$(")
+end 'the lines of the WSL launcher are refused'
+
+test 'a job of one command execs in its clone, and the line goes on without a wait'
+	try expectShellSteps("sleep 600 & exit 0", steps: ["background, parent 4", "tail sleep 600", "boundary", "shell ends", "boundary", "builtin exit 0", "boundary", "shell ends"] as ShellLines)
+	try expectShellSteps("\"$0\" await \"$1\" held; :", steps: ["command \"$0\" await \"$1\" held", "boundary", "builtin :", "boundary", "shell ends"] as ShellLines)
+	try expectShellSteps("! sleep 0 &", steps: ["background, parent 5", "command sleep 0", "boundary", "negate", "shell ends", "boundary", "shell ends"] as ShellLines)
+end 'a job of one command execs in its clone, and the line goes on without a wait'
+
+test 'the last command of a job or of a subshell is in its tail'
+	try expectShellSteps("( \"$0\" await \"$1\" orphan & ) ; exit 0", steps: ["subshell, parent 7", "background, parent 5", "tail \"$0\" await \"$1\" orphan", "boundary", "shell ends", "boundary", "shell ends", "boundary", "builtin exit 0", "boundary", "shell ends"] as ShellLines)
+	try expectShellSteps("( sleep 0 ) &", steps: ["background, parent 7", "tail subshell, parent 5", "tail sleep 0", "boundary", "shell ends", "boundary", "shell ends", "boundary", "shell ends"] as ShellLines)
+	try expectShellSteps("sleep 1 && sleep 2 && sleep 3 &", steps: ["background, parent 10", "command sleep 1", "boundary", "jump if failed 9", "command sleep 2", "boundary", "jump if failed 9", "tail sleep 3", "boundary", "shell ends", "boundary", "shell ends"] as ShellLines)
+	try expectShellSteps("( sleep 1; sleep 2 )", steps: ["subshell, parent 6", "command sleep 1", "boundary", "tail sleep 2", "boundary", "shell ends", "boundary", "shell ends"] as ShellLines)
+end 'the last command of a job or of a subshell is in its tail'
+
+test 'redirections are made before a command and restored after it'
+	try expectShellSteps("echo err 1>&2", steps: ["redirect 1>&2 else 2", "builtin echo err", "restore", "boundary", "shell ends"] as ShellLines)
+	try expectShellSteps("\"$0\" say >/dev/null 2>&1 &", steps: ["background, parent 6", "redirect 1>/dev/null 2>&1 else 3", "tail \"$0\" say", "restore", "boundary", "shell ends", "boundary", "shell ends"] as ShellLines)
+	// The shell ends where a redirection of a special builtin fails.
+	try expectShellSteps(": < p", steps: ["redirect 0<p else end", "builtin :", "restore", "boundary", "shell ends"] as ShellLines)
+	try expectShellSteps("exec sleep 1 2>x", steps: ["redirect 2>x else end", "exec sleep 1", "shell ends"] as ShellLines)
+end 'redirections are made before a command and restored after it'
+
+test 'a status jumps over what follows &&, and a loop keeps the status of its body'
+	try expectShellSteps("ulimit -S -n 256 && exec \"$0\" child", steps: ["builtin ulimit -S -n 256", "boundary", "jump if failed 4", "exec \"$0\" child", "shell ends"] as ShellLines)
+	try expectShellSteps("while [ ! -f flag ]; do sleep 0.05; done", steps: ["loop starts", "builtin [ ! -f flag ]", "boundary", "jump if failed 7", "command sleep 0.05", "boundary", "loop turns 1", "loop ends", "shell ends"] as ShellLines)
+end 'a status jumps over what follows &&, and a loop keeps the status of its body'
+
+test 'the action of a trap is lowered after the line that sets it'
+	try expectShellSteps("trap 'exec \"$0\" executed' HUP; while :; do :; done", steps: ["trap 1 runs 11", "boundary", "loop starts", "builtin :", "boundary", "jump if failed 9", "builtin :", "boundary", "loop turns 3", "loop ends", "shell ends", "exec \"$0\" executed", "trap returns"] as ShellLines)
+end 'the action of a trap is lowered after the line that sets it'
+
+test 'a trap that ignores has no action, and an action may set a trap'
+	try expectShellSteps("trap '' QUIT INT", steps: ["trap 3 2 ignored", "boundary", "shell ends"] as ShellLines)
+	try expectShellSteps("trap \"trap 'exit 4' INT\" TERM", steps: ["trap 15 runs 3", "boundary", "shell ends", "trap 2 runs 6", "boundary", "trap returns", "builtin exit 4", "boundary", "trap returns"] as ShellLines)
+end 'a trap that ignores has no action, and an action may set a trap'
+
+test 'syntax that the model does not know is refused by its word'
+	try expectShellRefusal("if true; then :; fi", word: "if")
+	try expectShellRefusal("for x in a; do :; done", word: "for")
+	try expectShellRefusal("case x in esac", word: "case")
+	try expectShellRefusal("until :; do :; done", word: "until")
+	try expectShellRefusal("\{ :; \}", word: "\{")
+	try expectShellRefusal("then", word: "then")
+	try expectShellRefusal(">x while", word: "while")
+	try expectShellRefusal(": && ! ! :", word: "!")
+	try expectShellRefusal("f() \{ :; \}", word: "f()")
+	try expectShellRefusal("echo a (b)", word: "(")
+	try expectShellRefusal("x=1", word: "x=1")
+	try expectShellRefusal("x=1 sleep 1", word: "x=1")
+	try expectShellRefusal(">o x= sleep 1", word: "x=")
+	try expectShellRefusal("# a comment", word: "#")
+	try expectShellRefusal(": a #b", word: "#")
+	try expectShellRefusal("cat <<end", word: "<<")
+	try expectShellRefusal("echo a >>x", word: ">>")
+	try expectShellRefusal("echo a >|x", word: ">|")
+	try expectShellRefusal("cat <>x", word: "<>")
+	try expectShellRefusal("cat <&0", word: "<&")
+	try expectShellRefusal("cat 0<x", word: "0<")
+	try expectShellRefusal("echo a >&x", word: "x")
+	try expectShellRefusal("echo a >&-", word: "-")
+	try expectShellRefusal("echo a 2>", word: "2>")
+	try expectShellRefusal("> x", word: ">")
+	try expectShellRefusal("echo *.txt", word: "*.txt")
+	try expectShellRefusal("echo a?", word: "a?")
+	try expectShellRefusal("echo [ab]", word: "[ab]")
+	try expectShellRefusal("echo ~", word: "~")
+	try expectShellRefusal("ls ~/x", word: "~/x")
+	try expectShellRefusal("a | b", word: "|")
+	try expectShellRefusal("a || b", word: "||")
+	try expectShellRefusal("a;; b", word: ";;")
+	try expectShellRefusal("a; ; b", word: ";")
+	try expectShellRefusal("a & ; b", word: ";")
+	try expectShellRefusal("; a", word: ";")
+	try expectShellRefusal("a &&", word: "&&")
+	try expectShellRefusal("a && ;", word: ";")
+	try expectShellRefusal("!", word: "!")
+	try expectShellRefusal("!\na", word: "newline")
+	try expectShellRefusal("()", word: ")")
+	try expectShellRefusal("( a", word: "(")
+	try expectShellRefusal("a )", word: ")")
+	try expectShellRefusal("( a ) b", word: "b")
+	try expectShellRefusal("( a ) >x", word: ">")
+	try expectShellRefusal("while a; done", word: "done")
+	try expectShellRefusal("while a; do b", word: "while")
+	try expectShellRefusal("while ; do b; done", word: ";")
+	try expectShellRefusal("while a; do done", word: "done")
+	try expectShellRefusal("while a; do b; done 2>x", word: "2>")
+	try expectShellRefusal("done", word: "done")
+end 'syntax that the model does not know is refused by its word'
+
+test 'expansions and quotes that the model does not know are refused'
+	try expectShellRefusal("echo $(date)", word: "$(")
+	try expectShellRefusal("echo `date`", word: "`")
+	try expectShellRefusal("echo \"`date`\"", word: "`")
+	try expectShellRefusal("echo $((1+1))", word: "$((")
+	try expectShellRefusal("echo $\{x\}", word: "$\{")
+	try expectShellRefusal("echo $@", word: "$@")
+	try expectShellRefusal("echo \"$*\"", word: "$*")
+	try expectShellRefusal("echo $#", word: "$#")
+	try expectShellRefusal("echo $-", word: "$-")
+	try expectShellRefusal("echo $HOME", word: "$HOME")
+	try expectShellRefusal("echo $line; read other", word: "$line")
+	try expectShellRefusal("trap 'echo $x' HUP", word: "$x")
+	try expectShellRefusal("echo 'a", word: "'")
+	try expectShellRefusal("echo \"a", word: "\"")
+	try expectShellRefusal("echo a\\", word: "\\")
+end 'expansions and quotes that the model does not know are refused'
+
+test 'a builtin that the model does not have is never a program'
+	for name in [".", "alias", "bg", "break", "cd", "chdir", "command", "continue", "eval", "export", "fg", "getopts", "hash", "jobs", "local", "pwd", "readonly", "return", "set", "shift", "test", "times", "type", "umask", "unalias", "unset"] as ShellLines 'names'
+		Expect.equal(shellRefusedWord("{name} x"), expected: name)
+		Expect.equal(shellRefusedWord("\"{name}\""), expected: name)
+	end 'names'
+end 'a builtin that the model does not have is never a program'
+
+test 'no option or argument of a builtin is guessed'
+	try expectShellRefusal("echo -n a", word: "-n")
+	try expectShellRefusal("echo 'a\\tb'", word: "a\\tb")
+	try expectShellRefusal("printf", word: "printf")
+	try expectShellRefusal("printf -- x", word: "--")
+	try expectShellRefusal("printf '%d' 1", word: "%d")
+	try expectShellRefusal("printf '%%'", word: "%%")
+	try expectShellRefusal("printf 'a\\t'", word: "a\\t")
+	try expectShellRefusal("printf \"$0\"", word: "\"$0\"")
+	try expectShellRefusal("read", word: "read")
+	try expectShellRefusal("read -r x", word: "x")
+	try expectShellRefusal("read -r", word: "-r")
+	try expectShellRefusal("read a b", word: "b")
+	try expectShellRefusal("read PATH", word: "PATH")
+	try expectShellRefusal("read IFS", word: "IFS")
+	try expectShellRefusal("read LC_ALL", word: "LC_ALL")
+	try expectShellRefusal("wait -n", word: "-n")
+	try expectShellRefusal("wait %1", word: "%1")
+	try expectShellRefusal("wait 1 2", word: "2")
+	try expectShellRefusal("exit x", word: "x")
+	try expectShellRefusal("exit -1", word: "-1")
+	try expectShellRefusal("exit 1 2", word: "2")
+	try expectShellRefusal("kill", word: "kill")
+	try expectShellRefusal("kill 42", word: "42")
+	try expectShellRefusal("kill -s TERM 42", word: "-s")
+	try expectShellRefusal("kill -l", word: "-l")
+	try expectShellRefusal("kill -SIGHUP 42", word: "-SIGHUP")
+	try expectShellRefusal("kill -65 42", word: "-65")
+	try expectShellRefusal("kill -9", word: "kill")
+	try expectShellRefusal("kill -9 1 2", word: "2")
+	try expectShellRefusal("kill -9 %1", word: "%1")
+	try expectShellRefusal("ulimit", word: "ulimit")
+	try expectShellRefusal("ulimit -n", word: "-n")
+	try expectShellRefusal("ulimit -S -v", word: "-v")
+	try expectShellRefusal("ulimit -S -n unlimited", word: "unlimited")
+	try expectShellRefusal("ulimit -S -n 1 2", word: "2")
+	try expectShellRefusal("[ -e x ]", word: "-e")
+	try expectShellRefusal("[ -f x", word: "[")
+	try expectShellRefusal("[ ]", word: "[")
+	try expectShellRefusal("[ ! ]", word: "[")
+	try expectShellRefusal("[ -f ]", word: "[")
+	try expectShellRefusal("[ -f x -a -f y ]", word: "-a")
+	try expectShellRefusal("[ -f ! ]", word: "!")
+	try expectShellRefusal("[ $0 x ]", word: "$0")
+	try expectShellRefusal("trap", word: "trap")
+	try expectShellRefusal("trap INT", word: "INT")
+	try expectShellRefusal("trap - INT", word: "-")
+	try expectShellRefusal("trap 2 INT", word: "2")
+	try expectShellRefusal("trap '' EXIT", word: "EXIT")
+	try expectShellRefusal("trap ':' 0", word: "0")
+	try expectShellRefusal("trap '' SIGHUP", word: "SIGHUP")
+	try expectShellRefusal("trap '' KILL", word: "KILL")
+	try expectShellRefusal("trap ':' CHLD", word: "CHLD")
+	try expectShellRefusal("trap \"$0\" HUP", word: "\"$0\"")
+	try expectShellRefusal("trap ':' $0", word: "$0")
+	try expectShellRefusal("trap 'cd /' HUP", word: "cd")
+	try expectShellRefusal("trap 'if' HUP", word: "if")
+	try expectShellRefusal("exec", word: "exec")
+	try expectShellRefusal("exec >x", word: "exec")
+	try expectShellRefusal("exec -a b c", word: "-a")
+end 'no option or argument of a builtin is guessed'
+
+test 'quotes and backslashes are taken off a word as dash takes them'
+	let values = shellValues()
+	Expect.equal(fieldsOf("x 'a b' \"c d\" e\\ f", values: values), expected: "[x][a b][c d][e f]")
+	Expect.equal(fieldsOf("x \"a\\$b\\\\c\\qd\\\"\" '\\' a$ \"$\" $", values: values), expected: "[x][a$b\\c\\qd\"][\\][a$][$][$]")
+	Expect.equal(fieldsOf("x a\\\nb \"c\\\nd\" 'e\\\nf' $\\\n1", values: values), expected: "[x][ab][cd][e\\\nf][4000]")
+	Expect.equal(fieldsOf("x '' \"\" [ ] \{ \} a#b a~", values: values), expected: "[x][][][[][]][\{][\}][a#b][a~]")
+end 'quotes and backslashes are taken off a word as dash takes them'
+
+test 'a word expands to a field, to none, or to a gap'
+	var values = shellValues()
+	Expect.equal(fieldsOf("x \"$0\" $1 $$ a$10 \"$7\" $7 x$7 ''$7 $3$7 \"$3\"", values: values), expected: "[x][/maxon/program][4000][71][a40000][][x][][]")
+	Expect.equal(fieldsOf("x $2", values: values), expected: "refused $2")
+	Expect.equal(fieldsOf("x a$4", values: values), expected: "refused a$4")
+	Expect.equal(fieldsOf("x \"$2\" \"$4\"", values: values), expected: "[x][a b][*]")
+	Expect.equal(fieldsOf("x \"[$!]\" $? $!", values: values), expected: "[x][[]][0]")
+	values.status = 130
+	values.background = ShellBackground.job(72)
+	Expect.equal(fieldsOf("x $? $!", values: values), expected: "[x][130][72]")
+end 'a word expands to a field, to none, or to a gap'
+
+test 'a variable that read sets is expanded, and one of the environment is not guessed'
+	var values = shellValues()
+	Expect.equal(fieldsOf("x $v $line; read v; read line", values: values), expected: "refused $line")
+	Expect.equal(fieldsOf("x $v; read v", values: values), expected: "[x]")
+	try values.assign("v", value: "one") otherwise panic("model: an assignment of the test")
+	try values.assign("v", value: "two") otherwise panic("model: an assignment of the test")
+	Expect.equal(fieldsOf("x \"$v\"; read v", values: values), expected: "[x][two]")
+	_ = try values.assign("HOME", value: "x") otherwise (refusal) 'refused'
+		Expect.equal(refusedWord(refusal), expected: "HOME")
+		return
+	end 'refused'
+	Expect.fail("a variable of the environment is set")
+end 'a variable that read sets is expanded, and one of the environment is not guessed'
+
+test 'a builtin does what its fields say, which are checked again as it runs'
+	var values = shellValues()
+	values.background = ShellBackground.job(72)
+	Expect.equal(ran("echo a \"$2\" $3", values: values), expected: "writes [a a b\n]")
+	Expect.equal(ran("echo", values: values), expected: "writes [\n]")
+	Expect.equal(ran("echo $3 -n", values: values), expected: "refused -n")
+	Expect.equal(ran("echo a -n", values: values), expected: "writes [a -n\n]")
+	Expect.equal(ran("echo \"$4\"; read x", values: values), expected: "writes [*\n]")
+	Expect.equal(ran("printf 'pid:%s\\n' \"$!\"", values: values), expected: "writes [pid:72\n]")
+	Expect.equal(ran("printf '[%s %s]' 1 2 3", values: values), expected: "writes [[1 2][3 ]]")
+	Expect.equal(ran("printf 'x\\n' a b", values: values), expected: "writes [x\n]")
+	Expect.equal(ran("printf '%s'", values: values), expected: "writes []")
+	Expect.equal(ran("exit", values: values), expected: "exits as last")
+	Expect.equal(ran("exit 263", values: values), expected: "exits 7")
+	Expect.equal(ran("wait $3", values: values), expected: "waits for jobs")
+	Expect.equal(ran("wait $!", values: values), expected: "waits for 72")
+	Expect.equal(ran("wait $0", values: values), expected: "refused /maxon/program")
+	Expect.equal(ran("kill -9 $$", values: values), expected: "kills 9 71")
+	Expect.equal(ran("kill -HUP $$", values: values), expected: "kills 1 71")
+	Expect.equal(ran("kill -9 $3", values: values), expected: "refused kill")
+	Expect.equal(ran("ulimit -S -n", values: values), expected: "prints the limit")
+	Expect.equal(ran("ulimit -S -n $1", values: values), expected: "sets the limit 4000")
+	Expect.equal(ran("[ -f F ]", values: values), expected: "tests F, negated false")
+	Expect.equal(ran("[ ! -f \"$2\" ]", values: values), expected: "tests a b, negated true")
+	Expect.equal(ran("[ -f $3 ]", values: values), expected: "refused [")
+	Expect.equal(ran("read line", values: values), expected: "reads line")
+	Expect.equal(ran(": $2", values: values), expected: "succeeds")
+	Expect.equal(ran("false", values: values), expected: "fails")
+end 'a builtin does what its fields say, which are checked again as it runs'
+
+test 'read takes a backslash for the byte after it, and trims what none stood before'
+	Expect.equal(readOf("  a  b  \nrest\n"), expected: "[a  b] line")
+	Expect.equal(readOf("tail"), expected: "[tail] end")
+	Expect.equal(readOf(""), expected: "[] end")
+	Expect.equal(readOf("a\\b\n"), expected: "[ab] line")
+	Expect.equal(readOf("a\\\\\n"), expected: "[a\\] line")
+	Expect.equal(readOf("a\\\nb\nrest\n"), expected: "[ab] line")
+	Expect.equal(readOf("a\\"), expected: "[a] end")
+	Expect.equal(readOf("a\\ \n"), expected: "[a ] line")
+	Expect.equal(readOf("\\ a \n"), expected: "[ a] line")
+	Expect.equal(readOf("a\\ b\\ \n"), expected: "[a b ] line")
+	Expect.equal(readOf("   \n"), expected: "[] line")
+	Expect.equal(readOf("a \\  \n"), expected: "refused \\")
+end 'read takes a backslash for the byte after it, and trims what none stood before'
+
+test 'a command whose name an expansion makes runs no builtin'
+	var values = shellValues()
+	values.arguments = ["sh", "cd", "/bin/true", ""] as Texts
+	Expect.equal(commandOf("$1 x", values: values), expected: "refused cd")
+	Expect.equal(commandOf("$3", values: values), expected: "refused $3")
+	Expect.equal(commandOf("$2 $3 x", values: values), expected: "[/bin/true][x]")
+end 'a command whose name an expansion makes runs no builtin'
+
+function commandOf(line String, values ShellValues) returns String
+	let fields = try commandArguments(firstWords(line), values: values) otherwise (refusal) 'refused'
+		return "refused {refusedWord(refusal)}"
+	end 'refused'
+	return bracketed(fields)
+end 'commandOf'

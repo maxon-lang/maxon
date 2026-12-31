@@ -1,6 +1,6 @@
 // What the machine model answers of the files by which a program asks after itself, each call made by its number: /proc/self/maps and statm,
-// the listings of its threads and of its open files, and the links of those. The files are in a directory of the test's in /tmp. The real
-// system and the model must give these lines alike.
+// the listings of its threads and of its open files, and the links of those, and what it answers of the open files of a copy of the program.
+// The files are in a directory of the test's in /tmp. The real system and the model must give these lines alike.
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 //> maps: two pages to write amid three that nothing may touch have the line of memory that is no file's: true
 //> maps: the page before them ends where they start, and nothing may touch it: true
@@ -48,9 +48,17 @@
 //> newfstatat: such a link has the mode of its open file, and 64 bytes: 500, 300, 700, 64
 //> newfstatat: the file that it leads to is the open one, though that has no name: true
 //> openat: by the link of a file that has no name, the same file: true
+//> readlinkat: of a copy, a number that both hold says the same, one that the copy closed is none, one that it opened is there: true, ENOENT, /dev/null
+//> getdents64: of a copy, its own open files by their numbers: true, true, true
+//> newfstatat: such a link of a copy has the mode of its open file, and leads to the file: 500, true
+//> readlinkat: from the open directory of a copy's open files: /dev/null
+//> readlinkat: what a copy opens later is there at the next look: ENOENT, /dev/null
+//> readlinkat: of a copy that has been waited for: ENOENT
 // with: runtime/modelcalls
 // with: runtime/modelpaths
 // with: runtime/callfds
+// with: runtime/forks
+// with: runtime/members
 // with: runtime/looks
 // with: runtime/machinemodel
 // with: runtime/rounds
@@ -115,6 +123,9 @@ let shortRecord = 24 as Count
 // Past every limit of open files.
 let pastEveryFd = 2147483647 as Count
 
+// The most opens of a copy: it takes each number that it closed, and then the next.
+let copySteps = 8 as Count
+
 // How long the test looks for an ended thread to leave the system.
 let goneNanos = 100000000000 as Count
 
@@ -129,6 +140,7 @@ function main() returns ExitCode
 	listings("{base}/listed")
 	threads()
 	links(base)
+	copyDescriptors()
 	required(unlinkAt(base, flags: linuxAtRemoveDirectory))
 	return 0
 end 'main'
@@ -375,7 +387,7 @@ function holdsCode(maps String) returns bool
 	return false
 end 'holdsCode'
 
-let firstDigit = 48 as Count
+let hexZero = 48 as Count
 
 let firstLetter = 97 as Count
 
@@ -384,7 +396,7 @@ function numberOf(digits String, base Count) returns Count
 	var number = 0 as Count
 	for byte in digits.toByteArray() 'digits'
 		let digit = byte as Count
-		let value = __Raw.wrappingSub(digit, right: firstLetter - 10) if digit >= firstLetter else __Raw.wrappingSub(digit, right: firstDigit)
+		let value = __Raw.wrappingSub(digit, right: firstLetter - 10) if digit >= firstLetter else __Raw.wrappingSub(digit, right: hexZero)
 		number = __Raw.wrappingAdd((try number * base otherwise panic("a number of too many digits")), right: value)
 	end 'digits'
 	return number
@@ -623,10 +635,10 @@ function exitsOnceTold(context Count) returns Count
 	panic("a thread went on past its exit")
 end 'exitsOnceTold'
 
-function linkText(path String) returns String
+function linkText(path String, directory Count = atCwd()) returns String
 	let name = cStringOf(path)
 	let room = allocUncounted(pathRoom)
-	let got = __Raw.syscall4(linuxSysReadlinkat, arg1: atCwd(), arg2: name, arg3: room, arg4: pathRoom)
+	let got = __Raw.syscall4(linuxSysReadlinkat, arg1: directory, arg2: name, arg3: room, arg4: pathRoom)
 	let text = answerName(got) if failed(got) else stringOfBytes(room, length: got)
 	freeUncounted(room)
 	freeUncounted(name)
@@ -680,6 +692,76 @@ function links(base String)
 	closeIt(again)
 	closeIt(fd)
 end 'links'
+
+// copyDescriptors looks at the open files of a copy of the program, which waits for a word before each step of its own. The copy allocates
+// nothing: another thread may have held the heap's lock as it was made.
+function copyDescriptors()
+	let device = "/dev/null"
+	let path = cStringOf(device)
+	let hold = __Raw.frameBuffer(pairBytes)
+	required(__Raw.syscall2(linuxSysPipe2, arg1: hold, arg2: linuxOpenCloseOnExec))
+	let ready = __Raw.frameBuffer(pairBytes)
+	required(__Raw.syscall2(linuxSysPipe2, arg1: ready, arg2: linuxOpenCloseOnExec))
+	let own = openAt(device, flags: linuxOpenReadOnly)
+	required(own)
+	let word = __Raw.frameBuffer(wordBytes)
+	let child = forked()
+	if child == 0 'copy'
+		closeIt(own)
+		closeIt(writerOf(hold))
+		closeIt(readerOf(ready))
+		for _ in 0 upto copySteps 'steps'
+			__Raw.storeWord(word, offset: 0, value: __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: path, arg3: linuxOpenReadOnly, arg4: 0))
+			_ = writeFrom(writerOf(ready), buffer: word, count: wordBytes)
+			_ = readTo(readerOf(hold), buffer: word, count: wordBytes)
+		end 'steps'
+		_ = __Raw.syscall1(linuxSysExit, arg1: 0)
+		panic("the copy outlived its exit")
+	end 'copy'
+	closeIt(writerOf(ready))
+	let opened = wordFrom(readerOf(ready), buffer: word)
+	let shared = readerOf(hold)
+	print("readlinkat: of a copy, a number that both hold says the same, one that the copy closed is none, one that it opened is there: {linkText(linkIn(child, fd: shared)) == linkText(linkOf(shared))}, {linkText(linkIn(child, fd: own))}, {linkText(linkIn(child, fd: opened))}\n")
+	let theirs = descriptorsOf(child)
+	let listing = listed(theirs)
+	print("getdents64: of a copy, its own open files by their numbers: {has(listing, name: "{shared}", kind: linkEntry)}, {has(listing, name: "{opened}", kind: linkEntry)}, {not has(listing, name: "{own}", kind: linkEntry)}\n")
+	let itself = statOf(linkIn(child, fd: opened), flags: noFollow)
+	print("newfstatat: such a link of a copy has the mode of its open file, and leads to the file: {permissionsOf(itself):o}, {areOneFile(linkIn(child, fd: opened), other: device)}\n")
+	freeUncounted(itself)
+	let directory = openAt(theirs, flags: linuxOpenDirectory)
+	required(directory)
+	print("readlinkat: from the open directory of a copy's open files: {linkText("{opened}", directory: directory)}\n")
+	closeIt(directory)
+	// The number that the copy opens next is the one that it closed first and has not used since.
+	let before = linkText(linkIn(child, fd: own))
+	required(writeFrom(writerOf(hold), buffer: word, count: wordBytes))
+	var next = wordFrom(readerOf(ready), buffer: word)
+	while next != own 'opens'
+		required(writeFrom(writerOf(hold), buffer: word, count: wordBytes))
+		next = wordFrom(readerOf(ready), buffer: word)
+	end 'opens'
+	print("readlinkat: what a copy opens later is there at the next look: {before}, {linkText(linkIn(child, fd: own))}\n")
+	closeIt(writerOf(hold))
+	if forkedOver(child) != 0 then panic("the copy did not end well")
+	print("readlinkat: of a copy that has been waited for: {linkText(linkIn(child, fd: shared))}\n")
+	closeIt(readerOf(hold))
+	closeIt(readerOf(ready))
+	closeIt(own)
+	freeUncounted(path)
+end 'copyDescriptors'
+
+function wordFrom(fd Count, buffer Count) returns Count
+	if readTo(fd, buffer: buffer, count: wordBytes) != wordBytes then panic("the copy gave no word")
+	return __Raw.loadWord(buffer, offset: 0)
+end 'wordFrom'
+
+function descriptorsOf(process Count) returns String
+	return "/proc/{process}/fd"
+end 'descriptorsOf'
+
+function linkIn(process Count, fd Count) returns String
+	return "{descriptorsOf(process)}/{fd}"
+end 'linkIn'
 
 function fstatOf(fd Count) returns Count
 	let status = allocUncounted(linuxStatBytes)

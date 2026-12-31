@@ -1,0 +1,181 @@
+// The calls that a shell makes and the runtime does not, each made by its number: rt_sigsuspend, vfork, dup2 and fcntl's F_DUPFD. The real
+// system and the model must give these lines alike.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// with: runtime/callfds
+// with: runtime/forks
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/members
+// with: runtime/modelcalls
+// with: runtime/rounds
+// with: runtime/signals
+// with: runtime/threads
+//> rt_sigsuspend: a signal that waits and that the mask lets through runs its handler: 0 then 1, EINTR
+//> rt_sigsuspend: a handler with SA_RESTART does not have it made again, and the thread has its own mask then: 2, EINTR, true
+//> rt_sigsuspend: a size of the mask other than 8, and a mask at an address that is not mapped: EINVAL, EFAULT
+//> vfork: the child runs in its parent's memory, and the parent goes on once the child is gone: true, true
+//> dup2: an fd takes the place of a pipe's only writer, whose number it has, and the pipe ends: true, 0
+//> dup2: the fd is one that an execve keeps: true
+//> dup2: onto itself changes nothing: true, true
+//> dup2: of an fd that is closed, onto itself too, and to a number that no fd may have: EBADF, EBADF, EBADF
+//> fcntl: F_DUPFD gives the lowest number from one on, which an execve keeps: true, true
+//> fcntl: F_DUPFD from a number that no fd may have: EINVAL
+
+// Past every limit of open files.
+let pastEveryFd = 2147483647 as Count
+
+let shortMaskSize = 4 as Count
+
+// F_DUPFD.
+let duplicates = 0 as Count
+
+// The numbers from which the case asks for an fd are past those that the runtime has open.
+let firstAsked = 200 as Count
+
+let childCode = 7 as Count
+
+let childsWord = 0x6d61786f6e as Count
+
+#if arch(arm64)
+	let linuxSysRtSigsuspend = 133 as Count
+
+	// arm64 has no vfork: its C library's is a clone with the flags of one.
+	function vforked() returns Count
+		return __Raw.syscall5(linuxSysClone, arg1: linuxCloneChildFlags, arg2: 0, arg3: 0, arg4: 0, arg5: 0)
+	end 'vforked'
+
+	// arm64 has no dup2: its C library's is a dup3, and onto itself a question whether the fd is open.
+	function dup2(from Count, to Count) returns Count
+		if from != to then return __Raw.syscall3(linuxSysDup3, arg1: from, arg2: to, arg3: 0)
+		let asked = __Raw.syscall3(linuxSysFcntl, arg1: from, arg2: linuxFcntlGetDescriptorFlags, arg3: 0)
+		return asked if failed(asked) else to
+	end 'dup2'
+#else
+	let linuxSysRtSigsuspend = 130 as Count
+
+	let linuxSysVfork = 58 as Count
+
+	let linuxSysDup2 = 33 as Count
+
+	function vforked() returns Count
+		return __Raw.syscall0(linuxSysVfork)
+	end 'vforked'
+
+	function dup2(from Count, to Count) returns Count
+		return __Raw.syscall2(linuxSysDup2, arg1: from, arg2: to)
+	end 'dup2'
+#endif
+
+function main() returns ExitCode
+	keepRuntimeSignals()
+	suspensions()
+	children()
+	places()
+	numbers()
+	return 0
+end 'main'
+
+function suspended(mask Count, size Count) returns Count
+	return __Raw.syscall2(linuxSysRtSigsuspend, arg1: mask, arg2: size)
+end 'suspended'
+
+function testTaken(signalContext Count)
+	let record = testThreadArgument(__Raw.threadContext())
+	if not ownSignal(signalContext, record: record) then return
+	countTaken(record)
+end 'testTaken'
+
+function maskNow() returns Count
+	let mask = __Raw.frameBuffer(linuxSignalMaskBytes)
+	if failed(__Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigBlock, arg2: 0, arg3: mask, arg4: linuxSignalMaskBytes)) then panic("the mask was not read")
+	return __Raw.loadWord(mask, offset: 0)
+end 'maskNow'
+
+function sendOwn(signal Count)
+	if failed(__Raw.syscall3(linuxSysTgkill, arg1: __Raw.syscall0(linuxSysGetpid), arg2: __Raw.syscall0(linuxSysGettid), arg3: signal)) then panic("the thread was sent no signal")
+end 'sendOwn'
+
+function suspensions()
+	let record = alloc(takenRecordBytes)
+	__Raw.storeWord(record, offset: takenCountOffset, value: 0)
+	__Raw.storeWord(record, offset: takenOwnSignalOffset, value: linuxSigusr2)
+	takesSignals(__Raw.threadContext(), record: record, code: __Raw.codeAddress("testTaken"))
+	handleOnThreads(linuxSigusr2, restarts: false)
+	let own = maskNow()
+	_ = signalsBlockedWith(signalSetBit(linuxSigusr2))
+	let blocked = maskNow()
+	let mask = __Raw.frameBuffer(linuxSignalMaskBytes)
+	__Raw.storeWord(mask, offset: 0, value: own)
+	sendOwn(linuxSigusr2)
+	let before = taken(record)
+	let ended = suspended(mask, size: linuxSignalMaskBytes)
+	print("rt_sigsuspend: a signal that waits and that the mask lets through runs its handler: {before} then {taken(record)}, {answerName(ended)}\n")
+	handleOnThreads(linuxSigusr2, restarts: true)
+	sendOwn(linuxSigusr2)
+	let again = suspended(mask, size: linuxSignalMaskBytes)
+	print("rt_sigsuspend: a handler with SA_RESTART does not have it made again, and the thread has its own mask then: {taken(record)}, {answerName(again)}, {maskNow() == blocked}\n")
+	print("rt_sigsuspend: a size of the mask other than 8, and a mask at an address that is not mapped: {answerName(suspended(mask, size: shortMaskSize))}, {answerName(suspended(faultingAddress, size: linuxSignalMaskBytes))}\n")
+	takesNoSignalsEverywhere()
+	free(record)
+end 'suspensions'
+
+// childOfVfork is a child of vfork, by its id, which writes its parent's memory and ends. It never leaves this function, whose frame it
+// shares with its parent.
+function childOfVfork(word Count) returns Count
+	let child = vforked()
+	if child == 0 'child'
+		__Raw.storeWord(word, offset: 0, value: childsWord)
+		_ = __Raw.syscall1(linuxSysExitGroup, arg1: childCode)
+	end 'child'
+	return child
+end 'childOfVfork'
+
+function children()
+	let word = __Raw.frameBuffer(wordBytes)
+	__Raw.storeWord(word, offset: 0, value: 0)
+	let child = childOfVfork(word)
+	if failed(child) then panic("vfork failed: {errnoOf(child)}")
+	let written = __Raw.loadWord(word, offset: 0) == childsWord
+	print("vfork: the child runs in its parent's memory, and the parent goes on once the child is gone: {written}, {forkedOver(child) == childCode}\n")
+end 'children'
+
+function pipeMade() returns Count
+	let pair = alloc(pairBytes)
+	if failed(__Raw.syscall2(linuxSysPipe2, arg1: pair, arg2: linuxOpenCloseOnExec)) then panic("no pipe")
+	return pair
+end 'pipeMade'
+
+function places()
+	let pair = pipeMade()
+	let other = pipeMade()
+	let value = __Raw.frameBuffer(wordBytes)
+	let placed = dup2(writerOf(other), to: writerOf(pair))
+	print("dup2: an fd takes the place of a pipe's only writer, whose number it has, and the pipe ends: {placed == writerOf(pair)}, {answerName(readTo(readerOf(pair), buffer: value, count: wordBytes))}\n")
+	print("dup2: the fd is one that an execve keeps: {not closedOnExec(placed)}\n")
+	let itself = dup2(writerOf(other), to: writerOf(other))
+	print("dup2: onto itself changes nothing: {itself == writerOf(other)}, {closedOnExec(writerOf(other))}\n")
+	closeAndAsk(readerOf(pair))
+	print("dup2: of an fd that is closed, onto itself too, and to a number that no fd may have: {answerName(dup2(readerOf(pair), to: placed))}, {answerName(dup2(readerOf(pair), to: readerOf(pair)))}, {answerName(dup2(placed, to: pastEveryFd))}\n")
+	closeIt(placed)
+	closeIt(readerOf(other))
+	closeIt(writerOf(other))
+	free(pair)
+	free(other)
+end 'places'
+
+function numbered(fd Count, from Count) returns Count
+	return __Raw.syscall3(linuxSysFcntl, arg1: fd, arg2: duplicates, arg3: from)
+end 'numbered'
+
+function numbers()
+	let pair = pipeMade()
+	let first = numbered(readerOf(pair), from: firstAsked)
+	let second = numbered(readerOf(pair), from: firstAsked)
+	print("fcntl: F_DUPFD gives the lowest number from one on, which an execve keeps: {first == firstAsked and second == firstAsked + 1}, {not closedOnExec(first)}\n")
+	print("fcntl: F_DUPFD from a number that no fd may have: {answerName(numbered(readerOf(pair), from: pastEveryFd))}\n")
+	closeIt(first)
+	closeIt(second)
+	closeIt(readerOf(pair))
+	closeIt(writerOf(pair))
+	free(pair)
+end 'numbers'

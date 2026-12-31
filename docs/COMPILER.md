@@ -10860,7 +10860,7 @@ same routines and the same image.
   wrote to standard output and standard error by then, what the run's probes and its holds came to and how many times a stack moved.
 - **Gaps.** A `gap` has a kind. `files`, `sockets`, `processes`, `residue`, `memory` and `instructions` are the kinds that a test of the runtime may
   say in `// model-gap:` (see "Tests"): a test that asks after a file that the model has nothing for; one that opens a socket of a family or
-  a type that the model has not; one that executes a shell or waits for a process group; one that reads the vector registers or the stack that
+  a type that the model has not; one that executes a program of the system that the model has no run of, or waits for a process group; one that reads the vector registers or the stack that
   a call leaves behind, which the model, running IR over values it keeps outside the register file, has no allocation of; one that steps or
   reads the machine instructions of its own code, which the model does not run; and one that holds more of the host than a run may, `model.heldBound`, 512 MiB (`Machine.heldBytes`, checked at every step). It charges what
   the host's allocator holds: the arena of the memory's pages with the room it grew past them, the chunks of the frames of
@@ -10874,12 +10874,12 @@ same routines and the same image.
 
   | Kind | Why the model has it not | Lasts |
   |---|---|---|
-  | `processes shell` | the test has the system's shell, or another program of the system's, run. The model runs images that this compiler links and the few programs of `programs.tsv`, and an interpreter of the shell's language is none | until the model has a small shell |
+  | `processes shell` | the test has a program of the system's run that the model has no run of, or the shell with a line of a word that it does not know. The model runs images that this compiler links, the few programs of `programs.tsv` and `/bin/sh -c` with a line | no: a word of the shell or a row closes it |
   | `processes ptrace` | one process stops another, reads its memory and registers and lets it go on step by step | yes |
   | `processes library` | the test makes a library, or a loader, of machine code. The model runs the IR of what this compiler builds | yes |
   | `processes libc` | a function of C's, or a library of its, has no row in `cfunctions.tsv` | no: rows close it |
   | `processes listener` | a filter hands calls over to another process, which answers them (`SECCOMP_RET_USER_NOTIF`) | no |
-  | `processes` | a process looks at the open files of another, by its `/proc/<pid>/fd` or by `pidfd_getfd` | no |
+  | `processes` | a process takes an open file of another by `pidfd_getfd`, or looks in the `/proc/<pid>/fd` of one that has ended or may not be dumped | no |
   | `files` | a pseudo-terminal, with the control of jobs that comes with it | yes |
   | `files` | the account of a process's memory by its mappings (`/proc/self/smaps`) | no |
   | `sockets` | IPv6, datagrams, and the system's list of its sockets (`sock_diag`) | no |
@@ -11076,9 +11076,19 @@ same routines and the same image.
   The system images in `model/programs.tsv` run their recorded system call sequences against the model's kernel. The table
   shares the loader's descriptor operations. `true` and `false` exit with 0 and 1. `sleep` takes one decimal duration in seconds.
   `cat` copies standard input or one named file, handles short writes and can die of `SIGPIPE`. The search can switch between
-  closing a stream and exiting. The model has no `/nonexistent` directory. A shell or another unsupported image is a process gap.
+  closing a stream and exiting. The model has no `/nonexistent` directory. An unsupported image is a process gap.
   So are help and version requests that would print output, an input and output of `cat` that name the same regular file,
   and failures that need a diagnostic outside the recorded sequence.
+
+  `/bin/sh -c line args...` runs too, as dash 0.5.12 of Ubuntu 24.04 does it (`shellline.maxon`, `shelltrace.maxon`). The shell parses the
+  whole line before its first command and lowers it to steps, so a word that the model does not know is a gap of the execve that names it, with
+  nothing run by then: `the shell's word "case"`. The other forms of `sh` (a script, options, a line from its input) are gaps, and so is a
+  command that every Ubuntu has and the model has not. Each system call that dash makes for a command goes through the model's kernel, in dash's order: a `( )` and a job
+  are a `clone` whose child goes on with a copy of the shell, and any other program is a `vfork`. The threads of the other processes may run before each of
+  them, before each turn of a `while`, and before the shell looks for the signals whose trap it is to run. The shell's handler has no code: the kernel makes its frame, the model
+  notes the signal as dash's handler does, and `rt_sigreturn` takes the frame off. `shellanswers.tsv` holds the lines that the real shell was run on, with what it wrote and how each of its
+  processes was made and ended, and `shellmachine.maxtest` holds the model to every row.
+
   `perl` runs the two scripts that the tests' support files hold, each known by its text (`perl -e <script> ...`): one leaves the
   process group of its parent, one sets `no_new_privs` and installs a seccomp filter that answers `EPERM` to the calls of a list that
   its arguments give, and each then executes the program that its remaining arguments name, which keeps its process group, filters,
@@ -11094,8 +11104,10 @@ same routines and the same image.
   The runtime's reaper executes as a process in the same search. It can establish a session or process group, receive
   signals for its group and collect a child's status and resource usage. A live task under `/proc` supplies its identity,
   state and group in `stat` and `status`, its `children`, and the system call, stack pointer and program counter in `syscall`.
-  The `maps`, `statm` and `fd` views under `/proc` describe the caller. Access to another process's views,
-  including through a descriptor inherited from that process, is a `processes` gap.
+  The `maps` and `statm` views under `/proc` describe the caller, and `fd` is answered of any process that has its memory and may
+  be dumped, which one that executed a file that it could not read may not. Access to another process's `maps` or `statm`,
+  including through a descriptor inherited from that process, to the `fd` of one that has ended or may not be dumped, and
+  `pidfd_getfd` are `processes` gaps.
   `SIGSTOP` suspends the process at delivery. Terminal stops are a `processes` gap because they depend on whether a group is orphaned.
   Sending `SIGCONT` resumes the process even when the signal is blocked.
   When a parent thread exits, a surviving thread takes its children. Otherwise the nearest live subreaper in the ancestry

@@ -14,14 +14,16 @@ enum ExecPart
 	filesClosed
 end 'ExecPart'
 
-// ImageSteps is what an image runs: its own code, or the steps of a system program that the model traces.
+// ImageSteps is what an image runs: its own code, the steps of a system program that the model traces, or the line of a shell.
 union ImageSteps
 	ownCode
 	traced(steps ProgramSteps)
+	shell(line ShellLine)
 
 	function isTraced() returns bool
 		return match self 'image'
-			traced gives true
+			traced or
+			shell gives true
 			ownCode gives false
 		end 'image'
 	end 'isTraced'
@@ -230,8 +232,12 @@ extension Machine
 			return gapOf(casewords.GapKind.processes, what: "execve of {named}")
 		end 'unmodelled'
 		if current != process.main or othersLive(thread, slots: system.threads, current: current) then return gapOf(casewords.GapKind.processes, what: "execve in a process with other threads")
-		if ofSystem 'traced'
-			let trace = try system.tree.nodeAt(image).body.tracedSteps(arguments.argv) otherwise return gapOf(casewords.GapKind.processes, what: "execve of {path} with arguments that the model has no run of it for: {arguments.argv.joined(separator: " ")}")
+		if ofSystem and system.tree.nodeAt(image).body.isShell() 'shell'
+			steps = ImageSteps.shell(try startedShell(arguments, path: path) otherwise (refusal) 'refused'
+				return gapOf(casewords.GapKind.processes, what: refusal.what())
+			end 'refused')
+		end 'shell' else if ofSystem 'traced'
+			let trace = try system.tree.nodeAt(image).body.tracedSteps(arguments.argv) otherwise return gapOf(casewords.GapKind.processes, what: unknownRun(path, args: arguments.argv))
 			if trace.contains(ProgramStep.execArguments) 'script'
 				if let variable = try perlChangedBy(arguments.env) 'changed'
 					return gapOf(casewords.GapKind.processes, what: "execve of {path} with {variable} in its environment")
@@ -275,6 +281,7 @@ extension Machine
 		system.tree.runs(image)
 		self.leaves(system.tree.programEnded(process.image))
 		process.image = image
+		process.dumpable = system.tree.nodeAt(image).allows(mayRead)
 		system.tree.setsImage(process.id, entry: TreeEntry.at(image))
 		process.hasOwnRuntime = false
 		process.trace = Tracing.untraced
@@ -331,6 +338,17 @@ extension Machine
 		process.hasOwnRuntime = true
 	end 'imageEntered'
 end 'Machine'
+
+// startedShell is the line of a shell that an execve of a path starts with arguments and an environment.
+function startedShell(arguments ExecArguments, path String) returns ShellLine throws ShellRefusal
+	try refuseShellEnvironment(arguments.env, path: path)
+	return try shellLineOf(arguments.argv, path: path)
+end 'startedShell'
+
+// unknownRun is the gap of an execve of a program of the system with arguments that the model has no run of it for.
+function unknownRun(path String, args Texts) returns String
+	return "execve of {path} with arguments that the model has no run of it for: {args.joined(separator: " ")}"
+end 'unknownRun'
 
 extension ModelThread
 	// execve keeps the mask, pending signals, CPU time and scheduling attributes of the thread.

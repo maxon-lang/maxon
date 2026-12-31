@@ -1,0 +1,471 @@
+// The builtins of the shell that the model has and what each does with its arguments. A builtin's arguments are checked
+// twice, as the line is parsed, with those that an expansion has yet to make, and as the builtin runs, with every field.
+
+// The builtins of dash, whose names it never looks up in PATH.
+let dashBuiltins = [".", ":", "[", "alias", "bg", "break", "cd", "chdir", "command", "continue", "echo", "eval", "exec", "exit", "export", "false", "fg", "getopts", "hash", "jobs", "kill", "local", "printf", "pwd", "read", "readonly", "return", "set", "shift", "test", "times", "trap", "true", "type", "ulimit", "umask", "unalias", "unset", "wait"] as Texts
+
+// The words that dash reserves where a command starts.
+let reservedWords = ["!", "case", "do", "done", "elif", "else", "esac", "fi", "for", "if", "in", "then", "until", "while", "\{", "\}"] as Texts
+
+// The names that dash has for the signals of Linux.
+let dashSignalNames = ["HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV", "USR2", "PIPE", "ALRM", "TERM", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG", "XCPU", "XFSZ", "VTALRM", "PROF", "WINCH", "IO", "PWR", "SYS"] as Texts
+
+// The variables whose value changes what dash does.
+let shellsOwnVariables = ["CDPATH", "ENV", "HISTFILE", "HISTSIZE", "HOME", "IFS", "LANG", "LINENO", "MAIL", "MAILPATH", "OPTARG", "OPTIND", "PATH", "PPID", "PS1", "PS2", "PS4", "PWD", "TERM"] as Texts
+
+let localeVariablePrefix = "LC_"
+
+// The words by which `[` would take a path for part of its expression.
+let testOperators = ["!", "(", ")", "=", "!=", "<", ">"] as Texts
+
+let mostShellNumber = 2147483647 as Count
+
+let mostSignalNumber = 64 as Count
+
+let statusValues = 256 as Count
+
+typealias ShellSignal = int(0 to 64)
+
+typealias ShellSignals = Array with ShellSignal
+
+// ShellBuiltin is a builtin that runs from its words. `exec` and `trap` are steps of their own.
+enum ShellBuiltin
+	colon = ":"
+	truth = "true"
+	falsity = "false"
+	echo = "echo"
+	printf = "printf"
+	read = "read"
+	wait = "wait"
+	exit = "exit"
+	kill = "kill"
+	ulimit = "ulimit"
+	bracket = "["
+
+	// special is whether the shell ends where a redirection of the builtin fails.
+	function special() returns bool
+		return match self 'builtin'
+			colon or
+			exit gives true
+			truth or
+			falsity or
+			echo or
+			printf or
+			read or
+			wait or
+			kill or
+			ulimit or
+			bracket gives false
+		end 'builtin'
+	end 'special'
+end 'ShellBuiltin'
+
+function shellBuiltinNamed(name String) returns ShellBuiltin throws Miss
+	for builtin in ShellBuiltin.allCases 'builtins'
+		if builtin.rawValue == name then return builtin
+	end 'builtins'
+	throw Miss.notFound
+end 'shellBuiltinNamed'
+
+// ShellArgument is an argument of a builtin: what it is, or one that an expansion has yet to make.
+union ShellArgument
+	known(text String)
+	later(source String)
+
+	function isKnown() returns bool
+		return match self 'argument'
+			known(_) gives true
+			later(_) gives false
+		end 'argument'
+	end 'isKnown'
+
+	// written is the argument, or the word of the line that is yet to make it.
+	function written() returns String
+		return match self 'argument'
+			known(text) gives text.clone()
+			later(source) gives source.clone()
+		end 'argument'
+	end 'written'
+end 'ShellArgument'
+
+typealias ShellArguments = Array with ShellArgument
+
+// ShellCommand is what a builtin does.
+union ShellCommand
+	// The builtin's arguments are in order as far as they are known; no builtin that runs is this.
+	unexpanded
+	succeeds
+	fails
+	exitsAsLast
+	exits(status ShellStatus)
+	waitsForJobs
+	waitsFor(pid Count)
+	// The text is written by one call, and by none where it is empty.
+	writes(text String)
+	reads(name String)
+	kills(signal ShellSignal, pid Count)
+	printsFileLimit
+	setsFileLimit(limit Count)
+	testsFile(path String, negated bool)
+
+	// variableRead is the variable that a `read` sets, and throws for any other command.
+	function variableRead() returns String throws Miss
+		return match self 'command'
+			reads(name) gives name.clone()
+			unexpanded or
+			succeeds or
+			fails or
+			exitsAsLast or
+			exits or
+			waitsForJobs or
+			waitsFor or
+			writes or
+			kills or
+			printsFileLimit or
+			setsFileLimit or
+			testsFile throws Miss.notFound
+		end 'command'
+	end 'variableRead'
+end 'ShellCommand'
+
+// builtinCommand is what a builtin does with its arguments, and throws for arguments that the model does not know.
+function builtinCommand(builtin ShellBuiltin, arguments ShellArguments) returns ShellCommand throws ShellRefusal
+	return match builtin 'builtin'
+		colon or
+		truth gives ShellCommand.succeeds
+		falsity gives ShellCommand.fails
+		echo gives try shellEcho(arguments)
+		printf gives try shellPrintf(arguments)
+		read gives try shellRead(arguments)
+		wait or
+		exit gives try shellWaitOrExit(builtin, arguments: arguments)
+		kill gives try shellKill(arguments)
+		ulimit gives try shellUlimit(arguments)
+		bracket gives try shellTest(arguments)
+	end 'builtin'
+end 'builtinCommand'
+
+// shellCommandOf is what a builtin does as it runs.
+function shellCommandOf(builtin ShellBuiltin, words ShellWords, values ShellValues) returns ShellCommand throws ShellRefusal
+	// dash expands the words of these to no effect.
+	if builtin == ShellBuiltin.colon or builtin == ShellBuiltin.truth then return ShellCommand.succeeds
+	if builtin == ShellBuiltin.falsity then return ShellCommand.fails
+	var arguments = ShellArguments.create(0)
+	for field in try expandedWords(words, values: values) 'fields'
+		arguments.push(ShellArgument.known(field.clone()))
+	end 'fields'
+	return try builtinCommand(builtin, arguments: arguments)
+end 'shellCommandOf'
+
+// writtenArguments are the arguments of a builtin as the line alone says them.
+function writtenArguments(words ShellWords) returns ShellArguments throws ShellRefusal
+	var arguments = ShellArguments.create(0)
+	for word in words 'words'
+		if word.isLiteral() 'literal'
+			arguments.push(ShellArgument.known(try word.literal()))
+		end 'literal' else 'expands'
+			arguments.push(ShellArgument.later(word.source.clone()))
+		end 'expands'
+	end 'words'
+	return arguments
+end 'writtenArguments'
+
+// execArguments are the program and its arguments that the words of `exec`, or of a command, give.
+function execArguments(words ShellWords, values ShellValues) returns Texts throws ShellRefusal
+	let fields = try expandedWords(words, values: values)
+	if fields.isEmpty() then throw ShellRefusal.unknownWord(table.itemAt(words, at: 0).source.clone())
+	return fields
+end 'execArguments'
+
+// commandArguments are those of a command that is no `exec`. A line that says a builtin's name has the builtin's step, so a
+// name that is a builtin's here is one that an expansion made.
+function commandArguments(words ShellWords, values ShellValues) returns Texts throws ShellRefusal
+	let fields = try execArguments(words, values: values)
+	let name = table.itemAt(fields, at: 0)
+	if dashBuiltins.contains(name) then throw ShellRefusal.unknownWord(name.clone())
+	return fields
+end 'commandArguments'
+
+// ShellReadByte is a byte of a line that `read` took in, and whether a backslash stood before it.
+type ShellReadByte
+	var byte as Byte
+	var escaped as bool
+
+	static function make(byte Byte, escaped bool) returns ShellReadByte
+		return ShellReadByte{byte: byte, escaped: escaped}
+	end 'make'
+
+	function isBlank() returns bool
+		return byte == ' ' or byte == '\t'
+	end 'isBlank'
+end 'ShellReadByte'
+
+typealias ShellReadBytes = Array with ShellReadByte
+
+// ShellReading is the line that `read` takes in, a byte a call, for one variable. A backslash takes the byte after it for
+// itself, and before a newline it continues the line.
+type ShellReading
+	var taken as ShellReadBytes
+	var backslash as bool
+
+	static function new() returns ShellReading
+		return ShellReading{taken: ShellReadBytes.create(0), backslash: false}
+	end 'new'
+
+	// takes adds a byte of the input, and is false at the newline that ends the line.
+	function takes(mutates self, byte Byte) returns bool
+		if backslash 'escape'
+			backslash = false
+			if byte != '\n' then taken.push(ShellReadByte.make(byte, escaped: true))
+			return true
+		end 'escape'
+		if byte == '\n' then return false
+		if byte == '\\' 'backslash'
+			backslash = true
+			return true
+		end 'backslash'
+		taken.push(ShellReadByte.make(byte, escaped: false))
+		return true
+	end 'takes'
+
+	// value is what the variable is given: what was read, without the blanks at either end.
+	function value() returns String throws ShellRefusal
+		var first = 0 as Count
+		while first < taken.count() and table.itemAt(taken, at: first).isBlank() 'leading'
+			first = table.successor(first)
+		end 'leading'
+		var past = taken.count()
+		while past > first and table.itemAt(taken, at: table.predecessor(past)).isBlank() 'trailing'
+			past = table.predecessor(past)
+		end 'trailing'
+		let leadingKept = try self.isKept(0, past: first)
+		let trailingKept = try self.isKept(past, past: taken.count())
+		let start = 0 as Count if leadingKept else first
+		let stop = taken.count() if trailingKept else past
+		var kept = ByteArray.create(0)
+		for at in start upto stop 'kept'
+			kept.push(table.itemAt(taken, at: at).byte)
+		end 'kept'
+		return String.from(kept)
+	end 'value'
+
+	// isKept is whether dash keeps a run of blanks at an end of the line, which it does where a backslash stood before each.
+	// The model does not know a run that has both kinds.
+	function isKept(from Count, past Count) returns bool throws ShellRefusal
+		var escaped = 0 as Count
+		for at in from upto past 'run'
+			if table.itemAt(taken, at: at).escaped then escaped = table.successor(escaped)
+		end 'run'
+		if escaped == 0 then return false
+		let run = try past - from otherwise panic("model: a run of blanks that ends before it starts")
+		if run != escaped then throw ShellRefusal.unknownWord("\\")
+		return true
+	end 'isKept'
+end 'ShellReading'
+
+function shellNumber(text String, most Count) returns Count throws ShellRefusal
+	if text.isEmpty() then throw ShellRefusal.unknownWord(text.clone())
+	for byte in text.toByteArray() 'digits'
+		if not isDigit(byte) then throw ShellRefusal.unknownWord(text.clone())
+	end 'digits'
+	let number = try Count.fromString(text) otherwise throw ShellRefusal.unknownWord(text.clone())
+	if number > most then throw ShellRefusal.unknownWord(text.clone())
+	return number
+end 'shellNumber'
+
+function isKnownAt(arguments ShellArguments, at Count) returns bool
+	return table.itemAt(arguments, at: at).isKnown()
+end 'isKnownAt'
+
+// requiredText is an argument that the line itself has to say.
+function requiredText(arguments ShellArguments, at Count) returns String throws ShellRefusal
+	if not isKnownAt(arguments, at: at) then throw ShellRefusal.unknownWord(writtenAt(arguments, at: at))
+	return writtenAt(arguments, at: at)
+end 'requiredText'
+
+function writtenAt(arguments ShellArguments, at Count) returns String
+	return table.itemAt(arguments, at: at).written()
+end 'writtenAt'
+
+// miscounted is the refusal of a number of arguments that is not the builtin's: of the first that is too many, or of the
+// builtin where there are too few.
+function miscounted(builtin ShellBuiltin, arguments ShellArguments, most Count) returns ShellRefusal
+	if arguments.count() > most then return ShellRefusal.unknownWord(writtenAt(arguments, at: most))
+	return ShellRefusal.unknownWord(builtin.rawValue)
+end 'miscounted'
+
+function shellEcho(arguments ShellArguments) returns ShellCommand throws ShellRefusal
+	var texts = Texts.create(0)
+	var waits = false
+	for (at, argument) in arguments.enumerated() 'arguments'
+		if not argument.isKnown() 'later'
+			waits = true
+			continue 'arguments'
+		end 'later'
+		let text = argument.written()
+		if at == 0 and text == "-n" then throw ShellRefusal.unknownWord(text)
+		// dash's echo reads escapes.
+		if text.contains("\\") then throw ShellRefusal.unknownWord(text)
+		texts.push(text)
+	end 'arguments'
+	if waits then return ShellCommand.unexpanded
+	return ShellCommand.writes("{texts.joined(separator: " ")}\n")
+end 'shellEcho'
+
+// printed knows `%s` and `\n` in a format, which is used again as long as arguments are left and it takes some.
+function shellPrintf(arguments ShellArguments) returns ShellCommand throws ShellRefusal
+	if arguments.isEmpty() then throw miscounted(ShellBuiltin.printf, arguments: arguments, most: 1)
+	let format = try requiredText(arguments, at: 0)
+	if format.startsWith("-") then throw ShellRefusal.unknownWord(format)
+	var segments = Texts.create(0)
+	for segment in format.split("%s") 'segments'
+		if segment.contains("%") then throw ShellRefusal.unknownWord(format.clone())
+		let unescaped = segment.replace("\\n", with: "\n")
+		if unescaped.contains("\\") then throw ShellRefusal.unknownWord(format.clone())
+		segments.push(unescaped)
+	end 'segments'
+	var values = Texts.create(0)
+	for at in 1 upto arguments.count() 'values'
+		if not isKnownAt(arguments, at: at) then return ShellCommand.unexpanded
+		values.push(writtenAt(arguments, at: at))
+	end 'values'
+	var output = ""
+	var used = 0 as Count
+	while true 'passes'
+		for (at, segment) in segments.enumerated() 'pieces'
+			if at > 0 and used < values.count() 'taken'
+				output = "{output}{table.itemAt(values, at: used)}"
+				used = table.successor(used)
+			end 'taken'
+			output = "{output}{segment}"
+		end 'pieces'
+		if used >= values.count() or segments.count() == 1 then break 'passes'
+	end 'passes'
+	return ShellCommand.writes(output)
+end 'shellPrintf'
+
+function shellRead(arguments ShellArguments) returns ShellCommand throws ShellRefusal
+	if arguments.count() != 1 then throw miscounted(ShellBuiltin.read, arguments: arguments, most: 1)
+	let name = try requiredText(arguments, at: 0)
+	if not isShellName(name) or shellsOwnVariables.contains(name) or name.startsWith(localeVariablePrefix) then throw ShellRefusal.unknownWord(name)
+	return ShellCommand.reads(name)
+end 'shellRead'
+
+function isShellName(name String) returns bool
+	let bytes = name.toByteArray()
+	for (at, byte) in bytes.enumerated() 'bytes'
+		if not isNameByte(byte) or (at == 0 and isDigit(byte)) then return false
+	end 'bytes'
+	return not bytes.isEmpty()
+end 'isShellName'
+
+// shellWaitOrExit is what `wait` or `exit` does, each of which takes a number or nothing.
+function shellWaitOrExit(builtin ShellBuiltin, arguments ShellArguments) returns ShellCommand throws ShellRefusal
+	if arguments.count() > 1 then throw miscounted(builtin, arguments: arguments, most: 1)
+	let waits = builtin == ShellBuiltin.wait
+	if arguments.isEmpty() then return ShellCommand.waitsForJobs if waits else ShellCommand.exitsAsLast
+	if not isKnownAt(arguments, at: 0) then return ShellCommand.unexpanded
+	let number = try shellNumber(writtenAt(arguments, at: 0), most: mostShellNumber)
+	if waits then return ShellCommand.waitsFor(number)
+	return ShellCommand.exits((number mod statusValues) as ShellStatus)
+end 'shellWaitOrExit'
+
+// shellSignalNamed is the signal that dash has a name for.
+function shellSignalNamed(name String) returns ShellSignal throws ShellRefusal
+	if not dashSignalNames.contains(name) then throw ShellRefusal.unknownWord(name.clone())
+	return try target.linuxSignalNumber("SIG{name}") as ShellSignal otherwise panic("model: a signal past the last number")
+end 'shellSignalNamed'
+
+function shellKill(arguments ShellArguments) returns ShellCommand throws ShellRefusal
+	if arguments.isEmpty() then throw miscounted(ShellBuiltin.kill, arguments: arguments, most: 2)
+	let option = try requiredText(arguments, at: 0)
+	if not option.startsWith("-") then throw ShellRefusal.unknownWord(option)
+	let named = option.sliceBytes(1, endPos: option.byteLength()).clone()
+	let signal = try killSignal(named) otherwise throw ShellRefusal.unknownWord(option)
+	if arguments.count() != 2 then throw miscounted(ShellBuiltin.kill, arguments: arguments, most: 2)
+	if not isKnownAt(arguments, at: 1) then return ShellCommand.unexpanded
+	return ShellCommand.kills(signal, pid: try shellNumber(writtenAt(arguments, at: 1), most: mostShellNumber))
+end 'shellKill'
+
+// killSignal is the signal of `kill -SIG`, a number or a name.
+function killSignal(named String) returns ShellSignal throws ShellRefusal
+	if named.isEmpty() or not isDigit(named.byteAt(0)) then return try shellSignalNamed(named)
+	let number = try shellNumber(named, most: mostSignalNumber)
+	return try number as ShellSignal otherwise panic("model: a signal past the last number")
+end 'killSignal'
+
+function shellUlimit(arguments ShellArguments) returns ShellCommand throws ShellRefusal
+	let options = ["-S", "-n"] as Texts
+	for (at, option) in options.enumerated() 'options'
+		if at as Count >= arguments.count() then throw miscounted(ShellBuiltin.ulimit, arguments: arguments, most: 3)
+		let given = try requiredText(arguments, at: at as Count)
+		if given != option then throw ShellRefusal.unknownWord(given)
+	end 'options'
+	if arguments.count() == options.count() then return ShellCommand.printsFileLimit
+	if arguments.count() > 3 then throw miscounted(ShellBuiltin.ulimit, arguments: arguments, most: 3)
+	if not isKnownAt(arguments, at: 2) then return ShellCommand.unexpanded
+	return ShellCommand.setsFileLimit(try shellNumber(writtenAt(arguments, at: 2), most: mostShellNumber))
+end 'shellUlimit'
+
+// tested knows `[ -f F ]` and `[ ! -f F ]`.
+function shellTest(arguments ShellArguments) returns ShellCommand throws ShellRefusal
+	let unclosed = ShellRefusal.unknownWord(ShellBuiltin.bracket.rawValue)
+	if arguments.isEmpty() then throw unclosed
+	let last = table.predecessor(arguments.count())
+	let closer = try requiredText(arguments, at: last)
+	if closer != "]" then throw unclosed
+	var at = 0 as Count
+	var negated = false
+	let first = try requiredText(arguments, at: 0)
+	if last > 0 and first == "!" 'negated'
+		negated = true
+		at = 1
+	end 'negated'
+	if at >= last then throw unclosed
+	let test = try requiredText(arguments, at: at)
+	if test != "-f" then throw ShellRefusal.unknownWord(test)
+	let path = table.successor(at)
+	if path >= last then throw unclosed
+	if table.successor(path) < last then throw ShellRefusal.unknownWord(writtenAt(arguments, at: table.successor(path)))
+	if not isKnownAt(arguments, at: path) then return ShellCommand.unexpanded
+	let named = writtenAt(arguments, at: path)
+	if named.startsWith("-") or testOperators.contains(named) then throw ShellRefusal.unknownWord(named)
+	return ShellCommand.testsFile(named, negated: negated)
+end 'shellTest'
+
+// ShellTrapRequest is what a `trap` of the model asks: an action, empty to ignore, for some signals.
+type ShellTrapRequest
+	var signals as ShellSignals
+	var action as String
+
+	static function make(consumes signals ShellSignals, consumes action String) returns ShellTrapRequest
+		return ShellTrapRequest{signals: signals, action: action}
+	end 'make'
+end 'ShellTrapRequest'
+
+// shellTrapRequest is what the arguments of a `trap` ask, all of which the line has to say, since the action is parsed
+// with the line.
+function shellTrapRequest(arguments ShellArguments) returns ShellTrapRequest throws ShellRefusal
+	if arguments.isEmpty() then throw ShellRefusal.unknownWord("trap")
+	let action = try requiredText(arguments, at: 0)
+	// A first argument that is a number, or the only one, names signals whose action dash resets.
+	let isNumber = not action.isEmpty() and isDigit(action.byteAt(0))
+	if arguments.count() < 2 or action.startsWith("-") or isNumber then throw ShellRefusal.unknownWord(action)
+	var signals = ShellSignals.create(0)
+	for at in 1 upto arguments.count() 'signals'
+		let name = try requiredText(arguments, at: at)
+		let signal = try shellSignalNamed(name)
+		if not isTrappable(signal) then throw ShellRefusal.unknownWord(name)
+		signals.push(signal)
+	end 'signals'
+	return ShellTrapRequest.make(signals, action: action)
+end 'shellTrapRequest'
+
+// isTrappable is whether the model has a trap of a signal: Linux keeps the action of SIGKILL and SIGSTOP, and dash waits
+// for its jobs by SIGCHLD.
+function isTrappable(signal ShellSignal) returns bool
+	for kept in ["SIGCHLD", "SIGKILL", "SIGSTOP"] as Texts 'kept'
+		if signal as Count == target.linuxSignalNumber(kept) then return false
+	end 'kept'
+	return true
+end 'isTrappable'

@@ -108,10 +108,15 @@ type TraceFile implements Equatable
 	static function regular(mutates memory Memory) returns TraceFile throws Miss
 		let mode = try memory.loadWord(traceBuffer + linuxStatModeOffset, width: ir.RawWidth.width32) otherwise panic("model: missing stat result")
 		if (mode and linuxModeTypeMask) != linuxModeRegular then throw Miss.notFound
+		return TraceFile.found(memory)
+	end 'regular'
+
+	// found is the file whose status a call has just given.
+	static function found(mutates memory Memory) returns TraceFile
 		let device = try memory.loadWord(traceBuffer + linuxStatDeviceOffset, width: ir.RawWidth.width64) otherwise panic("model: missing stat result")
 		let inode = try memory.loadWord(traceBuffer + linuxStatInodeOffset, width: ir.RawWidth.width64) otherwise panic("model: missing stat result")
 		return TraceFile{device: device, inode: inode}
-	end 'regular'
+	end 'found'
 end 'TraceFile'
 
 // TraceOperand is the file that a program's argument names for it to read, where it has one.
@@ -344,6 +349,8 @@ extension Machine
 			execArguments then panic("model: {step.name} returned")
 		end 'answer'
 		trace.at = table.successor(trace.at)
+		// The loader's calls of a shell end with the last of the list.
+		if trace.at == trace.steps.count() then return
 		if trace.action() == ProgramStep.openInput and trace.operand.namesNoFile() then trace.at = table.successor(trace.at)
 	end 'receivedTrace'
 
@@ -357,15 +364,15 @@ extension Machine
 		thread.enterImage(entry.entry, sp: sp)
 		thread.running = Running.intrinsicRunning(thread.comm.clone())
 		memory.races.resume(watched)
-		self.traceArguments(image)
+		match image.steps 'image'
+			traced(steps) then self.traceArguments(image, steps: steps)
+			shell(line) then self.putsShell(ShellTrace.start(line.clone(), args: image.args, env: image.env, pid: process.id))
+			ownCode then panic("model: a trace of an image that runs its own code")
+		end 'image'
 	end 'startTrace'
 
-	function traceArguments(mutates self, image ExecImage)
-		let steps = match image.steps 'image'
-			traced(body) gives body.clone()
-			ownCode gives panic("model: a trace of an image that runs its own code")
-		end 'image'
-		var trace = ProgramTrace.start(steps, args: image.args)
+	function traceArguments(mutates self, image ExecImage, steps ProgramSteps)
+		var trace = ProgramTrace.start(steps.clone(), args: image.args)
 		let first = table.itemAt(trace.steps, at: loaderSteps.count())
 		if (first == ProgramStep.exitSuccess or first == ProgramStep.exitFailure) and image.args.count() == 2 'constant'
 			let option = table.itemAt(image.args, at: 1)
@@ -415,53 +422,87 @@ extension Machine
 	function traceStep(mutates self)
 		if thread.resume != Resume.answered and (thread.broken.isBroken() or self.signalDue()) 'signal'
 			if self.switchesAt(SwitchPoint.signalEntry) then return
-			if self.signalDue() 'taken'
-				self.signalAtStart()
-				return
-			end 'taken'
-			let wait = match consumes exchange(thread.broken, value: WaitBreak.unbroken) 'cut'
-				broken(left) gives left
-				unbroken gives panic("model: a traced thread that resumes with no broken wait and no signal")
-			end 'cut'
-			match consumes self.brokenOff(wait, handled: false, restarts: false) 'broken'
-				remade then return
-				resumed then self.block(wait)
-				ended(value) then self.answeredTrace(value)
-			end 'broken'
+			if process.trace.isShell() 'shell'
+				self.shellSignalled()
+			end 'shell' else 'recorded'
+				self.traceSignalled()
+			end 'recorded'
 			return
 		end 'signal'
 		if self.ticked() then return
-		let action = match process.trace 'trace'
-			tracing(active) gives active.action()
-			untraced gives panic("model: a system program without a trace")
-		end 'trace'
-		let number = action.number()
-		if self.switchesAt(SwitchPoint.syscall(number)) then return
+		let answered = thread.resume == Resume.answered
+		if process.trace.isShell() and not answered and not self.shellReaches() then return
+		let point = self.tracePoint()
+		if self.switchesAt(point) then return
 		self.stepped()
-		var value as Count
-		if thread.resume == Resume.answered 'woken'
+		if answered 'woken'
 			thread.resume = Resume.ask
-			value = thread.regs.word(syscallResult())
-		end 'woken' else 'enter'
-			let args = match process.trace 'arguments'
-				tracing(active) gives active.argsFor(action, memory: memory)
-				untraced gives panic("model: no program to make a system call")
-			end 'arguments'
-			match self.registeredCall(number, args: args) 'call'
-				returned(given) then value = given
-				unreturned then return
-			end 'call'
-			thread.regs.setWord(syscallResult(), value: value)
-			if action == ProgramStep.exitSuccess or action == ProgramStep.exitFailure 'refused'
-				self.gap(casewords.GapKind.processes, what: "exit_group refused in a system program")
-				return
-			end 'refused'
-		end 'enter'
+			self.traceAnswered(thread.regs.word(syscallResult()))
+			return
+		end 'woken'
+		let (number, args) = self.traceCall()
+		if number == linuxSysRtSigreturn then self.shellLeavesHandler()
+		match self.registeredCall(number, args: args) 'call'
+			returned(value) then self.traceReturned(number, value: value)
+			unreturned then return
+		end 'call'
+	end 'traceStep'
+
+	function traceReturned(mutates self, number Count, value Count)
+		thread.regs.setWord(syscallResult(), value: value)
+		if number == linuxSysExitGroup 'refused'
+			self.gap(casewords.GapKind.processes, what: "exit_group refused in a system program")
+			return
+		end 'refused'
+		self.traceAnswered(value)
+	end 'traceReturned'
+
+	function traceAnswered(mutates self, value Count)
+		if process.trace.isShell() 'shell'
+			self.shellAnswered(value)
+			return
+		end 'shell'
 		var trace = match consumes exchange(process.trace, value: Tracing.untraced) 'taken'
 			tracing(active) gives active
+			shell or
 			untraced gives panic("model: a system program without a trace")
 		end 'taken'
 		self.receivedTrace(trace, answer: value)
 		process.trace = Tracing.tracing(trace)
-	end 'traceStep'
+	end 'traceAnswered'
+
+	// tracePoint is the switch point of the call that the program is at.
+	function tracePoint() returns SwitchPoint
+		return match process.trace 'trace'
+			tracing(active) gives SwitchPoint.syscall(active.action().number())
+			shell(active) gives active.point()
+			untraced gives panic("model: no program to make a system call")
+		end 'trace'
+	end 'tracePoint'
+
+	// traceCall is the number of the call that the program is at, and its arguments.
+	function traceCall(mutates self) returns (Count, Words)
+		match process.trace 'trace'
+			tracing(active) then return (active.action().number(), active.argsFor(active.action(), memory: memory))
+			shell(active) then return active.callMade(memory)
+			untraced then panic("model: no program to make a system call")
+		end 'trace'
+	end 'traceCall'
+
+	// traceSignalled is the point of delivery of a program that handles no signal.
+	function traceSignalled(mutates self)
+		if self.signalDue() 'taken'
+			self.signalAtStart()
+			return
+		end 'taken'
+		let wait = match consumes exchange(thread.broken, value: WaitBreak.unbroken) 'cut'
+			broken(left) gives left
+			unbroken gives panic("model: a traced thread that resumes with no broken wait and no signal")
+		end 'cut'
+		match consumes self.brokenOff(wait, handled: false, restarts: false) 'broken'
+			remade then return
+			resumed then self.block(wait)
+			ended(value) then self.answeredTrace(value)
+		end 'broken'
+	end 'traceSignalled'
 end 'Machine'

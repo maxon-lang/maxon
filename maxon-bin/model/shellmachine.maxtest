@@ -1,0 +1,431 @@
+// The model's shell held to the answers of the real one, and to the same answers under the orders of events that seeds of the search draw.
+
+// The cells of a row of the answers but its line and its processes.
+let nameCell = 0 as Count
+
+let argumentsCell = 2 as Count
+
+let inputCell = 3 as Count
+
+let outputCell = 4 as Count
+
+let errorCell = 5 as Count
+
+// The limit of open files that the answers' shell had, which its row `ulimit-reports` gives.
+let answeredFileLimit = 20000 as Count
+
+// The process of the rig that starts the shell sleeps for longer than any row takes.
+let keeperSeconds = "100000"
+
+// The first process that the rig's keeper starts, which is the shell.
+let shellProcess = 1 as Count
+
+// ShellProcessSeen is what the test saw of a process that a shell made, or the shell itself: its parent and how it was made, each execve
+// of it, and its end.
+type ShellProcessSeen
+	var parent as Count
+	var made as String
+	var execs as Texts
+	var ending as String
+
+	static function make(parent Count, made String) returns ShellProcessSeen
+		return ShellProcessSeen{parent: parent, made: made.clone(), execs: Texts.create(0), ending: ""}
+	end 'make'
+end 'ShellProcessSeen'
+
+typealias ShellProcessesSeen = Array with ShellProcessSeen
+
+// ShellSeen is what a run of the shell gave: its output, its error and its processes, the shell first, and the order in which their
+// execves, the signals that a shell takes and their ends came.
+type ShellSeen
+	var output as String
+	var error as String
+	var processes as ShellProcessesSeen
+	var order as Texts
+
+	static function new() returns ShellSeen
+		return ShellSeen{output: "", error: "", processes: ShellProcessesSeen.create(0), order: Texts.create(0)}
+	end 'new'
+
+	// names gives each process a name by its parent and its place among the children of that, which no order of events changes.
+	function names() returns Texts
+		var names = Texts.create(0)
+		for (at, process) in processes.enumerated() 'processes'
+			if at == 0 'shell'
+				names.push("p0")
+				continue 'processes'
+			end 'shell'
+			var before = 0 as Count
+			for earlier in 1 upto at as Count 'earlier'
+				if table.itemAt(processes, at: earlier).parent == process.parent then before = table.successor(before)
+			end 'earlier'
+			names.push("{table.itemAt(names, at: process.parent)}.{before}")
+		end 'processes'
+		return names
+	end 'names'
+
+	// text is all of it but the order. pids are the texts that stand for the processes in what the shell wrote.
+	function text(pids Texts) returns String
+		let names = self.names()
+		var lines = Texts.create(0)
+		for (at, process) in processes.enumerated() 'processes'
+			let made = "" if at == 0 else " made={process.made}"
+			let execs = "" if process.execs.isEmpty() else " {process.execs.joined(separator: " ")}"
+			lines.push("{table.itemAt(names, at: at as Count)}{made}{execs} end={process.ending}")
+		end 'processes'
+		lines.sort()
+		return "output [{namedIn(output, pids: pids, names: names)}]\nerror [{namedIn(error, pids: pids, names: names)}]\n{lines.joined(separator: "\n")}"
+	end 'text'
+end 'ShellSeen'
+
+// namedIn is a text with the names of the processes in the place of their pids.
+function namedIn(text String, pids Texts, names Texts) returns String
+	var named = text.clone()
+	for (at, pid) in pids.enumerated() 'pids'
+		named = named.replace(pid, with: "<{table.itemAt(names, at: at as Count)}>")
+	end 'pids'
+	return named
+end 'namedIn'
+
+// numberedProcess is the place of a process that the answers name.
+function numberedProcess(name String) returns Count
+	return try Count.fromString(name.sliceBytes("p".byteLength(), endPos: name.byteLength()).clone()) otherwise panic("model: the answers name no process {name}")
+end 'numberedProcess'
+
+// answeredShell is a row of the answers as a ShellSeen.
+function answeredShell(cells Texts) returns ShellSeen
+	var seen = ShellSeen.new()
+	seen.output = cellText(table.itemAt(cells, at: outputCell))
+	seen.error = cellText(table.itemAt(cells, at: errorCell))
+	for at in firstProcessCell upto cells.count() 'processes'
+		var process = ShellProcessSeen.make(0, made: "")
+		for word in table.itemAt(cells, at: at).split(" ") 'words'
+			let halves = word.split("=")
+			let value = table.itemAt(halves, at: table.predecessor(halves.count())).clone()
+			if word.startsWith("parent=") then process.parent = numberedProcess(value)
+			if word.startsWith("made=") then process.made = value.clone()
+			if word.startsWith("end=") then process.ending = value.clone()
+			let isOfExec = word.startsWith("exec=") or word.startsWith("arg=") or word.startsWith("ignored=") or word.startsWith("stdin=")
+			if isOfExec then process.execs.push(cellText(word))
+		end 'words'
+		seen.processes.push(process)
+	end 'processes'
+	return seen
+end 'answeredShell'
+
+function literalWord(text String) returns ShellWord
+	return ShellWord.make(text.clone(), parts: [ShellPart.text(text.clone())] as ShellParts)
+end 'literalWord'
+
+// keptShell is a machine whose first process is about to start `/bin/sh -c line arguments` and sleeps from then on, so that the run
+// goes on for as long as a process of the shell does.
+function keptShell(line String, arguments Texts, input ByteArray) returns Machine
+	// A program that the machine loads takes the headers of the run's image for its own.
+	var m = rigOf(ir.irProject(target: ast.Target.linuxX64()), linked: backend.linkOfImage(ast.TargetSystem.linux), input: input, seed: 0)
+	m.probes = false
+	let files = [answeredFileLimit, answeredFileLimit] as Words
+	for (at, limit) in files.enumerated() 'limits'
+		table.setItemAt(m.process.limits, at: limitsOfFiles + at as Count, value: limit)
+	end 'limits'
+	var words = [literalWord(shellPath), literalWord("-c"), literalWord(line)] as ShellWords
+	for argument in arguments 'arguments'
+		words.push(literalWord(argument))
+	end 'arguments'
+	let steps = [ShellStep.command(words), ShellStep.command([literalWord("/usr/bin/sleep"), literalWord(keeperSeconds)] as ShellWords), ShellStep.shellEnds] as ShellSteps
+	let rows = Counts.filled(steps.count(), value: 1)
+	let keeping = ShellLine.make(steps, rows: rows)
+	var keeper = ShellTrace.start(keeping, args: [shellPath, "-c", "", "keeper"] as Texts, env: ["PATH=/usr/bin", "LC_ALL=C"] as Texts, pid: firstProcessId)
+	keeper.loading.at = keeper.loading.steps.count()
+	keeper.acts.clear()
+	m.memory.map(stackTop - initialStackBytes, length: initialStackBytes, protection: linuxProtReadWrite)
+	m.thread.regs.setSp(stackTop - linuxPageBytes)
+	m.thread.running = Running.intrinsicRunning("keeper")
+	m.process.trace = Tracing.shell(keeper)
+	return m
+end 'keptShell'
+
+function inputNamed(mutates m Machine) returns String
+	let descriptor = try m.process.fds.at(backend.linuxStdinFd as Count) otherwise return "closed"
+	if descriptor.file == 0 then return "input"
+	let entry = try m.system.files.file(descriptor.file).entry.index() otherwise panic("model: an input that has no name")
+	let path = m.system.tree.pathOf(entry)
+	return (try path.cutPrefix("{workingPath}/") otherwise path).clone()
+end 'inputNamed'
+
+function signalNamed(number Count) returns String
+	return (try target.signalNumbered(number, linuxSystem: true) otherwise panic("model: no signal {number}")).name.clone()
+end 'signalNamed'
+
+// execSeen is the execve that the running process has begun, as the answers have one.
+function execSeen(mutates m Machine) returns Texts
+	let image = match m.process.execPending 'exec'
+		pending(entered) gives entered.clone()
+		noExec gives panic("model: no execve has begun")
+	end 'exec'
+	var words = ["exec={image.path}"] as Texts
+	for argument in image.args 'arguments'
+		words.push("arg={argument}")
+	end 'arguments'
+	var ignored = Texts.create(0)
+	for (number, action) in m.process.actions.enumerated() 'actions'
+		if action.handler == linuxSigIgnore then ignored.push(signalNamed(number as Count))
+	end 'actions'
+	words.push("ignored={ignored.joined(separator: ",") if not ignored.isEmpty() else "-"}")
+	words.push("stdin={inputNamed(m)}")
+	return words
+end 'execSeen'
+
+function endSeen(status Count) returns String
+	let signal = status and waitSignalMask
+	return "signal:{signalNamed(signal)}" if signal != 0 else "exit:{waitStatus(status)}"
+end 'endSeen'
+
+// handlesSignal is whether the running process is a shell whose handler has yet to return.
+function handlesSignal(m Machine) returns bool
+	return match m.process.trace 'trace'
+		shell(shell) gives not shell.acts.isEmpty() and try (shell.nextCall().number() == linuxSysRtSigreturn) otherwise false
+		tracing or
+		untraced gives false
+	end 'trace'
+end 'handlesSignal'
+
+// ShellWatch is what the test has seen of each process of the machine by now, by its place, the keeper and its sleep among them.
+type ShellWatch
+	var processes as ShellProcessesSeen
+	var order as Texts
+	var executing as ShellClosings
+	var handling as ShellClosings
+
+	static function new() returns ShellWatch
+		return ShellWatch{processes: ShellProcessesSeen.create(0), order: Texts.create(0), executing: ShellClosings.create(0), handling: ShellClosings.create(0)}
+	end 'new'
+
+	// looks notes what a step of the machine has done.
+	function looks(mutates self, mutates m Machine)
+		for at in processes.count() upto m.system.children.count() 'made'
+			let child = table.itemAt(m.system.children, at: at)
+			processes.push(ShellProcessSeen.make(child.birthParent as Count, made: "vfork" if child.vfork else "clone"))
+			executing.push(false)
+			handling.push(false)
+		end 'made'
+		let running = m.processAt as Count
+		let isExecuting = m.process.execPending.isPending()
+		if isExecuting and not table.itemAt(executing, at: running) 'exec'
+			for word in execSeen(m) 'words'
+				(try processes.get(running as ElementIndex) otherwise panic("model: a process that the test has not seen")).execs.push(word.clone())
+			end 'words'
+			order.push("exec {running}")
+		end 'exec'
+		table.setItemAt(executing, at: running, value: isExecuting)
+		let isHandling = handlesSignal(m)
+		if isHandling and not table.itemAt(handling, at: running) then order.push("signal {running}")
+		table.setItemAt(handling, at: running, value: isHandling)
+		for at in shellProcess upto processes.count() 'ended'
+			let child = table.itemAt(m.system.children, at: at)
+			if child.state == ChildState.live or table.itemAt(processes, at: at).ending != "" then continue 'ended'
+			(try processes.get(at as ElementIndex) otherwise panic("model: a process that the test has not seen")).ending = endSeen(child.status)
+			order.push("end {at}")
+		end 'ended'
+	end 'looks'
+
+	// isOver is whether every process of the shell has ended.
+	function isOver() returns bool
+		if processes.count() <= shellProcess then return false
+		for at in shellProcess upto processes.count() 'processes'
+			let process = table.itemAt(processes, at: at)
+			let isKeepers = process.parent == firstProcess as Count and at != shellProcess
+			if not isKeepers and process.ending == "" then return false
+		end 'processes'
+		return true
+	end 'isOver'
+end 'ShellWatch'
+
+// keeperGoesOn has the keeper, which has started the shell, start its sleep: it is to say nothing of how the shell ends.
+function keeperGoesOn(mutates m Machine)
+	if m.processAt != firstProcess or m.thread.standsAtCall() then return
+	var keeper = m.takesShell()
+	if keeper.at == 1 then keeper.acts.clear()
+	m.putsShell(keeper)
+end 'keeperGoesOn'
+
+// shellRun is what the shell of a machine did, and the pids of its processes.
+function shellRun(mutates m Machine) returns (ShellSeen, Texts)
+	var watch = ShellWatch.new()
+	let lowered = opt.LoweredLists.create(0)
+	watch.looks(m)
+	while not watch.isOver() and not m.ended() 'steps'
+		executeWatched(m, lowered: lowered)
+		watch.looks(m)
+		if watch.processes.count() > shellProcess then keeperGoesOn(m)
+	end 'steps'
+	var seen = ShellSeen.new()
+	var pids = Texts.create(0)
+	if m.ended() 'ended'
+		seen.error = m.takeEnding().text()
+		return (seen, pids)
+	end 'ended'
+	seen.output = String.from(m.system.files.written(backend.linuxStdoutFd))
+	seen.error = String.from(m.system.files.written(backend.linuxStderrFd))
+	seen.order = watch.order.clone()
+	// The places of the shell's processes, without the keeper and its sleep.
+	var places = Counts.create(0)
+	for (at, process) in watch.processes.enumerated() 'kept'
+		if at == firstProcess as ElementIndex or (process.parent == firstProcess as Count and at != shellProcess as ElementIndex) then continue 'kept'
+		var kept = process.clone()
+		kept.parent = 0
+		for (place, known) in places.enumerated() 'parent'
+			if known == process.parent then kept.parent = place as Count
+		end 'parent'
+		places.push(at as Count)
+		seen.processes.push(kept)
+		pids.push("{table.itemAt(m.system.children, at: at as Count).id}")
+	end 'kept'
+	return (seen, pids)
+end 'shellRun'
+
+typealias ShellAnswerRows = Array with Texts
+
+function answeredRows() returns ShellAnswerRows
+	let answers = try File.readText(FilePath.init(answersPath)) otherwise panic("model: {answersPath} cannot be read")
+	var rows = ShellAnswerRows.create(0)
+	for row in answers.split("\n") 'rows'
+		if row.isEmpty() or row.startsWith("#") then continue 'rows'
+		var cells = Texts.create(0)
+		for cell in row.split("\t") 'cells'
+			cells.push(cell.clone())
+		end 'cells'
+		rows.push(cells)
+	end 'rows'
+	return rows
+end 'answeredRows'
+
+function answeredArguments(cells Texts) returns Texts
+	var arguments = Texts.create(0)
+	let cell = table.itemAt(cells, at: argumentsCell)
+	if cell == "-" then return arguments
+	for word in cell.split(" ") 'words'
+		arguments.push(cellText(word).sliceBytes("arg=".byteLength(), endPos: cellText(word).byteLength()).clone())
+	end 'words'
+	return arguments
+end 'answeredArguments'
+
+test 'the shell gives what the real one gives, for every line of the answers'
+	var failed = Texts.create(0)
+	for cells in answeredRows() 'rows'
+		let line = cellText(table.itemAt(cells, at: lineCell))
+		var m = keptShell(line, arguments: answeredArguments(cells), input: cellText(table.itemAt(cells, at: inputCell)).toByteArray())
+		let (seen, pids) = shellRun(m)
+		let answered = answeredShell(cells)
+		var names = Texts.create(0)
+		for at in 0 upto answered.processes.count() 'names'
+			names.push("p{at}")
+		end 'names'
+		if seen.text(pids) != answered.text(names) then failed.push("### {table.itemAt(cells, at: nameCell)}: {line}\n--- wanted\n{answered.text(names)}\n--- given\n{seen.text(pids)}\n")
+	end 'rows'
+	Expect.equal(failed.joined(separator: ""), expected: "")
+end 'the shell gives what the real one gives, for every line of the answers'
+
+// How many seeds of the search each line below runs under.
+let shellSeeds = 60 as Count
+
+// ShellOrders is what the runs of a line under the seeds gave: each answer and each order of events, once.
+type ShellOrders
+	var answers as Texts
+	var orders as Texts
+
+	static function new() returns ShellOrders
+		return ShellOrders{answers: Texts.create(0), orders: Texts.create(0)}
+	end 'new'
+
+	function takes(mutates self, seen ShellSeen)
+		let shell = "no process" if seen.processes.isEmpty() else table.itemAt(seen.processes, at: 0).ending.clone()
+		let answer = "{seen.output}{seen.error}{shell}"
+		if not answers.contains(answer) then answers.push(answer)
+		let order = seen.order.joined(separator: ", ")
+		if not orders.contains(order) then orders.push(order)
+	end 'takes'
+end 'ShellOrders'
+
+function searchedShell(line String) returns ShellOrders
+	var given = ShellOrders.new()
+	var first = keptShell(line, arguments: Texts.create(0), input: ByteArray.create(0))
+	let (_, _) = shellRun(first)
+	for seed in 1 to shellSeeds 'seeds'
+		var m = keptShell(line, arguments: Texts.create(0), input: ByteArray.create(0))
+		m.memory.races.ask(RaceMode.ends)
+		m.system.scheduler = Search.drawn(interp.seedOf(seed), calibrated: first.switchPoints, processors: casewords.ProcessorChoices.every())
+		let (seen, _) = shellRun(m)
+		given.takes(seen)
+	end 'seeds'
+	return given
+end 'searchedShell'
+
+// expectSearched holds a line to its answers, each of which some seed gives, under more than one order of its events.
+function expectSearched(line String, answers Texts) throws TestFailure
+	var given = searchedShell(line)
+	given.answers.sort()
+	try Expect.equal(given.answers.joined(separator: "|"), expected: answers.joined(separator: "|"), message: line)
+	try Expect.isTrue(given.orders.count() > 1, message: "{line}: one order of events alone: {given.orders.joined(separator: "; ")}")
+end 'expectSearched'
+
+test 'two jobs and a wait for both give the same under every order of their events'
+	try expectSearched("sleep 0 & sleep 0 & wait; echo over", answers: ["over\nexit:0"] as Texts)
+	try expectSearched("( sleep 0; sleep 0 ) & sh -c 'exit 3' & wait $!; echo $?; wait", answers: ["3\nexit:0"] as Texts)
+end 'two jobs and a wait for both give the same under every order of their events'
+
+test 'a shell that ends beside its job ends with its own status, whether the job has started its program or not'
+	try expectSearched("sleep 0 & exit 7", answers: ["exit:7"] as Texts)
+	try expectSearched("( sleep 0 & ); exit 7", answers: ["exit:7"] as Texts)
+end 'a shell that ends beside its job ends with its own status, whether the job has started its program or not'
+
+test 'a trap runs once for a signal that a job sends, wherever it finds the shell'
+	try expectSearched("trap 'echo trapped' TERM; ( kill -TERM $$ ) & wait $!; wait $!; echo $?", answers: ["trapped\n0\nexit:0"] as Texts)
+	try expectSearched("trap 'exit 4' TERM; ( kill -TERM $$ ) & while :; do :; done", answers: ["exit:4"] as Texts)
+	try expectSearched("( kill -TERM $$ ) & while :; do sleep 0; done", answers: ["signal:SIGTERM"] as Texts)
+	try expectSearched("( kill -INT $$ ) & while :; do sleep 0; done", answers: ["signal:SIGINT"] as Texts)
+end 'a trap runs once for a signal that a job sends, wherever it finds the shell'
+
+test 'a signal with a trap that comes in a wait ends it, and one that comes before it does not'
+	try expectSearched("trap 'echo trapped' TERM; ( kill -TERM $$; sleep 1 ) & wait $!; echo $?", answers: ["trapped\n0\nexit:0", "trapped\n143\nexit:0"] as Texts)
+	try expectSearched("trap 'echo trapped' TERM; ( kill -TERM $$; sleep 1 ) & wait; echo $?", answers: ["trapped\n0\nexit:0", "trapped\n143\nexit:0"] as Texts)
+end 'a signal with a trap that comes in a wait ends it, and one that comes before it does not'
+
+// shellGap is the gap of an execve of `sh` with arguments and an environment.
+function shellGap(args Texts, env Texts) returns String
+	var m = newRig()
+	let exec = execOf(m, path: "/bin/sh", args: args, env: env)
+	return metGap(m, number: linuxSysExecve, args: exec).what.clone()
+end 'shellGap'
+
+test 'a form of sh that is not -c and a line is a gap, and so is an environment by which dash does something else'
+	let none = Texts.create(0)
+	for form in [["sh"], ["sh", "script"], ["sh", "-c"], ["sh", "-e", "-c", ":"], ["sh", "-c", "-e", ":"], ["-sh", "-c", ":"]] as ShellAnswerRows 'forms'
+		Expect.equal(shellGap(form, env: none), expected: "execve of /bin/sh with arguments that the model has no run of it for: {form.joined(separator: " ")}")
+	end 'forms'
+	for variable in ["IFS=,", "PPID=1", "OPTIND=2", "LINENO=3", "PATH=/bin%func"] as Texts 'variables'
+		Expect.equal(shellGap(["sh", "-c", ":"] as Texts, env: ["HOME=/", variable.clone()] as Texts), expected: "execve of /bin/sh with {variable} in its environment")
+	end 'variables'
+end 'a form of sh that is not -c and a line is a gap, and so is an environment by which dash does something else'
+
+test 'a word that the shell does not know is a gap that names it before the line has begun'
+	Expect.equal(shellGap(["sh", "-c", "echo a; case x in esac"] as Texts, env: Texts.create(0)), expected: "the shell's word \"case\"")
+end 'a word that the shell does not know is a gap that names it before the line has begun'
+
+function shellGapInRun(line String) returns String
+	var m = keptShell(line, arguments: Texts.create(0), input: ByteArray.create(0))
+	let (seen, _) = shellRun(m)
+	return seen.error
+end 'shellGapInRun'
+
+test 'a program that an Ubuntu has and the model has not is a gap and not one that is not found'
+	for line in ["rm -f F", "/bin/rm -f F", "exec rm -f F", "( rm -f F )"] as Texts 'lines'
+		Expect.isTrue(shellGapInRun(line).contains("execve of ") and shellGapInRun(line).contains("bin/rm"), message: "{line}: {shellGapInRun(line)}")
+	end 'lines'
+	Expect.isTrue(shellGapInRun("grep x").contains("execve of /usr/bin/grep"), message: shellGapInRun("grep x"))
+end 'a program that an Ubuntu has and the model has not is a gap and not one that is not found'
+
+// The order is that of `env` run by the real shell with this environment.
+test 'a shell gives its programs its variables in the order of its lists, with the directory that it works in'
+	let env = ["Z=1", "PATH=/usr/bin", "A=1", "B=2", "x-y=3", "HOME=/", "Q=9", "TERM=xterm", "A=7", "LC_ALL=C", "LANG=C", "MAIL=/m", "PS1=x", "none=", "valueless"] as Texts
+	Expect.equal(shellEnvironment(env, directory: "/tmp").joined(separator: " "), expected: "MAIL=/m HOME=/ none= Z=1 PS1=x Q=9 A=7 TERM=xterm PATH=/usr/bin LANG=C B=2 LC_ALL=C PWD=/tmp")
+end 'a shell gives its programs its variables in the order of its lists, with the directory that it works in'

@@ -1,0 +1,339 @@
+// `shellanswers`: what the real `sh` of this system gives for each rule, as the rows that the machine model's shell is held to.
+
+let answersFile = "maxon-bin/model/shellanswers.tsv"
+
+let shellPath = "/bin/sh"
+
+let straceName = "strace"
+
+let tracedCalls = "execve,clone,clone3,vfork,fork,rt_sigaction,dup,dup2,dup3,fcntl,open,openat,close"
+
+let runDeadlineMs = 30000 as WaitDeadlineMs
+
+// rounds is how often each rule runs: its row must be the same every time.
+let rounds = 10
+
+let collectLimit = 1024 * 1024
+
+typealias PidNames = Map with String, String
+
+typealias ProcessList = Array with Process
+
+// noTime is past the time of every creation.
+let noTime = u64.max as Microseconds
+
+export function shellAnswersUsage() returns StringArray
+	return ["  probes shellanswers [--write]", "      Run each rule of shellanswers/rules.maxon on {shellPath}, plainly and under `{straceName} -f`, ten times, and hold", "      {answersFile} to what it gave, or write it with --write. Linux only, with {straceName}."]
+end 'shellAnswersUsage'
+
+// shellAnswers holds the answers below the checkout root to the real shell's, or writes them.
+export function shellAnswers(root FilePath, write bool) returns bool
+	let held = try answerAll(root, write: write) otherwise (e) 'stopped'
+		printError("probes: shellanswers: {e.text()}\n")
+		return false
+	end 'stopped'
+	return held
+end 'shellAnswers'
+
+function answerAll(root FilePath, write bool) returns bool throws Broken
+	try requireCleanSignals()
+	let header = try headerLines()
+	var rows = StringArray.create(0)
+	for rule in allRules() 'rules'
+		let row = try rowOf(rule)
+		for round in 1 upto rounds 'again'
+			let other = try rowOf(rule)
+			if other != row then throw Broken.stopped("the rule {rule.name} gave two rows, the second in round {round + 1}:\n{row}\n{other}")
+		end 'again'
+		rows.push(row)
+	end 'rules'
+	let path = root.join(answersFile)
+	if write 'write'
+		var lines = header.clone()
+		lines.append(rows.clone())
+		try File.writeText(path, content: "{lines.joined(separator: "\n")}\n") otherwise throw Broken.stopped("cannot write {path.path}")
+		print("wrote {rows.count()} rules to {path.path}\n")
+		return true
+	end 'write'
+	let text = try File.readText(path) otherwise throw Broken.stopped("cannot read {path.path}")
+	var written = StringArray.create(0)
+	for line in text.lines() 'lines'
+		if not line.startsWith("#") and line != "" then written.push(line.clone())
+	end 'lines'
+	var differ = 0 as Count
+	for row in rows 'fresh'
+		if not written.contains(row) 'differs'
+			differ = try differ + 1 otherwise panic("answerAll: more rows than a count holds")
+			print("FAIL: the file has no row\n{row}\n")
+		end 'differs'
+	end 'fresh'
+	if written.count() != rows.count() 'counts'
+		print("FAIL: the file has {written.count()} rows and the rules give {rows.count()}\n")
+		return false
+	end 'counts'
+	print("{rows.count()} rules, {differ} with another answer\n")
+	return differ == 0
+end 'answerAll'
+
+// Ran is one run of a program.
+type Ran
+	export var output as String
+	export var errors as String
+	export var ended as String
+
+	static function make(consumes output String, consumes errors String, consumes ended String) returns Self
+		return Self{output: output, errors: errors, ended: ended}
+	end 'make'
+end 'Ran'
+
+function run(program String, arguments StringArray, directory FilePath, input String) returns Ran throws Broken
+	var config = Configuration.create(Executable.name(program.clone()), deadline: runDeadlineMs)
+	config.arguments = arguments.clone()
+	config.workingDirectory = WorkingDirectory.at(directory.clone())
+	var variables = EnvMap.create()
+	variables.upsert("PATH", value: "/usr/bin")
+	variables.upsert("LC_ALL", value: "C")
+	config.environment = Environment.custom(variables)
+	config.standardInput = InputSource.bytes(input.clone())
+	config.standardOutput = OutputDestination.collect(collectLimit)
+	config.standardError = OutputDestination.collect(collectLimit)
+	let collected = try config.run() otherwise (e) 'unfinished'
+		throw Broken.stopped("{program} {arguments.joined(separator: " ")}: {e.displayReason()}")
+	end 'unfinished'
+	let ended = match collected.status 'status'
+		exited(code) gives "exit:{code}"
+		signalled(signal) gives "signal:{try signalName(signal)}"
+	end 'status'
+	return Ran.make(collected.stdout.clone(), errors: collected.stderr.clone(), ended: ended)
+end 'run'
+
+function signalName(number SignalNumber) returns String throws Broken
+	for signal in TracedSignal.allCases 'signals'
+		if signal.number() == number then return signal.rawValue
+	end 'signals'
+	throw Broken.stopped("the signal {number} has no row in TracedSignal")
+end 'signalName'
+
+// requireCleanSignals refuses to run where this process's children would start with a signal ignored or blocked, which the
+// shell would inherit.
+function requireCleanSignals() throws Broken
+	let here = try Directory.currentPath() otherwise throw Broken.stopped("the working directory cannot be read")
+	let status = try run("cat", arguments: ["/proc/self/status"], directory: here, input: "")
+	for line in status.output.lines() 'lines'
+		if (line.startsWith("SigIgn:") or line.startsWith("SigBlk:")) and not line.endsWith("0000000000000000") then throw Broken.stopped("children start with {line}: run from a shell that ignores and blocks no signal")
+	end 'lines'
+end 'requireCleanSignals'
+
+function headerLines() returns StringArray throws Broken
+	let here = try Directory.currentPath() otherwise throw Broken.stopped("the working directory cannot be read")
+	let version = try run("dpkg-query", arguments: ["-W", "-f", "$\{Package\} $\{Version\}", "dash"], directory: here, input: "")
+	let release = try run("cat", arguments: ["/etc/os-release"], directory: here, input: "")
+	let kernel = try run("uname", arguments: ["-rm"], directory: here, input: "")
+	var system = ""
+	for line in release.output.lines() 'lines'
+		if line.startsWith("PRETTY_NAME=") then system = beforeText(try afterText(line, found: "\""), found: "\"")
+	end 'lines'
+	var lines = StringArray.create(0)
+	lines.push("# What {shellPath} gives for each rule of tools/probes/shellanswers/rules.maxon, which the machine model's shell is held to.")
+	lines.push("# Shell: {version.output} ({shellPath}). System: {system}, Linux {kernel.output.trim()}.")
+	lines.push("# Written by `./tools/gate.sh program tools/probes && bin/probes shellanswers --write`, run at the checkout's root.")
+	lines.push("# Each rule runs as `{shellPath} -c <line> <args>` with PATH=/usr/bin, LC_ALL=C, in an empty directory, its input on a pipe,")
+	lines.push("# plainly (output, error, end) and under `{straceName} -ff` (the processes). A row is tab-separated, and `-` is a cell that")
+	lines.push("# holds nothing (a cell of `-` alone is written `\\-`). In every cell `\\\\` is a backslash, `\\n` a newline and `\\t` a tab; in a")
+	lines.push("# word of the args and process cells `\\s` is a blank too.")
+	lines.push("#   name     the rule")
+	lines.push("#   line     the line that -c is given")
+	lines.push("#   args     the words after it, each written `arg=<word>`, a blank between two")
+	lines.push("#   input    the bytes of standard input")
+	lines.push("#   output   the bytes of standard output; a process's pid in it or in error is written as its name, p0, p1, ...")
+	lines.push("#   error    the bytes of standard error")
+	lines.push("#   end      how the shell ended: exit:<status> or signal:<name>")
+	lines.push("#   then one cell for each process, in the order of creation, of words with a blank between two:")
+	lines.push("#     p<n>, and but for p0 parent=p<n> and made=vfork|clone; for each exec of it, exec=<path>, its arg=<word>s,")
+	lines.push("#     ignored=<signal names in order of number, with commas, or -> and stdin=input|/dev/null|closed|<file>; last end=exit:<status>|signal:<name>")
+	return lines
+end 'headerLines'
+
+// escapeText writes a backslash, a newline and a tab as escapes.
+function escapeText(text String) returns String
+	return text.replace("\\", with: "\\\\").replace("\n", with: "\\n").replace("\t", with: "\\t")
+end 'escapeText'
+
+function escapeWord(word String) returns String
+	return escapeText(word).replace(" ", with: "\\s")
+end 'escapeWord'
+
+function cellOf(escaped String) returns String
+	if escaped == "" then return "-"
+	if escaped == "-" then return "\\-"
+	return escaped.clone()
+end 'cellOf'
+
+// rowOf is the rule's row, of one plain run and one traced.
+function rowOf(rule Rule) returns String throws Broken
+	let plain = try inFreshDirectory(rule, traced: false)
+	let traced = try inFreshDirectory(rule, traced: true)
+	var arguments = StringArray.create(0)
+	for word in rule.arguments 'words'
+		arguments.push("arg={escapeWord(word)}")
+	end 'words'
+	let output = withNames(traced.ran.output, names: traced.names)
+	let errors = withNames(traced.ran.errors, names: traced.names)
+	// The plain run has pids of its own, so where a pid was named only the digits may differ.
+	let named = output != traced.ran.output or errors != traced.ran.errors
+	let sameOutput = maskedDigits(plain.ran.output) == maskedDigits(traced.ran.output) if named else plain.ran.output == traced.ran.output
+	let sameErrors = maskedDigits(plain.ran.errors) == maskedDigits(traced.ran.errors) if named else plain.ran.errors == traced.ran.errors
+	if not sameOutput or not sameErrors or plain.ran.ended != traced.ran.ended then throw Broken.stopped("the rule {rule.name} differs under {straceName}: {plain.ran.ended} `{plain.ran.output}` `{plain.ran.errors}` against {traced.ran.ended} `{traced.ran.output}` `{traced.ran.errors}`")
+	var cells = [rule.name.clone(), cellOf(escapeText(rule.line)), cellOf(arguments.joined(separator: " ")), cellOf(escapeText(rule.input)), cellOf(escapeText(output)), cellOf(escapeText(errors)), traced.ran.ended.clone()]
+	cells.append(traced.processes.clone())
+	return cells.joined(separator: "\t")
+end 'rowOf'
+
+// Taken is a run of a rule, and of a traced one its processes' cells and the names of their pids.
+type Taken
+	export var ran as Ran
+	export var processes as StringArray
+	export var names as PidNames
+
+	static function make(consumes ran Ran, consumes processes StringArray, consumes names PidNames) returns Self
+		return Self{ran: ran, processes: processes, names: names}
+	end 'make'
+end 'Taken'
+
+function inFreshDirectory(rule Rule, traced bool) returns Taken throws Broken
+	let made = try Directory.createTemporary("shellanswers") otherwise throw Broken.stopped("no temporary directory")
+	let taken = try takeIn(made, rule: rule, traced: traced) otherwise (e) 'stopped'
+		_ = Directory.removeTree(made)
+		throw e
+	end 'stopped'
+	_ = Directory.removeTree(made)
+	return taken
+end 'inFreshDirectory'
+
+function takeIn(made FilePath, rule Rule, traced bool) returns Taken throws Broken
+	let top = try made.resolvedPhysically() otherwise throw Broken.stopped("{made.path} cannot be resolved")
+	let work = top.join("work")
+	let traces = top.join("traces")
+	for directory in [work.clone(), traces.clone()] 'directories'
+		try Directory.createAll(directory) otherwise throw Broken.stopped("cannot create {directory.path}")
+	end 'directories'
+	var arguments = ["-c", rule.line.clone()]
+	arguments.append(rule.arguments.clone())
+	if not traced 'plain'
+		let ran = try run(shellPath, arguments: arguments, directory: work, input: rule.input)
+		return Taken.make(ran, processes: StringArray.create(0), names: PidNames.create())
+	end 'plain'
+	var straced = ["-ff", "-ttt", "-y", "-s", "65536", "-o", traces.join("t").path.clone(), "-e", "trace={tracedCalls}", shellPath]
+	straced.append(arguments)
+	let ran = try run(straceName, arguments: straced, directory: work, input: rule.input)
+	let processes = try readProcesses(traces, directory: work.path)
+	return try takenFrom(ran, processes: processes)
+end 'takeIn'
+
+// readProcesses reads each process's trace, a parent before its children, from the shell's own.
+function readProcesses(traces FilePath, directory String) returns ProcessList throws Broken
+	let files = try Directory.list(traces) otherwise throw Broken.stopped("cannot list {traces.path}")
+	var texts = PidNames.create()
+	for file in files 'files'
+		let text = try File.readText(file) otherwise throw Broken.stopped("cannot read {file.path}")
+		texts.upsert(try afterText(file.filename(), found: "."), value: text)
+	end 'files'
+	var shells = StringArray.create(0)
+	for file in files 'roots'
+		let pid = try afterText(file.filename(), found: ".")
+		let text = try texts.get(pid) otherwise panic("readProcesses: a listed file")
+		// Only the run's own shell is named by this path: a rule's `sh` is found on PATH.
+		if text.contains("execve(\"{shellPath}\"") then shells.push(pid.clone())
+	end 'roots'
+	if shells.count() != 1 then throw Broken.stopped("{shells.count()} traces of the shell itself")
+	let shell = try PidNumber.fromDigits(shells.get(0)) otherwise throw Broken.stopped("a trace with no pid: {shells.get(0)}")
+	var waiting = CreationList.create(0)
+	waiting.push(Creation.make(0, child: shell, parent: shell, made: "run", disposed: Disposed.atStart()))
+	var found = ProcessList.create(0)
+	var at = 0 as Count
+	while at < waiting.count() 'processes'
+		let creation = waiting.get(at)
+		let text = try texts.get("{creation.child}") otherwise throw Broken.stopped("no trace of the process {creation.child}")
+		let process = try readProcess(creation.clone(), trace: text, directory: directory)
+		waiting.append(process.children.clone())
+		found.push(process)
+		at = at + 1
+	end 'processes'
+	return found
+end 'readProcesses'
+
+// takenFrom names the processes in the order of their creation and writes their cells.
+function takenFrom(consumes ran Ran, processes ProcessList) returns Taken throws Broken
+	var names = PidNames.create()
+	var cells = StringArray.create(0)
+	var named = 0 as Count
+	var after = 0 as Microseconds
+	while named < processes.count() 'order'
+		var next = 0 as Count
+		var earliest = noTime
+		for (i, process) in processes.enumerated() 'earliest'
+			let at = process.creation.at
+			if (named == 0 or at > after) and at < earliest 'sooner'
+				next = i as Count
+				earliest = at
+			end 'sooner'
+		end 'earliest'
+		if earliest == noTime then throw Broken.stopped("two processes made at one time")
+		after = earliest
+		let process = try processes.get(next) otherwise panic("takenFrom: a place of the list")
+		let name = "p{named}"
+		names.upsert("{process.creation.child}", value: name.clone())
+		var words = [name]
+		if named > 0 'child'
+			let parent = try names.get("{process.creation.parent}") otherwise panic("takenFrom: a parent is made before its child")
+			words.push("parent={parent}")
+			words.push("made={process.creation.made}")
+		end 'child'
+		words.append(process.words.clone())
+		cells.push(words.joined(separator: " "))
+		named = named + 1
+	end 'order'
+	return Taken.make(ran, processes: cells, names: names)
+end 'takenFrom'
+
+let firstDigitByte = 48 as Byte
+
+let lastDigitByte = 57 as Byte
+
+// withRuns is text with each run of digits replaced by what `name` calls it.
+function withRuns(text String, names PidNames, mask bool) returns String
+	var parts = StringArray.create(0)
+	var start = 0 as Count
+	var i = 0 as Count
+	while i < text.byteLength() 'bytes'
+		if not isDigitAt(text, at: i) 'other'
+			i = i + 1
+			continue 'bytes'
+		end 'other'
+		parts.push(text.sliceBytes(start, endPos: i).clone())
+		start = i
+		while i < text.byteLength() and isDigitAt(text, at: i) 'run'
+			i = i + 1
+		end 'run'
+		let digits = text.sliceBytes(start, endPos: i).clone()
+		var called = "#"
+		if not mask then called = try names.get(digits).clone() otherwise digits.clone()
+		parts.push(called)
+		start = i
+	end 'bytes'
+	parts.push(text.sliceBytes(start, endPos: i).clone())
+	return parts.joined(separator: "")
+end 'withRuns'
+
+function isDigitAt(text String, at Count) returns bool
+	let byte = text.byteAt(at)
+	return byte >= firstDigitByte and byte <= lastDigitByte
+end 'isDigitAt'
+
+function withNames(text String, names PidNames) returns String
+	return withRuns(text, names: names, mask: false)
+end 'withNames'
+
+function maskedDigits(text String) returns String
+	return withRuns(text, names: PidNames.create(), mask: true)
+end 'maskedDigits'

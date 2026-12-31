@@ -1,0 +1,276 @@
+// The reading of `strace -ff -ttt -y`: a file for each process, a line for each call of it.
+
+// Broken is why the answers could not be taken.
+union Broken implements Error
+	stopped(message String)
+
+	function text() returns String
+		return match self 'why'
+			stopped(message) gives message.clone()
+		end 'why'
+	end 'text'
+end 'Broken'
+
+typealias PidNumber = int(1 to u32.max)
+
+typealias Microseconds = int(0 to u64.max)
+
+let quoteByte = 34 as Byte
+
+let backslashByte = 92 as Byte
+
+let closingBracketByte = 93 as Byte
+
+typealias OctalValue = int(0 to 511)
+
+let zeroByte = 48 as Byte
+
+let octalDigits = 3 as Count
+
+// TracedSignal are the signals that a rule names.
+enum TracedSignal
+	hup = "SIGHUP"
+	interrupt = "SIGINT"
+	quit = "SIGQUIT"
+	kill = "SIGKILL"
+	usr1 = "SIGUSR1"
+	usr2 = "SIGUSR2"
+	pipe = "SIGPIPE"
+	alarm = "SIGALRM"
+	term = "SIGTERM"
+	child = "SIGCHLD"
+
+	function number() returns SignalNumber
+		return match self 'signal'
+			hup gives 1
+			interrupt gives 2
+			quit gives 3
+			kill gives 9
+			usr1 gives 10
+			pipe gives 13
+			usr2 gives 12
+			alarm gives 14
+			term gives 15
+			child gives 17
+		end 'signal'
+	end 'number'
+end 'TracedSignal'
+
+typealias SignalList = Array with TracedSignal
+
+function signalNamed(name String) returns TracedSignal throws Broken
+	return try TracedSignal.fromRawValue(name) otherwise throw Broken.stopped("the signal {name} has no row in TracedSignal")
+end 'signalNamed'
+
+// Disposed is what a process has that an exec shows: the signals it ignores and what its standard input is.
+type Disposed
+	export var ignored as SignalList
+	export var input as String
+
+	static function atStart() returns Self
+		return Self{ignored: SignalList.create(0), input: "input"}
+	end 'atStart'
+
+	function copied() returns Self
+		return Self{ignored: ignored.clone(), input: input.clone()}
+	end 'copied'
+
+	function dispose(mutates self, signal TracedSignal, ignore bool)
+		var others = SignalList.create(0)
+		for one in TracedSignal.allCases 'signals'
+			let had = one == signal and ignore or one != signal and self.ignores(one)
+			if had then others.push(one)
+		end 'signals'
+		ignored = others
+	end 'dispose'
+
+	function ignores(signal TracedSignal) returns bool
+		return ignored.contains(signal)
+	end 'ignores'
+
+	function ignoredText() returns String
+		if ignored.count() == 0 then return "-"
+		var names = StringArray.create(0)
+		for one in ignored 'ignored'
+			names.push(one.rawValue)
+		end 'ignored'
+		return names.joined(separator: ",")
+	end 'ignoredText'
+end 'Disposed'
+
+// Creation is a child as the call that made it found its maker.
+type Creation
+	export var at as Microseconds
+	export var child as PidNumber
+	export var parent as PidNumber
+	export var made as String
+	export var disposed as Disposed
+
+	static function make(at Microseconds, child PidNumber, parent PidNumber, made String, consumes disposed Disposed) returns Self
+		return Self{at: at, child: child, parent: parent, made: made.clone(), disposed: disposed}
+	end 'make'
+end 'Creation'
+
+typealias CreationList = Array with Creation
+
+// Process is one process of a run: what made it, the words of its cell that its execs and its end give, and its children.
+type Process
+	export var creation as Creation
+	export var words as StringArray
+	export var children as CreationList
+
+	static function make(consumes creation Creation, consumes words StringArray, consumes children CreationList) returns Self
+		return Self{creation: creation, words: words, children: children}
+	end 'make'
+end 'Process'
+
+// Quoted is a string of strace's line, decoded, and the place after its closing quote.
+type Quoted
+	export var text as String
+	export var after as Count
+
+	static function make(consumes text String, after Count) returns Self
+		return Self{text: text, after: after}
+	end 'make'
+end 'Quoted'
+
+function quotedAt(line String, at Count) returns Quoted throws Broken
+	if at >= line.byteLength() or line.byteAt(at) != quoteByte then throw Broken.stopped("no string where one is expected: {line}")
+	var bytes = ByteArray.create(0)
+	var i = at + 1
+	while i < line.byteLength() 'bytes'
+		let byte = line.byteAt(i)
+		if byte == quoteByte 'closed'
+			let text = String.from(bytes)
+			return Quoted.make(text, after: i + 1)
+		end 'closed'
+		if byte != backslashByte 'plain'
+			bytes.push(byte)
+			i = i + 1
+			continue 'bytes'
+		end 'plain'
+		i = i + 1
+		let escaped = line.sliceBytes(i, endPos: i + 1).clone()
+		i = i + 1
+		match escaped 'escape'
+			"n" then bytes.push(10 as Byte)
+			"t" then bytes.push(9 as Byte)
+			"\"" then bytes.push(quoteByte)
+			"\\" then bytes.push(backslashByte)
+			default then i = try octalInto(bytes, line: line, at: i - 1)
+		end 'escape'
+	end 'bytes'
+	throw Broken.stopped("a string with no end: {line}")
+end 'quotedAt'
+
+// octalInto adds the byte of the octal escape whose digits start at `at`, and gives the place after it.
+function octalInto(mutates bytes ByteArray, line String, at Count) returns Count throws Broken
+	let past = try at + octalDigits otherwise panic("octalInto: a place past a count")
+	var value = 0 as OctalValue
+	var i = at
+	while i < line.byteLength() and i < past 'digits'
+		let byte = line.byteAt(i)
+		if byte < zeroByte or byte > zeroByte + 7 then break 'digits'
+		value = try value * 8 + (byte - zeroByte) as OctalValue otherwise throw Broken.stopped("an octal escape past three digits: {line}")
+		i = i + 1
+	end 'digits'
+	if i == at then throw Broken.stopped("an escape that is not octal: {line}")
+	bytes.push(try value as Byte otherwise throw Broken.stopped("an octal escape past a byte: {line}"))
+	return i
+end 'octalInto'
+
+// execWords are the words that a successful execve gives its process's cell.
+function execWords(call String, disposed Disposed) returns StringArray throws Broken
+	let path = try quotedAt(call, at: "execve(".byteLength())
+	var words = ["exec={escapeWord(path.text)}"]
+	// Past `, [`.
+	var at = try path.after + 3 otherwise panic("execWords: a place past a count")
+	while at < call.byteLength() and call.byteAt(at) != closingBracketByte 'arguments'
+		let argument = try quotedAt(call, at: at)
+		words.push("arg={escapeWord(argument.text)}")
+		at = argument.after
+		if at < call.byteLength() and call.byteAt(at) != closingBracketByte then at = at + 2
+	end 'arguments'
+	words.push("ignored={disposed.ignoredText()}")
+	words.push("stdin={escapeWord(disposed.input)}")
+	return words
+end 'execWords'
+
+// inputNamed is what a path of `-y` is called as a standard input.
+function inputNamed(path String, directory String) returns String throws Broken
+	if path.startsWith("pipe:") or path.startsWith("socket:") then return "input"
+	if path == "/dev/null" then return path.clone()
+	let within = "{directory}/"
+	if path.startsWith(within) then return path.sliceBytes(within.byteLength(), endPos: path.byteLength()).clone()
+	throw Broken.stopped("a standard input that the rules do not give: {path}")
+end 'inputNamed'
+
+// afterText is what follows the first `found` of text.
+function afterText(text String, found String) returns String throws Broken
+	let parts = text.split(found)
+	if parts.count() < 2 then throw Broken.stopped("no `{found}` in: {text}")
+	var rest = StringArray.create(0)
+	for i in 1 upto parts.count() 'rest'
+		rest.push(parts.get(i).clone())
+	end 'rest'
+	return rest.joined(separator: found)
+end 'afterText'
+
+// beforeText is what comes before the first `found` of text, or all of it.
+function beforeText(text String, found String) returns String
+	let parts = text.split(found)
+	return (try parts.get(0) otherwise panic("beforeText: a split has a part")).clone()
+end 'beforeText'
+
+// lastResult is what follows the last ` = ` of a call's line.
+function lastResult(call String) returns String throws Broken
+	let parts = call.split(" = ")
+	let result = try parts.last() otherwise throw Broken.stopped("a call with no result: {call}")
+	if parts.count() < 2 then throw Broken.stopped("a call with no result: {call}")
+	return result.trim().clone()
+end 'lastResult'
+
+function microseconds(stamp String) returns Microseconds throws Broken
+	let digits = stamp.split(".").joined(separator: "")
+	return try Microseconds.fromDigits(digits) otherwise throw Broken.stopped("not a time: {stamp}")
+end 'microseconds'
+
+// readProcess reads the trace of the process that the creation made.
+function readProcess(consumes creation Creation, trace String, directory String) returns Process throws Broken
+	var disposed = creation.disposed.copied()
+	var words = StringArray.create(0)
+	var children = CreationList.create(0)
+	for line in trace.lines() 'lines'
+		let stamp = beforeText(line, found: " ")
+		if stamp == "" then continue 'lines'
+		let call = try afterText(line, found: " ")
+		if call.startsWith("--- ") then continue 'lines'
+		if call.startsWith("+++ exited with ") 'exited'
+			words.push("end=exit:{beforeText(try afterText(call, found: "+++ exited with "), found: " ")}")
+			continue 'lines'
+		end 'exited'
+		if call.startsWith("+++ killed by ") 'killed'
+			words.push("end=signal:{beforeText(try afterText(call, found: "+++ killed by "), found: " ")}")
+			continue 'lines'
+		end 'killed'
+		let name = beforeText(call, found: "(")
+		let result = try lastResult(call)
+		if result.startsWith("-1 ") or result.startsWith("?") then continue 'lines'
+		if name == "execve" 'exec'
+			words.append(try execWords(call, disposed: disposed))
+		end 'exec' else if name == "vfork" or name == "clone" or name == "clone3" or name == "fork" 'made'
+			let child = try PidNumber.fromDigits(result) otherwise throw Broken.stopped("no pid: {line}")
+			children.push(Creation.make(try microseconds(stamp), child: child, parent: creation.child, made: "clone" if name == "clone3" else name, disposed: disposed.copied()))
+		end 'made' else if name == "rt_sigaction" 'disposes'
+			let operands = try afterText(call, found: "(")
+			let action = try afterText(operands, found: ", ")
+			if action.startsWith("NULL") then continue 'lines'
+			disposed.dispose(try signalNamed(beforeText(operands, found: ",")), ignore: action.startsWith("\{sa_handler=SIG_IGN"))
+		end 'disposes' else if result.startsWith("0<") 'opened'
+			disposed.input = try inputNamed(beforeText(try afterText(result, found: "<"), found: ">"), directory: directory)
+		end 'opened' else if call.startsWith("close(0<") or call.startsWith("close(0)") 'closed'
+			disposed.input = "closed"
+		end 'closed'
+	end 'lines'
+	return Process.make(creation, words: words, children: children)
+end 'readProcess'

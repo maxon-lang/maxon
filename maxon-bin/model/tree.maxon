@@ -28,7 +28,7 @@ let imageName = "exe"
 let processesName = "proc"
 
 // The programs of the system but those that the model traces, whose bytes a run may not ask for.
-let otherPrograms = ["sh", "setsid", "grep"]
+let otherPrograms = ["setsid", "grep"]
 
 let systemLoader = "ld-linux-x86-64.so.2"
 
@@ -382,6 +382,8 @@ typealias Directories = Array with Directory
 type Asker
 	var process as Count
 	var thread as Count
+	// shown is the directories of the open files of other processes that it may look at, which are named as they are now.
+	var shown = EntryIndexes.create(0)
 
 	static function make(process Count, thread Count) returns Asker
 		return Asker{process: process, thread: thread}
@@ -624,7 +626,7 @@ type Tree
 
 	// describes has /proc/self/fd of a process hold the links given, in their order, each the one that its number had there before.
 	function describes(mutates self, process Count, links DescriptorLinks)
-		let holder = self.entryAt("/{processesName}/{process}/fd")
+		let holder = self.descriptorsOf(process)
 		var named = EntryIndexes.create(0)
 		for link in links 'links'
 			if let before = try self.childOf(holder, name: "{link.number}") 'again'
@@ -643,6 +645,33 @@ type Tree
 		if place >= directories.count() then panic("model: a directory that the run has not made")
 		directories.get(place).names = named
 	end 'describes'
+
+	// descriptorsOf is the directory of a process's open files.
+	function descriptorsOf(process Count) returns EntryIndex
+		return self.entryAt("/{processesName}/{process}/{descriptorsName}")
+	end 'descriptorsOf'
+
+	function holdsDescriptors(at EntryIndex) returns bool
+		return self.directory(at).listing == Listing.ofDescriptors
+	end 'holdsDescriptors'
+
+	// showsImage is whether /proc shows the file that a process executes, which it does while the process has its memory.
+	function showsImage(process Count) returns bool
+		return match self.nodeAt(self.entryAt("/{processesName}/{process}/{imageName}")).body 'body'
+			image(_, entry, _) gives entry.isInTree()
+			directory or
+			link or
+			ownProcess or
+			fifo or
+			device or
+			program or
+			systemProgram or
+			regular or
+			fixed or
+			own or
+			descriptor gives panic("model: the image of process {process} is no link to one")
+		end 'body'
+	end 'showsImage'
 
 	function linkedAnew(mutates self, node NodeIndex, link DescriptorLink)
 		self.bodied(node, body: NodeBody.descriptor(link.clone()))
@@ -1009,7 +1038,7 @@ type Tree
 	end 'lastOf'
 
 	// An inherited open keeps its entry even when another process takes the same pid.
-	function requireOwnView(at EntryIndex, process Count) throws SyscallOutcome
+	function requireView(at EntryIndex, asker Asker) throws SyscallOutcome
 		let usesCaller = match self.nodeAt(at).body 'body'
 			own(file, _) gives file.localView()
 			directory gives self.directory(at).listing == Listing.ofDescriptors
@@ -1024,19 +1053,19 @@ type Tree
 			fixed or
 			descriptor gives false
 		end 'body'
-		if not usesCaller or self.entry(at).above == self.entryAt("/{processesName}/{process}") then return
+		if not usesCaller or self.entry(at).above == self.entryAt("/{processesName}/{asker.process}") or asker.shown.contains(at) then return
 		throw gapOf(casewords.GapKind.processes, what: "{self.pathOf(at)} of another process")
-	end 'requireOwnView'
+	end 'requireView'
 
 	// named is what a name names in the directory of a walk.
 	function named(walk Walk, name String) returns Named
-		try self.requireOwnView(walk.at, process: walk.asker.process) otherwise (base) 'refused'
+		try self.requireView(walk.at, asker: walk.asker) otherwise (base) 'refused'
 			return Named.refused(base)
 		end 'refused'
 		if name == "" or name == "." then return Named.entry(walk.at)
 		if name == ".." then return Named.entry(self.entry(walk.at).above)
 		if let found = try self.childOf(walk.at, name: name) 'found'
-			try self.requireOwnView(found, process: walk.asker.process) otherwise (refusal) 'refused'
+			try self.requireView(found, asker: walk.asker) otherwise (refusal) 'refused'
 				return Named.refused(refusal)
 			end 'refused'
 			return Named.entry(found)
@@ -1080,7 +1109,7 @@ type Tree
 		end 'image'
 		let descriptor = try self.descriptorAt(link) otherwise return goesBy(walk, path: path, after: after)
 		let at = try descriptor.entry.index() otherwise return Followed.refused(gapOf(casewords.GapKind.files, what: "a way through the link to {path}, which no path names"))
-		try self.requireOwnView(at, process: walk.asker.process) otherwise (refusal) 'refused'
+		try self.requireView(at, asker: walk.asker) otherwise (refusal) 'refused'
 			return Followed.refused(refusal)
 		end 'refused'
 		return Followed.entry(at)

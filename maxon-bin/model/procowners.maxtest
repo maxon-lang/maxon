@@ -8,6 +8,29 @@ test 'the memory and descriptor views of another process are gaps'
 	end 'views'
 end 'the memory and descriptor views of another process are gaps'
 
+// firstChild is the place of the first process that the run's own makes.
+let firstChild = 1 as ProcessIndex
+
+// childSetDumpable changes whether the first child of a rig may be dumped.
+function childSetDumpable(mutates m Machine, dumpable bool)
+	var child = m.system.processTaken(firstChild)
+	child.dumpable = dumpable
+	m.system.putProcess(firstChild, process: child)
+end 'childSetDumpable'
+
+test 'the open files of another process are shown while it has its memory and may be dumped'
+	var m = newRig()
+	let child = forkedByC(m)
+	let directory = openedToRead(m, path: "/proc/{child}/fd")
+	Expect.equal(listedNames(m, fd: directory), expected: " .>1 ..>2 0>3 1>4 2>66", message: "the standard streams that the child has of its parent")
+	childSetDumpable(m, dumpable: false)
+	putTreePath(m, path: "/proc/{child}/fd/0")
+	try expectGap(m, number: linuxSysReadlinkat, args: [currentDirectory, treePath, treeBuffer, listRoom] as Words, kind: casewords.GapKind.processes, what: "a process that may not be dumped")
+	childSetDumpable(m, dumpable: true)
+	m.system.tree.setsImage(child, entry: TreeEntry.outsideTree)
+	try expectGap(m, number: linuxSysReadlinkat, args: [currentDirectory, treePath, treeBuffer, listRoom] as Words, kind: casewords.GapKind.processes, what: "a process whose memory is gone")
+end 'the open files of another process are shown while it has its memory and may be dumped'
+
 function expectForeignViews(mutates m Machine, maps Count, directory Count) throws TestFailure
 	try expectGap(m, number: linuxSysRead, args: [maps, treeBuffer, 1] as Words, kind: casewords.GapKind.processes, what: "foreign maps")
 	try expectGap(m, number: linuxSysGetdents64, args: [directory, treeBuffer, listRoom] as Words, kind: casewords.GapKind.processes, what: "foreign fd listing")

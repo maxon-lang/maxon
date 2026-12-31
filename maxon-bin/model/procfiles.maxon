@@ -317,7 +317,7 @@ extension Machine
 	// many whole ones as come before the count that is left and as the buffer has room for.
 	function ownTextRead(mutates self, file OpenFileIndex, address Count, asked Count) returns SyscallOutcome
 		let entry = try system.files.file(file).entry.index() otherwise panic("model: a text of the process that is open on no entry of the tree")
-		try system.tree.requireOwnView(entry, process: process.id) otherwise (refusal) 'refused'
+		try system.tree.requireView(entry, asker: process.asker(thread.tid())) otherwise (refusal) 'refused'
 			return refusal
 		end 'refused'
 		if asked == 0 then return SyscallOutcome.returned(0)
@@ -430,9 +430,33 @@ extension Machine
 
 	// descriptorsNamed has the tree name the open files of the process as they are now, before a call that may look at /proc/self/fd.
 	function descriptorsNamed(mutates self)
+		let links = self.descriptorLinks(process.fds)
+		system.tree.describes(process.id, links: links)
+	end 'descriptorsNamed'
+
+	// othersDescriptorsNamed is descriptorsNamed of every other process whose open files may be looked at, one that has its memory and may be
+	// dumped (ptrace_may_access, proc_fd_permission), and gives their directories of those.
+	function othersDescriptorsNamed(mutates self) returns EntryIndexes
+		var shown = EntryIndexes.create(0)
+		for place in 0 upto system.processes.count() 'processes'
+			let at = try place as ProcessIndex otherwise panic("model: more processes than threads")
+			if at == processAt then continue 'processes'
+			if (try system.children.get(place) otherwise panic("model: a process that is no child")).state == ChildState.reaped then continue 'processes'
+			let other = system.processTaken(at)
+			if other.dumpable and system.tree.showsImage(other.id) 'shows'
+				let links = self.descriptorLinks(other.fds)
+				system.tree.describes(other.id, links: links)
+				shown.push(system.tree.descriptorsOf(other.id))
+			end 'shows'
+			system.putProcess(at, process: other)
+		end 'processes'
+		return shown
+	end 'othersDescriptorsNamed'
+
+	function descriptorLinks(fds FdTable) returns DescriptorLinks
 		var links = DescriptorLinks.create(0)
-		for fd in 0 upto process.fds.slots.count() as Count 'fds'
-			let found = try process.fds.at(fd) otherwise continue 'fds'
+		for fd in 0 upto fds.slots.count() as Count 'fds'
+			let found = try fds.at(fd) otherwise continue 'fds'
 			let file = found.file
 			var text = DescriptorName.unnamed
 			if let name = try self.nameOfOpen(file) 'name'
@@ -440,8 +464,8 @@ extension Machine
 			end 'name'
 			links.push(DescriptorLink.make(fd, access: system.files.file(file).access, text: text, entry: system.files.file(file).entry.clone()))
 		end 'fds'
-		system.tree.describes(process.id, links: links)
-	end 'descriptorsNamed'
+		return links
+	end 'descriptorLinks'
 
 	// nameOfOpen is what the link of an open file says (d_path). It throws for a kind of file that the model has no name for.
 	function nameOfOpen(file OpenFileIndex) returns String throws Miss
@@ -472,7 +496,8 @@ extension Machine
 	function listed(mutates self, file OpenFileIndex, address Count, bytes Count) returns SyscallOutcome
 		let directory = try system.files.file(file).entry.index() otherwise return failure(linuxEnotdir)
 		if not system.tree.isDirectory(directory) then return failure(linuxEnotdir)
-		try system.tree.requireOwnView(directory, process: process.id) otherwise (refusal) 'refused'
+		let asker = self.askerFrom(directory, path: "")
+		try system.tree.requireView(directory, asker: asker) otherwise (refusal) 'refused'
 			return refusal
 		end 'refused'
 		let listing = system.tree.directory(directory).listing

@@ -1,0 +1,429 @@
+// The commands of a shell of the model: its redirections, its builtins and the programs that it starts, and what it does with
+// the answer of each call that it makes.
+
+extension ShellTrace
+	// Redirections (redirect and popredir of dash's redir.c).
+	function startsRedirecting(mutates self, redirects ShellRedirects, failure ShellRedirectFailure)
+		fds.forgets()
+		let redirecting = ShellRedirecting.make(redirects.clone(), failure: failure.clone(), held: signals.held)
+		self.follows([ShellAct.does(ShellDeed.holdsInterrupts), ShellAct.does(ShellDeed.redirects(redirecting))] as ShellActs)
+	end 'startsRedirecting'
+
+	function redirectsNext(mutates self, redirecting ShellRedirecting) throws ShellRefusal
+		if redirecting.isOver() 'over'
+			self.follows([ShellAct.does(ShellDeed.restoresInterrupts(redirecting.held))] as ShellActs)
+			return
+		end 'over'
+		match redirecting.current().target.clone() 'target'
+			reads(word) then self.calls(ShellCall.opensFile(try redirectedPath(word, values: values), reads: true, redirecting: redirecting.clone()))
+			writes(word) then self.calls(ShellCall.opensFile(try redirectedPath(word, values: values), reads: false, redirecting: redirecting.clone()))
+			duplicates(source) then self.duplicates(source, redirecting: redirecting)
+		end 'target'
+	end 'redirectsNext'
+
+	function duplicates(mutates self, source ShellFd, redirecting ShellRedirecting)
+		if source == redirecting.current().fd 'itself'
+			self.follows([ShellAct.does(ShellDeed.redirects(redirecting.next()))] as ShellActs)
+			return
+		end 'itself'
+		self.follows([ShellAct.does(ShellDeed.installsFd(source as Count, opened: false, redirecting: redirecting.clone()))] as ShellActs)
+	end 'duplicates'
+
+	function opened(mutates self, file String, reads bool, consumes redirecting ShellRedirecting, value Count) throws ShellRefusal
+		try requireSuccess(value) otherwise (refusal) 'failed'
+			if refusal.errno() == linuxEintr and signals.last == noSignal 'again'
+				self.calls(ShellCall.opensFile(file.clone(), reads: reads, redirecting: redirecting))
+				return
+			end 'again'
+			let text = try shellErrorText(refusal.errno(), failing: ShellFailing.opening if reads else ShellFailing.creating)
+			self.redirectFails("cannot {"open" if reads else "create"} {file}: {text}", redirecting: redirecting)
+			return
+		end 'failed'
+		self.follows([ShellAct.does(ShellDeed.installsFd(value, opened: true, redirecting: redirecting))] as ShellActs)
+	end 'opened'
+
+	// installsFd has the fd of a redirection be that of from, once what it was is kept where the first redirection of the command
+	// replaces it.
+	function installsFd(mutates self, from Count, opened bool, redirecting ShellRedirecting)
+		let fd = redirecting.current().fd
+		let number = fd as Count
+		let wasClosed = fds.becomes(number, isClosed: false)
+		if not fds.isKept(number) 'first'
+			table.setItemAt(fds.kept, at: number, value: ShellKept.closed)
+			if number != from and not wasClosed 'keeps'
+				self.calls(ShellCall.keepsFd(fd, from: from, opened: opened, redirecting: redirecting.clone()))
+				return
+			end 'keeps'
+		end 'first'
+		if number == from 'there'
+			self.follows([ShellAct.does(ShellDeed.redirects(redirecting.next()))] as ShellActs)
+			return
+		end 'there'
+		self.calls(ShellCall.placesFd(fd, from: from, opened: opened, redirecting: redirecting.clone()))
+	end 'installsFd'
+
+	function keptFd(mutates self, fd ShellFd, from Count, opened bool, consumes redirecting ShellRedirecting, value Count) throws ShellRefusal
+		let number = fd as Count
+		let places = ShellAct.calls(ShellCall.placesFd(fd, from: from, opened: opened, redirecting: redirecting.clone()))
+		try requireSuccess(value) otherwise (refusal) 'failed'
+			if refusal.errno() == linuxEbadf 'closed'
+				self.follows([places] as ShellActs)
+				return
+			end 'closed'
+			self.redirectFails("{fd}: {try errnoText(refusal.errno())}", redirecting: redirecting)
+			self.calls(ShellCall.closesFd(number))
+			return
+		end 'failed'
+		table.setItemAt(fds.kept, at: number, value: ShellKept.keptAt(value))
+		self.follows([ShellAct.calls(ShellCall.closesFd(number)), ShellAct.calls(ShellCall.closesOnExec(value)), places] as ShellActs)
+	end 'keptFd'
+
+	function placed(mutates self, from Count, opened bool, consumes redirecting ShellRedirecting, value Count) throws ShellRefusal
+		if opened 'file'
+			// dash passes over a dup2 of a file it has opened that fails.
+			self.follows([ShellAct.calls(ShellCall.closesFd(from)), ShellAct.does(ShellDeed.redirects(redirecting.next()))] as ShellActs)
+			return
+		end 'file'
+		try requireSuccess(value) otherwise (refusal) 'failed'
+			self.redirectFails("{from}: {try errnoText(refusal.errno())}", redirecting: redirecting)
+			return
+		end 'failed'
+		self.follows([ShellAct.does(ShellDeed.redirects(redirecting.next()))] as ShellActs)
+	end 'placed'
+
+	function redirectFails(mutates self, text String, redirecting ShellRedirecting)
+		values.status = shellErrorStatus
+		var next = self.said(text)
+		next.push(ShellAct.does(ShellDeed.restoresInterrupts(redirecting.held)))
+		next.push(match redirecting.failure 'failure'
+			goesOn(step) gives ShellAct.does(ShellDeed.goesTo(step))
+			endsShell gives ShellAct.does(ShellDeed.ends)
+		end 'failure')
+		self.follows(next)
+	end 'redirectFails'
+
+	function restoresFds(mutates self)
+		var next = [ShellAct.does(ShellDeed.holdsInterrupts)] as ShellActs
+		for (number, kept) in fds.kept.clone().enumerated() 'fds'
+			let fd = number as Count
+			match kept 'kept'
+				nothing then continue 'fds'
+				closed then self.closesAgain(fd, next: next)
+				keptAt(from) then self.restoresFrom(from, fd: fd, next: next)
+			end 'kept'
+		end 'fds'
+		next.push(ShellAct.does(ShellDeed.letsInterrupts))
+		fds.forgets()
+		self.follows(next)
+	end 'restoresFds'
+
+	function closesAgain(mutates self, fd Count, mutates next ShellActs)
+		if not fds.becomes(fd, isClosed: true) then next.push(ShellAct.calls(ShellCall.closesFd(fd)))
+	end 'closesAgain'
+
+	function restoresFrom(mutates self, number Count, fd Count, mutates next ShellActs)
+		_ = fds.becomes(fd, isClosed: false)
+		next.push(ShellAct.calls(ShellCall.putsFdBack(fd, from: number)))
+		next.push(ShellAct.calls(ShellCall.closesFd(number)))
+	end 'restoresFrom'
+
+	// Programs (evalcommand of eval.c, find_command and shellexec of exec.c).
+
+	function startsCommand(mutates self, words ShellWords, isTail bool) throws ShellRefusal
+		let program = ShellProgram.make(try commandArguments(words, values: values))
+		if program.isPath() 'path'
+			try self.startsProgram(program, isTail: isTail)
+			return
+		end 'path'
+		let place = try self.foundAt(program.name()) otherwise 'unknown'
+			self.calls(ShellCall.findsProgram(program, isTail: isTail))
+			return
+		end 'unknown'
+		var known = program.clone()
+		known.place = place
+		try self.startsProgram(known, isTail: isTail)
+	end 'startsCommand'
+
+	// foundAt is the directory in which the shell found a program before, and throws where it looked for none of its name.
+	function foundAt(name String) returns Count throws Miss
+		for known in found 'known'
+			if known.name == name then return known.place
+		end 'known'
+		throw Miss.notFound
+	end 'foundAt'
+
+	function startsExec(mutates self, words ShellWords) throws ShellRefusal
+		var program = ShellProgram.make(try execArguments(words, values: values))
+		program.byExec = true
+		try self.executes(program)
+	end 'startsExec'
+
+	// startsProgram runs a program in the shell's place where nothing of the shell is to come after it, and in a child else.
+	function startsProgram(mutates self, program ShellProgram, isTail bool) throws ShellRefusal
+		if isTail 'inPlace'
+			try self.executes(program)
+			return
+		end 'inPlace'
+		self.follows([ShellAct.does(ShellDeed.holdsInterrupts), ShellAct.calls(ShellCall.setsMask(true)), ShellAct.calls(ShellCall.vforks(jobs.making(), program: program.clone()))] as ShellActs)
+	end 'startsProgram'
+
+	function executes(mutates self, program ShellProgram) throws ShellRefusal
+		if program.bytes(directories, environment: environment) > initialStackBytes / 2 then throw ShellRefusal.unmodelled("a shell's execve of {program.name()} with arguments past half of its stack")
+		self.calls(ShellCall.executes(program.clone()))
+	end 'executes'
+
+	function vforked(mutates self, slot ShellSlot, program ShellProgram, pid Count) throws ShellRefusal
+		if pid == 0 'child'
+			isVforked = true
+			acts.clear()
+			try self.executes(program)
+			self.calls(ShellCall.setsMask(false))
+			return
+		end 'child'
+		jobs.set(slot, state: ShellJobState.running(pid))
+		self.follows([ShellAct.calls(ShellCall.setsMask(false)), ShellAct.does(ShellDeed.reaps(ShellReap.make(ShellWaiting.blocks, wanted: ShellReapFor.foreground(slot)))), ShellAct.does(ShellDeed.restoresInterrupts(0))] as ShellActs)
+	end 'vforked'
+
+	// lookedFor is the answer of a look for a program in a directory of PATH.
+	function lookedFor(mutates self, consumes program ShellProgram, isTail bool, value Count, mutates memory Memory) throws ShellRefusal
+		var looking = program
+		try requireSuccess(value) otherwise (refusal) 'failed'
+			try self.passesMissing(refusal.errno(), program: looking)
+			try self.looksOn(looking, isTail: isTail)
+			return
+		end 'failed'
+		// A file that is no regular one is one that the shell may not run.
+		_ = try TraceFile.regular(memory) otherwise 'irregular'
+			looking.error = linuxEacces
+			try self.looksOn(looking, isTail: isTail)
+			return
+		end 'irregular'
+		found.push(ShellFound.make(looking.name(), place: looking.place))
+		try self.startsProgram(looking, isTail: isTail)
+	end 'lookedFor'
+
+	// passesMissing notes an errno that says more than that a file is not there. The model has no run of a program of Ubuntu's
+	// that its own tree lacks, and does not take it for one that is not there.
+	function passesMissing(errno Count, mutates program ShellProgram) throws ShellRefusal
+		if errno != linuxEnoent and errno != linuxEnotdir 'other'
+			program.error = errno
+			return
+		end 'other'
+		let file = program.file(directories)
+		if errno == linuxEnoent and isSystemCommand(file) then throw ShellRefusal.unmodelled("execve of {file}")
+	end 'passesMissing'
+
+	function looksOn(mutates self, program ShellProgram, isTail bool) throws ShellRefusal
+		if not program.isLast(directories) 'next'
+			self.calls(ShellCall.findsProgram(program.next(), isTail: isTail))
+			return
+		end 'next'
+		self.failsWith(notFoundStatus, text: "{program.name()}: {try shellErrorText(program.error, failing: ShellFailing.starting)}", by: "")
+	end 'looksOn'
+
+	// notExecuted is an execve that failed. The shell gives a file of no format to a shell, and goes on along PATH else.
+	function notExecuted(mutates self, consumes given ShellProgram, errno Count) throws ShellRefusal
+		var program = given
+		if errno == linuxEnoexec and not program.asScript 'script'
+			program.asScript = true
+			try self.executes(program)
+			return
+		end 'script'
+		try self.passesMissing(errno, program: program)
+		if not program.isLast(directories) 'next'
+			try self.executes(program.next())
+			return
+		end 'next'
+		let error = program.error
+		let isMissing = error == linuxEnoent or error == linuxEnotdir or error == linuxEloop or error == linuxEnametoolong
+		values.status = notFoundStatus if isMissing else notStartedStatus
+		var next = self.said("{program.name()}: {try shellErrorText(error, failing: ShellFailing.starting)}", by: "exec" if program.byExec else "")
+		next.push(ShellAct.calls(ShellCall.exits(values.status)) if isVforked else ShellAct.does(ShellDeed.ends))
+		self.follows(next)
+	end 'notExecuted'
+
+	// Builtins.
+
+	function runsBuiltin(mutates self, builtin ShellBuiltin, words ShellWords) throws ShellRefusal
+		let command = try shellCommandOf(builtin, words: words, values: values)
+		match consumes command 'command'
+			unexpanded then panic("model: a builtin of the shell runs with arguments that are not expanded")
+			succeeds then values.status = 0
+			fails then values.status = 1
+			exitsAsLast then self.exitsWith(self.statusBeforeTraps())
+			exits(status) then self.exitsWith(status)
+			waitsForJobs then self.waitsForAll()
+			waitsFor(pid) then self.waitsForJob(pid)
+			writes(text) then try self.writesOutput(text, builtin: builtin)
+			reads(name) then self.readsLine(name)
+			kills(signal, pid) then self.calls(ShellCall.kills(signal, pid: pid))
+			printsFileLimit then self.calls(ShellCall.readsLimit(ShellLimit.prints))
+			setsFileLimit(limit) then self.calls(ShellCall.readsLimit(ShellLimit.sets(limit)))
+			testsFile(path, negated) then self.calls(ShellCall.testsFile(path, negated: negated))
+		end 'command'
+	end 'runsBuiltin'
+
+	function exitsWith(mutates self, status ShellStatus)
+		values.status = status
+		self.follows([ShellAct.does(ShellDeed.ends)] as ShellActs)
+	end 'exitsWith'
+
+	function writesOutput(mutates self, text String, builtin ShellBuiltin) throws ShellRefusal
+		values.status = 0
+		if text.isEmpty() then return
+		if text.byteLength() > shellBufferBytes then throw ShellRefusal.unmodelled("a shell's {builtin.rawValue} of more than {shellBufferBytes} bytes")
+		self.calls(ShellCall.writes(backend.linuxStdoutFd as Count, bytes: text.toByteArray(), writing: ShellWriting.output(builtin.rawValue)))
+	end 'writesOutput'
+
+	function readsLine(mutates self, name String)
+		reading = ShellReading.new()
+		self.calls(ShellCall.readsByte(name.clone()))
+	end 'readsLine'
+
+	function written(mutates self, fd Count, bytes ByteArray, consumes writing ShellWriting, value Count) throws ShellRefusal
+		try requireSuccess(value) otherwise (refusal) 'failed'
+			if refusal.errno() == linuxEintr 'again'
+				self.calls(ShellCall.writes(fd, bytes: bytes.clone(), writing: writing))
+				return
+			end 'again'
+			match writing 'writing'
+				message then return
+				output(builtin) then self.failsWith(1, text: "{builtin}: I/O error", by: builtin)
+			end 'writing'
+			return
+		end 'failed'
+		if value == 0 and not bytes.isEmpty() then throw ShellRefusal.unmodelled("a shell's write that makes no progress")
+		if value >= bytes.count() then return
+		let rest = (try bytes.slice(value as ElementIndex, endIndex: bytes.count()) otherwise panic("model: a write of more bytes than it was given")).toArray()
+		self.calls(ShellCall.writes(fd, bytes: rest, writing: writing))
+	end 'written'
+
+	function readByte(mutates self, name String, value Count, mutates memory Memory) throws ShellRefusal
+		var status = 1 as ShellStatus
+		try requireSuccess(value) otherwise (refusal) 'failed'
+			if refusal.errno() == linuxEintr and signals.last == noSignal 'again'
+				self.calls(ShellCall.readsByte(name.clone()))
+				return
+			end 'again'
+			try self.lineRead(name, status: status)
+			return
+		end 'failed'
+		if value != 0 'byte'
+			let byte = (shellWord(memory, address: traceBuffer, width: ir.RawWidth.width8) and byteMask as Count) as Byte
+			// dash drops a zero byte.
+			if byte == 0 or reading.takes(byte) 'more'
+				self.calls(ShellCall.readsByte(name.clone()))
+				return
+			end 'more'
+			status = 0
+		end 'byte'
+		try self.lineRead(name, status: status)
+	end 'readByte'
+
+	function lineRead(mutates self, name String, status ShellStatus) throws ShellRefusal
+		let value = try reading.value()
+		try values.assign(name.clone(), value: value)
+		values.status = status
+	end 'lineRead'
+
+	function limitRead(mutates self, limit ShellLimit, mutates memory Memory)
+		values.status = 0
+		let soft = shellWord(memory, address: traceBuffer)
+		let hard = shellWord(memory, address: wordsPast(traceBuffer, words: 1))
+		match limit 'limit'
+			prints then self.calls(ShellCall.writes(backend.linuxStdoutFd as Count, bytes: "{"unlimited" if soft == linuxRlimitInfinity else "{soft}"}\n".toByteArray(), writing: ShellWriting.output(ShellBuiltin.ulimit.rawValue)))
+			sets(asked) then self.calls(ShellCall.setsLimit(asked, hard: hard))
+		end 'limit'
+	end 'limitRead'
+
+	// The answers.
+
+	// answered does what the shell does with the answer of its call.
+	function answered(mutates self, value Count, mutates memory Memory) throws ShellRefusal
+		let call = (try self.takenAct().call() otherwise panic("model: the answer of a call that the shell has not made")).clone()
+		if not call.changesNothing() then self.hasChanged()
+		match consumes call 'call'
+			asksAction(signal, wanted) then self.actionFound(signal, wanted: wanted, handler: shellWord(memory, address: ir.wrapAdd(traceOldAction, b: linuxSigactionHandlerOffset)))
+			setsMask(blocks) then self.maskSet(blocks, before: shellWord(memory, address: traceOldAction))
+			clones(slot, parent, background) then self.cloned(slot, parent: parent, background: background, pid: try startedChild(value))
+			vforks(slot, program) then try self.vforked(slot, program: program, pid: try startedChild(value))
+			waits(reap) then self.waited(reap, value: value, memory: memory)
+			executes(program) then try self.notExecuted(program, errno: ir.wrapSub(0, b: value))
+			findsProgram(program, isTail) then try self.lookedFor(program, isTail: isTail, value: value, memory: memory)
+			testsFile(_, negated) then values.status = 0 if (not isFailure(value) and isRegularStat(memory)) != negated else 1
+			opensFile(path, reads, redirecting) then try self.opened(path, reads: reads, redirecting: redirecting, value: value)
+			opensNull then try requireNull(value)
+			keepsFd(fd, from, opened, redirecting) then try self.keptFd(fd, from: from, opened: opened, redirecting: redirecting, value: value)
+			placesFd(_, from, opened, redirecting) then try self.placed(from, opened: opened, redirecting: redirecting, value: value)
+			writes(fd, bytes, writing) then try self.written(fd, bytes: bytes, writing: writing, value: value)
+			readsByte(name) then try self.readByte(name, value: value, memory: memory)
+			kills then try self.killed(value)
+			readsLimit(limit) then self.limitRead(limit, memory: memory)
+			setsLimit then try self.limitSet(value)
+			findsNamed(path) then self.namedFound(path, value: value, memory: memory)
+			findsHere(path, named) then self.hereFound(path, named: named, value: value, memory: memory)
+			readsDirectory then try self.directoryRead(value, memory: memory)
+			// No answer of these changes what the shell does next: a sleep for a signal gives EINTR alone.
+			setsAction or
+			setsPlainAction or
+			suspends or
+			raises or
+			putsFdBack or
+			closesOnExec or
+			closesFd then return
+			leavesHandler or
+			exits then panic("model: a call of the shell that has no answer gave one")
+		end 'call'
+	end 'answered'
+
+	function actionFound(mutates self, signal ShellSignal, wanted ShellMode, handler Count)
+		if handler == linuxSigIgnore 'ignored'
+			table.setItemAt(signals.modes, at: signal as Count, value: ShellMode.keptIgnored)
+			return
+		end 'ignored'
+		self.setsMode(signal, mode: wanted)
+	end 'actionFound'
+
+	function maskSet(mutates self, blocks bool, before Count)
+		if blocks then maskBefore = before
+	end 'maskSet'
+
+	function killed(mutates self, value Count) throws ShellRefusal
+		values.status = 0
+		try requireSuccess(value) otherwise (refusal) 'failed'
+			self.failsWith(1, text: "{try errnoText(refusal.errno())}\n", by: ShellBuiltin.kill.rawValue)
+		end 'failed'
+	end 'killed'
+
+	function limitSet(mutates self, value Count) throws ShellRefusal
+		values.status = 0
+		try requireSuccess(value) otherwise (refusal) 'failed'
+			self.failsWith(shellErrorStatus, text: "error setting limit ({try errnoText(refusal.errno())})", by: ShellBuiltin.ulimit.rawValue)
+		end 'failed'
+	end 'limitSet'
+end 'ShellTrace'
+
+function redirectedPath(word ShellWord, values ShellValues) returns String throws ShellRefusal
+	return match try expandedWord(word, values: values) 'path'
+		absent gives ""
+		field(path) gives path.clone()
+	end 'path'
+end 'redirectedPath'
+
+function startedChild(value Count) returns Count throws ShellRefusal
+	try requireSuccess(value) otherwise (refusal) 'failed'
+		throw ShellRefusal.unmodelled("a shell that cannot start a child: errno {refusal.errno()}")
+	end 'failed'
+	return value
+end 'startedChild'
+
+function requireNull(value Count) throws ShellRefusal
+	try requireSuccess(value) otherwise (refusal) 'failed'
+		throw ShellRefusal.unmodelled("a shell that cannot open {nullPath}: errno {refusal.errno()}")
+	end 'failed'
+end 'requireNull'
+
+function isRegularStat(mutates memory Memory) returns bool
+	_ = try TraceFile.regular(memory) otherwise return false
+	return true
+end 'isRegularStat'

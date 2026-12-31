@@ -1,0 +1,212 @@
+// The rules: each is a line that the model's shell takes too, so it is written with that shell's words, and its programs are
+// ones the model has. A `sleep` orders what would else race.
+
+type Rule
+	export var name as String
+	export var line as String
+	export var arguments as StringArray
+	export var input as String
+
+	static function make(name String, line String, input String, consumes arguments StringArray) returns Self
+		return Self{name: name.clone(), line: line.clone(), arguments: arguments, input: input.clone()}
+	end 'make'
+end 'Rule'
+
+typealias RuleList = Array with Rule
+
+type Rules
+	export var list as RuleList
+
+	static function create() returns Self
+		return Self{list: RuleList.create(0)}
+	end 'create'
+
+	function add(mutates self, name String, line String, input String = "")
+		list.push(Rule.make(name, line: line, input: input, arguments: StringArray.create(0)))
+	end 'add'
+
+	function addWithArguments(mutates self, name String, line String, consumes arguments StringArray)
+		list.push(Rule.make(name, line: line, input: "", arguments: arguments))
+	end 'addWithArguments'
+end 'Rules'
+
+function allRules() returns RuleList
+	var r = Rules.create()
+	addForkRules(r)
+	addExitRules(r)
+	addWaitRules(r)
+	addSignalRules(r)
+	addJobRules(r)
+	addTrapRules(r)
+	addOutputRules(r)
+	addBuiltinRules(r)
+	addWordRules(r)
+	addNotFoundRules(r)
+	return r.list.clone()
+end 'allRules'
+
+function addForkRules(mutates r Rules)
+	r.add("lone-external", line: "sleep 0")
+	r.add("lone-external-by-path", line: "/usr/bin/true")
+	r.add("lone-builtin", line: "true")
+	r.add("lone-cat", line: "cat", input: "one\ntwo\n")
+	r.add("sequence", line: "sleep 0; cat", input: "one\n")
+	r.add("newline", line: "sleep 0\necho $?")
+	r.add("and-passing", line: "sleep 0 && cat", input: "one\n")
+	r.add("and-failing-builtin", line: "false && cat; echo $?", input: "one\n")
+	r.add("and-failing-external", line: "/usr/bin/false && cat; echo $?", input: "one\n")
+	r.add("and-last-fails", line: "true && false")
+	r.add("exec", line: "exec sleep 0; echo after")
+	r.add("exec-cat", line: "exec cat; echo after", input: "one\n")
+	r.add("subshell", line: "( sleep 0 )")
+	r.add("subshell-failing", line: "( false ); echo $?")
+	r.add("subshell-exec", line: "( exec sleep 0 ); echo $?")
+	r.add("subshell-sequence", line: "( sleep 0; sleep 0 ); echo $?")
+	r.add("subshell-and", line: "( sleep 0 && sleep 0 ); echo $?")
+	r.add("subshell-and-failing", line: "( sleep 0 && false ); echo $?")
+	r.add("subshell-not", line: "( ! sleep 0 ); echo $?")
+	r.add("subshell-redirected", line: "( sleep 0 >/dev/null ); echo $?")
+	r.add("subshell-in-subshell", line: "( ( sleep 0 ) ); echo $?")
+	r.add("subshell-last-is-builtin", line: "( sleep 0; true ); echo $?")
+	r.add("subshell-while", line: "( while [ ! -f F ]; do : >F; sleep 0; done ); echo $?")
+	r.add("subshell-with-trap", line: "( trap 'echo trapped' TERM; sleep 0 ); echo $?")
+	r.add("subshell-with-ignored", line: "( trap '' TERM; sleep 0 ); echo $?")
+	r.add("subshell-under-trap", line: "trap 'echo trapped' TERM; ( sleep 0 ); echo $?")
+	r.add("job-and-list", line: "sleep 0 && sleep 0 & wait $!; echo $?")
+	r.add("job-not", line: "! sleep 0 & wait $!; echo $?")
+	r.add("job-redirected", line: "sleep 0 >/dev/null & wait $!; echo $?")
+end 'addForkRules'
+
+function addExitRules(mutates r Rules)
+	r.add("exit-number", line: "exit 7; echo after")
+	r.add("exit-last-status", line: "false; exit")
+	r.add("exit-zero-after-failure", line: "false; exit 0")
+	r.add("end-of-line-status", line: "sleep 0; false")
+	r.add("subshell-exit", line: "( exit 3 ); echo $?")
+	r.add("subshell-exit-last", line: "( exit 3 )")
+	r.add("orphan-job", line: "( sleep 0.2 & ) ; exit 0")
+	r.add("subshell-waits-its-job", line: "( sleep 0.1 & wait ); echo $?")
+	r.add("job-then-exit", line: "sleep 0.2 & exit 0")
+	r.add("nested-exit", line: "sh -c 'exit 4'; echo $?")
+end 'addExitRules'
+
+function addWaitRules(mutates r Rules)
+	r.add("job-job-wait", line: "sleep 0.1 & sleep 0.2 & wait; echo $?")
+	r.add("wait-without-child", line: "wait; echo $?")
+	r.add("wait-last-job", line: "sh -c 'exit 5' & wait $!; echo $?")
+	r.add("wait-ended-job", line: "sh -c 'exit 5' & sleep 0.2; wait $!; echo $?")
+	r.add("wait-twice", line: "sh -c 'exit 5' & wait $!; echo $?; wait $!; echo $?")
+	r.add("wait-all-after-failing-job", line: "false & wait; echo $?")
+	r.add("wait-all-then-job", line: "sh -c 'exit 5' & wait; echo $?; wait $!; echo $?")
+	r.add("wait-no-child-of-it", line: "wait 1; echo $?")
+	r.add("wait-itself", line: "wait $$; echo $?")
+end 'addWaitRules'
+
+function addSignalRules(mutates r Rules)
+	for signal in ["9", "TERM", "INT", "HUP", "USR1", "PIPE", "ALRM"] 'signals'
+		r.add("child-ended-by-{signal.toLower()}", line: "sh -c 'kill -{signal} $$'; echo $?")
+	end 'signals'
+	r.add("last-child-ended-by-9", line: "sh -c 'kill -9 $$'")
+	r.add("subshell-child-ended-by-9", line: "( sh -c 'kill -9 $$' ); echo $?")
+	r.add("job-ended-by-9-waited", line: "sleep 5 & sleep 0.1; kill -9 $!; wait $!; echo $?")
+	r.add("job-ended-by-term-waited", line: "sleep 5 & sleep 0.1; kill -TERM $!; wait $!; echo $?")
+	r.add("job-ended-by-9-wait-all", line: "sleep 5 & sleep 0.1; kill -9 $!; wait; echo $?")
+	r.add("job-ended-by-9-not-waited", line: "sleep 5 & sleep 0.1; kill -9 $!; sleep 0.1; echo $?")
+	for signal in ["9", "TERM", "INT", "QUIT", "HUP", "USR1"] 'own'
+		r.add("kill-self-{signal.toLower()}", line: "kill -{signal} $$; echo after $?")
+	end 'own'
+	r.add("subshell-kills-shell", line: "( kill -TERM $$ ); echo after")
+	r.add("kill-no-process", line: "kill -9 999999999; echo $?")
+end 'addSignalRules'
+
+function addJobRules(mutates r Rules)
+	r.add("job-input", line: "cat & wait", input: "one\n")
+	r.add("job-leaves-input", line: "cat & wait; cat", input: "one\n")
+	r.add("job-input-redirected", line: "echo file >F; cat <F & wait", input: "one\n")
+	r.add("job-subshell-input", line: "( cat ) & wait", input: "one\n")
+	r.add("subshell-input", line: "( cat )", input: "one\n")
+	r.add("job-ignores-int", line: "sleep 0.3 & sleep 0.1; kill -INT $!; wait $!; echo $?")
+	r.add("job-ignores-quit", line: "sleep 0.3 & sleep 0.1; kill -QUIT $!; wait $!; echo $?")
+	r.add("job-takes-term", line: "sleep 0.3 & sleep 0.1; kill -TERM $!; wait $!; echo $?")
+	r.add("job-shell-keeps-int-ignored", line: "sh -c 'kill -INT $$; echo alive' & wait $!; echo $?")
+	r.add("job-shell-keeps-quit-ignored", line: "sh -c 'kill -QUIT $$; echo alive' & wait $!; echo $?")
+	r.add("job-subshell", line: "( sleep 0; sleep 0 ) & wait")
+	r.add("job-builtin", line: "true & wait $!; echo $?")
+	r.add("job-exec", line: "exec sleep 0 & wait $!; echo $?")
+end 'addJobRules'
+
+function addTrapRules(mutates r Rules)
+	r.add("ignored-quit-exec", line: "trap '' QUIT; exec sleep 0")
+	r.add("ignored-quit-child", line: "trap '' QUIT; sleep 0")
+	r.add("ignored-quit-nested-shell", line: "trap '' QUIT; sh -c 'sleep 0; exit 0'")
+	r.add("ignored-two-signals", line: "trap '' TERM INT; sh -c 'sleep 0; exit 0'")
+	r.add("ignored-term-job", line: "trap '' TERM; sleep 0 & wait")
+	r.add("ignored-term-self", line: "trap '' TERM; kill -TERM $$; echo $?")
+	r.add("trap-self", line: "trap 'echo trapped' TERM; kill -TERM $$; echo $?")
+	r.add("trap-exits", line: "trap 'exit 9' TERM; kill -TERM $$; echo after")
+	r.add("trap-keeps-status", line: "trap 'false' TERM; kill -TERM $$; echo $?")
+	r.add("trap-after-foreground", line: "trap 'echo trapped' TERM; ( sleep 0.2 >F; kill -TERM $$ ) & while [ ! -f F ]; do :; done; sleep 0.4; echo $?")
+	r.add("trap-interrupts-wait-pid", line: "trap 'echo trapped' TERM; ( sleep 0.2; kill -TERM $$; sleep 0.3 ) & wait $!; echo $?; wait $!; echo $?")
+	r.add("trap-interrupts-wait-all", line: "trap 'echo trapped' TERM; ( sleep 0.2; kill -TERM $$; sleep 0.3 ) & wait; echo $?; wait; echo $?")
+	r.add("trap-child-has-default", line: "trap 'echo trapped' TERM; sh -c 'kill -TERM $$'; echo $?")
+	r.add("trap-subshell-has-default", line: "trap 'echo trapped' INT; ( sleep 0 ); echo $?")
+end 'addTrapRules'
+
+function addOutputRules(mutates r Rules)
+	r.add("echo-words", line: "echo a   b 'c  d'")
+	r.add("echo-nothing", line: "echo")
+	r.add("echo-to-error", line: "echo a b 1>&2")
+	r.add("echo-silenced", line: "echo a >/dev/null 2>&1; echo $?")
+	r.add("echo-error-then-output", line: "echo a 2>&1 1>&2")
+	r.add("echo-to-file", line: "echo a >F; cat F; cat <F")
+	r.add("error-to-file", line: "nosuch 2>F; echo $?; cat F")
+	r.add("external-silenced", line: "sleep 0 >/dev/null 2>&1; echo $?")
+	r.add("redirect-refused", line: "echo a >/nonexistent/x; echo $?")
+	r.add("printf-line", line: "printf 'pid:%s\\n' x")
+	r.add("printf-partial", line: "printf partial")
+	r.add("printf-arguments", line: "printf '%s\\n' a b")
+end 'addOutputRules'
+
+function addBuiltinRules(mutates r Rules)
+	r.add("read-line", line: "read line; echo $? \"$line\"; cat", input: "one two\nrest\n")
+	r.add("read-without-newline", line: "read line; echo $? \"$line\"", input: "tail")
+	r.add("read-nothing", line: "read line; echo $? \"$line\"")
+	r.add("read-blanks", line: "read line; printf '%s\\n' \"$line\"", input: "  a  b  \n")
+	r.add("read-backslash", line: "read line; printf '%s\\n' \"$line\"", input: "a\\b\n")
+	r.add("read-in-job", line: "read line & wait $!; echo $?", input: "one\n")
+	r.add("ulimit-reports", line: "ulimit -S -n")
+	r.add("ulimit-inherited", line: "ulimit -S -n 256; ulimit -S -n; sh -c 'ulimit -S -n'")
+	r.add("ulimit-subshell", line: "ulimit -S -n 256; ( ulimit -S -n 100; ulimit -S -n ); ulimit -S -n")
+	r.add("ulimit-over-hard", line: "ulimit -S -n 999999999; echo $?")
+	r.add("while-file", line: "( sleep 0.1; : >F ) & while [ ! -f F ]; do :; done; echo there; wait")
+	r.add("while-never", line: "while false; do :; done; echo $?")
+	r.add("test-file", line: "[ -f F ]; echo $?; : >F; [ -f F ]; echo $?; [ ! -f F ]; echo $?")
+	r.add("not-true", line: "! true; echo $?")
+	r.add("not-false", line: "! false; echo $?")
+	r.add("not-external", line: "! sleep 0; echo $?")
+	r.add("not-and", line: "! false && echo yes")
+	r.add("colon", line: "false; :; echo $?")
+end 'addBuiltinRules'
+
+function addWordRules(mutates r Rules)
+	r.addWithArguments("positional", line: "echo \"$0\" \"$1\" \"$2\"", arguments: ["zero", "one", "two"])
+	r.add("positional-own-name", line: "echo $0")
+	r.addWithArguments("positional-unset", line: "printf '<%s>\\n' $1 $3 \"$3\" $2", arguments: ["zero", "one", "two"])
+	r.add("quoting", line: "printf '<%s>\\n' 'a  \"b\" $x' \"c 'd' \\$ \\\" \\\\ \\a\" e\\ f \\'g\\; '' \"\" h'i'\"j\"")
+	r.add("pid-in-subshell-and-job", line: "echo $$; ( echo $$ ); echo $$ & wait")
+	r.add("pid-in-nested-shell", line: "echo $$; sh -c 'echo $$'")
+	r.add("pid-of-job", line: "sleep 0 & echo $!; wait")
+	r.add("nested-arguments", line: "sh -c 'printf \"<%s>\\n\" \"$0\" \"$1\" \"$2\" \"$3\"' a '' b")
+end 'addWordRules'
+
+function addNotFoundRules(mutates r Rules)
+	r.add("not-found", line: "nosuch; echo $?")
+	r.add("not-found-last", line: "nosuch")
+	r.add("path-not-there", line: "/nonexistent/x; echo $?")
+	r.add("path-not-there-last", line: "/nonexistent/x")
+	r.add("nested-not-found", line: "sh -c nosuch; echo $?")
+	r.add("not-found-job", line: "nosuch & wait $!; echo $?")
+	r.add("exec-not-found", line: "exec nosuch; echo after")
+	r.add("exec-path-not-there", line: "exec /nonexistent/x; echo after")
+	r.add("not-executable", line: ": >F; ./F; echo $?")
+end 'addNotFoundRules'

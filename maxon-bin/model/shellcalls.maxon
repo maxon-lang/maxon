@@ -1,0 +1,400 @@
+// The system calls that the model's shell makes, each with what the shell goes on with once it has the answer.
+
+// Where a shell puts the strings and vectors of an execve: past what the programs that the model traces have at the low end of
+// the stack, whose arguments lie at its top.
+let shellVectors = traceOldAction + signalWords * bytesPerWord
+
+// The mode of a file that a redirection makes, before the umask.
+let redirectedFileMode = everyReadWriteMode
+
+// How many bytes dash holds back of what a builtin writes (BUFSIZ of glibc): past them it writes in more than one call.
+let shellBufferBytes = 8192 as Count
+
+// ShellWaiting is how the shell waits for its children (dowait of dash's jobs.c).
+enum ShellWaiting
+	// Who has ended by now.
+	looks
+	blocks
+	// Until a child ends or a signal comes, as `wait` does.
+	suspends
+	// suspends until the first child ends, and then looks.
+	suspendsOnce
+end 'ShellWaiting'
+
+// ShellReapFor is whom the shell waits for: the job of a command that it runs, that of `wait N`, or all as `wait` does.
+union ShellReapFor
+	foreground(slot ShellSlot)
+	named(slot ShellSlot)
+	every
+
+	function slot() returns ShellSlot throws Miss
+		return match self 'job'
+			foreground(slot) gives slot
+			named(slot) gives slot
+			every throws Miss.notFound
+		end 'job'
+	end 'slot'
+end 'ShellReapFor'
+
+// ShellReap is a wait of the shell. isWhole is whether no signal has cut it short.
+type ShellReap
+	var waiting as ShellWaiting
+	var wanted as ShellReapFor
+	var isWhole = true
+
+	static function make(waiting ShellWaiting, consumes wanted ShellReapFor) returns ShellReap
+		return ShellReap{waiting: waiting, wanted: wanted}
+	end 'make'
+end 'ShellReap'
+
+// ShellRedirecting is the redirections of a command, of which that at a place is made, and how many parts that hold SIGINT the
+// shell was in before them.
+type ShellRedirecting
+	var redirects as ShellRedirects
+	var at as Count
+	var failure as ShellRedirectFailure
+	var held as Count
+
+	static function make(consumes redirects ShellRedirects, consumes failure ShellRedirectFailure, held Count) returns ShellRedirecting
+		return ShellRedirecting{redirects: redirects, at: 0, failure: failure, held: held}
+	end 'make'
+
+	function isOver() returns bool
+		return at == redirects.count()
+	end 'isOver'
+
+	function current() returns borrowed ShellRedirect
+		return table.itemAt(redirects, at: at)
+	end 'current'
+
+	function next() returns ShellRedirecting
+		var following = self.clone()
+		following.at = table.successor(at)
+		return following
+	end 'next'
+end 'ShellRedirecting'
+
+// ShellProgram is a program that the shell starts: its arguments; the directory of PATH that is tried, by its place; the errno
+// that the shell is to tell of where none has it; whether the line says `exec`; and whether the shell itself is started with the
+// file, which has no format that the kernel knows.
+type ShellProgram
+	var args as Texts
+	var place = 0 as Count
+	var error as Count
+	var byExec = false
+	var asScript = false
+
+	static function make(consumes args Texts) returns ShellProgram
+		return ShellProgram{args: args, error: linuxEnoent}
+	end 'make'
+
+	function name() returns String
+		return table.itemAt(args, at: 0).clone()
+	end 'name'
+
+	// isPath is whether the name says the file, with no search.
+	function isPath() returns bool
+		return table.itemAt(args, at: 0).contains("/")
+	end 'isPath'
+
+	function file(path Texts) returns String
+		if self.isPath() then return self.name()
+		let directory = table.itemAt(path, at: place)
+		return self.name() if directory.isEmpty() else "{directory}/{self.name()}"
+	end 'file'
+
+	function next() returns ShellProgram
+		var following = self.clone()
+		following.place = table.successor(place)
+		following.asScript = false
+		return following
+	end 'next'
+
+	// isLast is whether no other file is left to try.
+	function isLast(path Texts) returns bool
+		return self.isPath() or table.successor(place) >= path.count()
+	end 'isLast'
+
+	// words are the arguments of the execve.
+	function words(mutates memory Memory, path Texts, environment Texts) returns Words
+		let file = self.file(path)
+		var given = args.clone()
+		if asScript 'script'
+			given.insert(1, value: file.clone())
+			table.setItemAt(given, at: 0, value: shellPath)
+		end 'script'
+		var at = shellVectors
+		let name = textPut(memory, text: shellPath if asScript else file, at: at)
+		let argv = vectorPut(memory, texts: given, at: at)
+		let envp = vectorPut(memory, texts: environment, at: at)
+		return [name, argv, envp] as Words
+	end 'words'
+
+	// bytes is the room that the strings and vectors of the execve take, of which each string has a zero, a word that rounds it
+	// up and its pointer.
+	function bytes(path Texts, environment Texts) returns Count
+		var total = ir.wrapMul(ir.wrapAdd(4, b: self.file(path).byteLength()), b: 2)
+		for text in args 'arguments'
+			total = ir.wrapAdd(total, b: ir.wrapAdd(text.byteLength(), b: 3 * bytesPerWord))
+		end 'arguments'
+		for text in environment 'environment'
+			total = ir.wrapAdd(total, b: ir.wrapAdd(text.byteLength(), b: 3 * bytesPerWord))
+		end 'environment'
+		return total
+	end 'bytes'
+end 'ShellProgram'
+
+let shellPath = "/bin/sh"
+
+// ShellWriting is what a write is: a message, whose failure the shell passes over, or the output of a builtin, which fails with it.
+union ShellWriting
+	message
+	output(builtin String)
+end 'ShellWriting'
+
+// ShellLimit is what `ulimit` does with the limit that it has read.
+union ShellLimit
+	prints
+	sets(limit Count)
+end 'ShellLimit'
+
+union ShellCall
+	// How the shell finds a signal, which it is to set to wanted unless it finds it ignored.
+	asksAction(signal ShellSignal, wanted ShellMode)
+	setsAction(signal ShellSignal, mode ShellMode)
+	// signal(2) of glibc, whose action blocks its own signal alone and restarts calls.
+	setsPlainAction(signal ShellSignal, mode ShellMode)
+	setsMask(blocks bool)
+	// The mask is that of before the shell blocked every signal.
+	suspends(mask Count)
+	leavesHandler
+	raises(signal ShellSignal, pid Count)
+	// The child goes on at the next step, and the shell at parent.
+	clones(slot ShellSlot, parent ShellStepIndex, background bool)
+	vforks(slot ShellSlot, program ShellProgram)
+	waits(reap ShellReap)
+	executes(program ShellProgram)
+	findsProgram(program ShellProgram, isTail bool)
+	testsFile(path String, negated bool)
+	opensFile(path String, reads bool, redirecting ShellRedirecting)
+	opensNull
+	keepsFd(fd ShellFd, from Count, opened bool, redirecting ShellRedirecting)
+	placesFd(fd ShellFd, from Count, opened bool, redirecting ShellRedirecting)
+	putsFdBack(fd Count, from Count)
+	closesOnExec(fd Count)
+	closesFd(fd Count)
+	writes(fd Count, bytes ByteArray, writing ShellWriting)
+	readsByte(name String)
+	kills(signal ShellSignal, pid Count)
+	readsLimit(limit ShellLimit)
+	setsLimit(soft Count, hard Count)
+	// The directory that the environment names, and that it is the working one.
+	findsNamed(path String)
+	findsHere(path String, named TraceFile)
+	readsDirectory
+	exits(status ShellStatus)
+
+	function number() returns Count
+		return match self 'call'
+			asksAction or
+			setsAction or
+			setsPlainAction gives linuxSysRtSigaction
+			setsMask gives linuxSysRtSigprocmask
+			suspends gives linuxSysRtSigsuspend
+			leavesHandler gives linuxSysRtSigreturn
+			raises gives linuxSysTgkill
+			clones gives linuxSysClone
+			vforks gives linuxSysVfork
+			waits gives linuxSysWait4
+			executes gives linuxSysExecve
+			findsProgram or
+			testsFile or
+			findsNamed or
+			findsHere gives linuxSysNewfstatat
+			opensFile or
+			opensNull gives linuxSysOpenat
+			keepsFd or
+			closesOnExec gives linuxSysFcntl
+			placesFd or
+			putsFdBack gives linuxSysDup2
+			closesFd gives linuxSysClose
+			writes gives linuxSysWrite
+			readsByte gives linuxSysRead
+			kills gives linuxSysKill
+			readsLimit or
+			setsLimit gives linuxSysPrlimit64
+			readsDirectory gives linuxSysGetcwd
+			exits gives linuxSysExitGroup
+		end 'call'
+	end 'number'
+
+	function point() returns SwitchPoint
+		return match self 'call'
+			leavesHandler gives SwitchPoint.sigreturn
+			asksAction or
+			setsAction or
+			setsPlainAction or
+			setsMask or
+			suspends or
+			raises or
+			clones or
+			vforks or
+			waits or
+			executes or
+			findsProgram or
+			testsFile or
+			opensFile or
+			opensNull or
+			keepsFd or
+			placesFd or
+			putsFdBack or
+			closesOnExec or
+			closesFd or
+			writes or
+			readsByte or
+			kills or
+			readsLimit or
+			setsLimit or
+			findsNamed or
+			findsHere or
+			readsDirectory or
+			exits gives SwitchPoint.syscall(self.number())
+		end 'call'
+	end 'point'
+
+	// words are the arguments of the call, of which what lies in memory is put there.
+	function words(mutates memory Memory, path Texts, environment Texts) returns Words
+		return match self 'call'
+			asksAction(signal, _) gives [signal as Count, 0, traceOldAction, linuxSignalMaskBytes] as Words
+			setsAction(signal, mode) gives actionWords(memory, signal: signal, words: [mode.handler(), linuxSaRestorer, shellRestorer, shellFullMask] as Words)
+			setsPlainAction(signal, mode) gives actionWords(memory, signal: signal, words: [mode.handler(), linuxSaRestorer or linuxSaRestart, shellRestorer, pendingBit(signal as Count)] as Words)
+			setsMask(blocks) gives [linuxSigSetMask, maskPut(memory, mask: shellFullMask if blocks else 0), traceOldAction, linuxSignalMaskBytes] as Words
+			suspends(mask) gives [maskPut(memory, mask: mask), linuxSignalMaskBytes] as Words
+			leavesHandler gives Words.create(0)
+			raises(signal, pid) gives [pid, pid, signal as Count] as Words
+			clones gives [target.linuxSignalNumber("SIGCHLD"), 0, 0, 0, 0] as Words
+			vforks gives Words.create(0)
+			waits(reap) gives [anyChildId, traceBuffer, 0 if reap.waiting == ShellWaiting.blocks else linuxWaitNoHang, 0] as Words
+			executes(program) gives program.words(memory, path: path, environment: environment)
+			findsProgram(program, _) gives statWords(memory, path: program.file(path))
+			testsFile(path, _) gives statWords(memory, path: path)
+			findsNamed(path) gives statWords(memory, path: path)
+			findsHere gives statWords(memory, path: ".")
+			opensFile(path, reads, _) gives openWords(memory, path: path, flags: linuxAccessReadOnly if reads else linuxAccessWriteOnly or linuxOpenCreate or linuxOpenTruncate)
+			opensNull gives openWords(memory, path: nullPath, flags: linuxAccessReadOnly)
+			keepsFd(fd, _, _, _) gives [fd as Count, linuxFcntlDup, firstKeptFd] as Words
+			placesFd(fd, from, _, _) gives [from, fd as Count] as Words
+			putsFdBack(fd, from) gives [from, fd] as Words
+			closesOnExec(fd) gives [fd, linuxFcntlSetDescriptorFlags, linuxFdCloseOnExec] as Words
+			closesFd(fd) gives [fd] as Words
+			writes(fd, bytes, _) gives writeWords(memory, fd: fd, bytes: bytes)
+			readsByte gives [backend.linuxStdinFd as Count, traceBuffer, 1] as Words
+			kills(signal, pid) gives [pid, signal as Count] as Words
+			readsLimit gives [0, linuxRlimitNofile, 0, traceBuffer] as Words
+			setsLimit(soft, hard) gives limitWords(memory, soft: soft, hard: hard)
+			readsDirectory gives [traceBuffer, pathBytes] as Words
+			exits(status) gives [status as Count] as Words
+		end 'call'
+	end 'words'
+
+	// changesNothing is whether a call that is made again and again by a loop of the shell leaves all as it was.
+	function changesNothing() returns bool
+		return match self 'call'
+			testsFile gives true
+			asksAction or
+			setsAction or
+			setsPlainAction or
+			setsMask or
+			suspends or
+			leavesHandler or
+			raises or
+			clones or
+			vforks or
+			waits or
+			executes or
+			findsProgram or
+			opensFile or
+			opensNull or
+			keepsFd or
+			placesFd or
+			putsFdBack or
+			closesOnExec or
+			closesFd or
+			writes or
+			readsByte or
+			kills or
+			readsLimit or
+			setsLimit or
+			findsNamed or
+			findsHere or
+			readsDirectory or
+			exits gives false
+		end 'call'
+	end 'changesNothing'
+end 'ShellCall'
+
+// The pid of a wait4 for any child, the int -1.
+let anyChildId = 0xffffffff as Count
+
+let nullPath = "/dev/null"
+
+function putBytesOf(mutates memory Memory, address Count, bytes ByteArray)
+	try memory.writeBytes(address, bytes: bytes) otherwise panic("model: a shell's bytes outside its stack")
+end 'putBytesOf'
+
+function putWordsOf(mutates memory Memory, address Count, words Words)
+	try memory.storeWords(address, words: words) otherwise panic("model: a shell's words outside its stack")
+end 'putWordsOf'
+
+// textPut puts a string and its zero at an address, which goes on to the next word past them, and is where the string is.
+function textPut(mutates memory Memory, text String, mutates at Count) returns Count
+	var bytes = text.toByteArray()
+	bytes.push(0 as Byte)
+	let address = at
+	putBytesOf(memory, address: address, bytes: bytes)
+	at = target.alignDown(wordsPast(ir.wrapAdd(at, b: table.predecessor(bytes.count())), words: 1), alignment: bytesPerWord)
+	return address
+end 'textPut'
+
+// vectorPut puts strings and, behind them, the vector of their addresses, and is where the vector is.
+function vectorPut(mutates memory Memory, texts Texts, mutates at Count) returns Count
+	var pointers = Words.create(0)
+	for text in texts 'texts'
+		pointers.push(textPut(memory, text: text, at: at))
+	end 'texts'
+	pointers.push(0)
+	let address = at
+	putWordsOf(memory, address: address, words: pointers)
+	at = wordsPast(at, words: pointers.count())
+	return address
+end 'vectorPut'
+
+function actionWords(mutates memory Memory, signal ShellSignal, words Words) returns Words
+	putWordsOf(memory, address: traceAction, words: words)
+	return [signal as Count, traceAction, 0, linuxSignalMaskBytes] as Words
+end 'actionWords'
+
+function maskPut(mutates memory Memory, mask Count) returns Count
+	putWordsOf(memory, address: traceAction, words: [mask] as Words)
+	return traceAction
+end 'maskPut'
+
+function statWords(mutates memory Memory, path String) returns Words
+	var at = tracePath
+	return [ir.wrapSub(0, b: linuxAtCwdNegated), textPut(memory, text: path, at: at), traceBuffer, 0] as Words
+end 'statWords'
+
+function openWords(mutates memory Memory, path String, flags Count) returns Words
+	var at = tracePath
+	return [ir.wrapSub(0, b: linuxAtCwdNegated), textPut(memory, text: path, at: at), flags, redirectedFileMode] as Words
+end 'openWords'
+
+function writeWords(mutates memory Memory, fd Count, bytes ByteArray) returns Words
+	putBytesOf(memory, address: traceBuffer, bytes: bytes)
+	return [fd, traceBuffer, bytes.count()] as Words
+end 'writeWords'
+
+function limitWords(mutates memory Memory, soft Count, hard Count) returns Words
+	putWordsOf(memory, address: traceBuffer, words: [soft, hard] as Words)
+	return [0, linuxRlimitNofile, traceBuffer, 0] as Words
+end 'limitWords'

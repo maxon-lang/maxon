@@ -1,0 +1,320 @@
+// The tokens of a line of the shell. The lexer refuses what no line of the model's shell has: an expansion, a redirection or
+// an operator that it does not know, a comment, a pattern of file names and a tilde.
+
+typealias ShellFd = int(0 to 9)
+
+enum ShellOperator
+	semicolon = ";"
+	background = "&"
+	andIf = "&&"
+	open = "("
+	close = ")"
+	newline = "newline"
+end 'ShellOperator'
+
+enum ShellRedirectOperator
+	reading = "<"
+	writing = ">"
+	duplicating = ">&"
+end 'ShellRedirectOperator'
+
+union ShellToken
+	word(word ShellWord)
+	operator(operator ShellOperator)
+	redirection(operator ShellRedirectOperator, fd ShellFd, written String)
+	ends
+
+	// written is the token as a refusal names it, and the end of the line is named by what was left open before it.
+	function written(opener String) returns String
+		return match self 'token'
+			word(word) gives word.source.clone()
+			operator(operator) gives operator.rawValue
+			redirection(_, _, written) gives written.clone()
+			ends gives opener.clone()
+		end 'token'
+	end 'written'
+end 'ShellToken'
+
+typealias ShellTokens = Array with ShellToken
+
+// The bytes that end a word which is not quoted.
+let wordEnds = " \t\n;&|()<>"
+
+// The bytes by which a word that is not quoted is a pattern of file names.
+let patternBytes = "*?["
+
+// The bytes that a backslash between double quotes takes for themselves; before any other it stands for itself.
+let quotedEscapes = "$`\"\\"
+
+// The special parameters that the model has no value of.
+let unknownParameters = "@*#-"
+
+// ShellLexer reads a line. rows are the rows of the line, from 1, that its tokens end in, and expanded takes the name of each variable
+// that a word expands.
+type ShellLexer
+	var line as ByteArray
+	var at as Count
+	var tokens as ShellTokens
+	var rows as Counts
+	var expanded as Texts
+
+	static function make(text String) returns ShellLexer
+		return ShellLexer{line: text.toByteArray(), at: 0, tokens: ShellTokens.create(0), rows: Counts.create(0), expanded: Texts.create(0)}
+	end 'make'
+
+	function lex(mutates self) throws ShellRefusal
+		while self.reaches() 'tokens'
+			self.countsRows()
+			let byte = self.current()
+			if byte == ' ' or byte == '\t' 'blank'
+				at = table.successor(at)
+				continue 'tokens'
+			end 'blank'
+			if byte == '#' then throw ShellRefusal.unknownWord("#")
+			if isOneOf(byte, set: wordEnds) 'operator'
+				try self.lexOperator()
+				continue 'tokens'
+			end 'operator'
+			try self.lexWord()
+		end 'tokens'
+		self.countsRows()
+		tokens.push(ShellToken.ends)
+		self.countsRows()
+	end 'lex'
+
+	// countsRows gives the token that was read last, where one was, its row.
+	function countsRows(mutates self)
+		if rows.count() == tokens.count() then return
+		var row = 1 as Count
+		for before in 0 upto at 'bytes'
+			if table.itemAt(line, at: before) == '\n' then row = table.successor(row)
+		end 'bytes'
+		rows.push(row)
+	end 'countsRows'
+
+	// reaches is whether a byte is left, past the backslashes before newlines, which are no part of the line anywhere but
+	// between single quotes.
+	function reaches(mutates self) returns bool
+		while table.successor(at) < line.count() and table.itemAt(line, at: at) == '\\' and table.itemAt(line, at: table.successor(at)) == '\n' 'continued'
+			at = table.successor(table.successor(at))
+		end 'continued'
+		return at < line.count()
+	end 'reaches'
+
+	function current() returns Byte
+		return table.itemAt(line, at: at)
+	end 'current'
+
+	function taken(mutates self) returns Byte
+		let byte = self.current()
+		at = table.successor(at)
+		return byte
+	end 'taken'
+
+	// follows takes the next byte where it is the one of expected.
+	function follows(mutates self, expected String) returns bool
+		if not self.reaches() or not isOneOf(self.current(), set: expected) then return false
+		at = table.successor(at)
+		return true
+	end 'follows'
+
+	function lexOperator(mutates self) throws ShellRefusal
+		let byte = self.taken()
+		if byte == '\n' 'newline'
+			tokens.push(ShellToken.operator(ShellOperator.newline))
+		end 'newline' else if byte == ';' 'semicolon'
+			if self.follows(";") then throw ShellRefusal.unknownWord(";;")
+			tokens.push(ShellToken.operator(ShellOperator.semicolon))
+		end 'semicolon' else if byte == '&' 'ampersand'
+			let doubled = self.follows("&")
+			tokens.push(ShellToken.operator(ShellOperator.andIf if doubled else ShellOperator.background))
+		end 'ampersand' else if byte == '|' 'pipe'
+			throw ShellRefusal.unknownWord("||" if self.follows("|") else "|")
+		end 'pipe' else if byte == '(' 'open'
+			tokens.push(ShellToken.operator(ShellOperator.open))
+		end 'open' else if byte == ')' 'close'
+			tokens.push(ShellToken.operator(ShellOperator.close))
+		end 'close' else if byte == '<' 'input'
+			try self.lexInput()
+		end 'input' else if byte == '>' 'output'
+			try self.lexOutput(1, written: ">")
+		end 'output' else 'other'
+			panic("model: a byte that ends a word is no operator")
+		end 'other'
+	end 'lexOperator'
+
+	function lexInput(mutates self) throws ShellRefusal
+		if self.follows("<") then throw ShellRefusal.unknownWord("<<")
+		if self.follows("&") then throw ShellRefusal.unknownWord("<&")
+		if self.follows(">") then throw ShellRefusal.unknownWord("<>")
+		tokens.push(ShellToken.redirection(ShellRedirectOperator.reading, fd: 0, written: "<"))
+	end 'lexInput'
+
+	function lexOutput(mutates self, fd ShellFd, written String) throws ShellRefusal
+		if self.follows(">") then throw ShellRefusal.unknownWord(">>")
+		if self.follows("|") then throw ShellRefusal.unknownWord(">|")
+		if self.follows("&") 'duplicates'
+			tokens.push(ShellToken.redirection(ShellRedirectOperator.duplicating, fd: fd, written: "{written}&"))
+			return
+		end 'duplicates'
+		tokens.push(ShellToken.redirection(ShellRedirectOperator.writing, fd: fd, written: written.clone()))
+	end 'lexOutput'
+
+	function lexWord(mutates self) throws ShellRefusal
+		var source = ByteArray.create(0)
+		var pending = ByteArray.create(0)
+		var parts = ShellParts.create(0)
+		var isPattern = false
+		while self.reaches() and not isOneOf(self.current(), set: wordEnds) 'bytes'
+			let byte = self.taken()
+			source.push(byte)
+			if byte == '\'' 'single'
+				try self.lexSingleQuoted(source, pending: pending, parts: parts)
+			end 'single' else if byte == '"' 'double'
+				try self.lexDoubleQuoted(source, pending: pending, parts: parts)
+			end 'double' else if byte == '\\' 'escape'
+				if at >= line.count() then throw ShellRefusal.unknownWord("\\")
+				let escaped = self.taken()
+				source.push(escaped)
+				pending.push(escaped)
+			end 'escape' else if byte == '$' 'dollar'
+				try self.lexDollar(source, pending: pending, parts: parts, quoted: false)
+			end 'dollar' else if byte == '`' 'backquote'
+				throw ShellRefusal.unknownWord("`")
+			end 'backquote' else 'plain'
+				if isOneOf(byte, set: patternBytes) then isPattern = true
+				pending.push(byte)
+			end 'plain'
+		end 'bytes'
+		flushText(pending, parts: parts)
+		let written = String.from(source)
+		// `[` alone is the builtin's name, which names no file.
+		if (isPattern and written != "[") or written.startsWith("~") then throw ShellRefusal.unknownWord(written)
+		// A digit just before a redirection is the fd that it redirects.
+		if source.count() == 1 'digit'
+			let only = source.get(0)
+			if isDigit(only) and self.reaches() 'redirects'
+				if self.current() == '<' then throw ShellRefusal.unknownWord("{written}<")
+				if self.follows(">") 'output'
+					let fd = try (only - '0') as ShellFd otherwise panic("model: a digit that is no fd")
+					try self.lexOutput(fd, written: "{written}>")
+					return
+				end 'output'
+			end 'redirects'
+		end 'digit'
+		tokens.push(ShellToken.word(ShellWord.make(written, parts: parts)))
+	end 'lexWord'
+
+	function lexSingleQuoted(mutates self, mutates source ByteArray, mutates pending ByteArray, mutates parts ShellParts) throws ShellRefusal
+		var empty = true
+		while at < line.count() 'bytes'
+			let byte = self.taken()
+			source.push(byte)
+			if byte == '\'' 'closed'
+				if empty then pushEmptyText(pending, parts: parts)
+				return
+			end 'closed'
+			pending.push(byte)
+			empty = false
+		end 'bytes'
+		throw ShellRefusal.unknownWord("'")
+	end 'lexSingleQuoted'
+
+	function lexDoubleQuoted(mutates self, mutates source ByteArray, mutates pending ByteArray, mutates parts ShellParts) throws ShellRefusal
+		var empty = true
+		while self.reaches() 'bytes'
+			let byte = self.taken()
+			source.push(byte)
+			if byte == '"' 'closed'
+				if empty then pushEmptyText(pending, parts: parts)
+				return
+			end 'closed'
+			empty = false
+			if byte == '\\' and at < line.count() and isOneOf(self.current(), set: quotedEscapes) 'escape'
+				let escaped = self.taken()
+				source.push(escaped)
+				pending.push(escaped)
+			end 'escape' else if byte == '$' 'dollar'
+				try self.lexDollar(source, pending: pending, parts: parts, quoted: true)
+			end 'dollar' else if byte == '`' 'backquote'
+				throw ShellRefusal.unknownWord("`")
+			end 'backquote' else 'plain'
+				pending.push(byte)
+			end 'plain'
+		end 'bytes'
+		throw ShellRefusal.unknownWord("\"")
+	end 'lexDoubleQuoted'
+
+	// lexDollar reads what follows a `$`, which stands for itself before anything that names no parameter.
+	function lexDollar(mutates self, mutates source ByteArray, mutates pending ByteArray, mutates parts ShellParts, quoted bool) throws ShellRefusal
+		if not self.reaches() 'alone'
+			pending.push('$')
+			return
+		end 'alone'
+		let byte = self.current()
+		if byte == '{' then throw ShellRefusal.unknownWord("$\{")
+		if byte == '(' 'substitution'
+			at = table.successor(at)
+			throw ShellRefusal.unknownWord("$((" if self.follows("(") else "$(")
+		end 'substitution'
+		if isOneOf(byte, set: unknownParameters) 'special'
+			let written = ByteArray from ['$', byte]
+			throw ShellRefusal.unknownWord(String.from(written))
+		end 'special'
+		var parameter = ShellParameter.shellPid
+		if isDigit(byte) 'positional'
+			source.push(self.taken())
+			parameter = ShellParameter.positional(try (byte - '0') as ShellPosition otherwise panic("model: a digit that is no position"))
+		end 'positional' else if byte == '$' 'shell'
+			source.push(self.taken())
+		end 'shell' else if byte == '!' 'job'
+			source.push(self.taken())
+			parameter = ShellParameter.backgroundPid
+		end 'job' else if byte == '?' 'status'
+			source.push(self.taken())
+			parameter = ShellParameter.lastStatus
+		end 'status' else if isNameStart(byte) 'variable'
+			var name = ByteArray.create(0)
+			while self.reaches() and isNameByte(self.current()) 'name'
+				let next = self.taken()
+				source.push(next)
+				name.push(next)
+			end 'name'
+			let named = String.from(name)
+			expanded.push(named.clone())
+			parameter = ShellParameter.variable(named)
+		end 'variable' else 'literal'
+			pending.push('$')
+			return
+		end 'literal'
+		flushText(pending, parts: parts)
+		parts.push(ShellPart.expansion(parameter, quoted: quoted))
+	end 'lexDollar'
+end 'ShellLexer'
+
+function flushText(mutates pending ByteArray, mutates parts ShellParts)
+	if pending.isEmpty() then return
+	pushEmptyText(pending, parts: parts)
+end 'flushText'
+
+// pushEmptyText ends the text that is pending as a part, one with no characters among them.
+function pushEmptyText(mutates pending ByteArray, mutates parts ShellParts)
+	parts.push(ShellPart.text(String.from(pending)))
+	pending.clear()
+end 'pushEmptyText'
+
+function isOneOf(byte Byte, set String) returns bool
+	return set.toByteArray().contains(byte)
+end 'isOneOf'
+
+function isDigit(byte Byte) returns bool
+	return byte >= '0' and byte <= '9'
+end 'isDigit'
+
+function isNameStart(byte Byte) returns bool
+	return (byte >= 'a' and byte <= 'z') or (byte >= 'A' and byte <= 'Z') or byte == '_'
+end 'isNameStart'
+
+function isNameByte(byte Byte) returns bool
+	return isNameStart(byte) or isDigit(byte)
+end 'isNameByte'

@@ -1,0 +1,111 @@
+// The place of a shell in the machine: what of its run another thread may come between, and how it takes a signal.
+
+extension Tracing
+	function isShell() returns bool
+		return match self 'program'
+			shell gives true
+			tracing or
+			untraced gives false
+		end 'program'
+	end 'isShell'
+
+	// opensSystemFile is whether the program is at the open of a file that only programs of the system open.
+	function opensSystemFile() returns bool
+		return match self 'program'
+			tracing(trace) gives systemFileSteps.contains(trace.action())
+			shell(trace) gives trace.isLoading() and systemFileSteps.contains(trace.loading.action())
+			untraced gives false
+		end 'program'
+	end 'opensSystemFile'
+end 'Tracing'
+
+extension Machine
+	function takesShell(mutates self) returns ShellTrace
+		return match consumes exchange(process.trace, value: Tracing.untraced) 'taken'
+			shell(active) gives active
+			tracing or
+			untraced gives panic("model: a process that runs no shell")
+		end 'taken'
+	end 'takesShell'
+
+	function putsShell(mutates self, consumes shell ShellTrace)
+		process.trace = Tracing.shell(shell)
+	end 'putsShell'
+
+	// shellReaches has the shell go on to its next call, and is whether it makes one now. It makes none where it met what the
+	// model has no run of, or has another stop first.
+	function shellReaches(mutates self) returns bool
+		var shell = self.takesShell()
+		if shell.isLoading() 'loads'
+			self.putsShell(shell)
+			return true
+		end 'loads'
+		try shell.proceeds() otherwise (refusal) 'refused'
+			self.putsShell(shell)
+			self.gap(casewords.GapKind.processes, what: refusal.what())
+			return false
+		end 'refused'
+		let isAtCall = shell.nextAct().isCall()
+		self.putsShell(shell)
+		if not isAtCall then self.shellTurns()
+		return isAtCall
+	end 'shellReaches'
+
+	// shellTurns is a stop of the shell at which it makes no call. After a turn of a loop that changed nothing each like it changes nothing
+	// till another thread runs, so the shell lets the others go first, and where all wait the clock goes on to what ends a wait.
+	function shellTurns(mutates self)
+		if self.switchesAt(SwitchPoint.shellTurn) then return
+		self.stepped()
+		if self.ended() then return
+		var shell = self.takesShell()
+		let idle = shell.passes()
+		self.putsShell(shell)
+		if not idle then return
+		system.scheduler.paused(current)
+		if thread.signalPending(process.sharedPending) or runnableOf(thread, slots: system.threads, current: current).count() != 1 then return
+		let due = try system.nextDue.time() otherwise return
+		let now = system.clock.elapsed
+		if due > now then self.clockMoved(due - now)
+	end 'shellTurns'
+
+	// shellSignalled is the point of delivery of a shell. The answer of a call that a signal broke off is the shell's before its handler
+	// runs, since the handler has none of its own, and the shell looks at what the handler did only once that has returned.
+	function shellSignalled(mutates self)
+		let next = try NextSignal.took(try self.nextActed()) otherwise NextSignal.noDeliverableSignal
+		match self.settledBroken(next) 'call'
+			returned(value) then self.shellAnswered(value)
+			unreturned then break
+		end 'call'
+		if self.ended() then return
+		let signal = try next.number() otherwise 'none'
+			return
+		end 'none'
+		let caught = process.action(signal).handler == shellHandler
+		self.actsOnNext(next)
+		if not caught or self.halted() then return
+		var shell = self.takesShell()
+		shell.handles(try signal as ShellSignal otherwise panic("model: a signal past the last number"))
+		self.putsShell(shell)
+	end 'shellSignalled'
+
+	function shellAnswered(mutates self, value Count)
+		var shell = self.takesShell()
+		if shell.isLoading() 'loads'
+			self.receivedTrace(shell.loading, answer: value)
+		end 'loads' else 'runs'
+			try shell.answered(value, memory: memory) otherwise (refusal) 'refused'
+				self.gap(casewords.GapKind.processes, what: refusal.what())
+			end 'refused'
+		end 'runs'
+		self.putsShell(shell)
+	end 'shellAnswered'
+
+	// shellLeavesHandler takes the return of the shell's handler as done, before the call is made: it gives the shell no answer. The handler has
+	// returned to its restorer, whose word it took off the stack.
+	function shellLeavesHandler(mutates self)
+		thread.regs.setSp(wordsPast(thread.regs.sp(), words: 1))
+		var shell = self.takesShell()
+		_ = shell.takenAct()
+		self.putsShell(shell)
+	end 'shellLeavesHandler'
+end 'Machine'
