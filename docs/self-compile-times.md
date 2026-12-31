@@ -2365,6 +2365,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 23:16:09 | a327bc24 | Check citations against tracked paths and repair stale references | 539960 | 9772 | 9848 | 10005 | 24164800 | 2036.8 | 2146.2 | eric-pc x64-windows | C2 +6.1%, Cached +6.5%, Lint +9.1% | 5479 | 125561 | 1.7 | 0.2 | 0.4 | 31839 | — | 251028573952 (index 90.864453, per 1000 lines) |
 | 2026-12-30 23:36:04 | 91e3eff8 | Keep acquire loads when the result has no readers | 539969 | 10115 | 10365 | 10986 | 24166080 | 2024.1 | 2124.9 | eric-pc x64-windows | busy machine | 5587 | 125561 | 5.9 | 2.3 | 1.7 | 33825 | — | 251133891766 (index 90.953253, a327bc24) |
 | 2026-12-30 23:41:30 | 60da33d0 | One constant sets the layout that values are kept in, and the verifier holds IR to it (#1217) | 540362 | 9532 | 9917 | 9305 | 24189312 | 2042.9 | 2147.9 | eric-pc x64-windows | Cached +7.0% since a327bc24, Lint +8.4% since a327bc24 | 5507 | 125561 | 4.4 | 0.8 | 0.3 | 31657 | — | 251464629551 (index 91.096232, a327bc24) |
+| 2026-12-31 00:14:52 | 4eedbbd4 | A clone of a constant array of narrow elements is the program's own, and an async call makes a lazy record (#1217) | 540377 | 10213 | 9676 | 9478 | 24189888 | 2026.8 | 2126.1 | eric-pc x64-windows | Cached +5.6% since a327bc24, Lint +7.9% since a327bc24 | 5437 | 125561 | 6.0 | 1.7 | 1.2 | 31518 | — | 251715688044 (index 90.934986, a327bc24) |
 
 ## Accepted rises
 
@@ -3899,6 +3900,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 23:16:09 | a327bc24 | eric-pc x64-windows | 6 | 49595230 | 11321.8 | 16343 | 1214.2 | 1.998 | 2.92 | 1.85 | — | 30157992 | 2.000 |
 | 2026-12-30 23:36:04 | 91e3eff8 | eric-pc x64-windows | 6 | 49595194 | 11321.8 | 17718 | 1208.9 | 1.998 | 1.92 | 1.79 | — | 30157992 | 2.000 |
 | 2026-12-30 23:41:30 | 60da33d0 | eric-pc x64-windows | 6 | 49595233 | 11321.9 | 16453 | 1211.5 | 1.998 | 2.00 | 1.80 | — | 30157992 | 2.000 |
+| 2026-12-31 00:14:52 | 4eedbbd4 | eric-pc x64-windows | 6 | 49595233 | 11321.9 | 16296 | 1207.4 | 1.998 | 2.14 | 1.81 | — | 30157992 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
