@@ -211,22 +211,19 @@ type Arguments
 		return Arguments.make(LocalIDList.create(0), values: WalkedList.create(0))
 	end 'none'
 
-	// copyIn counts a use of the parameter at as a field held in place, whose box of bytes bytes the field copies.
+	// copyIn counts a use of the parameter at as a field held in place, whose box of bytes bytes the field copies, or as the
+	// argument of a factory that does nothing else with it.
 	function copyIn(mutates self, at Count, bytes Count)
 		countUse(inlined, at: at)
 		try boxes.set(at, value: bytes) otherwise panic("ast: a parameter with no box of its argument")
 	end 'copyIn'
 
-	// copiedIn is the bytes of the boxes of the arguments that every use copies into a box that holds them in place, so
-	// that no word reaches them and the data drops them.
-	function copiedIn() returns Count
-		var bytes = 0 as Count
-		for (i, copies) in inlined.enumerated() 'arguments'
-			if copies == 0 or copies != (try met.get(i) otherwise panic("ast: an argument met no count of times")) then continue 'arguments'
-			let own = try boxes.get(i) otherwise panic("ast: a parameter with no box of its argument")
-			bytes = try bytes + own otherwise panic("ast: a record past memory")
-		end 'arguments'
-		return bytes
+	// copiedIn is the bytes of the box of the argument at, where every use copies it into a box that holds it in place, so that
+	// no word reaches it and the data drops it, and 0 where one reaches it or nothing uses it.
+	function copiedIn(at Count) returns Count
+		let copies = try inlined.get(at) otherwise panic("ast: a parameter with no count of copies")
+		if copies == 0 or copies != (try met.get(at) otherwise panic("ast: an argument met no count of times")) then return 0
+		return try boxes.get(at) otherwise panic("ast: a parameter with no box of its argument")
 	end 'copiedIn'
 end 'Arguments'
 
@@ -930,7 +927,17 @@ function factoryForm(mutates w FormWalk, p Project, ms ModuleState, typing Typin
 	w.leave(around)
 	let read = exchange(w.bound, value: outer)
 	if made.form == ConstForm.built then return made
-	return Walked.make(made.form, size: given.data.size.plus(made.data.size).less(read.copiedIn()), reported: given.data.reported or made.data.reported)
+	var size = given.data.size.plus(made.data.size)
+	for (i, value) in read.values.enumerated() 'arguments'
+		let copied = read.copiedIn(i as Count)
+		if copied == 0 then continue 'arguments'
+		match value.argument 'counted'
+			// A parameter of the factory around this call, whose argument's box is counted where that one is called.
+			param(at) then w.bound.copyIn(at, bytes: copied)
+			notParam then size = size.less(copied)
+		end 'counted'
+	end 'arguments'
+	return Walked.make(made.form, size: size, reported: given.data.reported or made.data.reported)
 end 'factoryForm'
 
 // literalForm is what a record or tuple literal is: a box of its fields, of which one left to its default is read from the
