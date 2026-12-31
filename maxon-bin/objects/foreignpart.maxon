@@ -73,9 +73,10 @@ end 'ForeignPart'
 
 // foreignPartOf is the part, for a target, of a foreign type that declares functions and names the static libraries archives, which
 // are one or more, in its order. support is the archive of the compiler's own routines and systemNames the list of the system's.
-// opensLibraries is whether the type names dynamic libraries too. Every file that is refused is told of, and otherwise the first
+// opensLibraries is whether the type names dynamic libraries too, and opensStatedDllsAlone whether all of those are DLLs
+// whose exports of C++'s standard library are known. Every file that is refused is told of, and otherwise the first
 // thing that the link refuses.
-export function foreignPartOf(consumes functions ast.StringList, consumes archives NamedArchives, opensLibraries bool, consumes support NamedArchive, consumes systemNames NamedArchive, platform ast.Target) returns ForeignPart
+export function foreignPartOf(consumes functions ast.StringList, consumes archives NamedArchives, opensLibraries bool, consumes support NamedArchive, consumes systemNames NamedArchive, platform ast.Target, opensStatedDllsAlone bool = false) returns ForeignPart
 	var findings = LibraryFindings.create(0)
 	var opened = LinkArchives.create(0)
 	var names = ast.StringList.create(0)
@@ -92,7 +93,7 @@ export function foreignPartOf(consumes functions ast.StringList, consumes archiv
 		return ForeignPart.refused(findings, others: others)
 	end 'unsupported'
 	let system = try openedNames(systemNames, findings: findings) otherwise return ForeignPart.refused(findings, others: others)
-	let request = PartRequest.make(functions, own: opened, support: routines, system: system, opensLibraries: opensLibraries, platform: platform)
+	let request = PartRequest.make(functions, own: opened, support: routines, system: system, opensLibraries: opensLibraries, platform: platform, opensStatedDllsAlone: opensStatedDllsAlone)
 	let layout = try laidPart(try reachedPart(try selectedPart(request))) otherwise (refusal) 'refused'
 		return ForeignPart.refused([refusalFinding(refusal, archives: names, linked: archives, platform: platform)], others: others)
 	end 'refused'
@@ -240,10 +241,10 @@ export function refusalFinding(refusal PartRefusal, archives ast.StringList, lin
 		missing(names, count, unread, unreadCount) gives LibraryFinding.make(missingPlace(archives, names: names), code: diag.errStaticLibraryMissing, message: missingNamesText(names, count: count, unread: unread, unreadCount: unreadCount, defined: definedNames(linked, platform: platform), words: words))
 		notCode(name) gives LibraryFinding.make(0, code: diag.errStaticLibraryMissing, message: "the C function '{shownName(name)}' that the foreign type declares is data in its static library, and no function: take its declaration out")
 		splitSet(name, first, second) gives LibraryFinding.make(placeAmong(archives, name: second.archive), code: diag.errStaticLibraryMember, message: "the sections '{shownName(name)}', whose start or end C asks for, are of two kinds, one in {shownPlace(first)} and one in {shownPlace(second)}, and so do not stand side by side: make all of them constants, or all of them data")
-		codeTooLarge gives LibraryFinding.make(0, code: diag.errStaticLibraryMember, message: "the static libraries of this foreign type have more code than a branch of arm64 reaches across, which is 128 MiB: name a dynamic library in their place")
+		codeTooLarge gives LibraryFinding.make(0, code: diag.errStaticLibraryMember, message: "the static libraries of this foreign type have more code than a branch of arm64 reaches across, which is 128 MiB: name dynamic libraries made of them")
 		personalities(names) gives LibraryFinding.make(0, code: diag.errStaticLibraryMember, message: "the code of the static libraries of this foreign type unwinds by the personality routines {quotedNames(names)}, and macOS finds {target.foreignPersonalities} of a foreign type: name the libraries in two foreign types")
 		callFramesTooLarge gives LibraryFinding.make(0, code: diag.errStaticLibraryMember, message: "with the static libraries of this foreign type those of the program have more call frames than the 16 MiB that macOS finds: compile them without `-fomit-frame-pointer`{orDynamic}")
-		tooLarge gives LibraryFinding.make(0, code: diag.errStaticLibraryMember, message: "with the static libraries of this foreign type those of the program make {tooLargeText}: name a dynamic library in their place")
+		tooLarge gives LibraryFinding.make(0, code: diag.errStaticLibraryMember, message: "with the static libraries of this foreign type those of the program make {tooLargeText}: name dynamic libraries made of them")
 	end 'refusal'
 end 'refusalFinding'
 
@@ -306,7 +307,7 @@ function ownMemberFix(why MemberRefusal, words LibraryWords) returns String
 		dotNet gives ": compile it without `/clr`"
 		importMember(dll) gives ": name {shownName(dll)} instead"
 		importTable gives ": name the DLL that it is of"
-		threadLocal(what) gives threadLocalFix(what, words: words)
+		ownThreadDirectory gives ": leave this member out of the library"
 		threadLocalForm or
 		threadLocalSection gives ": {words.threadLocalFormFix()}{orDynamic}"
 		threadLocalData gives ": take the word out of the assembly{orDynamic}"
@@ -343,12 +344,6 @@ function ownMemberFix(why MemberRefusal, words LibraryWords) returns String
 	end 'why'
 end 'ownMemberFix'
 
-// threadLocalFix is what to do about storage of a thread's own, which a switch of the compiler may ask for and the C not.
-function threadLocalFix(what String, words LibraryWords) returns String
-	let source = try sourceOf(what, words: words) otherwise return " so far: {words.threadLocalFix()}{orDynamic}"
-	return ": {source.advice()}{orDynamic}"
-end 'threadLocalFix'
-
 // The directive that an object of `/fsanitize=address` holds.
 let addressSanitizerDirective = "/inferasanlibs"
 
@@ -380,7 +375,7 @@ function partFaultText(why PartFault, library String, words LibraryWords) return
 		threadLocalAddress(section, symbol) gives "its section '{shownName(section)}' uses the thread-local variable '{shownName(symbol)}' as one variable of the whole program: {threadFaultFix("declare it {words.threadLocalSpellings()} wherever it is used{orDynamic}", library: library, words: words)}"
 		notThreadLocal(section, symbol) gives "its section '{shownName(section)}' uses '{shownName(symbol)}' as a thread-local variable, which it is not: {threadFaultFix("declare it {words.threadLocalSpellings()} where it is defined and where it is used, or in neither place{orDynamic}", library: library, words: words)}"
 		threadLocalAlignment(section, bytes, most) gives "its thread-local section '{shownName(section)}' is to start at a multiple of {bytes} bytes, and {most} is the most that a thread's variables are given: {threadFaultFix("ask for less", library: library, words: words)}"
-		tooLarge gives "it makes {tooLargeText}: name a dynamic library in its place"
+		tooLarge gives "it makes {tooLargeText}: name a dynamic library made of it"
 	end 'why'
 end 'partFaultText'
 

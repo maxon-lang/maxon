@@ -1,4 +1,4 @@
-// The member of tls.lib, which has thread-local storage and is refused. MSVC 19.52.37032, in this folder, whose full path
+// The member of tls.lib, which has a thread-local variable. MSVC 19.52.37032, in this folder, whose full path
 // stands as <folder>:
 //   cl /c /O2 /MD /GS /Brepro /experimental:deterministic /pathmap:<folder>=. tls.c
 //   lib /Brepro /OUT:tls.lib tls.obj

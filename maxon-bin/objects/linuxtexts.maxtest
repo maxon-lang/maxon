@@ -61,9 +61,7 @@ function elfRefusals(arch ast.TargetArch) returns RefusedTexts
 	texts.push(RefusedText.make(MemberRefusal.otherTarget("an object for {processor} Windows"), text: "an object for {processor} Windows: a static library for {processor}-linux holds ELF objects for Linux alone"))
 	texts.push(RefusedText.make(MemberRefusal.linkTimeCode(LinkTimeCompiler.gcc), text: "an object that GCC compiled for link-time optimisation: compile it without `-flto`"))
 	texts.push(RefusedText.make(MemberRefusal.linkTimeCode(LinkTimeCompiler.llvm), text: "LLVM bitcode, an object for link-time optimisation: compile it without `-flto`"))
-	texts.push(RefusedText.orDynamic(MemberRefusal.threadLocal("counter"), text: "an object with thread-local storage (counter), which is not linked so far: compile it without `thread_local`, `_Thread_local` and `__thread`"))
-	texts.push(RefusedText.orDynamic(MemberRefusal.threadLocal("__msan_param_tls"), text: "an object with thread-local storage (__msan_param_tls), which is not linked: compile without `-fsanitize=memory`"))
-	let lesser = "compile it without `-mapxf`" if isX64 else "compile it without `-mtls-size` and `-mllvm -aarch64-elf-ldtls-generation`"
+	let lesser = "compile it without `-mapxf`" if isX64 else "compile it without `-mcmodel=tiny`, `-mtls-size` and `-mllvm -aarch64-elf-ldtls-generation`"
 	texts.push(RefusedText.orDynamic(MemberRefusal.threadLocalForm(44, section: ".text"), text: "an object with a relocation of type 44 in .text, a form of thread-local storage that is not linked: {lesser}"))
 	texts.push(RefusedText.orDynamic(MemberRefusal.threadLocalData(".data", symbol: "tls_elsewhere"), text: "an object whose section .data holds an offset of the thread-local variable tls_elsewhere, which only a dynamic linker writes: take the word out of the assembly"))
 	texts.push(RefusedText.orDynamic(MemberRefusal.unknownRelocation(262, section: ".data"), text: "an object with a relocation of type 262 in .data, which is not known: compile it with GCC or clang and their default switches"))
@@ -139,7 +137,7 @@ function linuxFaults(past String, libraryThreads String) returns FaultTexts
 	texts.push(FaultText.orDynamic(PartFault.threadLocalAddress(".text", symbol: "count"), text: "its section '.text' uses the thread-local variable 'count' as one variable of the whole program: declare it `__thread`, `_Thread_local` or `thread_local` wherever it is used"))
 	texts.push(FaultText.orDynamic(PartFault.notThreadLocal(".text", symbol: "count"), text: "its section '.text' uses 'count' as a thread-local variable, which it is not: declare it `__thread`, `_Thread_local` or `thread_local` where it is defined and where it is used, or in neither place"))
 	texts.push(FaultText.make(PartFault.threadLocalAlignment(".tdata", bytes: 8192, most: 4096), text: "its thread-local section '.tdata' is to start at a multiple of 8192 bytes, and 4096 is the most that a thread's variables are given: ask for less"))
-	texts.push(FaultText.make(PartFault.tooLarge, text: "it makes more than the 1 GiB of memory that a program's static libraries may take: name a dynamic library in its place"))
+	texts.push(FaultText.make(PartFault.tooLarge, text: "it makes more than the 1 GiB of memory that a program's static libraries may take: name a dynamic library made of it"))
 	texts.push(FaultText.orDynamic(PartFault.pastReach(".text", symbol: "far"), text: "its section '.text' refers to 'far' {past}"))
 	return texts
 end 'linuxFaults'
@@ -147,7 +145,7 @@ end 'linuxFaults'
 test 'what a part for Linux cannot give a member says what to change'
 	let x64Past = "farther off than 32 bits reach: compile it with `-fPIC`"
 	let arm64Past = "where its instruction does not reach, too far off or at no multiple of the bytes that it loads: compile it without `-mcmodel=tiny`, in assembly align what it names"
-	for (arch, past, libraryThreads) in [(ast.TargetArch.x64, x64Past, "name a dynamic library made of it"), (ast.TargetArch.arm64, arm64Past, "compile it with `-mtls-dialect=trad` (GCC), or name a dynamic library made of it")] 'processors'
+	for (arch, past, libraryThreads) in [(ast.TargetArch.x64, x64Past, "compile it with `-fPIC`, without `-ftls-model` and `-mtls-dialect=gnu2`, or name a dynamic library made of it"), (ast.TargetArch.arm64, arm64Past, "compile it with GCC, `-fPIC` and `-mtls-dialect=trad`, or name a dynamic library made of it")] 'processors'
 		for fault in linuxFaults(past, libraryThreads: libraryThreads) 'faults'
 			let refusal = PartRefusal.member(ofMember("a.a"), why: fault.why.clone())
 			Expect.equal(linuxRefusal(refusal, arch: arch), expected: "0 E3913: the member 'one.o' of 'a.a' cannot be linked: {fault.text}")
@@ -167,8 +165,8 @@ test 'what a whole part for Linux is refused for names both members and says wha
 		end 'reserved'
 		Expect.equal(linuxRefusal(PartRefusal.splitSet("rows", first: first.clone(), second: second.clone()), arch: arch), expected: "1 E3913: the sections 'rows', whose start or end C asks for, are of two kinds, one in {named} and one in {other}, and so do not stand side by side: make all of them constants, or all of them data")
 		Expect.equal(linuxRefusal(PartRefusal.notCode("total"), arch: arch), expected: "0 E3914: the C function 'total' that the foreign type declares is data in its static library, and no function: take its declaration out")
-		Expect.equal(linuxRefusal(PartRefusal.tooLarge, arch: arch), expected: "0 E3913: with the static libraries of this foreign type those of the program make more than the 1 GiB of memory that a program's static libraries may take: name a dynamic library in their place")
-		Expect.equal(linuxRefusal(PartRefusal.codeTooLarge, arch: arch), expected: "0 E3913: the static libraries of this foreign type have more code than a branch of arm64 reaches across, which is 128 MiB: name a dynamic library in their place")
+		Expect.equal(linuxRefusal(PartRefusal.tooLarge, arch: arch), expected: "0 E3913: with the static libraries of this foreign type those of the program make more than the 1 GiB of memory that a program's static libraries may take: name dynamic libraries made of them")
+		Expect.equal(linuxRefusal(PartRefusal.codeTooLarge, arch: arch), expected: "0 E3913: the static libraries of this foreign type have more code than a branch of arm64 reaches across, which is 128 MiB: name dynamic libraries made of them")
 	end 'processors'
 end 'what a whole part for Linux is refused for names both members and says what to change'
 
@@ -206,8 +204,7 @@ function linuxSources() returns SourceTexts
 	texts.push(SourceText.make("GOMP_parallel omp_get_num_threads __kmpc_fork_call", advice: "compile without `-fopenmp`, or name the OpenMP library of its compiler too, `libgomp.so.1` for GCC and `libomp.so.5` for clang"))
 	texts.push(SourceText.make("_Znwm _ZdlPvm __cxa_throw __cxa_guard_acquire __gxx_personality_v0 __dynamic_cast _ZSt4cout _ZNSolsEi _ZNSt6vectorIiE _ZNSt3__16vectorIiE _ZTVN10__cxxabiv117__class_type_infoE _ZTISt9exception _ZTIi _ZTIPKc", advice: "C++'s runtime is not supplied: name `libstdc++.so.6` too, or `libc++.so.1` for a library that is compiled with `-stdlib=libc++`"))
 	texts.push(SourceText.make("__atomic_fetch_add_16 __atomic_load", advice: "name `libatomic.so.1` too"))
-	texts.push(SourceText.make("__cpu_model __cpu_indicator_init __aarch64_have_lse_atomics", advice: "name the compiler's `libgcc.a` too, by the path that `gcc -print-file-name=libgcc.a` says"))
-	texts.push(SourceText.make("__bid_adddd3", advice: "take `_Decimal32`, `_Decimal64` and `_Decimal128` out of the C, whose arithmetic has thread-local storage, or name a dynamic library made of it"))
+	texts.push(SourceText.make("__cpu_model __cpu_indicator_init __aarch64_have_lse_atomics __bid_adddd3", advice: "name the compiler's `libgcc.a` too, by the path that `gcc -print-file-name=libgcc.a` says"))
 	texts.push(SourceText.make("_Unwind_Resume __gcc_personality_v0 __multf3 __extenddftf2 __addvsi3 __truncdfhf2 __emutls_get_address", advice: "name `libgcc_s.so.1` too"))
 	texts.push(SourceText.make("pthread_atfork at_quick_exit", advice: "name glibc's `libc_nonshared.a` too, by the path that `gcc -print-file-name=libc_nonshared.a` says"))
 	texts.push(SourceText.make("__start_rows __stop_rows", advice: "put something in the section whose start or end it is, which no member that is taken has, or declare the name `weak`"))
@@ -357,7 +354,7 @@ test 'a thread-local variable of a dynamic library is reached by a pair of words
 	for declared in ["tls_once_gcc", "tls_once_clang"] as ast.StringList 'descriptors'
 		let said = onceSaid(ast.TargetArch.arm64, declared: declared.clone())
 		Expect.contains(said, needle: "the member '{declared}.o' of 'tls_cxx.a' cannot be linked: its section '")
-		Expect.contains(said, needle: "' of a dynamic library in a form that does not reach it: compile it with `-mtls-dialect=trad` (GCC), or name a dynamic library made of it")
+		Expect.contains(said, needle: "' of a dynamic library in a form that does not reach it: compile it with GCC, `-fPIC` and `-mtls-dialect=trad`, or name a dynamic library made of it")
 		Expect.contains(said, needle: "uses the thread-local variable '_ZSt1")
 	end 'descriptors'
 end 'a thread-local variable of a dynamic library is reached by a pair of words, and another way is refused by its name'
@@ -407,9 +404,9 @@ test 'a file that is no static library for Linux is told of with what to name'
 end 'a file that is no static library for Linux is told of with what to name'
 
 test 'a member of a library of the C library of a compiler is not to be made another way'
-	let refusal = PartRefusal.archive("lib/libm-2.39.a", why: ObjectRefusal.member("s_sin.o", why: MemberRefusal.threadLocal("errno")))
+	let refusal = PartRefusal.archive("lib/libm-2.39.a", why: ObjectRefusal.member("s_sin.o", why: MemberRefusal.writableCode(".wtext")))
 	let finding = refusalFinding(refusal, archives: ["lib/libm-2.39.a"], platform: ast.Target.linuxX64())
-	Expect.equal(finding.message, expected: "the member 's_sin.o' of 'lib/libm-2.39.a' cannot be linked: it is an object with thread-local storage (errno), which is not linked: take 'lib/libm-2.39.a' out of the type's libraries: the C library is the system's own, and a compiler's is never started here")
+	Expect.equal(finding.message, expected: "the member 's_sin.o' of 'lib/libm-2.39.a' cannot be linked: it is an object whose code in .wtext may be written to: take 'lib/libm-2.39.a' out of the type's libraries: the C library is the system's own, and a compiler's is never started here")
 	Expect.isTrue(not isCompilerRuntime("lib/libutil.a", words: LibraryWords.linuxX64), message: "a program may have a libutil.a of its own")
 end 'a member of a library of the C library of a compiler is not to be made another way'
 

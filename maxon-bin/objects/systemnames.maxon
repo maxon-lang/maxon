@@ -2,8 +2,9 @@
 // and the support archive do not define in: Windows', from its DLLs, each Linux processor's, from glibc and musl, and
 // macOS's, from the text stub of libSystem. A part for each library under its heading, which has a version and a SHA-256 for
 // each file that its names are from, then a name a line, sorted, a variable's marked where a list can tell. A name is in the
-// part of the first library that has it, and no name of the support archive is in any. A Linux list goes on, after a line of
-// its own, with the other names of glibc's libraries and of libcrypt, which bind nothing.
+// part of the first library that has it, and no name of the support archive is in any. A list goes on, after a line of its
+// own, with names that bind nothing and are there to be told of: a Linux one with the other names of glibc's libraries and
+// of libcrypt, the Windows one with what else msvcp140.dll exports.
 
 // systemDllNames are the DLLs of the Windows list, in the order that binds a name that more than one of them has.
 let systemDllNames = ["ucrtbase.dll", "kernel32.dll", "ntdll.dll"]
@@ -16,14 +17,36 @@ let systemElfLibraryNames = ["libc.so.6", "libm.so.6", "libpthread.so.0", "libdl
 // open there would not find such a library: they bind nothing, and are listed for the library to name.
 let systemElfNamedLibraryNames = ["libresolv.so.2", "libcrypt.so.1", "libanl.so.1", "libnsl.so.1", "libmvec.so.1", "libthread_db.so.1", "libnss_compat.so.2", "libnss_dns.so.2", "libnss_files.so.2", "libnss_hesiod.so.2", "libnss_nis.so.2", "libnss_nisplus.so.2"]
 
-let systemNamesHead = "# The names that Windows' system DLLs export, a part for each DLL: one name a line, a variable's followed by \" data\". A\n# name is in the part of the first DLL that has it. maxon-bin/objects/systemnames.manual.maxtest writes this file.\n"
+let systemNamesHead = "# The names that Windows' system DLLs export, a part for each DLL: one name a line, a variable's followed by \" data\". A\n# name is in the part of the first DLL that has it. What follows the line \"[named by the type]\" binds nothing: it is what\n# else msvcp140.dll exports, for the error of a missing name to name it. maxon-bin/objects/systemnames.manual.maxtest writes\n# this file.\n"
 
 let systemElfNamesHead = "# The names that glibc and musl both export, a part for each of glibc's libraries: one name a line, a variable's followed\n# by \" data\". A heading has a version and a SHA-256 for each file that its names are from. What follows the line\n# \"[glibc only]\" binds nothing: it is what else glibc's libraries and libcrypt export.\n# maxon-bin/objects/systemnames.manual.maxtest writes this file.\n"
 
 let systemMacosNamesHead = "# The names that macOS's libSystem exports for arm64, from the text stub of its SDK: one name a line. The heading has the\n# library's version and the stub's SHA-256. maxon-bin/objects/systemnames.manual.maxtest writes this file.\n"
 
-// The line that ends the parts that bind.
+// The lines that end the parts that bind, of a Linux list and of the Windows list.
 let systemGlibcOnlyLine = "[glibc only]"
+
+let systemNamedOnlyLine = "[named by the type]"
+
+// systemNamedDllNames are the DLLs that a type names itself, whose names the Windows list has past what binds.
+let systemNamedDllNames = ["msvcp140.dll"]
+
+// cRuntimeDllNames are the DLLs of the C runtime of Visual C++ beside ucrtbase.dll, which export nothing of C++'s standard
+// library.
+let cRuntimeDllNames = ["vcruntime140.dll", "vcruntime140_1.dll"]
+
+let dllEnding = ".dll"
+
+// isStatedDll is whether a library that a type names, by its name in any case and with or without `.dll`, is one whose exports of
+// C++'s standard library are known.
+export function isStatedDll(name String) returns bool
+	let file = ast.lastComponent(name).toLower()
+	let bare = try file.cutSuffix(dllEnding) otherwise file
+	for names in [systemDllNames, systemNamedDllNames, cRuntimeDllNames] 'lists'
+		if names.contains("{bare}{dllEnding}") then return true
+	end 'lists'
+	return false
+end 'isStatedDll'
 
 // How many words of a heading each file of its library takes: its version, the hash's name and the hash.
 let systemSourceFields = 3 as Count
@@ -211,14 +234,11 @@ function archiveExternals(file ByteArray) returns CoffSymbols throws target.Fiel
 	return externals
 end 'archiveExternals'
 
-// systemNamesText is the list made from DLLs, in their order, leaving out what the support archive defines.
-function systemNamesText(dlls SystemDlls, support ByteArray) returns String throws LibraryRefusal
-	var listed = DllExportsList.create(0)
-	for dll in dlls 'dlls'
-		listed.push(try dllExportsOf(dll) otherwise (fault) 'damaged'
-			throw LibraryRefusal.damaged(fault)
-		end 'damaged')
-	end 'dlls'
+// systemNamesText is the list made from DLLs, in their order, leaving out what the support archive defines, and past them
+// what else the DLLs of named export, which binds nothing.
+function systemNamesText(dlls SystemDlls, support ByteArray, named SystemDlls = SystemDlls.create(0)) returns String throws LibraryRefusal
+	let binding = try exportsOfDlls(dlls)
+	let unbound = try exportsOfDlls(named)
 	var taken = table.StringMap.new() as table.StringMap with bool
 	var externals = try archiveExternals(support) otherwise (fault) 'unreadable'
 		throw LibraryRefusal.damaged(fault)
@@ -227,22 +247,41 @@ function systemNamesText(dlls SystemDlls, support ByteArray) returns String thro
 		if symbol.definition.isDefinition() then taken.insert(symbol.name.clone(), value: true)
 	end 'supplied'
 	var lines = ast.StringList.create(0)
-	for dll in listed 'parts'
-		var names = ast.StringList.create(0)
-		var variables = table.StringMap.new() as table.StringMap with bool
-		for found in dll.exports 'names'
-			if taken.has(found.name) then continue 'names'
-			taken.insert(found.name.clone(), value: true)
-			names.push(found.name.clone())
-			let data = try isData(listed, dll: dll, name: found.name)
-			if data then variables.insert(found.name.clone(), value: true)
-		end 'names'
-		var sources = SystemSources.create(0)
-		sources.push(SystemSource.make(dll.version.clone(), hash: dll.hash.clone()))
-		try pushSystemPart(lines, library: dll.name, sources: sources, names: names, variables: variables)
-	end 'parts'
+	for dll in binding 'binds'
+		try pushDllPart(lines, dll: dll, listed: binding, taken: taken)
+	end 'binds'
+	if not unbound.isEmpty() then lines.push(systemNamedOnlyLine.clone())
+	for dll in unbound 'named'
+		try pushDllPart(lines, dll: dll, listed: unbound, taken: taken)
+	end 'named'
 	return "{systemNamesHead}{lines.joined(separator: "\n")}\n"
 end 'systemNamesText'
+
+function exportsOfDlls(dlls SystemDlls) returns DllExportsList throws LibraryRefusal
+	var listed = DllExportsList.create(0)
+	for dll in dlls 'dlls'
+		listed.push(try dllExportsOf(dll) otherwise (fault) 'damaged'
+			throw LibraryRefusal.damaged(fault)
+		end 'damaged')
+	end 'dlls'
+	return listed
+end 'exportsOfDlls'
+
+// pushDllPart adds the part of a DLL, one of listed, with the names that none before it has taken.
+function pushDllPart(mutates lines ast.StringList, dll DllExports, listed DllExportsList, mutates taken table.StringMap with bool) throws LibraryRefusal
+	var names = ast.StringList.create(0)
+	var variables = table.StringMap.new() as table.StringMap with bool
+	for found in dll.exports 'names'
+		if taken.has(found.name) then continue 'names'
+		taken.insert(found.name.clone(), value: true)
+		names.push(found.name.clone())
+		let data = try isData(listed, dll: dll, name: found.name)
+		if data then variables.insert(found.name.clone(), value: true)
+	end 'names'
+	var sources = SystemSources.create(0)
+	sources.push(SystemSource.make(dll.version.clone(), hash: dll.hash.clone()))
+	try pushSystemPart(lines, library: dll.name, sources: sources, names: names, variables: variables)
+end 'pushDllPart'
 
 // linuxSystemNamesText is a processor's Linux list: what each binding library of the baseline glibc and musl both define,
 // and after it what else each library of either glibc defines, the named ones too, under the library of the baseline where
@@ -544,10 +583,10 @@ end 'resourceDirectory'
 // Windows list has none of. Each in its order.
 export type SystemNames
 	var binding as SystemNameParts
-	var glibcOnly as SystemNameParts
+	var unbound as SystemNameParts
 
-	static function make(consumes binding SystemNameParts, consumes glibcOnly SystemNameParts) returns SystemNames
-		return SystemNames{binding: binding, glibcOnly: glibcOnly}
+	static function make(consumes binding SystemNameParts, consumes unbound SystemNameParts) returns SystemNames
+		return SystemNames{binding: binding, unbound: unbound}
 	end 'make'
 end 'SystemNames'
 
@@ -584,7 +623,7 @@ export type SystemNameIndex
 			end 'names'
 			libraries.push(part.library.clone())
 		end 'parts'
-		for part in names.glibcOnly 'others'
+		for part in names.unbound 'others'
 			var answer = SystemAnswer.elsewhere(part.library.clone())
 			for (at, library) in libraries.enumerated() 'opened'
 				if library == part.library then answer = SystemAnswer.sometimes(at as Count)
@@ -619,15 +658,25 @@ export type SystemNameIndex
 		end 'answer'
 	end 'placeOf'
 
-	// glibcLibraryOf is the library of glibc that has a name which binds nothing, and throws for any other name.
-	function glibcLibraryOf(name String) returns String throws Miss
+	// isUnbound is whether a list that binds nothing has a name.
+	function isUnbound(name String) returns bool
+		return match self.answerFor(name) 'answer'
+			sometimes or
+			elsewhere gives true
+			bound or
+			unlisted gives false
+		end 'answer'
+	end 'isUnbound'
+
+	// unboundLibraryOf is the library that has a name which binds nothing, and throws for any other name.
+	function unboundLibraryOf(name String) returns String throws Miss
 		return match self.answerFor(name) 'answer'
 			sometimes(library) gives table.itemAt(libraries, at: library).clone()
 			elsewhere(library) gives library.clone()
 			bound or
 			unlisted throws Miss.notFound
 		end 'answer'
-	end 'glibcLibraryOf'
+	end 'unboundLibraryOf'
 end 'SystemNameIndex'
 
 // BindingEnd is whether the parts that bind have ended, which the line before those that bind nothing says.
@@ -651,8 +700,8 @@ export function readSystemNames(text String) returns SystemNames throws LibraryR
 	for written in text.lines() 'lines'
 		lineNumber = table.successor(lineNumber)
 		if written.isEmpty() or written.startsWith(systemCommentStart) then continue 'lines'
-		if written == systemGlibcOnlyLine 'only'
-			if binds.isEnded() then throw LibraryRefusal.damagedText("a second line {systemGlibcOnlyLine}", line: lineNumber)
+		if written == systemGlibcOnlyLine or written == systemNamedOnlyLine 'only'
+			if binds.isEnded() then throw LibraryRefusal.damagedText("a second line {written}", line: lineNumber)
 			binds = BindingEnd.ended(parts.clone())
 			parts = SystemNameParts.create(0)
 			continue 'lines'
@@ -662,7 +711,8 @@ export function readSystemNames(text String) returns SystemNames throws LibraryR
 			let inside = try written.cutPrefix(systemHeadingStart) otherwise panic("objects: a heading without its start")
 			let closed = try inside.cutSuffix(systemHeadingEnd) otherwise throw LibraryRefusal.damagedText("a heading that does not end", line: lineNumber)
 			let fields = closed.split(" ")
-			let sources = try systemSourcesOf(fields, line: lineNumber)
+			// A part that binds nothing may be of files that nothing has stated yet.
+			let sources = try systemSourcesOf(fields, isBinding: not binds.isEnded(), line: lineNumber)
 			parts.push(SystemNamePart.make((try fields.get(0) otherwise panic("objects: a split with no part")).clone(), sources: sources))
 			continue 'lines'
 		end 'heading'
@@ -674,13 +724,13 @@ export function readSystemNames(text String) returns SystemNames throws LibraryR
 		parts.push(holder)
 	end 'lines'
 	match consumes binds 'ended'
-		ended(binding) then return SystemNames.make(binding, glibcOnly: parts)
-		open then return SystemNames.make(parts, glibcOnly: SystemNameParts.create(0))
+		ended(binding) then return SystemNames.make(binding, unbound: parts)
+		open then return SystemNames.make(parts, unbound: SystemNameParts.create(0))
 	end 'ended'
 end 'readSystemNames'
 
 // systemSourcesOf are what a heading's words say of the files, after its library's name.
-function systemSourcesOf(fields StringArray, line Count) returns SystemSources throws LibraryRefusal
+function systemSourcesOf(fields StringArray, isBinding bool, line Count) returns SystemSources throws LibraryRefusal
 	let wrong = "a heading that is not a library and, for each of its files, a version and a hash"
 	var sources = SystemSources.create(0)
 	var at = 1 as Count
@@ -691,6 +741,6 @@ function systemSourcesOf(fields StringArray, line Count) returns SystemSources t
 		sources.push(SystemSource.make(version, hash: fields.get(at + 2).clone()))
 		at = at + systemSourceFields
 	end 'files'
-	if sources.isEmpty() then throw LibraryRefusal.damagedText(wrong, line: line)
+	if sources.isEmpty() and isBinding then throw LibraryRefusal.damagedText(wrong, line: line)
 	return sources
 end 'systemSourcesOf'

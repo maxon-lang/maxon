@@ -148,8 +148,8 @@ function makingOf(consumes request PartRequest, consumes placement PartPlacement
 	end 'refused')
 end 'makingOf'
 
-function requestOf(consumes archives LinkArchives, consumes functions ast.StringList, opens bool) returns PartRequest
-	return PartRequest.make(functions, own: archives, support: supportLink(), system: systemIndex(), opensLibraries: opens, platform: ast.Target.windowsX64())
+function requestOf(consumes archives LinkArchives, consumes functions ast.StringList, opens bool, statedAlone bool = false) returns PartRequest
+	return PartRequest.make(functions, own: archives, support: supportLink(), system: systemIndex(), opensLibraries: opens, platform: ast.Target.windowsX64(), opensStatedDllsAlone: statedAlone)
 end 'requestOf'
 
 // wordIn is a word of a part's table.
@@ -705,14 +705,20 @@ test 'the template of a part of Windows stands among its constants that the open
 	try Expect.equal(windowsThreadWords(making.tableBytes), expected: "{template:x} 10 18 8 9000 9008 {open:x} {callbacksAt:x} 1 {initializersAt:x} 1")
 end 'the template of a part of Windows stands among its constants that the open writes, and its variables past the mark of each block'
 
-test 'a part of Windows with what runs for each thread and no variable has a block of one byte, and one with neither has no block and takes no routine'
-	var object = caller(ast.StringList.create(0))
-	runsForThreads(object, section: ".CRT$XLB")
-	let making = threadedMaking([object])
+// placedWithCallback is the part of an object to which a callback for the threads is added, which its table lists.
+function placedWithCallback(consumes object Crafting) returns Making throws TestFailure
+	var listing = object
+	runsForThreads(listing, section: ".CRT$XLB")
+	let making = threadedMaking([listing])
 	try Expect.equal(making.refusal, expected: "")
+	try Expect.equal(wordIn(making.tableBytes, at: target.partTableThreadCallbacksOffset + 8), expected: 1)
+	return making
+end 'placedWithCallback'
+
+test 'a part of Windows with what runs for each thread and no variable has a block of one byte, and one with neither has no block and takes no routine'
+	let making = try placedWithCallback(caller(ast.StringList.create(0)))
 	try Expect.equal(wordIn(making.tableBytes, at: target.partTableThreadTemplateOffset + 8), expected: 0)
 	try Expect.equal(wordIn(making.tableBytes, at: target.partTableThreadBlockOffset), expected: 1)
-	try Expect.equal(wordIn(making.tableBytes, at: target.partTableThreadCallbacksOffset + 8), expected: 1)
 	try Expect.equal(wordIn(making.tableBytes, at: target.partTableThreadPlaceOffset), expected: indexWordAt)
 	let without = threadedMaking([caller(ast.StringList.create(0))])
 	try Expect.equal(without.refusal, expected: "")
@@ -729,6 +735,22 @@ test 'a thread-local variable of Windows aligned past 16 is refused'
 	_ = object.defined("first", section: data)
 	expectRefusal([object], expected: "a(0.obj): thread-local alignment 32 of .tls$")
 end 'a thread-local variable of Windows aligned past 16 is refused'
+
+test 'a member that defines a name of the support archive which would give way to it is refused'
+	var defined = caller(ast.StringList.create(0))
+	_ = defined.definedIn(".data", name: "_tls_index", characteristics: craftedData, bytes: zeros(4))
+	try expectRefusal([defined], expected: "_tls_index is reserved: a(0.obj)")
+	var tentative = caller(ast.StringList.create(0))
+	_ = tentative.common("_tls_index", size: 4)
+	try expectRefusal([tentative], expected: "_tls_index is reserved: a(0.obj)")
+end 'a member that defines a name of the support archive which would give way to it is refused'
+
+test 'the directory of thread-local storage is the link\'s own, which an object may ask for and none may define'
+	_ = try placedWithCallback(including(["_tls_used"]))
+	var defining = caller(ast.StringList.create(0))
+	_ = defining.definedIn(".rdata$T", name: "_tls_used", characteristics: craftedConstants, bytes: zeros(40))
+	try expectRefusal([defining], expected: "a: 0.obj: a thread-local directory of its own")
+end 'the directory of thread-local storage is the link\'s own, which an object may ask for and none may define'
 
 // The search of a weak external that is another name of its fallback, and the names of the operators of C++ and of the
 // function of msvcp140 that throws where there is no memory.
@@ -788,6 +810,33 @@ test 'a name that stands for another through two of the support archive leads to
 	try Expect.equal(own.refusal, expected: "")
 	try Expect.equal(slotNames(own.tableBytes), expected: "")
 end 'a name that stands for another through two of the support archive leads to what they stand for, which may be a function of a dynamic library'
+
+// refusalWhereLibrariesAreOpened is what is refused of objects whose type names DLLs too, "" where the part is laid.
+function refusalWhereLibrariesAreOpened(consumes objects Craftings, statedAlone bool = false) returns String
+	return makingOf(requestOf(oneLink(objects), functions: ["main"], opens: true, statedAlone: statedAlone)).refusal.clone()
+end 'refusalWhereLibrariesAreOpened'
+
+test 'a name of a part of Visual C++ that is in no DLL is missing where the type names DLLs too, unless a member defines it'
+	let name = "__std_fs_open_handle"
+	try Expect.equal(refusalWhereLibrariesAreOpened([caller([name.clone()])]), expected: "1 missing: __std_fs_open_handle by a(0.obj)")
+	try Expect.equal(refusalWhereLibrariesAreOpened([caller([name.clone()]), definer(name.clone(), size: 4, fill: 1)]), expected: "")
+	// A reference through the word of an import says that the name is a DLL's, and a name of no part waits for the open.
+	try Expect.equal(refusalWhereLibrariesAreOpened([caller(["__imp_GUID_of_a_dll"])]), expected: "")
+	try Expect.equal(refusalWhereLibrariesAreOpened([caller(["a_name_of_nobody"])]), expected: "")
+end 'a name of a part of Visual C++ that is in no DLL is missing where the type names DLLs too, unless a member defines it'
+
+test 'a name of C++ that msvcp140.dll lacks is missing where the type names no other DLL that may have it'
+	let lacked = "?get_default_resource@pmr@std@@YAPEAVmemory_resource@12@XZ"
+	try Expect.equal(refusalWhereLibrariesAreOpened([caller([lacked.clone()])], statedAlone: true), expected: "1 missing: {lacked} by a(0.obj)")
+	try Expect.equal(refusalWhereLibrariesAreOpened([caller([lacked.clone()])]), expected: "")
+	try Expect.equal(refusalWhereLibrariesAreOpened([caller(["?_Xlength_error@std@@YAXPEBD@Z"])], statedAlone: true), expected: "")
+	for name in ["msvcp140.dll", "MSVCP140", "C:/x/vcruntime140_1.dll", "kernel32"] as ast.StringList 'stated'
+		Expect.isTrue(isStatedDll(name), message: name)
+	end 'stated'
+	for name in ["msvcp140_1.dll", "mine.dll", "msvcp140d.dll"] as ast.StringList 'other'
+		Expect.isFalse(isStatedDll(name), message: name)
+	end 'other'
+end 'a name of C++ that msvcp140.dll lacks is missing where the type names no other DLL that may have it'
 
 test 'the operator new of the support archive asks for the function of msvcp140 that throws where there is no memory'
 	try expectRefusal([caller(["??2@YAPEAX_K@Z"] as ast.StringList)], expected: "1 missing: ?_Xbad_alloc@std@@YAXXZ by the C support library that comes with Maxon(new.obj)")

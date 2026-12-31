@@ -536,7 +536,7 @@ function elfBindingOf(symbol ElfSymbol, home ElfSymbolHome, name String, parts O
 	return match home 'home'
 		undefined gives Bound.bound(SymbolBinding.threadBase) if isThreads and reach == ElfReach.link and name == tlsModuleBaseSymbol else Bound.bound(try elfUndefinedBinding(reach, at: symbol.at))
 		absolute gives Bound.bound(try elfAbsoluteBinding(symbol, reach: reach))
-		common gives Bound.refused(MemberRefusal.threadLocal(name.clone())) if isThreads else Bound.bound(try elfCommonBinding(symbol, reach: reach))
+		common gives Bound.bound(try elfCommonBinding(symbol, reach: reach))
 		section(index) gives try elfBindingIn(index, symbol: symbol, reach: reach, name: name, parts: parts)
 	end 'home'
 end 'elfBindingOf'
@@ -575,6 +575,7 @@ function elfPlacedBinding(reach ElfReach, consumes place SymbolPlace) returns Sy
 end 'elfPlacedBinding'
 
 function elfCommonBinding(symbol ElfSymbol, reach ElfReach) returns SymbolBinding throws target.FieldError
+	if symbol.kind == elfSymbolThreadLocal then throw target.FieldError.impossible(strayThreadSymbol, at: symbol.at)
 	if reach == ElfReach.own then throw target.FieldError.impossible("a common symbol of one object", at: symbol.at)
 	return SymbolBinding.common(symbol.size, alignment: try elfAlignmentOf(symbol.value, what: "a common symbol's alignment", at: symbol.at))
 end 'elfCommonBinding'
@@ -787,8 +788,7 @@ end 'elfRelocationOf'
 // elfPlacedOf is a relocation whose number is read.
 function elfPlacedOf(relocation ElfRelocation, kind RelocationKind, route ReferenceRoute, section ObjectSection, named String, arch ast.TargetArch) returns Placed throws target.FieldError
 	// No compiler for arm64 asks for a place past a word of the link's, and the ABIs differ in what it is.
-	let isOfWord = route.kind() == RouteKind.word or route.kind() == RouteKind.thread
-	if arch == ast.TargetArch.arm64 and isOfWord and relocation.addend != 0 then return Placed.refused(MemberRefusal.unknownRelocation(relocation.number, section: section.name.clone()))
+	if arch == ast.TargetArch.arm64 and route.leadsByWord() and relocation.addend != 0 then return Placed.refused(MemberRefusal.unknownRelocation(relocation.number, section: section.name.clone()))
 	if isAbsolute(kind) and section.kind == SectionKind.code then return Placed.refused(MemberRefusal.absoluteInCode(section.name.clone(), symbol: named.clone()))
 	var addend = relocation.addend
 	match kind 'kind'

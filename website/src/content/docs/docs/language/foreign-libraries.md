@@ -16,8 +16,8 @@ C never runs in the program's own process: the library runs in a **worker**, a s
 executable. This is a rule of the language, and nothing turns it off. Foreign types are for
 [x64-windows, x64-linux, arm64-linux and arm64-macos](#targets-of-a-foreign-type).
 
-A library is a dynamic library, which the worker loads, or, for x64-windows, x64-linux and arm64-linux, a
-[static library](#static-libraries), which is linked into the program's executable. The C of both runs in the worker.
+A library is a dynamic library, which the worker loads, or a [static library](#static-libraries), which is linked into the
+program's executable. The C of both runs in the worker.
 
 ## Declaring a Foreign Type
 
@@ -1810,7 +1810,7 @@ and not on 13 and 14.
 4. what `ucrtbase.dll`, `kernel32.dll` and `ntdll.dll` export, by a list of their names that ships with the compiler: the C
    standard library, and the functions of Windows that these have;
 5. the dynamic libraries that the type names, which are asked when the program opens the type: a name that none of them
-   has fails `open` with `symbolNotFound`.
+   has fails `open` with `symbolNotFound`. What Visual C++ keeps in no DLL is not looked for there, and is **E3914**.
 
 So the program has one of each of the first: a member of a library of the type that is taken and defines one of them too is
 **E3915**, and a library of a C runtime that is named beside your C, as `msvcrt.lib`, gives no `atexit` of its own. Of the
@@ -1861,7 +1861,7 @@ runtime beyond the C library is in a library that the array names:
 | the unwinder, as C++ exceptions and `-fexceptions` do; arithmetic of `__float128` and of arm64's `long double`; `-ftrapv`; `_Float16` on x64 | `libgcc_s.so.1` |
 | 16-byte atomics, `__atomic_*` | `libatomic.so.1` |
 | OpenMP, `-fopenmp` | `libgomp.so.1` for GCC, `libomp.so.5` for clang |
-| `__builtin_cpu_supports` and `__builtin_cpu_is` | the compiler's `libgcc.a`, a static library, by the path that `gcc -print-file-name=libgcc.a` says |
+| `__builtin_cpu_supports` and `__builtin_cpu_is`; `_Decimal32`, `_Decimal64`, `_Decimal128` | the compiler's `libgcc.a`, a static library, by the path that `gcc -print-file-name=libgcc.a` says |
 | `pthread_atfork`, `at_quick_exit` | glibc's `libc_nonshared.a`, a static library, by the path that `gcc -print-file-name=libc_nonshared.a` says |
 | `pthread_cleanup_push` without `-fexceptions` | `libpthread.so.0` |
 
@@ -1890,6 +1890,61 @@ for, which are not looked for.
 | `-ftrapv`, `_Float16` or the product and quotient of 128-bit integers, in some uses | the compiler's `libclang_rt.osx.a`, a static library, by the path that `clang -print-file-name=libclang_rt.osx.a` says |
 | OpenMP, `-fopenmp` | `libomp.dylib` for clang, `libgomp.1.dylib` for GCC, by its path |
 | Objective-C's runtime, as `objc_msgSend` called from C | `/usr/lib/libobjc.A.dylib` |
+
+### C++ in a Static Library
+
+A static library is for C, and C++ works in it where the type names C++'s runtime in its array, beside the library, as
+`["glue.lib", "msvcp140.dll"]`:
+
+| Target | Name in the array | Compile the C++ with |
+|--------|-------------------|----------------------|
+| x64-windows | `msvcp140.dll`, which the Visual C++ Redistributable installs | `/MD` |
+| x64-linux, arm64-linux | `libstdc++.so.6`, or `libc++.so.1` for a library compiled with `-stdlib=libc++` | `-fPIC` |
+| arm64-macos | `/usr/lib/libc++.1.dylib` | Apple's `clang++` as it is |
+
+Exceptions that are thrown and caught inside the library, virtual destructors and a local `static` with a constructor
+then work. A missing function that a library defines as a C++ function is said to be one: declare it `extern "C"`.
+
+On Windows C++ cannot have `std::filesystem` or `std::stacktrace`, which Visual C++ keeps in no DLL and Maxon does not
+supply, nor the debug heap's `new` of `_CRTDBG_MAP_ALLOC`: such a use is **E3914**, which says the way out. What of the
+standard library `msvcp140.dll` does not export, as `std::pmr`, is **E3914** too, unless the array names a DLL besides
+Microsoft's C and C++ runtime and the system's, which is then asked for it as the type opens: name the DLL that has it,
+or make a dynamic library of the code that uses it.
+
+**An exception that leaves the library** ends the worker, and nothing of the program's takes it:
+
+- out of a function that the program calls, one that nothing in the library catches fails the call with
+  `crashed(0xE06D7363)` on Windows and `crashed(6)` on Linux and macOS;
+- on a thread that the library started, C++ then ends the process by `std::terminate`, and the call during which it does
+  fails with `crashed(0xC0000409)` on Windows and `crashed(6)` on Linux and macOS;
+- one that would pass a function of the program's that C called ends the worker at that function, even where the library
+  catches it further out, and the call fails with `protocolBroken` ([Functions That C Calls](#functions-that-c-calls)).
+
+### Thread-Local Variables
+
+The `thread_local`, `_Thread_local`, `__thread` and `__declspec(thread)` variables of a static library are linked on
+every target: each thread that runs its code has its own copy, with the first values that the C gives. A thread destroys
+its `thread_local` objects of C++ as it ends, and those of the thread that opened the type are destroyed at the close.
+
+- **On Windows** a thread that is there as the type opens gets the first values then, and one that starts later as it
+  starts, where the callbacks of `.CRT$XL*` run too and C++'s `thread_local` objects are constructed, as in every program
+  of Windows. A thread that was there constructs such an object as it first uses one. A variable may be aligned to 16
+  bytes at most. A library that registers a callback asks for the thread-local directory of the image, as by
+  `#pragma comment(linker, "/include:_tls_used")`: Maxon makes the directory itself.
+- **On Linux** a thread-local variable of a dynamic library, as those of libstdc++ by which `std::call_once` hands over
+  its function, is reached by general dynamic, which GCC and clang write on x64 with `-fPIC`, and GCC on arm64 with
+  `-fPIC -mtls-dialect=trad`. Where a first value is the address of a name of a dynamic library, as of `malloc`, `open`
+  fails with `workerNotStarted` if a library of the type has started a thread.
+- **On macOS** each thread gets its copy as it first uses one of the variables, so a thread that a library started before
+  the open has the right values too, and C++'s `thread_local` object of a thread is made at its first use.
+
+A build reads no dynamic library, so it cannot see that C declares a library's thread-local variable as an ordinary
+`extern` one: such C links, and all its threads then use the copy of the thread that opened the type.
+
+**What the program's own threads pay on Windows.** Where a static library of the program has thread-local variables,
+Windows gives every thread that the program starts, and every thread of its workers, a block of the size of the variables
+of the foreign type that has the most, and 16 bytes, whether the thread runs a library or not. A program whose static
+libraries have none pays nothing.
 
 **Switches that add names or forms.** Some switches of a C compiler make an object that cannot be linked, or calls to routines
 of the compiler's own runtime that nothing supplies. The build fails with **E3913** or **E3914**, and the error says what to
@@ -1920,14 +1975,14 @@ On Linux:
 | `-fpic` on arm64 | compile with `-fPIC` |
 | `-flto`, which writes LLVM bitcode or GCC's own form | compile without it |
 | `-fsanitize=memory` | compile without it |
-| `-mapxf` on x64; `-mtls-size` and `-mllvm -aarch64-elf-ldtls-generation` on arm64; where the C has thread-local variables | compile without them |
-| on arm64, a thread-local variable of a dynamic library that the C uses, as for `std::call_once` of libstdc++ | compile with GCC and `-mtls-dialect=trad`, or make a dynamic library of the archive |
+| `-mapxf` on x64; `-mcmodel=tiny`, `-mtls-size` and `-mllvm -aarch64-elf-ldtls-generation` on arm64; where the C has thread-local variables | compile without them |
+| on x64, `-fPIE`, which a distribution's compiler does unasked, `-ftls-model=initial-exec` or `-mtls-dialect=gnu2`, where the C uses a thread-local variable of a dynamic library, as for `std::call_once` of libstdc++ | compile with `-fPIC` and without the other two, or make a dynamic library of the archive |
+| on arm64, the same variable, which GCC and clang reach otherwise unless GCC is told | compile with GCC, `-fPIC` and `-mtls-dialect=trad`, or make a dynamic library of the archive |
 | `target_clones` or the attribute `ifunc` | compile without them |
 | a nested function of GCC whose address is taken | take no address of a nested function |
 | a section `.init` or `.fini` | give the function the attribute `constructor` or `destructor` |
 | `-fsanitize=address`, `hwaddress`, `thread`, `undefined`, `safe-stack`, `fuzzer` or `-fsanitize-coverage` | compile without them |
 | `--coverage`, `-fprofile-generate`, `-pg`, `-finstrument-functions`, `-fsplit-stack` | compile without them |
-| `_Decimal32`, `_Decimal64`, `_Decimal128` | take them out of the C, or name a dynamic library |
 | `.symver` | take it out |
 
 On macOS:
@@ -1948,8 +2003,8 @@ taken is judged.
 | a file that cannot be read, or that lies outside its scriptlib package; a name that is no path of the target's system, or that rests on the working directory or the current drive | **E3932** |
 | a file that is no static library: not an archive, a thin archive, a damaged one, a linker script, as glibc's `libm.a`, a universal file of macOS in a program for another system, one with no part for arm64, an import library, where the DLL is what to name, or a whole C library, as a `libc.a` | **E3912** |
 | a member for another system or processor, or compiled for link-time optimisation (`/GL`, `-flto`) or for .NET (`/clr`) | **E3913** |
-| on Windows, a member that uses a thread-local variable as though it were not one, or the other way round, or that aligns one past 16 bytes | **E3913** |
-| on Linux, a member that uses a thread-local variable of a dynamic library otherwise than by general dynamic (on x64 as `-ftls-model=initial-exec` and `-mtls-dialect=gnu2` write it, on arm64 as GCC and clang do unless GCC is told `-mtls-dialect=trad`), or one as though it were not thread-local, or that asks for one weakly which nothing defines, keeps an offset of one in its data, reaches one in a form that is not linked, or aligns one past a page | **E3913** |
+| on Windows, a member that uses a thread-local variable as though it were not one, or the other way round, that aligns one past 16 bytes, or that defines `_tls_used`, the thread-local directory, which Maxon makes itself | **E3913** |
+| on Linux, a member that uses a thread-local variable of a dynamic library otherwise than by general dynamic (on x64 as `-fPIE`, `-ftls-model=initial-exec` and `-mtls-dialect=gnu2` write it, on arm64 as GCC and clang do unless GCC is told `-fPIC -mtls-dialect=trad`), or one as though it were not thread-local, or that asks for one weakly which nothing defines, keeps an offset of one in its data, reaches one in a form that is not linked, or aligns one past a page | **E3913** |
 | on macOS, a member that uses a thread-local variable of a dynamic library, or one as though it were not thread-local, or that asks for one weakly which nothing defines, reaches one in a form that is not linked, or aligns one past a page | **E3913** |
 | a member with code that may be written to, or with an address that an image which moves cannot hold, as a 32-bit one, or on Linux one compiled without `-fPIC` | **E3913** |
 | on Windows, a member with a section of functions to run as the program ends (`.CRT$XT*`), where `atexit` registers them, or one that uses a variable of a DLL of Windows without `__declspec(dllimport)` | **E3913** |
@@ -1958,36 +2013,41 @@ taken is judged.
 | on macOS, a member with a word of data that is the distance of two names which both stand elsewhere, where one of them has to stand beside the word, or with a symbol that is another name of a symbol, which needs a definition of its own | **E3913** |
 | a member with anything else that the link does not know, as a relocation, a section or a directive | **E3913** |
 | a name that nothing defines, where the type names no dynamic library, a declared function among them; a declared name that is a variable. The functions of a library for x86 are among them, since its names are others, and the error says which processor it is for | **E3914** |
-| a name that two of the members that are taken define | **E3915** |
+| a name that two of the members that are taken define, or a definition of a name that is Maxon's own, as `_tls_index` of Windows and a name that begins with `__maxon_` | **E3915** |
 
-A static library is for C, and C++ works in it where the type names C++'s runtime in its array: `msvcp140.dll` on Windows,
-which the Visual C++ Redistributable installs, `libstdc++.so.6` on Linux and `/usr/lib/libc++.1.dylib` on macOS. Exceptions
-that are thrown and caught inside the library, virtual destructors, and a local `static` with a constructor then work. On
-Windows compile the C++ with `/MD`. An exception that nothing in the library catches ends the worker. A missing function
-that a library defines as a C++ function is said to be one: declare it `extern "C"`.
+### A Dynamic Library Made of an Archive
 
-A static library's thread-local variables are linked: each thread that runs its code has its own copy, with the first values
-that the C gives. On Windows every thread of the process has its copy: a thread that is there as the type opens gets the
-first values then, and one that starts later as it starts, where C++'s `thread_local` objects are constructed, as in every
-program of Windows, and the callbacks of `.CRT$XL*` run. A thread that was there constructs such an object as it first uses
-one. A thread destroys its objects as it ends, and the thread that opened the type at the close. On Linux a thread-local
-variable of a dynamic library, as those of libstdc++ by which `std::call_once` hands over its function, is reached by
-general dynamic, which GCC and clang write on x64 with `-fPIC`, and GCC on arm64 with `-mtls-dialect=trad`; and where a
-first value is the address of a name of a dynamic library, as of `malloc`, `open` fails with `workerNotStarted` if a library
-of the type has started a thread. On macOS each thread gets its copy as it first uses one of the variables, so a thread that
-a library started before the open has the right values too, and C++'s `thread_local` object of a thread is made at its first
-use and destroyed as the thread ends, that of the thread that opened the type at the close.
+An archive that is refused can be made a dynamic library instead, and the type names that. Each command takes every member of
+the archive into it.
 
-**The way out on Linux.** An archive that is refused can be made a dynamic library instead, where its objects are compiled
-with `-fPIC` and none with `-ftls-model=local-exec`:
+**On Linux**, where the objects are compiled with `-fPIC`, and none with `-ftls-model=local-exec`:
 
 ```sh
 cc -shared -Wl,--whole-archive x.a -Wl,--no-whole-archive -o libx.so
 ```
 
-Every member goes into it, so name after `--no-whole-archive` what they use beyond the C library, as `-lstdc++` for C++.
-The type then names `"libx.so"`, which is looked for beside the program, as [How a Library Is Found](#how-a-library-is-found)
-says.
+Name after `--no-whole-archive` what the objects use beyond the C library, as `-lstdc++` for C++. The type then names
+`"libx.so"`, which is looked for beside the program, as [How a Library Is Found](#how-a-library-is-found) says.
+
+**On macOS**:
+
+```sh
+clang++ -dynamiclib -Wl,-force_load,x.a -o libx.dylib
+```
+
+`clang++` names libc++ itself; give it what else the objects use, as to any link. The library is made for the macOS that links
+it: add `-mmacosx-version-min=` for an older one. The type then names `"libx.dylib"`.
+
+**On Windows**, in a developer prompt of Visual Studio, where the objects are compiled with `/MD`:
+
+```sh
+link /DLL /WHOLEARCHIVE:x.lib msvcrt.lib /EXPORT:first /EXPORT:second /OUT:x.dll
+```
+
+Give an `/EXPORT:` for each function that the type declares: without it the DLL exports nothing. The type then names
+`"x.dll"`.
+
+### In the Running Program
 
 **Isolation.** C runs in the worker alone. On Windows a static library's code and data are sections of the executable without
 any access, which the program and every worker close as they start, before anything else of theirs runs; where Windows refuses

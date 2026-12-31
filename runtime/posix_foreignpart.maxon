@@ -57,11 +57,42 @@
 		__Raw.storeWord(lists, offset: startPairsAt, value: threadPairsListed(table, base: base))
 		let answer = startRoutineCalled(served, routine: partPlace(table, base: base, offset: partTableStartRoutineOffset), lists: lists) and partStartAnswerBits
 		if answer == 0 then return true
-		if answer == partStartOtherThread then return partNotStarted(served, serving: serving, error: 0, refused: "a thread that a library started before the open has the wrong first values of the thread-local variables of its static libraries")
-		if answer == partStartNoKey then return partNotStarted(served, serving: serving, error: 0, refused: "macOS has no key left for the thread-local variables of its static libraries")
-		if answer == partStartNoLibrary then return partNotStarted(served, serving: serving, error: 0, refused: "no dynamic library holds a thread-local variable that its static libraries take from one")
+		if answer == partStartOtherThread then return partNotStarted(served, serving: serving, error: 0, refused: "a thread that a library started before the open has the wrong first values of the thread-local variables of its static libraries: open the library that starts it by a foreign type of its own, or set in the code, not in its initializer, each thread-local variable that starts with an address in a dynamic library")
+		if answer == partStartNoKey then return partNotStarted(served, serving: serving, error: 0, refused: "macOS has no key left for the thread-local variables of its static libraries, since the dynamic libraries of the type have taken them all: open the library that takes them by a foreign type of its own")
+		if answer == partStartNoLibrary then return partVariableNotHeld(served, serving: serving, table: table, base: base)
 		return partNotStarted(served, serving: serving, error: 0, refused: "C refused to register the terminators of its static libraries")
 	end 'partStarted'
+
+	// partVariableNotHeld tells of the variable for which no dynamic library had a thread-local one (pairs.c), and is false. The routine fills the pairs
+	// from the one of the last row on and stops at that of the variable, so it is the last row whose pair still holds the address that was found.
+	function partVariableNotHeld(served Count, serving Count, table Count, base Count) returns bool
+		let rows = partRows(table, offset: partTableThreadPairsOffset)
+		let words = partPlace(table, base: base, offset: partTableWordsOffset)
+		var variable = 0 as Count
+		for i in 0 upto wordAt(table, offset: partTableThreadPairsOffset + wordBytes) 'pairs'
+			let row = __Raw.wrappingAdd(rows, right: servedEntries(i, each: partTableThreadPairBytes))
+			let held = wordAt(row, offset: wordBytes)
+			if wordAt(partPlace(row, base: base, offset: 0), offset: wordBytes) == wordAt(words, offset: servedEntries(held, each: wordBytes)) then variable = held
+		end 'pairs'
+		let name = __Raw.wrappingAdd(partRows(table, offset: partTableSlotsOffset), right: servedEntries(variable, each: partTableSlotBytes))
+		let length = wordAt(name, offset: wordBytes)
+		let reason = servedPages(__Raw.wrappingAdd(length, right: variableReasonWordsMost))
+		if reason == 0 then return partNotStarted(served, serving: serving, error: 0, refused: "no dynamic library holds a thread-local variable that its static libraries take from one")
+		let at = reasonAppended(reason, at: 0, words: "no dynamic library holds a thread-local variable '")
+		servedCopied(partText(table, row: name), target: fieldAt(reason, offset: at), count: length)
+		let past = reasonAppended(reason, at: __Raw.wrappingAdd(at, right: length), words: "', which its static libraries take from one: declare it in them as the library that defines it does")
+		partRefused(served, serving: serving, status: foreignNotStarted, error: 0, text: reason, length: past)
+		return false
+	end 'partVariableNotHeld'
+
+	// The most bytes of the words that a reason has around a name.
+	let variableReasonWordsMost = 256 as Count
+
+	// reasonAppended writes words into a reason at a place, and gives the place past them.
+	function reasonAppended(reason Count, at Count, words String) returns Count
+		servedCopied(__Raw.stringBytes(words), target: fieldAt(reason, offset: at), count: __Raw.stringLength(words))
+		return __Raw.wrappingAdd(at, right: __Raw.stringLength(words))
+	end 'reasonAppended'
 
 	let startListsBytes = 4 * partListBytes
 

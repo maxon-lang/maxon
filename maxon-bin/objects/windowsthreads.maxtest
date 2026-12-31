@@ -1,0 +1,55 @@
+// Two facts of the thread-local variables of Windows that the compiler, the runtime and the support archive each write down:
+// the mark that each thread's block starts with, and the words that the runtime hands to the support archive's open.
+
+let threadsSourcePath = "../../runtime/foreign/x64-windows-support/tls.c"
+
+let partRuntimePath = "../../runtime/windows_foreignpart.maxon"
+
+function sourceLines(path String) returns ast.StringList
+	let text = try File.readText(FilePath.init(path)) otherwise panic("windows threads test: {path} cannot be read")
+	var lines = ast.StringList.create(0)
+	for line in text.lines() 'lines'
+		lines.push(line.clone())
+	end 'lines'
+	return lines
+end 'sourceLines'
+
+// linesBetween are the lines past the first that holds opening, up to the next that holds closing.
+function linesBetween(lines ast.StringList, opening String, closing String) returns ast.StringList
+	var within = ast.StringList.create(0)
+	var isInside = false
+	for line in lines 'lines'
+		if isInside 'inside'
+			if line.contains(closing) then return within
+			within.push(line.clone())
+		end 'inside' else if line.contains(opening) 'opening'
+			isInside = true
+		end 'opening'
+	end 'lines'
+	panic("windows threads test: no lines from {opening} to {closing}")
+end 'linesBetween'
+
+test 'the support archive skips the mark of the bytes that the link leaves for it'
+	Expect.equal(sourceLines(threadsSourcePath).contains("#define MARK_BYTES {windowsMarkBytes}"), expected: true)
+end 'the support archive skips the mark of the bytes that the link leaves for it'
+
+test 'the open of the support archive takes the words that the runtime gives it, in their order'
+	// The last word of each line of the struct that declares them is a member's name.
+	var members = ast.StringList.create(0)
+	for line in linesBetween(sourceLines(threadsSourcePath), opening: "/* What the runtime tells", closing: "\} thread_open;") 'members'
+		let parts = line.split(";")
+		let declaration = try parts.get(0) otherwise panic("windows threads test: a line with nothing")
+		let words = declaration.split(" ")
+		let name = try words.get(words.count() - 1) otherwise continue 'members'
+		if line.contains(";") then members.push(name.replace("*", with: ""))
+	end 'members'
+	Expect.equal(members.joined(separator: " "), expected: "module image held index hook callbacks callback_count initializers initializer_count")
+	let stores = linesBetween(sourceLines(partRuntimePath), opening: "function partThreadsStarted(", closing: "end 'partThreadsStarted'")
+	var given = ast.StringList.create(0)
+	for line in stores 'stores'
+		if line.contains("Stored(") or line.contains("__Raw.storeWord(") then given.push(line.trim().clone())
+	end 'stores'
+	Expect.equal(given.joined(separator: "\n"), expected: ["__Raw.storeWord(words, offset: 0, value: base)", "__Raw.storeWord(words, offset: wordBytes, value: partPlace(table, base: base, offset: partTableThreadTemplateOffset))", "__Raw.storeWord(words, offset: 2 * wordBytes, value: wordAt(table, offset: partTableThreadTemplateOffset + wordBytes))", "__Raw.storeWord(words, offset: 3 * wordBytes, value: partPlace(table, base: base, offset: partTableThreadPlaceOffset))", "__Raw.storeWord(words, offset: 4 * wordBytes, value: partPlace(table, base: base, offset: partTableThreadHookOffset))", "partListStored(fieldAt(words, offset: 5 * wordBytes), table: table, base: base, range: partTableThreadCallbacksOffset)", "partListStored(fieldAt(words, offset: 7 * wordBytes), table: table, base: base, range: partTableThreadInitializersOffset)"].joined(separator: "\n"))
+	// Each list takes two words, so the last ends where the ninth does.
+	Expect.equal(sourceLines(partRuntimePath).contains("\tlet threadOpenBytes = {members.count()} * wordBytes"), expected: true)
+end 'the open of the support archive takes the words that the runtime gives it, in their order'

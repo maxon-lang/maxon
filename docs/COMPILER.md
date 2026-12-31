@@ -8364,7 +8364,9 @@ the program and in a worker that has opened no such part. The held bytes of a pa
 hold addresses, rebased and given their imports as those are, and a `SECREL` of a thread-local variable is its place in the
 block past the mark. `__maxon_thread_open` sets the hook, writes the template into the blocks of the threads that are there,
 each suspended while it is written, and runs the process's callbacks; `__maxon_thread_callback`, which the hook names, marks
-a new thread's block, copies the template into it and runs the callbacks. A marked block is left alone by the open.
+a new thread's block, copies the template into it and runs the callbacks. A marked block is left alone by the open. The
+link gives the name `_tls_used`, which `/include:` asks for as in any program of Windows, as a place of the image that
+means nothing to read, and refuses a member that defines it, or `_tls_index`.
 
 The link reads the archives of a type and lays their part at each link: the build cache holds no laid part.
 
@@ -12167,7 +12169,9 @@ checks, the handlers that the unwind tables of a `/GS` function name, the failur
 `_fltused`, `atexit`, `at_quick_exit`, `_onexit`, the pointers that `/guard:cf` and `/guard:xfg` call through, clang's helpers for 128-bit
 integers and `_Complex`, what gives a thread its thread-local variables (`tls.c`, `tlsdyn.c`, `tlsdtor.c`: `_tls_index`,
 `__dyn_tls_init`, `__tlregdtor` and the destructors that run at a thread's end), what initializes a local `static` of C++
-once (`threadsafe.c`) and the names of `std::call_once` (`initonce.c`). It has as another name of something, as a weak external of COFF's alias kind, the old names of
+once (`threadsafe.c`) and the names of `std::call_once` (`initonce.c`); `__maxon_thread_open` and
+`__maxon_thread_callback`, by which the threads of a worker are given a part's variables (see "Foreign types"). It has as
+another name of something, as a weak external of COFF's alias kind, the old names of
 Microsoft's `oldnames.lib` for functions that `ucrtbase.dll` has with an underscore (`oldnames.txt`, of which
 `tools/objects` makes a member for each name and for its import with `objects aliases oldnames.txt`), and `__chkstk` and `_fltused`, whose own symbols have other
 names, so that a library's definition of either is the one that its members use; and the names by which C++ asks for what

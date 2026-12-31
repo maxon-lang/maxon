@@ -29,6 +29,9 @@ let threadResolverRoutine = "__maxon_tlsdesc_static"
 // libraries, which the start of a part refers to weakly.
 let threadPairsRoutine = "__maxon_thread_pairs"
 
+// threadIndexSymbol is the word of a PE image into which the system's loader writes the index of the image's thread-local block.
+let threadIndexSymbol = "_tls_index"
+
 // threadOpenRoutine is the routine of a support archive that the start of a part calls for its thread-local variables. That of
 // macOS is called where the part has a block of them alone, so a part without any takes nothing for it. That of Windows is
 // called by the open itself, and gives every thread of the process its block.
@@ -37,9 +40,6 @@ let threadOpenRoutine = "__maxon_thread_open"
 // threadThunkRoutine is the routine that a descriptor of Mach-O calls, which a support archive or a type's own archive defines.
 // libSystem's is dyld's, which knows nothing of a part.
 let threadThunkRoutine = "_tlv_bootstrap"
-
-// threadCallbackRoutine is the routine of a support archive that Windows then runs for each thread that comes or goes.
-let threadCallbackRoutine = "__maxon_thread_callback"
 
 // windowsThreadAlignment is the strictest alignment of a thread's block on Windows, whose loader takes it from the heap.
 let windowsThreadAlignment = 16 as Count
@@ -150,14 +150,16 @@ export type PartRequest
 	var archives as LinkArchives
 	var system as SystemNameIndex
 	var opensLibraries as bool
+	// Whether every library that the type names is one whose exports of C++'s standard library are known (isStatedDll).
+	var opensStatedDllsAlone as bool
 	var image as PartTarget
 
-	export static function make(consumes functions ast.StringList, consumes own LinkArchives, consumes support LinkArchive, consumes system SystemNameIndex, opensLibraries bool, platform ast.Target) returns PartRequest
+	export static function make(consumes functions ast.StringList, consumes own LinkArchives, consumes support LinkArchive, consumes system SystemNameIndex, opensLibraries bool, platform ast.Target, opensStatedDllsAlone bool = false) returns PartRequest
 		var routines = support
 		routines.name = supportShownName.clone()
 		var archives = own
 		archives.push(routines)
-		return PartRequest{functions: functions, archives: archives, system: system, opensLibraries: opensLibraries, image: PartTarget.of(platform)}
+		return PartRequest{functions: functions, archives: archives, system: system, opensLibraries: opensLibraries, opensStatedDllsAlone: opensStatedDllsAlone, image: PartTarget.of(platform)}
 	end 'make'
 
 	function supportPlace() returns Count
@@ -220,7 +222,7 @@ export type PartRequest
 	// searchFor is where the open looks for a name that may leave the part.
 	function searchFor(name LinkName) returns ImportSearch
 		let isWeak = name.isAskedWeakly()
-		let unbound = ImportSearch.ownLibraries if opensLibraries else ImportSearch.nowhere
+		let unbound = ImportSearch.ownLibraries if opensLibraries and not self.isInNoDll(name) else ImportSearch.nowhere
 		return match system.answerFor(name.text) 'answer'
 			bound(place) gives ImportSearch.systemLibrary(place.library, optional: isWeak and not image.listsCommonNames)
 			sometimes(found) gives ImportSearch.systemLibrary(found, optional: true) if isWeak and not opensLibraries else unbound
@@ -228,6 +230,17 @@ export type PartRequest
 			unlisted gives unbound
 		end 'answer'
 	end 'searchFor'
+
+	// isInNoDll is whether a name of COFF that no list binds can be in none of the type's libraries, so that the open could only
+	// fail on it: one of a part of Visual C++ that is in no DLL, or one of C++'s standard library that msvcp140.dll lacks, where
+	// the type names no other library that may have it. A name that an object asks for as a DLL's waits for the open.
+	function isInNoDll(name LinkName) returns bool
+		if image.format != LinkedFormat.coff or name.isAskedAsImport then return false
+		let source = try sourceOf(name.text, words: LibraryWords.windowsX64) otherwise return false
+		if source != NameSource.cppRuntime then return source.isOfNoDll()
+		if not opensStatedDllsAlone then return false
+		return not system.isUnbound(name.text)
+	end 'isInNoDll'
 
 	// importPlaceOf is where the open looks for a name, and throws where it has nowhere. The name is one that may leave the part,
 	// as any does that the support archive asks the system for.
@@ -266,6 +279,13 @@ end 'WantedBy'
 union SystemListing
 	unlisted
 	listed(library String)
+
+	function isListed() returns bool
+		return match self 'listing'
+			unlisted gives false
+			listed gives true
+		end 'listing'
+	end 'isListed'
 end 'SystemListing'
 
 // MissingName is a name that nobody has: what wants it, and the libraries that the objects of the member's archive would have a
@@ -580,9 +600,11 @@ type LinkName
 	var exhausted as bool
 	var pointerTo as NamedPointer
 	var alternate as Alternate
+	// Whether an object asks for the word that holds the name's address, as `__declspec(dllimport)` does.
+	var isAskedAsImport as bool
 
 	static function of(consumes text String) returns LinkName
-		return LinkName{text: text, home: NameHome.nowhere, group: KeptGroup.unchosen, fallback: NameFallback.noFallback, aliased: false, searched: false, needed: false, weaklyAsked: false, isInner: false, yields: false, isUsed: false, queued: false, exhausted: false, pointerTo: NamedPointer.pointsNowhere, alternate: Alternate.nothingStands}
+		return LinkName{text: text, home: NameHome.nowhere, group: KeptGroup.unchosen, fallback: NameFallback.noFallback, aliased: false, searched: false, needed: false, weaklyAsked: false, isInner: false, yields: false, isUsed: false, queued: false, exhausted: false, pointerTo: NamedPointer.pointsNowhere, alternate: Alternate.nothingStands, isAskedAsImport: false}
 	end 'of'
 
 	function hasFallback() returns bool
@@ -744,6 +766,7 @@ type NameTable
 	function point(mutates self, name Count, to String)
 		let pointed = self.placeOf(to)
 		(try names.get(name) otherwise panic("objects: a name past the link's last")).pointerTo = NamedPointer.pointsTo(pointed)
+		(try names.get(pointed) otherwise panic("objects: a name past the link's last")).isAskedAsImport = true
 		self.refer(name)
 	end 'point'
 
@@ -957,11 +980,16 @@ function hasThreadLocals(model ObjectFile) returns bool
 	return false
 end 'hasThreadLocals'
 
-// reservedNames are the names that a support archive that supplies weakly defines strongly, for the link's own use. Its other
-// names give way to a library's own.
+// reservedNames are the names that the support archive keeps for the link's own use. One that supplies weakly defines them
+// strongly, and its other names give way to a library's own. A definition of a name of any other is refused beside it as a
+// second one (takeSupplied), but the word of COFF's thread-local index is reserved however either of them defines it: a
+// tentative definition would give way in silence.
 function reservedNames(request PartRequest) returns table.StringMap with bool throws PartRefusal
 	var reserved = table.StringMap.new() as table.StringMap with bool
-	if not request.image.suppliesWeakly then return reserved
+	if not request.image.suppliesWeakly 'coff'
+		reserved.insert(threadIndexSymbol.clone(), value: true)
+		return reserved
+	end 'coff'
 	let support = table.itemAt(request.archives, at: request.supportPlace())
 	for i in 0 upto support.archive.memberCount() 'members'
 		let model = try support.archive.object(i) otherwise (why) 'unread'
@@ -1054,7 +1082,6 @@ function takeMember(request PartRequest, archive Count, at Count, mutates member
 	if asksPair(member, names: names) then names.include(threadPairsRoutine, asker: m)
 	if request.image.format == LinkedFormat.coff and hasThreadLocals(member.model) 'threads'
 		names.include(threadOpenRoutine, asker: m)
-		names.include(threadCallbackRoutine, asker: m)
 	end 'threads'
 end 'takeMember'
 

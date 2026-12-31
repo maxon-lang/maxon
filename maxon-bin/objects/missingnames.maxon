@@ -1,7 +1,8 @@
 // What a user is told of the names that the static libraries of a foreign type lack.
 
 // NameSource is what makes C code need a name that no library of the system has: a switch of its compiler, a library of the
-// compiler's own, or C++. Each is known by the patterns of its names and says what does without them, or what to name.
+// compiler's own, C++, or a part of Visual C++ that is in no DLL (staticnames.txt of the support archive's sources sorts
+// those). Each is known by the patterns of its names and says what does without them, or what to name.
 enum NameSource
 	vectorMath
 	runtimeChecks
@@ -29,13 +30,26 @@ enum NameSource
 	llvmOpenMp
 	gnuOpenMp
 	macosOpenMp
+	filesystem
+	stacktrace
+	debugHeap
+	justMyCode
+	vectorIntrinsics
+	guardChecks
+	cAtomics
+	sdkGuids
+	unsignedChar
+	managedCode
+	programStart
+	headerDefined
 	cppRuntime
+	// cppUnexported is what is said of a name of cppRuntime's that msvcp140.dll does not export.
+	cppUnexported
 	gnuCppRuntime
 	libcxxRuntime
 	wideAtomics
 	compilerArchive
 	appleCompilerArchive
-	decimalNumbers
 	compilerHelpers
 	unsharedLibrary
 	sectionEnds
@@ -43,12 +57,70 @@ enum NameSource
 	segmentEnds
 	versionedName
 
+	// isOfNoDll is whether the names of a source are of a part of Visual C++ that no DLL has, but for C++'s standard library,
+	// whose names a DLL may have.
+	function isOfNoDll() returns bool
+		return match self 'source'
+			vectorMath or
+			runtimeChecks or
+			addressSanitizer or
+			filesystem or
+			stacktrace or
+			debugHeap or
+			justMyCode or
+			vectorIntrinsics or
+			guardChecks or
+			cAtomics or
+			sdkGuids or
+			unsignedChar or
+			managedCode or
+			programStart or
+			headerDefined gives true
+			debugRuntime or
+			gnuAddressSanitizer or
+			hardwareAddressSanitizer or
+			threadSanitizer or
+			typeSanitizer or
+			memorySanitizer or
+			safeStack or
+			undefinedSanitizer or
+			fuzzer or
+			gnuFuzzer or
+			coverage or
+			gnuProfile or
+			llvmProfile or
+			timeProfile or
+			instrumentedFunctions or
+			hookedFunctions or
+			splitStack or
+			fortified or
+			cancellation or
+			openMp or
+			llvmOpenMp or
+			gnuOpenMp or
+			macosOpenMp or
+			cppRuntime or
+			cppUnexported or
+			gnuCppRuntime or
+			libcxxRuntime or
+			wideAtomics or
+			compilerArchive or
+			appleCompilerArchive or
+			compilerHelpers or
+			unsharedLibrary or
+			sectionEnds or
+			imagePlaces or
+			segmentEnds or
+			versionedName gives false
+		end 'source'
+	end 'isOfNoDll'
+
 	function patterns() returns ast.StringList
 		return match self 'source'
 			vectorMath gives ["__vdecl_*", "__libm_*"] as ast.StringList
-			runtimeChecks gives ["_RTC_*"] as ast.StringList
+			runtimeChecks gives ["_RTC_*", "?_RTC_*", "__rtc_*", "_CRT_RTC_INIT*"] as ast.StringList
 			debugRuntime gives ["_CrtDbgReport*"] as ast.StringList
-			addressSanitizer or
+			addressSanitizer gives ["__asan_*", "_Asan_*", "__sanitizer_*"] as ast.StringList
 			gnuAddressSanitizer gives ["__asan_*"] as ast.StringList
 			hardwareAddressSanitizer gives ["__hwasan_*", "__start_hwasan_*", "__stop_hwasan_*"] as ast.StringList
 			threadSanitizer gives ["__tsan_*"] as ast.StringList
@@ -71,15 +143,27 @@ enum NameSource
 			llvmOpenMp gives ["__kmpc_*"] as ast.StringList
 			gnuOpenMp or
 			macosOpenMp gives ["GOMP_*", "GOACC_*", "omp_*", "__kmpc_*"] as ast.StringList
-			// The scope of C++'s standard library, and the threads, locks and conditions under it: what of C++'s runtime
-			// neither Windows' C runtime nor the support archive has.
-			cppRuntime gives ["?*@std@@*", "_Thrd_*", "_Cnd_*", "_Mtx_*"] as ast.StringList
+			filesystem gives ["__std_fs_*", "*__std_fs_*", "*__std_access_rights*", "*_Fs_file*", "_Stl_GetTempPath2W", "__std_is_file_not_found"] as ast.StringList
+			stacktrace gives ["__std_stacktrace_*"] as ast.StringList
+			// `new` and `delete` that take the file and the line of the call.
+			debugHeap gives ["??2@YAPEAX_KHPEBDH@Z", "??3@YAXPEAXHPEBDH@Z", "??_U@YAPEAX_KHPEBDH@Z", "??_V@YAXPEAXHPEBDH@Z"] as ast.StringList
+			justMyCode gives ["__CheckForDebuggerJustMyCode"] as ast.StringList
+			vectorIntrinsics gives ["__sse2_*", "__sse4_*", "__avx_*", "__avx2_*", "__avx512_*", "__common_*"] as ast.StringList
+			guardChecks gives ["__castguard_*", "__CastGuard*", "__guard_memcpy_fptr", "__guard_check_icall_thunk", "_guard_*"] as ast.StringList
+			cAtomics gives ["_Atomic_*", "_Check_memory_order"] as ast.StringList
+			sdkGuids gives ["GUID_*", "IID_*", "PPM_*", "*_SUBGROUP_GUID", "ALL_POWERSCHEMES_GUID"] as ast.StringList
+			unsignedChar gives ["__do_unsigned_char_lconv_initialization"] as ast.StringList
+			managedCode gives ["__std_init_once_*_clr"] as ast.StringList
+			programStart gives programStartPatterns.clone()
+			headerDefined gives headerDefinedPatterns.clone()
+			// The scope of C++'s standard library, the threads, locks and conditions under it, and its functions with C names.
+			cppRuntime or
+			cppUnexported gives ["?*@std@@*", "_Thrd_*", "_Cnd_*", "_Mtx_*", "__std_*"] as ast.StringList
 			gnuCppRuntime or
 			libcxxRuntime gives gnuCppPatterns()
 			wideAtomics gives ["__atomic_*"] as ast.StringList
-			compilerArchive gives ["__cpu_model", "__cpu_features2", "__cpu_indicator_init", "__aarch64_*"] as ast.StringList
+			compilerArchive gives ["__cpu_model", "__cpu_features2", "__cpu_indicator_init", "__aarch64_*", "__bid_*", "__bid32_*", "__bid64_*", "__bid128_*", "__dfp_*"] as ast.StringList
 			appleCompilerArchive gives appleHelperPatterns.clone()
-			decimalNumbers gives ["__bid_*", "__bid32_*", "__bid64_*", "__bid128_*", "__dfp_*"] as ast.StringList
 			compilerHelpers gives helperPatterns.clone()
 			unsharedLibrary gives ["at_quick_exit", "pthread_atfork"] as ast.StringList
 			sectionEnds gives ["__start_*", "__stop_*"] as ast.StringList
@@ -117,13 +201,25 @@ enum NameSource
 			llvmOpenMp gives "compile without `/openmp`"
 			gnuOpenMp gives "compile without `-fopenmp`, or name the OpenMP library of its compiler too, `libgomp.so.1` for GCC and `libomp.so.5` for clang"
 			macosOpenMp gives "compile without `-fopenmp`, or name the OpenMP library of its compiler too, `libomp.dylib` for clang and `libgomp.1.dylib` for GCC, by its path"
+			filesystem gives "std::filesystem is in no DLL, and Maxon does not supply it: use the functions of Windows, or name a dynamic library made of the code that uses it"
+			stacktrace gives "std::stacktrace is in no DLL, and Maxon does not supply it: name a dynamic library made of the code that uses it"
+			debugHeap gives "compile without `_CRTDBG_MAP_ALLOC` and without a macro that gives `new` a file and a line"
+			justMyCode gives "compile without `/JMC`"
+			vectorIntrinsics gives "compile without `/fp:fast` and the mathematical intrinsics of `<immintrin.h>`, or put `#pragma loop(no_vector)` before the loop"
+			guardChecks gives "compile without `/guard:memcpy` and `/guard:castguard`"
+			cAtomics gives "C has this atomic operation in no DLL, since the processor has no instruction for its type: use the `Interlocked` functions of Windows"
+			sdkGuids gives "define it in one file of the library, with `#include <initguid.h>` before the header that declares it"
+			unsignedChar gives "compile without `/J`"
+			managedCode gives "compile without `/clr`"
+			programStart gives "it is of the start of a program or of a DLL, which a static library of a foreign type has none of: take its use out of the C"
+			headerDefined gives "the headers of Visual C++ define it in every object that uses it: compile the library with the headers of one Visual Studio"
 			cppRuntime gives "C++'s standard library is in msvcp140.dll: name `msvcp140.dll` too"
+			cppUnexported gives "msvcp140.dll does not export this name of C++'s standard library: name a dynamic library made of the archive"
 			gnuCppRuntime gives "C++'s runtime is not supplied: name `libstdc++.so.6` too, or `libc++.so.1` for a library that is compiled with `-stdlib=libc++`"
 			libcxxRuntime gives "C++'s runtime is not supplied: name `/usr/lib/libc++.1.dylib` too, or, for a library that GCC compiled, the `libstdc++.6.dylib` of that GCC by its path"
 			wideAtomics gives "name `libatomic.so.1` too"
 			compilerArchive gives "name the compiler's `libgcc.a` too, by the path that `gcc -print-file-name=libgcc.a` says"
 			appleCompilerArchive gives "name the compiler's `libclang_rt.osx.a` too, by the path that `clang -print-file-name=libclang_rt.osx.a` says"
-			decimalNumbers gives "take `_Decimal32`, `_Decimal64` and `_Decimal128` out of the C, whose arithmetic has thread-local storage, or name a dynamic library made of it"
 			compilerHelpers gives "name `libgcc_s.so.1` too"
 			unsharedLibrary gives "name glibc's `libc_nonshared.a` too, by the path that `gcc -print-file-name=libc_nonshared.a` says"
 			sectionEnds gives "put something in the section whose start or end it is, which no member that is taken has, or declare the name `weak`"
@@ -135,6 +231,12 @@ enum NameSource
 end 'NameSource'
 
 typealias NameSources = Array with NameSource
+
+// The names of the start of a program or of a DLL, which the static parts of Visual C++ have.
+let programStartPatterns = ["__scrt_*", "?__scrt_*", "*@__scrt_*", "*mainCRTStartup", "*WinMainCRTStartup", "_DllMainCRTStartup", "DllMain", "_CRT_INIT", "_pDefaultRawDllMain", "__xc_a", "__xc_z", "__xi_a", "__xi_z", "__xl_a", "__xl_z", "__xp_a", "__xp_z", "__xt_a", "__xt_z", "_get_startup_argv_mode", "_get_startup_commit_mode", "_get_startup_file_mode", "_get_startup_new_mode", "_get_startup_thread_locale_mode", "_initialize_denormal_control", "_initialize_invalid_parameter_handler", "_should_initialize_environment", "__isa_available_init", "__processor_features_*", "__security_init_cookie", "__security_cookie_complement", "_load_config_used", "_matherr", "_IsNonwritableInCurrentImage", "_ValidateImageBase", "_FindPESection", "__crt_debugger_hook", "__mpx_init_static_rep", "__report_securityfailure*", "__safe_get_tls_index"] as ast.StringList
+
+// What the headers of Visual C++ define in every object that uses it, so that only objects of other headers can lack it.
+let headerDefinedPatterns = ["??0bad_alloc@std@@AEAA*", "??0bad_alloc@std@@QEAA@XZ", "??0bad_array_new_length@std@@QEAA@XZ", "??0exception@std@@QEAA@QEBDH@Z", "??1bad_*", "??1type_info@@*", "??_Gtype_info@@*", "??_R*type_info@@*", "_TI2?AVbad_alloc@std@@", "_CTA2?AVbad_alloc@std@@", "??2@YAPEAX_KPEAX@Z", "?_OptionsStorage@*", "__local_stdio_*", "NtCurrentTeb", "sprintf_s", "snprintf", "vsnprintf", "_vsprintf_s_l"] as ast.StringList
 
 // What the C compilers of Linux call of their shared library: the unwinder, whole numbers that trap or are of 128 bits, and numbers
 // with a point that no register of the processor holds.
@@ -281,7 +383,9 @@ type Remedies
 
 	function sayOfName(mutates self, missing MissingName, defined ast.StringList)
 		if let source = try sourceOf(missing.name, words: words) 'source'
-			self.sayOfSource(source, name: missing.name)
+			// msvcp140.dll is named for what it exports alone.
+			let said = NameSource.cppUnexported if source == NameSource.cppRuntime and not missing.listedIn.isListed() else source
+			self.sayOfSource(said, name: missing.name)
 		end 'source' else 'none'
 			self.sayOfOthers(missing, defined: defined)
 		end 'none'
