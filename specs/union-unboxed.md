@@ -11,10 +11,12 @@ category: ownership
 
 A union with a payload is stored without a heap box of its own where one of these holds:
 
-- it has two cases, one carrying a value and one carrying nothing, and the value's type has a bit pattern that
-  no value of it has: the union is that value, and the pattern stands for the empty case. A record, an array or
-  another box address has 0; a `String` or a `Character` has a pattern of its two words; an integer with room
-  below its range, an enum and a `bool` have one too;
+- it has two cases, one carrying a value and one carrying nothing, and the value is held with the empty case
+  beside it or in a pattern of its bits that no value has. A record, an array or another box address has 0; a
+  `String` or a `Character` has a pattern of its two words. An enum, a `bool` and an integer of at most 4 bytes
+  take the value's bytes where those have a pattern to spare, and the case's index and the value where they have
+  none, as every `float32` does. An integer of 8 bytes is held so where its lower bound is from -2147483647 to
+  2147483647 and its upper bound at most `i64.max`;
 - otherwise, it has at most seven cases, each carrying no payload or exactly one value that is the address of
   a box (a record, an array, a map, a function value, an interface value, a frozen value, a service handle or a
   promise): one machine word holding the payload's address and, in its low three bits, the case's key, its
@@ -2757,6 +2759,450 @@ end 'main'
 3;
 0;
 107;
+```
+```exitcode
+0
+```
+
+<!-- test: an-optional-number-of-four-bytes-is-stored-without-an-allocation -->
+A union of a number of four bytes or fewer and an empty case is no box: a thousand of each, stored one by one in an array that is already there, allocate nothing, and each reads back.
+```maxon
+// native-only: heapCounts
+typealias Signed32 = int(i32.min to i32.max)
+
+typealias ToZero = int(i32.min to 0)
+
+typealias PastSigned32 = int(2147483648 to u32.max)
+
+typealias Far = int(3000000000 to u32.max)
+
+typealias Level = float32(0.0 to 1.0)
+
+typealias Tally = int(0 to u64.max)
+
+union Maybe uses T
+	some(value T)
+	none
+end 'Maybe'
+
+typealias MaybeSigned32 = Maybe with Signed32
+
+typealias MaybeToZero = Maybe with ToZero
+
+typealias MaybePast = Maybe with PastSigned32
+
+typealias MaybeFar = Maybe with Far
+
+typealias MaybeAny = Maybe with FullRangeFloat32
+
+typealias MaybeLevel = Maybe with Level
+
+typealias Signed32s = Array with MaybeSigned32
+
+typealias ToZeros = Array with MaybeToZero
+
+typealias Pasts = Array with MaybePast
+
+typealias Fars = Array with MaybeFar
+
+typealias Anys = Array with MaybeAny
+
+typealias Levels = Array with MaybeLevel
+
+function since(before HeapCount) returns HeapCount
+	return try HeapStats.threadAllocations() - before otherwise panic("a counter only rises")
+end 'since'
+
+function signed32s()
+	var list = Signed32s.filled(1000, value: MaybeSigned32.none)
+	let before = HeapStats.threadAllocations()
+	for i in 0 upto 1000 'fill'
+		try list.set(i, value: MaybeSigned32.some(-1)) otherwise panic("set")
+	end 'fill'
+	let made = since(before)
+	var held = 0 as Tally
+	for each in list 'read'
+		match each 'kind'
+			some(value) then held = try held + (1 if value == -1 else 0) otherwise panic("tally")
+			none then panic("an element is empty")
+		end 'kind'
+	end 'read'
+	print("{made} {held}\n")
+end 'signed32s'
+
+function toZeros()
+	var list = ToZeros.filled(1000, value: MaybeToZero.none)
+	let before = HeapStats.threadAllocations()
+	for i in 0 upto 1000 'fill'
+		try list.set(i, value: MaybeToZero.some(-1)) otherwise panic("set")
+	end 'fill'
+	let made = since(before)
+	var held = 0 as Tally
+	for each in list 'read'
+		match each 'kind'
+			some(value) then held = try held + (1 if value == -1 else 0) otherwise panic("tally")
+			none then panic("an element is empty")
+		end 'kind'
+	end 'read'
+	print("{made} {held}\n")
+end 'toZeros'
+
+function pasts()
+	var list = Pasts.filled(1000, value: MaybePast.none)
+	let before = HeapStats.threadAllocations()
+	for i in 0 upto 1000 'fill'
+		try list.set(i, value: MaybePast.some(2147483648)) otherwise panic("set")
+	end 'fill'
+	let made = since(before)
+	var held = 0 as Tally
+	for each in list 'read'
+		match each 'kind'
+			some(value) then held = try held + (1 if value == 2147483648 else 0) otherwise panic("tally")
+			none then panic("an element is empty")
+		end 'kind'
+	end 'read'
+	print("{made} {held}\n")
+end 'pasts'
+
+function fars()
+	var list = Fars.filled(1000, value: MaybeFar.none)
+	let before = HeapStats.threadAllocations()
+	for i in 0 upto 1000 'fill'
+		try list.set(i, value: MaybeFar.some(u32.max)) otherwise panic("set")
+	end 'fill'
+	let made = since(before)
+	var held = 0 as Tally
+	for each in list 'read'
+		match each 'kind'
+			some(value) then held = try held + (1 if value == u32.max else 0) otherwise panic("tally")
+			none then panic("an element is empty")
+		end 'kind'
+	end 'read'
+	print("{made} {held}\n")
+end 'fars'
+
+function anys()
+	var list = Anys.filled(1000, value: MaybeAny.none)
+	let before = HeapStats.threadAllocations()
+	for i in 0 upto 1000 'fill'
+		try list.set(i, value: MaybeAny.some(-2.5)) otherwise panic("set")
+	end 'fill'
+	let made = since(before)
+	var held = 0 as Tally
+	for each in list 'read'
+		match each 'kind'
+			some(value) then held = try held + (1 if value == -2.5 else 0) otherwise panic("tally")
+			none then panic("an element is empty")
+		end 'kind'
+	end 'read'
+	print("{made} {held}\n")
+end 'anys'
+
+function levels()
+	var list = Levels.filled(1000, value: MaybeLevel.none)
+	let before = HeapStats.threadAllocations()
+	for i in 0 upto 1000 'fill'
+		try list.set(i, value: MaybeLevel.some(0.25)) otherwise panic("set")
+	end 'fill'
+	let made = since(before)
+	var held = 0 as Tally
+	for each in list 'read'
+		match each 'kind'
+			some(value) then held = try held + (1 if value == 0.25 else 0) otherwise panic("tally")
+			none then panic("an element is empty")
+		end 'kind'
+	end 'read'
+	print("{made} {held}\n")
+end 'levels'
+
+function main() returns ExitCode
+	signed32s()
+	toZeros()
+	pasts()
+	fars()
+	anys()
+	levels()
+	return 0
+end 'main'
+```
+```stdout
+0 1000
+0 1000
+0 1000
+0 1000
+0 1000
+0 1000
+```
+```exitcode
+0
+```
+
+<!-- test: an-optional-number-is-held-wherever-a-value-is -->
+A union of a number of four bytes and an empty case is the same value as a constant of the module, alone, in an array and in a tuple, and as a field, an element, a map's value, an argument, a result, a capture; a change of its payload where it lies, and of the whole by a method, reaches the holder.
+```maxon
+typealias Signed32 = int(i32.min to i32.max)
+
+typealias ToZero = int(i32.min to 0)
+
+typealias Far = int(3000000000 to u32.max)
+
+typealias Level = float32(0.0 to 1.0)
+
+typealias Key = int(0 to 100)
+
+union Signed
+	none
+	some(value Signed32)
+
+	function zeroed(mutates self)
+		match self 'own'
+			some(mutates value) then value = 0
+			none then return
+		end 'own'
+	end 'zeroed'
+end 'Signed'
+
+union Zero
+	some(value ToZero)
+	none
+end 'Zero'
+
+union High
+	some(value Far)
+	none
+end 'High'
+
+union Share
+	some(value Level)
+	none
+end 'Share'
+
+typealias Signeds = Array with Signed
+
+typealias Zeros = Array with Zero
+
+typealias Shares = Array with Share
+
+typealias SharesByKey = Map with (Key, Share)
+
+typealias Read = function() returns String
+
+type Held
+	export var signed as Signed
+	export var zero as Zero
+	export var high as High
+	export var share as Share
+	export var on as bool
+
+	static function create() returns Self
+		return Self{signed: Signed.some(-1), zero: Zero.none, high: High.some(u32.max), share: Share.some(0.5), on: true}
+	end 'create'
+end 'Held'
+
+let lowest = Signed.some(i32.min)
+
+let zeros = [Zero.some(-1), Zero.none, Zero.some(0), Zero.some(i32.min)] as Zeros
+
+let ends = (High.some(3000000000), High.none, Share.some(1.0), Share.none, lowest)
+
+function signedText(x Signed) returns String
+	return match x 'kind'
+		some(value) gives "{value}"
+		none gives "none"
+	end 'kind'
+end 'signedText'
+
+function zeroText(x Zero) returns String
+	return match x 'kind'
+		some(value) gives "{value}"
+		none gives "none"
+	end 'kind'
+end 'zeroText'
+
+function highText(x High) returns String
+	return match x 'kind'
+		some(value) gives "{value}"
+		none gives "none"
+	end 'kind'
+end 'highText'
+
+function shareText(x Share) returns String
+	return match x 'kind'
+		some(value) gives "{value}"
+		none gives "none"
+	end 'kind'
+end 'shareText'
+
+function negated(x Signed) returns Signed
+	return match x 'kind'
+		some(value) gives Signed.some(try 0 - value as Signed32 otherwise 0)
+		none gives Signed.none
+	end 'kind'
+end 'negated'
+
+function captured(x Zero) returns Read
+	let kept = x.clone()
+	return function() gives zeroText(kept)
+end 'captured'
+
+function constants()
+	print("{signedText(lowest)}")
+	for each in zeros 'zeros'
+		print(" {zeroText(each)}")
+	end 'zeros'
+	print(" {highText(ends.0)} {highText(ends.1)} {shareText(ends.2)} {shareText(ends.3)} {signedText(ends.4)}\n")
+end 'constants'
+
+function fields()
+	var held = Held.create()
+	print("{signedText(held.signed)} {zeroText(held.zero)} {highText(held.high)} {shareText(held.share)} {held.on}\n")
+	match held.signed 'arm'
+		some(mutates value) then value = i32.max
+		none then print("empty\n")
+	end 'arm'
+	held.zero = Zero.some(-1)
+	match held.share 'arm'
+		some(mutates value) then value = 0.25
+		none then print("empty\n")
+	end 'arm'
+	match held.high 'arm'
+		some(mutates value) then value = 3000000001
+		none then print("empty\n")
+	end 'arm'
+	print("{signedText(held.signed)} {zeroText(held.zero)} {highText(held.high)} {shareText(held.share)} {held.on}\n")
+	print("{signedText(negated(held.signed))} {signedText(negated(Signed.none))} {captured(held.zero)()}\n")
+	held.signed.zeroed()
+	print("{signedText(held.signed)} {held.signed.name} {held.signed.ordinal} {held.zero.name} {held.zero.ordinal}\n")
+end 'fields'
+
+function collections()
+	var signeds = Signeds.create(0)
+	signeds.push(Signed.some(-1))
+	signeds.push(Signed.none)
+	signeds.push(Signed.fromName("some", -2147483648))
+	for each in signeds 'signeds'
+		print("{signedText(each)};")
+	end 'signeds'
+	var shares = SharesByKey.create()
+	try shares.insert(1, value: Share.some(0.75)) otherwise panic("insert")
+	try shares.insert(2, value: Share.none) otherwise panic("insert")
+	for key in 1 upto 3 'keys'
+		print("{shareText(try shares.get(key as Key) otherwise panic("get"))};")
+	end 'keys'
+	print("\n")
+end 'collections'
+
+function main() returns ExitCode
+	constants()
+	fields()
+	collections()
+	return 0
+end 'main'
+```
+```stdout
+-2147483648 -1 none 0 -2147483648 3000000000 none 1.0 none -2147483648
+-1 none 4294967295 0.5 true
+2147483647 -1 3000000001 0.25 true
+-2147483647 none -1
+0 some 1 some 0
+-1;none;-2147483648;0.75;none;
+```
+```exitcode
+0
+```
+
+<!-- test: an-optional-number-crosses-to-another-green-thread -->
+A union of a number of four bytes and an empty case goes to a service in a message and comes back in its reply, and is the result and the error of an `async` call, with each value and the empty case.
+```maxon
+export typealias Signed32 = int(i32.min to i32.max)
+
+typealias ToZero = int(i32.min to 0)
+
+typealias Pick = int(0 to 3)
+
+export union Signed
+	none
+	some(value Signed32)
+end 'Signed'
+
+union Low implements Error
+	some(value ToZero)
+	none
+end 'Low'
+
+service Keeper has stopPolicy Drain
+	var held as Signed
+
+	static function create() returns Self
+		return Self{held: Signed.none}
+	end 'create'
+
+	export function swap(mutates self, value Signed) returns Signed
+		let before = self.held.clone()
+		self.held = value.clone()
+		return before
+	end 'swap'
+end 'Keeper'
+
+function signedText(x Signed) returns String
+	return match x 'kind'
+		some(value) gives "{value}"
+		none gives "none"
+	end 'kind'
+end 'signedText'
+
+function lowText(x Low) returns String
+	return match x 'kind'
+		some(value) gives "{value}"
+		none gives "none"
+	end 'kind'
+end 'lowText'
+
+function negated(x Signed) returns Signed
+	return match x 'kind'
+		some(value) gives Signed.some(try 0 - value as Signed32 otherwise 0)
+		none gives Signed.none
+	end 'kind'
+end 'negated'
+
+function low(pick Pick) throws Low
+	if pick == 0 then throw Low.some(-1)
+	if pick == 1 then throw Low.some(0)
+	if pick == 2 then throw Low.some(i32.min)
+	throw Low.none
+end 'low'
+
+function served()
+	let keeper = spawn Keeper.create()
+	let first = try await keeper.swap(Signed.some(-1)) otherwise panic("swap")
+	let second = try await keeper.swap(Signed.some(i32.max)) otherwise panic("swap")
+	let third = try await keeper.swap(Signed.none) otherwise panic("swap")
+	print("{signedText(first)} {signedText(second)} {signedText(third)}\n")
+	_ = keeper.stop()
+end 'served'
+
+function spawned()
+	let flipped = async negated(Signed.some(i32.max))
+	let absent = async negated(Signed.none)
+	print("{signedText(await flipped)} {signedText(await absent)}\n")
+	for i in 0 upto 4 'picks'
+		try await async low(i as Pick) otherwise (e) 'awaited'
+			print("{lowText(e)};")
+		end 'awaited'
+	end 'picks'
+	print("\n")
+end 'spawned'
+
+function main() returns ExitCode
+	served()
+	spawned()
+	return 0
+end 'main'
+```
+```stdout
+none -1 2147483647
+-2147483647 none
+-1;0;-2147483648;none;
 ```
 ```exitcode
 0

@@ -13,7 +13,7 @@ category: types
 ## Tests
 
 <!-- test: float32.takes-four-bytes -->
-A float32 takes four bytes at an alignment of four in a record, a tuple and an array, beside narrower neighbours. One or nothing is a box, as a float or nothing is.
+A float32 takes four bytes at an alignment of four in a record, a tuple and an array, beside narrower neighbours. One or nothing is its case's index and the float32, in 8 bytes.
 ```maxon
 typealias Sample = float32(0.0 to 1.0)
 

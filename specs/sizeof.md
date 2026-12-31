@@ -1190,7 +1190,7 @@ end 'main'
 ```
 
 <!-- test: sizeof-of-an-enum-and-of-each-form-of-a-union -->
-An enum takes what its count of cases needs, whatever its raw values. A union held as its one payload takes the payload's bytes where they have a pattern to spare and twice as many where they have none; any other union with a payload is 8. One of twice its payload's bytes lies at a multiple of the payload's.
+An enum takes what its count of cases needs, whatever its raw values. A union held as its one payload takes the payload's bytes where they have a pattern to spare and twice as many where they have none or the payload is a float32; any other union with a payload is 8. One of twice its payload's bytes lies at a multiple of the payload's.
 ```maxon
 typealias Byte8 = int(0 to 255)
 
@@ -1305,7 +1305,7 @@ end 'main'
 ```
 
 <!-- test: sizeof-of-a-union-of-an-integer-at-each-border-of-what-it-holds-itself -->
-A union of an integer and an empty case holds the integer itself where its lower bound is from -2147483647 to 2147483647 and its upper bound at most `i64.max`, in the integer's bytes or in twice as many; one of any other range is a box, whose address is 8 bytes at a multiple of 8. The second number of each is a record of such a union and a `bool`.
+A union of an integer and an empty case is no box where the integer's bounds, over every system, fit in 4 bytes: it is the integer, in its bytes, where they have a pattern to spare, and the case index and the integer, in twice as many, where they have none. An integer of 8 bytes is held itself where its lower bound is from -2147483647 to 2147483647 and its upper bound at most `i64.max`; a union of any other range is a box, whose address is 8 bytes at a multiple of 8. The second number of each is a record of such a union and a `bool`.
 ```maxon
 typealias FromLeast = int(i32.min to i32.max)
 
@@ -1321,7 +1321,13 @@ typealias LastStart = int(2147483647 to u32.max)
 
 typealias PastStart = int(2147483648 to u32.max)
 
+typealias FarStart = int(3000000000 to u32.max)
+
 typealias AllSigned = int(0 to i64.max)
+
+typealias PastUnsigned = int(3000000000 to 5000000000)
+
+typealias LeastWide = int(-2147483648 to 9223372036854775807)
 
 typealias PastSigned = int(0 to u64.max)
 
@@ -1395,6 +1401,16 @@ type BesidePastStart
 	export var on as bool
 end 'BesidePastStart'
 
+union MaybeFarStart
+	some(value FarStart)
+	none
+end 'MaybeFarStart'
+
+type BesideFarStart
+	export var held as MaybeFarStart
+	export var on as bool
+end 'BesideFarStart'
+
 union MaybeAllSigned
 	some(value AllSigned)
 	none
@@ -1404,6 +1420,26 @@ type BesideAllSigned
 	export var held as MaybeAllSigned
 	export var on as bool
 end 'BesideAllSigned'
+
+union MaybePastUnsigned
+	some(value PastUnsigned)
+	none
+end 'MaybePastUnsigned'
+
+type BesidePastUnsigned
+	export var held as MaybePastUnsigned
+	export var on as bool
+end 'BesidePastUnsigned'
+
+union MaybeLeastWide
+	some(value LeastWide)
+	none
+end 'MaybeLeastWide'
+
+type BesideLeastWide
+	export var held as MaybeLeastWide
+	export var on as bool
+end 'BesideLeastWide'
 
 union MaybePastSigned
 	some(value PastSigned)
@@ -1415,10 +1451,22 @@ type BesidePastSigned
 	export var on as bool
 end 'BesidePastSigned'
 
+union MaybeExit
+	some(value ExitCode)
+	none
+end 'MaybeExit'
+
+type BesideExit
+	export var held as MaybeExit
+	export var on as bool
+end 'BesideExit'
+
 function main() returns ExitCode
 	print("{sizeof(MaybeFromLeast)} {sizeof(BesideFromLeast)} {sizeof(MaybeAboveLeast)} {sizeof(BesideAboveLeast)} {sizeof(MaybeLeastToZero)} {sizeof(BesideLeastToZero)}\n")
 	print("{sizeof(MaybeAboveToZero)} {sizeof(BesideAboveToZero)} {sizeof(MaybeUnsigned32)} {sizeof(BesideUnsigned32)} {sizeof(MaybeLastStart)} {sizeof(BesideLastStart)}\n")
-	print("{sizeof(MaybePastStart)} {sizeof(BesidePastStart)} {sizeof(MaybeAllSigned)} {sizeof(BesideAllSigned)} {sizeof(MaybePastSigned)} {sizeof(BesidePastSigned)}\n")
+	print("{sizeof(MaybePastStart)} {sizeof(BesidePastStart)} {sizeof(MaybeFarStart)} {sizeof(BesideFarStart)} {sizeof(MaybeAllSigned)} {sizeof(BesideAllSigned)}\n")
+	print("{sizeof(MaybePastUnsigned)} {sizeof(BesidePastUnsigned)} {sizeof(MaybeLeastWide)} {sizeof(BesideLeastWide)} {sizeof(MaybePastSigned)} {sizeof(BesidePastSigned)}\n")
+	print("{sizeof(MaybeExit)} {sizeof(BesideExit)}\n")
 	return 0
 end 'main'
 ```
@@ -1426,9 +1474,60 @@ end 'main'
 0
 ```
 ```stdout
-8 16 4 8 8 16
+8 12 4 8 4 8
 4 8 8 12 4 8
+4 8 4 8 8 16
 8 16 8 16 8 16
+8 12
+```
+
+<!-- test: sizeof-of-a-union-of-a-float-at-each-precision -->
+A union of a float32 and an empty case is the case index and the float32, in 8 bytes at a multiple of 4, whatever its range: only the whole range of float32 fills its bytes, and the union does not use the patterns outside a narrower one. A union of a float is a box. The second number of each is a record of such a union and a `bool`.
+```maxon
+typealias Unit = float32(0.0 to 1.0)
+
+typealias Ratio = float(0.0 to 1.0)
+
+union MaybeAny
+	some(value FullRangeFloat32)
+	none
+end 'MaybeAny'
+
+type BesideAny
+	export var held as MaybeAny
+	export var on as bool
+end 'BesideAny'
+
+union MaybeUnit
+	some(value Unit)
+	none
+end 'MaybeUnit'
+
+type BesideUnit
+	export var held as MaybeUnit
+	export var on as bool
+end 'BesideUnit'
+
+union MaybeRatio
+	some(value Ratio)
+	none
+end 'MaybeRatio'
+
+type BesideRatio
+	export var held as MaybeRatio
+	export var on as bool
+end 'BesideRatio'
+
+function main() returns ExitCode
+	print("{sizeof(MaybeAny)} {sizeof(BesideAny)} {sizeof(MaybeUnit)} {sizeof(BesideUnit)} {sizeof(MaybeRatio)} {sizeof(BesideRatio)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+8 12 8 12 8 16
 ```
 
 <!-- test: sizeof-of-a-generic-argument-and-of-a-constant -->

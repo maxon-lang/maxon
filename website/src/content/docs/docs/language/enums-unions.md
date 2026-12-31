@@ -737,11 +737,20 @@ of a union adds methods under the rules of an [enum's extension](#enum-methods).
 
 A union with no payload is its case's number, held as an enum is. A union of two cases, one that carries a value and
 one that carries nothing, holds the value itself, with no box, where the value is a record, an array, a `String`, an
-enum, a `bool` or an integer whose lower bound is from -2147483647 to 2147483647 and whose upper bound is at most
-`i64.max`, among others. An integer of any other range is in a box, such as one of `int(i32.min to i32.max)`, of
-`int(2147483648 to u32.max)` or of `int(0 to u64.max)`. A pattern that no value of the
-type has stands for the empty case, as in `NextTask` above; where the value's bytes have no such pattern (a range that
-fills them, such as `int(0 to u8.max)`), the union takes twice as many to say which case it is. Otherwise, a union of at most seven cases, each with no payload
+enum, a `bool`, a `float32` or an integer of at most 4 bytes, among others, so a number of 4 bytes or fewer beside a
+case with no payload is never in a box. An integer of 8 bytes is held the same way where its lower bound is from
+-2147483647 to 2147483647 and its upper bound is at most `i64.max`, and is in a box otherwise, as one of
+`int(0 to u64.max)` or of `int(i64.min to i64.max)` is. A `float` is in a box. A range that differs by target, as
+`ExitCode`'s does, counts by its bounds over every target, so the form is the same on every target.
+
+A pattern that no value of the type has stands for the empty case, as in `NextTask` above, so a union over
+`int(i32.min to 0)` takes 4 bytes. Where the value's bytes have no such pattern (a range that fills them, such as
+`int(0 to u8.max)` or `int(i32.min to i32.max)`), and for every `float32`, the union is the number of its case and then
+the value, in twice the value's bytes and at the value's alignment: 8 bytes at a multiple of 4 for a value of 4 bytes.
+Only the whole range of `float32` fills its bytes: one of a narrower range has patterns outside it, NaN among them, and
+the union does not use them.
+
+Otherwise, a union of at most seven cases, each with no payload
 or exactly one heap value (a record, an array, a map, a function value, an interface value, a frozen value, a
 service handle or a promise), is one machine word: the payload's address with the case's key in its low three
 bits, or the key alone for a case with no payload. Making such a case allocates nothing beyond the payload,

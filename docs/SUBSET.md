@@ -531,8 +531,9 @@ end 'forms'
   register and 0 for none (`rdx` in the executable), and the call is followed by one branch on it. There are no unwind
   tables and nothing is allocated for an error of an enum; a failure drops what it leaves as any other exit does.
 - An error of a union that carries payloads comes back in that register as the union's value, where 0 means none: the
-  address of its box, or its tagged word (a union whose value is its one payload's is thrown in a box of its own, since
-  0 would say no failure or its two words do not fit; see "The IR" in COMPILER.md). A `throw` of a value moves it out of
+  address of its box, or its tagged word. A union held as its one payload's number, enum or `bool` comes back as its word
+  plus a bias that makes it nonzero, and one held as its payload's address or `String` words is thrown in a box of its own, since
+  0 would say no failure or two words do not fit (see "The IR" in COMPILER.md). A `throw` of a value moves it out of
   the function, and the caller owns it from the call. A handler that names it (`(e)`) owns the
   value as a local of its block, which it may `match` on (the payloads are borrowed there), pass on, wrap
   (`throw Outer.wrapped(e)`) or `throw e` again; every other handler (`otherwise 0`, `ignore`, a `try` block with no name,
@@ -2545,11 +2546,14 @@ their own, `V` and the table's element, which a call infers from its arguments (
 row).
 
 A union with cases `root` and `node(key K)` takes the bytes of `K` where they have a pattern that no key has, which stands
-for `root`, and `node(k)` is `k` itself (see "The IR", `ast.UnionForm`). The same representation works for an integer payload
-whose lower bound is from -2147483647 to 2147483647 and whose upper bound is at most `i64.max`, so that a compare holds the number below its
-range as an immediate; an integer of any other range is in a box. It allocates nothing, a record of such fields and other scalars is held in place, and a `match`
-tests the case by one compare with that pattern (the fold turns `(cmp.eq (cmp.eq x y) 0)` into `cmp.ne x y`). Taking it out of
-a lent field copies it with `.clone()`, a scalar.
+for `root`, and `node(k)` is `k` itself (see "The IR", `ast.UnionForm`). The same representation works for every number
+of at most 4 bytes, by its bounds over every target, so that one beside a case without a payload is never in a box; where
+its range fills its bytes, as that of `int(i32.min to i32.max)` does, and for every `float32`, the union is the index of
+its case and then the number, in twice the bytes. An integer of 8 bytes is held as itself where its lower bound is from
+-2147483647 to 2147483647 and its upper bound is at most `i64.max`, and is in a box otherwise, as a `float` is. A union
+held so allocates nothing, a record of such fields and other scalars is held in place, and a `match` tests the case by
+one compare (the fold turns `(cmp.eq (cmp.eq x y) 0)` into `cmp.ne x y`). Taking it out of a lent field copies it with
+`.clone()`, a scalar.
 
 ### Extensions
 

@@ -7016,8 +7016,8 @@ lays out each piece of a unit's data (`DataSection.readOnly`) in one or the othe
 **How a value is held** is decided in `maxon-bin/ast/holding.maxon`, below the checker, with
 what an async call gives the coroutine that it starts, each argument and the way it is held (`ast.coroutineParts`): a value's form (a scalar with nothing to drop, a managed word whose 0 is the empty place, or a String's two
 words; `ast.valueForm`, `ast.unionForm` and `ast.heldInPlace`), its
-niche (a bit pattern no value has: a managed word's 0, a ranged integer's pattern below its least value, an enum's past its
-last case, a bool's past true, a String's String niche), and the way each holder keeps it (`ast.holdingKind`), on which lowering, the
+niche (a bit pattern of its word that no value has: a managed word's 0, a ranged integer's pattern outside its range, an
+enum's past its last case, a bool's past true, a float32's word of all ones, a String's String niche), and the way each holder keeps it (`ast.holdingKind`), on which lowering, the
 drop and copy routines, the datums, a map's groups, the register kinds and the debug info all match.
 
 **The layout table** (`maxon-bin/ir/layouts.maxon`) says what the emitted code does with a value held so: whether its all-zero
@@ -7031,8 +7031,8 @@ holder keeps it (`ast.HoldingKind`, which `ast.holdingKind` decides), a target a
 an address 8 bytes on every target. `proposed` is that one with an address of the target's bytes, and `proposedLanguage`, which `sizeof`
 gives, the measure of both, the same on every target: a union held as a value measures that
 value's bytes, an integer by its bounds over every system, and an address a word. The three narrow ones share one descriptor: a purpose
-changes the room of an address and the bounds of an integer, and nothing else. A union of a scalar and nothing whose scalar has no pattern to
-spare in its bytes, as a full byte has none, is the index of its case in one byte and then the scalar at its own alignment. One access moves
+changes the room of an address and the bounds of an integer, and nothing else. A union of a scalar and nothing whose scalar's layout has no spare
+pattern, as that of a full byte has none, nor that of any float32, ranged or not, is the index of its case in one byte and then the scalar at its own alignment. One access moves
 both, at whatever byte they lie, and a register holds the little-endian word of their bytes (`ast.CaseImage`): lowering puts a payload into
 it and takes it out (`ir.carriedWord`, `carriedPayload`), and the empty case is the word of its index. `current` is the layout of whole words, a word to each scalar and
 each address, and `language` its measure. Lowering and
@@ -7094,10 +7094,16 @@ it, or a type that ends elsewhere than its last member, is a fault of the map, s
 interpreter checks the boxes of a run against it (see "The interpreter").
 
 A union is held as its form says (`ast.UnionForm`): where no case carries a payload, as its case index, in the bytes of an enum of as many cases;
-where one case carries one integer, enum or bool that has a niche and the only other case carries nothing,
+where one case carries one number, enum or bool that has a niche and the only other case carries nothing,
 as that payload, with the niche standing for the other case (a `Count`'s
--1, an enum's case count, a bool's 2; an integer's niche is the pattern below its least value where an immediate reaches it, so
-the test of the case is one compare, and where the payload's own bytes have no spare pattern the union takes twice as many); where that one payload is a managed word whose 0 no value of it is (`ast.nicheOf`: a
+-1, an enum's case count, a bool's 2, a float32's word of all ones; where the payload's own layout has no spare pattern the
+union takes twice as many). Which scalars have a niche is one predicate's answer, `ast.scalarNiche`, which reads an integer's
+bounds over every system and never the target's, so that the form is the same on every target: a bool, an enum, a float32,
+every integer that fits 4 bytes, and an integer of 8 bytes whose least value is from -2147483647 to 2147483647 and whose
+greatest is at most `i64.max`. Those bounds are for two things. A failure hands on the union's word plus `ir.errorBias`, which
+wraps one to 0, "no failure", only for a range that spans nearly a whole word: the greatest keeps clear of that. The debug info
+says the empty case's word, one below the least value, in an offset of 32 bits (`markerOffset`): that bounds the least. A
+number of 4 bytes or fewer is therefore never boxed here, and a float and any other integer of 8 bytes are. Where that one payload is a managed word whose 0 no value of it is (`ast.nicheOf`: a
 record, an array, an interface value, a closure, a frozen value, a cursor, a map's groups, a promise or a deferred reply,
 whose sender's dropped reply is a word that is no cell and not 0; not a union, whose own form may give its 0 a meaning, nor
 an unbound type parameter), as in `union Slot` of `held(thing Thing)` and
@@ -7143,8 +7149,8 @@ word and thrown as that word, with no bias; the handler that names it owns it. O
 message union, one with a payload case among more than seven, one with a case of two payloads, and one with a payload that
 no form above takes (a union or an unbound type parameter has no niche, so a union carrying another union is boxed).
 A union held as its case index or in a numeric niche holds nothing to drop, so it is a
-scalar of the IR. No case needs an allocation. An array of these unions is an array of words, and a
-match reads the case from the word. A thrown error of such a union is its word plus a bias that makes it nonzero, as an
+scalar of the IR. No case needs an allocation. An array keeps each in the bytes that the layout gives it, and a
+match reads the case from the word that a register holds. A thrown error of such a union is its word plus a bias that makes it nonzero, as an
 enum's case plus 1 is (`ir.errorBias`), and the debug info gives it the kind `unionWord`, each case without a payload at
 the word that stands for it.
 

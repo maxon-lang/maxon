@@ -54,6 +54,7 @@ end 'documentedContents'
 function documentedScalar(ms ast.ModuleState, p ast.Project, t ast.TypeID) returns DocumentedRoom
 	let kind = ast.typeKind(ms.types, reads: p.types, t: t)
 	if kind == ast.TypeKind.primBool or kind == ast.TypeKind.enumTy then return (1, 1)
+	if kind == ast.TypeKind.float32Range then return (4, 4)
 	if kind == ast.TypeKind.intRange 'range'
 		let entry = ast.typeEntry(ms.types, reads: p.types, t: t)
 		return documentedRange(entry.minVal, high: entry.maxVal)
@@ -85,6 +86,7 @@ end 'boundsOf'
 
 // documentedSpares is whether the bytes of the scalar t have a pattern that is no value of it.
 function documentedSpares(ms ast.ModuleState, p ast.Project, t ast.TypeID) returns bool
+	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.float32Range then return false
 	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.intRange then return true
 	let entry = ast.typeEntry(ms.types, reads: p.types, t: t)
 	let (bytes, _) = documentedScalar(ms, p: p, t: t)
@@ -182,16 +184,26 @@ function expectHeld(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID, nam
 end 'expectHeld'
 
 // documentedMarker is the word that a register holds for the empty case of the union t, held as its payload, which no value of the payload is:
-// the one below a range's least, past a type's last case or past true, and 0 for an address. In the narrow layout it is the index of the case
-// where the bytes of the payload have no pattern to spare.
+// the one below a range's least, past a type's last case or past true, all ones for a float32, and 0 for an address. In the narrow layout it
+// is the index of the case where the bytes of the payload have no pattern to spare, and the greatest number they hold where a range's least
+// is the least they hold.
 function documentedMarker(ms ast.ModuleState, p ast.Project, t ast.TypeID) returns Word
 	let payload = nichePayload(ms.types, reads: p.types, owner: t, caseIndex: payloadCase(ms.types, reads: p.types, t: t))
 	let kind = ast.typeKind(ms.types, reads: p.types, t: payload)
 	if kind == ast.TypeKind.primBool then return 2
 	if kind == ast.TypeKind.enumTy then return ast.typeEntry(ms.types, reads: p.types, t: payload).cases.count() as Word
-	if kind == ast.TypeKind.intRange and laysNarrow(p) and not documentedSpares(ms, p: p, t: payload) then return wordAt(emptyCase(ms.types, reads: p.types, t: t))
-	if kind == ast.TypeKind.intRange then return ast.typeEntry(ms.types, reads: p.types, t: payload).minVal.sub(ast.I128.one()).toSigned() as Word
-	return 0
+	if (kind == ast.TypeKind.intRange or kind == ast.TypeKind.float32Range) and laysNarrow(p) and not documentedSpares(ms, p: p, t: payload) then return wordAt(emptyCase(ms.types, reads: p.types, t: t))
+	if kind == ast.TypeKind.float32Range then return -1
+	if kind != ast.TypeKind.intRange then return 0
+	let entry = ast.typeEntry(ms.types, reads: p.types, t: payload)
+	if laysNarrow(p) 'narrow'
+		let (bytes, _) = documentedScalar(ms, p: p, t: payload)
+		if bytes < documentedWord 'fewer'
+			let (least, greatest) = boundsOf(bytes, signed: ast.I128.zero().gt(entry.minVal))
+			if entry.minVal.eq(least) then return greatest.toSigned() as Word
+		end 'fewer'
+	end 'narrow'
+	return entry.minVal.sub(ast.I128.one()).toSigned() as Word
 end 'documentedMarker'
 
 // expectSpare holds the word that stands for the empty case of a union held as its payload, where it is one word.
@@ -356,6 +368,14 @@ function representatives(mutates ms ast.ModuleState, p ast.Project) returns ast.
 	types.push(unionHolding(ms, name: "Cases", payloads: ast.TypeIDList from [none, none, none]))
 	types.push(unionHolding(ms, name: "Either", payloads: ast.TypeIDList from [array, owning, none]))
 	types.push(unionHolding(ms, name: "Several", payloads: ast.TypeIDList from [text, byte, none, view, words]))
+	// Numbers of 4 bytes whose union holds no box: a full one, one whose least is that of its bytes, one past the signed, and a float32.
+	let full = rangeOf(ms, p: p, low: -2147483648, high: 2147483647)
+	let toZero = rangeOf(ms, p: p, low: -2147483648, high: 0)
+	let far = rangeOf(ms, p: p, low: 3000000000, high: 4294967295)
+	for (i, payload) in [full, toZero, far, p.builtins.fullRangeFloat32Ty].enumerated() 'numbers'
+		types.push(unionHolding(ms, name: "Numbered{i}", payloads: ast.TypeIDList from [payload, none]))
+		types.push(unionHolding(ms, name: "Unnumbered{i}", payloads: ast.TypeIDList from [none, payload]))
+	end 'numbers'
 	return types
 end 'representatives'
 
@@ -393,6 +413,10 @@ function narrowLayouts() returns ast.StringList
 	want.push("1; element 1; case 8 of 8; case 8 of 8; case 8 of 8")
 	want.push("{address}; case 8 16 of 16; case 8 16 of 16; case 8 of 8")
 	want.push("{address}; case 8 24 of 24; case 8 9 of 16; case 8 of 8; case 8 16 of 16; case 8 16 of 16")
+	for (bytes, carried, bare) in [(8, "1", "0"), (4, "2147483647", "2147483647"), (4, "2999999999", "2999999999"), (8, "1", "0")] 'numbers'
+		want.push("{bytes}; element {bytes}; empty {carried}; case 8 12 of 16; case 8 of 8")
+		want.push("{bytes}; element {bytes}; empty {bare}; case 8 of 8; case 8 12 of 16")
+	end 'numbers'
 	return want
 end 'narrowLayouts'
 
@@ -430,6 +454,10 @@ function wholeLayouts() returns ast.StringList
 	want.push("8; element 8; case 8 of 16; case 8 of 16; case 8 of 16")
 	want.push("8 dropped; element 8 copied alone; case 8 16 of 16; case 8 16 of 16; case 8 of 16")
 	want.push("8 dropped; element 8 copied alone; case 8 24 of 24; case 8 16 of 16; case 8 of 16; case 8 16 of 16; case 8 16 of 16")
+	for empty in [-2147483649, -2147483649, 2999999999, -1] 'numbers'
+		want.push("8; element 8; empty {empty}; case 8 16 of 16; case 8 of 16")
+		want.push("8; element 8; empty {empty}; case 8 of 16; case 8 16 of 16")
+	end 'numbers'
 	return want
 end 'wholeLayouts'
 

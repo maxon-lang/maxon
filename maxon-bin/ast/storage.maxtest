@@ -295,7 +295,7 @@ end 'bytesForEach'
 
 test 'a range takes the bytes, the extension and the spare pattern that the design gives its bounds'
 	var laid = LaidTypes.make()
-	let rows = [(0, 1, "1 by 1 unsigned spare 255"), (0, 15, "1 by 1 unsigned spare 255"), (0, 254, "1 by 1 unsigned spare 255"), (0, 255, "1 by 1 unsigned spare none"), (1, 255, "1 by 1 unsigned spare 0"), (-128, 127, "1 by 1 signed spare none"), (-128, 126, "1 by 1 signed spare 127"), (-127, 127, "1 by 1 signed spare -128"), (-129, 127, "2 by 2 signed spare -130"), (-1, 255, "2 by 2 signed spare -2"), (0, 256, "2 by 2 unsigned spare 65535"), (0, 40000, "2 by 2 unsigned spare 65535"), (0, 65535, "2 by 2 unsigned spare none"), (-32769, 0, "4 by 4 signed spare -32770"), (-1, 65535, "4 by 4 signed spare -2"), (0, 65536, "4 by 4 unsigned spare 4294967295"), (0, 4294967295, "4 by 4 unsigned spare none"), (-1, 4294967295, "8 by 8 signed spare -2"), (0, 4294967296, "8 by 8 unsigned spare -1"), (4294967296, 4294967297, "8 by 8 unsigned spare none")]
+	let rows = [(0, 1, "1 by 1 unsigned spare 255"), (0, 15, "1 by 1 unsigned spare 255"), (0, 254, "1 by 1 unsigned spare 255"), (0, 255, "1 by 1 unsigned spare none"), (1, 255, "1 by 1 unsigned spare 0"), (-128, 127, "1 by 1 signed spare none"), (-128, 126, "1 by 1 signed spare 127"), (-127, 127, "1 by 1 signed spare -128"), (-129, 127, "2 by 2 signed spare -130"), (-1, 255, "2 by 2 signed spare -2"), (0, 256, "2 by 2 unsigned spare 65535"), (0, 40000, "2 by 2 unsigned spare 65535"), (0, 65535, "2 by 2 unsigned spare none"), (-32769, 0, "4 by 4 signed spare -32770"), (-1, 65535, "4 by 4 signed spare -2"), (0, 65536, "4 by 4 unsigned spare 4294967295"), (0, 4294967295, "4 by 4 unsigned spare none"), (-1, 4294967295, "8 by 8 signed spare -2"), (0, 4294967296, "8 by 8 unsigned spare -1"), (4294967296, 4294967297, "8 by 8 unsigned spare 4294967295")]
 	for (low, high, want) in rows 'rows'
 		laid.addRange("range", low: I128.fromInt(low), high: I128.fromInt(high))
 		table.assertEqStr(saidNarrow(laid, name: "range"), expected: want, label: "{low} to {high}")
@@ -323,9 +323,9 @@ test 'a bit pattern, a float and a case take the bytes that hold them'
 	if laid.word("bits16", purpose: LayoutPurpose.proposed).kind != StorageKind.pattern then panic("a bit pattern is laid out as another kind")
 end 'a bit pattern, a float and a case take the bytes that hold them'
 
-test 'a float32 takes four bytes in every narrow layout, read with zeros above them, and has no spare pattern'
+test 'a float32 takes four bytes in every narrow layout, read with zeros above them, and has a spare pattern only as a whole word'
 	var laid = LaidTypes.make()
-	for (say, want) in [(bytesForEach, "8 8 4 4 4"), (saidNarrow, "4 by 4 unsigned spare none"), (saidWhole, "8 by 8 unsigned spare none"), (strides, "8 4 4 4")] as SayingRows 'said'
+	for (say, want) in [(bytesForEach, "8 8 4 4 4"), (saidNarrow, "4 by 4 unsigned spare none"), (saidWhole, "8 by 8 unsigned spare -1"), (strides, "8 4 4 4")] as SayingRows 'said'
 		table.assertEqStr(say(laid, "float32"), expected: want, label: "a float32")
 	end 'said'
 	laid.addTuple("tuple", elements: "u8 float32 u8")
@@ -334,17 +334,18 @@ test 'a float32 takes four bytes in every narrow layout, read with zeros above t
 	end 'mixed'
 	laid.expect("Pair:float32 float32 | 0 8 of 16 by 8 | 0 8 of 16 by 8 | 0 4 of 8 by 4 | 0 4 of 8 by 4 | 0 4 of 8 by 4")
 	table.assertEqStr(across(laid, names: "float32 Sample tuple Pair", say: narrowMeasure), expected: "float32 4, Sample 12, tuple 12, Pair 8", label: "the measures")
-end 'a float32 takes four bytes in every narrow layout, read with zeros above them, and has no spare pattern'
+end 'a float32 takes four bytes in every narrow layout, read with zeros above them, and has a spare pattern only as a whole word'
 
-test 'a float32 or nothing is held as a float or nothing is'
+test 'a float32 or nothing is held as its number with the index beside it, and a float or nothing in a box'
 	var laid = LaidTypes.make()
 	laid.addUnion("maybeFloat", cases: "float,")
 	laid.addUnion("maybeFloat32", cases: "float32,")
-	let held = unionForm(laid.ms.types, reads: laid.p.types, t: laid.typeOf("maybeFloat"))
-	if held != UnionForm.unionBoxed then panic("storage: a float or nothing is held as {held.name}")
-	if unionForm(laid.ms.types, reads: laid.p.types, t: laid.typeOf("maybeFloat32")) != held then panic("storage: a float32 or nothing is held otherwise")
-	table.assertEqStr(across(laid, names: "maybeFloat maybeFloat32", say: narrowMeasure), expected: "maybeFloat 8, maybeFloat32 8", label: "the measures")
-end 'a float32 or nothing is held as a float or nothing is'
+	let wide = unionForm(laid.ms.types, reads: laid.p.types, t: laid.typeOf("maybeFloat"))
+	if wide != UnionForm.unionBoxed then panic("storage: a float or nothing is held as {wide.name}")
+	let single = unionForm(laid.ms.types, reads: laid.p.types, t: laid.typeOf("maybeFloat32"))
+	if single != UnionForm.unionNiche then panic("storage: a float32 or nothing is held as {single.name}")
+	table.assertEqStr(saidUnion(laid, name: "maybeFloat32"), expected: "8 by 4 unsigned spare none index 1 payload 4", label: "a float32 or nothing")
+end 'a float32 or nothing is held as its number with the index beside it, and a float or nothing in a box'
 
 // saidUnion is a union held as its payload in the narrow layout, with the bytes of its case index and where its payload lies.
 function saidUnion(mutates laid LaidTypes, name String) returns String

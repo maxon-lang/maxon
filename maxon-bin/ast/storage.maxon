@@ -210,7 +210,8 @@ type Spare
 			nicheNull or
 			nicheBelow or
 			nicheEnum or
-			nicheBool gives word
+			nicheBool or
+			nicheHigh gives word
 			nicheNone or
 			nicheString throws Miss.notFound
 		end 'niche'
@@ -772,6 +773,7 @@ function wholeSpare(tt TypeSlot, reads TypeTable, t TypeID) returns Spare
 		nicheBelow gives Spare.make(niche, word: typeEntry(tt, reads: reads, t: t).minVal.sub(I128.one()).toSigned())
 		nicheEnum gives ordinalSpare(typeEntry(tt, reads: reads, t: t).cases.count())
 		nicheBool gives Spare.make(niche, word: boolSpareWord)
+		nicheHigh gives Spare.make(niche, word: highSpareWord)
 		nicheNone gives Spare.none()
 		nicheNull or
 		nicheString gives panic("ast: the niche of a scalar is never an address's or a String's")
@@ -785,6 +787,9 @@ end 'ordinalSpare'
 // boolSpareWord is the word past false and true.
 let boolSpareWord = 2 as FullRangeInt
 
+// highSpareWord is the word of all ones, which no float32 is: a register holds zeros above its 32 bits.
+let highSpareWord = -1 as FullRangeInt
+
 // carriedOr is the type of the payload that the union t is held as, a scalar with a niche (UnionForm.unionNiche), and t for any
 // other type.
 function carriedOr(tt TypeSlot, reads TypeTable, t TypeID, within TypeID = noType) returns TypeID
@@ -793,7 +798,7 @@ function carriedOr(tt TypeSlot, reads TypeTable, t TypeID, within TypeID = noTyp
 end 'carriedOr'
 
 // proposedWord is a value held as a word of nothing to drop in the narrow layout or its measure. A union held as its payload is
-// the payload where the payload's bytes have a spare pattern. Otherwise it is the index of its case and then the payload, aligned as the
+// the payload where the payload's layout has a spare pattern. Otherwise it is the index of its case and then the payload, aligned as the
 // payload is, whose bytes one access moves all the same (CaseImage).
 function proposedWord(tt TypeSlot, reads TypeTable, t TypeID, target Target, purpose LayoutPurpose, within TypeID = noType) returns StorageLayout
 	let ty = carriedOr(tt, reads: reads, t: t, within: within)
@@ -806,7 +811,8 @@ function proposedWord(tt TypeSlot, reads TypeTable, t TypeID, target Target, pur
 	return StorageLayout.held(StorageKind.cases, room: reach.room(), indexBytes: index.bytes, emptyWord: empty)
 end 'proposedWord'
 
-// real32Bytes is the bytes of a binary32. No pattern of them is spare: each that is no number is a NaN, which a value may be.
+// real32Bytes is the bytes of a binary32. Its layout has no spare pattern: only the whole range fills them, and the patterns
+// outside a narrower one, NaN among them, go unused.
 let real32Bytes = 4 as Count
 
 // narrowScalar is a scalar of the type t, or a union that is its case index alone, in the least bytes that hold its values.
@@ -886,7 +892,7 @@ function boundedStorage(kind StorageKind, bounds IntBounds) returns StorageLayou
 		bytes = bytes * 2
 	end 'wider'
 	if not storageHolds(bytes, signed: signed, bounds: bounds) then panic("ast: no word holds both {bounds.lo.toString()} and {bounds.hi.toString()}")
-	return StorageLayout.scalar(kind, signed: signed, bytes: bytes, spare: spareBelow(bounds, stored: storageBounds(bytes, signed: signed), bytes: bytes))
+	return StorageLayout.scalar(kind, signed: signed, bytes: bytes, spare: spareBelow(bounds, stored: storageBounds(bytes, signed: signed)))
 end 'boundedStorage'
 
 function storageHolds(bytes Count, signed bool, bounds IntBounds) returns bool
@@ -913,15 +919,13 @@ export function scalarHolds(bytes Count, signed bool, value FullRangeInt) return
 	return value >= low and value < high
 end 'scalarHolds'
 
-// spareBelow is the pattern below the least of bounds, where the storage stored of bytes bytes has one more than they take: of
-// a least value that is the storage's own, its greatest, which the pattern below wraps to. At a word's width an immediate of a
-// compare has to reach it, as it reaches any narrower one.
-function spareBelow(bounds IntBounds, stored IntBounds, bytes Count) returns Spare
+// spareBelow is the pattern below the least of bounds, where the storage stored has one more than they take: of a least value
+// that is the storage's own, its greatest, which the pattern below wraps to.
+function spareBelow(bounds IntBounds, stored IntBounds) returns Spare
 	if bounds.same(stored) then return Spare.none()
 	let least = bounds.lo.eq(stored.lo)
 	let value = stored.hi.clone() if least else bounds.lo.sub(I128.one())
 	let word = value.toSigned() if value.fitsI64() else u64BitsToSigned(value.lo)
-	if bytes == wordBytes and (word < leastImmediate or word > greatestImmediate) then return Spare.none()
 	return Spare.make(Niche.nicheBelow, word: word)
 end 'spareBelow'
 

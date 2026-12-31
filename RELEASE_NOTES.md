@@ -49,7 +49,10 @@ release's version as its heading when the release is cut.
   (`wants(ids as Nums)`).
 - `sizeof` reports the selected integer and bit-pattern widths and the aligned declared layout of records and tuples. An
   integer or `bits` alias takes 1, 2, 4 or 8 bytes by its range or width, an enum 1 or 2 by its count of cases, a union
-  what the value it is held as takes, and `ExitCode` 4 on every target. A record or a tuple takes its parts at their
+  what the value it is held as takes, and `ExitCode` 4 on every target. A union of a case with no payload
+  and a number of 4 bytes or fewer takes the number's bytes, or twice as many where the number's range fills them or it
+  is a `float32`: one over `int(i32.min to 0)` is 4, and one over `int(i32.min to i32.max)`, `ExitCode` or a `float32`
+  is 8. It is never in a box, so making it allocates nothing. A record or a tuple takes its parts at their
   natural alignment, in the order of their declaration, padding counted. 0.8.0 gave 8 for every integer alias, enum and
   union, and 8 for each field of a record and each element of a tuple. Values take those bytes in memory too: an array
   of 50,000 numbers of 16 bits takes 100,024 bytes where it took 400,024, one of 50,000 records of a byte, a 32-bit

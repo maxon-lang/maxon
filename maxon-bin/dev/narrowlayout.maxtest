@@ -12,6 +12,10 @@ let singlesPrograms = ["float32-values-keep-their-bits-in-every-place-that-keeps
 
 let singlesProgram = "a-helper-changes-a-float32-wherever-it-lies-and-a-parallel-loop-each-of-its-elements"
 
+// thrownProgram throws unions of a number and nothing. In the layout of whole words each is a word, and a thrown error's is counted
+// from below its empty case.
+let thrownProgram = "a-thrown-union-of-a-number-and-nothing-reads-back-each-value"
+
 // LaidFault is a fault of the layout that a test writes into the IR of a program as lowered. The first four are of a number of two bytes that
 // is taken for one of the other layout: for a word in the narrow one, and in that of whole words for its two bytes. Only the narrow layout has a
 // place for the rest.
@@ -241,6 +245,13 @@ function laidProgram(shared driver.SharedRuntime, made driver.TestDirectory, nam
 	return compiled
 end 'laidProgram'
 
+test 'a thrown union of a number and nothing reads back in the layout of whole words'
+	var made = driver.TestDirectory.make("narrow", of: "thrown")
+	let words = laidRuntime(made, purpose: ast.LayoutPurpose.current, sanitizes: false)
+	expectCorpusRun(laidProgram(words, made: made, name: thrownProgram, purpose: ast.LayoutPurpose.current), made: made, name: thrownProgram)
+	made.ended()
+end 'a thrown union of a number and nothing reads back in the layout of whole words'
+
 test 'each fault that the narrow layout and that of whole words both have a place for is refused in either'
 	for purpose in [ast.LayoutPurpose.numeric, ast.LayoutPurpose.current] 'layouts'
 		var made = driver.TestDirectory.make("narrow", of: "{purpose}")
@@ -260,10 +271,16 @@ end 'each fault that the narrow layout and that of whole words both have a place
 // interpreter to what the corpus says that it prints.
 function singlesRun(shared driver.SharedRuntime, made driver.TestDirectory, name String) returns driver.CompiledProgram
 	let compiled = narrowBuild(shared, made: made, name: name, text: corpusText(name))
-	table.assertEqStr(driver.cleanRun(made, name: name), expected: corpusPrints(corpusText(name)), label: "what {name} prints in the narrow layout")
-	interpretsClean(compiled, name: name)
+	expectCorpusRun(compiled, made: made, name: name)
 	return compiled
 end 'singlesRun'
+
+// expectCorpusRun holds the run of compiled, the program name of the corpus built in made, and the interpreter to what the corpus says that
+// it prints.
+function expectCorpusRun(compiled driver.CompiledProgram, made driver.TestDirectory, name String)
+	table.assertEqStr(driver.cleanRun(made, name: name), expected: corpusPrints(corpusText(name)), label: "what {name} prints in the layout {compiled.p.layoutPurpose()}")
+	interpretsClean(compiled, name: name)
+end 'expectCorpusRun'
 
 test 'a float32 is four bytes of a place and no double in an operation, in the narrow layout and in that of whole words, and each fault of it is refused'
 	var made = driver.TestDirectory.make("narrow", of: "singles")
@@ -279,8 +296,7 @@ test 'a float32 is four bytes of a place and no double in an operation, in the n
 	if not found.contains("mistyped place") then panic("narrowlayout: the interpreter says `{found}` of a float32 whose sign a read extends")
 	let words = laidRuntime(made, purpose: ast.LayoutPurpose.current, sanitizes: false)
 	let whole = laidProgram(words, made: made, name: singlesProgram, purpose: ast.LayoutPurpose.current)
-	table.assertEqStr(driver.cleanRun(made, name: singlesProgram), expected: corpusPrints(corpusText(singlesProgram)), label: "what {singlesProgram} prints in the layout of whole words")
-	interpretsClean(whole, name: singlesProgram)
+	expectCorpusRun(whole, made: made, name: singlesProgram)
 	made.ended()
 end 'a float32 is four bytes of a place and no double in an operation, in the narrow layout and in that of whole words, and each fault of it is refused'
 

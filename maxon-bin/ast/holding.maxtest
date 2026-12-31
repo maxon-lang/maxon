@@ -87,3 +87,31 @@ test 'a union of a few cases that carry nothing or one box is held as a tagged w
 	expectForm(p, name: "Outer", payloads: TypeIDList from [inner, noType, noType], form: UnionForm.unionBoxed)
 	expectForm(p, name: nestedAliasName("Mailbox", name: "Message"), payloads: TypeIDList from [record, noType, noType], form: UnionForm.unionBoxed)
 end 'a union of a few cases that carry nothing or one box is held as a tagged word'
+
+// rangeFrom is an integer type of the bounds from low to high.
+function rangeFrom(mutates p Project, low FullRangeInt, high FullRangeInt) returns TypeID
+	var shared = lendProject(p)
+	let ty = internIntRange(shared.types, reads: p.types, aliasName: "", range: TargetRange.single(I128.fromInt(low), hi: I128.fromInt(high)), inferred: false)
+	giveBack(p, ms: shared)
+	return ty
+end 'rangeFrom'
+
+test 'a union of a number and an empty case is held one way on every target, and no number of four bytes is boxed'
+	for target in knownTargets() 'targets'
+		var p = Project.new("", home: Home.none(), target: target.clone())
+		_ = addModule(p, m: pathModule("holding"))
+		let empty = noType
+		let signed = rangeFrom(p, low: -2147483648, high: 2147483647)
+		let toZero = rangeFrom(p, low: -2147483648, high: 0)
+		let far = rangeFrom(p, low: 3000000000, high: 4294967295)
+		let wide = rangeFrom(p, low: -2147483648, high: 9223372036854775807)
+		expectForm(p, name: "Exit", payloads: TypeIDList from [p.builtins.exitCodeTy, empty], form: UnionForm.unionNiche)
+		expectForm(p, name: "Signed", payloads: TypeIDList from [signed, empty], form: UnionForm.unionNiche)
+		expectForm(p, name: "ToZero", payloads: TypeIDList from [toZero, empty], form: UnionForm.unionNiche)
+		expectForm(p, name: "Far", payloads: TypeIDList from [far, empty], form: UnionForm.unionNiche)
+		expectForm(p, name: "Single", payloads: TypeIDList from [p.builtins.fullRangeFloat32Ty, empty], form: UnionForm.unionNiche)
+		expectForm(p, name: "Wide", payloads: TypeIDList from [wide, empty], form: UnionForm.unionBoxed)
+		expectForm(p, name: "Full", payloads: TypeIDList from [p.builtins.fullRangeIntTy, empty], form: UnionForm.unionBoxed)
+		expectForm(p, name: "Double", payloads: TypeIDList from [p.builtins.fullRangeFloatTy, empty], form: UnionForm.unionBoxed)
+	end 'targets'
+end 'a union of a number and an empty case is held one way on every target, and no number of four bytes is boxed'

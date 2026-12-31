@@ -296,10 +296,10 @@ fill it.
 
 ### Records of Words
 
-A `type` whose every field is a scalar (an integer, a float, a `bool`, a `bits(n)` pattern or a payload-free enum)
-or such a record, and which declares no destructor, is a **record of words**. It is held in place: as a local, a
-parameter, a result, a field or an array element it allocates nothing. The compiler infers it;
-there is no annotation.
+A `type` whose every field is a scalar (an integer, a float, a `bool`, a `bits(n)` pattern, a payload-free enum, or a
+union held as its number, `bool` or enum with no box, see [Representation](/docs/language/enums-unions/#representation)) or such a record, and which
+declares no destructor, is a **record of words**. It is held in place: as a local, a parameter, a result, a field or an
+array element it allocates nothing. The compiler infers it; there is no annotation.
 
 ```maxon
 typealias Half = int(0 to u32.max)
