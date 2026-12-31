@@ -2452,6 +2452,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 19:41:15 | 5e791fe2 | --trace shows the shares of a task, and the runtime's compile by name | 482400 | 8730 | 9221 | 8602 | 21997184 | 1436.9 | 1477.6 | eric-pc x64-windows | Lint +0.6% since 914c1f10 | 5296 | 126727 | 4.6 | 0.3 | 1.9 | 29416 | — | 232651858417 (index 91.287657, 81e5ce4a) |
 | 2026-12-31 19:49:50 | 1d229931 | The test of what the fuzzer records of a seed finds its seed again, and the shortest text of a float is found by halving | 482400 | 8689 | 8884 | 8287 | 21997184 | 1439.2 | 1477.4 | eric-pc x64-windows |  | 5278 | 126727 | 1.8 | 1.5 | 0.5 | 29288 | — | 233052571171 (index 91.430339, 81e5ce4a) |
 | 2026-12-31 19:56:19 | 69e911ca | A build that has to compile the runtime compiles it beside the program | 482744 | 9523 | 9143 | 7515 | 22010560 | 1394.7 | 1431.3 | eric-pc x64-windows | Lint +1.2% | 5303 | 126727 | 4.0 | 0.8 | 1.7 | 29636 | — | 233553335318 (index 91.607725, 81e5ce4a) |
+| 2026-12-31 20:04:07 | d2dfe7bc | The wasm link refuses a reference of the wrong kind to a symbol | 482771 | 8911 | 9000 | 7509 | 22012928 | 1387.0 | 1420.4 | eric-pc x64-windows | Lint +1.4% | 5308 | 126727 | 2.5 | 0.5 | 1.4 | 29709 | — | 233231926066 (index 91.655859, 81e5ce4a) |
 
 ## Accepted rises
 
@@ -2488,6 +2489,7 @@ its row by hand.
 | 2026-12-31 13:39:27 | 37c284e3 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 | 2026-12-31 14:37:58 | 759e2224 | eric-pc x64-windows | C2, Cached, Lint | 12.2% fewer lines, 9.2% fewer instructions, the instruction index level: the interpreter, the machine model, cells and specresults left maxon for maxon-dev, and their lines cost less than the average one |
 | 2026-12-31 18:31:06 | 663f0387 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
+| 2026-12-31 20:04:07 | d2dfe7bc | eric-pc x64-windows | C2 | a gain that 2 quiet rows in turn show |
 
 ## Controls
 
@@ -4086,6 +4088,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 19:41:15 | 5e791fe2 | eric-pc x64-windows | 6 | 51007927 | 9248.7 | 62484 | 1001.6 | 1.994 | 5.68 | 4.25 | — | 31505060 | 2.001 |
 | 2026-12-31 19:49:50 | 1d229931 | eric-pc x64-windows | 6 | 51007927 | 9248.7 | 64031 | 1001.5 | 1.994 | 5.89 | 4.33 | — | 31505060 | 2.001 |
 | 2026-12-31 19:56:19 | 69e911ca | eric-pc x64-windows | 6 | 50990530 | 9304.0 | 63125 | 951.1 | 1.994 | 5.67 | 4.23 | — | 31505060 | 2.001 |
+| 2026-12-31 20:04:07 | d2dfe7bc | eric-pc x64-windows | 6 | 50990530 | 9304.0 | 63218 | 952.7 | 1.994 | 5.93 | 4.33 | — | 31505060 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
