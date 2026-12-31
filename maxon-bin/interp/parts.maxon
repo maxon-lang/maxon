@@ -190,6 +190,12 @@ function movedText(moved ir.AccessCode) returns String
 	return "{bytes} signed {noun}" if ir.accessSigned(moved) else "{bytes} unsigned {noun}"
 end 'movedText'
 
+// accessText is what an access of the bytes moved does, for a report. Every load and store of a box may come to one, so only what throws
+// makes it.
+function accessText(moved ir.AccessCode, writes bool) returns String
+	return "writes {movedText(moved)}" if writes else "reads {movedText(moved)}"
+end 'accessText'
+
 // noteAccess notes in places how fine the access of the instruction x is, where it has one: a byte that a call is lent, which may be a
 // whole word's place (ir.lentInByte), says nothing of how narrow the program is.
 function noteAccess(mutates places PlaceMaps, x ir.Instr)
@@ -257,13 +263,17 @@ end 'takesElementBytes'
 // partAt is the access of the part of a box or a closure that begins at the cell c, and throws where none does: none that the type of
 // the box has, or, in one of no type, none that was written.
 function partAt(vm Vm, c Count) returns ir.AccessCode throws Miss
-	let row = rowAt(vm, c: c)
+	return try partInRow(vm, c: c, row: rowAt(vm, c: c))
+end 'partAt'
+
+// partInRow is partAt where the row of the cell c is known (rowAt).
+function partInRow(vm Vm, c Count, row Count) returns ir.AccessCode throws Miss
 	if row == secondWordRow or row == pastRow then throw Miss.notFound
 	if row != untyped then return vm.prog.places.placeAt(row).moved
 	let noted = vm.h.cellIndexAt(c)
 	if noted == 0 or noted == insidePart then throw Miss.notFound
 	return vm.h.movedInto(c)
-end 'partAt'
+end 'partInRow'
 
 // partOver is the cell of the part of the box or closure o that covers the byte offset.
 function partOver(vm Vm, o Count, offset Count) returns Count throws Miss
@@ -316,20 +326,22 @@ function movesWhole(mutates vm Vm, f ir.IrFunction, r ir.Reg, c Count, placed ir
 	let holder = vm.h.cellHolderAt(c)
 	let kind = vm.h.oKindAt(holder)
 	let pieced = writes and holdsPieces(vm, r: r)
+	let boxed = holder != 0 and (kind == kindBox or kind == kindClosure)
+	let row = rowAt(vm, c: c) if boxed else untyped
+	// Nearly every access is of one part of a box by its type, whole. A copy of a part that was never written is one of pieces.
+	if row > pastRow and not pieced and (writes or not raw) and vm.prog.places.placeAt(row).moved == moved then return true
 	let at = vm.regAt(r)
 	let n = vm.regNAt(at) if writes else vm.h.cellWords.nAt(c)
 	let ref = vm.regRAt(at) if writes else vm.h.cellWords.rAt(c)
-	if holder == 0 or (kind != kindBox and kind != kindClosure) 'alone'
+	if not boxed 'alone'
 		if isSlot(vm, c: c) then try requireSlotMoved(vm, c: c, moved: moved, what: what)
 		if kind == kindArray and holder != 0 then try requireElementMoved(vm, c: c, moved: moved, raw: raw, what: what)
 		if pieced and (holder != 0 or not raw) then throw violation(vm, kind: mistypedPlace, message: "{what} writes the bytes of parts of a box to {cellText(vm, c: c)}")
 		if scalar then try requireHeldIn(vm, n: n, r: ref, moved: moved, what: what)
 		return true
 	end 'alone'
-	let does = "writes {movedText(moved)}" if writes else "reads {movedText(moved)}"
 	let offset = offsetOf(vm, c: c)
-	if byteAfter(offset, bytes: ir.accessBytes(moved)) > vm.h.oSizeAt(holder) then throw misplaced(vm, o: holder, offset: vm.h.oSizeAt(holder), what: what, does: does)
-	let row = rowAt(vm, c: c)
+	if byteAfter(offset, bytes: ir.accessBytes(moved)) > vm.h.oSizeAt(holder) then throw misplaced(vm, o: holder, offset: vm.h.oSizeAt(holder), what: what, does: accessText(moved, writes: writes))
 	if pieced 'pieces'
 		if raw then return false
 		throw misplaced(vm, o: holder, offset: offset, what: what, does: "writes the bytes of parts of a box as {movedText(moved)}")
@@ -341,21 +353,21 @@ function movesWhole(mutates vm Vm, f ir.IrFunction, r ir.Reg, c Count, placed ir
 	if raw and writes and row == untyped and n == 0 and ref == 0 then return false
 	// A copy moves a part that was never written as it lies.
 	if raw and not writes and vm.h.cellWords.unwrittenAt(c) then return false
-	if let here = try partAt(vm, c: c) 'part'
+	if let here = try partInRow(vm, c: c, row: row) 'part'
 		let asText = f.kindAt(r) == ir.IrKind.kindString and ref != 0
 		if here == moved or (word and ir.accessBytes(here) > ir.wordBytes) or (row == untyped and (writes or asText)) 'whole'
 			if row == untyped and scalar then try requireHeldIn(vm, n: n, r: ref, moved: moved, what: what)
 			return true
 		end 'whole'
 		if raw then return false
-		throw misplaced(vm, o: holder, offset: offset, what: what, does: does)
+		throw misplaced(vm, o: holder, offset: offset, what: what, does: accessText(moved, writes: writes))
 	end 'part'
 	if row != untyped or (raw and not writes) or vm.h.cellIndexAt(c) == insidePart 'none'
 		if raw then return false
 		if row == untyped and writes then return true
-		throw misplaced(vm, o: holder, offset: offset, what: what, does: does)
+		throw misplaced(vm, o: holder, offset: offset, what: what, does: accessText(moved, writes: writes))
 	end 'none'
-	if not writes and not isBlank(vm, o: holder, offset: offset, count: ir.accessBytes(moved)) then throw misplaced(vm, o: holder, offset: offset, what: what, does: does)
+	if not writes and not isBlank(vm, o: holder, offset: offset, count: ir.accessBytes(moved)) then throw misplaced(vm, o: holder, offset: offset, what: what, does: accessText(moved, writes: writes))
 	if writes and scalar then try requireHeldIn(vm, n: n, r: ref, moved: moved, what: what)
 	return true
 end 'movesWhole'
@@ -544,7 +556,6 @@ function readsPieces(mutates vm Vm, f ir.IrFunction, dst ir.Reg, c Count, placed
 	let moved = ir.bitsMoved(placed)
 	let from = offsetOf(vm, c: c)
 	let stop = byteAfter(from, bytes: ir.accessBytes(moved))
-	let does = "reads {movedText(moved)}"
 	var pieces = Pieces.none()
 	var offset = from
 	while offset < stop 'bytes'
@@ -552,7 +563,7 @@ function readsPieces(mutates vm Vm, f ir.IrFunction, dst ir.Reg, c Count, placed
 		if let cell = try partOver(vm, o: holder, offset: offset) 'part'
 			let here = try partAt(vm, c: cell) otherwise panic("interp: a part that begins at no cell")
 			let start = offsetOf(vm, c: cell)
-			if ir.accessBytes(here) > ir.wordBytes or vm.h.cellWords.rAt(cell) != 0 then throw misplaced(vm, o: holder, offset: start, what: what, does: does)
+			if ir.accessBytes(here) > ir.wordBytes or vm.h.cellWords.rAt(cell) != 0 then throw misplaced(vm, o: holder, offset: start, what: what, does: accessText(moved, writes: false))
 			raceCell(vm, c: cell, write: false)
 			try requirePlaceHeld(vm, c: cell, what: what)
 			var n = 0 as ir.Word
@@ -577,7 +588,7 @@ function readsPieces(mutates vm Vm, f ir.IrFunction, dst ir.Reg, c Count, placed
 		raceCell(vm, c: cell, write: false)
 		pieces.mark(at, count: 1, mark: unwrittenByte if vm.h.cellWords.unwrittenAt(cell) else zeroByte)
 	end 'bytes'
-	if pieces.marks == 0 then throw misplaced(vm, o: holder, offset: from, what: what, does: does)
+	if pieces.marks == 0 then throw misplaced(vm, o: holder, offset: from, what: what, does: accessText(moved, writes: false))
 	if pieces.bits == 0 and pieces.areAll(0, count: ir.accessBytes(moved), mark: zeroByte) 'zeros'
 		vm.setNum(dst, n: 0)
 		return true
@@ -616,7 +627,6 @@ function writesPieces(mutates vm Vm, f ir.IrFunction, c Count, src ir.Reg, place
 	let pieces = piecesOf(vm, r: src, moved: moved)
 	let from = offsetOf(vm, c: c)
 	let count = ir.accessBytes(moved)
-	let does = "writes {movedText(moved)}"
 	if rowAt(vm, c: c) == untyped 'untyped'
 		try writePieces(vm, holder: holder, from: from, count: count, pieces: pieces, through: through, what: what)
 		return true
@@ -632,7 +642,7 @@ function writesPieces(mutates vm Vm, f ir.IrFunction, c Count, src ir.Reg, place
 			continue 'bytes'
 		end 'nothing'
 		let here = try partAt(vm, c: cell) otherwise panic("interp: a part that begins at no cell")
-		if ir.accessBytes(here) > ir.wordBytes then throw misplaced(vm, o: holder, offset: offset, what: what, does: does)
+		if ir.accessBytes(here) > ir.wordBytes then throw misplaced(vm, o: holder, offset: offset, what: what, does: accessText(moved, writes: true))
 		let index = bytesFrom(offsetOf(vm, c: cell), to: offset)
 		let left = bytesFrom(index, to: ir.accessBytes(here))
 		let taken = left if byteAfter(at, bytes: left) < count else bytesFrom(at, to: count)
@@ -808,11 +818,10 @@ end 'mayBeByte'
 function claimedPart(mutates vm Vm, holder Count, offset Count, mark Count, whole bool, what String) returns Count throws Halt
 	let moved = partMarked(mark)
 	let bytes = ir.accessBytes(moved)
-	let does = "writes {markText(mark)}"
-	if indexMarked(mark) > offset then throw misplaced(vm, o: holder, offset: offset, what: what, does: does)
+	if indexMarked(mark) > offset then throw misplaced(vm, o: holder, offset: offset, what: what, does: "writes {markText(mark)}")
 	let start = bytesFrom(indexMarked(mark), to: offset)
-	if byteAfter(start, bytes: bytes) > vm.h.oSizeAt(holder) then throw misplaced(vm, o: holder, offset: offset, what: what, does: does)
-	let cell = try vm.h.cellFrom(holder, offset: start) otherwise throw misplaced(vm, o: holder, offset: offset, what: what, does: does)
+	if byteAfter(start, bytes: bytes) > vm.h.oSizeAt(holder) then throw misplaced(vm, o: holder, offset: offset, what: what, does: "writes {markText(mark)}")
+	let cell = try vm.h.cellFrom(holder, offset: start) otherwise throw misplaced(vm, o: holder, offset: offset, what: what, does: "writes {markText(mark)}")
 	var left = Torn.whole(0, moved: moved, written: false)
 	for index in 0 upto bytes 'bytes'
 		let at = byteAfter(start, bytes: index)
