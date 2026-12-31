@@ -524,7 +524,7 @@ type CorpusTally
 	var alone as AloneTally
 
 	static function make(tests Count, slowest Count, copies Count, consumes pins driver.HashPins) returns CorpusTally
-		return CorpusTally{tests: tests, failures: ast.StringList.create(0), unsupported: 0, leftOut: 0, byHand: ast.StringList.create(0), forRunOrHost: ast.StringList.create(0), skippedWorkers: ast.StringList.create(0), moveCountFile: "", pins: pins, slowest: Slowest.make(slowest), copies: copies, compilerRerun: [commandline.corpusCommandName], runsForeignTarget: false, modelRuns: 0, modelNanos: 0, alone: AloneTally.make(false)}
+		return CorpusTally{tests: tests, failures: ast.StringList.create(0), unsupported: 0, leftOut: 0, byHand: ast.StringList.create(0), forRunOrHost: ast.StringList.create(0), skippedWorkers: ast.StringList.create(0), moveCountFile: "", pins: pins, slowest: Slowest.make(slowest), copies: copies, compilerRerun: [corpusCommandName], runsForeignTarget: false, modelRuns: 0, modelNanos: 0, alone: AloneTally.make(false)}
 	end 'make'
 
 	// take counts the result of the test of job and prints its line, unless the run left it out.
@@ -616,7 +616,7 @@ end 'CorpusTally'
 // directory and verdict. Direct execute and interp commands run on the host, so foreign targets need corpus too,
 // except for the machine model, whose command names its own target. A run on the model has pins of its own and not the
 // run's (corpusModelPins).
-function hashPinNote(file String, pins driver.HashPins, run FailedRun, compilerRerun StringArray = [commandline.corpusCommandName], runsForeignTarget bool = false, image driver.CorpusImage = driver.CorpusImage.native) returns String
+function hashPinNote(file String, pins driver.HashPins, run FailedRun, compilerRerun StringArray = [corpusCommandName], runsForeignTarget bool = false, image driver.CorpusImage = driver.CorpusImage.native) returns String
 	var command = match run 'command'
 		sanitized gives [commandline.hashEnvironmentFlag, commandline.sanitizeFlag, commandline.executeCommandName]
 		interpreted gives [commandline.hashEnvironmentFlag, interpCommandName]
@@ -628,7 +628,7 @@ function hashPinNote(file String, pins driver.HashPins, run FailedRun, compilerR
 	if runsForeignTarget and run != FailedRun.modelled then command = compilerRerun.clone()
 	command.push(file.clone())
 	// A corpus rerun gives each program of it its own tier, so it is named the run's. `interp` is given the failed program's.
-	let runsCorpus = command.contains(commandline.corpusCommandName)
+	let runsCorpus = command.contains(corpusCommandName)
 	let rerunPins = match run 'pins'
 		interpreted gives pins.clone() if runsCorpus else pins.onSoftwareHost()
 		modelled gives corpusModelPins(pins.program)
@@ -1113,7 +1113,7 @@ service Board has stopPolicy Drain
 			return
 		end 'others'
 		try sharing.remove(first) otherwise ignore
-		try driver.discarded(scratch.executableAt(first), debugInfo: bench.corpus.base.debugInfo) otherwise ignore
+		try discarded(scratch.executableAt(first), debugInfo: bench.corpus.base.debugInfo) otherwise ignore
 	end 'endCopy'
 
 	function sayStart(bench frozen with Bench, index Count)
@@ -1619,7 +1619,7 @@ function runCompiledProgram(bench frozen with Bench, consumes pending CorpusPend
 		if index == 0 and selected.counts.isEmpty() then continue 'skipped'
 		result.skippedWorkers.push(reason.clone())
 	end 'skipped'
-	if not pending.shared then try driver.discarded(pending.exe, debugInfo: bench.corpus.base.debugInfo) otherwise ignore
+	if not pending.shared then try discarded(pending.exe, debugInfo: bench.corpus.base.debugInfo) otherwise ignore
 	settleJob(bench, index: pending.index, result: result.checkedAs(pending.aloneChecks))
 end 'runCompiledProgram'
 
@@ -1644,7 +1644,7 @@ function ranSpecTest(runtimes RunRuntimes, pending SpecPending, file SpecFile, o
 		let sanitized = sanitizedSpecRun(runtimes, test: pending.test, text: file.text, declaration: pending.declaration.clone(), exe: sanitizedExe, serial: pending.index, options: options)
 		result = keepingTimes(sanitized, earlier: result)
 	end 'sanitized'
-	try driver.discarded(pending.exe, debugInfo: buildsWithDebugInfo(pending.test, target: options.target)) otherwise ignore
+	try discarded(pending.exe, debugInfo: buildsWithDebugInfo(pending.test, target: options.target)) otherwise ignore
 	return result
 end 'ranSpecTest'
 
@@ -1675,7 +1675,7 @@ end 'keepingTimes'
 // doneBuilt is a test that is done once compiled, whose executable at exe is deleted where the compile made it (built), with
 // its sidecar where it was built with debugInfo.
 function doneBuilt(consumes result TestResult, exe String, built bool, debugInfo bool = false) returns Staged
-	if built then try driver.discarded(exe, debugInfo: debugInfo) otherwise ignore
+	if built then try discarded(exe, debugInfo: debugInfo) otherwise ignore
 	return Staged.done(result)
 end 'doneBuilt'
 
@@ -1774,3 +1774,27 @@ extension driver.NativeOnlyMarker
 		end 'departure'
 	end 'departureNote'
 end 'NativeOnlyMarker'
+
+union DiscardFault implements Error
+	left(path String)
+end 'DiscardFault'
+
+// discarded deletes the executable at exe if the system lets it, and with debugInfo the sidecar beside it, and is the path
+// of an executable that stays.
+function discarded(exe String, debugInfo bool = true) throws DiscardFault
+	if debugInfo then discardSidecar(exe)
+	if project.deleteFile(exe) then return
+	throw DiscardFault.left(exe.clone())
+end 'discarded'
+
+// discardSidecar deletes the sidecar beside the executable at exe, if there is one.
+function discardSidecar(exe String)
+	_ = project.deleteFile(mxdbg.sidecarPathOf(exe))
+end 'discardSidecar'
+
+extension driver.CompiledProgram
+	// nothing is the program that was not kept for the interpreter.
+	static function nothing() returns Self
+		return Self{p: ast.Project.new("", home: ast.Home.none(), target: ast.Target.host()), generated: driver.Generated.nothing(), onBuild: false}
+	end 'nothing'
+end 'CompiledProgram'

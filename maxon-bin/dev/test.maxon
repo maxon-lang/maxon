@@ -459,7 +459,7 @@ end 'CorpusOptions'
 // exit code are the ones judged.
 function testCommand(rest StringArray, given driver.Options, mode TestMode) returns ExitCode throws ast.OutputRefusal
 	if mode == TestMode.corpus and rest.contains(commandline.testListFlag) then return corpusListCommand(rest, given: given)
-	let command = commandline.corpusCommandName if mode == TestMode.corpus else commandline.specTestCommandName
+	let command = corpusCommandName if mode == TestMode.corpus else commandline.specTestCommandName
 	let refused = commandline.refusedExitCode
 	var options = SpecOptions.new()
 	var corpus = CorpusOptions.new(given.blank())
@@ -971,7 +971,7 @@ function runSelected(consumes jobs Jobs, options CorpusOptions, width RunWidth) 
 		return refusedCorpus(unready.message())
 	end 'refused'
 	if startsCaseCompiler(selected, options: corpus) 'starts'
-		try corpus.takeCaseCompiler(commandline.corpusCommandName) otherwise (unready) 'uncopied'
+		try corpus.takeCaseCompiler(corpusCommandName) otherwise (unready) 'uncopied'
 			_ = runScratch.finish()
 			return refusedCorpus(unready.message())
 		end 'uncopied'
@@ -1008,7 +1008,7 @@ function takeKeptCases(mutates options CorpusOptions, jobs Jobs, dir String, who
 end 'takeKeptCases'
 
 function refusedCorpus(reason String) returns ExitCode
-	printError("{commandline.corpusCommandName}: {reason}\n")
+	printError("{corpusCommandName}: {reason}\n")
 	return commandline.refusedExitCode
 end 'refusedCorpus'
 
@@ -1461,16 +1461,47 @@ type BuildText
 	end 'differenceOfCalls'
 end 'BuildText'
 
+// RunDirectory is the working directory of one run of a program of the corpus: a directory of its own below the run's Scratch,
+// empty when the run starts, so that whatever the program writes by a relative path, and whatever it leaves when it is ended
+// before it removes it, is in the run's temporary directory and never in the checkout.
+type RunDirectory
+	var path as String
+	var scratches as scratch.Registry.handle
+
+	// below is the empty directory called name, after runDirectoryPrefix, below the directory dir, which scratches holds until
+	// ended removes it. The prefix keeps the name from being an executable's (executableAt, sanitizedExecutableAt), which
+	// the make of a directory at its path would remove, on a target whose executables have no suffix.
+	static function below(dir String, name String, scratches scratch.Registry.handle) returns RunDirectory
+		let made = try scratch.freshRegistered(scratches, directory: FilePath.init(FilePath.joinedSpelling(dir, name: "{runDirectoryPrefix}{name}"))) otherwise (unmade) 'unmade'
+			panic("{corpusCommandName}: the working directory of a run of {name} cannot be made: {unmade.message()}")
+		end 'unmade'
+		return RunDirectory{path: made, scratches: scratches.clone()}
+	end 'below'
+
+	// ended removes the directory and is what the program left in it, a line each (leftoversIn).
+	function ended() returns ast.StringList
+		var left = ast.StringList.create(0)
+		_ = driver.discardScratchDirectory(scratches, directory: FilePath.init(path), label: runDirectoryLabel, command: corpusCommandName, left: left)
+		return left
+	end 'ended'
+end 'RunDirectory'
+
+// runDirectoryPrefix starts the name of every working directory of a run, and no executable's, which is its test's number.
+let runDirectoryPrefix = "directory-"
+
+// runDirectoryLabel is the name a report gives the working directory of a run of a program, the same for every run.
+let runDirectoryLabel = "working-directory"
+
 // OtherBuild is where a second build of a program is made, to be held to the first byte for byte (change): exe, which has the first
 // one's name, in a directory of its own beside it, since an executable may hold its name.
 type OtherBuild
 	var kind as BuildKind
-	var directory as driver.RunDirectory
+	var directory as RunDirectory
 	var exe as String
 
 	static function beside(kind BuildKind, exe String, scratches scratch.Registry.handle) returns OtherBuild
 		let name = ast.lastComponent(exe)
-		let directory = driver.RunDirectory.below(project.parentDir(exe), name: "{name}-{kind.name}", scratches: scratches)
+		let directory = RunDirectory.below(project.parentDir(exe), name: "{name}-{kind.name}", scratches: scratches)
 		let second = FilePath.joinedSpelling(directory.path, name: name)
 		return OtherBuild{kind: kind, directory: directory, exe: second}
 	end 'beside'
@@ -1640,6 +1671,14 @@ type ProcessorRuns
 end 'ProcessorRuns'
 
 extension driver.ProcessorNeed
+	function reason() returns String
+		return match self 'need'
+			unstated panic("test: no processor requirement")
+			exact(n) gives "needs exactly {n} processors (processors: {n})"
+			atLeast(n) gives "needs {n} processors or more (processors: {n} or more)"
+		end 'need'
+	end 'reason'
+
 	function isMinimum() returns bool
 		return match self 'need'
 			unstated or
@@ -1683,7 +1722,7 @@ function runNativeRuns(exe String, expect driver.Expectation, runs Count, counts
 	for at in 0 upto counts.count() 'counts'
 		let workers = counts.get(at)
 		for number in 0 upto runs 'runs'
-			let directory = driver.RunDirectory.make(runScratch, name: "{serial}-{workers}-{number}")
+			let directory = RunDirectory.below(runScratch.directory, name: "{serial}-{workers}-{number}", scratches: options.base.scratches)
 			let result = heldToItsDirectory(runNative(exe, expect: expect, options: options, workers: workers, serial: serial, directory: directory.path), directory: directory, run: FailedRun.native)
 			if result.outcome == TestOutcome.testFailed then return failedRun(result, number: number + 1, runs: runs, workers: workers)
 		end 'runs'
@@ -1874,7 +1913,7 @@ end 'runNative'
 
 // heldToItsDirectory is result, failed when the program left entries in its working directory, which ended removes: the failure
 // names them (left <label>/<name>), after the failure of the run itself where it has one. run is the run it is of.
-function heldToItsDirectory(consumes result TestResult, directory driver.RunDirectory, run FailedRun) returns TestResult
+function heldToItsDirectory(consumes result TestResult, directory RunDirectory, run FailedRun) returns TestResult
 	let left = directory.ended()
 	if left.count() == 0 then return result
 	let report = driver.scratchLeftoverReport("the program left entries in its working directory, which is removed", leftovers: left)
@@ -1997,15 +2036,15 @@ function sanitizedProgramRun(compile CaseCompile, expect driver.Expectation, exe
 	if errs.count() > 0 then return sanitizedUnbuilt(errs)
 	let alone = compile.compared(options, exe: exe, built: built, errs: errs)
 	try alone.same() otherwise (difference) 'changed'
-		try driver.discarded(exe, debugInfo: options.base.debugInfo) otherwise ignore
+		try discarded(exe, debugInfo: options.base.debugInfo) otherwise ignore
 		// The corpus's own command makes the comparison again, and not the program's sanitized run alone.
 		return TestResult.failed("the build with {commandline.sanitizeFlag}: {difference.message()}").checkedAs(alone.checks)
 	end 'changed'
 	var environment = options.programAssignments(expect.moveGap.isSaid(), workers: workers)
 	if expect.frees.count() > 0 then environment.push(freeLogAssignment())
-	let directory = driver.RunDirectory.make(runScratch, name: "{serial}-sanitized")
+	let directory = RunDirectory.below(runScratch.directory, name: "{serial}-sanitized", scratches: options.base.scratches)
 	let run = driver.runExecutable(exe, runner: options.runner, directory: directory.path, environment: environment, arguments: StringArray.create(0), input: driver.StandardInput.text(expect.stdin.clone()), deadlineMs: expect.deadlineMs, pins: options.pins, serial: serial, runEnd: driver.HeldRunEnd.unheld)
-	try driver.discarded(exe, debugInfo: options.base.debugInfo) otherwise ignore
+	try discarded(exe, debugInfo: options.base.debugInfo) otherwise ignore
 	return heldToItsDirectory(sanitizedRun(run, hold: SanitizedHold.of(expect)), directory: directory, run: FailedRun.sanitized).checkedAs(alone.checks)
 end 'sanitizedProgramRun'
 
@@ -2107,10 +2146,10 @@ function runSpecFixTest(file String, expected String, exe String, given driver.O
 	end 'once'
 	// The second run is over what the first made, which is wanted, and must leave it as it is.
 	try fixesSpec(display, text: wanted, wanted: wanted, exe: exe, given: given, showOut: false, differs: "fixed again, it changes") otherwise (failure) 'twice'
-		try driver.discarded(exe) otherwise ignore
+		try discarded(exe) otherwise ignore
 		return TestResult.failed(failure.message())
 	end 'twice'
-	try driver.discarded(exe) otherwise ignore
+	try discarded(exe) otherwise ignore
 	return TestResult.of(TestOutcome.testPassed)
 end 'runSpecFixTest'
 
@@ -2167,3 +2206,19 @@ function fixedResult(outcome driver.FixOutcome, expected String, left driver.Exp
 	end 'differs'
 	return TestResult.of(TestOutcome.testPassed)
 end 'fixedResult'
+
+extension driver.StatedMoveGap
+	function isSaid() returns bool
+		return match self 'gap'
+			unsaid gives false
+			said gives true
+		end 'gap'
+	end 'isSaid'
+
+	function why() returns String throws driver.Miss
+		return match self 'gap'
+			unsaid throws driver.Miss.notFound
+			said(why) gives why.clone()
+		end 'gap'
+	end 'why'
+end 'StatedMoveGap'

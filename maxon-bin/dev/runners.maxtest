@@ -111,7 +111,7 @@ test 'wasmtime starts the component after its flags, with the variables of the r
 		wanted.push(word.clone())
 	end 'arguments'
 	if launch.arguments.joined(separator: "|") != wanted.joined(separator: "|") then panic("runners: wasmtime is started with {launch.arguments.joined(separator: "|")} when it should be {wanted.joined(separator: "|")}")
-	if launch.reach.isRouted() then panic("runners: a wasmtime run has a launcher route")
+	if isRouted(launch.reach) then panic("runners: a wasmtime run has a launcher route")
 	if launch.deadlineMs != 10000 then panic("runners: a wasmtime run has a deadline of {launch.deadlineMs} ms when it should be its own")
 end 'wasmtime starts the component after its flags, with the variables of the run as environment and its own arguments after the module'
 
@@ -278,7 +278,7 @@ end 'quotedWords'
 test 'a native run starts the executable with its own arguments alone'
 	let launch = driver.runnerLaunch(driver.TargetRunner.native, exe: "C:\\Dev\\prog.exe", arguments: quotedWords(), forwarded: StringArray.create(0), deadlineMs: 10000)
 	if launch.arguments.joined(separator: "|") != quotedWords().joined(separator: "|") then panic("runners: a native run's arguments are not the program's")
-	if launch.reach.isRouted() then panic("runners: a native run has a launcher route")
+	if isRouted(launch.reach) then panic("runners: a native run has a launcher route")
 	if launch.deadlineMs != 10000 then panic("runners: a native run has a deadline of {launch.deadlineMs} ms when it should be its own")
 end 'a native run starts the executable with its own arguments alone'
 
@@ -832,6 +832,10 @@ test 'a start that WSL refuses is told from a program that exits 126 or 127 by t
 end 'a start that WSL refuses is told from a program that exits 126 or 127 by the frames of its refusal'
 
 // mapOrderSource prints the keys of a map in its order, which the hash seed decides.
+let mapOrderSource = "typealias Counts = Map with String, Count\n\nfunction main() returns ExitCode\n\tvar counts = Counts.create()\n\tfor i in 0 upto 16 'fill'\n\t\tcounts.upsert(\"key\{i\}\", value: i)\n\tend 'fill'\n\tfor (key, value) in counts 'walk'\n\t\tprint(\"\{key\}\\n\")\n\tend 'walk'\n\treturn 0\nend 'main'\n"
+
+let firstPinnedSeed = "0123456789abcdef"
+
 let secondPinnedSeed = "fedcba9876543210"
 
 let actualMarker = "--- actual\n"
@@ -855,10 +859,10 @@ end 'printedOf'
 
 // Check the entire note before replaying its words. A quoted path need not be a single space-delimited word.
 function rerunArguments(note String, words StringArray, program String = commandline.developmentName) returns StringArray
-	let pinned = "{ir.hashSeedVariable}={driver.firstPinnedSeed} {ir.hashTierVariable}={ir.hashTierSoftwareName}"
-	let line = replay.line(program, seed: driver.firstPinnedSeed, tier: ir.hashTierSoftwareName, arguments: words)
+	let pinned = "{ir.hashSeedVariable}={firstPinnedSeed} {ir.hashTierVariable}={ir.hashTierSoftwareName}"
+	let line = replay.line(program, seed: firstPinnedSeed, tier: ir.hashTierSoftwareName, arguments: words)
 	table.assertEqStr(note, expected: " ({pinned}; rerun: {line})", label: "the rerun note")
-	var arguments = ["--hash-seed={driver.firstPinnedSeed}", "--hash-tier=software"]
+	var arguments = ["--hash-seed={firstPinnedSeed}", "--hash-tier=software"]
 	arguments.append(words.clone())
 	return arguments
 end 'rerunArguments'
@@ -866,10 +870,10 @@ end 'rerunArguments'
 test 'an interpreted run that fails names the pins it ran under, and its rerun command prints the same'
 	var made = driver.TestDirectory.make("interpreted-pins", of: "map-order")
 	let file = FilePath.joinedSpelling(made.path, name: "map order.maxon")
-	let compiled = driver.loweredForInterpreter(made, file: file, source: driver.mapOrderSource, what: "runners")
-	let failed = interpretedFailure(compiled, seed: driver.firstPinnedSeed)
+	let compiled = driver.loweredForInterpreter(made, file: file, source: mapOrderSource, what: "runners")
+	let failed = interpretedFailure(compiled, seed: firstPinnedSeed)
 	let printed = printedOf(failed)
-	let pins = driver.HashPins.pinned(driver.firstPinnedSeed, namedTier: "", hostTier: ir.hashTierAesName, program: commandline.developmentName)
+	let pins = driver.HashPins.pinned(firstPinnedSeed, namedTier: "", hostTier: ir.hashTierAesName, program: commandline.developmentName)
 	let note = hashPinNote(file, pins: pins, run: failed.failedRun)
 	if printedOf(interpretedFailure(compiled, seed: secondPinnedSeed)) == printed then panic("runners: two seeds give the map's keys in one order, so the case pins nothing:\n{printed}")
 	let arguments = rerunArguments(note, words: ["--hash-env", "interp", file.clone()])
@@ -885,28 +889,28 @@ function namedAesPins(seed String) returns driver.HashPins
 end 'namedAesPins'
 
 test 'a runner runs the interpreter under the software tier in a run named aes, which the interpreter does not have'
-	let compiled = driver.loweredInItsOwn("named-aes-pins", of: "map-order", source: driver.mapOrderSource)
-	let unnamed = interpretedFailure(compiled, seed: driver.firstPinnedSeed)
-	let named = interpretedAfter(TestResult.of(TestOutcome.testPassed), compiled: compiled, expect: driver.Expectation.new(), pins: namedAesPins(driver.firstPinnedSeed))
+	let compiled = driver.loweredInItsOwn("named-aes-pins", of: "map-order", source: mapOrderSource)
+	let unnamed = interpretedFailure(compiled, seed: firstPinnedSeed)
+	let named = interpretedAfter(TestResult.of(TestOutcome.testPassed), compiled: compiled, expect: driver.Expectation.new(), pins: namedAesPins(firstPinnedSeed))
 	table.assertEqStr(named.detail, expected: unnamed.detail, label: "the judged run of a run named aes")
 end 'a runner runs the interpreter under the software tier in a run named aes, which the interpreter does not have'
 
 test 'the note of an interpreted failure in a run named aes says software, and a corpus rerun keeps the named tier'
-	let pins = namedAesPins(driver.firstPinnedSeed)
-	let ran = "{ir.hashSeedVariable}={driver.firstPinnedSeed} {ir.hashTierVariable}={ir.hashTierSoftwareName}"
-	let direct = replay.line("maxon", seed: driver.firstPinnedSeed, tier: ir.hashTierSoftwareName, arguments: ["--hash-env", "interp", "a.maxon"])
+	let pins = namedAesPins(firstPinnedSeed)
+	let ran = "{ir.hashSeedVariable}={firstPinnedSeed} {ir.hashTierVariable}={ir.hashTierSoftwareName}"
+	let direct = replay.line("maxon", seed: firstPinnedSeed, tier: ir.hashTierSoftwareName, arguments: ["--hash-env", "interp", "a.maxon"])
 	table.assertEqStr(hashPinNote("a.maxon", pins: pins, run: FailedRun.interpreted), expected: " ({ran}; rerun: {direct})", label: "the note of a host's interpreted run")
 	let foreign = hashPinNote("a.maxon", pins: pins, run: FailedRun.interpreted, compilerRerun: ["corpus", "--target=x64-linux"], runsForeignTarget: true)
-	let corpus = replay.line("maxon", seed: driver.firstPinnedSeed, tier: ir.hashTierAesName, arguments: ["corpus", "--target=x64-linux", "a.maxon"])
+	let corpus = replay.line("maxon", seed: firstPinnedSeed, tier: ir.hashTierAesName, arguments: ["corpus", "--target=x64-linux", "a.maxon"])
 	table.assertEqStr(foreign, expected: " ({ran}; rerun: {corpus})", label: "the note of a foreign target's interpreted run")
 end 'the note of an interpreted failure in a run named aes says software, and a corpus rerun keeps the named tier'
 
 test '`interp` refuses the aes tier that is named for the program it runs'
 	var made = driver.TestDirectory.make("named-aes-pins", of: "own-interp")
 	let file = FilePath.joinedSpelling(made.path, name: "map order.maxon")
-	try File.writeText(FilePath.init(file), content: driver.mapOrderSource) otherwise panic("runners: {file} cannot be written")
+	try File.writeText(FilePath.init(file), content: mapOrderSource) otherwise panic("runners: {file} cannot be written")
 	let compiler = try TestCompiler.path() otherwise panic("runners: the test runs under no maxon test")
-	let run = compilerRun(compiler.path, directory: driver.inheritedDirectory, arguments: [commandline.hashEnvironmentFlag, interpCommandName, file.clone()], pins: namedAesPins(driver.firstPinnedSeed), serial: 0)
+	let run = compilerRun(compiler.path, directory: driver.inheritedDirectory, arguments: [commandline.hashEnvironmentFlag, interpCommandName, file.clone()], pins: namedAesPins(firstPinnedSeed), serial: 0)
 	made.ended()
 	match consumes run 'run'
 		ran(out) then table.assertEqStr(out.stderr, expected: "{ir.hashTierVariable}={ir.hashTierAesName} is not available on this host: its best hash tier is software\n", label: "what `interp` says of a named aes tier")
@@ -951,7 +955,7 @@ end 'rerunNoteIn'
 function expectCorpusRerun(words StringArray, path String)
 	var arguments = words.clone()
 	arguments.push(path.clone())
-	let failed = compilerStdout(arguments, pins: driver.HashPins.pinned(driver.firstPinnedSeed, namedTier: "", hostTier: ir.hashTierSoftwareName))
+	let failed = compilerStdout(arguments, pins: driver.HashPins.pinned(firstPinnedSeed, namedTier: "", hostTier: ir.hashTierSoftwareName))
 	let note = rerunNoteIn(failed)
 	let again = compilerStdout(rerunArguments(note, words: arguments), pins: driver.HashPins.pinned(secondPinnedSeed, namedTier: "", hostTier: ir.hashTierSoftwareName))
 	table.assertEqStr(again, expected: failed, label: "what the rerun of the failure of {path} prints")
@@ -968,7 +972,7 @@ test 'a build case that fails names the pins it ran under, and its rerun command
 	var made = driver.TestDirectory.make("build-case-pins", of: "rerun")
 	let file = placedForRerun(made, place: "tests/modules/a-failing-build-case/main.maxon")
 	try File.writeText(FilePath.init(file), content: failingBuildCaseSource) otherwise panic("runners: {file} cannot be written")
-	expectCorpusRerun([commandline.corpusCommandName.clone()], path: project.parentDir(file))
+	expectCorpusRerun([corpusCommandName.clone()], path: project.parentDir(file))
 	made.ended()
 end 'a build case that fails names the pins it ran under, and its rerun command fails the same'
 
@@ -976,14 +980,14 @@ test 'a native corpus replay repeats the verdict even when the program exits suc
 	var made = driver.TestDirectory.make("corpus-pins", of: "verdict")
 	let file = placedForRerun(made, place: "tests/run/café space.maxon")
 	try File.writeText(FilePath.init(file), content: "//> wrong\nfunction main() returns ExitCode\n\tprint(\"right\\n\")\n\treturn 0\nend 'main'\n") otherwise panic("runners: {file} cannot be written")
-	expectCorpusRerun([commandline.corpusCommandName.clone()], path: file)
+	expectCorpusRerun([corpusCommandName.clone()], path: file)
 	made.ended()
 end 'a native corpus replay repeats the verdict even when the program exits successfully'
 
 test 'a native corpus replay leaves an automatic tier to each target'
-	let pins = driver.HashPins.pinned(driver.firstPinnedSeed, namedTier: "", hostTier: ir.hashTierAesName)
+	let pins = driver.HashPins.pinned(firstPinnedSeed, namedTier: "", hostTier: ir.hashTierAesName)
 	let note = hashPinNote("a.maxon", pins: pins, run: FailedRun.native)
-	if not note.endsWith("rerun: maxon --hash-seed={driver.firstPinnedSeed} corpus a.maxon)") then panic("the native tier would prevent interpretation: {note}")
+	if not note.endsWith("rerun: maxon --hash-seed={firstPinnedSeed} corpus a.maxon)") then panic("the native tier would prevent interpretation: {note}")
 end 'a native corpus replay leaves an automatic tier to each target'
 
 // wasiFailingSource is a program that compiles for every target but WebAssembly's.
@@ -993,7 +997,7 @@ test 'a case of another target that fails names the corpus of that target, and i
 	var made = driver.TestDirectory.make("foreign-target-pins", of: "rerun")
 	let file = placedForRerun(made, place: "tests/run/fails-for-wasi.maxon")
 	try File.writeText(FilePath.init(file), content: wasiFailingSource) otherwise panic("runners: {file} cannot be written")
-	expectCorpusRerun([commandline.corpusCommandName.clone(), "{commandline.targetFlag}wasm32-wasi", commandline.compileOnlyFlag.clone()], path: file)
+	expectCorpusRerun([corpusCommandName.clone(), "{commandline.targetFlag}wasm32-wasi", commandline.compileOnlyFlag.clone()], path: file)
 	made.ended()
 end 'a case of another target that fails names the corpus of that target, and its rerun command fails the same'
 
@@ -1390,7 +1394,7 @@ test 'a report of a sanitized build fails as that build, and the rerun command o
 	var made = driver.TestDirectory.make("sanitize", of: "rerun")
 	let file = FilePath.joinedSpelling(made.path, name: "reported.maxon")
 	try File.writeText(FilePath.init(file), content: reportingSource) otherwise panic("sanitize: {file} cannot be written")
-	let note = hashPinNote(file, pins: driver.HashPins.pinned(driver.firstPinnedSeed, namedTier: ir.hashTierSoftwareName, hostTier: ir.hashTierAesName), run: failed.failedRun)
+	let note = hashPinNote(file, pins: driver.HashPins.pinned(firstPinnedSeed, namedTier: ir.hashTierSoftwareName, hostTier: ir.hashTierAesName), run: failed.failedRun)
 	let arguments = rerunArguments(note, words: ["--hash-env", "--sanitize", "execute", file.clone()], program: commandline.programName)
 	let compiler = try TestCompiler.path() otherwise panic("sanitize: the test runs under no maxon test")
 	let rerun = compilerRun(compiler.path, directory: driver.inheritedDirectory, arguments: arguments, pins: driver.HashPins.forRun(), serial: 0)
@@ -1405,3 +1409,10 @@ test 'a report of a sanitized build fails as that build, and the rerun command o
 	end 'rerun'
 	table.assertEqStr(again.detail, expected: failed.detail, label: "the rerun of the sanitized build's failure")
 end 'a report of a sanitized build fails as that build, and the rerun command of its line builds with --sanitize and ends in the report'
+
+function isRouted(reach driver.RunnerReach) returns bool
+	return match reach 'reach'
+		host gives false
+		throughWsl gives true
+	end 'reach'
+end 'isRouted'

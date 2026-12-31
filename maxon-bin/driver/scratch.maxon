@@ -67,59 +67,6 @@ export function numberedExecutable(directory String, n Count, suffix String) ret
 	return FilePath.joinedSpelling(directory, name: "{n}{suffix}")
 end 'numberedExecutable'
 
-// RunDirectory is the working directory of one run of a program of the corpus: a directory of its own below the run's Scratch,
-// empty when the run starts, so that whatever the program writes by a relative path, and whatever it leaves when it is ended
-// before it removes it, is in the run's temporary directory and never in the checkout.
-export type RunDirectory
-	export var path as String
-	var scratches as scratch.Registry.handle
-
-	// make is the empty directory called name, after runDirectoryPrefix, below run's directory, which run's registry holds until
-	// ended removes it. The prefix keeps the name from being an executable's (executableAt, sanitizedExecutableAt), which
-	// the make of a directory at its path would remove, on a target whose executables have no suffix.
-	export static function make(run Scratch, name String) returns RunDirectory
-		return RunDirectory.below(run.directory, name: name, scratches: run.scratches)
-	end 'make'
-
-	// below is make's directory below the directory dir, held by scratches.
-	export static function below(dir String, name String, scratches scratch.Registry.handle) returns RunDirectory
-		let made = try scratch.freshRegistered(scratches, directory: FilePath.init(FilePath.joinedSpelling(dir, name: "{runDirectoryPrefix}{name}"))) otherwise (unmade) 'unmade'
-			panic("{commandline.corpusCommandName}: the working directory of a run of {name} cannot be made: {unmade.message()}")
-		end 'unmade'
-		return RunDirectory{path: made, scratches: scratches.clone()}
-	end 'below'
-
-	// ended removes the directory and is what the program left in it, a line each (leftoversIn).
-	export function ended() returns ast.StringList
-		var left = ast.StringList.create(0)
-		_ = discardScratchDirectory(scratches, directory: FilePath.init(path), label: runDirectoryLabel, command: commandline.corpusCommandName, left: left)
-		return left
-	end 'ended'
-end 'RunDirectory'
-
-// runDirectoryPrefix starts the name of every working directory of a run, and no executable's, which is its test's number.
-let runDirectoryPrefix = "directory-"
-
-// runDirectoryLabel is the name a report gives the working directory of a run of a program, the same for every run.
-let runDirectoryLabel = "working-directory"
-
-export union DiscardFault implements Error
-	left(path String)
-end 'DiscardFault'
-
-// discarded deletes the executable at exe if the system lets it, and with debugInfo the sidecar beside it, and is the path
-// of an executable that stays.
-export function discarded(exe String, debugInfo bool = true) throws DiscardFault
-	if debugInfo then discardSidecar(exe)
-	if project.deleteFile(exe) then return
-	throw DiscardFault.left(exe.clone())
-end 'discarded'
-
-// discardSidecar deletes the sidecar beside the executable at exe, if there is one.
-function discardSidecar(exe String)
-	_ = project.deleteFile(mxdbg.sidecarPathOf(exe))
-end 'discardSidecar'
-
 let leftoverEntryPrefix = "left "
 
 // leftoverPathSeparator is the separator of the entry after its label in the report of an entry left in a scratch directory,
