@@ -58,7 +58,7 @@ function addressFaults(p ast.Project, tt ast.TypeSlot, name String, f IrFunction
 		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 			let x = f.instrAt(k)
 			let address = try accessAddress(x) otherwise continue 'instrs'
-			try holdMoved(x, said: lies.of(address, kind: LieKind.moved)) otherwise (fault) 'moved'
+			try holdMoved(p, tt: tt, f: f, x: x, said: lies.of(address, kind: LieKind.moved)) otherwise (fault) 'moved'
 				problems.push("{name}: {opcodeName(x.op)}, instruction {k} of b{b}, {fault.words()}")
 			end 'moved'
 			try holdStride(p, tt: tt, f: f, x: x, said: lies.of(address, kind: LieKind.stride)) otherwise (fault) 'stride'
@@ -133,19 +133,29 @@ function strideOfShift(shift Count) returns Count
 	return try (1 as Count) shl shift otherwise panic("ir: an element past memory")
 end 'strideOfShift'
 
-// holdMoved holds the access x to said, what the address it goes through says of what lies there. An access of raw memory moves a part of
-// it, so it only stays inside, and what is lent in a byte (lentInByte) may be a variable whose word holds it, of which LoadByteAt reads the
-// low byte.
-function holdMoved(x Instr, said Count) throws PlaceFault
+// holdMoved holds the access x of f to said, what the address it goes through says of what lies there. An access of raw memory moves a part
+// of it, so it only stays inside.
+function holdMoved(p ast.Project, tt ast.TypeSlot, f IrFunction, x Instr, said Count) throws PlaceFault
 	if said == untold then return
 	if said == disputed then throw PlaceFault.broken("goes through an address that is one of places read in two ways")
 	let there = try said as AccessCode otherwise panic("ir: an address that says no access")
 	let offset = try accessOffset(x) otherwise 0 as Count
 	let past = try offset + placedBytes(x.placed()) otherwise panic("ir: an access past memory")
-	if x.op == Opcode.opLoadByteAt and accessBytes(there) == wordBytes then return
+	if accessBytes(there) == wordBytes and movesLentByte(p, tt: tt, f: f, x: x) then return
 	let fits = past <= accessBytes(there) if x.place() == rawPlace else offset == 0 and bitsMoved(x.placed()) == there
 	if not fits then throw PlaceFault.broken("moves {extensionText(bitsMoved(x.placed()))} at {offset} of an address of {extensionText(there)}")
 end 'holdMoved'
+
+// movesLentByte is whether x reads or writes the one byte of what a call lent whose type is lent in a byte (lentInByte), and the layout keeps
+// a variable or a field of that type in a word: such a place may be the low byte of one. Its values are 0 to 255, so the bytes above it
+// stay 0. LoadByteAt and StoreByteAt move the byte at the address itself.
+function movesLentByte(p ast.Project, tt ast.TypeSlot, f IrFunction, x Instr) returns bool
+	if (x.op != Opcode.opLoadByteAt and x.op != Opcode.opStoreByteAt) or x.place() == rawPlace then return false
+	let place = f.placeAt(x.place()).clone()
+	if place.kind != StoragePlaceKind.whole or place.holding != ast.HoldingKind.packed then return false
+	if ast.holdingKind(tt, reads: p.types, b: p.builtins, t: place.owner, holder: ast.Holder.inElement) != ast.HoldingKind.packed then return false
+	return ast.emittedStrideRead(p, tt: tt, t: place.owner, holding: ast.HoldingKind.word) == wordBytes
+end 'movesLentByte'
 
 // holdStride holds the access x of f to said, how many bytes the address it goes through steps from one element to the next.
 function holdStride(p ast.Project, tt ast.TypeSlot, f IrFunction, x Instr, said Count) throws PlaceFault

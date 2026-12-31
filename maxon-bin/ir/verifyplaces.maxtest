@@ -112,6 +112,44 @@ test 'a slot of fewer bytes than a word is read, written and lent, and nothing g
 	owning.refused(p, label: "half of a reference", x: newConst(owning.into, value: 0), fragment: "slot 0, a managed, is read as u32")
 end 'a slot of fewer bytes than a word is read, written and lent, and nothing goes past its bytes'
 
+// refusedAmong is refused where another rule may refuse x too.
+function refusedAmong(mutates trial PlaceTrial, p ast.Project, label String, consumes x Instr, fragment String)
+	for problem in trial.problems(p, x: x) 'problems'
+		if table.contains(problem, fragment: fragment) then return
+	end 'problems'
+	panic("{label}: no refusal says '{fragment}'")
+end 'refusedAmong'
+
+test 'a byte that is lent is moved in the low byte of a word where the layout keeps a variable of its type in one, and no other byte is'
+	var p = irProject()
+	let whole = "of an address of u64"
+	let byte = scalarAccess(1, signed: false)
+	let small = StoragePlace.make(StoragePlaceKind.whole, owner: p.builtins.byteTy, holding: ast.HoldingKind.packed)
+	let count = StoragePlace.make(StoragePlaceKind.whole, owner: p.builtins.countTy, holding: ast.HoldingKind.packed)
+	var read = slotTrial(p, bits: wholeSlot)
+	let lentRead = read.named(small, access: byte)
+	read.accepted(p, label: "a lent byte read", x: newLoadByteAt(read.into, addr: read.address, place: lentRead))
+	var written = slotTrial(p, bits: wholeSlot)
+	let lentWritten = written.named(small, access: byte)
+	written.accepted(p, label: "a lent byte written", x: newStoreByteAt(written.address, src: written.address, place: lentWritten))
+	var beside = slotTrial(p, bits: wholeSlot)
+	let next = beside.named(small, access: byte)
+	beside.refused(p, label: "the byte after the low one", x: newStoreField(beside.address, offset: 1, src: beside.address, borrow: false, place: next), fragment: "goes to offset 1 for a whole Byte, which its layout has at 0")
+	var wideRead = slotTrial(p, bits: wholeSlot)
+	let countRead = wideRead.named(count, access: byte)
+	refusedAmong(wideRead, p: p, label: "the low byte of a count read", x: newLoadByteAt(wideRead.into, addr: wideRead.address, place: countRead), fragment: "moves u8 at 0 {whole}")
+	var wideWritten = slotTrial(p, bits: wholeSlot)
+	let countWritten = wideWritten.named(count, access: byte)
+	refusedAmong(wideWritten, p: p, label: "the low byte of a count written", x: newStoreByteAt(wideWritten.address, src: wideWritten.address, place: countWritten), fragment: "moves u8 at 0 {whole}")
+	p.switches.emittedLayout = ast.LayoutPurpose.numeric
+	var narrowRead = slotTrial(p, bits: wholeSlot)
+	let laidRead = narrowRead.named(small, access: byte)
+	narrowRead.refused(p, label: "a lent byte read in a word of the narrow layout", x: newLoadByteAt(narrowRead.into, addr: narrowRead.address, place: laidRead), fragment: "moves u8 at 0 {whole}")
+	var narrowWritten = slotTrial(p, bits: wholeSlot)
+	let laidWritten = narrowWritten.named(small, access: byte)
+	narrowWritten.refused(p, label: "a lent byte written in a word of the narrow layout", x: newStoreByteAt(narrowWritten.address, src: narrowWritten.address, place: laidWritten), fragment: "moves u8 at 0 {whole}")
+end 'a byte that is lent is moved in the low byte of a word where the layout keeps a variable of its type in one, and no other byte is'
+
 test 'an access that says nothing, or other bytes than its operation moves, is refused'
 	var p = irProject()
 	var silent = PlaceTrial.of(p)
