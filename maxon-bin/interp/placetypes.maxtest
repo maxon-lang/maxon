@@ -34,13 +34,24 @@ type Trial
 	var box as ir.Reg
 	var others as ir.IrFunctionList
 
-	// of is a trial of a box of the shape, of words words.
+	// of is a trial of a box of the shape, of words words, in the layout that a build emits.
 	static function of(shape BoxShape, words Count) returns Trial
+		return Trial.laid(shape, words: words, layout: ast.RuntimeSwitches.none().emittedLayout)
+	end 'of'
+
+	// ofWords is of in the layout of whole words, for a trial that moves a number as a word. The trials of parts.maxtest move each in its
+	// own bytes.
+	static function ofWords(shape BoxShape, words Count) returns Trial
+		return Trial.laid(shape, words: words, layout: ast.LayoutPurpose.current)
+	end 'ofWords'
+
+	static function laid(shape BoxShape, words Count, layout ast.LayoutPurpose) returns Trial
 		var p = ir.irProject()
+		p.switches.emittedLayout = layout
 		var b = Fn.main(p)
 		let box = boxOf(p, b: b, shape: shape, words: words)
 		return Trial{p: p, b: b, box: box, others: ir.IrFunctionList.create(0)}
-	end 'of'
+	end 'laid'
 
 	function store(mutates self, offset Count, v ir.Reg)
 		b.emit(ir.newStoreField(box, offset: offset, src: v, borrow: false, place: ir.rawAccess()))
@@ -252,23 +263,25 @@ test 'one byte is read only of a place of a byte-sized type'
 end 'one byte is read only of a place of a byte-sized type'
 
 test 'a place takes no scalar out of the bounds of its type'
-	var number = Trial.of(BoxShape.holder, words: 3)
+	var number = Trial.ofWords(BoxShape.holder, words: 3)
 	let at = number.address(thirdWord)
 	let past = number.b.konst(50)
 	number.b.emit(ir.newStoreAt(at, src: past, place: ir.rawAccess()))
 	number.expect("the store writes 50 at byte 16 of record", holds: "where Holder has an integer from 0 to 10")
-	expectStored(BoxShape.flags, words: 3, n: 2, does: "the field store writes 2 at byte 0", holds: "a bool from 0 to 1")
+	var flag = Trial.ofWords(BoxShape.flags, words: 3)
+	flag.storeNumber(0, n: 2)
+	flag.expect("the field store writes 2 at byte 0", holds: "a bool from 0 to 1")
 end 'a place takes no scalar out of the bounds of its type'
 
 test 'a String takes the two words of its place'
-	var over = Trial.of(BoxShape.holder, words: 3)
+	var over = Trial.ofWords(BoxShape.holder, words: 3)
 	over.storeText(0)
 	over.storeNumber(secondWord, n: 7)
 	over.expect("the field store writes a scalar word at byte 8", holds: "where Holder has the second word of a String")
-	var inside = Trial.of(BoxShape.holder, words: 3)
+	var inside = Trial.ofWords(BoxShape.holder, words: 3)
 	_ = inside.address(secondWord)
 	inside.expect("taking the address of a field", holds: "the second word of a String")
-	var narrow = Trial.of(BoxShape.holder, words: 3)
+	var narrow = Trial.ofWords(BoxShape.holder, words: 3)
 	narrow.b.drop(narrow.box)
 	narrow.box = narrow.b.alloc(1)
 	narrow.storeText(0)
@@ -276,9 +289,9 @@ test 'a String takes the two words of its place'
 end 'a String takes the two words of its place'
 
 test 'a place is read and dropped as the kind of value it holds'
-	var read = Trial.of(BoxShape.holder, words: 3)
+	var read = Trial.ofWords(BoxShape.holder, words: 3)
 	read.expectReadAs(thirdWord, kind: ir.IrKind.kindManaged, does: "a field read reads a managed word at byte 16", holds: "an integer from 0 to 10")
-	var drop = Trial.of(BoxShape.holder, words: 3)
+	var drop = Trial.ofWords(BoxShape.holder, words: 3)
 	let at = drop.address(thirdWord)
 	let dropped = drop.b.b.dropAt(at, ty: drop.b.stringTy)
 	drop.b.emit(dropped)
@@ -299,16 +312,16 @@ test 'a payload is read as the case that the box holds'
 end 'a payload is read as the case that the box holds'
 
 test 'an array has the elements of the place that held it first'
-	var moved = Trial.of(BoxShape.numbers, words: 3)
+	var moved = Trial.ofWords(BoxShape.numbers, words: 3)
 	_ = moved.storeArray(5)
 	moved.moveArrayTo(BoxShape.floats)
 	moved.expect("whose elements are Wide", holds: "where a place holds an array of ")
-	var grown = Trial.of(BoxShape.numbers, words: 3)
+	var grown = Trial.ofWords(BoxShape.numbers, words: 3)
 	let array = grown.storeArray(5)
 	let past = grown.b.konst(1001)
 	grown.b.insertFront(array, v: past)
 	grown.expect("the insert writes 1001 at an element of array", holds: "where Wide has an integer from 0 to 1000")
-	var packed = Trial.of(BoxShape.bytes, words: 3)
+	var packed = Trial.ofWords(BoxShape.bytes, words: 3)
 	_ = packed.storeArray(5)
 	packed.expect("the field store has array", holds: "where a place holds an array of ")
 end 'an array has the elements of the place that held it first'

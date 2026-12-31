@@ -1,6 +1,6 @@
-// What ir and the back end ask of the layout owner (ast.storageLayout) for the emitted code, held to numbers written here by hand
-// from its documented layout (docs/COMPILER.md, "The layout owner"): 8 bytes to a word and to an address, 16 to a String, 1 to
-// an element that an array packs, and no gap between the parts of a box.
+// What ir and the back end ask of the layout owner (ast.storageLayout), in the narrow layout of the numbers and in the layout of whole
+// words, held to numbers written here by hand from its documentation (docs/COMPILER.md, "The layout owner"): 8 bytes to an address, 16 to a
+// String, 1 to an element that an array packs, and to a scalar a word or the bytes that hold its values, each at its own alignment.
 
 let documentedWord = 8 as Count
 
@@ -8,36 +8,102 @@ let documentedString = 16 as Count
 
 let documentedView = 24 as Count
 
-// documentedBytes is what a value of the type t takes held as holding.
-function documentedBytes(ms ast.ModuleState, p ast.Project, t ast.TypeID, holding ast.HoldingKind) returns Count
+// DocumentedRoom is the bytes that a value takes and what they are aligned to.
+typealias DocumentedRoom = (Count, Count)
+
+function laysNarrow(p ast.Project) returns bool
+	return p.layoutPurpose() == ast.LayoutPurpose.numeric
+end 'laysNarrow'
+
+// documentedRoom is what a value of the type t takes held as holding.
+function documentedRoom(ms ast.ModuleState, p ast.Project, t ast.TypeID, holding ast.HoldingKind) returns DocumentedRoom
 	return match holding 'holding'
-		word or
+		word gives documentedScalar(ms, p: p, t: t) if laysNarrow(p) else (documentedWord, documentedWord)
 		box or
 		address or
-		tagged gives documentedWord
-		text gives documentedString
-		packed gives 1
+		tagged gives (documentedWord, documentedWord)
+		text gives (documentedString, documentedWord)
+		packed gives (1, 1)
 		inPlace gives documentedContents(ms, p: p, t: t)
 	end 'holding'
+end 'documentedRoom'
+
+function documentedBytes(ms ast.ModuleState, p ast.Project, t ast.TypeID, holding ast.HoldingKind) returns Count
+	let (bytes, _) = documentedRoom(ms, p: p, t: t, holding: holding)
+	return bytes
 end 'documentedBytes'
 
-// documentedContents is the bytes of the words of a record or a view, a word for a record of none.
-function documentedContents(ms ast.ModuleState, p ast.Project, t ast.TypeID) returns Count
-	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.builtinView then return documentedView
+// documentedContents is the room of the parts of a record or a view, padded to their alignment, and a word for a record of none.
+function documentedContents(ms ast.ModuleState, p ast.Project, t ast.TypeID) returns DocumentedRoom
+	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.builtinView then return (documentedView, documentedWord)
 	let places = documentedPlaces(ms, p: p, t: t)
 	let ends = table.itemAt(places, at: table.predecessor(places.count()))
-	return documentedWord if ends == 0 else ends
+	if ends == 0 then return (documentedWord, documentedWord)
+	var alignment = 1 as Count
+	if ast.foreignWords(ms.types, reads: p.types, owner: t) > 0 then alignment = documentedWord
+	for i in 0 upto fieldsOf(ms.types, reads: p.types, owner: t) 'fields'
+		let field = ast.fieldTypeIn(ms.types, reads: p.types, owner: t, index: i)
+		let (_, own) = documentedRoom(ms, p: p, t: field, holding: ast.fieldKind(ms.types, reads: p.types, t: field, owner: t, index: i))
+		if own > alignment then alignment = own
+	end 'fields'
+	return (table.alignUp(ends, alignment: alignment), alignment)
 end 'documentedContents'
 
-// documentedPlaces is where each field of a record lies, one right after another, and then where they end.
+// documentedScalar is the least of 1, 2, 4 and 8 bytes that hold every value of the scalar t, at their own alignment. A union held as its
+// payload takes the payload's, and twice as many where they have no pattern to spare for its other case.
+function documentedScalar(ms ast.ModuleState, p ast.Project, t ast.TypeID) returns DocumentedRoom
+	let kind = ast.typeKind(ms.types, reads: p.types, t: t)
+	if kind == ast.TypeKind.primBool or kind == ast.TypeKind.enumTy then return (1, 1)
+	if kind == ast.TypeKind.intRange 'range'
+		let entry = ast.typeEntry(ms.types, reads: p.types, t: t)
+		return documentedRange(entry.minVal, high: entry.maxVal)
+	end 'range'
+	if kind != ast.TypeKind.unionTy then return (documentedWord, documentedWord)
+	if not ast.heldAsPayload(ms.types, reads: p.types, t: t) then return (1, 1)
+	let payload = nichePayload(ms.types, reads: p.types, owner: t, caseIndex: payloadCase(ms.types, reads: p.types, t: t))
+	let (bytes, alignment) = documentedScalar(ms, p: p, t: payload)
+	if documentedSpares(ms, p: p, t: payload) then return (bytes, alignment)
+	return (try 2 * bytes otherwise panic("a scalar past memory"), alignment)
+end 'documentedScalar'
+
+function documentedRange(low ast.I128, high ast.I128) returns DocumentedRoom
+	for bytes in ast.LayoutOffsets from [1, 2, 4] 'sizes'
+		let (least, greatest) = boundsOf(bytes, signed: ast.I128.zero().gt(low))
+		if least.le(low) and high.le(greatest) then return (bytes, bytes)
+	end 'sizes'
+	return (documentedWord, documentedWord)
+end 'documentedRange'
+
+// boundsOf are the least and the greatest number of bytes bytes, fewer than a word, signed or not.
+function boundsOf(bytes Count, signed bool) returns (ast.I128, ast.I128)
+	var patterns = 256 as FullRangeInt
+	if bytes == 2 then patterns = 65536
+	if bytes == 4 then patterns = 4294967296
+	if signed then return (ast.I128.fromInt(0 - patterns / 2), ast.I128.fromInt(patterns / 2 - 1))
+	return (ast.I128.zero(), ast.I128.fromInt(patterns - 1))
+end 'boundsOf'
+
+// documentedSpares is whether the bytes of the scalar t have a pattern that is no value of it.
+function documentedSpares(ms ast.ModuleState, p ast.Project, t ast.TypeID) returns bool
+	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.intRange then return true
+	let entry = ast.typeEntry(ms.types, reads: p.types, t: t)
+	let (bytes, _) = documentedScalar(ms, p: p, t: t)
+	if bytes == documentedWord then return true
+	let (least, greatest) = boundsOf(bytes, signed: ast.I128.zero().gt(entry.minVal))
+	return entry.minVal.gt(least) or greatest.gt(entry.maxVal)
+end 'documentedSpares'
+
+// documentedPlaces is where each field of a record lies, at its own alignment past the one before it, and then where they end.
 function documentedPlaces(ms ast.ModuleState, p ast.Project, t ast.TypeID) returns ast.LayoutOffsets
 	var places = ast.LayoutOffsets.create(0)
 	var at = try ast.foreignWords(ms.types, reads: p.types, owner: t) * documentedWord otherwise panic("a record past memory")
 	for i in 0 upto fieldsOf(ms.types, reads: p.types, owner: t) 'fields'
-		places.push(at)
 		let field = ast.fieldTypeIn(ms.types, reads: p.types, owner: t, index: i)
 		let holding = ast.fieldKind(ms.types, reads: p.types, t: field, owner: t, index: i)
-		at = try at + documentedBytes(ms, p: p, t: field, holding: holding) otherwise panic("a record past memory")
+		let (bytes, alignment) = documentedRoom(ms, p: p, t: field, holding: holding)
+		at = table.alignUp(at, alignment: alignment)
+		places.push(at)
+		at = try at + bytes otherwise panic("a record past memory")
 	end 'fields'
 	places.push(at)
 	return places
@@ -48,22 +114,25 @@ function documentedPayloads(mutates ms ast.ModuleState, p ast.Project, t ast.Typ
 	var places = ast.LayoutOffsets.create(0)
 	var at = documentedWord
 	for i in 0 upto payloadsOf(ms.types, reads: p.types, owner: t, caseIndex: caseIndex) 'payloads'
-		places.push(at)
 		let payload = ast.payloadType(ms.types, reads: p.types, owner: t, caseIndex: caseIndex, index: i)
-		at = try at + documentedBytes(ms, p: p, t: payload, holding: ast.formKind(ms.types, reads: p.types, t: payload)) otherwise panic("a case past memory")
+		let (bytes, alignment) = documentedRoom(ms, p: p, t: payload, holding: ast.formKind(ms.types, reads: p.types, t: payload))
+		at = table.alignUp(at, alignment: alignment)
+		places.push(at)
+		at = try at + bytes otherwise panic("a case past memory")
 	end 'payloads'
 	places.push(at)
 	return places
 end 'documentedPayloads'
 
-// documentedCase is the box of a case: its word of index and at least one more.
-function documentedCase(ends Count) returns Count
-	return ends if ends > documentedWord else 2 * documentedWord
+// documentedCase is the box of a case, of whole words: in the layout of whole words its word of index and at least one more.
+function documentedCase(p ast.Project, ends Count) returns Count
+	if not laysNarrow(p) and ends == documentedWord then return 2 * documentedWord
+	return table.alignUp(ends, alignment: documentedWord)
 end 'documentedCase'
 
-function currentLayout(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID, holding ast.HoldingKind) returns ast.StorageLayout
-	return ast.storageLayout(ms.types, reads: p.types, t: t, holding: holding, target: p.layoutTarget(), purpose: ast.LayoutPurpose.current)
-end 'currentLayout'
+function emittedLayoutOf(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID, holding ast.HoldingKind) returns ast.StorageLayout
+	return ast.storageLayout(ms.types, reads: p.types, t: t, holding: holding, target: p.layoutTarget(), purpose: p.layoutPurpose())
+end 'emittedLayoutOf'
 
 function expectCount(got Count, want Count, label String)
 	if got != want then panic("{label}: {got}, not the {want} documented")
@@ -90,7 +159,7 @@ end 'ownsWay'
 function expectWay(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID, holder ast.Holder, name String)
 	let kind = ast.holdingKind(ms.types, reads: p.types, b: p.builtins, t: t, holder: holder)
 	let want = documentedBytes(ms, p: p, t: t, holding: kind)
-	expectCount(currentLayout(ms, p: p, t: t, holding: kind).bytes, want: want, label: "the bytes of {name} held as {kind.name}")
+	expectCount(emittedLayoutOf(ms, p: p, t: t, holding: kind).bytes, want: want, label: "the bytes of {name} held as {kind.name}")
 	expectCount(ast.emittedStride(p, tt: ms.types, t: t, holding: kind), want: want, label: "the stride of {name} held as {kind.name}")
 end 'expectWay'
 
@@ -100,7 +169,7 @@ function expectHeld(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID, nam
 		expectWay(ms, p: p, t: t, holder: holder, name: name)
 	end 'holders'
 	let form = ast.formKind(ms.types, reads: p.types, t: t)
-	if drops(currentLayout(ms, p: p, t: t, holding: form)) != ownsWay(form) then panic("{name}: the layout is wrong on whether its holder drops it")
+	if drops(emittedLayoutOf(ms, p: p, t: t, holding: form)) != ownsWay(form) then panic("{name}: the layout is wrong on whether its holder drops it")
 	if holderDrops(ms.types, reads: p.types, t: t) != ownsWay(form) then panic("{name}: holderDrops is wrong")
 	let element = ast.elementKind(ms.types, reads: p.types, b: p.builtins, t: t)
 	let bytes = documentedBytes(ms, p: p, t: t, holding: element)
@@ -112,13 +181,15 @@ function expectHeld(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID, nam
 	expectCount(try stride as Count otherwise panic("a stride below 0"), want: bytes, label: "the stride of an array of {name}")
 end 'expectHeld'
 
-// documentedMarker is the word that no value of the payload of the union t is: the one below a range's least, past a type's last
-// case or past true, and 0 for an address.
+// documentedMarker is the word that a register holds for the empty case of the union t, held as its payload, which no value of the payload is:
+// the one below a range's least, past a type's last case or past true, and 0 for an address. In the narrow layout it is the index of the case
+// where the bytes of the payload have no pattern to spare.
 function documentedMarker(ms ast.ModuleState, p ast.Project, t ast.TypeID) returns Word
 	let payload = nichePayload(ms.types, reads: p.types, owner: t, caseIndex: payloadCase(ms.types, reads: p.types, t: t))
 	let kind = ast.typeKind(ms.types, reads: p.types, t: payload)
 	if kind == ast.TypeKind.primBool then return 2
 	if kind == ast.TypeKind.enumTy then return ast.typeEntry(ms.types, reads: p.types, t: payload).cases.count() as Word
+	if kind == ast.TypeKind.intRange and laysNarrow(p) and not documentedSpares(ms, p: p, t: payload) then return wordAt(emptyCase(ms.types, reads: p.types, t: t))
 	if kind == ast.TypeKind.intRange then return ast.typeEntry(ms.types, reads: p.types, t: payload).minVal.sub(ast.I128.one()).toSigned() as Word
 	return 0
 end 'documentedMarker'
@@ -126,10 +197,12 @@ end 'documentedMarker'
 // expectSpare holds the word that stands for the empty case of a union held as its payload, where it is one word.
 function expectSpare(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID, name String)
 	if not ast.heldAsPayload(ms.types, reads: p.types, t: t) or ast.heldAsString(ms.types, reads: p.types, t: t) then return
-	let layout = currentLayout(ms, p: p, t: t, holding: ast.formKind(ms.types, reads: p.types, t: t))
-	let word = try layout.spareWord() otherwise panic("{name}: a union held as its payload with no spare pattern")
+	let layout = emittedLayoutOf(ms, p: p, t: t, holding: ast.formKind(ms.types, reads: p.types, t: t))
 	let want = documentedMarker(ms, p: p, t: t)
-	if word as Word != want then panic("{name}: the spare pattern of its layout is {word}, not the {want} documented")
+	if layout.kind != ast.StorageKind.cases 'spared'
+		let word = try layout.spareWord() otherwise panic("{name}: a union held as its payload with no spare pattern")
+		if word as Word != want then panic("{name}: the spare pattern of its layout is {word}, not the {want} documented")
+	end 'spared'
 	let marker = emptyMarker(p, tt: ms.types, t: t)
 	if marker != want then panic("{name}: its empty marker is {marker}, not the {want} documented")
 end 'expectSpare'
@@ -148,13 +221,13 @@ function expectFields(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID, n
 	let want = documentedPlaces(ms, p: p, t: t)
 	// The slot may not have laid t out yet, and has once it is asked.
 	expectPlaces(ms, p: p, t: t, want: want, name: name)
-	let layout = currentLayout(ms, p: p, t: t, holding: ast.HoldingKind.inPlace)
+	let layout = emittedLayoutOf(ms, p: p, t: t, holding: ast.HoldingKind.inPlace)
 	expectPlaces(ms, p: p, t: t, want: want, name: name)
 	for (i, at) in want.enumerated() 'places'
 		expectCount(ast.partOffset(ms.types, reads: p.types, layout: layout, index: i as Count), want: at, label: "place {i} of {name}")
 		expectCount(recordFieldOffset(p, tt: ms.types, owner: t, index: i as Count), want: at, label: "the offset of field {i} of {name}")
 	end 'places'
-	expectCount(layout.bytes, want: documentedContents(ms, p: p, t: t), label: "the box of {name}")
+	expectCount(layout.bytes, want: documentedBytes(ms, p: p, t: t, holding: ast.HoldingKind.inPlace), label: "the box of {name}")
 	expectDrops(ms, p: p, t: t, layout: layout, places: want, name: name)
 end 'expectFields'
 
@@ -180,7 +253,7 @@ function expectDrops(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID, la
 end 'expectDrops'
 
 function expectPayloads(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID, name String)
-	let layout = currentLayout(ms, p: p, t: t, holding: ast.HoldingKind.inPlace)
+	let layout = emittedLayoutOf(ms, p: p, t: t, holding: ast.HoldingKind.inPlace)
 	var largest = 0 as Count
 	for c in 0 upto casesOf(ms.types, reads: p.types, owner: t) 'cases'
 		let want = documentedPayloads(ms, p: p, t: t, caseIndex: c)
@@ -188,7 +261,7 @@ function expectPayloads(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID,
 			expectCount(ast.payloadOffsetIn(ms.types, reads: p.types, layout: layout, caseIndex: c, index: i as Count), want: at, label: "place {i} of case {c} of {name}")
 			expectCount(payloadOffset(p, tt: ms.types, owner: t, caseIndex: c, index: i as Count), want: at, label: "the offset of payload {i} of case {c} of {name}")
 		end 'payloads'
-		let bytes = documentedCase(table.itemAt(want, at: table.predecessor(want.count())))
+		let bytes = documentedCase(p, ends: table.itemAt(want, at: table.predecessor(want.count())))
 		expectCount(ast.caseBytesIn(ms.types, reads: p.types, layout: layout, caseIndex: c), want: bytes, label: "case {c} of {name}")
 		expectCount(caseBoxBytes(p, tt: ms.types, owner: t, caseIndex: c), want: bytes, label: "the box of case {c} of {name}")
 		if bytes > largest then largest = bytes
@@ -219,7 +292,7 @@ function told(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID) returns S
 		for i in 0 to fieldsOf(ms.types, reads: p.types, owner: t) 'each'
 			text = "{text} {recordFieldOffset(p, tt: ms.types, owner: t, index: i)}"
 		end 'each'
-		return "{text} of {currentLayout(ms, p: p, t: t, holding: ast.HoldingKind.inPlace).bytes}"
+		return "{text} of {emittedLayoutOf(ms, p: p, t: t, holding: ast.HoldingKind.inPlace).bytes}"
 	end 'fields'
 	if kind != ast.TypeKind.unionTy then return text
 	for c in 0 upto casesOf(ms.types, reads: p.types, owner: t) 'cases'
@@ -286,8 +359,45 @@ function representatives(mutates ms ast.ModuleState, p ast.Project) returns ast.
 	return types
 end 'representatives'
 
-// representativeLayouts are what told says of each of representatives.
-function representativeLayouts() returns ast.StringList
+// narrowLayouts are what told says of each of representatives in the narrow layout.
+function narrowLayouts() returns ast.StringList
+	let address = "8 dropped; element 8 copied alone"
+	let text = "16 dropped; element 16 copied alone"
+	var want = ast.StringList from ["1; element 1", "1; element 1", "8; element 8", text.clone(), address.clone(), "8 dropped; element 24"]
+	want.push("8 dropped; element 16; fields 0 1 8 16 of 16")
+	want.push("{address}; fields 0 8 24 40 41 of 48")
+	for number in [1, 1, 1, 2, 8, 8, 1] 'numbers'
+		want.push("{number}; element {number}")
+	end 'numbers'
+	want.push(text.clone())
+	want.push(address.clone())
+	want.push(address.clone())
+	want.push("8 dropped; element 8; fields 0 of 8")
+	want.push("8 dropped; element 40; fields 0 8 32 33 of 40")
+	want.push("8 dropped; element 40; fields 0 16 24 40 of 40")
+	want.push("8 dropped; element 16; fields 0 8 9 10 of 16")
+	want.push("{address}; fields 0 8 24 48 of 48")
+	// A full byte has no pattern to spare, so the index of the case lies beside it, and is the word of the empty case.
+	want.push("2; element 2; empty 1; case 8 9 of 16; case 8 of 8")
+	want.push("2; element 2; empty 0; case 8 of 8; case 8 9 of 16")
+	for empty in [2, 4, -8] 'niches'
+		want.push("1; element 1; empty {empty}; case 8 9 of 16; case 8 of 8")
+		want.push("1; element 1; empty {empty}; case 8 of 8; case 8 9 of 16")
+	end 'niches'
+	want.push("{address}; case 8 16 of 16; case 8 of 8")
+	want.push("{address}; case 8 of 8; case 8 16 of 16")
+	want.push("{address}; empty 0; case 8 16 of 16; case 8 of 8")
+	want.push("{address}; empty 0; case 8 of 8; case 8 16 of 16")
+	want.push("{text}; case 8 24 of 24; case 8 of 8")
+	want.push("{text}; case 8 of 8; case 8 24 of 24")
+	want.push("1; element 1; case 8 of 8; case 8 of 8; case 8 of 8")
+	want.push("{address}; case 8 16 of 16; case 8 16 of 16; case 8 of 8")
+	want.push("{address}; case 8 24 of 24; case 8 9 of 16; case 8 of 8; case 8 16 of 16; case 8 16 of 16")
+	return want
+end 'narrowLayouts'
+
+// wholeLayouts are what told says of each of representatives in the layout of whole words.
+function wholeLayouts() returns ast.StringList
 	var want = ast.StringList from ["8; element 8", "8; element 1", "8; element 8", "16 dropped; element 16 copied alone", "8 dropped; element 8 copied alone"]
 	want.push("8 dropped; element 24")
 	want.push("8 dropped; element 24; fields 0 8 16 24 of 24")
@@ -321,13 +431,15 @@ function representativeLayouts() returns ast.StringList
 	want.push("8 dropped; element 8 copied alone; case 8 16 of 16; case 8 16 of 16; case 8 of 16")
 	want.push("8 dropped; element 8 copied alone; case 8 24 of 24; case 8 16 of 16; case 8 of 16; case 8 16 of 16; case 8 16 of 16")
 	return want
-end 'representativeLayouts'
+end 'wholeLayouts'
 
-test 'the emitted layout of a value held each way is the documented one'
+// expectRepresentatives holds everything that ir asks of the representatives, and of a generic type over each, in the layout of purpose, to
+// want and to its documentation.
+function expectRepresentatives(purpose ast.LayoutPurpose, want ast.StringList)
 	var p = ast.Project.new("", home: ast.Home.none(), target: ast.Target.linuxX64())
+	p.switches.emittedLayout = purpose
 	var ms = ast.lendProject(p)
 	let types = representatives(ms, p: p)
-	let want = representativeLayouts()
 	expectCount(types.count(), want: want.count(), label: "the types with a layout written here")
 	for (i, t) in types.enumerated() 'types'
 		let got = told(ms, p: p, t: t)
@@ -347,12 +459,18 @@ test 'the emitted layout of a value held each way is the documented one'
 		expectDocumented(ms, p: p, t: instance)
 	end 'arguments'
 	ast.giveBack(p, ms: ms)
+end 'expectRepresentatives'
+
+test 'the emitted layout of a value held each way is the documented one'
+	expectRepresentatives(ast.LayoutPurpose.numeric, want: narrowLayouts())
+	expectRepresentatives(ast.LayoutPurpose.current, want: wholeLayouts())
 end 'the emitted layout of a value held each way is the documented one'
 
 test 'the emitted layout of random records and unions is the documented one'
 	var seed = 1 as Count
-	for at in 0 upto 60 'graphs'
+	for at in 0 upto 120 'graphs'
 		var p = ast.Project.new("", home: ast.Home.none(), target: ast.Target.linuxX64())
+		p.switches.emittedLayout = ast.LayoutPurpose.numeric if at mod 2 == 0 else ast.LayoutPurpose.current
 		var ms = ast.lendProject(p)
 		var pool = representatives(ms, p: p)
 		for i in 0 upto 12 'types'
@@ -375,16 +493,23 @@ typealias ForeignRow = (ast.ForeignKind, Count)
 
 typealias ForeignRows = Array with ForeignRow
 
+// expectForeign holds where a record of a library of C has its first field, in the layout of purpose, to first.
+function expectForeign(kind ast.ForeignKind, first Count, purpose ast.LayoutPurpose)
+	var p = ast.Project.new("", home: ast.Home.none(), target: ast.Target.linuxX64())
+	p.switches.emittedLayout = purpose
+	var ms = ast.lendProject(p)
+	let record = recordHolding(ms, name: "Foreign", held: ast.TypeIDList from [p.builtins.boolTy, p.builtins.stringTy])
+	ms.types.openEntry(record).foreignKind = kind
+	expectFields(ms, p: p, t: record, name: "a foreign record")
+	let layout = emittedLayoutOf(ms, p: p, t: record, holding: ast.HoldingKind.inPlace)
+	expectCount(ast.partOffset(ms.types, reads: p.types, layout: layout, index: 0), want: first, label: "the first field of a foreign record")
+	ast.giveBack(p, ms: ms)
+end 'expectForeign'
+
 test 'a record that belongs to a library of C starts after the words of its worker'
 	for (kind, first) in ForeignRows from [(ast.ForeignKind.library, 8), (ast.ForeignKind.pointer, 16), (ast.ForeignKind.block, 0)] 'kinds'
-		var p = ast.Project.new("", home: ast.Home.none(), target: ast.Target.linuxX64())
-		var ms = ast.lendProject(p)
-		let record = recordHolding(ms, name: "Foreign", held: ast.TypeIDList from [p.builtins.countTy, p.builtins.stringTy])
-		ms.types.openEntry(record).foreignKind = kind
-		expectFields(ms, p: p, t: record, name: "a foreign record")
-		let layout = currentLayout(ms, p: p, t: record, holding: ast.HoldingKind.inPlace)
-		expectCount(ast.partOffset(ms.types, reads: p.types, layout: layout, index: 0), want: first, label: "the first field of a foreign record")
-		ast.giveBack(p, ms: ms)
+		expectForeign(kind, first: first, purpose: ast.LayoutPurpose.numeric)
+		expectForeign(kind, first: first, purpose: ast.LayoutPurpose.current)
 	end 'kinds'
 end 'a record that belongs to a library of C starts after the words of its worker'
 

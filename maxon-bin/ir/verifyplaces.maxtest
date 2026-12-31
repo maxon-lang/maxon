@@ -51,6 +51,13 @@ type PlaceTrial
 		if not table.contains(found.get(0), fragment: fragment) then panic("{label}: the verifier says\n{found.get(0)}\nand not '{fragment}'")
 	end 'refused'
 
+	// refusesRead is refused of a new trial, which reads a field of a number at the offset through place, accessed as access.
+	static function refusesRead(mutates p ast.Project, label String, place StoragePlace, access AccessCode, offset Count, fragment String)
+		var trial = PlaceTrial.of(p)
+		let named = trial.named(place, access: access)
+		trial.refused(p, label: label, x: newLoadField(trial.into, obj: trial.address, offset: offset, place: named), fragment: fragment)
+	end 'refusesRead'
+
 	function accepted(mutates self, p ast.Project, label String, consumes x Instr)
 		let found = self.problems(p, x: x)
 		if found.count() > 0 then panic("{label} is refused: {found.get(0)}")
@@ -122,6 +129,7 @@ end 'refusedAmong'
 
 test 'a byte that is lent is moved in the low byte of a word where the layout keeps a variable of its type in one, and no other byte is'
 	var p = irProject()
+	p.switches.emittedLayout = ast.LayoutPurpose.current
 	let whole = "of an address of u64"
 	let byte = scalarAccess(1, signed: false)
 	let small = StoragePlace.make(StoragePlaceKind.whole, owner: p.builtins.byteTy, holding: ast.HoldingKind.packed)
@@ -148,6 +156,9 @@ test 'a byte that is lent is moved in the low byte of a word where the layout ke
 	var narrowWritten = slotTrial(p, bits: wholeSlot)
 	let laidWritten = narrowWritten.named(small, access: byte)
 	narrowWritten.refused(p, label: "a lent byte written in a word of the narrow layout", x: newStoreByteAt(narrowWritten.address, src: narrowWritten.address, place: laidWritten), fragment: "moves u8 at 0 {whole}")
+	var ownRead = slotTrial(p, bits: slotBitsOf(byte))
+	let ownByte = ownRead.named(small, access: byte)
+	ownRead.accepted(p, label: "a lent byte read in a byte of its own", x: newLoadByteAt(ownRead.into, addr: ownRead.address, place: ownByte))
 end 'a byte that is lent is moved in the low byte of a word where the layout keeps a variable of its type in one, and no other byte is'
 
 test 'an access that says nothing, or other bytes than its operation moves, is refused'
@@ -165,17 +176,23 @@ test 'an access that says nothing, or other bytes than its operation moves, is r
 	held.refused(p, label: "a value held in place that is loaded", x: newLoadField(held.into, obj: held.address, offset: 0, place: rawArea()), fragment: "moves 8 bytes, and its access says of a value held in place")
 end 'an access that says nothing, or other bytes than its operation moves, is refused'
 
+// A bool that a holder keeps as a word has 8 bytes in the layout of whole words, and 1 in the narrow one.
 test 'a number s register may move the fewer bytes that its place s layout keeps, and no other register or place'
 	var p = irProject()
+	p.switches.emittedLayout = ast.LayoutPurpose.current
+	let flag = StoragePlace.make(StoragePlaceKind.whole, owner: p.builtins.boolTy, holding: ast.HoldingKind.word)
 	let kept = ast.HeldPartList from [ast.HeldPart.make(p.builtins.boolTy, holding: ast.HoldingKind.word)]
 	let narrow = boxOf(p, box: ast.BodyBox.environment, held: kept, purpose: ast.LayoutPurpose.proposed).partAt(0).clone()
-	var typed = PlaceTrial.of(p)
-	let word = typed.named(StoragePlace.make(StoragePlaceKind.whole, owner: p.builtins.boolTy, holding: ast.HoldingKind.word), access: partAccess(narrow))
-	typed.refused(p, label: "a word's place read as a byte", x: newLoadField(typed.into, obj: typed.address, offset: 0, place: word), fragment: "has the access of 1 bytes as word of a whole bool, which its layout keeps as of 8 bytes as word")
+	PlaceTrial.refusesRead(p, label: "a word's place read as a byte", place: flag, access: partAccess(narrow), offset: 0, fragment: "has the access of 1 bytes as word of a whole bool, which its layout keeps as of 8 bytes as word")
 	var managed = PlaceTrial.of(p)
 	let reference = managed.fn.b.f.newReg(IrKind.kindManaged)
 	let lent = managed.truth(p, signed: false)
 	managed.refused(p, label: "a reference read of a byte", x: newLoadAt(reference, addr: managed.address, filled: false, place: lent), fragment: "moves 8 bytes, and its access says of 1 bytes as word")
+	p.switches.emittedLayout = ast.LayoutPurpose.numeric
+	var own = PlaceTrial.of(p)
+	let byte = own.named(flag, access: partAccess(narrow))
+	own.accepted(p, label: "a byte's place read as a byte", x: newLoadField(own.into, obj: own.address, offset: 0, place: byte))
+	PlaceTrial.refusesRead(p, label: "a byte's place read as a word", place: flag, access: wordAccess, offset: 0, fragment: "has the access of 8 bytes as word of a whole bool, which its layout keeps as of 1 bytes as word")
 end 'a number s register may move the fewer bytes that its place s layout keeps, and no other register or place'
 
 test 'an access of a place that its function does not have is refused'
@@ -185,14 +202,25 @@ test 'an access of a place that its function does not have is refused'
 	past.refused(p, label: "a place past the function's", x: newMoveAt(past.into, addr: past.address, place: placedAt(2, access: wordAccess)), fragment: "names place 2 of 1")
 end 'an access of a place that its function does not have is refused'
 
-test 'an access of other bytes than its place has is refused'
+// expectOtherBytesRefused holds a Count's place and a packed bool's, which have the same bytes in every layout, to those in this one.
+function expectOtherBytesRefused(layout ast.LayoutPurpose)
 	var p = irProject()
-	var word = PlaceTrial.of(p)
-	let half = word.named(partOf(p, index: textPart, holding: ast.HoldingKind.word), access: wordAccess)
-	word.refused(p, label: "a word of a String", x: newLoadField(word.into, obj: word.address, offset: 0, place: half), fragment: "has the access of 8 bytes as word of part 0 of ByteIterator, which its layout keeps as of 16 bytes as string")
+	p.switches.emittedLayout = layout
+	let position = partOf(p, index: positionPart, holding: ast.HoldingKind.word)
+	PlaceTrial.refusesRead(p, label: "four bytes of a Count", place: position, access: accessWith(4, signed: false, what: Representation.word), offset: positionOffset, fragment: "has the access of 4 bytes as word of part 1 of ByteIterator, which its layout keeps as of 8 bytes as word")
 	var signed = PlaceTrial.of(p)
 	let extended = signed.truth(p, signed: true)
 	signed.refused(p, label: "an unsigned byte read signed", x: newLoadByteAt(signed.into, addr: signed.address, place: extended), fragment: "has the access of 1 bytes as word, its sign extended of a whole bool, which its layout keeps as of 1 bytes as word")
+end 'expectOtherBytesRefused'
+
+test 'an access of other bytes than its place has is refused'
+	for layout in [ast.LayoutPurpose.current, ast.LayoutPurpose.numeric] 'layouts'
+		expectOtherBytesRefused(layout)
+	end 'layouts'
+	var p = irProject()
+	p.switches.emittedLayout = ast.LayoutPurpose.current
+	let half = partOf(p, index: textPart, holding: ast.HoldingKind.word)
+	PlaceTrial.refusesRead(p, label: "a word of a String", place: half, access: wordAccess, offset: 0, fragment: "has the access of 8 bytes as word of part 0 of ByteIterator, which its layout keeps as of 16 bytes as string")
 end 'an access of other bytes than its place has is refused'
 
 test 'an access at another offset than its place has is refused'
@@ -203,10 +231,8 @@ test 'an access at another offset than its place has is refused'
 	var address = PlaceTrial.of(p)
 	let named = address.position(p)
 	address.refused(p, label: "a field's address", x: newFieldAddr(address.into, obj: address.address, offset: 0, place: named), fragment: "goes to offset 0 for part 1 of ByteIterator")
-	var whole = PlaceTrial.of(p)
 	let number = StoragePlace.make(StoragePlaceKind.whole, owner: p.builtins.countTy, holding: ast.HoldingKind.word)
-	let value = whole.named(number, access: wordAccess)
-	whole.refused(p, label: "a whole value", x: newLoadField(whole.into, obj: whole.address, offset: 8, place: value), fragment: "goes to offset 8 for a whole")
+	PlaceTrial.refusesRead(p, label: "a whole value", place: number, access: wordAccess, offset: 8, fragment: "goes to offset 8 for a whole")
 end 'an access at another offset than its place has is refused'
 
 // The box of the tests below: a byte, a signed halfword, a reference and a word of 32 bits, as the narrow layout keeps them, and the
