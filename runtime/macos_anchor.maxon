@@ -361,7 +361,8 @@
 	// child is not started before. Go has no counterpart: no process of Go's outlives its starter to end what the starter left.
 	function anchorStarted(run Count, brokers bool, startAddress Count) returns Count
 		var programEnd = 0 as Count
-		if not anchorPipeReader(__Raw.addressOf(programEnd)) then return setupFailure()
+		let unwatched = programEndWatched(__Raw.addressOf(programEnd))
+		if unwatched != 0 then return unwatched
 		var anchorsEnd = 0 as Count
 		var channel = 0 as Count
 		if not pipeMade(__Raw.addressOf(anchorsEnd), writerAddress: __Raw.addressOf(channel), answered: true) then return setupFailure()
@@ -455,29 +456,6 @@
 		if error != 0 then return __Raw.wrappingSub(0, right: error)
 		return pid
 	end 'groupSpawn'
-
-	// anchorPipeReader stores at an address the read end of the pipe of the anchors (schedAnchorPipeOffset), which the first anchor
-	// makes, and says whether there is one. The write end is never closed: the program's end closes it, which every anchor reads as its
-	// own. Of two that make the pipe at once, the one that stores it first wins and the other closes its own.
-	function anchorPipeReader(readerAddress Count) returns bool
-		let scheduler = schedulerOfThread()
-		var stored = __Raw.loadAcquire(scheduler, offset: schedAnchorPipeOffset)
-		if stored == 0 'unmade'
-			var reader = 0 as Count
-			var writer = 0 as Count
-			if not pipeMade(__Raw.addressOf(reader), writerAddress: __Raw.addressOf(writer), answered: false) then return false
-			let fresh = __Raw.wrappingAdd(reader, right: 1)
-			stored = __Raw.compareExchange(scheduler, offset: schedAnchorPipeOffset, expected: 0, desired: fresh)
-			if stored == 0 'won'
-				stored = fresh
-			end 'won' else 'lost'
-				closeFd(reader)
-				closeFd(writer)
-			end 'lost'
-		end 'unmade'
-		__Raw.storeWord(readerAddress, offset: 0, value: __Raw.wrappingSub(stored, right: 1))
-		return true
-	end 'anchorPipeReader'
 
 	// pipeMade makes a pipe whose ends do not wait and close on exec (eventPipe), or where its reader answers two sockets
 	// (eventSocketPair), stores its read and write ends at two addresses, and says whether the system made it.

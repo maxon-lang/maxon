@@ -559,23 +559,34 @@
 	// whose relay only wakes this wait: a library may close the worker's end of the socket and go on, and a process that it
 	// started may hold that end after the worker. The run is asked before the socket, so that a byte that the worker sent before it
 	// ended is found.
+	//
+	// Where the reaper was ended from outside and the system gives no pidfd, nothing tells of the worker's end. The wait then goes on in slices
+	// and asks the run after each, as the wait for any run does (runParkBound), where Go's pidWait blocks in a wait that only a parent can make.
 	function foreignPolled(worker Count, socket Count, deadline Count) returns ForeignWait
 		let wait = waitOf(wordAt(worker, offset: foreignRun))
 		let polls = __Raw.frameBuffer(foreignPollsBytes)
 		let time = __Raw.frameBuffer(linuxTimespecBytes)
 		var replies = socket
+		var slice = endSliceNanos
 		while true 'wait'
+			let ending = foreignEndFd(wait)
 			pollSet(polls, index: foreignPollSocket, fd: replies)
-			pollSet(polls, index: foreignPollEnd, fd: foreignEndFd(wait))
+			pollSet(polls, index: foreignPollEnd, fd: ending)
 			// The end that an earlier wait has read of the relay is not there again.
 			let seen = isReaped(wait)
-			if seen or deadline != eventNoDeadline then foreignTimeLeft(time, deadline: 0 if seen else deadline)
+			let untold = ending == noPidfd
+			var bound = foreignLookAtOnce if seen else deadline
+			if untold and not seen 'sliced'
+				bound = slicedUntil(deadline, slice: slice)
+				slice = nextSlice(slice)
+			end 'sliced'
+			if bound != eventNoDeadline then foreignTimeLeft(time, deadline: bound)
 			enterBlocking()
-			let ready = __Raw.syscall5(linuxSysPpoll, arg1: polls, arg2: foreignPollCount, arg3: time if seen or deadline != eventNoDeadline else noTimeout, arg4: 0, arg5: linuxSignalMaskBytes)
+			let ready = __Raw.syscall5(linuxSysPpoll, arg1: polls, arg2: foreignPollCount, arg3: time if bound != eventNoDeadline else noTimeout, arg4: 0, arg5: linuxSignalMaskBytes)
 			exitBlocking()
 			if interrupted(ready) then continue 'wait'
 			if failed(ready) then return ForeignWait.failed
-			let ended = seen or (pollAnswered(polls, index: foreignPollEnd) and childExitSeen(wait, child: wordAt(wait, offset: waitChildOffset)))
+			let ended = seen or ((untold or pollAnswered(polls, index: foreignPollEnd)) and childExitSeen(wait, child: wordAt(wait, offset: waitChildOffset)))
 			if replies != noFd 'woken'
 				let got = foreignWakesTaken(replies, waits: false)
 				if not failed(got) and got != 0 then return ForeignWait.replied
@@ -593,10 +604,13 @@
 
 	let foreignPollCount = 2 as Count
 
+	// A deadline that has passed, of a poll that only looks: 0 is none (eventNoDeadline).
+	let foreignLookAtOnce = 1 as Count
+
 	let foreignPollsBytes = foreignPollCount * linuxPollFdBytes
 
-	// foreignEndFd is what is readable once there is something to ask the run of the worker's end: its relay, or the worker's own pidfd where
-	// the reaper was ended from outside (markLost), whose relay is readable for good then.
+	// foreignEndFd is what is readable once there is something to ask the run of the worker's end: its relay, or where the reaper was ended from
+	// outside (markLost), whose relay is readable for good then, the worker's own pidfd, noPidfd where the system gives none, which a poll passes by.
 	function foreignEndFd(wait Count) returns Count
 		if runStatusLost(wait) then return wordAt(wordAt(wait, offset: waitChildOffset), offset: openHostOffset)
 		return relayFd(runOfWait(wait), reaperEnd: false)

@@ -70,14 +70,14 @@
 
 #if os(Linux)
 	// The reaper's argument vector: its name, the marker, the room of the child's id (childShown), the decimal numbers of its end of the
-	// relay, of the program's pidfd, of the fds of the child's standard input, output and error, of the thread that traces the child or
+	// relay, of what tells of the program's end, of the fds of the child's standard input, output and error, of the thread that traces the child or
 	// unset (runTracedOffset) and of the mask of the standard signals that the program had, for the child, since the reaper starts with them
 	// blocked (execMask), then the child's program and the child's own vector, which may be empty.
 	let reaperChildIndex = 2 as Count
 
 	let reaperRelayIndex = 3 as Count
 
-	let reaperPidfdIndex = 4 as Count
+	let reaperProgramIndex = 4 as Count
 
 	let reaperStreamsIndex = 5 as Count
 
@@ -200,9 +200,9 @@
 	// The program sends requests, a word each:
 	// REAP (relayAskedReap) asks the reaper to reap the child whose STATUS the run has read, and CHILDLESS (relayAskedChildless)
 	// asks to be told once no child of the reaper runs, the child it holds having ended: at once where none does, after STATUS, and
-	// once for all the requests made before the answer. The program's close or shutdown of its side is the run's release, which
-	// drops a request not yet answered; a CHILDLESS may still be on its way then, so every read of an answer passes it by
-	// (linux_subprocess.maxon: relayAnswer). The run's child, before its execve and so before START, sends HELD, its id, by which the
+	// once for all the requests made before the answer. The program's close or shutdown of its side is the run's release, never the
+	// program's end (programEndOpened), and drops a request not yet answered; a CHILDLESS may still be on its way then, so every read of an
+	// answer passes it by (linux_subprocess.maxon: relayAnswer). The run's child, before its execve and so before START, sends HELD, its id, by which the
 	// program knows that it may run though no START comes (linux_subprocess.maxon: reaperStarted), and to a traced run's
 	// the program answers TRACED, the errno of the trace it made of the child, 0 for none (linux_subprocess.maxon: awaitTracer).
 	let relayStartBytes = 16 as Count
@@ -225,8 +225,9 @@
 
 	let relayErrnoOffset = 8 as Count
 
-	// The reaper's poll: the program's pidfd, the relay, the signalfd of SIGCHLD and, while a CHILDLESS is asked for, the pidfd of one child
-	// that runs, a struct pollfd each.
+	// The reaper's poll, a struct pollfd each: what tells of the program's end, the relay, the signalfd of SIGCHLD and, while a CHILDLESS is asked
+	// for, the pidfd of one child that runs. The first is the program's pidfd, which is readable then, or a copy of the watched end of its life
+	// descriptor, which hangs up then (programEndOpened): a poll reports either, asked for or not.
 	let reaperPollProgram = 0 as Count
 
 	let reaperPollRelay = 1 as Count
@@ -325,7 +326,7 @@
 		if not isMarker(startWord(1 + startMarkerIndex), name: reaperName) then return
 		if startWord(0) < reaperVectorIndex then refuse(reaperRefusedMessage)
 		let relay = decimalArgument(startWord(1 + reaperRelayIndex))
-		let program = decimalArgument(startWord(1 + reaperPidfdIndex))
+		let program = decimalArgument(startWord(1 + reaperProgramIndex))
 		if not fdOpen(relay) or not fdOpen(program) then refuse(reaperRefusedMessage)
 		let run = startedRecord(reaperName)
 		var traced = unset
@@ -500,7 +501,7 @@
 	// quietOwnFds gives up every fd the process holds of the program's but its standard streams, which takeStreams made the null
 	// device, and those of its own that it keeps, any of them noFd: every other is closed, so that the reaper holds no other run's pipe
 	// and no file a run of it would find busy. An fd that stayed open here would hide the end of the child from whoever reads the
-	// other end, so a refusal of one way goes on to the next: close_range, which is Linux 5.9's where the floor is 5.3, the listing of
+	// other end, so a refusal of one way goes on to the next: close_range, which is Linux 5.9's, the listing of
 	// the fds, which a full table of files or a /proc that is not there refuses, and each number below the limit. Go has no
 	// counterpart: no process of its own lies between a program and its child.
 	function quietOwnFds(first Count, second Count, third Count = noFd)
@@ -603,7 +604,8 @@
 	// child that it missed is taken, and no other may come.
 	//
 	// The program's end, however it came (a SIGKILL leaves the program no code to run), ends the run's tree before the reaper exits,
-	// by the one end of a Linux tree (belowEnded), whether or not the run was let go: a release leaves the tree to the program's life.
+	// by the one end of a Linux tree (belowEnded), whether or not the run was let go: a release leaves the tree to the program's life, so the
+	// relay's end says nothing of the program's.
 	// Go has no counterpart: its SysProcAttr.Pdeathsig belongs to the thread that started the child, and reaches the child alone,
 	// never what the child started.
 	function reaperLoop(run Count, child Count, serverWatch Count, relay Count, program Count, signals Count)

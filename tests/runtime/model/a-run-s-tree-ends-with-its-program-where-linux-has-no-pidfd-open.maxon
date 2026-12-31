@@ -1,0 +1,182 @@
+// Linux without pidfd_open gives a run's reaper no pidfd of the program and a wait none of the child. The reaper hears of the program's end by the
+// program's life descriptor (programEndWatched), and a wait whose run has lost its reaper looks for the child's end again and again.
+//
+// The first program that the test runs loses the reaper of a run and that of a foreign library's worker, and each child ends only once the loss is
+// known: neither wait may sleep past that end. The second keeps one run and lets another go, whose child goes on after the release. The test kills it
+// with SIGKILL at any step of that, after as many lines of its as it draws, and waits for each child that has come. Those children block for
+// good, so nothing but their reapers ends them, and what else the program leaves the model looks at (leftBehind). The program is detached, since the
+// end of a run of the test's would end what it left.
+//
+// Each filter is of the thread that runs that program's main and is put before its first process operation, since the runtime asks for a pidfd once
+// and keeps the answer.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-harness: processors 1 2, steps 4198446
+// with: runtime/deadlines
+// with: runtime/denials
+// with: runtime/ends
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/looks
+// with: runtime/members
+// with: runtime/orphanedworkers
+// with: runtime/runs
+//> the waits that lost their reapers ended with their children
+//> the children ended with the program that was killed
+
+let losesReapers = "loses"
+
+let startsRuns = "starts"
+
+let staysForGood = "stays"
+
+// The lines of the second program and its children: one of each run, one once the second run was let go, and one of that run's child after it.
+let keptLine = "kept"
+
+let releasedLine = "released"
+
+let letGoLine = "let go"
+
+let goesOnLine = "goes on"
+
+let linesBeforeGoingOn = 3 as Count
+
+// How long the child of the run that was let go is left alone before the look that finds whether it still runs: long enough for a reaper that takes
+// the release for the program's end to have ended it, most times. A reaper that does not leaves nothing to the time.
+let leftAloneNanos = 10 * nanosPerMilli
+
+typealias Counts = Array with Count
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	let mode = ownArgument(verbArgument)
+	if streq(mode, right: losesReapers) 'loses'
+		reapersLost()
+		return 0
+	end 'loses'
+	if streq(mode, right: startsRuns) then runsStarted(ownArgument(2))
+	if streq(mode, right: staysForGood) then blockedAfter(ownArgument(lineArgument), port: ownArgument(2))
+	let argv = bytesWithOwnBox()
+	token(argv, text: ownPath())
+	token(argv, text: losesReapers)
+	_ = runOutput(runStarted(argv, argc: 2, output: spawnOutputCollect, flags: 0), ms: noDeadline)
+	print("the waits that lost their reapers ended with their children\n")
+	killedAtAnyStep()
+	print("the children ended with the program that was killed\n")
+	return 0
+end 'main'
+
+// withoutPidfds keeps the running thread, and has the system give the program no pidfd.
+function withoutPidfds()
+	if not schedPin() then panic("main cannot keep its thread")
+	callRefused(linuxSysPidfdOpen, errno: linuxEnosys)
+	if (pidfdProbe() and pidfdOpenRefused) == 0 then panic("the system gave a pidfd")
+end 'withoutPidfds'
+
+function reapersLost()
+	withoutPidfds()
+	runLosesReaper()
+	workerLosesReaper()
+	schedUnpin()
+end 'reapersLost'
+
+function runLosesReaper()
+	let rendezvous = rendezvousOpen()
+	let argv = memberTokens(keptLine, port: portOfRendezvous(rendezvous))
+	let run = subprocessSpawnStreaming(programOf(argv), argv: argv, argc: memberTokenCount, cwd: "", flags: 0, env: 0, envInherit: spawnEnvironmentParent)
+	dropBytes(argv)
+	if run == noHandle then panic("the streaming child did not start")
+	let member = heldMember(rendezvous, line: keptLine, step: "the streaming child")
+	if failed(signalProcess(wordAt(runWaitOf(run), offset: waitReaperOffset), signal: killSignal)) then panic("the run's reaper was not killed")
+	if not subprocessAwaitLoss(run) then panic("the run's status was not lost")
+	memberLetGo(member)
+	if subprocessWaitExit(run, ms: noDeadline) != reapedElsewhereAnswer then panic("the wait gave a status that no one told it")
+	subprocessReleaseHandle(run)
+	rendezvousClose(rendezvous)
+end 'runLosesReaper'
+
+function workerLosesReaper()
+	let worker = handWorker()
+	let ending = endedAfterItsReaper(worker)
+	if not streq(ending, right: "crashed {killSignal}") then panic("the call of a worker that killed itself {ending}")
+	foreignClose(worker)
+end 'workerLosesReaper'
+
+// runsStarted is the life of the program that is killed, which it does not outlast.
+function runsStarted(port String)
+	withoutPidfds()
+	_ = stayingRun(keptLine, port: port)
+	subprocessReleaseHandle(stayingRun(releasedLine, port: port))
+	heldByTest(port, line: letGoLine)
+	panic("the test let the program go")
+end 'runsStarted'
+
+function stayingRun(line String, port String) returns Count
+	let argv = bytesWithOwnBox()
+	token(argv, text: ownPath())
+	token(argv, text: staysForGood)
+	token(argv, text: port)
+	token(argv, text: line)
+	return runStarted(argv, argc: memberTokenCount, output: spawnOutputDiscard, flags: 0)
+end 'stayingRun'
+
+// blockedAfter is the life of a run's child, which returns from the read of a pipe that it writes nothing to itself by no event.
+function blockedAfter(line String, port String)
+	heldByTest(port, line: line)
+	if streq(line, right: releasedLine) then tellTest(port, line: goesOnLine)
+	let pipe = __Raw.frameBuffer(pipeFdsBytes)
+	if failed(__Raw.syscall2(linuxSysPipe2, arg1: pipe, arg2: linuxOpenCloseOnExec)) then panic("no pipe")
+	while true 'blocks'
+		_ = __Raw.syscall3(linuxSysRead, arg1: pipeFd(pipe, writeEnd: false), arg2: __Raw.frameBuffer(wordBytes), arg3: 1)
+	end 'blocks'
+end 'blockedAfter'
+
+function killedAtAnyStep()
+	let rendezvous = rendezvousOpen()
+	let program = selfStarted(startsRuns, second: portOfRendezvous(rendezvous), third: "", flags: spawnFlagDetach)
+	let pid = osProcessIdentityPid(program)
+	var members = Counts.create(0)
+	var children = Counts.create(0)
+	let lines = drawnLines()
+	for _ in 0 upto lines 'come'
+		let member = memberMet(rendezvous, step: "a line of the program that is killed")
+		if not streq(memberSaid(member), right: letGoLine) then children.push(opened(memberPid(member)))
+		members.push(member)
+	end 'come'
+	var held = Counts.create(0)
+	var letGo = 0 as Count
+	for member in members 'members'
+		if lines == linesBeforeGoingOn and streq(memberSaid(member), right: releasedLine) 'goesOn'
+			letGo = member
+		end 'goesOn' else 'held'
+			held.push(member)
+		end 'held'
+	end 'members'
+	if letGo != 0 'goesOn'
+		memberLetGo(letGo)
+		let goingOn = heldMember(rendezvous, line: goesOnLine, step: "the child of the run that was let go")
+		let child = opened(memberPid(goingOn))
+		memberLetGo(goingOn)
+		greenSleep(leftAloneNanos)
+		if openHasEnded(child) then panic("the child of the run that was let go ended before its program")
+		osProcessClose(child)
+	end 'goesOn'
+	if failed(signalProcess(pid, signal: killSignal)) then panic("the program was not killed")
+	for child in children 'children'
+		if osProcessWait(child, ms: noDeadline) != processWaitEnded then panic("the wait for a child gave no end")
+		osProcessClose(child)
+	end 'children'
+	if osProcessWait(program, ms: noDeadline) != processWaitEnded then panic("the wait for the program gave no end")
+	osProcessClose(program)
+	for member in held 'held'
+		memberLetGo(member)
+	end 'held'
+	rendezvousClose(rendezvous)
+end 'killedAtAnyStep'
+
+// drawnLines is how many lines the test waits for before the kill, none to all, and all half of the times.
+function drawnLines() returns Count
+	let word = __Raw.frameBuffer(wordBytes)
+	if failed(__Raw.syscall3(linuxSysGetrandom, arg1: word, arg2: wordBytes, arg3: 0)) then panic("no random bytes")
+	let drawn = __Raw.loadWord(word, offset: 0) mod (2 * linesBeforeGoingOn)
+	return drawn if drawn < linesBeforeGoingOn else linesBeforeGoingOn
+end 'drawnLines'

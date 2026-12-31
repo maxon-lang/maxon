@@ -1,0 +1,89 @@
+// A run's reaper ends the run's tree once the program has ended, however the program ended, also where Linux has no pidfd_open. The program here is
+// this test run again. It keeps one run, lets a second go, and has the start of a third on its way, which is held once the reaper is made
+// (testHoldHolderMade), as the test kills it with SIGKILL. The run that was let go shows that the end of the program is not told by the relay: that
+// ends at the release, after which the tree lives until the program ends. The filter is of the program's OS thread alone, so the test has its pidfds.
+// with: runtime/denials
+// with: runtime/ends
+// with: runtime/members
+// with: runtime/runs
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// deadline-ms: 120000
+//> before the kill the kept child runs: true
+//> before the kill the released child runs: true
+//> before the kill the starting child runs: true
+//> after it the kept child ended: true, its reaper: true
+//> after it the released child ended: true, its reaper: true
+//> after it the starting child ended: true, its reaper: true
+
+let programMode = "program"
+
+typealias Counts = Array with Count
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	if streq(ownArgument(verbArgument), right: programMode) 'program'
+		startsRuns(ownArgument(2))
+		return 0
+	end 'program'
+	let rendezvous = rendezvousOpen()
+	let program = selfStarted(programMode, second: portOfRendezvous(rendezvous), third: "", flags: 0)
+	let names = ["kept", "released", "starting"]
+	var came = Counts.create(0)
+	for _ in names 'come'
+		came.push(memberMet(rendezvous, step: "a child of the program's runs"))
+	end 'come'
+	var children = Counts.create(0)
+	var reapers = Counts.create(0)
+	for name in names 'opened'
+		let pid = memberPid(memberOf(name, came: came))
+		children.push(opened(pid))
+		reapers.push(opened(parentOf(pid)))
+		print("before the kill the {name} child runs: {not openHasEnded(children.last())}\n")
+	end 'opened'
+	if failed(signalProcess(wordAt(runWaitOf(program), offset: waitPidOffset), signal: killSignal)) then panic("the program was not killed")
+	let until = boundAfter(monotonicNanos(), ms: memberEndsWithinMs)
+	for (index, name) in names.enumerated() 'ended'
+		print("after it the {name} child ended: {hasEnded(children, index: index as Count, until: until)}, its reaper: {hasEnded(reapers, index: index as Count, until: until)}\n")
+	end 'ended'
+	// A child that ran on ends as the test lets go of it.
+	for member in came 'members'
+		memberLetGo(member)
+	end 'members'
+	subprocessReleaseHandle(program)
+	rendezvousClose(rendezvous)
+	return 0
+end 'main'
+
+function memberOf(name String, came Counts) returns Count
+	for member in came 'members'
+		if streq(memberSaid(member), right: name) then return member
+	end 'members'
+	panic("no child of the program's runs said {name}")
+end 'memberOf'
+
+// hasEnded is whether the process that a word of a list names has ended by a time, and closes the word.
+function hasEnded(words Counts, index Count, until Count) returns bool
+	let open = try words.get(index as ElementIndex) otherwise panic("a run of the test has no word")
+	let now = monotonicNanos()
+	// A wait of no milliseconds has no bound.
+	let left = 1 if until <= now else __Raw.wrappingAdd(__Raw.wrappingSub(until, right: now) / nanosPerMilli, right: 1)
+	let ended = osProcessWait(open, ms: left) == processWaitEnded
+	osProcessClose(open)
+	return ended
+end 'hasEnded'
+
+// startsRuns is the life of the program, which is killed long before it returns.
+function startsRuns(port String)
+	let pin = schedPinToken()
+	callRefused(linuxSysPidfdOpen, errno: linuxEnosys)
+	if (pidfdProbe() and pidfdOpenRefused) == 0 then panic("the system gave the program a pidfd")
+	_ = memberRun("kept", port: port)
+	subprocessReleaseHandle(memberRun("released", port: port))
+	_ = startHeld(__Raw.codeAddress("startsLast"), argument: 0, holds: testHoldHolderMade, step: "the last start")
+	greenSleep(memberWithinMs * nanosPerMilli)
+	schedUnpinToken(pin)
+end 'startsRuns'
+
+function startsLast(_ Count) returns Count
+	return memberRun("starting", port: ownArgument(2))
+end 'startsLast'

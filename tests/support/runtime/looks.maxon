@@ -54,8 +54,9 @@
 		sleepsInCall(pid Count)
 		// A process of Linux's sleeps in the system call of a number: as sleepsInCall, for a process that sleeps in others too.
 		sleepsInCallNumbered(pid Count, number Count)
-		// The word at an address is no longer what it was, by a store of a signal's handler, which can wake nobody, or of a thread that goes
-		// into a loop with no call in it to be stopped there.
+		// The word at an address is no longer what it was, by a store of a signal's handler, which can wake nobody, of a thread that goes
+		// into a loop with no call in it to be stopped there, or of a wait that finds the status of a run lost, which wakes the waits for that of a
+		// streaming child alone.
 		storedAtNoCall(address Count, was Count)
 		// A thread is gone from its context, or another has it: the word that says so is the last that the thread stores, past any that could
 		// wake a waiter.
@@ -75,6 +76,9 @@
 		// A side of a foreign library sleeps in the system for the message that its word names: it says so before it looks for the message a
 		// last time and waits, and nobody is told as the wait begins. The thread is this program's, as foreignThread names it.
 		asleepByItsWord(address Count, word Count, thread Count)
+		// A child that nothing waits for is taken off the record that the passes and Linux's monitor reap it from: a look has the id of one that
+		// runs in hand for a moment, and puts it back with a word to nobody.
+		offTheUnwatched(pid Count)
 	end 'UnsignalledState'
 
 	// lookUntil looks until the state has come, for at most withinNanos, and is whether it has. The clock is read before each look, so that
@@ -180,8 +184,20 @@
 			threadWaits(thread) gives isWaiting(thread)
 			parkedUnderHeldMonitor(g) gives __Raw.loadAcquire(g, offset: greenStatusOffset) == greenWaiting
 			asleepByItsWord(address, word, thread) gives __Raw.loadAcquire(address, offset: 0) == word and isAsleepInSystem(thread)
+			offTheUnwatched(pid) gives takenOffUnwatched(pid)
 		end 'state'
 	end 'hasCome'
+
+	#if os(Windows)
+		function takenOffUnwatched(pid Count) returns bool
+			panic("process {pid} is on no record of the unwatched on Windows, whose jobs hold every child")
+		end 'takenOffUnwatched'
+	#else
+		// takenOffUnwatched takes a child off the record of the unwatched, which has it alone, and is whether it was there.
+		function takenOffUnwatched(pid Count) returns bool
+			return unwatchedTaken(__Raw.loadAcquire(schedulerOfThread(), offset: schedUnwatchedOffset), index: 0) == pid
+		end 'takenOffUnwatched'
+	#endif
 
 	// threadNumber is the number that the scheduler gave the thread of a context.
 	export function threadNumber(context Count) returns Count

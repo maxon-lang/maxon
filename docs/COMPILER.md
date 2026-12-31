@@ -257,7 +257,7 @@ The compiler reads the directory of temporary files
 from `TMPDIR`, and uses `/tmp` when that is unset or empty, as maxon does (the gate's step "TMPDIR unset" holds it to that);
 the build cache is in maxon's cache root, as on every host (see "Build cache"). A renewal of the seed runs on any of these
 hosts, each of which cross-builds the others' seeds (`docs/RELEASING.md`, "Renewing the seed"). Each Linux host runs `gate check` with its own seed and holds it to
-reproducing itself (see `maxon-bin/AGENTS.md`, "Building and testing"). The host's kernel is Linux 5.3 or later (WSL 2's is), which the corpus's runs of child processes need, and it has `/proc` mounted, which each run's reaper is started through.
+reproducing itself (see `maxon-bin/AGENTS.md`, "Building and testing"). The host's kernel gives the runner `pidfd_open` (Linux 5.3; WSL 2's does), which the tests that wait for a process they opened need, and it has `/proc` mounted, which each run's reaper is started through.
 
 A test that starts a program of
 its system names the host's with `#if os(...)`, as maxon's spec tests do: its shell is `cmd.exe /c` on Windows and `sh -c`
@@ -7918,7 +7918,7 @@ anything goes that names its process: the handle on Windows, the pidfd on Linux,
 This is Go's rule for a process that it has no handle of (`pidSignal` and `pidWait`, `os/exec_unix.go`), whose lock is `sigMu`. No kill goes to
 an id that may be another process's:
 
-- On **Linux** the kill goes by the pidfd that the run opened, without which none starts (`watchChild`). Where the system refuses `pidfd_send_signal`, a kill by the
+- On **Linux** the kill goes by the pidfd that the run opened. Where the system gives none (`watchChild`) or refuses `pidfd_send_signal`, a kill by the
   worker's id would not do: the reaper is its parent, and where that was killed from outside, whoever adopts the worker may wait for it at any time.
   The program asks the reaper instead, whose id is its own until the close: by a real-time signal, which the reaper keeps blocked and finds
   pending as the SIGCHLD that follows wakes it (`foreignServerLooked`), and it kills the worker while it has not waited for it. Where the

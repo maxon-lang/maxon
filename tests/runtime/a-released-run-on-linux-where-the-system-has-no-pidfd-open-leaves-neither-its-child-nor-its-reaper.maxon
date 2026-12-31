@@ -1,0 +1,34 @@
+// A run that is let go while its child runs leaves its reaper to reap the child, and the runtime to reap the reaper. Where Linux has no pidfd_open
+// no event tells of the reaper's end, and the program starts and ends nothing more here, so a look of the monitor's reaps it. The filter is of the
+// test's OS thread and is put before the program's first process operation, since the runtime asks for a pidfd once and keeps the answer.
+// with: runtime/denials
+// with: runtime/looks
+// with: runtime/members
+// with: runtime/runs
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// deadline-ms: 60000
+//> the system gives no pidfd: true
+//> after the release the child runs: true, its reaper: true
+//> after the child's end the child is gone: true, its reaper: true
+
+let goneWithinNanos = memberEndsWithinMs * nanosPerMilli
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	let pin = schedPinToken()
+	callRefused(linuxSysPidfdOpen, errno: linuxEnosys)
+	print("the system gives no pidfd: {(pidfdProbe() and pidfdOpenRefused) != 0}\n")
+	let rendezvous = rendezvousOpen()
+	let run = memberRun("released", port: portOfRendezvous(rendezvous))
+	let wait = runWaitOf(run)
+	let child = wordAt(wait, offset: waitPidOffset)
+	let reaper = wordAt(wait, offset: waitReaperOffset)
+	let member = heldMember(rendezvous, line: "released", step: "the child of the run")
+	subprocessReleaseHandle(run)
+	print("after the release the child runs: {not hasLeftTable(child)}, its reaper: {not hasLeftTable(reaper)}\n")
+	memberLetGo(member)
+	print("after the child's end the child is gone: {lookUntil(UnsignalledState.reapedByAnother(child), withinNanos: goneWithinNanos)}, its reaper: {lookUntil(UnsignalledState.reapedByAnother(reaper), withinNanos: goneWithinNanos)}\n")
+	rendezvousClose(rendezvous)
+	schedUnpinToken(pin)
+	return 0
+end 'main'

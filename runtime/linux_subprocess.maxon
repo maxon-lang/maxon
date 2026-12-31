@@ -60,15 +60,15 @@
 	let runTracedOffset = (runFileLimitOffset + wordBytes) as Count
 
 	// What the clone executes (launchDirect, launchReaper, launchReaped); the relay as socketpair writes it (the run's end then the
-	// reaper's, 32 bits each); the pidfd of the program that the reaper watches; the reaper's argument vector and the block its texts
+	// reaper's, 32 bits each); the fd by which the reaper is told of the program's end; the reaper's argument vector and the block its texts
 	// are in; and the room of one relay record.
 	let runLaunchKindOffset = (runTracedOffset + wordBytes) as Count
 
 	let runRelayOffset = (runLaunchKindOffset + wordBytes) as Count
 
-	let runProgramPidfdOffset = (runRelayOffset + pipeFdsBytes) as Count
+	let runProgramEndOffset = (runRelayOffset + pipeFdsBytes) as Count
 
-	let runReaperVectorOffset = (runProgramPidfdOffset + wordBytes) as Count
+	let runReaperVectorOffset = (runProgramEndOffset + wordBytes) as Count
 
 	let runRelayRecordOffset = (runReaperVectorOffset + wordBytes) as Count
 
@@ -120,7 +120,7 @@
 	let noUsage = 0
 
 	// reaperDecimalsBytes is the room in the reaper's arguments of its decimal numbers, each at most ten digits (an fd's 31 bits), and
-	// their terminators: the child's id, the relay, the program's pidfd, the child's three streams, whether the child is traced and the
+	// their terminators: the child's id, the relay, what tells of the program's end, the child's three streams, whether the child is traced and the
 	// mask of the standard signals.
 	let fdDecimalBytes = 11 as Count
 
@@ -200,25 +200,47 @@
 		return reaperStarted(run, reaper: pid)
 	end 'launchChild'
 
-	// prepareReaper makes what the clone of an attached run reads to execute the reaper: the relay, and the program's own pidfd, both
-	// above the standard streams so that the reaped clone's placing of the child's streams never lands on them and closed on exec but
-	// in the clone (execChild), and the reaper's argument vector, in memory the clone only reads. It gives 0, or the failure, with what
-	// it made closed.
+	// prepareReaper makes what the clone of an attached run reads to execute the reaper: the relay, and what tells of the program's end
+	// (programEndOpened), both above the standard streams so that the reaped clone's placing of the child's streams never lands on them and
+	// closed on exec but in the clone (execChild), and the reaper's argument vector, in memory the clone only reads. It gives 0, or the failure,
+	// with what it made closed.
 	function prepareReaper(run Count, path Count, vector Count) returns Count
 		__Raw.storeWord(run, offset: runLaunchKindOffset, value: launchReaper)
 		let pair = fieldAt(run, offset: runRelayOffset)
 		let made = socketPairMade(pair, kind: linuxSockSeqpacket)
 		if failed(made) then return pipeFailure(win32CodeOf(errnoOf(made)))
-		let program = aboveStreams(pidfdOpened(osProcessId()))
-		if failed(program) 'unopened'
+		var program = 0 as Count
+		let failure = programEndOpened(__Raw.addressOf(program))
+		if failure != 0 'unopened'
 			closeFd(relayFd(run, reaperEnd: false))
 			closeFd(relayFd(run, reaperEnd: true))
-			return pipeFailure(win32CodeOf(errnoOf(program)))
+			return failure
 		end 'unopened'
-		__Raw.storeWord(run, offset: runProgramPidfdOffset, value: program)
+		__Raw.storeWord(run, offset: runProgramEndOffset, value: program)
 		__Raw.storeWord(run, offset: runReaperVectorOffset, value: reaperVector(run, path: path, vector: vector, relay: relayFd(run, reaperEnd: true), program: program))
 		return 0
 	end 'prepareReaper'
+
+	// programEndOpened stores at an address an fd of a run's own that a poll reports once this process has ended, and gives 0, or the failure
+	// of the start. It is the process's pidfd, and only where the kernel gives it none (pidfdMissing) a copy of the watched end of its
+	// life descriptor (programEndWatched). The relay's end cannot tell the reaper: a release closes the relay too, and the tree of a run that was
+	// let go lives until the program ends. Go's pidWait goes on without a pidfd by a blocked wait for its own child, and the program is no
+	// child of the reaper's.
+	function programEndOpened(fdAddress Count) returns Count
+		let own = pidfdOpened(osProcessId())
+		var fd = own
+		if failed(own) and pidfdMissing(errnoOf(own)) 'without'
+			var watched = 0 as Count
+			let failure = programEndWatched(__Raw.addressOf(watched))
+			if failure != 0 then return failure
+			fd = fdCopiedFrom(watched, lowest: standardStreams)
+		end 'without' else 'pidfd'
+			fd = aboveStreams(own)
+		end 'pidfd'
+		if failed(fd) then return pipeFailure(win32CodeOf(errnoOf(fd)))
+		__Raw.storeWord(fdAddress, offset: 0, value: fd)
+		return 0
+	end 'programEndOpened'
 
 	// childStream is the fd that the run names for a standard stream of its child's, or noFd for one the child inherits.
 	function childStream(run Count, stream Count) returns Count
@@ -273,7 +295,7 @@
 		at = storedText(at, bytes: __Raw.stringBytes(childUnsaid), length: __Raw.stringLength(childUnsaid))
 		__Raw.storeWord(arguments, offset: reaperRelayIndex * wordBytes, value: at)
 		at = storedDecimal(at, value: relay)
-		__Raw.storeWord(arguments, offset: reaperPidfdIndex * wordBytes, value: at)
+		__Raw.storeWord(arguments, offset: reaperProgramIndex * wordBytes, value: at)
 		at = storedDecimal(at, value: program)
 		for stream in 0 upto standardStreams 'streams'
 			__Raw.storeWord(arguments, offset: wordsBytes(__Raw.wrappingAdd(reaperStreamsIndex, right: stream)), value: at)
@@ -296,7 +318,7 @@
 	// reaper's vector.
 	function releaseReaperArguments(run Count)
 		closeFd(relayFd(run, reaperEnd: true))
-		closeFd(wordAt(run, offset: runProgramPidfdOffset))
+		closeFd(wordAt(run, offset: runProgramEndOffset))
 		freeUncounted(wordAt(run, offset: runReaperVectorOffset))
 	end 'releaseReaperArguments'
 
@@ -484,7 +506,7 @@
 	// back the open-file limit the process started with where its limit still reads as raised (restoreFileLimit), and
 	// executes with the environment that the vector of its entries is. The clone of the program, a detached child's or the reaper's
 	// or the launcher's, puts the fds that the run names in place of its standard streams (placeStreams); the clone of the reaper
-	// places none, and keeps the relay, the program's pidfd and the fds of the child's streams open at their numbers instead, so
+	// places none, and keeps the relay, what tells of the program's end and the fds of the child's streams open at their numbers instead, so
 	// that the streams of the reaper itself never hold them. Either clone of the program keeps the fds of the run's list too
 	// (keepListedFds). The clone of the reaper or the launcher does nothing else: the starter's
 	// own start did the rest for it. When a step fails it writes the errno down the status pipe and exits.
@@ -520,7 +542,7 @@
 		end 'started'
 		if kind == launchReaper 'kept'
 			keepOnExec(run, fd: relayFd(run, reaperEnd: true))
-			keepOnExec(run, fd: wordAt(run, offset: runProgramPidfdOffset))
+			keepOnExec(run, fd: wordAt(run, offset: runProgramEndOffset))
 			for stream in 0 upto standardStreams 'streams'
 				let fd = childStream(run, stream: stream)
 				if fd != noFd then keepOnExec(run, fd: fd)
@@ -702,11 +724,10 @@
 	end 'orphanClose'
 
 	// watchChild makes the relay the run's event entry, which wakes the run's wait for the child's exit, and opens the child, pinned
-	// by its reaper, as the identity that a signal and an end of the tree go by. Once the reaper is ended from outside the child's pidfd alone
-	// wakes a wait for its end (foreignEndFd), so a run has one: an open that the system gives none for is no watch, though it is an open
-	// elsewhere (hostOpen). The program has one of itself by then (prepareReaper), so only a filter that tells the two apart refuses it. The
-	// child of a reaper that has been ended by now is pinned by nothing, and its id is still its own but for a wrap of the kernel's counter
-	// (hostSignal); one that has ended and was waited for by another is no process to open. A run it cannot watch is ended (unwatchedEnded) and
+	// by its reaper, as the identity that a signal and an end of the tree go by: by a pidfd and its start time, or where the system gives no
+	// pidfd by the start time alone (hostOpen), and then a wait for its end looks again and again once the reaper is ended from outside
+	// (runParkBound, foreignPolled). The child of a reaper that has been ended by now is pinned by nothing, and its id is still its own but for
+	// a wrap of the kernel's counter (hostSignal); one that has ended and was waited for by another is no process to open. A run it cannot watch is ended (unwatchedEnded) and
 	// let go, its reaper held first (runReaperHeld), so that no pass takes it for an adopted orphan and reaps it before what it is let go to
 	// (noteDetached), and the start fails: with the setup's failure when the end finished, and with what the end left when it did not. A test has the watch refused with testRefuseWatch, and holds the start before the reaper is held (testHoldHolderMade).
 	function watchChild(run Count) returns Count
@@ -718,8 +739,7 @@
 		var opened = 0 as Count
 		let child = memberOpen(pid, answerAddress: __Raw.addressOf(opened))
 		var entry = noEntry
-		let isPinned = child != noMember and wordAt(child, offset: openHostOffset) != noPidfd
-		if isPinned and not testHeld(schedulerOf(__Raw.threadContext()), bits: testRefuseWatch) then entry = eventRegister(relay, kind: entryKindProcess)
+		if child != noMember and not testHeld(schedulerOf(__Raw.threadContext()), bits: testRefuseWatch) then entry = eventRegister(relay, kind: entryKindProcess)
 		if entry == noEntry 'unwatched'
 			let left = unwatchedEnded(wait, child: child)
 			if child != noMember then memberRelease(child)
@@ -802,7 +822,7 @@
 	end 'reapTold'
 
 	// childExitSeen is whether the child has exited, which the relay says (STATUS, its status and usage kept in the wait then), or,
-	// where the relay ended before it said (the reaper was ended from outside, statusLost), the child's pidfd, and leaves the child
+	// where the relay ended before it said (the reaper was ended from outside, statusLost), the child's identity (hostEnded), and leaves the child
 	// unreaped: a streaming child's exit watcher settles its run here, and an end asks here whether the child runs. It never waits.
 	function childExitSeen(wait Count, child Count) returns bool
 		if isReaped(wait) then return true
@@ -836,7 +856,7 @@
 		return endedNow(wait) or hostEnded(wordAt(wait, offset: waitChildOffset))
 	end 'exitCame'
 
-	// statusAwaited waits, at a run's deadline, for the STATUS of a child that its pidfd says has exited and whose reaper has not relayed
+	// statusAwaited waits, at a run's deadline, for the STATUS of a child that hostEnded says has exited and whose reaper has not relayed
 	// it: the exit came before the deadline, though the relay alone would say that the child runs. It returns at once
 	// for one whose status a tracer holds (childOver), which no relay brings. Go's Process.pidWait (os/exec_unix.go) goes on in
 	// the same way from the exit that it sees (blockUntilWaitable) to the wait4 that gives the status, with no bound, since Go reaps the
@@ -852,13 +872,13 @@
 		mutexUnlock(wait, offset: waitLookLockOffset)
 	end 'statusAwaited'
 
-	// What waitLostKeyOffset holds where the status is lost and the system gave no watch of the child, a process at its limit of open
-	// files: a key that names no entry (entryOfKey). The wait for the exit then parks on the run's own entry, and looks again and again
-	// (runParkBound).
+	// What waitLostKeyOffset holds where the status is lost and the system gave no watch of the child, a system without pidfds or a process at
+	// its limit of open files: a key that names no entry (entryOfKey). The wait for the exit then parks on the run's own entry, and looks again
+	// and again (runParkBound).
 	let lostUnwatched = 1 as Count
 
-	// markLost says in the wait that the child's status is lost, gives the wait for its exit an entry of the child's own pidfd, and wakes
-	// the waits for the loss (subprocessAwaitLoss), which find it said.
+	// markLost says in the wait that the child's status is lost, gives the wait for its exit an entry of the child's own pidfd where it has one,
+	// and wakes the waits for the loss (subprocessAwaitLoss), which find it said.
 	// A release that evicted the run's entry before the watch was made would not see the watch, so the watch is evicted here then.
 	function markLost(wait Count, child Count)
 		let watch = hostWatch(child)

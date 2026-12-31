@@ -4670,13 +4670,13 @@ holds, and is outside the tree).
   and the reaper leads a session of its own, so that no key of a terminal and no signal to that group ends or stops it before
   it has ended the tree. The reaper is a child subreaper, so
   every process the child starts is its descendant, and so is every one of theirs whose parent has exited. An end walks
-  down from the reaper; each process it finds is opened by a pidfd and its start time, stopped, killed and waited for
+  down from the reaper; each process it finds is opened by its start time and, where the system gives one, a pidfd, stopped, killed and waited for
   through that identity, so that a process which took a listed id is never signalled, and each is ended however it was
   started, a leader of a group or a session of its own included. The reaper of a run of this program is never an end's
   victim; the reaper of another program's run that an end reaches (a run made inside the tree, or one whose program has
   ended) is ended with the tree, and no end answers a reaper (`Process.endDescendants`, the frames of a test's exit
   gate), since whether one is still there when an end looks depends on when it saw its program end. The reaper
-  watches this program through its pidfd: when this program ends, however it ends, the reaper ends the run's tree as an
+  watches this program, by its pidfd or where the system gives none by a socket that only this program holds the other end of: when this program ends, however it ends, the reaper ends the run's tree as an
   end does, then exits. It also exits once the run is released and nothing of its tree is left. A run's reaper is the program's own executable started
   again through `/proc/self/exe`, so a start throws `spawnFailed` where `/proc` is not mounted or that link cannot be
   executed, its reason naming `/proc/self/exe` and the error number, never `executableNotFound`; its first argument, the

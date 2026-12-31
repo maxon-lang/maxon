@@ -1,0 +1,49 @@
+// A foreign library's worker on Linux that ends after its reaper, which another process has killed: no process of the program's waits for the worker by
+// then, and where the system gives no pidfd no event tells of its end. A test names the files below too.
+// with: runtime/deadlines
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/looks
+// with: runtime/members
+
+#if os(Linux)
+	// The index that endsOnceTold is known by.
+	let toldIndex = 11 as Count
+
+	// Past any run of a test: a search of the machine model may keep the call from its look for as long as its clock runs.
+	let lossWithinNanos = 3600 * nanosPerSecond
+
+	// endedAfterItsReaper makes a call of C with no deadline, during which the worker's reaper is killed and then, once the call has found the
+	// worker's status lost, the worker ends, and gives how the call ended. The worker kills itself: it is a process of another's tree by then.
+	export function endedAfterItsReaper(worker Count) returns String
+		handKnown(worker, index: toldIndex, code: __Raw.codeAddress("endsOnceTold"))
+		done(worker, status: foreignBegin(worker, arguments: 1, places: 1), step: "the begin of a call")
+		done(worker, status: foreignBlockLent(worker, at: foreignArgumentOffset(0), count: 1, each: wordBytes), step: "the word that tells C to end")
+		let word = fieldAt(foreignAreaOf(worker), offset: foreignBlock(worker))
+		__Raw.storeWord(word, offset: 0, value: unset)
+		let teller = greenSpawn(__Raw.codeAddress("tellsOnceLost"))
+		greenSetArgument(teller, index: 0, value: waitOf(wordAt(worker, offset: foreignRun)))
+		greenSetArgument(teller, index: 1, value: word)
+		greenReady(teller)
+		let status = foreignCall(worker, index: toldIndex, givesText: 0)
+		_ = greenAwait(teller)
+		return endingName(worker, status: status)
+	end 'endedAfterItsReaper'
+
+	function tellsOnceLost(g Count) returns Count
+		let wait = greenArgument(g, index: 0)
+		if failed(signalProcess(wordAt(wait, offset: waitReaperOffset), signal: killSignal)) then panic("the reaper of a worker was not killed")
+		if not lookUntil(UnsignalledState.storedAtNoCall(fieldAt(wait, offset: waitLostKeyOffset), was: noEntry), withinNanos: lossWithinNanos) then panic("the call never found the worker's status lost")
+		__Raw.storeRelease(greenArgument(g, index: 1), offset: 0, value: set)
+		return 0
+	end 'tellsOnceLost'
+
+	// endsOnceTold kills its process once the word at its argument is set.
+	function endsOnceTold(call Count) returns Count
+		__Raw.standsForC()
+		while __Raw.loadAcquire(handArgument(call, index: 0), offset: 0) == unset 'untold'
+			restedInWorker(nextToNothing)
+		end 'untold'
+		return __Raw.syscall2(linuxSysKill, arg1: __Raw.syscall0(linuxSysGetpid), arg2: killSignal)
+	end 'endsOnceTold'
+#endif

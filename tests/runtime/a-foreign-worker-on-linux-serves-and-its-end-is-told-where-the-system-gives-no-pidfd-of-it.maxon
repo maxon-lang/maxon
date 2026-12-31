@@ -1,0 +1,50 @@
+// A foreign library's worker starts and answers where Linux gives the program no pidfd of another process, and where it gives none at all. A call
+// with no deadline waits then for the worker's end alone once the worker's reaper was killed from outside: no event tells of it, so the call looks
+// for it again and again (endedAfterItsReaper).
+// with: runtime/deadlines
+// with: runtime/denials
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/looks
+// with: runtime/members
+// with: runtime/orphanedworkers
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// deadline-ms: 60000
+//> a pidfd of the program's own: true, of another process: false
+//> C gave 42, and the call that its reaper's and its own end met: crashed 9
+//> a pidfd of the program's own: false, of another process: false
+//> C gave 42, and the call that its reaper's and its own end met: crashed 9
+
+let twiceIndex = 0 as Count
+
+function main() returns ExitCode
+	let pin = schedPinToken()
+	callRefusedButOf(linuxSysPidfdOpen, firstArgument: osProcessId(), errno: linuxEperm)
+	workerServed()
+	callRefused(linuxSysPidfdOpen, errno: linuxEnosys)
+	workerServed()
+	schedUnpinToken(pin)
+	return 0
+end 'main'
+
+function workerServed()
+	let worker = handWorker()
+	print("a pidfd of the program's own: {isPidfdGiven(osProcessId())}, of another process: {isPidfdGiven(workerPid(worker))}\n")
+	handKnown(worker, index: twiceIndex, code: __Raw.codeAddress("twice"))
+	done(worker, status: callOfWords(worker, index: twiceIndex, words: 1, first: 21), step: "the first call")
+	let given = foreignResult(worker)
+	print("C gave {given}, and the call that its reaper's and its own end met: {endedAfterItsReaper(worker)}\n")
+	foreignClose(worker)
+end 'workerServed'
+
+function isPidfdGiven(pid Count) returns bool
+	let pidfd = __Raw.syscall2(linuxSysPidfdOpen, arg1: pid, arg2: 0)
+	if failed(pidfd) then return false
+	closeFd(pidfd)
+	return true
+end 'isPidfdGiven'
+
+function twice(call Count) returns Count
+	__Raw.standsForC()
+	return __Raw.wrappingAdd(handArgument(call, index: 0), right: handArgument(call, index: 0))
+end 'twice'

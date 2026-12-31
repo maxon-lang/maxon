@@ -1114,7 +1114,7 @@
 	end 'askedForDump'
 
 	// childAsked asks the child of a wait for its dump and says whether it could, never another process that has the child's id by then: by
-	// the child's pidfd on Linux, whose child is another process's to reap, and elsewhere by its id under the look at the child, which
+	// the identity that the run opened on Linux (hostSignal), whose child is another process's to reap, and elsewhere by its id under the look at the child, which
 	// alone takes the child's status and with it lets go of the id. Go's Process.Signal likewise signals through the pidfd
 	// (pidfdSendSignal), or by the id under the mutex that its wait takes to reap (sigMu).
 	function childAsked(wait Count) returns bool
@@ -3550,6 +3550,56 @@
 				_ = closeOnExec(pipeFd(pair, writeEnd: true))
 				return 0
 			end 'socketPairOpened'
+		#endif
+
+		// programEndWatched stores at an address the end of the program's life descriptor that what holds a run's tree watches
+		// (schedAnchorPipeOffset), a macOS anchor or the reaper on a Linux without pidfds, and gives 0, or the failure of the start. The first
+		// start that needs the descriptor makes it. The other end is this process's alone, closed on exec from its making, so the kernel closes it as
+		// the process ends, however it ends, and the watched end then hangs up for good. A child between its clone and its execve has a copy of it
+		// too, which makes the hangup late and never wrong. Of two that make the descriptor at once, the one that stores it first wins and the other
+		// closes both ends of its own.
+		//
+		// A close of the other end would end the trees of a program that lives, so nothing in the runtime closes a descriptor that it did not make: no
+		// call of the library's closes one by its number, and C that may do so runs in a foreign library's worker, which has neither end.
+		//
+		// Go has no counterpart: no process of its own outlives its starter to end what the starter left.
+		function programEndWatched(watchedAddress Count) returns Count
+			let scheduler = schedulerOfThread()
+			var stored = __Raw.loadAcquire(scheduler, offset: schedAnchorPipeOffset)
+			if stored == 0 'unmade'
+				var watched = 0 as Count
+				var held = 0 as Count
+				let failure = programEndMade(__Raw.addressOf(watched), heldAddress: __Raw.addressOf(held))
+				if failure != 0 then return failure
+				let fresh = __Raw.wrappingAdd(watched, right: 1)
+				stored = __Raw.compareExchange(scheduler, offset: schedAnchorPipeOffset, expected: 0, desired: fresh)
+				if stored == 0 'won'
+					stored = fresh
+				end 'won' else 'lost'
+					closeFd(watched)
+					closeFd(held)
+				end 'lost'
+			end 'unmade'
+			__Raw.storeWord(watchedAddress, offset: 0, value: __Raw.wrappingSub(stored, right: 1))
+			return 0
+		end 'programEndWatched'
+
+		#if os(Linux)
+			// programEndMade makes the two ends of a life descriptor, stores the watched one and the one that this process holds at two addresses, and
+			// gives 0, or the failure of the start. They are sockets, where macOS has a pipe: a process of the same user that opens
+			// /proc/<pid>/fd/<n> becomes a writer of a pipe, which holds up its end, and gets no socket so (ENXIO).
+			function programEndMade(watchedAddress Count, heldAddress Count) returns Count
+				let pair = __Raw.frameBuffer(pipeFdsBytes)
+				let made = socketPairMade(pair, kind: sockStream)
+				if failed(made) then return pipeFailure(win32CodeOf(errnoOf(made)))
+				__Raw.storeWord(watchedAddress, offset: 0, value: pipeFd(pair, writeEnd: false))
+				__Raw.storeWord(heldAddress, offset: 0, value: pipeFd(pair, writeEnd: true))
+				return 0
+			end 'programEndMade'
+		#else
+			function programEndMade(watchedAddress Count, heldAddress Count) returns Count
+				return 0 if pipeMade(watchedAddress, writerAddress: heldAddress, answered: false) else setupFailure()
+			end 'programEndMade'
 		#endif
 
 		// nullDeviceFlags is O_RDWR | O_CLOEXEC, which the null device is opened with: openReadOnly is O_RDONLY, which is 0, with

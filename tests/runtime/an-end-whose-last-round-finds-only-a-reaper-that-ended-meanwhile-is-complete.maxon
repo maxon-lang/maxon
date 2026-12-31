@@ -3,10 +3,11 @@
 // go at any moment. The run's child, a member, has ended by itself before the end begins, so the end finds the reaper alone and waits
 // for no process that it killed. The test shortens the end's bound (testShortTreeEnd) and holds the end after its kills
 // (testHoldEndKilled), lets the run go there, waits until its reaper has ended, and keeps the end held past the bound that its first kills
-// began. Neither the event queue (testRefuseDetachedWatch) nor the let go itself (runLetGo) reaps the reaper, so it is a zombie for the
-// round that follows, which finds it ended for the first time.
+// began. Neither the event queue (testRefuseDetachedWatch) nor the let go itself nor the monitor's look (runLetGo) reaps the reaper, so it is a
+// zombie for the round that follows, which finds it ended for the first time.
 // with: runtime/members
 // with: runtime/ends
+// with: runtime/looks
 // with: runtime/runs
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 // deadline-ms: 60000
@@ -40,6 +41,7 @@ function main() returns ExitCode
 		letHeldGo()
 	end 'holds'
 	endReturned(ending)
+	orphanReap(reaperPid)
 	print("the reaper was a zombie as the last round began: {zombies == theReaper}\n")
 	print("the end is complete: {completeOrSaid(ending)}\n")
 	endDropped(ending)
@@ -49,7 +51,8 @@ function main() returns ExitCode
 end 'main'
 
 // runLetGo lets a run go with its reaper stopped meanwhile. The let go ends the reaper and then looks at the children that nothing waits
-// for (strayChildrenReaped), where a reaper that has ended by then is reaped and leaves no zombie: a stopped one ends only after that look.
+// for (strayChildrenReaped), where a reaper that has ended by then is reaped and leaves no zombie: a stopped one ends only after that look. The
+// reaper is then on the record that the monitor looks at too (unwatchedLooked), so the test takes it off, which leaves the reap to the test.
 function runLetGo(run Count, reaper Count)
 	_ = signalProcess(reaper, signal: stopSignal)
 	enterBlocking()
@@ -60,5 +63,6 @@ function runLetGo(run Count, reaper Count)
 	exitBlocking()
 	if failed(stopped) then panic("the reaper of the run was not stopped")
 	subprocessReleaseHandle(run)
+	if not lookUntil(UnsignalledState.offTheUnwatched(reaper), withinNanos: memberEndsWithinMs * nanosPerMilli) then panic("the reaper of the run was on no record")
 	_ = signalProcess(reaper, signal: continueSignal)
 end 'runLetGo'

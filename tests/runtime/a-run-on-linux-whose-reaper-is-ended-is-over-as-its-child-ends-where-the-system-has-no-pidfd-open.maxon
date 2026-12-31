@@ -1,0 +1,68 @@
+// A run whose reaper is killed from outside has lost its child's status, and its wait goes on until the child has ended. Where Linux has no
+// pidfd_open nothing tells of that end, so the wait looks for it again and again, by the start time that says whose the id is. The test lets the child
+// end only once the wait has found the status lost. The filter is of the test's OS thread and is put before the program's first process operation,
+// since the runtime asks for a pidfd once and keeps the answer.
+// with: runtime/denials
+// with: runtime/looks
+// with: runtime/members
+// with: runtime/runs
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// deadline-ms: 60000
+//> the system gives no pidfd: true
+//> a wait for the child as an open process is one that the host cannot serve: true
+//> the wait found the status lost: true
+//> the wait returned after the child's end: true, with the status lost: true
+//> after the release the reaper is gone: true
+
+let comesWithinNanos = memberEndsWithinMs * nanosPerMilli
+
+// What the green thread that waits for the run is given and gives: the run's handle, the word of its child's open process, the kind of the
+// result, and whether the child had ended as the wait returned.
+let waitedRun = 0 as Count
+
+let waitedChild = 8 as Count
+
+let waitedKind = 16 as Count
+
+let waitedOver = 24 as Count
+
+let waitedBytes = 32 as Count
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	let pin = schedPinToken()
+	callRefused(linuxSysPidfdOpen, errno: linuxEnosys)
+	print("the system gives no pidfd: {(pidfdProbe() and pidfdOpenRefused) != 0}\n")
+	let rendezvous = rendezvousOpen()
+	let run = memberRun("child", port: portOfRendezvous(rendezvous))
+	let member = heldMember(rendezvous, line: "child", step: "the child of the run")
+	let wait = runWaitOf(run)
+	let reaper = wordAt(wait, offset: waitReaperOffset)
+	let waited = alloc(waitedBytes)
+	__Raw.storeWord(waited, offset: waitedRun, value: run)
+	__Raw.storeWord(waited, offset: waitedChild, value: osProcessOpen(memberPid(member), start: 0, check: 0))
+	print("a wait for the child as an open process is one that the host cannot serve: {osProcessWait(__Raw.loadWord(waited, offset: waitedChild), ms: memberEndsWithinMs) == processWaitUnsupported}\n")
+	let waiter = greenSpawn(__Raw.codeAddress("waitsForRun"))
+	greenSetArgument(waiter, index: 0, value: waited)
+	greenReady(waiter)
+	if failed(signalProcess(reaper, signal: killSignal)) then panic("the reaper was not killed")
+	print("the wait found the status lost: {lookUntil(UnsignalledState.storedAtNoCall(fieldAt(wait, offset: waitLostKeyOffset), was: noEntry), withinNanos: comesWithinNanos)}\n")
+	memberLetGo(member)
+	_ = greenAwait(waiter)
+	print("the wait returned after the child's end: {__Raw.loadWord(waited, offset: waitedOver) == set}, with the status lost: {__Raw.loadWord(waited, offset: waitedKind) == resultReapedElsewhere}\n")
+	print("after the release the reaper is gone: {lookUntil(UnsignalledState.reapedByAnother(reaper), withinNanos: comesWithinNanos)}\n")
+	osProcessClose(__Raw.loadWord(waited, offset: waitedChild))
+	free(waited)
+	rendezvousClose(rendezvous)
+	schedUnpinToken(pin)
+	return 0
+end 'main'
+
+function waitsForRun(g Count) returns Count
+	let waited = greenArgument(g, index: 0)
+	let result = runCollected(__Raw.loadWord(waited, offset: waitedRun), ms: noDeadline)
+	__Raw.storeWord(waited, offset: waitedOver, value: set if lookUntil(UnsignalledState.exitOver(__Raw.loadWord(waited, offset: waitedChild)), withinNanos: 0) else unset)
+	__Raw.storeWord(waited, offset: waitedKind, value: subprocessResultStatusKind(result))
+	subprocessResultRelease(result)
+	return 0
+end 'waitsForRun'
