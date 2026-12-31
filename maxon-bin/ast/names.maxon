@@ -21,9 +21,9 @@ export type ProjectNames
 	var program as ModulesByName
 	var libraryAliases as NameSet
 	var extensionHosts as ModulesByName
-	// metMembers are the names by which one module finds a member of another's type that the other need not write: the
-	// requirements of every interface, and every member that an extension adds.
-	var metMembers as NameSet
+	// addedMembers are the members that extensions add, each by the last name of its extension's target before its own
+	// (nestedAliasName). A target names the declaration it extends by that declaration's own name: a typealias takes no extension.
+	var addedMembers as NameSet
 	// requirements are the requirements of every interface, by name, instance ones and static ones apart.
 	var requirements as NameSet
 	var staticRequirements as NameSet
@@ -36,7 +36,7 @@ export type ProjectNames
 	var reached as Reached
 
 	export static function unbuilt() returns ProjectNames
-		return ProjectNames{built: false, library: ModulesByName.new(), scriptlib: ModulesByName.new(), program: ModulesByName.new(), libraryAliases: NameSet.new(), extensionHosts: ModulesByName.new(), metMembers: NameSet.new(), requirements: NameSet.new(), staticRequirements: NameSet.new(), lineTellers: NameSet.new(), members: LibraryMembers.new(), noModules: ModuleIDList.create(0), reached: Reached.create(0)}
+		return ProjectNames{built: false, library: ModulesByName.new(), scriptlib: ModulesByName.new(), program: ModulesByName.new(), libraryAliases: NameSet.new(), extensionHosts: ModulesByName.new(), addedMembers: NameSet.new(), requirements: NameSet.new(), staticRequirements: NameSet.new(), lineTellers: NameSet.new(), members: LibraryMembers.new(), noModules: ModuleIDList.create(0), reached: Reached.create(0)}
 	end 'unbuilt'
 
 	// of is the index of what the modules of p declare. The typealiases of the library are indexed before its members, which
@@ -75,7 +75,7 @@ export type ProjectNames
 		for decl in module.decls 'decls'
 			match decl 'decl'
 				interfaceDecl(ifd) then self.addRequirementNames(ifd)
-				extensionDecl(xd) then self.addExtensionNames(xd)
+				extensionDecl(xd) then self.addExtensionNames(module.tree, xd: xd)
 				funcDecl(_) then continue 'decls'
 				constDecl(_) then continue 'decls'
 				typeDecl(_) then continue 'decls'
@@ -88,7 +88,6 @@ export type ProjectNames
 
 	function addRequirementNames(mutates self, ifd InterfaceDecl)
 		for method in ifd.methods 'methods'
-			metMembers.insert(method.name.clone(), value: true)
 			if method.isStatic 'static'
 				staticRequirements.insert(method.name.clone(), value: true)
 			end 'static' else 'instance'
@@ -97,15 +96,16 @@ export type ProjectNames
 		end 'methods'
 	end 'addRequirementNames'
 
-	function addExtensionNames(mutates self, xd ExtensionDecl)
+	function addExtensionNames(mutates self, t Tree, xd ExtensionDecl)
+		let target = extendedTypeName(t, xd: xd)
 		for method in xd.methods 'methods'
-			metMembers.insert(method.name.clone(), value: true)
+			addedMembers.insert(nestedAliasName(target, name: method.name), value: true)
 		end 'methods'
 		for member in xd.statics 'statics'
-			metMembers.insert(member.name.clone(), value: true)
+			addedMembers.insert(nestedAliasName(target, name: member.name), value: true)
 		end 'statics'
 		for alias in xd.aliases 'aliases'
-			metMembers.insert(alias.name.clone(), value: true)
+			addedMembers.insert(nestedAliasName(target, name: alias.name), value: true)
 		end 'aliases'
 	end 'addExtensionNames'
 
@@ -210,10 +210,11 @@ export type ProjectNames
 		return extensionHosts.getOr(name, fallback: noModules)
 	end 'extensionHostsOf'
 
-	// metsMember is whether a module may find a member of the name of another module's type though that module's public text does
-	// not hold the name (metMembers).
-	export function metsMember(name String) returns bool
-		return metMembers.has(name)
+	// metsMember is whether a module may read the member name of another module's type owner though that module's public text does
+	// not hold the name: one that an extension of the type adds too, which the check of the extension compares with the type's own,
+	// or one that an interface requires, whichever, since a bound looks for its requirements in a type that does not conform as well.
+	export function metsMember(owner String, name String) returns bool
+		return requirements.has(name) or staticRequirements.has(name) or addedMembers.has(nestedAliasName(owner, name: name))
 	end 'metsMember'
 
 	// isRequirement is whether an interface requires a method of the name, a static one where isStatic.

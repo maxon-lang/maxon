@@ -8,8 +8,8 @@
 // A dependent that cannot see the module's unmarked declarations (seesUnexported) reads an unexported declaration only through
 // text of the module it reads itself, where the name is written, or as a member of a type that it finds by a name the module's
 // text need not hold: one of the compiler's own members (the names that check.languageMembers lists), a requirement of an
-// interface the type conforms to, or the name of a member that an extension adds, which the type's own member of the name comes
-// before (ProjectNames.metsMember). One that sees them, as a module staged in a module of the library sees that module's, may
+// interface, or the name of a member that an extension adds to the type, which the type's own member of the name comes before
+// (ProjectNames.metsMember). One that sees them, as a module staged in a module of the library sees that module's, may
 // name any of them and copy any body, and its key holds the module's whole source (driver.addNamedSummaries): what the surface
 // hides is no read of it.
 //
@@ -25,7 +25,7 @@ union SurfaceOwner
 end 'SurfaceOwner'
 
 union HiddenMember
-	shown(text String)
+	shown(owner String, text String)
 	topLevel
 end 'HiddenMember'
 
@@ -40,7 +40,7 @@ type Hideable
 
 	static function make(name String, extent Extent, keyword String, owner SurfaceOwner) returns Hideable
 		let member = match owner 'owner'
-			ofType(of) gives HiddenMember.shown("{keyword} {nestedAliasName(of, name: name)}")
+			ofType(of) gives HiddenMember.shown(of.clone(), text: "{keyword} {nestedAliasName(of, name: name)}")
 			topLevel gives HiddenMember.topLevel
 		end 'owner'
 		return Hideable{name: name.clone(), extent: extent.clone(), names: StringList.create(0), member: member}
@@ -300,11 +300,11 @@ export type SurfaceDraft
 	export function closed(names ProjectNames, language StringList, t Tree) returns Surface
 		var written = self.named.clone()
 		for hideable in hideables 'members'
-			match hideable.member 'member'
-				shown(_) then break
-				topLevel then continue 'members'
+			let shows = match hideable.member 'member'
+				shown(owner, _) gives names.metsMember(owner, name: hideable.name) or language.contains(hideable.name)
+				topLevel gives false
 			end 'member'
-			if names.metsMember(hideable.name) or language.contains(hideable.name) then written.insert(hideable.name.clone(), value: true)
+			if shows then written.insert(hideable.name.clone(), value: true)
 		end 'members'
 		var shown = KeptFlags.create(0)
 		shown.resize(hideables.count())
@@ -326,7 +326,7 @@ export type SurfaceDraft
 			if flagAt(shown, at: i as Count) then continue 'hidden'
 			hidden.push(hideable.extent.clone())
 			match hideable.member 'member'
-				shown(text) then members.push(text.clone())
+				shown(_, text) then members.push(text.clone())
 				topLevel then break
 			end 'member'
 		end 'hidden'
@@ -632,17 +632,19 @@ end 'requireShownFunction'
 // asks it of a member that the surface shows too, so that the first program to use such a name stops. A static let that the
 // resolve takes from the list of its declaring module (ast.nestedStatics) is found by no name, and is asked of none.
 // requireMethodFoundByText does so of the method f where it is static.
-function requireFoundByText(p Project, module diag.ModuleID, name String)
+function requireFoundByText(p Project, module diag.ModuleID, owner String, name String)
 	if not readsShownOnly(p.views) then return
 	let view = viewOfTask(p.views)
-	if view.held.isNone() or module == diag.stdlibID or view.held.holds(moduleSlot(module)) or p.heldNames().metsMember(name) or view.heldModel().lent.tree.writes(name) then return
+	if view.held.isNone() or module == diag.stdlibID or view.held.holds(moduleSlot(module)) or p.heldNames().metsMember(owner, name: name) or view.heldModel().lent.tree.writes(name) then return
 	panic("ast: {view.reader} finds the static member '{name}' of a type of {view.moduleAt(modIndex(module)).display()} by a name that its text does not write: a name that the language calls is a check.LanguageMember, so that the surface of every module shows its members of that name")
 end 'requireFoundByText'
 
 export function requireMethodFoundByText(p Project, ms ModuleState, f FuncID)
 	if not readsShownOnly(p.views) then return
 	let entry = listedFuncEntry(ms.funcs, funcReads: p.funcs, f: f)
-	if entry.isStatic and entry.declNode() != 0 then requireFoundByText(p, module: entry.module, name: entry.name)
+	if not entry.isStatic or entry.declNode() == 0 then return
+	let owner = originOf(ms.types, reads: p.types, t: entry.ownerTy)
+	requireFoundByText(p, module: entry.module, owner: typeEntry(ms.types, reads: p.types, t: owner).name, name: entry.name)
 end 'requireMethodFoundByText'
 
 // hidesAcross is whether the surface of another module hides the function f from the task that reads p.

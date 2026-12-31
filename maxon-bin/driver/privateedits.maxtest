@@ -439,3 +439,136 @@ test 'a build after a generic factory stops being one refuses a default of anoth
 	let built = "\t\tlet n = 5 as Num\n\t\treturn Self\{held: held, n: n\}\n"
 	expectSteps("generic-datum-lent", modules: [BesideModule.make("low", text: keptBoxOfLow()), BesideModule.make("user", text: "let kept = low.Rec.make(4)\n\nexport function given(x low.Rec = kept) returns borrowed low.Rec\n\treturn x\nend 'given'\n\nexport function via() returns borrowed low.Rec\n\treturn given()\nend 'via'\n\nexport function run() returns low.Num\n\treturn via().box.n\nend 'run'\n"), BesideModule.make(layeredMain, text: "function main() returns ExitCode\n\tprint(\"\{user.run()\}\\n\")\n\treturn 0\nend 'main'\n")], steps: [KeptStep.refusing("the factory runs a statement before its return", module: "low", before: factoryBodyOfLow, after: built, code: "E3926")])
 end 'a build after a generic factory stops being one refuses a default of another module that no longer lasts'
+
+// An unexported static function of a type is read by the module of an extension that adds a member of its name to the type, and by a
+// module that asks for a requirement of its name, though neither module's text need write it (ast.ProjectNames.metsMember). The cases
+// below add such a member through each way that an extension names its target, and hold the build after it to one from nothing, whose
+// reads are held to the surfaces.
+
+// plainBoxHead is the header of low's type Box in a case that asks no other.
+let plainBoxHead = "export type Box\n"
+
+// metBox is low with the type Box of the header, whose unexported static function is called fresh, and with members after it.
+// The function that calls it has two statements, since the surface shows the body of one that is a `return` of a record literal.
+function metBox(head String = plainBoxHead, members String = "") returns BesideModule
+	return BesideModule.make("low", text: "{head}\texport var held as Count\n\n\texport static function of(n Count) returns Box\n\t\tlet m = Self.fresh(n)\n\t\treturn Box\{held: m\}\n\tend 'of'\n\n\tstatic function fresh(n Count) returns Count\n\t\treturn n\n\tend 'fresh'\n{members}end 'Box'\n")
+end 'metBox'
+
+// metGenericBox is metBox of a generic type.
+function metGenericBox() returns BesideModule
+	return BesideModule.make("low", text: "export type Box uses T where T implements Droppable\n\texport var held as T\n\n\texport static function of(consumes held T) returns Self\n\t\treturn Self\{held: held\}\n\tend 'of'\n\n\tstatic function fresh(n Count) returns Count\n\t\treturn n\n\tend 'fresh'\nend 'Box'\n")
+end 'metGenericBox'
+
+// addedMore is the member that the extension of the module ext has before a step gives it another above it.
+let addedMore = "\texport function more() returns Count\n"
+
+// extending is the module ext, whose extension of target is labelled label, after the declarations of head.
+function extending(target String, label String, head String = "") returns BesideModule
+	return BesideModule.make("ext", text: "{head}extension {target}\n{addedMore}\t\treturn 1\n\tend 'more'\nend '{label}'\n\nexport function quiet(n Count) returns Count\n\treturn n\nend 'quiet'\n")
+end 'extending'
+
+// twinModules are a module twin whose type Other has unexported static functions called fresh and spare, which nothing extends, and
+// a module mid between it and the top. twin has the interface Marked too, to bound a type parameter by.
+function twinModules() returns BesideModules
+	return [BesideModule.make("twin", text: "export interface Marked\n\tfunction mark() returns Count\nend 'Marked'\n\n{metBox(members: "\n\tstatic function spare(n Count) returns Count\n\t\treturn n\n\tend 'spare'\n").text.replace("Box", with: "Other")}"), BesideModule.make("mid", text: "export function held(n Count) returns Count\n\treturn twin.Other.of(n).held\nend 'held'\n")]
+end 'twinModules'
+
+// metProgram is a program of low, ext, the modules of twinModules and a top that makes a Box by the words box, after the declarations
+// of head.
+function metProgram(consumes low BesideModule, consumes ext BesideModule, box String = "low.Box.of(n)", head String = "") returns BesideModules
+	var modules = twinModules()
+	modules.push(low)
+	modules.push(ext)
+	modules.push(BesideModule.make("top", text: "{head}export function told(n Count) returns Count\n\tprint(\"\{ext.quiet(n)\} \{mid.held(n)\}\\n\")\n\treturn {box}.held\nend 'told'\n"))
+	modules.push(toldMain(3))
+	return modules
+end 'metProgram'
+
+// freshMethod is a member of the name fresh as a step gives it to the extension of ext, before addedMore.
+let freshMethod = "\texport function fresh() returns Count\n\t\treturn 2\n\tend 'fresh'\n\n"
+
+// metSteps are, for each member of the name fresh that an extension may add, the refusal of it beside Box's own, that refusal after
+// an edit of what Box's own takes, and the build once Box's own has another name, which lowers low once and ext, top and the root for
+// each member, and the way back.
+function metSteps() returns KeptSteps
+	var steps = KeptSteps.create(0)
+	for member in [freshMethod, "\texport static function fresh() returns Count\n\t\treturn 2\n\tend 'fresh'\n\n", "\texport static let fresh = 2\n\n", "\texport typealias fresh = int(0 to 9)\n\n"] 'members'
+		let renamed = 4 if steps.isEmpty() else 3
+		steps.push(KeptStep.refusing("the extension adds\n{member}beside Box's own", module: "ext", before: addedMore, after: "{member}{addedMore}", code: "E3006"))
+		steps.push(KeptStep.refusing("Box's own takes one more", module: "low", before: "fresh(n Count)", after: "fresh(n Count, m Count = 4)", code: "E3006"))
+		steps.push(KeptStep.make("Box's own has another name", module: "low", before: "fresh", after: "stale", lowers: renamed))
+		steps.push(KeptStep.refusing("Box's own has its name again", module: "low", before: "stale", after: "fresh", code: "E3006"))
+		steps.push(KeptStep.make("the program as it was", module: "low", before: "fresh(n Count, m Count = 4)", after: "fresh(n Count)", lowers: 0, also: [ModuleEdit.make("ext", before: "{member}{addedMore}", after: addedMore)]))
+	end 'members'
+	return steps
+end 'metSteps'
+
+test 'a build after an extension adds a member of the name of an unexported one of its type refuses it as one from nothing does'
+	expectSteps("met-direct", modules: metProgram(metBox(), ext: extending("low.Box", label: "Box")), steps: metSteps())
+end 'a build after an extension adds a member of the name of an unexported one of its type refuses it as one from nothing does'
+
+test 'a build after an extension of a generic type adds a member of the name of an unexported one refuses it, where it is bounded too'
+	for target in ["low.Box", "low.Box where T implements twin.Marked"] 'targets'
+		expectSteps("met-generic", modules: metProgram(metGenericBox(), ext: extending(target, label: "Box"), box: "Counts.of(n)", head: "typealias Counts = low.Box with Count\n\n"), steps: metSteps())
+	end 'targets'
+end 'a build after an extension of a generic type adds a member of the name of an unexported one refuses it, where it is bounded too'
+
+// An alias has no members of its own, so an extension of one is refused whatever it names, and what the extension adds meets no type.
+test 'a build after an extension of a typealias adds a member is refused as one from nothing is, whatever the typealias names'
+	let names = BesideModule.make("names", text: "export typealias Counts = low.Box with Count\n\nexport typealias Small = int(0 to 9)\n")
+	let targets = [("names.Counts", ""), ("Counts", "typealias Counts = low.Box with Count\n\n"), ("Small", "typealias Small = int(0 to 9)\n\n"), ("names.Small", "")]
+	for (target, head) in targets 'targets'
+		var modules = metProgram(metGenericBox(), ext: extending("low.Box", label: "Box", head: head), box: "Counts.of(n)", head: "typealias Counts = low.Box with Count\n\n")
+		if target.contains("names.") then modules.push(names.clone())
+		expectSteps("met-alias", modules: modules, steps: [KeptStep.refusing("an extension of {target} adds the name of Box's own", module: "ext", before: "extension low.Box\n{addedMore}\t\treturn 1\n\tend 'more'\nend 'Box'", after: "extension {target}\n{freshMethod}{addedMore}\t\treturn 1\n\tend 'more'\nend '{ast.leafOf(target)}'", code: "E2015"), KeptStep.refusing("Box's own takes one more", module: "low", before: "fresh(n Count)", after: "fresh(n Count, m Count = 4)", code: "E2015"), KeptStep.refusing("Box's own has another name", module: "low", before: "fresh", after: "stale", code: "E2015")])
+	end 'targets'
+end 'a build after an extension of a typealias adds a member is refused as one from nothing is, whatever the typealias names'
+
+// keepers are the interfaces that Box conforms to in the cases of an extension of an interface.
+let keepers = "export interface Keeper\n\tfunction keep() returns Count\nend 'Keeper'\n\nexport interface Warden extends Keeper\n\tfunction ward() returns Count\nend 'Warden'\n\n"
+
+// keeps are the members of Box that meet them.
+let keeps = "\n\texport function keep() returns Count\n\t\treturn held\n\tend 'keep'\n\n\texport function ward() returns Count\n\t\treturn held\n\tend 'ward'\n"
+
+// An extension of an interface adds to no declaration: a call finds what the type declares first, and a call through a bound what the
+// interface has, so an unexported member of a conformer is met by none but a name that the caller writes.
+test 'a build after an extension of an interface adds a member of the name of an unexported one of a conformer lowers no module for the conformer'
+	let given = "extension low.Box implements low.Keeper\nend 'Box'\n\n"
+	for (head, conforms) in [("export type Box implements Keeper\n", ""), ("export type Box implements Warden\n", ""), (plainBoxHead, given)] 'conformers'
+		var modules = metProgram(metBox("{keepers}{head}", members: keeps), ext: extending("low.Keeper", label: "Keeper"), head: "{conforms}function through(x T) uses T returns Count where T implements low.Keeper\n\treturn x.more()\nend 'through'\n\n")
+		expectSteps("met-interface", modules: modules, steps: [KeptStep.make("the extension adds the name of Box's own", module: "ext", before: addedMore, after: "{freshMethod}{addedMore}", lowers: 3), KeptStep.make("top calls it through a bound", module: "top", before: "x.more()", after: "x.fresh()", lowers: 1), KeptStep.refusing("top calls it on a Box", module: "top", before: "low.Box.of(n).held", after: "low.Box.of(n).fresh()", code: "E3008"), KeptStep.refusing("Box's own takes one more", module: "low", before: "fresh(n Count)", after: "fresh(n Count, m Count = 4)", code: "E3008"), KeptStep.make("Box's own has another name", module: "low", before: "fresh", after: "stale", lowers: 4), KeptStep.refusing("Box's own has its name again", module: "low", before: "stale", after: "fresh", code: "E3008")])
+	end 'conformers'
+end 'a build after an extension of an interface adds a member of the name of an unexported one of a conformer lowers no module for the conformer'
+
+test 'a method that an extension adds to one type lowers no module for an unexported member of its name in a type of another'
+	let low = "export type Box\n\texport var held as Count\n\n\texport static function of(n Count) returns Box\n\t\treturn Box\{held: n\}\n\tend 'of'\n\n\tstatic function fresh(n Count) returns Count\n\t\treturn n\n\tend 'fresh'\nend 'Box'\n"
+	let mid = "export function held(n Count) returns Count\n\treturn low.Box.of(n).held\nend 'held'\n"
+	let aside = "type Spot\n\tvar x as Count\n\n\tstatic function at(n Count) returns Spot\n\t\treturn Spot\{x: n\}\n\tend 'at'\nend 'Spot'\n\nextension Spot\n\tfunction more() returns Count\n\t\treturn x\n\tend 'more'\nend 'Spot'\n\nexport function quiet(n Count) returns Count\n\treturn Spot.at(n).more()\nend 'quiet'\n"
+	let top = "export function told(n Count) returns Count\n\tprint(\"\{aside.quiet(3)\}\\n\")\n\treturn mid.held(n)\nend 'told'\n"
+	expectSteps("extension-names", modules: [BesideModule.make("low", text: low), BesideModule.make("mid", text: mid), BesideModule.make("aside", text: aside), BesideModule.make("top", text: top), toldMain(1)], steps: [KeptStep.make("a method of the name of low's unexported one, added to a type of aside", module: "aside", before: "\tfunction more()", after: "\tfunction fresh() returns Count\n\t\treturn 1\n\tend 'fresh'\n\n\tfunction more()", lowers: 3)])
+end 'a method that an extension adds to one type lowers no module for an unexported member of its name in a type of another'
+
+test 'a member that an extension adds to one type lowers no module for an unexported member of its name in another type'
+	let adding = KeptStep.make("the extension adds the name of the unexported member of Other", module: "ext", before: addedMore, after: "{freshMethod.replace("fresh", with: "spare")}{addedMore}", lowers: 3)
+	for (target, label) in [("low.Box", "Box"), ("int", "int"), ("String", "String"), ("Array", "Array"), ("Array where Element implements twin.Marked", "Array")] 'targets'
+		expectSteps("met-other", modules: metProgram(metBox(), ext: extending(target, label: label)), steps: [adding.clone()])
+	end 'targets'
+	for target in ["low.Box", "low.Box where T implements twin.Marked"] 'generic'
+		expectSteps("met-other-generic", modules: metProgram(metGenericBox(), ext: extending(target, label: "Box"), box: "Counts.of(n)", head: "typealias Counts = low.Box with Count\n\n"), steps: [adding.clone()])
+	end 'generic'
+end 'a member that an extension adds to one type lowers no module for an unexported member of its name in another type'
+
+// A bound looks for its requirements in a type that conforms to nothing, to say which of them the type lacks, and a text for the
+// method that gives one. Every surface shows what has a requirement's name.
+test 'a refusal of a type that conforms to nothing is that of a build from nothing where an unexported member has the name of a requirement'
+	let bound = "export interface Maker\n\tstatic function fresh(n Count) returns Count\n\tfunction keep() returns Count\nend 'Maker'\n\nfunction made(x T) uses T returns Count where T implements Maker\n\treturn x.keep()\nend 'made'\n\n"
+	expectSteps("met-required", modules: metProgram(metBox(), ext: extending("low.Box", label: "Box"), head: bound), steps: [KeptStep.refusing("a Box where a Maker is wanted", module: "top", before: "low.Box.of(n).held", after: "made(low.Box.of(n))", code: "E3017"), KeptStep.refusing("Box's own is no static function of the name", module: "low", before: "fresh", after: "stale", code: "add the method(s) fresh, keep")])
+	expectSteps("met-text", modules: metProgram(BesideModule.make("low", text: "export interface Told\n\tfunction toString() returns String\nend 'Told'\n\n{metBox().text.replace("fresh", with: "toString")}"), ext: extending("low.Box", label: "Box")), steps: [KeptStep.refusing("a Box in a text", module: "top", before: "\{ext.quiet(n)\}", after: "\{low.Box.of(n)\}", code: "E3016")])
+end 'a refusal of a type that conforms to nothing is that of a build from nothing where an unexported member has the name of a requirement'
+
+test 'a build that holds its reads refuses a value left over whose type has an unexported static function called dropEmpty'
+	let low = metBox(members: "\n\texport function commit(destructs self)\n\t\tprint(\"\{held\}\\n\")\n\tend 'commit'\n").text.replace("fresh", with: "dropEmpty")
+	var modules = metProgram(BesideModule.make("low", text: low), ext: extending("low.Box", label: "Box"), box: "twin.Other.of(n)")
+	modules.push(BesideModule.make("user", text: "export function left(n Count)\n\tlet b = low.Box.of(n)\n\tb.commit()\nend 'left'\n"))
+	expectSteps("met-left", modules: modules, steps: [KeptStep.refusing("the Box is left over", module: "user", before: "\tb.commit()\n", after: "\tprint(\"\{b.held\}\\n\")\n", code: "E3919")])
+end 'a build that holds its reads refuses a value left over whose type has an unexported static function called dropEmpty'

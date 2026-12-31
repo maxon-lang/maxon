@@ -4236,12 +4236,18 @@ or changes a record without naming the store's layout. None of the four makes a 
   and the facts say of the names in it.
 
   Everything else shows: types, fields, cases, instance methods, extensions, interfaces, tests and functions with a `has` clause. A name in
-  no shown text can still lead another module to a *member* of a type, so a static function or `let` shows under any name that is
-  a requirement of an interface of the compile, a member that an extension of the compile adds (`ProjectNames.metsMember`), or
-  one that the language calls by a name of its own: `init`, which a literal calls, and `create`, which a range value calls. Those
-  are the cases of one enum, `check.LanguageMember`, which the check's lookups take and the surface lists
-  (`check.languageMembers`). The names are the whole compile's, so the surface is made after every module is parsed, and a
-  module's key holds its shown text beside its source.
+  no shown text can still lead another module to a *member* of a type, so a static function or `let` shows in three cases more
+  (the first two are `ProjectNames.metsMember`):
+  - An extension of the compile adds a member of its name to its type, which the check of the extension compares with the type's
+    own (E3006). An extension counts for the types of the name it writes last, `Box` for `base.Box`, in whatever module they are:
+    it names its type by the declaration's own name, since an extension of a typealias is refused (E2015).
+  - An interface of the compile requires a method of its name, whichever type conforms to it. A bound looks for its requirements in
+    a type that does not conform too, to list those that the type lacks (E3017), and a text looks for `toString` in any type.
+  - The language calls its name: `init`, which a literal calls, and `create`, which a range value calls. Those are the cases of
+    one enum, `check.LanguageMember`, which the check's lookups take and the surface lists (`check.languageMembers`).
+
+  The names are the whole compile's, so the surface is made after every module is parsed, and a module's key holds its shown text
+  beside its source.
 
   Of a hidden member of a type its name shows, with its type and whether it is a function or a `let` (`shownMember`): the check of
   another module finds a member before it asks whether the module may name it, so adding, removing or renaming one can change what
