@@ -1,0 +1,68 @@
+// The check of one target knows what its own `#if` branches use, so a finding that nothing uses a thing stands only where
+// every target that compiles its place makes it, and the repair that `lint --fix` makes of it is one for all of them.
+
+let LintAgreedCaseDirName = "cli-lint-says-nothing-uses-a-thing-only-where-every-target-does"
+
+// On Windows a local of `main` takes the name of the module `a`, so that the call of `a.leave` there runs a method of its value.
+let LintAgreedShadowedMain = "type Thing\n\texport var held as ExitCode\n\n\tstatic function create() returns Self\n\t\treturn Self\{held: 0\}\n\tend 'create'\n\n\tfunction leave() returns ExitCode\n\t\treturn held\n\tend 'leave'\nend 'Thing'\n\nfunction main() returns ExitCode\n\t#if os(Windows)\n\t\tlet a = Thing.create()\n\t#endif\n\tprint(\"\{a.leave()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let LintAgreedShadowedModule = "typealias Count = int(0 to 1000)\n\nexport function leave() returns Count\n\treturn 1\nend 'leave'\n\nfunction forgotten() returns Count\n\treturn 2\nend 'forgotten'\n"
+
+let LintAgreedShadowedModuleAfter = "typealias Count = int(0 to 1000)\n\nexport function leave() returns Count\n\treturn 1\nend 'leave'\n"
+
+let LintAgreedShadowedReport = "error E3219: app/a/a.maxon:7:10: unused function: 'forgotten' is not exported and nothing live in its directory names it; delete it\n"
+
+let LintAgreedLocalMain = "let limit = 5\n\nfunction main() returns ExitCode\n\tlet count = 1\n\tif limit > 0 'shadowed'\n\t\t#if os(Windows)\n\t\t\tlet count = 2\n\t\t#endif\n\t\tprint(\"\{count\}\\n\")\n\tend 'shadowed'\n\treturn 0\nend 'main'\n"
+
+let LintAgreedConstantMain = "let limit = 5\n\nfunction main() returns ExitCode\n\t#if os(Windows)\n\t\tlet limit = 6\n\t#endif\n\tprint(\"\{limit\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// `noted` prints on Windows, and has no effect on any other target.
+let LintAgreedNoted = "typealias Count = int(0 to 1000)\n\nfunction noted() returns Count\n\t#if os(Windows)\n\t\tprint(\"noted\\n\")\n\t#endif\n\treturn 1\nend 'noted'\n"
+
+let LintAgreedDiscardMain = "\nfunction forgotten() returns Count\n\treturn 2\nend 'forgotten'\n\nfunction main() returns ExitCode\n\t_ = noted()\n\treturn 0\nend 'main'\n"
+
+let LintAgreedDiscardMainAfter = "\nfunction main() returns ExitCode\n\t_ = noted()\n\treturn 0\nend 'main'\n"
+
+let LintAgreedDiscardReport = "error E3219: app/main.maxon:10:10: unused function: 'forgotten' is not exported and nothing live in its directory names it; delete it\n"
+
+let LintAgreedKeptMain = "\nfunction main() returns ExitCode\n\tlet kept = noted()\n\treturn 0\nend 'main'\n"
+
+let LintAgreedKeptReport = "error E3219: app/main.maxon:11:6: unused local: 'kept' is bound and nothing reads it; delete it, or discard its value with '_ = '\n"
+
+test 'lint keeps an export that one target finds named by nobody, and still reports what every target finds unused'
+	let main = harness.TreeFile.make("app/main.maxon", content: LintAgreedShadowedMain)
+	let files = [main.clone(), harness.TreeFile.make("app/a/a.maxon", content: LintAgreedShadowedModule)]
+	let treeCase = harness.TreeCase.staged("{LintAgreedCaseDirName}-export", files: files)
+	treeCase.expectRun(["lint", "app"], exitCode: 1, stdout: "", stderr: LintAgreedShadowedReport, left: files, what: "`maxon lint app` of a program whose export the calls of one target alone miss")
+	let repaired = [main.clone(), harness.TreeFile.make("app/a/a.maxon", content: LintAgreedShadowedModuleAfter)]
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Fixed 1 finding(s) in app/a/a.maxon\nLinted app\n", stderr: "", left: repaired, what: "`maxon lint --fix app`, which keeps the `export`")
+	treeCase.discard()
+end 'lint keeps an export that one target finds named by nobody, and still reports what every target finds unused'
+
+function requireUsedSomewhere(name String, main String)
+	let files = [harness.TreeFile.make("app/main.maxon", content: main)]
+	let treeCase = harness.TreeCase.staged("{LintAgreedCaseDirName}-{name}", files: files)
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Linted app\n", stderr: "", left: files, what: "`maxon lint --fix app` of a program each of whose declarations some target uses")
+	treeCase.discard()
+end 'requireUsedSomewhere'
+
+test 'lint keeps a constant and a local that only the targets without a shadowing branch read'
+	requireUsedSomewhere("constant", main: LintAgreedConstantMain)
+	requireUsedSomewhere("local", main: LintAgreedLocalMain)
+end 'lint keeps a constant and a local that only the targets without a shadowing branch read'
+
+test 'lint reports no discard of a call that has an effect on another target, and judges what is unused beside it'
+	let files = [harness.TreeFile.make("app/main.maxon", content: "{LintAgreedNoted}{LintAgreedDiscardMain}")]
+	let treeCase = harness.TreeCase.staged("{LintAgreedCaseDirName}-discard", files: files)
+	treeCase.expectRun(["lint", "app"], exitCode: 1, stdout: "", stderr: LintAgreedDiscardReport, left: files, what: "`maxon lint app` of a program that discards a result of a call that prints on one target")
+	let repaired = [harness.TreeFile.make("app/main.maxon", content: "{LintAgreedNoted}{LintAgreedDiscardMainAfter}")]
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Fixed 1 finding(s) in app/main.maxon\nLinted app\n", stderr: "", left: repaired, what: "`maxon lint --fix app`, which keeps the call")
+	treeCase.discard()
+end 'lint reports no discard of a call that has an effect on another target, and judges what is unused beside it'
+
+test 'lint makes no repair of an unused local that the targets would repair differently'
+	let files = [harness.TreeFile.make("app/main.maxon", content: "{LintAgreedNoted}{LintAgreedKeptMain}")]
+	let treeCase = harness.TreeCase.staged("{LintAgreedCaseDirName}-kept", files: files)
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 1, stdout: "", stderr: LintAgreedKeptReport, left: files, what: "`maxon lint --fix app` of an unread local whose value prints on one target, so that its statement may go on the others alone")
+	treeCase.discard()
+end 'lint makes no repair of an unused local that the targets would repair differently'

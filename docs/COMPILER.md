@@ -3313,7 +3313,8 @@ where the ask does not allow the run. A language server's session goes on after 
 Each code of `maxon-bin/diag/codes.tsv` has a tier, `build` or `lint`, and a compile checks the tiers its `Options` name: `maxon lint`, the spec
 runner and the language server check both, `build`, `check` and `fix` the first. A rule asks `Options.checksTier` with its own code's tier
 before it runs, so a compile that leaves the tier out pays nothing for it, and an error of a tier the compile did not check is an internal error (a panic), never a
-finding filtered out. The gate lints each tree that one of its steps compiles in a step of its own, `lint <tree>` ("Tests").
+finding filtered out. A row whose tier column says `unused` is a lint code whose finding says that nothing uses what stands at its place
+(`diag.saysUnused`), which the checks of several targets join by a rule of their own (below). The gate lints each tree that one of its steps compiles in a step of its own, `lint <tree>` ("Tests").
 
 A compile that checks the lint tier has the goal `Goal.linted`. It lowers every module's bodies unoptimized only as far as the facts below, holds the runtime and makes no
 code. The rules of E3064 (a discarded pure result) and E3065 (an impure result dropped by a bare call) judge each discarded result from the
@@ -3356,8 +3357,12 @@ declaration nothing live names, or a local `let` or `var` nothing reads), read e
 module declares at its top, and each declaration of the program it names, by module path and name, from the top-level declaration the name
 is written in. They are stored and restored with the effect facts and kept by the language server the same way. The program task judges
 them (`check.judgeReferences`) only where the program has no other diagnostic, and E3219 only where E3092 found nothing, as maxon does,
-and a check of several targets holds what it joins to the same (`check.withoutSilencedAudits`): a target's audit is silenced by what
-another target's check found. `lint`'s report halts and drops findings where a build does (`FixProgram.reportsAll`), so it prints what
+but the check of one of several targets (`Options.everyTarget`) does not silence itself by its discard findings or its E3092, since a finding
+of its own may not stand. Where those checks are joined, a finding that says nothing uses something (`diag.saysUnused`) stands only where every target
+that compiles its place makes it (`driver/unusedclaims.maxon`, which reads the directives of the place's file for each target as its parse
+does), with the repair they agree on, or none where their repairs differ. Then `check.withoutSilencedAudits` holds what stands to the rule of
+one check: a target's audit is silenced by what another target's check found.
+`lint`'s report halts and drops findings where a build does (`FixProgram.reportsAll`), so it prints what
 `check` prints with the lint tier; the compile that `lint --fix` repairs from reports all, as `fix`'s does.
 An export is credited by a name written outside its module's directory, and by the visible surface of a credited or public declaration
 that names it (`TopRef.surface`), a generated file's exported declaration among them, since no fix unexports it; a declaration is live when it is not judged (marked, an entry point, a test, a type that marks a member
@@ -3382,7 +3387,8 @@ tests, and its modules name each other qualified, as any two modules do. A name 
 credits what it names, a qualified name and one inside a string's interpolation included, so that every target gives one verdict, and one that stands in no declaration of the target, the `#if` having left it out whole,
 credits an `export` from any directory and keeps a declaration live, since only the check of the target that compiles it can judge it. Where
 a line stands, in a declaration or on its surface, is its indentation less the `#if` blocks around it (`check/references.maxon`, `codeLines`).
-`maxon lint` gives the program the verdict of every target that `fix` does (below) and reports what any of its checks finds. The language server publishes
+`maxon lint` gives the program the verdict of every target that `fix` does (below) and reports what any of its checks finds, a finding that
+nothing uses something only where those checks agree on it (above). The language server publishes
 E3092 and E3219 from its check of the project, which reads every file, and the uses of a library it judges whole as every compile does
 (`stageDiscovered`); it checks no file alone. The repair of an unread local is chosen
 by the verdict on its value as a discard of it is judged: the check records the value a `let` or a `var` binds as a site of the effect facts

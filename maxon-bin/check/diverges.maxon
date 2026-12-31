@@ -569,9 +569,14 @@ function holdUnknownEnds(mutates c Checker, p ast.Project, mutates ms ast.Module
 	while grew 'rounds'
 		grew = false
 		for candidate in c.divergeCandidates 'each'
-			if ms.unknownEnds.contains(candidate.fn) or ast.terminatesBody(marked, ref: candidate.body) then continue 'each'
+			if ms.unknownEnds.contains(candidate.fn) then continue 'each'
+			let ended = ast.terminatesBody(marked, ref: candidate.body)
+			let endedByCalls = callsEndPaths(c, p: p, ms: ms, t: marked, body: candidate.body)
+			if ended and endedByCalls then continue 'each'
 			markUnknownCalls(c, p: p, ms: ms, t: marked, first: candidate.first, last: candidate.last, untyped: reachesError(c, p: p, ms: ms, f: candidate.fn), owner: candidate.owner)
-			if ast.terminatesBody(marked, ref: candidate.body) 'unknown'
+			let ends = not ended and ast.terminatesBody(marked, ref: candidate.body)
+			// A body that an earlier statement ends is still not known never to come back: that is read off the calls that end its paths.
+			if ends or (not endedByCalls and callsEndPaths(c, p: p, ms: ms, t: marked, body: candidate.body)) 'unknown'
 				ms.unknownEnds.push(candidate.fn)
 				grew = true
 			end 'unknown'
@@ -590,6 +595,13 @@ function holdUnknownEnds(mutates c Checker, p ast.Project, mutates ms ast.Module
 		end 'errors'
 	end 'refusals'
 end 'holdUnknownEnds'
+
+// callsEndPaths is whether every path of the body ends in a panic or in a call that t marks as one that never comes back.
+function callsEndPaths(c Checker, p ast.Project, ms ast.ModuleState, t ast.Tree, body diag.U32) returns bool
+	var calls = ast.NodeIDList.create(0)
+	if not bodyEndingCalls(c, p: p, ms: ms, ref: body, ends: PathEnds.asWritten, calls: calls) then return false
+	return not calls.containsWhere(function(statement ast.NodeID) gives not ast.exprStmtDiverges(t, id: statement))
+end 'callsEndPaths'
 
 // markUnknownCalls marks in t each call statement from the node first up to last whose function's end is unknown, and, where
 // untyped says, each that the check did not type and whose callee may never come back (untypedMayNotReturn), as one that

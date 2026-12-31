@@ -19,7 +19,7 @@ function messagesProblem(src String) returns String
 end 'messagesProblem'
 
 function code(constant String, number String, maxon String) returns CodeRow
-	return CodeRow.make(constant.clone(), code: number.clone(), maxon: MaxonName.unnamed if maxon == tsv.noneCell else MaxonName.named(maxon.clone()), halts: true, meaning: "m", lint: false)
+	return CodeRow.make(constant.clone(), code: number.clone(), maxon: MaxonName.unnamed if maxon == tsv.noneCell else MaxonName.named(maxon.clone()), halts: true, meaning: "m", lint: false, unused: false)
 end 'code'
 
 function oneCode() returns CodeRows
@@ -53,12 +53,20 @@ test 'a row of the code table that goes on is left out of codeHalts'
 end 'a row of the code table that goes on is left out of codeHalts'
 
 test 'codeTier names the lint rows and gives every other code the build tier'
-	Expect.contains(codesProblem("ErrA\tE2001\t-\thalts\tm\tstyle\n"), needle: ":1: \"style\" is none of its column's words: write lint or build", message: "tier")
+	Expect.contains(codesProblem("ErrA\tE2001\t-\thalts\tm\tstyle\n"), needle: ":1: \"style\" is none of its column's words: write build, lint or unused", message: "tier")
 	let text = emitCodes(goodCodes("ErrA\tE2001\t-\thalts\tm\tlint\nErrB\tE2002\t-\tgoes-on\tn\tbuild\nErrC\tE2003\t-\thalts\to\tlint\n"))
 	if not text.contains("\tif code == errA or code == errC then return CodeTier.lint\n\treturn CodeTier.build\nend 'codeTier'\n") then panic("codeTier:\n{text}")
 	let builds = emitCodes(goodCodes("ErrA\tE2001\t-\thalts\tm\tbuild\n"))
 	if not builds.contains("returns CodeTier\n\treturn CodeTier.build\nend 'codeTier'\n") then panic("codeTier of build rows alone:\n{builds}")
 end 'codeTier names the lint rows and gives every other code the build tier'
+
+test 'an unused row is a lint code that saysUnused names'
+	let text = emitCodes(goodCodes("ErrA\tE2001\t-\thalts\tm\tunused\nErrB\tE2002\t-\tgoes-on\tn\tlint\nErrC\tE2003\t-\thalts\to\tunused\n"))
+	if not text.contains("\tif code == errA or code == errB or code == errC then return CodeTier.lint\n") then panic("codeTier:\n{text}")
+	if not text.contains("function saysUnused(code String) returns bool\n\treturn code == errA or code == errC\nend 'saysUnused'\n") then panic("saysUnused:\n{text}")
+	let none = emitCodes(goodCodes("ErrA\tE2001\t-\thalts\tm\tbuild\n"))
+	if not none.contains("function saysUnused(code String) returns bool\n\treturn false\nend 'saysUnused'\n") then panic("saysUnused of no row:\n{none}")
+end 'an unused row is a lint code that saysUnused names'
 
 test 'the description table has a line for each code, with its meaning as a literal'
 	let text = emitDescriptions(goodCodes("ErrA\tE2001\t-\thalts\tsays \"x\" and \{y\}\tbuild\nErrB\tE2002\tparserX\tgoes-on\tn\tbuild\n"))

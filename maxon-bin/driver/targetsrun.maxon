@@ -117,22 +117,25 @@ function readsAnotherSystem(done TargetCheck) returns bool
 	return false
 end 'readsAnotherSystem'
 
-// errorsOfTargetsThatRun is the errors of the checks of the targets that run the program, each once, and of every check where
-// no target runs it. A target that cannot run it gives its refusals and what follows from them, the bodies it refused being
-// unsound, and none of that is a finding of the program.
-function errorsOfTargetsThatRun(checks TargetChecks, taken TakenLibraries) returns diag.ErrorList
+// errorsOfTargetsThatRun is the errors of the checks of the targets that run prog, each once, and of every check where no
+// target runs it, a finding that nothing uses something standing only where those checks agree on it (claimsThatHold). A target
+// that cannot run it gives its refusals and what follows from them, the bodies it refused being unsound, and none of that is a
+// finding of the program.
+function errorsOfTargetsThatRun(prog FixProgram, checks TargetChecks, taken TakenLibraries) returns diag.ErrorList
 	let runs = runsOnSomeTarget(checks, taken: taken)
 	var all = diag.ErrorList.create(0)
 	var said = table.StringMap.new() as table.StringMap with bool
+	var claimed = TargetClaimsList.create(0)
 	// A target that reads a library as one of its own system says best what is wrong with it, so those go first.
 	for ofAnotherSystem in [false, true] 'order'
 		for done in checks 'checks'
 			if readsAnotherSystem(done) != ofAnotherSystem then continue 'checks'
 			if runs and not refusalsOf(done, taken: taken).isEmpty() then continue 'checks'
 			addTargetErrors(all, said: said, done: done)
+			claimed.push(TargetClaims.of(done))
 		end 'checks'
 	end 'order'
-	return all
+	return claimsThatHold(all, prog: prog, claimed: claimed)
 end 'errorsOfTargetsThatRun'
 
 // addTargetErrors adds to all the errors of done that no check before it has said. Each target that reads a static library says

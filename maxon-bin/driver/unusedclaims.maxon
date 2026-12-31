@@ -1,0 +1,124 @@
+// What the checks of several targets say together of a finding that nothing uses what stands at its place (diag.saysUnused):
+// one target's check knows only what its own branches use, so the finding holds where every target that compiles the place
+// makes it. A target that is not checked, another's check answering every read of its as it would (answersAlike), says what
+// that check says.
+
+// TargetClaims are such findings of one target's check: the repair of each, by its code and place (placeKey).
+type TargetClaims
+	var target as ast.Target
+	var repairs as table.StringMap with diag.Fix
+
+	static function of(done TargetCheck) returns TargetClaims
+		var repairs = table.StringMap.new() as table.StringMap with diag.Fix
+		for e in done.errs 'errors'
+			if diag.saysUnused(e.code) and not repairs.has(placeKey(e)) then repairs.insert(placeKey(e), value: e.fix.clone())
+		end 'errors'
+		return TargetClaims{target: done.target.clone(), repairs: repairs}
+	end 'of'
+
+	function claims(key String) returns bool
+		return repairs.has(key)
+	end 'claims'
+
+	function repairOf(key String) returns diag.Fix
+		let slot = try repairs.find(key) otherwise panic("driver: a target claims no finding at {key}")
+		return repairs.valueAt(slot).clone()
+	end 'repairOf'
+end 'TargetClaims'
+
+typealias TargetClaimsList = Array with TargetClaims
+
+// FileBranches is where the lines of a file start and what one target's `#if`s leave out of it.
+type FileBranches
+	var lines as ast.LineTable
+	var leftOut as ast.Extents
+
+	static function make(consumes lines ast.LineTable, consumes leftOut ast.Extents) returns FileBranches
+		return FileBranches{lines: lines, leftOut: leftOut}
+	end 'make'
+
+	function keeps(line Count, col Count) returns bool
+		let before = try line - 1 otherwise panic("driver: a finding with no line")
+		let at = try lines.startAt(before) + col - 1 otherwise panic("driver: a finding with no column")
+		return not ast.includesOffset(leftOut, at: at)
+	end 'keeps'
+end 'FileBranches'
+
+// TargetPlaces answers whether a target compiles a place of the program, reading the directives of each file once for each
+// target, as its parse reads them.
+type TargetPlaces
+	var read as table.StringMap with FileBranches
+
+	static function new() returns TargetPlaces
+		return TargetPlaces{read: table.StringMap.new() as table.StringMap with FileBranches}
+	end 'new'
+
+	function compiles(mutates self, prog FixProgram, target ast.Target, e diag.CompileError) returns bool
+		let key = "{target.name()} {e.file}"
+		if not read.has(key) 'unread'
+			// A file that can no longer be read shows nothing that a target leaves out, so no claim about it holds without that target's.
+			let text = try programText(prog, path: e.file) otherwise return true
+			let src = syntax.sourceOf(text, path: e.file)
+			var refused = diag.ErrorList.create(0)
+			let resolved = try syntax.buildTokens(src, conditions: fixOptions(prog, target: target).conditions(), everyBranch: false, recovers: true, errs: refused) otherwise panic("driver: a read of directives that recovers was refused")
+			read.insert(key.clone(), value: FileBranches.make(src.lines.clone(), leftOut: resolved.leftOut.clone()))
+		end 'unread'
+		let slot = try read.find(key) otherwise panic("driver: the branches of {e.file} were not read")
+		return read.valueAt(slot).keeps(e.line, col: e.col)
+	end 'compiles'
+end 'TargetPlaces'
+
+// programText is the text that a check of prog reads of the file at path: the program's own, or the disk's.
+function programText(prog FixProgram, path String) returns String throws Miss
+	if let at = try prog.fileIndex(path) 'held'
+		return prog.fileAt(at).text.clone()
+	end 'held'
+	return try project.readTextFile(path) otherwise throw Miss.notFound
+end 'programText'
+
+// claimsThatHold is found without each claim that a target of claimed does not make of a place it compiles, and with each other
+// claim once, carrying the repair that the targets making it agree on (agreedRepair).
+function claimsThatHold(found diag.ErrorList, prog FixProgram, claimed TargetClaimsList) returns diag.ErrorList
+	var places = TargetPlaces.new()
+	var judged = table.StringMap.new() as table.StringMap with bool
+	var kept = diag.ErrorList.create(0)
+	for e in found 'errors'
+		if not diag.saysUnused(e.code) 'other'
+			kept.push(e.clone())
+			continue 'errors'
+		end 'other'
+		let key = placeKey(e)
+		if judged.has(key) then continue 'errors'
+		judged.insert(key.clone(), value: true)
+		var repair = e.fix.clone()
+		for target in claimed 'targets'
+			if target.claims(key) 'agrees'
+				repair = agreedRepair(repair, other: target.repairOf(key))
+			end 'agrees' else if places.compiles(prog, target: target.target, e: e) 'uses'
+				continue 'errors'
+			end 'uses'
+		end 'targets'
+		var claim = e.clone()
+		claim.fix = repair
+		kept.push(claim)
+	end 'errors'
+	return kept
+end 'claimsThatHold'
+
+// agreedRepair is the repair of a claim that two targets repair with repair and other: the one change that both make, the
+// author's choice where it is for either, and none where they differ, since what one target's change takes another may run.
+function agreedRepair(repair diag.Fix, other diag.Fix) returns diag.Fix
+	if not sameRepair(repair, b: other) then return diag.Fix.none()
+	var agreed = repair.clone()
+	if other.isChoice() then agreed.standing = diag.FixStanding.choice
+	return agreed
+end 'agreedRepair'
+
+// sameRepair is whether two fixes make the same edits, by the files and places they write: targets may number modules apart.
+function sameRepair(a diag.Fix, b diag.Fix) returns bool
+	if a.edits.count() != b.edits.count() then return false
+	for (at, edit) in a.edits.enumerated() 'edits'
+		if not sameEdit(edit, b: try b.edits.get(at) otherwise panic("driver: a fix of fewer edits than it counts")) then return false
+	end 'edits'
+	return true
+end 'sameRepair'

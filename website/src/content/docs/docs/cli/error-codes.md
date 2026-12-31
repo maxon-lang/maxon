@@ -843,6 +843,8 @@ The result of a call of a function that has no effect is discarded, by a bare ca
 
 A lint rule: `maxon lint`, `maxon spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.
 
+Where `maxon lint` checks a program for several targets, it reports this only where every target that compiles the place does.
+
 The compiler reports it as:
 
 - `result of pure function '{subject}' must be used`
@@ -940,6 +942,8 @@ The compiler reports it as:
 An 'export' declaration is named by no file outside its directory, nor by the signature or fields of a declaration that is used from outside it. Remove 'export', or use it from outside the directory.
 
 A lint rule: `maxon lint`, `maxon spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.
+
+Where `maxon lint` checks a program for several targets, it reports this only where every target that compiles the place does.
 
 The compiler reports it as:
 
@@ -1333,6 +1337,8 @@ An unexported top-level declaration that nothing live in its directory names, or
 
 A lint rule: `maxon lint`, `maxon spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.
 
+Where `maxon lint` checks a program for several targets, it reports this only where every target that compiles the place does.
+
 The compiler reports it as:
 
 - `unused {noun}: '{name}' is not exported and nothing live in its directory names it; delete it`
@@ -1375,6 +1381,8 @@ Two `foreign function`s of one `foreign type` call the same C function: each has
 A statement can never run, because an earlier statement of its block always leaves: a call of a function that never returns or that always throws, an `if`, `match` or `try` whose every branch leaves, or a `while true` that no `break` leaves. Delete the statement and those after it, or change the one that leaves so that a run can get past it. `maxon lint --fix` deletes them, to the end of their block, where no comment or `#if` stands among their lines.
 
 A lint rule: `maxon lint`, `maxon spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.
+
+Where `maxon lint` checks a program for several targets, it reports this only where every target that compiles the place does.
 
 The compiler reports it as:
 
