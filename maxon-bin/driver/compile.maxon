@@ -112,11 +112,9 @@ union BuildEnd
 	end 'unstopped'
 end 'BuildEnd'
 
-// BuildStep is what the preparation of a build gives: held by its gate, having done nothing; ended before a compile, with
-// the errors found; ended with no file of tests to compile; or the compile, prepared with the options that took the build
-// cache (withCache).
+// BuildStep is what the preparation of an opened build gives: ended before a compile, with the errors found; ended with no file of
+// tests to compile; or the compile, prepared with the options that took the build cache (withCache).
 union BuildStep
-	held
 	refused(errs diag.ErrorList)
 	untested
 	prepared(compile PreparedCompile)
@@ -128,26 +126,15 @@ function timingsReported(consumes step BuildStep, timed TimingReports) returns B
 	return match consumes step 'step'
 		prepared(compile) gives BuildStep.prepared(compile)
 		refused(errs) gives BuildStep.refused(withTimings(timed, errs: errs))
-		held gives timingsRefusing(timed, unrefused: UnpreparedStep.held)
-		untested gives timingsRefusing(timed, unrefused: UnpreparedStep.untested)
+		untested gives untestedStep(timed)
 	end 'step'
 end 'timingsReported'
 
-// UnpreparedStep is a BuildStep that neither prepared a compile nor refused the build.
-enum UnpreparedStep
-	held
-	untested
-end 'UnpreparedStep'
-
-// timingsRefusing is the step unrefused unless reporting the runtime's timings refuses it.
-function timingsRefusing(timed TimingReports, unrefused UnpreparedStep) returns BuildStep
+// untestedStep is the step of a build with no file of tests, unless reporting the runtime's timings refuses it.
+function untestedStep(timed TimingReports) returns BuildStep
 	let errs = withTimings(timed, errs: diag.ErrorList.create(0))
-	if not errs.isEmpty() then return BuildStep.refused(errs)
-	return match unrefused 'step'
-		held gives BuildStep.held
-		untested gives BuildStep.untested
-	end 'step'
-end 'timingsRefusing'
+	return BuildStep.untested if errs.isEmpty() else BuildStep.refused(errs)
+end 'untestedStep'
 
 // withTimings is errs once the runtime's timings are reported, with the error of a row that cannot be written.
 function withTimings(timed TimingReports, consumes errs diag.ErrorList) returns diag.ErrorList
@@ -156,14 +143,16 @@ function withTimings(timed TimingReports, consumes errs diag.ErrorList) returns 
 	return reported
 end 'withTimings'
 
-// programStep is BuildWork.prepare's step after the runtime, whose code is ready: discovery, the files of tests of a compile of
-// tests, and the compile, prepared.
-function programStep(consumes p ast.Project, path String, output String, mutates options Options, consumes walk project.Walk, consumes traced Trace, consumes ready frozen with Ready, consumes errs diag.ErrorList) returns BuildStep
-	var program = p
-	var found = walk
-	var trace = traced
-	var errors = errs
-	if errors.count() > 0 then return BuildStep.refused(errors)
+// programStep is the step after a build is opened: discovery, the files of tests of a compile of tests, and the compile, prepared.
+function programStep(consumes opened OpenedBuild, path String, output String) returns BuildStep
+	var build = opened
+	var options = build.options.clone()
+	let ready = share(build.ready)
+	let waits = build.waits.clone()
+	var program = build.p
+	var found = build.walk
+	var trace = build.trace
+	var errors = diag.ErrorList.create(0)
 	let first = program.moduleCount()
 	let discovered = try discoverChecked(program, rootPath: path, files: project.SourceFiles.overDisk(thaw(options.heldSources)), goal: goalOf(output, options: options), options: options, walk: found, errs: errors) otherwise return BuildStep.refused(errors)
 	let memory = discovered.memory
@@ -178,6 +167,7 @@ function programStep(consumes p ast.Project, path String, output String, mutates
 	let makesProgram = output != ""
 	var prepared = prepareCompile(program, memory: memory, compiled: compiled, goal: goalOf(output, options: options), makesProgram: makesProgram, output: output, options: options, ready: ready, errs: errors, trace: trace, taker: EndTaker.build, keeping: Keeping.none())
 	prepared.testsBesideSources = discovered.testsBesideSources
+	prepared.runtime = waits
 	return BuildStep.prepared(prepared)
 end 'programStep'
 
@@ -201,20 +191,22 @@ service BuildWork has stopPolicy Drain
 		return withCache(options, makesProgram: makesProgram)
 	end 'takeCache'
 
-	// prepare is, where the gate of hold does not hold the build, the runtime, discovery, the files of tests of a compile of
-	// tests, whose program starts in the entry that a run of `test` staged beside them (testrun.maxon), and the compile,
-	// prepared. The runtime's compile and the program's go by one reading of the store: the process's writer is still adding
-	// the runtime's records when the program's begins.
-	export function prepare(path String, output String, options Options, hold BuildControl, consumes traced Trace) returns BuildStep
-		if gateHolds(hold, path: path) then return BuildStep.held
+	// open is, where the gate of hold does not hold the build, the build opened (openedBuild). made is the runtime that an earlier
+	// compile of the build compiled. The runtime's compile and the program's go by one reading of the store: the process's writer
+	// may still be adding the runtime's records when the program's begins.
+	export function open(path String, output String, options Options, hold BuildControl, consumes traced Trace, made RuntimeEnd) returns OpenStep
+		if gateHolds(hold, path: path) then return OpenStep.held
 		if traced.enabled() then holdForTest(options, hold: TraceHold.prepare)
 		var cached = options.clone()
 		if output != "" and usesBuildCache(options) then cached.storeIndex = HeldIndex.read(freeze(StoreIndex.load(options.cacheDir)))
-		var errs = diag.ErrorList.create(0)
-		var p = projectFor(cached)
-		var walk = discoveryWalk(cached.buildRecord)
-		let ready = runtimeFor(p, path: path, output: output, options: cached, walk: walk, errs: errs)
-		return timingsReported(programStep(p, path: path, output: output, options: cached, walk: walk, traced: traced, ready: share(ready), errs: errs), timed: ready.timed)
+		return openedBuild(path, output: output, options: cached, made: made, traced: traced)
+	end 'open'
+
+	// prepare is discovery in the build opened, the files of tests of a compile of tests, whose program starts in the entry that a
+	// run of `test` staged beside them (testrun.maxon), and the compile, prepared.
+	export function prepare(path String, output String, consumes opened OpenedBuild) returns BuildStep
+		let ready = share(opened.ready)
+		return timingsReported(programStep(opened, path: path, output: output), timed: ready.timed)
 	end 'prepare'
 
 	// generateIr is, where the gate of hold does not hold the generate of path, the IR of the program text as
@@ -282,29 +274,86 @@ function awaitServices(options Options)
 	end 'signals'
 end 'awaitServices'
 
-// buildsOf takes the build cache once, and only then waits for the services, since the registry is sent the cache's hold. It tests
-// hold's stop before each prepare, and starts the compile prepared, each with its trace begun where it is traced
-// (Trace.start). A compile that failed on names that modules it did not reach hide is done again with them, once
-// (hiddenModules), and one that a module has done again (doneAgain) is done again, taking no summary before it is made, both once the
-// store has written what the compile before them kept (compileTimed).
+// buildsOf is buildsWith a service of its own for the runtime's compile.
 function buildsOf(work BuildWork.handle, path String, output String, options Options, hold BuildControl) returns BuildEnd
+	let runtime = spawn RuntimeWork.create()
+	let ended = buildsWith(work, runtime: runtime.handle, path: path, output: output, options: options, hold: hold)
+	runtime.stop()
+	return ended
+end 'buildsOf'
+
+// endOfRuntime is how the runtime's compile that runtime was asked for ended, once it has.
+function endOfRuntime(runtime RuntimeWork.handle) returns RuntimeEnd
+	return await (try runtime.end() otherwise panic("driver: the service of the runtime's compile ended before its build"))
+end 'endOfRuntime'
+
+// refusedByRuntime is the build that the runtime which it had runtime compile refuses, once that compile has ended. The runtime's errors
+// stand alone: what the program's compile found beside it is not reported. It throws where the runtime compiled, or the build had
+// none compiled.
+function refusedByRuntime(runtime RuntimeWork.handle, options Options) returns PathBuild throws Miss
+	match consumes endOfRuntime(runtime) 'ended'
+		refused(errs, timed) then return PathBuild.settled(withTimings(timed, errs: errs), options: options)
+		uncompiled then throw Miss.notFound
+		compiled(_) then throw Miss.notFound
+	end 'ended'
+end 'refusedByRuntime'
+
+// startRuntime begins the compile of the runtime that opened has uncompiled, if any, which the program's compile then waits for
+// beside it, or, where runsRuntimeFirst says so, waits for its end here.
+function startRuntime(mutates opened OpenedBuild, runtime RuntimeWork.handle)
+	match consumes exchange(opened.runtime, value: RuntimeToCompile.none) 'runtime'
+		none then return
+		uncompiled(source) then try runtime.compile(source, options: opened.options.clone()) otherwise panic("driver: the service of the runtime's compile ended before its build")
+	end 'runtime'
+	if not runsRuntimeFirst(opened.options) 'beside'
+		opened.waits = RuntimeWait.beside(runtime.clone())
+		return
+	end 'beside'
+	match consumes endOfRuntime(runtime) 'ended'
+		compiled(ready) then opened.takeRuntime(ready)
+		refused then return
+		uncompiled then panic("driver: a runtime asked for was not compiled")
+	end 'ended'
+end 'startRuntime'
+
+// buildsWith takes the build cache once, and only then waits for the services, since the registry is sent the cache's hold. It tests
+// hold's stop before each opening, starts the runtime's compile where the build has to make one (startRuntime), and starts the
+// compile prepared, each with its trace begun where it is traced (Trace.start). A compile that failed on names that modules it did
+// not reach hide is done again with them, once (hiddenModules), and one that a module has done again (doneAgain) is done again,
+// taking no summary before it is made, both once the store has written what the compile before them kept (compileTimed), and with
+// the runtime that the build compiled.
+function buildsWith(work BuildWork.handle, runtime RuntimeWork.handle, path String, output String, options Options, hold BuildControl) returns BuildEnd
 	var at = path.clone()
 	var built = await (try work.takeCache(options.clone(), makesProgram: output != "") otherwise panic("driver: the build's service ended before its build"))
 	awaitServices(built)
 	while true 'builds'
 		let traced = Trace.start(built)
 		if stopAsked(hold) then return BuildEnd.stopped
-		var compile as PreparedCompile
-		match consumes await (try work.prepare(at.clone(), output: output.clone(), options: built.clone(), hold: hold.clone(), traced: traced) otherwise panic("driver: the build's service ended before its build")) 'step'
+		var opened as OpenedBuild
+		match consumes await (try work.open(at.clone(), output: output.clone(), options: built.clone(), hold: hold.clone(), traced: traced, made: endOfRuntime(runtime)) otherwise panic("driver: the build's service ended before its build")) 'opening'
 			held then continue 'builds'
 			refused(errs) then return BuildEnd.built(PathBuild.settled(errs, options: built))
-			untested then return BuildEnd.built(untestedBuild(built))
+			opened(build) then opened = build
+		end 'opening'
+		startRuntime(opened, runtime: runtime)
+		if runsRuntimeFirst(built) 'first'
+			if let refused = try refusedByRuntime(runtime, options: built) 'refused'
+				return BuildEnd.built(refused)
+			end 'refused'
+		end 'first'
+		var compile as PreparedCompile
+		match consumes await (try work.prepare(at.clone(), output: output.clone(), opened: opened) otherwise panic("driver: the build's service ended before its build")) 'step'
+			refused(errs) then return BuildEnd.built(try refusedByRuntime(runtime, options: built) otherwise PathBuild.settled(errs, options: built))
+			untested then return BuildEnd.built(try refusedByRuntime(runtime, options: built) otherwise untestedBuild(built))
 			prepared(prepared) then compile = prepared
 		end 'step'
 		at = compile.root()
 		built = compile.options()
 		let testsBesideSources = compile.testsBesideSources
 		let finished = compile.start()
+		if let refused = try refusedByRuntime(runtime, options: built) 'refused'
+			return BuildEnd.built(refused)
+		end 'refused'
 		built.checkedKeptBefore = finished.checkedKept
 		if not finished.reachesAlso.isEmpty() 'retry'
 			built.reachesAlso = finished.reachesAlso.clone()
@@ -320,13 +369,14 @@ function buildsOf(work BuildWork.handle, path String, output String, options Opt
 		ended.testsBesideSources = testsBesideSources
 		return BuildEnd.built(ended)
 	end 'builds'
-end 'buildsOf'
+end 'buildsWith'
 
 // compileProject is buildPath's compile made on one thread, which leaves the diagnostics in errs for the caller to report.
 function compileProject(path String, output String, options Options, mutates errs diag.ErrorList)
 	var p = projectFor(options)
 	var walk = project.Walk.new()
-	let ready = runtimeFor(p, path: path, output: output, options: options, walk: walk, errs: errs)
+	var ready = Ready.none()
+	if needsRuntime(p, path: path, output: output, options: options) then ready = freeze(prepareRuntime(p, options: options, walk: walk, errs: errs))
 	if errs.count() == 0 'program'
 		let first = p.moduleCount()
 		let testsRoot = testsRootOf(path, decided: options.testsRoot)
@@ -340,15 +390,12 @@ function compileProject(path String, output String, options Options, mutates err
 	end 'refused'
 end 'compileProject'
 
-// runtimeFor puts the runtime in p and gives its code, checked and compiled, for a compile of the project at path that makes an
-// executable at output, or code that is linked with nothing (Options.generatesCode); a compile that makes neither, or that is
-// of the runtime's own directory, has nothing to link with.
-function runtimeFor(mutates p ast.Project, path String, output String, options Options, mutates walk project.Walk, mutates errs diag.ErrorList) returns frozen with Ready
-	if (output != "" or options.generatesCode) and not project.compilesAsRuntime(p.home, path: path) 'runtime'
-		return freeze(prepareRuntime(p, options: options, walk: walk, errs: errs))
-	end 'runtime'
-	return Ready.none()
-end 'runtimeFor'
+// needsRuntime is whether a compile of the project at path takes the runtime, in p, with it: one that makes an executable at output,
+// or code that is linked with nothing (Options.generatesCode). A compile that makes neither, or that is of the runtime's own
+// directory, has nothing to link with.
+function needsRuntime(p ast.Project, path String, output String, options Options) returns bool
+	return (output != "" or options.generatesCode) and not project.compilesAsRuntime(p.home, path: path)
+end 'needsRuntime'
 
 // Ready is what a compile takes from the compiles before it, of the runtime or of the runtime and the library, whose modules are the
 // first of its project: the units it links with; the modules' products (Product.readied), which a program's compile reads
@@ -384,6 +431,13 @@ export type Ready
 	static function none() returns frozen with Ready
 		return Ready.linking(noReadyUnits())
 	end 'none'
+
+	// awaited is what a program's compile is given of a runtime that is compiled beside it, whose files its reads are.
+	static function awaited(consumes reads SourceReads) returns frozen with Ready
+		var ready = Ready.make(noReadyUnits(), products: KnownProducts.create(0))
+		ready.reads = reads
+		return freeze(ready)
+	end 'awaited'
 
 	// printed is this, for a compile after the one that printed timed.
 	function printed() returns frozen with Ready
@@ -1335,17 +1389,15 @@ function prepareRuntime(mutates p ast.Project, options Options, mutates walk pro
 	let refused = errs.count()
 	project.discoverRuntime(p, walk: walk, errs: errs)
 	if errs.count() > refused then return Ready.make(noReadyUnits(), products: KnownProducts.create(0))
-	let runtimeOptions = runtimeOptionsOf(options)
-	if usesBuildCache(runtimeOptions) and not runtimeOptions.verifiesCache 'probe'
-		if let ready = try loadedRuntime(p, runtimeOptions: runtimeOptions) 'cached'
-			return ready
-		end 'cached'
-	end 'probe'
-	let started = Clock.nowNanos() as Count
-	let compiled = runtimeUnits(p, first: first, options: options, errs: errs)
-	timeline.recordSpan(timeline.TraceSpan.runtimeCompile, start: started, finish: Clock.nowNanos() as Count)
-	return compiled
+	return try cachedRuntime(p, options: options) otherwise runtimeUnits(p, first: first, memory: project.SourceFiles.disk(), marksFrom: 0, options: options, errs: errs)
 end 'prepareRuntime'
+
+// cachedRuntime is loadedRuntime where the compile of the runtime that options ask takes its code from the build cache.
+function cachedRuntime(mutates p ast.Project, options Options) returns Ready throws Miss
+	let runtimeOptions = runtimeOptionsOf(options)
+	if not usesBuildCache(runtimeOptions) or runtimeOptions.verifiesCache then throw Miss.notFound
+	return try loadedRuntime(p, runtimeOptions: runtimeOptions)
+end 'cachedRuntime'
 
 // loadedRuntime is the runtime's code from the build cache, throwing Miss where the cache holds none for the runtime's source on disk:
 // the runtime's module stays what discoverRuntime made of it, a shell with its files' names, none of their text, and its source's
@@ -1374,11 +1426,10 @@ function loadedRuntime(mutates p ast.Project, runtimeOptions Options) returns Re
 	var units = backend.UnitList.create(0)
 	let unit = try unitIn(found, setup: setup, p: p, own: p.moduleAt(0).id)
 	units.push(unit)
-	p.moduleToChange(0).sourceDigest = digest
-	p.moduleToChange(0).anchors = freeze(ast.AnchorTable.placed(units.last().shellAnchors.clone()))
+	placeRuntimeAnchors(p, units: units)
 	var ready = Ready.make(backend.freezeUnits(units), products: KnownProducts.create(0))
 	ready.reads = sourceReadsOf(p.moduleAt(0).filePaths, digests: fileDigests)
-	p.moduleToChange(0).fileDigests = freeze(fileDigests)
+	placeRuntimeShell(p, fileDigests: fileDigests)
 	return ready
 end 'loadedRuntime'
 
@@ -1401,10 +1452,19 @@ function runtimeOptionsOf(options Options) returns Options
 	return runtimeOptions
 end 'runtimeOptionsOf'
 
-// runtimeUnits is prepareRuntime's compile of the runtime, which discoverRuntime put in p as the module at first, from its parse,
-// with its products where the options ask for the reports of every function or keep its typing or its code.
-function runtimeUnits(mutates p ast.Project, first Count, options Options, mutates errs diag.ErrorList) returns Ready
-	var run = runStages(p, from: Stage.parse, memory: project.SourceFiles.disk(), compiled: ast.CompiledSet.from(first, count: p.moduleCount()), goal: Goal.units, makesProgram: false, output: "", options: runtimeOptionsOf(options), ready: Ready.none(), errs: errs)
+// readsRuntimeProducts is whether a program's compile with options reads more of the runtime's compile than its units: the reports of
+// every function, its typing or its code.
+function readsRuntimeProducts(options Options) returns bool
+	return freshReports(options) or options.keepsTyping or options.keepsCode
+end 'readsRuntimeProducts'
+
+// runtimeUnits is the compile of the runtime, which discoverRuntime put in p as the module at first, from its parse, with its
+// products where the options ask for them (readsRuntimeProducts). memory holds the files that the parse reads from memory rather
+// than disk, and marksFrom is Run's.
+function runtimeUnits(mutates p ast.Project, first Count, memory project.SourceFiles, marksFrom Count, options Options, mutates errs diag.ErrorList) returns Ready
+	let started = Clock.nowNanos() as Count
+	var run = runStages(p, from: Stage.parse, memory: memory, marksFrom: marksFrom, compiled: ast.CompiledSet.from(first, count: p.moduleCount()), goal: Goal.units, makesProgram: false, output: "", options: runtimeOptionsOf(options), ready: Ready.none(), errs: errs)
+	timeline.recordSpan(timeline.TraceSpan.runtimeCompile, start: started, finish: Clock.nowNanos() as Count)
 	if errs.count() > 0 'refused'
 		// Before the errors are located, which drops the name that each did not find.
 		pushOwnNameLacked(p, first: first, errs: errs)

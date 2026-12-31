@@ -1,0 +1,42 @@
+let RuntimePlacesCaseDirName = "cli-build-whose-runtime-is-compiled-before-beside-or-not-at-all"
+
+let VerifyCacheFlag = "--verify-cache"
+
+// PlacedRuntimeBuild is what a build that no `--metrics=` measures, which would have the runtime compiled first, wrote.
+type PlacedRuntimeBuild
+	let label as String
+	let executable as ByteArray
+	let sidecar as ByteArray
+
+	static function make(label String, executable ByteArray, sidecar ByteArray) returns PlacedRuntimeBuild
+		return Self{label: label.clone(), executable: executable.clone(), sidecar: sidecar.clone()}
+	end 'make'
+
+	function expectSame(other PlacedRuntimeBuild) throws TestFailure
+		let why = "the bytes written must not depend on when the runtime was compiled"
+		try harness.expectSameBytes(self.executable, second: other.executable, firstName: "the executable of {self.label}", secondName: "that of {other.label}", why: why)
+		try harness.expectSameBytes(self.sidecar, second: other.sidecar, firstName: "the debug info of {self.label}", secondName: "that of {other.label}", why: why)
+	end 'expectSame'
+end 'PlacedRuntimeBuild'
+
+function builtAt(commands harness.CommandCase, label String, workers String, cache String, extra StringArray = StringArray.create(0)) returns PlacedRuntimeBuild throws TestFailure
+	var overrides = EnvMap.create()
+	overrides.upsert(harness.MaxProcsVariable, value: workers.clone())
+	if cache != "" then overrides.upsert(harness.CacheRootVariable, value: cache.clone())
+	let output = harness.executableIn(commands.root, stem: "placed")
+	var arguments = [harness.BuildCommandName, ".", RebuildFlag, LinuxTargetFlag, "{harness.OutputOptionPrefix}{output.path}"].clone()
+	arguments.append(extra.clone())
+	let built = commands.runWithEnvironment(arguments, overrides: overrides)
+	try Expect.isTrue(built.succeeded(), message: "{label} {built.status.description()}. It wrote to stderr: {built.stderr}")
+	return PlacedRuntimeBuild.make(label, executable: harness.fileBytes(output), sidecar: harness.fileBytes(harness.debugInfoBeside(output)))
+end 'builtAt'
+
+test 'a build writes the same executable and debug info with its runtime compiled before it, beside it or found in the build cache'
+	let commands = harness.CommandCase.stagedIn(RuntimePlacesCaseDirName, files: splitProgramFiles())
+	let before = try builtAt(commands, label: "the build at one worker", workers: harness.OneWorker, cache: harness.CacheOffValue)
+	try before.expectSame(try builtAt(commands, label: "the build at two workers", workers: TwoWorkers, cache: harness.CacheOffValue))
+	try before.expectSame(try builtAt(commands, label: "the build that fills the cache", workers: MachineWorkers, cache: ""))
+	try before.expectSame(try builtAt(commands, label: "the build that finds the cache filled", workers: MachineWorkers, cache: ""))
+	try before.expectSame(try builtAt(commands, label: "the build that verifies the cache", workers: TwoWorkers, cache: "", extra: [VerifyCacheFlag]))
+	commands.discard()
+end 'a build writes the same executable and debug info with its runtime compiled before it, beside it or found in the build cache'

@@ -8,7 +8,8 @@
 // module's input on the project's service. The last task of the graph, a task of the project, ends the compile
 // (finishCompile): every task reported to the project before it, so the errors are taken in task order and the executable and
 // the diagnostics are those that execute makes, whatever the number of workers. It answers the compile's caller, which awaits
-// that answer and then ends the services (CompileRoot).
+// that answer and then ends the services (PreparedCompile.start). A compile whose runtime is compiled beside it holds its link, or the
+// end of a compile that comes to none, until the project is told how that ended (runtimeEnded).
 
 // Payload is what an input gives a task besides its outcome: how the check of the task's module starts (from the order),
 // the module's home (to and from the program, which reads the project whole), or the home and the unit of the module (to the
@@ -290,8 +291,10 @@ service ProjectStation implements StoreReader has stopPolicy Drain
 	var pending as backend.DeliveryState
 	// statics is what the program stage read of the static libraries that the program names, whose parts the link takes.
 	var statics as StaticLibraries
+	// runtime is whether the project knows how the runtime's compile beside this one ended, which its link and its end wait for.
+	var runtime as RuntimeArrival
 
-	static function create(consumes p ast.Project, consumes errs diag.ErrorList, makesProgram bool, modules Count, consumes homeOut Placed, consumes activeStations Array with Station.handle, consumes wake Wakeup.handle, consumes timings Timings) returns Self
+	static function create(consumes p ast.Project, consumes errs diag.ErrorList, consumes runtime RuntimeArrival, makesProgram bool, modules Count, consumes homeOut Placed, consumes activeStations Array with Station.handle, consumes wake Wakeup.handle, consumes timings Timings) returns Self
 		var units = backend.UnitList.create(0)
 		for _ in 0 upto modules 'modules'
 			units.push(backend.CodeUnit.new())
@@ -301,13 +304,41 @@ service ProjectStation implements StoreReader has stopPolicy Drain
 		scannedTexts = Array.create(0)
 		var pendingRequests as Array with StationRequest
 		pendingRequests = Array.create(0)
-		return Self{p: p, errs: errs, earlier: earlier, gates: Gates.create(0), states: TaskStates.create(0), errors: ErrorLists.create(0), entryPlan: check.EntryPlan.none(makesProgram), units: units, homeOut: homeOut, scannedTexts: scannedTexts, activeStations: activeStations, wake: wake, pendingRequests: pendingRequests, paused: ReachPause.running, finishing: FinishPause.running, timings: timings, orderParts: OrderParts.create(0), stale: project.CountList.create(0), endedAtOrder: false, reached: ReachedModules.all, ended: CompileEnd.of(PathBuild.ended(0), tests: 0), answered: false, stopped: false, delivered: BuildDelivery.unplaced, pending: backend.DeliveryState.idle, statics: StaticLibraries.none()}
+		return Self{p: p, errs: errs, earlier: earlier, gates: Gates.create(0), states: TaskStates.create(0), errors: ErrorLists.create(0), entryPlan: check.EntryPlan.none(makesProgram), units: units, homeOut: homeOut, scannedTexts: scannedTexts, activeStations: activeStations, wake: wake, pendingRequests: pendingRequests, paused: ReachPause.running, finishing: FinishPause.running, timings: timings, orderParts: OrderParts.create(0), stale: project.CountList.create(0), endedAtOrder: false, reached: ReachedModules.all, ended: CompileEnd.of(PathBuild.ended(0), tests: 0), answered: false, stopped: false, delivered: BuildDelivery.unplaced, pending: backend.DeliveryState.idle, statics: StaticLibraries.none(), runtime: runtime}
 	end 'create'
 
 	// arrive takes in what an input gave task, and runs the task once every input of it arrived.
 	export function arrive(mutates self, ctx frozen with Context, task Count, consumes arrival Arrival)
-		if receive(ctx, task: task, arrival: arrival) then runProject(ctx, task: task)
+		if not receive(ctx, task: task, arrival: arrival) then return
+		if ctx.graph.taskAt(task).stage == Stage.link and runtime.isAwaited() 'held'
+			runtime = RuntimeArrival.linkHeld(share(ctx), task: task)
+			runtimeAwaited(ctx.compile.options)
+			return
+		end 'held'
+		runProject(ctx, task: task)
 	end 'arrive'
+
+	// runtimeEnded takes in how the runtime's compile beside this one ended, and goes on with what waited for it: a link, which is
+	// skipped where the runtime is refused, or the end of a compile that links nothing.
+	export function runtimeEnded(mutates self, consumes told RuntimeEnd)
+		var next = RuntimeArrival.refused
+		match consumes told 'told'
+			compiled(ready) then next = RuntimeArrival.arrived(ready)
+			refused then break
+			uncompiled then panic("driver: a compile waits for a runtime that nothing compiles")
+		end 'told'
+		if let ready = try next.ready() 'compiled'
+			placeRuntimeAnchors(p, units: ready.units)
+		end 'compiled'
+		match consumes exchange(runtime, value: next) 'waiting'
+			awaited then return
+			linkHeld(ctx, task) then runProject(ctx, task: task)
+			endHeld(ctx, known) then self.endCompile(ctx, known: known)
+			given or
+			arrived or
+			refused then panic("driver: a compile is told twice of its runtime")
+		end 'waiting'
+	end 'runtimeEnded'
 
 	// arriveInTurn is arrive of a compile that runs one task at a time (Turns).
 	export function arriveInTurn(mutates self, ctx frozen with Context, task Count, consumes arrival Arrival, turns Turns.handle)
@@ -429,7 +460,8 @@ service ProjectStation implements StoreReader has stopPolicy Drain
 		var found = diag.ErrorList.create(0)
 		var timing = TaskTiming.of(ctx.compile.options)
 		var state = TaskState.skipped
-		if outcome.opens(stage, refused: refused, stopped: stopped, judges: judgesDiscards(ctx.compile.goal, options: ctx.compile.options)) 'run'
+		let ends = stopped or (stage == Stage.link and runtime.isRefused())
+		if outcome.opens(stage, refused: refused, stopped: ends, judges: judgesDiscards(ctx.compile.goal, options: ctx.compile.options)) 'run'
 			let module = p.moduleAt(ctx.graph.taskAt(task).module).display() if timing.names() and isModuleStage(stage) else ""
 			let subject = stageSubject(ctx.compile, stage: stage) if timing.names() else ""
 			timing.begins(task, stage: stage, module: module, subject: subject)
@@ -464,11 +496,7 @@ service ProjectStation implements StoreReader has stopPolicy Drain
 		end 'pause'
 		if next.dependentCount(task) == 0 'last'
 			holdForTest(ctx.compile.options, hold: TraceHold.task)
-			if timings.enabled 'measured'
-				finishSettled(next, known: outcome.known)
-				return
-			end 'measured'
-			finishCompile(next, known: outcome.known)
+			self.endCompile(next, known: outcome.known)
 			return
 		end 'last'
 		for i in 0 upto next.dependentCount(task) 'dependents'
@@ -483,6 +511,25 @@ service ProjectStation implements StoreReader has stopPolicy Drain
 			passOn(next, task: task, i: i, outcome: outcome, payload: payload)
 		end 'dependents'
 	end 'runProject'
+
+	// endCompile ends the compile once its last task and the runtime's compile beside it have. A refused runtime ends it with nothing
+	// said of the program: its caller reports the runtime's errors alone (refusedByRuntime).
+	function endCompile(mutates self, consumes ctx frozen with Context, consumes known Known)
+		if runtime.isAwaited() 'awaited'
+			runtimeAwaited(ctx.compile.options)
+			runtime = RuntimeArrival.endHeld(ctx, known: known)
+			return
+		end 'awaited'
+		if runtime.isRefused() 'refused'
+			answer(ctx, given: CompileEnd.unlinked())
+			return
+		end 'refused'
+		if timings.enabled 'measured'
+			finishSettled(ctx, known: known)
+			return
+		end 'measured'
+		finishCompile(ctx, known: known)
+	end 'endCompile'
 
 	// reachProject computes the reached library modules once, queues StationRequests for newly reached compiled library modules,
 	// and returns the extended graph with their parse tasks, parsed, program resolves, and resolveSet.
@@ -549,17 +596,22 @@ service ProjectStation implements StoreReader has stopPolicy Drain
 			entry then check.projectEntry(entryPlan, errs: found)
 			endCheck then return
 			program then _ = holdProgram(ctx.compile, p: p, known: known, reached: reached, failedBefore: failedBefore, statics: statics, errs: found)
-			link then self.linkOrDrop(ctx.compile, known: known, found: found)
+			link then self.linkOrDrop(ctx.compile, ready: self.readyOf(ctx), known: known, found: found)
 			kept then return
 		end 's'
 	end 'projectTask'
 
+	// readyOf is what the compile links with of the compiles before it and beside it.
+	function readyOf(ctx frozen with Context) returns frozen with Ready
+		return try runtime.ready() otherwise share(ctx.compile.ready)
+	end 'readyOf'
+
 	// linkOrDrop links the modules' units into the executable; a compile whose goal is the units, a check that generates code,
 	// has made them only to show that every function compiles, and drops them.
-	function linkOrDrop(mutates self, c Compile, known Known, mutates found diag.ErrorList)
+	function linkOrDrop(mutates self, c Compile, ready frozen with Ready, known Known, mutates found diag.ErrorList)
 		let made = exchange(units, value: backend.UnitList.create(0))
 		if c.goal == Goal.units then return
-		var (linked, placed) = linkUnits(c, p: p, units: made, known: known, reached: reached, statics: statics, errs: found)
+		var (linked, placed) = linkUnits(c, p: p, units: made, ready: ready.units, known: known, reached: reached, statics: statics, errs: found)
 		self.delivered = placed
 		self.pending = exchange(linked.pending, value: backend.DeliveryState.idle)
 		timings.addLink(linked)
@@ -591,7 +643,7 @@ service ProjectStation implements StoreReader has stopPolicy Drain
 	// of the compile. Each is reported at once, except where the compile's end is a verdict, which takes them undelivered: then
 	// they are given, and none are where they were reported.
 	function endedTimings(mutates self, ctx frozen with Context, shown bool) returns TimingReports
-		var reports = ctx.compile.ready.timed.clone()
+		var reports = self.readyOf(ctx).timed.clone()
 		if shown and timings.enabled then reports.push(timingReportOf(exchange(timings, value: Timings.off()), options: ctx.compile.options, p: p, goal: ctx.compile.goal, compiled: ctx.compile.compiled))
 		if ctx.compile.taker.takesVerdict() then return reports
 		reportTimings(reports, errs: errs)
@@ -867,6 +919,11 @@ type CompileEnd
 		return CompileEnd{again: false, built: built, tests: tests, reachesAlso: ast.StringList.create(0), stale: project.CountList.create(0), checked: CheckedEnd.ungiven, wasStopped: false, checkedKept: 0, verdict: VerdictEnd.ungiven}
 	end 'of'
 
+	// unlinked is the end of a compile whose runtime, compiled beside it, is refused.
+	static function unlinked() returns CompileEnd
+		return CompileEnd.of(PathBuild.ended(0), tests: 0)
+	end 'unlinked'
+
 	static function redo(checkedKept Count) returns CompileEnd
 		return CompileEnd{again: true, built: PathBuild.ended(0), tests: 0, reachesAlso: ast.StringList.create(0), stale: project.CountList.create(0), checked: CheckedEnd.ungiven, wasStopped: false, checkedKept: checkedKept, verdict: VerdictEnd.ungiven}
 	end 'redo'
@@ -917,9 +974,11 @@ type PreparedCompile
 	var stop as StopAsk
 	// testsBesideSources is PathBuild's, which the discovery before the preparation tells.
 	var testsBesideSources as bool
+	// runtime is the runtime's compile beside this one, whose units it links with, where its caller began one (startRuntime).
+	var runtime as RuntimeWait
 
 	static function make(consumes p ast.Project, consumes c Compile, consumes graph TaskGraph, consumes works Array with WorkSlot, consumes homeOut Placed, consumes known Known, consumes memory project.SourceFiles, consumes errs diag.ErrorList, consumes trace Trace, makesProgram bool, consumes stop StopAsk) returns PreparedCompile
-		return PreparedCompile{p: p, c: c, graph: graph, works: works, homeOut: homeOut, known: known, memory: memory, errs: errs, trace: trace, makesProgram: makesProgram, stop: stop, testsBesideSources: false}
+		return PreparedCompile{p: p, c: c, graph: graph, works: works, homeOut: homeOut, known: known, memory: memory, errs: errs, trace: trace, makesProgram: makesProgram, stop: stop, testsBesideSources: false, runtime: RuntimeWait.given}
 	end 'make'
 
 	// root is the root of the project the compile compiles.
@@ -959,11 +1018,12 @@ type PreparedCompile
 		if c.options.measuresCompile() then timings = Timings.start(Stage.allCaseNames, modules: p.moduleCount(), checkedKeptBefore: c.options.checkedKeptBefore)
 		let modules = c.compiled.count()
 		var signal = spawn Wakeup.create()
-		let project = spawn ProjectStation.create(p, errs: errs, makesProgram: makesProgram, modules: modules, homeOut: homeOut, activeStations: active, wake: signal.handle, timings: timings)
+		let project = spawn ProjectStation.create(p, errs: errs, runtime: runtime.arrival(), makesProgram: makesProgram, modules: modules, homeOut: homeOut, activeStations: active, wake: signal.handle, timings: timings)
 		match stop 'stop'
 			by(request) then request.notifyStopped(project.handle.post(ProjectStation.Message.stopAsked))
 			never then break 'stop'
 		end 'stop'
+		runtime.tellsEnd(project.handle)
 		let turns = turnsFor(c.options)
 		let ctx = freeze(Context.make(c, graph: graph, memory: freeze(memory), stations: handles, project: project.handle, turns: turns.order()))
 		for t in 0 upto ctx.graph.tasks.count() 'tasks'

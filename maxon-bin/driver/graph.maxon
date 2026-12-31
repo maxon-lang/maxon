@@ -646,6 +646,9 @@ end 'BuildDelivery'
 type Run
 	var compile as Compile
 	var graph as TaskGraph
+	// marksFrom is the number of the mark of the compile's first task (table.Mark), which is another than 0 only in a compile that
+	// runs beside another.
+	var marksFrom as Count
 	// work is what the tasks of each stationed module hold between them, by slot, out of the project while the tasks run
 	// (homeOut). Unreached library modules hold none.
 	var work as Array with WorkSlot
@@ -715,7 +718,7 @@ type Run
 		scannedTexts = Array.create(0)
 		var noLists as opt.LoweredLists
 		noLists = Array.create(0)
-		return Run{compile: compile, graph: graph, work: work, homeOut: Placed.filled(slots, value: false), scannedTexts: scannedTexts, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, timings: Timings.off(), timed: TimingReports.create(0), made: backend.UnitList.create(0), scheduled: false, startsHostProcess: false, code: LinkedCode.none(), image: ModelOutput.unlinked, pending: backend.DeliveryState.idle, irText: "", interpreted: noLists, interpretedPlaces: ast.ModuleIndexes.create(0), products: KnownProducts.create(0), effects: opt.ModuleEffectsList.create(0), reached: ReachedModules.all, statics: StaticLibraries.none()}
+		return Run{compile: compile, graph: graph, marksFrom: 0, work: work, homeOut: Placed.filled(slots, value: false), scannedTexts: scannedTexts, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, timings: Timings.off(), timed: TimingReports.create(0), made: backend.UnitList.create(0), scheduled: false, startsHostProcess: false, code: LinkedCode.none(), image: ModelOutput.unlinked, pending: backend.DeliveryState.idle, irText: "", interpreted: noLists, interpretedPlaces: ast.ModuleIndexes.create(0), products: KnownProducts.create(0), effects: opt.ModuleEffectsList.create(0), reached: ReachedModules.all, statics: StaticLibraries.none()}
 	end 'make'
 
 	// doneAgain is whether a module of the run has it done again (ModuleWork.doneAgain), so that it linked nothing.
@@ -887,8 +890,9 @@ end 'startGraph'
 // parsed already) as far as goal, one task after another (execute). memory holds the files that parse reads from memory
 // rather than disk. The errors are those of the earliest phase that has any, which the error list also holds when it is
 // not empty at the start. The run's timings are reported in its caller's time (reportTimings), as run.timed.
-function runStages(mutates p ast.Project, from Stage, memory project.SourceFiles, compiled ast.CompiledSet, goal Goal, makesProgram bool, output String, options Options, ready frozen with Ready, mutates errs diag.ErrorList) returns Run
+function runStages(mutates p ast.Project, from Stage, memory project.SourceFiles, compiled ast.CompiledSet, goal Goal, makesProgram bool, output String, options Options, ready frozen with Ready, mutates errs diag.ErrorList, marksFrom Count = 0) returns Run
 	var run = Run.make(compileOf(p, from: from, compiled: compiled, goal: goal, makesProgram: makesProgram, output: output, options: options, ready: share(ready), taker: EndTaker.build, keeping: Keeping.none()), from: from)
+	run.marksFrom = marksFrom
 	takeHomes(run, p: p)
 	run.started = Outcome.start(startedKnown(run.compile, p: p, works: run.work), earlier: errs)
 	run.earlierErrors = errs.count()
@@ -996,9 +1000,10 @@ function execute(mutates run Run, mutates p ast.Project, memory project.SourceFi
 			var timing = TaskTiming.of(run.compile.options)
 			let module = runModuleDisplay(run, task: t) if timing.names() else ""
 			let subject = stageSubject(run.compile, stage: stage) if timing.names() else ""
-			timing.begins(t, stage: stage, module: module, subject: subject)
+			let mark = offsetBy(run.marksFrom, by: t)
+			timing.begins(mark, stage: stage, module: module, subject: subject)
 			runTask(run, p: p, task: t, outcome: outcome, stamps: stamps, memory: memory, timing: timing, earlier: earlier, errs: taskErrors)
-			timing.ends(t)
+			timing.ends(mark)
 			if run.timings.enabled then chargeTask(run.timings, stage: stage, module: run.graph.taskAt(t).module, timing: timing)
 			state = outcome.ended(taskErrors, stage: stage)
 		end 'run'
@@ -1187,7 +1192,7 @@ function linkTask(mutates run Run, mutates p ast.Project, known Known, mutates e
 		keepImage(run, image: image)
 		return
 	end 'image'
-	var (linked, _) = linkUnits(run.compile, p: p, units: units, known: known, reached: run.reached, statics: run.statics, errs: errs)
+	var (linked, _) = linkUnits(run.compile, p: p, units: units, ready: run.compile.ready.units, known: known, reached: run.reached, statics: run.statics, errs: errs)
 	run.scheduled = linked.scheduled
 	run.startsHostProcess = linked.startsHostProcess
 	run.code = LinkedCode.make(Hex.encode(linked.buildId), bytes: linked.codeBytes)

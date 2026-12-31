@@ -2955,7 +2955,7 @@ runs the stages that can report an error.
 
 | Step | Module | Work |
 |---|---|---|
-| runtime | `driver`, `project` | for a `build`, `execute` or test, the runtime (`runtime/`, see "The runtime") is loaded as module 0, run through the steps below on one thread and emitted once (`prepareRuntime`); a test run keeps it frozen and adds each program to a copy of the project (`SharedRuntime`) |
+| runtime | `driver`, `project` | for a `build`, `execute` or test, the runtime (`runtime/`, see "The runtime") is loaded as module 0, run through the steps below on one thread and emitted once: beside the program's compile, in a project of its own (`RuntimeWork`, see "The runtime beside the program"), or before it (`prepareRuntime`); a test run keeps it frozen and adds each program to a copy of the project (`SharedRuntime`) |
 | discover | `project` | `discoverProjectInto` scans the directory tree (names in sorted order; `E3182` for a directory that is no module name) and makes a `Module` for each directory; a single file is one root module. Then the standard library's modules follow (see "Modules"). Its errors count as the parse's |
 | parse | `syntax`, `project` | `parseModule` reads a module's files into one buffer, lexes it and parses it into the module's `Tree` and `decls`. A lexical or directive error is a syntax error: the lexer makes what its line holds from the failing lexeme on, with any block comment opened there, one refused token and goes on at the next line, a directive error takes the rest of its file, and the parser reports no error that follows only from what that line held. A syntax error abandons only what it is in, as maxon's parser does: an error in a function's body refuses that body (`Tree.refusedBodies`), which the check reads nothing of, and the function keeps its signature; an error in a member of a type, an enum, a union, an interface or an extension refuses that member up to the next line at its depth that starts another, or the end of the members, and the declaration keeps its other members (`Tree.lostMembers`, which `buildModuleTable` notes by name in each type and the check in each extension), the member itself kept by its name, its visibility and its `static` alone (`syntax.StubWords`) where a use may name it: a method, a static let or a typealias, an interface keeping its typealiases alone; an error anywhere else abandons its declaration, which is kept the same way (`Tree.abandoned`), and with it the typealiases and the static lets its indented members write, under its name or the name of the type an extension extends, so that a lookup finds the refused declaration and goes no further and a use of it is a consequence of the error: the type of an abandoned declaration is refused as its shell is made (`refuseAbandonedTypes`), so that every stage takes what it lacks, a typealias that the clauses of its header would have given among it, for such a consequence (an abandoned extension is noted with the type its head names, whether that head may give a conformance and the members its lines name, `Tree.lostExtensions`), and the parse goes on at the next line that starts a declaration (`syntax.recoverDeclaration`). A module has lost names (`ast.lostNames`) where an error left a name it declares unread: a block comment that is never closed, or a broken `#if`, `#elseif`, `#else` or `#endif` or another directive error, each of which takes the rest of its file; a declaration abandoned before its name was read, one that starts with a declaration's keyword or a refused line that may be one; or a member of an extension, other than a method, refused before its name was read. A name that such a module does not declare, written qualified or bare, is a consequence of that error, never `E2073`, and a qualified one still records the dependency on the module it reaches into. The parse and the resolve go on past some errors (`diag.CompileError.recovered`, `TaskState.recovered`): a syntax error, a duplicate declaration, a refused range or bit width of a typealias, and every error of the resolve (the resolve row). Such an error breaks its module (`breaksModule`), and the order alone decides how far it reaches: the broken modules and every module that names one, directly or through others (`refusedModules`). Those are checked, their errors reported beside the parse's and the resolve's, and are not lowered; every other module's check runs to its end, with its instances and, in a lint, its verdicts on discarded results. A compile with such an error makes no code (see "Errors"). Then `buildModuleTable` gives the module's declarations their names (a duplicate is `E3006`, recovered from, with both declarations abandoned) and a shell type (a `TypeID` with no members yet) for each type declaration |
 | resolve | `resolve` | `resolveModule` binds every name, struct literal and type reference to its declaration, and each `where` constraint to the type parameter it names (`E3916`), into the module's `Resolution`; it records the modules the module depends on, checks visibility (`E3008`, also for a name that a module of the library declares short of public, which the program cannot see, as maxon refuses it) and that no signature of a program names a less visible type (`E3167`; the library's are exempt, `declaredByTheCorpus`), and rewrites a qualified name in place (see "The AST"). It reads only the module's own declarations, the standard library and the declarations of the modules the module names. Every error it finds is recovered from. A name it refuses (one that the module it reaches into does not declare or does not show, one that is no type, a literal whose library type is missing, a `where` on no type parameter) is marked at the node where it is written (`Resolution.refusedNames`), which the check reads where it would report the name missing, and the module the name reaches into, where there is one, is recorded as a dependency, as a name that hit it records one. A refused name's dependency that closes a cycle is a cycle (`E2012`) |
@@ -3258,8 +3258,9 @@ language server's check), and then started (`PreparedCompile.start`: the service
 wait for the compile's end), which only the coordinator does. A build's coordinator is `buildPath` (`driver/compile.maxon`):
 it takes the build cache once (`BuildWork.takeCache`, which gives back at once the options of a build that took it to look for its
 record), waits for an answer from each service of the process (`awaitServices`: the registry, the cache's writer and the watch of
-the signals), sends one `prepare` (the gate, the reading of the store's index, the runtime, discovery, the files of tests and the
-compile's preparation), starts the compile it gets back, and prepares again for the retry and the redo. Each
+the signals), sends one `open` (the gate, the reading of the store's index, and the runtime, found or read), starts the runtime's compile where the build has to make one
+(`startRuntime`), sends one `prepare` (discovery, the files of tests and the
+compile's preparation), starts the compile it gets back, and opens the build again for the retry and the redo. Each
 module the compile compiles has a service whose state is its work and the gate of each of its tasks (`Station`), and the
 project has one whose state is the project, the gates of the tasks of the project and what became of every task; a service
 holds a gate for each of its own tasks only, at the task's seat (`Task.seat`, its place among its service's tasks, decided with the service when the graph adds the task: `Task.onStation`, false for a task of the project and of a kept module)
@@ -3271,17 +3272,34 @@ timing. No send is awaited: a message sent from a message runs next on the proce
 sends itself (its module's next stage) runs in the same turn on the same green thread, so a module's next stage stays on the
 core that has its data, and the report goes first so that the last send, the work, is what runs next. The messages read one
 frozen context (`Context`: the compile, the graph and who waits on each task, and the services' handles), which the order
-replaces by one of the graph it extended. The compile's caller owns the services (`CompileRoot`, linear for the owners it
-holds), sends the first arrivals and waits. The last task of the graph, a task of the project, ends the compile
+replaces by one of the graph it extended. The compile's caller owns the services (`PreparedCompile.start`), sends the first arrivals and waits. The last task of the graph, a task of the project, ends the compile
 (`finishCompile`), at once or, where its figures are read (`--timings`, `--metrics=`) and it writes the cache, once the cache's
 writer has written what it was sent and tells the project so (`finishSettled`, `StoreReader`), since a message can await no reply:
 every task reported before it, so it keeps the errors in task order and prints them; where nothing is left
 to do it exits the process there, and else it keeps what the caller does next (`CompileEnd`: the exit code and the count of
 tests to run, or, where a module's inline refuted what the order took from the cache or an entry failed its digest, to compile again) and ends a service that runs nothing
-(`CompileSignal`), which is what the caller waits for, since the compiler's own source names no library module and so no
+(`Wakeup`), which is what the caller waits for, since the compiler's own source names no library module and so no
 `ReplyStopped` for a deferred reply to name. The caller then asks the project for that result, shuts every service down and
 waits for each. Which tasks run depends only on their inputs, and every product only on the inputs of the task that made it, so
 `MAXON_MAX_PROCS=1` and every number of workers give the bytes and the diagnostics that `execute` gives.
+
+**The runtime beside the program.** A build that finds the runtime's code nowhere compiles the runtime while it compiles the program
+(`maxon-bin/driver/runtimework.maxon`). `open` reads the runtime's files once: their text goes with a project of the runtime's module alone to the
+build's service `RuntimeWork`, which compiles it (`execute`) and drops both once it has the unit, and the digests go to the program's
+project, whose module 0 is then the shell that a build which finds the unit in the build cache has (see "Build cache"). So the two compiles share nothing that
+either writes, and the program's diagnostics, keys and bytes are the same whether its runtime was compiled before it, beside it or not at all.
+No stage before the link reads more of the runtime, so the link alone waits for the unit: the project keeps the link's arrival, or, of a compile
+that comes to no link, its end, until `RuntimeWork` tells it how its compile ended (`ProjectStation.runtimeEnded`), a message that lies in the mailbox of that
+service behind the compile, so that no processor waits. The errors of a runtime stand alone (`refusedByRuntime`): the program is then not
+linked and what its compile found is not reported, whether or not its discovery or a task was refused first. A build that is done again or
+retried takes the runtime that its first compile had made (`RuntimeWork.end`).
+
+The runtime's compile ends before the program's begins where the two would take turns or one would change what the other
+says (`runsRuntimeFirst`): on one processor, in a compile that runs one task at a time, and under `--timings` and `--metrics=`, whose heap
+figures are the process's. The program's compile reads the runtime's products from its first task on, and so the runtime is compiled in the
+program's own project, before it, for the reports of every function (`--emit-ir`, `--explain-inline`, `--emit-reach`), and for a program that names the runtime's
+declarations or its code (`readsRuntimeProducts`: a test of the runtime, an image for the machine model). A runtime that many programs
+share (`SharedRuntime`) and the compiles on one thread are prepared before any of them.
 
 **One task at a time.** Where the options of a compile of services say so (`Options.oneTaskAtATime`, which the ask of a replay
 alone sets), a task
@@ -4408,7 +4426,7 @@ or changes a record without naming the store's layout. None of the four makes a 
   each set switch replaces at every call, so a build without a switch has no code, branch or call of it. A program compiled on a
   runtime that a run prepared once (`SharedRuntime`) has that runtime's switches, and one with others stops the compile with an
   internal error naming both (`projectForProgram`).
-- **The runtime is not compiled where the cache holds its code.** Before any stage of the runtime's compile, `prepareRuntime`
+- **The runtime is not compiled where the cache holds its code.** Before any stage of the runtime's compile, `cachedRuntime`
   (`loadedRuntime`) reads the files of the runtime's directory, makes the digest of their source (`project.sourceDigest`, the one
   the parse makes) and looks for the entry under the name the runtime's own compile finds its unit under (`unitNaming` of the
   base, `runtimeProbeInputs`, the runtime directory's identity and that digest; the runtime names no module). `runtimeProbeInputs` are the runtime's module's
@@ -4420,7 +4438,7 @@ or changes a record without naming the store's layout. None of the four makes a 
   its unit holds (`CodeUnit.shellAnchors`). The files are read and hashed on every build,
   never keyed by their size or time: what decides which code is linked is the hash of its bytes. An entry exists only for a
   compile of the same compiler whose `program` stage (`checkRuntimeFunctions`, `checkRuntimeCode`) passed, so a hit has nothing to check. On a miss
-  the runtime is compiled whole, as it is for `--emit-ir`, `--verify-ir` and `--verify-cache` (which compiles it
+  the runtime is compiled whole, beside the program where nothing asks for it first ("The runtime beside the program"), as it is for `--emit-ir`, `--verify-ir` and `--verify-cache` (which compiles it
   to hold its unit to the entry), and its entry is written. The sidecar of a build that linked the shell's unit, or the unit of a
   runtime that a runner shares, places the runtime's rows in its files read again (`ShellSources`, `project.readAgain`). A file
   that is no longer as it was first read, or is gone, fails the build with `E1913` naming it, before anything is linked: the
@@ -12205,8 +12223,8 @@ corpus. The seed the checkout pins is the other: the nearest directory at or abo
 `maxon-bin/` as its compiler tier and no spec tests or corpus. Any other compiler has no compiler tier, so a directory called
 `maxon-bin` anywhere else, beside a `runtime/` and a `stdlib/` above an installed compiler or with a copy of a compiler built below
 it, is an ordinary directory whose programs may not go through the raw surface (`E3185`). The rule guards against a name that
-coincides, not against a forged record. A `build` or `execute` first loads the runtime as module 0 (`project.addRuntime`, from `prepareRuntime` in
-`maxon-bin/driver/compile.maxon`) and takes it through resolve, check, lowering and emit alone, and the program's modules are
+coincides, not against a forged record. A `build` or `execute` first loads the runtime as module 0 (`project.discoverRuntime`)
+and takes it through resolve, check, lowering and emit alone, and the program's modules are
 added after it; no module is its parent, so no program names it. The compile holds it to the table
 (`checkRuntimeFunctions` in `maxon-bin/driver/runtime.maxon`, also run by `check runtime`) and, where it makes the runtime's code,
 to what the table says of keys (`checkRuntimeWipes`, "The entries that wipe") and of the arrays an entry grows

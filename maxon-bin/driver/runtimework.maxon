@@ -1,0 +1,245 @@
+// The runtime of a build that has to compile it, which goes on beside the program's compile (RuntimeWork). The two share nothing that
+// either writes: the runtime is compiled in a project of its own, and the program's holds the shell of the runtime's module that a
+// build which finds the runtime's code in the build cache holds (loadedRuntime). No stage of the program's compile before its link
+// reads more of the runtime, so its link and its end alone wait (ProjectStation).
+
+// RuntimeSource is what the runtime's compile of a build reads: a project of the runtime's module alone, and the text of its files,
+// which is read once and whose digests the shell in the program's project holds, so that the shell is of the source compiled whatever
+// becomes of the files.
+type RuntimeSource
+	var p as ast.Project
+	var files as project.SourceFiles
+
+	// read is the source of the runtime's module, the one module of p, whose shell p then holds. It throws where a file cannot be
+	// read, which a compile of p refuses.
+	static function read(mutates p ast.Project) returns RuntimeSource throws Miss
+		let alone = copyOfProject(p)
+		var files = project.SourceFiles.disk()
+		var digests = ast.Digests.create(0)
+		var walk = project.Walk.new()
+		for path in alone.moduleAt(0).filePaths 'files'
+			let text = try walk.text(path) otherwise throw Miss.notFound
+			digests.push(project.contentDigest(text))
+			files.add(project.SourceFile.make(path.clone(), text: text))
+		end 'files'
+		placeRuntimeShell(p, fileDigests: digests)
+		return RuntimeSource{p: alone, files: files}
+	end 'read'
+
+	// compiled is the runtime compiled with options, whose project and IR end with this call.
+	function compiled(consumes self, options Options) returns RuntimeEnd
+		var source = self
+		var errs = diag.ErrorList.create(0)
+		var ready = runtimeUnits(source.p, first: 0, memory: source.files, marksFrom: runtimeMarksFrom, options: options, errs: errs)
+		if errs.count() > 0 then return RuntimeEnd.refused(errs, timed: exchange(ready.timed, value: TimingReports.create(0)))
+		return RuntimeEnd.compiled(freeze(ready))
+	end 'compiled'
+end 'RuntimeSource'
+
+// runtimeMarksFrom is the number that the marks of the tasks of a runtime's compile begin at (Run.marksFrom), past those of any
+// program's: the mark of a task's end names the task by its number alone, and either compile's would end one of the other's.
+let runtimeMarksFrom = 1000000000 as Count
+
+// RuntimeEnd is what the runtime's compile of a build ended with, or that the build has compiled none.
+union RuntimeEnd
+	uncompiled
+	compiled(ready frozen with Ready)
+	refused(errs diag.ErrorList, timed TimingReports)
+end 'RuntimeEnd'
+
+// RuntimeWork compiles the runtime of one build, once for all the compiles of the build, and keeps it for them.
+service RuntimeWork has stopPolicy Drain
+	var ended as RuntimeEnd
+
+	static function create() returns Self
+		return Self{ended: RuntimeEnd.uncompiled}
+	end 'create'
+
+	export function compile(mutates self, consumes source RuntimeSource, options Options)
+		let made = source.compiled(options)
+		holdRuntime(options)
+		ended = made
+	end 'compile'
+
+	// end is asked after compile, whose message ends before this one begins.
+	export function end() returns RuntimeEnd
+		return ended.clone()
+	end 'end'
+
+	// tellEnd tells the project of the program's compile how the compile asked before it ended, since a message can await no reply.
+	export function tellEnd(project ProjectStation.handle)
+		try project.runtimeEnded(ended.clone()) otherwise panic("driver: the program's compile ended before the runtime's")
+	end 'tellEnd'
+end 'RuntimeWork'
+
+// RuntimeWait is the runtime's compile that the link and the end of a program's compile wait for, or that it was given its runtime.
+union RuntimeWait
+	given
+	beside(work RuntimeWork.handle)
+
+	function arrival() returns RuntimeArrival
+		return match self 'wait'
+			given gives RuntimeArrival.given
+			beside gives RuntimeArrival.awaited
+		end 'wait'
+	end 'arrival'
+
+	// tellsEnd has the project of the program's compile told of the end that it waits for.
+	function tellsEnd(project ProjectStation.handle)
+		match self 'wait'
+			given then return
+			beside(work) then try work.tellEnd(project.clone()) otherwise panic("driver: the service of the runtime's compile ended before its build")
+		end 'wait'
+	end 'tellsEnd'
+end 'RuntimeWait'
+
+// RuntimeToCompile is the runtime of a build that found its code nowhere, or that the build needs no compile of it.
+union RuntimeToCompile
+	none
+	uncompiled(source RuntimeSource)
+end 'RuntimeToCompile'
+
+// runsRuntimeFirst is whether the runtime's compile ends before the program's begins: on one processor, where the two could only take
+// turns; in a compile that runs one task at a time; and in one whose figures are read, since the heap's are the process's, and each
+// compile's rows would count what the other allocated.
+function runsRuntimeFirst(options Options) returns bool
+	return options.measuresCompile() or options.oneTaskAtATime or Scheduler.processorCount() == 1
+end 'runsRuntimeFirst'
+
+// OpenedBuild is a build whose runtime is found or read, and whose program is not looked for yet: its project, which holds the
+// runtime's module where it has one; its options, which took the store's index; and ready, which a compile of the runtime
+// beside the program's is to fill, but for the files it read.
+type OpenedBuild
+	var p as ast.Project
+	var walk as project.Walk
+	var options as Options
+	var trace as Trace
+	var ready as frozen with Ready
+	var runtime as RuntimeToCompile
+	var waits as RuntimeWait
+
+	static function make(consumes p ast.Project, consumes walk project.Walk, consumes options Options, consumes trace Trace, consumes ready frozen with Ready, consumes runtime RuntimeToCompile) returns OpenedBuild
+		return OpenedBuild{p: p, walk: walk, options: options, trace: trace, ready: ready, runtime: runtime, waits: RuntimeWait.given}
+	end 'make'
+
+	// takeRuntime takes ready, the runtime compiled of the source whose shell the project holds.
+	function takeRuntime(mutates self, consumes made frozen with Ready)
+		placeRuntimeAnchors(p, units: made.units)
+		ready = made
+	end 'takeRuntime'
+end 'OpenedBuild'
+
+// OpenStep is what the opening of a build gives: held by its gate, having done nothing; refused by the runtime's errors, which stand
+// alone; or the build, opened.
+union OpenStep
+	held
+	refused(errs diag.ErrorList)
+	opened(build OpenedBuild)
+end 'OpenStep'
+
+// openedBuild opens a build with options of the project at path to output. Its runtime is the one that a compile of the same build
+// before this one made (made), else the build cache's, else one that is compiled here, where the program's compile reads more of it
+// than its units (readsRuntimeProducts), or that is left to compile.
+function openedBuild(path String, output String, options Options, made RuntimeEnd, consumes traced Trace) returns OpenStep
+	var errs = diag.ErrorList.create(0)
+	var p = projectFor(options)
+	var walk = discoveryWalk(options.buildRecord)
+	if not needsRuntime(p, path: path, output: output, options: options) then return OpenStep.opened(OpenedBuild.make(p, walk: walk, options: options.clone(), trace: traced, ready: Ready.none(), runtime: RuntimeToCompile.none))
+	project.discoverRuntime(p, walk: walk, errs: errs)
+	if errs.count() > 0 then return OpenStep.refused(errs)
+	var ready as frozen with Ready
+	var runtime = RuntimeToCompile.none
+	match made 'made'
+		compiled(kept) then ready = keptRuntime(p, kept: kept)
+		refused(_, _) then panic("driver: a build goes on past a runtime that does not compile")
+		uncompiled then (ready, runtime) = foundRuntime(p, options: options, errs: errs)
+	end 'made'
+	if errs.count() > 0 then return OpenStep.refused(withTimings(ready.timed, errs: errs))
+	return OpenStep.opened(OpenedBuild.make(p, walk: walk, options: options.clone(), trace: traced, ready: ready, runtime: runtime))
+end 'openedBuild'
+
+// foundRuntime is the runtime of p, whose one module is the runtime's, for the first compile of a build with options.
+function foundRuntime(mutates p ast.Project, options Options, mutates errs diag.ErrorList) returns (frozen with Ready, RuntimeToCompile)
+	if let cached = try cachedRuntime(p, options: options) 'cached'
+		return (freeze(cached), RuntimeToCompile.none)
+	end 'cached'
+	if not readsRuntimeProducts(options) 'beside'
+		if let source = try RuntimeSource.read(p) 'read'
+			return (Ready.awaited(sourceReadsOf(p.moduleAt(0).filePaths, digests: p.moduleAt(0).fileDigests)), RuntimeToCompile.uncompiled(source))
+		end 'read'
+	end 'beside'
+	return (freeze(runtimeUnits(p, first: 0, memory: project.SourceFiles.disk(), marksFrom: 0, options: options, errs: errs)), RuntimeToCompile.none)
+end 'foundRuntime'
+
+// keptRuntime is kept, which an earlier compile of the build linked or was to link, and reported the timings of, for the next: p
+// holds the shell of the source it was made of.
+function keptRuntime(mutates p ast.Project, kept frozen with Ready) returns frozen with Ready
+	var paths = ast.StringList.create(0)
+	var digests = ast.Digests.create(0)
+	for read in kept.reads 'files'
+		paths.push(read.path.clone())
+		digests.push(read.digest.clone())
+	end 'files'
+	p.moduleToChange(0).filePaths = paths
+	placeRuntimeShell(p, fileDigests: digests)
+	placeRuntimeAnchors(p, units: kept.units)
+	return kept.printed()
+end 'keptRuntime'
+
+// placeRuntimeShell makes the runtime's module of p, as discoverRuntime made it, the shell of the source of its files, whose digests
+// are fileDigests: the program's keys hold the source's, and the sidecar reads the files again by theirs.
+function placeRuntimeShell(mutates p ast.Project, consumes fileDigests ast.Digests)
+	p.moduleToChange(0).sourceDigest = project.sourceDigest(p.moduleAt(0).path, filePaths: p.moduleAt(0).filePaths, fileDigests: fileDigests)
+	p.moduleToChange(0).fileDigests = freeze(fileDigests)
+end 'placeRuntimeShell'
+
+// placeRuntimeAnchors gives the runtime's shell in p what the spans of its code are placed by, which its unit, the last of units, holds.
+function placeRuntimeAnchors(mutates p ast.Project, units backend.UnitList)
+	let unit = try units.last() otherwise panic("driver: a runtime compiled to no unit")
+	p.moduleToChange(0).anchors = freeze(ast.AnchorTable.placed(unit.shellAnchors.clone()))
+end 'placeRuntimeAnchors'
+
+// RuntimeArrival is where a program's compile stands with a runtime compiled beside it: given its runtime before it began; not told
+// of the end yet, with its link, or its end, held back or not; or told of it.
+union RuntimeArrival
+	given
+	awaited
+	linkHeld(ctx frozen with Context, task Count)
+	endHeld(ctx frozen with Context, known Known)
+	arrived(ready frozen with Ready)
+	refused
+
+	// ready is what the runtime's compile made, once the project was told of it.
+	function ready() returns frozen with Ready throws Miss
+		return match self 'arrival'
+			arrived(ready) gives share(ready)
+			given or
+			awaited or
+			linkHeld or
+			endHeld or
+			refused throws Miss.notFound
+		end 'arrival'
+	end 'ready'
+
+	function isAwaited() returns bool
+		return match self 'arrival'
+			awaited or
+			linkHeld or
+			endHeld gives true
+			given or
+			arrived or
+			refused gives false
+		end 'arrival'
+	end 'isAwaited'
+
+	function isRefused() returns bool
+		return match self 'arrival'
+			refused gives true
+			given or
+			awaited or
+			linkHeld or
+			endHeld or
+			arrived gives false
+		end 'arrival'
+	end 'isRefused'
+end 'RuntimeArrival'

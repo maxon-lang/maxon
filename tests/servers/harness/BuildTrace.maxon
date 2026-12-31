@@ -137,6 +137,12 @@ public type Trace
 		try Expect.fail("{what} wrote a trace with no span of a task of the stage `{stage}`")
 	end 'expectStage'
 
+	public function expectNoStage(stage String, what String) throws TestFailure
+		for traced in self.tasks 'tasks'
+			try Expect.isFalse(traced.name.startsWith(stage), message: "{what} wrote a trace with a span of `{traced.name}`, which was to wait")
+		end 'tasks'
+	end 'expectNoStage'
+
 	// expectNoTask holds the trace to no span of a task: the compile it traces was ended before its tasks began.
 	public function expectNoTask(what String) throws TestFailure
 		try Expect.equal(self.tasks.count(), expected: 0, message: "{what} wrote a trace with {self.tasks.count()} spans of tasks, where its compile was ended before its tasks began")
@@ -146,7 +152,7 @@ end 'Trace'
 // TraceHoldVariable holds a traced compile at a point an order may come at, and says so on standard error (CLI_REFERENCE.md,
 // "Environment"): `prepare` once its trace has begun, before its tasks are laid, `task` at its last task, `lay` before it
 // sends its tasks to be traced, `extend` before it sends those the order added, `write` at its own write of its trace,
-// `order` once its order has added its tasks, before it traces them.
+// `order` once its order has added its tasks, before it traces them, `runtime` once it waits for the runtime's compile alone.
 public let TraceHoldVariable = "MAXON_TRACE_HOLD"
 
 public let TraceHoldPrepare = "prepare"
@@ -161,6 +167,8 @@ public let TraceHoldWrite = "write"
 
 public let TraceHoldOrder = "order"
 
+public let TraceHoldRuntime = "runtime"
+
 // OrderEndedExitCode is the exit code of a command that the order ended.
 public let OrderEndedExitCode = 130 as ExitInt
 
@@ -171,11 +179,12 @@ let OrderedTraceBoundMs = 60000 as WaitDeadlineMs
 // tracedUnderOrder runs the compiler on arguments, a traced build, given the order's flag ahead of them and with the cache off as
 // in a case's uncached builds (SameOutputBuilds.uncached of caseDir), and is how it ended.
 // Where hold names a hold (TraceHoldVariable), it closes the compiler's input once the compiler says it is held there; else it
-// holds the input open until the compiler has exited.
-public function tracedUnderOrder(caseDir FilePath, arguments StringArray, hold String, what String) returns TerminationStatus throws TestFailure
+// holds the input open until the compiler has exited. It runs on workers processors, the machine's where that is "".
+public function tracedUnderOrder(caseDir FilePath, arguments StringArray, hold String, workers String, what String) returns TerminationStatus throws TestFailure
 	var words = [ExitOnStdinEofFlag]
 	words.append(arguments.clone())
 	var environment = cacheOffOverrides(stagingDir("{caseDir.join(RootsDirName).path}"))
+	environment.upsert(MaxProcsVariable, value: workers.clone())
 	if hold != "" then environment.upsert(TraceHoldVariable, value: hold.clone())
 	var compiler = spawnServer(testedCompilerPath(), arguments: words, environment: compilerEnvironment(environment), what: what)
 	var errors = serverErrorReader(compiler, what: what)

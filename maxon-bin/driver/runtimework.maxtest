@@ -1,0 +1,33 @@
+// hiddenNameBuild is the build, with options, of a program staged in the library that names a function which a module of the library that
+// it does not reach keeps to itself: a build that fails, is made once more with that module (hiddenModules), and fails naming it.
+function hiddenNameBuild(made TestDirectory, options Options) returns PathBuild
+	let program = made.madeBelow("program")
+	writeTestFile(FilePath.joinedSpelling(program, name: "main.maxon"), text: "function main() returns ExitCode\n\tcloseOld()\n\treturn 0\nend 'main'\n")
+	var staged = options.clone()
+	staged.answersErrors = true
+	staged.stagesInLibrary = true
+	staged.stagedModule = "stdlib.math"
+	let built = buildPath(program, output: stagedExecutable(made.path, name: "built", target: staged.target), options: staged, hold: BuildControl.free).unstopped()
+	if built.errors.count() != 1 or not built.errors.get(0).message.contains("is not exported from module") then panic("runtimework: the build of a hidden name reports {joinErrors(built.errors)}")
+	return built
+end 'hiddenNameBuild'
+
+test 'a build that is made once more compiles its runtime once'
+	var made = TestDirectory.make("runtimework", of: "retried")
+	var options = testOptions(made.process.options(checkoutHome(), cache: TestCache.cold))
+	options.target = targetOrPanic("x64-linux")
+	let beside = hiddenNameBuild(made, options: options)
+	var measured = options.clone()
+	measured.metrics = FilePath.joinedSpelling(made.path, name: "metrics.tsv")
+	let first = hiddenNameBuild(made, options: measured)
+	// A compile that its build makes once more reports no figures of its own.
+	let rows = metricsRest(try FilePath.from(measured.metrics) otherwise panic("runtimework: the metrics have no path"), prefix: "{metricsCompileRow}{metricsColumnSeparator}")
+	made.ended()
+	if joinErrors(beside.errors) != joinErrors(first.errors) then panic("runtimework: a runtime compiled beside the program changes what is reported: {joinErrors(beside.errors)} and {joinErrors(first.errors)}")
+	var goals = ast.StringList.create(0)
+	for row in rows 'rows'
+		goals.push((try row.split(metricsColumnSeparator).get(0) otherwise panic("runtimework: a row of a compile names no goal")).clone())
+	end 'rows'
+	let said = goals.joined(separator: " ")
+	if said != "units executable" then panic("runtimework: a build made once more made the compiles {said}")
+end 'a build that is made once more compiles its runtime once'

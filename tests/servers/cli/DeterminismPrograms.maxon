@@ -28,29 +28,37 @@ let TraceFileName = "trace.json"
 
 // tracedUnderOrder is a traced build of the staged program, as keepTraced's is, given the order's flag (harness.tracedUnderOrder)
 // and held at hold, and is how it ended and its trace.
-public function tracedUnderOrder(staged harness.TreeCase, hold String, what String) returns OrderedTrace throws TestFailure
-	let status = try harness.tracedUnderOrder(staged.root, arguments: [harness.BuildCommandName, staged.tree.path.clone(), "--output={staged.root.join("ordered.exe").path}", traceFlag(staged)].clone(), hold: hold, what: what)
+public function tracedUnderOrder(staged harness.TreeCase, hold String, what String, workers String = MachineWorkers) returns OrderedTrace throws TestFailure
+	let status = try harness.tracedUnderOrder(staged.root, arguments: [harness.BuildCommandName, staged.tree.path.clone(), "--output={staged.root.join("ordered.exe").path}", traceFlag(staged)].clone(), hold: hold, workers: workers, what: what)
 	return OrderedTrace.make(status, trace: try harness.Trace.read(staged.root.join(TraceFileName), what: what))
 end 'tracedUnderOrder'
 
-// OrderedSpans is what the trace of a build that the order ended holds: no span of a task, or one of a task of stage.
+// OrderedSpans is what the trace of a build that the order ended holds: no span of a task, or one of a task of stage, and none of one
+// of a stage that was held back.
 public union OrderedSpans
 	noTask
 	ofStage(stage String)
+	withoutStage(stage String, missing String)
 end 'OrderedSpans'
 
 // expectOrderEndedTrace builds the program of modulesProgramFiles in caseDirName traced, orders it to end while it is held at
 // hold, and holds it to the order's exit and to a trace of spans.
-public function expectOrderEndedTrace(caseDirName String, hold String, spans OrderedSpans, what String) throws TestFailure
+public function expectOrderEndedTrace(caseDirName String, hold String, spans OrderedSpans, what String, workers String = MachineWorkers) throws TestFailure
 	let staged = harness.TreeCase.staged(caseDirName, files: modulesProgramFiles())
-	let ordered = try tracedUnderOrder(staged, hold: hold, what: what)
+	let ordered = try tracedUnderOrder(staged, hold: hold, what: what, workers: workers)
 	try Expect.isTrue(ordered.status.exitedWith(harness.OrderEndedExitCode), message: "{what} {ordered.status.description()}")
 	match spans 'spans'
 		noTask then try ordered.trace.expectNoTask(what)
 		ofStage(stage) then try ordered.trace.expectStage(stage, what: what)
+		withoutStage(stage, missing) then try expectHeldBack(ordered.trace, stage: stage, missing: missing, what: what)
 	end 'spans'
 	staged.discard()
 end 'expectOrderEndedTrace'
+
+function expectHeldBack(trace harness.Trace, stage String, missing String, what String) throws TestFailure
+	try trace.expectStage(stage, what: what)
+	try trace.expectNoStage(missing, what: what)
+end 'expectHeldBack'
 
 public type OrderedTrace
 	public let status as TerminationStatus

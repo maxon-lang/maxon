@@ -1,0 +1,36 @@
+let RefusedRuntimeCaseDirName = "cli-build-whose-runtime-and-program-both-have-errors"
+
+let CycleMainSource = "function main() returns ExitCode\n\tprint(\"\{left.of()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let CycleLeftSource = "public function of() returns Count\n\treturn right.of()\nend 'of'\n"
+
+let CycleRightSource = "public function of() returns Count\n\treturn left.of()\nend 'of'\n"
+
+// expectRuntimeRefusalAlone holds a build of the program named program by the compiler of install, whose runtime misspells a call, to
+// the refusal of the runtime and to no executable. Without the runtime's errors the program's own would be reported, whatever stage of
+// its compile finds them.
+function expectRuntimeRefusalAlone(install harness.InstalledCompiler, program String, workers String) throws TestFailure
+	var overrides = EnvMap.create()
+	overrides.upsert(harness.MaxProcsVariable, value: workers.clone())
+	overrides.upsert(harness.CacheRootVariable, value: harness.CacheOffValue)
+	let output = install.commands.tree.join("{program}.out")
+	let ran = install.run([harness.BuildCommandName, program.clone(), LinuxTargetFlag, "{harness.OutputOptionPrefix}{output.path}"], overrides: overrides)
+	let what = "the build of {program} at {harness.MaxProcsVariable}={workers}"
+	try Expect.equal(ran.status.description(), expected: "exited with 1", message: "{what} {ran.status.description()}. It wrote to stderr: {ran.stderr}")
+	try Expect.equal(ran.stdout, expected: "", message: "{what} wrote to stdout: {ran.stdout}")
+	let lines = harness.outputLines(ran.stderr.trim())
+	try Expect.equal(lines.count(), expected: 1, message: "{what} wrote more than the runtime's one error: {ran.stderr}")
+	try Expect.isTrue(ran.stderr.startsWith("error {MismatchCode}: ") and ran.stderr.contains("declares no '{MisspeltCall}x'"), message: "{what} did not refuse the runtime: {ran.stderr}")
+	try Expect.isFalse(File.exists(output), message: "{what} wrote an executable")
+end 'expectRuntimeRefusalAlone'
+
+test 'a build whose runtime and program both have errors reports the runtime s alone and writes no executable'
+	let files = [harness.TreeFile.make("checked/main.maxon", content: "function main() returns ExitCode\n\treturn \"text\"\nend 'main'\n"), harness.TreeFile.make("parsed/main.maxon", content: "function main() returns ExitCode\n\treturn 1 +\nend 'main'\n"), harness.TreeFile.make("cycle/main.maxon", content: CycleMainSource), harness.TreeFile.make("cycle/left/left.maxon", content: CycleLeftSource), harness.TreeFile.make("cycle/right/right.maxon", content: CycleRightSource), harness.TreeFile.make("sound/main.maxon", content: "function main() returns ExitCode\n\treturn 0\nend 'main'\n")].clone()
+	let install = harness.installedWithLibrary(RefusedRuntimeCaseDirName, layout: harness.InstallLayout.flat, files: files)
+	_ = misspeltInRuntime(install, file: MisspeltRuntimeFile, called: MisspeltCall, misspelt: "{MisspeltCall}x")
+	for program in ["checked", "parsed", "cycle", "sound", "missing.maxon"] 'programs'
+		try expectRuntimeRefusalAlone(install, program: program, workers: TwoWorkers)
+	end 'programs'
+	try expectRuntimeRefusalAlone(install, program: "checked", workers: harness.OneWorker)
+	install.discard()
+end 'a build whose runtime and program both have errors reports the runtime s alone and writes no executable'
