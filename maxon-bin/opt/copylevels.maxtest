@@ -1,0 +1,319 @@
+// The copies of a module made level by level, in shares of each (inlineModule, CopyLevels), held to those of one run of its functions.
+
+// Shape is each function of the module below, in the order of its list, which puts callers before what they call.
+enum Shape
+	// looper calls mid in a loop, and mid calls straight, which calls big twice with constants, and copies it since the loop runs it.
+	looper
+	mid
+	straight
+	// cold is straight's code, which no loop runs.
+	cold
+	// back leads to spins, which calls back in a loop. The order copies into spins first, back among what it copies, so that its loop
+	// holds no call of back when back asks whether a loop runs it, since it passes big a constant.
+	back
+	turns
+	spins
+	// even and odd hand their work on to each other, even done first, and ring calls even from outside the cycle.
+	odd
+	even
+	ring
+	// opens and closes call inc in the body of a closure alone. The order, which follows no such call, puts opens before inc.
+	opens
+	// passer lends its receiver's place to keeper, which is no copy in it, and reads it again.
+	passer
+	keeper
+	// pins and asks call pinned, a leaf that no preemptible function may copy. asks alone is preemptible.
+	asks
+	pins
+	pinned
+	big
+	twice
+	inc
+	closes
+end 'Shape'
+
+// worked is what steps operations in block that no rule folds make of from.
+function worked(mutates bp ir.BpFn, block ir.BlockID, from ir.Reg, steps Count) returns ir.Reg
+	var made = from
+	for _ in 0 upto steps 'steps'
+		let product = bp.bin(block, op: ir.BinOp.binMul, left: made, right: from, fail: ir.noBlock)
+		made = bp.bin(block, op: ir.BinOp.binXor, left: product, right: made, fail: ir.noBlock)
+	end 'steps'
+	return made
+end 'worked'
+
+// Opened is a function of the module being built, whose parameter its entry has loaded.
+type Opened
+	export var bp as ir.BpFn
+	export var entry as ir.BlockID
+	export var x as ir.Reg
+
+	static function of(decl ast.FuncID, name String) returns Self
+		var bp = ir.BpFn.started(decl, name: name, paramCount: 1)
+		let entry = bp.block()
+		let x = bp.loadedParam(entry, param: 0)
+		return Self{bp: bp, entry: entry, x: x}
+	end 'of'
+
+	export function calls(mutates self, block ir.BlockID, callee ast.FuncID, given ir.Reg) returns ir.Reg
+		let result = bp.b.f.newReg(ir.IrKind.kindScalar)
+		let call = bp.b.call(result, target: callee, args: ir.regs1(given), area: ir.noReg, err: ir.noReg, sig: ir.FloatSignature.words())
+		bp.b.emit(block, i: call)
+		return result
+	end 'calls'
+
+	export function callsConstant(mutates self, block ir.BlockID, callee ast.FuncID, value ir.Word) returns ir.Reg
+		let given = bp.konst(block, value: value)
+		return self.calls(block, callee: callee, given: given)
+	end 'callsConstant'
+
+	export function mixed(mutates self, block ir.BlockID, left ir.Reg, right ir.Reg) returns ir.Reg
+		return bp.bin(block, op: ir.BinOp.binXor, left: left, right: right, fail: ir.noBlock)
+	end 'mixed'
+
+	// works has the function give what steps operations that no rule folds make of its parameter.
+	export function works(mutates self, steps Count) returns ir.IrFunction
+		return self.gives(worked(bp, block: entry, from: x, steps: steps))
+	end 'works'
+
+	// handsOn has the function end in a call of callee with a little work on its parameter.
+	export function handsOn(mutates self, callee ast.FuncID) returns ir.IrFunction
+		let given = worked(bp, block: entry, from: x, steps: 1)
+		return self.gives(self.calls(entry, callee: callee, given: given))
+	end 'handsOn'
+
+	// changes has the function give what it makes of a call of callee, which is then no end of its path that a copy of it would keep.
+	export function changes(mutates self, callee ast.FuncID) returns ir.IrFunction
+		let given = self.calls(entry, callee: callee, given: x)
+		return self.gives(self.mixed(entry, left: given, right: x))
+	end 'changes'
+
+	// chooses has the function end in a call of constant with a constant or in one of other with its parameter.
+	export function chooses(mutates self, constant ast.FuncID, other ast.FuncID) returns ir.IrFunction
+		let ofConstant = bp.block()
+		let ofOther = bp.block()
+		let zero = bp.konst(entry, value: 0)
+		bp.branchOn(entry, op: ir.CmpOp.cmpEq, left: x, right: zero, ifTrue: ofConstant, ifFalse: ofOther)
+		let one = self.callsConstant(ofConstant, callee: constant, value: 7)
+		bp.b.terminate(ofConstant, t: ir.newRet(one))
+		let two = self.calls(ofOther, callee: other, given: x)
+		bp.b.terminate(ofOther, t: ir.newRet(two))
+		return bp.b.clone().finish()
+	end 'chooses'
+
+	// chains has the function pass its parameter to the first of callees, what that gives to the next, and so on.
+	export function chains(mutates self, callees Array with ast.FuncID) returns ir.IrFunction
+		var made = x
+		for callee in callees 'callees'
+			made = self.calls(entry, callee: callee, given: made)
+		end 'callees'
+		return self.gives(made)
+	end 'chains'
+
+	// closes has the function hold a body that calls callee, and give its parameter.
+	export function closes(mutates self, callee ast.FuncID) returns ir.IrFunction
+		var body = Opened.of(bp.decl, name: "body")
+		_ = bp.b.body(body.chains([callee]))
+		return self.gives(x)
+	end 'closes'
+
+	// loops has the function call callee over and over while its parameter differs from what callee gives.
+	export function loops(mutates self, callee ast.FuncID) returns ir.IrFunction
+		let body = bp.block()
+		let exit = bp.block()
+		bp.jumpTo(entry, target: body, args: ir.RegList.create(0))
+		let given = self.calls(body, callee: callee, given: x)
+		bp.branchOn(body, op: ir.CmpOp.cmpEq, left: given, right: x, ifTrue: exit, ifFalse: body)
+		bp.b.terminate(exit, t: ir.newRet(x))
+		return bp.b.clone().finish()
+	end 'loops'
+
+	// givesOfConstants has the function give what a call of first and one of second make of constants.
+	export function givesOfConstants(mutates self, first ast.FuncID, second ast.FuncID) returns ir.IrFunction
+		let one = self.callsConstant(entry, callee: first, value: 7)
+		let other = self.callsConstant(entry, callee: second, value: 9)
+		return self.gives(self.mixed(entry, left: one, right: other))
+	end 'givesOfConstants'
+
+	export function gives(mutates self, result ir.Reg) returns ir.IrFunction
+		bp.b.terminate(entry, t: ir.newRet(result))
+		return bp.b.clone().finish()
+	end 'gives'
+end 'Opened'
+
+// declaredShapes are the handles of the functions of the module, which p declares, passer and keeper as methods of an array.
+function declaredShapes(mutates p ast.Project) returns ast.FuncIDList
+	var decls = ast.FuncIDList.create(0)
+	let array = ir.arrayType(p, element: p.builtins.countTy)
+	for shape in Shape.allCases 'shapes'
+		let method = shape == Shape.passer or shape == Shape.keeper
+		var convs = ir.ConvList.create(0)
+		if not method then convs.push(ast.Convention.convLet)
+		var entry = ir.interpEntry(p, name: shape.name, convs: convs)
+		if method 'method'
+			entry.hasReceiver = true
+			entry.selfConv = ast.Convention.convMutates
+			entry.ownerTy = array
+		end 'method'
+		decls.push(ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry))
+	end 'shapes'
+	return decls
+end 'declaredShapes'
+
+function declOf(decls ast.FuncIDList, shape Shape) returns ast.FuncID
+	return table.itemAt(decls, at: shape.ordinal)
+end 'declOf'
+
+// builtMethod is passer or keeper, which reads the box of its receiver's place twice, passer once keeper was given the place.
+function builtMethod(decls ast.FuncIDList, shape Shape) returns ir.IrFunction
+	let decl = declOf(decls, shape: shape)
+	var m = Method.of(ir.BpFn.started(decl, name: shape.name, paramCount: 1))
+	if shape == Shape.passer 'passes'
+		let address = m.bp.loadedParam(m.entry, param: 0)
+		emitWordCall(m.bp, block: m.entry, callee: declOf(decls, shape: Shape.keeper), args: ir.regs1(address))
+	end 'passes'
+	var result = ir.noReg
+	for _ in 0 upto 2 'reads'
+		let box = m.read(m.entry, filled: false)
+		let length = m.lengthOf(m.entry, box: box)
+		if shape == Shape.keeper then result = worked(m.bp, block: m.entry, from: length, steps: 30)
+	end 'reads'
+	if shape == Shape.passer then return m.returned(m.entry)
+	m.bp.b.terminate(m.entry, t: ir.newRet(result))
+	return m.bp.b.clone().finish()
+end 'builtMethod'
+
+function builtShape(decls ast.FuncIDList, shape Shape) returns ir.IrFunction
+	var f = Opened.of(declOf(decls, shape: shape), name: shape.name)
+	let big = declOf(decls, shape: Shape.big)
+	return match shape 'shape'
+		looper gives f.loops(declOf(decls, shape: Shape.mid))
+		spins gives f.loops(declOf(decls, shape: Shape.back))
+		mid gives f.chains([declOf(decls, shape: Shape.straight)])
+		straight or
+		cold gives f.givesOfConstants(big, second: big)
+		back gives f.chooses(big, other: declOf(decls, shape: Shape.turns))
+		turns gives f.changes(declOf(decls, shape: Shape.spins))
+		odd gives f.handsOn(declOf(decls, shape: Shape.even))
+		even gives f.handsOn(declOf(decls, shape: Shape.odd))
+		ring gives f.chains([declOf(decls, shape: Shape.even)])
+		opens or
+		closes gives f.closes(declOf(decls, shape: Shape.inc))
+		passer or
+		keeper gives builtMethod(decls, shape: shape)
+		asks or
+		pins gives f.chains([declOf(decls, shape: Shape.pinned)])
+		big gives f.works(30)
+		twice gives f.chains([declOf(decls, shape: Shape.inc), declOf(decls, shape: Shape.inc)])
+		pinned or
+		inc gives f.works(1)
+	end 'shape'
+end 'builtShape'
+
+// CopiedModule is what the inline left of the module of the shapes: its functions, their text, how many calls it copied, and how many
+// levels it split.
+type CopiedModule
+	export var fns as ir.IrFunctionList
+	export var text as String
+	export var sites as Count
+	export var splits as Count
+
+	static function of(sharing table.ForcedSharing, verifies bool) returns Self
+		var p = ir.irProject()
+		let decls = declaredShapes(p)
+		var fns = ir.IrFunctionList.create(0)
+		var marks = Marks.create(0)
+		for shape in Shape.allCases 'shapes'
+			fns.push(builtShape(decls, shape: shape))
+			marks.push(shape != Shape.pins and shape != Shape.pinned)
+		end 'shapes'
+		var o = Optimizer.new(verifies, arch: ast.TargetArch.x64)
+		o.shares = table.Shares.make(sharing)
+		var own = Leaves.of(ast.funcSlotOf(table.itemAt(decls, at: 0)))
+		var verdicts = InlineVerdicts.of(false)
+		let named = NamedModules.make(LoweredLists.create(0), leaves: LeavesList.create(0), places: ast.ModulePlaces.new())
+		var ms = ast.lendProject(p)
+		inlineModule(o, fns: fns, own: own, preemptible: Preemptible.of(marks), named: named, verdicts: verdicts, p: p, ms: ms)
+		ast.giveBack(p, ms: ms)
+		var text = ""
+		for f in fns 'text'
+			text = "{text}{orderedText(p, f: f)}"
+		end 'text'
+		return Self{fns: fns, text: text, sites: o.inliner.sites, splits: o.shares.splitsOf(table.SharedWork.copying)}
+	end 'of'
+
+	// requireOps panics unless the function of the shape holds count instructions of op.
+	function requireOps(shape Shape, op ir.Opcode, count Count)
+		expectOps(table.itemAt(fns, at: shape.ordinal), op: op, count: count, label: "{shape.name}")
+	end 'requireOps'
+end 'CopiedModule'
+
+test 'a module whose copies are made in shares of each level is the module whose copies are made in one run'
+	let whole = CopiedModule.of(table.ForcedSharing.never, verifies: false)
+	if whole.splits != 0 then panic("a module told to split nothing splits {whole.splits} levels")
+	// Each shape is what the order of the copies makes it, so a module that copies nothing holds the test to nothing.
+	whole.requireOps(Shape.straight, op: ir.Opcode.opCall, count: 0)
+	whole.requireOps(Shape.cold, op: ir.Opcode.opCall, count: 2)
+	whole.requireOps(Shape.twice, op: ir.Opcode.opCall, count: 0)
+	whole.requireOps(Shape.passer, op: ir.Opcode.opLoadAt, count: 1)
+	whole.requireOps(Shape.passer, op: ir.Opcode.opCall, count: 1)
+	whole.requireOps(Shape.back, op: ir.Opcode.opCall, count: 1)
+	whole.requireOps(Shape.asks, op: ir.Opcode.opCall, count: 1)
+	whole.requireOps(Shape.pins, op: ir.Opcode.opCall, count: 0)
+	let shares = CopiedModule.of(table.ForcedSharing.always, verifies: false)
+	if shares.splits == 0 then panic("a module told to split everything splits no level")
+	table.assertEqStr(shares.text, expected: whole.text, label: "the module copied in shares")
+	if shares.sites != whole.sites then panic("the shares copied {shares.sites} calls, not {whole.sites}")
+	let verified = CopiedModule.of(table.ForcedSharing.always, verifies: true)
+	if verified.splits != 0 then panic("a module that is verified after each pass splits {verified.splits} levels")
+	table.assertEqStr(verified.text, expected: whole.text, label: "the module verified")
+end 'a module whose copies are made in shares of each level is the module whose copies are made in one run'
+
+// levelsOf is the level of each shape of the module.
+function levelsOfShapes() returns Array with Count
+	var p = ir.irProject()
+	let decls = declaredShapes(p)
+	var fns = ir.IrFunctionList.create(0)
+	for shape in Shape.allCases 'shapes'
+		fns.push(builtShape(decls, shape: shape))
+	end 'shapes'
+	let slot = ast.funcSlotOf(table.itemAt(decls, at: 0))
+	let calls = ModuleCalls.of(fns, slot: slot)
+	var own = Leaves.of(slot)
+	for i in 0 upto fns.count() 'bodies'
+		own.classify(fns.get(i), place: i, kind: InlineKind.body)
+	end 'bodies'
+	let order = calleesFirst(fns, slot: slot)
+	let levels = try CopyLevels.of(fns, order: order, turnOf: turnsOf(order), indexOf: calls.indexOf, own: own) otherwise panic("a module of small cycles has no levels")
+	return levels.levelOf.clone()
+end 'levelsOfShapes'
+
+test 'a function is copied into at a level past those of what its copies read, and what only it may find unfinished past its own'
+	let levels = levelsOfShapes()
+	for (before, after) in [(Shape.inc, Shape.twice), (Shape.big, Shape.straight), (Shape.straight, Shape.mid), (Shape.mid, Shape.looper), (Shape.keeper, Shape.passer), (Shape.big, Shape.spins), (Shape.spins, Shape.turns), (Shape.turns, Shape.back), (Shape.even, Shape.odd), (Shape.odd, Shape.ring), (Shape.opens, Shape.inc), (Shape.inc, Shape.closes)] 'pairs'
+		if table.itemAt(levels, at: before.ordinal) >= table.itemAt(levels, at: after.ordinal) then panic("{before.name} is of the level {table.itemAt(levels, at: before.ordinal)}, not before {after.name}'s, {table.itemAt(levels, at: after.ordinal)}")
+	end 'pairs'
+end 'a function is copied into at a level past those of what its copies read, and what only it may find unfinished past its own'
+
+// requireLooks panics unless looks are of, in order.
+function requireLooks(looks Looks, of ast.FuncIDList)
+	if not looks.at.equals(of) then panic("{looks.at.count()} looks are not the {of.count()} of the functions asked one after another")
+end 'requireLooks'
+
+test 'the looks of shares are in the order that the functions ask in one after another'
+	var looks = Looks.new()
+	looks.note(9 as ast.FuncID)
+	looks.begin(0, number: 3)
+	looks.note(5 as ast.FuncID)
+	looks.note(6 as ast.FuncID)
+	var other = Looks.new()
+	other.begin(1, number: 1)
+	other.note(6 as ast.FuncID)
+	other.note(9 as ast.FuncID)
+	other.begin(2, number: 2)
+	other.note(7 as ast.FuncID)
+	other.note(6 as ast.FuncID)
+	looks.append(other)
+	looks.settle(3)
+	requireLooks(looks, of: [9, 6, 7, 5])
+end 'the looks of shares are in the order that the functions ask in one after another'

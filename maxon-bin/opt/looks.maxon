@@ -1,32 +1,71 @@
 // Looks are the functions of other modules that the inline of a module asked about (findInlinee, framedAt), each once, in the
-// order it asked first: every answer it took of another module is one of theirs, so what they answer decides, with what the
-// module's stages before read, what the inline makes of the module. A question that finds no copy is a look too.
+// order in which an inline of its functions one after another, callees first, asks: every answer it took of another module is one of
+// theirs, so what they answer decides, with what the module's stages before read, what the inline makes of the module. A question that
+// finds no copy is a look too.
 export type Looks
 	export var at as ast.FuncIDList
 	// copier and copied are the copies it made, of its own functions and others, each the place in the module's list of the
-	// function copied into beside the function copied.
+	// function copied into beside the function copied, those into one function in the order they were made.
 	export var copier as Array with Count
 	export var copied as ast.FuncIDList
-	var met as table.IntMap with bool
+	// askedIn is the turn (begin) of the function that each of at was asked for, or beforeCopies, and met the first turn that each
+	// function was asked about in.
+	var askedIn as Array with Count
+	var met as table.IntMap with Count
 	var current as Count
+	var turn as Count
 
 	static function new() returns Looks
-		return Looks{at: ast.FuncIDList.create(0), copier: Array.create(0), copied: ast.FuncIDList.create(0), met: table.IntMap.new(), current: 0}
+		return Looks{at: ast.FuncIDList.create(0), copier: Array.create(0), copied: ast.FuncIDList.create(0), askedIn: Array.create(0), met: table.IntMap.new(), current: 0, turn: beforeCopies}
 	end 'new'
 
-	// begin makes the function at place the one copied into.
-	function begin(mutates self, place Count)
+	// begin makes the function at place the one copied into, whose turn is number, from 1, in the order of calleesFirst.
+	function begin(mutates self, place Count, number Count)
 		current = place
+		turn = number
 	end 'begin'
 
 	function note(mutates self, callee ast.FuncID)
-		if met.has(callee as Count) then return
-		met.insert(callee as Count, value: true)
-		at.push(callee)
+		self.noteIn(turn, callee: callee)
 	end 'note'
+
+	function noteIn(mutates self, asking Count, callee ast.FuncID)
+		if let slot = try met.find(callee as Count) 'again'
+			if met.valueAt(slot) <= asking then return
+		end 'again'
+		met.insert(callee as Count, value: asking)
+		at.push(callee)
+		askedIn.push(asking)
+	end 'noteIn'
 
 	function noteCopy(mutates self, callee ast.FuncID)
 		copier.push(current)
 		copied.push(callee)
 	end 'noteCopy'
+
+	// append adds what a share of the module's functions asked, in any order of the shares: settle orders it.
+	function append(mutates self, other Looks)
+		for i in 0 upto other.at.count() 'looks'
+			self.noteIn(table.itemAt(other.askedIn, at: i), callee: other.at.get(i))
+		end 'looks'
+		copier.append(other.copier.clone())
+		copied.append(other.copied.clone())
+	end 'append'
+
+	// settle puts the looks in the order of the turns, the last of which is turns, and drops each that an earlier turn made too.
+	function settle(mutates self, turns Count)
+		var rows = table.Csr.new()
+		rows.buildIndexes(askedIn, nodes: table.successor(turns))
+		var ordered = ast.FuncIDList.create(0)
+		for asking in 0 to turns 'turns'
+			for e in rows.rowStart(asking) upto rows.rowEnd(asking) 'looks'
+				let callee = table.itemAt(at, at: rows.entryAt(e))
+				if met.expect(callee as Count, what: "turn of a look") == asking then ordered.push(callee)
+			end 'looks'
+		end 'turns'
+		at = ordered
+	end 'settle'
 end 'Looks'
+
+// beforeCopies is the turn of what is asked before the first function is copied into.
+let beforeCopies = 0 as Count

@@ -1,0 +1,166 @@
+// The levels in which the copies of a module (inlineModule) are made in shares: the functions of one level read nothing that
+// another of the level makes, so that they may run at once, and each finds what it would find in a run of all the functions
+// one after another, callees first (calleesFirst): the IR and the class of a function that the order puts before it as the
+// copies left them, and of one that it puts after it, on a cycle of calls, as they were before any.
+//
+// What a function reads that a copy changes is what its calls lead to: the copy of a callee brings the callee's calls, and the
+// plan walks the trees below them. Where it is on no cycle, all of that comes before it in the order, so it is a level past the
+// functions it calls. On a cycle a call may lead back to a function that the order has not reached, and through it to more, so
+// each is held to its side of all that its calls lead to (ReachWalk), and the functions of one cycle have a level each. What calls into
+// a cycle comes after the whole of it, as in the order, whose walk ends a cycle before it ends a function outside that calls
+// into it. A call in a closure's or a behaviour's body, which that walk does not follow, may name a function on either side, and
+// only a leaf is copied there, once, so no more is read there than the function named.
+//
+// A caller is read too, for its loops (isCalledFromLoop), and only as it was before its copies: the levels put it later
+// wherever its calls lead to the function that asks, and takeEarlyLoops reads the loops of any other before the first copy.
+
+// reachedPerCall is how many steps the walks of CopyLevels may take for each call of the module. Every function of a cycle walks
+// the cycle, so those of one that holds a large part of a big module would take longer than the shares save.
+let reachedPerCall = 64 as Count
+
+// CopyLevels are the functions of a module by level, those of one level in the order of calleesFirst.
+type CopyLevels
+	// levelOf is by a function's place in the module's list, from 1.
+	var levelOf as Array with Count
+	// members has a row of places for each level.
+	var members as table.Csr
+	var count as Count
+
+	// of are the levels of fns, the functions of the module whose classes own holds, by the places that indexOf gives and in
+	// order, calleesFirst's, whose turns turnOf gives. It fails where a cycle is too large to be worth them (reachedPerCall).
+	static function of(fns ir.IrFunctionList, order Array with Count, turnOf Array with Count, indexOf Leaves, own Leaves) returns CopyLevels throws Miss
+		let n = fns.count()
+		var walk = ReachWalk.of(fns, indexOf: indexOf, own: own)
+		var levelOf = table.zeroed(n)
+		// By the number of a cycle, the last level of its functions so far, and by place, a level that the function comes after.
+		var lastOf = table.zeroed(n)
+		var after = table.zeroed(n)
+		var byTurn = table.Places.create(0)
+		var count = 0 as Count
+		var reached = table.Places.create(0)
+		for i in order 'levels'
+			let turn = table.itemAt(turnOf, at: i)
+			let cycle = table.itemAt(walk.cycleOf, at: i)
+			reached.clear()
+			addBodyCalls(functionAt(fns, i: i), indexOf: indexOf, into: reached)
+			walk.addReached(i, turnOf: turnOf, into: reached)
+			if walk.steps > walk.most then throw Miss.notFound
+			var level = max(table.itemAt(after, at: i), table.itemAt(lastOf, at: cycle))
+			for other in reached 'before'
+				if table.itemAt(turnOf, at: other) < turn then level = max(level, table.itemAt(lastOf, at: table.itemAt(walk.cycleOf, at: other)))
+			end 'before'
+			level = table.successor(level)
+			for other in reached 'after'
+				if table.itemAt(turnOf, at: other) > turn then table.setItemAt(after, at: other, value: max(level, table.itemAt(after, at: other)))
+			end 'after'
+			table.setItemAt(levelOf, at: i, value: level)
+			table.setItemAt(lastOf, at: cycle, value: level)
+			byTurn.push(table.predecessor(level))
+			count = max(count, level)
+		end 'levels'
+		var members = table.Csr.new()
+		members.build(byTurn, targets: order, nodes: count)
+		return CopyLevels{levelOf: levelOf, members: members, count: count}
+	end 'of'
+
+	// at is the places of the functions of a level.
+	function at(level Count) returns Array with Count
+		var places = table.Places.create(0)
+		for e in members.rowStart(level) upto members.rowEnd(level) 'members'
+			places.push(members.entryAt(e))
+		end 'members'
+		return places
+	end 'at'
+end 'CopyLevels'
+
+// turnsOf is by place the number, from 1, of each function in order.
+function turnsOf(order Array with Count) returns Array with Count
+	var turnOf = table.zeroed(order.count())
+	for n in 0 upto order.count() 'turns'
+		table.setItemAt(turnOf, at: order.get(n), value: table.successor(n))
+	end 'turns'
+	return turnOf
+end 'turnsOf'
+
+// ReachWalk finds what the calls of a function lead to, among the functions of a module by their places.
+type ReachWalk
+	var calls as table.NodeEdges
+	var cycleOf as table.Places
+	// alone is by the number of a cycle: whether it is one function.
+	var alone as Marks
+	// copyable is whether each is a leaf or a body before any copy.
+	var copyable as Marks
+	// seenBy is by place the last function whose walk met it, plus 1.
+	var seenBy as table.Places
+	var steps as Count
+	var most as Count
+
+	static function of(fns ir.IrFunctionList, indexOf Leaves, own Leaves) returns Self
+		let n = fns.count()
+		var calls = table.NodeEdges.create(0)
+		var copyable = Marks.create(0)
+		var edges = 0 as Count
+		for f in fns 'calls'
+			var callees = table.Places.create(0)
+			addOwnCalls(f, indexOf: indexOf, into: callees)
+			edges = sum(edges, b: callees.count())
+			calls.push(callees)
+			copyable.push(own.holds(f.decl) or own.holdsBody(f.decl))
+		end 'calls'
+		let cycleOf = table.componentsOf(calls)
+		var sizes = table.zeroed(n)
+		for cycle in cycleOf 'sizes'
+			table.countUp(sizes, at: cycle)
+		end 'sizes'
+		var alone = Marks.create(0)
+		for size in sizes 'alone'
+			alone.push(size <= 1)
+		end 'alone'
+		return Self{calls: calls, cycleOf: cycleOf, alone: alone, copyable: copyable, seenBy: table.zeroed(n), steps: 0, most: try edges * reachedPerCall otherwise edges}
+	end 'of'
+
+	// addReached adds to into what the function at place calls and, where it is on a cycle, what those lead to. It goes on past one
+	// that the order puts before it only within the cycle, since what any other leads to is before that one, and past one that the order
+	// puts after it only where that one may be copied, since a function is walked for its copy alone.
+	function addReached(mutates self, place Count, turnOf Array with Count, mutates into table.Places)
+		let cycle = table.itemAt(cycleOf, at: place)
+		let turn = table.itemAt(turnOf, at: place)
+		var next = into.count()
+		self.addCalls(place, walker: place, into: into)
+		if table.itemAt(alone, at: cycle) then return
+		while next < into.count() 'walk'
+			let met = table.itemAt(into, at: next)
+			next = table.successor(next)
+			let goesOn = table.itemAt(cycleOf, at: met) == cycle if table.itemAt(turnOf, at: met) < turn else table.itemAt(copyable, at: met)
+			if goesOn then self.addCalls(met, walker: place, into: into)
+		end 'walk'
+	end 'addReached'
+
+	// addCalls adds to into what the function at place calls and the walk of the one at walker has not met.
+	function addCalls(mutates self, place Count, walker Count, mutates into table.Places)
+		let mark = table.successor(walker)
+		for callee in table.itemAt(calls, at: place) 'calls'
+			steps = table.successor(steps)
+			if table.itemAt(seenBy, at: callee) == mark then continue 'calls'
+			table.setItemAt(seenBy, at: callee, value: mark)
+			into.push(callee)
+		end 'calls'
+	end 'addCalls'
+end 'ReachWalk'
+
+// addOwnCalls adds to into the place of the function of each call of f, but not those of its bodies, that is of the module.
+function addOwnCalls(f ir.IrFunction, indexOf Leaves, mutates into table.Places)
+	for k in 0 upto f.instrs.count() 'instrs'
+		if opAt(f, k: k) != ir.Opcode.opCall then continue 'instrs'
+		let callee = ir.callCallee(f, x: f.instrAt(k))
+		if indexOf.holds(callee) then into.push(indexOf.placeOf(callee))
+	end 'instrs'
+end 'addOwnCalls'
+
+// addBodyCalls is addOwnCalls of the bodies of f's closures and behaviours, at every depth.
+function addBodyCalls(f ir.IrFunction, indexOf Leaves, mutates into table.Places)
+	for i in 0 upto f.bodies.count() 'bodies'
+		addOwnCalls(f.bodies.get(i), indexOf: indexOf, into: into)
+		addBodyCalls(f.bodies.get(i), indexOf: indexOf, into: into)
+	end 'bodies'
+end 'addBodyCalls'

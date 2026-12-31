@@ -20,6 +20,7 @@ end 'ForcedSharing'
 export enum SharedWork
 	scanning
 	optimizing
+	copying
 	emitting
 	reEmitting
 	lines
@@ -57,6 +58,16 @@ export type Shares
 	export function note(mutates self, work SharedWork)
 		countUp(splits, at: work.ordinal)
 	end 'note'
+
+	// maySplit is whether a run of the weight could be split, in shares of leastShare, were every processor idle: what a run needs only
+	// for its shares is not made where it could not.
+	export function maySplit(weight Count, leastShare Count) returns bool
+		return match forced 'forced'
+			asWorthwhile gives Scheduler.processorCount() as Count > 1 and fullShares(weight, leastShare: leastShare) > 1
+			always gives true
+			never gives false
+		end 'forced'
+	end 'maySplit'
 
 	// starts is shareStarts of the items from first on, in as many shares of leastShare weight as are worthwhile.
 	export function starts(mutates self, work SharedWork, weights Array with Count, first Count, leastShare Count) returns Array with Count
@@ -112,7 +123,7 @@ end 'Shares'
 // worthwhileShares is how many shares to split work of the weight given into, of leastShare each at least. What it gives differs
 // from run to run.
 function worthwhileShares(weight Count, leastShare Count) returns Count
-	let most = try weight / leastShare otherwise panic("table: a share of no weight")
+	let most = fullShares(weight, leastShare: leastShare)
 	if most < 2 then return 1
 	let idle = Scheduler.counters().idleProcessors as Count
 	let half = try (Scheduler.processorCount() as Count + 1) / 2 otherwise 1
@@ -120,6 +131,10 @@ function worthwhileShares(weight Count, leastShare Count) returns Count
 	if idle < half then return 1
 	return min(most, try successor(idle) * sharesPerProcessor otherwise panic("table: more processors than a count holds"))
 end 'worthwhileShares'
+
+function fullShares(weight Count, leastShare Count) returns Count
+	return try weight / leastShare otherwise panic("table: a share of no weight")
+end 'fullShares'
 
 // shareStarts is where each of at most shares runs of the items of the weights given from first on begins, and then the count of all: runs
 // of about one weight, none empty but the one of no items.
@@ -138,7 +153,7 @@ function shareStarts(weights Array with Count, shares Count, first Count = 0) re
 	return starts
 end 'shareStarts'
 
-function weightFrom(weights Array with Count, first Count) returns Count
+export function weightFrom(weights Array with Count, first Count) returns Count
 	var total = 0 as Count
 	for i in first upto weights.count() 'total'
 		total = try total + weights.get(i) otherwise panic("table: work past a count")

@@ -384,17 +384,38 @@ export type NamedModules
 	end 'leavesAt'
 end 'NamedModules'
 
-// classifyAt classifies f, the function at place in its module's list, among own's leaves and bodies, and among
-// ownPreemptible's where preemptible marks it (Preemptible), as judge finds it. A function of another slot is no leaf of
-// the module's.
-function classifyAt(mutates o Optimizer, f ir.IrFunction, place Count, mutates own Leaves, mutates ownPreemptible Leaves, preemptible Preemptible, mutates verdicts InlineVerdicts)
-	if ast.funcSlotOf(f.decl) != own.slot then return
+// Judged is what judge found the function at place in its module's list to be.
+type Judged
+	var place as Count
+	var verdict as InlineVerdict
+	var kind as InlineKind
+
+	static function make(place Count, consumes verdict InlineVerdict, kind InlineKind) returns Judged
+		return Judged{place: place, verdict: verdict, kind: kind}
+	end 'make'
+end 'Judged'
+
+typealias JudgedList = Array with Judged
+
+// judgeAt adds to judged what judge finds f, the function at place in the list of the module of the slot slot. A function of another
+// slot is no leaf of the module's.
+function judgeAt(mutates o Optimizer, f ir.IrFunction, place Count, slot Count, preemptible Preemptible, mutates judged JudgedList)
+	if ast.funcSlotOf(f.decl) != slot then return
 	let (verdict, kind) = judge(o, f: f, inRuntime: not preemptible.holds(place))
-	own.classify(f, place: place, kind: kind)
-	if not preemptible.all() and preemptible.holds(place) then ownPreemptible.classify(f, place: place, kind: kind)
-	verdicts.record(place, verdict: verdict)
+	judged.push(Judged.make(place, verdict: verdict, kind: kind))
 	o.lap(OptPhase.inlining)
-end 'classifyAt'
+end 'judgeAt'
+
+// classifyJudged classifies the functions of fns that judged tells of, which it leaves empty, among own's leaves and bodies, and among
+// ownPreemptible's where preemptible marks them (Preemptible).
+function classifyJudged(mutates judged JudgedList, fns ir.IrFunctionList, mutates own Leaves, mutates ownPreemptible Leaves, preemptible Preemptible, mutates verdicts InlineVerdicts)
+	for found in judged.drain() 'judged'
+		let f = functionAt(fns, i: found.place)
+		own.classify(f, place: found.place, kind: found.kind)
+		if not preemptible.all() and preemptible.holds(found.place) then ownPreemptible.classify(f, place: found.place, kind: found.kind)
+		verdicts.record(found.place, verdict: found.verdict)
+	end 'judged'
+end 'classifyJudged'
 
 // judge is why f is a leaf, a body or neither, and which, in one unit (measure). A body's budgets are held to f as it is. A
 // leaf's are held to the form the passes after inlining give its copy, where f is no leaf as it is and calls no code of the
@@ -897,17 +918,13 @@ type InlinePlan
 	// (chooseStraight).
 	var straight as bool
 	// The facts of isCalledFromLoop, for the functions of one module in turn, each keyed by its index in the module's list
-	// (indexOf), never by its place in a list of the function table, which functions of different lists share: the calls
-	// between them as edges (findCallers), each in the chain of its callee's callers (callerHead by the callee, callerNext
-	// and callerOf by the edge plus 1); whether the loops of the function have been analyzed (loopAnalyzed), and whether a
+	// (ModuleCalls.indexOf), never by its place in a list of the function table, which functions of different lists share: the calls
+	// between them (findCallers); whether the loops of the function have been analyzed (loopAnalyzed), and whether a
 	// loop of an analyzed function calls it (loopCalled); and, for a function and a count of levels up to maxLoopCallerDepth
 	// (a row of the module's functions for each count, loopWithin's key), whether an ask has decided it (reachDecided) and
 	// whether a loop is within those levels of callers above it (reaches). loopWalkSteps counts the edges the asks have
 	// followed, which a test holds to the module's calls.
-	var indexOf as Leaves
-	var callerHead as Array with Count
-	var callerNext as Array with Count
-	var callerOf as Array with Count
+	var calls as frozen with ModuleCalls
 	var loopAnalyzed as Marks
 	var loopCalled as Marks
 	var reachDecided as Marks
@@ -940,8 +957,17 @@ type InlinePlan
 	var noPassed as PassedSums
 
 	static function new() returns InlinePlan
-		return InlinePlan{looks: Looks.new(), copies: Marks.create(0), loopOf: Array.create(0), flattens: Marks.create(0), loopOps: Array.create(0), constAt: Array.create(0), areaAt: Marks.create(0), walked: KnownWords.new(), prunedCalls: false, decided: 0, forwardable: false, args: KnownWords.new(), seen: Marks.create(0), reached: Marks.create(0), work: Array.create(0), successors: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), copiesCalls: false, unboxesNext: false, readState: Array.create(0), readsFound: false, addrObj: Array.create(0), classState: Array.create(0), straight: false, indexOf: Leaves.empty(), callerHead: Array.create(0), callerNext: Array.create(0), callerOf: Array.create(0), loopAnalyzed: Marks.create(0), loopCalled: Marks.create(0), reachDecided: Marks.create(0), reaches: Marks.create(0), loopWalkSteps: 0, loopBodies: ast.FuncIDList.create(0), loopRegions: Array.create(0), loopCopied: Marks.create(0), blockGraph: ir.Graph.new(), blockLoops: ir.GraphLoops.new(), blockDepths: Array.create(0), loopLevels: Array.create(0), inLoop: Marks.create(0), defOf: Array.create(0), counter: TripCounter.new(), treeKnown: KnownWords.new(), noPassed: PassedSums.new()}
+		return InlinePlan{looks: Looks.new(), copies: Marks.create(0), loopOf: Array.create(0), flattens: Marks.create(0), loopOps: Array.create(0), constAt: Array.create(0), areaAt: Marks.create(0), walked: KnownWords.new(), prunedCalls: false, decided: 0, forwardable: false, args: KnownWords.new(), seen: Marks.create(0), reached: Marks.create(0), work: Array.create(0), successors: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), copiesCalls: false, unboxesNext: false, readState: Array.create(0), readsFound: false, addrObj: Array.create(0), classState: Array.create(0), straight: false, calls: freeze(ModuleCalls.of(ir.IrFunctionList.create(0), slot: 0)), loopAnalyzed: Marks.create(0), loopCalled: Marks.create(0), reachDecided: Marks.create(0), reaches: Marks.create(0), loopWalkSteps: 0, loopBodies: ast.FuncIDList.create(0), loopRegions: Array.create(0), loopCopied: Marks.create(0), blockGraph: ir.Graph.new(), blockLoops: ir.GraphLoops.new(), blockDepths: Array.create(0), loopLevels: Array.create(0), inLoop: Marks.create(0), defOf: Array.create(0), counter: TripCounter.new(), treeKnown: KnownWords.new(), noPassed: PassedSums.new()}
 	end 'new'
+
+	// beside readies the plan for some functions of the module that other plans the copies of, with what other found of its loops.
+	function beside(mutates self, other InlinePlan)
+		calls = share(other.calls)
+		loopAnalyzed = other.loopAnalyzed.clone()
+		loopCalled = other.loopCalled.clone()
+		reachDecided = other.reachDecided.clone()
+		reaches = other.reaches.clone()
+	end 'beside'
 
 	function addrObjAt(at Count) returns borrowed Count
 		return try addrObj.get(at) otherwise panic("InlinePlan.addrObj: an index past the end")
@@ -1912,70 +1938,235 @@ end 'inlineRound'
 // body. own, empty, becomes the module's leaves, and those that a function preemptible marks may
 // copy are classified apart; named are the modules it may read, and verdicts takes why each function is or is not a leaf
 // where it explains. The types and calls the functions name are read through p, the module's view of the project, and ms.
+//
+// The expansion, the copies, level by level (CopyLevels), and the passes after them each run in shares where processors are idle, and
+// leave what they leave in one. Under --verify-ir each is one share, as in onEachFunction.
 export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList, mutates own Leaves, preemptible Preemptible, named NamedModules, mutates verdicts InlineVerdicts, p ast.Project, ms ast.ModuleState)
 	if o.verifies 'learned'
 		o.ownership.learn(fns, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs)
 		o.ownership.learnCopied(named, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs)
 	end 'learned'
 	var ownPreemptible = Leaves.of(own.slot)
-	for i in 0 upto fns.count() 'expand'
-		ast.functionBegins(p, ms: ms, f: fns.get(i).decl)
-		expandForInlining(o, f: fns.get(i))
-		classifyAt(o, f: fns.get(i), place: i, own: own, ownPreemptible: ownPreemptible, preemptible: preemptible, verdicts: verdicts)
-		ast.functionEnds(p, ms: ms)
-	end 'expand'
+	o.receivers.begin(fns.count())
+	var shares = InlineShares.create(0)
+	expandEach(o, shares: shares, fns: fns, own: own, ownPreemptible: ownPreemptible, preemptible: preemptible, verdicts: verdicts, p: p, ms: ms)
 	let order = calleesFirst(fns, slot: own.slot)
 	o.params.findFramed(own, fns: fns, order: order, named: named, looks: o.plan.looks, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs)
 	findCallers(o, ownFns: fns, slot: own.slot)
-	o.receivers.begin(fns.count())
-	o.lap(OptPhase.inlining)
-	for n in 0 upto order.count() 'functions'
-		let i = order.get(n)
-		var f = exchange(try fns.get(i) otherwise panic("fns: index out of range"), value: ir.IrFunction.new(ast.noFunc, name: "", paramCount: 0))
-		ast.functionBegins(p, ms: ms, f: f.decl)
-		var changed as bool
-		o.plan.looks.begin(i)
-		if preemptible.all() or not preemptible.holds(i) 'every'
-			changed = inlineInto(o, f: f, own: own, ownFns: fns, named: named)
-		end 'every' else 'preemptibleOnly'
-			changed = inlineInto(o, f: f, own: ownPreemptible, ownFns: fns, named: named)
-		end 'preemptibleOnly'
-		let holdsCopies = changed
+	let turnOf = turnsOf(order)
+	let weights = copyWeights(fns)
+	if let levels = try levelsOf(o, fns: fns, order: order, turnOf: turnOf, weights: weights, own: own) 'levels'
+		takeEarlyLoops(o, ownFns: fns, rankOf: levels.levelOf)
 		o.lap(OptPhase.inlining)
-		// The place is judged and read once only now, after the last copy into f, since a copy may bring a write of it. No
-		// pass after this one brings f a write through an address, or a call that writes one, that it does not hold here.
-		if f.refusals.count() == 0 and o.receivers.readOnce(f, at: i, gated: takesGrowableReceiver(f, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs), own: o.plan.indexOf, fns: fns) 'receiver'
-			o.checked(f, phase: OptPhase.receiverPlace)
-			// The fold removes the reads of the address that only the loads that went read.
-			threadAndFold(o, f: f, raises: true)
-			changed = true
-		end 'receiver'
-		o.lap(OptPhase.receiverPlace)
-		if f.refusals.count() == 0 and o.boxes.choose(f, joins: o.joins, p: p, tt: ms.types) 'boxes'
-			if o.verifies then o.checkedSharing(f)
-			o.boxes.promote(f, split: o.splitDebug, ssa: o.ssa, p: p, tt: ms.types)
-			o.checked(f, phase: OptPhase.boxes)
-			construct(o, f: f)
-			threadAndFold(o, f: f, raises: true)
-			changed = true
-		end 'boxes'
-		o.lap(OptPhase.boxes)
-		if f.refusals.count() == 0 and o.frames.promote(f, p: p, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs, own: own, named: named, looks: o.plan.looks) 'arrays'
-			o.checked(f, phase: OptPhase.arrays)
-			changed = true
-		end 'arrays'
-		o.lap(OptPhase.arrays)
-		if holdsCopies and f.refusals.count() == 0 'trimmed'
-			o.trim.trim(f)
-			o.layout.lay(f)
-			o.checked(f, phase: OptPhase.inlining)
-		end 'trimmed'
-		if changed then classifyAt(o, f: f, place: i, own: own, ownPreemptible: ownPreemptible, preemptible: preemptible, verdicts: verdicts)
-		try fns.set(i, value: f) otherwise panic("fns: index out of range")
-		ast.functionEnds(p, ms: ms)
-	end 'functions'
+		for level in 0 upto levels.count 'each'
+			let places = levels.at(level)
+			let starts = o.shares.starts(table.SharedWork.copying, weights: weightsOf(weights, places: places), first: 0, leastShare: leastCopyShareInstrs)
+			if starts.count() <= 2 'alone'
+				copyIntoEach(o, fns: fns, places: places, turnOf: turnOf, own: own, ownPreemptible: ownPreemptible, preemptible: preemptible, named: named, verdicts: verdicts, p: p, ms: ms)
+			end 'alone' else 'shares'
+				copyInShares(o, shares: shares, fns: fns, places: places, starts: starts, turnOf: turnOf, own: own, ownPreemptible: ownPreemptible, preemptible: preemptible, named: named, verdicts: verdicts, p: p, ms: ms)
+			end 'shares'
+		end 'each'
+		o.plan.looks.settle(order.count())
+	end 'levels' else 'one'
+		takeEarlyLoops(o, ownFns: fns, rankOf: turnOf)
+		o.lap(OptPhase.inlining)
+		copyIntoEach(o, fns: fns, places: order, turnOf: turnOf, own: own, ownPreemptible: ownPreemptible, preemptible: preemptible, named: named, verdicts: verdicts, p: p, ms: ms)
+	end 'one'
+	shares.clear()
 	onEachFunction(o, fns: fns, p: p, ms: ms, pass: function(mutates own Optimizer, mutates f ir.IrFunction) gives refine(own, f: f, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs))
 end 'inlineModule'
+
+// levelsOf are the levels to copy into fns by, where they may be split; it fails where one run of order is what there is to do.
+function levelsOf(o Optimizer, fns ir.IrFunctionList, order Array with Count, turnOf Array with Count, weights Array with Count, own Leaves) returns CopyLevels throws Miss
+	if o.verifies or not o.shares.maySplit(table.weightFrom(weights, first: 0), leastShare: leastCopyShareInstrs) then throw Miss.notFound
+	return try CopyLevels.of(fns, order: order, turnOf: turnOf, indexOf: o.plan.calls.indexOf, own: own)
+end 'levelsOf'
+
+// leastCopyShareInstrs is how many instructions of the IR a share of the copies into the functions of a level holds at least.
+// An instruction of a function that calls costs the copies and their folds some two microseconds, and a share's start and join some
+// ten, so a share of this many takes about half a millisecond. Most levels past the first few hold no more than a few shares so small.
+let leastCopyShareInstrs = 250 as Count
+
+// copyWeights is by place how many instructions each of fns holds with its bodies, or 0 where it calls nothing, since the copies
+// then only look at it.
+function copyWeights(fns ir.IrFunctionList) returns Array with Count
+	var weights = ir.functionWeights(fns)
+	for i in 0 upto fns.count() 'functions'
+		if fns.get(i).callees.isEmpty() and fns.get(i).bodies.isEmpty() then table.setItemAt(weights, at: i, value: 0)
+	end 'functions'
+	return weights
+end 'copyWeights'
+
+function weightsOf(weights Array with Count, places Array with Count) returns Array with Count
+	var some = Array.create(0) as Array with Count
+	for place in places 'places'
+		some.push(table.itemAt(weights, at: place))
+	end 'places'
+	return some
+end 'weightsOf'
+
+// expandEach expands and folds each of fns (expandForInlining) and classifies it among own's leaves and bodies (classifyJudged).
+function expandEach(mutates o Optimizer, mutates shares InlineShares, mutates fns ir.IrFunctionList, mutates own Leaves, mutates ownPreemptible Leaves, preemptible Preemptible, mutates verdicts InlineVerdicts, p ast.Project, ms ast.ModuleState)
+	let slot = own.slot
+	var judged = JudgedList.create(0)
+	let starts = passStarts(o, fns: fns)
+	if starts.count() <= 2 'alone'
+		for i in 0 upto fns.count() 'each'
+			expandAndJudge(o, f: fns.get(i), place: i, slot: slot, preemptible: preemptible, judged: judged, p: p, ms: ms)
+			classifyJudged(judged, fns: fns, own: own, ownPreemptible: ownPreemptible, preemptible: preemptible, verdicts: verdicts)
+		end 'each'
+		return
+	end 'alone'
+	dealInline(o, shares: shares, fns: fns, places: table.placesUpTo(fns.count()), starts: starts)
+	parallel share in shares 'shares'
+		share.passes.clock.restart()
+		for (n, place) in share.places.enumerated() 'each'
+			expandAndJudge(share.passes, f: try share.fns.get(n) otherwise panic("opt: a share of more places than functions"), place: place, slot: slot, preemptible: preemptible, judged: share.judged, p: p, ms: ms)
+		end 'each'
+	end 'shares'
+	takeInline(o, shares: shares, fns: fns, own: own, ownPreemptible: ownPreemptible, preemptible: preemptible, verdicts: verdicts)
+end 'expandEach'
+
+function expandAndJudge(mutates o Optimizer, mutates f ir.IrFunction, place Count, slot Count, preemptible Preemptible, mutates judged JudgedList, p ast.Project, ms ast.ModuleState)
+	ast.functionBegins(p, ms: ms, f: f.decl)
+	expandForInlining(o, f: f)
+	judgeAt(o, f: f, place: place, slot: slot, preemptible: preemptible, judged: judged)
+	ast.functionEnds(p, ms: ms)
+end 'expandAndJudge'
+
+// copyIntoEach copies into the functions of fns at places, one after another (copyInto), and classifies again each that changed.
+function copyIntoEach(mutates o Optimizer, mutates fns ir.IrFunctionList, places Array with Count, turnOf Array with Count, mutates own Leaves, mutates ownPreemptible Leaves, preemptible Preemptible, named NamedModules, mutates verdicts InlineVerdicts, p ast.Project, ms ast.ModuleState)
+	var judged = JudgedList.create(0)
+	for i in places 'functions'
+		var f = takenOut(fns, place: i)
+		copyInto(o, f: f, place: i, turn: table.itemAt(turnOf, at: i), judged: judged, fns: fns, own: own, ownPreemptible: ownPreemptible, preemptible: preemptible, named: named, p: p, ms: ms)
+		table.setItemAt(fns, at: i, value: f)
+		classifyJudged(judged, fns: fns, own: own, ownPreemptible: ownPreemptible, preemptible: preemptible, verdicts: verdicts)
+	end 'functions'
+end 'copyIntoEach'
+
+// copyInShares is copyIntoEach of the functions of one level, those from one of starts to the next in a share of their own. No
+// function reads another of its level, so what a share does not hold is read as the levels before left it.
+function copyInShares(mutates o Optimizer, mutates shares InlineShares, mutates fns ir.IrFunctionList, places Array with Count, starts Array with Count, turnOf Array with Count, mutates own Leaves, mutates ownPreemptible Leaves, preemptible Preemptible, named NamedModules, mutates verdicts InlineVerdicts, p ast.Project, ms ast.ModuleState)
+	dealInline(o, shares: shares, fns: fns, places: places, starts: starts)
+	parallel share in shares 'shares'
+		share.passes.clock.restart()
+		for (n, place) in share.places.enumerated() 'each'
+			copyInto(share.passes, f: try share.fns.get(n) otherwise panic("opt: a share of more places than functions"), place: place, turn: table.itemAt(turnOf, at: place), judged: share.judged, fns: fns, own: own, ownPreemptible: ownPreemptible, preemptible: preemptible, named: named, p: p, ms: ms)
+		end 'each'
+	end 'shares'
+	takeInline(o, shares: shares, fns: fns, own: own, ownPreemptible: ownPreemptible, preemptible: preemptible, verdicts: verdicts)
+end 'copyInShares'
+
+// takenOut takes the function at place out of fns, which holds one with no code there until it is put back.
+function takenOut(mutates fns ir.IrFunctionList, place Count) returns ir.IrFunction
+	return exchange(try fns.get(place) otherwise panic("opt: a function past the module's"), value: ir.IrFunction.new(ast.noFunc, name: "", paramCount: 0))
+end 'takenOut'
+
+// InlineShare is some of a module's functions, out of its list, and the passes that run on them alone, with what they find.
+type InlineShare
+	// places are those of fns in the module's list.
+	var places as Array with Count
+	var fns as ir.IrFunctionList
+	var judged as JudgedList
+	var passes as Optimizer
+
+	static function of(consumes passes Optimizer) returns InlineShare
+		return InlineShare{places: Array.create(0), fns: ir.IrFunctionList.create(0), judged: JudgedList.create(0), passes: passes}
+	end 'of'
+end 'InlineShare'
+
+// InlineShares are the shares of one module's steps, each step's in the first of them: a level's share is often about a millisecond's
+// work, for which its passes keep the room that the shares before it have grown.
+typealias InlineShares = Array with InlineShare
+
+// dealInline takes the functions at places out of fns into shares, each those of places from one of starts to the next, and has their
+// passes know what o knows of the module.
+function dealInline(o Optimizer, mutates shares InlineShares, mutates fns ir.IrFunctionList, places Array with Count, starts Array with Count)
+	while shares.count() < table.predecessor(starts.count()) 'team'
+		shares.push(InlineShare.of(Optimizer.new(o.verifies, arch: o.cse.arch)))
+	end 'team'
+	var s = 0 as Count
+	for mutates share in shares 'shares'
+		share.places.clear()
+		s = table.successor(s)
+		if s >= starts.count() then continue 'shares'
+		for n in table.itemAt(starts, at: table.predecessor(s)) upto table.itemAt(starts, at: s) 'deal'
+			let place = table.itemAt(places, at: n)
+			share.places.push(place)
+			share.fns.push(takenOut(fns, place: place))
+		end 'deal'
+		share.passes.plan.beside(o.plan)
+		share.passes.receivers.beside(o.receivers)
+		share.passes.clock = o.clock.another()
+	end 'shares'
+end 'dealInline'
+
+// takeInline puts the functions of shares back into fns, and what their passes found into o and the module's classes, in their order.
+function takeInline(mutates o Optimizer, mutates shares InlineShares, mutates fns ir.IrFunctionList, mutates own Leaves, mutates ownPreemptible Leaves, preemptible Preemptible, mutates verdicts InlineVerdicts)
+	for mutates share in shares 'take'
+		if share.places.isEmpty() then continue 'take'
+		var n = 0 as Count
+		for f in share.fns.drain() 'back'
+			table.setItemAt(fns, at: table.itemAt(share.places, at: n), value: f)
+			n = table.successor(n)
+		end 'back'
+		classifyJudged(share.judged, fns: fns, own: own, ownPreemptible: ownPreemptible, preemptible: preemptible, verdicts: verdicts)
+		o.receivers.keep(share.passes.receivers, places: share.places)
+		o.plan.looks.append(exchange(share.passes.plan.looks, value: Looks.new()))
+		o.inliner.sites = sum(o.inliner.sites, b: exchange(share.passes.inliner.sites, value: 0 as Count))
+		o.clock.add(share.passes.clock)
+	end 'take'
+	// The shares' clocks hold the time since the last lap.
+	o.clock.restart()
+end 'takeInline'
+
+// copyInto replaces the calls of f, the function at place in the module's list, out of which fns holds the others, by the copies that
+// inlineInto makes, runs on it the passes that only what the copies left lets run (receivers, boxes, frames), and adds to judged what it is
+// then, where it changed. turn is its place, from 1, in the order of calleesFirst.
+function copyInto(mutates o Optimizer, mutates f ir.IrFunction, place Count, turn Count, mutates judged JudgedList, fns ir.IrFunctionList, own Leaves, ownPreemptible Leaves, preemptible Preemptible, named NamedModules, p ast.Project, ms ast.ModuleState)
+	ast.functionBegins(p, ms: ms, f: f.decl)
+	var changed as bool
+	o.plan.looks.begin(place, number: turn)
+	if preemptible.all() or not preemptible.holds(place) 'every'
+		changed = inlineInto(o, f: f, own: own, ownFns: fns, named: named)
+	end 'every' else 'preemptibleOnly'
+		changed = inlineInto(o, f: f, own: ownPreemptible, ownFns: fns, named: named)
+	end 'preemptibleOnly'
+	let holdsCopies = changed
+	o.lap(OptPhase.inlining)
+	// The place is judged and read once only now, after the last copy into f, since a copy may bring a write of it. No
+	// pass after this one brings f a write through an address, or a call that writes one, that it does not hold here.
+	if f.refusals.count() == 0 and o.receivers.readOnce(f, at: place, gated: takesGrowableReceiver(f, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs), own: o.plan.calls.indexOf, fns: fns) 'receiver'
+		o.checked(f, phase: OptPhase.receiverPlace)
+		// The fold removes the reads of the address that only the loads that went read.
+		threadAndFold(o, f: f, raises: true)
+		changed = true
+	end 'receiver'
+	o.lap(OptPhase.receiverPlace)
+	if f.refusals.count() == 0 and o.boxes.choose(f, joins: o.joins, p: p, tt: ms.types) 'boxes'
+		if o.verifies then o.checkedSharing(f)
+		o.boxes.promote(f, split: o.splitDebug, ssa: o.ssa, p: p, tt: ms.types)
+		o.checked(f, phase: OptPhase.boxes)
+		construct(o, f: f)
+		threadAndFold(o, f: f, raises: true)
+		changed = true
+	end 'boxes'
+	o.lap(OptPhase.boxes)
+	if f.refusals.count() == 0 and o.frames.promote(f, p: p, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs, own: own, named: named, looks: o.plan.looks) 'arrays'
+		o.checked(f, phase: OptPhase.arrays)
+		changed = true
+	end 'arrays'
+	o.lap(OptPhase.arrays)
+	if holdsCopies and f.refusals.count() == 0 'trimmed'
+		o.trim.trim(f)
+		o.layout.lay(f)
+		o.checked(f, phase: OptPhase.inlining)
+	end 'trimmed'
+	if changed then judgeAt(o, f: f, place: place, slot: own.slot, preemptible: preemptible, judged: judged)
+	ast.functionEnds(p, ms: ms)
+end 'copyInto'
 
 // isCalledFromLoop is whether f runs once per trip of a loop of a function of f's own module, whose functions are ownFns: a
 // loop of the module calls f, or calls a function that calls f, within maxLoopCallerDepth levels of callers above f. A loop
@@ -1984,12 +2175,12 @@ end 'inlineModule'
 // loops above it, never from whether one of them names it: a field operation that a formula calls, which a loop calls, runs
 // as often as the formula, whether or not another loop of the module also calls it. It analyzes the loops of the functions
 // within those levels above f and no others, since that analysis is the cost, each function once per module. Each function
-// above f is analyzed before a function that calls it has been copied into (calleesFirst puts a function's callers after
-// it), so its loops still hold the calls they hold in the source. The analyses it runs leave o.analysis and o.facts for
+// above f is analyzed as it was before any copy into it, so its loops hold the calls they hold in the source: calleesFirst
+// puts a function's callers after it, and takeEarlyLoops analyzes the others. The analyses it runs leave o.analysis and o.facts for
 // another function.
 function isCalledFromLoop(mutates o Optimizer, f ir.IrFunction, ownFns ir.IrFunctionList) returns bool
-	if not o.plan.indexOf.holds(f.decl) then return false
-	return loopWithin(o, at: o.plan.indexOf.placeOf(f.decl), levels: maxLoopCallerDepth, ownFns: ownFns)
+	if not o.plan.calls.indexOf.holds(f.decl) then return false
+	return loopWithin(o, at: o.plan.calls.indexOf.placeOf(f.decl), levels: maxLoopCallerDepth, ownFns: ownFns)
 end 'isCalledFromLoop'
 
 // loopWithin is whether a loop of the module is within levels levels of callers above the function of index at: a loop
@@ -1998,18 +2189,15 @@ end 'isCalledFromLoop'
 // loops are analyzed once.
 function loopWithin(mutates o Optimizer, at Count, levels Count, ownFns ir.IrFunctionList) returns bool
 	if table.itemAt(o.plan.loopCalled, at: at) then return true
-	let key = try (levels - 1) * o.plan.callerHead.count() + at otherwise panic("opt: a level past maxLoopCallerDepth")
+	let key = try (levels - 1) * o.plan.calls.callerHead.count() + at otherwise panic("opt: a level past maxLoopCallerDepth")
 	if table.itemAt(o.plan.reachDecided, at: key) then return table.itemAt(o.plan.reaches, at: key)
 	table.setItemAt(o.plan.reachDecided, at: key, value: true)
-	var edge = table.itemAt(o.plan.callerHead, at: at)
+	var edge = table.itemAt(o.plan.calls.callerHead, at: at)
 	while edge != noPlace 'callers'
 		o.plan.loopWalkSteps = table.successor(o.plan.loopWalkSteps)
-		let caller = table.itemAt(o.plan.callerOf, at: edge - 1)
-		edge = table.itemAt(o.plan.callerNext, at: edge - 1)
-		if not table.itemAt(o.plan.loopAnalyzed, at: caller) 'analyze'
-			table.setItemAt(o.plan.loopAnalyzed, at: caller, value: true)
-			findCalleesInLoops(o, g: try ownFns.get(caller) otherwise panic("opt: a function past the module's"))
-		end 'analyze'
+		let caller = table.itemAt(o.plan.calls.callerOf, at: edge - 1)
+		edge = table.itemAt(o.plan.calls.callerNext, at: edge - 1)
+		analyzeLoops(o, at: caller, ownFns: ownFns)
 		if levels > 1 and loopWithin(o, at: caller, levels: levels - 1, ownFns: ownFns) 'above'
 			table.setItemAt(o.plan.reaches, at: key, value: true)
 			return true
@@ -2025,36 +2213,75 @@ end 'loopWithin'
 // callees, however many of its calls name it.
 function findCallers(mutates o Optimizer, ownFns ir.IrFunctionList, slot Count)
 	let n = ownFns.count()
-	o.plan.indexOf = Leaves.of(slot)
-	for i in 0 upto n 'places'
-		let decl = ownFns.get(i).decl
-		if decl != ast.noFunc and ast.funcSlotOf(decl) == slot then o.plan.indexOf.add(decl, place: i)
-	end 'places'
-	o.plan.callerHead.clear()
-	o.plan.callerHead.resize(n)
-	o.plan.callerNext.clear()
-	o.plan.callerOf.clear()
+	o.plan.calls = freeze(ModuleCalls.of(ownFns, slot: slot))
 	ir.resetFlags(o.plan.loopAnalyzed, n: n)
 	ir.resetFlags(o.plan.loopCalled, n: n)
 	let keys = n * maxLoopCallerDepth
 	ir.resetFlags(o.plan.reachDecided, n: keys)
 	ir.resetFlags(o.plan.reaches, n: keys)
 	o.plan.loopWalkSteps = 0
-	for i in 0 upto n 'functions'
-		let g = ownFns.get(i)
-		for c in 0 upto g.callees.count() 'callees'
-			let callee = g.callees.get(c)
-			if o.plan.indexOf.holds(callee) then addCall(o.plan, caller: i, callee: o.plan.indexOf.placeOf(callee))
-		end 'callees'
-	end 'functions'
 end 'findCallers'
 
-// addCall puts the call of the function of index callee by the function of index caller first in the callers of callee.
-function addCall(mutates plan InlinePlan, caller Count, callee Count)
-	plan.callerNext.push(table.itemAt(plan.callerHead, at: callee))
-	plan.callerOf.push(caller)
-	table.setItemAt(plan.callerHead, at: callee, value: plan.callerOf.count())
-end 'addCall'
+// ModuleCalls are the calls between the functions of a module: the place of each in the module's list (indexOf), and the calls as
+// edges, each in the chain of its callee's callers (callerHead by the callee, callerNext and callerOf by the edge plus 1).
+type ModuleCalls
+	var indexOf as Leaves
+	var callerHead as Array with Count
+	var callerNext as Array with Count
+	var callerOf as Array with Count
+
+	static function of(fns ir.IrFunctionList, slot Count) returns ModuleCalls
+		var calls = ModuleCalls{indexOf: Leaves.of(slot), callerHead: Array.create(0), callerNext: Array.create(0), callerOf: Array.create(0)}
+		for i in 0 upto fns.count() 'places'
+			let decl = fns.get(i).decl
+			if decl != ast.noFunc and ast.funcSlotOf(decl) == slot then calls.indexOf.add(decl, place: i)
+		end 'places'
+		calls.callerHead.resize(fns.count())
+		for i in 0 upto fns.count() 'functions'
+			for callee in fns.get(i).callees 'callees'
+				if calls.indexOf.holds(callee) then calls.addCall(i, callee: calls.indexOf.placeOf(callee))
+			end 'callees'
+		end 'functions'
+		return calls
+	end 'of'
+
+	// addCall puts the call of the function of index callee by the function of index caller first in the callers of callee.
+	function addCall(mutates self, caller Count, callee Count)
+		callerNext.push(table.itemAt(callerHead, at: callee))
+		callerOf.push(caller)
+		table.setItemAt(callerHead, at: callee, value: callerOf.count())
+	end 'addCall'
+end 'ModuleCalls'
+
+// analyzeLoops marks the functions that a loop of the function of index at calls, once for each module.
+function analyzeLoops(mutates o Optimizer, at Count, ownFns ir.IrFunctionList)
+	if table.itemAt(o.plan.loopAnalyzed, at: at) then return
+	table.setItemAt(o.plan.loopAnalyzed, at: at, value: true)
+	findCalleesInLoops(o, g: functionAt(ownFns, i: at))
+end 'analyzeLoops'
+
+// takeEarlyLoops analyzes the loops of each function that isCalledFromLoop may ask about once copies were made into it: one that is
+// within maxLoopCallerDepth levels of callers above a function whose copies are not made before its own, by the order of rankOf, which
+// ranks the functions from 1 by their places. Only a function on a cycle of calls, or that names a function it does not call, may be one.
+function takeEarlyLoops(mutates o Optimizer, ownFns ir.IrFunctionList, rankOf Array with Count)
+	// The last rank among the functions that a function names, and then among those within one more level below it.
+	var lastBelow = table.zeroed(ownFns.count())
+	for level in 1 to maxLoopCallerDepth 'levels'
+		let above = lastBelow.clone()
+		for i in 0 upto ownFns.count() 'functions'
+			for callee in ownFns.get(i).callees 'callees'
+				if not o.plan.calls.indexOf.holds(callee) then continue 'callees'
+				let at = o.plan.calls.indexOf.placeOf(callee)
+				if at == i then continue 'callees'
+				let last = max(table.itemAt(rankOf, at: at), table.itemAt(above, at: at))
+				if last > table.itemAt(lastBelow, at: i) then table.setItemAt(lastBelow, at: i, value: last)
+			end 'callees'
+		end 'functions'
+	end 'levels'
+	for i in 0 upto ownFns.count() 'early'
+		if table.itemAt(lastBelow, at: i) >= table.itemAt(rankOf, at: i) then analyzeLoops(o, at: i, ownFns: ownFns)
+	end 'early'
+end 'takeEarlyLoops'
 
 // findCalleesInLoops marks the functions of the module that a loop of g calls (loopCalled). g is the function being
 // planned, with nothing in it, where it has no declaration.
@@ -2068,7 +2295,7 @@ function findCalleesInLoops(mutates o Optimizer, g ir.IrFunction)
 		for k in block.first upto block.endAt 'instrs'
 			if opAt(g, k: k) != ir.Opcode.opCall then continue 'instrs'
 			let callee = ir.callCallee(g, x: g.instrAt(k))
-			if o.plan.indexOf.holds(callee) then table.setItemAt(o.plan.loopCalled, at: o.plan.indexOf.placeOf(callee), value: true)
+			if o.plan.calls.indexOf.holds(callee) then table.setItemAt(o.plan.loopCalled, at: o.plan.calls.indexOf.placeOf(callee), value: true)
 		end 'instrs'
 	end 'blocks'
 end 'findCalleesInLoops'
