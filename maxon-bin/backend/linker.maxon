@@ -1204,22 +1204,24 @@ end 'referrerOf'
 function markSection(mutates links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, section LiveSection, mutates work LiveSectionList, mutates refusals LinkRefusals)
 	let unit = section.unit
 	let u = units.at(unit)
-	let begin = (try links.get(unit) otherwise panic("links: index out of range")).sectionAt(section.index).clone()
 	let nextSection = table.successor(section.index)
-	let finish = (try links.get(unit) otherwise panic("links: index out of range")).sectionAt(nextSection).clone()
-	for j in begin.dataFixups upto finish.dataFixups 'data'
+	let dataFrom = linkAt(links, i: unit).sectionAt(section.index).dataFixups
+	let dataTo = linkAt(links, i: unit).sectionAt(nextSection).dataFixups
+	let symbolsFrom = linkAt(links, i: unit).sectionAt(section.index).symbolFixups
+	let symbolsTo = linkAt(links, i: unit).sectionAt(nextSection).symbolFixups
+	for j in dataFrom upto dataTo 'data'
 		let piece = containing((try links.get(unit) otherwise panic("links: index out of range")).layout.pieces, offset: u.asm.dataFixupAt(j).dataOffset)
 		try (try links.get(unit) otherwise panic("links: index out of range")).dataPieces.set(j, value: piece) otherwise panic("LinkUnit.dataPieces: an index past the end")
 		reachPiece(links, units: units, symbols: symbols, defined: defined, referrer: section, unit: unit, piece: piece, work: work, refusals: refusals)
 	end 'data'
-	for j in begin.symbolFixups upto finish.symbolFixups 'symbols'
+	for j in symbolsFrom upto symbolsTo 'symbols'
 		// A fixup's id is the same in every mark of a link, which a mark's lookup fills in once: no symbol's id is 0.
 		var id = (try links.get(unit) otherwise panic("links: index out of range")).targetAt(j)
 		if id == 0 'unlooked'
 			id = lookupSymbol(symbols, symbol: u.asm.symbolFixupAt(j).symbol)
 			try (try links.get(unit) otherwise panic("links: index out of range")).targets.set(j, value: id) otherwise panic("LinkUnit.targets: an index past the end")
 		end 'unlooked'
-		let target = (try defined.get(id) otherwise panic("defined: index out of range")).clone()
+		let target = targetOf(defined, id: id)
 		noteRefused(links, units: units, referrer: section, symbol: u.asm.symbolFixupAt(j).symbol, target: target, refusals: refusals)
 		match target.kind 'kind'
 			linkUndefined then continue 'symbols'
@@ -1264,7 +1266,7 @@ function reachPiece(mutates links LinkUnitList, units LinkUnits, symbols SymbolI
 	for i in first upto past 'words'
 		let id = lookupSymbol(symbols, symbol: u.data.codePointerAt(i).symbol)
 		try (try links.get(unit) otherwise panic("links: index out of range")).codeIds.set(i, value: id) otherwise panic("LinkUnit.codeIds: an index past the end")
-		let target = targetOf(defined, id: id).clone()
+		let target = targetOf(defined, id: id)
 		noteRefused(links, units: units, referrer: referrer, symbol: u.data.codePointerAt(i).symbol, target: target, refusals: refusals)
 		match target.kind 'kind'
 			linkCode then reachCode(links, work: work, unit: target.unit, part: target.part)
