@@ -207,20 +207,20 @@ function callInterfaceSend(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	if named.count() == 0 'notRequired'
 		// A requirement that a syntax error took from the interface is that error's.
 		failAtUnlessRefused(c, p: p, ms: ms, t: iface, wanted: ast.Wanted.member(name.clone()), node: call, code: diag.errNotAMessage, msg: "'{ifaceName}' requires no '{name}': a send through '{ifaceName}.handle' reaches the requirements of '{ifaceName}', each a message of every service behind it", errs: errs)
-		return ast.noType
+		return ast.failedType
 	end 'notRequired'
-	let (sig, at) = try requirementReached(c, p: p, ms: ms, call: call, iface: iface, named: named, name: name, handle: true, errs: errs) otherwise return ast.noType
+	let (sig, at) = try requirementReached(c, p: p, ms: ms, call: call, iface: iface, named: named, name: name, handle: true, errs: errs) otherwise return ast.failedType
 	let callee = "{nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: iface))}.{name}"
 	let mark = errs.count()
 	requireCrossing(c, p: p, ms: ms, e: call, what: "the requirement '{callee}'", fn: sig, params: at.specs, errs: errs)
 	_ = refusesUncrossingResult(c, p: p, ms: ms, node: call, code: diag.errNotSendable, what: "the requirement '{callee}'", verb: "returns", t: at.result, advice: "", errs: errs)
-	if failedSince(errs, mark: mark) then return ast.noType
+	if failedSince(errs, mark: mark) then return ast.failedType
 	var info = signatureCall(p, ms: ms, kind: ast.CallKind.callSend, fn: sig, sig: sig, receiver: handle, specs: at.specs)
 	let replies = at.result != p.builtins.voidTy or at.thrown != ast.noType
 	let kept = replies and not c.discardedSends.contains(call)
 	info.replyKept = kept
 	seenThroughInterface(c, p: p, ms: ms, call: call, info: info, sig: sig, receiver: iface)
-	if not recordsCall(c, p: p, ms: ms, call: call, callee: callee, info: info, names: ParamNames.declared(sig), argsChecked: false, sends: true, errs: errs) then return ast.noType
+	if not recordsCall(c, p: p, ms: ms, call: call, callee: callee, info: info, names: ParamNames.declared(sig), argsChecked: false, sends: true, errs: errs) then return ast.failedType
 	if not replies then return p.builtins.voidTy
 	return replyGiven(c, p: p, ms: ms, call: call, reply: at.result, thrown: at.thrown, kept: kept, errs: errs)
 end 'callInterfaceSend'
@@ -239,8 +239,7 @@ function replyGiven(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	c.droppedReplies.push(call)
 	let lacking = ast.partLacks(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.droppable, t: promise)
 	if lacking.missing 'undroppable'
-		checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: call), code: undroppableCode(lacking), msg: undroppableText(p, ms: ms, from: c.modID, boundedFn: c.boundedFn, what: "this discard drops the reply of the message", t: promise, info: lacking), fix: lackBoundFix(p, ms: ms, fn: c.boundedFn, info: lacking, capName: "Droppable"), errs: errs)
-		return ast.noType
+		return failWith(diag.fixedError(undroppableCode(lacking), message: undroppableText(p, ms: ms, from: c.modID, boundedFn: c.boundedFn, what: "this discard drops the reply of the message", t: promise, info: lacking), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: call), fix: lackBoundFix(p, ms: ms, fn: c.boundedFn, info: lacking, capName: "Droppable")), errs: errs)
 	end 'undroppable'
 	return p.builtins.voidTy
 end 'replyGiven'

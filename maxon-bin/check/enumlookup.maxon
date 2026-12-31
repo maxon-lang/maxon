@@ -9,7 +9,7 @@ function callEnumFromName(mutates c Checker, p ast.Project, mutates ms ast.Modul
 				return fromNameOfCase(c, p: p, ms: ms, call: call, nt: nt, caseIndex: i, errs: errs)
 			end 'case'
 			reportUnknownCase(c, p: p, ms: ms, t: nt, off: offsetOf(c, p: p, ms: ms, node: call), caseName: name, errs: errs)
-			return ast.noType
+			return ast.failedType
 		end 'literal'
 	end 'named'
 	return fromNameLookup(c, p: p, ms: ms, call: call, named: nt, errs: errs)
@@ -21,13 +21,13 @@ end 'callEnumFromName'
 function fromNameOfCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, nt ast.TypeID, caseIndex Count, mutates errs diag.ErrorList) returns ast.TypeID
 	let orig = ast.originOf(ms.types, reads: p.types, t: nt)
 	let payloads = ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(caseIndex).payload.count()
-	if refusesArgCount(c, p: p, ms: ms, call: call, want: payloads + 1, msg: "wrong argument count: 'case '{ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(caseIndex).name}' requires {payloads} associated value(s)'", errs: errs) then return ast.noType
+	if refusesArgCount(c, p: p, ms: ms, call: call, want: payloads + 1, msg: "wrong argument count: 'case '{ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(caseIndex).name}' requires {payloads} associated value(s)'", errs: errs) then return ast.failedType
 	let args = ast.callExprArgsRef(ms.tree(), id: call)
 	let given = ms.tree().listLen(args)
 	if payloads == 0 then return fromNameLookup(c, p: p, ms: ms, call: call, named: nt, errs: errs)
 	let mark = errs.count()
-	if checkExpecting(c, p: p, ms: ms, e: ast.argValue(ms.tree(), id: ms.tree().listAt(args, index: 0) as ast.NodeID), want: p.builtins.stringTy, errs: errs) == ast.noType 'badName'
-		return ast.noType
+	if checkExpecting(c, p: p, ms: ms, e: ast.argValue(ms.tree(), id: ms.tree().listAt(args, index: 0) as ast.NodeID), want: p.builtins.stringTy, errs: errs) == ast.failedType 'badName'
+		return ast.failedType
 	end 'badName'
 	var ordered = ast.NodeIDList.create(0)
 	for k in 1 upto given 'payload'
@@ -45,7 +45,7 @@ function fromNameOfCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 			end 'literal'
 			let from = leftNow(c)
 			let t = checkExpr(c, p: p, ms: ms, e: ordered.get(k), errs: errs)
-			if t == ast.noType then return ast.noType
+			if t == ast.failedType then return ast.failedType
 			_ = noteRead(c, p: p, ms: ms, parts: parts, e: ordered.get(k), t: t, from: from, slot: k)
 		end 'each'
 	end 'generic' else 'plain'
@@ -54,7 +54,7 @@ function fromNameOfCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		let arguments = Arguments.payloads(closingOffset(c, p: p, ms: ms, call: call))
 		_ = bindOrdered(c, p: p, ms: ms, call: call, callee: callee, specs: specs, ordered: ordered, argsChecked: false, arguments: arguments, errs: errs)
 	end 'plain'
-	if failedSince(errs, mark: mark) then return ast.noType
+	if failedSince(errs, mark: mark) then return ast.failedType
 	return constructCase(c, p: p, ms: ms, call: call, ut: nt, caseIndex: caseIndex, ordered: ordered, parts: parts, bound: not generic, errs: errs)
 end 'fromNameOfCase'
 
@@ -64,11 +64,11 @@ function fromNameLookup(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	if ast.typeEntry(ms.types, reads: p.types, t: named).typeParams.count() > 0 'inferred'
 		let head = ast.memberExprObj(ms.tree(), id: ast.callExprCallee(ms.tree(), id: call))
 		nt = instantiateInferred(c, p: p, ms: ms, node: call, head: head, ut: named, member: ast.fromNameMethod, errs: errs)
-		if nt == ast.noType then return ast.noType
+		if nt == ast.noType then return ast.failedType
 	end 'inferred'
 	let info = lookupCall(c, p: p, ms: ms, call: call, nt: nt, name: ast.fromNameMethod, given: p.builtins.stringTy, intrinsic: ast.Intrinsic.intrEnumFromName)
 	let lookup = info.fn
-	if not recordsCall(c, p: p, ms: ms, call: call, callee: "{nameOfType(p, ms: ms, t: nt)}.{ast.fromNameMethod}", info: info, names: ParamNames.declared(lookup), argsChecked: false, sends: false, errs: errs) then return ast.noType
+	if not recordsCall(c, p: p, ms: ms, call: call, callee: "{nameOfType(p, ms: ms, t: nt)}.{ast.fromNameMethod}", info: info, names: ParamNames.declared(lookup), argsChecked: false, sends: false, errs: errs) then return ast.failedType
 	return nt
 end 'fromNameLookup'
 
@@ -161,7 +161,7 @@ function callEnumFromRawValue(mutates c Checker, p ast.Project, mutates ms ast.M
 	if not hasRawLookup(p, ms: ms, t: nt) then return refuseFromRawValue(c, p: p, ms: ms, call: call, nt: nt, errs: errs)
 	var specs = ast.ParamSpecList.create(0)
 	specs.push(ast.ParamSpec.make(FormParam.placed.paramName(), ty: ast.noType, conv: ast.Convention.convLet))
-	let ordered = try orderArgs(c, p: p, ms: ms, call: call, callee: "{nameOfType(p, ms: ms, t: nt)}.{ast.fromRawValueMethod}", names: ParamNames.single(FormParam.placed), specs: specs, errs: errs) otherwise return ast.noType
+	let ordered = try orderArgs(c, p: p, ms: ms, call: call, callee: "{nameOfType(p, ms: ms, t: nt)}.{ast.fromRawValueMethod}", names: ParamNames.single(FormParam.placed), specs: specs, errs: errs) otherwise return ast.failedType
 	var result = ast.noType
 	for arg in ordered 'argument'
 		result = typeRawValueArgument(c, p: p, ms: ms, call: call, nt: nt, arg: arg, ordered: ordered, errs: errs)
@@ -172,16 +172,15 @@ end 'callEnumFromRawValue'
 // typeRawValueArgument is callEnumFromRawValue for arg, the one argument of the call, which it records as the call's.
 function typeRawValueArgument(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, nt ast.TypeID, arg ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList) returns ast.TypeID
 	let given = checkExpecting(c, p: p, ms: ms, e: arg, want: ast.noType, errs: errs)
-	if given == ast.noType then return ast.noType
-	if refusesRefusedRaws(c, p: p, ms: ms, e: call, t: nt, errs: errs) then return ast.noType
+	if given == ast.failedType then return ast.failedType
+	if refusesRefusedRaws(c, p: p, ms: ms, e: call, t: nt, errs: errs) then return ast.failedType
 	let kind = ast.rawKindOf(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: nt))
 	if not rawValueArgumentSuits(p, ms: ms, kind: kind, t: given) 'wrongDomain'
 		let expected = kind.noun()
-		checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: arg), code: diag.errTypeMismatch, msg: diag.expectedGot(expected, got: nameOfType(p, ms: ms, t: given)), errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errTypeMismatch, message: diag.expectedGot(expected, got: nameOfType(p, ms: ms, t: given)), module: c.modID, offset: exprOffset(c, p: p, ms: ms, node: arg)), errs: errs)
 	end 'wrongDomain'
 	if not requireConstantNamesCase(c, p: p, ms: ms, call: call, nt: nt, kind: kind, given: given, errs: errs) 'namesNoCase'
-		return ast.noType
+		return ast.failedType
 	end 'namesNoCase'
 	var info = lookupCall(c, p: p, ms: ms, call: call, nt: nt, name: ast.fromRawValueMethod, given: given, intrinsic: ast.Intrinsic.intrEnumFromRawValue)
 	info.ordered = ordered.clone()
@@ -256,11 +255,10 @@ function refuseFromRawValue(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		let raw = ast.rawTypeOf(p, ms: ms, t: orig)
 		if raw == ast.noType then return failRawUntyped(c, p: p, ms: ms, e: call, t: nt, errs: errs)
 		if typeHasKind(p, ms: ms, t: raw, kind: ast.TypeKind.funcTy) 'functions'
-			failAt(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: "'{ast.fromRawValueMethod}' on enum '{nameOfType(p, ms: ms, t: nt)}', whose raw values are functions: a function is no literal that a case could be looked up by", errs: errs)
-			return ast.noType
+			return failWith(nodeError(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: "'{ast.fromRawValueMethod}' on enum '{nameOfType(p, ms: ms, t: nt)}', whose raw values are functions: a function is no literal that a case could be looked up by"), errs: errs)
 		end 'functions'
 	end 'valued'
 	let head = ast.memberExprObj(ms.tree(), id: ast.callExprCallee(ms.tree(), id: call))
 	reportUnknownCase(c, p: p, ms: ms, t: nt, off: offsetOf(c, p: p, ms: ms, node: head), caseName: ast.fromRawValueMethod, errs: errs)
-	return ast.noType
+	return ast.failedType
 end 'refuseFromRawValue'

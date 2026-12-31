@@ -50,7 +50,7 @@ function callFixedArrayCreate(mutates c Checker, p ast.Project, mutates ms ast.M
 	if ast.typeEntry(ms.types, reads: p.types, t: named).typeArgs.count() == 0 and expected != ast.noType and ast.originOf(ms.types, reads: p.types, t: expected) == p.builtins.fixedArrayOrigin 'expected'
 		nt = expected
 		if form.hasLength and ast.statesCount(ms.types, reads: p.types, t: nt) then nt = withElementsOf(c, p: p, ms: ms, node: call, orig: p.builtins.fixedArrayOrigin, like: nt, errs: errs)
-		if nt == ast.noType then return ast.noType
+		if nt == ast.noType then return ast.failedType
 	end 'expected'
 	let written = writtenTypeOfCall(c, p: p, ms: ms, call: call, nt: nt)
 	let stated = ast.statesCount(ms.types, reads: p.types, t: nt)
@@ -59,19 +59,16 @@ function callFixedArrayCreate(mutates c Checker, p ast.Project, mutates ms ast.M
 		if form.hasLength 'length'
 			// Maxon asks the rule of the plain create first, which a call without a value: is.
 			let named = ast.memberExprObj(ms.tree(), id: ast.callExprCallee(ms.tree(), id: call))
-			if not form.hasValue and refusesZeroSlots(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: named), site: ZeroSlotSite.fixedArrayCreate, elem: ast.typeEntry(ms.types, reads: p.types, t: nt).typeArgAt(0), errs: errs) then return ast.noType
-			failAt(c, p: p, ms: ms, node: call, code: diag.errFixedArrayCreateForm, msg: "'{written}' states its length in its type ({nameOfType(p, ms: ms, t: nt)}), so 'create' takes no length: write '{written}.create()' or '{written}.create(value: v)'", errs: errs)
-			return ast.noType
+			if not form.hasValue and refusesZeroSlots(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: named), site: ZeroSlotSite.fixedArrayCreate, elem: ast.typeEntry(ms.types, reads: p.types, t: nt).typeArgAt(0), errs: errs) then return ast.failedType
+			return failWith(nodeError(c, p: p, ms: ms, node: call, code: diag.errFixedArrayCreateForm, msg: "'{written}' states its length in its type ({nameOfType(p, ms: ms, t: nt)}), so 'create' takes no length: write '{written}.create()' or '{written}.create(value: v)'"), errs: errs)
 		end 'length'
 		if form.hasValue then target = p.builtins.fixedArrayCreateFilledFunc
 	end 'stated' else 'runtimeSized'
 		if not form.hasLength 'noLength'
-			failAt(c, p: p, ms: ms, node: call, code: diag.errFixedArrayCreateForm, msg: "'{written}' states no length in its type, so 'create' needs one: write '{written}.create(n)'", errs: errs)
-			return ast.noType
+			return failWith(nodeError(c, p: p, ms: ms, node: call, code: diag.errFixedArrayCreateForm, msg: "'{written}' states no length in its type, so 'create' needs one: write '{written}.create(n)'"), errs: errs)
 		end 'noLength'
 		if form.other 'other'
-			failAt(c, p: p, ms: ms, node: call, code: diag.errFixedArrayCreateForm, msg: "'{written}.create' takes a length and an optional 'value:': a fixed array never grows. Use 'Array.create(n, zeroed: false)' for a growable buffer", errs: errs)
-			return ast.noType
+			return failWith(nodeError(c, p: p, ms: ms, node: call, code: diag.errFixedArrayCreateForm, msg: "'{written}.create' takes a length and an optional 'value:': a fixed array never grows. Use 'Array.create(n, zeroed: false)' for a growable buffer"), errs: errs)
 		end 'other'
 		target = p.builtins.fixedArrayCreateCountedFunc
 		if form.hasValue then target = p.builtins.fixedArrayCreateCountedFilledFunc
@@ -88,8 +85,7 @@ function constantLengthType(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	if not isConstInt(p, ms: ms, t: lt) then return unsized
 	let value = heldLo(ms.types, reads: p.types, t: lt)
 	if value.isZero() or value.isNeg() or value.gt(ast.I128.fromCount(fixedArrayCountLimit)) 'outside'
-		failAt(c, p: p, ms: ms, node: length, code: diag.errFixedArrayCount, msg: diag.fixedArrayCreateLengthOutside("{fixedArrayCountLimit}", value: value.toString()), errs: errs)
-		return ast.noType
+		return failWith(nodeError(c, p: p, ms: ms, node: length, code: diag.errFixedArrayCount, msg: diag.fixedArrayCreateLengthOutside("{fixedArrayCountLimit}", value: value.toString())), errs: errs)
 	end 'outside'
 	return ast.countedType(ms.types, reads: p.types, unsized: unsized, count: value.lo)
 end 'constantLengthType'
@@ -247,7 +243,7 @@ function checkTypeQuery(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	c.bareNumbers = bare or ast.typeQueryExprOp(ms.tree(), id: e) == "sizeof"
 	let t = resolveTypeRef(c, p: p, ms: ms, tr: tr, selfTy: owner, place: TypePlace.named, errs: errs)
 	c.bareNumbers = bare
-	if t == ast.noType then return ast.noType
+	if t == ast.failedType then return ast.failedType
 	ast.setNodeType(c.typing, node: tr, ty: t)
 	if ast.typeQueryExprOp(ms.tree(), id: e) == "sizeof" 'sizeof'
 		// The size of a type parameter is judged at each instance, which visits the query (ir.requireSizedQuery).
@@ -256,17 +252,14 @@ function checkTypeQuery(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		return ast.internConstInt(ms.types, reads: p.types, val: ast.I128.fromCount(ast.valueSize(ms.types, reads: p.types, t: t)))
 	end 'sizeof'
 	if ast.originOf(ms.types, reads: p.types, t: t) != p.builtins.fixedArrayOrigin 'noCount'
-		failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "Unsupported: countof of a type that states no element count — only a fixed-size container type has one (`FixedArray with 3 Int`, or `Self` inside the sized container's own body). A growable `Array`'s length is a runtime field of the record, not part of its type, so ask it for its `count()`", errs: errs)
-		return ast.noType
+		return failWith(nodeError(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "Unsupported: countof of a type that states no element count — only a fixed-size container type has one (`FixedArray with 3 Int`, or `Self` inside the sized container's own body). A growable `Array`'s length is a runtime field of the record, not part of its type, so ask it for its `count()`"), errs: errs)
 	end 'noCount'
 	if isOwnSelf(c, p: p, ms: ms, t: t) and namesOwnSelf(p, ms: ms, tr: tr) 'own'
 		if countSourceAt(c, p: p, ms: ms, use: e, errs: errs) then return p.builtins.countTy
-		failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: noCountParamMessage(), errs: errs)
-		return ast.noType
+		return failWith(nodeError(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: noCountParamMessage()), errs: errs)
 	end 'own'
 	if not ast.statesCount(ms.types, reads: p.types, t: t) 'runtimeSized'
-		failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "Unsupported: countof of a runtime-sized fixed array — its length is part of the value and not of the type, so ask the value for its `count()`, or name a sized alias (`typealias Sized = FixedArray with 4 Int`) and take `countof(Sized)`", errs: errs)
-		return ast.noType
+		return failWith(nodeError(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "Unsupported: countof of a runtime-sized fixed array — its length is part of the value and not of the type, so ask the value for its `count()`, or name a sized alias (`typealias Sized = FixedArray with 4 Int`) and take `countof(Sized)`"), errs: errs)
 	end 'runtimeSized'
 	return ast.internConstInt(ms.types, reads: p.types, val: ast.I128.fromCount(ast.statedCount(ms.types, reads: p.types, t: t)))
 end 'checkTypeQuery'

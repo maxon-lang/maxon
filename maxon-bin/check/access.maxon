@@ -14,28 +14,23 @@ function checkStructLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	end 'named'
 	if typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.builtinArray) 'array'
 		if typeName != "Self" and not literalAliasDeclaredInOwner(c, p: p, ms: ms, e: e) 'restricted'
-			checkFail(c.modID, off: restrictionOffset(c, p: p, ms: ms, literal: e), code: diag.errConstructorRestriction, msg: diag.constructorRestricted(typeName), errs: errs)
-			return ast.noType
+			return refuseRestrictedLiteral(c, p: p, ms: ms, e: e, name: typeName, errs: errs)
 		end 'restricted'
 		if typeName != "Self" and ast.originOf(ms.types, reads: p.types, t: target) == p.builtins.fixedArrayOrigin and not ast.statesCount(ms.types, reads: p.types, t: target) 'runtimeSized'
-			checkFail(c.modID, off: off, code: diag.errFixedArrayCreateForm, msg: "'{typeName}' states no length in its type, so 'create' needs one: write '{typeName}.create(n)'", errs: errs)
-			return ast.noType
+			return failWith(diag.siteError(diag.errFixedArrayCreateForm, message: "'{typeName}' states no length in its type, so 'create' needs one: write '{typeName}.create(n)'", module: c.modID, offset: off), errs: errs)
 		end 'runtimeSized'
-		if typeName == selfWord and not checkOwnSelfLiteral(c, p: p, ms: ms, e: e, t: target, errs: errs) then return ast.noType
+		if typeName == selfWord and not checkOwnSelfLiteral(c, p: p, ms: ms, e: e, t: target, errs: errs) then return ast.failedType
 		return checkEmptyArrayLit(c, p: p, ms: ms, e: e, t: target, errs: errs)
 	end 'array'
 	if target != ast.noType and target == c.owner and (typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.enumTy) or typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.unionTy)) 'caseType'
-		checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: diag.literalOfCaseType(nameOfType(p, ms: ms, t: target)), errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errUnsupportedFeature, message: diag.literalOfCaseType(nameOfType(p, ms: ms, t: target)), module: c.modID, offset: off), errs: errs)
 	end 'caseType'
 	if not typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.record) and literalAliasDeclaredInOwner(c, p: p, ms: ms, e: e) 'innerScalar'
 		// A typealias of the body over a number, a literal of which maxon refuses as a construction it does not have.
-		checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: "Unsupported: a literal of '{typeName}', a typealias of a number, which has no fields to write: write the number itself", errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errUnsupportedFeature, message: "Unsupported: a literal of '{typeName}', a typealias of a number, which has no fields to write: write the number itself", module: c.modID, offset: off), errs: errs)
 	end 'innerScalar'
 	if not typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.record) 'notRecord'
-		checkFail(c.modID, off: off, code: diag.errUnknownType, msg: "'{typeName}' is not a type with fields", errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errUnknownType, message: "'{typeName}' is not a type with fields", module: c.modID, offset: off), errs: errs)
 	end 'notRecord'
 	let tName = nameOfType(p, ms: ms, t: target)
 	let foreign = ast.foreignKindOf(p, ms: ms, t: target)
@@ -43,26 +38,27 @@ function checkStructLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		// 'open' is a factory of the declaration, which an instance is opened by too.
 		let declared = nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: target))
 		let made = "whose values only a C function of a foreign type gives, as its result or through a 'mutates ForeignPointer' and 'taking'" if foreign == ast.ForeignKind.pointer else "whose values only '{declared}.open(...)' makes, each with a worker process of its own"
-		checkFail(c.modID, off: off, code: diag.errForeignLiteral, msg: "'{tName}' is a {foreign.noun()}, {made}", errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errForeignLiteral, message: "'{tName}' is a {foreign.noun()}, {made}", module: c.modID, offset: off), errs: errs)
 	end 'foreign'
 	if ast.typeEntry(ms.types, reads: p.types, t: target).typeParams.count() > 0 'generic'
-		checkFail(c.modID, off: off, code: diag.errTypeArgumentCount, msg: "a literal of the generic '{tName}' is written 'Self\{...\}', which gives it its own type parameters", errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errTypeArgumentCount, message: "a literal of the generic '{tName}' is written 'Self\{...\}', which gives it its own type parameters", module: c.modID, offset: off), errs: errs)
 	end 'generic'
 	// A literal of a type of the raw surface outside the library tiers names the type first, as maxon refuses it (E3185).
-	if c.owner != target and refusesRawType(c, p: p, ms: ms, off: off, t: target, keeps: false, errs: errs) then return ast.noType
+	if c.owner != target and refusesRawType(c, p: p, ms: ms, off: off, t: target, keeps: false, errs: errs) then return ast.failedType
 	if c.owner != target and isRawSurfaceType(p, ms: ms, t: target) 'builtin'
-		checkFail(c.modID, off: restrictionOffset(c, p: p, ms: ms, literal: e), code: diag.errBuiltinTypeConstruction, msg: diag.builtinTypeConstruction(tName), errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errBuiltinTypeConstruction, message: diag.builtinTypeConstruction(tName), module: c.modID, offset: restrictionOffset(c, p: p, ms: ms, literal: e)), errs: errs)
 	end 'builtin'
-	if ast.isServiceType(ms.types, reads: p.types, t: target) and refusesStateLiteral(c, p: p, ms: ms, e: e, state: target, errs: errs) then return ast.noType
+	if ast.isServiceType(ms.types, reads: p.types, t: target) and refusesStateLiteral(c, p: p, ms: ms, e: e, state: target, errs: errs) then return ast.failedType
 	if not c.inRawValue and (c.owner != target or (c.fn == ast.noFunc and c.constName == "")) 'restricted'
-		checkFail(c.modID, off: restrictionOffset(c, p: p, ms: ms, literal: e), code: diag.errConstructorRestriction, msg: diag.constructorRestricted(tName), errs: errs)
-		return ast.noType
+		return refuseRestrictedLiteral(c, p: p, ms: ms, e: e, name: tName, errs: errs)
 	end 'restricted'
 	return checkLiteralFields(c, p: p, ms: ms, e: e, rt: target, errs: errs)
 end 'checkStructLit'
+
+// refuseRestrictedLiteral refuses the literal e of the type called name, which only that type's own code writes.
+function refuseRestrictedLiteral(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
+	return failWith(diag.siteError(diag.errConstructorRestriction, message: diag.constructorRestricted(name), module: c.modID, offset: restrictionOffset(c, p: p, ms: ms, literal: e)), errs: errs)
+end 'refuseRestrictedLiteral'
 
 // refusesStateLiteral refuses the literal e of state, the state of a service, anywhere but in the body of a factory that returns
 // that very type, its type arguments included, and is whether it did. A factory of another instance runs on a service of that
@@ -125,13 +121,11 @@ function checkEmptyArrayLit(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	let fieldsRef = ast.structLitExprFieldsRef(ms.tree(), id: e)
 	if ms.tree().listLen(fieldsRef) > 0 and literalAliasDeclaredInOwner(c, p: p, ms: ms, e: e) 'innerFields'
 		// The literal of a container typealias of the body builds what its create builds, as maxon has it, which takes no field.
-		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: ms.tree().listAt(fieldsRef, index: 0) as ast.NodeID), code: diag.errUnsupportedFeature, msg: "Unsupported: a field written in a literal of the container typealias '{ast.structLitExprTypeName(ms.tree(), id: e)}', which builds the empty container its create builds: write the literal with no fields", errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errUnsupportedFeature, message: "Unsupported: a field written in a literal of the container typealias '{ast.structLitExprTypeName(ms.tree(), id: e)}', which builds the empty container its create builds: write the literal with no fields", module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: ms.tree().listAt(fieldsRef, index: 0) as ast.NodeID)), errs: errs)
 	end 'innerFields'
 	if ms.tree().listLen(fieldsRef) > 0 'fields'
 		let name = nameOfType(p, ms: ms, t: t)
-		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errUnknownType, msg: "'{name}' is an array, which has no fields: write '{name}\{\}' for an empty one, or its elements in '[...]'", errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errUnknownType, message: "'{name}' is an array, which has no fields: write '{name}\{\}' for an empty one, or its elements in '[...]'", module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: e)), errs: errs)
 	end 'fields'
 	c.typing.structLits.insert(e as Count, value: ast.StructLitInfo.make(t, ordered: ast.NodeIDList.create(0)))
 	return t
@@ -150,14 +144,14 @@ function checkLiteralFields(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	for i in 0 upto given 'given'
 		let sf = ms.tree().listAt(fieldsRef, index: i) as ast.NodeID
 		if not checkLiteralField(c, p: p, ms: ms, rt: rt, literal: e, sf: sf, ordered: ordered, errs: errs) 'bad'
-			return ast.noType
+			return ast.failedType
 		end 'bad'
 	end 'given'
 	for fi in 0 upto fieldCount 'defaults'
 		if (try ordered.get(fi) otherwise panic("ordered: index out of range")) == 0 'left'
 			if not ast.typeEntry(ms.types, reads: p.types, t: orig).fieldAt(fi).hasDefault and c.inRawValue 'backing'
 				refuseBackingField(c, p: p, ms: ms, rt: rt, field: ast.typeEntry(ms.types, reads: p.types, t: orig).fieldAt(fi).name.clone(), fieldTy: ast.noType, given: false, errs: errs)
-				return ast.noType
+				return ast.failedType
 			end 'backing'
 			let deferred = deferredValueFor(c, rt: rt, field: fi)
 			if not ast.typeEntry(ms.types, reads: p.types, t: orig).fieldAt(fi).hasDefault and deferred != 0 'deferred'
@@ -165,8 +159,7 @@ function checkLiteralFields(mutates c Checker, p ast.Project, mutates ms ast.Mod
 				continue 'defaults'
 			end 'deferred'
 			if not ast.typeEntry(ms.types, reads: p.types, t: orig).fieldAt(fi).hasDefault 'required'
-				checkFail(c.modID, off: braceOffset(c, p: p, ms: ms, literal: e), code: diag.errFieldNotInitialized, msg: diag.fieldNotInitialized(ast.typeEntry(ms.types, reads: p.types, t: orig).fieldAt(fi).name, typeName: nameOfType(p, ms: ms, t: rt)), errs: errs)
-				return ast.noType
+				return failWith(diag.siteError(diag.errFieldNotInitialized, message: diag.fieldNotInitialized(ast.typeEntry(ms.types, reads: p.types, t: orig).fieldAt(fi).name, typeName: nameOfType(p, ms: ms, t: rt)), module: c.modID, offset: braceOffset(c, p: p, ms: ms, literal: e)), errs: errs)
 			end 'required'
 			takePendingDefault(c, owner: orig, field: fi, at: offsetOf(c, p: p, ms: ms, node: e), errs: errs)
 		end 'left'
@@ -208,7 +201,7 @@ function checkLiteralField(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	let fieldTy = ast.fieldType(ms.types, reads: p.types, owner: rt, index: index)
 	let fieldBrand = declaredFieldBrand(p, ms: ms, owner: ast.originOf(ms.types, reads: p.types, t: rt), index: index) if ast.mayCarryBrand(ms.types, reads: p.types, t: fieldTy) else ast.noBrand
 	let t = checkExpecting(c, p: p, ms: ms, e: value, want: fieldTy, errs: errs, brand: fieldBrand)
-	if t == ast.noType then return false
+	if t == ast.failedType then return false
 	if c.inRawValue 'backing'
 		var probe = diag.ErrorList.create(0)
 		if not coerce(c, p: p, ms: ms, node: value, at: offsetOf(c, p: p, ms: ms, node: sf), src: t, target: fieldTy, wrong: Mismatch.assignment("field '{name}'", bare: "field '{name}'"), errs: probe) 'mistyped'
@@ -248,16 +241,16 @@ function checkTupleLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		var wanted = ast.noType
 		if given.count() == count then wanted = given.get(i)
 		let t = checkTupleElement(c, p: p, ms: ms, node: node, wanted: wanted, want: want, hinted: hinted, index: i, wide: wide, errs: errs)
-		if t == ast.noType 'failed'
+		if t == ast.failedType 'failed'
 			if c.pastPlaces and failsForPlaceAlone(errs, mark: mark) then continue 'each'
 			c.literalWide = outer
-			return ast.noType
+			return ast.failedType
 		end 'failed'
 		elems.push(t)
 		ordered.push(node)
 	end 'each'
 	c.literalWide = outer
-	if elems.count() < count then return ast.noType
+	if elems.count() < count then return ast.failedType
 	// The elements of a type that the context states are judged where it is written.
 	if given.count() != count 'inferred'
 		for (i, elem) in elems.enumerated() 'elements'
@@ -274,11 +267,11 @@ end 'checkTupleLit'
 // messages has its own, which the join of the two judges.
 function checkTupleElement(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, wanted ast.TypeID, want ast.TypeID, hinted bool, index Count, wide bool, mutates errs diag.ErrorList) returns ast.TypeID
 	let t = checkElementValue(c, p: p, ms: ms, node: node, wanted: wanted, noun: "tuple", errs: errs, isHint: hinted)
-	if t == ast.noType then return ast.noType
+	if t == ast.failedType then return ast.failedType
 	if hinted and keepsOwnType(c, p: p, ms: ms, t: t, hint: wanted) then return t
 	if wanted != ast.noType 'stated'
 		if not takenAsItIs(c, p: p, ms: ms, node: node, src: t, target: wanted) and not coerce(c, p: p, ms: ms, node: node, at: exprOffset(c, p: p, ms: ms, node: node), src: t, target: wanted, wrong: storedMember(p, ms: ms, holder: want, name: "{index}"), errs: errs) 'badType'
-			return ast.noType
+			return ast.failedType
 		end 'badType'
 		return wanted
 	end 'stated'
@@ -304,15 +297,15 @@ function checkMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		if let ref = try extensionStaticOf(c, p: p, ms: ms, nt: primitive, member: ast.memberExprName(ms.tree(), id: e), e: e, errs: errs) 'static'
 			return readTypeStatic(c, p: p, ms: ms, e: e, obj: obj, nt: primitive, ref: ref, errs: errs)
 		end 'static'
-		if failedSince(errs, mark: mark) then return ast.noType
+		if failedSince(errs, mark: mark) then return ast.failedType
 		return refusePrimitiveMember(c, p: p, ms: ms, e: e, obj: obj, primitive: primitive, errs: errs)
 	end 'primitive'
 	let (stands, headed) = headType(c, p: p, ms: ms, obj: obj, errs: errs)
-	if not stands then return ast.noType
+	if not stands then return ast.failedType
 	var named = headed
 	if ms.tree().kindOf(obj) == ast.NodeKind.nameExpr 'headIsName'
 		if named == ast.noType and refuseInterfaceStatic(c, p: p, ms: ms, e: e, obj: obj, errs: errs) 'interface'
-			return ast.noType
+			return ast.failedType
 		end 'interface'
 		if ast.familyOfSelf(ms.types, reads: p.types, t: named) != ast.noType 'familySelf'
 			// A static let is one of the family, which every `Self` reads alike.
@@ -322,7 +315,7 @@ function checkMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	if named != ast.noType 'type'
 		if ms.tree().kindOf(obj) == ast.NodeKind.memberExpr and typeHasKind(p, ms: ms, t: named, kind: ast.TypeKind.funcTy) 'value'
 			refuseMemberTypeAsValue(c, p: p, ms: ms, obj: obj, errs: errs)
-			return ast.noType
+			return ast.failedType
 		end 'value'
 		return checkTypeMember(c, p: p, ms: ms, e: e, obj: obj, nt: named, errs: errs)
 	end 'type'
@@ -335,15 +328,15 @@ function checkMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	if ms.tree().kindOf(obj) == ast.NodeKind.selfExpr and ast.memberExprName(ms.tree(), id: e) == ast.serviceHandleMember and not c.inClosure and c.fn != ast.noFunc and not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).hasReceiver 'staticHandle'
 		return checkFactoryHandle(c, p: p, ms: ms, e: e, errs: errs)
 	end 'staticHandle'
-	if refuseStaticOfInterface(c, p: p, ms: ms, e: e, obj: obj, errs: errs) then return ast.noType
+	if refuseStaticOfInterface(c, p: p, ms: ms, e: e, obj: obj, errs: errs) then return ast.failedType
 	let viewed = viewedWant(c, p: p, ms: ms, e: e, errs: errs)
 	var typed = checkExpecting(c, p: p, ms: ms, e: obj, want: viewed, errs: errs)
-	if typed != ast.noType and viewed != ast.noType and not assignable(p, ms: ms, src: typed, dst: viewed, targetReads: c.reads) 'refit'
+	if typed != ast.failedType and viewed != ast.noType and not assignable(p, ms: ms, src: typed, dst: viewed, targetReads: c.reads) 'refit'
 		if let fits = try refitConstant(c, p: p, ms: ms, node: obj, at: offsetOf(c, p: p, ms: ms, node: e), src: typed, target: viewed, errs: errs) 'constant'
-			typed = viewed if fits else ast.noType
+			typed = viewed if fits else ast.failedType
 		end 'constant'
 	end 'refit'
-	if typed == ast.noType or refuseInconstructibleFieldBase(c, p: p, ms: ms, obj: obj, t: typed, errs: errs) then return ast.noType
+	if typed == ast.failedType or refuseInconstructibleFieldBase(c, p: p, ms: ms, obj: obj, t: typed, errs: errs) then return ast.failedType
 	return checkValueMember(c, p: p, ms: ms, e: e, t: typed, errs: errs)
 end 'checkMember'
 
@@ -402,12 +395,11 @@ end 'staticSelfOf'
 // checkFactoryHandle types `self.handle` in a static function (staticSelfOf), E3953 outside a factory that has it.
 function checkFactoryHandle(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).name.clone()
-	match staticSelfOf(p, ms: ms, f: c.fn) 'reached'
-		ofService(state) then return selfHandleOf(c, p: p, ms: ms, e: e, state: state, errs: errs)
-		notFactory then failAt(c, p: p, ms: ms, node: e, code: diag.errSelfHandleOffMessage, msg: "'self.handle' is the handle of the service whose message or factory runs, and the static function '{name}' is neither: a message of a service, an export or public instance method, and a factory of one that throws nothing have it", errs: errs)
-		throwingFactory then failAt(c, p: p, ms: ms, node: e, code: diag.errSelfHandleOffMessage, msg: "'self.handle' is the handle of the service a factory starts, and the factory '{name}' throws, so it runs where the spawn is, before its service exists: send the handle what it needs once the spawn has given it, or make the factory throw nothing", errs: errs)
+	return match staticSelfOf(p, ms: ms, f: c.fn) 'reached'
+		ofService(state) gives selfHandleOf(c, p: p, ms: ms, e: e, state: state, errs: errs)
+		notFactory gives failWith(nodeError(c, p: p, ms: ms, node: e, code: diag.errSelfHandleOffMessage, msg: "'self.handle' is the handle of the service whose message or factory runs, and the static function '{name}' is neither: a message of a service, an export or public instance method, and a factory of one that throws nothing have it"), errs: errs)
+		throwingFactory gives failWith(nodeError(c, p: p, ms: ms, node: e, code: diag.errSelfHandleOffMessage, msg: "'self.handle' is the handle of the service a factory starts, and the factory '{name}' throws, so it runs where the spawn is, before its service exists: send the handle what it needs once the spawn has given it, or make the factory throw nothing"), errs: errs)
 	end 'reached'
-	return ast.noType
 end 'checkFactoryHandle'
 
 // selfHandleOf records e as `self.handle` of the service whose state is state, and is the type of that handle.
@@ -421,10 +413,10 @@ end 'selfHandleOf'
 function refusePrimitiveMember(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, obj ast.NodeID, primitive ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let member = ast.memberExprName(ms.tree(), id: e).clone()
 	let off = offsetOf(c, p: p, ms: ms, node: e)
-	let method = try methodOf(c, p: p, ms: ms, t: primitive, name: member, node: e, errs: errs, onType: true) otherwise return ast.noType
+	let method = try methodOf(c, p: p, ms: ms, t: primitive, name: member, node: e, errs: errs, onType: true) otherwise return ast.failedType
 	if method == ast.noFunc then return refuseAbsentStatic(c, p: p, ms: ms, off: off, t: primitive, obj: obj, member: member, errs: errs)
 	failMethodRead(c, p: p, ms: ms, e: e, obj: obj, method: method, errs: errs)
-	return ast.noType
+	return ast.failedType
 end 'refusePrimitiveMember'
 
 // failMethodRead refuses the method that the member read e names after a type: a method is no function value, and no place
@@ -456,12 +448,10 @@ function memberOfTypeParam(mutates c Checker, p ast.Project, ms ast.ModuleState,
 	let member = ast.memberExprName(ms.tree(), id: e)
 	let paramName = nameOfType(p, ms: ms, t: param)
 	let req = try boundRequirement(p, ms: ms, boundedFn: c.boundedFn, param: param, name: member) otherwise 'absent'
-		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errUnknownStaticMember, msg: "'{paramName}' is a type parameter, which has no member '{member}': a type parameter has only the methods of its bounds, called on a value", errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errUnknownStaticMember, message: "'{paramName}' is a type parameter, which has no member '{member}': a type parameter has only the methods of its bounds, called on a value", module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: e)), errs: errs)
 	end 'absent'
 	let ifaceName = ast.typeEntry(ms.types, reads: p.types, t: req.iface).name.clone()
-	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errMethodAsFunctionValue, msg: diag.requirementAsFunctionValue("{paramName}.{member}", interfaceName: ifaceName), errs: errs)
-	return ast.noType
+	return failWith(diag.siteError(diag.errMethodAsFunctionValue, message: diag.requirementAsFunctionValue("{paramName}.{member}", interfaceName: ifaceName), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: e)), errs: errs)
 end 'memberOfTypeParam'
 
 // checkLimitMember types `u64.max` and its like, the constant that a sized integer's limit is.
@@ -478,7 +468,7 @@ function checkTypeMember(mutates c Checker, p ast.Project, mutates ms ast.Module
 	var named = nt
 	if k == ast.TypeKind.unionTy and ast.typeEntry(ms.types, reads: p.types, t: nt).typeParams.count() > 0 and ast.typeEntry(ms.types, reads: p.types, t: nt).hasCase(member) 'inferred'
 		named = instantiateInferred(c, p: p, ms: ms, node: obj, head: obj, ut: nt, member: member, errs: errs)
-		if named == ast.noType then return ast.noType
+		if named == ast.failedType then return ast.failedType
 	end 'inferred'
 	let mark = errs.count()
 	let isCase = (k == ast.TypeKind.enumTy or k == ast.TypeKind.unionTy) and ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: named)).hasCase(member)
@@ -486,12 +476,12 @@ function checkTypeMember(mutates c Checker, p ast.Project, mutates ms ast.Module
 		if let ref = try typeStaticOf(c, p: p, ms: ms, nt: named, member: member, e: e, errs: errs) 'static'
 			return readTypeStatic(c, p: p, ms: ms, e: e, obj: obj, nt: named, ref: ref, errs: errs)
 		end 'static'
-		if failedSince(errs, mark: mark) then return ast.noType
+		if failedSince(errs, mark: mark) then return ast.failedType
 		// A member that an error may have taken from the type is that error's: naming an instance would not give it.
-		if lacksMember(c, p: p, ms: ms, t: named, member: member) and refusesTakenMember(c, p: p, ms: ms, off: off, t: named, member: member, errs: errs) then return ast.noType
+		if lacksMember(c, p: p, ms: ms, t: named, member: member) and refusesTakenMember(c, p: p, ms: ms, off: off, t: named, member: member, errs: errs) then return ast.failedType
 	end 'notCase'
 	_ = requireInstance(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: obj), nt: named, errs: errs)
-	if failedSince(errs, mark: mark) then return ast.noType
+	if failedSince(errs, mark: mark) then return ast.failedType
 	if k == ast.TypeKind.enumTy or k == ast.TypeKind.unionTy 'cases'
 		// A union is asked for the lists an enum has: checkCaseListMember refuses its 'allCases'.
 		if let supplied = try ast.suppliedMember(ast.TypeKind.enumTy, name: member) 'supplied'
@@ -516,21 +506,21 @@ function checkTypeMember(mutates c Checker, p ast.Project, mutates ms ast.Module
 		end 'supplied'
 		return checkCaseMember(c, p: p, ms: ms, e: e, member: member, nt: named, errs: errs)
 	end 'cases'
-	let method = try methodOf(c, p: p, ms: ms, t: named, name: member, node: e, errs: errs, onType: true) otherwise return ast.noType
+	let method = try methodOf(c, p: p, ms: ms, t: named, name: member, node: e, errs: errs, onType: true) otherwise return ast.failedType
 	if method != ast.noFunc 'method'
 		failMethodRead(c, p: p, ms: ms, e: e, obj: obj, method: method, errs: errs)
-		return ast.noType
+		return ast.failedType
 	end 'method'
 	return refuseAbsentStatic(c, p: p, ms: ms, off: off, t: named, obj: obj, member: member, errs: errs)
 end 'checkTypeMember'
 
 // refuseAbsentStatic refuses, at off, the static member read after the name obj of the type t, which has none of the name.
 function refuseAbsentStatic(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, t ast.TypeID, obj ast.NodeID, member String, mutates errs diag.ErrorList) returns ast.TypeID
-	if refusesTakenMember(c, p: p, ms: ms, off: off, t: t, member: member, errs: errs) then return ast.noType
-	if refuseMissingStatic(c, p: p, ms: ms, off: off, t: t, spelled: writtenType(c, p: p, ms: ms, obj: obj), member: member, errs: errs) then return ast.noType
-	checkFail(c.modID, off: off, code: diag.errUnknownStaticMember, msg: diag.noStaticMember(nameOfExtended(p, ms: ms, t: t), member: member), errs: errs)
+	if refusesTakenMember(c, p: p, ms: ms, off: off, t: t, member: member, errs: errs) then return ast.failedType
+	if refuseMissingStatic(c, p: p, ms: ms, off: off, t: t, spelled: writtenType(c, p: p, ms: ms, obj: obj), member: member, errs: errs) then return ast.failedType
+	let failed = failWith(diag.siteError(diag.errUnknownStaticMember, message: diag.noStaticMember(nameOfExtended(p, ms: ms, t: t), member: member), module: c.modID, offset: off), errs: errs)
 	noteLacking(c, p: p, ms: ms, t: t, member: member, isStatic: true, errs: errs)
-	return ast.noType
+	return failed
 end 'refuseAbsentStatic'
 
 // refusesTakenMember is whether an error refused what may have given the type t the member, which it lacks: the read of it, at
@@ -595,18 +585,16 @@ end 'bodyStaticOf'
 function readTypeStatic(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, obj ast.NodeID, nt ast.TypeID, consumes ref ast.DeclRef, mutates errs diag.ErrorList) returns ast.TypeID
 	let member = ast.memberExprName(ms.tree(), id: e).clone()
 	let off = offsetOf(c, p: p, ms: ms, node: e)
-	if refusesHiddenDecl(c, p: p, ref: ref, off: off, bare: false, errs: errs) then return ast.noType
+	if refusesHiddenDecl(c, p: p, ref: ref, off: off, bare: false, errs: errs) then return ast.failedType
 	let origin = ast.originOf(ms.types, reads: p.types, t: nt)
 	let throughInstance = ast.typeEntry(ms.types, reads: p.types, t: origin).typeParams.count() > 0 and ast.typeEntry(ms.types, reads: p.types, t: nt).typeArgs.count() > 0
 	let instanceOf = instanceOfConstant(p, ms: ms, ref: ref)
 	if instanceOf == ast.noType and throughInstance and c.assigned != e 'shared'
 		let typeName = nameOfType(p, ms: ms, t: origin)
-		checkFail(c.modID, off: off, code: diag.errUnknownStaticMember, msg: "'{writtenType(c, p: p, ms: ms, obj: obj)}.{member}' is a static of '{typeName}', which is read through the type itself: write '{typeName}.{member}'", errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errUnknownStaticMember, message: "'{writtenType(c, p: p, ms: ms, obj: obj)}.{member}' is a static of '{typeName}', which is read through the type itself: write '{typeName}.{member}'", module: c.modID, offset: off), errs: errs)
 	end 'shared'
 	if ast.typeKind(ms.types, reads: p.types, t: origin) != ast.TypeKind.record and familySelf(p, ms: ms, t: nt) != nt and constantType(p, ms: ms, ref: ref) == familySelf(p, ms: ms, t: nt) 'implicitSelf'
-		checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: implicitSelfRefusal(p, ms: ms, qualifier: nt, name: member), errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errUnsupportedFeature, message: implicitSelfRefusal(p, ms: ms, qualifier: nt, name: member), module: c.modID, offset: off), errs: errs)
 	end 'implicitSelf'
 	if instanceOf != ast.noType and throughInstance then c.typing.staticInstances.insert(e as Count, value: nt)
 	if ms.readsSharedTree() 'constant'
@@ -663,8 +651,7 @@ function checkCaseListMember(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	var elem = p.builtins.stringTy
 	if member == ast.allCasesMember 'cases'
 		if kindOfType(p, ms: ms, t: nt) == ast.TypeKind.unionTy 'union'
-			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: obj), code: diag.errInvalidFieldAccess, msg: diag.allCasesOnUnion(), errs: errs)
-			return ast.noType
+			return failWith(diag.siteError(diag.errInvalidFieldAccess, message: diag.allCasesOnUnion(), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: obj)), errs: errs)
 		end 'union'
 		kind = ast.MemberKind.memberAllCases
 		elem = nt
@@ -679,11 +666,10 @@ function checkCaseMember(mutates c Checker, p ast.Project, ms ast.ModuleState, e
 	let orig = ast.originOf(ms.types, reads: p.types, t: nt)
 	let caseIndex = try ast.typeEntry(ms.types, reads: p.types, t: orig).findCase(member) otherwise 'unknown'
 		reportUnknownCase(c, p: p, ms: ms, t: nt, off: exprOffset(c, p: p, ms: ms, node: e), caseName: member, errs: errs)
-		return ast.noType
+		return ast.failedType
 	end 'unknown'
 	if not isEnum and ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(caseIndex).payload.count() > 0 'payload'
-		checkFail(c.modID, off: off, code: diag.errCallArgCountMismatch, msg: "case '{member}' carries a payload: construct it with arguments", errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errCallArgCountMismatch, message: "case '{member}' carries a payload: construct it with arguments", module: c.modID, offset: off), errs: errs)
 	end 'payload'
 	var kind = ast.MemberKind.memberUnionCase
 	if isEnum then kind = ast.MemberKind.memberEnumCase
@@ -775,7 +761,7 @@ function checkValueMember(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	let read = checkedReadMember(c, p: p, ms: ms, e: e, t: content, member: member, errs: errs)
 	match read 'field'
 		field(index) then return checkFieldMember(c, p: p, ms: ms, e: e, rt: content, index: index)
-		refused then return ast.noType
+		refused then return ast.failedType
 		view or
 		nothing then break
 	end 'field'
@@ -802,20 +788,18 @@ function checkValueMember(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	if rawValuesUntyped(p, ms: ms, t: t) then return failRawUntyped(c, p: p, ms: ms, e: e, t: t, errs: errs)
 	match consumes rawBackingField(c, p: p, ms: ms, e: e, t: t, member: member, errs: errs) 'backing'
 		field(index) then return checkRawFieldMember(c, p: p, ms: ms, e: e, t: t, index: index, errs: errs)
-		refused then return ast.noType
+		refused then return ast.failedType
 		absent then break
 	end 'backing'
 	if namesMethod(c, p: p, ms: ms, t: t, member: member) 'method'
-		failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupported, msg: "a method value is not supported; call the method", errs: errs)
-		return ast.noType
+		return failWith(nodeError(c, p: p, ms: ms, node: e, code: diag.errUnsupported, msg: "a method value is not supported; call the method"), errs: errs)
 	end 'method'
 	if isPositional(member) 'numbered'
-		failAt(c, p: p, ms: ms, node: e, code: diag.errPositionalMember, msg: positionalMemberText(p, ms: ms, t: content, member: member), errs: errs)
-		return ast.noType
+		return failWith(nodeError(c, p: p, ms: ms, node: e, code: diag.errPositionalMember, msg: positionalMemberText(p, ms: ms, t: content, member: member)), errs: errs)
 	end 'numbered'
-	if refuseMemberOfNonRecord(c, p: p, ms: ms, e: e, t: t, member: member, errs: errs) then return ast.noType
+	if refuseMemberOfNonRecord(c, p: p, ms: ms, e: e, t: t, member: member, errs: errs) then return ast.failedType
 	failUnknownMember(c, p: p, ms: ms, node: e, t: t, field: member, errs: errs)
-	return ast.noType
+	return ast.failedType
 end 'checkValueMember'
 
 // namesMethod is whether the member read of a value of type t names a method that the value has: a type's own, or, of a number
@@ -894,8 +878,7 @@ end 'failUnknownMember'
 function checkSelfHandle(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, content ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let stateName = nameOfType(p, ms: ms, t: content)
 	if c.fn == ast.noFunc or not runsAsMessageOf(p, ms: ms, f: c.fn, state: content) 'offMessage'
-		failAt(c, p: p, ms: ms, node: e, code: diag.errSelfHandleOffMessage, msg: "'self.handle' is the handle of the service whose message runs, and only a message of '{stateName}', an export or public instance method, runs on one: pass the handle as a parameter to the function that needs it", errs: errs)
-		return ast.noType
+		return failWith(nodeError(c, p: p, ms: ms, node: e, code: diag.errSelfHandleOffMessage, msg: "'self.handle' is the handle of the service whose message runs, and only a message of '{stateName}', an export or public instance method, runs on one: pass the handle as a parameter to the function that needs it"), errs: errs)
 	end 'offMessage'
 	return selfHandleOf(c, p: p, ms: ms, e: e, state: content, errs: errs)
 end 'checkSelfHandle'
@@ -936,7 +919,7 @@ end 'fieldNotVisible'
 function builtinMemberType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, property ast.CaseProperty, mutates errs diag.ErrorList) returns ast.TypeID
 	let isEnum = kindOfType(p, ms: ms, t: t) == ast.TypeKind.enumTy
 	var result = casePropertyType(c, p: p, ms: ms, e: e, t: t, property: property, errs: errs)
-	if result == ast.noType then return ast.noType
+	if result == ast.failedType then return ast.failedType
 	let kind = match property 'read'
 		caseName gives ast.MemberKind.memberEnumName if isEnum else ast.MemberKind.memberUnionName
 		casePlace gives ast.MemberKind.memberEnumOrdinal if isEnum else ast.MemberKind.memberUnionOrdinal
@@ -980,6 +963,6 @@ function instantiateExpected(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	let mark = errs.count()
 	unifyExpected(c, p: p, ms: ms, params: params, result: result, args: args)
 	args = inferRest(c, p: p, ms: ms, node: node, callee: callee, params: params, args: args, advice: openArgumentHow, spans: openArgs(params.count()), undecided: Undecideds.create(0), erasable: openParams(p, ms: ms, t: orig), code: diag.errCannotInfer, errs: errs)
-	if failedSince(errs, mark: mark) then return ast.noType
+	if failedSince(errs, mark: mark) then return ast.failedType
 	return instantiateGeneric(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: node), orig: orig, args: args, errs: errs)
 end 'instantiateExpected'

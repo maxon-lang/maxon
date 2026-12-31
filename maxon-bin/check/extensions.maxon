@@ -5,17 +5,16 @@
 // declaredExtendedType is the type of the declaration ref names, which an extension may extend when it is a type, an enum,
 // a union or an interface.
 function declaredExtendedType(c Checker, p ast.Project, ms ast.ModuleState, ref ast.DeclRef, name String, off diag.U32, mutates errs diag.ErrorList) returns ast.TypeID
-	match ast.declKindOf(p, ref: ref) 'k'
-		typeDecl then return declTypeOf(p, ms: ms, ref: ref)
-		enumDecl then return declTypeOf(p, ms: ms, ref: ref)
-		unionDecl then return declTypeOf(p, ms: ms, ref: ref)
-		aliasDecl then checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: "Unsupported: `extension {name}` — '{name}' is a typealias, which declares no methods of its own; extend the `type`, `enum`, `union`, `interface` or primitive it names", errs: errs)
-		interfaceDecl then return declTypeOf(p, ms: ms, ref: ref)
-		funcDecl then panic("the extension of {name} names a function")
-		constDecl then panic("the extension of {name} names a constant")
-		extensionDecl then panic("the extension of {name} names an extension")
+	return match ast.declKindOf(p, ref: ref) 'k'
+		typeDecl or
+		enumDecl or
+		unionDecl or
+		interfaceDecl gives declTypeOf(p, ms: ms, ref: ref)
+		aliasDecl gives failWith(diag.siteError(diag.errUnsupportedFeature, message: "Unsupported: `extension {name}` — '{name}' is a typealias, which declares no methods of its own; extend the `type`, `enum`, `union`, `interface` or primitive it names", module: c.modID, offset: off), errs: errs)
+		funcDecl gives panic("the extension of {name} names a function")
+		constDecl gives panic("the extension of {name} names a constant")
+		extensionDecl gives panic("the extension of {name} names an extension")
 	end 'k'
-	return ast.noType
 end 'declaredExtendedType'
 
 // extensionAtHome is whether the extension xd of the module of ms, filed under the type key, is at home (ast.ExtensionSource):
@@ -40,7 +39,7 @@ function extendedType(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	failUnknownType(c, p: p, ms: ms, tr: xd.target, errs: errs)
 	// What an extension whose target names nothing gives may be any type's.
 	ms.tables.refuseExtension(ast.RefusedExtension.ofAnyType(extensionGift(c, p: p, ms: ms, xd: xd)))
-	return ast.noType
+	return ast.failedType
 end 'extendedType'
 
 // extendedPrimitive is the primitive that the extension xd extends where its target names no declaration: `extension int`, or
@@ -765,9 +764,9 @@ function declareAliasesOfExtension(mutates c Checker, p ast.Project, mutates ms 
 	if xd.aliases.count() == 0 and xd.statics.count() == 0 and lostMembersOf(ms, xd: xd).isEmpty() then return
 	let mark = errs.count()
 	var nt = extendedType(c, p: p, ms: ms, xd: xd, errs: errs)
-	if failedSince(errs, mark: mark) then nt = ast.noType
+	if failedSince(errs, mark: mark) then nt = ast.failedType
 	var key = ast.noType
-	if nt != ast.noType 'extended'
+	if nt != ast.failedType 'extended'
 		bindExtensionParams(c, p: p, ms: ms, xd: xd, nt: nt)
 		refuseLostMembers(p, ms: ms, xd: xd, nt: nt)
 		key = extensionAliasKey(p, ms: ms, nt: nt)
@@ -778,9 +777,9 @@ function declareAliasesOfExtension(mutates c Checker, p ast.Project, mutates ms 
 		let ord = try filedOrdinal(p, ms: ms, modIdx: c.modIdx, owner: owner, name: xd.statics.get(i).name) otherwise continue 'statics'
 		ms.tables.pushExtAlias(ast.ExtAlias.make(key, name: xd.statics.get(i).name.clone(), ordinal: ord, extended: nt, isStatic: true, site: xd.id, conditional: xd.whereList.count() > 0, atHome: atHome))
 	end 'statics'
-	if nt != ast.noType and (ast.typeKind(ms.types, reads: p.types, t: nt) == ast.TypeKind.enumTy or ast.typeKind(ms.types, reads: p.types, t: nt) == ast.TypeKind.unionTy) 'cases'
+	if nt != ast.failedType and (ast.typeKind(ms.types, reads: p.types, t: nt) == ast.TypeKind.enumTy or ast.typeKind(ms.types, reads: p.types, t: nt) == ast.TypeKind.unionTy) 'cases'
 		refuseExtensionAliases(c, p: p, ms: ms, xd: xd, code: diag.errExpectedToken, msg: diag.expectedToken("'function'", got: "typealias"), errs: errs)
-		nt = ast.noType
+		nt = ast.failedType
 		key = ast.noType
 	end 'cases'
 	for i in 0 upto xd.aliases.count() 'aliases'
@@ -816,7 +815,7 @@ end 'refuseExtensionAliases'
 // fileExtensionAlias records that an extension adds the typealias at ord to the type nt, which is none for an extension that
 // was refused. A refused alias is filed with no type, so that the aliases stage leaves it without one.
 function fileExtensionAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, a ast.AliasDecl, ord ast.DeclOrdinal, key ast.TypeID, nt ast.TypeID, atHome bool, mutates errs diag.ErrorList)
-	if nt == ast.noType or refuseExtensionAlias(c, p: p, ms: ms, a: a, key: key, nt: nt, errs: errs) 'refused'
+	if nt == ast.failedType or refuseExtensionAlias(c, p: p, ms: ms, a: a, key: key, nt: nt, errs: errs) 'refused'
 		ms.tables.pushExtAlias(ast.ExtAlias.make(ast.noType, name: a.name.clone(), ordinal: ord, extended: ast.noType, isStatic: false, site: xd.id, conditional: false, atHome: atHome))
 		if not ast.hasDeclType(p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: ord)) then ast.refuseDecl(ms, ref: ast.DeclRef.make(c.modID, ordinal: ord))
 		return
@@ -1102,7 +1101,7 @@ function conformerMemberAlias(mutates c Checker, p ast.Project, mutates ms ast.M
 		let otherTarget = try ast.declType(p, ms: ms, ref: other.alias.clone()) otherwise continue 'others'
 		if firstType == ast.noType then continue 'others'
 		let otherType = atConformerBinding(c, p: p, ms: ms, owner: owner, found: other, off: off, tName: member, target: otherTarget, errs: scratch)
-		if otherType != ast.noType and not ast.sameType(ms.types, reads: p.types, a: otherType, b: firstType) 'differs'
+		if otherType != ast.failedType and not ast.sameType(ms.types, reads: p.types, a: otherType, b: firstType) 'differs'
 			refuseAliasThroughTwoBindings(c, p: p, ms: ms, owner: owner, member: member, first: first, second: other, firstType: firstType, secondType: otherType, off: off, errs: errs)
 			return MemberAlias.refused
 		end 'differs'
@@ -1141,7 +1140,7 @@ function memberAliasType(mutates c Checker, p ast.Project, mutates ms ast.Module
 	let off = exprOffset(c, p: p, ms: ms, node: e)
 	match consumes memberAlias(c, p: p, ms: ms, owner: decl, ownerTy: owner, member: member, spelling: MemberSpelling.declaration, off: off, errs: errs) 'alias'
 		found(ref) then return boundMemberAliasType(c, p: p, ms: ms, e: e, owner: decl, instance: owner, member: member, off: off, ref: ref, errs: errs)
-		refused then return ast.noType
+		refused then return ast.failedType
 		absent then return ast.noType
 	end 'alias'
 end 'memberAliasType'
@@ -1161,7 +1160,7 @@ function memberTypeAt(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		return conformerMemberTypeAt(c, p: p, ms: ms, owner: owner, found: found, instance: instance, member: member, off: off, ref: ref, target: target, errs: errs)
 	end 'conformer'
 	noteMemberUse(c, p: p, ms: ms, member: ref, instance: instance, receiver: ast.noType, off: off)
-	if ast.isMessageUnionDecl(p, decl: ref) and refusesMessageNames(c, p: p, owner: owner, off: off, errs: errs) then return ast.noType
+	if ast.isMessageUnionDecl(p, decl: ref) and refusesMessageNames(c, p: p, owner: owner, off: off, errs: errs) then return ast.failedType
 	if isGenericMessages(p, ms: ms, t: target) then return messagesAt(p, ms: ms, instance: instance, u: target)
 	return ast.atInstance(ms.types, reads: p.types, instance: instance, t: target)
 end 'memberTypeAt'
@@ -1170,7 +1169,7 @@ end 'memberTypeAt'
 // 'where' is judged at what the conformance binds the interface's associated types to.
 function conformerMemberTypeAt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.DeclRef, found ConformerAlias, instance ast.TypeID, member String, off diag.U32, ref ast.DeclRef, target ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let declared = atConformerBinding(c, p: p, ms: ms, owner: owner, found: found, off: off, tName: "{ast.declName(p, ref: owner)}.{member}", target: target, errs: errs)
-	if declared != ast.noType 'bound'
+	if declared != ast.failedType 'bound'
 		// The conformance binds them at the conformer's own parameters, which the instance binds.
 		let own = conformanceHeadFor(c, p: p, ms: ms, owner: owner, found: found)
 		let head = ast.atInstance(ms.types, reads: p.types, instance: instance, t: own)
@@ -1409,7 +1408,7 @@ function writtenMemberType(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	let instance = declTypeOrNone(p, ms: ms, ref: written)
 	if instance == ast.noType 'untypedOwner'
 		refuseUntypedAlias(c, p: p, ms: ms, ref: written, written: "{ast.declName(p, ref: written)}.{member}", off: off, errs: errs)
-		return ast.noType
+		return ast.failedType
 	end 'untypedOwner'
 	return memberTypeAt(c, p: p, ms: ms, owner: declaringOwner(p, ms: ms, written: written), instance: instance, member: member, off: off, ref: ref, target: target, errs: errs)
 end 'writtenMemberType'
@@ -1421,8 +1420,7 @@ function atConformerBinding(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	let head = conformanceHeadFor(c, p: p, ms: ms, owner: owner, found: found)
 	if head == ast.noType 'unbound'
 		// The conformance's clause failed, which the declare stage of Owner's module reports.
-		diag.pushConsequence(errs, code: diag.errUnknownType, message: diag.unknownType(tName), module: c.modID, offset: off)
-		return ast.noType
+		return failWith(diag.consequenceError(diag.errUnknownType, message: diag.unknownType(tName), module: c.modID, offset: off), errs: errs)
 	end 'unbound'
 	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: found.iface).typeParams)
 	return ast.substituteType(ms.types, reads: p.types, t: target, params: params, args: ast.typeArgsOf(ms.types, reads: p.types, t: head))

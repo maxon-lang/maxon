@@ -247,10 +247,10 @@ function constantGiven(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	var needed = expect
 	if ast.typeKind(ms.types, reads: p.types, t: expect) == ast.TypeKind.builtinView 'view'
 		needed = instantiateOver(c, p: p, ms: ms, off: at, orig: p.builtins.arrayOrigin, arg: expectedElement(p, ms: ms, want: expect), errs: errs)
-		if needed == ast.noType then return ast.noType
+		if needed == ast.noType then return ast.failedType
 	end 'view'
 	let fits = try refitConstant(c, p: p, ms: ms, node: node, at: at, src: t, target: needed, errs: errs) otherwise return t
-	return needed if fits else ast.noType
+	return needed if fits else ast.failedType
 end 'constantGiven'
 
 // joinedConstants is the collection or the tuple that two constant lets, of types ta and tb, fit together where they meet
@@ -268,7 +268,7 @@ function joinedConstants(mutates c Checker, p ast.Project, mutates ms ast.Module
 			// Only flat columns of numbers join; nested ones keep their types.
 			return ast.noType
 		end 'nested'
-		if not requireCommonWord(c, p: p, ms: ms, off: off, a: x, b: y, errs: errs) then return ast.noType
+		if not requireCommonWord(c, p: p, ms: ms, off: off, a: x, b: y, errs: errs) then return ast.failedType
 		args.push(spanningRange(p, ms: ms, a: x, b: y))
 	end 'columns'
 	return withColumns(c, p: p, ms: ms, off: off, t: ta, args: args, errs: errs)
@@ -357,7 +357,7 @@ function joinedReceiver(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	noteMet(c, ms: ms, node: obj)
 	noteMet(c, ms: ms, node: arg)
 	if not coerce(c, p: p, ms: ms, node: obj, at: off, src: receiver, target: joined, wrong: Mismatch.expectedGot, errs: errs) 'unfit'
-		return ast.noType
+		return ast.failedType
 	end 'unfit'
 	return joined
 end 'joinedReceiver'
@@ -387,12 +387,12 @@ function writtenReceiver(mutates c Checker, p ast.Project, mutates ms ast.Module
 		end 'unwritten'
 		let off = offsetOf(c, p: p, ms: ms, node: call)
 		let target = instantiateOver(c, p: p, ms: ms, off: off, orig: p.builtins.arrayOrigin, arg: written, errs: errs)
-		if target == ast.noType then return ast.noType
-		if literal != 0 and flat then return target if numbersFit(c, p: p, ms: ms, node: obj, target: target, errs: errs) else ast.noType
+		if target == ast.failedType then return ast.failedType
+		if literal != 0 and flat then return target if numbersFit(c, p: p, ms: ms, node: obj, target: target, errs: errs) else ast.failedType
 		// Elements that are no numbers go in no array of them, which reading them there says.
 		if literal != 0 then return checkExpecting(c, p: p, ms: ms, e: obj, want: target, errs: errs)
 		if not coerce(c, p: p, ms: ms, node: obj, at: off, src: receiver, target: target, wrong: Mismatch.expectedGot, errs: errs) 'unfit'
-			return ast.noType
+			return ast.failedType
 		end 'unfit'
 		return target
 	end 'args'
@@ -430,7 +430,7 @@ function writtenParamType(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	end 'notFunctionName'
 	let t = checkExpr(c, p: p, ms: ms, e: node, errs: quiet)
 	forgetReading(c, p: p, ms: ms, reading: Reading.since(node, from: from, c: c))
-	if t == ast.noType or not typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.funcTy) or ast.funcParamCount(ms.types, reads: p.types, t: t) == 0 'notFunction'
+	if t == ast.failedType or not typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.funcTy) or ast.funcParamCount(ms.types, reads: p.types, t: t) == 0 'notFunction'
 		return ast.noType
 	end 'notFunction'
 	return paramOfType(p, ms: ms, t: t, index: 0).ty

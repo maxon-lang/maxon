@@ -37,7 +37,7 @@ end 'checkExpr'
 // (ast.contentType), both none after it reported why e has none.
 function checkContent(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns (ast.TypeID, ast.TypeID)
 	let typed = checkExpr(c, p: p, ms: ms, e: e, errs: errs)
-	if typed == ast.noType then return (ast.noType, ast.noType)
+	if typed == ast.failedType then return (ast.failedType, ast.failedType)
 	return (typed, ast.contentType(ms.types, reads: p.types, t: typed))
 end 'checkContent'
 
@@ -72,7 +72,7 @@ function checkExpecting(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	c.returned = outerReturned
 	if recalled then endRecalled(c, e: e)
 	if c.partsStated.count() > stated 'joined'
-		if not recalled and t != ast.noType and not failedSince(errs, mark: mark) then noteJoin(c, p: p, ms: ms, e: e, from: stated, stores: stores, expected: Expected.make(want, brand: brand, isHint: hinted))
+		if not recalled and t != ast.failedType and not failedSince(errs, mark: mark) then noteJoin(c, p: p, ms: ms, e: e, from: stated, stores: stores, expected: Expected.make(want, brand: brand, isHint: hinted))
 		c.partsStated.truncate(stated)
 	end 'joined'
 	if isConstInt(p, ms: ms, t: t) and ast.isFloatType(ms.types, reads: p.types, t: want) 'asFloat'
@@ -106,7 +106,7 @@ end 'recordType'
 function visitExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let k = ms.tree().kindOf(e)
 	if k == ast.NodeKind.intLit 'intLit'
-		let v = try literalInteger(c, p: p, ms: ms, e: e, errs: errs) otherwise return ast.noType
+		let v = try literalInteger(c, p: p, ms: ms, e: e, errs: errs) otherwise return ast.failedType
 		return ast.internConstInt(ms.types, reads: p.types, val: v)
 	end 'intLit'
 	if k == ast.NodeKind.floatLit 'floatLit'
@@ -124,8 +124,7 @@ function visitExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	if k == ast.NodeKind.awaitExpr then return checkAwait(c, p: p, ms: ms, e: e, errs: errs)
 	if k == ast.NodeKind.spawnExpr 'spawnExpr'
 		if namesRefused(p, ms: ms, e: ast.spawnExprCall(ms.tree(), id: e)) 'refused'
-			diag.pushConsequence(errs, code: diag.errSpawnTarget, message: "this spawn names what the resolve refused, so it starts no service", module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: e))
-			return ast.noType
+			return failWith(diag.consequenceError(diag.errSpawnTarget, message: "this spawn names what the resolve refused, so it starts no service", module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: e)), errs: errs)
 		end 'refused'
 		return checkSpawn(c, p: p, ms: ms, e: e, errs: errs)
 	end 'spawnExpr'
@@ -142,7 +141,7 @@ function visitExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	if k == ast.NodeKind.collectionLitExpr then return checkCollectionLit(c, p: p, ms: ms, e: e, errs: errs)
 	if k == ast.NodeKind.matchExpr 'matchExpr'
 		let matched = checkMatch(c, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: e), isExpr: true, errs: errs)
-		return ast.noType if matched == ast.noType or refusesUnfoldedMatch(c, p: p, ms: ms, e: e, t: matched, errs: errs) else matched
+		return ast.failedType if matched == ast.noType or refusesUnfoldedMatch(c, p: p, ms: ms, e: e, t: matched, errs: errs) else matched
 	end 'matchExpr'
 	if k == ast.NodeKind.closureExpr then return checkClosure(c, p: p, ms: ms, e: e, errs: errs)
 	if k == ast.NodeKind.typeQueryExpr then return checkTypeQuery(c, p: p, ms: ms, e: e, errs: errs)
@@ -165,7 +164,7 @@ function checkStrLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		if ms.tree().strPartIsExpr(partsRef, index: i) 'interpolated'
 			let part = ms.tree().strPartExpr(partsRef, index: i)
 			let spec = ast.partFormatSpec(ms.tree(), partsRef: partsRef, index: i)
-			if not checkInterpolation(c, p: p, ms: ms, part: part, spec: spec, errs: errs) then return ast.noType
+			if not checkInterpolation(c, p: p, ms: ms, part: part, spec: spec, errs: errs) then return ast.failedType
 		end 'interpolated'
 	end 'parts'
 	return p.builtins.stringTy
@@ -230,7 +229,7 @@ let toStringMethod = "toString"
 // type with a `toString()` to that.
 function checkInterpolation(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, part ast.NodeID, spec ast.FormatSpec, mutates errs diag.ErrorList) returns bool
 	let (typed, t) = checkContent(c, p: p, ms: ms, e: part, errs: errs)
-	if t == ast.noType then return false
+	if t == ast.failedType then return false
 	let off = offsetOf(c, p: p, ms: ms, node: part)
 	// A literal written above i64.max has no alias to admit it here, as in maxon; a constant folded past it, or a let's, is
 	// written as maxon writes it (strPart).
@@ -341,7 +340,7 @@ end 'shadowingKind'
 
 function checkQualifiedName(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let name = ast.nameExprName(ms.tree(), id: e).clone()
-	if not checkShadowedQualifier(c, p: p, ms: ms, e: e, name: name, errs: errs) then return ast.noType
+	if not checkShadowedQualifier(c, p: p, ms: ms, e: e, name: name, errs: errs) then return ast.failedType
 	// A read `Type.member` that was made a name noted its use where it was read, with the instance it names.
 	let ref = try ast.nodeDecl(p, ms: ms, node: e as Count) otherwise panic("a qualified name '{name}' was resolved to no declaration")
 	if not ms.tables.hasMemberDecl(e as Count) 'bare'
@@ -356,7 +355,7 @@ function checkNameExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	let off = offsetOf(c, p: p, ms: ms, node: e)
 	let mark = errs.count()
 	let local = useLocal(c, p: p, ms: ms, use: e, name: name, errs: errs)
-	if failedSince(errs, mark: mark) then return ast.noType
+	if failedSince(errs, mark: mark) then return ast.failedType
 	if local != ast.noLocal 'local'
 		c.typing.names.insert(e as Count, value: ast.NameInfo.localName(local))
 		let declared = c.typing.localAt(local as Count).ty
@@ -369,14 +368,13 @@ function checkNameExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	if rt != ast.noType 'inMethod'
 		match consumes checkedReadMember(c, p: p, ms: ms, e: e, t: rt, member: name, errs: errs) 'field'
 			field(index) then return selfFieldType(c, p: p, ms: ms, e: e, rt: rt, name: name, index: index, errs: errs)
-			refused then return ast.noType
+			refused then return ast.failedType
 			view(_) then panic("check: the record '{nameOfType(p, ms: ms, t: rt)}' has a view of built-in type")
 			nothing then break
 		end 'field'
 		if refusalMayGive(c, p: p, ms: ms, t: rt, wanted: ast.Wanted.member(name.clone())) 'refused'
 			// The receiver's type lacks what an error refused, which may be the field the name reads.
-			diag.pushConsequence(errs, code: diag.errExpressionError, message: diag.undefinedVariable(name), module: c.modID, offset: off)
-			return ast.noType
+			return failWith(diag.consequenceError(diag.errExpressionError, message: diag.undefinedVariable(name), module: c.modID, offset: off), errs: errs)
 		end 'refused'
 	end 'inMethod' else if c.inClosure 'inClosure'
 		let mark = errs.count()
@@ -391,32 +389,26 @@ function checkNameExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		return checkReceiverView(c, p: p, ms: ms, e: e, view: view, errs: errs)
 	end 'view'
 	if name == "Self" 'selfName'
-		checkFail(c.modID, off: off, code: diag.errExpressionError, msg: "'Self' is a type, not a value", errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errExpressionError, message: "'Self' is a type, not a value", module: c.modID, offset: off), errs: errs)
 	end 'selfName'
-	if c.chainCall != 0 as ast.NodeID and chainNamesNothing(c, p: p, ms: ms, head: e, errs: errs) then return ast.noType
+	if c.chainCall != 0 as ast.NodeID and chainNamesNothing(c, p: p, ms: ms, head: e, errs: errs) then return ast.failedType
 	if ast.callerLocationNamed(name) != ast.CallerLocation.none 'callerLocation'
 		// A parameter's default is checked apart (checkParamDefaults), so a name that reaches here stands where nothing has a call
 		// site to expand it against.
-		checkFail(c.modID, off: off, code: diag.errCallerLocationOutsideDefault, msg: diag.callerLocationOutsideDefault(name), errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errCallerLocationOutsideDefault, message: diag.callerLocationOutsideDefault(name), module: c.modID, offset: off), errs: errs)
 	end 'callerLocation'
 	if isReservedFunctionName(name) 'reserved'
-		checkFail(c.modID, off: off, code: diag.errReservedFunctionValue, msg: diag.reservedFunctionValue(name), errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errReservedFunctionValue, message: diag.reservedFunctionValue(name), module: c.modID, offset: off), errs: errs)
 	end 'reserved'
 	if ast.nameRefused(p, ms: ms, node: e) 'refused'
 		// The resolve refused the qualified name that this one heads, which is why it finds nothing here.
-		diag.pushConsequence(errs, code: diag.errExpressionError, message: diag.undefinedVariable(name), module: c.modID, offset: off)
-		return ast.noType
+		return failWith(diag.consequenceError(diag.errExpressionError, message: diag.undefinedVariable(name), module: c.modID, offset: off), errs: errs)
 	end 'refused'
-	if refusedAsHidden(c, p: p, ms: ms, node: e, name: name, off: off, errs: errs) then return ast.noType
+	if refusedAsHidden(c, p: p, ms: ms, node: e, name: name, off: off, errs: errs) then return ast.failedType
 	if ownerMayHaveLost(c, p: p, ms: ms, name: name) 'lost'
-		diag.pushConsequence(errs, code: diag.errExpressionError, message: diag.undefinedVariable(name), module: c.modID, offset: off)
-		return ast.noType
+		return failWith(diag.consequenceError(diag.errExpressionError, message: diag.undefinedVariable(name), module: c.modID, offset: off), errs: errs)
 	end 'lost'
-	ast.pushNameMiss(p, errs: errs, code: diag.errExpressionError, message: diag.undefinedVariable(name), module: c.modID, offset: off, name: name.clone(), at: off)
-	return ast.noType
+	return failWith(ast.nameMiss(p, code: diag.errExpressionError, message: diag.undefinedVariable(name), module: c.modID, offset: off, name: name.clone(), at: off), errs: errs)
 end 'checkNameExpr'
 
 // receiverView is the view of the receiver's type that a bare name names, in a method that has a receiver or a closure in one.
@@ -454,7 +446,7 @@ function closureSelfField(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	var index = 0 as Count
 	match consumes checkedReadMember(c, p: p, ms: ms, e: e, t: rt, member: name, errs: errs) 'field'
 		field(i) then index = i
-		refused then return ast.noType
+		refused then return ast.failedType
 		view(_) then panic("check: the record '{nameOfType(p, ms: ms, t: rt)}' has a view of built-in type")
 		nothing then return ast.noType
 	end 'field'
@@ -466,10 +458,10 @@ end 'closureSelfField'
 
 function checkDeclaredName(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes ref ast.DeclRef, name String, bare bool, mutates errs diag.ErrorList) returns ast.TypeID
 	let off = offsetOf(c, p: p, ms: ms, node: e)
-	if refusesHiddenDecl(c, p: p, ref: ref, off: off, bare: bare, errs: errs) then return ast.noType
+	if refusesHiddenDecl(c, p: p, ref: ref, off: off, bare: bare, errs: errs) then return ast.failedType
 	if ast.declIsType(p, ref: ref) 'type'
 		failUnlessDeclRefused(c, p: p, ms: ms, ref: ref, off: off, code: diag.errExpressionError, msg: "'{name}' is a type, not a value", errs: errs)
-		return ast.noType
+		return ast.failedType
 	end 'type'
 	let constant = try ast.lentDeclConst(p, ms: ms, ref: ref) otherwise return checkUnvaluedName(c, p: p, ms: ms, e: e, ref: ref, name: name, off: off, errs: errs)
 	let ty = constant.ty
@@ -483,8 +475,7 @@ function checkUnvaluedName(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	if ast.declIsConst(p, ref: ref) 'unvalued'
 		if not ast.declRefused(p, ms: ms, ref: ref) then ast.readBeforeDeclared(ms, what: "value", name: name, declaring: "constants")
 		// The constant's declaration was refused, which its own error reported.
-		diag.pushQuietConsequence(errs, code: diag.errExpressionError, message: "constant '{name}' has no value", module: c.modID, offset: off)
-		return ast.noType
+		return failWith(diag.quietConsequenceError(diag.errExpressionError, message: "constant '{name}' has no value", module: c.modID, offset: off), errs: errs)
 	end 'unvalued'
 	return functionValue(c, p: p, ms: ms, e: e, ref: ref, name: name, errs: errs)
 end 'checkUnvaluedName'
@@ -500,7 +491,7 @@ function typeOfConstant(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		end 'foundInstance'
 		if ast.originOf(ms.types, reads: p.types, t: c.owner) != instanceOf 'bare'
 			failBareInstanceStatic(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), qualified: ast.declName(p, ref: ref), origin: instanceOf, errs: errs)
-			return ast.noType
+			return ast.failedType
 		end 'bare'
 		// A static let whose value reads one that is one for each instance is one for each instance too.
 		if c.constName != "" then c.constNamesParams = true
@@ -523,8 +514,7 @@ end 'typeOfInstanceConstant'
 function checkSelfExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	if c.inClosure then return closureReceiver(c, p: p, ms: ms, e: e, errs: errs)
 	if c.fn == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).hasReceiver 'outside'
-		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errUnexpectedToken, msg: diag.selfOutsideInstanceMethod(), errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errUnexpectedToken, message: diag.selfOutsideInstanceMethod(), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: e)), errs: errs)
 	end 'outside'
 	requireParallelRead(c, p: p, ms: ms, use: e, local: ast.receiverLocal(p, ms: ms, f: c.fn), errs: errs)
 	return c.owner
@@ -536,8 +526,7 @@ end 'checkSelfExpr'
 function closureReceiver(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let root = methodAround(c)
 	if root == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: root).hasReceiver 'noReceiver'
-		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errUnexpectedToken, msg: diag.selfOutsideInstanceMethod(), errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errUnexpectedToken, message: diag.selfOutsideInstanceMethod(), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: e)), errs: errs)
 	end 'noReceiver'
 	ms.ownTree.appendCaptureRefs(e, depth: c.outers.count())
 	let holder = captureOuter(c, p: p, ms: ms, use: e, name: ast.receiverName, errs: errs)
@@ -622,12 +611,12 @@ function checkBinary(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	var node = ast.nextOperator(chain, e: e)
 	var l = checkExpr(c, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: node), errs: errs)
 	while node != e 'inner'
-		if l == ast.noType then return ast.noType
+		if l == ast.failedType then return ast.failedType
 		l = checkOperator(c, p: p, ms: ms, e: node, checkedL: l, want: ast.noType, errs: errs)
 		recordType(c, e: node, t: l)
 		node = ast.nextOperator(chain, e: e)
 	end 'inner'
-	if l == ast.noType then return ast.noType
+	if l == ast.failedType then return ast.failedType
 	return checkOperator(c, p: p, ms: ms, e: e, checkedL: l, want: want, errs: errs)
 end 'checkBinary'
 
@@ -649,10 +638,10 @@ function checkOperator(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	let op = ast.binaryExprOp(ms.tree(), id: e)
 	let rNode = ast.binaryExprR(ms.tree(), id: e)
 	let checkedR = checkExpr(c, p: p, ms: ms, e: rNode, errs: errs)
-	if checkedR == ast.noType then return ast.noType
+	if checkedR == ast.failedType then return ast.failedType
 	let lNode = ast.binaryExprL(ms.tree(), id: e)
 	if refuseVoidOperand(c, p: p, ms: ms, operand: lNode, t: checkedL, errs: errs) or refuseVoidOperand(c, p: p, ms: ms, operand: rNode, t: checkedR, errs: errs) 'void'
-		return ast.noType
+		return ast.failedType
 	end 'void'
 	// Two frozen values of one type are compared by their contents, in the form the comparison of those takes.
 	let alike = ast.isComparisonOp(op) and checkedL == checkedR
@@ -662,11 +651,11 @@ function checkOperator(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	let integerR = integerized(c, p: p, ms: ms, e: rNode, t: readR, other: integerL)
 	let l = numberRead(c, p: p, ms: ms, e: lNode, t: integerL, other: integerR, op: op, errs: errs)
 	let r = numberRead(c, p: p, ms: ms, e: rNode, t: integerR, other: integerL, op: op, errs: errs)
-	if l == ast.noType or r == ast.noType then return ast.noType
+	if l == ast.failedType or r == ast.failedType then return ast.failedType
 	admitBeside(c, p: p, ms: ms, e: lNode, t: l, other: r)
 	admitBeside(c, p: p, ms: ms, e: rNode, t: r, other: l)
 	let off = offsetOf(c, p: p, ms: ms, node: e)
-	if refusesOperandBrands(c, p: p, ms: ms, e: e, op: op, l: l, r: r, errs: errs) then return ast.noType
+	if refusesOperandBrands(c, p: p, ms: ms, e: e, op: op, l: l, r: r, errs: errs) then return ast.failedType
 	if ast.isFloatType(ms.types, reads: p.types, t: l) or ast.isFloatType(ms.types, reads: p.types, t: r) 'floats'
 		if ast.isComparisonOp(op) then return checkFloatComparison(c, p: p, ms: ms, e: e, op: op, l: l, r: r, errs: errs)
 		if ast.isArithmetic(op) or isLogicalOp(op) 'arithmetic'
@@ -684,8 +673,7 @@ function checkOperator(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		return p.builtins.boolTy
 	end 'logical'
 	if ast.isComparisonOp(op) then return checkComparison(c, p: p, ms: ms, e: e, op: op, l: l, r: r, errs: errs)
-	checkFail(c.modID, off: off, code: diag.errUnsupported, msg: "unknown operator '{op}'", errs: errs)
-	return ast.noType
+	return failWith(diag.siteError(diag.errUnsupported, message: "unknown operator '{op}'", module: c.modID, offset: off), errs: errs)
 end 'checkOperator'
 
 // admitBeside admits the operand e, of type t, beside an operand of the integer alias other that holds it, as maxon's literal
@@ -757,7 +745,7 @@ end 'runtimeRead'
 // readAsRaw is runtimeRead of the raw value of the case that e, a value of the enum t, holds, and noType where the raw values
 // of t are refused.
 function readAsRaw(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	let raw = try readRawType(c, p: p, ms: ms, e: e, t: t, errs: errs) otherwise return ast.noType
+	let raw = try readRawType(c, p: p, ms: ms, e: e, t: t, errs: errs) otherwise return ast.failedType
 	return runtimeRead(c, p: p, ms: ms, e: e, raw: raw)
 end 'readAsRaw'
 
@@ -899,24 +887,20 @@ function refuseOperands(mutates c Checker, p ast.Project, ms ast.ModuleState, e 
 	if ast.isIntegerSelf(ms.types, reads: p.types, t: l) or ast.isIntegerSelf(ms.types, reads: p.types, t: r) 'self'
 		let selfSide = ast.binaryExprL(ms.tree(), id: e) if ast.isIntegerSelf(ms.types, reads: p.types, t: l) else ast.binaryExprR(ms.tree(), id: e)
 		refuseSelfOperation(c, p: p, ms: ms, off: off, use: ast.selfUseOfOperator(op), operation: diag.nonNumericOperands(lName, right: rName), operand: selfSide, errs: errs)
-		return ast.noType
+		return ast.failedType
 	end 'self'
 	if isWordOp(op) and not (l == r or (ast.isIntType(ms.types, reads: p.types, t: l) and ast.isIntType(ms.types, reads: p.types, t: r))) 'mixed'
-		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: diag.operandTypeMismatch(op), errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errTypeMismatch, message: diag.operandTypeMismatch(op), module: c.modID, offset: off), errs: errs)
 	end 'mixed'
 	if isWordOp(op) or (isNumberType(p, ms: ms, t: l) and isNumberType(p, ms: ms, t: r)) 'word'
 		var offending = lName
 		if ast.isIntType(ms.types, reads: p.types, t: l) then offending = rName
-		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: diag.nonIntegralOperands(op, operand: offending), errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errTypeMismatch, message: diag.nonIntegralOperands(op, operand: offending), module: c.modID, offset: off), errs: errs)
 	end 'word'
 	if lName == rName 'same'
-		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: diag.undefinedOperatorForType(op, typeName: lName), errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errTypeMismatch, message: diag.undefinedOperatorForType(op, typeName: lName), module: c.modID, offset: off), errs: errs)
 	end 'same'
-	checkFail(c.modID, off: off, code: diag.errExpressionError, msg: diag.nonNumericOperands(lName, right: rName), errs: errs)
-	return ast.noType
+	return failWith(diag.siteError(diag.errExpressionError, message: diag.nonNumericOperands(lName, right: rName), module: c.modID, offset: off), errs: errs)
 end 'refuseOperands'
 
 // literalIsSigned refuses an integer literal e, of the constant type t, above i64.max, at the literal, and says whether it
@@ -956,19 +940,18 @@ function checkIntegerOp(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		// Two bare literals are computed in a signed word, which a literal above i64.max does not fit: it needs an alias that
 		// admits it, as maxon says.
 		if not literalIsSigned(c, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: e), t: l, errs: errs) or not literalIsSigned(c, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: e), t: r, errs: errs) 'topBit'
-			return ast.noType
+			return ast.failedType
 		end 'topBit'
 		setOperand(c, node: e, operand: p.builtins.anon64Ty)
 		return foldedType(c, p: p, ms: ms, off: off, rightOff: exprOffset(c, p: p, ms: ms, node: ast.binaryExprR(ms.tree(), id: e)), op: op, l: l, r: r, errs: errs)
 	end 'folded'
 	if (op == "/" or op == "mod") and rConst and heldLo(ms.types, reads: p.types, t: r).isZero() 'byZero'
-		checkFail(c.modID, off: off, code: diag.errDivisionByZero, msg: diag.divisionByProvableZero(op), errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errDivisionByZero, message: diag.divisionByProvableZero(op), module: c.modID, offset: off), errs: errs)
 	end 'byZero'
 	if isShift(op) 'shift'
 		var shifted = l
 		if lConst 'constLeft'
-			if not literalIsSigned(c, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: e), t: l, errs: errs) then return ast.noType
+			if not literalIsSigned(c, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: e), t: l, errs: errs) then return ast.failedType
 			shifted = ast.concreteType(p.builtins, tt: ms.types, reads: p.types, t: l)
 		end 'constLeft' else if anonymousInt(p, ms: ms, t: l) 'anonymousLeft'
 			return exactWordResult(c, p: p, ms: ms, off: off, e: e, op: op, l: l, r: r, wordRight: l, errs: errs)
@@ -978,7 +961,7 @@ function checkIntegerOp(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	end 'shift'
 	if op == "and" 'masked'
 		let masked = maskedAlias(p, ms: ms, l: l, r: r, targetReads: c.reads)
-		if masked != ast.noType and wordOf(c, p: p, ms: ms, off: off, l: l, r: r, errs: errs) != ast.noType 'fits'
+		if masked != ast.noType and wordOf(c, p: p, ms: ms, off: off, l: l, r: r, errs: errs) != ast.failedType 'fits'
 			setOperand(c, node: e, operand: masked)
 			return masked
 		end 'fits'
@@ -994,11 +977,11 @@ function checkIntegerOp(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	end 'unnamed'
 	if isLogicalOp(op) 'bitwise'
 		let t = unifyInts(c, p: p, ms: ms, off: off, clash: Clash.operator(op.clone()), l: l, r: r, errs: errs)
-		if t != ast.noType then setOperand(c, node: e, operand: t)
+		if t != ast.failedType then setOperand(c, node: e, operand: t)
 		return t
 	end 'bitwise'
 	let word = operandWord(c, p: p, ms: ms, off: off, op: op, l: l, r: r, errs: errs)
-	if word == ast.noType then return ast.noType
+	if word == ast.failedType then return ast.failedType
 	let pattern = patternOf(p, ms: ms, l: l, r: r)
 	if pattern != ast.noType 'pattern'
 		setOperand(c, node: e, operand: pattern)
@@ -1037,7 +1020,7 @@ end 'exactResult'
 // no word holds them.
 function exactWordResult(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, e ast.NodeID, op String, l ast.TypeID, r ast.TypeID, wordRight ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let word = wordOf(c, p: p, ms: ms, off: off, l: l, r: wordRight, errs: errs)
-	if word == ast.noType then return ast.noType
+	if word == ast.failedType then return ast.failedType
 	setOperand(c, node: e, operand: word)
 	return exactResult(p, ms: ms, op: op, l: l, r: r, word: word)
 end 'exactWordResult'
@@ -1076,7 +1059,7 @@ end 'patternOf'
 function foldedType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, rightOff diag.U32, op String, l ast.TypeID, r ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let a = heldLo(ms.types, reads: p.types, t: l)
 	let b = heldLo(ms.types, reads: p.types, t: r)
-	let v = try foldOp(c, off: off, rightOff: rightOff, op: op, a: a, b: b, errs: errs) otherwise return ast.noType
+	let v = try foldOp(c, off: off, rightOff: rightOff, op: op, a: a, b: b, errs: errs) otherwise return ast.failedType
 	return ast.internConstInt(ms.types, reads: p.types, val: v)
 end 'foldedType'
 
@@ -1097,7 +1080,7 @@ end 'comparesSelf'
 function checkComparison(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, op String, l ast.TypeID, r ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let off = offsetOf(c, p: p, ms: ms, node: e)
 	if ast.isIntType(ms.types, reads: p.types, t: l) and ast.isIntType(ms.types, reads: p.types, t: r) 'integers'
-		if operandWord(c, p: p, ms: ms, off: off, op: op, l: l, r: r, errs: errs) == ast.noType then return ast.noType
+		if operandWord(c, p: p, ms: ms, off: off, op: op, l: l, r: r, errs: errs) == ast.failedType then return ast.failedType
 		setOperand(c, node: e, operand: p.builtins.anonU64Ty if ast.comparesUnsigned(ms.types, reads: p.types, l: l, r: r) else p.builtins.anon64Ty)
 		return p.builtins.boolTy
 	end 'integers'
@@ -1105,13 +1088,12 @@ function checkComparison(mutates c Checker, p ast.Project, mutates ms ast.Module
 		// Both sides are read in the instance's word, which the lowering knows.
 		let left = ast.binaryExprL(ms.tree(), id: e)
 		let right = ast.binaryExprR(ms.tree(), id: e)
-		if not literalIsSigned(c, p: p, ms: ms, e: left, t: l, errs: errs) or not literalIsSigned(c, p: p, ms: ms, e: right, t: r, errs: errs) then return ast.noType
+		if not literalIsSigned(c, p: p, ms: ms, e: left, t: l, errs: errs) or not literalIsSigned(c, p: p, ms: ms, e: right, t: r, errs: errs) then return ast.failedType
 		setOperand(c, node: e, operand: l if ast.isIntegerSelf(ms.types, reads: p.types, t: l) else r)
 		return p.builtins.boolTy
 	end 'self'
 	if typeHasKind(p, ms: ms, t: l, kind: ast.TypeKind.unionTy) or typeHasKind(p, ms: ms, t: r, kind: ast.TypeKind.unionTy) 'union'
-		checkFail(c.modID, off: off, code: diag.errEnumNotComparable, msg: diag.unionNotComparable(op), errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errEnumNotComparable, message: diag.unionNotComparable(op), module: c.modID, offset: off), errs: errs)
 	end 'union'
 	if l == r and l == p.builtins.characterTy 'characters'
 		// Characters are equal and ordered by their bytes, maxon's Equatable and Comparable.
@@ -1139,14 +1121,14 @@ function checkComparison(mutates c Checker, p ast.Project, mutates ms ast.Module
 	let joined = joinedConstants(c, p: p, ms: ms, off: off, ta: l, tb: r, errs: errs) if constants else ast.noType
 	if joined != ast.noType 'constants'
 		if not fitJoined(c, p: p, ms: ms, off: off, a: left, ta: l, b: right, tb: r, joined: joined, errs: errs) 'unfit'
-			return ast.noType
+			return ast.failedType
 		end 'unfit'
 		setOperand(c, node: e, operand: joined)
 		return methodOperatorCall(c, p: p, ms: ms, e: e, op: op, t: joined, errs: errs)
 	end 'constants'
 	let names = clashNames(c, p: p, ms: ms, a: l, b: r, aBrand: operandBrand(c, p: p, ms: ms, e: left, t: l), bBrand: operandBrand(c, p: p, ms: ms, e: right, t: r))
 	failComparison(c, p: p, ms: ms, e: e, l: l, r: r, names: names, errs: errs)
-	return ast.noType
+	return ast.failedType
 end 'checkComparison'
 
 // failComparison refuses the comparison e of values of the types l and r, named names.
@@ -1166,20 +1148,20 @@ function checkUnary(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	let op = ast.unaryExprOp(ms.tree(), id: e)
 	let operand = ast.unaryExprE(ms.tree(), id: e)
 	let checked = checkExpr(c, p: p, ms: ms, e: operand, errs: errs)
-	if checked == ast.noType then return ast.noType
+	if checked == ast.failedType then return ast.failedType
 	// A negation and a complement read the number behind an enum value, as an arithmetic does.
 	let t = numberRead(c, p: p, ms: ms, e: operand, t: checked, other: p.builtins.anon64Ty, op: "-", errs: errs)
-	if t == ast.noType then return ast.noType
+	if t == ast.failedType then return ast.failedType
 	setOperand(c, node: e, operand: t)
 	let off = offsetOf(c, p: p, ms: ms, node: e)
 	if ast.isIntegerSelf(ms.types, reads: p.types, t: t) 'self'
 		let operation = diag.nonNumericNegation(operandName(c, p: p, ms: ms, e: operand, t: t)) if op == "-" else "Cannot complement {operandName(c, p: p, ms: ms, e: operand, t: t)}"
 		refuseSelfOperation(c, p: p, ms: ms, off: off, use: ast.SelfUse.negation if op == "-" else ast.SelfUse.complement, operation: operation, operand: operand, errs: errs)
-		return ast.noType
+		return ast.failedType
 	end 'self'
 	if op == "not" then return checkNot(c, p: p, ms: ms, off: off, t: t, want: want, errs: errs)
 	if isConstInt(p, ms: ms, t: t) 'constant'
-		let v = try checkedFold(c, off: off, r: heldLo(ms.types, reads: p.types, t: t).neg(), errs: errs) otherwise return ast.noType
+		let v = try checkedFold(c, off: off, r: heldLo(ms.types, reads: p.types, t: t).neg(), errs: errs) otherwise return ast.failedType
 		return ast.internConstInt(ms.types, reads: p.types, val: v)
 	end 'constant'
 	if ast.isFloatType(ms.types, reads: p.types, t: t) then return checkFloatNegation(p, ms: ms, t: t)
@@ -1187,11 +1169,9 @@ function checkUnary(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		return checkNegation(c, p: p, ms: ms, off: off, t: t, want: want, errs: errs)
 	end 'range'
 	if not isNumberType(p, ms: ms, t: t) 'notNumber'
-		checkFail(c.modID, off: off, code: diag.errExpressionError, msg: diag.nonNumericNegation(operandName(c, p: p, ms: ms, e: operand, t: t)), errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errExpressionError, message: diag.nonNumericNegation(operandName(c, p: p, ms: ms, e: operand, t: t)), module: c.modID, offset: off), errs: errs)
 	end 'notNumber'
-	checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: "'-' needs an integer, found {operandName(c, p: p, ms: ms, e: operand, t: t)}", errs: errs)
-	return ast.noType
+	return failWith(diag.siteError(diag.errTypeMismatch, message: "'-' needs an integer, found {operandName(c, p: p, ms: ms, e: operand, t: t)}", module: c.modID, offset: off), errs: errs)
 end 'checkUnary'
 
 // checkNot gives a complement the operand's alias only where the alias is closed under it (a pattern, or a range that
@@ -1219,15 +1199,13 @@ function checkNot(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		if typeHasKind(p, ms: ms, t: want, kind: ast.TypeKind.intRange) then return want
 		return exactType(p, ms: ms, word: word, lo: flippedLo, hi: flippedHi)
 	end 'range'
-	checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: diag.nonIntegralOperands("not", operand: nameOfType(p, ms: ms, t: t)), errs: errs)
-	return ast.noType
+	return failWith(diag.siteError(diag.errTypeMismatch, message: diag.nonIntegralOperands("not", operand: nameOfType(p, ms: ms, t: t)), module: c.modID, offset: off), errs: errs)
 end 'checkNot'
 
 function checkNegation(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, t ast.TypeID, want ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	if ast.isBitPattern(ms.types, reads: p.types, t: t) then return t
 	if ast.isUnsignedInt(ms.types, reads: p.types, t: t) 'unsigned'
-		checkFail(c.modID, off: off, code: diag.errUnsignedNegation, msg: diag.unsignedNegation(nameOfType(p, ms: ms, t: t)), errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errUnsignedNegation, message: diag.unsignedNegation(nameOfType(p, ms: ms, t: t)), module: c.modID, offset: off), errs: errs)
 	end 'unsigned'
 	if typeHasKind(p, ms: ms, t: want, kind: ast.TypeKind.intRange) then return want
 	let lo = heldHi(ms.types, reads: p.types, t: t).neg()
@@ -1238,7 +1216,7 @@ end 'checkNegation'
 
 function requireBool(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, keyword String, mutates errs diag.ErrorList) returns bool
 	let t = checkExpr(c, p: p, ms: ms, e: e, errs: errs)
-	if t == ast.noType or refuseVoidOperand(c, p: p, ms: ms, operand: e, t: t, errs: errs) then return false
+	if t == ast.failedType or refuseVoidOperand(c, p: p, ms: ms, operand: e, t: t, errs: errs) then return false
 	if t != p.builtins.boolTy 'notBool'
 		checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: e), code: diag.errTypeMismatch, msg: diag.nonBoolCondition(keyword, got: operandName(c, p: p, ms: ms, e: e, t: t)), errs: errs)
 		return false
@@ -1248,7 +1226,7 @@ end 'requireBool'
 
 function checkCond(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	var branches = beginBranches(c, p: p, ms: ms, clash: Clash.branches, off: offsetOf(c, p: p, ms: ms, node: e))
-	return joinBranches(c, p: p, ms: ms, branches: branches, errs: errs) if readConditional(c, p: p, ms: ms, e: e, branches: branches, errs: errs) else ast.noType
+	return joinBranches(c, p: p, ms: ms, branches: branches, errs: errs) if readConditional(c, p: p, ms: ms, e: e, branches: branches, errs: errs) else ast.failedType
 end 'checkCond'
 
 // readConditional checks the condition of the conditional e and reads its values among those of branches (readBranch), and is
@@ -1258,7 +1236,7 @@ function readConditional(mutates c Checker, p ast.Project, mutates ms ast.Module
 	let thenNode = ast.condExprThen(ms.tree(), id: e)
 	let elseNode = ast.condExprElse(ms.tree(), id: e)
 	let condTy = checkExpr(c, p: p, ms: ms, e: cond, errs: errs)
-	if condTy == ast.noType then return false
+	if condTy == ast.failedType then return false
 	if condTy != p.builtins.boolTy 'notBool'
 		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errMatchTypeMismatch, msg: diag.ternaryNonBoolCondition(operandName(c, p: p, ms: ms, e: cond, t: condTy)), errs: errs)
 		return false
@@ -1293,17 +1271,15 @@ function checkCast(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	let owner = c.owner
 	let mark = errs.count()
 	if ms.tree().kindOf(operand) == ast.NodeKind.castExpr 'chained'
-		checkFail(c.modID, off: ms.tree().castKeywordStart(targetRef), code: diag.errCastOperandIsACast, msg: diag.castOperandIsACast(ast.typeRefWritten(ms.tree(), tr: targetRef)), errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errCastOperandIsACast, message: diag.castOperandIsACast(ast.typeRefWritten(ms.tree(), tr: targetRef)), module: c.modID, offset: ms.tree().castKeywordStart(targetRef)), errs: errs)
 	end 'chained'
 	if let bare = try bareNumber(ms, tr: targetRef) 'bare'
-		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: targetRef), code: diag.errTypeMismatch, msg: diag.bareIntCast() if isIntegerFamily(bare) else diag.bareFloatCast(), errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errTypeMismatch, message: diag.bareIntCast() if isIntegerFamily(bare) else diag.bareFloatCast(), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: targetRef)), errs: errs)
 	end 'bare'
 	let target = resolveTypeRef(c, p: p, ms: ms, tr: targetRef, selfTy: owner, place: TypePlace.named, errs: errs)
-	if target == ast.noType 'badTarget'
+	if target == ast.failedType 'badTarget'
 		anchorUnknownTypes(c, mark: mark, at: ms.tree().castKeywordStart(targetRef), errs: errs)
-		return ast.noType
+		return ast.failedType
 	end 'badTarget'
 	let brand = brandOfTypeRef(p, ms: ms, tr: targetRef, t: target)
 	// A literal receiver that a let method refits is checked again (refits.writtenReceiver), and its casts with it: the
@@ -1343,7 +1319,7 @@ function castOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		// A literal or a closure is written as the target, as at any place that expects the type.
 		src = checkExpecting(c, p: p, ms: ms, e: operand, want: target, errs: errs)
 	end 'other'
-	if src == ast.noType then return ast.noType
+	if src == ast.noType then return ast.failedType
 	if toInt then admitWide(c, p: p, ms: ms, e: operand, t: src)
 	if let node = try cast.node() 'operandSite'
 		setOperand(c, node: node, operand: src)
@@ -1353,7 +1329,7 @@ function castOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	// lowering applies to the instance's own.
 	if toInt and ast.selfPermits(ms.types, reads: p.types, t: src, use: ast.SelfUse.conversion) then recordType(c, e: operand, t: p.builtins.machineWordTy)
 	if takesOwnerAsHandle(p, ms: ms, src: src, target: target) 'owner'
-		if not ownerIntoHandle(c, p: p, ms: ms, node: operand, at: at, src: src, target: target, wrong: Mismatch.expectedGot, errs: errs) then return ast.noType
+		if not ownerIntoHandle(c, p: p, ms: ms, node: operand, at: at, src: src, target: target, wrong: Mismatch.expectedGot, errs: errs) then return ast.failedType
 		return target
 	end 'owner'
 	if not ofFamily and (toInt or toFloat) and (isConstInt(p, ms: ms, t: src) or (toFloat and isConstFloat(p, ms: ms, t: src))) 'constant'
@@ -1363,7 +1339,7 @@ function castOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		// A function cast is a function still, of the type the cast names, which the code after it is checked against, as
 		// maxon checks it.
 		if toFunction then return target
-		return ast.noType
+		return ast.failedType
 	end 'refused'
 	if ast.castForm(ms.types, reads: p.types, src: src, target: target).recovers() then recordFailure(c, p: p, ms: ms, e: p.builtins.castErrorTy, source: try cast.node() otherwise operand, errs: errs)
 	let placed = not toInt and not toFloat and not ofFamily and not toFunction and not typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.interfaceTy) and not ast.isInterfaceHandle(ms.types, reads: p.types, t: target)
@@ -1410,7 +1386,7 @@ function castConstant(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	if typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.floatRange) 'float'
 		if floatHoldsConstant(p, ms: ms, src: src, dst: target) then return target
 		refuseCastRange(c, p: p, ms: ms, cast: cast, at: at, msg: floatOutOfRange(p, ms: ms, value: src, target: target), errs: errs)
-		return ast.noType
+		return ast.failedType
 	end 'float'
 	let value = heldLo(ms.types, reads: p.types, t: src)
 	if reinterpretsFoldedWord(p, ms: ms, operand: operand, value: value, target: target) or ast.intRangeHolds(ms.types, reads: p.types, dst: target, v: value, targetReads: c.reads) 'fits'
@@ -1418,8 +1394,8 @@ function castConstant(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	end 'fits'
 	let message = valueOutOfRange(p, ms: ms, value: value.toString(), target: target, site: RangeSite.value, targetReads: c.reads)
 	refuseCastRange(c, p: p, ms: ms, cast: cast, at: at, msg: message, errs: errs)
-	if c.fn == ast.noFunc then return ast.noType
-	let node = try cast.node() otherwise return ast.noType
+	if c.fn == ast.noFunc then return ast.failedType
+	let node = try cast.node() otherwise return ast.failedType
 	c.refusedCasts.insert(node as Count, value: true)
 	return target
 end 'castConstant'
@@ -1438,7 +1414,7 @@ function castTupleLiteral(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	for i in 0 upto ms.tree().listLen(elemsRef) 'each'
 		let node = ms.tree().listAt(elemsRef, index: i) as ast.NodeID
 		let column = ast.typeEntry(ms.types, reads: p.types, t: target).typeArgAt(i)
-		if castOperand(c, p: p, ms: ms, cast: CastSite.tupleElement, operand: node, at: at, target: column, brand: declaredPartBrand(p, ms: ms, b: brand, index: i), queue: queue, errs: errs) == ast.noType then return ast.noType
+		if castOperand(c, p: p, ms: ms, cast: CastSite.tupleElement, operand: node, at: at, target: column, brand: declaredPartBrand(p, ms: ms, b: brand, index: i), queue: queue, errs: errs) == ast.failedType then return ast.failedType
 		ordered.push(node)
 	end 'each'
 	c.typing.structLits.insert(literal as Count, value: ast.StructLitInfo.make(target, ordered: ordered))
@@ -1630,7 +1606,7 @@ end 'failCast'
 
 function checkPanic(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let message = ast.panicExprMessage(ms.tree(), id: e)
-	if checkExpr(c, p: p, ms: ms, e: message, errs: errs) == ast.noType then return ast.noType
+	if checkExpr(c, p: p, ms: ms, e: message, errs: errs) == ast.failedType then return ast.failedType
 	return p.builtins.neverTy
 end 'checkPanic'
 
@@ -1644,7 +1620,7 @@ function checkTry(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	let statement = c.statement == e
 	if propagates and c.tries.count() == 0 and defersHere(c, p: p, ms: ms) 'deferred'
 		refuseDeferredThrow(c, p: p, ms: ms, node: e, errs: errs)
-		return ast.noType
+		return ast.failedType
 	end 'deferred'
 	let joins = match failure 'joins'
 		value(_) gives c.expectIsHint or want == ast.noType
@@ -1675,7 +1651,7 @@ function checkTry(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	end 'passed' else 'caught'
 		caught = endCatching(c, p: p, ms: ms)
 	end 'caught'
-	if result == ast.noType then return ast.noType
+	if result == ast.failedType then return ast.failedType
 	// What the call gives is one of the values that a fallback joins. It is read again where the join asks that, under the try.
 	var call = JoinedPart.make(guarded, ty: result, reading: FirstReading.unkept, settled: true, slot: 0 as Count, statedAt: statedAt(c, node: guarded))
 	if joins and not failedSince(errs, mark: mark) then call = joinablePart(c, p: p, ms: ms, e: guarded, t: result, from: from, slot: 0 as Count)
@@ -1723,8 +1699,7 @@ end 'checkTryFallback'
 // refused anywhere else.
 function valuelessTry(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, alone bool, mutates errs diag.ErrorList) returns ast.TypeID
 	if not alone 'notAlone'
-		failAt(c, p: p, ms: ms, node: e, code: diag.errErrorTypeMismatch, msg: diag.tryValueNeedsFallback(), errs: errs)
-		return ast.noType
+		return failWith(nodeError(c, p: p, ms: ms, node: e, code: diag.errErrorTypeMismatch, msg: diag.tryValueNeedsFallback()), errs: errs)
 	end 'notAlone'
 	return p.builtins.voidTy
 end 'valuelessTry'
@@ -1759,8 +1734,7 @@ end 'impliesFallbackLocal'
 // leaves gives the try its expression's value; one that runs off its end gives none (valuelessTry).
 function checkTryHandler(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, handler ast.NodeID, result ast.TypeID, caught Caught, alone bool, mutates errs diag.ErrorList) returns ast.TypeID
 	if c.fn == ast.noFunc 'noFunction'
-		failAt(c, p: p, ms: ms, node: e, code: diag.errUnexpectedToken, msg: "a constant or a default is in no function to run a handler block in: give 'otherwise' the value to use", errs: errs)
-		return ast.noType
+		return failWith(nodeError(c, p: p, ms: ms, node: e, code: diag.errUnexpectedToken, msg: "a constant or a default is in no function to run a handler block in: give 'otherwise' the value to use"), errs: errs)
 	end 'noFunction'
 	let want = c.expect
 	let wantBrand = c.expectBrand
@@ -1805,11 +1779,11 @@ end 'TriedCall'
 function checkFallback(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback ast.NodeID, result ast.TypeID, consumes call JoinedPart, mutates errs diag.ErrorList) returns ast.TypeID
 	var branches = beginBranches(c, p: p, ms: ms, clash: Clash.fallback, off: offsetOf(c, p: p, ms: ms, node: e))
 	// A call that gives nothing has no value for the place of the try to convert.
-	if not addBranch(c, p: p, ms: ms, branches: branches, part: call, converted: result != p.builtins.voidTy, errs: errs) then return ast.noType
+	if not addBranch(c, p: p, ms: ms, branches: branches, part: call, converted: result != p.builtins.voidTy, errs: errs) then return ast.failedType
 	let tried = TriedCall.make(e, result: result)
 	branches.tried = TryBeside.beside(tried.clone())
 	let from = branches.partCount()
-	if not readBranch(c, p: p, ms: ms, branches: branches, node: fallback, errs: errs) or refusesFallbackKind(c, p: p, ms: ms, branches: branches, from: from, tried: tried, errs: errs) then return ast.noType
+	if not readBranch(c, p: p, ms: ms, branches: branches, node: fallback, errs: errs) or refusesFallbackKind(c, p: p, ms: ms, branches: branches, from: from, tried: tried, errs: errs) then return ast.failedType
 	return joinBranches(c, p: p, ms: ms, branches: branches, errs: errs)
 end 'checkFallback'
 
@@ -1820,8 +1794,7 @@ function fallbackGiven(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	// A call that never comes back gives no value, as a panic gives none, so it stands for a value of any type.
 	if t == p.builtins.neverTy or t == p.builtins.voidTy and callNeverReturns(c, p: p, ms: ms, call: node) then return p.builtins.neverTy
 	if tried.result == p.builtins.voidTy 'void'
-		failAt(c, p: p, ms: ms, node: tried.e, code: diag.errErrorTypeMismatch, msg: diag.voidTryFallback(), errs: errs)
-		return ast.noType
+		return failWith(nodeError(c, p: p, ms: ms, node: tried.e, code: diag.errErrorTypeMismatch, msg: diag.voidTryFallback()), errs: errs)
 	end 'void'
 	// The call's value is made already, so a constant is built as that.
 	let given = constantGiven(c, p: p, ms: ms, node: node, t: t, expect: tried.result, errs: errs)
@@ -1830,15 +1803,14 @@ function fallbackGiven(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		let value = heldLo(ms.types, reads: p.types, t: given)
 		if not ast.intRangeHolds(ms.types, reads: p.types, dst: tried.result, v: value, targetReads: c.reads) 'doesNotFit'
 			failOutOfRange(c, p: p, ms: ms, node: tried.e, value: value.toString(), target: tried.result, site: RangeSite.otherwise, errs: errs)
-			return ast.noType
+			return ast.failedType
 		end 'doesNotFit'
 	end 'literal'
 	if viewForArray(p, ms: ms, src: tried.result, target: given) 'view'
 		// A slice's view against an array fallback: the copy of the view is the value the try gives on a success.
 		let fix = toArrayFix(ms.tree(), e: tried.e)
 		let names = clashNames(c, p: p, ms: ms, a: given, b: tried.result)
-		checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: tried.e), code: diag.errErrorTypeMismatch, msg: diag.otherwiseTypeMismatch(names.first, expected: names.second), fix: fix, errs: errs)
-		return ast.noType
+		return failWith(diag.fixedError(diag.errErrorTypeMismatch, message: diag.otherwiseTypeMismatch(names.first, expected: names.second), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: tried.e), fix: fix), errs: errs)
 	end 'view'
 	return given
 end 'fallbackGiven'

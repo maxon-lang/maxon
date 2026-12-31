@@ -993,6 +993,13 @@ function checkFail(modID diag.ModuleID, off diag.U32, consumes code String, cons
 	diag.pushSiteError(errs, code: code, message: msg, module: modID, offset: off)
 end 'checkFail'
 
+// failWith reports err and gives the failed type: code that reports why it has no type gives it through this, so that the
+// failed type stands for a diagnostic that was made.
+function failWith(consumes err diag.CompileError, mutates errs diag.ErrorList) returns ast.TypeID
+	errs.push(err)
+	return ast.failedType
+end 'failWith'
+
 // Reported is a failure whose diagnostic is in the errors already.
 enum Reported implements Error
 	refused
@@ -1009,11 +1016,16 @@ union Refusal implements Error
 	end 'message'
 end 'Refusal'
 
+// causedError is diag.siteError for an error whose cause a tool tells apart from the others of its code.
+function causedError(modID diag.ModuleID, off diag.U32, consumes code String, consumes msg String, cause diag.ErrorCause) returns diag.CompileError
+	var err = diag.siteError(code, message: msg, module: modID, offset: off)
+	err.cause = cause
+	return err
+end 'causedError'
+
 // checkFailCaused is checkFail for an error whose cause a tool tells apart from the others of its code.
 function checkFailCaused(modID diag.ModuleID, off diag.U32, consumes code String, consumes msg String, cause diag.ErrorCause, mutates errs diag.ErrorList)
-	var err = diag.CompileError.atSite(code, message: msg, site: diag.Site.make(modID, offset: off))
-	err.cause = cause
-	errs.push(err)
+	errs.push(causedError(modID, off: off, code: code, msg: msg, cause: cause))
 end 'checkFailCaused'
 
 // checkFailFixed is checkFail for an error whose message names the change that fix makes.
@@ -1845,8 +1857,7 @@ end 'requireOneAlias'
 function wordOf(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, l ast.TypeID, r ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let span = spanOfBoth(p, ms: ms, a: l, b: r)
 	if ast.noWordHolds(span.lo, high: span.hi) 'badMix'
-		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: mixedWordText(p, ms: ms, l: l, r: r), errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errTypeMismatch, message: mixedWordText(p, ms: ms, l: l, r: r), module: c.modID, offset: off), errs: errs)
 	end 'badMix'
 	return wordSpanning(p, ms: ms, l: l, r: r)
 end 'wordOf'
@@ -1874,13 +1885,13 @@ end 'wordOperandName'
 // its operands, requires the one that may be negative not to be (rangeRequireWord), as after 'if column > top'.
 function operandWord(mutates c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, op String, l ast.TypeID, r ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	if not requireOneAlias(c, p: p, ms: ms, off: off, clash: Clash.operator(op.clone()), l: l, r: r, errs: errs) 'bad'
-		return ast.noType
+		return ast.failedType
 	end 'bad'
 	return wordSpanning(p, ms: ms, l: l, r: r)
 end 'operandWord'
 
 function exactType(p ast.Project, mutates ms ast.ModuleState, word ast.TypeID, lo ast.I128, hi ast.I128) returns ast.TypeID
-	if word == ast.noType then return ast.noType
+	if word == ast.noType then return ast.failedType
 	let wLo = heldLo(ms.types, reads: p.types, t: word)
 	let wHi = heldHi(ms.types, reads: p.types, t: word)
 	let cLo = ast.maxI128(lo, b: wLo)
@@ -1890,15 +1901,14 @@ function exactType(p ast.Project, mutates ms ast.ModuleState, word ast.TypeID, l
 end 'exactType'
 
 function unifyInts(mutates c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, clash Clash, l ast.TypeID, r ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	if not requireOneAlias(c, p: p, ms: ms, off: off, clash: clash, l: l, r: r, errs: errs) then return ast.noType
+	if not requireOneAlias(c, p: p, ms: ms, off: off, clash: clash, l: l, r: r, errs: errs) then return ast.failedType
 	let alias = try aliasOperand(p, ms: ms, l: l, r: r) otherwise return wordOf(c, p: p, ms: ms, off: off, l: l, r: r, errs: errs)
 	let other = r if alias == l else l
 	if typeIsNamedInt(ms.types, reads: p.types, t: other) 'related'
 		return ast.commonSupertype(ms.types, reads: p.types, a: l, b: r)
 	end 'related'
 	if not assignable(p, ms: ms, src: other, dst: alias, targetReads: c.reads) 'notFit'
-		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: operandDoesNotFit(p, ms: ms, operand: other, alias: alias), errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errTypeMismatch, message: operandDoesNotFit(p, ms: ms, operand: other, alias: alias), module: c.modID, offset: off), errs: errs)
 	end 'notFit'
 	return alias
 end 'unifyInts'
@@ -2533,14 +2543,13 @@ function instantiateGeneric(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		both.push(p.builtins.voidTy)
 		return instantiateGeneric(c, p: p, ms: ms, off: off, orig: orig, args: both, errs: errs, written: written)
 	end 'unthrowing'
-	if refusesArity(c, p: p, ms: ms, off: off, name: ast.typeEntry(ms.types, reads: p.types, t: base).name, params: ast.typeEntry(ms.types, reads: p.types, t: base).typeParams, supplied: args.count(), errs: errs) then return ast.noType
+	if refusesArity(c, p: p, ms: ms, off: off, name: ast.typeEntry(ms.types, reads: p.types, t: base).name, params: ast.typeEntry(ms.types, reads: p.types, t: base).typeParams, supplied: args.count(), errs: errs) then return ast.failedType
 	if base == p.builtins.tableOrigin or base == p.builtins.sideTableOrigin then return instantiateTable(c, p: p, ms: ms, off: off, base: base, written: args)
 	if base == p.builtins.keyRangeOrigin and (try args.get(0) otherwise panic("args: index out of range")) != p.builtins.erasedTy then c.pendingKeys.push(PendingKey.make(c.aliasAt if c.declaringAlias else off, key: try args.get(0) otherwise panic("args: index out of range")))
 	let bk = ast.typeKind(ms.types, reads: p.types, t: base)
 	if bk == ast.TypeKind.builtinFrozen 'fr'
 		if (try args.get(0) otherwise panic("args: index out of range")) != ast.noType and not ast.isManagedType(ms.types, reads: p.types, t: try args.get(0) otherwise panic("args: index out of range")) 'badF'
-			checkFail(c.modID, off: off, code: diag.errFreezeScalar, msg: diag.plainValueFrozen(nameOfType(p, ms: ms, t: try args.get(0) otherwise panic("args: index out of range"))), errs: errs)
-			return ast.noType
+			return failWith(diag.siteError(diag.errFreezeScalar, message: diag.plainValueFrozen(nameOfType(p, ms: ms, t: try args.get(0) otherwise panic("args: index out of range"))), module: c.modID, offset: off), errs: errs)
 		end 'badF'
 	end 'fr'
 	return boundInstance(c, p: p, ms: ms, off: off, base: base, args: args, written: written)
@@ -2632,19 +2641,17 @@ end 'queueForeignFields'
 function resolveBoundTypeRef(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let off = ms.tree().startOf(tr)
 	if ast.typeRefIsTuple(ms.tree(), id: tr) 'tuple'
-		checkFail(c.modID, off: off, code: diag.errGenericDeclaration, msg: notAnInterface(ast.typeRefWritten(ms.tree(), tr: tr)), errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errGenericDeclaration, message: notAnInterface(ast.typeRefWritten(ms.tree(), tr: tr)), module: c.modID, offset: off), errs: errs)
 	end 'tuple'
 	let tName = ast.typeRefWritten(ms.tree(), tr: tr)
 	if let ref = try ast.nodeDecl(p, ms: ms, node: tr as Count) 'hit'
 		return checkInterfaceRef(c, p: p, ms: ms, tr: tr, off: off, tName: tName, ref: ref, selfTy: selfTy, errs: errs)
 	end 'hit'
 	if ast.resolutionOf(p, ms: ms).typeParamSlots.has(tr as Count) 'typeParameter'
-		checkFail(c.modID, off: off, code: diag.errGenericDeclaration, msg: notAnInterface(tName), errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errGenericDeclaration, message: notAnInterface(tName), module: c.modID, offset: off), errs: errs)
 	end 'typeParameter'
 	failUnknownType(c, p: p, ms: ms, tr: tr, errs: errs)
-	return ast.noType
+	return ast.failedType
 end 'resolveBoundTypeRef'
 
 // notAnInterface is the refusal of the type called name where a bound, an 'implements' or an 'extends' names it.
@@ -2693,30 +2700,29 @@ function abandonedType(c Checker, p ast.Project, ms ast.ModuleState, ref ast.Dec
 end 'abandonedType'
 
 function checkInterfaceRef(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, off diag.U32, tName String, ref ast.DeclRef, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	if abandonedType(c, p: p, ms: ms, ref: ref, off: off, name: tName, errs: errs) then return ast.noType
+	if abandonedType(c, p: p, ms: ms, ref: ref, off: off, name: tName, errs: errs) then return ast.failedType
 	if let tid = try ast.declType(p, ms: ms, ref: ref) 'dt'
 		return verifyInterfaceTarget(c, p: p, ms: ms, tr: tr, off: off, tName: tName, ref: ref, target: tid, selfTy: selfTy, errs: errs)
 	end 'dt'
 	failUnlessDeclRefused(c, p: p, ms: ms, ref: ref, off: off, code: diag.errGenericDeclaration, msg: notAnInterface(tName), errs: errs)
-	return ast.noType
+	return ast.failedType
 end 'checkInterfaceRef'
 
 function verifyInterfaceTarget(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, off diag.U32, tName String, ref ast.DeclRef, target ast.TypeID, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let tid = writtenMemberType(c, p: p, ms: ms, tr: tr, off: off, ref: ref, target: target, errs: errs)
-	if tid == ast.noType then return ast.noType
+	if tid == ast.failedType then return ast.failedType
 	if ast.typeKind(ms.types, reads: p.types, t: tid) != ast.TypeKind.interfaceTy 'notIface'
-		checkFail(c.modID, off: off, code: diag.errGenericDeclaration, msg: notAnInterface(tName), errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errGenericDeclaration, message: notAnInterface(tName), module: c.modID, offset: off), errs: errs)
 	end 'notIface'
 	let argsRef = ast.typeRefTypeArgsRef(ms.tree(), id: tr)
 	let argCount = ms.tree().listLen(argsRef)
 	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: tid).typeParams)
-	if refusesArity(c, p: p, ms: ms, off: off, name: tName, params: params, supplied: argCount, errs: errs) then return ast.noType
+	if refusesArity(c, p: p, ms: ms, off: off, name: tName, params: params, supplied: argCount, errs: errs) then return ast.failedType
 	if argCount == 0 then return tid
 	var args = ast.TypeIDList.create(0)
 	for i in 0 upto argCount 'args'
 		let at = resolveTypeArg(c, p: p, ms: ms, tr: ms.tree().listAt(argsRef, index: i) as ast.NodeID, selfTy: selfTy, buffer: false, errs: errs)
-		if at == ast.noType then return ast.noType
+		if at == ast.failedType then return ast.failedType
 		args.push(at)
 	end 'args'
 	queueArguments(c, p: p, ms: ms, off: off, callee: ast.noFunc, params: params, args: args)
@@ -2727,7 +2733,7 @@ end 'verifyInterfaceTarget'
 function resolveValueTypeRef(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let t = resolveNamedTypeRef(c, p: p, ms: ms, tr: tr, selfTy: selfTy, errs: errs)
 	noteConstantType(c, p: p, ms: ms, t: t)
-	if t != ast.noType and ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.interfaceTy 'ifTy'
+	if t != ast.failedType and ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.interfaceTy 'ifTy'
 		let off = ms.tree().startOf(tr)
 		c.pendingValueTypes.push(PendingValueType.make(off, iface: t, written: ast.typeRefWritten(ms.tree(), tr: tr)))
 	end 'ifTy'
@@ -2750,7 +2756,7 @@ function resolveTupleTypeRef(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	for i in 0 upto ms.tree().listLen(elemsRef) 'each'
 		let node = ms.tree().listAt(elemsRef, index: i) as ast.NodeID
 		let t = resolveTypeRef(c, p: p, ms: ms, tr: node, selfTy: selfTy, place: TypePlace.tupleElement, errs: errs)
-		if t == ast.noType then return ast.noType
+		if t == ast.failedType then return ast.failedType
 		elems.push(t)
 	end 'each'
 	return ast.tupleType(ms.types, reads: p.types, elems: elems)
@@ -2768,7 +2774,7 @@ function resolveTypeArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		end 'float' else 'int'
 			checkFail(c.modID, off: ms.tree().startOf(tr), code: diag.errBareTypeArgument, msg: diag.bareTypeArgument(bare.word(), fullRange: bare.fullRangeWord()), errs: errs)
 		end 'int'
-		return ast.noType
+		return ast.failedType
 	end 'bare'
 	let declaring = c.declaringAlias
 	c.declaringAlias = false
@@ -2776,7 +2782,7 @@ function resolveTypeArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	let t = resolveTypeRef(c, p: p, ms: ms, tr: tr, selfTy: selfTy, place: TypePlace.named, errs: errs)
 	c.declaringAlias = declaring
 	if refusesHeldVector(c, p: p, ms: ms, off: ms.tree().startOf(tr), t: t, place: TypePlace.typeArgument, errs: errs) 'vector'
-		return ast.noType
+		return ast.failedType
 	end 'vector'
 	return t
 end 'resolveTypeArg'
@@ -2807,10 +2813,9 @@ function resolveNamedTypeRef(mutates c Checker, p ast.Project, mutates ms ast.Mo
 		end 'primitive'
 		if tName == "Self" 'slf'
 			if selfTy == ast.noType 'noS'
-				checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: diag.selfOutsideType("Self"), errs: errs)
-				return ast.noType
+				return failWith(diag.siteError(diag.errUnsupportedFeature, message: diag.selfOutsideType("Self"), module: c.modID, offset: off), errs: errs)
 			end 'noS'
-			if refusesArguments(c, off: off, name: "Self", supplied: argCount, errs: errs) then return ast.noType
+			if refusesArguments(c, off: off, name: "Self", supplied: argCount, errs: errs) then return ast.failedType
 			return selfTy
 		end 'slf'
 	end 'unqual'
@@ -2828,7 +2833,7 @@ function resolveNamedTypeRef(mutates c Checker, p ast.Project, mutates ms ast.Mo
 		return applyTypeArgs(c, p: p, ms: ms, tr: tr, off: off, tName: tName, ref: ref, selfTy: selfTy, errs: errs)
 	end 'declHit'
 	failUnknownType(c, p: p, ms: ms, tr: tr, errs: errs)
-	return ast.noType
+	return ast.failedType
 end 'resolveNamedTypeRef'
 
 // primitiveTypeRef is the type that a primitive's word written alone with no qualifier names. A number's word names its full
@@ -2837,12 +2842,11 @@ function primitiveTypeRef(mutates c Checker, p ast.Project, ms ast.ModuleState, 
 	if primitive.isNumber() 'number'
 		let isInt = isIntegerFamily(primitive)
 		if c.bareNumbers then return p.builtins.fullRangeIntTy if isInt else p.builtins.fullRangeFloatTy
-		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: diag.bareIntType() if isInt else diag.bareFloatType(), errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errTypeMismatch, message: diag.bareIntType() if isInt else diag.bareFloatType(), module: c.modID, offset: off), errs: errs)
 	end 'number'
-	if refusesArguments(c, off: off, name: primitive.word(), supplied: argCount, errs: errs) then return ast.noType
+	if refusesArguments(c, off: off, name: primitive.word(), supplied: argCount, errs: errs) then return ast.failedType
 	let t = primitive.familyIn(p.builtins)
-	if primitive == ast.Primitive.cString and refusesRawType(c, p: p, ms: ms, off: off, t: t, keeps: false, errs: errs) then return ast.noType
+	if primitive == ast.Primitive.cString and refusesRawType(c, p: p, ms: ms, off: off, t: t, keeps: false, errs: errs) then return ast.failedType
 	return t
 end 'primitiveTypeRef'
 
@@ -2854,13 +2858,12 @@ function isIntegerFamily(number ast.Primitive) returns bool
 end 'isIntegerFamily'
 
 function resolveBoundTP(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, name String, slot Count, argCount Count, mutates errs diag.ErrorList) returns ast.TypeID
-	if refusesArguments(c, off: off, name: name, supplied: argCount, errs: errs) then return ast.noType
+	if refusesArguments(c, off: off, name: name, supplied: argCount, errs: errs) then return ast.failedType
 	let tpNode = ast.resolutionOf(p, ms: ms).typeParamAt(slot).id
 	if let id = try ast.paramType(p, ms: ms, module: c.modID, node: tpNode) 'tid'
 		return id
 	end 'tid'
-	checkFail(c.modID, off: off, code: diag.errUnknownType, msg: diag.unknownType(name), errs: errs)
-	return ast.noType
+	return failWith(diag.siteError(diag.errUnknownType, message: diag.unknownType(name), module: c.modID, offset: off), errs: errs)
 end 'resolveBoundTP'
 
 // boundByName is what a generic type written with no 'with' stands for inside the body, header or extension of a generic
@@ -2888,8 +2891,8 @@ function boundByName(p ast.Project, ms ast.ModuleState, target ast.TypeID, selfT
 end 'boundByName'
 
 function applyTypeArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, off diag.U32, tName String, ref ast.DeclRef, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	if abandonedType(c, p: p, ms: ms, ref: ref, off: off, name: tName, errs: errs) then return ast.noType
-	if refusesHiddenDecl(c, p: p, ref: ref, off: off, bare: ms.tree().listLen(ast.typeRefQualifierRef(ms.tree(), id: tr)) == 0, errs: errs) then return ast.noType
+	if abandonedType(c, p: p, ms: ms, ref: ref, off: off, name: tName, errs: errs) then return ast.failedType
+	if refusesHiddenDecl(c, p: p, ref: ref, off: off, bare: ms.tree().listLen(ast.typeRefQualifierRef(ms.tree(), id: tr)) == 0, errs: errs) then return ast.failedType
 	var target = ast.noType
 	if let tid = try ast.declType(p, ms: ms, ref: ref) 'dt'
 		target = tid
@@ -2900,14 +2903,14 @@ function applyTypeArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		if ast.declIsType(p, ref: ref) 'typeless'
 			// Only a typealias declares a type that it may have none of.
 			refuseUntypedAlias(c, p: p, ms: ms, ref: ref, written: ast.typeRefWritten(ms.tree(), tr: tr), off: off, errs: errs)
-			return ast.noType
+			return ast.failedType
 		end 'typeless'
 		failUnknownType(c, p: p, ms: ms, tr: tr, errs: errs)
-		return ast.noType
+		return ast.failedType
 	end 'unk'
-	if not ast.declIsAlias(p, ref: ref) and refusesRawType(c, p: p, ms: ms, off: off, t: target, keeps: c.declaringAlias, errs: errs) then return ast.noType
+	if not ast.declIsAlias(p, ref: ref) and refusesRawType(c, p: p, ms: ms, off: off, t: target, keeps: c.declaringAlias, errs: errs) then return ast.failedType
 	let named = writtenMemberType(c, p: p, ms: ms, tr: tr, off: off, ref: ref, target: target, errs: errs)
-	if named == ast.noType then return ast.noType
+	if named == ast.failedType then return ast.failedType
 	return writtenInstance(c, p: p, ms: ms, tr: tr, off: off, target: named, selfTy: selfTy, errs: errs)
 end 'applyTypeArgs'
 
@@ -2919,7 +2922,7 @@ function writtenInstance(mutates c Checker, p ast.Project, mutates ms ast.Module
 	if ast.typeEntry(ms.types, reads: p.types, t: target).typeParams.count() == 0 'nonGen'
 		if argCount == 0 then return target
 		_ = refusesArguments(c, off: off, name: ast.typeRefWritten(ms.tree(), tr: tr), supplied: argCount, errs: errs)
-		return ast.noType
+		return ast.failedType
 	end 'nonGen'
 	var resolvedArgs = ast.TypeIDList.create(0)
 	if argCount == 0 'bare'
@@ -2933,21 +2936,21 @@ function writtenInstance(mutates c Checker, p ast.Project, mutates ms ast.Module
 		let aNode = ms.tree().listAt(argsRef, index: i) as ast.NodeID
 		let origin = ast.originOf(ms.types, reads: p.types, t: target)
 		let at = resolveTypeArg(c, p: p, ms: ms, tr: aNode, selfTy: selfTy, buffer: origin == p.builtins.arrayOrigin or origin == p.builtins.tableOrigin or origin == p.builtins.sideTableOrigin or origin == p.builtins.fixedArrayOrigin, errs: errs)
-		if at == ast.noType then return ast.noType
+		if at == ast.failedType then return ast.failedType
 		resolvedArgs.push(at)
 	end 'eachA'
 	// An arity that instantiateGeneric would refuse under the type's own name is refused here under the name tr writes.
 	let base = ast.originOf(ms.types, reads: p.types, t: target)
 	if resolvedArgs.count() != ast.typeEntry(ms.types, reads: p.types, t: base).typeParams.count() and not leavesErrorOut(p, base: base, supplied: resolvedArgs.count()) 'arity'
 		_ = refusesArity(c, p: p, ms: ms, off: off, name: ast.typeRefWritten(ms.tree(), tr: tr), params: ast.typeEntry(ms.types, reads: p.types, t: base).typeParams, supplied: resolvedArgs.count(), errs: errs)
-		return ast.noType
+		return ast.failedType
 	end 'arity'
 	let count = ast.typeRefCount(ms.tree(), id: tr)
 	if count == 0 'uncounted'
 		return instantiateGeneric(c, p: p, ms: ms, off: off, orig: target, args: resolvedArgs, errs: errs, written: tr)
 	end 'uncounted'
 	let unsized = instantiateGeneric(c, p: p, ms: ms, off: off, orig: target, args: resolvedArgs, errs: errs, written: tr)
-	if unsized == ast.noType then return ast.noType
+	if unsized == ast.failedType then return ast.failedType
 	return countedInstance(c, p: p, ms: ms, unsized: unsized, count: count, errs: errs)
 end 'writtenInstance'
 
@@ -2960,7 +2963,7 @@ function countedInstance(mutates c Checker, p ast.Project, mutates ms ast.Module
 	let off = ms.tree().startOf(count)
 	if ast.originOf(ms.types, reads: p.types, t: unsized) != p.builtins.fixedArrayOrigin 'notFixed'
 		refuseCountOutsideFixedArray(c, ms: ms, count: count, errs: errs)
-		return ast.noType
+		return ast.failedType
 	end 'notFixed'
 	let value = ast.typeCountValue(ms.tree(), id: count)
 	let negative = ast.typeCountNegative(ms.tree(), id: count)
@@ -2969,8 +2972,7 @@ function countedInstance(mutates c Checker, p ast.Project, mutates ms ast.Module
 		// maxon's parser reads a signed count as no integer literal, and an unsigned one outside the range as a count.
 		var msg = diag.fixedArrayCountOutside("{fixedArrayCountLimit}", count: written)
 		if negative then msg = diag.fixedArrayCountMisspelled("{fixedArrayCountLimit}", spelling: written)
-		checkFail(c.modID, off: off, code: diag.errFixedArrayCount, msg: msg, errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errFixedArrayCount, message: msg, module: c.modID, offset: off), errs: errs)
 	end 'outside'
 	return ast.countedType(ms.types, reads: p.types, unsized: unsized, count: value.lo)
 end 'countedInstance'

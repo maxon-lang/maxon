@@ -45,8 +45,7 @@ function checkCollectionLit(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	let elemsRef = ast.collectionLitExprElemsRef(ms.tree(), id: e)
 	let valuesRef = ast.collectionLitExprValuesRef(ms.tree(), id: e)
 	if ms.tree().listLen(elemsRef) == 0 'empty'
-		failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: diag.emptyArrayLiteral(), errs: errs)
-		return ast.noType
+		return failWith(nodeError(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: diag.emptyArrayLiteral()), errs: errs)
 	end 'empty'
 	let isMap = ms.tree().listLen(valuesRef) > 0
 	let outer = c.literalWide
@@ -69,14 +68,14 @@ function checkArrayLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	var elems = LiteralColumn.make(p, ms: ms, want: expectedElement(p, ms: ms, want: want), hinted: c.expectIsHint, brand: brand, noun: "elements", label: "'value'")
 	for i in 0 upto ms.tree().listLen(elemsRef) 'each'
 		if not addToColumn(c, p: p, ms: ms, col: elems, node: ms.tree().listAt(elemsRef, index: i) as ast.NodeID, slot: i as Count, errs: errs) 'bad'
-			return ast.noType
+			return ast.failedType
 		end 'bad'
 	end 'each'
 	if not elems.stated 'open'
-		if not joinColumn(c, p: p, ms: ms, col: elems, errs: errs) then return ast.noType
+		if not joinColumn(c, p: p, ms: ms, col: elems, errs: errs) then return ast.failedType
 		var columns = ClosedColumns.create(0)
 		columns.push(elems.closed())
-		if not closeValues(c, p: p, ms: ms, parts: elems.values.parts, columns: columns, place: elems.place, errs: errs) then return ast.noType
+		if not closeValues(c, p: p, ms: ms, parts: elems.values.parts, columns: columns, place: elems.place, errs: errs) then return ast.failedType
 	end 'open'
 	let element = columnType(p, ms: ms, col: elems, wide: wide)
 	return instantiateOver(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: p.builtins.arrayOrigin, arg: element, errs: errs)
@@ -132,18 +131,18 @@ function checkMapLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		let value = ms.tree().listAt(valuesRef, index: i) as ast.NodeID
 		let next = table.successor(slot)
 		if not addToColumn(c, p: p, ms: ms, col: keys, node: key, slot: slot, errs: errs) or not addToColumn(c, p: p, ms: ms, col: values, node: value, slot: next, errs: errs) 'bad'
-			return ast.noType
+			return ast.failedType
 		end 'bad'
 		slot = table.successor(next)
 	end 'each'
-	if not closeMapColumns(c, p: p, ms: ms, keys: keys, values: values, errs: errs) then return ast.noType
+	if not closeMapColumns(c, p: p, ms: ms, keys: keys, values: values, errs: errs) then return ast.failedType
 	var args = ast.TypeIDList.create(0)
 	args.push(columnType(p, ms: ms, col: keys, wide: wide))
 	args.push(columnType(p, ms: ms, col: values, wide: wide))
 	let off = mapBoundOffset(c, p: p, ms: ms, e: e, keysRef: keysRef)
 	let t = instantiateGeneric(c, p: p, ms: ms, off: off, orig: origin, args: args, errs: errs)
-	if t == ast.noType then return ast.noType
-	return t if recordMapLitCall(c, p: p, ms: ms, e: e, t: t, args: args, off: off, errs: errs) else ast.noType
+	if t == ast.failedType then return ast.failedType
+	return t if recordMapLitCall(c, p: p, ms: ms, e: e, t: t, args: args, off: off, errs: errs) else ast.failedType
 end 'checkMapLit'
 
 // closeMapColumns joins the open columns of a map literal and makes their values what each joined at, and is whether every one
@@ -210,16 +209,16 @@ function checkRangeExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		let bound = bounds.get(i)
 		let want = (try specs.get(i) otherwise panic("specs: index out of range")).ty
 		let bt = checkExpecting(c, p: p, ms: ms, e: bound, want: want, errs: errs)
-		if bt == ast.noType then return ast.noType
+		if bt == ast.failedType then return ast.failedType
 		if not takenAsItIs(c, p: p, ms: ms, node: bound, src: bt, target: want) and not coerce(c, p: p, ms: ms, node: bound, at: exprOffset(c, p: p, ms: ms, node: bound), src: bt, target: want, wrong: Mismatch.argument(argumentLabel((try specs.get(i) otherwise panic("specs: index out of range")).name), element: false), errs: errs) 'wrong'
-			return ast.noType
+			return ast.failedType
 		end 'wrong'
 	end 'bounds'
 	var info = ast.CallInfo.make(ast.CallKind.callStatic, fn: create, receiverTy: ast.noType)
 	info.takeSpecs(specs)
 	info.ordered = bounds.clone()
 	info.result = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: create).result
-	if not recordCall(c, p: p, ms: ms, at: e, record: RecordedCall.call(freeze(info)), errs: errs) then return ast.noType
+	if not recordCall(c, p: p, ms: ms, at: e, record: RecordedCall.call(freeze(info)), errs: errs) then return ast.failedType
 	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: create).retTy
 end 'checkRangeExpr'
 
@@ -227,8 +226,8 @@ end 'checkRangeExpr'
 // element that has none. noun is the tuple or the literal.
 function checkElementValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, wanted ast.TypeID, noun String, mutates errs diag.ErrorList, brand ast.Brand = ast.noBrand, isHint bool = false) returns ast.TypeID
 	let t = checkExpecting(c, p: p, ms: ms, e: node, want: wanted, errs: errs, brand: brand, isHint: isHint)
-	if t == ast.noType then return ast.noType
-	return ast.noType if refusesVoidElement(c, p: p, ms: ms, node: node, t: t, noun: noun, errs: errs) else t
+	if t == ast.failedType then return ast.failedType
+	return ast.failedType if refusesVoidElement(c, p: p, ms: ms, node: node, t: t, noun: noun, errs: errs) else t
 end 'checkElementValue'
 
 // refusesVoidElement refuses node, of type t, where it gives no value, which an element of the tuple or the literal noun is to
@@ -247,7 +246,7 @@ function addToColumn(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		return readValue(c, p: p, ms: ms, values: col.values, node: node, slot: slot, place: col.place, errs: errs)
 	end 'open'
 	let t = checkElementValue(c, p: p, ms: ms, node: node, wanted: col.ty, noun: "literal", errs: errs, brand: col.brand)
-	if t == ast.noType then return false
+	if t == ast.failedType then return false
 	if ast.isTupleType(ms.types, reads: p.types, t: t) and isScalarKind(kindOfType(p, ms: ms, t: col.ty)) 'tuple'
 		// maxon converts each element to a stated scalar element as a cast does, which a tuple is no number for.
 		checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: node), code: diag.errUnsafeCast, msg: diag.invalidCast(tupleKindWords(p, ms: ms, t: t), target: castWord(p, ms: ms, t: col.ty, side: CastSide.source)), errs: errs)

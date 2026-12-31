@@ -212,8 +212,8 @@ function checkRawValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	c.inRawValue = false
 	c.rawCase = 0 as ast.NodeID
 	c.rawOwner = ast.noType
-	if t == ast.noType or not checkConstantType(c, p: p, ms: ms, name: name, node: node, value: raw, t: t, errs: errs) 'failed'
-		return ast.noType
+	if t == ast.failedType or not checkConstantType(c, p: p, ms: ms, name: name, node: node, value: raw, t: t, errs: errs) 'failed'
+		return ast.failedType
 	end 'failed'
 	return t
 end 'checkRawValue'
@@ -263,8 +263,7 @@ end 'refusesRefusedRaws'
 // refuseRawsRead makes the read at e of the raw values of t, which were refused, a consequence of the error that refused them,
 // and is the type of the read: none.
 function refuseRawsRead(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	diag.pushConsequence(errs, code: diag.errExpressionError, message: "the raw values of '{nameOfType(p, ms: ms, t: t)}' have no type", module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: e))
-	return ast.noType
+	return failWith(diag.consequenceError(diag.errExpressionError, message: "the raw values of '{nameOfType(p, ms: ms, t: t)}' have no type", module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: e)), errs: errs)
 end 'refuseRawsRead'
 
 // readRawType is the type of the raw value of the enum or union t that e reads: the type of the values its cases write, a
@@ -303,10 +302,9 @@ end 'integerRawType'
 // failRawUntyped refuses the read at e of the raw values of t, which have no type: a consequence of the error that refused
 // them, or, in the constants stage, a read through a value that comes before they are typed.
 function failRawUntyped(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	if refusesRefusedRaws(c, p: p, ms: ms, e: e, t: t, errs: errs) then return ast.noType
+	if refusesRefusedRaws(c, p: p, ms: ms, e: e, t: t, errs: errs) then return ast.failedType
 	if not ms.tables.typesConstants() then ast.readBeforeDeclared(ms, what: "raw values' type", name: nameOfType(p, ms: ms, t: t), declaring: "constants")
-	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errUseBeforeInit, msg: "The raw values of '{nameOfType(p, ms: ms, t: t)}' are read here before they have a type: read them in a function, and call that function here", errs: errs)
-	return ast.noType
+	return failWith(diag.siteError(diag.errUseBeforeInit, message: "The raw values of '{nameOfType(p, ms: ms, t: t)}' are read here before they have a type: read them in a function, and call that function here", module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: e)), errs: errs)
 end 'failRawUntyped'
 
 // rawRecordOf is the record that the raw values of the enum or union t are, whose fields a value of t and the name of its
@@ -339,8 +337,7 @@ function rawFieldType(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	let record = ast.rawTypeOf(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: t))
 	if madeWithRawValue(p, ms: ms, record: record, index: index) 'made'
 		let field = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: record)).fieldAt(index).name.clone()
-		failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "Unsupported: the field '{field}' of the raw value of '{nameOfType(p, ms: ms, t: t)}' holds a value that is made with the raw value, so it is not read off the case: write '.rawValue.{field}'", errs: errs)
-		return ast.noType
+		return failWith(nodeError(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "Unsupported: the field '{field}' of the raw value of '{nameOfType(p, ms: ms, t: t)}' holds a value that is made with the raw value, so it is not read off the case: write '.rawValue.{field}'"), errs: errs)
 	end 'made'
 	return ast.fieldType(ms.types, reads: p.types, owner: record, index: index)
 end 'rawFieldType'
@@ -348,7 +345,7 @@ end 'rawFieldType'
 // checkRawFieldMember types `value.field` for a field of the raw value of the enum or union value.
 function checkRawFieldMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, index Count, mutates errs diag.ErrorList) returns ast.TypeID
 	let ft = rawFieldType(c, p: p, ms: ms, e: e, t: t, index: index, errs: errs)
-	if ft == ast.noType then return ast.noType
+	if ft == ast.failedType then return ast.failedType
 	var info = ast.MemberInfo.make(ast.MemberKind.memberRawField, ownerTy: t)
 	info.fieldIndex = index
 	c.typing.members.insert(e as Count, value: info)
@@ -405,18 +402,18 @@ function checkCaseRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	if let property = try ast.casePropertyNamed(ast.TypeKind.unionTy, name: member) 'tag'
 		kind = caseReadKind(property.clone())
 		result = casePropertyType(c, p: p, ms: ms, e: e, t: read.owner, property: property.clone(), errs: errs)
-		if result == ast.noType then return ast.noType
+		if result == ast.failedType then return ast.failedType
 	end 'tag' else 'field'
 		if rawValuesUntyped(p, ms: ms, t: read.owner) 'untyped'
 			return failRawUntyped(c, p: p, ms: ms, e: e, t: read.owner, errs: errs)
 		end 'untyped'
 		match consumes rawBackingField(c, p: p, ms: ms, e: e, t: read.owner, member: member, errs: errs) 'backing'
 			field(i) then fieldIndex = i
-			refused then return ast.noType
+			refused then return ast.failedType
 			absent then return caseNeedsPayload(c, p: p, ms: ms, e: e, read: read, errs: errs)
 		end 'backing'
 		result = rawFieldType(c, p: p, ms: ms, e: e, t: read.owner, index: fieldIndex, errs: errs)
-		if result == ast.noType then return ast.noType
+		if result == ast.failedType then return ast.failedType
 	end 'field'
 	var info = ast.MemberInfo.make(kind, ownerTy: read.owner)
 	info.enumCase = read.caseIndex
@@ -446,6 +443,5 @@ end 'casePropertyType'
 
 function caseNeedsPayload(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, read CaseRead, mutates errs diag.ErrorList) returns ast.TypeID
 	let name = ast.typeEntry(ms.types, reads: p.types, t: read.owner).caseAt(read.caseIndex).name.clone()
-	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: ast.memberExprObj(ms.tree(), id: e)), code: diag.errCallArgCountMismatch, msg: "case '{name}' carries a payload: construct it with arguments", errs: errs)
-	return ast.noType
+	return failWith(diag.siteError(diag.errCallArgCountMismatch, message: "case '{name}' carries a payload: construct it with arguments", module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: ast.memberExprObj(ms.tree(), id: e))), errs: errs)
 end 'caseNeedsPayload'

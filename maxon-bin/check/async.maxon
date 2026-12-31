@@ -13,17 +13,16 @@ function checkAsync(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		c.expectBrand = ast.noBrand
 	end 'kept'
 	if ms.tree().kindOf(call) != ast.NodeKind.callExpr 'notCall'
-		failAt(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: diag.asyncNotACall(placeText(ms.tree(), e: call)), errs: errs)
-		return ast.noType
+		return failWith(nodeError(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: diag.asyncNotACall(placeText(ms.tree(), e: call))), errs: errs)
 	end 'notCall'
 	let result = typeCall(c, p: p, ms: ms, call: call, errs: errs)
-	if result == ast.noType then return ast.noType
+	if result == ast.failedType then return ast.failedType
 	recordType(c, e: call, t: result)
 	recordUseBrand(c, p: p, ms: ms, e: call, t: result)
 	let info = share(try c.typing.calls.get(call as Count) otherwise panic("check: an async call was typed without a record of what it calls"))
-	if not requireStartable(c, p: p, ms: ms, e: e, call: call, info: info, errs: errs) then return ast.noType
+	if not requireStartable(c, p: p, ms: ms, e: e, call: call, info: info, errs: errs) then return ast.failedType
 	// The coroutine runs on the caller's strand, so the caller waits where it does.
-	if not recordTypedCall(c, p: p, ms: ms, call: call, errs: errs) then return ast.noType
+	if not recordTypedCall(c, p: p, ms: ms, call: call, errs: errs) then return ast.failedType
 	noteConstruct(c, p: p, at: call, construct: Construct.asyncStart)
 	var args = ast.TypeIDList.create(0)
 	args.push(result)
@@ -330,13 +329,12 @@ function checkAwait(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	end 'atOnce' else 'kept'
 		t = checkExpr(c, p: p, ms: ms, e: operand, errs: errs)
 	end 'kept'
-	if t == ast.noType then return ast.noType
+	if t == ast.failedType then return ast.failedType
 	if not ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinPromise) 'notPromise'
-		if failVoidSend(c, p: p, ms: ms, e: operand, errs: errs) then return ast.noType
+		if failVoidSend(c, p: p, ms: ms, e: operand, errs: errs) then return ast.failedType
 		// maxon's library declares Reply, and its message names an instance of a generic type by its kind.
 		let got = "genericInstance" if ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinReply) else nameOfType(p, ms: ms, t: t)
-		failAt(c, p: p, ms: ms, node: e, code: diag.errTypeMismatch, msg: diag.awaitNeedsPromise(got), errs: errs)
-		return ast.noType
+		return failWith(nodeError(c, p: p, ms: ms, node: e, code: diag.errTypeMismatch, msg: diag.awaitNeedsPromise(got)), errs: errs)
 	end 'notPromise'
 	noteAwaitedLend(c, p: p, ms: ms, at: e, promise: operand)
 	c.waitNotes.push(WaitNote.waits)

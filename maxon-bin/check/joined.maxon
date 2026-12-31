@@ -145,7 +145,7 @@ function readValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 		_ = try values.parts.pop() otherwise panic("readValue: typesAlone added no part")
 	end 'alone'
 	let t = checkExpecting(c, p: p, ms: ms, e: node, want: place.hint, errs: errs, isHint: true)
-	if t == ast.noType or refusesNoValue(c, p: p, ms: ms, node: node, t: t, place: place, errs: errs) then return false
+	if t == ast.failedType or refusesNoValue(c, p: p, ms: ms, node: node, t: t, place: place, errs: errs) then return false
 	if written 'number'
 		values.numbers.add(t, p: p, ms: ms)
 		return true
@@ -180,7 +180,7 @@ function joinedType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	if own == ast.noType and values.numbers.isEmpty() 'none'
 		if not waits then return p.builtins.neverTy
 		refuseEveryWaiting(c, p: p, ms: ms, parts: values.parts, errs: errs)
-		return ast.noType
+		return ast.failedType
 	end 'none'
 	var at = own
 	if own == ast.noType or not oneType or not values.numbers.isEmpty() 'several'
@@ -200,7 +200,7 @@ function joinedType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 				branches(_, _) gives false
 			end 'site'
 			if not told then refuseJoined(c, p: p, ms: ms, join: join, nodes: nodes, meeting: meeting, place: place, errs: errs)
-			return ast.noType
+			return ast.failedType
 		end 'refused'
 	end 'several'
 	if not place.converts() then at = bareRange(p, ms: ms, t: at)
@@ -247,10 +247,10 @@ function joinedBesideWaiting(mutates c Checker, p ast.Project, mutates ms ast.Mo
 		if hidden.isEmpty() then hidden = toldBothWays(c, p: p, ms: ms, part: part, placed: told)
 	end 'waiting'
 	if not isRefused then return at
-	if refusesByItself(c, p: p, ms: ms, parts: values.parts, call: 0 as ast.NodeID, errs: errs) then return ast.noType
+	if refusesByItself(c, p: p, ms: ms, parts: values.parts, call: 0 as ast.NodeID, errs: errs) then return ast.failedType
 	if hidden.isEmpty() then refuseJoined(c, p: p, ms: ms, join: join, nodes: nodes, meeting: meeting, place: place, errs: errs)
 	errs.append(hidden)
-	return ast.noType
+	return ast.failedType
 end 'joinedBesideWaiting'
 
 // toldBothWays are those of placed, what is told of the value of part, which waits, read as what its place takes, that are told
@@ -882,7 +882,7 @@ function readBranchPart(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	let slot = branches.values.parts.count()
 	if branches.stated == ast.noType then return readValue(c, p: p, ms: ms, values: branches.values, node: node, slot: slot, place: branches.place, errs: errs)
 	let t = checkPart(c, p: p, ms: ms, value: node, want: branches.stated, hinted: false, errs: errs)
-	if t == ast.noType then return false
+	if t == ast.failedType then return false
 	branches.values.parts.push(JoinedPart.make(node, ty: t, reading: FirstReading.unkept, settled: true, slot: slot, statedAt: ast.noType))
 	return true
 end 'readBranchPart'
@@ -1026,7 +1026,7 @@ end 'joinedAtPlace'
 // conditional and match among them too.
 function joinBranches(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates branches BranchedValues, mutates errs diag.ErrorList) returns ast.TypeID
 	let at = joinedBranches(c, p: p, ms: ms, branches: branches, errs: errs)
-	if at == ast.noType or branches.incomplete then return ast.noType
+	if at == ast.failedType or branches.incomplete then return ast.failedType
 	for nested in branches.place.nested 'nested'
 		var comes = false
 		for i in nested.from upto nested.until 'values'
@@ -1036,7 +1036,7 @@ function joinBranches(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		let t = at if comes else p.builtins.neverTy
 		recordType(c, e: nested.node, t: t)
 		noteConstantType(c, p: p, ms: ms, t: t)
-		if refusesUnfoldedMatch(c, p: p, ms: ms, e: nested.node, t: t, errs: errs) then return ast.noType
+		if refusesUnfoldedMatch(c, p: p, ms: ms, e: nested.node, t: t, errs: errs) then return ast.failedType
 	end 'nested'
 	return at
 end 'joinBranches'
@@ -1044,13 +1044,13 @@ end 'joinBranches'
 function joinedBranches(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates branches BranchedValues, mutates errs diag.ErrorList) returns ast.TypeID
 	var at = joinedUnboxed(c, p: p, ms: ms, branches: branches)
 	if at == ast.noType 'placed'
-		if not boxBranches(c, p: p, ms: ms, branches: branches, errs: errs) then return ast.noType
+		if not boxBranches(c, p: p, ms: ms, branches: branches, errs: errs) then return ast.failedType
 		at = joinedAtPlace(c, p: p, ms: ms, branches: branches, errs: errs)
-		if at == ast.noType then return ast.noType
+		if at == ast.noType then return ast.failedType
 	end 'placed'
-	if not readForJoin(c, p: p, ms: ms, parts: branches.values.parts, place: branches.place, errs: errs) then return ast.noType
+	if not readForJoin(c, p: p, ms: ms, parts: branches.values.parts, place: branches.place, errs: errs) then return ast.failedType
 	// A return converts each of its values by itself, to its own type, whose brand it judges.
-	if unmadeOf(branches.values.parts).isEmpty() and refusesJoinedBrands(c, p: p, ms: ms, branches: branches, at: at, judged: not c.returned, errs: errs) then return ast.noType
+	if unmadeOf(branches.values.parts).isEmpty() and refusesJoinedBrands(c, p: p, ms: ms, branches: branches, at: at, judged: not c.returned, errs: errs) then return ast.failedType
 	var unmade = ast.NodeIDList.create(0)
 	for node in branches.nodes 'nodes'
 		let own = ast.nodeType(c.typing, node: node)
@@ -1062,7 +1062,7 @@ function joinedBranches(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	end 'nodes'
 	if unmade.isEmpty() then return at
 	let column = ClosedColumn.make(unmade.clone(), at: at, wrong: Mismatch.expectedGot)
-	return at if coerceColumn(c, p: p, ms: ms, parts: branches.values.parts, column: column, among: branches.nodes, place: branches.place, errs: errs) else ast.noType
+	return at if coerceColumn(c, p: p, ms: ms, parts: branches.values.parts, column: column, among: branches.nodes, place: branches.place, errs: errs) else ast.failedType
 end 'joinedBranches'
 
 // branchSite is where the branching expression of site is refused and under which code.

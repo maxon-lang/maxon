@@ -1,6 +1,11 @@
+// nodeError is the error at a node of the module being checked.
+function nodeError(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, consumes code String, consumes msg String) returns diag.CompileError
+	return diag.siteError(code, message: msg, module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: node))
+end 'nodeError'
+
 // failAt reports an error at a node of the module being checked.
 function failAt(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, consumes code String, consumes msg String, mutates errs diag.ErrorList)
-	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: code, msg: msg, errs: errs)
+	errs.push(nodeError(c, p: p, ms: ms, node: node, code: code, msg: msg))
 end 'failAt'
 
 // failAtStart is failAt for an error that maxon places at the first token of the expression, a call included, and not at
@@ -131,16 +136,16 @@ function checkDiscard(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	let mark = errs.count()
 	let t = checkExpr(c, p: p, ms: ms, e: value, errs: errs)
 	c.discardedSends = outer
-	if t != ast.noType and not failedSince(errs, mark: mark) and ms.tree().kindOf(value) != ast.NodeKind.spawnExpr and not ast.isStorage(ms.tree(), typing: c.typing, node: value) and ast.holdsOwner(ms.types, reads: p.types, t: t) 'owner'
+	if t != ast.failedType and not failedSince(errs, mark: mark) and ms.tree().kindOf(value) != ast.NodeKind.spawnExpr and not ast.isStorage(ms.tree(), typing: c.typing, node: value) and ast.holdsOwner(ms.types, reads: p.types, t: t) 'owner'
 		let oneShot = "" if isTriedSpawn(ms.tree(), e: value) else "a one-shot discards the spawn itself, '_ = spawn W.f()', which stops the service as soon as it is made: "
 		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: s), code: diag.errNotDroppable, msg: "'_ =' would drop this '{nameOfType(p, ms: ms, t: t)}', which is or holds the owner of a service, and an owner ends its service and is never dropped; {oneShot}bind the value and end the owner with 'stop()'", errs: errs)
 		return
 	end 'owner'
-	if t != ast.noType and not failedSince(errs, mark: mark) and ms.tree().kindOf(value) == ast.NodeKind.spawnExpr 'oneShot'
+	if t != ast.failedType and not failedSince(errs, mark: mark) and ms.tree().kindOf(value) == ast.NodeKind.spawnExpr 'oneShot'
 		noteOneShot(c, p: p, ms: ms, spawn: value, owner: t, errs: errs)
 	end 'oneShot'
-	if t != ast.noType and not failedSince(errs, mark: mark) then noteDiscard(c, p: p, ms: ms, statement: s, value: value, door: ast.DiscardDoor.explicit, offset: offsetOf(c, p: p, ms: ms, node: s))
-	if t == ast.noType or failedSince(errs, mark: mark) then return
+	if t != ast.failedType and not failedSince(errs, mark: mark) then noteDiscard(c, p: p, ms: ms, statement: s, value: value, door: ast.DiscardDoor.explicit, offset: offsetOf(c, p: p, ms: ms, node: s))
+	if t == ast.failedType or failedSince(errs, mark: mark) then return
 	// The range analysis has not run, so inside what catches or passes a failure on, an operator or a cast may leave.
 	let catches = c.tries.count() > 0 or c.passing > 0 or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).isTest
 	if deedsOf(p, ms: ms, tree: ms.tree(), typing: c.typing, root: value, catchesAround: catches).acts() then return
@@ -338,7 +343,7 @@ function checkExprStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	c.statementCall = e
 	let checked = checkExpr(c, p: p, ms: ms, e: whole, errs: errs)
 	c.statementCall = outerCall
-	if checked != ast.noType 'typed'
+	if checked != ast.failedType 'typed'
 		requireReplyHandled(c, p: p, ms: ms, e: whole, errs: errs)
 		let never = neverComesBack(c, p: p, ms: ms, whole: whole)
 		// inferDiverging marked the statement by the function the callee's name is bound to, which the typed call must be.
@@ -476,7 +481,7 @@ function checkIfTryStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	let t = checkExpr(c, p: p, ms: ms, e: call, errs: errs)
 	c.discardedSends = outer
 	let caught = endCatching(c, p: p, ms: ms)
-	if t == ast.noType then return
+	if t == ast.failedType then return
 	let hasValue = t != p.builtins.voidTy and t != p.builtins.neverTy
 	let at = ifTryWordOffset(ms.tree(), s: s, word: tryWord)
 	if not binds and not discards and hasValue 'bare'
@@ -496,7 +501,7 @@ function checkIfTryStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	if binds 'bind'
 		let isVar = ast.ifTryStmtIsVar(ms.tree(), id: s)
 		var held = varAlias(c, p: p, ms: ms, isVar: isVar, initNode: call, t: t, errs: errs)
-		if isVar and refusesVarStart(c, p: p, ms: ms, initNode: call, t: held, errs: errs) then held = ast.noType
+		if isVar and refusesVarStart(c, p: p, ms: ms, initNode: call, t: held, errs: errs) then held = ast.failedType
 		bindLet(c, p: p, ms: ms, s: s, name: ast.ifTryStmtName(ms.tree(), id: s).clone(), t: held, isVar: isVar, off: offsetOf(c, p: p, ms: ms, node: s), errs: errs)
 	end 'bind'
 	if discards then noteDiscard(c, p: p, ms: ms, statement: s, value: call, door: ast.DiscardDoor.explicit, offset: ifTryWordOffset(ms.tree(), s: s, word: ast.discardName))
@@ -569,9 +574,9 @@ function checkFor(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	let lowerNode = ast.forStmtFrom(ms.tree(), id: s)
 	let upperNode = ast.forStmtTo(ms.tree(), id: s)
 	let checkedLower = checkExpr(c, p: p, ms: ms, e: lowerNode, errs: errs)
-	if checkedLower == ast.noType then return
+	if checkedLower == ast.failedType then return
 	let checkedUpper = checkExpr(c, p: p, ms: ms, e: upperNode, errs: errs)
-	if checkedUpper == ast.noType then return
+	if checkedUpper == ast.failedType then return
 	if ast.forStmtIsCharacterRange(ms.tree(), id: s) and ast.forStmtIsParallel(ms.tree(), id: s) 'parallelCharacters'
 		refuseParallelSource(c, p: p, ms: ms, s: s, what: "counts through characters", errs: errs)
 		return
@@ -756,7 +761,7 @@ function checkForEach(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		return
 	end 'drain'
 	let (elem, lent) = forElement(c, p: p, ms: ms, s: s, source: source, errs: errs)
-	if elem == ast.noType then return
+	if elem == ast.failedType then return
 	let brand = walkedBrand(c, p: p, ms: ms, s: s, collection: source, elem: elem)
 	checkForBody(c, p: p, ms: ms, s: s, varType: elem, borrows: lent, brand: brand, errs: errs)
 end 'checkForEach'
@@ -801,28 +806,28 @@ end 'cursorBound'
 // with an error, where the for cannot walk it, and whether the element is lent to the variable rather than owned by it.
 function forElement(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, source ast.NodeID, mutates errs diag.ErrorList) returns (ast.TypeID, bool)
 	let (typed, t) = checkContent(c, p: p, ms: ms, e: source, errs: errs)
-	if t == ast.noType then return (ast.noType, false)
+	if t == ast.failedType then return (ast.failedType, false)
 	let kind = kindOfType(p, ms: ms, t: t)
 	if kind != ast.TypeKind.builtinArray and ast.forStmtIsMutates(ms.tree(), id: s) 'mutates'
 		refuseMutatesSource(c, p: p, ms: ms, s: s, what: "walks {describeType(p, ms: ms, t: t)}", errs: errs)
-		return (ast.noType, false)
+		return (ast.failedType, false)
 	end 'mutates'
 	// A run of a table's keys gives each key to the variable, a word; the loop holds no borrow of the table, which the run
 	// does not borrow, so the body may push to it.
 	if ast.isKeyRangeType(ms.types, reads: p.types, b: p.builtins, t: t) and not ast.forStmtIsParallel(ms.tree(), id: s) then return (ast.keyRangeKeyType(ms.types, reads: p.types, t: t), false)
 	if ast.originOf(ms.types, reads: p.types, t: t) == p.builtins.sideTableOrigin 'side'
 		failAt(c, p: p, ms: ms, node: source, code: diag.errTypeMismatch, msg: "a side table is read by the keys of its table, and a `for` does not walk one: walk the table's keys, `for k in t.keys()`, and read '{exprText(ms.tree(), e: source)}.get(k)'", errs: errs)
-		return (ast.noType, false)
+		return (ast.failedType, false)
 	end 'side'
 	if kind != ast.TypeKind.builtinArray and ast.forStmtIsParallel(ms.tree(), id: s) 'parallel'
 		refuseParallelSource(c, p: p, ms: ms, s: s, what: "walks {describeType(p, ms: ms, t: t)}", errs: errs)
-		return (ast.noType, false)
+		return (ast.failedType, false)
 	end 'parallel'
 	if kind == ast.TypeKind.builtinArray 'inPlace'
 		let elem = typeElemType(p, ms: ms, ownerTy: t)
 		// An element that is no managed value, a view among them, is a copy of its words, whose borrows go by its type.
 		let lent = ast.isManagedType(ms.types, reads: p.types, t: elem)
-		if ast.forStmtIsParallel(ms.tree(), id: s) and not requireParallelCrossing(c, p: p, ms: ms, loop: s, crossing: ast.ParallelCrossing.make(ast.ParallelPart.element, at: s, ty: elem), errs: errs) then return (ast.noType, false)
+		if ast.forStmtIsParallel(ms.tree(), id: s) and not requireParallelCrossing(c, p: p, ms: ms, loop: s, crossing: ast.ParallelCrossing.make(ast.ParallelPart.element, at: s, ty: elem), errs: errs) then return (ast.failedType, false)
 		return (elem, lent)
 	end 'inPlace'
 	// A view of an array lends each element of its run where it stands, read-only, as an array's loop lends its own.
@@ -833,7 +838,7 @@ function forElement(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	// Each grapheme cluster of a String is lent to the variable as a view of the String's bytes.
 	if kind == ast.TypeKind.primString then return (p.builtins.stringTy, true)
 	let elem = checkIteration(c, p: p, ms: ms, s: s, t: t, typed: typed, errs: errs)
-	if elem == ast.noType then return (ast.noType, false)
+	if elem == ast.noType then return (ast.failedType, false)
 	// A cursor whose current() lends its element lends it to the variable, as an array's loop does.
 	let lent = iterationOf(c, s: s).current.result == ast.ResultConv.resultBorrowed and ast.isManagedType(ms.types, reads: p.types, t: elem)
 	return (walkedElement(c, p: p, ms: ms, source: source, elem: elem), lent)
@@ -864,7 +869,7 @@ let drainMethod = "drain"
 // to be a place the function may change.
 function checkDrain(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, receiver ast.NodeID, mutates errs diag.ErrorList)
 	let (typed, t) = checkContent(c, p: p, ms: ms, e: receiver, errs: errs)
-	if t == ast.noType then return
+	if t == ast.failedType then return
 	if ast.originOf(ms.types, reads: p.types, t: t) != p.builtins.arrayOrigin 'notArray'
 		failAt(c, p: p, ms: ms, node: receiver, code: diag.errTypeMismatch, msg: "a `for` over `{drainMethod}()` walks an `Array`, moving each element out, and '{nameOfType(p, ms: ms, t: typed)}' is not one; walk it with `for x in` and the value itself", errs: errs)
 		return
@@ -882,7 +887,7 @@ end 'checkDrain'
 function checkEnumerated(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, receiver ast.NodeID, mutates errs diag.ErrorList)
 	ast.setForStmtFrom(ms.ownTree, id: s, value: receiver)
 	let (elem, lent) = forElement(c, p: p, ms: ms, s: s, source: receiver, errs: errs)
-	if elem == ast.noType then return
+	if elem == ast.failedType then return
 	let namesRef = ast.forStmtVarsRef(ms.tree(), id: s)
 	if ms.tree().listLen(namesRef) != 2 'notPair'
 		failAt(c, p: p, ms: ms, node: s, code: diag.errUnsupportedFeature, msg: "Unsupported: a `for` over `{enumeratedMethod}()` names the index and the element, `for (i, x) in xs.{enumeratedMethod}()`, with `_` for the one the body does not use", errs: errs)
@@ -929,29 +934,28 @@ function checkIteration(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	// What the type declares outranks what its extensions add: its own factory is called though an extension makes it a cursor.
 	let own = protocolCallTaking(c, p: p, ms: ms, t: t, name: createIteratorMethod, takesText: false)
 	if not isCursor(c, p: p, ms: ms, t: t, extended: false) and (own.found or not isCursor(c, p: p, ms: ms, t: t, extended: true)) 'factory'
-		if refusedHook(c, p: p, ms: ms, node: s, t: t, name: createIteratorMethod, errs: errs) then return ast.noType
+		if refusedHook(c, p: p, ms: ms, node: s, t: t, name: createIteratorMethod, errs: errs) then return ast.failedType
 		factory = own if own.found else extendedProtocolCall(c, p: p, ms: ms, t: t, name: createIteratorMethod, takesText: false)
 		if not factory.found 'none'
 			failNotIterable(c, p: p, ms: ms, s: s, t: typed, errs: errs)
-			return ast.noType
+			return ast.failedType
 		end 'none'
 		if factory.thrown != ast.noType and factory.thrown != p.builtins.iterationErrorTy 'otherError'
 			let errors = clashTypes(p, ms: ms, a: factory.thrown, b: p.builtins.iterationErrorTy)
-			failAt(c, p: p, ms: ms, node: s, code: diag.errUnsupportedFeature, msg: "Unsupported: `for … in` over a `{nameOfType(p, ms: ms, t: t)}`, whose `{createIteratorMethod}()` throws `{errors.first}` — the loop absorbs what the traversal protocol throws without binding it, which is sound only for the payload-free `{errors.second}`; a factory throwing anything else must be called with an explicit `try` and its result iterated", errs: errs)
-			return ast.noType
+			return failWith(nodeError(c, p: p, ms: ms, node: s, code: diag.errUnsupportedFeature, msg: "Unsupported: `for … in` over a `{nameOfType(p, ms: ms, t: t)}`, whose `{createIteratorMethod}()` throws `{errors.first}` — the loop absorbs what the traversal protocol throws without binding it, which is sound only for the payload-free `{errors.second}`; a factory throwing anything else must be called with an explicit `try` and its result iterated"), errs: errs)
 		end 'otherError'
-		if refuseUnclaimed(c, p: p, ms: ms, s: s, t: t, call: factory, name: createIteratorMethod, errs: errs) then return ast.noType
+		if refuseUnclaimed(c, p: p, ms: ms, s: s, t: t, call: factory, name: createIteratorMethod, errs: errs) then return ast.failedType
 		cursor = ast.contentType(ms.types, reads: p.types, t: factory.result)
 		if not isCursor(c, p: p, ms: ms, t: cursor, extended: true) 'notCursor'
 			failNotIterable(c, p: p, ms: ms, s: s, t: cursor, errs: errs)
-			return ast.noType
+			return ast.failedType
 		end 'notCursor'
 	end 'factory'
-	if refusedHook(c, p: p, ms: ms, node: s, t: cursor, name: currentMethod, errs: errs) or refusedHook(c, p: p, ms: ms, node: s, t: cursor, name: advanceMethod, errs: errs) then return ast.noType
+	if refusedHook(c, p: p, ms: ms, node: s, t: cursor, name: currentMethod, errs: errs) or refusedHook(c, p: p, ms: ms, node: s, t: cursor, name: advanceMethod, errs: errs) then return ast.failedType
 	let current = extendedProtocolCall(c, p: p, ms: ms, t: cursor, name: currentMethod, takesText: false)
 	let advance = extendedProtocolCall(c, p: p, ms: ms, t: cursor, name: advanceMethod, takesText: false)
 	if refuseUnclaimed(c, p: p, ms: ms, s: s, t: cursor, call: current, name: currentMethod, errs: errs) or refuseUnclaimed(c, p: p, ms: ms, s: s, t: cursor, call: advance, name: advanceMethod, errs: errs) 'unclaimed'
-		return ast.noType
+		return ast.failedType
 	end 'unclaimed'
 	refuseTakenCursor(c, p: p, ms: ms, s: s, call: current, name: currentMethod, fix: "declare '{currentMethod}()' with no receiver convention, so that it reads the cursor", errs: errs)
 	refuseTakenCursor(c, p: p, ms: ms, s: s, call: advance, name: advanceMethod, fix: "declare '{advanceMethod}(mutates self)', so that it moves the cursor on in place", errs: errs)
@@ -960,26 +964,26 @@ function checkIteration(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	let lends = factory.found and factory.info.result == ast.ResultConv.resultBorrowed
 	if factory.found and not lends 'withFactory'
 		if refusesSuppliedCursor(c, p: p, ms: ms, s: s, call: current.info, name: currentMethod, errs: errs) or refusesSuppliedCursor(c, p: p, ms: ms, s: s, call: advance.info, name: advanceMethod, errs: errs) 'supplied'
-			return ast.noType
+			return ast.failedType
 		end 'supplied'
 		info.hasFactory = true
 		info.factory = factory.info.clone()
 		generic = generic or factory.generic
 	end 'withFactory'
 	if not requireProtocolVisible(c, p: p, ms: ms, s: s, call: factory, errs: errs) or not requireProtocolVisible(c, p: p, ms: ms, s: s, call: current, errs: errs) or not requireProtocolVisible(c, p: p, ms: ms, s: s, call: advance, errs: errs) 'hidden'
-		return ast.noType
+		return ast.failedType
 	end 'hidden'
 	if isFrozenType(p, ms: ms, t: typed) 'frozen'
 		// The loop calls the factory on the value, or, with none, the cursor's methods, on the value itself.
 		if factory.found 'made'
-			if not requireReadingWalk(c, p: p, ms: ms, s: s, call: factory, name: createIteratorMethod, errs: errs) then return ast.noType
+			if not requireReadingWalk(c, p: p, ms: ms, s: s, call: factory, name: createIteratorMethod, errs: errs) then return ast.failedType
 		end 'made' else 'itself'
-			if not requireReadingWalk(c, p: p, ms: ms, s: s, call: advance, name: advanceMethod, errs: errs) then return ast.noType
-			if not requireReadingWalk(c, p: p, ms: ms, s: s, call: current, name: currentMethod, errs: errs) then return ast.noType
+			if not requireReadingWalk(c, p: p, ms: ms, s: s, call: advance, name: advanceMethod, errs: errs) then return ast.failedType
+			if not requireReadingWalk(c, p: p, ms: ms, s: s, call: current, name: currentMethod, errs: errs) then return ast.failedType
 		end 'itself'
 	end 'frozen'
-	if lends and not walkLentCursor(c, p: p, ms: ms, s: s, factory: factory, errs: errs) then return ast.noType
-	if not recordCall(c, p: p, ms: ms, at: s, record: RecordedCall.iteration(info), errs: errs) then return ast.noType
+	if lends and not walkLentCursor(c, p: p, ms: ms, s: s, factory: factory, errs: errs) then return ast.failedType
+	if not recordCall(c, p: p, ms: ms, at: s, record: RecordedCall.iteration(info), errs: errs) then return ast.failedType
 	let off = offsetOf(c, p: p, ms: ms, node: s)
 	queueProtocolBounds(c, p: p, ms: ms, off: off, call: factory, own: walked)
 	let cursorBrand = recordWalk(c, p: p, ms: ms, s: s, source: Through.make(walked, ty: t), factory: factory, current: current)
@@ -1322,10 +1326,10 @@ function forVariableType(mutates c Checker, p ast.Project, mutates ms ast.Module
 	if typeIsNamedInt(ms.types, reads: p.types, t: lowerTy) or typeIsNamedInt(ms.types, reads: p.types, t: upperTy) 'named'
 		return unifyInts(c, p: p, ms: ms, off: off, clash: Clash.other, l: lowerTy, r: upperTy, errs: errs)
 	end 'named'
-	if not literalIsSigned(c, p: p, ms: ms, e: ast.forStmtFrom(ms.tree(), id: s), t: lowerTy, errs: errs) then return ast.noType
+	if not literalIsSigned(c, p: p, ms: ms, e: ast.forStmtFrom(ms.tree(), id: s), t: lowerTy, errs: errs) then return ast.failedType
 	let upperOff = offsetOf(c, p: p, ms: ms, node: ast.forStmtTo(ms.tree(), id: s))
-	if not literalIsSigned(c, p: p, ms: ms, e: ast.forStmtTo(ms.tree(), id: s), t: upperTy, errs: errs) then return ast.noType
-	if wordOf(c, p: p, ms: ms, off: upperOff, l: lowerTy, r: upperTy, errs: errs) == ast.noType then return ast.noType
+	if not literalIsSigned(c, p: p, ms: ms, e: ast.forStmtTo(ms.tree(), id: s), t: upperTy, errs: errs) then return ast.failedType
+	if wordOf(c, p: p, ms: ms, off: upperOff, l: lowerTy, r: upperTy, errs: errs) == ast.failedType then return ast.failedType
 	let lo = heldLo(ms.types, reads: p.types, t: lowerTy)
 	var hi = heldHi(ms.types, reads: p.types, t: upperTy)
 	if not ast.forStmtInclusive(ms.tree(), id: s) then hi = hi.sub(ast.I128.one())
@@ -1342,10 +1346,9 @@ function selfVariableType(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	let selfTy = lowerTy if selfBelow else upperTy
 	let otherTy = upperTy if selfBelow else lowerTy
 	if otherTy != selfTy and not isConstInt(p, ms: ms, t: otherTy) 'mixed'
-		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: upperNode if selfBelow else lowerNode), code: diag.errTypeMismatch, msg: operandDoesNotFit(p, ms: ms, operand: otherTy, alias: selfTy), errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errTypeMismatch, message: operandDoesNotFit(p, ms: ms, operand: otherTy, alias: selfTy), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: upperNode if selfBelow else lowerNode)), errs: errs)
 	end 'mixed'
-	if not literalIsSigned(c, p: p, ms: ms, e: lowerNode, t: lowerTy, errs: errs) or not literalIsSigned(c, p: p, ms: ms, e: upperNode, t: upperTy, errs: errs) then return ast.noType
+	if not literalIsSigned(c, p: p, ms: ms, e: lowerNode, t: lowerTy, errs: errs) or not literalIsSigned(c, p: p, ms: ms, e: upperNode, t: upperTy, errs: errs) then return ast.failedType
 	return selfTy
 end 'selfVariableType'
 
@@ -1361,8 +1364,8 @@ function checkLet(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	if initNode == 0 'declaredOnly'
 		let owner = c.owner
 		let declared = resolveTypeRef(c, p: p, ms: ms, tr: ast.letStmtType(ms.tree(), id: s), selfTy: owner, place: TypePlace.local, errs: errs)
-		if declared == ast.noType 'badType'
-			bindLet(c, p: p, ms: ms, s: s, name: name, t: ast.noType, isVar: isVar, off: off, errs: errs)
+		if declared == ast.failedType 'badType'
+			bindLet(c, p: p, ms: ms, s: s, name: name, t: ast.failedType, isVar: isVar, off: off, errs: errs)
 			return
 		end 'badType'
 		let local = declareLet(c, p: p, ms: ms, s: s, name: name, t: declared, isVar: isVar, off: off, errs: errs)
@@ -1370,8 +1373,8 @@ function checkLet(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		return
 	end 'declaredOnly'
 	let checked = checkExpr(c, p: p, ms: ms, e: initNode, errs: errs)
-	if checked == ast.noType 'badInit'
-		bindLet(c, p: p, ms: ms, s: s, name: name, t: ast.noType, isVar: isVar, off: off, errs: errs)
+	if checked == ast.failedType 'badInit'
+		bindLet(c, p: p, ms: ms, s: s, name: name, t: ast.failedType, isVar: isVar, off: off, errs: errs)
 		return
 	end 'badInit'
 	let t = varAlias(c, p: p, ms: ms, isVar: isVar, initNode: initNode, t: checked, errs: errs)
@@ -1380,18 +1383,18 @@ function checkLet(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	// hold it.
 	let wide = not isVar and isConstInt(p, ms: ms, t: t) and heldLo(ms.types, reads: p.types, t: t).gt(ast.I128.i64Max())
 	if not wide and not literalIsSigned(c, p: p, ms: ms, e: initNode, t: t, errs: errs) 'wide'
-		bindLet(c, p: p, ms: ms, s: s, name: name, t: ast.noType, isVar: isVar, off: off, errs: errs)
+		bindLet(c, p: p, ms: ms, s: s, name: name, t: ast.failedType, isVar: isVar, off: off, errs: errs)
 		return
 	end 'wide'
 	if t == p.builtins.voidTy or t == p.builtins.neverTy 'noValue'
 		if not failVoidTry(c, p: p, ms: ms, e: initNode, errs: errs) and not refuseVoidOperand(c, p: p, ms: ms, operand: initNode, t: t, errs: errs) 'plain'
 			failAt(c, p: p, ms: ms, node: initNode, code: diag.errTypeMismatch, msg: "'{name}' is bound to an expression with no value", errs: errs)
 		end 'plain'
-		bindLet(c, p: p, ms: ms, s: s, name: name, t: ast.noType, isVar: isVar, off: off, errs: errs)
+		bindLet(c, p: p, ms: ms, s: s, name: name, t: ast.failedType, isVar: isVar, off: off, errs: errs)
 		return
 	end 'noValue'
 	if isVar and refusesVarStart(c, p: p, ms: ms, initNode: initNode, t: t, errs: errs) 'bareNumber'
-		bindLet(c, p: p, ms: ms, s: s, name: name, t: ast.noType, isVar: isVar, off: off, errs: errs)
+		bindLet(c, p: p, ms: ms, s: s, name: name, t: ast.failedType, isVar: isVar, off: off, errs: errs)
 		return
 	end 'bareNumber'
 	let local = declareLet(c, p: p, ms: ms, s: s, name: name, t: t, isVar: isVar, off: off, errs: errs)
@@ -1726,7 +1729,7 @@ function checkAssign(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	end 'field'
 	let placeBrand = brandOf(c, p: p, ms: ms, e: targetNode)
 	let value = checkExpecting(c, p: p, ms: ms, e: valueNode, want: target, errs: errs, brand: placeBrand)
-	if value == ast.noType then return
+	if value == ast.failedType then return
 	if k == ast.NodeKind.nameExpr and not deferredField then noteStore(c, p: p, ms: ms, target: targetNode, value: valueNode)
 	let at = ms.tree().nameExprStart(targetNode) if deferredField else placeOffset(c, p: p, ms: ms, place: targetNode)
 	let held = k == ast.NodeKind.nameExpr and not namesAssignable(c, node: targetNode)
@@ -1813,28 +1816,25 @@ end 'holdVerifiedMisfits'
 // would leave no place to write, and a try of a variable covers no call.
 function checkTryTarget(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, targetNode ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	if ast.tryFailure(ms.tree(), e: targetNode).handles() 'handles'
-		failAt(c, p: p, ms: ms, node: s, code: diag.errUnexpectedToken, msg: "a try before an assignment's target passes its failure on, so it takes no 'otherwise'; handle the failure in a try block around the assignment", errs: errs)
-		return ast.noType
+		return failWith(nodeError(c, p: p, ms: ms, node: s, code: diag.errUnexpectedToken, msg: "a try before an assignment's target passes its failure on, so it takes no 'otherwise'; handle the failure in a try block around the assignment"), errs: errs)
 	end 'handles'
 	let inner = ast.tryExprE(ms.tree(), id: targetNode)
 	if ms.tree().kindOf(inner) != ast.NodeKind.memberExpr then return failTryTarget(c, p: p, ms: ms, s: s, errs: errs)
 	c.assigned = inner
 	let target = checkTry(c, p: p, ms: ms, e: targetNode, errs: errs)
 	c.assigned = 0 as ast.NodeID
-	if target == ast.noType then return ast.noType
+	if target == ast.failedType then return ast.failedType
 	// A static let read through its type is a name, which the check finds only once it types the member.
 	if isTypedName(c, ms: ms, e: inner) then return failTryTarget(c, p: p, ms: ms, s: s, errs: errs)
 	if memberKindOf(c, node: inner) != ast.MemberKind.memberField 'notField'
-		failAt(c, p: p, ms: ms, node: s, code: diag.errAssignToImmutable, msg: "'{ast.memberExprName(ms.tree(), id: inner)}' cannot be assigned", errs: errs)
-		return ast.noType
+		return failWith(nodeError(c, p: p, ms: ms, node: s, code: diag.errAssignToImmutable, msg: "'{ast.memberExprName(ms.tree(), id: inner)}' cannot be assigned"), errs: errs)
 	end 'notField'
 	return target
 end 'checkTryTarget'
 
 // failTryTarget refuses a try before the target of the assignment s that is no field of what a call lends.
 function failTryTarget(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
-	failAt(c, p: p, ms: ms, node: s, code: diag.errUnexpectedToken, msg: "a try before an assignment's target covers a field of what a call lends, as in 'try p.get(k).n = v'; assign a variable without it", errs: errs)
-	return ast.noType
+	return failWith(nodeError(c, p: p, ms: ms, node: s, code: diag.errUnexpectedToken, msg: "a try before an assignment's target covers a field of what a call lends, as in 'try p.get(k).n = v'; assign a variable without it"), errs: errs)
 end 'failTryTarget'
 
 // namesAssignable is whether the name that an assignment targets is a variable of its own. The element that a loop lends is
@@ -1949,7 +1949,7 @@ end 'checkStanding'
 function returnedAs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, at diag.U32, t ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	if t == ast.noType or t == p.builtins.neverTy then return t
 	let ret = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).retTy
-	if refusesRefusedConstant(c, p: p, ms: ms, node: node, at: at, src: t, target: ret, errs: errs) then return ast.noType
+	if refusesRefusedConstant(c, p: p, ms: ms, node: node, at: at, src: t, target: ret, errs: errs) then return ast.failedType
 	if convertsInteger(p, ms: ms, src: t, dst: ret, targetReads: c.reads) or convertsFloat(p, ms: ms, src: t, dst: ret) 'converts'
 		c.typing.returnedNumbers.insert(node as Count, value: operationOver(t))
 		return ret
@@ -1958,13 +1958,12 @@ function returnedAs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		// A return re-brands a function value of the right shape, as in maxon.
 		if shapeFits(p, ms: ms, src: t, dst: ret, targetReads: c.reads) then return ret
 		let names = clashNames(c, p: p, ms: ms, a: ret, b: t)
-		checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: diag.functionShapeReturned(names.first, got: names.second), errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errTypeMismatch, message: diag.functionShapeReturned(names.first, got: names.second), module: c.modID, offset: at), errs: errs)
 	end 'function'
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn)
 	if entry.result == ast.ResultConv.resultBorrowed and lendsContents(p, ms: ms, t: t, want: ret) then return ret
 	let brand = heldBrand(entry.retBrand)
-	return ret if coerce(c, p: p, ms: ms, node: node, at: at, src: t, target: ret, wrong: Mismatch.returned(returnerOf(c)), errs: errs, brand: brand) else ast.noType
+	return ret if coerce(c, p: p, ms: ms, node: node, at: at, src: t, target: ret, wrong: Mismatch.returned(returnerOf(c)), errs: errs, brand: brand) else ast.failedType
 end 'returnedAs'
 
 function returnerOf(c Checker) returns Returner
@@ -2033,7 +2032,7 @@ function inferReturned(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	markResultLiterals(c, p: p, ms: ms, value: value)
 	let hint = resultHintAround(c)
 	let given = checkExpecting(c, p: p, ms: ms, e: value, want: hint, errs: errs, isHint: true)
-	if given == ast.noType then return
+	if given == ast.failedType then return
 	if hint != ast.noType and not keepsOwnType(c, p: p, ms: ms, t: given, hint: hint) 'hinted'
 		ms.funcs.openEntry(c.fn).retTy = hint
 		_ = coerce(c, p: p, ms: ms, node: value, at: offsetOf(c, p: p, ms: ms, node: s), src: given, target: hint, wrong: Mismatch.returned(returnerOf(c)), errs: errs)
@@ -2051,7 +2050,7 @@ function checkThrow(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	end 'deferred'
 	let value = ast.throwStmtValue(ms.tree(), id: s)
 	let e = checkExpr(c, p: p, ms: ms, e: value, errs: errs)
-	if e == ast.noType then return
+	if e == ast.failedType then return
 	if not ast.isErrorType(ms.types, reads: p.types, t: e) 'notError'
 		failAt(c, p: p, ms: ms, node: s, code: diag.errTypeMismatch, msg: diag.thrownValueNotAnErrorEnum(), errs: errs)
 		return
@@ -2313,8 +2312,7 @@ function handlerError(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	var droppable = ""
 	if ms.tree().kindOf(s) == ast.NodeKind.tryStmt and allDroppable(c, p: p, ms: ms, errors: caught.errors) then droppable = binding.clone()
 	let remedy = partedRemedy(ms.tree(), first: table.itemAt(caught.sources, at: 0), second: table.itemAt(caught.sources, at: 1))
-	failAt(c, p: p, ms: ms, node: table.itemAt(caught.sources, at: 1), code: diag.errTryCoversTwoErrors, msg: twoErrorsText(first, second: second, remedy: remedy, droppable: droppable), errs: errs)
-	return ast.noType
+	return failWith(nodeError(c, p: p, ms: ms, node: table.itemAt(caught.sources, at: 1), code: diag.errTryCoversTwoErrors, msg: twoErrorsText(first, second: second, remedy: remedy, droppable: droppable)), errs: errs)
 end 'handlerError'
 
 // allDroppable is whether the code here may drop each of errors.

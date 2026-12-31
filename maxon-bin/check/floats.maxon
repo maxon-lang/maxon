@@ -23,10 +23,10 @@ end 'typeIsAnonFloat'
 // float's bounds decide even the error type of the promise an async call gives.
 function callTrunc(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, specs ast.ParamSpecList, consumes info ast.CallInfo, mutates errs diag.ErrorList) returns ast.TypeID
 	let names = ParamNames.declared(info.fn)
-	let ordered = try orderArgs(c, p: p, ms: ms, call: call, callee: callee, names: names, specs: specs, errs: errs) otherwise return ast.noType
+	let ordered = try orderArgs(c, p: p, ms: ms, call: call, callee: callee, names: names, specs: specs, errs: errs) otherwise return ast.failedType
 	let arg = try ordered.first() otherwise panic("check: trunc takes one argument")
 	let src = checkExpecting(c, p: p, ms: ms, e: arg, want: ast.noType, errs: errs)
-	if src == ast.noType then return ast.noType
+	if src == ast.failedType then return ast.failedType
 	var typed = info
 	if ast.isIntType(ms.types, reads: p.types, t: src) 'identity'
 		typed.ordered = ordered.clone()
@@ -39,13 +39,12 @@ function callTrunc(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	var arithmetic = operationOver(operand)
 	if not ast.floatTruncFits(bounds.lo) or not ast.floatTruncFits(bounds.hi) 'overflow'
 		if isConstFloat(p, ms: ms, t: src) 'constant'
-			failAt(c, p: p, ms: ms, node: call, code: diag.errTypeMismatch, msg: "the constant expression 'trunc({floatValueText(p, ms: ms, t: src)})' overflows FullRangeInt", errs: errs)
-			return ast.noType
+			return failWith(nodeError(c, p: p, ms: ms, node: call, code: diag.errTypeMismatch, msg: "the constant expression 'trunc({floatValueText(p, ms: ms, t: src)})' overflows FullRangeInt"), errs: errs)
 		end 'constant'
 		typed.failure = p.builtins.arithmeticErrorTy
 		arithmetic.fails = ast.failOverflow
 	end 'overflow'
-	if not recordsCall(c, p: p, ms: ms, call: call, callee: callee, info: typed, names: names, argsChecked: true, sends: false, errs: errs) then return ast.noType
+	if not recordsCall(c, p: p, ms: ms, call: call, callee: callee, info: typed, names: names, argsChecked: true, sends: false, errs: errs) then return ast.failedType
 	c.typing.arith.insert(call as Count, value: arithmetic)
 	return p.builtins.fullRangeIntTy
 end 'callTrunc'
@@ -56,27 +55,27 @@ end 'callTrunc'
 // the larger. A float on either side is the float function the built-in declares.
 function callPick(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, specs ast.ParamSpecList, consumes info ast.CallInfo, mutates errs diag.ErrorList) returns ast.TypeID
 	let names = ParamNames.declared(info.fn)
-	let ordered = try orderArgs(c, p: p, ms: ms, call: call, callee: callee, names: names, specs: specs, errs: errs) otherwise return ast.noType
+	let ordered = try orderArgs(c, p: p, ms: ms, call: call, callee: callee, names: names, specs: specs, errs: errs) otherwise return ast.failedType
 	let left = try ordered.first() otherwise panic("check: min and max take two arguments")
 	let right = try ordered.last() otherwise panic("check: min and max take two arguments")
 	let l = checkExpecting(c, p: p, ms: ms, e: left, want: ast.noType, errs: errs)
-	if l == ast.noType then return ast.noType
+	if l == ast.failedType then return ast.failedType
 	let r = checkExpecting(c, p: p, ms: ms, e: right, want: ast.noType, errs: errs)
-	if r == ast.noType then return ast.noType
+	if r == ast.failedType then return ast.failedType
 	var typed = info
 	if ast.isIntType(ms.types, reads: p.types, t: l) and ast.isIntType(ms.types, reads: p.types, t: r) 'integers'
 		let off = offsetOf(c, p: p, ms: ms, node: call)
 		let word = operandWord(c, p: p, ms: ms, off: off, op: callee, l: l, r: r, errs: errs)
-		if word == ast.noType then return ast.noType
+		if word == ast.failedType then return ast.failedType
 		let picked = pickedInteger(c, p: p, ms: ms, off: off, callee: callee, l: l, r: r, word: word, errs: errs)
-		if picked == ast.noType then return ast.noType
+		if picked == ast.noType then return ast.failedType
 		typed.ordered = ordered.clone()
 		let specs = specsTyped(typed.paramSpecs, first: l, second: r)
 		typed.takeSpecs(specs)
 		c.typing.calls.insert(call as Count, value: freeze(typed))
 		return picked
 	end 'integers'
-	if not recordsCall(c, p: p, ms: ms, call: call, callee: callee, info: typed, names: names, argsChecked: true, sends: false, errs: errs) then return ast.noType
+	if not recordsCall(c, p: p, ms: ms, call: call, callee: callee, info: typed, names: names, argsChecked: true, sends: false, errs: errs) then return ast.failedType
 	return p.builtins.anonFloatTy
 end 'callPick'
 
@@ -173,15 +172,13 @@ function checkFloatOp(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	if not isNumberType(p, ms: ms, t: l) or not isNumberType(p, ms: ms, t: r) 'nonNumeric'
 		// maxon reads both operands as numbers first (checkBinOpOperands), so a float beside what is no number is E2004.
 		let names = operandClash(c, p: p, ms: ms, e: e, l: l, r: r)
-		checkFail(c.modID, off: off, code: diag.errExpressionError, msg: diag.nonNumericOperands(names.first, right: names.second), errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errExpressionError, message: diag.nonNumericOperands(names.first, right: names.second), module: c.modID, offset: off), errs: errs)
 	end 'nonNumeric'
 	if op != "+" and op != "-" and op != "*" and op != "/" 'notArithmetic'
 		let names = operandClash(c, p: p, ms: ms, e: e, l: l, r: r)
-		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: "'{op}' needs integers, found {names.first} and {names.second}; a float has + - * / and no '{op}'", errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errTypeMismatch, message: "'{op}' needs integers, found {names.first} and {names.second}; a float has + - * / and no '{op}'", module: c.modID, offset: off), errs: errs)
 	end 'notArithmetic'
-	if not requireFloatOperands(c, p: p, ms: ms, e: e, off: off, op: op, l: l, r: r, errs: errs) then return ast.noType
+	if not requireFloatOperands(c, p: p, ms: ms, e: e, off: off, op: op, l: l, r: r, errs: errs) then return ast.failedType
 	if ast.isNumberConstant(ms.types, reads: p.types, t: l) and ast.isNumberConstant(ms.types, reads: p.types, t: r) 'folded'
 		return ast.internConstFloat(ms.types, reads: p.types, bits: foldFloat(op, a: constantBits(p, ms: ms, t: l), b: constantBits(p, ms: ms, t: r)))
 	end 'folded'
@@ -204,9 +201,9 @@ function checkFloatComparison(mutates c Checker, p ast.Project, mutates ms ast.M
 	if not isNumberType(p, ms: ms, t: l) or not isNumberType(p, ms: ms, t: r) 'notNumbers'
 		let names = operandClash(c, p: p, ms: ms, e: e, l: l, r: r)
 		failComparison(c, p: p, ms: ms, e: e, l: l, r: r, names: names, errs: errs)
-		return ast.noType
+		return ast.failedType
 	end 'notNumbers'
-	if not requireFloatOperands(c, p: p, ms: ms, e: e, off: off, op: op, l: l, r: r, errs: errs) then return ast.noType
+	if not requireFloatOperands(c, p: p, ms: ms, e: e, off: off, op: op, l: l, r: r, errs: errs) then return ast.failedType
 	return p.builtins.boolTy
 end 'checkFloatComparison'
 

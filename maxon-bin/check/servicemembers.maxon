@@ -88,12 +88,12 @@ end 'WrittenMember'
 // with Small`, and written bare inside the service at its own parameters); writtenAt is the type reference that writes them,
 // where one does: a value's head names the owner's origin, whose arguments a value infers as any generic type's does.
 function serviceMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, site ServiceMemberSite, consumes writtenAt WrittenMember, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	if refusesServiceOwner(c, p: p, ms: ms, owner: owner, site: site, errs: errs) then return ast.noType
+	if refusesServiceOwner(c, p: p, ms: ms, owner: owner, site: site, errs: errs) then return ast.failedType
 	let instance = match consumes writtenAt 'written'
 		asType(tr) gives writtenInstance(c, p: p, ms: ms, tr: tr, off: site.off, target: owner, selfTy: selfTy, errs: errs)
 		asValue gives owner
 	end 'written'
-	if instance == ast.noType then return ast.noType
+	if instance == ast.noType then return ast.failedType
 	// A typealias of an instance, `IntBox.put.sendError`, names what the service's declaration has, at that instance.
 	let declared = ast.originOf(ms.types, reads: p.types, t: owner)
 	var made = site.clone()
@@ -150,10 +150,9 @@ function requestUnionAt(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	// The declare stage of the service's module may still run beside this module's typealiases, which name the union unread.
 	let settled = c.typing.declared or site.owner.module == c.modID
 	if settled and ast.typeEntry(ms.types, reads: p.types, t: made).refused 'unmade'
-		diag.pushConsequence(errs, code: diag.errUnknownType, message: "Unknown type '{site.written}': a parameter of a message of '{ast.declName(p, ref: site.owner)}' names no type, which is refused where it is declared, and the request union holds the arguments of every message", module: c.modID, offset: site.off)
-		return ast.noType
+		return failWith(diag.consequenceError(diag.errUnknownType, message: "Unknown type '{site.written}': a parameter of a message of '{ast.declName(p, ref: site.owner)}' names no type, which is refused where it is declared, and the request union holds the arguments of every message", module: c.modID, offset: site.off), errs: errs)
 	end 'unmade'
-	if refusesMessageNames(c, p: p, owner: site.owner, off: site.off, errs: errs) then return ast.noType
+	if refusesMessageNames(c, p: p, owner: site.owner, off: site.off, errs: errs) then return ast.failedType
 	let own = atOwnParams(p, ms: ms, t: made)
 	return atServiceInstance(p, ms: ms, t: own, instance: instance)
 end 'requestUnionAt'
@@ -228,21 +227,19 @@ end 'madeAcross'
 // case. A name that no error answers to is refused, with the reason, and so is one that two interfaces the named one extends
 // declare, which a send through its handle is refused as.
 function sendErrorNamed(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ServiceMemberSite, nt ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	if madeAcross(c, p: p, site: site, errs: errs) then return ast.noType
+	if madeAcross(c, p: p, site: site, errs: errs) then return ast.failedType
 	if not c.typing.declared and site.owner.module == c.modID and ast.typeKind(ms.types, reads: p.types, t: nt) == ast.TypeKind.interfaceTy and (try waitingForAliases(c, p: p, ms: ms).get(site.owner.ordinal as Count) otherwise panic("waiting: index out of range")) != 0 'unsettled'
 		// The interfaces it extends are declared after the module's typealiases, so which of them declares the requirement,
 		// whose error the name is, is not known yet.
-		checkFail(c.modID, off: site.off, code: diag.errUnsupportedFeature, msg: "Unsupported: a typealias names '{site.written}', and the interfaces that '{ast.declName(p, ref: site.owner)}' extends are declared after the module's typealiases, which its 'extends' clause names: name it where it is used, in a signature or a body", errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errUnsupportedFeature, message: "Unsupported: a typealias names '{site.written}', and the interfaces that '{ast.declName(p, ref: site.owner)}' extends are declared after the module's typealiases, which its 'extends' clause names: name it where it is used, in a signature or a body", module: c.modID, offset: site.off), errs: errs)
 	end 'unsettled'
 	let name = MessageMemberName.make(nt, site: site.clone())
-	match consumes sendKindNamed(AskedFrom.declaring(c.modID), p: p, ms: ms, nt: nt, message: site.message) 'kind'
-		found(kind) then return kindSendError(c, p: p, ms: ms, name: name, kind: kind, errs: errs)
-		undeclared(declaring) then return pendingOrRefused(c, p: p, ms: ms, name: name, member: ast.ServiceMember.sendError, declaring: declaring, errs: errs)
-		twice(first, second) then checkFail(c.modID, off: site.off, code: diag.errAmbiguousBound, msg: requiredTwice(site.message, first: first, second: second, through: "'{site.written}' names the error of a send of"), errs: errs)
-		absent then return pendingOrRefused(c, p: p, ms: ms, name: name, member: ast.ServiceMember.sendError, declaring: nt, errs: errs)
+	return match consumes sendKindNamed(AskedFrom.declaring(c.modID), p: p, ms: ms, nt: nt, message: site.message) 'kind'
+		found(kind) gives kindSendError(c, p: p, ms: ms, name: name, kind: kind, errs: errs)
+		undeclared(declaring) gives pendingOrRefused(c, p: p, ms: ms, name: name, member: ast.ServiceMember.sendError, declaring: declaring, errs: errs)
+		twice(first, second) gives failWith(diag.siteError(diag.errAmbiguousBound, message: requiredTwice(site.message, first: first, second: second, through: "'{site.written}' names the error of a send of"), module: c.modID, offset: site.off), errs: errs)
+		absent gives pendingOrRefused(c, p: p, ms: ms, name: name, member: ast.ServiceMember.sendError, declaring: nt, errs: errs)
 	end 'kind'
-	return ast.noType
 end 'sendErrorNamed'
 
 // kindSendError is the error of the send of kind, the message or requirement that name names: the one its module made, or
@@ -262,7 +259,7 @@ function pendingOrRefused(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		return atOwnParams(p, ms: ms, t: shell)
 	end 'pending'
 	refuseMemberName(c, p: p, ms: ms, name: name, member: member, errs: errs)
-	return ast.noType
+	return ast.failedType
 end 'pendingOrRefused'
 
 // awaitErrorNamed is the error of the await of the reply of the message that site, `Worker.work.awaitError`, names through
@@ -270,7 +267,7 @@ end 'pendingOrRefused'
 // yet, a type made empty here for declareMessageErrors to give its cases. It is one enum whatever instance of a generic service
 // names it, since an enum takes no type parameters. A name that no error answers to is refused with the reason.
 function awaitErrorNamed(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ServiceMemberSite, nt ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	if madeAcross(c, p: p, site: site, errs: errs) then return ast.noType
+	if madeAcross(c, p: p, site: site, errs: errs) then return ast.failedType
 	let name = MessageMemberName.make(nt, site: site.clone())
 	if ast.typeEntry(ms.types, reads: p.types, t: nt).isService 'service'
 		let fid = methodNamed(p, ms: ms, t: nt, name: site.message)
@@ -278,7 +275,7 @@ function awaitErrorNamed(mutates c Checker, p ast.Project, mutates ms ast.Module
 		return pendingOrRefused(c, p: p, ms: ms, name: name, member: ast.ServiceMember.awaitError, declaring: nt, errs: errs)
 	end 'service'
 	refuseMemberName(c, p: p, ms: ms, name: name, member: ast.ServiceMember.awaitError, errs: errs)
-	return ast.noType
+	return ast.failedType
 end 'awaitErrorNamed'
 
 // NameRefusal is why no type answers to a name of a member of a message, and whether a built-in send error is the answer.

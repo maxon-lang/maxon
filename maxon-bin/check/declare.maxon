@@ -805,12 +805,12 @@ function errorOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s
 	if t == ast.noType and namesServiceMember(p, ms: ms, tr: throwsRef) 'serviceMember'
 		// The name of a member the compiler makes for a service says itself why it names none.
 		errs.append(unresolved)
-		return ast.noType
+		return ast.failedType
 	end 'serviceMember'
 	if t == ast.noType and unresolved.count() > 0 and not namesNoType(unresolved) 'refused'
 		// The clause's name is refused, or follows from another error, which reported it.
 		errs.append(unresolved)
-		return ast.noType
+		return ast.failedType
 	end 'refused'
 	// A requirement's clause that names no error is refused at each method that meets it, as maxon refuses it.
 	if requirement and (t == ast.noType or (ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.interfaceTy and not ast.isErrorType(ms.types, reads: p.types, t: t))) 'deferred'
@@ -820,20 +820,16 @@ function errorOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s
 		// A name that another module declares is written with its module, as any other type name is, which the error's fix does.
 		for missed in unresolved 'bare'
 			if missed.unqualified != "" 'another'
-				ast.pushNameMiss(p, errs: errs, code: diag.errThrowsNotAnErrorEnum, message: diag.throwsNamesNoError(ast.typeRefWritten(ms.tree(), tr: throwsRef)), module: c.modID, offset: off, name: missed.unqualified.clone(), at: missed.unqualifiedAt)
-				return ast.noType
+				return failWith(ast.nameMiss(p, code: diag.errThrowsNotAnErrorEnum, message: diag.throwsNamesNoError(ast.typeRefWritten(ms.tree(), tr: throwsRef)), module: c.modID, offset: off, name: missed.unqualified.clone(), at: missed.unqualifiedAt), errs: errs)
 			end 'another'
 		end 'bare'
-		checkFail(c.modID, off: off, code: diag.errThrowsNotAnErrorEnum, msg: diag.throwsNamesNoError(ast.typeRefWritten(ms.tree(), tr: throwsRef)), errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errThrowsNotAnErrorEnum, message: diag.throwsNamesNoError(ast.typeRefWritten(ms.tree(), tr: throwsRef)), module: c.modID, offset: off), errs: errs)
 	end 'unresolved'
 	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.interfaceTy 'interface'
-		checkFail(c.modID, off: off, code: diag.errThrowsNotAnErrorEnum, msg: diag.throwsNamesAnInterface(ast.typeRefWritten(ms.tree(), tr: throwsRef)), errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errThrowsNotAnErrorEnum, message: diag.throwsNamesAnInterface(ast.typeRefWritten(ms.tree(), tr: throwsRef)), module: c.modID, offset: off), errs: errs)
 	end 'interface'
 	if not ast.isErrorType(ms.types, reads: p.types, t: t) 'notError'
-		checkFail(c.modID, off: off, code: diag.errThrowsNotAnErrorEnum, msg: diag.throwsNamesNoError(ast.typeRefWritten(ms.tree(), tr: throwsRef)), errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errThrowsNotAnErrorEnum, message: diag.throwsNamesNoError(ast.typeRefWritten(ms.tree(), tr: throwsRef)), module: c.modID, offset: off), errs: errs)
 	end 'notError'
 	queuePlace(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: throwsRef), t: t, place: TypePlace.thrown)
 	return t
@@ -982,10 +978,10 @@ function defaultType(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	let headNode = defaultHead(ms.tree(), e: e)
 	if headNode != 0 'head'
 		let (stands, _) = defaultHeadType(c, p: p, ms: ms, head: headNode, errs: errs)
-		if not stands then return ast.noType
+		if not stands then return ast.failedType
 	end 'head'
 	refuseUninferrableDefault(c, p: p, ms: ms, e: e, errs: errs)
-	return ast.noType
+	return ast.failedType
 end 'defaultType'
 
 function refuseUninferrableDefault(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList)
@@ -1078,13 +1074,13 @@ function shapeType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	let head = defaultHead(ms.tree(), e: e)
 	if head != 0 'headed'
 		let (stands, nt) = defaultHeadType(c, p: p, ms: ms, head: head, errs: errs)
-		if not stands then return ast.noType
+		if not stands then return ast.failedType
 		if nt != ast.noType 'type'
 			return requireInstance(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: head), nt: nt, errs: errs)
 		end 'type'
 	end 'headed'
 	refuseUninferrableDefault(c, p: p, ms: ms, e: e, errs: errs)
-	return ast.noType
+	return ast.failedType
 end 'shapeType'
 
 // defaultEqualsOffset is where the `=` of a field's default stands, which maxon reports a default of a type parameter at.
@@ -1139,7 +1135,7 @@ function declareFieldDefaults(mutates c Checker, p ast.Project, mutates ms ast.M
 			end 'opaque'
 			// A refused default leaves the field no type: its uses are judged against none, as any expression's that an error
 			// refused.
-			let fieldTy = ast.noType if failedSince(errs, mark: mark) else t
+			let fieldTy = ast.failedType if failedSince(errs, mark: mark) else t
 			ms.types.openEntry(tid).fieldAt(i).ty = fieldTy
 			let field = try td.fields.get(i) otherwise panic("a type holds a field that it does not declare")
 			if field.typeRef == 0 then queuePlace(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: field.id), t: fieldTy, place: TypePlace.field, holder: tid)

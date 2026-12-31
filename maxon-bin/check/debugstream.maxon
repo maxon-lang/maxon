@@ -49,24 +49,22 @@ end 'giveNameIds'
 // longer than such a field counts has no place in the table.
 function callDebugStream(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, specs ast.ParamSpecList, consumes info ast.CallInfo, mutates errs diag.ErrorList) returns ast.TypeID
 	if emitsDebugStreamEvent(info.intrinsic) and c.statementCall != call 'value'
-		failAt(c, p: p, ms: ms, node: call, code: diag.errExpressionError, msg: diag.operandReturnsNoValue(callee), errs: errs)
-		return ast.noType
+		return failWith(nodeError(c, p: p, ms: ms, node: call, code: diag.errExpressionError, msg: diag.operandReturnsNoValue(callee)), errs: errs)
 	end 'value'
 	let names = ParamNames.declared(info.fn)
-	let ordered = try orderArgs(c, p: p, ms: ms, call: call, callee: callee, names: names, specs: specs, errs: errs) otherwise return ast.noType
+	let ordered = try orderArgs(c, p: p, ms: ms, call: call, callee: callee, names: names, specs: specs, errs: errs) otherwise return ast.failedType
 	var bound = specs.clone()
 	for i in 0 upto specs.count() 'args'
 		let t = checkArgExpecting(c, p: p, ms: ms, call: call, e: try ordered.get(i) otherwise panic("ordered: index out of range"), want: ast.noType, errs: errs)
-		if t == ast.noType then return ast.noType
+		if t == ast.failedType then return ast.failedType
 		if info.intrinsic == ast.Intrinsic.intrDebugStreamNameId 'name'
-			if refusesUnwrittenName(c, p: p, ms: ms, callee: callee, arg: try ordered.get(i) otherwise panic("ordered: index out of range"), t: t, errs: errs) then return ast.noType
+			if refusesUnwrittenName(c, p: p, ms: ms, callee: callee, arg: try ordered.get(i) otherwise panic("ordered: index out of range"), t: t, errs: errs) then return ast.failedType
 			continue 'args'
 		end 'name'
 		let wantsText = specs.get(i).ty == p.builtins.stringTy
 		let fits = t == p.builtins.stringTy if wantsText else ast.isIntType(ms.types, reads: p.types, t: t)
 		if not fits 'refused'
-			failAt(c, p: p, ms: ms, node: call, code: diag.errTypeMismatch, msg: diag.builtinArgTypeMismatch(callee, expected: "String" if wantsText else "int", got: nameOfType(p, ms: ms, t: t)), errs: errs)
-			return ast.noType
+			return failWith(nodeError(c, p: p, ms: ms, node: call, code: diag.errTypeMismatch, msg: diag.builtinArgTypeMismatch(callee, expected: "String" if wantsText else "int", got: nameOfType(p, ms: ms, t: t))), errs: errs)
 		end 'refused'
 		if not wantsText and ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.constInt 'word'
 			(try bound.get(i) otherwise panic("check: a debug stream argument with no parameter")).ty = t
@@ -76,13 +74,12 @@ function callDebugStream(mutates c Checker, p ast.Project, mutates ms ast.Module
 	typed.takeSpecs(bound)
 	let intrinsic = typed.intrinsic
 	let target = typed.fn
-	if not recordsCall(c, p: p, ms: ms, call: call, callee: callee, info: typed, names: names, argsChecked: true, sends: false, errs: errs) then return ast.noType
+	if not recordsCall(c, p: p, ms: ms, call: call, callee: callee, info: typed, names: names, argsChecked: true, sends: false, errs: errs) then return ast.failedType
 	if intrinsic == ast.Intrinsic.intrDebugStreamNameId 'id'
 		let arg = try ordered.get(0) otherwise panic("ordered: index out of range")
 		let name = ast.strPartsText(ms.tree(), partsRef: ast.strLitPartsRef(ms.tree(), id: arg))
 		if name.byteLength() > ast.debugStreamNameFieldMax 'long'
-			failAtStart(c, p: p, ms: ms, node: arg, code: diag.errUnsupported, msg: "Unsupported: a debug stream name of {name.byteLength()} bytes: a name has at most {ast.debugStreamNameFieldMax}", errs: errs)
-			return ast.noType
+			return failWith(diag.siteError(diag.errUnsupported, message: "Unsupported: a debug stream name of {name.byteLength()} bytes: a name has at most {ast.debugStreamNameFieldMax}", module: c.modID, offset: exprOffset(c, p: p, ms: ms, node: arg)), errs: errs)
 		end 'long'
 		c.nameCalls.push(NameCall.make(call, name: name))
 		return ast.internIntRange(ms.types, reads: p.types, aliasName: "", range: ast.TargetRange.single(ast.I128.zero(), hi: ast.I128.fromCount(ast.debugStreamNameFieldMax)), inferred: true)

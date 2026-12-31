@@ -123,10 +123,10 @@ end 'lendsContents'
 function checkMatch(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, core ast.NodeID, isExpr bool, mutates errs diag.ErrorList) returns ast.TypeID
 	var branches = beginBranches(c, p: p, ms: ms, clash: Clash.arms, off: offsetOf(c, p: p, ms: ms, node: core))
 	let read = readMatch(c, p: p, ms: ms, core: core, isExpr: isExpr, branches: branches, errs: errs)
-	if not isExpr then return p.builtins.voidTy if read and not branches.incomplete else ast.noType
+	if not isExpr then return p.builtins.voidTy if read and not branches.incomplete else ast.failedType
 	// Values that do not join are told beside what else refuses the match.
 	let at = joinBranches(c, p: p, ms: ms, branches: branches, errs: errs) if branches.hasValues() and not branches.unconverted else ast.noType
-	return at if read else ast.noType
+	return at if read else ast.failedType
 end 'checkMatch'
 
 // readMatch checks a match and reads the values that its arms give among those of branches (readBranch), and is whether it
@@ -135,7 +135,7 @@ end 'checkMatch'
 function readMatch(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, core ast.NodeID, isExpr bool, mutates branches BranchedValues, mutates errs diag.ErrorList) returns bool
 	let subject = ast.matchCoreSubject(ms.tree(), id: core)
 	let (subjectTy, st) = checkContent(c, p: p, ms: ms, e: subject, errs: errs)
-	if st == ast.noType then return false
+	if st == ast.failedType then return false
 	markMatchedBinding(c, p: p, ms: ms, subject: subject)
 	if not checkSubject(c, p: p, ms: ms, core: core, subject: subject, subjectTy: subjectTy, st: st, errs: errs) then return false
 	noteMatchSubjects(c, ms: ms, core: core)
@@ -375,7 +375,7 @@ function expectedGiven(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	let numbered = (wanted == ast.TypeKind.intRange or wanted == ast.TypeKind.floatRange) and enumNumber(p, ms: ms, t: t).isNumber()
 	if not numbered and not boxesInto(p, ms: ms, t: t, target: expect) then return t
 	if not coerce(c, p: p, ms: ms, node: node, at: offsetOf(c, p: p, ms: ms, node: node), src: t, target: expect, wrong: Mismatch.expectedGot, errs: errs) 'refused'
-		return ast.noType
+		return ast.failedType
 	end 'refused'
 	return expect
 end 'expectedGiven'
@@ -583,15 +583,14 @@ end 'SubjectDomain'
 // domain by its kind (E2028); it gives the literal's type, or none where the literal was refused.
 function checkPatternOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, st ast.TypeID, domain SubjectDomain, state MatchState, mutates errs diag.ErrorList) returns ast.TypeID
 	let checked = checkExpr(c, p: p, ms: ms, e: node, errs: errs)
-	if checked == ast.noType then return ast.noType
+	if checked == ast.failedType then return ast.failedType
 	let t = integerized(c, p: p, ms: ms, e: node, t: checked, other: st)
 	if domain.takes(ms.tree(), node: node) 'fits'
-		if ast.isIntegerSelf(ms.types, reads: p.types, t: st) and not literalIsSigned(c, p: p, ms: ms, e: node, t: t, errs: errs) then return ast.noType
+		if ast.isIntegerSelf(ms.types, reads: p.types, t: st) and not literalIsSigned(c, p: p, ms: ms, e: node, t: t, errs: errs) then return ast.failedType
 		return t
 	end 'fits'
 	let names = clashNames(c, p: p, ms: ms, a: t, b: st, aBrand: operandBrand(c, p: p, ms: ms, e: node, t: t), bBrand: state.subject)
-	checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: node), code: diag.errMatchTypeMismatch, msg: diag.patternTypeMismatch(names.first, scrutinee: names.second), errs: errs)
-	return ast.noType
+	return failWith(diag.siteError(diag.errMatchTypeMismatch, message: diag.patternTypeMismatch(names.first, scrutinee: names.second), module: c.modID, offset: exprOffset(c, p: p, ms: ms, node: node)), errs: errs)
 end 'checkPatternOperand'
 
 // operandFitsDomain is whether the literal at node is one that a pattern of the domain may be: an integer takes integer and

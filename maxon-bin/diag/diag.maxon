@@ -484,8 +484,12 @@ export function selfLentToChange(method String, typeName String) returns String
 	return "'{method}' lends 'self' to be changed, which is not supported for a '{typeName}': only a record held in place, one with no destructor whose fields are all scalars or such records, is lent as 'self'; return a field or an element of 'self', or make the change in '{method}'"
 end 'selfLentToChange'
 
+export function siteError(consumes code String, consumes message String, module ModuleID, offset U32) returns CompileError
+	return CompileError.atSite(code, message: message, site: Site.make(module, offset: offset))
+end 'siteError'
+
 export function pushSiteError(mutates errs ErrorList, consumes code String, consumes message String, module ModuleID, offset U32)
-	errs.push(CompileError.atSite(code, message: message, site: Site.make(module, offset: offset)))
+	errs.push(siteError(code, message: message, module: module, offset: offset))
 end 'pushSiteError'
 
 export function holdsSiteError(errs ErrorList, code String, message String, module ModuleID, offset U32) returns bool
@@ -495,26 +499,34 @@ export function holdsSiteError(errs ErrorList, code String, message String, modu
 	return false
 end 'holdsSiteError'
 
-// pushUnqualifiedErrorAt reports a name that was not found, which another module may declare, written at at, which may be
+// unqualifiedError reports a name that was not found, which another module may declare, written at at, which may be
 // another place than the error's.
-export function pushUnqualifiedErrorAt(mutates errs ErrorList, consumes code String, consumes message String, module ModuleID, offset U32, consumes name String, at U32)
-	var e = CompileError.atSite(code, message: message, site: Site.make(module, offset: offset))
+export function unqualifiedError(consumes code String, consumes message String, module ModuleID, offset U32, consumes name String, at U32) returns CompileError
+	var e = siteError(code, message: message, module: module, offset: offset)
 	e.unqualified = name
 	e.unqualifiedAt = at
-	errs.push(e)
-end 'pushUnqualifiedErrorAt'
+	return e
+end 'unqualifiedError'
 
-// pushFixedError is pushSiteError for an error whose message names a change that fixes it.
-export function pushFixedError(mutates errs ErrorList, consumes code String, consumes message String, module ModuleID, offset U32, consumes fix Fix)
-	var e = CompileError.atSite(code, message: message, site: Site.make(module, offset: offset))
+// fixedError is siteError for an error whose message names a change that fixes it.
+export function fixedError(consumes code String, consumes message String, module ModuleID, offset U32, consumes fix Fix) returns CompileError
+	var e = siteError(code, message: message, module: module, offset: offset)
 	e.fix = fix
-	errs.push(e)
+	return e
+end 'fixedError'
+
+export function pushFixedError(mutates errs ErrorList, consumes code String, consumes message String, module ModuleID, offset U32, consumes fix Fix)
+	errs.push(fixedError(code, message: message, module: module, offset: offset, fix: fix))
 end 'pushFixedError'
 
-export function pushConsequence(mutates errs ErrorList, consumes code String, consumes message String, module ModuleID, offset U32)
-	var e = CompileError.atSite(code, message: message, site: Site.make(module, offset: offset))
+export function consequenceError(consumes code String, consumes message String, module ModuleID, offset U32) returns CompileError
+	var e = siteError(code, message: message, module: module, offset: offset)
 	e.consequence = true
-	errs.push(e)
+	return e
+end 'consequenceError'
+
+export function pushConsequence(mutates errs ErrorList, consumes code String, consumes message String, module ModuleID, offset U32)
+	errs.push(consequenceError(code, message: message, module: module, offset: offset))
 end 'pushConsequence'
 
 // dropProvisionalSince makes each provisional error after mark a consequence, for a body that halted before maxon's semantic
@@ -556,22 +568,24 @@ export function shownSince(errs ErrorList, mark Count) returns bool
 	return false
 end 'shownSince'
 
-// pushQuietConsequence is pushConsequence for a consequence that the check goes on past (CompileError.goesOn).
-export function pushQuietConsequence(mutates errs ErrorList, consumes code String, consumes message String, module ModuleID, offset U32)
-	var e = CompileError.atSite(code, message: message, site: Site.make(module, offset: offset))
-	e.consequence = true
+// quietConsequenceError is consequenceError for a consequence that the check goes on past (CompileError.goesOn).
+export function quietConsequenceError(consumes code String, consumes message String, module ModuleID, offset U32) returns CompileError
+	var e = consequenceError(code, message: message, module: module, offset: offset)
 	e.goesOn = true
-	errs.push(e)
+	return e
+end 'quietConsequenceError'
+
+export function pushQuietConsequence(mutates errs ErrorList, consumes code String, consumes message String, module ModuleID, offset U32)
+	errs.push(quietConsequenceError(code, message: message, module: module, offset: offset))
 end 'pushQuietConsequence'
 
-// pushInPlaceOf is the consequence that stands where an error of code would: the check goes on past it in the same body
+// inPlaceError is the consequence that stands where an error of code would: the check goes on past it in the same body
 // exactly where it would past that error.
-export function pushInPlaceOf(mutates errs ErrorList, consumes code String, consumes message String, module ModuleID, offset U32)
-	var e = CompileError.atSite(code, message: message, site: Site.make(module, offset: offset))
-	e.consequence = true
+export function inPlaceError(consumes code String, consumes message String, module ModuleID, offset U32) returns CompileError
+	var e = consequenceError(code, message: message, module: module, offset: offset)
 	e.goesOn = not codeHalts(e.code)
-	errs.push(e)
-end 'pushInPlaceOf'
+	return e
+end 'inPlaceError'
 
 export function pushUnplacedError(mutates errs ErrorList, consumes code String, consumes message String)
 	errs.push(CompileError.unplaced(code, message: message))

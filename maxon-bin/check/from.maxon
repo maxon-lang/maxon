@@ -13,13 +13,12 @@ function checkFromExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	let head = ast.fromExprHead(ms.tree(), id: e)
 	let value = ast.fromExprValue(ms.tree(), id: e)
 	let (stands, ty) = headType(c, p: p, ms: ms, obj: head, errs: errs)
-	if not stands then return ast.noType
+	if not stands then return ast.failedType
 	if ty == ast.noType 'unnamed'
 		let mark = errs.count()
 		_ = checkExpr(c, p: p, ms: ms, e: head, errs: errs)
-		if failedSince(errs, mark: mark) then return ast.noType
-		failAt(c, p: p, ms: ms, node: head, code: diag.errUnknownType, msg: "'{placeText(ms.tree(), e: head)}' names no type: 'from' follows the name of the type that is written from the value", errs: errs)
-		return ast.noType
+		if failedSince(errs, mark: mark) then return ast.failedType
+		return failWith(nodeError(c, p: p, ms: ms, node: head, code: diag.errUnknownType, msg: "'{placeText(ms.tree(), e: head)}' names no type: 'from' follows the name of the type that is written from the value"), errs: errs)
 	end 'unnamed'
 	if ast.isLiteralCollection(ms.types, reads: p.types, t: ty) 'collection'
 		return checkFromCollection(c, p: p, ms: ms, e: e, ty: ty, value: value, errs: errs)
@@ -42,17 +41,16 @@ end 'refusesKeyedLiteral'
 function checkFromCollection(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, ty ast.TypeID, value ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let name = nameOfType(p, ms: ms, t: ty)
 	if ms.tree().kindOf(value) != ast.NodeKind.collectionLitExpr 'notLiteral'
-		failAt(c, p: p, ms: ms, node: value, code: diag.errTypeMismatch, msg: "'{name} from' takes an array literal: '{name} from [a, b]'", errs: errs)
-		return ast.noType
+		return failWith(nodeError(c, p: p, ms: ms, node: value, code: diag.errTypeMismatch, msg: "'{name} from' takes an array literal: '{name} from [a, b]'"), errs: errs)
 	end 'notLiteral'
-	if refusesKeyedLiteral(c, p: p, ms: ms, value: value, name: name, errs: errs) then return ast.noType
+	if refusesKeyedLiteral(c, p: p, ms: ms, value: value, name: name, errs: errs) then return ast.failedType
 	if ast.originOf(ms.types, reads: p.types, t: ty) == p.builtins.fixedArrayOrigin 'fixed'
 		return checkFromFixedArray(c, p: p, ms: ms, e: e, ty: ty, value: value, errs: errs)
 	end 'fixed'
 	let bare = ast.typeEntry(ms.types, reads: p.types, t: ty).typeParams.count() > 0
 	let want = expectedElements(c, p: p, ms: ms, e: e, ty: ty, errs: errs) if bare else ty
 	let literal = checkFromLiteral(c, p: p, ms: ms, e: e, value: value, want: want, place: ty, errs: errs)
-	if literal == ast.noType then return ast.noType
+	if literal == ast.noType then return ast.failedType
 	if not bare then return ty
 	let element = ast.typeArgAt(ms.types, reads: p.types, t: literal, index: 0)
 	let held = element if ast.originOf(ms.types, reads: p.types, t: ty) == p.builtins.arrayOrigin else growableElement(p, ms: ms, element: element)
@@ -130,7 +128,7 @@ end 'grownLiteral'
 function checkFromLiteral(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, value ast.NodeID, want ast.TypeID, place ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let brand = typeNameBrand(p, ms: ms, node: ast.fromExprHead(ms.tree(), id: e))
 	let literal = checkExpecting(c, p: p, ms: ms, e: value, want: want, errs: errs, brand: brand, isHint: c.expectIsHint)
-	if literal != ast.noType then _ = refusesBrand(c, p: p, ms: ms, e: value, expected: brand, place: place, wrong: Mismatch.expectedGot, at: offsetOf(c, p: p, ms: ms, node: value), errs: errs)
+	if literal != ast.failedType then _ = refusesBrand(c, p: p, ms: ms, e: value, expected: brand, place: place, wrong: Mismatch.expectedGot, at: offsetOf(c, p: p, ms: ms, node: value), errs: errs)
 	return literal
 end 'checkFromLiteral'
 
@@ -145,20 +143,19 @@ function checkFromFixedArray(mutates c Checker, p ast.Project, mutates ms ast.Mo
 		want = withElementsOf(c, p: p, ms: ms, node: e, orig: p.builtins.arrayOrigin, like: ty, errs: errs)
 	end 'stated'
 	let literal = checkFromLiteral(c, p: p, ms: ms, e: e, value: value, want: want, place: ty, errs: errs)
-	if literal == ast.noType then return ast.noType
+	if literal == ast.noType then return ast.failedType
 	let written = ms.tree().listLen(ast.collectionLitExprElemsRef(ms.tree(), id: value)) as Count
 	if ast.statesCount(ms.types, reads: p.types, t: ty) 'counted'
 		let count = ast.statedCount(ms.types, reads: p.types, t: ty)
 		if written != count 'otherCount'
-			failAt(c, p: p, ms: ms, node: value, code: diag.errTypeMismatch, msg: "'{nameOfType(p, ms: ms, t: ty)}' holds {count} elements, and the literal writes {written}: write exactly {count}", errs: errs)
-			return ast.noType
+			return failWith(nodeError(c, p: p, ms: ms, node: value, code: diag.errTypeMismatch, msg: "'{nameOfType(p, ms: ms, t: ty)}' holds {count} elements, and the literal writes {written}: write exactly {count}"), errs: errs)
 		end 'otherCount'
 		return ty
 	end 'counted'
 	var unsized = ty
 	if bare 'bare'
 		unsized = withElementsOf(c, p: p, ms: ms, node: e, orig: ty, like: literal, errs: errs)
-		if unsized == ast.noType then return ast.noType
+		if unsized == ast.noType then return ast.failedType
 	end 'bare'
 	return ast.countedType(ms.types, reads: p.types, unsized: unsized, count: written)
 end 'checkFromFixedArray'
@@ -194,7 +191,7 @@ function requireConformed(c Checker, p ast.Project, ms ast.ModuleState, head ast
 		if not isLibraryType(p, ms: ms, t: declared, row: ast.LibraryDecl.initableFromArrayLiteral) 'local'
 			failAt(c, p: p, ms: ms, node: head, code: diag.errTypeMismatch, msg: "an array literal requires '{arrayLiteralInterface}' to declare one type parameter for its element: write 'interface {arrayLiteralInterface} uses Element'", errs: errs)
 		end 'local'
-		return ast.noType
+		return ast.failedType
 	end 'conforms'
 	var names as ClashNames
 	if isArray and not p.library.isLoaded() 'withoutLibrary'
@@ -202,12 +199,12 @@ function requireConformed(c Checker, p ast.Project, ms ast.ModuleState, head ast
 	end 'withoutLibrary' else 'withInterface'
 		var iface = p.builtins.initableFromStringLiteralTy
 		if isArray 'array'
-			iface = try requiredLibraryType(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: head), row: ast.LibraryDecl.initableFromArrayLiteral, errs: errs) otherwise return ast.noType
+			iface = try requiredLibraryType(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: head), row: ast.LibraryDecl.initableFromArrayLiteral, errs: errs) otherwise return ast.failedType
 		end 'array'
 		names = clashTypes(p, ms: ms, a: t, b: iface)
 	end 'withInterface'
 	failAtUnlessRefused(c, p: p, ms: ms, t: t, wanted: ast.Wanted.conformance(name.clone()), node: head, code: diag.errTypeMismatch, msg: diag.typeDoesNotConform(names.first, interfaceName: names.second), errs: errs)
-	return ast.noType
+	return ast.failedType
 end 'requireConformed'
 
 // checkFromArrayLiteral types a type written from an array literal, which is a call of its `init` with the literal as the
@@ -219,10 +216,10 @@ end 'requireConformed'
 function checkFromArrayLiteral(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, head ast.NodeID, e ast.NodeID, ty ast.TypeID, value ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let name = nameOfType(p, ms: ms, t: ty)
 	let declared = requireConformed(c, p: p, ms: ms, head: head, t: ty, isArray: true, errs: errs)
-	if declared == ast.noType then return ast.noType
-	if refusesKeyedLiteral(c, p: p, ms: ms, value: value, name: name, errs: errs) then return ast.noType
+	if declared == ast.failedType then return ast.failedType
+	if refusesKeyedLiteral(c, p: p, ms: ms, value: value, name: name, errs: errs) then return ast.failedType
 	let init = literalInit(c, p: p, ms: ms, e: e, ty: ty, declared: declared, errs: errs)
-	if init == ast.noFunc then return ast.noType
+	if init == ast.noFunc then return ast.failedType
 	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).generics)
 	let specs = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).params.clone()
 	var made = ty
@@ -235,26 +232,26 @@ function checkFromArrayLiteral(mutates c Checker, p ast.Project, mutates ms ast.
 			let mark = errs.count()
 			let hints = hintedArguments(c, p: p, ms: ms, params: generics, specs: specs, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).retTy)
 			let literal = checkExpecting(c, p: p, ms: ms, e: value, want: hintAt(hints, index: 0), errs: errs, isHint: true)
-			if literal == ast.noType or failedSince(errs, mark: mark) then return ast.noType
+			if literal == ast.failedType or failedSince(errs, mark: mark) then return ast.failedType
 			chosen = ElementChoice.chosenBy(Reading.since(value, from: from, c: c))
 			try args.set(param, value: growableElement(p, ms: ms, element: ast.typeArgAt(ms.types, reads: p.types, t: literal, index: 0))) otherwise panic("args: index out of range")
 		end 'chosen'
 		made = instanceOfBareHead(c, p: p, ms: ms, e: e, ty: ty, init: init, args: args, errs: errs)
-		if made == ast.noType then return ast.noType
+		if made == ast.failedType then return ast.failedType
 	end 'bare'
 	let given = initParams(p, ms: ms, init: init, args: args)
 	let conformance = literalBinding(c, p: p, ms: ms, head: head, made: made, declared: declared, errs: errs)
-	if conformance == ast.noType then return ast.noType
+	if conformance == ast.noType then return ast.failedType
 	let want = withElementsOf(c, p: p, ms: ms, node: e, orig: p.builtins.arrayOrigin, like: conformance, errs: errs)
 	if (try given.get(0) otherwise panic("given: index out of range")).ty != want 'otherElement'
 		failLiteralParameter(c, p: p, ms: ms, head: head, taken: (try given.get(0) otherwise panic("given: index out of range")).ty, name: name, want: want, errs: errs)
-		return ast.noType
+		return ast.failedType
 	end 'otherElement'
-	if not fitsLiteral(c, p: p, ms: ms, value: value, chosen: chosen, want: want, errs: errs) then return ast.noType
+	if not fitsLiteral(c, p: p, ms: ms, value: value, chosen: chosen, want: want, errs: errs) then return ast.failedType
 	// The elements the parameter takes, seen through the head's instance.
 	let element = takenElemBrand(p, ms: ms, taken: (try specs.get(0) otherwise panic("specs: index out of range")).clone(), through: Through.typealiased(typeNameBrand(p, ms: ms, node: head)))
 	_ = refusesColumnBrands(c, p: p, ms: ms, column: ast.collectionLitExprElemsRef(ms.tree(), id: value), label: elementParamName, expected: element, place: ast.typeArgAt(ms.types, reads: p.types, t: want, index: 0), errs: errs)
-	if not recordInitCall(c, p: p, ms: ms, e: e, init: init, args: args, specs: given, value: value, errs: errs) then return ast.noType
+	if not recordInitCall(c, p: p, ms: ms, e: e, init: init, args: args, specs: given, value: value, errs: errs) then return ast.failedType
 	return made
 end 'checkFromArrayLiteral'
 
@@ -268,7 +265,7 @@ end 'ElementChoice'
 // literal that chose the element of want, where it is read already.
 function fitsLiteral(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, consumes chosen ElementChoice, want ast.TypeID, mutates errs diag.ErrorList) returns bool
 	match consumes chosen 'chosen'
-		unread then return checkExpecting(c, p: p, ms: ms, e: value, want: want, errs: errs) != ast.noType
+		unread then return checkExpecting(c, p: p, ms: ms, e: value, want: want, errs: errs) != ast.failedType
 		chosenBy(reading) then return refitsChosen(c, p: p, ms: ms, reading: reading, want: want, errs: errs)
 	end 'chosen'
 end 'fitsLiteral'
@@ -301,7 +298,7 @@ function literalBinding(c Checker, p ast.Project, mutates ms ast.ModuleState, he
 		absent then failAtUnlessRefused(c, p: p, ms: ms, t: made, wanted: ast.Wanted.conformance(nameOfType(p, ms: ms, t: origin)), node: head, code: diag.errTypeMismatch, msg: diag.typeDoesNotConform(names.first, interfaceName: names.second), errs: errs)
 		ambiguous(first, second) then failAmbiguousConformance(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: head), subject: names.first, ifaceName: names.second, first: first, second: second, what: "'{names.first} from'", fix: "remove one of the two", errs: errs)
 	end 'binding'
-	return ast.noType
+	return ast.failedType
 end 'literalBinding'
 
 // instanceOfBareHead is the instance of the generic type ty, written bare before 'from', that its init makes here
@@ -394,35 +391,33 @@ function checkFromString(mutates c Checker, p ast.Project, mutates ms ast.Module
 		if implementsNamed(c, p: p, ms: ms, t: ty, name: arrayLiteralInterface) and not implementsNamed(c, p: p, ms: ms, t: ty, name: stringLiteralInterface) 'array'
 			expected = "an array literal: '{name} from [a, b]'"
 		end 'array'
-		failAt(c, p: p, ms: ms, node: value, code: diag.errTypeMismatch, msg: "'{name} from' takes {expected}", errs: errs)
-		return ast.noType
+		return failWith(nodeError(c, p: p, ms: ms, node: value, code: diag.errTypeMismatch, msg: "'{name} from' takes {expected}"), errs: errs)
 	end 'notLiteral'
 	if not ms.tree().strIsPlain(ast.strLitPartsRef(ms.tree(), id: value)) 'interpolated'
 		// The literal door takes text the source states, which `init` assumes valid; text made at run time is the type's
 		// checked constructor's (docs/DIFFERENCES.md, "Where it differs from Maxon").
-		failAt(c, p: p, ms: ms, node: value, code: diag.errFromInterpolated, msg: "'{name} from' takes a string literal with no interpolation: the text a type is written from is the source's, which its 'init' takes as valid; build text made at run time with the type's own constructor", errs: errs)
-		return ast.noType
+		return failWith(nodeError(c, p: p, ms: ms, node: value, code: diag.errFromInterpolated, msg: "'{name} from' takes a string literal with no interpolation: the text a type is written from is the source's, which its 'init' takes as valid; build text made at run time with the type's own constructor"), errs: errs)
 	end 'interpolated'
 	let declared = requireConformed(c, p: p, ms: ms, head: head, t: ty, isArray: false, errs: errs)
-	if declared == ast.noType then return ast.noType
+	if declared == ast.failedType then return ast.failedType
 	let init = literalInit(c, p: p, ms: ms, e: e, ty: ty, declared: declared, errs: errs)
-	if init == ast.noFunc then return ast.noType
+	if init == ast.noFunc then return ast.failedType
 	let stringTy = p.builtins.stringTy
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).paramTypeAt(0) != stringTy 'otherText'
 		failLiteralParameter(c, p: p, ms: ms, head: head, taken: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).paramTypeAt(0), name: name, want: stringTy, errs: errs)
-		return ast.noType
+		return ast.failedType
 	end 'otherText'
-	if checkExpecting(c, p: p, ms: ms, e: value, want: stringTy, errs: errs) == ast.noType then return ast.noType
+	if checkExpecting(c, p: p, ms: ms, e: value, want: stringTy, errs: errs) == ast.failedType then return ast.failedType
 	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).generics)
 	var made = ty
 	var args = headArgs(p, ms: ms, ty: ty, generics: generics)
 	if ast.typeEntry(ms.types, reads: p.types, t: ty).typeParams.count() > 0 'bare'
 		made = instanceOfBareHead(c, p: p, ms: ms, e: e, ty: ty, init: init, args: args, errs: errs)
-		if made == ast.noType then return ast.noType
+		if made == ast.failedType then return ast.failedType
 	end 'bare'
-	if literalBinding(c, p: p, ms: ms, head: head, made: made, declared: declared, errs: errs) == ast.noType then return ast.noType
+	if literalBinding(c, p: p, ms: ms, head: head, made: made, declared: declared, errs: errs) == ast.noType then return ast.failedType
 	let specs = initParams(p, ms: ms, init: init, args: args)
-	if not recordInitCall(c, p: p, ms: ms, e: e, init: init, args: args, specs: specs, value: value, errs: errs) then return ast.noType
+	if not recordInitCall(c, p: p, ms: ms, e: e, init: init, args: args, specs: specs, value: value, errs: errs) then return ast.failedType
 	return made
 end 'checkFromString'
 

@@ -6,34 +6,29 @@
 function functionValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes ref ast.DeclRef, name String, mutates errs diag.ErrorList) returns ast.TypeID
 	let fid = declaredFunction(p, ms: ms, ref: ref)
 	if fid == ast.noFunc 'notFunction'
-		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errExpressionError, msg: diag.undefinedVariable(name), errs: errs)
-		return ast.noType
+		return failWith(diag.siteError(diag.errExpressionError, message: diag.undefinedVariable(name), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: e)), errs: errs)
 	end 'notFunction'
-	if not requireVisible(c, p: p, ms: ms, node: e, target: fid, errs: errs) then return ast.noType
+	if not requireVisible(c, p: p, ms: ms, node: e, target: fid, errs: errs) then return ast.failedType
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).refused 'refused'
 		// An error that halts refused the function's signature, which its own error reported: the value has no type to judge.
-		diag.pushConsequence(errs, code: diag.errExpressionError, message: "function '{name}' has no signature", module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: e))
-		return ast.noType
+		return failWith(diag.consequenceError(diag.errExpressionError, message: "function '{name}' has no signature", module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: e)), errs: errs)
 	end 'refused'
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).generics.count() > 0 or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).intrinsic != ast.Intrinsic.intrNone 'generic'
 		// maxon finds no value of the name, as for a name that declares nothing (E2004).
-		failAt(c, p: p, ms: ms, node: e, code: diag.errExpressionError, msg: "{diag.undefinedVariable(name)}: '{name}' is generic or built in, so it is not a value of one function type; pass a closure that calls it: 'function(x T) gives {name}(x)'", errs: errs)
-		return ast.noType
+		return failWith(nodeError(c, p: p, ms: ms, node: e, code: diag.errExpressionError, msg: "{diag.undefinedVariable(name)}: '{name}' is generic or built in, so it is not a value of one function type; pass a closure that calls it: 'function(x T) gives {name}(x)'"), errs: errs)
 	end 'generic'
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).result != ast.ResultConv.resultOwned 'borrowed'
 		// A function type gives a value, and has no way to say which of its arguments a lent place is borrowed from.
 		let lent = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).retTy
 		let advice = copyOrInstead(c, p: p, ms: ms, t: lent, copy: "pass a closure that copies the place: 'function(x T) gives {name}(x).clone()'", instead: "pass a closure that gives what the caller reads of the place, not the place")
-		failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupported, msg: "'{name}' returns a borrowed place, and a function type has no borrowed result, so it is no function value; {advice}", errs: errs)
-		return ast.noType
+		return failWith(nodeError(c, p: p, ms: ms, node: e, code: diag.errUnsupported, msg: "'{name}' returns a borrowed place, and a function type has no borrowed result, so it is no function value; {advice}"), errs: errs)
 	end 'borrowed'
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).errTy != ast.noType 'throws'
-		failAt(c, p: p, ms: ms, node: e, code: diag.errFunctionValueThrows, msg: diag.throwingFunctionAsValue(name, errorType: nameOfType(p, ms: ms, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).errTy)), errs: errs)
-		return ast.noType
+		return failWith(nodeError(c, p: p, ms: ms, node: e, code: diag.errFunctionValueThrows, msg: diag.throwingFunctionAsValue(name, errorType: nameOfType(p, ms: ms, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).errTy))), errs: errs)
 	end 'throws'
-	if refusesPreconditionValue(c, p: p, ms: ms, e: e, fid: fid, name: name, errs: errs) then return ast.noType
-	if refusesLevelValue(c, p: p, ms: ms, e: e, fid: fid, name: name, errs: errs) then return ast.noType
-	if refusesExpandedUse(c, p: p, ms: ms, node: e, fid: fid, use: ExpandedUse.functionValue, errs: errs) then return ast.noType
+	if refusesPreconditionValue(c, p: p, ms: ms, e: e, fid: fid, name: name, errs: errs) then return ast.failedType
+	if refusesLevelValue(c, p: p, ms: ms, e: e, fid: fid, name: name, errs: errs) then return ast.failedType
+	if refusesExpandedUse(c, p: p, ms: ms, node: e, fid: fid, use: ExpandedUse.functionValue, errs: errs) then return ast.failedType
 	c.typing.names.insert(e as Count, value: ast.NameInfo.funcName(ref, func: fid))
 	c.waitCalls.push(WaitCall.named(fid, at: e))
 	return signatureType(p, ms: ms, fid: fid)
@@ -161,11 +156,10 @@ function checkClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	let n = ms.tree().listLen(paramsRef)
 	if shape != ast.noType and n != ast.funcParamCount(ms.types, reads: p.types, t: shape) 'arity'
 		if refuseUnofferedParam(c, p: p, ms: ms, params: paramsRef, offered: ast.funcParamCount(ms.types, reads: p.types, t: shape), errs: errs) 'unoffered'
-			return ast.noType
+			return ast.failedType
 		end 'unoffered'
 		let refusedAt = c.argCall if e == c.argNode else e
-		failAt(c, p: p, ms: ms, node: refusedAt, code: diag.errTypeMismatch, msg: "the closure takes {n} parameter(s), and '{nameOfType(p, ms: ms, t: shape)}' takes {ast.funcParamCount(ms.types, reads: p.types, t: shape)}; give it one for each", errs: errs)
-		return ast.noType
+		return failWith(nodeError(c, p: p, ms: ms, node: refusedAt, code: diag.errTypeMismatch, msg: "the closure takes {n} parameter(s), and '{nameOfType(p, ms: ms, t: shape)}' takes {ast.funcParamCount(ms.types, reads: p.types, t: shape)}; give it one for each"), errs: errs)
 	end 'arity'
 	var types = ast.TypeIDList.create(0)
 	var convs = ast.ConventionList.create(0)
@@ -175,10 +169,9 @@ function checkClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		let param = ms.tree().listAt(paramsRef, index: i) as ast.NodeID
 		if shape == ast.noType and ast.closureParamType(ms.tree(), id: param) == 0 'untyped'
 			let name = ast.closureParamName(ms.tree(), id: param)
-			checkFailCaused(c.modID, off: offsetOf(c, p: p, ms: ms, node: param), code: diag.errUnsupportedFeature, cause: diag.ErrorCause.needsExpectedType, msg: "the closure parameter '{name}' has no type, which only a closure written where a function type is expected may leave out; write it: '{typedParam(c, p: p, ms: ms, e: e, index: i, name: name)}'", errs: errs)
-			return ast.noType
+			return failWith(causedError(c.modID, off: offsetOf(c, p: p, ms: ms, node: param), code: diag.errUnsupportedFeature, msg: "the closure parameter '{name}' has no type, which only a closure written where a function type is expected may leave out; write it: '{typedParam(c, p: p, ms: ms, e: e, index: i, name: name)}'", cause: diag.ErrorCause.needsExpectedType), errs: errs)
 		end 'untyped'
-		let spec = try closureParam(c, p: p, ms: ms, param: param, shape: shape, index: i, places: places, errs: errs) otherwise return ast.noType
+		let spec = try closureParam(c, p: p, ms: ms, param: param, shape: shape, index: i, places: places, errs: errs) otherwise return ast.failedType
 		types.push(spec.ty)
 		convs.push(spec.conv)
 		if i == 0 then places = places.calledOr(p, ms: ms, first: spec.ty, conv: spec.conv)
@@ -188,7 +181,7 @@ function checkClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	let returnsRef = ast.closureExprReturns(ms.tree(), id: e)
 	if returnsRef != 0 'declared'
 		result = resolveTypeRef(c, p: p, ms: ms, tr: returnsRef, selfTy: owner, place: places.result, errs: errs)
-		if result == ast.noType then return ast.noType
+		if result == ast.failedType then return ast.failedType
 	end 'declared' else if shape != ast.noType 'expected'
 		result = ast.funcResult(ms.types, reads: p.types, t: shape)
 		// A closure that takes other parameters than the sibling's joins it nowhere, so only a stated result types its body.
@@ -197,10 +190,10 @@ function checkClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	let mutating = shape != ast.noType and ast.funcMutatesCaptures(ms.types, reads: p.types, t: shape)
 	let made = checkClosureBody(c, p: p, ms: ms, e: e, types: types, convs: convs, result: result, resultHint: resultHint, mutating: mutating, errs: errs)
 	if made == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: made).retTy == ast.noType 'failed'
-		return ast.noType
+		return ast.failedType
 	end 'failed'
 	let given = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: made).retTy
-	if refusesHeldVector(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), t: given, place: places.result, errs: errs) then return ast.noType
+	if refusesHeldVector(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), t: given, place: places.result, errs: errs) then return ast.failedType
 	if returnsRef == 0 then queuePlace(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), t: given, place: places.result)
 	let t = ast.internFuncType(ms.types, reads: p.types, params: types, shape: ast.FuncShape.make(convs, mutatesCaptures: mutating), result: given)
 	var info = ast.ClosureInfo.make(made, ty: t, captures: ast.CaptureList.create(0))
@@ -272,7 +265,7 @@ function closureParam(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	if tr != 0 'typed'
 		let owner = c.owner
 		let t = resolveTypeRef(c, p: p, ms: ms, tr: tr, selfTy: owner, place: places.parameter, errs: errs)
-		if t == ast.noType then throw Reported.refused
+		if t == ast.failedType then throw Reported.refused
 		return ast.ParamSpec.make("", ty: t, conv: ast.parseConvention(written))
 	end 'typed'
 	if shape == ast.noType then return ast.ParamSpec.make("", ty: ast.noType, conv: ast.parseConvention(written))
@@ -523,10 +516,9 @@ end 'collectionResult'
 // callValue types a call of a value of a function type: its arguments are given in the order of the type's parameters.
 function callValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let t = checkExpr(c, p: p, ms: ms, e: callee, errs: errs)
-	if t == ast.noType then return ast.noType
+	if t == ast.failedType then return ast.failedType
 	if not typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.funcTy) 'notFunction'
-		failAt(c, p: p, ms: ms, node: callee, code: diag.errUnknownFunction, msg: "a value of {nameOfType(p, ms: ms, t: t)} is not a function, so it cannot be called", errs: errs)
-		return ast.noType
+		return failWith(nodeError(c, p: p, ms: ms, node: callee, code: diag.errUnknownFunction, msg: "a value of {nameOfType(p, ms: ms, t: t)} is not a function, so it cannot be called"), errs: errs)
 	end 'notFunction'
 	let n = ast.funcParamCount(ms.types, reads: p.types, t: t)
 	let named = calledFunction(c, p: p, ms: ms, e: callee)
@@ -540,15 +532,14 @@ function callValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	let argsRef = ast.callExprArgsRef(ms.tree(), id: call)
 	let given = ms.tree().listLen(argsRef)
 	if given != n 'arity'
-		failAt(c, p: p, ms: ms, node: call, code: diag.errCallArgCountMismatch, msg: diag.argArityMismatch(nameOfType(p, ms: ms, t: t), expected: "{n}", got: "{given}"), errs: errs)
-		return ast.noType
+		return failWith(nodeError(c, p: p, ms: ms, node: call, code: diag.errCallArgCountMismatch, msg: diag.argArityMismatch(nameOfType(p, ms: ms, t: t), expected: "{n}", got: "{given}")), errs: errs)
 	end 'arity'
 	var info = ast.CallInfo.make(ast.CallKind.callValue, fn: ast.noFunc, receiverTy: t)
 	for i in 0 upto n 'args'
 		let value = ast.argValue(ms.tree(), id: ms.tree().listAt(argsRef, index: i) as ast.NodeID)
-		if checkExpecting(c, p: p, ms: ms, e: value, want: (try specs.get(i) otherwise panic("specs: index out of range")).ty, errs: errs) == ast.noType then return ast.noType
+		if checkExpecting(c, p: p, ms: ms, e: value, want: (try specs.get(i) otherwise panic("specs: index out of range")).ty, errs: errs) == ast.failedType then return ast.failedType
 		if not coerceArg(c, p: p, ms: ms, call: call, value: value, callee: nameOfType(p, ms: ms, t: t), spec: try specs.get(i) otherwise panic("specs: index out of range"), arguments: Arguments.parameters, errs: errs) 'badArg'
-			return ast.noType
+			return ast.failedType
 		end 'badArg'
 		info.ordered.push(value)
 	end 'args'
