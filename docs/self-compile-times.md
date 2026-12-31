@@ -2422,6 +2422,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 10:12:29 | 672fd98c | The count of the leaks stops the monitor between two of its rounds, whose boxes it took for leaks | 547644 | 10316 | 10678 | 9287 | 24745920 | 2035.6 | 2132.8 | eric-pc x64-windows | Instructions +1.13% since 42c4ee71 | 5483 | 126308 | 2.7 | 1.7 | 1.9 | 32196 | — | 258314012588 (index 91.959881, aeb347fe) |
 | 2026-12-31 10:21:17 | 5ff393c5 | A number is kept in the bytes that hold its values, in every place and in what sizeof gives (#1217) | 547645 | 9465 | 9560 | 9148 | 24766592 | 1573.5 | 1622.0 | eric-pc x64-windows | Instructions +1.42% since 42c4ee71 | 5397 | 126308 | 1.3 | 1.9 | 0.7 | 31594 | — | 259281823729 (index 92.229477, aeb347fe) |
 | 2026-12-31 10:27:49 | 1611e5d2 | Start corpus, spec-test, interp and ircount by maxon-dev outside maxon-bin | 538415 | 10572 | 10615 | 9400 | 21748672 | 1563.7 | 1611.1 | eric-pc x64-windows | Instructions +1.36% since 42c4ee71 | 5474 | 126308 | 20.9 | 5.2 | 1.0 | 31179 | — | 253829304636 (index 92.173991, aeb347fe) |
+| 2026-12-31 11:07:29 | dc2a9867 | The range walk, the walk of key owners and the fuzzer number no group, field or home that means none (#723) | 538639 | 9581 | 10409 | 10003 | 21749696 | 1542.8 | 1590.1 | eric-pc x64-windows | busy machine | 5279 | 126308 | 13.2 | 1.7 | 0.7 | 29549 | — | 254177960660 (index 92.019853, aeb347fe) |
 
 ## Accepted rises
 
@@ -4020,6 +4021,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 10:12:29 | 672fd98c | eric-pc x64-windows | 6 | 51164623 | 12047.1 | 66328 | 1349.3 | 1.994 | 5.92 | 4.35 | — | 31505843 | 2.001 |
 | 2026-12-31 10:21:17 | 5ff393c5 | eric-pc x64-windows | 6 | 50969573 | 9243.9 | 63281 | 1001.5 | 1.994 | 5.87 | 4.33 | — | 31440875 | 2.001 |
 | 2026-12-31 10:27:49 | 1611e5d2 | eric-pc x64-windows | 6 | 50969447 | 9243.9 | 64187 | 1002.3 | 1.994 | 5.94 | 4.38 | — | 31440749 | 2.001 |
+| 2026-12-31 11:07:29 | dc2a9867 | eric-pc x64-windows | 6 | 50871409 | 9241.5 | 63093 | 1003.2 | 1.994 | 5.74 | 4.28 | — | 31363338 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
