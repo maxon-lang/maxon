@@ -55,7 +55,7 @@ end 'ScopeHeld'
 // scopeHeld is what the statement site, or nothing where it is no try block or 'if try', asks of its block's scope. The scope
 // ends where it did when nothing runs between the end of the block and the end of the block around it: the statement is the
 // last there, or the block it moves always leaves. An 'else if try' keeps its block, so only a name it never reads holds it.
-function scopeHeld(ms ast.ModuleState, p ast.Project, typing ast.Typing, fn ast.FuncID, site ast.NodeID) returns ScopeHeld
+function scopeHeld(ms ast.ModuleState, p ast.Project, typing ast.Typing, within ast.WithinFunction, site ast.NodeID) returns ScopeHeld
 	let t = ms.tree()
 	let kind = t.kindOf(site)
 	var body = 0 as diag.U32
@@ -65,6 +65,8 @@ function scopeHeld(ms ast.ModuleState, p ast.Project, typing ast.Typing, fn ast.
 		if name != "" and name != ast.discardName and bindsTied(ms, p: p, typing: typing, statement: site) 'owned'
 			let bodyBegin = lineAfterLabel(t, labelRef: ast.ifTryStmtLabelRef(t, id: site))
 			let tailBegin = t.lineTable.startOf(t.startOf(ast.ifTryStmtCloser(t, id: site)) as Count)
+			// Only a function's body holds a statement.
+			let fn = try within.enclosing() otherwise return ScopeHeld.free
 			if not namedWithin(ms, p: p, fn: fn, name: name, from: bodyBegin, until: tailBegin) then return ScopeHeld.unread(name.clone())
 			if not isElseIf(t, s: site) and not scopeEndStays(t, site: site, body: body) then return ScopeHeld.tied(name.clone())
 		end 'owned'
@@ -120,9 +122,9 @@ function scopeEndStays(t ast.Tree, site ast.NodeID, body diag.U32) returns bool
 end 'scopeEndStays'
 
 // untryFix removes a try that covers nothing that can fail, with the handler or the 'else' that never runs, leaving the
-// code the try covers as dropped says (droppedTry) and the scope as held does (scopeHeld). fn is the declared function that
-// holds site, or noFunc for a value, and typing is the module's.
-function untryFix(ms ast.ModuleState, p ast.Project, typing ast.Typing, fn ast.FuncID, site ast.NodeID, dropped DroppedTry, held ScopeHeld) returns diag.Fix
+// code the try covers as dropped says (droppedTry) and the scope as held does (scopeHeld). within is the declared function
+// that holds site, outside every one for a value, and typing is the module's.
+function untryFix(ms ast.ModuleState, p ast.Project, typing ast.Typing, within ast.WithinFunction, site ast.NodeID, dropped DroppedTry, held ScopeHeld) returns diag.Fix
 	let t = ms.tree()
 	let kind = t.kindOf(site)
 	if kind == ast.NodeKind.tryExpr 'expression'
@@ -132,6 +134,8 @@ function untryFix(ms ast.ModuleState, p ast.Project, typing ast.Typing, fn ast.F
 			idle gives removalFix(ms, p: p, typing: typing, s: ast.statementDropping(t, e: site), kind: diag.FixKind.untry)
 		end 'dropped'
 	end 'expression'
+	// A try written as a statement stands in a function's body.
+	let fn = try within.enclosing() otherwise return diag.Fix.none()
 	var tied = false
 	match held 'scope'
 		unread(_) then return diag.Fix.none()
@@ -243,7 +247,7 @@ function untryIfFix(ms ast.ModuleState, p ast.Project, typing ast.Typing, fn ast
 	var scoped = tied
 	if not nested and not scoped 'moved'
 		let kept = ast.Extent.make(ast.textOffset(headerBegin), until: ast.textOffset(tailUntil))
-		if reads and (spelledOutside(ms, p: p, fn: fn, name: name, except: kept) or holdsNameWord(t.text, begin: covered.begin as Count, until: covered.until as Count, word: name)) 'clash'
+		if reads and (spelledOutside(ms, p: p, within: ast.WithinFunction.inside(fn), name: name, except: kept) or holdsNameWord(t.text, begin: covered.begin as Count, until: covered.until as Count, word: name)) 'clash'
 			spelled = freshName(ms, p: p, fn: fn, name: name, site: site)
 			let binding = Respelling.make(name.clone(), from: bodyBegin, initFrom: bodyBegin, initUntil: bodyBegin)
 			try respell(ms, p: p, fn: fn, binding: binding, fresh: spelled, until: tailBegin, edits: renamed) otherwise 'read'
@@ -346,7 +350,7 @@ function respellClashes(ms ast.ModuleState, p ast.Project, fn ast.FuncID, site a
 	var bound = Respellings.create(0)
 	boundInList(ms.tree(), body: body, into: bound)
 	for binding in bound 'bound'
-		if not spelledOutside(ms, p: p, fn: fn, name: binding.name, except: kept) then continue 'bound'
+		if not spelledOutside(ms, p: p, within: ast.WithinFunction.inside(fn), name: binding.name, except: kept) then continue 'bound'
 		let fresh = freshName(ms, p: p, fn: fn, name: binding.name, site: site)
 		try respell(ms, p: p, fn: fn, binding: binding, fresh: fresh, until: until, edits: edits)
 	end 'bound'

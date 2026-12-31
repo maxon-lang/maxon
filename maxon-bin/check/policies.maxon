@@ -477,19 +477,21 @@ end 'declarePolicies'
 // the first hop needs one, and the posted kind none of its own.
 
 // UnpolicedSend is that a function sends a kind whose declaration names no policy: the kind; via, the function that makes such a send, or
-// the first called on the way that another module declares, or noFunc where none is known; and depth where that lies.
+// the first called on the way that another module declares, and outside every function where none is known; and depth where
+// that lies.
 export type UnpolicedSend
 	export var kind as ast.FuncID
-	export var via as ast.FuncID
+	export var via as ast.WithinFunction
 	export var depth as ast.CallDepth
 
-	export static function make(kind ast.FuncID, via ast.FuncID) returns UnpolicedSend
+	export static function make(kind ast.FuncID, consumes via ast.WithinFunction) returns UnpolicedSend
 		return UnpolicedSend{kind: kind, via: via, depth: ast.CallDepth.within}
 	end 'make'
 
 	// calledAt is the send where a call by the function caller at the depth called runs it.
-	function calledAt(called ast.CallDepth, caller ast.FuncID) returns UnpolicedSend
-		return UnpolicedSend{kind: kind, via: caller if via == ast.noFunc else via, depth: called.before(self.depth)}
+	function calledAt(called ast.CallDepth, caller ast.WithinFunction) returns UnpolicedSend
+		let maker = via.clone() if via.isInside() else caller.clone()
+		return UnpolicedSend{kind: kind, via: maker, depth: called.before(self.depth)}
 	end 'calledAt'
 end 'UnpolicedSend'
 
@@ -579,11 +581,11 @@ function sendsOf(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID) ret
 		found.append(c.pastSends.getOr(f as Count, fallback: none).clone())
 	end 'own' else 'published'
 		for sent in kindsAt(typingOf(p, module: module).facts.unpoliced, key: f as Count) 'within'
-			found.push(UnpolicedSend.make(sent.kind, via: sent.by))
+			found.push(UnpolicedSend.make(sent.kind, via: sent.by.clone()))
 		end 'within'
 		if let slot = try typingOf(p, module: module).facts.past.find(f as Count) 'past'
 			for sent in typingOf(p, module: module).facts.past.valueAt(slot).unpoliced 'kinds'
-				found.push(UnpolicedSend.make(sent.kind, via: sent.by).calledAt(ast.CallDepth.pastUnnamed, caller: sent.by))
+				found.push(UnpolicedSend.make(sent.kind, via: sent.by.clone()).calledAt(ast.CallDepth.pastUnnamed, caller: sent.by))
 			end 'kinds'
 		end 'past'
 	end 'published'
@@ -601,7 +603,7 @@ end 'sortedSends'
 function kindsOf(sends UnpolicedSends) returns ast.SentKinds
 	var kinds = ast.SentKinds.create(0)
 	for send in sends 'sends'
-		kinds.push(ast.SentKind.make(send.kind, by: send.via))
+		kinds.push(ast.SentKind.make(send.kind, by: send.via.clone()))
 	end 'sends'
 	return kinds
 end 'kindsOf'
@@ -644,9 +646,14 @@ type PolicySend
 
 	static function of(p ast.Project, ms ast.ModuleState, sent UnpolicedSend, root ast.FuncID) returns PolicySend
 		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sent.kind)
-		let past = " at {ast.tooDeepWords()}" if sent.via != ast.noFunc and sent.depth.isPast(sent.via) else pastWords(p, tt: ms.types, ft: ms.funcs, depth: sent.depth)
+		var past = pastWords(p, tt: ms.types, ft: ms.funcs, depth: sent.depth)
+		var other = ""
+		if let via = try sent.via.enclosing() 'made'
+			if sent.depth.isPast(via) then past = " at {ast.tooDeepWords()}"
+			if via != root then other = "'{funcTitle(p, ms: ms, f: via)}'"
+		end 'made'
 		var by = "" if past.isEmpty() else ", in a send{past}"
-		if sent.via != ast.noFunc and sent.via != root then by = ", in a send that '{funcTitle(p, ms: ms, f: sent.via)}' makes{past}"
+		if other != "" then by = ", in a send that {other} makes{past}"
 		let interfaceName = ast.headerPolicySpelling(p, tt: ms.types, reads: p.types, t: entry.ownerTy, policy: ast.LibraryDecl.backlogPolicy.written())
 		return PolicySend{interfaceName: interfaceName, receiver: nameOfType(p, ms: ms, t: entry.ownerTy), name: entry.name.clone(), by: by, throughInterface: ast.typeKind(ms.types, reads: p.types, t: entry.ownerTy) == ast.TypeKind.interfaceTy, ofLibrary: ast.isLibraryModule(p, modID: entry.module) and not ast.isLibraryModule(p, modID: ms.module)}
 	end 'of'

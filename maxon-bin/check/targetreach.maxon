@@ -117,7 +117,7 @@ end 'publishedEntry'
 // at, and of each that it makes in turn (witnessBoxes): the method of src that meets each requirement of iface runs wherever the
 // interface value is called (boxedAt). place is the function that puts it there. A walk for the sends or for the functions run takes the
 // box as no call, since it judges a call through an interface an unknown.
-function reachBox(c Checker, p ast.Project, mutates ms ast.ModuleState, src ast.TypeID, iface ast.TypeID, at ast.NodeID, place ast.FuncID, mutates walk WaitWalk) returns ast.Waiting
+function reachBox(c Checker, p ast.Project, mutates ms ast.ModuleState, src ast.TypeID, iface ast.TypeID, at ast.NodeID, place ast.WithinFunction, mutates walk WaitWalk) returns ast.Waiting
 	if walk.goal != WalkGoal.verdict and walk.goal != WalkGoal.firstEntry then return ast.Waiting.waitsNever
 	for box in witnessBoxes(c, p: p, ms: ms, held: src, iface: iface, place: place) 'boxes'
 		let requirements = ast.requirementsOf(ms.types, reads: p.types, iface: box.iface)
@@ -145,9 +145,12 @@ typealias WitnessBoxes = Array with WitnessBox
 // witnessBoxes are the box of a value of the type held in a value of iface that code of place makes, and each that the witness of one
 // of them makes in turn: where iface holds an associated type at an interface that held's declaration binds otherwise
 // (ast.widening), the witness puts what held's method gives in a value of that interface.
-function witnessBoxes(c Checker, p ast.Project, mutates ms ast.ModuleState, held ast.TypeID, iface ast.TypeID, place ast.FuncID) returns WitnessBoxes
+function witnessBoxes(c Checker, p ast.Project, mutates ms ast.ModuleState, held ast.TypeID, iface ast.TypeID, place ast.WithinFunction) returns WitnessBoxes
 	var boxes = WitnessBoxes from [WitnessBox.make(held, iface: iface)]
-	var asked = ast.BoundsAsked.new() if place == ast.noFunc else ast.BoundsAsked.inCode(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: place).bounds.clone())
+	var asked = ast.BoundsAsked.new()
+	if let fn = try place.enclosing() 'inFunction'
+		asked = ast.BoundsAsked.inCode(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).bounds.clone())
+	end 'inFunction'
 	var next = 0 as Count
 	while next < boxes.count() 'boxes'
 		let box = table.itemAt(boxes, at: next).clone()
@@ -265,7 +268,7 @@ end 'refuseCall'
 // refuseBox refuses the node at, which puts a value of the type src in a value of the interface iface, where the witness of the
 // one for the other holds a method of the library that reaches an entry the target lacks: the interface value is called wherever
 // it goes, and each method of the witness is in the program.
-function refuseBox(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, src ast.TypeID, iface ast.TypeID, holder ast.FuncID, at ast.NodeID, generics ast.TypeIDList, chain ChainPlace, mutates walk WaitWalk, mutates past LeftGraph, mutates refused BoolIntMap, mutates errs diag.ErrorList)
+function refuseBox(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, src ast.TypeID, iface ast.TypeID, holder ast.WithinFunction, at ast.NodeID, generics ast.TypeIDList, chain ChainPlace, mutates walk WaitWalk, mutates past LeftGraph, mutates refused BoolIntMap, mutates errs diag.ErrorList)
 	walk.begin(generics)
 	walk.chain = chain.clone()
 	walk.witnessOnly = true

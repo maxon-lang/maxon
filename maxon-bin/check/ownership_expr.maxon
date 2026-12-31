@@ -107,7 +107,7 @@ end 'readRoot'
 
 // readSelf is a read of 'self' at node, which names it or a field of it.
 function readSelf(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, consumes s OwnState) returns OwnState
-	if not ast.bindsReceiver(p, ms: ms, f: o.fn) then return s
+	if not o.fn.hasReceiverLocal(p, ms: ms) then return s
 	return readRoot(o, p: p, ms: ms, node: node, l: selfLocalOf(o, p: p, ms: ms), site: offsetOfOwn(o, p: p, ms: ms, node: node), s: s)
 end 'readSelf'
 
@@ -395,7 +395,7 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 		let parted = movePart(o, p: p, ms: ms, e: e, path: path, dest: dest, s: out)
 		return moveMade(o, p: p, ms: ms, mark: staleMark, s: parted)
 	end 'part'
-	if o.c.typing.localAt(path.root as Count).isSelf and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).isDestructor and dest.kind != OwnDestKind.destDestructor and dest.kind != OwnDestKind.destMatch 'destructor'
+	if o.c.typing.localAt(path.root as Count).isSelf and o.fn.isDestructor(p, ms: ms) and dest.kind != OwnDestKind.destDestructor and dest.kind != OwnDestKind.destMatch 'destructor'
 		fail(o, p: p, site: site, code: diag.errDestructorMisuse, msg: "'self' is moved into {dest.text()}, but inside a destructor it may only be passed whole to another destructor of its type, which ends it there; move its fields out instead, or call a destructor")
 		return refusedMove(o, e: e, s: out)
 	end 'destructor'
@@ -672,11 +672,9 @@ function borrowedMoveFix(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 	if not lacking.missing then return cloneFixIf(o, p: p, ms: ms, e: e, t: t)
 	let root = o.c.typing.localAt(path.root as Count).clone()
 	let whole = root.isParam and not root.isSelf and root.conv == ast.Convention.convLet and path.steps.count() == 0
-	if whole and o.fn != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).extendedIface != ast.noType 'ofInterface'
-		return consumesFix(ms.tree(), param: root.definedAt)
-	end 'ofInterface'
+	if whole and o.fn.extendsInterface(p, ms: ms) then return consumesFix(ms.tree(), param: root.definedAt)
 	let source = copySource(o, p: p, ms: ms, e: e)
-	let bound = copyBoundFix(ms, p: p, fn: o.fn, t: t, lacking: lacking, source: source)
+	let bound = copyBoundFix(ms, p: p, within: o.fn, t: t, lacking: lacking, source: source)
 	if bound.isSome() then return bound
 	let consuming = consumingMatchFix(o, p: p, ms: ms, binding: path.root)
 	if consuming.isSome() then return consuming
@@ -795,12 +793,12 @@ end 'requireChangeable'
 // value (E3187), and a call through an interface reaches a conformer as its requirement declares it, so a write that the
 // requirement does not declare is the conformer's (E3210). Both are reported at the method.
 function refusesGuardedWrite(mutates o Ownership, p ast.Project, ms ast.ModuleState, path AccessPath) returns bool
-	if o.guarded == ast.noFunc then return false
+	let guarded = try o.guarded.target() otherwise return false
 	let root = o.c.typing.localAt(path.root as Count).clone()
 	if isMutableLocal(root) then return false
-	let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.guarded)
+	let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: guarded)
 	let comparison = isComparisonMethod(f)
-	let inMethod = o.fn == o.guarded
+	let inMethod = o.fn.isFunction(guarded)
 	let receiver = (inMethod and root.isSelf) or (root.isCapture and root.name == "self")
 	let operand = root.isParam and not root.isSelf and (inMethod or root.isCapture) and isGuardedParam(f, name: root.name, comparison: comparison)
 	if not receiver and not operand then return false
@@ -2182,7 +2180,7 @@ end 'frameClosures'
 function framesClosure(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, call ast.CallInfo, i Count, arg ast.NodeID) returns bool
 	let captured = try o.c.typing.closures.find(arg as Count) otherwise return false
 	if o.c.typing.closures.valueAt(captured).capturesNothing() then return false
-	if o.handing > 0 or o.fn == ast.noFunc then return false
+	if o.handing > 0 or not o.fn.isInside() then return false
 	if not (call.kind.runsItsFunction() or call.kind == ast.CallKind.callBound) or call.intrinsic != ast.Intrinsic.intrNone then return false
 	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: call.signature()))
 	if declared.isForeign() or not ast.hasTypeKind(ms.types, reads: p.types, t: declared.paramAt(i).ty, kind: ast.TypeKind.funcTy) then return false
@@ -2692,7 +2690,7 @@ function changedArgument(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 	// A borrowed result is the place the call lends, so a variable bound to its value would take the change and lose it;
 	// only a value made for the call is bound.
 	let lends = projectionOf(o, ms: ms, e: e) != 0
-	let fix = diag.Fix.none() if lends else bindFix(ms, p: p, fn: o.fn, e: e, base: bindingName(ast.typeName(ms.types, reads: p.types, t: ownType(o, node: e))), factory: isFactoryOfPlaces(o, p: p, ms: ms, e: e), skip: skip)
+	let fix = diag.Fix.none() if lends else bindFix(ms, p: p, within: o.fn, e: e, base: bindingName(ast.typeName(ms.types, reads: p.types, t: ownType(o, node: e))), factory: isFactoryOfPlaces(o, p: p, ms: ms, e: e), skip: skip)
 	if fix.isSome() then bindingOffered(o)
 	failFixed(o, p: p, site: site, code: diag.errAssignToImmutable, msg: "the 'mutates' parameter '{dest.name}' changes its argument, so pass a variable, or a field or an element of one", fix: fix)
 	return AccessPath.none()
@@ -2717,8 +2715,8 @@ end 'isFactoryOfPlaces'
 
 // functionLocalIDs are the locals that the function being checked declares.
 function functionLocalIDs(o Ownership, p ast.Project, ms ast.ModuleState) returns ast.LocalIDList
-	if o.fn == ast.noFunc then return ast.LocalIDList.create(0)
-	if let localsSlot = try o.c.typing.funcLocals.find(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).declNode() as Count) 'held'
+	let fn = try o.fn.enclosing() otherwise return ast.LocalIDList.create(0)
+	if let localsSlot = try o.c.typing.funcLocals.find(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).declNode() as Count) 'held'
 		return o.c.typing.funcLocals.valueAt(localsSlot).clone()
 	end 'held'
 	return ast.LocalIDList.create(0)
@@ -2928,7 +2926,7 @@ end 'memberPartOwn'
 function structLitOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
 	let lit = (try o.c.typing.structLits.get(e as Count) otherwise panic("ownership: the struct literal at node {e} was not recorded by the bodies check")).clone()
 	let orig = ast.originOf(ms.types, reads: p.types, t: lit.ty)
-	let factory = o.fn != ast.noFunc and isDeferringFactory(p, ms: ms, fid: o.fn)
+	let factory = inDeferringFactory(o, p: p, ms: ms)
 	var out = s
 	var unassigned = Unassigned.none()
 	let held = o.projections.count()

@@ -59,7 +59,7 @@ function ownerEnds(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 	let state = ast.serviceState(ms.types, reads: p.types, t: elementTy)
 	let skip = bindingsOffered(o)
 	bindingOffered(o)
-	let element = unusedName(ms, p: p, fn: o.fn, base: bindingName(ast.typeName(ms.types, reads: p.types, t: state)), skip: skip)
+	let element = unusedNameWithin(ms, p: p, within: o.fn, base: bindingName(ast.typeName(ms.types, reads: p.types, t: state)), skip: skip)
 	let label = "{name}{drainedLabel}"
 	calls.push("{forKeyword} {element} in {name}.{drainMethod}() '{label}'")
 	calls.push("\t{ownerStop(element)}")
@@ -161,8 +161,8 @@ function ownerEndsFix(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 		let value = o.exitValue
 		if value == 0 or computesNothing(t, e: value) 'plain'
 			fix = exitFix(t, at: site, calls: calls, value: 0 as ast.NodeID, result: "", label: label)
-		end 'plain' else if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).result != ast.ResultConv.resultBorrowed 'computed'
-			fix = exitFix(t, at: site, calls: calls, value: value, result: unusedName(ms, p: p, fn: o.fn, base: resultBase, skip: 0), label: label)
+		end 'plain' else if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: ownFunction(o)).result != ast.ResultConv.resultBorrowed 'computed'
+			fix = exitFix(t, at: site, calls: calls, value: value, result: unusedNameWithin(ms, p: p, within: o.fn, base: resultBase, skip: 0), label: label)
 		end 'computed'
 	end 'return' else if kind == OwnDropKind.dropFailure and startsWithWord(t.text, at: site as Count, word: throwWord) 'throw'
 		fix = exitFix(t, at: site, calls: calls, value: 0 as ast.NodeID, result: "", label: label)
@@ -352,7 +352,7 @@ end 'usedAsHandleAfterEnd'
 function readsAsHandle(o Ownership, p ast.Project, ms ast.ModuleState, node ast.NodeID) returns bool
 	if o.c.typing.ownerHandles.has(node as Count) then return true
 	let t = ms.tree()
-	let body = ast.ownBody(p, ms: ms, f: o.fn)
+	let body = ast.ownBody(p, ms: ms, f: ownFunction(o))
 	for i in (body.node as Count) upto (body.closer as Count) 'nodes'
 		let id = ast.nodeOf(i)
 		if t.kindOf(id) != ast.NodeKind.memberExpr or ast.through(t, e: ast.memberExprObj(t, id: id)) != node then continue 'nodes'
@@ -368,19 +368,18 @@ function usedAfterEndAdvice(name String) returns String
 end 'usedAfterEndAdvice'
 
 // spawnBindingName is the name of a new local that binds the owner that the spawn e gives: named after its service, a name
-// that nothing in the function spells (unusedName), the next of the function's bind fixes.
+// that nothing in the function spells (unusedNameWithin), the next of the function's bind fixes.
 function spawnBindingName(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns String
 	let state = ast.serviceState(ms.types, reads: p.types, t: ownType(o, node: spawnOf(ms.tree(), e: e)))
 	let skip = bindingsOffered(o)
 	bindingOffered(o)
-	return unusedName(ms, p: p, fn: o.fn, base: bindingName(ast.typeName(ms.types, reads: p.types, t: state)), skip: skip)
+	return unusedNameWithin(ms, p: p, within: o.fn, base: bindingName(ast.typeName(ms.types, reads: p.types, t: state)), skip: skip)
 end 'spawnBindingName'
 
 // bindingsOffered is how many bind fixes the check of the function being checked has offered so far.
 function bindingsOffered(mutates o Ownership) returns Count
-	let walked = ast.WithinFunction.ofWalk(o.fn)
-	if not o.bindingsFn.equals(walked) 'otherFunction'
-		o.bindingsFn = walked.clone()
+	if not o.bindingsFn.equals(o.fn) 'otherFunction'
+		o.bindingsFn = o.fn.clone()
 		o.bindings = 0 as Count
 	end 'otherFunction'
 	return o.bindings

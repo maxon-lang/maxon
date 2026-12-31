@@ -28,15 +28,16 @@ end 'pastOfAll'
 // it was left for what its callee leaves.
 function depthOfCall(p ast.Project, ms ast.ModuleState, call LeftCall, mutates walk WaitWalk) returns ast.CallDepth
 	return match call 'depth'
-		own(fn, args, _, _, _) gives depthOf(p, ms: ms, callee: fn, args: args, walk: walk)
-		other(fn, args, _, _, _, _) gives depthOf(p, ms: ms, callee: fn, args: args, walk: walk)
-		stored(code, args, _, _, _) gives depthOf(p, ms: ms, callee: code.declaredBy, args: args, walk: walk)
+		own(fn, args, _, _, _) gives depthOf(p, ms: ms, callee: ast.WithinFunction.inside(fn), args: args, walk: walk)
+		other(fn, args, _, _, _, _) gives depthOf(p, ms: ms, callee: ast.WithinFunction.inside(fn), args: args, walk: walk)
+		stored(code, args, _, _, _) gives depthOf(p, ms: ms, callee: ast.WithinFunction.ofWalk(code.declaredBy), args: args, walk: walk)
 	end 'depth'
 end 'depthOfCall'
 
-function depthOf(p ast.Project, ms ast.ModuleState, callee ast.FuncID, args ast.TypeIDList, mutates walk WaitWalk) returns ast.CallDepth
+function depthOf(p ast.Project, ms ast.ModuleState, callee ast.WithinFunction, args ast.TypeIDList, mutates walk WaitWalk) returns ast.CallDepth
 	if not ast.nestsTooDeep(walk.nestings.ofArgs(args, p: p, ms: ms)) then return ast.CallDepth.within
-	return ast.CallDepth.pastUnnamed if callee == ast.noFunc else ast.CallDepth.past(callee)
+	let fn = try callee.enclosing() otherwise return ast.CallDepth.pastUnnamed
+	return ast.CallDepth.past(fn)
 end 'depthOf'
 
 // pastPublished is what call, one of another module, may wait for, by what its module published of what it calls, short of a call
@@ -57,7 +58,7 @@ function pastOther(c Checker, p ast.Project, mutates ms ast.ModuleState, fn ast.
 	let most = boxedBounds(c, p: p, ms: ms, fn: fn, args: args, at: at, walk: walk) if boxed else follow(c, p: p, ms: ms, fn: fn, keyed: args, at: at, walk: walk)
 	if module == diag.stdlibID or walk.stops() then return most
 	let slot = try publishedFacts(c, p: p, module: module).past.find(fn as Count) otherwise return most
-	return mostOf(most, b: publishedPast(c, p: p, ms: ms, past: publishedFacts(c, p: p, module: module).past.valueAt(slot), generics: genericsOf(p, ms: ms, f: fn), place: fn, given: args, at: at, boxed: boxed, walk: walk))
+	return mostOf(most, b: publishedPast(c, p: p, ms: ms, past: publishedFacts(c, p: p, module: module).past.valueAt(slot), generics: genericsOf(p, ms: ms, f: fn), place: ast.WithinFunction.inside(fn), given: args, at: at, boxed: boxed, walk: walk))
 end 'pastOther'
 
 // pastStored is pastOther for stored code.
@@ -66,13 +67,13 @@ function pastStored(c Checker, p ast.Project, mutates ms ast.ModuleState, code a
 	let most = followStoredAt(c, p: p, ms: ms, code: code, args: args, at: at, walk: walk)
 	if walk.stops() then return most
 	let slot = try publishedFacts(c, p: p, module: code.module).storedPast.find(code.node as Count) otherwise return most
-	return mostOf(most, b: publishedPast(c, p: p, ms: ms, past: publishedFacts(c, p: p, module: code.module).storedPast.valueAt(slot), generics: code.params, place: code.declaredBy, given: args, at: at, boxed: false, walk: walk))
+	return mostOf(most, b: publishedPast(c, p: p, ms: ms, past: publishedFacts(c, p: p, module: code.module).storedPast.valueAt(slot), generics: code.params, place: ast.WithinFunction.ofWalk(code.declaredBy), given: args, at: at, boxed: false, walk: walk))
 end 'pastStored'
 
 // publishedPast is what past, which the module of place published of it or of its stored code, holds for the walk's goal: a wait on
 // another party or sends, and what its bound calls may wait for, their type parameters generics bound to given. Of a boxed
 // call the bound calls count alone (boxedAt).
-function publishedPast(c Checker, p ast.Project, mutates ms ast.ModuleState, past ast.PastFacts, generics ast.TypeIDList, place ast.FuncID, given ast.TypeIDList, at ast.NodeID, boxed bool, mutates walk WaitWalk) returns ast.Waiting
+function publishedPast(c Checker, p ast.Project, mutates ms ast.ModuleState, past ast.PastFacts, generics ast.TypeIDList, place ast.WithinFunction, given ast.TypeIDList, at ast.NodeID, boxed bool, mutates walk WaitWalk) returns ast.Waiting
 	let most = notedPast(past, place: place, walk: walk) if walk.goal == WalkGoal.verdict and past.waits and not boxed else ast.Waiting.waitsNever
 	if walk.goal == WalkGoal.sends then walk.noteSent(past.unpoliced, place: place, depth: ast.CallDepth.pastUnnamed)
 	if walk.stops() then return most
@@ -80,7 +81,7 @@ function publishedPast(c Checker, p ast.Project, mutates ms ast.ModuleState, pas
 end 'publishedPast'
 
 // notedPast is the wait on another party that past, published of place by its module, holds, its cause noted.
-function notedPast(past ast.PastFacts, place ast.FuncID, mutates walk WaitWalk) returns ast.Waiting
+function notedPast(past ast.PastFacts, place ast.WithinFunction, mutates walk WaitWalk) returns ast.Waiting
 	if past.unseen then walk.why.noteUnseen(place, lies: ast.CallDepth.pastUnnamed)
 	if not past.unseen then walk.why.noteAt(ast.PartyCause.otherModule, place: place, lies: ast.CallDepth.pastUnnamed)
 	return ast.Waiting.waitsOnParty
@@ -99,11 +100,11 @@ function waitsPast(c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.F
 	if module == diag.stdlibID then return false
 	let slot = try typingOf(p, module: module).facts.past.find(key) otherwise return false
 	let waits = typingOf(p, module: module).facts.past.valueAt(slot).waits
-	if waits then _ = notedPast(typingOf(p, module: module).facts.past.valueAt(slot), place: f, walk: walk)
+	if waits then _ = notedPast(typingOf(p, module: module).facts.past.valueAt(slot), place: ast.WithinFunction.inside(f), walk: walk)
 	if walk.stops() then return true
 	let unbound = ast.TypeIDList.create(0)
 	let at = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).declNode()
-	let bounded = publishedBounds(c, p: p, ms: ms, bounds: typingOf(p, module: module).facts.past.valueAt(slot).boundCalls, generics: unbound, place: f, given: unbound, at: at, boxed: false, walk: walk)
+	let bounded = publishedBounds(c, p: p, ms: ms, bounds: typingOf(p, module: module).facts.past.valueAt(slot).boundCalls, generics: unbound, place: ast.WithinFunction.inside(f), given: unbound, at: at, boxed: false, walk: walk)
 	if bounded != ast.Waiting.waitsOnParty then return waits
 	walk.why.depth = ast.CallDepth.pastUnnamed
 	return true

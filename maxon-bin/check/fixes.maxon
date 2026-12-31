@@ -188,11 +188,11 @@ end 'isCompound'
 // handling of its own. The try passes the failure to the caller where the function throws its error itself (passes), and
 // panics otherwise. An arithmetic failure goes under a try around the whole arithmetic expression e is part of, every
 // failure of which is an ArithmeticError too; any other failure has an error of its own, and its try goes around e alone.
-function tryFix(typing ast.Typing, ms ast.ModuleState, p ast.Project, fn ast.FuncID, e ast.NodeID, arithmetic bool, passes bool, sites FixSites, proven JudgedAccessList) returns diag.Fix
+function tryFix(typing ast.Typing, ms ast.ModuleState, p ast.Project, within ast.WithinFunction, e ast.NodeID, arithmetic bool, passes bool, sites FixSites, proven JudgedAccessList) returns diag.Fix
 	let after = "" if passes else panicClause()
 	// A try is written around the whole of a written await, one branch of which e may be the await of.
 	let covered = sites.parents.coveredByTry(ms.tree().writtenRootOf(e), arithmetic: arithmetic)
-	return coverFix(ms, p: p, within: ast.WithinFunction.ofWalk(fn), kind: diag.FixKind.tryFailure, e: covered, before: "try ", after: after, castsAfter: false, typing: typing, sites: sites, caught: e, proven: proven)
+	return coverFix(ms, p: p, within: within, kind: diag.FixKind.tryFailure, e: covered, before: "try ", after: after, castsAfter: false, typing: typing, sites: sites, caught: e, proven: proven)
 end 'tryFix'
 
 // caughtWith is whether the try that a fix writes for the failure of e is to catch that of call too: call is e, or each is
@@ -530,7 +530,7 @@ let nineDigit = 57 as Byte
 function hoistedName(ms ast.ModuleState, p ast.Project, fn ast.FuncID, base String, rank Count, total Count, taken ast.StringList) returns String
 	var number = rank
 	var name = "{base}{number}"
-	while spelledAnywhere(ms, p: p, fn: fn, name: name) or taken.contains(name) 'written'
+	while spelledWithin(ms, p: p, within: ast.WithinFunction.inside(fn), name: name) or taken.contains(name) 'written'
 		number = try number + total otherwise panic("fixes: more names than a module holds")
 		name = "{base}{number}"
 	end 'written'
@@ -767,11 +767,11 @@ end 'hoistWord'
 
 // bindFix binds the temporary e, which a mutates parameter or a mutates self method changes, to a new var on the line before
 // its statement, named base or base followed by a number, the skip-th such name that nothing in the function fn spells
-// (unusedName), so that the change has a variable to land in, as the message asks: `X509Reader.over(b).sequenceElements()`
+// (unusedNameWithin), so that the change has a variable to land in, as the message asks: `X509Reader.over(b).sequenceElements()`
 // becomes `var x509Reader = X509Reader.over(b)` and `x509Reader.sequenceElements()`. A statement is one line; a temporary
 // that the line computes only on some of its runs is bound only where it is a factory's value (factory).
-function bindFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, e ast.NodeID, base String, factory bool, skip Count) returns diag.Fix
-	return bindAs(ms, p: p, within: ast.WithinFunction.ofWalk(fn), e: e, base: base, factory: factory, skip: skip, keyword: varKeyword, use: "")
+function bindFix(ms ast.ModuleState, p ast.Project, within ast.WithinFunction, e ast.NodeID, base String, factory bool, skip Count) returns diag.Fix
+	return bindAs(ms, p: p, within: within, e: e, base: base, factory: factory, skip: skip, keyword: varKeyword, use: "")
 end 'bindFix'
 
 // ownerCloneFix writes `o.handle` for `o.clone()` of the owner of a service, which is never copied: a handle sends to the
@@ -787,7 +787,7 @@ end 'ownerCloneFix'
 // ownerBindFix binds the owner of a service that the spawn or the call e gives to a new let on the line before its statement,
 // named after the service, and passes the owner's handle where e was: `register(spawn Logger.create())` becomes
 // `let logger = spawn Logger.create()` and `register(logger.handle)`. The name is the skip-th that nothing in the function
-// within spells (unusedName), so that the bindings of one round of fixes, which are checked apart, are named apart.
+// within spells (unusedNameWithin), so that the bindings of one round of fixes, which are checked apart, are named apart.
 function ownerBindFix(ms ast.ModuleState, p ast.Project, within ast.WithinFunction, e ast.NodeID, base String, skip Count) returns diag.Fix
 	return bindAs(ms, p: p, within: within, e: e, base: base, factory: false, skip: skip, keyword: letKeyword, use: ".{ast.serviceHandleMember}")
 end 'ownerBindFix'
@@ -931,12 +931,6 @@ function isNameByte(b Byte) returns bool
 	return b >= upperA and b <= upperZ or b >= lowerA and b <= lowerZ or b >= digit0 and b <= digit9 or b == underscoreByte
 end 'isNameByte'
 
-// unusedName is unusedNameWithin for a walk that holds its function as a FuncID, or none.
-function unusedName(ms ast.ModuleState, p ast.Project, fn ast.FuncID, base String, skip Count) returns String
-	let within = ast.WithinFunction.ofWalk(fn)
-	return unusedNameWithin(ms, p: p, within: within, base: base, skip: skip)
-end 'unusedName'
-
 // unusedNameWithin is base, or base and a number from 2, the skip-th of them (from 0) that nothing spells in the function
 // within, or outside every one in the module (spelledOutside), so that a local a repair adds takes the place of nothing a
 // name meant.
@@ -953,31 +947,24 @@ function unusedNameWithin(ms ast.ModuleState, p ast.Project, within ast.WithinFu
 	end 'candidates'
 end 'unusedNameWithin'
 
-// spelledWithin is whether name is spelled in the function within, or outside every one anywhere in the module's text.
+// spelledWithin is whether name is spelled in the function within at all, or outside every one anywhere in the module's text.
 function spelledWithin(ms ast.ModuleState, p ast.Project, within ast.WithinFunction, name String) returns bool
-	let t = ms.tree()
-	let fn = try within.enclosing() otherwise return holdsNameWord(t.text, begin: 0, until: t.text.byteLength(), word: name)
-	return spelledAnywhere(ms, p: p, fn: fn, name: name)
+	return spelledOutside(ms, p: p, within: within, name: name, except: ast.Extent.make(0 as diag.U32, until: 0 as diag.U32))
 end 'spelledWithin'
 
-// spelledAnywhere is whether name is spelled in fn at all (spelledOutside of no text).
-function spelledAnywhere(ms ast.ModuleState, p ast.Project, fn ast.FuncID, name String) returns bool
-	return spelledOutside(ms, p: p, fn: fn, name: name, except: ast.Extent.make(0 as diag.U32, until: 0 as diag.U32))
-end 'spelledAnywhere'
-
 // spelledOutside is whether name is spelled outside the text except, where a repair that moves a binding or adds one
-// would make the binding take that name's place: in the declared function fn, by a parameter, a field of its receiver, a
-// binding of its body or of one of its closures, or a name expression that reads it, an interpolation's and a closure's
-// included. The answer is the tree's, never the checker's locals: a repair is made while the body is checked, when the
-// bindings after it are not bound yet. A function's nodes, its closures' too, are the ids from its own up to its end's.
-// Outside any function (noFunc), a binding goes to the module's top, where any word of the module's text may be a
-// declaration or a read of one.
-function spelledOutside(ms ast.ModuleState, p ast.Project, fn ast.FuncID, name String, except ast.Extent) returns bool
+// would make the binding take that name's place: in the declared function that within is in, by a parameter, a field of its
+// receiver, a binding of its body or of one of its closures, or a name expression that reads it, an interpolation's and a
+// closure's included. The answer is the tree's, never the checker's locals: a repair is made while the body is checked, when
+// the bindings after it are not bound yet. A function's nodes, its closures' too, are the ids from its own up to its end's.
+// Outside every function, a binding goes to the module's top, where any word of the module's text may be a declaration or a
+// read of one.
+function spelledOutside(ms ast.ModuleState, p ast.Project, within ast.WithinFunction, name String, except ast.Extent) returns bool
 	let t = ms.tree()
-	if fn == ast.noFunc then return holdsNameWord(t.text, begin: 0, until: except.begin as Count, word: name) or holdsNameWord(t.text, begin: except.until as Count, until: t.text.byteLength(), word: name)
+	let fn = try within.enclosing() otherwise return holdsNameWord(t.text, begin: 0, until: except.begin as Count, word: name) or holdsNameWord(t.text, begin: except.until as Count, until: t.text.byteLength(), word: name)
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn)
 	if entry.paramRoster().contains(name) then return true
-	if isSelfFieldName(p, ms: ms, within: ast.WithinFunction.inside(fn), name: name) then return true
+	if isSelfFieldName(p, ms: ms, within: within, name: name) then return true
 	let body = ast.ownBody(p, ms: ms, f: fn)
 	for n in (body.node as Count) upto (body.closer as Count) 'nodes'
 		let node = n as ast.NodeID
@@ -1138,11 +1125,11 @@ end 'toStringFix'
 // does, would use it after the call has ended it, so the return's value (value) is first taken into a local that a return
 // then gives (returnedAfterEdits); an exit that is not such a return has no fix. It is the only change where the value has one way to end
 // (sole; diag.FixRule.oneEnding).
-function endingFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, at diag.U32, name String, call String, label String, value ast.NodeID, sole bool) returns diag.Fix
-	return diag.Fix.judged(diag.FixKind.ending, edits: endingEdits(ms, p: p, fn: fn, at: at, name: name, call: call, label: label, value: value), rule: diag.FixRule.oneEnding, holds: sole)
+function endingFix(ms ast.ModuleState, p ast.Project, within ast.WithinFunction, at diag.U32, name String, call String, label String, value ast.NodeID, sole bool) returns diag.Fix
+	return diag.Fix.judged(diag.FixKind.ending, edits: endingEdits(ms, p: p, within: within, at: at, name: name, call: call, label: label, value: value), rule: diag.FixRule.oneEnding, holds: sole)
 end 'endingFix'
 
-function endingEdits(ms ast.ModuleState, p ast.Project, fn ast.FuncID, at diag.U32, name String, call String, label String, value ast.NodeID) returns diag.FixEdits
+function endingEdits(ms ast.ModuleState, p ast.Project, within ast.WithinFunction, at diag.U32, name String, call String, label String, value ast.NodeID) returns diag.FixEdits
 	let t = ms.tree()
 	let start = at as Count
 	let line = LineHead.of(t, at: start)
@@ -1152,11 +1139,11 @@ function endingEdits(ms ast.ModuleState, p ast.Project, fn ast.FuncID, at diag.U
 	var edits = diag.FixEdits.create(0)
 	if let thenAt = try thenOfLineIf(t, indentEnd: indentEnd, start: start) 'lineIf'
 		let read = mentionsWord(t.text, from: start, until: lineAfter, word: name)
-		return lineIfExitEdits(t, at: at, thenAt: thenAt, indent: indent, call: call, label: unusedLabel(t, base: label, at: start), value: value if read else 0 as ast.NodeID, result: unusedName(ms, p: p, fn: fn, base: "{name}Result", skip: 0) if read else "")
+		return lineIfExitEdits(t, at: at, thenAt: thenAt, indent: indent, call: call, label: unusedLabel(t, base: label, at: start), value: value if read else 0 as ast.NodeID, result: unusedNameWithin(ms, p: p, within: within, base: "{name}Result", skip: 0) if read else "")
 	end 'lineIf'
 	if mentionsWord(t.text, from: start, until: lineAfter, word: name) 'used'
 		if indentEnd != start then return diag.FixEdits.create(0)
-		return returnedAfterEdits(t, at: at, value: value, indent: indent, call: call, result: unusedName(ms, p: p, fn: fn, base: "{name}Result", skip: 0))
+		return returnedAfterEdits(t, at: at, value: value, indent: indent, call: call, result: unusedNameWithin(ms, p: p, within: within, base: "{name}Result", skip: 0))
 	end 'used'
 	if indentEnd == start 'ownLine'
 		edits.push(diag.FixEdit.insert(t.module, at: at, text: "{call}\n{indent}"))

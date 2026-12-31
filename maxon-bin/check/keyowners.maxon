@@ -108,7 +108,7 @@ end 'Unread'
 // says the part is only read, the value a copy is taken from. A step through a function that the program or
 // the library writes is unread (Holder.unread): every walk up from a part asks what it hides.
 function holderOf(r Ranges, p ast.Project, ms ast.ModuleState, part ast.NodeID, reads bool) returns Holder
-	if r.fn == ast.noFunc then return Holder.none()
+	if not r.fn.isInside() then return Holder.none()
 	let t = ms.tree()
 	let e = ast.throughPlace(t, typing: r.typing, e: part)
 	let viewed = viewedValue(r, ms: ms, e: e)
@@ -122,7 +122,7 @@ function holderOf(r Ranges, p ast.Project, ms ast.ModuleState, part ast.NodeID, 
 		let name = nameInfoOf(r.typing, node: e)
 		if name.kind == ast.NameKind.nameSelfField 'selfField'
 			if name.local != ast.noLocal then return Holder.bare(name.local)
-			return Holder.bare(ast.receiverLocal(p, ms: ms, f: r.fn))
+			return Holder.bare(ast.receiverLocal(p, ms: ms, f: walkedFunction(r)))
 		end 'selfField'
 		if name.kind == ast.NameKind.nameLocal then return lentFrom(r, ms: ms, local: name.local).boundBy(r.typing.localAt(name.local as Count).definedAt)
 		return Holder.none()
@@ -446,7 +446,7 @@ end 'uncast'
 // isLetName is whether e names a local of the function that is never assigned after it is bound: a let, or a parameter taken to
 // read.
 function isLetName(r Ranges, ms ast.ModuleState, e ast.NodeID) returns bool
-	if r.fn == ast.noFunc or ms.tree().kindOf(e) != ast.NodeKind.nameExpr then return false
+	if not r.fn.isInside() or ms.tree().kindOf(e) != ast.NodeKind.nameExpr then return false
 	let name = nameInfoOf(r.typing, node: e)
 	if name.kind != ast.NameKind.nameLocal or name.local == ast.noLocal then return false
 	let entry = try r.typing.locals.get(name.local as Count) otherwise panic("ranges: a local past the typing's")
@@ -1182,7 +1182,8 @@ end 'noteGenericCallStores'
 
 // isGenericCode is whether the function being walked, or the one around a closure, has type parameters.
 function isGenericCode(r Ranges, p ast.Project, ms ast.ModuleState) returns bool
-	return r.declared != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: r.declared).generics.count() > 0
+	let declared = try r.declared.enclosing() otherwise return false
+	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: declared).generics.count() > 0
 end 'isGenericCode'
 
 // givesTypeParam is whether an argument of the call but given is a value whose type names a type parameter.
@@ -1204,8 +1205,9 @@ function noteGenericStore(mutates r Ranges, p ast.Project, ms ast.ModuleState, a
 		if h.node == 0 then break 'up'
 		h = holderOf(r, p: p, ms: ms, part: h.node, reads: false)
 	end 'up'
-	if lends.count() == 0 or r.declared == ast.noFunc or leftToHandlers(r, at: at) then return
-	let body = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: r.declared).declNode() as Count
+	let declared = try r.declared.enclosing() otherwise return
+	if lends.count() == 0 or leftToHandlers(r, at: at) then return
+	let body = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: declared).declNode() as Count
 	r.found.stores.push(NotedStore.make(body, store: ast.GenericStore.make(at, part: exprText(ms.tree(), e: part), ty: typeOf(r, e: ast.throughPlace(ms.tree(), typing: r.typing, e: part)), lends: lends)))
 end 'noteGenericStore'
 

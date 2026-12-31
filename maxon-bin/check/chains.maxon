@@ -843,7 +843,7 @@ function fillSources(c Checker, p ast.Project, mutates ms ast.ModuleState, mutat
 end 'fillSources'
 
 // addSourcesOf adds what edge, which code of place runs, is a source of.
-function addSourcesOf(c Checker, p ast.Project, mutates ms ast.ModuleState, edge WaitCall, place ast.FuncID, mutates sources ChainSources, mutates chains Chains)
+function addSourcesOf(c Checker, p ast.Project, mutates ms ast.ModuleState, edge WaitCall, place ast.WithinFunction, mutates sources ChainSources, mutates chains Chains)
 	match edge 'edge'
 		call(callee, args, at) then addCallSource(c, p: p, ms: ms, called: calledOrigin(p, ms: ms, fn: callee, args: args), at: at, sources: sources, chains: chains)
 		stored(code, at) then addStoredSource(c, p: p, ms: ms, code: code, at: at, sources: sources, chains: chains)
@@ -866,7 +866,7 @@ function addStoredSource(c Checker, p ast.Project, ms ast.ModuleState, code ast.
 end 'addStoredSource'
 
 // addBoxSources adds the methods that the witness of a value of the type src put in a value of iface holds (reachBox).
-function addBoxSources(c Checker, p ast.Project, mutates ms ast.ModuleState, src ast.TypeID, iface ast.TypeID, place ast.FuncID, at ast.NodeID, mutates sources ChainSources)
+function addBoxSources(c Checker, p ast.Project, mutates ms ast.ModuleState, src ast.TypeID, iface ast.TypeID, place ast.WithinFunction, at ast.NodeID, mutates sources ChainSources)
 	for box in witnessBoxes(c, p: p, ms: ms, held: src, iface: iface, place: place) 'boxes'
 		let requirements = ast.requirementsOf(ms.types, reads: p.types, iface: box.iface)
 		for i in 0 upto requirements.count() 'requirements'
@@ -918,8 +918,10 @@ end 'startPlaceText'
 function verifyChains(c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList)
 	for start in c.boundTargets.refused.starts 'starts'
 		if isSaidBefore(p, ms: ms, start: start, starts: c.boundTargets.refused.starts) then continue 'starts'
-		let holder = placeOf(start.root)
-		let inHolder = "" if holder == ast.noFunc else " in {startPlaceText(p, ms: ms, f: holder)}"
+		var inHolder = ""
+		if let holder = try placeOf(start.root).enclosing() 'held'
+			inHolder = " in {startPlaceText(p, ms: ms, f: holder)}"
+		end 'held'
 		var caller = ""
 		if let maker = try start.maker.target() 'named'
 			caller = "'{funcTitle(p, ms: ms, f: maker)}', or what it calls, "

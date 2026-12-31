@@ -184,8 +184,8 @@ type WaitWalk
 	var unseenAfter as Count
 	// gathers is whether the walk goes on past what its goal looks for first, for the bound calls through its roots.
 	var gathers as bool
-	// root is the function whose body the walk is of, or noFunc.
-	var root as ast.FuncID
+	// root is the function whose body the walk is of, and outside every function for stored code.
+	var root as ast.WithinFunction
 	// endsAtWait is whether a walk for a verdict ends at the first wait on another party of any cause.
 	var endsAtWait as bool
 	var nestings as TypeNestings
@@ -195,7 +195,7 @@ type WaitWalk
 	var bodies as Count
 
 	static function make(goal WalkGoal, looksPast bool, consumes why ast.PartyWhy, consumes paramUses ParamUses, consumes targets BoundTargets) returns WaitWalk
-		return WaitWalk{goal: goal, looksPast: looksPast, why: why, instances: InstanceMemo.new(), paramUses: paramUses, targets: targets, roots: ast.TypeIDList.create(0), unresolved: BoundSet.new(), unresolvedAfter: table.Places.create(0), found: SendSet.new(), metEntry: EntryMet.unmet, witnessOnly: false, witnessDepth: 0, publishes: false, judged: Judged.new(), left: LeftCalls.create(0), causeAfter: 0, unseenAfter: 0, gathers: false, root: ast.noFunc, endsAtWait: false, nestings: TypeNestings.new(), chain: ChainPlace.none(), bodies: 0}
+		return WaitWalk{goal: goal, looksPast: looksPast, why: why, instances: InstanceMemo.new(), paramUses: paramUses, targets: targets, roots: ast.TypeIDList.create(0), unresolved: BoundSet.new(), unresolvedAfter: table.Places.create(0), found: SendSet.new(), metEntry: EntryMet.unmet, witnessOnly: false, witnessDepth: 0, publishes: false, judged: Judged.new(), left: LeftCalls.create(0), causeAfter: 0, unseenAfter: 0, gathers: false, root: ast.WithinFunction.outside, endsAtWait: false, nestings: TypeNestings.new(), chain: ChainPlace.none(), bodies: 0}
 	end 'make'
 
 	// begin starts a walk from one more root, whose type parameters are params: on a new epoch of the memo, with no cause, no bound call
@@ -214,7 +214,7 @@ type WaitWalk
 		self.causeAfter = 0
 		self.unseenAfter = 0
 		self.gathers = false
-		self.root = ast.noFunc
+		self.root = ast.WithinFunction.outside
 		self.endsAtWait = false
 	end 'begin'
 
@@ -242,16 +242,16 @@ type WaitWalk
 	end 'noteSends'
 
 	// noteKinds is noteSends for the kinds that place sends, past a call nested too deep where depth says so.
-	function noteKinds(mutates self, kinds ast.FuncIDList, place ast.FuncID, depth ast.CallDepth)
+	function noteKinds(mutates self, kinds ast.FuncIDList, place ast.WithinFunction, depth ast.CallDepth)
 		for kind in kinds 'kinds'
-			self.found.add(UnpolicedSend.make(kind, via: place).calledAt(depth, caller: self.root))
+			self.found.add(UnpolicedSend.make(kind, via: place.clone()).calledAt(depth, caller: self.root))
 		end 'kinds'
 	end 'noteKinds'
 
 	// noteSent is noteKinds for what another module published of place.
-	function noteSent(mutates self, kinds ast.SentKinds, place ast.FuncID, depth ast.CallDepth)
+	function noteSent(mutates self, kinds ast.SentKinds, place ast.WithinFunction, depth ast.CallDepth)
 		for sent in kinds 'kinds'
-			self.found.add(UnpolicedSend.make(sent.kind, via: place).calledAt(depth, caller: self.root))
+			self.found.add(UnpolicedSend.make(sent.kind, via: place.clone()).calledAt(depth, caller: self.root))
 		end 'kinds'
 	end 'noteSent'
 
@@ -1227,7 +1227,7 @@ end 'publishParams'
 
 // passedWaiting is what the code whose facts are fact may wait for by the function values it passes, the cause noted at place: on another party where it passes a value whose origin the check cannot see to a parameter
 // that its callee calls, or passes a function that calls a function value it is given, which whoever calls it gives.
-function passedWaiting(c Checker, p ast.Project, mutates ms ast.ModuleState, fact WaitFact, place ast.FuncID, mutates walk WaitWalk) returns ast.Waiting
+function passedWaiting(c Checker, p ast.Project, mutates ms ast.ModuleState, fact WaitFact, place ast.WithinFunction, mutates walk WaitWalk) returns ast.Waiting
 	for named in fact.named 'named'
 		let use = paramsUse(c, p: p, ms: ms, f: named, walk: walk)
 		if not use.isNone() then return unseenCall(place, walk: walk)
@@ -1244,7 +1244,7 @@ end 'passedWaiting'
 // usedWaiting is what code of place may wait for by a function value whose origin the check cannot see, where use is what is done with
 // it in the walk's terms. A method of one of the walk's roots that it is handed to is left for the publication, and any other type
 // parameter's is an unknown already, by the call that hands it over.
-function usedWaiting(use ParamUse, place ast.FuncID, mutates walk WaitWalk) returns ast.Waiting
+function usedWaiting(use ParamUse, place ast.WithinFunction, mutates walk WaitWalk) returns ast.Waiting
 	for bound in use.given.calls 'given'
 		if walk.roots.contains(bound.param) then walk.leavesBound(bound.param, requirement: bound.requirement, role: bound.role.clone())
 	end 'given'
@@ -1319,7 +1319,7 @@ function partyVerdict(c Checker, p ast.Project, mutates ms ast.ModuleState, f as
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).isClosure then return closureVerdict(c, p: p, ms: ms, f: f, walk: walk)
 	let given = paramsUse(c, p: p, ms: ms, f: f, walk: walk)
 	if not given.isNone() 'given'
-		walk.why.noteUnseen(ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: f), lies: ast.CallDepth.within)
+		walk.why.noteUnseen(ast.WithinFunction.inside(ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: f)), lies: ast.CallDepth.within)
 		return true
 	end 'given'
 	let entered = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).declNode()
@@ -1342,9 +1342,9 @@ function closureVerdict(c Checker, p ast.Project, mutates ms ast.ModuleState, f 
 	walk.chain = ChainPlace.of(holder)
 	walk.looksPast = true
 	let fact = c.closureWaits.expect(f as Count, what: "the facts of a closure literal")
-	let waits = runsBody(c, p: p, ms: ms, fact: fact, params: paramsOf(p, ms: ms, root: holder), place: f, walk: walk) == ast.Waiting.waitsOnParty
+	let waits = runsBody(c, p: p, ms: ms, fact: fact, params: paramsOf(p, ms: ms, root: holder), place: ast.WithinFunction.inside(f), walk: walk) == ast.Waiting.waitsOnParty
 	if waits or walk.left.count() == 0 then return waits
-	walk.why.noteUnseen(f, lies: ast.CallDepth.pastUnnamed)
+	walk.why.noteUnseen(ast.WithinFunction.inside(f), lies: ast.CallDepth.pastUnnamed)
 	return true
 end 'closureVerdict'
 
@@ -1355,7 +1355,7 @@ function closureSends(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	let holder = c.closureHolders.expect(f as Count, what: "the code a closure literal is written in")
 	walk.chain = ChainPlace.of(holder)
 	let fact = c.closureWaits.expect(f as Count, what: "the facts of a closure literal")
-	_ = runsBody(c, p: p, ms: ms, fact: fact, params: paramsOf(p, ms: ms, root: holder), place: f, walk: walk)
+	_ = runsBody(c, p: p, ms: ms, fact: fact, params: paramsOf(p, ms: ms, root: holder), place: ast.WithinFunction.inside(f), walk: walk)
 	let sends = sortedSends(p, ms: ms, sends: walk.found.sends.clone())
 	giveWalk(c, walk: walk)
 	return sends
@@ -1375,7 +1375,7 @@ end 'judgeClosureWaits'
 // bodyWaiting is what f, a function of the module that is held to a message's rules on its own, may wait for: what its body does, with
 // each type parameter of its own one that the check cannot see.
 function bodyWaiting(c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncID, mutates walk WaitWalk) returns ast.Waiting
-	return runsBody(c, p: p, ms: ms, fact: c.waits.expect(f as Count, what: "the facts of a held function"), params: genericsOf(p, ms: ms, f: f), place: f, walk: walk)
+	return runsBody(c, p: p, ms: ms, fact: c.waits.expect(f as Count, what: "the facts of a held function"), params: genericsOf(p, ms: ms, f: f), place: ast.WithinFunction.inside(f), walk: walk)
 end 'bodyWaiting'
 
 // isPublishedFree is whether the publication of the module found that f waits on no other party and makes no call through a bound of a
@@ -1427,7 +1427,7 @@ function follow(c Checker, p ast.Project, mutates ms ast.ModuleState, fn ast.Fun
 	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).module
 	if isOpenFunction(c, f: fn, walk: walk) 'open'
 		// A call of the function being walked at its own type parameters finds nothing that the walk does not.
-		if fn != walk.root or not bindsNothing(walk.roots, given: keyed) then leaveCall(walk, own: true, fn: fn, args: keyed.clone(), at: at, boxed: false)
+		if not walk.root.isFunction(fn) or not bindsNothing(walk.roots, given: keyed) then leaveCall(walk, own: true, fn: fn, args: keyed.clone(), at: at, boxed: false)
 		return ast.Waiting.waitsNever
 	end 'open'
 	let bounded = module != diag.stdlibID and publishedFacts(c, p: p, module: module).boundCalls.has(fn as Count)
@@ -1442,7 +1442,7 @@ function follow(c Checker, p ast.Project, mutates ms ast.ModuleState, fn ast.Fun
 	var verdict = foundOf(c, p: p, ms: ms, fn: fn, walk: walk)
 	if walk.stops() then return verdict
 	if walk.looksPast and leavesPast(c, p: p, module: module, f: fn, walk: walk) then leaveCall(walk, own: leavesOwn(c, module: module, walk: walk), fn: fn, args: keyed.clone(), at: at, boxed: false)
-	if bounded then verdict = mostOf(verdict, b: publishedBounds(c, p: p, ms: ms, bounds: publishedFacts(c, p: p, module: module).boundCalls.expect(fn as Count, what: "the bound calls of a function"), generics: genericsOf(p, ms: ms, f: fn), place: fn, given: keyed, at: at, boxed: false, walk: walk))
+	if bounded then verdict = mostOf(verdict, b: publishedBounds(c, p: p, ms: ms, bounds: publishedFacts(c, p: p, module: module).boundCalls.expect(fn as Count, what: "the bound calls of a function"), generics: genericsOf(p, ms: ms, f: fn), place: ast.WithinFunction.inside(fn), given: keyed, at: at, boxed: false, walk: walk))
 	if keeps then walk.instances.mark(key, verdict: verdict)
 	return verdict
 end 'follow'
@@ -1485,7 +1485,7 @@ function noteSendsFound(c Checker, p ast.Project, module diag.ModuleID, fn ast.F
 		return
 	end 'own'
 	if module == diag.stdlibID then return
-	notePublishedSends(typingOf(p, module: module).facts.unpoliced, key: key, place: fn, walk: walk)
+	notePublishedSends(typingOf(p, module: module).facts.unpoliced, key: key, place: ast.WithinFunction.inside(fn), walk: walk)
 end 'noteSendsFound'
 
 // noteOwnSends notes the sends that the module being checked found under key.
@@ -1495,14 +1495,14 @@ function noteOwnSends(sends SendsMap, key Count, mutates walk WaitWalk)
 end 'noteOwnSends'
 
 // notePublishedSends notes, as sent by place, the kinds that another module published under key.
-function notePublishedSends(kinds table.IntMap with ast.SentKinds, key Count, place ast.FuncID, mutates walk WaitWalk)
+function notePublishedSends(kinds table.IntMap with ast.SentKinds, key Count, place ast.WithinFunction, mutates walk WaitWalk)
 	let slot = try kinds.find(key) otherwise return
 	walk.noteSent(kinds.valueAt(slot), place: place, depth: ast.CallDepth.within)
 end 'notePublishedSends'
 
 // runsBody walks the code of place whose facts are fact, once, at its own type parameters params, for the walk's goal, and is what it may
 // wait for: what it does by itself, and what it runs (factSuccessors).
-function runsBody(c Checker, p ast.Project, mutates ms ast.ModuleState, fact WaitFact, params ast.TypeIDList, place ast.FuncID, mutates walk WaitWalk) returns ast.Waiting
+function runsBody(c Checker, p ast.Project, mutates ms ast.ModuleState, fact WaitFact, params ast.TypeIDList, place ast.WithinFunction, mutates walk WaitWalk) returns ast.Waiting
 	walk.bodies = table.successor(walk.bodies)
 	var verdict = ast.Waiting.waitsNever
 	match walk.goal 'goal'
@@ -1517,7 +1517,7 @@ end 'runsBody'
 // noteBuiltIn is what the built-in f, op, may wait for, a wait on another party noted at f.
 function noteBuiltIn(op ast.Intrinsic, f ast.FuncID, mutates walk WaitWalk) returns ast.Waiting
 	let w = ast.intrinsicWaiting(op)
-	if w == ast.Waiting.waitsOnParty then walk.why.note(ast.PartyCause.replyKept, place: f)
+	if w == ast.Waiting.waitsOnParty then walk.why.note(ast.PartyCause.replyKept, place: ast.WithinFunction.inside(f))
 	return w
 end 'noteBuiltIn'
 
@@ -1530,13 +1530,13 @@ function notedPublished(c Checker, p ast.Project, module diag.ModuleID, f ast.Fu
 		return found
 	end 'own'
 	let verdict = publishedWaiting(p, module: module, f: f)
-	if verdict == ast.Waiting.waitsOnParty then notePublishedCause(typingOf(p, module: module).facts.unseen, key: f as Count, place: f, walk: walk)
+	if verdict == ast.Waiting.waitsOnParty then notePublishedCause(typingOf(p, module: module).facts.unseen, key: f as Count, place: ast.WithinFunction.inside(f), walk: walk)
 	return verdict
 end 'notedPublished'
 
 // factWaiting is what the function or the stored code whose facts are fact may wait for by itself, a cause of a wait on another
 // party being found at place, none for stored code, which is in no function.
-function factWaiting(c Checker, p ast.Project, mutates ms ast.ModuleState, fact WaitFact, place ast.FuncID, mutates walk WaitWalk) returns ast.Waiting
+function factWaiting(c Checker, p ast.Project, mutates ms ast.ModuleState, fact WaitFact, place ast.WithinFunction, mutates walk WaitWalk) returns ast.Waiting
 	var most = ast.Waiting.waitsParked if fact.waits else ast.Waiting.waitsNever
 	if fact.partyWaits 'party'
 		walk.why.noteVia(ast.PartyCause.callUnseen if fact.blind else ast.PartyCause.replyKept, place: place, through: fact.blindVia.clone())
@@ -1550,7 +1550,7 @@ end 'factWaiting'
 // parameters params, and is the most that may wait for, up to where the walk stops: each call and each piece of stored code it runs
 // (followCall), then each call it makes through a bound of a type parameter (boundReach), a call the check cannot see being one of
 // place.
-function factSuccessors(c Checker, p ast.Project, mutates ms ast.ModuleState, fact WaitFact, params ast.TypeIDList, place ast.FuncID, mutates walk WaitWalk) returns ast.Waiting
+function factSuccessors(c Checker, p ast.Project, mutates ms ast.ModuleState, fact WaitFact, params ast.TypeIDList, place ast.WithinFunction, mutates walk WaitWalk) returns ast.Waiting
 	var most = ast.Waiting.waitsNever
 	for edge in fact.calls 'calls'
 		most = mostOf(most, b: followCall(c, p: p, ms: ms, edge: edge, params: params, place: place, walk: walk))
@@ -1565,7 +1565,7 @@ end 'factSuccessors'
 
 // publishedBounds follows the bound calls bounds that a publication found of a function or stored code (boundReach), entered at the
 // node at, and is the most they may wait for. boxed is whether that is only held by the witness of a value put in an interface.
-function publishedBounds(c Checker, p ast.Project, mutates ms ast.ModuleState, bounds ast.BoundCallList, generics ast.TypeIDList, place ast.FuncID, given ast.TypeIDList, at ast.NodeID, boxed bool, mutates walk WaitWalk) returns ast.Waiting
+function publishedBounds(c Checker, p ast.Project, mutates ms ast.ModuleState, bounds ast.BoundCallList, generics ast.TypeIDList, place ast.WithinFunction, given ast.TypeIDList, at ast.NodeID, boxed bool, mutates walk WaitWalk) returns ast.Waiting
 	var most = ast.Waiting.waitsNever
 	for bound in bounds 'published'
 		most = mostOf(most, b: boundReach(c, p: p, ms: ms, generics: generics, place: place, bound: bound, given: given, at: at, boxed: boxed, walk: walk))
@@ -1576,7 +1576,7 @@ end 'publishedBounds'
 
 // followCall follows edge, what code of place runs at its own type parameters params: a call of a function (reach), stored code
 // (followStored), a runtime entry the target lacks (reachEntry) or a value put in an interface (reachBox).
-function followCall(c Checker, p ast.Project, mutates ms ast.ModuleState, edge WaitCall, params ast.TypeIDList, place ast.FuncID, mutates walk WaitWalk) returns ast.Waiting
+function followCall(c Checker, p ast.Project, mutates ms ast.ModuleState, edge WaitCall, params ast.TypeIDList, place ast.WithinFunction, mutates walk WaitWalk) returns ast.Waiting
 	return match edge 'edge'
 		call(callee, args, at) gives reach(c, p: p, ms: ms, fn: callee, args: args, at: at, walk: walk)
 		named(callee, at) gives reach(c, p: p, ms: ms, fn: callee, args: ast.TypeIDList.create(0), at: at, walk: walk) if walk.goal == WalkGoal.firstEntry else ast.Waiting.waitsNever
@@ -1620,7 +1620,7 @@ function followStoredAt(c Checker, p ast.Project, mutates ms ast.ModuleState, co
 	if walk.stops() then return verdict
 	if walk.looksPast and leavesPastStored(c, p: p, code: code, walk: walk) then leaveStored(walk, code: code, args: args, at: at)
 	if let slot = try publishedFacts(c, p: p, module: code.module).storedBoundCalls.find(code.node as Count) 'held'
-		verdict = mostOf(verdict, b: publishedBounds(c, p: p, ms: ms, bounds: publishedFacts(c, p: p, module: code.module).storedBoundCalls.valueAt(slot), generics: code.params, place: code.declaredBy, given: args, at: at, boxed: false, walk: walk))
+		verdict = mostOf(verdict, b: publishedBounds(c, p: p, ms: ms, bounds: publishedFacts(c, p: p, module: code.module).storedBoundCalls.valueAt(slot), generics: code.params, place: ast.WithinFunction.ofWalk(code.declaredBy), given: args, at: at, boxed: false, walk: walk))
 	end 'held'
 	walk.instances.mark(key, verdict: verdict)
 	return verdict
@@ -1656,7 +1656,7 @@ function noteStoredSends(c Checker, p ast.Project, code ast.StoredCode, mutates 
 		noteOwnSends(c.storedSends, key: node, walk: walk)
 		return
 	end 'own'
-	notePublishedSends(typingOf(p, module: code.module).facts.storedUnpoliced, key: node, place: code.declaredBy, walk: walk)
+	notePublishedSends(typingOf(p, module: code.module).facts.storedUnpoliced, key: node, place: ast.WithinFunction.ofWalk(code.declaredBy), walk: walk)
 end 'noteStoredSends'
 
 // leavesPastStored is leavesPast for stored code.
@@ -1675,7 +1675,7 @@ function noteStoredWait(c Checker, p ast.Project, code ast.StoredCode, mutates w
 		return waiting
 	end 'own'
 	if not typingOf(p, module: code.module).facts.storedPartyWaits.has(node) then return ast.Waiting.waitsNever
-	notePublishedCause(typingOf(p, module: code.module).facts.storedUnseen, key: node, place: code.declaredBy, walk: walk)
+	notePublishedCause(typingOf(p, module: code.module).facts.storedUnseen, key: node, place: ast.WithinFunction.ofWalk(code.declaredBy), walk: walk)
 	return ast.Waiting.waitsOnParty
 end 'noteStoredWait'
 
@@ -1692,7 +1692,7 @@ end 'storedHasFacts'
 // the walk's roots is left for the publication, and one that stays any other type parameter, or names no such method, is a
 // call the check cannot see, of place. One that is boxed, or of what is, runs where an interface value is called, so it counts for the
 // entries and for the boxed bound calls alone (boxedAt).
-function boundReach(c Checker, p ast.Project, mutates ms ast.ModuleState, generics ast.TypeIDList, place ast.FuncID, bound ast.BoundCall, given ast.TypeIDList, at ast.NodeID, boxed bool, mutates walk WaitWalk) returns ast.Waiting
+function boundReach(c Checker, p ast.Project, mutates ms ast.ModuleState, generics ast.TypeIDList, place ast.WithinFunction, bound ast.BoundCall, given ast.TypeIDList, at ast.NodeID, boxed bool, mutates walk WaitWalk) returns ast.Waiting
 	let on = metAt(p, ms: ms, bound: bound, generics: generics, args: given, given: walk.chain.given, targets: walk.targets)
 	return match bound.role 'role'
 		call gives boxedAt(c, p: p, ms: ms, on: on, bound: bound, place: place, at: at, walk: walk) if boxed else calledAt(c, p: p, ms: ms, on: on, bound: bound, place: place, at: at, walk: walk)
@@ -1702,7 +1702,7 @@ function boundReach(c Checker, p ast.Project, mutates ms ast.ModuleState, generi
 end 'boundReach'
 
 // givenAt is what code of place may wait for by the function value that bound hands over on the type t.
-function givenAt(c Checker, p ast.Project, mutates ms ast.ModuleState, on MetType, bound ast.BoundCall, place ast.FuncID, boxed bool, mutates walk WaitWalk) returns ast.Waiting
+function givenAt(c Checker, p ast.Project, mutates ms ast.ModuleState, on MetType, bound ast.BoundCall, place ast.WithinFunction, boxed bool, mutates walk WaitWalk) returns ast.Waiting
 	if boxed or walk.goal != WalkGoal.verdict then return ast.Waiting.waitsNever
 	return usedWaiting(handedUse(c, p: p, ms: ms, on: on, bound: bound, walk: walk), place: place, walk: walk)
 end 'givenAt'
@@ -1714,7 +1714,7 @@ function enters(c Checker, p ast.Project, mutates ms ast.ModuleState, on MetType
 	return target
 end 'enters'
 
-function calledAt(c Checker, p ast.Project, mutates ms ast.ModuleState, on MetType, bound ast.BoundCall, place ast.FuncID, at ast.NodeID, mutates walk WaitWalk) returns ast.Waiting
+function calledAt(c Checker, p ast.Project, mutates ms ast.ModuleState, on MetType, bound ast.BoundCall, place ast.WithinFunction, at ast.NodeID, mutates walk WaitWalk) returns ast.Waiting
 	let outer = walk.chain.clone()
 	let waiting = match consumes enters(c, p: p, ms: ms, on: on, bound: bound, walk: walk) 'target'
 		method(fn, args) gives reachWitness(c, p: p, ms: ms, fn: fn, args: args, at: at, walk: walk)
@@ -1730,7 +1730,7 @@ end 'calledAt'
 // follows the method as it does any other. A publication of the waits takes such a value for no call, and keeps for the callers that bind
 // its roots the calls that the method makes through their bounds, as boxed ones: this module sees the method, which an extension may
 // add, and one that binds the roots may not.
-function boxedAt(c Checker, p ast.Project, mutates ms ast.ModuleState, on MetType, bound ast.BoundCall, place ast.FuncID, at ast.NodeID, mutates walk WaitWalk) returns ast.Waiting
+function boxedAt(c Checker, p ast.Project, mutates ms ast.ModuleState, on MetType, bound ast.BoundCall, place ast.WithinFunction, at ast.NodeID, mutates walk WaitWalk) returns ast.Waiting
 	if walk.goal == WalkGoal.firstEntry then return calledAt(c, p: p, ms: ms, on: on, bound: bound, place: place, at: at, walk: walk)
 	if walk.goal != WalkGoal.verdict or not mentionsRoots(p, ms: ms, held: on.t, walk: walk) then return ast.Waiting.waitsNever
 	let outer = walk.chain.clone()
@@ -1765,7 +1765,7 @@ end 'boxedCall'
 // args.
 function boxedBounds(c Checker, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, args ast.TypeIDList, at ast.NodeID, mutates walk WaitWalk) returns ast.Waiting
 	let bounds = boundsOfFunction(c, p: p, ms: ms, fn: fn)
-	return publishedBounds(c, p: p, ms: ms, bounds: bounds.calls, generics: bounds.params, place: fn, given: args, at: at, boxed: true, walk: walk)
+	return publishedBounds(c, p: p, ms: ms, bounds: bounds.calls, generics: bounds.params, place: ast.WithinFunction.inside(fn), given: args, at: at, boxed: true, walk: walk)
 end 'boxedBounds'
 
 // boundType is the type that a bound call's, or a box's, type t is where the type parameters generics are bound to given: t itself
@@ -1955,7 +1955,7 @@ end 'witnessBy'
 
 // parameterBound is what bound may wait for where the walk reaches it on the type parameter t: one of the walk's roots is left for the
 // publication, and any other is a call the check cannot see, of place.
-function parameterBound(t ast.TypeID, bound ast.BoundCall, place ast.FuncID, mutates walk WaitWalk) returns ast.Waiting
+function parameterBound(t ast.TypeID, bound ast.BoundCall, place ast.WithinFunction, mutates walk WaitWalk) returns ast.Waiting
 	if not walk.roots.contains(t) then return unseenCall(place, walk: walk)
 	walk.leavesBound(t, requirement: bound.requirement, role: bound.role.clone())
 	return ast.Waiting.waitsNever
@@ -1963,7 +1963,7 @@ end 'parameterBound'
 
 // unseenCall is what a call through a bound whose target the check cannot see, which owner makes, may wait for: a wait on
 // another party for a verdict, and nothing for any other goal, which it cannot reach.
-function unseenCall(owner ast.FuncID, mutates walk WaitWalk) returns ast.Waiting
+function unseenCall(owner ast.WithinFunction, mutates walk WaitWalk) returns ast.Waiting
 	match walk.goal 'goal'
 		verdict then walk.why.noteUnseen(owner, lies: ast.CallDepth.within)
 		sends or
@@ -2002,7 +2002,7 @@ end 'publishedWaiting'
 
 // notePublishedCause notes at place why another module published that what key names may wait on another party: a call the check cannot
 // see, which unseen holds, or otherwise one of the other causes, which that module's words name.
-function notePublishedCause(unseen ast.FuncFlagMap, key Count, place ast.FuncID, mutates walk WaitWalk)
+function notePublishedCause(unseen ast.FuncFlagMap, key Count, place ast.WithinFunction, mutates walk WaitWalk)
 	if unseen.has(key) 'unseen'
 		walk.why.noteUnseen(place, lies: ast.CallDepth.within)
 		return

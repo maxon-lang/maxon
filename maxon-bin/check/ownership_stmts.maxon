@@ -710,7 +710,7 @@ function runNested(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 	let found = exchange(o.errs, value: diag.ErrorList.create(0))
 	var inner = Ownership.make(checker, errs: found)
 	inner.closureTy = closureTy
-	inner.guarded = o.guarded
+	inner.guarded = o.guarded.clone()
 	inner.borrowing = exchange(o.borrowing, value: BoolIntMap.new())
 	inner.lendable = exchange(o.lendable, value: BoolIntMap.new())
 	run(inner, p: p, ms: ms, fid: fid, body: body, paramSites: sites, holders: capturedHolders(o, captures: captures))
@@ -907,7 +907,8 @@ end 'enterTryExpr'
 
 // inTestBody is whether the pass checks a test's body, which a closure written in one is not.
 function inTestBody(o Ownership, p ast.Project, ms ast.ModuleState) returns bool
-	return o.fn != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).isTest
+	let fn = try o.fn.enclosing() otherwise return false
+	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).isTest
 end 'inTestBody'
 
 // leaveTry ends a try that enterTry added a catch for, and gives the catch.
@@ -1145,7 +1146,7 @@ end 'ArmGives'
 
 function returnStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, consumes s OwnState) returns OwnState
 	let value = ast.returnStmtValue(ms.tree(), id: st)
-	if value != 0 and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).result == ast.ResultConv.resultBorrowed 'lent'
+	if value != 0 and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: ownFunction(o)).result == ast.ResultConv.resultBorrowed 'lent'
 		lentReturnOwn(o, p: p, ms: ms, at: ReturnAt.make(st, rebrand: 0 as ast.NodeID), e: value, s: s)
 		return OwnState.unreachable()
 	end 'lent'
@@ -1268,12 +1269,13 @@ end 'refusesBranchesUnderTry'
 
 // lendsToBeChanged is whether the function being checked lends the place it returns to be changed (ast.lendsToChange).
 function lendsToBeChanged(o Ownership, p ast.Project, ms ast.ModuleState) returns bool
-	return ast.lendsToChange(p, typing: o.c.typing, module: o.c.modID, ft: ms.funcs, funcReads: p.funcs, f: o.fn)
+	let fn = try o.fn.enclosing() otherwise return false
+	return ast.lendsToChange(p, typing: o.c.typing, module: o.c.modID, ft: ms.funcs, funcReads: p.funcs, f: fn)
 end 'lendsToBeChanged'
 
 // failOfFunction refuses at e what the function being checked does, in a message that words follow its name.
 function failOfFunction(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, code String, words String)
-	let fnName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).name.clone()
+	let fnName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: ownFunction(o)).name.clone()
 	fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: code, msg: "'{fnName}' {words}")
 end 'failOfFunction'
 
@@ -1423,7 +1425,7 @@ end 'LentWalk'
 
 // returnWalk starts the walk of the return laws over value.
 function returnWalk(o Ownership, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID) returns LentWalk
-	let fnName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).name.clone()
+	let fnName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: ownFunction(o)).name.clone()
 	return LentWalk.make(fnName, changing: lendsToBeChanged(o, p: p, ms: ms), value: value)
 end 'returnWalk'
 
@@ -1438,7 +1440,7 @@ end 'refuseReturn'
 // return converts it.
 function requireLentAsDeclared(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, held ast.TypeID)
 	if not lendsToBeChanged(o, p: p, ms: ms) then return
-	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).retTy
+	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: ownFunction(o)).retTy
 	if writableAs(p, ms: ms, t: held, want: declared, targetReads: o.c.reads) then return
 	let names = clashNames(o.c, p: p, ms: ms, a: held, b: declared)
 	failOfFunction(o, p: p, ms: ms, e: e, code: diag.errBorrowedReturn, words: "lends a place to be changed, and this one is a '{names.first}', not the '{names.second}' declared, which a change through the lend would write into it; declare the result with the place's type, 'returns borrowed {writableName(p, ms: ms, name: names.first.clone(), t: held)}'")
@@ -1535,7 +1537,8 @@ end 'letSelfCompiles'
 // meetsChangingRequirement is whether the method being checked meets a requirement that takes 'mutates self'.
 function meetsChangingRequirement(o Ownership, p ast.Project, ms ast.ModuleState) returns bool
 	let byExtension = requirementsMetByExtensions(o.c, p: p, ms: ms)
-	let met = try requirementMetBy(o.c, p: p, ms: ms, fid: o.fn, byExtension: byExtension) otherwise return false
+	let fn = try o.fn.enclosing() otherwise return false
+	let met = try requirementMetBy(o.c, p: p, ms: ms, fid: fn, byExtension: byExtension) otherwise return false
 	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: met.sig).selfConv == ast.Convention.convMutates
 end 'meetsChangingRequirement'
 
@@ -1564,7 +1567,7 @@ function requireValueInPlace(mutates o Ownership, p ast.Project, ms ast.ModuleSt
 	if not root.isSelf and not bound then return
 	let generic = ast.mentionsTypeParam(ms.types, reads: p.types, t: root.ty)
 	let inPlace = ast.heldInPlace(ms.types, reads: p.types, t: root.ty)
-	let fnName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).name.clone()
+	let fnName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: ownFunction(o)).name.clone()
 	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
 	if bound 'payload'
 		if (inPlace and not generic) or o.refusedLends.has(path.root as Count) then return
@@ -1720,7 +1723,7 @@ function requireRootLent(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 		return
 	end 'toChange'
 	if root.isSelf or root.isParam 'passed'
-		let conv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).selfConv if root.isSelf else root.conv
+		let conv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: ownFunction(o)).selfConv if root.isSelf else root.conv
 		let outlives = asked == Asked.borrows and ast.ownsValue(conv)
 		if not lends(conv) and not outlives 'owned'
 			let open = ast.ownsValue(conv) and typeHasKind(p, ms: ms, t: root.ty, kind: ast.TypeKind.typeParam) and ownType(o, node: walk.value) == root.ty
@@ -1748,7 +1751,8 @@ end 'requireRootLent'
 // requireInLentFact holds the walk that decided what the function's result lies in (decideLentPlaces) to this one, which
 // found a place returned in root: a caller would free what the fact leaves out while it still uses the place.
 function requireInLentFact(o Ownership, p ast.Project, ms ast.ModuleState, root ast.LocalEntry, fnName String)
-	let slot = try o.c.typing.facts.lentFrom.find(o.fn as Count) otherwise return
+	let fn = try o.fn.enclosing() otherwise return
+	let slot = try o.c.typing.facts.lentFrom.find(fn as Count) otherwise return
 	if not o.c.typing.facts.lentFrom.valueAt(slot).contains(lentPosition(o, p: p, ms: ms, root: root)) then panic("check: '{fnName}' returns a place in '{root.name}', which its fact leaves out")
 end 'requireInLentFact'
 
@@ -2434,7 +2438,7 @@ function readAfter(o Ownership, p ast.Project, ms ast.ModuleState, local ast.Loc
 		let start = offsetOfOwn(o, p: p, ms: ms, node: target)
 		if start > declared and start < from then from = start
 	end 'loops'
-	let body = ast.ownBody(p, ms: ms, f: o.fn)
+	let body = ast.ownBody(p, ms: ms, f: ownFunction(o))
 	for n in (body.node as Count) upto (body.closer as Count) 'nodes'
 		if offsetOfOwn(o, p: p, ms: ms, node: ast.nodeOf(n)) < from then continue 'nodes'
 		if localsNamedAt(o, node: ast.nodeOf(n)).contains(local) then return true

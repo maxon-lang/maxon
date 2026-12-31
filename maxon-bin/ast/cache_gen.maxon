@@ -1077,10 +1077,10 @@ function loadArrayOfSentKind(mutates r table.CacheReader) returns Array with Sen
 	var a as Array with SentKind
 	a = Array.create(0)
 	a.reserve(n)
-	let first = r.block(16, count: n)
+	let first = r.block(17, count: n)
 	if r.broken then return a
 	for i in 0 upto n 'items'
-		let at = try first + i * 16 otherwise panic("cache: a place past memory")
+		let at = try first + i * 17 otherwise panic("cache: a place past memory")
 		a.push(SentKind.cacheLoadAt(r, at: at))
 	end 'items'
 	return a
@@ -5672,13 +5672,13 @@ end 'storeSendErrorBars'
 
 function storeSentKind(mutates w table.CacheWriter, mutates held HeldPlaces, v SentKind)
 	storeFuncPlace(w, held: held, v: v.kind, field: "ast.SentKind.kind")
-	storeFuncPlace(w, held: held, v: v.by, field: "ast.SentKind.by")
+	storeWithinFunction(w, held: held, v: v.by)
 end 'storeSentKind'
 
 extension SentKind
 	static function cacheLoadAt(r table.CacheReader, at Count) returns SentKind
 		let theKind = try (r.word64At(at, offset: 0) as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
-		let theBy = try (r.word64At(at, offset: 8) as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
+		let theBy = loadWithinFunctionAt(r, at: try at + 8 otherwise panic("cache: a place past memory"))
 		return SentKind{kind: theKind, by: theBy}
 	end 'cacheLoadAt'
 end 'SentKind'
@@ -6264,6 +6264,16 @@ function storeWithinFunctionInside(mutates w table.CacheWriter, mutates held Hel
 	storeFuncPlace(w, held: held, v: p0, field: "ast.WithinFunction.inside.fn")
 end 'storeWithinFunctionInside'
 
+function loadWithinFunctionAt(r table.CacheReader, at Count) returns WithinFunction
+	let tag = r.word8At(at, offset: 0)
+	if tag == 0 then return WithinFunction.outside
+	if tag == 1 'inside'
+		let theFn = try (r.word64At(at, offset: 1) as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
+		return WithinFunction.inside(theFn)
+	end 'inside'
+	panic("cache: a stored WithinFunction has no case {tag}")
+end 'loadWithinFunctionAt'
+
 function storeWitness(mutates w table.CacheWriter, mutates held HeldPlaces, v Witness)
 	storeTypePlace(w, held: held, v: v.argTy, field: "ast.Witness.argTy")
 	storeTypePlace(w, held: held, v: v.ifaceTy, field: "ast.Witness.ifaceTy")
@@ -6733,10 +6743,22 @@ end 'digestRuntimeSwitches'
 
 function digestSentKind(mutates h table.Hasher, mutates names LinkNames, p Project, ms ModuleState, v SentKind)
 	addFuncLinkName(h, p: p, ms: ms, names: names, fid: v.kind)
-	addFuncLinkName(h, p: p, ms: ms, names: names, fid: v.by)
+	digestWithinFunction(h, names: names, p: p, ms: ms, v: v.by)
 end 'digestSentKind'
 
 export function digestTarget(mutates h table.Hasher, v Target)
 	h.addCount(v.arch.ordinal)
 	h.addCount(v.system.ordinal)
 end 'digestTarget'
+
+function digestWithinFunction(mutates h table.Hasher, mutates names LinkNames, p Project, ms ModuleState, v WithinFunction)
+	match v 'v'
+		outside then h.addCount(0)
+		inside(p0) then digestWithinFunctionInside(h, names: names, p: p, ms: ms, p0: p0)
+	end 'v'
+end 'digestWithinFunction'
+
+function digestWithinFunctionInside(mutates h table.Hasher, mutates names LinkNames, p Project, ms ModuleState, p0 FuncID)
+	h.addCount(1)
+	addFuncLinkName(h, p: p, ms: ms, names: names, fid: p0)
+end 'digestWithinFunctionInside'

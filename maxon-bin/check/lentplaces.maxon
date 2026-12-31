@@ -45,7 +45,7 @@ function decideLent(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	var o = Ownership.make(checker, errs: diag.ErrorList.create(0))
 	lending = decideReading(o, p: p, ms: ms, lending: lending, followed: isFollowed, returned: returned)
 	decideLentPlaces(o, p: p, ms: ms, lending: lending, returned: returned)
-	o.fn = ast.noFunc
+	o.fn = ast.WithinFunction.outside
 	c = exchange(o.c, value: Checker.make(modID, typing: ast.Typing.new(modID)))
 end 'decideLent'
 
@@ -71,7 +71,7 @@ function decideReading(mutates o Ownership, p ast.Project, mutates ms ast.Module
 				if growLentPlaces(o, p: p, ms: ms, r: r) then grew = true
 				continue 'each'
 			end 'read'
-			o.fn = r.fn
+			o.fn = ast.WithinFunction.inside(r.fn)
 			for given in ast.returnedValues(ms.tree(), typing: o.c.typing, e: r.value) 'values'
 				let found = tracedValue(o, p: p, ms: ms, e: given.value)
 				unjudged = unjudged or found.unjudged
@@ -121,7 +121,7 @@ function assumeUnjudged(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 		grew = false
 		for r in returned 'each'
 			if not o.deciding.has(r.fn as Count) or isFoundReading(o, f: r.fn) or o.c.typing.facts.lendsPlace.has(r.fn as Count) then continue 'each'
-			o.fn = r.fn
+			o.fn = ast.WithinFunction.inside(r.fn)
 			for given in ast.returnedValues(ms.tree(), typing: o.c.typing, e: r.value) 'values'
 				if not tracedValue(o, p: p, ms: ms, e: given.value).unjudged then continue 'values'
 				o.c.typing.facts.lendsPlace.insert(r.fn as Count, value: true)
@@ -152,7 +152,7 @@ end 'openLentPlaces'
 // summaryWalk starts the walk of value for the summary, which reads what a return gives whether or not the function lends it
 // to be changed.
 function summaryWalk(o Ownership, p ast.Project, ms ast.ModuleState, value ast.NodeID, traces bool) returns ReturnedWalk
-	let fnName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).name.clone()
+	let fnName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: ownFunction(o)).name.clone()
 	return ReturnedWalk.make(LentWalk.make(fnName, changing: false, value: value), judges: false, traces: traces)
 end 'summaryWalk'
 
@@ -180,7 +180,7 @@ end 'decideLentPlaces'
 
 // growLentPlaces adds what the return r finds to the positions of its function, and is whether that grew them.
 function growLentPlaces(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, r LentReturn) returns bool
-	o.fn = r.fn
+	o.fn = ast.WithinFunction.inside(r.fn)
 	var walk = summaryWalk(o, p: p, ms: ms, value: r.value, traces: false)
 	followReturned(o, p: p, ms: ms, e: r.value, walk: walk)
 	return notePositions(o, f: r.fn, positions: lendingPositions(p, ms: ms, f: r.fn) if walk.found.every else walk.found.positions.clone())
@@ -228,7 +228,7 @@ end 'holdsEveryLender'
 // lentPosition is the position at which a call of the function being checked passes root, its receiver or a parameter.
 function lentPosition(o Ownership, p ast.Project, ms ast.ModuleState, root ast.LocalEntry) returns Count
 	if root.isSelf then return 0 as Count
-	let leading = ast.leadingParams(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn))
+	let leading = ast.leadingParams(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: ownFunction(o)))
 	return try root.paramIndex + 1 - leading otherwise panic("check: a parameter before the first of its function")
 end 'lentPosition'
 
