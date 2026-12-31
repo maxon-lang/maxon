@@ -3448,3 +3448,50 @@ Built from `9ea953d883` before vs after (`arm64-linux` ELF `PT_LOAD(PF_X)`):
 | `maxon-bin` | `stp d8..d15` / `ldp d8..d15` | 0 / 0 | 13 / 21 | +13 / +21 |
 
 x64 output is byte-for-byte unchanged (`tests/run/a-map-grows-and-splits-under-removals-at-every-size.maxon` on both `x64-windows` and `x64-linux`).
+
+### Result — 2026-12-31, the closing measurement of the string-keyed `Map` against Go (#82): what is left is the probe
+
+maxon-lang/maxon#82's arms and hash rows on x64-linux, its map arms on main at a3f13177, whose commit is this measurement's one change of the compiler: a framed x64 function ends in `add rsp, n` and `pop rbp` where it ended in `leave`. The host is a cloud machine of 4 cores (Xeon at 2.10 GHz, go1.27.5) with neighbours and no hardware counter, so no instruction is counted and only arms of one session are compared. The arm64-macos rows could not be taken again: this entry holds for x64 alone, and those of 2026-12-11 stay the last reading of the M3.
+
+**The end of a frame.** `string-64` read 1.26 of Go's time at `aes` though Maxon runs fewer instructions there. `leave` takes `rsp` from the `rbp` that the return before had just loaded back, so calls that end one after another wait for each other's loads (the mechanism is inferred, the gain measured). `benchrun hash --runs=9`, both compilers and Go in one session, times over Go's (`docs/hash-benchmark-log.md`, arms `leave` and `slot`; its head d05af387f6 is the change before it landed, over main at 8d2984ad):
+
+| row | `aes`, `leave` | `aes`, now | `software`, `leave` | `software`, now |
+|---|---:|---:|---:|---:|
+| string-8 | 0.79 | 0.70 | 0.65 | 0.55 |
+| string-16 | 1.10 | 0.95 | 1.02 | 0.74 |
+| string-64 | 1.26 | 0.84 | 1.00 | 0.91 |
+| array-hash-16 | 1.14 | 1.06 | 1.03 | 0.99 |
+
+A compiler built this way compiles `maxon-bin/` in 0.941 of the wall time and 0.940 of the processor time (medians of 8 pairs, the pairs 0.90 to 1.00), and its executable is 0.89% larger (27,148,082 to 27,389,758 bytes). Of the hash rows only `array-hash-16` at `aes` is still over 1.0 (#602); the others over it are the `Map` and `Set` rows, `map-string-lookup` (1.58, 1.82) and `set-int-insert` (1.29, 1.41), whose terms follow.
+
+**The instrument.** At `--tier=software` `benchrun maparms` took AES from Maxon's arms alone, so Go's map kept its AES hash; Go now runs with `GODEBUG=cpu.aes=off` there, as in `benchrun hash`. And `counts` has the arm **P** (its map made at its final size), without which the growth of a `Count` map could not be told from its insert. The figures below are ns per operation, the best of 10 interleaved rounds of 5 repeats, one session per tier.
+
+**Lookup, `String` keys**, G2 − Go:
+
+| term | 62,500 `aes` | 1,000 `aes` | 62,500 `software` | 1,000 `software` | home |
+|---|---:|---:|---:|---:|---|
+| G2 / Go / gap | 24.71 / 17.78 / 6.93 | 13.70 / 8.09 / 5.61 | 25.42 / 17.65 / 7.77 | 13.15 / 8.00 / 5.15 | |
+| the shared body (G2 − S2) | −0.05 | −0.16 | 0.21 (3%) | 0.02 (0%) | |
+| out of line (S2 − K) | 0.37 (5%) | 1.10 (20%) | 0.59 (8%) | 0.72 (14%) | #439, #120 |
+| Go finds the caller's own pointer (Go over copied keys − Go) | 1.29 (19%) | 1.32 (24%) | 0.77 (10%) | 1.35 (26%) | the Memory Model: each value has one owner (E3900) |
+| the String hash against `maphash.String` | −1.83 | −0.98 | −2.56 | −2.67 | Maxon is ahead |
+| the probe in the loop against Go's (the rest) | 7.15 (103%) | 4.32 (77%) | 8.75 (113%) | 5.73 (111%) | #635 |
+
+`Count` lookup is 14.44 against 11.23 and 8.59 against 6.18 (`aes`), with the shared body within 0.1 ns of the copy: that gap is the probe too, which is spliced into its loop.
+
+**Insert**, G2 − Go; a negative term is one where Maxon is ahead:
+
+| term | `String` 62,500 | `String` 1,000 | `Count` 62,500 | `Count` 1,000 | home |
+|---|---:|---:|---:|---:|---|
+| `aes`: G2 / Go / gap | 91.50 / 96.52 / −5.02 | 57.79 / 64.45 / −6.66 | 65.21 / 57.81 / 7.40 | 39.14 / 49.71 / −10.56 | |
+| growth beyond Go's ((S2 − P) − (Go − Go presized)) | −13.19 | −19.90 | −1.54 | −20.01 | |
+| the presized insert beyond Go's, less the key's clone and the hash | 7.89 | 10.62 | 9.16 | 8.96 | #635 |
+| `software`: G2 / Go / gap | 85.04 / 95.42 / −10.39 | 52.78 / 64.91 / −12.12 | 65.29 / 58.49 / 6.80 | 38.80 / 48.67 / −9.88 | |
+| growth beyond Go's | −21.64 | −22.76 | 0.98 (14%) | −19.08 | #635 |
+| the presized insert beyond Go's, less the key's clone and the hash | 10.57 | 9.43 | 6.10 | 8.99 | #635 |
+
+Growth, a large term of the M3's insert gap before #636, is a gain in every column but one. For `Count` at 62,500 it is a term at `software`: four sessions read 0.98, 0.58, 1.53 and 2.32 ns (median 1.26, about a fifth of the row's gap of 6.4 to 7.1), where the one at `aes`, whose hash of a `Count` is the same code, read −1.54. Its size is not settled; #635 has it.
+
+**At 1,000,000 entries the terms are not split.** The lookup's loads miss the cache, and the best of one arm (S2, `aes`) moved from 52.9 to 86.5 ns between sessions, more than any term. The rows' order is what they show (`aes`): `String` lookup 52.83 against 35.91 and insert 157.95 against 203.05, `Count` lookup 34.26 against 28.46 and insert 105.71 against 89.58, where growth is 38.00 against Go's 48.96 and the presized insert 68.90 against 40.62 (#635).
+
+Verdict on #82: **closes.** Every term of 5% or more of a row's gap to Go names an open issue (#635, #439, #120, #602) or the ruling that keeps it, that a borrowed key enters the map only as a copy (E3900).

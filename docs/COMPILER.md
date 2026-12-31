@@ -2689,7 +2689,7 @@ none to 32 bits, bases of `rsp`, `rbp`, `r12` and `r13`, immediates at the limit
 (`maxon-bin/backend/testdata/x64.golden`), and the forms added after that assembler was removed (the indexed and atomic forms, a
 word load and store at a base plus an index, the loads and stores of 1, 2 and 4 bytes at a scaled index and the loads that
 sign-extend at a base and a displacement, `or` and `xor` with an immediate, the three-address `imul` with an immediate, the
-shifts by a constant, `cmp` of a register with memory, the 32-bit zeroing `xor`, `leave`, and the forms of the VEX prefix,
+shifts by a constant, `cmp` of a register with memory, the 32-bit zeroing `xor`, and the forms of the VEX prefix,
 BMI2 and the search of bytes: `rorx`, `shlx`, `shrx`, `sarx` and `andn` of 64 and of 32 bits, `vzeroupper`, the VEX twins of
 the xmm forms (below), `pcmpeqb`, `pmovmskb` and `xgetbv`) at encodings written from the Intel manual and read back with
 LLVM's disassembler, the VEX, BMI2 and search forms at the bytes LLVM's assembler, clang 22, wrote for them
