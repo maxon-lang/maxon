@@ -2367,6 +2367,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 23:41:30 | 60da33d0 | One constant sets the layout that values are kept in, and the verifier holds IR to it (#1217) | 540362 | 9532 | 9917 | 9305 | 24189312 | 2042.9 | 2147.9 | eric-pc x64-windows | Cached +7.0% since a327bc24, Lint +8.4% since a327bc24 | 5507 | 125561 | 4.4 | 0.8 | 0.3 | 31657 | — | 251464629551 (index 91.096232, a327bc24) |
 | 2026-12-31 00:14:52 | 4eedbbd4 | A clone of a constant array of narrow elements is the program's own, and an async call makes a lazy record (#1217) | 540377 | 10213 | 9676 | 9478 | 24189888 | 2026.8 | 2126.1 | eric-pc x64-windows | Cached +5.6% since a327bc24, Lint +7.9% since a327bc24 | 5437 | 125561 | 6.0 | 1.7 | 1.2 | 31518 | — | 251715688044 (index 90.934986, a327bc24) |
 | 2026-12-31 00:18:00 | 91669ff2 | Add File.createHardLink and File.isSameFile | 540598 | 10983 | 10398 | 9662 | 24198976 | 2043.7 | 2148.6 | eric-pc x64-windows | Cached +6.3% since a327bc24, Lint +10.5% since a327bc24 | 5477 | 125739 | 7.9 | 2.1 | 0.1 | 32281 | — | 251845440094 (index 90.927381, per 1000 lines) |
+| 2026-12-31 00:32:30 | 3b462f40 | A test that never holds keeps how its places compare with others | 540639 | 11167 | 11189 | 10505 | 24202240 | 2018.2 | 2124.1 | eric-pc x64-windows | busy machine | 5782 | 125739 | 16.1 | 3.9 | 1.3 | 35380 | — | 251583166905 (index 91.062979, 91669ff2) |
 
 ## Accepted rises
 
@@ -3903,6 +3904,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 23:41:30 | 60da33d0 | eric-pc x64-windows | 6 | 49595233 | 11321.9 | 16453 | 1211.5 | 1.998 | 2.00 | 1.80 | — | 30157992 | 2.000 |
 | 2026-12-31 00:14:52 | 4eedbbd4 | eric-pc x64-windows | 6 | 49595233 | 11321.9 | 16296 | 1207.4 | 1.998 | 2.14 | 1.81 | — | 30157992 | 2.000 |
 | 2026-12-31 00:18:00 | 91669ff2 | eric-pc x64-windows | 6 | 49610285 | 11323.0 | 16171 | 1211.6 | 1.998 | 2.30 | 1.84 | — | 30158692 | 2.000 |
+| 2026-12-31 00:32:30 | 3b462f40 | eric-pc x64-windows | 6 | 49610276 | 11323.0 | 17406 | 1208.2 | 1.998 | 2.32 | 1.84 | — | 30158689 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
