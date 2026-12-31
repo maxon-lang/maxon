@@ -223,6 +223,10 @@ enum BrandDoor
 	recast
 	declaredResult
 	nestedMember
+	// captured is a closure, or a closure in one, that reads the value from what it captured, and a let of a function it captured.
+	captured
+	// fieldName is a method of a type that the case declares, which reads a field of the brand had by its bare name.
+	fieldName
 end 'BrandDoor'
 
 typealias BrandDoors = Array with BrandDoor
@@ -491,8 +495,27 @@ type CaseWriter
 			givenBack gives self.returned(wanted, owned: owned)
 			recast gives self.bind("{owned}{self.castTo(wanted)}")
 			nestedMember gives self.bind("{self.kind(wanted, word: "Nested")}.create().same({owned})")
+			captured gives self.captured(wanted, lent: lent)
+			fieldName gives self.fieldName(wanted, given: given)
 		end 'door'
 	end 'pass'
+
+	function captured(mutates self, wanted Brand, lent String) returns String
+		var called = self.named("passed", brand: wanted)
+		if rng.chance(50) then called = self.bind(called)
+		var reads = "{called}({lent})"
+		if rng.chance(50) then reads = "({kwFunction}() {kwGives} {reads})()"
+		return self.bind("{self.bind("{kwFunction}() {kwReturns} {self.typeOf(wanted)} {kwGives} {reads}")}()")
+	end 'captured'
+
+	function fieldName(mutates self, wanted Brand, given BrandGiven) returns String
+		let name = "Kept{number}{self.local()}"
+		let had = self.typeOf(given.had)
+		let made = "\t{kwStatic} {kwFunction} create({kwConsumes} x {had}) {kwReturns} Self\n\t\t{kwReturn} Self{openBrace}held: x{closeBrace}\n\t{kwEnd} 'create'\n\n"
+		let read = "\t{kwFunction} give() {kwReturns} {self.typeOf(wanted)}\n\t\t{kwReturn} {self.named("passed", brand: wanted)}(held{given.cast})\n\t{kwEnd} 'give'\n"
+		declared = "{declared}{kwType} {name}\n\t{kwVar} held {kwAs} {had}\n\n{made}{read}{kwEnd} '{name}'\n\n"
+		return self.bind("{self.bind("{name}.create({given.own})")}.give()")
+	end 'fieldName'
 
 	function changedBox(mutates self, brand Brand, made String, before String, owned String, after String) returns String
 		let box = self.box(brand, owned: made)

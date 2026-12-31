@@ -39,6 +39,15 @@ release's version as its heading when the release is cut.
   Fix: take `capacity()` for how many elements fit before the array grows, and state a count with `create` or `reserve`
   where the program depends on it.
 
+#### Arithmetic and types
+
+- What a closure captures, and a bare name of a field, have the typealias they are declared with, so one that goes where
+  another typealias of the same instance is wanted is `E3005`, as is a value of another stored through a mutating closure
+  into the variable it captured; and a captured `let` of a function holds its arguments to the function's parameters. 0.8.0
+  accepted each of these.
+  Fix: write the parameter, the field or the variable of the value's typealias, or re-brand the value with `as`
+  (`wants(ids as Nums)`).
+
 ## 0.8.0 — 2026-12-31
 
 Maxon programs can now call C libraries, make and extract archives, and profile themselves. Green threads start small, so

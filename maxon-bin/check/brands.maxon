@@ -476,7 +476,7 @@ function recordUseBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, e 
 end 'recordUseBrand'
 
 // usedPart and wholePart are places beside the parts of a node's (ModuleTables.partBrands): the brand a use composed at a
-// call or a read, and that of the whole of a tuple or an instance written there, or named by a typealias declared there.
+// call or a read, which for a bare name of a field is that of the field, and that of the whole of a tuple or an instance written there, or named by a typealias declared there.
 let usedPart = 2 as Count
 
 let wholePart = 4294967295 as Count
@@ -1019,8 +1019,18 @@ function nameBrand(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) r
 	let info = nameInfoOf(c.typing, node: e)
 	if info.kind == ast.NameKind.nameLocal then return c.typing.localAt(info.local as Count).brand.clone()
 	if info.kind == ast.NameKind.nameConst then return constantBrand(p, ms: ms, e: e, ref: info.decl.clone())
+	if info.kind == ast.NameKind.nameSelfField then return recordedBranding(p, ms: ms, module: ms.module, node: e, index: usedPart)
 	return ast.Branding.unbranded
 end 'nameBrand'
+
+// noteBareFieldBrand records, at the bare name e of the field at index of the receiver, of the type record, the brand that
+// `self.field` reads (memberBrand), the receiver carrying none.
+function noteBareFieldBrand(p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, record ast.TypeID, index Count)
+	let origin = ast.originOf(ms.types, reads: p.types, t: record)
+	let ty = ast.typeEntry(ms.types, reads: p.types, t: origin).fieldAt(index).ty
+	let brand = seenBrand(p, ms: ms, t: ty, declared: declaredFieldBrand(p, ms: ms, owner: origin, index: index), through: Through.typealiased(ast.Branding.unbranded))
+	notePartBrand(ms, node: e, index: usedPart, branding: brand)
+end 'noteBareFieldBrand'
 
 // constantBrand is the brand of the read e of the constant ref: that of its value, and for a static let that is one for
 // each instance of its type, as seen through the typealias that it is read through.
@@ -2023,31 +2033,33 @@ let elementParamName = "value"
 // (refusesBrand). A variable of no brand takes the brand of the first value of one stored into it, in the order of the
 // source, as maxon's does, and keeps it. Where that first store is of another var of no brand yet, the brand is the one
 // that var settles on, which is known at the end of the function (resolveBrandLinks). A name that is no variable of its
-// own, as the element a loop lends, takes no brand: its place has the one it was declared with, as a field has.
+// own, as the element a loop lends, takes no brand: its place has the one it was declared with, as a field has. A store
+// through a capture by its address is a store into the variable captured (writtenVariable).
 function refusesAssignedBrand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, target ast.NodeID, value ast.NodeID, wrong Mismatch, at diag.U32, mutates errs diag.ErrorList) returns bool
 	if not ast.mayCarryBrand(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: value)) then return false
 	let k = ms.tree().kindOf(target)
-	if k == ast.NodeKind.memberExpr 'field'
-		return refusesBrand(c, p: p, ms: ms, e: value, expected: brandOf(c, p: p, ms: ms, e: target), place: ast.nodeType(c.typing, node: target), wrong: wrong, at: at, errs: errs)
-	end 'field'
+	let toField = k == ast.NodeKind.memberExpr or (k == ast.NodeKind.nameExpr and c.typing.names.has(target as Count) and nameInfoOf(c.typing, node: target).kind == ast.NameKind.nameSelfField)
+	if toField then return refusesBrand(c, p: p, ms: ms, e: value, expected: brandOf(c, p: p, ms: ms, e: target), place: ast.nodeType(c.typing, node: target), wrong: wrong, at: at, errs: errs)
 	if k != ast.NodeKind.nameExpr or not c.typing.names.has(target as Count) then return false
 	if nameInfoOf(c.typing, node: target).kind != ast.NameKind.nameLocal then return false
-	let local = nameInfoOf(c.typing, node: target).local as Count
-	if isMutableLocal(c.typing.localAt(local)) and isInertBrand(c, p: p, ms: ms, b: c.typing.localAt(local).brand) 'adopts'
-		if hasLink(c, target: local as ast.LocalID) 'linked'
-			c.brandStores.push(BrandStore.make(local as ast.LocalID, value: value, place: ast.nodeType(c.typing, node: target), wrong: wrong.clone(), at: at))
+	let named = nameInfoOf(c.typing, node: target).local
+	let variable = writtenVariable(c, local: named)
+	let held = c.typing.localAt(variable as Count).brand.clone()
+	if isMutableLocal(c.typing.localAt(variable as Count)) and isInertBrand(c, p: p, ms: ms, b: held) 'adopts'
+		if hasLink(c, target: variable) 'linked'
+			c.brandStores.push(BrandStore.make(variable, value: value, place: ast.nodeType(c.typing, node: target), wrong: wrong.clone(), at: at))
 			return false
 		end 'linked'
 		if let source = try unbrandedVar(c, p: p, ms: ms, e: value) 'source'
-			if source != local as ast.LocalID 'link'
-				c.brandLinks.push(BrandLink.make(local as ast.LocalID, source: source))
+			if source != variable 'link'
+				c.brandLinks.push(BrandLink.make(variable, source: source))
 				return false
 			end 'link'
 		end 'source'
-		takeBrand(c, local: local as ast.LocalID, given: brandOf(c, p: p, ms: ms, e: value))
+		takeBrand(c, local: named, given: brandOf(c, p: p, ms: ms, e: value))
 		return false
 	end 'adopts'
-	return refusesBrand(c, p: p, ms: ms, e: value, expected: c.typing.localAt(local).brand.clone(), place: ast.nodeType(c.typing, node: target), wrong: wrong, at: at, errs: errs)
+	return refusesBrand(c, p: p, ms: ms, e: value, expected: held, place: ast.nodeType(c.typing, node: target), wrong: wrong, at: at, errs: errs)
 end 'refusesAssignedBrand'
 
 // BrandTaken is the brand given that a store gave the variable local, whose brand was was.
@@ -2067,12 +2079,23 @@ function brandTakenAt(c Checker, at Count) returns BrandTaken
 	return (try c.brandsTaken.get(at) otherwise panic("Checker.brandsTaken: an index past the end")).clone()
 end 'brandTakenAt'
 
-// takeBrand gives the variable local, which is open to one, the brand given of a value stored into it.
+// takeBrand gives the brand given, of a value stored into local, to the variable that the store writes, which is open to
+// one (writtenVariable), and to local and each capture between the two, which read that variable.
 function takeBrand(mutates c Checker, local ast.LocalID, given ast.Branding)
 	let brand = try given.brand() otherwise return
-	c.brandsTaken.push(BrandTaken.make(local, given: brand, was: c.typing.localAt(local as Count).brand))
-	c.typing.localAt(local as Count).brand = given.clone()
+	let variable = writtenVariable(c, local: local)
+	var reader = local
+	while reader != variable 'captures'
+		noteTakenBrand(c, local: reader, given: brand)
+		reader = capturedFrom(c, inner: reader)
+	end 'captures'
+	noteTakenBrand(c, local: variable, given: brand)
 end 'takeBrand'
+
+function noteTakenBrand(mutates c Checker, local ast.LocalID, given ast.Brand)
+	c.brandsTaken.push(BrandTaken.make(local, given: given, was: c.typing.localAt(local as Count).brand))
+	c.typing.localAt(local as Count).brand = ast.Branding.branded(given)
+end 'noteTakenBrand'
 
 // withdrawBrands gives each variable that the entries run of Checker.brandsTaken gave a brand the one it had before them,
 // so that code before those stores is read as the source has it. restoreBrands makes the stores again.
@@ -2275,13 +2298,15 @@ end 'BrandStore'
 
 typealias BrandStoreList = Array with BrandStore
 
-// unbrandedVar is the var that e names where it carries no brand that refuses yet (isInertBrand). It misses otherwise.
+// unbrandedVar is the var that e names, through a capture by its address too, where it carries no brand that refuses yet
+// (isInertBrand). It misses otherwise.
 function unbrandedVar(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.LocalID throws ast.Miss
 	if not c.typing.names.has(e as Count) then throw ast.Miss.notFound
 	let info = nameInfoOf(c.typing, node: e)
 	if info.kind != ast.NameKind.nameLocal then throw ast.Miss.notFound
-	if not c.typing.localAt(info.local as Count).isVar or not isInertBrand(c, p: p, ms: ms, b: c.typing.localAt(info.local as Count).brand) then throw ast.Miss.notFound
-	return info.local
+	let variable = writtenVariable(c, local: info.local)
+	if not c.typing.localAt(variable as Count).isVar or not isInertBrand(c, p: p, ms: ms, b: c.typing.localAt(variable as Count).brand) then throw ast.Miss.notFound
+	return variable
 end 'unbrandedVar'
 
 // hasLink is whether the var target has a link in brandLinks.

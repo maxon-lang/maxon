@@ -1373,7 +1373,10 @@ result, a field that writes no type as its default's value, a module-level `let`
 binding as its payload, a written `Self` wherever a member declares it (a result, a parameter, a field, a payload, an
 argument of an instance) and a result that is the type at its own parameters in order as what the member is seen through
 (the receiver, the typealias of a static call, or the left operand of `==`, as `equals`' operand is), a cast as its
-target, and a name bound from any of these, by a `let`, a for, a destructuring or an `if try`. A promise carries what its `await` gives: the send of a message the brand its header, or
+target, and a name bound from any of these, by a `let`, a for, a destructuring or an `if try`. A bare name of a field
+carries what `self.field` does. A closure's capture carries what the variable it captures does, and a captured `let` of a
+function holds a call's arguments as the `let` does; a store in a mutating closure into a variable that it captured is a
+store into that variable. A promise carries what its `await` gives: the send of a message the brand its header, or
 the requirement it is sent by, writes for the reply, and an `async` call that of the call's result. A handle and an owner of
 a generic service that declares a typealias in its body, or of a typealias of the service that writes a branded argument, carry a
 brand of the typealias it was spawned through, of a kind of its own (`ast.isHandleBrand`), by which a typealias of the body (`IntPool.Idx`) that a message gives or takes is told

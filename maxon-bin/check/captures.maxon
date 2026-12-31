@@ -79,11 +79,8 @@ function captureLocal(mutates c Checker, p ast.Project, ms ast.ModuleState, fram
 	ast.setNodeType(c.typing, node: ref, ty: source.ty)
 	queuePlace(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: use), t: source.ty, place: TypePlace.capture)
 	var conv = ast.Convention.convConsumes
-	var inner = ast.LocalEntry.make(source.name.clone(), ty: source.ty, isVar: false, isParam: true, conv: conv, definedAt: use)
+	var inner = source.captured(use, at: c.closureFrameAt(frame).captures.count())
 	let constant = carriesConstant(c, p: p, ms: ms, local: outer)
-	inner.conv = ast.Convention.convLet
-	inner.isCapture = true
-	inner.paramIndex = c.closureFrameAt(frame).captures.count()
 	if c.closureFrameAt(frame).mutatesCaptures and isMutableLocal(source) 'mutable'
 		conv = ast.Convention.convMutates
 		inner.conv = ast.Convention.convMutates
@@ -105,6 +102,16 @@ function captureLocal(mutates c Checker, p ast.Project, ms ast.ModuleState, fram
 	c.closureFrameAt(frame).capturedInner.push(innerLocal)
 	return innerLocal
 end 'captureLocal'
+
+// writtenVariable is the variable that a store into local writes: the one a mutating closure captured by its address,
+// through each closure around it that did, and local itself otherwise.
+function writtenVariable(c Checker, local ast.LocalID) returns ast.LocalID
+	var held = local
+	while c.typing.localAt(held as Count).captureConv == ast.Convention.convMutates 'captures'
+		held = capturedFrom(c, inner: held)
+	end 'captures'
+	return held
+end 'writtenVariable'
 
 // holdsLentScalar is whether the scalar in the local is one lent to be changed (ast.lentToChange), or a capture's copy of one.
 function holdsLentScalar(c Checker, ms ast.ModuleState, local ast.LocalID) returns bool
