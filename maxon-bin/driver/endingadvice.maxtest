@@ -1,0 +1,62 @@
+// E3919 names dropEmpty only to a module that can call it.
+
+// dropTexts are the E3919 errors that a check of the program at path, with home, reports, which are all that it reports.
+function dropTexts(path String, home ast.Home) returns ast.StringList
+	var errs = diag.ErrorList.create(0)
+	var p = try project.loadProject(path, home: home, target: ast.Target.host(), errs: errs) otherwise panic("{path}: cannot be loaded")
+	_ = checkedInTest(p, makesProgram: false, errs: errs)
+	ast.locateAllErrors(p, errs: errs)
+	var texts = ast.StringList.create(0)
+	for e in errs 'each'
+		if e.code != diag.errNotDroppable then panic("{path}: unexpected {e.format()}")
+		texts.push(e.format())
+	end 'each'
+	return texts
+end 'dropTexts'
+
+// expectDropAdvice holds the one of texts in the file called file to naming dropEmpty where named, and to not naming it where not.
+function expectDropAdvice(texts ast.StringList, file String, named bool)
+	var there = ast.StringList.create(0)
+	for text in texts 'each'
+		if text.contains("{file}:") then there.push(text.clone())
+	end 'each'
+	if there.count() != 1 then panic("{file}: {there.count()} of {texts.count()} errors")
+	let text = there.get(0)
+	if text.contains("'dropEmpty()'") != named then panic("{text}")
+end 'expectDropAdvice'
+
+// bagType is a type that a destructor alone ends, with member after it.
+function bagType(mark String, member String) returns String
+	return "{mark} type Bag\n\t{mark} var held as Count\n\n\t{mark} static function of(n Count) returns Bag\n\t\treturn Bag\{held: n\}\n\tend 'of'\n\n\t{mark} function commit(destructs self)\n\t\tprint(\"\{held\}\\n\")\n\tend 'commit'\n\n{member}end 'Bag'\n"
+end 'bagType'
+
+// leftBag is a function, called name, that ends holding a Bag made by the words bag.
+function leftBag(name String, bag String) returns String
+	return "function {name}() returns ExitCode\n\tlet b = {bag}.of(1)\n\tprint(\"\{b.held\}\\n\")\n\treturn 0\nend '{name}'\n"
+end 'leftBag'
+
+// The package's static function does not exist for the program (ast.methodConcealed), whose extension gives the type a dropEmpty of
+// its own.
+test 'a value left over is told of the dropEmpty of an extension where its type has an unexported static one that does not exist for the module'
+	var made = TestDirectory.make("ending-advice", of: "scriptlib")
+	let scriptlib = made.madeBelow("scriptlib")
+	writeTestFile(FilePath.joinedSpelling(madeIn(scriptlib, name: "bags"), name: "bags.maxon"), text: bagType("public", member: "\tstatic function dropEmpty(n Count) returns Count\n\t\treturn n\n\tend 'dropEmpty'\n"))
+	let path = writtenBelow(made.path, name: "left.maxon", text: "extension Bag\n\tfunction dropEmpty(consumes self)\n\t\tself.commit()\n\tend 'dropEmpty'\nend 'Bag'\n\n{leftBag("main", bag: "Bag")}")
+	var home = checkoutHome()
+	home.scriptlib = ast.HomePath.located(scriptlib.clone())
+	let texts = dropTexts(path, home: home)
+	made.ended()
+	if texts.count() != 1 then panic("{texts.count()} values are left over")
+	expectDropAdvice(texts, file: "left.maxon", named: true)
+end 'a value left over is told of the dropEmpty of an extension where its type has an unexported static one that does not exist for the module'
+
+test 'a value left over is told of an unexported dropEmpty in the module that may call it alone'
+	var made = TestDirectory.make("ending-advice", of: "unexported")
+	writeTestFile(FilePath.joinedSpelling(madeIn(made.path, name: "low"), name: "low.maxon"), text: "{bagType("export", member: "\tfunction dropEmpty(consumes self)\n\t\tself.commit()\n\tend 'dropEmpty'\n")}\nexport {leftBag("left", bag: "Bag")}")
+	writeTestFile(FilePath.joinedSpelling(made.path, name: "main.maxon"), text: "{leftBag("main", bag: "low.Bag")}\nfunction ran() returns ExitCode\n\treturn low.left()\nend 'ran'\n")
+	let texts = dropTexts(made.path, home: checkoutHome())
+	made.ended()
+	if texts.count() != 2 then panic("{texts.count()} values are left over")
+	expectDropAdvice(texts, file: "main.maxon", named: false)
+	expectDropAdvice(texts, file: "low.maxon", named: true)
+end 'a value left over is told of an unexported dropEmpty in the module that may call it alone'

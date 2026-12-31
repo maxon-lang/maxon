@@ -1190,25 +1190,26 @@ function leftOpenBy(p ast.Project, ms ast.ModuleState, undecided Undecideds, par
 	throw ast.Miss.notFound
 end 'leftOpenBy'
 
-// declares is whether a call of the function is checked now: its signature is known, because this module declares it or
-// because it is built in. Another module may still be declaring its own, so a call into it waits for the verify phase.
-function declares(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
+// declares is whether a call of the function in the module from is checked now: its signature is known, because that module
+// declares it or because it is built in. Another module may still be declaring its own, so a call into it waits for the verify
+// phase.
+function declares(p ast.Project, ms ast.ModuleState, from diag.ModuleID, f ast.FuncID) returns bool
 	let entry = ast.listedFuncEntry(ms.funcs, funcReads: p.funcs, f: f)
-	return entry.module == c.modID or entry.intrinsic != ast.Intrinsic.intrNone
+	return entry.module == from or entry.intrinsic != ast.Intrinsic.intrNone
 end 'declares'
 
-// mayName is whether the module being checked may name the function f, which it reads through the listing alone. The library's
+// mayName is whether the module from may name the function f, which it reads through the listing alone. The library's
 // elementwise method of an array stands for the array's built-in one, which every module sees (ast.runsBuiltin).
-function mayName(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
-	if declares(c, p: p, ms: ms, f: f) or ast.isElementwise(p, ms: ms, f: f) then return true
-	return ast.funcVisibleFrom(p, ms: ms, f: f, from: c.modID)
+function mayName(p ast.Project, ms ast.ModuleState, from diag.ModuleID, f ast.FuncID) returns bool
+	if declares(p, ms: ms, from: from, f: f) or ast.isElementwise(p, ms: ms, f: f) then return true
+	return ast.funcVisibleFrom(p, ms: ms, f: f, from: from)
 end 'mayName'
 
 // requireVisible refuses a function of another module that the module cannot name. It reads the function through the listing
 // (ast.listedFuncEntry) alone, and a caller asks it before it reads anything of the function but its identity, so that no guard
 // of a surface (ast.holdToShown) meets a read of a name that is refused.
 function requireVisible(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, target ast.FuncID, mutates errs diag.ErrorList) returns bool
-	if mayName(c, p: p, ms: ms, f: target) then return true
+	if mayName(p, ms: ms, from: c.modID, f: target) then return true
 	let entry = ast.listedFuncEntry(ms.funcs, funcReads: p.funcs, f: target)
 	// A lookup of the module found the function, so it exists for the module (ast.isConcealed).
 	let why = try ast.notVisible(p, name: funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: target), v: ast.visibilityOf(entry.visibility), owner: entry.module, from: c.modID) otherwise panic("check: a function that was found is concealed from the module")

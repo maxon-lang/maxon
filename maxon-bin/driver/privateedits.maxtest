@@ -463,8 +463,8 @@ end 'metGenericBox'
 let addedMore = "\texport function more() returns Count\n"
 
 // extending is the module ext, whose extension of target is labelled label, after the declarations of head.
-function extending(target String, label String, head String = "") returns BesideModule
-	return BesideModule.make("ext", text: "{head}extension {target}\n{addedMore}\t\treturn 1\n\tend 'more'\nend '{label}'\n\nexport function quiet(n Count) returns Count\n\treturn n\nend 'quiet'\n")
+function extending(target String, label String, head String = "", more String = addedMore) returns BesideModule
+	return BesideModule.make("ext", text: "{head}extension {target}\n{more}\t\treturn 1\n\tend 'more'\nend '{label}'\n\nexport function quiet(n Count) returns Count\n\treturn n\nend 'quiet'\n")
 end 'extending'
 
 // twinModules are a module twin whose type Other has unexported static functions called fresh and spare, which nothing extends, and
@@ -487,18 +487,30 @@ end 'metProgram'
 // freshMethod is a member of the name fresh as a step gives it to the extension of ext, before addedMore.
 let freshMethod = "\texport function fresh() returns Count\n\t\treturn 2\n\tend 'fresh'\n\n"
 
-// metSteps are, for each member of the name fresh that an extension may add, the refusal of it beside Box's own, that refusal after
-// an edit of what Box's own takes, and the build once Box's own has another name, which lowers low once and ext, top and the root for
-// each member, and the way back.
-function metSteps() returns KeptSteps
+// valueMembers are the members of the name fresh that an extension of any type may add, method being its method.
+function valueMembers(method String = freshMethod) returns ast.StringList
+	return [method.clone(), "\texport static function fresh() returns Count\n\t\treturn 2\n\tend 'fresh'\n\n", "\texport static let fresh = 2\n\n"]
+end 'valueMembers'
+
+// typeMembers adds the typealias, which an extension of an enum or a union does not take (E2010).
+function typeMembers(method String = freshMethod) returns ast.StringList
+	var members = valueMembers(method)
+	members.push("\texport typealias fresh = int(0 to 9)\n\n")
+	return members
+end 'typeMembers'
+
+// metSteps are, for each of members, the refusal of it beside the own one of the Box of the module owner, that refusal after an
+// edit of what that one takes, and the build once it has another name, which lowers the owner once and ext, top and the root for
+// each member, and the way back. The first such build lowers firstRenamed modules.
+function metSteps(owner String = "low", members ast.StringList = typeMembers(), firstRenamed Count = 4, more String = addedMore) returns KeptSteps
 	var steps = KeptSteps.create(0)
-	for member in [freshMethod, "\texport static function fresh() returns Count\n\t\treturn 2\n\tend 'fresh'\n\n", "\texport static let fresh = 2\n\n", "\texport typealias fresh = int(0 to 9)\n\n"] 'members'
-		let renamed = 4 if steps.isEmpty() else 3
-		steps.push(KeptStep.refusing("the extension adds\n{member}beside Box's own", module: "ext", before: addedMore, after: "{member}{addedMore}", code: "E3006"))
-		steps.push(KeptStep.refusing("Box's own takes one more", module: "low", before: "fresh(n Count)", after: "fresh(n Count, m Count = 4)", code: "E3006"))
-		steps.push(KeptStep.make("Box's own has another name", module: "low", before: "fresh", after: "stale", lowers: renamed))
-		steps.push(KeptStep.refusing("Box's own has its name again", module: "low", before: "stale", after: "fresh", code: "E3006"))
-		steps.push(KeptStep.make("the program as it was", module: "low", before: "fresh(n Count, m Count = 4)", after: "fresh(n Count)", lowers: 0, also: [ModuleEdit.make("ext", before: "{member}{addedMore}", after: addedMore)]))
+	for member in members 'members'
+		let renamed = firstRenamed if steps.isEmpty() else 3
+		steps.push(KeptStep.refusing("the extension adds\n{member}beside Box's own", module: "ext", before: more, after: "{member}{more}", code: "E3006"))
+		steps.push(KeptStep.refusing("Box's own takes one more", module: owner, before: "fresh(n Count)", after: "fresh(n Count, m Count = 4)", code: "E3006"))
+		steps.push(KeptStep.make("Box's own has another name", module: owner, before: "fresh", after: "stale", lowers: renamed))
+		steps.push(KeptStep.refusing("Box's own has its name again", module: owner, before: "stale", after: "fresh", code: "E3006"))
+		steps.push(KeptStep.make("the program as it was", module: owner, before: "fresh(n Count, m Count = 4)", after: "fresh(n Count)", lowers: 0, also: [ModuleEdit.make("ext", before: "{member}{more}", after: more)]))
 	end 'members'
 	return steps
 end 'metSteps'
@@ -523,6 +535,50 @@ test 'a build after an extension of a typealias adds a member is refused as one 
 		expectSteps("met-alias", modules: modules, steps: [KeptStep.refusing("an extension of {target} adds the name of Box's own", module: "ext", before: "extension low.Box\n{addedMore}\t\treturn 1\n\tend 'more'\nend 'Box'", after: "extension {target}\n{freshMethod}{addedMore}\t\treturn 1\n\tend 'more'\nend '{ast.leafOf(target)}'", code: "E2015"), KeptStep.refusing("Box's own takes one more", module: "low", before: "fresh(n Count)", after: "fresh(n Count, m Count = 4)", code: "E2015"), KeptStep.refusing("Box's own has another name", module: "low", before: "fresh", after: "stale", code: "E2015")])
 	end 'targets'
 end 'a build after an extension of a typealias adds a member is refused as one from nothing is, whatever the typealias names'
+
+// An extension's target names its type by the last name, which two modules may both declare. A member added to either shows the
+// unexported one of both, so the first build after one is added lowers the other twin too.
+test 'a build after an extension adds a member to either of two types of one name refuses it as one from nothing does'
+	for owner in ["low", "double"] 'twins'
+		var modules = metProgram(metBox(), ext: extending("{owner}.Box", label: "Box"))
+		modules.push(BesideModule.make("double", text: metBox().text))
+		expectSteps("met-twins", modules: modules, steps: metSteps(owner, firstRenamed: 5))
+	end 'twins'
+end 'a build after an extension adds a member to either of two types of one name refuses it as one from nothing does'
+
+typealias MetOwner = (String, ast.StringList, String)
+
+typealias MetOwnerList = Array with MetOwner
+
+// metOwners are Box as an enum, a union and a service, each up to its unexported static function fresh, which a function before
+// it calls, with the members that an extension of each may add and the member it has before them. An exported method of the
+// extension of a service is a message (E3994).
+function metOwners() returns MetOwnerList
+	return [("export enum Box\n\tred\n\tgreen\n\n{callingFresh("of(n Count) returns Count", held: "n", result: "m")}", valueMembers(), addedMore.clone()), ("export union Box\n\tdot\n\tline(n Count)\n\n{callingFresh("of(n Count) returns Count", held: "n", result: "m")}", valueMembers(), addedMore.clone()), ("export service Box has stopPolicy Drain\n\tvar level as Count\n\n{callingFresh("create() returns Self", held: "0", result: "Self\{level: m\}")}", typeMembers(freshMethod.replace("export ", with: "")), addedMore.replace("export ", with: ""))]
+end 'metOwners'
+
+function callingFresh(signature String, held String, result String) returns String
+	return "\texport static function {signature}\n\t\tlet m = Self.fresh({held})\n\t\treturn {result}\n\tend '{try signature.split("(").get(0) otherwise panic("test: a signature with no name")}'\n\n"
+end 'callingFresh'
+
+// metOwned is low with the Box that owner begins, and the record that the top of metProgram reads of it.
+function metOwned(owner String) returns BesideModule
+	return BesideModule.make("low", text: "export type Held\n\texport var held as Count\n\n\texport static function of(n Count) returns Held\n\t\treturn Held\{held: n\}\n\tend 'of'\nend 'Held'\n\nexport function made(n Count) returns Held\n\treturn Held.of(n)\nend 'made'\n\n{owner}\tstatic function fresh(n Count) returns Count\n\t\treturn n\n\tend 'fresh'\nend 'Box'\n")
+end 'metOwned'
+
+test 'a build after an extension of an enum, a union or a service adds a member of the name of an unexported one refuses it as one from nothing does'
+	for (owner, members, more) in metOwners() 'owners'
+		expectSteps("met-owner", modules: metProgram(metOwned(owner), ext: extending("low.Box", label: "Box", more: more), box: "low.made(n)"), steps: metSteps(members: members, more: more))
+	end 'owners'
+end 'a build after an extension of an enum, a union or a service adds a member of the name of an unexported one refuses it as one from nothing does'
+
+test 'a member that an extension adds to one type lowers no module for an unexported member of its name in an enum, a union or a service'
+	let adding = KeptStep.make("the extension adds the name of the unexported member of Box", module: "ext", before: addedMore, after: "{freshMethod.replace("fresh", with: "lone")}{addedMore}", lowers: 3)
+	for (owner, _, _) in metOwners() 'owners'
+		let low = metOwned(owner).text.replace("fresh", with: "lone")
+		expectSteps("met-owner-other", modules: metProgram(BesideModule.make("low", text: low), ext: extending("int", label: "int"), box: "low.made(n)"), steps: [adding.clone()])
+	end 'owners'
+end 'a member that an extension adds to one type lowers no module for an unexported member of its name in an enum, a union or a service'
 
 // keepers are the interfaces that Box conforms to in the cases of an extension of an interface.
 let keepers = "export interface Keeper\n\tfunction keep() returns Count\nend 'Keeper'\n\nexport interface Warden extends Keeper\n\tfunction ward() returns Count\nend 'Warden'\n\n"
