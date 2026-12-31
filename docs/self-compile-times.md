@@ -2463,6 +2463,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 21:14:17 | 0268f311 | The seed is 1d229931, and the sources keep only the spellings of the tree | 483912 | 8818 | 8501 | 7338 | 22071808 | 1408.7 | 1450.1 | eric-pc x64-windows | Lint +0.3% since 69e911ca | 5283 | 126679 | 7.7 | 3.1 | 0.6 | 29436 | — | 233775397897 (index 91.778211, 9831d824) |
 | 2026-12-31 21:14:40 | 147ac6f3 | What the review of C++ and thread-locals in static libraries found, and their documents | 484093 | 8645 | 8600 | 7530 | 22077568 | 1415.1 | 1450.5 | eric-pc x64-windows | Lint +1.2% since 69e911ca | 5302 | 126707 | 1.2 | 0.8 | 1.6 | 29709 | — | 233423356305 (index 91.625642, 9831d824) |
 | 2026-12-31 21:22:30 | 47d90c8f | The link's marks read sections and targets where they stand | 484187 | 8406 | 8696 | 7356 | 22075648 | 1417.7 | 1453.7 | eric-pc x64-windows | Lint +0.8% since 69e911ca | 5179 | 126707 | 3.9 | 1.0 | 0.3 | 29589 | — | 233064614815 (index 91.167939, 9831d824) |
+| 2026-12-31 21:24:08 | fc2406f3 | The directory of a Map holds its tables, and a lookup reads one entry where every table has split (#635) | 484187 | 8472 | 8501 | 7338 | 22077312 | 1415.3 | 1449.2 | eric-pc x64-windows | Lint +0.4% since 69e911ca | 5114 | 126733 | 6.8 | 1.8 | 0.9 | 29461 | — | 232456710682 (index 91.177757, 9831d824) |
 
 ## Accepted rises
 
@@ -2501,6 +2502,7 @@ its row by hand.
 | 2026-12-31 18:31:06 | 663f0387 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 | 2026-12-31 20:04:07 | d2dfe7bc | eric-pc x64-windows | C2 | a gain that 2 quiet rows in turn show |
 | 2026-12-31 20:34:25 | c2de5e55 | eric-pc x64-windows | Peak MB | a gain that 2 quiet rows in turn show |
+| 2026-12-31 21:24:08 | fc2406f3 | eric-pc x64-windows | Instructions | a gain that 2 quiet rows in turn show |
 
 ## Controls
 
@@ -4110,6 +4112,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 21:14:17 | 0268f311 | eric-pc x64-windows | 6 | 50867673 | 9287.2 | 64562 | 954.6 | 1.994 | 6.06 | 4.39 | — | 31391007 | 2.001 |
 | 2026-12-31 21:14:40 | 147ac6f3 | eric-pc x64-windows | 6 | 50867703 | 9287.2 | 62937 | 959.1 | 1.994 | 5.79 | 4.27 | — | 31391007 | 2.001 |
 | 2026-12-31 21:22:30 | 47d90c8f | eric-pc x64-windows | 6 | 50670193 | 9269.8 | 63296 | 952.8 | 1.994 | 6.01 | 4.28 | — | 31393405 | 2.001 |
+| 2026-12-31 21:24:08 | fc2406f3 | eric-pc x64-windows | 6 | 50675310 | 9270.2 | 63187 | 954.7 | 1.994 | 5.86 | 4.29 | — | 31397129 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
