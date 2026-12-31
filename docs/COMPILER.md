@@ -6167,6 +6167,12 @@ what a later pass such as reference counting or an optimization changes.
   block that holds nothing, takes no parameters and branches takes that branch. A `match` that gives a bool which
   an `if` tests, and an inlined predicate, become one compare and one branch. A `match` on an enum, a union or a bool with no
   `default` arm takes its last arm untested, since the checker holds it to name every value.
+  An edge into a join whose branch tests no parameter of its own goes to the side that the branch before the edge decides:
+  two `if`s on one condition, or on its negation, with nothing between them are one compare and one branch, and so is a
+  chain of them. What the code past the join read of its parameters each moved edge stores in a slot, which SSA
+  construction makes registers again, with the debug info's bindings kept (`ParamSlots`). Such a test is not copied
+  into a predecessor where the branches before decide it, and a join the pass leaves one edge into is threaded in the
+  rounds after, since no later pass takes its side.
 - The fold pass (`opt.Fold`, `maxon-bin/opt/fold.maxon`) runs next, on every function of a native build: one worklist that
   folds constants (by the IR's own meaning, `ir.evalBin` and the rest in `maxon-bin/ir/evaluate_gen.maxon`, which the interpreter
   runs too, but for a float operation whose result is a NaN in a build for arm64, whose bits are not x64's, and an unchecked `ftoi` past the word), makes what a literal String says a constant (`opt.Fold.foldLiteralLength` and `foldLiteralByte`, the one place
@@ -6595,14 +6601,14 @@ what a later pass such as reference counting or an optimization changes.
     missing check, `proven` and `fits` say nothing, since code motion lifts such an operation above the branch its proof rests on.
     A bound passes into a block's parameter only by a register whose definition dominates the block from above it, and never by one
     that the block or the loop makes anew. A length lies below `ast.maxElementCount`.
-  - **Jump threading again** (`opt.Threader.hasConstantJoin`), with the fold, runs after the if-conversion and right after common
+  - **Jump threading again** (`opt.Threader.hasDecidedJoin`), with the fold, runs after the if-conversion and right after common
     subexpression elimination in a function where a join, no loop's header, has an edge that gives its branch a constant condition,
     or one that the branch the edge leaves decides, and that jump threading can move there. The first run has an inlined
     `a and b` that a branch tests lead to that branch's sides by its own two branches, so that the passes after it see what each
     says: elimination makes one register of a length read in `b` and one read behind the test, and the ranges bound a loop by it. The
-    second is there because the elimination writes such constants on the edges of branches, and a fold leaves such a join
-    where an inlined predicate's join of constants sat behind a jump when the edges were last threaded: the edge then goes
-    straight to the branch's target. Both, and the threading that elimination runs after a comparison it
+    second is there because the elimination writes such constants on the edges of branches and makes two tests of one comparison
+    one register, and a fold leaves such a join where an inlined predicate's join of constants sat behind a jump when the
+    edges were last threaded: the edge then goes straight to the branch's target. Both, and the threading that elimination runs after a comparison it
     decided, keep a loop's preheader, a block that alone enters the loop by a jump to its header, which the elements pass
     needs.
   - **Elements kept in registers** (maxon-bin/opt/elements.maxon): an innermost loop that holds nothing that can fail, no
@@ -6642,11 +6648,12 @@ what a later pass such as reference counting or an optimization changes.
     each of them, one copy a block, and the original goes, so each branch is a compare and a conditional branch with no truth
     made in a register. It is done where one operand is a constant (the copy gets constants of its own), since the copy
     then holds no more registers than the truth did: the other operand takes the truth's register. A comparison of two
-    words neither of which is a constant is written again only before the branch of its own block, its one reader, past
+    words neither of which is a constant is written again before the branch of its own block, its one reader, past
     instructions that would have left the two apart and call nothing (a drop calls): over those it may hold one register
-    more than the truth, where past a call it would keep both across it. Such a comparison stays where a branch of another
-    block reads it or a call stands before its branch, and so does one that anything but a branch reads, and one of an
-    operand of any kind but scalar, which may be dropped or moved on the way. A local bound to a comparison that goes has
+    more than the truth. Otherwise it is written again before every branch that reads it where both words are held past
+    each of those branches anyway, read by its terminator or on a path after it, so no copy keeps a register longer;
+    where one branch that reads it has a word that nothing holds past it, the comparison stays a bool. So does one that
+    anything but a branch reads, and one of an operand of any kind but scalar, which may be dropped or moved on the way. A local bound to a comparison that goes has
     no register, and the debugger shows it optimized out up to its next value, as it does one bound to a comparison that
     fuses into its only branch.
   - **Switch lowering** (`maxon-bin/opt/switches.maxon`) runs after the elements of arrays, so that the loads of one parameter or

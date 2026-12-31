@@ -1,6 +1,6 @@
 // A branch on a comparison is the compare and the conditional branch, with no truth made in a register (setcc on x64, cset on
 // arm64), where the comparison is read only by branches, passed on along its own branch, or made apart from the branch that
-// reads it (opt/cse.maxon, opt/compares.maxon).
+// reads it (opt/cse.maxon, opt/compares.maxon), and two branches that one comparison decides alike are one (opt/thread.maxon).
 
 // x64's setcc is 0F and 90 to 9F.
 let x64SetccFirst = 0x90 as Count
@@ -28,12 +28,19 @@ end 'truths'
 enum Shape
 	// passedOn is `x >= 48 and x <= 57`: the first comparison's truth is what its branch passes on where it fails.
 	passedOn
-	// readTwice is one comparison with a constant that the branches of two blocks read.
+	// readTwice is one comparison with a constant that the branches of two blocks read, a store between them.
 	readTwice
 	// apart is a comparison of the two words with a sum, which sets the flags, between it and its branch.
 	apart
 	// returned is a comparison that a branch reads and the function returns.
 	returned
+	// repeated is two `if`s on one comparison of the two words with nothing between them, three is three of them, and
+	// negated is two of which the second tests the opposite comparison.
+	repeated
+	three
+	negated
+	// heldBetween is two branches on a comparison of the two words with a store between them, both words read after.
+	heldBetween
 end 'Shape'
 
 // shapeFunction is main of p, of the shape.
@@ -44,9 +51,13 @@ function shapeFunction(mutates p ast.Project, shape Shape) returns ir.IrFunction
 	let y = built.loadedParam(entry, param: 1)
 	match shape 'shape'
 		passedOn then shapePassedOn(built, entry: entry, x: x)
-		readTwice then shapeReadAgain(built, entry: entry, x: x, y: y, returned: false)
+		readTwice then shapeReadAgain(built, entry: entry, x: x, y: y, ending: Ending.constants)
 		apart then shapeApart(built, entry: entry, x: x, y: y)
-		returned then shapeReadAgain(built, entry: entry, x: x, y: y, returned: true)
+		returned then shapeReadAgain(built, entry: entry, x: x, y: y, ending: Ending.returned)
+		repeated then shapeRepeated(built, entry: entry, x: x, y: y, ifs: 2, last: ir.CmpOp.cmpLt)
+		three then shapeRepeated(built, entry: entry, x: x, y: y, ifs: 3, last: ir.CmpOp.cmpLt)
+		negated then shapeRepeated(built, entry: entry, x: x, y: y, ifs: 2, last: ir.CmpOp.cmpGe)
+		heldBetween then shapeReadAgain(built, entry: entry, x: x, y: y, ending: Ending.words)
 	end 'shape'
 	return built.b.finish()
 end 'shapeFunction'
@@ -63,25 +74,47 @@ function shapePassedOn(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg)
 	_ = built.returnsParam(done)
 end 'shapePassedOn'
 
-// shapeReadAgain reads `x == 3` twice: the entry's branch on it goes to a side that writes x at the address y and one that
-// does not, and where they meet the comparison is returned, or branched on once more.
-function shapeReadAgain(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.Reg, returned bool)
+// Ending is what shapeReadAgain does with its comparison where the two ways of its branch meet.
+enum Ending
+	// returned returns it.
+	returned
+	// constants branches on it once more, past a store, to the returns of two constants.
+	constants
+	// words does so to the returns of its two words.
+	words
+end 'Ending'
+
+// shapeReadAgain reads one comparison twice, `x == 3`, or `x < y` where the ending returns the words: the entry's branch on
+// it goes to a side that writes x at the address y and one that does not, and where they meet ending says what follows.
+function shapeReadAgain(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.Reg, ending Ending)
 	let writes = built.block()
 	let skips = built.block()
 	let met = built.block()
-	let three = built.konst(entry, value: 3)
-	let isThree = built.cmp(entry, op: ir.CmpOp.cmpEq, left: x, right: three)
-	built.branchWith(entry, cond: isThree, ifTrue: writes, trueArgs: ir.RegList.create(0), ifFalse: skips, falseArgs: ir.RegList.create(0))
+	var op = ir.CmpOp.cmpEq
+	var against = y
+	if ending == Ending.words 'ordered'
+		op = ir.CmpOp.cmpLt
+	end 'ordered' else 'equal'
+		against = built.konst(entry, value: 3)
+	end 'equal'
+	let read = built.cmp(entry, op: op, left: x, right: against)
+	built.branchWith(entry, cond: read, ifTrue: writes, trueArgs: ir.RegList.create(0), ifFalse: skips, falseArgs: ir.RegList.create(0))
 	built.b.emit(writes, i: ir.newStoreRaw(y, src: x, width: ir.RawWidth.width64))
 	built.jumpTo(writes, target: met, args: ir.RegList.create(0))
 	built.jumpTo(skips, target: met, args: ir.RegList.create(0))
-	if returned 'kept'
-		built.b.terminate(met, t: ir.newRet(isThree))
+	if ending == Ending.returned 'kept'
+		built.b.terminate(met, t: ir.newRet(read))
 		return
 	end 'kept'
+	built.b.emit(met, i: ir.newStoreRaw(x, src: y, width: ir.RawWidth.width64))
 	let yes = built.block()
 	let no = built.block()
-	built.branchWith(met, cond: isThree, ifTrue: yes, trueArgs: ir.RegList.create(0), ifFalse: no, falseArgs: ir.RegList.create(0))
+	built.branchWith(met, cond: read, ifTrue: yes, trueArgs: ir.RegList.create(0), ifFalse: no, falseArgs: ir.RegList.create(0))
+	if ending == Ending.words 'both'
+		built.b.terminate(yes, t: ir.newRet(x))
+		built.b.terminate(no, t: ir.newRet(y))
+		return
+	end 'both'
 	built.returnsConstant(yes, value: 7)
 	built.returnsConstant(no, value: 9)
 end 'shapeReadAgain'
@@ -95,6 +128,26 @@ function shapeApart(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.Reg)
 	built.b.terminate(yes, t: ir.newRet(both))
 	built.returnsConstant(no, value: 9)
 end 'shapeApart'
+
+// shapeRepeated branches ifs times on `x < y`, the last of them on last: each taken side changes a value that the join
+// behind it takes, which each of the next branches passes on and the function returns.
+function shapeRepeated(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.Reg, ifs Count, last ir.CmpOp)
+	let below = built.cmp(entry, op: ir.CmpOp.cmpLt, left: x, right: y)
+	var value = built.konst(entry, value: 5)
+	var at = entry
+	for n in 0 upto ifs 'ifs'
+		let taken = built.block()
+		let join = built.block()
+		var cond = below
+		if target.sum(n, b: 1) == ifs and last != ir.CmpOp.cmpLt then cond = built.cmp(at, op: last, left: x, right: y)
+		built.branchWith(at, cond: cond, ifTrue: taken, trueArgs: ir.RegList.create(0), ifFalse: join, falseArgs: ir.regs1(value))
+		let changed = built.bin(taken, op: ir.BinOp.binXor, left: value, right: x, fail: ir.noBlock)
+		built.jumpTo(taken, target: join, args: ir.regs1(changed))
+		value = built.param(join)
+		at = join
+	end 'ifs'
+	built.b.terminate(at, t: ir.newRet(value))
+end 'shapeRepeated'
 
 // expectFused requires the code of the shape to hold made truths and conditional branches on both targets.
 function expectFused(shape Shape, made Count, branches Count)
@@ -114,4 +167,8 @@ test 'a branch on a comparison that the optimizer can fuse with it makes no trut
 	expectFused(Shape.readTwice, made: 0, branches: 2)
 	expectFused(Shape.apart, made: 0, branches: 1)
 	expectFused(Shape.returned, made: 1, branches: 1)
+	expectFused(Shape.repeated, made: 0, branches: 1)
+	expectFused(Shape.three, made: 0, branches: 1)
+	expectFused(Shape.negated, made: 0, branches: 1)
+	expectFused(Shape.heldBetween, made: 0, branches: 2)
 end 'a branch on a comparison that the optimizer can fuse with it makes no truth'

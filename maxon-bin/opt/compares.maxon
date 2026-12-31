@@ -2,9 +2,10 @@
 // only branches read is written again right before each of them, one copy a block, and the original goes, so that each
 // branch takes the flags of a compare of its own (Selector.fuses) and no register holds the truth from the one to the
 // other. A comparison with a constant operand is sunk anywhere, since it then holds no more registers than the truth did:
-// the other operand takes the register the truth had. One of two registers is sunk only to the branch of its own block,
-// its one reader, past instructions that would have left it unfused and call nothing: over those it may hold one register
-// more. A comparison reads registers alone, so nothing can change what it reads on the way, but a managed value may be
+// the other operand takes the register the truth had. One of two registers is sunk to the branch of its own block, its one
+// reader, past instructions that would have left it unfused and call nothing, since over those it may hold one register
+// more; and otherwise where both registers are held past every branch that reads it anyway, so that no copy keeps one
+// longer. A comparison reads registers alone, so nothing can change what it reads on the way, but a managed value may be
 // dropped or moved by then, so a comparison of one stays.
 
 // noComparison is a register that no comparison and no constant defines.
@@ -22,9 +23,13 @@ type CompareSinking
 	// By instruction: the block plus 1 of a comparison or a constant.
 	var blockOf as Array with Count
 	var regs as ir.RegList
+	// By register, the block that gives it, once homesKnown, which the first walk for a held register finds.
+	var homes as Array with Count
+	var homesKnown as bool
+	var walk as Reach
 
 	static function new() returns CompareSinking
-		return CompareSinking{sunk: 0, editor: Editor.new(), reads: Array.create(0), branches: Array.create(0), defAt: Array.create(0), blockOf: Array.create(0), regs: ir.RegList.create(0)}
+		return CompareSinking{sunk: 0, editor: Editor.new(), reads: Array.create(0), branches: Array.create(0), defAt: Array.create(0), blockOf: Array.create(0), regs: ir.RegList.create(0), homes: Array.create(0), homesKnown: false, walk: Reach.new()}
 	end 'new'
 
 	// sink writes each comparison of f that may move right before the branches that read it, and gives whether it moved any.
@@ -62,6 +67,7 @@ type CompareSinking
 		table.resetCounts(branches, n: f.regs.count())
 		table.resetCounts(defAt, n: f.regs.count())
 		table.resetCounts(blockOf, n: f.instrs.count())
+		homesKnown = false
 		for b in 0 upto f.blocks.count() 'blocks'
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 				let op = f.instrAt(k).op
@@ -75,10 +81,12 @@ type CompareSinking
 	end 'index'
 
 	// sinks is whether the comparison k is written again before the branch of block b, which reads it: where the branches
-	// alone read it, k does not fuse into that branch where it is, and either an operand is a constant, so that the copy holds
-	// no more registers than the truth, or b is k's own block and the one reader and nothing from k on calls, since a call
-	// would keep both operands of the copy, one register more than the truth.
-	function sinks(f ir.IrFunction, k Count, b Count) returns bool
+	// alone read it, k does not fuse into that branch where it is, and an operand is a constant, so that the copy holds no
+	// more registers than the truth, or b is k's own block and the one reader and nothing from k on calls, since a call
+	// would keep both operands of the copy, one register more than the truth, or both operands are held past every branch
+	// that reads it (heldPastReaders). Where one branch that reads it takes no copy, none does, or the truth stays beside
+	// the copies.
+	function sinks(mutates self, f ir.IrFunction, k Count, b Count) returns bool
 		let x = f.instrAt(k)
 		if x.op != ir.Opcode.opCmp then return false
 		let r = ir.regIndex(x.dst)
@@ -89,8 +97,59 @@ type CompareSinking
 		let after = table.successor(k)
 		if read == 1 and own and ir.allPassedOver(f, first: after, endAt: f.blockAt(b).endAt) then return false
 		if self.isConstant(f, r: ir.cmpLeft(x)) or self.isConstant(f, r: ir.cmpRight(x)) then return true
-		return read == 1 and own and not callsBetween(f, first: after, endAt: f.blockAt(b).endAt)
+		if read == 1 and own and not callsBetween(f, first: after, endAt: f.blockAt(b).endAt) then return true
+		return self.heldPastReaders(f, k: k)
 	end 'sinks'
+
+	// heldPastReaders is whether both operands of the comparison k are held past each branch that reads it (heldPast).
+	function heldPastReaders(mutates self, f ir.IrFunction, k Count) returns bool
+		let x = f.instrAt(k)
+		for b in 0 upto f.blocks.count() 'blocks'
+			if f.blockAt(b).term.kind != ir.TermKind.termBranch or ir.branchCond(f.blockAt(b).term) != x.dst then continue 'blocks'
+			if not self.heldPast(f, r: ir.cmpLeft(x), b: b) or not self.heldPast(f, r: ir.cmpRight(x), b: b) then return false
+		end 'blocks'
+		return true
+	end 'heldPastReaders'
+
+	// heldPast is whether the terminator of block b reads r, or a path past it does before r is given again. A read by the
+	// comparison k that goes counts: a path past b reaches k again only round a loop, in which the copy at b reads r too.
+	function heldPast(mutates self, f ir.IrFunction, r ir.Reg, b Count) returns bool
+		regs.clear()
+		ir.termReads(f, t: f.blockAt(b).term, out: regs)
+		if regs.contains(r) then return true
+		let home = self.homeOf(f, r: r)
+		walk.start()
+		walk.reachFrom(f, b: b, from: f.blockAt(b).endAt)
+		walk.stopAt(ir.blockOf(home))
+		while true 'past'
+			let at = try walk.take(f) otherwise break 'past'
+			if at == home then continue 'past'
+			ir.blockReads(f, b: at, out: regs)
+			if regs.contains(r) then return true
+		end 'past'
+		return false
+	end 'heldPast'
+
+	// homeOf is the block whose parameter or instruction gives r.
+	function homeOf(mutates self, f ir.IrFunction, r ir.Reg) returns Count
+		if not homesKnown 'find'
+			table.resetCounts(homes, n: f.regs.count())
+			for b in 0 upto f.blocks.count() 'blocks'
+				for i in 0 upto f.blockAt(b).paramCount 'params'
+					table.setItemAt(homes, at: ir.regIndex(f.blockParam(b, i: i)), value: b)
+				end 'params'
+				for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+					regs.clear()
+					ir.instrWrites(f.instrAt(k), out: regs)
+					for w in 0 upto regs.count() 'writes'
+						table.setItemAt(homes, at: ir.regIndex(regs.get(w)), value: b)
+					end 'writes'
+				end 'instrs'
+			end 'blocks'
+			homesKnown = true
+		end 'find'
+		return table.itemAt(homes, at: ir.regIndex(r))
+	end 'homeOf'
 
 	// isWord is whether r is a word that nothing owns, which stays what it was however late it is read.
 	function isWord(f ir.IrFunction, r ir.Reg) returns bool
