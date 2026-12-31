@@ -1338,16 +1338,12 @@ test 'the lane of the checkout runs its tests of the scheduler'
 	end 'wanted'
 end 'the lane of the checkout runs its tests of the scheduler'
 
-// needlessTrySeed is the first seed with no program beside its main one but that of code that breaks no rule, whose main one is
-// refused as its generator writes it, for a try that the analysis proves needless.
+// needlessTrySeed is the first seed with a program of code that breaks no rule beside its main one, whose main one is refused as its
+// generator writes it, for a try that the analysis proves needless.
 function needlessTrySeed(options FuzzOptions, library String) returns Count
 	for seed in 1 upto 1000 'seeds'
-		let others = besidePrograms(options.lane, seed: seed)
-		if others.count() != 1 then continue 'seeds'
-		let beside = try others.first().judge.beside() otherwise continue 'seeds'
-		if beside != BesideProgram.lawful then continue 'seeds'
-		let programs = seedPrograms(options, seed: seed, library: library)
-		let program = programs.program.clone()
+		if not dev.fuzz.takesLawful(seed) then continue 'seeds'
+		let program = dev.fuzz.generate(seed, library: library)
 		let checked = runGenerated(program, options: options, schedules: 1, everySchedule: false, runs: false, form: "the written program")
 		if checked.rejected and checked.rejectedCode == diag.errNeedlessTry then return seed
 	end 'seeds'
@@ -1362,6 +1358,20 @@ function recordedTexts(programs FormPrograms) returns ast.StringList
 	end 'programs'
 	return texts
 end 'recordedTexts'
+
+// requireTexts holds the texts of programs to those of a seed's main program and of the ones beside it, and variants after them.
+function requireTexts(programs FormPrograms, kept String, beside FormPrograms, variants StringArray, what String)
+	var wanted = [kept.clone()] as ast.StringList
+	wanted.append(recordedTexts(beside))
+	for variant in variants 'variants'
+		wanted.push(variant.clone())
+	end 'variants'
+	let texts = recordedTexts(programs)
+	if texts.count() != wanted.count() then panic("fuzz: {what} has {texts.count()} programs and not {wanted.count()}")
+	for (at, text) in texts.enumerated() 'texts'
+		if text != (try wanted.get(at) otherwise panic("fuzz: a text past those wanted")) then panic("fuzz: program {at} of {what} is not the one wanted there")
+	end 'texts'
+end 'requireTexts'
 
 // recordDirectory is a directory of this test's own for a worker's record, or for what it keeps.
 function recordDirectory(use String) returns String
@@ -1384,10 +1394,10 @@ test 'what is recorded of a seed is what its lane compiled, its variants beside 
 	let judged = judgedProgram(options, program: written.program.clone(), libraries: libraries, runs: false)
 	let numbered = try namedSeed(options.record) otherwise panic("fuzz: the record does not name seed {seed}")
 	if numbered != seed then panic("fuzz: the record does not name seed {seed}")
-	let alone = recordedTexts(recordedPrograms(options.record))
-	let lawful = recordedTexts(besidePrograms(options.lane, seed: seed)).get(0).clone()
-	if alone.count() != 2 or alone.get(1) != lawful then panic("fuzz: the record holds {alone.count()} programs of seed {seed}, its main one and the one beside it are wanted")
-	let kept = alone.get(0).clone()
+	let beside = besidePrograms(options.lane, seed: seed)
+	let alone = recordedPrograms(options.record)
+	let kept = alone.first().program.onlyText()
+	requireTexts(alone, kept: kept, beside: beside, variants: StringArray.create(0), what: "the record of seed {seed}")
 	let checked = runGenerated(dev.fuzz.GeneratedProgram.oneFile(kept.clone()), options: options, schedules: 1, everySchedule: false, runs: false, form: "the kept program")
 	if checked.rejected then panic("fuzz: what is kept of seed {seed} is refused: {checked.rejectedText}")
 	if kept != judged.program.onlyText() then panic("fuzz: the record of seed {seed} holds another text than its lane compiled")
@@ -1395,10 +1405,8 @@ test 'what is recorded of a seed is what its lane compiled, its variants beside 
 	_ = unitsRun(options, source: kept.clone(), runs: false)
 	_ = unitsRun(options, source: exitingProgram(1), runs: false)
 	let recorded = recordedPrograms(options.record)
-	let texts = recordedTexts(recorded)
-	if texts.count() != 4 or texts.get(0) != kept or texts.get(1) != lawful or texts.get(2) != exitingProgram(0) or texts.get(3) != exitingProgram(1) then panic("fuzz: the seed's programs and its variants are not recorded in the order compiled")
-	let listed = recordedTexts(listedPrograms(recorded))
-	if listed.count() != 3 or listed.get(0) != kept or listed.get(1) != lawful or listed.get(2) != texts.last() then panic("fuzz: a report does not list the seed's programs and the variant compiled last")
+	requireTexts(recorded, kept: kept, beside: beside, variants: [exitingProgram(0), exitingProgram(1)], what: "the record of seed {seed} and its variants")
+	requireTexts(listedPrograms(recorded), kept: kept, beside: beside, variants: [exitingProgram(1)], what: "the report of seed {seed}")
 	let dir = recordDirectory("kept")
 	// An earlier run that compiled one variant more.
 	for number in 1 upto 4 'earlier'
@@ -1407,7 +1415,10 @@ test 'what is recorded of a seed is what its lane compiled, its variants beside 
 	let other = FilePath.joinedSpelling(dir, name: "notes.txt")
 	keepFile(other, text: "")
 	keepPrograms(dir, stem: "seed{seed}", programs: recorded)
-	if keptText(dir, name: "seed{seed}.maxon") != kept or keptText(dir, name: "seed{seed}-lawful.maxon") != lawful or keptText(dir, name: "seed{seed}-variant2.maxon") != exitingProgram(1) then panic("fuzz: the seed's programs and its variants are not kept")
+	if keptText(dir, name: "seed{seed}.maxon") != kept or keptText(dir, name: "seed{seed}-variant2.maxon") != exitingProgram(1) then panic("fuzz: the seed's program and its variants are not kept")
+	for held in beside 'beside'
+		if keptText(dir, name: "seed{seed}{held.suffix}.maxon") != held.program.onlyText() then panic("fuzz: the program seed{seed}{held.suffix} is not kept")
+	end 'beside'
 	if project.isReadableFile(FilePath.joinedSpelling(dir, name: "seed{seed}-variant3.maxon")) then panic("fuzz: a variant of an earlier run is left beside this one's")
 	// A record loses what it holds of a seed when the next one starts, and nothing else of its directory.
 	let foreign = FilePath.joinedSpelling(options.record, name: "notes.txt")

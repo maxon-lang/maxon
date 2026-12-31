@@ -253,31 +253,39 @@ export enum RealFormat
 
 	// shortestText is the text that a program prints of the float: of the decimals of the fewest digits that read back as it the
 	// nearest, and of two as near the one whose last digit is even. The coarsest grid of a power of ten that has such a decimal has it
-	// next to the float.
+	// next to the float. Each finer grid has the decimals of a coarser one, so the grids are halved to find it: every try is hundreds of
+	// products of long naturals.
 	function shortestText(a Count) returns String
 		if self.isNoNumber(a) then return noNumberText.clone()
 		let sign = "-" if self.isNegative(a) else ""
 		if self.isInfinite(a) then return "{sign}{infinityText}"
 		if self.isZero(a) then return "{sign}0.0"
 		let real = self.real(a).magnitude()
-		var places = coarsestPlaces(real)
-		while true 'grids'
-			if let digits = try self.nearestReading(real, places: places) 'found'
-				return "{sign}{gridText(digits, places: places)}"
-			end 'found'
-			places = nextPlaces(places)
+		let magnitude = self.magnitude(a)
+		let coarsest = coarsestPlaces(real)
+		var least = 0 as FinerGrid
+		var finer = finestGrid
+		var digits = try self.nearestReading(real, magnitude: magnitude, places: finerPlaces(coarsest, by: finer)) otherwise panic("fuzz: a float that no decimal of its format's digits reads back as")
+		while least < finer 'grids'
+			let middle = ((least + finer) / 2) as FinerGrid
+			if let read = try self.nearestReading(real, magnitude: magnitude, places: finerPlaces(coarsest, by: middle)) 'reads'
+				digits = read.clone()
+				finer = middle
+			end 'reads' else 'misses'
+				least = middle + 1
+			end 'misses'
 		end 'grids'
+		return "{sign}{gridText(digits, places: finerPlaces(coarsest, by: finer))}"
 	end 'shortestText'
 
-	// nearestReading is the count of 10^-places nearest a real above 0 that reads back as the same float, where one does.
-	function nearestReading(real ExactReal, places DecimalPlaces) returns ExactNatural throws Miss
+	// nearestReading is the count of 10^-places nearest real, the number of a magnitude above 0, that reads back as it, where one does.
+	function nearestReading(real ExactReal, magnitude Count, places DecimalPlaces) returns ExactNatural throws Miss
 		let scale = ExactReal.decimal(ExactNatural.of(1), places: places)
 		let scaled = real.dividedBy(scale)
 		let (below, rest) = scaled.over.over(scaled.under)
 		let above = below.plus(ExactNatural.of(1))
-		let wanted = self.nearest(real)
-		let belowReads = self.nearest(ExactReal.decimal(below.clone(), places: places)) == wanted
-		let aboveReads = self.nearest(ExactReal.decimal(above.clone(), places: places)) == wanted
+		let belowReads = self.nearest(ExactReal.decimal(below.clone(), places: places)) == magnitude
+		let aboveReads = self.nearest(ExactReal.decimal(above.clone(), places: places)) == magnitude
 		if not belowReads and not aboveReads then throw Miss.notFound
 		if belowReads and aboveReads then return above if isPastHalf(below, rest: rest, under: scaled.under) else below
 		return below if belowReads else above
@@ -322,6 +330,10 @@ end 'HalfwaySide'
 let noNumberText = "nan"
 
 let infinityText = "inf"
+
+// finestGrid is the grid, counted from that of coarsestPlaces, on which every float has a decimal that reads back as it: 17 significant
+// digits tell every two floats of binary64 apart, 9 those of binary32, and the coarsest grid may have none.
+let finestGrid = 18 as FinerGrid
 
 function raised(value ExactNatural, power Count) returns ExactNatural
 	return value.clone() if power == 1 else value.times(value)
