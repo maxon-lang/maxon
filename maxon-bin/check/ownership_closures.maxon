@@ -436,9 +436,9 @@ function localBorrows(o Ownership, p ast.Project, mutates ms ast.ModuleState, lo
 	out.name = entry.name.clone()
 	out.inherit(local)
 	if entry.isCapture 'capture'
-		out.capture = local
+		out.capture = AssumedOwn.of(local)
 	end 'capture' else 'parameter'
-		out.param = local
+		out.param = AssumedOwn.of(local)
 	end 'parameter'
 end 'localBorrows'
 
@@ -503,8 +503,8 @@ function failBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
 	let tuple = ast.isTupleType(ms.types, reads: p.types, t: ownType(o, node: e))
 	let value = "this tuple holds a function value that" if tuple else "this function value"
-	if b.capture != ast.noLocal 'capture'
-		let captured = "a tuple with a function value that" if ast.isTupleType(ms.types, reads: p.types, t: o.c.typing.localAt(b.capture as Count).ty) else "a function value"
+	if let outer = try b.capture.recorded() 'capture'
+		let captured = "a tuple with a function value that" if ast.isTupleType(ms.types, reads: p.types, t: o.c.typing.localAt(outer as Count).ty) else "a function value"
 		fail(o, p: p, site: site, code: diag.errClosureBorrow, msg: "'{b.name}' is {captured} this closure captured, which it only borrows, so it cannot be {what}; {givenToClosure}")
 		return
 	end 'capture'
@@ -516,8 +516,8 @@ function failBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 		fail(o, p: p, site: site, code: diag.errClosureBorrow, msg: "{value} borrows '{b.mutableName}' to change it, which it captured, so it cannot be {what}: it could outlive the borrow; call it here, or pass it to a parameter that borrows it{own}")
 		return
 	end 'mutable'
-	if b.param != ast.noLocal 'parameter'
-		let param = o.c.typing.localAt(b.param as Count).clone()
+	if let lender = try b.param.recorded() 'parameter'
+		let param = o.c.typing.localAt(lender as Count).clone()
 		let borrowed = borrowedParamText(o, p: p, ms: ms, e: e, b: b, param: param)
 		failOwning(o, p: p, ms: ms, site: site, param: param, lead: "{borrowed}, so it cannot be {what}", instead: instead)
 		return
@@ -535,11 +535,14 @@ function failBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 		var held = OwnBorrows.new()
 		localBorrows(o, p: p, ms: ms, local: root, out: held)
 		if not held.any() then break 'reached'
-		if held.param != ast.noLocal and held.capture == ast.noLocal 'parameter'
-			failOwning(o, p: p, ms: ms, site: site, param: o.c.typing.localAt(held.param as Count).clone(), lead: lead, instead: instead)
-			return
+		let captured = held.capture.isRecorded()
+		if let lender = try held.param.recorded() 'parameter'
+			if not captured 'uncaptured'
+				failOwning(o, p: p, ms: ms, site: site, param: o.c.typing.localAt(lender as Count).clone(), lead: lead, instead: instead)
+				return
+			end 'uncaptured'
 		end 'parameter'
-		if held.capture != ast.noLocal or held.name == "" 'unowned'
+		if captured or held.name == "" 'unowned'
 			fail(o, p: p, site: site, code: diag.errClosureBorrow, msg: "{lead}; {givenToClosure}")
 			return
 		end 'unowned'
@@ -569,7 +572,7 @@ function borrowedParamText(o Ownership, p ast.Project, mutates ms ast.ModuleStat
 	let noun = "a borrowed tuple{lent}, whose function values" if ofTuple else "a borrowed function value{lent}, which"
 	let holds = "{noun} may hold borrows of its caller's values"
 	let path = pathOf(o, p: p, ms: ms, e: e)
-	if path.root == b.param and path.isPlace() 'itself'
+	if path.root == param.id and path.isPlace() 'itself'
 		let part = " an element of '{param.name}'," if path.steps.count() > 0 else ""
 		return "'{pathText(o, p: p, ms: ms, path: path)}' is{part} {holds}"
 	end 'itself'

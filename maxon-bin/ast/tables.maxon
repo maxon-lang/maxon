@@ -189,16 +189,26 @@ export type NameInfo
 		return NameInfo{kind: NameKind.nameConst, local: noLocal, hasDecl: true, decl: decl, fieldName: "", fieldIndex: 0 as Count, func: BoundFunction.unbound, refit: 0 as NodeID}
 	end 'constName'
 
-	// selfFieldName is a bare name of a field of the receiver, self.fieldName: of the function's own where holder is noLocal,
-	// and of the receiver that a closure in a method captured, the closure's local holder, otherwise.
-	export static function selfFieldName(consumes fieldName String, fieldIndex Count, holder LocalID) returns NameInfo
-		return NameInfo{kind: NameKind.nameSelfField, local: holder, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), fieldName: fieldName, fieldIndex: fieldIndex, func: BoundFunction.unbound, refit: 0 as NodeID}
+	// selfFieldName is a bare name of a field of the function's own receiver, self.fieldName.
+	export static function selfFieldName(consumes fieldName String, fieldIndex Count) returns NameInfo
+		return NameInfo.capturedFieldName(fieldName, fieldIndex: fieldIndex, holder: noLocal)
 	end 'selfFieldName'
 
-	// promiseHandleName is the bare name of a promise's green-thread handle (`inner`) read of the receiver that the local holds.
-	export static function promiseHandleName(holder LocalID) returns NameInfo
-		return NameInfo{kind: NameKind.namePromiseHandle, local: holder, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), fieldName: "", fieldIndex: 0 as Count, func: BoundFunction.unbound, refit: 0 as NodeID}
+	// capturedFieldName is a bare name of a field of the receiver that a closure in a method captured, the closure's local
+	// holder.
+	export static function capturedFieldName(consumes fieldName String, fieldIndex Count, holder LocalID) returns NameInfo
+		return NameInfo{kind: NameKind.nameSelfField, local: holder, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), fieldName: fieldName, fieldIndex: fieldIndex, func: BoundFunction.unbound, refit: 0 as NodeID}
+	end 'capturedFieldName'
+
+	// promiseHandleName is the bare name of a promise's green-thread handle (`inner`) read of the function's own receiver.
+	export static function promiseHandleName() returns NameInfo
+		return NameInfo.capturedPromiseHandleName(noLocal)
 	end 'promiseHandleName'
+
+	// capturedPromiseHandleName is promiseHandleName read of the receiver that a closure captured, the closure's local holder.
+	export static function capturedPromiseHandleName(holder LocalID) returns NameInfo
+		return NameInfo{kind: NameKind.namePromiseHandle, local: holder, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), fieldName: "", fieldIndex: 0 as Count, func: BoundFunction.unbound, refit: 0 as NodeID}
+	end 'capturedPromiseHandleName'
 
 	// funcName is a function named as a value, which it is not called where it is named.
 	export static function funcName(consumes decl DeclRef, func FuncID) returns NameInfo
@@ -318,20 +328,72 @@ export type StructLitInfo
 	end 'make'
 end 'StructLitInfo'
 
+// PayloadBinding is what one name of a case's pattern binds of the case's payload: nothing, where it is `_`, or a local.
+export union PayloadBinding
+	ignored
+	bound(local LocalID)
+end 'PayloadBinding'
+
+export typealias PayloadBindingList = Array with PayloadBinding
+
+// PayloadBindings are what the names of a case's pattern bind, one for each, in the order of the payload.
+export type PayloadBindings
+	var each as PayloadBindingList
+
+	export static function make(consumes each PayloadBindingList) returns PayloadBindings
+		return PayloadBindings{each: each}
+	end 'make'
+
+	// none are the bindings of a pattern that names no payload, or of no pattern.
+	export static function none() returns PayloadBindings
+		return PayloadBindings{each: PayloadBindingList.create(0)}
+	end 'none'
+
+	export function count() returns Count
+		return each.count()
+	end 'count'
+
+	// binds is whether the payload at is bound to a local: not where it is `_`, nor past the last name.
+	export function binds(at Count) returns bool
+		if at >= each.count() then return false
+		return match each.get(at) 'binding'
+			ignored gives false
+			bound(_) gives true
+		end 'binding'
+	end 'binds'
+
+	// get is the local that the payload at is bound to, which binds says there is.
+	export function get(at Count) returns LocalID
+		return match try each.get(at) otherwise panic("PayloadBindings.each: an index past the end") 'binding'
+			ignored panic("ast: the local of a payload that a pattern binds to nothing")
+			bound(local) gives local
+		end 'binding'
+	end 'get'
+
+	// locals are the locals the pattern binds, in the order of the payload.
+	export function locals() returns LocalIDList
+		var out = LocalIDList.create(0)
+		for i in 0 upto each.count() 'each'
+			if self.binds(i) then out.push(self.get(i))
+		end 'each'
+		return out
+	end 'locals'
+end 'PayloadBindings'
+
 export type PatternInfo
 	export var kind as PatternKind
 	export var caseIdx as Count
-	export var bindings as LocalIDList
+	export var bindings as PayloadBindings
 	export var hasConstInt as bool
 	export var constVal as I128
 
-	export static function makeCase(caseIdx Count, consumes bindings LocalIDList) returns PatternInfo
+	export static function makeCase(caseIdx Count, consumes bindings PayloadBindings) returns PatternInfo
 		return PatternInfo{kind: PatternKind.patCase, caseIdx: caseIdx, bindings: bindings, hasConstInt: false, constVal: I128.zero()}
 	end 'makeCase'
 
 	// makeValue is a pattern that matches a value or a range of values, which binds nothing.
 	export static function makeValue(kind PatternKind) returns PatternInfo
-		return PatternInfo{kind: kind, caseIdx: 0 as Count, bindings: LocalIDList.create(0), hasConstInt: false, constVal: I128.zero()}
+		return PatternInfo{kind: kind, caseIdx: 0 as Count, bindings: PayloadBindings.none(), hasConstInt: false, constVal: I128.zero()}
 	end 'makeValue'
 end 'PatternInfo'
 

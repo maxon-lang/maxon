@@ -131,7 +131,8 @@ end 'walked'
 function main() returns ExitCode
 	let (from, to) = pair()
 	let xs = Counts.filled(3, value: 5)
-	return (from + to + joined() + walked(xs)) as ExitCode
+	let sum = from + to + joined() + walked(xs)
+	return sum as ExitCode if sum <= 255 else 1
 end 'main'
 ```
 ```exitcode

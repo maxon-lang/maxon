@@ -108,6 +108,12 @@ type OwnDest
 	end 'text'
 end 'OwnDest'
 
+// ChangedRoot is the local whose place the change that left a let stale lies in, which only the fact of a stale let records.
+union ChangedRoot
+	unrecorded
+	lies(root ast.LocalID)
+end 'ChangedRoot'
+
 // OwnFact is why a local holds no value, or only some of one: a move out of it, a declaration that left it
 // uninitialised, or moves of some of its fields.
 type OwnFact implements table.Keyed
@@ -120,8 +126,8 @@ type OwnFact implements table.Keyed
 	// moved is the expression a whole local moved out at into a consumes parameter, a field or a binding, where its type can
 	// be copied, and 0 for any other fact: a later use's fix copies it there (movedCloneFix).
 	var moved as ast.NodeID
-	// changed is the local whose place the change that left a let stale lies in, or noLocal for any other fact.
-	var changed as ast.LocalID
+	// changed is where the change that left a let stale lies (changedRoot).
+	var changed as ChangedRoot
 	// aroundLoop is whether the fact reached where it is over a loop's back edge, from a later iteration's code: a use that
 	// comes before the move in the source then meets the move of an earlier iteration.
 	var aroundLoop as bool
@@ -133,7 +139,7 @@ type OwnFact implements table.Keyed
 	var said as bool
 
 	static function make(local ast.LocalID, site diag.U32, kind OwnFactKind, consumes dest OwnDest) returns OwnFact
-		return OwnFact{local: local, site: site, kind: kind, dest: dest, moves: OwnMoves.create(0), moved: 0, changed: ast.noLocal, aroundLoop: false, maybe: false, said: false}
+		return OwnFact{local: local, site: site, kind: kind, dest: dest, moves: OwnMoves.create(0), moved: 0, changed: ChangedRoot.unrecorded, aroundLoop: false, maybe: false, said: false}
 	end 'make'
 
 	// movedAt is the fact of a whole local moved out into dest, at the expression e that a later use's fix copies, or 0.
@@ -162,6 +168,19 @@ type OwnFact implements table.Keyed
 	function sortKey() returns Count
 		return local
 	end 'sortKey'
+
+	// changedIn records that the change that left the let stale lies in a place of the local root.
+	function changedIn(mutates self, root ast.LocalID)
+		self.changed = ChangedRoot.lies(root)
+	end 'changedIn'
+
+	// changedRoot is the local whose place the change that left the let of the fact stale lies in (changedIn).
+	function changedRoot() returns ast.LocalID
+		return match changed 'changed'
+			unrecorded panic("ownership: the fact of no stale let is asked for the place a change to it lies in")
+			lies(root) gives root
+		end 'changed'
+	end 'changedRoot'
 
 	function moveAt(at Count) returns borrowed OwnMove
 		return try moves.get(at) otherwise panic("OwnFact.moves: an index past the end")
@@ -320,14 +339,40 @@ end 'OwnLazyRead'
 
 typealias OwnLazyReads = Array with OwnLazyRead
 
-// OwnBinding is a var or a let bound to a borrowed result, holder, and the statement at that binds it.
+// BindingHolder is what a binding that keeps values gives: a var or a let, or nothing where a default is judged, which is
+// asked as a binding would keep what it makes (lentLife).
+union BindingHolder
+	judgedDefault
+	variable(local ast.LocalID)
+end 'BindingHolder'
+
+// OwnBinding is a binding of what a borrowed result lends, holder, and the statement at that binds it, or the default at.
 type OwnBinding
-	var holder as ast.LocalID
+	var holder as BindingHolder
 	var at as ast.NodeID
 
 	static function make(holder ast.LocalID, at ast.NodeID) returns OwnBinding
-		return OwnBinding{holder: holder, at: at}
+		return OwnBinding{holder: BindingHolder.variable(holder), at: at}
 	end 'make'
+
+	// judging is the binding that the default at is judged as, which binds no variable.
+	static function judging(at ast.NodeID) returns OwnBinding
+		return OwnBinding{holder: BindingHolder.judgedDefault, at: at}
+	end 'judging'
+
+	function holds(local ast.LocalID) returns bool
+		return match holder 'holder'
+			judgedDefault gives false
+			variable(held) gives held == local
+		end 'holder'
+	end 'holds'
+
+	function variable() returns ast.LocalID
+		return match holder 'holder'
+			judgedDefault panic("ownership: the binding that a default is judged as keeps no value for a variable")
+			variable(held) gives held
+		end 'holder'
+	end 'variable'
 end 'OwnBinding'
 
 // OwnKept is a value that the statement of a binding keeps, named by the local kept (keepValue).
@@ -335,8 +380,8 @@ type OwnKept
 	var kept as ast.LocalID
 	var by as OwnBinding
 
-	static function make(kept ast.LocalID, holder ast.LocalID, at ast.NodeID) returns OwnKept
-		return OwnKept{kept: kept, by: OwnBinding.make(holder, at: at)}
+	static function make(kept ast.LocalID, consumes by OwnBinding) returns OwnKept
+		return OwnKept{kept: kept, by: by}
 	end 'make'
 end 'OwnKept'
 
@@ -935,6 +980,32 @@ type OwnWalk
 	end 'make'
 end 'OwnWalk'
 
+// PassGives is the local that each pass of a loop gives a value of its own before its body runs: none, one whose value
+// the pass is lent, or one that the pass owns, so that one that cannot be dropped must be moved on or ended by the pass, as a
+// local the body declares.
+union PassGives
+	nothing
+	lent(local ast.LocalID)
+	owned(local ast.LocalID)
+
+	// local is the local either way, and misses where a pass gives none.
+	function local() returns ast.LocalID throws ast.Miss
+		return match self 'given'
+			nothing throws ast.Miss.notFound
+			lent(local) gives local
+			owned(local) gives local
+		end 'given'
+	end 'local'
+
+	function ownedLocal() returns ast.LocalID throws ast.Miss
+		return match self 'given'
+			nothing or
+			lent throws ast.Miss.notFound
+			owned(local) gives local
+		end 'given'
+	end 'ownedLocal'
+end 'PassGives'
+
 // PassChange is what each pass of a loop changes of what it walks: nothing for a loop that walks no collection so.
 union PassChange
 	unchanged
@@ -976,6 +1047,28 @@ enum Unfollowed
 	end 'joined'
 end 'Unfollowed'
 
+// AssumedOwn is the borrowed parameter or capture that a value of unknown origin is, which is assumed to hold borrows of
+// its own (OwnBorrows), where it is one.
+union AssumedOwn
+	unrecorded
+	of(local ast.LocalID)
+
+	function isRecorded() returns bool
+		return match self 'own'
+			unrecorded gives false
+			of(_) gives true
+		end 'own'
+	end 'isRecorded'
+
+	// recorded is the local, and misses where there is none.
+	function recorded() returns ast.LocalID throws ast.Miss
+		return match self 'own'
+			unrecorded throws ast.Miss.notFound
+			of(local) gives local
+		end 'own'
+	end 'recorded'
+end 'AssumedOwn'
+
 // OwnBorrows is what a value borrows, which it may not outlive: for the function values that it is or, for a tuple, holds
 // (lentBorrows), the places their closures reach of the variables they captured as borrows, or, for a borrowed one of unknown
 // origin, the parameter or the capture it is (param or capture), which is assumed to hold borrows of its own; and for a value
@@ -984,8 +1077,8 @@ end 'Unfollowed'
 type OwnBorrows
 	var name as String
 	var mutableName as String
-	var param as ast.LocalID
-	var capture as ast.LocalID
+	var param as AssumedOwn
+	var capture as AssumedOwn
 	// lentBy is the call that lends the function value that borrows name, or 0 where none does.
 	var lentBy as ast.NodeID
 	// closure is the closure expression that captured name, or 0 where name is not a capture of a closure written here.
@@ -1007,7 +1100,7 @@ type OwnBorrows
 	var kept as ast.LocalIDList
 
 	static function new() returns OwnBorrows
-		return OwnBorrows{name: "", mutableName: "", param: ast.noLocal, capture: ast.noLocal, lentBy: 0 as ast.NodeID, closure: 0 as ast.NodeID, roots: ast.LocalIDList.create(0), places: HeldPlaces.create(0), inherits: ast.LocalIDList.create(0), untracked: false, unfollowed: Unfollowed.nothing, lasting: false, kept: ast.LocalIDList.create(0)}
+		return OwnBorrows{name: "", mutableName: "", param: AssumedOwn.unrecorded, capture: AssumedOwn.unrecorded, lentBy: 0 as ast.NodeID, closure: 0 as ast.NodeID, roots: ast.LocalIDList.create(0), places: HeldPlaces.create(0), inherits: ast.LocalIDList.create(0), untracked: false, unfollowed: Unfollowed.nothing, lasting: false, kept: ast.LocalIDList.create(0)}
 	end 'new'
 
 	function any() returns bool
@@ -1040,8 +1133,8 @@ type OwnBorrows
 	function addAll(mutates self, other OwnBorrows)
 		if self.name == "" 'first'
 			self.name = other.name.clone()
-			self.param = other.param
-			self.capture = other.capture
+			self.param = other.param.clone()
+			self.capture = other.capture.clone()
 			self.lentBy = other.lentBy
 			self.closure = other.closure
 		end 'first'
@@ -1833,10 +1926,10 @@ function failCopyAdvised(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 	failAdvised(o, p: p, ms: ms, site: site, code: code, lead: lead, t: t, ifCopyable: ifCopyable, fallback: fallback, fix: fix)
 end 'failCopyAdvised'
 
-// failApartAdvised is failCopyAdvised where the copy must live apart from root, or, where that is noLocal, from what the
-// statement drops: fallback alone is offered where a copy of e would not (copyBorrows).
-function failApartAdvised(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, code String, lead String, e ast.NodeID, t ast.TypeID, root ast.LocalID, ifCopyable String, fallback String)
-	if copyBorrows(o, p: p, ms: ms, e: e, root: root) 'borrows'
+// failApartAdvised is failCopyAdvised where the copy must live apart from the local that the place apart is rooted at, or,
+// where apart is no place, from what the statement drops: fallback alone is offered where a copy of e would not (copyBorrows).
+function failApartAdvised(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, code String, lead String, e ast.NodeID, t ast.TypeID, apart AccessPath, ifCopyable String, fallback String)
+	if copyBorrows(o, p: p, ms: ms, e: e, root: apart.root) 'borrows'
 		fail(o, p: p, site: site, code: code, msg: "{lead}; {fallback}")
 		return
 	end 'borrows'
@@ -1871,7 +1964,7 @@ end 'oblige'
 function requireDroppable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, t ast.TypeID, d OwnDrop)
 	if not ast.isManagedType(ms.types, reads: p.types, t: t) then return
 	if ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinPromise) 'promise'
-		promiseDropped(o, p: p, ms: ms, site: site, t: t, holder: ast.noLocal, name: d.name, d: d, s: OwnState.clean())
+		promiseDropped(o, p: p, ms: ms, site: site, t: t, name: d.name)
 		return
 	end 'promise'
 	requirePartDroppable(o, p: p, ms: ms, site: site, t: t, d: d)
@@ -2296,7 +2389,7 @@ function disagreeWhole(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	let name = o.c.typing.localAt(ob.local as Count).name.clone()
 	let tName = nameOfType(p, ms: ms, t: o.c.typing.localAt(ob.local as Count).ty)
 	if localHasKind(o, p: p, ms: ms, l: ob.local, kind: ast.TypeKind.builtinPromise) 'promise'
-		promiseDropped(o, p: p, ms: ms, site: fact.site, t: o.c.typing.localAt(ob.local as Count).ty, holder: ast.noLocal, name: name, d: OwnDrop.make(OwnDropKind.dropOtherPath, name: name.clone()), s: OwnState.clean())
+		promiseDropped(o, p: p, ms: ms, site: fact.site, t: o.c.typing.localAt(ob.local as Count).ty, name: name)
 		return
 	end 'promise'
 	if fact.kind == OwnFactKind.factMoved and localHasKind(o, p: p, ms: ms, l: ob.local, kind: ast.TypeKind.builtinOwner) 'owner'

@@ -980,6 +980,27 @@ function loadArrayOfParamSpec(mutates r table.CacheReader) returns Array with Pa
 	return a
 end 'loadArrayOfParamSpec'
 
+function storeArrayOfPayloadBinding(mutates w table.CacheWriter, mutates held HeldPlaces, v Array with PayloadBinding)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storePayloadBinding(w, held: held, v: item)
+	end 'items'
+end 'storeArrayOfPayloadBinding'
+
+function loadArrayOfPayloadBinding(mutates r table.CacheReader) returns Array with PayloadBinding
+	let n = r.items()
+	var a as Array with PayloadBinding
+	a = Array.create(0)
+	a.reserve(n)
+	let first = r.block(5, count: n)
+	if r.broken then return a
+	for i in 0 upto n 'items'
+		let at = try first + i * 5 otherwise panic("cache: a place past memory")
+		a.push(loadPayloadBindingAt(r, at: at))
+	end 'items'
+	return a
+end 'loadArrayOfPayloadBinding'
+
 function storeArrayOfRecord(mutates w table.CacheWriter, mutates held HeldPlaces, v Array with Record)
 	w.word64(v.count() as Word64)
 	for item in v 'items'
@@ -5356,7 +5377,7 @@ end 'PastFacts'
 function storePatternInfo(mutates w table.CacheWriter, mutates held HeldPlaces, v PatternInfo)
 	w.word8(v.kind.ordinal as Word64)
 	w.word64(v.caseIdx as Word64)
-	storeArrayOfLocalID(w, held: held, v: v.bindings, field: "ast.PatternInfo.bindings")
+	storePayloadBindings(w, held: held, v: v.bindings)
 	w.flag(v.hasConstInt)
 	storeI128(w, v: v.constVal)
 end 'storePatternInfo'
@@ -5365,12 +5386,47 @@ extension PatternInfo
 	static function cacheLoad(mutates r table.CacheReader) returns PatternInfo
 		let theKind = try PatternKind.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored PatternKind is out of its range")
 		let theCaseIdx = r.word64() as Count
-		let theBindings = loadArrayOfLocalID(r)
+		let theBindings = PayloadBindings.cacheLoad(r)
 		let theHasConstInt = r.flag()
 		let theConstVal = I128.cacheLoad(r)
 		return PatternInfo{kind: theKind, caseIdx: theCaseIdx, bindings: theBindings, hasConstInt: theHasConstInt, constVal: theConstVal}
 	end 'cacheLoad'
 end 'PatternInfo'
+
+function storePayloadBinding(mutates w table.CacheWriter, mutates held HeldPlaces, v PayloadBinding)
+	let start = w.length()
+	match v 'v'
+		ignored then w.word8(0 as Word64)
+		bound(p0) then storePayloadBindingBound(w, held: held, p0: p0)
+	end 'v'
+	w.fill(start, size: 5)
+end 'storePayloadBinding'
+
+function storePayloadBindingBound(mutates w table.CacheWriter, mutates held HeldPlaces, p0 LocalID)
+	w.word8(1 as Word64)
+	storePlace(w, held: held, v: p0 as Count, field: "ast.PayloadBinding.bound.local")
+end 'storePayloadBindingBound'
+
+function loadPayloadBindingAt(r table.CacheReader, at Count) returns PayloadBinding
+	let tag = r.word8At(at, offset: 0)
+	if tag == 0 then return PayloadBinding.ignored
+	if tag == 1 'bound'
+		let theLocal = try (r.word32At(at, offset: 1) as LocalID) otherwise panic("cache: a stored LocalID is out of its range")
+		return PayloadBinding.bound(theLocal)
+	end 'bound'
+	panic("cache: a stored PayloadBinding has no case {tag}")
+end 'loadPayloadBindingAt'
+
+function storePayloadBindings(mutates w table.CacheWriter, mutates held HeldPlaces, v PayloadBindings)
+	storeArrayOfPayloadBinding(w, held: held, v: v.each)
+end 'storePayloadBindings'
+
+extension PayloadBindings
+	static function cacheLoad(mutates r table.CacheReader) returns PayloadBindings
+		let theEach = loadArrayOfPayloadBinding(r)
+		return PayloadBindings{each: theEach}
+	end 'cacheLoad'
+end 'PayloadBindings'
 
 function storeRawFold(mutates w table.CacheWriter, mutates held HeldPlaces, v RawFold)
 	w.word8(v.kind.ordinal as Word64)

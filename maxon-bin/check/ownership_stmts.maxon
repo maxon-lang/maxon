@@ -63,7 +63,7 @@ end 'homeDepth'
 // also where an inner block assigns it (ir.bindingScope), and for any other the local itself.
 function keeperOf(o Ownership, local ast.LocalID) returns ast.LocalID
 	for k in o.keeps 'each'
-		if k.kept == local then return k.by.holder
+		if k.kept == local then return k.by.variable()
 	end 'each'
 	return local
 end 'keeperOf'
@@ -128,7 +128,7 @@ function visitStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 		return join(o, p: p, ms: ms, a: a, b: b)
 	end 'if'
 	if k == ast.NodeKind.ifTryStmt then return ifTryStmtOwn(o, p: p, ms: ms, st: st, s: s)
-	if k == ast.NodeKind.whileStmt then return loopOwn(o, p: p, ms: ms, target: st, s: s, walk: PassChange.unchanged, fresh: ast.noLocal, owned: false)
+	if k == ast.NodeKind.whileStmt then return loopOwn(o, p: p, ms: ms, target: st, s: s, walk: PassChange.unchanged, given: PassGives.nothing)
 	if k == ast.NodeKind.forStmt then return forStmtOwn(o, p: p, ms: ms, st: st, s: s)
 	if k == ast.NodeKind.matchStmt 'match'
 		let outer = o.leavingMatch
@@ -154,7 +154,7 @@ function forStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	if not ast.forStmtIsRange(ms.tree(), id: st) then return forEachOwn(o, p: p, ms: ms, st: st, s: start)
 	let from = expr(o, p: p, ms: ms, e: ast.forStmtFrom(ms.tree(), id: st), s: start)
 	let bound = expr(o, p: p, ms: ms, e: ast.forStmtTo(ms.tree(), id: st), s: from)
-	return loopOwn(o, p: p, ms: ms, target: st, s: bound, walk: PassChange.unchanged, fresh: ast.noLocal, owned: false)
+	return loopOwn(o, p: p, ms: ms, target: st, s: bound, walk: PassChange.unchanged, given: PassGives.nothing)
 end 'forStmtOwn'
 
 // conditionOwn is the condition of an 'if' or a 'while', a block of its own (ir.condition), which ends what it holds, with a
@@ -234,7 +234,7 @@ function refuseTemporaryLender(mutates o Ownership, p ast.Project, mutates ms as
 	let lender = projectionName(o, p: p, ms: ms, call: call)
 	let copies = "copy what '{name}' is bound to with '.clone()'"
 	match found 'lender'
-		written(value) then failApartAdvised(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: value), code: diag.errBorrowEscapes, lead: "'{name}' is bound to what '{lender}' lends from this value, {outlives}", e: e, t: t, root: ast.noLocal, ifCopyable: copies, fallback: "bind the value to a variable first")
+		written(value) then failApartAdvised(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: value), code: diag.errBorrowEscapes, lead: "'{name}' is bound to what '{lender}' lends from this value, {outlives}", e: e, t: t, apart: AccessPath.none(), ifCopyable: copies, fallback: "bind the value to a variable first")
 		omitted(at, place) then refuseOmittedLender(o, p: p, ms: ms, name: name, e: e, call: call, at: at, place: place, t: t)
 	end 'lender'
 end 'refuseTemporaryLender'
@@ -247,12 +247,12 @@ function refuseOmittedLender(mutates o Ownership, p ast.Project, mutates ms ast.
 	let lender = projectionName(o, p: p, ms: ms, call: call)
 	var lead = "'{name}' is bound to what '{lender}' lends from the default of '{param}', which ends with the statement, so '{name}' would outlive it"
 	if not holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: at)) then lead = "'{name}' is bound to what '{lender}' lends, and '{projectionName(o, p: p, ms: ms, call: at)}' may return a place in its parameter '{param}', which this call leaves out: its default ends with the statement, so '{name}' would outlive it"
-	failApartAdvised(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: at), code: diag.errBorrowEscapes, lead: lead, e: e, t: t, root: ast.noLocal, ifCopyable: "copy what '{name}' is bound to with '.clone()'", fallback: "pass '{param}' a variable that holds the value")
+	failApartAdvised(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: at), code: diag.errBorrowEscapes, lead: lead, e: e, t: t, apart: AccessPath.none(), ifCopyable: "copy what '{name}' is bound to with '.clone()'", fallback: "pass '{param}' a variable that holds the value")
 end 'refuseOmittedLender'
 
 // temporaryUnkept is temporaryIn of e for binding, which keeps what a binding may (keepValue).
 function temporaryUnkept(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, binding OwnBinding) returns Lender throws ast.Miss
-	let outer = exchange(o.keeping, value: ValueKeeper.binding(OwnBinding.make(binding.holder, at: binding.at)))
+	let outer = exchange(o.keeping, value: ValueKeeper.binding(binding.clone()))
 	let found = try temporaryIn(o, p: p, ms: ms, e: e, fallback: false) otherwise 'outlives'
 		o.keeping = outer
 		throw ast.Miss.notFound
@@ -316,7 +316,7 @@ function endKept(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 	for local in keptBy(o, binding: binding) 'ended'
 		requireNotProjected(o, p: p, ms: ms, path: AccessPath.at(local), site: site)
 		for h in s.holds 'holders'
-			if h.held != local or h.holder == binding.holder then continue 'holders'
+			if h.held != local or binding.holds(h.holder) then continue 'holders'
 			_ = lentChanged(o, p: p, ms: ms, holder: h.holder, lender: pathText(o, p: p, ms: ms, path: AccessPath.at(local)), path: AccessPath.at(local), bound: 0 as ast.NodeID, site: site, moves: true)
 		end 'holders'
 	end 'ended'
@@ -387,13 +387,13 @@ end 'keepValue'
 // keepFor makes the binding being walked (Ownership.keeping) the one that keeps the value the local kept stands for.
 function keepFor(mutates o Ownership, kept ast.LocalID)
 	let binding = match o.keeping 'binding'
-		binding(b) gives OwnBinding.make(b.holder, at: b.at)
+		binding(b) gives b.clone()
 		statement panic("ownership: a value kept for no binding")
 	end 'binding'
 	for k in o.keeps 'each'
 		if k.kept == kept then return
 	end 'each'
-	o.keeps.push(OwnKept.make(kept, holder: binding.holder, at: binding.at))
+	o.keeps.push(OwnKept.make(kept, by: binding.clone()))
 end 'keepFor'
 
 // withHolds is s with what the var holder holds beyond its binding (OwnState.holds) made held alone.
@@ -1791,9 +1791,8 @@ end 'jumpOwn'
 // on until they end none.
 // walk is what each pass of a for changes of what it walks, which what the pass runs next meets, as it would after the
 // written calls.
-// fresh is a local that each pass through the body gives a value of its own before the body runs, or none; owned is whether
-// the pass owns it, so that one that cannot be dropped must be moved on or ended by the pass, as a local the body declares.
-function loopOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, target ast.NodeID, consumes s OwnState, walk PassChange, fresh ast.LocalID, owned bool) returns OwnState
+// given is what each pass through the body gives a value of its own before the body runs.
+function loopOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, target ast.NodeID, consumes s OwnState, walk PassChange, given PassGives) returns OwnState
 	let k = ms.tree().kindOf(target)
 	if k != ast.NodeKind.whileStmt and k != ast.NodeKind.forStmt then panic("ownership: the node {target} of kind {k.name} is no loop")
 	let isWhile = k == ast.NodeKind.whileStmt
@@ -1809,9 +1808,13 @@ function loopOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 	var ending = false
 	while walks < 2 or ending 'walks'
 		var pass = head.clone()
-		if fresh != ast.noLocal then pass = without(pass, l: fresh)
+		if let local = try given.local() 'given'
+			pass = without(pass, l: local)
+		end 'given'
 		let passMark = o.obliged.count()
-		if owned then oblige(o, p: p, ms: ms, l: fresh, site: offsetOfOwn(o, p: p, ms: ms, node: target))
+		if let local = try given.ownedLocal() 'owned'
+			oblige(o, p: p, ms: ms, l: local, site: offsetOfOwn(o, p: p, ms: ms, node: target))
+		end 'owned'
 		let walked = walkScope(o, p: p, ms: ms, body: body, s: pass, mark: passMark)
 		let after = changeWalked(o, p: p, ms: ms, walk: walk, before: false, s: walked)
 		let continues = changeWalked(o, p: p, ms: ms, walk: walk, before: false, s: o.frameAt(frame).continues.clone())
@@ -1881,7 +1884,7 @@ function forEachOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 		if walked.isPlace() then walked.steps.push(PathStep.lent(source))
 	end 'lentArray'
 	var lends = walked.isPlace()
-	var fresh = ast.noLocal
+	var given = PassGives.nothing
 	var walk = PassChange.unchanged
 	// The loop is named where it lends its elements to change, which a copy of the array would not see.
 	var holder = mutatesLoopHolder if ast.forStmtIsMutates(ms.tree(), id: st) else ""
@@ -1889,7 +1892,7 @@ function forEachOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 		let info = iterationOwn(o, node: st)
 		lends = false
 		// An element that current() lends is a borrow of the cursor, which the loop holds; one it gives is the variable's.
-		if info.current.result != ast.ResultConv.resultBorrowed then fresh = ownLocalOf(o, node: st)
+		if info.current.result != ast.ResultConv.resultBorrowed then given = PassGives.lent(ownLocalOf(o, node: st))
 		// A loop over a cursor moves it on in place; one over a collection holds it only where the cursor it makes borrows
 		// it, as an array's loop does.
 		let walksItself = not info.hasFactory
@@ -1911,7 +1914,7 @@ function forEachOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 		lent.push(ownLocalOf(o, node: st))
 		// A take of the promise out of the slot the variable names spends the variable for the pass alone.
 		if localHasKind(o, p: p, ms: ms, l: ownLocalOf(o, node: st), kind: ast.TypeKind.builtinPromise) 'slots'
-			fresh = ownLocalOf(o, node: st)
+			given = PassGives.lent(ownLocalOf(o, node: st))
 		end 'slots'
 	end 'element'
 	let mark = o.projections.count()
@@ -1931,7 +1934,7 @@ function forEachOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	if not path.isPlace() and holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: source)) 'borrows'
 		holdWalked(o, p: p, ms: ms, source: source, holder: "the view this loop walks" if walksView else "the cursor this loop walks")
 	end 'borrows'
-	let out = loopOwn(o, p: p, ms: ms, target: st, s: start, walk: walk, fresh: fresh, owned: false)
+	let out = loopOwn(o, p: p, ms: ms, target: st, s: start, walk: walk, given: given)
 	release(o, mark: mark)
 	for _ in 0 upto lent.count() 'unlend'
 		_ = try o.lenders.pop() otherwise panic("ownership: the lender of a loop's variable vanished")
@@ -2063,7 +2066,7 @@ function drainOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 	end 'hold'
 	// Each pass empties the slot of its element before the body runs, and the array holds none once the walk ends.
 	let walk = OwnWalk.make(takeStale(o, mark: staleMark), before: true, after: false)
-	let out = loopOwn(o, p: p, ms: ms, target: st, s: s, walk: PassChange.changes(walk), fresh: element, owned: true)
+	let out = loopOwn(o, p: p, ms: ms, target: st, s: s, walk: PassChange.changes(walk), given: PassGives.owned(element))
 	release(o, mark: mark)
 	if held then o.closed = table.predecessor(o.closed)
 	if linear 'unwalk'
@@ -2160,15 +2163,16 @@ function matchOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 		var borrows = false
 		var lendAt = 0 as ast.NodeID
 		bindings.begin(arm)
-		while bindings.next(o, ms: ms) 'bindings'
-			a = without(a, l: bindings.local)
-			let bound = o.c.typing.localAt(bindings.local as Count).clone()
+		while true 'bindings'
+			let local = try bindings.next(o, ms: ms) otherwise break 'bindings'
+			a = without(a, l: local)
+			let bound = o.c.typing.localAt(local as Count).clone()
 			if not consuming and ast.isMutatesBinding(ms.tree(), v: bound) 'lent'
 				if lendAt == 0 then lendAt = bound.definedAt
 			end 'lent' else if bound.projected 'borrowed'
 				borrows = true
 			end 'borrowed'
-			o.standIns.insert(bindings.local as Count, value: OwnStandIn.make(subject, at: offsetOfOwn(o, p: p, ms: ms, node: core), owns: consuming, reaches: false))
+			o.standIns.insert(local as Count, value: OwnStandIn.make(subject, at: offsetOfOwn(o, p: p, ms: ms, node: core), owns: consuming, reaches: false))
 		end 'bindings'
 		let mark = o.obliged.count()
 		// An arm that takes the subject apart is a block, which owns what it binds; any other declares nothing of its own.
@@ -2184,8 +2188,9 @@ function matchOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 			let refusals = o.errs.count()
 			source = requireLendsSubject(o, p: p, ms: ms, subject: subject, site: offsetOfOwn(o, p: p, ms: ms, node: lendAt), s: a)
 			bindings.begin(arm)
-			while o.errs.count() > refusals and bindings.next(o, ms: ms) 'refused'
-				o.refusedLends.insert(bindings.local as Count, value: true)
+			while o.errs.count() > refusals 'refused'
+				let local = try bindings.next(o, ms: ms) otherwise break 'refused'
+				o.refusedLends.insert(local as Count, value: true)
 			end 'refused'
 		end 'lends'
 		let held = o.projections.count()
@@ -2243,8 +2248,8 @@ function armMovedOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	bindings.begin(arm)
 	// A function value reads a binding by its name, which the arm ends, whatever it is lent from.
 	let ends = consuming or holdsFunction(o, p: p, ms: ms, e: value)
-	while ends and bindings.next(o, ms: ms) 'bindings'
-		ended.push(bindings.local)
+	while ends 'bindings'
+		ended.push(try bindings.next(o, ms: ms) otherwise break 'bindings')
 	end 'bindings'
 	requireOutlivesScope(o, p: p, ms: ms, value: value, scope: "this arm of the 'match'", ended: ended)
 	land(o, mark: flight)
@@ -2344,8 +2349,10 @@ function lendSubject(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	let since = o.projections.count()
 	for pattern in ast.casePatterns(ms.tree(), arm: arm) 'patterns'
 		let bindings = ownPattern(o, node: pattern).bindings.clone()
-		for (j, local) in bindings.enumerated() 'bindings'
-			if local == ast.noLocal or not ast.isMutatesBinding(ms.tree(), v: o.c.typing.localAt(local as Count)) then continue 'bindings'
+		for j in 0 upto bindings.count() 'bindings'
+			if not bindings.binds(j) then continue 'bindings'
+			let local = bindings.get(j)
+			if not ast.isMutatesBinding(ms.tree(), v: o.c.typing.localAt(local as Count)) then continue 'bindings'
 			o.lenders.push(OwnLender.make(local, source: source.clone(), step: PathStep.payload(j as Count), before: 0, since: since))
 		end 'bindings'
 	end 'patterns'
@@ -2502,16 +2509,15 @@ function usesAnyOf(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 	return false
 end 'usesAnyOf'
 
-// ArmBindings walks the locals that the case patterns of an arm bind; local is the last one found. One walker serves every
-// arm of a match, so a match allocates it once.
+// ArmBindings walks the locals that the case patterns of an arm bind. One walker serves every arm of a match, so a match
+// allocates it once.
 type ArmBindings
 	var arm as ast.NodeID
 	var pattern as Count
 	var binding as Count
-	var local as ast.LocalID
 
 	static function new() returns ArmBindings
-		return ArmBindings{arm: 0 as ast.NodeID, pattern: 0 as Count, binding: 0 as Count, local: ast.noLocal}
+		return ArmBindings{arm: 0 as ast.NodeID, pattern: 0 as Count, binding: 0 as Count}
 	end 'new'
 
 	function begin(mutates self, at ast.NodeID)
@@ -2520,23 +2526,23 @@ type ArmBindings
 		self.binding = 0 as Count
 	end 'begin'
 
-	// next moves local on to the next binding, and says whether there was one.
-	function next(mutates self, o Ownership, ms ast.ModuleState) returns bool
+	// next is the local of the next binding, and misses where the arm has no more.
+	function next(mutates self, o Ownership, ms ast.ModuleState) returns ast.LocalID throws ast.Miss
 		let patterns = ast.matchArmPatternsRef(ms.tree(), id: self.arm)
 		while self.pattern < ms.tree().listLen(patterns) 'patterns'
 			let pat = ms.tree().listAt(patterns, index: self.pattern) as ast.NodeID
 			if ast.patternForm(ms.tree(), id: pat) == ast.PatternKind.patCase 'case'
 				let info = ownPattern(o, node: pat)
 				while self.binding < info.bindings.count() 'bindings'
-					self.local = info.bindings.get(self.binding)
-					self.binding = self.binding + 1
-					if self.local != ast.noLocal then return true
+					let at = self.binding
+					self.binding = at + 1
+					if info.bindings.binds(at) then return info.bindings.get(at)
 				end 'bindings'
 			end 'case'
 			self.pattern = self.pattern + 1
 			self.binding = 0 as Count
 		end 'patterns'
-		return false
+		throw ast.Miss.notFound
 	end 'next'
 end 'ArmBindings'
 
@@ -2561,10 +2567,10 @@ end 'consumingMatchFix'
 // armBinds is whether the arm binds the local l, which bindings walks.
 function armBinds(o Ownership, ms ast.ModuleState, mutates bindings ArmBindings, arm ast.NodeID, l ast.LocalID) returns bool
 	bindings.begin(arm)
-	while bindings.next(o, ms: ms) 'bindings'
-		if bindings.local == l then return true
+	while true 'bindings'
+		let local = try bindings.next(o, ms: ms) otherwise return false
+		if local == l then return true
 	end 'bindings'
-	return false
 end 'armBinds'
 
 // armBinding is the arm of the match that binds the local l. matchBinds must follow it.
@@ -2613,7 +2619,7 @@ function takeApart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 		let info = ownPattern(o, node: pat).clone()
 		let site = offsetOfOwn(o, p: p, ms: ms, node: pat)
 		for j in 0 upto info.bindings.count() 'named'
-			if info.bindings.get(j) != ast.noLocal then oblige(o, p: p, ms: ms, l: info.bindings.get(j), site: site)
+			if info.bindings.binds(j) then oblige(o, p: p, ms: ms, l: info.bindings.get(j), site: site)
 		end 'named'
 		requireCaseDroppable(o, p: p, ms: ms, site: site, u: u, caseIndex: info.caseIdx, named: info.bindings, kind: OwnDropKind.dropPayload, prefix: "")
 	end 'patterns'
@@ -2634,7 +2640,7 @@ function requireUnnamedCasesDroppable(mutates o Ownership, p ast.Project, mutate
 		end 'patterns'
 	end 'arms'
 	let site = offsetOfOwn(o, p: p, ms: ms, node: arm)
-	let unbound = ast.LocalIDList.create(0)
+	let unbound = ast.PayloadBindings.none()
 	for ci in 0 upto named.count() 'cases'
 		if named.get(ci) then continue 'cases'
 		requireCaseDroppable(o, p: p, ms: ms, site: site, u: u, caseIndex: ci, named: unbound, kind: OwnDropKind.dropPayload, prefix: "")
@@ -2703,8 +2709,9 @@ function enterParallel(mutates o Ownership, p ast.Project, ms ast.ModuleState, s
 	if not ast.forStmtIsParallel(ms.tree(), id: st) then return false
 	let element = ownLocalOf(o, node: st)
 	var first = element
-	let index = o.c.typing.indexes.getOr(st as Count, fallback: ast.noLocal)
-	if index != ast.noLocal and (index as Count) < (first as Count) then first = index
+	if let index = try o.c.typing.indexes.copied(st as Count) 'indexed'
+		if (index as Count) < (first as Count) then first = index
+	end 'indexed'
 	let ends = o.catches.isEmpty() and inTestBody(o, p: p, ms: ms)
 	if ends then o.catches.push(OwnCatch.iteration(o.obliged.count(), flight: o.inFlight.count(), stale: o.stale.count()))
 	let statements = ast.forStmtBodyRef(ms.tree(), id: st)

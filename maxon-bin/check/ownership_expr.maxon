@@ -117,7 +117,7 @@ end 'readSelf'
 function staleRead(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, l ast.LocalID, site diag.U32, fact OwnFact) returns String
 	let holder = o.c.typing.localAt(l as Count).name.clone()
 	var line = "{lineOf(o, p: p, ms: ms, site: site)}"
-	let (fix, advice) = lentRepair(o, p: p, ms: ms, holder: holder, bound: fact.moved, root: fact.changed, hold: LetHold.make("", ends: HoldEnd.lastUse))
+	let (fix, advice) = lentRepair(o, p: p, ms: ms, holder: holder, bound: fact.moved, root: fact.changedRoot(), hold: LetHold.make("", ends: HoldEnd.lastUse))
 	let around = fact.aroundLoop and (site <= fact.site or inPassOf(o, p: p, ms: ms, source: fact.site))
 	if not around and line == "{lineOf(o, p: p, ms: ms, site: fact.site)}" then line = "{line}, after this change"
 	let msg = diag.lentUsedNextIteration(fact.dest.name.clone(), holder: holder, line: line, advice: advice) if around else diag.lentStillUsed(fact.dest.name.clone(), holder: holder, line: line, advice: advice)
@@ -1513,7 +1513,7 @@ end 'madeStale'
 function lentChangedFact(change OwnStale) returns OwnFact
 	var fact = OwnFact.make(change.local, site: change.site, kind: OwnFactKind.factLentChanged, dest: OwnDest.make(OwnDestKind.destVariable, name: change.place.clone()))
 	fact.moved = change.bound
-	fact.changed = change.path.root
+	fact.changedIn(change.path.root)
 	return fact
 end 'lentChangedFact'
 
@@ -1684,7 +1684,7 @@ function projectionConflict(mutates o Ownership, p ast.Project, mutates ms ast.M
 		return
 	end 'borrow'
 	if k == OwnProjectionKind.projectLent 'lent'
-		failApartAdvised(o, p: p, ms: ms, site: site, code: diag.errExclusivity, lead: "'{held}' is lent to {pr.holder}, which is bound to what a call lends from it and borrows it until its scope ends, so '{text}' cannot be changed or moved here", e: pr.bound, t: pr.ty, root: pr.subject.root, ifCopyable: "copy what {pr.holder} is bound to with '.clone()' to keep it apart", fallback: "change it after that scope")
+		failApartAdvised(o, p: p, ms: ms, site: site, code: diag.errExclusivity, lead: "'{held}' is lent to {pr.holder}, which is bound to what a call lends from it and borrows it until its scope ends, so '{text}' cannot be changed or moved here", e: pr.bound, t: pr.ty, apart: pr.subject, ifCopyable: "copy what {pr.holder} is bound to with '.clone()' to keep it apart", fallback: "change it after that scope")
 		return
 	end 'lent'
 	if k == OwnProjectionKind.projectMutableCapture 'mutableCapture'
@@ -1868,7 +1868,7 @@ function visitKindOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	end 'spawn'
 	if k == ast.NodeKind.castExpr 'cast'
 		let operand = ast.castExprE(ms.tree(), id: e)
-		if ast.recoveredLocal(ms.types, reads: p.types, tree: ms.tree(), typing: o.c.typing, e: e) != ast.noLocal 'recovered'
+		if let _ = try ast.recoveredLocal(ms.types, reads: p.types, tree: ms.tree(), typing: o.c.typing, e: e) 'recovered'
 			// The value leaves the local only where the cast succeeds: where it fails, the local still holds it.
 			let kept = failed(o, p: p, ms: ms, e: e, s: s)
 			return consume(o, p: p, ms: ms, e: operand, dest: OwnDest.of(OwnDestKind.destCast), s: kept)

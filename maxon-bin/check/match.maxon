@@ -494,7 +494,7 @@ function checkCasePattern(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		reportUnknownCase(c, p: p, ms: ms, t: st, off: off, caseName: caseName, errs: errs)
 		return
 	end 'unknown'
-	var locals = ast.LocalIDList.create(0)
+	var locals = ast.PayloadBindingList.create(0)
 	if ast.patternHasBindings(ms.tree(), id: pattern) 'binds'
 		if not bindCase(c, p: p, ms: ms, pattern: pattern, st: st, through: state.subject, caseIdx: caseIdx, owned: owned, altCount: altCount, locals: locals, errs: errs) 'bad'
 			return
@@ -505,7 +505,7 @@ function checkCasePattern(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		return
 	end 'twice'
 	state.seen.insert(caseIdx, value: true)
-	c.typing.patterns.insert(pattern as Count, value: ast.PatternInfo.makeCase(caseIdx, bindings: locals))
+	c.typing.patterns.insert(pattern as Count, value: ast.PatternInfo.makeCase(caseIdx, bindings: ast.PayloadBindings.make(locals)))
 end 'checkCasePattern'
 
 function reportUnknownCase(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, off diag.U32, caseName String, mutates errs diag.ErrorList)
@@ -514,7 +514,7 @@ end 'reportUnknownCase'
 
 // bindCase declares the locals that a pattern binds to the payload of a case of a union, and refuses bindings for an
 // enum's.
-function bindCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, pattern ast.NodeID, st ast.TypeID, through ast.Branding, caseIdx Count, owned bool, altCount Count, mutates locals ast.LocalIDList, mutates errs diag.ErrorList) returns bool
+function bindCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, pattern ast.NodeID, st ast.TypeID, through ast.Branding, caseIdx Count, owned bool, altCount Count, mutates locals ast.PayloadBindingList, mutates errs diag.ErrorList) returns bool
 	let off = offsetOf(c, p: p, ms: ms, node: pattern)
 	let caseName = ast.patternCaseName(ms.tree(), id: pattern).clone()
 	let bindingsRef = ast.patternBindingsRef(ms.tree(), id: pattern)
@@ -535,7 +535,7 @@ function bindCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		let binding = ms.tree().listAt(bindingsRef, index: i) as ast.NodeID
 		let bindingName = ast.patternBindingName(ms.tree(), id: binding).clone()
 		if bindingName == "_" 'ignored'
-			locals.push(ast.noLocal)
+			locals.push(ast.PayloadBinding.ignored)
 			continue 'payload'
 		end 'ignored'
 		let lent = ast.patternBindingIsMutates(ms.tree(), id: binding)
@@ -551,7 +551,7 @@ function bindCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 			let brand = payloadBrand(p, ms: ms, union_: ast.originOf(ms.types, reads: p.types, t: st), caseIndex: caseIdx, index: i, through: Through.make(through, ty: st))
 			(try c.typing.locals.get(id as Count) otherwise panic("check: no element {id} in locals")).brand = brand
 		end 'branded'
-		locals.push(id)
+		locals.push(ast.PayloadBinding.bound(id))
 	end 'payload'
 	return true
 end 'bindCase'
