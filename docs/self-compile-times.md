@@ -2428,6 +2428,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 11:36:36 | 078e52b2 | The interpreter finds what a load or a store of a part moves in fewer looks, and writes the text of a report only for one (#1217) | 538790 | 8977 | 9629 | 8691 | 21757376 | 1549.2 | 1597.8 | eric-pc x64-windows |  | 5267 | 126319 | 0.8 | 2.1 | 2.0 | 29265 | — | 252774478210 (index 91.782326, aeb347fe) |
 | 2026-12-31 11:47:22 | d1634891 | The compiler runs under valgrind on Linux: the image's inode comes from an open of its link | 538790 | 8763 | 9093 | 8583 | 21761088 | 1544.6 | 1590.7 | eric-pc x64-windows |  | 5274 | 126378 | 1.4 | 1.8 | 0.2 | 29412 | — | 253094373519 (index 91.658246, aeb347fe) |
 | 2026-12-31 11:49:00 | 8151c45c | The declarations that only maxon-dev used are in maxon-bin/dev/ | 538631 | 9329 | 9611 | 9055 | 21761088 | 1546.2 | 1593.3 | eric-pc x64-windows | busy machine | 5316 | 126378 | 13.4 | 5.5 | 0.6 | 30502 | — | 252907066372 (index 92.047031, aeb347fe) |
+| 2026-12-31 11:52:39 | 4681d83d | The machine model runs a small shell, which frees 44 cases of processes | 542131 | 9669 | 9472 | 9339 | 21761088 | 1568.4 | 1618.8 | eric-pc x64-windows | busy machine | 5663 | 126378 | 88.4 | 20.1 | 2.1 | 30822 | — | 254046299929 (index 91.687505, aeb347fe) |
 
 ## Accepted rises
 
@@ -4035,6 +4036,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 11:36:36 | 078e52b2 | eric-pc x64-windows | 6 | 50872736 | 9241.7 | 63421 | 1000.2 | 1.994 | 5.92 | 4.37 | — | 31363338 | 2.001 |
 | 2026-12-31 11:47:22 | d1634891 | eric-pc x64-windows | 6 | 50873011 | 9241.8 | 62765 | 996.0 | 1.994 | 5.87 | 4.34 | — | 31363838 | 2.001 |
 | 2026-12-31 11:49:00 | 8151c45c | eric-pc x64-windows | 6 | 50873011 | 9241.8 | 65734 | 1002.9 | 1.994 | 5.92 | 4.39 | — | 31363838 | 2.001 |
+| 2026-12-31 11:52:39 | 4681d83d | eric-pc x64-windows | 6 | 50873011 | 9241.8 | 63921 | 1002.9 | 1.994 | 6.21 | 4.39 | — | 31363838 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
