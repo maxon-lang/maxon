@@ -499,14 +499,19 @@ test 'the path of a coverage build follows the last counter of its image'
 end
 
 // The instructions of rt.asyncPreempt's x64 form that the shape of its frame is held by: the lea of rsp from itself by a 32-bit
-// displacement, up to the displacement, and the pushfq after the prologue, then the popfq, leave and ret that end it.
+// displacement, up to the displacement, and the pushfq after the prologue, then what ends it: the popfq, the lea of
+// rsp from itself up to its displacement, and the pop of rbp and the ret behind that displacement.
 let preemptLowering = 0x24A48D48 as Count
 
 let preemptPushfq = 0x9C as Count
 
-let preemptEnding = 0xC3C99D as Count
+let preemptPopfq = 0x9D as Count
 
-let preemptEndingBytes = 3 as Count
+let preemptRaising = 0x24A48D48 as Count
+
+let preemptPopReturn = 0xC35D as Count
+
+let preemptEndingBytes = 11 as Count
 
 // The opcodes of a move of a general register to memory and from it, and of movups, after its 0F.
 let preemptStoreOpcode = 0x89 as Count
@@ -551,7 +556,10 @@ test 'rt.asyncPreempt on x64 lowers the stack pointer once by its whole frame an
 		let saves = target.sum(target.asyncPreemptX64PrologueBytes, b: 1)
 		let saved = pastMoves(code, at: pastMoves(code, at: saves, count: preemptGenerals, opcode: preemptStoreOpcode, what: "save"), count: vectorRegisters, opcode: preemptVectorOpcode, what: "vector save")
 		let ending = try code.count() - preemptEndingBytes otherwise panic("a stub of no code")
-		if target.readLittle(code, at: ending, width: preemptEndingBytes) != preemptEnding then panic("rt.asyncPreempt does not end in popfq, leave and ret")
+		if codeByte(code, at: ending) != preemptPopfq then panic("rt.asyncPreempt does not load the flags back before it gives its frame back")
+		if target.readLittle(code, at: target.sum(ending, b: 1), width: 4) != preemptRaising then panic("rt.asyncPreempt does not give its frame back by a lea of rsp, which changes no flag")
+		if target.readLittle(code, at: target.sum(ending, b: 5), width: 4) != target.asyncPreemptX64FrameBytes - 2 * wordBytes then panic("rt.asyncPreempt does not raise rsp to its frame record")
+		if target.readLittle(code, at: target.sum(ending, b: 9), width: 2) != preemptPopReturn then panic("rt.asyncPreempt does not end in pop rbp and ret")
 		let loads = try ending - (saved - saves) otherwise panic("a stub shorter than its saves")
 		let loaded = pastMoves(code, at: pastMoves(code, at: loads, count: vectorRegisters, opcode: preemptVectorOpcode, what: "vector load"), count: preemptGenerals, opcode: preemptLoadOpcode, what: "load")
 		if loaded != ending then panic("rt.asyncPreempt has {ending} bytes before its end, and its loads end at {loaded}")

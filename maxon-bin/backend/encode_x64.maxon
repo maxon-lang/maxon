@@ -258,6 +258,18 @@ function savedVectorBytes(fn MirFunction) returns Count
 	return try maskCount(fn.savedRegs and classMask(x64Arch, class: RegClass.xmm)) * vectorSaveBytes otherwise panic("backend: a frame past memory")
 end 'savedVectorBytes'
 
+// savedGeneralBytes is the room the general registers the prologue pushes take.
+function savedGeneralBytes(fn MirFunction) returns Count
+	return try maskCount(fn.savedRegs and classMask(x64Arch, class: RegClass.gpr)) * wordBytes otherwise panic("backend: a frame past memory")
+end 'savedGeneralBytes'
+
+// x64SlotBytes is what a frame takes between the saved rbp and the general registers it pushes: the slots, the xmm registers it
+// saves, and what aligns rsp to 16 bytes once the general ones are pushed.
+function x64SlotBytes(fn MirFunction) returns Count
+	let saved = savedGeneralBytes(fn)
+	return (try table.alignUp(fn.frameBytes() + savedVectorBytes(fn) + saved, alignment: x64StackAlignment) - saved otherwise panic("backend: a frame below zero")) as Count
+end 'x64SlotBytes'
+
 // x64ReserveStack takes bytes off the stack pointer, touching each page on the way down where they pass one, and the
 // place it ends at where probes says that what the frame takes, with what is pushed below, passes a page.
 function x64ReserveStack(mutates code ByteArray, bytes Count, probes bool)
@@ -291,9 +303,8 @@ function encodeFrameSetup(mutates u CodeUnit, fn MirFunction, framed bool)
 		u.noteFrameRecord()
 		encodePushReg(u.asm.code, reg: target.X64Register.rbp)
 		encodeMovRegReg(u.asm.code, dest: target.X64Register.rbp, src: target.X64Register.rsp)
-		let saved = try maskCount(fn.savedRegs and classMask(x64Arch, class: RegClass.gpr)) * wordBytes otherwise panic("backend: a frame past memory")
-		let slots = try table.alignUp(fn.frameBytes() + savedVectorBytes(fn) + saved, alignment: x64StackAlignment) - saved otherwise panic("backend: a frame below zero")
-		x64ReserveStack(u.asm.code, bytes: slots as Count, probes: addCounts(slots, b: saved) > machinePageSize)
+		let slots = x64SlotBytes(fn)
+		x64ReserveStack(u.asm.code, bytes: slots, probes: addCounts(slots, b: savedGeneralBytes(fn)) > machinePageSize)
 	end 'frame'
 	for r in 0 upto target.x64FirstVector 'saved'
 		if maskHas(fn.savedRegs, number: regNumOfCount(r)) 'save'
@@ -327,14 +338,15 @@ end 'x64SaveVectors'
 // x64FrameSize is the bytes the frame encodeFrameSetup makes takes below the return address: rbp, the slots and the xmm
 // registers it saves, and the general registers it pushes.
 function x64FrameSize(fn MirFunction, framed bool) returns Count
-	let saved = try maskCount(fn.savedRegs and classMask(x64Arch, class: RegClass.gpr)) * wordBytes otherwise panic("backend: a frame past memory")
+	let saved = savedGeneralBytes(fn)
 	if not framed then return saved
-	return try wordBytes + table.alignUp(fn.frameBytes() + savedVectorBytes(fn) + saved, alignment: x64StackAlignment) otherwise panic("backend: a frame past memory")
+	return try wordBytes + x64SlotBytes(fn) + saved otherwise panic("backend: a frame past memory")
 end 'x64FrameSize'
 
 // encodeFrameTeardown restores the xmm registers the prologue saved and pops the general ones it pushed, in the other
 // order, then drops the frame. The vzeroupper of the return comes first, so that from the first pop on there are only pops up to the
-// return: a stop finds a leaf's return by its pushes until it stands at a pop (CodeWalk.leaf).
+// return: a stop finds a leaf's return by its pushes until it stands at a pop (CodeWalk.leaf). The frame is dropped by its size
+// and not by a leave, which takes rsp from an rbp that was just loaded back and so has each return wait for that load.
 function encodeFrameTeardown(mutates u CodeUnit, fn MirFunction, framed bool)
 	if writesVzeroupper(fn) then encodeVzeroupper(u.asm.code)
 	x64SaveVectors(u, fn: fn, load: true)
@@ -345,7 +357,10 @@ function encodeFrameTeardown(mutates u CodeUnit, fn MirFunction, framed bool)
 			encodePopReg(u.asm.code, reg: target.x64RegisterOf(regNumOfCount(r)))
 		end 'restore'
 	end 'saved'
-	if framed then encodeLeave(u.asm.code)
+	if not framed then return
+	let slots = x64SlotBytes(fn)
+	if slots > 0 then encodeAddRegImm(u.asm.code, dest: target.X64Register.rsp, imm: imm32Of(slots))
+	encodePopReg(u.asm.code, reg: target.X64Register.rbp)
 end 'encodeFrameTeardown'
 
 // needsFrame is whether a function needs a frame of its own: it has slots or spills, which are addressed from rbp, or it

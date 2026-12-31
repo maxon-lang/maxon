@@ -11572,7 +11572,9 @@ register and takes the function out of SSA form; `Allocator.allocate` runs both 
   registers with three exclusive ors, which write none. A copy whose source and target got one register is dropped, and so
   is a `copy` whose two sides did.
 - **The frame**: the callee-saved registers the function's values were given are `savedRegs`; the encoder pushes them below
-  the spill slots in the prologue and pops them before each epilogue, which then drops the frame with `leave`.
+  the spill slots in the prologue and pops them before each epilogue, which then drops the frame: on x64
+  with `add rsp` of its size and `pop rbp`, since a `leave` takes `rsp` from an `rbp` that was just loaded back, and each
+  return would wait for that load.
 - **The checker** (`checkColouring`, one walk): it runs the coloured function beside the original on tokens: a register holds
   a token, a copy moves one, an exchange swaps two, and what an instruction writes without a value gets a new one. Wherever
   the original reads a value, a fixed register or an edge's argument, or a block's live values and parameters are entered,
