@@ -197,6 +197,20 @@ enum Leaving
 	memoryReleased
 end 'Leaving'
 
+// ThreadId is a thread's id, as Linux's pid_t numbers them.
+typealias ThreadId = int(1 to 2147483647)
+
+// ThreadIdentity is which thread of a process a ModelThread is. The probe's thread is none, and neither is what stands in a slot
+// that holds none (ModelThread.vacant).
+union ThreadIdentity
+	outside
+	thread(id ThreadId)
+
+	static function of(id Count) returns ThreadIdentity
+		return ThreadIdentity.thread(try id as ThreadId otherwise panic("model: the thread id {id}, which no pid_t holds"))
+	end 'of'
+end 'ThreadIdentity'
+
 type ModelThread
 	var regs as Registers
 	var pc as Count
@@ -206,7 +220,7 @@ type ModelThread
 	var inFrame as bool
 	var resume as Resume
 	var state as ThreadState
-	var tid as Count
+	var identity as ThreadIdentity
 	var comm as String
 	var parentDeathSignal as Count
 	var noNewPrivileges = false
@@ -267,15 +281,23 @@ type ModelThread
 	var leftAt as Count
 	var savedMask as SavedMask
 
-	static function make(tid Count, pc Count, consumes running Running) returns ModelThread
-		return ModelThread{filters: Words.create(0), regs: Registers.new(), pc: pc, frames: FrameChain.none(), running: running, step: 0, inFrame: false, resume: Resume.ask, state: ThreadState.runnable, tid: tid, comm: programName, parentDeathSignal: noSignal, born: 0, process: firstProcess, locals: ThreadLocals.atFs(0), lastError: 0, suspendCount: 0, suspendAt: 0, suspended: false, raisedPriority: false, windowsReserve: StackSpan.none(), stackGuarantee: 0, sigmask: 0, altstack: AltStack.none(), pending: 0, causes: PendingCauses.new(), forProcess: 0, keeps: 0, timerQueue: Words.create(0), timerBits: 0, cpuDue: noExpiry, deliversAt: 0, broken: WaitBreak.unbroken, raised: RaisedSignal.unraised, steps: 0, sliceFrom: 0, waitedSince: 0, callPlace: 0, nice: 0, affinity: processorMask(casewords.mostProcessors), cpu: 0, askedContext: 0, codeGiven: false, stack: StackSpan.none(), going: StackGoing.none, goingAt: 0, left: 0, leftAt: 0, savedMask: SavedMask.ownInPlace}
+	static function make(consumes identity ThreadIdentity, pc Count, consumes running Running) returns ModelThread
+		return ModelThread{filters: Words.create(0), regs: Registers.new(), pc: pc, frames: FrameChain.none(), running: running, step: 0, inFrame: false, resume: Resume.ask, state: ThreadState.runnable, identity: identity, comm: programName, parentDeathSignal: noSignal, born: 0, process: firstProcess, locals: ThreadLocals.atFs(0), lastError: 0, suspendCount: 0, suspendAt: 0, suspended: false, raisedPriority: false, windowsReserve: StackSpan.none(), stackGuarantee: 0, sigmask: 0, altstack: AltStack.none(), pending: 0, causes: PendingCauses.new(), forProcess: 0, keeps: 0, timerQueue: Words.create(0), timerBits: 0, cpuDue: noExpiry, deliversAt: 0, broken: WaitBreak.unbroken, raised: RaisedSignal.unraised, steps: 0, sliceFrom: 0, waitedSince: 0, callPlace: 0, nice: 0, affinity: processorMask(casewords.mostProcessors), cpu: 0, askedContext: 0, codeGiven: false, stack: StackSpan.none(), going: StackGoing.none, goingAt: 0, left: 0, leftAt: 0, savedMask: SavedMask.ownInPlace}
 	end 'make'
 
 	static function vacant() returns ModelThread
-		var vacant = ModelThread.make(0, pc: 0, running: Running.irRunning)
+		var vacant = ModelThread.make(ThreadIdentity.outside, pc: 0, running: Running.irRunning)
 		vacant.state = ThreadState.exited
 		return vacant
 	end 'vacant'
+
+	// tid is the id that Linux's calls and files give for the thread, which is 0 for the probe's.
+	function tid() returns Count
+		return match identity 'of'
+			outside gives 0
+			thread(id) gives id as Count
+		end 'of'
+	end 'tid'
 
 	function runnable() returns bool
 		if suspended or jobStopped then return false
@@ -806,7 +828,7 @@ extension Machine
 		thread.forProcess = 0
 		// The leader's directory stays until the process is reaped. Autoreap removes the whole tree before the last thread leaves.
 		if current != process.main and not linked.windows() and table.itemAt(system.children, at: processAt as Count).state != ChildState.reaped 'listed'
-			let at = system.tree.entryAt("/{processesName}/{process.id}/task/{thread.tid}")
+			let at = system.tree.entryAt("/{processesName}/{process.id}/task/{thread.tid()}")
 			self.forgetProcessEntry(at, now: self.nowOfFiles())
 		end 'listed'
 		thread.state = ThreadState.exited
@@ -931,7 +953,7 @@ extension Machine
 	end 'cloneCall'
 
 	function clonedThread(tid Count, pc Count) returns ModelThread
-		var child = ModelThread.make(tid, pc: pc, running: thread.running.clone())
+		var child = ModelThread.make(ThreadIdentity.of(tid), pc: pc, running: thread.running.clone())
 		child.regs = thread.regs.clone()
 		child.regs.setWord(syscallResult(), value: 0)
 		child.sigmask = thread.sigmask
@@ -1017,7 +1039,7 @@ extension Machine
 		if self.lacksLockState() then return failure(linuxEnomem)
 		let word = try self.lockWordAt(address) otherwise return failure(linuxEfault)
 		let holder = word and lockHolderMask
-		if holder == 0 or holder == thread.tid then return gapOf(casewords.GapKind.unmodelled, what: "FUTEX_LOCK_PI of a lock that {"no thread" if holder == 0 else "the caller"} holds")
+		if holder == 0 or holder == thread.tid() then return gapOf(casewords.GapKind.unmodelled, what: "FUTEX_LOCK_PI of a lock that {"no thread" if holder == 0 else "the caller"} holds")
 		try self.setLockWord(address, value: word or lockWaited) otherwise return failure(linuxEfault)
 		let owner = try self.taskById(holder) otherwise return failure(linuxEsrch)
 		if self.locksGone(owner) then return failure(linuxEsrch)
@@ -1032,7 +1054,7 @@ extension Machine
 		if self.lacksLockState() then return failure(linuxEnomem)
 		let word = try self.lockWordAt(address) otherwise return failure(linuxEfault)
 		if word != 0 then return gapOf(casewords.GapKind.unmodelled, what: "FUTEX_TRYLOCK_PI of a lock whose word is {word:x}")
-		try self.setLockWord(address, value: thread.tid) otherwise return failure(linuxEfault)
+		try self.setLockWord(address, value: thread.tid()) otherwise return failure(linuxEfault)
 		return SyscallOutcome.returned(0)
 	end 'futexTrylockPiCall'
 
@@ -1069,7 +1091,7 @@ extension Machine
 			var waiter = self.takeThread(index)
 			self.entersProcess(waiter.process)
 			let acting = memory.races.actsAs(index, from: waiter.callPlace)
-			try self.setLockWord(address, value: waiter.tid or lockWaited or lockHolderDied) otherwise panic("model: a lock whose word its waiter has unmapped")
+			try self.setLockWord(address, value: waiter.tid() or lockWaited or lockHolderDied) otherwise panic("model: a lock whose word its waiter has unmapped")
 			memory.races.actsAgain(acting)
 			self.entersProcess(from)
 			_ = waiter.woken(0)
@@ -1107,7 +1129,7 @@ extension Machine
 
 	// gettidCall is gettid().
 	function gettidCall(args Words) returns SyscallOutcome
-		return SyscallOutcome.returned(thread.tid)
+		return SyscallOutcome.returned(thread.tid())
 	end 'gettidCall'
 
 	// archPrctlCall is arch_prctl(code, address) of the calling thread: ARCH_SET_FS makes its thread pointer, which fs addresses
@@ -1381,7 +1403,7 @@ function liveInProcess(running ModelThread, slots ThreadSlots, current ThreadInd
 	for at in 0 upto slots.count() 'threads'
 		let index = placeOf(at)
 		let t = threadAt(running, slots: slots, current: current, index: index)
-		if t.live() and t.process == running.process and selection.includes(t.tid) then live.push(index)
+		if t.live() and t.process == running.process and selection.includes(t.tid()) then live.push(index)
 	end 'threads'
 	return live
 end 'liveInProcess'

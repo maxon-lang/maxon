@@ -122,12 +122,7 @@ type HeaderUnit
 	function macroNamed(name String) returns HeaderPosition throws Miss
 		let handle = try macros.named(spellings.find(name)) otherwise 0
 		if handle == 0 then throw Miss.notFound
-		let macro = macros.at(handle)
-		return match macro.form 'form'
-			object or
-			function gives sources.position(macro.place)
-			builtIn throws Miss.notFound
-		end 'form'
+		return sources.position(try macros.at(handle).place())
 	end 'macroNamed'
 
 	function refusalAt(place Place, why String) returns HeaderRefusal
@@ -291,7 +286,7 @@ type Reader
 
 	static function new(consumes settings HeaderSettings, consumes files HeaderFiles) returns Reader
 		let cTarget = settings.cTarget
-		var r = Reader{cTarget: cTarget, settings: settings, library: GivenLibrary.ownHeaders(false, cTarget: cTarget), files: files, spellings: Spellings.new(), macros: MacroTable.new(), removals: table.IntMap.new(), parameterOf: Words32.create(0), sources: Sources.new(), found: FoundSources.new(), asked: AskedPaths.create(0), once: SeenIdentities.new(), onceSources: SourceNumbers.new(), file: OpenFile.make(0, base: 0, firstGroup: 0, directory: 0), below: OpenFiles.create(0), isInFile: false, presumedFile: "", presumedBelow: ast.StringList.create(0), groups: Groups.create(0), line: CTokens.create(0), expanded: CTokens.create(0), isInDirective: false, isInCondition: false, condition: CTokens.create(0), unknowns: table.IntMap.new(), unanswered: ConditionEnd.answered, unsettled: table.IntMap.new(), directivePlace: noPlace, lastPlace: noPlace, pool: CTokens.create(0), top: Context.none(), contexts: Contexts.create(0), pendingSpace: false, arguments: Arguments.create(0), argumentTokens: CTokens.create(0), effort: Effort.none(), macroUses: MacroUses.create(0), usePlace: noPlace, tokensOfUse: 0, tokensMade: 0, tokensInAll: 0, includes: 0, bytesRead: 0, counter: 0, macrosOfLibrary: LibraryMacros.empty(), output: CTokens.create(0), packs: PackActions.create(0), answers: AnswerTable.new(), salWords: table.IntMap.new(), salMarks: CSalMarks.create(0), ownDefines: COwnDefines.create(0), listsMacros: false, expanding: Expanding.text, metUnsettled: false}
+		var r = Reader{cTarget: cTarget, settings: settings, library: GivenLibrary.ownHeaders(false, cTarget: cTarget), files: files, spellings: Spellings.new(), macros: MacroTable.new(), removals: table.IntMap.new(), parameterOf: Words32.create(0), sources: Sources.new(), found: FoundSources.new(), asked: AskedPaths.create(0), once: SeenIdentities.new(), onceSources: SourceNumbers.new(), file: OpenFile.make(0, base: startPlace as Count, firstGroup: 0, directory: 0), below: OpenFiles.create(0), isInFile: false, presumedFile: "", presumedBelow: ast.StringList.create(0), groups: Groups.create(0), line: CTokens.create(0), expanded: CTokens.create(0), isInDirective: false, isInCondition: false, condition: CTokens.create(0), unknowns: table.IntMap.new(), unanswered: ConditionEnd.answered, unsettled: table.IntMap.new(), directivePlace: startPlace, lastPlace: startPlace, pool: CTokens.create(0), top: Context.none(), contexts: Contexts.create(0), pendingSpace: false, arguments: Arguments.create(0), argumentTokens: CTokens.create(0), effort: Effort.none(), macroUses: MacroUses.create(0), usePlace: startPlace, tokensOfUse: 0, tokensMade: 0, tokensInAll: 0, includes: 0, bytesRead: 0, counter: 0, macrosOfLibrary: LibraryMacros.empty(), output: CTokens.create(0), packs: PackActions.create(0), answers: AnswerTable.new(), salWords: table.IntMap.new(), salMarks: CSalMarks.create(0), ownDefines: COwnDefines.create(0), listsMacros: false, expanding: Expanding.text, metUnsettled: false}
 		for word in CAnnotationWord.allCases 'words'
 			if not word.isSal() then continue 'words'
 			r.salWords.insert(r.spellings.internText(word.rawValue) as Count, value: word)
@@ -299,7 +294,7 @@ type Reader
 		for builtIn in BuiltIn.allCases 'builtIns'
 			if not builtIn.isKnownIn(cTarget) then continue 'builtIns'
 			let name = r.spellings.internText(builtIn.rawValue)
-			r.macros.add(Macro.bare(name, place: noPlace, form: MacroForm.builtIn, builtIn: builtIn))
+			r.macros.add(Macro.bare(name, site: MacroSite.builtIn, form: MacroForm.builtIn, builtIn: builtIn))
 		end 'builtIns'
 		return r
 	end 'new'
@@ -424,7 +419,7 @@ end 'readHeader'
 // refuseHeader refuses a header of the command line, which no place of a file names, at its own start.
 function refuseHeader(mutates r Reader, path String, why String) throws Stop
 	let empty = addText(r, name: path, text: "", origin: SourceOrigin.file)
-	throw Stop.at(r.sources.enter(empty, includer: noPlace), why: why.clone())
+	throw Stop.at(r.sources.enter(empty, includer: Includer.reading), why: why.clone())
 end 'refuseHeader'
 
 // readOpenFile reads the open file and those it includes to its end.

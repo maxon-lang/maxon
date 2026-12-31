@@ -183,15 +183,15 @@ type LeftNode
 	var leaves as bool
 	// walked is whether what it reaches short of the calls left is known.
 	var walked as bool
-	// epoch is the epoch of the walks of the node (InstanceMemo), or 0 before the first, so that they follow no instance twice.
-	var epoch as WalkEpoch
+	// epoch is that of the walks of the node's calls.
+	var epoch as SearchEpoch
 	// callers are the nodes that call it, and queued whether it is to be settled again.
 	var callers as table.Places
 	var queued as bool
 	var cycle as CycleOf
 
 	static function make(consumes root JudgedRoot, consumes params ast.TypeIDList) returns LeftNode
-		return LeftNode{root: root, params: params, left: LeftCalls.create(0), begun: 0, callees: LeftCallees.create(0), judged: table.Places.create(0), sends: SendSet.new(), shortSends: 0, taken: table.Places.create(0), seen: BoolIntMap.new(), bounds: BoundSet.new(), direct: 0, order: ast.BoundCallList.create(0), ordered: false, walkedBounds: WalkedBounds.none(), waiting: ast.Waiting.waitsNever, why: ast.PartyWhy.none(), ended: false, itself: FirstFind.none(), itselfAfter: ItselfStands.afterEveryCall, leaves: false, walked: false, epoch: 0 as WalkEpoch, callers: table.Places.create(0), queued: false, cycle: CycleOf.acyclic}
+		return LeftNode{root: root, params: params, left: LeftCalls.create(0), begun: 0, callees: LeftCallees.create(0), judged: table.Places.create(0), sends: SendSet.new(), shortSends: 0, taken: table.Places.create(0), seen: BoolIntMap.new(), bounds: BoundSet.new(), direct: 0, order: ast.BoundCallList.create(0), ordered: false, walkedBounds: WalkedBounds.none(), waiting: ast.Waiting.waitsNever, why: ast.PartyWhy.none(), ended: false, itself: FirstFind.none(), itselfAfter: ItselfStands.afterEveryCall, leaves: false, walked: false, epoch: SearchEpoch.unbegun, callers: table.Places.create(0), queued: false, cycle: CycleOf.acyclic}
 	end 'make'
 
 	// meets notes what judges the next call to be met.
@@ -506,7 +506,7 @@ function noteWalk(c Checker, waiting ast.Waiting, mutates node LeftNode, mutates
 	node.why = walk.why.clone()
 	node.ends(FirstFind.cause(walk.why) if walk.goal == WalkGoal.verdict else FirstFind.ofWalk(walk), isOver: walk.finds())
 	node.walked = true
-	node.epoch = walk.instances.epoch
+	node.epoch = SearchEpoch.begun(walk.instances.epoch)
 	if walk.goal == WalkGoal.verdict 'verdict'
 		node.starts(walk.unresolved.calls)
 		node.itselfAfter = ItselfStands.after(placeIndex(walk.unseenAfter if node.ended else walk.causeAfter))
@@ -587,8 +587,7 @@ function settleNode(c Checker, p ast.Project, mutates ms ast.ModuleState, g Coun
 		noteWalk(c, waiting: waiting, node: graph.nodeToChange(g), walk: walk)
 	end 'walk'
 	walk.begin(table.itemAt(graph.nodes, at: g).params)
-	if table.itemAt(graph.nodes, at: g).epoch == 0 then graph.nodeToChange(g).epoch = walk.instances.epoch
-	walk.instances.resume(table.itemAt(graph.nodes, at: g).epoch)
+	walk.instances.resume(graph.nodeToChange(g).epoch)
 	walk.gathers = graph.goal == WalkGoal.verdict and table.itemAt(graph.nodes, at: g).params.count() > 0
 	var i = 0 as Count
 	var held = HeldBounds.none()

@@ -178,31 +178,31 @@ export type PassedBounds
 	end 'find'
 end 'PassedBounds'
 
-// WitnessIndex is the conformances of a list by their hash: latest is, from a hash, one more than the place of the last
-// conformance of it, and earlier the same of the one before each. The list is only ever added to.
+// WitnessIndex is the conformances of a list by their hash: latest is, from a hash, the place of the last conformance of it,
+// and earlier each conformance's link to the one of its hash before it.
 type WitnessIndex
 	var latest as PlaceMap
-	var earlier as table.Places
+	var earlier as EarlierLinks
 	// compared is how many conformances were filed or compared with one asked of it, for the measure of that.
 	var compared as Count
 
 	static function empty() returns Self
-		return Self{latest: PlaceMap.new(), earlier: table.Places.create(0), compared: 0}
+		return Self{latest: PlaceMap.new(), earlier: EarlierLinks.create(0), compared: 0}
 	end 'empty'
 
 	function find(mutates self, list WitnessList, w Witness) returns Count throws Miss
 		for at in earlier.count() upto list.count() 'index'
 			let key = witnessHash(witnessAt(list, at: at))
-			earlier.push(latest.getOr(key, fallback: 0))
-			latest.insert(key, value: table.successor(at))
+			earlier.push(EarlierLink.latestOf(latest, key: key))
+			latest.insert(key, value: at)
 			compared = table.successor(compared)
 		end 'index'
-		var past = latest.getOr(witnessHash(w), fallback: 0)
-		while past > 0 'hash'
-			let at = table.predecessor(past)
+		var past = EarlierLink.latestOf(latest, key: witnessHash(w))
+		while true 'hash'
+			let at = try past.place() otherwise break 'hash'
 			compared = table.successor(compared)
-			if witnessAt(list, at: at).isSame(w) then return at
-			past = table.itemAt(earlier, at: at)
+			if witnessAt(list, at: at as Count).isSame(w) then return at as Count
+			past = table.itemAt(earlier, at: at as Count).clone()
 		end 'hash'
 		throw Miss.notFound
 	end 'find'
@@ -210,12 +210,20 @@ end 'WitnessIndex'
 
 typealias WitnessIndexList = Array with WitnessIndex
 
+// Copied is whether a conformance of the code's own list was copied to the list being built, and to what place of it.
+union Copied
+	uncopied
+	copiedTo(to LinkPlace)
+end 'Copied'
+
+typealias CopiedList = Array with Copied
+
 // WitnessBuild is a WitnessList as one decision after another fills it, for one instance or one table: the code it is made for
 // was given one list of conformances, enclosing, and one module decides them all.
 export type WitnessBuild
 	var list as WitnessList
-	// copied is, for each place of enclosing that was copied to the list, one more than its place there, and 0 for any other.
-	var copied as table.Places
+	// copied is, for each place of enclosing, where it was copied to in the list, once one place was.
+	var copied as CopiedList
 	export var asked as BoundsAsked
 	// passed finds what enclosing was given.
 	export var passed as PassedBounds
@@ -225,7 +233,7 @@ export type WitnessBuild
 	var scanned as Count
 
 	export static function new(enclosing WitnessList) returns Self
-		return Self{list: WitnessList.create(0), copied: table.Places.create(0), asked: BoundsAsked.inCode(givenBounds(enclosing)), passed: PassedBounds.new(), hashed: WitnessIndexList.create(0), scanned: 0}
+		return Self{list: WitnessList.create(0), copied: CopiedList.create(0), asked: BoundsAsked.inCode(givenBounds(enclosing)), passed: PassedBounds.new(), hashed: WitnessIndexList.create(0), scanned: 0}
 	end 'new'
 
 	// add is the place in the list of the conformance w, one that the list holds already where it is the same.
@@ -264,12 +272,14 @@ export type WitnessBuild
 
 	// copy is the place in the list of the conformance at `at` of enclosing, with those it carries.
 	export function copy(mutates self, enclosing WitnessList, at Count) returns Count
-		if copied.count() == 0 then table.resetCounts(copied, n: enclosing.count())
-		let held = table.itemAt(copied, at: at)
-		if held > 0 then return table.predecessor(held)
+		if copied.count() == 0 then copied.growFilled(enclosing.count(), value: Copied.uncopied)
+		match table.itemAt(copied, at: at) 'held'
+			copiedTo(to) then return to as Count
+			uncopied then break
+		end 'held'
 		let given = witnessAt(enclosing, at: at)
 		let place = add(Witness.make(given.argTy, ifaceTy: given.ifaceTy, module: given.module, carries: copyCarried(enclosing, at: at)))
-		table.setItemAt(copied, at: at, value: table.successor(place))
+		table.setItemAt(copied, at: at, value: Copied.copiedTo(try place as LinkPlace otherwise panic("ast: a list of more conformances than a list holds")))
 		return place
 	end 'copy'
 
@@ -329,7 +339,7 @@ export type BoundsAsked
 	// parameter implements there (isBounded).
 	var given as ParamBoundList
 	var rows as AskedRows
-	// latest is the map, from its first row on, from a type to one more than the place of its last row: most questions ask
+	// latest is the map, from its first row on, from a type to the place of its last row: most questions ask
 	// nothing on their way, and make none.
 	var latest as Array with table.IntMap with Count
 
@@ -346,35 +356,37 @@ export type BoundsAsked
 	// that reads none.
 	export function answerOf(what AskedFor, t TypeID, iface TypeID, by TypeID = noType, argument Branding = Branding.unbranded, bound Branding = Branding.unbranded) returns Count throws Miss
 		var past = self.latestRow(t)
-		while past > 0 'rows'
-			let row = table.itemAt(rows, at: past - 1)
+		while true 'rows'
+			let at = try past.place() otherwise break 'rows'
+			let row = table.itemAt(rows, at: at as Count)
 			if row.isFor(what, at: iface, via: by, held: argument, under: bound) then return row.answer
-			past = row.before
+			past = row.before.clone()
 		end 'rows'
 		throw Miss.notFound
 	end 'answerOf'
 
 	export function hasAnswer(what AskedFor, t TypeID, iface TypeID, by TypeID = noType, argument Branding = Branding.unbranded, bound Branding = Branding.unbranded) returns bool
 		var past = self.latestRow(t)
-		while past > 0 'rows'
-			let row = table.itemAt(rows, at: past - 1)
+		while true 'rows'
+			let at = try past.place() otherwise break 'rows'
+			let row = table.itemAt(rows, at: at as Count)
 			if row.isFor(what, at: iface, via: by, held: argument, under: bound) then return true
-			past = row.before
+			past = row.before.clone()
 		end 'rows'
 		return false
 	end 'hasAnswer'
 
-	// latestRow is one more than the place of the last row noted of t, or 0, as a row's before is.
-	function latestRow(t TypeID) returns Count
-		if latest.count() == 0 then return 0
-		return table.itemAt(latest, at: 0).getOr(t as Count, fallback: 0)
+	// latestRow is the head of the chain of the rows noted of t.
+	function latestRow(t TypeID) returns EarlierLink
+		if latest.count() == 0 then return EarlierLink.first
+		return EarlierLink.latestOf(table.itemAt(latest, at: 0), key: t as Count)
 	end 'latestRow'
 
 	export function note(mutates self, what AskedFor, t TypeID, iface TypeID, by TypeID = noType, answer Count, argument Branding = Branding.unbranded, bound Branding = Branding.unbranded)
 		if latest.count() == 0 then latest.push(table.IntMap.new())
 		let before = self.latestRow(t)
-		rows.push(AskedRow.make(what, iface: iface, by: by, argument: argument, bound: bound, answer: answer, before: before))
 		latest.get(0).insert(t as Count, value: rows.count())
+		rows.push(AskedRow.make(what, iface: iface, by: by, argument: argument, bound: bound, answer: answer, before: before))
 	end 'note'
 
 	// answered is answer, noted where isKept: a yes or a no.
@@ -396,10 +408,10 @@ type AskedRow
 	let argument as Branding
 	let bound as Branding
 	let answer as Count
-	// before is one more than the place of the row before it of its type, or 0.
-	let before as Count
+	// before links the row to the one of its type before it.
+	let before as EarlierLink
 
-	static function make(what AskedFor, iface TypeID, by TypeID, argument Branding, bound Branding, answer Count, before Count) returns Self
+	static function make(what AskedFor, iface TypeID, by TypeID, argument Branding, bound Branding, answer Count, consumes before EarlierLink) returns Self
 		return Self{what: what, iface: iface, by: by, argument: argument.clone(), bound: bound.clone(), answer: answer, before: before}
 	end 'make'
 
@@ -410,13 +422,33 @@ end 'AskedRow'
 
 typealias AskedRows = Array with AskedRow
 
+// StepNumber numbers the steps of a walk of conformances, from 1.
+typealias StepNumber = int(1 to 9223372036854775807)
+
+// Revisit is what a walk of conformances finds of one it comes to: whether it went through what that one carries before, and at
+// which step.
+union Revisit
+	unvisited
+	visited(step StepNumber)
+
+	// step is the one that went through it, and throws where the walk has not.
+	function step() returns StepNumber throws Miss
+		match self 'met'
+			unvisited then throw Miss.notFound
+			visited(step) then return step
+		end 'met'
+	end 'step'
+end 'Revisit'
+
+typealias Revisits = Array with Revisit
+
 // A Reach is a step of the walk of the conformances that one carries (reachesOf): the conformance at `at` of the list, whose own
-// follow it, or where again is not 0, one that carries some and that the walk reached before, as its step of that number, from 1.
+// follow it unless the walk visited it before, as one that carries some is once.
 type Reach
 	var at as Count
-	var again as Count
+	var again as Revisit
 
-	static function make(at Count, again Count) returns Self
+	static function make(at Count, consumes again Revisit) returns Self
 		return Self{at: at, again: again}
 	end 'make'
 end 'Reach'
@@ -428,18 +460,22 @@ typealias Reaches = Array with Reach
 function reachesOf(ws WitnessList) returns Reaches
 	var out = Reaches.create(0)
 	if ws.count() == 0 then return out
-	var stepOf = table.Places.create(0)
-	table.resetCounts(stepOf, n: ws.count())
+	var stepOf = Revisits.create(0)
+	stepOf.growFilled(ws.count(), value: Revisit.unvisited)
 	reachFrom(ws, at: lastWitness(ws), stepOf: stepOf, out: out)
 	return out
 end 'reachesOf'
 
-function reachFrom(ws WitnessList, at Count, mutates stepOf table.Places, mutates out Reaches)
+function reachFrom(ws WitnessList, at Count, mutates stepOf Revisits, mutates out Reaches)
 	for met in witnessAt(ws, at: at).carries 'carried'
-		let again = table.itemAt(stepOf, at: met.at)
-		out.push(Reach.make(met.at, again: again))
-		if again > 0 or witnessAt(ws, at: met.at).carries.count() == 0 then continue 'carried'
-		table.setItemAt(stepOf, at: met.at, value: out.count())
+		let again = table.itemAt(stepOf, at: met.at).clone()
+		out.push(Reach.make(met.at, again: again.clone()))
+		match again 'met'
+			visited then continue 'carried'
+			unvisited then break
+		end 'met'
+		if witnessAt(ws, at: met.at).carries.count() == 0 then continue 'carried'
+		table.setItemAt(stepOf, at: met.at, value: Revisit.visited(out.count() as StepNumber))
 		reachFrom(ws, at: met.at, stepOf: stepOf, out: out)
 	end 'carried'
 end 'reachFrom'
@@ -451,8 +487,8 @@ export let againMark = "#"
 function witnessKey(ws WitnessList) returns String
 	var b = ByteArray.create(0)
 	for reach in reachesOf(ws) 'each'
-		if reach.again > 0 'again'
-			b.appendString(";{againMark}{reach.again}")
+		if let step = try reach.again.step() 'again'
+			b.appendString(";{againMark}{step}")
 			continue 'each'
 		end 'again'
 		let w = witnessAt(ws, at: reach.at)
@@ -472,8 +508,8 @@ export function carriedSuffix(p Project, tt TypeSlot, reads TypeTable, ws Witnes
 	if not carriesForeign(tt, reads: reads, ws: ws) then return ""
 	var paths = StringList.create(0)
 	for reach in reachesOf(ws) 'each'
-		if reach.again > 0 'again'
-			paths.push("{againMark}{reach.again}")
+		if let step = try reach.again.step() 'again'
+			paths.push("{againMark}{step}")
 			continue 'each'
 		end 'again'
 		paths.push(moduleLinkPath(p, modID: witnessAt(ws, at: reach.at).module))

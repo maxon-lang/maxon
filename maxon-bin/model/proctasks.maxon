@@ -180,7 +180,7 @@ function taskStatus(t ModelThread, child Child, owner Process, space Memory, par
 	let name = t.comm.replace("\\", with: "\\\\").replace("\n", with: "\\n")
 	let ids = "{modelUserId}\t{modelUserId}\t{modelUserId}\t{modelUserId}"
 	let slots = descriptorRoomOf(owner.fds.slots.count()) if t.live() else 0
-	let identity = "Name:\t{name}\nState:\t{state}\nTgid:\t{child.id}\nNgid:\t0\nPid:\t{t.tid}\nPPid:\t{parent}\nTracerPid:\t0\nUid:\t{ids}\nGid:\t{ids}\nFDSize:\t{slots}\nNStgid:\t{child.id}\nNSpid:\t{t.tid}\nNSpgid:\t{child.pgid}\nNSsid:\t{child.sid}\n"
+	let identity = "Name:\t{name}\nState:\t{state}\nTgid:\t{child.id}\nNgid:\t0\nPid:\t{t.tid()}\nPPid:\t{parent}\nTracerPid:\t0\nUid:\t{ids}\nGid:\t{ids}\nFDSize:\t{slots}\nNStgid:\t{child.id}\nNSpid:\t{t.tid()}\nNSpgid:\t{child.pgid}\nNSsid:\t{child.sid}\n"
 	var sizes = ""
 	if t.hasMemory() 'memory'
 		let (size, resident, _, _) = space.pagesCounted()
@@ -198,7 +198,7 @@ function exitCodeTold(t ModelThread, child Child, whole bool) returns Count
 		let stopped = try child.jobNotice.status() otherwise return 0
 		return stopped shr waitExitShift
 	end 'stopped'
-	if t.tid == child.id then return child.leaderStatus
+	if t.tid() == child.id then return child.leaderStatus
 	return 0 if t.hasMemory() else t.leavesWith
 end 'exitCodeTold'
 
@@ -207,12 +207,12 @@ function taskStat(t ModelThread, child Child, space Memory, parent Count, thread
 	let kernel = ir.wrapMul(cpu.kernel, b: stepNanos) / nanosPerProcTick
 	let born = ir.wrapAdd(monotonicStartNanos, b: t.born) / nanosPerProcTick
 	let priority = try procNiceBase + t.nice otherwise panic("model: task priority outside a word")
-	let signal = "{target.linuxSignalNumber("SIGCHLD")}" if t.tid == child.id else "-1"
+	let signal = "{target.linuxSignalNumber("SIGCHLD")}" if t.tid() == child.id else "-1"
 	let status = exitCodeTold(t, child: child, whole: whole)
-	var flags = pfForkNoExec if t.tid != child.id or (t.process != firstProcess and not child.execed) else 0
+	var flags = pfForkNoExec if t.tid() != child.id or (t.process != firstProcess and not child.execed) else 0
 	if not t.live() or t.exiting then flags = flags or pfExiting
 	if t.signalled then flags = flags or pfSignaled
-	let who = "{t.tid} ({t.comm}) {state.sliceBytes(0, endPos: 1)} {parent} {child.pgid} {child.sid} 0 -1 {flags} 0 0 0 0"
+	let who = "{t.tid()} ({t.comm}) {state.sliceBytes(0, endPos: 1)} {parent} {child.pgid} {child.sid} 0 -1 {flags} 0 0 0 0"
 	let times = "{user} {kernel} {child.usage.userNanos / nanosPerProcTick} {child.usage.kernelNanos / nanosPerProcTick} {priority} {t.nice} {threads} 0 {born}"
 	var pages = "0 0 {linuxRlimitInfinity} 0 0 0 0 0"
 	var args = "0 0 0 0"

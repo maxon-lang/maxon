@@ -497,7 +497,8 @@ function doubtMacro(mutates r Reader, name SpellingId, path String, kind Library
 	end 'none'
 	let macro = r.macros.at(handle).clone()
 	if macro.origin != SourceOrigin.file or isKept and hasLibraryValue(r, macro: macro) then return
-	let place = macro.place
+	// A macro of a file's text is defined at a place of it.
+	let place = try macro.place() otherwise panic("cheader: a macro of a file that is defined nowhere")
 	let why = "the header asks for '{r.spellings.textOf(name)}', which {r.sources.position(place).text()} defines and the C library's own {path} may define anew, {libraryAdvice(r, name: name, kind: kind)}"
 	r.macros.setNamed(name, handle: 0)
 	r.unsettled.insert(name as Count, value: Unsettled.make(Unanswered.of(why), place: place, cause: UnsettledBy.header, isDefined: isKept, isCall: macro.form == MacroForm.function and kind == LibraryKind.function))
@@ -525,9 +526,9 @@ end 'macroAt'
 // makeMacro is a macro of the table's, whose text is a source of its own.
 function makeMacro(mutates r Reader, name SpellingId, value String) returns MacroHandle
 	let source = addText(r, name: "<C library>", text: value, origin: SourceOrigin.own)
-	var lexed = Lexed.at(r.sources.enter(source, includer: noPlace) as Count)
+	var lexed = Lexed.at(r.sources.enter(source, includer: Includer.reading) as Count)
 	let text = value.toByteArray()
-	var macro = Macro.bare(name, place: lexed.place(), form: MacroForm.object, builtIn: BuiltIn.none)
+	var macro = Macro.bare(name, site: MacroSite.definedAt(lexed.place()), form: MacroForm.object, builtIn: BuiltIn.none)
 	macro.origin = SourceOrigin.own
 	macro.bodyStart = wordOf(r.macros.items.count())
 	while true 'tokens'

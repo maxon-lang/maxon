@@ -82,17 +82,17 @@ extension Sources
 
 	// isUsers is whether a place is in a header of the user's.
 	function isUsers(place Place) returns bool
-		return place != noPlace and self.ownerAt(place) != SourceOwner.other
+		return self.ownerAt(place) != SourceOwner.other
 	end 'isUsers'
 
 	// isByGiven is whether a place is in a header of the user's that is of the library that the reading is of.
 	function isByGiven(place Place) returns bool
-		return place != noPlace and self.ownerAt(place) == SourceOwner.library
+		return self.ownerAt(place) == SourceOwner.library
 	end 'isByGiven'
 
 	// isInGiven is whether a place is in a header that the reading was given, itself and not one that it includes.
 	function isInGiven(place Place) returns bool
-		return self.isByGiven(place) and self.entryOf(place).includer == noPlace
+		return self.isByGiven(place) and not self.entryOf(place).includer.isInclude()
 	end 'isInGiven'
 
 	function ownerAt(place Place) returns SourceOwner
@@ -110,15 +110,10 @@ extension Sources
 	end 'isByGivenBelow'
 
 	function chainOf(place Place) returns Tallies
-		var inward = Tallies.create(0)
-		var inner = place
-		while inner != noPlace 'files'
-			inward.push(inner as Count)
-			inner = self.entryOf(inner).includer
-		end 'files'
+		var inward = self.includeChain(place)
 		var chain = Tallies.create(0)
 		while not inward.isEmpty() 'outward'
-			chain.push(inward.pop())
+			chain.push(inward.pop() as Count)
 		end 'outward'
 		return chain
 	end 'chainOf'
@@ -126,17 +121,14 @@ extension Sources
 	// cLibraryHeaderOf is the header of the C library that a place is in, or is reached through, by the name that C gives it: the
 	// innermost one, so that a part that such a header includes counts with it.
 	function cLibraryHeaderOf(place Place, library GivenLibrary) returns String throws Miss
-		var inner = place
-		while inner != noPlace 'files'
-			let entry = self.entryOf(inner)
-			let path = self.sourceAt(entry.source as Count).path.clone()
+		for inner in self.includeChain(place) 'files'
+			let path = self.sourceAt(self.sourceOf(inner)).path.clone()
 			for directory in library.directories 'directories'
 				let prefix = headerPath(directory, name: "")
 				if not path.startsWith(prefix) then continue 'directories'
 				let name = path.sliceBytes(prefix.byteLength(), endPos: path.byteLength()).clone()
 				if isStandardName(name) then return name
 			end 'directories'
-			inner = entry.includer
 		end 'files'
 		throw Miss.notFound
 	end 'cLibraryHeaderOf'

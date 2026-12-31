@@ -57,9 +57,15 @@ enum Variadic
 	named
 end 'Variadic'
 
+// MacroSite is where a macro is defined: at a place of what is read, or nowhere for one that the compiler answers itself.
+union MacroSite
+	builtIn
+	definedAt(place Place)
+end 'MacroSite'
+
 type Macro
 	var name as SpellingId
-	var place as Place
+	var site as MacroSite
 	var form as MacroForm
 	var builtIn as BuiltIn
 	var variadic as Variadic
@@ -75,9 +81,17 @@ type Macro
 	var parameterStart as Word32
 	var parameterCount as Word32
 
-	static function bare(name SpellingId, place Place, form MacroForm, builtIn BuiltIn) returns Macro
-		return Macro{name: name, place: place, form: form, builtIn: builtIn, variadic: Variadic.none, usesOption: false, disabled: false, origin: SourceOrigin.compiler, bodyStart: 0, bodyEnd: 0, parameterStart: 0, parameterCount: 0}
+	static function bare(name SpellingId, consumes site MacroSite, form MacroForm, builtIn BuiltIn) returns Macro
+		return Macro{name: name, site: site, form: form, builtIn: builtIn, variadic: Variadic.none, usesOption: false, disabled: false, origin: SourceOrigin.compiler, bodyStart: 0, bodyEnd: 0, parameterStart: 0, parameterCount: 0}
 	end 'bare'
+
+	// place is where the macro is defined, and throws for one that the compiler answers itself.
+	function place() returns Place throws Miss
+		match self.site 'site'
+			builtIn then throw Miss.notFound
+			definedAt(place) then return place
+		end 'site'
+	end 'place'
 
 	// isWritten is whether a `#define` made the macro.
 	function isWritten() returns bool
@@ -214,7 +228,7 @@ function defineMacro(mutates r Reader, line CTokens, place Place) throws Stop
 	let head = tokenAt(line, at: 0, past: place)
 	if head.kind != CTokenKind.name then throw Stop.at(head.place, why: "a #define with no name of a macro")
 	try checkNameIsFree(r, name: head)
-	var macro = Macro.bare(head.text, place: head.place, form: MacroForm.object, builtIn: BuiltIn.none)
+	var macro = Macro.bare(head.text, site: MacroSite.definedAt(head.place), form: MacroForm.object, builtIn: BuiltIn.none)
 	macro.origin = r.origin()
 	macro.parameterStart = wordOf(r.macros.parameters.count())
 	macro.bodyStart = wordOf(r.macros.items.count())
@@ -269,7 +283,8 @@ end 'defineMacro'
 function checkReplaced(r Reader, held Macro, name CToken) throws Stop
 	let isPredefined = held.origin == SourceOrigin.compiler
 	if not r.isInOwnHeader() and not (isPredefined and r.cTarget.isCl()) then return
-	let first = "by the compiler" if isPredefined else "at {r.sources.position(held.place).text()}"
+	// What the compiler answers itself is its own, so a macro that is not predefined is defined at a place.
+	let first = "by the compiler" if isPredefined else "at {r.sources.position(try held.place() otherwise panic("cheader: a macro of a header that is defined nowhere")).text()}"
 	throw Stop.at(name.place, why: "'{r.spellings.textOf(name.text)}' is defined {first}, and otherwise here")
 end 'checkReplaced'
 

@@ -10,6 +10,26 @@
 
 typealias GateList = Array with Count
 
+// ArgumentPlace is the place of a type argument among those of a generic use.
+typealias ArgumentPlace = int(0 to 9223372036854775806)
+
+// Feed is what an edge gives the gate at its end as the gate it comes from fires: one of its inputs, or a value to the type
+// argument at a place of the generic use that the gate is.
+union Feed
+	input
+	argument(place ArgumentPlace)
+
+	// argumentPlace is that of the type argument, and throws for an input of the gate.
+	function argumentPlace() returns ArgumentPlace throws Miss
+		match self 'end'
+			input then throw Miss.notFound
+			argument(place) then return place
+		end 'end'
+	end 'argumentPlace'
+end 'Feed'
+
+typealias FeedList = Array with Feed
+
 // GenericUse is an instance of a generic record or union whose type arguments are still being solved: arguments has a '+' for
 // each that has a value.
 type GenericUse
@@ -57,21 +77,20 @@ let bindingStride = 4294967296 as Count
 export type Existence
 	// needs is, by gate, the inputs still to fire before it does.
 	var needs as GateList
-	// The edges out of a gate, a list threaded by edgeNext from firstEdge: 0 ends it, and an edge is its place + 1. edgeArg is
-	// 0 for an input of the gate edgeTo, and the place + 1 of a type argument of the generic use that edgeTo is.
-	var firstEdge as GateList
+	// The edges out of a gate, a chain threaded by edgeNext from latestEdge, and what each tells at its end, edgeTo.
+	var latestEdge as EarlierLinks
 	var edgeTo as GateList
-	var edgeArg as GateList
-	var edgeNext as GateList
+	var edgeFeeds as FeedList
+	var edgeNext as EarlierLinks
 	// fired are the gates that fired and have not yet told those that wait on them.
 	var fired as GateList
 	var unsolved as UnsolvedTypes
-	// The gates of each record or union, one for each choice of arguments it is solved for, a list threaded by choiceBefore
-	// from the place plus one that latestChoice gives its origin: a type with no type arguments has one, so no key is made.
+	// The gates of each record or union, one for each choice of arguments it is solved for, a chain threaded by choiceBefore
+	// from the place that latestChoice gives its origin: a type with no type arguments has one, so no key is made.
 	var latestChoice as table.IntMap with Count
 	var choiceArguments as StringList
 	var choiceGates as GateList
-	var choiceBefore as GateList
+	var choiceBefore as EarlierLinks
 	// useAt is, by gate, the place in pending of the generic use it is.
 	var useAt as table.IntMap with Count
 	var pending as GenericUses
@@ -81,7 +100,7 @@ export type Existence
 	var bindings as Count
 
 	export static function new() returns Existence
-		var existence = Existence{needs: GateList.create(0), firstEdge: GateList.create(0), edgeTo: GateList.create(0), edgeArg: GateList.create(0), edgeNext: GateList.create(0), fired: GateList.create(0), unsolved: UnsolvedTypes.create(0), latestChoice: table.IntMap.new(), choiceArguments: StringList.create(0), choiceGates: GateList.create(0), choiceBefore: GateList.create(0), useAt: table.IntMap.new(), pending: GenericUses.create(0), asked: table.IntMap.new(), bindings: 0 as Count}
+		var existence = Existence{needs: GateList.create(0), latestEdge: EarlierLinks.create(0), edgeTo: GateList.create(0), edgeFeeds: FeedList.create(0), edgeNext: EarlierLinks.create(0), fired: GateList.create(0), unsolved: UnsolvedTypes.create(0), latestChoice: table.IntMap.new(), choiceArguments: StringList.create(0), choiceGates: GateList.create(0), choiceBefore: EarlierLinks.create(0), useAt: table.IntMap.new(), pending: GenericUses.create(0), asked: table.IntMap.new(), bindings: 0 as Count}
 		_ = existence.gate(0)
 		_ = existence.gate(1)
 		return existence
@@ -131,7 +150,7 @@ export type Existence
 	function gate(mutates self, need Count) returns Count
 		let made = needs.count()
 		needs.push(need)
-		firstEdge.push(0)
+		latestEdge.push(EarlierLink.first)
 		if need == 0 then fired.push(made)
 		return made
 	end 'gate'
@@ -140,20 +159,21 @@ export type Existence
 		return table.itemAt(needs, at: gate) == 0
 	end 'isFired'
 
-	function connect(mutates self, from Count, to Count, arg Count)
+	function connect(mutates self, from Count, to Count, consumes feeds Feed)
 		if self.isFired(from) 'fired'
-			self.tell(to, arg: arg)
+			self.tell(to, feeds: feeds)
 			return
 		end 'fired'
+		let before = table.itemAt(latestEdge, at: from).clone()
+		table.setItemAt(latestEdge, at: from, value: EarlierLink.afterPlace(edgeTo.count()))
 		edgeTo.push(to)
-		edgeArg.push(arg)
-		edgeNext.push(table.itemAt(firstEdge, at: from))
-		table.setItemAt(firstEdge, at: from, value: edgeTo.count())
+		edgeFeeds.push(feeds)
+		edgeNext.push(before)
 	end 'connect'
 
-	function tell(mutates self, to Count, arg Count)
-		if arg != 0 'argument'
-			self.argumentHasValue(to, place: table.predecessor(arg))
+	function tell(mutates self, to Count, consumes feeds Feed)
+		if let place = try feeds.argumentPlace() 'argument'
+			self.argumentHasValue(to, place: place as Count)
 			return
 		end 'argument'
 		let need = table.itemAt(needs, at: to)
@@ -172,7 +192,7 @@ export type Existence
 		var arguments = withGiven(held.arguments, place: place)
 		try pending.set(at, value: GenericUse.make(origin, arguments: arguments.clone())) otherwise panic("ast: a generic use past the uses")
 		let next = self.typeGate(origin, arguments: arguments)
-		self.connect(next, to: gate, arg: 0)
+		self.connect(next, to: gate, feeds: Feed.input)
 	end 'argumentHasValue'
 
 	function solve(mutates self, tt TypeSlot, reads TypeTable, sideTable TypeID)
@@ -184,33 +204,30 @@ export type Existence
 			end 'type'
 			if fired.count() == 0 then break 'steps'
 			let from = fired.pop()
-			var edge = table.itemAt(firstEdge, at: from)
-			table.setItemAt(firstEdge, at: from, value: 0)
-			while edge != 0 'edges'
-				let at = table.predecessor(edge)
-				self.tell(table.itemAt(edgeTo, at: at), arg: table.itemAt(edgeArg, at: at))
-				edge = table.itemAt(edgeNext, at: at)
+			var edge = table.itemAt(latestEdge, at: from).clone()
+			table.setItemAt(latestEdge, at: from, value: EarlierLink.first)
+			while true 'edges'
+				let at = try edge.place() otherwise break 'edges'
+				self.tell(table.itemAt(edgeTo, at: at as Count), feeds: table.itemAt(edgeFeeds, at: at as Count).clone())
+				edge = table.itemAt(edgeNext, at: at as Count).clone()
 			end 'edges'
 		end 'steps'
 	end 'solve'
 
 	// typeGate is the gate of the record or union origin at the arguments, its members read by solve.
 	function typeGate(mutates self, origin TypeID, arguments String) returns Count
-		var latest = 0 as Count
-		if let slot = try latestChoice.find(origin as Count) 'held'
-			latest = latestChoice.valueAt(slot)
-		end 'held'
-		var choice = latest
-		while choice != 0 'choices'
-			let at = table.predecessor(choice)
-			if table.itemAt(choiceArguments, at: at) == arguments then return table.itemAt(choiceGates, at: at)
-			choice = table.itemAt(choiceBefore, at: at)
+		let latest = EarlierLink.latestOf(latestChoice, key: origin as Count)
+		var choice = latest.clone()
+		while true 'choices'
+			let at = try choice.place() otherwise break 'choices'
+			if table.itemAt(choiceArguments, at: at as Count) == arguments then return table.itemAt(choiceGates, at: at as Count)
+			choice = table.itemAt(choiceBefore, at: at as Count).clone()
 		end 'choices'
 		let made = self.gate(1)
+		latestChoice.insert(origin as Count, value: choiceGates.count())
 		choiceArguments.push(arguments.clone())
 		choiceGates.push(made)
 		choiceBefore.push(latest)
-		latestChoice.insert(origin as Count, value: choiceGates.count())
 		unsolved.push(Unsolved.make(made, origin: origin, arguments: arguments.clone()))
 		return made
 	end 'typeGate'
@@ -232,7 +249,7 @@ export type Existence
 			for i in 0 upto fields 'fields'
 				let declared = typeEntry(tt, reads: reads, t: origin).fieldAt(i).ty
 				let held = self.gateOf(tt, reads: reads, sideTable: sideTable, t: declared, params: params, arguments: arguments)
-				self.connect(held, to: gate, arg: 0)
+				self.connect(held, to: gate, feeds: Feed.input)
 			end 'fields'
 			return
 		end 'record'
@@ -240,11 +257,11 @@ export type Existence
 		for c in 0 upto cases 'cases'
 			let count = typeEntry(tt, reads: reads, t: origin).caseAt(c).payload.count()
 			let whole = self.gate(count)
-			self.connect(whole, to: gate, arg: 0)
+			self.connect(whole, to: gate, feeds: Feed.input)
 			for i in 0 upto count 'payload'
 				let declared = typeEntry(tt, reads: reads, t: origin).caseAt(c).payloadAt(i).ty
 				let held = self.gateOf(tt, reads: reads, sideTable: sideTable, t: declared, params: params, arguments: arguments)
-				self.connect(held, to: whole, arg: 0)
+				self.connect(held, to: whole, feeds: Feed.input)
 			end 'payload'
 		end 'cases'
 	end 'readMembers'
@@ -314,9 +331,9 @@ export type Existence
 		useAt.insert(made as Count, value: pending.count())
 		pending.push(GenericUse.make(origin, arguments: given.clone()))
 		for (place, at) in held.enumerated() 'held'
-			if not self.isFired(at) then self.connect(at, to: made, arg: table.successor(place as Count))
+			if not self.isFired(at) then self.connect(at, to: made, feeds: Feed.argument(try place as ArgumentPlace otherwise panic("ast: a generic use of more type arguments than a list holds")))
 		end 'held'
-		self.connect(self.typeGate(origin, arguments: given), to: made, arg: 0)
+		self.connect(self.typeGate(origin, arguments: given), to: made, feeds: Feed.input)
 		if again then asked.insert(key, value: made)
 		return made
 	end 'nominalGate'

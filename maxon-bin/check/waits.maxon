@@ -356,9 +356,24 @@ type TypeNestings
 end 'TypeNestings'
 
 // WalkEpoch numbers the walks that share an InstanceMemo, from 1.
-typealias WalkEpoch = int(0 to 9223372036854775807)
+typealias WalkEpoch = int(1 to 9223372036854775807)
 
 typealias Epochs = Array with WalkEpoch
+
+// SearchEpoch is the epoch that the walks of one search share, so that they follow no instance twice: that of the first of
+// them, once one has begun.
+union SearchEpoch
+	unbegun
+	begun(epoch WalkEpoch)
+
+	// epoch is that of the walks, and throws where none has begun.
+	function epoch() returns WalkEpoch throws ast.Miss
+		match self 'search'
+			unbegun then throw ast.Miss.notFound
+			begun(epoch) then return epoch
+		end 'search'
+	end 'epoch'
+end 'SearchEpoch'
 
 // InstanceKey is an instance a walk reaches, as one count: a function at no type arguments by its handle, and any other
 // instance, and stored code, by its number among the interned (InstanceIds) from internedKeys, past every handle.
@@ -394,10 +409,11 @@ type InstanceMemo
 		self.epoch = self.last
 	end 'begin'
 
-	// resume goes on in the epoch of an earlier walk: what that one reached and none has reached since is reached already, and the
-	// rest is reached again.
-	function resume(mutates self, earlier WalkEpoch)
-		self.epoch = earlier
+	// resume has the walk that has begun go on in the epoch of search, which is its own where it is the search's first: what the
+	// search's walks reached and none has reached since is reached already, and the rest is reached again.
+	function resume(mutates self, mutates search SearchEpoch)
+		self.epoch = try search.epoch() otherwise self.epoch
+		search = SearchEpoch.begun(self.epoch)
 	end 'resume'
 
 	// reachedBefore is what key may wait for where the walk reached it already. Where the walk reaches it for the first time it

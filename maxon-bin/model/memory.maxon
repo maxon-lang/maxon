@@ -194,7 +194,7 @@ export type Memory
 	// mapProbeStack maps the stack of the probes, past the end of the process's space, so that no call of the process finds it in its
 	// way and no limit of the process counts it.
 	function mapProbeStack(mutates self)
-		mapped.set(probeStackLow, limit: probeStackTop, value: SpanValue.holds(linuxProtReadWrite), extra: noView)
+		mapped.set(probeStackLow, limit: probeStackTop, value: SpanValue.holds(linuxProtReadWrite), extra: backingWord(RangeBacking.anonymous))
 		cacheHolds = false
 	end 'mapProbeStack'
 
@@ -224,14 +224,18 @@ export type Memory
 		let place = try mapped.find(address) otherwise throw Fault.of(access, address: address)
 		let protection = areaProtection(mapped.valueAt(place))
 		if not self.allows(protection, access: access) then throw Fault.of(access, address: address)
-		let view = mapped.extraAt(place)
+		let backing = self.backingAt(place)
 		var allowed = protection
-		if areaOwner(mapped.valueAt(place)) == noOwner and not self.isSharedArea(view) 'unowned'
+		if not areaOwner(mapped.valueAt(place)).isOwned() and not self.isSharedArea(backing) 'unowned'
 			if access == Access.write then self.givesOwner(place)
 			if access == Access.read then allowed = allowed and not linuxProtWrite
 		end 'unowned'
 		onDiscard = false
-		let held = self.ownPage(page) if view == noView else try self.viewPage(view, address: address, access: access, allowed: allowed)
+		var held as Count
+		match backing 'of'
+			anonymous then held = self.ownPage(page)
+			view(name) then held = try self.viewPage(name, address: address, access: access, allowed: allowed)
+		end 'of'
 		cacheHolds = true
 		cachedPage = page
 		cachedBase = pageStart(held)
@@ -436,11 +440,11 @@ export type Memory
 		var left = count
 		while left > 0 'pages'
 			let range = try mapped.find(at)
-			let view = mapped.extraAt(range)
-			if not self.allows(areaProtection(mapped.valueAt(range)), access: Access.read) or (view != noView and self.isPast(view, address: at)) then throw Miss.notFound
+			let backing = self.backingAt(range)
+			if not self.allows(areaProtection(mapped.valueAt(range)), access: Access.read) or self.isPastBacking(backing, address: at) then throw Miss.notFound
 			let room = bytesToPageEnd(at)
 			let taken = left if left < room else room
-			if let page = try self.heldPage(at, view: view) 'page'
+			if let page = try self.heldPage(at, backing: backing) 'page'
 				bytes.append(self.arenaBytes(heldSum(pageStart(page), b: at and pageMask), count: taken))
 			end 'page' else 'untouched'
 				bytes.growFilled(heldSum(bytes.count(), b: taken), value: 0 as Byte)
@@ -451,13 +455,19 @@ export type Memory
 		return bytes
 	end 'peekBytes'
 
-	// heldPage is the page of the arena that is at an address, which a view has mapped where it is one, and throws where nothing touched it.
-	function heldPage(address Count, view Count) returns Count throws Miss
+	// isPastBacking is isPast of what a range is of, which no file of any has past its end.
+	function isPastBacking(backing RangeBacking, address Count) returns bool
+		let name = try backing.viewName() otherwise return false
+		return self.isPast(name, address: address)
+	end 'isPastBacking'
+
+	// heldPage is the page of the arena that is at an address of a range, and throws where nothing touched it.
+	function heldPage(address Count, backing RangeBacking) returns Count throws Miss
 		if let slot = try slots.find(pageOf(address)) 'held'
 			return slots.valueAt(slot)
 		end 'held'
-		if view == noView then throw Miss.notFound
-		return try self.contentsAt(views.view(view).contents).frameAt(views.view(view).pageAt(address))
+		let name = try backing.viewName()
+		return try self.contentsAt(views.view(name).contents).frameAt(views.view(name).pageAt(address))
 	end 'heldPage'
 
 	function arenaBytes(from Count, count Count) returns ByteArray
@@ -553,14 +563,14 @@ export type Memory
 	// the address, so what was done with the span has no history past it. No processor reaches the span any more
 	// when the kernel gives the memory away (its TLB flush), so the stores to it that any thread holds go out first, as they do where a
 	// span is protected or discarded.
-	function replace(mutates self, address Count, length Count, word SpanValue, view Count = noView)
+	function replace(mutates self, address Count, length Count, word SpanValue, backing RangeBacking = RangeBacking.anonymous)
 		self.drainsWithin(address, length: length)
 		self.wipe(address, length: length)
 		let seen = self.viewsIn(address, length: length)
 		self.drop(address, length: length)
-		self.place(address, length: length, word: word.clone(), view: view)
+		self.place(address, length: length, word: word.clone(), backing: backing)
 		match word 'mapped'
-			holds(held) then self.settles(address, limit: ir.wrapAdd(address, b: length), word: held, view: view)
+			holds(held) then self.settles(address, limit: ir.wrapAdd(address, b: length), word: held, backing: backing)
 			cleared then break
 		end 'mapped'
 		if races.started then races.forgetDiscards(address, length: length)
@@ -576,8 +586,8 @@ export type Memory
 		while at < limit 'ranges'
 			let range = try mapped.find(at) otherwise panic("model: a protection passes a mapped range and meets {at:x}, which none holds")
 			let past = smaller(mapped.upperAt(range), b: limit)
-			let view = mapped.extraAt(range)
-			self.changes(range, address: at, limit: past, word: protectedArea(mapped.valueAt(range), protection: protection, view: view, isShared: self.isSharedArea(view)))
+			let backing = self.backingAt(range)
+			self.changes(range, address: at, limit: past, word: protectedArea(mapped.valueAt(range), protection: protection, backing: backing, isShared: self.isSharedArea(backing)))
 			at = past
 		end 'ranges'
 	end 'protect'
@@ -604,12 +614,12 @@ export type Memory
 		races.wipesDiscarded(address, length: length)
 	end 'wipe'
 
-	// place sets the mapped ranges over an aligned span: it is what a word says where there is one, with the view of a file that it is of, and is
+	// place sets the mapped ranges over an aligned span: it is what a word says where there is one, with what its pages are of, and is
 	// unmapped otherwise.
-	function place(mutates self, address Count, length Count, consumes word SpanValue, view Count)
+	function place(mutates self, address Count, length Count, consumes word SpanValue, backing RangeBacking)
 		if not pageAligned(address) or not pageAligned(length) or length == 0 or length > userSpaceEnd or address > userSpaceEnd - length then panic("model: a range that no mapping can be")
 		let limit = try address + length otherwise panic("model: a range past the address space")
-		mapped.set(address, limit: limit, value: word, extra: view)
+		mapped.set(address, limit: limit, value: word, extra: backingWord(backing))
 		cacheHolds = false
 	end 'place'
 
@@ -646,10 +656,10 @@ export type Memory
 		var lost = pages.count()
 		if not views.list.isEmpty() 'files'
 			for part in self.partsOf(address, length: length) 'parts'
-				if part.view == noView then continue 'parts'
+				let name = try part.backing.viewName() otherwise continue 'parts'
 				let first = pageOf(part.address)
 				let past = ir.wrapAdd(first, b: pageOf(part.length))
-				lost = ir.wrapAdd(lost, b: self.filePages(part.view, first: first, past: past))
+				lost = ir.wrapAdd(lost, b: self.filePages(name, first: first, past: past))
 			end 'parts'
 		end 'files'
 		residentHigh = self.peakResidentPages()

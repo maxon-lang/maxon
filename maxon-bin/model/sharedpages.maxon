@@ -4,7 +4,7 @@
 
 // View is a mapping of a file as it was made: the open file, which it holds, what that has, the address that the page first of the file is at, and
 // whether its stores are its own (isPrivate). A range of the mapped spans that is left of it names it by its place among the views, counted from 1
-// (Spans.extraAt), and two mappings by one open file that have each page of it at one distance name one view (goesOnAs). entered are the pages of the
+// (ViewName), and two mappings by one open file that have each page of it at one distance name one view (goesOnAs). entered are the pages of the
 // file whose next store through a shared view moves no time of the file, reached those that an access reached, and cutsSeen is how many of the file's
 // cuts it has followed (Memory.cutsFollowed).
 type View
@@ -47,8 +47,44 @@ typealias ViewList = Array with View
 
 typealias OpenFileIndexes = Array with OpenFileIndex
 
-// noView is what a mapped range names that is of no file.
-let noView = 0 as Count
+// ViewName is a view by its place among the views, counted from 1.
+typealias ViewName = int(1 to 9223372036854775807)
+
+typealias ViewNames = Array with ViewName
+
+// RangeBacking is what the pages of a mapped range are of.
+union RangeBacking
+	anonymous
+	view(name ViewName)
+
+	function isOfFile() returns bool
+		return match self 'backing'
+			view gives true
+			anonymous gives false
+		end 'backing'
+	end 'isOfFile'
+
+	// viewName is the view that a range is of, and throws where it is of no file.
+	function viewName() returns ViewName throws Miss
+		match self 'backing'
+			anonymous then throw Miss.notFound
+			view(name) then return name
+		end 'backing'
+	end 'viewName'
+end 'RangeBacking'
+
+// backingWord is the word that the mapped spans hold for a backing, and backingOfWord the backing that a word of theirs is.
+function backingWord(backing RangeBacking) returns Count
+	return match backing 'of'
+		anonymous gives 0
+		view(name) gives name as Count
+	end 'of'
+end 'backingWord'
+
+function backingOfWord(word Count) returns RangeBacking
+	let name = try word as ViewName otherwise return RangeBacking.anonymous
+	return RangeBacking.view(name)
+end 'backingOfWord'
 
 // Views are the views of an address space, the open files of those that are gone, which the machine has yet to let go of, and those that a store
 // has changed the bytes of, whose times it has yet to move (Machine.viewsStored).
@@ -61,32 +97,32 @@ type Views
 		return Views{list: ViewList.create(0), ended: OpenFileIndexes.create(0), stored: OpenFileIndexes.create(0)}
 	end 'none'
 
-	function view(name Count) returns borrowed View
-		return table.itemAt(list, at: table.predecessor(name))
+	function view(name ViewName) returns borrowed View
+		return table.itemAt(list, at: table.predecessor(name as Count))
 	end 'view'
 
 	// place is where a view is in the list.
-	function place(name Count) returns ElementIndex
-		let at = table.predecessor(name) as ElementIndex
+	function place(name ViewName) returns ElementIndex
+		let at = table.predecessor(name as Count) as ElementIndex
 		if at >= list.count() then panic("model: a range names no view")
 		return at
 	end 'place'
 
 	// enters has a page of the file be entered by a view.
-	function enters(mutates self, name Count, page Count)
+	function enters(mutates self, name ViewName, page Count)
 		let at = self.place(name)
 		if at >= list.count() then panic("model: a range names no view")
 		list.get(at).entered.set(page, limit: table.successor(page), value: SpanValue.holds(0), extra: 0)
 	end 'enters'
 
-	function leaves(mutates self, name Count, from Count, past Count)
+	function leaves(mutates self, name ViewName, from Count, past Count)
 		let at = self.place(name)
 		if at >= list.count() then panic("model: a range names no view")
 		list.get(at).leaves(from, past: past)
 	end 'leaves'
 
 	// reaches has a page of the file be reached by a view, and loses has those from one up to another be so no more.
-	function reaches(mutates self, name Count, page Count) returns bool
+	function reaches(mutates self, name ViewName, page Count) returns bool
 		let at = self.place(name)
 		if at >= list.count() then panic("model: a range names no view")
 		if list.get(at).reached.hasRangeAt(page) then return false
@@ -94,14 +130,14 @@ type Views
 		return true
 	end 'reaches'
 
-	function loses(mutates self, name Count, from Count, past Count)
+	function loses(mutates self, name ViewName, from Count, past Count)
 		let at = self.place(name)
 		if at >= list.count() then panic("model: a range names no view")
 		list.get(at).reached.set(from, limit: past, value: SpanValue.cleared, extra: 0)
 	end 'loses'
 
 	// startsAt has a view start at another's first page, where that is before its own.
-	function startsAt(mutates self, name Count, other View)
+	function startsAt(mutates self, name ViewName, other View)
 		let at = self.place(name)
 		if at >= list.count() then panic("model: a range names no view")
 		if other.address >= list.get(at).address then return
@@ -110,21 +146,21 @@ type Views
 	end 'startsAt'
 
 	// follows has a view have followed a number of cuts.
-	function follows(mutates self, name Count, cuts Count)
+	function follows(mutates self, name ViewName, cuts Count)
 		let at = self.place(name)
 		if at >= list.count() then panic("model: a range names no view")
 		list.get(at).cutsSeen = cuts
 	end 'follows'
 end 'Views'
 
-// MappedPart is a part of a span that is one mapping's, and of which view, where it is one (Spans.extraAt).
+// MappedPart is a part of a span that is one mapping's, and what it is of.
 type MappedPart
 	var address as Count
 	var length as Count
-	var view as Count
+	var backing as RangeBacking
 
-	static function make(address Count, past Count, view Count) returns MappedPart
-		return MappedPart{address: address, length: ir.wrapSub(past, b: address), view: view}
+	static function make(address Count, past Count, consumes backing RangeBacking) returns MappedPart
+		return MappedPart{address: address, length: ir.wrapSub(past, b: address), backing: backing}
 	end 'make'
 end 'MappedPart'
 
@@ -138,23 +174,33 @@ extension Memory
 		var at = mapped.firstPast(address)
 		while at < mapped.count() and mapped.lowerAt(at) < limit 'ranges'
 			let from = mapped.lowerAt(at) if mapped.lowerAt(at) > address else address
-			parts.push(MappedPart.make(from, past: smaller(mapped.upperAt(at), b: limit), view: mapped.extraAt(at)))
+			parts.push(MappedPart.make(from, past: smaller(mapped.upperAt(at), b: limit), backing: self.backingAt(at)))
 			at = table.successor(at)
 		end 'ranges'
 		return parts
 	end 'partsOf'
 
+	// backingAt is what the range at a place of the mapped spans is of, and viewAt the view of one that is of a file, which throws for any other.
+	function backingAt(range Count) returns RangeBacking
+		return backingOfWord(mapped.extraAt(range))
+	end 'backingAt'
+
+	function viewAt(range Count) returns ViewName throws Miss
+		return try self.backingAt(range).viewName()
+	end 'viewAt'
+
 	// isPast is whether the page at an address of a view lies past the end of its file.
-	function isPast(name Count, address Count) returns bool
+	function isPast(name ViewName, address Count) returns bool
 		let seen = views.view(name)
 		return not self.contentsAt(seen.contents).holds(seen.pageAt(address))
 	end 'isPast'
 
 	// viewsIn are the names of the views that a span has a page of, each once.
-	function viewsIn(address Count, length Count) returns Counts
-		var names = Counts.create(0)
+	function viewsIn(address Count, length Count) returns ViewNames
+		var names = ViewNames.create(0)
 		for part in self.partsOf(address, length: length) 'parts'
-			if part.view != noView and not names.contains(part.view) then names.push(part.view)
+			let name = try part.backing.viewName() otherwise continue 'parts'
+			if not names.contains(name) then names.push(name)
 		end 'parts'
 		return names
 	end 'viewsIn'
@@ -162,8 +208,8 @@ extension Memory
 	// mappedAt is an address that the running process has a page of a file at, and throws where it has it at none.
 	function mappedAt(at ContentsIndex, page Count) returns Count throws Miss
 		for range in 0 upto mapped.count() 'ranges'
-			let name = mapped.extraAt(range)
-			if name == noView or views.view(name).contents != at then continue 'ranges'
+			let name = try self.viewAt(range) otherwise continue 'ranges'
+			if views.view(name).contents != at then continue 'ranges'
 			let seen = views.view(name)
 			if page < seen.first then continue 'ranges'
 			let address = seen.addressOf(page)
@@ -178,16 +224,16 @@ extension Memory
 		let from = view.first
 		let word = wordOfArea(protection, flags: flags, isShared: not view.isPrivate)
 		let name = self.viewNamed(view)
-		self.replace(address, length: length, word: SpanValue.holds(word), view: name)
+		self.replace(address, length: length, word: SpanValue.holds(word), backing: RangeBacking.view(name))
 		views.leaves(name, from: from, past: ir.wrapAdd(from, b: pageOf(length)))
 		views.loses(name, from: from, past: ir.wrapAdd(from, b: pageOf(length)))
 	end 'mapView'
 
 	// viewNamed is the name of a view, or of the one that is mapped already and that it goes on as.
-	function viewNamed(mutates self, consumes view View) returns Count
+	function viewNamed(mutates self, consumes view View) returns ViewName
 		for at in 0 upto mapped.count() 'ranges'
-			let name = mapped.extraAt(at)
-			if name == noView or not views.view(name).goesOnAs(view) then continue 'ranges'
+			let name = try self.viewAt(at) otherwise continue 'ranges'
+			if not views.view(name).goesOnAs(view) then continue 'ranges'
 			views.startsAt(name, other: view)
 			views.ended.push(view.file)
 			return name
@@ -195,25 +241,27 @@ extension Memory
 		let cuts = self.contentsAt(view.contents).cuts.count()
 		self.countsView(view.contents, isNew: true)
 		views.list.push(view)
-		views.follows(views.list.count(), cuts: cuts)
-		return views.list.count()
+		let added = views.list.count() as ViewName
+		views.follows(added, cuts: cuts)
+		return added
 	end 'viewNamed'
 
 	// viewsLeft ends those of some views that no range is mapped of any more.
-	function viewsLeft(mutates self, names Counts)
+	function viewsLeft(mutates self, names ViewNames)
 		for name in names 'names'
 			if not self.isViewed(name) then self.viewEnded(name)
 		end 'names'
 	end 'viewsLeft'
 
-	function isViewed(name Count) returns bool
+	function isViewed(name ViewName) returns bool
 		for at in 0 upto mapped.count() 'ranges'
-			if mapped.extraAt(at) == name then return true
+			let here = try self.viewAt(at) otherwise continue 'ranges'
+			if here == name then return true
 		end 'ranges'
 		return false
 	end 'isViewed'
 
-	function viewEnded(mutates self, name Count)
+	function viewEnded(mutates self, name ViewName)
 		let gone = views.view(name).clone()
 		self.countsView(gone.contents, isNew: false)
 		views.ended.push(gone.file)
@@ -221,7 +269,7 @@ extension Memory
 
 	// viewPage is the page of the arena at an address of a view, for an access of it, and takes writing out of allowed where a store there is yet to
 	// come this way. One past the end of the file faults.
-	function viewPage(mutates self, name Count, address Count, access Access, mutates allowed Count) returns Count throws Fault
+	function viewPage(mutates self, name ViewName, address Count, access Access, mutates allowed Count) returns Count throws Fault
 		if self.isPast(name, address: address) then throw Fault.of(access, address: address)
 		let its = views.view(name).contents
 		let page = views.view(name).pageAt(address)
@@ -243,7 +291,7 @@ extension Memory
 
 	// entersPage is an access of a page of a shared view. The first store to a page moves the times of the file, and gives it storage. In a file of
 	// a file system in memory a load comes before it that enters the page (vma_wants_writenotify), and in one of a disk only a store does.
-	function entersPage(mutates self, name Count, its ContentsIndex, page Count, access Access, mutates allowed Count)
+	function entersPage(mutates self, name ViewName, its ContentsIndex, page Count, access Access, mutates allowed Count)
 		if views.view(name).entered.hasRangeAt(page) then return
 		if access == Access.write 'stores'
 			views.stored.push(views.view(name).file)
@@ -279,10 +327,9 @@ extension Memory
 	// them among those (unmap_mapping_range with even_cows). Where the calling thread made the cut (isCaller), it writes what goes.
 	function cutsFollowed(mutates self, isCaller bool)
 		if views.list.isEmpty() then return
-		var followed = Counts.create(0)
+		var followed = ViewNames.create(0)
 		for at in 0 upto mapped.count() 'ranges'
-			let name = mapped.extraAt(at)
-			if name == noView then continue 'ranges'
+			let name = try self.viewAt(at) otherwise continue 'ranges'
 			let page = try self.lostFrom(name) otherwise continue 'ranges'
 			if not followed.contains(name) then followed.push(name)
 			let lost = views.view(name).addressOf(page)
@@ -299,7 +346,7 @@ extension Memory
 	end 'cutsFollowed'
 
 	// lostFrom is the first page that a view has yet to lose to a cut of its file, and throws where it followed them all.
-	function lostFrom(name Count) returns Count throws Miss
+	function lostFrom(name ViewName) returns Count throws Miss
 		let its = views.view(name).contents
 		let seen = views.view(name).cutsSeen
 		if seen == self.contentsAt(its).cuts.count() then throw Miss.notFound
@@ -315,7 +362,7 @@ extension Memory
 
 	// viewDiscarded is MADV_DONTNEED of a part of a view: what it has of its own there is gone, and the file's bytes are there again. That of a shared
 	// one changes nothing that a thread reads, and is no write.
-	function viewDiscarded(mutates self, name Count, address Count, length Count)
+	function viewDiscarded(mutates self, name ViewName, address Count, length Count)
 		if views.view(name).isPrivate 'own'
 			self.discard(address, length: length)
 		end 'own' else 'shared'
@@ -328,7 +375,7 @@ extension Memory
 	end 'viewDiscarded'
 
 	// viewLeft has a part of a view be entered no more.
-	function viewLeft(mutates self, name Count, address Count, length Count)
+	function viewLeft(mutates self, name ViewName, address Count, length Count)
 		let from = views.view(name).pageAt(address)
 		views.leaves(name, from: from, past: ir.wrapAdd(from, b: pageOf(length)))
 		cacheHolds = false
@@ -337,8 +384,9 @@ extension Memory
 	// faultsPast is whether an access that its page refused is one that the protection allows, past the end of the file that is mapped there.
 	function faultsPast(fault Fault) returns bool
 		let at = try mapped.find(fault.address()) otherwise return false
-		if mapped.extraAt(at) == noView or not self.allows(areaProtection(mapped.valueAt(at)), access: fault.access()) then return false
-		return self.isPast(mapped.extraAt(at), address: fault.address())
+		let name = try self.viewAt(at) otherwise return false
+		if not self.allows(areaProtection(mapped.valueAt(at)), access: fault.access()) then return false
+		return self.isPast(name, address: fault.address())
 	end 'faultsPast'
 end 'Memory'
 

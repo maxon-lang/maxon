@@ -68,13 +68,13 @@ function requestParam(methods ast.FuncDeclList, place PartPlace) returns ast.Nod
 	panic("check: no message is the case {place.caseAt} of a request union")
 end 'requestParam'
 
-// NeededPart is a part a walk of what has no value followed: the part held at place, of the type that the part before the
-// walk's place from - 1 holds, or of the type the walk began at where from is 0.
+// NeededPart is a part a walk of what has no value followed: the part held at place, of the type that the part before it on
+// the walk's way holds, or of the type the walk began at where it is the first of the way.
 type NeededPart
 	var part as HeldPart
-	var from as Count
+	var from as ast.EarlierLink
 
-	static function make(consumes part HeldPart, from Count) returns Self
+	static function make(consumes part HeldPart, consumes from ast.EarlierLink) returns Self
 		return Self{part: part, from: from}
 	end 'make'
 end 'NeededPart'
@@ -99,11 +99,12 @@ type CycleSearch
 	// way is the parts from the type the walk began at to the one followed at last, in order.
 	function way(last Count) returns HeldParts
 		var back = HeldParts.create(0)
-		var at = last
-		while at != 0 'back'
-			let needed = try followed.get(table.predecessor(at)) otherwise panic("check: a part of a way past the parts followed")
+		var link = ast.EarlierLink.afterPlace(last)
+		while true 'back'
+			let at = try link.place() otherwise break 'back'
+			let needed = try followed.get(at as Count) otherwise panic("check: a part of a way past the parts followed")
 			back.push(needed.part.clone())
-			at = needed.from
+			link = needed.from.clone()
 		end 'back'
 		var way = HeldParts.create(0)
 		while not back.isEmpty() 'forth'
@@ -121,8 +122,7 @@ function checkCycle(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	let target = ast.originOf(ms.types, reads: p.types, t: own)
 	if c.cycled.has(target as Count) then return
 	var search = CycleSearch.make(target)
-	let found = shortestWayBack(c, p: p, ms: ms, search: search, from: own)
-	if found == 0 then return
+	let found = try shortestWayBack(c, p: p, ms: ms, search: search, from: own) otherwise return
 	let way = search.way(found)
 	for part in way 'members'
 		let member = beneath(p, ms: ms, t: part.ty)
@@ -150,25 +150,29 @@ function hasValue(mutates c Checker, p ast.Project, ms ast.ModuleState, t ast.Ty
 	return c.existence.hasValue(ms.types, reads: p.types, sideTable: p.builtins.sideTableOrigin, t: t)
 end 'hasValue'
 
-// shortestWayBack is the place in search's followed parts, plus one, of the part by which making a value of type from, which
-// has none, first needs one of the declaration that search looks for, or 0 where it needs none. The instances it walks run
-// out, since no type of the module grows but by a promise, which the walk does not follow.
-function shortestWayBack(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates search CycleSearch, from ast.TypeID) returns Count
-	var found = followNeeded(c, p: p, ms: ms, search: search, owner: from, before: 0)
+// shortestWayBack is the place in search's followed parts of the part by which making a value of type from, which has none,
+// first needs one of the declaration that search looks for, and throws where it needs none. The instances it walks run out,
+// since no type of the module grows but by a promise, which the walk does not follow.
+function shortestWayBack(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates search CycleSearch, from ast.TypeID) returns Count throws ast.Miss
+	if let found = try followNeeded(c, p: p, ms: ms, search: search, owner: from, before: ast.EarlierLink.first) 'found'
+		return found
+	end 'found'
 	var at = 0 as Count
-	while found == 0 and at < search.followed.count() 'breadth'
+	while at < search.followed.count() 'breadth'
 		let followed = search.followed.get(at)
 		let owner = beneath(p, ms: ms, t: followed.part.ty)
+		if let found = try followNeeded(c, p: p, ms: ms, search: search, owner: owner, before: ast.EarlierLink.afterPlace(at)) 'found'
+			return found
+		end 'found'
 		at = table.successor(at)
-		found = followNeeded(c, p: p, ms: ms, search: search, owner: owner, before: at)
 	end 'breadth'
-	return found
+	throw ast.Miss.notFound
 end 'shortestWayBack'
 
-// followNeeded adds to search's followed parts those of the type owner that have no value and lead somewhere new, and is the
-// place, plus one, of one that is of the declaration the search looks for, or 0. before is the place, plus one, of the part
-// that led to owner.
-function followNeeded(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates search CycleSearch, owner ast.TypeID, before Count) returns Count
+// followNeeded adds to search's followed parts those of the type owner that have no value and lead somewhere new, up to one
+// that is of the declaration the search looks for, whose place it is, and throws where owner has none such. before links to the
+// part that led to owner.
+function followNeeded(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates search CycleSearch, owner ast.TypeID, before ast.EarlierLink) returns Count throws ast.Miss
 	let origin = ast.originOf(ms.types, reads: p.types, t: owner)
 	for part in heldParts(ast.typeEntry(ms.types, reads: p.types, t: origin)) 'parts'
 		let held = partAt(p, ms: ms, owner: owner, place: part.place)
@@ -180,10 +184,10 @@ function followNeeded(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 			if search.visited.has(shape) then continue 'parts'
 			search.visited.insert(shape, value: true)
 		end 'other'
-		search.followed.push(NeededPart.make(HeldPart.make(held, place: part.place), from: before))
-		if ofTarget then return search.followed.count()
+		search.followed.push(NeededPart.make(HeldPart.make(held, place: part.place), from: before.clone()))
+		if ofTarget then return table.predecessor(search.followed.count())
 	end 'parts'
-	return 0
+	throw ast.Miss.notFound
 end 'followNeeded'
 
 // beneath is the type whose value a value of t holds in place of its own: what a frozen value or an array that is never

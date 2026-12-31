@@ -191,10 +191,10 @@ type Mapping
 	var start as Count
 	var past as Count
 	var word as Count
-	var view as Count
+	var backing as RangeBacking
 
-	static function make(start Count, past Count, word Count, view Count) returns Mapping
-		return Mapping{start: start, past: past, word: word, view: view}
+	static function make(start Count, past Count, word Count, consumes backing RangeBacking) returns Mapping
+		return Mapping{start: start, past: past, word: word, backing: backing}
 	end 'make'
 
 	function protection() returns Count
@@ -218,7 +218,7 @@ extension Memory
 	function mappingFrom(from Count) returns Mapping throws Miss
 		for range in mapped.firstPast(from) upto mapped.count() 'ranges'
 			if mapped.lowerAt(range) >= userSpaceEnd then throw Miss.notFound
-			var mapping = Mapping.make(mapped.lowerAt(range), past: mapped.upperAt(range), word: mapped.valueAt(range), view: mapped.extraAt(range))
+			var mapping = Mapping.make(mapped.lowerAt(range), past: mapped.upperAt(range), word: mapped.valueAt(range), backing: self.backingAt(range))
 			if not mapping.isOf(areaOfStack) then return mapping
 			if mapping.past <= stackLow then continue 'ranges'
 			mapping.start = larger(mapping.start, b: stackLow)
@@ -246,7 +246,7 @@ extension Memory
 	end 'residentPages'
 
 	function sharedPages(mapping Mapping) returns Count
-		if mapping.view != noView then return self.reachedPages(mapping)
+		if mapping.backing.isOfFile() then return self.reachedPages(mapping)
 		return self.residentPages(mapping) if mapping.isOf(areaOfImage) and (mapping.protection() and linuxProtWrite) == 0 else 0
 	end 'sharedPages'
 
@@ -268,16 +268,16 @@ extension Memory
 
 	// isShared is whether what is written to a mapping is written to its file.
 	function isShared(mapping Mapping) returns bool
-		return mapping.view != noView and not views.view(mapping.view).isPrivate
+		return self.isSharedArea(mapping.backing)
 	end 'isShared'
 
 	// reachedPages are the pages of a mapping of a file that an access reached and that are the file's still.
 	function reachedPages(mapping Mapping) returns Count
-		if mapping.view == noView then return 0
-		return self.filePages(mapping.view, first: pageOf(mapping.start), past: pageOf(mapping.past))
+		let name = try mapping.backing.viewName() otherwise return 0
+		return self.filePages(name, first: pageOf(mapping.start), past: pageOf(mapping.past))
 	end 'reachedPages'
 
-	function filePages(name Count, first Count, past Count) returns Count
+	function filePages(name ViewName, first Count, past Count) returns Count
 		let seen = views.view(name)
 		let low = seen.pageAt(pageStart(first))
 		let high = seen.pageAt(pageStart(past))
@@ -400,14 +400,20 @@ extension Machine
 
 	// entryMapped is the entry of the file that a mapping is of, and throws for one that is of no file in the tree.
 	function entryMapped(mapping Mapping) returns EntryIndex throws Miss
-		if mapping.view != noView then return try system.files.file(memory.views.view(mapping.view).file).entry.index()
+		match mapping.backing 'of'
+			view(name) then return try system.files.file(memory.views.view(name).file).entry.index()
+			anonymous then break
+		end 'of'
 		if mapping.isOf(areaOfImage) then return process.image
 		throw Miss.notFound
 	end 'entryMapped'
 
 	// placeMapped is where in its file a mapping starts, 0 of one that is of none.
 	function placeMapped(mapping Mapping) returns Count
-		if mapping.view != noView then return pageStart(memory.views.view(mapping.view).pageAt(mapping.start))
+		match mapping.backing 'of'
+			view(name) then return pageStart(memory.views.view(name).pageAt(mapping.start))
+			anonymous then break
+		end 'of'
 		return ir.wrapSub(mapping.start, b: backend.elfLoadAddress) if mapping.isOf(areaOfImage) else 0
 	end 'placeMapped'
 

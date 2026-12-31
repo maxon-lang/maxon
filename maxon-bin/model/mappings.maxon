@@ -181,9 +181,10 @@ extension Machine
 		while at < past 'ranges'
 			let range = try memory.mapped.find(at) otherwise return failure(linuxEnomem)
 			let next = smaller(memory.mapped.upperAt(range), b: past)
-			let name = memory.mapped.extraAt(range)
-			if name != noView and (protection and linuxProtExec) != 0 then return gapOf(casewords.GapKind.unmodelled, what: "mprotect of a mapping of a file to execute it")
-			if name != noView and (protection and linuxProtWrite) != 0 and not self.mayStore(memory.views.view(name).clone()) then return failure(linuxEacces)
+			if let name = try memory.viewAt(range) 'file'
+				if (protection and linuxProtExec) != 0 then return gapOf(casewords.GapKind.unmodelled, what: "mprotect of a mapping of a file to execute it")
+				if (protection and linuxProtWrite) != 0 and not self.mayStore(memory.views.view(name).clone()) then return failure(linuxEacces)
+			end 'file'
 			memory.protect(at, length: ir.wrapSub(next, b: at), protection: protection)
 			at = next
 		end 'ranges'
@@ -211,7 +212,7 @@ extension Machine
 		if address > mappingEnd or bytes > mappingEnd - address then return failure(linuxEnomem)
 		let isWhole = memory.isMapped(address, length: bytes)
 		for part in memory.partsOf(address, length: bytes) 'parts'
-			if part.view != noView and (advice == linuxMadvFree or advice == linuxMadvWipeOnFork) then return failure(linuxEinval)
+			if part.backing.isOfFile() and (advice == linuxMadvFree or advice == linuxMadvWipeOnFork) then return failure(linuxEinval)
 			if advice == linuxMadvWipeOnFork 'wipe'
 				try self.requireWipeable(part.address) otherwise (gap) 'refused'
 					return gap
@@ -219,11 +220,10 @@ extension Machine
 			end 'wipe'
 			memory.advise(part.address, length: part.length, advice: advice)
 			if not dontNeed then continue 'parts'
-			if part.view != noView 'view'
-				memory.viewDiscarded(part.view, address: part.address, length: part.length)
-				continue 'parts'
-			end 'view'
-			memory.discard(part.address, length: part.length)
+			match part.backing 'of'
+				anonymous then memory.discard(part.address, length: part.length)
+				view(name) then memory.viewDiscarded(name, address: part.address, length: part.length)
+			end 'of'
 		end 'parts'
 		return SyscallOutcome.returned(0) if isWhole else failure(linuxEnomem)
 	end 'madviseCall'
@@ -248,8 +248,9 @@ extension Machine
 		if ir.wrapAdd(address, b: bytes) < address then return failure(linuxEnomem)
 		if bytes == 0 then return SyscallOutcome.returned(0)
 		for part in memory.partsOf(address, length: bytes) 'parts'
-			if (flags and linuxMsSync) == 0 or part.view == noView then continue 'parts'
-			try self.synced(part) otherwise (refusal) 'refused'
+			if (flags and linuxMsSync) == 0 then continue 'parts'
+			let name = try part.backing.viewName() otherwise continue 'parts'
+			try self.synced(part, name: name) otherwise (refusal) 'refused'
 				return refusal
 			end 'refused'
 		end 'parts'
@@ -257,11 +258,11 @@ extension Machine
 	end 'msyncCall'
 
 	// synced writes a part of a view to its file. What a page of a disk's then has past the end of the file is the file system's.
-	function synced(mutates self, part MappedPart) throws SyscallOutcome
-		let view = memory.views.view(part.view).clone()
+	function synced(mutates self, part MappedPart, name ViewName) throws SyscallOutcome
+		let view = memory.views.view(name).clone()
 		if view.isPrivate or memory.contentsAt(view.contents).isInMemory() then return
 		if memory.isStoredPast(view.contents) then throw gapOf(casewords.GapKind.files, what: "msync of a file that a mapping stored to past its end")
-		memory.viewLeft(part.view, address: part.address, length: part.length)
+		memory.viewLeft(name, address: part.address, length: part.length)
 	end 'synced'
 end 'Machine'
 
