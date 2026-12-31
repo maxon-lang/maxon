@@ -76,7 +76,6 @@ ends no call.
 | `build` | `maxon build`: builds a file, a project directory or an inline `source`; `output`, `target`, `emitIr` and `rebuild` are `--output=`, `--target=`, `--emit-ir` and `--rebuild` |
 | `execute` | `maxon execute`: compiles and runs a program, a `path` or an inline `source`, with `arguments` as its command line |
 | `test` | `maxon test --json`: runs a project's tests, selected by `filter`, and answers the report as `report`; `vector` is `--vector=<id>`, which asks one vector of a saved spec |
-| `spec_test` | `maxon spec-test --save-results=<scratch>`: runs spec tests, selected by `filter`, `only` or `shard`, and answers pass/fail counts, `failures` and, with `cases`, each case; `sanitize` and `network` are `--sanitize` and `--network` |
 | `fmt` | `maxon fmt`: formats the source under `path` in place, or answers an inline `source` formatted |
 | `check` | `maxon check`: reports the diagnostics of a program and writes nothing |
 | `dump_ir` | `maxon build --emit-ir`: the IR a program compiles to |
@@ -174,7 +173,7 @@ again once the build is done.
 
 A call whose `_meta` holds a `progressToken` is sent `notifications/progress` while it runs: the first after 5 seconds and one
 every 10 seconds after that, on either transport. `progress` is the whole seconds the call has run, and `message` names the tool,
-that time and the call's deadline, with how many tests or cases of a `test` or `spec_test` are done, or whether a `debug_start`
+that time and the call's deadline, with how many tests of a `test` are done, or whether a `debug_start`
 is building or starting the program. A call without a token is sent nothing.
 
 ## Calls, deadlines and cancelling

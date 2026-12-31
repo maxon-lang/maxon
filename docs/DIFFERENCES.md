@@ -2299,14 +2299,14 @@
   2026-07-28, and 2025-11-25 too over standard input and output, the skills `writing-maxon` and `canra-specs` as MCP's skills
   extension has them, and each tool with a title, annotations and an output schema. Over `--http` (loopback Streamable HTTP on
   `127.0.0.1` at `/mcp`) it serves 2026-07-28 alone, with no session, calls run concurrently rather than one at a time, and `POST`
-  requires `Content-Type: application/json` (`415`). The tools are `build`, `execute`, `test`, `spec_test`, `fmt`, `check`, `dump_ir`, `references`, `incoming_calls`, `outgoing_calls`, `implementations`, `workspace_symbols`, `lookup_error_code`,
+  requires `Content-Type: application/json` (`415`). The tools are `build`, `execute`, `test`, `fmt`, `check`, `dump_ir`, `references`, `incoming_calls`, `outgoing_calls`, `implementations`, `workspace_symbols`, `lookup_error_code`,
   `version` (maxon's `info`), `breaking_changes`, the four spec tools, and fourteen `debug_*` tools that drive the debugger of `maxon debug --batch`. A debug session, which `debug_start` answers a `session` handle
   for and every other debug tool takes, is a child
   process `maxon debug --batch --commands=-`, kept between calls and ended by a deadline, a cancel, 30 minutes with no call of it,
   `debug_stop` or the end of the server, where maxon ran its debugger inside the server; a server holds up to 8, one command of a
   session is in flight at a time, and a second is refused at once rather than queued, `debug_stop` ending the one in flight;
   the tools are served on every target, and answer the debugger's refusal where it does not run. `debug_start` takes `env` and `maxProcs`. Not served:
-  `rebuild` (#419).
+  `rebuild` (#419), and `run_spec_test`, whose results `maxon-dev spec-test --save-results=<file>` writes.
 - **scriptlib and `check-scriptlib`.** The scriptlib is the `scriptlib/` directory beside the compiler's library, and a program that is one
   source file on disk sees its packages (see "Modules" in COMPILER.md); a directory program, a project and a spec case see none, and a
   `.maxon` file directly in `scriptlib/` is never loaded. maxon's `check-scriptlib` command is `check scriptlib`, a path word of

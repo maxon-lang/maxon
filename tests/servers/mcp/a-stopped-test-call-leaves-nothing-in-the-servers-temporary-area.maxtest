@@ -1,0 +1,36 @@
+// A `test` call that its deadline ended leaves nothing in the server's temporary area once it is answered.
+
+let StoppedRunCaseDirName = "mcp-test-stopped-run"
+
+let StoppedRunTempDirName = "mcp-test-stopped-run-temp"
+
+let FirstStoppedRunBoundMs = 2000
+
+// FakeOrderEndedExitCode is commandline.orderEndedExitCode, which the fake compiler exits with at the order, as the compiler
+// does.
+let FakeOrderEndedExitCode = 130
+
+// stoppedRunStage is a checkout whose compiler writes the call's progress file, tells its identity at port and waits for the
+// order.
+function stoppedRunStage(port String) returns CallStage
+	let writeProgress = "\tlet named = try Process.environmentVariable(\"MAXON_TEST_PROGRESS\") otherwise panic(\"no progress file was named\")\n\tlet progress = try FilePath.from(named) otherwise panic(\"not a path\")\n\ttry File.writeText(progress, content: \"0 1\\n\") otherwise panic(\"not written\")\n"
+	let tellAndWait = "{harness.ownIdentityText()}\t{identityToldStatement(harness.quotedText(port))}\n{AwaitTheOrderStatements}\treturn {FakeOrderEndedExitCode}\n"
+	let source = "function main() returns ExitCode\n{writeProgress}{tellAndWait}end 'main'\n\n{harness.cameToSource()}"
+	let checkout = stagedSlotCheckout(StoppedRunCaseDirName, source: source)
+	let caseDir = harness.testScratchDir().join(StoppedRunCaseDirName)
+	let temp = harness.freshCaseDir(StoppedRunTempDirName)
+	return CallStage.of([pathMember(checkout)], environment: tempAreaAt(temp), counted: CountedFiles.under(temp.clone()), discards: [temp.clone(), caseDir.clone()])
+end 'stoppedRunStage'
+
+test 'a test call past its deadline answers an error, leaves no file in the temporary area, ends its child tree and keeps serving'
+	let call = endedAtDeadline(TestTool, stage: function(port) gives stoppedRunStage(port), step: "the compiler the call runs", firstDeadlineMs: FirstStoppedRunBoundMs)
+	let late = call.late.clone()
+	try expectTextCopyMatchesStructured(late)
+	try expectTextCopyMatchesStructured(call.next)
+	try Expect.contains(structuredText(late, key: ErrorKey), needle: DeadlineMarker, message: "the answer must say the call ran past its deadline: {toolCallText(late)}")
+	match call.filesLeft 'files'
+		counted(total) then try Expect.equal(total, expected: 0, message: "a file of the stopped run outlived the call's answer in the server's temporary area")
+		untracked then panic("the staged directory must have been counted")
+	end 'files'
+	try expectEndedAtDeadline(call)
+end 'a test call past its deadline answers an error, leaves no file in the temporary area, ends its child tree and keeps serving'

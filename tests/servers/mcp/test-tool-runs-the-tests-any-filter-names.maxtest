@@ -1,0 +1,29 @@
+// The `test` tool's `filter` is a list, each of whose patterns reaches the run, which takes the tests that any of them names.
+
+let AnyFilterCaseDirName = "mcp-test-tool-filter-union"
+
+let ThreeTests = "test 'alpha holds'\n\tExpect.isTrue(true)\nend 'alpha holds'\n\ntest 'beta holds'\n\tExpect.isTrue(true)\nend 'beta holds'\n\ntest 'gamma holds'\n\tExpect.isTrue(true)\nend 'gamma holds'\n"
+
+let FilteredNames = "alpha holds beta holds"
+
+test 'test with a list of filters runs the tests that any of them names'
+	let project = harness.freshOutsideCheckoutDir(AnyFilterCaseDirName)
+	harness.writeCorpusFile(project, fileName: "app.maxtest", content: ThreeTests)
+	let answer = callTool(TestTool, argumentsJson: argumentsOf([pathMember(project), listMember(FilterArgumentName, items: ["alpha", "beta"])]))
+	harness.discardStagedDir(project)
+	try expectTextCopyMatchesStructured(answer)
+	try Expect.isFalse(toolCallIsError(answer), message: toolCallText(answer))
+	let report = structuredChild(answer, key: "report")
+	try Expect.equal(harness.joined(namesOfResults(answer, report: report), separator: harness.Space), expected: FilteredNames, message: toolCallText(answer))
+end 'test with a list of filters runs the tests that any of them names'
+
+function namesOfResults(answer JsonDoc, report JsonNodeId) returns StringArray
+	let results = try answer.getChild(report, key: "results") otherwise panic("the report holds no results: {toolCallText(answer)}")
+	let count = try answer.arrayLength(results) otherwise panic("the report's results are no array: {toolCallText(answer)}")
+	var names = StringArray.create(0)
+	for at in 0 upto count 'results'
+		let result = try answer.arrayAt(results, index: at) otherwise panic("a result inside the array's length")
+		names.push(try answer.getString(result, key: "name") otherwise panic("a result has no name: {toolCallText(answer)}"))
+	end 'results'
+	return names
+end 'namesOfResults'

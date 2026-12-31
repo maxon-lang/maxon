@@ -17,11 +17,9 @@ convert is REMOVED below with its reason, or is COVERED by a case that holds its
   build removes the entries of ended processes from it.
 - `dev`: `--dev` and `repoRoot` are dropped. The compiler is chosen by the call's path (#407's ruling), and the cases of a path
   inside and outside a checkout cover it.
-- `run-spec-test-bounds-a-failure-message`, `run-spec-test-cuts-a-failure-message-on-a-character` and
-  `run-spec-test-caps-its-failures`: the 4000-byte message cut, `maxFailures` and `failuresOmitted` are dropped (#407's ruling),
-  because every answer already carries the run's full `stdout`.
-- `run-spec-test-counts-a-case-this-host-cannot-run`: `spec_test` takes no `target` argument and the saved results file has no
-  `notRun` outcome (#407's ruling).
+- `run-spec-test-*`: there is no `spec_test` tool (a spec run is the `spec-test` command of the compiler). That a list of
+  filters takes what any of them names, and that a stopped run leaves no file, are held on the `test` tool by
+  `test-tool-runs-the-tests-any-filter-names` and `a-stopped-test-call-leaves-nothing-in-the-servers-temporary-area`.
 - The cases of HTTP sessions (`http-a-long-call-keeps-its-session`, `http-session-lifecycle`): HTTP serves revision 2026-07-28,
   which has no sessions, so there is no `Mcp-Session-Id`, `DELETE`, `--idle-timeout` or `--max-sessions` to hold. The idle
   end and the limit of debug sessions are in `debug-sessions-are-named`, `http-idle-sweep-needs-no-traffic` and
@@ -45,14 +43,6 @@ Forms the server answers another way:
 - `standard`: the roster includes `references`, `incoming_calls`, `outgoing_calls`, `implementations`, `workspace_symbols`, `breaking_changes`, `spec_search`, `spec_add`, `spec_outdated`, `spec_update` and the `debug_*` tools. The protocol revision is `2025-11-25` for any version asked,
   `info` is `version`; a refused argument is an error answer that names it (not a protocol error), and a tool that is not
   served is protocol error `-32602`.
-- `spec-test-incomplete-results-answers-error` (`run-spec-test-lists-a-harness-error-raised-outside-every-case`): a run that ends
-  without a whole results file answers `isError` with its `stderr` and the reader's reason, and no count keys.
-- `spec-test-lists-no-failure-at-zero` (`run-spec-test-lists-no-failure-at-zero`): `maxFailures` is dropped; holds that a run
-  with zero failures answers an empty `failures` list.
-- `spec-test-*` (`answers-its-failures`, `filter-union`, `shard`, `lists-cases-on-request`, `omits-cases-by-default`,
-  `a-printed-verdict-is-not-a-failure`, `never-reads-another-runs-document`, `removes-the-document-of-a-stopped-run`): reshaped
-  onto `spec_test` (`path`, list `filter`, `only`, `shard`, `cases`), reading `--save-results=` from the call's scratch directory
-  with `<file>.md` in `spec`, lowercase `status` (`passed`, `failed`, `skipped`, `manual`), and uncut `failures`.
 - `an-empty-string-argument-is-refused-by-name` and `a-fractional-whole-number-argument-is-refused-by-name`: they ask `check`'s
   `path` and `version`'s `timeoutSeconds`, in place of the `debug_*` tools' arguments the old cases used.
 - `rebuild`, `rebuild-over-a-running-previous`, `rebuild-with-a-compile-error` and

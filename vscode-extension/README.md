@@ -306,8 +306,7 @@ maxon spec-test [--filter=<pattern>]... --save-results=<scratch file>
 
 A run of every spec passes no filter; otherwise each whole spec file adds `--filter=<spec>/`, the part of
 its tests' labels before the name, and each single test its label, `--filter=<spec>/<test>`. The results
-are read from the `--save-results` file, in the format the MCP server's `spec_test` reads, by each test's
-`key`: `P` passed, `F` failed with the reason the file records, `U` skipped, and `M` (run by hand)
+are read from the `--save-results` file by each test's `key`: `P` passed, `F` failed with the reason the file records, `U` skipped, and `M` (run by hand)
 skipped with a line in the run's output. A selected test with no result in the file is errored; a file
 that is missing or not whole (a refused filter, or a run that did not end) errors every selected test
 with what `spec-test` printed. The run's output is shown, never read.

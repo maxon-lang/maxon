@@ -90,7 +90,7 @@ function planOf(tool Tool, command ChildCommand, doc JsonDoc, arguments JsonNode
 	if hasPath then subject = Subject.path(try FilePath.from(textOf(doc, given: arguments, name: PathArgument)) otherwise return CallPlan.refused(NotAPathProblem))
 	if hasSource then subject = Subject.source(textOf(doc, given: arguments, name: SourceArgument))
 	let output = outputOf(command, subject: subject, namesOutput: doc.hasChild(arguments, key: OutputArgument))
-	let product = productOf(command, subject: subject, doc: doc, given: arguments)
+	let product = productOf(command, subject: subject)
 	return CallPlan.child(ChildPlan.make(command, subject: subject, deadlineMs: deadlineOf(doc, given: arguments), output: output, product: product, options: optionsOf(doc, given: arguments), programArguments: listOf(doc, given: arguments, name: ArgumentsArgument)))
 end 'planOf'
 
@@ -169,7 +169,6 @@ function traitsOf(command ChildCommand) returns CommandTraits
 		execute gives CommandTraits.make(true, printsReport: false, runsTests: false, keepsDeadline: false, forwardsExitCode: true, replays: true)
 		fmt gives CommandTraits.make(true, printsReport: false, runsTests: false, keepsDeadline: false, forwardsExitCode: false, replays: false)
 		test gives CommandTraits.make(false, printsReport: true, runsTests: true, keepsDeadline: false, forwardsExitCode: true, replays: true)
-		specTest gives CommandTraits.make(false, printsReport: false, runsTests: true, keepsDeadline: false, forwardsExitCode: false, replays: false)
 		breakingChanges gives CommandTraits.make(false, printsReport: true, runsTests: false, keepsDeadline: false, forwardsExitCode: false, replays: false)
 		build or
 		check or
@@ -305,23 +304,17 @@ function optionsOf(doc JsonDoc, given JsonNodeId) returns StringArray
 	for pattern in listOf(doc, given: given, name: FilterArgument) 'filters'
 		words.push("{commandline.filterFlag}{pattern}")
 	end 'filters'
-	for name in listOf(doc, given: given, name: OnlyArgument) 'only'
-		words.push("{commandline.onlyFlag}{name}")
-	end 'only'
 	if doc.hasChild(given, key: VectorArgument) then words.push("{commandline.testVectorFlagPrefix}{textOf(doc, given: given, name: VectorArgument)}")
-	if doc.hasChild(given, key: ShardArgument) then words.push("{commandline.shardFlag}{textOf(doc, given: given, name: ShardArgument)}")
 	if doc.hasChild(given, key: SinceArgument) then words.push("{commandline.sinceFlag}{textOf(doc, given: given, name: SinceArgument)}")
-	if flagOf(doc, given: given, name: NetworkArgument) then words.push(commandline.networkFlag)
-	if flagOf(doc, given: given, name: SanitizeArgument) then words.push(commandline.sanitizeFlag)
 	if flagOf(doc, given: given, name: EmitIrArgument) then words.push(commandline.emitIrFlag)
 	if flagOf(doc, given: given, name: RebuildArgument) then words.push(commandline.rebuildFlag)
 	return words
 end 'optionsOf'
 
 // childArguments is the command line of the child `maxon <command>` that runs plan: subjectWord is the path it works on, where
-// the command is given one, scratchDir the call's scratch directory where it has one, and results the file `spec-test` writes
-// its results to. A debuggee's build is debugger.debuggeeBuild's alone.
-function childArguments(plan ChildPlan, subjectWord OmissibleText, scratchDir CallDir, results OmissibleText) returns StringArray
+// the command is given one, and scratchDir the call's scratch directory where it has one. A debuggee's build is
+// debugger.debuggeeBuild's alone.
+function childArguments(plan ChildPlan, subjectWord OmissibleText, scratchDir CallDir) returns StringArray
 	match plan.output 'debuggee'
 		debuggee(traced) then return debuggeeArguments(subjectWord, scratchDir: scratchDir, traced: traced)
 		chosen or
@@ -339,10 +332,6 @@ function childArguments(plan ChildPlan, subjectWord OmissibleText, scratchDir Ca
 		chosen or
 		debuggee then break
 	end 'output'
-	match results 'results'
-		given(path) then words.push("{commandline.saveResultsFlag}{path}")
-		omitted then break
-	end 'results'
 	match plan.output 'sidecar'
 		scratch then words.push(commandline.noDebugInfoFlag)
 		chosen or
@@ -367,7 +356,6 @@ function commandOf(command ChildCommand) returns String
 		dumpIr gives commandline.buildCommandName
 		execute gives commandline.executeCommandName
 		test gives commandline.testCommandName
-		specTest gives commandline.specTestCommandName
 		fmt gives commandline.fmtCommandName
 		check gives commandline.checkCommandName
 		version gives commandline.versionCommandName
