@@ -11613,6 +11613,19 @@ interpreter, which marks what lies in a frame freed as the frame returns, is wha
   that decides is the emitted module's. No function of the runtime's source is copied into a program's (`opt.Preemptible`), so what the
   runtime reads for the program is tested by hooks of its own (below). A build without the switch has one list for both roles and makes no
   copy.
+- **The claims of the range analysis.** Before it writes any other check into the copy, which the analysis would read as a
+  fact, `opt.sanitizedCode` runs `maxon-bin/opt/valueranges.maxon` on the copy for every register (`ValueRanges.claims`) and
+  writes a test of each claim where the claim starts to hold (`Sanitizer.testClaims`, `maxon-bin/opt/sanitizeranges.maxon`):
+  behind a definition, at the start of a block for its parameter, at the start of a segment for what a check or a branch says,
+  and at the end of a block for what one edge says, asked of the runs that take that edge alone. The signed interval, the
+  unsigned one where it is another set, and the symbolic bound `value + slack <= other`, as two tests that no sum wraps in,
+  each fail to their own door (`rt.sanitizeValueRange`, `rt.sanitizeValueBound`), and a value that the analysis says nothing
+  reaches fails to `rt.sanitizeNoValue`. The report's kind is `wrong value range`, and its detail names the claim: `the
+  signed range of the result of Bin: 6 is outside 0 to 5`. Left out are the whole word, a constant's own value, a fact that
+  says what the node before it says, and a register that is not one word (a `String`, which no question of the analysis reads).
+  No test stands between the links of a chain of carries, and a debug anchor at a block's end stays ahead of the tests
+  there, behind the call whose word it says. The interpreter has no part in these tests: it runs the IR from before the
+  optimizer, and the claims are of the optimizer's.
 - **Proven shifts.** A `proven` `shl` or `shr` has no test of its count, and a pass may run it above the test that proved the
   count, where the count says nothing of the proof. So its test is written before any pass: into the lowered functions of a
   module that `ast.sanitizesModule` accepts, `opt.testProvenShifts` puts before each such shift a `bounds` of its count below
@@ -11790,7 +11803,8 @@ interpreter, which marks what lies in a frame freed as the frame returns, is wha
   bytes first, then by count, label and frames, at most `maxLeaksReported` groups and then `and <n> more`, so every run writes the same
   report; a `main` that returns with behaviours or threads still to run (`liveAtMainEnd`) reports as a leak through the same door.
 - **A plain build carries nothing of it.** No call of `rt.sanitizeOutside`, `rt.sanitizeEmpty`, `rt.sanitizeEmptyAddress`,
-  `rt.sanitizeDivisionOperand`, `rt.sanitizeDivisionOverflow`, `rt.sanitizeRead`, `rt.allocTyped`, `rt.sanitizeShare`, `rt.sanitizeRelease` or `rt.sanitizeFreeString` is in a build without the switch,
+  `rt.sanitizeDivisionOperand`, `rt.sanitizeDivisionOverflow`, `rt.sanitizeValueRange`, `rt.sanitizeValueBound`,
+  `rt.sanitizeNoValue`, `rt.sanitizeRead`, `rt.allocTyped`, `rt.sanitizeShare`, `rt.sanitizeRelease` or `rt.sanitizeFreeString` is in a build without the switch,
   nor any other trace of a test; the type an `alloc` names reaches no code of it. `wasm32-wasi` declares a local for each register of a
   function, so a few of the runtime's functions there keep locals that no instruction uses, of the registers the emptied hooks left.
   `maxon-bin/backend/routines.maxtest` holds the drop and copy routines to it, `maxon-bin/driver/sanitize.maxtest` the doors of the

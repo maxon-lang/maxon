@@ -4,9 +4,7 @@ let liveFillSource = "typealias Counts = Array with Count\n\ntype Marked\n\tvar 
 
 test 'a sanitized build clones and drops live values that hold the fill of a freed box as the plain build does'
 	var made = TestDirectory.make("sanitize", of: "livefill")
-	_ = plantedBuild(runtimeSanitizing(made, sanitizes: false), made: made, name: "live-plain", source: liveFillSource, plant: TestPlant.clean, debugInfo: false)
-	_ = plantedBuild(runtimeSanitizing(made, sanitizes: true), made: made, name: "live-checked", source: liveFillSource, plant: TestPlant.clean, debugInfo: false)
-	table.assertEqStr(cleanRun(made, name: "live-checked"), expected: cleanRun(made, name: "live-plain"), label: "what a sanitized build prints of clones of live values that hold the fill")
+	expectSanitizedRunsAsPlain(made, plain: runtimeSanitizing(made, sanitizes: false), sanitized: runtimeSanitizing(made, sanitizes: true), label: "live", source: liveFillSource)
 	made.ended()
 end 'a sanitized build clones and drops live values that hold the fill of a freed box as the plain build does'
 
@@ -21,6 +19,17 @@ test 'a sanitized build of a loop with two checks that call the door and come ba
 	expectSanitizedRunsAsPlain(made, plain: plain, sanitized: sanitized, label: "order", source: orderSource)
 	made.ended()
 end 'a sanitized build of a loop with two checks that call the door and come back runs as the plain build does'
+
+// claimedSource has the shapes that a wrong range analysis claims too much of: a limit that each turn of a loop makes anew, a
+// sum of patterns that wraps, an or of two masks, and a block that ends in a call which takes its word back, whose debug
+// info says the word from behind the call where the tests of the branch's edges stand there too.
+let claimedSource = "typealias Word = bits(64)\ntypealias Depth = int(0 to 8)\ntypealias Flags = Array with bool\n\nfunction firstOf(flags Flags) returns Count\n\treturn 0 if try flags.get(0) otherwise false else 1\nend 'firstOf'\n\nfunction bump(mutates total Count, depth Depth)\n\tif depth > 0 then bump(total, depth: depth - 1)\n\ttotal = try total + 1 otherwise return\nend 'bump'\n\nfunction step(from Count, depth Depth, flags Flags) returns Count\n\tlet more = try flags.get(0) otherwise false\n\tvar total = from\n\tvar extra = 0 as Count\n\tbump(total, depth: depth)\n\tif more 'more'\n\t\textra = 100\n\tend 'more'\n\treturn try total + extra otherwise 0\nend 'step'\n\nfunction main() returns ExitCode\n\tvar flags = Flags.create(1)\n\tflags.push(true)\n\tlet salt = firstOf(flags)\n\tvar i = 0 as Count\n\tvar total = 0 as Count\n\twhile true 'turns'\n\t\tlet limit = ((try i * 5 + salt otherwise return 1) and 7) + 8\n\t\ttotal = try total + limit + i otherwise return 1\n\t\tlet next = try i + 1 otherwise return 1\n\t\tif next >= limit then break\n\t\ti = next\n\tend 'turns'\n\tvar wrapped = 0 as Word\n\tfor j in salt upto 100 'sums'\n\t\tlet top = (j as Word) or (18446744073709551600 as Word)\n\t\tlet either = (j and 5) or ((j shr 1) and 3)\n\t\twrapped = wrapped + top + (20 as Word) + (either as Word)\n\tend 'sums'\n\tlet first = step(1, depth: 2, flags: flags)\n\tflags.truncate(0)\n\tflags.push(false)\n\tprint(\"\{total\} \{i\} \{wrapped\} \{first\} \{step(2, depth: 3, flags: flags)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'a sanitized build whose claims of ranges hold runs as the plain build does, with its debug info'
+	var made = TestDirectory.make("sanitize", of: "claimed")
+	expectSanitizedRunsAsPlain(made, plain: runtimeSanitizing(made, sanitizes: false), sanitized: runtimeSanitizing(made, sanitizes: true), label: "claimed", source: claimedSource, debugInfo: true)
+	made.ended()
+end 'a sanitized build whose claims of ranges hold runs as the plain build does, with its debug info'
 
 // listenSource builds the library's choice of an address, in which the spiller splits values that it has also moved out
 // around the call of a cold block.
@@ -79,7 +88,7 @@ let calleeModule = "lib"
 let calleeFunction = "second"
 
 // reportDoors are the entries of the runtime that a failed check of --sanitize calls.
-let reportDoors = [ir.Rt.rtSanitizeOutside, ir.Rt.rtSanitizeShift, ir.Rt.rtSanitizeDivisionOperand, ir.Rt.rtSanitizeDivisionOverflow, ir.Rt.rtSanitizeEmpty, ir.Rt.rtSanitizeEmptyAddress, ir.Rt.rtSanitizeRead]
+let reportDoors = [ir.Rt.rtSanitizeOutside, ir.Rt.rtSanitizeShift, ir.Rt.rtSanitizeDivisionOperand, ir.Rt.rtSanitizeDivisionOverflow, ir.Rt.rtSanitizeValueRange, ir.Rt.rtSanitizeValueBound, ir.Rt.rtSanitizeNoValue, ir.Rt.rtSanitizeEmpty, ir.Rt.rtSanitizeEmptyAddress, ir.Rt.rtSanitizeRead]
 
 // StagedProgram is a program of two modules compiled through the stages of a compile, whose run keeps what each module's inline
 // and emit made, and the text of its IR.

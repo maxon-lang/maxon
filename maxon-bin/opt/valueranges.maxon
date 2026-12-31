@@ -487,6 +487,8 @@ type ValueRanges
 	var segs as Count
 	var number as Array with Count
 	var edgeFrom as Array with Count
+	// Beside edgeFrom: what the place is.
+	var offSegment as Array with OffSegment
 	var entered as Count
 	// The walk: the segments on the path, the next child of each and the height of renewed when it was entered; by register
 	// its latest node on the path; and the registers that facts on the path gave a node, each beside the node before.
@@ -549,7 +551,7 @@ type ValueRanges
 	var otherBound as UpperBound
 
 	static function new() returns ValueRanges
-		return ValueRanges{removed: 0, steps: 0, segs: 0, edgeFrom: Array.create(0), entered: 0, editor: Editor.new(), edges: ir.SuccessorVisitor.new(), regs: 0, questions: Array.create(0), questionSegs: Array.create(0), stack: Array.create(0), cursor: Array.create(0), marks: Array.create(0), number: Array.create(0), latest: Array.create(0), renewed: Array.create(0), renewedFrom: Array.create(0), order: Array.create(0), left: Array.create(0), right: Array.create(0), factReg: Array.create(0), factPlace: Array.create(0), factBefore: Array.create(0), factOp: Array.create(0), factUnsigned: Array.create(0), factOther: Array.create(0), factWord: ir.WordList.create(0), factsOf: table.Csr.new(), inputHead: Array.create(0), inputTail: Array.create(0), inputNext: Array.create(0), inputNode: Array.create(0), inputPlace: Array.create(0), watched: Array.create(0), wanted: Array.create(0), work: Array.create(0), useHead: Array.create(0), useNext: Array.create(0), useNode: Array.create(0), useInput: Array.create(0), states: NodeStates.new(), queue: Array.create(0), queued: Array.create(0), awaited: Array.create(0), first: false, pendingNode: Array.create(0), pendingNeed: ir.WordList.create(0), passedOver: Array.create(0), fact: Condition.new(), a: ValueRange.new(), b: ValueRange.new(), out: ValueRange.new(), bound: UpperBound.none(), otherBound: UpperBound.none()}
+		return ValueRanges{removed: 0, steps: 0, segs: 0, edgeFrom: Array.create(0), offSegment: Array.create(0), entered: 0, editor: Editor.new(), edges: ir.SuccessorVisitor.new(), regs: 0, questions: Array.create(0), questionSegs: Array.create(0), stack: Array.create(0), cursor: Array.create(0), marks: Array.create(0), number: Array.create(0), latest: Array.create(0), renewed: Array.create(0), renewedFrom: Array.create(0), order: Array.create(0), left: Array.create(0), right: Array.create(0), factReg: Array.create(0), factPlace: Array.create(0), factBefore: Array.create(0), factOp: Array.create(0), factUnsigned: Array.create(0), factOther: Array.create(0), factWord: ir.WordList.create(0), factsOf: table.Csr.new(), inputHead: Array.create(0), inputTail: Array.create(0), inputNext: Array.create(0), inputNode: Array.create(0), inputPlace: Array.create(0), watched: Array.create(0), wanted: Array.create(0), work: Array.create(0), useHead: Array.create(0), useNext: Array.create(0), useNode: Array.create(0), useInput: Array.create(0), states: NodeStates.new(), queue: Array.create(0), queued: Array.create(0), awaited: Array.create(0), first: false, pendingNode: Array.create(0), pendingNeed: ir.WordList.create(0), passedOver: Array.create(0), fact: Condition.new(), a: ValueRange.new(), b: ValueRange.new(), out: ValueRange.new(), bound: UpperBound.none(), otherBound: UpperBound.none()}
 	end 'new'
 
 	// prove removes each bounds check of f whose index is below its length, with its failure block, and gives whether it
@@ -603,6 +605,7 @@ type ValueRanges
 		entered = 0
 		table.resetCounts(number, n: segs)
 		edgeFrom.clear()
+		offSegment.clear()
 		stack.clear()
 		cursor.clear()
 		marks.clear()
@@ -663,7 +666,7 @@ type ValueRanges
 			if edges.argsCountAt(e) == 0 then continue 'edges'
 			var place = s
 			if branches 'edge'
-				place = self.placeOnEdge(s)
+				place = self.placeOnEdge(s, side: OffSegment.edge(e == trueEdge))
 				self.learnBranch(f, cond: ir.branchCond(f.blockAt(block).term), holds: e == trueEdge, place: place, analysis: analysis)
 			end 'edge'
 			self.passArgs(f, e: e, place: place)
@@ -671,11 +674,12 @@ type ValueRanges
 		end 'edges'
 	end 'enter'
 
-	// placeOnEdge is a new place on an edge that segment s ends in a branch to, or on a side of a select in it.
-	function placeOnEdge(mutates self, s Count) returns Count
+	// placeOnEdge is a new place on an edge that segment s ends in a branch to, or on a side of a select in it, as side says.
+	function placeOnEdge(mutates self, s Count, consumes side OffSegment) returns Count
 		entered = table.successor(entered)
 		number.push(entered)
 		edgeFrom.push(s)
+		offSegment.push(side)
 		return table.predecessor(number.count())
 	end 'placeOnEdge'
 
@@ -691,7 +695,7 @@ type ValueRanges
 	// where holds is false.
 	function passSide(mutates self, f ir.IrFunction, x ir.Instr, given ir.Reg, holds bool, s Count, analysis Analysis)
 		let mark = renewed.count()
-		let place = self.placeOnEdge(s)
+		let place = self.placeOnEdge(s, side: OffSegment.selectSide)
 		self.learnBranch(f, cond: ir.selectCond(x), holds: holds, place: place, analysis: analysis)
 		self.passInto(ir.regIndex(x.dst), given: given, place: place)
 		self.forgetTo(mark)
@@ -827,8 +831,8 @@ type ValueRanges
 		return from < segs and analysis.flow.graph.dominates(from, b: place if place < segs else table.itemAt(edgeFrom, at: place - segs))
 	end 'covers'
 
-	// solve finds what each node that the questions reach is.
-	function solve(mutates self, f ir.IrFunction, analysis Analysis)
+	// solve finds what each node that the questions reach is, and where everyRegister says so every node.
+	function solve(mutates self, f ir.IrFunction, analysis Analysis, everyRegister bool = false)
 		let nodes = sum(regs, b: factReg.count())
 		states.reset(nodes)
 		table.resetCounts(useHead, n: nodes)
@@ -839,7 +843,7 @@ type ValueRanges
 		ir.resetFlags(queued, n: nodes)
 		ir.resetFlags(awaited, n: nodes)
 		queue.clear()
-		self.reachBack(f, analysis: analysis)
+		self.reachBack(f, analysis: analysis, everyRegister: everyRegister)
 		first = true
 		for i in 0 upto order.count() 'rise'
 			let n = table.itemAt(order, at: i)
@@ -874,9 +878,14 @@ type ValueRanges
 
 	// reachBack finds the registers that the questions reach through definitions, facts and edges, and the readers of each
 	// node of theirs. A register that no rule reads the definition of, as the second result of a call is, can be any word.
-	function reachBack(mutates self, f ir.IrFunction, analysis Analysis)
+	function reachBack(mutates self, f ir.IrFunction, analysis Analysis, everyRegister bool)
 		ir.resetFlags(wanted, n: regs)
 		work.clear()
+		if everyRegister 'every'
+			for r in 0 upto regs 'registers'
+				table.pushOnce(work, marked: wanted, at: r)
+			end 'registers'
+		end 'every'
 		for i in 0 upto questions.count() 'questions'
 			let k = table.itemAt(questions, at: i)
 			table.pushOnce(work, marked: wanted, at: ir.regIndex(ir.boundsIndex(f.instrAt(k))))
@@ -892,7 +901,7 @@ type ValueRanges
 					self.reads(r, of: table.itemAt(inputNode, at: input), input: link)
 					link = table.itemAt(inputNext, at: input)
 				end 'inputs'
-			end 'joined' else if at == ir.noDef or not analysis.flow.defs.definedAt(r) or ir.regIndex(f.instrAt(at as Count).dst) != r 'open'
+			end 'joined' else if at == ir.noDef or not analysis.flow.defs.definedAt(r) or f.instrAt(at as Count).dst != ir.regOf(r) 'open'
 				out.setAll()
 				states.store(r, from: out)
 			end 'open' else if f.instrAt(at as Count).op == ir.Opcode.opBin 'operands'
@@ -1239,7 +1248,93 @@ type ValueRanges
 			pendingNeed.push(need)
 		end 'new'
 	end 'pend'
+
+	// claims is what the analysis says of the registers of f, which is as prove takes it, in the order of its walk. A fact that
+	// says no more than the node before it is left out: that one holds from a place that dominates the fact's. So is a fact of
+	// a select's side, which holds at no point of the program: what it gives is claimed of what the select gives.
+	function claims(mutates self, f ir.IrFunction, analysis Analysis) returns Claims
+		if analysis.flow.defs.againReg.count() > 0 then panic("opt: the ranges of a function that defines a register twice")
+		self.walk(f, analysis: analysis)
+		self.solve(f, analysis: analysis, everyRegister: true)
+		var found = Claims.create(0)
+		for i in 0 upto order.count() 'nodes'
+			let n = table.itemAt(order, at: i)
+			if n >= regs and self.repeats(n - regs) then continue 'nodes'
+			let place = try self.placeOfNode(n, analysis: analysis) otherwise continue 'nodes'
+			var range = ValueRange.new()
+			states.load(n, into: range)
+			var by = UpperBound.none()
+			states.loadBound(n, into: by)
+			found.push(Claim.make(ir.regOf(self.regOf(n)), place: place, range: range, bound: by))
+		end 'nodes'
+		return found
+	end 'claims'
+
+	// repeats is whether the fact at place i says no more than the node before it.
+	function repeats(mutates self, i Count) returns bool
+		let n = sum(regs, b: i)
+		let before = table.itemAt(factBefore, at: i)
+		states.load(n, into: a)
+		states.load(before, into: b)
+		if a.never != b.never then return false
+		if a.never then return true
+		if a.low != b.low or a.high != b.high or a.least != b.least or a.most != b.most then return false
+		states.loadBound(n, into: bound)
+		states.loadBound(before, into: otherBound)
+		if not bound.stands then return not otherBound.stands
+		return otherBound.stands and bound.other == otherBound.other and bound.slack == otherBound.slack
+	end 'repeats'
+
+	// placeOfNode is where node n holds from, and throws where that is no point of the program.
+	function placeOfNode(n Count, analysis Analysis) returns ClaimPlace throws Miss
+		if n >= regs 'fact'
+			let place = table.itemAt(factPlace, at: n - regs)
+			if place < segs then return ClaimPlace.segment(place)
+			match table.itemAt(offSegment, at: place - segs) 'side'
+				edge(holds) then return ClaimPlace.edge(table.itemAt(edgeFrom, at: place - segs), holds: holds)
+				selectSide then throw Miss.notFound
+			end 'side'
+		end 'fact'
+		let at = analysis.flow.defs.instrAt(n)
+		if at == ir.noDef then return ClaimPlace.parameter(analysis.flow.segBlockAt(analysis.flow.defs.segAt(n)))
+		return ClaimPlace.result(at as Count)
+	end 'placeOfNode'
 end 'ValueRanges'
+
+// OffSegment is what a place past the segments is.
+union OffSegment
+	// edge: the edge that the branch ending the segment takes where its condition is holds.
+	edge(holds bool)
+	// selectSide: a side of a select in the segment.
+	selectSide
+end 'OffSegment'
+
+// ClaimPlace is where what the analysis says of a register holds from.
+union ClaimPlace
+	// parameter: the start of block, whose parameter the register is.
+	parameter(block Count)
+	// result: behind the instruction at, which defines the register.
+	result(at Count)
+	// segment: the start of the segment s, past a check or a branch.
+	segment(s Count)
+	// edge: the edge that the branch ending the segment s takes where its condition is holds.
+	edge(s Count, holds bool)
+end 'ClaimPlace'
+
+// Claim is a set of words that the analysis says a register lies in wherever it is read from a place on, and its symbolic
+// bound there.
+type Claim
+	var reg as ir.Reg
+	var place as ClaimPlace
+	var range as ValueRange
+	var bound as UpperBound
+
+	static function make(reg ir.Reg, consumes place ClaimPlace, consumes range ValueRange, consumes bound UpperBound) returns Claim
+		return Claim{reg: reg, place: place, range: range, bound: bound}
+	end 'make'
+end 'Claim'
+
+typealias Claims = Array with Claim
 
 // isAtMost is whether most and need together are at most limit.
 function isAtMost(most Count, need ir.Word, limit Count) returns bool

@@ -1,0 +1,217 @@
+// Where --sanitize tests what the range analysis (valueranges.maxon) says of the registers of a function, and what each test
+// holds its register to. The sanitizer writes the tests (Sanitizer.testClaims). A test stands where its claim starts to
+// hold: behind the definition, at the start of a block or of a segment, or at the end of a block for the claim of one edge,
+// which the test then asks of the runs that take that edge alone.
+
+// ClaimedSet is what one test holds its register to.
+union ClaimedSet
+	signedRange(first ir.Word, last ir.Word)
+	unsignedRange(first Count, last Count)
+	// below: the register plus slack is at most the register other, as unsigned words that no sum wraps.
+	below(other ir.Reg, slack Count)
+	// nothing: no run comes here.
+	nothing
+end 'ClaimedSet'
+
+typealias ClaimedSets = Array with ClaimedSet
+
+type ClaimTest
+	var reg as ir.Reg
+	var set as ClaimedSet
+	// cond is the condition of the branch whose edge the claim is of, or noReg, and holds whether that edge is the one taken
+	// where it holds.
+	var cond as ir.Reg
+	var holds as bool
+	var span as ir.Word
+	// subject says in the report where the claim is from.
+	var subject as String
+
+	static function make(reg ir.Reg, consumes set ClaimedSet, cond ir.Reg, holds bool, span ir.Word, consumes subject String) returns ClaimTest
+		return ClaimTest{reg: reg, set: set, cond: cond, holds: holds, span: span, subject: subject}
+	end 'make'
+end 'ClaimTest'
+
+typealias ClaimTestList = Array with ClaimTest
+
+// ClaimPosition is where a test stands: before the instruction at of the old instructions, in block, at being the block's
+// end where it stands behind them all, and seg the segment that is.
+type ClaimPosition
+	var block as Count
+	var at as Count
+	var seg as Count
+
+	static function make(block Count, at Count, seg Count) returns ClaimPosition
+		return ClaimPosition{block: block, at: at, seg: seg}
+	end 'make'
+end 'ClaimPosition'
+
+type ClaimTests
+	var tests as ClaimTestList
+	// By slot, which is an instruction's number plus its block's and after a block's last instruction the slot of its end,
+	// the first and last test there, each as its place in tests plus 1, and by test the next of its slot.
+	var head as Array with Count
+	var tail as Array with Count
+	var next as Array with Count
+	// By block: its first carry instruction and its last, and for a block with none the two ends the wrong way round.
+	var firstCarry as Array with Count
+	var lastCarry as Array with Count
+
+	static function new() returns ClaimTests
+		return ClaimTests{tests: ClaimTestList.create(0), head: Array.create(0), tail: Array.create(0), next: Array.create(0), firstCarry: Array.create(0), lastCarry: Array.create(0)}
+	end 'new'
+
+	// plan finds the tests of claims, which flow's function f gave.
+	function plan(mutates self, f ir.IrFunction, flow ir.Flow, claims Claims)
+		tests.clear()
+		next.clear()
+		let slots = sum(f.instrs.count(), b: f.blocks.count())
+		table.resetCounts(head, n: slots)
+		table.resetCounts(tail, n: slots)
+		self.findCarries(f)
+		for i in 0 upto claims.count() 'claims'
+			self.add(f, flow: flow, claim: claims.get(i))
+		end 'claims'
+	end 'plan'
+
+	// findCarries finds, by block of f, the instructions that a chain of carries can lie between, where nothing but what the
+	// backend's pass lifts out of a chain may stand (carries.maxon).
+	function findCarries(mutates self, f ir.IrFunction)
+		firstCarry.clear()
+		lastCarry.clear()
+		for b in 0 upto f.blocks.count() 'blocks'
+			var first = f.blockAt(b).endAt
+			var last = f.blockAt(b).first
+			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+				if f.instrAt(k).op != ir.Opcode.opCarry then continue 'instrs'
+				first = min(first, k)
+				last = k
+			end 'instrs'
+			firstCarry.push(first)
+			lastCarry.push(last)
+		end 'blocks'
+	end 'findCarries'
+
+	function add(mutates self, f ir.IrFunction, flow ir.Flow, claim Claim)
+		// A constant's own value cannot be wrong.
+		if isConstantDef(f, defOf: flow.defs.instr, r: claim.reg) then return
+		var sets = setsOf(claim)
+		if sets.count() == 0 then return
+		if not claim.range.never and not isOneWord(f.regAt(ir.regIndex(claim.reg))) then return
+		let start = startOf(f, flow: flow, claim: claim)
+		let cond = start.cond
+		let position = start.position.clone()
+		for set in sets.drain() 'sets'
+			let spot = match set 'set'
+				below(other, _) gives whereBoth(f, flow: flow, position: position, other: other, conditional: cond != ir.noReg)
+				signedRange or
+				unsignedRange or
+				nothing gives position.clone()
+			end 'set'
+			self.put(f, position: spot, test: ClaimTest.make(claim.reg, set: set.clone(), cond: cond, holds: start.holds, span: start.span, subject: start.subject.clone()))
+		end 'sets'
+	end 'add'
+
+	// put files test at position, moved past the takes of a call and past a chain of carries, which nothing may come between.
+	function put(mutates self, f ir.IrFunction, position ClaimPosition, consumes test ClaimTest)
+		var at = position.at
+		let last = table.itemAt(lastCarry, at: position.block)
+		if at > table.itemAt(firstCarry, at: position.block) and at <= last then at = table.successor(last)
+		if at > f.blockAt(position.block).first then at = table.successor(ir.lastOfCall(f, k: table.predecessor(at)))
+		tests.push(test)
+		next.push(noChain)
+		chainAppend(head, tail: tail, next: next, at: sum(at, b: position.block), link: tests.count())
+	end 'put'
+end 'ClaimTests'
+
+// ClaimStart is where a claim starts to hold: the position of its test, the condition of the branch whose edge it is of, as
+// ClaimTest holds it, and what the report says of the place.
+type ClaimStart
+	var position as ClaimPosition
+	var cond as ir.Reg
+	var holds as bool
+	var span as ir.Word
+	var subject as String
+
+	static function make(consumes position ClaimPosition, cond ir.Reg, holds bool, span ir.Word, consumes subject String) returns ClaimStart
+		return ClaimStart{position: position, cond: cond, holds: holds, span: span, subject: subject}
+	end 'make'
+
+	// at is a start that holds wherever its test is, whose report names the statement of the instruction there.
+	static function at(f ir.IrFunction, consumes position ClaimPosition, consumes subject String) returns ClaimStart
+		let span = spanBefore(f, position: position)
+		return ClaimStart{position: position, cond: ir.noReg, holds: false, span: span, subject: subject}
+	end 'at'
+end 'ClaimStart'
+
+function startOf(f ir.IrFunction, flow ir.Flow, claim Claim) returns ClaimStart
+	return match claim.place 'place'
+		parameter(block) gives ClaimStart.at(f, position: ClaimPosition.make(block, at: f.blockAt(block).first, seg: flow.segBaseAt(block)), subject: "of a block's parameter")
+		result(at) gives resultStart(f, flow: flow, reg: claim.reg, at: at)
+		segment(s) gives ClaimStart.at(f, position: ClaimPosition.make(flow.segBlockAt(s), at: flow.segFirstAt(s), seg: s), subject: "past a check or a branch")
+		edge(s, holds) gives edgeStart(f, flow: flow, s: s, holds: holds)
+	end 'place'
+end 'startOf'
+
+function resultStart(f ir.IrFunction, flow ir.Flow, reg ir.Reg, at Count) returns ClaimStart
+	let seg = flow.defs.segAt(ir.regIndex(reg))
+	return ClaimStart.make(ClaimPosition.make(flow.segBlockAt(seg), at: table.successor(at), seg: seg), cond: ir.noReg, holds: false, span: ir.spanAt(f, k: at), subject: "of the result of {ir.opcodeName(f.instrAt(at).op)}")
+end 'resultStart'
+
+// edgeStart is the start of a claim of an edge: the end of the branch's block, ahead of the words its way out gives back.
+function edgeStart(f ir.IrFunction, flow ir.Flow, s Count, holds bool) returns ClaimStart
+	let block = flow.segBlockAt(s)
+	return ClaimStart.make(ClaimPosition.make(block, at: ir.firstGiven(f, b: block), seg: s), cond: ir.branchCond(f.blockAt(block).term), holds: holds, span: f.blockAt(block).term.span, subject: "on an edge of a branch")
+end 'edgeStart'
+
+// isOneWord is whether a register of kind holds one word that a test can compare. One of another kind can be given a set,
+// where edges pass it nothing but constants, but no question of the analysis reads that set.
+function isOneWord(kind ir.IrKind) returns bool
+	return match kind 'kind'
+		kindScalar or
+		kindManaged gives true
+		kindString or
+		kindVector or
+		kindVector256 or
+		kindTagged gives false
+	end 'kind'
+end 'isOneWord'
+
+// setsOf is what there is to test of claim: nothing of a set that is every word.
+function setsOf(claim Claim) returns ClaimedSets
+	var sets = ClaimedSets.create(0)
+	if claim.range.never 'never'
+		sets.push(ClaimedSet.nothing)
+		return sets
+	end 'never'
+	let low = claim.range.low
+	let high = claim.range.high
+	let signed = low > ir.minWord or high < ir.maxWord
+	if signed then sets.push(ClaimedSet.signedRange(low, last: high))
+	let least = claim.range.least
+	let most = claim.range.most
+	// A set that lies on one side of the sign bit is the same words read either way, which one test holds.
+	let same = (low < 0) == (high < 0) and least == ir.bitsOfWord(low) and most == ir.bitsOfWord(high)
+	if (least > 0 or most < ir.allBits) and not same then sets.push(ClaimedSet.unsignedRange(least, last: most))
+	if claim.bound.stands then sets.push(ClaimedSet.below(claim.bound.other, slack: ir.bitsOfWord(claim.bound.slack)))
+	return sets
+end 'setsOf'
+
+// spanBefore is the span of what stands at position, which is the way out of its block where no instruction does.
+function spanBefore(f ir.IrFunction, position ClaimPosition) returns ir.Word
+	if position.at == f.blockAt(position.block).endAt then return f.blockAt(position.block).term.span
+	return ir.spanAt(f, k: position.at)
+end 'spanBefore'
+
+// whereBoth is where a test of a bound by other stands: at position where other is defined there, and else behind its
+// definition, the first place that has both, which position then dominates.
+function whereBoth(f ir.IrFunction, flow ir.Flow, position ClaimPosition, other ir.Reg, conditional bool) returns ClaimPosition
+	if flow.reaches(other, seg: position.seg, key: table.successor(position.at)) then return ClaimPosition.make(position.block, at: position.at, seg: position.seg)
+	let o = ir.regIndex(other)
+	if conditional or not flow.defs.definedAt(o) then panic("opt: a bound by a register that no place of its claim has, in {ir.panicName(f)}")
+	let seg = flow.defs.segAt(o)
+	let block = flow.segBlockAt(seg)
+	if block != position.block and not flow.graph.dominates(position.seg, b: seg) then panic("opt: a bound by a register of another path than its claim, in {ir.panicName(f)}")
+	let at = flow.defs.instrAt(o)
+	if at == ir.noDef then return ClaimPosition.make(block, at: f.blockAt(block).first, seg: seg)
+	return ClaimPosition.make(block, at: table.successor(at as Count), seg: seg)
+end 'whereBoth'

@@ -491,10 +491,19 @@ function lessOne(mutates s FitStart, checked bool)
 	returnFrom(s, block: s.entry)
 end 'lessOne'
 
-test 'a difference that may wrap has a range only past its check'
+// belowNext checks 0 against the index and 1 added with no check, which is 0 where the index is the greatest word.
+function belowNext(mutates s FitStart)
+	let next = plus(s, block: s.entry, value: s.index, by: 1)
+	let zero = fitsKonst(s.b, block: s.entry, value: 0)
+	sumsBounds(s.b, block: s.entry, index: zero, length: next)
+	returnFrom(s, block: s.entry)
+end 'belowNext'
+
+test 'a difference or a sum that may wrap has a range only past its check'
 	expectProofs("checked", removed: 1, shape: function(mutates s FitStart) gives lessOne(s, checked: true))
 	expectProofs("unchecked", removed: 0, shape: function(mutates s FitStart) gives lessOne(s, checked: false))
-end 'a difference that may wrap has a range only past its check'
+	expectProofs("an unchecked sum", removed: 0, shape: function(mutates s FitStart) gives belowNext(s))
+end 'a difference or a sum that may wrap has a range only past its check'
 
 // LimitPlace is where the limit of a counter is made: above its loop, or in the loop's header, anew in each turn.
 enum LimitPlace
@@ -538,8 +547,10 @@ enum EntryShape
 	any
 	// unreached is any word, from a block that nothing goes to.
 	unreached
-	// secondResult is the error word of a call, which is no result that a rule reads.
+	// secondResult is the error word of a call, which is no result that a rule reads, and errorAlone that of a call that
+	// gives no result.
 	secondResult
+	errorAlone
 end 'EntryShape'
 
 // readParameter reads below 8 at the parameter of a block that two entries of an irreducible loop pass a value to.
@@ -551,11 +562,11 @@ function readParameter(mutates s FitStart, shape EntryShape)
 	let c = s.b.blockParam(other, kind: ir.IrKind.kindScalar)
 	let three = fitsKonst(s.b, block: s.entry, value: 3)
 	var given = s.index if shape == EntryShape.any else three
-	if shape == EntryShape.secondResult 'call'
+	if shape == EntryShape.secondResult or shape == EntryShape.errorAlone 'call'
 		given = s.b.f.newReg(ir.IrKind.kindScalar)
 		let start = s.b.f.args.count()
 		s.b.f.args.push(s.length)
-		let result = s.b.f.newReg(ir.IrKind.kindScalar)
+		let result = ir.noReg if shape == EntryShape.errorAlone else s.b.f.newReg(ir.IrKind.kindScalar)
 		s.b.emit(s.entry, i: ir.newCallWitness(result, recv: ir.ReceiverConv.receiverLent, slot: 0, argsStart: ir.regOf(start), argsCount: ir.regOf(1), errReg: given, floatResult: false, lends: false, ownedResult: false, fallible: true))
 	end 'call'
 	let both = s.b.branchWith(s.length, ifTrue: one, trueArgs: ir.regs1(three), ifFalse: other, falseArgs: ir.regs1(given))
@@ -572,6 +583,7 @@ test 'a parameter is what every edge that something takes gives it'
 	expectProofs("any word at the other entry of the loop", removed: 0, shape: function(mutates s FitStart) gives readParameter(s, shape: EntryShape.any))
 	expectProofs("a block that nothing goes to", removed: 1, shape: function(mutates s FitStart) gives readParameter(s, shape: EntryShape.unreached))
 	expectProofs("the error of a call", removed: 0, shape: function(mutates s FitStart) gives readParameter(s, shape: EntryShape.secondResult))
+	expectProofs("the error of a call with no result", removed: 0, shape: function(mutates s FitStart) gives readParameter(s, shape: EntryShape.errorAlone))
 end 'a parameter is what every edge that something takes gives it'
 
 // choose is a select in block of ifTrue where cond is not 0, and of ifFalse where it is.

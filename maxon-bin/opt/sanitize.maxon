@@ -14,6 +14,9 @@
 // (expand.maxon): a test that passes costs a compare and a branch. What each read gave is then tested too, by a test that
 // comes back to the code (sanitizereads.maxon).
 //
+// Before all of these, what the range analysis says of the registers of the copy is tested, since a check written first would
+// tell the analysis facts (sanitizeranges.maxon).
+//
 // A division with a proof that some operands belie (ir.isTestableDivision) is tested the same way, right before it, on the
 // registers it reads, as the interpreter's requireProvenDivision tests it.
 //
@@ -49,9 +52,10 @@ export type Sanitizer
 	// place is where the access being tested is, which its report names (ir.namedPlace).
 	var place as String
 	var reads as ReadChecks
+	var claimed as ClaimTests
 
 	export static function new() returns Sanitizer
-		return Sanitizer{source: ir.RegList.create(0), sourceOf: Array.create(0), tables: Array.create(0), stored: Array.create(0), shortCounts: Array.create(0), made: ir.InstrList.create(0), rw: Rewriting.new(), place: "", reads: ReadChecks.new()}
+		return Sanitizer{source: ir.RegList.create(0), sourceOf: Array.create(0), tables: Array.create(0), stored: Array.create(0), shortCounts: Array.create(0), made: ir.InstrList.create(0), rw: Rewriting.new(), place: "", reads: ReadChecks.new(), claimed: ClaimTests.new()}
 	end 'new'
 
 	// sanitize writes the checks of f, a function of the module of p that ms holds, and says whether it had a place for one.
@@ -63,6 +67,127 @@ export type Sanitizer
 		let read = reads.test(f, p: p, name: name)
 		return operations or read
 	end 'sanitize'
+
+	// testClaims writes into f, a function of the module of p that ms holds, not counting the bodies it holds, the tests of what
+	// ranges says of its registers (sanitizeranges.maxon), and says whether there was one. It comes before sanitize, whose
+	// checks would be facts to the analysis.
+	function testClaims(mutates self, mutates f ir.IrFunction, p ast.Project, ms ast.ModuleState, mutates ranges ValueRanges, mutates analysis Analysis) returns bool
+		analysis.dominators(f)
+		claimed.plan(f, flow: analysis.flow, claims: ranges.claims(f, analysis: analysis))
+		if claimed.tests.count() == 0 then return false
+		let name = ir.irSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: f)
+		let blocks = f.blocks.count()
+		var b = 0 as Count
+		var old = rw.begin(f)
+		for x in old.drain() 'instrs'
+			while rw.walk.endsAt(f, k: rw.k) 'ends'
+				self.endClaimedBlock(f, p: p, name: name, b: b)
+				b = table.successor(b)
+			end 'ends'
+			rw.reach(f, x: x)
+			self.writeClaims(f, p: p, name: name, slot: sum(rw.k, b: b))
+			f.instrs.push(x)
+			rw.next(f)
+		end 'instrs'
+		while b < blocks 'last'
+			self.endClaimedBlock(f, p: p, name: name, b: b)
+			b = table.successor(b)
+		end 'last'
+		rw.finish(f, old: old)
+		return true
+	end 'testClaims'
+
+	function endClaimedBlock(mutates self, mutates f ir.IrFunction, p ast.Project, name String, b Count)
+		let past = f.instrs.count()
+		self.writeClaims(f, p: p, name: name, slot: sum(rw.k, b: b))
+		rw.endBlock(f, b: b, anchorEnd: past)
+	end 'endClaimedBlock'
+
+	// writeClaims writes the tests that stand at slot.
+	function writeClaims(mutates self, mutates f ir.IrFunction, p ast.Project, name String, slot Count)
+		var link = table.itemAt(claimed.head, at: slot)
+		while link != noChain 'tests'
+			let i = table.predecessor(link)
+			link = table.itemAt(claimed.next, at: i)
+			let test = (try claimed.tests.get(i) otherwise panic("opt: a test past those planned")).clone()
+			place = ir.namedPlace(p, f: f, name: name, span: test.span)
+			self.testClaim(f, test: test)
+		end 'tests'
+	end 'writeClaims'
+
+	function testClaim(mutates self, mutates f ir.IrFunction, test ClaimTest)
+		var taken = ir.noReg
+		if test.cond != ir.noReg 'edge'
+			let zero = constReg(f, value: 0)
+			taken = unsignedComparison(f, op: ir.CmpOp.cmpNe if test.holds else ir.CmpOp.cmpEq, left: test.cond, right: zero)
+		end 'edge'
+		match test.set 'set'
+			signedRange(first, last) then self.testRange(f, value: test.reg, first: first, last: last, unsigned: false, taken: taken, what: "the signed range {test.subject}")
+			unsignedRange(first, last) then self.testRange(f, value: test.reg, first: ir.wordOfBits(first), last: ir.wordOfBits(last), unsigned: true, taken: taken, what: "the unsigned range {test.subject}")
+			below(other, slack) then self.testSymbolicBound(f, value: test.reg, other: other, slack: slack, taken: taken, what: "the bound {test.subject}")
+			nothing then self.testNoValue(f, taken: taken, what: "no value {test.subject}")
+		end 'set'
+	end 'testClaim'
+
+	// testNoValue writes the test that no run comes here: 0 below 0.
+	function testNoValue(mutates self, mutates f ir.IrFunction, taken ir.Reg, what String)
+		let zero = constReg(f, value: 0)
+		self.testClaimed(f, value: zero, limit: zero, taken: taken, symbol: ir.Rt.rtSanitizeNoValue, what: what, details: Array.create(0))
+	end 'testNoValue'
+
+	// testRange writes the test that value lies from first to last, read as unsigned says: less first, which wraps, it is
+	// then below the number of words from first to last.
+	function testRange(mutates self, mutates f ir.IrFunction, value ir.Reg, first ir.Word, last ir.Word, unsigned bool, taken ir.Reg, what String)
+		var offset = value
+		if first != 0 'offset'
+			let start = constReg(f, value: first)
+			offset = uncheckedOp(f, op: ir.BinOp.binSub, left: value, right: start)
+		end 'offset'
+		let words = ir.wrapAdd(ir.wrapSub(ir.bitsOfWord(last), b: ir.bitsOfWord(first)), b: 1)
+		let limit = constReg(f, value: ir.wordOfBits(words))
+		let details = [value, self.trapWord(f, value: first), self.trapWord(f, value: last), self.trapWord(f, value: 1 if unsigned else 0)]
+		self.testClaimed(f, value: offset, limit: limit, taken: taken, symbol: ir.Rt.rtSanitizeValueRange, what: what, details: details)
+	end 'testRange'
+
+	// testSymbolicBound writes the test that value plus slack is at most other, as two tests that no sum wraps in: other at
+	// least slack, and then value at most other less slack.
+	function testSymbolicBound(mutates self, mutates f ir.IrFunction, value ir.Reg, other ir.Reg, slack Count, taken ir.Reg, what String)
+		if slack == 0 'none'
+			let above = unsignedComparison(f, op: ir.CmpOp.cmpGt, left: value, right: other)
+			let one = constReg(f, value: 1)
+			self.testClaimedBound(f, value: above, limit: one, taken: taken, what: what, of: value, slack: slack, other: other)
+			return
+		end 'none'
+		let less = constReg(f, value: ir.wordOfBits(table.predecessor(slack)))
+		self.testClaimedBound(f, value: less, limit: other, taken: taken, what: what, of: value, slack: slack, other: other)
+		var limit = other
+		if slack > 1 then limit = uncheckedOp(f, op: ir.BinOp.binSub, left: other, right: less)
+		self.testClaimedBound(f, value: value, limit: limit, taken: taken, what: what, of: value, slack: slack, other: other)
+	end 'testSymbolicBound'
+
+	function testClaimedBound(mutates self, mutates f ir.IrFunction, value ir.Reg, limit ir.Reg, taken ir.Reg, what String, of ir.Reg, slack Count, other ir.Reg)
+		let details = [of, self.trapWord(f, value: ir.wordOfBits(slack)), other]
+		self.testClaimed(f, value: value, limit: limit, taken: taken, symbol: ir.Rt.rtSanitizeValueBound, what: what, details: details)
+	end 'testClaimedBound'
+
+	// testClaimed is testBelow, asked only of the runs where taken is 1 where it is a register.
+	function testClaimed(mutates self, mutates f ir.IrFunction, value ir.Reg, limit ir.Reg, taken ir.Reg, symbol ir.Rt, what String, details Array with ir.Reg)
+		if taken == ir.noReg 'always'
+			self.testBelow(f, value: value, limit: limit, symbol: symbol, what: what, details: details)
+			return
+		end 'always'
+		let past = unsignedComparison(f, op: ir.CmpOp.cmpGe, left: value, right: limit)
+		let failed = uncheckedOp(f, op: ir.BinOp.binAnd, left: past, right: taken)
+		let one = constReg(f, value: 1)
+		self.testBelow(f, value: failed, limit: one, symbol: symbol, what: what, details: details)
+	end 'testClaimed'
+
+	// trapWord is a register of value that the next trap block makes.
+	function trapWord(mutates self, mutates f ir.IrFunction, value ir.Word) returns ir.Reg
+		let r = f.newReg(ir.IrKind.kindScalar)
+		rw.traps.push(ir.newConst(r, value: value))
+		return r
+	end 'trapWord'
 
 	// testShifts writes, before each shift of f that is emitted with no test of its count, the test that the count is below
 	// 64, as the interpreter's execBin makes it. A shift by a constant below 64 has none to make.
@@ -148,8 +273,7 @@ export type Sanitizer
 		end 'signed'
 		let either = uncheckedOp(f, op: ir.BinOp.binOr, left: left, right: right)
 		let limit = constReg(f, value: (ast.maxUnsigned32 + 1) as ir.Word)
-		let readsUnsigned = f.newReg(ir.IrKind.kindScalar)
-		rw.traps.push(ir.newConst(readsUnsigned, value: 1 if unsigned else 0))
+		let readsUnsigned = self.trapWord(f, value: 1 if unsigned else 0)
 		self.testBelow(f, value: either, limit: limit, symbol: ir.Rt.rtSanitizeDivisionOperand, what: ir.provenDivisionSubject(x), details: [ir.binLeft(x), ir.binRight(x), readsUnsigned])
 	end 'testHalfOperands'
 
@@ -391,6 +515,13 @@ function uncheckedOp(mutates f ir.IrFunction, op ir.BinOp, left ir.Reg, right ir
 	f.instrs.push(ir.newBin(r, op: op, left: left, right: right, unsigned: true, fail: ir.noBlock))
 	return r
 end 'uncheckedOp'
+
+// unsignedComparison is the register of an unsigned comparison of left and right, which f's instructions then end in.
+function unsignedComparison(mutates f ir.IrFunction, op ir.CmpOp, left ir.Reg, right ir.Reg) returns ir.Reg
+	let r = f.newReg(ir.IrKind.kindScalar)
+	f.instrs.push(ir.newCmp(r, op: op, left: left, right: right, unsigned: true))
+	return r
+end 'unsignedComparison'
 
 // textReg is a register of a String of text, which out makes.
 function textReg(mutates f ir.IrFunction, mutates out ir.InstrList, consumes text String) returns ir.Reg

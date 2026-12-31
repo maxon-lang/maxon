@@ -1,0 +1,78 @@
+// Where the tests of what the range analysis says stand (sanitizeranges.maxon).
+
+// claimedChain is a function of one block with two links of a chain of carries, whose outs the analysis claims are 0 or 1.
+function claimedChain(mutates f ir.IrFunction)
+	let zero = pairsZero(f)
+	var carry = zero
+	var sum = zero
+	for link in 0 upto 2 'links'
+		let left = pairsParam(f, param: link * 2)
+		let right = pairsParam(f, param: link * 2 + 1)
+		sum = pairsCarry(f, op: ir.CarryOp.carrySum, left: left, right: right, carryIn: carry)
+		carry = pairsCarry(f, op: ir.CarryOp.carryCarryOut, left: left, right: right, carryIn: carry)
+	end 'links'
+	endInOneBlock(f, ret: sum)
+end 'claimedChain'
+
+test 'no test of a range stands between the links of a chain of carries'
+	var p = ir.irProject()
+	var f = ir.IrFunction.new(0 as ast.FuncID, name: "chain", paramCount: 4)
+	claimedChain(f)
+	ir.markOrigins(f)
+	var sanitizer = Sanitizer.new()
+	var ranges = ValueRanges.new()
+	var analysis = Analysis.new()
+	if not sanitizer.testClaims(f, p: p, ms: ast.ModuleState.ofProject(), ranges: ranges, analysis: analysis) then panic("claimed: nothing of the chain is tested")
+	ir.expectVerified("claimed chain", p: p, f: f, optimized: true)
+	var carries = 0 as Count
+	var tests = 0 as Count
+	for x in f.instrs 'instrs'
+		if x.op == ir.Opcode.opCarry then carries = table.successor(carries)
+		if x.op != ir.Opcode.opBounds then continue 'instrs'
+		tests = table.successor(tests)
+		if carries > 0 and carries < 4 then panic("claimed: a test after {carries} of the 4 instructions of the chain")
+	end 'instrs'
+	if tests == 0 then panic("claimed: no test of an out of the chain")
+end 'no test of a range stands between the links of a chain of carries'
+
+// ClaimedSelect is a function of one block that chooses its index where it is below 8, and 7 where it is not, as the tests of
+// its ranges left it: whether a test reads the index, which a side of the select alone says something of, and whether one
+// reads what the select gives behind it.
+type ClaimedSelect
+	var readsSide as bool
+	var testsChosen as bool
+
+	static function tested() returns ClaimedSelect
+		var p = ir.irProject()
+		var s = FitStart.start("chosen")
+		let eight = fitsKonst(s.b, block: s.entry, value: 8)
+		let seven = fitsKonst(s.b, block: s.entry, value: 7)
+		let below = fitsCmp(s.b, block: s.entry, op: ir.CmpOp.cmpLt, left: s.index, right: eight)
+		let chosen = choose(s, block: s.entry, cond: below, ifTrue: s.index, ifFalse: seven)
+		s.b.terminate(s.entry, t: ir.newRet(chosen))
+		var f = s.b.finish()
+		ir.markOrigins(f)
+		var sanitizer = Sanitizer.new()
+		var ranges = ValueRanges.new()
+		var analysis = Analysis.new()
+		_ = sanitizer.testClaims(f, p: p, ms: ast.ModuleState.ofProject(), ranges: ranges, analysis: analysis)
+		ir.expectVerified("claimed select", p: p, f: f, optimized: true)
+		var found = ClaimedSelect{readsSide: false, testsChosen: false}
+		var past = false
+		for x in f.instrs 'instrs'
+			if x.op == ir.Opcode.opSelect then past = true
+			if x.op != ir.Opcode.opBounds then continue 'instrs'
+			if ir.boundsIndex(x) == s.index then found.readsSide = true
+			if past and ir.boundsIndex(x) == chosen then found.testsChosen = true
+		end 'instrs'
+		return found
+	end 'tested'
+end 'ClaimedSelect'
+
+test 'what a select gives is tested behind the select'
+	if not ClaimedSelect.tested().testsChosen then panic("claimed: no test of what the select gives behind it")
+end 'what a select gives is tested behind the select'
+
+test 'what a side of a select says of a register is tested nowhere'
+	if ClaimedSelect.tested().readsSide then panic("claimed: a test of what one side alone says")
+end 'what a side of a select says of a register is tested nowhere'
