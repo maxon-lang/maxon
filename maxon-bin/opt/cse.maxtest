@@ -304,31 +304,47 @@ test 'a check that reads a comparison its path decides still says that it passed
 	if cse.merged != 1 then panic("{cse.merged} instructions merged: the second of two equal checked sums cannot fail")
 end 'a check that reads a comparison its path decides still says that it passed'
 
-// shiftedTwice is a function that shifts x by one count in a block that a branch alone enters and again in the block that
-// one jumps to, each shift proven where the flags say. The count is the branch's own condition where known says so, which
-// the path then knows, so the first shift is written again with its number.
-function shiftedTwice(mutates p ast.Project, firstProven bool, secondProven bool, known bool) returns ir.IrFunction
+// BinForm is a Bin as a test emits it: its operator, how it reads its operands and what it says the checker proved of them.
+type BinForm
+	export var op as ir.BinOp
+	export var unsigned as bool
+	export var proven as bool
+	export var fits as bool
+
+	static function shift(proven bool) returns BinForm
+		return BinForm{op: ir.BinOp.binShl, unsigned: true, proven: proven, fits: false}
+	end 'shift'
+
+	static function quotient(proven bool, fits bool) returns BinForm
+		return BinForm{op: ir.BinOp.binDiv, unsigned: false, proven: proven, fits: fits}
+	end 'quotient'
+end 'BinForm'
+
+// appliedTwice is a function that applies a Bin to x and y in a block that a branch alone enters and again in the block
+// that one jumps to, in the form that each says. The right operand is the branch's own condition where known says so,
+// which the path then knows, so the first of the two is written again with its number.
+function appliedTwice(mutates p ast.Project, first BinForm, second BinForm, known bool) returns ir.IrFunction
 	var s = TwoWords.start(p)
-	let first = s.b.block()
-	let second = s.b.block()
+	let early = s.b.block()
+	let late = s.b.block()
 	let other = s.b.block()
-	let nonZero = s.b.cmp(s.entry, op: ir.CmpOp.cmpNe, left: s.y, right: s.x)
-	s.b.branchWith(s.entry, cond: nonZero, ifTrue: first, trueArgs: ir.RegList.create(0), ifFalse: other, falseArgs: ir.RegList.create(0))
-	let count = nonZero if known else s.y
-	let early = shiftedBy(s.b.b, block: first, value: s.x, count: count, proven: firstProven)
-	s.b.jumpTo(first, target: second, args: ir.RegList.create(0))
-	let late = shiftedBy(s.b.b, block: second, value: s.x, count: count, proven: secondProven)
-	let sum = s.b.bin(second, op: ir.BinOp.binAdd, left: early, right: late, fail: ir.noBlock)
-	s.b.b.terminate(second, t: ir.newRet(sum))
+	let differ = s.b.cmp(s.entry, op: ir.CmpOp.cmpNe, left: s.y, right: s.x)
+	s.b.branchWith(s.entry, cond: differ, ifTrue: early, trueArgs: ir.RegList.create(0), ifFalse: other, falseArgs: ir.RegList.create(0))
+	let right = differ if known else s.y
+	let one = applied(s.b.b, block: early, left: s.x, right: right, form: first)
+	s.b.jumpTo(early, target: late, args: ir.RegList.create(0))
+	let two = applied(s.b.b, block: late, left: s.x, right: right, form: second)
+	let sum = s.b.bin(late, op: ir.BinOp.binAdd, left: one, right: two, fail: ir.noBlock)
+	s.b.b.terminate(late, t: ir.newRet(sum))
 	s.b.returnsConstant(other, value: 0)
 	return s.b.b.finish()
-end 'shiftedTwice'
+end 'appliedTwice'
 
-function shiftedBy(mutates b ir.Builder, block ir.BlockID, value ir.Reg, count ir.Reg, proven bool) returns ir.Reg
+function applied(mutates b ir.Builder, block ir.BlockID, left ir.Reg, right ir.Reg, form BinForm) returns ir.Reg
 	let r = b.f.newReg(ir.IrKind.kindScalar)
-	b.emit(block, i: ir.newBin(r, op: ir.BinOp.binShl, left: value, right: count, unsigned: true, fail: ir.noBlock, proven: proven))
+	b.emit(block, i: ir.newBin(r, op: form.op, left: left, right: right, unsigned: form.unsigned, fail: ir.noBlock, proven: form.proven, fits: form.fits))
 	return r
-end 'shiftedBy'
+end 'applied'
 
 test 'a tested shift and a proven one of the same operands are one, tested unless both are proven, in the copy that took the kept one s place too'
 	var p = ir.irProject()
@@ -336,7 +352,7 @@ test 'a tested shift and a proven one of the same operands are one, tested unles
 	for firstProven in either 'first'
 		for secondProven in either 'second'
 			for known in either 'known'
-				var f = shiftedTwice(p, firstProven: firstProven, secondProven: secondProven, known: known)
+				var f = appliedTwice(p, first: BinForm.shift(firstProven), second: BinForm.shift(secondProven), known: known)
 				_ = eliminated(f)
 				var shifts = 0 as Count
 				for x in f.instrs 'instrs'
@@ -349,6 +365,25 @@ test 'a tested shift and a proven one of the same operands are one, tested unles
 		end 'second'
 	end 'first'
 end 'a tested shift and a proven one of the same operands are one, tested unless both are proven, in the copy that took the kept one s place too'
+
+test 'two quotients of the same operands are one whatever each proves, and the one that stands keeps what it proved'
+	var p = ir.irProject()
+	let forms = [BinForm.quotient(true, fits: true), BinForm.quotient(true, fits: false), BinForm.quotient(false, fits: true)]
+	for first in forms 'first'
+		for second in forms 'second'
+			var f = appliedTwice(p, first: first, second: second, known: false)
+			_ = eliminated(f)
+			var quotients = 0 as Count
+			for x in f.instrs 'instrs'
+				if x.op != ir.Opcode.opBin or ir.binOp(x) != ir.BinOp.binDiv then continue 'instrs'
+				quotients = quotients + 1
+				Expect.equal(ir.isProvenNarrowDivision(x), expected: first.proven)
+				Expect.equal(ir.isProvenOverflowFree(x), expected: first.fits)
+			end 'instrs'
+			Expect.equal(quotients, expected: 1)
+		end 'second'
+	end 'first'
+end 'two quotients of the same operands are one whatever each proves, and the one that stands keeps what it proved'
 
 // Interposed is what stands between the read of a place and the store of the word read there.
 enum Interposed

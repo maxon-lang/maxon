@@ -137,13 +137,46 @@ export let failBelow = 16 as Byte
 // failAbove is a result above the maximum of its type that the word still holds.
 export let failAbove = 32 as Byte
 
-// CountProof is what the range analysis says of a shift's count, over every judgement it made of the shift: a count is
-// proven below 64 where one judgement says so and none says otherwise.
-export enum CountProof
-	countUnjudged
-	countBelowWord
-	countUnproven
-end 'CountProof'
+// OperandFacts is what the range analysis proves of the operands of a shift, a division or a remainder, from the spans
+// they have where the operator runs.
+export type OperandFacts
+	// countBelowWord is a shift's count from 0 to 63.
+	export var countBelowWord as bool
+	// bothUnsigned32 and bothSigned32 are both operands among the values of 32 bits, read as unsigned or as signed.
+	export var bothUnsigned32 as bool
+	export var bothSigned32 as bool
+	// noPairWord and noPairHalf are operands that never are the pair whose signed quotient overflows: the least value of a
+	// word, or of 32 bits, over -1.
+	export var noPairWord as bool
+	export var noPairHalf as bool
+
+	export static function make(countBelowWord bool, bothUnsigned32 bool, bothSigned32 bool, noPairWord bool, noPairHalf bool) returns OperandFacts
+		return OperandFacts{countBelowWord: countBelowWord, bothUnsigned32: bothUnsigned32, bothSigned32: bothSigned32, noPairWord: noPairWord, noPairHalf: noPairHalf}
+	end 'make'
+
+	export static function unproven() returns OperandFacts
+		return OperandFacts.make(false, bothUnsigned32: false, bothSigned32: false, noPairWord: false, noPairHalf: false)
+	end 'unproven'
+
+	// both is what two judgements of the same operands each prove.
+	export function both(other OperandFacts) returns OperandFacts
+		return OperandFacts.make(countBelowWord and other.countBelowWord, bothUnsigned32: bothUnsigned32 and other.bothUnsigned32, bothSigned32: bothSigned32 and other.bothSigned32, noPairWord: noPairWord and other.noPairWord, noPairHalf: noPairHalf and other.noPairHalf)
+	end 'both'
+end 'OperandFacts'
+
+// OperandProof is the meet of every judgement the range analysis made of an operation's operands: a fact holds where
+// every judgement made it. No code that runs is left unjudged.
+export union OperandProof
+	unjudged
+	judged(facts OperandFacts)
+
+	export function proven() returns OperandFacts
+		return match self 'proof'
+			unjudged gives OperandFacts.unproven()
+			judged(facts) gives facts.both(facts)
+		end 'proof'
+	end 'proven'
+end 'OperandProof'
 
 export type ArithInfo
 	export var operand as TypeID
@@ -151,20 +184,20 @@ export type ArithInfo
 	export var fails as Byte
 	export var unreached as bool
 	export var checkedFail as bool
-	export var shiftCount as CountProof
+	export var operands as OperandProof
 
 	export static function make(operand TypeID, word TypeID, fails Byte, unreached bool, checkedFail bool) returns ArithInfo
-		return ArithInfo{operand: operand, word: word, fails: fails, unreached: unreached, checkedFail: checkedFail, shiftCount: CountProof.countUnjudged}
+		return ArithInfo{operand: operand, word: word, fails: fails, unreached: unreached, checkedFail: checkedFail, operands: OperandProof.unjudged}
 	end 'make'
 
-	// judgeCount takes one judgement of the shift's count: whether it lies from 0 to 63 there.
-	export function judgeCount(mutates self, belowWord bool)
-		if not belowWord 'unproven'
-			shiftCount = CountProof.countUnproven
-		end 'unproven' else if shiftCount == CountProof.countUnjudged 'first'
-			shiftCount = CountProof.countBelowWord
-		end 'first'
-	end 'judgeCount'
+	// judge takes one judgement of the operation's operands.
+	export function judge(mutates self, found OperandFacts)
+		let met = match self.operands 'prior'
+			unjudged gives found.both(found)
+			judged(facts) gives facts.both(found)
+		end 'prior'
+		operands = OperandProof.judged(met)
+	end 'judge'
 end 'ArithInfo'
 
 export type NameInfo

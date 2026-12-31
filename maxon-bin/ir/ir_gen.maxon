@@ -13,7 +13,7 @@ export typealias Index = int(-1 to 2147483647)
 export typealias Word = int(i64.min to i64.max)
 
 // FlagBits is the flags of an instruction or a terminator, a bit for each.
-export typealias FlagBits = bits(16)
+export typealias FlagBits = bits(32)
 
 // noReg is the destination of a call whose value nothing reads.
 export let noReg = -1 as Reg
@@ -838,7 +838,9 @@ let flagThrows = 8 as FlagBits
 // flagProven is on a CallRuntime of an entry that reads, writes, addresses or moves out an element at an index that the
 // checker or a check before it has proved inside the collection: its expansion, where it has one, is the access alone,
 // with no bounds check.
-// On a Bin it is on a shift whose count the checker has proved below 64, which is emitted with no test of its count.
+// On a Bin it says what the checker has proved of the operands. Of a shift, a count below 64: it is emitted with no test of its
+// count. Of a '/' or a 'mod', both operands from 0 to 4294967295 where it is Unsigned, and from -2147483648 to 2147483647
+// where it is not.
 export let flagProven = 16 as FlagBits
 
 // flagFloatResult is on a call whose result is a float, which native code returns in an xmm register.
@@ -880,6 +882,11 @@ let flagSignExtended = 16384 as FlagBits
 // flagUnits is on an ElemAddr, and the ElemAddrAt a native build splits it into, of a unit of a buffer of groups, at which a value of more or of
 // fewer bytes than the unit may begin (ast.GroupLayout).
 let flagUnits = 32768 as FlagBits
+
+// flagFits is on a signed Bin '/' or 'mod' whose operands, where it runs, are never the pair whose quotient overflows its width:
+// i64.min / -1, and for a Proven one -2147483648 / -1. A signed '/' that is neither Checked nor Proven is Fits; code that never
+// runs may still hold the pair.
+let flagFits = 65536 as FlagBits
 
 // flagIndexed is on a Switch whose cases are the consecutive values from the first one's, which native code makes an indexed
 // jump of.
@@ -1819,7 +1826,7 @@ end 'newBodyAddress'
 // Bin is Left Op Right; when Checked, it goes to Fail when the result does not fit, which for a
 // signed '/' is i64.min / -1. MulHi is the high word of the 128-bit product, which a division by a constant is
 // made of, and always fits.
-export function newBin(dst Reg, op BinOp, left Reg, right Reg, unsigned bool, fail BlockID, proven bool = false) returns Instr
+export function newBin(dst Reg, op BinOp, left Reg, right Reg, unsigned bool, fail BlockID, proven bool = false, fits bool = false) returns Instr
 	var r = Instr.make(Opcode.opBin)
 	r.dst = dst
 	r.setSub(binOpCode(op))
@@ -1829,6 +1836,7 @@ export function newBin(dst Reg, op BinOp, left Reg, right Reg, unsigned bool, fa
 	r.c = fail as Index
 	if fail != noBlock then r.flags = r.flags or flagChecked
 	if proven then r.flags = r.flags or flagProven
+	if fits then r.flags = r.flags or flagFits
 	return r
 end 'newBin'
 
@@ -3492,6 +3500,11 @@ export function binProven(x Instr) returns bool
 	if x.op != Opcode.opBin then wrongInstr("binProven", found: x.op)
 	return (x.flags and flagProven) != 0
 end 'binProven'
+
+function binFits(x Instr) returns bool
+	if x.op != Opcode.opBin then wrongInstr("binFits", found: x.op)
+	return (x.flags and flagFits) != 0
+end 'binFits'
 
 export function cmpOp(x Instr) returns CmpOp
 	if x.op != Opcode.opCmp then wrongInstr("cmpOp", found: x.op)
@@ -10233,6 +10246,7 @@ export function instrText(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, f
 		if binUnsigned(x) then text = "{text}.u"
 		text = "{text} %{binLeft(x)}, %{binRight(x)}"
 		if binProven(x) then text = "{text} proven"
+		if binFits(x) then text = "{text} fits"
 		if binHasFail(x) 'fail'
 			let shown = try binFail(x) otherwise panic("ir: an operand that is there is not read")
 			text = "{text} else b{shown}"

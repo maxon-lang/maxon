@@ -60,3 +60,36 @@ test 'what follows a call or a word that it gives back lies behind the last of t
 	editor.finish(words.f)
 	Expect.equal(operations(words.f), expected: "Call TakeWord TakeWord StoreSlot StoreSlot StoreSlot GiveWord GiveWord")
 end 'what follows a call or a word that it gives back lies behind the last of the words'
+
+// uncheckedQuotient is the quotient of two parameters that can fail, read as unsigned or signed, once the editor has taken
+// its check off.
+function uncheckedQuotient(mutates p ast.Project, unsigned bool) returns ir.Instr
+	var s = TwoWords.start(p)
+	let failed = s.b.block()
+	let quotient = s.b.b.f.newReg(ir.IrKind.kindScalar)
+	s.b.b.emit(s.entry, i: ir.newBin(quotient, op: ir.BinOp.binDiv, left: s.x, right: s.y, unsigned: unsigned, fail: failed))
+	s.b.b.terminate(s.entry, t: ir.newRet(quotient))
+	s.b.returnsConstant(failed, value: 0)
+	var f = s.b.b.finish()
+	var editor = Editor.new()
+	editor.begin(f)
+	for k in 0 upto f.instrs.count() 'instrs'
+		if f.instrAt(k).op == ir.Opcode.opBin then editor.uncheck(f, k: k)
+	end 'instrs'
+	editor.finish(f)
+	for x in f.instrs 'kept'
+		if x.op == ir.Opcode.opBin then return x.clone()
+	end 'kept'
+	panic("the quotient is gone")
+end 'uncheckedQuotient'
+
+test 'a quotient whose check is taken off cannot overflow, a signed one saying that it fits'
+	var p = ir.irProject()
+	for unsigned in [false, true] 'signs'
+		let x = uncheckedQuotient(p, unsigned: unsigned)
+		Expect.equal(ir.binHasFail(x), expected: false)
+		Expect.equal(ir.binUnsigned(x), expected: unsigned)
+		Expect.equal(ir.isProvenOverflowFree(x), expected: true)
+		Expect.equal(ir.isProvenNarrowDivision(x), expected: false)
+	end 'signs'
+end 'a quotient whose check is taken off cannot overflow, a signed one saying that it fits'

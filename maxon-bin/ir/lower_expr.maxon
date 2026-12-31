@@ -2748,7 +2748,8 @@ function lowerOperator(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	let overflow = overflowTo(l, p: p, ms: ms, fails: fails, at: e)
 	var wordFail = noBlock
 	if hasFail(fails, flag: ast.failOverflow) then wordFail = overflow
-	emit(l, i: newBin(d, op: binOp, left: left, right: c, unsigned: unsigned or signFree(l, p: p, ms: ms, op: binOp, e: e), fail: wordFail, proven: arith.shiftCount == ast.CountProof.countBelowWord))
+	let (readsUnsigned, proven, fits) = binReading(l, p: p, ms: ms, op: binOp, e: e, unsigned: unsigned, facts: arith.operands.proven(), wordFail: wordFail)
+	emit(l, i: newBin(d, op: binOp, left: left, right: c, unsigned: readsUnsigned, fail: wordFail, proven: proven, fits: fits))
 	let ty = exprType(p, module: l.module, node: e)
 	if ast.typeKind(ms.types, reads: p.types, t: ty) == ast.TypeKind.intRange 'range'
 		rangeCheck(l, p: p, ms: ms, v: d, t: ty, unsigned: unsigned, fails: fails, fail: overflow)
@@ -2790,6 +2791,25 @@ function cutToPattern(mutates l Lowerer, p ast.Project, ms ast.ModuleState, v Re
 	if not ast.isBitPattern(ms.types, reads: p.types, t: pattern) or ast.isWordPattern(ms.types, reads: p.types, t: pattern) then return v
 	return binConst(l, op: BinOp.binAnd, a: v, value: wordOf(ast.typeEntry(ms.types, reads: p.types, t: pattern).maxVal.clone()), unsigned: true)
 end 'cutToPattern'
+
+// binReading is how the Bin of the operator op of the binary expression e reads its operands, which unsigned says the word
+// of, and what it says the checker proved of them by facts: whether it reads them as unsigned, whether it is Proven and
+// whether it Fits. wordFail is where it fails; a division that can fail carries no proof.
+function binReading(l Lowerer, p ast.Project, mutates ms ast.ModuleState, op BinOp, e ast.NodeID, unsigned bool, facts ast.OperandFacts, wordFail BlockID) returns (bool, bool, bool)
+	let readsUnsigned = unsigned or signFree(l, p: p, ms: ms, op: op, e: e)
+	if not isDivisionOp(op) then return (readsUnsigned, isShiftOp(op) and facts.countBelowWord, false)
+	if wordFail != noBlock 'checked'
+		if facts.noPairWord then panic("ir: the quotient of node {e as Count} is proven never to overflow, and can")
+		return (readsUnsigned, false, false)
+	end 'checked'
+	// Operands in the unsigned values of 32 bits are never negative, so the unsigned division gives the signed one's word.
+	if facts.bothUnsigned32 then return (true, true, false)
+	if readsUnsigned then return (true, false, false)
+	if facts.bothSigned32 then return (false, true, facts.noPairHalf)
+	// Overflow is a signed quotient's one failure, so one with no check fits, whether or not its operands were judged. A
+	// remainder has no check to go by.
+	return (false, false, op == BinOp.binDiv or facts.noPairWord)
+end 'binReading'
 
 // signFree is whether op, the operator of the binary expression e, gives the same word read as signed or as unsigned: a
 // quotient, a remainder or a right shift of operands that are never negative, which as unsigned is a shift and a mask

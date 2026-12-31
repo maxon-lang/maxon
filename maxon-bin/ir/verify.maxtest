@@ -520,25 +520,90 @@ test 'a proven call of an entry with no proven requirement is refused'
 	if problems.count() != 0 then panic("a proven call of an entry with a proven requirement is refused: {problems.get(0)}")
 end 'a proven call of an entry with no proven requirement is refused'
 
-// provenBin is main with one proven operation op of two constants.
-function provenBin(mutates p ast.Project, op BinOp) returns IrFunction
-	var fb = FnBuilder.new(interpFunction(p, name: "main", convs: convs0()), name: "main", paramCount: 0 as Count)
-	let left = fb.constant(1)
-	let right = fb.constant(2)
-	let result = fb.reg()
-	fb.emit(newBin(result, op: op, left: left, right: right, unsigned: false, fail: noBlock, proven: true))
-	fb.finish(newRet(result))
-	return fb.f
-end 'provenBin'
+// ProofsOfBin is the flags of a Bin that the verifier judges: what the checker proved of its operands, and whether it can
+// fail.
+type ProofsOfBin
+	var unsigned as bool
+	var fails as bool
+	var proven as bool
+	var fits as bool
 
-test 'a proven operation that is no shift is refused'
+	static function none() returns ProofsOfBin
+		return ProofsOfBin{unsigned: false, fails: false, proven: false, fits: false}
+	end 'none'
+end 'ProofsOfBin'
+
+// binWith is main with one operation op of two constants, which proofs says the flags of.
+function binWith(mutates p ast.Project, op BinOp, proofs ProofsOfBin) returns IrFunction
+	var b = BpFn.new(p)
+	let entry = b.block()
+	let left = b.konst(entry, value: 1)
+	let right = b.konst(entry, value: 2)
+	let result = b.b.f.newReg(IrKind.kindScalar)
+	var failed = noBlock
+	if proofs.fails 'fails'
+		failed = b.block()
+		b.returnsConstant(failed, value: 0)
+	end 'fails'
+	b.b.emit(entry, i: newBin(result, op: op, left: left, right: right, unsigned: proofs.unsigned, fail: failed, proven: proofs.proven, fits: proofs.fits))
+	b.b.terminate(entry, t: newRet(result))
+	return b.b.finish()
+end 'binWith'
+
+function binAccepted(label String, mutates p ast.Project, op BinOp, proofs ProofsOfBin)
+	let f = binWith(p, op: op, proofs: proofs)
+	let problems = bpProblems(p, f: f)
+	if problems.count() != 0 then panic("{label}: the verifier refuses it: {problems.get(0)}")
+end 'binAccepted'
+
+function binRefused(label String, mutates p ast.Project, op BinOp, proofs ProofsOfBin, fragment String)
+	let f = binWith(p, op: op, proofs: proofs)
+	bpRefused(label, p: p, f: f, fragment: fragment)
+end 'binRefused'
+
+test 'a proof is refused on an operation whose operands the checker proves nothing of'
 	var p = irProject()
-	let added = provenBin(p, op: BinOp.binAdd)
-	bpRefused("add", p: p, f: added, fragment: "instruction 2 is a proven add")
-	let shifted = provenBin(p, op: BinOp.binShr)
-	let problems = bpProblems(p, f: shifted)
-	if problems.count() != 0 then panic("a proven shift is refused: {problems.get(0)}")
-end 'a proven operation that is no shift is refused'
+	var proven = ProofsOfBin.none()
+	proven.proven = true
+	binRefused("add", p: p, op: BinOp.binAdd, proofs: proven, fragment: "is a proven add")
+	binAccepted("shr", p: p, op: BinOp.binShr, proofs: proven)
+	binAccepted("div", p: p, op: BinOp.binDiv, proofs: proven)
+	binAccepted("mod", p: p, op: BinOp.binMod, proofs: proven)
+end 'a proof is refused on an operation whose operands the checker proves nothing of'
+
+test 'only a signed division or remainder fits'
+	var p = irProject()
+	var fits = ProofsOfBin.none()
+	fits.fits = true
+	binAccepted("div", p: p, op: BinOp.binDiv, proofs: fits)
+	binAccepted("mod", p: p, op: BinOp.binMod, proofs: fits)
+	binRefused("add", p: p, op: BinOp.binAdd, proofs: fits, fragment: "says that its add fits")
+	binRefused("shl", p: p, op: BinOp.binShl, proofs: fits, fragment: "says that its shl fits")
+	fits.unsigned = true
+	binRefused("unsigned", p: p, op: BinOp.binDiv, proofs: fits, fragment: "says that its div fits")
+end 'only a signed division or remainder fits'
+
+test 'a division that can fail has no proof'
+	var p = irProject()
+	var proven = ProofsOfBin.none()
+	proven.fails = true
+	binAccepted("checked", p: p, op: BinOp.binDiv, proofs: proven)
+	proven.proven = true
+	binAccepted("checked shift of a proven count", p: p, op: BinOp.binShl, proofs: proven)
+	binRefused("proven", p: p, op: BinOp.binDiv, proofs: proven, fragment: "is a div that can fail and has a proof")
+	proven.proven = false
+	proven.fits = true
+	binRefused("fits", p: p, op: BinOp.binDiv, proofs: proven, fragment: "is a div that can fail and has a proof")
+end 'a division that can fail has no proof'
+
+test 'a signed quotient that cannot fail says why it never overflows'
+	var p = irProject()
+	var none = ProofsOfBin.none()
+	binRefused("bare", p: p, op: BinOp.binDiv, proofs: none, fragment: "is a signed div that neither can fail nor says that it does not overflow")
+	binAccepted("remainder", p: p, op: BinOp.binMod, proofs: none)
+	none.unsigned = true
+	binAccepted("unsigned", p: p, op: BinOp.binDiv, proofs: none)
+end 'a signed quotient that cannot fail says why it never overflows'
 
 test 'a datum returned from a function that lends nothing is refused'
 	var p = irProject()

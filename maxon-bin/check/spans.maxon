@@ -1,6 +1,13 @@
 // maxExactShift is the largest count whose power of two a word's magnitude holds, which mulWide can multiply by.
 let maxExactShift = 63 as Count
 
+// The values that 32 bits hold, read as unsigned and as signed.
+let maxUnsigned32 = 4294967295 as Count
+
+let minSigned32 = -2147483648 as FullRangeInt
+
+let maxSigned32 = 2147483647 as Count
+
 // Span is the values an integer can have where the code reaches: lo to hi, which may lie past the 64 bits of a word
 // while an operation's exact result is being judged.
 export type Span
@@ -253,6 +260,17 @@ function shiftedRight(l Span, count Span) returns Span
 	return Span.make(ast.shiftRight(l.lo, n: lowCount.lo), hi: ast.shiftRight(l.hi, n: highCount.lo))
 end 'shiftedRight'
 
+// operandFacts is what operands of the spans l and r prove of a shift, a division or a remainder of them: nothing where
+// either has no value.
+function operandFacts(l Span, r Span) returns ast.OperandFacts
+	if l.isEmpty() or r.isEmpty() then return ast.OperandFacts.unproven()
+	let noMinusOne = not r.has(ast.I128.one().neg())
+	let unsignedHalf = Span.make(ast.I128.zero(), hi: ast.I128.fromCount(maxUnsigned32))
+	let signedHalf = Span.make(ast.I128.fromInt(minSigned32), hi: ast.I128.fromCount(maxSigned32))
+	let countBelowWord = not r.lo.isNeg() and not r.hi.gt(ast.I128.fromCount(maxExactShift))
+	return ast.OperandFacts.make(countBelowWord, bothUnsigned32: l.within(unsignedHalf) and r.within(unsignedHalf), bothSigned32: l.within(signedHalf) and r.within(signedHalf), noPairWord: noMinusOne or l.lo.gt(ast.I128.i64Min()), noPairHalf: noMinusOne or l.lo.gt(signedHalf.lo))
+end 'operandFacts'
+
 function divisionSpan(op String, l Span, r Span) returns ArithSpan
 	var fails = ast.failNone
 	if r.has(ast.I128.zero()) then fails = ast.failDivZero
@@ -320,7 +338,7 @@ function arithmetic(op String, l Span, r Span) returns ArithSpan
 	if op == "+" then return ArithSpan.make(Span.make(l.lo.add(r.lo), hi: l.hi.add(r.hi)), fails: ast.failNone)
 	if op == "-" then return ArithSpan.make(Span.make(l.lo.sub(r.hi), hi: l.hi.sub(r.lo)), fails: ast.failNone)
 	if op == "*" then return ArithSpan.make(corners(MonotonicOp.multiply, l: l, r: r), fails: ast.failNone)
-	if op == "/" or op == "mod" then return divisionSpan(op, l: l, r: r)
+	if isDivision(op) then return divisionSpan(op, l: l, r: r)
 	if isShift(op) 'shift'
 		var fails = ast.failNone
 		if r.lo.isNeg() then fails = ast.failShift

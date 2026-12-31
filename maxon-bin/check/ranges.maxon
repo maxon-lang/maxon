@@ -131,17 +131,17 @@ end 'JudgedFails'
 
 typealias JudgedFailsList = Array with JudgedFails
 
-// JudgedCount is whether the count of the shift at the node lies from 0 to 63 where one walk judged it.
-type JudgedCount
+// JudgedOperands is what one walk proved of the operands of the shift, division or remainder at the node.
+type JudgedOperands
 	export let node as ast.NodeID
-	export let belowWord as bool
+	export let facts as ast.OperandFacts
 
-	static function make(node ast.NodeID, belowWord bool) returns Self
-		return Self{node: node, belowWord: belowWord}
+	static function make(node ast.NodeID, consumes facts ast.OperandFacts) returns Self
+		return Self{node: node, facts: facts}
 	end 'make'
-end 'JudgedCount'
+end 'JudgedOperands'
 
-typealias JudgedCountList = Array with JudgedCount
+typealias JudgedOperandsList = Array with JudgedOperands
 
 // JudgedAccess is the row that the call at the node, an access of a collection, runs: the checked one, or its twin that cannot fail.
 type JudgedAccess
@@ -177,7 +177,7 @@ type Findings
 	// needless are the tries that cover only proven accesses, which are errors where nothing else is wrong.
 	export var needless as diag.ErrorList
 	export var fails as JudgedFailsList
-	export var counts as JudgedCountList
+	export var operands as JudgedOperandsList
 	export var accesses as JudgedAccessList
 	export var stores as NotedStoreList
 	// sureAwaits are those of ast.Typing.sureAwaits.
@@ -187,12 +187,12 @@ type Findings
 	export var unprovenKey as bool
 
 	static function none() returns Self
-		return Self{errs: diag.ErrorList.create(0), needless: diag.ErrorList.create(0), fails: JudgedFailsList.create(0), counts: JudgedCountList.create(0), accesses: JudgedAccessList.create(0), stores: NotedStoreList.create(0), sureAwaits: ast.NodeList.create(0), keyMatchSubjects: ast.NodeIDList.create(0), unprovenKey: false}
+		return Self{errs: diag.ErrorList.create(0), needless: diag.ErrorList.create(0), fails: JudgedFailsList.create(0), operands: JudgedOperandsList.create(0), accesses: JudgedAccessList.create(0), stores: NotedStoreList.create(0), sureAwaits: ast.NodeList.create(0), keyMatchSubjects: ast.NodeIDList.create(0), unprovenKey: false}
 	end 'none'
 
 	// isEmpty is whether the walk told nothing.
 	function isEmpty() returns bool
-		return errs.count() == 0 and needless.count() == 0 and fails.count() == 0 and counts.count() == 0 and accesses.count() == 0 and stores.count() == 0 and sureAwaits.count() == 0 and keyMatchSubjects.count() == 0
+		return errs.count() == 0 and needless.count() == 0 and fails.count() == 0 and operands.count() == 0 and accesses.count() == 0 and stores.count() == 0 and sureAwaits.count() == 0 and keyMatchSubjects.count() == 0
 	end 'isEmpty'
 
 	// add adds what the walk of another function or value found. A body with an error is given to no pass that reads more of it
@@ -207,7 +207,7 @@ type Findings
 			matches.insert(subject as Count, value: KeyMatch.candidate(walked.clone()))
 		end 'subjects'
 		fails.append(found.fails)
-		counts.append(found.counts)
+		operands.append(found.operands)
 		accesses.append(found.accesses)
 		stores.append(found.stores)
 		sureAwaits.append(found.sureAwaits)
@@ -222,9 +222,9 @@ type Findings
 				typing.arith.expect(judged.node as Count, what: "arithmetic").fails = judged.fails
 			end 'operation'
 		end 'fails'
-		for judged in counts 'counts'
-			typing.arith.expect(judged.node as Count, what: "arithmetic").judgeCount(judged.belowWord)
-		end 'counts'
+		for judged in operands 'operands'
+			typing.arith.expect(judged.node as Count, what: "arithmetic").judge(judged.facts)
+		end 'operands'
 		for access in accesses 'accesses'
 			let known = typing.calls.expect(access.node as Count, what: "call")
 			// A change copies the record, so an access that keeps the row it was typed as is left alone.

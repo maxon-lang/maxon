@@ -12,7 +12,7 @@ function storeArithInfo(mutates w table.CacheWriter, mutates held HeldPlaces, v 
 	w.word8(v.fails as Word64)
 	w.flag(v.unreached)
 	w.flag(v.checkedFail)
-	w.word8(v.shiftCount.ordinal as Word64)
+	storeOperandProof(w, v: v.operands)
 end 'storeArithInfo'
 
 extension ArithInfo
@@ -22,8 +22,8 @@ extension ArithInfo
 		let theFails = try (r.word8() as Byte) otherwise panic("cache: a stored Byte is out of its range")
 		let theUnreached = r.flag()
 		let theCheckedFail = r.flag()
-		let theShiftCount = try CountProof.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored CountProof is out of its range")
-		return ArithInfo{operand: theOperand, word: theWord, fails: theFails, unreached: theUnreached, checkedFail: theCheckedFail, shiftCount: theShiftCount}
+		let theOperands = loadOperandProof(r)
+		return ArithInfo{operand: theOperand, word: theWord, fails: theFails, unreached: theUnreached, checkedFail: theCheckedFail, operands: theOperands}
 	end 'cacheLoad'
 end 'ArithInfo'
 
@@ -5234,6 +5234,52 @@ end 'loadNamedStopPolicy'
 function storeNodeTypes(mutates w table.CacheWriter, mutates held HeldPlaces, v NodeTypes)
 	storeArrayOfTypeID(w, held: held, v: v.entries, field: "ast.NodeTypes.entries")
 end 'storeNodeTypes'
+
+function storeOperandFacts(mutates w table.CacheWriter, v OperandFacts)
+	w.flag(v.countBelowWord)
+	w.flag(v.bothUnsigned32)
+	w.flag(v.bothSigned32)
+	w.flag(v.noPairWord)
+	w.flag(v.noPairHalf)
+end 'storeOperandFacts'
+
+extension OperandFacts
+	static function cacheLoad(mutates r table.CacheReader) returns OperandFacts
+		let theCountBelowWord = r.flag()
+		let theBothUnsigned32 = r.flag()
+		let theBothSigned32 = r.flag()
+		let theNoPairWord = r.flag()
+		let theNoPairHalf = r.flag()
+		return OperandFacts{countBelowWord: theCountBelowWord, bothUnsigned32: theBothUnsigned32, bothSigned32: theBothSigned32, noPairWord: theNoPairWord, noPairHalf: theNoPairHalf}
+	end 'cacheLoad'
+end 'OperandFacts'
+
+function storeOperandProof(mutates w table.CacheWriter, v OperandProof)
+	let start = w.length()
+	match v 'v'
+		unjudged then w.word8(0 as Word64)
+		judged(p0) then storeOperandProofJudged(w, p0: p0)
+	end 'v'
+	w.fill(start, size: 6)
+end 'storeOperandProof'
+
+function storeOperandProofJudged(mutates w table.CacheWriter, p0 OperandFacts)
+	w.word8(1 as Word64)
+	storeOperandFacts(w, v: p0)
+end 'storeOperandProofJudged'
+
+function loadOperandProof(mutates r table.CacheReader) returns OperandProof
+	let tag = r.word8()
+	if tag == 0 'unjudged'
+		r.skip(5)
+		return OperandProof.unjudged
+	end 'unjudged'
+	if tag == 1 'judged'
+		let theFacts = OperandFacts.cacheLoad(r)
+		return OperandProof.judged(theFacts)
+	end 'judged'
+	panic("cache: a stored OperandProof has no case {tag}")
+end 'loadOperandProof'
 
 function storeParallelCrossing(mutates w table.CacheWriter, mutates held HeldPlaces, v ParallelCrossing)
 	storeParallelPart(w, v: v.part)

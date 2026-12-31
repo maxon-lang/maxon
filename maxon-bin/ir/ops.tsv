@@ -226,7 +226,7 @@ flag	Borrow	Borrow is on a StoreSlot whose slot only names a part of the match s
 flag	Unsigned	Unsigned is on a Bin or a Cmp that treats its operands as unsigned.
 flag	Checked	Checked is on a Bin, Neg, FloatToInt or F32ToInt whose result may not fit the word. When it does not, the instruction goes\nto its failure block instead of to the next instruction.
 flag	Throws	Throws is on a Call of a function that throws: its error register receives 0 when it returned and the\nerror's case plus 1 when it failed.
-flag	Proven	Proven is on a CallRuntime of an entry that reads, writes, addresses or moves out an element at an index that the\nchecker or a check before it has proved inside the collection: its expansion, where it has one, is the access alone,\nwith no bounds check.\nOn a Bin it is on a shift whose count the checker has proved below 64, which is emitted with no test of its count.
+flag	Proven	Proven is on a CallRuntime of an entry that reads, writes, addresses or moves out an element at an index that the\nchecker or a check before it has proved inside the collection: its expansion, where it has one, is the access alone,\nwith no bounds check.\nOn a Bin it says what the checker has proved of the operands. Of a shift, a count below 64: it is emitted with no test of its\ncount. Of a '/' or a 'mod', both operands from 0 to 4294967295 where it is Unsigned, and from -2147483648 to 2147483647\nwhere it is not.
 flag	FloatResult	FloatResult is on a call whose result is a float, which native code returns in an xmm register.
 flag	Filled	Filled is on a LoadAt or an ElemLoad, and the ElemAt a native build splits it into, of an element of an array that is read with no test for an empty slot, since\nno slot below the count of an array of its type is empty (ir.slotsMayBeEmpty): the interpreter reports one that is.
 flag	Character	Character is on a Str of a character literal, which native code holds in its two words when it has few enough bytes\n(runtime/characters.maxon).
@@ -238,6 +238,7 @@ flag	Vacant	Vacant is on a MoveSlot of a slot that only one side of a branch fil
 flag	Packed	Packed is on an Own, an OwnSlot or an OwnAt of an array of bytes, whose new box the runtime makes as one.
 flag	SignExtended	SignExtended is on an ElemLoad, and the ElemAt a native build splits it into, of an element of fewer bytes than a word whose sign the\nread extends to the word; one without it is extended with zeros.
 flag	Units	Units is on an ElemAddr, and the ElemAddrAt a native build splits it into, of a unit of a buffer of groups, at which a value of more or of\nfewer bytes than the unit may begin (ast.GroupLayout).
+flag	Fits	Fits is on a signed Bin '/' or 'mod' whose operands, where it runs, are never the pair whose quotient overflows its width:\ni64.min / -1, and for a Proven one -2147483648 / -1. A signed '/' that is neither Checked nor Proven is Fits; code that never\nruns may still hold the pair.
 termflag	Indexed	Indexed is on a Switch whose cases are the consecutive values from the first one's, which native code makes an indexed\njump of.
 
 instr	Const	value	-	goes	none	drops	const {Value}	Const gives a number.
@@ -358,13 +359,14 @@ instr	CodeAddress	value	-	goes	none	drops	codeaddr {Callee}	CodeAddress gives th
 operand	CodeAddress	Callee	callee	c	-	-	-	-
 instr	BodyAddress	value	-	goes	none	drops	bodyaddr {Body}	BodyAddress gives the address of the code of the body Body, which the runtime calls: the chunk of a parallel\nloop and the drop of its errors. Of a behaviour's body it gives the thunk that runs the behaviour's record, which\nrt.reply.new keeps to name the reply's behaviour by.
 operand	BodyAddress	Body	body	imm	-	-	-	-
-instr	Bin	value	-	goes	cases Op words	cases Op Add offsets Sub differs	{Op}{Unsigned} {Left}, {Right}{Proven}{Fail}	Bin is Left Op Right; when Checked, it goes to Fail when the result does not fit, which for a\nsigned '/' is i64.min / -1. MulHi is the high word of the 128-bit product, which a division by a constant is\nmade of, and always fits.
+instr	Bin	value	-	goes	cases Op words	cases Op Add offsets Sub differs	{Op}{Unsigned} {Left}, {Right}{Proven}{Fits}{Fail}	Bin is Left Op Right; when Checked, it goes to Fail when the result does not fit, which for a\nsigned '/' is i64.min / -1. MulHi is the high word of the 128-bit product, which a division by a constant is\nmade of, and always fits.
 operand	Bin	Op	enum	sub	-	BinOp	-	-
 operand	Bin	Left	reg	a	-	-	-	-
 operand	Bin	Right	reg	b	-	-	-	-
 operand	Bin	Unsigned	flag	flags	-	-	Unsigned	".u"
 operand	Bin	Fail	fail	c	-	-	Checked	" else "
 operand	Bin	Proven	flag	flags	proof	-	Proven	" proven"
+operand	Bin	Fits	flag	flags	proof	-	Fits	" fits"
 instr	Cmp	value	-	goes	cases Op words	drops	cmp.{Op}{Unsigned} {Left}, {Right}	Cmp gives 1 when Left Op Right holds and 0 when it does not.
 operand	Cmp	Op	enum	sub	-	CmpOp	-	-
 operand	Cmp	Left	reg	a	-	-	-	-

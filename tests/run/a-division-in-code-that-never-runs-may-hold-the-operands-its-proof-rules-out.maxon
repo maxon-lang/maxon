@@ -1,0 +1,63 @@
+// What is proven of a division's operands holds where it runs. Code that never runs may hold operands that belie it: the
+// pair whose signed quotient overflows, or operands past 32 bits behind a proof that they are within them. The optimizer
+// finds such constants once the calls are inlined, and compiles the program without judging them.
+
+typealias Num = int(i64.min to i64.max)
+
+let smallest = -9223372036854775808
+
+// opaque is a value the optimizer does not know.
+function opaque(at Num) returns Num
+	if at > 100 then return opaque(at - 1)
+	return at
+end 'opaque'
+
+// Each quotient here is proven by the tests before it, and no operands that fail them reach it. The tests against m are
+// what the optimizer cannot decide.
+function byPositive(n Num, d Num, m Num) returns Num
+	if m >= 0 and d > m then return n / d
+	return 1
+end 'byPositive'
+
+function ofSmall(n Num, d Num, m Num) returns Num
+	if m < 100 and n >= 0 and n <= m and d > 0 and d < 100 then return n / d + n mod d
+	return 2
+end 'ofSmall'
+
+function ofNarrow(n Num, d Num, m Num) returns Num
+	if m > -100 and m < 100 and n > m and n < 100 and d > -100 and d < -1 then return n / d + n mod d
+	return 3
+end 'ofNarrow'
+
+// No value reaches the second quotient, whose first operand the division by 0 never gives.
+function byZeroThen(n Num, d Num, m Num) returns Num
+	if d == 0 then return try (try n / d otherwise panic("zero")) / m otherwise panic("m")
+	return 4
+end 'byZeroThen'
+
+function afterPanic(n Num) returns Num
+	if n > 100 'big'
+		return (first(panic("first"), y: n) + 1) / -3
+	end 'big'
+	return 5
+end 'afterPanic'
+
+function first(x Num, y Num) returns Num
+	if x > y then return x
+	return y
+end 'first'
+
+function main() returns ExitCode
+	let zero = opaque(0)
+	print("{byPositive(smallest, d: -1, m: zero)} {byPositive(7, d: 2, m: zero)}\n")
+	//> 1 3
+	print("{ofSmall(smallest, d: -1, m: zero)} {ofSmall(5000000000, d: 3, m: zero)} {ofSmall(0, d: 2, m: zero)}\n")
+	//> 2 2 0
+	print("{ofNarrow(smallest, d: -1, m: zero)} {ofNarrow(-5000000000, d: -3, m: zero)} {ofNarrow(7, d: -2, m: zero)}\n")
+	//> 3 3 -2
+	print("{byZeroThen(smallest, d: 1, m: -1)} {byZeroThen(5000000000, d: 1, m: 3)}\n")
+	//> 4 4
+	print("{afterPanic(7)} {afterPanic(smallest)}\n")
+	//> 5 5
+	return 0
+end 'main'

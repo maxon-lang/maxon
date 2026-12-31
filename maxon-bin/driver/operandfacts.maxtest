@@ -1,0 +1,74 @@
+// What the range analysis proves of the operands of each division and remainder of a program (ast.OperandProof), read from
+// the typing of the program's module, and how lowering says it on the Bin.
+
+// factsSource holds one '/' or 'mod' in each function, in the order of the names that the test expects its facts by.
+let factsSource = "typealias Low = int(0 to 4294967295)\n\ntypealias PastLow = int(0 to 4294967296)\n\ntypealias Mid = int(-2147483648 to 2147483647)\n\ntypealias BelowMid = int(-2147483649 to 2147483647)\n\ntypealias Negative = int(-5 to -2)\n\ntypealias Small = int(1 to 10)\n\ntypealias Signed = int(i64.min to i64.max)\n\nfunction lowDiv(x Low, y Low) returns Signed\n\treturn try x / y otherwise 0\nend 'lowDiv'\n\nfunction lowMod(x Low, y Low) returns Signed\n\treturn try x mod y otherwise 0\nend 'lowMod'\n\nfunction pastLow(x PastLow, y PastLow) returns Signed\n\treturn try x / y otherwise 0\nend 'pastLow'\n\nfunction midDiv(x Mid, y Mid) returns Signed\n\treturn try x / y otherwise 0\nend 'midDiv'\n\nfunction midMod(x Mid, y Mid) returns Signed\n\treturn try x mod y otherwise 0\nend 'midMod'\n\nfunction belowMid(x BelowMid, y BelowMid) returns Signed\n\treturn try x / y otherwise 0\nend 'belowMid'\n\nfunction byNegative(x Signed) returns Signed\n\tlet y = -3 as Negative\n\treturn x / (y as Signed)\nend 'byNegative'\n\nfunction bySmall(x Signed, y Small) returns Signed\n\treturn x / (y as Signed)\nend 'bySmall'\n\nfunction wide(x Signed, y Signed) returns Signed\n\treturn try x / y otherwise 0\nend 'wide'\n\nfunction wideMod(x Signed, y Signed) returns Signed\n\treturn try x mod y otherwise 0\nend 'wideMod'\n\nfunction afterPositive(x Signed, y Signed) returns Signed\n\tif y > 0 then return x / y\n\treturn 0\nend 'afterPositive'\n\nfunction guardedBoth(x Mid, y Mid) returns Signed\n\tif x >= 0 and y > 0 then return x / y\n\treturn 0\nend 'guardedBoth'\n\nfunction laterRound(x Low, rounds Low) returns Signed\n\tvar by = 2 as Signed\n\tvar out = x as Signed\n\tfor _ in 0 upto rounds 'rounds'\n\t\tout = try out / by otherwise 0\n\t\tby = -1\n\tend 'rounds'\n\treturn out\nend 'laterRound'\n\nfunction nothingLeft(x Signed, y Signed, z Signed) returns Signed\n\tif y == 0 'zero'\n\t\treturn try (try x / y otherwise panic(\"zero\")) / z otherwise 0\n\tend 'zero'\n\n\treturn 0\nend 'nothingLeft'\n\nfunction pick(a Signed, b Signed) returns Signed\n\treturn a if a > b else b\nend 'pick'\n\nfunction afterPanic(x Signed) returns Signed\n\tif x > 100 then return (pick(panic(\"first\"), b: x) + 1) / -3\n\treturn 0\nend 'afterPanic'\n\nfunction main() returns ExitCode\n\tprint(\"\{lowDiv(1, y: 1)\}\{lowMod(1, y: 1)\}\{pastLow(1, y: 1)\}\{midDiv(1, y: 1)\}\{midMod(1, y: 1)\}\{belowMid(1, y: 1)\}\\n\")\n\tprint(\"\{byNegative(1)\}\{bySmall(1, y: 1)\}\{wide(1, y: 1)\}\{wideMod(1, y: 1)\}\{afterPositive(1, y: 1)\}\{guardedBoth(1, y: 1)\}\\n\")\n\tprint(\"\{laterRound(1, rounds: 1)\}\{nothingLeft(1, y: 1, z: 1)\}\{afterPanic(1)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// factsText writes the facts of a division that hold.
+function factsText(facts ast.OperandFacts) returns String
+	var held = StringArray.create(0)
+	if facts.bothUnsigned32 then held.push("u32")
+	if facts.bothSigned32 then held.push("s32")
+	if facts.noPairWord then held.push("word")
+	if facts.noPairHalf then held.push("half")
+	return held.joined(separator: " ")
+end 'factsText'
+
+// divisionFacts is, for each '/' and 'mod' of the module of compiled's entry, in source order, its facts.
+function divisionFacts(compiled CompiledProgram) returns StringArray
+	let ms = ast.ModuleState.ofProject()
+	let entry = loweredFunction(compiled, name: "main")
+	let module = ast.funcEntry(ms.funcs, funcReads: compiled.p.funcs, f: entry.decl).module
+	let at = ast.modIndex(module)
+	var out = StringArray.create(0)
+	for slot in compiled.p.typingAt(at).arith.inKeyOrder() 'arithmetic'
+		let node = try compiled.p.typingAt(at).arith.keyAt(slot) as ast.NodeID otherwise panic("a key of the arithmetic is no node")
+		if compiled.p.moduleAt(at).tree.kindOf(node) != ast.NodeKind.binaryExpr then continue 'arithmetic'
+		let op = ast.binaryExprOp(compiled.p.moduleAt(at).tree, id: node)
+		if op != "/" and op != "mod" then continue 'arithmetic'
+		match compiled.p.typingAt(at).arith.valueAt(slot).operands 'proof'
+			unjudged then out.push("unjudged")
+			judged(facts) then out.push(factsText(facts))
+		end 'proof'
+	end 'arithmetic'
+	return out
+end 'divisionFacts'
+
+test 'the checker judges what the operands of a division prove, from their spans where it runs'
+	let names = ["lowDiv", "lowMod", "pastLow", "midDiv", "midMod", "belowMid", "byNegative", "bySmall", "wide", "wideMod", "afterPositive", "guardedBoth", "laterRound", "nothingLeft inner", "nothingLeft outer", "afterPanic"]
+	let expected = ["u32 word half", "u32 word half", "word half", "s32 word", "s32 word", "word", "word half", "word half", "", "", "word half", "u32 s32 word half", "", "word half", "", "unjudged"]
+	let found = divisionFacts(loweredInItsOwn("operandfacts", of: "judged", source: factsSource))
+	table.assertEqStr(found.count().toString(), expected: names.count().toString(), label: "the divisions of the program")
+	for (i, name) in names.enumerated() 'divisions'
+		let got = try found.get(i) otherwise panic("test: no facts at {i}")
+		let want = try expected.get(i) otherwise panic("test: nothing expected at {i}")
+		table.assertEqStr(got, expected: want, label: name)
+	end 'divisions'
+end 'the checker judges what the operands of a division prove, from their spans where it runs'
+
+// loweredDivisions is the '/' and 'mod' of the function name of compiled, each as the IR writes it less its registers and
+// the block it fails to.
+function loweredDivisions(compiled CompiledProgram, name String) returns String
+	let ms = ast.ModuleState.ofProject()
+	let text = ir.irText(compiled.p, tt: ms.types, reads: compiled.p.types, ft: ms.funcs, funcReads: compiled.p.funcs, f: loweredFunction(compiled, name: name))
+	var found = StringArray.create(0)
+	for line in text.lines() 'lines'
+		if not line.contains(" = div") and not line.contains(" = mod") then continue 'lines'
+		var written = StringArray.create(0)
+		for word in line.trim().split(" ") 'words'
+			if word.startsWith("div") or word.startsWith("mod") or word == "proven" or word == "fits" or word == "else" then written.push(word.clone())
+		end 'words'
+		found.push(written.joined(separator: " "))
+	end 'lines'
+	return found.joined(separator: ", ")
+end 'loweredDivisions'
+
+test 'lowering says on each division what is proven of it, and a signed quotient that cannot fail that it fits'
+	let compiled = loweredInItsOwn("operandfacts", of: "lowered", source: factsSource)
+	let names = ["lowDiv", "lowMod", "pastLow", "midDiv", "midMod", "belowMid", "byNegative", "bySmall", "wide", "wideMod", "afterPositive", "guardedBoth", "laterRound", "nothingLeft", "afterPanic"]
+	let expected = ["div.u proven", "mod.u proven", "div.u", "div proven", "mod proven", "div fits", "div fits", "div fits", "div else", "mod", "div fits", "div.u proven", "div else", "div fits, div fits", ""]
+	for (i, name) in names.enumerated() 'divisions'
+		let want = try expected.get(i) otherwise panic("test: nothing expected at {i}")
+		table.assertEqStr(loweredDivisions(compiled, name: name), expected: want, label: name)
+	end 'divisions'
+end 'lowering says on each division what is proven of it, and a signed quotient that cannot fail that it fits'

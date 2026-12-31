@@ -1596,7 +1596,7 @@ function rangeOperate(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast
 	let lt = rangeTightened(r, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: e), v: l, since: rightFrom)
 	let rt = rangeTightened(r, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: e), v: rs, since: r.written.count())
 	rangeRequireWord(r, p: p, ms: ms, e: e, l: lt, rs: rt)
-	if isShift(op) then rangeJudgeCount(r, e: e, count: rt)
+	if isShift(op) or isDivision(op) then rangeJudgeOperands(r, e: e, l: lt, rs: rt)
 	let computed = arithmetic(op, l: lt, r: rt)
 	var exact = computed.span.clone()
 	var fails = computed.fails
@@ -1625,13 +1625,12 @@ function rangeOperate(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast
 	return rangeResult(r, p: p, ms: ms, e: e, op: op, exact: exact, fails: fails, word: word, known: known)
 end 'rangeOperate'
 
-// rangeJudgeCount judges whether the count of the shift e, of the span count, lies from 0 to 63. A probe of a loop judges nothing,
-// nor does the walk where the path has ended.
-function rangeJudgeCount(mutates r Ranges, e ast.NodeID, count Span)
+// rangeJudgeOperands judges what the spans l and rs prove of the operands of the shift, division or remainder e. A probe of
+// a loop judges nothing, nor does the walk where the path has ended.
+function rangeJudgeOperands(mutates r Ranges, e ast.NodeID, l Span, rs Span)
 	if r.probing or hasEnded(r) then return
-	let belowWord = not count.isEmpty() and not count.lo.isNeg() and not count.hi.gt(ast.I128.fromCount(maxExactShift))
-	r.found.counts.push(JudgedCount.make(e, belowWord: belowWord))
-end 'rangeJudgeCount'
+	r.found.operands.push(JudgedOperands.make(e, facts: operandFacts(l, r: rs)))
+end 'rangeJudgeOperands'
 
 // KnownOperation is an operation checked where it is computed whose operands the analysis knows: how it is written with
 // them, and the alias that makes it checked there, which its result must stay in.

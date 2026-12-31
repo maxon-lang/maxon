@@ -701,19 +701,29 @@ type Verifier
 		end 'reads'
 	end 'misreadTagged'
 
-	// provenRequired checks that every proven call names an entry with a proven requirement (provenAccess), which the
-	// interpreter and --sanitize test the call by, and that the only proven operation is a shift.
+	// provenRequired checks what the checker is said to have proved: that every proven call names an entry with a proven
+	// requirement (provenAccess), which the interpreter and --sanitize test the call by, and the proofs of every Bin.
 	function provenRequired(mutates self, f IrFunction)
 		for k in 0 upto f.instrs.count() 'instrs'
-			let x = f.instrAt(k)
-			if x.op == Opcode.opBin and binProven(x) and binOp(x) != BinOp.binShl and binOp(x) != BinOp.binShr 'unshifted'
-				self.problem("instruction {k} is a proven {binOpText(binOp(x))}: what the checker proves of a Bin is the count of a shift")
-			end 'unshifted'
+			if f.instrAt(k).op == Opcode.opBin then self.binProofs(f.instrAt(k), k: k)
 			if not isProvenCall(f.instrAt(k)) then continue 'instrs'
 			let symbol = callRuntimeSymbol(f.instrAt(k))
 			if not hasProvenAccess(symbol) then self.problem("instruction {k} is a proven call of {rtText(symbol)}, an entry with no proven requirement: a call that the checker proved names an entry whose proven column says what it proved")
 		end 'instrs'
 	end 'provenRequired'
+
+	// binProofs checks that x, instruction k, a Bin, is Proven only where it is a shift, a quotient or a remainder, Fits
+	// only where it is a signed quotient or remainder, and that a signed quotient which cannot fail says why it does not
+	// overflow. A proof of a division stands where no check is.
+	function binProofs(mutates self, x Instr, k Count)
+		let op = binOp(x)
+		let text = binOpText(op)
+		let divides = isDivisionOp(op)
+		if binProven(x) and not divides and not isShiftOp(op) then self.problem("instruction {k} is a proven {text}: what the checker proves of a Bin is of a shift, a quotient or a remainder")
+		if binFits(x) and (not divides or binUnsigned(x)) then self.problem("instruction {k} says that its {text} fits: only a signed quotient or remainder can overflow")
+		if binHasFail(x) and (isProvenNarrowDivision(x) or (divides and binFits(x))) then self.problem("instruction {k} is a {text} that can fail and has a proof: a proof stands where no check is")
+		if op == BinOp.binDiv and not binHasFail(x) and not isProvenNarrowDivision(x) and not isProvenOverflowFree(x) then self.problem("instruction {k} is a signed {text} that neither can fail nor says that it does not overflow")
+	end 'binProofs'
 
 	// frameBoxesInFrame checks that every frame box an instruction names is one the function's frame holds.
 	function frameBoxesInFrame(mutates self, f IrFunction)

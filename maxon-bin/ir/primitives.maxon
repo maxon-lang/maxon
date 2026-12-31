@@ -73,11 +73,48 @@ export function isProvenCall(x Instr) returns bool
 	return x.op == Opcode.opCallRuntime and callRuntimeProven(x)
 end 'isProvenCall'
 
+function isShiftOp(op BinOp) returns bool
+	return op == BinOp.binShl or op == BinOp.binShr
+end 'isShiftOp'
+
+// isDivisionOp is whether op is a quotient or a remainder, which faults on a divisor of 0.
+export function isDivisionOp(op BinOp) returns bool
+	return op == BinOp.binDiv or op == BinOp.binMod
+end 'isDivisionOp'
+
 // isProvenShift is whether x is a shift emitted with no test of its count, which the checker proved below 64. A pass that
 // runs it where that proof does not hold relies on nothing reading what it gives there.
 export function isProvenShift(x Instr) returns bool
-	return x.op == Opcode.opBin and binProven(x)
+	return x.op == Opcode.opBin and isShiftOp(binOp(x)) and binProven(x)
 end 'isProvenShift'
+
+// isProvenNarrowDivision is whether x is a quotient or a remainder whose operands, where it runs, are proven to be values
+// of 32 bits: from 0 to 4294967295 where it reads them as unsigned, from -2147483648 to 2147483647 where it does not.
+export function isProvenNarrowDivision(x Instr) returns bool
+	return x.op == Opcode.opBin and isDivisionOp(binOp(x)) and binProven(x)
+end 'isProvenNarrowDivision'
+
+// isProvenOverflowFree is whether x is a quotient or a remainder that, where it runs, never has the operands whose
+// quotient overflows its width, which is 32 bits for a narrow one (isProvenNarrowDivision) and a word for any other: the
+// least value of the width over -1. An unsigned one never has them.
+export function isProvenOverflowFree(x Instr) returns bool
+	return x.op == Opcode.opBin and isDivisionOp(binOp(x)) and (binUnsigned(x) or binFits(x))
+end 'isProvenOverflowFree'
+
+// computingFlags are the flags of x that say what it computes: the proofs of a Bin say only how it is emitted.
+export function computingFlags(x Instr) returns FlagBits
+	return x.flags and not (flagProven or flagFits) if x.op == Opcode.opBin else x.flags
+end 'computingFlags'
+
+// uncheckedBin is the Bin x, which cannot fail where it is, with no check. What is proven of it stays, and a signed
+// quotient, whose one failure is overflow, fits.
+export function uncheckedBin(x Instr) returns Instr
+	var plain = x.clone()
+	plain.flags = plain.flags and not flagChecked
+	plain.c = noBlock as Index
+	if binOp(x) == BinOp.binDiv and not binUnsigned(x) then plain.flags = plain.flags or flagFits
+	return plain
+end 'uncheckedBin'
 
 // provenShiftSubject opens the detail of a report of a proven shift by a count that is not below 64, which the count
 // follows.
