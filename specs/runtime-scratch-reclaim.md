@@ -15,7 +15,7 @@ carved from the scheduler's record arena, so the records are type-stable: a read
 gone lands in a record, never in memory that has been given to something else.
 
 The records a program ever carves number at most its peak concurrent population plus what other processors'
-lists hold, and a processor's list holds fewer than 64. A loop that spawns and awaits one thread at a time
+lists hold, and a processor's list holds at most 64. A loop that spawns and awaits one thread at a time
 cycles one record.
 
 The runtime's own records are outside what the heap counts (`HeapStats` counts what the program allocated), so a
@@ -40,7 +40,7 @@ given to something else.
 ⭐ **THE MEMORY IS STILL BOUNDED.** Every record on a list was live at some moment, and a fresh one is
 carved only when the spawning processor's list and the global list are both empty. So the records a
 program ever carves number at most its peak concurrent population plus what other processors' lists
-hold, and a processor's list holds fewer than 64 — Go's bound for its `gFree` lists. A loop that spawns
+hold, and a processor's list holds at most 64. A loop that spawns
 and awaits one thread at a time cycles ONE record.
 
 Eight spawn/await pairs after a warm-up whose struct is already on the list: every spawn is served

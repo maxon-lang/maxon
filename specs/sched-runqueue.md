@@ -43,12 +43,11 @@ Publishing work can wake a machine for an idle processor. A strand handoff can p
 `runnext`, and a thief can take that entry and run the strand on another machine. Runnable service work adds
 independent entries that can fill the ring and execute in parallel, as in the service cases below.
 
-### A dropped coroutine in the queue is skipped, not run
+### A cancelled coroutine that has not started never runs its function
 
-A cancelled coroutine cannot be taken out of a queue somebody may already be walking, so it is marked, and the
-strand runner reclaims it where it finds it instead of running it. A cancel also sweeps the marked coroutines off
-the FRONT of its owner's queue, which is what keeps a start-and-cancel loop that never schedules anything bounded:
-each coroutine is reclaimed before the next starts, and the next start takes its record back off the free list
+`p.cancel()` marks `p`'s coroutine and waits for it. The coroutine stays in its strand's queue and takes the strand
+in its turn, and one that has not started finishes without calling its function. The await that the cancel makes then
+gives its record back to the free list, where a later start takes it
 (`Scheduler.counters().recycledThreads` counts the reuses).
 
 ⛔⛔ **A CASE THAT ASSERTS A PROPERTY OF ONE P NAMES ITS PROCESSOR COUNT.** A case CAN name its own processor count
@@ -73,10 +72,9 @@ spawns. `preempt: off` (`MAXON_PREEMPT=off`, read once at start) withdraws the r
 the premise holds by construction; the cases below whose pinned output is an ORDER carry it, and the ones pinning a
 count, a sum or a `steals=0` do not, because those hold whoever runs when.
 
-⛔ **AND THE DROPPED-WHILE-EXECUTING SHAPE IS UNREACHABLE FOR A COROUTINE ALTOGETHER, WHATEVER ELSE THE PROGRAM
-SPAWNS.** It needs a second M popping the thread out of the dropper's queue while the dropper is still spawning. A
-coroutine's queue is its strand's, and only the machine holding the strand pops it, so no processor count exposes
-it. `tools/stress/drop-running-torture.maxon` drops coroutines that have not run.
+⛔ **A COROUTINE NEVER EXECUTES WHILE THE CODE THAT CANCELS OR DROPS IT RUNS**, at any processor count: both are
+members of one strand, which executes one member at a time. `tools/stress/drop-running-torture.maxon` drops
+coroutines that have not run.
 
 ## Tests
 
@@ -85,7 +83,7 @@ it. `tools/stress/drop-running-torture.maxon` drops coroutines that have not run
 — so `inner`, started by the coroutine `outer`, belongs to the same green thread `main` does, and lands
 in the SAME queue as `sibling`, which `main` started. It is the case that states the transitivity
 DIRECTLY, in the order of the lines it prints rather than in an exit code: `outer` runs first, starts `inner`
-behind `sibling`, and then awaits `inner` — which parks `outer`, and the strand runner takes the ONE queue in
+behind `sibling`, and then awaits `inner` — which parks `outer`, and the strand is handed through the ONE queue in
 order, so `sibling` runs before `inner` even though `inner` is what is being awaited and `sibling` is nobody's
 business.
 ⚠ **IT IS NOT THE ONLY CASE THAT GATES THE TRANSITIVITY.** The nested cases of `async-await`
@@ -364,12 +362,12 @@ seen=1 done=1
 0
 ```
 
-<!-- test: sched-runqueue.a-dropped-coroutine-in-the-queue-is-skipped-not-run -->
-**THE POPPER'S HALF OF THE DROPPED-THREAD PROTOCOL.** `marker`'s promise is cancelled while two live
-coroutines sit around it in the queue — one ahead of it, one behind — so the drop's own front-of-queue
-sweep cannot reach it and the strand runner is what has to refuse it. While `main` is parked on its
-awaits the strand runner reaches `marker`, and it must reclaim that coroutine instead of running it, so
-`marker` never prints and the two live results still arrive. A scheduler that ran it would print `marker ran`.
+<!-- test: sched-runqueue.a-cancelled-coroutine-that-has-not-started-never-runs-its-function -->
+**A CANCELLED COROUTINE THAT HAS NOT STARTED NEVER RUNS ITS FUNCTION.** `marker` waits in the queue between `ok(3)`
+and `ok(4)` when it is cancelled. The cancel waits, so `main` hands the strand on: `ok(3)` runs, `marker`'s coroutine
+takes its turn and finishes without calling `marker`, and the strand goes on to `ok(4)`. Both live results arrive.
+
+✅ With `asyncCancel` not writing the coroutine's unwanted word, this case prints `marker ran`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 function marker() returns Integer
@@ -382,8 +380,8 @@ end 'ok'
 function main() returns ExitCode
 	let p1 = async ok(3)
 	let m = async marker()
-	m.cancel()
 	let p2 = async ok(4)
+	m.cancel()
 	let a = await p1
 	let b = await p2
 	print("a={a} b={b}\n")
@@ -397,17 +395,14 @@ a=3 b=4
 7
 ```
 
-<!-- test: sched-runqueue.a-spawn-drop-loop-stays-bounded -->
+<!-- test: sched-runqueue.a-spawn-cancel-loop-stays-bounded -->
 <!-- procs: 1 -->
-**THE SWEEP'S HALF.** Five thousand coroutines are spawned and dropped while `main` never parks, so the
-strand runner never reaches them, nothing would pop them and the mark alone would leave five thousand
-records alive. Each drop instead sweeps the tombstones off the FRONT of the dropped coroutine's own owner's
-queue, where the one it just marked is sitting, and reclaims it — so the next spawn takes that same record
-back off the free list. The first spawn has nothing to reuse and each of the other 4,999 reuses the one
-before it, which `Scheduler.counters().recycledThreads` counts.
+**A START-AND-CANCEL LOOP RUNS ON ONE RECORD.** Each of five thousand coroutines is cancelled as soon as it is
+started. The cancel waits, so `main` hands the strand to the coroutine, which finishes without calling `neverRuns`,
+and the await gives its record back before the next start. The first start has nothing to reuse and each of the other
+4,999 takes the record of the one before it, which `Scheduler.counters().recycledThreads` counts.
 
-✅ **THIS CASE OWNS THE FRONT SWEEP.** With the drop's front sweep removed, this case reads `recycled=0`
-while the other two drop cases below stay GREEN, so the count is this case's road and nobody else's.
+✅ With `greenTake` not putting a cancelled coroutine's record on the free list, this case reads `recycled=0`.
 ```maxon
 // native-only: scheduler
 typealias Integer = int(i64.min to i64.max)
@@ -433,21 +428,14 @@ recycled=4999
 0
 ```
 
-<!-- test: sched-runqueue.a-drop-that-arrives-after-completion-reclaims -->
+<!-- test: sched-runqueue.a-cancel-after-completion-gives-the-record-back -->
 <!-- procs: 1 -->
-**THE RUNNER-FIRST ARRIVAL ORDER.** `p` is never awaited, but while `main` is parked on `await q` its strand
-runs `p` too, so `p` runs to completion and its end (`finished`, then its strand's `strandRelease`) performs the RUNNER's half
-while the promise is still live —
-the struct survives, because it still holds a result an un-awaited promise owns. The loop body's scope exit
-then drops `p`, and that dropper is the SECOND arrival: it finds the runner's ticket and reclaims. After a
-warm-up round has put both of its records back, each of the three rounds spawns twice and both spawns are
-served from the free list — `Scheduler.counters().recycledThreads` grows by exactly 6 — so every record came back. A
-dropper that failed to reclaim `p` would leave each round one record short, and its second spawn would carve
-a fresh one. `isComplete()` is what proves the case reached the order it names — a `p` that had NOT
-completed would be the tombstone order the two cases above cover instead.
+**A CANCEL OF A FINISHED COROUTINE GIVES ITS RECORD BACK.** While `main` waits for `q`, its strand runs `p` too,
+and `p` finishes first, which `isComplete()` shows. `p.cancel()` then has nothing to end: its await takes what `p` gave
+and gives the record back. After a warm-up round has put its two records on the free list, each of three rounds starts
+two coroutines and both are served from the list, so `Scheduler.counters().recycledThreads` grows by 6.
 
-✅ **THIS CASE OWNS THE CONSUMER HALF.** With the drop's consumer half removed, this case reads
-`recycled=3` and exits 75.
+✅ With `greenTake` not putting a cancelled coroutine's record on the free list, this case reads `recycled=3`.
 ```maxon
 function done() returns Integer
 	Scheduler.yield()
@@ -468,14 +456,14 @@ function main() returns ExitCode
 	end 'warm'
 	let recycledBefore = Scheduler.counters().recycledThreads
 	var j = 0 as Integer
-	while j < 3 'completedThenDropped'
+	while j < 3 'completedThenCancelled'
 		let p = async done()
 		let q = async done()
 		total = try total + await q otherwise panic("out of range")
 		finished = try finished + (1 if p.isComplete() else 0) otherwise panic("out of range")
 		p.cancel()
 		j = j + 1
-	end 'completedThenDropped'
+	end 'completedThenCancelled'
 	let recycled = try Scheduler.counters().recycledThreads - recycledBefore otherwise panic("out of range")
 	print("total={total} finished={finished} recycled={recycled}")
 	return 0
@@ -490,40 +478,20 @@ total=4 finished=4 recycled=6
 0
 ```
 
-<!-- test: sched-runqueue.a-drop-of-a-parked-thread-renounces-it -->
+<!-- test: sched-runqueue.a-cancel-of-a-parked-coroutine-ends-its-sleep-and-gives-its-record-back -->
 <!-- procs: 1 -->
-**A DROP RENOUNCES A PARKED THREAD; IT DOES NOT FREE IT.** `s` parks on a timer without end (`ForeverMs`), so
-the loop body's scope exit drops a thread that is registered in the timer store and that nothing but the drop can
-end. The drop cancels its timer under the scheduler's lock and READIES it: the thread resumes from its `sleep`
-early, runs its own body out, unwinds its own frame, and its own completion performs the runner's half. Three
-iterations with no hang, because a drop that left the deadline in the store would wait for ever and the runner
-would report the case TIMED OUT.
+**A CANCEL ENDS A PARKED COROUTINE'S SLEEP AND GIVES ITS RECORD BACK.** `s` sleeps for `ForeverMs`, so nothing but
+the cancel can end it. `s.cancel()` makes its timer due at once, the coroutine resumes from its `sleep`, runs its own
+body out and finishes, and the await that the cancel makes gives its record back to the free list. Its stack is
+unwound by the coroutine itself and never freed from outside, which would strand every value that its locals own. A
+cancel that left the deadline where it was would wait for ever, and the runner would report the case TIMED OUT.
 
-⛔⛔ **THE DROP MAY NOT PERFORM THE RUNNER's HALF ITSELF, AND THAT IS WHAT THIS COUNT PINS.** The runner's half
-frees the STACK the parked thread is suspended on — and nothing can unwind a suspended frame from outside, so
-every heap value that thread's locals own is stranded. With no socket anywhere in it, a coroutine
-holding one interpolated `String` inside a `sleep`, dropped while parked, exits **101** when the drop frees its
-stack and **0** when the drop renounces it.
-
-⛔⛔ **THE `Scheduler.yield()` AT THE TOP OF THE MEASURED LOOP IS A SYNCHRONISATION POINT, NOT A PAUSE — WITHOUT
-IT THIS NUMBER RACES THE RECLAIM AND VARIES BY LANE.** The renounced sleeper is readied onto MAIN's strand
-queue. Only a strand handoff can take it from there, so a yield puts `main`
-BEHIND it in one FIFO and the thread has run to completion by the time `main` is scheduled again. That is what
-makes the free list's contents a FACT at every spawn below rather than a question about when a machine got
-round to it. Without it the reading differs by lane, because the spawns and the reclaims interleave
-differently. ⚠ A `sleep()` here would be
-the same race with a longer fuse; the yield waits for the EVENT.
-
-✅ **TWO READINGS, AND THE COUNT IS THE ONLY THING THAT TELLS THEM APART.** Six spawns happen inside the
-window, and each one either takes a record off the free list or carves a new one:
-  • **`recycled=6`** — every spawn was served from the free list. Each round frees two records before the next
-    round's spawns: `await f` reclaims that round's `done`, and the yield above lets the previous round's
-    renounced sleeper finish and give its record back.
-  • **`recycled=3`** — the renounced record is NEVER reclaimed, so only the awaited `done` of each round comes
-    back and every sleeper's spawn carves. The sabotage reading: remove the reclamation from this arm
-    altogether and the case still exits 0, because the consumer's half has already debited the green-thread live count
-    and the exit gate reads clean.
-The two cases above stay GREEN under both.
+✅ **THE COUNT TELLS WHETHER THE RECORD CAME BACK.** Six spawns happen inside the window, and each one takes a record
+off the free list or carves a new one:
+  • **`recycled=6`**: every spawn was served from the free list, each round's `await f` and `s.cancel()` having given
+    back its two records before the next round asks for them.
+  • **`recycled=3`**: a cancelled coroutine's record is never given back, so only the awaited `done` of each round
+    comes back and every sleeper's spawn carves.
 ```maxon
 function done() returns Integer
 	Scheduler.yield()
@@ -549,17 +517,14 @@ function main() returns ExitCode
 	end 'warm'
 	let recycledBefore = Scheduler.counters().recycledThreads
 	var j = 0 as Integer
-	while j < 3 'parkedThenDropped'
-		// The previous round's renounced sleeper is queued ahead of us on this strand; one yield lets it run
-		// out, so both records are back before the two spawns below ask for one. See the note above.
-		Scheduler.yield()
+	while j < 3 'parkedThenCancelled'
 		let s = async sleeper()
 		let f = async done()
 		total = try total + await f otherwise panic("out of range")
 		stillParked = try stillParked + (0 if s.isComplete() else 1) otherwise panic("out of range")
 		s.cancel()
 		j = j + 1
-	end 'parkedThenDropped'
+	end 'parkedThenCancelled'
 	let recycled = try Scheduler.counters().recycledThreads - recycledBefore otherwise panic("out of range")
 	print("total={total} stillParked={stillParked} recycled={recycled}")
 	return 0
@@ -574,25 +539,22 @@ total=4 stillParked=4 recycled=6
 0
 ```
 
-<!-- test: sched-runqueue.a-thousand-parked-drops-carve-a-bounded-population -->
+<!-- test: sched-runqueue.a-thousand-cancelled-sleepers-carve-a-bounded-population -->
 <!-- procs: 4 -->
-**THE PARKED DROP'S RECLAIM, READ AS A POPULATION.** The case above counts reuse, which is exact only while
-every spawn and every reclaim share one processor's free list, and it is pinned to one processor for that
-reason. At several processors `main` itself does not keep a list: a preempted `main` goes to the global queue
-and any machine resumes it, and a program whose green threads spread across machines splits further. A
-reclaimed record may then wait on another processor's list while a spawn carves a fresh one — so there a
-reuse count can come up short with nothing lost, and a record lost every round can hide in that slack. `Scheduler.counters().threadRecordsCarved` is the reading that holds either way: how many
-records the scheduler's arena has ever carved. A spawn carves only when its processor's list and the global
-one are both empty, so a runtime that reclaims every dropped sleeper carves no more than the records live at
-once — `main`, this round's sleeper and its finisher — plus fewer than 64 waiting on each other processor's
-list, however many rounds run. A thousand rounds is more than five times that bound at four processors, so a
-record stranded every round cannot stay under it. The bound is taken from `Scheduler.processorCount()` rather than
-written as a number, so it follows the count the scheduler resolved.
+**A CANCELLED SLEEPER'S RECORD COMES BACK AT SEVERAL PROCESSORS, READ AS A POPULATION.** The case above counts
+reuse, which is exact only while every start and every return of a record share one processor's free list, and it is
+pinned to one processor for that reason. At several processors `main` itself does not keep a list: a preempted `main`
+goes to the global queue and any machine resumes it, and a program whose green threads spread across machines splits
+further. A returned record may then wait on another processor's list while a start carves a fresh one — so there a
+reuse count can come up short with nothing lost, and a record lost every round can hide in that slack.
+`Scheduler.counters().threadRecordsCarved` is the reading that holds either way: how many records the scheduler has
+ever carved. A start carves only when neither its processor's list nor the global one gives it a record, so a runtime
+that gets every record back carves no more than the records live at once — `main`, this round's sleeper and its
+finisher — plus what waits on the other processors' lists, at most 64 on each, however many rounds run. A thousand rounds is more than five times that bound at four processors, so a record stranded every round cannot
+stay under it. The bound is taken from `Scheduler.processorCount()` rather than written as a number, so it follows the
+count the scheduler resolved.
 
-✅ **THIS CASE OWNS THE RUNNER'S HALF, AND THE EXIT GATE CANNOT SEE IT.** With the runner's half removed from the parked-drop
-arm, this case reads `bounded=false` — 1,002 records carved at four processors against a bound of 192 — and
-still exits 0, because the consumer's half has already debited the green-thread live count. A runtime whose reclaim never
-returns a record to a free list reads `bounded=false` too, with 2,001 carved.
+✅ With `greenTake` not putting a cancelled coroutine's record on the free list, this case reads `bounded=false`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -601,8 +563,8 @@ let rounds = 1000
 // Live at once: `main`, this round's sleeper and this round's finisher.
 let peakLive = 3
 
-// A processor's free list holds fewer than 64 records.
-let listSlack = 63
+// A processor's free list holds at most 64 records.
+let listSlack = 64
 
 function done() returns Integer
 	Scheduler.yield()
@@ -618,14 +580,14 @@ function main() returns ExitCode
 	var total = 0 as Integer
 	var stillParked = 0 as Integer
 	var i = 0 as Integer
-	while i < rounds 'parkedThenDropped'
+	while i < rounds 'parkedThenCancelled'
 		let s = async sleeper()
 		let f = async done()
 		total = try total + await f otherwise panic("out of range")
 		stillParked = try stillParked + (0 if s.isComplete() else 1) otherwise panic("out of range")
 		s.cancel()
 		i = i + 1
-	end 'parkedThenDropped'
+	end 'parkedThenCancelled'
 	let bound = try peakLive + listSlack * ((Scheduler.processorCount() as Integer) - 1) otherwise panic("out of range")
 	let carved = try Scheduler.counters().threadRecordsCarved as Integer otherwise panic("out of range")
 	print("total={total} stillParked={stillParked} bounded={carved <= bound}\n")
@@ -676,12 +638,12 @@ r=5 steals=0
 <!-- procs: 4 -->
 ⭐⭐ **A STRAND WITH COROUTINES IS READIED FROM OUTSIDE WHILE ONE OF ITS MEMBERS RUNS.** `Hub` is a service,
 so a green thread, and each `round` runs three coroutines on its strand. `napper` parks on a 1 ms timer.
-`spinner` runs meanwhile and yields every 64 steps, and each yield polls the stores, which can fire the
-timer and ready `napper` onto the strand queue while the strand is held. At four processors another machine
+`spinner` runs meanwhile and yields every 64 steps, and each yield reaches the scheduler, which runs the timers
+that are due: it can fire the timer and ready `napper`, which joins the strand queue while the strand is held. At four processors another machine
 can fire it too. Meanwhile `main` sends `poke` to the owner, which usually lands while the owner is
 running or parked on an `await` and only enqueues the message. The next round's send finds the owner
-parked on its mailbox and readies it. Every one of those readies meets the strand runner's pops and its yield placements on the same
-strand queue, resume slot and holder word. A ready lost there hangs the round. A member run twice, or run on
+parked on its mailbox and readies it. Every one of those readies meets the hand-overs and yields of the strand on the same queue
+and holder word. A ready lost there hangs the round. A member run twice, or run on
 two machines at once, gives a wrong total. The answer is fixed: every round adds `r`, the spinner's sum and
 1, and every poke is counted once.
 

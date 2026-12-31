@@ -316,82 +316,30 @@ r=421
 0
 ```
 
-<!-- test: sched-park.a-renounced-sleeper-due-at-shutdown-does-not-abort-the-exit -->
-<!-- procs: 4 -->
-**A RENOUNCED COROUTINE THAT PARKS AFTER ITS DROP IS ABANDONED AT EXIT, NOT RUN AND NOT AN ABORT.** `child`
-has started when `p.cancel()` renounces it, so it runs its body out — and parks on `sleep(0)` after `main` has
-returned. No promise is outstanding, so the exit drain ends at once and the workers are stopped; the service
-spawned first leaves a worker parked once `Scheduler.quiesce()` has answered, which the teardown's signal wakes
-with `child`'s deadline already due. The worker may fire that deadline onto its own processor, and the exit it takes
-next must still leave cleanly.
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-function child() returns Integer
-	Scheduler.yield()
-	sleep(0)
-	return 1
-end 'child'
-
-service S has stopPolicy Drain
-	var n as Integer
-
-	static function create() returns Self
-		return Self{n: 0}
-	end 'create'
-
-	export function get() returns Integer
-		return 2
-	end 'get'
-end 'S'
-
-function startAndStopAService()
-	let s = spawn S.create()
-	let t = s.handle
-	t.requestStop()
-	s.stop()
-end 'startAndStopAService'
-
-function main() returns ExitCode
-	startAndStopAService()
-	_ = Scheduler.quiesce()
-	let p = async child()
-	Scheduler.yield()
-	p.cancel()
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-
-<!-- test: sched-park.a-timer-lap-that-hands-the-processor-to-a-pinned-thread-wakes-a-machine-for-the-rest -->
+<!-- test: sched-park.two-pinned-services-that-sleep-to-one-moment-both-run-while-each-holds-its-machine -->
 <!-- procs: 2 -->
 <!-- preempt: off -->
-**A LAP THAT FIRES TWO TIMERS AND HANDS ITS PROCESSOR TO A PINNED THREAD STILL PAYS THE WAKE THE SECOND TIMER OWES.**
-Both timers are armed while every processor is busy, so no machine is started to poll for them, and both are due
-by the time `main` — the only machine not waiting for a pinned thread — parks. Its loop fires them in deadline
-order: the signaller's thread, then the waiter's. The waiter's token is the one the search finds, and it belongs
-to another machine, so the lap hands the processor and the token to that machine; the signaller's token is left on
-the ring of the processor it handed over, with a machine busy on it and the other processor idle. Go's timer fire
-readies each thread through `goready`, which wakes a machine for it; here that wake is paid on the hand-off, and
-a new machine takes the signaller's token and gives its processor to its owner. Without the wake the signaller
-waits behind the waiter, which is waiting for the signaller: with preemption off nothing ever runs it.
+**TWO PINNED SERVICES THAT SLEEP TO ONE MOMENT BOTH RUN WHILE EACH HOLDS ITS MACHINE.** Each service pins its green
+thread to its thread and sleeps, the waiter to a deadline and the signaller to a millisecond after it. The waiter
+then holds its machine and counts turns until the signaller's word arrives, so a round holds only where the
+signaller runs meanwhile, and `preempt: off` keeps the waiter's processor with it. The count `handOffTurnCap` ends
+the wait, so a round that fails prints instead of hanging; it is a number of turns, never a wall-clock budget. The
+signal and each service's arming are words of a `SharedSegment` that `main` publishes each round and the two
+services map by name, the one memory the two threads share. `main` goes past each service once it has said that it
+arms and has let its processor go, which the count of idle processors shows, or once the first deadline is due.
 
-⚖ **THE OBSERVABLE IS THE WAKE, NOT A RACE AGAINST PREEMPTION.** `preempt: off` withdraws the one rescue a
-stranded signaller has, so a runtime that pays the wake delivers the signal on every schedule and one that does not
-pays it only in a round the hand-off never reached. The waiter holds its machine and counts turns until the signal
-arrives; the count `handOffTurnCap` ends the wait so a stranded signaller prints the failing round instead of
-hanging. The cap is a number of turns, never a wall-clock budget, and it is far above the turns any
-wake takes. The signal and each service's arming are words of a `SharedSegment` that `main` publishes each round
-and the two services map by name, the one memory a thread that holds its machine and the thread that must reach it
-share. `main` goes past each service only once it has said that it arms and has let its processor go, which the count
-of idle processors shows.
+⚖ **WHICH LAP FIRES WHICH TIMER IS THE HOST'S CHOICE.** A pinned park hands its processor on (`stopPinned`), and a
+thread then waits in the event queue for the timers, so most rounds fire each timer in a lap of its own. A lap that
+fires both readies them in deadline order, the waiter first, and hands its processor to the waiter's thread with the
+signaller still queued on it. The wake that then runs the signaller is `ready`'s, or `resetSpinning`'s where the
+lap's thread was spinning; both come before the hand-off, which wakes nobody (Go's `startlockedm`). A spec program
+cannot hold that shape; the model harness
+`a-timer-lap-that-hands-the-processor-to-a-pinned-thread-wakes-a-machine-for-the-rest`, of `tests/runtime/model`,
+does.
 
-⚠ **SIX ROUNDS, BECAUSE ONE LAP MAY NOT BE THE ONE THAT HANDS OFF.** The monitor starting a machine for an overdue
-timer can fire the two timers one lap apart, and a round spoiled that way passes without reaching the hand-off, on a
-runtime that pays the wake and on one that does not. Each round is on fresh services, the case holds only when every
-round's signaller ran, and the rounds end at the first one that did not.
+On the live runtime the case observes that the signaller reaches the waiter that holds its machine, in every round. It
+goes red without the wake that a send pays (`schedPush`): `main` keeps its processor, and the message it sent never
+starts. Each round is on fresh services, and the rounds end at the first one whose signaller did not run.
 ```maxon
 // native-only: sharedMemory
 typealias HandOffTurns = int(0 to u64.max)
@@ -476,16 +424,16 @@ function handOffRound() returns bool
 	try cells.writeWord(armedWord, value: 0) otherwise panic("the armed word is mapped")
 	try cells.writeWord(signallerArmedWord, value: 0) otherwise panic("the signaller's armed word is mapped")
 	let dueAt = try Clock.nowMs() + handOffLeadMs otherwise panic("out of range")
-	let waiterDueAt = try dueAt + 1 otherwise panic("out of range")
+	let signallerDueAt = try dueAt + 1 otherwise panic("out of range")
 	let waiter = spawn HandOffThread.create()
 	let signaller = spawn HandOffThread.create()
-	let waiting = try waiter.waitForTheSignal(waiterDueAt) otherwise panic("an open mailbox with room takes the send")
+	let waiting = try waiter.waitForTheSignal(dueAt) otherwise panic("an open mailbox with room takes the send")
 	var looks = 0 as HandOffTurns
 	while (try cells.readWord(armedWord) otherwise panic("the armed word is mapped")) == 0 'armWaiter'
 		looks = try looks + 1 otherwise panic("out of range")
 	end 'armWaiter'
 	handOffAwaitParked(cells, armed: armedWord, due: dueAt)
-	let signalling = try signaller.signalAt(dueAt) otherwise panic("an open mailbox with room takes the send")
+	let signalling = try signaller.signalAt(signallerDueAt) otherwise panic("an open mailbox with room takes the send")
 	handOffAwaitParked(cells, armed: signallerArmedWord, due: dueAt)
 	_ = handOffSpinUntil(try dueAt + 2 otherwise panic("out of range"))
 	let arrived = await waiting
