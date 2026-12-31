@@ -82,6 +82,13 @@ export enum OptPhase
 	summary
 end 'OptPhase'
 
+// CounterPlant is a defect that a test of coverage has the passes make (driver.Plant): threadedPast has an edge threaded past a
+// block lose the block's counters, and convertedSide has an if-conversion remove the counters of its side.
+export enum CounterPlant
+	threadedPast
+	convertedSide
+end 'CounterPlant'
+
 // Optimizer is the state of the passes, kept from one function to the next.
 export type Optimizer
 	export var ssa as Ssa
@@ -146,6 +153,13 @@ export type Optimizer
 	export static function new(verifies bool, arch ast.TargetArch) returns Optimizer
 		return Optimizer{ssa: Ssa.new(), fold: Fold.new(arch), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), receivers: ReceiverPlaces.new(), boxes: BoxSlots.new(), splitDebug: SplitDebug.new(), joins: BoxJoins.new(), frames: ArrayFrames.new(), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(arch), cse: Cse.new(arch), ranges: ValueRanges.new(), elements: ElementSlots.new(), copies: Copies.new(), compares: CompareSinking.new(), carries: CarryPairs.new(), sanitizer: Sanitizer.new(), layout: FrameLayout.new(), trim: ir.BodyTrim.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), lone: ir.LoneJumps.new(), analysis: Analysis.new(), facts: LoopFacts.new(), verifies: verifies, ownership: OwnershipCheck.new(), debugFlow: ir.Flow.new(), readGuards: ReadGuards.new(), keptFailures: KeptFailures.new(), clock: table.PhaseClock.off(), shares: table.Shares.make(table.ForcedSharing.asWorthwhile)}
 	end 'new'
+
+	export function plantCounterFault(mutates self, fault CounterPlant)
+		match fault 'fault'
+			threadedPast then threader.losesCounters = true
+			convertedSide then converter.losesCounters = true
+		end 'fault'
+	end 'plantCounterFault'
 
 	// looks are what the inline of the module asked of the functions it calls.
 	export function looks() returns borrowed Looks
@@ -243,9 +257,13 @@ function inShares(mutates o Optimizer, mutates fns ir.IrFunctionList, starts Arr
 	end 'deal'
 	let verifies = o.verifies
 	let arch = o.cse.arch
+	let threadingLoses = o.threader.losesCounters
+	let conversionLoses = o.converter.losesCounters
 	parallel share in shares 'shares'
 		// Made here and not with the share, so that there are no more of them at once than processors.
 		var own = Optimizer.new(verifies, arch: arch)
+		own.threader.losesCounters = threadingLoses
+		own.converter.losesCounters = conversionLoses
 		own.clock = exchange(share.clock, value: table.PhaseClock.off())
 		own.clock.restart()
 		for mutates f in share.fns 'each'

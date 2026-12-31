@@ -293,3 +293,53 @@ test 'a file beside the executable after a run is told by its build and taken aw
 	end 'images'
 	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("coverage test: {dir} is not a path"))
 end 'a file beside the executable after a run is told by its build and taken away'
+
+// flagJoinProgram sets a flag on one side of a branch and branches on it, so that each edge into the second if says which way
+// it goes, and is threaded past the block that counts that if.
+let flagJoinProgram = "function main() returns ExitCode\n\tlet args = CommandLine.args().count()\n\tvar big = false\n\tif args > 0 'some'\n\t\tbig = true\n\tend 'some'\n\tif big 'report'\n\t\tprint(\"big\\n\")\n\tend 'report'\n\treturn 0\nend 'main'\n"
+
+// countedUpdateProgram takes a value or an update of it, whose update is inlined with its counter, so that the branch is
+// converted and its side keeps the counter.
+let countedUpdateProgram = "typealias Word = int(0 to u64.max)\n\nfunction marked(n Word) returns Word\n\treturn n or 8\nend 'marked'\n\nfunction main() returns ExitCode\n\tlet args = CommandLine.args().count()\n\tvar total = args as Word\n\ttotal = marked(total) if args > 0 else total\n\tprint(\"\{total\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// expectPlantedCounts builds source, the program named of, with coverage, without plant and with it, and holds each run to
+// printed and to the count of each of its points, as line:kind=count in the sidecar's order: kept without and lost with it.
+function expectPlantedCounts(source String, of String, plant opt.CounterPlant, printed String, kept String, lost String)
+	var made = TestDirectory.make("counter-plant", of: of)
+	var options = testOptions(made.process.options(project.findHome()))
+	options.debugInfo = true
+	options.coverage = true
+	let shared = compiledRuntime(options)
+	for (name, planted, counts) in [("{of}-clean", TestPlant.clean, kept.clone()), ("{of}-planted", TestPlant.planted(Plant.counterPlant(plant)), lost.clone())] 'builds'
+		let exe = stagedExecutable(made.path, name: name, target: options.target)
+		_ = plantedBuildWith(shared, made: made, name: name, source: source, plant: planted, options: options.clone())
+		let out = ranProgram(exe, environment: StringArray.create(0), arguments: StringArray.create(0), what: "coverage: {name}")
+		table.assertEqStr(out.stdout, expected: printed, label: "what {name} prints")
+		table.assertEqStr(pointCounts(exe), expected: counts, label: "the counts of {name}")
+	end 'builds'
+	made.ended()
+end 'expectPlantedCounts'
+
+// pointCounts is the count of each point of the executable at exe after a run of it.
+function pointCounts(exe String) returns String
+	let reader = match consumes loadSidecar(exe) 'loaded'
+		loaded(r, _) gives r
+		refused(reason) gives panic("the sidecar of {exe} was refused: {reason}")
+	end 'loaded'
+	let data = try countsInFile(mxdbg.mxcovPathOf(exe), reader: reader) otherwise (e) 'refused'
+		panic("the counts of {exe} were refused: {e.text()}")
+	end 'refused'
+	var counts = ""
+	for p in joinCoverage(exe.clone(), reader: reader, data: data, target: ReportedEnd.unwatched).points 'points'
+		counts = "{counts}{p.point.line}:{pointKindName(p.point.kind)}={p.count} "
+	end 'points'
+	return counts
+end 'pointCounts'
+
+test 'an edge planted to lose the counters of the block it is threaded past leaves that block short'
+	expectPlantedCounts(flagJoinProgram, of: "joined", plant: opt.CounterPlant.threadedPast, printed: "big\n", kept: "2:statement=1 3:statement=1 4:statement=1 4:then=1 5:statement=1 4:implicitElse=0 7:statement=1 7:then=1 8:statement=1 7:implicitElse=0 10:statement=1 ", lost: "2:statement=1 3:statement=1 4:statement=1 4:then=0 5:statement=0 4:implicitElse=0 7:statement=0 7:then=1 8:statement=1 7:implicitElse=0 10:statement=1 ")
+end 'an edge planted to lose the counters of the block it is threaded past leaves that block short'
+
+test 'a conversion planted to remove the counters of its side leaves that side uncounted'
+	expectPlantedCounts(countedUpdateProgram, of: "updated", plant: opt.CounterPlant.convertedSide, printed: "9\n", kept: "4:statement=1 8:statement=1 9:statement=1 10:statement=1 11:statement=1 12:statement=1 ", lost: "4:statement=0 8:statement=1 9:statement=1 10:statement=1 11:statement=1 12:statement=1 ")
+end 'a conversion planted to remove the counters of its side leaves that side uncounted'

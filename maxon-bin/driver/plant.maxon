@@ -1,10 +1,12 @@
-// Plant is a defect that a test of --sanitize writes into the program's entry function as lowered (Options.plant), before the
-// optimizer and the interpreter's copy of the IR see it, so that a sanitized build and the interpreter meet the same defect.
+// Plant is a defect that a test has a program compiled with (Options.plant). counterPlant is one that the passes make. Every
+// other is of --sanitize and written into the program's entry function as lowered, before the optimizer and the interpreter's
+// copy of the IR see it, so that a sanitized build and the interpreter meet the same defect.
 export union Plant
 	accessPlant(kind AccessPlant)
 	heapPlant(kind HeapPlant)
 	freedReadPlant(kind FreedReadPlant)
 	proofPlant(kind ProofPlant)
+	counterPlant(kind opt.CounterPlant)
 end 'Plant'
 
 // ProofPlant is a wrong proof of an operation's operands, claimed of the first of the entry that can take the claim:
@@ -85,9 +87,20 @@ function plantIn(p ast.Project, ms ast.ModuleState, mutates fns ir.IrFunctionLis
 			heapPlant(kind) then heapPlantIn(p, ms: ms, f: fns.get(i), entry: entry, plant: kind)
 			freedReadPlant(kind) then freedReadPlantIn(p, ms: ms, f: fns.get(i), entry: entry, plant: kind)
 			proofPlant(kind) then proofPlantIn(p, ms: ms, f: fns.get(i), entry: entry, plant: kind)
+			counterPlant(_) then break
 		end 'plant'
 	end 'functions'
 end 'plantIn'
+
+function plantInPasses(mutates optimizer opt.Optimizer, plant Plant)
+	match plant 'plant'
+		counterPlant(kind) then optimizer.plantCounterFault(kind)
+		accessPlant or
+		heapPlant or
+		freedReadPlant or
+		proofPlant then break
+	end 'plant'
+end 'plantInPasses'
 
 function accessPlantIn(p ast.Project, ms ast.ModuleState, mutates f ir.IrFunction, entry String, plant AccessPlant)
 	let k = plantSite(p, ms: ms, f: f, entry: entry, plant: plant)
