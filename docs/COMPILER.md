@@ -6488,7 +6488,8 @@ what a later pass such as reference counting or an optimization changes.
     Every address of the bytes of one String, of one register or of one parameter (which lowering reads again at each use),
     is written to one frame box, so the reads of one String at any number of indexes merge into one address and cost the
     frame one box; `strbytes` has no effect in the IR table, since only a read through its address reads the box, so the
-    fold removes one that nothing reads. A store through an element's address, of a word over bytes too, changes no array's box, length or buffer (`opt.storesElement`), so
+    fold removes one that nothing reads. A store through an element's address or the address of a part of one, as a record held in place is written, of a word over bytes too,
+    changes no array's box, length or buffer (`opt.storesElement`), so
     the passes below keep those reads across the stores of elements: in nbody's inner loop, which writes only elements,
     each array's box, length and buffer are read once an iteration for its two elements' reads and stores.
   - **Loop rotation** (`maxon-bin/opt/rotate.maxon`) turns a loop whose header tests whether to leave, as a `while` with a test is lowered,
@@ -7596,12 +7597,14 @@ runtime each implement the entries. The element is always visible in the call:
   the entries that read a length or an element of an array, a byte array or a string as operations of the IR, so that the
   optimizer, instruction selection and the register allocator see loads and no call: `length.array %a` and `length.string
   %s` read the count (`rt.array.len`, `rt.bytes.len`, `rt.str.len`), `bounds %i, %n else b7` goes to `b7` unless `%i` is
-  below `%n` (unsigned, so a negative index is past every length), `elemaddr %a, %i shl 3` is the address of the element of an
+  below `%n` (unsigned, so a negative index is past every length), `elemaddr %a, %i by 8` is the address of the element of an
   array of words (`rt.array.elem`) or of what begins at a unit of a buffer of groups (`rt.groups.word`; `rt.groups.half`, `quarter` and
-  `byte` shift by 2, 1 and 0, and each is marked `units`), of an element of a constant 1, 2 or 4 bytes (`rt.recs.elem`; one of any other bytes stays a call), `elemaddr %a, %i shl 4` of an array of Strings (`rt.strs.elem`) and `elemaddr %a, %i shl 0`
-  of a byte array (`rt.bytes.elem`), `elem %a, %i shl s`
-  reads it where only the `loadat` right after the call reads the address (a scalar, or a managed element or a String lent
-  as `loadat` lends it), and `byte.array %a, %i` and `byte.string %s, %i` read a byte
+  `byte` step by 4, 2 and 1, and each is marked `units`), `elemaddr %a, %i by 16` of an array of Strings (`rt.strs.elem`), `elemaddr %a, %i by 1`
+  of a byte array (`rt.bytes.elem`), and `elemaddr %a, %i by 24 in place` of an element that is found by its bytes (`rt.recs.elem`: a record held in place,
+  or a scalar in under a word), for any constant number of them, a power of two or not. Selection shifts the index where the
+  number is a power of two and multiplies it otherwise. `elem %a, %i shl s`
+  reads the element where only the `loadat` right after the call reads the address (a scalar, or a managed element or a String lent
+  as `loadat` lends it; an element found by its bytes only where they are 1, 2 or 4), and `byte.array %a, %i` and `byte.string %s, %i` read a byte
   (`rt.bytes.get`, `rt.str.byteAt`). A read of an element is a `length`, a `bounds` and the read; the failure block of the
   `bounds`, one per read after the function's blocks, makes the call that was there and a `trap`: called there, the entry
   traps with its own message and exit code, natively and under the interpreter, so a miss fails exactly as before. An ordered word of a constant width of 2, 4 or 8 bytes (`__Builtins.readLittleEndian(bytes, at, 8)`) is lowered as a `length`, a compare and a branch for each of its first and last bytes to be below it (two branches, not a bool of both), and `word.array %a, %i, 64` (of 8, 16 or 32 bits too), one load of the bytes, which a native build splits into `buffer` (`strbytes` of a String) and `wordat`, the load at the address plus the index; a big-endian one (`readBigEndian`) then reverses them, `bswap %w, 64` (`bswap` on x64, `rev` on arm64), of the width read, which is no shift of the bytes not read: a word of 4 bytes is `bswap` of the 32-bit register on x64 and `rev` of a `w` register on arm64, whose upper half they clear, and one of 2 bytes is `rol r16, 8` and `rev16` (see "Words of bytes" in SUBSET.md); a word outside the array fails with `indexOutOfBounds` where it is, with no call and no slot (so the read is a leaf that its callers copy), and a variable width always calls `rt.bytes.readWord`, which fails with the index.

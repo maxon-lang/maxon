@@ -818,13 +818,13 @@ export type Fold
 				access = ir.bitsMoved(x.placed())
 			end 'field' else 'element'
 				if box.shape == ir.DatumShape.words or offset != 0 then throw Miss.notFound
-				let (shift, disp, signed, split) = datumIndexing(x)
-				if split != buffer or shift > ir.wordElementShift then throw Miss.notFound
+				let (stride, disp, signed, split) = datumIndexing(x)
+				if split != buffer or stride > ir.wordBytes or not ir.isPowerStride(stride) then throw Miss.notFound
 				let index = self.find(x.b)
 				if not self.isKnown(index) then throw Miss.notFound
 				let place = try self.valueOf(index) + disp otherwise throw Miss.notFound
 				if place < 0 or (place as Count) >= box.length then throw Miss.notFound
-				access = ir.elementMoved(shift, signed: signed)
+				access = ir.elementMoved(ir.elementShiftOf(stride), signed: signed)
 				offset = try (place as Count) * ir.accessBytes(access) otherwise throw Miss.notFound
 				if x.op == ir.Opcode.opElemAddr or x.op == ir.Opcode.opElemAddrAt 'address'
 					buffer = true
@@ -1709,12 +1709,12 @@ export type Fold
 end 'Fold'
 
 function datumIndexing(x ir.Instr) returns (Count, ir.Word, bool, bool)
-	if x.op == ir.Opcode.opElemLoad then return (ir.elemLoadShift(x), ir.noDisplacement, ir.elemLoadSigned(x), false)
-	if x.op == ir.Opcode.opElemAt then return (ir.elemAtShift(x), ir.elemAtDisp(x), ir.elemAtSigned(x), true)
-	if x.op == ir.Opcode.opElemAddr then return (ir.elemAddrShift(x), ir.noDisplacement, false, false)
-	if x.op == ir.Opcode.opElemAddrAt then return (ir.elemAddrAtShift(x), ir.elemAddrAtDisp(x), false, true)
-	if x.op == ir.Opcode.opLoadByte then return (ir.byteElementShift, ir.noDisplacement, false, false)
-	if x.op == ir.Opcode.opByteAt then return (ir.byteElementShift, ir.byteAtDisp(x), false, true)
+	if x.op == ir.Opcode.opElemLoad then return (ir.strideOfShift(ir.elemLoadShift(x)), ir.noDisplacement, ir.elemLoadSigned(x), false)
+	if x.op == ir.Opcode.opElemAt then return (ir.strideOfShift(ir.elemAtShift(x)), ir.elemAtDisp(x), ir.elemAtSigned(x), true)
+	if x.op == ir.Opcode.opElemAddr then return (ir.elemAddrStride(x), ir.noDisplacement, false, false)
+	if x.op == ir.Opcode.opElemAddrAt then return (ir.elemAddrAtStride(x), ir.elemAddrAtDisp(x), false, true)
+	if x.op == ir.Opcode.opLoadByte then return (ir.byteStride, ir.noDisplacement, false, false)
+	if x.op == ir.Opcode.opByteAt then return (ir.byteStride, ir.byteAtDisp(x), false, true)
 	panic("opt: {ir.opcodeName(x.op)} does not index a datum")
 end 'datumIndexing'
 

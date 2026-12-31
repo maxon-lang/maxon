@@ -607,8 +607,8 @@ function elementCell(mutates vm Vm, arr ir.Reg, index ir.Reg, what String) retur
 	return vm.h.onePlaceAt(data, i: i)
 end 'elementCell'
 
-// execElemAddr gives the address of an element, as entryArrayElem does in range, or of a byte of a byte array, as
-// entryBytesElem does. No check guards it, so an index past the end is a proof that was wrong.
+// execElemAddr gives the address of an element, as entryArrayElem does in range, of one held in place, as entryRecsElem does,
+// or of a byte of a byte array, as entryBytesElem does. No check guards it, so an index past the end is a proof that was wrong.
 function execElemAddr(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let o = vm.ref(ir.elemAddrArr(x))
 	if vm.h.oKindAt(o) == kindBytes 'byte'
@@ -621,12 +621,12 @@ function execElemAddr(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	end 'byte'
 	let what = ir.accessName(ir.AccessKind.elementAddress)
 	let c = try elementCell(vm, arr: ir.elemAddrArr(x), index: ir.elemAddrIndex(x), what: what)
-	let bytes = ir.accessBytes(ir.elementMoved(ir.elemAddrShift(x), signed: false))
-	if bytes < ir.wordBytes then try noteElementBytes(vm, a: vm.h.cellHolderAt(c), bytes: bytes, holds: ElementHeld.unit if ir.elemAddrUnits(x) else ElementHeld.value, what: what)
-	if vm.h.narrow and (try partsOf(vm, c: c) otherwise 0 as Count) != 0 'parts'
-		try giveCell(vm, f: f, x: x, c: c, through: vm.num(ir.elemAddrArr(x)), what: what)
+	let bytes = ir.elemAddrStride(x)
+	if ir.elemAddrInPlace(x) 'inPlace'
+		try giveElementInPlace(vm, f: f, x: x, element: c, bytes: bytes, through: vm.num(ir.elemAddrArr(x)))
 		return
-	end 'parts'
+	end 'inPlace'
+	if bytes < ir.wordBytes then try noteElementBytes(vm, a: vm.h.cellHolderAt(c), bytes: bytes, holds: ElementHeld.unit if ir.elemAddrUnits(x) else ElementHeld.value, what: what)
 	giveAddress(vm, dst: result(x), c: c, version: elementVersion(vm, c: c), through: vm.num(ir.elemAddrArr(x)))
 end 'execElemAddr'
 
@@ -869,14 +869,18 @@ end 'entryStrsFill'
 // is found by this entry too, and its cell owns no box: the address of such an element is its cell's.
 function entryRecsElem(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let element = try indexedElement(vm, f: f, x: x)
-	try noteElementBytes(vm, a: vm.h.cellHolderAt(element), bytes: recordBytes(vm, f: f, x: x), what: ir.accessName(ir.AccessKind.elementAddress))
-	let through = argNum(vm, f: f, x: x, i: 0)
+	try giveElementInPlace(vm, f: f, x: x, element: element, bytes: recordBytes(vm, f: f, x: x), through: argNum(vm, f: f, x: x, i: 0))
+end 'entryRecsElem'
+
+// giveElementInPlace gives the result of x the address of the element held in place, of bytes bytes, whose cell is element.
+function giveElementInPlace(mutates vm Vm, f ir.IrFunction, x ir.Instr, element Count, bytes Count, through ir.Word) throws Halt
+	try noteElementBytes(vm, a: vm.h.cellHolderAt(element), bytes: bytes, what: ir.accessName(ir.AccessKind.elementAddress))
 	if vm.h.refOf(element) == 0 'scalar'
 		giveAddress(vm, dst: result(x), c: element, version: elementVersion(vm, c: element), through: through)
 		return
 	end 'scalar'
 	try giveCell(vm, f: f, x: x, c: element, through: through, what: ir.accessName(ir.AccessKind.elementAddress))
-end 'entryRecsElem'
+end 'giveElementInPlace'
 
 // entryRecsOpen puts a cell at an index, which may be the length, that owns a new box of the element's bytes, 0, and gives
 // the box.

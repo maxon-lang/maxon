@@ -11,7 +11,7 @@ union ReadAddress
 	// field: an offset from a box.
 	field(base ir.Reg, offset Count)
 	// element: the place of an element of a buffer at an index plus a displacement.
-	element(data ir.Reg, index ir.Reg, shift Count, disp ir.Word)
+	element(data ir.Reg, index ir.Reg, stride Count, disp ir.Word)
 end 'ReadAddress'
 
 // HeapRead is what an instruction reads of memory that may be the heap's.
@@ -148,7 +148,7 @@ type ReadChecks
 		match address 'address'
 			register(r) then return r
 			field(base, offset) then cold.push(ir.newFieldAddr(at, obj: base, offset: offset, place: ir.rawArea()))
-			element(data, index, shift, disp) then cold.push(ir.newElemAddrAt(at, data: data, index: index, shift: shift, disp: disp, units: false))
+			element(data, index, stride, disp) then cold.push(ir.newElemAddrAt(at, data: data, index: index, stride: stride, disp: disp, units: false))
 		end 'address'
 		return at
 	end 'madeAddress'
@@ -213,7 +213,7 @@ end 'readOfField'
 function readOfElement(x ir.Instr) returns HeapRead
 	let shift = ir.elemAtShift(x)
 	let width = ir.rawWidthOfBytes((1 as Count) shl shift) if shift < ir.wordElementShift else ir.RawWidth.width64
-	return HeapRead.loaded(ReadAddress.element(ir.elemAtData(x), index: ir.elemAtIndex(x), shift: shift, disp: ir.elemAtDisp(x)), width: width)
+	return HeapRead.loaded(ReadAddress.element(ir.elemAtData(x), index: ir.elemAtIndex(x), stride: ir.strideOfShift(shift), disp: ir.elemAtDisp(x)), width: width)
 end 'readOfElement'
 
 // heapRead is what x, an instruction of the code a native build compiles, reads of memory that may be the heap's, decided
@@ -245,8 +245,8 @@ function heapRead(f ir.IrFunction, x ir.Instr) returns HeapRead
 		opLength gives readOfField(ir.lengthSrc(x), offset: ast.arrayLengthOffset) if ir.lengthOf(x) == ir.Collection.collectionArray else HeapRead.none
 		opBuffer gives readOfField(ir.bufferSrc(x), offset: ast.arrayDataOffset)
 		opElemAt gives readOfElement(x)
-		opByteAt gives HeapRead.loaded(ReadAddress.element(ir.byteAtData(x), index: ir.byteAtIndex(x), shift: ir.byteElementShift, disp: ir.byteAtDisp(x)), width: ir.RawWidth.width8)
-		opWordAt gives HeapRead.loaded(ReadAddress.element(ir.wordAtData(x), index: ir.wordAtIndex(x), shift: ir.byteElementShift, disp: ir.wordAtDisp(x)), width: ir.wordAtWidth(x))
+		opByteAt gives HeapRead.loaded(ReadAddress.element(ir.byteAtData(x), index: ir.byteAtIndex(x), stride: ir.byteStride, disp: ir.byteAtDisp(x)), width: ir.RawWidth.width8)
+		opWordAt gives HeapRead.loaded(ReadAddress.element(ir.wordAtData(x), index: ir.wordAtIndex(x), stride: ir.byteStride, disp: ir.wordAtDisp(x)), width: ir.wordAtWidth(x))
 		opCallRuntime gives runtimeRead(f, x: x)
 		// A drop of a place loads what the place holds before it calls the routine.
 		opDropAt gives HeapRead.ahead(ReadAddress.register(ir.dropAtAddr(x)))

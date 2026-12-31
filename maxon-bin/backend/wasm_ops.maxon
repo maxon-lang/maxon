@@ -1284,19 +1284,29 @@ function wasmData(mutates e WasmFn, array ir.Reg)
 	e.loadFrom(array, disp: fullOf(arrayDataOffset), access: WasmMemOp.i64Load)
 end 'wasmData'
 
-// wasmElementAddress pushes the address of the element Index plus disp of the elements at the address that data holds, of 1 shl shift
+// wasmElementAddress pushes the address of the element Index plus disp of the elements at the address that data holds, of bytes
 // bytes each.
-function wasmElementAddress(mutates e WasmFn, data ir.Reg, index ir.Reg, shift Count, disp ir.Word)
+function wasmElementAddress(mutates e WasmFn, data ir.Reg, index ir.Reg, bytes Count, disp ir.Word)
 	e.get(data)
 	e.get(index)
 	if disp != 0 'moved'
 		e.word(disp as FullRangeInt)
 		e.body.i64Add()
 	end 'moved'
-	e.word(fullOf(shift))
-	e.body.i64Shl()
+	wasmScaleIndex(e, bytes: bytes)
 	e.body.i64Add()
 end 'wasmElementAddress'
+
+// wasmScaleIndex turns the index on the stack into the offset of its element, of bytes bytes.
+function wasmScaleIndex(mutates e WasmFn, bytes Count)
+	if ir.isPowerStride(bytes) 'shifted'
+		e.word(fullOf(ir.elementShiftOf(bytes)))
+		e.body.i64Shl()
+		return
+	end 'shifted'
+	e.word(fullOf(bytes))
+	e.body.i64Mul()
+end 'wasmScaleIndex'
 
 function wasmLength(mutates e WasmFn, x ir.Instr)
 	if ir.lengthOf(x) == ir.Collection.collectionArray 'array'
@@ -1317,8 +1327,7 @@ end 'wasmBounds'
 function wasmElemAddr(mutates e WasmFn, x ir.Instr)
 	wasmData(e, array: ir.elemAddrArr(x))
 	e.get(ir.elemAddrIndex(x))
-	e.word(fullOf(ir.elemAddrShift(x)))
-	e.body.i64Shl()
+	wasmScaleIndex(e, bytes: ir.elemAddrStride(x))
 	e.body.i64Add()
 	e.set(x.dst)
 end 'wasmElemAddr'
@@ -1543,25 +1552,25 @@ function wasmBuffer(mutates e WasmFn, x ir.Instr)
 end 'wasmBuffer'
 
 function wasmElemAt(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
-	wasmElementAddress(e, data: ir.elemAtData(x), index: ir.elemAtIndex(x), shift: ir.elemAtShift(x), disp: ir.elemAtDisp(x))
+	wasmElementAddress(e, data: ir.elemAtData(x), index: ir.elemAtIndex(x), bytes: ir.strideOfShift(ir.elemAtShift(x)), disp: ir.elemAtDisp(x))
 	e.body.localSet(e.tempC)
 	wasmLoadElement(e, f: f, dst: x.dst, address: e.tempC, shift: ir.elemAtShift(x), signed: ir.elemAtSigned(x))
 end 'wasmElemAt'
 
 function wasmElemAddrAt(mutates e WasmFn, x ir.Instr)
-	wasmElementAddress(e, data: ir.elemAddrAtData(x), index: ir.elemAddrAtIndex(x), shift: ir.elemAddrAtShift(x), disp: ir.elemAddrAtDisp(x))
+	wasmElementAddress(e, data: ir.elemAddrAtData(x), index: ir.elemAddrAtIndex(x), bytes: ir.elemAddrAtStride(x), disp: ir.elemAddrAtDisp(x))
 	e.set(x.dst)
 end 'wasmElemAddrAt'
 
 function wasmByteAt(mutates e WasmFn, x ir.Instr)
-	wasmElementAddress(e, data: ir.byteAtData(x), index: ir.byteAtIndex(x), shift: 0, disp: ir.byteAtDisp(x))
+	wasmElementAddress(e, data: ir.byteAtData(x), index: ir.byteAtIndex(x), bytes: ir.byteStride, disp: ir.byteAtDisp(x))
 	e.wrap()
 	e.body.memory(WasmMemOp.i64Load8U, offset: 0)
 	e.set(x.dst)
 end 'wasmByteAt'
 
 function wasmWordAt(mutates e WasmFn, x ir.Instr)
-	wasmElementAddress(e, data: ir.wordAtData(x), index: ir.wordAtIndex(x), shift: 0, disp: ir.wordAtDisp(x))
+	wasmElementAddress(e, data: ir.wordAtData(x), index: ir.wordAtIndex(x), bytes: ir.byteStride, disp: ir.wordAtDisp(x))
 	e.wrap()
 	e.body.memory(wasmLoadOf(ir.wordAtWidth(x)), offset: 0)
 	e.set(x.dst)

@@ -120,11 +120,6 @@ function displaced(address Count, disp backend.Imm32) returns Count
 	return ir.wrapAdd(address, b: ir.bitsOfWord(disp as ir.Word))
 end 'displaced'
 
-// scaled is an index of elements of 1 shl shift bytes, in bytes, modulo the word as an address's arithmetic is.
-function scaled(index Count, shift Count) returns Count
-	return ir.wrapMul(index, b: try (1 as Count) shl shift otherwise panic("model: an element past the word"))
-end 'scaled'
-
 // wordsPast is the address words words past an address, modulo the word as an address's arithmetic is.
 function wordsPast(address Count, words Count) returns Count
 	return ir.wrapAdd(address, b: ir.wrapMul(words, b: bytesPerWord))
@@ -1748,12 +1743,12 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	function visitElemAddr(mutates self, f ir.IrFunction, x ir.Instr)
 		let data = self.loadWord(ir.wrapAdd(self.word(ir.elemAddrArr(x)), b: arrayDataOffset))
-		self.setWord(x.dst, value: ir.wrapAdd(data, b: scaled(self.word(ir.elemAddrIndex(x)), shift: ir.elemAddrShift(x))))
+		self.setWord(x.dst, value: ir.wrapAdd(data, b: ir.wrapMul(self.word(ir.elemAddrIndex(x)), b: ir.elemAddrStride(x))))
 	end 'visitElemAddr'
 
 	function visitElemLoad(mutates self, f ir.IrFunction, x ir.Instr)
 		let data = self.loadWord(ir.wrapAdd(self.word(ir.elemLoadArr(x)), b: arrayDataOffset))
-		self.loadMoved(f, r: x.dst, address: ir.wrapAdd(data, b: scaled(self.word(ir.elemLoadIndex(x)), shift: ir.elemLoadShift(x))), moved: ir.elementRead(x))
+		self.loadMoved(f, r: x.dst, address: ir.wrapAdd(data, b: ir.wrapMul(self.word(ir.elemLoadIndex(x)), b: ir.strideOfShift(ir.elemLoadShift(x)))), moved: ir.elementRead(x))
 	end 'visitElemLoad'
 
 	function visitLoadByte(mutates self, f ir.IrFunction, x ir.Instr)
@@ -1908,28 +1903,28 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		self.setWord(x.dst, value: data)
 	end 'visitBuffer'
 
-	// elementAt is the address of the element disp elements past the one at an index of a buffer, of 1 shl shift bytes each.
-	function elementAt(data Count, at Count, shift Count, disp ir.Word) returns Count
-		return ir.wrapAdd(ir.wrapAdd(data, b: scaled(at, shift: shift)), b: scaled(ir.bitsOfWord(disp), shift: shift))
+	// elementAt is the address of the element disp elements past the one at an index of a buffer, of bytes bytes each.
+	function elementAt(data Count, at Count, bytes Count, disp ir.Word) returns Count
+		return ir.wrapAdd(ir.wrapAdd(data, b: ir.wrapMul(at, b: bytes)), b: ir.wrapMul(ir.bitsOfWord(disp), b: bytes))
 	end 'elementAt'
 
 	function visitElemAt(mutates self, f ir.IrFunction, x ir.Instr)
-		let address = self.elementAt(self.word(ir.elemAtData(x)), at: self.word(ir.elemAtIndex(x)), shift: ir.elemAtShift(x), disp: ir.elemAtDisp(x))
+		let address = self.elementAt(self.word(ir.elemAtData(x)), at: self.word(ir.elemAtIndex(x)), bytes: ir.strideOfShift(ir.elemAtShift(x)), disp: ir.elemAtDisp(x))
 		self.loadMoved(f, r: x.dst, address: address, moved: ir.elementRead(x))
 	end 'visitElemAt'
 
 	function visitElemAddrAt(mutates self, f ir.IrFunction, x ir.Instr)
-		self.setWord(x.dst, value: self.elementAt(self.word(ir.elemAddrAtData(x)), at: self.word(ir.elemAddrAtIndex(x)), shift: ir.elemAddrAtShift(x), disp: ir.elemAddrAtDisp(x)))
+		self.setWord(x.dst, value: self.elementAt(self.word(ir.elemAddrAtData(x)), at: self.word(ir.elemAddrAtIndex(x)), bytes: ir.elemAddrAtStride(x), disp: ir.elemAddrAtDisp(x)))
 	end 'visitElemAddrAt'
 
 	function visitByteAt(mutates self, f ir.IrFunction, x ir.Instr)
-		let address = self.elementAt(self.word(ir.byteAtData(x)), at: self.word(ir.byteAtIndex(x)), shift: 0, disp: ir.byteAtDisp(x))
+		let address = self.elementAt(self.word(ir.byteAtData(x)), at: self.word(ir.byteAtIndex(x)), bytes: ir.byteStride, disp: ir.byteAtDisp(x))
 		let byte = self.load(address, width: ir.RawWidth.width8)
 		self.setWord(x.dst, value: byte)
 	end 'visitByteAt'
 
 	function visitWordAt(mutates self, f ir.IrFunction, x ir.Instr)
-		let address = self.elementAt(self.word(ir.wordAtData(x)), at: self.word(ir.wordAtIndex(x)), shift: 0, disp: ir.wordAtDisp(x))
+		let address = self.elementAt(self.word(ir.wordAtData(x)), at: self.word(ir.wordAtIndex(x)), bytes: ir.byteStride, disp: ir.wordAtDisp(x))
 		let value = self.load(address, width: ir.wordAtWidth(x))
 		self.setWord(x.dst, value: value)
 	end 'visitWordAt'
@@ -2388,9 +2383,9 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		let box = self.argWord(f, start: start, at: 0)
 		let index = self.argWord(f, start: start, at: 1)
 		let done = match entry 'entry'
-			arrayElem gives self.elementIn(box, index: index, bytes: scaled(1, shift: wordElementShift), keeps: keeps, dst: x.dst)
-			stringsElem gives self.elementIn(box, index: index, bytes: scaled(1, shift: stringElementShift), keeps: keeps, dst: x.dst)
-			stringsOpen gives self.opened(box, index: index, bytes: scaled(1, shift: stringElementShift), keeps: keeps, dst: x.dst)
+			arrayElem gives self.elementIn(box, index: index, bytes: ir.strideOfShift(wordElementShift), keeps: keeps, dst: x.dst)
+			stringsElem gives self.elementIn(box, index: index, bytes: ir.strideOfShift(stringElementShift), keeps: keeps, dst: x.dst)
+			stringsOpen gives self.opened(box, index: index, bytes: ir.strideOfShift(stringElementShift), keeps: keeps, dst: x.dst)
 			recordsElem gives self.elementIn(box, index: index, bytes: size, keeps: keeps, dst: x.dst)
 			recordsOpen gives self.opened(box, index: index, bytes: size, keeps: keeps, dst: x.dst)
 			bytesGet gives self.byteGot(box, index: index, keeps: keeps, dst: x.dst)
@@ -2458,7 +2453,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	function inserted(mutates self, box Count, index Count, value Count, width ir.RawWidth, shift Count) returns bool
 		let data = try self.pushed(box, index: index) otherwise return false
-		self.store(ir.wrapAdd(data, b: scaled(index, shift: shift)), value: value, width: width)
+		self.store(ir.wrapAdd(data, b: ir.wrapMul(index, b: ir.strideOfShift(shift))), value: value, width: width)
 		return true
 	end 'inserted'
 

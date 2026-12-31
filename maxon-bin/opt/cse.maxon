@@ -262,7 +262,7 @@ export type Cse
 	// An operation that reads its operands from args (ir.instrPool) holds in its fields only where they are, so its
 	// operands are compared there.
 	function sameComputation(f ir.IrFunction, a ir.Instr, b ir.Instr) returns bool
-		if a.op != b.op or keySub(a) != keySub(b) or ir.computingFlags(a) != ir.computingFlags(b) or a.imm != b.imm then return false
+		if a.op != b.op or keySub(a) != keySub(b) or ir.computingFlags(a) != ir.computingFlags(b) or a.imm != b.imm or keyStride(a) != keyStride(b) then return false
 		if a.dst != ir.noReg and b.dst != ir.noReg and not self.sameVectorWidth(f, a: a.dst, b: b.dst) then return false
 		let (aStart, aCount) = try ir.instrPool(a) otherwise 'fields'
 			if let third = try ir.instrThirdRead(a) 'third'
@@ -301,6 +301,7 @@ export type Cse
 		h.add(ir.computingFlags(x) as Count)
 		self.foldOperands(f, x: x, h: h)
 		h.add(ir.bitsOfWord(x.imm))
+		if x.op == ir.Opcode.opElemAddrAt then h.add(keyStride(x))
 	end 'foldComputation'
 
 	function foldOperands(f ir.IrFunction, x ir.Instr, mutates h table.WordHash)
@@ -1139,6 +1140,12 @@ function keySub(x ir.Instr) returns ir.AccessCode
 	let code = x.sub() as ir.AccessCode
 	return ir.movedBits(code) if ir.hasPlace(x.op) else code
 end 'keySub'
+
+// keyStride is the stride of x where it says what x computes beside its operands, sub and imm: the buffer of groups is
+// addressed by units of several strides. Every other operation keeps what it computes there.
+function keyStride(x ir.Instr) returns Count
+	return ir.elemAddrAtStride(x) if x.op == ir.Opcode.opElemAddrAt else 0
+end 'keyStride'
 
 // joinPlaces has the instruction into of f, which k is merged with, stand for the place of both: the one it names where k names the same
 // or none, and else none, as a read of a word that two cases of a union keep at one offset. An element is of one type, whichever of its names each

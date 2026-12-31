@@ -122,8 +122,8 @@ end 'plantDoubles'
 // plantShift has the first address of an element of held bytes step by bytes.
 function plantShift(mutates f ir.IrFunction, held Count, bytes Count) throws driver.Miss
 	for (k, x) in f.instrs.clone().enumerated() 'addresses'
-		if x.op != ir.Opcode.opElemAddr or ir.elemAddrShift(x) != ir.elementShiftOf(held) or ir.elemAddrUnits(x) then continue 'addresses'
-		ir.putInstr(f, k: k as Count, x: ir.newElemAddr(x.dst, arr: ir.elemAddrArr(x), index: ir.elemAddrIndex(x), shift: ir.elementShiftOf(bytes), units: false))
+		if x.op != ir.Opcode.opElemAddr or ir.elemAddrStride(x) != held or ir.elemAddrUnits(x) then continue 'addresses'
+		restride(f, k: k as Count, address: x, bytes: bytes)
 		return
 	end 'addresses'
 	throw driver.Miss.notFound
@@ -163,6 +163,11 @@ function plantLend(mutates f ir.IrFunction, makers Opcodes, purpose ast.LayoutPu
 	throw driver.Miss.notFound
 end 'plantLend'
 
+// restride has the address at k of f step by bytes.
+function restride(mutates f ir.IrFunction, k Count, address ir.Instr, bytes Count)
+	ir.putInstr(f, k: k, x: ir.newElemAddr(address.dst, arr: ir.elemAddrArr(address), index: ir.elemAddrIndex(address), stride: bytes, inPlace: ir.elemAddrInPlace(address), units: false))
+end 'restride'
+
 // isRead is whether f reads a part of the record at address, or a word of it.
 function isRead(f ir.IrFunction, address ir.Reg) returns bool
 	for x in f.instrs 'reads'
@@ -171,17 +176,13 @@ function isRead(f ir.IrFunction, address ir.Reg) returns bool
 	return false
 end 'isRead'
 
-// plantStride has the first call that finds a record by its bytes, which is read there, step by as few as bytes says.
+// plantStride has the first address of a record held in place, which is read there, step by as few as bytes says.
 function plantStride(mutates f ir.IrFunction, bytes Count) throws driver.Miss
-	for x in f.instrs.clone() 'calls'
-		if x.op != ir.Opcode.opCallRuntime or ir.callRuntimeSymbol(x) != ir.Rt.rtRecsElem or not isRead(f, address: x.dst) then continue 'calls'
-		let given = ir.callRuntimeArg(f, x: x, i: ir.elementBytesOperand)
-		for (k, made) in f.instrs.clone().enumerated() 'makers'
-			if made.dst != given or made.op != ir.Opcode.opConst then continue 'makers'
-			ir.putInstr(f, k: k as Count, x: ir.newConst(given, value: try bytes as ir.Word otherwise panic("narrowlayout: an element past memory")))
-			return
-		end 'makers'
-	end 'calls'
+	for (k, x) in f.instrs.clone().enumerated() 'addresses'
+		if x.op != ir.Opcode.opElemAddr or not ir.elemAddrInPlace(x) or not isRead(f, address: x.dst) then continue 'addresses'
+		restride(f, k: k as Count, address: x, bytes: bytes)
+		return
+	end 'addresses'
 	throw driver.Miss.notFound
 end 'plantStride'
 

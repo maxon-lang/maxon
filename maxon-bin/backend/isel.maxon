@@ -976,17 +976,17 @@ export type Selector
 		end 'arch'
 	end 'stackPointer'
 
-	// strideAddress is the address of the element at an index of the buffer at base, whose elements are bytes bytes each: a shift
-	// where that number is a power of two, and otherwise a multiply of the index, which leaves the powers of two that an address
-	// scales by to it.
-	function strideAddress(mutates self, base MReg, index MReg, bytes Count) returns MReg
+	// strideAddress is the address of the element disp elements past the one at an index of the buffer at base, whose elements are
+	// bytes bytes each: a shift where that number is a power of two, and otherwise a multiply of the index, which leaves the powers
+	// of two that an address scales by to it.
+	function strideAddress(mutates self, base MReg, index MReg, bytes Count, disp ir.Word = ir.noDisplacement) returns MReg
 		var odd = bytes
 		var shift = 0 as Count
 		while odd > 1 and odd mod 2 == 0 'even'
 			odd = odd / 2
 			shift = table.successor(shift)
 		end 'even'
-		if odd == 1 then return self.elementAddress(base, index: index, shift: shift)
+		if odd == 1 then return self.elementAddressAt(base, index: index, shift: shift, disp: disp)
 		let scale = shift if shift < wordElementShift else wordElementShift
 		let factor = bytes shr scale
 		let scaled = match arch 'arch'
@@ -994,7 +994,8 @@ export type Selector
 			arm64 gives self.arm64MulImm(index, value: factor)
 			wasm32 gives panic("backend: wasm32 has no strideAddress")
 		end 'arch'
-		return self.elementAddress(base, index: scaled, shift: scale)
+		let scaledDisp = try disp * (factor as ir.Word) otherwise panic("backend: an element past the displacements")
+		return self.elementAddressAt(base, index: scaled, shift: scale, disp: scaledDisp)
 	end 'strideAddress'
 
 	// zeroBytes writes zeros over the bytes bytes at base plus start, which is a multiple of a word, and over none past them.
@@ -2224,14 +2225,15 @@ end 'emitFailure'
 
 // emitElemAddr is the address of an element of an array, after the bounds check, whose size the instruction says.
 function emitElemAddr(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	let at = sel.arrayElementAddress(vregOf(ir.elemAddrArr(ins)), index: vregOf(ir.elemAddrIndex(ins)), shift: ir.elemAddrShift(ins))
+	let data = sel.load(vregOf(ir.elemAddrArr(ins)), disp: imm32Of(arrayDataOffset))
+	let at = sel.strideAddress(data, index: vregOf(ir.elemAddrIndex(ins)), bytes: ir.elemAddrStride(ins))
 	let result = sel.resultOf(ins.dst)
 	sel.copy(result, src: at)
 end 'emitElemAddr'
 
 // emitElemAddrAt gives the address of an element of a buffer that a Buffer read gave, of a size an index does not scale by.
 function emitElemAddrAt(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	let at = sel.elementAddressAt(vregOf(ir.elemAddrAtData(ins)), index: vregOf(ir.elemAddrAtIndex(ins)), shift: ir.elemAddrAtShift(ins), disp: ir.elemAddrAtDisp(ins))
+	let at = sel.strideAddress(vregOf(ir.elemAddrAtData(ins)), index: vregOf(ir.elemAddrAtIndex(ins)), bytes: ir.elemAddrAtStride(ins), disp: ir.elemAddrAtDisp(ins))
 	let result = sel.resultOf(ins.dst)
 	sel.copy(result, src: at)
 end 'emitElemAddrAt'

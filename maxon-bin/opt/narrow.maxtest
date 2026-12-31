@@ -189,7 +189,7 @@ function keepsElement(shift Count, place ir.Placed, signed bool = false, named i
 	fn.b.emit(body, i: ir.newElemAt(read, data: data, index: index, shift: shift, disp: ir.noDisplacement, filled: false, signed: signed, place: named))
 	let next = fn.bin(body, op: ir.BinOp.binAdd, left: read, right: index, fail: ir.noBlock)
 	let address = fn.b.f.newReg(ir.IrKind.kindScalar)
-	fn.b.emit(body, i: ir.newElemAddrAt(address, data: data, index: index, shift: shift, disp: ir.noDisplacement, units: false))
+	fn.b.emit(body, i: ir.newElemAddrAt(address, data: data, index: index, stride: ir.strideOfShift(shift), disp: ir.noDisplacement, units: false))
 	fn.b.emit(body, i: ir.newStoreAt(address, src: next, place: place))
 	fn.branchOn(body, op: ir.CmpOp.cmpLt, left: next, right: data, ifTrue: body, ifFalse: exit)
 	fn.returnsConstant(exit, value: 0)
@@ -260,17 +260,17 @@ function foundBytes(said ir.Word, place ir.Placed, known bool = true) returns St
 	return "an address"
 end 'foundBytes'
 
-test 'an element that is found by its bytes is read by a shift where a constant says 1, 2 or 4 of them'
+test 'an element that is found by its bytes is read by a shift where a constant says 1, 2 or 4 of them, and through its address for any other number'
 	table.assertEqStr(foundBytes(1, place: typedAs(1, signed: true)), expected: "0s", label: "a signed byte")
 	table.assertEqStr(foundBytes(2, place: typedAs(2, signed: false)), expected: "1", label: "a halfword")
 	table.assertEqStr(foundBytes(2, place: typedAs(2, signed: true)), expected: "1s", label: "a signed halfword")
 	table.assertEqStr(foundBytes(4, place: typedAs(4, signed: true)), expected: "2s", label: "a signed number of 4 bytes")
 	table.assertEqStr(foundBytes(4, place: typedAs(2, signed: false)), expected: "an address", label: "the first 2 bytes of 4")
-	for bytes in [3, 6, 8, 12, 16] 'records'
-		table.assertEqStr(foundBytes(bytes as ir.Word, place: typedAs(1, signed: false)), expected: "stays", label: "an element of {bytes} bytes")
+	for bytes in [3, 6, 8, 12, 16, 40] 'records'
+		table.assertEqStr(foundBytes(bytes as ir.Word, place: typedAs(1, signed: false)), expected: "an address", label: "an element of {bytes} bytes")
 	end 'records'
 	table.assertEqStr(foundBytes(2, place: typedAs(2, signed: false), known: false), expected: "stays", label: "an element of bytes that no constant says")
-end 'an element that is found by its bytes is read by a shift where a constant says 1, 2 or 4 of them'
+end 'an element that is found by its bytes is read by a shift where a constant says 1, 2 or 4 of them, and through its address for any other number'
 
 // framedBytes is the bytes of the frame area of an array made with room for four elements of made bytes, and filled with as many of
 // filled, or stays where it stays on the heap.
@@ -401,7 +401,7 @@ function byteAddressIn(mutates fn ir.BpFn) returns ir.Reg
 	let data = bufferIn(fn, array: bytes)
 	let index = fn.konst(ir.block(0), value: 1)
 	let address = fn.b.f.newReg(ir.IrKind.kindScalar)
-	emitIn(fn, x: ir.newElemAddrAt(address, data: data, index: index, shift: ir.byteElementShift, disp: ir.noDisplacement, units: false))
+	emitIn(fn, x: ir.newElemAddrAt(address, data: data, index: index, stride: ir.byteStride, disp: ir.noDisplacement, units: false))
 	return address
 end 'byteAddressIn'
 

@@ -916,17 +916,21 @@ let flagPacked = 8192 as FlagBits
 // read extends to the word; one without it is extended with zeros.
 let flagSignExtended = 16384 as FlagBits
 
+// flagInPlace is on an ElemAddr of an element that rt.recs.elem finds, a record held in place or a scalar of under a word,
+// whose address is that of the element's own bytes, and not of a word that names it.
+let flagInPlace = 32768 as FlagBits
+
 // flagUnits is on an ElemAddr, and the ElemAddrAt a native build splits it into, of a unit of a buffer of groups, at which a value of more or of
 // fewer bytes than the unit may begin (ast.GroupLayout).
-let flagUnits = 32768 as FlagBits
+let flagUnits = 65536 as FlagBits
 
 // flagFits is on a signed Bin '/' or 'mod' whose operands, where it runs, are never the pair whose quotient overflows its width:
 // i64.min / -1, and for a Proven one -2147483648 / -1. A signed '/' that is neither Checked nor Proven is Fits; code that never
 // runs may still hold the pair.
-export let flagFits = 65536 as FlagBits
+export let flagFits = 131072 as FlagBits
 
 // flagTimed is on a parked When whose record holds an enqueue time (ir.addMark), which the runtime writes as it queues the record.
-let flagTimed = 131072 as FlagBits
+let flagTimed = 262144 as FlagBits
 
 // flagIndexed is on a Switch whose cases are the consecutive values from the first one's, which native code makes an indexed
 // jump of.
@@ -2132,13 +2136,14 @@ export function newBounds(index Reg, length Reg, fail BlockID) returns Instr
 end 'newBounds'
 
 // ElemAddr gives the address of the element at Index of Arr, where a Bounds has checked the index: the elements
-// are 1 shl Shift bytes each, a value to each, or with Units the units of a buffer of groups.
-export function newElemAddr(dst Reg, arr Reg, index Reg, shift Count, units bool) returns Instr
+// are Stride bytes each, a value to each, or with Units the units of a buffer of groups.
+export function newElemAddr(dst Reg, arr Reg, index Reg, stride Count, inPlace bool, units bool) returns Instr
 	var r = Instr.make(Opcode.opElemAddr)
 	r.dst = dst
 	r.a = arr
 	r.b = index
-	r.imm = try shift as Word otherwise panic("ir: elemAddr shift is out of range")
+	r.imm = try stride as Word otherwise panic("ir: elemAddr stride is out of range")
+	if inPlace then r.flags = r.flags or flagInPlace
 	if units then r.flags = r.flags or flagUnits
 	return r
 end 'newElemAddr'
@@ -2461,13 +2466,13 @@ export function newElemAt(dst Reg, data Reg, index Reg, shift Count, disp Word, 
 end 'newElemAt'
 
 // ElemAddrAt gives the address of the element at Index plus Disp of Data, the elements of an array that Buffer gave, of
-// 1 shl Shift bytes, where a Bounds has checked the sum: Data plus the sum shifted, which reads no memory.
-export function newElemAddrAt(dst Reg, data Reg, index Reg, shift Count, disp Word, units bool) returns Instr
+// Stride bytes, where a Bounds has checked the sum: Data plus the sum times Stride, which reads no memory.
+export function newElemAddrAt(dst Reg, data Reg, index Reg, stride Count, disp Word, units bool) returns Instr
 	var r = Instr.make(Opcode.opElemAddrAt)
 	r.dst = dst
 	r.a = data
 	r.b = index
-	r.setSub(try shift as Byte otherwise panic("ir: elemAddrAt shift is out of range"))
+	r.c = try stride as Index otherwise panic("ir: elemAddrAt stride is out of range")
 	r.imm = disp
 	if units then r.flags = r.flags or flagUnits
 	return r
@@ -3876,10 +3881,15 @@ export function elemAddrIndex(x Instr) returns Reg
 	return x.b
 end 'elemAddrIndex'
 
-export function elemAddrShift(x Instr) returns Count
-	if x.op != Opcode.opElemAddr then wrongInstr("elemAddrShift", found: x.op)
-	return try x.imm as Count otherwise panic("ir: elemAddr shift is out of range")
-end 'elemAddrShift'
+export function elemAddrStride(x Instr) returns Count
+	if x.op != Opcode.opElemAddr then wrongInstr("elemAddrStride", found: x.op)
+	return try x.imm as Count otherwise panic("ir: elemAddr stride is out of range")
+end 'elemAddrStride'
+
+export function elemAddrInPlace(x Instr) returns bool
+	if x.op != Opcode.opElemAddr then wrongInstr("elemAddrInPlace", found: x.op)
+	return (x.flags and flagInPlace) != 0
+end 'elemAddrInPlace'
 
 export function elemAddrUnits(x Instr) returns bool
 	if x.op != Opcode.opElemAddr then wrongInstr("elemAddrUnits", found: x.op)
@@ -4278,10 +4288,10 @@ export function elemAddrAtIndex(x Instr) returns Reg
 	return x.b
 end 'elemAddrAtIndex'
 
-export function elemAddrAtShift(x Instr) returns Count
-	if x.op != Opcode.opElemAddrAt then wrongInstr("elemAddrAtShift", found: x.op)
-	return x.sub() as Count
-end 'elemAddrAtShift'
+export function elemAddrAtStride(x Instr) returns Count
+	if x.op != Opcode.opElemAddrAt then wrongInstr("elemAddrAtStride", found: x.op)
+	return try x.c as Count otherwise panic("ir: elemAddrAt stride is out of range")
+end 'elemAddrAtStride'
 
 export function elemAddrAtDisp(x Instr) returns Word
 	if x.op != Opcode.opElemAddrAt then wrongInstr("elemAddrAtDisp", found: x.op)
@@ -10488,7 +10498,8 @@ export function instrText(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, f
 	if x.op == Opcode.opLength then return "{resultText(x.dst)}length.{collectionText(lengthOf(x))} %{lengthSrc(x)}"
 	if x.op == Opcode.opBounds then return "bounds %{boundsIndex(x)}, %{boundsLength(x)} else b{boundsFail(x)}"
 	if x.op == Opcode.opElemAddr 'opElemAddr'
-		var text = "{resultText(x.dst)}elemaddr %{elemAddrArr(x)}, %{elemAddrIndex(x)} shl {elemAddrShift(x)}"
+		var text = "{resultText(x.dst)}elemaddr %{elemAddrArr(x)}, %{elemAddrIndex(x)} by {elemAddrStride(x)}"
+		if elemAddrInPlace(x) then text = "{text} in place"
 		if elemAddrUnits(x) then text = "{text} units"
 		return text
 	end 'opElemAddr'
@@ -10569,7 +10580,7 @@ export function instrText(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, f
 		return text
 	end 'opElemAt'
 	if x.op == Opcode.opElemAddrAt 'opElemAddrAt'
-		var text = "{resultText(x.dst)}elemaddrat %{elemAddrAtData(x)}, %{elemAddrAtIndex(x)} shl {elemAddrAtShift(x)} disp {elemAddrAtDisp(x)}"
+		var text = "{resultText(x.dst)}elemaddrat %{elemAddrAtData(x)}, %{elemAddrAtIndex(x)} by {elemAddrAtStride(x)} disp {elemAddrAtDisp(x)}"
 		if elemAddrAtUnits(x) then text = "{text} units"
 		return text
 	end 'opElemAddrAt'

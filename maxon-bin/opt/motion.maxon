@@ -263,7 +263,7 @@ function binMotion(x ir.Instr) returns Motion
 end 'binMotion'
 
 // storesElement is whether x, a clobber of f, writes only elements of an array: a store through the address of an
-// element. defs is where f defines each register.
+// element, or of a part of one, as a record held in place is written. defs is where f defines each register.
 function storesElement(f ir.IrFunction, defs ir.Defs, x ir.Instr) returns bool
 	var addr = ir.noReg
 	if x.op == ir.Opcode.opStoreAt 'word'
@@ -272,10 +272,16 @@ function storesElement(f ir.IrFunction, defs ir.Defs, x ir.Instr) returns bool
 		addr = ir.storeByteAtAddr(x)
 	end 'byte' else if x.op == ir.Opcode.opStoreRaw 'raw'
 		addr = ir.storeRawAddr(x)
-	end 'raw' else 'other'
+	end 'raw' else if x.op == ir.Opcode.opStoreField 'field'
+		addr = ir.storeFieldObj(x)
+	end 'field' else 'other'
 		return false
 	end 'other'
-	let op = definingOp(f, defs: defs, r: addr)
+	var op = definingOp(f, defs: defs, r: addr)
+	while op == ir.Opcode.opFieldAddr 'part'
+		addr = ir.fieldAddrObj(f.instrAt(defOf(defs, r: addr)))
+		op = definingOp(f, defs: defs, r: addr)
+	end 'part'
 	return op == ir.Opcode.opElemAddr or op == ir.Opcode.opElemAddrAt
 end 'storesElement'
 

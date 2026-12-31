@@ -5,8 +5,8 @@
 // its own after the function's, which makes the call that was there and traps: called there, the entry traps with its own
 // message, as it always did. An entry that carries a try's panic (ir.callFailure) makes that panic there instead, from
 // strings of its own, so its block reads nothing of the function's and a check of a loop's constant index can leave it. A proven call, whose index the checker or a check before it proved in range, is the read
-// alone. The address of an element that only a loadat right after it reads is the element read itself. An element that its call finds by a
-// number of bytes is expanded where that is a constant 1, 2 or 4 (ir.bytesUnderWord).
+// alone. The address of an element that only a loadat right after it reads is the element read itself. An element that its call finds by its
+// bytes is expanded where a constant says them, whatever their number, to an address that steps by that many.
 // Every other entry, and the call a trap block makes, stays a call.
 //
 // It runs on the IR the interpreter runs, as lowered, and on the IR a native build compiles, after the fold and before leaf
@@ -148,15 +148,15 @@ export type Expander
 	var pending as bool
 	var pendingAt as Count
 	var pendingSymbol as ir.Rt
-	var pendingShift as Count
+	var pendingStride as Count
 	var pendingArgs as Count
 	var pendingDst as ir.Reg
-	// elementBytes is, by register of a function that finds an element by its bytes, how many a constant says where a shift reaches them
-	// (ir.bytesUnderWord), and 0 for any other register.
+	// elementBytes is, by register of a function that finds an element by its bytes, what a constant says they are, and 0 for any other
+	// register.
 	var elementBytes as Array with Count
 
 	export static function new() returns Expander
-		return Expander{reads: Array.create(0), operands: ir.RegList.create(0), rw: Rewriting.new(), pending: false, pendingAt: 0, pendingSymbol: ir.Rt.rtArrayElem, pendingShift: 0, pendingArgs: 0, pendingDst: ir.noReg, elementBytes: Array.create(0)}
+		return Expander{reads: Array.create(0), operands: ir.RegList.create(0), rw: Rewriting.new(), pending: false, pendingAt: 0, pendingSymbol: ir.Rt.rtArrayElem, pendingStride: 0, pendingArgs: 0, pendingDst: ir.noReg, elementBytes: Array.create(0)}
 	end 'new'
 
 	// expandFunction expands the calls of f and of the bodies of its closures and behaviours, and says whether there was one.
@@ -219,17 +219,17 @@ export type Expander
 			return false
 		end 'byte'
 		rw.spanned(f, at: k)
-		let shift = self.shiftOf(f, x: x)
+		let stride = self.strideOf(f, x: x)
 		if not last and (try reads.get(ir.regIndex(x.dst)) otherwise panic("reads: index out of range")) == 1 'wait'
 			pending = true
 			pendingAt = k
 			pendingSymbol = symbol
-			pendingShift = shift
+			pendingStride = stride
 			pendingArgs = start
 			pendingDst = x.dst
 			return false
 		end 'wait'
-		f.instrs.push(elementAddress(f, symbol: symbol, shift: shift, start: start, dst: x.dst))
+		f.instrs.push(elementAddress(f, symbol: symbol, stride: stride, start: start, dst: x.dst))
 		rw.spanned(f, at: k)
 		return false
 	end 'expandOne'
@@ -255,10 +255,10 @@ export type Expander
 		if symbol == ir.Rt.rtBytesElem and next.op == ir.Opcode.opLoadByteAt and ir.loadByteAtAddr(next) == pendingDst 'readByte'
 			return ir.newLoadByte(next.dst, src: src, index: index, of: collectionOf(symbol))
 		end 'readByte'
-		if symbol != ir.Rt.rtBytesElem and next.op == ir.Opcode.opLoadAt and ir.loadAtAddr(next) == pendingDst 'read'
-			let shift = pendingShift
+		if loadsElement(symbol, stride: pendingStride) and next.op == ir.Opcode.opLoadAt and ir.loadAtAddr(next) == pendingDst 'read'
+			let shift = ir.elementShiftOf(pendingStride)
 			// A read of a part of the element is no read of it.
-			if movesElement(next.placed(), shift: shift) then return ir.newElemLoad(next.dst, arr: src, index: index, shift: shift, filled: ir.loadAtFilled(next), signed: ir.accessSigned(ir.bitsMoved(next.placed())), place: next.place())
+			if movesElement(next.placed(), bytes: pendingStride) then return ir.newElemLoad(next.dst, arr: src, index: index, shift: shift, filled: ir.loadAtFilled(next), signed: ir.accessSigned(ir.bitsMoved(next.placed())), place: next.place())
 		end 'read'
 		throw Miss.notFound
 	end 'fused'
@@ -267,7 +267,7 @@ export type Expander
 	function flush(mutates self, mutates f ir.IrFunction)
 		if not pending then return
 		pending = false
-		f.instrs.push(elementAddress(f, symbol: pendingSymbol, shift: pendingShift, start: pendingArgs, dst: pendingDst))
+		f.instrs.push(elementAddress(f, symbol: pendingSymbol, stride: pendingStride, start: pendingArgs, dst: pendingDst))
 		let at = pendingAt
 		rw.spanned(f, at: at)
 	end 'flush'
@@ -278,23 +278,23 @@ export type Expander
 		if not findsByBytes(f) then return
 		elementBytes.resize(f.regs.count())
 		for x in f.instrs 'instrs'
-			if x.op == ir.Opcode.opConst then table.setItemAt(elementBytes, at: ir.regIndex(x.dst), value: ir.bytesUnderWord(ir.constValue(x)))
+			if x.op != ir.Opcode.opConst then continue 'instrs'
+			table.setItemAt(elementBytes, at: ir.regIndex(x.dst), value: try ir.constValue(x) as Count otherwise 0)
 		end 'instrs'
 	end 'noteElementBytes'
 
-	// bytesFound is how many bytes the element that x, a call of an entry of f, finds takes, where x finds it by its bytes and a shift
-	// reaches them, or 0.
+	// bytesFound is how many bytes the element that x, a call of an entry of f, finds takes, where x finds it by its bytes and a
+	// constant says them, or 0.
 	function bytesFound(f ir.IrFunction, x ir.Instr) returns Count
 		if ir.callRuntimeSymbol(x) != ir.Rt.rtRecsElem then return 0
 		return table.itemAt(elementBytes, at: ir.regIndex(ir.callRuntimeArg(f, x: x, i: ir.elementBytesOperand)))
 	end 'bytesFound'
 
-	// shiftOf is how far the index of the element that x, a call of an entry of f that the expansion replaces, finds is shifted to its
-	// offset in the buffer.
-	function shiftOf(f ir.IrFunction, x ir.Instr) returns Count
+	// strideOf is the bytes of the element that x, a call of an entry of f that the expansion replaces by an address, finds.
+	function strideOf(f ir.IrFunction, x ir.Instr) returns Count
 		let bytes = self.bytesFound(f, x: x)
-		return elementShift(ir.callRuntimeSymbol(x)) if bytes == 0 else ir.elementShiftOf(bytes)
-	end 'shiftOf'
+		return entryStride(ir.callRuntimeSymbol(x)) if bytes == 0 else bytes
+	end 'strideOf'
 
 	// expandable is whether x is a call of f that the expansion replaces: of an entry that reads a length, or an element whose value
 	// the call gives. A call whose value nothing reads, as a trap block's, stays.
@@ -321,11 +321,19 @@ function findsByBytes(f ir.IrFunction) returns bool
 	return false
 end 'findsByBytes'
 
-// elementAddress is the address of the element of 1 shl shift bytes that a call of the entry symbol, whose arguments start at start, reads
+// elementAddress is the address of the element of stride bytes that a call of the entry symbol, whose arguments start at start, reads
 // into dst.
-function elementAddress(f ir.IrFunction, symbol ir.Rt, shift Count, start Count, dst ir.Reg) returns ir.Instr
-	return ir.newElemAddr(dst, arr: f.argAt(start), index: f.argAt(table.successor(start)), shift: shift, units: ir.groupUnitBytes(symbol) != 0)
+function elementAddress(f ir.IrFunction, symbol ir.Rt, stride Count, start Count, dst ir.Reg) returns ir.Instr
+	return ir.newElemAddr(dst, arr: f.argAt(start), index: f.argAt(table.successor(start)), stride: stride, inPlace: symbol == ir.Rt.rtRecsElem, units: ir.groupUnitBytes(symbol) != 0)
 end 'elementAddress'
+
+// loadsElement is whether a load of the whole element of stride bytes through the address that the entry symbol gives is a
+// read of that element. A record of a word or more is no value of a read: the interpreter keeps its words apart from its
+// slot, so its parts are loaded through its address.
+function loadsElement(symbol ir.Rt, stride Count) returns bool
+	if symbol == ir.Rt.rtBytesElem or not ir.isPowerStride(stride) then return false
+	return symbol != ir.Rt.rtRecsElem or stride < ir.wordBytes
+end 'loadsElement'
 
 // expandModule expands the functions of a module that the interpreter runs as they were lowered.
 export function expandModule(mutates fns ir.IrFunctionList)
@@ -343,15 +351,15 @@ function readsElement(symbol ir.Rt) returns bool
 	return symbol == ir.Rt.rtArrayElem or symbol == ir.Rt.rtStrsElem or symbol == ir.Rt.rtBytesElem or symbol == ir.Rt.rtBytesGet or symbol == ir.Rt.rtStrByteAt or ir.groupUnitBytes(symbol) != 0
 end 'readsElement'
 
-// elementShift is how far the index of an element that an entry addresses is shifted to its offset in the buffer.
-function elementShift(symbol ir.Rt) returns Count
-	if symbol == ir.Rt.rtArrayElem then return ir.wordElementShift
-	if symbol == ir.Rt.rtStrsElem then return ir.stringElementShift
-	if symbol == ir.Rt.rtBytesElem then return ir.byteElementShift
+// entryStride is the bytes of an element that an entry which is told none addresses.
+function entryStride(symbol ir.Rt) returns Count
+	if symbol == ir.Rt.rtArrayElem then return ir.strideOfShift(ir.wordElementShift)
+	if symbol == ir.Rt.rtStrsElem then return ir.strideOfShift(ir.stringElementShift)
+	if symbol == ir.Rt.rtBytesElem then return ir.byteStride
 	let unit = ir.groupUnitBytes(symbol)
-	if unit != 0 then return ir.elementShiftOf(unit)
+	if unit != 0 then return unit
 	panic("opt: {ir.rtSymbol(symbol)} addresses no element the expansion knows")
-end 'elementShift'
+end 'entryStride'
 
 // collectionOf is the box an entry that the expansion replaces reads: an array's or a byte array's, or a string's.
 function collectionOf(symbol ir.Rt) returns ir.Collection
