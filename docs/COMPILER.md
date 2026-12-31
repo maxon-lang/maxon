@@ -9732,9 +9732,12 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   operands, with its constants and with arguments in their place that nothing knows, and the program prints `folded-wrong` where one
   gives another value than the generator computed with integers of its own (`maxon-bin/dev/fuzz/reckoning.maxon`). The program also
   shifts constants without an alias, past `i64.max` and beside it, that reach the shift through a binding, a raw value, a choice or a
-  default argument. It is written to be accepted and to end with no fault, and it is no program of the run's counts. What the checker
-  decides shows in the interpreter, what the optimizer does only with `--native`. `--keep` holds that of a failed seed as
-  `seed<N>-expressed.maxon`.
+  default argument. It also divides operands of types that end at the limits of 32 bits, signed and unsigned, and one past
+  each, their values taken from rows, -2147483648 over -1 among them where the types hold it. Every such program has each way
+  that lowering says a division of operands in 32 bits, and of a word that cannot overflow, and takes further pairs of the
+  types in turn. It is written to be accepted and to end with no fault, and it is no program of the run's counts. What the
+  checker decides shows in the interpreter, what the optimizer does only with `--native`. `--keep` holds that of a failed
+  seed as `seed<N>-expressed.maxon`.
   One seed in four (`realSeedsIn`), by a draw of its own, also has a program of floats of one format
   (`dev.fuzz.generateReals`: `maxon-bin/dev/fuzz/reals.maxon`, with the
   values in `realvalues.maxon` and the places in `realplaces.maxon`), of `float32` where the seed is even and of `float` where it

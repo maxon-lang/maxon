@@ -63,6 +63,48 @@ function loweredDivisions(compiled CompiledProgram, name String) returns String
 	return found.joined(separator: ", ")
 end 'loweredDivisions'
 
+// FunctionDivisions is a function of a program and what lowering says of its divisions.
+typealias FunctionDivisions = (String, String)
+
+typealias FunctionDivisionsList = Array with FunctionDivisions
+
+// DivisionSpec is the division spec and the cases read from it.
+type DivisionSpec
+	var text as String
+	var tests as SpecTests
+
+	static function read() returns Self
+		let text = readText(FilePath.joinedSpelling(foundTier(checkoutHome().specs), name: "division.md"))
+		let tests = readTests(text)
+		return Self{text: text, tests: tests}
+	end 'read'
+
+	// requireDivisions holds each of functions, in the program of the case called name, to what lowering says there.
+	function requireDivisions(name String, functions FunctionDivisionsList)
+		for test in tests 'tests'
+			if test.name != name then continue 'tests'
+			let compiled = loweredInItsOwn("operandfacts", of: "claimed", source: sourceOf(test, text: text))
+			for (callee, expected) in functions 'functions'
+				table.assertEqStr(loweredDivisions(compiled, name: callee), expected: expected, label: "{name}: {callee}")
+			end 'functions'
+			return
+		end 'tests'
+		panic("test: the division spec holds no case called {name}")
+	end 'requireDivisions'
+end 'DivisionSpec'
+
+test 'the programs of the division spec say what their divisions leave untested, and one that may meet -1 says nothing'
+	let spec = DivisionSpec.read()
+	spec.requireDivisions("ranged-divisor-is-a-bare-idiv", functions: [("divide", "div.u proven, mod.u proven")] as FunctionDivisionsList)
+	spec.requireDivisions("ranged-divisor-excluding-minus-one-is-still-a-bare-idiv", functions: [("remainder", "mod fits")] as FunctionDivisionsList)
+	spec.requireDivisions("div-mod-variables", functions: [("main", "div.u proven, mod.u proven")] as FunctionDivisionsList)
+	spec.requireDivisions("div-in-loop", functions: [("main", "div.u")] as FunctionDivisionsList)
+	spec.requireDivisions("checked-divide-keeps-the-idiv", functions: [("main", "div fits")] as FunctionDivisionsList)
+	spec.requireDivisions("an-unsigned-remainder-at-u64-max-is-not-the-overflow-case", functions: [("main", "mod.u, div.u")] as FunctionDivisionsList)
+	// The divisor's type admits -1 in all four: only a dividend that leaves i64.min out says anything.
+	spec.requireDivisions("a-word-division-by-minus-one-fails-and-its-remainder-is-zero", functions: [("aboveLeastQuotient", "div fits"), ("aboveLeastRemainder", "mod fits"), ("wordQuotient", "div else"), ("wordRemainder", "mod")] as FunctionDivisionsList)
+end 'the programs of the division spec say what their divisions leave untested, and one that may meet -1 says nothing'
+
 test 'lowering says on each division what is proven of it, and a signed quotient that cannot fail that it fits'
 	let compiled = loweredInItsOwn("operandfacts", of: "lowered", source: factsSource)
 	let names = ["lowDiv", "lowMod", "pastLow", "midDiv", "midMod", "belowMid", "byNegative", "bySmall", "wide", "wideMod", "afterPositive", "guardedBoth", "laterRound", "nothingLeft", "afterPanic"]

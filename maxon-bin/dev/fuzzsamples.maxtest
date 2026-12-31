@@ -340,6 +340,42 @@ test 'programs of integer expressions give in the interpreter what the generator
 	requireSampleRuns(BesideProgram.expressed, seeds: expressionSampleSeeds)
 end 'programs of integer expressions give in the interpreter what the generator computed'
 
+// loweredDivisionWays is, for each quotient and remainder of the functions of compiled whose names start with division,
+// its operation, `.u` where unsigned, and what is proven of it.
+function loweredDivisionWays(compiled driver.CompiledProgram) returns ast.StringList
+	let ms = ast.ModuleState.ofProject()
+	var ways = ast.StringList.create(0)
+	for functions in compiled.generated.modules 'modules'
+		for f in functions 'functions'
+			if not ast.funcEntry(ms.funcs, funcReads: compiled.p.funcs, f: f.decl).name.startsWith("division") then continue 'functions'
+			for k in 0 upto f.instrs.count() 'instrs'
+				let x = f.instrAt(k)
+				if x.op != ir.Opcode.opBin or (ir.binOp(x) != ir.BinOp.binDiv and ir.binOp(x) != ir.BinOp.binMod) then continue 'instrs'
+				let name = "div" if ir.binOp(x) == ir.BinOp.binDiv else "mod"
+				let unsigned = ir.binUnsigned(x)
+				ways.push("{name}{".u" if unsigned else ""}{" proven" if ir.isProvenNarrowDivision(x) else ""}{" fits" if not unsigned and ir.isProvenOverflowFree(x) else ""}")
+			end 'instrs'
+		end 'functions'
+	end 'modules'
+	return ways
+end 'loweredDivisionWays'
+
+test 'each program of integer expressions divides in every way that lowering says a division of 32 bits or a word that fits'
+	var process = driver.TestProcess.start()
+	let options = interpreterOptions(process.options(driver.checkoutHome()))
+	for seed in expressionSampleSeeds 'seeds'
+		let program = try BesideProgram.expressed.generated(seed) otherwise panic("fuzz: seed {seed} has no program of integer expressions")
+		var errs = diag.ErrorList.create(0)
+		let compiled = driver.CompileStart.fromNothing(options).lowered(generatedSource(program), errs: errs)
+		if errs.count() > 0 then panic("fuzz: seed {seed} is refused: {driver.joinErrors(errs)}")
+		let ways = loweredDivisionWays(compiled)
+		for way in ["div.u proven", "mod.u proven", "div proven", "mod proven", "div proven fits", "mod proven fits", "div fits", "mod fits"] as ast.StringList 'wanted'
+			if not ways.contains(way) then panic("fuzz: seed {seed} has no '{way}' among {ways.joined(separator: ", ")}")
+		end 'wanted'
+	end 'seeds'
+	process.ended()
+end 'each program of integer expressions divides in every way that lowering says a division of 32 bits or a word that fits'
+
 test 'a sample of the proof generator programs passes the checker after the fix'
 	requireSampleChecks(FuzzLane.proofs, generator: "proof generator", seeds: seedsFrom(proofSampleFirst, count: proofSampleCount))
 end 'a sample of the proof generator programs passes the checker after the fix'

@@ -15,46 +15,36 @@ as `*` — so `10 + 20 / 4` groups as `10 + (20 / 4)` = 15, and `2 * 6 mod 4` (a
 left-associative at one level) groups as `((2 * 6) mod 4)` = 0.
 
 They are the first operations to need a HARD fixed-physical-register constraint.
-x64's `idiv r/m64` divides the 128-bit `RDX:RAX` by its operand, leaving the
-QUOTIENT in `RAX` and the REMAINDER in `RDX`. So `a / b` lowers to:
+x64's divide takes its dividend in `RDX:RAX`, or in the low 32 bits of each, and leaves the QUOTIENT in `RAX` and the
+REMAINDER in `RDX`. So the register allocator must keep the divisor, and every value live across the divide, out of both:
+the liveness pass takes them from the forms' implicit-register masks, and forbids them for the divisor operand too, which
+dies at the divide. The cases below whose operands nothing folds hold that: a divisor colored into `RDX`, or a value the
+divide overwrites, changes what they print or exit with.
 
-```
-mov rax, a      ; dividend into RAX's low half
-cqo             ; sign-extend RAX into RDX:RAX
-idiv b          ; RDX:RAX / b  ->  quotient in RAX, remainder in RDX
-mov result, rax ; (mov result, rdx for `mod`)
-```
-
-`RAX` and `RDX` are pinned by the instruction, so the register allocator must keep
-the divisor — and every value live across the `idiv` — OUT of `RAX`/`RDX`. It does
-this from `idivReg`'s implicit-register masks (`implicitDefs = {RAX, RDX}`): the
-liveness pass forbids those registers for anything crossing the op, and forbids
-them for the divisor operand directly (which dies at the `idiv`, so the live-across
-sweep alone would miss it). The tests below RUN, so a dividend that never reached `RAX`
-or a divisor colored into `RDX` computes the wrong quotient and the exit-code assertion
-catches it; the emitted `mov rax` / `cqo` / `idiv` sequence itself is visible with `--emit-ir`.
+Where the ranges put both operands in the signed or in the unsigned values of 32 bits, x64 divides them in 32. A signed
+divide tests its divisor for `-1` only where the ranges allow the least value of the width it divides in over `-1`; an
+unsigned one never does.
 
 ⭐ **DIVIDE-BY-ZERO IS A LANGUAGE-LEVEL THROW, NOT A HARDWARE TRAP.** `/` and `mod` are FALLIBLE: a divisor the compiler cannot prove non-zero makes the
 divide a throwing operation, so it must sit in a `try (a / b) otherwise …` or the program is refused
 with E3057; a divisor it holds as the constant 0 is refused outright with E3103; and a divisor it
-proves non-zero — a non-zero literal, or a ranged type whose range excludes 0 — compiles to the bare
-`idiv` sequence above with no check, no branch and no call. `specs/safety.md` owns the rule and
-its tests; every divide in THIS file is deliberately over a provably non-zero divisor, so the
-sequence they emit is the unguarded one.
+proves non-zero — a non-zero literal, or a ranged type whose range excludes 0 — is divided with no check against 0 and no
+call. `specs/safety.md` owns the rule and its tests. A divide of this file that has no `try` is over a provably non-zero
+divisor.
 
 ⚠ **`/` AND `mod` PART WAYS AT `i64.min` BY `-1`.** `a mod -1` is `0` for every `a`, so `mod` answers `0` and cannot fail.
 `i64.min / -1` has no representable quotient: the divide fails with an overflow, which the `try` around it
 catches as it does a zero divisor. `specs/safety.md` owns both rules and their cases. Wherever the divisor's type or value rules
-`-1` out, the divide has no failure edge at all.
+`-1` out, the divide cannot overflow.
 
 A divide that can fail carries its failures in the IR (`--emit-ir`): a `guard` of the divisor against `0` ahead of the
 `div`, and, for a signed quotient whose divisor might be `-1` and whose dividend might be `i64.min`, an `else` edge on the `div`
-itself. So a checked divide is still an `idiv` under exactly the `RAX`/`RDX` constraint described above; it is not a call, and the
-fixed-register cases below would still be testing that instruction if they were written with a `try`.
+itself. So a checked divide is still a divide under the `RAX`/`RDX` constraint described above and not a call, and a
+fixed-register case tests it as well as one with no `try`.
 
-⚠ **THE PROOF IS WHAT KEEPS A FAILURE EDGE OFF THE COMMON PATH, and every divide in this file is evidence: none of them
-has one.** A divisor that is a literal other than `0` and `-1`, or a ranged type whose range excludes `0` and `-1` —
-`int(1 to 1000)` included — makes the `div` bare: no `guard`, no `else`.
+⚠ **THE PROOF IS WHAT KEEPS A FAILURE EDGE OFF THE COMMON PATH.** A divisor that is a literal other than `0` and `-1`,
+or a ranged type whose range excludes `0` and `-1` — `int(1 to 1000)` included — makes the `div` bare: no `guard`, no
+`else`.
 
 ⚠ **A LITERAL `-1` DIVISOR OF `mod` ANSWERS `0` FOR ANY DIVIDEND.** `100 / (10 mod -1)` is E3103, a division by a constant zero,
 rather than a run-time throw. `safety.md`'s `mod-by-a-minus-one-literal-is-zero` pins the answer for a dividend the
@@ -68,8 +58,7 @@ still live afterwards must come back UNCHANGED, including the zero that took the
 ## Tests
 
 <!-- test: div-simple -->
-`20 / 4` = 5. The dividend `20` materializes into `RAX`, the divisor `4` into a
-non-`RAX`/`RDX` register (`rcx`), and the quotient is read from `RAX`.
+`20 / 4` = 5.
 ```maxon
 function main() returns ExitCode
 	return 20 / 4
@@ -80,8 +69,7 @@ end 'main'
 ```
 
 <!-- test: mod-simple -->
-`17 mod 5` = 2. Same `idiv`, but the REMAINDER is read from `RDX` instead of the
-quotient from `RAX`.
+`17 mod 5` = 2.
 ```maxon
 function main() returns ExitCode
 	return 17 mod 5
@@ -138,17 +126,21 @@ end 'main'
 ```
 
 <!-- test: div-mod-variables -->
-`/` and `mod` over VARIABLES, both dividing the same `a` by the same `b`. `a` and
-`b` are loop-free but each live across BOTH `idiv`s, so the allocator keeps them —
-and the first quotient, which must survive the second `idiv`'s `RAX`/`RDX` clobber —
-in non-`RAX`/`RDX` registers. `q = 100 / 7 = 14`, `r = 100 mod 7 = 2`, `q + r = 16`.
+`/` and `mod` over VARIABLES, both dividing the same `a` by the same `b`, which are elements of an array, so that
+nothing folds them. `a` and `b` are each live across BOTH divides, and the first quotient across the second, so the
+allocator keeps all three out of `RAX` and `RDX`. `q = 100 / 7 = 14`, `r = 100 mod 7 = 2`, `q + r = 16`.
 ```maxon
+typealias Operand = int(1 to 1000)
+
+typealias Operands = Array with Operand
+
 function main() returns ExitCode
-	let a = 100
-	let b = 7
+	let given = [100, 7] as Operands
+	let a = try given.get(0) otherwise panic("no dividend")
+	let b = try given.get(1) otherwise panic("no divisor")
 	let q = a / b
 	let r = a mod b
-	return q + r
+	return try (q + r) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -156,27 +148,28 @@ end 'main'
 ```
 
 <!-- test: div-in-loop -->
-Division inside a loop, where the divisor is the loop-carried counter `i`. `i` is
-live across every `idiv` AND updated each iteration, so it MUST be colored to a
-register that is neither `RAX` (the dividend) nor `RDX` (clobbered by `cqo`/`idiv`)
-— the fixed-register constraint under real pressure. Sum of `100 / i` for
-`i = 1..6`: 100 + 50 + 33 + 25 + 20 + 16 = 244.
+Division inside a loop, where the divisor is the loop-carried counter `i`. `i` is live across every divide AND updated
+each iteration, so it MUST be colored to a register that is neither `RAX` (the dividend) nor `RDX` (which the divide
+overwrites). Sum of `100 / i` for `i = 1..6`: 100 + 50 + 33 + 25 + 20 + 16 = 244. The last `i` is an element of an array,
+so that nothing folds the loop.
 
-⚠ The counter is cast into `Positive` at the divide. A loop-carried phi is not a
-constant the compiler can fold, so an unguarded `100 / i` is E3057 — and the point of
-this case is a BARE `idiv` whose divisor is loop-carried, which is exactly what a range
-that excludes 0 buys back. The cast costs one `cmp`/branch against the lower bound
-(`int(1 to i64.max)` needs no upper check) plus the `lea` that mints the retagged value, and
-`i` runs 1..7, so the guard never fires.
+⚠ The counter is cast into `Positive` at the divide: a loop-carried divisor is no constant, so an unguarded `100 / i` is
+E3057, and a range that excludes 0 is what buys back a divide with no check against 0.
 ```maxon
 typealias Positive = int(1 to i64.max)
 
+typealias Last = int(1 to 100)
+
+typealias Lasts = Array with Last
+
 function main() returns ExitCode
+	let given = [6] as Lasts
+	let last = try given.get(0) otherwise panic("no last divisor")
 	var sum = 0 as FullRangeInt
 	var i = 1 as FullRangeInt
-	while i <= 6 'loop'
+	while i <= (last as FullRangeInt) 'loop'
 		sum = try sum + (100 / (i as Positive)) as FullRangeInt otherwise panic("out of range")
-		i = i + 1
+		i = try i + 1 otherwise panic("out of range")
 	end 'loop'
 	return try sum as ExitCode otherwise panic("out of range")
 end 'main'
@@ -187,25 +180,29 @@ end 'main'
 
 ### The fallible-division rule, at the instruction level
 
-`specs/safety.md` owns the RULE — what throws, what is refused, what is caught. These own its
-CODE, because the exemption's whole claim is about what is emitted and an exit code cannot see the
-difference between a bare divide and a guarded one. Per the relational-assertions rule, a case that
-merely runs pins nothing here: the emitted code (`--emit-ir`) is where the difference shows.
+`specs/safety.md` owns the RULE — what throws, what is refused, what is caught. These own what a divide is made of: an exit
+code cannot tell a bare divide from a guarded one, which the IR (`--emit-ir`) shows, by a `guard` of the divisor and by
+what each `div` or `mod` says is proven of it: `proven`, that both operands lie in 32 bits, and `fits`, that a signed
+divide cannot meet the pair that overflows the width it divides in.
 
 <!-- test: ranged-divisor-is-a-bare-idiv -->
-A divisor whose declared range EXCLUDES 0 is the escape hatch, and this is what it buys: the emitted code
-holds the same `mov rax` / `cqo` / `idivReg` sequence `div-simple` does, with no `cmp`, no `or`, no
-branch and no error flag anywhere near it. The divisor is a PARAMETER, so nothing folds it — the
-range is doing all the work. `100 / 7 = 14`, `100 mod 7 = 2`, `14 + 2 = 16`.
+A divisor whose declared range EXCLUDES 0 is the escape hatch, and this is what it buys: the divide has no check against
+0, no branch and no error flag. The operands are elements of an array, so that nothing folds them: the range is doing all
+the work. Both lie in 32 bits and are never negative. `100 / 7 = 14`, `100 mod 7 = 2`, `14 + 2 = 16`.
 ```maxon
 typealias NonZero = int(1 to 1000)
+
+typealias NonZeros = Array with NonZero
 
 function divide(n NonZero, d NonZero) returns Integer
 	return (n / d + n mod d) as Integer
 end 'divide'
 
 function main() returns ExitCode
-	return try divide(100, d: 7) as ExitCode otherwise panic("out of range")
+	let given = [100, 7] as NonZeros
+	let n = try given.get(0) otherwise panic("no dividend")
+	let d = try given.get(1) otherwise panic("no divisor")
+	return try divide(n, d: d) as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
@@ -215,17 +212,15 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: checked-divide-keeps-the-idiv -->
-And this is what a CHECKED divide buys: the emitted code still holds an `idivReg`, because the guard is two
-instructions and no branch (`flag = divisor == 0`, `safe = divisor or flag`) rather than a call or a
-skipped divide. That is the whole reason the fixed-register cases in this file could have been
-written either way. `d` comes from an opaque call, so it cannot be folded; `100 / 7 = 14`.
+And this is what a CHECKED divide buys: the divide is still there, behind a guard of the divisor against 0, rather than a
+call or a skipped divide. That is why the fixed-register cases in this file could have been written either way. `d` is an
+element of an array, so that nothing folds it; `100 / 7 = 14`.
 ```maxon
-function opaque(x Integer) returns Integer
-	return x
-end 'opaque'
+typealias Integers = Array with Integer
 
 function main() returns ExitCode
-	let d = opaque(7)
+	let given = [7] as Integers
+	let d = try given.get(0) otherwise panic("no divisor")
 	let q = try (100 / d) otherwise 99
 	return try q as ExitCode otherwise panic("out of range")
 end 'main'
@@ -241,16 +236,12 @@ The checked division occurs inside the expression that updates the loop's runnin
 The sum must survive both branches of the check. Adding `100 / i` for `i` from 1 through 6
 with integer division yields 244.
 ```maxon
-function opaque(x Integer) returns Integer
-	return x
-end 'opaque'
+typealias Integers = Array with Integer
 
 function main() returns ExitCode
 	var sum = 0 as Integer
-	var i = 1 as Integer
-	while i <= 6 'loop'
-		sum = try sum + (try (100 / opaque(i)) otherwise 0) otherwise panic("out of range")
-		i = i + 1
+	for d in [1, 2, 3, 4, 5, 6] as Integers 'loop'
+		sum = try sum + (try (100 / d) otherwise 0) otherwise panic("out of range")
 	end 'loop'
 	return try sum as ExitCode otherwise panic("out of range")
 end 'main'
@@ -267,12 +258,11 @@ it exactly once. Getting that wrong is a
 leak (exit 101) or a double free (a poison fault), never a wrong answer, which is why an exit code
 alone would not catch it. The divisor is non-zero, so the OK edge is the one taken.
 ```maxon
-function opaque(x Integer) returns Integer
-	return x
-end 'opaque'
+typealias Integers = Array with Integer
 
 function main() returns ExitCode
-	let d = opaque(4)
+	let given = [4] as Integers
+	let d = try given.get(0) otherwise panic("no divisor")
 	let held = "held d={d}\n"
 	let q = try (100 / d) otherwise 0
 	print(held)
@@ -295,12 +285,11 @@ The ERROR edge is the one taken here, and its handler REASSIGNS an owned String 
 the var held and taking a new one — inside the handler's own scope frame. The `(e)` binding
 discriminates `divisionByZero`, so the caught error is a typed one and not an untyped flag.
 ```maxon
-function opaque(x Integer) returns Integer
-	return x
-end 'opaque'
+typealias Integers = Array with Integer
 
 function main() returns ExitCode
-	let z = opaque(0)
+	let given = [0] as Integers
+	let z = try given.get(0) otherwise panic("no divisor")
 	var label = "not caught\n"
 	try (100 / z) otherwise (e) 'handle'
 		match e 'kind'
@@ -323,22 +312,25 @@ caught divisionByZero
 ```
 
 <!-- test: ranged-divisor-excluding-minus-one-is-still-a-bare-idiv -->
-⭐ **THE `mod` OVERFLOW GUARD IS ABSENT WHEN THE RANGE RULES `-1` OUT**, and only the emitted code can
-say so — an exit code cannot tell four elided instructions from four emitted ones.
-`ranged-divisor-is-a-bare-idiv` above already covers a POSITIVE range; this one is wholly NEGATIVE
-(`int(i64.min to -2)`), which is the case that would fall to the guard if the proof had been written
-as "the range is positive" instead of "the range excludes `-1`". The emitted code holds the same
-`mov rax`/`cqo`/`idivReg` sequence with no `cmp` and no `and` anywhere near it. `-13 mod -5` is `-3`
-(the remainder takes the DIVIDEND's sign), and `-3 + 45 = 42`.
+⭐ **A `mod` IS NOT TESTED FOR `-1` WHEN THE RANGE RULES `-1` OUT**, and only the code can say so: an exit code cannot tell
+a test that is absent from one that never fires. `ranged-divisor-is-a-bare-idiv` above covers a POSITIVE range; this one
+is wholly NEGATIVE (`int(i64.min to -2)`), which is the case that would be tested if the proof had been written as "the
+range is positive" instead of "the range excludes `-1`". `-13 mod -5` is `-3` (the remainder takes the DIVIDEND's sign),
+and `-3 + 45 = 42`.
 ```maxon
 typealias BelowMinusOne = int(i64.min to -2)
+
+typealias BelowMinusOnes = Array with BelowMinusOne
 
 function remainder(n BelowMinusOne, d BelowMinusOne) returns Integer
 	return (n mod d) as Integer
 end 'remainder'
 
 function main() returns ExitCode
-	return try (remainder(-13, d: -5) + 45) as ExitCode otherwise panic("out of range")
+	let given = [-13, -5] as BelowMinusOnes
+	let n = try given.get(0) otherwise panic("no dividend")
+	let d = try given.get(1) otherwise panic("no divisor")
+	return try (remainder(n, d: d) + 45) as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
@@ -348,19 +340,17 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: divisor-is-read-after-a-checked-divide -->
-⭐ **THE DIVISOR SURVIVES THE GUARD.** `safe = divisor or flag` is a fresh SSA value, but the register
-allocator reuses the divisor's register for it wherever the divisor dies at the divide — so the only
-way to know the SSA form is honest is to keep the divisor LIVE past the divide and read it back. Both
-paths are exercised: `d = 7` takes the ok edge and must still read 7, and `z = 0` takes the ERROR edge,
-where `safe` was forced to 1 and `z` must nonetheless still read 0. `14 + 7 + 0 + 0 = 21`.
+⭐ **THE DIVISOR SURVIVES THE DIVIDE.** The register allocator may reuse the divisor's register wherever the divisor dies at
+the divide, so the only way to know that it does so there alone is to keep the divisor LIVE past the divide and read it
+back. Both paths are exercised: `d = 7` takes the ok edge and must still read 7, and `z = 0` takes the ERROR edge and must
+still read 0. `14 + 7 + 0 + 0 = 21`.
 ```maxon
-function opaque(x Integer) returns Integer
-	return x
-end 'opaque'
+typealias Integers = Array with Integer
 
 function main() returns ExitCode
-	let d = opaque(7)
-	let z = opaque(0)
+	let given = [7, 0] as Integers
+	let d = try given.get(0) otherwise panic("no divisor")
+	let z = try given.get(1) otherwise panic("no zero")
 	let q = try (100 / d) otherwise 99
 	let r = try (100 / z) otherwise 0
 	return try (q + d + r + z) as ExitCode otherwise panic("out of range")
@@ -379,24 +369,18 @@ typealias Integer = int(i64.min to i64.max)
 `unsupported-targets:` restriction says. The six cases that pin a value above the POSIX range, and why no other
 type can carry them, are listed in `exit-code-range.md`'s *"What the narrowing costs the other lanes"*.
 
-⭐⭐ **A NARROW OPERAND DIVIDES AT THE MACHINE WORD.** An `ExitCode` is an unsigned 32-bit value here, and
-`4000000000` has its top bit set. The divide is at 64 bits on the zero-extended value, so `4000000000 / 7` answers
-`571428571`; a 32-bit SIGNED divide would read the dividend as negative and answer something else.
+⭐⭐ **A NARROW OPERAND IS DIVIDED AS THE UNSIGNED VALUE IT IS.** An `ExitCode` is an unsigned 32-bit value here, and
+`4000000000` has its top bit set: `4000000000 / 7` answers `571428571`, and a divide that read the dividend as a signed
+value of 32 bits would answer something else.
 
-⚠ **THE REMAINDER IS ASSERTED TOO.** `4000000000 mod 7` is right whatever width the divide takes its operands at, and
-both are asserted so that a rule that read the width right for `mod` and wrong for `/` still fails the case, through `q`.
+⚠ **THE REMAINDER IS ASSERTED TOO**, as each of the two is read from a register of its own.
 ```maxon
-function big() returns ExitCode
-	return 4000000000
-end 'big'
-
-function seven() returns ExitCode
-	return 7
-end 'seven'
+typealias ExitCodes = Array with ExitCode
 
 function main() returns ExitCode
-	let e = big()
-	let d = seven()
+	let given = [4000000000, 7] as ExitCodes
+	let e = try given.get(0) otherwise panic("no dividend")
+	let d = try given.get(1) otherwise panic("no divisor")
 	print("q={try (e / d) otherwise 0}\n")
 	print("r={try (e mod d) otherwise 0}\n")
 	return 0
@@ -430,16 +414,16 @@ typealias Word = bits(64)
 
 typealias Any64 = int(i64.min to i64.max)
 
-function ident(v Any64) returns Any64
-	return v
-end 'ident'
+typealias Any64s = Array with Any64
 
 function main() returns ExitCode
-	let w = ident(-1) as Word
-	let d = ident(3) as Word
+	let given = [-1, 3, 0] as Any64s
+	let w = (try given.get(0) otherwise panic("no dividend")) as Word
+	let d = (try given.get(1) otherwise panic("no divisor")) as Word
+	let zero = (try given.get(2) otherwise panic("no zero")) as Word
 	print("q={try (w / d) otherwise 0}\n")
 	print("r={try (w mod d) otherwise 0}\n")
-	print("z={try (w / (ident(0) as Word)) otherwise 111}\n")
+	print("z={try (w / zero) otherwise 111}\n")
 	return 0
 end 'main'
 ```
@@ -453,28 +437,21 @@ z=111
 ```
 
 <!-- test: an-unsigned-remainder-at-u64-max-is-not-the-overflow-case -->
-⭐⭐ **THE `-1` OVERFLOW GUARD MUST NOT FIRE ON AN UNSIGNED `mod`, AND IT ANSWERS `0` IF IT DOES.** `mod`
-has a guard because `idiv` raises `#DE` on `i64.min mod -1`, and the guard's answer at that
-divisor is `0` — correct, because `a mod -1` is `0` for every signed `a`. Read UNSIGNED the same bit
-pattern is `u64.max`, and `5 mod u64.max` is **5**: the divisor is simply larger than the dividend.
-So the guard is not merely unnecessary there — applying it is a WRONG ANSWER, which is why an unsigned
-remainder is excluded from it by its OPCODE rather than by a second reading of the operand ranges.
+⭐⭐ **AN UNSIGNED `mod` HAS NO `-1` CASE.** A signed value `mod -1` is `0`. Read UNSIGNED the same bit pattern is `u64.max`,
+and `5 mod u64.max` is **5**: the divisor is simply larger than the dividend. So testing an unsigned remainder's divisor
+for `-1` is not merely unnecessary, it is a WRONG ANSWER, and it is excluded by its signedness rather than by a second
+reading of the operand ranges.
 
-The divisor is `u64.max`, which a cast from a negative value cannot produce (a cast that does not fit fails), so it
-is handed through a function that gives it back. The dividend is a plain literal and the divisor's range excludes
-0, so the division is a BARE divide: no `try`, no error flag, and nothing between the two operands and the
-instruction.
+The divisor is `u64.max` as an element of an array, so that nothing folds it, and its range excludes 0: there is no
+`try`, no error flag and no check against 0.
 ```maxon
 typealias NonZeroWord = int(1 to u64.max)
 
-typealias Any64 = int(0 to u64.max)
-
-function ident(v Any64) returns Any64
-	return v
-end 'ident'
+typealias NonZeroWords = Array with NonZeroWord
 
 function main() returns ExitCode
-	let big = try ident(u64.max) as NonZeroWord otherwise panic("out of range")
+	let given = [u64.max] as NonZeroWords
+	let big = try given.get(0) otherwise panic("no divisor")
 	print("r={5 mod big}\n")
 	print("q={5 / big}\n")
 	return 0
@@ -933,4 +910,702 @@ end 'main'
 ```
 ```exitcode
 0
+```
+
+### A division whose operands lie in 32 bits
+
+Where both operands of a `/` or a `mod` are proved to lie in 32 bits, unsigned or signed, a target may divide at that
+width. What the program computes does not change: each line below is exact integer division truncated toward zero, the
+remainder taking the dividend's sign. The operands come from lists through parameters, so no pass folds them. `none` is
+a division that failed, for a divisor of 0 or for `i64.min` over `-1`.
+
+<!-- test: divisions-of-unsigned-operands-at-the-edges-of-32-bits -->
+Operands from 0 to 4294967295, whose quotients and remainders may have bit 31 set, and one past that range, whose
+operands no 32-bit division holds.
+```maxon
+typealias Low = int(0 to 4294967295)
+
+typealias LowList = Array with Low
+
+typealias LowDivisor = int(1 to 4294967295)
+
+typealias LowDivisorList = Array with LowDivisor
+
+typealias PastLow = int(0 to 4294967296)
+
+typealias PastLowList = Array with PastLow
+
+typealias PastLowDivisor = int(1 to 4294967296)
+
+typealias PastLowDivisorList = Array with PastLowDivisor
+
+function lowQuotient(a Low, b Low) returns String
+	let value = try a / b otherwise return "none"
+	return "{value}"
+end 'lowQuotient'
+
+function lowRemainder(a Low, b Low) returns String
+	let value = try a mod b otherwise return "none"
+	return "{value}"
+end 'lowRemainder'
+
+function from1Quotient(a Low, b LowDivisor) returns String
+	return "{a / (b as Low)}"
+end 'from1Quotient'
+
+function from1Remainder(a Low, b LowDivisor) returns String
+	return "{a mod (b as Low)}"
+end 'from1Remainder'
+
+function pastQuotient(a PastLow, b PastLow) returns String
+	let value = try a / b otherwise return "none"
+	return "{value}"
+end 'pastQuotient'
+
+function pastRemainder(a PastLow, b PastLow) returns String
+	let value = try a mod b otherwise return "none"
+	return "{value}"
+end 'pastRemainder'
+
+function pastFrom1Quotient(a PastLow, b PastLowDivisor) returns String
+	return "{a / (b as PastLow)}"
+end 'pastFrom1Quotient'
+
+function pastFrom1Remainder(a PastLow, b PastLowDivisor) returns String
+	return "{a mod (b as PastLow)}"
+end 'pastFrom1Remainder'
+
+function main() returns ExitCode
+	for a in [0, 1, 2147483647, 2147483648, 4294967294, 4294967295] as LowList 'dividends'
+		for b in [0, 1, 7, 2147483648, 4294967294, 4294967295] as LowList 'divisors'
+			print("low {a} {b}: {lowQuotient(a, b: b)} {lowRemainder(a, b: b)}\n")
+		end 'divisors'
+	end 'dividends'
+	for a in [0, 1, 2147483647, 2147483648, 4294967294, 4294967295] as LowList 'dividends'
+		for b in [1, 2, 4294967295] as LowDivisorList 'divisors'
+			print("from1 {a} {b}: {from1Quotient(a, b: b)} {from1Remainder(a, b: b)}\n")
+		end 'divisors'
+	end 'dividends'
+	for a in [0, 4294967295, 4294967296] as PastLowList 'dividends'
+		for b in [0, 1, 7, 4294967295, 4294967296] as PastLowList 'divisors'
+			print("past {a} {b}: {pastQuotient(a, b: b)} {pastRemainder(a, b: b)}\n")
+		end 'divisors'
+	end 'dividends'
+	for a in [1, 4294967296] as PastLowList 'dividends'
+		for b in [3, 4294967296] as PastLowDivisorList 'divisors'
+			print("pastFrom1 {a} {b}: {pastFrom1Quotient(a, b: b)} {pastFrom1Remainder(a, b: b)}\n")
+		end 'divisors'
+	end 'dividends'
+	return 0
+end 'main'
+```
+```stdout
+low 0 0: none none
+low 0 1: 0 0
+low 0 7: 0 0
+low 0 2147483648: 0 0
+low 0 4294967294: 0 0
+low 0 4294967295: 0 0
+low 1 0: none none
+low 1 1: 1 0
+low 1 7: 0 1
+low 1 2147483648: 0 1
+low 1 4294967294: 0 1
+low 1 4294967295: 0 1
+low 2147483647 0: none none
+low 2147483647 1: 2147483647 0
+low 2147483647 7: 306783378 1
+low 2147483647 2147483648: 0 2147483647
+low 2147483647 4294967294: 0 2147483647
+low 2147483647 4294967295: 0 2147483647
+low 2147483648 0: none none
+low 2147483648 1: 2147483648 0
+low 2147483648 7: 306783378 2
+low 2147483648 2147483648: 1 0
+low 2147483648 4294967294: 0 2147483648
+low 2147483648 4294967295: 0 2147483648
+low 4294967294 0: none none
+low 4294967294 1: 4294967294 0
+low 4294967294 7: 613566756 2
+low 4294967294 2147483648: 1 2147483646
+low 4294967294 4294967294: 1 0
+low 4294967294 4294967295: 0 4294967294
+low 4294967295 0: none none
+low 4294967295 1: 4294967295 0
+low 4294967295 7: 613566756 3
+low 4294967295 2147483648: 1 2147483647
+low 4294967295 4294967294: 1 1
+low 4294967295 4294967295: 1 0
+from1 0 1: 0 0
+from1 0 2: 0 0
+from1 0 4294967295: 0 0
+from1 1 1: 1 0
+from1 1 2: 0 1
+from1 1 4294967295: 0 1
+from1 2147483647 1: 2147483647 0
+from1 2147483647 2: 1073741823 1
+from1 2147483647 4294967295: 0 2147483647
+from1 2147483648 1: 2147483648 0
+from1 2147483648 2: 1073741824 0
+from1 2147483648 4294967295: 0 2147483648
+from1 4294967294 1: 4294967294 0
+from1 4294967294 2: 2147483647 0
+from1 4294967294 4294967295: 0 4294967294
+from1 4294967295 1: 4294967295 0
+from1 4294967295 2: 2147483647 1
+from1 4294967295 4294967295: 1 0
+past 0 0: none none
+past 0 1: 0 0
+past 0 7: 0 0
+past 0 4294967295: 0 0
+past 0 4294967296: 0 0
+past 4294967295 0: none none
+past 4294967295 1: 4294967295 0
+past 4294967295 7: 613566756 3
+past 4294967295 4294967295: 1 0
+past 4294967295 4294967296: 0 4294967295
+past 4294967296 0: none none
+past 4294967296 1: 4294967296 0
+past 4294967296 7: 613566756 4
+past 4294967296 4294967295: 1 1
+past 4294967296 4294967296: 1 0
+pastFrom1 1 3: 0 1
+pastFrom1 1 4294967296: 0 1
+pastFrom1 4294967296 3: 1431655765 1
+pastFrom1 4294967296 4294967296: 1 0
+```
+```exitcode
+0
+```
+
+<!-- test: divisions-of-signed-operands-at-the-edges-of-32-bits -->
+Operands from -2147483648 to 2147483647, where -2147483648 over -1 is 2147483648 with a remainder of 0, and one past
+that range on each side.
+```maxon
+typealias Mid = int(-2147483648 to 2147483647)
+
+typealias MidList = Array with Mid
+
+typealias BelowMid = int(-2147483649 to 2147483647)
+
+typealias BelowMidList = Array with BelowMid
+
+typealias AboveMid = int(-2147483648 to 2147483648)
+
+typealias AboveMidList = Array with AboveMid
+
+function midQuotient(a Mid, b Mid) returns String
+	let value = try a / b otherwise return "none"
+	return "{value}"
+end 'midQuotient'
+
+function midRemainder(a Mid, b Mid) returns String
+	let value = try a mod b otherwise return "none"
+	return "{value}"
+end 'midRemainder'
+
+function belowMidQuotient(a BelowMid, b BelowMid) returns String
+	let value = try a / b otherwise return "none"
+	return "{value}"
+end 'belowMidQuotient'
+
+function belowMidRemainder(a BelowMid, b BelowMid) returns String
+	let value = try a mod b otherwise return "none"
+	return "{value}"
+end 'belowMidRemainder'
+
+function aboveMidQuotient(a AboveMid, b AboveMid) returns String
+	let value = try a / b otherwise return "none"
+	return "{value}"
+end 'aboveMidQuotient'
+
+function aboveMidRemainder(a AboveMid, b AboveMid) returns String
+	let value = try a mod b otherwise return "none"
+	return "{value}"
+end 'aboveMidRemainder'
+
+function main() returns ExitCode
+	for a in [-2147483648, -2147483647, -7, -1, 0, 1, 7, 2147483647] as MidList 'dividends'
+		for b in [-2147483648, -2, -1, 0, 1, 2, 2147483647] as MidList 'divisors'
+			print("mid {a} {b}: {midQuotient(a, b: b)} {midRemainder(a, b: b)}\n")
+		end 'divisors'
+	end 'dividends'
+	for a in [-2147483649, -2147483648, -7, 7, 2147483647] as BelowMidList 'dividends'
+		for b in [-2147483649, -2, -1, 0, 2] as BelowMidList 'divisors'
+			print("belowMid {a} {b}: {belowMidQuotient(a, b: b)} {belowMidRemainder(a, b: b)}\n")
+		end 'divisors'
+	end 'dividends'
+	for a in [-2147483648, -7, 2147483648] as AboveMidList 'dividends'
+		for b in [-1, 0, 2, 2147483648] as AboveMidList 'divisors'
+			print("aboveMid {a} {b}: {aboveMidQuotient(a, b: b)} {aboveMidRemainder(a, b: b)}\n")
+		end 'divisors'
+	end 'dividends'
+	return 0
+end 'main'
+```
+```stdout
+mid -2147483648 -2147483648: 1 0
+mid -2147483648 -2: 1073741824 0
+mid -2147483648 -1: 2147483648 0
+mid -2147483648 0: none none
+mid -2147483648 1: -2147483648 0
+mid -2147483648 2: -1073741824 0
+mid -2147483648 2147483647: -1 -1
+mid -2147483647 -2147483648: 0 -2147483647
+mid -2147483647 -2: 1073741823 -1
+mid -2147483647 -1: 2147483647 0
+mid -2147483647 0: none none
+mid -2147483647 1: -2147483647 0
+mid -2147483647 2: -1073741823 -1
+mid -2147483647 2147483647: -1 0
+mid -7 -2147483648: 0 -7
+mid -7 -2: 3 -1
+mid -7 -1: 7 0
+mid -7 0: none none
+mid -7 1: -7 0
+mid -7 2: -3 -1
+mid -7 2147483647: 0 -7
+mid -1 -2147483648: 0 -1
+mid -1 -2: 0 -1
+mid -1 -1: 1 0
+mid -1 0: none none
+mid -1 1: -1 0
+mid -1 2: 0 -1
+mid -1 2147483647: 0 -1
+mid 0 -2147483648: 0 0
+mid 0 -2: 0 0
+mid 0 -1: 0 0
+mid 0 0: none none
+mid 0 1: 0 0
+mid 0 2: 0 0
+mid 0 2147483647: 0 0
+mid 1 -2147483648: 0 1
+mid 1 -2: 0 1
+mid 1 -1: -1 0
+mid 1 0: none none
+mid 1 1: 1 0
+mid 1 2: 0 1
+mid 1 2147483647: 0 1
+mid 7 -2147483648: 0 7
+mid 7 -2: -3 1
+mid 7 -1: -7 0
+mid 7 0: none none
+mid 7 1: 7 0
+mid 7 2: 3 1
+mid 7 2147483647: 0 7
+mid 2147483647 -2147483648: 0 2147483647
+mid 2147483647 -2: -1073741823 1
+mid 2147483647 -1: -2147483647 0
+mid 2147483647 0: none none
+mid 2147483647 1: 2147483647 0
+mid 2147483647 2: 1073741823 1
+mid 2147483647 2147483647: 1 0
+belowMid -2147483649 -2147483649: 1 0
+belowMid -2147483649 -2: 1073741824 -1
+belowMid -2147483649 -1: 2147483649 0
+belowMid -2147483649 0: none none
+belowMid -2147483649 2: -1073741824 -1
+belowMid -2147483648 -2147483649: 0 -2147483648
+belowMid -2147483648 -2: 1073741824 0
+belowMid -2147483648 -1: 2147483648 0
+belowMid -2147483648 0: none none
+belowMid -2147483648 2: -1073741824 0
+belowMid -7 -2147483649: 0 -7
+belowMid -7 -2: 3 -1
+belowMid -7 -1: 7 0
+belowMid -7 0: none none
+belowMid -7 2: -3 -1
+belowMid 7 -2147483649: 0 7
+belowMid 7 -2: -3 1
+belowMid 7 -1: -7 0
+belowMid 7 0: none none
+belowMid 7 2: 3 1
+belowMid 2147483647 -2147483649: 0 2147483647
+belowMid 2147483647 -2: -1073741823 1
+belowMid 2147483647 -1: -2147483647 0
+belowMid 2147483647 0: none none
+belowMid 2147483647 2: 1073741823 1
+aboveMid -2147483648 -1: 2147483648 0
+aboveMid -2147483648 0: none none
+aboveMid -2147483648 2: -1073741824 0
+aboveMid -2147483648 2147483648: -1 0
+aboveMid -7 -1: 7 0
+aboveMid -7 0: none none
+aboveMid -7 2: -3 -1
+aboveMid -7 2147483648: 0 -7
+aboveMid 2147483648 -1: -2147483648 0
+aboveMid 2147483648 0: none none
+aboveMid 2147483648 2: 1073741824 0
+aboveMid 2147483648 2147483648: 1 0
+```
+```exitcode
+0
+```
+
+<!-- test: divisions-of-32-bits-that-cannot-meet-the-pair-that-overflows -->
+A divisor that cannot be -1 and a dividend that cannot be -2147483648 each rule out the one pair whose quotient leaves
+32 bits, and a divisor that is always negative does not.
+```maxon
+typealias Mid = int(-2147483648 to 2147483647)
+
+typealias MidList = Array with Mid
+
+typealias BelowMinusOne = int(-2147483648 to -2)
+
+typealias BelowMinusOneList = Array with BelowMinusOne
+
+typealias Negative = int(-2147483648 to -1)
+
+typealias NegativeList = Array with Negative
+
+typealias Positive = int(1 to 2147483647)
+
+typealias PositiveList = Array with Positive
+
+typealias AboveLeast = int(-2147483647 to 2147483647)
+
+typealias AboveLeastList = Array with AboveLeast
+
+function belowMinusOneQuotient(a Mid, b BelowMinusOne) returns String
+	return "{a / (b as Mid)}"
+end 'belowMinusOneQuotient'
+
+function belowMinusOneRemainder(a Mid, b BelowMinusOne) returns String
+	return "{a mod (b as Mid)}"
+end 'belowMinusOneRemainder'
+
+function negativeQuotient(a Mid, b Negative) returns String
+	return "{a / (b as Mid)}"
+end 'negativeQuotient'
+
+function negativeRemainder(a Mid, b Negative) returns String
+	return "{a mod (b as Mid)}"
+end 'negativeRemainder'
+
+function positiveQuotient(a Mid, b Positive) returns String
+	return "{a / (b as Mid)}"
+end 'positiveQuotient'
+
+function positiveRemainder(a Mid, b Positive) returns String
+	return "{a mod (b as Mid)}"
+end 'positiveRemainder'
+
+function aboveLeastQuotient(a AboveLeast, b Mid) returns String
+	let value = try (a as Mid) / b otherwise return "none"
+	return "{value}"
+end 'aboveLeastQuotient'
+
+function aboveLeastRemainder(a AboveLeast, b Mid) returns String
+	let value = try (a as Mid) mod b otherwise return "none"
+	return "{value}"
+end 'aboveLeastRemainder'
+
+function main() returns ExitCode
+	for a in [-2147483648, -7, 0, 7, 2147483647] as MidList 'dividends'
+		for b in [-2147483648, -3, -2] as BelowMinusOneList 'divisors'
+			print("belowMinusOne {a} {b}: {belowMinusOneQuotient(a, b: b)} {belowMinusOneRemainder(a, b: b)}\n")
+		end 'divisors'
+	end 'dividends'
+	for a in [-2147483648, -2147483647, -7, 0, 7, 2147483647] as MidList 'dividends'
+		for b in [-2147483648, -2, -1] as NegativeList 'divisors'
+			print("negative {a} {b}: {negativeQuotient(a, b: b)} {negativeRemainder(a, b: b)}\n")
+		end 'divisors'
+	end 'dividends'
+	for a in [-2147483648, -7, -1, 7, 2147483647] as MidList 'dividends'
+		for b in [1, 2, 3, 2147483647] as PositiveList 'divisors'
+			print("positive {a} {b}: {positiveQuotient(a, b: b)} {positiveRemainder(a, b: b)}\n")
+		end 'divisors'
+	end 'dividends'
+	for a in [-2147483647, -7, 7, 2147483647] as AboveLeastList 'dividends'
+		for b in [-2147483648, -2, -1, 0, 2] as MidList 'divisors'
+			print("aboveLeast {a} {b}: {aboveLeastQuotient(a, b: b)} {aboveLeastRemainder(a, b: b)}\n")
+		end 'divisors'
+	end 'dividends'
+	return 0
+end 'main'
+```
+```stdout
+belowMinusOne -2147483648 -2147483648: 1 0
+belowMinusOne -2147483648 -3: 715827882 -2
+belowMinusOne -2147483648 -2: 1073741824 0
+belowMinusOne -7 -2147483648: 0 -7
+belowMinusOne -7 -3: 2 -1
+belowMinusOne -7 -2: 3 -1
+belowMinusOne 0 -2147483648: 0 0
+belowMinusOne 0 -3: 0 0
+belowMinusOne 0 -2: 0 0
+belowMinusOne 7 -2147483648: 0 7
+belowMinusOne 7 -3: -2 1
+belowMinusOne 7 -2: -3 1
+belowMinusOne 2147483647 -2147483648: 0 2147483647
+belowMinusOne 2147483647 -3: -715827882 1
+belowMinusOne 2147483647 -2: -1073741823 1
+negative -2147483648 -2147483648: 1 0
+negative -2147483648 -2: 1073741824 0
+negative -2147483648 -1: 2147483648 0
+negative -2147483647 -2147483648: 0 -2147483647
+negative -2147483647 -2: 1073741823 -1
+negative -2147483647 -1: 2147483647 0
+negative -7 -2147483648: 0 -7
+negative -7 -2: 3 -1
+negative -7 -1: 7 0
+negative 0 -2147483648: 0 0
+negative 0 -2: 0 0
+negative 0 -1: 0 0
+negative 7 -2147483648: 0 7
+negative 7 -2: -3 1
+negative 7 -1: -7 0
+negative 2147483647 -2147483648: 0 2147483647
+negative 2147483647 -2: -1073741823 1
+negative 2147483647 -1: -2147483647 0
+positive -2147483648 1: -2147483648 0
+positive -2147483648 2: -1073741824 0
+positive -2147483648 3: -715827882 -2
+positive -2147483648 2147483647: -1 -1
+positive -7 1: -7 0
+positive -7 2: -3 -1
+positive -7 3: -2 -1
+positive -7 2147483647: 0 -7
+positive -1 1: -1 0
+positive -1 2: 0 -1
+positive -1 3: 0 -1
+positive -1 2147483647: 0 -1
+positive 7 1: 7 0
+positive 7 2: 3 1
+positive 7 3: 2 1
+positive 7 2147483647: 0 7
+positive 2147483647 1: 2147483647 0
+positive 2147483647 2: 1073741823 1
+positive 2147483647 3: 715827882 1
+positive 2147483647 2147483647: 1 0
+aboveLeast -2147483647 -2147483648: 0 -2147483647
+aboveLeast -2147483647 -2: 1073741823 -1
+aboveLeast -2147483647 -1: 2147483647 0
+aboveLeast -2147483647 0: none none
+aboveLeast -2147483647 2: -1073741823 -1
+aboveLeast -7 -2147483648: 0 -7
+aboveLeast -7 -2: 3 -1
+aboveLeast -7 -1: 7 0
+aboveLeast -7 0: none none
+aboveLeast -7 2: -3 -1
+aboveLeast 7 -2147483648: 0 7
+aboveLeast 7 -2: -3 1
+aboveLeast 7 -1: -7 0
+aboveLeast 7 0: none none
+aboveLeast 7 2: 3 1
+aboveLeast 2147483647 -2147483648: 0 2147483647
+aboveLeast 2147483647 -2: -1073741823 1
+aboveLeast 2147483647 -1: -2147483647 0
+aboveLeast 2147483647 0: none none
+aboveLeast 2147483647 2: 1073741823 1
+```
+```exitcode
+0
+```
+
+<!-- test: a-word-division-by-minus-one-fails-and-its-remainder-is-zero -->
+Operands of a whole word: `i64.min` over `-1` has no quotient and fails, `i64.min mod -1` is 0, and a dividend whose
+type leaves out `i64.min` over a negative divisor cannot fail.
+```maxon
+typealias Word = int(i64.min to i64.max)
+
+typealias WordList = Array with Word
+
+typealias AboveWordLeast = int(-9223372036854775807 to i64.max)
+
+typealias AboveWordLeastList = Array with AboveWordLeast
+
+typealias WordNegative = int(i64.min to -1)
+
+typealias WordNegativeList = Array with WordNegative
+
+function wordQuotient(a Word, b Word) returns String
+	let value = try a / b otherwise return "none"
+	return "{value}"
+end 'wordQuotient'
+
+function wordRemainder(a Word, b Word) returns String
+	let value = try a mod b otherwise return "none"
+	return "{value}"
+end 'wordRemainder'
+
+function aboveLeastQuotient(a AboveWordLeast, b WordNegative) returns String
+	return "{(a as Word) / (b as Word)}"
+end 'aboveLeastQuotient'
+
+function aboveLeastRemainder(a AboveWordLeast, b WordNegative) returns String
+	return "{(a as Word) mod (b as Word)}"
+end 'aboveLeastRemainder'
+
+function main() returns ExitCode
+	for a in [i64.min, -9223372036854775807, -2147483648, -7, 7, i64.max] as WordList 'dividends'
+		for b in [i64.min, -2, -1, 0, 1, 2, i64.max] as WordList 'divisors'
+			print("word {a} {b}: {wordQuotient(a, b: b)} {wordRemainder(a, b: b)}\n")
+		end 'divisors'
+	end 'dividends'
+	for a in [-9223372036854775807, -7, 7, i64.max] as AboveWordLeastList 'dividends'
+		for b in [i64.min, -2, -1] as WordNegativeList 'divisors'
+			print("aboveLeast {a} {b}: {aboveLeastQuotient(a, b: b)} {aboveLeastRemainder(a, b: b)}\n")
+		end 'divisors'
+	end 'dividends'
+	return 0
+end 'main'
+```
+```stdout
+word -9223372036854775808 -9223372036854775808: 1 0
+word -9223372036854775808 -2: 4611686018427387904 0
+word -9223372036854775808 -1: none 0
+word -9223372036854775808 0: none none
+word -9223372036854775808 1: -9223372036854775808 0
+word -9223372036854775808 2: -4611686018427387904 0
+word -9223372036854775808 9223372036854775807: -1 -1
+word -9223372036854775807 -9223372036854775808: 0 -9223372036854775807
+word -9223372036854775807 -2: 4611686018427387903 -1
+word -9223372036854775807 -1: 9223372036854775807 0
+word -9223372036854775807 0: none none
+word -9223372036854775807 1: -9223372036854775807 0
+word -9223372036854775807 2: -4611686018427387903 -1
+word -9223372036854775807 9223372036854775807: -1 0
+word -2147483648 -9223372036854775808: 0 -2147483648
+word -2147483648 -2: 1073741824 0
+word -2147483648 -1: 2147483648 0
+word -2147483648 0: none none
+word -2147483648 1: -2147483648 0
+word -2147483648 2: -1073741824 0
+word -2147483648 9223372036854775807: 0 -2147483648
+word -7 -9223372036854775808: 0 -7
+word -7 -2: 3 -1
+word -7 -1: 7 0
+word -7 0: none none
+word -7 1: -7 0
+word -7 2: -3 -1
+word -7 9223372036854775807: 0 -7
+word 7 -9223372036854775808: 0 7
+word 7 -2: -3 1
+word 7 -1: -7 0
+word 7 0: none none
+word 7 1: 7 0
+word 7 2: 3 1
+word 7 9223372036854775807: 0 7
+word 9223372036854775807 -9223372036854775808: 0 9223372036854775807
+word 9223372036854775807 -2: -4611686018427387903 1
+word 9223372036854775807 -1: -9223372036854775807 0
+word 9223372036854775807 0: none none
+word 9223372036854775807 1: 9223372036854775807 0
+word 9223372036854775807 2: 4611686018427387903 1
+word 9223372036854775807 9223372036854775807: 1 0
+aboveLeast -9223372036854775807 -9223372036854775808: 0 -9223372036854775807
+aboveLeast -9223372036854775807 -2: 4611686018427387903 -1
+aboveLeast -9223372036854775807 -1: 9223372036854775807 0
+aboveLeast -7 -9223372036854775808: 0 -7
+aboveLeast -7 -2: 3 -1
+aboveLeast -7 -1: 7 0
+aboveLeast 7 -9223372036854775808: 0 7
+aboveLeast 7 -2: -3 1
+aboveLeast 7 -1: -7 0
+aboveLeast 9223372036854775807 -9223372036854775808: 0 9223372036854775807
+aboveLeast 9223372036854775807 -2: -4611686018427387903 1
+aboveLeast 9223372036854775807 -1: -9223372036854775807 0
+```
+```exitcode
+0
+```
+
+<!-- test: a-flow-guard-proves-what-a-division-s-types-do-not -->
+The declared types hold any word, so it is the tests above each division that say what its operands are: both in the
+unsigned values of 32 bits, a divisor above 0, or both in the signed values of 32 bits with a divisor that may be -1.
+```maxon
+typealias Word = int(i64.min to i64.max)
+
+typealias Mid = int(-2147483648 to 2147483647)
+
+typealias WordPair = (Word, Word)
+
+typealias WordPairs = Array with WordPair
+
+typealias MidPair = (Mid, Mid)
+
+typealias MidPairs = Array with MidPair
+
+function guarded(x Word, y Word) returns String
+	if x >= 0 and x <= 4294967295 and y > 0 and y <= 4294967295 then return "both {x / y} {x mod y}"
+	if y > 0 then return "positive {x / y} {x mod y}"
+
+	if x >= -2147483648 and x <= 2147483647 and y >= -2147483648 and y < 0 'negative'
+		return "negative {x / y} {x mod y}"
+	end 'negative'
+
+	return "neither"
+end 'guarded'
+
+function afterZeroTest(x Mid, y Mid) returns String
+	if y > 0 then return "{x / y} {x mod y}"
+
+	return "not above 0"
+end 'afterZeroTest'
+
+function main() returns ExitCode
+	for (x, y) in [(0, 1), (1, 1), (7, 2), (4294967295, 1), (4294967295, 2), (4294967295, 4294967295), (4294967296, 2), (-7, 2), (-7, 4294967296), (i64.min, 3), (-2147483648, -1), (-2147483648, -2), (-7, -1), (-7, -2), (7, -2), (2147483647, -1), (-2147483649, -1), (i64.min, -1), (i64.min, -2), (7, 0), (4294967296, -1)] as WordPairs 'words'
+		print("{x} {y}: {guarded(x, y: y)}\n")
+	end 'words'
+	for (x, y) in [(0, 1), (7, 2), (-7, 2), (-2147483648, 3), (2147483647, 2147483647), (-7, 0), (7, -1)] as MidPairs 'mids'
+		print("mid {x} {y}: {afterZeroTest(x, y: y)}\n")
+	end 'mids'
+	return 0
+end 'main'
+```
+```stdout
+0 1: both 0 0
+1 1: both 1 0
+7 2: both 3 1
+4294967295 1: both 4294967295 0
+4294967295 2: both 2147483647 1
+4294967295 4294967295: both 1 0
+4294967296 2: positive 2147483648 0
+-7 2: positive -3 -1
+-7 4294967296: positive 0 -7
+-9223372036854775808 3: positive -3074457345618258602 -2
+-2147483648 -1: negative 2147483648 0
+-2147483648 -2: negative 1073741824 0
+-7 -1: negative 7 0
+-7 -2: negative 3 -1
+7 -2: negative -3 1
+2147483647 -1: negative -2147483647 0
+-2147483649 -1: neither
+-9223372036854775808 -1: neither
+-9223372036854775808 -2: neither
+7 0: neither
+4294967296 -1: neither
+mid 0 1: 0 0
+mid 7 2: 3 1
+mid -7 2: -3 -1
+mid -2147483648 3: -715827882 -2
+mid 2147483647 2147483647: 1 0
+mid -7 0: not above 0
+mid 7 -1: not above 0
+```
+```exitcode
+0
+```
+
+<!-- test: error.a-division-of-32-bit-operands-by-a-divisor-that-may-be-zero-without-try -->
+A divisor of a type that holds 0 is refused at the division, however few bits its operands have.
+```maxon
+typealias Low = int(0 to 4294967295)
+
+function divide(a Low, b Low) returns Low
+	return a / b
+end 'divide'
+
+function main() returns ExitCode
+	for b in [1, 2] as LowList 'divisors'
+		print("{divide(7, b: b)}\n")
+	end 'divisors'
+	return 0
+end 'main'
+
+typealias LowList = Array with Low
+```
+```maxoncstderr
+error E3057: <fragment>:5:11: the divisor of '/' may be 0; guard it with 'if b != 0', or handle the failure with 'try'
 ```

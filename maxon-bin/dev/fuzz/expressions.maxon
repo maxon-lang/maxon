@@ -31,6 +31,9 @@ let maskPastLowWord = 8589934591 as Count
 
 let maskWithinLowWord = 2147483647 as Count
 
+// lowestMidMagnitude is that of the least signed value of 32 bits.
+let lowestMidMagnitude = 2147483648 as Count
+
 // The value that an expression that fails gives, by its fault: every kind holds them.
 let expressionOverflowed = 101 as Count
 
@@ -468,13 +471,18 @@ function expressionKindLines(kind IntegerKind) returns StringList
 	return out
 end 'expressionKindLines'
 
+// expressionResult is the body of a function that gives text, an expression of the kind, and where it can fail, the value of
+// the fault.
+function expressionResult(kind IntegerKind, text String, fails bool) returns StringList
+	if not fails then return ["{kwReturn} {text}"]
+	return joined(block("{kwLet} v = {kwTry} {text} {kwOtherwise} (e) 'failed'", label: "failed", body: ["{kwReturn} {kind.name}_fault(e)"]), after: ["{kwReturn} v"])
+end 'expressionResult'
+
 // expressionFunction declares the function name of the expression that writer wrote as text.
 function expressionFunction(tree ExprTree, name String, writer ExprWriter, text String) returns StringList
 	let of = expressionType(tree.kind)
 	let header = "{kwFunction} {name}(x {of}, y {of}, z {of}, n {expressionTurn}{", " if writer.parameters.count() > 0 else ""}{writer.parameters.joined(separator: ", ")}) {kwReturns} {of}"
-	if not tree.escapes(tree.root(), hides: writer.hides) then return block(header, label: name, body: ["{kwReturn} {text}"])
-	let body = joined(block("{kwLet} v = {kwTry} {text} {kwOtherwise} (e) 'failed'", label: "failed", body: ["{kwReturn} {tree.kind.name}_fault(e)"]), after: ["{kwReturn} v"])
-	return block(header, label: name, body: body)
+	return block(header, label: name, body: expressionResult(tree.kind, text: text, fails: tree.escapes(tree.root(), hides: writer.hides)))
 end 'expressionFunction'
 
 // expressionLines declare an expression, with its constants and with parameters for them, and the function that holds both
@@ -959,11 +967,12 @@ enum ExprDoubledMiss
 	end 'mask'
 end 'ExprDoubledMiss'
 
-function addDivisor(mutates out ExactIntegers, magnitude ExactInteger, kind IntegerKind)
-	if kind.holds(magnitude) then out.push(magnitude.clone())
+// addBothSigns adds magnitude and its opposite to out, each where it lies within the two ends.
+function addBothSigns(mutates out ExactIntegers, magnitude ExactInteger, lowest ExactInteger, highest ExactInteger)
+	if magnitude.isWithin(lowest, highest: highest) then out.push(magnitude.clone())
 	let opposite = magnitude.opposite()
-	if kind.holds(opposite) and not magnitude.isZero() then out.push(opposite)
-end 'addDivisor'
+	if opposite.isWithin(lowest, highest: highest) and not magnitude.isZero() then out.push(opposite)
+end 'addBothSigns'
 
 // expressionDivisors are the constants of the kind that a division or a product takes apart by a rule of their own, and the ones
 // beside them: 0, 1, powers of two, the limits, and divisors whose multiplier passes a word or does not, each of both signs. How
@@ -975,11 +984,11 @@ function expressionDivisors(mutates rng Rand, kind IntegerKind) returns ExactInt
 	for power in [1 as Count, drawn, powerOfTwo(countLess(bits, by: 2)), powerOfTwo(countLess(bits, by: 1)), kind.highest().low] as project.CountList 'powers'
 		let centre = ExactInteger.counted(power)
 		for near in [ExactInteger.below(1), ExactInteger.counted(0), ExactInteger.counted(1)] as ExactIntegers 'near'
-			addDivisor(out, magnitude: centre.plus(near), kind: kind)
+			addBothSigns(out, magnitude: centre.plus(near), lowest: kind.lowest(), highest: kind.highest())
 		end 'near'
 	end 'powers'
 	for odd in [3 as Count, 7, 10, 100, 641] as project.CountList 'odd'
-		addDivisor(out, magnitude: ExactInteger.counted(odd), kind: kind)
+		addBothSigns(out, magnitude: ExactInteger.counted(odd), lowest: kind.lowest(), highest: kind.highest())
 	end 'odd'
 	return out
 end 'expressionDivisors'
@@ -1373,6 +1382,186 @@ function expressionHighLines(high ExprHigh, door ExprHighDoor, name String) retu
 	return out
 end 'expressionHighLines'
 
+// ExprBound is a type of an operand of a division, at an end of the values that a division of 32 bits takes, or past it.
+// Its raw value is the type's name in the program, that of whole being the kind's own (expressionType).
+enum ExprBound
+	low = "ExprLow"
+	lowFromOne = "ExprLowFromOne"
+	pastLow = "ExprPastLow"
+	mid = "ExprMid"
+	belowMid = "ExprBelowMid"
+	aboveMid = "ExprAboveMid"
+	aboveLeastMid = "ExprAboveLeastMid"
+	positiveMid = "ExprPositiveMid"
+	belowMinusOne = "ExprBelowMinusOne"
+	negativeMid = "ExprNegativeMid"
+	whole = "ExprWhole"
+	aboveLeastWhole = "ExprAboveLeastWhole"
+
+	function lowest() returns ExactInteger
+		return match self 'bound'
+			low or
+			pastLow gives ExactInteger.counted(0)
+			lowFromOne or
+			positiveMid gives ExactInteger.counted(1)
+			mid or
+			aboveMid or
+			belowMinusOne or
+			negativeMid gives ExactInteger.below(lowestMidMagnitude)
+			belowMid gives ExactInteger.below(lowestMidMagnitude + 1)
+			aboveLeastMid gives ExactInteger.below(lowestMidMagnitude - 1)
+			whole gives ExactInteger.below(lowestWordMagnitude)
+			aboveLeastWhole gives ExactInteger.below(maxWord)
+		end 'bound'
+	end 'lowest'
+
+	function highest() returns ExactInteger
+		return match self 'bound'
+			low or
+			lowFromOne gives ExactInteger.counted(lowHalf)
+			pastLow gives ExactInteger.counted(lowHalf + 1)
+			mid or
+			belowMid or
+			aboveLeastMid or
+			positiveMid gives ExactInteger.counted(maskWithinLowWord)
+			aboveMid gives ExactInteger.counted(lowestMidMagnitude)
+			belowMinusOne gives ExactInteger.below(2)
+			negativeMid gives ExactInteger.below(1)
+			whole or
+			aboveLeastWhole gives ExactInteger.counted(maxWord)
+		end 'bound'
+	end 'highest'
+
+	function holds(value ExactInteger) returns bool
+		return value.isWithin(self.lowest(), highest: self.highest())
+	end 'holds'
+end 'ExprBound'
+
+typealias ExprBounds = Array with ExprBound
+
+// ExprDivided is the types of the two operands of a division.
+type ExprDivided
+	var dividend as ExprBound
+	var divisor as ExprBound
+
+	static function make(dividend ExprBound, divisor ExprBound) returns Self
+		return Self{dividend: dividend, divisor: divisor}
+	end 'make'
+end 'ExprDivided'
+
+typealias ExprDivisions = Array with ExprDivided
+
+// expressionRotatedDivisions is how many pairs of operand types a program divides beside the ones that every program does.
+let expressionRotatedDivisions = 4 as Count
+
+// expressionDivisions are the pairs of operand types that the at-th program divides. Every program holds each way that
+// lowering says a division: of unsigned operands of 32 bits, of signed ones with and without the pair that overflows them,
+// and of a word that cannot overflow. The programs take every other pair of the types in turn.
+function expressionDivisions(at Count) returns ExprDivisions
+	var out = [ExprDivided.make(ExprBound.low, divisor: ExprBound.lowFromOne), ExprDivided.make(ExprBound.mid, divisor: ExprBound.mid), ExprDivided.make(ExprBound.mid, divisor: ExprBound.belowMinusOne), ExprDivided.make(ExprBound.whole, divisor: ExprBound.positiveMid)] as ExprDivisions
+	let dividends = [ExprBound.low, ExprBound.pastLow, ExprBound.mid, ExprBound.belowMid, ExprBound.aboveMid, ExprBound.aboveLeastMid, ExprBound.whole, ExprBound.aboveLeastWhole] as ExprBounds
+	let divisors = [ExprBound.low, ExprBound.lowFromOne, ExprBound.pastLow, ExprBound.mid, ExprBound.belowMid, ExprBound.positiveMid, ExprBound.belowMinusOne, ExprBound.negativeMid, ExprBound.whole] as ExprBounds
+	for i in 0 upto expressionRotatedDivisions 'rotated'
+		let (pair, _) = expressionLap(expressionAt(at, i: i, each: expressionRotatedDivisions), count: countTimes(dividends.count(), by: divisors.count()))
+		let (divisor, dividend) = expressionLap(pair, count: divisors.count())
+		out.push(ExprDivided.make(table.itemAt(dividends, at: dividend), divisor: table.itemAt(divisors, at: divisor)))
+	end 'rotated'
+	return out
+end 'expressionDivisions'
+
+// expressionOperandValue is a value of the type that a row gives: one of the magnitudes, with either sign, or an end of one of
+// the types, or one of any length of bits.
+function expressionOperandValue(mutates rng Rand, bound ExprBound) returns ExactInteger
+	if rng.chance(25) 'any'
+		let magnitude = ExactInteger.counted(rng.uint64()).halved(rng.pick(wordBits))
+		let value = magnitude.opposite() if rng.chance(50) else magnitude
+		if bound.holds(value) then return value
+	end 'any'
+	var edges = ExactIntegers.create(0)
+	for magnitude in expressionMagnitudes 'magnitudes'
+		addBothSigns(edges, magnitude: ExactInteger.counted(magnitude), lowest: bound.lowest(), highest: bound.highest())
+	end 'magnitudes'
+	for other in ExprBound.allCases 'types'
+		if bound.holds(other.lowest()) then edges.push(other.lowest())
+		if bound.holds(other.highest()) then edges.push(other.highest())
+	end 'types'
+	return chosen(rng, from: edges)
+end 'expressionOperandValue'
+
+// expressionDivisionRows are the operands that a division takes: first the pair that overflows 32 bits, or what of it the
+// types hold, then the ends of the two types, and then any.
+function expressionDivisionRows(mutates rng Rand, types ExprDivided) returns ExprRows
+	let dividend = types.dividend
+	let divisor = types.divisor
+	let least = ExactInteger.below(lowestMidMagnitude)
+	let minusOne = ExactInteger.below(1)
+	let paired = least if dividend.holds(least) else dividend.lowest()
+	let by = minusOne if divisor.holds(minusOne) else divisor.lowest()
+	var rows = ExprRows.create(0)
+	for (left, right) in [(paired, by.clone()), (dividend.lowest(), by), (dividend.lowest(), divisor.lowest()), (dividend.highest(), divisor.highest())] as ExprOperandPairs 'ends'
+		rows.push(ExprRow.make([left.clone(), right.clone()] as ExactIntegers, places: ExactInteger.counted(0)))
+	end 'ends'
+	for _ in rows.count() upto expressionRows 'drawn'
+		rows.push(ExprRow.make([expressionOperandValue(rng, bound: dividend), expressionOperandValue(rng, bound: divisor)] as ExactIntegers, places: ExactInteger.counted(0)))
+	end 'drawn'
+	return rows
+end 'expressionDivisionRows'
+
+typealias ExprOperandPair = (ExactInteger, ExactInteger)
+
+typealias ExprOperandPairs = Array with ExprOperandPair
+
+// expressionOperandText is the operand name of the type bound as a division reads it: cast to a word where the other
+// operand's type differs, which no operator takes beside it.
+function expressionOperandText(name String, bound ExprBound, other ExprBound) returns String
+	if bound == other or bound == ExprBound.whole then return name.clone()
+	return "({name} {kwAs} {ExprBound.whole.rawValue})"
+end 'expressionOperandText'
+
+// expressionDivision declares the function name that applies op to operands of the types, giving the word of the result.
+function expressionDivision(op IntegerOperator, types ExprDivided, name String) returns StringList
+	let dividend = types.dividend
+	let divisor = types.divisor
+	let whole = ExprBound.whole.rawValue.clone()
+	var divided = "({expressionOperandText("a", bound: dividend, other: divisor)} {op.text()} {expressionOperandText("b", bound: divisor, other: dividend)})"
+	if dividend == divisor and dividend != ExprBound.whole then divided = "({divided} {kwAs} {whole})"
+	let overflows = op == IntegerOperator.over and dividend.holds(IntegerKind.whole.lowest()) and divisor.holds(ExactInteger.below(1))
+	let header = "{kwFunction} {name}(a {dividend.rawValue}, b {divisor.rawValue}) {kwReturns} {whole}"
+	return block(header, label: name, body: expressionResult(IntegerKind.whole, text: divided, fails: overflows or divisor.holds(ExactInteger.counted(0))))
+end 'expressionDivision'
+
+// expressionDivisionLines declare a quotient and a remainder of operands of the types, and the function that holds both to
+// the value of each row.
+function expressionDivisionLines(types ExprDivided, at Count, mutates rng Rand) returns StringList
+	let name = "division{at}"
+	let row = "ExprDivision{at}Row"
+	let whole = ExprBound.whole.rawValue.clone()
+	var out = StringList.create(0)
+	eitherDeclared(out, lines: [aliased(row, to: "({types.dividend.rawValue}, {types.divisor.rawValue}, {whole}, {whole})")])
+	eitherDeclared(out, lines: [aliased("{row}s", to: "Array {kwWith} {row}")])
+	eitherDeclared(out, lines: expressionDivision(IntegerOperator.over, types: types, name: "{name}Over"))
+	eitherDeclared(out, lines: expressionDivision(IntegerOperator.rest, types: types, name: "{name}Rest"))
+	var written = StringList.create(0)
+	for operands in expressionDivisionRows(rng, types: types) 'rows'
+		let left = table.itemAt(operands.values, at: 0).clone()
+		let right = table.itemAt(operands.values, at: 1).clone()
+		var parts = [left.text(), right.text()] as StringList
+		for op in [IntegerOperator.over, IntegerOperator.rest] as IntegerOperators 'results'
+			let want = try op.applied(IntegerKind.whole, left: left, right: right) otherwise (fault) 'failed'
+				parts.push(expressionFaultValue(fault).text())
+				continue 'results'
+			end 'failed'
+			parts.push(want.text())
+		end 'results'
+		written.push("({parts.joined(separator: ", ")})")
+	end 'rows'
+	let said = "{IntegerKind.whole.name}_said"
+	let checks = ["{said}({quoted("{name}Over")}, got: {name}Over(a, b: b), want: q)", "{said}({quoted("{name}Rest")}, got: {name}Rest(a, b: b), want: r)"] as StringList
+	let walk = labelled("{kwFor} (a, b, q, r) {kwIn} [{written.joined(separator: ", ")}] {kwAs} {row}s", label: "rows", body: checks)
+	eitherDeclared(out, lines: block("{kwFunction} {name}Run()", label: "{name}Run", body: walk))
+	return out
+end 'expressionDivisionLines'
+
 // expressionLap is the item that stands at in a round over count items, and how many rounds went before.
 function expressionLap(at Count, count Count) returns (Count, Count)
 	let item = try at mod count otherwise panic("fuzz: a round over nothing")
@@ -1437,6 +1626,18 @@ export function generateExpressions(seed Count) returns GeneratedProgram throws 
 		eitherDeclared(functions, lines: expressionHighLines(table.itemAt(ExprHigh.allCases, at: high), door: table.itemAt(ExprHighDoor.allCases, at: door), name: name))
 		calls.push("{name}Run()")
 	end 'highs'
+	var divided = ExprBounds.create(0)
+	for (i, types) in expressionDivisions(at).enumerated() 'divisions'
+		eitherDeclared(functions, lines: expressionDivisionLines(types, at: i as Count, rng: rng))
+		calls.push("division{i}Run()")
+		divided.push(types.dividend)
+		divided.push(types.divisor)
+	end 'divisions'
+	for bound in ExprBound.allCases 'bounds'
+		// The kind declares the whole word's own type.
+		if bound == ExprBound.whole or not divided.contains(bound) then continue 'bounds'
+		eitherDeclared(out, lines: [aliased(bound.rawValue, to: "int({bound.lowest().bare()} {kwTo} {bound.highest().bare()})")])
+	end 'bounds'
 	out.append(helpers.lines)
 	out.append(functions)
 	calls.push("{printCall}\"expressions done\\n\"{printClose}")
