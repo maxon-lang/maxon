@@ -2442,6 +2442,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 17:42:48 | 723d079e | The machine model answers C's system, setsid and execv, and four cases of processes run on it | 479898 | 9401 | 9464 | 8824 | 21887104 | 1426.8 | 1464.7 | eric-pc x64-windows | busy machine | 5264 | 126557 | 5.2 | 3.9 | 0.3 | 30990 | — | 232383026287 (index 91.614545, aeb347fe) |
 | 2026-12-31 18:04:51 | 669a75a2 | fuzz's standard lane has debug info and the program that breaks no rule on one seed in four each | 479898 | 9326 | 9285 | 8289 | 21887104 | 1430.4 | 1467.9 | eric-pc x64-windows |  | 5273 | 126557 | 1.9 | 2.1 | 1.1 | 29112 | — | 232290945766 (index 91.863522, aeb347fe) |
 | 2026-12-31 18:31:06 | 663f0387 | Static libraries with thread-local variables link on x64 Linux | 480710 | 8674 | 8734 | 8504 | 21911808 | 1430.3 | 1470.2 | eric-pc x64-windows |  | 5273 | 126590 | 3.7 | 0.6 | 0.7 | 29162 | — | 232650568256 (index 91.770763, aeb347fe) |
+| 2026-12-31 18:46:22 | 6b616f5c | The gate stamps a program only where it and the C1 that made it are of the sources that the stamp names | 480710 | 9198 | 8738 | 8437 | 21911808 | 1422.3 | 1460.2 | eric-pc x64-windows | Lint +0.8% | 5279 | 126590 | 2.2 | 1.8 | 0.6 | 29392 | — | 232646314342 (index 91.919854, aeb347fe) |
 
 ## Accepted rises
 
@@ -4066,6 +4067,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 17:42:48 | 723d079e | eric-pc x64-windows | 6 | 50904010 | 9245.2 | 66453 | 1001.8 | 1.994 | 5.63 | 4.27 | — | 31369323 | 2.001 |
 | 2026-12-31 18:04:51 | 669a75a2 | eric-pc x64-windows | 6 | 50904010 | 9245.2 | 62906 | 1003.0 | 1.994 | 5.76 | 4.28 | — | 31369323 | 2.001 |
 | 2026-12-31 18:31:06 | 663f0387 | eric-pc x64-windows | 6 | 50904802 | 9245.2 | 63375 | 1003.2 | 1.994 | 5.62 | 4.26 | — | 31369323 | 2.001 |
+| 2026-12-31 18:46:22 | 6b616f5c | eric-pc x64-windows | 6 | 50904802 | 9245.2 | 62734 | 1001.1 | 1.994 | 5.84 | 4.30 | — | 31369323 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
