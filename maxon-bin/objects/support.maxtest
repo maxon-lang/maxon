@@ -63,9 +63,35 @@ let windowsThreadNames = "__dyn_tls_dtor __dyn_tls_dtor_callback __dyn_tls_init 
 
 let windowsCxxNames = "_Init_global_epoch _Init_thread_abort _Init_thread_epoch _Init_thread_footer _Init_thread_header __imp___std_init_once_begin_initialize __imp___std_init_once_complete __imp___std_init_once_link_alternate_names_and_abort __maxon_delete __maxon_delete_aligned __maxon_delete_aligned_nothrow __maxon_delete_array __maxon_delete_array_aligned __maxon_delete_array_aligned_nothrow __maxon_delete_array_nothrow __maxon_delete_array_sized __maxon_delete_array_sized_aligned __maxon_delete_nothrow __maxon_delete_sized __maxon_delete_sized_aligned __maxon_new __maxon_new_aligned __maxon_new_aligned_nothrow __maxon_new_array __maxon_new_array_aligned __maxon_new_array_aligned_nothrow __maxon_new_array_nothrow __maxon_new_nothrow __maxon_type_info_root_node __maxon_type_info_vftable __std_init_once_begin_initialize __std_init_once_complete __std_init_once_link_alternate_names_and_abort"
 
-let windowsThreadNeeds = "__imp_CloseHandle __imp_GetThreadContext __imp_NtGetNextThread __imp_NtQueryInformationThread __imp_ResumeThread __imp_SuspendThread __imp__register_thread_local_exe_atexit_callback __imp_free __imp_malloc"
+let windowsThreadNeeds = "__imp_CloseHandle __imp_GetThreadContext __imp_NtGetNextThread __imp_NtQueryInformationThread __imp_NtSuspendThread __imp_ResumeThread __imp__register_thread_local_exe_atexit_callback __imp_free __imp_malloc"
 
 let windowsCxxNeeds = "__imp_AcquireSRWLockExclusive __imp_InitOnceBeginInitialize __imp_InitOnceComplete __imp_ReleaseSRWLockExclusive __imp_SleepConditionVariableSRW __imp_WakeAllConditionVariable __imp__aligned_free __imp__aligned_malloc __imp__callnewh __imp_abort __maxon_replaceable_delete __maxon_replaceable_delete_aligned __maxon_replaceable_delete_array __maxon_replaceable_delete_array_aligned __maxon_replaceable_new __maxon_replaceable_new_aligned __maxon_replaceable_new_array __maxon_replaceable_new_array_aligned __maxon_throw_bad_alloc"
+
+// The names of our own that the members for the arrays of objects, the security cookie of C++ and the standard library define, and
+// what those need of the system, of C and of the link, of which memset and __ImageBase are what cl makes of a loop and a switch.
+// The two constructors of an exception are what cl keeps out of the throw of bad_array_new_length, in copies of which any stands.
+let windowsStandardNames = "??0bad_alloc@std@@QEAA@PEBD@Z ??0exception@std@@QEAA@PEBDH@Z __maxon_charconv_initializer __maxon_check_frame __maxon_construct_array __maxon_construct_array_int __maxon_copy_array __maxon_copy_array_int __maxon_destroy_array __maxon_destroy_array_int __maxon_double_ordinary_x __maxon_double_pow5 __maxon_double_pow5_inv __maxon_double_special_x __maxon_empty_global_delete __maxon_facet_register __maxon_facet_release_initializer __maxon_float_ordinary_x __maxon_float_special_x __maxon_isa_initializer __maxon_large_power_data __maxon_nothrow __maxon_pow10_split __maxon_pow10_split_2 __maxon_throw_bad_array_new_length"
+
+let windowsStandardNeeds = "__ImageBase memset _CxxThrowException __C_specific_handler_noexcept __CxxFrameHandler3 __CxxFrameHandler4 __imp_AcquireSRWLockShared __imp_AreFileApisANSI __imp_FormatMessageA __imp_WideCharToMultiByte __imp____lc_codepage_func __imp_GetCPInfoExW __imp_GetConsoleMode __imp_GetLastError __imp_GetTickCount64 __imp_LCMapStringEx __imp_LocalFree __imp_MultiByteToWideChar __imp_ReleaseSRWLockShared __imp_Sleep __imp_TryAcquireSRWLockExclusive __imp_TryAcquireSRWLockShared __imp_WriteConsoleW __imp____lc_collate_cp_func __imp____lc_locale_name_func __imp__fileno __imp__get_osfhandle __imp_terminate __std_exception_copy __std_exception_destroy __std_terminate"
+
+// What the members for the start of a program or DLL define and need: the pointer to each one's initializer, and what it calls
+// of the Universal CRT, the two words of the options being the library's own.
+let windowsStartupNames = "__maxon_app_type_initializer __maxon_arguments_initializer __maxon_printf_options_initializer __maxon_scanf_options_initializer"
+
+let windowsStartupNeeds = "__imp__configure_narrow_argv __imp__configure_wide_argv __imp__initialize_narrow_environment __imp__initialize_wide_environment __imp__set_app_type __local_stdio_printf_options __local_stdio_scanf_options"
+
+// definedBesideStatic are the names that are pinned, of the defined ones those that are pinned or that are of our own: a name of
+// the static parts that no pin names is held by the list of those names, and a constant says its value by its name.
+function definedBesideStatic(defined ast.StringList, pinned String) returns String
+	let pins = pinned.split(" ")
+	let statics = staticNames()
+	var kept = ast.StringList.create(0)
+	for name in defined 'defined'
+		let isConstant = name.startsWith("??_C@") or name.startsWith("__xmm@")
+		if pins.contains(name) or not (statics.own.contains(name) or isConstant) then kept.push(name.clone())
+	end 'defined'
+	return sortedNames(kept)
+end 'definedBesideStatic'
 
 test 'the support archive defines, stands in for and needs these names'
 	let externals = try archiveExternals(supportArchive()) otherwise panic("objects test: the support archive is not read")
@@ -87,7 +113,8 @@ test 'the support archive defines, stands in for and needs these names'
 	// that they read, what /GS and the stack's growth call, the pointers of /guard:cf and /guard:xfg, atexit, at_quick_exit and
 	// _onexit, and the symbols that _fltused and __chkstk are other names of.
 	let arithmeticAndChecks = "__GSHandlerCheck __GSHandlerCheck_SEH __divdc3 __divsc3 __divti3 __fixdfti __fixsfti __fixunsdfti __fixunssfti __floattidf __floattisf __floatuntidf __floatuntisf __guard_check_icall_fptr __guard_dispatch_icall_fptr __guard_xfg_check_icall_fptr __guard_xfg_dispatch_icall_fptr __guard_xfg_table_dispatch_icall_fptr __maxon_chkstk __maxon_fltused __modti3 __muldc3 __mulsc3 __real@0370000000000000 __real@7f800000 __real@7fc0000000000000 __real@7ff0000000000000 __report_rangecheckfailure __security_check_cookie __security_cookie __security_cookie_initializer __udivti3 __umodti3 _onexit at_quick_exit atexit"
-	try Expect.equal(sortedNames(defined), expected: sortedWords("{arithmeticAndChecks} {windowsThreadNames}", second: windowsCxxNames))
+	let pinned = sortedWords("{arithmeticAndChecks} {windowsThreadNames} {windowsStartupNames}", second: "{windowsCxxNames} {windowsStandardNames}")
+	try Expect.equal(definedBesideStatic(defined, pinned: pinned), expected: pinned)
 	var others = ["__chkstk", "_fltused"] as ast.StringList
 	var wanted = ["__C_specific_handler", "__imp_GetCurrentProcessId", "__imp_GetCurrentThreadId", "__imp_GetSystemTimeAsFileTime", "__imp_QueryPerformanceCounter", "__imp__crt_at_quick_exit", "__imp__crt_atexit", "__imp_logb", "__imp_scalbn"] as ast.StringList
 	for old in aliasLines(oldNamesPath) 'old'
@@ -100,7 +127,7 @@ test 'the support archive defines, stands in for and needs these names'
 		others.push(mangled.name.clone())
 	end 'mangled'
 	try Expect.equal(sortedNames(standing), expected: sortedNames(others))
-	try Expect.equal(sortedNames(needed), expected: sortedWords("{wanted.joined(separator: " ")} {windowsThreadNeeds}", second: windowsCxxNeeds))
+	try Expect.equal(sortedNames(needed), expected: sortedWords("{wanted.joined(separator: " ")} {windowsThreadNeeds} {windowsStartupNeeds}", second: "{windowsCxxNeeds} {windowsStandardNeeds}"))
 end 'the support archive defines, stands in for and needs these names'
 
 test 'each old name stands for a function of the system, which has no name of its own like it'
@@ -137,11 +164,151 @@ function neededByMember(member String) returns String
 	return sortedNames(needed)
 end 'neededByMember'
 
-// The open writes into the block of a thread that it has suspended, which may hold any lock of the process: between SuspendThread
+// The open writes into the block of a thread that it has suspended, which may hold any lock of the process: between NtSuspendThread
 // and ResumeThread it calls the system alone, not even memcpy, and its object needs nothing else.
 test 'the object that opens the thread-local variables needs nothing but functions of the system'
-	try Expect.equal(neededByMember("tls.obj"), expected: "__imp_CloseHandle __imp_GetCurrentThreadId __imp_GetThreadContext __imp_NtGetNextThread __imp_NtQueryInformationThread __imp_ResumeThread __imp_SuspendThread")
+	try Expect.equal(neededByMember("tls.obj"), expected: "__imp_CloseHandle __imp_GetCurrentThreadId __imp_GetThreadContext __imp_NtGetNextThread __imp_NtQueryInformationThread __imp_NtSuspendThread __imp_ResumeThread")
 end 'the object that opens the thread-local variables needs nothing but functions of the system'
+
+// The names that the static parts of Visual C++ and of the Universal CRT define, which compiled C and C++ may ask for. Each is
+// one that a DLL exports, or is supplied by the support archive, or given by the link, or refused with a reason.
+let staticNamesPath = "../../runtime/foreign/x64-windows-support/staticnames.txt"
+
+enum StaticSection
+	none
+	exported
+	own
+	linked
+	refused
+end 'StaticSection'
+
+// StaticNames are the names of staticnames.txt: those that ucrtbase.dll exports, those that no DLL does, those that the link
+// gives, and the patterns that refuse names.
+type StaticNames
+	var exported as ast.StringList
+	var own as ast.StringList
+	var linked as ast.StringList
+	var refused as ast.StringList
+
+	static function make() returns StaticNames
+		return StaticNames{exported: ast.StringList.create(0), own: ast.StringList.create(0), linked: ast.StringList.create(0), refused: ast.StringList.create(0)}
+	end 'make'
+end 'StaticNames'
+
+function staticNames() returns StaticNames
+	let text = try File.readText(FilePath.init(staticNamesPath)) otherwise panic("objects test: {staticNamesPath} cannot be read")
+	var names = StaticNames.make()
+	var section = StaticSection.none
+	for line in text.lines() 'lines'
+		if line == "" or line.startsWith("#") then continue 'lines'
+		if line == "[ucrtbase.dll]" 'exported'
+			section = StaticSection.exported
+		end 'exported' else if line == "[static]" 'own'
+			section = StaticSection.own
+		end 'own' else if line == "[link]" 'linked'
+			section = StaticSection.linked
+		end 'linked' else if line.startsWith("[refused] ") 'refused'
+			section = StaticSection.refused
+		end 'refused' else if line.startsWith("[") 'other'
+			panic("objects test: {staticNamesPath} has a part that is not known: {line}")
+		end 'other' else 'name'
+			match section 'section'
+				none then panic("objects test: {staticNamesPath} has a name before its first part: {line}")
+				exported then names.exported.push(line.clone())
+				own then names.own.push(line.clone())
+				linked then names.linked.push(line.clone())
+				refused then names.refused.push(line.clone())
+			end 'section'
+		end 'name'
+	end 'lines'
+	return names
+end 'staticNames'
+
+// isMatched is whether a pattern, in which * stands for any characters, takes the whole of a name.
+function isMatched(name String, pattern String) returns bool
+	var parts = pattern.split("*")
+	var rest = name.clone()
+	let last = try parts.pop() otherwise panic("objects test: a split with no part")
+	if parts.isEmpty() then return name == last
+	for (i, part) in parts.enumerated() 'parts'
+		if i == 0 'first'
+			let after = try rest.cutPrefix(part) otherwise return false
+			rest = after.clone()
+		end 'first' else 'middle'
+			let pieces = rest.split(part)
+			if pieces.count() < 2 then return false
+			let before = pieces.get(0)
+			rest = rest.sliceBytes(before.byteLength() + part.byteLength(), endPos: rest.byteLength()).clone()
+		end 'middle'
+	end 'parts'
+	return rest.endsWith(last)
+end 'isMatched'
+
+test 'every name of the static parts of Visual C++ is exported, supplied, given by the link or refused with a reason'
+	let names = staticNames()
+	let externals = try archiveExternals(supportArchive()) otherwise panic("objects test: the support archive is not read")
+	let defines = namesOfObjects(externals, defining: true)
+	let system = systemIndex()
+	var wrong = ast.StringList.create(0)
+	for name in names.exported 'exported'
+		if not system.has(name) then wrong.push("{name} is exported by no DLL of the list of the system's names")
+	end 'exported'
+	var isUsed = table.StringMap.new() as table.StringMap with bool
+	for name in names.own 'names'
+		var isRefused = false
+		for pattern in names.refused 'patterns'
+			if not isMatched(name, pattern: pattern) then continue 'patterns'
+			isUsed.insert(pattern.clone(), value: true)
+			isRefused = true
+		end 'patterns'
+		if not (isRefused or defines.has(name)) then wrong.push("{name} is neither supplied nor refused")
+		if isRefused and defines.has(name) then wrong.push("{name} is supplied and refused")
+	end 'names'
+	for pattern in names.refused 'stale'
+		if not isUsed.has(pattern) then wrong.push("{pattern} refuses no name")
+	end 'stale'
+	for name in names.linked 'linked'
+		if defines.has(name) then wrong.push("{name} is supplied and given by the link")
+	end 'linked'
+	Expect.equal(wrong.joined(separator: "; "), expected: "")
+end 'every name of the static parts of Visual C++ is exported, supplied, given by the link or refused with a reason'
+
+// The static library of the C++ fixtures of Windows, which cl builds: tests/support/objects/static/cxx_runtime.cpp says how.
+let runtimeFixturePath = "../../tests/support/objects/static/cxx_runtime.lib"
+
+// How the names of the standard library's functions of the runtime start.
+let standardFamilies = "__std_ _Smtx_ _Thrd_ _Cnd_"
+
+// The functions of the standard library that the support supplies though the headers of Visual C++ 14.52 reach none of them:
+// the forms that an older header calls (trivial_unsized, swap_ranges, the elements told apart by an argument and
+// _Cnd_timedwait_for), one that a header declares and does not call, and those that <filesystem> alone calls, whose other
+// names are refused.
+let unreachedByHeaders = "_Cnd_timedwait_for __std_find_trivial_unsized_1 __std_find_trivial_unsized_2 __std_find_trivial_unsized_4 __std_find_trivial_unsized_8 __std_fs_code_page __std_fs_convert_wide_to_narrow_replace_chars __std_get_string_size_without_trailing_whitespace __std_max_element_1 __std_max_element_2 __std_max_element_4 __std_max_element_8 __std_max_element_d __std_max_element_f __std_min_element_1 __std_min_element_2 __std_min_element_4 __std_min_element_8 __std_min_element_d __std_min_element_f __std_minmax_element_1 __std_minmax_element_2 __std_minmax_element_4 __std_minmax_element_8 __std_minmax_element_d __std_minmax_element_f __std_swap_ranges_trivially_swappable"
+
+function isStandardLibraryName(name String) returns bool
+	for family in standardFamilies.split(" ") 'families'
+		if name.startsWith(family) then return true
+	end 'families'
+	return false
+end 'isStandardLibraryName'
+
+// A function of the standard library that the support compiles wrong is silently wrong, so the C++ of the fixture reaches
+// each one through the headers and holds what it gives to a plain loop.
+test 'the C++ fixture of Windows reaches every function of the standard library that the support archive supplies'
+	let file = try File.readBinary(FilePath.init(runtimeFixturePath)) otherwise panic("objects test: {runtimeFixturePath} cannot be read")
+	let fixture = try archiveExternals(file) otherwise panic("objects test: {runtimeFixturePath} is not read")
+	let externals = try archiveExternals(supportArchive()) otherwise panic("objects test: the support archive is not read")
+	let referenced = namesOfObjects(fixture, defining: false)
+	let supplied = namesOfObjects(externals, defining: true)
+	var missed = ast.StringList.create(0)
+	for slot in supplied.inTableOrder() 'supplied'
+		let name = supplied.keyAt(slot)
+		// A name that is imported is referred to by its pointer.
+		let isReached = referenced.has(name) or referenced.has("{importPointerPrefix}{name}")
+		if isStandardLibraryName(name) and not isReached then missed.push(name.clone())
+	end 'supplied'
+	try Expect.equal(sortedNames(missed), expected: unreachedByHeaders)
+end 'the C++ fixture of Windows reaches every function of the standard library that the support archive supplies'
 
 // The checked-in support archives of Linux (runtime/foreign/linux-support), held against redirected.txt there: the names
 // that glibc's headers put in place of a program's and that its two C libraries do not both have.

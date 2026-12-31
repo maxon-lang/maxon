@@ -12203,7 +12203,21 @@ checks, the handlers that the unwind tables of a `/GS` function name, the failur
 integers and `_Complex`, what gives a thread its thread-local variables (`tls.c`, `tlsdyn.c`, `tlsdtor.c`: `_tls_index`,
 `__dyn_tls_init`, `__tlregdtor` and the destructors that run at a thread's end), what initializes a local `static` of C++
 once (`threadsafe.c`) and the names of `std::call_once` (`initonce.c`); `__maxon_thread_open` and
-`__maxon_thread_callback`, by which the threads of a worker are given a part's variables (see "Foreign types"). It has as
+`__maxon_thread_callback`, by which the threads of a worker are given a part's variables (see "Foreign types"); what
+`cl`'s code of C++ calls and Visual C++ has in no DLL: the `/GS` handlers of a function with C++'s handlers
+(`gshandlercxx.c`), what constructs, copies and destroys an array of objects (`arrays.c`), `std::nothrow`, the throw of
+`std::bad_array_new_length` (`badlength.cpp`), and of the standard library its vectorized algorithms (`algorithms.c`), the
+tables of `std::to_chars` and `std::format`, which are computed as the part starts (`charconv.c`), and what its text,
+streams and threads call (`stdtext.c`, `stdfacet.c`, `stdthreads.c`); and the variables by which compiled code chooses the
+instructions of the processor (`isa.c`).
+
+It also does for a part what the start of a program or of a DLL built by `cl` does for its objects, since a part has no such
+start. `printfoptions.c` and `scanfoptions.c` set the options of the `printf` and `scanf` that are inline in a library's
+own objects, so that a wide `%s` is a wide string and a value half way between two rounds to the even one; `apptype.c` says
+that the program is one of the console, so that a failed `assert` writes to standard error; and `arguments.c` makes
+`__argv`, `_environ` and their wide forms. Each is an initializer of C in `.CRT$XIB`, before those of a library, which a
+link takes where a member of a library defines the word of those options, or needs `assert`'s failure or one of those
+variables (`select.maxon`: `includeStartup`). The archive has as
 another name of something, as a weak external of COFF's alias kind, the old names of
 Microsoft's `oldnames.lib` for functions that `ucrtbase.dll` has with an underscore (`oldnames.txt`, of which
 `tools/objects` makes a member for each name and for its import with `objects aliases oldnames.txt`), and `__chkstk` and `_fltused`, whose own symbols have other
@@ -12222,6 +12236,13 @@ name that the support archive defines is in none, and a forwarded export is a fu
 three is a variable. `maxon-bin/objects/systemnames.manual.maxtest` writes the list from the DLLs of the machine it runs
 on, and `maxon-bin/objects`' tests hold the list's form, the names that the archive defines, stands in for and needs, and
 that each target of `oldnames.txt` is a function of the list.
+
+`x64-windows-support/staticnames.txt` names every external name of the static libraries of Visual C++ and of the Universal
+CRT, as one version of each has them: those that `ucrtbase.dll` exports, and of the others those that the support archive
+supplies, that the link gives, or that are refused, by patterns under a reason that an error can say. Its head says what of
+the start of a program each member of the archive does, and what a part does not have. `support.maxtest` holds the file to
+the archive, and holds the C++ fixture that `cl` builds (`tests/support/objects/static/cxx_runtime.cpp`) to calling every
+function of the standard library that the archive supplies, but for those that no header reaches.
 
 Linux and macOS have the same two kinds of file. `x64-linux-support.a` and `arm64-linux-support.a` are made of the C
 sources in `linux-support/`, and `arm64-macos-support.a` of those in `macos-support/` and of the ones in `linux-support/`

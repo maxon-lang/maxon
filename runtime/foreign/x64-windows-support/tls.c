@@ -24,13 +24,13 @@
 #define CONTEXT_BYTES 1232
 #define CONTEXT_FLAGS_AT 0x30
 #define STILL_ACTIVE 259
-#define SUSPEND_FAILED 0xFFFFFFFFUL
+#define STATUS_THREAD_IS_TERMINATING ((long)0xC000004BL)
 
 __declspec(dllimport) long __stdcall NtGetNextThread(void *process, void *thread, unsigned long access, unsigned long attributes,
                                                      unsigned long flags, void **next);
 __declspec(dllimport) long __stdcall NtQueryInformationThread(void *thread, int what, void *information, unsigned long bytes,
                                                               unsigned long *given);
-__declspec(dllimport) unsigned long __stdcall SuspendThread(void *thread);
+__declspec(dllimport) long __stdcall NtSuspendThread(void *thread, unsigned long *suspensions);
 __declspec(dllimport) unsigned long __stdcall ResumeThread(void *thread);
 __declspec(dllimport) int __stdcall GetThreadContext(void *thread, void *context);
 __declspec(dllimport) unsigned long __stdcall GetCurrentThreadId(void);
@@ -59,11 +59,12 @@ typedef struct {
     long base_priority;
 } basic_information;
 
-/* The name by which compiled C finds its block in a thread's vector. */
-unsigned long _tls_index;
+/* The name by which compiled C finds its block in a thread's vector. It and the two that follow are given values, so that
+ * no definition of a library's takes their place, as one takes the place of a variable without a value. */
+unsigned long _tls_index = 0;
 
-const initializer *__maxon_thread_initializers;
-unsigned long long __maxon_thread_initializer_count;
+const initializer *__maxon_thread_initializers = 0;
+unsigned long long __maxon_thread_initializer_count = 0;
 
 static void *module;
 static const unsigned char *image;
@@ -111,7 +112,7 @@ void __stdcall __maxon_thread_callback(void *of, unsigned long reason, void *res
     run_callbacks(of, reason, reserved);
 }
 
-/* Writes the template into the block of one thread, unless it has marked it. Between SuspendThread and ResumeThread nothing
+/* Writes the template into the block of one thread, unless it has marked it. Between NtSuspendThread and ResumeThread nothing
  * runs but system calls, loads and stores: the thread may hold any lock of the process. Gives 0 where a block that needed
  * the template could not be written. */
 static int give_template(void *thread, unsigned long self, void *context)
@@ -121,10 +122,11 @@ static int give_template(void *thread, unsigned long self, void *context)
 
     if (NtQueryInformationThread(thread, THREAD_BASIC_INFORMATION, &basic, sizeof basic, 0) < 0) return 0;
     if ((unsigned long)basic.thread == self) return 1;
-    /* A thread that is ending takes no suspension, and runs no code of C again. */
-    if (SuspendThread(thread) == SUSPEND_FAILED) return 1;
+    /* A thread that is ending takes no suspension, and runs no code of C again: the status says that it is one. */
+    long suspended = NtSuspendThread(thread, 0);
+    if (suspended < 0) return suspended == STATUS_THREAD_IS_TERMINATING;
 
-    /* SuspendThread does not wait: the context is what the thread is known to stand still by. */
+    /* The suspension does not wait: the context is what the thread is known to stand still by. */
     int stands = GetThreadContext(thread, context);
 
     if (NtQueryInformationThread(thread, THREAD_BASIC_INFORMATION, &basic, sizeof basic, 0) < 0) {

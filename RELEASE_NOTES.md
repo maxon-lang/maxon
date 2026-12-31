@@ -104,6 +104,13 @@ release's version as its heading when the release is cut.
   `0.100000002`, and the `E3005` of a literal names the end to write. Declare a method of `extension float` that a
   `CFloat` needs in an `extension float32` too.
 
+- On x64 Windows, the `printf` and `scanf` families of a static library of C or C++ do what they do in a program that
+  Visual C++ builds. A `%s` of a wide one (`wprintf`, `swprintf`, `swscanf`) is a wide string, where 0.8.0 wrote or read
+  a narrow one, and a value half way between two rounds to the even one, so `printf("%.0f", 2.5)` writes `2`, where 0.8.0
+  wrote `3`.
+  Fix: write `%ls` for a wide string and `%hs` for a narrow one, which mean the same everywhere. A library that was
+  changed to suit 0.8.0, with `%s` for a narrow string in a wide format, needs `%hs` there.
+
 #### Commands
 
 - `maxon fix` refuses a spec file, and a directory of them: the compiler's development program fixes them, and `maxon`

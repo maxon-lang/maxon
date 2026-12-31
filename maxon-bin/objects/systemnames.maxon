@@ -234,18 +234,24 @@ function archiveExternals(file ByteArray) returns CoffSymbols throws target.Fiel
 	return externals
 end 'archiveExternals'
 
+// namesOfObjects are the names that the objects of an archive define, or those that they refer to without defining.
+function namesOfObjects(externals CoffSymbols, defining bool) returns table.StringMap with bool
+	var names = table.StringMap.new() as table.StringMap with bool
+	for symbol in externals 'symbols'
+		if symbol.definition.isDefinition() == defining then names.insert(symbol.name.clone(), value: true)
+	end 'symbols'
+	return names
+end 'namesOfObjects'
+
 // systemNamesText is the list made from DLLs, in their order, leaving out what the support archive defines, and past them
 // what else the DLLs of named export, which binds nothing.
 function systemNamesText(dlls SystemDlls, support ByteArray, named SystemDlls = SystemDlls.create(0)) returns String throws LibraryRefusal
 	let binding = try exportsOfDlls(dlls)
 	let unbound = try exportsOfDlls(named)
-	var taken = table.StringMap.new() as table.StringMap with bool
-	var externals = try archiveExternals(support) otherwise (fault) 'unreadable'
+	let externals = try archiveExternals(support) otherwise (fault) 'unreadable'
 		throw LibraryRefusal.damaged(fault)
 	end 'unreadable'
-	for symbol in externals 'supplied'
-		if symbol.definition.isDefinition() then taken.insert(symbol.name.clone(), value: true)
-	end 'supplied'
+	var taken = namesOfObjects(externals, defining: true)
 	var lines = ast.StringList.create(0)
 	for dll in binding 'binds'
 		try pushDllPart(lines, dll: dll, listed: binding, taken: taken)

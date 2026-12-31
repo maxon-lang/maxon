@@ -44,6 +44,26 @@ let threadThunkRoutine = "_tlv_bootstrap"
 // windowsThreadAlignment is the strictest alignment of a thread's block on Windows, whose loader takes it from the heap.
 let windowsThreadAlignment = 16 as Count
 
+// The start of a program or of a DLL of Visual C++ sets up the C runtime for the objects linked into it, and a part has no
+// such start. These are the initializers of the support archive of Windows that do it, each taken where a member of the
+// type's asks for what it sets up: by defining the word that the options of its printf or scanf are in, or by needing
+// assert's failure or a variable that holds the program's arguments or environment.
+let printfOptionsRoutine = "__local_stdio_printf_options"
+
+let printfOptionsInitializer = "__maxon_printf_options_initializer"
+
+let scanfOptionsRoutine = "__local_stdio_scanf_options"
+
+let scanfOptionsInitializer = "__maxon_scanf_options_initializer"
+
+let assertFailureRoutines = ["_wassert", "_assert"]
+
+let appTypeInitializer = "__maxon_app_type_initializer"
+
+let argumentRoutines = ["__p___argc", "__p___argv", "__p___wargv", "__p__pgmptr", "__p__wpgmptr", "__p__environ", "__p__wenviron"]
+
+let argumentsInitializer = "__maxon_arguments_initializer"
+
 // What stands between a name and its version in a symbol of ELF.
 let elfVersionMark = "@"
 
@@ -1080,10 +1100,33 @@ function takeMember(request PartRequest, archive Count, at Count, mutates member
 	end 'directives'
 	if asksDescriptor(member.model) then names.include(threadResolverRoutine, asker: m)
 	if asksPair(member, names: names) then names.include(threadPairsRoutine, asker: m)
-	if request.image.format == LinkedFormat.coff and hasThreadLocals(member.model) 'threads'
-		names.include(threadOpenRoutine, asker: m)
-	end 'threads'
+	if request.image.format == LinkedFormat.coff 'windows'
+		if hasThreadLocals(member.model) then names.include(threadOpenRoutine, asker: m)
+		if archive != request.supportPlace() then includeStartup(member.model, asker: m, names: names)
+	end 'windows'
 end 'takeMember'
+
+// includeStartup has a link take the initializers that the symbols of a member of the type's ask for.
+function includeStartup(model ObjectFile, asker Count, mutates names NameTable)
+	for symbol in model.symbols 'symbols'
+		if isLocal(symbol.binding) then continue 'symbols'
+		let initializer = try startupInitializer(symbol) otherwise continue 'symbols'
+		names.include(initializer, asker: asker)
+	end 'symbols'
+end 'includeStartup'
+
+// startupInitializer is the initializer of the support archive that a symbol asks for, and throws where it asks for none.
+function startupInitializer(symbol ObjectSymbol) returns String throws Miss
+	if isPlaced(symbol.binding) 'defined'
+		if symbol.name == printfOptionsRoutine then return printfOptionsInitializer
+		if symbol.name == scanfOptionsRoutine then return scanfOptionsInitializer
+		throw Miss.notFound
+	end 'defined'
+	let name = try symbol.name.cutPrefix(importPointerPrefix) otherwise symbol.name.clone()
+	if assertFailureRoutines.contains(name) then return appTypeInitializer
+	if argumentRoutines.contains(name) then return argumentsInitializer
+	throw Miss.notFound
+end 'startupInitializer'
 
 // asksPair is whether a member reaches by a pair of words a thread-local variable that it does not define itself, which may be a
 // dynamic library's.
@@ -1136,13 +1179,15 @@ end 'requireUnreserved'
 
 // takeSupplied takes the members of the support archive that define what a member of the type's is about to define, so
 // that a part never has another one of those in place of the support archive's: the second is refused as any other is. A
-// definition that any copy may stand for, as of a constant, is no second one. A support archive that supplies weakly asks for
-// none of this: its reserved names are refused, and its others give way.
+// definition that any copy or the largest may stand for, as of a constant or of a table of virtual functions of C++, is no
+// second one. A support archive that supplies weakly asks for none of this: its reserved names are refused, and its others
+// give way.
 function takeSupplied(request PartRequest, model ObjectFile, mutates members LinkMembers, mutates names NameTable, mutates taken TakenMembers) throws PartRefusal
 	if request.image.suppliesWeakly then return
 	var shared = table.IntMap.new() as table.IntMap with bool
 	for group in model.groups 'groups'
-		if copyRuleOf(group.selection) != CopyRule.any then continue 'groups'
+		let rule = copyRuleOf(group.selection)
+		if rule != CopyRule.any and rule != CopyRule.largest then continue 'groups'
 		match group.leader 'leader'
 			symbol(leader) then shared.insert(leader as Count, value: true)
 			name or

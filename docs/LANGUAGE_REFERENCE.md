@@ -12024,7 +12024,8 @@ and not on 13 and 14.
 1. what the C support library that comes with the compiler defines itself: the security cookie and the checks of `/GS`,
    `atexit`, `at_quick_exit` and `_onexit`, the pointers that `/guard:cf` and `/guard:xfg` call through (they pass each call on: the worker
    has no table of guarded calls), clang's helpers for 128-bit integers and `_Complex` numbers, what gives a thread its
-   thread-local variables, what initializes a local `static` of C++ once, and what `std::call_once` asks for;
+   thread-local variables, what initializes a local `static` of C++ once, what `std::call_once` asks for, and what else
+   the code of C++ calls that Visual C++ has in no DLL, as the algorithms of its standard library;
 2. the static libraries of the type, in their order;
 3. what the C support library has as another name of something: `__chkstk`, `_fltused`, the old names of Microsoft's
    `oldnames.lib` whose function `ucrtbase.dll` has with an underscore, as `strdup`, `stricmp`, `access` or `fileno`, and
@@ -12042,6 +12043,13 @@ the C runtime are the system's. Any other library that the code needs, as `user3
 an object asks a linker for, as by `#pragma comment(lib, "user32")`, is not looked for; the error for a name that is missing
 quotes what is asked for. A variable of a DLL is declared `__declspec(dllimport)`, as the DLL's header declares it. A function
 of the three DLLs that the user's Windows lacks fails `open` with `symbolNotFound`.
+
+A static library finds what the start of a program sets up for C. Its `printf` and `scanf` families do what they do in a
+program that Visual C++ builds: a `%s` of a wide one, as `swprintf`, is a wide string, and a value half way between two
+rounds to the even one. `__argc`, `__argv`, `__wargv`, `_pgmptr`, `_environ` and `_wenviron` hold the program's arguments
+and environment, and a failed `assert` writes to standard error and ends the worker. A `_matherr` that the library defines
+is not asked, and a handler that `signal` sets for a fault of the processor runs only on a thread that the library started
+with `_beginthread` or `_beginthreadex`.
 
 **What the C code gets on Linux.** A name that the code uses is looked for in this order:
 
@@ -12130,7 +12138,7 @@ then work. A missing function that a library defines as a C++ function is said t
 
 On Windows C++ cannot have `std::filesystem` or `std::stacktrace`, which Visual C++ keeps in no DLL and Maxon does not
 supply, nor the debug heap's `new` of `_CRTDBG_MAP_ALLOC`: such a use is **E3914**, which says the way out. What of the
-standard library `msvcp140.dll` does not export, as `std::pmr`, is **E3914** too, unless the array names a DLL besides
+standard library `msvcp140.dll` does not export and Maxon does not supply, as `std::pmr`, is **E3914** too, unless the array names a DLL besides
 Microsoft's C and C++ runtime and the system's, which is then asked for it as the type opens: name the DLL that has it,
 or make a dynamic library of the code that uses it.
 
