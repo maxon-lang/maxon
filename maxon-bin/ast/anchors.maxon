@@ -22,7 +22,6 @@ export enum AnchorKind
 	staticLetAnchor
 	memberAliasAnchor
 	requirementAnchor
-	wholeAnchor
 end 'AnchorKind'
 
 // AnchorIndex is the place of an anchor among those of its module.
@@ -68,9 +67,6 @@ export let moduleTextAnchor = 0 as Count
 // openExtent is the end, until the table is made (AnchorTable.close), of an anchor whose text no `end` closes.
 let openExtent = 0 as diag.U32
 
-// wholeExtent is the end of the anchor that holds all of a module's text, past every offset of it.
-let wholeExtent = 4294967295 as diag.U32
-
 // AnchorTable are the anchors of a module by where they start in its text. Its starts are all that the module of a unit without
 // its source has (AnchorTable.placed).
 export type AnchorTable
@@ -82,20 +78,6 @@ export type AnchorTable
 	export static function empty() returns AnchorTable
 		return AnchorTable.placed(U32List.create(0))
 	end 'empty'
-
-	// Even at byte zero a declaration must have a different anchor from the code of an undeclared function.
-	export static function whole() returns AnchorTable
-		var made = AnchorTable.empty()
-		made.startModule()
-		made.starts.push(0)
-		made.anchors.push(Anchor.make(AnchorKind.wholeAnchor, name: "", extent: Extent.make(0, until: wholeExtent)))
-		return made
-	end 'whole'
-
-	function startModule(mutates self)
-		starts.push(0)
-		anchors.push(Anchor.make(AnchorKind.moduleAnchor, name: "", extent: Extent.make(0, until: 0)))
-	end 'startModule'
 
 	// placed are the anchors that start at starts, of which nothing more is known.
 	export static function placed(consumes starts U32List) returns AnchorTable
@@ -110,7 +92,8 @@ export type AnchorTable
 		end 'decls'
 		var declared = exchange(made.anchors, value: AnchorList.create(0))
 		declared.sortBy(function(a Anchor, b Anchor) gives table.countOrder(a.extent.begin as Count, b: b.extent.begin as Count))
-		made.startModule()
+		made.starts.push(0)
+		made.anchors.push(Anchor.make(AnchorKind.moduleAnchor, name: "", extent: Extent.make(0, until: 0)))
 		made.anchors.append(declared)
 		made.close(m.files)
 		return made
@@ -273,8 +256,6 @@ export type AnchorTable
 	// anchorOf is the innermost anchor whose text holds offset. A position that none holds would be keyed by no declaration, and an
 	// edit anywhere above it would leave it wrong in the code of another module.
 	export function anchorOf(offset diag.U32) returns Count
-		// Only whole omits the index of names, including that of the module itself.
-		if firsts.isEmpty() and not anchors.isEmpty() then return table.successor(moduleTextAnchor)
 		let (after, _) = starts.binarySearchBy(function(start diag.U32) gives Ordering.lessThan if start <= offset else Ordering.greaterThan)
 		let started = Enclosing.topLevel if after == 0 else Enclosing.within(anchorIndex(table.predecessor(after as Count)))
 		return try self.holderPast(started, offset: offset) otherwise panic("ast: the position {offset} of a module's text is in none of its declarations")

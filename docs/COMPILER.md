@@ -5110,9 +5110,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   (`ir.ownSpan`): how far its statement is from where the declaration that holds it starts, and its origin, an index into the
   function's origins (`IrFunction.origins`), each a module, an *anchor* of it and an inline site, 0 for the function's own body, so
   neither the modules, the anchors nor the sites have a count a span cannot name. The anchors of a module (`ast.AnchorTable`) are its
-  declarations and their members, made by its parse in a compile that digests the places each module shows (one that uses the
-  cache, or a check of several targets, `keysShown`). Any other compile that keeps spans shares one anchor across all declarations
-  of a module (`AnchorTable.whole`), so a span is as far from its anchor as from the text's start. An anchor's key is its kind,
+  declarations and their members, made by its parse in a compile that keeps spans or digests the places each module shows (one
+  that uses the cache, or a check of several targets, `keysShown`), so that the declaration a span is in does not depend on the
+  cache: what `maxon test` writes into the files it stages is known by it (`Project.compilerWrote`). An anchor's key is its kind,
   its name, a member's behind its owner's, and its ordinal among those of one kind and name in the order of the text; its text
   starts at its line's start, and a place is of the innermost anchor that holds it. So the span of code that another module
   copied names the same statement after any edit that leaves the declaration itself alone, and `ir.spanPlace` gives where that is

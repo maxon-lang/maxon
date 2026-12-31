@@ -20,11 +20,8 @@ function crashedBlock(file String, test String, panicked String, named StringArr
 	return "{block}  MAXON_HASH_SEED={harness.PinnedHashSeed} MAXON_HASH_TIER={harness.PinnedHashTier}\n\n"
 end 'crashedBlock'
 
-test 'maxon test names the calls of a panicking test by its prose name, and none that the compiler wrote'
-	let what = "`maxon test` over two files of panicking tests"
-	let files = [harness.TreeFile.make(FirstTestsFileName, content: FirstTests), harness.TreeFile.make(SecondTestsFileName, content: SecondTests)]
-	let staged = harness.CommandCase.stagedIn(PanickingTestsCaseDirName, files: files)
-	let ran = staged.runWithEnvironment(testRunArguments(StringArray.create(0)), overrides: harness.pinnedHashOverrides())
+// panickingReport is what `maxon test` prints of the two files of panicking tests.
+function panickingReport() returns String
 	let closureCalls = ["export::test 'panics inside a closure'$fn0 at later.maxtest:10:39", "export::applied at later.maxtest:6:2", "export::test 'panics inside a closure' at later.maxtest:10:2"]
 	var report = "{SecondTestsFileName}:\n  ✗ panics inside a closure                         CRASHED\n"
 	report = "{report}{FirstTestsFileName}:\n  ✗ panics in its own body                          CRASHED\n  ✗ panics through a helper                         CRASHED\n\n"
@@ -32,7 +29,20 @@ test 'maxon test names the calls of a panicking test by its prose name, and none
 	report = "{report}{crashedBlock(FirstTestsFileName, test: "panics in its own body", panicked: "panic at readings.maxtest:12: the test gives up", named: ["export::test 'panics in its own body' at readings.maxtest:12:2"])}"
 	report = "{report}{crashedBlock(FirstTestsFileName, test: "panics through a helper", panicked: "panic at readings.maxtest:5: processValue: negative input, got -3", named: ["export::processValue at readings.maxtest:5:3", "export::test 'panics through a helper' at readings.maxtest:16:2"])}"
 	report = "{report} 0 pass\n 3 fail\n\n 3 tests across 2 files.\n{rerunLine(StringArray.create(0))}"
-	try Expect.equal(harness.withTracesAsForm(harness.withoutCarriageReturns(ran.stdout)), expected: report, message: "{what} does not name the calls of its tests alone. It wrote to stderr: {ran.stderr}")
-	try Expect.isTrue(ran.status.exitedWith(SomeTestFailedExit), message: "{what} exits with its tests' failure")
+	return report
+end 'panickingReport'
+
+test 'maxon test names the calls of a panicking test by its prose name, and none that the compiler wrote'
+	let files = [harness.TreeFile.make(FirstTestsFileName, content: FirstTests), harness.TreeFile.make(SecondTestsFileName, content: SecondTests)]
+	let staged = harness.CommandCase.stagedIn(PanickingTestsCaseDirName, files: files)
+	var cacheOff = harness.pinnedHashOverrides()
+	cacheOff.upsert(harness.CacheRootVariable.clone(), value: harness.CacheOffValue.clone())
+	let expected = panickingReport()
+	for (cache, overrides) in [("with a build cache", harness.pinnedHashOverrides()), ("with the build cache off", cacheOff)] 'caches'
+		let what = "`maxon test` over two files of panicking tests, {cache},"
+		let ran = staged.runWithEnvironment(testRunArguments(StringArray.create(0)), overrides: overrides)
+		try Expect.equal(harness.withTracesAsForm(harness.withoutCarriageReturns(ran.stdout)), expected: expected, message: "{what} does not name the calls of its tests alone. It wrote to stderr: {ran.stderr}")
+		try Expect.isTrue(ran.status.exitedWith(SomeTestFailedExit), message: "{what} exits with its tests' failure")
+	end 'caches'
 	staged.discard()
 end 'maxon test names the calls of a panicking test by its prose name, and none that the compiler wrote'
