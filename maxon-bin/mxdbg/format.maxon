@@ -368,6 +368,13 @@ let heldByteCounts = 8 as MxdbgIndex
 
 let MxdbgHeldFlagSigned = 128 as MxdbgIndex
 
+// A held element that a register, a slot or a number says the index of: the address of its buffer is the word at its offset past the
+// record's address, the box of the array, and the element is at the index there. The record right behind it, over the same code, says where
+// the index is, as the value of an element, and says nothing else.
+export let MxdbgHeldFlagIndexed = 256 as MxdbgIndex
+
+export let MxdbgHeldFlagIndex = 512 as MxdbgIndex
+
 // mxdbgHeldWidthFlags are the flags of a held element that takes the bytes, fewer than a word's.
 export function mxdbgHeldWidthFlags(bytes Count, signed bool) returns MxdbgIndex
 	let width = mxdbgWord(try bytes * (MxdbgHeldFlagByteUnit as Count) otherwise panic("mxdbg: a held element of {bytes} bytes"))
@@ -390,7 +397,21 @@ export function mxdbgCopiedWord(n Count) returns Count
 	return try (givenWordNumbers as Count) + n otherwise panic("mxdbg: more copies than memory")
 end 'mxdbgCopiedWord'
 
-// mxdbgIsCopiedWord is whether the number of a lent word is one of mxdbgCopiedWord.
+// mxdbgGivenCopy is the number of a lent word that a call changes in a copy of the frame's own whose address it is passed, where the
+// function called has it as the word of the number given: one that gives no such word has it in the copy, and none in its place.
+export function mxdbgGivenCopy(given Count) returns Count
+	return try firstGivenCopy + given otherwise panic("mxdbg: more words given back than memory")
+end 'mxdbgGivenCopy'
+
+// firstGivenCopy is past the number of every copy of a call (mxdbgCopiedWord), which are as many as its arguments.
+let firstGivenCopy = 1048576 as Count
+
+// mxdbgGivenOf is the number, among the words that a function called gives back, of the lent word of the number.
+export function mxdbgGivenOf(number Count) returns Count
+	return try number - firstGivenCopy otherwise number
+end 'mxdbgGivenOf'
+
+// mxdbgIsCopiedWord is whether the number of a lent word is one of mxdbgCopiedWord or mxdbgGivenCopy.
 export function mxdbgIsCopiedWord(number MxdbgRecordFigure) returns bool
 	return number >= givenWordNumbers as MxdbgRecordFigure
 end 'mxdbgIsCopiedWord'
@@ -570,6 +591,34 @@ type MxdbgHeldWords
 	end 'make'
 end 'MxdbgHeldWords'
 
+// MxdbgHeldOrder is what a walk of the held-element records has come to: where the code of the last starts and ends, and whether it is
+// indexed, so that its index is owed next.
+type MxdbgHeldOrder
+	var start as MxdbgIndex
+	var stop as MxdbgIndex
+	var owesIndex as bool
+
+	static function none() returns MxdbgHeldOrder
+		return MxdbgHeldOrder{start: 0, stop: 0, owesIndex: false}
+	end 'none'
+
+	// take holds the record held at index i, the next of the walk, to the format beside a table of words constant words.
+	function take(mutates self, i Count, held MxdbgHeldWords, words Count) throws MxdbgFlaw
+		try mxdbgHeldRefusal(i, held: held, startBefore: start, words: words)
+		let isIndex = (held.elementFlags and MxdbgHeldFlagIndex) != 0
+		if isIndex and (not owesIndex or held.codeStart != start or held.codeEnd != stop) then throw MxdbgFlaw.broken("held element {i} is the index of no element right before it")
+		if owesIndex and not isIndex then throw MxdbgFlaw.broken("held element {i} stands where the index of the one before it does")
+		start = held.codeStart
+		stop = held.codeEnd
+		owesIndex = (held.elementFlags and MxdbgHeldFlagIndexed) != 0
+	end 'take'
+
+	// end holds the walk, which has taken count records, to owe no index.
+	function end(count Count) throws MxdbgFlaw
+		if owesIndex then throw MxdbgFlaw.broken("the last of {count} held elements has its index past the table")
+	end 'end'
+end 'MxdbgHeldOrder'
+
 // mxdbgHeldRefusal holds the held-element record at index i, after records whose code starts no later than startBefore, to the
 // format beside a table of words constant words.
 function mxdbgHeldRefusal(i Count, held MxdbgHeldWords, startBefore MxdbgIndex, words Count) throws MxdbgFlaw
@@ -582,9 +631,13 @@ function mxdbgHeldRefusal(i Count, held MxdbgHeldWords, startBefore MxdbgIndex, 
 	if width != 0 and not takesFewer 'width'
 		throw MxdbgFlaw.broken("held element {i} has flags {held.elementFlags}, which name no bytes that a value takes")
 	end 'width'
+	let both = MxdbgHeldFlagIndexed or MxdbgHeldFlagIndex
+	let part = held.elementFlags and both
+	if part == both or (part == MxdbgHeldFlagIndex and width != 0) then throw MxdbgFlaw.broken("held element {i} has flags {held.elementFlags}, which say both an element and an index")
+	if part == MxdbgHeldFlagIndexed and held.offset as Count mod machineWordBytes != 0 then throw MxdbgFlaw.broken("held element {i} finds its buffer at offset {held.offset}, which is not a multiple of {machineWordBytes}")
 	if table.alignUp(held.offset as Count, alignment: bytes) != held.offset as Count then throw MxdbgFlaw.broken("held element {i} has offset {held.offset}, which is not a multiple of {bytes}")
 	if not mxdbgNamesHeldElement(held.elementKind) then throw MxdbgFlaw.broken("held element {i} names location kind {held.elementKind} for its value, which none is")
-	let flags = held.elementFlags - width
+	let flags = held.elementFlags - width - part
 	if flags != 0 and (flags != MxdbgLocalFlagConstantWords or held.elementKind != mxdbgLocKindWord(MxdbgLocKind.constant)) 'flags'
 		throw MxdbgFlaw.broken("held element {i} has flags {held.elementFlags} that its value cannot carry")
 	end 'flags'

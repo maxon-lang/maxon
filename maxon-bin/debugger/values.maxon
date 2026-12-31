@@ -293,7 +293,7 @@ type Reading
 
 	// lentWord is the word that the function called has of the parameter it gives back as the word of the number.
 	function lentWord(word mxdbg.MxdbgRecordFigure) returns ProgramWord
-		let number = displacementWord(word)
+		let number = mxdbg.mxdbgGivenOf(displacementWord(word))
 		for i in 0 upto lent.count() 'words'
 			if i == number then return lent.get(i).clone()
 		end 'words'
@@ -307,6 +307,7 @@ type Reading
 		let func = try reader.functionAt(offset) otherwise return
 		var hidden = project.CountList.create(0)
 		for i in reader.heldAt(func, offset: offset) 'records'
+			if reader.heldIsIndex(i) then continue 'records'
 			let past = reader.word(reader.held, i: i, field: mxdbg.MxdbgHeldOffset) as Count
 			let base = self.heldPlace(host, reader: reader, func: func, kind: reader.heldBaseKind(i), value: reader.figureAt(reader.held, i: i, field: mxdbg.MxdbgHeldBaseValue))
 			let isLent = isLentRecord(reader, i: i)
@@ -314,14 +315,33 @@ type Reading
 			// The function called has the word in place, or has not begun: the memory has it.
 			if isLent and lent.count() <= displacementWord(number) and not mxdbg.mxdbgIsCopiedWord(number) then continue 'records'
 			match base 'base'
-				known(address) then view.add(plus(address, by: past), width: reader.heldBytes(i), word: self.heldValue(host, reader: reader, func: func, i: i))
-				unread(_) then missPlace(i, isLent: isLent or isBehindCall(reader, func: func, i: i), hides: hides, hidden: hidden, view: view)
+				known(address) then self.holdAt(host, reader: reader, func: func, i: i, address: plus(address, by: past), view: view)
+				unread(_) then missPlace(i, isLent: isLent or isBehindCall(reader, func: func, i: i), hides: hides and not reader.heldIsIndexed(i), hidden: hidden, view: view)
 			end 'base'
 		end 'records'
 		for i in hidden 'hidden'
 			view.hide(reader.word(reader.held, i: i, field: mxdbg.MxdbgHeldOffset) as Count, width: reader.heldBytes(i))
 		end 'hidden'
 	end 'hold'
+
+	// holdAt adds to what the view holds the held element i of func, which is at the address, or is one, at the index that the record behind it
+	// says, of the buffer whose own address is there. Where that cannot be read, any of the buffer may be the one: the view then holds the
+	// buffer's address.
+	function holdAt(host M, reader mxdbg.MxdbgReader, func Count, i Count, address Count, mutates view HeldElements) uses M where M implements ProgramMemory
+		let word = self.heldValue(host, reader: reader, func: func, i: i)
+		if not reader.heldIsIndexed(i) 'placed'
+			view.add(address, width: reader.heldBytes(i), word: word)
+			return
+		end 'placed'
+		let index = self.heldValue(host, reader: reader, func: func, i: table.successor(i))
+		if let buffer = try knownWord(recordedWord(host, reader: reader, held: HeldElements.none(), address: address)) 'buffer'
+			if let place = try knownWord(index) 'indexed'
+				view.add(plus(buffer, by: scaled(place, by: reader.heldBytes(i))), width: reader.heldBytes(i), word: word)
+				return
+			end 'indexed'
+		end 'buffer'
+		view.add(address, width: wordBytes, word: ProgramWord.unread(optimizedOutReason.clone()))
+	end 'holdAt'
 
 	function heldValue(host M, reader mxdbg.MxdbgReader, func Count, i Count) uses M returns ProgramWord where M implements ProgramMemory
 		let kind = reader.heldElementKind(i)
@@ -348,6 +368,13 @@ type Reading
 		end 'kind'
 	end 'heldPlace'
 end 'Reading'
+
+function knownWord(word ProgramWord) returns Count throws Miss
+	match word 'word'
+		known(w) then return w
+		unread(_) then throw Miss.notFound
+	end 'word'
+end 'knownWord'
 
 // missPlace notes the held word i of a buffer whose address the frame does not tell.
 function missPlace(i Count, isLent bool, hides bool, mutates hidden project.CountList, mutates view HeldElements)

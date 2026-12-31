@@ -1,0 +1,265 @@
+// Exercises debug info for the elements of an array while a loop over it lends each in turn, or changes it in place: what a debugger shows of
+// the array at each stop is every element as it is then, the one that a call has among them, before the first turn, in each and past the last.
+// The arrays keep an element in a byte, in a word or more, or in a record, and a call has the element by its name or by a function value.
+typealias Bytes = Array with Byte
+
+typealias Flags = Array with bool
+
+typealias Half = int(-32768 to 32767)
+
+typealias Halves = Array with Half
+
+typealias ByteChanger = function(mutates Byte)
+
+typealias FlagChanger = function(mutates bool)
+
+typealias HalfChanger = function(mutates Half)
+
+enum Tone
+	low
+	mid
+	high
+end 'Tone'
+
+typealias Tones = Array with Tone
+
+type Row
+	export var on as bool
+	export var byte as Byte
+	export var half as Half
+
+	static function make(byte Byte) returns Row
+		return Row{on: true, byte: byte, half: -3}
+	end 'make'
+end 'Row'
+
+typealias Rows = Array with Row
+
+function byteChanged(mutates value Byte)
+	value = value xor 255
+	print("byte {value}\n") // stop
+end 'byteChanged'
+
+function flagChanged(mutates value bool)
+	value = not value
+	print("flag {value}\n") // stop
+end 'flagChanged'
+
+function halfChanged(mutates value Half)
+	value = try value - 100 otherwise 0
+	print("half {value}\n") // stop
+end 'halfChanged'
+
+// toneChanged calls itself, so that no caller has a copy of it.
+function toneChanged(mutates value Tone, depth Count)
+	if depth > 0 'deeper'
+		toneChanged(value, depth: depth - 1)
+		return
+	end 'deeper'
+	value = Tone.mid
+	print("tone {value}\n") // stop
+end 'toneChanged'
+
+function eachByte(change ByteChanger, seed Byte)
+	var bytes = [seed, 12, 13, 14, 15, 16, 17, 18, 19, 20] as Bytes
+	print("before\n") // stop
+	for mutates each in bytes 'each'
+		if each < 14 then change(each)
+	end 'each'
+	print("after {bytes.count()}\n") // stop
+end 'eachByte'
+
+function eachFlag(change FlagChanger, seed bool)
+	var flags = [seed, true, false] as Flags
+	for mutates each in flags 'each'
+		change(each)
+		print("turn\n") // stop
+	end 'each'
+	print("after {flags.count()}\n")
+end 'eachFlag'
+
+function eachTone(seed Tone)
+	var tones = [seed, Tone.low] as Tones
+	for mutates each in tones 'each'
+		toneChanged(each, depth: 1)
+	end 'each'
+	print("after {tones.count()}\n") // stop
+end 'eachTone'
+
+function eachHalf(change HalfChanger, seed Half)
+	var halves = [seed, 12] as Halves
+	for mutates each in halves 'each'
+		change(each)
+	end 'each'
+	print("after {halves.count()}\n") // stop
+end 'eachHalf'
+
+function eachRow(change ByteChanger, seed Byte)
+	var rows = [Row.make(seed), Row.make(7)] as Rows
+	for mutates row in rows 'rows'
+		change(row.byte)
+	end 'rows'
+	print("after {rows.count()}\n") // stop
+end 'eachRow'
+
+function nested(change ByteChanger, seed Byte)
+	var bytes = [seed, 12] as Bytes
+	var others = [21, 22] as Bytes
+	for mutates outer in bytes 'outer'
+		for mutates inner in others 'inner'
+			change(inner)
+			change(outer)
+		end 'inner'
+	end 'outer'
+	print("after {bytes.count()} {others.count()}\n") // stop
+end 'nested'
+
+type Holder
+	export var names as Array with String
+	export var marks as Bytes
+	export var text as String
+
+	static function make(mark Byte) returns Holder
+		return Holder{names: ["one", "two and more than fits in its words"], marks: [mark, 2, 3], text: "ab"}
+	end 'make'
+end 'Holder'
+
+function textChanged(mutates value String)
+	value = "changed {value}"
+	print("text {value}\n") // stop
+end 'textChanged'
+
+// eachOwned walks the arrays and the text of a record of its caller, and lends an element by its place.
+function eachOwned(change ByteChanger, mutates holder Holder)
+	for mutates mark in holder.marks 'marks'
+		change(mark)
+	end 'marks'
+	for mutates name in holder.names 'names'
+		textChanged(name)
+	end 'names'
+	for letter in holder.text 'letters'
+		print("letter {letter}\n") // stop
+	end 'letters'
+	change(try holder.marks.get(1) otherwise return)
+	byteChanged(try holder.marks.get(1) otherwise return)
+	print("after {holder.marks.count()}\n") // stop
+end 'eachOwned'
+
+function changedInPlace(seed Byte)
+	var bytes = [seed, 12] as Bytes
+	for mutates each in bytes 'each'
+		each = each xor 1
+		print("turn {each}\n") // stop
+	end 'each'
+	print("after {bytes.count()}\n")
+end 'changedInPlace'
+
+function main() returns ExitCode
+	eachByte(byteChanged, seed: 11)
+	eachFlag(flagChanged, seed: true)
+	eachTone(Tone.high)
+	eachHalf(halfChanged, seed: -11)
+	eachRow(byteChanged, seed: 6)
+	nested(byteChanged, seed: 11)
+	var holder = Holder.make(9)
+	eachOwned(byteChanged, holder: holder)
+	changedInPlace(11)
+	return 0
+end 'main'
+
+// What a debug session is asked at each stop, and what it shows (maxon-bin/driver/heldwidths.maxtest).
+//: print bytes
+//= bytes=[10] [0]=11 [1]=12 [2]=13 [3]=14 [4]=15 [5]=16 [6]=17 [7]=18 [8]=19 [9]=20
+//: frame 1;print bytes;frame 0;finish;print bytes
+//= bytes=[10] [0]=244 [1]=12 [2]=13 [3]=14 [4]=15 [5]=16 [6]=17 [7]=18 [8]=19 [9]=20
+//= bytes=[10] [0]=optimized-out [1]=12 [2]=13 [3]=14 [4]=15 [5]=16 [6]=17 [7]=18 [8]=19 [9]=20
+//: frame 1;print bytes
+//= bytes=[10] [0]=244 [1]=243 [2]=13 [3]=14 [4]=15 [5]=16 [6]=17 [7]=18 [8]=19 [9]=20
+//: frame 1;print bytes
+//= bytes=[10] [0]=244 [1]=243 [2]=242 [3]=14 [4]=15 [5]=16 [6]=17 [7]=18 [8]=19 [9]=20
+//: print bytes
+//= bytes=[10] [0]=244 [1]=243 [2]=242 [3]=14 [4]=15 [5]=16 [6]=17 [7]=18 [8]=19 [9]=20
+//: frame 1;print flags
+//= flags=[3] [0]=false [1]=true [2]=false
+//: print flags
+//= flags=[3] [0]=false [1]=true [2]=false
+//: frame 1;print flags
+//= flags=[3] [0]=false [1]=false [2]=false
+//: print flags
+//= flags=[3] [0]=false [1]=false [2]=false
+//: frame 1;print flags
+//= flags=[3] [0]=false [1]=false [2]=true
+//: print flags
+//= flags=[3] [0]=false [1]=false [2]=true
+//: frame 2;print tones
+//= tones=[2] [0]=mid [1]=low
+//: frame 2;print tones
+//= tones=[2] [0]=mid [1]=mid
+//: print tones
+//= tones=[2] [0]=mid [1]=mid
+//: frame 1;print halves
+//= halves=[2] [0]=-111 [1]=12
+//: frame 1;print halves
+//= halves=[2] [0]=-111 [1]=-88
+//: print halves
+//= halves=[2] [0]=-111 [1]=-88
+//: frame 1;print rows
+//= rows=[2] [0]={…} on=true byte=249 half=-3 [1]={…} on=true byte=7 half=-3
+//: frame 1;print rows
+//= rows=[2] [0]={…} on=true byte=249 half=-3 [1]={…} on=true byte=248 half=-3
+//: print rows
+//= rows=[2] [0]={…} on=true byte=249 half=-3 [1]={…} on=true byte=248 half=-3
+//: frame 1;print bytes;print others
+//= bytes=[2] [0]=11 [1]=12
+//= others=[2] [0]=234 [1]=22
+//: frame 1;print bytes;print others
+//= bytes=[2] [0]=244 [1]=12
+//= others=[2] [0]=234 [1]=22
+//: frame 1;print bytes;print others
+//= bytes=[2] [0]=244 [1]=12
+//= others=[2] [0]=234 [1]=233
+//: frame 1;print bytes;print others
+//= bytes=[2] [0]=11 [1]=12
+//= others=[2] [0]=234 [1]=233
+//: frame 1;print bytes;print others
+//= bytes=[2] [0]=11 [1]=12
+//= others=[2] [0]=21 [1]=233
+//: frame 1;print bytes;print others
+//= bytes=[2] [0]=11 [1]=243
+//= others=[2] [0]=21 [1]=233
+//: frame 1;print bytes;print others
+//= bytes=[2] [0]=11 [1]=243
+//= others=[2] [0]=21 [1]=22
+//: frame 1;print bytes;print others
+//= bytes=[2] [0]=11 [1]=12
+//= others=[2] [0]=21 [1]=22
+//: print bytes;print others
+//= bytes=[2] [0]=11 [1]=12
+//= others=[2] [0]=21 [1]=22
+//: frame 1;print holder.marks;frame 2;print holder.marks
+//= holder.marks=[3] [0]=246 [1]=2 [2]=3
+//= holder.marks=[3] [0]=246 [1]=2 [2]=3
+//: frame 1;print holder.marks;frame 2;print holder.marks
+//= holder.marks=[3] [0]=246 [1]=253 [2]=3
+//= holder.marks=[3] [0]=246 [1]=253 [2]=3
+//: frame 1;print holder.marks;frame 2;print holder.marks
+//= holder.marks=[3] [0]=246 [1]=253 [2]=252
+//= holder.marks=[3] [0]=246 [1]=253 [2]=252
+//: frame 1;print holder.names
+//= holder.names=[2] [0]='changed one' (len=11) [1]='two and more than fits in its words' (len=35)
+//: frame 1;print holder.names
+//= holder.names=[2] [0]='changed one' (len=11) [1]='changed two and more than fits in its words' (len=43)
+//: print holder
+//= holder={…} names=[2] [0]='changed one' (len=11) [1]='changed two and more than fits in its words' (len=43) marks=[3] [0]=246 [1]=253 [2]=252 text='ab' (len=2)
+//: print holder
+//= holder={…} names=[2] [0]='changed one' (len=11) [1]='changed two and more than fits in its words' (len=43) marks=[3] [0]=246 [1]=253 [2]=252 text='ab' (len=2)
+//: frame 1;print holder.marks
+//= holder.marks=[3] [0]=246 [1]=2 [2]=252
+//: frame 1;print holder.marks
+//= holder.marks=[3] [0]=246 [1]=253 [2]=252
+//: print holder.marks
+//= holder.marks=[3] [0]=246 [1]=253 [2]=252
+//: print bytes
+//= bytes=[2] [0]=10 [1]=12
+//: print bytes
+//= bytes=[2] [0]=10 [1]=13

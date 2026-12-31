@@ -17,6 +17,9 @@ export let noAnchor = 4294967295 as Count
 // noPiece is a binding that describes a whole local rather than one field of a split aggregate.
 export let noPiece = 4294967295 as Count
 
+// indexPiece is the piece of the held entry that says which element a held word is, where no constant does.
+let indexPiece = 4294967294 as Count
+
 // closureEnvParam is the place of the parameter that a closure's body is passed its environment at.
 export let closureEnvParam = 0 as Count
 
@@ -61,7 +64,9 @@ end 'DebugKind'
 // which the loop's chunk holds and names, and in the chunk, the locals of the function around it that the chunk neither
 // reads nor stores. debugHeld is a word of the program that something else holds than its memory, which the debugger shows
 // as it is held: the address of an array's buffer (piece noPiece), or an element of it piece bytes past it, of the buffer's
-// entry (binding), in the slot it is held in until SSA construction, and so a word of any place that a call has (holdLent). Its bits
+// entry (binding), in the slot it is held in until SSA construction, and so a word of any place that a call has (holdLent). Where an
+// entry of the piece indexPiece names it as its binding, that entry's register is its index: the word at piece is then the address of the
+// buffer, in the box whose address the buffer's entry has, and the element is as many times its own bytes past it. Its bits
 // are how memory keeps it where that is in fewer bytes than a word, as IrFunction.slotBits says it of a slot. It is defined and
 // ended as a local is, and its memory is not current from its first definition or end until it is released (a debugEnd with released), whatever its definitions
 // say in between. For debugStatement, the span of the statement (call), the anchor, whether the statement is a loop (loops), whose way back to its head
@@ -129,6 +134,15 @@ export type DebugEntry
 	export function changesBinding() returns bool
 		return kind == DebugKind.debugValue or kind == DebugKind.debugEnd
 	end 'changesBinding'
+
+	// isHeldElement is whether the entry is a word held out of memory, and neither the address of its buffer nor its index there.
+	export function isHeldElement() returns bool
+		return kind == DebugKind.debugHeld and piece != noPiece and piece != indexPiece
+	end 'isHeldElement'
+
+	export function isHeldIndex() returns bool
+		return kind == DebugKind.debugHeld and piece == indexPiece
+	end 'isHeldIndex'
 
 	// isBinding is whether the entry is a name that definitions and ends give a value.
 	export function isBinding() returns bool
@@ -1712,6 +1726,13 @@ export type LentWord
 end 'LentWord'
 
 export typealias LentWords = Array with LentWord
+
+// heldIndexOf is the entry of the index of the held word whose entry is word, which stands right behind it wherever the list was copied.
+export function heldIndexOf(f IrFunction, word Count) returns Count throws Miss
+	let index = table.successor(word)
+	if index >= f.debug.count() or not f.debugAt(index).isHeldIndex() or f.debugAt(index).binding != word then throw Miss.notFound
+	return index
+end 'heldIndexOf'
 
 // carryLocals appends to f's debug list the locals of callee, whose copy at relocates into f as the inline site of copy: each
 // is declared by the body that its own body or inline site became in f, stays in the slot that the copy's slot of it is, and

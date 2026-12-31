@@ -848,6 +848,7 @@ function heldRegisters() returns RegisterFile
 	var regs = registersOf(ast.TargetArch.x64, pc: 0, sp: heldFramePointer - 16, fp: heldFramePointer, lr: 0)
 	setRegister(regs.words, number: 1, value: heldBuffer)
 	setRegister(regs.words, number: 2, value: 99)
+	setRegister(regs.words, number: 3, value: heldBox)
 	return regs
 end 'heldRegisters'
 
@@ -885,11 +886,16 @@ test 'a held element whose value is nowhere is optimized out, and is not read fr
 	expectElements(elementsOf(memory, reader: reader, reading: reading, name: "a"), wanted: "10 {optimizedOutReason} 30", what: "held nowhere")
 end 'a held element whose value is nowhere is optimized out, and is not read from memory'
 
+// expectAt holds what the array name shows in a frame that was interrupted at the offset.
+function expectAt(reader mxdbg.MxdbgReader, offset Count, name String, wanted String)
+	let reading = interruptedAt(heldMemory(), reader: reader, registers: FrameRegisters.held(heldRegisters()), offset: offset)
+	expectElements(elementsOf(heldMemory(), reader: reader, reading: reading, name: name), wanted: wanted, what: "{name} at {offset}")
+end 'expectAt'
+
 test 'a held element holds only over its code'
 	let reader = heldSidecar(mxdbg.MxdbgLocKind.register, elementValue: 2)
 	for offset in [0, 3, 8] 'outside'
-		let reading = interruptedAt(heldMemory(), reader: reader, registers: FrameRegisters.held(heldRegisters()), offset: offset as Count)
-		expectElements(elementsOf(heldMemory(), reader: reader, reading: reading, name: "a"), wanted: "10 20 30", what: "at {offset}")
+		expectAt(reader, offset: offset as Count, name: "a", wanted: "10 20 30")
 	end 'outside'
 end 'a held element holds only over its code'
 
@@ -908,6 +914,17 @@ test 'a held element of a buffer whose address the view cannot read hides the wo
 	let reader = heldSidecar(mxdbg.MxdbgLocKind.register, elementValue: 2)
 	expectHeld(reader, reading: Reading.framed(heldFramePointer), hides: true, a: "10 {optimizedOutReason} 30", b: "40 {optimizedOutReason} 60")
 end 'a held element of a buffer whose address the view cannot read hides the word at its offset of every buffer'
+
+test 'a held element at an index is the one of its array, and where nothing says the index, or which array, each shows what may be it'
+	for (indexKind, index, boxKind, wanted) in [(mxdbg.MxdbgLocKind.constant, 2, mxdbg.MxdbgLocKind.register, "10 20 99"), (mxdbg.MxdbgLocKind.constant, 0, mxdbg.MxdbgLocKind.register, "99 20 30"), (mxdbg.MxdbgLocKind.optimizedOut, 0, mxdbg.MxdbgLocKind.register, ""), (mxdbg.MxdbgLocKind.constant, 2, mxdbg.MxdbgLocKind.optimizedOut, "10 20 30")] 'kinds'
+		var w = heldArrays()
+		w.addHeld(4, codeEnd: 8, baseKind: boxKind, baseValue: 3, offset: 16, elementKind: mxdbg.MxdbgLocKind.register, elementValue: 2, elementFlags: mxdbg.MxdbgHeldFlagIndexed)
+		w.addHeld(4, codeEnd: 8, baseKind: mxdbg.MxdbgLocKind.optimizedOut, baseValue: 0, offset: 0, elementKind: indexKind, elementValue: index as mxdbg.MxdbgRecordFigure, elementFlags: mxdbg.MxdbgHeldFlagIndex)
+		let reader = readSidecar(w)
+		expectAt(reader, offset: 4, name: "a", wanted: wanted)
+		expectAt(reader, offset: 4, name: "b", wanted: "40 50 60")
+	end 'kinds'
+end 'a held element at an index is the one of its array, and where nothing says the index, or which array, each shows what may be it'
 
 // expectLent holds what the arrays of reader show at the offset 4, whose held word a call has or has just given back: any number may be it where
 // the frame does not tell its buffer, and it alone is it, shown as word, where the frame keeps the register that does.

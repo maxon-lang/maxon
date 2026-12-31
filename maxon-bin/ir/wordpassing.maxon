@@ -370,7 +370,7 @@ function holdLent(mutates l Lowerer, p ast.Project, ms ast.ModuleState, callee a
 		for owed in l.writeBacks 'lent'
 			match owed 'owed'
 				relend(place, given) then holdLentVariable(l, held: held, word: i, place: place, isLent: given == addr)
-				element(_, _, _, _) then continue 'lent'
+				element(_, _, _, _, _) then continue 'lent'
 				byteAt(_, _, _) then continue 'lent'
 				word(_, _, _, _) then continue 'lent'
 				retag(_, _, _, _, _) then continue 'lent'
@@ -416,11 +416,22 @@ function markAddressed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		let param = applyType(l, p: p, ms: ms, t: c.info(p).paramSpecAt(i).ty)
 		if not ast.isByAddress(c.info(p).paramSpecAt(i).conv) or not isOneNumber(ms.types, reads: p.types, t: param) then continue 'arguments'
 		let made = l.b.f.instrAt(madeAt(l, r: argAt(l.args, index: first + i)))
-		let binding = slotBinding(l, slot: slotAddrSlot(made)) if made.op == Opcode.opSlotAddr else noBinding
+		let slot = slotAddrSlot(made) if made.op == Opcode.opSlotAddr else noSlotLent
+		let binding = slotBinding(l, slot: slot) if slot != noSlotLent else noBinding
 		if binding != noBinding then markLent(l, binding: binding, word: word)
+		if slot != noSlotLent then markCopyLent(l, slot: slot, word: word)
 		word = word + 1
 	end 'arguments'
 end 'markAddressed'
+
+// markCopyLent says of the place that slot, whose address a call passes, stands for that the function called has its word, where it has it
+// apart (markCopies).
+function markCopyLent(mutates l Lowerer, slot Count, word Count)
+	for n in 0 upto l.heldCopies.count() 'copies'
+		let copy = table.itemAt(l.heldCopies, at: n).clone()
+		if copy.slot == slot and copy.isWord then markLent(l, binding: copy.word, word: mxdbg.mxdbgGivenCopy(word))
+	end 'copies'
+end 'markCopyLent'
 
 // markCopies says of each place whose word a call changes in a slot of the frame's own that it has no value while the call that has just been
 // emitted runs.
@@ -522,31 +533,41 @@ end 'isHeldWord'
 
 // holdWord holds the word at the offset from the address in base, which lies there as bits says. Nothing says what it holds yet.
 function holdWord(mutates l Lowerer, base Reg, offset Count, bits AccessCode) returns Count
+	let (place, word) = heldEntries(l, offset: offset, bits: bits)
+	nowHolds(l, binding: place, r: base)
+	return word
+end 'holdWord'
+
+// heldEntries makes the entries of a held word: that of the address it is found from, and its own, at the offset from there.
+function heldEntries(mutates l Lowerer, offset Count, bits AccessCode) returns (Count, Count)
 	let place = l.b.f.debug.count()
 	l.b.f.debug.push(DebugEntry.held(noBinding, piece: noPiece, binding: noBinding))
 	let word = l.b.f.debug.count()
 	l.b.f.debug.push(DebugEntry.held(noBinding, piece: offset, binding: place, bits: bits))
-	nowHolds(l, binding: place, r: base)
-	return word
-end 'holdWord'
+	return (place, word)
+end 'heldEntries'
 
 // holdCopied holds, over the call that is about to be made, the place that owed names, whose word the call changes in a slot.
 function holdCopied(mutates l Lowerer, owed WriteBack)
 	if not l.b.keepsSpans then return
 	match owed 'owed'
-		element(_, arr, _, slot) then holdBufferCopy(l, arr: arr, slot: slot)
-		byteAt(at, slot, place) then holdPlaceCopy(l, addr: at, place: place, slot: slot, isWord: l.b.f.instrAt(madeAt(l, r: at)).op == Opcode.opFieldAddr)
+		element(_, arr, index, slot, place) then holdElementCopy(l, arr: arr, index: index, slot: slot, place: place)
+		byteAt(at, slot, place) then holdPlaceCopy(l, addr: at, place: place, slot: slot, isWord: true)
 		word(address, slot, place, _) then holdPlaceCopy(l, addr: address, place: place, slot: slot, isWord: true)
 		retag(address, slot, _, _, place) then holdPlaceCopy(l, addr: address, place: place, slot: slot, isWord: false)
 		relend(place, _) then endLentVariable(l, place: place)
 	end 'owed'
 end 'holdCopied'
 
-// holdBufferCopy holds the address of the buffer of the packed array arr: the byte's own is formed only as it is stored back.
-function holdBufferCopy(mutates l Lowerer, arr Reg, slot Count)
-	let word = holdWord(l, base: arr, offset: ast.arrayDataOffset, bits: wholeSlot)
-	holdCopy(l, word: word, slot: slot, isWord: false)
-end 'holdBufferCopy'
+// holdElementCopy holds the element at index of the packed array arr, by its index: its address is formed only as it is stored back.
+function holdElementCopy(mutates l Lowerer, arr Reg, index Reg, slot Count, place Placed)
+	let (base, word) = heldEntries(l, offset: ast.arrayDataOffset, bits: slotBitsOf(bitsMoved(place)))
+	let at = l.b.f.debug.count()
+	l.b.f.debug.push(DebugEntry.held(noBinding, piece: indexPiece, binding: word))
+	nowHolds(l, binding: base, r: arr)
+	nowHolds(l, binding: at, r: index)
+	holdCopy(l, word: word, slot: slot, isWord: true)
+end 'holdElementCopy'
 
 function holdPlaceCopy(mutates l Lowerer, addr Reg, place Placed, slot Count, isWord bool)
 	let word = holdPlace(l, addr: addr, bits: slotBitsOf(bitsMoved(place)))
@@ -563,7 +584,7 @@ end 'holdCopy'
 function releaseCopy(mutates l Lowerer, owed WriteBack)
 	if l.heldCopies.count() == 0 then return
 	let slot = match owed 'owed'
-		element(_, _, _, slot) gives slot
+		element(_, _, _, slot, _) gives slot
 		byteAt(_, slot, _) gives slot
 		word(_, slot, _, _) gives slot
 		retag(_, slot, _, _, _) gives slot
@@ -597,6 +618,9 @@ function release(mutates l Lowerer, binding Count)
 	for entry in [binding, l.b.f.debugAt(binding).binding] 'entries'
 		l.b.f.debug.push(DebugEntry.release(entry, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur)))
 	end 'entries'
+	if let index = try heldIndexOf(l.b.f, word: binding) 'indexed'
+		l.b.f.debug.push(DebugEntry.release(index, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur)))
+	end 'indexed'
 end 'release'
 
 // madeAt is the instruction that gives the register r, which was emitted not long before.

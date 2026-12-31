@@ -265,18 +265,28 @@ end 'readOf'
 // value.
 function requireHeldRefused(i Count, field Count, value MxdbgIndex, want String)
 	var w = heldWriter()
+	requireRefusedIn(w, i: i, field: field, value: value, want: want)
+end 'requireHeldRefused'
+
+// requireRefusedIn is requireHeldRefused of the sidecar that w builds.
+function requireRefusedIn(mutates w MxdbgWriter, i Count, field Count, value MxdbgIndex, want String)
 	var image = built(w)
 	let record = try (readDword(image, offset: MxdbgOffHeldTableOff) as Count) + i * MxdbgHeldEntrySize otherwise panic("a record past memory")
 	patchDword(image, offset: sumOf(record, b: field), value: value)
 	requireImageRefused(image, want: want)
-end 'requireHeldRefused'
+end 'requireRefusedIn'
+
+// addLentElement adds to main an element that a call has, offset bytes past the address in a register.
+function addLentElement(mutates w MxdbgWriter, offset MxdbgIndex, flags MxdbgIndex)
+	w.addHeld(0, codeEnd: 8, baseKind: MxdbgLocKind.register, baseValue: 3, offset: offset, elementKind: MxdbgLocKind.lent, elementValue: 0, elementFlags: flags)
+end 'addLentElement'
 
 test 'a held element says in how many bytes it lies, and by which sign it is extended, and one that says nothing takes a word'
 	var w = writerOfMain()
 	for (bytes, signed, offset) in [(1 as Count, false, 3 as MxdbgIndex), (2, true, 6), (4, true, 12)] 'narrow'
-		w.addHeld(0, codeEnd: 8, baseKind: MxdbgLocKind.register, baseValue: 3, offset: offset, elementKind: MxdbgLocKind.lent, elementValue: 0, elementFlags: mxdbgHeldWidthFlags(bytes, signed: signed))
+		addLentElement(w, offset: offset, flags: mxdbgHeldWidthFlags(bytes, signed: signed))
 	end 'narrow'
-	w.addHeld(0, codeEnd: 8, baseKind: MxdbgLocKind.register, baseValue: 3, offset: 16, elementKind: MxdbgLocKind.lent, elementValue: 0, elementFlags: 0)
+	addLentElement(w, offset: 16, flags: 0)
 	let r = readOf(built(w))
 	var said = ""
 	for i in 0 upto r.heldCount() 'records'
@@ -286,13 +296,21 @@ test 'a held element says in how many bytes it lies, and by which sign it is ext
 	if mxdbgHeldWidthFlags(2, signed: true) != 160 or mxdbgHeldWidthFlags(1, signed: false) != 16 then panic("the flags of a width")
 end 'a held element says in how many bytes it lies, and by which sign it is extended, and one that says nothing takes a word'
 
+test 'a held element at an index is followed by where the index is, over the same code'
+	var w = writerOfMain()
+	addLentElement(w, offset: 16, flags: mxdbgHeldWidthFlags(1, signed: false) or MxdbgHeldFlagIndexed)
+	w.addHeld(0, codeEnd: 8, baseKind: MxdbgLocKind.optimizedOut, baseValue: 0, offset: 0, elementKind: MxdbgLocKind.register, elementValue: 5, elementFlags: MxdbgHeldFlagIndex)
+	let r = readOf(built(w))
+	if not r.heldIsIndexed(0) or r.heldIsIndex(0) or r.heldBytes(0) != 1 or r.heldIsIndexed(1) or not r.heldIsIndex(1) then panic("the element or its index")
+	for (record, field, value, want) in [(1 as Count, MxdbgHeldCodeEnd, 9 as MxdbgIndex, "held element 1 is the index of no element right before it"), (0, MxdbgHeldOffset, 12, "held element 0 finds its buffer at offset 12, which is not a multiple of 8")] 'broken'
+		requireRefusedIn(w, i: record, field: field, value: value, want: want)
+	end 'broken'
+end 'a held element at an index is followed by where the index is, over the same code'
+
 test 'an odd offset is refused of a held element that takes more bytes than one'
 	var w = writerOfMain()
-	w.addHeld(0, codeEnd: 8, baseKind: MxdbgLocKind.register, baseValue: 3, offset: 4, elementKind: MxdbgLocKind.lent, elementValue: 0, elementFlags: mxdbgHeldWidthFlags(4, signed: false))
-	var image = built(w)
-	let record = readDword(image, offset: MxdbgOffHeldTableOff) as Count
-	patchDword(image, offset: sumOf(record, b: MxdbgHeldOffset), value: 6)
-	requireImageRefused(image, want: "held element 0 has offset 6, which is not a multiple of 4")
+	addLentElement(w, offset: 4, flags: mxdbgHeldWidthFlags(4, signed: false))
+	requireRefusedIn(w, i: 0, field: MxdbgHeldOffset, value: 6, want: "held element 0 has offset 6, which is not a multiple of 4")
 end 'an odd offset is refused of a held element that takes more bytes than one'
 
 test 'an invalid held element is refused by the reader'
@@ -309,7 +327,13 @@ test 'an invalid held element is refused by the reader'
 	for flags in [48 as MxdbgIndex, 112, 128, 176] 'widths'
 		requireHeldRefused(0, field: MxdbgHeldElementFlags, value: flags, want: "held element 0 has flags {flags}, which name no bytes that a value takes")
 	end 'widths'
-	requireHeldRefused(0, field: MxdbgHeldElementFlags, value: 256, want: "held element 0 has flags 256 that its value cannot carry")
+	requireHeldRefused(0, field: MxdbgHeldElementFlags, value: 1024, want: "held element 0 has flags 1024 that its value cannot carry")
+	requireHeldRefused(0, field: MxdbgHeldElementFlags, value: MxdbgHeldFlagIndex, want: "held element 0 is the index of no element right before it")
+	requireHeldRefused(0, field: MxdbgHeldElementFlags, value: MxdbgHeldFlagIndexed, want: "held element 1 stands where the index of the one before it does")
+	requireHeldRefused(1, field: MxdbgHeldElementFlags, value: MxdbgHeldFlagIndexed or MxdbgLocalFlagConstantWords, want: "the last of 2 held elements has its index past the table")
+	for flags in [MxdbgHeldFlagIndexed or MxdbgHeldFlagIndex, MxdbgHeldFlagIndex or mxdbgHeldWidthFlags(1, signed: false)] 'both'
+		requireHeldRefused(0, field: MxdbgHeldElementFlags, value: flags, want: "held element 0 has flags {flags}, which say both an element and an index")
+	end 'both'
 	requireHeldRefused(1, field: MxdbgHeldElementFlags, value: MxdbgLocalFlagIndirect, want: "held element 1 has flags 1 that its value cannot carry")
 	requireHeldRefused(1, field: MxdbgHeldElementValue, value: 4, want: "held element 1 names a constant word past the constant table")
 end 'an invalid held element is refused by the reader'

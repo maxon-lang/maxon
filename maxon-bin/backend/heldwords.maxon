@@ -2,10 +2,35 @@
 // the sidecar records them. Where an element's memory is not current is read from its entries alone (findStretches): from
 // each definition or end of it to the next release, along every path, whatever its values say. Over that code, where its
 // buffer's address and its value are comes from the records the locals' harvest makes of them as of any binding (add), and
-// a word none of those says anything of is optimized out, so that the debugger never reads it from memory.
+// a word none of those says anything of is optimized out, so that the debugger never reads it from memory. An element that a register
+// says the index of (ir.indexPiece) is held at that index.
+
+// HeldIndex is which element of a buffer a held word is, where a register, a slot or a number in the record says it.
+export union HeldIndex
+	none
+	at(place LocalFold)
+
+	function equals(other HeldIndex) returns bool
+		return match self 'index'
+			none gives not other.isKnown()
+			at(place) gives match other 'other'
+				none gives false
+				at(otherPlace) gives place.equals(otherPlace)
+			end 'other'
+		end 'index'
+	end 'equals'
+
+	function isKnown() returns bool
+		return match self 'index'
+			none gives false
+			at(_) gives true
+		end 'index'
+	end 'isKnown'
+end 'HeldIndex'
 
 // DebugHeld is a held element over a stretch of a unit's code, from start up to stop: offset bytes into the buffer whose
-// address is base, in the bytes that bits says (ir.DebugEntry), its word is element. A figure that is inData is an offset into
+// address is base, in the bytes that bits says (ir.DebugEntry), its word is element. With an index, the address of the buffer is
+// itself offset bytes past base, and the element is at the index in it. A figure that is inData is an offset into
 // CodeUnit.debugData.
 export type DebugHeld
 	export var start as Count
@@ -14,9 +39,10 @@ export type DebugHeld
 	export var bits as ir.AccessCode
 	export var base as LocalFold
 	export var element as LocalFold
+	export var index as HeldIndex
 
-	static function make(start Count, stop Count, offset Count, bits ir.AccessCode, consumes base LocalFold, consumes element LocalFold) returns DebugHeld
-		return DebugHeld{start: start, stop: stop, offset: offset, bits: bits, base: base, element: element}
+	static function make(start Count, stop Count, offset Count, bits ir.AccessCode, consumes base LocalFold, consumes element LocalFold, consumes index HeldIndex) returns DebugHeld
+		return DebugHeld{start: start, stop: stop, offset: offset, bits: bits, base: base, element: element, index: index}
 	end 'make'
 end 'DebugHeld'
 
@@ -100,7 +126,7 @@ type HeldHarvest
 			ownPast.push(0)
 		end 'grow'
 		for h in 0 upto f.debug.count() 'elements'
-			if isHeldElement(f, i: h) then self.walkElement(f, fn: fn, s: s, events: events, exits: exits, h: h)
+			if f.debugAt(h).isHeldElement() then self.walkElement(f, fn: fn, s: s, events: events, exits: exits, h: h)
 		end 'elements'
 	end 'findStretches'
 
@@ -202,18 +228,20 @@ type HeldHarvest
 		let stretches = rowsInOrder(placedBinding, starts: placedStart, nodes: nodes)
 		let registers = baseRegisters(f)
 		// The elements of one buffer and offset, each chained to the one before it: an earlier one is of a loop of a copy
-		// inside the loop of a later one, whose own record of the word holds only where the earlier one's does not.
+		// inside the loop of a later one, whose own record of the word holds only where the earlier one's does not. Those of an index
+		// are of calls, and two that one address and offset name are two elements.
 		var lastOfKey = table.IntMap.new() as table.IntMap with Count
 		var earlier = project.CountList.filled(nodes, value: noElement)
 		var spans = Array.create(0) as Array with HeldSpans
 		var spanOf = project.CountList.filled(nodes, value: noElement)
 		var records = exchange(placed, value: DebugHeldList.create(0))
 		for h in 0 upto nodes 'elements'
-			if not isHeldElement(f, i: h) then continue 'elements'
+			if not f.debugAt(h).isHeldElement() then continue 'elements'
 			var own = HeldSpans.merged(stretches, row: h, starts: placedStart, stops: placedStop)
 			let base = f.debugAt(h).binding
 			let register = table.itemAt(registers, at: base)
-			if register != noElement 'chained'
+			let index = try ir.heldIndexOf(f, word: h) otherwise noElement
+			if register != noElement and index == noElement 'chained'
 				let key = try f.debugAt(h).piece * regStride + register otherwise panic("backend: a held element past a count")
 				if let slot = try lastOfKey.find(key) 'chain'
 					table.setItemAt(earlier, at: h, value: lastOfKey.valueAt(slot))
@@ -225,7 +253,7 @@ type HeldHarvest
 					inner = table.itemAt(earlier, at: inner)
 				end 'inner'
 			end 'chained'
-			self.cut(records, f: f, pieces: pieces, h: h, spans: own)
+			self.cut(records, f: f, pieces: pieces, h: h, index: index, spans: own)
 			table.setItemAt(spanOf, at: h, value: spans.count())
 			spans.push(own)
 		end 'elements'
@@ -243,11 +271,13 @@ type HeldHarvest
 	end 'finish'
 
 	// cut adds to records the records of the element h over its spans: each stretch over which the record of its buffer's
-	// address and that of its value are one place each, optimized out where none says.
-	function cut(mutates records DebugHeldList, f ir.IrFunction, pieces table.Csr, h Count, spans HeldSpans)
+	// address and that of its value are one place each, and that of its index, whose entry is index, where it has one, optimized out where
+	// none says.
+	function cut(mutates records DebugHeldList, f ir.IrFunction, pieces table.Csr, h Count, index Count, spans HeldSpans)
 		let element = f.debugAt(h)
 		var base = PieceCursor.of(pieces, row: element.binding)
 		var value = PieceCursor.of(pieces, row: h)
+		var which = PieceCursor.of(pieces, row: h if index == noElement else index)
 		for i in 0 upto spans.starts.count() 'spans'
 			var at = spans.starts.get(i)
 			let stop = table.itemAt(spans.stops, at: i)
@@ -255,7 +285,15 @@ type HeldHarvest
 				var next = stop
 				let address = self.pieceAt(base, pieces: pieces, at: at, next: next)
 				let word = self.pieceAt(value, pieces: pieces, at: at, next: next)
-				pushHeld(records, start: at, stop: next, offset: element.piece, bits: element.bits, base: address, element: word)
+				if index == noElement 'fixed'
+					pushHeld(records, held: DebugHeld.make(at, stop: next, offset: element.piece, bits: element.bits, base: address, element: word, index: HeldIndex.none))
+					at = next
+					continue 'records'
+				end 'fixed'
+				var place = self.pieceAt(which, pieces: pieces, at: at, next: next)
+				// A constant past the bits of a record's figure is the index of no element.
+				if place.inData then place = nowhere()
+				pushHeld(records, held: DebugHeld.make(at, stop: next, offset: element.piece, bits: element.bits, base: address, element: word, index: HeldIndex.at(place)))
 				at = next
 			end 'records'
 		end 'spans'
@@ -276,9 +314,14 @@ type HeldHarvest
 			end 'holds'
 			next = min(next, start)
 		end 'ahead'
-		return LocalFold.make(mxdbg.MxdbgLocKind.optimizedOut, value: 0, inData: false)
+		return nowhere()
 	end 'pieceAt'
 end 'HeldHarvest'
+
+// nowhere is the place of what neither a register nor a slot holds.
+function nowhere() returns LocalFold
+	return LocalFold.make(mxdbg.MxdbgLocKind.optimizedOut, value: 0, inData: false)
+end 'nowhere'
 
 // markOwnBlocks stamps with mark each block that the entries of the row of events are anchored in, and keeps there the first
 // of them and the one past the last.
@@ -349,11 +392,6 @@ type HeldSpans
 	end 'subtract'
 end 'HeldSpans'
 
-// isHeldElement is whether entry i of f's debug list is a held element's.
-function isHeldElement(f ir.IrFunction, i Count) returns bool
-	return f.debugAt(i).kind == ir.DebugKind.debugHeld and f.debugAt(i).piece != ir.noPiece
-end 'isHeldElement'
-
 union BlockTail
 	initial
 	endsAt(offset Count)
@@ -410,16 +448,15 @@ function baseRegisters(f ir.IrFunction) returns project.CountList
 	return registers
 end 'baseRegisters'
 
-// pushHeld adds to records the element at offset over the code from start up to stop, or takes the last on to stop where it
-// is the same and goes on into it.
-function pushHeld(mutates records DebugHeldList, start Count, stop Count, offset Count, bits ir.AccessCode, consumes base LocalFold, consumes element LocalFold)
+// pushHeld adds held to records, or takes the last on to its stop where it is the same and goes on into it.
+function pushHeld(mutates records DebugHeldList, consumes held DebugHeld)
 	let n = records.count()
 	if n > 0 'extends'
 		let last = try records.get(table.predecessor(n)) otherwise panic("backend: a held record past the list")
-		if last.stop == start and last.offset == offset and last.bits == bits and last.base.equals(base) and last.element.equals(element) 'same'
-			(try records.get(table.predecessor(n)) otherwise panic("backend: a held record past the list")).stop = stop
+		if last.stop == held.start and last.offset == held.offset and last.bits == held.bits and last.base.equals(held.base) and last.element.equals(held.element) and last.index.equals(held.index) 'same'
+			(try records.get(table.predecessor(n)) otherwise panic("backend: a held record past the list")).stop = held.stop
 			return
 		end 'same'
 	end 'extends'
-	records.push(DebugHeld.make(start, stop: stop, offset: offset, bits: bits, base: base, element: element))
+	records.push(held)
 end 'pushHeld'
