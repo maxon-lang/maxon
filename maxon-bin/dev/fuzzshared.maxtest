@@ -89,6 +89,21 @@ function walkedAsWorker(mutates options FuzzOptions, first Count, count Count, a
 	return said
 end 'walkedAsWorker'
 
+// requireComparedAndOwed adds what the drawn seed's checks came to to the tally, and requires that they were compared, differ in
+// nothing and leave its comparison owed.
+function requireComparedAndOwed(mutates options FuzzOptions, seed Count, mutates tally FuzzTally)
+	try judgeComparisons(options, seed: seed, tally: tally) otherwise (fault) 'differed'
+		panic("fuzz: {fault.message()}")
+	end 'differed'
+	if tally.failures != 0 or tally.sharedCompared != 1 then panic("fuzz: seed {seed} has {tally.failures} failures and {tally.sharedCompared} compared seeds")
+	if options.interpreter.rerunFirst(table.successor(seed)) != seed then panic("fuzz: seed {seed} owes no comparison")
+end 'requireComparedAndOwed'
+
+// judgeHeldBeside judges heldProgram as the program of code that breaks no rule beside the main one of seed.
+function judgeHeldBeside(mutates options FuzzOptions, seed Count, mutates tally FuzzTally)
+	try judgeBeside(options, seed: seed, program: heldProgram(), beside: BesideProgram.lawful, libraries: driver.noFixLibraries(), shared: driver.SharedRuntime.none(options.base.scratches), tally: tally) otherwise panic("fuzz: an output of the judge cannot be written")
+end 'judgeHeldBeside'
+
 // firstComparedSeed is the first seed whose checks are compared.
 function firstComparedSeed() returns Count
 	for seed in 1 upto 100 'seeds'
@@ -286,9 +301,7 @@ test 'the splits lane compares a drawn seed that runs no form by its diagnostics
 	options.interpreter.startSeed(seed, count: 2)
 	var tally = FuzzTally.ofSeed(0)
 	judgeSplits(options, seed: seed, library: library, libraries: hostLibraries(1, given: options.base), tally: tally)
-	try judgeComparisons(options, seed: seed, tally: tally) otherwise ignore
-	if tally.failures != 0 or tally.sharedCompared != 1 then panic("fuzz: seed {seed} has {tally.failures} failures and {tally.sharedCompared} compared seeds")
-	if options.interpreter.rerunFirst(seed + 1) != seed then panic("fuzz: seed {seed} owes no comparison")
+	requireComparedAndOwed(options, seed: seed, tally: tally)
 	differences.stop()
 	process.ended()
 end 'the splits lane compares a drawn seed that runs no form by its diagnostics, and still owes the comparison'
@@ -319,6 +332,26 @@ test 'an accepted check that was compared pays what is owed, whatever else the s
 	differences.stop()
 	process.ended()
 end 'an accepted check that was compared pays what is owed, whatever else the seed came to'
+
+test 'a program beside the main one is compared on a drawn seed, and leaves what is owed to a main program'
+	var process = driver.TestProcess.start()
+	let differences = spawn SharedDifferences.create()
+	var options = checkingOptions(process, lane: FuzzLane.standard, found: differences.handle)
+	let drawn = owingSeed()
+	options.interpreter.startSeed(drawn, count: 4)
+	checkedOnly(options, program: refusedProgram())
+	var tally = FuzzTally.ofSeed(0)
+	judgeHeldBeside(options, seed: drawn, tally: tally)
+	requireComparedAndOwed(options, seed: drawn, tally: tally)
+	let later = drawn + 1
+	options.interpreter.startSeed(later, count: 4)
+	judgeHeldBeside(options, seed: later, tally: tally)
+	let owedChecks = options.interpreter.taken()
+	if owedChecks.checks != 0 then panic("fuzz: a program beside an owed seed is compared, and cannot pay")
+	removeKept(options.record)
+	differences.stop()
+	process.ended()
+end 'a program beside the main one is compared on a drawn seed, and leaves what is owed to a main program'
 
 // calling is module with calls of the functions named.
 function calling(consumes held driver.LoweredModule, names StringArray) returns driver.LoweredModule
@@ -370,7 +403,7 @@ test 'the differences of forms that are checked at once are said in the order of
 	let differences = spawn SharedDifferences.create()
 	for place in [2, 0, 3, 1] as project.CountList 'places'
 		let result = ComparedCheck.differs("form {place}") if place < 3 else ComparedCheck.alike
-		try differences.compared(result, accepted: true, place: place) otherwise panic("fuzz: the difference of a compared check is lost")
+		try differences.compared(result, pays: true, place: place) otherwise panic("fuzz: the difference of a compared check is lost")
 	end 'places'
 	let found = try await differences.taken() otherwise panic("fuzz: the differences of the compared checks are lost")
 	differences.stop()

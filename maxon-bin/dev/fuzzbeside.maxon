@@ -14,6 +14,7 @@ enum BesideProgram
 	narrowed = "-narrowed"
 	traded = "-traded"
 	made = "-made"
+	lawful = "-lawful"
 
 	// lane is the lane whose seeds have it.
 	function lane() returns FuzzLane
@@ -24,7 +25,8 @@ enum BesideProgram
 			switched or
 			expressed or
 			traded or
-			made gives FuzzLane.standard
+			made or
+			lawful gives FuzzLane.standard
 			words or
 			narrowed gives FuzzLane.ownership
 		end 'program'
@@ -42,6 +44,7 @@ enum BesideProgram
 			narrowed gives try dev.fuzz.generateNarrow(seed)
 			traded gives try dev.fuzz.generateTraded(seed)
 			made gives try dev.fuzz.generateMadeConstants(seed)
+			lawful gives dev.fuzz.generateLawful(seed)
 		end 'program'
 	end 'generated'
 
@@ -57,6 +60,7 @@ enum BesideProgram
 			narrowed gives "of narrow numbers"
 			traded gives "of swaps of lent places"
 			made gives "of constants that generic factories make"
+			lawful gives "of code that breaks no rule"
 		end 'program'
 	end 'told'
 
@@ -70,7 +74,8 @@ enum BesideProgram
 			words or
 			narrowed or
 			traded or
-			made gives false
+			made or
+			lawful gives false
 			parted gives true
 		end 'program'
 	end 'endsInPanic'
@@ -79,7 +84,8 @@ enum BesideProgram
 	// refusal for one is a fault as any other.
 	function untries() returns bool
 		return match self 'program'
-			emptied gives true
+			emptied or
+			lawful gives true
 			parted or
 			givenBack or
 			switched or
@@ -130,9 +136,25 @@ function besideRunFault(outcome GeneratedRun, beside BesideProgram) throws drive
 	try writtenRunFault(outcome, judged: outcome.oracleFailures, claims: true, refusal: "the checker refuses it", written: "a program {beside.told()}", endsInPanic: beside.endsInPanic())
 end 'besideRunFault'
 
-// judgeBeside judges a program that stands beside a seed's main one. It is no program of the run's counts.
-function judgeBeside(options FuzzOptions, seed Count, program dev.fuzz.GeneratedProgram, beside BesideProgram, libraries driver.FixLibraries, shared driver.SharedRuntime, mutates tally FuzzTally) throws ast.OutputRefusal
-	let judged = untriedProgram(options, program: program.clone(), stem: "{recordedStem}{beside.rawValue}", libraries: libraries, runs: true, untries: beside.untries())
+// judgedBeside checks and runs a program that stands beside a seed's main one, under the name it is kept as.
+function judgedBeside(options FuzzOptions, consumes program dev.fuzz.GeneratedProgram, beside BesideProgram, libraries driver.FixLibraries) returns JudgedProgram
+	return untriedProgram(options, program: program, stem: "{recordedStem}{beside.rawValue}", libraries: libraries, runs: true, untries: beside.untries())
+end 'judgedBeside'
+
+// judgeBesides judges the programs that stand beside a seed's main one and are judged by no lane, whatever the main one came to,
+// until one has failed the seed. A run that builds no executable leaves a program that ends in a panic be.
+function judgeBesides(mutates options FuzzOptions, seed Count, others FormPrograms, libraries driver.FixLibraries, shared driver.SharedRuntime, mutates tally FuzzTally) throws ast.OutputRefusal
+	for held in others 'beside'
+		let beside = try held.judge.beside() otherwise continue 'beside'
+		if tally.failures == 0 and (options.native or not beside.endsInPanic()) then try judgeBeside(options, seed: seed, program: held.program, beside: beside, libraries: libraries, shared: shared, tally: tally)
+	end 'beside'
+end 'judgeBesides'
+
+// judgeBeside judges a program that stands beside a seed's main one. It is no program of the run's counts, and its check pays no
+// comparison that is owed (InterpreterChecks).
+function judgeBeside(mutates options FuzzOptions, seed Count, program dev.fuzz.GeneratedProgram, beside BesideProgram, libraries driver.FixLibraries, shared driver.SharedRuntime, mutates tally FuzzTally) throws ast.OutputRefusal
+	options.interpreter.judgesBeside()
+	let judged = judgedBeside(options, program: program.clone(), beside: beside, libraries: libraries)
 	let outcome = judged.outcome
 	try besideRunFault(outcome, beside: beside) otherwise (fault) 'refused'
 		fail(tally, options: options, seed: seed, message: "a program {beside.told()}: {fault.message()}")

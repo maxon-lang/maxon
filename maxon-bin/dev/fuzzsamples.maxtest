@@ -25,10 +25,24 @@ let mainLazySeeds = [900012332 as Count, 900012591 as Count]
 // Divisors that are a conditional between two zeros (E3103).
 let mainDivisorSeeds = [910004446 as Count, 910014175 as Count, 910014762 as Count]
 
-// A loop whose body holds a try that covers nothing, whose handler or block changes what the code after the loop reads, which is
-// as unreachable before fix removes the try as after (E3057), or whose handler alone would break the loop's invariant, which a
-// continue before the try asks (E3945), or would open the way to accesses that a try covers and to a store in generic code (E3057).
-let mainNeedlessSeeds = [900012187 as Count, 920000223 as Count, 920000225 as Count]
+// A loop whose body holds a try that covers nothing, whose handler changes what the code after the loop reads, which is as
+// unreachable before fix removes the try as after (E3057).
+let mainNeedlessSeeds = [900012187 as Count]
+
+// Seeds whose program of code that breaks no rule has such loops (idle): a handler or block that changes what the code after the
+// loop reads (E3057), or a handler alone that would break the loop's invariant, which a continue before the try asks (E3945), or
+// would open the way to accesses that a try covers and to a store in generic code (E3057).
+let lawfulNeedlessSeeds = [920000223 as Count, 920000225 as Count]
+
+// Seeds whose programs of code that breaks no rule have each part that only some seeds take between them: holders, idle, and
+// eithers with tupled.
+let lawfulSampleSeeds = [27 as Count, 7 as Count, 4 as Count]
+
+// The function of each part of the code that breaks no rule, which the main program has none of.
+let lawfulFunctions = ["knots", "crowd", "folded", "doubles", "floatSides", "holders", "idle", "eithers", "tupled"]
+
+// A seed whose main program the checker refuses, whose program of code that breaks no rule has idle.
+let refusedMainSeed = 75 as Count
 
 // Seeds with a program of switches beside the main one.
 let switchSampleSeeds = [16 as Count, 17 as Count, 27 as Count, 78 as Count]
@@ -79,23 +93,34 @@ let pressureWidestShapes = ["crowdPair", "crowdPair", "crowdStacked", "crowdStac
 // SampleVerdict judges what a program of a seed came to.
 typealias SampleVerdict = function(JudgedProgram, FuzzOptions, Count)
 
-// judgeSamples has verdict judge the programs of the seeds as a run of the lane's generator judges them: every one, only checked, or,
-// with runs, the main one of each seed, run too.
-function judgeSamples(lane FuzzLane, seeds project.CountList, runs bool, verdict SampleVerdict)
+// SampleStep takes one seed of a test's samples, with the options of a run of the lane and the libraries that a fix needs.
+typealias SampleStep = function(FuzzOptions, driver.FixLibraries, Count)
+
+// overSampleSeeds has step take each of the seeds in a process of the test's own, with the libraries of a fix where fixes is.
+function overSampleSeeds(lane FuzzLane, seeds project.CountList, fixes bool, step SampleStep)
 	var process = driver.TestProcess.start()
 	var options = FuzzOptions.new(process.options(driver.checkoutHome()))
 	options.lane = lane
-	let library = checkoutLibrary(options)
-	let libraries = driver.prepareFixLibraries(driver.knownTargetFlags(), programs: seeds.count(), given: options.base)
+	let libraries = driver.prepareFixLibraries(driver.knownTargetFlags(), programs: seeds.count(), given: options.base) if fixes else driver.noFixLibraries()
 	for seed in seeds 'seeds'
-		let written = seedPrograms(options, seed: seed, library: library)
-		let programs = [written.program.clone()] if runs else written.forms()
-		for program in programs 'programs'
-			verdict(judgedProgram(options, program: program.clone(), libraries: libraries, runs: runs), options, seed)
-		end 'programs'
+		step(options, libraries, seed)
 	end 'seeds'
 	process.ended()
+end 'overSampleSeeds'
+
+// judgeSamples has verdict judge the programs of the seeds as a run of the lane's generator judges them: every one, only checked, or,
+// with runs, the main one of each seed, run too.
+function judgeSamples(lane FuzzLane, seeds project.CountList, runs bool, verdict SampleVerdict)
+	overSampleSeeds(lane, seeds: seeds, fixes: true, step: function(options FuzzOptions, libraries driver.FixLibraries, seed Count) gives judgeSample(options, libraries: libraries, seed: seed, runs: runs, verdict: verdict))
 end 'judgeSamples'
+
+function judgeSample(options FuzzOptions, libraries driver.FixLibraries, seed Count, runs bool, verdict SampleVerdict)
+	let written = seedPrograms(options, seed: seed, library: checkoutLibrary(options))
+	let programs = [written.program.clone()] if runs else written.forms()
+	for program in programs 'programs'
+		verdict(judgedProgram(options, program: program.clone(), libraries: libraries, runs: runs), options, seed)
+	end 'programs'
+end 'judgeSample'
 
 // requireSampleChecks checks the programs of the seeds, without running them, and panics at the first refusal the run fails for.
 function requireSampleChecks(lane FuzzLane, generator String, seeds project.CountList)
@@ -140,22 +165,20 @@ test 'main generator programs with a needless try in a loop pass the checker aft
 	requireMainSampleChecks(mainNeedlessSeeds)
 end 'main generator programs with a needless try in a loop pass the checker after the fix'
 
-// requireSampleRuns requires that the program beside the main one of each of the seeds passes the checker and gives in the
-// interpreter what it was computed to give.
+// requireSampleRuns requires that the program beside the main one of each of the seeds, judged as a run judges it, passes the
+// checker and gives in the interpreter what it was computed to give.
 function requireSampleRuns(beside BesideProgram, seeds project.CountList)
-	var process = driver.TestProcess.start()
-	var options = FuzzOptions.new(process.options(driver.checkoutHome()))
-	options.lane = beside.lane()
-	for seed in seeds 'seeds'
-		let program = try beside.generated(seed) otherwise panic("fuzz: seed {seed} has no program {beside.told()}: choose one that does")
-		let outcome = runRecorded(options, program: program, stem: recordedStem, everySchedule: false, runs: true)
-		try besideRunFault(outcome, beside: beside) otherwise (fault) 'faulted'
-			panic("fuzz: seed {seed}: {fault.message()}")
-		end 'faulted'
-		if printsWanted(beside) then requireWanted(outcome, seed: seed, what: "program {beside.told()}")
-	end 'seeds'
-	process.ended()
+	overSampleSeeds(beside.lane(), seeds: seeds, fixes: beside.untries(), step: function(options FuzzOptions, libraries driver.FixLibraries, seed Count) gives requireSampleRun(options, libraries: libraries, seed: seed, beside: beside))
 end 'requireSampleRuns'
+
+function requireSampleRun(options FuzzOptions, libraries driver.FixLibraries, seed Count, beside BesideProgram)
+	let program = try beside.generated(seed) otherwise panic("fuzz: seed {seed} has no program {beside.told()}: choose one that does")
+	let outcome = judgedBeside(options, program: program, beside: beside, libraries: libraries).outcome.clone()
+	try besideRunFault(outcome, beside: beside) otherwise (fault) 'faulted'
+		panic("fuzz: seed {seed}: {fault.message()}")
+	end 'faulted'
+	if printsWanted(beside) then requireWanted(outcome, seed: seed, what: "program {beside.told()}")
+end 'requireSampleRun'
 
 // printsWanted is whether the program prints the lines that it is held to before its own. The others compare what they compute
 // with a twin of it or with the generator's numbers, or are only held to the interpreter's run.
@@ -165,7 +188,8 @@ function printsWanted(beside BesideProgram) returns bool
 		words or
 		narrowed or
 		traded or
-		made gives true
+		made or
+		lawful gives true
 		emptied or
 		parted or
 		givenBack or
@@ -185,16 +209,71 @@ function requireLaneWanted(lane FuzzLane, seeds project.CountList)
 end 'requireLaneWanted'
 
 function requireHeldRun(outcome GeneratedRun, seed Count, what String)
+	requireCleanRun(outcome, seed: seed, what: what)
+	requireWanted(outcome, seed: seed, what: what)
+end 'requireHeldRun'
+
+// requireCleanRun requires that the program was accepted and ran with no fault.
+function requireCleanRun(outcome GeneratedRun, seed Count, what String)
 	if outcome.rejected then panic("fuzz: the {what} of seed {seed} is refused, choose a seed whose is not: {outcome.rejectedText}")
 	try runFault(outcome, judged: outcome.oracleFailures) otherwise (fault) 'faulted'
 		panic("fuzz: the {what} of seed {seed}: {fault.message()}")
 	end 'faulted'
-	requireWanted(outcome, seed: seed, what: what)
-end 'requireHeldRun'
+end 'requireCleanRun'
 
-test 'main generator programs print what their generator computed, and say what that is'
-	requireLaneWanted(FuzzLane.standard, seeds: mainHeldSeeds)
-end 'main generator programs print what their generator computed, and say what that is'
+test 'main generator programs run with no fault'
+	judgeSamples(FuzzLane.standard, seeds: mainHeldSeeds, runs: true, verdict: function(judged JudgedProgram, options FuzzOptions, seed Count) gives requireCleanRun(judged.outcome, seed: seed, what: "{options.lane.name} lane's program"))
+end 'main generator programs run with no fault'
+
+test 'programs of code that breaks no rule print what their generator computed'
+	requireSampleRuns(BesideProgram.lawful, seeds: lawfulSampleSeeds)
+end 'programs of code that breaks no rule print what their generator computed'
+
+test 'programs of code that breaks no rule with a needless try in a loop pass the checker after the fix and run'
+	requireSampleRuns(BesideProgram.lawful, seeds: lawfulNeedlessSeeds)
+end 'programs of code that breaks no rule with a needless try in a loop pass the checker after the fix and run'
+
+test 'the main program has none of the code that breaks no rule, which the program beside it calls'
+	var process = driver.TestProcess.start()
+	let options = FuzzOptions.new(process.options(driver.checkoutHome()))
+	let library = checkoutLibrary(options)
+	var everCalled = ast.StringList.create(0)
+	for seed in lawfulSampleSeeds 'seeds'
+		let main = seedPrograms(options, seed: seed, library: library).program.onlyText()
+		let beside = try BesideProgram.lawful.generated(seed) otherwise panic("fuzz: seed {seed} has no program beside it")
+		let called = beside.onlyText()
+		for name in lawfulFunctions 'functions'
+			if main.contains("{name}()") then panic("fuzz: the main program of seed {seed} has {name}")
+			if not called.contains("\t{name}()\n") then continue 'functions'
+			if not called.contains("function {name}()\n") then panic("fuzz: the program beside seed {seed} calls {name} and declares none")
+			everCalled.push(name.clone())
+		end 'functions'
+	end 'seeds'
+	for name in lawfulFunctions 'called'
+		if not everCalled.contains(name) then panic("fuzz: no sample seed calls {name}")
+	end 'called'
+	process.ended()
+end 'the main program has none of the code that breaks no rule, which the program beside it calls'
+
+test 'a seed whose main program the checker refuses fails for a fault of the program beside it, and passes for a sound one'
+	var process = driver.TestProcess.start()
+	var options = FuzzOptions.new(process.options(driver.checkoutHome()))
+	options.record = recordDirectory("besides")
+	let programs = seedPrograms(options, seed: refusedMainSeed, library: checkoutLibrary(options))
+	let libraries = driver.prepareFixLibraries(driver.knownTargetFlags(), programs: 1, given: options.base)
+	let shared = driver.SharedRuntime.none(options.base.scratches)
+	var tally = FuzzTally.ofSeed(0)
+	try judgeGeneratedProgram(options, seed: refusedMainSeed, program: programs.program.clone(), libraries: libraries, shared: shared, tally: tally) otherwise panic("fuzz: an output of the judge cannot be written")
+	if tally.failures != 0 or tally.rejectedCodes.isEmpty() then panic("fuzz: the main program of seed {refusedMainSeed} is not refused, choose a seed whose is")
+	try judgeBesides(options, seed: refusedMainSeed, others: programs.others, libraries: libraries, shared: shared, tally: tally) otherwise panic("fuzz: an output of the judge cannot be written")
+	if tally.failures != 0 then panic("fuzz: a sound program beside seed {refusedMainSeed} fails it")
+	var faulty = FormPrograms.create(0)
+	faulty.push(FormProgram.beside(BesideProgram.lawful, program: dev.fuzz.GeneratedProgram.oneFile(exitingProgram(1))))
+	try judgeBesides(options, seed: refusedMainSeed, others: faulty, libraries: libraries, shared: shared, tally: tally) otherwise panic("fuzz: an output of the judge cannot be written")
+	if tally.failures != 1 then panic("fuzz: a faulty program beside seed {refusedMainSeed} counts {tally.failures} failures")
+	removeKept(options.record)
+	process.ended()
+end 'a seed whose main program the checker refuses fails for a fault of the program beside it, and passes for a sound one'
 
 test 'proof programs print what their generator computed, and say what that is'
 	requireLaneWanted(FuzzLane.proofs, seeds: proofHeldSeeds)

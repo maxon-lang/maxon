@@ -2,8 +2,9 @@
 // made before its first seed, on which every check compiles, and, for one seed in comparedSeedsIn, a check made beside it
 // from nothing, which holds the whole library and whose diagnostics and lowered functions the check on the build is held to
 // (BuildText.differenceFromWhole). Where no check of such a seed finds no error, the comparison is owed, and the worker
-// compares the checks that find none of the seeds after it, until it has compared one. A run of one seed compares it, so that
-// the second run of a seed that overran and the rerun line of a failed one make the comparison that the first run made.
+// compares the checks that find none of the seeds after it, but those of the programs beside their main ones, until it has
+// compared one. A run of one seed compares it, so that the second run of a seed that overran and the rerun line of a failed one
+// make the comparison that the first run made.
 
 // comparedSeedsIn is how many seeds there are for each one whose checks are compared.
 let comparedSeedsIn = 8
@@ -19,23 +20,24 @@ function isOneSeedIn(seed Count, of DivisorCount) returns bool
 	return spreadHash((seed mod 0x100000000) as HashValue) mod (try of as HashValue otherwise panic("fuzz: a share of the seeds past a hash")) == 0
 end 'isOneSeedIn'
 
-// ComparedChecks are which checks of the seed in hand are compared: none, every one, or those that find no error.
+// ComparedChecks are which checks of the seed in hand are compared: none, every one, or those that can pay a comparison that is
+// owed, which are the ones that find no error in a program that stands beside no seed's main one.
 enum ComparedChecks
 	nothing
 	every
-	accepted
+	paying
 end 'ComparedChecks'
 
-// SeedComparisons is what the compared checks of one seed came to: how many there were, how many of them found no error,
-// and how each that differed differed, in the order of the places of their forms.
+// SeedComparisons is what the compared checks of one seed came to: how many there were, how many of them pay a comparison that
+// is owed, and how each that differed differed, in the order of the places of their forms.
 type SeedComparisons
 	var checks as Count
-	var accepted as Count
+	var paying as Count
 	var differences as ast.StringList
 	var places as project.CountList
 
 	static function none() returns SeedComparisons
-		return SeedComparisons{checks: 0, accepted: 0, differences: ast.StringList.create(0), places: project.CountList.create(0)}
+		return SeedComparisons{checks: 0, paying: 0, differences: ast.StringList.create(0), places: project.CountList.create(0)}
 	end 'none'
 end 'SeedComparisons'
 
@@ -49,9 +51,9 @@ service SharedDifferences has stopPolicy Drain
 	end 'create'
 
 	// compared takes what one compared check came to, of the form at place among those of its program.
-	export function compared(mutates self, consumes result ComparedCheck, accepted bool, place Count)
+	export function compared(mutates self, consumes result ComparedCheck, pays bool, place Count)
 		self.found.checks = table.successor(self.found.checks)
-		if accepted then self.found.accepted = table.successor(self.found.accepted)
+		if pays then self.found.paying = table.successor(self.found.paying)
 		let difference = try result.difference() otherwise return
 		var at = self.found.places.count()
 		while at > 0 and (try self.found.places.get(at - 1) otherwise panic("fuzz: a difference of no place")) > place 'later'
@@ -140,10 +142,12 @@ type InterpreterChecks
 	var compared as ComparedChecks
 	// owed is by the last seed drawn to be compared.
 	var owed as OwedComparison
+	// besideMain is whether the program in hand stands beside the seed's main one.
+	var besideMain as bool
 	var plant as driver.TestPlant
 
 	static function unprepared() returns InterpreterChecks
-		return InterpreterChecks{build: CheckLibrary.fromNothing, found: Reporting.unreported, compared: ComparedChecks.nothing, owed: OwedComparison.nothingOwed, plant: driver.TestPlant.clean}
+		return InterpreterChecks{build: CheckLibrary.fromNothing, found: Reporting.unreported, compared: ComparedChecks.nothing, owed: OwedComparison.nothingOwed, besideMain: false, plant: driver.TestPlant.clean}
 	end 'unprepared'
 
 	// ofWorker are the checks of a worker of lane: prepared, where the lane checks a program for the interpreter.
@@ -171,12 +175,13 @@ type InterpreterChecks
 	// (comparesAlone) or the run is of it alone, and, where a drawn seed before it is owed, those that find no error. Checks
 	// with no one to say what they find to compare none.
 	function startSeed(mutates self, seed Count, count Count)
+		self.besideMain = false
 		if not found.isReported() then return
 		if comparesAlone(seed) or count == 1 'drawn'
 			self.owed = OwedComparison.owedSince(seed)
 			self.compared = ComparedChecks.every
 		end 'drawn' else 'undrawn'
-			self.compared = ComparedChecks.accepted if owed.isOwed() else ComparedChecks.nothing
+			self.compared = ComparedChecks.paying if owed.isOwed() else ComparedChecks.nothing
 		end 'undrawn'
 	end 'startSeed'
 
@@ -187,6 +192,11 @@ type InterpreterChecks
 			nothingOwed gives seed
 		end 'owed'
 	end 'rerunFirst'
+
+	// judgesBeside says that the checks made from now on, until the next seed, are of programs beside the main one.
+	function judgesBeside(mutates self)
+		self.besideMain = true
+	end 'judgesBeside'
 
 	// paid says that the comparison that was owed has been made and counted.
 	function paid(mutates self)
@@ -215,13 +225,14 @@ type InterpreterChecks
 		end 'build'
 		let compiled = start.lowered(generatedSource(program), errs: errs)
 		if not build.isFromNothing() and not compiled.onBuild then panic("fuzz: a check for the interpreter is not compiled on the worker's build of the library")
-		if compared == ComparedChecks.every or (compared == ComparedChecks.accepted and errs.count() == 0) then self.compare(compiled, program: program, options: options, form: form, errs: errs, place: place)
+		let pays = errs.count() == 0 and not besideMain
+		if compared == ComparedChecks.every or (compared == ComparedChecks.paying and pays) then self.compare(compiled, program: program, options: options, form: form, errs: errs, pays: pays, place: place)
 		return compiled
 	end 'checked'
 
 	// compare checks program again from nothing, holding the whole library, and says how compiled, whose diagnostics are errs,
 	// differs from that.
-	function compare(compiled driver.CompiledProgram, program dev.fuzz.GeneratedProgram, options driver.Options, form String, errs diag.ErrorList, place Count)
+	function compare(compiled driver.CompiledProgram, program dev.fuzz.GeneratedProgram, options driver.Options, form String, errs diag.ErrorList, pays bool, place Count)
 		var whole = options.clone()
 		whole.holdsWholeLibrary = true
 		whole.plant = plant.clone()
@@ -232,7 +243,7 @@ type InterpreterChecks
 			result = ComparedCheck.differs("{form}: {driver.sharedDifference(change.message())}")
 		end 'differs'
 		match found.clone() 'found'
-			reportsTo(differences) then try differences.compared(result, accepted: errs.count() == 0, place: place) otherwise panic("fuzz: the difference of a compared check is lost")
+			reportsTo(differences) then try differences.compared(result, pays: pays, place: place) otherwise panic("fuzz: the difference of a compared check is lost")
 			unreported then panic("fuzz: a check is compared with no worker to say what it found to")
 		end 'found'
 	end 'compare'
@@ -246,12 +257,12 @@ function judgeComparisons(mutates options FuzzOptions, seed Count, mutates tally
 	let rerunFirst = options.interpreter.rerunFirst(seed)
 	if comparisons.checks > 0 then tally.countSharedCompared()
 	if comparisons.differences.isEmpty() 'alike'
-		if comparisons.accepted > 0 then options.interpreter.paid()
+		if comparisons.paying > 0 then options.interpreter.paid()
 		return
 	end 'alike'
 	let message = comparisons.differences.joined(separator: driver.newlineText)
 	let report = reportSeed(options, seed: seed, message: message, whole: tally.failures == 0 and tally.printsNextWhole(), rerunFirst: rerunFirst)
 	if tally.failures == 0 then tally.failures = 1
-	if comparisons.accepted > 0 then options.interpreter.paid()
+	if comparisons.paying > 0 then options.interpreter.paid()
 	throw driver.RunFault.failed(report)
 end 'judgeComparisons'
