@@ -800,14 +800,6 @@ export type Builder
 		return try sys.absolute(root, path: developmentCompilerPath())
 	end 'developmentCompiler'
 
-	// runnerFor is the executable that runs the command of the word for a gate whose maxon is the compiler at compiler.
-	export function runnerFor(command String, table hosts.Targets, compiler String) returns String throws sys.Failure
-		return match programOf(command) 'program'
-			maxon gives compiler.clone()
-			maxonDev gives try self.developmentCompiler(table, compiler: compiler)
-		end 'program'
-	end 'runnerFor'
-
 	// pairedDevelopment is the maxon-dev that lies beside a compiler, where the stamp beside them says it is of that compiler and
 	// of the sources as they are.
 	function pairedDevelopment(compiler String, development String, stampAt String) returns String throws sys.Failure
@@ -816,6 +808,12 @@ export type Builder
 		end 'other'
 		return development.clone()
 	end 'pairedDevelopment'
+
+	// stampPair writes the stamp by which developmentCompiler takes the maxon-dev that lies beside a compiler. The paths are
+	// absolute.
+	export function stampPair(compiler String, development String, stampAt String) throws sys.Failure
+		try sys.writeText(stampAt, text: try self.pairStamp(compiler, development: development))
+	end 'stampPair'
 
 	// crossBuild has the compiler of these sources build maxon and maxon-dev of them for the target into bin/{crossBuiltName}/, with
 	// the stamp of the pair. Neither build takes the cache.
@@ -830,8 +828,8 @@ export type Builder
 		let development = FilePath.joinedSpelling(crossBuilt, name: "{developmentName}{suffix}")
 		try self.crossBuildProgram(compiler, path: maxon, target: target, program: StringArray.create(0))
 		try self.crossBuildProgram(compiler, path: development, target: target, program: [developmentProgramFlag])
-		let stampPath = FilePath.joinedSpelling(crossBuilt, name: developmentStampName)
-		try sys.writeText(sys.inRoot(root, path: stampPath), text: try self.pairStamp(try sys.absolute(root, path: maxon), development: try sys.absolute(root, path: development)))
+		let stampPath = try sys.absolute(root, path: FilePath.joinedSpelling(crossBuilt, name: developmentStampName))
+		try self.stampPair(try sys.absolute(root, path: maxon), development: try sys.absolute(root, path: development), stampAt: stampPath)
 		print("cross-build: {maxon} and {development} built for {target}\n")
 	end 'crossBuild'
 
@@ -859,6 +857,8 @@ export type Builder
 			keptC1 gives try self.keptC1(table)
 			given(named) gives named.clone()
 		end 'builder'
+		// A checkout whose compiler is elsewhere has no directory for it yet.
+		try sys.makeDirectories(sys.inRoot(root, path: compilerDirectory))
 		// A build cut short leaves no stamp.
 		sys.remove(sys.inRoot(root, path: developmentStampPath()))
 		let args = try self.selfBuildArgs(compiler, path: path, extra: [developmentProgramFlag])

@@ -1,5 +1,6 @@
-// Which program of the compiler runs a command of its command line. The gate asks here before it starts one, so that a
-// command that moves between the programs changes this file alone.
+// Which program of the compiler runs a command of its command line, and what the gate's start of the command adds to it. The
+// gate starts a command through a Launcher, so that a command that moves between the programs, or takes the shipped compiler,
+// changes its row of the table here and nothing else.
 
 // Program is a program of the compiler: maxon, which is the gate's compiler, or maxon-dev, the development program, which is
 // built of the same sources when a step first needs it.
@@ -8,16 +9,143 @@ export enum Program
 	maxonDev
 end 'Program'
 
+// CaseCompiler is whether a start of a command is given `--compiler=<the maxon of its run>`, the shipped compiler that the
+// command's cases start.
+enum CaseCompiler
+	passed
+	notTaken
+end 'CaseCompiler'
+
 export let fuzzCommand = "fuzz"
 
 export let waitscanCommand = "waitscan"
 
-// developmentCommands are the commands that maxon-dev has and maxon has not, the rows of the table of commands of
-// docs/MAXON_DEV.md.
-let developmentCommands = [fuzzCommand, waitscanCommand]
+export let corpusCommand = "corpus"
 
-// programOf is the program that runs the command of the word.
-export function programOf(command String) returns Program
-	if developmentCommands.contains(command) then return Program.maxonDev
-	return Program.maxon
-end 'programOf'
+export let specTestCommand = "spec-test"
+
+export let ircountCommand = "ircount"
+
+let interpCommand = "interp"
+
+let caseCompilerFlag = "--compiler="
+
+type CommandRow
+	var program as Program
+	var caseCompiler as CaseCompiler
+
+	static function make(program Program, caseCompiler CaseCompiler) returns CommandRow
+		return CommandRow{program: program, caseCompiler: caseCompiler}
+	end 'make'
+end 'CommandRow'
+
+typealias CommandRows = Map with (String, CommandRow)
+
+// Commands is the table of the commands.
+export type Commands
+	var rows as CommandRows
+
+	export static function shipped() returns Commands
+		var listed = CommandRows.create()
+		listed.upsert(fuzzCommand, value: CommandRow.make(Program.maxonDev, caseCompiler: CaseCompiler.notTaken))
+		listed.upsert(waitscanCommand, value: CommandRow.make(Program.maxonDev, caseCompiler: CaseCompiler.notTaken))
+		listed.upsert(corpusCommand, value: CommandRow.make(Program.maxon, caseCompiler: CaseCompiler.passed))
+		// spec-test refuses --compiler=.
+		listed.upsert(specTestCommand, value: CommandRow.make(Program.maxon, caseCompiler: CaseCompiler.notTaken))
+		listed.upsert(interpCommand, value: CommandRow.make(Program.maxon, caseCompiler: CaseCompiler.notTaken))
+		listed.upsert(ircountCommand, value: CommandRow.make(Program.maxon, caseCompiler: CaseCompiler.notTaken))
+		return Commands{rows: listed}
+	end 'shipped'
+
+	// moved is the table with the command, which has a row, run by the program.
+	export function moved(command String, to Program) returns Commands
+		var listed = self.rows.clone()
+		if not listed.contains(command) then panic("gate: the table of commands has no row for {command}")
+		listed.upsert(command.clone(), value: CommandRow.make(to, caseCompiler: self.rowOf(command).caseCompiler))
+		return Commands{rows: listed}
+	end 'moved'
+
+	export function programOf(command String) returns Program
+		return self.rowOf(command).program
+	end 'programOf'
+
+	// developed are the commands that maxon-dev runs.
+	export function developed() returns StringArray
+		var out = StringArray.create(0)
+		for (command, row) in rows 'rows'
+			if row.program == Program.maxonDev then out.push(command.clone())
+		end 'rows'
+		return out
+	end 'developed'
+
+	// rowOf is the command's row: one with no row of its own is maxon's and is given no shipped compiler.
+	function rowOf(command String) returns CommandRow
+		return (try rows.get(command) otherwise CommandRow.make(Program.maxon, caseCompiler: CaseCompiler.notTaken)).clone()
+	end 'rowOf'
+end 'Commands'
+
+// Start is a program of the compiler to start, with its arguments.
+export type Start
+	export var program as String
+	export var args as StringArray
+
+	static function make(consumes program String, consumes args StringArray) returns Start
+		return Start{program: program, args: args}
+	end 'make'
+end 'Start'
+
+// Launcher starts the compiler's commands for a run of the gate on the repository at root, whose maxon is the compiler at
+// compiler.
+export type Launcher
+	export var root as String
+	export var compiler as String
+	var table as hosts.Targets
+	var commands as Commands
+
+	export static function make(root String, table hosts.Targets, compiler String, commands Commands) returns Launcher
+		return Launcher{root: root.clone(), compiler: compiler.clone(), table: table.clone(), commands: commands.clone()}
+	end 'make'
+
+	// executable is the path of the program, maxon-dev built first where it is not of the sources as they are.
+	export function executable(program Program) returns String throws sys.Failure
+		return match program 'program'
+			maxon gives compiler.clone()
+			maxonDev gives try Builder.make(root).developmentCompiler(table, compiler: compiler)
+		end 'program'
+	end 'executable'
+
+	// runnerFor is the executable that runs the command of the word.
+	export function runnerFor(command String) returns String throws sys.Failure
+		return try self.executable(commands.programOf(command))
+	end 'runnerFor'
+
+	// executablesOf are the programs that a start of the command runs: its runner, and the shipped compiler where the start
+	// names one.
+	export function executablesOf(command String) returns StringArray throws sys.Failure
+		var all = [try self.runnerFor(command)]
+		all.append(try self.namedCompiler(command))
+		return all
+	end 'executablesOf'
+
+	// start is how the run starts args, whose first word is a command.
+	export function start(args StringArray) returns Start throws sys.Failure
+		let command = try args.get(0) otherwise panic("gate: a start of the compiler names no command")
+		var given = [command.clone()]
+		for path in try self.namedCompiler(command) 'shippedCompiler'
+			given.push("{caseCompilerFlag}{path}")
+		end 'shippedCompiler'
+		for (i, arg) in args.enumerated() 'rest'
+			if i > 0 then given.push(arg.clone())
+		end 'rest'
+		return Start.make(try self.runnerFor(command), args: given)
+	end 'start'
+
+	// namedCompiler is the shipped compiler that a start of the command names, by its absolute path, as a command may run in
+	// another directory than the root: none where the command takes none.
+	function namedCompiler(command String) returns StringArray throws sys.Failure
+		return match commands.rowOf(command).caseCompiler 'shippedCompiler'
+			passed gives [try sys.absolute(root, path: compiler)]
+			notTaken gives StringArray.create(0)
+		end 'shippedCompiler'
+	end 'namedCompiler'
+end 'Launcher'

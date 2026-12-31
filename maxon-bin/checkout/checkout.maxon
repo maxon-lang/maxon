@@ -37,26 +37,31 @@ export function slotOf(root FilePath) returns FilePath
 end 'slotOf'
 
 // imageFileName is the file name of the compiler in a checkout's slot and of a run's copy of it.
-function imageFileName() returns String
+export function imageFileName() returns String
 	return "{SlotStem}{ast.executableSuffix(ast.Target.host().system)}"
 end 'imageFileName'
 
 // compilerOfRun is the compiler that the children of a run of `test`, `corpus` or `fuzz` run, as Go's tests run their own copy
 // testgo: a copy of the running image in runScratch, the run's scratch directory, which goes with it. A build of the compiler
 // while the run goes on writes its slot again, or moves the running image aside, and changes no child. The first call makes the
-// copy and the next name it again. Nothing of the home is copied: the file of project.homeStartSuffix beside the copy names the
-// directory the running image's home is found from, inside a checkout or out of one. It is written before the copy, so a copy
-// that is there has it.
+// copy and the next name it again.
 export function compilerOfRun(runScratch FilePath) returns FilePath throws ReplaceError
 	let copy = runScratch.join(imageFileName())
 	if File.exists(copy) then return copy
-	let start = try project.homeStart() otherwise panic("checkout: {imageGoneText}")
-	try replaceWhole(project.homeStartFileOf(copy), bytes: start.toByteArray(), mode: FilePermission.normal, sweep: BesideSweep.byWriter)
 	let own = try Process.executablePath() otherwise panic("checkout: {imageGoneText}")
 	let image = try File.readBinary(own) otherwise panic("checkout: the running image cannot read its own executable")
-	try replaceWhole(copy, bytes: image, mode: FilePermission.executable, sweep: BesideSweep.byWriter)
+	let start = try project.homeStart() otherwise panic("checkout: {imageGoneText}")
+	try placeCompiler(image, homeStart: start, copy: copy)
 	return copy
 end 'compilerOfRun'
+
+// placeCompiler writes at copy the compiler whose bytes are image. Nothing of its home is copied: the file of
+// project.homeStartSuffix beside the copy names homeStart, the directory the compiler's home is found from, inside a
+// checkout or out of one. It is written before the copy, so a copy that is there has it.
+export function placeCompiler(image ByteArray, homeStart String, copy FilePath) throws ReplaceError
+	try replaceWhole(project.homeStartFileOf(copy), bytes: homeStart.toByteArray(), mode: FilePermission.normal, sweep: BesideSweep.byWriter)
+	try replaceWhole(copy, bytes: image, mode: FilePermission.executable, sweep: BesideSweep.byWriter)
+end 'placeCompiler'
 
 // releasePinPath is the file of a checkout that names the release its own file of tasks is written for.
 let releasePinPath = "tools/scripts/release-tag"

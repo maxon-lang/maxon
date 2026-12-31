@@ -789,7 +789,7 @@ function run(args Array with String, roster commandline.Roster, commands Program
 		warnOfUnmadeCache()
 		try store.warnOfRefusals() otherwise panic("driver: the writer of the build cache ended before its command")
 	end 'warns'
-	if takesSignals(command, rest: rest, ordered: options.ordered) then _ = await (try signals.takeThroughout() otherwise panic("driver: the watch of the process's signals ended before its command"))
+	if takesSignals(command, rest: rest, ordered: options.ordered, roster: roster) then _ = await (try signals.takeThroughout() otherwise panic("driver: the watch of the process's signals ended before its command"))
 	if options.ordered and readsInputAsData(command, rest: rest) then toolchild.exitOnOrder(options.scratches, ending: scratch.ProcessEnd.exited(dispatched(command, rest: rest, words: words, positionals: positionals, output: output, roster: roster, commands: commands, options: options)))
 	if not options.ordered then return dispatched(command, rest: rest, words: words, positionals: positionals, output: output, roster: roster, commands: commands, options: options)
 	let watch = toolchild.watchOrder(options.scratches)
@@ -863,7 +863,7 @@ function dispatch(command String, rest StringArray, words StringArray, positiona
 	if roster.isProgramCommand(command) then return try commands.run(command, rest: rest, options: options)
 	if command == commandline.corpusCommandName then return try testCommand(rest, given: options, mode: TestMode.corpus)
 	if command == commandline.specTestCommandName then return try testCommand(rest, given: options, mode: TestMode.specs)
-	if command == commandline.testCommandName then return try testCommand(rest, given: options, mode: TestMode.projectTests)
+	if command == commandline.testCommandName then return projectTestCommand(rest, given: options, progressFile: options.progressFile.clone())
 	if command == commandline.rewriteCommandName then return try rewriteCommand(rest, given: options)
 	if command == commandline.fixCommandName 'fix'
 		match consumes fixCommand(rest, options: options) 'read'
@@ -911,10 +911,12 @@ end 'dispatch'
 // and its words, so that the files the command holds then are removed: those of execute, which no later compile replaces,
 // those of a debugger, among them a copy of the program beside the user's own, and the ring of a monitor or of a
 // traced case of the spec tests, whose segment no cleaner of temporary files finds. So is a command under the order,
-// whose parent's Ctrl-C comes to it too, but one that serves a client over the input, which answers for its own end.
-function takesSignals(command String, rest StringArray, ordered bool) returns bool
-	if readsInputAsData(command, rest: rest) then return command == commandline.debugCommandName or command == commandline.dapCommandName
-	return ordered or command == commandline.executeCommandName or command == commandline.profileCommandName or command == commandline.monitorCommandName or command == commandline.specTestCommandName
+// whose parent's Ctrl-C comes to it too, but one that serves a client over the input, which answers for its own end. The
+// command's row of the roster says which of these it is.
+function takesSignals(command String, rest StringArray, ordered bool, roster commandline.Roster) returns bool
+	let taking = roster.signalTakingOf(command)
+	if readsInputAsData(command, rest: rest) then return taking == commandline.SignalTaking.inSessions
+	return ordered or taking == commandline.SignalTaking.atEveryStart
 end 'takesSignals'
 
 function writesProtocol(command String, rest StringArray, roster commandline.Roster) returns bool

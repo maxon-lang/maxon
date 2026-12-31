@@ -1,0 +1,129 @@
+// A command case of the corpus runs the shipped compiler: the maxon beside the running program, which the run refuses where
+// it is not of the program's version or sources, or the one --compiler= names, which it takes as it is.
+
+let ShippedCaseDirName = "cli-corpus-command-cases-run-the-shipped-compiler"
+
+let ShippedCase = "tests/modules/help"
+
+let ShippedCaseFiles = [harness.TreeFile.make("tests/modules/help/main.maxon", content: "// maxon: help\n// expect-stdout: Usage: maxon <command> [options]\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n")]
+
+let PairDirName = "pair"
+
+let ShippedStem = "maxon"
+
+let CompilerOption = "--compiler="
+
+let VersionAdvice = "give --compiler=<path>"
+
+// A compiler of another version: it says it is one whatever it is asked.
+let OtherVersionLine = "maxon 0.0.0 (000000000000 2000-01-01) (nowhere)"
+
+let OtherVersionSource = "function main() returns ExitCode\n\tprint(\"maxon 0.0.0 (000000000000 2000-01-01) (nowhere)\\n\")\n\treturn 0\nend 'main'\n"
+
+// ShippedPair is a directory holding a copy of maxon-dev and, once placed there, the maxon beside it, and a command case.
+type ShippedPair
+	let staged as harness.CommandCase
+	let directory as FilePath
+	let development as FilePath
+	let shipped as FilePath
+
+	static function stagedWithout(caseName String) returns Self
+		let staged = harness.CommandCase.stagedIn("{ShippedCaseDirName}-{caseName}", files: ShippedCaseFiles)
+		// maxon-dev prepares the runtime of a run, so its home holds the library and the runtime.
+		harness.stageStoredTree(harness.stdlibTierIn(harness.checkoutRoot()), into: harness.stagingDir("{harness.stdlibTierIn(staged.root).path}"))
+		harness.stageStoredTree(harness.runtimeTierIn(harness.checkoutRoot()), into: harness.stagingDir("{harness.runtimeTierIn(staged.root).path}"))
+		let directory = harness.stagingDir("{staged.root.join(PairDirName).path}")
+		let development = harness.copyDevelopmentCompiler(directory)
+		let shipped = harness.executableIn(directory, stem: ShippedStem)
+		return Self{staged: staged, directory: directory, development: development, shipped: shipped}
+	end 'stagedWithout'
+
+	// withTested has the compiler under test beside maxon-dev.
+	static function withTested(caseName String) returns Self
+		let pair = Self.stagedWithout(caseName)
+		harness.copyTestedCompilerTo(pair.shipped)
+		return pair
+	end 'withTested'
+
+	// withOtherVersion has a compiler of another version beside maxon-dev.
+	static function withOtherVersion(caseName String) returns Self
+		let pair = Self.stagedWithout(caseName)
+		let built = harness.CommandCase.stagedProgram("{ShippedCaseDirName}-{caseName}-built", program: OtherVersionSource)
+		let output = built.outsideTreeOutput()
+		let ran = built.run([harness.BuildCommandName, ".", "{harness.OutputOptionPrefix}{output}"])
+		if not ran.succeeded() then panic("the gate could not run — the compiler of another version does not build: {ran.stderr}")
+		harness.writeStagedBytes(pair.shipped, content: harness.fileBytes(built.tree.join("{output}{harness.executableSuffix()}")), mode: FilePermission.executable)
+		built.discard()
+		return pair
+	end 'withOtherVersion'
+
+	function corpus(options StringArray) returns MxCollectedOutput
+		var arguments = ["corpus"]
+		arguments.append(options.clone())
+		arguments.push(ShippedCase.clone())
+		return self.staged.run(arguments, binary: self.development)
+	end 'corpus'
+
+	function discard()
+		self.staged.discard()
+	end 'discard'
+end 'ShippedPair'
+
+function expectRefusedRun(ran MxCollectedOutput, holding StringArray) throws TestFailure
+	try Expect.equal(ran.status.description(), expected: "exited with 1", message: "the run was not refused. It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}")
+	for words in holding 'each'
+		try Expect.isTrue(ran.stderr.contains(words), message: "the refusal holds no `{words}`: {ran.stderr}")
+	end 'each'
+	try Expect.isTrue(not ran.stdout.contains(" passed, "), message: "a refused run counted cases: {ran.stdout}")
+end 'expectRefusedRun'
+
+function expectPassedOn(ran MxCollectedOutput, line String) throws TestFailure
+	try Expect.isTrue(ran.succeeded(), message: "the run {ran.status.description()}. It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}")
+	try Expect.equal(ran.stdout.split(line).count(), expected: 2, message: "the run does not say once which compiler ran its cases, `{line}`: {ran.stdout}")
+end 'expectPassedOn'
+
+test 'a command case runs the maxon beside maxon-dev, and the run says so'
+	let pair = ShippedPair.withTested("beside")
+	let ran = pair.corpus(StringArray.create(0))
+	try expectPassedOn(ran, line: "{harness.executableIn(pair.directory, stem: ShippedStem).path}, found beside maxon-dev")
+	pair.discard()
+end 'a command case runs the maxon beside maxon-dev, and the run says so'
+
+test 'a maxon beside maxon-dev of another version is refused before any case runs'
+	let pair = ShippedPair.withOtherVersion("other-version")
+	let ran = pair.corpus(StringArray.create(0))
+	try expectRefusedRun(ran, holding: ["is not of the version of maxon-dev", OtherVersionLine, "maxon-dev ", VersionAdvice])
+	pair.discard()
+end 'a maxon beside maxon-dev of another version is refused before any case runs'
+
+test 'a maxon beside maxon-dev that the gate stamped as built from other sources is refused'
+	let pair = ShippedPair.withTested("other-sources")
+	harness.writeStagedFile(pair.directory.join("maxon.stamp"), content: "built c1\nsources 1111\n")
+	harness.writeStagedFile(pair.directory.join("maxon-dev.stamp"), content: "built c1\nsources 2222\n--program=dev")
+	let ran = pair.corpus(StringArray.create(0))
+	try expectRefusedRun(ran, holding: ["is built from other sources than maxon-dev", "maxon.stamp", "maxon-dev.stamp", VersionAdvice])
+	pair.discard()
+end 'a maxon beside maxon-dev that the gate stamped as built from other sources is refused'
+
+test 'a compiler named by --compiler= is taken as it is'
+	let pair = ShippedPair.withOtherVersion("named")
+	let ran = pair.corpus(["{CompilerOption}{pair.shipped.path}"])
+	try Expect.equal(ran.status.description(), expected: "exited with 1", message: "the case did not fail. It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}")
+	try Expect.isTrue(ran.stdout.contains("{pair.shipped.path}, given by {CompilerOption}"), message: "the run does not say which compiler ran its cases: {ran.stdout}")
+	try Expect.isTrue(ran.stdout.contains(OtherVersionLine), message: "the case did not run the compiler named: {ran.stdout}")
+	pair.discard()
+end 'a compiler named by --compiler= is taken as it is'
+
+test 'a run that holds a command case and finds no maxon beside maxon-dev is refused'
+	let pair = ShippedPair.stagedWithout("none")
+	let ran = pair.corpus(StringArray.create(0))
+	try expectRefusedRun(ran, holding: ["holds no maxon: {VersionAdvice}"])
+	pair.discard()
+end 'a run that holds a command case and finds no maxon beside maxon-dev is refused'
+
+test 'a --compiler= that names no file is refused'
+	let pair = ShippedPair.withTested("unnamed")
+	let ran = pair.corpus(["{CompilerOption}{pair.directory.join("nothing").path}"])
+	try expectRefusedRun(ran, holding: ["{CompilerOption} names no file: ", "nothing"])
+	pair.discard()
+end 'a --compiler= that names no file is refused'

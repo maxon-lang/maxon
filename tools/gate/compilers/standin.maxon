@@ -1,0 +1,93 @@
+// The stand-ins for the compilers that the gate's tests stand on (a test of a module can name only that module's own files of
+// tests). A stand-in appends each command line that it is given, a tab between the words, to `<its path>.starts`; a build writes
+// what `<its path>.writes` holds to the file that its --output= names.
+
+let startsExtension = ".starts"
+
+let writesExtension = ".writes"
+
+let standInDirectory = "stand-ins"
+
+// StandInPair are the absolute paths of the stand-ins for maxon and maxon-dev of a tree.
+export type StandInPair
+	export var maxon as String
+	export var development as String
+
+	static function make(consumes maxon String, consumes development String) returns StandInPair
+		return StandInPair{maxon: maxon, development: development}
+	end 'make'
+
+	// startsOf are the command lines that the stand-in at the path was given, in order.
+	export function startsOf(path String) returns StringArray throws sys.Failure
+		let log = "{path}{startsExtension}"
+		if not File.exists(try sys.pathOf(log)) then return StringArray.create(0)
+		var lines = StringArray.create(0)
+		for line in (try sys.readText(log)).lines() 'lines'
+			if line != "" then lines.push(line.clone())
+		end 'lines'
+		return lines
+	end 'startsOf'
+
+	// forget empties what both stand-ins have recorded.
+	export function forget()
+		sys.remove("{maxon}{startsExtension}")
+		sys.remove("{development}{startsExtension}")
+	end 'forget'
+
+	// writes has a build by the stand-in at the path write the bytes.
+	export function writes(path String, bytes String) throws sys.Failure
+		try sys.writeText("{path}{writesExtension}", text: bytes)
+	end 'writes'
+end 'StandInPair'
+
+// stageStandIns has the compiler build the stand-ins of the tree at root, an absolute path, and stamps them as a pair, so that
+// maxon-dev of the one for maxon is the other. The tree gets a file in each of the compiler's trees, which the stamp is of.
+export function stageStandIns(root String, compiler String) returns StandInPair throws sys.Failure
+	for tree in compilerTrees() 'trees'
+		try sys.writeBelow(root, path: "{tree}/a.maxon", text: "")
+	end 'trees'
+	let directory = FilePath.joinedSpelling(root, name: standInDirectory)
+	let maxon = try sys.absolute(root, path: executableIn(directory, name: compilerName))
+	try buildStandIn(compiler, at: maxon)
+	let beside = try developmentBeside(maxon)
+	let development = try beside.get(0) otherwise panic("gate: no maxon-dev beside {maxon}")
+	try sys.copyFile(maxon, to: development)
+	try Builder.make(root).stampPair(maxon, development: development, stampAt: try beside.get(1) otherwise panic("gate: no stamp beside {maxon}"))
+	return StandInPair.make(maxon.clone(), development: development.clone())
+end 'stageStandIns'
+
+function standInSource() returns String
+	var source = StringArray.create(0)
+	source.push("function main() returns ExitCode")
+	source.push("\tlet own = try Process.executablePath() otherwise panic(\"no path of the stand-in\")")
+	source.push("\tvar words = CommandLine.args()")
+	source.push("\t_ = try words.remove(0) otherwise panic(\"no program word\")")
+	source.push("\tlet log = try FilePath.from([own.path.clone(), \"{startsExtension}\"].joined(separator: \"\")) otherwise panic(\"no log\")")
+	source.push("\tlet before = try File.readText(log) otherwise \"\"")
+	source.push("\ttry File.writeText(log, content: [before, words.joined(separator: \"\\t\"), \"\\n\"].joined(separator: \"\")) otherwise panic(\"cannot log\")")
+	source.push("\tif words.contains(\"--output=\") 'spelling'")
+	source.push("\t\tprint(\"invalid option value: --output=\\n\")")
+	source.push("\t\treturn 1")
+	source.push("\tend 'spelling'")
+	source.push("\tfor word in words 'words'")
+	source.push("\t\tlet to = try word.cutPrefix(\"--output=\") otherwise continue 'words'")
+	source.push("\t\tlet from = try FilePath.from([own.path.clone(), \"{writesExtension}\"].joined(separator: \"\")) otherwise panic(\"no bytes to write\")")
+	source.push("\t\tlet bytes = try File.readBinary(from) otherwise panic(\"no bytes to write\")")
+	source.push("\t\ttry File.writeBinary(try FilePath.from(to) otherwise panic(\"no output\"), content: bytes) otherwise panic(\"cannot write\")")
+	source.push("\tend 'words'")
+	source.push("\tprint(\"0 passed, 0 failed, 0 skipped\\n\")")
+	source.push("\treturn 0")
+	source.push("end 'main'")
+	source.push("")
+	return source.joined(separator: "\n")
+end 'standInSource'
+
+// buildStandIn has the compiler build the stand-in to the executable at path at, both absolute.
+function buildStandIn(compiler String, at String) throws sys.Failure
+	let directory = try sys.directoryOf(at)
+	try sys.makeDirectories(directory)
+	let source = FilePath.joinedSpelling(directory, name: "standin.maxon")
+	try sys.writeText(source, text: standInSource())
+	let args = try buildArgs(directory, compiler: compiler, path: at, args: [source])
+	_ = try succeededBuild(directory, env: sys.noEnvironment(), compiler: compiler, args: args, what: "gate: the build of the stand-in compiler")
+end 'buildStandIn'

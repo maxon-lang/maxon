@@ -304,7 +304,8 @@ from before a pull that moved a dependency).
 **In a round that rebased** (step 2.1 of the landing rounds) the focused gate runs over the paths the rebase calls for, not the branch's:
 none for a disjoint rebase, so the steps that always run and no other.
 
-**Left to CI**, named in one line: `selftest`, `gate's tests`, `server tests` and `coverage tests` (a changed file of tests of theirs
+**Left to CI**, named in one line: `selftest`, `maxon-dev compiles maxon` (a landing builds `maxon` alone, and `maxon-dev`
+where one of its own steps runs it), `gate's tests`, `server tests` and `coverage tests` (a changed file of tests of theirs
 runs through `test files`), `real git tests` (likewise), the corpus but the cases the change touches, both spec steps (the whole run with
 `--sanitize`, and `specs unshared`) and every spec file the change does not touch, the behaviours, `benchmarks compile`, the debug info
 outside its own files, `check maxon-bin`, `check runtime`, `check stdlib`, `stdlib's tests` of every module whose files of tests the

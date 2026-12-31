@@ -1,0 +1,29 @@
+// The proof that maxon-dev compiles maxon-bin/ to the bytes that maxon does: the cases run inside maxon-dev are held by the
+// same compiler modules as maxon's only while what else it holds changes nothing that they make.
+
+// sameCompilerDirectory holds what the two wrote, below bin/.
+let sameCompilerDirectory = "same-compiler"
+
+// requireSameCompiler has maxon, the compiler at compiler, and maxon-dev, at development, build maxon from maxon-bin/ with the
+// same arguments and no cache, each into a directory of its own under maxon's file name, as an executable may hold its name (a
+// Mach-O one is signed with it). It fails where the two files differ, naming both, which it leaves. Both paths are absolute.
+export function requireSameCompiler(root String, compiler String, development String, env EnvMap) throws sys.Failure
+	let builder = Builder.make(root)
+	let below = FilePath.joinedSpelling(binDirectory, name: sameCompilerDirectory)
+	sys.removeTree(sys.inRoot(root, path: below))
+	let ofMaxon = try builtBy(builder, compiler: compiler, directory: FilePath.joinedSpelling(below, name: compilerName), env: env)
+	let ofDevelopment = try builtBy(builder, compiler: development, directory: FilePath.joinedSpelling(below, name: developmentName), env: env)
+	let one = try sys.readBytes(sys.inRoot(root, path: ofMaxon))
+	let other = try sys.readBytes(sys.inRoot(root, path: ofDevelopment))
+	if not one.equals(other) then throw sys.fail("gate: {compilerName} and {developmentName} compile maxon-bin/ to different bytes: {ofMaxon} ({one.count()} bytes) is what {compiler} wrote and {ofDevelopment} ({other.count()} bytes) is what {development} wrote")
+	sys.removeTree(sys.inRoot(root, path: below))
+end 'requireSameCompiler'
+
+// builtBy is the maxon that compiler builds into the directory, a path from the root, with no cache.
+function builtBy(builder Builder, compiler String, directory String, env EnvMap) returns String throws sys.Failure
+	try sys.makeDirectories(sys.inRoot(builder.root, path: directory))
+	let path = executableIn(directory, name: compilerName)
+	let args = try builder.selfBuildArgs(compiler, path: path, extra: StringArray.create(0))
+	_ = try succeededBuild(builder.root, env: cacheOffIn(env), compiler: compiler, args: args, what: "gate: {compiler}'s build of {path}")
+	return path
+end 'builtBy'

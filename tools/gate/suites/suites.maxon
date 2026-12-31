@@ -67,6 +67,9 @@ let realGitStep = "real git tests"
 
 export let schedulerFuzzStep = "fuzz scheduler"
 
+// sameCompilerStep is CI's, in one job of each system: it takes a build of maxon-dev and two uncached builds of maxon-bin/.
+export let sameCompilerStep = "maxon-dev compiles maxon"
+
 let specsUnsharedStep = "specs unshared"
 
 let specsUnsharedPrefix = "specs unshared: "
@@ -408,6 +411,8 @@ end 'selfTestRuns'
 union Work
 	realGit
 	selftest
+	// sameCompiler is the step that holds maxon-dev to compiling maxon-bin/ to the bytes that maxon does.
+	sameCompiler
 	// compilesTree is the step of a row of the table of trees that compiles the tree.
 	compilesTree(tree Tree)
 	// lintsTree is the step of a row of the table of trees that lints the tree.
@@ -479,6 +484,7 @@ union Work
 			lintsTree gives StepPhase.checksWithCompiler
 			realGit or
 			selftest or
+			sameCompiler or
 			compilesTree or
 			libraryTests or
 			libraryTestsCompile or
@@ -517,10 +523,24 @@ union Work
 		end 'work'
 	end 'phase'
 
-	function program() returns compilers.Program
+	// program is the program that the step needs by the table: maxon-dev where the table gives it a command that the step
+	// starts.
+	function program(commands compilers.Commands) returns compilers.Program
 		return match self 'work'
-			fuzzLane gives compilers.programOf(compilers.fuzzCommand)
-			waitsLedger gives compilers.programOf(compilers.waitscanCommand)
+			sameCompiler gives compilers.Program.maxonDev
+			fuzzLane gives commands.programOf(compilers.fuzzCommand)
+			waitsLedger gives commands.programOf(compilers.waitscanCommand)
+			benchmarksCompile or
+			corpus or
+			movedStacks or
+			behaviours or
+			corpusOn or
+			behavioursOn or
+			corpusOnWasm gives commands.programOf(compilers.corpusCommand)
+			specs or
+			specsUnshared or
+			specsOnWasm gives commands.programOf(compilers.specTestCommand)
+			compilesFor gives commands.programOf(compilers.specTestCommand) if commands.programOf(compilers.corpusCommand) == compilers.Program.maxon else compilers.Program.maxonDev
 			realGit or
 			selftest or
 			compilesTree or
@@ -544,7 +564,6 @@ union Work
 			duplicationLedger or
 			growsLinearly or
 			workflowRules or
-			benchmarksCompile or
 			examples or
 			sitePages or
 			extensionTypes or
@@ -552,19 +571,9 @@ union Work
 			cache or
 			cacheRerun or
 			debugInfo or
-			specs or
-			specsUnshared or
-			corpus or
-			movedStacks or
-			behaviours or
-			compilesFor or
 			crossDigests or
 			stdlibCompilesFor or
 			selftestOn or
-			corpusOn or
-			behavioursOn or
-			corpusOnWasm or
-			specsOnWasm or
 			wasmRuns or
 			memcheck or
 			archives gives compilers.Program.maxon
@@ -586,8 +595,8 @@ export type Step implements Phased
 		return work.phase()
 	end 'phase'
 
-	function program() returns compilers.Program
-		return work.program()
+	function program(commands compilers.Commands) returns compilers.Program
+		return work.program(commands)
 	end 'program'
 
 	// focusedOnly is whether only the focused gate runs the step, in the lane that no phase of the suites has.
@@ -627,6 +636,7 @@ export type Step implements Phased
 			serverHarness or
 			lintsSupportFiles or
 			unwritableOutput or
+			sameCompiler or
 			layout or
 			canraSpecs or
 			singleLineIfs or
@@ -691,9 +701,11 @@ export type Suite
 	var env as EnvMap
 	// scheduled are the directories that the behaviours steps still to run take their executables from.
 	var scheduled as ScheduledDirs
+	// commands is the table by which the run starts the compiler's commands.
+	export var commands as compilers.Commands
 
 	export static function make(root String, consumes host Host, compiler String) returns Suite
-		return Suite{root: root.clone(), host: host, compiler: compiler.clone(), testArgs: StringArray.create(0), samples: Documents.every, libraryModules: LibraryModules.every, checkedFiles: CheckedFiles.every, change: dupes.Scope.whole, env: sys.noEnvironment(), scheduled: ScheduledDirs.create()}
+		return Suite{root: root.clone(), host: host, compiler: compiler.clone(), testArgs: StringArray.create(0), samples: Documents.every, libraryModules: LibraryModules.every, checkedFiles: CheckedFiles.every, change: dupes.Scope.whole, env: sys.noEnvironment(), scheduled: ScheduledDirs.create(), commands: compilers.Commands.shipped()}
 	end 'make'
 
 	// steps are the suites' steps, each in its lane, in the order they run (the focused gate's own steps among them, in the lane
@@ -703,6 +715,7 @@ export type Suite
 		// The tests of tools/gate/land that run git are manual files, which the gate's tests leave out for their time.
 		all.push(Step.make(realGitStep, lane: checksLane, work: Work.realGit))
 		all.push(Step.make(selftestStep, lane: selftestLane, work: Work.selftest))
+		all.push(Step.make(sameCompilerStep, lane: selftestLane, work: Work.sameCompiler))
 		for tree in trees() 'trees'
 			all.push(Step.make(tree.step, lane: tree.lane, work: Work.compilesTree(tree.clone())))
 			all.push(Step.make(tree.lintStep(), lane: tree.lane, work: Work.lintsTree(tree.clone())))
@@ -817,6 +830,7 @@ export type Suite
 		match work 'work'
 			realGit then try self.runTestFiles(words(realGitTests))
 			selftest then try self.selfTests()
+			sameCompiler then try self.holdSameCompiler()
 			compilesTree(tree) then try self.compileTree(tree)
 			lintsTree(tree) then try self.lintTree(tree)
 			libraryTests then try self.testLibrary()
@@ -836,9 +850,9 @@ export type Suite
 			canraSpecs then try checkCanraSpecs(root)
 			singleLineIfs then try self.singleLineIfsAreWritten()
 			duplicationLedger then try dupes.check(root, compiler: compiler, env: env, change: change)
-			waitsLedger then try waits.check(root, runner: try self.runnerOf(work.program()), env: env)
+			waitsLedger then try waits.check(root, runner: try self.launcher().executable(work.program(commands)), env: env)
 			growsLinearly then try scale.requireLinearGrowth(root, compiler: compiler, table: host.table)
-			fuzzLane(run) then try self.fuzz(run, runner: try self.runnerOf(work.program()))
+			fuzzLane(run) then try self.fuzz(run, runner: try self.launcher().executable(work.program(commands)))
 			benchmarksCompile then try self.benchmarksCompile()
 			examples then try compileExamples(self)
 			sitePages then try checkSitePages(root, program: try programs.seedBuilt(root, source: programs.siteSyncSource, table: host.table))
@@ -848,7 +862,7 @@ export type Suite
 			cache then try cachetest.run(root, compiler: compiler)
 			cacheRerun then try cachetest.rerun(root, compiler: compiler)
 			debugInfo then try DebugInfoCheck.run(self)
-			specs then try specs.required(root, compiler: compiler, recording: false, sanitize: true, namesScoped: true)
+			specs then try specs.required(self.launcher(), recording: false, sanitize: true, namesScoped: true)
 			specsUnshared then try self.specsUnshared()
 			corpus then try self.ownCorpus()
 			movedStacks then try checkMovedStacks(self)
@@ -881,13 +895,20 @@ export type Suite
 		_ = try sys.capture(root, env: env, name: name, args: args)
 	end 'quiet'
 
-	// runnerOf is the executable of the program, maxon-dev built first where it is not of the sources as they are.
-	function runnerOf(program compilers.Program) returns String throws sys.Failure
-		return match program 'program'
-			maxon gives compiler.clone()
-			maxonDev gives try compilers.Builder.make(root).developmentCompiler(host.table, compiler: compiler)
-		end 'program'
-	end 'runnerOf'
+	// launcher starts the compiler's commands for the run.
+	export function launcher() returns compilers.Launcher
+		return compilers.Launcher.make(root, table: host.table, compiler: compiler, commands: commands)
+	end 'launcher'
+
+	// holdSameCompiler is the step that compares what maxon and maxon-dev make of maxon-bin/.
+	function holdSameCompiler() throws sys.Failure
+		if host.crossBuilt() 'crossBuilt'
+			skip(sameCompilerStep, why: "the compilers of a cross-built host are built on another, and CI's gate jobs compare the two in one job of each system")
+			return
+		end 'crossBuilt'
+		let development = try self.launcher().executable(compilers.Program.maxonDev)
+		try compilers.requireSameCompiler(root, compiler: try sys.absolute(root, path: compiler), development: development, env: env)
+	end 'holdSameCompiler'
 
 	// fuzz runs a lane in the form of its run by the runner, which has the command `fuzz`.
 	function fuzz(run FuzzRun, runner String) throws sys.Failure
@@ -918,14 +939,16 @@ export type Suite
 		sys.removeTree(out)
 	end 'fuzzSharded'
 
-	// compile runs the compiler as quiet does.
+	// compile runs the command of the compiler that args begin with, as quiet does.
 	export function compile(args StringArray) throws sys.Failure
-		_ = try compilers.checked(root, env: env, name: compiler, args: args)
+		let start = try self.launcher().start(args)
+		_ = try compilers.checked(root, env: env, name: start.program, args: start.args)
 	end 'compile'
 
-	// output runs the compiler with the run's environment and gives what it wrote on standard output, or fails as compile does.
+	// output runs the command as compile does and gives what it wrote on standard output.
 	export function output(args StringArray) returns String throws sys.Failure
-		let out = try compilers.checked(root, env: env, name: compiler, args: args)
+		let start = try self.launcher().start(args)
+		let out = try compilers.checked(root, env: env, name: start.program, args: start.args)
 		return out.standardOutput.clone()
 	end 'output'
 
@@ -954,7 +977,7 @@ export type Suite
 		end 'files'
 		let needed = try needsDevelopment(root, files: declaring, chosen: chosen)
 		var development = Development.unneeded
-		if needed then development = Development.built(try self.runnerOf(compilers.Program.maxonDev))
+		if needed then development = Development.built(try self.launcher().executable(compilers.Program.maxonDev))
 		return try NamedTests.of(root, compiler: compiler, env: env, target: host.target, files: files, declaring: declaring, chosen: chosen, development: development)
 	end 'namedTests'
 
@@ -980,14 +1003,14 @@ export type Suite
 	// selfTests runs the compiler's own tests (selfTestRuns).
 	function selfTests() throws sys.Failure
 		for run in selfTestRuns() 'runs'
-			_ = try compilers.checked(root, env: env, name: try self.runnerOf(run.program), args: run.args)
+			_ = try compilers.checked(root, env: env, name: try self.launcher().executable(run.program), args: run.args)
 		end 'runs'
 	end 'selfTests'
 
 	// testTree runs the tree's tests. The server tests have maxon-dev named for those that run a command of it.
 	function testTree(tree Tree) throws sys.Failure
 		var runEnv = env.clone()
-		if tree.root == serverTestsSource then runEnv.upsert(developmentCompilerVariable.clone(), value: try self.runnerOf(compilers.Program.maxonDev))
+		if tree.root == serverTestsSource then runEnv.upsert(developmentCompilerVariable.clone(), value: try self.launcher().executable(compilers.Program.maxonDev))
 		_ = try compilers.checked(root, env: runEnv, name: compiler, args: tree.command(testVerb, flags: StringArray.create(0)))
 	end 'testTree'
 
@@ -1267,7 +1290,7 @@ export type Suite
 		args.push(try sys.absolute(root, path: "specs"))
 		args.append(words("--require-passed --no-shared-library"))
 		args.push("--only-errors")
-		let out = try specs.inScratch(root, compiler: compiler, args: args, env: env)
+		let out = try specs.inScratch(self.launcher(), args: args, env: env)
 		let counts = try specs.countsOf(out.output) otherwise throw specs.noCount(out)
 		if not out.succeeded then throw sys.fail("{specs.lostLines(out.output).joined(separator: "\n")}\n{specsUnsharedPrefix}{counts}")
 		print("{specsUnsharedPrefix}{counts}\n")
@@ -1284,7 +1307,7 @@ export type Suite
 	// tests of the target's own list (specs/passed.wasm32-wasi.txt).
 	function specsOnWasm(tools StepTools) throws sys.Failure
 		try self.fetchesWasmtime(tools)
-		try specs.requiredOn(root, compiler: compiler, target: wasmTarget)
+		try specs.requiredOn(self.launcher(), target: wasmTarget)
 	end 'specsOnWasm'
 
 	// wasmRuns runs wasmRunTests.
