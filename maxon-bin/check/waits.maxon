@@ -1793,18 +1793,18 @@ union BoundTarget
 	refused
 end 'BoundTarget'
 
-// MetType is a type that a call through a bound is on, and the number of the conformance (Conferred) that it was given for the bound.
+// MetType is a type that a call through a bound is on, and the conformance that it was given for the bound.
 type MetType
 	var t as ast.TypeID
-	var conformance as Count
+	var conformance as Conferral
 
-	static function make(t ast.TypeID, conformance Count) returns MetType
+	static function make(t ast.TypeID, consumes conformance Conferral) returns MetType
 		return MetType{t: t, conformance: conformance}
 	end 'make'
 
 	// written is the type t where the module being checked writes it.
 	static function written(t ast.TypeID) returns MetType
-		return MetType.make(t, conformance: ownConformance)
+		return MetType.make(t, conformance: ownConferral.clone())
 	end 'written'
 end 'MetType'
 
@@ -1828,18 +1828,18 @@ function boundTarget(c Checker, p ast.Project, mutates ms ast.ModuleState, on Me
 	let kind = ast.typeKind(ms.types, reads: p.types, t: held)
 	if kind == ast.TypeKind.typeParam then return BoundTarget.typeParam
 	if kind == ast.TypeKind.interfaceTy then return BoundTarget.unseen
-	let start = targetKey(walk.targets, t: held, requirement: requirement, conformance: ownConformance)
+	let start = targetKey(walk.targets, t: held, requirement: requirement, conformance: ownConferral)
 	if not walk.chain.isInside and walk.targets.refused.has(walk.chain, call: start) then return BoundTarget.refused
 	let place = targetPlace(c, p: p, ms: ms, t: held, requirement: requirement, conformance: on.conformance, targets: walk.targets)
 	return table.itemAt(walk.targets.found, at: place).target.clone()
 end 'boundTarget'
 
-function targetKey(mutates targets BoundTargets, t ast.TypeID, requirement ast.FuncID, conformance Count) returns Count
-	return targets.ids.keyOf(requirement as Count, node: conformance, args: ast.oneType(t)) as Count
+function targetKey(mutates targets BoundTargets, t ast.TypeID, requirement ast.FuncID, conformance Conferral) returns Count
+	return targets.ids.keyOf(requirement as Count, node: conformance.word(), args: ast.oneType(t)) as Count
 end 'targetKey'
 
 // targetPlace is the place among targets of what a call of the requirement runs on the type t, which was given conformance.
-function targetPlace(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, requirement ast.FuncID, conformance Count, mutates targets BoundTargets) returns Count
+function targetPlace(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, requirement ast.FuncID, conformance Conferral, mutates targets BoundTargets) returns Count
 	let key = targetKey(targets, t: t, requirement: requirement, conformance: conformance)
 	if not targets.places.has(key) 'first'
 		let answer = conformingMethod(c, p: p, ms: ms, t: t, requirement: requirement, conformance: conformance, targets: targets)
@@ -1915,9 +1915,10 @@ export type BoundTargets
 end 'BoundTargets'
 
 // conformingMethod is the method of the type t that meets the requirement by conformance, with the type arguments it runs at.
-function conformingMethod(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, requirement ast.FuncID, conformance Count, mutates targets BoundTargets) returns BoundAnswer
+function conformingMethod(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, requirement ast.FuncID, conformance Conferral, mutates targets BoundTargets) returns BoundAnswer
 	let unseen = BoundAnswer.make(BoundTarget.unseen, isMade: false, given: ownGiven)
-	let found = try witnessBy(c, p: p, ms: ms, t: t, requirement: requirement, conformance: conformance, targets: targets) otherwise return unseen
+	let number = try conformance.number() otherwise return unseen
+	let found = try witnessBy(c, p: p, ms: ms, t: t, requirement: requirement, conformance: number, targets: targets) otherwise return unseen
 	let method = found.method
 	let view = found.view
 	var written = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).typeParams)
@@ -1932,17 +1933,16 @@ function conformingMethod(c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		args = ast.oneType(ast.concreteType(p.builtins, tt: ms.types, reads: p.types, t: t))
 		written = args.clone()
 	end 'ofFamily'
-	let given = givenToMethod(c, p: p, ms: ms, method: method, requirement: requirement, t: t, conformance: conformance, module: view, written: written, at: args, targets: targets)
+	let given = givenToMethod(c, p: p, ms: ms, method: method, requirement: requirement, t: t, conformance: number, module: view, written: written, at: args, targets: targets)
 	return BoundAnswer.make(BoundTarget.method(method, args: args), isMade: isMade, given: given)
 end 'conformingMethod'
 
 // witnessBy is the method that conformance runs for the requirement on the type t, and the module that finds it.
-function witnessBy(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, requirement ast.FuncID, conformance Count, mutates targets BoundTargets) returns ast.WitnessingMethod throws ast.Miss
+function witnessBy(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, requirement ast.FuncID, conformance ConformanceNumber, mutates targets BoundTargets) returns ast.WitnessingMethod throws ast.Miss
 	if conformance == ownConformance 'own'
 		return try ast.witnessingMethod(p, ms: ms, from: c.modID, t: t, requirement: requirement, asked: targets.asked) otherwise throw ast.Miss.notFound
 	end 'own'
-	if conformance == unseenConformance then throw ast.Miss.notFound
-	let module = table.itemAt(targets.conferred.conformances, at: conformance).module
+	let module = table.itemAt(targets.conferred.conformances, at: conformance as Count).module
 	return match consumes ast.methodLookup(p, ms: ms, from: module, t: t, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: requirement).name) 'lookup'
 		found(method) gives ast.WitnessingMethod.make(method, view: module)
 		absent throws ast.Miss.notFound

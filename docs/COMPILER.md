@@ -3565,6 +3565,10 @@ what it finds out is a table it owns, indexed by `NodeID`. Nothing adds a node a
 A node's index depends only on its module's text, so a module that did not change keeps its indexes and tables. What is
 project-wide is the module handle and the type and function handles.
 
+Absence is no value of a handle: a lookup that can miss throws, and a value that may be absent where it is stored is a union.
+`maxon-bin/resolve/reserved.tsv` lists the reserved values that `maxon-bin/` keeps, 0 as a `NodeID` among them, each with what
+removes it or why it reserves no handle, and `resolve/reserved.maxtest` holds the list.
+
 **Records.** A node that is not a declaration is a record:
 
 ```text

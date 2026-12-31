@@ -10,9 +10,7 @@
 
 let sizeTablePath = "maxon-bin/resolve/wordsizes.tsv"
 
-// The paths from this file's directory, which its test process starts in.
-let sizeScanRoot = ".."
-
+// The table's path from this file's directory, which its test process starts in.
 let sizeTableFromHere = "wordsizes.tsv"
 
 let layoutOwnerFile = "ast/storage.maxon"
@@ -41,8 +39,6 @@ let byteNameParts = ["bytes", "size", "offset", "stride", "disp", "align", "word
 let bitNamePart = "bits"
 
 let byteNameEnd = "At"
-
-let sizeTableColumns = 4 as Count
 
 type SizeRow
 	var file as String
@@ -89,37 +85,21 @@ typealias ScannedFiles = Array with ScannedFile
 
 typealias TokenPlaces = Array with Count
 
-// compilerSources are the .maxon files of maxon-bin/ that the scan reads, each by its path below maxon-bin/.
-function compilerSources() returns ScannedFiles
-	var errs = diag.ErrorList.create(0)
-	let home = project.homeFrom(table.workingDirectory().path, executable: project.CompilerImage.unlocated)
-	var p = ast.Project.new(sizeScanRoot.clone(), home: home, target: ast.Target.host())
-	p.entry.program = ast.ProgramChoice.marked(project.developmentProgramName.clone())
-	var walk = project.Walk.new()
-	_ = try project.discoverProjectInto(p, rootPath: sizeScanRoot, testsRoot: project.TestsRoot.undecided, files: project.SourceFiles.disk(), walk: walk, errs: errs) otherwise panic("wordsizes: maxon-bin/ cannot be read")
-	if errs.count() > 0 then panic("wordsizes: {errs.get(0).format()}")
+// sizeSources are the .maxon files of compilerSources that the scan reads.
+function sizeSources() returns ScannedFiles
 	var sources = ScannedFiles.create(0)
-	for i in 0 upto p.moduleCount() 'modules'
-		if not p.moduleAt(i).tier.isCompiler then continue 'modules'
-		let directory = p.moduleAt(i).path.clone()
-		for path in p.moduleAt(i).filePaths 'files'
-			let parts = FilePath.toSlash(path).split("/")
-			let base = try parts.get(table.predecessor(parts.count())) otherwise panic("wordsizes: a path of no part")
-			var file = base.clone()
-			// A module's name is its directory below maxon-bin/ with `.` for each `/`.
-			if directory != "" then file = "{directory.replace(".", with: "/")}/{base}"
-			if file == layoutOwnerFile or file.endsWith(generatedSourceSuffix) or file.startsWith(fuzzerDirectory) then continue 'files'
-			sources.push(ScannedFile.make(file.clone(), path: path.clone()))
-		end 'files'
-	end 'modules'
+	for source in compilerSources() 'sources'
+		if ast.endsWithMaxtest(source.file) or source.file.endsWith(generatedSourceSuffix) then continue 'sources'
+		if source.file == layoutOwnerFile or source.file.startsWith(fuzzerDirectory) then continue 'sources'
+		sources.push(ScannedFile.make(source.file.clone(), path: source.path.clone()))
+	end 'sources'
 	return sources
-end 'compilerSources'
+end 'sizeSources'
 
 function compilerHits() returns SizeHits
-	var sources = compilerSources()
+	var sources = sizeSources()
 	parallel one in sources 'scanning'
-		let text = try project.readTextFile(one.path) otherwise panic("wordsizes: {one.path} cannot be read")
-		one.hits = sizeHits(one.file, text: text)
+		one.hits = sizeHits(one.file, text: sourceText(one.path))
 	end 'scanning'
 	var all = SizeHits.create(0)
 	for one in sources 'joined'
@@ -251,17 +231,11 @@ end 'scopeOf'
 
 function sizeRows(text String, mutates faults StringArray) returns SizeRows
 	var rows = SizeRows.create(0)
-	for line in text.lines() 'lines'
-		if line == "" or line.startsWith("#") then continue 'lines'
-		let columns = line.split("\t")
-		if columns.count() != sizeTableColumns 'columns'
-			faults.push("a row of {sizeTablePath} has {columns.count()} columns for {sizeTableColumns}: {line}")
-			continue 'lines'
-		end 'columns'
-		let file = columns.get(0)
-		let scope = columns.get(1)
-		let removal = columns.get(2)
-		let reason = columns.get(3)
+	for columns in scanTableRows(text, path: sizeTablePath, faults: faults) 'lines'
+		let file = columns.first.clone()
+		let scope = columns.second.clone()
+		let removal = columns.third.clone()
+		let reason = columns.fourth.clone()
 		if not sizeRemovals.contains(removal) then faults.push("the row of `{scope}` of {file} in {sizeTablePath} is removed by `{removal}`: write one of {sizeRemovals.joined(separator: ", ")}")
 		if reason.trim() == "" then faults.push("the row of `{scope}` of {file} in {sizeTablePath} gives no reason")
 		for held in rows 'held'
@@ -296,9 +270,7 @@ end 'sizeFaults'
 typealias RowsUsed = table.IntMap with bool
 
 test 'every place that keeps a number for a size has a row, and every row a place'
-	let text = try project.readTextFile(sizeTableFromHere) otherwise panic("wordsizes: {sizeTableFromHere} cannot be read")
-	let faults = sizeFaults(text, hits: compilerHits())
-	if not faults.isEmpty() then panic("{faults.count()} faults:\n{faults.joined(separator: "\n")}")
+	expectNoScanFaults(sizeFaults(sourceText(sizeTableFromHere), hits: compilerHits()))
 end 'every place that keeps a number for a size has a row, and every row a place'
 
 let plantedSizes = "let rowBytes = 24 as Count\n\nlet rowBits = 16 as Count\n\ntypealias Depth = int(-16 to 8)\n\n// 8 * 8 is no place\nfunction strided(count Count) returns Count\n\treturn count * 8\nend 'strided'\n\nfunction shifted(index Count) returns Count\n\treturn index shl 3\nend 'shifted'\n\nfunction worded(bytes Count) returns Count\n\treturn bytes / ast.wordBytes\nend 'worded'\n\nfunction quiet(count Count) returns String\n\treturn \"8 * 8\" if count == 8 else \"\{count\}\"\nend 'quiet'\n"
@@ -308,9 +280,7 @@ function plantedRow(scope String, removal String) returns String
 end 'plantedRow'
 
 function expectSizeFaults(tableText String, count Count, holding String)
-	let faults = sizeFaults(tableText, hits: sizeHits("planted.maxon", text: plantedSizes))
-	let said = faults.joined(separator: "\n")
-	if faults.count() != count or not said.contains(holding) then panic("{faults.count()} faults for {count} that say `{holding}`:\n{said}")
+	expectScanFaults(sizeFaults(tableText, hits: sizeHits("planted.maxon", text: plantedSizes)), count: count, holding: holding)
 end 'expectSizeFaults'
 
 test 'a planted number for a size fails the scan until a row holds it, and a stale or unknown row fails it'

@@ -1,0 +1,88 @@
+// What the scans of the compiler's own sources share (wordsizes.maxtest, reserved.maxtest): the files of maxon-bin/ they
+// read, the rows of a table they are held to and how they say their faults.
+
+// The path from this file's directory, which its test process starts in.
+let compilerScanRoot = ".."
+
+// CompilerSource is a file of maxon-bin/: its path below maxon-bin/, its module's name, empty at the root, and its path.
+type CompilerSource
+	var file as String
+	var module as String
+	var path as String
+
+	static function make(consumes file String, consumes module String, consumes path String) returns CompilerSource
+		return CompilerSource{file: file, module: module, path: path}
+	end 'make'
+end 'CompilerSource'
+
+typealias CompilerSourceList = Array with CompilerSource
+
+// compilerSources are the .maxon and .maxtest files of maxon-bin/, the generated ones among them.
+function compilerSources() returns CompilerSourceList
+	var errs = diag.ErrorList.create(0)
+	let home = project.homeFrom(table.workingDirectory().path, executable: project.CompilerImage.unlocated)
+	var p = ast.Project.new(compilerScanRoot.clone(), home: home, target: ast.Target.host())
+	p.entry.program = ast.ProgramChoice.marked(project.developmentProgramName.clone())
+	var walk = project.Walk.new()
+	_ = try project.discoverWithTests(p, rootPath: compilerScanRoot, walk: walk, errs: errs) otherwise panic("sourcescan: maxon-bin/ cannot be read")
+	if errs.count() > 0 then panic("sourcescan: {errs.get(0).format()}")
+	var sources = CompilerSourceList.create(0)
+	for i in 0 upto p.moduleCount() 'modules'
+		if not p.moduleAt(i).tier.isCompiler then continue 'modules'
+		let directory = p.moduleAt(i).path.clone()
+		for path in p.moduleAt(i).filePaths 'files'
+			let parts = FilePath.toSlash(path).split("/")
+			let base = try parts.get(table.predecessor(parts.count())) otherwise panic("sourcescan: a path of no part")
+			var file = base.clone()
+			// A module's name is its directory below maxon-bin/ with `.` for each `/`.
+			if directory != "" then file = "{directory.replace(".", with: "/")}/{base}"
+			sources.push(CompilerSource.make(file.clone(), module: directory.clone(), path: path.clone()))
+		end 'files'
+	end 'modules'
+	return sources
+end 'compilerSources'
+
+function sourceText(path String) returns String
+	return try project.readTextFile(path) otherwise panic("sourcescan: {path} cannot be read")
+end 'sourceText'
+
+let scanTableColumns = 4 as Count
+
+// ScanRow is a row of a scan's table, its columns in their order.
+type ScanRow
+	export var first as String
+	export var second as String
+	export var third as String
+	export var fourth as String
+
+	static function make(consumes first String, consumes second String, consumes third String, consumes fourth String) returns ScanRow
+		return ScanRow{first: first, second: second, third: third, fourth: fourth}
+	end 'make'
+end 'ScanRow'
+
+typealias ScanRows = Array with ScanRow
+
+// scanTableRows are the rows of the table's text, each its columns apart by a tab; a line of another number of them is a
+// fault and no row.
+function scanTableRows(text String, path String, mutates faults StringArray) returns ScanRows
+	var rows = ScanRows.create(0)
+	for line in text.lines() 'lines'
+		if line == "" or line.startsWith("#") then continue 'lines'
+		let columns = line.split("\t")
+		if columns.count() != scanTableColumns 'columns'
+			faults.push("a row of {path} has {columns.count()} columns for {scanTableColumns}: {line}")
+			continue 'lines'
+		end 'columns'
+		rows.push(ScanRow.make(columns.get(0).clone(), second: columns.get(1).clone(), third: columns.get(2).clone(), fourth: columns.get(3).clone()))
+	end 'lines'
+	return rows
+end 'scanTableRows'
+
+function expectNoScanFaults(faults StringArray)
+	if not faults.isEmpty() then panic("{faults.count()} faults:\n{faults.joined(separator: "\n")}")
+end 'expectNoScanFaults'
+
+function expectScanFaults(faults StringArray, count Count, holding String)
+	let said = faults.joined(separator: "\n")
+	if faults.count() != count or not said.contains(holding) then panic("{faults.count()} faults for {count} that say `{holding}`:\n{said}")
+end 'expectScanFaults'

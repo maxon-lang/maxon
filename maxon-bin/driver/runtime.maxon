@@ -19,9 +19,7 @@ end 'checkRuntimeFunctions'
 
 function checkRuntimeFunction(p ast.Project, ms ast.ModuleState, module Count, want ir.RtFunction, mutates errs diag.ErrorList)
 	let m = p.moduleAt(module).id
-	let ord = p.moduleAt(module).names.getOr(want.name, fallback: noDeclaration)
-	let fid = runtimeFunctionID(p, ms: ms, module: m, ord: ord)
-	if fid == ast.noFunc 'missing'
+	let (ord, fid) = try runtimeFunction(p, ms: ms, module: module, name: want.name) otherwise 'missing'
 		diag.pushLocatedError(errs, code: diag.errUnknownFunction, message: "the runtime declares no function '{want.name}', which the compiler calls for {ir.rtText(want.entry)}; declare it as '{runtimeSignature(p, want: want)}'", file: p.moduleAt(module).dir.clone(), line: 1, col: 1)
 		return
 	end 'missing'
@@ -114,9 +112,7 @@ type HeldCode
 		for m in code.modules 'modules'
 			for i in 0 upto wants.count() 'each'
 				if ir.entryMissingOn(wants.get(i).entry, system: system) then continue 'each'
-				let ord = p.moduleAt(m).names.getOr(wants.get(i).name, fallback: noDeclaration)
-				let fid = runtimeFunctionID(p, ms: ms, module: p.moduleAt(m).id, ord: ord)
-				if fid == ast.noFunc then continue 'each'
+				let (ord, fid) = try runtimeFunction(p, ms: ms, module: m, name: wants.get(i).name) otherwise continue 'each'
 				let node = try code.byDecl.find(fid as Count) otherwise 'uncoded'
 					panic("driver: the runtime's code holds no function '{wants.get(i).name}', which the check of its code reads")
 				end 'uncoded'
@@ -453,14 +449,13 @@ function wayFrom(p ast.Project, ms ast.ModuleState, held HeldCode, lowered opt.L
 	return KeyWay.make(steps, path: "{names.joined(separator: " -> ")} -> {paths.beyond.valueAt(slot).path}")
 end 'wayFrom'
 
-// noDeclaration stands for a name that the runtime module does not declare, which no declaration's ordinal is.
-let noDeclaration = 65535 as ast.DeclOrdinal
-
-// runtimeFunctionID is the function that the declaration at ord is, or noFunc when there is none or it is not a function.
-function runtimeFunctionID(p ast.Project, ms ast.ModuleState, module diag.ModuleID, ord ast.DeclOrdinal) returns ast.FuncID
-	if ord == noDeclaration then return ast.noFunc
-	return ast.declaredFunction(p, ms: ms, module: module, ord: ord)
-end 'runtimeFunctionID'
+// runtimeFunction is the function that the module declares by name, and where it declares it.
+function runtimeFunction(p ast.Project, ms ast.ModuleState, module Count, name String) returns (ast.DeclOrdinal, ast.FuncID) throws ast.Miss
+	let ord = try p.moduleAt(module).names.get(name) otherwise throw ast.Miss.notFound
+	let fid = ast.declaredFunction(p, ms: ms, module: p.moduleAt(module).id, ord: ord)
+	if fid == ast.noFunc then throw ast.Miss.notFound
+	return (ord, fid)
+end 'runtimeFunction'
 
 function matchesSignature(p ast.Project, fid ast.FuncID, want ir.RtFunction) returns bool
 	let f = ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: fid).clone()

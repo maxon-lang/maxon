@@ -1,0 +1,430 @@
+// Every reserved value that maxon-bin/ keeps to mean that there is none, held to reserved.tsv. An ID type holds no such
+// value: its range leaves no number for it, a lookup that can miss throws, and stored absence is a union. A row says what
+// removes its constant, or why the constant reserves no ID. The scan reads every .maxon and .maxtest file of maxon-bin/,
+// the generated ones among them, both branches of each `#if`, and finds:
+//   - a module-level `let` of a .maxon file whose name is `no`, `none`, `unseen` or `unknown` and then a capital, and whose
+//     initialiser is an integer literal, a name or a member of a name, with `as` or without;
+//   - `0 as NodeID` and `0 as ast.NodeID`, which are no node.
+// A use is a name that code writes, in an interpolation too and never in a comment or the text of a string: a bare one is
+// of its own module's constant, `module.name` of that module's.
+// It does not see a value reserved under another name, computed (by an operator or a call), declared by a `static let`, or
+// written where no constant names it (a bare 0 in a comparison or a constructor).
+
+let reservedTablePath = "maxon-bin/resolve/reserved.tsv"
+
+// The table's path from this file's directory, which its test process starts in.
+let reservedTableFromHere = "reserved.tsv"
+
+let reservedPrefixes = ["no", "none", "unseen", "unknown"]
+
+let nodeTypeName = "NodeID"
+
+let nodePatterns = ["0 as NodeID", "0 as ast.NodeID"]
+
+let castOfZero = "0 as "
+
+// patternFile is the file of a pattern's row, which is of every file.
+let patternFile = "*"
+
+// unpinned is the count of a row whose uses are not counted.
+let unpinned = "*"
+
+let lastingPrefix = "lasting: "
+
+let removalSlices = ["R8", "R9", "check noPlace", "model trio", "cheader noPlace", "field slices", "field slices, then the last noType slice", "field slices, then the last noFunc slice", "field slices, then the last noLocal slice", "NodeID slices", "last slices", "ir"]
+
+// The rows of the constants of these directories count no uses, and neither do those of uncountedConstants, which many
+// unrelated changes, or a rework of those directories, use more or less.
+let rewrittenDirectories = ["ir/", "opt/", "backend/", "interp/"]
+
+let uncountedConstants = ["ast/points.maxon\tnoPoint", "ast/types.maxon\tnoBrand", "ast/types.maxon\tnoFunc", "ast/types.maxon\tnoLocal", "ast/types.maxon\tnoPendingSlot", "ast/types.maxon\tnoPolicyField", "ast/types.maxon\tnoShedPolicy", "ast/types.maxon\tnoSlot", "ast/types.maxon\tnoType", "check/changes.maxon\tunknownIndex", "check/comparisons.maxon\tnoGroup", "check/keyowners.maxon\tnoField"]
+
+type ReservedRow
+	var file as String
+	var constant as String
+	var pinned as String
+	var removal as String
+
+	static function make(consumes file String, consumes constant String, consumes pinned String, consumes removal String) returns ReservedRow
+		return ReservedRow{file: file, constant: constant, pinned: pinned, removal: removal}
+	end 'make'
+
+	function key() returns String
+		return reservedKey(file, name: constant)
+	end 'key'
+
+	function countsNoUses() returns bool
+		if removal.startsWith(lastingPrefix) or file == patternFile or uncountedConstants.contains(self.key()) then return true
+		for directory in rewrittenDirectories 'directories'
+			if file.startsWith(directory) then return true
+		end 'directories'
+		return false
+	end 'countsNoUses'
+end 'ReservedRow'
+
+typealias ReservedRows = Array with ReservedRow
+
+type ReservedConstant
+	var file as String
+	var module as String
+	var name as String
+
+	static function make(consumes file String, consumes module String, consumes name String) returns ReservedConstant
+		return ReservedConstant{file: file, module: module, name: name}
+	end 'make'
+end 'ReservedConstant'
+
+typealias ReservedConstants = Array with ReservedConstant
+
+// ReservedReading is what one file holds: the constants it declares, the constant that each use in it names, as
+// reservedKey of the module and the name, and the patterns it writes.
+type ReservedReading
+	var file as String
+	var module as String
+	var declared as ReservedConstants
+	var named as StringArray
+	var patterns as StringArray
+
+	static function make(consumes file String, consumes module String) returns ReservedReading
+		return ReservedReading{file: file, module: module, declared: ReservedConstants.create(0), named: StringArray.create(0), patterns: StringArray.create(0)}
+	end 'make'
+end 'ReservedReading'
+
+typealias ReservedReadings = Array with ReservedReading
+
+type ReservedSource
+	var source as CompilerSource
+	var reading as ReservedReading
+
+	static function make(consumes source CompilerSource) returns ReservedSource
+		let reading = ReservedReading.make(source.file.clone(), module: source.module.clone())
+		return ReservedSource{source: source, reading: reading}
+	end 'make'
+end 'ReservedSource'
+
+typealias ReservedSources = Array with ReservedSource
+
+typealias UseCounts = table.StringMap with Count
+
+typealias ReservedPlaces = table.StringMap with Count
+
+function reservedKey(owner String, name String) returns String
+	return "{owner}\t{name}"
+end 'reservedKey'
+
+function compilerReadings() returns ReservedReadings
+	var sources = ReservedSources.create(0)
+	for source in compilerSources() 'sources'
+		sources.push(ReservedSource.make(source.clone()))
+	end 'sources'
+	parallel one in sources 'scanning'
+		readInto(one.reading, text: sourceText(one.source.path))
+	end 'scanning'
+	var readings = ReservedReadings.create(0)
+	for one in sources 'joined'
+		readings.push(one.reading.clone())
+	end 'joined'
+	return readings
+end 'compilerReadings'
+
+function readInto(mutates reading ReservedReading, text String)
+	match consumes syntax.parseFile(0 as diag.ModuleID, path: reading.file, text: text.clone(), everyBranch: true) 'parsed'
+		ok(m) then readModule(m, reading: reading)
+		recovered(_, _) panic("reserved: {reading.file} parses only in part")
+		err(_, _) panic("reserved: {reading.file} does not parse")
+	end 'parsed'
+end 'readInto'
+
+function readModule(m ast.ParsedModule, mutates reading ReservedReading)
+	let declaredAt = readDeclarations(m, reading: reading)
+	for written in m.tree.nameUses 'uses'
+		let at = written.start as Count
+		if declaredAt.contains(at) then continue 'uses'
+		let name = m.tree.text.sliceBytes(at, endPos: written.endOffset())
+		if name == nodeTypeName 'node'
+			readPattern(m.tree.text, at: at, stop: written.endOffset(), reading: reading)
+		end 'node' else if saysNone(name) 'reserved'
+			let first = dottedStart(m.tree.text, at: at)
+			// A name after a `.` that follows no name is a member of a value.
+			if first > 0 and m.tree.text.byteAt(table.predecessor(first)) == '.' then continue 'uses'
+			var owner = reading.module.clone()
+			if first < at then owner = m.tree.text.sliceBytes(first, endPos: table.predecessor(at)).clone()
+			reading.named.push(reservedKey(owner, name: name))
+		end 'reserved'
+	end 'uses'
+end 'readModule'
+
+// readDeclarations adds the reserved constants that a module's file declares, and gives where each one's name stands. The
+// constant of a file of tests is that test's own word and reserves nothing.
+function readDeclarations(m ast.ParsedModule, mutates reading ReservedReading) returns project.CountList
+	var declaredAt = project.CountList.create(0)
+	if ast.endsWithMaxtest(reading.file) then return declaredAt
+	for d in m.decls 'decls'
+		if d.kind() != ast.DeclKind.constDecl then continue 'decls'
+		let name = d.name()
+		if not saysNone(name) or not isReservingValue(m.tree, id: d.constValue()) then continue 'decls'
+		declaredAt.push(declaredNameAt(m.tree, from: m.tree.startOf(d.nodeID()) as Count, name: name))
+		reading.declared.push(ReservedConstant.make(reading.file.clone(), module: reading.module.clone(), name: name.clone()))
+	end 'decls'
+	return declaredAt
+end 'readDeclarations'
+
+// declaredNameAt is where the name that the declaration at `from` declares stands: the first use of it there or after.
+function declaredNameAt(tree ast.Tree, from Count, name String) returns Count
+	var first = tree.text.byteLength()
+	for written in tree.nameUses 'uses'
+		let at = written.start as Count
+		if at >= from and at < first and tree.text.sliceBytes(at, endPos: written.endOffset()) == name then first = at
+	end 'uses'
+	if first == tree.text.byteLength() then panic("reserved: `{name}` is declared and not written")
+	return first
+end 'declaredNameAt'
+
+// saysNone is whether a name is one of reservedPrefixes and then a capital.
+function saysNone(name String) returns bool
+	for prefix in reservedPrefixes 'prefixes'
+		if not name.startsWith(prefix) or name.byteLength() == prefix.byteLength() then continue 'prefixes'
+		let next = name.byteAt(prefix.byteLength())
+		if next >= 'A' and next <= 'Z' then return true
+	end 'prefixes'
+	return false
+end 'saysNone'
+
+// isReservingValue is whether an initialiser is one that a reserved value is written as.
+function isReservingValue(tree ast.Tree, id ast.NodeID) returns bool
+	let kind = tree.kindOf(id)
+	if kind == ast.NodeKind.intLit or isNameOrMember(tree, id: id) then return true
+	if kind == ast.NodeKind.castExpr then return isReservingValue(tree, id: ast.castExprE(tree, id: id))
+	return kind == ast.NodeKind.unaryExpr and ast.unaryExprOp(tree, id: id) == "-" and isReservingValue(tree, id: ast.unaryExprE(tree, id: id))
+end 'isReservingValue'
+
+function isNameOrMember(tree ast.Tree, id ast.NodeID) returns bool
+	let kind = tree.kindOf(id)
+	if kind == ast.NodeKind.memberExpr then return isNameOrMember(tree, id: ast.memberExprObj(tree, id: id))
+	return kind == ast.NodeKind.nameExpr
+end 'isNameOrMember'
+
+// dottedStart is where the dotted name that ends in the name at `at` starts: at itself for a bare one.
+function dottedStart(text String, at Count) returns Count
+	var first = at
+	while first >= 2 and text.byteAt(first - 1) == '.' and ast.isIdentByte(text.byteAt(first - 2)) 'qualifiers'
+		first = first - 2
+		while first > 0 and ast.isIdentByte(text.byteAt(table.predecessor(first))) 'word'
+			first = table.predecessor(first)
+		end 'word'
+	end 'qualifiers'
+	return first
+end 'dottedStart'
+
+// readPattern adds the pattern that the NodeID at `at` ends, where it ends one.
+function readPattern(text String, at Count, stop Count, mutates reading ReservedReading)
+	let first = dottedStart(text, at: at)
+	let cast = castOfZero.byteLength()
+	if first < cast or text.sliceBytes(first - cast, endPos: first) != castOfZero then return
+	if first > cast 'before'
+		let before = text.byteAt(first - cast - 1)
+		if ast.isIdentByte(before) or before == '.' then return
+	end 'before'
+	let pattern = "{castOfZero}{text.sliceBytes(first, endPos: stop)}"
+	if nodePatterns.contains(pattern) then reading.patterns.push(pattern)
+end 'readPattern'
+
+function reservedRows(tableText String, mutates faults StringArray) returns ReservedRows
+	var rows = ReservedRows.create(0)
+	for columns in scanTableRows(tableText, path: reservedTablePath, faults: faults) 'lines'
+		let row = ReservedRow.make(columns.first.clone(), constant: columns.second.clone(), pinned: columns.third.clone(), removal: columns.fourth.clone())
+		checkRow(row, faults: faults)
+		rows.push(row)
+	end 'lines'
+	checkOrder(rows, faults: faults)
+	return rows
+end 'reservedRows'
+
+function checkRow(row ReservedRow, mutates faults StringArray)
+	let named = "the row of `{row.constant}` of {row.file} in {reservedTablePath}"
+	let lasting = row.removal.startsWith(lastingPrefix) and row.removal.byteLength() > lastingPrefix.byteLength()
+	if not lasting and not removalSlices.contains(row.removal) then faults.push("{named} says `{row.removal}`: write the slice that removes the constant, one of {removalSlices.joined(separator: "; ")}; or `{lastingPrefix}` and why it reserves no ID")
+	if row.countsNoUses() 'unpinned'
+		if row.pinned != unpinned then faults.push("{named} pins a count that is not held: write `{unpinned}`")
+		return
+	end 'unpinned'
+	if row.pinned == unpinned then faults.push("{named} has `{unpinned}` where nothing exempts it from a count: write the number of its uses")
+end 'checkRow'
+
+function checkOrder(rows ReservedRows, mutates faults StringArray)
+	for (i, row) in rows.enumerated() 'rows'
+		if i == 0 then continue 'rows'
+		let earlier = try rows.get(table.predecessor(i as Count)) otherwise panic("reserved: no row before row {i}")
+		if earlier.key() == row.key() 'twice'
+			faults.push("`{row.constant}` of {row.file} has two rows in {reservedTablePath}: keep one")
+			continue 'rows'
+		end 'twice'
+		var pair = [earlier.key(), row.key()] as StringArray
+		pair.sort()
+		let least = try pair.get(0) otherwise panic("reserved: a pair of no key")
+		if least != earlier.key() then faults.push("the rows of {reservedTablePath} are out of order at `{row.constant}` of {row.file}: sort them by file and then by constant")
+	end 'rows'
+end 'checkOrder'
+
+// reservedFaults are the constants and patterns that no row holds, the rows that hold none, the counts that differ from
+// their rows', and what else is wrong with the table.
+function reservedFaults(tableText String, readings ReservedReadings) returns StringArray
+	var faults = StringArray.create(0)
+	let rows = reservedRows(tableText, faults: faults)
+	var rowAt = table.StringMap.new() as ReservedPlaces
+	for (i, row) in rows.enumerated() 'places'
+		rowAt.insert(row.key(), value: i as Count)
+	end 'places'
+	var tally = table.StringMap.new() as UseCounts
+	var written = StringArray.create(0)
+	for reading in readings 'counted'
+		for key in reading.named 'named'
+			countOne(tally, key: key)
+		end 'named'
+		for pattern in reading.patterns 'patterns'
+			if not written.contains(pattern) then written.push(pattern.clone())
+		end 'patterns'
+	end 'counted'
+	var matched = table.StringMap.new() as ReservedPlaces
+	for reading in readings 'readings'
+		for constant in reading.declared 'declared'
+			let key = reservedKey(constant.file, name: constant.name)
+			if matched.has(key) then continue 'declared'
+			let place = try rowAt.get(key) otherwise 'missing'
+				faults.push("{constant.file} declares `{constant.name}`, a reserved value that no row of {reservedTablePath} holds: say absence with a union or a thrown error, in a type whose range leaves no value for it; where the constant reserves no ID, add the row and say why:\n{key}\t{unpinned}\t{lastingPrefix}?")
+				continue 'declared'
+			end 'missing'
+			matched.insert(key.clone(), value: place)
+			let row = try rows.get(place) otherwise panic("reserved: no row at {place}")
+			checkCount(row, found: tally.getOr(reservedKey(constant.module, name: constant.name), fallback: 0), faults: faults)
+		end 'declared'
+	end 'readings'
+	for pattern in nodePatterns 'patterns'
+		if not written.contains(pattern) then continue 'patterns'
+		let key = reservedKey(patternFile, name: pattern)
+		let place = try rowAt.get(key) otherwise 'missing'
+			faults.push("`{pattern}` is written and no row of {reservedTablePath} holds it: add the row and the slice that removes it:\n{key}\t{unpinned}\t?")
+			continue 'patterns'
+		end 'missing'
+		matched.insert(key.clone(), value: place)
+	end 'patterns'
+	for row in rows 'stale'
+		if not matched.has(row.key()) then faults.push("the row of `{row.constant}` of {row.file} in {reservedTablePath} finds nothing: delete it")
+	end 'stale'
+	return faults
+end 'reservedFaults'
+
+function countOne(mutates counts UseCounts, key String)
+	let held = counts.getOr(key, fallback: 0)
+	counts.insert(key.clone(), value: table.successor(held))
+end 'countOne'
+
+// checkCount holds the uses found of a row's constant to the number the row pins; checkRow faults a row that should pin
+// one and writes `*`.
+function checkCount(row ReservedRow, found Count, mutates faults StringArray)
+	if row.countsNoUses() or row.pinned == unpinned then return
+	let pinned = try Count.fromString(row.pinned) otherwise 'malformed'
+		faults.push("the row of `{row.constant}` of {row.file} in {reservedTablePath} has `{row.pinned}` for a count: write {found}")
+		return
+	end 'malformed'
+	if found > pinned then faults.push("`{row.constant}` of {row.file} has {found} uses and its row {pinned}: a reserved value gains no use; say absence with a union or a thrown error")
+	if found < pinned then faults.push("`{row.constant}` of {row.file} has {found} uses and its row {pinned}: write {found} in {reservedTablePath}, so that the count only shrinks")
+end 'checkCount'
+
+test 'every reserved value has a row, and every row a reserved value and its count of uses'
+	expectNoScanFaults(reservedFaults(sourceText(reservedTableFromHere), readings: compilerReadings()))
+end 'every reserved value has a row, and every row a reserved value and its count of uses'
+
+// The planted files: two modules that each declare `noThing`, and files of ir/, one of them named as a generated one.
+function plantedReading(file String, module String, text String) returns ReservedReading
+	var reading = ReservedReading.make(file.clone(), module: module.clone())
+	readInto(reading, text: text)
+	return reading
+end 'plantedReading'
+
+let plantedFirst = "export let noThing = 0 as Count\n\nexport let unknownPart = -1 as Index\n\nlet unseenMask = 0xFF\n\nlet noLabel = \"text\"\n\nlet nothing = 0 as Count\n\nlet noEarly = 0 as ast.NodeID\n\nfunction used(n Count) returns String\n\tlet noLocalValue = 0 as Count\n\tif n == noThing then return \"noThing\"\n\treturn \"\{noThing\}\"\nend 'used'\n"
+
+let plantedSecond = "let noThing = 1 as Count\n\nfunction used(n Count) returns Count\n\tif n == one.unknownPart or n == n.noThing or n == values().noThing then return noThing\n\treturn 0 as NodeID\nend 'used'\n"
+
+let plantedRewritten = "let noBlock = -1 as Index\n"
+
+let plantedGenerated = "export let noReg = -1 as Reg\n"
+
+let plantedInitialisers = "let noneSlot = 65536 as Count\n\nlet noSource = ir.noReg\n\nlet noGroup = mostElements\n\nlet noHome = u64.max as Count\n\nlet noCond = MCond.overflow\n\nlet noList = [0]\n\nlet noCall = List.create(0)\n\nlet noSum = 1 + 2\n"
+
+function plantedReadings() returns ReservedReadings
+	return [plantedReading("four/fourth.maxon", module: "four", text: plantedInitialisers), plantedReading("ir/third.maxon", module: "ir", text: plantedRewritten), plantedReading("ir/third_gen.maxon", module: "ir", text: plantedGenerated), plantedReading("one/first.maxon", module: "one", text: plantedFirst), plantedReading("two/second.maxon", module: "two", text: plantedSecond)]
+end 'plantedReadings'
+
+// The table that holds the planted files, one row a line, in its order.
+let plantedTable = ["*\t0 as NodeID\t*\tNodeID slices", "*\t0 as ast.NodeID\t*\tNodeID slices", "four/fourth.maxon\tnoCond\t0\tR9", "four/fourth.maxon\tnoGroup\t0\tR9", "four/fourth.maxon\tnoHome\t0\tR9", "four/fourth.maxon\tnoSource\t0\tR9", "four/fourth.maxon\tnoneSlot\t0\tR9", "ir/third.maxon\tnoBlock\t*\tir", "ir/third_gen.maxon\tnoReg\t*\tir", "one/first.maxon\tnoEarly\t0\tR9", "one/first.maxon\tnoThing\t2\tR9", "one/first.maxon\tunknownPart\t1\tR9", "one/first.maxon\tunseenMask\t*\tlasting: a set of bits", "two/second.maxon\tnoThing\t1\tR9"]
+
+// expectPlanted faults the planted files against plantedTable with the rows of `without` left out and `added` in its place.
+function expectPlanted(without String, added String, count Count, holding String)
+	var kept = StringArray.create(0)
+	for row in plantedTable 'rows'
+		if without == "" or not row.startsWith(without) then kept.push(row.clone())
+	end 'rows'
+	if added != "" then kept.push(added.clone())
+	kept.sort()
+	expectScanFaults(reservedFaults(kept.joined(separator: "\n"), readings: plantedReadings()), count: count, holding: holding)
+end 'expectPlanted'
+
+// expectChanged faults the planted files against plantedTable with its row `old` written as `new`.
+function expectChanged(old String, new String, count Count, holding String)
+	let changed = plantedTable.joined(separator: "\n").replace(old, with: new)
+	expectScanFaults(reservedFaults(changed, readings: plantedReadings()), count: count, holding: holding)
+end 'expectChanged'
+
+test 'a planted reserved constant or pattern fails the scan without its row, and a row without its constant fails it'
+	expectPlanted("", added: "", count: 0, holding: "")
+	expectPlanted("one/first.maxon\tnoThing", added: "", count: 1, holding: "one/first.maxon declares `noThing`")
+	expectPlanted("two/second.maxon", added: "", count: 1, holding: "two/second.maxon\tnoThing\t*\tlasting: ?")
+	expectPlanted("*\t0 as NodeID", added: "", count: 1, holding: "`0 as NodeID` is written and no row")
+	expectPlanted("", added: "two/second.maxon\tnoWhere\t0\tR9", count: 1, holding: "finds nothing: delete it")
+	for absent in ["noneSlot", "noSource", "noGroup", "noHome", "noCond"] 'forms'
+		expectPlanted("four/fourth.maxon\t{absent}", added: "", count: 1, holding: "four/fourth.maxon declares `{absent}`")
+	end 'forms'
+	expectPlanted("ir/third_gen.maxon", added: "", count: 1, holding: "ir/third_gen.maxon declares `noReg`")
+	for notReserved in ["noList", "noCall", "noSum"] 'values'
+		expectPlanted("", added: "four/fourth.maxon\t{notReserved}\t0\tR9", count: 1, holding: "finds nothing")
+	end 'values'
+	for notReserved in ["noLabel", "nothing", "noLocalValue"] 'names'
+		expectPlanted("", added: "one/first.maxon\t{notReserved}\t0\tR9", count: 1, holding: "finds nothing")
+	end 'names'
+end 'a planted reserved constant or pattern fails the scan without its row, and a row without its constant fails it'
+
+test 'the scan reads the generated files'
+	for source in compilerSources() 'sources'
+		if source.file == "ir/ir_gen.maxon" then return
+	end 'sources'
+	panic("the scan does not read ir/ir_gen.maxon")
+end 'the scan reads the generated files'
+
+test 'a count above or below the row fails the scan, and each constant of a name has its own'
+	expectChanged("noThing\t2", new: "noThing\t1", count: 1, holding: "`noThing` of one/first.maxon has 2 uses and its row 1: a reserved value gains no use")
+	expectChanged("noThing\t2", new: "noThing\t3", count: 1, holding: "`noThing` of one/first.maxon has 2 uses and its row 3: write 2")
+	expectChanged("noThing\t1", new: "noThing\t3", count: 1, holding: "`noThing` of two/second.maxon has 1 uses")
+	expectChanged("unknownPart\t1", new: "unknownPart\t0", count: 1, holding: "has 1 uses and its row 0")
+end 'a count above or below the row fails the scan, and each constant of a name has its own'
+
+test 'an unsorted or malformed row fails the scan'
+	expectChanged("ir/third.maxon\tnoBlock\t*\tir\nir/third_gen.maxon\tnoReg\t*\tir", new: "ir/third_gen.maxon\tnoReg\t*\tir\nir/third.maxon\tnoBlock\t*\tir", count: 1, holding: "out of order at `noBlock`")
+	expectPlanted("", added: "two/second.maxon\tnoThing\t1\tR9", count: 1, holding: "has two rows")
+	expectChanged("noThing\t2\tR9", new: "noThing\t2", count: 2, holding: "has 3 columns for 4")
+	expectChanged("noThing\t2\tR9", new: "noThing\t2\tlater", count: 1, holding: "says `later`")
+	expectChanged("lasting: a set of bits", new: "lasting: ", count: 1, holding: "says `lasting: `")
+	expectChanged("noThing\t2", new: "noThing\ttwo", count: 1, holding: "has `two` for a count")
+	expectChanged("noBlock\t*", new: "noBlock\t0", count: 1, holding: "pins a count that is not held")
+end 'an unsorted or malformed row fails the scan'
+
+test '`*` fails the scan where nothing is exempt from a count'
+	expectChanged("noThing\t2", new: "noThing\t*", count: 1, holding: "where nothing exempts it")
+end '`*` fails the scan where nothing is exempt from a count'
+
+let plantedUnread = "// let noComment = 0 as Count and noThing\n/* let noBlockComment = 0 as Count\n0 as NodeID */\nlet text = \"let noText = 0 as Count, noThing, 0 as ast.NodeID\"\n"
+
+test 'a reserved value in a comment or the text of a string is not found'
+	let reading = plantedReading("one/unread.maxon", module: "one", text: plantedUnread)
+	if not reading.declared.isEmpty() or not reading.named.isEmpty() or not reading.patterns.isEmpty() then panic("found {reading.declared.count()} constants, {reading.named.count()} uses and {reading.patterns.count()} patterns in comments and strings")
+end 'a reserved value in a comment or the text of a string is not found'

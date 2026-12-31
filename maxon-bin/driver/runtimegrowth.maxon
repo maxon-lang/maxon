@@ -37,8 +37,9 @@ end 'GrowthCheck'
 function checkRuntimeGrowth(p ast.Project, held HeldCode, lowered opt.LoweredLists, mutates errs diag.ErrorList)
 	let found = foundGrowth(held, rows: tableWords(p), lowered: lowered)
 	let ms = ast.ModuleState.ofProject()
-	let stop = held.code.byDecl.getOr(ast.functionNamed(p, ms: ms, module: ast.runtimeSourceModule(p), name: growthStopName) as Count, fallback: noNode)
-	if stop != noNode and table.itemAt(found.grows, at: stop) != paramWord(0) then panic("driver: the check of the arrays that the runtime grows does not see the stop of '{growthStopName}'")
+	if let stop = try held.code.byDecl.copied(ast.functionNamed(p, ms: ms, module: ast.runtimeSourceModule(p), name: growthStopName) as Count) 'stop'
+		if table.itemAt(found.grows, at: stop) != paramWord(0) then panic("driver: the check of the arrays that the runtime grows does not see the stop of '{growthStopName}'")
+	end 'stop'
 	for entry in held.held 'entries'
 		// The backend's own calls of an internal entry give it a box: rt.array.push owns the array itself.
 		if ir.internalEntry(entry.want.entry) then continue 'entries'
@@ -115,14 +116,13 @@ end 'tableWords'
 // where it gives the shared box. testing is whether f is a test of the runtime's. A room that lowering made (ir.makesRoom) is
 // never grown, whatever its count.
 function calledWords(held HeldCode, found GrowthCheck, rows TableWords, testing bool, f ir.IrFunction, x ir.Instr) returns GrownWords
-	let callee = calledNode(held, f: f, x: x)
 	var words = 0 as GrownWords
-	if testing and callee == noNode 'table'
+	if let callee = try calledNode(held, f: f, x: x) 'code'
+		words = (table.itemAt(found.grows, at: callee) and (sharedWord - 1)) or (sharedWord if table.itemAt(found.shares, at: callee) else (0 as GrownWords))
+	end 'code' else if testing 'table'
 		if x.op == ir.Opcode.opCall then words = rows.byDecl.getOr(ir.callCallee(f, x: x) as Count, fallback: 0)
 		if x.op == ir.Opcode.opCallRuntime then words = rows.bySymbol.getOr(ir.callRuntimeSymbol(x).ordinal, fallback: 0)
-	end 'table' else if callee != noNode 'code'
-		words = (table.itemAt(found.grows, at: callee) and (sharedWord - 1)) or (sharedWord if table.itemAt(found.shares, at: callee) else (0 as GrownWords))
-	end 'code'
+	end 'table'
 	return words and (sharedWord - 1) if ir.makesRoom(x) else words
 end 'calledWords'
 
@@ -141,8 +141,8 @@ function foundGrowth(held HeldCode, rows TableWords, lowered opt.LoweredLists) r
 	for node in 0 upto count 'calls'
 		let f = tierFunction(held.code, lowered: lowered, node: node)
 		for k in 0 upto f.instrs.count() 'instrs'
-			let callee = calledNode(held, f: f, x: f.instrAt(k))
-			if callee != noNode then (try callers.get(callee) otherwise panic("driver: a callee past the runtime's code")).push(node)
+			let callee = try calledNode(held, f: f, x: f.instrAt(k)) otherwise continue 'instrs'
+			(try callers.get(callee) otherwise panic("driver: a callee past the runtime's code")).push(node)
 		end 'instrs'
 	end 'calls'
 	while due.count() > 0 'due'
@@ -161,14 +161,15 @@ function foundGrowth(held HeldCode, rows TableWords, lowered opt.LoweredLists) r
 	return found
 end 'foundGrowth'
 
-// noNode is no function of the runtime's code.
-let noNode = 0xffffffffffffffff as Count
-
-// calledNode is the function of the runtime's code that x calls, by its name or as an entry, or noNode.
-function calledNode(held HeldCode, f ir.IrFunction, x ir.Instr) returns Count
-	if x.op == ir.Opcode.opCall then return held.code.byDecl.getOr(ir.callCallee(f, x: x) as Count, fallback: noNode)
-	if x.op == ir.Opcode.opCallRuntime then return held.runtimeNodes.getOr(ir.callRuntimeSymbol(x).ordinal, fallback: noNode)
-	return noNode
+// calledNode is the node of the function of the runtime's code that x calls, by its name or as an entry.
+function calledNode(held HeldCode, f ir.IrFunction, x ir.Instr) returns Count throws ast.Miss
+	if x.op == ir.Opcode.opCall 'named'
+		return try held.code.byDecl.copied(ir.callCallee(f, x: x) as Count) otherwise throw ast.Miss.notFound
+	end 'named'
+	if x.op == ir.Opcode.opCallRuntime 'entry'
+		return try held.runtimeNodes.copied(ir.callRuntimeSymbol(x).ordinal) otherwise throw ast.Miss.notFound
+	end 'entry'
+	throw ast.Miss.notFound
 end 'calledNode'
 
 // concerns is whether f names the shared box or calls a function that brings a word to the stop or gives the box: any other

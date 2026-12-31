@@ -1309,17 +1309,28 @@ function checkCast(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	// A literal receiver that a let method refits is checked again (refits.writtenReceiver), and its casts with it: the
 	// conformances of a cast's boxes are queued at its first check alone.
 	let first = not c.typing.arith.has(e as Count)
-	return castOperand(c, p: p, ms: ms, cast: e, operand: operand, at: off, target: target, brand: brand, queue: first, errs: errs)
+	return castOperand(c, p: p, ms: ms, cast: CastSite.written(e), operand: operand, at: off, target: target, brand: brand, queue: first, errs: errs)
 end 'checkCast'
 
-// noCast is the cast of an element of a tuple literal cast to a tuple, which has no node of its own: what a cast records at
-// its node is recorded for the literal's cast.
-let noCast = 0 as ast.NodeID
+// CastSite is where a cast is written: at its own node, or as that of an element of a tuple literal cast to a tuple, which
+// has no node of its own, so what a cast records at its node is recorded for the literal's cast.
+union CastSite
+	tupleElement
+	written(node ast.NodeID)
 
-// castOperand types the value of operand cast to target, the node half of every cast, refusing at at: cast is the cast's
-// node, or noCast for an element of a tuple literal, cast to its column here as `element as T` is. brand is the one that
-// target is written with, and queue says the cast is checked for the first time.
-function castOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, cast ast.NodeID, operand ast.NodeID, at diag.U32, target ast.TypeID, brand ast.Brand, queue bool, mutates errs diag.ErrorList) returns ast.TypeID
+	// node is where what a cast records at its own node goes.
+	function node() returns ast.NodeID throws ast.Miss
+		match self 'site'
+			written(at) then return at
+			tupleElement then throw ast.Miss.notFound
+		end 'site'
+	end 'node'
+end 'CastSite'
+
+// castOperand types the value of operand cast to target, the node half of every cast, refusing at at: an element of a tuple
+// literal is cast to its column here as `element as T` is. brand is the one that target is written with, and queue says the
+// cast is checked for the first time.
+function castOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, cast CastSite, operand ast.NodeID, at diag.U32, target ast.TypeID, brand ast.Brand, queue bool, mutates errs diag.ErrorList) returns ast.TypeID
 	if writesTupleLiteral(p, ms: ms, operand: operand, target: target) then return castTupleLiteral(c, p: p, ms: ms, cast: cast, literal: operand, at: at, target: target, brand: brand, queue: queue, errs: errs)
 	let toFloat = typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.floatRange)
 	let toInt = typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.intRange)
@@ -1334,7 +1345,9 @@ function castOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	end 'other'
 	if src == ast.noType then return ast.noType
 	if toInt then admitWide(c, p: p, ms: ms, e: operand, t: src)
-	if cast != noCast then setOperand(c, node: cast, operand: src)
+	if let node = try cast.node() 'operandSite'
+		setOperand(c, node: node, operand: src)
+	end 'operandSite'
 	// The range analysis reads the operand as the widest integer, which every instance's values lie in: the cast can fail on
 	// either side wherever the target's range does not hold it. The cast keeps the `Self` as its operand's type, which the
 	// lowering applies to the instance's own.
@@ -1352,10 +1365,12 @@ function castOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		if toFunction then return target
 		return ast.noType
 	end 'refused'
-	if ast.castForm(ms.types, reads: p.types, src: src, target: target).recovers() then recordFailure(c, p: p, ms: ms, e: p.builtins.castErrorTy, source: cast if cast != noCast else operand, errs: errs)
+	if ast.castForm(ms.types, reads: p.types, src: src, target: target).recovers() then recordFailure(c, p: p, ms: ms, e: p.builtins.castErrorTy, source: try cast.node() otherwise operand, errs: errs)
 	let placed = not toInt and not toFloat and not ofFamily and not toFunction and not typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.interfaceTy) and not ast.isInterfaceHandle(ms.types, reads: p.types, t: target)
 	// A rebrand of a value that has a place keeps the operand's place.
-	if placed and cast != noCast and ast.retags(ms.types, reads: p.types, a: src, b: target) then c.typing.rebrands.insert(cast as Count, value: true)
+	if let node = try cast.node() 'rebrandSite'
+		if placed and ast.retags(ms.types, reads: p.types, a: src, b: target) then c.typing.rebrands.insert(node as Count, value: true)
+	end 'rebrandSite'
 	recordCastSite(c, p: p, ms: ms, cast: cast, operand: operand, src: src, target: target)
 	return target
 end 'castOperand'
@@ -1363,7 +1378,7 @@ end 'castOperand'
 // recordCastSite records at their nodes what an admitted cast does that the lowering reads: the box its operand is put in,
 // and the cast's own use, through which the boxes of a tuple's elements, and the type that a recovery names, are judged at
 // each instance of generic code.
-function recordCastSite(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, cast ast.NodeID, operand ast.NodeID, src ast.TypeID, target ast.TypeID)
+function recordCastSite(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, cast CastSite, operand ast.NodeID, src ast.TypeID, target ast.TypeID)
 	match ast.castForm(ms.types, reads: p.types, src: src, target: target) 'form'
 		interfaceBox or
 		handleWidening then recordBox(c, ms: ms, node: operand, iface: target)
@@ -1379,18 +1394,19 @@ end 'recordCastSite'
 
 // recordRecoveryUse records the use of a recovery whose type a type parameter is part of, which each instance judges
 // (ir.requireRecoverable).
-function recordRecoveryUse(mutates c Checker, p ast.Project, ms ast.ModuleState, cast ast.NodeID, target ast.TypeID)
+function recordRecoveryUse(mutates c Checker, p ast.Project, ms ast.ModuleState, cast CastSite, target ast.TypeID)
 	if ast.mentionsTypeParam(ms.types, reads: p.types, t: target) then recordElementUse(c, cast: cast)
 end 'recordRecoveryUse'
 
 // recordElementUse records the use of a tuple cast; an element of a tuple literal has no cast of its own to record.
-function recordElementUse(mutates c Checker, cast ast.NodeID)
-	if cast != noCast and c.hasUses then recordUse(c, call: cast)
+function recordElementUse(mutates c Checker, cast CastSite)
+	let node = try cast.node() otherwise return
+	if c.hasUses then recordUse(c, call: node)
 end 'recordElementUse'
 
 // castConstant types a cast of a constant to a number type, whose value the target must hold where the cast is written. In a
 // function a value that it does not hold is still a value of the type the cast names (checkCast).
-function castConstant(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, cast ast.NodeID, operand ast.NodeID, at diag.U32, src ast.TypeID, target ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+function castConstant(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, cast CastSite, operand ast.NodeID, at diag.U32, src ast.TypeID, target ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	if typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.floatRange) 'float'
 		if floatHoldsConstant(p, ms: ms, src: src, dst: target) then return target
 		refuseCastRange(c, p: p, ms: ms, cast: cast, at: at, msg: floatOutOfRange(p, ms: ms, value: src, target: target), errs: errs)
@@ -1402,8 +1418,9 @@ function castConstant(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	end 'fits'
 	let message = valueOutOfRange(p, ms: ms, value: value.toString(), target: target, site: RangeSite.value, targetReads: c.reads)
 	refuseCastRange(c, p: p, ms: ms, cast: cast, at: at, msg: message, errs: errs)
-	if c.fn == ast.noFunc or cast == noCast then return ast.noType
-	c.refusedCasts.insert(cast as Count, value: true)
+	if c.fn == ast.noFunc then return ast.noType
+	let node = try cast.node() otherwise return ast.noType
+	c.refusedCasts.insert(node as Count, value: true)
 	return target
 end 'castConstant'
 
@@ -1415,13 +1432,13 @@ end 'writesTupleLiteral'
 
 // castTupleLiteral types a tuple literal cast to the tuple type target: each element is cast to its column, so that it is
 // written for the column's type, and the literal is built at target, which the cast then rebrands.
-function castTupleLiteral(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, cast ast.NodeID, literal ast.NodeID, at diag.U32, target ast.TypeID, brand ast.Brand, queue bool, mutates errs diag.ErrorList) returns ast.TypeID
+function castTupleLiteral(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, cast CastSite, literal ast.NodeID, at diag.U32, target ast.TypeID, brand ast.Brand, queue bool, mutates errs diag.ErrorList) returns ast.TypeID
 	let elemsRef = ast.tupleExprElemsRef(ms.tree(), id: literal)
 	var ordered = ast.NodeIDList.create(0)
 	for i in 0 upto ms.tree().listLen(elemsRef) 'each'
 		let node = ms.tree().listAt(elemsRef, index: i) as ast.NodeID
 		let column = ast.typeEntry(ms.types, reads: p.types, t: target).typeArgAt(i)
-		if castOperand(c, p: p, ms: ms, cast: noCast, operand: node, at: at, target: column, brand: declaredPartBrand(p, ms: ms, b: brand, index: i), queue: queue, errs: errs) == ast.noType then return ast.noType
+		if castOperand(c, p: p, ms: ms, cast: CastSite.tupleElement, operand: node, at: at, target: column, brand: declaredPartBrand(p, ms: ms, b: brand, index: i), queue: queue, errs: errs) == ast.noType then return ast.noType
 		ordered.push(node)
 	end 'each'
 	c.typing.structLits.insert(literal as Count, value: ast.StructLitInfo.make(target, ordered: ordered))
@@ -1431,9 +1448,9 @@ function castTupleLiteral(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	recordType(c, e: literal, t: target)
 	// An element that is a tuple converted by its elements boxes them at the literal, where each instance finds their tables.
 	if c.hasUses then recordUse(c, call: literal)
-	if cast != noCast 'rebrand'
-		setOperand(c, node: cast, operand: target)
-		c.typing.rebrands.insert(cast as Count, value: true)
+	if let node = try cast.node() 'rebrand'
+		setOperand(c, node: node, operand: target)
+		c.typing.rebrands.insert(node as Count, value: true)
 	end 'rebrand'
 	return target
 end 'castTupleLiteral'
@@ -1516,11 +1533,13 @@ end 'reinterpretsFoldedWord'
 
 // refuseCastRange refuses the cast e of a value that the range of its type does not hold, at the cast. The default of a field
 // is made where a record literal leaves the field to it, and maxon refuses it there, so the refusal waits for that literal.
-function refuseCastRange(mutates c Checker, p ast.Project, ms ast.ModuleState, cast ast.NodeID, at diag.U32, consumes msg String, mutates errs diag.ErrorList)
-	if cast != noCast and cast == c.defaultNode 'default'
-		c.pendingDefaults.push(PendingDefault.make(c.defaultOwner, field: c.defaultField, off: offsetOf(c, p: p, ms: ms, node: cast), msg: msg))
-		return
-	end 'default'
+function refuseCastRange(mutates c Checker, p ast.Project, ms ast.ModuleState, cast CastSite, at diag.U32, consumes msg String, mutates errs diag.ErrorList)
+	if let node = try cast.node() 'site'
+		if node == c.defaultNode 'default'
+			c.pendingDefaults.push(PendingDefault.make(c.defaultOwner, field: c.defaultField, off: offsetOf(c, p: p, ms: ms, node: node), msg: msg))
+			return
+		end 'default'
+	end 'site'
 	checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: msg, errs: errs)
 end 'refuseCastRange'
 

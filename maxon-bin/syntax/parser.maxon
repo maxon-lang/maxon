@@ -2065,35 +2065,30 @@ function recoverDeclaration(mutates p Parser, mark ParseMark, rule BlankRule, mu
 	var passedBody = false
 	while true 'attempts'
 		let errorAt = p.pos
-		let body = outermostBodyAround(p, at: errorAt)
+		let afterBody = passedBody
+		passedBody = false
+		// The part that the error refuses: the body or the member it is in, or else all of the declaration up to it.
+		var refused = RefusedPart.declaration
+		var from = mark.pos
+		if let body = try outermostBodyAround(p, at: errorAt) 'body'
+			passedBody = true
+			from = body
+			passed.push(body)
+		end 'body' else if let span = try memberAround(p, at: errorAt, declaration: mark.pos) 'member'
+			from = span.start
+			refused = RefusedPart.member(span)
+		end 'member'
 		// What follows a refused body fails only for what the error there left, as the end of a truncated file does: it is
 		// no error of its own.
-		let followsBody = passedBody and body == noBody
-		passedBody = body != noBody
-		var refused = RefusedPart.declaration
-		if not passedBody 'members'
-			if let span = try memberAround(p, at: errorAt, declaration: mark.pos) 'found'
-				refused = RefusedPart.member(span)
-			end 'found'
-		end 'members'
-		// The part that the error refuses: the body or the member it is in, or else all of the declaration up to it.
-		var from = mark.pos
-		if passedBody then from = body
-		match refused.clone() 'refused'
-			member(span) then from = span.start
-			declaration then break
-		end 'refused'
-		if followsBody or followsRefusedLine(p, from: from) 'consequence'
+		if (afterBody and not passedBody) or followsRefusedLine(p, from: from) 'consequence'
 			_ = try p.errors.pop() otherwise panic("a declaration that a syntax error refused has no error")
 		end 'consequence'
-		if passedBody 'body'
-			passed.push(body)
-		end 'body' else 'member'
+		if not passedBody 'unbodied'
 			match consumes refused 'passes'
 				member(span) then passMember(span, bodies: passed, members: passedMembers)
 				declaration then break 'attempts'
 			end 'passes'
-		end 'member'
+		end 'unbodied'
 		rewindTo(p, mark: mark)
 		p.passing = passed.clone()
 		p.passingMembers = passedMembers.clone()
@@ -2261,16 +2256,13 @@ function memberAround(p Parser, at Count, declaration Count) returns MemberSpan 
 	throw Miss.notFound
 end 'memberAround'
 
-// noBody is outermostBodyAround's answer where no function body holds the token.
-let noBody = 0 as Count
-
 // outermostBodyAround is the Indent of the outermost function body that the declaration being parsed entered and that holds
-// the token at, or noBody.
-function outermostBodyAround(p Parser, at Count) returns Count
+// the token at.
+function outermostBodyAround(p Parser, at Count) returns Count throws ast.Miss
 	for body in p.bodies 'each'
 		if body < at and at <= closingDedent(p.toks, indent: body) then return body
 	end 'each'
-	return noBody
+	throw ast.Miss.notFound
 end 'outermostBodyAround'
 
 // closingDedent is the Dedent that closes the indented lines the Indent at indent opens.
@@ -2286,9 +2278,6 @@ function closingDedent(toks Tokens, indent Count) returns Count
 	end 'each'
 	panic("an Indent of the token stream has no Dedent")
 end 'closingDedent'
-
-// noOwner is the node of no function, which noteRefusedBodies starts from.
-let noOwner = 0 as ast.NodeID
 
 // noteRefusedBodies records of the declaration d the functions whose body a recovered syntax error refused: each body passed
 // over belongs to the declaration's function that starts nearest before it, which a method kept by its name alone (keepMember)
@@ -2306,22 +2295,27 @@ function noteRefusedBodies(mutates p Parser, decl ast.Decl, passed Offsets)
 		interfaceDecl(_) then panic("an interface holds no function body")
 	end 'k'
 	for body in passed 'bodies'
-		let at = p.tokAt(body).start
-		var owner = noOwner
-		var ownerStart = 0 as diag.U32
-		for f in funcs 'funcs'
-			let start = p.tree.startOf(f.id)
-			if start < at and (owner == noOwner or start > ownerStart) 'nearer'
-				owner = f.id
-				ownerStart = start
-			end 'nearer'
-		end 'funcs'
-		if owner == noOwner 'none'
-			panic("a function body that a syntax error refused belongs to no function of its declaration")
-		end 'none'
+		let owner = try nearestFunctionBefore(p.tree, funcs: funcs, at: p.tokAt(body).start) otherwise panic("a function body that a syntax error refused belongs to no function of its declaration")
 		p.tree.refusedBodies.push(owner)
 	end 'bodies'
 end 'noteRefusedBodies'
+
+// nearestFunctionBefore is the node of the function of funcs that starts nearest before the source offset at.
+function nearestFunctionBefore(tree ast.Tree, funcs ast.FuncDeclList, at diag.U32) returns ast.NodeID throws ast.Miss
+	var nearest = 0 as Count
+	var nearestStart = 0 as diag.U32
+	var found = false
+	for i in 0 upto funcs.count() 'funcs'
+		let start = tree.startOf(funcs.get(i).id)
+		if start < at and (not found or start > nearestStart) 'nearer'
+			nearest = i
+			nearestStart = start
+			found = true
+		end 'nearer'
+	end 'funcs'
+	if not found then throw ast.Miss.notFound
+	return (try funcs.get(nearest) otherwise panic("decls: index out of range")).id
+end 'nearestFunctionBefore'
 
 // abandonDeclaration keeps the declaration at the parser's place, which a syntax error refused outside every function body, by
 // its name alone, where its words say one: a function, a constant, or a type of any kind, and with it the typealiases and the

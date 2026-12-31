@@ -497,17 +497,22 @@ export type Surface
 	end 'addBody'
 end 'Surface'
 
-// LineCursor walks the live lines of a tree: it is at the one from begin to until, and next is the place of the one after. anchor is
-// the anchor that held the last line whose place was keyed (Surface.addPlace).
+// LastKeyed is the anchor that held the last line whose place was keyed (Surface.addPlace).
+union LastKeyed
+	noLine
+	heldBy(at AnchorIndex)
+end 'LastKeyed'
+
+// LineCursor walks the live lines of a tree: it is at the one from begin to until, and next is the place of the one after.
 type LineCursor
 	var next as Count
 	var begin as Count
 	var until as Count
 	var skipped as Count
-	var anchor as Count
+	var anchor as LastKeyed
 
 	static function at(next Count) returns LineCursor
-		return LineCursor{next: next, begin: 0, until: 0, skipped: 0, anchor: noAnchor}
+		return LineCursor{next: next, begin: 0, until: 0, skipped: 0, anchor: LastKeyed.noLine}
 	end 'at'
 
 	// moves goes to the next line of t that left leaves in and that starts before the offset before, and is whether there is one.
@@ -547,12 +552,17 @@ export type KeyedPlaces
 
 	// addAnchored adds to h the place of the line at at by the anchor that holds it, whose key it leaves out where it is last, that of
 	// the line before, and gives that anchor.
-	function addAnchored(mutates h table.Hasher, at diag.U32, last Count) returns Count
+	function addAnchored(mutates h table.Hasher, at diag.U32, last LastKeyed) returns LastKeyed
 		let anchor = anchors.anchorOf(at)
-		h.addBool(anchor == last)
-		if anchor != last then anchors.addKey(h, at: anchor)
+		let held = anchorIndex(anchor)
+		let asLast = match last 'last'
+			heldBy(before) gives before == held
+			noLine gives false
+		end 'last'
+		h.addBool(asLast)
+		if not asLast then anchors.addKey(h, at: anchor)
 		h.addCount(anchors.offsetFrom(anchor, offset: at) as Count)
-		return anchor
+		return LastKeyed.heldBy(held)
 	end 'addAnchored'
 end 'KeyedPlaces'
 

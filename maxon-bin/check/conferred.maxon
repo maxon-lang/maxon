@@ -8,22 +8,54 @@
 // whichever module wrote it. A type to which two modules on one chain gave conformances that differ is two types there, as it is two
 // instances.
 
+// ConformanceNumber is the number of a conformance (Conferred).
+typealias ConformanceNumber = int(0 to 9223372036854775807)
+
 // ownConformance is the conformance that the module being checked finds of a type that its own text writes, and ownGiven what code is given
 // all of whose types have that one.
-let ownConformance = 0 as Count
+let ownConformance = 0 as ConformanceNumber
 
 let ownGiven = 0 as Count
 
-// unseenConformance is where no one conformance is known to have been given: a call through it is one the check cannot see.
-let unseenConformance = 1 as Count
+// Conferral is the conformance that a type on a chain was given: a number (Conferred), or unseen where no one conformance is known to
+// have been given, and a call through it is one the check cannot see.
+union Conferral
+	unseen
+	numbered(number ConformanceNumber)
+
+	// number is the number of the one conformance that was given.
+	function number() returns ConformanceNumber throws ast.Miss
+		match self 'conferral'
+			unseen then throw ast.Miss.notFound
+			numbered(given) then return given
+		end 'conferral'
+	end 'number'
+
+	function isOwn() returns bool
+		return match self 'conferral'
+			unseen gives false
+			numbered(given) gives given == ownConformance
+		end 'conferral'
+	end 'isOwn'
+
+	// word is the conferral as a word of a list or of a key, apart for each.
+	function word() returns Count
+		return match self 'conferral'
+			unseen gives 0
+			numbered(given) gives table.successor(given as Count)
+		end 'conferral'
+	end 'word'
+end 'Conferral'
+
+let ownConferral = Conferral.numbered(ownConformance)
 
 // GivenBound is a bound of a type parameter and the number of the conformance by which it was met.
 type GivenBound
 	var param as ast.TypeID
 	var iface as ast.TypeID
-	var conformance as Count
+	var conformance as Conferral
 
-	static function make(param ast.TypeID, iface ast.TypeID, conformance Count) returns GivenBound
+	static function make(param ast.TypeID, iface ast.TypeID, consumes conformance Conferral) returns GivenBound
 		return GivenBound{param: param, iface: iface, conformance: conformance}
 	end 'make'
 end 'GivenBound'
@@ -77,16 +109,17 @@ type Conferred
 
 	static function new() returns Conferred
 		let none = GivenConformance.make(diag.stdlibID, carried: GivenBounds.create(0))
-		return Conferred{conformanceIds: WordLists.new(), conformances: Array from [none.clone(), none], givenIds: WordLists.new(), givens: Array from [GivenBounds.create(0)]}
+		// The entry at ownConformance is never read.
+		return Conferred{conformanceIds: WordLists.new(), conformances: Array from [none], givenIds: WordLists.new(), givens: Array from [GivenBounds.create(0)]}
 	end 'new'
 
 	// conformanceOf is the number of the conformance of t that module gives with carried.
-	function conformanceOf(mutates self, t ast.TypeID, module diag.ModuleID, consumes carried GivenBounds) returns Count
+	function conformanceOf(mutates self, t ast.TypeID, module diag.ModuleID, consumes carried GivenBounds) returns ConformanceNumber
 		var words = [t as Count, ast.modIndex(module)] as table.Places
 		addWords(carried, words: words)
-		let number = try self.conformanceIds.numberOf(words) + 2 otherwise panic("check: more conformances than a count")
-		if number == self.conformances.count() then self.conformances.push(GivenConformance.make(module, carried: carried))
-		return number
+		let place = table.successor(self.conformanceIds.numberOf(words))
+		if place == self.conformances.count() then self.conformances.push(GivenConformance.make(module, carried: carried))
+		return try place as ConformanceNumber otherwise panic("check: more conformances than are numbered")
 	end 'conformanceOf'
 
 	// givenOf is the number of the list given.
@@ -99,9 +132,9 @@ type Conferred
 		return number
 	end 'givenOf'
 
-	// meets is the number of the conformance by which the type parameter param meets iface in code that was given the list given.
-	function meets(given Count, param ast.TypeID, iface ast.TypeID, p ast.Project, ms ast.ModuleState) returns Count
-		if given == ownGiven then return ownConformance
+	// meets is the conformance by which the type parameter param meets iface in code that was given the list given.
+	function meets(given Count, param ast.TypeID, iface ast.TypeID, p ast.Project, ms ast.ModuleState) returns Conferral
+		if given == ownGiven then return ownConferral.clone()
 		return conformanceIn(table.itemAt(givens, at: given), param: param, iface: iface, p: p, ms: ms)
 	end 'meets'
 end 'Conferred'
@@ -110,23 +143,23 @@ function addWords(given GivenBounds, mutates words table.Places)
 	for bound in given 'given'
 		words.push(bound.param as Count)
 		words.push(bound.iface as Count)
-		words.push(bound.conformance)
+		words.push(bound.conformance.word())
 	end 'given'
 end 'addWords'
 
 function areOwn(given GivenBounds) returns bool
 	for bound in given 'given'
-		if bound.conformance != ownConformance then return false
+		if not bound.conformance.isOwn() then return false
 	end 'given'
 	return true
 end 'areOwn'
 
-function conformanceIn(given GivenBounds, param ast.TypeID, iface ast.TypeID, p ast.Project, ms ast.ModuleState) returns Count
+function conformanceIn(given GivenBounds, param ast.TypeID, iface ast.TypeID, p ast.Project, ms ast.ModuleState) returns Conferral
 	let want = ast.originOf(ms.types, reads: p.types, t: iface)
 	for bound in given 'given'
-		if bound.param == param and ast.reachesInterface(ms.types, reads: p.types, have: bound.iface, want: want) then return bound.conformance
+		if bound.param == param and ast.reachesInterface(ms.types, reads: p.types, have: bound.iface, want: want) then return bound.conformance.clone()
 	end 'given'
-	return unseenConformance
+	return Conferral.unseen
 end 'conformanceIn'
 
 // Binding is code of module, which writes types over type parameters that were given the bounds given, or for isOwn those that the module being
@@ -142,34 +175,34 @@ type Binding
 	end 'make'
 end 'Binding'
 
-// decidedBy is the number of the conformance by which a type that the code of by writes as written, and that is t on the chain, meets iface: the
+// decidedBy is the conformance by which a type that the code of by writes as written, and that is t on the chain, meets iface: the
 // one given where it is a type parameter, and otherwise the one that the module of that code sees.
-function decidedBy(c Checker, p ast.Project, mutates ms ast.ModuleState, by Binding, written ast.TypeID, t ast.TypeID, iface ast.TypeID, mutates targets BoundTargets) returns Count
+function decidedBy(c Checker, p ast.Project, mutates ms ast.ModuleState, by Binding, written ast.TypeID, t ast.TypeID, iface ast.TypeID, mutates targets BoundTargets) returns Conferral
 	let content = ast.contentType(ms.types, reads: p.types, t: written)
 	let held = ast.contentType(ms.types, reads: p.types, t: t)
 	let kind = ast.typeKind(ms.types, reads: p.types, t: content)
-	if kind == ast.TypeKind.interfaceTy or held == p.builtins.erasedTy then return ownConformance
-	if kind == ast.TypeKind.typeParam then return ownConformance if by.isOwn else conformanceIn(by.given, param: content, iface: iface, p: p, ms: ms)
-	if by.isOwn and by.module == c.modID then return ownConformance
+	if kind == ast.TypeKind.interfaceTy or held == p.builtins.erasedTy then return ownConferral.clone()
+	if kind == ast.TypeKind.typeParam then return ownConferral.clone() if by.isOwn else conformanceIn(by.given, param: content, iface: iface, p: p, ms: ms)
+	if by.isOwn and by.module == c.modID then return ownConferral.clone()
 	var asked = ast.BoundsAsked.inCode(by.assumed.clone())
 	return match consumes ast.conformanceSourceAsking(p, ms: ms, from: by.module, t: content, iface: iface, asked: asked) 'source'
 		found(conformance) gives conferredBy(c, p: p, ms: ms, by: by, written: content, t: held, iface: iface, conformance: conformance, targets: targets)
 		// The module that wrote the type was refused for it then.
-		absent gives ownConformance
-		ambiguous(_, _) gives ownConformance
+		absent gives ownConferral.clone()
+		ambiguous(_, _) gives ownConferral.clone()
 	end 'source'
 end 'decidedBy'
 
-// conferredBy is the number of conformance, by which t meets iface, with the bounds that its methods are given (ast.CarriedBounds), which the
-// module that found it decides.
-function conferredBy(c Checker, p ast.Project, mutates ms ast.ModuleState, by Binding, written ast.TypeID, t ast.TypeID, iface ast.TypeID, conformance ast.Conformance, mutates targets BoundTargets) returns Count
+// conferredBy is the conferral of conformance, by which t meets iface, with the bounds that its methods are given (ast.CarriedBounds), which
+// the module that found it decides.
+function conferredBy(c Checker, p ast.Project, mutates ms ast.ModuleState, by Binding, written ast.TypeID, t ast.TypeID, iface ast.TypeID, conformance ast.Conformance, mutates targets BoundTargets) returns Conferral
 	let carries = ast.CarriedBounds.of(p, tt: ms.types, reads: p.types, written: written, instance: t, conditions: conformance.conditions)
 	var carried = GivenBounds.create(0)
 	for bound in carries.bounds 'carried'
 		carried.push(boundMet(c, p: p, ms: ms, by: by, bound: bound, params: carries.params, written: carries.written, args: carries.args, targets: targets))
 	end 'carried'
-	if areOwn(carried) and isSeenBy(c, p: p, ms: ms, t: t, iface: iface, module: conformance.module, targets: targets) then return ownConformance
-	return targets.conferred.conformanceOf(t, module: conformance.module, carried: carried)
+	if areOwn(carried) and isSeenBy(c, p: p, ms: ms, t: t, iface: iface, module: conformance.module, targets: targets) then return ownConferral.clone()
+	return Conferral.numbered(targets.conferred.conformanceOf(t, module: conformance.module, carried: carried))
 end 'conferredBy'
 
 // boundMet is bound and the conformance by which its type parameter among params meets it, which by decides: written and args are what the
@@ -198,7 +231,7 @@ end 'argumentOf'
 
 // givenToMethod is the number of the list that method is given, which meets a requirement of the type t by conformance, a conformance that
 // module gives: written and at are its type arguments, as the declaration of the conformance writes them and on the chain.
-function givenToMethod(c Checker, p ast.Project, mutates ms ast.ModuleState, method ast.FuncID, requirement ast.FuncID, t ast.TypeID, conformance Count, module diag.ModuleID, written ast.TypeIDList, at ast.TypeIDList, mutates targets BoundTargets) returns Count
+function givenToMethod(c Checker, p ast.Project, mutates ms ast.ModuleState, method ast.FuncID, requirement ast.FuncID, t ast.TypeID, conformance ConformanceNumber, module diag.ModuleID, written ast.TypeIDList, at ast.TypeIDList, mutates targets BoundTargets) returns Count
 	if conformance == ownConformance and module == c.modID then return ownGiven
 	let by = bindingOf(c, p: p, ms: ms, requirement: requirement, t: t, conformance: conformance, module: module, targets: targets)
 	let generics = genericsOf(p, ms: ms, f: method)
@@ -206,10 +239,10 @@ function givenToMethod(c Checker, p ast.Project, mutates ms ast.ModuleState, met
 	let extended = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface
 	let isOfSelf = extended != ast.noType or ast.familyOfSelf(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).ownerTy) != ast.noType
 	var given = GivenBounds.create(0)
-	if extended != ast.noType then given.push(GivenBound.make(table.itemAt(generics, at: 0), iface: extended, conformance: conformance))
+	if extended != ast.noType then given.push(GivenBound.make(table.itemAt(generics, at: 0), iface: extended, conformance: Conferral.numbered(conformance)))
 	for bound in ast.boundSlots(p, ms: ms, fn: method) 'bounds'
 		if isOfSelf and argumentOf(generics, param: bound.paramTy) == 0 'itself'
-			given.push(GivenBound.make(bound.paramTy, iface: bound.ifaceTy, conformance: conformance))
+			given.push(GivenBound.make(bound.paramTy, iface: bound.ifaceTy, conformance: Conferral.numbered(conformance)))
 			continue 'bounds'
 		end 'itself'
 		given.push(boundMet(c, p: p, ms: ms, by: by, bound: bound, params: generics, written: written, args: at, targets: targets))
@@ -218,10 +251,10 @@ function givenToMethod(c Checker, p ast.Project, mutates ms ast.ModuleState, met
 end 'givenToMethod'
 
 // bindingOf is the code of the declaration of conformance, by which t meets the requirement.
-function bindingOf(c Checker, p ast.Project, mutates ms ast.ModuleState, requirement ast.FuncID, t ast.TypeID, conformance Count, module diag.ModuleID, mutates targets BoundTargets) returns Binding
+function bindingOf(c Checker, p ast.Project, mutates ms ast.ModuleState, requirement ast.FuncID, t ast.TypeID, conformance ConformanceNumber, module diag.ModuleID, mutates targets BoundTargets) returns Binding
 	var assumed = ast.ParamBoundList.create(0)
 	if conformance != ownConformance 'given'
-		let carried = table.itemAt(targets.conferred.conformances, at: conformance).carried.clone()
+		let carried = table.itemAt(targets.conferred.conformances, at: conformance as Count).carried.clone()
 		for bound in carried 'carried'
 			assumed.push(ast.ParamBound.make(bound.param, ifaceTy: bound.iface))
 		end 'carried'

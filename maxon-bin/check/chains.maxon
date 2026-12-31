@@ -146,7 +146,7 @@ type ChainNode
 	var on as ast.TypeID
 	var role as ast.BoundRole
 	// conformance is the one that the type was given (Conferred).
-	var conformance as Count
+	var conformance as Conferral
 	// isParam is whether on is a type parameter, at which the chain ends.
 	var isParam as bool
 	// isMade is whether the method it runs is at a type that the program need not write (BoundAnswer.isMade).
@@ -164,7 +164,7 @@ type ChainNode
 	var next as table.Places
 	var stamp as Count
 
-	static function make(requirement ast.FuncID, on ast.TypeID, consumes role ast.BoundRole, conformance Count, isParam bool) returns ChainNode
+	static function make(requirement ast.FuncID, on ast.TypeID, consumes role ast.BoundRole, consumes conformance Conferral, isParam bool) returns ChainNode
 		return ChainNode{requirement: requirement, on: on, role: role, conformance: conformance, isParam: isParam, isMade: false, call: noPlace, answer: noPlace, given: ownGiven, subject: noPlace, args: ast.TypeIDList.create(0), next: table.Places.create(0), stamp: noPlace}
 	end 'make'
 end 'ChainNode'
@@ -263,7 +263,7 @@ type Chains
 		for start in starts 'starts'
 			if start.root.isStored() then stored.insert(start.root.key(), value: true)
 			if not start.root.isStored() then functions.insert(start.root.key(), value: true)
-			self.refused.refuses(start, call: targetKey(targets, t: start.on, requirement: start.requirement, conformance: ownConformance), ms: ms)
+			self.refused.refuses(start, call: targetKey(targets, t: start.on, requirement: start.requirement, conformance: ownConferral), ms: ms)
 		end 'starts'
 		for s in 0 upto self.subjects.count() 'holders'
 			let root = table.itemAt(self.subjects, at: s).root.clone()
@@ -457,7 +457,7 @@ end 'judgeCall'
 
 // judgeStart adds to view what the chain finds that call starts, which callee makes, run at the node at.
 function judgeStart(c Checker, p ast.Project, mutates ms ast.ModuleState, s Count, call ast.BoundCall, callee ast.FuncID, at ast.NodeID, mutates view ChainView, mutates chains Chains, mutates targets BoundTargets)
-	let node = chainNodeOf(p, ms: ms, call: call, conformance: ownConformance, chains: chains)
+	let node = chainNodeOf(p, ms: ms, call: call, conformance: ownConferral, chains: chains)
 	if node == noPlace then return
 	let on = table.itemAt(chains.nodes, at: node).on
 	let root = table.itemAt(chains.subjects, at: s).root.clone()
@@ -465,7 +465,7 @@ function judgeStart(c Checker, p ast.Project, mutates ms ast.ModuleState, s Coun
 		if table.itemAt(chains.subjects, at: s).params.contains(on) then view.bounds.add(ast.BoundCall.make(on, requirement: call.requirement, role: call.role.clone()))
 		return
 	end 'own'
-	if chains.refused.has(ChainPlace.of(root), call: targetKey(targets, t: on, requirement: call.requirement, conformance: ownConformance)) then return
+	if chains.refused.has(ChainPlace.of(root), call: targetKey(targets, t: on, requirement: call.requirement, conformance: ownConferral)) then return
 	let isPast = view.judged.getOr(node, fallback: false) if view.judged.has(node) else followsPast(c, p: p, ms: ms, s: s, from: node, view: view, chains: chains, targets: targets)
 	view.judged.insert(node, value: isPast)
 	if isPast then view.past.push(ChainStart.make(root, requirement: call.requirement, on: on, callee: callee, at: at, isBoxed: call.role.isBoxed()))
@@ -543,7 +543,7 @@ function followsPast(c Checker, p ast.Project, mutates ms ast.ModuleState, s Cou
 end 'followsPast'
 
 // chainNodeOf is the node of call, whose param is any type, which was given conformance, or noPlace for one that no chain goes on from.
-function chainNodeOf(p ast.Project, ms ast.ModuleState, call ast.BoundCall, conformance Count, mutates chains Chains) returns Count
+function chainNodeOf(p ast.Project, ms ast.ModuleState, call ast.BoundCall, conformance Conferral, mutates chains Chains) returns Count
 	let on = ast.contentType(ms.types, reads: p.types, t: call.param)
 	if typeHasKind(p, ms: ms, t: on, kind: ast.TypeKind.interfaceTy) then return noPlace
 	let role = match call.role 'role'
@@ -551,9 +551,9 @@ function chainNodeOf(p ast.Project, ms ast.ModuleState, call ast.BoundCall, conf
 		boxed gives boxedNode
 		given(place) gives place
 	end 'role'
-	let found = try (chains.nodeIds.keyOf(call.requirement as Count, node: givenNode(role, given: conformance), args: ast.oneType(on)) as Count) - internedKeys otherwise panic("check: a call of a chain is no interned one")
+	let found = try (chains.nodeIds.keyOf(call.requirement as Count, node: givenNode(role, given: conformance.word()), args: ast.oneType(on)) as Count) - internedKeys otherwise panic("check: a call of a chain is no interned one")
 	if found < chains.nodes.count() then return found
-	chains.nodes.push(ChainNode.make(call.requirement, on: on, role: call.role.clone(), conformance: conformance, isParam: typeHasKind(p, ms: ms, t: on, kind: ast.TypeKind.typeParam)))
+	chains.nodes.push(ChainNode.make(call.requirement, on: on, role: call.role.clone(), conformance: conformance.clone(), isParam: typeHasKind(p, ms: ms, t: on, kind: ast.TypeKind.typeParam)))
 	chains.met.push(0)
 	return found
 end 'chainNodeOf'
@@ -590,7 +590,7 @@ function findsMethod(c Checker, p ast.Project, mutates ms ast.ModuleState, at Co
 	let requirement = table.itemAt(chains.nodes, at: at).requirement
 	let place = targetPlace(c, p: p, ms: ms, t: on, requirement: requirement, conformance: table.itemAt(chains.nodes, at: at).conformance, targets: targets)
 	chains.nodeToChange(at).answer = place
-	chains.nodeToChange(at).call = targetKey(targets, t: on, requirement: requirement, conformance: ownConformance)
+	chains.nodeToChange(at).call = targetKey(targets, t: on, requirement: requirement, conformance: ownConferral)
 	chains.nodeToChange(at).isMade = table.itemAt(targets.found, at: place).isMade
 	chains.nodeToChange(at).given = table.itemAt(targets.found, at: place).given
 	// Past every stamp of a subject, for a method that has none.
