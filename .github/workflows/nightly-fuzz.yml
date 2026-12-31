@@ -9,8 +9,9 @@
 # step's time ran short of its seeds, and then says which of them it judged and which are left. A job of one process fails with it,
 # and keeps its log. The modes are jobs of their own, so that each has a bound of its own. It writes nothing to the repository,
 # and opens an issue only for a job near its time limit. The night also runs the files of tests that are run by hand (the job
-# `manual-tests`) and holds a
-# shard of the corpus to its cases compiled alone (the job `compare-alone`).
+# `manual-tests`), holds a
+# shard of the corpus to its cases compiled alone (the job `compare-alone`) and holds what a sample of the lanes reaches of the
+# compiler to a ledger (the job `reach`).
 name: nightly-fuzz
 
 on:
@@ -259,6 +260,62 @@ jobs:
           NIGHT_DAY: ${{ needs.prepare.outputs.created-day }}
         shell: bash
         run: bin/ci compare-alone "$NIGHT_DAY" "$LANE_COMPILER"
+
+  # What a sample of the lanes' seeds reaches of the compiler, held to tools/reach/opt.tsv, on x64 Linux alone (docs/COMPILER.md,
+  # "What `maxon-dev fuzz` reaches of the compiler"). The sample is the same every night, so that a failure comes of a change and
+  # never of the draw: the table of fuzz lanes gives each lane its blocks of it. The measure builds a compiler with coverage, on
+  # which the lanes run one after another. Its programs run code of the repository, so the steps are given no token.
+  reach:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/nightly-fuzz-compiler
+        with:
+          cross-built: "false"
+          development: "false"
+      - name: Measure what the night's sample reaches
+        timeout-minutes: 105
+        env:
+          GH_TOKEN: ""
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$LANE_COMPILER" build tools/reach --no-debug-info --output=bin/reach
+          bin/reach measure "$LANE_COMPILER" --night
+      - name: Hold it to the ledger
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ""
+        shell: bash
+        run: bin/reach check temp/reach/out/reach.json
+      - name: Say that the measure left no record
+        if: failure()
+        shell: bash
+        run: |
+          if [ ! -f temp/reach/out/reach.json ]; then
+            said="the measure left no record, so nothing was held to the ledger: see the log of the step that failed, and the artifact reach-failures, if there is one, for the logs of what the measure ran"
+            echo "::error title=reach::$said"
+            echo "$said" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: reach-failures
+          path: |
+            temp/reach/out/reach.json
+            temp/reach/out/reach.txt
+            temp/reach/out/reference/*.log
+            temp/reach/out/reference/*.err
+            temp/reach/out/*/*/run.log
+            temp/reach/out/*/*/run.err
+            temp/reach/out/*/*/coverage.err
+            temp/reach/out/*/keep/
+            temp/reach/counting/build.log
+            temp/reach/counting/build.err
+          if-no-files-found: warn
+          retention-days: 30
+          overwrite: true
 
   fuzz:
     name: fuzz (${{ matrix.target }})
@@ -841,7 +898,7 @@ jobs:
 
   verdict:
     if: always()
-    needs: [prepare, cross-built-compiler, move-stacks, manual-tests, compare-alone, fuzz, fuzz-services, fuzz-waits, fuzz-ownership, fuzz-modules, fuzz-splits, fuzz-brands, fuzz-mutants, fuzz-concurrent, fuzz-scheduler, fuzz-scheduler-windows, fuzz-stacks, fuzz-joins, fuzz-foreign]
+    needs: [prepare, cross-built-compiler, move-stacks, manual-tests, compare-alone, reach, fuzz, fuzz-services, fuzz-waits, fuzz-ownership, fuzz-modules, fuzz-splits, fuzz-brands, fuzz-mutants, fuzz-concurrent, fuzz-scheduler, fuzz-scheduler-windows, fuzz-stacks, fuzz-joins, fuzz-foreign]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

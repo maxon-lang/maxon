@@ -1,5 +1,5 @@
-// The lanes of a measure: those of the table of fuzz lanes (lanes_gen.maxon) that --lanes names, each with the hosts that can
-// run it.
+// The lanes of a measure: those of the table of fuzz lanes (lanes_gen.maxon) that --lanes names or --night takes, each with the
+// hosts that can run it.
 
 union LaneHosts
 	every
@@ -19,6 +19,13 @@ union LaneSampling
 	seedlessOnce(count Count)
 end 'LaneSampling'
 
+// NightShare is what the night's measure runs of a lane: nothing, or so many blocks of its seeds, a lane that runs once being
+// one.
+union NightShare
+	leftOut
+	runs(blocks Count)
+end 'NightShare'
+
 type ReachLane
 	var name as String
 	var flags as StringArray
@@ -27,10 +34,19 @@ type ReachLane
 	var sampling as LaneSampling
 	// judgesRuns is whether the lane runs its programs and judges what they do.
 	var judgesRuns as bool
+	var night as NightShare
 
-	static function make(consumes name String, consumes flags StringArray, consumes hosts LaneHosts, makes LaneMakes, consumes sampling LaneSampling, judgesRuns bool) returns Self
-		return Self{name: name, flags: flags, hosts: hosts, makes: makes, sampling: sampling, judgesRuns: judgesRuns}
+	static function make(consumes name String, consumes flags StringArray, consumes hosts LaneHosts, makes LaneMakes, consumes sampling LaneSampling, judgesRuns bool, consumes night NightShare) returns Self
+		return Self{name: name, flags: flags, hosts: hosts, makes: makes, sampling: sampling, judgesRuns: judgesRuns, night: night}
 	end 'make'
+
+	// nightRuns is how many runs the night's measure makes of a lane of its sample.
+	function nightRuns() returns Count
+		return match night 'share'
+			runs(blocks) gives blocks
+			leftOut gives panic("reach: {name} is no lane that the night runs")
+		end 'share'
+	end 'nightRuns'
 
 	// leftOut is why the lane does not run on the host, or that it does.
 	function placeOn(host String) returns LanePlace
@@ -50,14 +66,28 @@ end 'LanePlace'
 
 union LaneChoice
 	all
+	// night are the lanes that the night's measure runs, each for its share.
+	night
 	named(names StringArray)
 end 'LaneChoice'
+
+function nightLanes(lanes ReachLanes) returns ReachLanes
+	var chosen = ReachLanes.create(0)
+	for lane in lanes 'lanes'
+		match lane.night 'night'
+			runs then chosen.push(lane.clone())
+			leftOut then continue 'lanes'
+		end 'night'
+	end 'lanes'
+	return chosen
+end 'nightLanes'
 
 // chosenLanes are the lanes of the table that the choice names, in the table's order.
 function chosenLanes(lanes ReachLanes, choice LaneChoice) returns ReachLanes throws ReachFault
 	var names = StringArray.create(0)
 	match choice 'choice'
 		all then return lanes.clone()
+		night then return nightLanes(lanes)
 		named(asked) then names = asked.clone()
 	end 'choice'
 	var chosen = ReachLanes.create(0)

@@ -1,7 +1,7 @@
 // reach measures which functions and arms of the compiler the programs of `maxon-dev fuzz` never reach, and holds those of opt
 // to a ledger. It runs from the repository's root. docs/COMPILER.md says what the measure can and cannot tell.
 
-let usage = "usage: reach measure <compiler> [--lanes=<lane,...>] [--first-seed=<n>] [--blocks=<n>] [--out=<dir>] [--counting=<exe>]\n       reach check <reach.json> [--ledger=<file>]\n\nmeasure builds maxon-dev with coverage (or takes the one of --counting, built with\n--program=dev --coverage --hash-env), runs the lanes of fuzz on it and then the counted runs, and writes\nreach.json and reach.txt into --out (default temp/reach/out); GITHUB_STEP_SUMMARY, when it names a file, is given a summary.\ncheck holds reach.json to the ledger (default tools/reach/opt.tsv) and exits 1 where a row is missing or stale.\n"
+let usage = "usage: reach measure <compiler> [--night] [--lanes=<lane,...>] [--first-seed=<n>] [--blocks=<n>] [--out=<dir>] [--counting=<exe>]\n       reach check <reach.json> [--ledger=<file>]\n\nmeasure builds maxon-dev with coverage (or takes the one of --counting, built with\n--program=dev --coverage --hash-env), runs the lanes of fuzz on it and then the counted runs, and writes\nreach.json and reach.txt into --out (default temp/reach/out); GITHUB_STEP_SUMMARY, when it names a file, is given a summary.\n--night measures what the nightly holds to the ledger: the lanes that the table of fuzz lanes gives a share of it, each for\nthat many blocks, and no counted runs. It takes no --lanes, --first-seed or --blocks. Any other measure only reports.\ncheck holds the record of measure --night to the ledger (default tools/reach/opt.tsv), which stands for that sample alone,\nand exits 1 where a row is missing or stale. It refuses any other record, and one with a lane short of its runs, a run that\nfailed or a process that left no counts.\n"
 
 let exitOK = 0 as ExitCode
 
@@ -12,6 +12,8 @@ let exitUsage = 2 as ExitCode
 let measureWord = "measure"
 
 let checkWord = "check"
+
+let nightFlag = "--night"
 
 let lanesFlag = "--lanes="
 
@@ -67,18 +69,26 @@ function commandOf(words StringArray, root FilePath, host String) returns Comman
 	var out = try absoluteFrom(root, path: defaultOut)
 	var counting = Counting.built
 	var ledger = try absoluteFrom(root, path: defaultLedger)
+	var night = false
+	// The words that choose lanes, seeds or blocks, which the night has of its own.
+	var choosing = StringArray.create(0)
 	for (i, word) in words.enumerated() 'words'
 		if i < 2 then continue 'words'
 		if verb == checkWord 'check'
 			ledger = try absoluteFrom(root, path: try valueOf(word, flag: ledgerFlag) otherwise throw ReachFault.failed("check takes no {word}"))
 			continue 'words'
 		end 'check'
-		if let value = try valueOf(word, flag: lanesFlag) 'lanes'
+		if word == nightFlag 'night'
+			night = true
+		end 'night' else if let value = try valueOf(word, flag: lanesFlag) 'lanes'
 			lanes = LaneChoice.named(value.split(","))
+			choosing.push(word.clone())
 		end 'lanes' else if let value = try valueOf(word, flag: firstSeedFlag) 'seed'
 			firstSeed = try numberOf(value, flag: firstSeedFlag)
+			choosing.push(word.clone())
 		end 'seed' else if let value = try valueOf(word, flag: blocksFlag) 'blocks'
 			blocks = try numberOf(value, flag: blocksFlag)
+			choosing.push(word.clone())
 		end 'blocks' else if let value = try valueOf(word, flag: outFlag) 'out'
 			out = try absoluteFrom(root, path: value)
 		end 'out' else if let value = try valueOf(word, flag: countingFlag) 'counting'
@@ -88,11 +98,17 @@ function commandOf(words StringArray, root FilePath, host String) returns Comman
 		end 'unknown'
 	end 'words'
 	if verb == checkWord then return Command.check(try absoluteFrom(root, path: subject), ledger: ledger)
+	if night 'sample'
+		if let word = try choosing.first().clone() 'chosen'
+			throw ReachFault.failed("{nightFlag} has its own lanes, seeds and blocks, so measure takes no {word} with it")
+		end 'chosen'
+		lanes = LaneChoice.night
+	end 'sample'
 	return Command.measure(MeasureRequest.make(try absoluteFrom(root, path: subject), counting: counting, lanes: lanes, firstSeed: firstSeed, blocks: blocks, root: root.clone(), out: out, host: host.clone()))
 end 'commandOf'
 
-function measureCommand(request MeasureRequest, summary String, mutates host H) uses H returns ExitCode throws ReachFault where H implements ReachHost
-	let measured = try measure(request, lanes: reachLanes(), plan: countedPlan(), host: host)
+function measureCommand(request MeasureRequest, summary String, lanes ReachLanes, mutates host H) uses H returns ExitCode throws ReachFault where H implements ReachHost
+	let measured = try measure(request, lanes: lanes.clone(), plan: planFor(request.lanes), host: host)
 	let record = request.out.join("reach.json")
 	let report = request.out.join("reach.txt")
 	try host.writeText(record, text: recordJson(measured))
@@ -103,25 +119,32 @@ function measureCommand(request MeasureRequest, summary String, mutates host H) 
 	return exitOK
 end 'measureCommand'
 
-function checkCommand(record FilePath, ledger FilePath, mutates host H) uses H returns ExitCode throws ReachFault where H implements ReachHost
-	let functions = try recordFunctions(try host.readText(record))
+function checkCommand(record FilePath, ledger FilePath, summary String, lanes ReachLanes, mutates host H) uses H returns ExitCode throws ReachFault where H implements ReachHost
+	let measured = try readRecord(try host.readText(record))
+	try requireSample(measured, lanes: lanes)
 	let rows = try ledgerRows(try host.readText(ledger), path: ledger.path)
-	let judgement = judged(functions, rows: rows, path: ledger.path)
+	let judgement = judged(measured.functions, rows: rows, path: ledger.path)
 	host.say(judgementText(judgement))
+	if summary != "" 'step'
+		try host.appendText(try pathOf(summary), text: judgementSummary(judgement))
+		// The annotation is what a run's page shows of a step that failed.
+		if not judgement.failures.isEmpty() then host.say("::error title=reach check failed::failures against the ledger: {judgement.failures.count()}, each named in the step's summary and log")
+	end 'step'
 	return exitOK if judgement.failures.isEmpty() else exitFailed
 end 'checkCommand'
 
-// ran runs the command of the words, and is the program's exit code.
-function ran(words StringArray, root FilePath, target String, summary String, mutates host H) uses H returns ExitCode where H implements ReachHost
+// ran runs the command of the words, and is the program's exit code. lanes are those of the table of fuzz lanes.
+function ran(words StringArray, root FilePath, target String, summary String, lanes ReachLanes, mutates host H) uses H returns ExitCode where H implements ReachHost
 	let command = try commandOf(words, root: root, host: target) otherwise (error) 'refused'
 		printError("reach: {error.message()}\n{usage}")
 		return exitUsage
 	end 'refused'
 	let code = try match command 'command'
-		measure(request) gives measureCommand(request, summary: summary, host: host)
-		check(record, ledger) gives checkCommand(record, ledger: ledger, host: host)
+		measure(request) gives measureCommand(request, summary: summary, lanes: lanes, host: host)
+		check(record, ledger) gives checkCommand(record, ledger: ledger, summary: summary, lanes: lanes, host: host)
 	end 'command' otherwise (error) 'failed'
 		printError("reach: {error.message()}\n")
+		if summary != "" then host.say("::error title=reach failed::{error.message().replace("\n", with: " ")}")
 		return exitFailed
 	end 'failed'
 	return code
@@ -170,5 +193,5 @@ function main() returns ExitCode
 		return exitUsage
 	end 'elsewhere'
 	var host = ProcessHost.make()
-	return ran(words, root: here, target: hostTarget(), summary: try Process.environmentVariable(summaryVariable) otherwise "", host: host)
+	return ran(words, root: here, target: hostTarget(), summary: try Process.environmentVariable(summaryVariable) otherwise "", lanes: reachLanes(), host: host)
 end 'main'

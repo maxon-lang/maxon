@@ -626,6 +626,15 @@ end, and where it compared no build, by the line of its summary that starts `N s
 ("A program on a shared library"), since a run that compared none has shown nothing. `GH_TOKEN` is empty in the step, as the corpus
 runs code of the repository.
 
+The same night holds what `maxon-dev fuzz` reaches of the compiler to a ledger, in the job `reach`, on the services runner alone
+("What `maxon-dev fuzz` reaches of the compiler"). It builds its compiler by `nightly-fuzz-compiler`, builds `tools/reach` with it
+and runs `bin/reach measure "$LANE_COMPILER" --night` and then `bin/reach check temp/reach/out/reach.json`, the job under
+`timeout-minutes: 120` and the measure under 105, with `GH_TOKEN` empty. A failure of the check, or a refusal of its record,
+makes the job red. The failures and what differs from the ledger are in the step's summary and log. A red job keeps, as the
+artifact `reach-failures`, `reach.json` and `reach.txt` and what the measure wrote on the way: the logs of the counting build,
+of the reference's compiles and of the lanes' runs, and the seeds that a lane kept. Where the measure left no `reach.json`, a
+step of the job says so.
+
 `.github/workflows/canra-outdated.yml` checks the saved Canra specs (`.canra/specs/`, "Saving and updating specs" in `CLI_REFERENCE.md`)
 every Monday at 05:41 UTC and on demand, and is no part of main's verdict. Its job `check` runs in `maxon-lang/maxon` alone, one run at
 a time, on the services runner: it checks out the whole history, builds the commit's compiler (`./tools/gate.sh build`) and runs
@@ -5867,7 +5876,7 @@ misread. The flag is part of the build cache's key (`Project.coverage`, `Compile
 
 - **The counting compiler** is `maxon-dev` built with `--coverage` under `temp/`, where it finds the library.
 - **The lanes** are those of the table of fuzz lanes (`tools/gen/fuzzlanes` writes them into `tools/reach/lanes_gen.maxon`):
-  each with the night's flags, else the gate's, the standard lane with `--native`. A lane whose host is another is left out and
+  each with the night's flags, else the gate's, the standard lane with `--native`, and each with `--seed-limit=600`, since the counting compiler compiles some eight times slower and `fuzz`'s own limit would end a heavy seed as a hang. A lane whose host is another is left out and
   named. A lane with seeds runs blocks of them, from a fixed first seed, until two blocks one after another add fewer than five
   arms of `opt`, eight blocks at most. A run that fails is named and its counts still count.
 - **The library's part is taken away by a reference**: what the counting compiler reaches when it compiles the library and the
@@ -5880,12 +5889,13 @@ misread. The flag is part of the build cache's key (`Project.coverage`, `Compile
   library once and compiles the programs of its seeds on that build, so what a run of seeds counts at a point beyond a worker
   of the same lane that ran none is what its programs added. `measure` runs such counted workers for the lanes that judge their
   runs and whose programs compile on that build (`standard`, `proofs`, `waits`, `ownership`, `modules`, `splits` and
-  `concurrent`, each without the flags that build executables), over fixed stretches of seeds (`tools/reach/counted.maxon`).
+  `concurrent`, each without the flags that build executables), over fixed stretches of seeds (`tools/reach/counted.maxon`,
+  which names the other judged lanes too, so that a new one is put in one list or the other).
   A point that a counted program adds to is reached by programs. One that none adds to stands as the presence rule places it,
   so `by the library too` stays not told: a native lane's programs each compile the library again, and they cannot be
   counted. `backend` and the other packages keep the presence rule, and the report names each package's rule. A hash table's
   probes are counted and the threads of a compile share its work as they are scheduled, so the counting compiler is built with
-  `--hash-env`, and a counted run pins the hash seed and tier and has one processor. `measure` fails, and gives no figure,
+  `--hash-env`, every run of it pins the hash seed and tier, and a counted run has one processor. `measure` fails, and gives no figure,
   where two workers that ran no seed count apart, or where a stretch's run judged another number of seeds, compiled the
   runtime or the library anew (the comparison of a check does, so the stretches hold no seed that `fuzz` draws for one) or
   counted less than the worker that ran none.
@@ -5898,24 +5908,47 @@ misread. The flag is part of the build cache's key (`Project.coverage`, `Compile
   how many of those no other lane reaches; for each counted lane, how many arms of each counted package that the reference
   reaches its programs add to.
 - **What the report sets apart**: an arm or a function whose first statement only refuses, panics or prints (one table,
-  `tools/reach/source.maxon`), and in `backend` the files of targets that this host does not make. The arms of those files
+  `tools/reach/source.maxon`), and in `backend` the files of targets that this host does not make, by a table there that names
+  every file of `maxon-bin/backend` (a test holds it to the directory). The arms of those files
   are in a column of their own, whatever reaches them: they are in no other figure of the arms, so that a row's figures of
   where its arms stand add up to its arms, and none is listed. Their functions are in "functions never reached" with the
-  others.
+  others. The functions and arms that only lanes that judge no run reach are listed too, and the line of a whole function says
+  how many arms it has.
 
 ```bash
 maxon build tools/reach --output=bin/reach
-bin/reach measure maxon-bin/.maxon/maxon
-bin/reach check temp/reach/out/reach.json
+bin/reach measure maxon-bin/.maxon/maxon          # everything, as a report
+bin/reach measure maxon-bin/.maxon/maxon --night  # the night's sample
+bin/reach check temp/reach/out/reach.json         # held to the ledger
 ```
 
 `measure` writes `reach.json` and `reach.txt` into `temp/reach/out` (`--out=`), and a summary into the file that
 `GITHUB_STEP_SUMMARY` names; `--lanes=`, `--first-seed=`, `--blocks=` and `--counting=<exe>`, a counting compiler already
 built (with `--program=dev --coverage --hash-env`), narrow a run. The counted runs have their own seeds, which `--first-seed=` and
-`--blocks=` leave as they are. `check` holds the record to the ledger `tools/reach/opt.tsv`, a row for each function of `opt` that no seed
-reaches, or that has unreached arms, with a verdict (`shape:`, `unreachable:` or `reason:`). It exits 1 where a function of
-`opt` that decides is reached by no seed and has no row, or where a row of a whole function names one that many seeds reach or
-one that is gone; unreached arms that differ from the ledger are listed and fail nothing.
+`--blocks=` leave as they are.
+
+**The night's measure** (`measure --night`) is what the nightly holds to the ledger ("Continuous integration"). Its sample is
+the same every night, so that a failure comes of a change and never of the draw: the column `reach-blocks` of the lanes' table
+gives a lane its blocks of seeds, from the first seed, or 1 for a lane that runs once, and `-` to a lane that the night leaves
+out, as it does each lane that judges no run. A lane runs exactly its blocks, whether or not they add arms. It has no counted
+runs, which tell a seed's reach from the library's and make no function of `opt` reached that was not. It takes no `--lanes=`,
+`--first-seed=` or `--blocks=`. A lane belongs in the sample, and a block of one, where it reaches a function of `opt` that the
+rest of the sample does not; the counts that a full measure keeps below `temp/reach/out` say which.
+
+`check` holds the record of the night's sample to the ledger `tools/reach/opt.tsv`. No judged run reaches a function or an arm
+that no seed reaches, or that only lanes that judge nothing do. The ledger has a row for each function of `opt` that no judged
+run of the sample reaches (`function`), and for each that one reaches but that has arms none does (`arms`), each with a verdict
+(`shape:`, `unreachable:` or `reason:`); a row of arms says how many, counting those that decide alone, so not one that only
+refuses, panics or prints. `check` exits 1 where a function of `opt` that decides is
+reached by no judged run and has no row, or where a row of a whole function names no function of `opt` that decides, or one
+that judged lanes reach in three blocks or more. Listed, and failing nothing, are the arms that differ from the ledger, in
+number or for want of a row, and a row of a whole function that is reached in fewer blocks. Given `GITHUB_STEP_SUMMARY`, it
+puts the failures and the differences there too, and says an `::error` line where it fails.
+
+The ledger stands for that sample alone, so `check` refuses every other record: that of a measure without `--night`, which
+only reports, and a night's record with another first seed, or other lanes or runs than the sample's, with a run that failed
+or with a process that left no counts. A refusal of a lane names it. Its rows are those of x64 Linux, where the nightly measures:
+the lanes with `--native` compile their programs for the host, so another host can reach other arms.
 
 ## Heap profile
 
@@ -9252,7 +9285,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   what has still to run again and the worker that runs into the run's walk, before it starts a worker and after it takes one's
   end, which `tools/fuzzshards` reads where it ended the run first ("Continuous integration"). Of a worker that dies or is ended, the supervisor adds those counts, and a new worker goes on after the seed in hand. A
   worker that dies fails that seed. A lane that judges a seed in parts (`--mutants`, a mutant at a time) records the part too,
-  and the new worker goes on at the part after it, or, with `--every-target`, at the next mutant: the seed fails once, and each part that fails is reported. A seed **overruns** where its worker has not ended it within 60 s, which ends
+  and the new worker goes on at the part after it, or, with `--every-target`, at the next mutant: the seed fails once, and each part that fails is reported. A seed **overruns** where its worker has not ended it within 60 s (15 s with `--splits`, or what `--seed-limit=<seconds>` says), which ends
   the worker (the end is a deadline of the wait for it, so a worker that had ended by itself is one that died, however late
   that is seen), or where an executable of it has run past the 10 s of every program the driver runs; neither is a finding yet,
   since a machine that other work keeps full starves a seed past either (`maxon-bin/dev/fuzzalone.maxon`). Once the run's

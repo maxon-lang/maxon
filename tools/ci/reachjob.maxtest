@@ -1,0 +1,26 @@
+// The nightly's job `reach`, as the workflow has it: what it runs, where and with what bounds.
+
+function reachJob() returns String
+	return pieceOf(pieceOf(textUnder(checkoutRoot, name: ".github/workflows/nightly-fuzz.yml"), separator: "\n  reach:\n", at: 1), separator: "\n\n", at: 0)
+end 'reachJob'
+
+test 'the nightly measures its sample on x64 Linux alone and holds it to the ledger, with no token'
+	let job = reachJob()
+	try Expect.isTrue(job.startsWith("    runs-on: ubuntu-latest\n    timeout-minutes: 120\n"))
+	try Expect.isFalse(job.contains("matrix"))
+	try Expect.contains(job, needle: "      - name: Measure what the night's sample reaches\n        timeout-minutes: 105\n        env:\n          GH_TOKEN: \"\"\n        shell: bash\n        run: |\n          set -euo pipefail\n          \"$LANE_COMPILER\" build tools/reach --no-debug-info --output=bin/reach\n          bin/reach measure \"$LANE_COMPILER\" --night\n")
+	try Expect.contains(job, needle: "      - name: Hold it to the ledger\n        timeout-minutes: 5\n        env:\n          GH_TOKEN: \"\"\n        shell: bash\n        run: bin/reach check temp/reach/out/reach.json\n")
+	try Expect.isFalse(textUnder(checkoutRoot, name: ciWorkflow).contains("tools/reach"))
+end 'the nightly measures its sample on x64 Linux alone and holds it to the ledger, with no token'
+
+test 'a failed reach job says that there is no record, and uploads what the measure and its lanes wrote'
+	let job = reachJob()
+	try Expect.contains(job, needle: "      - name: Say that the measure left no record\n        if: failure()\n        shell: bash\n        run: |\n          if [ ! -f temp/reach/out/reach.json ]; then\n")
+	try Expect.contains(job, needle: "echo \"::error title=reach::$said\"\n")
+	for path in ["reach.json", "reach.txt", "reference/*.log", "reference/*.err", "*/*/run.log", "*/*/run.err", "*/*/coverage.err", "*/keep/"] 'results'
+		try Expect.contains(job, needle: "\n            temp/reach/out/{path}\n")
+	end 'results'
+	for path in ["build.log", "build.err"] 'building'
+		try Expect.contains(job, needle: "\n            temp/reach/counting/{path}\n")
+	end 'building'
+end 'a failed reach job says that there is no record, and uploads what the measure and its lanes wrote'

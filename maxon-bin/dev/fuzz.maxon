@@ -582,6 +582,12 @@ union SeedStart
 	end 'isResumed'
 end 'SeedStart'
 
+// SeedLimit is how long a worker has for one seed: what its lane gives, or what --seed-limit names.
+union SeedLimit
+	ofLane
+	named(seconds dev.fuzzwalk.SeedLimitSeconds)
+end 'SeedLimit'
+
 // FlagRefusal is why the flags of the fuzz command cannot be taken: what has been said of one, or an output that could not be
 // written.
 union FlagRefusal implements Error
@@ -598,6 +604,7 @@ type FuzzOptions
 	var awaitedEvery as DivisorCount
 	// branchedEvery is that of the seeds whose branched forms it judges (--branched).
 	var branchedEvery as DivisorCount
+	var seedLimit as SeedLimit
 	var keep as String
 	var dump as bool
 	var native as bool
@@ -643,8 +650,20 @@ type FuzzOptions
 
 	static function new(consumes base driver.Options) returns FuzzOptions
 		let pins = driver.HashPins.forRun(base.programName)
-		return FuzzOptions{interpreter: InterpreterChecks.unprepared(), debugTwin: DebugTwin.unbuilt, base: base, first: 1, count: defaultGeneratedPrograms, schedules: defaultScheduleSeeds, awaitedEvery: 1, branchedEvery: 1, keep: "", dump: false, native: false, sanitizes: false, stackMoves: 0, lane: FuzzLane.standard, image: ModelChoice.byDefault, everyTarget: false, reducing: false, runTime: "", probe: Probe.unprobed, runtimeCalls: ast.StringList.create(0), listsRaces: false, harness: HarnessChoice.drawnPerSeed, record: "", firstPart: SeedStart.whole, pins: pins}
+		return FuzzOptions{interpreter: InterpreterChecks.unprepared(), debugTwin: DebugTwin.unbuilt, base: base, first: 1, count: defaultGeneratedPrograms, schedules: defaultScheduleSeeds, awaitedEvery: 1, branchedEvery: 1, seedLimit: SeedLimit.ofLane, keep: "", dump: false, native: false, sanitizes: false, stackMoves: 0, lane: FuzzLane.standard, image: ModelChoice.byDefault, everyTarget: false, reducing: false, runTime: "", probe: Probe.unprobed, runtimeCalls: ast.StringList.create(0), listsRaces: false, harness: HarnessChoice.drawnPerSeed, record: "", firstPart: SeedStart.whole, pins: pins}
 	end 'new'
+
+	// seedMs is how long a worker has for one seed before its supervisor ends it.
+	function seedMs() returns Count
+		return match seedLimit 'limit'
+			named(seconds) gives seconds as Count * msPerSecond
+			ofLane gives splitSeedDeadlineMs if lane == FuzzLane.splits else fuzzSeedDeadlineMs
+		end 'limit'
+	end 'seedMs'
+
+	function workerLimits() returns WorkerLimits
+		return WorkerLimits.of(fuzzSetupDeadlineMs, seedMs: self.seedMs())
+	end 'workerLimits'
 
 	function schedulerImage() returns driver.CorpusImage
 		return match image 'model'
@@ -731,7 +750,9 @@ function readFuzzOptions(args StringArray, given driver.Options) returns FuzzOpt
 			options.awaitedEvery = try divisorFlag(awaited, flag: "--awaited") otherwise throw FlagRefusal.said
 		end 'awaited' else if let branched = try fuzzFlagValue(args.get(i), prefix: fuzzBranchedFlag) 'branched'
 			options.branchedEvery = try divisorFlag(branched, flag: "--branched") otherwise throw FlagRefusal.said
-		end 'branched' else if let moves = try fuzzFlagValue(args.get(i), prefix: commandline.moveStacksFlag) 'moves'
+		end 'branched' else if let limit = try fuzzFlagValue(args.get(i), prefix: dev.fuzzwalk.seedLimitFlag) 'limit'
+			options.seedLimit = SeedLimit.named(try seedLimitValue(limit) otherwise throw FlagRefusal.said)
+		end 'limit' else if let moves = try fuzzFlagValue(args.get(i), prefix: commandline.moveStacksFlag) 'moves'
 			options.stackMoves = try fuzzNumber(moves, flag: "--move-stacks") otherwise throw FlagRefusal.said
 		end 'moves' else if let keep = try fuzzFlagValue(args.get(i), prefix: fuzzKeepFlag) 'keep'
 			options.keep = keep.clone()
@@ -798,7 +819,16 @@ function divisorFlag(value String, flag String) returns DivisorCount throws driv
 	end 'noSeed'
 end 'divisorFlag'
 
-// fuzzCommand is `fuzz [--seed=N] [--count=N] [--schedules=N] [--awaited=N] [--branched=N] [--keep=DIR] [--native] [--sanitize] [--proofs] [--concurrent] [--services] [--waits] [--ownership] [--modules] [--splits] [--stacks] [--brands] [--joins] [--mutants] [--every-target] [--scheduler] [--model=<arch>-<os>] [--harness=NAME] [--list-races] [--dump]`: it runs
+// seedLimitValue is the seconds that the value of --seed-limit names. It says why before it throws.
+function seedLimitValue(value String) returns dev.fuzzwalk.SeedLimitSeconds throws driver.RefusalSaid
+	let number = try fuzzNumber(value, flag: "--seed-limit")
+	return try number as dev.fuzzwalk.SeedLimitSeconds otherwise 'outOfRange'
+		printError("fuzz: --seed-limit={number} is no limit of a seed: give 1 to 3600 seconds\n")
+		throw driver.RefusalSaid.said
+	end 'outOfRange'
+end 'seedLimitValue'
+
+// fuzzCommand is `fuzz [--seed=N] [--count=N] [--schedules=N] [--awaited=N] [--branched=N] [--seed-limit=N] [--keep=DIR] [--native] [--sanitize] [--proofs] [--concurrent] [--services] [--waits] [--ownership] [--modules] [--splits] [--stacks] [--brands] [--joins] [--mutants] [--every-target] [--scheduler] [--model=<arch>-<os>] [--harness=NAME] [--list-races] [--dump]`: it runs
 // the programs of the seeds from --seed up, --count of them, and with --dump only prints the program of --seed; with --services
 // it runs the services lane instead.
 function ranFuzzCommand(args StringArray, given driver.Options) returns ExitCode throws ast.OutputRefusal
@@ -1895,6 +1925,10 @@ function seedArguments(options FuzzOptions, first Count, count Count) returns St
 	args.push("{fuzzSchedulesFlag}{options.schedules}")
 	if options.awaitedEvery != 1 then args.push("{fuzzAwaitedFlag}{options.awaitedEvery}")
 	if options.branchedEvery != 1 then args.push("{fuzzBranchedFlag}{options.branchedEvery}")
+	match options.seedLimit 'limit'
+		named(seconds) then args.push("{dev.fuzzwalk.seedLimitFlag}{seconds}")
+		ofLane then break
+	end 'limit'
 	if options.native then args.push(fuzzNativeFlag)
 	if options.stackMoves > 0 then args.push("{commandline.moveStacksFlag}{options.stackMoves}")
 	if options.sanitizes then args.push(commandline.sanitizeFlag)
@@ -1917,8 +1951,9 @@ function fuzzRerunNote(options FuzzOptions, first Count, count Count) returns St
 	return options.pins.rerunNote(seedArguments(options, first: first, count: count), autoTier: true).trim().clone()
 end 'fuzzRerunNote'
 
-// fuzzSeedDeadlineMs is the longest a worker has for one seed before its supervisor ends it: far above what a seed takes. The
-// shard runner gives a shard twice this for each of its seeds, so that this fires first.
+// fuzzSeedDeadlineMs is the longest a worker has for one seed before its supervisor ends it, unless --seed-limit says
+// otherwise: far above what a seed takes. The shard runner gives a shard twice the limit for each of its seeds, so that the
+// worker's fires first.
 let fuzzSeedDeadlineMs = 60000 as Count
 
 // fuzzSetupDeadlineMs is the longest a worker has before its first seed, in which it compiles the runtime that the run's
@@ -1941,8 +1976,7 @@ type CompilerWorkers implements ChunkWorkers
 	end 'of'
 
 	function ranWorker(options FuzzOptions, first Count, count Count) returns WorkerRun throws WorkerRefusal
-		let limits = WorkerLimits.of(fuzzSetupDeadlineMs, seedMs: splitSeedDeadlineMs if options.lane == FuzzLane.splits else fuzzSeedDeadlineMs)
-		return try watchedRun(Executable.path(compiler.clone()), arguments: workerArguments(options, first: first, count: count), record: options.record, count: count, limits: limits, environment: driver.workerEnvironment(options.pins.seed))
+		return try watchedRun(Executable.path(compiler.clone()), arguments: workerArguments(options, first: first, count: count), record: options.record, count: count, limits: options.workerLimits(), environment: driver.workerEnvironment(options.pins.seed))
 	end 'ranWorker'
 end 'CompilerWorkers'
 

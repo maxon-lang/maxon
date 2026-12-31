@@ -3,7 +3,7 @@
 let tablePath = "tools/fuzzshards/lanes.tsv"
 
 // columnNames are the columns of the table in order, as its header names them.
-let columnNames = ["lane", "counts", "own-procs", "gate-flags", "gate-first", "gate-count", "gate-hosts", "nightly-hosts", "nightly-flags", "nightly-count", "nightly-shards", "nightly-minutes", "judges-runs"]
+let columnNames = ["lane", "counts", "own-procs", "gate-flags", "gate-first", "gate-count", "gate-hosts", "nightly-hosts", "nightly-flags", "nightly-count", "nightly-shards", "nightly-minutes", "judges-runs", "reach-blocks"]
 
 let laneColumn = 0 as Count
 
@@ -31,6 +31,8 @@ let nightlyMinutesColumn = 11 as Count
 
 let judgesRunsColumn = 12 as Count
 
+let reachBlocksColumn = 13 as Count
+
 let yesWord = "yes"
 
 let noWord = "no"
@@ -42,6 +44,9 @@ let eachShardWord = "each"
 
 // standardLane is the lane that a run with no lane's flag has.
 let standardLane = "standard"
+
+// modelLane runs tests of the runtime on the machine model and makes no program.
+let modelLane = "scheduler"
 
 // fuzzJob is the nightly job of the standard lane, and the start of every other lane's job's name.
 let fuzzJob = "fuzz"
@@ -149,6 +154,22 @@ union NightSaid
 	end 'held'
 end 'NightSaid'
 
+// ReachSaid is what the night's measure of reach runs of a lane: so many blocks of it, or never for a lane it leaves out. A
+// lane that judges no run is left out: what reach check says is the same with what it reaches and without.
+union ReachSaid
+	never
+	blocks(count Count)
+end 'ReachSaid'
+
+// laneNameOf is the lane of a row's name, which the image of the machine model may follow.
+function laneNameOf(name String) returns String
+	return (try name.split("_").first() otherwise panic("fuzzlanes: no lane before the image")).clone()
+end 'laneNameOf'
+
+function runsOnceIn(name String, first GateSeed) returns bool
+	return not first.isSeeded() or laneNameOf(name) == modelLane
+end 'runsOnceIn'
+
 // Lane is a row of the table. first is the gate's first seed, seedless for a lane that takes no seed.
 type Lane
 	var name as String
@@ -160,15 +181,21 @@ type Lane
 	var gateHosts as GateHosts
 	var night as NightSaid
 	var judgesRuns as bool
+	var reach as ReachSaid
 	var line as Count
 
-	static function make(consumes name String, counts bool, ownProcessors bool, consumes gateFlags StringArray, consumes first GateSeed, gateCount Count, gateHosts GateHosts, consumes night NightSaid, judgesRuns bool, line Count) returns Lane
-		return Lane{name: name, counts: counts, ownProcessors: ownProcessors, gateFlags: gateFlags, first: first, gateCount: gateCount, gateHosts: gateHosts, night: night, judgesRuns: judgesRuns, line: line}
+	static function make(consumes name String, counts bool, ownProcessors bool, consumes gateFlags StringArray, consumes first GateSeed, gateCount Count, gateHosts GateHosts, consumes night NightSaid, judgesRuns bool, consumes reach ReachSaid, line Count) returns Lane
+		return Lane{name: name, counts: counts, ownProcessors: ownProcessors, gateFlags: gateFlags, first: first, gateCount: gateCount, gateHosts: gateHosts, night: night, judgesRuns: judgesRuns, reach: reach, line: line}
 	end 'make'
 
 	function laneName() returns String
-		return (try name.split("_").first() otherwise panic("fuzzlanes: no lane before the image")).clone()
+		return laneNameOf(name)
 	end 'laneName'
+
+	// runsOnce is whether tools/reach runs the lane one time, with the gate's count of seeds, rather than block by block.
+	function runsOnce() returns bool
+		return runsOnceIn(name, first: first)
+	end 'runsOnce'
 
 	// flags are the words that choose the lane: none for the standard one.
 	function flags() returns StringArray
@@ -230,6 +257,9 @@ export union FuzzLanesError implements Error
 	oneShard(line Count)
 	shortBound(line Count, minutes Count)
 	noNightSeeds
+	noReachBlocks(line Count)
+	unjudgedReach(line Count)
+	onceReach(line Count, blocks Count)
 	targetTable(error targets.TableError)
 	roleTargets(role String, runners StringArray)
 	nightly(problems StringArray)
@@ -259,6 +289,9 @@ export union FuzzLanesError implements Error
 			oneShard(line) gives "{tablePath}:{line}: nightly-shards is {oneShardWord} where own-procs is {noWord}, so the night would run on one processor: write {eachShardWord}"
 			shortBound(line, minutes) gives "{tablePath}:{line}: nightly-minutes is {minutes}, and the fuzz step has {buildMinutes} less than its job: write more than {buildMinutes}"
 			noNightSeeds gives "{tablePath}: no lane gives a nightly-count, so a night has no range of seeds"
+			noReachBlocks(line) gives "{tablePath}:{line}: {columnName(reachBlocksColumn)} is 0: write {tsv.noneCell} where the night's measure of reach does not run the lane"
+			unjudgedReach(line) gives "{tablePath}:{line}: {columnName(reachBlocksColumn)} is given where {columnName(judgesRunsColumn)} is {noWord}: write {tsv.noneCell}, since what such a lane reaches changes nothing that reach check says"
+			onceReach(line, blocks) gives "{tablePath}:{line}: {columnName(reachBlocksColumn)} is {blocks} for a lane that tools/reach runs once: write 1, or {tsv.noneCell}"
 			targetTable(error) gives error.text()
 			roleTargets(role, runners) gives "{targets.tablePath} must give the role {role} to exactly one native target, but its runners are: {runners.joined(separator: ", ")}: give the role to one row alone"
 			nightly(problems) gives problems.joined(separator: "\n")
@@ -316,8 +349,19 @@ function readLane(row tsv.Row) returns Lane throws FuzzLanesError
 		end 'unwanted'
 	end 'never'
 	let judgesRuns = try choiceOf(row, at: judgesRunsColumn, first: yesWord, second: noWord)
-	return Lane.make(name, counts: counts, ownProcessors: ownProcessors, gateFlags: tsv.words(row.column(gateFlagsColumn)), first: first, gateCount: gateCount, gateHosts: gateHosts, night: night, judgesRuns: judgesRuns, line: row.line)
+	let reach = try reachSaidOf(row, once: runsOnceIn(name, first: first), judgesRuns: judgesRuns)
+	return Lane.make(name, counts: counts, ownProcessors: ownProcessors, gateFlags: tsv.words(row.column(gateFlagsColumn)), first: first, gateCount: gateCount, gateHosts: gateHosts, night: night, judgesRuns: judgesRuns, reach: reach, line: row.line)
 end 'readLane'
+
+// reachSaidOf is what the row's reach-blocks says, once being whether tools/reach runs the lane one time.
+function reachSaidOf(row tsv.Row, once bool, judgesRuns bool) returns ReachSaid throws FuzzLanesError
+	if not row.writes(reachBlocksColumn) then return ReachSaid.never
+	if not judgesRuns then throw FuzzLanesError.unjudgedReach(row.line)
+	let count = try numberAt(row, at: reachBlocksColumn)
+	if count == 0 then throw FuzzLanesError.noReachBlocks(row.line)
+	if once and count != 1 then throw FuzzLanesError.onceReach(row.line, blocks: count)
+	return ReachSaid.blocks(count)
+end 'reachSaidOf'
 
 // nightOf is the nightly job of a row whose nightly-hosts is written; seeded is whether the lane takes a seed, and ownProcessors
 // whether it spreads a run over the processors itself.

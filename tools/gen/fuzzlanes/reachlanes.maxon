@@ -5,9 +5,6 @@ let reachOutput = "tools/reach/lanes_gen.maxon"
 // nativeFlag makes the standard lane run its programs as executables, without which it reaches no code that writes one.
 let nativeFlag = "--native"
 
-// modelLane runs tests of the runtime on the machine model and makes no program.
-let modelLane = "scheduler"
-
 // hostsOf is where a run of the lane can be: every host, or the one of the role that its gate step names.
 function hostsOf(lane Lane, hostTable targets.TargetTable) returns String throws FuzzLanesError
 	var role = NightlyHosts.services
@@ -32,9 +29,24 @@ end 'reachFlags'
 // samplingOf is how many seeds the lane runs: blocks of them until they add little, or the gate's count once.
 function samplingOf(lane Lane) returns String
 	if not lane.first.isSeeded() then return "LaneSampling.seedlessOnce({lane.gateCount})"
-	if lane.laneName() == modelLane then return "LaneSampling.seededOnce({lane.gateCount})"
+	if lane.runsOnce() then return "LaneSampling.seededOnce({lane.gateCount})"
 	return "LaneSampling.blocks"
 end 'samplingOf'
+
+// nightShareOf is what the night's measure runs of the lane.
+function nightShareOf(lane Lane) returns String
+	return match lane.reach 'reach'
+		never gives "NightShare.leftOut"
+		blocks(count) gives "NightShare.runs({count})"
+	end 'reach'
+end 'nightShareOf'
+
+// reachRow is the statement of the generated list that adds the lane.
+function reachRow(lane Lane, hostTable targets.TargetTable) returns String throws FuzzLanesError
+	let makes = "LaneMakes.tests" if lane.laneName() == modelLane else "LaneMakes.programs"
+	let hosts = try hostsOf(lane, hostTable: hostTable)
+	return "\tlanes.push(ReachLane.make({output.quoted(lane.name)}, flags: {list(reachFlags(lane))}, hosts: {hosts}, makes: {makes}, sampling: {samplingOf(lane)}, judgesRuns: {lane.judgesRuns}, night: {nightShareOf(lane)}))\n"
+end 'reachRow'
 
 function reachList(lanes Lanes, hostTable targets.TargetTable) returns String throws FuzzLanesError
 	let all = try hostTable.cells(targets.targetColumn, selectors: StringArray.create(0)) otherwise (error) 'refused'
@@ -42,8 +54,7 @@ function reachList(lanes Lanes, hostTable targets.TargetTable) returns String th
 	end 'refused'
 	var rows = ""
 	for lane in lanes 'lanes'
-		let makes = "LaneMakes.tests" if lane.laneName() == modelLane else "LaneMakes.programs"
-		rows = "{rows}\tlanes.push(ReachLane.make({output.quoted(lane.name)}, flags: {list(reachFlags(lane))}, hosts: {try hostsOf(lane, hostTable: hostTable)}, makes: {makes}, sampling: {samplingOf(lane)}, judgesRuns: {lane.judgesRuns}))\n"
+		rows = "{rows}{try reachRow(lane, hostTable: hostTable)}"
 	end 'lanes'
 	var b = "// {generatedNote}\n\n"
 	b = "{b}// reachTargets are the targets of the targets table.\n"

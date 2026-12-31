@@ -1,0 +1,55 @@
+// The reading of a JSON text by its keys.
+
+typealias NodeIds = Array with JsonNodeId
+
+// NamedJson is a document with what its text is, which each fault of reading it names.
+type NamedJson
+	var name as String
+	var doc as JsonDoc
+
+	static function parse(text String, consumes name String) returns Self throws ReachFault
+		let doc = try Json.parse(text) otherwise throw ReachFault.failed("{name} is no JSON")
+		return Self{name: name, doc: doc}
+	end 'parse'
+
+	function fault(what String) returns ReachFault
+		return ReachFault.failed("{name} {what}")
+	end 'fault'
+
+	function memberOf(parent JsonNodeId, key String) returns JsonNodeId throws ReachFault
+		return try doc.getChild(parent, key: key) otherwise throw self.fault("has no {key}")
+	end 'memberOf'
+
+	function textOf(parent JsonNodeId, key String) returns String throws ReachFault
+		return try doc.getString(parent, key: key) otherwise throw self.fault("has no text {key}")
+	end 'textOf'
+
+	function countOf(parent JsonNodeId, key String) returns Count throws ReachFault
+		let number = try doc.getInt(parent, key: key) otherwise throw self.fault("has no number {key}")
+		return try number as Count otherwise throw self.fault("has a {key} below 0")
+	end 'countOf'
+
+	function flagOf(parent JsonNodeId, key String) returns bool throws ReachFault
+		return try doc.getBool(parent, key: key) otherwise throw self.fault("has no {key}")
+	end 'flagOf'
+
+	function itemsOf(parent JsonNodeId, key String) returns NodeIds throws ReachFault
+		let array = try self.memberOf(parent, key: key)
+		let length = try doc.arrayLength(array) otherwise throw self.fault("has no list {key}")
+		var items = NodeIds.create(0)
+		for i in 0 upto length 'items'
+			items.push(try doc.arrayAt(array, index: i) otherwise throw self.fault("has a short list {key}"))
+		end 'items'
+		return items
+	end 'itemsOf'
+
+	function textsOf(parent JsonNodeId, key String) returns StringArray throws ReachFault
+		var texts = StringArray.create(0)
+		for item in try self.itemsOf(parent, key: key) 'items'
+			let node = doc.get(item)
+			if node.kind != JsonKind.jsonString then throw self.fault("has an item of {key} that is no text")
+			texts.push(node.stringValue.clone())
+		end 'items'
+		return texts
+	end 'textsOf'
+end 'NamedJson'

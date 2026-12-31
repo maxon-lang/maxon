@@ -130,23 +130,27 @@ function armLine(found FunctionFinding, arm ArmFinding) returns String
 	return "    {found.path}:{arm.line} {arm.kind.rawValue} | {arm.text}"
 end 'armLine'
 
-// PackageList are the lines of a package's four lists.
+// PackageList are the lines of a package's lists.
 type PackageList
 	var unreached as StringArray
 	var arms as StringArray
 	var apart as StringArray
 	var libraryAlone as StringArray
+	var unjudged as StringArray
 
 	static function start() returns Self
-		return Self{unreached: StringArray.create(0), arms: StringArray.create(0), apart: StringArray.create(0), libraryAlone: StringArray.create(0)}
+		return Self{unreached: StringArray.create(0), arms: StringArray.create(0), apart: StringArray.create(0), libraryAlone: StringArray.create(0), unjudged: StringArray.create(0)}
 	end 'start'
 
-	// takes lists a function, or the arms of one that a lane reaches. What is another target's is counted alone.
+	// takes lists a function that no judged run reaches, or the arms of one that a run does. What is another target's is
+	// counted alone.
 	function takes(mutates self, found FunctionFinding)
 		if found.otherTarget then return
-		if found.standing.isUncovered() 'whole'
-			let line = "  {found.key()}  {found.path}"
-			if found.standing == Standing.libraryAlone 'library'
+		if found.standing.needsVerdict() 'whole'
+			let line = "  {found.key()}  {found.path}  arms: {found.arms.count()}"
+			if found.standing == Standing.unjudged 'nothing'
+				unjudged.push(line)
+			end 'nothing' else if found.standing == Standing.libraryAlone 'library'
 				libraryAlone.push(line)
 			end 'library' else if found.deed != Deed.decides 'apart'
 				apart.push("{line}: the function {found.deed.rawValue}")
@@ -162,9 +166,12 @@ type PackageList
 		var decided = StringArray.create(0)
 		var stands = StringArray.create(0)
 		var alone = StringArray.create(0)
+		var seenByNone = StringArray.create(0)
 		for arm in found.arms 'arms'
-			if not arm.standing.isUncovered() then continue 'arms'
-			if arm.standing == Standing.libraryAlone 'library'
+			if not arm.standing.needsVerdict() then continue 'arms'
+			if arm.standing == Standing.unjudged 'nothing'
+				seenByNone.push(armLine(found, arm: arm))
+			end 'nothing' else if arm.standing == Standing.libraryAlone 'library'
 				alone.push(armLine(found, arm: arm))
 			end 'library' else if arm.deed != Deed.decides 'apart'
 				stands.push(armLine(found, arm: arm))
@@ -175,6 +182,7 @@ type PackageList
 		arms.append(underFunction(found, listed: decided))
 		apart.append(underFunction(found, listed: stands))
 		libraryAlone.append(underFunction(found, listed: alone))
+		unjudged.append(underFunction(found, listed: seenByNone))
 	end 'takesArms'
 end 'PackageList'
 
@@ -204,6 +212,7 @@ function packageLines(functions FunctionFindings, package String) returns String
 	lines.append(headed("{package}: arms never reached of functions that are reached", listed: list.arms.clone()))
 	lines.append(headed("{package}: functions and arms never reached that only refuse, panic or print", listed: list.apart.clone()))
 	lines.append(headed("{package}: reached by the library's own compiles and by no lane", listed: list.libraryAlone.clone()))
+	lines.append(headed("{package}: functions and arms that only programs that nothing judges reach", listed: list.unjudged.clone()))
 	return lines
 end 'packageLines'
 
@@ -227,9 +236,6 @@ function reportText(measured Measured) returns String
 	var lines = ["what maxon-dev fuzz reaches of the compiler, on {measured.host}", "By presence, an arm that the library's own compile reaches cannot be told from one that a seed reaches. By counts, one that", "a counted program adds to is a seed's, and one that none adds to stays not told. A lane that judges no run (the lanes' table", "says which) sees no wrong answer of what it compiles: in {judgedPackages.joined(separator: ", ")}, what only such lanes are told to reach is apart.", ""]
 	lines.append(laneLines(measured))
 	lines.append(countedLines(measured))
-	for stale in measured.stale 'stale'
-		lines.push("stale: {stale}")
-	end 'stale'
 	lines.push("")
 	lines.append(countLines(measured.functions, counted: not measured.counted.isEmpty()))
 	for package in listedPackages 'packages'

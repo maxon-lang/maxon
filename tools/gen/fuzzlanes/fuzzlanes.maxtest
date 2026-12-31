@@ -5,7 +5,7 @@ function tableOf(rows StringArray) returns String
 	return "{columnNames.joined(separator: "\t")}\n{rows.joined(separator: "\n")}\n"
 end 'tableOf'
 
-let standardRow = "standard\tyes\tno\t-\t1\t3\tevery\tnightly-fuzz\t--native\t200\teach\t60\tyes"
+let standardRow = "standard\tyes\tno\t-\t1\t3\tevery\tnightly-fuzz\t--native\t200\teach\t60\tyes\t-"
 
 // templateOf is a template with the lines of top before its jobs, and every shape.
 function templateOf(top StringArray) returns String
@@ -66,15 +66,24 @@ function reachOf(rows StringArray) returns String
 	return lines.joined(separator: "\n")
 end 'reachOf'
 
-test 'the list of tools/reach gives each lane its night\'s flags, else its gate\'s, its host and its seeds'
-	let outs = made(tableOf(["standard\tyes\tno\t-\t1\t3\tevery\t-\t-\t-\t-\t-\tyes", "services\tno\tno\t-\t-\t2\tevery\tservices\t-\t-\t-\t30\tno", "ownership\tyes\tno\t--native\t1\t4\tevery\tnightly-fuzz\t--native --awaited=2\t200\teach\t60\tyes", "scheduler_windows\tno\tyes\t--model=x64-windows\t1\t7\tmodel-windows\t-\t-\t-\t-\t-\tyes", "scheduler\tno\tyes\t-\t1\t9\tservices\t-\t-\t-\t-\t-\tyes"]), template: templateOf(topLines))
+test 'the list of tools/reach gives each lane its night\'s flags, else its gate\'s, its host, its seeds and its share of the night\'s measure'
+	let outs = made(tableOf(["standard\tyes\tno\t-\t1\t3\tevery\t-\t-\t-\t-\t-\tyes\t2", "services\tno\tno\t-\t-\t2\tevery\tservices\t-\t-\t-\t30\tno\t-", "ownership\tyes\tno\t--native\t1\t4\tevery\tnightly-fuzz\t--native --awaited=2\t200\teach\t60\tyes\t-", "scheduler_windows\tno\tyes\t--model=x64-windows\t1\t7\tmodel-windows\t-\t-\t-\t-\t-\tyes\t-", "scheduler\tno\tyes\t-\t1\t9\tservices\t-\t-\t-\t-\t-\tyes\t1"]), template: templateOf(topLines))
 	let file = try outs.get(outs.count() - 1) otherwise panic("no list of reach")
 	try Expect.equal(file.path, expected: "tools/reach/lanes_gen.maxon")
-	try Expect.equal(file.code, expected: reachOf(["\"standard\", flags: [\"--native\"], hosts: LaneHosts.every, makes: LaneMakes.programs, sampling: LaneSampling.blocks, judgesRuns: true", "\"services\", flags: [\"--services\"], hosts: LaneHosts.every, makes: LaneMakes.programs, sampling: LaneSampling.seedlessOnce(2), judgesRuns: false", "\"ownership\", flags: [\"--ownership\", \"--native\", \"--awaited=2\"], hosts: LaneHosts.every, makes: LaneMakes.programs, sampling: LaneSampling.blocks, judgesRuns: true", "\"scheduler_windows\", flags: [\"--scheduler\", \"--model=x64-windows\"], hosts: LaneHosts.only(\"x64-windows\"), makes: LaneMakes.tests, sampling: LaneSampling.seededOnce(7), judgesRuns: true", "\"scheduler\", flags: [\"--scheduler\"], hosts: LaneHosts.only(\"x64-linux\"), makes: LaneMakes.tests, sampling: LaneSampling.seededOnce(9), judgesRuns: true"]))
-end 'the list of tools/reach gives each lane its night\'s flags, else its gate\'s, its host and its seeds'
+	try Expect.equal(file.code, expected: reachOf(["\"standard\", flags: [\"--native\"], hosts: LaneHosts.every, makes: LaneMakes.programs, sampling: LaneSampling.blocks, judgesRuns: true, night: NightShare.runs(2)", "\"services\", flags: [\"--services\"], hosts: LaneHosts.every, makes: LaneMakes.programs, sampling: LaneSampling.seedlessOnce(2), judgesRuns: false, night: NightShare.leftOut", "\"ownership\", flags: [\"--ownership\", \"--native\", \"--awaited=2\"], hosts: LaneHosts.every, makes: LaneMakes.programs, sampling: LaneSampling.blocks, judgesRuns: true, night: NightShare.leftOut", "\"scheduler_windows\", flags: [\"--scheduler\", \"--model=x64-windows\"], hosts: LaneHosts.only(\"x64-windows\"), makes: LaneMakes.tests, sampling: LaneSampling.seededOnce(7), judgesRuns: true, night: NightShare.leftOut", "\"scheduler\", flags: [\"--scheduler\"], hosts: LaneHosts.only(\"x64-linux\"), makes: LaneMakes.tests, sampling: LaneSampling.seededOnce(9), judgesRuns: true, night: NightShare.runs(1)"]))
+end 'the list of tools/reach gives each lane its night\'s flags, else its gate\'s, its host, its seeds and its share of the night\'s measure'
+
+test 'a reach-blocks of 0, and more than 1 for a lane that tools/reach runs once, is refused'
+	let template = templateOf(topLines)
+	Expect.equal(refusal(tableOf([standardRow.replace("\tyes\t-", with: "\tyes\t0")]), template: template), expected: "tools/fuzzshards/lanes.tsv:2: reach-blocks is 0: write - where the night's measure of reach does not run the lane")
+	Expect.equal(refusal(tableOf([standardRow.replace("\tyes\t-", with: "\tno\t2")]), template: template), expected: "tools/fuzzshards/lanes.tsv:2: reach-blocks is given where judges-runs is no: write -, since what such a lane reaches changes nothing that reach check says")
+	for row in ["services\tno\tno\t-\t-\t2\tevery\tservices\t-\t-\t-\t30\tyes\t2", "scheduler\tno\tyes\t-\t1\t9\tservices\t-\t-\t-\t-\t-\tyes\t2"] 'once'
+		Expect.equal(refusal(tableOf([row.clone()]), template: template), expected: "tools/fuzzshards/lanes.tsv:2: reach-blocks is 2 for a lane that tools/reach runs once: write 1, or -")
+	end 'once'
+end 'a reach-blocks of 0, and more than 1 for a lane that tools/reach runs once, is refused'
 
 test 'the table makes the nightly, the gate\'s runs, the shards\' list, the lanes test and the document'
-	let table = tableOf([standardRow, "services\tno\tno\t-\t-\t2\tevery\tservices\t-\t-\t-\t30\tyes", "splits\tno\tyes\t-\t9\t8\tservices\tnightly-fuzz\t--x --y\t50\teach\t40\tyes", "proofs\tyes\tno\t--native\t1\t4\tevery\t-\t-\t-\t-\t-\tyes"])
+	let table = tableOf([standardRow, "services\tno\tno\t-\t-\t2\tevery\tservices\t-\t-\t-\t30\tyes\t-", "splits\tno\tyes\t-\t9\t8\tservices\tnightly-fuzz\t--x --y\t50\teach\t40\tyes\t-", "proofs\tyes\tno\t--native\t1\t4\tevery\t-\t-\t-\t-\t-\tyes\t-"])
 	let outs = made(table, template: templateOf(topLines))
 	Expect.equal(outs.count(), expected: 6)
 	try expectFile(outs, at: 0, path: ".github/workflows/nightly-fuzz.yml", lines: wantWorkflow)
@@ -94,14 +103,14 @@ function expectForms(table String, gate GateForm, night NightForm) throws TestFa
 end 'expectForms'
 
 test 'a seedless, an own-procs and an ordinary lane have their forms of run in the gate and in a night'
-	try expectForms(tableOf(["services\tno\tno\t-\t-\t2\tevery\tservices\t-\t-\t-\t30\tyes"]), gate: GateForm.seedless, night: NightForm.seedless)
-	try expectForms(tableOf(["splits\tno\tyes\t-\t9\t8\tservices\tnightly-fuzz\t-\t50\teach\t40\tyes"]), gate: GateForm.alone, night: NightForm.pinnedShards)
-	try expectForms(tableOf(["splits\tno\tyes\t-\t9\t8\tservices\tservices\t-\t50\tone\t40\tyes"]), gate: GateForm.alone, night: NightForm.oneShard)
+	try expectForms(tableOf(["services\tno\tno\t-\t-\t2\tevery\tservices\t-\t-\t-\t30\tyes\t-"]), gate: GateForm.seedless, night: NightForm.seedless)
+	try expectForms(tableOf(["splits\tno\tyes\t-\t9\t8\tservices\tnightly-fuzz\t-\t50\teach\t40\tyes\t-"]), gate: GateForm.alone, night: NightForm.pinnedShards)
+	try expectForms(tableOf(["splits\tno\tyes\t-\t9\t8\tservices\tservices\t-\t50\tone\t40\tyes\t-"]), gate: GateForm.alone, night: NightForm.oneShard)
 	try expectForms(tableOf([standardRow]), gate: GateForm.shards, night: NightForm.shards)
 end 'a seedless, an own-procs and an ordinary lane have their forms of run in the gate and in a night'
 
 test 'the Windows scheduler job keeps its image and runs one shard'
-	let lane = "scheduler_windows\tno\tyes\t--model=x64-windows\t1\t100\tmodel-windows\tmodel-windows\t--model=x64-windows\t5000\tone\t120\tyes"
+	let lane = "scheduler_windows\tno\tyes\t--model=x64-windows\t1\t100\tmodel-windows\tmodel-windows\t--model=x64-windows\t5000\tone\t120\tyes\t-"
 	let outs = made(tableOf([standardRow, lane]), template: templateOf(topLines))
 	let workflow = try outs.get(0) otherwise panic("no workflow")
 	Expect.contains(workflow.code, needle: "m model-windows fuzz-scheduler-windows 120/105", message: "the job")
@@ -114,11 +123,11 @@ test 'a cell the column does not take is refused at its line naming the column\'
 	Expect.equal(refusal(tableOf([standardRow.replace("\tevery\t", with: "\tmine\t")]), template: template), expected: "tools/fuzzshards/lanes.tsv:2: \"mine\" is none of its column's words: write every, services or model-windows")
 	Expect.equal(refusal(tableOf([standardRow.replace("\tnightly-fuzz\t", with: "\tweekly\t")]), template: template), expected: "tools/fuzzshards/lanes.tsv:2: \"weekly\" is none of its column's words: write -, nightly-fuzz, services or model-windows")
 	Expect.contains(refusal(tableOf([standardRow.replace("\t3\t", with: "\tfew\t")]), template: template), needle: "tools/fuzzshards/lanes.tsv:2: \"few\" is no number", message: "count")
-	Expect.contains(refusal(tableOf([standardRow.replace("\t60", with: "")]), template: template), needle: "has 13 tab-separated columns, found 12", message: "columns")
+	Expect.contains(refusal(tableOf([standardRow.replace("\t60", with: "")]), template: template), needle: "has 14 tab-separated columns, found 13", message: "columns")
 end 'a cell the column does not take is refused at its line naming the column\'s words'
 
 test 'the night of one shard has it take the range on every processor'
-	let outs = made(tableOf([standardRow, "splits\tno\tyes\t-\t9\t8\tservices\tservices\t-\t200\tone\t40\tyes"]), template: templateOf(topLines))
+	let outs = made(tableOf([standardRow, "splits\tno\tyes\t-\t9\t8\tservices\tservices\t-\t200\tone\t40\tyes\t-"]), template: templateOf(topLines))
 	let workflow = try outs.get(0) otherwise panic("no workflow")
 	Expect.contains(workflow.code, needle: "\n          COUNT: $\{\{ needs.prepare.outputs.count \}\}\n          FUZZ_BUDGET_SECONDS: $\{\{ inputs.budget-seconds < 1500 && inputs.budget-seconds || 1500 \}\}\n          FUZZ_SHARDS: \"1\"\nshards --splits\n", message: "the job")
 	let document = try outs.get(4) otherwise panic("no document")
@@ -127,7 +136,7 @@ end 'the night of one shard has it take the range on every processor'
 
 test 'nightly-shards is refused where the lane has no seeds, says none of its words or leaves processors idle'
 	let template = templateOf(topLines)
-	Expect.equal(refusal(tableOf(["services\tno\tno\t-\t-\t2\tevery\tservices\t-\t-\teach\t30\tyes"]), template: template), expected: "tools/fuzzshards/lanes.tsv:2: nightly-shards is given where nightly-count is -: write -, since a night with no seeds has no shards")
+	Expect.equal(refusal(tableOf(["services\tno\tno\t-\t-\t2\tevery\tservices\t-\t-\teach\t30\tyes\t-"]), template: template), expected: "tools/fuzzshards/lanes.tsv:2: nightly-shards is given where nightly-count is -: write -, since a night with no seeds has no shards")
 	Expect.equal(refusal(tableOf([standardRow.replace("\teach\t", with: "\t-\t")]), template: template), expected: "tools/fuzzshards/lanes.tsv:2: nightly-shards is - where nightly-hosts names a night's hosts: give it, or write - in nightly-hosts")
 	Expect.equal(refusal(tableOf([standardRow.replace("\teach\t", with: "\ttwo\t")]), template: template), expected: "tools/fuzzshards/lanes.tsv:2: \"two\" is none of its column's words: write one or each")
 	Expect.equal(refusal(tableOf([standardRow.replace("\teach\t", with: "\tone\t")]), template: template), expected: "tools/fuzzshards/lanes.tsv:2: nightly-shards is one where own-procs is no, so the night would run on one processor: write each")
@@ -174,7 +183,7 @@ function budgetOfStep(seconds Count) returns String
 end 'budgetOfStep'
 
 test 'every job of shards is given its step\'s seconds as its budget, which a dispatch may shorten, and a job of one process is given none'
-	let table = tableOf([standardRow, "services\tno\tno\t-\t-\t2\tevery\tservices\t-\t-\t-\t30\tyes", "splits\tno\tyes\t-\t9\t8\tservices\tnightly-fuzz\t-\t50\teach\t40\tyes", "waits\tyes\tyes\t-\t9\t8\tservices\tservices\t-\t200\tone\t196\tyes"])
+	let table = tableOf([standardRow, "services\tno\tno\t-\t-\t2\tevery\tservices\t-\t-\t-\t30\tyes\t-", "splits\tno\tyes\t-\t9\t8\tservices\tnightly-fuzz\t-\t50\teach\t40\tyes\t-", "waits\tyes\tyes\t-\t9\t8\tservices\tservices\t-\t200\tone\t196\tyes\t-"])
 	Expect.equal(budgetLines(table), expected: "{budgetOfStep(2700)}\n{budgetOfStep(1500)}\n{budgetOfStep(10860)}")
 end 'every job of shards is given its step\'s seconds as its budget, which a dispatch may shorten, and a job of one process is given none'
 

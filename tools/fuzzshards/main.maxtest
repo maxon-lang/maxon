@@ -138,6 +138,27 @@ test 'a line of a slow seed names no failing seed'
 	if slow != "seed 7: slow: it" then panic("the slow lines are {slow}")
 end 'a line of a slow seed names no failing seed'
 
+// deadlineOfFour is the deadline of a shard of four seeds that runs with the flag.
+function deadlineOfFour(flag String) returns WaitDeadlineMs
+	let root = scratchRoot()
+	let settings = Settings.make("maxon-dev", flags: [flag.clone()], first: 1, count: 4, shards: 1, out: root.clone(), summary: "", commit: "", tier: "", budget: TimeLimit.unlimited)
+	let shard = Shard.make(0, first: 1, count: 4, hashSeed: "1234567890abcdef", hashTier: "")
+	let job = try shardJob(settings, shard: shard) otherwise panic("no job")
+	removeRoot(root)
+	return job.deadlineMs
+end 'deadlineOfFour'
+
+test 'a shard is given twice the limit that the flags give a seed, and no less than without one'
+	let unnamed = deadlineOfFour("--native")
+	if unnamed != 1080000 then panic("a shard of four seeds has {unnamed} ms")
+	let longer = deadlineOfFour("--seed-limit=600")
+	if longer != 5400000 then panic("a shard of four seeds of 600 s has {longer} ms")
+	for flag in ["--seed-limit=1", "--seed-limit=soon"] 'unraised'
+		let deadline = deadlineOfFour(flag)
+		if deadline != unnamed then panic("a shard under {flag} has {deadline} ms")
+	end 'unraised'
+end 'a shard is given twice the limit that the flags give a seed, and no less than without one'
+
 test 'a failed shard replays under its own hash pins with or without a failing seed'
 	let root = scratchRoot()
 	let out = FilePath.joinedSpelling(root, name: "fuzz é")

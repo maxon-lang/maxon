@@ -796,6 +796,26 @@ test 'every lane is chosen by its own flag, and the lane with no flag by none'
 	end 'chosen'
 end 'every lane is chosen by its own flag, and the lane with no flag by none'
 
+test 'a seed has its lane\'s limit or the one that --seed-limit names, which its worker is watched by and reruns with'
+	for limit in ["--seed-limit=0", "--seed-limit=3601", "--seed-limit=soon", "--seed-limit="] 'refused'
+		if not readRefused(["fuzz", limit.clone()], sanitizes: false) then panic("fuzz: {limit} is taken")
+	end 'refused'
+	var process = driver.TestProcess.start()
+	let given = process.options(driver.checkoutHome())
+	let own = try readFuzzOptions(["fuzz"], given: given) otherwise panic("fuzz: a run with no flag is refused")
+	let splits = try readFuzzOptions(["fuzz", fuzzSplitsFlag], given: given) otherwise panic("fuzz: --splits is refused")
+	let named = try readFuzzOptions(["fuzz", fuzzSplitsFlag, "--seed-limit=3600"], given: given) otherwise panic("fuzz: the longest limit is refused")
+	process.ended()
+	if own.workerLimits().seedMs != fuzzSeedDeadlineMs then panic("fuzz: a seed has {own.workerLimits().seedMs} ms with no flag")
+	if splits.workerLimits().seedMs != splitSeedDeadlineMs then panic("fuzz: a seed of --splits has {splits.workerLimits().seedMs} ms")
+	if named.workerLimits().seedMs != 3600000 then panic("fuzz: a seed has {named.workerLimits().seedMs} ms under --seed-limit=3600")
+	if named.workerLimits().setupMs != fuzzSetupDeadlineMs then panic("fuzz: --seed-limit changes the limit of a worker's setup")
+	let note = fuzzRerunNote(named, first: 7, count: 1)
+	if not note.contains(" --seed-limit=3600 ") then panic("fuzz: the rerun line loses the limit: {note}")
+	if not workerArguments(named, first: 7, count: 1).contains("--seed-limit=3600") then panic("fuzz: a worker loses the limit")
+	if fuzzRerunNote(own, first: 7, count: 1).contains(dev.fuzzwalk.seedLimitFlag) then panic("fuzz: a run with no limit of its own names one")
+end 'a seed has its lane\'s limit or the one that --seed-limit names, which its worker is watched by and reruns with'
+
 test 'two lane flags in one run are refused, the error naming both'
 	var flags = ast.StringList.create(0)
 	flags.push(fuzzProofsFlag.clone())

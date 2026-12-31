@@ -95,40 +95,15 @@ type Reading
 	end 'countAt'
 end 'Reading'
 
-typealias NodeIds = Array with JsonNodeId
+let reportName = "the report of coverage"
 
-function reportFault(what String) returns ReachFault
-	return ReachFault.failed("the report of coverage {what}")
-end 'reportFault'
-
-function memberOf(doc JsonDoc, parent JsonNodeId, key String) returns JsonNodeId throws ReachFault
-	return try doc.getChild(parent, key: key) otherwise throw reportFault("has no {key}")
-end 'memberOf'
-
-function textOf(doc JsonDoc, parent JsonNodeId, key String) returns String throws ReachFault
-	return try doc.getString(parent, key: key) otherwise throw reportFault("has no text {key}")
-end 'textOf'
-
-function countOf(doc JsonDoc, parent JsonNodeId, key String) returns Count throws ReachFault
-	let number = try doc.getInt(parent, key: key) otherwise throw reportFault("has no number {key}")
-	return try number as Count otherwise throw reportFault("has a {key} below 0")
-end 'countOf'
-
-function itemsOf(doc JsonDoc, parent JsonNodeId, key String) returns NodeIds throws ReachFault
-	let array = try memberOf(doc, parent: parent, key: key)
-	let length = try doc.arrayLength(array) otherwise throw reportFault("has no list {key}")
-	var items = NodeIds.create(0)
-	for i in 0 upto length 'items'
-		items.push(try doc.arrayAt(array, index: i) otherwise throw reportFault("has a short list {key}"))
-	end 'items'
-	return items
-end 'itemsOf'
-
-function pointKindOf(word String) returns PointKind throws ReachFault
+// pointKindOf is the kind of the point at at, as a report and a record write it.
+function pointKindOf(json NamedJson, at JsonNodeId) returns PointKind throws ReachFault
+	let word = try json.textOf(at, key: "kind")
 	for kind in PointKind.allCases 'kinds'
 		if kind.rawValue == word then return kind
 	end 'kinds'
-	throw reportFault("has a point of the kind {word}, which reach does not know")
+	throw json.fault("has a point of the kind {word}, which reach does not know")
 end 'pointKindOf'
 
 // PointRead is a point of a report and how often it ran.
@@ -141,44 +116,44 @@ type PointRead
 	end 'make'
 end 'PointRead'
 
-function readPoint(doc JsonDoc, at JsonNodeId) returns PointRead throws ReachFault
-	let kind = try pointKindOf(try textOf(doc, parent: at, key: "kind"))
-	let line = try countOf(doc, parent: at, key: "line")
-	let col = try countOf(doc, parent: at, key: "col")
-	if not doc.hasChild(at, key: "count") 'uncounted'
-		let state = try textOf(doc, parent: at, key: "state")
-		if state != "eliminated" then throw reportFault("has a point with no count in the state {state}")
+function readPoint(json NamedJson, at JsonNodeId) returns PointRead throws ReachFault
+	let kind = try pointKindOf(json, at: at)
+	let line = try json.countOf(at, key: "line")
+	let col = try json.countOf(at, key: "col")
+	if not json.doc.hasChild(at, key: "count") 'uncounted'
+		let state = try json.textOf(at, key: "state")
+		if state != "eliminated" then throw json.fault("has a point with no count in the state {state}")
 		return PointRead.make(Point.make(kind, line: line, col: col, eliminated: true), ran: 0)
 	end 'uncounted'
 	// The count is read as its digits, since it may pass the range that a number of JSON holds exactly.
-	let count = try memberOf(doc, parent: at, key: "count")
-	let digits = try doc.numberText(count) otherwise throw reportFault("has a count that is no number")
-	let ran = try Count.fromDigits(digits) otherwise throw reportFault("has the count {digits}, which is no count")
+	let count = try json.memberOf(at, key: "count")
+	let digits = try json.doc.numberText(count) otherwise throw json.fault("has a count that is no number")
+	let ran = try Count.fromDigits(digits) otherwise throw json.fault("has the count {digits}, which is no count")
 	return PointRead.make(Point.make(kind, line: line, col: col, eliminated: false), ran: ran)
 end 'readPoint'
 
 function readReport(text String) returns Reading throws ReachFault
-	let doc = try Json.parse(text) otherwise throw reportFault("is no JSON")
-	let root = doc.root
+	let json = try NamedJson.parse(text, name: reportName)
+	let root = json.doc.root
 	var functions = BuildFunctions.create(0)
 	var points = Points.create(0)
 	var counts = PointCounts.create(0)
-	for file in try itemsOf(doc, parent: root, key: "files") 'files'
-		let path = try textOf(doc, parent: file, key: "path")
-		let module = try textOf(doc, parent: file, key: "module")
-		for entry in try itemsOf(doc, parent: file, key: "functions") 'functions'
+	for file in try json.itemsOf(root, key: "files") 'files'
+		let path = try json.textOf(file, key: "path")
+		let module = try json.textOf(file, key: "module")
+		for entry in try json.itemsOf(file, key: "functions") 'functions'
 			let first = points.count()
-			for at in try itemsOf(doc, parent: entry, key: "points") 'points'
-				var read = try readPoint(doc, at: at)
+			for at in try json.itemsOf(entry, key: "points") 'points'
+				var read = try readPoint(json, at: at)
 				points.push(read.point.clone())
 				counts.push(read.ran)
 			end 'points'
 			let count = points.count() - first
-			functions.push(BuildFunction.make(module.clone(), name: try textOf(doc, parent: entry, key: "name"), path: path.clone(), first: first, count: count))
+			functions.push(BuildFunction.make(module.clone(), name: try json.textOf(entry, key: "name"), path: path.clone(), first: first, count: count))
 		end 'functions'
 	end 'files'
-	let processes = try memberOf(doc, parent: root, key: "processes")
-	let aborted = try countOf(doc, parent: processes, key: "aborted")
-	let withoutCounts = try countOf(doc, parent: processes, key: "withoutCounts")
+	let processes = try json.memberOf(root, key: "processes")
+	let aborted = try json.countOf(processes, key: "aborted")
+	let withoutCounts = try json.countOf(processes, key: "withoutCounts")
 	return Reading.make(BuildShape.make(functions, points: points), counts: counts, aborted: aborted, withoutCounts: withoutCounts)
 end 'readReport'

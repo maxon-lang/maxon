@@ -311,7 +311,7 @@ typealias ShardEnds = Array with ShardEnd
 
 // shardJob is the process of fuzz that runs the shard's seeds.
 function shardJob(settings Settings, shard Shard) returns ShardJob throws Failure
-	let shardDeadlineMs = try (shardSetupDeadlineMs + shard.count * shardSeedDeadlineMs) as WaitDeadlineMs otherwise panic("fuzzshards: a shard of {shard.count} seeds has no deadline")
+	let shardDeadlineMs = try (shardSetupDeadlineMs + shard.count * seedDeadlineMs(settings.flags)) as WaitDeadlineMs otherwise panic("fuzzshards: a shard of {shard.count} seeds has no deadline")
 	let arguments = fuzzArguments(settings.flags, first: shard.first, count: shard.count, keep: keepPath(settings.out, shard: shard.number))
 	var pins = EnvMap.create()
 	pins.upsert(replay.seedVariable.clone(), value: shard.hashSeed.clone())
@@ -675,6 +675,23 @@ end 'reportFailures'
 // shardSeedDeadlineMs is how long a shard is given for each of its seeds: twice what the fuzz command gives a worker for a seed
 // (its fuzzSeedDeadlineMs), so that the worker's bound ends a hung seed before this one ends the shard.
 let shardSeedDeadlineMs = 120000 as Count
+
+let msPerSecond = 1000 as Count
+
+// seedDeadlineMs is how long a shard of these flags is given for each of its seeds: shardSeedDeadlineMs, or twice the limit that
+// the flags give a seed, where that is more.
+function seedDeadlineMs(flags StringArray) returns Count
+	var perSeed = shardSeedDeadlineMs
+	for flag in flags 'flags'
+		let text = try flag.cutPrefix(walk.seedLimitFlag) otherwise continue 'flags'
+		// The shard's fuzz refuses a value that is no limit, whatever time the shard is given.
+		let number = try Count.fromDigits(text) otherwise continue 'flags'
+		let seconds = try number as walk.SeedLimitSeconds otherwise continue 'flags'
+		let twice = 2 * (seconds as Count) * msPerSecond
+		if twice > perSeed then perSeed = twice
+	end 'flags'
+	return perSeed
+end 'seedDeadlineMs'
 
 // shardSetupDeadlineMs is how long a shard is given beside its seeds' time: twice what the fuzz command gives a worker before
 // its first seed (its fuzzSetupDeadlineMs), which a shard of few seeds would else not have.

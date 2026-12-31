@@ -44,11 +44,11 @@ test 'a function of opt that no seed reaches and that has no row fails'
 end 'a function of opt that no seed reaches and that has no row fails'
 
 test 'a function of opt that no seed reaches and that has a row fails nothing'
-	try expectNothing(judgementOf([found("unused", standing: Standing.nothing)], rows: ["opt:unused\tfunction\tshape: no program has it\t"]))
+	try expectNothing(judgementOf([found("unused", standing: Standing.nothing)], rows: ["opt:unused\tfunction\tshape: no program has it\t-"]))
 end 'a function of opt that no seed reaches and that has a row fails nothing'
 
 test 'a row of its arms is no row of a function that no seed reaches'
-	let judgement = judgementOf([found("unused", standing: Standing.nothing)], rows: ["opt:unused\tarms\tshape: no program has it\tthe first"])
+	let judgement = judgementOf([found("unused", standing: Standing.nothing)], rows: ["opt:unused\tarms\tshape: no program has it\t1"])
 	try Expect.equal(judgement.failures.count(), expected: 1)
 end 'a row of its arms is no row of a function that no seed reaches'
 
@@ -69,28 +69,53 @@ test 'a function that only the runtime\'s tests reach is covered'
 	try expectNothing(judgementOf([found("model", standing: Standing.model)], rows: noRows()))
 end 'a function that only the runtime\'s tests reach is covered'
 
-test 'a row of a whole function that many blocks of seeds reach fails'
-	let judgement = judgementOf([found("used", standing: Standing.seeds, blocks: manySeedsBlocks)], rows: ["opt:used\tfunction\treason: none\t"])
-	try Expect.equal(judgement.failures.joined(separator: "; "), expected: "opt.tsv:3: {manySeedsBlocks} blocks of seeds reach opt:used: take the row out")
-	try expectNothing(judgementOf([found("used", standing: Standing.seeds, blocks: manySeedsBlocks - 1)], rows: ["opt:used\tfunction\treason: none\t"]))
-end 'a row of a whole function that many blocks of seeds reach fails'
+// usedIn judges a function that judged seeds reach in that many blocks, against a row that says none do.
+function usedIn(blocks Count) returns Judgement
+	return judgementOf([found("used", standing: Standing.seeds, blocks: blocks)], rows: ["opt:used\tfunction\treason: none\t-"])
+end 'usedIn'
+
+test 'a row of a whole function that many blocks of seeds reach fails, and fewer are listed'
+	let many = usedIn(manySeedsBlocks)
+	try Expect.equal(many.failures.joined(separator: "; "), expected: "opt.tsv:3: {manySeedsBlocks} blocks of judged seeds reach opt:used: take the row out")
+	for blocks in [0, 1, manySeedsBlocks - 1] 'fewer'
+		let few = usedIn(blocks)
+		try Expect.equal(few.failures.count(), expected: 0)
+		try Expect.equal(few.differences.joined(separator: "; "), expected: "opt.tsv:3: the row says no judged run reaches opt:used, and this measure does, with {blocks} blocks of judged seeds past the library's own compiles: under {manySeedsBlocks}, so the row stands")
+	end 'fewer'
+end 'a row of a whole function that many blocks of seeds reach fails, and fewer are listed'
 
 test 'a row of a whole function that is not there fails, and one of arms is listed'
-	let gone = judgementOf([found("used", standing: Standing.seeds)], rows: ["opt:gone\tfunction\treason: none\t"])
-	try Expect.equal(gone.failures.joined(separator: "; "), expected: "opt.tsv:3: the row names opt:gone, which is no function of the build: take the row out or name the function")
-	let arms = judgementOf([found("used", standing: Standing.seeds)], rows: ["opt:gone\tarms\treason: none\tthe last"])
+	let gone = judgementOf([found("used", standing: Standing.seeds)], rows: ["opt:gone\tfunction\treason: none\t-"])
+	try Expect.equal(gone.failures.joined(separator: "; "), expected: "opt.tsv:3: the row names opt:gone, which is no function of opt that check judges: take the row out or name the function")
+	let arms = judgementOf([found("used", standing: Standing.seeds)], rows: ["opt:gone\tarms\treason: none\t1"])
 	try Expect.equal(arms.failures.count(), expected: 0)
-	try Expect.equal(arms.differences.joined(separator: "; "), expected: "opt.tsv:3: the row names opt:gone, which is no function of the build")
+	try Expect.equal(arms.differences.joined(separator: "; "), expected: "opt.tsv:3: the row names opt:gone, which is no function of opt that check judges")
 end 'a row of a whole function that is not there fails, and one of arms is listed'
+
+test 'a row names a function of opt that check judges, and no other'
+	let others = [found("says", standing: Standing.nothing, deed: Deed.refuses), found("used", standing: Standing.nothing, module: "backend")]
+	let judgement = judgementOf(others, rows: ["opt:says\tfunction\treason: none\t-", "backend:used\tfunction\treason: none\t-"])
+	try Expect.equal(judgement.failures.joined(separator: "; "), expected: "opt.tsv:3: the row names opt:says, which is no function of opt that check judges: take the row out or name the function; opt.tsv:4: the row names backend:used, which is no function of opt that check judges: take the row out or name the function")
+end 'a row names a function of opt that check judges, and no other'
 
 test 'unreached arms that differ from the ledger are listed and fail nothing'
 	let noRow = judgementOf([found("half", standing: Standing.seeds, arms: [Standing.seeds, Standing.nothing, Standing.libraryAlone])], rows: noRows())
 	try Expect.equal(noRow.failures.count(), expected: 0)
-	try Expect.equal(noRow.differences.joined(separator: "; "), expected: "opt:half has 2 arms that no seed reaches and no row of them")
-	let stale = judgementOf([found("half", standing: Standing.seeds, arms: [Standing.seeds])], rows: ["opt:half\tarms\treason: none\tthe last"])
+	try Expect.equal(noRow.differences.joined(separator: "; "), expected: "opt:half has 2 arms that no judged run reaches and no row of them")
+	let stale = judgementOf([found("half", standing: Standing.seeds, arms: [Standing.seeds])], rows: ["opt:half\tarms\treason: none\t1"])
 	try Expect.equal(stale.differences.joined(separator: "; "), expected: "opt.tsv:3: every arm of opt:half that the ledger could name is reached")
-	try expectNothing(judgementOf([found("half", standing: Standing.seeds, arms: [Standing.nothing])], rows: ["opt:half\tarms\tunreachable: the checker refuses it\tthe last"]))
+	try expectNothing(judgementOf([found("half", standing: Standing.seeds, arms: [Standing.nothing])], rows: ["opt:half\tarms\tunreachable: the checker refuses it\t1"]))
+	let more = judgementOf([found("half", standing: Standing.seeds, arms: [Standing.nothing, Standing.unjudged])], rows: ["opt:half\tarms\treason: none\t1"])
+	try Expect.equal(more.failures.count(), expected: 0)
+	try Expect.equal(more.differences.joined(separator: "; "), expected: "opt.tsv:3: the row says 1 arms of opt:half that no judged run reaches, and the measure finds 2")
 end 'unreached arms that differ from the ledger are listed and fail nothing'
+
+test 'a function of opt that only programs that nothing judges reach needs a row, as one that no seed reaches does'
+	let quiet = found("quiet", standing: Standing.unjudged, arms: [Standing.unjudged])
+	let judgement = judgementOf([quiet.clone()], rows: noRows())
+	try Expect.equal(judgement.failures.joined(separator: "; "), expected: "only programs that nothing judges reach opt:quiet (maxon-bin/opt/quiet.maxon), and the ledger has no row of it")
+	try expectNothing(judgementOf([quiet], rows: ["opt:quiet\tfunction\treason: nothing judges it\t-"]))
+end 'a function of opt that only programs that nothing judges reach needs a row, as one that no seed reaches does'
 
 function ledgerRefusal(text String) returns String
 	let rows = try ledgerRows(text, path: "opt.tsv") otherwise (error) 'refused'
@@ -108,19 +133,143 @@ test 'a ledger that is no ledger is refused'
 	try Expect.contains(ledgerRefusal(ledgerOf(["opt:x\twhole\tshape: one\t"])), needle: "what is whole")
 end 'a ledger that is no ledger is refused'
 
-test 'check exits 1 where a row is missing, and 0 with the row'
+test 'a second row of one function and kind is refused'
+	let rows = ["opt:x\tfunction\tshape: one\t-", "opt:x\tarms\tshape: one\t2", "opt:x\tarms\tshape: two\t3"]
+	try Expect.equal(ledgerRefusal(ledgerOf(rows)), expected: "opt.tsv:5: opt:x has a row of the kind `arms` already")
+end 'a second row of one function and kind is refused'
+
+test 'the arms of a row are how many, and a row of a whole function has none'
+	try Expect.equal(ledgerRefusal(ledgerOf(["opt:x\tfunction\tshape: one\t2"])), expected: "opt.tsv:3: a row of a function has `-` for its arms")
+	try Expect.equal(ledgerRefusal(ledgerOf(["opt:x\tarms\tshape: one\tthe last"])), expected: "opt.tsv:3: a row of arms says how many, and `the last` is no number")
+	try Expect.equal(ledgerRefusal(ledgerOf(["opt:x\tarms\tshape: one\t0"])), expected: "opt.tsv:3: a row of arms says at least 1")
+end 'the arms of a row are how many, and a row of a whole function has none'
+
+// ranHere runs the words from the fixture's root, with the lanes of testLanes.
+function ranHere(words StringArray, summary String, mutates fake FakeHost) returns ExitCode
+	return ran(words, root: FilePath.init("/repo"), target: "arm64-macos", summary: summary, lanes: testLanes(), host: fake)
+end 'ranHere'
+
+// nightHost is hostWith with the blocks of standard that the night's sample of testLanes runs, scheduler being its other lane,
+// which x64-linux alone runs. No lane of the sample reaches unused.
+function nightHost() returns FakeHost
 	var fake = hostWith()
-	let measured = measuredOn("arm64-macos", fake: fake)
-	fake.reports.upsert("waits/0", value: reportOfPoints([5]))
-	let unreached = measuredOn("arm64-macos", fake: fake)
-	for (record, code) in [(recordJson(measured), exitOK), (recordJson(unreached), exitFailed)] 'records'
+	for block in ["standard/2", "standard/3", "standard/4"] 'blocks'
+		fake.reports.upsert(block.clone(), value: reportOfPoints([0, 3, 4, 5]))
+	end 'blocks'
+	return fake
+end 'nightHost'
+
+function nightOn(host String, mutates fake FakeHost) returns Measured
+	return measuredBy(host, fake: fake, lanes: LaneChoice.night, blocks: mostBlocks, plan: noCounted())
+end 'nightOn'
+
+// sampleRefusal is why check refuses the record.
+function sampleRefusal(record String) returns String
+	let read = try readRecord(record) otherwise (error) 'unread'
+		panic("{error.message()}")
+	end 'unread'
+	try requireSample(read, lanes: testLanes()) otherwise (error) 'refused'
+		return error.message()
+	end 'refused'
+	return "taken"
+end 'sampleRefusal'
+
+test 'check exits 1 where a row is missing, and 0 with the row'
+	var fake = nightHost()
+	let unreached = recordJson(nightOn("x64-linux", fake: fake))
+	fake.reports.upsert("standard/0", value: reportOfPoints([0, 3, 4, 5, 6]))
+	let reached = recordJson(nightOn("x64-linux", fake: fake))
+	for (record, code) in [(reached, exitOK), (unreached, exitFailed)] 'records'
 		fake.files.upsert(repoPath("reach.json"), value: record.clone())
 		fake.files.upsert(repoPath("opt.tsv"), value: ledgerOf(noRows()))
-		try Expect.equal(ran(["check", "reach.json", "--ledger=opt.tsv"], root: FilePath.init("/repo"), target: "arm64-macos", summary: "", host: fake), expected: code)
+		try Expect.equal(ranHere(["check", "reach.json", "--ledger=opt.tsv"], summary: "", fake: fake), expected: code)
 	end 'records'
-	fake.files.upsert(repoPath("opt.tsv"), value: ledgerOf(["opt:unused\tfunction\treason: none\t"]))
-	try Expect.equal(ran(["check", "reach.json", "--ledger=opt.tsv"], root: FilePath.init("/repo"), target: "arm64-macos", summary: "", host: fake), expected: exitOK)
+	fake.files.upsert(repoPath("opt.tsv"), value: ledgerOf(["opt:unused\tfunction\treason: none\t-"]))
+	try Expect.equal(ranHere(["check", "reach.json", "--ledger=opt.tsv"], summary: "", fake: fake), expected: exitOK)
 end 'check exits 1 where a row is missing, and 0 with the row'
+
+test 'a step is given the judgement in its summary, and an annotation where the check fails'
+	var fake = nightHost()
+	let record = recordJson(nightOn("x64-linux", fake: fake))
+	fake.files.upsert(repoPath("reach.json"), value: record.clone())
+	let words = ["check", "reach.json", "--ledger=opt.tsv"]
+	fake.files.upsert(repoPath("opt.tsv"), value: ledgerOf(noRows()))
+	try Expect.equal(ranHere(words, summary: repoPath("failed.md").path, fake: fake), expected: exitFailed)
+	let failed = try fake.readText(repoPath("failed.md")) otherwise ""
+	try Expect.contains(failed, needle: "## What reach check says of opt\n\n### failures\n\n- ")
+	try Expect.contains(failed, needle: "opt:unused")
+	try Expect.contains(failed, needle: "### where the measure differs from the ledger (this fails nothing)")
+	try Expect.equal(runsWith(fake.said, word: "::error title=reach check failed::").count(), expected: 1)
+	fake.files.upsert(repoPath("opt.tsv"), value: ledgerOf(["opt:unused\tfunction\treason: none\t-"]))
+	try Expect.equal(ranHere(words, summary: repoPath("passed.md").path, fake: fake), expected: exitOK)
+	try Expect.contains(try fake.readText(repoPath("passed.md")) otherwise "", needle: "### failures\n\nnone\n")
+	try Expect.equal(runsWith(fake.said, word: "::error").count(), expected: 1)
+end 'a step is given the judgement in its summary, and an annotation where the check fails'
+
+test 'check takes the record of the night\'s sample, a process of which may have aborted'
+	var fake = nightHost()
+	try Expect.equal(sampleRefusal(recordJson(nightOn("x64-linux", fake: fake))), expected: "taken")
+	fake.reports.upsert("standard/1", value: reportOfPoints([0, 3, 4, 5], aborted: 8))
+	try Expect.equal(sampleRefusal(recordJson(nightOn("x64-linux", fake: fake))), expected: "taken")
+end 'check takes the record of the night\'s sample, a process of which may have aborted'
+
+test 'check refuses the record of a measure that is not the night\'s, which only reports'
+	var fake = hostWith()
+	let notNight = "the record is of no night's sample, which is all that the ledger stands for: a measure without --night only reports"
+	try Expect.equal(sampleRefusal(recordJson(measuredOn("x64-linux", fake: fake))), expected: notNight)
+	try Expect.equal(sampleRefusal(recordJson(measuredBy("x64-linux", fake: fake, lanes: LaneChoice.named(["standard"]), blocks: 1, plan: noCounted()))), expected: notNight)
+end 'check refuses the record of a measure that is not the night\'s, which only reports'
+
+test 'check refuses a night\'s record with another first seed, or other lanes and runs than the sample\'s, naming them'
+	var fake = nightHost()
+	try Expect.equal(sampleRefusal(recordJson(nightOn("arm64-macos", fake: fake))), expected: "the record is not of the night's sample: scheduler ran 0 of its 1 runs (left out: it runs on x64-linux alone)")
+	let record = recordJson(nightOn("x64-linux", fake: fake))
+	try Expect.equal(sampleRefusal(record.replace("\"firstSeed\":1,", with: "\"firstSeed\":51,")), expected: "the record's seeds start at 51, and those of the night's sample at 1")
+	try Expect.equal(sampleRefusal(record.replace("\"runs\":5,", with: "\"runs\":4,")), expected: "the record is not of the night's sample: standard ran 4 of its 5 runs")
+	try Expect.equal(sampleRefusal(record.replace("\"name\":\"scheduler\"", with: "\"name\":\"waits\"")), expected: "the record is not of the night's sample: scheduler ran 0 of its 1 runs, waits is not in the sample")
+end 'check refuses a night\'s record with another first seed, or other lanes and runs than the sample\'s, naming them'
+
+test 'check refuses the record of a measure with a run that failed or a process that left no counts, naming its lane'
+	var fake = nightHost()
+	fake.reports.upsert("standard/1", value: reportOfPoints([0, 3, 4, 5], withoutCounts: 2))
+	try Expect.equal(sampleRefusal(recordJson(nightOn("x64-linux", fake: fake))), expected: "the record does not hold all that its lanes reach:\nstandard: 2 processes left no counts")
+	fake.failing.push("--scheduler")
+	try Expect.contains(sampleRefusal(recordJson(nightOn("x64-linux", fake: fake))), needle: "\nscheduler: ")
+end 'check refuses the record of a measure with a run that failed or a process that left no counts, naming its lane'
+
+// readRefusal is why the record is not read.
+function readRefusal(record String) returns String
+	let read = try readRecord(record) otherwise (error) 'refused'
+		return error.message()
+	end 'refused'
+	panic("a record of {read.functions.count()} functions, where a test expects a refusal")
+end 'readRefusal'
+
+test 'a fault of reading a key names the text that lacks it, the record or the report of coverage'
+	var fake = nightHost()
+	let record = recordJson(nightOn("x64-linux", fake: fake))
+	try Expect.equal(readRefusal(record.replace("\"name\":\"standard\"", with: "\"title\":\"standard\"")), expected: "the record of the measure has no text name")
+	fake.reports.upsert("reference", value: reportOfPoints([5]).replace("\"module\"", with: "\"unit\""))
+	try Expect.equal(refusalOf(fake, counting: Counting.given(repoPath("counting")), lanes: LaneChoice.all), expected: "the report of coverage has no text module")
+end 'a fault of reading a key names the text that lacks it, the record or the report of coverage'
+
+test 'a refusal of check is an exit of 1, and an annotation of a step'
+	var fake = hostWith()
+	let record = recordJson(measuredOn("x64-linux", fake: fake))
+	fake.files.upsert(repoPath("reach.json"), value: record.clone())
+	fake.files.upsert(repoPath("opt.tsv"), value: ledgerOf(noRows()))
+	try Expect.equal(ranHere(["check", "reach.json", "--ledger=opt.tsv"], summary: repoPath("summary.md").path, fake: fake), expected: exitFailed)
+	try Expect.equal(runsWith(fake.said, word: "::error title=reach failed::the record is of no night's sample").count(), expected: 1)
+end 'a refusal of check is an exit of 1, and an annotation of a step'
+
+test 'the night\'s measure is asked for by its own flag'
+	let lanes = match requestOf(["measure", "maxon", "--night"]).lanes 'lanes'
+		night gives true
+		all or
+		named gives false
+	end 'lanes'
+	try Expect.isTrue(lanes)
+end 'the night\'s measure is asked for by its own flag'
 
 test 'measure writes the record, the report and the summary of a step'
 	var fake = hostWith()
@@ -129,8 +278,8 @@ test 'measure writes the record, the report and the summary of a step'
 	for (i, stretch) in countedPlan().stretches.enumerated() 'stretches'
 		fake.reports.upsert("counted/standard/{i}", value: countedReport(judgedCounts(stretch.count)))
 	end 'stretches'
-	try Expect.equal(ran(["measure", "maxon", "--counting=counting", "--out=temp/out", "--lanes=standard"], root: FilePath.init("/repo"), target: "arm64-macos", summary: repoPath("summary.md").path, host: fake), expected: exitOK)
-	try Expect.contains(try fake.readText(repoPath("temp/out/reach.json")) otherwise "", needle: "\"schema\":1")
+	try Expect.equal(ranHere(["measure", "maxon", "--counting=counting", "--out=temp/out", "--lanes=standard"], summary: repoPath("summary.md").path, fake: fake), expected: exitOK)
+	try Expect.contains(try fake.readText(repoPath("temp/out/reach.json")) otherwise "", needle: "\"schema\":{recordSchema}")
 	try Expect.contains(try fake.readText(repoPath("temp/out/reach.txt")) otherwise "", needle: "what maxon-dev fuzz reaches of the compiler")
 	try Expect.contains(try fake.readText(repoPath("summary.md")) otherwise "", needle: "## What maxon-dev fuzz reaches of the compiler")
 end 'measure writes the record, the report and the summary of a step'
@@ -171,6 +320,7 @@ test 'a measure takes its flags'
 	try Expect.equal(request.out.path, expected: FilePath.init("/elsewhere").path)
 	let lanes = match request.lanes 'lanes'
 		all gives "all"
+		night gives "night"
 		named(names) gives names.joined(separator: " ")
 	end 'lanes'
 	try Expect.equal(lanes, expected: "waits standard")
@@ -187,8 +337,13 @@ test 'a command line that is none is refused'
 	try Expect.equal(commandRefusal(["check"]), expected: "check takes a path")
 	try Expect.equal(commandRefusal(["measure", "maxon", "--seeds=3"]), expected: "measure takes no --seeds=3")
 	try Expect.equal(commandRefusal(["check", "reach.json", "--blocks=3"]), expected: "check takes no --blocks=3")
+	try Expect.equal(commandRefusal(["check", "reach.json", "--night"]), expected: "check takes no --night")
+	try Expect.equal(commandRefusal(["check", "reach.json", "--lanes=waits"]), expected: "check takes no --lanes=waits")
 	try Expect.equal(commandRefusal(["measure", "maxon", "--blocks=0"]), expected: "--blocks= starts at 1")
 	try Expect.equal(commandRefusal(["measure", "maxon", "--first-seed=x"]), expected: "--first-seed=x is no number")
+	for word in ["--lanes=waits", "--first-seed=700", "--blocks=3"] 'choosing'
+		try Expect.equal(commandRefusal(["measure", "maxon", "--night", word.clone()]), expected: "--night has its own lanes, seeds and blocks, so measure takes no {word} with it")
+	end 'choosing'
 	var fake = hostWith()
-	try Expect.equal(ran(["sweep"], root: FilePath.init("/repo"), target: "arm64-macos", summary: "", host: fake), expected: exitUsage)
+	try Expect.equal(ranHere(["sweep"], summary: "", fake: fake), expected: exitUsage)
 end 'a command line that is none is refused'

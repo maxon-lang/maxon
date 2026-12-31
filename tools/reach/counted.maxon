@@ -13,6 +13,10 @@ let countedPackages = [measuredPackage, "ir", "check"]
 // native lane compiles where it cannot be counted.
 let countedLaneNames = ["standard", "proofs", "waits", "ownership", "modules", "splits", "concurrent"]
 
+// The lanes that judge their runs and have no counted runs, for the reasons above: a test holds every lane of programs that
+// judges to one of the two lists.
+let uncountedLaneNames = ["services", "joins", "stacks", "foreign"]
+
 // The flags of a lane that have it build executables: a counted run goes without them.
 let executableFlags = ["--native", "--sanitize"]
 
@@ -46,12 +50,18 @@ function countedPlan() returns CountedPlan
 	return CountedPlan.make(countedLaneNames.clone(), stretches: [SeedStretch.make(91113, count: 76), SeedStretch.make(56092, count: 71), SeedStretch.make(69814, count: 64)])
 end 'countedPlan'
 
-// The pins of a counted run, without which two processes count apart: the probes of a hash table are counted, so they are
-// pinned to one seed, and the threads of a compile share its work as they are scheduled, so it has one processor.
-let countedHashSeed = "6d61786f6e726561"
+// planFor is the counted runs of a measure of the lanes chosen. The night's measure has none: a count tells a seed's reach from
+// the library's, and reach check fails a function that no run reaches, which presence tells.
+function planFor(choice LaneChoice) returns CountedPlan
+	return match choice 'choice'
+		all or
+		named gives countedPlan()
+		night gives CountedPlan.make(StringArray.create(0), stretches: SeedStretches.create(0))
+	end 'choice'
+end 'planFor'
 
-let countedHashTier = "software"
-
+// The threads of a compile share its work as they are scheduled, so a counted run has one processor, without which two
+// processes count apart.
 let countedProcessors = "1"
 
 // What a fuzz run gives its own workers: the file by which a record is one that a run made, and a clock with no time left.
@@ -110,8 +120,6 @@ function countedRun(lane ReachLane, name String, consumes arguments StringArray,
 	words.append(arguments)
 	words.push("--worker={record.path}")
 	var environment = countingEnvironment(directory.join(dataDirectory))
-	environment.upsert("MAXON_HASH_SEED", value: countedHashSeed.clone())
-	environment.upsert("MAXON_HASH_TIER", value: countedHashTier.clone())
 	environment.upsert("MAXON_MAX_PROCS", value: countedProcessors.clone())
 	let run = try countingRun(words, environment: environment, directory: directory, label: "counted lane {lane.name}", exe: exe, host: host)
 	if not run.ended.succeeded() then throw ReachFault.failed("{run.job.line()} failed ({run.ended.text()}); its output is in {run.job.log.path} and {run.job.errors.path}")
