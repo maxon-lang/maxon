@@ -317,9 +317,10 @@ function noteReceiver(tree ast.Tree, e ast.NodeID, call ast.CallInfo, mutates in
 	if receiver != 0 then into.insert(receiver as Count, value: e)
 end 'noteReceiver'
 
-// methodRun is the method that call, one of noteReceiver's, runs, or none where call is 0.
-function methodRun(o Ownership, call ast.NodeID) returns ast.FuncID
-	return ast.noFunc if call == 0 else ownCall(o, node: call).fn
+// methodRun is the method that call, one of noteReceiver's, runs, and noMethod where call is 0.
+function methodRun(o Ownership, call ast.NodeID) returns PlaceMethod
+	if call == 0 then return PlaceMethod.noMethod
+	return PlaceMethod.calls(ownCall(o, node: call).fn)
 end 'methodRun'
 
 // addMethodReads adds to out the places that the method f reads of its receiver, which is at receiver: the parts that its body
@@ -341,9 +342,11 @@ function addMethodReads(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	places.append(placesIn(o, p: p, ms: ms, body: body.clauses, local: local))
 	o.fn = checked
 	for place in places 'places'
-		if place.method != ast.noFunc and place.path.steps.isEmpty() 'onSelf'
-			addMethodReads(o, p: p, ms: ms, f: place.method, receiver: receiver, met: met, out: out)
-			continue 'places'
+		if place.path.steps.isEmpty() 'onSelf'
+			if let method = try place.method.target() 'called'
+				addMethodReads(o, p: p, ms: ms, f: method, receiver: receiver, met: met, out: out)
+				continue 'places'
+			end 'called'
 		end 'onSelf'
 		var part = receiver.clone()
 		part.steps.append(place.path.steps.clone())
@@ -390,15 +393,15 @@ end 'localInside'
 // addEachReached adds each of reached to places (addReached), without the method that is called on it where whole.
 function addEachReached(mutates places CapturedPlaces, reached CapturedPlaces, whole bool)
 	for place in reached 'reached'
-		addReached(places, path: place.path.clone(), node: place.node, method: ast.noFunc if whole else place.method)
+		addReached(places, path: place.path.clone(), node: place.node, method: PlaceMethod.noMethod if whole else place.method.clone())
 	end 'reached'
 end 'addEachReached'
 
-// addReached adds to places the place path, which a body uses at node to call method on it, or as it is where method is none,
+// addReached adds to places the place path, which a body uses at node to call method on it, or as it is where method is noMethod,
 // unless a place there holds it.
-function addReached(mutates places CapturedPlaces, consumes path AccessPath, node ast.NodeID, method ast.FuncID)
+function addReached(mutates places CapturedPlaces, consumes path AccessPath, node ast.NodeID, consumes method PlaceMethod)
 	for place in places 'places'
-		if place.path.contains(path) and (place.method == ast.noFunc or place.method == method) then return
+		if place.path.contains(path) and place.method.covers(method) then return
 	end 'places'
 	places.push(CapturedPlace.make(path, node: node, method: method))
 end 'addReached'

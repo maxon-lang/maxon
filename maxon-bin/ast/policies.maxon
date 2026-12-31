@@ -153,21 +153,20 @@ export function messageUnionOf(p Project, ms ModuleState, nt TypeID) returns Typ
 end 'messageUnionOf'
 
 // messageOfCase is the message that the case at caseIndex of the union u delivers where u is the message union of a service,
-// whose payload is the message's parameters in order; noFunc for a case of any other union. A request union is declared by
+// whose payload is the message's parameters in order. It misses a case of any other union. A request union is declared by
 // its service, never by a union of its own, and no send or post takes one of its values.
-export function messageOfCase(p Project, ms ModuleState, u TypeID, caseIndex Count) returns FuncID
-	let decl = try originDecl(p, ms: ms, t: u) otherwise return noFunc
-	if not isMessageUnionDecl(p, decl: decl) then return noFunc
+export function messageOfCase(p Project, ms ModuleState, u TypeID, caseIndex Count) returns FuncID throws Miss
+	let decl = try originDecl(p, ms: ms, t: u) otherwise throw Miss.notFound
+	if not isMessageUnionDecl(p, decl: decl) then throw Miss.notFound
 	let ownerName = try nestedAliasOwner(declName(p, ref: decl)) otherwise panic("ast: the message union '{declName(p, ref: decl)}' names no owner")
 	let ord = try declaredIn(p, module: decl.module, name: ownerName) otherwise panic("ast: the type '{ownerName}' of a message union is not declared in its module")
 	let owner = try declType(p, ms: ms, ref: DeclRef.make(decl.module, ordinal: ord)) otherwise noType
-	if owner == noType then return noFunc
+	if owner == noType then throw Miss.notFound
 	let kind = typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: u)).caseAt(caseIndex).name.clone()
-	let message = try typeEntry(ms.types, reads: p.types, t: owner).findMethod(kind) otherwise noFunc
 	// A method under the name of a member the compiler builds in is refused and never declared, while the parser gave the
 	// union its case.
-	if message == noFunc then return noFunc
-	if not isServiceMessage(ms.types, reads: p.types, f: funcEntry(ms.funcs, funcReads: p.funcs, f: message)) then return noFunc
+	let message = try typeEntry(ms.types, reads: p.types, t: owner).findMethod(kind) otherwise throw Miss.notFound
+	if not isServiceMessage(ms.types, reads: p.types, f: funcEntry(ms.funcs, funcReads: p.funcs, f: message)) then throw Miss.notFound
 	return message
 end 'messageOfCase'
 
@@ -408,16 +407,29 @@ export function hasMessageCase(tt TypeSlot, reads TypeTable, u TypeID, kind Stri
 	return false
 end 'hasMessageCase'
 
+// HookedMessage is the message whose admit or shed a hook is, and atStop for the atStop of the stop policy, which the
+// service's header names.
+export union HookedMessage
+	atStop
+	ofMessage(message FuncID)
+
+	export function target() returns FuncID throws Miss
+		return match self 'hook'
+			atStop throws Miss.notFound
+			ofMessage(message) gives message
+		end 'hook'
+	end 'target'
+end 'HookedMessage'
+
 // PolicyHook is a hook of a policy that a message of a service runs: the method name of the policy type policy, written at
-// the type parameters of the declaration that names it, which the module home declares. kind is the message whose admit or
-// shed it is, and noFunc for the atStop of the stop policy, which the service's header names.
+// the type parameters of the declaration that names it, which the module home declares.
 export type PolicyHook
-	export var kind as FuncID
+	export var kind as HookedMessage
 	export var policy as TypeID
 	export var home as diag.ModuleID
 	export var name as String
 
-	static function make(kind FuncID, policy TypeID, home diag.ModuleID, consumes name String) returns PolicyHook
+	static function make(consumes kind HookedMessage, policy TypeID, home diag.ModuleID, consumes name String) returns PolicyHook
 		return PolicyHook{kind: kind, policy: policy, home: home, name: name}
 	end 'make'
 end 'PolicyHook'
@@ -434,8 +446,8 @@ export function sendPolicyHooks(tt TypeSlot, reads TypeTable, ft FuncSlot, funcR
 	for m in typeEntry(tt, reads: reads, t: decl).methods 'methods'
 		let kind = listedFuncEntry(ft, funcReads: funcReads, f: m.func)
 		if kind.policy == noType then continue 'methods'
-		if m.func == handler then hooks.push(PolicyHook.make(m.func, policy: kind.policy, home: kind.module, name: admitName))
-		if kind.shedPolicy != noShedPolicy then hooks.push(PolicyHook.make(m.func, policy: kind.policy, home: kind.module, name: shedName))
+		if m.func == handler then hooks.push(PolicyHook.make(HookedMessage.ofMessage(m.func), policy: kind.policy, home: kind.module, name: admitName))
+		if kind.shedPolicy != noShedPolicy then hooks.push(PolicyHook.make(HookedMessage.ofMessage(m.func), policy: kind.policy, home: kind.module, name: shedName))
 	end 'methods'
 	let hook = try stopPolicyHook(tt, reads: reads, nt: decl) otherwise return hooks
 	hooks.push(hook)
@@ -447,7 +459,7 @@ export function stopPolicyHook(tt TypeSlot, reads TypeTable, nt TypeID) returns 
 	if declaredStop(tt, reads: reads, nt: nt) != StopEnd.asks or stopUnsettled(tt, reads: reads, nt: nt) then throw Miss.notFound
 	let decl = typeEntry(tt, reads: reads, t: nt).effectiveOrigin()
 	let policy = try typeEntry(tt, reads: reads, t: decl).stopPolicy.policy() otherwise throw Miss.notFound
-	return PolicyHook.make(noFunc, policy: policy, home: declaringModuleIn(tt, reads: reads, t: decl), name: atStopName)
+	return PolicyHook.make(HookedMessage.atStop, policy: policy, home: declaringModuleIn(tt, reads: reads, t: decl), name: atStopName)
 end 'stopPolicyHook'
 
 // hasGenericPolicy is whether a message of the type nt runs a hook of an instance of a generic policy, as the library's are:
@@ -579,13 +591,13 @@ export function isEnds(p Project, tt TypeSlot, reads TypeTable, t TypeID) return
 	return isLibraryServiceType(p, tt: tt, reads: reads, t: t, row: LibraryDecl.ends)
 end 'isEnds'
 
-// finishOf is the finish of the type nt, which implements Ends: its instance method of the name, noFunc where it has none.
-function finishOf(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, nt TypeID) returns FuncID
+// finishOf is the finish of the type nt, which implements Ends: its instance method of the name.
+function finishOf(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, nt TypeID) returns FuncID throws Miss
 	let orig = typeEntry(tt, reads: reads, t: nt).effectiveOrigin()
 	for m in typeEntry(tt, reads: reads, t: orig).methods 'methods'
 		if m.name == finishName and not listedFuncEntry(ft, funcReads: funcReads, f: m.func).isStatic then return m.func
 	end 'methods'
-	return noFunc
+	throw Miss.notFound
 end 'finishOf'
 
 // Ending is how the state of a service ends after its last behaviour: by its drop where its type does not implement Ends, by its
@@ -599,8 +611,7 @@ end 'Ending'
 // endingOf is how the state nt ends (Ending): a type that implements Ends needs its finish.
 export function endingOf(p Project, tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, nt TypeID) returns Ending
 	if not ends(p, tt: tt, reads: reads, nt: nt) then return Ending.dropped
-	let finish = finishOf(tt, reads: reads, ft: ft, funcReads: funcReads, nt: nt)
-	if finish == noFunc then return Ending.lacksFinish
+	let finish = try finishOf(tt, reads: reads, ft: ft, funcReads: funcReads, nt: nt) otherwise return Ending.lacksFinish
 	return Ending.finished(finish)
 end 'endingOf'
 

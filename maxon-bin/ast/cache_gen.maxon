@@ -339,6 +339,27 @@ function loadArrayOfDeclRef(mutates r table.CacheReader) returns Array with Decl
 	return a
 end 'loadArrayOfDeclRef'
 
+function storeArrayOfDeclaredFunction(mutates w table.CacheWriter, mutates held HeldPlaces, v Array with DeclaredFunction)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeDeclaredFunction(w, held: held, v: item)
+	end 'items'
+end 'storeArrayOfDeclaredFunction'
+
+function loadArrayOfDeclaredFunction(mutates r table.CacheReader) returns Array with DeclaredFunction
+	let n = r.items()
+	var a as Array with DeclaredFunction
+	a = Array.create(0)
+	a.reserve(n)
+	let first = r.block(9, count: n)
+	if r.broken then return a
+	for i in 0 upto n 'items'
+		let at = try first + i * 9 otherwise panic("cache: a place past memory")
+		a.push(loadDeclaredFunctionAt(r, at: at))
+	end 'items'
+	return a
+end 'loadArrayOfDeclaredFunction'
+
 function storeArrayOfDiagU32(mutates w table.CacheWriter, v Array with diag.U32)
 	w.word64(v.count() as Word64)
 	for item in v 'items'
@@ -1947,6 +1968,30 @@ function loadDeclaredBody(mutates r table.CacheReader) returns DeclaredBody
 	panic("cache: a stored DeclaredBody has no case {tag}")
 end 'loadDeclaredBody'
 
+function storeDeclaredFunction(mutates w table.CacheWriter, mutates held HeldPlaces, v DeclaredFunction)
+	let start = w.length()
+	match v 'v'
+		noFunction then w.word8(0 as Word64)
+		declares(p0) then storeDeclaredFunctionDeclares(w, held: held, p0: p0)
+	end 'v'
+	w.fill(start, size: 9)
+end 'storeDeclaredFunction'
+
+function storeDeclaredFunctionDeclares(mutates w table.CacheWriter, mutates held HeldPlaces, p0 FuncID)
+	w.word8(1 as Word64)
+	storeFuncPlace(w, held: held, v: p0, field: "ast.DeclaredFunction.declares.fn")
+end 'storeDeclaredFunctionDeclares'
+
+function loadDeclaredFunctionAt(r table.CacheReader, at Count) returns DeclaredFunction
+	let tag = r.word8At(at, offset: 0)
+	if tag == 0 then return DeclaredFunction.noFunction
+	if tag == 1 'declares'
+		let theFn = try (r.word64At(at, offset: 1) as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
+		return DeclaredFunction.declares(theFn)
+	end 'declares'
+	panic("cache: a stored DeclaredFunction has no case {tag}")
+end 'loadDeclaredFunctionAt'
+
 function storeDefaultKeeps(mutates w table.CacheWriter, v DefaultKeeps)
 	storeKeptPlaces(w, v: v.place)
 	storeKeptPlaces(w, v: v.borrows)
@@ -2034,6 +2079,33 @@ function loadDeferredError(mutates r table.CacheReader) returns DeferredError
 	end 'declared'
 	panic("cache: a stored DeferredError has no case {tag}")
 end 'loadDeferredError'
+
+export function storeEntryFunction(mutates w table.CacheWriter, mutates held HeldPlaces, v EntryFunction)
+	let start = w.length()
+	match v 'v'
+		noEntry then w.word8(0 as Word64)
+		entry(p0) then storeEntryFunctionEntry(w, held: held, p0: p0)
+	end 'v'
+	w.fill(start, size: 9)
+end 'storeEntryFunction'
+
+function storeEntryFunctionEntry(mutates w table.CacheWriter, mutates held HeldPlaces, p0 FuncID)
+	w.word8(1 as Word64)
+	storeFuncPlace(w, held: held, v: p0, field: "ast.EntryFunction.entry.fn")
+end 'storeEntryFunctionEntry'
+
+export function loadEntryFunction(mutates r table.CacheReader) returns EntryFunction
+	let tag = r.word8()
+	if tag == 0 'noEntry'
+		r.skip(8)
+		return EntryFunction.noEntry
+	end 'noEntry'
+	if tag == 1 'entry'
+		let theFn = try (r.word64() as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
+		return EntryFunction.entry(theFn)
+	end 'entry'
+	panic("cache: a stored EntryFunction has no case {tag}")
+end 'loadEntryFunction'
 
 function storeExtAlias(mutates w table.CacheWriter, mutates held HeldPlaces, v ExtAlias)
 	storeTypePlace(w, held: held, v: v.owner, field: "ast.ExtAlias.owner")
@@ -4918,8 +4990,6 @@ end 'loadMadeSendError'
 
 function storeMemberInfo(mutates w table.CacheWriter, mutates held HeldPlaces, v MemberInfo)
 	w.word8(v.kind.ordinal as Word64)
-	w.flag(v.hasMethod)
-	storeFuncPlace(w, held: held, v: v.method, field: "ast.MemberInfo.method")
 	storeTypePlace(w, held: held, v: v.ownerTy, field: "ast.MemberInfo.ownerTy")
 	w.word64(v.fieldIndex as Word64)
 	w.word64(v.enumCase as Word64)
@@ -4929,13 +4999,11 @@ end 'storeMemberInfo'
 extension MemberInfo
 	static function cacheLoad(mutates r table.CacheReader) returns MemberInfo
 		let theKind = try MemberKind.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored MemberKind is out of its range")
-		let theHasMethod = r.flag()
-		let theMethod = try (r.word64() as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
 		let theOwnerTy = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
 		let theFieldIndex = r.word64() as Count
 		let theEnumCase = r.word64() as Count
 		let theTypeArgs = loadArrayOfTypeID(r)
-		return MemberInfo{kind: theKind, hasMethod: theHasMethod, method: theMethod, ownerTy: theOwnerTy, fieldIndex: theFieldIndex, enumCase: theEnumCase, typeArgs: theTypeArgs}
+		return MemberInfo{kind: theKind, ownerTy: theOwnerTy, fieldIndex: theFieldIndex, enumCase: theEnumCase, typeArgs: theTypeArgs}
 	end 'cacheLoad'
 end 'MemberInfo'
 
@@ -5069,7 +5137,7 @@ function storeNameInfo(mutates w table.CacheWriter, mutates held HeldPlaces, v N
 	storeDeclRef(w, v: v.decl)
 	w.text(v.fieldName)
 	w.word64(v.fieldIndex as Word64)
-	storeFuncPlace(w, held: held, v: v.func, field: "ast.NameInfo.func")
+	storeBoundFunction(w, held: held, v: v.func)
 	storePlace(w, held: held, v: v.refit as Count, field: "ast.NameInfo.refit")
 end 'storeNameInfo'
 
@@ -5081,7 +5149,7 @@ extension NameInfo
 		let theDecl = DeclRef.cacheLoad(r)
 		let theFieldName = r.text()
 		let theFieldIndex = r.word64() as Count
-		let theFunc = try (r.word64() as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
+		let theFunc = loadBoundFunction(r)
 		let theRefit = try (r.word32() as NodeID) otherwise panic("cache: a stored NodeID is out of its range")
 		return NameInfo{kind: theKind, local: theLocal, hasDecl: theHasDecl, decl: theDecl, fieldName: theFieldName, fieldIndex: theFieldIndex, func: theFunc, refit: theRefit}
 	end 'cacheLoad'
@@ -5263,7 +5331,7 @@ end 'loadParameterDefault'
 
 function storePartyWhy(mutates w table.CacheWriter, mutates held HeldPlaces, v PartyWhy)
 	w.word8(v.cause.ordinal as Word64)
-	storeFuncPlace(w, held: held, v: v.at, field: "ast.PartyWhy.at")
+	storeWithinFunction(w, held: held, v: v.at)
 	storeTypePlace(w, held: held, v: v.via, field: "ast.PartyWhy.via")
 	storeCallDepth(w, held: held, v: v.depth)
 end 'storePartyWhy'
@@ -5721,7 +5789,7 @@ end 'storeSurfaceMember'
 function storeTablesPart(mutates w table.CacheWriter, mutates held HeldPlaces, v TablesPart)
 	storeArrayOfTypeID(w, held: held, v: v.declTypes, field: "ast.TablesPart.declTypes")
 	storeIntMapOfTypeID(w, held: held, v: v.paramTypes, field: "ast.TablesPart.paramTypes")
-	storeArrayOfFuncID(w, held: held, v: v.declFuncs, field: "ast.TablesPart.declFuncs")
+	storeArrayOfDeclaredFunction(w, held: held, v: v.declFuncs)
 	storeIntMapOfFuncID(w, held: held, v: v.nodeFuncs, field: "ast.TablesPart.nodeFuncs")
 	storeIntMapOfConstValue(w, held: held, v: v.declConsts)
 	storeArrayOfArrayOfConstPart(w, held: held, v: v.constantGroups)
@@ -5756,7 +5824,7 @@ extension TablesPart
 	static function cacheLoad(mutates r table.CacheReader) returns TablesPart
 		let theDeclTypes = loadArrayOfTypeID(r)
 		let theParamTypes = loadIntMapOfTypeID(r)
-		let theDeclFuncs = loadArrayOfFuncID(r)
+		let theDeclFuncs = loadArrayOfDeclaredFunction(r)
 		let theNodeFuncs = loadIntMapOfFuncID(r)
 		let theDeclConsts = loadIntMapOfConstValue(r)
 		let theConstantGroups = loadArrayOfArrayOfConstPart(r)
@@ -5867,7 +5935,7 @@ function storeTypeEntry(mutates w table.CacheWriter, mutates held HeldPlaces, v 
 	storeArrayOfMethodRef(w, held: held, v: v.methods)
 	storeArrayOfMethodRef(w, held: held, v: v.sigs)
 	storeBuiltinBound(w, held: held, v: v.boundIface)
-	storeFuncPlace(w, held: held, v: v.dropFunc, field: "ast.TypeEntry.dropFunc")
+	w.flag(v.hasDestructor)
 	storeTypePlace(w, held: held, v: v.selfParam, field: "ast.TypeEntry.selfParam")
 	storeArrayOfConvention(w, v: v.paramConvs)
 	w.flag(v.isTuple)
@@ -5931,7 +5999,7 @@ extension TypeEntry
 		let theMethods = loadArrayOfMethodRef(r)
 		let theSigs = loadArrayOfMethodRef(r)
 		let theBoundIface = loadBuiltinBound(r)
-		let theDropFunc = try (r.word64() as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
+		let theHasDestructor = r.flag()
 		let theSelfParam = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
 		let theParamConvs = loadArrayOfConvention(r)
 		let theIsTuple = r.flag()
@@ -5953,7 +6021,7 @@ extension TypeEntry
 		let theCaseRoster = MemberRoster.of(theCases)
 		let theMethodRoster = MemberRoster.of(theMethods)
 		let theSigRoster = MemberRoster.of(theSigs)
-		return TypeEntry{id: theId, kind: theKind, name: theName, inferred: theInferred, minVal: theMinVal, maxVal: theMaxVal, everyTargetMin: theEveryTargetMin, everyTargetMax: theEveryTargetMax, someTargetMin: theSomeTargetMin, someTargetMax: theSomeTargetMax, systemBounds: theSystemBounds, bitsWidth: theBitsWidth, hasDecl: theHasDecl, decl: theDecl, isNoncopyable: theIsNoncopyable, isService: theIsService, foreignKind: theForeignKind, stopEnd: theStopEnd, stopPolicy: theStopPolicy, stopField: theStopField, stopUnsettled: theStopUnsettled, requestUnion: theRequestUnion, requiresService: theRequiresService, origin: theOrigin, declaring: theDeclaring, typeParams: theTypeParams, typeArgs: theTypeArgs, conforms: theConforms, bounds: theBounds, regionBounds: theRegionBounds, paramOwner: theParamOwner, paramPlace: theParamPlace, fields: theFields, cases: theCases, rawSpan: theRawSpan, rawValued: theRawValued, hasExplicitRaw: theHasExplicitRaw, rawKind: theRawKind, methods: theMethods, sigs: theSigs, boundIface: theBoundIface, dropFunc: theDropFunc, selfParam: theSelfParam, paramConvs: theParamConvs, isTuple: theIsTuple, mutatesCaptures: theMutatesCaptures, isBrand: theIsBrand, brandKey: theBrandKey, supertype: theSupertype, instanceMemberOf: theInstanceMemberOf, sharedArg: theSharedArg, takesOpen: theTakesOpen, mayBorrow: theMayBorrow, family: theFamily, refusedParts: theRefusedParts, refused: theRefused, nestsByPromise: theNestsByPromise, nestingGives: theNestingGives, threadBound: theThreadBound, fieldRoster: theFieldRoster, caseRoster: theCaseRoster, methodRoster: theMethodRoster, sigRoster: theSigRoster}
+		return TypeEntry{id: theId, kind: theKind, name: theName, inferred: theInferred, minVal: theMinVal, maxVal: theMaxVal, everyTargetMin: theEveryTargetMin, everyTargetMax: theEveryTargetMax, someTargetMin: theSomeTargetMin, someTargetMax: theSomeTargetMax, systemBounds: theSystemBounds, bitsWidth: theBitsWidth, hasDecl: theHasDecl, decl: theDecl, isNoncopyable: theIsNoncopyable, isService: theIsService, foreignKind: theForeignKind, stopEnd: theStopEnd, stopPolicy: theStopPolicy, stopField: theStopField, stopUnsettled: theStopUnsettled, requestUnion: theRequestUnion, requiresService: theRequiresService, origin: theOrigin, declaring: theDeclaring, typeParams: theTypeParams, typeArgs: theTypeArgs, conforms: theConforms, bounds: theBounds, regionBounds: theRegionBounds, paramOwner: theParamOwner, paramPlace: theParamPlace, fields: theFields, cases: theCases, rawSpan: theRawSpan, rawValued: theRawValued, hasExplicitRaw: theHasExplicitRaw, rawKind: theRawKind, methods: theMethods, sigs: theSigs, boundIface: theBoundIface, hasDestructor: theHasDestructor, selfParam: theSelfParam, paramConvs: theParamConvs, isTuple: theIsTuple, mutatesCaptures: theMutatesCaptures, isBrand: theIsBrand, brandKey: theBrandKey, supertype: theSupertype, instanceMemberOf: theInstanceMemberOf, sharedArg: theSharedArg, takesOpen: theTakesOpen, mayBorrow: theMayBorrow, family: theFamily, refusedParts: theRefusedParts, refused: theRefused, nestsByPromise: theNestsByPromise, nestingGives: theNestingGives, threadBound: theThreadBound, fieldRoster: theFieldRoster, caseRoster: theCaseRoster, methodRoster: theMethodRoster, sigRoster: theSigRoster}
 	end 'cacheLoad'
 end 'TypeEntry'
 
@@ -6111,6 +6179,20 @@ function storeWholeHome(mutates w table.CacheWriter, mutates held HeldPlaces, v 
 	storeIntMapOfPartyWhy(w, held: held, v: v.causes)
 	judgeFuncKeys(v.causes, held: held, field: "ast.WholeHome.causes")
 end 'storeWholeHome'
+
+function storeWithinFunction(mutates w table.CacheWriter, mutates held HeldPlaces, v WithinFunction)
+	let start = w.length()
+	match v 'v'
+		outside then w.word8(0 as Word64)
+		inside(p0) then storeWithinFunctionInside(w, held: held, p0: p0)
+	end 'v'
+	w.fill(start, size: 9)
+end 'storeWithinFunction'
+
+function storeWithinFunctionInside(mutates w table.CacheWriter, mutates held HeldPlaces, p0 FuncID)
+	w.word8(1 as Word64)
+	storeFuncPlace(w, held: held, v: p0, field: "ast.WithinFunction.inside.fn")
+end 'storeWithinFunctionInside'
 
 function storeWitness(mutates w table.CacheWriter, mutates held HeldPlaces, v Witness)
 	storeTypePlace(w, held: held, v: v.argTy, field: "ast.Witness.argTy")

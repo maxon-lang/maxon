@@ -53,6 +53,58 @@ end 'ConstPart'
 
 export typealias ConstPartList = Array with ConstPart
 
+// DeclaredFunction is the function that a declaration declares, where it declares one.
+export union DeclaredFunction implements Cloneable
+	noFunction
+	declares(fn FuncID)
+
+	export function target() returns FuncID throws Miss
+		return match self 'declaration'
+			noFunction throws Miss.notFound
+			declares(fn) gives fn
+		end 'declaration'
+	end 'target'
+
+	export function isFunction() returns bool
+		return match self 'declaration'
+			noFunction gives false
+			declares(_) gives true
+		end 'declaration'
+	end 'isFunction'
+
+	// boundsInForce are the bounds that hold in the declaration: its function's, beside those its type parameters are
+	// declared with.
+	export function boundsInForce() returns BoundsInForce
+		return match self 'declaration'
+			noFunction gives BoundsInForce.unbounded
+			declares(fn) gives BoundsInForce.ofFunction(fn)
+		end 'declaration'
+	end 'boundsInForce'
+end 'DeclaredFunction'
+
+typealias DeclaredFunctionList = Array with DeclaredFunction
+
+// EntryFunction is the function that a program starts at, where it is known: a module that declares none holds noEntry, as
+// does one whose declaration is refused.
+export union EntryFunction
+	noEntry
+	entry(fn FuncID)
+
+	export function target() returns FuncID throws Miss
+		return match self 'program'
+			noEntry throws Miss.notFound
+			entry(fn) gives fn
+		end 'program'
+	end 'target'
+
+	export function isDeclared() returns bool
+		return match self 'program'
+			noEntry gives false
+			entry(_) gives true
+		end 'program'
+	end 'isDeclared'
+end 'EntryFunction'
+
 // BoundFunction is whether the value of a constant, or of a let of a function type, is a function that the check knows, and
 // which.
 export union BoundFunction
@@ -800,8 +852,8 @@ type TablesPart
 	var declTypes as TypeIDList
 	// paramTypes is the type of each type parameter the module declares, by its node.
 	var paramTypes as NodeTypeMap
-	// declFuncs is the function of each declaration, by its ordinal; noFunc is a declaration that is none.
-	var declFuncs as FuncIDList
+	// declFuncs is the function of each declaration, by its ordinal.
+	var declFuncs as DeclaredFunctionList
 	// nodeFuncs is the function of each function declaration the declare stage declared, at the top level or as a method, by
 	// its node.
 	var nodeFuncs as NodeFuncMap
@@ -865,7 +917,7 @@ type TablesPart
 	var homes as ExtensionHomeList
 
 	static function new() returns Self
-		return Self{declTypes: TypeIDList.create(0), paramTypes: NodeTypeMap.new(), declFuncs: FuncIDList.create(0), nodeFuncs: NodeFuncMap.new(), declConsts: OrdinalConstMap.new(), constantGroups: ConstantGroups.create(0), rawTypes: TypeRawMap.new(), rawFolds: RawFoldMap.new(), localsAt: FuncLocalsMap.new(), funcLocals: FuncLocalsList.create(0), extMethods: ExtMethodList.create(0), extAliases: ExtAliasList.create(0), extConforms: ExtConformList.create(0), extGuards: ExtGuardList.create(0), membersNeedingWhere: OrdinalList.create(0), associatedBounds: AssociatedRegionBoundList.create(0), memberBounds: MethodBoundsMap.new(), heads: ConformanceHeadList.create(0), genericSends: GenericSends.new(), memberDecls: NodeDeclMap.new(), partBrands: OrdinalBrandMap.new(), composedParts: BrandColumnList.create(0), refusedDecls: OrdinalList.create(0), refusedRaws: TypeIDList.create(0), refusedMembers: NodeIDList.create(0), refusedExtensions: RefusedExtensionList.create(0), homes: ExtensionHomeList.create(0)}
+		return Self{declTypes: TypeIDList.create(0), paramTypes: NodeTypeMap.new(), declFuncs: DeclaredFunctionList.create(0), nodeFuncs: NodeFuncMap.new(), declConsts: OrdinalConstMap.new(), constantGroups: ConstantGroups.create(0), rawTypes: TypeRawMap.new(), rawFolds: RawFoldMap.new(), localsAt: FuncLocalsMap.new(), funcLocals: FuncLocalsList.create(0), extMethods: ExtMethodList.create(0), extAliases: ExtAliasList.create(0), extConforms: ExtConformList.create(0), extGuards: ExtGuardList.create(0), membersNeedingWhere: OrdinalList.create(0), associatedBounds: AssociatedRegionBoundList.create(0), memberBounds: MethodBoundsMap.new(), heads: ConformanceHeadList.create(0), genericSends: GenericSends.new(), memberDecls: NodeDeclMap.new(), partBrands: OrdinalBrandMap.new(), composedParts: BrandColumnList.create(0), refusedDecls: OrdinalList.create(0), refusedRaws: TypeIDList.create(0), refusedMembers: NodeIDList.create(0), refusedExtensions: RefusedExtensionList.create(0), homes: ExtensionHomeList.create(0)}
 	end 'new'
 
 	function pushMemberBound(mutates self, consumes b MemberRegionBound)
@@ -881,8 +933,7 @@ type TablesPart
 	end 'setDeclType'
 
 	function setDeclFunc(mutates self, ord DeclOrdinal, f FuncID)
-		if f == noFunc then panic("a declaration is given no function")
-		table.setPadded(declFuncs, at: ord as Count, value: f, filler: noFunc)
+		table.setPadded(declFuncs, at: ord as Count, value: DeclaredFunction.declares(f), filler: DeclaredFunction.noFunction)
 	end 'setDeclFunc'
 
 	function localBindings(mutates self, f FuncID) returns borrowed FuncLocals
@@ -897,11 +948,13 @@ type TablesPart
 	end 'typesDecl'
 
 	function makesFunc(at Count) returns bool
-		return at < declFuncs.count() and self.declFuncAt(at) != noFunc
+		return at < declFuncs.count() and declFuncs.get(at).isFunction()
 	end 'makesFunc'
 
-	function declFuncAt(at Count) returns borrowed FuncID
-		return try declFuncs.get(at) otherwise panic("TablesPart.declFuncs: an index past the end")
+	// declFuncAt is the function that the part records for the declaration at the ordinal at.
+	function declFuncAt(at Count) returns FuncID throws Miss
+		let held = try declFuncs.get(at) otherwise throw Miss.notFound
+		return try held.target()
 	end 'declFuncAt'
 
 	function declTypeAt(at Count) returns borrowed TypeID

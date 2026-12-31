@@ -23,11 +23,11 @@ export type ModuleState
 	export var constants as ast.OrdinalList
 	export var entryRole as EntryRole
 	// entry is the program's entry function, which the declare of the module whose role is entry finds.
-	export var entry as ast.FuncID
+	export var entry as ast.EntryFunction
 
 	export static function make(consumes checker Checker, entryRole EntryRole) returns ModuleState
 		let module = checker.modID
-		return ModuleState{unit: ast.ModuleState.idle(module), checker: checker, paramsOk: ByteArray.create(0), functions: ast.FuncIDList.create(0), constants: ast.OrdinalList.create(0), entryRole: entryRole, entry: ast.noFunc}
+		return ModuleState{unit: ast.ModuleState.idle(module), checker: checker, paramsOk: ByteArray.create(0), functions: ast.FuncIDList.create(0), constants: ast.OrdinalList.create(0), entryRole: entryRole, entry: ast.EntryFunction.noEntry}
 	end 'make'
 end 'ModuleState'
 
@@ -73,18 +73,18 @@ end 'EntryPlan'
 export type ModuleChecked
 	export var functions as ast.FuncIDList
 	export var callers as ast.FuncIDList
-	export var entry as ast.FuncID
+	export var entry as ast.EntryFunction
 	// tests are the module's tests, in order, in a compile of tests, which lowers them with the functions.
 	export var tests as ast.FuncIDList
 	// typing is the module's, which the stages after the check read of its bodies, until its owner takes it.
 	export var typing as HeldTyping
 
-	export static function make(consumes functions ast.FuncIDList, consumes callers ast.FuncIDList, entry ast.FuncID) returns ModuleChecked
+	export static function make(consumes functions ast.FuncIDList, consumes callers ast.FuncIDList, consumes entry ast.EntryFunction) returns ModuleChecked
 		return ModuleChecked{functions: functions, callers: callers, entry: entry, tests: ast.FuncIDList.create(0), typing: HeldTyping.taken}
 	end 'make'
 
 	export static function none() returns ModuleChecked
-		return ModuleChecked.make(ast.FuncIDList.create(0), callers: ast.FuncIDList.create(0), entry: ast.noFunc)
+		return ModuleChecked.make(ast.FuncIDList.create(0), callers: ast.FuncIDList.create(0), entry: ast.EntryFunction.noEntry)
 	end 'none'
 
 	export function takeTyping(mutates self) returns ast.Typing
@@ -104,22 +104,22 @@ end 'HeldTyping'
 // Checked is what the check of a project gives the generate stage: the entry, and by module the functions the declare stage
 // declared and the ones among them that call a generic or go through a bound.
 export type Checked
-	export var entry as ast.FuncID
+	export var entry as ast.EntryFunction
 	export var functions as FuncIDLists
 	export var callers as FuncIDLists
 
-	export static function make(entry ast.FuncID, consumes functions FuncIDLists, consumes callers FuncIDLists) returns Checked
+	export static function make(consumes entry ast.EntryFunction, consumes functions FuncIDLists, consumes callers FuncIDLists) returns Checked
 		return Checked{entry: entry, functions: functions, callers: callers}
 	end 'make'
 
 	export static function none() returns Checked
-		return Checked{entry: ast.noFunc, functions: FuncIDLists.create(0), callers: FuncIDLists.create(0)}
+		return Checked{entry: ast.EntryFunction.noEntry, functions: FuncIDLists.create(0), callers: FuncIDLists.create(0)}
 	end 'none'
 
 	// add takes in the product of the check of the next module, in module order.
 	export function add(mutates self, consumes made ModuleChecked)
 		var held = made
-		if held.entry != ast.noFunc then entry = held.entry
+		if held.entry.isDeclared() then entry = held.entry.clone()
 		functions.push(exchange(held.functions, value: ast.FuncIDList.create(0)))
 		callers.push(exchange(held.callers, value: ast.FuncIDList.create(0)))
 	end 'add'
@@ -189,10 +189,10 @@ export function endModule(mutates state ModuleState, p ast.Project, keepsTests b
 	return checked
 end 'endModule'
 
-// entryOf is the program's entry function where the module's declare found it, and none elsewhere.
-function entryOf(state ModuleState) returns ast.FuncID
-	if state.entryRole == EntryRole.entry then return state.entry
-	return ast.noFunc
+// entryOf is the program's entry function where the module's declare found it, and noEntry elsewhere.
+function entryOf(state ModuleState) returns ast.EntryFunction
+	if state.entryRole == EntryRole.entry then return state.entry.clone()
+	return ast.EntryFunction.noEntry
 end 'entryOf'
 
 // selectFunctions is the functions that are tests, or the ones that are not, in order: a test is checked and a compile of tests
@@ -233,10 +233,11 @@ export function moduleDeclare(mutates state ModuleState, p ast.Project, mutates 
 end 'moduleDeclare'
 
 // checkEntries checks the program's entry function, and in a project file every function a build may run instead, and gives
-// the entry's function, or none where it is not one.
-function checkEntries(mutates c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList) returns ast.FuncID
+// the entry's function, noEntry where it is not one.
+function checkEntries(mutates c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList) returns ast.EntryFunction
 	if p.entry.drivesBuild then checkProjectFileExports(c, p: p, ms: ms, errs: errs)
-	return checkMain(c, p: p, ms: ms, errs: errs)
+	let main = try checkMain(c, p: p, ms: ms, errs: errs) otherwise return ast.EntryFunction.noEntry
+	return ast.EntryFunction.entry(main)
 end 'checkEntries'
 
 // projectEntry is the part of the declare that is of no one module: the error of a program in which no module declares the
@@ -428,7 +429,7 @@ function judgeStringAppends(c Checker, p ast.Project, ms ast.ModuleState, mutate
 		let call = ast.nodeOf(c.typing.calls.keyAt(i))
 		if t.kindOf(call) != ast.NodeKind.callExpr or t.listLen(ast.callExprArgsRef(t, id: call)) != 1 then continue 'calls'
 		let copied = ast.through(t, e: ast.argValue(t, id: t.listAt(ast.callExprArgsRef(t, id: call), index: 0 as Count) as ast.NodeID))
-		let maker = recordedCallee(c, t: t, call: copied)
+		let maker = try recordedCallee(c, t: t, call: copied) otherwise continue 'calls'
 		if calledIntrinsic(p, ms: ms, called: maker) != ast.Intrinsic.intrStringToByteArray or reportsNothingAt(module, offset: t.startOf(call)) then continue 'calls'
 		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: maker).name != toByteArrayMethod then continue 'calls'
 		checkFailFixed(c.modID, off: t.memberNameStart(ast.callExprCallee(t, id: call)), code: diag.errAppendOfStringBytes, msg: "the array that '{toByteArrayMethod}()' makes is only appended — '{appendStringMethod}' appends the String's bytes itself", fix: appendStringFix(t, call: call, copied: copied), errs: errs)

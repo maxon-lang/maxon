@@ -171,10 +171,10 @@ function noteDiscard(mutates c Checker, p ast.Project, ms ast.ModuleState, state
 	let bare = door == ast.DiscardDoor.explicit and ms.tree().kindOf(statement) != ast.NodeKind.ifTryStmt and ms.tree().kindOf(value) != ast.NodeKind.tryExpr
 	if bare and ms.tree().kindOf(value) != ast.NodeKind.callExpr then return
 	for call in ast.givenCalls(ms.tree(), e: value, fallbacks: false, parts: false) 'calls'
-		let callee = recordedCallee(c, t: ms.tree(), call: call)
-		if callee == ast.noFunc or keepsNoResult(p, ms: ms, f: callee) then continue 'calls'
+		let callee = try recordedCallee(c, t: ms.tree(), call: call) otherwise continue 'calls'
+		if keepsNoResult(p, ms: ms, f: callee) then continue 'calls'
 		let at = offset if call == written else offsetOf(c, p: p, ms: ms, node: call)
-		c.typing.discards.push(discardSite(ms.tree(), statement: statement, value: value, call: call, callee: callee, door: door, offset: at, subject: funcTitle(p, ms: ms, f: callee), firstLocal: c.firstStmtLocal.opened()))
+		c.typing.discards.push(discardSite(ms.tree(), statement: statement, value: value, call: call, callee: ast.SiteCallee.call(callee), door: door, offset: at, subject: funcTitle(p, ms: ms, f: callee), firstLocal: c.firstStmtLocal.opened()))
 	end 'calls'
 end 'noteDiscard'
 
@@ -184,10 +184,17 @@ end 'noteDiscard'
 function noteBinding(mutates c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, value ast.NodeID)
 	if not c.lints then return
 	let node = calledNode(ms.tree(), value: value)
-	let callee = recordedCallee(c, t: ms.tree(), call: node)
-	let named = callee != ast.noFunc
-	let subject = funcTitle(p, ms: ms, f: callee) if named else ""
-	c.typing.discards.push(discardSite(ms.tree(), statement: s, value: value, call: node if named else value, callee: callee, door: ast.DiscardDoor.bound if named else ast.DiscardDoor.boundValue, offset: offsetOf(c, p: p, ms: ms, node: s), subject: subject, firstLocal: c.firstStmtLocal.opened()))
+	var made = ast.SiteCallee.noCall
+	var door = ast.DiscardDoor.boundValue
+	var called = value
+	var subject = ""
+	if let callee = try recordedCallee(c, t: ms.tree(), call: node) 'named'
+		made = ast.SiteCallee.call(callee)
+		door = ast.DiscardDoor.bound
+		called = node
+		subject = funcTitle(p, ms: ms, f: callee)
+	end 'named'
+	c.typing.discards.push(discardSite(ms.tree(), statement: s, value: value, call: called, callee: made, door: door, offset: offsetOf(c, p: p, ms: ms, node: s), subject: subject, firstLocal: c.firstStmtLocal.opened()))
 end 'noteBinding'
 
 // calledNode is the call that value is, a value under a try being its call, or value where it is none.
@@ -196,13 +203,15 @@ function calledNode(t ast.Tree, value ast.NodeID) returns ast.NodeID
 	return value
 end 'calledNode'
 
-// recordedCallee is the function the call node names, or noFunc where the check recorded no call of a named function there. A
+// recordedCallee is the function the call node names. It misses where the check recorded no call of a named function there. A
 // call of a closure or of a named function through a value is no site: maxon files one only for a call that names its callee
 // (directCallDefining), and its call through a value is an indirect call it never judges.
-function recordedCallee(c Checker, t ast.Tree, call ast.NodeID) returns ast.FuncID
-	if t.kindOf(call) != ast.NodeKind.callExpr then return ast.noFunc
-	let slot = try c.typing.calls.find(call as Count) otherwise return ast.noFunc
-	return c.typing.calls.valueAt(slot).fn
+function recordedCallee(c Checker, t ast.Tree, call ast.NodeID) returns ast.FuncID throws ast.Miss
+	if t.kindOf(call) != ast.NodeKind.callExpr then throw ast.Miss.notFound
+	let slot = try c.typing.calls.find(call as Count) otherwise throw ast.Miss.notFound
+	let fn = c.typing.calls.valueAt(slot).fn
+	if fn == ast.noFunc then throw ast.Miss.notFound
+	return fn
 end 'recordedCallee'
 
 function keepsNoResult(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool

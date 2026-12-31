@@ -99,13 +99,26 @@ function appendDigest(mutates bytes ByteArray, d table.Digest)
 	bytes.appendWord64(d.lo)
 end 'appendDigest'
 
+// RowFunction is the function that a row is of. A generic body's row is of none: the resolve makes it from the text.
+union RowFunction
+	genericBody
+	function(fn ast.FuncID)
+
+	function target() returns ast.FuncID throws ast.Miss
+		return match self 'row'
+			genericBody throws ast.Miss.notFound
+			function(fn) gives fn
+		end 'row'
+	end 'target'
+end 'RowFunction'
+
 type FunctionRow
-	var fid as ast.FuncID
+	var holds as RowFunction
 	var name as table.Digest
 	var digest as table.Digest
 
-	static function make(fid ast.FuncID, consumes name table.Digest, consumes digest table.Digest) returns FunctionRow
-		return FunctionRow{fid: fid, name: name, digest: digest}
+	static function make(consumes holds RowFunction, consumes name table.Digest, consumes digest table.Digest) returns FunctionRow
+		return FunctionRow{holds: holds, name: name, digest: digest}
 	end 'make'
 end 'FunctionRow'
 
@@ -130,7 +143,7 @@ function bodyTableOf(surface ast.Surface, t ast.Tree, files ast.FileSpanList, pl
 	for at in 0 upto surface.genericCount() 'bodies'
 		var h = table.Hasher.new()
 		surface.addBody(h, t: t, files: files, at: at, places: places)
-		rows.push(FunctionRow.make(ast.noFunc, name: bodyNameOf(surface, at: at, places: places), digest: h.digest()))
+		rows.push(FunctionRow.make(RowFunction.genericBody, name: bodyNameOf(surface, at: at, places: places), digest: h.digest()))
 	end 'bodies'
 	return tableOf(rows)
 end 'bodyTableOf'
@@ -189,13 +202,14 @@ type ModuleFunctions
 					end 'methods'
 				end 'tables'
 			end 'copied'
-			rows.push(FunctionRow.make(fid, name: functionNameDigest(p, ms: ms, fid: fid), digest: h.digest()))
+			rows.push(FunctionRow.make(RowFunction.function(fid), name: functionNameDigest(p, ms: ms, fid: fid), digest: h.digest()))
 		end 'named'
 		let made = tableOf(rows)
 		var rowOf as table.IntMap with Count
 		rowOf = table.IntMap.new()
 		for (i, row) in rows.enumerated() 'rows'
-			rowOf.insert(row.fid as Count, value: i as Count)
+			let fid = try row.holds.target() otherwise continue 'rows'
+			rowOf.insert(fid as Count, value: i as Count)
 		end 'rows'
 		return ModuleFunctions{made: made, rowOf: rowOf, placeOf: placeOf, shared: shared}
 	end 'of'

@@ -810,8 +810,7 @@ end 'mayBeFunction'
 // in its module and by what they published in another.
 function notePassedValue(mutates c Checker, p ast.Project, ms ast.ModuleState, consumes at PassedAt, callee ast.FuncID, value ast.NodeID)
 	let given = functionWritten(c, ms: ms, value: value)
-	let named = namedFunction(c, ms: ms, value: given)
-	if named != ast.noFunc 'named'
+	if let named = try namedFunction(c, ms: ms, value: given) 'named'
 		noteCallee(c, p: p, ms: ms, callee: named, args: ast.TypeIDList.create(0), at: value)
 		c.waitNamed.push(named)
 		return
@@ -832,13 +831,12 @@ function functionWritten(c Checker, ms ast.ModuleState, value ast.NodeID) return
 	return given
 end 'functionWritten'
 
-// namedFunction is the function that value names, where it is a function named as a value, and noFunc otherwise.
-function namedFunction(c Checker, ms ast.ModuleState, value ast.NodeID) returns ast.FuncID
-	if ms.tree().kindOf(value) != ast.NodeKind.nameExpr then return ast.noFunc
-	if let nameSlot = try c.typing.names.find(value as Count) 'held'
-		return c.typing.names.valueAt(nameSlot).func if c.typing.names.valueAt(nameSlot).kind == ast.NameKind.nameFunc else ast.noFunc
-	end 'held'
-	return ast.noFunc
+// namedFunction is the function that value names, where it is a function named as a value.
+function namedFunction(c Checker, ms ast.ModuleState, value ast.NodeID) returns ast.FuncID throws ast.Miss
+	if ms.tree().kindOf(value) != ast.NodeKind.nameExpr then throw ast.Miss.notFound
+	let nameSlot = try c.typing.names.find(value as Count) otherwise throw ast.Miss.notFound
+	if c.typing.names.valueAt(nameSlot).kind != ast.NameKind.nameFunc then throw ast.Miss.notFound
+	return c.typing.names.valueAt(nameSlot).namedFunction()
 end 'namedFunction'
 
 // isOwnParam is whether value names a parameter of the function being checked, outside a closure or a behaviour, whose own

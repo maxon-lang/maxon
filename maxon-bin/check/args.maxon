@@ -266,9 +266,9 @@ end 'orderArgs'
 // as often at each level as there are levels around it. Any other argument is read alone first, so that what has a type by
 // itself chooses the type arguments, and one with an error that its place could mend, whose parameter's type hangs on no
 // argument, waits to be read for it.
-function checkedArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, names ParamNames, specs ast.ParamSpecList, params ast.TypeIDList, result ast.TypeID, mutates parts JoinedParts, mutates errs diag.ErrorList) returns ast.NodeIDList throws Miss
+function checkedArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, expansion ast.Expansion, names ParamNames, specs ast.ParamSpecList, params ast.TypeIDList, result ast.TypeID, mutates parts JoinedParts, mutates errs diag.ErrorList) returns ast.NodeIDList throws Miss
 	let mark = errs.count()
-	let ordered = try orderWithDefaults(c, p: p, ms: ms, call: call, callee: callee, fn: fn, names: names, specs: specs, errs: errs)
+	let ordered = try orderWithDefaults(c, p: p, ms: ms, call: call, callee: callee, expansion: expansion, names: names, specs: specs, errs: errs)
 	let hints = hintedArguments(c, p: p, ms: ms, params: params, specs: specs, result: result)
 	// A lone argument that nothing is hinted of has nothing to join.
 	let joins = hints.count() > 0 or ordered.count() > 1
@@ -496,18 +496,19 @@ function tellsUntyped(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 end 'tellsUntyped'
 
 // bindArgs orders a call's arguments and checks each against its parameter, typing it first unless it was typed already.
-function bindArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, names ParamNames, specs ast.ParamSpecList, argsChecked bool, arguments Arguments, mutates errs diag.ErrorList) returns ast.NodeIDList throws Miss
+function bindArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, expansion ast.Expansion, names ParamNames, specs ast.ParamSpecList, argsChecked bool, arguments Arguments, mutates errs diag.ErrorList) returns ast.NodeIDList throws Miss
 	let mark = errs.count()
-	let ordered = try orderWithDefaults(c, p: p, ms: ms, call: call, callee: callee, fn: fn, names: names, specs: specs, errs: errs)
+	let ordered = try orderWithDefaults(c, p: p, ms: ms, call: call, callee: callee, expansion: expansion, names: names, specs: specs, errs: errs)
 	_ = bindOrdered(c, p: p, ms: ms, call: call, callee: callee, specs: specs, ordered: ordered, argsChecked: argsChecked, arguments: arguments, errs: errs)
 	if failedSince(errs, mark: mark) then throw Miss.notFound
 	return ordered
 end 'bindArgs'
 
-// orderWithDefaults is orderArgs for a call whose arguments are then typed, which records the call where it is expanded.
-function orderWithDefaults(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, names ParamNames, specs ast.ParamSpecList, mutates errs diag.ErrorList) returns ast.NodeIDList throws Miss
+// orderWithDefaults is orderArgs for a call whose arguments are then typed, which records the call where it is expanded, as
+// expansion says of what is called: a union's case and a copy call no function that could be expanded.
+function orderWithDefaults(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, callee String, expansion ast.Expansion, names ParamNames, specs ast.ParamSpecList, mutates errs diag.ErrorList) returns ast.NodeIDList throws Miss
 	let ordered = try orderArgs(c, p: p, ms: ms, call: call, callee: callee, names: names, specs: specs, errs: errs)
-	if c.hasUses then recordExpandedCall(c, p: p, ms: ms, call: call, fn: fn)
+	if c.hasUses and expansion != ast.Expansion.notExpanded then recordUse(c, call: call)
 	return ordered
 end 'orderWithDefaults'
 
@@ -1281,7 +1282,7 @@ end 'verifyCall'
 // (callsRefused), and otherwise it refuses what a built-in's signature alone cannot.
 function bindDeclared(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, specs ast.ParamSpecList, argsChecked bool, mutates errs diag.ErrorList) returns ast.NodeIDList throws Miss
 	let mark = errs.count()
-	let ordered = try bindArgs(c, p: p, ms: ms, call: call, callee: callee, fn: fn, names: ParamNames.declared(fn), specs: specs, argsChecked: argsChecked, arguments: Arguments.parameters, errs: errs) otherwise 'failed'
+	let ordered = try bindArgs(c, p: p, ms: ms, call: call, callee: callee, expansion: expansionAt(p, ms: ms, fid: fn), names: ParamNames.declared(fn), specs: specs, argsChecked: argsChecked, arguments: Arguments.parameters, errs: errs) otherwise 'failed'
 		callsRefused(c, p: p, ms: ms, call: call, target: fn, mark: mark, errs: errs)
 		throw Miss.notFound
 	end 'failed'

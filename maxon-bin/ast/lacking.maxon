@@ -59,6 +59,59 @@ export type LackInfo
 	end 'unbounded'
 end 'LackInfo'
 
+// WithinFunction is which function holds code. The value of a constant, a default or a raw value stands outside every
+// one.
+export union WithinFunction
+	outside
+	inside(fn FuncID)
+
+	// ofWalk is what a walk that holds its function as a FuncID, or none, checks within.
+	export static function ofWalk(fn FuncID) returns WithinFunction
+		if fn == noFunc then return WithinFunction.outside
+		return WithinFunction.inside(fn)
+	end 'ofWalk'
+
+	// givingBounds is the function whose bounds hold, as the one a fix writes a further bound in.
+	export static function givingBounds(bounds BoundsInForce) returns WithinFunction
+		let fn = try bounds.giver() otherwise return WithinFunction.outside
+		return WithinFunction.inside(fn)
+	end 'givingBounds'
+
+	export function enclosing() returns FuncID throws Miss
+		return match self 'code'
+			outside throws Miss.notFound
+			inside(fn) gives fn
+		end 'code'
+	end 'enclosing'
+
+	export function isInside() returns bool
+		return match self 'code'
+			outside gives false
+			inside(_) gives true
+		end 'code'
+	end 'isInside'
+
+	// hasReceiver is whether the code is in a function that has a receiver.
+	export function hasReceiver(p Project, ms ModuleState) returns bool
+		let fn = try self.enclosing() otherwise return false
+		return funcEntry(ms.funcs, funcReads: p.funcs, f: fn).hasReceiver
+	end 'hasReceiver'
+
+	export function equals(other WithinFunction) returns bool
+		return match self 'code'
+			outside gives not other.isInside()
+			inside(fn) gives other.isFunction(fn)
+		end 'code'
+	end 'equals'
+
+	export function isFunction(f FuncID) returns bool
+		return match self 'code'
+			outside gives false
+			inside(fn) gives fn == f
+		end 'code'
+	end 'isFunction'
+end 'WithinFunction'
+
 // BoundsInForce is which function's bounds on type parameters hold in a piece of code, beside those that the parameters are
 // declared with.
 export union BoundsInForce
@@ -279,13 +332,13 @@ function holdsDestructor(p Project, mutates ms ModuleState, mutates search CapSe
 	return lacksCap(p, ms: ms, search: search, boundedFn: BoundsInForce.unbounded, need: CapNeed.noDestructor, t: t).missing
 end 'holdsDestructor'
 
-// paramLinearity is the Linearity of t, the type of a parameter of the kind, a message, a requirement or a factory, whose own
-// 'where' bounds its type parameters. One that is a type parameter itself is never open: no spawn accepts it unbounded (E3217),
+// paramLinearity is the Linearity of t, the type of a parameter of a kind, a message, a requirement or a factory, whose own
+// 'where' bounds its type parameters, those of bounds. One that is a type parameter itself is never open: no spawn accepts it unbounded (E3217),
 // and `sendable` makes it droppable.
-function paramLinearity(p Project, mutates ms ModuleState, mutates search CapSearch, kind FuncID, t TypeID) returns Linearity
+function paramLinearity(p Project, mutates ms ModuleState, mutates search CapSearch, bounds BoundsInForce, t TypeID) returns Linearity
 	if holdsDestructor(p, ms: ms, search: search, t: t) then return Linearity.certain
 	if hasTypeKind(ms.types, reads: p.types, t: t, kind: TypeKind.typeParam) then return Linearity.droppable
-	if lacksCap(p, ms: ms, search: search, boundedFn: BoundsInForce.givenBy(kind), need: CapNeed.boundedNoDestructor, t: t).missing then return Linearity.open
+	if lacksCap(p, ms: ms, search: search, boundedFn: bounds, need: CapNeed.boundedNoDestructor, t: t).missing then return Linearity.open
 	return Linearity.droppable
 end 'paramLinearity'
 
@@ -294,7 +347,7 @@ export function kindLinearity(p Project, mutates ms ModuleState, mutates search 
 	var verdict = Linearity.droppable
 	let params = funcEntry(ms.funcs, funcReads: p.funcs, f: kind).params.clone()
 	for param in params 'params'
-		match paramLinearity(p, ms: ms, search: search, kind: kind, t: param.ty) 'param'
+		match paramLinearity(p, ms: ms, search: search, bounds: BoundsInForce.ofFunction(kind), t: param.ty) 'param'
 			certain then return Linearity.certain
 			open then verdict = Linearity.open
 			droppable then continue 'params'
@@ -345,7 +398,7 @@ end 'lostParams'
 
 // leftOpenAt is t at args where the declaration of the kind left a parameter of it open, else noType.
 function leftOpenAt(p Project, mutates ms ModuleState, mutates search CapSearch, kind FuncID, t TypeID, params TypeIDList, args TypeIDList) returns TypeID
-	if paramLinearity(p, ms: ms, search: search, kind: kind, t: t) != Linearity.open then return noType
+	if paramLinearity(p, ms: ms, search: search, bounds: BoundsInForce.ofFunction(kind), t: t) != Linearity.open then return noType
 	return substituteType(ms.types, reads: p.types, t: t, params: params, args: args)
 end 'leftOpenAt'
 

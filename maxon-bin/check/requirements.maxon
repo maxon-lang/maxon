@@ -99,9 +99,10 @@ function refuseAsHeld(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 end 'refuseAsHeld'
 
 // inFunction says where a cause was found when it is not the method itself.
-function inFunction(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, method ast.FuncID, at ast.FuncID) returns String
-	if at == ast.noFunc or at == method then return ""
-	return ", in '{ast.funcTitle(p, tt: tt, ft: ft, f: at)}', which it calls"
+function inFunction(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, method ast.FuncID, at ast.WithinFunction) returns String
+	let found = try at.enclosing() otherwise return ""
+	if found == method then return ""
+	return ", in '{ast.funcTitle(p, tt: tt, ft: ft, f: found)}', which it calls"
 end 'inFunction'
 
 // pastWords says past which call nested too deep something was found, where it was found only there.
@@ -116,10 +117,15 @@ end 'pastWords'
 // foundWhere says in which function why was found and past which call nested too deep.
 function foundWhere(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, method ast.FuncID, why ast.PartyWhy) returns String
 	let place = inFunction(p, tt: tt, ft: ft, method: method, at: why.at)
-	if not place.isEmpty() and why.depth.isPast(why.at) then return "{place} at {ast.tooDeepWords()}"
-	let past = pastWords(p, tt: tt, ft: ft, depth: why.depth)
-	return place if past.isEmpty() else "{place},{past}"
+	if not place.isEmpty() and (try why.depth.isPast(why.at.enclosing()) otherwise false) then return "{place} at {ast.tooDeepWords()}"
+	return "{place}{pastClause(p, tt: tt, ft: ft, depth: why.depth)}"
 end 'foundWhere'
+
+// pastClause is pastWords as a clause that follows others, empty where nothing lies past a call.
+function pastClause(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, depth ast.CallDepth) returns String
+	let past = pastWords(p, tt: tt, ft: ft, depth: depth)
+	return "" if past.isEmpty() else ",{past}"
+end 'pastClause'
 
 // partyUnseenText is how a method may wait on another party by a call the check cannot see, which why is.
 function partyUnseenText(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, method ast.FuncID, why ast.PartyWhy) returns String
@@ -132,14 +138,16 @@ export function partyWaitText(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, m
 		return "it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws{foundWhere(p, tt: tt, ft: ft, method: method, why: why)}"
 	end 'reply'
 	if why.cause == ast.PartyCause.callUnseen then return partyUnseenText(p, tt: tt, ft: ft, method: method, why: why)
-	let past = foundWhere(p, tt: tt, ft: ft, method: why.at, why: why)
-	if why.cause == ast.PartyCause.otherModule and why.at == method 'published'
+	let past = pastClause(p, tt: tt, ft: ft, depth: why.depth)
+	if why.cause == ast.PartyCause.otherModule and why.at.isFunction(method) 'published'
 		return "its module published that it may wait on another party or call what the check cannot see{past}"
 	end 'published'
-	if why.cause == ast.PartyCause.otherModule and why.at != ast.noFunc 'module'
-		let callee = "it calls '{ast.funcTitle(p, tt: tt, ft: ft, f: why.at)}'"
-		if why.depth.isPast(why.at) then return "{callee} at {ast.tooDeepWords()}, which may wait on another party or call what the check cannot see"
-		return "{callee}, which may wait on another party or call what the check cannot see{past}"
+	if why.cause == ast.PartyCause.otherModule 'module'
+		if let at = try why.at.enclosing() 'found'
+			let callee = "it calls '{ast.funcTitle(p, tt: tt, ft: ft, f: at)}'"
+			if why.depth.isPast(at) then return "{callee} at {ast.tooDeepWords()}, which may wait on another party or call what the check cannot see"
+			return "{callee}, which may wait on another party or call what the check cannot see{past}"
+		end 'found'
 	end 'module'
 	return "it calls what may wait on another party"
 end 'partyWaitText'

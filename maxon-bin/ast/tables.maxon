@@ -174,49 +174,52 @@ export type NameInfo
 	export var decl as DeclRef
 	export var fieldName as String
 	export var fieldIndex as Count
-	// func is the function that a name used as a value stands for.
-	export var func as FuncID
+	// func is the function that a name used as a value stands for, unbound for a name of another kind.
+	var func as BoundFunction
 	// refit is, for a name of a let bound to a literal of bare numbers, a constant, where the use needs a collection of
 	// other integer types, the literal, which the use builds again as its own type: a new value rather than the let's
 	// storage (check/refits.maxon). It is 0 for every other name.
 	export var refit as NodeID
 
 	export static function localName(local LocalID) returns NameInfo
-		return NameInfo{kind: NameKind.nameLocal, local: local, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), fieldName: "", fieldIndex: 0 as Count, func: noFunc, refit: 0 as NodeID}
+		return NameInfo{kind: NameKind.nameLocal, local: local, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), fieldName: "", fieldIndex: 0 as Count, func: BoundFunction.unbound, refit: 0 as NodeID}
 	end 'localName'
 
 	export static function constName(consumes decl DeclRef) returns NameInfo
-		return NameInfo{kind: NameKind.nameConst, local: noLocal, hasDecl: true, decl: decl, fieldName: "", fieldIndex: 0 as Count, func: noFunc, refit: 0 as NodeID}
+		return NameInfo{kind: NameKind.nameConst, local: noLocal, hasDecl: true, decl: decl, fieldName: "", fieldIndex: 0 as Count, func: BoundFunction.unbound, refit: 0 as NodeID}
 	end 'constName'
 
 	// selfFieldName is a bare name of a field of the receiver, self.fieldName: of the function's own where holder is noLocal,
 	// and of the receiver that a closure in a method captured, the closure's local holder, otherwise.
 	export static function selfFieldName(consumes fieldName String, fieldIndex Count, holder LocalID) returns NameInfo
-		return NameInfo{kind: NameKind.nameSelfField, local: holder, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), fieldName: fieldName, fieldIndex: fieldIndex, func: noFunc, refit: 0 as NodeID}
+		return NameInfo{kind: NameKind.nameSelfField, local: holder, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), fieldName: fieldName, fieldIndex: fieldIndex, func: BoundFunction.unbound, refit: 0 as NodeID}
 	end 'selfFieldName'
 
 	// promiseHandleName is the bare name of a promise's green-thread handle (`inner`) read of the receiver that the local holds.
 	export static function promiseHandleName(holder LocalID) returns NameInfo
-		return NameInfo{kind: NameKind.namePromiseHandle, local: holder, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), fieldName: "", fieldIndex: 0 as Count, func: noFunc, refit: 0 as NodeID}
+		return NameInfo{kind: NameKind.namePromiseHandle, local: holder, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), fieldName: "", fieldIndex: 0 as Count, func: BoundFunction.unbound, refit: 0 as NodeID}
 	end 'promiseHandleName'
 
 	// funcName is a function named as a value, which it is not called where it is named.
 	export static function funcName(consumes decl DeclRef, func FuncID) returns NameInfo
-		return NameInfo{kind: NameKind.nameFunc, local: noLocal, hasDecl: true, decl: decl, fieldName: "", fieldIndex: 0 as Count, func: func, refit: 0 as NodeID}
+		return NameInfo{kind: NameKind.nameFunc, local: noLocal, hasDecl: true, decl: decl, fieldName: "", fieldIndex: 0 as Count, func: BoundFunction.boundTo(func), refit: 0 as NodeID}
 	end 'funcName'
+
+	// namedFunction is the function that a name of kind nameFunc stands for.
+	export function namedFunction() returns FuncID
+		return try func.target() otherwise panic("ast: a name that is no function is asked for its function")
+	end 'namedFunction'
 end 'NameInfo'
 
 export type MemberInfo
 	export var kind as MemberKind
-	export var hasMethod as bool
-	export var method as FuncID
 	export var ownerTy as TypeID
 	export var fieldIndex as Count
 	export var enumCase as Count
 	export var typeArgs as TypeIDList
 
 	export static function make(kind MemberKind, ownerTy TypeID) returns MemberInfo
-		return MemberInfo{kind: kind, hasMethod: false, method: noFunc, ownerTy: ownerTy, fieldIndex: 0 as Count, enumCase: 0 as Count, typeArgs: TypeIDList.create(0)}
+		return MemberInfo{kind: kind, ownerTy: ownerTy, fieldIndex: 0 as Count, enumCase: 0 as Count, typeArgs: TypeIDList.create(0)}
 	end 'make'
 end 'MemberInfo'
 
@@ -935,30 +938,30 @@ end 'tooDeepWords'
 // the interface as requiring service (check/services.maxon).
 export type PartyWhy
 	export var cause as PartyCause
-	export var at as FuncID
+	export var at as WithinFunction
 	export var via as TypeID
 	export var depth as CallDepth
 
 	export static function none() returns PartyWhy
-		return PartyWhy{cause: PartyCause.noCause, at: noFunc, via: noType, depth: CallDepth.within}
+		return PartyWhy{cause: PartyCause.noCause, at: WithinFunction.outside, via: noType, depth: CallDepth.within}
 	end 'none'
 
 	export function note(mutates self, found PartyCause, place FuncID)
-		self.hold(found, place: place, through: noType, lies: CallDepth.within)
+		self.hold(found, place: WithinFunction.ofWalk(place), through: noType, lies: CallDepth.within)
 	end 'note'
 
 	// noteAt is note for a cause that lies where lies says.
 	export function noteAt(mutates self, found PartyCause, place FuncID, consumes lies CallDepth)
-		self.hold(found, place: place, through: noType, lies: lies)
+		self.hold(found, place: WithinFunction.ofWalk(place), through: noType, lies: lies)
 	end 'noteAt'
 
 	// noteUnseen is noteAt for a call the check cannot see.
 	export function noteUnseen(mutates self, place FuncID, consumes lies CallDepth)
-		self.hold(PartyCause.callUnseen, place: place, through: noType, lies: lies)
+		self.hold(PartyCause.callUnseen, place: WithinFunction.ofWalk(place), through: noType, lies: lies)
 	end 'noteUnseen'
 
 	export function noteVia(mutates self, found PartyCause, place FuncID, through TypeID)
-		self.hold(found, place: place, through: through, lies: CallDepth.within)
+		self.hold(found, place: WithinFunction.ofWalk(place), through: through, lies: CallDepth.within)
 	end 'noteVia'
 
 	export function noteFrom(mutates self, other PartyWhy)
@@ -967,10 +970,10 @@ export type PartyWhy
 
 	// noteCallee is noteFrom for the cause of what a call at the depth called runs.
 	export function noteCallee(mutates self, other PartyWhy, called CallDepth)
-		if other.cause != PartyCause.noCause then self.hold(other.cause, place: other.at, through: other.via, lies: called.before(other.depth))
+		if other.cause != PartyCause.noCause then self.hold(other.cause, place: other.at.clone(), through: other.via, lies: called.before(other.depth))
 	end 'noteCallee'
 
-	function hold(mutates self, found PartyCause, place FuncID, through TypeID, consumes lies CallDepth)
+	function hold(mutates self, found PartyCause, consumes place WithinFunction, through TypeID, consumes lies CallDepth)
 		if self.cause == PartyCause.noCause or (found == PartyCause.callUnseen and self.cause != PartyCause.callUnseen) 'first'
 			self.cause = found
 			self.at = place
@@ -981,7 +984,7 @@ export type PartyWhy
 
 	export function clear(mutates self)
 		self.cause = PartyCause.noCause
-		self.at = noFunc
+		self.at = WithinFunction.outside
 		self.via = noType
 		self.depth = CallDepth.within
 	end 'clear'
@@ -1534,6 +1537,19 @@ export function bindsLocal(door DiscardDoor) returns bool
 	end 'door'
 end 'bindsLocal'
 
+// SiteCallee is the function that the call of a DiscardSite runs, and noCall for the site of a value that is no call.
+export union SiteCallee
+	noCall
+	call(fn FuncID)
+
+	export function target() returns FuncID throws Miss
+		return match self 'site'
+			noCall throws Miss.notFound
+			call(fn) gives fn
+		end 'site'
+	end 'target'
+end 'SiteCallee'
+
 // DiscardSite is a call whose result its statement takes none of, which the lint judges once the effect facts of its callee are
 // known: the statement, the call, the function the call runs (a built-in row's for an intrinsic), the door, and where the
 // finding stands, the name a bare call is written by or the start of the statement, and the callee's name as a finding gives it;
@@ -1541,11 +1557,11 @@ end 'bindsLocal'
 // shares them, which a fix that deletes the statement asks. firstLocal is Typing.nextLocal where the check of the statement
 // began: the locals it declares have that handle or a later one, and slots are given in the order of the handles
 // (LocalEntry.slot), so the slots from the first of them on that the statement writes are its own, and a write to one changes
-// nothing outside it. A boundValue site's call is the node of its value, and its callee noFunc.
+// nothing outside it. A boundValue site's call is the node of its value, and it runs no function.
 export type DiscardSite
 	export var statement as NodeID
 	export var call as NodeID
-	export var callee as FuncID
+	export var callee as SiteCallee
 	export var door as DiscardDoor
 	export var offset as diag.U32
 	export var subject as String
@@ -1555,12 +1571,17 @@ export type DiscardSite
 	export var alone as bool
 	export var firstLocal as LocalID
 
-	export static function make(statement NodeID, call NodeID, callee FuncID, door DiscardDoor, offset diag.U32, consumes subject String, start diag.U32, linesBegin diag.U32, linesUntil diag.U32, alone bool, firstLocal LocalID) returns DiscardSite
+	export static function make(statement NodeID, call NodeID, consumes callee SiteCallee, door DiscardDoor, offset diag.U32, consumes subject String, start diag.U32, linesBegin diag.U32, linesUntil diag.U32, alone bool, firstLocal LocalID) returns DiscardSite
 		return DiscardSite{statement: statement, call: call, callee: callee, door: door, offset: offset, subject: subject, start: start, linesBegin: linesBegin, linesUntil: linesUntil, alone: alone, firstLocal: firstLocal}
 	end 'make'
 
+	// calledFunction is the function that the site's call runs, which a site of every door but boundValue has.
+	export function calledFunction() returns FuncID
+		return try callee.target() otherwise panic("ast: the site of a value that is no call is asked for the function it calls")
+	end 'calledFunction'
+
 	export function copy() returns DiscardSite
-		return DiscardSite{statement: statement, call: call, callee: callee, door: door, offset: offset, subject: subject.clone(), start: start, linesBegin: linesBegin, linesUntil: linesUntil, alone: alone, firstLocal: firstLocal}
+		return DiscardSite{statement: statement, call: call, callee: callee.clone(), door: door, offset: offset, subject: subject.clone(), start: start, linesBegin: linesBegin, linesUntil: linesUntil, alone: alone, firstLocal: firstLocal}
 	end 'copy'
 end 'DiscardSite'
 

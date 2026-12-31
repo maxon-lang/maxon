@@ -189,11 +189,9 @@ function checkClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		if hinted and holdsMessages(p, ms: ms, t: result) and joinsParams(p, ms: ms, shape: shape, types: types, convs: convs, targetReads: c.reads) then resultHint = Want.typed(exchange(result, value: ast.noType))
 	end 'expected'
 	let mutating = shape != ast.noType and ast.funcMutatesCaptures(ms.types, reads: p.types, t: shape)
-	let made = checkClosureBody(c, p: p, ms: ms, e: e, types: types, convs: convs, result: result, resultHint: resultHint, mutating: mutating, errs: errs)
-	if made == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: made).retTy == ast.failedType 'failed'
-		return ast.failedType
-	end 'failed'
+	let made = try checkClosureBody(c, p: p, ms: ms, e: e, types: types, convs: convs, result: result, resultHint: resultHint, mutating: mutating, errs: errs) otherwise return ast.failedType
 	let given = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: made).retTy
+	if given == ast.failedType then return ast.failedType
 	if refusesHeldVector(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), t: given, place: places.result, errs: errs) then return ast.failedType
 	if returnsRef == 0 then queuePlace(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), t: given, place: places.result)
 	let t = ast.internFuncType(ms.types, reads: p.types, params: types, shape: ast.FuncShape.make(convs, mutatesCaptures: mutating), result: given)
@@ -253,7 +251,7 @@ function checkUnofferedClosure(mutates c Checker, p ast.Project, mutates ms ast.
 		convs.push(spec.conv)
 		if i == 0 then places = places.calledOr(p, ms: ms, first: spec.ty, conv: spec.conv)
 	end 'params'
-	_ = checkClosureBody(c, p: p, ms: ms, e: e, types: types, convs: convs, result: ast.noType, resultHint: Want.anything, mutating: false, errs: errs)
+	try checkClosureBody(c, p: p, ms: ms, e: e, types: types, convs: convs, result: ast.noType, resultHint: Want.anything, mutating: false, errs: errs) otherwise ignore
 end 'checkUnofferedClosure'
 
 // closureParam is the parameter param, at index of its closure, written for the function type shape or for none. One
@@ -282,29 +280,37 @@ function paramOfType(p ast.Project, ms ast.ModuleState, t ast.TypeID, index Coun
 	return ast.ParamSpec.make("{position}", ty: ast.funcParamType(ms.types, reads: p.types, t: t, index: index), conv: ast.funcParamConv(ms.types, reads: p.types, t: t, index: index))
 end 'paramOfType'
 
-// checkClosureBody checks the body of the closure e as a function of its own and gives it, or none where a parameter could
-// not be bound, which leaves the body unchecked.
-function checkClosureBody(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, types ast.TypeIDList, convs ast.ConventionList, result ast.TypeID, resultHint Want, mutating bool, mutates errs diag.ErrorList) returns ast.FuncID
-	let fid = enterClosure(c, p: p, ms: ms, e: e, types: types, convs: convs, result: result, resultHint: resultHint, mutating: mutating, errs: errs)
-	if fid != ast.noFunc then checkBlock(c, p: p, ms: ms, body: ast.closureExprBodyRef(ms.tree(), id: e), errs: errs)
+// checkClosureBody checks the body of the closure e as a function of its own and gives it. A parameter that could not be
+// bound leaves the body unchecked, the closure refused.
+function checkClosureBody(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, types ast.TypeIDList, convs ast.ConventionList, result ast.TypeID, resultHint Want, mutating bool, mutates errs diag.ErrorList) returns ast.FuncID throws Reported
+	var refused = false
+	if try enterClosure(c, p: p, ms: ms, e: e, types: types, convs: convs, result: result, resultHint: resultHint, mutating: mutating, errs: errs) 'entered'
+		checkBlock(c, p: p, ms: ms, body: ast.closureExprBodyRef(ms.tree(), id: e), errs: errs)
+	end 'entered' else 'unbound'
+		refused = true
+	end 'unbound'
 	let made = leaveClosure(c, p: p, e: e)
-	if fid == ast.noFunc then return ast.noFunc
+	if refused then throw Reported.refused
 	return made
 end 'checkClosureBody'
 
 // enterClosure starts checking the body of a closure as a function of its own, which takes the closure first and then its
 // parameters. A mutating closure, one written for a type that mutates its captures, borrows the mutable variables it
-// captures to change them. It gives none when a parameter cannot be bound, after reporting why.
-function enterClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, types ast.TypeIDList, convs ast.ConventionList, result ast.TypeID, resultHint Want, mutating bool, mutates errs diag.ErrorList) returns ast.FuncID
-	let read = try c.closuresRead.get(e as Count) otherwise ast.noFunc
-	let named = ast.closureName(bodiesSite(c, p: p, ms: ms), index: c.bodiesMade) if read == ast.noFunc else ast.funcEntry(ms.funcs, funcReads: p.funcs, f: read).name.clone()
+// captures to change them. It refuses a parameter that cannot be bound, after reporting why.
+function enterClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, types ast.TypeIDList, convs ast.ConventionList, result ast.TypeID, resultHint Want, mutating bool, mutates errs diag.ErrorList) throws Reported
+	var named as String
+	if let read = try c.closuresRead.get(e as Count) 'again'
+		named = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: read).name.clone()
+	end 'again' else 'first'
+		named = ast.closureName(bodiesSite(c, p: p, ms: ms), index: c.bodiesMade)
+	end 'first'
 	var entry = ast.FuncEntry.make(named, visibility: visibilityAround(c, p: p, ms: ms), module: c.modID, nodeID: e)
 	entry.setDeclared(ast.DeclaredBody.written(ast.WrittenBody.make(ast.closureExprBodyRef(ms.tree(), id: e), requiresList: 0 as diag.U32, closer: 0 as ast.NodeID)))
 	entry.retTy = result
 	entry.isClosure = true
 	entry.facts.mutatesCaptures = mutating
 	entry.retBrand = brandOfTypeRef(p, ms: ms, tr: ast.closureExprReturns(ms.tree(), id: e), t: result)
-	let fid = closureFunction(c, ms: ms, read: read, entry: entry)
+	let fid = closureFunction(c, ms: ms, e: e, entry: entry)
 	let frame = enterNested(c, fid: fid)
 	(try c.closureFrames.get(frame) otherwise panic("check: no element {frame} in closureFrames")).mutatesCaptures = mutating
 	(try c.closureFrames.get(frame) otherwise panic("check: no element {frame} in closureFrames")).resultHint = resultHint.clone()
@@ -332,20 +338,19 @@ function enterClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 			failedParam = true
 		end 'refused'
 	end 'params'
-	if failedParam then return ast.noFunc
-	return fid
+	if failedParam then throw Reported.refused
 end 'enterClosure'
 
-// closureFunction gives a closure a function with the entry entry: a new one, or read, the one it made when it was read
+// closureFunction gives the closure e a function with the entry entry: a new one, or the one it made when it was read
 // before, whose handle and name it keeps, so that a closure is one function however often it is read.
-function closureFunction(mutates c Checker, mutates ms ast.ModuleState, read ast.FuncID, consumes entry ast.FuncEntry) returns ast.FuncID
-	if read == ast.noFunc 'first'
-		c.bodiesMade = table.successor(c.bodiesMade)
-		return ast.allocFunc(ms.funcs, module: c.modID, f: entry)
-	end 'first'
-	ast.replaceFunc(ms.funcs, f: read, entry: entry)
-	ms.tables.forgetLocals(read)
-	return read
+function closureFunction(mutates c Checker, mutates ms ast.ModuleState, e ast.NodeID, consumes entry ast.FuncEntry) returns ast.FuncID
+	if let read = try c.closuresRead.get(e as Count) 'again'
+		ast.replaceFunc(ms.funcs, f: read, entry: entry)
+		ms.tables.forgetLocals(read)
+		return read
+	end 'again'
+	c.bodiesMade = table.successor(c.bodiesMade)
+	return ast.allocFunc(ms.funcs, module: c.modID, f: entry)
 end 'closureFunction'
 
 // leaveClosure finishes the function of a closure's body and gives it. What the body captured is kept for the closure, and

@@ -2,11 +2,11 @@
 // proves them from what the analysis knows of its arguments.
 
 // preconditionsOf is the function whose entry holds the precondition of the call info: the function it is held to (a
-// requirement, for a call through an interface), or the generic function that one is an instance of; noFunc for a call of
+// requirement, for a call through an interface), or the generic function that one is an instance of. It misses a call of
 // no function.
-function preconditionsOf(p ast.Project, ms ast.ModuleState, info ast.CallInfo) returns ast.FuncID
+function preconditionsOf(p ast.Project, ms ast.ModuleState, info ast.CallInfo) returns ast.FuncID throws ast.Miss
 	let f = info.signature()
-	if f == ast.noFunc then return f
+	if f == ast.noFunc then throw ast.Miss.notFound
 	return ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: f)
 end 'preconditionsOf'
 
@@ -21,8 +21,7 @@ end 'refusesPreconditionValue'
 // supplies the receiver itself, which no source names and so no guard can prove. It reads the lowered precondition alone,
 // before any range analysis.
 function suppliedTerm(p ast.Project, ms ast.ModuleState, info ast.CallInfo) returns ast.RequireTerm throws ast.Miss
-	let owner = preconditionsOf(p, ms: ms, info: info)
-	if owner == ast.noFunc then throw ast.Miss.notFound
+	let owner = try preconditionsOf(p, ms: ms, info: info)
 	for term in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: owner).preconditions 'terms'
 		if term.x.root == ast.RequireRoot.requireReceiver or term.y.root == ast.RequireRoot.requireReceiver then return term.clone()
 	end 'terms'
@@ -242,8 +241,7 @@ end 'rangeAssume'
 // before the analysis runs (suppliedTerm). A case of a message union names no service, so a line on the state its message
 // reads is unproven there.
 function rangeProvePreconditions(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, site CallSite, info ast.CallInfo, receiver ast.NodeID, since Count)
-	let owner = preconditionsOf(p, ms: ms, info: info)
-	if owner == ast.noFunc then return
+	let owner = try preconditionsOf(p, ms: ms, info: info) otherwise return
 	// A test's one call is the one `test` generates, which no one writes: rangeProveUncalledRequires proves its clauses.
 	if startOf(r, p: p, ms: ms, fid: owner) == Start.testRunner then return
 	if not rangeJudges(r) then return

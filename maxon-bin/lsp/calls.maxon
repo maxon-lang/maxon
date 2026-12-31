@@ -67,11 +67,10 @@ type Declared
 	var level as ast.Visibility
 	// open is a declaration whose value's end is not known, which runs to where the next one starts.
 	var open as bool
-	// func is the function that the declaration declares, noFunc where it declares none.
-	var func as ast.FuncID
+	var func as ast.DeclaredFunction
 
-	static function make(module Count, at Count, nameUntil Count, start Count, until Count, consumes name String, kind DeclaredKind, level ast.Visibility, open bool, func ast.FuncID) returns Declared
-		return Declared{module: module, at: at, nameUntil: nameUntil, start: start, until: until, name: name, kind: kind, level: level, open: open, func: func}
+	static function make(module Count, at Count, nameUntil Count, start Count, until Count, consumes name String, kind DeclaredKind, level ast.Visibility, open bool, func ast.DeclaredFunction) returns Declared
+		return Declared{module: module, at: at, nameUntil: nameUntil, start: start, until: until, name: name, kind: kind, level: level, open: open, func: func.clone()}
 	end 'make'
 end 'Declared'
 
@@ -279,9 +278,9 @@ function addDeclarations(p ast.Project, module Count, mutates index CallIndex) r
 		if declared.kind == DeclaredKind.typeAlias then continue 'declared'
 		let start = tree.startOf(declared.node) as Count
 		let (until, open) = extentOf(m, declared: declared, start: start)
-		var func = ast.noFunc
+		var func = ast.DeclaredFunction.noFunction
 		if let found = try m.tables.nodeFunc(declared.node) 'function'
-			func = found
+			func = ast.DeclaredFunction.declares(found)
 		end 'function'
 		let key = table.pairKey(module, value: declared.at)
 		index.declarations.insert(key, value: Declared.make(module, at: declared.at, nameUntil: declared.until, start: start, until: until, name: declared.spelled(), kind: declared.kind, level: declared.level, open: open, func: func))
@@ -336,8 +335,8 @@ type ModuleCalls
 		if kind == ast.TypeKind.interfaceTy 'value'
 			interfaces.push(held)
 		end 'value' else if kind == ast.TypeKind.typeParam 'bounded'
-			let boundedFn = index.declarations.expect(holders.holding(index, offset: site.from), what: "the caller of a call through a bound").func
-			interfaces = ast.boundsOfParam(p, ms: ms, boundedFn: boundedFn, paramTy: held)
+			let caller = index.declarations.expect(holders.holding(index, offset: site.from), what: "the caller of a call through a bound").func.boundsInForce()
+			interfaces = caller.paramBoundsOf(p, ms: ms, paramTy: held)
 		end 'bounded' else 'neither'
 			panic("ModuleCalls: a call of a requirement on a value of kind {kind.name}")
 		end 'neither'
@@ -388,7 +387,7 @@ type ModuleCalls
 		let written = ast.writtenCase(typing, t: tree, e: message)
 		var handlers = ast.FuncIDList.create(0)
 		match written 'written'
-			oneCase(caseIndex) then handlers.push(ast.messageOfCase(p, ms: ms, u: ast.nodeType(typing, node: message), caseIndex: caseIndex))
+			oneCase(caseIndex) then handlers.push(try ast.messageOfCase(p, ms: ms, u: ast.nodeType(typing, node: message), caseIndex: caseIndex) otherwise break 'written')
 			anyCase then handlers = ast.postableMessages(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, voidTy: p.builtins.voidTy, decl: ast.typeEntry(ms.types, reads: p.types, t: ast.serviceState(ms.types, reads: p.types, t: info.receiverTy)).effectiveOrigin())
 		end 'written'
 		let form = CallForm.posted if written.isWritten() else CallForm.postedAny
@@ -416,7 +415,7 @@ type ModuleCalls
 			via = CallRoute.through(sent)
 			for method in placesUnder(index.meeting, key: sent) 'meeting'
 				if not index.runs(sent, method: method, among: among, sends: true) then continue 'meeting'
-				handlers.push(index.declarations.expect(method, what: "a message that meets a requirement").func)
+				handlers.push(try index.declarations.expect(method, what: "a message that meets a requirement").func.target() otherwise continue 'meeting')
 			end 'meeting'
 		end 'requirement' else 'message'
 			handlers.push(info.fn)
@@ -438,8 +437,8 @@ type ModuleCalls
 	function logSinkWrite(p ast.Project, mutates ms ast.ModuleState, mutates index CallIndex, info ast.CallInfo, site Bytes)
 		let writer = info.typeArgAt(0)
 		if ast.typeKind(ms.types, reads: p.types, t: writer) == ast.TypeKind.typeParam 'parameter'
-			let boundedFn = index.declarations.expect(holders.holding(index, offset: site.from), what: "the caller of a log sink's write").func
-			for iface in ast.boundsOfParam(p, ms: ms, boundedFn: boundedFn, paramTy: writer) 'bounds'
+			let caller = index.declarations.expect(holders.holding(index, offset: site.from), what: "the caller of a log sink's write").func.boundsInForce()
+			for iface in caller.paramBoundsOf(p, ms: ms, paramTy: writer) 'bounds'
 				let named = ast.requirementsNamed(ms.types, reads: p.types, iface: iface, name: ast.logWriteMethod)
 				if named.count() == 0 then continue 'bounds'
 				self.named(p, ms: ms, index: index, func: named.get(0).sig, form: CallForm.logSink, site: site, receiver: writer)
@@ -494,17 +493,19 @@ function addServiceEndings(p ast.Project, mutates ms ast.ModuleState, module Cou
 	for (ordinal, decl) in m.decls.enumerated() 'decls'
 		let name = try serviceNameAt(m, decl: decl) otherwise continue 'decls'
 		let state = try m.tables.declType(try ordinal as ast.DeclOrdinal otherwise panic("addServiceEndings: too many declarations")) otherwise continue 'decls'
-		var finish = ast.noFunc
 		match consumes ast.endingOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, nt: state) 'ending'
-			finished(f) then finish = f
+			finished(f) then addServiceEnding(p, index: index, module: module, name: name, finish: f)
 			// A service that implements Ends and declares no finish is refused by the check.
 			dropped or
 			lacksFinish then continue 'decls'
 		end 'ending'
-		let key = try declaredAs(p, func: finish) otherwise continue 'decls'
-		index.add(CallEdge.make(table.pairKey(module, value: name), callee: CallTarget.declaration(key), form: CallForm.serviceEnd, module: module, site: CallSource.implicit, via: CallRoute.direct, sends: false, among: AnyReceiver))
 	end 'decls'
 end 'addServiceEndings'
+
+function addServiceEnding(p ast.Project, mutates index CallIndex, module Count, name Count, finish ast.FuncID)
+	let key = try declaredAs(p, func: finish) otherwise return
+	index.add(CallEdge.make(table.pairKey(module, value: name), callee: CallTarget.declaration(key), form: CallForm.serviceEnd, module: module, site: CallSource.implicit, via: CallRoute.direct, sends: false, among: AnyReceiver))
+end 'addServiceEnding'
 
 function addModuleCalls(p ast.Project, mutates ms ast.ModuleState, walk ModuleCalls, mutates index CallIndex)
 	let tree = share(p.moduleAt(walk.module).tree)
@@ -550,7 +551,7 @@ function addModuleCalls(p ast.Project, mutates ms ast.ModuleState, walk ModuleCa
 		let info = typing.names.valueAt(slot)
 		if info.kind != ast.NameKind.nameFunc then continue 'names'
 		let node = ast.nodeOf(typing.names.keyAt(slot))
-		walk.named(p, ms: ms, index: index, func: info.func, form: CallForm.functionValue, site: Bytes.calledName(tree, callee: node), receiver: ast.noType)
+		walk.named(p, ms: ms, index: index, func: info.namedFunction(), form: CallForm.functionValue, site: Bytes.calledName(tree, callee: node), receiver: ast.noType)
 	end 'names'
 end 'addModuleCalls'
 

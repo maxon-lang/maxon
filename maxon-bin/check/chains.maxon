@@ -41,19 +41,38 @@ type ChainPlace
 	end 'inside'
 end 'ChainPlace'
 
-// ChainStart is a call that starts a chain: of requirement on the type on, which callee, a function or for noFunc stored code, makes
-// where the text of root runs it at the node at.
+// ChainMaker is the function named as making a call that starts a chain. None is named where the text that runs it makes the
+// call itself, nor for the code of a field's default, which no function declares.
+union ChainMaker
+	noneNamed
+	function(fn ast.FuncID)
+
+	static function of(fn ast.FuncID) returns ChainMaker
+		if fn == ast.noFunc then return ChainMaker.noneNamed
+		return ChainMaker.function(fn)
+	end 'of'
+
+	function target() returns ast.FuncID throws ast.Miss
+		return match self 'maker'
+			noneNamed throws ast.Miss.notFound
+			function(fn) gives fn
+		end 'maker'
+	end 'target'
+end 'ChainMaker'
+
+// ChainStart is a call that starts a chain: of requirement on the type on, which maker makes where the text of root runs it at
+// the node at.
 type ChainStart
 	var root as JudgedRoot
 	var requirement as ast.FuncID
 	var on as ast.TypeID
-	var callee as ast.FuncID
+	var maker as ChainMaker
 	var at as ast.NodeID
 	// isBoxed is whether the text puts a value of the type in an interface, whose witness holds the method.
 	var isBoxed as bool
 
-	static function make(root JudgedRoot, requirement ast.FuncID, on ast.TypeID, callee ast.FuncID, at ast.NodeID, isBoxed bool) returns ChainStart
-		return ChainStart{root: root.clone(), requirement: requirement, on: on, callee: callee, at: at, isBoxed: isBoxed}
+	static function make(root JudgedRoot, requirement ast.FuncID, on ast.TypeID, maker ChainMaker, at ast.NodeID, isBoxed bool) returns ChainStart
+		return ChainStart{root: root.clone(), requirement: requirement, on: on, maker: maker.clone(), at: at, isBoxed: isBoxed}
 	end 'make'
 end 'ChainStart'
 
@@ -430,7 +449,7 @@ function judged(c Checker, p ast.Project, mutates ms ast.ModuleState, s Count, m
 	for source in sources 'sources'
 		match source 'source'
 			own(bound) then view.bounds.add(bound)
-			bound(call, at) then judgeStart(c, p: p, ms: ms, s: s, call: call, callee: ast.noFunc, at: at, view: view, chains: chains, targets: targets)
+			bound(call, at) then judgeStart(c, p: p, ms: ms, s: s, call: call, maker: ChainMaker.noneNamed, at: at, view: view, chains: chains, targets: targets)
 			call(callee, args, fn, at) then judgeCall(c, p: p, ms: ms, s: s, callee: callee, args: args, fn: fn, at: at, view: view, chains: chains, targets: targets)
 		end 'source'
 	end 'sources'
@@ -451,12 +470,12 @@ function judgeCall(c Checker, p ast.Project, mutates ms ast.ModuleState, s Count
 	let bounds = table.itemAt(chains.subjects, at: callee).bounds.calls.clone()
 	for bound in bounds 'bounds'
 		let on = boundType(p, ms: ms, t: bound.param, generics: params, given: args)
-		judgeStart(c, p: p, ms: ms, s: s, call: ast.BoundCall.make(on, requirement: bound.requirement, role: bound.role.clone()), callee: fn, at: at, view: view, chains: chains, targets: targets)
+		judgeStart(c, p: p, ms: ms, s: s, call: ast.BoundCall.make(on, requirement: bound.requirement, role: bound.role.clone()), maker: ChainMaker.of(fn), at: at, view: view, chains: chains, targets: targets)
 	end 'bounds'
 end 'judgeCall'
 
-// judgeStart adds to view what the chain finds that call starts, which callee makes, run at the node at.
-function judgeStart(c Checker, p ast.Project, mutates ms ast.ModuleState, s Count, call ast.BoundCall, callee ast.FuncID, at ast.NodeID, mutates view ChainView, mutates chains Chains, mutates targets BoundTargets)
+// judgeStart adds to view what the chain finds that call starts, which maker makes, run at the node at.
+function judgeStart(c Checker, p ast.Project, mutates ms ast.ModuleState, s Count, call ast.BoundCall, maker ChainMaker, at ast.NodeID, mutates view ChainView, mutates chains Chains, mutates targets BoundTargets)
 	let node = chainNodeOf(p, ms: ms, call: call, conformance: ownConferral, chains: chains)
 	if node == noPlace then return
 	let on = table.itemAt(chains.nodes, at: node).on
@@ -468,7 +487,7 @@ function judgeStart(c Checker, p ast.Project, mutates ms ast.ModuleState, s Coun
 	if chains.refused.has(ChainPlace.of(root), call: targetKey(targets, t: on, requirement: call.requirement, conformance: ownConferral)) then return
 	let isPast = view.judged.getOr(node, fallback: false) if view.judged.has(node) else followsPast(c, p: p, ms: ms, s: s, from: node, view: view, chains: chains, targets: targets)
 	view.judged.insert(node, value: isPast)
-	if isPast then view.past.push(ChainStart.make(root, requirement: call.requirement, on: on, callee: callee, at: at, isBoxed: call.role.isBoxed()))
+	if isPast then view.past.push(ChainStart.make(root, requirement: call.requirement, on: on, maker: maker, at: at, isBoxed: call.role.isBoxed()))
 end 'judgeStart'
 
 // MadeTypes counts the types that the calls of a chain make: each once, or where two calls of one requirement on it are given conformances that
@@ -803,14 +822,18 @@ function verifyChains(c Checker, p ast.Project, ms ast.ModuleState, mutates errs
 		if isSaidBefore(p, ms: ms, start: start, starts: c.boundTargets.refused.starts) then continue 'starts'
 		let holder = placeOf(start.root)
 		let inHolder = "" if holder == ast.noFunc else " in {startPlaceText(p, ms: ms, f: holder)}"
-		let caller = "" if start.callee == ast.noFunc else "'{funcTitle(p, ms: ms, f: start.callee)}', or what it calls, "
+		var caller = ""
+		if let maker = try start.maker.target() 'named'
+			caller = "'{funcTitle(p, ms: ms, f: maker)}', or what it calls, "
+		end 'named'
+		let byText = caller == ""
 		let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: start.requirement).name.clone()
 		let on = "'{nameOfType(p, ms: ms, t: start.on)}'"
 		let requirement = "'{funcTitle(p, ms: ms, f: start.requirement)}'"
 		// The text that starts the chain puts the value in the interface itself where it is no call that does.
-		let starts = "this value{inHolder}, put in an interface," if start.isBoxed and start.callee == ast.noFunc else "this call{inHolder}"
+		let starts = "this value{inHolder}, put in an interface," if start.isBoxed and byText else "this call{inHolder}"
 		var does = "{caller}calls {requirement} on {on}, whose method makes such a call"
-		if start.isBoxed then does = "{"" if start.callee == ast.noFunc else "{caller}puts {on} in an interface and "}the interface calls {requirement} on {on if start.callee == ast.noFunc else "it"}, whose method makes a call through a bound"
+		if start.isBoxed then does = "{"" if byText else "{caller}puts {on} in an interface and "}the interface calls {requirement} on {on if byText else "it"}, whose method makes a call through a bound"
 		failAt(c, p: p, ms: ms, node: start.at, code: diag.errChainTooLong, msg: "{starts} starts a chain of more than {madeTypesBound} types, which the check does not follow: {does} on another type, and so on. End the chain at a type whose method makes none, or declare '{name}' in one of its types, whose own call then starts a chain of its own", errs: errs)
 	end 'starts'
 end 'verifyChains'

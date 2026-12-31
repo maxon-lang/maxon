@@ -10,8 +10,8 @@ end 'CheckedCode'
 // code, so no value is checked outside a function without the name of its declaration.
 function enterContext(mutates c Checker, p ast.Project, ms ast.ModuleState, code CheckedCode, owner ast.TypeID, calls bool)
 	let within = match code 'function'
-		body(fn) gives WithinFunction.inside(fn)
-		value(_) gives WithinFunction.outside
+		body(fn) gives ast.WithinFunction.inside(fn)
+		value(_) gives ast.WithinFunction.outside
 	end 'function'
 	c.valueSite = match code 'site'
 		body(_) gives ValueSite.inFunction
@@ -52,7 +52,7 @@ end 'enterContext'
 // default shares as part of the signature, and in the value of a static let of a conditional extension, its 'where'. A
 // field's default or a raw value has its type's bounds alone. Every pass that judges code calls it first, so that none is
 // judged with what the code before it left.
-function holdBounds(mutates c Checker, p ast.Project, ms ast.ModuleState, within WithinFunction, consumes scope ScopeGuard)
+function holdBounds(mutates c Checker, p ast.Project, ms ast.ModuleState, within ast.WithinFunction, consumes scope ScopeGuard)
 	c.boundedFn = boundedBy(p, ms: ms, within: within)
 	c.extensionScope = scope
 	if let within = try givenWhere(p, ms: ms, scope: c.extensionScope, withinFn: c.boundedFn) 'given'
@@ -63,7 +63,7 @@ function holdBounds(mutates c Checker, p ast.Project, ms ast.ModuleState, within
 end 'holdBounds'
 
 // boundedBy are the bounds that hold in the code within a function: its own, where it has any.
-function boundedBy(p ast.Project, ms ast.ModuleState, within WithinFunction) returns ast.BoundsInForce
+function boundedBy(p ast.Project, ms ast.ModuleState, within ast.WithinFunction) returns ast.BoundsInForce
 	let f = try within.enclosing() otherwise return ast.BoundsInForce.unbounded
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).bounds.count() > 0 then return ast.BoundsInForce.ofFunction(f)
 	return ast.BoundsInForce.unbounded
@@ -473,7 +473,7 @@ function addMethod(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 		if field then ms.types.openEntry(nt).refused = true
 	end 'data'
 	let fid = newMethodEntry(c, p: p, ms: ms, m: m, nt: nt)
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isDestructor then ms.types.openEntry(nt).dropFunc = fid
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isDestructor then ms.types.openEntry(nt).hasDestructor = true
 	addFunction(c, p: p, ms: ms, f: m, fid: fid, nt: nt, holder: FunctionHolder.body(nt), declared: declared, errs: errs)
 end 'addMethod'
 
@@ -551,16 +551,16 @@ function namesExitCode(d ast.Decl) returns bool
 end 'namesExitCode'
 
 // checkMain checks the entry function that the module declares, which takes no parameters, returns an ExitCode and throws
-// nothing, and gives its function. It gives none after it reported each way the function is not one.
-function checkMain(mutates c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList) returns ast.FuncID
+// nothing, and gives its function. It refuses one after it reported each way the function is not one.
+function checkMain(mutates c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList) returns ast.FuncID throws Reported
 	let f = try mainDecl(p, modIdx: c.modIdx) otherwise panic("checkMain: module {c.modID} declares no {p.entry.name}")
 	if ms.tree().isAbandoned(f.id) 'abandoned'
 		// A syntax error refused the declaration, which its own error reported.
-		return ast.noFunc
+		throw Reported.refused
 	end 'abandoned'
 	let mark = errs.count()
 	checkEntryShape(c, p: p, ms: ms, f: f, errs: errs)
-	if errs.count() != mark then return ast.noFunc
+	if errs.count() != mark then throw Reported.refused
 	let fid = mainFuncOf(c, p: p, ms: ms, f: f)
 	c.entryPoints.push(fid)
 	return fid

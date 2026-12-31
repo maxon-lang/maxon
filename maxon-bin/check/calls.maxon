@@ -354,7 +354,7 @@ end 'callSibling'
 
 // methodAround is the function whose receiver a bare name reaches: the one being checked, or in a closure the function
 // around the outermost closure.
-function methodAround(c Checker) returns WithinFunction
+function methodAround(c Checker) returns ast.WithinFunction
 	return c.outerAt(0).fn.clone() if c.inClosure else c.fn.clone()
 end 'methodAround'
 
@@ -1384,7 +1384,7 @@ function refuseUnboundCall(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	let extended = ast.originOf(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface)
 	if ast.boundsExtend(ms.types, reads: p.types, bounds: ast.seenInterfaces(p, ms: ms, from: c.modID, t: content), iface: extended) 'declared'
 		let mark = errs.count()
-		requireConforms(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), arg: content, iface: extended, param: ast.selfParamOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, sig: method), inFn: WithinFunction.givingBounds(c.boundedFn), errs: errs)
+		requireConforms(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), arg: content, iface: extended, param: ast.selfParamOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, sig: method), inFn: ast.WithinFunction.givingBounds(c.boundedFn), errs: errs)
 		if errs.count() > mark then return
 	end 'declared'
 	// A conformance or a bound whose clause was refused (E2056) binds none of the interface's associated types.
@@ -1464,7 +1464,7 @@ end 'callExtensionWith'
 // of the type arguments args, whose brand arguments is (queueInstanceChecks). Its region bounds are queued where the call
 // is recorded (queueAddedCall).
 function queueExtensionBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, method ast.FuncID, args ast.TypeIDList, arguments ast.Branding = ast.Branding.unbranded)
-	queueInstanceChecks(c, p: p, ms: ms, off: off, callee: method, params: ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).generics), args: args, arguments: arguments)
+	queueInstanceChecks(c, p: p, ms: ms, off: off, callee: BoundCallee.call(method), params: ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).generics), args: args, arguments: arguments)
 end 'queueExtensionBounds'
 
 // requireNotFrozenChange refuses a call that would change or consume the contents of a frozen value.
@@ -1596,7 +1596,7 @@ function genericArguments(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		if not checkArgsExpecting(c, p: p, ms: ms, call: call, specs: specs, ordered: ordered, parts: parts, errs: errs) then throw Miss.notFound
 		return ordered
 	end 'instance'
-	return try checkedArgs(c, p: p, ms: ms, call: call, callee: callee, fn: target, names: ParamNames.declared(target), specs: filled, params: open, result: openResult, parts: parts, errs: errs)
+	return try checkedArgs(c, p: p, ms: ms, call: call, callee: callee, expansion: expansionAt(p, ms: ms, fid: target), names: ParamNames.declared(target), specs: filled, params: open, result: openResult, parts: parts, errs: errs)
 end 'genericArguments'
 
 // paramsOnInstance are the parameters of target, which has no type parameters of its own, where a call on an instance gives its type
@@ -1749,7 +1749,7 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		let receiver = givenArgumentsBrand(c, p: p, ms: ms, call: call, method: target) if fills else ast.Branding.unbranded
 		let layers = inferredArguments(c, p: p, ms: ms, params: generics, specs: declared, ordered: ordered, receiver: receiver, bindsFirst: given.count() if fills else 0)
 		for arguments in layers 'checked'
-			queueInstanceChecks(c, p: p, ms: ms, off: off, callee: target, params: generics, args: args, arguments: arguments)
+			queueInstanceChecks(c, p: p, ms: ms, off: off, callee: BoundCallee.call(target), params: generics, args: args, arguments: arguments)
 		end 'checked'
 		noteMadeInstance(c, p: p, ms: ms, method: target, args: args)
 		for arguments in layers 'bounded'
@@ -1805,7 +1805,7 @@ function unionConstructor(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	let callee = "{unionName}.{caseName}"
 	var parts = JoinedParts.create(0)
 	if isGenericMessages(p, ms: ms, t: ut) 'message'
-		let payloads = try orderWithDefaults(c, p: p, ms: ms, call: call, callee: callee, fn: ast.noFunc, names: names, specs: specs, errs: errs) otherwise return ast.failedType
+		let payloads = try orderWithDefaults(c, p: p, ms: ms, call: call, callee: callee, expansion: ast.Expansion.notExpanded, names: names, specs: specs, errs: errs) otherwise return ast.failedType
 		return constructMessage(c, p: p, ms: ms, call: call, ut: ut, caseIndex: caseIndex, ordered: payloads, errs: errs)
 	end 'message'
 	var ordered as ast.NodeIDList
@@ -1814,9 +1814,9 @@ function unionConstructor(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	if generic 'generic'
 		let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: ut).typeParams)
 		let own = ast.selfType(ms.types, reads: p.types, declTy: ut)
-		ordered = try checkedArgs(c, p: p, ms: ms, call: call, callee: callee, fn: ast.noFunc, names: names, specs: specs, params: params, result: own, parts: parts, errs: errs) otherwise return ast.failedType
+		ordered = try checkedArgs(c, p: p, ms: ms, call: call, callee: callee, expansion: ast.Expansion.notExpanded, names: names, specs: specs, params: params, result: own, parts: parts, errs: errs) otherwise return ast.failedType
 	end 'generic' else 'plain'
-		ordered = try bindArgs(c, p: p, ms: ms, call: call, callee: callee, fn: ast.noFunc, names: names, specs: specs, argsChecked: false, arguments: arguments, errs: errs) otherwise return ast.failedType
+		ordered = try bindArgs(c, p: p, ms: ms, call: call, callee: callee, expansion: ast.Expansion.notExpanded, names: names, specs: specs, argsChecked: false, arguments: arguments, errs: errs) otherwise return ast.failedType
 	end 'plain'
 	return constructCase(c, p: p, ms: ms, call: call, ut: ut, caseIndex: caseIndex, ordered: ordered, parts: parts, bound: not generic, errs: errs)
 end 'unionConstructor'
@@ -2100,7 +2100,9 @@ function constructCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	info.ordered = ordered
 	info.unionTy = resolved
 	info.takeSpecs(specs)
-	info.method = ast.messageOfCase(p, ms: ms, u: resolved, caseIndex: caseIndex)
+	if let message = try ast.messageOfCase(p, ms: ms, u: resolved, caseIndex: caseIndex) 'delivers'
+		info.method = message
+	end 'delivers'
 	c.typing.calls.insert(call as Count, value: freeze(info))
 	return resolved
 end 'constructCase'
@@ -2421,7 +2423,7 @@ end 'signatureCall'
 // where sends says so it refuses one that lends a frozen value's contents.
 function recordsCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, consumes info ast.CallInfo, names ParamNames, argsChecked bool, sends bool, mutates errs diag.ErrorList) returns bool
 	var bound = info
-	let ordered = try bindArgs(c, p: p, ms: ms, call: call, callee: callee, fn: bound.fn, names: names, specs: bound.paramSpecs, argsChecked: argsChecked, arguments: Arguments.parameters, errs: errs) otherwise return false
+	let ordered = try bindArgs(c, p: p, ms: ms, call: call, callee: callee, expansion: expansionAt(p, ms: ms, fid: bound.fn), names: names, specs: bound.paramSpecs, argsChecked: argsChecked, arguments: Arguments.parameters, errs: errs) otherwise return false
 	bound.ordered = ordered
 	if sends 'sends'
 		if not requireNoFrozenContents(c, p: p, ms: ms, call: call, info: bound, errs: errs) then return false
@@ -2435,7 +2437,7 @@ end 'recordsCall'
 function copyCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	if not requireCopyable(c, p: p, ms: ms, call: call, t: t, errs: errs) then return ast.failedType
 	var info = ast.CallInfo.make(ast.CallKind.callCopy, fn: ast.noFunc, receiverTy: t)
-	let ordered = try bindArgs(c, p: p, ms: ms, call: call, callee: ast.cloneMethod, fn: ast.noFunc, names: ParamNames.unnamed, specs: ast.ParamSpecList.create(0), argsChecked: false, arguments: Arguments.parameters, errs: errs) otherwise return ast.failedType
+	let ordered = try bindArgs(c, p: p, ms: ms, call: call, callee: ast.cloneMethod, expansion: ast.Expansion.notExpanded, names: ParamNames.unnamed, specs: ast.ParamSpecList.create(0), argsChecked: false, arguments: Arguments.parameters, errs: errs) otherwise return ast.failedType
 	info.ordered = ordered
 	c.typing.calls.insert(call as Count, value: freeze(info))
 	return t
