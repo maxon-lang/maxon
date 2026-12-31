@@ -348,7 +348,11 @@ function collectionOpenGap(box Count, index Count, elementBytes Count) returns C
 	_ = collectionExtend(box, count: 1, elementBytes: elementBytes)
 	let at = collectionPlace(box, index: index, elementBytes: elementBytes)
 	let moving = collectionBytes(__Raw.wrappingSub(length, right: index), elementBytes: elementBytes)
-	if moving != 0 then copyBackward(at, target: __Raw.wrappingAdd(at, right: elementBytes), count: moving)
+	if moving > mostLoopBytes 'long'
+		copyBackwardLong(at, target: __Raw.wrappingAdd(at, right: elementBytes), count: moving)
+	end 'long' else if moving != 0 'short'
+		copyBackward(at, target: __Raw.wrappingAdd(at, right: elementBytes), count: moving)
+	end 'short'
 	return at
 end 'collectionOpenGap'
 
@@ -367,8 +371,13 @@ function collectionCloseGap(box Count, index Count, elementBytes Count)
 	let at = collectionPlace(box, index: index, elementBytes: elementBytes)
 	let following = __Raw.wrappingSub(__Raw.wrappingSub(length, right: index), right: 1)
 	let moving = collectionBytes(following, elementBytes: elementBytes)
-	if moving != 0 then copyForward(__Raw.wrappingAdd(at, right: elementBytes), target: at, count: moving)
+	// Stored before the move, so that nothing is live across the call of a long move and a short one saves no register for it.
 	__Raw.storeWord(box, offset: arrayLengthOffset, value: __Raw.wrappingSub(length, right: 1))
+	if moving > mostLoopBytes 'long'
+		copyForwardLong(__Raw.wrappingAdd(at, right: elementBytes), target: at, count: moving)
+	end 'long' else if moving != 0 'short'
+		copyForward(__Raw.wrappingAdd(at, right: elementBytes), target: at, count: moving)
+	end 'short'
 end 'collectionCloseGap'
 
 // fillBytes writes count copies of a byte from target on, count above 0: the whole words with fillWords, then the bytes
@@ -385,11 +394,12 @@ function fillBytes(target Count, count Count, value Byte)
 end 'fillBytes'
 
 // fillWords writes copies of a word over bytes bytes from target on, a whole number of words: two words at a time with a
-// vector store, then the word left.
+// vector store, then the word left. The vectors' bytes are counted before the loop, which is then a store, an add and a branch.
 function fillWords(target Count, bytes Count, word Count)
 	let block = __Raw.vectorOfWords(word, high: word)
+	let blocks = __Raw.wrappingSub(bytes, right: bytes mod fillStoreBytes)
 	var at = 0 as Count
-	while __Raw.wrappingAdd(at, right: fillStoreBytes) <= bytes 'blocks'
+	while at < blocks 'blocks'
 		__Raw.vectorStore(target, offset: at, value: block)
 		at = __Raw.wrappingAdd(at, right: fillStoreBytes)
 	end 'blocks'

@@ -452,6 +452,94 @@ function copyForward(source Count, target Count, count Count)
 	end 'bytes'
 end 'copyForward'
 
+// mostLoopBytes is the most bytes of an overlapping move that is made a word at a time, by copyForward or copyBackward, which
+// are copied into their callers; past it a caller takes copyForwardLong or copyBackwardLong. A caller chooses, since a function
+// that held a loop of words and called the long form would not be copied into it, and a short move would pay a call.
+let mostLoopBytes = 32 as Count
+
+// moveShortBytes is the most bytes that moveShort moves: four vectors.
+let moveShortBytes = 64 as Count
+
+// copyForwardLong is copyForward of more than mostLoopBytes bytes: moveShort up to moveShortBytes, copyForwardVectors past it.
+function copyForwardLong(source Count, target Count, count Count)
+	sanitizeRange("rt.copyForward", address: source, count: count)
+	if count <= moveShortBytes 'short'
+		moveShort(source, target: target, count: count)
+		return
+	end 'short'
+	copyForwardVectors(source, target: target, count: count)
+end 'copyForwardLong'
+
+// copyBackwardLong is copyForwardLong of places where a target above the source may overlap it.
+function copyBackwardLong(source Count, target Count, count Count)
+	if count <= moveShortBytes 'short'
+		moveShort(source, target: target, count: count)
+		return
+	end 'short'
+	copyBackwardVectors(source, target: target, count: count)
+end 'copyBackwardLong'
+
+// moveShort moves more than mostLoopBytes and at most moveShortBytes bytes between places that may overlap, either way: pieces
+// from the start and pieces that end with the bytes, every one read before any is written (Go's memmove of a short count).
+// A move made again at once over the same place waits here, a load across two stores of the move before it until they reach
+// the cache; with other work in between, as an array's insert or remove has, it is faster than the words.
+function moveShort(source Count, target Count, count Count)
+	let last = __Raw.wrappingSub(count, right: spanTripBytes)
+	let final = __Raw.wrappingSub(count, right: spanVectorBytes)
+	let first = __Raw.vectorLoad(source, offset: 0)
+	let second = __Raw.vectorLoad(source, offset: spanVectorBytes)
+	let third = __Raw.vectorLoad(source, offset: last)
+	let fourth = __Raw.vectorLoad(source, offset: final)
+	__Raw.vectorStore(target, offset: 0, value: first)
+	__Raw.vectorStore(target, offset: spanVectorBytes, value: second)
+	__Raw.vectorStore(target, offset: last, value: third)
+	__Raw.vectorStore(target, offset: final, value: fourth)
+end 'moveShort'
+
+// copyForwardVectors is copyForward of more than moveShortBytes bytes: two vectors a trip, from the first place past the target's
+// start that is on a vector's boundary, each pair read before it is written. The first vector of the source and the last two,
+// which the trips may write over, are read before the first trip (Go's memmove, which aligns the target of a long copy).
+function copyForwardVectors(source Count, target Count, count Count)
+	let head = __Raw.vectorLoad(source, offset: 0)
+	let last = __Raw.wrappingSub(count, right: spanTripBytes)
+	let final = __Raw.wrappingSub(count, right: spanVectorBytes)
+	let third = __Raw.vectorLoad(source, offset: last)
+	let fourth = __Raw.vectorLoad(source, offset: final)
+	var at = __Raw.wrappingSub(spanVectorBytes, right: target and (spanVectorBytes - 1))
+	while at < last 'trips'
+		let next = __Raw.wrappingAdd(at, right: spanVectorBytes)
+		let first = __Raw.vectorLoad(source, offset: at)
+		let second = __Raw.vectorLoad(source, offset: next)
+		__Raw.vectorStore(target, offset: at, value: first)
+		__Raw.vectorStore(target, offset: next, value: second)
+		at = __Raw.wrappingAdd(at, right: spanTripBytes)
+	end 'trips'
+	__Raw.vectorStore(target, offset: 0, value: head)
+	__Raw.vectorStore(target, offset: last, value: third)
+	__Raw.vectorStore(target, offset: final, value: fourth)
+end 'copyForwardVectors'
+
+// copyBackwardVectors is copyForwardVectors from the end down: its trips start at the last vector's boundary of the target,
+// and it reads the source's first two vectors and last one before them.
+function copyBackwardVectors(source Count, target Count, count Count)
+	let first = __Raw.vectorLoad(source, offset: 0)
+	let second = __Raw.vectorLoad(source, offset: spanVectorBytes)
+	let final = __Raw.wrappingSub(count, right: spanVectorBytes)
+	let tail = __Raw.vectorLoad(source, offset: final)
+	var left = __Raw.wrappingSub(count, right: __Raw.wrappingAdd(target, right: count) and (spanVectorBytes - 1))
+	while left > spanTripBytes 'trips'
+		left = __Raw.wrappingSub(left, right: spanTripBytes)
+		let next = __Raw.wrappingAdd(left, right: spanVectorBytes)
+		let third = __Raw.vectorLoad(source, offset: left)
+		let fourth = __Raw.vectorLoad(source, offset: next)
+		__Raw.vectorStore(target, offset: left, value: third)
+		__Raw.vectorStore(target, offset: next, value: fourth)
+	end 'trips'
+	__Raw.vectorStore(target, offset: final, value: tail)
+	__Raw.vectorStore(target, offset: 0, value: first)
+	__Raw.vectorStore(target, offset: spanVectorBytes, value: second)
+end 'copyBackwardVectors'
+
 // stringCStr is the cstring of a String: its two words as they are, which a cstring's drop and copy leave alone.
 function stringCStr(text String) returns String
 	return __Raw.stringOfWords(__Raw.stringFirstWord(text), second: __Raw.stringSecondWord(text))

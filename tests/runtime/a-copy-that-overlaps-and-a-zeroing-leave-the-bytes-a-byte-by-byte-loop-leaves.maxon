@@ -1,0 +1,216 @@
+// copyForward and copyBackward, their long forms, moveBytes, an array's insert and remove and zeroRange held to a loop of single
+// bytes: every count to testMostCounted with every distance to testMostApart between source and target, then counts far past the
+// word loops, from starts that pass through every offset of a vector. The buffer is compared whole, so a byte written beside the
+// target is seen.
+// model-end: costs: tens of thousands of runs, each of which sets a buffer, loops over it and compares it
+//> 56016 copies toward the start, 56016 toward the end, 4816 zeroings and 820 gaps of an array left every byte as the loop did
+
+let testMostCounted = 300 as Count
+
+let testMostApart = 64 as Count
+
+// The long counts, at and beside a power of two, and the distances they are copied over: beside the sizes of a word, a vector,
+// a trip and the most that a short copy moves, and past a page.
+let testLongCounts = [511, 512, 513, 4095, 4096, 4097, 65536, 70001]
+
+let testLongApart = [1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 4097]
+
+let testMostLong = 70001 as Count
+
+let testMostLongApart = 4097 as Count
+
+// The offsets of a vector that a start passes through, and the bytes left unused on either side of what a run touches.
+let testStarts = 16 as Count
+
+let testGuardBytes = 32 as Count
+
+// The forms that move a count of bytes between two places of one buffer: the word loop, the long form, which takes a count
+// past mostLoopBytes, and moveBytes, which chooses among them.
+enum testForm
+	words
+	long
+	chosen
+end 'testForm'
+
+// testWordMove is the word loop of the direction, and testLongMove the long form.
+function testWordMove(source Count, target Count, count Count, down bool)
+	if down 'below'
+		copyForward(source, target: target, count: count)
+	end 'below' else 'above'
+		copyBackward(source, target: target, count: count)
+	end 'above'
+end 'testWordMove'
+
+function testLongMove(source Count, target Count, count Count, down bool)
+	if down 'below'
+		copyForwardLong(source, target: target, count: count)
+	end 'below' else 'above'
+		copyBackwardLong(source, target: target, count: count)
+	end 'above'
+end 'testLongMove'
+
+// testRoom is a buffer to run one case in, the same bytes as they were before any run and those the loop says it should end as.
+type testRoom
+	var held as Count
+	var before as Count
+	var wanted as Count
+	var room as Count
+
+	static function sized(room Count) returns testRoom
+		let before = alloc(room)
+		for i in 0 upto room 'fill'
+			__Raw.storeByte(before, offset: i, value: ((i mod 251) and 0xFF) as Byte)
+		end 'fill'
+		return testRoom{held: alloc(room), before: before, wanted: alloc(room), room: room}
+	end 'sized'
+
+	// copied runs one copy of count bytes between two places apart bytes apart by a form, the target below the source where down
+	// says, and is whether the buffer ends as a loop that reads the bytes from before the copy leaves it.
+	function copied(start Count, count Count, apart Count, down bool, form testForm) returns bool
+		let span = testSpan(start, count: count, apart: apart)
+		__Raw.copyBytes(before, target: held, count: span)
+		__Raw.copyBytes(before, target: wanted, count: span)
+		let low = __Raw.wrappingAdd(testGuardBytes, right: start)
+		let high = __Raw.wrappingAdd(low, right: apart)
+		let from = high if down else low
+		let to = low if down else high
+		for i in 0 upto count 'reference'
+			__Raw.storeByte(wanted, offset: __Raw.wrappingAdd(to, right: i), value: __Raw.loadByte(before, offset: __Raw.wrappingAdd(from, right: i)))
+		end 'reference'
+		let source = __Raw.wrappingAdd(held, right: from)
+		let target = __Raw.wrappingAdd(held, right: to)
+		match form 'form'
+			words then testWordMove(source, target: target, count: count, down: down)
+			long then testLongMove(source, target: target, count: count, down: down)
+			chosen then moveBytes(source, target: target, count: count)
+		end 'form'
+		return bytesEqual(held, other: wanted, count: span)
+	end 'copied'
+
+	// zeroed is copied of a zeroing of count bytes.
+	function zeroed(start Count, count Count) returns bool
+		let span = testSpan(start, count: count, apart: 0)
+		__Raw.copyBytes(before, target: held, count: span)
+		__Raw.copyBytes(before, target: wanted, count: span)
+		let from = __Raw.wrappingAdd(testGuardBytes, right: start)
+		for i in 0 upto count 'reference'
+			__Raw.storeByte(wanted, offset: __Raw.wrappingAdd(from, right: i), value: 0)
+		end 'reference'
+		zeroRange(held, from: from, count: zeroedSpan(0, to: count))
+		return bytesEqual(held, other: wanted, count: span)
+	end 'zeroed'
+
+	// testSpan is the bytes of the buffer that a run sets and compares: what it touches and a guard on either side.
+	function testSpan(start Count, count Count, apart Count) returns Count
+		let span = __Raw.wrappingAdd(__Raw.wrappingAdd(testGuardBytes + testGuardBytes, right: start), right: __Raw.wrappingAdd(count, right: apart))
+		if span > room then panic("a run past the buffer")
+		return span
+	end 'testSpan'
+
+	function dropped(consumes self)
+		free(held)
+		free(before)
+		free(wanted)
+	end 'dropped'
+end 'testRoom'
+
+typealias testWords = Array with Count
+
+// Arrays long enough that a gap moves fewer bytes than mostLoopBytes and more of them.
+let testMostElements = 40 as Count
+
+type testTally
+	var moved as Count
+	var down as Count
+	var up as Count
+	var zeroings as Count
+	var wrong as Count
+
+	static function new() returns testTally
+		return testTally{moved: 0, down: 0, up: 0, zeroings: 0, wrong: 0}
+	end 'new'
+
+	// copies runs a count and a distance both ways by each form that takes the count.
+	function copies(mutates self, room testRoom, start Count, count Count, apart Count)
+		one(room, start: start, count: count, apart: apart, form: testForm.words)
+		one(room, start: start, count: count, apart: apart, form: testForm.chosen)
+		if count > mostLoopBytes then one(room, start: start, count: count, apart: apart, form: testForm.long)
+	end 'copies'
+
+	function one(mutates self, room testRoom, start Count, count Count, apart Count, form testForm)
+		if not room.copied(start, count: count, apart: apart, down: true, form: form) then miss("down", count: count, apart: apart)
+		down = __Raw.wrappingAdd(down, right: 1)
+		if not room.copied(start, count: count, apart: apart, down: false, form: form) then miss("up", count: count, apart: apart)
+		up = __Raw.wrappingAdd(up, right: 1)
+	end 'one'
+
+	// gaps inserts an element at every index of an array of every length to testMostElements and takes it out again, holding
+	// each element to where a move by one leaves it.
+	function gaps(mutates self)
+		for length in 0 upto testMostElements 'lengths'
+			for index in 0 upto length + 1 'indexes'
+				var held = testWords.create(0)
+				for i in 0 upto length 'fill'
+					held.push(i + 1)
+				end 'fill'
+				held.insert(index, value: 0)
+				for i in 0 upto length + 1 'inserted'
+					var expected = 0 as Count
+					if i < index then expected = i + 1
+					if i > index then expected = i
+					if (try held.get(i) otherwise panic("an element past the array")) != expected then miss("insert", count: length, apart: index)
+				end 'inserted'
+				_ = try held.remove(index) otherwise panic("no element to remove")
+				for i in 0 upto length 'removed'
+					if (try held.get(i) otherwise panic("an element past the array")) != i + 1 then miss("remove", count: length, apart: index)
+				end 'removed'
+				moved = __Raw.wrappingAdd(moved, right: 1)
+			end 'indexes'
+		end 'lengths'
+	end 'gaps'
+
+	function zeroing(mutates self, room testRoom, start Count, count Count)
+		if not room.zeroed(start, count: count) then miss("zeroing", count: count, apart: start)
+		zeroings = __Raw.wrappingAdd(zeroings, right: 1)
+	end 'zeroing'
+
+	// miss prints the first runs that went wrong.
+	function miss(mutates self, what String, count Count, apart Count)
+		wrong = __Raw.wrappingAdd(wrong, right: 1)
+		if wrong <= testMostReported then print("wrong: {what} of {count} bytes, {apart} apart\n")
+	end 'miss'
+end 'testTally'
+
+let testMostReported = 8 as Count
+
+function main() returns ExitCode
+	var tally = testTally.new()
+	let short = testRoom.sized(testGuardBytes + testGuardBytes + testStarts + testMostCounted + testMostApart)
+	for count in 0 upto testMostCounted + 1 'counts'
+		for apart in 1 upto testMostApart + 1 'distances'
+			tally.copies(short, start: __Raw.wrappingAdd(count, right: apart) mod testStarts, count: count, apart: apart)
+		end 'distances'
+	end 'counts'
+	for count in 1 upto testMostCounted + 1 'zeroed'
+		for start in 0 upto testStarts 'starts'
+			tally.zeroing(short, start: start, count: count)
+		end 'starts'
+	end 'zeroed'
+	let long = testRoom.sized(testGuardBytes + testGuardBytes + testStarts + testMostLong + testMostLongApart)
+	for (i, count) in testLongCounts.enumerated() 'long'
+		for (j, apart) in testLongApart.enumerated() 'apart'
+			tally.copies(long, start: __Raw.wrappingAdd(i as Count, right: j as Count) mod testStarts, count: count as Count, apart: apart as Count)
+		end 'apart'
+		tally.zeroing(long, start: 0, count: count as Count)
+		tally.zeroing(long, start: __Raw.wrappingAdd(i as Count, right: 1), count: count as Count)
+	end 'long'
+	tally.gaps()
+	long.dropped()
+	short.dropped()
+	if tally.wrong != 0 'bad'
+		print("{tally.wrong} runs went wrong\n")
+		return 1
+	end 'bad'
+	print("{tally.down} copies toward the start, {tally.up} toward the end, {tally.zeroings} zeroings and {tally.moved} gaps of an array left every byte as the loop did\n")
+	return 0
+end 'main'

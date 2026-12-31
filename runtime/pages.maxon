@@ -1096,22 +1096,12 @@ function zeroedSpan(from Count, to Count) returns ZeroedBytes
 	return try __Raw.wrappingSub(to, right: from) as ZeroedBytes otherwise panic("runtime: a span to zero that is empty")
 end 'zeroedSpan'
 
-// zeroRange zeroes count bytes of a block from an offset: the bytes up to a word, the words, then the bytes left.
+// zeroRange zeroes count bytes of a block from an offset. It does not clear in chunks, as Go's memclrNoHeapPointersChunked does
+// so that a long clear can be preempted: no end of a chunk would be a place to stop. The monitor stops no code of the runtime's
+// (preemptibleAt) but at a return, the clear of a new run is on the worker's stack, where no green thread is stopped
+// (stopHeldOff), and a kept run is at most largeKeptBytes.
 function zeroRange(block Count, from Count, count ZeroedBytes)
-	let to = __Raw.wrappingAdd(from, right: count as Count)
-	var at = from
-	while at < to and (at and (wordBytes - 1)) != 0 'head'
-		__Raw.storeByte(block, offset: at, value: 0)
-		at = __Raw.wrappingAdd(at, right: 1)
-	end 'head'
-	while __Raw.wrappingAdd(at, right: wordBytes) <= to 'words'
-		__Raw.storeWord(block, offset: at, value: 0)
-		at = __Raw.wrappingAdd(at, right: wordBytes)
-	end 'words'
-	while at < to 'tail'
-		__Raw.storeByte(block, offset: at, value: 0)
-		at = __Raw.wrappingAdd(at, right: 1)
-	end 'tail'
+	fillBytes(__Raw.wrappingAdd(block, right: from), count: count as Count, value: 0 as Byte)
 end 'zeroRange'
 
 // arenaOf is the arena of the page heap that holds an address, Go's spanOf up to its heapArena (mheap.go): the arena that holds
