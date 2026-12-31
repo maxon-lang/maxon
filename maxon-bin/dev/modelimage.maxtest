@@ -252,7 +252,7 @@ end 'a lowered call passes its arguments in the order the entries of the runtime
 
 // runOnModel runs the program compiled from file on the machine model, with the file as its one argument, no environment and no
 // input, under seed 0, doing what races says with a race.
-function runOnModel(program ModelProgram, file String, schedule model.Schedule, steps Count, races model.RaceMode) returns model.ModelOutcome
+function runOnModel(program ModelProgram, file String, schedule dev.model.Schedule, steps Count, races dev.model.RaceMode) returns dev.model.ModelOutcome
 	return program.run([file.clone()] as ast.StringList, env: ast.StringList.create(0), input: ByteArray.create(0), seed: 0, schedule: schedule, steps: steps, races: races)
 end 'runOnModel'
 
@@ -270,13 +270,13 @@ function assertRunsAsNativeUnder(name String, searched bool, layout ast.LayoutPu
 	let expect = driver.readExpectation(file, errs: errs)
 	if errs.count() > 0 then panic("model run: the directives of {name} do not read: {driver.joinErrors(errs)}")
 	let program = modelProgramAt(file, layout: layout)
-	var schedule = model.Schedule.roundRobin
-	if searched then schedule = model.Schedule.searched(program.calibrated([file.clone()] as ast.StringList, env: ast.StringList.create(0), input: ByteArray.create(0), steps: model.stepBound).switchPoints, processors: casewords.ProcessorChoices.every(), start: model.SearchStart.wholeRun)
-	let outcome = runOnModel(program, file: file, schedule: schedule, steps: model.stepBound, races: model.RaceMode.ends)
+	var schedule = dev.model.Schedule.roundRobin
+	if searched then schedule = dev.model.Schedule.searched(program.calibrated([file.clone()] as ast.StringList, env: ast.StringList.create(0), input: ByteArray.create(0), steps: dev.model.stepBound).switchPoints, processors: casewords.ProcessorChoices.every(), start: dev.model.SearchStart.wholeRun)
+	let outcome = runOnModel(program, file: file, schedule: schedule, steps: dev.model.stepBound, races: dev.model.RaceMode.ends)
 	assertModelExit(name, outcome: outcome, expect: expect)
 end 'assertRunsAsNativeUnder'
 
-function assertModelExit(name String, consumes outcome model.ModelOutcome, expect driver.Expectation)
+function assertModelExit(name String, consumes outcome dev.model.ModelOutcome, expect driver.Expectation)
 	let text = outcome.text()
 	match consumes outcome.ending 'ending'
 		exited(code) then assertExited(name, code: code, out: outcome.out, err: outcome.err, expect: expect)
@@ -345,23 +345,23 @@ end 'writtenSource'
 
 // outcomeOfSource runs source, a test of the runtime called name, on the machine model for at most steps steps, and gives how it
 // ended with the link name of its main and the addresses of main and of the code's start.
-function outcomeOfSource(name String, source String, steps Count, races model.RaceMode) returns SourceRun
+function outcomeOfSource(name String, source String, steps Count, races dev.model.RaceMode) returns SourceRun
 	let program = modelProgramOfSource(name, source: source)
 	let main = mainOf(routineSteps(program.image.linked, symbol: ir.rtSymbol(ir.Rt.rtMainGreen)))
 	let mainAt = driver.resolved(program.image.linked, symbol: main)
 	let codeStart = driver.resolved(program.image.linked, symbol: ir.rtSymbol(ir.Rt.rtCodeStart))
-	let outcome = runOnModel(program, file: name, schedule: model.Schedule.roundRobin, steps: steps, races: races)
+	let outcome = runOnModel(program, file: name, schedule: dev.model.Schedule.roundRobin, steps: steps, races: races)
 	return SourceRun.make(outcome, main: main, mainAt: mainAt, codeStart: codeStart)
 end 'outcomeOfSource'
 
 // SourceRun is how the run of a program's source ended, the link name of the program's main, and where main and the code start.
 type SourceRun
-	var outcome as model.ModelOutcome
+	var outcome as dev.model.ModelOutcome
 	var main as String
 	var mainAt as Count
 	var codeStart as Count
 
-	static function make(consumes outcome model.ModelOutcome, consumes main String, mainAt Count, codeStart Count) returns SourceRun
+	static function make(consumes outcome dev.model.ModelOutcome, consumes main String, mainAt Count, codeStart Count) returns SourceRun
 		return SourceRun{outcome: outcome, main: main, mainAt: mainAt, codeStart: codeStart}
 	end 'make'
 end 'SourceRun'
@@ -381,11 +381,11 @@ end 'zeroPadded'
 
 // assertFaultLine runs source, a test of the runtime called name, on the machine model, which must end as the runtime's fault
 // handler ends a program whose main a memory fault stopped: the door's exit, and the line of an invalid access whose faulting
-// address is main's model.interruptOffset past its start and whose base is the code's start.
+// address is main's dev.model.interruptOffset past its start and whose base is the code's start.
 function assertFaultLine(name String, source String)
-	let run = outcomeOfSource(name, source: source, steps: model.stepBound, races: model.RaceMode.ends)
+	let run = outcomeOfSource(name, source: source, steps: dev.model.stepBound, races: dev.model.RaceMode.ends)
 	let text = run.outcome.text()
-	let line = "{backend.faultLineOpening(target.Fault.accessViolation)}{paddedHex(ir.wrapAdd(run.mainAt, b: model.interruptOffset))}{backend.diagBaseTag()}{paddedHex(run.codeStart)}\n"
+	let line = "{backend.faultLineOpening(target.Fault.accessViolation)}{paddedHex(ir.wrapAdd(run.mainAt, b: dev.model.interruptOffset))}{backend.diagBaseTag()}{paddedHex(run.codeStart)}\n"
 	let err = String.from(run.outcome.err)
 	if not err.startsWith(line) then panic("model run: {name} wrote {err} to its standard error, which does not open with {line}")
 	match consumes run.outcome.ending 'ending'
@@ -401,7 +401,7 @@ end 'assertExitCode'
 // assertExitsWriting runs source, a test of the runtime called name, on the machine model, which must exit 0 having written to
 // its standard output what expected, which label names, holds.
 function assertExitsWriting(name String, source String, expected String, label String)
-	let run = outcomeOfSource(name, source: source, steps: model.stepBound, races: model.RaceMode.ends)
+	let run = outcomeOfSource(name, source: source, steps: dev.model.stepBound, races: dev.model.RaceMode.ends)
 	let text = run.outcome.text()
 	match consumes run.outcome.ending 'ending'
 		exited(code) then assertExitCode(name, code: code, expected: 0)
@@ -435,7 +435,7 @@ end 'a handler runs on the machine model on its frame, and rt_sigreturn resumes 
 let blockedFaultSource = "let segvSet = 1024 as Count\n\nfunction main() returns ExitCode\n\tlet set = alloc(wordBytes)\n\t__Raw.storeWord(set, offset: 0, value: segvSet)\n\t_ = __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigBlock, arg2: set, arg3: 0, arg4: linuxSignalMaskBytes)\n\tif __Raw.loadWord(65536, offset: 0) == 0 then return 1\n\treturn 0\nend 'main'\n"
 
 test 'a fault whose signal the thread blocks ends the process on the machine model by the signal, past its handler'
-	let run = outcomeOfSource("blocked-fault", source: blockedFaultSource, steps: model.stepBound, races: model.RaceMode.ends)
+	let run = outcomeOfSource("blocked-fault", source: blockedFaultSource, steps: dev.model.stepBound, races: dev.model.RaceMode.ends)
 	let text = run.outcome.text()
 	match consumes run.outcome.ending 'ending'
 		signal(signal, symbol) then assertKilledIn(signal, symbol: symbol, main: run.main)
@@ -456,7 +456,7 @@ let spinningSource = "function main() returns ExitCode\n\tvar n = 0 as Count\n\t
 let spinningSteps = 2000000 as Count
 
 // foundBy is what oracle found at the end of the run, which ended in nothing else.
-function foundBy(oracle interp.Oracle, run SourceRun) returns String
+function foundBy(oracle dev.interp.Oracle, run SourceRun) returns String
 	let text = run.outcome.text()
 	let failure = match run.outcome.ending 'ending'
 		found(failure) gives failure.clone()
@@ -468,14 +468,14 @@ end 'foundBy'
 
 // assertFinds runs source, a test of the runtime called name, on the machine model for at most steps steps, which oracle must end
 // with a finding that holds wanted.
-function assertFinds(oracle interp.Oracle, name String, source String, steps Count, wanted String)
-	let found = foundBy(oracle, run: outcomeOfSource(name, source: source, steps: steps, races: model.RaceMode.ends))
+function assertFinds(oracle dev.interp.Oracle, name String, source String, steps Count, wanted String)
+	let found = foundBy(oracle, run: outcomeOfSource(name, source: source, steps: steps, races: dev.model.RaceMode.ends))
 	if not found.contains(wanted) then panic("model run: the finding in {name} says \"{found}\", not \"{wanted}\"")
 end 'assertFinds'
 
 test 'a run that is not over after the steps it was given ends on the machine model as a livelock found in main'
-	let run = outcomeOfSource("spinning", source: spinningSource, steps: spinningSteps, races: model.RaceMode.ends)
-	let found = foundBy(interp.Oracle.livelock, run: run)
+	let run = outcomeOfSource("spinning", source: spinningSource, steps: spinningSteps, races: dev.model.RaceMode.ends)
+	let found = foundBy(dev.interp.Oracle.livelock, run: run)
 	let wanted = "more than {spinningSteps} steps, the last in {run.main}, block "
 	if not found.startsWith(wanted) then panic("model run: the livelock says \"{found}\", which does not begin \"{wanted}\"")
 	if run.outcome.steps != spinningSteps + 1 then panic("model run: the spinning program took {run.outcome.steps} steps, not the {spinningSteps} it was given and the one that passed them")
@@ -485,7 +485,7 @@ end 'a run that is not over after the steps it was given ends on the machine mod
 let aloneSource = "function main() returns ExitCode\n\tsleepMs(0)\n\t_ = signalsBlockedWith(signalSetBit(preemptionSignal))\n\tlet word = __Raw.frameBuffer(wordBytes)\n\t__Raw.storeWord(word, offset: 0, value: 0)\n\t_ = __Raw.syscall4(linuxSysFutex, arg1: word, arg2: linuxFutexWait or linuxFutexPrivateFlag, arg3: 0, arg4: 0)\n\treturn 0\nend 'main'\n"
 
 test 'a run in which only the monitor goes on ends on the machine model as a hang, long before its steps are taken'
-	assertFinds(interp.Oracle.hang, name: "alone", source: aloneSource, steps: spinningSteps, wanted: "only the monitor goes on")
+	assertFinds(dev.interp.Oracle.hang, name: "alone", source: aloneSource, steps: spinningSteps, wanted: "only the monitor goes on")
 end 'a run in which only the monitor goes on ends on the machine model as a hang, long before its steps are taken'
 
 // heldFreezeSource is a program whose dump waits until every running green thread has stopped (testHoldFreeze), and whose main never
@@ -493,7 +493,7 @@ end 'a run in which only the monitor goes on ends on the machine model as a hang
 let heldFreezeSource = "function main() returns ExitCode\n\tsleepMs(0)\n\ttestHoldsChange(schedulerOfThread(), clear: 0, add: testHoldFreeze)\n\tvar n = 0 as Count\n\twhile n < 1 'spin'\n\t\tn = __Raw.wrappingAdd(n, right: 0)\n\tend 'spin'\n\treturn 0\nend 'main'\n"
 
 test 'a finding in a run whose freeze a test holds reports the whole dump, with the thread that the finding stood still as running'
-	let run = outcomeOfSource("held-freeze", source: heldFreezeSource, steps: spinningSteps, races: model.RaceMode.ends)
+	let run = outcomeOfSource("held-freeze", source: heldFreezeSource, steps: spinningSteps, races: dev.model.RaceMode.ends)
 	let text = run.outcome.text()
 	for wanted in ["the livelock oracle failed: ", "which did not stop in time", "maxon: SIGQUIT: end of runtime state"] 'lines'
 		if not text.contains(wanted) then panic("model run: the report of a held freeze does not say \"{wanted}\": {text}")
@@ -543,7 +543,7 @@ test 'a run that passes its limit in any step of a sleep and of its call reports
 	var within = false
 	var after = false
 	for more in 0 upto sleepingRuns 'limits'
-		let outcome = runOnModel(program, file: file, schedule: model.Schedule.roundRobin, steps: sleepingSteps + more, races: model.RaceMode.ends)
+		let outcome = runOnModel(program, file: file, schedule: dev.model.Schedule.roundRobin, steps: sleepingSteps + more, races: dev.model.RaceMode.ends)
 		let text = outcome.text()
 		if not text.contains("the livelock oracle failed: ") then panic("model run: the sleeping program ended as {text}, not as a livelock")
 		if not text.contains("maxon: SIGQUIT: end of runtime state") then panic("model run: the livelock past {sleepingSteps + more} steps reports no whole dump: {text}")

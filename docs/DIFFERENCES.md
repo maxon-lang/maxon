@@ -3002,7 +3002,7 @@
   deadline ends the send of even a small file and takes back what had arrived, and a client version runs two of them at a time for
   the whole system. The end of the file is no slice: a deadline that passes once the whole file has gone ends no send. The interpreter sends
   the file's bytes from the handle's position on its loopback as `sendFrom` sends a buffer's, a count drawn from 1 up to what the peer has
-  room for, and moves the position past it (`maxon-bin/interp/socket.maxon`). No green thread is tied to an idle socket: the arm is the record in the entry's state
+  room for, and moves the position past it (`maxon-bin/dev/interp/socket.maxon`). No green thread is tied to an idle socket: the arm is the record in the entry's state
   word (the record plus 1, beside a green thread's address), set by one compare-exchange and no system call, since the
   registration stays edge-triggered; an event delivers it without a green thread or a processor, onto the take's list where
   its service is idle and behind the behaviour ahead where it is not. An edge that came before the arm posts the message at
@@ -3011,7 +3011,7 @@
   as it starts, the socket kept until then), the end of a service takes back each arm of its armed list
   (`serviceArmedOffset`, one word a service), and a call that waits in an armed mode, `readSome`, `send` or `accept`, takes
   the arm back first (decision 5). A posted message takes no place in the gate (decision 6). The interpreter runs sockets on a loopback of its own and posts
-  their readiness as the runtime does (`maxon-bin/interp/socket.maxon`).
+  their readiness as the runtime does (`maxon-bin/dev/interp/socket.maxon`).
   **A connection probes an idle peer, as Go's does** (`runtime/socket.maxon`, connectedOptions): a connected or an accepted
   socket has keepalive on, its first probe after 15 s idle, then every 15 s, the connection ended after 9 unanswered (Go's
   defaultTCPKeepAlive* of net/dial.go). `client.setKeepAlivePeriod(milliseconds)` (`stdlib/net/net/TcpClient.maxon`, a

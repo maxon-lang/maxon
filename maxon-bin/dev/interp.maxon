@@ -86,7 +86,7 @@ end 'interpCommand'
 // default action, a gap, an oracle's finding, a livelock among them) says how on standard error, with the runtime/ it compiled
 // where that is not HEAD's (runtimeNoteSuffix), and exits as modelExitCode says. A run whose races says to list them prints the list
 // last, and one with a race in it exits as an oracle's finding.
-function interpOnModel(path String, target String, seedBits Count, searched bool, races model.RaceMode, given driver.Options) returns ExitCode
+function interpOnModel(path String, target String, seedBits Count, searched bool, races dev.model.RaceMode, given driver.Options) returns ExitCode
 	var places = project.Places.new()
 	if not project.tierOf(given.home, path: path, places: places).isRuntimeTest() 'tier'
 		return driver.printedRefusal("{interpCommandName}: '{path}' is not a test of the runtime, which is what {modelFlagPrefix}{target} runs", code: commandline.refusedExitCode)
@@ -106,7 +106,7 @@ function interpOnModel(path String, target String, seedBits Count, searched bool
 	let runtimeNote = runtimeNoteSuffix(given.home)
 	let outcome = plan.run(test.program, seed: seedBits, races: races)
 	let code = reportedModelEnd(outcome, runtimeNote: runtimeNote)
-	if outcome.races.isEmpty() or races != model.RaceMode.lists then return code
+	if outcome.races.isEmpty() or races != dev.model.RaceMode.lists then return code
 	var listed = RaceList.new()
 	listed.add(outcome.races, run: seedBits, harness: path, replay: "")
 	printError(listed.runText())
@@ -116,7 +116,7 @@ end 'interpOnModel'
 // modelExitCode is the exit of a run on the model: the program's own where it exited; the 128 and the signal's number of a
 // process whose signal's default action ended it, as a shell reports it; and the interpreter's own for an oracle's finding (a
 // hang, two threads on one stack, a livelock) and a program the model cannot run yet.
-function modelExitCode(ending model.ModelEnd) returns ExitCode
+function modelExitCode(ending dev.model.ModelEnd) returns ExitCode
 	return match ending 'ending'
 		exited(code) gives ast.exitCodeOf(code)
 		signal(signal, _) gives target.shellExitCodeOfSignal(signal)
@@ -127,7 +127,7 @@ end 'modelExitCode'
 
 // reportedModelEnd prints what the program wrote and, where the run did not exit, how it ended with runtimeNote (the end of the
 // run's line, naming the runtime/ it compiled where that is not HEAD's), and gives its exit.
-function reportedModelEnd(outcome model.ModelOutcome, runtimeNote String) returns ExitCode
+function reportedModelEnd(outcome dev.model.ModelOutcome, runtimeNote String) returns ExitCode
 	print(String.from(outcome.out))
 	printError(String.from(outcome.err))
 	if not outcome.ending.isExit() then printError("{outcome.ending.text()}{runtimeNote}\n{outcome.probes.text()}\n")
@@ -139,19 +139,19 @@ function interpAt(place driver.ProgramPlace, seedBits Count, races bool, honours
 	var errs = diag.ErrorList.create(0)
 	let settled = place.settled(given)
 	var p = driver.projectFor(settled)
-	var hash = interp.HashPinning.drawn
+	var hash = dev.interp.HashPinning.drawn
 	if honoursHashEnvironment then hash = driver.HashPins.forRun().forInterpCommand()
 	var lowered as driver.Generated
 	lowered = try driver.lowerOfProject(p, rootPath: place.path, testsRoot: place.testsRoot, options: settled, errs: errs) otherwise return driver.report(errs)
 	driver.locateAuthoredErrors(p, errs: errs)
-	return interpLowered(p, generated: lowered, seed: interp.seedOf(seedBits), races: races, hash: hash, errs: errs)
+	return interpLowered(p, generated: lowered, seed: dev.interp.seedOf(seedBits), races: races, hash: hash, errs: errs)
 end 'interpAt'
 
 // interpLowered runs the project, checked and lowered as a build does but with no runtime and no backend. What only the
 // interpreter runs is no refusal here.
-function interpLowered(p ast.Project, generated driver.Generated, seed ir.Word, races bool, hash interp.HashPinning, mutates errs diag.ErrorList) returns ExitCode
+function interpLowered(p ast.Project, generated driver.Generated, seed ir.Word, races bool, hash dev.interp.HashPinning, mutates errs diag.ErrorList) returns ExitCode
 	if errs.count() > 0 then return driver.report(errs)
-	let out = interp.run(p, modules: generated.modules, entry: try generated.entry.target() otherwise ast.noFunc, stepLimit: interp.defaultStepLimit, seed: seed, wantFrees: false, races: races, stdin: "", hash: hash)
+	let out = dev.interp.run(p, modules: generated.modules, entry: try generated.entry.target() otherwise ast.noFunc, stepLimit: dev.interp.defaultStepLimit, seed: seed, wantFrees: false, races: races, stdin: "", hash: hash)
 	print(out.stdout)
 	printError(out.stderr)
 	for i in 0 upto out.violations.count() 'violations'
@@ -180,7 +180,7 @@ extension driver.HashPins
 	// runSeed, which two seeds never share as the generator is one to one, and the aes tier, which the model's processor has whatever the
 	// host's has.
 	static function ofModelRun(runSeed Count, program String = commandline.programName) returns driver.HashPins
-		var draws = interp.Rng.stream(interp.seedOf(runSeed), of: interp.DrawStream.modelHashSeed)
+		var draws = dev.interp.Rng.stream(dev.interp.seedOf(runSeed), of: dev.interp.DrawStream.modelHashSeed)
 		var bytes = ByteArray.create(0)
 		bytes.appendWord64(draws.uint64() as Word64)
 		return driver.HashPins.pinned(Hex.encode(bytes), namedTier: "", hostTier: ir.hashTierAesName, seedNamed: false, program: program)
@@ -202,18 +202,18 @@ extension driver.HashPins
 	end 'modelled'
 
 	// forInterpreter is what the interpreter takes of the pins of a program that a runner has it run (onSoftwareHost).
-	function forInterpreter() returns interp.HashPinning
+	function forInterpreter() returns dev.interp.HashPinning
 		return onSoftwareHost().asPinning()
 	end 'forInterpreter'
 
 	// forInterpCommand is what it takes of the pins of the program that `interp` runs: a tier that was named is the named one,
 	// which the interpreter refuses where it lacks it.
-	function forInterpCommand() returns interp.HashPinning
+	function forInterpCommand() returns dev.interp.HashPinning
 		if tierNamed then return asPinning()
 		return forInterpreter()
 	end 'forInterpCommand'
 
-	function asPinning() returns interp.HashPinning
-		return interp.HashPinning.pinned(seed.clone(), tier: tier.clone())
+	function asPinning() returns dev.interp.HashPinning
+		return dev.interp.HashPinning.pinned(seed.clone(), tier: tier.clone())
 	end 'asPinning'
 end 'HashPins'

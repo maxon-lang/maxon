@@ -1042,7 +1042,7 @@ end 'runsProgram'
 // interpretsProgram is whether the run corpus runs the program of expect under the interpreter, whose files resolve a path by the host's
 // rules, so a program whose target's system is of the other family runs natively alone.
 function interpretsProgram(expect driver.Expectation, corpus CorpusOptions) returns bool
-	return runsProgram(expect) and not (expect.runtimeTier or corpus.behavioursOnly) and interp.hostHoldsPathRules(corpus.target.system)
+	return runsProgram(expect) and not (expect.runtimeTier or corpus.behavioursOnly) and dev.interp.hostHoldsPathRules(corpus.target.system)
 end 'interpretsProgram'
 
 // sanitizesProgram is whether the run corpus runs a sanitized build of the program of expect too.
@@ -1326,10 +1326,10 @@ end 'LoweredModule'
 typealias LoweredModules = Array with LoweredModule
 
 // addNamed adds to names the link names of the functions that f, or a body written in it, names: those of its instructions
-// (interp.namedCallee) and the methods of the tables that it builds.
+// (dev.interp.namedCallee) and the methods of the tables that it builds.
 function addNamed(f ir.IrFunction, p ast.Project, mutates names ast.StringList)
 	for x in f.instrs 'instrs'
-		let callee = try interp.namedCallee(f, x: x) otherwise continue 'instrs'
+		let callee = try dev.interp.namedCallee(f, x: x) otherwise continue 'instrs'
 		names.push(ast.funcLinkName(p, fid: callee))
 	end 'instrs'
 	for i in 0 upto f.tables.count() 'tables'
@@ -1752,7 +1752,7 @@ end 'elapsedSince'
 // output. A program whose marker (`// native-only`) names its target's system is held to the marker instead: the first schedule
 // that does not pass decides, and the test passes only when the marker names how it did not.
 function runInterpreted(compiled driver.CompiledProgram, expect driver.Expectation, pins driver.HashPins) returns TestResult
-	let system = interp.targetOf(compiled.p).system
+	let system = dev.interp.targetOf(compiled.p).system
 	var held = 1 as Count
 	var schedule = 0 as Count
 	while schedule < held 'schedules'
@@ -1769,17 +1769,17 @@ end 'runInterpreted'
 // at the first of: a failure of an oracle, a violation of the memory model, the step limit, a halt at what the interpreter does not model, a deadlock chain
 // the program does not expect, another exit code than it expects, other standard output than it expects.
 function interpretedSchedule(compiled driver.CompiledProgram, expect driver.Expectation, pins driver.HashPins, schedule Count) returns ScheduleRun
-	let out = interp.runChecked(compiled.p, modules: compiled.generated.modules, entry: try compiled.generated.entry.target() otherwise ast.noFunc, stepLimit: interp.defaultStepLimit, seed: interp.seedOf(schedule), wantFrees: false, races: true, stdin: expect.stdin, hash: pins.forInterpreter())
+	let out = dev.interp.runChecked(compiled.p, modules: compiled.generated.modules, entry: try compiled.generated.entry.target() otherwise ast.noFunc, stepLimit: dev.interp.defaultStepLimit, seed: dev.interp.seedOf(schedule), wantFrees: false, races: true, stdin: expect.stdin, hash: pins.forInterpreter())
 	var atSeed = ""
 	if out.seedMatters() then atSeed = " under the schedule of seed {schedule}"
 	if out.oracleFailures.count() > 0 'oracle'
-		return ScheduleRun.departed(Departure.violated("an oracle of the interpreter failed{atSeed}:{interp.oracleFailuresText(out.oracleFailures)}"))
+		return ScheduleRun.departed(Departure.violated("an oracle of the interpreter failed{atSeed}:{dev.interp.oracleFailuresText(out.oracleFailures)}"))
 	end 'oracle'
 	var code = interpretedExitCode(out)
 	if out.violations.count() > 0 'violated'
 		// A program that expects the leak exit is held to a report of leaks alone, as its sanitized run is (SanitizedHold).
 		if not out.leaksAlone or expect.exit != backend.leakExitCode 'other'
-			return ScheduleRun.departed(Departure.violated("the interpreter found a violation of the memory model{atSeed}:\n{interp.violationReportsText(out.violations, separator: driver.newlineText)}"))
+			return ScheduleRun.departed(Departure.violated("the interpreter found a violation of the memory model{atSeed}:\n{dev.interp.violationReportsText(out.violations, separator: driver.newlineText)}"))
 		end 'other'
 		code = backend.leakExitCode
 	end 'violated'
@@ -1806,7 +1806,7 @@ end 'interpretedSchedule'
 
 // schedulesHeldTo is how many schedules, of the full number, a program is run under for what a run of it ended in: one where
 // the seed chose nothing but the workers of its parallel loops, whose chunks the race oracle holds apart under any seed.
-function schedulesHeldTo(out interp.Outcome, full Count) returns Count
+function schedulesHeldTo(out dev.interp.Outcome, full Count) returns Count
 	if out.behaviours == 0 and out.choices == 0 then return 1
 	return full
 end 'schedulesHeldTo'
@@ -1814,7 +1814,7 @@ end 'schedulesHeldTo'
 // interpretedTimeout is the failure of a run under the interpreter that used its steps, a count that the program alone decides, where
 // the executable's "timed out" is its run deadline.
 function interpretedTimeout(atSeed String) returns String
-	return "timed out (interpreted): the interpreter ran past its step limit of {interp.defaultStepLimit} instructions{atSeed}"
+	return "timed out (interpreted): the interpreter ran past its step limit of {dev.interp.defaultStepLimit} instructions{atSeed}"
 end 'interpretedTimeout'
 
 let bytesPerMegabyte = 1048576 as Count
@@ -1842,10 +1842,10 @@ let movedCaseDeadlineMs = 60000 as Count
 
 // interpretedExitCode is the exit code of a run under the interpreter as the process it models would have, a signal that ended
 // it the code that target.shellExitCodeOf gives a child that one ended.
-function interpretedExitCode(out interp.Outcome) returns ExitCode
+function interpretedExitCode(out dev.interp.Outcome) returns ExitCode
 	return match out.signalled 'signalled'
 		signalled(signal) gives target.shellExitCodeOfSignal(signal)
-		unsignalled gives interp.exitStatus(out.exitCode)
+		unsignalled gives dev.interp.exitStatus(out.exitCode)
 	end 'signalled'
 end 'interpretedExitCode'
 

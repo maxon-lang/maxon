@@ -1,7 +1,7 @@
 // The results of a run over spec files, kept in a file so that a later run over the same inputs replays the tests that passed
 // instead of compiling and running them again: a test of the list of the tests that pass that did not pass in the kept run, for
 // whatever reason, runs again (replayedResult), so a failure that was by chance never fails a retry. The file format lives in
-// maxon-bin/specresults so the spec runner and the MCP server read and write the same record.
+// maxon-bin/dev/specresults so the spec runner and the MCP server read and write the same record.
 
 // The code of a run that is told to replay results that are not those of its tests, which is not a failure of a test.
 let replayRefusedExitCode = 3 as ExitCode
@@ -51,18 +51,18 @@ function replayRefusal(jobs Jobs, kept ReplayedResults) throws driver.RunFault
 	end 'each'
 end 'replayRefusal'
 
-function savedOutcomeOf(outcome TestOutcome) returns specresults.Outcome
+function savedOutcomeOf(outcome TestOutcome) returns dev.specresults.Outcome
 	return match outcome 'outcome'
-		testPassed gives specresults.Outcome.passed
-		testFailed gives specresults.Outcome.failed
-		testUnsupported gives specresults.Outcome.skipped
-		testManual gives specresults.Outcome.manual
+		testPassed gives dev.specresults.Outcome.passed
+		testFailed gives dev.specresults.Outcome.failed
+		testUnsupported gives dev.specresults.Outcome.skipped
+		testManual gives dev.specresults.Outcome.manual
 		testLeftOut panic("test: the result of a test that the run left out is not kept")
 	end 'outcome'
 end 'savedOutcomeOf'
 
 // A pass has nothing to say but its report, and a failure's kept words end with its report already.
-function testResultOf(outcome specresults.Outcome, consumes detail String) returns TestResult
+function testResultOf(outcome dev.specresults.Outcome, consumes detail String) returns TestResult
 	return match outcome 'outcome'
 		passed gives passedWith(detail)
 		failed gives TestResult.failed(detail)
@@ -79,7 +79,7 @@ end 'passedWith'
 
 // resultLine is the line of results that says what became of the test with this key.
 function resultLine(key String, result TestResult) returns String
-	return specresults.formatLine(key, outcome: savedOutcomeOf(result.outcome), detail: result.said())
+	return dev.specresults.formatLine(key, outcome: savedOutcomeOf(result.outcome), detail: result.said())
 end 'resultLine'
 
 // writeResults writes the file of results at path.
@@ -88,21 +88,21 @@ function writeResults(path String, lines ast.StringList) throws ast.OutputRefusa
 	for i in 0 upto lines.count() 'each'
 		textLines.push(lines.get(i).clone())
 	end 'each'
-	try ast.writeOutputText(path, content: specresults.formatFile(textLines))
+	try ast.writeOutputText(path, content: dev.specresults.formatFile(textLines))
 end 'writeResults'
 
 // readReplayedResults reads the file of results at path, or says why it is not a whole one that a run wrote.
 function readReplayedResults(path String) returns ReplayedRead
 	let text = try project.readTextFile(path) otherwise return ReplayedRead.unreadable("{path} cannot be read")
-	var rows as specresults.Rows
-	match consumes specresults.parse(text, source: path) 'parsed'
+	var rows as dev.specresults.Rows
+	match consumes dev.specresults.parse(text, source: path) 'parsed'
 		ok(parsed) then rows = parsed
 		invalid(reason) then return ReplayedRead.unreadable(reason)
 	end 'parsed'
 	var keys = ast.StringList.create(0)
 	var results = ResultList.create(0)
 	for row in rows 'each'
-		keys.push(specresults.keyOf(row.spec, test: row.test))
+		keys.push(dev.specresults.keyOf(row.spec, test: row.test))
 		results.push(testResultOf(row.outcome, detail: row.detail.clone()))
 	end 'each'
 	return ReplayedRead.read(ReplayedResults.make(keys, results: results))

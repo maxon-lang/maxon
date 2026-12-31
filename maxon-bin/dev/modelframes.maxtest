@@ -61,7 +61,7 @@ let hashTierSource = "function main() returns ExitCode\n\tlet room = __Raw.frame
 test 'a function that takes its area for the bytes of a String takes it in the arm where the String holds them in its words'
 	let program = modelProgramOfSource("hash-tier", source: hashTierSource)
 	table.assertEqStr(takeText(program.image.linked, name: "chooseHashTier"), expected: "in the arm of a String's bytes", label: "the function that chooses the hash tier")
-	let outcome = program.run(["hash-tier"] as ast.StringList, env: ["{ir.hashTierVariable}={ir.hashTierAesName}"] as ast.StringList, input: ByteArray.create(0), seed: 0, schedule: model.Schedule.roundRobin, steps: model.stepBound, races: model.RaceMode.ends)
+	let outcome = program.run(["hash-tier"] as ast.StringList, env: ["{ir.hashTierVariable}={ir.hashTierAesName}"] as ast.StringList, input: ByteArray.create(0), seed: 0, schedule: dev.model.Schedule.roundRobin, steps: dev.model.stepBound, races: dev.model.RaceMode.ends)
 	table.assertEqStr(String.from(outcome.err), expected: "{ir.hashTierVariable}={ir.hashTierAesName} is not available on this host: its best hash tier is software\n", label: "the refusal of the tier")
 	let text = outcome.text()
 	match consumes outcome.ending 'ending'
@@ -139,7 +139,7 @@ test 'the stack pointer of a frame lies where its native code has it, for a func
 	let program = modelProgramOfSource("held-values", source: heldValuesSource)
 	let linked = program.image.linked.clone()
 	let native = try frameBytesOf(codeOf(linked), body: functionEnding(linked, name: "testHolds").body) otherwise panic("model frames: testHolds makes no frame that the test can read")
-	let outcome = runOnModel(program, file: "held-values", schedule: model.Schedule.roundRobin, steps: model.stepBound, races: model.RaceMode.ends)
+	let outcome = runOnModel(program, file: "held-values", schedule: dev.model.Schedule.roundRobin, steps: dev.model.stepBound, races: dev.model.RaceMode.ends)
 	table.assertEqStr(String.from(outcome.out), expected: "{native}\n", label: "the bytes that a frame takes of its stack on the model, against its native code")
 	if native <= heldInRegisters then panic("model frames: testHolds takes {native} bytes, which hold no value beside the saved registers")
 end 'the stack pointer of a frame lies where its native code has it, for a function with spills and saved registers'
@@ -179,8 +179,8 @@ let returnAndRecordBytes = 16 as Count
 let lowEndSource = "function main() returns ExitCode\n\tlet g = greenSpawn(__Raw.codeAddress(\"testUnchecked\"))\n\tgreenReady(g)\n\treturn 1 if greenAwait(g) == 0 else 2\nend 'main'\n\nfunction testUnchecked(_ Count) returns Count\n\t_ = __Raw.setStackLimit(0)\n\treturn testDeeper(1000000)\nend 'testUnchecked'\n\nfunction testDeeper(levels Count) returns Count\n\tif levels == 0 then return 0\n\tlet below = testDeeper(__Raw.wrappingSub(levels, right: 1))\n\treturn __Raw.wrappingAdd(__Raw.wrappingAdd(below, right: below), right: __Raw.wrappingAdd(testDeeper(0), right: levels))\nend 'testDeeper'\n"
 
 test 'a frame that goes below the low end of the stack of a green thread is a finding that names the function'
-	let run = outcomeOfSource("low-end", source: lowEndSource, steps: model.stepBound, races: model.RaceMode.ends)
-	let found = foundBy(interp.Oracle.stackEnd, run: run)
+	let run = outcomeOfSource("low-end", source: lowEndSource, steps: dev.model.stepBound, races: dev.model.RaceMode.ends)
+	let found = foundBy(dev.interp.Oracle.stackEnd, run: run)
 	if not found.contains("testDeeper takes the stack pointer from ") or not found.contains("below the low end of the stack") then panic("model frames: the finding says \"{found}\"")
 end 'a frame that goes below the low end of the stack of a green thread is a finding that names the function'
 
@@ -192,7 +192,7 @@ function growthSource() returns String
 end 'growthSource'
 
 test 'a growth and a shrink of a stack leave the chain of frame records, the system record and the return of a stop as the emitted code has them'
-	let run = outcomeOfSource("grown-and-shrunk", source: growthSource(), steps: model.stepBound, races: model.RaceMode.ends)
+	let run = outcomeOfSource("grown-and-shrunk", source: growthSource(), steps: dev.model.stepBound, races: dev.model.RaceMode.ends)
 	let text = run.outcome.text()
 	let grown = "the system record: yes\nthe chain: yes\nthe function's return: yes\nthe check's return: {backend.x64ShortJumpBytes}\na larger stack: yes\nthe return slot of a stop: yes\n"
 	let shrunk = "a smaller stack: yes\nthe system record and the chain: yes\nthe return slot of a stop: yes\n"

@@ -1,4 +1,4 @@
-// The debugger as the reader that holds the threads of a run on the machine model (model.Holder). What it says is what the walks that ship
+// The debugger as the reader that holds the threads of a run on the machine model (dev.model.Holder). What it says is what the walks that ship
 // say: it hands them the model's memory and registers in place of a stopped process's, and what they say back to the model.
 
 // heldSidecar is what a reader goes by that holds the threads of a program, as a debugger takes it of the program's files: the debug info,
@@ -23,11 +23,11 @@ type PlannedHolds
 	end 'of'
 
 	// holding is what the machine takes the holds of one run from.
-	function holding() returns model.Holding
+	function holding() returns dev.model.Holding
 		#if os(Wasi)
 			panic("driver: a compiler on Wasi has no debugger to hold a run for (heldHere)")
 		#else
-			return model.Holding.holds(ShippedReader.of(self), count: count)
+			return dev.model.Holding.holds(ShippedReader.of(self), count: count)
 		#endif
 	end 'holding'
 end 'PlannedHolds'
@@ -44,9 +44,9 @@ end 'heldHere'
 #if not os(Wasi)
 	// ModelBytes is the memory of a run as a debugger reads a process's, which leaves no mark in it.
 	type ModelBytes implements debugger.ProgramMemory
-		var memory as model.Memory
+		var memory as dev.model.Memory
 
-		static function of(consumes memory model.Memory) returns ModelBytes
+		static function of(consumes memory dev.model.Memory) returns ModelBytes
 			return ModelBytes{memory: memory}
 		end 'of'
 
@@ -56,74 +56,74 @@ end 'heldHere'
 	end 'ModelBytes'
 
 	// ShippedReader is the debugger, which looks at every thread at once.
-	type ShippedReader implements model.Holder
+	type ShippedReader implements dev.model.Holder
 		var stopped as debugger.StoppedProgram with ModelBytes
 
 		static function of(holds PlannedHolds) returns ShippedReader
 			return ShippedReader{stopped: debugger.StoppedProgram.of(thaw(holds.sidecar), imageBase: holds.sidecar.imageBase())}
 		end 'of'
 
-		function everyThread(mutates self, mutates memory model.Memory, threads model.StoppedThreads) returns model.SeenProcess
+		function everyThread(mutates self, mutates memory dev.model.Memory, threads dev.model.StoppedThreads) returns dev.model.SeenProcess
 			return seenProcess(self.look(memory, threads: threads))
 		end 'everyThread'
 
-		function look(mutates self, mutates memory model.Memory, threads model.StoppedThreads) returns debugger.ToldProgram
+		function look(mutates self, mutates memory dev.model.Memory, threads dev.model.StoppedThreads) returns debugger.ToldProgram
 			var standing = debugger.StandingThreads.create(0)
 			for thread in threads 'threads'
 				standing.push(standingOf(thread))
 			end 'threads'
-			stopped.stands(ModelBytes.of(exchange(memory, value: model.Memory.new())), threads: standing)
+			stopped.stands(ModelBytes.of(exchange(memory, value: dev.model.Memory.new())), threads: standing)
 			let told = stopped.look()
 			var left = stopped.leaves()
-			memory = exchange(left.memory, value: model.Memory.new())
+			memory = exchange(left.memory, value: dev.model.Memory.new())
 			return told
 		end 'look'
 	end 'ShippedReader'
 
 	// standingOf is a thread of the machine as a host reads it. The system shows a thread pointer of 0 until the program gives the thread one.
-	function standingOf(thread model.StoppedThread) returns debugger.StandingThread
+	function standingOf(thread dev.model.StoppedThread) returns debugger.StandingThread
 		var base = debugger.ThreadBase.baseless
 		if thread.threadPointer != 0 then base = debugger.ThreadBase.known(thread.threadPointer)
 		return debugger.StandingThread.of(thread.tid, base: base, arch: ast.TargetArch.x64, pc: thread.pc, generals: thread.generals.clone(), vectorLows: thread.vectorLows.clone())
 	end 'standingOf'
 
-	function seenProcess(look debugger.ToldProgram) returns model.SeenProcess
-		var threads = model.SeenThreads.create(0)
+	function seenProcess(look debugger.ToldProgram) returns dev.model.SeenProcess
+		var threads = dev.model.SeenThreads.create(0)
 		for thread in look.threads 'threads'
 			threads.push(seenThread(thread))
 		end 'threads'
-		var greens = model.SeenGreens.create(0)
+		var greens = dev.model.SeenGreens.create(0)
 		for green in look.greens 'greens'
 			let runner = match green.runner 'runner'
-				running(tid) gives model.GreenRunner.runBy(tid)
-				parked gives model.GreenRunner.unrun
+				running(tid) gives dev.model.GreenRunner.runBy(tid)
+				parked gives dev.model.GreenRunner.unrun
 			end 'runner'
-			greens.push(model.SeenGreen.make(green.record, id: green.id, runner: runner, frames: seenFrames(green.frames)))
+			greens.push(dev.model.SeenGreen.make(green.record, id: green.id, runner: runner, frames: seenFrames(green.frames)))
 		end 'greens'
-		return model.SeenProcess.make(threads, greens: greens)
+		return dev.model.SeenProcess.make(threads, greens: greens)
 	end 'seenProcess'
 
-	function seenThread(look debugger.ToldThread) returns model.SeenThread
+	function seenThread(look debugger.ToldThread) returns dev.model.SeenThread
 		let place = match look.outermost 'outermost'
-			stands(at) gives model.SeenEnd.placed(model.SeenPlace.make(ownerOf(at.stack), below: at.below))
-			frameless gives model.SeenEnd.unplaced
+			stands(at) gives dev.model.SeenEnd.placed(dev.model.SeenPlace.make(ownerOf(at.stack), below: at.below))
+			frameless gives dev.model.SeenEnd.unplaced
 		end 'outermost'
-		return model.SeenThread.make(look.id, frames: seenFrames(look.frames), place: place, runs: look.runs, missed: look.truncated)
+		return dev.model.SeenThread.make(look.id, frames: seenFrames(look.frames), place: place, runs: look.runs, missed: look.truncated)
 	end 'seenThread'
 
-	function ownerOf(stack debugger.StackName) returns model.StackOwner
+	function ownerOf(stack debugger.StackName) returns dev.model.StackOwner
 		return match stack 'stack'
-			green(id) gives model.StackOwner.green(id)
-			own(thread) gives model.StackOwner.own(thread)
-			signal(thread) gives model.StackOwner.signals(thread)
-			unrecorded gives model.StackOwner.unrecorded
+			green(id) gives dev.model.StackOwner.green(id)
+			own(thread) gives dev.model.StackOwner.own(thread)
+			signal(thread) gives dev.model.StackOwner.signals(thread)
+			unrecorded gives dev.model.StackOwner.unrecorded
 		end 'stack'
 	end 'ownerOf'
 
-	function seenFrames(frames debugger.PhysicalFrames) returns model.SeenFrames
-		var seen = model.SeenFrames.create(0)
+	function seenFrames(frames debugger.PhysicalFrames) returns dev.model.SeenFrames
+		var seen = dev.model.SeenFrames.create(0)
 		for frame in frames 'frames'
-			seen.push(model.SeenFrame.make(frame.pc, sp: frame.sp, fp: frame.fp, top: frame.top))
+			seen.push(dev.model.SeenFrame.make(frame.pc, sp: frame.sp, fp: frame.fp, top: frame.top))
 		end 'frames'
 		return seen
 	end 'seenFrames'

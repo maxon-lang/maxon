@@ -28,7 +28,7 @@ type ModelVerdict
 	end 'failed'
 
 	// unexcused is the verdict of a run that ended as ending, where the directives do not excuse it: a gap is gapped.
-	static function unexcused(ending model.ModelEnd, consumes detail String) returns ModelVerdict
+	static function unexcused(ending dev.model.ModelEnd, consumes detail String) returns ModelVerdict
 		if ending.isGap() then return ModelVerdict.gapped(detail)
 		return ModelVerdict.failed(detail)
 	end 'unexcused'
@@ -46,7 +46,7 @@ end 'GapExcuse'
 // the end of the run that is that gap and no other, which a program that runs to its end does not give (the directive is stale), or, for one
 // that says model-end, the finding that it names and no other.
 // Where excuse is never, any end in a gap is gapped, whatever the directives say.
-function judgedModelRun(outcome model.ModelOutcome, expect driver.Expectation, file String, excuse GapExcuse) returns ModelVerdict
+function judgedModelRun(outcome dev.model.ModelOutcome, expect driver.Expectation, file String, excuse GapExcuse) returns ModelVerdict
 	if excuse == GapExcuse.never and outcome.ending.isGap() then return ModelVerdict.gapped("the run on the machine model ended as {outcome.text()}: no directive excuses a gap in a harness of the lane, which the model must run to its end")
 	match expect.modelEnd 'end'
 		said(stated) then return modelFoundVerdict(outcome, wanted: stated, expect: expect)
@@ -62,7 +62,7 @@ end 'judgedModelRun'
 
 // modelStatusOf is how the process of a run on the machine model ended as a native run's status gives it: its exit, or the
 // signal whose default action ended it.
-function modelStatusOf(ending model.ModelEnd) returns TerminationStatus throws driver.Miss
+function modelStatusOf(ending dev.model.ModelEnd) returns TerminationStatus throws driver.Miss
 	return match ending 'ending'
 		exited(code) gives TerminationStatus.exited(try code as ExitInt otherwise panic("test: the model's exit code {code} is no exit code"))
 		signal(signal, _) gives target.signalledBy(signal)
@@ -71,7 +71,7 @@ function modelStatusOf(ending model.ModelEnd) returns TerminationStatus throws d
 	end 'ending'
 end 'modelStatusOf'
 
-extension model.ModelEnd
+extension dev.model.ModelEnd
 	// isOfProcess is whether the process of the run ended.
 	function isOfProcess() returns bool
 		return match self 'ending'
@@ -85,7 +85,7 @@ end 'ModelEnd'
 
 // modelEndVerdict is whether the run on the machine model, which ended with status, wrote and ended as the program's directives
 // say.
-function modelEndVerdict(outcome model.ModelOutcome, consumes status TerminationStatus, expect driver.Expectation, file String) returns ModelVerdict
+function modelEndVerdict(outcome dev.model.ModelOutcome, consumes status TerminationStatus, expect driver.Expectation, file String) returns ModelVerdict
 	let verdict = checkProgramOutput(driver.ProgramOutput.make(status, stdout: String.from(outcome.out), stderr: besideChecks(String.from(outcome.err))), exe: file, expect: expect)
 	return match verdict.outcome 'outcome'
 		testPassed gives ModelVerdict.passed()
@@ -98,7 +98,7 @@ end 'modelEndVerdict'
 
 // modelGapVerdict is whether the run on the machine model ended in the kind of gap that the program's directive names, having
 // written a prefix of what the program's standard output says.
-function modelGapVerdict(outcome model.ModelOutcome, wanted casewords.GapKind, expect driver.Expectation) returns ModelVerdict
+function modelGapVerdict(outcome dev.model.ModelOutcome, wanted casewords.GapKind, expect driver.Expectation) returns ModelVerdict
 	if not (try (outcome.ending.gapKind() == wanted) otherwise false) 'other'
 		return otherEndVerdict(outcome, said: "{driver.modelGapPrefix} {wanted.name}")
 	end 'other'
@@ -107,7 +107,7 @@ end 'modelGapVerdict'
 
 // modelFoundVerdict is whether the run on the machine model ended in the finding that the program's model-end directive names, having
 // written a prefix of what the program's standard output says.
-function modelFoundVerdict(outcome model.ModelOutcome, wanted driver.ModelEndSaid, expect driver.Expectation) returns ModelVerdict
+function modelFoundVerdict(outcome dev.model.ModelOutcome, wanted driver.ModelEndSaid, expect driver.Expectation) returns ModelVerdict
 	let met = match outcome.ending 'ending'
 		found(failure) gives wanted.isMetBy(failure)
 		exited or
@@ -119,20 +119,20 @@ function modelFoundVerdict(outcome model.ModelOutcome, wanted driver.ModelEndSai
 end 'modelFoundVerdict'
 
 // otherEndVerdict is the verdict of a run that ended in another way than the directive said says, which is stale where the process ended.
-function otherEndVerdict(outcome model.ModelOutcome, said String) returns ModelVerdict
+function otherEndVerdict(outcome dev.model.ModelOutcome, said String) returns ModelVerdict
 	let stale = " (the directive is stale: delete it)" if outcome.ending.isOfProcess() else ""
 	return ModelVerdict.unexcused(outcome.ending, detail: "the program says {said}, and the run on the machine model ended as {outcome.text()}{stale}")
 end 'otherEndVerdict'
 
 // modelPrefixVerdict is whether a run that ended before its program did wrote a prefix of what the program's standard output says.
-function modelPrefixVerdict(outcome model.ModelOutcome, expect driver.Expectation, before String) returns ModelVerdict
+function modelPrefixVerdict(outcome dev.model.ModelOutcome, expect driver.Expectation, before String) returns ModelVerdict
 	let written = driver.withoutCarriageReturns(String.from(outcome.out), loneToo: false)
 	if expect.stdout.startsWith(written) then return ModelVerdict.passed()
 	return ModelVerdict.failed("the run on the machine model wrote what the program does not before {before}\n--- expected, from its start\n{expect.stdout}--- actual\n{written}")
 end 'modelPrefixVerdict'
 
 // modelEndAdvice is what to do about a run on the machine model that the process did not end, where the program's directives expect it to.
-function modelEndAdvice(ending model.ModelEnd) returns String
+function modelEndAdvice(ending dev.model.ModelEnd) returns String
 	if let met = try ending.gapKind() 'met'
 		if met.isDirective() then return "a program that the model cannot run says why with `{driver.modelGapPrefix} {met.name}`"
 	end 'met'
@@ -141,10 +141,10 @@ end 'modelEndAdvice'
 
 extension driver.ModelEndSaid
 	// isMetBy is whether a finding is the one that the directive names. Another function's race is a fault that the forgery would hide.
-	function isMetBy(failure interp.OracleFailure) returns bool
+	function isMetBy(failure dev.interp.OracleFailure) returns bool
 		return match self 'said'
-			forgesRawRace(forger) gives failure.oracle == interp.Oracle.rawRace and failure.functions.contains("{ast.rootQualifier}::{forger}")
-			costs gives failure.oracle == interp.Oracle.livelock
+			forgesRawRace(forger) gives failure.oracle == dev.interp.Oracle.rawRace and failure.functions.contains("{ast.rootQualifier}::{forger}")
+			costs gives failure.oracle == dev.interp.Oracle.livelock
 		end 'said'
 	end 'isMetBy'
 end 'ModelEndSaid'

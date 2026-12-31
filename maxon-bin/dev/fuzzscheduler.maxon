@@ -1,5 +1,5 @@
 // The scheduler lane of fuzz (`fuzz --scheduler`): the tests of the runtime that exercise its scheduler, its harnesses, run on
-// the machine model under the search that each seed of the run draws (model/search.maxon), and judged as the corpus judges its job
+// the machine model under the search that each seed of the run draws (dev/model/search.maxon), and judged as the corpus judges its job
 // of the model (judgedModelRun, which counts any gap as a gap here). The harnesses are the programs below tests/runtime that
 // carry the model-harness directive (ModelHarness), and each seed runs the one that it draws (drawnHarness). A harness is built
 // once for the run, and its calibration run, which the search draws its change points over, made once, as `interp --model` makes
@@ -86,20 +86,20 @@ type HarnessTally
 	var baselinePassed as Count
 	var baselineSteps as Count
 	var totalNanos as Count
-	var probes as model.ProbeTally
-	var stops as model.StopTally
-	var holds as model.HoldTally
+	var probes as dev.model.ProbeTally
+	var stops as dev.model.StopTally
+	var holds as dev.model.HoldTally
 	var checks as JudgedTally
 	var moves as Count
 	var forcedMoves as Count
 
 	static function new() returns HarnessTally
-		return HarnessTally{runs: 0, failures: 0, gaps: 0, totalSteps: 0, largestSteps: 0, longestPassed: LongestPassed.nonePassed, baselineRan: 0, baselinePassed: 0, baselineSteps: 0, totalNanos: 0, probes: model.ProbeTally.none(), stops: model.StopTally.none(), holds: model.HoldTally.none(), checks: JudgedTally.none(), moves: 0, forcedMoves: 0}
+		return HarnessTally{runs: 0, failures: 0, gaps: 0, totalSteps: 0, largestSteps: 0, longestPassed: LongestPassed.nonePassed, baselineRan: 0, baselinePassed: 0, baselineSteps: 0, totalNanos: 0, probes: dev.model.ProbeTally.none(), stops: dev.model.StopTally.none(), holds: dev.model.HoldTally.none(), checks: JudgedTally.none(), moves: 0, forcedMoves: 0}
 	end 'new'
 
 	// add counts the run of seed, which took steps steps and nanos nanoseconds, whose probes came to probed, whose stop oracle
 	// came to stopped, whose holds came to held and which told of the checks made, and in which a stack moved moved times, forced of them to one of the same size, a gap apart from a failure.
-	function add(mutates self, kind ModelVerdictKind, seed Count, steps Count, nanos Count, probed model.ProbeTally, stopped model.StopTally, held model.HoldTally, made ast.StringList, moved Count, forced Count)
+	function add(mutates self, kind ModelVerdictKind, seed Count, steps Count, nanos Count, probed dev.model.ProbeTally, stopped dev.model.StopTally, held dev.model.HoldTally, made ast.StringList, moved Count, forced Count)
 		probes.add(probed)
 		stops.add(stopped)
 		holds.add(held)
@@ -181,7 +181,7 @@ type HarnessTally
 	// holds of its runs judged, where they are held, and how many runs made each check that directive lists.
 	function summary(name String, directive driver.ModelHarness) returns String
 		if runs == 0 then return "{name}: no runs"
-		return "{name}: {runs} runs, {failures} failures, {gaps} gaps, mean {totalSteps / runs} steps (largest {largestSteps} of the limit {directive.stepLimit()}) and {driver.millisText(totalNanos / runs)} ms per run; {probes.text()}; {stops.text()}; {model.movesText(moves, forced: forcedMoves)}{holds.text()}{checks.text(directive.checks)}"
+		return "{name}: {runs} runs, {failures} failures, {gaps} gaps, mean {totalSteps / runs} steps (largest {largestSteps} of the limit {directive.stepLimit()}) and {driver.millisText(totalNanos / runs)} ms per run; {probes.text()}; {stops.text()}; {dev.model.movesText(moves, forced: forcedMoves)}{holds.text()}{checks.text(directive.checks)}"
 	end 'summary'
 end 'HarnessTally'
 
@@ -208,15 +208,15 @@ type SeedRun
 	var steps as Count
 	var nanos as Count
 	var ended as String
-	var probes as model.ProbeTally
-	var stops as model.StopTally
-	var holds as model.HoldTally
+	var probes as dev.model.ProbeTally
+	var stops as dev.model.StopTally
+	var holds as dev.model.HoldTally
 	var checks as ast.StringList
 	var moves as Count
 	var forcedMoves as Count
-	var races as model.RaceReports
+	var races as dev.model.RaceReports
 
-	static function make(kind ModelVerdictKind, nanos Count, consumes ended String, outcome model.ModelOutcome) returns SeedRun
+	static function make(kind ModelVerdictKind, nanos Count, consumes ended String, outcome dev.model.ModelOutcome) returns SeedRun
 		var checks = madeChecks(String.from(outcome.err))
 		if outcome.probes.judged != 0 then checks.push(owedCheck.clone())
 		return SeedRun{kind: kind, steps: outcome.steps, nanos: nanos, ended: ended, probes: outcome.probes.clone(), stops: outcome.stops.clone(), holds: outcome.holds.clone(), checks: checks, moves: outcome.moves, forcedMoves: outcome.forcedMoves, races: outcome.races.clone()}
@@ -231,7 +231,7 @@ type SeedRun
 	end 'ofLostProcess'
 
 	static function waiting() returns SeedRun
-		return SeedRun{kind: ModelVerdictKind.passed, steps: 0, nanos: 0, ended: "", probes: model.ProbeTally.none(), stops: model.StopTally.none(), holds: model.HoldTally.none(), checks: ast.StringList.create(0), moves: 0, forcedMoves: 0, races: model.RaceReports.create(0)}
+		return SeedRun{kind: ModelVerdictKind.passed, steps: 0, nanos: 0, ended: "", probes: dev.model.ProbeTally.none(), stops: dev.model.StopTally.none(), holds: dev.model.HoldTally.none(), checks: ast.StringList.create(0), moves: 0, forcedMoves: 0, races: dev.model.RaceReports.create(0)}
 	end 'waiting'
 end 'SeedRun'
 
@@ -249,7 +249,7 @@ type BuiltHarness
 	var test as ModelTest
 	var image as driver.CorpusImage
 	var plan as ModelPlan
-	var races as model.RaceMode
+	var races as dev.model.RaceMode
 
 	// of is the harness at file built for the machine model and its calibration run. It throws where the harness cannot be run
 	// at all, which it says.
@@ -376,7 +376,7 @@ type SchedulerHarness
 	// failureLine is the line of the seed whose run was run, with the replay command at its end.
 	function failureLine(seed Count, run SeedRun, runtimeNote String) returns String
 		return match build 'build'
-			built(ready) gives schedulerFailureLine(seed, harness: name, kind: run.kind, ended: run.ended, schedule: ready.plan.schedule.text(interp.seedOf(seed)), replay: ready.replay(seed), runtimeNote: runtimeNote)
+			built(ready) gives schedulerFailureLine(seed, harness: name, kind: run.kind, ended: run.ended, schedule: ready.plan.schedule.text(dev.interp.seedOf(seed)), replay: ready.replay(seed), runtimeNote: runtimeNote)
 			unbuilt gives panic("fuzz: {name} failed a seed before it was built")
 			unsearched(_) gives panic("fuzz: {name} failed a seed, though no seed of it is run: its build ended a worker")
 		end 'build'
@@ -426,7 +426,7 @@ end 'harnessSetFault'
 // drawnHarness is the place in harnesses, which have no harnessSetFault, of the one that seed runs: a harness with a share has
 // that percent of the seeds, and those without one have the rest in equal parts.
 function drawnHarness(harnesses SchedulerHarnesses, seed Count) returns Count
-	var draws = model.harnessDraws(interp.seedOf(seed))
+	var draws = dev.model.harnessDraws(dev.interp.seedOf(seed))
 	var at = draws.intN(driver.wholePercent)
 	var unshared = project.CountList.create(0)
 	var place = 0 as Count
@@ -638,9 +638,9 @@ function searchedLane(options FuzzOptions, record LaneRecord) returns ExitCode
 	if not searchedSeeds(harnesses, options: options, record: record, runtimeNote: runtimeNote, listed: listed) then return fuzzFailedExitCode
 	print(listed.laneText())
 	var failed = not listed.races.isEmpty()
-	var probes = model.ProbeTally.none()
-	var stops = model.StopTally.none()
-	var holds = model.HoldTally.none()
+	var probes = dev.model.ProbeTally.none()
+	var stops = dev.model.StopTally.none()
+	var holds = dev.model.HoldTally.none()
 	var moves = 0 as Count
 	var forcedMoves = 0 as Count
 	for harness in harnesses 'harnesses'
@@ -662,7 +662,7 @@ function searchedLane(options FuzzOptions, record LaneRecord) returns ExitCode
 			failed = printedHarnessFailure(harness.name, mark: outgrownMark, why: why.message(), walkDirectory: options.record)
 		end 'outgrown'
 	end 'harnesses'
-	print("every harness: {probes.text()}; {stops.text()}; {model.movesText(moves, forced: forcedMoves)}{holds.text()}\n")
+	print("every harness: {probes.text()}; {stops.text()}; {dev.model.movesText(moves, forced: forcedMoves)}{holds.text()}\n")
 	if options.listsRaces then print("{listed.races.count()} races listed\n")
 	if failed then return driver.diagnosticsExitCode
 	return 0

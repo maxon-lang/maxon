@@ -135,7 +135,7 @@ executable and is never freed. See [Drops](COMPILER.md#drops) and [Native freein
 ## Checking
 
 - **The checker** (`maxon-bin/check`) decides ownership, conventions, borrows and exclusivity.
-- **The interpreter** (`maxon-bin/interp`) runs the IR and records the owner of every value and every borrow that a
+- **The interpreter** (`maxon-bin/dev/interp`) runs the IR and records the owner of every value and every borrow that a
   call holds. It reports a use of a freed or moved value, a second owner, a broken exclusivity, a wrong count and a
   race between threads, which it schedules from a seed. It is never part of a compiled program. A report on a program
   that the compiler accepted is a hole in the checker.

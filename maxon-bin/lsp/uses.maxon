@@ -37,65 +37,6 @@ export function useIndexOf(snapshot Snapshot) returns UseIndex
 	return UseIndex.make(byDeclaration, literals: literals, incomplete: incompleteModules(snapshot))
 end 'useIndexOf'
 
-// FileUse is a name that the check resolved to a declaration of another file of the program: the file it is written in and
-// its line there, counted from 1, the function that holds it, empty where none does, and the file and name of what it names.
-export type FileUse
-	export var file as String
-	export var line as Count
-	export var holder as String
-	export var declaredIn as String
-	export var name as String
-
-	static function make(consumes file String, line Count, consumes holder String, consumes declaredIn String, consumes name String) returns FileUse
-		return FileUse{file: file, line: line, holder: holder, declaredIn: declaredIn, name: name}
-	end 'make'
-end 'FileUse'
-
-export typealias FileUses = Array with FileUse
-
-// usesAcrossFiles are the uses of snapshot's index whose two ends stand in different files, in the order of the
-// declarations and then of the uses.
-export function usesAcrossFiles(snapshot Snapshot) returns FileUses
-	let p = share(snapshot.project)
-	let index = useIndexOf(snapshot)
-	var places = ModulePlacesList.create(0)
-	for m in 0 upto p.moduleCount() 'modules'
-		places.push(ModulePlaces.of(p.moduleAt(m)))
-	end 'modules'
-	var found = FileUses.create(0)
-	for slot in index.byDeclaration.inKeyOrder() 'declarations'
-		let declaration = UseSite.atKey(p, index: index, key: index.byDeclaration.keyAt(slot))
-		let declaring = p.moduleAt(declaration.module)
-		let declaredFile = declaring.fileAt(ast.findFileIndex(declaring.files, offset: ast.textOffset(declaration.at)))
-		let name = nameSpelledAt(declaring.tree, start: declaration.at)
-		for key in index.byDeclaration.valueAt(slot) 'uses'
-			let use = UseSite.atKey(p, index: index, key: key)
-			let module = p.moduleAt(use.module)
-			let file = module.fileAt(ast.findFileIndex(module.files, offset: ast.textOffset(use.at)))
-			if file.path == declaredFile.path then continue 'uses'
-			let at = try places.get(use.module) otherwise panic("usesAcrossFiles: a use in no module")
-			let line = try at.lines.indexOf(use.at) + 1 - at.lines.indexOf(file.start as Count) otherwise panic("usesAcrossFiles: a use before its file")
-			var holder = ""
-			if let within = try at.functions.holding(use.at) 'function'
-				holder = within.name.clone()
-			end 'function'
-			found.push(FileUse.make(file.path.clone(), line: line, holder: holder, declaredIn: declaredFile.path.clone(), name: name.clone()))
-		end 'uses'
-	end 'declarations'
-	return found
-end 'usesAcrossFiles'
-
-type ModulePlaces
-	var lines as ast.LineTable
-	var functions as ModuleFunctions
-
-	static function of(module ast.Module) returns ModulePlaces
-		return ModulePlaces{lines: ast.LineTable.ofText(module.tree.text), functions: ModuleFunctions.of(module)}
-	end 'of'
-end 'ModulePlaces'
-
-typealias ModulePlacesList = Array with ModulePlaces
-
 type UseSite
 	var module as Count
 	var at as Count

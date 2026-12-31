@@ -36,7 +36,7 @@ compare with; it finds `runtime/` and `stdlib/` above its own path. `archives` t
   machine that gives one processor nothing races, and the pacing checks fail.
 - **`peak`**: the most memory a command held, which the allocator cannot say of itself (`HeapStats.scavenge` answers only with what
   it handed back).
-- **`shellanswers`**: `maxon-bin/model/shellanswers.tsv`, which the machine model's shell is held to, is what the real `sh` of this
+- **`shellanswers`**: `maxon-bin/dev/model/shellanswers.tsv`, which the machine model's shell is held to, is what the real `sh` of this
   system gives for each rule of `tools/probes/shellanswers/rules.maxon`, the same in ten runs; `--write` writes it. Linux with `strace`.
 - **`layouts`**: the sizes, alignments and offsets of the records of `tests/support/cheader/records.c`, as each target's C compilers
   give them, are those of the table of the target beside it. It asks `cl` for Windows, gcc (a program or a container image) and

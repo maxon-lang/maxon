@@ -264,7 +264,7 @@ that are unscoped or name the host, records what passes (amended into the tip), 
 written back as it was. `test files` is one `test <directory> --filter=<file>...` for each directory that holds a case, with `--manual`
 for a `.manual.maxtest`: a file of tests may call its siblings' helpers, which `maxon test <file>` does not compile, and a file of a
 project of tests of its own is run as that project (`test tests/servers --filter=<file>...`), whose other modules it may name; a directory
-below `maxon-bin/dev/` is run by `maxon-dev`, and a server test that runs a command of `maxon-dev` is given it
+below `maxon-bin/dev/` is run by `maxon-dev`, and a server test or a test of the gate that runs a command of `maxon-dev` is given it
 (`MAXON_DEV_COMPILER`). A case
 step that selects nothing prints `ran no case` and why.
 
@@ -285,7 +285,7 @@ step that selects nothing prints `ran no case` and why.
 | a driver file the repository ships (a `.maxproj` or `.maxtasks` file outside `tests/`) | `lint driver files`, which lints every driver file, `maxon.maxtasks` with the pinned release that judges it |
 | `tools/stress/`, `tools/probes/` | `stress programs`: every program of `tools/stress/` built as `tools/probes/` stages it, none run (`lint tools/stress` lints them as it stages them) |
 | a `.maxon` or `.maxtest` file below `tests/servers/`, a deleted one too | `server harness`: `test tests/servers --filter=tests/servers/harness/`, the harness's own tests, which read every source of the server tests and hold each to their rules, and hold the short list of commands to what the compiler prints (a few seconds) |
-| a `.maxon` file below `maxon-bin/interp/` or `maxon-bin/cells/` | `interp roots`: `test maxon-bin/interp --filter=roots.maxtest` |
+| a `.maxon` file below `maxon-bin/dev/interp/` or `maxon-bin/dev/cells/` | `interp roots`: `maxon-dev test maxon-bin/dev/interp --filter=roots.maxtest`, for which `maxon-dev` is built |
 | a `.maxon` file below `stdlib/` | `cli lint`: the cases of `tests/servers/cli` that lint the library |
 | a `.manual.maxtest` file (added, removed or renamed too), `tools/gate/suites/suites.maxon`, `tools/ci/manualtests.tsv` | `manual tests list`: `test tools/ci --filter=tools/ci/manuallist.maxtest`, the list of manual tests held to the tree |
 | `stdlib/archive/`, `stdlib/compress/`, `tools/probes/` | `archive probe`: `probes archives` over a few hundred seeds (`tools/probes/README.md`); CI's `fuzz archives` runs many more |

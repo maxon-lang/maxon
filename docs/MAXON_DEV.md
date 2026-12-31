@@ -29,7 +29,15 @@ The compiler's source, `maxon-bin/`, is a source root with a program directory
 `main` of `maxon`. `maxon-bin/dev/` is `maxon-dev`: its `main`, `maxon-bin/dev/Main.maxon`, and what only it holds, which
 `--program=dev` compiles beside the modules it names. A compile of `maxon` takes nothing of it.
 
+Its modules are `dev` itself and those below it ([Packages](COMPILER.md#packages)): `dev.interp`, the tracking
+interpreter, with `dev.cells`, the cells of its heap; `dev.model`, the machine model; `dev.specresults`, the files that
+keep the results of a spec run; `dev.fuzz` and `dev.fuzzwalk`, the fuzzer's generators and the record of its walk; and
+`dev.waitscan`, the scan of `waitscan`.
+
 ## Building
+
+The seed builds no `maxon-dev`: the compiler built from the tree builds it, so what lies below `maxon-bin/dev/` may use a
+language feature or a library API in the change that adds it.
 
 From the root of the repository:
 

@@ -125,24 +125,25 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   the layout and single-line ifs of the changed files and the steps whose subject changed, the chain among them for a change of the
   compiler, its runtime, its library or the seed pin. The full gate
   (`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is CI's, whose red is fixed forward. Nothing else is required: no test written first, no test per change, no timing by hand.
-- **A new seed is published only when `maxon-bin/`, `tools/gate/`, `tools/gen/`, `tools/sitesync/` or `tools/ci/` is to use a language feature, a built-in, a library API or a
+- **A new seed is published only when `maxon-bin/` outside `dev/`, `tools/gate/`, `tools/gen/`, `tools/sitesync/` or `tools/ci/` is to use a language feature, a built-in, a library API or a
   macOS libSystem import that the pinned seed or its release's library does not have.** Land the feature written without using it, run `.\tools\seed.ps1` (`./tools/seed.sh`) on
   the pushed commit, and commit the new pin (`tools/scripts/seed-tag`) with the first use of the feature. Where the seed's library and the tree's differ in
   something that `maxon-bin/`, `tools/gate/`, `tools/gen/`, `tools/sitesync/` or `tools/ci/` uses (a library rename, a type that moved), the code writes both spellings: the seed's
   under `#if bootstrap(true)` and the tree's under `#else`, since a build by a seed is given `--bootstrap` and every other build has `bootstrap(false)`;
   the commit of the new pin deletes the `bootstrap(true)` branches, since a build by the renewed seed compiles them against a library that no longer has the spelling they name. A case a built-in enum gains is marked by a `seedLacks` row of `maxon-bin/ast/builtins_types.tsv`, and the generated function that matches on the enum is written twice, the `bootstrap(true)` copy without it; the same commit deletes the row. No alias stands for the old spelling: a `typealias` over a nominal type
-  is `E2015`, and every `typealias` is a brand, so none makes two types one. `runtime/` and `stdlib/` are compiled only by C1 and the compilers after it, never by the seed, so they may use a new row, intrinsic
-  or language form in the landing that adds it.
+  is `E2015`, and every `typealias` is a brand, so none makes two types one. `runtime/`, `stdlib/` and `maxon-bin/dev/` are compiled only by C1 and the compilers after it, never by the seed, so they may use a new row, intrinsic,
+  library API or language form in the landing that adds it, and `maxon-bin/dev/` holds no `#if bootstrap(true)` branch, since no build of it is given `--bootstrap`.
+  The one exception is `maxon-bin/dev/fuzzwalk/`, whose files a generator copies into `tools/`, which the seed builds.
 - **Add a test only when** a bug would otherwise come back, or nothing in the corpus covers a feature. A test of a part
   of the compiler is a `test 'name'` declaration in a `.maxtest` file of its module's directory, run by
-  `maxon test maxon-bin/<module>` (all of them by `maxon test maxon-bin` and `maxon-dev test maxon-bin --program=dev`); a test of a generator or of the gate is a `.maxtest` file of its module in `tools/gen/` or `tools/gate/`.
-- **Corpus tests** under `tests/` run whole programs (`tests/run/`), diagnostics (`tests/errors/`, with
+  `maxon test maxon-bin/<module>`, a module below `dev/` by `maxon-dev test` (all of them by `maxon test maxon-bin` and `maxon-dev test maxon-bin --program=dev`); a test of a generator or of the gate is a `.maxtest` file of its module in `tools/gen/` or `tools/gate/`.
+- **Corpus tests** under `tests/`, run by `maxon-dev corpus`, run whole programs (`tests/run/`), diagnostics (`tests/errors/`, with
   one `// expect-error: CODE [at L:C] [containing text]` per reported error), programs that must only compile clean (`tests/check/`), claims about the optimized IR
   of a program's functions (`tests/ir/`, with `// expect-ir: <function> has no|has some|has N <op>` and `calls|does not call
   <symbol>`, names only, docs/COMPILER.md "Tests") and multi-module projects (`tests/modules/<case>/`). Maxon's spec tests (`specs/`) are the corpus that measures progress: the count that passes
-  may only go up. The full gate runs every spec test (`spec-test specs --require-passed`) and fails when a test that
+  may only go up. The full gate runs every spec test (`maxon-dev spec-test specs --require-passed`) and fails when a test that
   `specs/passed.txt` lists does not pass; a test that passes and is not listed is counted as new. A landing runs the tests of
-  the spec files its change touches, or whose rows of the list it changes (`spec-test specs --only=<file.md>... --require-passed
+  the spec files its change touches, or whose rows of the list it changes (`maxon-dev spec-test specs --only=<file.md>... --require-passed
   --record-passed --sanitize`), and records them; every other spec file is CI's. `gate specs --record [<file.md>...]` writes the list again (`--record-passed`), of every
   file or of the named ones, every other row as it was: it adds the new passes, each scoped
   to the host that recorded it (`file.md: test @x64-windows`, until every platform that runs it has passed it; docs/COMPILER.md, "Tests"),
@@ -158,6 +159,11 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
 - **The modules of `maxon-bin/` are layers** (`docs/COMPILER.md`, "Packages"). A module names only the modules above it in the
   list; a change that needs a cycle is a design problem, not a reason to merge modules. Put new code in the module
   whose phase it belongs to, and export only what another module uses.
+- **What only `maxon-dev` uses stands below `maxon-bin/dev/`**: the development program's own files, and its modules,
+  `dev.interp` (the tracking interpreter), `dev.cells`, `dev.model` (the machine model), `dev.specresults`, `dev.fuzz`,
+  `dev.fuzzwalk` and `dev.waitscan`. `maxon` compiles none of them, and the compiler refuses a name of one from a
+  module outside `dev/` (`resolve/layers.maxtest` holds the table of layers to the same): a declaration that both
+  programs use belongs to a module above `driver`'s row.
 - **A module's stage waits only on the modules it names.** Each stage of a module (parse, resolve, aliases, declare,
   constants, check, generate) is a task that waits for the module's stage before it and for the stages of the modules
   it names whose results it reads (docs/COMPILER.md, "The modules phase"); there is no barrier across all modules. A stage reads

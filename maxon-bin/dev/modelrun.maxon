@@ -36,7 +36,7 @@ type ModelPlan
 	var env as ast.StringList
 	var pins as driver.HashPins
 	var stdin as String
-	var schedule as model.Schedule
+	var schedule as dev.model.Schedule
 	var steps as Count
 	// A run in turn is unheld whatever its harness asks.
 	var holds as PlanHolds
@@ -64,12 +64,12 @@ type ModelPlan
 			every(checks) then env.push("{ir.moveStacksVariable}={checks}")
 			still then break
 		end 'moves'
-		var schedule = model.Schedule.roundRobin
+		var schedule = dev.model.Schedule.roundRobin
 		if searched 'search'
 			let calibration = try ModelCalibration.of(program, file: file, args: args, env: env, input: expect.stdin.toByteArray(), steps: steps, from: asks.searchedFrom, processors: count)
 			schedule = try calibration.searchedSchedule(asks.processors if expect.isHarness() else choices)
 		end 'search' else if count > 1 'counts'
-			schedule = model.Schedule.inTurn(count, mark: model.Marking.unmarked)
+			schedule = dev.model.Schedule.inTurn(count, mark: dev.model.Marking.unmarked)
 		end 'counts'
 		var holds = PlanHolds.unheld
 		if searched 'held'
@@ -99,16 +99,16 @@ type ModelPlan
 
 	// run is the run of program under the search of seed, or in turn where the plan is round robin, which does with a race of the raw memory
 	// what races says.
-	function run(program ModelProgram, seed Count, races model.RaceMode) returns model.ModelOutcome
+	function run(program ModelProgram, seed Count, races dev.model.RaceMode) returns dev.model.ModelOutcome
 		let holding = match holds 'holds'
 			held(planned) gives planned.holding()
-			unheld gives model.Holding.nothing
+			unheld gives dev.model.Holding.nothing
 		end 'holds'
-		let draw = interp.seedOf(seed)
+		let draw = dev.interp.seedOf(seed)
 		// A drawn quota can otherwise give the runtime fewer workers than its directive permits.
 		var variables = env.clone()
 		if group == PlanGroup.drawnWithWorkers then variables.push("{ir.maxProcsVariable}={schedule.processorCount(draw)}")
-		let quota = model.ControlGroup.none() if group == PlanGroup.none else model.ControlGroup.drawn(draw)
+		let quota = dev.model.ControlGroup.none() if group == PlanGroup.none else dev.model.ControlGroup.drawn(draw)
 		return program.run(args, env: variables, input: stdin.toByteArray(), seed: draw, schedule: schedule, steps: steps, races: races, holding: holding, group: quota)
 	end 'run'
 end 'ModelPlan'
@@ -121,35 +121,35 @@ end 'ModelPlanFault'
 // ModelCalibration is the calibration run of a test of the runtime, with where its searches start.
 type ModelCalibration
 	var file as String
-	var from as model.Marking
-	var run as model.ModelOutcome
+	var from as dev.model.Marking
+	var run as dev.model.ModelOutcome
 
 	// of is the calibration run of program, the test of the runtime at file, under the inputs of its plan, which notes the first
 	// entry of the function that from names.
 	static function of(program ModelProgram, file String, args ast.StringList, env ast.StringList, consumes input ByteArray, steps Count, from driver.HarnessSearch, processors casewords.ProcessorCount) returns ModelCalibration throws ModelPlanFault
-		var mark = model.Marking.unmarked
+		var mark = dev.model.Marking.unmarked
 		if let name = try from.name() 'marked'
 			let functions = program.index.functionsWritten(name)
 			if functions.isEmpty() then throw ModelPlanFault.unsearchable("{file}: its harness says `{driver.harnessSearchedFromWords} {name}`, and the program has no function written `{name}`: name a function of the test as the source writes it, `f` or `Type.f`")
-			mark = model.Marking.marked(model.SearchMark.make(name.clone(), functions: functions))
+			mark = dev.model.Marking.marked(dev.model.SearchMark.make(name.clone(), functions: functions))
 		end 'marked'
 		let run = program.calibrated(args, env: env, input: input, steps: steps, mark: mark.clone(), processors: processors)
 		return ModelCalibration{file: file.clone(), from: mark, run: run}
 	end 'of'
 
 	// searchedSchedule is the search that a seed draws over the switch points of the calibration, on one of the processors.
-	function searchedSchedule(processors casewords.ProcessorChoices) returns model.Schedule throws ModelPlanFault
+	function searchedSchedule(processors casewords.ProcessorChoices) returns dev.model.Schedule throws ModelPlanFault
 		let start = match from 'from'
-			unmarked gives model.SearchStart.wholeRun
+			unmarked gives dev.model.SearchStart.wholeRun
 			marked(mark) gives try self.entryOf(mark)
 		end 'from'
-		return model.Schedule.searched(run.switchPoints, processors: processors.clone(), start: start)
+		return dev.model.Schedule.searched(run.switchPoints, processors: processors.clone(), start: start)
 	end 'searchedSchedule'
 
 	// entryOf is the start of a search at the first entry of the function that mark names in the calibration run.
-	function entryOf(mark model.SearchMark) returns model.SearchStart throws ModelPlanFault
+	function entryOf(mark dev.model.SearchMark) returns dev.model.SearchStart throws ModelPlanFault
 		return match run.markedAt 'entered'
-			reachedAt(before) gives model.SearchStart.atEntry(mark.clone(), before: before)
+			reachedAt(before) gives dev.model.SearchStart.atEntry(mark.clone(), before: before)
 			unreached throws ModelPlanFault.unsearchable("{file}: its harness says `{driver.harnessSearchedFromWords} {mark.name}`, and the calibration run never enters `{mark.name}` (it ended: {run.ending.text()}): name a function that the test calls")
 		end 'entered'
 	end 'entryOf'
@@ -239,9 +239,9 @@ end 'modelCommand'
 // schedule, and going past its races where races does. It names a tier only where one was named: a run that
 // names none has the aes tier (HashPins.modelled), which a --hash-tier= would also ask of the compiler on the replay's host, and
 // a compiler on a host with no AES rounds refuses it.
-function modelReplayCommand(file String, pins driver.HashPins, schedule ModelSchedule, races model.RaceMode, target String = commandline.modelTargetName) returns String
+function modelReplayCommand(file String, pins driver.HashPins, schedule ModelSchedule, races dev.model.RaceMode, target String = commandline.modelTargetName) returns String
 	var words = modelCommand(schedule, target: target)
-	if races == model.RaceMode.lists then words.push(listRacesFlag.clone())
+	if races == dev.model.RaceMode.lists then words.push(listRacesFlag.clone())
 	words.push(file.clone())
 	return pins.rerunAutoTier(words)
 end 'modelReplayCommand'
@@ -251,7 +251,7 @@ extension driver.ModelHarness
 	function stepLimit() returns Count
 		return match largestSteps 'baseline'
 			steps(most) gives try most * driver.livelockMultiple otherwise panic("model harness: the step limit of a harness passes a word")
-			unmeasured gives model.stepBound
+			unmeasured gives dev.model.stepBound
 		end 'baseline'
 	end 'stepLimit'
 
