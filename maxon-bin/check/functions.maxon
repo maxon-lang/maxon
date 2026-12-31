@@ -9,21 +9,21 @@ end 'CheckedCode'
 // enterContext makes the checker ready for the code, whose owner is the type owner. It is the one way into the check of
 // code, so no value is checked outside a function without the name of its declaration.
 function enterContext(mutates c Checker, p ast.Project, ms ast.ModuleState, code CheckedCode, owner ast.TypeID, calls bool)
-	let f = match code 'function'
-		body(fn) gives fn
-		value(_) gives ast.noFunc
+	let within = match code 'function'
+		body(fn) gives WithinFunction.inside(fn)
+		value(_) gives WithinFunction.outside
 	end 'function'
 	c.valueSite = match code 'site'
 		body(_) gives ValueSite.inFunction
 		value(site) gives ValueSite.declaration(site.clone())
 	end 'site'
-	if f == ast.noFunc and not c.valueSite.isDeclaration() then panic("check: the body of no function")
-	c.fn = f
-	c.rootFn = f
+	if not within.isInside() and not c.valueSite.isDeclaration() then panic("check: the body of no function")
+	c.fn = within.clone()
+	c.rootFn = within.clone()
 	c.storedNow = CodeStored.unstored
 	match code 'bounds'
-		body(_) then holdBounds(c, p: p, ms: ms, f: f, scope: ScopeGuard.unguarded)
-		value(site) then holdBounds(c, p: p, ms: ms, f: f, scope: try ScopeGuard.guarded(try staticScope(c, p: p, ms: ms, site: site)) otherwise ScopeGuard.unguarded)
+		body(_) then holdBounds(c, p: p, ms: ms, within: within, scope: ScopeGuard.unguarded)
+		value(site) then holdBounds(c, p: p, ms: ms, within: within, scope: try ScopeGuard.guarded(try staticScope(c, p: p, ms: ms, site: site)) otherwise ScopeGuard.unguarded)
 	end 'bounds'
 	c.bodiesMade = 0 as Count
 	c.halted = false
@@ -48,24 +48,25 @@ function enterContext(mutates c Checker, p ast.Project, ms ast.ModuleState, code
 	c.deferred = DeferredFieldList.create(0)
 end 'enterContext'
 
-// holdBounds gives the checker the bounds of the code that it judges next: those of the function f, which a parameter's
+// holdBounds gives the checker the bounds of the code that it judges next: those of the function it is within, which a parameter's
 // default shares as part of the signature, and in the value of a static let of a conditional extension, its 'where'. A
 // field's default or a raw value has its type's bounds alone. Every pass that judges code calls it first, so that none is
 // judged with what the code before it left.
-function holdBounds(mutates c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID, consumes scope ScopeGuard)
-	c.boundedFn = ast.noFunc if f == ast.noFunc else boundedBy(p, ms: ms, f: f)
+function holdBounds(mutates c Checker, p ast.Project, ms ast.ModuleState, within WithinFunction, consumes scope ScopeGuard)
+	c.boundedFn = boundedBy(p, ms: ms, within: within)
 	c.extensionScope = scope
 	if let within = try givenWhere(p, ms: ms, scope: c.extensionScope, withinFn: c.boundedFn) 'given'
 		c.boundedFn = within
 	end 'given' else 'none'
-		c.boundedFn = ast.noFunc
+		c.boundedFn = ast.BoundsInForce.unbounded
 	end 'none'
 end 'holdBounds'
 
-// boundedBy is the function whose bounds hold in the code of the function f: f itself, or none where it has none.
-function boundedBy(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns ast.FuncID
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).bounds.count() > 0 then return f
-	return ast.noFunc
+// boundedBy are the bounds that hold in the code within a function: its own, where it has any.
+function boundedBy(p ast.Project, ms ast.ModuleState, within WithinFunction) returns ast.BoundsInForce
+	let f = try within.enclosing() otherwise return ast.BoundsInForce.unbounded
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).bounds.count() > 0 then return ast.BoundsInForce.ofFunction(f)
+	return ast.BoundsInForce.unbounded
 end 'boundedBy'
 
 // staticScope is the scope of the value of the declaration site where that is a static let of a conditional extension, whose
@@ -98,10 +99,19 @@ function slottedLocals(mutates c Checker) returns ast.LocalIDList
 	return c.fnLocals.clone()
 end 'slottedLocals'
 
+// visibilityAround is the visibility that a body made in the code being checked takes: that of the function it is in,
+// and none written in the value of a declaration.
+function visibilityAround(c Checker, p ast.Project, ms ast.ModuleState) returns String
+	let fn = try c.fn.enclosing() otherwise return ""
+	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).visibility.clone()
+end 'visibilityAround'
+
 // bodiesSite is the name that the closures and behaviours made in the code being checked are numbered after: the function
 // they are in, or outside any function the declaration whose value it is (CheckedCode).
 function bodiesSite(c Checker, p ast.Project, ms ast.ModuleState) returns String
-	if c.fn != ast.noFunc then return funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: c.fn)
+	if let fn = try c.fn.enclosing() 'function'
+		return funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: fn)
+	end 'function'
 	return match c.valueSite 'site'
 		declaration(site) gives site.clone()
 		inFunction panic("check: a body made before the checker entered any code")
@@ -225,8 +235,8 @@ function addFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		let before = declared.count()
 		// The signature of a method sees its 'where', an extension's part of it included: the bounds are the entry's once its
 		// type parameters are declared, and the checks left here for the verify are given them then.
-		let wasBounded = c.boundedFn
-		if f.whereList.count() > 0 then c.boundedFn = fid
+		let wasBounded = c.boundedFn.clone()
+		if f.whereList.count() > 0 then c.boundedFn = ast.BoundsInForce.ofFunction(fid)
 		declareFunctionSignature(c, p: p, ms: ms, f: f, fid: fid, nt: nt, declared: declared, errs: errs)
 		c.boundedFn = wasBounded
 		refused = declared.count() == before
@@ -1044,8 +1054,7 @@ end 'AskedFrom'
 // interface's `Keeper.take.sendError` names. checking is who asks.
 function sendKindNamed(checking AskedFrom, p ast.Project, ms ast.ModuleState, nt ast.TypeID, message String) returns KindNamed
 	if ast.typeEntry(ms.types, reads: p.types, t: nt).isService 'service'
-		let fid = methodNamed(p, ms: ms, t: nt, name: message)
-		if fid == ast.noFunc then return KindNamed.absent
+		let fid = try methodNamed(p, ms: ms, t: nt, name: message) otherwise return KindNamed.absent
 		return KindNamed.found(SendKind.make(fid, owner: nt))
 	end 'service'
 	let declaring = requirementDeclarers(checking, p: p, ms: ms, iface: nt, name: message)

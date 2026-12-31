@@ -570,9 +570,9 @@ end 'startWaits'
 
 // finishWaits keeps the facts of the function whose body was checked.
 function finishWaits(mutates c Checker)
-	if c.rootFn == ast.noFunc then return
+	let root = try c.rootFn.enclosing() otherwise return
 	let fact = takeFact(c)
-	c.waits.insert(c.rootFn as Count, value: fact)
+	c.waits.insert(root as Count, value: fact)
 end 'finishWaits'
 
 function takeFact(mutates c Checker) returns WaitFact
@@ -615,10 +615,10 @@ typealias ClosureHolders = table.IntMap with JudgedRoot
 // keepClosureWaits keeps what the body of the closure literal fid, which began at from, may wait for. It stays in the lists,
 // part of the facts of the code the closure is written in, as a function that makes a closure is held to what it does.
 function keepClosureWaits(mutates c Checker, fid ast.FuncID, from WaitMarks)
-	var holder = JudgedRoot.function(c.rootFn)
-	match c.storedNow 'stored'
-		stored(code) then holder = JudgedRoot.stored(code.clone())
-		unstored then break
+	// Code that stands outside every function is stored code.
+	let holder = match c.storedNow 'stored'
+		stored(code) gives JudgedRoot.stored(code.clone())
+		unstored gives JudgedRoot.function(c.rootFunction())
 	end 'stored'
 	var fact = factNoting(table.itemsFrom(c.waitNotes, from: from.notes), vias: table.itemsFrom(c.blindVias, from: from.vias), calls: table.itemsFrom(c.waitCalls, from: from.calls), bounds: table.itemsFrom(c.waitBounds, from: from.bounds))
 	fact.sends = table.itemsFrom(c.waitSends, from: from.sends)
@@ -703,8 +703,8 @@ function keepEdgesOf(mutates c Checker, consumes edges WaitCallList, pending Pen
 	for closure in pending.readerClosures 'closures'
 		addEdges(c.closureWaits, key: closure as Count, edges: edges.clone())
 	end 'closures'
-	if pending.readerFn != ast.noFunc 'function'
-		addEdges(c.waits, key: pending.readerFn as Count, edges: edges)
+	if let reader = try pending.readerFn.enclosing() 'function'
+		addEdges(c.waits, key: reader as Count, edges: edges)
 		return
 	end 'function'
 	match pending.readerStored 'stored'
@@ -860,7 +860,10 @@ end 'isPlainParam'
 function ownParamIndex(c Checker, p ast.Project, ms ast.ModuleState, value ast.NodeID) returns Count
 	let info = c.typing.names.expect(value as Count, what: "parameter")
 	let index = c.typing.localAt(info.local as Count).paramIndex
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.rootFn).hasReceiver then return table.predecessor(index)
+	// Code in no function's body has no receiver to count past.
+	if let root = try c.rootFn.enclosing() 'inBody'
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: root).hasReceiver then return table.predecessor(index)
+	end 'inBody'
 	return index
 end 'ownParamIndex'
 

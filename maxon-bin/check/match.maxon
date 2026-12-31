@@ -60,14 +60,15 @@ function lookupLocal(c Checker, name String) returns ast.LocalID
 end 'lookupLocal'
 
 // selfRecord is the record that the method fn belongs to, or none where fn is no method.
-function selfRecord(p ast.Project, ms ast.ModuleState, fn ast.FuncID) returns ast.TypeID
-	if fn == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).hasReceiver then return ast.noType
+function selfRecord(p ast.Project, ms ast.ModuleState, within WithinFunction) returns ast.TypeID
+	let fn = try within.enclosing() otherwise return ast.noType
+	if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).hasReceiver then return ast.noType
 	return nominalRecordOrNone(p, ms: ms, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).ownerTy)
 end 'selfRecord'
 
-// isSelfFieldName is whether name is a field of the record that the method fn belongs to.
-function isSelfFieldName(p ast.Project, ms ast.ModuleState, fn ast.FuncID, name String) returns bool
-	let rt = selfRecord(p, ms: ms, fn: fn)
+// isSelfFieldName is whether name is a field of the record that the method around within belongs to.
+function isSelfFieldName(p ast.Project, ms ast.ModuleState, within WithinFunction, name String) returns bool
+	let rt = selfRecord(p, ms: ms, within: within)
 	return rt != ast.noType and ast.hasFieldNamed(p, ms: ms, from: ms.module, t: rt, name: name)
 end 'isSelfFieldName'
 
@@ -79,7 +80,7 @@ end 'nominalRecordOrNone'
 // bindLocal makes a local of the code being checked, visible in the innermost scope, and lists it with the function's.
 function bindLocal(mutates c Checker, p ast.Project, ms ast.ModuleState, consumes entry ast.LocalEntry, off diag.U32, mutates errs diag.ErrorList) returns ast.LocalID
 	let name = entry.name.clone()
-	let rt = selfRecord(p, ms: ms, fn: c.fn)
+	let rt = selfRecord(p, ms: ms, within: c.fn)
 	if rt != ast.noType and ast.hasFieldNamed(p, ms: ms, from: ms.module, t: rt, name: name) 'shadows'
 		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: diag.localShadowsSelfField(name, typeName: ast.typeEntry(ms.types, reads: p.types, t: rt).name), errs: errs)
 		return ast.noLocal

@@ -366,8 +366,8 @@ function seenAsWords(p ast.Project, ms ast.ModuleState, call ast.NodeID) returns
 	if ms.tree().kindOf(callee) != ast.NodeKind.memberExpr or ms.tree().listLen(ast.callExprArgsRef(ms.tree(), id: call)) != 1 then return false
 	let owner = ast.memberExprObj(ms.tree(), id: callee)
 	if ms.tree().kindOf(owner) != ast.NodeKind.nameExpr or ast.nameExprName(ms.tree(), id: owner) != ast.typeName(ms.types, reads: p.types, t: p.builtins.builtinsTy) then return false
-	let f = methodNamed(p, ms: ms, t: p.builtins.builtinsTy, name: ast.memberExprName(ms.tree(), id: callee))
-	return f != ast.noFunc and seesAsWords(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).intrinsic)
+	let f = try methodNamed(p, ms: ms, t: p.builtins.builtinsTy, name: ast.memberExprName(ms.tree(), id: callee)) otherwise return false
+	return seesAsWords(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).intrinsic)
 end 'seenAsWords'
 
 // namedPlace is the place of the subject that the name written bare at the node at names, by the declaration that the
@@ -557,11 +557,12 @@ function callBreaks(c Checker, p ast.Project, ms ast.ModuleState, subject FlagSu
 	if calleeKind == ast.NodeKind.memberExpr 'method'
 		let receiver = breakingPlace(c, p: p, ms: ms, subject: subject, e: ast.memberExprObj(ms.tree(), id: callee), known: known)
 		let name = ast.memberExprName(ms.tree(), id: callee)
-		let nothing = refused and methodNamed(p, ms: ms, t: receiver.ty, name: name) == ast.noFunc
+		let nothing = refused and not hasMethodNamed(p, ms: ms, t: receiver.ty, name: name)
 		if receiver.found and not nothing and receiverBreaks(c, p: p, ms: ms, flow: subject.flow, t: receiver.ty, name: name, args: ms.tree().listLen(argsRef), known: known) then return true
 	end 'method' else if calleeKind == ast.NodeKind.nameExpr and subject.index == ast.selfIndex 'sibling'
-		let sibling = methodNamed(p, ms: ms, t: owner, name: ast.nameExprName(ms.tree(), id: callee))
-		if sibling != ast.noFunc and changesReceiver(c, p: p, ms: ms, m: sibling, flag: subject.flow.flag(), known: known) then return true
+		if let sibling = try methodNamed(p, ms: ms, t: owner, name: ast.nameExprName(ms.tree(), id: callee)) 'declared'
+			if changesReceiver(c, p: p, ms: ms, m: sibling, flag: subject.flow.flag(), known: known) then return true
+		end 'declared'
 	end 'sibling'
 	var target = ast.noFunc
 	var resolved = false
@@ -635,16 +636,15 @@ end 'receiverBreaks'
 function receiverReplaces(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, known FlagKnown) returns bool
 	if ast.isGrowOnlyTable(p, ms: ms, t: t) then return false
 	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.record then return true
-	let m = methodNamed(p, ms: ms, t: t, name: name)
-	return m == ast.noFunc or changesReceiver(c, p: p, ms: ms, m: m, flag: ast.ParamFlag.keepsTables, known: known)
+	let m = try methodNamed(p, ms: ms, t: t, name: name) otherwise return true
+	return changesReceiver(c, p: p, ms: ms, m: m, flag: ast.ParamFlag.keepsTables, known: known)
 end 'receiverReplaces'
 
 // receiverStores is whether the method name, called with args arguments on a place of the type t, may store a key in it: a
 // method of a built-in collection may where it changes its receiver and is given something to store, and a method of a record
 // unless it reads its receiver or is marked to store no key in it.
 function receiverStores(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, args Count, known FlagKnown) returns bool
-	let m = methodNamed(p, ms: ms, t: t, name: name)
-	if m == ast.noFunc then return true
+	let m = try methodNamed(p, ms: ms, t: t, name: name) otherwise return true
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m)
 	if entry.intrinsic != ast.Intrinsic.intrNone then return entry.selfConv != ast.Convention.convLet and args > 0
 	return changesReceiver(c, p: p, ms: ms, m: m, flag: ast.ParamFlag.storesNoKeys, known: known)

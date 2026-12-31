@@ -52,7 +52,9 @@ function publishMemberBounds(p ast.Project, mutates ms ast.ModuleState, bounds P
 	end 'written'
 	var inner = PendingBoundList.create(0)
 	for bound in bounds 'calls'
-		if not bound.memberArgs.isEmpty() and bound.inFn != ast.noFunc and isAddedMethod(p, ms: ms, f: bound.inFn) then inner.push(bound.clone())
+		if bound.memberArgs.isEmpty() then continue 'calls'
+		let caller = try bound.inFn.enclosing() otherwise continue 'calls'
+		if isAddedMethod(p, ms: ms, f: caller) then inner.push(bound.clone())
 	end 'calls'
 	var renaming = PendingBoundList.create(0)
 	var turning = PendingBoundList.create(0)
@@ -171,16 +173,22 @@ function collectBoundsWithin(tables ast.ModuleTables, iface ast.TypeID, first di
 	end 'parts'
 end 'collectBoundsWithin'
 
+// madeBy is the added method that makes call, a call of an added method.
+function madeBy(call PendingBound) returns ast.FuncID
+	return try call.inFn.enclosing() otherwise panic("check: a call of an added method made in no function")
+end 'madeBy'
+
 // publishCalledBounds keeps for the added method that makes call, call.inFn, the bounds of the added method it calls whose
 // arguments are over the caller's own associated types, which only a call of the caller binds, and is whether it kept any that
 // was not. unchanged keeps only those whose argument is the one the called method holds.
 function publishCalledBounds(p ast.Project, mutates ms ast.ModuleState, call PendingBound, unchanged bool) returns bool
 	var grew = false
+	let caller = madeBy(call)
 	for held in memberBoundsOf(p, ms: ms, method: call.methodFn) 'held'
 		let arg = memberArgAt(p, ms: ms, held: held, args: call.memberArgs)
 		if unchanged and arg != held.arg then continue 'held'
-		if not mentionsAssociatedType(p, ms: ms, t: arg) or holdsMemberBound(p, ms: ms, method: call.inFn, arg: arg, held: held) then continue 'held'
-		ms.tables.pushMemberBound(ast.MemberRegionBound.make(call.inFn, arg: arg, written: held.written.clone(), module: held.module))
+		if not mentionsAssociatedType(p, ms: ms, t: arg) or holdsMemberBound(p, ms: ms, method: caller, arg: arg, held: held) then continue 'held'
+		ms.tables.pushMemberBound(ast.MemberRegionBound.make(caller, arg: arg, written: held.written.clone(), module: held.module))
 		grew = true
 	end 'held'
 	return grew
@@ -189,7 +197,7 @@ end 'publishCalledBounds'
 // passesInPlace is whether each type argument of call, a call of an added method, past its implementer, is the type parameter
 // that the method making it has at the same place, so that a cycle of such calls only renames what a bound is over.
 function passesInPlace(p ast.Project, ms ast.ModuleState, call PendingBound) returns bool
-	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: call.inFn).generics)
+	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: madeBy(call)).generics)
 	for i in 1 upto call.memberArgs.count() 'args'
 		if i >= generics.count() or call.memberArgs.get(i) != generics.get(i) then return false
 	end 'args'
@@ -204,10 +212,10 @@ function leadsBack(call PendingBound, calls PendingBoundList) returns bool
 	var next = 0 as Count
 	while next < reached.count() 'reached'
 		let from = reached.get(next)
-		if from == call.inFn then return true
+		if call.inFn.isFunction(from) then return true
 		next = next + 1
 		for made in calls 'calls'
-			if made.inFn == from and not reached.contains(made.methodFn) then reached.push(made.methodFn)
+			if made.inFn.isFunction(from) and not reached.contains(made.methodFn) then reached.push(made.methodFn)
 		end 'calls'
 	end 'reached'
 	return false
@@ -237,7 +245,9 @@ function requireMemberRegionBounds(mutates c Checker, p ast.Project, mutates ms 
 	let receiver = ast.contentType(ms.types, reads: p.types, t: try bound.memberArgs.get(0) otherwise panic("check: a call of an added method with no implementer"))
 	for held in memberBoundsOf(p, ms: ms, method: bound.methodFn) 'held'
 		let arg = memberArgAt(p, ms: ms, held: held, args: bound.memberArgs)
-		if bound.inFn != ast.noFunc and holdsMemberBound(p, ms: ms, method: bound.inFn, arg: arg, held: held) then continue 'held'
+		if let caller = try bound.inFn.enclosing() 'function'
+			if holdsMemberBound(p, ms: ms, method: caller, arg: arg, held: held) then continue 'held'
+		end 'function'
 		if conformerReports(c, p: p, ms: ms, held: held, receiver: receiver, arg: arg) then continue 'held'
 		judgeRegionArgument(c, p: p, ms: ms, word: held.written.word, param: held.written.param, arg: arg, at: c.modID, off: bound.off, site: site, judged: judged, errs: errs)
 	end 'held'

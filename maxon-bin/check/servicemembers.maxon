@@ -270,8 +270,10 @@ function awaitErrorNamed(mutates c Checker, p ast.Project, mutates ms ast.Module
 	if madeAcross(c, p: p, site: site, errs: errs) then return ast.failedType
 	let name = MessageMemberName.make(nt, site: site.clone())
 	if ast.typeEntry(ms.types, reads: p.types, t: nt).isService 'service'
-		let fid = methodNamed(p, ms: ms, t: nt, name: site.message)
-		if fid != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).awaitErrTy != ast.noType then return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).awaitErrTy
+		if let fid = try methodNamed(p, ms: ms, t: nt, name: site.message) 'declared'
+			let thrown = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).awaitErrTy
+			if thrown != ast.noType then return thrown
+		end 'declared'
 		return pendingOrRefused(c, p: p, ms: ms, name: name, member: ast.ServiceMember.awaitError, declaring: nt, errs: errs)
 	end 'service'
 	refuseMemberName(c, p: p, ms: ms, name: name, member: ast.ServiceMember.awaitError, errs: errs)
@@ -331,8 +333,7 @@ end 'sendErrorFix'
 // refused, whose signature the member would be made of, or what it declares of that name is no message.
 function messageRefusal(c Checker, p ast.Project, ms ast.ModuleState, nt ast.TypeID, message String) throws NameRefusal
 	let owner = nameOfType(p, ms: ms, t: nt)
-	let fid = methodNamed(p, ms: ms, t: nt, name: message)
-	if fid == ast.noFunc then throw lackedName(c, p: p, ms: ms, nt: nt, message: message, why: "'{owner}' declares no message '{message}'")
+	let fid = try methodNamed(p, ms: ms, t: nt, name: message) otherwise throw lackedName(c, p: p, ms: ms, nt: nt, message: message, why: "'{owner}' declares no message '{message}'")
 	let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
 	if f.refused 'refused'
 		let why = "the declaration of '{owner}.{message}' was refused where it is declared"
@@ -350,6 +351,11 @@ function lackedName(c Checker, p ast.Project, ms ast.ModuleState, nt ast.TypeID,
 	return NameRefusal.unanswered(why)
 end 'lackedName'
 
+// declaredMessage is the method of a service that messageRefusal has found to be a message of it.
+function declaredMessage(p ast.Project, ms ast.ModuleState, nt ast.TypeID, message String) returns ast.FuncID
+	return try methodNamed(p, ms: ms, t: nt, name: message) otherwise panic("check: a message that nothing refuses is no method of its service")
+end 'declaredMessage'
+
 // unknownSendError says why the kind of the service or interface nt named so has no error of its send to name: there is no
 // such message or requirement, or unmadeSendError's reason.
 function unknownSendError(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, nt ast.TypeID, message String) returns NameRefusal
@@ -358,7 +364,7 @@ function unknownSendError(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		try messageRefusal(c, p: p, ms: ms, nt: nt, message: message) otherwise (refusal) 'message'
 			return refusal
 		end 'message'
-		return noErrorOfItsOwn(p, ms: ms, search: c.caps, kind: methodNamed(p, ms: ms, t: nt, name: message), subject: "the kind '{owner}.{message}'")
+		return noErrorOfItsOwn(p, ms: ms, search: c.caps, kind: declaredMessage(p, ms: ms, nt: nt, message: message), subject: "the kind '{owner}.{message}'")
 	end 'service'
 	match consumes sendKindNamed(AskedFrom.declaring(c.modID), p: p, ms: ms, nt: nt, message: message) 'kind'
 		found(kind) then return unmadeSendError(p, ms: ms, search: c.caps, nt: nt, kind: kind)
@@ -409,7 +415,7 @@ function unknownAwaitError(c Checker, p ast.Project, ms ast.ModuleState, nt ast.
 	try messageRefusal(c, p: p, ms: ms, nt: nt, message: message) otherwise (refusal) 'message'
 		return refusal
 	end 'message'
-	let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: methodNamed(p, ms: ms, t: nt, name: message))
+	let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: declaredMessage(p, ms: ms, nt: nt, message: message))
 	let thrown = ast.replyErrorOf(f)
 	match awaitFailureOf(p, ms: ms, nt: nt, f: f) 'failure'
 		noReply then return NameRefusal.unanswered("'{owner}.{message}' has no reply, so nothing awaits it")

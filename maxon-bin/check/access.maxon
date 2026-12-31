@@ -49,7 +49,7 @@ function checkStructLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		return failWith(diag.siteError(diag.errBuiltinTypeConstruction, message: diag.builtinTypeConstruction(tName), module: c.modID, offset: restrictionOffset(c, p: p, ms: ms, literal: e)), errs: errs)
 	end 'builtin'
 	if ast.isServiceType(ms.types, reads: p.types, t: target) and refusesStateLiteral(c, p: p, ms: ms, e: e, state: target, errs: errs) then return ast.failedType
-	if not c.inRawValue and (c.owner != target or (c.fn == ast.noFunc and c.constName == "")) 'restricted'
+	if not c.inRawValue and (c.owner != target or (not c.fn.isInside() and c.constName == "")) 'restricted'
 		return refuseRestrictedLiteral(c, p: p, ms: ms, e: e, name: tName, errs: errs)
 	end 'restricted'
 	return checkLiteralFields(c, p: p, ms: ms, e: e, rt: target, errs: errs)
@@ -67,17 +67,20 @@ end 'refuseRestrictedLiteral'
 function refusesStateLiteral(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, state ast.TypeID, mutates errs diag.ErrorList) returns bool
 	let declared = declaredNameOfType(p, ms: ms, t: state)
 	var msg = "'{declared}\{...\}' makes a state of the service '{declared}' outside its factory: only a static function of '{declared}' that returns it, which a spawn alone calls, makes a state; build it in that factory, or keep this value in a 'type'"
-	if c.fn != ast.noFunc 'inFunction'
-		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.rootFn)
-		if ast.isServiceFactory(ms.types, reads: p.types, f: entry) and ast.originOf(ms.types, reads: p.types, t: entry.retTy) == ast.originOf(ms.types, reads: p.types, t: state) 'factory'
-			if entry.retTy == state and c.fn == c.rootFn then return false
-			let made = nameOfType(p, ms: ms, t: state)
-			if entry.retTy == state 'closure'
-				msg = "'{declared}\{...\}' makes a state of the service '{made}' in a closure, which may run once the factory '{entry.name}' has returned: build it in the body of '{entry.name}' itself, or keep this value in a 'type'"
-			end 'closure' else 'otherInstance'
-				msg = "'{declared}\{...\}' makes a state of the service '{made}' in '{entry.name}', which returns '{nameOfType(p, ms: ms, t: entry.retTy)}': a factory makes states of the type it returns alone, the type of the service its spawn starts; build it in a factory that returns '{made}', or keep this value in a 'type'"
-			end 'otherInstance'
-		end 'factory'
+	// The code of a closure in the value of a declaration is in a function and in no function's body.
+	if c.fn.isInside() 'inFunction'
+		if let root = try c.rootFn.enclosing() 'inBody'
+			let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: root)
+			if ast.isServiceFactory(ms.types, reads: p.types, f: entry) and ast.originOf(ms.types, reads: p.types, t: entry.retTy) == ast.originOf(ms.types, reads: p.types, t: state) 'factory'
+				if entry.retTy == state and c.fn.isFunction(root) then return false
+				let made = nameOfType(p, ms: ms, t: state)
+				if entry.retTy == state 'closure'
+					msg = "'{declared}\{...\}' makes a state of the service '{made}' in a closure, which may run once the factory '{entry.name}' has returned: build it in the body of '{entry.name}' itself, or keep this value in a 'type'"
+				end 'closure' else 'otherInstance'
+					msg = "'{declared}\{...\}' makes a state of the service '{made}' in '{entry.name}', which returns '{nameOfType(p, ms: ms, t: entry.retTy)}': a factory makes states of the type it returns alone, the type of the service its spawn starts; build it in a factory that returns '{made}', or keep this value in a 'type'"
+				end 'otherInstance'
+			end 'factory'
+		end 'inBody'
 	end 'inFunction'
 	checkFail(c.modID, off: restrictionOffset(c, p: p, ms: ms, literal: e), code: diag.errServiceFactoryCalled, msg: msg, errs: errs)
 	return true
@@ -325,7 +328,7 @@ function checkMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	if let read = try payloadCaseNamed(c, p: p, ms: ms, obj: obj) 'payloadCase'
 		return checkCaseRead(c, p: p, ms: ms, e: e, read: read, errs: errs)
 	end 'payloadCase'
-	if ms.tree().kindOf(obj) == ast.NodeKind.selfExpr and ast.memberExprName(ms.tree(), id: e) == ast.serviceHandleMember and not c.inClosure and c.fn != ast.noFunc and not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).hasReceiver 'staticHandle'
+	if ms.tree().kindOf(obj) == ast.NodeKind.selfExpr and ast.memberExprName(ms.tree(), id: e) == ast.serviceHandleMember and not c.inClosure and c.fn.isInside() and not c.fn.hasReceiver(p, ms: ms) 'staticHandle'
 		return checkFactoryHandle(c, p: p, ms: ms, e: e, errs: errs)
 	end 'staticHandle'
 	if refuseStaticOfInterface(c, p: p, ms: ms, e: e, obj: obj, errs: errs) then return ast.failedType
@@ -394,8 +397,9 @@ end 'staticSelfOf'
 
 // checkFactoryHandle types `self.handle` in a static function (staticSelfOf), E3953 outside a factory that has it.
 function checkFactoryHandle(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
-	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).name.clone()
-	return match staticSelfOf(p, ms: ms, f: c.fn) 'reached'
+	let fn = c.currentFunction()
+	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).name.clone()
+	return match staticSelfOf(p, ms: ms, f: fn) 'reached'
 		ofService(state) gives selfHandleOf(c, p: p, ms: ms, e: e, state: state, errs: errs)
 		notFactory gives failWith(nodeError(c, p: p, ms: ms, node: e, code: diag.errSelfHandleOffMessage, msg: "'self.handle' is the handle of the service whose message or factory runs, and the static function '{name}' is neither: a message of a service, an export or public instance method, and a factory of one that throws nothing have it"), errs: errs)
 		throwingFactory gives failWith(nodeError(c, p: p, ms: ms, node: e, code: diag.errSelfHandleOffMessage, msg: "'self.handle' is the handle of the service a factory starts, and the factory '{name}' throws, so it runs where the spawn is, before its service exists: send the handle what it needs once the spawn has given it, or make the factory throw nothing"), errs: errs)
@@ -805,7 +809,7 @@ end 'checkValueMember'
 // namesMethod is whether the member read of a value of type t names a method that the value has: a type's own, or, of a number
 // or a bool, one that an extension of its family adds, found as a call of it finds it (memberHolder).
 function namesMethod(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, member String) returns bool
-	if typeIsNominal(ms.types, reads: p.types, t: t) then return methodNamed(p, ms: ms, t: t, name: member) != ast.noFunc
+	if typeIsNominal(ms.types, reads: p.types, t: t) then return hasMethodNamed(p, ms: ms, t: t, name: member)
 	if not isScalarType(p, ms: ms, t: t) then return false
 	return uniqueMethod(c, p: p, ms: ms, t: memberHolder(p, ms: ms, t: t), name: member) != ast.noFunc
 end 'namesMethod'
@@ -877,7 +881,7 @@ end 'failUnknownMember'
 // nothing alive, which it may pass on or keep in its state. Off a message no service runs, so it is refused (E3953).
 function checkSelfHandle(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, content ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let stateName = nameOfType(p, ms: ms, t: content)
-	if c.fn == ast.noFunc or not runsAsMessageOf(p, ms: ms, f: c.fn, state: content) 'offMessage'
+	if not c.fn.isInside() or not runsAsMessageOf(p, ms: ms, f: c.currentFunction(), state: content) 'offMessage'
 		return failWith(nodeError(c, p: p, ms: ms, node: e, code: diag.errSelfHandleOffMessage, msg: "'self.handle' is the handle of the service whose message runs, and only a message of '{stateName}', an export or public instance method, runs on one: pass the handle as a parameter to the function that needs it"), errs: errs)
 	end 'offMessage'
 	return selfHandleOf(c, p: p, ms: ms, e: e, state: content, errs: errs)

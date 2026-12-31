@@ -48,6 +48,12 @@ end 'ConstPart'
 
 export typealias ConstPartList = Array with ConstPart
 
+// ConstFunction is whether a constant's value is a named function, and which.
+union ConstFunction
+	unbound
+	boundTo(fn FuncID)
+end 'ConstFunction'
+
 // ConstValue is a constant's type and what the check knows of its value.
 export type ConstValue
 	export var ty as TypeID
@@ -85,11 +91,11 @@ export type ConstValue
 	export var caseIndex as Count
 	// brand is the brand that the value carries, which each read of the constant has.
 	export var brand as Branding
-	// fn is the named function that the value is, or noFunc (bindFunction).
-	var fn as FuncID
+	// fn is the named function that the value is, where it is one (bindFunction).
+	var fn as ConstFunction
 
 	export static function make(ty TypeID, consumes number ConstNumber) returns ConstValue
-		return ConstValue{ty: ty, number: number, hasFolded: false, folded: FoldedValue.ofInteger(I128.zero()), instanceOf: noType, form: ConstForm.built, data: ConstData.make(DataSize.counted(0), reported: false), runsCode: false, runsWhereRead: false, known: false, namesCase: false, caseIndex: 0, brand: Branding.unbranded, fn: noFunc, inPlaceSize: 0, parts: ConstPartList.create(0)}
+		return ConstValue{ty: ty, number: number, hasFolded: false, folded: FoldedValue.ofInteger(I128.zero()), instanceOf: noType, form: ConstForm.built, data: ConstData.make(DataSize.counted(0), reported: false), runsCode: false, runsWhereRead: false, known: false, namesCase: false, caseIndex: 0, brand: Branding.unbranded, fn: ConstFunction.unbound, inPlaceSize: 0, parts: ConstPartList.create(0)}
 	end 'make'
 
 	// mayBeBuilt is whether a read of the constant may build it, or runs code all the same.
@@ -124,8 +130,11 @@ export type ConstValue
 		throw Miss.notFound
 	end 'namedCaseIndex'
 
-	export function boundFunction() returns FuncID
-		return fn
+	export function boundFunction() returns FuncID throws Miss
+		return match fn 'value'
+			unbound throws Miss.notFound
+			boundTo(f) gives f
+		end 'value'
 	end 'boundFunction'
 
 	// bindFunction records that the value is the function f, which is one that declare made: the value is stored, and the
@@ -134,7 +143,7 @@ export type ConstValue
 		if not funcEntry(ms.funcs, funcReads: p.funcs, f: f).hasDecl then panic("ast: a constant is bound to a function that no declaration makes")
 		let declared = try (declFunc(p, ms: ms, ref: funcEntry(ms.funcs, funcReads: p.funcs, f: f).decl) == f) otherwise false
 		if not declared then panic("ast: a constant is bound to a function that declare did not make")
-		fn = f
+		fn = ConstFunction.boundTo(f)
 	end 'bindFunction'
 end 'ConstValue'
 

@@ -258,7 +258,7 @@ function checkInterpolation(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	end 'text'
 	if refusesAmbiguous(c, p: p, ms: ms, node: part, t: t, name: toStringMethod, takesText: takesText, errs: errs) then return false
 	var change = diag.Fix.none()
-	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.typeParam then change = paramBoundFix(p, ms: ms, fn: c.rootFn, param: t, bound: formattedStringableBound if formats else stringableBound)
+	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.typeParam then change = paramBoundFix(p, ms: ms, within: c.rootFn, param: t, bound: formattedStringableBound if formats else stringableBound)
 	let named = nameOfType(p, ms: ms, t: t)
 	let text = diag.interpolatedWithoutFormattedText(named) if formats else diag.interpolatedWithoutText(named)
 	failUnlessRefused(c, p: p, ms: ms, t: t, wanted: ast.Wanted.member(toStringMethod.clone()), off: off, code: diag.errConformance, msg: text, fix: change, errs: errs)
@@ -317,7 +317,7 @@ function localHasMember(c Checker, p ast.Project, ms ast.ModuleState, e ast.Node
 	if held == ast.noType then return false
 	let t = ast.contentType(ms.types, reads: p.types, t: held)
 	let isField = typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.record) and ast.hasFieldNamed(p, ms: ms, from: ms.module, t: t, name: member)
-	let isMethod = typeIsNominal(ms.types, reads: p.types, t: t) and methodNamed(p, ms: ms, t: t, name: member) != ast.noFunc
+	let isMethod = typeIsNominal(ms.types, reads: p.types, t: t) and hasMethodNamed(p, ms: ms, t: t, name: member)
 	if not isField and not isMethod then return false
 	failAt(c, p: p, ms: ms, node: e, code: diag.errAmbiguousQualifier, msg: "'{local}.{member}' is ambiguous: '{local}' names the module that declares the type '{member}' and a {shadowingKind(c, name: local)} whose type '{nameOfType(p, ms: ms, t: t)}' has a member '{member}'; rename the {shadowingKind(c, name: local)}", errs: errs)
 	return true
@@ -328,7 +328,7 @@ end 'localHasMember'
 function shadowingType(c Checker, p ast.Project, ms ast.ModuleState, name String) returns ast.TypeID
 	let id = lookupLocal(c, name: name)
 	if id != ast.noLocal then return c.typing.localAt(id as Count).ty
-	let rt = selfRecord(p, ms: ms, fn: c.fn)
+	let rt = selfRecord(p, ms: ms, within: c.fn)
 	if rt == ast.noType then return ast.noType
 	let index = try ast.fieldNamed(p, ms: ms, from: ms.module, t: rt, name: name) otherwise return ast.noType
 	return ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: rt)).fieldAt(index).ty
@@ -364,7 +364,7 @@ function checkNameExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		end 'refused'
 		return declared
 	end 'local'
-	let rt = selfRecord(p, ms: ms, fn: c.fn)
+	let rt = selfRecord(p, ms: ms, within: c.fn)
 	if rt != ast.noType 'inMethod'
 		match consumes checkedReadMember(c, p: p, ms: ms, e: e, t: rt, member: name, errs: errs) 'field'
 			field(index) then return selfFieldType(c, p: p, ms: ms, e: e, rt: rt, name: name, index: index, errs: errs)
@@ -413,8 +413,7 @@ end 'checkNameExpr'
 
 // receiverView is the view of the receiver's type that a bare name names, in a method that has a receiver or a closure in one.
 function receiverView(c Checker, p ast.Project, ms ast.ModuleState, name String) returns ast.BuiltinView throws ast.Miss
-	let method = methodAround(c)
-	if c.owner == ast.noType or method == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).hasReceiver then throw ast.Miss.notFound
+	if c.owner == ast.noType or not methodAround(c).hasReceiver(p, ms: ms) then throw ast.Miss.notFound
 	return match consumes readMemberOf(p, ms: ms, t: c.owner, member: name) 'read'
 		view(found) gives found
 		field(_) throws ast.Miss.notFound
@@ -513,10 +512,10 @@ end 'typeOfInstanceConstant'
 
 function checkSelfExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	if c.inClosure then return closureReceiver(c, p: p, ms: ms, e: e, errs: errs)
-	if c.fn == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).hasReceiver 'outside'
+	if not c.fn.hasReceiver(p, ms: ms) 'outside'
 		return failWith(diag.siteError(diag.errUnexpectedToken, message: diag.selfOutsideInstanceMethod(), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: e)), errs: errs)
 	end 'outside'
-	requireParallelRead(c, p: p, ms: ms, use: e, local: ast.receiverLocal(p, ms: ms, f: c.fn), errs: errs)
+	requireParallelRead(c, p: p, ms: ms, use: e, local: ast.receiverLocal(p, ms: ms, f: c.currentFunction()), errs: errs)
 	return c.owner
 end 'checkSelfExpr'
 
@@ -524,8 +523,7 @@ end 'checkSelfExpr'
 // receiver of the method around it, as it does for 'self' written out, which the resolver made a name, and the receiver
 // becomes that name. A 'self' still here was written where no receiver is bound.
 function closureReceiver(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
-	let root = methodAround(c)
-	if root == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: root).hasReceiver 'noReceiver'
+	if not methodAround(c).hasReceiver(p, ms: ms) 'noReceiver'
 		return failWith(diag.siteError(diag.errUnexpectedToken, message: diag.selfOutsideInstanceMethod(), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: e)), errs: errs)
 	end 'noReceiver'
 	ms.ownTree.appendCaptureRefs(e, depth: c.outers.count())
@@ -1394,7 +1392,7 @@ function castConstant(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	end 'fits'
 	let message = valueOutOfRange(p, ms: ms, value: value.toString(), target: target, site: RangeSite.value, targetReads: c.reads)
 	refuseCastRange(c, p: p, ms: ms, cast: cast, at: at, msg: message, errs: errs)
-	if c.fn == ast.noFunc then return ast.failedType
+	if not c.fn.isInside() then return ast.failedType
 	let node = try cast.node() otherwise return ast.failedType
 	c.refusedCasts.insert(node as Count, value: true)
 	return target
@@ -1733,7 +1731,7 @@ end 'impliesFallbackLocal'
 // checkTryHandler types the block handler of a try: it runs on a failure, binding the error when it names it. A handler that
 // leaves gives the try its expression's value; one that runs off its end gives none (valuelessTry).
 function checkTryHandler(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, handler ast.NodeID, result ast.TypeID, caught Caught, alone bool, mutates errs diag.ErrorList) returns ast.TypeID
-	if c.fn == ast.noFunc 'noFunction'
+	if not c.fn.isInside() 'noFunction'
 		return failWith(nodeError(c, p: p, ms: ms, node: e, code: diag.errUnexpectedToken, msg: "a constant or a default is in no function to run a handler block in: give 'otherwise' the value to use"), errs: errs)
 	end 'noFunction'
 	let want = c.expect
@@ -1755,7 +1753,7 @@ end 'checkTryHandler'
 
 // checkTryReturn types the return that a try makes on a failure.
 function checkTryReturn(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ret ast.NodeID, mutates errs diag.ErrorList)
-	if c.fn == ast.noFunc 'noFunction'
+	if not c.fn.isInside() 'noFunction'
 		failAt(c, p: p, ms: ms, node: ret, code: diag.errUnexpectedToken, msg: "a constant or a default is in no function to return from: give 'otherwise' the value to use", errs: errs)
 		return
 	end 'noFunction'

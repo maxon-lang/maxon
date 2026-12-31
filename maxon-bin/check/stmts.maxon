@@ -147,7 +147,7 @@ function checkDiscard(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	if t != ast.failedType and not failedSince(errs, mark: mark) then noteDiscard(c, p: p, ms: ms, statement: s, value: value, door: ast.DiscardDoor.explicit, offset: offsetOf(c, p: p, ms: ms, node: s))
 	if t == ast.failedType or failedSince(errs, mark: mark) then return
 	// The range analysis has not run, so inside what catches or passes a failure on, an operator or a cast may leave.
-	let catches = c.tries.count() > 0 or c.passing > 0 or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).isTest
+	let catches = c.tries.count() > 0 or c.passing > 0 or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.currentFunction()).isTest
 	if deedsOf(p, ms: ms, tree: ms.tree(), typing: c.typing, root: value, catchesAround: catches).acts() then return
 	var fix = diag.Fix.none()
 	if not ast.lacksCap(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.copyable, t: t).missing 'plain'
@@ -391,8 +391,8 @@ function checkIf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s
 	if ast.hasInstanceCondition(ms.tree(), typing: c.typing, cond: cond) then recordUse(c, call: s)
 	// The then-branch of an `if` on the probe itself runs only where the processor has what a function at level avx2 uses.
 	let guards = c.hasLevels and isAvx2Probe(c, ms: ms, cond: cond)
-	let outer = c.guardFn
-	if guards then c.guardFn = c.fn
+	let outer = c.guardFn.clone()
+	if guards then c.guardFn = ProbeGuard.probedIn(c.currentFunction())
 	checkBlock(c, p: p, ms: ms, body: ast.ifStmtThenRef(ms.tree(), id: s), errs: errs)
 	if guards then c.guardFn = outer
 	if ast.ifStmtHasElse(ms.tree(), id: s) 'else'
@@ -1062,7 +1062,7 @@ end 'isDispatched'
 // bounds of a type parameter, or the interface.
 function interfacesReached(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeIDList
 	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.typeParam then return ast.oneType(t)
-	return ast.boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: t)
+	return c.boundedFn.paramBoundsOf(p, ms: ms, paramTy: t)
 end 'interfacesReached'
 
 // refusesAmbiguous refuses at node the method name that a protocol calls on a value of the type t, where two requirements or two
@@ -1154,7 +1154,7 @@ end 'ProtocolCall'
 // takesText says so, one String, as an interpolation with a specifier calls `toString(format)` of a FormattedStringable.
 function protocolCallTaking(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, name String, takesText bool) returns ProtocolCall
 	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.typeParam 'bound'
-		return requirementProtocolCall(p, ms: ms, receiver: t, ifaces: ast.boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: t), name: name, takesText: takesText, generic: true)
+		return requirementProtocolCall(p, ms: ms, receiver: t, ifaces: c.boundedFn.paramBoundsOf(p, ms: ms, paramTy: t), name: name, takesText: takesText, generic: true)
 	end 'bound'
 	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.interfaceTy 'interface'
 		return requirementProtocolCall(p, ms: ms, receiver: t, ifaces: ast.oneType(t), name: name, takesText: takesText, generic: false)
@@ -1262,8 +1262,8 @@ end 'takesArguments'
 // instanceMethodTaking is the instance method of that name of the nominal type t that takes count arguments, or none.
 function instanceMethodTaking(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, count Count) returns ast.FuncID
 	if not typeIsNominal(ms.types, reads: p.types, t: t) then return ast.noFunc
-	let method = methodNamed(p, ms: ms, t: t, name: name)
-	if method == ast.noFunc or not takesArguments(p, ms: ms, f: method, count: count) then return ast.noFunc
+	let method = try methodNamed(p, ms: ms, t: t, name: name) otherwise return ast.noFunc
+	if not takesArguments(p, ms: ms, f: method, count: count) then return ast.noFunc
 	return method
 end 'instanceMethodTaking'
 
@@ -1413,7 +1413,7 @@ function refusesVarStart(mutates c Checker, p ast.Project, mutates ms ast.Module
 		var fix = diag.Fix.none()
 		let alias = sharedAlias(c, p: p, ms: ms, e: initNode)
 		if typeIsAnonInt(ms.types, reads: p.types, t: t) and alias != ast.noType 'named'
-			fix = integerReturnFix(c.typing, p: p, ms: ms, fn: c.rootFn, e: initNode, target: alias, sites: FixSites.of(c.typing, p: p, ms: ms), proven: JudgedAccessList.create(0))
+			fix = integerReturnFix(c.typing, p: p, ms: ms, within: c.rootFn, e: initNode, target: alias, sites: FixSites.of(c.typing, p: p, ms: ms), proven: JudgedAccessList.create(0))
 		end 'named'
 		checkFailFixed(c.modID, off: exprOffset(c, p: p, ms: ms, node: initNode), code: diag.errExpressionError, msg: refusal.message(), fix: fix, errs: errs)
 		return true
@@ -1738,7 +1738,7 @@ function checkAssign(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		_ = refusesAssignedBrand(c, p: p, ms: ms, target: targetNode, value: valueNode, wrong: wrong, at: at, errs: misfits)
 	end 'typed'
 	if held 'held'
-		c.heldMisfits.push(HeldMisfits.make(c.fn, at: at, errs: misfits))
+		c.heldMisfits.push(HeldMisfits.make(c.currentFunction(), at: at, errs: misfits))
 	end 'held' else 'reported'
 		errs.append(misfits)
 	end 'reported'
@@ -1873,13 +1873,14 @@ function checkReturn(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		return
 	end 'deferred'
 	if awaitsResult(c, p: p, ms: ms, value: value, errs: errs) then return
-	let ret = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).retTy
+	let fn = c.currentFunction()
+	let ret = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).retTy
 	if ret == ast.noType 'inferred'
 		if not c.inClosure or value == 0 then panic("check: a closure's return checked before its result is known")
 		checkInferredReturn(c, p: p, ms: ms, s: s, value: value, errs: errs)
 		return
 	end 'inferred'
-	let fnName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).name.clone()
+	let fnName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).name.clone()
 	if ret == p.builtins.voidTy 'void'
 		if value != 0 and c.inClosure 'closure'
 			checkGivesNothing(c, p: p, ms: ms, value: value, errs: errs)
@@ -1905,10 +1906,10 @@ function checkReturn(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		failAt(c, p: p, ms: ms, node: s, code: diag.errMissingReturn, msg: why, errs: errs)
 		return
 	end 'missing'
-	// A closure's return has the closure as c.fn, which returns no borrowed place.
-	let lends = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).result == ast.ResultConv.resultBorrowed
-	if lends then c.lentReturns.push(LentReturn.make(c.fn, value: value))
-	let retBrand = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).retBrand.held()
+	// A closure's return has the closure as fn, which returns no borrowed place.
+	let lends = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).result == ast.ResultConv.resultBorrowed
+	if lends then c.lentReturns.push(LentReturn.make(fn, value: value))
+	let retBrand = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).retBrand.held()
 	let t = checkExpecting(c, p: p, ms: ms, e: value, want: ret, errs: errs, brand: retBrand, returned: lends)
 	_ = returnedAs(c, p: p, ms: ms, node: value, at: offsetOf(c, p: p, ms: ms, node: s), t: t, errs: errs)
 end 'checkReturn'
@@ -1948,7 +1949,8 @@ end 'checkStanding'
 // (expectedGiven), and then of the whole.
 function returnedAs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, at diag.U32, t ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	if t == ast.noType or t == p.builtins.neverTy then return t
-	let ret = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).retTy
+	let fn = c.currentFunction()
+	let ret = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).retTy
 	if refusesRefusedConstant(c, p: p, ms: ms, node: node, at: at, src: t, target: ret, errs: errs) then return ast.failedType
 	if convertsInteger(p, ms: ms, src: t, dst: ret, targetReads: c.reads) or convertsFloat(p, ms: ms, src: t, dst: ret) 'converts'
 		c.typing.returnedNumbers.insert(node as Count, value: operationOver(t))
@@ -1960,7 +1962,7 @@ function returnedAs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		let names = clashNames(c, p: p, ms: ms, a: ret, b: t)
 		return failWith(diag.siteError(diag.errTypeMismatch, message: diag.functionShapeReturned(names.first, got: names.second), module: c.modID, offset: at), errs: errs)
 	end 'function'
-	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn)
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn)
 	if entry.result == ast.ResultConv.resultBorrowed and lendsContents(p, ms: ms, t: t, want: ret) then return ret
 	let brand = entry.retBrand.held()
 	return ret if coerce(c, p: p, ms: ms, node: node, at: at, src: t, target: ret, wrong: Mismatch.returned(returnerOf(c)), errs: errs, brand: brand) else ast.failedType
@@ -1997,6 +1999,7 @@ end 'awaitsResult'
 // gives by itself. Where a return of the closure stands in value, value is then read again with that result known, which holds
 // each such return to it as to one that the closure states.
 function checkInferredReturn(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, value ast.NodeID, mutates errs diag.ErrorList)
+	let fn = c.currentFunction()
 	c.closureFrameAt(c.activeClosure).bodyValue = value
 	var result = resultFound(c, p: p, ms: ms, value: value)
 	if result == ast.noType 'unknown'
@@ -2006,14 +2009,14 @@ function checkInferredReturn(mutates c Checker, p ast.Project, mutates ms ast.Mo
 		c.closureFrameAt(c.activeClosure).inferring = true
 		inferReturned(c, p: p, ms: ms, s: s, value: value, errs: errs)
 		c.closureFrameAt(c.activeClosure).inferring = false
-		result = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).retTy
+		result = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).retTy
 		let noted = c.closureFrameAt(c.activeClosure).noted
 		if result == ast.noType or noted == ReturnsNoted.none then return
 		// What is remembered of the reading, and the next one, start from a result that is not known.
-		ms.funcs.openEntry(c.fn).retTy = ast.noType
+		ms.funcs.openEntry(fn).retTy = ast.noType
 		if result == p.builtins.neverTy 'never'
 			let remedy = diag.closureStatesResult() if noted == ReturnsNoted.valued else diag.closureStatesNothing()
-			checkFailCaused(c.modID, off: offsetOf(c, p: p, ms: ms, node: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).declNode()), code: diag.errUnsupportedFeature, cause: diag.ErrorCause.needsExpectedType, msg: diag.closureResultNeverComes(remedy), errs: errs)
+			checkFailCaused(c.modID, off: offsetOf(c, p: p, ms: ms, node: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).declNode()), code: diag.errUnsupportedFeature, cause: diag.ErrorCause.needsExpectedType, msg: diag.closureResultNeverComes(remedy), errs: errs)
 			return
 		end 'never'
 		errs.truncate(mark)
@@ -2021,9 +2024,9 @@ function checkInferredReturn(mutates c Checker, p ast.Project, mutates ms ast.Mo
 		around.restore(c)
 		noteResultFound(c, p: p, ms: ms, value: value, result: result)
 	end 'unknown'
-	ms.funcs.openEntry(c.fn).retTy = result
+	ms.funcs.openEntry(fn).retTy = result
 	inferReturned(c, p: p, ms: ms, s: s, value: value, errs: errs)
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).retTy != result then panic("check: a closure's inner return changed the result its expression gives")
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).retTy != result then panic("check: a closure's inner return changed the result its expression gives")
 end 'checkInferredReturn'
 
 // inferReturned types value, which the return s of a closure that names no result gives, and with it the result. A value that
@@ -2034,7 +2037,7 @@ function inferReturned(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	let given = checkExpecting(c, p: p, ms: ms, e: value, want: hint, errs: errs, isHint: true)
 	if given == ast.failedType then return
 	if hint != ast.noType and not keepsOwnType(c, p: p, ms: ms, t: given, hint: hint) 'hinted'
-		ms.funcs.openEntry(c.fn).retTy = hint
+		ms.funcs.openEntry(c.currentFunction()).retTy = hint
 		_ = coerce(c, p: p, ms: ms, node: value, at: offsetOf(c, p: p, ms: ms, node: s), src: given, target: hint, wrong: Mismatch.returned(returnerOf(c)), errs: errs)
 		return
 	end 'hinted'
@@ -2056,9 +2059,16 @@ function checkThrow(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		return
 	end 'notError'
 	// An error that the function declares is judged where it does.
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).errTy != e then queuePlace(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: value), t: e, place: TypePlace.thrown)
+	if not declaresError(c, p: p, ms: ms, e: e) then queuePlace(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: value), t: e, place: TypePlace.thrown)
 	recordFailure(c, p: p, ms: ms, e: e, source: s, errs: errs)
 end 'checkThrow'
+
+// declaresError is whether the function being checked declares that it throws e. A `throw` that stands in the value of a
+// declaration, in a `try`'s fallback or a match's arm, has no function to declare it.
+function declaresError(c Checker, p ast.Project, ms ast.ModuleState, e ast.TypeID) returns bool
+	let fn = try c.fn.enclosing() otherwise return false
+	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).errTy == e
+end 'declaresError'
 
 function checkJump(mutates c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, isBreak bool, mutates errs diag.ErrorList)
 	if let node = try resolveJump(c, p: p, ms: ms, s: s, isBreak: isBreak, errs: errs) 'target'
@@ -2179,9 +2189,10 @@ function requireLoopError(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	let tries = c.tries.count()
 	if c.blockAt(at).tries != tries then return
 	let handled = tries > 0
-	let inTest = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).isTest
+	let fn = c.currentFunction()
+	let inTest = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).isTest
 	let passed = c.passing > 0 or ms.tree().kindOf(source) == ast.NodeKind.throwStmt
-	if not handled and not inTest and not (passed and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).errTy == error) then return
+	if not handled and not inTest and not (passed and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).errTy == error) then return
 	let names = (try c.tries.get(table.predecessor(tries)) otherwise panic("check: a try past those around the code")).names if handled else false
 	match ast.loopFailureOf(handled, names: names, inTest: inTest) 'becomes'
 		failureTaken then requireTakenLoopError(c, p: p, ms: ms, at: at, error: error, source: source, errs: errs)

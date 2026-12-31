@@ -59,10 +59,52 @@ export type LackInfo
 	end 'unbounded'
 end 'LackInfo'
 
-// boundsOfParam are the interfaces that bound the type parameter paramTy, those of the function boundedFn among them.
+// BoundsInForce is which function's bounds on type parameters hold in a piece of code, beside those that the parameters are
+// declared with.
+export union BoundsInForce
+	unbounded
+	ofFunction(fn FuncID)
+
+	// givenBy are the bounds in force for a caller that holds the function as a FuncID, or none.
+	export static function givenBy(fn FuncID) returns BoundsInForce
+		if fn == noFunc then return BoundsInForce.unbounded
+		return BoundsInForce.ofFunction(fn)
+	end 'givenBy'
+
+	// giver is the function whose bounds hold.
+	export function giver() returns FuncID throws Miss
+		return match self 'bounds'
+			unbounded throws Miss.notFound
+			ofFunction(fn) gives fn
+		end 'bounds'
+	end 'giver'
+
+	export function isBounded() returns bool
+		return match self 'bounds'
+			unbounded gives false
+			ofFunction(_) gives true
+		end 'bounds'
+	end 'isBounded'
+
+	// key tells the bounds in force apart in an index.
+	export function key() returns Count
+		return match self 'bounds'
+			unbounded gives 0 as Count
+			ofFunction(fn) gives table.successor(fn as Count)
+		end 'bounds'
+	end 'key'
+
+	// paramBoundsOf are the interfaces that bound the type parameter paramTy, those in force among them.
+	export function paramBoundsOf(p Project, ms ModuleState, paramTy TypeID) returns TypeIDList
+		let fn = try self.giver() otherwise return paramBounds(ms.types, reads: p.types, given: ParamBoundList.create(0), t: paramTy)
+		return paramBounds(ms.types, reads: p.types, given: funcEntry(ms.funcs, funcReads: p.funcs, f: fn).bounds, t: paramTy)
+	end 'paramBoundsOf'
+end 'BoundsInForce'
+
+// boundsOfParam is BoundsInForce.paramBoundsOf for a caller that holds the function as a FuncID, or none.
 export function boundsOfParam(p Project, ms ModuleState, boundedFn FuncID, paramTy TypeID) returns TypeIDList
-	if boundedFn == noFunc then return paramBounds(ms.types, reads: p.types, given: ParamBoundList.create(0), t: paramTy)
-	return paramBounds(ms.types, reads: p.types, given: funcEntry(ms.funcs, funcReads: p.funcs, f: boundedFn).bounds, t: paramTy)
+	let inForce = BoundsInForce.givenBy(boundedFn)
+	return inForce.paramBoundsOf(p, ms: ms, paramTy: paramTy)
 end 'boundsOfParam'
 
 // givesCapability is whether one of ifaces gives Copyable, where wantCopy, or else Droppable, which Copyable gives too.
@@ -80,7 +122,7 @@ end 'givesCapability'
 // of it, unless a part it asked before lacks need itself. It keeps what it found of each type until the outermost call
 // returns (CapWalk), and caches what it found of a part only where that is a lack: a part found to lack nothing may have
 // assumed that of a type still being walked, which a later part refutes.
-export function lacksCap(p Project, mutates ms ModuleState, mutates search CapSearch, boundedFn FuncID, need CapNeed, t TypeID) returns LackInfo
+export function lacksCap(p Project, mutates ms ModuleState, mutates search CapSearch, boundedFn BoundsInForce, need CapNeed, t TypeID) returns LackInfo
 	if t == noType then return LackInfo.ok()
 	match ownCap(ms.types, reads: p.types, copyable: p.builtins.copyableTy, need: need, t: t) 'own'
 		has then return LackInfo.ok()
@@ -155,14 +197,14 @@ export union Copying
 end 'Copying'
 
 // copyingOf is whether `clone()` copies a value of the type t in the code of the function boundedFn (lacksCap).
-export function copyingOf(p Project, mutates ms ModuleState, mutates search CapSearch, boundedFn FuncID, t TypeID) returns Copying
+export function copyingOf(p Project, mutates ms ModuleState, mutates search CapSearch, boundedFn BoundsInForce, t TypeID) returns Copying
 	if t == p.builtins.voidTy or t == p.builtins.neverTy then return Copying.noValue
 	if holdsPromise(ms.types, reads: p.types, t: t) then return Copying.ofPromise
 	let lacking = lacksCap(p, ms: ms, search: search, boundedFn: boundedFn, need: CapNeed.copyable, t: t)
 	return Copying.lacks(lacking.clone()) if lacking.missing else Copying.copies
 end 'copyingOf'
 
-function paramLacks(p Project, ms ModuleState, boundedFn FuncID, need CapNeed, t TypeID) returns LackInfo
+function paramLacks(p Project, ms ModuleState, boundedFn BoundsInForce, need CapNeed, t TypeID) returns LackInfo
 	if familyOfSelf(ms.types, reads: p.types, t: t) != noType then return LackInfo.ok()
 	return match need 'need'
 		copyable gives boundLacks(p, ms: ms, boundedFn: boundedFn, t: t, wantCopy: true)
@@ -175,15 +217,15 @@ function paramLacks(p Project, ms ModuleState, boundedFn FuncID, need CapNeed, t
 	end 'need'
 end 'paramLacks'
 
-function boundLacks(p Project, ms ModuleState, boundedFn FuncID, t TypeID, wantCopy bool) returns LackInfo
-	if givesCapability(p, ms: ms, ifaces: boundsOfParam(p, ms: ms, boundedFn: boundedFn, paramTy: t), wantCopy: wantCopy) then return LackInfo.ok()
+function boundLacks(p Project, ms ModuleState, boundedFn BoundsInForce, t TypeID, wantCopy bool) returns LackInfo
+	if givesCapability(p, ms: ms, ifaces: boundedFn.paramBoundsOf(p, ms: ms, paramTy: t), wantCopy: wantCopy) then return LackInfo.ok()
 	return LackInfo.fail(LackStep.root(t, reason: LackReason.lackUnbounded))
 end 'boundLacks'
 
 // partLacks is lacksCap of a part of a value, and of what a cancel ends: the drop of a promise cancels it, which drops what
 // its function gave, so a promise there is Droppable where its result and its error are. A promise of its own, in a local, is
 // must-use whatever it gives (E3213).
-export function partLacks(p Project, mutates ms ModuleState, mutates search CapSearch, boundedFn FuncID, need CapNeed, t TypeID) returns LackInfo
+export function partLacks(p Project, mutates ms ModuleState, mutates search CapSearch, boundedFn BoundsInForce, need CapNeed, t TypeID) returns LackInfo
 	if not need.asksDrop() or not hasTypeKind(ms.types, reads: p.types, t: t, kind: TypeKind.builtinPromise) then return lacksCap(p, ms: ms, search: search, boundedFn: boundedFn, need: need, t: t)
 	let given = outcomeLacks(p, ms: ms, search: search, boundedFn: boundedFn, need: need, promise: t, outcome: promiseResult(ms.types, reads: p.types, t: t), place: "as its result")
 	if given.missing then return given
@@ -191,7 +233,7 @@ export function partLacks(p Project, mutates ms ModuleState, mutates search CapS
 end 'partLacks'
 
 // outcomeLacks is why the outcome of a promise, its result or its error as place says, lacks need, a droppable one.
-function outcomeLacks(p Project, mutates ms ModuleState, mutates search CapSearch, boundedFn FuncID, need CapNeed, promise TypeID, outcome TypeID, consumes place String) returns LackInfo
+function outcomeLacks(p Project, mutates ms ModuleState, mutates search CapSearch, boundedFn BoundsInForce, need CapNeed, promise TypeID, outcome TypeID, consumes place String) returns LackInfo
 	let lacking = partLacks(p, ms: ms, search: search, boundedFn: boundedFn, need: need, t: outcome)
 	if not lacking.missing then return lacking
 	return LackInfo.wrap(LackStep.part(promise, partTy: outcome, place: place), inner: lacking)
@@ -234,7 +276,7 @@ end 'Linearity'
 
 // holdsDestructor is whether a value of t is or holds one with a destructor, whatever its type parameters are.
 function holdsDestructor(p Project, mutates ms ModuleState, mutates search CapSearch, t TypeID) returns bool
-	return lacksCap(p, ms: ms, search: search, boundedFn: noFunc, need: CapNeed.noDestructor, t: t).missing
+	return lacksCap(p, ms: ms, search: search, boundedFn: BoundsInForce.unbounded, need: CapNeed.noDestructor, t: t).missing
 end 'holdsDestructor'
 
 // paramLinearity is the Linearity of t, the type of a parameter of the kind, a message, a requirement or a factory, whose own
@@ -243,7 +285,7 @@ end 'holdsDestructor'
 function paramLinearity(p Project, mutates ms ModuleState, mutates search CapSearch, kind FuncID, t TypeID) returns Linearity
 	if holdsDestructor(p, ms: ms, search: search, t: t) then return Linearity.certain
 	if hasTypeKind(ms.types, reads: p.types, t: t, kind: TypeKind.typeParam) then return Linearity.droppable
-	if lacksCap(p, ms: ms, search: search, boundedFn: kind, need: CapNeed.boundedNoDestructor, t: t).missing then return Linearity.open
+	if lacksCap(p, ms: ms, search: search, boundedFn: BoundsInForce.givenBy(kind), need: CapNeed.boundedNoDestructor, t: t).missing then return Linearity.open
 	return Linearity.droppable
 end 'paramLinearity'
 

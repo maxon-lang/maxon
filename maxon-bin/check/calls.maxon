@@ -291,14 +291,14 @@ end 'typeCall'
 function siblingMethod(c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID, mutates errs diag.ErrorList) returns ast.FuncID throws Miss
 	if c.owner == ast.noType then return ast.noFunc
 	let name = ast.nameExprName(ms.tree(), id: callee)
-	if c.fn == ast.noFunc then return staticSibling(c, p: p, ms: ms, callee: callee)
+	if not c.fn.isInside() then return staticSibling(c, p: p, ms: ms, callee: callee)
 	let family = ast.familyOfSelf(ms.types, reads: p.types, t: c.owner)
 	if family != ast.noType or not typeHasKind(p, ms: ms, t: c.owner, kind: ast.TypeKind.typeParam) 'declared'
 		let holder = c.owner if family == ast.noType else family
 		return try methodOf(c, p: p, ms: ms, t: holder, name: name, node: callee, errs: errs, onType: true)
 	end 'declared'
 	let req = try boundRequirement(p, ms: ms, boundedFn: c.boundedFn, param: c.owner, name: name) otherwise 'absent'
-		return try lookedUp(c, p: p, ms: ms, t: c.owner, name: name, node: callee, lookup: ast.interfaceExtensionMethod(p, ms: ms, from: c.modID, have: ast.boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: c.owner), name: name), errs: errs)
+		return try lookedUp(c, p: p, ms: ms, t: c.owner, name: name, node: callee, lookup: ast.interfaceExtensionMethod(p, ms: ms, from: c.modID, have: c.boundedFn.paramBoundsOf(p, ms: ms, paramTy: c.owner), name: name), errs: errs)
 	end 'absent'
 	return req.sig
 end 'siblingMethod'
@@ -336,7 +336,7 @@ function callSibling(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		noteConstantType(c, p: p, ms: ms, t: owner)
 		return callOnType(c, p: p, ms: ms, call: call, nt: owner, name: name, errs: errs)
 	end 'static'
-	if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: methodAround(c)).hasReceiver 'noReceiver'
+	if not methodAround(c).hasReceiver(p, ms: ms) 'noReceiver'
 		return refuseInstanceMethodWithoutReceiver(c, p: p, ms: ms, node: callee, owner: owner, name: name, errs: errs)
 	end 'noReceiver'
 	let start = ms.tree().startOf(callee)
@@ -350,8 +350,8 @@ end 'callSibling'
 
 // methodAround is the function whose receiver a bare name reaches: the one being checked, or in a closure the function
 // around the outermost closure.
-function methodAround(c Checker) returns ast.FuncID
-	return c.outerAt(0).fn if c.inClosure else c.fn
+function methodAround(c Checker) returns WithinFunction
+	return c.outerAt(0).fn.clone() if c.inClosure else c.fn.clone()
 end 'methodAround'
 
 // callStaticSpelling types `Type.method(value, rest...)`, an instance method of the type nt named statically, as maxon does:
@@ -469,7 +469,7 @@ function namesFunctionField(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	if k != ast.NodeKind.nameExpr and k != ast.NodeKind.selfExpr then return false
 	var t = ast.noType
 	if k == ast.NodeKind.selfExpr 'self'
-		t = selfRecord(p, ms: ms, fn: c.fn)
+		t = selfRecord(p, ms: ms, within: c.fn)
 	end 'self' else 'name'
 		let local = lookupLocal(c, name: ast.nameExprName(ms.tree(), id: obj))
 		if local == ast.noLocal then return false
@@ -575,20 +575,37 @@ function declaredFunction(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) re
 	return try ast.declFunc(p, ms: ms, ref: ref) otherwise return ast.noFunc
 end 'declaredFunction'
 
-// methodNamed is the method that the declaration of a type has under a name that the module's text or a requirement holds, or
-// none where it has none that exists for the module (ast.methodConcealed). A name that the language calls is looked up as a
-// LanguageMember (languageMethod).
-function methodNamed(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.FuncID
-	let method = ownMethod(p, ms: ms, t: t, name: name)
-	if method == ast.noFunc or ast.methodConcealed(p, ms: ms, f: method, from: ms.module) then return ast.noFunc
+// methodNamed is the method that the declaration of a type has under a name that the module's text or a requirement holds. It
+// misses where it has none that exists for the module. A name that the language calls is looked up as a LanguageMember
+// (languageMethod).
+function methodNamed(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.FuncID throws ast.Miss
+	let method = try shownMethod(p, ms: ms, t: t, name: name, from: ms.module)
 	ast.requireMethodFoundByText(p, ms: ms, f: method)
 	return method
 end 'methodNamed'
 
-// ownMethod is the method of that name that the declaration of a type has, or none, whether or not it exists for the module.
-function ownMethod(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.FuncID
-	return try ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).findMethod(name) otherwise return ast.noFunc
+// hasMethodNamed is whether methodNamed finds one.
+function hasMethodNamed(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns bool
+	_ = try methodNamed(p, ms: ms, t: t, name: name) otherwise return false
+	return true
+end 'hasMethodNamed'
+
+// shownMethod is ownMethod where the method exists for the module from (ast.methodConcealed), and misses where it does not.
+function shownMethod(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, from diag.ModuleID) returns ast.FuncID throws ast.Miss
+	let method = try ownMethod(p, ms: ms, t: t, name: name)
+	if ast.methodConcealed(p, ms: ms, f: method, from: from) then throw ast.Miss.notFound
+	return method
+end 'shownMethod'
+
+// ownMethod is the method of that name that the declaration of a type has, whether or not it exists for the module.
+function ownMethod(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.FuncID throws ast.Miss
+	return try ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).findMethod(name) otherwise throw ast.Miss.notFound
 end 'ownMethod'
+
+// hasOwnMethod is whether ownMethod finds one.
+function hasOwnMethod(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns bool
+	return ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).hasMethod(name)
+end 'hasOwnMethod'
 
 // methodOf is the method that the name finds for a value of type t, or none. It misses where it
 // refused the name at node. For several methods on a value, keep the refusal that names the competing methods.
@@ -724,13 +741,13 @@ end 'ReachedMethods'
 // methodsReached are the ReachedMethods of a value of the type content where onValue, and of its name otherwise, written in the
 // module from inside the function boundedFn: the name of an interface reaches none, since no call dispatches through it. Each added one is what the lookup of the call answers for its name, so none is one that a call would refuse as
 // ambiguous.
-export function methodsReached(p ast.Project, mutates ms ast.ModuleState, from diag.ModuleID, boundedFn ast.FuncID, content ast.TypeID, onValue bool) returns ReachedMethods
+export function methodsReached(p ast.Project, mutates ms ast.ModuleState, from diag.ModuleID, boundedFn ast.BoundsInForce, content ast.TypeID, onValue bool) returns ReachedMethods
 	var reached = ReachedMethods.none()
 	let holder = memberHolder(p, ms: ms, t: content)
 	let kind = ast.typeKind(ms.types, reads: p.types, t: content)
 	var have = ast.TypeIDList.create(0)
 	if holder == content and kind == ast.TypeKind.typeParam 'parameter'
-		have = ast.boundsOfParam(p, ms: ms, boundedFn: boundedFn, paramTy: content)
+		have = boundedFn.paramBoundsOf(p, ms: ms, paramTy: content)
 	end 'parameter' else if kind == ast.TypeKind.interfaceTy and onValue 'interface'
 		have.push(content)
 	end 'interface'
@@ -1036,8 +1053,8 @@ end 'callOnTypeParam'
 
 // boundRequirement is the first requirement of that name among the bounds of the type parameter param, and misses where
 // none has one.
-function boundRequirement(p ast.Project, ms ast.ModuleState, boundedFn ast.FuncID, param ast.TypeID, name String) returns ast.Requirement throws ast.MissingMember
-	return try firstRequirement(p, ms: ms, ifaces: ast.boundsOfParam(p, ms: ms, boundedFn: boundedFn, paramTy: param), name: name)
+function boundRequirement(p ast.Project, ms ast.ModuleState, boundedFn ast.BoundsInForce, param ast.TypeID, name String) returns ast.Requirement throws ast.MissingMember
+	return try firstRequirement(p, ms: ms, ifaces: boundedFn.paramBoundsOf(p, ms: ms, paramTy: param), name: name)
 end 'boundRequirement'
 
 // overloadByFirstArgument is the function a call of the static function declared names: declared itself, or the form of
@@ -1295,8 +1312,7 @@ end 'lacksForRefusal'
 // may be one the call would not run as it stands, which the mended declaration may be.
 function refusedHook(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, t ast.TypeID, name String, mutates errs diag.ErrorList) returns bool
 	if t == ast.noType then return false
-	var method = ownMethod(p, ms: ms, t: t, name: name)
-	if method == ast.noFunc then method = uniqueMethod(c, p: p, ms: ms, t: t, name: name)
+	let method = try ownMethod(p, ms: ms, t: t, name: name) otherwise uniqueMethod(c, p: p, ms: ms, t: t, name: name)
 	if method == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).refused then return false
 	diag.pushConsequence(errs, code: diag.errUnknownFunction, message: undefinedFunctionText("{nameOfExtended(p, ms: ms, t: t)}.{name}"), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: node))
 	return true
@@ -1342,7 +1358,7 @@ function refuseUnboundCall(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	let extended = ast.originOf(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface)
 	if ast.boundsExtend(ms.types, reads: p.types, bounds: ast.seenInterfaces(p, ms: ms, from: c.modID, t: content), iface: extended) 'declared'
 		let mark = errs.count()
-		requireConforms(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), arg: content, iface: extended, param: ast.selfParamOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, sig: method), inFn: c.boundedFn, errs: errs)
+		requireConforms(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), arg: content, iface: extended, param: ast.selfParamOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, sig: method), inFn: WithinFunction.givingBounds(c.boundedFn), errs: errs)
 		if errs.count() > mark then return
 	end 'declared'
 	// A conformance or a bound whose clause was refused (E2056) binds none of the interface's associated types.
@@ -2109,7 +2125,7 @@ end 'boundCall'
 // unrequiredBoundCall types a call on a value of the type parameter param of a name that no bound of it requires: a method
 // that an extension of a bound's interface adds, or an error.
 function unrequiredBoundCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, param ast.TypeID, receiver ast.TypeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
-	if let added = try interfaceExtensionCall(c, p: p, ms: ms, call: call, receiver: receiver, content: param, have: ast.boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: param), name: name, errs: errs) 'added'
+	if let added = try interfaceExtensionCall(c, p: p, ms: ms, call: call, receiver: receiver, content: param, have: c.boundedFn.paramBoundsOf(p, ms: ms, paramTy: param), name: name, errs: errs) 'added'
 		return added
 	end 'added'
 	return refuseUnrequired(c, p: p, ms: ms, call: call, t: param, name: name, code: diag.errUnsupportedFeature, msg: diag.noBoundRequirement(name, param: nameOfType(p, ms: ms, t: param)), errs: errs)
@@ -2145,7 +2161,7 @@ end 'BoundRequirement'
 // receiver, so a static requirement is no candidate, as in maxon: the first one is found only where every requirement of the
 // name is static, for the caller to refuse.
 function uniqueBoundRequirement(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, param ast.TypeID, name String, mutates errs diag.ErrorList) returns BoundRequirement
-	let bounds = ast.boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: param)
+	let bounds = c.boundedFn.paramBoundsOf(p, ms: ms, paramTy: param)
 	var hits = ast.RequirementList.create(0)
 	var chosen = 0 as Count
 	var chosenBound = 0 as Count
@@ -2214,7 +2230,7 @@ end 'boundOperatorCall'
 // unmetOperator refuses the operator op on values of the type parameter param, whose bounds declare no requirement that
 // meets it.
 function unmetOperator(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, op String, param ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	let change = paramBoundFix(p, ms: ms, fn: c.rootFn, param: param, bound: operatorInterface(op))
+	let change = paramBoundFix(p, ms: ms, within: c.rootFn, param: param, bound: operatorInterface(op))
 	if refusalMayGive(c, p: p, ms: ms, t: param, wanted: ast.Wanted.member(operatorMethod(op))) 'required'
 		// A bound may lack the requirement that meets the operator, which an error refused.
 		return failWith(diag.consequenceError(diag.errTypeMismatch, message: diag.operatorRequiresConformance(op, typeParamName: nameOfType(p, ms: ms, t: param), interfaceName: operatorInterface(op)), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: e)), errs: errs)
@@ -2392,7 +2408,7 @@ end 'requireCopyable'
 function failNotCopyable(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, t ast.TypeID, lacking ast.LackInfo, mutates errs diag.ErrorList)
 	let why = ast.lackWhyText(p, ms: ms, info: lacking, capName: "Copyable")
 	let fix = lackFixText(p, ms: ms, info: lacking, capName: "Copyable")
-	var change = lackBoundFix(p, ms: ms, fn: c.rootFn, info: lacking, capName: "Copyable")
+	var change = lackBoundFix(p, ms: ms, within: c.rootFn, info: lacking, capName: "Copyable")
 	if ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinOwner) then change = ownerCloneFix(ms.tree(), call: call)
 	checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: call), code: diag.errNotCopyable, msg: "a value of '{nameOfType(p, ms: ms, t: t)}' cannot be copied: {why}; {fix}, or move the value instead of copying it", fix: change, errs: errs)
 end 'failNotCopyable'

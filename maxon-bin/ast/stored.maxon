@@ -445,20 +445,34 @@ end 'MemberCode'
 
 export typealias MemberCodeList = Array with MemberCode
 
+// ParameterDefault is whether stored code is the default of a parameter, and of which function's.
+export union ParameterDefault
+	notParameter
+	parameterOf(fn FuncID)
+
+	// declarer is the function whose parameter's default it is.
+	export function declarer() returns FuncID throws Miss
+		return match self 'default'
+			notParameter throws Miss.notFound
+			parameterOf(fn) gives fn
+		end 'default'
+	end 'declarer'
+end 'ParameterDefault'
+
 // HeldValue is what holds stored code: a constant, or a member of a type, by its place, up from 1, among those of the declaration that
 // do (codeMembers); or a parameter, by its place, up from 1, among those of the function that declares it; or none, at place 0. It
 // names no node, which an edit of a body of the declaration's module moves.
 export type HeldValue
 	var decl as DeclRef
-	var function_ as FuncID
+	var parameter as ParameterDefault
 	var place as Count
 
 	static function make(consumes decl DeclRef, place Count) returns Self
-		return Self{decl: decl, function_: noFunc, place: place}
+		return Self{decl: decl, parameter: ParameterDefault.notParameter, place: place}
 	end 'make'
 
 	static function ofParameter(f FuncID, place Count) returns Self
-		return Self{decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), function_: f, place: place}
+		return Self{decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), parameter: ParameterDefault.parameterOf(f), place: place}
 	end 'ofParameter'
 
 	static function none() returns Self
@@ -489,8 +503,8 @@ end 'heldValueOf'
 
 // heldMember is the member that held is, with its nodes and the name that a diagnostic gives it: a parameter its own.
 export function heldMember(p Project, ft FuncSlot, held HeldValue) returns MemberCode
-	if held.function_ != noFunc 'parameter'
-		let entry = funcEntry(ft, funcReads: p.funcs, f: held.function_)
+	if let declarer = try held.parameter.declarer() 'parameter'
+		let entry = funcEntry(ft, funcReads: p.funcs, f: declarer)
 		let param = entry.paramAt(table.predecessor(held.place))
 		return MemberCode.make(param.name.clone(), declared: entry.declNode(), node: param.ownDefault())
 	end 'parameter'

@@ -1547,6 +1547,33 @@ extension ConstData
 	end 'cacheLoad'
 end 'ConstData'
 
+function storeConstFunction(mutates w table.CacheWriter, mutates held HeldPlaces, v ConstFunction)
+	let start = w.length()
+	match v 'v'
+		unbound then w.word8(0 as Word64)
+		boundTo(p0) then storeConstFunctionBoundTo(w, held: held, p0: p0)
+	end 'v'
+	w.fill(start, size: 9)
+end 'storeConstFunction'
+
+function storeConstFunctionBoundTo(mutates w table.CacheWriter, mutates held HeldPlaces, p0 FuncID)
+	w.word8(1 as Word64)
+	storeFuncPlace(w, held: held, v: p0, field: "ast.ConstFunction.boundTo.fn")
+end 'storeConstFunctionBoundTo'
+
+function loadConstFunction(mutates r table.CacheReader) returns ConstFunction
+	let tag = r.word8()
+	if tag == 0 'unbound'
+		r.skip(8)
+		return ConstFunction.unbound
+	end 'unbound'
+	if tag == 1 'boundTo'
+		let theFn = try (r.word64() as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
+		return ConstFunction.boundTo(theFn)
+	end 'boundTo'
+	panic("cache: a stored ConstFunction has no case {tag}")
+end 'loadConstFunction'
+
 function storeConstNumber(mutates w table.CacheWriter, v ConstNumber)
 	let start = w.length()
 	match v 'v'
@@ -1614,7 +1641,7 @@ function storeConstValue(mutates w table.CacheWriter, mutates held HeldPlaces, v
 	w.flag(v.namesCase)
 	w.word64(v.caseIndex as Word64)
 	storeBranding(w, held: held, v: v.brand)
-	storeFuncPlace(w, held: held, v: v.fn, field: "ast.ConstValue.fn")
+	storeConstFunction(w, held: held, v: v.fn)
 end 'storeConstValue'
 
 extension ConstValue
@@ -1634,7 +1661,7 @@ extension ConstValue
 		let theNamesCase = r.flag()
 		let theCaseIndex = r.word64() as Count
 		let theBrand = loadBranding(r)
-		let theFn = try (r.word64() as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
+		let theFn = loadConstFunction(r)
 		return ConstValue{ty: theTy, number: theNumber, hasFolded: theHasFolded, folded: theFolded, instanceOf: theInstanceOf, form: theForm, data: theData, runsCode: theRunsCode, runsWhereRead: theRunsWhereRead, known: theKnown, inPlaceSize: theInPlaceSize, parts: theParts, namesCase: theNamesCase, caseIndex: theCaseIndex, brand: theBrand, fn: theFn}
 	end 'cacheLoad'
 end 'ConstValue'
@@ -2167,16 +2194,16 @@ end 'GroupedNode'
 
 function storeHeldValue(mutates w table.CacheWriter, mutates held HeldPlaces, v HeldValue)
 	storeDeclRef(w, v: v.decl)
-	storeFuncPlace(w, held: held, v: v.function_, field: "ast.HeldValue.function_")
+	storeParameterDefault(w, held: held, v: v.parameter)
 	w.word64(v.place as Word64)
 end 'storeHeldValue'
 
 extension HeldValue
 	static function cacheLoad(mutates r table.CacheReader) returns HeldValue
 		let theDecl = DeclRef.cacheLoad(r)
-		let theFunction_ = try (r.word64() as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
+		let theParameter = loadParameterDefault(r)
 		let thePlace = r.word64() as Count
-		return HeldValue{decl: theDecl, function_: theFunction_, place: thePlace}
+		return HeldValue{decl: theDecl, parameter: theParameter, place: thePlace}
 	end 'cacheLoad'
 end 'HeldValue'
 
@@ -4847,6 +4874,33 @@ extension ParamSpec
 		return ParamSpec{name: theName, ty: theTy, conv: theConv, defaultExpr: theDefaultExpr, callerLocation: theCallerLocation, defaultCase: theDefaultCase, flags: theFlags, brand: theBrand}
 	end 'cacheLoad'
 end 'ParamSpec'
+
+function storeParameterDefault(mutates w table.CacheWriter, mutates held HeldPlaces, v ParameterDefault)
+	let start = w.length()
+	match v 'v'
+		notParameter then w.word8(0 as Word64)
+		parameterOf(p0) then storeParameterDefaultParameterOf(w, held: held, p0: p0)
+	end 'v'
+	w.fill(start, size: 9)
+end 'storeParameterDefault'
+
+function storeParameterDefaultParameterOf(mutates w table.CacheWriter, mutates held HeldPlaces, p0 FuncID)
+	w.word8(1 as Word64)
+	storeFuncPlace(w, held: held, v: p0, field: "ast.ParameterDefault.parameterOf.fn")
+end 'storeParameterDefaultParameterOf'
+
+function loadParameterDefault(mutates r table.CacheReader) returns ParameterDefault
+	let tag = r.word8()
+	if tag == 0 'notParameter'
+		r.skip(8)
+		return ParameterDefault.notParameter
+	end 'notParameter'
+	if tag == 1 'parameterOf'
+		let theFn = try (r.word64() as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
+		return ParameterDefault.parameterOf(theFn)
+	end 'parameterOf'
+	panic("cache: a stored ParameterDefault has no case {tag}")
+end 'loadParameterDefault'
 
 function storePartyWhy(mutates w table.CacheWriter, mutates held HeldPlaces, v PartyWhy)
 	w.word8(v.cause.ordinal as Word64)

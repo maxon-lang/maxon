@@ -26,14 +26,16 @@ end 'isReplyLaterShape'
 // isReplyLater is whether the call is `reply.later()` where nothing named reply stands for the name.
 function isReplyLater(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID) returns bool
 	if not isReplyLaterShape(ms.tree(), call: call) or lookupLocal(c, name: replyLaterBase) != ast.noLocal then return false
-	return not replyIsDeclared(p, ms: ms, fid: c.fn, call: call)
+	return not replyIsDeclared(p, ms: ms, within: c.fn, call: call)
 end 'isReplyLater'
 
-// replyIsDeclared is whether a parameter of the function fid, a field of its type or a declaration that is no function
+// replyIsDeclared is whether a parameter of the function within, a field of its type or a declaration that is no function
 // is named reply, so that the call `reply.later()` is a method of it. A local of the body is the caller's to see.
-function replyIsDeclared(p ast.Project, ms ast.ModuleState, fid ast.FuncID, call ast.NodeID) returns bool
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramRoster().contains(replyLaterBase) then return true
-	if isSelfFieldName(p, ms: ms, fn: fid, name: replyLaterBase) then return true
+function replyIsDeclared(p ast.Project, ms ast.ModuleState, within WithinFunction, call ast.NodeID) returns bool
+	if let fn = try within.enclosing() 'function'
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).paramRoster().contains(replyLaterBase) then return true
+	end 'function'
+	if isSelfFieldName(p, ms: ms, within: within, name: replyLaterBase) then return true
 	let base = ast.memberExprObj(ms.tree(), id: ast.callExprCallee(ms.tree(), id: call))
 	let ref = try ast.nodeDecl(p, ms: ms, node: base as Count) otherwise return false
 	return ast.declKindOf(p, ref: ref) != ast.DeclKind.funcDecl
@@ -81,7 +83,7 @@ function defersReply(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDec
 		return false
 	end 'generic'
 	let call = try replyLaterLet(ms.tree(), body: f.body) otherwise return false
-	return not replyIsDeclared(p, ms: ms, fid: fid, call: call)
+	return not replyIsDeclared(p, ms: ms, within: WithinFunction.inside(fid), call: call)
 end 'defersReply'
 
 // requireResultsHoldNoReply refuses each function of declared whose result, a message's reply among them, can hold a Reply. A
@@ -113,17 +115,18 @@ end 'refuseReplyResult'
 // callReplyLater types `reply.later()`: the reply of the message whose body it is a first-level `let` of, as a `Reply with R`,
 // a call of the built-in floor at the message's reply type.
 function callReplyLater(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
-	if c.inClosure or c.rootFn == ast.noFunc 'notBody'
+	if c.inClosure or not c.rootFn.isInside() 'notBody'
 		return refuseReplyLater(c, p: p, ms: ms, call: call, why: "`reply.later()` is written in the body of a message, not in a closure or a default value", errs: errs)
 	end 'notBody'
-	let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.rootFn).clone()
+	let root = c.rootFunction()
+	let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: root).clone()
 	if c.blocks.count() > 0 'nested'
 		return refuseReplyLater(c, p: p, ms: ms, call: call, why: "`reply.later()` is a statement of the message's own body, not of an `if`, a loop, a `match`, a `try` or any other block inside it", errs: errs)
 	end 'nested'
 	var own = false
 	var earlier = false
 	var seen = false
-	let statements = ast.ownBody(p, ms: ms, f: c.rootFn).statements
+	let statements = ast.ownBody(p, ms: ms, f: root).statements
 	for i in 0 upto ms.tree().listLen(statements) 'statements'
 		let s = ms.tree().listAt(statements, index: i) as ast.NodeID
 		if ms.tree().kindOf(s) == ast.NodeKind.letStmt and isReplyLaterShape(ms.tree(), call: ast.letStmtInit(ms.tree(), id: s)) 'deferring'
@@ -147,7 +150,7 @@ function callReplyLater(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	if f.facts.deferredErrTy == ast.noType or not ast.isLibraryServiceType(p, tt: ms.types, reads: p.types, t: f.facts.deferredErrTy, row: ast.LibraryDecl.replyStopped) 'noStoppedClause'
 		return refuseReplyLater(c, p: p, ms: ms, call: call, why: "a message that defers its reply declares `throws ReplyStopped`: the caller's `await` receives it when the Reply is dropped unanswered", errs: errs)
 	end 'noStoppedClause'
-	if not isMessage(p, ms: ms, method: c.rootFn) 'notMessage'
+	if not isMessage(p, ms: ms, method: c.rootFunction()) 'notMessage'
 		// Maxon names the function that is no message, where the `reply.later()` that it holds would be a statement.
 		return failWith(diag.siteError(diag.errReplyDeferralRefused, message: notAMessageText(f), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: f.declNode())), errs: errs)
 	end 'notMessage'
@@ -193,7 +196,8 @@ end 'refuseReplyLater'
 
 // defersHere is whether the function whose body is checked defers its reply, which then returns no value and throws nothing.
 function defersHere(c Checker, p ast.Project, ms ast.ModuleState) returns bool
-	return c.rootFn != ast.noFunc and not c.inClosure and ast.defers(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.rootFn))
+	let root = try c.rootFn.enclosing() otherwise return false
+	return not c.inClosure and ast.defers(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: root))
 end 'defersHere'
 
 // refuseDeferredReturn refuses a `return` with a value in a message that defers its reply.
@@ -203,7 +207,7 @@ end 'refuseDeferredReturn'
 
 // refuseDeferredThrow refuses a `throw`, or a `try` that passes a failure on, in a message that defers its reply.
 function refuseDeferredThrow(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, mutates errs diag.ErrorList)
-	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.rootFn).name.clone()
+	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.rootFunction()).name.clone()
 	failAt(c, p: p, ms: ms, node: node, code: diag.errReplyDeferralRefused, msg: "the message '{name}' defers its reply and so throws nothing itself: its one error is `ReplyStopped`, which the caller's `await` receives when the Reply is dropped unanswered. Remove the `throw` or the propagating `try`", errs: errs)
 end 'refuseDeferredThrow'
 

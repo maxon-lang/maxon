@@ -38,9 +38,11 @@ end 'markerCall'
 // refusesLevelMarker refuses a call of __Raw.avx2Level that is not the first statement of the own body of a function that is no
 // method, no closure and no generic: the level is the declaration's, which a caller reads without checking the body.
 function refusesLevelMarker(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, mutates errs diag.ErrorList) returns bool
-	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn)
-	let own = c.fn != ast.noFunc and not c.inClosure and entry.ownerTy == ast.noType and entry.generics.count() == 0
-	if own and levelMarker(ms, body: c.functionBody) == call then return false
+	if let fn = try c.fn.enclosing() 'function'
+		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn)
+		let own = not c.inClosure and entry.ownerTy == ast.noType and entry.generics.count() == 0
+		if own and levelMarker(ms, body: c.functionBody) == call then return false
+	end 'function'
 	failAt(c, p: p, ms: ms, node: call, code: diag.errLevelMarkerMisplaced, msg: "'__Raw.avx2Level()' puts the function it is in at level avx2, which a caller reads from the declaration: write it as the first statement of the own body of a function that is no method, message, closure or generic, after its 'requires' clauses", errs: errs)
 	return true
 end 'refusesLevelMarker'
@@ -57,15 +59,16 @@ end 'refusesVectorWithoutLevel'
 // compiledAtLevel is whether the code being checked is compiled into a function at level avx2: the own body of one, and not that
 // of a closure or a parallel loop in it, each a function of its own at the baseline.
 function compiledAtLevel(c Checker, p ast.Project, ms ast.ModuleState) returns bool
-	if c.fn == ast.noFunc or c.inClosure or inParallel(c) then return false
-	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).facts.level == ast.CpuLevel.avx2
+	if c.inClosure or inParallel(c) then return false
+	let fn = try c.fn.enclosing() otherwise return false
+	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).facts.level == ast.CpuLevel.avx2
 end 'compiledAtLevel'
 
 // holdsLevel is whether the code being checked runs only where the processor has what a function at level avx2 uses: the
 // function being checked is at that level itself, or the statement is in the then-branch of its `if` on the probe.
 function holdsLevel(c Checker, p ast.Project, ms ast.ModuleState) returns bool
-	if c.fn == ast.noFunc then return false
-	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).facts.level == ast.CpuLevel.avx2 or c.guardFn == c.fn
+	let fn = try c.fn.enclosing() otherwise return false
+	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).facts.level == ast.CpuLevel.avx2 or c.guardFn.covers(fn)
 end 'holdsLevel'
 
 // refusesLevelCall refuses a call of the function target, at level avx2, that stands where the processor is not known to have

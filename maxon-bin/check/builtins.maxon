@@ -327,7 +327,7 @@ end 'checkArrayAwaitAnyArgs'
 
 // isPromiseElement is whether an array of elem holds promises: elem is a promise, or a type parameter bounded by Awaitable.
 function isPromiseElement(c Checker, p ast.Project, ms ast.ModuleState, elem ast.TypeID) returns bool
-	let awaitable = typeHasKind(p, ms: ms, t: elem, kind: ast.TypeKind.typeParam) and ast.boundsExtend(ms.types, reads: p.types, bounds: ast.boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: elem), iface: p.builtins.awaitableTy)
+	let awaitable = typeHasKind(p, ms: ms, t: elem, kind: ast.TypeKind.typeParam) and ast.boundsExtend(ms.types, reads: p.types, bounds: c.boundedFn.paramBoundsOf(p, ms: ms, paramTy: elem), iface: p.builtins.awaitableTy)
 	return awaitable or ast.hasTypeKind(ms.types, reads: p.types, t: elem, kind: ast.TypeKind.builtinPromise)
 end 'isPromiseElement'
 
@@ -471,8 +471,12 @@ end 'noteLayoutAsked'
 // that a bound holds to Hashable or an interface that extends it (ast.hashableParams). It throws after it refused a function
 // that has none or several, in maxon's words.
 function hashedElement(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID throws Reported
-	var bounded = c.boundedFn
-	if bounded == ast.noFunc then bounded = c.fn
+	var bounded = c.boundedFn.clone()
+	if not bounded.isBounded() 'unbounded'
+		if let fn = try c.fn.enclosing() 'function'
+			bounded = ast.BoundsInForce.ofFunction(fn)
+		end 'function'
+	end 'unbounded'
 	var params = ast.TypeIDList.create(0)
 	if p.library.isLoaded() 'library'
 		let hashable = try requiredLibraryType(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), row: ast.LibraryDecl.hashable, errs: errs) otherwise throw Reported.refused
@@ -496,7 +500,9 @@ function heldElement(mutates c Checker, p ast.Project, ms ast.ModuleState, call 
 	if params.count() == 1 then return params.get(0)
 	var has = "has none" if params.count() == 0 else "has several"
 	// The code of an interface's extension is written over the type that implements it, a parameter of no type parameters.
-	if c.rootFn != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.rootFn).extendedIface != ast.noType then has = "is in an extension of an interface, whose `uses` names associated types and no type parameter"
+	if let root = try c.rootFn.enclosing() 'body'
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: root).extendedIface != ast.noType then has = "is in an extension of an interface, whose `uses` names associated types and no type parameter"
+	end 'body'
 	failAt(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: "Unsupported: '__Builtins.elementsAreBoxed' takes no type parameter, so it reads the one type parameter of the enclosing type or of the type an extension extends, and the code calling it {has} — call it from a method of a type or extension of exactly one type parameter", errs: errs)
 	throw Reported.refused
 end 'heldElement'

@@ -68,7 +68,7 @@ end 'crossToService'
 // serviceBody is the function of the behaviour that runs a factory or a message on the service, numbered with the bodies of
 // the behaviours of the function being checked.
 function serviceBody(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID) returns ast.FuncID
-	var entry = ast.FuncEntry.make(ast.behaviourName(bodiesSite(c, p: p, ms: ms), index: c.bodiesMade), visibility: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).visibility.clone(), module: c.modID, nodeID: node)
+	var entry = ast.FuncEntry.make(ast.behaviourName(bodiesSite(c, p: p, ms: ms), index: c.bodiesMade), visibility: visibilityAround(c, p: p, ms: ms), module: c.modID, nodeID: node)
 	entry.retTy = p.builtins.voidTy
 	let fid = ast.allocFunc(ms.funcs, module: c.modID, f: entry)
 	c.bodiesMade = table.successor(c.bodiesMade)
@@ -320,12 +320,11 @@ function checkPostedMessage(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	let args = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: state).typeArgs)
 	for i in named.first() upto named.past(ast.typeEntry(ms.types, reads: p.types, t: declared).cases.count()) 'cases'
 		let kind = ast.typeEntry(ms.types, reads: p.types, t: declared).caseAt(i).name.clone()
-		let handler = methodNamed(p, ms: ms, t: decl, name: kind)
-		if handler != ast.noFunc and ast.hasReply(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: handler), voidTy: p.builtins.voidTy) 'replies'
-			failAt(c, p: p, ms: ms, node: e, code: diag.errPostedKindReplies, msg: "{ast.postedKindPhrase(stateName, kind: kind, written: named.isWritten())} returns or throws, and nobody awaits a message the runtime posts: post a kind whose handler returns nothing and throws nothing, and send its answer on as a message of its own", errs: errs)
-			return false
-		end 'replies'
-		if handler != ast.noFunc 'handled'
+		if let handler = try methodNamed(p, ms: ms, t: decl, name: kind) 'handled'
+			if ast.hasReply(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: handler), voidTy: p.builtins.voidTy) 'replies'
+				failAt(c, p: p, ms: ms, node: e, code: diag.errPostedKindReplies, msg: "{ast.postedKindPhrase(stateName, kind: kind, written: named.isWritten())} returns or throws, and nobody awaits a message the runtime posts: post a kind whose handler returns nothing and throws nothing, and send its answer on as a message of its own", errs: errs)
+				return false
+			end 'replies'
 			let off = offsetOf(c, p: p, ms: ms, node: e)
 			if args.count() > 0 then queueInstanceBounds(c, p: p, ms: ms, off: off, method: handler, args: args)
 			// One the instance does not have is E3017 alone.
@@ -451,7 +450,7 @@ end 'requireSentLinears'
 function meetsOwnWhere(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, kind ast.FuncID, args ast.TypeIDList) returns bool
 	var refused = diag.ErrorList.create(0)
 	for bound in ast.boundsAt(p, ms: ms, kind: kind, args: args) 'bounds'
-		requireConforms(c, p: p, ms: ms, off: off, arg: bound.arg, iface: bound.iface, param: bound.param, inFn: ast.noFunc, errs: refused)
+		requireConforms(c, p: p, ms: ms, off: off, arg: bound.arg, iface: bound.iface, param: bound.param, inFn: WithinFunction.outside, errs: refused)
 	end 'bounds'
 	for e in refused 'refused'
 		if e.code != diag.errBoundNotMet then return true
@@ -519,8 +518,8 @@ function mentionsParamOf(p ast.Project, ms ast.ModuleState, owner ast.TypeID, t 
 	return false
 end 'mentionsParamOf'
 
-// SpawnTarget is what a spawn of `T.m(...)` starts when the name T names a record: the callee, the type, its origin and
-// the method m of the origin, which is noFunc where it has none.
+// SpawnTarget is what a spawn of `T.m(...)` starts when the name T names a record with a method m: the callee, the type,
+// its origin and that method.
 type SpawnTarget
 	var callee as ast.NodeID
 	var named as ast.TypeID
@@ -532,15 +531,15 @@ type SpawnTarget
 	end 'make'
 end 'SpawnTarget'
 
-// spawnTarget is what the spawn e starts. It throws where the name before its method names no record, or its lookup was refused:
-// the call reports that.
+// spawnTarget is what the spawn e starts. It throws where the name before its method names no record, its lookup was refused, or
+// the record has no such method: the call reports that.
 function spawnTarget(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns SpawnTarget throws ast.Miss
 	let callee = ast.callExprCallee(ms.tree(), id: ast.spawnExprCall(ms.tree(), id: e))
 	let named = try typeNamedQuietly(c, p: p, ms: ms, name: ast.memberExprObj(ms.tree(), id: callee)) otherwise throw ast.Miss.notFound
 	if named == ast.noType then throw ast.Miss.notFound
 	let orig = ast.originOf(ms.types, reads: p.types, t: named)
 	if ast.typeKind(ms.types, reads: p.types, t: orig) != ast.TypeKind.record then throw ast.Miss.notFound
-	return SpawnTarget.make(callee, named: named, orig: orig, method: methodNamed(p, ms: ms, t: orig, name: ast.memberExprName(ms.tree(), id: callee)))
+	return SpawnTarget.make(callee, named: named, orig: orig, method: try methodNamed(p, ms: ms, t: orig, name: ast.memberExprName(ms.tree(), id: callee)))
 end 'spawnTarget'
 
 // requireFactoryFixes refuses, before the spawn e's call is typed, a spawn through the bare name of a generic service whose
@@ -551,7 +550,7 @@ function requireFactoryFixes(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	let orig = target.orig
 	if ast.typeEntry(ms.types, reads: p.types, t: target.named).typeArgs.count() > 0 or ast.typeEntry(ms.types, reads: p.types, t: orig).typeParams.count() == 0 then return true
 	let factory = target.method
-	if factory == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: factory).isStatic then return true
+	if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: factory).isStatic then return true
 	for param in ast.typeEntry(ms.types, reads: p.types, t: orig).typeParams 'params'
 		if not ast.paramsMention(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: factory, target: param) 'unfixed'
 			let factoryName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: factory).name.clone()
@@ -593,7 +592,7 @@ function nameStandsForNothing(c Checker, p ast.Project, ms ast.ModuleState, name
 	if spelling == "Self" or spelling == ast.rootQualifier or spelling == ast.stdlibQualifier then return false
 	if lookupLocal(c, name: spelling) != ast.noLocal or ast.hasNodeDecl(p, ms: ms, node: name as Count) then return false
 	if typeParamNamed(c, p: p, ms: ms, e: name) != ast.noType or ast.startsQualifiedName(p, module: c.modID, name: spelling) then return false
-	let rt = selfRecord(p, ms: ms, fn: c.fn)
+	let rt = selfRecord(p, ms: ms, within: c.fn)
 	return rt == ast.noType or not ast.hasFieldNamed(p, ms: ms, from: ms.module, t: rt, name: spelling)
 end 'nameStandsForNothing'
 
@@ -608,7 +607,7 @@ end 'refuseSpawnHead'
 function requireStaticFactory(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns bool
 	let target = try spawnTarget(c, p: p, ms: ms, e: e) otherwise return true
 	let method = target.method
-	if method == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).isStatic then return true
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).isStatic then return true
 	let written = exprText(ms.tree(), e: target.callee)
 	failAt(c, p: p, ms: ms, node: e, code: diag.errSpawnTarget, msg: "{spawnSpelling(ms, e: e)} does not start a service: `{written}` is an INSTANCE method, and a `spawn` calls its factory directly — there is no service yet for a message to reach. `spawn` starts a SERVICE from a static factory of a declared type that returns that type, e.g. `spawn Calc.create()`", errs: errs)
 	return false
@@ -661,9 +660,9 @@ function requireUnreservedNames(mutates c Checker, p ast.Project, mutates ms ast
 		let method = ast.typeEntry(ms.types, reads: p.types, t: state).methodAt(i).func
 		let name = ast.typeEntry(ms.types, reads: p.types, t: state).methodAt(i).name.clone()
 		var hider = ""
-		if ownMethod(p, ms: ms, t: p.builtins.serviceOwnerOrigin, name: name) != ast.noFunc 'ownerEnd'
+		if hasOwnMethod(p, ms: ms, t: p.builtins.serviceOwnerOrigin, name: name) 'ownerEnd'
 			hider = "the end of its owner ('o.{name}()'), which a call through the owner finds first"
-		end 'ownerEnd' else if isMessage(p, ms: ms, method: method) and ownMethod(p, ms: ms, t: p.builtins.serviceOrigin, name: name) != ast.noFunc 'ofHandle'
+		end 'ownerEnd' else if isMessage(p, ms: ms, method: method) and hasOwnMethod(p, ms: ms, t: p.builtins.serviceOrigin, name: name) 'ofHandle'
 			hider = "a built-in method of every handle ('h.{name}()'), which a call through a handle finds first, so no send reaches the message"
 		end 'ofHandle' else 'free'
 			continue 'methods'

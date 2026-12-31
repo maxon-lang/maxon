@@ -151,9 +151,10 @@ typealias WrittenBoundsList = Array with WrittenBounds
 
 // writtenBoundsOf are the bounds of the declaration of the type parameter t and then those of the 'where' of the function
 // boundedFn, those of other parameters among them.
-function writtenBoundsOf(p ast.Project, ms ast.ModuleState, boundedFn ast.FuncID, t ast.TypeID) returns ast.ParamBoundList
+function writtenBoundsOf(p ast.Project, ms ast.ModuleState, boundedFn ast.BoundsInForce, t ast.TypeID) returns ast.ParamBoundList
 	var out = ast.typeEntry(ms.types, reads: p.types, t: t).bounds.clone()
-	if boundedFn != ast.noFunc then out.append(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: boundedFn).bounds.clone())
+	let giver = try boundedFn.giver() otherwise return out
+	out.append(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: giver).bounds.clone())
 	return out
 end 'writtenBoundsOf'
 
@@ -180,7 +181,7 @@ type TypeAncestors
 	end 'empty'
 
 	// reaching is scannedBound by an index.
-	function reaching(mutates self, p ast.Project, mutates ms ast.ModuleState, boundedFn ast.FuncID, t ast.TypeID, root ast.TypeID) returns ast.ParamBound throws ast.Miss
+	function reaching(mutates self, p ast.Project, mutates ms ast.ModuleState, boundedFn ast.BoundsInForce, t ast.TypeID, root ast.TypeID) returns ast.ParamBound throws ast.Miss
 		let at = table.placeFor(writtenPlaces, key: t as Count, fresh: written.count())
 		if at == written.count() 'first'
 			let bounds = writtenBoundsOf(p, ms: ms, boundedFn: boundedFn, t: t)
@@ -192,11 +193,13 @@ type TypeAncestors
 	end 'reaching'
 
 	// extend is whether a bound of t, in the code of the function boundedFn, is the interface iface or extends it.
-	function extend(mutates self, p ast.Project, ms ast.ModuleState, boundedFn ast.FuncID, t ast.TypeID, iface ast.TypeID) returns bool
+	function extend(mutates self, p ast.Project, ms ast.ModuleState, boundedFn ast.BoundsInForce, t ast.TypeID, iface ast.TypeID) returns bool
 		let at = table.placeFor(places, key: t as Count, fresh: held.count())
 		if at == held.count() 'first'
 			var given = ast.ParamBoundList.create(0)
-			if boundedFn != ast.noFunc then given = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: boundedFn).bounds.clone()
+			if let giver = try boundedFn.giver() 'bounded'
+				given = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: giver).bounds.clone()
+			end 'bounded'
 			held.push(ast.AncestorBounds.of(ms.types, reads: p.types, given: given, t: t))
 		end 'first'
 		return table.itemAt(held, at: at).extend(ms.types, reads: p.types, iface: iface)
@@ -224,18 +227,18 @@ export type GivenAncestors
 		return indexes
 	end 'opened'
 
-	function extend(mutates self, p ast.Project, ms ast.ModuleState, boundedFn ast.FuncID, t ast.TypeID, iface ast.TypeID) returns bool
+	function extend(mutates self, p ast.Project, ms ast.ModuleState, boundedFn ast.BoundsInForce, t ast.TypeID, iface ast.TypeID) returns bool
 		let at = self.placeOf(boundedFn)
 		return (try functions.get(at) otherwise panic("check: a function whose bounds were not indexed")).extend(p, ms: ms, boundedFn: boundedFn, t: t, iface: iface)
 	end 'extend'
 
-	function reaching(mutates self, p ast.Project, mutates ms ast.ModuleState, boundedFn ast.FuncID, t ast.TypeID, root ast.TypeID) returns ast.ParamBound throws ast.Miss
+	function reaching(mutates self, p ast.Project, mutates ms ast.ModuleState, boundedFn ast.BoundsInForce, t ast.TypeID, root ast.TypeID) returns ast.ParamBound throws ast.Miss
 		let at = self.placeOf(boundedFn)
 		return try (try functions.get(at) otherwise panic("check: a function whose bounds were not indexed")).reaching(p, ms: ms, boundedFn: boundedFn, t: t, root: root)
 	end 'reaching'
 
-	function placeOf(mutates self, boundedFn ast.FuncID) returns Count
-		let at = table.placeFor(places, key: boundedFn as Count, fresh: functions.count())
+	function placeOf(mutates self, boundedFn ast.BoundsInForce) returns Count
+		let at = table.placeFor(places, key: boundedFn.key(), fresh: functions.count())
 		if at == functions.count() then functions.push(TypeAncestors.empty())
 		return at
 	end 'placeOf'
@@ -246,7 +249,9 @@ end 'GivenAncestors'
 function indexesBoundsOf(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
 	if not c.givenAncestors.open then return false
 	var bounds = ast.typeEntry(ms.types, reads: p.types, t: t).bounds.count()
-	if c.boundedFn != ast.noFunc then bounds = bounds + ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.boundedFn).bounds.count()
+	if let giver = try c.boundedFn.giver() 'bounded'
+		bounds = bounds + ast.funcEntry(ms.funcs, funcReads: p.funcs, f: giver).bounds.count()
+	end 'bounded'
 	return bounds > fewBounds
 end 'indexesBoundsOf'
 
