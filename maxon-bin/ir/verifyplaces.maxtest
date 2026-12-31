@@ -417,3 +417,55 @@ test 'an environment that is filled by another layout than its chunks read is re
 	expectProblem(fillsEnvironment(t.p, held: held, laid: narrow, filled: boxOf(t.p, box: t.box, held: held)), label: "an environment filled in words", fragment: "has the access of 8 bytes as word of value 0 of an environment, Small, which its layout keeps as of 1 bytes as word")
 	expectProblem(fillsEnvironment(t.p, held: held, laid: narrow, filled: narrow, body: 2), label: "an environment of no body", fragment: "names the environment of body 1 of 1")
 end 'an environment that is filled by another layout than its chunks read is refused'
+
+// openRecord is a record named name with a type parameter: its fields are fields, then one of the parameter where holdsParam says so, and
+// then an instance of each generic of over at the parameter.
+function openRecord(mutates p ast.Project, consumes name String, fields ast.TypeIDList, over ast.TypeIDList, holdsParam bool = false) returns ast.TypeID
+	var ms = ast.lendProject(p)
+	let (record, param) = genericRecord(ms, name: name)
+	var held = fields.clone()
+	if holdsParam then held.push(param)
+	for generic in over 'generics'
+		held.push(ast.instantiateType(ms.types, reads: p.types, origin: generic, args: ast.oneType(param)))
+	end 'generics'
+	for (i, field) in held.enumerated() 'fields'
+		ms.types.openEntry(record).addField("f{i}", ty: field, isVar: true, exported: true)
+	end 'fields'
+	ast.giveBack(p, ms: ms)
+	return record
+end 'openRecord'
+
+test 'a part of a generic s instance lies where a record around it keeps an instance over a type parameter, and no other instance s does'
+	var p = irProject()
+	p.switches.emittedLayout = ast.LayoutPurpose.numeric
+	let numbers = NarrowNumbers.of(p)
+	let small = ast.oneType(numbers.small)
+	let none = ast.TypeIDList.create(0)
+	// No layout below depends on the type parameter of a sink, a twin of one, a box around it or a crate around that, and a cell holds its own.
+	let sink = openRecord(p, name: "Sink", fields: small, over: none)
+	let twin = openRecord(p, name: "Twin", fields: small, over: none)
+	let box = openRecord(p, name: "Box", fields: small, over: ast.oneType(sink))
+	let crate = openRecord(p, name: "Crate", fields: small, over: ast.oneType(box))
+	let cell = openRecord(p, name: "Cell", fields: small, over: none, holdsParam: true)
+	let text = ast.oneType(p.builtins.stringTy)
+	let sinkOfText = instanceOf(p, origin: sink, args: text)
+	let twinOfText = instanceOf(p, origin: twin, args: text)
+	let boxOfText = instanceOf(p, origin: box, args: text)
+	let crateOfText = instanceOf(p, origin: crate, args: text)
+	let byteCell = instanceOf(p, origin: cell, args: small)
+	let wideCell = instanceOf(p, origin: cell, args: ast.oneType(numbers.wide))
+	// A byte's cell from the byte 1 on, and a wide number's, whose own bytes start at 4.
+	let cells = plainRecord(p, name: "Cells", fields: ast.TypeIDList from [numbers.small, byteCell, wideCell])
+	let byte = scalarAccess(1, signed: false)
+	for (owner, around, at, kept) in [(sinkOfText, boxOfText, 1, true), (sinkOfText, boxOfText, 0, false), (twinOfText, boxOfText, 1, false), (boxOfText, crateOfText, 1, true), (sinkOfText, crateOfText, 2, true), (sinkOfText, crateOfText, 1, false), (twinOfText, crateOfText, 2, false), (byteCell, cells, 1, true), (wideCell, cells, 4, true), (wideCell, cells, 1, false), (byteCell, cells, 4, false)] 'places'
+		var trial = PlaceTrial.of(p)
+		let place = trial.named(StoragePlace.make(StoragePlaceKind.nested, owner: owner, holding: ast.HoldingKind.word, around: around), access: byte)
+		let read = newLoadField(trial.into, obj: trial.address, offset: at as Count, place: place)
+		let label = "a part of type {owner} at {at} of type {around}"
+		if kept 'kept'
+			trial.accepted(p, label: label, x: read)
+			continue 'places'
+		end 'kept'
+		trial.refused(p, label: label, x: read, fragment: "which keeps none in place there")
+	end 'places'
+end 'a part of a generic s instance lies where a record around it keeps an instance over a type parameter, and no other instance s does'

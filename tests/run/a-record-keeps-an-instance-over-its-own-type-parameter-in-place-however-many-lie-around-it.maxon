@@ -1,0 +1,136 @@
+// A record keeps in place a part whose type is an instance over the record's own type parameter, however many records lie around it: in
+// fields, an array's elements, a tuple's parts, a union's payloads and what a closure captured.
+//> 2<1[10 -300]3000000000 1[10 -300]3000000000>-2
+//> 2<1[77 -77]3000000000 1[10 -300]3000000000>-2 a
+//> 9 2<1[5 5]3000000000 1[10 -300]3000000000>-2
+//> 2<1[33 -300]3000000000 1[66 -66]3000000000>-2
+//> 2<1[33 -300]3000000000 1[66 -66]3000000000>-2
+//> 40 2<1[40 -300]3000000000 1[40 -300]3000000000>-2 -9
+//> 2<1[40 -300]3000000000 1[40 -300]3000000000>-2 -4
+//> 40 -300 none
+//> 2<1[50 -300]3000000000 1[50 -300]3000000000>-2
+typealias ExitCode = int(0 to 125)
+
+typealias Tiny = int(0 to 200)
+
+typealias Low = int(-30000 to 30000)
+
+typealias Wide = int(0 to 4000000000)
+
+type Sink uses S
+	export var marks as Tiny
+	export var least as Low
+
+	static function of(marks Tiny, least Low) returns Self
+		return Self{marks: marks, least: least}
+	end 'of'
+
+	function push(mutates self, x S) returns S where S implements Copyable
+		marks = 9
+		return x.clone()
+	end 'push'
+end 'Sink'
+
+type Box uses E
+	export var before as Tiny
+	export var sink as Sink with E
+	export var past as Wide
+
+	static function of(consumes sink Sink with E, past Wide) returns Self
+		return Self{before: 1, sink: sink, past: past}
+	end 'of'
+
+	function put(mutates self, consumes v Sink with E) returns Sink with E
+		return exchange(self.sink, value: v)
+	end 'put'
+
+	function shown() returns String
+		return "{before}[{sink.marks} {sink.least}]{past}"
+	end 'shown'
+end 'Box'
+
+type Crate uses O
+	export var before as Tiny
+	export var box as Box with O
+	export var other as Box with O
+	export var past as Low
+
+	static function of(consumes box Box with O, consumes other Box with O) returns Self
+		return Self{before: 2, box: box, other: other, past: -2}
+	end 'of'
+
+	function turn(mutates self)
+		let held = exchange(self.box, value: self.other.clone())
+		self.other = held
+	end 'turn'
+
+	function sinkTo(mutates self, consumes v Sink with O)
+		self.box.sink = v
+	end 'sinkTo'
+
+	function shown() returns String
+		return "{before}<{box.shown()} {other.shown()}>{past}"
+	end 'shown'
+end 'Crate'
+
+typealias TextSink = Sink with String
+
+typealias TextBox = Box with String
+
+typealias TextCrate = Crate with String
+
+typealias Crates = Array with TextCrate
+
+union Held
+	one(crate TextCrate, n Low)
+	bare(sink TextSink)
+	none
+end 'Held'
+
+function boxed(marks Tiny) returns TextBox
+	return TextBox.of(TextSink.of(marks, least: -300), past: 3000000000)
+end 'boxed'
+
+function crated(marks Tiny) returns TextCrate
+	return TextCrate.of(boxed(marks), other: boxed(marks))
+end 'crated'
+
+function paired(marks Tiny) returns (Tiny, TextCrate, Low)
+	return (marks, crated(marks), -9)
+end 'paired'
+
+function told(held Held) returns String
+	return match held 'held'
+		one(crate, n) gives "{crate.shown()} {n}"
+		bare(sink) gives "{sink.marks} {sink.least}"
+		none gives "none"
+	end 'held'
+end 'told'
+
+function main() returns ExitCode
+	var crate = crated(10)
+	print("{crate.shown()}\n")
+	crate.turn()
+	crate.sinkTo(TextSink.of(77, least: -77))
+	print("{crate.shown()} {crate.box.sink.push("a")}\n")
+	let was = crate.box.put(TextSink.of(5, least: 5))
+	print("{was.marks} {crate.shown()}\n")
+	var crates = Crates.create(0)
+	crates.push(crate.clone())
+	crates.push(crated(20))
+	for mutates c in crates 'crates'
+		c.other.sink = TextSink.of(66, least: -66)
+		c.box = boxed(33)
+	end 'crates'
+	for c in crates 'shown'
+		print("{c.shown()}\n")
+	end 'shown'
+	let (n, held, low) = paired(40)
+	print("{n} {held.shown()} {low}\n")
+	print("{told(Held.one(held.clone(), n: -4))}\n")
+	print("{told(Held.bare(held.box.sink.clone()))} {told(Held.none)}\n")
+	let kept = crated(50)
+	let add = function() gives "{kept.shown()}"
+	print("{add()}\n")
+	return 0
+end 'main'
