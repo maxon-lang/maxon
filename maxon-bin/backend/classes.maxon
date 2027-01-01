@@ -1,6 +1,6 @@
 // The register classes of a function's values. Floats are computed in xmm registers and everything else in general ones,
 // and the IR keeps no types, so selection decides the class of each IR register by what reads and writes it: a float
-// operation wants its operands and its result in xmm registers, a constant, a load and a store take either (movsd moves a
+// operation wants its float inputs and any float result in xmm registers, a constant, a load and a store take either (movsd moves a
 // word as mov does), a call, a parameter and a return want the class their float signature passes each value in, and
 // every other operation wants general ones. The registers that edges join, a block's parameters and the arguments passed
 // to them, and those that a select joins, its result and its two words, are one class, the one more of their reads and
@@ -84,17 +84,15 @@ type ClassChoice
 		self.wantsGpr(b)
 	end 'wantsGprBoth'
 
-	// weighFloat has the operands of a float operation, and its result where it is a float (noReg for a comparison's,
-	// which is a flag), want xmm registers.
-	function weighFloat(mutates self, result ir.Reg, left ir.Reg, right ir.Reg)
-		self.wantsXmmIf(result)
-		self.wantsXmmIf(left)
-		self.wantsXmmIf(right)
-	end 'weighFloat'
+	function wantsXmmBoth(mutates self, a ir.Reg, b ir.Reg)
+		self.wantsXmm(a)
+		self.wantsXmm(b)
+	end 'wantsXmmBoth'
 
-	function wantsXmmIf(mutates self, r ir.Reg)
-		if r != ir.noReg then self.wantsXmm(r)
-	end 'wantsXmmIf'
+	function weighFloat(mutates self, result ir.Reg, left ir.Reg, right ir.Reg)
+		self.wantsXmm(result)
+		self.wantsXmmBoth(left, b: right)
+	end 'weighFloat'
 
 	// weighConversion has the float of a conversion want an xmm register, and the integer a general one.
 	function weighConversion(mutates self, float ir.Reg, general ir.Reg)
@@ -146,17 +144,17 @@ type ClassChoice
 			opLazyRead or
 			opLazyRelease then panic("backend: a lazy call that its expansion left")
 			opFBin then self.weighFloat(x.dst, left: ir.fBinLeft(x), right: ir.fBinRight(x))
-			opFUnary then self.weighFloat(x.dst, left: ir.fUnarySrc(x), right: ir.noReg)
-			opFCmp then self.weighFloat(ir.noReg, left: ir.fCmpLeft(x), right: ir.fCmpRight(x))
+			opFUnary then self.wantsXmmBoth(x.dst, b: ir.fUnarySrc(x))
+			opFCmp then self.wantsXmmBoth(ir.fCmpLeft(x), b: ir.fCmpRight(x))
 			opIntToFloat then self.weighConversion(x.dst, general: ir.intToFloatSrc(x))
 			opFloatToInt then self.weighConversion(ir.floatToIntSrc(x), general: x.dst)
 			opF32Bin then self.weighFloat(x.dst, left: ir.f32BinLeft(x), right: ir.f32BinRight(x))
-			opF32Unary then self.weighFloat(x.dst, left: ir.f32UnarySrc(x), right: ir.noReg)
-			opF32Cmp then self.weighFloat(ir.noReg, left: ir.f32CmpLeft(x), right: ir.f32CmpRight(x))
+			opF32Unary then self.wantsXmmBoth(x.dst, b: ir.f32UnarySrc(x))
+			opF32Cmp then self.wantsXmmBoth(ir.f32CmpLeft(x), b: ir.f32CmpRight(x))
 			opIntToF32 then self.weighConversion(x.dst, general: ir.intToF32Src(x))
 			opF32ToInt then self.weighConversion(ir.f32ToIntSrc(x), general: x.dst)
-			opF32Widen then self.weighFloat(x.dst, left: ir.f32WidenSrc(x), right: ir.noReg)
-			opF64Narrow then self.weighFloat(x.dst, left: ir.f64NarrowSrc(x), right: ir.noReg)
+			opF32Widen then self.wantsXmmBoth(x.dst, b: ir.f32WidenSrc(x))
+			opF64Narrow then self.wantsXmmBoth(x.dst, b: ir.f64NarrowSrc(x))
 			opSelect then self.weighSelect(x)
 			opConst or
 			opLoadSlot or

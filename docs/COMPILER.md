@@ -2667,10 +2667,10 @@ column), `builtins_library.tsv` (including the library's `__Builtins` calls and 
 hand-written body: `checkIntrinsicArgs` in `maxon-bin/check` calls `check<Intrinsic>Args` for an intrinsic the table marks `checked`,
 or the function that its row names (`checked=`), `ir.intrinsicCall` calls `lower<Intrinsic>`, and `dev.interp`'s
 `runtimeEntry` calls `entry<Entry>`. A dispatch names a function for every row, so a row added to the table fails the build wherever its body is missing. A row whose call is one call of a
-runtime entry names it (`entry=`) and has no `lower<Intrinsic>`: `ir.intrinsicCall` calls `ir.rowEntry`, which the generator
-tells from the row how to make the call: the receiver's word first for a method, a
-`spans=` row's arrays as spans, the error word last for a row that throws, and the entry's word in the kind of the call's type,
-or the `FilePath` of the String it gives.
+runtime entry names it (`entry=`) and has no `lower<Intrinsic>`. The generator passes `EntryReceiver.supplied`
+for a method and `EntryReceiver.absent` for a function. `ir.intrinsicCall` calls `ir.rowEntry`, which passes
+the receiver's word first for a method, a `spans=` row's arrays as spans and the error word last for a row
+that throws. It takes the entry's result word in the kind of the call's type, or wraps the returned String in a `FilePath`.
 
 The checker takes the result of a call of a built-in for a value of its declared type and drops the checks that the type proves
 (a bounds test, a divisor's), so **a result that not every word is a value of (a range, a `Bool`, an enum) is proved in the runtime**: its function
@@ -12698,7 +12698,8 @@ and the register's store, and no register. On arm64 every store of a 0 takes the
 constant's register.
 
 **Register classes** (`classes.maxon`): the IR keeps no types, so selection gives each IR register its class by what reads
-and writes it (`ClassChoice`): a float operation wants its operands and its result in xmm registers, a constant, a load
+and writes it (`ClassChoice`). A float operation requests xmm registers for its floating operands and any
+floating result. Each use counts, even when both inputs name the same register. A constant, a load
 and a store take either, a call's arguments and result, a parameter and a returned value the class their float signature
 passes them in, and every other operation a general one; a block's parameters and the arguments passed to them are one
 class, the one more of their reads and writes want, a tie general, and so are a `select`'s result and its two values, which
