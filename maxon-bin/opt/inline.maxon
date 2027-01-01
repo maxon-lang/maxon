@@ -1993,25 +1993,61 @@ function inlineInto(mutates o Optimizer, mutates f ir.IrFunction, own Leaves, ow
 		o.checked(f, phase: OptPhase.inlining)
 		threadAndFold(o, f: f, raises: true)
 	end 'bodies'
-	// The copies of functions that return a tuple in place leave the areas they filled to f alone, and the copies of
-	// functions that mutate a local leave its address to their reads and writes alone.
-	var madeSlots = false
-	if changed 'slots'
-		if o.areas.promote(f, split: o.splitDebug, ssa: o.ssa) 'areas'
-			o.checked(f, phase: OptPhase.frameAreas)
-			madeSlots = true
-		end 'areas'
-		if o.addrs.promote(f) 'addresses'
-			o.checked(f, phase: OptPhase.slotAddresses)
-			madeSlots = true
-		end 'addresses'
-	end 'slots'
-	if madeSlots 'made'
-		construct(o, f: f)
-		threadAndFold(o, f: f, raises: true)
-	end 'made'
+	if changed and slotsOfCopies(o, f: f) then threadAndFold(o, f: f, raises: true)
 	return changed
 end 'inlineInto'
+
+// slotsOfCopies makes slots of what the copies into f, and into the bodies of its closures and behaviours, left to each of them alone:
+// the frame areas that the copies of functions that return a tuple in place filled, and the locals whose address only the reads and
+// writes of the copies of functions that mutate them name. SSA construction makes them registers, of each function before the next is
+// looked at, since what it keeps of the slots that a promotion made (Ssa.partSlots) is one function's. It gives whether it made any.
+function slotsOfCopies(mutates o Optimizer, mutates f ir.IrFunction) returns bool
+	if f.refusals.count() > 0 then return false
+	var madeInBodies = false
+	for i in 0 upto f.bodies.count() 'bodies'
+		if slotsOfCopies(o, f: f.bodies.get(i)) then madeInBodies = true
+	end 'bodies'
+	var made = false
+	if o.areas.promote(f, split: o.splitDebug, ssa: o.ssa) 'areas'
+		o.checked(f, phase: OptPhase.frameAreas)
+		made = true
+	end 'areas'
+	if o.addrs.promote(f) 'addresses'
+		o.checked(f, phase: OptPhase.slotAddresses)
+		made = true
+	end 'addresses'
+	if made then construct(o, f: f)
+	return made or madeInBodies
+end 'slotsOfCopies'
+
+// slotsOfBoxes makes slots of the fields of the boxes that f, and each body of its closures and behaviours, makes only to read and
+// drop, which SSA construction makes registers, of each before the next as in slotsOfCopies, and gives whether it made any.
+function slotsOfBoxes(mutates o Optimizer, mutates f ir.IrFunction, p ast.Project, tt ast.TypeSlot) returns bool
+	if f.refusals.count() > 0 then return false
+	var made = false
+	for i in 0 upto f.bodies.count() 'bodies'
+		if slotsOfBoxes(o, f: f.bodies.get(i), p: p, tt: tt) then made = true
+	end 'bodies'
+	if not o.boxes.choose(f, joins: o.joins, p: p, tt: tt) then return made
+	if o.verifies then o.checkedSharing(f)
+	o.boxes.promote(f, split: o.splitDebug, ssa: o.ssa, p: p, tt: tt)
+	o.checked(f, phase: OptPhase.boxes)
+	construct(o, f: f)
+	return true
+end 'slotsOfBoxes'
+
+// areasOfArrays makes frame areas of the arrays that f, and each body of its closures and behaviours, makes and keeps to itself
+// (ArrayFrames), and gives whether it made any.
+function areasOfArrays(mutates o Optimizer, mutates f ir.IrFunction, p ast.Project, ms ast.ModuleState, own Leaves, named NamedModules) returns bool
+	if f.refusals.count() > 0 then return false
+	var made = false
+	for i in 0 upto f.bodies.count() 'bodies'
+		if areasOfArrays(o, f: f.bodies.get(i), p: p, ms: ms, own: own, named: named) then made = true
+	end 'bodies'
+	if not o.frames.promote(f, p: p, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs, own: own, named: named, looks: o.plan.looks) then return made
+	o.checked(f, phase: OptPhase.arrays)
+	return true
+end 'areasOfArrays'
 
 // inlineLeavesInto replaces the calls of leaves in f, the body of a closure or a behaviour, and in the bodies of its own,
 // and gives whether it replaced any.
@@ -2288,19 +2324,12 @@ function copyInto(mutates o Optimizer, mutates f ir.IrFunction, place Count, tur
 		changed = true
 	end 'receiver'
 	o.lap(OptPhase.receiverPlace)
-	if f.refusals.count() == 0 and o.boxes.choose(f, joins: o.joins, p: p, tt: ms.types) 'boxes'
-		if o.verifies then o.checkedSharing(f)
-		o.boxes.promote(f, split: o.splitDebug, ssa: o.ssa, p: p, tt: ms.types)
-		o.checked(f, phase: OptPhase.boxes)
-		construct(o, f: f)
+	if slotsOfBoxes(o, f: f, p: p, tt: ms.types) 'boxes'
 		threadAndFold(o, f: f, raises: true)
 		changed = true
 	end 'boxes'
 	o.lap(OptPhase.boxes)
-	if f.refusals.count() == 0 and o.frames.promote(f, p: p, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs, own: own, named: named, looks: o.plan.looks) 'arrays'
-		o.checked(f, phase: OptPhase.arrays)
-		changed = true
-	end 'arrays'
+	if areasOfArrays(o, f: f, p: p, ms: ms, own: own, named: named) then changed = true
 	o.lap(OptPhase.arrays)
 	if holdsCopies and f.refusals.count() == 0 'trimmed'
 		o.trim.trim(f)
