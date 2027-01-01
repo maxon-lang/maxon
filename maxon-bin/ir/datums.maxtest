@@ -66,3 +66,33 @@ test 'a number of a constant fits its bytes as a signed one or not'
 	end 'rows'
 	if not ast.scalarHolds(8, signed: false, value: -1 as FullRangeInt) then panic("a word holds every pattern of its bits")
 end 'a number of a constant fits its bytes as a signed one or not'
+
+// numbered is a constant of one word that holds value, named for the case number.
+function numbered(number Count, value Word) returns Datum
+	return oneWordDatum("case {number}", word: DatumWord.make(DatumPart.scalar, value: value), bytes: 8)
+end 'numbered'
+
+// expectKeptAt holds f to holding d at the place at.
+function expectKeptAt(mutates f IrFunction, consumes d Datum, at Count)
+	let symbol = d.symbol.clone()
+	let found = f.datumIndex(d)
+	if found != at then panic("'{symbol}' is held at {found}, not {at}")
+end 'expectKeptAt'
+
+test 'a function finds a constant it holds by its symbol, with one comparison, and a new one with none'
+	var f = IrFunction.new(ast.noFunc, name: "many", paramCount: 0)
+	let count = 1000 as Count
+	for pass in 0 upto 2 'passes'
+		for i in 0 upto count 'constants'
+			expectKeptAt(f, d: numbered(i, value: i as Word), at: i)
+		end 'constants'
+		if f.datumSteps != pass * count then panic("{f.datumSteps} comparisons after {pass + 1} passes over {count} constants")
+	end 'passes'
+	// One of a symbol that is held, and differs, is held apart, and found again past the first of its symbol.
+	expectKeptAt(f, d: numbered(999, value: 7), at: count)
+	expectKeptAt(f, d: numbered(999, value: 7), at: count)
+	// A function read from the build cache names the constants it holds again.
+	var read = throughCache(f)
+	expectKeptAt(read, d: numbered(500, value: 500), at: 500)
+	if read.datumSteps != 1 then panic("{read.datumSteps} comparisons for one constant of a function read from the build cache")
+end 'a function finds a constant it holds by its symbol, with one comparison, and a new one with none'

@@ -375,8 +375,12 @@ export type IrFunction
 	export var cases as CaseList
 	// tables are the tables of the interface values that the function makes, each once.
 	export var tables as WitnessTableList
-	// datums are the constants laid out in the executable that the function reads, each once.
+	// datums are the constants laid out in the executable that the function reads, each once. datumRoster names them by
+	// their symbols, in the same order, and datumSteps counts those that datumIndex compared with the one it was given, so
+	// that a test can hold them to linear.
 	export var datums as DatumList
+	var datumRoster as ast.MemberRoster
+	var datumSteps as Count
 	// places are where the accesses of the code go by the types that lay them out, which each names by its number (placeAt). Lowering
 	// puts each in once; a copy of another function's code brings that one's along, whether or not the function has them.
 	export var places as StoragePlaceList
@@ -525,7 +529,7 @@ export type IrFunction
 	export var addressBytes as Count
 
 	export static function new(decl ast.FuncID, consumes name String, paramCount Count) returns IrFunction
-		return IrFunction{decl: decl, name: name, declIsEnclosing: false, paramCount: paramCount, slots: RegFormList.create(0), slotBits: AccessCodes.create(0), regs: RegFormList.create(0), frameBoxes: 0, instrs: InstrList.create(0), blocks: BlockList.create(0), args: RegList.create(0), blockParams: RegList.create(0), types: ast.TypeIDList.create(0), callees: ast.FuncIDList.create(0), strings: ast.StringList.create(0), cases: CaseList.create(0), tables: WitnessTableList.create(0), datums: DatumList.create(0), places: StoragePlaceList.create(0), refusals: RefusalList.create(0), lazyRegions: LazyRegionList.create(0), usesArrays: false, usesBytes: false, usesOs: false, showsPlace: false, bodies: IrFunctionList.create(0), captureTypes: ast.TypeIDList.create(0), captureOwned: Array.create(0), selfCapture: 0, received: ast.GivenBox.none, serviceType: ast.noType, borrowsReply: false, endsState: false, runsUnrun: false, threadStart: GreenStart.notStart, startBody: StartBody.none(), callbackType: ast.noType, foundByName: false, level: ast.CpuLevel.baseline, standsForC: false, clauseFacts: ClauseFactList.create(0), lendsResult: false, takesArea: false, passesTupleWords: false, conversions: Conversions.none, floatParams: table.noArgs, floatResult: false, passes: Signature.numbers(), ownedParams: table.noArgs, lentWords: table.noArgs, callStarts: Array.create(0), callMasks: Array.create(0), signedStarts: Array.create(0), signatures: SignatureList.create(0), wideArgs: table.WideArgs.none, failStarts: Array.create(0), failTexts: Array.create(0), keepsSpans: false, spans: SpanList.create(0), origins: SpanOrigins.create(0), debug: DebugList.create(0), edgeEntries: Array.create(0), inlineSites: 0, lengthened: Array.create(0), rereads: Array.create(0), letReads: Array.create(0), letFields: LetFieldList.create(0), removedConstants: InstrList.create(0), loweredAs: LoweredForm.sole, passedOn: Array.create(0), addressBytes: wordBytes}
+		return IrFunction{decl: decl, name: name, declIsEnclosing: false, paramCount: paramCount, slots: RegFormList.create(0), slotBits: AccessCodes.create(0), regs: RegFormList.create(0), frameBoxes: 0, instrs: InstrList.create(0), blocks: BlockList.create(0), args: RegList.create(0), blockParams: RegList.create(0), types: ast.TypeIDList.create(0), callees: ast.FuncIDList.create(0), strings: ast.StringList.create(0), cases: CaseList.create(0), tables: WitnessTableList.create(0), datums: DatumList.create(0), datumRoster: ast.MemberRoster.new(), datumSteps: 0, places: StoragePlaceList.create(0), refusals: RefusalList.create(0), lazyRegions: LazyRegionList.create(0), usesArrays: false, usesBytes: false, usesOs: false, showsPlace: false, bodies: IrFunctionList.create(0), captureTypes: ast.TypeIDList.create(0), captureOwned: Array.create(0), selfCapture: 0, received: ast.GivenBox.none, serviceType: ast.noType, borrowsReply: false, endsState: false, runsUnrun: false, threadStart: GreenStart.notStart, startBody: StartBody.none(), callbackType: ast.noType, foundByName: false, level: ast.CpuLevel.baseline, standsForC: false, clauseFacts: ClauseFactList.create(0), lendsResult: false, takesArea: false, passesTupleWords: false, conversions: Conversions.none, floatParams: table.noArgs, floatResult: false, passes: Signature.numbers(), ownedParams: table.noArgs, lentWords: table.noArgs, callStarts: Array.create(0), callMasks: Array.create(0), signedStarts: Array.create(0), signatures: SignatureList.create(0), wideArgs: table.WideArgs.none, failStarts: Array.create(0), failTexts: Array.create(0), keepsSpans: false, spans: SpanList.create(0), origins: SpanOrigins.create(0), debug: DebugList.create(0), edgeEntries: Array.create(0), inlineSites: 0, lengthened: Array.create(0), rereads: Array.create(0), letReads: Array.create(0), letFields: LetFieldList.create(0), removedConstants: InstrList.create(0), loweredAs: LoweredForm.sole, passedOn: Array.create(0), addressBytes: wordBytes}
 	end 'new'
 
 	// standIn holds the place of decl among the functions of a module whose code is kept without it.
@@ -890,10 +894,14 @@ export type IrFunction
 	// datumIndex is where the function holds the constant d, which it holds once however many reads name it. One of the same symbol
 	// that differs is held apart, for the link to stop at.
 	export function datumIndex(mutates self, consumes d Datum) returns Count
-		for i in 0 upto datums.count() 'known'
-			if datums.get(i) == d then return i
-		end 'known'
+		if let first = try datumRoster.positionOfName(d.symbol) 'named'
+			for i in first upto datums.count() 'known'
+				datumSteps = table.successor(datumSteps)
+				if datums.get(i) == d then return i
+			end 'known'
+		end 'named'
 		let n = datums.count()
+		datumRoster.push(d.symbol)
 		datums.push(d)
 		return n
 	end 'datumIndex'
