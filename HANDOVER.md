@@ -10,9 +10,13 @@ Never landed: delete this file before landing. Surveyed at 3eaa15c7.
 - **Ruled:** order is Open 1, then non-leaf inlining into bodies as its own piece where the boxed case needs it. Handlers are struck out. Records of 2 to 4 words in registers become an issue of their own once the areas of #1261 have settled; its figures are below (count, most frequent callees, tuple timing 21 against 32 instructions).
 - **Left, in order:**
   1. Non-leaf inlining into bodies: written, one commit over main on the branch `wip/1097-final` (40d75e3e). It builds through C1. Boxed closure by a factory: 124 to 25 instructions a call, 0.673 s to 0.158 s.
-     Passed on it: tests of opt and resolve, tests/ir compiled with their claims, 540 affected programs under --verify-ir --debug-info.
-     Under way, no result yet: 50 ownership seeds plain and sanitized, 50 plain seeds, heldwidths, sanitizeinterp, and the one review over both landings.
-  2. Then the last landing: `gate land --completes=7fbe626b` from that commit, after the review's findings are fixed and the step `debug info` has passed on it.
+     Passed on 40d75e3e: tests of opt and resolve, tests/ir compiled with their claims, 540 affected programs under --verify-ir --debug-info, 50 ownership seeds plain and 50 native sanitized, 50 plain native seeds, 200 service graphs, heldwidths, sanitizeinterp.
+     Not done on 40d75e3e: the one review over both landings (started, no result yet) and the step `debug info`.
+  2. Fix what the review finds. With no result of it here, start it again: both commits, looking first at optimizer state that one body leaves to the next, and at bodies whose declaration is the enclosing function's.
+  3. The step `debug info`, which the focused gate does not plan for this change: `./tools/gate.sh check --focused --since=26352794^ --only='debug info'` (5 minutes).
+  4. The last landing, from the branch `wip/1097-final`: `./tools/gate.sh land --completes=7fbe626b`.
+  5. Self build counted by the coordinator: 11c54199 against 7fbe626b for the first piece, and the last landing against its parent.
+  6. Delete the branches wip/1097, wip/1097-calls (an older step) and wip/1097-final.
 
 ## State of the survey
 
