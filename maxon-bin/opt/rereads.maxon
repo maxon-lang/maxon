@@ -15,8 +15,92 @@
 // constant. Past it the read is not marked.
 let farthestWalk = 64 as Count
 
-// mostBases is how many registers findBases looks at for one read. A read whose address is made of more is not marked.
+// mostBases is how many registers ReadBases.find looks at for one read. A read whose address is made of more is not marked.
 let mostBases = 8 as Count
+
+// RereadPlant is a wrong rule of the marks that a test has a program compiled with, which the interpreter's oracle must find.
+export enum RereadPlant
+	unplanted
+	// Every plain read is marked, whatever writes its place.
+	everyPlainRead
+	// A plain store ends no read.
+	storeEndsNone
+	// A use of what a read gave is no use of what its address is made of.
+	addressNotUsed
+end 'RereadPlant'
+
+// ReadBases are the reads that the address of each read is made of, which a use of the read's value is a use of too. The
+// interpreter's oracle finds them by this, and holds each mark among them to the program.
+export type ReadBases
+	// bases are the reads of all addresses, those of the register numbered r from from.get(r) up to to.get(r).
+	var bases as ir.RegList
+	var from as Array with Count
+	var to as Array with Count
+	var regs as ir.RegList
+
+	export static function new() returns ReadBases
+		return ReadBases{bases: ir.RegList.create(0), from: Array.create(0), to: Array.create(0), regs: ir.RegList.create(0)}
+	end 'new'
+
+	export function countOf(r Count) returns Count
+		return try table.itemAt(to, at: r) - table.itemAt(from, at: r) otherwise panic("opt: the bases of a read end before they start")
+	end 'countOf'
+
+	export function baseOf(r Count, i Count) returns ir.Reg
+		return table.itemAt(bases, at: try table.itemAt(from, at: r) + i otherwise panic("opt: a base past the list"))
+	end 'baseOf'
+
+	// find finds what the address of each read that stands is made of: a read that gives a register that the read's instruction
+	// reads, or one that an instruction which only makes an address reads, since selection may write that into the load. cut gets
+	// each read whose address is made of more than is looked at.
+	function find(mutates self, f ir.IrFunction, defs ir.Defs, stands Array with bool, mutates cut ir.RegList)
+		bases.clear()
+		table.resetCounts(from, n: f.regs.count())
+		table.resetCounts(to, n: f.regs.count())
+		for r in 0 upto stands.count() 'reads'
+			if not stands.get(r) then continue 'reads'
+			table.setItemAt(from, at: r, value: bases.count())
+			regs.clear()
+			ir.instrReads(f, x: f.instrAt(defOf(defs, r: ir.regOf(r))), out: regs)
+			var i = 0 as Count
+			while i < regs.count() and i < mostBases 'address'
+				let part = table.itemAt(regs, at: i)
+				i = table.successor(i)
+				if table.itemAt(stands, at: ir.regIndex(part)) 'read'
+					bases.push(part)
+				end 'read' else if hasDef(defs, r: part) and makesAddress(f.instrAt(defOf(defs, r: part))) 'made'
+					ir.instrReads(f, x: f.instrAt(defOf(defs, r: part)), out: regs)
+				end 'made'
+			end 'address'
+			table.setItemAt(to, at: r, value: bases.count())
+			if i < regs.count() then cut.push(ir.regOf(r))
+		end 'reads'
+	end 'find'
+end 'ReadBases'
+
+// readBasesOf is the bases of every plain read of f, marked or not.
+export function readBasesOf(f ir.IrFunction) returns ReadBases
+	var flow = ir.Flow.new()
+	flow.buildPaths(f)
+	var reads as Array with bool
+	reads = Array.create(0)
+	findReads(f, defs: flow.defs, out: reads)
+	var bases = ReadBases.new()
+	var cut = ir.RegList.create(0)
+	bases.find(f, defs: flow.defs, stands: reads, cut: cut)
+	return bases
+end 'readBasesOf'
+
+// findReads says of each register of f whether a plain read of a place gives it, which is what a mark may be on.
+function findReads(f ir.IrFunction, defs ir.Defs, mutates out Array with bool)
+	ir.resetFlags(out, n: f.regs.count())
+	for k in 0 upto f.instrs.count() 'instrs'
+		let x = f.instrAt(k)
+		if motionOf(x) != Motion.read then continue 'instrs'
+		_ = try spotOf(f, defs: defs, x: x) otherwise continue 'instrs'
+		table.setItemAt(out, at: ir.regIndex(x.dst), value: true)
+	end 'instrs'
+end 'findReads'
 
 export type Rereads
 	var flow as ir.Flow
@@ -27,10 +111,9 @@ export type Rereads
 	// segment's start, with the end after the last.
 	var enders as Array with Count
 	var endersFrom as Array with Count
-	// bases are the reads that the address of each read is made of, those of one register from basesFrom up to basesTo.
-	var bases as ir.RegList
-	var basesFrom as Array with Count
-	var basesTo as Array with Count
+	var bases as ReadBases
+	// plant is a wrong rule that a test has the marks made by.
+	var plant as RereadPlant
 	// looked is, by register, how much its walks have looked at.
 	var looked as Array with Count
 	// judgedIn is, by register, the last segment plus 1 that a use was judged in, and judgedTo the place in enders up to which it was, so
@@ -45,7 +128,7 @@ export type Rereads
 	let arch as ast.TargetArch
 
 	export static function new(arch ast.TargetArch) returns Rereads
-		return Rereads{flow: ir.Flow.new(), own: SelfStores.new(), stands: Array.create(0), enders: Array.create(0), endersFrom: Array.create(0), bases: ir.RegList.create(0), basesFrom: Array.create(0), basesTo: Array.create(0), looked: Array.create(0), judgedIn: Array.create(0), judgedTo: Array.create(0), entered: Array.create(0), walks: 0, stack: Array.create(0), regs: ir.RegList.create(0), arch: arch}
+		return Rereads{flow: ir.Flow.new(), own: SelfStores.new(), stands: Array.create(0), enders: Array.create(0), endersFrom: Array.create(0), bases: ReadBases.new(), plant: RereadPlant.unplanted, looked: Array.create(0), judgedIn: Array.create(0), judgedTo: Array.create(0), entered: Array.create(0), walks: 0, stack: Array.create(0), regs: ir.RegList.create(0), arch: arch}
 	end 'new'
 
 	// settle marks the reads of f and of the bodies of its closures and behaviours, and takes away every mark that they came with.
@@ -61,9 +144,9 @@ export type Rereads
 		end 'arch'
 		if not allocates or f.refusals.count() > 0 or f.blocks.count() == 0 or not readsMemory(f) then return
 		flow.buildPaths(f)
-		self.findReads(f)
+		findReads(f, defs: flow.defs, out: stands)
 		self.findEnders(f)
-		if enders.count() > 0 'judge'
+		if enders.count() > 0 and plant != RereadPlant.everyPlainRead 'judge'
 			table.resetCounts(looked, n: f.regs.count())
 			self.findBases(f)
 			own.find(f, defs: flow.defs)
@@ -78,39 +161,11 @@ export type Rereads
 		if stands.contains(true) then f.rereads = stands.clone()
 	end 'settle'
 
-	function findReads(mutates self, f ir.IrFunction)
-		ir.resetFlags(stands, n: f.regs.count())
-		for k in 0 upto f.instrs.count() 'instrs'
-			let x = f.instrAt(k)
-			if motionOf(x) != Motion.read then continue 'instrs'
-			_ = try spotOf(f, defs: flow.defs, x: x) otherwise continue 'instrs'
-			table.setItemAt(stands, at: ir.regIndex(x.dst), value: true)
-		end 'instrs'
-	end 'findReads'
-
-	// findBases finds what the address of each read is made of: a read that gives a register that the read's instruction reads, or one that
-	// an instruction which only makes an address reads, since selection may write that into the load.
 	function findBases(mutates self, f ir.IrFunction)
-		bases.clear()
-		table.resetCounts(basesFrom, n: f.regs.count())
-		table.resetCounts(basesTo, n: f.regs.count())
-		for r in 0 upto stands.count() 'reads'
-			if not stands.get(r) then continue 'reads'
-			table.setItemAt(basesFrom, at: r, value: bases.count())
-			regs.clear()
-			ir.instrReads(f, x: f.instrAt(defOf(flow.defs, r: ir.regOf(r))), out: regs)
-			var i = 0 as Count
-			while i < regs.count() and i < mostBases 'address'
-				let part = table.itemAt(regs, at: i)
-				i = table.successor(i)
-				if table.itemAt(stands, at: ir.regIndex(part)) 'read'
-					bases.push(part)
-				end 'read' else if hasDef(flow.defs, r: part) and makesAddress(f.instrAt(defOf(flow.defs, r: part))) 'made'
-					ir.instrReads(f, x: f.instrAt(defOf(flow.defs, r: part)), out: regs)
-				end 'made'
-			end 'address'
-			table.setItemAt(basesTo, at: r, value: bases.count())
-			if i < regs.count() then table.setItemAt(looked, at: r, value: farthestWalk)
+		var cut = ir.RegList.create(0)
+		bases.find(f, defs: flow.defs, stands: stands, cut: cut)
+		for r in cut 'reads'
+			table.setItemAt(looked, at: ir.regIndex(r), value: farthestWalk)
 		end 'reads'
 	end 'findBases'
 
@@ -148,8 +203,9 @@ export type Rereads
 		for i in 0 upto regs.count() 'uses'
 			let r = ir.regIndex(table.itemAt(regs, at: i))
 			self.judgeUse(f, r: r, s: s, past: past)
-			for b in table.itemAt(basesFrom, at: r) upto table.itemAt(basesTo, at: r) 'bases'
-				self.judgeUse(f, r: ir.regIndex(table.itemAt(bases, at: b)), s: s, past: past)
+			if plant == RereadPlant.addressNotUsed then continue 'uses'
+			for b in 0 upto bases.countOf(r) 'bases'
+				self.judgeUse(f, r: ir.regIndex(bases.baseOf(r, i: b)), s: s, past: past)
 			end 'bases'
 		end 'uses'
 	end 'judge'
@@ -188,6 +244,7 @@ export type Rereads
 			let k = table.itemAt(enders, at: i)
 			if isHome and k < read then return true
 			if not self.looksOn(r) then return false
+			if plant == RereadPlant.storeEndsNone and plainStore(f.instrAt(k)) then continue 'enders'
 			let place = try spotOf(f, defs: flow.defs, x: f.instrAt(read)) otherwise panic("opt: a read that stands of no spot")
 			if endsReread(f, defs: flow.defs, own: own, x: f.instrAt(k), read: f.instrAt(read), place: place) then return false
 		end 'enders'

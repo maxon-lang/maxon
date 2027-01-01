@@ -45,6 +45,7 @@ export enum PressureFamily
 	turnedValues
 	shortLoops
 	copiedRecords
+	rereads
 end 'PressureFamily'
 
 // WidthTier is a tier of how many variables a class has: about the registers x64 has, past them, or past arm64's.
@@ -565,7 +566,8 @@ type Pressure
 			unrolledInner or
 			turnedValues or
 			shortLoops or
-			copiedRecords gives false
+			copiedRecords or
+			rereads gives false
 		end 'family'
 	end 'floatTurn'
 
@@ -1697,6 +1699,7 @@ type Pressure
 			mixed or
 			rotation or
 			divided gives StringList.create(0)
+			rereads gives panic("fuzz: the reads made again are written by RereadsShape")
 		end 'family'
 		openLoose(out, name: "crowd")
 		if names.isEmpty() 'nests'
@@ -1723,7 +1726,8 @@ function intVariables(mutates rng Rand, family PressureFamily) returns Count
 		unrolledInner or
 		turnedValues or
 		shortLoops or
-		copiedRecords gives 0
+		copiedRecords or
+		rereads gives 0
 		mixed or
 		divided gives drawWidth(rng, tiers: [WidthTier.edge, WidthTier.wide])
 		rotation gives rng.atLeast(wideVariables, extra: widestVariables + widestExtra - wideVariables)
@@ -1742,7 +1746,8 @@ function floatVariables(mutates rng Rand, family PressureFamily) returns Count
 		unrolledInner or
 		turnedValues or
 		shortLoops or
-		copiedRecords gives 0
+		copiedRecords or
+		rereads gives 0
 	end 'family'
 end 'floatVariables'
 
@@ -1774,6 +1779,528 @@ end 'drawWidth'
 
 // pressureCrowd is the declarations of `crowd` and what it calls in the shape of the family.
 function pressureCrowd(consumes rng Rand, family PressureFamily) returns StringList
+	if family == PressureFamily.rereads 'rereads'
+		var reading = RereadsShape.new(rng)
+		let (lines, _) = reading.drawn()
+		return lines.clone()
+	end 'rereads'
 	var shape = Pressure.new(rng, family: family)
 	return shape.lines()
 end 'pressureCrowd'
+
+// The family of reads made again (rereads) is for the marks of the reads that register allocation may make again
+// (ir.IrFunction.rereads). A loop reads the fields of a record, something happens to the record or does not, and the fields are
+// read again: a pass merges the second reads with the first, whose values are then more than the registers of x64 beside those
+// of the loop's own, and of arm64 where the record is wide. A value read again from a place that no longer holds it is a wrong
+// value with no fault, so the program's output is computed here, by running what is written.
+
+// rereadsSeedOffset keeps the stream of a program of the family alone apart from the other streams of its seed.
+let rereadsSeedOffset = 611953 as Count
+
+// The fields that a stanza reads, and beside them those that a store of another field writes.
+let rereadFieldsLeast = 8 as Count
+
+let rereadFieldsExtra = 17 as Count
+
+let rereadSpareFields = 2 as Count
+
+// Values of the loop's own held from the first reads to past the second, few enough that the loop as written fits the
+// registers of x64.
+let rereadHeldLeast = 3 as Count
+
+let rereadHeldExtra = 4 as Count
+
+let rereadStanzasExtra = 2 as Count
+
+// How often, in a hundred, a record holds a String beside its words, which has a value of it be a box that a pointer names,
+// where one of words alone is held in place in whatever holds it.
+let rereadBoxedChance = 75 as Count
+
+// The chances, in a hundred, that a stanza writes on one path alone, and that it is followed by a loop that writes on its
+// back edge.
+let rereadOnPathChance = 30 as Count
+
+let rereadBackEdgeChance = 30 as Count
+
+// How often a value read ahead of the hazard is used past it, of the field that the hazard writes where it writes one.
+let rereadEarlyChance = 50 as Count
+
+// The most fields that the loop on a back edge reads in a turn.
+let rereadTurnFields = 8 as Count
+
+// rereadFieldStep keeps the fields of a new record apart from each other.
+let rereadFieldStep = 37 as Count
+
+// What the spare record and the parameter's start from, beside `s`.
+let rereadSpareStart = 1000 as Count
+
+let rereadLentStart = 77 as Count
+
+// RereadBase is the record that a read or a write goes to: the one that a `mutates` parameter lends, the one that a field of
+// the holder holds, or the one that a variable bound to a borrowed result names.
+union RereadBase
+	lent
+	held
+	viewed(name String)
+
+	function text() returns String
+		return match self 'base'
+			lent gives "lent"
+			held gives "h.cell"
+			viewed(name) gives name.clone()
+		end 'base'
+	end 'text'
+end 'RereadBase'
+
+// elsewhere is a record other than base that may be written while base is read. A view holds a borrow of the holder's record,
+// which nothing may write.
+function elsewhere(base RereadBase) returns RereadBase
+	return match base 'base'
+		lent gives RereadBase.held
+		held gives RereadBase.lent
+		viewed(_) gives RereadBase.lent
+	end 'base'
+end 'elsewhere'
+
+// RereadHazard is what stands between the first reads of a stanza and the second.
+enum RereadHazard
+	nothing
+	storesRead
+	storesSpare
+	storesElsewhere
+	callWrites
+	callReads
+	replaces
+	exchanges
+end 'RereadHazard'
+
+// RereadOp is a statement of the loop: onPath and turns head a block of the span statements after them.
+union RereadOp
+	holds(name String, base RereadBase, field Count)
+	keeps(name String, base RereadBase, field Count)
+	views(name String)
+	folds(base RereadBase, field Count)
+	foldsName(name String)
+	stores(base RereadBase, field Count)
+	calls(base RereadBase, field Count)
+	peeks(base RereadBase)
+	replaces(base RereadBase)
+	exchanges(name String, field Count)
+	onPath(label String, span Count)
+	turns(counter String, span Count)
+end 'RereadOp'
+
+typealias RereadNames = table.StringMap with Count
+
+typealias RereadOps = Array with RereadOp
+
+typealias RereadWords = Array with Count
+
+typealias RereadCells = Array with RereadWords
+
+// RereadModel is the program's records and variables as a run of the loop leaves them.
+type RereadModel
+	var cells as RereadCells
+	var lent as Count
+	var held as Count
+	var spare as Count
+	var view as Count
+	var v as Count
+	var names as RereadNames
+	let fields as Count
+
+	static function new(fields Count) returns RereadModel
+		var model = RereadModel{cells: RereadCells.create(0), lent: 0, held: 0, spare: 0, view: 0, v: crowdRounds, names: RereadNames.new(), fields: fields}
+		let held = model.made(crowdRounds)
+		model.held = held
+		let spare = model.made(crowdRounds xor rereadSpareStart)
+		model.spare = spare
+		let lent = model.made(crowdRounds xor rereadLentStart)
+		model.lent = lent
+		return model
+	end 'new'
+
+	// made is a record as RereadCell.make(k) makes it.
+	function made(mutates self, k Count) returns Count
+		var words = RereadWords.create(0)
+		for i in 0 upto fields 'fields'
+			words.push(k xor rereadFieldValue(i))
+		end 'fields'
+		cells.push(words)
+		return table.predecessor(cells.count())
+	end 'made'
+
+	function cellOf(base RereadBase) returns Count
+		return match base 'base'
+			lent gives self.lent
+			held gives self.held
+			viewed(_) gives view
+		end 'base'
+	end 'cellOf'
+
+	function read(cell Count, field Count) returns Count
+		return try (try cells.get(cell) otherwise panic("fuzz: a record past the model's")).get(field) otherwise panic("fuzz: a field past the record")
+	end 'read'
+
+	function write(mutates self, cell Count, field Count, value Count)
+		var words = (try cells.get(cell) otherwise panic("fuzz: a record past the model's")).clone()
+		try words.set(field, value: value) otherwise panic("fuzz: a field past the record")
+		try cells.set(cell, value: words) otherwise panic("fuzz: a record past the model's")
+	end 'write'
+
+	function fold(mutates self, value Count)
+		v = rereadFold(v, value: value)
+	end 'fold'
+
+	function folded(cell Count) returns Count
+		var total = 0 as Count
+		for i in 0 upto fields 'fields'
+			total = rereadFold(total, value: self.read(cell, field: i))
+		end 'fields'
+		return total
+	end 'folded'
+
+	// run does the statements of ops from the place from up to past.
+	function run(mutates self, ops RereadOps, from Count, past Count)
+		var k = from
+		while k < past 'ops'
+			let op = try ops.get(k) otherwise panic("fuzz: a statement past the loop")
+			k = table.successor(k)
+			match op 'op'
+				holds(name, base, field) then names.insert(name.clone(), value: self.read(self.cellOf(base), field: field) xor v)
+				keeps(name, base, field) then names.insert(name.clone(), value: self.read(self.cellOf(base), field: field))
+				views(_) then view = held
+				folds(base, field) then self.fold(self.read(self.cellOf(base), field: field))
+				foldsName(name) then self.fold(try names.copied(name) otherwise panic("fuzz: a variable that the loop has not set"))
+				stores(base, field) then self.write(self.cellOf(base), field: field, value: v)
+				calls(base, field) then self.write(self.cellOf(base), field: field, value: v)
+				peeks(base) then v = v xor self.read(self.cellOf(base), field: 0) xor self.read(self.cellOf(base), field: table.predecessor(fields))
+				replaces(base) then self.replace(base)
+				exchanges(_, field) then self.exchange(field)
+				onPath(_, span) then k = self.onPath(ops, from: k, span: span)
+				turns(_, span) then k = self.turns(ops, from: k, span: span)
+			end 'op'
+		end 'ops'
+	end 'run'
+
+	// onPath runs the span statements from the place from where the program does, and gives the place past them.
+	function onPath(mutates self, ops RereadOps, from Count, span Count) returns Count
+		let past = rereadPast(from, span: span)
+		if (v and 1) == 0 then self.run(ops, from: from, past: past)
+		return past
+	end 'onPath'
+
+	// turns runs the span statements from the place from in each turn of their loop, and gives the place past them.
+	function turns(mutates self, ops RereadOps, from Count, span Count) returns Count
+		let past = rereadPast(from, span: span)
+		for _ in 0 upto crowdRounds 'turn'
+			self.run(ops, from: from, past: past)
+		end 'turn'
+		return past
+	end 'turns'
+
+	function replace(mutates self, base RereadBase)
+		match base 'base'
+			lent then self.lent = self.made(v)
+			held then self.held = self.made(v)
+			viewed(_) then view = spare
+		end 'base'
+	end 'replace'
+
+	function exchange(mutates self, field Count)
+		let old = held
+		held = self.made(v)
+		self.fold(self.read(old, field: field))
+	end 'exchange'
+end 'RereadModel'
+
+function rereadPast(from Count, span Count) returns Count
+	return try from + span otherwise panic("fuzz: a block past memory")
+end 'rereadPast'
+
+function rereadFieldValue(i Count) returns Count
+	return try i * rereadFieldStep + 1 otherwise panic("fuzz: a field past memory")
+end 'rereadFieldValue'
+
+// rereadFold is foldStep of the integers.
+function rereadFold(total Count, value Count) returns Count
+	let kept = (total and foldMask) * foldMultiplier
+	return kept xor value
+end 'rereadFold'
+
+// RereadsShape writes a program of the family: ops are the statements of its loop, of records of fields fields.
+type RereadsShape
+	var rng as Rand
+	var read as Count
+	var fields as Count
+	var ops as RereadOps
+	var written as project.CountList
+	var labels as Count
+	let boxed as bool
+
+	static function new(consumes rng Rand) returns RereadsShape
+		var drawn = rng
+		let read = drawn.atLeast(rereadFieldsLeast, extra: rereadFieldsExtra)
+		let fields = try read + rereadSpareFields otherwise panic("fuzz: a record past memory")
+		let boxed = drawn.chance(rereadBoxedChance)
+		return RereadsShape{rng: drawn, read: read, fields: fields, ops: RereadOps.create(0), written: project.CountList.create(0), labels: 0, boxed: boxed}
+	end 'new'
+
+	function number(mutates self) returns Count
+		labels = table.successor(labels)
+		return labels
+	end 'number'
+
+	function anyField(mutates self) returns Count
+		return self.rng.pick(read)
+	end 'anyField'
+
+	// stanza adds the first reads of one record, a hazard to them, and the second reads.
+	function stanza(mutates self)
+		let n = self.number()
+		var base = RereadBase.lent
+		let which = self.rng.pick(3)
+		if which == 1 then base = RereadBase.held
+		if which == 2 'view'
+			base = RereadBase.viewed("look{n}")
+			ops.push(RereadOp.views("look{n}"))
+		end 'view'
+		let kept = self.rng.atLeast(rereadHeldLeast, extra: rereadHeldExtra)
+		for i in 0 upto kept 'held'
+			ops.push(RereadOp.holds("a{n}x{i}", base: base.clone(), field: i))
+		end 'held'
+		for i in kept upto read 'first'
+			ops.push(RereadOp.folds(base.clone(), field: i))
+		end 'first'
+		let touched = self.anyField()
+		let keepsEarly = self.rng.chance(rereadEarlyChance)
+		if keepsEarly then ops.push(RereadOp.keeps("early{n}", base: base.clone(), field: touched))
+		self.hazard(base, n: n, field: touched)
+		let backwards = self.rng.chance(evenChance)
+		for i in 0 upto read 'second'
+			let field = try table.predecessor(read) - i otherwise panic("fuzz: a field below 0") if backwards else i
+			ops.push(RereadOp.folds(base.clone(), field: field))
+		end 'second'
+		for i in 0 upto kept 'kept'
+			ops.push(RereadOp.foldsName("a{n}x{i}"))
+		end 'kept'
+		if keepsEarly then ops.push(RereadOp.foldsName("early{n}"))
+		if self.rng.chance(rereadBackEdgeChance) then self.backEdge(base, n: n)
+	end 'stanza'
+
+	// hazard adds what happens to base, or beside it, between two reads of it, on every path or on one, where field is the
+	// field that a write of one goes to. A variable bound to a borrowed result is written through by nothing, so its record is
+	// another, or another is written.
+	function hazard(mutates self, base RereadBase, n Count, field Count)
+		var hazards = [RereadHazard.nothing, RereadHazard.storesElsewhere, RereadHazard.callReads, RereadHazard.replaces]
+		match base 'base'
+			lent then hazards.append([RereadHazard.storesRead, RereadHazard.storesSpare, RereadHazard.callWrites])
+			held then hazards.append([RereadHazard.storesRead, RereadHazard.storesSpare, RereadHazard.callWrites, RereadHazard.exchanges])
+			viewed(_) then break
+		end 'base'
+		let hazard = try hazards.get(self.rng.pick(hazards.count())) otherwise panic("fuzz: a hazard past its list")
+		var made = RereadOps.create(0)
+		match hazard 'added'
+			nothing then return
+			storesRead then made.push(RereadOp.stores(base.clone(), field: field))
+			storesSpare then made.push(RereadOp.stores(base.clone(), field: try read + self.rng.pick(rereadSpareFields) otherwise panic("fuzz: a field past memory")))
+			storesElsewhere then made.push(RereadOp.stores(elsewhere(base), field: field))
+			callWrites then made.push(RereadOp.calls(base.clone(), field: self.writerField(field)))
+			callReads then made.push(RereadOp.peeks(base.clone()))
+			replaces then made.push(RereadOp.replaces(base.clone()))
+			exchanges then made.push(RereadOp.exchanges("old{n}", field: field))
+		end 'added'
+		if self.rng.chance(rereadOnPathChance) then ops.push(RereadOp.onPath("path{n}", span: made.count()))
+		ops.append(made)
+	end 'hazard'
+
+	// writerField is the field, which a call is to write, whose function is then written.
+	function writerField(mutates self, field Count) returns Count
+		if not written.contains(field) then written.push(field)
+		return field
+	end 'writerField'
+
+	// backEdge adds a loop that reads fields of base and a value kept from ahead of it, and then writes the record.
+	function backEdge(mutates self, base RereadBase, n Count)
+		let field = self.anyField()
+		ops.push(RereadOp.keeps("turned{n}", base: base.clone(), field: field))
+		var body = RereadOps.create(0)
+		for i in 0 upto self.rng.atLeast(1, extra: rereadTurnFields) 'read'
+			body.push(RereadOp.folds(base.clone(), field: try (try field + i otherwise panic("fuzz: a field past memory")) mod read otherwise panic("fuzz: a record of no fields")))
+		end 'read'
+		body.push(RereadOp.foldsName("turned{n}"))
+		match base 'base'
+			lent or
+			held then body.push(RereadOp.stores(base.clone(), field: field) if self.rng.chance(evenChance) else RereadOp.replaces(base.clone()))
+			viewed(_) then body.push(RereadOp.replaces(base.clone()))
+		end 'base'
+		ops.push(RereadOp.turns("turn{n}", span: body.count()))
+		ops.append(body)
+	end 'backEdge'
+
+	// textOf writes the statements from the place from up to past, at the depth of blocks.
+	function textOf(mutates out StringList, from Count, past Count, depth Count)
+		var k = from
+		while k < past 'ops'
+			let op = try ops.get(k) otherwise panic("fuzz: a statement past the loop")
+			k = table.successor(k)
+			let indent = tabs(depth)
+			match op 'op'
+				holds(name, base, field) then out.push("{indent}{kwLet} {name} = {base.text()}.f{field} {kwXor} v")
+				keeps(name, base, field) then out.push("{indent}{kwLet} {name} = {base.text()}.f{field}")
+				views(name) then out.push("{indent}{kwVar} {name} = rereadCellOf(h)")
+				folds(base, field) then out.push("{indent}v = {foldStep("v", value: "{base.text()}.f{field}", place: 0, isFloat: false)}")
+				foldsName(name) then out.push("{indent}v = {foldStep("v", value: name, place: 0, isFloat: false)}")
+				stores(base, field) then out.push("{indent}{base.text()}.f{field} = v")
+				calls(base, field) then out.push("{indent}rereadWrite{field}({base.text()}, v: v, depth: s)")
+				peeks(base) then out.push("{indent}v = v {kwXor} rereadPeek({base.text()}, depth: s)")
+				replaces(base) then out.push("{indent}{replacement(base)}")
+				exchanges(name, field) then exchangeText(out, indent: indent, name: name, field: field)
+				onPath(label, span) then k = self.pathText(out, label: label, from: k, span: span, depth: depth)
+				turns(counter, span) then k = self.turnsText(out, counter: counter, from: k, span: span, depth: depth)
+			end 'op'
+		end 'ops'
+	end 'textOf'
+
+	function pathText(mutates out StringList, label String, from Count, span Count, depth Count) returns Count
+		let past = rereadPast(from, span: span)
+		out.push("{tabs(depth)}{kwIf} (v {kwAnd} 1) == 0 '{label}'")
+		self.textOf(out, from: from, past: past, depth: table.successor(depth))
+		out.push("{tabs(depth)}{kwEnd} '{label}'")
+		return past
+	end 'pathText'
+
+	function turnsText(mutates out StringList, counter String, from Count, span Count, depth Count) returns Count
+		let past = rereadPast(from, span: span)
+		out.push("{tabs(depth)}{kwVar} {counter} = 0 {kwAs} Count")
+		out.push("{tabs(depth)}{kwWhile} {counter} < s '{counter}'")
+		self.textOf(out, from: from, past: past, depth: table.successor(depth))
+		out.push("{tabs(table.successor(depth))}{counter} = {counter} + 1")
+		out.push("{tabs(depth)}{kwEnd} '{counter}'")
+		return past
+	end 'turnsText'
+
+	// declarations are the records and what the loop calls.
+	function declarations() returns StringList
+		var out = StringList.create(0)
+		var made = StringList.create(0)
+		out.push("{kwType} RereadCell")
+		for i in 0 upto fields 'fields'
+			out.push("{tabs(1)}{kwExport} {kwVar} f{i} {kwAs} Count")
+			made.push("f{i}: k {kwXor} {rereadFieldValue(i)}")
+		end 'fields'
+		if boxed 'boxed'
+			out.push("{tabs(1)}{kwExport} {kwVar} tag {kwAs} String")
+			made.push("tag: {inQuotes("reread")}")
+		end 'boxed'
+		for line in block("{kwStatic} {kwFunction} make(k Count) {kwReturns} Self", label: "make", body: ["{kwReturn} Self{openBrace}{made.joined(separator: ", ")}{closeBrace}"]) 'make'
+			out.push("{tabs(1)}{line}")
+		end 'make'
+		out.push("{kwEnd} 'RereadCell'")
+		out.push("")
+		out.push("{kwType} RereadHolder")
+		out.push("{tabs(1)}{kwExport} {kwVar} cell {kwAs} RereadCell")
+		out.push("{tabs(1)}{kwExport} {kwVar} spare {kwAs} RereadCell")
+		out.push("{tabs(1)}{kwStatic} {kwFunction} make(k Count) {kwReturns} Self")
+		out.push("{tabs(2)}{kwReturn} Self{openBrace}cell: RereadCell.make(k), spare: RereadCell.make(k {kwXor} {rereadSpareStart}){closeBrace}")
+		out.push("{tabs(1)}{kwEnd} 'make'")
+		out.push("{kwEnd} 'RereadHolder'")
+		out.push("")
+		out.push("{kwFunction} rereadCellOf(h RereadHolder) {kwReturns} borrowed RereadCell")
+		out.push("{tabs(1)}{kwReturn} h.cell")
+		out.push("{kwEnd} 'rereadCellOf'")
+		out.push("")
+		out.push("{kwFunction} rereadSpareOf(h RereadHolder) {kwReturns} borrowed RereadCell")
+		out.push("{tabs(1)}{kwReturn} h.spare")
+		out.push("{kwEnd} 'rereadSpareOf'")
+		out.push("")
+		// A callee that calls itself on a branch that no value takes stays a call.
+		out.push("{kwFunction} rereadPeek(c RereadCell, depth Count) {kwReturns} Count")
+		out.push("{tabs(1)}{kwIf} depth > {foldMask} {kwThen} {kwReturn} rereadPeek(c, depth: depth / 2)")
+		out.push("{tabs(1)}{kwReturn} c.f0 {kwXor} c.f{table.predecessor(fields)}")
+		out.push("{kwEnd} 'rereadPeek'")
+		out.push("")
+		for field in written 'writers'
+			out.push("{kwFunction} rereadWrite{field}({kwMutates} c RereadCell, v Count, depth Count)")
+			out.push("{tabs(1)}{kwIf} depth > {foldMask} {kwThen} rereadWrite{field}(c, v: v, depth: depth / 2)")
+			out.push("{tabs(1)}c.f{field} = v")
+			out.push("{kwEnd} 'rereadWrite{field}'")
+			out.push("")
+		end 'writers'
+		var steps = StringList.create(0)
+		for i in 0 upto fields 'fields'
+			steps.push(foldStep("t", value: "c.f{i}", place: i, isFloat: false))
+		end 'fields'
+		out.push("{kwFunction} rereadFoldOf(c RereadCell) {kwReturns} Count")
+		out.push("{tabs(1)}{kwVar} t = 0 {kwAs} Count")
+		for step in steps 'steps'
+			out.push("{tabs(1)}t = {step}")
+		end 'steps'
+		out.push("{tabs(1)}{kwReturn} t")
+		out.push("{kwEnd} 'rereadFoldOf'")
+		out.push("")
+		return out
+	end 'declarations'
+
+	// drawn draws the loop and gives the declarations of `crowd` and what it calls, and what a run of `crowd` prints.
+	function drawn(mutates self) returns (StringList, String)
+		for _ in 0 upto self.rng.atLeast(1, extra: rereadStanzasExtra) 'stanzas'
+			self.stanza()
+		end 'stanzas'
+		var out = self.declarations()
+		out.push("{kwFunction} rereadRun({kwMutates} h RereadHolder, {kwMutates} lent RereadCell, s Count) {kwReturns} Count")
+		out.push("{tabs(1)}{kwVar} v = s")
+		out.push("{tabs(1)}{kwVar} round = 0 {kwAs} Count")
+		out.push("{tabs(1)}{kwWhile} round < s 'rounds'")
+		self.textOf(out, from: 0, past: ops.count(), depth: 2)
+		out.push("{tabs(2)}round = round + 1")
+		out.push("{tabs(1)}{kwEnd} 'rounds'")
+		out.push("{tabs(1)}{kwReturn} v")
+		out.push("{kwEnd} 'rereadRun'")
+		out.push("")
+		openLoose(out, name: "crowd")
+		out.push("{tabs(1)}{kwVar} h = RereadHolder.make(s)")
+		out.push("{tabs(1)}{kwVar} lent = RereadCell.make(s {kwXor} {rereadLentStart})")
+		out.push("{tabs(1)}{kwLet} total = rereadRun(h, lent: lent, s: s)")
+		out.push("{tabs(1)}{printed("total")}")
+		out.push("{tabs(1)}{printed("rereadFoldOf(h.cell)")}")
+		out.push("{tabs(1)}{printed("rereadFoldOf(h.spare)")}")
+		out.push("{tabs(1)}{printed("rereadFoldOf(lent)")}")
+		closeLoose(out, name: "crowd")
+		var model = RereadModel.new(fields)
+		for _ in 0 upto crowdRounds 'rounds'
+			model.run(ops, from: 0, past: ops.count())
+		end 'rounds'
+		return (out, "{model.v}\n{model.folded(model.held)}\n{model.folded(model.spare)}\n{model.folded(model.lent)}\n")
+	end 'drawn'
+end 'RereadsShape'
+
+function exchangeText(mutates out StringList, indent String, name String, field Count)
+	out.push("{indent}{kwLet} {name} = exchange(h.cell, value: RereadCell.make(v))")
+	out.push("{indent}v = {foldStep("v", value: "{name}.f{field}", place: 0, isFloat: false)}")
+end 'exchangeText'
+
+function replacement(base RereadBase) returns String
+	return match base 'base'
+		lent gives "lent = RereadCell.make(v)"
+		held gives "h.cell = RereadCell.make(v)"
+		viewed(name) gives "{name} = rereadSpareOf(h)"
+	end 'base'
+end 'replacement'
+
+// RereadsProgram is a program of the family alone, and what it prints.
+export type RereadsProgram
+	export var program as GeneratedProgram
+	export var printed as String
+
+	static function make(consumes program GeneratedProgram, consumes printed String) returns RereadsProgram
+		return RereadsProgram{program: program, printed: printed}
+	end 'make'
+end 'RereadsProgram'
+
+// rereadsProgram is the program of the family that the seed draws.
+export function rereadsProgram(seed Count) returns RereadsProgram
+	var shape = RereadsShape.new(Rand.new((seed mod maxWord) + rereadsSeedOffset))
+	let (lines, printed) = shape.drawn()
+	return RereadsProgram.make(calledProgram(lines, calls: ["crowd()"]), printed: printed.clone())
+end 'rereadsProgram'

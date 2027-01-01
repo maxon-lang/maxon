@@ -1,0 +1,90 @@
+// A program of the family of reads made again (dev.fuzz.rereadsProgram), which prints what its generator says, is held to it by
+// two oracles: the run of its executable, and the interpreter's run of the code the executable was emitted from, which makes
+// each marked read again at every use (dev.interp's rereads.maxon).
+
+// RereadsVerdict is what one oracle says of one program.
+union RereadsVerdict
+	agreed
+	// staleRead is the interpreter's oracle's: a marked read made again that gave another value, or faulted.
+	staleRead(found String)
+	differed(found String)
+end 'RereadsVerdict'
+
+// RereadsBuild is a program compiled for both oracles.
+type RereadsBuild
+	var compiled as driver.CompiledProgram
+	var name as String
+	var printed as String
+
+	static function make(consumes compiled driver.CompiledProgram, consumes name String, consumes printed String) returns RereadsBuild
+		return RereadsBuild{compiled: compiled, name: name, printed: printed}
+	end 'make'
+
+	// interpreted gives, beside the verdict, how many reads the oracle made again, none of which says that it judged nothing.
+	function interpreted() returns (RereadsVerdict, Count)
+		let out = dev.interp.runChecked(compiled.p, modules: compiled.generated.modules, entry: try compiled.generated.entry.target() otherwise panic("rereads: a program with no entry"), stepLimit: dev.interp.defaultStepLimit, seed: dev.interp.seedOf(0), wantFrees: false, races: true, stdin: "", hash: dev.interp.HashPinning.drawn, holdsCode: compiled.generated.holdsCode)
+		for failure in out.oracleFailures 'failures'
+			if failure.oracle == dev.interp.Oracle.staleRead then return (RereadsVerdict.staleRead(failure.text()), out.rereadChecks)
+		end 'failures'
+		if out.violations.count() > 0 or out.oracleFailures.count() > 0 'broken'
+			return (RereadsVerdict.differed("{dev.interp.violationReportsText(out.violations, separator: driver.newlineText)}{dev.interp.oracleFailuresText(out.oracleFailures)}"), out.rereadChecks)
+		end 'broken'
+		if out.timedOut or out.exitCode != 0 or out.stdout != printed 'differs'
+			return (RereadsVerdict.differed("the interpreter exited {out.exitCode} and printed:\n{out.stdout}{out.stderr}where the program prints:\n{printed}"), out.rereadChecks)
+		end 'differs'
+		return (RereadsVerdict.agreed, out.rereadChecks)
+	end 'interpreted'
+
+	function native(made driver.TestDirectory) returns RereadsVerdict
+		let out = driver.builtRun(made, name: name)
+		let code = target.shellExitCodeOf(out.status)
+		if code != 0 or out.stdout != printed then return RereadsVerdict.differed("the executable exited {code} and printed:\n{out.stdout}{out.stderr}where the program prints:\n{printed}")
+		return RereadsVerdict.agreed
+	end 'native'
+end 'RereadsBuild'
+
+// rereadsRuntime is the runtime and library of target prepared for made's process, the library with what both oracles read.
+function rereadsRuntime(made driver.TestDirectory, target ast.Target) returns driver.SharedRuntime
+	var options = driver.cachedRuntimeOptions(target, cacheDir: "", sharesLibrary: true, verifies: true, tier: diag.CodeTier.build, switches: ast.RuntimeSwitches.none(), given: made.process.options(project.findHome()))
+	options.keepsLowered = true
+	options.interpretsCode = true
+	var errs = diag.ErrorList.create(0)
+	let shared = driver.SharedRuntime.prepare(options, errs: errs)
+	if errs.count() > 0 then panic("rereads: the runtime does not compile: {driver.joinErrors(errs)}")
+	return shared
+end 'rereadsRuntime'
+
+// rereadsBuild compiles the program of the seed on shared, as the program name in made, with its marks made by the rule of plant.
+function rereadsBuild(shared driver.SharedRuntime, made driver.TestDirectory, seed Count, plant opt.RereadPlant) returns RereadsBuild
+	let program = dev.fuzz.rereadsProgram(seed)
+	var options = driver.testOptions(shared.blankOptions())
+	options.keepsLowered = true
+	options.interpretsCode = true
+	options.verifyIr = true
+	let name = "rereads-{plant.name}-{seed}"
+	var planted = driver.TestPlant.clean
+	if plant != opt.RereadPlant.unplanted then planted = driver.TestPlant.planted(driver.Plant.rereadPlant(plant))
+	let compiled = driver.plantedBuildWith(shared, made: made, name: name, source: program.program.onlyText(), plant: planted, options: options)
+	return RereadsBuild.make(compiled, name: name.clone(), printed: program.printed.clone())
+end 'rereadsBuild'
+
+// foundByOracle is the first seed below past whose program, planted by plant, the interpreter's oracle of the reads made again
+// finds wrong, and what it says of it.
+function foundByOracle(shared driver.SharedRuntime, made driver.TestDirectory, plant opt.RereadPlant, past Count) returns (Count, String) throws driver.Miss
+	for seed in 0 upto past 'seeds'
+		let build = rereadsBuild(shared, made: made, seed: seed, plant: plant)
+		let (verdict, _) = build.interpreted()
+		match verdict 'verdict'
+			staleRead(found) then return (seed, found.clone())
+			agreed then break
+			differed(_) then break
+		end 'verdict'
+	end 'seeds'
+	throw driver.Miss.notFound
+end 'foundByOracle'
+
+// removeBuilt takes the executable of build from made, which a run of many programs would else fill a disk with.
+function removeBuilt(made driver.TestDirectory, build RereadsBuild)
+	let path = try FilePath.from(driver.stagedExecutable(made.path, name: build.name, target: driver.hostTarget())) otherwise panic("rereads: an executable at no path")
+	try File.delete(path) otherwise panic("rereads: the executable of {build.name} cannot be removed")
+end 'removeBuilt'

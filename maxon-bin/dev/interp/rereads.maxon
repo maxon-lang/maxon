@@ -1,0 +1,79 @@
+// The oracle of the reads that register allocation may make again (ir.IrFunction.rereads), which only the code of a build has
+// (driver.Options.interpretsCode): at every use of a marked value, and of a value read through an address made of one
+// (opt.readBasesOf), the run makes the marked read again and compares. The allocator makes such a read in place of keeping the
+// value, so a mark that is wrong there is a wrong value with no fault.
+
+// findRereads notes in info what the run reads again before each instruction and each terminator of f.
+function findRereads(mutates info Info, f ir.IrFunction)
+	if f.rereads.count() == 0 then return
+	info.defs = project.CountList.filled(f.regs.count(), value: 0)
+	for k in 0 upto f.instrs.count() 'defs'
+		if let dst = try ir.instrDef(f.instrs.get(k)) 'def'
+			try info.defs.set(ir.regIndex(dst), value: table.successor(k)) otherwise panic("interp: a register past the function's")
+		end 'def'
+	end 'defs'
+	let bases = opt.readBasesOf(f)
+	var used = ir.RegList.create(0)
+	for k in 0 upto f.instrs.count() 'instrs'
+		info.rereadsFrom.push(info.rereads.count())
+		used.clear()
+		ir.instrReads(f, x: f.instrAt(k), out: used)
+		noteRereads(info, f: f, bases: bases, used: used)
+	end 'instrs'
+	for b in 0 upto f.blocks.count() 'terminators'
+		info.rereadsFrom.push(info.rereads.count())
+		used.clear()
+		ir.termReads(f, t: f.blockAt(b).term, out: used)
+		noteRereads(info, f: f, bases: bases, used: used)
+	end 'terminators'
+	info.rereadsFrom.push(info.rereads.count())
+end 'findRereads'
+
+function noteRereads(mutates info Info, f ir.IrFunction, bases opt.ReadBases, used ir.RegList)
+	for r in used 'used'
+		if f.isReread(ir.regIndex(r)) then info.rereads.push(r)
+		for i in 0 upto bases.countOf(ir.regIndex(r)) 'bases'
+			let base = bases.baseOf(ir.regIndex(r), i: i)
+			if f.isReread(ir.regIndex(base)) then info.rereads.push(base)
+		end 'bases'
+	end 'used'
+end 'noteRereads'
+
+// checkRereads makes again each read that the use at place in the function fi rests on, where place is an instruction of f or
+// the count of them plus a block's number for its terminator. The first that gives another value, or faults, ends the run as a
+// failure of the oracle (Vm.staleRead), with the register as it was.
+function checkRereads(mutates m Executor, fi Count, f ir.IrFunction, place Count)
+	if not m.vm.prog.infoAt(fi).hasRereads() then return
+	let first = m.vm.prog.infoAt(fi).rereadsAt(place)
+	let past = m.vm.prog.infoAt(fi).rereadsAt(table.successor(place))
+	for i in first upto past 'reads'
+		let r = m.vm.prog.infoAt(fi).rereadAt(i)
+		let k = m.vm.prog.infoAt(fi).defAt(r)
+		let at = m.vm.regAt(r)
+		let n = m.vm.regNAt(at)
+		let word = m.vm.regRAt(at)
+		let lent = m.vm.regLentAt(at)
+		let violations = m.vm.violations.count()
+		m.vm.rereadChecks = table.successor(m.vm.rereadChecks)
+		ir.visitInstr(m, f: f, x: f.instrAt(k))
+		let faulted = m.vm.fatal != fatalNone
+		let stale = faulted or m.vm.regNAt(at) != n or m.vm.regRAt(at) != word
+		m.vm.setWordsAt(at, n: n, w: word, lent: lent)
+		if not stale then continue 'reads'
+		var found = "the read gives another value"
+		if faulted 'faulted'
+			if m.vm.violations.count() == violations then return
+			let fault = try m.vm.violations.pop() otherwise panic("interp: a violation past the list")
+			found = fault.message.clone()
+		end 'faulted'
+		m.vm.staleRead = StaleRead.met(fi, reg: r, instr: k, found: found)
+		m.vm.fatal = fatalViolation
+		return
+	end 'reads'
+end 'checkRereads'
+
+// StaleRead is what the oracle found: the read, and what making it again gave.
+union StaleRead
+	met(fn Count, reg ir.Reg, instr Count, found String)
+	unmet
+end 'StaleRead'

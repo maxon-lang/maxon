@@ -164,6 +164,11 @@ typealias Windows = Array with Window
 // while the arguments after it are evaluated, as a chain through the three columns: head[i] is 1 more than the first link
 // of instruction i, and next[link] is 1 more than the following one.
 type Info
+	// rereads are the registers whose reads the run makes again (rereads.maxon), and rereadsFrom where in it each instruction's
+	// start, and then each terminator's, with the end after the last. defs is, by register, 1 past the instruction that gives it.
+	var rereads as ir.RegList
+	var rereadsFrom as project.CountList
+	var defs as project.CountList
 	var head as project.CountList
 	var calls as project.CountList
 	var blocks as project.CountList
@@ -178,8 +183,26 @@ type Info
 		for _ in 0 upto instrs 'each'
 			head.push(0)
 		end 'each'
-		return Info{head: head, calls: project.CountList.create(0), blocks: project.CountList.create(0), next: project.CountList.create(0), followAt: project.CountList.filled(instrs, value: 0), follows: CountLists.create(0)}
+		return Info{rereads: ir.RegList.create(0), rereadsFrom: project.CountList.create(0), defs: project.CountList.create(0), head: head, calls: project.CountList.create(0), blocks: project.CountList.create(0), next: project.CountList.create(0), followAt: project.CountList.filled(instrs, value: 0), follows: CountLists.create(0)}
 	end 'new'
+
+	function hasRereads() returns bool
+		return rereads.count() > 0
+	end 'hasRereads'
+
+	function rereadsAt(place Count) returns Count
+		return try rereadsFrom.get(place) otherwise panic("Info.rereadsFrom: an index past the end")
+	end 'rereadsAt'
+
+	function rereadAt(at Count) returns ir.Reg
+		return try rereads.get(at) otherwise panic("Info.rereads: an index past the end")
+	end 'rereadAt'
+
+	// defAt is the instruction that gives the register r.
+	function defAt(r ir.Reg) returns Count
+		let past = try defs.get(ir.regIndex(r)) otherwise panic("Info.defs: an index past the end")
+		return try past - 1 otherwise panic("interp: a read made again of a register that no instruction gives")
+	end 'defAt'
 
 	function blockAt(at Count) returns borrowed Count
 		return try blocks.get(at) otherwise panic("Info.blocks: an index past the end")
@@ -1219,6 +1242,12 @@ type Vm
 	var turnLimit as Count
 	// shareLimit is the share of a service that its speed would give its tasks, drawn from the seed too (shareLimitOf).
 	var shareLimit as Count
+	// runsCode is whether the functions that run are the code of a build (ModulesHold.code).
+	var runsCode as bool
+	// rereadChecks counts the reads that the oracle of the reads made again has made again.
+	var rereadChecks as Count
+	// staleRead is the read that the oracle of the reads made again found wrong (rereads.maxon).
+	var staleRead as StaleRead
 	// hash is the run's hash state, which is made before main.
 	var hash as HashState
 	// seed is the seed of the run's schedule, deliveries the messages it sent, and oracleFailures what the oracles of
@@ -1298,7 +1327,7 @@ type Vm
 		let working = machine.files.working
 		let environment = MachineEnvironment.starting(windows, temporaryDirectory: machine.files.temporaryText, workingDirectory: machine.files.plainPath(working))
 		let priority = startingPriority(windows)
-		var vm = Vm{h: Heap.new(), prog: prog, fr: Frames.new(), calls: 0, slotBlocks: CountLists.create(0), regN: ir.WordList.create(0), regR: ir.WordList.create(0), regLent: BoolList.create(0), frames: project.CountList.create(0), windows: Windows.create(0), top: 0, curFn: 0, curBlock: 0, curPc: 0, curIdx: 0, paramBase: 0, regBase: 0, slotBase: 0, stackTop: 0, post: false, failTo: noFailure, switched: false, yielded: false, ticked: false, argN: ir.WordList.create(0), argR: ir.WordList.create(0), stdout: ByteArray.create(0), stderr: ByteArray.create(0), outputTaken: false, stdin: stdin, stdinRead: 0, violations: Violations.create(0), exitCode: 0, fatal: fatalNone, steps: 0, limit: limit, pauseAt: limit, argv: argv, keepsFrees: false, frees: ast.StringList.create(0), sweeps: 0, endingFn: project.CountList.create(0), endingN: ir.WordList.create(0), endingR: ir.WordList.create(0), rng: Rng.new(seed), cur: 0, threads: Threads.create(0), threadPool: RowPool.new(), live: LiveThreads.new(), turns: 0, visits: 0, queueMoves: 0, behaviours: Behaviours.new(), pending: 0, queuings: 0, fronts: project.CountList.create(0), scheduled: 0, concurrent: false, tracking: false, mainExit: 0, testFailed: false, setExit: false, setExitValue: 0, clockNanos: 0, idleNanos: 0, strands: Strands.new(), promises: Promises.new(), parallels: ParallelJobs.new(), sleepers: project.CountList.create(0), quiescer: 0, quiesced: 0, quiesceAnswer: 0, posted: PostedRecords.new(), timers: Timers.new(), postedWatches: PostedWatches.new(), services: ServiceTable.new(), endedService: 0, dropWaits: project.CountList.create(0), burst: 0, turnLimit: turnLimitOf(seed), shareLimit: shareLimitOf(seed), hash: HashState.new(seed), seed: seed, deliveries: Deliveries.new(), oracleFailures: OracleFailures.create(0), heldWaits: project.CountList.create(0), heldBodies: HeldBodies.new(), hookNames: ast.StringList.create(0), hookRuns: project.CountList.create(0), views: Views.new(), files: OpenFiles.new(), logSinks: LogSinks.new(), race: Race.new(), pages: PageRegions.new(), nativeBoxes: table.IntMap.new(), machine: machine, pid: interpretedProcessId, depth: 0, startNanos: 0, working: working, stopAt: noTimer, halted: Halting.unmet, children: Children.new(windows), spawnFailure: 0, writeOrder: OutputRuns.create(), stdinHeld: false, descriptors: Descriptors.new(), socketWaits: SocketWaits.new(), roots: KeptRoots.unloaded(), environment: environment, priority: priority, heldWaiters: HeldWaiters.create(0), watches: InterruptWatches.new(seed), transfers: Rng.stream(seed, of: DrawStream.transfers), listings: Rng.stream(seed, of: DrawStream.listings), choices: 0, splitLoops: 0, kept: project.CountList.create(0), sealedArguments: SealedArguments.create(0)}
+		var vm = Vm{h: Heap.new(), prog: prog, fr: Frames.new(), calls: 0, slotBlocks: CountLists.create(0), regN: ir.WordList.create(0), regR: ir.WordList.create(0), regLent: BoolList.create(0), frames: project.CountList.create(0), windows: Windows.create(0), top: 0, curFn: 0, curBlock: 0, curPc: 0, curIdx: 0, paramBase: 0, regBase: 0, slotBase: 0, stackTop: 0, post: false, failTo: noFailure, switched: false, yielded: false, ticked: false, argN: ir.WordList.create(0), argR: ir.WordList.create(0), stdout: ByteArray.create(0), stderr: ByteArray.create(0), outputTaken: false, stdin: stdin, stdinRead: 0, violations: Violations.create(0), exitCode: 0, fatal: fatalNone, steps: 0, limit: limit, pauseAt: limit, argv: argv, keepsFrees: false, frees: ast.StringList.create(0), sweeps: 0, endingFn: project.CountList.create(0), endingN: ir.WordList.create(0), endingR: ir.WordList.create(0), rng: Rng.new(seed), cur: 0, threads: Threads.create(0), threadPool: RowPool.new(), live: LiveThreads.new(), turns: 0, visits: 0, queueMoves: 0, behaviours: Behaviours.new(), pending: 0, queuings: 0, fronts: project.CountList.create(0), scheduled: 0, concurrent: false, tracking: false, mainExit: 0, testFailed: false, setExit: false, setExitValue: 0, clockNanos: 0, idleNanos: 0, strands: Strands.new(), promises: Promises.new(), parallels: ParallelJobs.new(), sleepers: project.CountList.create(0), quiescer: 0, quiesced: 0, quiesceAnswer: 0, posted: PostedRecords.new(), timers: Timers.new(), postedWatches: PostedWatches.new(), services: ServiceTable.new(), endedService: 0, dropWaits: project.CountList.create(0), burst: 0, turnLimit: turnLimitOf(seed), shareLimit: shareLimitOf(seed), hash: HashState.new(seed), seed: seed, deliveries: Deliveries.new(), oracleFailures: OracleFailures.create(0), heldWaits: project.CountList.create(0), heldBodies: HeldBodies.new(), hookNames: ast.StringList.create(0), hookRuns: project.CountList.create(0), views: Views.new(), files: OpenFiles.new(), logSinks: LogSinks.new(), race: Race.new(), pages: PageRegions.new(), nativeBoxes: table.IntMap.new(), machine: machine, pid: interpretedProcessId, depth: 0, startNanos: 0, working: working, stopAt: noTimer, halted: Halting.unmet, children: Children.new(windows), spawnFailure: 0, writeOrder: OutputRuns.create(), stdinHeld: false, descriptors: Descriptors.new(), socketWaits: SocketWaits.new(), roots: KeptRoots.unloaded(), environment: environment, priority: priority, heldWaiters: HeldWaiters.create(0), watches: InterruptWatches.new(seed), transfers: Rng.stream(seed, of: DrawStream.transfers), listings: Rng.stream(seed, of: DrawStream.listings), choices: 0, splitLoops: 0, kept: project.CountList.create(0), sealedArguments: SealedArguments.create(0), runsCode: false, rereadChecks: 0, staleRead: StaleRead.unmet}
 		vm.h.shapes = exchange(vm.prog.places.shapes, value: Shapes.new())
 		vm.h.narrow = vm.prog.places.narrow
 		// Thread 0 is no thread.

@@ -173,11 +173,22 @@ export type Optimizer
 		end 'fault'
 	end 'plantCounterFault'
 
+	// plantRereadRule has these passes, and those made beside them, mark reads by rule, which a test plants.
+	export function plantRereadRule(mutates self, rule RereadPlant)
+		rereads.plant = rule
+	end 'plantRereadRule'
+
+	// rereadRule is the rule that these passes mark reads by.
+	export function rereadRule() returns RereadPlant
+		return rereads.plant
+	end 'rereadRule'
+
 	// beside is the passes of a share of the work that these do, which make what these make, with a clock of their own.
 	export function beside() returns Optimizer
 		var passes = Optimizer.new(verifies, arch: cse.arch, reach: facts.reach)
 		passes.threader.losesCounters = threader.losesCounters
 		passes.converter.losesCounters = converter.losesCounters
+		passes.rereads.plant = rereads.plant
 		passes.clock = clock.another()
 		return passes
 	end 'beside'
@@ -655,9 +666,10 @@ function finishFunction(mutates o Optimizer, mutates f ir.IrFunction, p ast.Proj
 end 'finishFunction'
 
 // uncheckedCode is emittedCode of f, of a module that ast.sanitizesModule accepts, for arch, with no check of --sanitize in it, those that
-// testProvenShifts wrote into the inline source among them.
-export function uncheckedCode(p ast.Project, ms ast.ModuleState, f ir.IrFunction, arch ast.TargetArch) returns ir.IrFunction
+// testProvenShifts wrote into the inline source among them. rereads is the rule that the emit's passes mark reads by.
+export function uncheckedCode(p ast.Project, ms ast.ModuleState, f ir.IrFunction, arch ast.TargetArch, rereads RereadPlant) returns ir.IrFunction
 	var o = Optimizer.new(false, arch: arch, reach: DropReach.endsFreed)
+	o.plantRereadRule(rereads)
 	var code = f.clone()
 	refine(o, f: code, p: p, ms: ms)
 	removeShiftTests(code)

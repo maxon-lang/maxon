@@ -2055,6 +2055,7 @@ function clockedPasses(c Compile, p ast.Project, m diag.ModuleID, mutates timing
 		planted(plant) then plantInPasses(passes, plant: plant.clone())
 		clean then break
 	end 'plant'
+	passes.plantRereadRule(rereadPlantOf(c.options, runtime: p.moduleAt(ast.modIndex(m)).tier.isRuntimeSource()))
 	return passes
 end 'clockedPasses'
 
@@ -2233,8 +2234,8 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, reader Stri
 		end 'hit'
 	end 'probe'
 	let sanitizes = ast.sanitizesModule(view, m: work.home.module)
-	var forms = Relowering.new(exchange(work.copies, value: ir.IrFunctionList.create(0)), inRuntime: ast.isRuntimeModule(view, modID: ms.module), inlineSource: share(work.inlineSource), sanitized: sanitizes, refusal: c.refusal)
 	var code = RefinedCode.new(readsCode(c), sanitizes: sanitizes, passes: clockedPasses(c, p: view, m: work.home.module, timing: timing))
+	var forms = Relowering.new(exchange(work.copies, value: ir.IrFunctionList.create(0)), inRuntime: ast.isRuntimeModule(view, modID: ms.module), inlineSource: share(work.inlineSource), sanitized: sanitizes, refusal: c.refusal, rereads: code.rereadRule())
 	if not code.isMade then holdRefine(c.options, timing: timing)
 	let fns = share(work.code) if code.isMade else share(work.inlineSource)
 	work.unit = backend.emitModule(view, ms: ms, fns: fns, code: code, forms: forms, verifies: c.options.verifyIr, shares: timing.shares, clock: timing.emit, errs: errs)
@@ -2335,6 +2336,11 @@ type RefinedCode implements backend.FunctionCode
 		return backend.EmittedForm.made(opt.emittedCode(passes, p: p, ms: ms, f: try fns.get(at) otherwise panic("fns: index out of range"), sanitizes: sanitizes))
 	end 'codeAt'
 
+	// rereadRule is the rule that the passes mark reads by.
+	function rereadRule() returns opt.RereadPlant
+		return passes.rereadRule()
+	end 'rereadRule'
+
 	function beside() returns Self
 		return RefinedCode.new(isMade, sanitizes: sanitizes, passes: passes.beside())
 	end 'beside'
@@ -2358,16 +2364,18 @@ type Relowering implements backend.SourceForms
 	var sanitized as bool
 	// refusal is the compile's (Compile.refusal).
 	var refusal as StopAsk
+	// rereads is the rule that the emit's passes mark reads by, which the forms with no check are marked by too.
+	var rereads as opt.RereadPlant
 	// isBeside is whether these are the forms of a share of the emit, and asked whether one was asked a source form.
 	var isBeside as bool
 	var asked as bool
 
-	static function new(consumes copies ir.IrFunctionList, inRuntime bool, consumes inlineSource frozen with ir.IrFunctionList, sanitized bool, refusal StopAsk) returns Relowering
-		return Relowering{copies: copies, inRuntime: inRuntime, inlineSource: inlineSource, sanitized: sanitized, refusal: refusal.clone(), isBeside: false, asked: false}
+	static function new(consumes copies ir.IrFunctionList, inRuntime bool, consumes inlineSource frozen with ir.IrFunctionList, sanitized bool, refusal StopAsk, rereads opt.RereadPlant = opt.RereadPlant.unplanted) returns Relowering
+		return Relowering{copies: copies, inRuntime: inRuntime, inlineSource: inlineSource, sanitized: sanitized, refusal: refusal.clone(), rereads: rereads, isBeside: false, asked: false}
 	end 'new'
 
 	function beside() returns Self
-		var share = Relowering.new(ir.IrFunctionList.create(0), inRuntime: inRuntime, inlineSource: share(inlineSource), sanitized: sanitized, refusal: refusal)
+		var share = Relowering.new(ir.IrFunctionList.create(0), inRuntime: inRuntime, inlineSource: share(inlineSource), sanitized: sanitized, refusal: refusal, rereads: rereads)
 		share.isBeside = true
 		return share
 	end 'beside'
@@ -2378,7 +2386,7 @@ type Relowering implements backend.SourceForms
 
 	function uncheckedOf(p ast.Project, ms ast.ModuleState, at Count, arch ast.TargetArch) returns ir.IrFunction throws backend.Miss
 		if not sanitized then throw backend.Miss.notFound
-		return opt.uncheckedCode(p, ms: ms, f: try inlineSource.get(at) otherwise panic("fns: index out of range"), arch: arch)
+		return opt.uncheckedCode(p, ms: ms, f: try inlineSource.get(at) otherwise panic("fns: index out of range"), arch: arch, rereads: rereads)
 	end 'uncheckedOf'
 
 	function stops() returns bool
@@ -2820,10 +2828,11 @@ function addCheckTasks(mutates graph TaskGraph, c Compile, ordered Ordered)
 end 'addCheckTasks'
 
 // emitsAfterProgram is whether no emit of the compile starts before its program ended: where the program holds the IR, or the code of
-// the runtime's tier, to what the backend takes for granted of it, and where it writes the IR or the verdicts of the inline. Each reads
-// the structural types of a module in the slot that its home holds, which an emit writes.
+// the runtime's tier, to what the backend takes for granted of it, where it writes the IR or the verdicts of the inline, and where the
+// interpreter runs the code (interpretsCode). Each reads the structural types of a module in the slot that its home holds, which an emit
+// writes.
 function emitsAfterProgram(c Compile) returns bool
-	return c.options.verifyIr or c.compilesRuntimeTier or freshReports(c.options) or c.options.keepsIrText
+	return c.options.verifyIr or c.compilesRuntimeTier or freshReports(c.options) or c.options.keepsIrText or interpretsCode(c)
 end 'emitsAfterProgram'
 
 // readsCode is whether the compile reads the code of its modules from what they made (Product.code), and so has each module's inline make
@@ -2983,15 +2992,20 @@ function codeOfProduct(product frozen with Product) returns frozen with ir.IrFun
 	return share(product.code)
 end 'codeOfProduct'
 
-// interpretedModules are the functions as lowered of the modules of the program, in output order, as the interpreter runs them: of those
-// that the compile compiles, and of those that it reaches of a library compiled before it, whose compile must have kept them
-// (SharedKey.serves).
+// interpretedModules are the functions of the modules of the program, in output order, as the interpreter runs them: those as
+// lowered, or the code where the compile asks for it (interpretsCode), which the runtime's are never, since the interpreter runs
+// none of their own. They are of the modules that the compile compiles, and of those that it reaches of a library compiled before
+// it, whose compile must have kept them (SharedKey.serves).
 function interpretedModules(c Compile, p ast.Project, known Known, reached ReachedModules, mutates places ast.ModuleIndexes) returns opt.LoweredLists
 	var modules as opt.LoweredLists
 	modules = Array.create(0)
 	for m in ast.modulesInOutputOrder(p) 'modules'
 		if not isReached(reached, m: m) or not (c.compiled.compiles(m) or c.isReady(m)) then continue 'modules'
-		modules.push(share(productOf(c, known: known, m: m).lowered))
+		if interpretsCode(c) and not p.moduleAt(m).tier.isRuntimeSource() 'code'
+			modules.push(share(productOf(c, known: known, m: m).code))
+		end 'code' else 'lowered'
+			modules.push(share(productOf(c, known: known, m: m).lowered))
+		end 'lowered'
 		places.push(m)
 	end 'modules'
 	return modules

@@ -9337,6 +9337,17 @@ shape of the values and from the drops the IR says, and what a word of a box is 
 runtime module, and runs it (`maxon-bin/dev/interp.maxon`); the program's
 output and exit code are its own, a violation exits with 4 and a program that outlives the step limit with 5.
 
+- **The code of a build, and the reads made again.** A test may have it run, in place of the IR as lowered, the code of each module
+  but the runtime's as instruction selection gets it (`driver.Options.interpretsCode`, which a compile that makes code alone has), and
+  there it holds each mark of a read that register allocation may make again (`ir.IrFunction.rereads`) to the program: at every use of a
+  marked value, and of a value that a read gave through an address made of one (`opt.readBasesOf`, what the marking itself judges by),
+  it makes the marked read again and compares, and a read that gives another value or faults is the failure of the `reread` oracle,
+  which names the function, the register and the read (`rereads.maxon`). It then runs the accesses that only that code has, the read of
+  the address of an array's elements and those at an index of it (`splitaccess.maxon`), and judges none of what rests on the shape of
+  the IR as lowered: the borrows of a call's arguments, that a destructor alone drops its type's values, that a drop has a value and
+  that a key is taken off a word that holds it. It does not run all that the optimizer makes: an array that a function holds in its
+  frame stops such a run. The rules that a test plants in the marking (`opt.RereadPlant`, through `driver.Plant.rereadPlant`) are what
+  show that the oracle fails.
 - **An array's capacity.** An array and a byte array record the capacity of the native buffer they stand for, which
   `capacity()` answers and a read's room is judged by. It is set only by the constructors that mirror the runtime's writers: none
   for a new one (`arrayNew`, `bytesNew`), exactly the room asked for by `newWith` and `newZeroed`, by every reserve and by a constant of the data
@@ -10034,7 +10045,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   `crowd` is code drawn from a stream of its own that holds more values than there are registers
   (`maxon-bin/dev/fuzz/crowd.maxon`). On most seeds it is one loop that carries and reads more values than x64 has registers for
   and calls a leaf. On one seed in three it is a shape of register pressure instead (`maxon-bin/dev/fuzz/pressure.maxon`) of one
-  family: `general` (integers), `floats`, `mixed` (both), `rotation` (values turned round and given to several variables,
+  family: `rereads`, on one in eight of these seeds, else `general` (integers), `floats`, `mixed` (both), `rotation` (values turned round and given to several variables,
   in nests of which later ones name what earlier ones leave idle), `divided` (integers, in loops whose last block ends a
   few values before a division and makes them anew after it, so that around it values leave their registers, which the
   loop's branch wants them back in) or `twoLoops`, on one in six of these seeds, or `stackedArguments`, on one in five of the
@@ -10056,6 +10067,12 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   A shape of `copiedRecords` (`maxon-bin/dev/fuzz/copiedrecords.maxon`), on one in ten of those others, is one or two functions of a loop that makes,
   gives, pushes, consumes and assigns records held in place of 2 to 64 integers or floats, alone and in a record that holds them, and that
   replaces a record by a literal that reads it, so it compiles only where no copy and no literal holds all the words of a record at once.
+  A shape of `rereads` is records of 8 to 24 words read and read again in a loop, beside values of the loop's own, with between the
+  two a store to the field read or to another, a call that writes it or only reads, a new record put where the old was (which
+  is dropped, or kept by `exchange`), a variable bound to another borrowed record, on every path or on one, and loops that write on
+  their back edge. The generator runs what it writes, so each such program is also one that prints what is computed here
+  (`dev.fuzz.rereadsProgram`), which `maxon-bin/dev/rereadsoracle.maxtest` holds the executable and the interpreter's run of its code to,
+  and `rereadsoracle.manual.maxtest` many of them.
   A shape of `twoLoops` is functions of two hot loops one
   after the other, of integers or of floats, and the same two inside a third loop. Neither calls anything, each names about as
   many variables as the registers of the target's architecture let a loop name by itself, so that the shape is written once

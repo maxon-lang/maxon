@@ -95,7 +95,7 @@ type Executor implements ir.InstrVisitor, ir.TermVisitor
 	end 'visitLoadRaw'
 
 	function visitStoreRaw(mutates self, f ir.IrFunction, x ir.Instr)
-		panic("interp: storeraw is the runtime source's, which the interpreter never runs")
+		try execStoreRaw(vm, x: x) otherwise ignore
 	end 'visitStoreRaw'
 
 	function visitLoadAcquire(mutates self, f ir.IrFunction, x ir.Instr)
@@ -418,9 +418,8 @@ type Executor implements ir.InstrVisitor, ir.TermVisitor
 		try execLoadWord(vm, x: x) otherwise ignore
 	end 'visitLoadWord'
 
-	// Only a native build's optimizer makes a buffer (maxon-bin/opt/licm.maxon), which the IR the interpreter runs never holds.
 	function visitBuffer(mutates self, f ir.IrFunction, x ir.Instr)
-		panic("interp: a buffer, which only the native optimizer makes")
+		try execBuffer(vm, x: x) otherwise ignore
 	end 'visitBuffer'
 
 	// A strptr gives the number of a pair. Any other is the runtime source's but for the test of an element read, which is
@@ -434,7 +433,7 @@ type Executor implements ir.InstrVisitor, ir.TermVisitor
 	end 'visitStrPtr'
 
 	function visitStrBytes(mutates self, f ir.IrFunction, x ir.Instr)
-		panic("interp: strbytes is the runtime source's, which the interpreter never runs")
+		try execStrBytes(vm, x: x) otherwise ignore
 	end 'visitStrBytes'
 
 	// A strword gives the word of a pair. Any other is the runtime source's but for the test of an element read too, which
@@ -481,7 +480,8 @@ type Executor implements ir.InstrVisitor, ir.TermVisitor
 		let at = vm.regAt(ir.untagWordWord(x))
 		let key = try ir.untagWordKey(x) as ir.Word otherwise panic("interp: a key past a word")
 		let held = unsealed(vm.regNAt(at))
-		if held != key then panic("interp: untagword of the key {key} reads a word of the key {held}")
+		// The optimizer may take the key off a word ahead of the test of which case holds it, and then never uses what it gives.
+		if held != key and not vm.runsCode then panic("interp: untagword of the key {key} reads a word of the key {held}")
 		retag(vm, dst: x.dst, at: at, key: 0)
 	end 'visitUntagWord'
 
@@ -489,22 +489,20 @@ type Executor implements ir.InstrVisitor, ir.TermVisitor
 		vm.setNum(x.dst, n: unsealed(vm.num(ir.wordTagWord(x))))
 	end 'visitWordTag'
 
-	// Only a native build's optimizer makes an elemAt (maxon-bin/opt/licm.maxon), which the IR the interpreter runs never holds.
 	function visitElemAt(mutates self, f ir.IrFunction, x ir.Instr)
-		panic("interp: an elemAt, which only the native optimizer makes")
+		try execElemAt(vm, f: f, x: x) otherwise ignore
 	end 'visitElemAt'
 
-	// Only a native build's optimizer makes a byteAt (maxon-bin/opt/buffers.maxon), which the IR the interpreter runs never holds.
 	function visitByteAt(mutates self, f ir.IrFunction, x ir.Instr)
-		panic("interp: a byteAt, which only the native optimizer makes")
+		try execByteAt(vm, x: x) otherwise ignore
 	end 'visitByteAt'
 
 	function visitElemAddrAt(mutates self, f ir.IrFunction, x ir.Instr)
-		panic("interp: an elemAddrAt, which only the native optimizer makes")
+		try execElemAddrAt(vm, f: f, x: x) otherwise ignore
 	end 'visitElemAddrAt'
 
 	function visitWordAt(mutates self, f ir.IrFunction, x ir.Instr)
-		panic("interp: a wordAt, which only the native optimizer makes")
+		try execWordAt(vm, x: x) otherwise ignore
 	end 'visitWordAt'
 
 	function visitAlloc(mutates self, f ir.IrFunction, x ir.Instr)
@@ -1060,11 +1058,15 @@ function runFrame(mutates m Executor, f ir.IrFunction)
 			// No local holds a handle between two instructions, and a loop or a call passes a terminator, so what is made between
 			// two of these tests is bounded by the code of a block.
 			if m.vm.h.sweepDue then sweep(m.vm)
+			checkRereads(m, fi: fi, f: f, place: try f.instrs.count() + block otherwise panic("interp: a terminator past memory"))
+			if m.vm.fatal != fatalNone then return
 			ir.visitTerm(m, f: f, t: f.blockAt(block).term)
 			continue 'run'
 		end 'terminator'
 		let idx = try first + (m.vm.curPc as Count) otherwise panic("interp: an instruction past memory")
 		m.vm.curIdx = idx
+		checkRereads(m, fi: fi, f: f, place: idx)
+		if m.vm.fatal != fatalNone then return
 		ir.visitInstr(m, f: f, x: f.instrAt(idx))
 		if m.vm.fatal != fatalNone or m.vm.switched then return
 		if m.vm.failTo >= 0 'failed'

@@ -1,0 +1,82 @@
+// The runs of the oracles of the marks over many programs of the family of reads made again.
+//
+//	MAXON_REREADS_FIRST=<seed> MAXON_REREADS_COUNT=<n> MAXON_REREADS_REPORT=<file> maxon-dev test maxon-bin/dev/rereadsoracle.manual.maxtest --program=dev
+//
+// --filter= names one of the runs. Each run writes its counts to the file of MAXON_REREADS_REPORT, where that is given.
+
+let defaultManySeeds = 2000 as Count
+
+// mostFaults is how many programs that fail a run of many names before it ends.
+let mostFaults = 10 as Count
+
+test 'many programs of the family of reads made again print what their generator says, natively and under the interpreter, which holds every mark of their code'
+	var made = driver.TestDirectory.make("rereads", of: "many")
+	let shared = rereadsRuntime(made, target: driver.hostTarget())
+	let first = numberGiven(firstVariable, otherwise: 0)
+	let past = try first + numberGiven(countVariable, otherwise: defaultManySeeds) otherwise panic("rereads: seeds past a word")
+	var faults = ""
+	var failed = 0 as Count
+	var checks = 0 as Count
+	var ran = 0 as Count
+	for seed in first upto past 'seeds'
+		let build = rereadsBuild(shared, made: made, seed: seed, plant: opt.RereadPlant.unplanted)
+		let (interpreted, made_) = build.interpreted()
+		checks = try checks + made_ otherwise panic("rereads: reads past a word")
+		ran = table.successor(ran)
+		let found = "{faultText(interpreted, oracle: "interpreter")}{faultText(build.native(made), oracle: "executable")}"
+		if found != "" 'fault'
+			faults = "{faults}seed {seed}: {found}"
+			failed = table.successor(failed)
+			if failed == mostFaults then break 'seeds'
+		end 'fault'
+		removeBuilt(made, build: build)
+	end 'seeds'
+	report("rereads: {ran} programs from seed {first}, {checks} reads made again by the interpreter, {failed} programs failed\n")
+	if failed > 0 then panic("rereads: {faults}")
+	made.ended()
+end 'many programs of the family of reads made again print what their generator says, natively and under the interpreter, which holds every mark of their code'
+
+// The loop as written fits the registers of each target or the compile refuses it, which this run's builds would show.
+test 'many programs of the family of reads made again compile for arm64, none refused for the registers'
+	var made = driver.TestDirectory.make("rereads", of: "arm64")
+	let arm = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)
+	let shared = rereadsRuntime(made, target: arm)
+	let first = numberGiven(firstVariable, otherwise: 0)
+	let past = try first + numberGiven(countVariable, otherwise: defaultManySeeds) otherwise panic("rereads: seeds past a word")
+	for seed in first upto past 'seeds'
+		let program = dev.fuzz.rereadsProgram(seed)
+		var errs = diag.ErrorList.create(0)
+		let name = "arm-{seed}"
+		let output = driver.stagedExecutable(made.path, name: name, target: arm)
+		_ = driver.compileOn(shared, source: driver.ProgramSource.held("{name}.maxon", text: program.program.onlyText()), output: output, options: driver.sharedBuildOptions(shared), errs: errs)
+		if errs.count() > 0 then panic("rereads: seed {seed} does not compile for arm64: {driver.joinErrors(errs)}")
+		try File.delete(try FilePath.from(output) otherwise panic("rereads: an executable at no path")) otherwise panic("rereads: the executable of {name} cannot be removed")
+	end 'seeds'
+	report("rereads: {try past - first otherwise panic("rereads: seeds below none")} programs from seed {first} compile for arm64-linux\n")
+	made.ended()
+end 'many programs of the family of reads made again compile for arm64, none refused for the registers'
+
+let reportVariable = "MAXON_REREADS_REPORT"
+
+function report(text String)
+	let path = try Process.environmentVariable(reportVariable) otherwise return
+	if path != "" then driver.writeTestFile(path, text: text)
+end 'report'
+
+let firstVariable = "MAXON_REREADS_FIRST"
+
+let countVariable = "MAXON_REREADS_COUNT"
+
+function numberGiven(variable String, otherwise Count) returns Count
+	let given = try Process.environmentVariable(variable) otherwise return otherwise
+	if given == "" then return otherwise
+	return try parseSeed(given) otherwise panic("rereads: {variable} is no number: {given}")
+end 'numberGiven'
+
+function faultText(verdict RereadsVerdict, oracle String) returns String
+	return match verdict 'verdict'
+		agreed gives ""
+		staleRead(found) gives "{oracle}: {found}\n"
+		differed(found) gives "{oracle}: {found}\n"
+	end 'verdict'
+end 'faultText'

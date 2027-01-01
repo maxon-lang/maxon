@@ -625,9 +625,8 @@ end 'requireFilledCell'
 
 // elementCell is the place of the element at an index of an array of words, which a Bounds or the checker has checked: an
 // index past the end here is a proof that was wrong.
-function elementCell(mutates vm Vm, arr ir.Reg, index ir.Reg, what String) returns Count throws Halt
+function elementCell(mutates vm Vm, arr ir.Reg, i Count, what String) returns Count throws Halt
 	let a = try collection(vm, o: vm.ref(arr), kind: kindArray, what: what)
-	let i = ir.bitsOfWord(vm.num(index))
 	let data = vm.h.oDataAt(a)
 	raceStructure(vm, o: a, write: false)
 	if i >= vm.h.elementCountAt(data) 'outside'
@@ -639,25 +638,40 @@ end 'elementCell'
 // execElemAddr gives the address of an element, as entryArrayElem does in range, of one held in place, as entryRecsElem does,
 // or of a byte of a byte array, as entryBytesElem does. No check guards it, so an index past the end is a proof that was wrong.
 function execElemAddr(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let o = vm.ref(ir.elemAddrArr(x))
+	try addressElement(vm, f: f, x: x, arr: ir.elemAddrArr(x), i: ir.bitsOfWord(vm.num(ir.elemAddrIndex(x))), room: 0, bytes: ir.elemAddrStride(x), placing: ElementPlacing.said(ir.elemAddrInPlace(x)), units: ir.elemAddrUnits(x))
+end 'execElemAddr'
+
+// ElementPlacing is whether the address that is asked of an element is of its own bytes (ir.elemAddrInPlace), as an ElemAddr
+// says; an ElemAddrAt says nothing, and the array then does.
+union ElementPlacing
+	said(inPlace bool)
+	unsaid
+end 'ElementPlacing'
+
+// addressElement gives the result of x the address of the element at i of the array arr, whose elements take bytes bytes. Of a
+// byte array an address may be room bytes past the count. units says that the element is a unit of a buffer of groups.
+function addressElement(mutates vm Vm, f ir.IrFunction, x ir.Instr, arr ir.Reg, i Count, room Count, bytes Count, placing ElementPlacing, units bool) throws Halt
+	let o = vm.ref(arr)
 	if vm.h.oKindAt(o) == kindBytes 'byte'
 		let b = try collection(vm, o: o, kind: kindBytes, what: ir.accessName(ir.AccessKind.byteAddress))
-		let i = ir.bitsOfWord(vm.num(ir.elemAddrIndex(x)))
 		let n = vm.h.byteCountAt(vm.h.oDataAt(b))
-		if i >= n then throw provenOutside(vm, what: ir.accessName(ir.AccessKind.byteAddress), index: i, count: n)
-		giveByteAddress(vm, x: x, b: b, i: i, arr: ir.elemAddrArr(x))
+		if i >= try n + room otherwise panic("interp: a byte array past a word") then throw provenOutside(vm, what: ir.accessName(ir.AccessKind.byteAddress), index: i, count: n)
+		giveByteAddress(vm, x: x, b: b, i: i, arr: arr)
 		return
 	end 'byte'
 	let what = ir.accessName(ir.AccessKind.elementAddress)
-	let c = try elementCell(vm, arr: ir.elemAddrArr(x), index: ir.elemAddrIndex(x), what: what)
-	let bytes = ir.elemAddrStride(x)
-	if ir.elemAddrInPlace(x) 'inPlace'
-		try giveElementInPlace(vm, f: f, x: x, element: c, bytes: bytes, through: vm.num(ir.elemAddrArr(x)))
+	let c = try elementCell(vm, arr: arr, i: i, what: what)
+	let inPlace = match placing 'placing'
+		said(own) gives own
+		unsaid gives bytes < ir.wordBytes or vm.h.elementHeld(o) == ElementHeld.parts or vm.prog.places.inPlaceAt(vm.h.oTypeAt(o))
+	end 'placing'
+	if inPlace 'own'
+		try giveElementInPlace(vm, f: f, x: x, element: c, bytes: bytes, through: vm.num(arr))
 		return
-	end 'inPlace'
-	if bytes < ir.wordBytes then try noteElementBytes(vm, a: vm.h.cellHolderAt(c), bytes: bytes, holds: ElementHeld.unit if ir.elemAddrUnits(x) else ElementHeld.value, what: what)
-	giveAddress(vm, dst: result(x), c: c, version: elementVersion(vm, c: c), through: vm.num(ir.elemAddrArr(x)))
-end 'execElemAddr'
+	end 'own'
+	if bytes < ir.wordBytes then try noteElementBytes(vm, a: vm.h.cellHolderAt(c), bytes: bytes, holds: ElementHeld.unit if units else ElementHeld.value, what: what)
+	giveAddress(vm, dst: result(x), c: c, version: elementVersion(vm, c: c), through: vm.num(arr))
+end 'addressElement'
 
 // giveByteAddress gives the address of the byte at i of the byte array b, which reads the array's structure as taking the
 // address of an element does.
@@ -687,7 +701,7 @@ end 'byteCell'
 // execElemLoad reads an element, as a LoadAt reads through the address that ElemAddr gives.
 function execElemLoad(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let what = ir.accessName(ir.AccessKind.elementRead)
-	let c = try elementCell(vm, arr: ir.elemLoadArr(x), index: ir.elemLoadIndex(x), what: what)
+	let c = try elementCell(vm, arr: ir.elemLoadArr(x), i: ir.bitsOfWord(vm.num(ir.elemLoadIndex(x))), what: what)
 	if ir.elemLoadFilled(x) 'filled'
 		try requireFilledCell(vm, c: c, what: "{what}{ir.reportIndexText}{ir.bitsOfWord(vm.num(ir.elemLoadIndex(x)))}")
 	end 'filled'

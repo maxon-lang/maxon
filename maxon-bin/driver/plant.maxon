@@ -1,5 +1,5 @@
-// Plant is a defect that a test has a program compiled with (Options.plant). counterPlant is one that the passes make. Every
-// other is of --sanitize and written into the program's entry function as lowered, before the optimizer and the interpreter's
+// Plant is a defect that a test has a program compiled with (Options.plant). counterPlant and rereadPlant are those that the
+// passes make. Every other is of --sanitize and written into the program's entry function as lowered, before the optimizer and the interpreter's
 // copy of the IR see it, so that a sanitized build and the interpreter meet the same defect.
 export union Plant
 	accessPlant(kind AccessPlant)
@@ -7,6 +7,9 @@ export union Plant
 	freedReadPlant(kind FreedReadPlant)
 	proofPlant(kind ProofPlant)
 	counterPlant(kind opt.CounterPlant)
+	// A wrong rule of the marks of the reads that register allocation may make again, which the optimizer writes into the code of
+	// every module of the program but the runtime's.
+	rereadPlant(kind opt.RereadPlant)
 end 'Plant'
 
 // ProofPlant is a wrong proof of an operation's operands, claimed of the first of the entry that can take the claim:
@@ -80,6 +83,23 @@ export enum FreedReadPlant
 	wordStore
 end 'FreedReadPlant'
 
+// rereadPlantOf is the rule that a compile with options marks the reads of a module by, which the runtime's own are never
+// planted in.
+function rereadPlantOf(options Options, runtime bool) returns opt.RereadPlant
+	if runtime then return opt.RereadPlant.unplanted
+	return match options.plant 'test'
+		clean gives opt.RereadPlant.unplanted
+		planted(plant) gives match plant 'plant'
+			rereadPlant(kind) gives kind
+			accessPlant(_) gives opt.RereadPlant.unplanted
+			heapPlant(_) gives opt.RereadPlant.unplanted
+			freedReadPlant(_) gives opt.RereadPlant.unplanted
+			proofPlant(_) gives opt.RereadPlant.unplanted
+			counterPlant(_) gives opt.RereadPlant.unplanted
+		end 'plant'
+	end 'test'
+end 'rereadPlantOf'
+
 // plantIn writes plant into the function of fns, the module of p that ms holds, whose symbol is entry, the program's entry.
 function plantIn(p ast.Project, ms ast.ModuleState, mutates fns ir.IrFunctionList, entry String, plant Plant)
 	for i in 0 upto fns.count() 'functions'
@@ -90,6 +110,7 @@ function plantIn(p ast.Project, ms ast.ModuleState, mutates fns ir.IrFunctionLis
 			freedReadPlant(kind) then freedReadPlantIn(p, ms: ms, f: fns.get(i), entry: entry, plant: kind)
 			proofPlant(kind) then proofPlantIn(p, ms: ms, f: fns.get(i), entry: entry, plant: kind)
 			counterPlant(_) then break
+			rereadPlant(_) then break
 		end 'plant'
 	end 'functions'
 end 'plantIn'
@@ -100,7 +121,9 @@ function plantInPasses(mutates optimizer opt.Optimizer, plant Plant)
 		accessPlant or
 		heapPlant or
 		freedReadPlant or
-		proofPlant then break
+		proofPlant or
+		// Set beside these (clockedPasses), since the runtime's marks are never planted in (rereadPlantOf).
+		rereadPlant then break
 	end 'plant'
 end 'plantInPasses'
 
