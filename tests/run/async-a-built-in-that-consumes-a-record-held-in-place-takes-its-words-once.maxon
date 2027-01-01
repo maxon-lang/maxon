@@ -1,0 +1,138 @@
+// A record held in place that an async call consumes crosses in a box, and the code that the call starts takes the words out of it once:
+// a built-in that keeps the words, in an array or in a variable, one that adds no copy and drops what it was given, and what an
+// interface value, a bound, a function value and a service call.
+//> pushed 1
+//> inserted 2 1
+//> set 2 3
+//> set in range 4 3
+//> grown 4 3 5 5
+//> grown by none 4 3 5 5
+//> refilled 7 7
+//> refilled with none
+//> filled 8 8 8
+//> fixed 9 9 10
+//> fixed refilled 11 11 11
+//> exchanged 12 13
+//> frozen 14
+//> started 15 16 17 18
+//> kept 19
+//> cancelled
+typealias Num = int(0 to 1000)
+
+interface Summed
+	function plus(consumes other Pair) returns Num
+end 'Summed'
+
+type Pair implements Summed
+	let a as Num
+	let b as Num
+
+	static function make(a Num) returns Self
+		return Self{a: a, b: 0}
+	end 'make'
+
+	function plus(consumes other Pair) returns Num
+		if other.b > 0 then return self.plus(Pair.make(other.a))
+		return (self.a + other.a) mod 1000
+	end 'plus'
+end 'Pair'
+
+typealias Pairs = Array with Pair
+
+typealias Three = FixedArray with 3 Pair
+
+typealias Taking = function(consumes Pair) returns Num
+
+type Adder uses T where T implements Summed
+	let unused as Num
+
+	static function add(t T, consumes p Pair) returns Num
+		return t.plus(p)
+	end 'add'
+end 'Adder'
+
+typealias PairAdder = Adder with Pair
+
+service Keeper has stopPolicy Drain
+	var held as Pair
+
+	static function create() returns Self
+		return Self{held: Pair.make(0)}
+	end 'create'
+
+	export function keep(mutates self, consumes p Pair) returns Num
+		self.held = p
+		return self.held.a
+	end 'keep'
+end 'Keeper'
+
+function show(what String, xs Pairs)
+	print(what)
+	for p in xs 'each'
+		print(" {p.a}")
+	end 'each'
+	print("\n")
+end 'show'
+
+function showFixed(what String, xs Three)
+	print(what)
+	for p in xs 'each'
+		print(" {p.a}")
+	end 'each'
+	print("\n")
+end 'showFixed'
+
+function numberOf(consumes p Pair) returns Num
+	if p.b > 0 then return numberOf(Pair.make(p.a))
+	return p.a
+end 'numberOf'
+
+function throughInterface(s Summed) returns Num
+	return await async s.plus(Pair.make(1))
+end 'throughInterface'
+
+function main() returns ExitCode
+	var xs = Pairs.create(0)
+	await async xs.push(Pair.make(1))
+	show("pushed", xs: xs)
+	await async xs.insert(0, value: Pair.make(2))
+	show("inserted", xs: xs)
+	await async xs.set(1, value: Pair.make(3))
+	show("set", xs: xs)
+	await async xs.set(0, value: Pair.make(4))
+	show("set in range", xs: xs)
+	await async xs.growFilled(4, value: Pair.make(5))
+	show("grown", xs: xs)
+	await async xs.growFilled(2, value: Pair.make(6))
+	show("grown by none", xs: xs)
+	await async xs.refill(2, value: Pair.make(7))
+	show("refilled", xs: xs)
+	await async xs.refill(0, value: Pair.make(7))
+	show("refilled with none", xs: xs)
+	let filled = await async Pairs.filled(3, value: Pair.make(8))
+	show("filled", xs: filled)
+	var fixed = await async Three.create(value: Pair.make(9))
+	await async fixed.set(2, value: Pair.make(10))
+	showFixed("fixed", xs: fixed)
+	await async fixed.refill(Pair.make(11))
+	showFixed("fixed refilled", xs: fixed)
+	var place = Pair.make(12)
+	let old = await async exchange(place, value: Pair.make(13))
+	print("exchanged {old.a} {place.a}\n")
+	let frozen = await async freeze(Pair.make(14))
+	print("frozen {frozen.a}\n")
+	let call = numberOf as Taking
+	let direct = await async numberOf(Pair.make(15))
+	let held = await async call(Pair.make(16))
+	let bound = await async PairAdder.add(Pair.make(16), p: Pair.make(1))
+	print("started {direct} {held} {bound} {throughInterface(Pair.make(17))}\n")
+	let keeper = spawn Keeper.create()
+	print("kept {try await keeper.keep(Pair.make(19)) otherwise 0}\n")
+	keeper.stop()
+	let never = async xs.push(Pair.make(20))
+	never.cancel()
+	print("cancelled\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
