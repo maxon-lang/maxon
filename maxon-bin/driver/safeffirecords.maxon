@@ -1,0 +1,762 @@
+// What the debug information of the library says of the records that `safeffi generate` writes. The comparison is `safeffi check`'s,
+// of the declarations compiled by themselves with a choice in the place of each mark, and it says which type of C each record that
+// a function passes is held to. A record within one is the type of C's field of its name.
+
+// GeneratedRecords are the tests of the records' layouts that a run can write, and what it says of them beside the tests.
+type GeneratedRecords
+	var tests as safeffigen.LayoutTests
+	// differences are `check`'s lines of the records that are not as the debug information has them, and failures its lines of debug
+	// information that is damaged. The run fails for either.
+	var differences as String
+	var failures as StringArray
+
+	static function none() returns Self
+		return Self.made(safeffigen.LayoutTests.read("", tested: safeffigen.TestedRecords.create(0), untested: safeffigen.UntestedRecords.create(0)), differences: "", failures: StringArray.create(0))
+	end 'none'
+
+	static function made(consumes tests safeffigen.LayoutTests, consumes differences String, consumes failures StringArray) returns Self
+		return Self{tests: tests, differences: differences, failures: failures}
+	end 'made'
+
+	// uncompared is a run that could not compare the records, with why.
+	static function uncompared(consumes why String) returns Self
+		let line = "{why}\n"
+		return Self.made(safeffigen.LayoutTests.unread(why), differences: "", failures: [line])
+	end 'uncompared'
+end 'GeneratedRecords'
+
+// RecordMatch is a record of the declarations, and one of the debug information of a library, by the place of that in the report,
+// with the type of C that leads to it and the rule that its bytes are held to.
+type RecordMatch implements Cloneable
+	var name as String
+	var library as Count
+	var record as cheader.CRecordId
+	var typeId as cheader.CTypeId
+	var rule as BytesRule
+	var isAlignmentOpen as bool
+
+	static function make(consumes name String, library Count, record cheader.CRecordId, typeId cheader.CTypeId, rule BytesRule, isAlignmentOpen bool) returns Self
+		return Self{name: name, library: library, record: record, typeId: typeId, rule: rule, isAlignmentOpen: isAlignmentOpen}
+	end 'make'
+end 'RecordMatch'
+
+typealias RecordMatches = Array with RecordMatch
+
+// MissingField is the field of a record of C's by which a record of the declarations was not found, in a library by its place.
+type MissingField implements Cloneable
+	var library as Count
+	var cName as String
+	var field as String
+
+	static function make(library Count, consumes cName String, consumes field String) returns Self
+		return Self{library: library, cName: cName, field: field}
+	end 'make'
+end 'MissingField'
+
+// FieldMatch is what C's record has of a field of the declarations.
+union FieldMatch
+	field(at Count)
+	// members are the places of the fields of an unnamed member, which C's record holds itself.
+	members(places project.CountList)
+	absent
+end 'FieldMatch'
+
+typealias RecordNames = table.StringMap with bool
+
+// DeclaredRecords are the records of the compiled declarations, and what the walk from C's types to them has found.
+type DeclaredRecords
+	var scope as ast.ForeignScope
+	var crossings as CrossingSource
+	var types as table.StringMap with ast.TypeID
+	// arrays are the records that stand for a parameter's array, and flattened those of unnamed members whose fields the debug
+	// information writes in the record that holds them.
+	var arrays as RecordNames
+	var flattened as RecordNames
+	var missing as table.StringMap with MissingField
+	// matches are the records of C's, and byName the places among them of each record's.
+	var matches as RecordMatches
+	var byName as table.StringMap with project.CountList
+	var seen as RecordNames
+	// isAlignmentOpen is that of the compared record that is walked from (ComparedRecord.isAlignmentOpen).
+	var isAlignmentOpen as bool
+
+	static function of(p ast.Project, arrays StringArray, library ast.TypeID) returns Self
+		let ms = ast.ModuleState.ofProject()
+		var reads = ast.TargetReads.none()
+		var types = table.StringMap.new() as table.StringMap with ast.TypeID
+		let m = ast.modIndex(p.rootModule)
+		for (i, declaration) in p.moduleAt(m).decls.enumerated() 'declarations'
+			let held = try declaration.record() otherwise continue 'declarations'
+			if not held.foreignWord.isEmpty() or not held.pointerWord.isEmpty() then continue 'declarations'
+			let ref = ast.DeclRef.make(p.rootModule, ordinal: try i as ast.DeclOrdinal otherwise panic("driver: a declaration past its range"))
+			types.insert(held.name.clone(), value: try ast.declType(p, ms: ms, ref: ref) otherwise panic("driver: a record of a program with no error has no type"))
+		end 'declarations'
+		var ofArrays = RecordNames.new()
+		for name in arrays 'arrays'
+			ofArrays.insert(name.clone(), value: true)
+		end 'arrays'
+		let scope = ast.ForeignScope.of(p, module: p.rootModule, reads: reads)
+		return Self{scope: scope.clone(), crossings: CrossingSource.of(scope, first: library), types: types, arrays: ofArrays, flattened: RecordNames.new(), missing: table.StringMap.new(), matches: RecordMatches.create(0), byName: table.StringMap.new(), seen: RecordNames.new(), isAlignmentOpen: false}
+	end 'of'
+
+	function has(name String) returns bool
+		return types.has(name)
+	end 'has'
+
+	function typeNamed(name String) returns ast.TypeID
+		return try types.copied(name) otherwise panic("driver: '{name}' is no record of the declarations")
+	end 'typeNamed'
+
+	function shapeOf(p ast.Project, t ast.TypeID) returns ast.ForeignShape
+		return ast.foreignShape(p, ms: ast.ModuleState.ofProject(), from: scope, t: t)
+	end 'shapeOf'
+
+	// fieldOffsets are where C has each field of the record t, as the declarations lay it out.
+	function fieldOffsets(p ast.Project, t ast.TypeID) returns ast.COffsets
+		return match self.shapeOf(p, t: t) 'shape'
+			record(offsets) gives offsets.clone()
+			scalar or
+			address or
+			text or
+			repeated gives panic("driver: {nameOf(p, t: t)} is no record")
+		end 'shape'
+	end 'fieldOffsets'
+
+	// recordsIn are the names of the records that a value of the type t is or holds, itself first.
+	function recordsIn(p ast.Project, t ast.TypeID, mutates names StringArray)
+		match self.shapeOf(p, t: t) 'shape'
+			record then self.addRecordsIn(p, t: t, names: names)
+			repeated(element, _, _) then self.recordsIn(p, t: element, names: names)
+			scalar or
+			address or
+			text then return
+		end 'shape'
+	end 'recordsIn'
+
+	function addRecordsIn(p ast.Project, t ast.TypeID, mutates names StringArray)
+		let name = nameOf(p, t: t)
+		if names.contains(name) then return
+		names.push(name)
+		for field in fieldsOf(p, t: t) 'fields'
+			self.recordsIn(p, t: field.ty, names: names)
+		end 'fields'
+	end 'addRecordsIn'
+
+	// hold walks the type t of the declarations beside the type c of the debug information that it is held to.
+	function hold(mutates self, p ast.Project, t ast.TypeID, d cheader.CDebugTypes, c cheader.CTypeId, library Count, rule BytesRule)
+		match self.shapeOf(p, t: t) 'shape'
+			record then self.holdRecord(p, t: t, d: d, c: c, library: library, rule: rule)
+			repeated(element, _, _) then self.hold(p, t: element, d: d, c: try d.ctypes().elementOf(c) otherwise c, library: library, rule: rule)
+			scalar or
+			address or
+			text then return
+		end 'shape'
+	end 'hold'
+
+	function holdRecord(mutates self, p ast.Project, t ast.TypeID, d cheader.CDebugTypes, c cheader.CTypeId, library Count, rule BytesRule)
+		let name = nameOf(p, t: t)
+		if arrays.has(name) 'array'
+			let fields = fieldsOf(p, t: t)
+			let only = try fields.first() otherwise panic("driver: the record of a parameter's array has no field")
+			self.hold(p, t: only.ty, d: d, c: c, library: library, rule: rule)
+			return
+		end 'array'
+		if let element = try d.ctypes().elementOf(c) 'elements'
+			self.hold(p, t: t, d: d, c: element, library: library, rule: rule)
+			return
+		end 'elements'
+		let record = try d.ctypes().recordOf(c) otherwise return
+		let key = "{name} {library} {record} {isAlignmentOpen}"
+		if seen.has(key) then return
+		seen.insert(key, value: true)
+		var places = try byName.copied(name) otherwise project.CountList.create(0)
+		places.push(matches.count())
+		byName.insert(name.clone(), value: places)
+		matches.push(RecordMatch.make(name.clone(), library: library, record: record, typeId: c, rule: rule, isAlignmentOpen: isAlignmentOpen))
+		self.holdFields(p, t: t, d: d, record: record, library: library)
+	end 'holdRecord'
+
+	// holdFields walks the fields of the record t beside those of C's record.
+	function holdFields(mutates self, p ast.Project, t ast.TypeID, d cheader.CDebugTypes, record cheader.CRecordId, library Count)
+		let offsets = self.fieldOffsets(p, t: t)
+		for (i, field) in fieldsOf(p, t: t).enumerated() 'fields'
+			match self.matchOf(p, field: field, offset: table.itemAt(offsets, at: i as Count), d: d, record: record) 'match'
+				field(at) then self.holdField(p, t: field.ty, d: d, record: record, at: at, library: library)
+				members then self.holdMembers(p, t: field.ty, d: d, record: record, library: library)
+				absent then self.miss(p, field: field, d: d, record: record, library: library)
+			end 'match'
+		end 'fields'
+	end 'holdFields'
+
+	// holdField holds the type t to that of the field of C's record at a place. A field is held by its bytes.
+	function holdField(mutates self, p ast.Project, t ast.TypeID, d cheader.CDebugTypes, record cheader.CRecordId, at Count, library Count)
+		let there = try d.ctypes().recordAt(record).fields.get(at) otherwise panic("driver: a field past the last one")
+		self.hold(p, t: t, d: d, c: there.typeId, library: library, rule: BytesRule.one)
+	end 'holdField'
+
+	function holdMembers(mutates self, p ast.Project, t ast.TypeID, d cheader.CDebugTypes, record cheader.CRecordId, library Count)
+		flattened.insert(nameOf(p, t: t), value: true)
+		self.holdFields(p, t: t, d: d, record: record, library: library)
+	end 'holdMembers'
+
+	// miss keeps why a record of the field is not found in C's record.
+	function miss(mutates self, p ast.Project, field ast.FieldInfo, d cheader.CDebugTypes, record cheader.CRecordId, library Count)
+		var names = StringArray.create(0)
+		self.recordsIn(p, t: field.ty, names: names)
+		let name = try names.first() otherwise return
+		missing.insert(name.clone(), value: MissingField.make(library, cName: d.ctypes().recordText(record), field: field.name.clone()))
+	end 'miss'
+
+	// matchOf is C's field of a field of the declarations at offset: the one of its name, the fields of the unnamed member that it
+	// is, or, where the record of C's calls it otherwise, the record at its offset.
+	function matchOf(p ast.Project, field ast.FieldInfo, offset Count, d cheader.CDebugTypes, record cheader.CRecordId) returns FieldMatch
+		if let at = try fieldNamed(d.ctypes().recordAt(record), name: field.name) 'named'
+			return FieldMatch.field(at)
+		end 'named'
+		if let places = try self.flattenedPlaces(p, t: field.ty, record: d.ctypes().recordAt(record)) 'unnamed'
+			let first = try places.first() otherwise panic("driver: an unnamed member with no field in C's record")
+			if offsetOfField(d.ctypes().recordAt(record), at: first) == offset then return FieldMatch.members(places.clone())
+		end 'unnamed'
+		if let at = try recordFieldAt(d, record: record, offset: offset) 'placed'
+			return FieldMatch.field(at)
+		end 'placed'
+		return FieldMatch.absent
+	end 'matchOf'
+
+	// flattenedPlaces are the places in C's record of the fields of the record t, where it has each of them by name.
+	function flattenedPlaces(p ast.Project, t ast.TypeID, record cheader.CRecord) returns project.CountList throws Miss
+		match self.shapeOf(p, t: t) 'shape'
+			record then return try self.recordPlaces(p, t: t, record: record)
+			scalar or
+			address or
+			text or
+			repeated then throw Miss.notFound
+		end 'shape'
+	end 'flattenedPlaces'
+
+	function recordPlaces(p ast.Project, t ast.TypeID, record cheader.CRecord) returns project.CountList throws Miss
+		var places = project.CountList.create(0)
+		for field in fieldsOf(p, t: t) 'fields'
+			if let at = try fieldNamed(record, name: field.name) 'named'
+				places.push(at)
+			end 'named' else 'within'
+				places.append(try self.flattenedPlaces(p, t: field.ty, record: record))
+			end 'within'
+		end 'fields'
+		if places.isEmpty() then throw Miss.notFound
+		return places
+	end 'recordPlaces'
+
+	// offsetsOf are those of C's record, one for each field that the record t has for it: the fields of an unnamed member that C's
+	// record holds itself are one, at the offset of the first.
+	function offsetsOf(p ast.Project, t ast.TypeID, d cheader.CDebugTypes, record cheader.CRecordId) returns safeffigen.FieldOffsets
+		var within = table.IntMap.new() as table.IntMap with bool
+		let own = self.fieldOffsets(p, t: t)
+		for (i, field) in fieldsOf(p, t: t).enumerated() 'fields'
+			match self.matchOf(p, field: field, offset: table.itemAt(own, at: i as Count), d: d, record: record) 'match'
+				members(places) then absorb(within, places: places)
+				field or
+				absent then continue 'fields'
+			end 'match'
+		end 'fields'
+		var offsets = safeffigen.FieldOffsets.create(0)
+		for (at, field) in d.ctypes().recordAt(record).fields.enumerated() 'offsets'
+			if not within.has(at as Count) then offsets.push(field.offset)
+		end 'offsets'
+		return offsets
+	end 'offsetsOf'
+
+	// isShown is whether a test that holds the record t to the layout there fails.
+	function isShown(p ast.Project, t ast.TypeID, there safeffigen.TestedRecord) returns bool
+		let here = ast.valueInC(p, ms: ast.ModuleState.ofProject(), from: scope, t: t)
+		let offsets = self.fieldOffsets(p, t: t)
+		if here.size != there.size or offsets.count() != there.offsets.count() then return true
+		for (i, offset) in offsets.enumerated() 'offsets'
+			if table.itemAt(there.offsets, at: i as Count) != offset then return true
+		end 'offsets'
+		return match there.alignment 'alignment'
+			unknown gives false
+			bytes(count) gives here.alignment != count
+		end 'alignment'
+	end 'isShown'
+
+	// isUnlike is whether `check`'s comparison says of a match that the record is not C's.
+	function isUnlike(mutates self, p ast.Project, found RecordMatch, d cheader.CDebugTypes, program ComparedProgram, library String) returns bool
+		let value = crossings.value(p, ms: ast.ModuleState.ofProject(), t: self.typeNamed(found.name))
+		let declared = PlacedName.make(found.name.clone(), at: ast.ErrorLocation.make("", line: 0, col: 0))
+		var reading = FunctionReading.of(declared, site: HeaderSite.unplaced, source: ReadingSource.debugInformation(library.clone()))
+		var run = HeaderRun.of(program)
+		compareBytes(reading, run: run, d: d, here: value, id: found.typeId, place: ReadingPlace.ofResult(CrossingResult.voidResult), rule: found.rule)
+		return reading.has(HeaderFindingKind.difference)
+	end 'isUnlike'
+end 'DeclaredRecords'
+
+function absorb(mutates within table.IntMap with bool, places project.CountList)
+	for (i, at) in places.enumerated() 'members'
+		if i > 0 then within.insert(at, value: true)
+	end 'members'
+end 'absorb'
+
+function offsetOfField(record cheader.CRecord, at Count) returns Count
+	return (try record.fields.get(at) otherwise panic("driver: a field past the last one")).offset
+end 'offsetOfField'
+
+// recordFieldAt is the place of the one field of C's record at offset that is a record or an array of them.
+function recordFieldAt(d cheader.CDebugTypes, record cheader.CRecordId, offset Count) returns Count throws Miss
+	var held = project.CountList.create(0)
+	for (at, field) in d.ctypes().recordAt(record).fields.enumerated() 'fields'
+		if field.offset != offset then continue 'fields'
+		var inner = field.typeId
+		while d.ctypes().isArray(inner) 'arrays'
+			inner = try d.ctypes().elementOf(inner) otherwise panic("driver: an array with no element")
+		end 'arrays'
+		if d.ctypes().isRecord(inner) then held.push(at as Count)
+	end 'fields'
+	if held.count() != 1 then throw Miss.notFound
+	return held.first()
+end 'recordFieldAt'
+
+function nameOf(p ast.Project, t ast.TypeID) returns String
+	let ms = ast.ModuleState.ofProject()
+	return ast.typeName(ms.types, reads: p.types, t: t)
+end 'nameOf'
+
+function fieldsOf(p ast.Project, t ast.TypeID) returns ast.FieldInfoList
+	let ms = ast.ModuleState.ofProject()
+	return ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).fields.clone()
+end 'fieldsOf'
+
+// fieldNamed is the place of C's field that a field of the declarations, called name, was written for: the one of that name, or
+// where the declarations write it otherwise the only one whose name is the same but for its style.
+function fieldNamed(record cheader.CRecord, name String) returns Count throws Miss
+	var alike = project.CountList.create(0)
+	for (at, field) in record.fields.enumerated() 'fields'
+		let there = safeffigen.fieldName(field, at: at as Count)
+		if there == name then return at as Count
+		if bareName(there) == bareName(name) then alike.push(at as Count)
+	end 'fields'
+	if alike.count() != 1 then throw Miss.notFound
+	return alike.first()
+end 'fieldNamed'
+
+// compiledAlone is the program that is the one file at path, whose text is given and declares no `main`.
+function compiledAlone(path String, consumes text String, options Options, mutates errs diag.ErrorList) returns ast.Project
+	var alone = bareOptions(options)
+	alone.owesNoMain = true
+	alone.checksTests = false
+	var p = projectFor(alone)
+	let first = p.moduleCount()
+	let memory = project.discoverSourceInto(p, path: path, text: text, errs: errs)
+	_ = compileDiscovered(p, memory: memory, first: first, ready: Ready.none(), goal: goalOf("", options: alone), output: "", options: alone, errs: errs)
+	return p
+end 'compiledAlone'
+
+// comparedRecords is what the debug information of the library says of the records among wanted, which the run of plan writes.
+// written is the text that the declarations will hold, in which each line of a difference is placed, at path.
+function comparedRecords(plan DeclarationsPlan, wanted StringArray, written String, path String, options Options) returns GeneratedRecords
+	var request = requestOf(plan.line, reading: plan.reading)
+	request.standsInMarks = true
+	var alone as safeffigen.ForeignFile
+	match consumes safeffigen.generate(plan.reading.listing.clone(), library: readLibrary(plan.line, reading: plan.reading), request: request, bare: plan.bare.program) 'generated'
+		written(file) then alone = file
+		refused(why) then return GeneratedRecords.uncompared("the records are not compared with the debug information: {why}")
+	end 'generated'
+	var errs = diag.ErrorList.create(0)
+	let p = compiledAlone(path, text: alone.text.clone(), options: options, errs: errs)
+	if errs.count() > 0 then return GeneratedRecords.uncompared("the records are not compared with the debug information: the declarations do not compile by themselves: {table.itemAt(errs, at: 0).message}")
+	let declared = foreignLibraryTypes(p)
+	let findings = lookedUp(declaredLibraryTypes(p, types: declared), search: entrySearch(plan.line, library: plan.reading.library, options: options), disk: LibraryDisk.new())
+	var check = LayoutCheck.of(options.target)
+	let program = ComparedProgram.of(p, types: declared, defines: options.defines)
+	let types = check.answersFor(program, findings: findings)
+	var records = DeclaredRecords.of(p, arrays: alone.parameterArrays, library: try declared.first() otherwise panic("driver: declarations with no foreign type"))
+	var tested = StringArray.create(0)
+	var isTested = RecordNames.new()
+	for name in wanted 'wanted'
+		if not records.has(name) then continue 'wanted'
+		tested.push(name.clone())
+		isTested.insert(name.clone(), value: true)
+	end 'wanted'
+	var passing = PassingFunctions.new()
+	var differing = LayoutAnswers.create(0)
+	for (t, compared) in program.types.enumerated() 'types'
+		for (f, here) in compared.functions.enumerated() 'functions'
+			var names = StringArray.create(0)
+			for name in passedRecords(here.parameters, result: here.result) 'passed'
+				records.recordsIn(p, t: records.typeNamed(name), names: names)
+			end 'passed'
+			if names.isEmpty() then continue 'functions'
+			let layout = table.itemAt(table.itemAt(types, at: t as Count), at: f as Count).clone()
+			match layout 'layout'
+				unasked then break
+				answered(answer) then holdRecords(records, p: p, check: check, answer: answer)
+			end 'layout'
+			var isWritten = false
+			for name in names 'names'
+				isWritten = isWritten or isTested.has(name)
+			end 'names'
+			if isWritten then addDiffering(differing, layout: layout)
+			passing.add(PassingFunction.make(here.declared.symbol.clone(), records: names, answer: layout))
+		end 'functions'
+	end 'types'
+	let tests = layoutTests(p, records: records, check: check, program: program, wanted: tested, passing: passing, typeName: plan.line.typeName)
+	var failures = StringArray.create(0)
+	for library in check.report.libraries 'libraries'
+		match library.reading 'reading'
+			refused or
+			damaged then failures.push(shownLine(library))
+			read or
+			none or
+			notRead then continue 'libraries'
+		end 'reading'
+	end 'libraries'
+	return GeneratedRecords.made(tests, differences: placedDifferences(differing, written: written, path: path), failures: failures)
+end 'comparedRecords'
+
+// PassingFunction is a function of the declarations that passes records, and what the debug information says of it.
+type PassingFunction implements Cloneable
+	var name as String
+	var records as StringArray
+	var answer as FunctionLayout
+
+	static function make(consumes name String, consumes records StringArray, consumes answer FunctionLayout) returns Self
+		return Self{name: name, records: records, answer: answer}
+	end 'make'
+end 'PassingFunction'
+
+typealias PassingList = Array with PassingFunction
+
+// PassingFunctions are those functions, and for each record the places of those that pass it.
+type PassingFunctions
+	var functions as PassingList
+	var byRecord as table.StringMap with project.CountList
+
+	static function new() returns Self
+		return Self{functions: PassingList.create(0), byRecord: table.StringMap.new()}
+	end 'new'
+
+	function add(mutates self, consumes passing PassingFunction)
+		for name in passing.records 'records'
+			var places = try byRecord.copied(name) otherwise project.CountList.create(0)
+			places.push(functions.count())
+			byRecord.insert(name.clone(), value: places)
+		end 'records'
+		functions.push(passing)
+	end 'add'
+end 'PassingFunctions'
+
+// passedRecords are the names of the records that the parameters and the result pass, those of the functions that C calls among them.
+function passedRecords(parameters Crossings, result CrossingResult) returns StringArray
+	var names = StringArray.create(0)
+	for crossing in parameters 'parameters'
+		addPassedRecords(names, crossing: crossing)
+	end 'parameters'
+	match result 'result'
+		returned(crossing) then addPassedRecords(names, crossing: crossing)
+		voidResult then break
+	end 'result'
+	return names
+end 'passedRecords'
+
+function addPassedRecords(mutates names StringArray, crossing Crossing)
+	match crossing.form 'form'
+		record(value) then addRecordName(names, value: value)
+		behind(value, _) then addRecordName(names, value: value)
+		elements(element, _) then addRecordName(names, value: element)
+		callback(called) then names.append(passedRecords(called.parameters, result: called.result))
+		number or
+		address or
+		text or
+		pointer then return
+	end 'form'
+end 'addPassedRecords'
+
+function addRecordName(mutates names StringArray, value CrossingValue)
+	if value.isRecord then names.push(value.name.clone())
+end 'addRecordName'
+
+// holdRecords walks each record that the comparison of a function held to a type of C.
+function holdRecords(mutates records DeclaredRecords, p ast.Project, check LayoutCheck, answer LayoutAnswer)
+	match table.itemAt(check.opened, at: answer.library) 'library'
+		held(d, _) then holdCompared(records, p: p, d: d, answer: answer)
+		nothing then panic("driver: a function is answered by a library that no types were read of")
+	end 'library'
+end 'holdRecords'
+
+function holdCompared(mutates records DeclaredRecords, p ast.Project, d cheader.CDebugTypes, answer LayoutAnswer)
+	for compared in answer.records 'records'
+		records.isAlignmentOpen = compared.isAlignmentOpen
+		records.hold(p, t: records.typeNamed(compared.name), d: d, c: compared.typeId, library: answer.library, rule: compared.rule)
+	end 'records'
+end 'holdCompared'
+
+function addDiffering(mutates differing LayoutAnswers, layout FunctionLayout)
+	match layout 'layout'
+		unasked then return
+		answered(answer) then differing.push(answer.clone())
+	end 'layout'
+end 'addDiffering'
+
+// placedDifferences are `check`'s lines of the differences of the functions, each placed where written declares it. A function that
+// written does not declare, as one that a name of the directory keeps out, has none.
+function placedDifferences(differing LayoutAnswers, written String, path String) returns String
+	if differing.isEmpty() then return ""
+	let places = declaredPlaces(written, path: path)
+	var lines = StringArray.create(0)
+	for answer in differing 'functions'
+		let at = try places.copied(answer.declared.name) otherwise continue 'functions'
+		var declared = answer.declared.clone()
+		declared.at = at.clone()
+		for finding in answer.findings 'findings'
+			if finding.kind == HeaderFindingKind.difference then lines.push(findingLine(finding, function_: declared))
+		end 'findings'
+	end 'functions'
+	return lines.joined(separator: "")
+end 'placedDifferences'
+
+// declaredPlaces are where the text of the declarations, at path, declares each foreign function, by its name.
+function declaredPlaces(written String, path String) returns table.StringMap with ast.ErrorLocation
+	var places = table.StringMap.new() as table.StringMap with ast.ErrorLocation
+	for (at, line) in written.split("\n").enumerated() 'lines'
+		let text = line.trimStart()
+		let opened = try text.cutPrefix(foreignFunctionWords) otherwise continue 'lines'
+		let parts = opened.split("(")
+		let name = try parts.first() otherwise continue 'lines'
+		let indent = try line.byteLength() - text.byteLength() otherwise panic("driver: a line shorter than its own text")
+		places.insert(name.clone(), value: ast.ErrorLocation.make(path.clone(), line: table.successor(at as Count), col: table.successor(indent)))
+	end 'lines'
+	return places
+end 'declaredPlaces'
+
+let foreignFunctionWords = "foreign function "
+
+// displayedName is what the tests and the report call a library: the name of its file, which is the same on every host.
+function displayedName(library DebugLibrary) returns String
+	return ast.lastComponent(library.name).clone()
+end 'displayedName'
+
+// debugSourceName is what a run says a library's layouts are read from: the library, and the file apart that holds them.
+function debugSourceName(library DebugLibrary) returns String
+	let shown = library.apartShown()
+	let apart = ast.lastComponent(shown)
+	if apart.isEmpty() then return displayedName(library)
+	return "{displayedName(library)} ({apart})"
+end 'debugSourceName'
+
+// shownLine is `check`'s line of a library, with each file called by its name.
+function shownLine(library DebugLibrary) returns String
+	let shown = library.apartShown()
+	return library.lineAs(displayedName(library), failed: ast.lastComponent(shown).clone())
+end 'shownLine'
+
+// absenceOf is why a library's debug information gives no layout.
+function absenceOf(library DebugLibrary) returns String
+	let name = displayedName(library)
+	return match library.reading 'reading'
+		none gives "{name} has no debug information" if library.missing.isEmpty() else "{name} has no debug information: {library.missingReason()}"
+		notRead or
+		refused or
+		damaged gives shownLine(library).trimEnd().clone()
+		read panic("driver: debug information that was read is not absent")
+	end 'reading'
+end 'absenceOf'
+
+// layoutTests are a test of each record among wanted that the debug information has, and why each other has none.
+function layoutTests(p ast.Project, mutates records DeclaredRecords, check LayoutCheck, program ComparedProgram, wanted StringArray, passing PassingFunctions, typeName String) returns safeffigen.LayoutTests
+	let primary = try check.report.libraries.first() otherwise panic("driver: declarations whose library was not asked for its debug information")
+	if not check.report.libraries.containsWhere(function(library DebugLibrary) gives library.reading.isRead()) then return safeffigen.LayoutTests.unread(absenceOf(primary))
+	var tested = safeffigen.TestedRecords.create(0)
+	var untested = safeffigen.UntestedRecords.create(0)
+	var named = StringArray.create(0)
+	for name in wanted 'wanted'
+		try 'layout'
+			let record = try testedRecord(name, p: p, records: records, check: check, program: program, passing: passing, typeName: typeName)
+			let source = debugSourceName(table.itemAt(check.report.libraries, at: try firstMatchOf(record.name, records: records) otherwise panic("driver: a tested record that nothing matched")))
+			if not named.contains(source) then named.push(source)
+			tested.push(record)
+		end 'layout' otherwise (why) 'untested'
+			match why 'why'
+				because(reason) then untested.push(safeffigen.UntestedRecord.make(name.clone(), why: reason.clone()))
+			end 'why'
+		end 'untested'
+	end 'wanted'
+	if named.isEmpty() then named.push(debugSourceName(primary))
+	return safeffigen.LayoutTests.read(named.joined(separator: " and "), tested: tested, untested: untested)
+end 'layoutTests'
+
+// firstMatchOf is the place of the library in whose debug information a record was first matched.
+function firstMatchOf(name String, records DeclaredRecords) returns Count throws Miss
+	let places = try records.byName.copied(name) otherwise throw Miss.notFound
+	return table.itemAt(records.matches, at: try places.first() otherwise throw Miss.notFound).library
+end 'firstMatchOf'
+
+// Untested is why no test holds the layout of a record.
+union Untested implements Error
+	because(why String)
+end 'Untested'
+
+// testedRecord is the test of the record called name, of the one layout that the debug information has for it. Where the record
+// differs from it, the test is one that fails.
+function testedRecord(name String, p ast.Project, mutates records DeclaredRecords, check LayoutCheck, program ComparedProgram, passing PassingFunctions, typeName String) returns safeffigen.TestedRecord throws Untested
+	let primary = displayedName(try check.report.libraries.first() otherwise panic("driver: declarations whose library was not asked for its debug information"))
+	if records.arrays.has(name) then throw Untested.because("it is the array of a parameter, of which C has no record")
+	var layouts = safeffigen.TestedRecords.create(0)
+	var places = StringArray.create(0)
+	var unlike = ""
+	// Those with an alignment come first: one without says nothing else of a layout that they have.
+	for isOpen in [false, true] 'alignments'
+		for at in try records.byName.copied(name) otherwise project.CountList.create(0) 'matches'
+			let found = table.itemAt(records.matches, at: at).clone()
+			if found.isAlignmentOpen != isOpen then continue 'matches'
+			let layout = try layoutOf(found, p: p, records: records, check: check)
+			if not layout.definedAt.isEmpty() then places.push(layout.definedAt.clone())
+			if not holdsLayout(layouts, layout: layout, isAlignmentOpen: isOpen) then layouts.push(layout.clone())
+			if isUnlikeThere(found, p: p, records: records, check: check, program: program) then unlike = layout.library.clone()
+		end 'matches'
+	end 'alignments'
+	if layouts.count() == 1 'one'
+		let only = layouts.first().clone()
+		if not unlike.isEmpty() and not records.isShown(p, t: records.typeNamed(name), there: only) then throw Untested.because("it differs from the debug information of {unlike} where no size or offset shows it")
+		return only
+	end 'one'
+	if layouts.count() > 1 'several'
+		let first = layouts.first().clone()
+		throw Untested.because("{first.library}'s debug information has {layouts.count()} layouts of {first.cName}{places.joined(separator: "")}")
+	end 'several'
+	if records.flattened.has(name) then throw Untested.because("it is an unnamed member, whose fields the debug information of {primary} writes in the record that holds it")
+	if let missed = try records.missing.copied(name) 'missed'
+		let library = displayedName(table.itemAt(check.report.libraries, at: missed.library))
+		throw Untested.because("the field `{missed.field}` of {missed.cName} was not found in the debug information of {library}")
+	end 'missed'
+	throw Untested.because(unmatchedReason(name, check: check, passing: passing, typeName: typeName, primary: primary))
+end 'testedRecord'
+
+function isUnlikeThere(found RecordMatch, p ast.Project, mutates records DeclaredRecords, check LayoutCheck, program ComparedProgram) returns bool
+	let library = displayedName(table.itemAt(check.report.libraries, at: found.library))
+	return match table.itemAt(check.opened, at: found.library) 'library'
+		held(d, _) gives records.isUnlike(p, found: found, d: d, program: program, library: library)
+		nothing panic("driver: a record is matched in a library that no types were read of")
+	end 'library'
+end 'isUnlikeThere'
+
+// unmatchedReason is why no type of the debug information is that of a record that no field leads to: what is said of a function
+// that passes it, where the debug information has the function.
+function unmatchedReason(name String, check LayoutCheck, passing PassingFunctions, typeName String, primary String) returns String
+	var library = primary.clone()
+	var holder = ""
+	let places = try passing.byRecord.copied(name) otherwise return "no function of `{typeName}` passes it"
+	for at in places 'passing'
+		let function_ = table.itemAt(passing.functions, at: at).clone()
+		match function_.answer 'answer'
+			unasked then continue 'passing'
+			answered(answer) then library = displayedName(table.itemAt(check.report.libraries, at: answer.library))
+		end 'answer'
+		if not isDescribed(function_.answer) then continue 'passing'
+		holder = function_.name.clone()
+		if let cName = try undefinedInUnit(function_.answer, name: name) 'lacked'
+			return "the unit of '{function_.name}' in {library} does not define {cName}"
+		end 'lacked'
+		if let said = try saidAgainst(function_.answer) 'said'
+			return "'{function_.name}' {said}"
+		end 'said'
+	end 'passing'
+	if not holder.isEmpty() then return "it was not found where '{holder}' passes it in the debug information of {library}"
+	return "it is in no debug information of {library}"
+end 'unmatchedReason'
+
+// isDescribed is whether the debug information has a function that was asked for.
+function isDescribed(layout FunctionLayout) returns bool
+	return match layout 'layout'
+		unasked gives false
+		answered(answer) gives answer.status != LayoutStatus.notInDebugInformation
+	end 'layout'
+end 'isDescribed'
+
+// undefinedInUnit is the record or enum of C's that the unit of a function does not define where it passes the record called name.
+function undefinedInUnit(layout FunctionLayout, name String) returns String throws Miss
+	return match layout 'layout'
+		unasked throws Miss.notFound
+		answered(answer) gives try lackedInAnswer(answer, name: name)
+	end 'layout'
+end 'undefinedInUnit'
+
+function lackedInAnswer(answer LayoutAnswer, name String) returns String throws Miss
+	for lacked in answer.lacked 'lacked'
+		if lacked.name == name then return lacked.cName.clone()
+	end 'lacked'
+	throw Miss.notFound
+end 'lackedInAnswer'
+
+// saidAgainst is what is said against a function that the debug information has.
+function saidAgainst(layout FunctionLayout) returns String throws Miss
+	return match layout 'layout'
+		unasked throws Miss.notFound
+		answered(answer) gives try saidAgainstAnswer(answer)
+	end 'layout'
+end 'saidAgainst'
+
+function saidAgainstAnswer(answer LayoutAnswer) returns String throws Miss
+	let finding = try answer.findings.first() otherwise throw Miss.notFound
+	return finding.text.clone()
+end 'saidAgainstAnswer'
+
+// layoutOf is the layout that the debug information has of a matched record.
+function layoutOf(found RecordMatch, p ast.Project, records DeclaredRecords, check LayoutCheck) returns safeffigen.TestedRecord throws Untested
+	let library = displayedName(table.itemAt(check.report.libraries, at: found.library))
+	return match table.itemAt(check.opened, at: found.library) 'library'
+		held(d, _) gives try testedFrom(d, found: found, library: library, p: p, records: records)
+		nothing panic("driver: a record is matched in a library that no types were read of")
+	end 'library'
+end 'layoutOf'
+
+function testedFrom(d cheader.CDebugTypes, found RecordMatch, library String, p ast.Project, records DeclaredRecords) returns safeffigen.TestedRecord throws Untested
+	let held = d.ctypes().recordAt(found.record).clone()
+	if let why = try held.undecided.why() 'undecided'
+		let reason = d.ctypes().undecidedAt(why).clone()
+		if reason.kind == cheader.CUndecidedKind.layouts then throw Untested.because("{library}'s debug information has {reason.why}")
+		throw Untested.because("in {library}'s debug information, {cheader.undecidedText(reason)}")
+	end 'undecided'
+	if not held.isDefined then throw Untested.because("{library}'s debug information has no definition of it")
+	if held.isUnion then throw Untested.because("it is a union in {library}'s debug information")
+	for field in held.fields 'fields'
+		match field.bits 'bits'
+			whole then continue 'fields'
+			bits(_, _) then throw Untested.because("it has bit fields in {library}'s debug information")
+		end 'bits'
+	end 'fields'
+	var definedAt = ""
+	if let position = try d.placeOf(held.place) 'placed'
+		definedAt = " ({ast.lastComponent(position.file)}:{position.line})"
+	end 'placed'
+	let alignment = safeffigen.RecordAlignment.bytes(held.alignment) if held.isAlignmentKnown and not found.isAlignmentOpen else safeffigen.RecordAlignment.unknown
+	let offsets = records.offsetsOf(p, t: records.typeNamed(found.name), d: d, record: found.record)
+	return safeffigen.TestedRecord.make(found.name.clone(), cName: d.ctypes().recordText(found.record), library: library.clone(), definedAt: definedAt, size: held.size, alignment: alignment, offsets: offsets)
+end 'testedFrom'
+
+function holdsLayout(layouts safeffigen.TestedRecords, layout safeffigen.TestedRecord, isAlignmentOpen bool) returns bool
+	for other in layouts 'layouts'
+		if isSamePlacing(other, b: layout) and (isAlignmentOpen or isSameAlignment(other, b: layout)) then return true
+	end 'layouts'
+	return false
+end 'holdsLayout'
+
+function isSamePlacing(a safeffigen.TestedRecord, b safeffigen.TestedRecord) returns bool
+	if a.size != b.size or a.offsets.count() != b.offsets.count() then return false
+	for (i, offset) in a.offsets.enumerated() 'offsets'
+		if table.itemAt(b.offsets, at: i as Count) != offset then return false
+	end 'offsets'
+	return true
+end 'isSamePlacing'
+
+function isSameAlignment(a safeffigen.TestedRecord, b safeffigen.TestedRecord) returns bool
+	return match a.alignment 'first'
+		unknown gives match b.alignment 'second'
+			unknown gives true
+			bytes gives false
+		end 'second'
+		bytes(count) gives match b.alignment 'second'
+			unknown gives false
+			bytes(other) gives count == other
+		end 'second'
+	end 'first'
+end 'isSameAlignment'

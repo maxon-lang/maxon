@@ -13,3 +13,6 @@ const char *version(void);
 ratio half(ratio value);
 enum colour pick(void);
 void *raw(void);
+struct layout { int at; };
+struct offsets { char at; int then; };
+int place(const struct layout *a, const struct offsets *b);

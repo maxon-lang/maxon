@@ -77,18 +77,28 @@ type DebugLibrary
 		return Self{name: objects.shownName(name), file: file, reading: found.reading.clone(), apart: found.files.clone(), supplements: found.supplements.clone(), missing: found.missing.clone()}
 	end 'make'
 
-	// line is what the report says of it. A failure is that of the one file apart that it is said of, or of the library's own.
+	// line is what the report says of it.
 	function line() returns String
-		let failed = "" if apart.count() == 0 else apart.first().shown.clone()
+		return self.lineAs(name, failed: self.apartShown())
+	end 'line'
+
+	// apartShown is what a line calls the first file apart, and nothing where there is none.
+	function apartShown() returns String
+		return "" if apart.count() == 0 else apart.first().shown.clone()
+	end 'apartShown'
+
+	// lineAs is line with the library called library and the file apart called failed. A failure is that of the one file apart that it
+	// is said of, or of the library's own.
+	function lineAs(library String, failed String) returns String
 		let at = "" if failed.isEmpty() else " in {failed}"
 		return match reading 'reading'
-			read(format) gives "layouts read from the debug information of {name} ({format}{shownPlaces("in", places: apart)}{shownPlaces("with", places: supplements)})\n"
-			none gives "{name} has no debug information: {"no" if missing.isEmpty() else "{self.missingReason()}, and no"} layout is compared\n"
-			notRead(reason) gives "{name}'s debug information{at} is not read: {reason}\n"
+			read(format) gives "layouts read from the debug information of {library} ({format}{shownPlaces("in", places: apart)}{shownPlaces("with", places: supplements)})\n"
+			none gives "{library} has no debug information: {"no" if missing.isEmpty() else "{self.missingReason()}, and no"} layout is compared\n"
+			notRead(reason) gives "{library}'s debug information{at} is not read: {reason}\n"
 			refused(reason) gives "{failed} is not read: {reason}\n"
-			damaged(reason) gives "{name}'s debug information{at} is damaged: {reason}\n"
+			damaged(reason) gives "{library}'s debug information{at} is damaged: {reason}\n"
 		end 'reading'
-	end 'line'
+	end 'lineAs'
 
 	function missingReason() returns String
 		return "its PDB {missing} is not there"
@@ -120,9 +130,11 @@ type LayoutAnswer
 	var site as HeaderSite
 	// findings are the differences and what is not decided, or the one of a function that is not there.
 	var findings as HeaderFindings
+	var records as ComparedRecords
+	var lacked as LackedRecords
 
 	static function make(consumes declared PlacedName, library Count, status LayoutStatus, consumes site HeaderSite) returns Self
-		return Self{declared: declared, library: library, status: status, site: site, findings: HeaderFindings.create(0)}
+		return Self{declared: declared, library: library, status: status, site: site, findings: HeaderFindings.create(0), records: ComparedRecords.create(0), lacked: LackedRecords.create(0)}
 	end 'make'
 end 'LayoutAnswer'
 
@@ -374,6 +386,8 @@ function layoutAnswer(here ComparedFunction, declared PlacedName, library Count,
 		inNoHeader gives panic("driver: a function that is found is in no debug information")
 	end 'status'
 	var answer = LayoutAnswer.make(declared.clone(), library: library, status: status, site: reading.site.clone())
+	answer.records = reading.records.clone()
+	answer.lacked = reading.lacked.clone()
 	// The conditions and the notes of a reading are for its header to say.
 	for kind in [HeaderFindingKind.difference, HeaderFindingKind.undecided] 'kinds'
 		for line in reading.lines 'lines'

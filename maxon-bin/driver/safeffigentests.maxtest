@@ -2,7 +2,40 @@
 
 test 'the tests of declarations use no name that the header gives, and compare what can be compared'
 	let file = generatedText("testnames.h", text: headerFixture("testnames.h"), cTarget: cheader.CTarget.x64Windows)
-	let tests = safeffigen.testFilesOf(file, typeName: generatedType, declarations: "testnames.maxon")
+	let tests = safeffigen.testFilesOf(file, typeName: generatedType, declarations: "testnames.maxon", layouts: testedLayouts())
 	expectLines(tests.complete, expected: headerFixture("testnames.complete.txt"), label: "the complete test")
 	expectLines(tests.calls, expected: headerFixture("testnames.calls.txt"), label: "the tests of each function")
 end 'the tests of declarations use no name that the header gives, and compare what can be compared'
+
+// testedLayouts are of records whose names the tests' own would take, and of a library whose name a literal and a test's name must hold.
+function testedLayouts() returns safeffigen.LayoutTests
+	let library = "o'lib\{1\}.so"
+	var tested = safeffigen.TestedRecords.create(0)
+	tested.push(safeffigen.TestedRecord.make("layout", cName: "struct layout", library: library.clone(), definedAt: " (testnames.h:1)", size: 4, alignment: safeffigen.RecordAlignment.bytes(4), offsets: [0] as safeffigen.FieldOffsets))
+	tested.push(safeffigen.TestedRecord.make("offsets", cName: "struct offsets", library: library.clone(), definedAt: "", size: 5, alignment: safeffigen.RecordAlignment.unknown, offsets: [0, 1] as safeffigen.FieldOffsets))
+	var untested = safeffigen.UntestedRecords.create(0)
+	untested.push(safeffigen.UntestedRecord.make("opaque_t", why: "it is in no debug information of {library}"))
+	return safeffigen.LayoutTests.read(library, tested: tested, untested: untested)
+end 'testedLayouts'
+
+// A `safeffi generate` compares records by such a text, so each must compile.
+test 'the declarations compile by themselves with a choice in the place of each mark'
+	var process = TestProcess.start()
+	var options = process.options(checkoutHome())
+	var marked = 0 as Count
+	for fixture in ["callbacks", "names", "pointers", "records", "scalars", "testnames"] 'fixtures'
+		for cTarget in cheader.CTarget.allCases 'targets'
+			let header = "{fixture}.h"
+			var request = safeffigen.GenerationRequest.make(header.clone(), libraryFile: libraryNamed(cTarget), typeName: generatedType.clone(), asker: cheader.Asker.commandLine)
+			request.standsInMarks = true
+			let file = writtenBy(generatedBy([header.clone(), headerFixture(header)], request: request, header: header, cTarget: cTarget))
+			if not file.marks.isEmpty() then marked = table.successor(marked)
+			options.target = foreignTargetOf(cTarget)
+			var errs = diag.ErrorList.create(0)
+			_ = compiledAlone("{fixture}{project.sourceExtension}", text: file.text.clone(), options: options, errs: errs)
+			if errs.count() > 0 then panic("{fixture} for {cTarget.rawValue}: {table.itemAt(errs, at: 0).message}\n{file.text}")
+		end 'targets'
+	end 'fixtures'
+	if marked == 0 then panic("no fixture has a mark to stand in for")
+	process.ended()
+end 'the declarations compile by themselves with a choice in the place of each mark'

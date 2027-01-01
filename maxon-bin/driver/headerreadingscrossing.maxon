@@ -94,6 +94,26 @@ function isByteType(cType ast.CType) returns bool
 	return cType == ast.CType.int8 or cType == ast.CType.uint8
 end 'isByteType'
 
+// CrossingArray is whether a value is a record whose one field is a fixed array, as the declarations of a parameter's array are.
+union CrossingArray
+	other
+	// ofElements has count elements, step bytes apart.
+	ofElements(count Count, step Count)
+
+	// severalOf is how many elements the record has where they are several of size bytes each.
+	function severalOf(size Count) returns Count throws Miss
+		return match self 'array'
+			other throws Miss.notFound
+			ofElements(count, step) gives try manyElements(count, step: step, size: size)
+		end 'array'
+	end 'severalOf'
+end 'CrossingArray'
+
+function manyElements(count Count, step Count, size Count) returns Count throws Miss
+	if count < 2 or step != size then throw Miss.notFound
+	return count
+end 'manyElements'
+
 // CrossingValue is a value of the program as C has it, by value or behind an address.
 type CrossingValue
 	// identity tells the type from every other of the program that crosses (CrossingSource.identityOf).
@@ -104,10 +124,11 @@ type CrossingValue
 	var isRecord as bool
 	var size as Count
 	var alignment as Count
+	var array as CrossingArray
 	var parts as CrossingParts
 
-	static function make(identity Count, consumes name String, consumes declared CrossingDeclaration, value ast.CValue, consumes parts CrossingParts) returns CrossingValue
-		return CrossingValue{identity: identity, name: name, declared: declared, isRecord: value.isRecord, size: value.size, alignment: value.alignment, parts: parts}
+	static function make(identity Count, consumes name String, consumes declared CrossingDeclaration, value ast.CValue, consumes array CrossingArray, consumes parts CrossingParts) returns CrossingValue
+		return CrossingValue{identity: identity, name: name, declared: declared, isRecord: value.isRecord, size: value.size, alignment: value.alignment, array: array, parts: parts}
 	end 'make'
 
 	// isOfFields is whether the value is a record, whose parts have names, and no fixed array.
@@ -301,7 +322,7 @@ type CrossingSource
 		let held = ast.valueInC(p, ms: ms, from: from, t: t)
 		var parts = CrossingParts.create(0)
 		addCrossingParts(parts, p: p, ms: ms, from: from, t: t, at: CrossingPart.whole(crossingTypeText(p, ms: ms, t: t, brand: ast.Branding.unbranded)))
-		return CrossingValue.make(self.identityOf(t), name: ast.typeName(ms.types, reads: p.types, t: t), declared: try CrossingDeclaration.named(placedType(p, ms: ms, t: t)) otherwise CrossingDeclaration.unnamed, value: held, parts: parts)
+		return CrossingValue.make(self.identityOf(t), name: ast.typeName(ms.types, reads: p.types, t: t), declared: try CrossingDeclaration.named(placedType(p, ms: ms, t: t)) otherwise CrossingDeclaration.unnamed, value: held, array: crossingArray(p, ms: ms, from: from, t: t), parts: parts)
 	end 'value'
 
 	function callback(mutates self, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns CrossingFunction
@@ -319,6 +340,28 @@ type CrossingSource
 		return CrossingFunction.make(ast.typeName(ms.types, reads: p.types, t: t), library: ast.typeName(ms.types, reads: p.types, t: library), parameters: parameters, result: result)
 	end 'callback'
 end 'CrossingSource'
+
+function crossingArray(p ast.Project, ms ast.ModuleState, from ast.ForeignScope, t ast.TypeID) returns CrossingArray
+	return match ast.foreignShape(p, ms: ms, from: from, t: t) 'shape'
+		record(offsets) gives onlyArray(p, ms: ms, from: from, t: t, offsets: offsets)
+		scalar or
+		address or
+		text or
+		repeated gives CrossingArray.other
+	end 'shape'
+end 'crossingArray'
+
+function onlyArray(p ast.Project, ms ast.ModuleState, from ast.ForeignScope, t ast.TypeID, offsets ast.COffsets) returns CrossingArray
+	if offsets.count() != 1 then return CrossingArray.other
+	let field = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).fieldAt(0).ty
+	return match ast.foreignShape(p, ms: ms, from: from, t: field) 'shape'
+		repeated(_, count, step) gives CrossingArray.ofElements(count, step: step)
+		scalar or
+		address or
+		text or
+		record gives CrossingArray.other
+	end 'shape'
+end 'onlyArray'
 
 function isAccepted(crossing ast.ForeignCrossing) returns bool
 	return match crossing 'crossing'

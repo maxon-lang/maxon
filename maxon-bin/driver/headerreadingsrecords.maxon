@@ -97,23 +97,49 @@ type CValueBytes
 	end 'make'
 
 	// of are those of a value of the type id that here is held to by the rule, and fails where C's has more parts than are told apart. The
-	// type has a size.
-	static function of(types cheader.CTypes, id cheader.CTypeId, here CrossingValue, rule BytesRule) returns CValueBytes throws Miss
+	// type has a size. countIsLost is of a source that says no count of the elements of a parameter, which it has as a pointer: a record
+	// of one array whose elements are what is pointed at then stands for as many of them.
+	static function of(types cheader.CTypes, id cheader.CTypeId, here CrossingValue, rule BytesRule, countIsLost bool) returns CValueBytes throws Miss
 		let size = try types.sizeOf(id) otherwise panic("CTypes.sizeOf found nothing")
+		if countIsLost and rule == BytesRule.several 'lost'
+			if let count = try here.array.severalOf(size) 'elements'
+				return try CValueBytes.repeated(types, id: id, count: count, size: size)
+			end 'elements'
+		end 'lost'
 		if let cType = try types.scalarOf(id) 'number'
 			let isRun = rule == BytesRule.several and here.isRecord and cType != ast.CType.pointer and here.size >= size
 			var count = 1 as Count
 			if isRun then count = try here.size / size otherwise panic("driver: a number of C with no size")
 			return CValueBytes.make([CBytes.alone(cType, typeId: id, count: count)], size: target.product(size, b: count))
 		end 'number'
-		let parts = try types.partsOf(id) otherwise throw Miss.notFound
-		var list = CBytesList.create(0)
-		for part in parts 'parts'
-			list.push(CBytes.of(part))
-		end 'parts'
-		return CValueBytes.make(list, size: size)
+		return CValueBytes.make(try partBytes(types, id: id), size: size)
 	end 'of'
+
+	// repeated are those of count values of the type id, of size bytes each, one after another.
+	static function repeated(types cheader.CTypes, id cheader.CTypeId, count Count, size Count) returns CValueBytes throws Miss
+		if count > ast.maxCLeaves then throw Miss.notFound
+		let one = try partBytes(types, id: id)
+		var list = CBytesList.create(0)
+		for at in 0 upto count 'elements'
+			for part in one 'parts'
+				var placed = part.clone()
+				placed.offset = target.sum(part.offset, b: target.product(at, b: size))
+				list.push(placed)
+			end 'parts'
+			if list.count() > ast.maxCLeaves then throw Miss.notFound
+		end 'elements'
+		return CValueBytes.make(list, size: target.product(size, b: count))
+	end 'repeated'
 end 'CValueBytes'
+
+function partBytes(types cheader.CTypes, id cheader.CTypeId) returns CBytesList throws Miss
+	let parts = try types.partsOf(id) otherwise throw Miss.notFound
+	var list = CBytesList.create(0)
+	for part in parts 'parts'
+		list.push(CBytes.of(part))
+	end 'parts'
+	return list
+end 'partBytes'
 
 typealias HeaderConditions = Array with HeaderCondition
 
@@ -308,6 +334,7 @@ end 'BytesWalk'
 // compareBytes adds to r what keeps the value here from having the bytes of one of C's type id at place by the rule. The type is
 // decided and has a size.
 function compareBytes(mutates r FunctionReading, run HeaderRun, d cheader.CPlacedTypes, here CrossingValue, id cheader.CTypeId, place ReadingPlace, rule BytesRule)
+	if here.isRecord then r.records.push(ComparedRecord.make(here.name.clone(), typeId: id, rule: rule))
 	if here.isRecord 'told'
 		if let record = try d.ctypes().recordOf(id) 'record'
 			if let user = try run.differenceAt(here.identity, record: record, byValue: rule == BytesRule.passed) 'before'
@@ -316,7 +343,7 @@ function compareBytes(mutates r FunctionReading, run HeaderRun, d cheader.CPlace
 			end 'before'
 		end 'record'
 	end 'told'
-	let bytes = try CValueBytes.of(d.ctypes(), id: id, here: here, rule: rule) otherwise 'many'
+	let bytes = try CValueBytes.of(d.ctypes(), id: id, here: here, rule: rule, countIsLost: r.source.isOfRecords()) otherwise 'many'
 		r.undecideHere("{place.onlyHere()}, and {cValueName(d.ctypes(), id: id)} has more parts than are compared", parameter: place.parameter)
 		return
 	end 'many'

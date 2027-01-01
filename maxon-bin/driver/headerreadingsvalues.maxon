@@ -26,6 +26,8 @@ let whereWritten = "; where it does, write 'mutates'"
 function compareValue(mutates r FunctionReading, run HeaderRun, d cheader.CPlacedTypes, here Crossing, there CUse, place ReadingPlace)
 	if r.source.isOfRecords() and not here.passesRecord() then return
 	let at = place.against(d.ctypes(), id: there.written)
+	keepLacked(r, types: d.ctypes(), here: here, id: there.typeId)
+	keepUnaligned(r, types: d.ctypes(), here: here, id: there.typeId)
 	if undecideValue(r, d: d, id: there.typeId, place: at) then return
 	match here.form 'form'
 		number(cType) then compareNumber(r, types: d.ctypes(), cType: cType, id: there.typeId, place: at)
@@ -38,6 +40,49 @@ function compareValue(mutates r FunctionReading, run HeaderRun, d cheader.CPlace
 		callback(called) then compareCallback(r, run: run, d: d, here: called, id: there.typeId, place: at)
 	end 'form'
 end 'compareValue'
+
+// keepLacked keeps the record that here passes where C's there, of the type id, is or points at what the function's unit does
+// not define.
+function keepLacked(mutates r FunctionReading, types cheader.CTypes, here Crossing, id cheader.CTypeId)
+	match here.form 'form'
+		record(value) then keepLackedValue(r, types: types, value: value, id: id)
+		behind(value, _) then keepLackedValue(r, types: types, value: value, id: try types.pointedAt(id) otherwise return)
+		elements(element, _) then keepLackedValue(r, types: types, value: element, id: try types.pointedAt(id) otherwise return)
+		number or
+		address or
+		text or
+		pointer or
+		callback then return
+	end 'form'
+end 'keepLacked'
+
+function keepLackedValue(mutates r FunctionReading, types cheader.CTypes, value CrossingValue, id cheader.CTypeId)
+	if not value.isRecord then return
+	let why = try types.undecidedByValue(id) otherwise return
+	let held = types.undecidedAt(why).clone()
+	if held.kind == cheader.CUndecidedKind.elsewhere then r.lacked.push(LackedRecord.make(value.name.clone(), cName: held.subject.clone()))
+end 'keepLackedValue'
+
+// keepUnaligned keeps the record that here passes by value where only an alignment that nothing states keeps C's, of the type
+// id, from being compared: its size and offsets are known, though the function is not decided.
+function keepUnaligned(mutates r FunctionReading, types cheader.CTypes, here Crossing, id cheader.CTypeId)
+	match here.form 'form'
+		record(value) then keepUnalignedValue(r, types: types, value: value, id: id)
+		number or
+		address or
+		behind or
+		elements or
+		text or
+		pointer or
+		callback then return
+	end 'form'
+end 'keepUnaligned'
+
+function keepUnalignedValue(mutates r FunctionReading, types cheader.CTypes, value CrossingValue, id cheader.CTypeId)
+	if not value.isRecord then return
+	let record = try types.recordOf(id) otherwise return
+	if types.recordAt(record).isByValueByAlignment then r.records.push(ComparedRecord.make(value.name.clone(), typeId: id, rule: BytesRule.one, isAlignmentOpen: true))
+end 'keepUnalignedValue'
 
 // compareResult adds to r what keeps a result, or none, from being C's there.
 function compareResult(mutates r FunctionReading, run HeaderRun, d cheader.CPlacedTypes, here CrossingResult, there cheader.CTypeId, place ReadingPlace)

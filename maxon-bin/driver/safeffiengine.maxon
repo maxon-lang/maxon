@@ -64,12 +64,14 @@ type GenerationPlan
 	var present as safeffigen.DirectoryDeclarations
 	var comparison as Comparison
 	var tests as TestsWritten
+	// records are what the debug information of the library says of the records that are written.
+	var records as GeneratedRecords
 	// newFiles and changes are what writeDeclarations writes, none of either where nothing is.
 	var newFiles as NewFiles
 	var changes as SourceWrites
 
 	static function make(consumes header String, isNew bool, consumes generated safeffigen.ForeignFile, consumes added StringArray, consumes declared StringArray, consumes present safeffigen.DirectoryDeclarations, consumes comparison Comparison, consumes tests TestsWritten, consumes newFiles NewFiles, consumes changes SourceWrites) returns Self
-		return Self{header: header, isNew: isNew, generated: generated, added: added, declared: declared, present: present, comparison: comparison, tests: tests, newFiles: newFiles, changes: changes}
+		return Self{header: header, isNew: isNew, generated: generated, added: added, declared: declared, present: present, comparison: comparison, tests: tests, records: GeneratedRecords.none(), newFiles: newFiles, changes: changes}
 	end 'make'
 
 	function writes() returns bool
@@ -778,15 +780,18 @@ function newGeneration(plan DeclarationsPlan, generated safeffigen.ForeignFile, 
 	var changes = SourceWrites.create(0)
 	plan.addWrite(files, changes: changes)
 	var tests = TestsWritten.none
+	let records = comparedRecords(plan, wanted: generated.writtenNames, written: generated.text, path: pathInProgram(place, path: line.output), options: options)
 	if line.tests 'tests'
 		let complete = "{testsStemOf(line.output)}{ast.testFileExtension}"
 		let calls = callsPathOf(line.output)
-		let texts = safeffigen.testFilesOf(generated, typeName: line.typeName, declarations: fileNameOf(line.output, system: hostTarget().system))
+		let texts = safeffigen.testFilesOf(generated, typeName: line.typeName, declarations: fileNameOf(line.output, system: hostTarget().system), layouts: records.tests)
 		files.push(NewFile.make(try ast.outputPathOf(complete), text: texts.complete.clone()))
 		files.push(NewFile.make(try ast.outputPathOf(calls), text: texts.calls.clone()))
 		tests = TestsWritten.files(complete, calls: calls)
 	end 'tests'
-	return PlannedGeneration.planned(GenerationPlan.ofFile(plan, generated: generated, comparison: Comparison.unchecked, tests: tests, newFiles: files, changes: changes))
+	var made = GenerationPlan.ofFile(plan, generated: generated, comparison: Comparison.unchecked, tests: tests, newFiles: files, changes: changes)
+	made.records = records
+	return PlannedGeneration.planned(made)
 end 'newGeneration'
 
 // addedGeneration is the run over declarations that are there: what a compile and the check of their directory, as it is and
@@ -798,8 +803,11 @@ function addedGeneration(plan DeclarationsPlan, additions safeffigen.ForeignAddi
 	var tests = TestsWritten.none
 	var files = NewFiles.create(0)
 	var changes = SourceWrites.create(0)
+	var records = GeneratedRecords.none()
 	if isWritten 'written'
 		plan.addWrite(files, changes: changes)
+		let written = try plan.written() otherwise panic("driver: declarations that lack nothing are written")
+		records = comparedRecords(plan, wanted: additions.declarationNames, written: written, path: pathInProgram(place, path: line.output), options: options)
 		if line.tests 'tests'
 			let calls = callsPathOf(line.output)
 			if let added = try safeffigen.addedCallTests(additions, present: present.declared, typeName: line.typeName, declarations: fileNameOf(line.output, system: hostTarget().system)) 'added'
@@ -817,7 +825,9 @@ function addedGeneration(plan DeclarationsPlan, additions safeffigen.ForeignAddi
 			end 'added'
 		end 'tests'
 	end 'written'
-	return PlannedGeneration.planned(GenerationPlan.ofAdditions(plan, additions: additions, present: present, comparison: comparison, tests: tests, newFiles: files, changes: changes))
+	var made = GenerationPlan.ofAdditions(plan, additions: additions, present: present, comparison: comparison, tests: tests, newFiles: files, changes: changes)
+	made.records = records
+	return PlannedGeneration.planned(made)
 end 'addedGeneration'
 
 // callsMisplaced rejects a file of calls at path that cannot take tests: it is another file of the run, or one that is

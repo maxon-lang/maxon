@@ -880,6 +880,7 @@ extension CDebugTypes
 		var members = DebugMembers.create(0)
 		var alignments = DebugAlignments.none()
 		var byValue = CBlame.clean
+		var isOfAlignment = true
 		held.size = from.bytes
 		for at in 0 upto from.fieldCount 'fields'
 			let field = debug.fieldAt(target.sum(from.firstField, b: at)).clone()
@@ -890,6 +891,7 @@ extension CDebugTypes
 			end 'undecided'
 			try types.requireByValue(read) otherwise (fault) 'byValue'
 				blameWith(byValue, fault: fault)
+				if not self.isOpenByAlignment(read.typeId) then isOfAlignment = false
 			end 'byValue'
 			let member = try self.bitsOf(read, at: field.at, size: from.bytes)
 			self.align(alignments, member: member, stated: field.alignment)
@@ -917,8 +919,16 @@ extension CDebugTypes
 		end 'unknown'
 		try byValue.check() otherwise (fault) 'passed'
 			held.byValue = CDecision.undecided(self.note(CUndecidedKind.contents, subject: taggedText("union" if held.isUnion else "struct", tag: held.tag, alias: held.alias), why: fault.why(), place: fault.place()))
+			held.isByValueByAlignment = isOfAlignment
 		end 'passed'
 	end 'layOut'
+
+	// isOpenByAlignment is whether a member's type is a record that only an alignment keeps a call from being decided for.
+	function isOpenByAlignment(id CTypeId) returns bool
+		if types.isWithoutElements(id) then return false
+		let record = try types.recordOf(id) otherwise return false
+		return types.recordAt(record).isByValueByAlignment
+	end 'isOpenByAlignment'
 
 	// memberOf is a field with its type, whose own records have their layouts first.
 	function memberOf(mutates self, field objects.DebugField, place Place, depth Count) returns CMember throws UnlaidOut

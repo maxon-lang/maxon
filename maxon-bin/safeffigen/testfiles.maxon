@@ -1,5 +1,6 @@
-// The two files of tests of the declarations of a header: a complete one, that the library has every function, and one with a
-// test of each function whose values nothing declares, so that one compile asks for the first of each test's.
+// The two files of tests of the declarations of a header: a complete one, that the library has every function and lays its records
+// out as the declarations do, and one with a test of each function whose values nothing declares, so that one compile asks for the
+// first of each test's.
 
 export type ForeignTests
 	export let complete as String
@@ -9,6 +10,113 @@ export type ForeignTests
 		return ForeignTests{complete: complete, calls: calls}
 	end 'of'
 end 'ForeignTests'
+
+// RecordAlignment is what the test of a layout holds the alignment of a record to: none where debug information leaves it unknown.
+export union RecordAlignment implements Cloneable
+	unknown
+	bytes(count Count)
+end 'RecordAlignment'
+
+export typealias FieldOffsets = Array with Count
+
+// TestedRecord is a record of the declarations as the debug information of a library has it.
+export type TestedRecord implements Cloneable
+	// name is the declarations' and cName C's, `struct padded`.
+	export let name as String
+	export let cName as String
+	export let library as String
+	// definedAt is ` (file:line)`, and empty where the debug information places the record nowhere.
+	export let definedAt as String
+	export let size as Count
+	export let alignment as RecordAlignment
+	export let offsets as FieldOffsets
+
+	export static function make(consumes name String, consumes cName String, consumes library String, consumes definedAt String, size Count, consumes alignment RecordAlignment, consumes offsets FieldOffsets) returns TestedRecord
+		return TestedRecord{name: name, cName: cName, library: library, definedAt: definedAt, size: size, alignment: alignment, offsets: offsets}
+	end 'make'
+end 'TestedRecord'
+
+export typealias TestedRecords = Array with TestedRecord
+
+// UntestedRecord is a record of the declarations that no test holds the layout of.
+export type UntestedRecord implements Cloneable
+	export let name as String
+	export let why as String
+
+	export static function make(consumes name String, consumes why String) returns UntestedRecord
+		return UntestedRecord{name: name, why: why}
+	end 'make'
+end 'UntestedRecord'
+
+export typealias UntestedRecords = Array with UntestedRecord
+
+// LayoutTests are what the complete file of tests holds of the layouts of the records that the declarations write.
+export union LayoutTests implements Cloneable
+	// unread is that of a library whose debug information gives no layout, with why.
+	unread(why String)
+	read(libraries String, tested TestedRecords, untested UntestedRecords)
+
+	// said is what stands after the words for the test of the functions.
+	export function said() returns String
+		return match self 'tests'
+			unread(why) gives "; {noLayoutTest}: {why}"
+			read(libraries, tested, untested) gives saidOfRead(libraries, tested: tested.count(), untested: untested.count())
+		end 'tests'
+	end 'said'
+
+	// untestedLines name each record that no test holds.
+	export function untestedLines() returns StringArray
+		return match self 'tests'
+			unread gives StringArray.create(0)
+			read(_, _, untested) gives namedLines(untested)
+		end 'tests'
+	end 'untestedLines'
+
+	export function records() returns TestedRecords
+		return match self 'tests'
+			unread gives TestedRecords.create(0)
+			read(_, tested, _) gives tested.clone()
+		end 'tests'
+	end 'records'
+
+	// headLines are the comments that the file of tests says of its records.
+	function headLines() returns StringArray
+		var lines = StringArray.create(0)
+		match self 'tests'
+			unread(why) then lines.push(commentLine("No test holds the layout of a record: {why}."))
+			read(libraries, tested, untested) then lines.append(readHeadLines(libraries, tested: tested.count(), untested: untested.count()))
+		end 'tests'
+		for line in self.untestedLines() 'untested'
+			lines.push(commentLine(line))
+		end 'untested'
+		return lines
+	end 'headLines'
+end 'LayoutTests'
+
+function saidOfRead(libraries String, tested Count, untested Count) returns String
+	if tested > 0 then return ", and {testsOf(tested)} from the debug information of {libraries}"
+	return "" if untested == 0 else "; {noLayoutTest}"
+end 'saidOfRead'
+
+function readHeadLines(libraries String, tested Count, untested Count) returns StringArray
+	if tested > 0 then return [commentLine("The numbers of each test of a layout are those of the debug information of {libraries}, not the header's.")]
+	if untested == 0 then return StringArray.create(0)
+	return [commentLine("No test holds the layout of a record.")]
+end 'readHeadLines'
+
+function namedLines(untested UntestedRecords) returns StringArray
+	var lines = StringArray.create(0)
+	for record in untested 'records'
+		lines.push("not in a layout test: `{record.name}`: {record.why}")
+	end 'records'
+	return lines
+end 'namedLines'
+
+let noLayoutTest = "no test holds the layout of a record"
+
+function testsOf(records Count) returns String
+	return "a test of the layout of 1 record" if records == 1 else "tests of the layouts of {records} records"
+end 'testsOf'
 
 // unknownPrefix starts each name that a test of a function leaves for the user to declare.
 let unknownPrefix = "decide"
@@ -24,8 +132,11 @@ type TestNames
 	let missing as String
 	let expected as String
 	let done as String
-	// taken are those and the names of the declarations, which no parameter's name may then be.
-	var taken as StringArray
+	let layout as String
+	let offsets as String
+	// taken are those and the names of the declarations, which no parameter's name may then be: held as a set, since each function
+	// asks it of each of its parameters.
+	var taken as table.StringMap with bool
 
 	static function of(topNames StringArray) returns TestNames
 		var scope = scopeOf(topNames)
@@ -37,9 +148,16 @@ type TestNames
 		let missing = localName(scope, wanted: "missing")
 		let expected = localName(scope, wanted: "{unknownPrefix}Result")
 		let done = localName(scope, wanted: "{unknownPrefix}Done")
-		var taken = topNames.clone()
-		taken.append([lib.clone(), result.clone(), failure.clone(), name.clone(), reason.clone(), missing.clone(), expected.clone(), done.clone()])
-		return TestNames{lib: lib, result: result, failure: failure, name: name, reason: reason, missing: missing, expected: expected, done: done, taken: taken}
+		let layout = localName(scope, wanted: "layout")
+		let offsets = localName(scope, wanted: "offsets")
+		var taken = table.StringMap.new() as table.StringMap with bool
+		for held in topNames 'top'
+			taken.insert(held.clone(), value: true)
+		end 'top'
+		for held in [lib.clone(), result.clone(), failure.clone(), name.clone(), reason.clone(), missing.clone(), expected.clone(), done.clone(), layout.clone(), offsets.clone()] 'own'
+			taken.insert(held.clone(), value: true)
+		end 'own'
+		return TestNames{lib: lib, result: result, failure: failure, name: name, reason: reason, missing: missing, expected: expected, done: done, layout: layout, offsets: offsets, taken: taken}
 	end 'of'
 
 	// unknowns are the names that stand for the arguments of the parameters, in their order.
@@ -49,8 +167,8 @@ type TestNames
 			let first = part.name.sliceBytes(0, endPos: 1).clone().toUpper()
 			wanted.push(WantedName.made("{unknownPrefix}{first}{part.name.sliceBytes(1, endPos: part.name.byteLength())}", place: syntax.NamedPlace.local))
 		end 'parameters'
-		var scope = scopeOf(taken)
-		return scope.give(wanted, takes: takesLocal)
+		var scope = ScopeNames.new()
+		return scope.give(wanted, takes: function(place syntax.NamedPlace, name String) gives takesLocal(place, name: name) and not taken.has(name))
 	end 'unknowns'
 end 'TestNames'
 
@@ -73,23 +191,24 @@ function takesLocal(place syntax.NamedPlace, name String) returns bool
 	return syntax.takesName(place, name: name)
 end 'takesLocal'
 
-// testFilesOf are the files of tests of file, whose foreign type typeName stands in the file declarations.
-export function testFilesOf(file ForeignFile, typeName String, declarations String) returns ForeignTests
+// testFilesOf are the files of tests of file, whose foreign type typeName stands in the file declarations and whose records
+// layouts speaks of.
+export function testFilesOf(file ForeignFile, typeName String, declarations String, layouts LayoutTests) returns ForeignTests
 	let names = TestNames.of(file.topNames)
 	var calls = StringArray.create(0)
 	for written in file.functions 'functions'
 		calls.push(callTest(written, file: file, names: names, typeName: typeName))
 	end 'functions'
-	return ForeignTests.of(formattedSource(testsLabel, text: completeText(names, typeName: typeName, declarations: declarations)), calls: formattedSource(testsLabel, text: callsText(calls, typeName: typeName, declarations: declarations)))
+	return ForeignTests.of(formattedSource(testsLabel, text: completeText(names, typeName: typeName, declarations: declarations, layouts: layouts)), calls: formattedSource(testsLabel, text: callsText(calls, typeName: typeName, declarations: declarations)))
 end 'testFilesOf'
 
 function testBlock(title String, lines StringArray) returns String
 	return "test '{title}'\n{lines.joined()}end '{title}'\n"
 end 'testBlock'
 
-function completeText(names TestNames, typeName String, declarations String) returns String
+function completeText(names TestNames, typeName String, declarations String, layouts LayoutTests) returns String
 	var head = [commentLine("The test of `{typeName}` in {declarations}, written by `maxon safeffi generate`: the library has every function that it declares.")]
-	head.push(commentLine("No test holds the layout of a record: Maxon reads no layout from a library's debug information."))
+	head.append(layouts.headLines())
 	var lines = ["\tvar {names.lib} = try {typeName}.open() otherwise ({names.failure}) 'unopened'\n"]
 	lines.push("\t\tmatch {names.failure} 'failure'\n")
 	lines.push("\t\t\tsymbolNotFound({names.name}) then panic(\"the library lacks \{{names.name}\}\")\n")
@@ -100,8 +219,45 @@ function completeText(names TestNames, typeName String, declarations String) ret
 	lines.push("\t\tpanic(\"the library does not answer: \{{names.failure}\}\")\n\tend 'unanswered'\n")
 	lines.push("\t{names.lib}.close()\n")
 	lines.push("\tif not {names.missing}.isEmpty() then panic(\"the library lacks \{{names.missing}.joined(\", \")\}\")\n")
-	return "{head.joined(separator: "\n")}\n\n{testBlock("the library has every function that {typeName} declares", lines: lines)}"
+	var blocks = [testBlock("the library has every function that {typeName} declares", lines: lines)]
+	for record in layouts.records() 'records'
+		blocks.push(layoutTest(record, names: names))
+	end 'records'
+	return "{head.joined(separator: "\n")}\n\n{blocks.joined(separator: "\n")}"
 end 'completeText'
+
+// layoutTest holds C's layout of a record to the numbers of the library's debug information.
+function layoutTest(record TestedRecord, names TestNames) returns String
+	let name = record.name.clone()
+	let cName = quotedWithin(record.cName)
+	let library = quotedWithin(record.library)
+	var offsets = StringArray.create(0)
+	for offset in record.offsets 'offsets'
+		offsets.push("{offset}")
+	end 'offsets'
+	let there = offsets.joined(separator: ", ")
+	var lines = ["\tlet {names.layout} = {name}.{ast.layoutInCMember}\n"]
+	lines.push("\tif {names.layout}.size != {record.size} then panic(\"{name} has \{{names.layout}.size\} bytes in C, and {cName} has {record.size} in {library}\")\n")
+	match record.alignment 'alignment'
+		bytes(count) then lines.push("\tif {names.layout}.alignment != {count} then panic(\"{name} is at a multiple of \{{names.layout}.alignment\} in C, and {cName} of {count} in {library}\")\n")
+		unknown then break
+	end 'alignment'
+	lines.push("\tlet {names.offsets} = {names.layout}.offsets.joined(separator: \", \")\n")
+	lines.push("\tif {names.offsets} != \"{there}\" then panic(\"the fields of {name} are at [\{{names.offsets}\}] in C, and those of {cName} at [{there}] in {library}\")\n")
+	let title = titleWithin("{name} is laid out as {record.cName} in {record.library}")
+	return "{commentLine("{record.cName}: from the debug information of {record.library}{record.definedAt}")}\n{testBlock(title, lines: lines)}"
+end 'layoutTest'
+
+// quotedWithin is text as it stands inside a literal, which C's names and a file's name neither end nor interpolate into.
+function quotedWithin(text String) returns String
+	let literal = literalText(text)
+	return literal.sliceBytes(1, endPos: try literal.byteLength() - 1 otherwise panic("safeffigen: a literal with no quotation marks")).clone()
+end 'quotedWithin'
+
+// titleWithin is text as the name of a test holds it.
+function titleWithin(text String) returns String
+	return table.shownText(text, most: mostCommentBytes).replace("\\", with: "\\\\").replace("'", with: "\\'")
+end 'titleWithin'
 
 // AddedCallTests are the tests of the added functions that the directory has no test of, alone and as a whole file.
 export type AddedCallTests

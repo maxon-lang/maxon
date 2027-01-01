@@ -1,0 +1,313 @@
+// `safeffi generate --tests` writes a test of the layout of each record, its numbers from the debug information of the library. The
+// libraries are those of tests/support/objects/debug, which are read on every host. A written test runs where the library of x64 Linux
+// loads, and is compiled on every other host.
+
+let LayoutsCaseDirName = "cli-safeffi-generate-tests-hold-the-layouts"
+
+let LayoutsTarget = "--target=x64-linux"
+
+let LayoutsLibrary = "libshapes.so"
+
+let LayoutsTestsName = "decls.maxtest"
+
+// layoutsCase is a header of records over a library of tests/support/objects/debug, which the command line calls named, beside the
+// tree.
+function layoutsCase(name String, header String, fixture String, named String = LayoutsLibrary) returns SafeffiCase
+	let staged = SafeffiCase.stagedAlone("{LayoutsCaseDirName}-{name}", files: [harness.TreeFile.make("shapes.h", content: header)], libraries: StringArray.create(0))
+	staged.stageBeside(named, content: checkedLibraryBytes("debug/{fixture}"))
+	return staged
+end 'layoutsCase'
+
+// written runs `safeffi generate` of the header of a case, holds it to the code and to what it says, and gives the file of tests that
+// is beside the declarations.
+function written(generating SafeffiCase, said String, code ExitInt = 0, library String = LayoutsLibrary, target String = LayoutsTarget, more StringArray = ["--tests"]) returns String throws TestFailure
+	var flags = [librarySpelledBeside(library), "--type=Shapes", "--output=decls.maxon"]
+	flags.append(more.clone())
+	let ran = generating.generate("shapes.h", flags: flags, target: target)
+	try Expect.isTrue(ran.status.exitedWith(code), message: "`maxon safeffi generate` {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+	try Expect.equal(harness.withoutCarriageReturns(ran.stdout), expected: said)
+	try Expect.equal(ran.stderr, expected: "")
+	if more.isEmpty() then return ""
+	return harness.fileText(generating.treeCase.tree.join(LayoutsTestsName))
+end 'written'
+
+// settle decides the mark of each function's parameter `r` by its choice of a record, as the author of a wrapper would.
+function settle(generating SafeffiCase, functions StringArray, records StringArray) throws TestFailure
+	var text = harness.fileText(generating.treeCase.tree.join("decls.maxon"))
+	for (at, name) in functions.enumerated() 'functions'
+		let record = try records.get(at) otherwise panic("the gate could not run — a function with no record")
+		let marked = "{name}(r DecidePointer)"
+		try Expect.equal(text.split(marked).count(), expected: 2 as Count, message: "`{marked}` is not once in:\n{text}")
+		text = text.replace(marked, with: "{name}(mutates r {record})")
+	end 'functions'
+	harness.writeStagedFile(generating.treeCase.tree.join("decls.maxon"), content: text)
+end 'settle'
+
+// ranWrittenTests is `maxon test` of the written file of tests on a host of x64 Linux, which loads the library, and on any other a
+// compile of it for x64 Linux, which passes.
+function ranWrittenTests(generating SafeffiCase) returns MxCollectedOutput
+	#if os(Linux) and arch(x64)
+		var variables = EnvMap.create()
+		variables.upsert("LD_LIBRARY_PATH", value: "{generating.treeCase.root.path}")
+		return harness.spawnCompiler(["test", LayoutsTestsName], staged: generating.treeCase.tree, environment: harness.compilerEnvironment(variables))
+	#else
+		return harness.spawnCompiler(["test", LayoutsTestsName, "--compile-only", LayoutsTarget], staged: generating.treeCase.tree)
+	#endif
+end 'ranWrittenTests'
+
+// layoutTest is the written test of the record of the declarations called name, which is C's cName at a line of a source.
+function layoutTest(name String, cName String, definedAt String, size Count, alignment Count, offsets String, library String = LayoutsLibrary, isAligned bool = true) returns String
+	var lines = ["// {cName}: from the debug information of {library} ({definedAt})", "test '{name} is laid out as {cName} in {library}'"]
+	lines.push("\tlet layout = {name}.layoutInC")
+	lines.push("\tif layout.size != {size} then panic(\"{name} has \{layout.size\} bytes in C, and {cName} has {size} in {library}\")")
+	if isAligned then lines.push("\tif layout.alignment != {alignment} then panic(\"{name} is at a multiple of \{layout.alignment\} in C, and {cName} of {alignment} in {library}\")")
+	lines.push("\tlet offsets = layout.offsets.joined(separator: \", \")")
+	lines.push("\tif offsets != \"{offsets}\" then panic(\"the fields of {name} are at [\{offsets\}] in C, and those of {cName} at [{offsets}] in {library}\")")
+	lines.push("end '{name} is laid out as {cName} in {library}'")
+	return "{lines.joined(separator: "\n")}\n"
+end 'layoutTest'
+
+let LayoutsOtherTargetLine = "for another target, run `maxon safeffi check <dir> --header=shapes.h --target=<arch>-<os>`\n"
+
+let LayoutsCallsLine = "wrote decls_calls.maxtest: a test of each function for you to finish, where each `decide` name stands\n"
+
+let LayoutsAgreeingHeader = "struct padded \{ char a; int b; char c; long long d; short e; \};\nstruct inner \{ short x; int y; \};\nstruct outer \{ char tag; struct inner in; struct deeper \{ char c; struct inner two[2]; \} deep; \};\nstruct smallest \{ char only; \};\nint use_padded(struct padded *r);\nint use_outer(const struct outer *r);\nint use_smallest(struct smallest r[2]);\n"
+
+function layoutsAgreeingSaid() returns String
+	return "wrote decls.maxon: `Shapes`, 3 functions of shapes.h for x64-linux\nwrote decls.maxtest: a test that the library has every function of `Shapes`, and tests of the layouts of 5 records from the debug information of libshapes.so\nnot in a layout test: `use_smallest_r`: it is the array of a parameter, of which C has no record\n{LayoutsCallsLine}2 places to decide, marked in the file with its choices:\n- use_padded: r\n- use_outer: r\nassumptions:\n- C declares `struct smallest [2]`: exactly 2 elements; where C takes another number, write `Array with smallest`\n    use_smallest(r)\n{LayoutsOtherTargetLine}"
+end 'layoutsAgreeingSaid'
+
+// The debug information says a pointer for a parameter that C declares as an array, so that the record of the array is no difference.
+test 'safeffi generate --tests writes a test of each record from the debug information, which passes against the library'
+	let generating = layoutsCase("agreeing", header: LayoutsAgreeingHeader, fixture: "elf-x64/gcc-dw4.so")
+	let tests = try written(generating, said: layoutsAgreeingSaid())
+	let head = "// The test of `Shapes` in decls.maxon, written by `maxon safeffi generate`: the library has every function that it declares.\n// The numbers of each test of a layout are those of the debug information of libshapes.so, not the header's.\n// not in a layout test: `use_smallest_r`: it is the array of a parameter, of which C has no record\n\n"
+	try Expect.isTrue(tests.startsWith(head), message: "the head of the file of tests:\n{tests}")
+	let records = [layoutTest("padded", cName: "struct padded", definedAt: "shapes.c:21", size: 32, alignment: 8, offsets: "0, 4, 8, 16, 24"), layoutTest("inner", cName: "struct inner", definedAt: "shapes.c:48", size: 8, alignment: 4, offsets: "0, 4"), layoutTest("outer", cName: "struct outer", definedAt: "shapes.c:49", size: 32, alignment: 4, offsets: "0, 4, 12"), layoutTest("deeper", cName: "struct deeper", definedAt: "shapes.c:49", size: 20, alignment: 4, offsets: "0, 4"), layoutTest("smallest", cName: "struct smallest", definedAt: "shapes.c:106", size: 1, alignment: 1, offsets: "0")]
+	try Expect.isTrue(tests.endsWith("end 'the library has every function that Shapes declares'\n\n{records.joined(separator: "\n")}"), message: "the tests of the layouts:\n{tests}")
+	try settle(generating, functions: ["use_padded", "use_outer"], records: ["padded", "outer"])
+	let ran = ranWrittenTests(generating)
+	try Expect.isTrue(ran.status.exitedWith(0), message: "the written tests {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+	#if os(Linux) and arch(x64)
+		try Expect.contains(ran.stdout, needle: " 6 pass\n", message: "the written tests did not all pass:\n{ran.stdout}")
+	#endif
+	generating.discard()
+end 'safeffi generate --tests writes a test of each record from the debug information, which passes against the library'
+
+// `struct outer` of the header has its first two fields the other way round, which moves them and neither its size nor its third.
+let LayoutsMovedHeader = "struct inner \{ short x; int y; \};\nstruct outer \{ struct inner in; char tag; struct deeper \{ char c; struct inner two[2]; \} deep; \};\nint use_outer(const struct outer *r);\n"
+
+let LayoutsMovedDifference = "./decls.maxon:53:2: 'use_outer' differs from the debug information of libshapes.so (shapes.c:124): parameter 1 'r' is outer here and struct outer * there: field 1 'in_.x' is CInt16 at byte 0 here and char at byte 0 there (shapes.c:49)\n"
+
+let LayoutsMovedWrote = "wrote decls.maxon: `Shapes`, 1 function of shapes.h for x64-linux\n"
+
+function layoutsMovedMarks() returns String
+	return "1 place to decide, marked in the file with its choices:\n- use_outer: r\n{LayoutsOtherTargetLine}"
+end 'layoutsMovedMarks'
+
+test 'safeffi generate of a header that moved a field exits 1, and its test fails against the numbers of the library'
+	let generating = layoutsCase("moved", header: LayoutsMovedHeader, fixture: "elf-x64/gcc-dw4.so")
+	let said = "{LayoutsMovedWrote}wrote decls.maxtest: a test that the library has every function of `Shapes`, and tests of the layouts of 3 records from the debug information of libshapes.so\n{LayoutsCallsLine}{layoutsMovedMarks()}{LayoutsMovedDifference}"
+	let tests = try written(generating, said: said, code: 1)
+	try Expect.contains(tests, needle: layoutTest("outer", cName: "struct outer", definedAt: "shapes.c:49", size: 32, alignment: 4, offsets: "0, 4, 12"), message: "the test of the moved record does not hold the numbers of the library:\n{tests}")
+	try settle(generating, functions: ["use_outer"], records: ["outer"])
+	let ran = ranWrittenTests(generating)
+	#if os(Linux) and arch(x64)
+		try Expect.isTrue(ran.status.exitedWith(1), message: "the written tests {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+		try Expect.contains("{ran.stdout}{ran.stderr}", needle: "the fields of outer are at [0, 8, 12] in C, and those of struct outer at [0, 4, 12] in libshapes.so", message: "the test did not fail of the moved field:\n{ran.stdout}{ran.stderr}")
+	#else
+		try Expect.isTrue(ran.status.exitedWith(0), message: "the written tests {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+	#endif
+	generating.discard()
+end 'safeffi generate of a header that moved a field exits 1, and its test fails against the numbers of the library'
+
+test 'safeffi generate without --tests says the difference of a record too, and exits 1'
+	let generating = layoutsCase("untested-moved", header: LayoutsMovedHeader, fixture: "elf-x64/gcc-dw4.so")
+	_ = try written(generating, said: "{LayoutsMovedWrote}{layoutsMovedMarks()}{LayoutsMovedDifference}", code: 1, more: StringArray.create(0))
+	generating.discard()
+end 'safeffi generate without --tests says the difference of a record too, and exits 1'
+
+let LayoutsTwoRecordsHeader = "struct undescribed \{ int a; int b; \};\nstruct twin \{ long long wide; char b; int a; \};\nint use_undescribed(struct undescribed *r);\nint use_other_twin(struct twin *r);\n"
+
+test 'safeffi generate --tests names a record that is passed by a function of no debug information'
+	let generating = layoutsCase("partly", header: LayoutsTwoRecordsHeader, fixture: "elf-x64/clang-partly.so", named: "libpartly.so")
+	let left = "not in a layout test: `undescribed`: it is in no debug information of libpartly.so\n"
+	let said = "wrote decls.maxon: `Shapes`, 2 functions of shapes.h for x64-linux\nwrote decls.maxtest: a test that the library has every function of `Shapes`, and a test of the layout of 1 record from the debug information of libpartly.so\n{left}{LayoutsCallsLine}2 places to decide, marked in the file with its choices:\n- use_undescribed: r\n- use_other_twin: r\n{LayoutsOtherTargetLine}"
+	let tests = try written(generating, said: said, library: "libpartly.so")
+	try Expect.contains(tests, needle: "// {left}", message: "the head of the file does not name the record:\n{tests}")
+	try Expect.contains(tests, needle: layoutTest("twin", cName: "struct twin", definedAt: "shapes_other.c:12", size: 16, alignment: 8, offsets: "0, 8, 12", library: "libpartly.so"), message: "the record that the library describes has no test:\n{tests}")
+	try Expect.isFalse(tests.contains("undescribed.layoutInC"), message: "a record in no debug information has a test:\n{tests}")
+	generating.discard()
+end 'safeffi generate --tests names a record that is passed by a function of no debug information'
+
+// CodeView writes the fields of an unnamed member in the record that holds it, so that the member is no record of it.
+test 'safeffi generate --tests holds the record of an unnamed member of CodeView as one field'
+	let header = "struct flat \{ int kind; struct \{ char low; long long high; \}; char tail; \};\nint use_flat(const struct flat *r);\n"
+	let generating = layoutsCase("flattened", header: header, fixture: "coff/flat.lib", named: "flat.lib")
+	let said = "wrote decls.maxon: `Shapes`, 1 function of shapes.h for x64-windows\nwrote decls.maxtest: a test that the library has every function of `Shapes`, and a test of the layout of 1 record from the debug information of flat.lib\nnot in a layout test: `flat_field2`: it is an unnamed member, whose fields the debug information of flat.lib writes in the record that holds it\n{LayoutsCallsLine}1 place to decide, marked in the file with its choices:\n- use_flat: r\n{LayoutsOtherTargetLine}"
+	let tests = try written(generating, said: said, library: "flat.lib", target: X64WindowsFlag)
+	try Expect.contains(tests, needle: layoutTest("flat", cName: "struct flat", definedAt: "flat.c:3", size: 32, alignment: 8, offsets: "0, 8, 24", library: "flat.lib"), message: "the unnamed member's fields are not one:\n{tests}")
+	try settle(generating, functions: ["use_flat"], records: ["flat"])
+	let compiled = harness.spawnCompiler(["test", LayoutsTestsName, "--compile-only", X64WindowsFlag], staged: generating.treeCase.tree)
+	try Expect.isTrue(compiled.status.exitedWith(0), message: "the written tests do not compile:\n{compiled.stdout}{compiled.stderr}")
+	generating.discard()
+end 'safeffi generate --tests holds the record of an unnamed member of CodeView as one field'
+
+let LayoutsPaddedHeader = "struct padded \{ char a; int b; char c; long long d; short e; \};\nint use_padded(struct padded *r);\n"
+
+// expectNoLayouts holds `safeffi generate --tests` over a library whose debug information gives no layout to why, in the file of tests
+// and on standard output.
+function expectNoLayouts(name String, fixture String, why String, code ExitInt = 0) throws TestFailure
+	let generating = layoutsCase(name, header: LayoutsPaddedHeader, fixture: fixture)
+	let said = "wrote decls.maxon: `Shapes`, 1 function of shapes.h for x64-linux\nwrote decls.maxtest: a test that the library has every function of `Shapes`; no test holds the layout of a record: {why}\n{LayoutsCallsLine}1 place to decide, marked in the file with its choices:\n- use_padded: r\n{LayoutsOtherTargetLine}"
+	let tests = try written(generating, said: said, code: code)
+	try Expect.contains(tests, needle: "\n// No test holds the layout of a record: {why}.\n", message: "the head of the file does not say why:\n{tests}")
+	try Expect.isFalse(tests.contains("layoutInC"), message: "a layout is tested with no numbers:\n{tests}")
+	generating.discard()
+end 'expectNoLayouts'
+
+test 'safeffi generate --tests says why no test holds a layout, and fails only where the debug information is damaged'
+	try expectNoLayouts("stripped", fixture: "elf-x64/stripped.so", why: "libshapes.so has no debug information")
+	try expectNoLayouts("zstd", fixture: "elf-x64/gcc-dw5-gz-zstd.so", why: "libshapes.so's debug information is not read: it is compressed with zstd, which Maxon does not read")
+	let generating = layoutsCase("damaged", header: LayoutsPaddedHeader, fixture: "elf-x64/gcc-dw4.so")
+	generating.stageBeside(LayoutsLibrary, content: withLongFirstUnit(checkedLibraryBytes("{ShapesDir}/gcc-dw4.so")))
+	let damaged = "libshapes.so's debug information is damaged: at offset 4 of .debug_info, past the end of what holds it: a unit"
+	let marks = "1 place to decide, marked in the file with its choices:\n- use_padded: r\n{LayoutsOtherTargetLine}"
+	_ = try written(generating, said: "wrote decls.maxon: `Shapes`, 1 function of shapes.h for x64-linux\nwrote decls.maxtest: a test that the library has every function of `Shapes`; no test holds the layout of a record: {damaged}\n{LayoutsCallsLine}{marks}", code: 1)
+	let untested = layoutsCase("damaged-untested", header: LayoutsPaddedHeader, fixture: "elf-x64/gcc-dw4.so")
+	untested.stageBeside(LayoutsLibrary, content: withLongFirstUnit(checkedLibraryBytes("{ShapesDir}/gcc-dw4.so")))
+	_ = try written(untested, said: "wrote decls.maxon: `Shapes`, 1 function of shapes.h for x64-linux\n{marks}{damaged}\n", code: 1, more: StringArray.create(0))
+	generating.discard()
+	untested.discard()
+end 'safeffi generate --tests says why no test holds a layout, and fails only where the debug information is damaged'
+
+// strippedCase is `struct padded` over the stripped library of tests/support/objects/debug, with the file at debugFixture beside it
+// under the name that its `.gnu_debuglink` has.
+function strippedCase(name String, debugFixture String) returns SafeffiCase
+	let generating = layoutsCase(name, header: LayoutsPaddedHeader, fixture: "elf-x64/stripped.so", named: "stripped.so")
+	generating.stageBeside("stripped.so.debug", content: checkedLibraryBytes("debug/{debugFixture}"))
+	return generating
+end 'strippedCase'
+
+test 'safeffi generate --tests reads the layouts of a stripped library from the debug file beside it, and names that file'
+	let generating = strippedCase("apart", debugFixture: "elf-x64/stripped.so.debug")
+	let said = "wrote decls.maxon: `Shapes`, 1 function of shapes.h for x64-linux\nwrote decls.maxtest: a test that the library has every function of `Shapes`, and a test of the layout of 1 record from the debug information of stripped.so (stripped.so.debug)\n{LayoutsCallsLine}1 place to decide, marked in the file with its choices:\n- use_padded: r\n{LayoutsOtherTargetLine}"
+	let tests = try written(generating, said: said, library: "stripped.so")
+	try Expect.contains(tests, needle: "\n// The numbers of each test of a layout are those of the debug information of stripped.so (stripped.so.debug), not the header's.\n", message: "the head of the file does not name the debug file:\n{tests}")
+	try Expect.contains(tests, needle: layoutTest("padded", cName: "struct padded", definedAt: "shapes.c:21", size: 32, alignment: 8, offsets: "0, 4, 8, 16, 24", library: "stripped.so"), message: "the record has no test from the debug file:\n{tests}")
+	try settle(generating, functions: ["use_padded"], records: ["padded"])
+	let ran = ranWrittenTests(generating)
+	try Expect.isTrue(ran.status.exitedWith(0), message: "the written tests {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+	generating.discard()
+end 'safeffi generate --tests reads the layouts of a stripped library from the debug file beside it, and names that file'
+
+test 'safeffi generate --tests takes no layout from the debug file of another build, and exits 1'
+	let generating = strippedCase("other-build", debugFixture: "elf-x64/gcc-dw4.so")
+	let flags = ["--library=../stripped.so", "--type=Shapes", "--output=decls.maxon", "--tests"]
+	let ran = generating.generate("shapes.h", flags: flags, target: LayoutsTarget)
+	try Expect.isTrue(ran.status.exitedWith(1), message: "`maxon safeffi generate` {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+	let said = harness.withoutCarriageReturns(ran.stdout)
+	let refused = "; no test holds the layout of a record: stripped.so.debug is not read: its build id is "
+	try Expect.contains(said, needle: refused, message: "the debug file of another build is not refused:\n{said}")
+	try Expect.equal(said.split("is not read").count(), expected: 2 as Count, message: "the refusal is not said once:\n{said}")
+	let tests = harness.fileText(generating.treeCase.tree.join(LayoutsTestsName))
+	try Expect.isFalse(tests.contains("layoutInC"), message: "a layout is tested with the numbers of another build:\n{tests}")
+	generating.discard()
+end 'safeffi generate --tests takes no layout from the debug file of another build, and exits 1'
+
+test 'safeffi generate --tests names the PDB of a DLL, and says of one that is not there'
+	for isThere in [true, false] 'libraries'
+		let generating = layoutsCase("pdb-{isThere}", header: LayoutsPaddedHeader, fixture: "msvc/x64/z7/shapes.dll", named: "shapes.dll")
+		if isThere then generating.stageBeside("shapes.pdb", content: checkedLibraryBytes("debug/msvc/x64/z7/shapes.pdb"))
+		let layouts = ", and a test of the layout of 1 record from the debug information of shapes.dll (shapes.pdb)" if isThere else "; no test holds the layout of a record: shapes.dll has no debug information: its PDB shapes.pdb is not there"
+		let said = "wrote decls.maxon: `Shapes`, 1 function of shapes.h for x64-windows\nwrote decls.maxtest: a test that the library has every function of `Shapes`{layouts}\n{LayoutsCallsLine}1 place to decide, marked in the file with its choices:\n- use_padded: r\n{LayoutsOtherTargetLine}"
+		_ = try written(generating, said: said, library: "shapes.dll", target: X64WindowsFlag)
+		generating.discard()
+	end 'libraries'
+end 'safeffi generate --tests names the PDB of a DLL, and says of one that is not there'
+
+// `struct padded` of the header has a float and a double where the library has an int and a long long, and `struct shared_pair` its
+// fields the other way round: every size and offset is the library's.
+test 'safeffi generate --tests writes no test that would pass for a record that differs, and names it'
+	let header = "struct padded \{ char a; float b; char c; double d; short e; \};\nstruct shared_pair \{ int y; int x; \};\nint use_padded(struct padded *r);\nint use_shared_pair(struct shared_pair *r);\n"
+	let generating = layoutsCase("unseen", header: header, fixture: "elf-x64/gcc-dw4.so")
+	let ran = generating.generate("shapes.h", flags: ["--library=../libshapes.so", "--type=Shapes", "--output=decls.maxon", "--tests"], target: LayoutsTarget)
+	try Expect.isTrue(ran.status.exitedWith(1), message: "`maxon safeffi generate` {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+	let said = harness.withoutCarriageReturns(ran.stdout)
+	var left = StringArray.create(0)
+	for name in ["padded", "shared_pair"] 'records'
+		left.push("not in a layout test: `{name}`: it differs from the debug information of libshapes.so where no size or offset shows it\n")
+	end 'records'
+	try Expect.contains(said, needle: "; no test holds the layout of a record\n{left.joined(separator: "")}", message: "the records that differ are not named:\n{said}")
+	let tests = harness.fileText(generating.treeCase.tree.join(LayoutsTestsName))
+	try Expect.isFalse(tests.contains("layoutInC"), message: "a test would pass for a record that differs:\n{tests}")
+	try Expect.contains(tests, needle: "// {left.get(0)}// {left.get(1)}", message: "the head of the file does not name the records:\n{tests}")
+	generating.discard()
+end 'safeffi generate --tests writes no test that would pass for a record that differs, and names it'
+
+// The field of `struct tag_name` that the library calls `nested` has another name in the header.
+test 'safeffi generate --tests finds a record in a field of another name at its offset'
+	let header = "typedef struct \{ int a; char b; \} inside;\nstruct tag_name \{ int value; inside renamed; \};\nint use_tag_name(struct tag_name *r);\n"
+	let generating = layoutsCase("renamed", header: header, fixture: "elf-x64/gcc-dw4.so")
+	let said = "wrote decls.maxon: `Shapes`, 1 function of shapes.h for x64-linux\nwrote decls.maxtest: a test that the library has every function of `Shapes`, and tests of the layouts of 2 records from the debug information of libshapes.so\n{LayoutsCallsLine}1 place to decide, marked in the file with its choices:\n- use_tag_name: r\n{LayoutsOtherTargetLine}"
+	let tests = try written(generating, said: said)
+	try Expect.contains(tests, needle: layoutTest("inside", cName: "unnamed_typedef", definedAt: "shapes.c:90", size: 8, alignment: 4, offsets: "0, 4"), message: "the record of the renamed field has no test:\n{tests}")
+	generating.discard()
+end 'safeffi generate --tests finds a record in a field of another name at its offset'
+
+// The header has the record of `struct tag_name` first, where the library has an int.
+test 'safeffi generate --tests says of a record whose field it does not find that it did not, not that it has no debug information'
+	let header = "typedef struct \{ int a; char b; \} inside;\nstruct tag_name \{ inside moved; int value; \};\nint use_tag_name(struct tag_name *r);\n"
+	let generating = layoutsCase("unfound", header: header, fixture: "elf-x64/gcc-dw4.so")
+	let ran = generating.generate("shapes.h", flags: ["--library=../libshapes.so", "--type=Shapes", "--output=decls.maxon", "--tests"], target: LayoutsTarget)
+	try Expect.isTrue(ran.status.exitedWith(1), message: "`maxon safeffi generate` {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+	let said = harness.withoutCarriageReturns(ran.stdout)
+	try Expect.contains(said, needle: "not in a layout test: `inside`: the field `moved` of struct tag_name was not found in the debug information of libshapes.so\n", message: "the reason of the record:\n{said}")
+	try Expect.isFalse(said.contains("no debug information"), message: "a record that is there is said to be in none:\n{said}")
+	generating.discard()
+end 'safeffi generate --tests says of a record whose field it does not find that it did not, not that it has no debug information'
+
+// The unit of `use_node` only declares `struct node`, and another unit has a record of its own by that tag.
+test 'safeffi generate --tests writes no test of a record that the unit of the function does not define, and names the unit'
+	let generating = layoutsCase("elsewhere", header: "struct node \{ int x; long long y; \};\nint use_node(struct node *r);\n", fixture: "elf-x64/gcc-opaque.so", named: "libq.so")
+	let left = "not in a layout test: `node`: the unit of 'use_node' in libq.so does not define struct node\n"
+	let said = "wrote decls.maxon: `Shapes`, 1 function of shapes.h for x64-linux\nwrote decls.maxtest: a test that the library has every function of `Shapes`; no test holds the layout of a record\n{left}{LayoutsCallsLine}1 place to decide, marked in the file with its choices:\n- use_node: r\n{LayoutsOtherTargetLine}"
+	let tests = try written(generating, said: said, library: "libq.so")
+	try Expect.contains(tests, needle: "// {left}", message: "the head of the file does not name the record:\n{tests}")
+	try Expect.isFalse(tests.contains("layoutInC"), message: "a record is tested by another unit's definition:\n{tests}")
+	generating.discard()
+end 'safeffi generate --tests writes no test of a record that the unit of the function does not define, and names the unit'
+
+// GCC's strict DWARF 4 writes no alignment, so that of `struct halves`, which a call takes by value, may be past its fields'.
+test 'safeffi generate --tests holds a record passed by value whose alignment is not stated, and the records in it, to size and offsets'
+	let header = "struct half \{ long long v; \};\nstruct halves \{ struct half low; struct half high; \};\nlong long use_halves(struct halves v);\n"
+	let generating = layoutsCase("halves", header: header, fixture: "elf-x64/gcc-strict4-halves.so")
+	let said = "wrote decls.maxon: `Shapes`, 1 function of shapes.h for x64-linux\nwrote decls.maxtest: a test that the library has every function of `Shapes`, and tests of the layouts of 2 records from the debug information of libshapes.so\n{LayoutsCallsLine}{LayoutsOtherTargetLine}"
+	let tests = try written(generating, said: said)
+	let records = [layoutTest("half", cName: "struct half", definedAt: "halves.c:4", size: 8, alignment: 0, offsets: "0", isAligned: false), layoutTest("halves", cName: "struct halves", definedAt: "halves.c:5", size: 16, alignment: 0, offsets: "0, 8", isAligned: false)]
+	try Expect.isTrue(tests.endsWith("\n\n{records.joined(separator: "\n")}"), message: "the tests of the layouts:\n{tests}")
+	let ran = ranWrittenTests(generating)
+	try Expect.isTrue(ran.status.exitedWith(0), message: "the written tests {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+	generating.discard()
+end 'safeffi generate --tests holds a record passed by value whose alignment is not stated, and the records in it, to size and offsets'
+
+#if not os(Windows)
+	// A backslash is part of a file's name where it separates nothing.
+	test 'safeffi generate --tests calls a library by its whole name, a backslash in it too'
+		let library = "lib\\q.so"
+		let generating = layoutsCase("backslash", header: LayoutsPaddedHeader, fixture: "elf-x64/gcc-dw4.so", named: library)
+		let said = "wrote decls.maxon: `Shapes`, 1 function of shapes.h for x64-linux\nwrote decls.maxtest: a test that the library has every function of `Shapes`, and a test of the layout of 1 record from the debug information of {library}\n{LayoutsCallsLine}1 place to decide, marked in the file with its choices:\n- use_padded: r\n{LayoutsOtherTargetLine}"
+		_ = try written(generating, said: said, library: library)
+		generating.discard()
+	end 'safeffi generate --tests calls a library by its whole name, a backslash in it too'
+#endif
+
+test 'a second safeffi generate --tests names the added records, whose tests only a new file is given'
+	let header = "struct padded \{ char a; int b; char c; long long d; short e; \};\nstruct shared_pair \{ int x; int y; \};\nint use_padded(struct padded *r);\nint use_shared_pair(struct shared_pair *r);\n"
+	let generating = layoutsCase("second", header: header, fixture: "elf-x64/gcc-dw4.so")
+	let first = try written(generating, said: "wrote decls.maxon: `Shapes`, 1 function of shapes.h for x64-linux\nwrote decls.maxtest: a test that the library has every function of `Shapes`, and a test of the layout of 1 record from the debug information of libshapes.so\n{LayoutsCallsLine}1 place to decide, marked in the file with its choices:\n- use_padded: r\n{LayoutsOtherTargetLine}", more: ["--tests", "--only=use_padded"])
+	let added = "added 1 function of shapes.h to `Shapes` in decls.maxon, for x64-linux:\n    use_shared_pair\nand these declarations that were not there:\n    shared_pair\nadded to decls_calls.maxtest a test of the added function for you to finish, where each `decide` name stands\nnot written: tests of the layouts of `shared_pair`; decls.maxtest is written only with a new file, and `maxon safeffi check` compares them\n2 places to decide, marked with their choices; the declarations are compared with the header once they are settled:\n- use_padded (decls.maxon:38): r\n- use_shared_pair (decls.maxon:42): r\n{LayoutsOtherTargetLine}"
+	let second = try written(generating, said: added, code: 1)
+	try Expect.equal(second, expected: first, message: "a second run wrote the file of tests again")
+	generating.discard()
+end 'a second safeffi generate --tests names the added records, whose tests only a new file is given'

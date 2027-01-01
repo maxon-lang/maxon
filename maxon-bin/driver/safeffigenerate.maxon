@@ -253,14 +253,32 @@ function closingLines(file safeffigen.ForeignFile) returns String
 	return closing
 end 'closingLines'
 
-// testLines say what was done with the files of tests.
-function testLines(tests TestsWritten, line GenerationLine) returns String
-	return match tests 'tests'
+// testLines say what was done with the files of tests, and which records the test of a new one does not hold.
+function testLines(plan GenerationPlan, line GenerationLine) returns String
+	return match plan.tests 'tests'
 		none gives ""
-		files(complete, calls) gives "wrote {complete}: a test that the library has every function of `{line.typeName}`; no test holds the layout of a record\nwrote {calls}: a test of each function for you to finish, where each `decide` name stands\n"
+		files(complete, calls) gives "wrote {complete}: a test that the library has every function of `{line.typeName}`{plan.records.tests.said()}\n{endedLines(plan.records.tests.untestedLines())}wrote {calls}: a test of each function for you to finish, where each `decide` name stands\n"
 		added(calls, count, isNew) gives addedTestLine(calls, count: count, isNew: isNew)
 	end 'tests'
 end 'testLines'
+
+// endedLines are the lines, each ended.
+function endedLines(lines StringArray) returns String
+	let said = lines.joined(separator: "\n")
+	return "" if said.isEmpty() else "{said}\n"
+end 'endedLines'
+
+// unwrittenTestLine names the added records that the debug information has: the test of a new file alone holds their layouts.
+function unwrittenTestLine(plan GenerationPlan, line GenerationLine) returns String
+	if not line.tests then return ""
+	var names = StringArray.create(0)
+	for record in plan.records.tests.records() 'records'
+		names.push("`{record.name}`")
+	end 'records'
+	if names.isEmpty() then return ""
+	let complete = "{testsStemOf(line.output)}{ast.testFileExtension}"
+	return "not written: tests of the layouts of {names.joined(separator: ", ")}; {complete} is written only with a new file, and `maxon {commandline.safeffiCommandName} {commandline.safeffiCheckVerb}` compares them\n"
+end 'unwrittenTestLine'
 
 function addedTestLine(calls String, count Count, isNew bool) returns String
 	let what = "a test of {"the added function" if count == 1 else "each added function"} for you to finish, where each `decide` name stands"
@@ -271,7 +289,7 @@ end 'addedTestLine'
 // reason to leave something out once, with the names it is of, and last the notes on the whole file.
 function writtenReport(plan GenerationPlan, line GenerationLine) returns String
 	let file = plan.generated.clone()
-	var report = "wrote {line.output}: `{line.typeName}`, {counted(file.functions.count(), one: "function", many: "functions")} of {plan.header} for {line.cTarget.rawValue}\n{testLines(plan.tests, line: line)}"
+	var report = "wrote {line.output}: `{line.typeName}`, {counted(file.functions.count(), one: "function", many: "functions")} of {plan.header} for {line.cTarget.rawValue}\n{testLines(plan, line: line)}"
 	if not file.marks.isEmpty() 'marks'
 		var marked = safeffigen.NoteGroups.new()
 		for note in file.marks 'notes'
@@ -333,7 +351,7 @@ function printedGeneration(plan GenerationPlan, line GenerationLine) returns Exi
 	if plan.isNew 'new'
 		if plan.writes() 'written'
 			print(writtenReport(plan, line: line))
-			return 0
+			return printedRecords(plan, line: line, code: 0)
 		end 'written'
 		match plan.comparison 'refused'
 			checked(directory, _) then _ = printedCheck(directory, subject: project.parentDir(line.output), json: false)
@@ -349,8 +367,20 @@ function printedGeneration(plan GenerationPlan, line GenerationLine) returns Exi
 		marked then break
 	end 'comparison'
 	print(additionsReport(plan, line: line, saysTaken: true))
-	return 0 if plan.isSettled() else diagnosticsExitCode
+	return printedRecords(plan, line: line, code: 0 if plan.isSettled() else diagnosticsExitCode)
 end 'printedGeneration'
+
+// printedRecords prints what the debug information says against the records that were written, and gives the code of the run, which
+// is code where it says nothing against them. What the line of a new file of tests has said is not said again.
+function printedRecords(plan GenerationPlan, line GenerationLine, code ExitCode) returns ExitCode
+	print(plan.records.differences)
+	let said = testLines(plan, line: line)
+	for failure in plan.records.failures 'failures'
+		if not said.contains(failure.trimEnd()) then print(failure)
+	end 'failures'
+	let isRefuted = not plan.records.differences.isEmpty() or not plan.records.failures.isEmpty()
+	return diagnosticsExitCode if isRefuted else code
+end 'printedRecords'
 
 // printCheckOf prints the check of the declarations' directory, saying where its lines are of a text that was not written.
 function printCheckOf(directory CheckedDirectory, line GenerationLine, isUnwritten bool)
@@ -374,7 +404,7 @@ function additionsReport(plan GenerationPlan, line GenerationLine, saysTaken boo
 		report = "added {counted(plan.added.count(), one: "function", many: "functions")} of {plan.header} to `{line.typeName}` in {line.output}, for {line.cTarget.rawValue}:\n{memberLines(plan.added)}"
 		if not plan.declared.isEmpty() then report = "{report}and these declarations that were not there:\n{memberLines(plan.declared)}"
 	end 'functions'
-	report = "{report}{testLines(plan.tests, line: line)}{markedLines(plan)}{assumedLines(plan.generated)}"
+	report = "{report}{testLines(plan, line: line)}{unwrittenTestLine(plan, line: line)}{markedLines(plan)}{assumedLines(plan.generated)}"
 	let undeclarable = undeclarableLines(plan, saysTaken: saysTaken)
 	if not undeclarable.isEmpty() then report = "{report}left out:\n{undeclarable}"
 	return "{report}{apart}{leftConstantLines(plan.generated, plan: plan, line: line)}{closingLines(plan.generated)}"

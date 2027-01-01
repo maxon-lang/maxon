@@ -65,6 +65,11 @@ $AT -c $A/clang-tls-located.s -o $A/clang-tls.o
 $AT -c shapes_other.c -o $A/clang-tls-other.o
 llvm-ar rcsD $A/clang-tls.a $A/clang-tls.o $A/clang-tls-other.o
 
+# a library with a unit that has no debug information beside one that has it
+$CLANG -fPIC -c partly.c -o $E/partly.o
+$CLANG -gdwarf-5 $SO -fuse-ld=lld -Wl,--build-id=sha1 -o $E/clang-partly.so shapes_other.c $E/partly.o
+rm $E/partly.o
+
 # stripped library, its debug file, joined by build id and .gnu_debuglink
 $GCC -gdwarf-5 $SO -Wl,--build-id=sha1 -o $E/stripped.so shapes.c shapes_other.c
 objcopy --only-keep-debug $E/stripped.so $E/stripped.so.debug
@@ -133,6 +138,7 @@ for cc in gcc clang; do
   $CC -g $SO $LD -Wl,--version-script=versions.map -Wl,--build-id=sha1 -o $E/$cc-versions.so versions.c
 done
 for v in 4 5; do gcc $C -fdebug-prefix-map=$PWD=. -gdwarf-$v -gstrict-dwarf $SO -Wl,--build-id=sha1 -o $E/gcc-strict$v.so aligned.c; done
+gcc $C -fdebug-prefix-map=$PWD=. -gdwarf-4 -gstrict-dwarf $SO -Wl,--build-id=sha1 -o $E/gcc-strict4-halves.so halves.c
 $GCC -g -flto -flto-partition=none $SO -Wl,--build-id=sha1 -o $E/gcc-lto.so shapes.c shapes_other.c
 
 # ---- ELF aarch64 (clang and ld.lld; no aarch64 gcc here)
@@ -177,6 +183,8 @@ $WC -c shapes.c -o $W/shapes.obj
 $WC -c shapes_other.c -o $W/shapes_other.obj
 $WC -c big.c -o $W/big.obj
 llvm-lib /OUT:$W/shapes.lib $W/shapes.obj $W/shapes_other.obj
+$WC -c flat.c -o $W/flat.obj
+llvm-lib /OUT:$W/flat.lib $W/flat.obj
 LINK="lld-link /DLL /NOENTRY /NODEFAULTLIB /Brepro /NOIMPLIB /DEBUG /PDBALTPATH:%_PDB% /PDBSOURCEPATH:C:\\fixtures"
 $LINK /OUT:$W/shapes.dll /PDB:$W/shapes.pdb $W/shapes.obj $W/shapes_other.obj
 # the PDB of another build, for a mismatched GUID
