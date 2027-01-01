@@ -6660,7 +6660,8 @@ what a later pass such as reference counting or an optimization changes.
     outside its cold blocks (so that a loop takes it whole) and that says itself how few times one of its loops runs is unrolled once, at the end of its module's inline (`unrollShared`: rotation, the rounds below,
     then one run of code motion, elimination and the fold), so that the callers in those modules copy straight code and do not each unroll
     the loop. It is kept as written where it would then be over a bound that it is within as written, and that a caller lets a body in by
-    (`fitsAs`: `siteOps`, `maxDispatchOps` and a body's own size), and a leaf is always kept so, since no caller counts what its copies
+    (`fitsAs`: `siteOps`, `maxDispatchOps` and a body's own size; what a call's constants leave of it, its cold operations and the sum of
+    a caller's copies are not asked), and a leaf is always kept so, since no caller counts what its copies
     add. A loop of such a function, one whose count only the call says, and one that a copy brought into the function of a
     caller are unrolled in that function's emit, within the room that it has. The count is found by running the test of the one block that goes back on the values
     the header's parameters enter with (`TripCounter`), and the copies rest on it being exact. A value there is a constant or
