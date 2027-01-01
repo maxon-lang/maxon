@@ -326,9 +326,9 @@ type Ranges
 	// its slot, which a local a loop writes has at the loop's top.
 	export var scans as LoopScans
 	export var wide as SpanList
-	// unfitArms are the values of the arms of a match that a return converts which may not fit the function's type, while
-	// the conversion is checked: the fix of its failure converts each of them.
-	export var unfitArms as ast.U32List
+	// returnedArms are the arms of a match that a return converts, while the conversion is checked: the fix of its failure
+	// converts them.
+	export var returnedArms as ReturnedArms
 	// returning is whether the operand being walked is that of a return whose branches are each converted, and returned the
 	// branches among them that a path reached, which the return converts once the walk has left every try in its operand.
 	export var returning as bool
@@ -376,7 +376,7 @@ type Ranges
 			spare(made) gives made
 			unmade gives ast.DeclMembersByDecl.new()
 		end 'members'
-		return Ranges{modID: c.modID, modIdx: c.modIdx, reads: exchange(c.reads, value: readsStandIn), typing: exchange(c.typing, value: typingStandIn), found: Findings.none(), settled: Findings.none(), keyMatchSubjects: exchange(c.keyMatchSubjects, value: KeyMatches.new()), keyWalk: KeyWalk.original, failed: false, stopped: false, fn: ast.WithinFunction.outside, declared: ast.WithinFunction.outside, entryPoints: c.entryPoints.clone(), base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), waysOut: 0 as Count, behaviour: false, written: Writes.create(0), elementReads: ElementReads.new(), readOrder: ast.NodeIDList.create(0), indexSlots: ByteArray.create(0), valueReads: ElementReads.new(), copyReads: ElementReads.new(), grown: GrownTables.create(0), arguments: ast.NodeIDList.create(0), states: States.new(), bounds: AccBoundList.create(0), idle: false, probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), returning: false, returned: ReturnedNumberList.create(0), keyMentions: ast.TypeFlagMap.new(), hiddenOwners: KnownHiddenList.create(0), tables: c.tables, declMembers: exchange(c.declMembers, value: membersStandIn), needlessTries: ast.NodeBoolMap.new(), countedTries: ast.NodeBoolMap.new(), judgements: 0 as Count, storesReached: ast.NodeBoolMap.new(), sureStarts: ast.NodeBoolMap.new(), steps: 0 as Count, constantRuns: ast.ConstantRuns.new(), fixSites: KnownFixSites.create(0), constantUses: ConstantUses.new()}
+		return Ranges{modID: c.modID, modIdx: c.modIdx, reads: exchange(c.reads, value: readsStandIn), typing: exchange(c.typing, value: typingStandIn), found: Findings.none(), settled: Findings.none(), keyMatchSubjects: exchange(c.keyMatchSubjects, value: KeyMatches.new()), keyWalk: KeyWalk.original, failed: false, stopped: false, fn: ast.WithinFunction.outside, declared: ast.WithinFunction.outside, entryPoints: c.entryPoints.clone(), base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), waysOut: 0 as Count, behaviour: false, written: Writes.create(0), elementReads: ElementReads.new(), readOrder: ast.NodeIDList.create(0), indexSlots: ByteArray.create(0), valueReads: ElementReads.new(), copyReads: ElementReads.new(), grown: GrownTables.create(0), arguments: ast.NodeIDList.create(0), states: States.new(), bounds: AccBoundList.create(0), idle: false, probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), returnedArms: ReturnedArms.none(), returning: false, returned: ReturnedNumberList.create(0), keyMentions: ast.TypeFlagMap.new(), hiddenOwners: KnownHiddenList.create(0), tables: c.tables, declMembers: exchange(c.declMembers, value: membersStandIn), needlessTries: ast.NodeBoolMap.new(), countedTries: ast.NodeBoolMap.new(), judgements: 0 as Count, storesReached: ast.NodeBoolMap.new(), sureStarts: ast.NodeBoolMap.new(), steps: 0 as Count, constantRuns: ast.ConstantRuns.new(), fixSites: KnownFixSites.create(0), constantUses: ConstantUses.new()}
 	end 'lentBy'
 
 	// An advisory walk returns the loan without publishing its judgements or adding to the module's step count.
@@ -1214,8 +1214,8 @@ function rangeStmtOfKind(mutates r Ranges, p ast.Project, ms ast.ModuleState, s 
 		return
 	end 'for'
 	if k == ast.NodeKind.matchStmt 'match'
-		var unfit = ast.U32List.create(0)
-		_ = rangeMatch(r, p: p, ms: ms, core: ast.matchStmtMatch(ms.tree(), id: s), target: ValueTarget.unassigned, converts: ArmsConverted.asGiven, unfit: unfit)
+		var unconverted = ReturnedArms.none()
+		_ = rangeMatch(r, p: p, ms: ms, core: ast.matchStmtMatch(ms.tree(), id: s), target: ValueTarget.unassigned, converts: ArmsConverted.asGiven, arms: unconverted)
 		return
 	end 'match'
 	if k == ast.NodeKind.tryStmt 'try'
@@ -1951,16 +1951,16 @@ function rangeReturned(mutates r Ranges, p ast.Project, ms ast.ModuleState, valu
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: walkedFunction(r))
 	let ret = entry.retTy
 	if r.typing.returnedNumbers.has(value as Count) 'whole'
-		var unfit = ast.U32List.create(0)
+		var arms = ReturnedArms.none()
 		var v as Span
 		if ms.tree().kindOf(value) == ast.NodeKind.matchExpr and ast.isIntType(ms.types, reads: p.types, t: ret) and not r.stopped 'arms'
-			v = rangeMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: value), target: ValueTarget.unassigned, converts: ArmsConverted.toInt(ret), unfit: unfit)
+			v = rangeMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: value), target: ValueTarget.unassigned, converts: ArmsConverted.toInt(ret), arms: arms)
 		end 'arms' else 'one'
 			v = rangeEval(r, p: p, ms: ms, e: value)
 		end 'one'
-		r.unfitArms = unfit
+		r.returnedArms = arms
 		rangeConvertReturned(r, p: p, ms: ms, e: value, v: v, ret: ret)
-		r.unfitArms = ast.U32List.create(0)
+		r.returnedArms = ReturnedArms.none()
 		return
 	end 'whole'
 	if entry.result == ast.ResultConv.resultBorrowed 'branches'
@@ -2056,12 +2056,24 @@ union ArmsConverted
 	end 'isConverted'
 end 'ArmsConverted'
 
+// ReturnedArms are the values of the arms of a match that a return converts, the arms of a match that an arm gives among
+// them: unfit may not fit the function's type, and others fit it and are of another integer type, which the arms of one
+// match may not mix with it.
+type ReturnedArms
+	export var unfit as ast.U32List
+	export var others as ast.U32List
+
+	static function none() returns Self
+		return Self{unfit: ast.U32List.create(0), others: ast.U32List.create(0)}
+	end 'none'
+end 'ReturnedArms'
+
 // rangeMatch walks each arm from the state after the subject, narrowed by the arm's patterns when the subject is an
 // integer place, and gives the span of the values the arms give. Where the match's value goes to a place, each arm
 // that gives one assigns it (rangeArm). Where it is converted to an integer type
-// (converts), as a return converts it, the values of the arms that may not fit it are added to unfit, the arms of a match
-// that an arm gives among them: a fix converts each of them, since a match spans lines that a cast around it cannot.
-function rangeMatch(mutates r Ranges, p ast.Project, ms ast.ModuleState, core ast.NodeID, target ValueTarget, converts ArmsConverted, mutates unfit ast.U32List) returns Span
+// (converts), as a return converts it, the values of the arms are filed in arms: a fix converts each of them, since a match
+// spans lines that a cast around it cannot.
+function rangeMatch(mutates r Ranges, p ast.Project, ms ast.ModuleState, core ast.NodeID, target ValueTarget, converts ArmsConverted, mutates arms ReturnedArms) returns Span
 	let since = r.written.count()
 	let reads = r.readOrder.count()
 	let subject = ast.matchCoreSubject(ms.tree(), id: core)
@@ -2103,11 +2115,16 @@ function rangeMatch(mutates r Ranges, p ast.Project, ms ast.ModuleState, core as
 		end 'then' else if form == ast.ArmKind.armGives 'gives'
 			var v as Span
 			if converts.isConverted() and ms.tree().kindOf(value) == ast.NodeKind.matchExpr 'nested'
-				v = rangeMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: value), target: target, converts: converts, unfit: unfit)
+				v = rangeMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: value), target: target, converts: converts, arms: arms)
 			end 'nested' else 'value'
 				v = rangeArm(r, p: p, ms: ms, arm: value, target: target, since: since)
 				if let into = try converts.target() 'converted'
-					if not r.states.isPast(r.st, b: start) and ast.isIntType(ms.types, reads: p.types, t: typeOf(r, e: value)) and conversionFails(p, ms: ms, v: v, src: typeOf(r, e: value), ty: into, targetReads: r.reads).here != ast.failNone then unfit.push(value as diag.U32)
+					let src = typeOf(r, e: value)
+					if not r.states.isPast(r.st, b: start) and ast.isIntType(ms.types, reads: p.types, t: src) and conversionFails(p, ms: ms, v: v, src: src, ty: into, targetReads: r.reads).here != ast.failNone 'unfit'
+						arms.unfit.push(value as diag.U32)
+					end 'unfit' else if src != into and ast.typeKind(ms.types, reads: p.types, t: src) == ast.TypeKind.intRange 'other'
+						arms.others.push(value as diag.U32)
+					end 'other'
 				end 'converted'
 			end 'value'
 			if not r.states.isPast(r.st, b: start) and ast.isIntType(ms.types, reads: p.types, t: typeOf(r, e: value)) 'int'

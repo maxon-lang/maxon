@@ -1382,8 +1382,8 @@ function rangeBranches(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 	end 'cond' else if k == ast.NodeKind.tryExpr 'try'
 		given = rangeTryValue(r, p: p, ms: ms, e: e, target: target)
 	end 'try' else if k == ast.NodeKind.matchExpr 'match'
-		var unfit = ast.U32List.create(0)
-		given = rangeMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: e), target: target, converts: ArmsConverted.asGiven, unfit: unfit)
+		var unconverted = ReturnedArms.none()
+		given = rangeMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: e), target: target, converts: ArmsConverted.asGiven, arms: unconverted)
 	end 'match' else 'other'
 		panic("ranges: the node {e} of kind {k.name} has no arms")
 	end 'other'
@@ -1882,9 +1882,9 @@ function coveringFix(mutates r Ranges, p ast.Project, ms ast.ModuleState, why Un
 		recovered gives true
 	end 'why'
 	let passes = passable and fnErrorType(r, p: p, ms: ms) == err
-	if not passes and r.unfitArms.count() > 0 'arms'
+	if not passes and r.returnedArms.unfit.count() > 0 'arms'
 		// The arms are known only while the conversion that a return makes of a match is checked.
-		return armsReturnFix(r, p: p, ms: ms, within: r.declared.clone(), arms: r.unfitArms.clone(), ty: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: walkedFunction(r)).retTy)
+		return armsReturnFix(r, p: p, ms: ms, within: r.declared.clone(), arms: r.returnedArms.clone(), ty: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: walkedFunction(r)).retTy)
 	end 'arms'
 	return uncheckedFix(r, p: p, ms: ms, within: r.declared.clone(), why: why, site: site, passes: passes)
 end 'coveringFix'
@@ -1895,16 +1895,21 @@ function fixSites(mutates r Ranges, p ast.Project, ms ast.ModuleState) returns f
 	return share(table.itemAt(r.fixSites, at: 0))
 end 'fixSites'
 
-// armsReturnFix converts each of the values of a match's arms that may not fit the type ty that a return converts the match
-// to, as returnFix converts the value of a return.
-function armsReturnFix(mutates r Ranges, p ast.Project, ms ast.ModuleState, within ast.WithinFunction, arms ast.U32List, ty ast.TypeID) returns diag.Fix
+// armsReturnFix converts the values of a match's arms to the type ty that a return converts the match to: each that may not
+// fit it as returnFix converts the value of a return, and each of another type that fits by a cast.
+function armsReturnFix(mutates r Ranges, p ast.Project, ms ast.ModuleState, within ast.WithinFunction, arms ReturnedArms, ty ast.TypeID) returns diag.Fix
 	let sites = fixSites(r, p: p, ms: ms)
 	var edits = diag.FixEdits.create(0)
-	for i in 0 upto arms.count() 'arms'
-		let one = integerReturnFix(r.typing, p: p, ms: ms, within: within, e: arms.get(i) as ast.NodeID, target: ty, sites: sites, proven: r.found.accesses)
+	for i in 0 upto arms.unfit.count() 'unfit'
+		let one = integerReturnFix(r.typing, p: p, ms: ms, within: within, e: arms.unfit.get(i) as ast.NodeID, target: ty, sites: sites, proven: r.found.accesses)
 		if not one.isSome() then return diag.Fix.none()
 		edits.append(one.edits)
-	end 'arms'
+	end 'unfit'
+	for i in 0 upto arms.others.count() 'others'
+		let one = castFix(ms.tree(), e: arms.others.get(i) as ast.NodeID, target: castName(p, ms: ms, target: ty), keepsValue: true)
+		if not one.isSome() then return diag.Fix.none()
+		edits.append(one.edits)
+	end 'others'
 	return diag.Fix.make(diag.FixKind.tryFailure, edits: edits)
 end 'armsReturnFix'
 
