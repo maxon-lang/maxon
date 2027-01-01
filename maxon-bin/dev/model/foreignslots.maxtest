@@ -172,12 +172,30 @@ test 'an entry that the stack of C has no room for is a finding, on whatever rec
 	Expect.isFalse(m.passesLowEnd(lowOfStack))
 end 'an entry that the stack of C has no room for is a finding, on whatever record the thread runs'
 
-test 'an unwinder that asks for the frame of the entry has the worker ended, on a stack record of its own with an empty area'
+// asksPersonality is an unwinder's call of the personality of the entry, for what its actions say.
+function asksPersonality(mutates m Machine, actions Count)
+	m.push(codeOfC)
+	m.thread.regs.setWord(hostArg(1), value: actions)
+	m.thread.pc = ir.wrapAdd(slotSection, b: backend.slotPersonalityOffset)
+end 'asksPersonality'
+
+test 'an unwinder that looks for a handler of an exception past the entry goes back to what raised it, and the worker goes on'
+	var m = slotRig()
+	_ = entersProgram(m, slot: slotOfTest)
+	let record = m.stackWord()
+	let stack = m.thread.regs.sp()
+	asksPersonality(m, actions: 1)
+	runsTo(m, address: codeOfC)
+	Expect.equal(m.thread.regs.of(target.X64Register.rax), expected: 3)
+	Expect.equal(m.thread.regs.sp(), expected: stack)
+	Expect.equal(m.stackWord(), expected: record)
+end 'an unwinder that looks for a handler of an exception past the entry goes back to what raised it, and the worker goes on'
+
+test 'an unwinder that leaves the frame of the entry has the worker ended, on a stack record of its own with an empty area'
 	var m = slotRig()
 	let frame = entersProgram(m, slot: slotOfTest)
 	let outer = m.stackWord()
-	m.push(codeOfC)
-	m.thread.pc = ir.wrapAdd(slotSection, b: backend.slotPersonalityOffset)
+	asksPersonality(m, actions: forcedUnwindActions)
 	runsTo(m, address: jumped)
 	Expect.equal(m.thread.regs.word(argNumber(0)), expected: 0)
 	let record = m.stackWord()
@@ -189,7 +207,7 @@ test 'an unwinder that asks for the frame of the entry has the worker ended, on 
 		raised(signal) then Expect.equal(signal.signal, expected: target.linuxSignalNumber("SIGILL"), message: "the entry goes on past it")
 		unraised then panic("the entry raises no signal")
 	end 'raised'
-end 'an unwinder that asks for the frame of the entry has the worker ended, on a stack record of its own with an empty area'
+end 'an unwinder that leaves the frame of the entry has the worker ended, on a stack record of its own with an empty area'
 
 test 'an address within the section that starts no code is a stray jump that names the section'
 	let symbol = ir.rtSymbol(ir.Rt.rtForeignSlots)

@@ -98,6 +98,13 @@ release's version as its heading when the release is cut.
 
 #### C libraries
 
+- An exception of C's that would pass a function of the program's that C called is now one that nothing catches. On Linux
+  and macOS the terminate handler of C++ or Objective-C writes its text and aborts, so the call that it was thrown in
+  fails with `crashed(6)`, or with `exited` where the library has set a handler that exits; code that called
+  `_Unwind_RaiseException` itself may go on. On Windows the call fails with the exception's code, `crashed(0xE06D7363)`
+  for one of C++. In 0.8.0 that call failed with `protocolBroken`, and no text said why. Where the worker ends, the calls
+  around it fail with `ended`, as before.
+  Fix: handle `crashed` and `exited` where a program took `protocolBroken` for such an exception.
 - `CFloat` is `float32(f32.min to f32.max)`: a value of it is a float32 of four bytes, where 0.8.0 held a `float` of
   eight and rounded it where it crossed to C. A `float` range that implements `CFloat` is refused (`E3178`). A `float`
   that is no constant goes where a `CFloat` is declared only through `as`, and a `CFloat` goes where a `float` type is

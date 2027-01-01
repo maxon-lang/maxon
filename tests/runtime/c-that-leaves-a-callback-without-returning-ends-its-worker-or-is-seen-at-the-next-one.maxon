@@ -1,6 +1,7 @@
 // What goes past the frame of a callback's entry, in the worker of a foreign library that the program calls within the callback. An exception that the
-// library raises there, one of C++ among them, and an unwind to a frame of C's before the callback end the worker as one that broke the rules of a
-// callback, before any frame of the runtime is left. A fault there, and a pointer that C gives and that points at nothing, end it as a fault does
+// library raises there, one of C++ among them, ends the worker by its code, as one that nothing takes, also one without the bit of a program's own
+// codes that C takes further out, for which the system unwinds to there. An unwind without an exception to a frame of C's before the
+// callback ends it as one that broke the rules of a callback, each before any frame of the runtime is left. A fault there, and a pointer that C gives and that points at nothing, end it as a fault does
 // elsewhere, and a text that the section has no room for as too large. A jump by hand that unwinds nothing gives no sign then: the next callback finds
 // that C uses the stack where the callback it left still waits, and ends the worker, while two callbacks one after the other come from one depth too.
 // One whose record lies past that one's runs, over what the callback left of its record and its area or beside all of it, and the worker ends as C
@@ -29,8 +30,9 @@
 //> a jump by hand from 0 bytes down, the next one from 16: protocol broken, around it: ended
 //> a jump by hand from 0 bytes down, the next one from 208: [the next one ran] protocol broken, around it: ended
 //> a jump by hand from 0 bytes down, the next one from 17408: [the next one ran] protocol broken, around it: ended
-//> an exception: protocol broken, around it: ended
-//> an exception of C++: protocol broken, around it: ended
+//> an exception: exited 3758096385, around it: ended
+//> an exception of C++: crashed 3765269347, around it: ended
+//> an exception that C takes further out: exited 1722, around it: ended
 //> an unwind: protocol broken, around it: ended
 //> a callback on a thread of C's: [it ran] returned 0
 //> a fault: crashed 3221225477, around it: ended
@@ -66,6 +68,12 @@
 	let exceptionOfTest = 0xE0000001 as Count
 
 	let exceptionOfCpp = 0xE06D7363 as Count
+
+	// RPC_S_SERVER_UNAVAILABLE, which Windows raises as it is, without the bit of a program's own codes.
+	let exceptionOfSystem = 1722 as Count
+
+	// The size of an EXCEPTION_RECORD.
+	let exceptionRecordBytes = 152 as Count
 
 	// An exception that a program says it cannot go on after.
 	let notContinuable = 1 as Count
@@ -178,6 +186,16 @@
 		_ = __Raw.callHost4(systemFunction("RtlUnwind"), arg1: stackPointerNow(), arg2: 0, arg3: 0, arg4: 0)
 		return answered(record, result: 0)
 	end 'unwinds'
+
+	// unwindsForException leaves the frames up to C's before the callback as the system does for a handler there that takes an exception.
+	function unwindsForException(record Count) returns Count
+		__Raw.standsForC()
+		let exception = allocUncounted(exceptionRecordBytes)
+		fillBytes(exception, count: exceptionRecordBytes, value: 0)
+		__Raw.storeWord32At(exception, offset: 0, value: exceptionOfSystem)
+		_ = __Raw.callHost4(systemFunction("RtlUnwind"), arg1: stackPointerNow(), arg2: 0, arg3: __Raw.addressBits(exception), arg4: 0)
+		return answered(record, result: 0)
+	end 'unwindsForException'
 
 	function faults(record Count) returns Count
 		__Raw.standsForC()
@@ -411,6 +429,7 @@
 		end 'below'
 		left("an exception", library: library, within: __Raw.codeAddress("raisesOfTest"))
 		left("an exception of C++", library: library, within: __Raw.codeAddress("raisesOfCpp"))
+		left("an exception that C takes further out", library: library, within: __Raw.codeAddress("unwindsForException"))
 		left("an unwind", library: library, within: __Raw.codeAddress("unwinds"))
 		calledOnThread(library)
 		left("a fault", library: library, within: __Raw.codeAddress("faults"))

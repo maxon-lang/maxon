@@ -1,0 +1,201 @@
+// However C ends its process, by an abort, a fault, an exit with or without its handlers or a kill, the call in which it does so says how, as it
+// does where C waits for no function of the program: within one such function, within two, and within one that C called on a thread of its own.
+// Each call around that one says that the worker has ended.
+// with: foreigners
+// with: core_limit
+// unsupported-targets: wasm32-wasi
+// native-only: foreignLibrary
+//> abort: as due; as due, ended; as due, ended, ended; on a thread: as due, ended
+//> a fault: as due; as due, ended; as due, ended, ended; on a thread: as due, ended
+//> exit: as due; as due, ended; as due, ended, ended; on a thread: as due, ended
+//> _exit: as due; as due, ended; as due, ended, ended; on a thread: as due, ended
+//> a kill: as due; as due, ended; as due, ended, ended; on a thread: as due, ended
+
+typealias Depth = int(0 to 2)
+
+typealias Values = Array with CInt
+
+typealias Order = function(mutates C, ForeignPointer, ForeignPointer) returns CInt
+
+typealias OnThread = function(mutates C, ForeignPointer) returns CSize
+
+typealias Threads = Array with CSize
+
+#if os(Windows)
+	let libraries = ["ucrtbase.dll", "kernel32.dll"]
+
+	let forEver = 0xFFFFFFFF as CUint32
+
+	let ownProcess = -1 as CInt64
+
+	let abortEnding = "crashed(3221226505)"
+
+	let faultEnding = "crashed(3221225477)"
+
+	// TerminateProcess says what the process ends with.
+	let killEnding = "exited(5)"
+#else
+	#if os(macOS)
+		let libraries = ["/usr/lib/libSystem.B.dylib"]
+	#else
+		let libraries = ["libc.so.6"]
+	#endif
+
+	let killSignal = 9 as CInt
+
+	let abortEnding = "crashed(6)"
+
+	let faultEnding = "crashed(11)"
+
+	let killEnding = "crashed(9)"
+#endif
+
+enum Way
+	aborts
+	faults
+	exits
+	exitsAtOnce
+	killsItself
+
+	function name() returns String
+		return match self 'way'
+			aborts gives "abort"
+			faults gives "a fault"
+			exits gives "exit"
+			exitsAtOnce gives "_exit"
+			killsItself gives "a kill"
+		end 'way'
+	end 'name'
+
+	function ending() returns String
+		return match self 'way'
+			aborts gives abortEnding
+			faults gives faultEnding
+			exits gives "exited(7)"
+			exitsAtOnce gives "exited(9)"
+			killsItself gives killEnding
+		end 'way'
+	end 'ending'
+end 'Way'
+
+foreign type C has library libraries
+	export var way as Way
+	// How many functions of the program C is to wait for yet.
+	export var left as Depth
+	// How each call ended, the innermost first.
+	export var said as String
+	foreign function abort()
+	foreign function strlen(address CSize) returns CSize
+	foreign function exit(code CInt)
+	foreign function _exit(code CInt)
+	foreign function bsearch(key Values, values Values, count CSize, width CSize, compare Order) returns CSize
+	#if os(Windows)
+		foreign function TerminateProcess(process CInt64, code CUint32) returns CInt
+		foreign function CreateThread(security ForeignPointer, stack CSize, start ForeignPointer, parameter ForeignPointer, flags CUint32, id ForeignPointer) returns CSize
+		foreign function WaitForSingleObject(thread CSize, millis CUint32) returns CUint32
+	#else
+		foreign function raise(number CInt) returns CInt
+		foreign function pthread_create(mutates thread Threads, attributes ForeignPointer, start ForeignPointer, argument ForeignPointer) returns CInt
+		foreign function pthread_join(thread CSize, result ForeignPointer) returns CInt
+	#endif
+
+	function killsItself(mutates self) throws ForeignError
+		#if os(Windows)
+			_ = try self.TerminateProcess(ownProcess, code: 5)
+		#else
+			_ = try self.raise(killSignal)
+		#endif
+	end 'killsItself'
+
+	function says(mutates self, text String)
+		self.said = text.clone() if self.said == "" else "{self.said}, {text}"
+	end 'says'
+end 'C'
+
+function opened(way Way, left Depth) returns C
+	return try C.open(way, left: left, said: "") otherwise (e) 'refused'
+		panic("open: {openText(e)}")
+	end 'refused'
+end 'opened'
+
+function ends(mutates c C) throws ForeignError
+	match c.way 'way'
+		aborts then try c.abort()
+		faults then _ = try c.strlen(8)
+		exits then try c.exit(7)
+		exitsAtOnce then try c._exit(9)
+		killsItself then try c.killsItself()
+	end 'way'
+end 'ends'
+
+// goesDown has C end its process where no function is left, and else call one that goes on.
+function goesDown(mutates c C)
+	if c.left == 0 'deepest'
+		try ends(c) otherwise (e) 'ended'
+			c.says(asExpected(callText(e), expected: c.way.ending(), word: "as due"))
+			return
+		end 'ended'
+		c.says("a result")
+		return
+	end 'deepest'
+	c.left = (c.left - 1) as Depth
+	let values = [1] as Values
+	_ = try c.bsearch(values, values: values, count: 1, width: 4, compare: goesOn) otherwise (e) 'failed'
+		c.says(callText(e))
+		return
+	end 'failed'
+	c.says("a result")
+end 'goesDown'
+
+function goesOn(mutates c C, _ ForeignPointer, _ ForeignPointer) returns CInt
+	goesDown(c)
+	return 0
+end 'goesOn'
+
+function goesOnThere(mutates c C, _ ForeignPointer) returns CSize
+	goesDown(c)
+	return 0
+end 'goesOnThere'
+
+function within(way Way, left Depth) returns String
+	var c = opened(way, left: left)
+	goesDown(c)
+	let said = c.said.clone()
+	c.close()
+	return said
+end 'within'
+
+function calledOnThread(mutates c C, start ForeignPointer) throws ForeignError
+	#if os(Windows)
+		let thread = try c.CreateThread(ForeignPointer.none, stack: 0, start: start, parameter: ForeignPointer.none, flags: 0, id: ForeignPointer.none)
+		_ = try c.WaitForSingleObject(thread, millis: forEver)
+	#else
+		var thread = [0] as Threads
+		if (try c.pthread_create(thread, attributes: ForeignPointer.none, start: start, argument: ForeignPointer.none)) != 0 then panic("no thread")
+		_ = try c.pthread_join(try thread.get(0) otherwise panic("no id"), result: ForeignPointer.none)
+	#endif
+end 'calledOnThread'
+
+function onThread(way Way) returns String
+	var c = opened(way, left: 0)
+	let kept = try c.keep(goesOnThere as OnThread) otherwise (e) 'refused'
+		panic("keep: {callText(e)}")
+	end 'refused'
+	try calledOnThread(c, start: kept.pointer()) otherwise (e) 'failed'
+		c.says(callText(e))
+	end 'failed'
+	let said = c.said.clone()
+	try c.release(kept) otherwise (e) 'refused'
+		panic("release: {callText(e)}")
+	end 'refused'
+	c.close()
+	return said
+end 'onThread'
+
+function main() returns ExitCode
+	leaveNoCore()
+	for way in Way.allCases 'ways'
+		print("{way.name()}: {within(way, left: 0)}; {within(way, left: 1)}; {within(way, left: 2)}; on a thread: {onThread(way)}\n")
+	end 'ways'
+	return 0
+end 'main'

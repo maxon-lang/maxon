@@ -224,11 +224,17 @@ end 'emitArm64SlotReturn'
 // Where from x29 the personality keeps the unwinder's x28.
 let arm64PersonalityStackWord = -16
 
-// emitArm64SlotPersonality writes the personality of the entry's frame (the Itanium C++ ABI's, called by AAPCS64), which an unwinder asks before it
-// leaves the frame, as it looks for a handler of an exception and as pthread_exit and pthread_cancel leave the frames of a thread. C may not go
-// on in a frame above while the program still runs the function that C called, so it ends the worker and never answers. It is an entry from C itself,
-// with whatever x28 the unwinder has, so it runs the runtime with a stack record of its own.
+// emitArm64SlotPersonality writes the personality of the entry's frame (the Itanium C++ ABI's, called by AAPCS64). An unwinder that looks for a handler
+// of an exception is refused one (unwindRefused). One that leaves the frame, as pthread_exit and pthread_cancel do, gets no answer: C may not go on in a
+// frame above while the program still runs the function that C called, so the worker ends. That is an entry from C itself, with whatever x28 the
+// unwinder has, so it runs the runtime with a stack record of its own.
 function emitArm64SlotPersonality(mutates u CodeUnit)
+	let leaves = u.asm.newLabel()
+	encodeArm64TstRegMask(u.asm.code, left: arm64HostArg(ast.TargetSystem.linux, index: 1), imm: unwindSearches)
+	u.asm.arm64BranchIf(MCond.equal, label: leaves)
+	u.asm.arm64MovImm(arm64HostArg(ast.TargetSystem.linux, index: 0), value: unwindRefused)
+	u.asm.arm64Ret()
+	u.asm.bind(leaves)
 	arm64EnterFrame(u, below: arm64StackAlignment)
 	emitArm64EnterFromC(u, keeps: arm64PersonalityStackWord)
 	u.asm.arm64MovImm(arm64ArgWord(), value: jumpOfNoCode)

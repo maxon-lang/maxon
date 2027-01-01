@@ -11463,14 +11463,25 @@ and a call of C returns only after each function that was called during it on th
 worker, and the call that C
 ran in fails with `protocolBroken`:
 
-- a `longjmp` or an exception of C's past a function of the program's, or the end of the thread that called one before it has returned to C;
+- a `longjmp` past a function of the program's, or the end of the thread that called one before it has returned to C;
 - on Linux and macOS a call from a handler of a signal that came while no code of C's ran on its thread, as while C waits for a
   function of the program's;
 - a call of C that returns while a function that was called during it on the same thread still waits, or that returns on another
   thread than it was called on.
 
-That an exception ends the worker so on macOS was seen on macOS 27.3; a system that does not read the program's table of its frames reports
-such an end as `crashed`.
+An exception of C's goes no further than the function of the program's that C called, even where C would catch it further out. It is
+then one that nothing catches:
+
+- On Linux and macOS the language that threw it is told so. C++ and Objective-C call their terminate handler, which writes the
+  exception's text and ends the worker by `abort`: the call that it was thrown in fails with `crashed(6)`. A handler that the library has
+  set may end it in another way, as by `exit(3)`, for which the call fails with `exited(3)`. Code that raises an exception by
+  `_Unwind_RaiseException` itself gets that function's answer, and where it goes on, so does the call.
+- On Windows the exception ends the worker, and the call that it was thrown in fails with its code: `crashed(0xE06D7363)` for one of
+  C++, and `exited(1722)` for a `RaiseException(1722, ...)`. Only where C++ built with `/EHa` would take a fault or such an exception by a
+  `catch (...)` further out does the call fail with `protocolBroken`.
+
+However C's process ends, by a fault, `abort`, `exit`, a kill or such an exception, the call in which it ends says how, as it does where C waits for
+no function of the program's. Each call around that one fails with `ended`.
 
 Where C jumps out of a call that a function of the program's made, by `longjmp` for example, and then calls back again, the function may
 run again for each such call before the worker is ended. No answer of C's is taken, and the call that C left fails with `protocolBroken`.
@@ -11505,7 +11516,7 @@ call of C, whichever thread of C's called.
   call.
 - **At most 1,023 threads that C started call the program at once**, those that wait for their turn among them. One more ends
   the worker, and the call fails with `tooLarge`, whose text says so.
-- **A thread that leaves a function of the program's**, by a `longjmp` or an exception of C's past it, or by ending before the
+- **A thread that leaves a function of the program's**, by a `longjmp` past it, or by ending before the
   function has returned to C, in a call that the function made or not, ends the worker with `protocolBroken`. A leave that unwinds the
   stack is seen at once. Any other is seen once the thread calls back from a place on its stack that lies over what it left, as the call
   on that thread returns, or as the thread ends by `pthread_exit`, `ExitThread`, a cancel or the return of its function. Until then the
@@ -11661,7 +11672,7 @@ library does, by the symbol of its declaration.
 | `outOfRange(function)` | a number that C returned or wrote is outside its type's range; for one that C gave a function that it calls, the name is that function's type's and the worker is ended; or `writeBlock` or `readBlock` reaches past the end of the block |
 | `pointerOfAnother(function)` | a pointer that the call passes belongs to another foreign value, or to one that was opened before this one, so C was not called; or `release` was given what another value keeps, or `freeBlock`, `writeBlock`, `readBlock` or `readMemory` a block or a pointer of another's; or a function that C calls gave such a pointer, and then the name is that function's type's and the worker is ended |
 | `callbackEnded(function)` | C called a function that was released, or that was given for one call that has returned; the name is that of the function's type, and the worker is ended |
-| `protocolBroken` | C called the program while no code of C's ran on its thread, left a function of the program's by a `longjmp` or an exception, ended a thread within a call that such a function made, ended a call while a function that was called later on its thread waited on another fiber, or on another thread than it was called on, or called one that changes what it captured while it ran; the worker is ended. [Threads That C Starts](#threads-that-c-starts) says when a leave is seen |
+| `protocolBroken` | C called the program while no code of C's ran on its thread, left a function of the program's by a `longjmp`, ended a thread within a call that such a function made, ended a call while a function that was called later on its thread waited on another fiber, or on another thread than it was called on, or called one that changes what it captured while it ran; the worker is ended. [Threads That C Starts](#threads-that-c-starts) says when a leave is seen |
 | `callbacksFull(function)` | the value has given C as many functions as it can, 1,024, so C was not called |
 | `deadlinePassed` | the request spent the value's [deadline](#deadlines), or the worker did not end a [`serve`](#serving-the-threads-of-c) within 5 seconds of its time, and the worker was ended |
 
@@ -12256,8 +12267,10 @@ or make a dynamic library of the code that uses it.
   `crashed(0xE06D7363)` on Windows and `crashed(6)` on Linux and macOS;
 - on a thread that the library started, C++ then ends the process by `std::terminate`, and the call during which it does
   fails with `crashed(0xC0000409)` on Windows and `crashed(6)` on Linux and macOS;
-- one that would pass a function of the program's that C called ends the worker at that function, even where the library
-  catches it further out, and the call fails with `protocolBroken` ([Functions That C Calls](#functions-that-c-calls)).
+- one that would pass a function of the program's that C called is not caught further out by the library, and the call that it was
+  thrown in fails as one out of a function that the program calls ([Functions That C Calls](#functions-that-c-calls));
+- a terminate handler that the library has set, by `std::set_terminate`, is asked in each of these on Linux and macOS, and where it
+  calls `exit` the call fails with `exited`.
 
 #### Thread-Local Variables
 

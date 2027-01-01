@@ -8759,8 +8759,11 @@ its length and its bytes.
   pointer, and calls `rt.foreign.entered` with the slot's number. It goes through the two functions of an entry from C ("The record of the running
   stack"): that of arm64 right after its frame record and its own words, that of x64 before the first call, and each through the second after the last one.
 - **Nothing goes on past the entry.** On Windows its unwind data has a handler for both phases. An exception that a program raises, C++'s among them, and an unwind, by
-  whatever began it, end the worker there (`rt.foreign.jumped`), before a frame of the program is left. An exception that C raises and handles
-  within one callback never gets so far. A fault that C does not handle there ends the worker by its own code, as it does where no callback is around it. The unwind data is given to the system
+  whatever began it, end the worker there (`rt.foreign.jumped`), before a frame of the program is left. An exception ends it by its code, as it does where no callback is
+  around it and nothing takes it. One whose code has the bit of a program's own ends it as a handler is looked for, and any other, a fault or what `RaiseException` was given, as the
+  frames are left for a handler further out or for none. An unwind whose code names no exception, as `longjmp`'s, ends it as `protocolBroken`, and so does the one by which
+  a `catch (...)` of C++ built with `/EHa` takes an exception of the system's further out. The process's own filter of unhandled exceptions is not asked then. An exception that C raises and handles
+  within one callback never gets so far. The unwind data is given to the system
   as the worker starts (`foreignSlotsDescribed`), and with it a debugger and the dispatch of an exception walk from the program's
   code through the entry to C's, and find in every register that Win64 has a callee keep what C had there. The entry stores
   the ones that the internal convention keeps as well for that alone, and never loads them: the frames of the program between are told by their frame pointers, and by nothing else.
@@ -8773,14 +8776,15 @@ its length and its bytes.
   `r15` on x64, `x19` to `x27` and the low halves of `d8` to `d15` on arm64, and of `x28`, which names the entry's stack record meanwhile. The frames of the runtime that lie between C's and a later call of the worker
   from a callback push them and tell the frame record alone, so each entry stores what C had there for the walk, as that of Windows does, and its rows say
   where. macOS's unwinder goes from a signal's frame by the frame pointer and the return register that the signal found, and reads no row for the
-  instruction that was stopped. The entry has a personality, which ends the worker as the handler of Windows does: `_Unwind_RaiseException` asks it as it looks for a handler, and `pthread_exit` and
-  `pthread_cancel` of glibc as they leave the frames. Without the rows glibc takes the entry for the deepest frame, leaves every frame above it and ends the
+  instruction that was stopped. The entry has a personality. `_Unwind_RaiseException` asks it as it looks for a handler, and is refused
+  (`_URC_FATAL_PHASE1_ERROR`): it goes back to what raised the exception, which does what it does where nothing catches one. C++ and Objective-C call their terminate handler, which
+  writes a text and calls `abort` unless the library has set another, and code that called `_Unwind_RaiseException` itself has its answer and may go on.
+  `pthread_exit` and `pthread_cancel` of glibc ask it as they leave the frames, and it ends the worker as the handler of Windows does for an unwind. Without the rows glibc takes the entry for the deepest frame, leaves every frame above it and ends the
   worker by `exit(0)`. musl's `pthread_exit` leaves no frame and does end it so. The code that starts the worker (`foreignRoleSymbols`: the entry's branch and,
   on Linux, the main that C's start calls and the signal handler that only returns) has no row, since it makes no frame record and C has a value of its own in
   the frame pointer there: an address in a C library built with frame pointers, any number in another. An unwinder that finds no row is at the deepest frame,
   so a walk by C, as `backtrace` makes one, ends there. macOS's `pthread_exit` and `pthread_cancel` leave no frame either, and there
-  the watch over the serving thread ends the worker. An exception past a function of the program's ends it by `rt.foreign.jumped`, which was seen on
-  macOS 27.3; a system that does not read `__eh_frame` reports a crash.
+  the watch over the serving thread ends the worker.
 - **A jump that unwinds nothing** gives no sign then: a later callback tells it where its record lies over that of an entry which was left, or else C's return to
   the worker, with a callback too many waited for.
 
@@ -11897,7 +11901,7 @@ same routines and the same image.
   - **What a pass says of a callback** is that the runtime answers it by the entry as described. It says nothing of the entry's bytes: the native cases of
     callbacks show those, and the pins of the back end's tests. The entry of arm64 has no machine in the model, and native cases alone show it. The model has no
     direction flag and no modes of the floats: the entry keeps the modes that every thread starts with, and other ones in its frame as it leaves are a gap
-    (`unmodelled`). An unwinder of C's that asks the personality of the entry has the worker ended by the runtime, as natively.
+    (`unmodelled`). An unwinder of C's that leaves the frame of the entry has the worker ended by the runtime, as natively.
   - **The stack that C runs the worker on** is the one that the loader mapped for the process, with nothing mapped below it, and `stackEnd` holds C's frames,
     the stubs' and the entry's to it, at every level of callbacks.
   - **`system` of C** (`csystem.maxon`) is a clone that shares the worker's memory, on a stack that C maps for it, an execve of `/bin/sh -c -- <line>` and a wait for

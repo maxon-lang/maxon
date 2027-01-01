@@ -258,10 +258,10 @@ end 'emitSlotServed'
 let slotStubShift = 3
 
 // emitSlotHandler writes the handler of the entry's frame, which the system calls by Win64 with the exception's record in rcx. A frame above C's is
-// never gone on in while the program still runs the function that C called, so what leaves the entry's frame ends the worker as broken: an unwind, by
-// whatever began it, and an exception that a program raises, as C++ does, whose handler lies past the frame if it has one. The search for a handler
-// of the system's own exceptions goes on, so that a fault under a callback ends the worker as one anywhere else does, by its code: where nothing
-// takes it the system leaves the frames too.
+// never gone on in while the program still runs the function that C called, so what leaves the entry's frame ends the worker: a jump as
+// broken, and an exception by its code, as where nothing takes it, though a handler may lie past the frame. One with the bit of a program's own, as
+// C++'s, ends it before a handler is looked for. The search goes on for any other, so that a fault under a callback ends the worker as one
+// anywhere else does: it comes here again as the system leaves the frames, for a handler past them or for none.
 //
 // It is an entry from C itself, though the frame that it is asked for has a stack record: C may have jumped over a later entry, whose record is the
 // one that the thread's words name.
@@ -273,14 +273,19 @@ function emitSlotHandler(mutates u CodeUnit)
 	u.asm.loadWord32(rax, base: rcx, disp: 0)
 	u.asm.andImm(rax, imm: exceptionOfProgram)
 	u.asm.jumpIfNotZero(rax, label: leaves)
-	u.asm.movImm(x64WindowsHostResult, imm: exceptionContinueSearch)
-	u.asm.ret()
-	u.asm.bind(leaves)
+	emitAnswerUnless(u, leaves: leaves, answer: exceptionContinueSearch)
 	emitSlotLeftFrame(u, system: ast.TargetSystem.windows)
 	u.asm.loadWord32(argWord(), base: rcx, disp: 0)
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignJumped))
 	u.asm.ud2()
 end 'emitSlotHandler'
+
+// emitAnswerUnless has the code give what asked it an answer, unless it went to leaves, which is placed after that. Both systems have a result in rax.
+function emitAnswerUnless(mutates u CodeUnit, leaves LabelID, answer FullRangeInt)
+	u.asm.movImm(rax, imm: answer)
+	u.asm.ret()
+	u.asm.bind(leaves)
+end 'emitAnswerUnless'
 
 // emitSlotLeftFrame begins the code that ends the worker as something leaves the frame of an entry: an entry from C with a frame of its own, which
 // keeps the registers of its arguments.
@@ -401,11 +406,16 @@ function sysVSlotWord(first Count, index Count) returns Imm32
 	return imm32Of(addCounts(first, b: target.product(index, b: wordBytes)))
 end 'sysVSlotWord'
 
-// emitSysVSlotPersonality writes the personality of the entry's frame (the Itanium C++ ABI's, called by System V), which an unwinder asks before it leaves
-// the frame, as it looks for a handler of an exception and as pthread_exit and pthread_cancel leave the frames of a thread. C may not go
-// on in a frame above while the program still runs the function that C called, so it ends the worker and never answers. It is an entry from C itself, as
-// the handler of Windows's entry is.
+// emitSysVSlotPersonality writes the personality of the entry's frame (the Itanium C++ ABI's, called by System V). An unwinder that looks for a handler of
+// an exception is refused one (unwindRefused). One that leaves the frame, as pthread_exit and pthread_cancel do, gets no answer: C may not go on in a
+// frame above while the program still runs the function that C called, so the worker ends. That is an entry from C itself, as the handler of Windows's
+// entry is.
 function emitSysVSlotPersonality(mutates u CodeUnit)
+	let leaves = u.asm.newLabel()
+	u.asm.mov(rax, src: x64LinuxHostArg(1))
+	u.asm.andImm(rax, imm: unwindSearches)
+	u.asm.jumpIfZero(rax, label: leaves)
+	emitAnswerUnless(u, leaves: leaves, answer: unwindRefused)
 	emitSlotLeftFrame(u, system: ast.TargetSystem.linux)
 	u.asm.movImm(argWord(), imm: jumpOfNoCode)
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignJumped))

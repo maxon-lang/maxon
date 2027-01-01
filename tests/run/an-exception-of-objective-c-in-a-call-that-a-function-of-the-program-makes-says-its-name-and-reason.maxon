@@ -1,0 +1,58 @@
+// An exception of Objective-C that is raised in a call of C which a function of the program makes ends the worker as one that nothing takes, before
+// it would leave the function: that call says the abort, and the system writes the exception's name and reason.
+// with: foreigners
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// native-only: foreignLibrary
+// expect-stderr: MaxonProbe
+// expect-stderr: raised on purpose
+//> inside the function: crashed(6), the call around it: ended
+
+let libraries = ["/System/Library/Frameworks/Foundation.framework/Foundation", "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", "/usr/lib/libobjc.A.dylib", "/usr/lib/libSystem.B.dylib"]
+
+let utf8OfCoreFoundation = 0x08000100 as CUint32
+
+typealias Values = Array with CInt
+
+typealias Order = function(mutates ObjC, ForeignPointer, ForeignPointer) returns CInt
+
+foreign type ObjC has library libraries
+	export var inside as String
+	foreign function bsearch(key Values, values Values, count CSize, width CSize, compare Order) returns CSize
+	foreign function objc_getClass(name String) returns ForeignPointer
+	foreign function sel_registerName(name String) returns ForeignPointer
+	foreign function CFStringCreateWithCString(allocator ForeignPointer, text String, encoding CUint32) returns ForeignPointer
+	// As exceptionWithName:reason:userInfo: takes it.
+	foreign function objc_msgSend(receiver ForeignPointer, message ForeignPointer, name ForeignPointer, reason ForeignPointer, info ForeignPointer) returns ForeignPointer
+	foreign function objc_exception_throw(exception ForeignPointer)
+
+	function throwsOne(mutates self) throws ForeignError
+		let class = nonNull(try self.objc_getClass("NSException"), reason: "no NSException")
+		let message = try self.sel_registerName("exceptionWithName:reason:userInfo:")
+		let name = try self.CFStringCreateWithCString(ForeignPointer.none, text: "MaxonProbe", encoding: utf8OfCoreFoundation)
+		let reason = try self.CFStringCreateWithCString(ForeignPointer.none, text: "raised on purpose", encoding: utf8OfCoreFoundation)
+		let exception = try self.objc_msgSend(class, message: message, name: name, reason: reason, info: ForeignPointer.none)
+		try self.objc_exception_throw(exception)
+	end 'throwsOne'
+end 'ObjC'
+
+function throwing(mutates c ObjC, _ ForeignPointer, _ ForeignPointer) returns CInt
+	try c.throwsOne() otherwise (e) 'failed'
+		c.inside = callText(e)
+	end 'failed'
+	return 0
+end 'throwing'
+
+function main() returns ExitCode
+	var c = try ObjC.open("nothing") otherwise (e) 'refused'
+		panic("open: {openText(e)}")
+	end 'refused'
+	let values = [1] as Values
+	_ = try c.bsearch(values, values: values, count: 1, width: 4, compare: throwing) otherwise (e) 'failed'
+		print("inside the function: {c.inside}, the call around it: {callText(e)}\n")
+		c.close()
+		return 0
+	end 'failed'
+	print("inside the function: {c.inside}, and the call around it came back\n")
+	c.close()
+	return 0
+end 'main'

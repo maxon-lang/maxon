@@ -1,8 +1,8 @@
 // C may call a function of the program while the call that it was given for runs, or until its release, and on any thread, one of its own too.
 // Everything else ends the worker, never the program: a call of a function that was given for one call that has returned, of one that was
-// released, or of one that writes what it captured and still runs, and a jump or an exception that
-// leaves a function of the program behind. The call that C was in says which, by the name of the function's type, and the ones around
-// it that the worker has ended.
+// released, or of one that writes what it captured and still runs, and a jump that leaves a function of the program behind. The call that C was in
+// says which, by the name of the function's type, and the ones around it that the worker has ended. An exception leaves no such function: it is one
+// that nothing takes, which Windows ends the worker for, by the exception's code, and of which an unwinder elsewhere tells what raised it.
 // with: foreigners
 // with: core_limit
 // with: dlls
@@ -23,9 +23,9 @@
 //> again while it runs: a result, 6 runs
 //> again while it runs, where it writes what it captured: ended, inside protocolBroken, 1 run
 //> on a thread of C's own: a result, 1 run
-//> a jump over it: ended, inside protocolBroken
-//> an exception past it: ended, inside protocolBroken
-//> an exception of C++ past it: ended, inside protocolBroken
+//> a jump over it: as due
+//> an exception past it: as due
+//> an exception of C++ past it: as due
 //> left behind: 0
 
 let itself = "mx-itself.dll"
@@ -45,6 +45,10 @@ let threadMillis = 60000 as CUint32
 
 	let exceptionOfCpp = 0xE06D7363 as CUint64
 
+	let exceptionEnding = "ended, inside exited(3758096385)"
+
+	let cppEnding = "ended, inside crashed(3765269347)"
+
 	// EXCEPTION_NONCONTINUABLE.
 	let notContinuable = 1 as CUint32
 
@@ -58,6 +62,10 @@ let threadMillis = 60000 as CUint32
 
 	// GNU's class of an exception of C++.
 	let exceptionOfCpp = 0x474E5543432B2B00 as CUint64
+
+	let exceptionEnding = "a result, inside refused"
+
+	let cppEnding = exceptionEnding
 
 	let kernelLibraries = [cLibrary, itself]
 
@@ -294,7 +302,9 @@ foreign type Jumps has library raisingLibraries
 		#else
 			let exception = try self.calloc(1, bytes: exceptionBytes)
 			_ = try self.memcpy(exception, source: Raised.of(code), bytes: exceptionBytes)
+			// The code is not looked at: libgcc of aarch64 may give its argument back in place of it.
 			_ = try self._Unwind_RaiseException(exception)
+			self.inside = "refused"
 		#endif
 	end 'raise'
 end 'Jumps'
@@ -314,11 +324,12 @@ function raises(mutates c Jumps, code CUint64)
 	end 'failed'
 end 'raises'
 
-function leaves(title String, way Leaving)
+function leaves(title String, way Leaving, due String)
 	var c = try Jumps.open("nothing") otherwise (e) 'refused'
 		panic("open: {openText(e)}")
 	end 'refused'
-	print("{title}: {left(c, way: way)}, inside {c.inside}\n")
+	let how = left(c, way: way)
+	print("{title}: {asExpected("{how}, inside {c.inside}", expected: due, word: "as due")}\n")
 	c.close()
 end 'leaves'
 
@@ -338,9 +349,9 @@ function main() returns ExitCode
 	repeated()
 	writes()
 	onItsThread()
-	leaves("a jump over it", way: leaps)
-	leaves("an exception past it", way: function(lib, _) gives raises(lib, code: exceptionOfTest))
-	leaves("an exception of C++ past it", way: function(lib, _) gives raises(lib, code: exceptionOfCpp))
+	leaves("a jump over it", way: leaps, due: "ended, inside protocolBroken")
+	leaves("an exception past it", way: function(lib, _) gives raises(lib, code: exceptionOfTest), due: exceptionEnding)
+	leaves("an exception of C++ past it", way: function(lib, _) gives raises(lib, code: exceptionOfCpp), due: cppEnding)
 	print("left behind: {Directory.removeTree(top).count()}\n")
 	return 0
 end 'main'

@@ -926,7 +926,7 @@ in a field or an element of one, or as what it gave a function of the program's;
 keeps the bytes that C gave, UTF-8 or not. `pointerOfAnother`: the call was given a pointer that another foreign value's
 worker gave, so C was not called, or `release` was given what another foreign value keeps, or `freeBlock`, `writeBlock`, `readBlock` or `readMemory` a block or a pointer of another's, or a function of the program's gave C such a pointer. A foreign pointer's `taking` also throws `pointerOfAnother` for a nonzero `ForeignPointer.constant`. `callbackEnded`: C called a function of the
 program's that was released, or that was given for one call that has returned, and the name is that of the function's type. `protocolBroken`: C called the program back
-while no code of C's ran on its thread, left a function of the program's by a `longjmp` or an exception, ended a thread before a function that it
+while no code of C's ran on its thread, left a function of the program's by a `longjmp`, ended a thread before a function that it
 had called returned, ended a call while a function that was called later on its thread waited on another fiber, or on another thread than it was
 called on, or called one that changes what it captured while it ran; [Threads That C Starts](/docs/language/foreign-libraries/#threads-that-c-starts)
 says when a leave is seen. Each of these two ends the worker, and so does each of the others where it is of
