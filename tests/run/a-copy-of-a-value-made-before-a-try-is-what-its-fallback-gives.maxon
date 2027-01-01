@@ -1,0 +1,181 @@
+// A value made before a call that fails half way is whole when `otherwise` gives a copy of it.
+//> orDefault 0: 100,101,0,103
+//> orDefaultCounted 0: 100,101,0,103
+//> half 0: 200 1,2,3,4 102,103,2,105
+//> made 0: 0 1,2,3,4 2,3,4,5
+//> orDefault 0: 200 1,2,3,4 102,103,2,105
+//> orDefaultRead 0: 200 1,2,3,4 102,103,2,105
+//> orDefault 1: 101,102,1,104
+//> orDefaultCounted 1: 101,102,1,104
+//> half 1: thrown
+//> made 1: 1 2,3,4,5 3,4,5,6
+//> orDefault 1: 1 2,3,4,5 3,4,5,6
+//> orDefaultRead 1: 1 2,3,4,5 3,4,5,6
+//> orDefault 2: 102,103,2,105
+//> orDefaultCounted 2: 102,103,2,105
+//> half 2: 202 3,4,5,6 104,105,4,107
+//> made 2: 2 3,4,5,6 4,5,6,7
+//> orDefault 2: 202 3,4,5,6 104,105,4,107
+//> orDefaultRead 2: 202 3,4,5,6 104,105,4,107
+//> orDefault 3: 3,4,5,6
+//> orDefaultCounted 3: 3,4,5,6
+//> half 3: 203 4,5,6,7 105,106,5,108
+//> made 3: 3 4,5,6,7 5,6,7,8
+//> orDefault 3: 203 4,5,6,7 105,106,5,108
+//> orDefaultRead 3: 203 4,5,6,7 105,106,5,108
+//> orDefault 4: 104,105,4,107
+//> orDefaultCounted 4: 104,105,4,107
+//> half 4: 204 5,6,7,8 106,107,6,109
+//> made 4: 4 5,6,7,8 6,7,8,9
+//> orDefault 4: 204 5,6,7,8 106,107,6,109
+//> orDefaultRead 4: 204 5,6,7,8 106,107,6,109
+//> orDefault 5: 105,106,5,108
+//> orDefaultCounted 5: 105,106,5,108
+//> half 5: 205 6,7,8,9 107,108,7,110
+//> made 5: 5 6,7,8,9 7,8,9,10
+//> orDefault 5: 205 6,7,8,9 107,108,7,110
+//> orDefaultRead 5: 205 6,7,8,9 107,108,7,110
+//> orDefault 6: 106,107,6,109
+//> orDefaultCounted 6: 106,107,6,109
+//> half 6: thrown
+//> made 6: 6 7,8,9,10 8,9,10,11
+//> orDefault 6: 6 7,8,9,10 8,9,10,11
+//> orDefaultRead 6: 6 7,8,9,10 8,9,10,11
+//> orDefault 7: 107,108,7,110
+//> orDefaultCounted 7: 107,108,7,110
+//> half 7: 207 8,9,10,11 109,110,9,112
+//> made 7: 7 8,9,10,11 9,10,11,12
+//> orDefault 7: 207 8,9,10,11 109,110,9,112
+//> orDefaultRead 7: 207 8,9,10,11 109,110,9,112
+//> orDefault 8: 8,9,10,11
+//> orDefaultCounted 8: 8,9,10,11
+//> half 8: 208 9,10,11,12 110,111,10,113
+//> made 8: 8 9,10,11,12 10,11,12,13
+//> orDefault 8: 208 9,10,11,12 110,111,10,113
+//> orDefaultRead 8: 208 9,10,11,12 110,111,10,113
+//> orDefault 13: 13,14,15,16
+//> orDefaultCounted 13: 13,14,15,16
+//> half 13: 213 14,15,16,17 115,116,15,118
+//> made 13: 13 14,15,16,17 15,16,17,18
+//> orDefault 13: 213 14,15,16,17 115,116,15,118
+//> orDefaultRead 13: 213 14,15,16,17 115,116,15,118
+
+typealias Word = bits(64)
+
+typealias Words = Array with Word
+
+enum Fault implements Error
+	past
+end 'Fault'
+
+type Quad
+	export var a as Word
+	export var b as Word
+	export var c as Word
+	export var d as Word
+
+	static function made(n Word) returns Self
+		if n == 999 then return Self.made(n + 1)
+		return Self{a: n, b: n + 1, c: n + 2, d: n + 3}
+	end 'made'
+
+	static function maybe(n Word) returns Self throws Fault
+		if n == 999 then return try Self.maybe(n + 1)
+		return Self{a: n + 100, b: n + 101, c: try checked(n), d: n + 103}
+	end 'maybe'
+
+	static function turned(o Self) returns Self
+		if o.a == 999 then return Self.turned(o)
+		return Self{a: o.b, b: o.c, c: o.d, d: o.a}
+	end 'turned'
+
+	static function orDefault(n Word) returns Self
+		let d = Self.made(n)
+		noteWord(d.a)
+		let got = try Self.maybe(n) otherwise d.clone()
+		noteWord(got.a)
+		return got
+	end 'orDefault'
+
+	static function orDefaultCounted(n Word) returns Self
+		var failures = 0 as Word
+		let d = Self.made(n)
+		let got = try Self.maybe(n) otherwise d.clone()
+		noteWord(got.a + failures)
+		if n mod 2 == 0 then return got
+		failures = failures + 1
+		noteWord(failures)
+		return got
+	end 'orDefaultCounted'
+
+	function text() returns String
+		return "{a},{b},{c},{d}"
+	end 'text'
+end 'Quad'
+
+type Outer
+	export var k as Word
+	export var one as Quad
+	export var two as Quad
+
+	static function half(n Word) returns Self throws Fault
+		if n == 999 then return try Self.half(n + 1)
+		return Self{k: n + 200, one: Quad.made(n + 1), two: try Quad.maybe(n + 2)}
+	end 'half'
+
+	static function made(n Word) returns Self
+		if n == 999 then return Self.made(n + 1)
+		return Self{k: n, one: Quad.made(n + 1), two: Quad.made(n + 2)}
+	end 'made'
+
+	static function orDefault(n Word) returns Self
+		let d = Self.made(n)
+		noteWord(d.k)
+		return try Self.half(n) otherwise d.clone()
+	end 'orDefault'
+
+	static function orDefaultRead(n Word) returns Self
+		let d = Self.made(n)
+		noteWord(d.k)
+		let got = try Self.half(n) otherwise d.clone()
+		noteWord(got.k)
+		if n mod 2 == 0 then noteWord(4)
+		return got
+	end 'orDefaultRead'
+
+	function text() returns String
+		return "{k} {one.text()} {two.text()}"
+	end 'text'
+end 'Outer'
+
+function checked(n Word) returns Word throws Fault
+	if n == 999 then return try checked(n + 1)
+	if n mod 5 == 3 then throw Fault.past
+	return n
+end 'checked'
+
+function sumOf(o Quad) returns Word
+	if o.a == 999 then return sumOf(o)
+	return o.a + o.b * 3 + o.c * 5 + o.d * 7
+end 'sumOf'
+
+function noteWord(n Word)
+	if n == 999999 then noteWord(n + 1)
+	if n == 999998 then print("never\n")
+end 'noteWord'
+
+function main() returns ExitCode
+	for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 13] as Words 'all'
+		print("orDefault {n}: {Quad.orDefault(n).text()}\n")
+		print("orDefaultCounted {n}: {Quad.orDefaultCounted(n).text()}\n")
+		if let v3 = try Outer.half(n) 'g3'
+			print("half {n}: {v3.text()}\n")
+		end 'g3' else 'b3'
+			print("half {n}: thrown\n")
+		end 'b3'
+		print("made {n}: {Outer.made(n).text()}\n")
+		print("orDefault {n}: {Outer.orDefault(n).text()}\n")
+		print("orDefaultRead {n}: {Outer.orDefaultRead(n).text()}\n")
+	end 'all'
+	return 0
+end 'main'

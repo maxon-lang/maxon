@@ -1,10 +1,12 @@
 // A call's result is made in an area of its own and copied where the place it is for may be read by the call, is not all of
-// what the call writes, or is no place of this function's to give: a local assigned from its own value in a loop, a field of a
-// record that was given, a field already written, a result that an argument borrows as well, the elements of a tuple in another
-// order, and two elements of a longer tuple that make a record.
+// what the call writes, or is no place of this function's to give: a local assigned from its own value in a loop, the value
+// of a conditional or of a handler's value, a field of a record that was given, a field already written, a result that an
+// argument borrows as well, the elements of a tuple in another order, and two elements of a longer tuple that make a record.
 // Each count is of the stores that are left, those of the copies among them, which is the property.
 // Every function that a pinned one calls calls itself, so that the call stays a call.
 // expect-ir: again has 16 setfield
+// expect-ir: joined has 8 setfield
+// expect-ir: handledByAValue has 8 setfield
 // expect-ir: assignedField has 8 setfield
 // expect-ir: assignedFromItself has 8 setfield
 // expect-ir: Tagged.rewritten has 17 setfield
@@ -15,6 +17,10 @@
 typealias Word = bits(64)
 
 typealias Five = (Word, Word, Word, Word, Word)
+
+enum Fault implements Error
+	past
+end 'Fault'
 
 type Octet
 	export var a as Word
@@ -69,6 +75,12 @@ function octet(n Word) returns Octet
 	return Octet.of(n)
 end 'octet'
 
+function maybe(n Word) returns Octet throws Fault
+	if n == 999 then return try maybe(n + 1)
+	if n >= 50 then throw Fault.past
+	return Octet.of(n)
+end 'maybe'
+
 function five(n Word) returns Five
 	if n == 999 then return five(n + 1)
 	return (n, n + 1, n + 2, n + 3, n + 4)
@@ -103,6 +115,14 @@ function again(n Word) returns Octet
 	return turning
 end 'again'
 
+function joined(n Word) returns Octet
+	return octet(n) if n > 3 else octet(n + 8)
+end 'joined'
+
+function handledByAValue(n Word) returns Octet
+	return try maybe(n) otherwise octet(4)
+end 'handledByAValue'
+
 function assignedField(mutates tagged Tagged, n Word)
 	tagged.block = octet(n)
 end 'assignedField'
@@ -123,7 +143,7 @@ function reordered(n Word) returns Five
 end 'reordered'
 
 function main() returns ExitCode
-	var total = sum(again(2)) + sum(lentElsewhere(6))
+	var total = sum(again(2)) + sum(joined(5)) + sum(handledByAValue(60)) + sum(lentElsewhere(6))
 	var tagged = Tagged.make(7)
 	assignedField(tagged, n: 8)
 	assignedFromItself(tagged)

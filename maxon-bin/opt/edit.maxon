@@ -93,9 +93,6 @@ export type Editor
 	var extraTail as Array with Count
 	var addedHead as Array with Count
 	var addedNext as Array with Count
-	// By place among the function's block parameters, whether it is dropped (dropParam), and whether any is.
-	var isParamDropped as Array with bool
-	var dropsParams as bool
 	// How many blocks the function had before the pass added any.
 	var original as Count
 	// edges holds the edges of the terminator ir.visitBlock read, for storeEdges to write back.
@@ -119,7 +116,7 @@ export type Editor
 	var blocks as ir.BlockList
 
 	export static function new() returns Editor
-		return Editor{removed: Array.create(0), insteadHead: Array.create(0), insteadTail: Array.create(0), extras: ir.InstrList.create(0), extraNext: Array.create(0), extraSpans: ir.SpanList.create(0), laidSpans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), extraHead: Array.create(0), extraTail: Array.create(0), addedHead: Array.create(0), addedNext: Array.create(0), original: 0, edges: ir.SuccessorVisitor.new(), isParamDropped: Array.create(0), dropsParams: false, changed: false, keepsShape: true, lostEdge: false, reached: Array.create(0), work: Array.create(0), layout: Array.create(0), newID: ir.BlockIDList.create(0), order: Array.create(0), placeOf: Array.create(0), held: Array.create(0), blockParams: ir.RegList.create(0), blocks: ir.BlockList.create(0)}
+		return Editor{removed: Array.create(0), insteadHead: Array.create(0), insteadTail: Array.create(0), extras: ir.InstrList.create(0), extraNext: Array.create(0), extraSpans: ir.SpanList.create(0), laidSpans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), extraHead: Array.create(0), extraTail: Array.create(0), addedHead: Array.create(0), addedNext: Array.create(0), original: 0, edges: ir.SuccessorVisitor.new(), changed: false, keepsShape: true, lostEdge: false, reached: Array.create(0), work: Array.create(0), layout: Array.create(0), newID: ir.BlockIDList.create(0), order: Array.create(0), placeOf: Array.create(0), held: Array.create(0), blockParams: ir.RegList.create(0), blocks: ir.BlockList.create(0)}
 	end 'new'
 
 	// begin starts the edits of f.
@@ -130,7 +127,6 @@ export type Editor
 		extras.clear()
 		extraNext.clear()
 		extraSpans.clear()
-		dropsParams = false
 		original = f.blocks.count()
 		table.resetCounts(extraHead, n: original)
 		table.resetCounts(extraTail, n: original)
@@ -452,16 +448,14 @@ export type Editor
 	// extendEdge makes edge i of edges pass the arguments it passed and then more.
 	export function extendEdge(mutates self, mutates f ir.IrFunction, i Count, more ir.RegList)
 		let at = f.args.count()
-		self.copyArgs(f, i: i)
+		for j in 0 upto edges.argsCountAt(i) 'old'
+			let r = f.argAt(sum(edges.argsStartAt(i), b: j))
+			f.args.push(r)
+		end 'old'
 		f.args.append(more.clone())
-		self.passFrom(f, i: i, at: at)
+		try edges.argsStart.set(i, value: at) otherwise panic("SuccessorVisitor.argsStart: an index past the end")
+		try edges.argsCount.set(i, value: f.args.count() - at) otherwise panic("SuccessorVisitor.argsCount: an index past the end")
 	end 'extendEdge'
-
-	// passFrom makes edge i of edges pass the arguments of f from at on.
-	function passFrom(mutates self, f ir.IrFunction, i Count, at Count)
-		table.setItemAt(edges.argsStart, at: i, value: at)
-		table.setItemAt(edges.argsCount, at: i, value: try f.args.count() - at otherwise panic("opt: arguments out of order"))
-	end 'passFrom'
 
 	// passes is whether edge i of edges passes the register r.
 	export function passes(f ir.IrFunction, i Count, r ir.Reg) returns bool
@@ -538,50 +532,13 @@ export type Editor
 		end 'each'
 	end 'copyArgs'
 
-	// dropParam drops the parameter at place of the block b, which nothing reads any more; dropArgs then drops what the edges pass it.
-	export function dropParam(mutates self, f ir.IrFunction, b Count, place Count)
-		if not dropsParams then ir.resetFlags(isParamDropped, n: f.blockParams.count())
-		table.setItemAt(isParamDropped, at: sum(f.blockAt(b).params, b: place), value: true)
-		dropsParams = true
-		changed = true
-	end 'dropParam'
-
-	export function dropArgs(mutates self, mutates f ir.IrFunction)
-		if not dropsParams then return
-		for b in 0 upto original 'blocks'
-			ir.visitBlock(edges, f: f, b: b)
-			var isShorter = false
-			for i in 0 upto edges.out.count() 'edges'
-				if self.dropArgsOf(f, i: i) then isShorter = true
-			end 'edges'
-			if isShorter then self.storeEdges(f, b: b)
-		end 'blocks'
-	end 'dropArgs'
-
-	// dropArgsOf makes edge i of edges pass no parameter that is dropped, in arguments of its own, and gives whether it passed any.
-	function dropArgsOf(mutates self, mutates f ir.IrFunction, i Count) returns bool
-		let params = f.blockAt(ir.blockIndex(edges.outAt(i))).params
-		let start = f.args.count()
-		for j in 0 upto edges.argsCountAt(i) 'kept'
-			if table.itemAt(isParamDropped, at: sum(params, b: j)) then continue 'kept'
-			let arg = f.argAt(sum(edges.argsStartAt(i), b: j))
-			f.args.push(arg)
-		end 'kept'
-		if f.args.count() == sum(start, b: edges.argsCountAt(i)) 'whole'
-			f.args.truncate(start)
-			return false
-		end 'whole'
-		self.passFrom(f, i: i, at: start)
-		return true
-	end 'dropArgsOf'
-
 	// finish applies the edits to f, if there were any. Edits that only remove instructions that cannot fail, of a
 	// function whose blocks hold their instructions in their order, leave every block reached and every number as it is,
 	// so the instructions that stay are moved down in place instead of copied (every copy of a record allocates).
 	export function finish(mutates self, mutates f ir.IrFunction)
 		if not changed then return
 		keepsShape = f.blocks.count() == original and not lostEdge and not self.removesFailing(f)
-		if keepsShape and extras.count() == 0 and not dropsParams and inOrder(f) 'inPlace'
+		if keepsShape and extras.count() == 0 and inOrder(f) 'inPlace'
 			self.compact(f)
 			return
 		end 'inPlace'
@@ -771,14 +728,11 @@ export type Editor
 			if anchored and b < original then moves.close(b, block: i, to: try past - first otherwise panic("opt: a block that ends before it starts"))
 			if anchored and b >= original then moves.lay(b, block: i)
 			let firstParam = blockParams.count()
-			var paramCount = 0 as Count
 			for j in 0 upto f.blockAt(b).paramCount 'params'
-				if dropsParams and b < original and table.itemAt(isParamDropped, at: sum(f.blockAt(b).params, b: j)) then continue 'params'
 				blockParams.push(f.blockParam(b, i: j))
-				paramCount = table.successor(paramCount)
 			end 'params'
 			let term = self.renumberTerm(f, t: f.blockAt(b).term.clone())
-			blocks.push(ir.Block.make(first, endAt: order.count(), params: firstParam, paramCount: paramCount, term: term, origin: f.blockAt(b).origin))
+			blocks.push(ir.Block.make(first, endAt: order.count(), params: firstParam, paramCount: f.blockAt(b).paramCount, term: term, origin: f.blockAt(b).origin))
 		end 'blocks'
 		ir.keepConstantsOutside(f, stays: order)
 		self.permute(f)

@@ -23,11 +23,6 @@
 // Two sources are never given one byte where either stands on the way of the other (holdApart). A destination may be a source itself. Each
 // is judged on the code as it is, but that what is made in a source is written from where that begins.
 //
-// A conditional, a match and a try with a value pass what each arm made to a join, whose words are copied (handedarms.maxon). Each arm is a
-// source then, which is made in the place that the join's words go to, as is the join itself. They stand only where every one does, and their
-// way is in parts: of each arm up to its edge, and of the join from there on (beginOf). Towards every other source they are one, from where
-// the first arm begins or the ways part up to the last store of the copy (holdApart).
-//
 // A function may have any number of sources, for one destination or on one way, so none is held against the others or against what
 // else the function does one by one: what happens to each byte of a destination is marked down the tree of dominators (WayMarks), and a
 // source asks the marks of its own bytes.
@@ -39,21 +34,11 @@ enum Destination
 	box
 end 'Destination'
 
-// Role is whether a source has copies of its own, or is an arm of the join that is numbered join among the sources.
-union Role
-	whole
-	armOf(join Count)
-end 'Role'
-
 // Handed is a source whose words are copied to one place: the register of its area and the instruction that makes it; the register that says
 // where the destination starts, which for the function's own area is any that holds it; where in it the area's first byte goes; the bytes of
 // the area; its first write and the last store of the copy, which ends its way; and its copies, as the first of them among the loads and the
 // stores and the one past the last. from is its first write or that of what is made in it, whichever comes first. stands is whether the source
 // is to be made in the destination.
-//
-// An arm is a source of its own, whose destination is that of the join it is passed to (role): its way ends where the edge to
-// the join leaves, which last is then, and the copies are the join's. A join is one that no store fills, whose area is its parameter and made
-// its first user.
 type Handed
 	let area as Count
 	let made as Count
@@ -65,34 +50,12 @@ type Handed
 	let last as Count
 	let copies as Count
 	let pastCopies as Count
-	let role as Role
-	let isJoin as bool
 	var from as Count
 	var stands as bool
 
-	static function make(area Count, made Count, kind Destination, into ir.Reg, base Count, bytes Count, first Count, last Count, copies Count, pastCopies Count, role Role, isJoin bool = false) returns Handed
-		return Handed{area: area, made: made, kind: kind, into: into, base: base, bytes: bytes, first: first, last: last, copies: copies, pastCopies: pastCopies, role: role.clone(), isJoin: isJoin, from: first, stands: false}
+	static function make(area Count, made Count, kind Destination, into ir.Reg, base Count, bytes Count, first Count, last Count, copies Count, pastCopies Count) returns Handed
+		return Handed{area: area, made: made, kind: kind, into: into, base: base, bytes: bytes, first: first, last: last, copies: copies, pastCopies: pastCopies, from: first, stands: false}
 	end 'make'
-
-	// ownStart is where the source's own way starts: that of a join is where its arms have met.
-	function ownStart() returns Count
-		return first if isJoin else from
-	end 'ownStart'
-
-	function isArm() returns bool
-		return match role 'role'
-			whole gives false
-			armOf(_) gives true
-		end 'role'
-	end 'isArm'
-
-	// isArmOf is whether the source is an arm of the join numbered number.
-	function isArmOf(number Count) returns bool
-		return match role 'role'
-			whole gives false
-			armOf(join) gives join == number
-		end 'role'
-	end 'isArmOf'
 end 'Handed'
 
 typealias HandedList = Array with Handed
@@ -154,11 +117,6 @@ type WayMarks
 		return table.itemAt(says, at: table.predecessor(at))
 	end 'saysAt'
 
-	// isMadeIn is whether the mark at was made in the segment s itself.
-	function isMadeIn(at Count, s Count) returns bool
-		return table.itemAt(home, at: table.predecessor(at)) == s
-	end 'isMadeIn'
-
 	// isOf is whether the last mark of cell that holds in s is one of the source found numbered number.
 	function isOf(mutates self, cell Count, number Count, graph ir.Graph, s Count) returns bool
 		let at = self.lastOf(cell, graph: graph, s: s)
@@ -175,10 +133,9 @@ type HandOver
 	var userAt as PlaceList
 	var reads as ir.RegList
 	// By register: whether it holds the address of a frame area whose boxes no second instruction names, and whether an edge passes, or memory
-	// keeps, that address or one that may come of it. The user that was found to pass it to a join, plus 1.
+	// keeps, that address or one that may come of it.
 	var isArea as Array with bool
 	var isCarried as Array with bool
-	var passedOn as PlaceList
 	// By frame box: how many instructions name it.
 	var boxNames as PlaceList
 	// The registers that hold the function's own area, by register, and one of them; whether anything else but a store to it or a return uses
@@ -194,13 +151,6 @@ type HandOver
 	var sourceOf as PlaceList
 	var givenTo as PlaceList
 	var bytesAt as PlaceList
-	// The arms of the function. By area: the register by which it is passed to a join, plus 1, or 0. By join: the one that it comes to in the end;
-	// and by such a one the bytes of it, and how many its loads reach over.
-	var arms as Arms
-	var passedBy as PlaceList
-	var outermostOf as PlaceList
-	var joinBytes as PlaceList
-	var readBytes as PlaceList
 	// By byte of a source: how many loads that stay read it, the copy that loads it, plus 1, or 0, the first store to it, likewise, and whether
 	// a call writes it.
 	var readBy as PlaceList
@@ -222,40 +172,22 @@ type HandOver
 	var usesSeen as Count
 	var inPlace as ir.PartsInPlace
 	// handed are the sources found, each numbered by its place plus 1. By register of an area: the number of the source that it is, or 0, and the
-	// first write of what is made in it, plus 1, or 0. By user: the number of the source whose copy it is a part of, or 0, and those whose way it
-	// ends, as a chain of numbers. inTurn is the numbers in the order of these ends, so that what is made in a source comes before it, and an arm
-	// before its join. By source: the arms that it is one of, or has, numbered as the join that they come to in the end.
+	// first write of what is made in it, plus 1, or 0. By user: the number of the source whose copy it is a part of, or 0, and of the one whose last
+	// store it is. inTurn is the numbers in the order of the last stores, so that what is made in a source comes before it.
 	var handed as HandedList
 	var handedOf as PlaceList
 	var beginsAt as PlaceList
 	var partOf as PlaceList
-	var firstEnd as PlaceList
-	var nextEnd as PlaceList
+	var endsAt as PlaceList
 	var inTurn as PlaceList
-	var treeOf as ToucherList
-	// By register of a place that a source is or is copied to: the segment that the outermost place is made in that it may be made in, plus 1, and the
-	// arms that it is written for (Ways.touch).
+	// By register of a place that a source is or is copied to: the segment that the outermost place is made in that it may be made in, plus 1.
 	var homeOf as PlaceList
-	var armsOf as ToucherList
 	// By register that stands for a destination (standsFor): its first cell, which is its address, the ones of its bytes following it, as many
 	// as heldBytes says, or 0 for none; and how many cells the destinations have.
 	var cellOf as PlaceList
 	var heldBytes as PlaceList
 	var cells as Count
 	var written as PlaceList
-	// The ranges of bytes that arms are made in, each of one place, from one byte on and so long, kept once. Each has a cell behind those of the
-	// destinations (rangeOf, by source), which is marked with every byte in it, so that an arm asks for one cell instead of each byte. By cell:
-	// those that start at it, as a chain, and those that it lies in.
-	var ranges as Count
-	var rangeOf as PlaceList
-	var firstRange as PlaceList
-	var nextRange as PlaceList
-	var rangeBytes as PlaceList
-	var rangesAt as table.Csr
-	// By byte of a source: whether anything but the copy has written it where the source is kept by the end of its way. By source: whether
-	// something there has named that place, or has written a byte of it that is an arm's.
-	var isSpoiled as Array with bool
-	var isBarred as Array with bool
 	var marks as WayMarks
 	// By user, the sources that begin there, those first that the others are made in, as chains of numbers.
 	var firstFrom as PlaceList
@@ -289,7 +221,7 @@ type HandOver
 	var editor as Editor
 
 	static function new() returns HandOver
-		return HandOver{ways: Ways.new(), usersOf: table.Csr.new(), readAt: PlaceList.create(0), userAt: PlaceList.create(0), reads: ir.RegList.create(0), isArea: Array.create(0), isCarried: Array.create(0), passedOn: PlaceList.create(0), boxNames: PlaceList.create(0), holdsOwn: Array.create(0), own: 0, ownIsUsed: false, ownStoresTo: PlaceList.create(0), isStrayed: Array.create(0), work: PlaceList.create(0), sourceOf: PlaceList.create(0), givenTo: PlaceList.create(0), bytesAt: PlaceList.create(0), arms: Arms.new(), passedBy: PlaceList.create(0), outermostOf: PlaceList.create(0), joinBytes: PlaceList.create(0), readBytes: PlaceList.create(0), readBy: PlaceList.create(0), copiedBy: PlaceList.create(0), writtenBy: PlaceList.create(0), isCalled: Array.create(0), isDropped: Array.create(0), isDropping: false, isIdle: Array.create(0), users: PlaceList.create(0), readers: PlaceList.create(0), loads: PlaceList.create(0), stores: PlaceList.create(0), usesSeen: 0, inPlace: ir.PartsInPlace.new(), handed: HandedList.create(0), handedOf: PlaceList.create(0), beginsAt: PlaceList.create(0), partOf: PlaceList.create(0), firstEnd: PlaceList.create(0), nextEnd: PlaceList.create(0), inTurn: PlaceList.create(0), treeOf: ToucherList.create(0), homeOf: PlaceList.create(0), armsOf: ToucherList.create(0), cellOf: PlaceList.create(0), heldBytes: PlaceList.create(0), cells: 0, written: PlaceList.create(0), ranges: 0, rangeOf: PlaceList.create(0), firstRange: PlaceList.create(0), nextRange: PlaceList.create(0), rangeBytes: PlaceList.create(0), rangesAt: table.Csr.new(), isSpoiled: Array.create(0), isBarred: Array.create(0), marks: WayMarks.new(), firstFrom: PlaceList.create(0), lastFrom: PlaceList.create(0), nextFrom: PlaceList.create(0), topOf: PlaceList.create(0), pastOf: PlaceList.create(0), storedAs: PlaceList.create(0), aheadOf: PlaceList.create(0), address: ir.RegList.create(0), isGone: Array.create(0), isMoved: Array.create(0), addressOf: PlaceList.create(0), isLost: Array.create(0), changesAt: table.Csr.new(), changedAt: PlaceList.create(0), changes: PlaceList.create(0), lastGiven: PlaceList.create(0), givenBefore: PlaceList.create(0), timesGiven: PlaceList.create(0), givenBy: PlaceList.create(0), isElsewhere: Array.create(0), editor: Editor.new()}
+		return HandOver{ways: Ways.new(), usersOf: table.Csr.new(), readAt: PlaceList.create(0), userAt: PlaceList.create(0), reads: ir.RegList.create(0), isArea: Array.create(0), isCarried: Array.create(0), boxNames: PlaceList.create(0), holdsOwn: Array.create(0), own: 0, ownIsUsed: false, ownStoresTo: PlaceList.create(0), isStrayed: Array.create(0), work: PlaceList.create(0), sourceOf: PlaceList.create(0), givenTo: PlaceList.create(0), bytesAt: PlaceList.create(0), readBy: PlaceList.create(0), copiedBy: PlaceList.create(0), writtenBy: PlaceList.create(0), isCalled: Array.create(0), isDropped: Array.create(0), isDropping: false, isIdle: Array.create(0), users: PlaceList.create(0), readers: PlaceList.create(0), loads: PlaceList.create(0), stores: PlaceList.create(0), usesSeen: 0, inPlace: ir.PartsInPlace.new(), handed: HandedList.create(0), handedOf: PlaceList.create(0), beginsAt: PlaceList.create(0), partOf: PlaceList.create(0), endsAt: PlaceList.create(0), inTurn: PlaceList.create(0), homeOf: PlaceList.create(0), cellOf: PlaceList.create(0), heldBytes: PlaceList.create(0), cells: 0, written: PlaceList.create(0), marks: WayMarks.new(), firstFrom: PlaceList.create(0), lastFrom: PlaceList.create(0), nextFrom: PlaceList.create(0), topOf: PlaceList.create(0), pastOf: PlaceList.create(0), storedAs: PlaceList.create(0), aheadOf: PlaceList.create(0), address: ir.RegList.create(0), isGone: Array.create(0), isMoved: Array.create(0), addressOf: PlaceList.create(0), isLost: Array.create(0), changesAt: table.Csr.new(), changedAt: PlaceList.create(0), changes: PlaceList.create(0), lastGiven: PlaceList.create(0), givenBefore: PlaceList.create(0), timesGiven: PlaceList.create(0), givenBy: PlaceList.create(0), isElsewhere: Array.create(0), editor: Editor.new()}
 	end 'new'
 
 	// find finds the sources of f, and of none of the bodies in it, and is whether there is anything to change.
@@ -300,8 +232,6 @@ type HandOver
 		if f.refusals.count() > 0 or f.frameBoxes == 0 or not ir.markDefs(isArea, f: f, op: ir.Opcode.opFrameArea) then return false
 		ways.begin(f)
 		self.findUses(f)
-		arms.find(f, ways: ways, usersOf: usersOf, isUnread: isDropped)
-		self.findCarried(f)
 		self.findAreas(f)
 		self.findFilled(f, p: p, ms: ms)
 		self.dropUnread(f)
@@ -310,7 +240,6 @@ type HandOver
 		if handed.count() == 0 and not isDropping then return false
 		self.findTouches(f)
 		self.findCells(f)
-		self.findRanges(false)
 		self.holdUntouched(f, p: p, ms: ms)
 		self.holdApart(f)
 		for found in handed 'handed'
@@ -319,16 +248,19 @@ type HandOver
 		return isDropping
 	end 'find'
 
-	// findUses finds the users of every register, and those that make an address which nothing reads.
+	// findUses finds the users of every register, and those whose address an edge passes or memory keeps.
 	function findUses(mutates self, f ir.IrFunction)
 		readAt.clear()
 		userAt.clear()
+		ir.resetFlags(isCarried, n: f.regs.count())
 		for user in 0 upto ways.segmentOf.count() 'users'
 			self.findReads(f, user: user)
+			let passes = keepsReference(f.instrAt(user)) if user < f.instrs.count() else f.blockAt(user - f.instrs.count()).term.kind != ir.TermKind.termRet
 			for r in reads 'reads'
 				readAt.push(ir.regIndex(r))
 				userAt.push(user)
 			end 'reads'
+			if passes then self.carry(f)
 		end 'users'
 		usersOf.build(readAt, targets: userAt, nodes: f.regs.count())
 		ir.resetFlags(isDropped, n: ways.segmentOf.count())
@@ -337,32 +269,6 @@ type HandOver
 			if user < f.instrs.count() and f.instrAt(user).op == ir.Opcode.opFieldAddr and not self.isUsed(ir.regIndex(f.instrAt(user).dst)) then table.setItemAt(isDropped, at: user, value: true)
 		end 'upwards'
 	end 'findUses'
-
-	// findCarried finds the registers whose address an edge passes or memory keeps. What an edge passes to a join does not count, as the join is
-	// the head of no loop and nothing is done with it but that words are loaded behind it.
-	function findCarried(mutates self, f ir.IrFunction)
-		ir.resetFlags(isCarried, n: f.regs.count())
-		table.resetCounts(passedOn, n: f.regs.count())
-		for user in 0 upto ways.segmentOf.count() 'users'
-			let passes = keepsReference(f.instrAt(user)) if user < f.instrs.count() else f.blockAt(user - f.instrs.count()).term.kind != ir.TermKind.termRet
-			if not passes then continue 'users'
-			self.findReads(f, user: user)
-			var left = 0 as Count
-			for i in 0 upto reads.count() 'reads'
-				let r = table.itemAt(reads, at: i)
-				// An edge beside it may pass the same address to what is no join.
-				let isArm = arms.isPassed(ir.regIndex(r)) and table.itemAt(arms.passedAt, at: ir.regIndex(r)) == user and table.itemAt(passedOn, at: ir.regIndex(r)) != table.successor(user)
-				if isArm 'arm'
-					table.setItemAt(passedOn, at: ir.regIndex(r), value: table.successor(user))
-					continue 'reads'
-				end 'arm'
-				table.setItemAt(reads, at: left, value: r)
-				left = table.successor(left)
-			end 'reads'
-			reads.truncate(left)
-			self.carry(f)
-		end 'users'
-	end 'findCarried'
 
 	// carry says of each address in reads, which it empties, that an edge passes it or memory keeps it, and with it of each address that it may
 	// have been made of: whatever the instruction that gives an address reads, a field address, a choice or a call that lends a part of what it
@@ -405,44 +311,23 @@ type HandOver
 		end 'areas'
 	end 'findAreas'
 
-	// findFilled finds the sources, and which loads read each of their bytes. The arms of a join and the join have the same bytes, so that what is
-	// known of those is known of all: what reads a word of the join reads that of each arm.
+	// findFilled finds the sources, and which loads read each of their bytes.
 	function findFilled(mutates self, f ir.IrFunction, p ast.Project, ms ast.ModuleState)
 		table.resetCounts(sourceOf, n: f.regs.count())
 		table.resetCounts(givenTo, n: f.regs.count())
 		table.resetCounts(bytesAt, n: f.regs.count())
-		table.resetCounts(passedBy, n: f.regs.count())
-		self.findOutermost(f)
 		var bytes = 0 as Count
 		for x in f.instrs 'areas'
 			if x.op != ir.Opcode.opFrameArea or not table.itemAt(isArea, at: ir.regIndex(x.dst)) then continue 'areas'
 			let area = ir.regIndex(x.dst)
 			if not self.isFilled(f, area: area, bytes: ir.frameAreaBytes(x), p: p, ms: ms) then continue 'areas'
-			let passed = table.itemAt(passedBy, at: area)
-			if passed != 0 'arm'
-				let join = table.itemAt(outermostOf, at: table.predecessor(table.itemAt(arms.passedTo, at: table.predecessor(passed))))
-				if table.itemAt(joinBytes, at: join) == 0 and ir.frameAreaBytes(x) >= table.itemAt(readBytes, at: join) 'first'
-					table.setItemAt(joinBytes, at: join, value: ir.frameAreaBytes(x))
-					table.setItemAt(bytesAt, at: join, value: bytes)
-					bytes = sum(bytes, b: ir.frameAreaBytes(x))
-				end 'first'
-				if table.itemAt(joinBytes, at: join) != ir.frameAreaBytes(x) then continue 'areas'
-				table.setItemAt(bytesAt, at: area, value: table.itemAt(bytesAt, at: join))
-			end 'arm' else 'alone'
-				table.setItemAt(bytesAt, at: area, value: bytes)
-				bytes = sum(bytes, b: ir.frameAreaBytes(x))
-			end 'alone'
 			table.setItemAt(sourceOf, at: area, value: table.successor(area))
 			let call = table.itemAt(givenTo, at: area)
 			let result = ir.noReg if call == 0 else f.instrAt(table.predecessor(call)).dst
 			if result != ir.noReg then table.setItemAt(sourceOf, at: ir.regIndex(result), value: table.successor(area))
+			table.setItemAt(bytesAt, at: area, value: bytes)
+			bytes = sum(bytes, b: ir.frameAreaBytes(x))
 		end 'areas'
-		for join in arms.joins 'joins'
-			let outermost = table.itemAt(outermostOf, at: join)
-			if table.itemAt(joinBytes, at: outermost) == 0 then continue 'joins'
-			table.setItemAt(sourceOf, at: join, value: table.successor(join))
-			table.setItemAt(bytesAt, at: join, value: table.itemAt(bytesAt, at: outermost))
-		end 'joins'
 		table.resetCounts(readBy, n: bytes)
 		table.resetCounts(copiedBy, n: bytes)
 		table.resetCounts(writtenBy, n: bytes)
@@ -456,30 +341,14 @@ type HandOver
 		end 'loads'
 	end 'findFilled'
 
-	// findOutermost finds the join that each join comes to in the end, and how many bytes the loads of that reach over.
-	function findOutermost(mutates self, f ir.IrFunction)
-		table.resetCounts(outermostOf, n: f.regs.count())
-		table.resetCounts(joinBytes, n: f.regs.count())
-		table.resetCounts(readBytes, n: f.regs.count())
-		for join in arms.joins 'joins'
-			let around = table.itemAt(arms.passedTo, at: join)
-			table.setItemAt(outermostOf, at: join, value: join if around == 0 else table.itemAt(outermostOf, at: table.predecessor(around)))
-			if around != 0 then continue 'joins'
-			for u in usersOf.rowStart(join) upto usersOf.rowEnd(join) 'loads'
-				let x = f.instrAt(usersOf.entryAt(u))
-				if x.op == ir.Opcode.opLoadField then table.setItemAt(readBytes, at: join, value: max(table.itemAt(readBytes, at: join), sum(ir.loadFieldOffset(x), b: ir.placedBytes(x.placed()))))
-			end 'loads'
-		end 'joins'
-	end 'findOutermost'
-
 	// isFilled is whether area, of bytes bytes, is a source: whether the function does nothing with it, or with the result of a call that is given
-	// it, which is its address, but write it by that call, before all else, store and load scalars, and pass it to one join at most. An area that
-	// a second call is given is the result of neither.
+	// it, which is its address, but write it by that call, before all else, and store and load scalars. An area that a second call is given is the
+	// result of neither.
 	function isFilled(mutates self, f ir.IrFunction, area Count, bytes Count, p ast.Project, ms ast.ModuleState) returns bool
 		for u in usersOf.rowStart(area) upto usersOf.rowEnd(area) 'uses'
 			let user = usersOf.entryAt(u)
 			usesSeen = table.successor(usesSeen)
-			if table.itemAt(isDropped, at: user) or movesWord(f, user: user, r: ir.regOf(area), bytes: bytes) or self.passes(area, r: area, user: user) then continue 'uses'
+			if table.itemAt(isDropped, at: user) or movesWord(f, user: user, r: ir.regOf(area), bytes: bytes) then continue 'uses'
 			if user >= f.instrs.count() or table.itemAt(givenTo, at: area) != 0 then return false
 			let last = try lastArgument(f.instrAt(user)) otherwise return false
 			if f.argAt(last) != ir.regOf(area) or not givesResultIn(f, x: f.instrAt(user), last: last, p: p, ms: ms) then return false
@@ -494,18 +363,10 @@ type HandOver
 		if result == ir.noReg then return true
 		for u in usersOf.rowStart(ir.regIndex(result)) upto usersOf.rowEnd(ir.regIndex(result)) 'results'
 			usesSeen = table.successor(usesSeen)
-			let user = usersOf.entryAt(u)
-			if not table.itemAt(isDropped, at: user) and not movesWord(f, user: user, r: result, bytes: bytes) and not self.passes(area, r: ir.regIndex(result), user: user) then return false
+			if not table.itemAt(isDropped, at: usersOf.entryAt(u)) and not movesWord(f, user: usersOf.entryAt(u), r: result, bytes: bytes) then return false
 		end 'results'
 		return true
 	end 'isFilled'
-
-	// passes is whether user passes the address of area, which r holds, to a join, as nothing else does, and keeps r in passedBy then.
-	function passes(mutates self, area Count, r Count, user Count) returns bool
-		if not arms.isPassed(r) or table.itemAt(arms.passedAt, at: r) != user or table.itemAt(passedBy, at: area) != 0 then return false
-		table.setItemAt(passedBy, at: area, value: table.successor(r))
-		return true
-	end 'passes'
 
 	// sourceBytes is the cells of the bytes of a source that the instruction k loads or stores.
 	function sourceBytes(f ir.IrFunction, k Count) returns (Count, Count) throws Miss
@@ -521,8 +382,8 @@ type HandOver
 	function dropUnread(mutates self, f ir.IrFunction)
 		ir.resetFlags(isIdle, n: f.regs.count())
 		isDropping = false
-		for i in 0 upto ways.onwards.count() 'upwards'
-			let user = fromEnd(ways.onwards, i: i)
+		for i in 0 upto ways.downwards.count() 'upwards'
+			let user = fromEnd(ways.downwards, i: i)
 			if user >= f.instrs.count() then continue 'upwards'
 			let isLoad = f.instrAt(user).op == ir.Opcode.opLoadField
 			if not isLoad and f.instrAt(user).op != ir.Opcode.opStoreField then continue 'upwards'
@@ -607,141 +468,56 @@ type HandOver
 		end 'walk'
 	end 'findStrayed'
 
-	// findHanded finds the sources whose words are copied to one place, a join before its arms.
+	// findHanded finds the sources whose words are copied to one place.
 	function findHanded(mutates self, f ir.IrFunction)
 		table.resetCounts(handedOf, n: f.regs.count())
 		table.resetCounts(beginsAt, n: f.regs.count())
 		table.resetCounts(partOf, n: ways.segmentOf.count())
-		table.resetCounts(firstEnd, n: ways.segmentOf.count())
-		nextEnd.clear()
+		table.resetCounts(endsAt, n: ways.segmentOf.count())
 		loads.clear()
 		stores.clear()
 		inPlace = ir.PartsInPlace.new()
-		for i in 0 upto arms.joins.count() 'joins'
-			let join = table.itemAt(arms.joins, at: i)
-			if table.itemAt(sourceOf, at: join) != 0 then self.lookJoin(f, join: join)
-		end 'joins'
 		for (k, x) in f.instrs.enumerated() 'areas'
 			if x.op != ir.Opcode.opFrameArea or table.itemAt(sourceOf, at: ir.regIndex(x.dst)) == 0 or table.itemAt(isIdle, at: ir.regIndex(x.dst)) then continue 'areas'
-			if table.itemAt(passedBy, at: ir.regIndex(x.dst)) == 0 'alone'
-				self.look(f, made: k as Count)
-			end 'alone' else 'arm'
-				self.lookArm(f, made: k as Count)
-			end 'arm'
+			let found = loads.count()
+			if self.look(f, made: k as Count) then continue 'areas'
+			loads.truncate(found)
+			stores.truncate(found)
 		end 'areas'
 		inTurn.clear()
-		for user in ways.onwards 'inTurn'
-			var number = table.itemAt(firstEnd, at: user)
-			while number != noChain 'ends'
-				inTurn.push(number)
-				number = table.itemAt(nextEnd, at: table.predecessor(number))
-			end 'ends'
+		for user in ways.downwards 'inTurn'
+			if table.itemAt(endsAt, at: user) != 0 then inTurn.push(table.itemAt(endsAt, at: user))
 		end 'inTurn'
 	end 'findHanded'
 
-	// look adds the source whose area the instruction made makes to those found, where it is copied to one place.
-	function look(mutates self, f ir.IrFunction, made Count)
+	// look is whether the source whose area the instruction made makes is copied to one place, and adds it to those found then.
+	function look(mutates self, f ir.IrFunction, made Count) returns bool
 		let area = ir.regIndex(f.instrAt(made).dst)
-		let found = loads.count()
 		self.findUsers(f, area: area)
-		let (into, base) = try self.keptLast(f) otherwise return
-		if self.isKeptWhole(f, into: into, base: base) 'whole'
-			let first = self.firstWrite(f, area: area)
-			let last = self.lastStore(found)
-			if first != 0 and self.isInOrder(f, area: area, copies: found, last: last) 'inOrder'
-				self.add(Handed.make(area, made: made, kind: self.kindOf(into), into: into, base: base, bytes: ir.frameAreaBytes(f.instrAt(made)), first: table.predecessor(first), last: last, copies: found, pastCopies: loads.count(), role: Role.whole))
-				return
-			end 'inOrder'
-		end 'whole'
-		loads.truncate(found)
-		stores.truncate(found)
-	end 'look'
-
-	// lookJoin adds join to the sources found, where its words are copied to one place, or the join that it is passed to is found.
-	function lookJoin(mutates self, f ir.IrFunction, join Count)
-		let first = ways.firstIn(f, s: ways.flow.segBaseAt(arms.blockOf(join)))
-		let bytes = table.itemAt(joinBytes, at: table.itemAt(outermostOf, at: join))
-		if arms.isPassed(join) 'inner'
-			let within = try self.numberOf(table.predecessor(table.itemAt(arms.passedTo, at: join))) otherwise return
-			let around = self.foundAt(within)
-			self.add(Handed.make(join, made: first, kind: around.kind, into: around.into, base: around.base, bytes: bytes, first: first, last: table.itemAt(arms.passedAt, at: join), copies: 0, pastCopies: 0, role: Role.armOf(within), isJoin: true))
-			return
-		end 'inner'
-		let found = loads.count()
-		self.findUsers(f, area: join)
-		let (into, base) = try self.keptLast(f) otherwise return
-		if self.isKeptWhole(f, into: into, base: base) 'whole'
-			let last = self.lastStore(found)
-			if self.isInOrder(f, area: join, copies: found, last: last) 'inOrder'
-				self.add(Handed.make(join, made: first, kind: self.kindOf(into), into: into, base: base, bytes: bytes, first: first, last: last, copies: found, pastCopies: loads.count(), role: Role.whole, isJoin: true))
-				return
-			end 'inOrder'
-		end 'whole'
-		loads.truncate(found)
-		stores.truncate(found)
-	end 'lookJoin'
-
-	// lookArm adds the source whose area the instruction made makes to those found, where it is an arm of a join that is, writes its every word that
-	// the join's copy moves before the edge to the join leaves, and is neither read nor written behind that.
-	function lookArm(mutates self, f ir.IrFunction, made Count)
-		let area = ir.regIndex(f.instrAt(made).dst)
-		let passed = table.predecessor(table.itemAt(passedBy, at: area))
-		let join = table.predecessor(table.itemAt(arms.passedTo, at: passed))
-		let within = try self.numberOf(join) otherwise return
-		let last = table.itemAt(arms.passedAt, at: passed)
-		self.findUsers(f, area: area)
-		readers.clear()
-		for i in 0 upto users.count() 'users'
-			let user = table.itemAt(users, at: i)
-			if f.instrAt(user).op == ir.Opcode.opLoadField and not table.itemAt(isDropped, at: user) then readers.push(user)
-			if f.instrAt(user).op != ir.Opcode.opStoreField then continue 'users'
-			// What another arm stored of the word is none of this one.
-			let (at, _) = try self.sourceBytes(f, k: user) otherwise panic("opt: a user of a source that is none")
-			table.setItemAt(writtenBy, at: at, value: 0)
-		end 'users'
-		if not self.isMovedAlike(f) then return
-		let first = self.firstWrite(f, area: area)
-		if first == 0 or not self.isInOrder(f, area: area, copies: loads.count(), last: last, isArm: true) then return
-		let around = self.foundAt(within)
-		let outermost = self.foundAt(table.itemAt(handedOf, at: table.itemAt(outermostOf, at: join)))
-		if table.itemAt(givenTo, at: area) == 0 'stored'
-			for copy in outermost.copies upto outermost.pastCopies 'words'
-				let load = table.itemAt(loads, at: copy)
-				if not table.itemAt(isDropped, at: load) and not self.isWritten(f, area: area, load: load, before: last) then return
-			end 'words'
-		end 'stored'
-		self.add(Handed.make(area, made: made, kind: around.kind, into: around.into, base: around.base, bytes: around.bytes, first: table.predecessor(first), last: last, copies: 0, pastCopies: 0, role: Role.armOf(within)))
-	end 'lookArm'
-
-	// numberOf is the number of the source found whose area is area.
-	function numberOf(area Count) returns Count throws Miss
-		let number = table.itemAt(handedOf, at: area)
-		if number == 0 then throw Miss.notFound
-		return number
-	end 'numberOf'
-
-	// add adds found to the sources found.
-	function add(mutates self, consumes found Handed)
-		let (area, bytes, last) = (found.area, found.bytes, found.last)
-		let (copies, past) = (found.copies, found.pastCopies)
-		handed.push(found)
+		let (into, base) = try self.keptLast(f) otherwise return false
+		let copies = loads.count()
+		if not self.isKeptWhole(f, into: into, base: base) then return false
+		let first = try self.firstWrite(f, area: area) otherwise return false
+		let last = self.lastStore(copies)
+		if not self.isInOrder(f, area: area, copies: copies, last: last) then return false
+		let bytes = ir.frameAreaBytes(f.instrAt(made))
+		handed.push(Handed.make(area, made: made, kind: self.kindOf(into), into: into, base: base, bytes: bytes, first: first, last: last, copies: copies, pastCopies: loads.count()))
 		let number = handed.count()
 		table.setItemAt(handedOf, at: area, value: number)
-		nextEnd.push(table.itemAt(firstEnd, at: last))
-		table.setItemAt(firstEnd, at: last, value: number)
-		for i in copies upto past 'copy'
+		table.setItemAt(endsAt, at: last, value: number)
+		for i in copies upto loads.count() 'copy'
 			table.setItemAt(partOf, at: table.itemAt(loads, at: i), value: number)
 			table.setItemAt(partOf, at: table.itemAt(stores, at: i), value: number)
 		end 'copy'
+		if table.itemAt(givenTo, at: area) == 0 then return true
 		let start = table.itemAt(bytesAt, at: area)
-		// A call writes the whole, so where the first byte is known of one arm they all are.
-		if table.itemAt(givenTo, at: area) == 0 or table.itemAt(isCalled, at: start) then return
 		for at in start upto sum(start, b: bytes) 'bytes'
 			table.setItemAt(isCalled, at: at, value: true)
 		end 'bytes'
-	end 'add'
+		return true
+	end 'look'
 
-	// findUsers leaves in users the loads and stores of the source area, and not what passes it to a join.
+	// findUsers leaves in users the loads and stores of the source area.
 	function findUsers(mutates self, f ir.IrFunction, area Count)
 		users.clear()
 		let call = table.itemAt(givenTo, at: area)
@@ -756,7 +532,7 @@ type HandOver
 	end 'findUsers'
 
 	function addUser(mutates self, f ir.IrFunction, user Count)
-		if user < f.instrs.count() and f.instrAt(user).op != ir.Opcode.opFieldAddr then users.push(user)
+		if f.instrAt(user).op != ir.Opcode.opFieldAddr then users.push(user)
 	end 'addUser'
 
 	// keptLast is the destination that a word of the source looked at is stored into last, and where in it the area's first byte would lie.
@@ -818,11 +594,6 @@ type HandOver
 				table.setItemAt(copiedBy, at: at, value: loads.count())
 			end 'bytes'
 		end 'copies'
-		return self.isMovedAlike(f)
-	end 'isKeptWhole'
-
-	// isMovedAlike is whether each load in readers, and each store in users that stays, is of a word that a copy moves, as the copy moves it.
-	function isMovedAlike(f ir.IrFunction) returns bool
 		for reader in readers 'readers'
 			_ = try self.copyOf(f, k: reader) otherwise return false
 		end 'readers'
@@ -831,7 +602,7 @@ type HandOver
 			_ = try self.copyOf(f, k: user) otherwise return false
 		end 'writes'
 		return true
-	end 'isMovedAlike'
+	end 'isKeptWhole'
 
 	// storeOf is the store that copies what load reads of a source to the destination at into, as far past base as it lay, plus 1, or 0 for none. It
 	// misses where there are two.
@@ -863,18 +634,18 @@ type HandOver
 		return a == b or (table.itemAt(holdsOwn, at: ir.regIndex(a)) and table.itemAt(holdsOwn, at: ir.regIndex(b)))
 	end 'isOnePlace'
 
-	// firstWrite is the call that is given the source area, or else the store that comes first of all, plus 1, or 0 for none, and leaves in writtenBy
-	// the one that comes first of those of each word.
-	function firstWrite(mutates self, f ir.IrFunction, area Count) returns Count
+	// firstWrite is the call that is given the source area, or else the store that comes first of all, and leaves in writtenBy the one that comes
+	// first of those of each word.
+	function firstWrite(mutates self, f ir.IrFunction, area Count) returns Count throws Miss
 		var first = table.itemAt(givenTo, at: area)
 		let isGiven = first != 0
 		for user in users 'stores'
 			if f.instrAt(user).op != ir.Opcode.opStoreField or table.itemAt(isDropped, at: user) then continue 'stores'
 			if not isGiven then first = table.successor(user if first == 0 else ways.earlier(table.predecessor(first), b: user))
-			let (at, _) = try self.sourceBytes(f, k: user) otherwise panic("opt: a user of a source that is none")
+			let (at, _) = try self.sourceBytes(f, k: user)
 			ways.keepEarlier(writtenBy, at: at, user: user)
 		end 'stores'
-		return first
+		return try first - 1 otherwise throw Miss.notFound
 	end 'firstWrite'
 
 	// lastStore is the store of the copies from copies on that comes last of those that stay.
@@ -888,63 +659,52 @@ type HandOver
 		return last
 	end 'lastStore'
 
-	// isInOrder is whether each word of the source area is stored there before it is loaded, and not again once its copy loads it, or once last has run
-	// where it is an arm, and whether every copy, from copies on, and every other load runs before last, or is it.
-	function isInOrder(f ir.IrFunction, area Count, copies Count, last Count, isArm bool = false) returns bool
+	// isInOrder is whether each word of the source area is stored there before it is loaded, and not again once its copy loads it, and whether
+	// every copy, from copies on, and every other load runs before last, or is it.
+	function isInOrder(f ir.IrFunction, area Count, copies Count, last Count) returns bool
 		for i in copies upto loads.count() 'copies'
 			let load = table.itemAt(loads, at: i)
 			if table.itemAt(isDropped, at: load) then continue 'copies'
-			if not self.isWritten(f, area: area, load: load, before: load) or not ways.runsAhead(table.itemAt(stores, at: i), b: last) then return false
+			if not self.isWritten(f, area: area, load: load) or not ways.runsAhead(table.itemAt(stores, at: i), b: last) then return false
 		end 'copies'
 		for reader in readers 'readers'
-			if not self.isWritten(f, area: area, load: reader, before: reader) or not ways.runsAhead(reader, b: last) then return false
+			if not self.isWritten(f, area: area, load: reader) or not ways.runsAhead(reader, b: last) then return false
 		end 'readers'
 		for user in users 'writes'
 			if f.instrAt(user).op != ir.Opcode.opStoreField or table.itemAt(isDropped, at: user) then continue 'writes'
 			let copy = try self.copyOf(f, k: user) otherwise panic("opt: a store to a source that no copy has the word of")
-			if not ways.runsAhead(user, b: last if isArm else table.itemAt(loads, at: copy)) then return false
+			if not ways.runsAhead(user, b: table.itemAt(loads, at: copy)) then return false
 		end 'writes'
 		return true
 	end 'isInOrder'
 
-	// isWritten is whether the word that load reads is written in the source area before the user before on every path: one that an earlier pass of a
-	// loop left there is none that the destination holds. Of a join that is asked of each arm.
-	function isWritten(f ir.IrFunction, area Count, load Count, before Count) returns bool
-		if table.itemAt(givenTo, at: area) != 0 or table.itemAt(arms.isJoin, at: area) then return true
+	// isWritten is whether the word that load reads of the source area is written there before it on every path: one that an earlier pass of a loop
+	// left there is none that the destination holds.
+	function isWritten(f ir.IrFunction, area Count, load Count) returns bool
+		if table.itemAt(givenTo, at: area) != 0 then return true
 		let (at, _) = try self.sourceBytes(f, k: load) otherwise panic("opt: a load of a source that is none")
-		let store = try table.itemAt(writtenBy, at: at) - 1 otherwise return false
-		return table.itemAt(sourceOf, at: ir.regIndex(ir.storeFieldObj(f.instrAt(store)))) == table.successor(area) and ways.runsAhead(store, b: before)
+		let store = table.itemAt(writtenBy, at: at)
+		return store != 0 and ways.runsAhead(table.predecessor(store), b: load)
 	end 'isWritten'
 
 	// findTouches says to the ways what touches a source or a destination. What writes a source may come to write what that is made in, and
 	// so on outwards, before the copies run that do so now, so it touches the outermost of them.
 	function findTouches(mutates self, f ir.IrFunction)
 		table.resetCounts(homeOf, n: f.regs.count())
-		armsOf = ToucherList.filled(f.regs.count(), value: Toucher.anything)
-		treeOf = ToucherList.filled(handed.count(), value: Toucher.anything)
 		for i in 0 upto inTurn.count() 'outwardsFirst'
-			let number = fromEnd(inTurn, i: i)
-			let found = self.foundAt(number)
+			let found = self.foundAt(fromEnd(inTurn, i: i))
 			let into = self.standsFor(found.into)
 			if table.itemAt(homeOf, at: into) == 0 then table.setItemAt(homeOf, at: into, value: table.successor(0 as Count if found.kind == Destination.ownArea else table.itemAt(ways.segmentOf, at: self.defOf(found.into))))
 			let outer = table.predecessor(table.itemAt(homeOf, at: into))
 			let home = table.itemAt(ways.segmentOf, at: found.made)
 			table.setItemAt(homeOf, at: found.area, value: table.successor(home if ways.placeNumber(home) < ways.placeNumber(outer) else outer))
-			let tree = match found.role 'tree'
-				whole gives Toucher.arms(number) if found.isJoin else Toucher.anything
-				armOf(join) gives table.itemAt(treeOf, at: table.predecessor(join)).clone()
-			end 'tree'
-			table.setItemAt(armsOf, at: found.area, value: tree.clone() if tree.isArms() else table.itemAt(armsOf, at: into).clone())
-			table.setItemAt(treeOf, at: table.predecessor(number), value: tree.clone())
-			if found.isJoin then ways.passArms(table.itemAt(ways.segmentOf, at: found.first), arms: tree)
 		end 'outwardsFirst'
 		for r in 0 upto f.regs.count() 'registers'
 			let source = table.itemAt(sourceOf, at: r)
-			let of = table.predecessor(source) if source != 0 else self.standsFor(ir.regOf(r))
-			let home = table.itemAt(homeOf, at: of)
+			let home = table.itemAt(homeOf, at: table.predecessor(source) if source != 0 else self.standsFor(ir.regOf(r)))
 			if home == 0 then continue 'registers'
 			for u in usersOf.rowStart(r) upto usersOf.rowEnd(r) 'uses'
-				if not table.itemAt(isDropped, at: usersOf.entryAt(u)) then ways.touch(usersOf.entryAt(u), home: table.predecessor(home), toucher: table.itemAt(armsOf, at: of))
+				if not table.itemAt(isDropped, at: usersOf.entryAt(u)) then ways.touch(usersOf.entryAt(u), home: table.predecessor(home))
 			end 'uses'
 		end 'registers'
 		ways.find()
@@ -976,49 +736,6 @@ type HandOver
 			cells = table.successor(sum(cells, b: table.itemAt(heldBytes, at: r)))
 		end 'cells'
 	end 'findCells'
-
-	// findRanges gives each range of bytes that an arm is made in its cell: of its destination, or, where isPlaced, of the place that it comes to lie
-	// in once those that stand are known. No more of them have a byte in common than places lie in one another.
-	function findRanges(mutates self, isPlaced bool)
-		table.resetCounts(firstRange, n: cells)
-		table.resetCounts(rangeOf, n: handed.count())
-		nextRange.clear()
-		rangeBytes.clear()
-		var bytes = PlaceList.create(0)
-		var of = PlaceList.create(0)
-		for number in 1 upto table.successor(handed.count()) 'arms'
-			let found = self.foundAt(number)
-			if not found.isArm() or (isPlaced and not found.stands) then continue 'arms'
-			let into = self.topAt(number).into if isPlaced else found.into
-			let base = table.itemAt(pastOf, at: table.predecessor(number)) if isPlaced else found.base
-			let first = sum(table.successor(table.itemAt(cellOf, at: self.standsFor(into))), b: base)
-			var range = table.itemAt(firstRange, at: first)
-			while range != noChain and table.itemAt(rangeBytes, at: table.predecessor(range)) != found.bytes 'kept'
-				range = table.itemAt(nextRange, at: table.predecessor(range))
-			end 'kept'
-			if range == noChain 'new'
-				nextRange.push(table.itemAt(firstRange, at: first))
-				rangeBytes.push(found.bytes)
-				range = rangeBytes.count()
-				table.setItemAt(firstRange, at: first, value: range)
-				for b in 0 upto found.bytes 'bytes'
-					bytes.push(sum(first, b: b))
-					of.push(sum(cells, b: table.predecessor(range)))
-				end 'bytes'
-			end 'new'
-			table.setItemAt(rangeOf, at: table.predecessor(number), value: sum(cells, b: table.predecessor(range)))
-		end 'arms'
-		ranges = rangeBytes.count()
-		rangesAt.build(bytes, targets: of, nodes: cells)
-	end 'findRanges'
-
-	// markByte marks the cell of a destination, and each range that its byte lies in.
-	function markByte(mutates self, cell Count, what Count, s Count)
-		marks.mark(cell, what: what, graph: ways.flow.graph, s: s)
-		for at in rangesAt.rowStart(cell) upto rangesAt.rowEnd(cell) 'ranges'
-			marks.mark(rangesAt.entryAt(at), what: what, graph: ways.flow.graph, s: s)
-		end 'ranges'
-	end 'markByte'
 
 	// findWritten leaves in written the cells that found writes of the destination at into, its first byte being base bytes past that: those of
 	// each word that is copied, and of each byte that a call writes, which may be padding that no copy moves.
@@ -1052,53 +769,25 @@ type HandOver
 		return (sum(table.successor(cell), b: from), sum(table.successor(cell), b: past))
 	end 'touchedCells'
 
-	// holdUntouched leaves standing the sources found whose destination nothing touches on their way: what does is found in one walk, and each source
-	// judged once those are that are made in it, and a join once its arms are.
+	// holdUntouched leaves standing the sources found whose destination nothing touches on their way, each judged where its copy ends, so that what
+	// is made in it has been by then.
 	function holdUntouched(mutates self, f ir.IrFunction, p ast.Project, ms ast.ModuleState)
-		ir.resetFlags(isSpoiled, n: readBy.count())
-		ir.resetFlags(isBarred, n: handed.count())
-		marks.begin(sum(cells, b: ranges))
+		marks.begin(cells)
 		for i in 0 upto ways.downwards.count() 'users'
 			let user = table.itemAt(ways.downwards, at: i)
 			if table.itemAt(isDropped, at: user) then continue 'users'
 			let s = table.itemAt(ways.segmentOf, at: user)
-			let part = table.itemAt(partOf, at: user)
+			let number = table.itemAt(partOf, at: user)
 			self.findReads(f, user: user)
 			for j in 0 upto reads.count() 'reads'
 				let (from, past) = try self.touchedCells(f, user: user, r: table.itemAt(reads, at: j)) otherwise continue 'reads'
 				for cell in from upto past 'cells'
-					self.markByte(cell, what: part, s: s)
+					marks.mark(cell, what: number, graph: ways.flow.graph, s: s)
 				end 'cells'
 			end 'reads'
-			var number = table.itemAt(firstEnd, at: user)
-			while number != noChain 'ends'
-				self.findSpoiled(number, s: s)
-				number = table.itemAt(nextEnd, at: table.predecessor(number))
-			end 'ends'
+			if table.itemAt(endsAt, at: user) != 0 then self.judge(f, number: table.itemAt(endsAt, at: user), p: p, ms: ms)
 		end 'users'
-		for i in 0 upto inTurn.count() 'judged'
-			self.judge(f, number: table.itemAt(inTurn, at: i), p: p, ms: ms)
-		end 'judged'
 	end 'holdUntouched'
-
-	// findSpoiled finds what the source found numbered number, whose way ends in the segment s, would be made in that something else has written or
-	// named by then. For the function's own area that is a store before the way of the source as well as one on it.
-	function findSpoiled(mutates self, number Count, s Count)
-		let found = self.foundAt(number)
-		let place = table.itemAt(cellOf, at: self.standsFor(found.into))
-		var isOut = marks.lastOf(place, graph: ways.flow.graph, s: s) != noMark
-		if found.isArm() and marks.lastOf(table.itemAt(rangeOf, at: table.predecessor(number)), graph: ways.flow.graph, s: s) != noMark then isOut = true
-		table.setItemAt(isBarred, at: table.predecessor(number), value: isOut)
-		if isOut or found.isArm() then return
-		let source = table.itemAt(bytesAt, at: found.area)
-		for b in 0 upto found.bytes 'bytes'
-			var at = marks.lastOf(sum(sum(table.successor(place), b: found.base), b: b), graph: ways.flow.graph, s: s)
-			while at != noMark and marks.saysAt(at) == number 'copy'
-				at = marks.markBefore(at)
-			end 'copy'
-			if at != noMark then table.setItemAt(isSpoiled, at: sum(source, b: b), value: true)
-		end 'bytes'
-	end 'findSpoiled'
 
 	function foundAt(number Count) returns Handed
 		return table.itemAt(handed, at: table.predecessor(number)).clone()
@@ -1112,55 +801,19 @@ type HandOver
 		table.setItemAt(handed, at: table.predecessor(number), value: found)
 	end 'settle'
 
-	// judge has the source found numbered number stand where it may be made in its destination, an arm or a join that is one only for its own part
-	// (settleArms).
+	// judge has the source found numbered number stand where it may be made in its destination.
 	function judge(mutates self, f ir.IrFunction, number Count, p ast.Project, ms ast.ModuleState)
 		let found = self.foundAt(number)
-		if table.itemAt(isBarred, at: table.predecessor(number)) then return
-		let from = try self.beginOf(f, found: found, number: number) otherwise return
+		let within = table.itemAt(beginsAt, at: found.area)
+		let from = found.first if within == 0 else ways.earlier(found.first, b: table.predecessor(within))
 		let start = try self.startOf(found, from: from) otherwise return
-		// How each arm gets to its edge is asked of that one.
-		if not ways.isOneWay(found.first if found.isJoin else start, last: found.last) then return
-		if not found.isArm() 'whole'
-			if self.isTouched(found) then return
-			if not self.coversCalled(found) and not keepsType(f, loads: loads, stores: stores, found: found, p: p, tt: ms.types, inPlace: inPlace) then return
-			if table.itemAt(sourceOf, at: ir.regIndex(found.into)) != 0 then self.fillWith(f, found: found, from: from)
-		end 'whole'
+		if not ways.isOneWay(start, last: found.last) then return
+		self.findWritten(found, into: found.into, base: found.base)
+		if self.isTouched(found, number: number) then return
+		if not self.coversCalled(found) and not keepsType(f, loads: loads, stores: stores, found: found, p: p, tt: ms.types, inPlace: inPlace) then return
 		self.settle(number, from: from, stands: true)
+		if table.itemAt(sourceOf, at: ir.regIndex(found.into)) != 0 then self.fillWith(f, found: found, from: from)
 	end 'judge'
-
-	// beginOf is where found, the source numbered number, is written from: its first write or that of what is made in it, whichever comes first. A
-	// join is from where its ways part, or from where the first of its arms is that is made before; every one has to stand.
-	function beginOf(f ir.IrFunction, found Handed, number Count) returns Count throws Miss
-		if not found.isJoin 'written'
-			let within = table.itemAt(beginsAt, at: found.area)
-			return found.first if within == 0 else ways.earlier(found.first, b: table.predecessor(within))
-		end 'written'
-		let b = arms.blockOf(found.area)
-		var from = ways.lastIn(f, s: ways.flow.graph.idomAt(table.itemAt(ways.segmentOf, at: found.first)))
-		for at in arms.firstOf(b) upto arms.pastOf(b) 'arms'
-			let source = table.itemAt(sourceOf, at: ir.regIndex(arms.armAt(f, join: found.area, at: at)))
-			let arm = 0 as Count if source == 0 else table.itemAt(handedOf, at: table.predecessor(source))
-			if arm == 0 then throw Miss.notFound
-			let made = self.foundAt(arm)
-			if not made.isArmOf(number) or not made.stands then throw Miss.notFound
-			if ways.runsAhead(made.from, b: from) then from = made.from
-		end 'arms'
-		return from
-	end 'beginOf'
-
-	// settleArms leaves no arm standing whose join does not.
-	function settleArms(mutates self)
-		for i in 0 upto inTurn.count() 'outwardsFirst'
-			let number = fromEnd(inTurn, i: i)
-			let found = self.foundAt(number)
-			let isLeft = match found.role 'role'
-				whole gives false
-				armOf(join) gives not self.foundAt(join).stands
-			end 'role'
-			if isLeft then self.settle(number, from: found.from, stands: false)
-		end 'outwardsFirst'
-	end 'settleArms'
 
 	// startOf is where the way of found starts, whose first write is from: there, or where its destination is made, if that comes before.
 	function startOf(found Handed, from Count) returns Count throws Miss
@@ -1188,11 +841,18 @@ type HandOver
 		end 'bytes'
 	end 'fillWith'
 
-	// isTouched is whether anything but the copy of found writes a byte that it writes, before its last store.
-	function isTouched(found Handed) returns bool
-		let start = table.itemAt(bytesAt, at: found.area)
-		for at in start upto sum(start, b: found.bytes) 'bytes'
-			if table.itemAt(isSpoiled, at: at) and self.isStored(at) then return true
+	// isTouched is whether anything but the copy of the source found numbered number writes one of the bytes written before its last store, or, of a
+	// box or an area, names it otherwise than to store to it. For the function's own area that is a store before the way of the source as well as one
+	// on it.
+	function isTouched(mutates self, found Handed, number Count) returns bool
+		let s = table.itemAt(ways.segmentOf, at: found.last)
+		if marks.lastOf(table.itemAt(cellOf, at: self.standsFor(found.into)), graph: ways.flow.graph, s: s) != noMark then return true
+		for i in 0 upto written.count() 'bytes'
+			var at = marks.lastOf(table.itemAt(written, at: i), graph: ways.flow.graph, s: s)
+			while at != noMark and marks.saysAt(at) == number 'copy'
+				at = marks.markBefore(at)
+			end 'copy'
+			if at != noMark then return true
 		end 'bytes'
 		return false
 	end 'isTouched'
@@ -1211,57 +871,28 @@ type HandOver
 	end 'findBegins'
 
 	// holdApart leaves standing, of the sources found that are to write one byte of one destination where one stands on the way of the other, the
-	// one that begins first. A join is held against the others from where its first arm begins, or its ways part, up to its last store, and once
-	// more where each arm ends, as the last store of none that begins in an arm need stand behind that.
+	// one that begins first.
 	function holdApart(mutates self, f ir.IrFunction)
 		self.findBegins()
-		marks.begin(sum(cells, b: ranges))
+		marks.begin(cells)
 		for i in 0 upto ways.downwards.count() 'users'
-			let user = table.itemAt(ways.downwards, at: i)
-			var ended = table.itemAt(firstEnd, at: user)
-			while ended != noChain 'ends'
-				self.holdArm(ended, s: table.itemAt(ways.segmentOf, at: user))
-				ended = table.itemAt(nextEnd, at: table.predecessor(ended))
-			end 'ends'
-			var number = table.itemAt(firstFrom, at: user)
+			var number = table.itemAt(firstFrom, at: table.itemAt(ways.downwards, at: i))
 			while number != noChain 'begins'
 				let found = self.foundAt(number)
-				if not found.isArm() then self.holdOne(found, number: number)
+				self.findWritten(found, into: found.into, base: found.base)
+				let isSecond = self.standsInWay(found)
+				if isSecond 'second'
+					self.settle(number, from: found.from, stands: false)
+					written.clear()
+				end 'second'
+				for w in 0 upto written.count() 'bytes'
+					marks.mark(table.itemAt(written, at: w), what: number, graph: ways.flow.graph, s: table.itemAt(ways.segmentOf, at: found.from))
+				end 'bytes'
 				number = table.itemAt(nextFrom, at: table.predecessor(number))
 			end 'begins'
 		end 'users'
-		self.settleArms()
 		self.findBegins()
 	end 'holdApart'
-
-	// holdOne has found, the source numbered number, stand no longer where it is in the way of one that begins before it.
-	function holdOne(mutates self, found Handed, number Count)
-		self.findWritten(found, into: found.into, base: found.base)
-		if self.standsInWay(found) 'second'
-			self.settle(number, from: found.from, stands: false)
-			return
-		end 'second'
-		for w in 0 upto written.count() 'bytes'
-			self.markByte(table.itemAt(written, at: w), what: number, s: table.itemAt(ways.segmentOf, at: found.from))
-		end 'bytes'
-	end 'holdOne'
-
-	// holdArm has the join that the source numbered number is an arm of in the end, whose way ends in the segment s, stand no longer where another
-	// source begins on the way there.
-	function holdArm(mutates self, number Count, s Count)
-		if not self.foundAt(number).isArm() then return
-		let tree = match table.itemAt(treeOf, at: table.predecessor(number)) 'tree'
-			anything gives panic("opt: an arm of no join")
-			arms(join) gives join
-		end 'tree'
-		let whole = self.foundAt(tree)
-		if not whole.stands then return
-		let at = marks.lastOf(table.itemAt(rangeOf, at: table.predecessor(number)), graph: ways.flow.graph, s: s)
-		// The join says so itself where it begins, over what was said before.
-		if at == noMark then panic("opt: an arm that ends before its join begins")
-		if marks.saysAt(at) == tree then return
-		self.settle(tree, from: whole.from, stands: false)
-	end 'holdArm'
 
 	// standsInWay is whether a source that is made in one of the bytes that found is to write has found on its way, or stands on that of found. All
 	// that stand before found are on the way of a box or an area. For the function's own area the last one alone may have it on its way: the
@@ -1306,21 +937,11 @@ type HandOver
 		end 'sources'
 		if f.debug.count() > 0 then self.describe(f)
 		for (i, found) in handed.enumerated() 'arguments'
-			if not found.stands or table.itemAt(givenTo, at: found.area) == 0 then continue 'arguments'
-			let last = try lastArgument(f.instrAt(found.first)) otherwise panic("opt: a source given to what is no call")
-			table.setItemAt(f.args, at: last, value: table.itemAt(address, at: i as Count))
+			let last = try lastArgument(f.instrAt(found.first)) otherwise continue 'arguments'
+			if found.stands then table.setItemAt(f.args, at: last, value: table.itemAt(address, at: i as Count))
 		end 'arguments'
-		self.dropJoins(f)
 		editor.finish(f)
 	end 'give'
-
-	// dropJoins drops the parameters that are joins whose arms are made where the whole is for, and what the edges pass them.
-	function dropJoins(mutates self, mutates f ir.IrFunction)
-		for found in handed 'joins'
-			if found.stands and found.isJoin then editor.dropParam(f, b: arms.blockOf(found.area), place: arms.placeOf(found.area))
-		end 'joins'
-		editor.dropArgs(f)
-	end 'dropJoins'
 
 	// standing is the number of the source that lies at r and stands, or 0.
 	function standing(r ir.Reg) returns Count
@@ -1344,8 +965,7 @@ type HandOver
 			for copy in found.copies upto found.pastCopies 'copies'
 				table.setItemAt(storedAs, at: copy, value: table.itemAt(stores, at: copy))
 			end 'copies'
-			// The words of an arm are those of its join.
-			if around == 0 or found.isArm() then continue 'outwardsFirst'
+			if around == 0 then continue 'outwardsFirst'
 			let within = sum(table.itemAt(bytesAt, at: self.foundAt(around).area), b: found.base)
 			for b in 0 upto found.bytes 'bytes'
 				let copy = try table.itemAt(copiedBy, at: sum(source, b: b)) - 1 otherwise continue 'bytes'
@@ -1388,25 +1008,14 @@ type HandOver
 				if isPart 'part'
 					let of = place
 					place = f.newAddress()
-					self.put(f, user: user, x: ir.newFieldAddr(place, obj: of, offset: past, place: ir.rawArea()))
+					editor.replace(user, x: ir.newFieldAddr(place, obj: of, offset: past, place: ir.rawArea()))
 				end 'part'
 				table.setItemAt(address, at: table.predecessor(number), value: place)
+				if isGiven and editor.isRemoved(user) then editor.replace(user, x: f.instrAt(user).clone())
 				number = table.itemAt(nextFrom, at: table.predecessor(number))
 			end 'begins'
-			// A store is put behind them where it goes to its place (move).
-			let isFirst = table.itemAt(firstFrom, at: user) != noChain and user < f.instrs.count()
-			if isFirst and editor.isRemoved(user) and f.instrAt(user).op != ir.Opcode.opStoreField then editor.replace(user, x: f.instrAt(user).clone())
 		end 'users'
 	end 'makeAddresses'
-
-	// put puts x in front of user, which is to be put behind it again where it is an instruction.
-	function put(mutates self, f ir.IrFunction, user Count, consumes x ir.Instr)
-		if user < f.instrs.count() 'instr'
-			editor.replace(user, x: x)
-		end 'instr' else 'term'
-			editor.append(user - f.instrs.count(), x: x, span: ir.noSpan)
-		end 'term'
-	end 'put'
 
 	// makeAhead has the address of the destination of found made where found begins, if it is made behind that. The sources that are written in one
 	// before its address is made all stand on one way, and the first is given its place first.
@@ -1416,12 +1025,12 @@ type HandOver
 		if ways.runsAhead(made, b: found.from) or editor.isRemoved(made) or table.itemAt(aheadOf, at: r) != 0 then return
 		if found.kind == Destination.ownArea 'own'
 			editor.remove(made)
-			self.put(f, user: found.from, x: ir.newLoadParam(found.into, param: try f.resultArea() otherwise panic("opt: a source for an area that no caller gives")))
+			editor.replace(found.from, x: ir.newLoadParam(found.into, param: try f.resultArea() otherwise panic("opt: a source for an area that no caller gives")))
 			return
 		end 'own'
 		// Its own instruction stays, so that no register of it lives longer.
 		let ahead = f.newAddress()
-		self.put(f, user: found.from, x: ir.newFrameArea(ahead, bytes: ir.frameAreaBytes(f.instrAt(made)), box: ir.frameAreaBox(f.instrAt(made))))
+		editor.replace(found.from, x: ir.newFrameArea(ahead, bytes: ir.frameAreaBytes(f.instrAt(made)), box: ir.frameAreaBox(f.instrAt(made))))
 		table.setItemAt(aheadOf, at: r, value: table.successor(ir.regIndex(ahead)))
 	end 'makeAhead'
 
@@ -1464,7 +1073,7 @@ type HandOver
 	// move removes the area and the copies of the source numbered number, and has each other access of the area go to where its word is kept.
 	function move(mutates self, f ir.IrFunction, number Count)
 		let found = self.foundAt(number)
-		if not found.isJoin then self.takeOut(f, k: found.made)
+		self.takeOut(f, k: found.made)
 		for copy in found.copies upto found.pastCopies 'copies'
 			let store = table.itemAt(stores, at: copy)
 			if not table.itemAt(isDropped, at: store) then self.takeOut(f, k: store)
@@ -1525,12 +1134,10 @@ type HandOver
 	function describe(mutates self, mutates f ir.IrFunction)
 		let entries = f.debug.count()
 		self.findChanges(f)
-		self.findRanges(true)
-		marks.begin(sum(sum(sum(cells, b: ranges), b: handed.count()), b: entries))
+		marks.begin(sum(sum(cells, b: handed.count()), b: entries))
 		for i in 0 upto ways.downwards.count() 'users'
 			let user = table.itemAt(ways.downwards, at: i)
 			self.follow(f, user: user)
-			self.endArms(f, user: user)
 			if not table.itemAt(isDropped, at: user) and not table.itemAt(isGone, at: user) and not table.itemAt(isMoved, at: user) then self.endTouched(f, user: user)
 			var number = table.itemAt(firstFrom, at: user)
 			while number != noChain 'begins'
@@ -1606,12 +1213,12 @@ type HandOver
 
 	// heldCell is the cell that says whether the place of the source found numbered number still holds what was made there.
 	function heldCell(number Count) returns Count
-		return sum(sum(cells, b: ranges), b: table.predecessor(number))
+		return sum(cells, b: table.predecessor(number))
 	end 'heldCell'
 
 	// bindingCell is the cell that says what the local binding of the debug list holds.
 	function bindingCell(binding Count) returns Count
-		return sum(sum(sum(cells, b: ranges), b: handed.count()), b: binding)
+		return sum(sum(cells, b: handed.count()), b: binding)
 	end 'bindingCell'
 
 	// follow gives each definition before user that names the area of a source found the place it is in, where that holds it: on the one way from its
@@ -1624,7 +1231,7 @@ type HandOver
 			let number = table.itemAt(addressOf, at: ir.regIndex(f.debugAt(e).reg)) if f.debugAt(e).holdsRegister() else otherMark
 			// What one of several edges into a block gives a local, another may not give it.
 			let isJoined = f.debugAt(e).edge != ir.noAnchor and ways.flow.graph.pred.rowLength(s) != 1
-			let isHeld = number != otherMark and not isJoined and marks.isOf(self.heldCell(number), number: number, graph: ways.flow.graph, s: s) and ways.isOnWayOf(s, start: self.foundAt(number).ownStart())
+			let isHeld = number != otherMark and not isJoined and marks.isOf(self.heldCell(number), number: number, graph: ways.flow.graph, s: s) and ways.isOnWayOf(s, start: self.foundAt(number).from)
 			marks.mark(self.bindingCell(binding), what: number if isHeld else otherMark, graph: ways.flow.graph, s: s)
 			if not isHeld then continue 'changes'
 			// What starts where the destination does is known by its address, which the function goes on using.
@@ -1633,42 +1240,16 @@ type HandOver
 		end 'changes'
 	end 'follow'
 
-	// endArms ends, where a join is that the sources found have arms of, what those are known to hold: one that was made before the ways part may
-	// have been left for another.
-	function endArms(mutates self, mutates f ir.IrFunction, user Count)
-		let s = table.itemAt(ways.segmentOf, at: user)
-		let b = ways.flow.segBlockAt(s)
-		if f.blockAt(b).paramCount == 0 or user != ways.firstIn(f, s: ways.flow.segBaseAt(b)) then return
-		for place in 0 upto f.blockAt(b).paramCount 'params'
-			let join = f.blockParam(b, i: place)
-			if self.standing(join) == 0 then continue 'params'
-			for at in arms.firstOf(b) upto arms.pastOf(b) 'arms'
-				let source = table.itemAt(sourceOf, at: ir.regIndex(arms.armAt(f, join: ir.regIndex(join), at: at)))
-				self.endShown(f, number: self.standing(ir.regOf(table.predecessor(source))), user: user)
-			end 'arms'
-		end 'params'
-	end 'endArms'
-
 	// startHeld says that the source found numbered number is made from here on, over what was held in its bytes by one that is not under way.
 	function startHeld(mutates self, mutates f ir.IrFunction, number Count)
 		let found = self.foundAt(number)
 		let top = self.topAt(number)
 		let s = table.itemAt(ways.segmentOf, at: found.from)
-		if found.isArm() 'arm'
-			let range = table.itemAt(rangeOf, at: table.predecessor(number))
-			self.endBefore(f, cell: range, user: found.from)
-			marks.mark(range, what: number, graph: ways.flow.graph, s: s)
-		end 'arm' else 'whole'
-			self.findWritten(found, into: top.into, base: table.itemAt(pastOf, at: table.predecessor(number)))
-			for i in 0 upto written.count() 'bytes'
-				let cell = table.itemAt(written, at: i)
-				self.endBefore(f, cell: cell, user: found.from)
-				for at in rangesAt.rowStart(cell) upto rangesAt.rowEnd(cell) 'ranges'
-					self.endBefore(f, cell: rangesAt.entryAt(at), user: found.from)
-				end 'ranges'
-				marks.mark(cell, what: number, graph: ways.flow.graph, s: s)
-			end 'bytes'
-		end 'whole'
+		self.findWritten(found, into: top.into, base: table.itemAt(pastOf, at: table.predecessor(number)))
+		for i in 0 upto written.count() 'bytes'
+			self.endBefore(f, cell: table.itemAt(written, at: i), user: found.from)
+			marks.mark(table.itemAt(written, at: i), what: number, graph: ways.flow.graph, s: s)
+		end 'bytes'
 		marks.mark(table.itemAt(cellOf, at: self.standsFor(top.into)), what: number, graph: ways.flow.graph, s: s)
 		marks.mark(self.heldCell(number), what: number, graph: ways.flow.graph, s: s)
 	end 'startHeld'
@@ -1689,24 +1270,17 @@ type HandOver
 		let number = self.standing(ir.regOf(table.predecessor(table.itemAt(sourceOf, at: ir.regIndex(ir.storeFieldObj(f.instrAt(user)))))))
 		let kept = table.itemAt(storedAs, at: try self.copyOf(f, k: user) otherwise panic("opt: a store to a source that no copy has the word of"))
 		let (from, past) = try self.touchedCells(f, user: kept, r: self.topAt(number).into) otherwise panic("opt: a destination with no cells")
+		let s = table.itemAt(ways.segmentOf, at: user)
 		for cell in from upto past 'cells'
-			self.endOthers(f, cell: cell, number: number, user: user)
+			var at = marks.lastOf(cell, graph: ways.flow.graph, s: s)
+			if at == noMark or marks.saysAt(at) == number then continue 'cells'
+			while at != noMark and marks.saysAt(at) != number 'within'
+				if marks.saysAt(at) != otherMark then self.endShown(f, number: marks.saysAt(at), user: user)
+				at = marks.markBefore(at)
+			end 'within'
+			marks.mark(cell, what: number, graph: ways.flow.graph, s: s)
 		end 'cells'
 	end 'endWithin'
-
-	// endOthers ends, before user, what the sources hold that wrote cell since the one numbered number began, or one whose way user stands on.
-	function endOthers(mutates self, mutates f ir.IrFunction, cell Count, number Count, user Count)
-		let s = table.itemAt(ways.segmentOf, at: user)
-		let first = marks.lastOf(cell, graph: ways.flow.graph, s: s)
-		var at = first
-		while at != noMark and marks.saysAt(at) != number 'others'
-			let says = marks.saysAt(at)
-			if says != otherMark and ways.runsAhead(user, b: self.lastOfFound(says)) then break 'others'
-			if says != otherMark then self.endShown(f, number: says, user: user)
-			at = marks.markBefore(at)
-		end 'others'
-		if at != first then marks.mark(cell, what: number, graph: ways.flow.graph, s: s)
-	end 'endOthers'
 
 	// endTouched ends what the places that user touches are known to hold. A load of a word changes nothing and gives no name of a place, and
 	// nothing follows the end of the function.
@@ -1721,10 +1295,7 @@ type HandOver
 			let (from, past) = try self.touchedCells(f, user: user, r: table.itemAt(reads, at: j)) otherwise continue 'reads'
 			for cell in from upto past 'cells'
 				self.endHeld(f, cell: cell, user: user)
-				for at in rangesAt.rowStart(cell) upto rangesAt.rowEnd(cell) 'ranges'
-					self.endHeld(f, cell: rangesAt.entryAt(at), user: user)
-				end 'ranges'
-				self.markByte(cell, what: otherMark, s: table.itemAt(ways.segmentOf, at: user))
+				marks.mark(cell, what: otherMark, graph: ways.flow.graph, s: table.itemAt(ways.segmentOf, at: user))
 			end 'cells'
 		end 'reads'
 	end 'endTouched'
@@ -1739,7 +1310,7 @@ type HandOver
 	end 'endHeld'
 
 	// endShown ends, before user, the values of the locals that hold the place of the source found numbered number. One that is given such places
-	// by several definitions may hold one behind a join of their ways, which no mark says, but where it has been given another since.
+	// by several definitions may hold one behind a join of their ways, which no mark says.
 	function endShown(mutates self, mutates f ir.IrFunction, number Count, user Count)
 		let s = table.itemAt(ways.segmentOf, at: user)
 		if not marks.isOf(self.heldCell(number), number: number, graph: ways.flow.graph, s: s) then return
@@ -1749,9 +1320,7 @@ type HandOver
 		var given = table.itemAt(lastGiven, at: table.predecessor(number))
 		while given != 0 'locals'
 			let binding = f.debugAt(table.predecessor(given)).binding
-			let says = marks.lastOf(self.bindingCell(binding), graph: ways.flow.graph, s: s)
-			let isUnknown = table.itemAt(timesGiven, at: binding) > 1 and (says == noMark or marks.saysAt(says) == otherMark or not marks.isMadeIn(says, s: s))
-			if isUnknown or (says != noMark and marks.saysAt(says) == number) 'holds'
+			if table.itemAt(timesGiven, at: binding) > 1 or marks.isOf(self.bindingCell(binding), number: number, graph: ways.flow.graph, s: s) 'holds'
 				f.debug.push(ir.DebugEntry.valueEnd(binding, block: b, offset: try past - f.blockAt(b).first otherwise panic("opt: an instruction before its block")))
 				marks.mark(self.bindingCell(binding), what: otherMark, graph: ways.flow.graph, s: s)
 			end 'holds'
