@@ -2555,6 +2555,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 11:50:56 | 286edc7e | The column of a literal and the checks of an argument say what type 0 meant there (#723) | 521068 | 8842 | 8067 | 6674 | 22660096 | 1489.9 | 1508.6 | eric-pc x64-windows | Lint +2.0% since 1a23d782, Instructions +0.52% since 316b8f5c | 4502 | 128757 | 5.2 | 5.1 | 3.0 | 28506 | — | 243974592211 (index 87.912924, 8c3f0e00) |
 | 2027-01-01 11:54:22 | e9dc14e9 | The accessors of __GroupMemory take a group and the index in it | 521125 | 9322 | 8289 | 6644 | 22659392 | 1503.1 | 1524.2 | eric-pc x64-windows | Lint +1.5% since 1a23d782, Instructions +0.63% since 316b8f5c | 4437 | 128759 | 1.2 | 1.3 | 1.4 | 28359 | — | 244266548356 (index 88.010136, per 1000 lines) |
 | 2027-01-01 12:00:53 | 1b8d4b27 | The debugger reads no value from memory that may be a held word it cannot place | 521142 | 9151 | 8114 | 6728 | 22659008 | 1515.0 | 1534.7 | eric-pc x64-windows | Lint +0.9% since 1a23d782 | 4406 | 128759 | 3.0 | 1.1 | 0.7 | 28203 | — | 243974876858 (index 87.801074, e9dc14e9) |
+| 2027-01-01 12:04:54 | 9fc5b6b8 | A full service table says so, and a test holds that a retired record takes from its capacity | 521331 | 9315 | 7961 | 6710 | 22668864 | 1508.0 | 1528.9 | eric-pc x64-windows | Lint +1.2% since 1a23d782, Instructions +0.66% since 316b8f5c | 4419 | 128759 | 7.6 | 1.5 | 3.1 | 28287 | — | 245053454809 (index 88.036861, e9dc14e9) |
 
 ## Accepted rises
 
@@ -4311,6 +4312,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 11:50:56 | 286edc7e | eric-pc x64-windows | 6 | 40094731 | 9219.2 | 15968 | 1090.2 | 1.996 | 2.27 | 1.81 | — | 25906504 | 2.001 |
 | 2027-01-01 11:54:22 | e9dc14e9 | eric-pc x64-windows | 6 | 40096310 | 9219.7 | 15937 | 1091.6 | 1.996 | 2.31 | 1.81 | — | 25907346 | 2.001 |
 | 2027-01-01 12:00:53 | 1b8d4b27 | eric-pc x64-windows | 6 | 40096310 | 9219.7 | 15953 | 1090.0 | 1.996 | 2.27 | 1.80 | — | 25907346 | 2.001 |
+| 2027-01-01 12:04:54 | 9fc5b6b8 | eric-pc x64-windows | 6 | 39899077 | 9216.7 | 15875 | 1090.7 | 1.996 | 2.22 | 1.79 | — | 25719813 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
