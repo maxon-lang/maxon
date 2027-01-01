@@ -10995,7 +10995,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   check must ask once for each part and not at each of its places. A value starts as a call's result, a literal, a constant, a `static let`,
   a value of no brand or a member of its instance, and the doors are the ways a value is passed, held and taken out again: a call, an
   `async` call and its await, a promise given to a function, a function value and a closure, a tuple, a field, a method, a payload, a loop,
-  an array, a map, a `Slots`, literals and their heads, a match, a conditional, a `try`, a thrown error, a default, an interface's
+  an array, a map, a `Slots`, literals and their heads, a literal at an interface, a match, a conditional, a `try`, a thrown error, a default, an interface's
   extension, the messages and replies of a plain and a generic service and what a refused send gives back. A case breaks the rule exactly
   where one of its doors is written for the brand that its value has not, but for an `as` and a `return`, which re-brand. The check must
   refuse each such case with `E3005` (`E2028` where the branches of a conditional differ) and no other case, and must accept the program
@@ -11035,7 +11035,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   dropped, a word is replaced by another of the program or by a name that nothing declares, a declared name is written in place of
   another of its kind wherever that one stands, what a binding or a return takes is put into a closure that is then called, one to
   three statements are put into an `if` or a `for` over a number of the program where one is at hand, two arguments of the calls of
-  one function are exchanged, a typealias or a declaration is given a type that is laid out another way (a number or a `bool`, a
+  one function are exchanged, a collection literal of one of several shapes is written in place of an argument or of what a binding or a
+  return takes, a typealias is given a type that is refused, a typealias or a declaration is given a type that is laid out another way (a number or a `bool`, a
   `String`, a tuple with a `String`, an enum or a union of the program, a union carrying one, an array of a tuple, another type of the
   program), lines are exchanged with the lines most like them, doubled or dropped, a run of lines is moved a tab in or out or put into
   a branch of an `#if`, with its layout or without, a line of an `#if` is written alone, or the program ends early. An edit that

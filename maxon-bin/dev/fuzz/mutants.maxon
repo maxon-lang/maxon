@@ -46,6 +46,12 @@ let strayToken = ")"
 // unknownName is a name that no part declares.
 let unknownName = "Nowhere"
 
+// shapedLiterals are collection literals of several shapes, each of which most places hold no value of.
+let shapedLiterals = ["[\"a\": 1]", "[1: [1]]", "[1, 2]", "[[1]]", "[(\"a\", 1)]"]
+
+// refusedTypes are what an alias names where an error refuses it: one that the parser refuses, one of no value and one of no declaration.
+let refusedTypes = ["int(0 to (1 if true else \"s\"))", "int(7 to 0)", unknownName]
+
 let mainName = "main"
 
 let discardName = "_"
@@ -82,6 +88,10 @@ enum MutantEdit
 	wrapFor
 	// swapArguments exchanges two arguments of the calls of one function.
 	swapArguments
+	// placeLiteral writes a collection literal in place of an argument, or of what a binding or a return takes.
+	placeLiteral
+	// refuseAlias gives a typealias a type that is refused, which every use of it then has.
+	refuseAlias
 	// retypeAlias gives what a typealias names another layout, and retypeDeclaration what a declaration names.
 	retypeAlias
 	retypeDeclaration
@@ -369,7 +379,7 @@ end 'opensBody'
 
 // valueStart is where the value of a binding or a return that one line holds starts.
 function valueStart(tokens StringList) returns Count throws Miss
-	if wordAt(tokens, at: table.predecessor(tokens.count())) == "'" then throw Miss.notFound
+	if tokens.isEmpty() or wordAt(tokens, at: table.predecessor(tokens.count())) == "'" then throw Miss.notFound
 	let head = wordAt(tokens, at: 0)
 	var at = 1 as Count
 	if head != kwReturn 'binding'
@@ -598,6 +608,8 @@ type Mutator
 			wrapIf then return try self.wrap(Wrapping.branch)
 			wrapFor then return try self.wrap(Wrapping.loop)
 			swapArguments then return try self.swapArguments()
+			placeLiteral then return try self.placeLiteral()
+			refuseAlias then return try self.nameAlias(chosen(rng, from: refusedTypes))
 			retypeAlias then return try self.retypeAlias()
 			retypeDeclaration then return try self.retypeDeclaration()
 			swapLines then self.swapLines(at)
@@ -880,9 +892,8 @@ type Mutator
 		return at
 	end 'liftClosure'
 
-	// swapArguments exchanges two arguments that differ, neither within the other, of the calls that one function makes. The function is
-	// drawn before the two, so that the pairs of one with many arguments do not crowd out those of the rest.
-	function swapArguments(mutates self) returns Count throws Miss
+	// argumentSpans are the arguments of the calls that the functions make.
+	function argumentSpans() returns ArgumentSpans
 		var spans = ArgumentSpans.create(0)
 		var owner = 0 as Count
 		var inFunction = false
@@ -895,6 +906,26 @@ type Mutator
 			if not inFunction or declaresShape(tokens) then continue 'lines'
 			pushArguments(spans, tokens: tokens, owner: owner, line: at)
 		end 'lines'
+		return spans
+	end 'argumentSpans'
+
+	function placeLiteral(mutates self) returns Count throws Miss
+		var spans = self.argumentSpans()
+		for at in 0 upto lines.count() 'lines'
+			let tokens = self.tokensAt(at)
+			let first = try valueStart(tokens) otherwise continue 'lines'
+			spans.push(ArgumentSpan.make(at, line: at, first: first, past: tokens.count(), text: ""))
+		end 'lines'
+		if spans.isEmpty() then throw Miss.notFound
+		let span = table.itemAt(spans, at: rng.pick(spans.count()))
+		self.rewrite(span.line, tokens: splicedRun(self.tokensAt(span.line), first: span.first, past: span.past, word: chosen(rng, from: shapedLiterals)))
+		return span.line
+	end 'placeLiteral'
+
+	// swapArguments exchanges two arguments that differ, neither within the other, of the calls that one function makes. The function is
+	// drawn before the two, so that the pairs of one with many arguments do not crowd out those of the rest.
+	function swapArguments(mutates self) returns Count throws Miss
+		let spans = self.argumentSpans()
 		var ones = project.CountList.create(0)
 		var others = project.CountList.create(0)
 		// Where the pairs of each function that has some start.
@@ -972,18 +1003,23 @@ type Mutator
 	end 'optionalOf'
 
 	function retypeAlias(mutates self) returns Count throws Miss
+		let type_ = try self.drawnType(["{rangeType}(0 {kwTo} 7)", "{rangeType}(0 {kwTo} 1000)", "{rangeType}(i64.min {kwTo} i64.max)", boolType])
+		return try self.nameAlias(type_)
+	end 'retypeAlias'
+
+	// nameAlias makes a typealias that is drawn name type_.
+	function nameAlias(mutates self, type_ String) returns Count throws Miss
 		let aliases = self.aliasLines()
 		if aliases.isEmpty() then throw Miss.notFound
 		let at = chosen(rng, from: aliases)
 		let tokens = self.tokensAt(at)
 		let head = headAt(tokens)
 		let name = wordAt(tokens, at: table.successor(head))
-		let type_ = try self.drawnType(["{rangeType}(0 {kwTo} 7)", "{rangeType}(0 {kwTo} 1000)", "{rangeType}(i64.min {kwTo} i64.max)", boolType])
 		// An alias of itself is refused for that alone.
 		if not placesOfWord(tokensOf(type_), word: name).isEmpty() then throw Miss.notFound
 		self.put(at, depth: self.lineAt(at).depth, text: "{joinedRun(tokens, first: 0, past: wrapAdd(head, b: 3))} {type_}")
 		return at
-	end 'retypeAlias'
+	end 'nameAlias'
 
 	function retypeDeclaration(mutates self) returns Count throws Miss
 		var known = [stringType, boolType, countType] as StringList

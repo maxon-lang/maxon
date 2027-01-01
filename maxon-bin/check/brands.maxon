@@ -1730,6 +1730,14 @@ end 'argumentsBrand'
 function bringArgument(c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, t ast.TypeID, value ast.NodeID, mutates brought Brought)
 	if value == 0 or t == ast.noType then return
 	if ms.tree().kindOf(value) == ast.NodeKind.collectionLitExpr 'literal'
+		let made = ast.nodeType(c.typing, node: value)
+		if isConformerAt(p, ms: ms, place: t, valueType: made) 'conformer'
+			for entry in entryBrands(c, p: p, ms: ms, literal: value) 'entries'
+				let given = brandAs(c, p: p, ms: ms, t: made, own: entry.whole, at: t)
+				bringBrand(c, p: p, ms: ms, params: params, t: t, b: given, brought: brought)
+			end 'entries'
+			return
+		end 'conformer'
 		for column in literalColumns(p, ms: ms, literal: value, place: t) 'columns'
 			bringEntries(c, p: p, ms: ms, params: params, t: column.place, entries: column.entries, brought: brought)
 		end 'columns'
@@ -2006,23 +2014,87 @@ typealias PlacedColumns = Array with PlacedColumn
 
 // literalColumns is what the collection literal puts where at a place of the type place: its elements, or its keys and its
 // values. It is empty at a place of another shape, a map's for an array literal among them, where the literal is refused by its type.
+// The arguments of an interface are none of the literal's own, whatever their number: there its entries are judged by entryBrands.
 function literalColumns(p ast.Project, ms ast.ModuleState, literal ast.NodeID, place ast.TypeID) returns PlacedColumns
 	let held = ast.contentType(ms.types, reads: p.types, t: place)
 	let args = ast.typeArgsOf(ms.types, reads: p.types, t: held)
 	let values = ast.collectionLitExprValuesRef(ms.tree(), id: literal)
 	let isMap = ms.tree().listLen(values) > 0
 	var columns = PlacedColumns.create(0)
-	if isMap != isLibraryMap(p, ms: ms, t: held) then return columns
+	if isMap != isLibraryMap(p, ms: ms, t: held) or typeHasKind(p, ms: ms, t: held, kind: ast.TypeKind.interfaceTy) then return columns
 	let first = try args.get(0) otherwise return columns
 	columns.push(PlacedColumn.make(ast.collectionLitExprElemsRef(ms.tree(), id: literal), place: first))
 	if isMap then columns.push(PlacedColumn.make(values, place: table.itemAt(args, at: 1)))
 	return columns
 end 'literalColumns'
 
+// EntryBrand is an entry of a collection literal that carries a brand, and the brand that the literal has by that entry alone.
+type EntryBrand
+	export let node as ast.NodeID
+	export let whole as ast.Branding
+
+	static function make(node ast.NodeID, consumes whole ast.Branding) returns Self
+		return Self{node: node, whole: whole}
+	end 'make'
+end 'EntryBrand'
+
+typealias EntryBrands = Array with EntryBrand
+
+// entryBrands are the entries of the collection literal that carry brands, those of a literal within it among them.
+function entryBrands(c Checker, p ast.Project, mutates ms ast.ModuleState, literal ast.NodeID) returns EntryBrands
+	let keys = ast.collectionLitExprElemsRef(ms.tree(), id: literal)
+	let values = ast.collectionLitExprValuesRef(ms.tree(), id: literal)
+	var columns = ast.U32List from [keys]
+	if ms.tree().listLen(values) > 0 then columns.push(values)
+	var found = EntryBrands.create(0)
+	for (at, column) in columns.enumerated() 'columns'
+		for i in 0 upto ms.tree().listLen(column) 'entries'
+			let node = ms.tree().listAt(column, index: i) as ast.NodeID
+			var carried = EntryBrands.create(0)
+			if ms.tree().kindOf(node) == ast.NodeKind.collectionLitExpr 'nested'
+				carried = entryBrands(c, p: p, ms: ms, literal: node)
+			end 'nested' else 'value'
+				carried.push(EntryBrand.make(node, whole: brandOf(c, p: p, ms: ms, e: node)))
+			end 'value'
+			for entry in carried 'carried'
+				if not entry.whole.isBranded() then continue 'carried'
+				var parts = ast.BrandColumn.create(0)
+				for part in 0 upto columns.count() 'parts'
+					parts.push(entry.whole.clone() if part == at else ast.Branding.unbranded)
+				end 'parts'
+				found.push(EntryBrand.make(entry.node, whole: argumentsBrand(ms, parts: parts)))
+			end 'carried'
+		end 'entries'
+	end 'columns'
+	return found
+end 'entryBrands'
+
+// failHeadBrand refuses subject, a value or a type, at the interface iface of the brand expected, where it implements the interface
+// at the brand got.
+function failHeadBrand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, subject String, iface ast.TypeID, expected ast.Branding, got ast.Branding, mutates errs diag.ErrorList)
+	let names = clashNames(c, p: p, ms: ms, a: iface, b: iface, aBrand: expected, bBrand: got)
+	checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: diag.headBrandMismatch(subject, head: names.second, wanted: names.first), errs: errs)
+end 'failHeadBrand'
+
+// refusesConformerBrands refuses an entry of the collection literal at a place of an interface that its type implements, where the
+// brand that the interface has by that entry conflicts with the place's, expected.
+function refusesConformerBrands(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, literal ast.NodeID, expected ast.Branding, place ast.TypeID, mutates errs diag.ErrorList) returns bool
+	let made = ast.nodeType(c.typing, node: literal)
+	for entry in entryBrands(c, p: p, ms: ms, literal: literal) 'entries'
+		let got = brandAs(c, p: p, ms: ms, t: made, own: entry.whole, at: place)
+		if not brandsConflict(c, p: p, ms: ms, expected: expected, got: got) then continue 'entries'
+		let subject = operandName(c, p: p, ms: ms, e: literal, t: made)
+		failHeadBrand(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: entry.node), subject: subject, iface: place, expected: expected, got: got, errs: errs)
+		return true
+	end 'entries'
+	return false
+end 'refusesConformerBrands'
+
 // refusesElementBrands refuses an element of the collection literal, at a place of the brand collection, that carries another
 // brand than the place's elements, or than its keys and values for a map's: a literal carries no brand of its own, and maxon
 // judges each element as `push` judges the value it stores.
 function refusesElementBrands(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, literal ast.NodeID, collection ast.Branding, place ast.TypeID, mutates errs diag.ErrorList) returns bool
+	if isConformerAt(p, ms: ms, place: place, valueType: ast.nodeType(c.typing, node: literal)) then return refusesConformerBrands(c, p: p, ms: ms, literal: literal, expected: collection, place: place, errs: errs)
 	let columns = literalColumns(p, ms: ms, literal: literal, place: place)
 	for (i, column) in columns.enumerated() 'columns'
 		let expected = elemBrandOf(p, ms: ms, through: Through.make(collection, ty: place)) if i == 0 else declaredPartBrand(p, ms: ms, b: collection, index: i as Count)
