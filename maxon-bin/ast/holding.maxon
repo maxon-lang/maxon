@@ -541,15 +541,32 @@ function caseShapes(tt TypeSlot, reads TypeTable, t TypeID, origin TypeID, withi
 	return shapes
 end 'caseShapes'
 
-// summaryAt is where what rememberUnion kept of the union t answers a question asked within, as unionForm takes it. What is
-// kept binds the payloads of t by t's own type arguments, so it answers wherever within binds none of those further.
+// boundUnion is the union t as within, as unionForm takes it, binds it: t itself where within binds none of its type
+// arguments further, and otherwise the instance over what within binds them as. It throws where the task has no such
+// instance.
+function boundUnion(tt TypeSlot, reads TypeTable, t TypeID, within TypeID) returns TypeID throws Miss
+	if within == noType or within == t or typeEntry(tt, reads: reads, t: t).typeArgs.count() == 0 then return t
+	var bound = TypeIDList.create(0)
+	var further = false
+	for arg in typeEntry(tt, reads: reads, t: t).typeArgs 'args'
+		let given = boundType(tt, reads: reads, owner: within, declared: arg)
+		bound.push(given)
+		if given != arg then further = true
+	end 'args'
+	if not further then return t
+	let origin = originOf(tt, reads: reads, t: t)
+	return match instanceUnder(tt, reads: reads, word: instanceWord(tt, reads: reads, origin: origin, args: bound), origin: origin, args: bound) 'found'
+		same(id, _) gives id
+		absent throws Miss.notFound
+		clash(message) gives panic("{message}")
+	end 'found'
+end 'boundUnion'
+
+// summaryAt is where what rememberUnion kept of the union t lies, for a question asked within, as unionForm takes it: what
+// is kept of the instance that within binds t as (boundUnion), whose payloads are the ones asked about.
 function summaryAt(tt TypeSlot, reads TypeTable, t TypeID, within TypeID) returns Count throws table.MapMiss
-	if within != noType and within != t 'elsewhere'
-		for arg in typeEntry(tt, reads: reads, t: t).typeArgs 'args'
-			if boundType(tt, reads: reads, owner: within, declared: arg) != arg then throw table.MapMiss.keyNotFound
-		end 'args'
-	end 'elsewhere'
-	return try tt.unionCache.find(t as Count)
+	let asked = try boundUnion(tt, reads: reads, t: t, within: within) otherwise throw table.MapMiss.keyNotFound
+	return try tt.unionCache.find(asked as Count)
 end 'summaryAt'
 
 // shapesOf are the shapes of the cases of the union t, within as unionForm takes it: those kept of it where they answer,
