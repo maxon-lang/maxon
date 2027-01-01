@@ -60,10 +60,6 @@ type ParamSlots
 	var params as ir.RegList
 	// The blocks of params, in the same order.
 	var homes as Array with Count
-	// The stores of the moved edges: the block each ends, its slot and what it stores.
-	var storeBlocks as Array with Count
-	var storeSlots as Array with Count
-	var stored as ir.RegList
 	var homesByBlock as table.Csr
 	var storesByBlock as table.Csr
 	var names as ir.RegList
@@ -86,15 +82,15 @@ type ParamSlots
 	var joined as ir.RegList
 
 	static function new() returns ParamSlots
-		return ParamSlots{homed: SlotHomes.new(), walk: Reach.new(), ways: SlotReads.new(), heldBindings: Array.create(0), heldParams: ir.RegList.create(0), heldBySlot: table.Csr.new(), givenBy: table.Csr.new(), keys: Array.create(0), entries: Array.create(0), anchors: ir.PastAnchors.new(), inForce: Array.create(0), joined: ir.RegList.create(0), params: ir.RegList.create(0), homes: Array.create(0), storeBlocks: Array.create(0), storeSlots: Array.create(0), stored: ir.RegList.create(0), homesByBlock: table.Csr.new(), storesByBlock: table.Csr.new(), names: ir.RegList.create(0), reads: ir.RegList.create(0), loaded: ir.RegList.create(0), ahead: ir.InstrList.create(0), ssa: Ssa.new()}
+		return ParamSlots{homed: SlotHomes.new(), walk: Reach.new(), ways: SlotReads.new(), heldBindings: Array.create(0), heldParams: ir.RegList.create(0), heldBySlot: table.Csr.new(), givenBy: table.Csr.new(), keys: Array.create(0), entries: Array.create(0), anchors: ir.PastAnchors.new(), inForce: Array.create(0), joined: ir.RegList.create(0), params: ir.RegList.create(0), homes: Array.create(0), homesByBlock: table.Csr.new(), storesByBlock: table.Csr.new(), names: ir.RegList.create(0), reads: ir.RegList.create(0), loaded: ir.RegList.create(0), ahead: ir.InstrList.create(0), ssa: Ssa.new()}
 	end 'new'
 
 	function begin(mutates self)
 		params.clear()
 		homes.clear()
-		storeBlocks.clear()
-		storeSlots.clear()
-		stored.clear()
+		homed.storeBlocks.clear()
+		homed.storeSlots.clear()
+		homed.stored.clear()
 		homed.holds.clear()
 	end 'begin'
 
@@ -116,9 +112,9 @@ type ParamSlots
 			homes.push(home)
 			table.setItemAt(homed.homeOf, at: at, value: home)
 		end 'first'
-		storeBlocks.push(into)
-		storeSlots.push(table.predecessor(table.itemAt(homed.slotOf, at: at)))
-		stored.push(value)
+		homed.storeBlocks.push(into)
+		homed.storeSlots.push(table.predecessor(table.itemAt(homed.slotOf, at: at)))
+		homed.stored.push(value)
 		if into >= homed.holds.count() then homed.holds.resize(table.successor(into))
 		table.setItemAt(homed.holds, at: into, value: true)
 	end 'store'
@@ -207,7 +203,7 @@ type ParamSlots
 	// f in SSA form again. The slots stay in registers, as a parameter may own what it holds, which no slot in memory does.
 	function construct(mutates self, mutates f ir.IrFunction, mutates editor Editor)
 		homesByBlock.buildIndexes(homes, nodes: f.blocks.count())
-		storesByBlock.buildIndexes(storeBlocks, nodes: f.blocks.count())
+		storesByBlock.buildIndexes(homed.storeBlocks, nodes: f.blocks.count())
 		names.clear()
 		for r in 0 upto f.regs.count() 'identity'
 			names.push(ir.regOf(r))
@@ -234,7 +230,7 @@ type ParamSlots
 		end 'homes'
 		ir.blockReads(f, b: b, out: reads)
 		for e in storesByBlock.rowStart(b) upto storesByBlock.rowEnd(b) 'stores'
-			reads.push(try stored.get(storesByBlock.entryAt(e)) otherwise panic("opt: a store past its list"))
+			reads.push(try homed.stored.get(storesByBlock.entryAt(e)) otherwise panic("opt: a store past its list"))
 		end 'stores'
 		for i in 0 upto reads.count() 'reads'
 			let r = reads.get(i)
@@ -266,7 +262,7 @@ type ParamSlots
 		if first < endAt and ahead.count() > 0 then editor.replace(first, x: f.instrAt(first).clone())
 		for e in storesByBlock.rowStart(b) upto storesByBlock.rowEnd(b) 'behind'
 			let at = storesByBlock.entryAt(e)
-			editor.append(b, x: ir.newStoreSlot(table.itemAt(storeSlots, at: at), src: ir.renamedReg(names, r: try stored.get(at) otherwise panic("opt: a store past its list")), borrow: false), span: ir.noSpan)
+			editor.append(b, x: ir.newStoreSlot(table.itemAt(homed.storeSlots, at: at), src: ir.renamedReg(names, r: try homed.stored.get(at) otherwise panic("opt: a store past its list")), borrow: false), span: ir.noSpan)
 		end 'behind'
 		for i in 0 upto loaded.count() 'restore'
 			let r = loaded.get(i)

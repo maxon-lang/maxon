@@ -5,9 +5,13 @@ type SlotHomes
 	var homeOf as Array with Count
 	// By block, up to the last that ends in such a store: whether it does, so that an edge may not be threaded past it.
 	var holds as Array with bool
+	// The stores of the moved edges: the block each ends, its slot and what it stores.
+	var storeBlocks as Array with Count
+	var storeSlots as Array with Count
+	var stored as ir.RegList
 
 	static function new() returns SlotHomes
-		return SlotHomes{slotOf: Array.create(0), homeOf: Array.create(0), holds: Array.create(0)}
+		return SlotHomes{slotOf: Array.create(0), homeOf: Array.create(0), holds: Array.create(0), storeBlocks: Array.create(0), storeSlots: Array.create(0), stored: ir.RegList.create(0)}
 	end 'new'
 
 	function hasSlot(r ir.Reg) returns bool
@@ -36,14 +40,20 @@ end 'SlotHomes'
 type SlotReads
 	// By slot, the blocks that read its parameter, its own left out.
 	var readers as table.Csr
-	// By block, those that go on to it: each that can fail into it, and each whose terminator has an edge to it, but for the
-	// blocks that end in a store, past which the slot holds what the edge passed.
+	// By block, those whose terminator has an edge to it, and those that can fail into it, which they do ahead of a store that
+	// ends them.
 	var into as table.Csr
+	var failsInto as table.Csr
+	// By slot, the blocks that end in a store of it, and by block the stores that end it.
+	var storers as table.Csr
+	var storesIn as table.Csr
 	// By block, the entries of the debug list that change what a binding holds there.
 	var changes as table.Csr
 	// By block, the walk that last found a read of its parameter ahead, and the one that last came to it from the join.
 	var ahead as Array with Count
 	var met as Array with Count
+	// By block, the walk of a slot that a store at its end gives what an edge passed.
+	var storing as Array with Count
 	var walk as Count
 	var pending as Array with Count
 	var next as Array with Count
@@ -55,7 +65,7 @@ type SlotReads
 	var steps as Count
 
 	static function new() returns SlotReads
-		return SlotReads{readers: table.Csr.new(), into: table.Csr.new(), changes: table.Csr.new(), ahead: Array.create(0), met: Array.create(0), walk: 0, pending: Array.create(0), next: Array.create(0), sources: Array.create(0), targets: Array.create(0), edges: ir.SuccessorVisitor.new(), reads: ir.RegList.create(0), steps: 0}
+		return SlotReads{readers: table.Csr.new(), into: table.Csr.new(), failsInto: table.Csr.new(), storers: table.Csr.new(), storesIn: table.Csr.new(), storing: Array.create(0), changes: table.Csr.new(), ahead: Array.create(0), met: Array.create(0), walk: 0, pending: Array.create(0), next: Array.create(0), sources: Array.create(0), targets: Array.create(0), edges: ir.SuccessorVisitor.new(), reads: ir.RegList.create(0), steps: 0}
 	end 'new'
 
 	// index readies the walks over f as the moved edges left it.
@@ -64,17 +74,11 @@ type SlotReads
 		walk = 0
 		table.resetCounts(ahead, n: blocks)
 		table.resetCounts(met, n: blocks)
+		table.resetCounts(storing, n: blocks)
+		storers.build(homed.storeSlots, targets: homed.storeBlocks, nodes: f.slots.count())
+		storesIn.buildIndexes(homed.storeBlocks, nodes: blocks)
 		self.indexReaders(f, homed: homed)
-		sources.clear()
-		targets.clear()
-		for b in 0 upto blocks 'edges'
-			self.listNext(f, b: b, homed: homed)
-			for to in next 'next'
-				sources.push(to)
-				targets.push(b)
-			end 'next'
-		end 'edges'
-		into.build(sources, targets: targets, nodes: blocks)
+		self.indexEdges(f)
 		sources.clear()
 		targets.clear()
 		for i in 0 upto f.debug.count() 'entries'
@@ -86,32 +90,54 @@ type SlotReads
 		changes.build(sources, targets: targets, nodes: blocks)
 	end 'index'
 
+	function indexEdges(mutates self, f ir.IrFunction)
+		sources.clear()
+		targets.clear()
+		for b in 0 upto f.blocks.count() 'edges'
+			self.listEdges(f, b: b)
+			self.addSources(b)
+		end 'edges'
+		into.build(sources, targets: targets, nodes: f.blocks.count())
+		sources.clear()
+		targets.clear()
+		for b in 0 upto f.blocks.count() 'failures'
+			next.clear()
+			ir.addFailures(f, b: b, from: f.blockAt(b).first, out: next)
+			self.addSources(b)
+		end 'failures'
+		failsInto.build(sources, targets: targets, nodes: f.blocks.count())
+	end 'indexEdges'
+
+	// addSources lists block b as one that goes to each block of next.
+	function addSources(mutates self, b Count)
+		for to in next 'next'
+			sources.push(to)
+			targets.push(b)
+		end 'next'
+	end 'addSources'
+
 	function indexReaders(mutates self, f ir.IrFunction, homed SlotHomes)
 		sources.clear()
 		targets.clear()
-		var rows = 0 as Count
 		for b in 0 upto f.blocks.count() 'blocks'
 			ir.blockReads(f, b: b, out: reads)
+			self.addStored(b, homed: homed)
 			for i in 0 upto reads.count() 'reads'
 				let slot = try homed.slotFor(reads.get(i)) otherwise continue 'reads'
 				if homed.isHome(b, r: reads.get(i)) then continue 'reads'
 				sources.push(slot)
 				targets.push(b)
-				rows = max(rows, table.successor(slot))
 			end 'reads'
 		end 'blocks'
-		readers.build(sources, targets: targets, nodes: rows)
+		readers.build(sources, targets: targets, nodes: f.slots.count())
 	end 'indexReaders'
 
-	// listNext makes next the blocks that b goes on to with what the slots hold at its start.
-	function listNext(mutates self, f ir.IrFunction, b Count, homed SlotHomes)
-		if homed.holdsStore(b) 'stored'
-			next.clear()
-		end 'stored' else 'through'
-			self.listEdges(f, b: b)
-		end 'through'
-		ir.addFailures(f, b: b, out: next)
-	end 'listNext'
+	// addStored puts on reads what the stores that end block b read.
+	function addStored(mutates self, b Count, homed SlotHomes)
+		for x in storesIn.rowStart(b) upto storesIn.rowEnd(b) 'stores'
+			reads.push(try homed.stored.get(storesIn.entryAt(x)) otherwise panic("opt: a store past its list"))
+		end 'stores'
+	end 'addStored'
 
 	// listEdges makes next the blocks that b's terminator has an edge to.
 	function listEdges(mutates self, f ir.IrFunction, b Count)
@@ -122,23 +148,36 @@ type SlotReads
 		end 'edges'
 	end 'listEdges'
 
-	// boundAgain is whether binding takes another value, or goes out of scope, between a store of param, a parameter of
-	// block home, and a read of param that the store reaches: past there the binding is not param's value. A way back into home
-	// gives the binding param again, and a way into a block that ends in a store ends there.
+	// boundAgain is whether binding takes another value, or goes out of scope, between where the slot of param, a parameter of
+	// block home, takes a value, at home's start or by a store of a moved edge, and a read of param that the value reaches: past
+	// there the binding is not param's value. A way back into home and a store of the slot each give the binding param again.
 	function boundAgain(mutates self, f ir.IrFunction, binding Count, param ir.Reg, home Count, homed SlotHomes) returns bool
-		self.findAhead(try homed.slotFor(param) otherwise panic("opt: a parameter without a slot"), home: home)
-		if self.changesAhead(f, b: home, binding: binding, param: param) then return true
+		let slot = try homed.slotFor(param) otherwise panic("opt: a parameter without a slot")
+		self.findAhead(slot, home: home)
+		if self.changesAhead(f, b: home, binding: binding, param: param, home: home, homed: homed) then return true
 		pending.clear()
 		self.listEdges(f, b: home)
 		self.meetNext()
+		for x in storers.rowStart(slot) upto storers.rowEnd(slot) 'stores'
+			self.listEdges(f, b: storers.entryAt(x))
+			self.meetNext()
+		end 'stores'
 		while pending.count() > 0 'blocks'
 			let b = pending.pop()
-			if not homed.holdsStore(b) and self.changesAhead(f, b: b, binding: binding, param: param) then return true
-			self.listNext(f, b: b, homed: homed)
+			if self.changesAhead(f, b: b, binding: binding, param: param, home: home, homed: homed) then return true
+			self.listPast(f, b: b, past: 0, through: table.itemAt(storing, at: b) != walk)
 			self.meetNext()
 		end 'blocks'
 		return false
 	end 'boundAgain'
+
+	// listPast makes next the blocks that b goes on to past the first past of its instructions: those it can fail into and, where
+	// through, those its terminator has an edge to.
+	function listPast(mutates self, f ir.IrFunction, b Count, past Count, through bool)
+		next.clear()
+		if through then self.listEdges(f, b: b)
+		ir.addFailures(f, b: b, from: sum(f.blockAt(b).first, b: past), out: next)
+	end 'listPast'
 
 	// meetNext has the walk from the join go on to each block of next, once, where a read is still ahead.
 	function meetNext(mutates self)
@@ -153,15 +192,21 @@ type SlotReads
 	function findAhead(mutates self, slot Count, home Count)
 		walk = table.successor(walk)
 		pending.clear()
-		if slot >= readers.rowCount() then return
+		for x in storers.rowStart(slot) upto storers.rowEnd(slot) 'storers'
+			table.setItemAt(storing, at: storers.entryAt(x), value: walk)
+		end 'storers'
 		for x in readers.rowStart(slot) upto readers.rowEnd(slot) 'readers'
 			self.markAhead(readers.entryAt(x))
 		end 'readers'
 		while pending.count() > 0 'blocks'
 			let b = pending.pop()
 			for x in into.rowStart(b) upto into.rowEnd(b) 'into'
-				if into.entryAt(x) != home then self.markAhead(into.entryAt(x))
+				let from = into.entryAt(x)
+				if from != home and table.itemAt(storing, at: from) != walk then self.markAhead(from)
 			end 'into'
+			for x in failsInto.rowStart(b) upto failsInto.rowEnd(b) 'failing'
+				if failsInto.entryAt(x) != home then self.markAhead(failsInto.entryAt(x))
+			end 'failing'
 		end 'blocks'
 	end 'findAhead'
 
@@ -174,7 +219,7 @@ type SlotReads
 
 	// changesAhead is whether block b changes what binding holds ahead of a read of param. A definition that gives it param leaves
 	// it param's.
-	function changesAhead(mutates self, f ir.IrFunction, b Count, binding Count, param ir.Reg) returns bool
+	function changesAhead(mutates self, f ir.IrFunction, b Count, binding Count, param ir.Reg, home Count, homed SlotHomes) returns bool
 		for x in changes.rowStart(b) upto changes.rowEnd(b) 'changes'
 			steps = table.successor(steps)
 			let i = changes.entryAt(x)
@@ -182,14 +227,15 @@ type SlotReads
 			if f.debugAt(i).binding != binding and not (f.debugAt(i).endsScopes() and f.debugAt(i).endsScopeOf(f.debugAt(binding))) then continue 'changes'
 			// What the block reads ahead of the change reads the value the binding still has.
 			let behind = f.debugAt(i).offset if f.debugAt(i).edge == ir.noAnchor else ir.ownCount(f, b: b)
-			if self.leavesForRead(f, b: b) or self.readsPast(f, b: b, from: behind, param: param) then return true
+			if self.leavesForRead(f, b: b, past: behind, home: home) or self.readsPast(f, b: b, from: behind, param: param, homed: homed) then return true
 		end 'changes'
 		return false
 	end 'changesAhead'
 
-	// leavesForRead is whether an edge of block b's terminator goes to a block with a read still ahead.
-	function leavesForRead(mutates self, f ir.IrFunction, b Count) returns bool
-		self.listEdges(f, b: b)
+	// leavesForRead is whether block b goes on, past the first past of its instructions, to a block with a read still ahead. What
+	// a store at home's own end leaves the binding is not told from what home gave it.
+	function leavesForRead(mutates self, f ir.IrFunction, b Count, past Count, home Count) returns bool
+		self.listPast(f, b: b, past: past, through: b == home or table.itemAt(storing, at: b) != walk)
 		for to in next 'next'
 			if table.itemAt(ahead, at: to) == walk then return true
 		end 'next'
@@ -197,12 +243,13 @@ type SlotReads
 	end 'leavesForRead'
 
 	// readsPast is whether block b reads param past the first from of its instructions.
-	function readsPast(mutates self, f ir.IrFunction, b Count, from Count, param ir.Reg) returns bool
+	function readsPast(mutates self, f ir.IrFunction, b Count, from Count, param ir.Reg, homed SlotHomes) returns bool
 		reads.clear()
 		for k in sum(f.blockAt(b).first, b: from) upto f.blockAt(b).endAt 'instrs'
 			ir.instrReads(f, x: f.instrAt(k), out: reads)
 		end 'instrs'
 		ir.termReads(f, t: f.blockAt(b).term, out: reads)
+		self.addStored(b, homed: homed)
 		return reads.contains(param)
 	end 'readsPast'
 end 'SlotReads'

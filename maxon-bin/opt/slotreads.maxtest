@@ -13,8 +13,8 @@ type JoinRow
 	var x as Count
 
 	// make is a row of n joins. Where comesBack is set the last goes back to the first one, and where changes is set x takes
-	// the function's parameter behind each join, ahead of the read.
-	static function make(n JoinCount, comesBack bool, changes bool) returns JoinRow
+	// the function's parameter behind each join, ahead of the read. Where late is set the last block reads the first parameter too.
+	static function make(n JoinCount, comesBack bool, changes bool, late bool = false) returns JoinRow
 		var p = ir.irProject(ast.Target.linuxX64())
 		var b = ir.BpFn.new(p)
 		b.b.f.keepsSpans = true
@@ -38,8 +38,9 @@ type JoinRow
 			b.jumpTo(join, target: read, args: ir.RegList.create(0))
 			ir.holdIn(b.b.f, binding: x, r: param, block: ir.blockIndex(join), offset: 0)
 			if changes then ir.holdIn(b.b.f, binding: x, r: given, block: ir.blockIndex(read), offset: 0)
-			let passed = b.cmp(read, op: ir.CmpOp.cmpLe, left: param, right: given)
 			let next = table.successor(i)
+			let other = (try params.get(0) otherwise panic("a join without a parameter")) if late and next == n as Count else given
+			let passed = b.cmp(read, op: ir.CmpOp.cmpLe, left: param, right: other)
 			if next < n as Count 'on'
 				b.jumpTo(read, target: table.itemAt(joins, at: next), args: ir.regs1(passed))
 			end 'on' else if comesBack 'back'
@@ -48,16 +49,34 @@ type JoinRow
 				b.jumpTo(read, target: out, args: ir.RegList.create(0))
 			end 'end'
 		end 'reads'
-		let f = b.b.finish()
+		var f = b.b.finish()
 		var homed = SlotHomes.new()
 		table.resetCounts(homed.slotOf, n: f.regs.count())
 		table.resetCounts(homed.homeOf, n: f.regs.count())
 		for (i, param) in params.enumerated() 'homes'
-			table.setItemAt(homed.slotOf, at: ir.regIndex(param), value: table.successor(i as Count))
+			table.setItemAt(homed.slotOf, at: ir.regIndex(param), value: table.successor(f.newFormSlot(f.formAt(param))))
 			table.setItemAt(homed.homeOf, at: ir.regIndex(param), value: ir.blockIndex(table.itemAt(joins, at: i as Count)))
 		end 'homes'
 		return JoinRow{f: f, homed: homed, params: params, x: x}
 	end 'make'
+
+	// storeAt has the block that reads the parameter of join at end in a store to the slot of join slot of the parameter of join value.
+	function storeAt(mutates self, at Count, slot Count, value Count)
+		let read = sum(try f.blocks.count() - params.count() otherwise panic("fewer blocks than joins"), b: at)
+		homed.holds.resize(f.blocks.count())
+		table.setItemAt(homed.holds, at: read, value: true)
+		homed.storeBlocks.push(read)
+		homed.storeSlots.push(slot)
+		homed.stored.push(try params.get(value) otherwise panic("a join without a parameter"))
+	end 'storeAt'
+
+	// firstBoundAgain is whether x takes another value ahead of a read of the first join's parameter.
+	function firstBoundAgain() returns bool
+		var ways = SlotReads.new()
+		ways.index(f, homed: homed)
+		let param = try params.get(0) otherwise panic("a join without a parameter")
+		return ways.boundAgain(f, binding: x, param: param, home: table.itemAt(homed.homeOf, at: ir.regIndex(param)), homed: homed)
+	end 'firstBoundAgain'
 
 	// expectBound holds whether x takes another value ahead of a read of each join's parameter to want, and gives the steps that took.
 	function expectBound(want bool, label String) returns Count
@@ -90,3 +109,17 @@ end 'a name that takes another value ahead of a read of the parameter does not k
 test 'a name keeps the parameter of a join in a loop that changes it after the read'
 	_ = JoinRow.make(2, comesBack: true, changes: false).expectBound(false, label: "a loop of two joins")
 end 'a name keeps the parameter of a join in a loop that changes it after the read'
+
+// The second join gives x its own parameter, and the block behind it reads the first one's.
+test 'a store of another slot does not hide that a name takes another value behind it'
+	var row = JoinRow.make(2, comesBack: false, changes: false, late: true)
+	row.storeAt(0, slot: 1, value: 1)
+	if not row.firstBoundAgain() then panic("x is not bound again behind a store of the second slot")
+end 'a store of another slot does not hide that a name takes another value behind it'
+
+test 'what a moved edge stores is a read of it at the end of the block'
+	var row = JoinRow.make(2, comesBack: false, changes: false)
+	if row.firstBoundAgain() then panic("x is bound again with no read of the first parameter behind the second join")
+	row.storeAt(1, slot: 1, value: 0)
+	if not row.firstBoundAgain() then panic("x is not bound again ahead of a store of the first parameter")
+end 'what a moved edge stores is a read of it at the end of the block'
