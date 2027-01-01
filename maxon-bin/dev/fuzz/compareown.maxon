@@ -296,13 +296,15 @@ type OwnedWriter
 	// serial numbers the names and the labels, each of which is used once.
 	var serial as Count
 	var budget as Count
+	// assigned are the names that the body of the innermost loop has assigned so far, whose move there is lawful.
+	var assigned as StringList
 	// movedForGood holds once a value of outside a loop has been moved in it.
 	var movedForGood as bool
 	var chances as OwnedBreaks
 	var taken as ChanceTaken
 
 	static function make(seed Count, consumes taken ChanceTaken) returns OwnedWriter
-		return OwnedWriter{rng: Rand.new(seed), lines: StringList.create(0), env: OwnedNames.create(0), depth: 0, loops: 0, serial: 0, budget: 0, movedForGood: false, chances: OwnedBreaks.create(0), taken: taken}
+		return OwnedWriter{rng: Rand.new(seed), lines: StringList.create(0), env: OwnedNames.create(0), depth: 0, loops: 0, serial: 0, budget: 0, assigned: StringList.create(0), movedForGood: false, chances: OwnedBreaks.create(0), taken: taken}
 	end 'make'
 
 	function fresh(mutates self, prefix String) returns String
@@ -398,11 +400,11 @@ type OwnedWriter
 		end 'doing'
 	end 'allows'
 
-	// mayBeAssigned says no of a view whose source may not be read, which can be given nothing else, and of a Db of outside
-	// a loop that has none, which a `break` would leave with one to end.
+	// mayBeAssigned says no of a view whose source may not be read, which can be given nothing else, and of a Db or a ledger
+	// of outside a loop that holds nothing, which a `break` would leave with something to end.
 	function mayBeAssigned(each OwnedName) returns bool
 		if each.view then return self.allows(self.named(each.firstLender()), doing: OwnedUse.read)
-		return each.kind != OwnedKind.db or each.state == OwnedState.held or each.loops == self.loops
+		return (each.kind != OwnedKind.db and each.kind != OwnedKind.ledger) or each.state == OwnedState.held or each.loops == self.loops
 	end 'mayBeAssigned'
 
 	// candidates are the names of the kind that the statement may work on.
@@ -495,8 +497,14 @@ type OwnedWriter
 		end 'reply'
 	end 'awaitLine'
 
-	// changeLine is a statement of one line that changes the name.
+	// changeLine is a statement of one line that changes what the name holds or assigns it.
 	function changeLine(mutates self, name String) returns String
+		let line = self.changeOf(name)
+		if line.startsWith("{name} = ") then self.assigned.push(name.clone())
+		return line
+	end 'changeLine'
+
+	function changeOf(mutates self, name String) returns String
 		let each = self.named(name)
 		self.spoil(name)
 		return match each.kind 'kind'
@@ -510,7 +518,7 @@ type OwnedWriter
 			closure or
 			promise gives panic("fuzz: a closure or a promise is not changed")
 		end 'kind'
-	end 'changeLine'
+	end 'changeOf'
 
 	function textChange(mutates self, each OwnedName) returns String
 		let name = each.name.clone()
@@ -653,7 +661,7 @@ type OwnedWriter
 			useLent gives isHeld and (self.lentToChange(each.name) or (self.lentToRead(each.name) and (each.mutable or (each.owns and (each.kind == OwnedKind.text or each.kind == OwnedKind.pair)))))
 			changeHeld gives isHeld and each.mutable and self.pinned(each.name)
 			moveBorrowed gives isHeld and not each.owns and not self.lentToChange(each.name)
-			moveInLoop gives isHeld and each.owns and each.loops < self.loops and not self.lent(each.name) and not self.pinned(each.name) and (each.kind == OwnedKind.text or each.kind == OwnedKind.pair or each.kind == OwnedKind.db)
+			moveInLoop gives isHeld and each.owns and each.loops < self.loops and not self.assigned.contains(each.name) and not self.lent(each.name) and not self.pinned(each.name) and (each.kind == OwnedKind.text or each.kind == OwnedKind.pair or each.kind == OwnedKind.db)
 			captureDue gives isHeld and each.hasToBeEnded() and each.kind != OwnedKind.ledger
 			aliasChanged gives isHeld and each.kind == OwnedKind.names and self.allows(each, doing: OwnedUse.change)
 			viewOutlives gives isHeld and each.view and each.mutable and not self.lent(each.name)
@@ -1016,6 +1024,7 @@ type OwnedWriter
 		self.put("take({name})")
 		self.spoil(name)
 		self.put("{name} = {tagged("again")}")
+		self.assigned.push(name.clone())
 	end 'moveAndAssign'
 
 	// rebind moves the value of the name to a new one.
@@ -1520,8 +1529,10 @@ type OwnedWriter
 	function repeated(mutates self, header String, introduced OwnedNames)
 		let label = self.fresh("l")
 		self.loops = try self.loops + 1 otherwise panic("fuzz: loops past a Count")
+		let around = exchange(self.assigned, value: StringList.create(0))
 		let body = self.arm(false, statements: self.rng.atLeast(1, extra: 3), introduced: introduced)
 		self.loops = try self.loops - 1 otherwise panic("fuzz: a loop ended that had not begun")
+		self.assigned.append(around)
 		var arms = OwnedArms.create(0)
 		arms.push(body)
 		arms.push(OwnedArm.make(StringList.create(0), after: self.env.clone(), leaves: false))

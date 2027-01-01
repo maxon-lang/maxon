@@ -1,7 +1,8 @@
 // `maxon-dev compare` draws programs, writes each once, gives that file to two compilers and reports every difference
-// between their answers (comparison.maxon). A program that both refuse alike is repaired, by taking out what the message
-// names, and compared again at each step, so that the later stages are compared too. A difference is reported with the
-// smallest program that a reduction finds to keep it.
+// between their answers (comparison.maxon). A program that both answer alike and not as its generator wrote it for is a
+// finding too. A program that both refuse alike, as it was written to be, is repaired, by taking out what the message names,
+// and compared again at each step, so that the later stages are compared too. A difference is reported with the smallest
+// program that a reduction finds to keep it.
 
 let compareCommandName = "compare"
 
@@ -55,18 +56,17 @@ function compareGeneratorNames() returns String
 	return names.joined(separator: ", ")
 end 'compareGeneratorNames'
 
-// ComparedProgram is a program to compare, whether it was written with a rule broken, and what --dump says it was written
-// to be.
+// ComparedProgram is a program to compare and what it was written to be.
 type ComparedProgram
 	export var source as String
-	export var broken as bool
-	export var writtenAs as String
+	export var expected as Expected
 
 	static function ofOwnership(consumes program dev.fuzz.OwnedProgram) returns ComparedProgram
-		return match program.broken 'broken'
-			nothing gives ComparedProgram{source: program.source.clone(), broken: false, writtenAs: "written to be accepted"}
-			rule(broken) gives ComparedProgram{source: program.source.clone(), broken: true, writtenAs: "written to break {broken.name}"}
+		let expected = match program.broken 'broken'
+			nothing gives Expected.accepted
+			rule(broken) gives Expected.refused(broken.name)
 		end 'broken'
+		return ComparedProgram{source: program.source.clone(), expected: expected}
 	end 'ofOwnership'
 end 'ComparedProgram'
 
@@ -288,23 +288,14 @@ end 'repairedFor'
 type ComparedSeed
 	export var seed as Count
 	export var generator as CompareGenerator
-	export var broken as bool
+	export var expected as Expected
 	// refused is whether the program as written was refused.
 	export var refused as bool
 	export var fate as SeedFate
 
-	static function begun(seed Count, generator CompareGenerator, broken bool) returns ComparedSeed
-		return ComparedSeed{seed: seed, generator: generator, broken: broken, refused: false, fate: SeedFate.stoppedShort}
+	static function begun(seed Count, generator CompareGenerator, consumes expected Expected) returns ComparedSeed
+		return ComparedSeed{seed: seed, generator: generator, expected: expected, refused: false, fate: SeedFate.stoppedShort}
 	end 'begun'
-
-	function differs() returns bool
-		return match self.fate 'fate'
-			differs(_, _) gives true
-			reachedIr gives false
-			stoppedShort gives false
-			unrunnable(_) gives false
-		end 'fate'
-	end 'differs'
 end 'ComparedSeed'
 
 union SeedFate
@@ -312,36 +303,59 @@ union SeedFate
 	// stoppedShort is a program that stayed refused, both alike.
 	stoppedShort
 	differs(difference Difference, source String)
+	misjudged(wrong Misjudgement, shown String, source String)
 	unrunnable(why String)
 end 'SeedFate'
 
 // comparedSeed compares the program of the seed, repairing it while both compilers refuse it alike.
 function comparedSeed(bench frozen with CompareBench, seed Count) returns ComparedSeed
 	let program = bench.drawn(seed)
-	var outcome = ComparedSeed.begun(seed, generator: bench.options.generatorOf(seed), broken: program.broken)
+	var outcome = ComparedSeed.begun(seed, generator: bench.options.generatorOf(seed), expected: program.expected.clone())
 	let directory = FilePath.joinedSpelling(bench.directory, name: "{seed}")
 	try project.makeDirectories(directory) otherwise 'unmade'
 		outcome.fate = SeedFate.unrunnable("cannot make the directory {directory}")
 		return outcome
 	end 'unmade'
-	let fate = repairedRounds(bench, source: program.source.clone(), directory: directory, serial: seed, outcome: outcome)
+	let fate = writtenFate(bench, source: program.source.clone(), directory: directory, serial: seed, outcome: outcome)
 	outcome.fate = fate
 	_ = Directory.removeTree(FilePath.init(directory))
 	return outcome
 end 'comparedSeed'
 
-// repairedRounds judges the program and each repair of it, until the two compilers differ, both accept it or it cannot be
-// repaired. It marks in outcome a program that was refused as written.
-function repairedRounds(bench frozen with CompareBench, consumes source String, directory String, serial Count, mutates outcome ComparedSeed) returns SeedFate
+// writtenFate is what the program as it was written comes to. It marks in outcome one that was refused.
+function writtenFate(bench frozen with CompareBench, consumes source String, directory String, serial Count, mutates outcome ComparedSeed) returns SeedFate
+	match consumes judged(bench, source: source, directory: directory, serial: serial) 'judged'
+		differs(difference) then return differingFate(bench, source: source, difference: difference, directory: directory, serial: serial)
+		reachedIr then return acceptedFate(outcome.expected, source: source)
+		unrunnable(why) then return SeedFate.unrunnable(why)
+		refused(answer) then return refusedFate(bench, source: source, answer: answer, directory: directory, serial: serial, outcome: outcome)
+	end 'judged'
+end 'writtenFate'
+
+function acceptedFate(expected Expected, source String) returns SeedFate
+	let wrong = try misjudgement(expected, accepts: true) otherwise return SeedFate.reachedIr
+	return SeedFate.misjudged(wrong, shown: "{expected.writtenAs()}\n", source: source.clone())
+end 'acceptedFate'
+
+function refusedFate(bench frozen with CompareBench, consumes source String, consumes answer CompilerAnswer, directory String, serial Count, mutates outcome ComparedSeed) returns SeedFate
+	outcome.refused = true
+	let wrong = try misjudgement(outcome.expected, accepts: false) otherwise return repairedRounds(bench, source: source, refusal: answer, directory: directory, serial: serial)
+	return SeedFate.misjudged(wrong, shown: answer.shown(), source: source)
+end 'refusedFate'
+
+// repairedRounds repairs a program that both refuse alike and judges it again, until the two compilers differ, both accept
+// it or it cannot be repaired.
+function repairedRounds(bench frozen with CompareBench, consumes source String, consumes refusal CompilerAnswer, directory String, serial Count) returns SeedFate
 	var repairing = source
-	for round in 0 upto compareRepairRounds 'rounds'
+	var said = refusal
+	for _ in 0 upto compareRepairRounds 'rounds'
+		repairing = try repairedFor(repairing, answer: said) otherwise return SeedFate.stoppedShort
 		match consumes judged(bench, source: repairing, directory: directory, serial: serial) 'judged'
 			differs(difference) then return differingFate(bench, source: repairing, difference: difference, directory: directory, serial: serial)
 			reachedIr then return SeedFate.reachedIr
 			unrunnable(why) then return SeedFate.unrunnable(why)
-			refused(answer) then repairing = try repairedFor(repairing, answer: answer) otherwise return SeedFate.stoppedShort
+			refused(again) then said = again
 		end 'judged'
-		if round == 0 then outcome.refused = true
 	end 'rounds'
 	return SeedFate.stoppedShort
 end 'repairedRounds'
@@ -378,17 +392,22 @@ type CompareTally
 	export var compared as Count
 	export var broken as Count
 	export var refused as Count
-	// refusedLawful is how many of the refused were written to be accepted.
-	export var refusedLawful as Count
 	export var reachedIr as Count
 	export var differences as Count
+	export var validRefused as Count
+	export var brokenAccepted as Count
 
 	static function new(generator CompareGenerator) returns CompareTally
-		return CompareTally{generator: generator, compared: 0, broken: 0, refused: 0, refusedLawful: 0, reachedIr: 0, differences: 0}
+		return CompareTally{generator: generator, compared: 0, broken: 0, refused: 0, reachedIr: 0, differences: 0, validRefused: 0, brokenAccepted: 0}
 	end 'new'
 
+	function findings() returns Count
+		let misjudged = try validRefused + brokenAccepted otherwise panic("compare: more findings than a Count")
+		return try differences + misjudged otherwise panic("compare: more findings than a Count")
+	end 'findings'
+
 	function line() returns String
-		return "compare: {generator.name}: {compared} compared, {broken} written with a rule broken, {refused} refused ({refusedLawful} of them written to be accepted), {reachedIr} reached the IR, {differences} differ\n"
+		return "compare: {generator.name}: {compared} compared, {broken} written with a rule broken, {refused} refused, {reachedIr} reached the IR; {differences} differ, {validRefused} valid and refused, {brokenAccepted} broken and accepted\n"
 	end 'line'
 end 'CompareTally'
 
@@ -396,25 +415,37 @@ typealias CompareTallies = Array with CompareTally
 
 typealias ComparedSeeds = Array with Promise with ComparedSeed
 
-// taken counts what a seed came to and reports its difference.
+// taken counts what a seed came to and reports its finding.
 function taken(bench frozen with CompareBench, consumes done ComparedSeed, mutates tallies CompareTallies) returns bool
 	var ran = true
 	for mutates tally in tallies 'tallies'
 		if tally.generator != done.generator then continue 'tallies'
 		tally.compared = counted(tally.compared)
-		if done.broken then tally.broken = counted(tally.broken)
+		if done.expected.breaksARule() then tally.broken = counted(tally.broken)
 		if done.refused then tally.refused = counted(tally.refused)
-		if done.refused and not done.broken then tally.refusedLawful = counted(tally.refusedLawful)
 		match done.fate 'fate'
 			reachedIr then tally.reachedIr = counted(tally.reachedIr)
 			stoppedShort then continue 'tallies'
-			differs(difference, source) then reportDifference(bench, done: done, difference: difference, source: source)
+			differs(difference, source) then countDiffering(bench, done: done, difference: difference, source: source, tally: tally)
+			misjudged(wrong, shown, source) then countMisjudged(bench, done: done, wrong: wrong, shown: shown, source: source, tally: tally)
 			unrunnable(why) then ran = reportUnrunnable(done.seed, why: why)
 		end 'fate'
-		if done.differs() then tally.differences = counted(tally.differences)
 	end 'tallies'
 	return ran
 end 'taken'
+
+function countDiffering(bench frozen with CompareBench, done ComparedSeed, difference Difference, source String, mutates tally CompareTally)
+	tally.differences = counted(tally.differences)
+	reportFinding(bench, done: done, what: difference.identity, shown: difference.shown, source: source)
+end 'countDiffering'
+
+function countMisjudged(bench frozen with CompareBench, done ComparedSeed, wrong Misjudgement, shown String, source String, mutates tally CompareTally)
+	match wrong 'wrong'
+		validRefused then tally.validRefused = counted(tally.validRefused)
+		brokenAccepted then tally.brokenAccepted = counted(tally.brokenAccepted)
+	end 'wrong'
+	reportFinding(bench, done: done, what: wrong.said(), shown: shown, source: source)
+end 'countMisjudged'
 
 function reportUnrunnable(seed Count, why String) returns bool
 	printError("compare: seed {seed}: {why}\n")
@@ -425,8 +456,8 @@ function counted(count Count) returns Count
 	return try count + 1 otherwise panic("compare: more programs than a Count")
 end 'counted'
 
-function reportDifference(bench frozen with CompareBench, done ComparedSeed, difference Difference, source String)
-	print("compare: seed {done.seed}, {done.generator.name}: {difference.identity}\n{difference.shown}program:\n{source}\n")
+function reportFinding(bench frozen with CompareBench, done ComparedSeed, what String, shown String, source String)
+	print("compare: seed {done.seed}, {done.generator.name}: {what}\n{shown}program:\n{source}\n")
 	let keep = bench.options.keep.clone()
 	if keep == "" then return
 	let path = FilePath.joinedSpelling(keep, name: "{done.generator.name}-{done.seed}.maxon")
@@ -438,7 +469,7 @@ function reportDifference(bench frozen with CompareBench, done ComparedSeed, dif
 	try File.writeText(file, content: source) otherwise 'unwritten'
 		printError("compare: cannot write {path}\n")
 	end 'unwritten'
-end 'reportDifference'
+end 'reportFinding'
 
 // comparedRange compares every seed of the run, several at a time, and gives its exit.
 function comparedRange(bench frozen with CompareBench) returns ExitCode
@@ -460,13 +491,13 @@ function comparedRange(bench frozen with CompareBench) returns ExitCode
 		let arrived = try running.remove(at) otherwise panic("compare: an arrival past the seeds under way")
 		if not taken(bench, done: await arrived, tallies: tallies) then ran = false
 	end 'seeds'
-	var differences = 0 as Count
+	var found = false
 	for tally in tallies 'lines'
 		print(tally.line())
-		differences = try differences + tally.differences otherwise panic("compare: more differences than a Count")
+		if tally.findings() > 0 then found = true
 	end 'lines'
 	if not ran then return compareFailedExitCode
-	return driver.diagnosticsExitCode if differences > 0 else 0
+	return driver.diagnosticsExitCode if found else 0
 end 'comparedRange'
 
 // comparedCompilers makes the run's copy of each compiler and compares them over the range of seeds.
@@ -497,8 +528,8 @@ function givenCopy(path String, flag String, directory String, side String) retu
 	return try ComparedCompiler.ofCopy(copy)
 end 'givenCopy'
 
-// compareCommand runs `maxon-dev compare`. It exits 0 where the two compilers answered alike of every program,
-// diagnosticsExitCode where they differed of one, and compareFailedExitCode where the run could not be made.
+// compareCommand runs `maxon-dev compare`. It exits 0 where nothing was found, diagnosticsExitCode where something was,
+// and compareFailedExitCode where the run could not be made.
 function compareCommand(args StringArray, given driver.Options) returns ExitCode
 	let options = try readCompareOptions(args) otherwise return compareFailedExitCode
 	var libraries = ast.StringList.create(0)
@@ -514,7 +545,7 @@ function compareCommand(args StringArray, given driver.Options) returns ExitCode
 		for (i, each) in options.generators.enumerated() 'generators'
 			if each != generator then continue 'generators'
 			let program = generator.drawn(options.first, library: try libraries.get(i as Count) otherwise panic("compare: a generator with no library"))
-			print("// seed {options.first}, {generator.name}, {program.writtenAs}\n{program.source}")
+			print("// seed {options.first}, {generator.name}, {program.expected.writtenAs()}\n{program.source}")
 		end 'generators'
 		return 0
 	end 'dump'
