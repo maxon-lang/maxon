@@ -1,0 +1,96 @@
+# Handover of task 1091 (maxon-lang/maxon#723, `ast.noType` in the checker)
+
+Never land this file. The plan is the wiki page `Design-no-reserved-ids-left`, part "What is left of `ast.noType`".
+
+## On main (all landed `--earlier`)
+
+| commits | what |
+|---|---|
+| 8e48af38 | section 7's free parameters |
+| cd149aa2 | the lists of type arguments (`check.FixedArg`) |
+| 4c210f17 046e8b36 d896bf5f 0c7af423 | section 1: joins miss, `BareNumbers.floats`, `Meeting.held`, `MetValue` and `GivenArgument` |
+| ad130670 bca40128 4823dc42 37a96b93 | section 6: `LackStep`, `PathStep`, `ChangedPart.changed`, `CallInfo.unionTy` |
+| 94ba0fd0 c960ac8d d972bf68 | section 4 |
+| b24754a8 e0dcf5d3 3eaa15c7 | section 2; one fault refused twice (a defect, with its case); `JoinedPart.ty` |
+| 286edc7e | the rest of section 1 |
+| 484dd0ce afadedc1 e2f7e9e9 | section 8: guards against type 0, tests that name `failedType`, missed `ast.declType` reads |
+| e410a5ce | section 5: the types of an owner and of a shadowing name miss |
+| 351d6a5f | section 3: `fieldPathType` misses |
+| 873ba2b0 | a defect: `maxon fix` cast only some arms of a returned match, with its case |
+
+`--completes=` of the last landing takes every one of them.
+
+## On this branch, not landed
+
+Nothing: every written slice is on main. The branch is main's tip with this file.
+
+## Chosen on the way
+
+- `FixedArg` (open, or fixed at a type) is for lists parallel to the type parameters; a list parallel to the value parameters
+  holds `Want`. Refused: one shared some-or-none union, and a converter back to type 0.
+- The plan's rows `Undecided.bound`, `ClosedColumn.at`, `MetValue.own/form/given`, `CaughtFailure.error`, `PendingDefault.owner`,
+  `PendingKept.library`, `KeepCall.library` and `PendingMember.ty` never hold type 0 (by reading every writer): nothing to do.
+
+## Left, in order; traced, not written
+
+A. `callErrorType`, `recordedErrorType` (check/calls), `fnErrorType` (check/ranges): all three throw `ast.Miss`, with a bool predicate
+   for the three sites that ask only whether anything is thrown. Readers: calls:98, async:33 and 133, deeds:376, fixes `ownFailure`,
+   ownership_expr:2071, 2173, 2218, ownership_borrows `errorTypeOwn` (:43, :813, :885), stmts `ownProtocolCall`, ranges:1902,
+   ranges_expr:756, 1884, 2103. At ranges_expr:2103 the miss may just return: `rangeRequirePropagates` has refused already.
+   That `ast.mayBorrowAsParam` and `carriesFunction` of type 0 are false was NOT read: check it first.
+B. `ProtocolCall.thrown` (check/stmts): readers stmts:960, 1147, expr:258. A two-case union (nothing, or raises a type).
+   `RequirementAt.thrown` and `FuncEntry.errTy` stay: ir reads them.
+C. `errorOf` (check/declare): callers declare:912, functions:315. Misses only for a requirement's clause that names no error; write
+   `errTy` only where there is one. Its local `t = ast.noType` (a tuple, or unresolved) means `failedType`.
+D. `ProtocolCall.result`: a union in place of `found`; readers stmts:801, 965, 1010, 1020, 1147, expr:258. `IterationInfo.cursorTy` can
+   stay. `addedProtocolCall` must still call `substituteType`, since that interns.
+
+Line numbers are of wip/1091-c (225bf54c10). Not traced: `RequireSide.ty`, `PendingBound`, `TypeEntry.selfParam`, the rest of section 7.
+Held by ir: `rawTypeOf`, `familyOfSelf`, `messageUnionOf`. Eight lines of opens, joins and args wait for `NodeTypes.at`, `ParamSpec.ty`,
+`FuncEntry` and `familyOfSelf`.
+
+## The last landing still owes
+
+1. The one review, over all commits above. None was made. Ask it above all:
+   - Section 8 took out some 30 guards against type 0 because the test behind each answers the same for type 0. Is that so for each, and does
+     an ABSENT type (not a failed one) still reach any? Then that guard was hiding a place to fix.
+   - May a function type with a failed parameter now join where it did not before? Its author could not reach it, and did not prove that
+     nothing can.
+   - The new panics: a value that is read has a type; a part whose place has joined wants one; the owner of the message union of an
+     instance has a type (check/context). They rest on reading and on the cases that ran.
+   - Does any program reach the new miss in the two readers of `fieldPathType` (check/ownership_expr, ownership_stmts)?
+2. The cost: the two commits to compare are 4291e7f3 (main before 8e48af38) and the task's last commit.
+3. `gate land --completes=...`: the waits ledger and the other steps that `--earlier` leaves out have not run.
+
+## Checks made
+
+`maxon test maxon-bin/check` passed (45) on each agent's final tip, and the error cases of the codes that the changed functions raise
+(up to 990 in one run). Before sections 1 and 2 and after them the compiler builds `maxon-bin` to the same bytes. No review, no fuzz, no cost.
+
+## Traced and left in sections 6, 7 and 8
+
+Section 6
+- `CaughtFailure.error`, `PendingDefault.owner`, `PendingKept.library`, `KeepCall.library`, `PendingMember.ty`: hold no `noType`. Every writer gives a real type (guarded, a declared record, a `keep` method's owner, `allocShell`). Nothing to remove.
+
+Section 7 (I took only `noteMemberUse`, `call:`, `converts`; the rest of the section I did not trace)
+- `queuePlace`: its `t != ast.noType` stays. `queueArguments` passes type-argument list entries, which may be "not fixed yet"; and its `holder` default is section 7's own.
+
+Section 8, left
+- The node may never have been typed (waits on section 10 item 1): `calls.leavesReceiverUntyped`, `calls.writtenCallee`, `replacing.noteGiven`, `startedheld.walkHeld`, `ownership_expr.readsScalar`.
+- Absent and failed both arrive, or a non-dead guard whose callers may pass absent: `brands.seenInstance` (an error type of a function that throws nothing), `brands.isSelfResult` (`ownerTy` none, `retTy` failed; both 0 answers true), `brands.bringArgument` (`ParamSpec.ty`), `calls.refusedHook` (the cursor can be a `ProtocolCall.result` that found nothing), `preconditions.originUnlessParam` (`ownerTy`), `from.literalAdvice` (`wanted`), `declare.errorOf` (a tuple and an unresolved name).
+- A list of `ast.Widening` whose 0 entry I did not trace to its writer in `ast`: `targetreach.addWitnessBoxes` (`made.held`), `interfaces.requireHoldable` (`from`).
+- Local "none found yet" accumulators, no failed check: `context.boundByName` (`found`), `brands.extendedThrough` (`next`), `stmts.mergedAwaitError` (`sendTy`, `reply`).
+- Constructors that read a slot which still holds it (section 9): `Want.ofType`, `WithinType.ofOwner`, `SeenType.holding`, `written.ofType`.
+- `args.addParts` `declared` (the join family's).
+- Reads of held sources (`extendedIface`, `ownerTy`, `errTy`, `paramOwner`, `familyOfSelf`, `messageUnionOf`, `rawTypeOf`, `boxedTo`, `callErrorType` and kin) are not failed tests.
+
+## Type-0 guards removed in 484dd0ce where an absent type may still arrive
+
+Each removal is behaviour-identical: the entry of type 0 answers the guarded test as the guard did (read predicate by predicate). The list matters for the end of the work: when absence becomes a union, these callers have to hand over something else. "May" means I did not trace every caller for absence.
+
+- Asked of any type, so an absent one may arrive: `typeHasKind`, `isConstInt`, `isConstFloat`, `isFloatRange`, `typeIsNamedFloat`, `typeIsAnonFloat`, `typeIsAnonInt`, `typeIsNamedInt`, `typeIsNominal`, `copiesView`, `isPartedType`, `followsTable`, `holdsTable`, `holdsNull`, `refusesHeldVector`, `numberPrecision`, `takesSingle` (its `failedType` test stays), `namesParam`, `dropsNothing`.
+- A known absent source: `viewOfArray` (`owner`: a free function), `placePolicy` (`nt`: a function of no type), `localHasMember` (`shadowingType` found nothing; it still returns `noType`, section 5), `unclaimedIn` (`thrown`: throws nothing), `messagesAt` (`u`: no message union), `brandOfType` (an error type of none), `markSignature` and `mentionedPlaces` (the same), `requireConformance` (`arg`: an unfixed type argument), `checkViewComparesArgs` and `checkElementsComparable` (`callElement` of none), `followGrowth`, `hiddenDeclIn`, `declaresInstanceMember`, `noteDroppedTemporary`.
+- A node that may never have been typed: `viewCopyOf`, `literalItemBrand`, `isViewValue`, `judgeMatched`, `failVoidSend`, `voidCalleeText`.
+- The guards in `args`, `expr.refusesFallbackKind` and `services` that my commit first removed are not in it: the rebase took main's form.
+
+`localHasMember` in the list above is done since: e410a5ce.
