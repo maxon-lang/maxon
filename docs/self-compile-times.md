@@ -2541,6 +2541,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 10:00:32 | f8c64072 | The reach table names the file of folded addresses as x64's | 518934 | 8756 | 8738 | 6592 | 22567488 | 1483.2 | 1503.5 | eric-pc x64-windows | Lint +1.6% since 1a23d782, Instructions +0.54% | 4401 | 128705 | 5.4 | 0.8 | 1.3 | 28294 | — | 241475277480 (index 88.262396, 8c3f0e00) |
 | 2027-01-01 10:05:34 | cd13afb3 | The line of a waiting foreign worker is built in no counted box | 518934 | 8761 | 8388 | 6616 | 22567488 | 1494.2 | 1514.1 | eric-pc x64-windows | Lint +1.3% since 1a23d782 | 4362 | 128717 | 3.3 | 5.8 | 1.3 | 28207 | — | 242279151648 (index 86.759467, 8c3f0e00) |
 | 2027-01-01 10:54:36 | 26b3cdaa | The ranges step drops and widens by what a loop or a write changes, not by all that is known | 519086 | 8826 | 7925 | 6425 | 22584192 | 1475.9 | 1495.3 | eric-pc x64-windows | Lint +1.1% since 1a23d782 | 4415 | 128717 | 6.4 | 1.0 | 0.6 | 28147 | — | 241454312852 (index 88.078543, 8c3f0e00) |
+| 2027-01-01 11:04:57 | 4291e7f3 | What E3184 says of a type is a property of that type, whatever was checked before it | 519115 | 8839 | 8053 | 6566 | 22584896 | 1486.7 | 1506.1 | eric-pc x64-windows | Lint +0.6% since 1a23d782 | 4414 | 128717 | 3.1 | 1.5 | 1.1 | 28029 | — | 239836166507 (index 87.563969, 8c3f0e00) |
 
 ## Accepted rises
 
@@ -4282,6 +4283,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 10:00:32 | f8c64072 | eric-pc x64-windows | 6 | 40233912 | 10013.9 | 16187 | 1140.9 | 1.995 | 2.35 | 1.83 | steps BENT: 417388, 1026102 and 2813213 statement place steps at the top rungs, an increase more than 2.05 times the one below it: a walk grows faster than the program | 26737884 | 2.000 |
 | 2027-01-01 10:05:34 | cd13afb3 | eric-pc x64-windows | 6 | 40235053 | 10014.0 | 16343 | 1139.3 | 1.995 | 2.38 | 1.83 | steps BENT: 417388, 1026102 and 2813213 statement place steps at the top rungs, an increase more than 2.05 times the one below it: a walk grows faster than the program | 26737884 | 2.000 |
 | 2027-01-01 10:54:36 | 26b3cdaa | eric-pc x64-windows | 6 | 40273996 | 9897.5 | 16359 | 1131.0 | 1.995 | 2.08 | 1.79 | steps BENT: 417388, 1026102 and 2813213 statement place steps at the top rungs, an increase more than 2.05 times the one below it: a walk grows faster than the program | 26747521 | 2.001 |
+| 2027-01-01 11:04:57 | 4291e7f3 | eric-pc x64-windows | 6 | 40275413 | 9897.5 | 16359 | 1138.1 | 1.995 | 2.31 | 1.83 | steps BENT: 417388, 1026102 and 2813213 statement place steps at the top rungs, an increase more than 2.05 times the one below it: a walk grows faster than the program | 26748924 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
