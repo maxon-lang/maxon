@@ -1737,7 +1737,7 @@ CI never runs the full unshared run, which would add about 7, 15 and 14 minutes 
 a name that the reach lost stops the compiler there, and a member that a module gives without being named counts there only where the module is reached, so it is missing there too. The step holds what only a compile with a library of its own does,
 the scan of the library and the second compile of a program that names what the library hides (`hiddenModules`), and the full run guards the two files that decide the reach. The step keeps and replays no results, which are of the shared run.
 
-`tests/bench/` holds the benchmarks: a counted loop, nested loops over an array, string building, records and unions, P-256 key agreement and signatures, P-384 signatures, compression, tar archives, integer divisions and a
+`tests/bench/` holds the benchmarks: a counted loop, nested loops over an array, string building, records and unions, P-256 key agreement and signatures, P-384 signatures, compression, tar archives, integer divisions, branches that only choose a value and a
 recursive function, each deterministic and ending in the checksum it prints (its `//>` line). The corpus runner leaves
 the directory out, since the programs run long enough to time. Each times its work with `Clock.nowNanos` and prints it last,
 as a `work ns` line. The gate builds `tools/benchrun/` as `bin\benchrun.exe` (`bin/benchrun` on Linux and macOS). To measure a code generator change,
@@ -2744,7 +2744,8 @@ shifts by a constant, `cmp` of a register with memory, and the forms of the VEX 
 BMI2 and the search of bytes: `rorx`, `shlx`, `shrx`, `sarx` and `andn` of 64 and of 32 bits, `vzeroupper`, the VEX twins of
 the xmm forms (below), `pcmpeqb`, `pmovmskb` and `xgetbv`) at encodings written from the Intel manual and read back with
 LLVM's disassembler, the VEX, BMI2 and search forms at the bytes LLVM's assembler, clang 22, wrote for them, and `movsxd` of a
-register, the 32-bit `div` and `idiv` and `cdq` at those clang 21 wrote
+register, the 32-bit `div` and `idiv` and `cdq` at those clang 21 wrote, and the compares of floats into a mask and the
+blends at those LLVM 18's `llvm-mc` wrote
 (`maxon-bin/backend/testdata/x64.literal`); `maxon-bin/backend/pe.maxtest` holds some of them as well. A rule picks among its immediate
 sizes by a condition (`fitsImm8`), since a choice is compared with the golden file at every value.
 
@@ -2757,7 +2758,9 @@ written) becomes a three-operand one with a result of its own and the old destin
 and so reuses none; a shift by an immediate takes its source in r/m and its result in vvvv, as the VEX forms do; a scalar form that keeps the lanes above its result
 (`sqrtsd`, `roundsd`, `cvtsi2sd`, marked `merges`) names its destination in vvvv (`vexSpec.mergesDest`), as the legacy form keeps the destination's lanes; one that writes a float32
 (`sqrtss`, `roundss`, `cvtsi2ss`, `cvtsd2ss`) is a two-address form instead, since the bits that it keeps are to be 0 ("Register classes" below); every other form, a
-move, a load, a store, a conversion to a general register, `pmovmskb`, is the plain VEX encoding with vvvv written as 1111. `checkTwins` refuses a table whose twin has
+move, a load, a store, a conversion to a general register, `pmovmskb`, is the plain VEX encoding with vvvv written as 1111.
+The blends (`blendvpd`, `blendvps`), which read a mask in `xmm0`, are the exception: their twins stand in the map `0F 3A` at
+opcodes of their own, which the table's `maskTwin` rows give, and name `xmm0` as the mask in a byte after the rest. `checkTwins` refuses a table whose twin has
 other register operands, classes, effects or fixed registers than its legacy form, or reuses a register. The machine IR's tables carry the pairing (`isa.Form.VexTwin`;
 `tools/gen/machine`): `hasVexTwin(form)` and `vexTwin(form)` of `machine_gen.maxon`, the second a match over the forms that have one, and `isExclusiveOr` holds the twin of
 `xorps`, whose three exchange two registers as the legacy one's do. `maxon-bin/backend/golden.maxtest` holds every twin to the bytes LLVM's assembler wrote for it
@@ -6912,8 +6915,16 @@ what a later pass such as reference counting or an optimization changes.
     - The two blocks together hold at most 4 operations of one cycle that cannot fail (`add`, `sub`, `and`, `or`, `xor`,
       a shift by a constant, `neg`, `not`, `complement`, an integer `cmp`), their constants, parameters and counters aside.
       A load, a store, a call, a multiplication, a division, a `select` and anything that can fail keep the branch, but for
-      a checked update (below).
-    - At most 2 values are chosen, each a word that owns nothing and is no float, as many as go by the flags of one compare.
+      a checked update (below). So does every float operation of the IR, a sum, a product, a square root or a conversion
+      taking about 4 cycles. `v = -v` is an `xor` of the sign bit, no such operation, and converts.
+    - At most 2 values are chosen, each one that owns nothing, as many as go by the flags of one compare. A float is chosen
+      as a word is, by `select.f64` or `select.f32`. The kind of a choice is that of what its two words join to, by what
+      the verifier's rules of floats hold of them ("The precision of a float", `ir.choiceKind`): a double beside a word
+      that nothing shows to be a float is chosen as a word, and a float32 only beside a float32 or a constant that fits 32
+      bits, since a `select.f32` need not move more, so beside any other word, a double among them, the branch stays. So a
+      float minimum, maximum and clamp, a choice of two arms and a least value that a loop carries are choices. A choice
+      goes by the branch's own condition and never by the opposite of a float ordering, so a NaN and the two zeros choose
+      as the branch did.
     - In no loop around it would a choice wait for itself through a load (`selectloops.maxon`). Each loop takes the
       function as if this branch, and those already accepted in this turn, were `select`s: the branch stays where a value
       it chooses or updates comes back to itself, past the loop's header and through at least one load, a later pass's
@@ -6941,16 +6952,19 @@ what a later pass such as reference counting or an optimization changes.
     where the branch did. A check of the type's range after the update tests the value before it where the amount is 0:
     the branch stays where the IR does not show that value to pass (`selectranges.maxon`), which it does for a constant,
     a value that a guard at least as strict passed on every way there, a `select` of two such and a block parameter that
-    every edge into its block gives one. What one update was told of a register and a guard answers those after it.
+    every edge into its block gives one. What one update was told of a register and a guard answers those after it. An `xor`
+    with the sign mask of a float is no such update, but an operation whose result is chosen, so that the choice holds the
+    same float after the conversion as before it.
 
     The selects stand right after their compare, which is written again there when anything but constants would be
     between them, so two of them and the block's branch share its flags. A branch around a converted one meets the rule
     once the fold has merged the jump that the inner conversion left, so the pass and the fold take turns while the
     fold leaves a candidate beside those refused, and a jump threading follows in a function that changed, with a fold where
     it moved an edge. A side that counts (a `tally`, see
-    "Coverage") stays, holding its counters alone, with the branch to it, since a count runs only where the side ran; what
-    it computed is made on both ways as above. A line whose code all became part of a choice has no code of its own, so
-    a breakpoint on it does not bind.
+    "Coverage") stays, holding its counters alone, with the branch to it, since a count runs exactly where the side ran;
+    what it computed is made on both ways as above. A side that counts and holds an operation that can fail, a checked
+    update or its check, keeps its branch: made in front of it, the failure would pass the count by. A line whose code all
+    became part of a choice has no code of its own, so a breakpoint on it does not bind.
 
   They share one analysis, found again only after a pass that changed the function, and an edit that only removes
   instructions moves the rest down in place. On `maxon-bin` they rotate 598 loops, move 13,032 operations out of loops (once
@@ -7230,7 +7244,7 @@ what a later pass such as reference counting or an optimization changes.
 | Group | Instructions |
 |---|---|
 | values | `const`, `str`, `datum` (a constant of the executable's data, see "Constants in the data section"), `load` and `store` (a slot; `store ... borrow` for a borrow), `addr` (a slot's address), `param`, `field`, `setfield` (`setfield ... borrow` for a field that borrows what it holds, a buffer cursor's, which its box neither drops nor copies), `fieldaddr`, `loadat`, `storeat`, `global` |
-| arithmetic | `bin` (add, sub, mul, div, mod, and, or, xor, shl, shr; `.u` for unsigned; checked ones have an `else` block; a `shl` or `shr` whose count the range analysis proved below 64 is `proven`, as `shl %a, %n proven`, and is emitted with no test of its count, where any other gives past the word what every bit leaving gives; a `div` or `mod` with no `else` block may say what the range analysis proved of its operands: `proven`, both in 0 to 4294967295 for a `.u` one and in -2147483648 to 2147483647 for a signed one, and on a signed one `fits`, never the pair whose quotient overflows, i64.min / -1, or -2147483648 / -1 for a `proven` one; a signed `div` with no `else` block is `proven` or `fits`), `cmp`, `neg`, `com` (every bit inverted: an integer's `not`; `not` on x64, `mvn` on arm64), `not` (the negation of a bool, which is 0 or 1: a bool's `not`, and a String's or a Character's `!=` of the equality's answer; `xor` with 1 on x64, `eor` on arm64), `bswap` (the low 16, 32 or 64 bits of its operand, the width its second operand says, with their bytes reversed and the bits above them 0), `rotl` and `rotl32` (a word, or its low 32 bits with the rest 0, turned left by a constant: what `(x shl k) or (x shr (64 - k))` and the same of 32 bits masked to them fold to, the latter only of an `x` whose bits above 32 its definition shows are 0, and also what `(x or (x shl 32)) shr n` masked to 32 bits folds to, SHA-256's form, again of such an `x`, the mask going into the operands of an xor of such shifts and a mask of a word that fits 32 bits being the word; `rol` on x64, `extr` on arm64), `ctz` (the count of trailing zeros, 64 of 0; `tzcnt` on x64, `rbit` then `clz` on arm64), `carry.sum`, `carry.carry`, `carry.difference` and `carry.borrow` (of `left + right + carry in`, or `left - right - borrow in`, an in that is not 0 counting as 1: the word, or the carry or borrow out, 0 or 1; `__Builtins.addWithCarry`, `addCarryOut`, `subtractWithBorrow` and `subtractBorrowOut`, library tier. A word and its out of the same three words later in the block are one `add`/`adc` or `sub`/`sbb` on x64 and `adds`/`adcs` or `subs`/`sbcs` on arm64, the out taken by `setb` or `cset`; a word whose in is the out of the pair just before it, with only constants between, and whose pair adds or subtracts as that one does, reads it from the carry flag, so a chain is one add and then adds with carry (arm64's flag after a subtract is set where no borrow was, so a chain that turns from a sum to a difference or back puts the in in the flag again); an in of 0 is a plain add, and any other is put in the flag by `neg` of a copy on x64 and a compare on arm64; on arm64 a word that is the constant 0 is read from the zero register, so a row's high word plus its carry in is one `adcs` of it and `xzr`), `select` (of a condition and two words, the first where the condition is not 0 and the second where it is, as a branch tests it: words that own nothing and are no float, which the verifier holds it to; it has no effect and cannot fail; `cmov` on x64, `csel` on arm64 and `select` on wasm32, and see "The machine IR"), `guard` |
+| arithmetic | `bin` (add, sub, mul, div, mod, and, or, xor, shl, shr; `.u` for unsigned; checked ones have an `else` block; a `shl` or `shr` whose count the range analysis proved below 64 is `proven`, as `shl %a, %n proven`, and is emitted with no test of its count, where any other gives past the word what every bit leaving gives; a `div` or `mod` with no `else` block may say what the range analysis proved of its operands: `proven`, both in 0 to 4294967295 for a `.u` one and in -2147483648 to 2147483647 for a signed one, and on a signed one `fits`, never the pair whose quotient overflows, i64.min / -1, or -2147483648 / -1 for a `proven` one; a signed `div` with no `else` block is `proven` or `fits`), `cmp`, `neg`, `com` (every bit inverted: an integer's `not`; `not` on x64, `mvn` on arm64), `not` (the negation of a bool, which is 0 or 1: a bool's `not`, and a String's or a Character's `!=` of the equality's answer; `xor` with 1 on x64, `eor` on arm64), `bswap` (the low 16, 32 or 64 bits of its operand, the width its second operand says, with their bytes reversed and the bits above them 0), `rotl` and `rotl32` (a word, or its low 32 bits with the rest 0, turned left by a constant: what `(x shl k) or (x shr (64 - k))` and the same of 32 bits masked to them fold to, the latter only of an `x` whose bits above 32 its definition shows are 0, and also what `(x or (x shl 32)) shr n` masked to 32 bits folds to, SHA-256's form, again of such an `x`, the mask going into the operands of an xor of such shifts and a mask of a word that fits 32 bits being the word; `rol` on x64, `extr` on arm64), `ctz` (the count of trailing zeros, 64 of 0; `tzcnt` on x64, `rbit` then `clz` on arm64), `carry.sum`, `carry.carry`, `carry.difference` and `carry.borrow` (of `left + right + carry in`, or `left - right - borrow in`, an in that is not 0 counting as 1: the word, or the carry or borrow out, 0 or 1; `__Builtins.addWithCarry`, `addCarryOut`, `subtractWithBorrow` and `subtractBorrowOut`, library tier. A word and its out of the same three words later in the block are one `add`/`adc` or `sub`/`sbb` on x64 and `adds`/`adcs` or `subs`/`sbcs` on arm64, the out taken by `setb` or `cset`; a word whose in is the out of the pair just before it, with only constants between, and whose pair adds or subtracts as that one does, reads it from the carry flag, so a chain is one add and then adds with carry (arm64's flag after a subtract is set where no borrow was, so a chain that turns from a sum to a difference or back puts the in in the flag again); an in of 0 is a plain add, and any other is put in the flag by `neg` of a copy on x64 and a compare on arm64; on arm64 a word that is the constant 0 is read from the zero register, so a row's high word plus its carry in is one `adcs` of it and `xzr`), `select`, `select.f64` and `select.f32` (of a condition and two values, the first where the condition is not 0 and the second where it is, as a branch tests it: values that own nothing, words that are no float for `select`, two doubles for `select.f64` and two float32s for `select.f32`, which the verifier holds it to; it has no effect and cannot fail; see "The machine IR"), `guard` |
 | collections | `length.array`, `length.string`, `bounds`, `elemaddr`, `elem`, `byte.array`, `byte.string`, `word.array` and `word.string` (a load of 8 to 64 bits, whose width is the last operand), and in a native build's passes after inlining `buffer`, `elemat`, `elemaddrat`, `byteat`, `wordat` (see "The primitives in the IR") |
 | floats | `fadd`, `fsub`, `fmul`, `fdiv`, `fcmp`, `fsqrt`, `fround`, `ffloor`, `fceil`, `itof` (`.u` for unsigned), `ftoi` (see "Floats" in SUBSET.md); of float32s `f32add`, `f32sub`, `f32mul`, `f32div`, `f32cmp`, `f32sqrt`, `f32round`, `f32floor`, `f32ceil`, `itof32`, `f32toi`, and `f32widen` and `f64narrow` between the two (see "The precision of a float") |
 | calls | `call`, `takeword` and `giveword` (see "Words that come back in registers"), `takeelement` and `giveelement` (see "A returned tuple of numbers comes back in registers"), `runtime` (a runtime entry, with the `routine` it stores to call later), `alloc`, `when` (a service's message, see "Frozen values and the engine under services in the IR"), `async` and `start` (a coroutine that runs a function, and one that runs a start body: see "Coroutines: async and await" in SUBSET.md), `callvalue` (see "Function values in the IR") |
@@ -7797,7 +7811,11 @@ block parameters and the masks, by an operation of floats, a typed place, and th
   float32 as a number, and the float32 of a number's bits, are therefore an `and` with the low 32 bits, a word of its own.
 
 In optimized code a register may join what two cases of a union hold, so a join of two precisions shows nothing there; as lowered it is
-refused where it is read. A constant whose bits both could have shows nothing either.
+refused where it is read. A constant whose bits both could have shows nothing either, and nor does one whose sign a mask flips or clears.
+What is held of a word is what every way into it shows, joined, and an operation shows no less of its result for being shown more of its
+operands, so it is the same in whatever order the blocks are followed. If-conversion takes the kinds of its choices from it
+(`ir.choiceKind`), and a `select` is held to its kind: the two words of one of floats to its precision, those of one of float32s to a
+float32's or a constant's bits, and those of one of words to joining to no float.
 
 ### Constants in the data section
 
@@ -12274,13 +12292,24 @@ lives longer) leaves the operation's own code, selected at its place first, with
 constant made an immediate, a comparison made into a branch's flags, a length compared in its box, an address made the
 operand of its load or store.
 
-A `select` is `cmov` or `csel` (`selects.maxon`). A comparison of words that a `select` follows, with only constants and
+A `select` whose values are in general registers is `cmov` or `csel` (`selects.maxon`), and `select` on wasm32, which holds a
+float in the same local as a word. A comparison of words that a `select` follows, with only constants and
 counters between, that a second `select` may follow and then the block's branch, and that nothing else reads, is compared
 once where the first stands, and those readers go by its flags (`Selector.selectsByFlags`), with no `setcc` or `cset` and no
-test; a counter among them writes the flags on x64, so the reader after one compares again. Any other `select` tests its
-condition against 0 right before it. x64's `cmovcc` is two-address: its result is given the register of the second word,
-or, where that is read again and the first is not, of the first, with the opposite condition. A constant 0 made while the
-flags are read is a `mov`, since the exclusive or writes them.
+test; a counter among them writes the flags on x64, so the reader after one compares again. On arm64 a comparison of floats is
+shared so too (`fcmp`), every condition after it holding of an unordered pair as the comparison does. Any other `select`
+tests its condition against 0 right before it. x64's `cmovcc` is two-address: its result is given the register of the second
+word, or, where that is read again and the first is not, of the first, with the opposite condition. A constant 0 made while
+the flags are read is a `mov`, since the exclusive or writes them.
+
+A `select` of values in vector registers is `fcsel` on arm64. x64 has no conditional move of an xmm register: it makes a
+mask, all ones where the condition holds, in `xmm0`, and blends by it (`blendvpd`, or `blendvps` for two float32s; SSE4.1,
+which the baseline has). A comparison of floats in the same block makes the mask itself (`cmpsd` or `cmpss`, greater being
+less with the operands traded, which an unordered pair fails too), so no truth is made of it; any other condition makes it of
+the flags (`setcc` of the opposite condition, `movzx`, `lea` of that less 1, which writes no flags, and `movq`). A mask of
+`cmpss` is copied to the upper 32 bits (`pshufd`) before it chooses anything but two float32s. A block makes one mask for the
+selects of a condition that follow each other. At level avx2 the compare and the blend are `vcmpsd` and `vblendvpd`, whose
+mask is still `xmm0`, the machine IR having three registers to an instruction.
 
 The same pass then has each store of a constant that needs no register for it read none (`storedconstants.maxon`), and
 removes the constant's move where nothing reads it. On x64 a store whose register holds a constant that it alone reads
@@ -12294,7 +12323,8 @@ constant's register.
 and writes it (`ClassChoice`): a float operation wants its operands and its result in xmm registers, a constant, a load
 and a store take either, a call's arguments and result, a parameter and a returned value the class their float signature
 passes them in, and every other operation a general one; a block's parameters and the arguments passed to them are one
-class, the one more of their reads and writes want, a tie general.
+class, the one more of their reads and writes want, a tie general, and so are a `select`'s result and its two values, which
+want xmm registers where they are floats.
 The rules then pick the xmm forms of a constant (`movsd` from a word of the unit's data, `DataSection.wordOffset`), a load
 and a store (`movsd`, and `movss` for 4 bytes that zeros extend) for a value in an xmm register. A float32 is the low 32 bits of its
 register, of either class, with 0 above them, so a move, a spill and a call take it as any word. x64's scalar forms of a single keep
@@ -12672,6 +12702,7 @@ allocating, against about 0.9 s for the whole emit stage before, which the faste
 ### CPU levels
 
 A function is compiled for a **level** of the processor (`ast.CpuLevel`): `baseline`, every x64 processor the compiler targets,
+each of which has SSE4.1,
 or `avx2`, one with AVX2, BMI1 and BMI2. The runtime's source puts a function at level avx2 by making the **marker**
 `__Raw.avx2Level()` the first statement of its own body: a call that makes no code, which the checker
 reads at the function's declaration (`levelOfBody`, `maxon-bin/check/levels.maxon`, as `newFuncEntry` makes the entry) into

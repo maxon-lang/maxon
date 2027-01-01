@@ -367,6 +367,39 @@ function fUnaryOpOf(code Byte) returns FUnaryOp
 	end 'code'
 end 'fUnaryOpOf'
 
+// SelectKind is what the two words of a Select are: words that are no float, two doubles, or two float32s.
+export enum SelectKind
+	selectWord
+	selectDouble
+	selectSingle
+end 'SelectKind'
+
+// selectKindText is how the printer writes a SelectKind.
+function selectKindText(v SelectKind) returns String
+	if v == SelectKind.selectWord then return ""
+	if v == SelectKind.selectDouble then return ".f64"
+	if v == SelectKind.selectSingle then return ".f32"
+	panic("ir: a SelectKind with no text")
+end 'selectKindText'
+
+// selectKindCode is the number an instruction holds a SelectKind as, the one Go's SelectKind has.
+function selectKindCode(v SelectKind) returns Byte
+	if v == SelectKind.selectWord then return 0 as Byte
+	if v == SelectKind.selectDouble then return 1 as Byte
+	if v == SelectKind.selectSingle then return 2 as Byte
+	panic("ir: a SelectKind with no number")
+end 'selectKindCode'
+
+// selectKindOf is the SelectKind an instruction holds as a number.
+function selectKindOf(code Byte) returns SelectKind
+	return match code 'code'
+		0 gives SelectKind.selectWord
+		1 gives SelectKind.selectDouble
+		2 gives SelectKind.selectSingle
+		default panic("ir: a number that is no SelectKind")
+	end 'code'
+end 'selectKindOf'
+
 // GuardKind is the range a Guard checks, against its bound.
 export enum GuardKind
 	guardNonNegative
@@ -1915,10 +1948,11 @@ export function newCmp(dst Reg, op CmpOp, left Reg, right Reg, unsigned bool) re
 end 'newCmp'
 
 // Select gives IfTrue where Cond is not 0 and IfFalse where it is 0, as a branch tests its condition. IfTrue and IfFalse
-// are words that own nothing and are no float: the back ends choose between two general registers.
-export function newSelect(dst Reg, cond Reg, ifTrue Reg, ifFalse Reg) returns Instr
+// own nothing and are both of what Kind says.
+export function newSelect(dst Reg, kind SelectKind, cond Reg, ifTrue Reg, ifFalse Reg) returns Instr
 	var r = Instr.make(Opcode.opSelect)
 	r.dst = dst
+	r.setSub(selectKindCode(kind))
 	r.a = cond
 	r.b = ifTrue
 	r.c = ifFalse as Index
@@ -3613,6 +3647,11 @@ export function cmpUnsigned(x Instr) returns bool
 	if x.op != Opcode.opCmp then wrongInstr("cmpUnsigned", found: x.op)
 	return (x.flags and flagUnsigned) != 0
 end 'cmpUnsigned'
+
+export function selectKind(x Instr) returns SelectKind
+	if x.op != Opcode.opSelect then wrongInstr("selectKind", found: x.op)
+	return selectKindOf(x.sub())
+end 'selectKind'
 
 export function selectCond(x Instr) returns Reg
 	if x.op != Opcode.opSelect then wrongInstr("selectCond", found: x.op)
@@ -10508,7 +10547,7 @@ export function instrText(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, f
 		return text
 	end 'opCmp'
 	if x.op == Opcode.opSelect 'opSelect'
-		return "{resultText(x.dst)}select %{selectCond(x)}, %{selectIfTrue(x)}, %{selectIfFalse(x)}"
+		return "{resultText(x.dst)}select{selectKindText(selectKind(x))} %{selectCond(x)}, %{selectIfTrue(x)}, %{selectIfFalse(x)}"
 	end 'opSelect'
 	if x.op == Opcode.opFBin then return "{resultText(x.dst)}f{fBinOpText(fBinOp(x))} %{fBinLeft(x)}, %{fBinRight(x)}"
 	if x.op == Opcode.opFCmp 'opFCmp'
@@ -11033,6 +11072,8 @@ export function printedOpNames() returns ast.StringList
 	names.push("rotl32")
 	names.push("runtime")
 	names.push("select")
+	names.push("select.f32")
+	names.push("select.f64")
 	names.push("setfield")
 	names.push("shl")
 	names.push("shl.u")

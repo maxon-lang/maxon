@@ -1,0 +1,366 @@
+// Conditional choices: loops whose `if` only chooses a value. Each runs on data whose condition no branch predictor learns
+// (random) and on data that one predicts (predicted): the condition holds for 1% or 99% of the elements, or the keys that
+// are searched for are sorted.
+typealias Word = int(0 to 4294967295)
+
+typealias Mix = int(0 to u64.max)
+
+typealias Words = Array with Word
+
+typealias Floats = Array with FullRangeFloat
+
+typealias State = int(0 to 2147483647)
+
+// Many enough that no branch predictor learns their order.
+let elements = 65536 as ElementIndex
+
+// Odd, so that a result xored each round does not cancel itself.
+let rounds = 3001 as ElementIndex
+
+// Every value is below this, and so is the salt that a round xors its values with, which keeps them below it and gives
+// each round its own choices.
+let span = 1048576 as Word
+
+// A bit above every value and salt, so a compare of a value that has it does not depend on the salt.
+let above = 1073741824 as Word
+
+// The limits that a value is below with odds of 50%, 1% and 99%.
+let half = 524288 as Word
+
+let rare = 10486 as Word
+
+let common = 1038090 as Word
+
+let lowThird = 349525 as Word
+
+let highThird = 699050 as Word
+
+// Few enough that the table stays in the cache, so the search costs its compares and not its loads.
+let tableEntries = 2048 as Word
+
+type Random
+	var state as State
+
+	static function create(seed State) returns Self
+		return Self{state: seed}
+	end 'create'
+
+	function next(mutates self) returns Word
+		self.state = (self.state * 1103515245 + 12345) mod 2147483648
+		return ((self.state shr 10) as Word) mod span
+	end 'next'
+end 'Random'
+
+type Pairs
+	var first as Words
+	var second as Words
+
+	static function create() returns Self
+		return Self{first: Words.create(0), second: Words.create(0)}
+	end 'create'
+end 'Pairs'
+
+function values() returns Words
+	var rng = Random.create(1)
+	var a = Words.create(0)
+	for _ in 0 upto elements 'fill'
+		a.push(rng.next())
+	end 'fill'
+	return a
+end 'values'
+
+function floatsOf(a Words) returns Floats
+	var out = Floats.create(0)
+	for x in a 'convert'
+		out.push(x as FullRangeFloat)
+	end 'convert'
+	return out
+end 'floatsOf'
+
+// The first of a pair is below the second half of the time in `random`, and 99% of the time in `predicted`.
+function fillPairs(mutates random Pairs, mutates predicted Pairs)
+	var rng = Random.create(3)
+	for _ in 0 upto elements 'fill'
+		let x = rng.next()
+		let y = rng.next()
+		random.first.push(x)
+		random.second.push(y)
+		if rng.next() mod 100 == 0 'reversed'
+			predicted.first.push(x or above)
+			predicted.second.push(y)
+		end 'reversed' else 'ordered'
+			predicted.first.push(x)
+			predicted.second.push(y or above)
+		end 'ordered'
+	end 'fill'
+end 'fillPairs'
+
+function sortedTable() returns Words
+	var table = Words.create(0)
+	for i in 0 upto tableEntries as Count 'table'
+		table.push((i as Word) * 2 + 1)
+	end 'table'
+	return table
+end 'sortedTable'
+
+function randomKeys() returns Words
+	var rng = Random.create(5)
+	var keys = Words.create(0)
+	for _ in 0 upto elements 'keys'
+		keys.push(rng.next() mod (tableEntries * 2))
+	end 'keys'
+	return keys
+end 'randomKeys'
+
+function sortedKeys() returns Words
+	var keys = Words.create(0)
+	for i in 0 upto elements 'keys'
+		keys.push((i as Word) * (tableEntries * 2) / (elements as Word))
+	end 'keys'
+	return keys
+end 'sortedKeys'
+
+function minMax(data Pairs) returns Mix
+	var rng = Random.create(7)
+	var mix = 0 as Mix
+	for _ in 0 upto rounds 'rounds'
+		let salt = rng.next()
+		for i in 0 upto elements 'each'
+			let x = (try data.first.get(i) otherwise panic("first")) xor salt
+			let y = (try data.second.get(i) otherwise panic("second")) xor salt
+			var low = y
+			if x < y then low = x
+			var high = x
+			if x < y then high = y
+			let pair = (low as Mix) + (high as Mix) * 2
+			mix = mix + pair
+		end 'each'
+	end 'rounds'
+	return mix
+end 'minMax'
+
+function clamp(a Words, low Word, high Word) returns Mix
+	var rng = Random.create(9)
+	var mix = 0 as Mix
+	for _ in 0 upto rounds 'rounds'
+		let salt = rng.next()
+		for i in 0 upto elements 'each'
+			var v = (try a.get(i) otherwise panic("a")) xor salt
+			if v < low then v = low
+			if v > high then v = high
+			mix = mix + (v as Mix)
+		end 'each'
+	end 'rounds'
+	return mix
+end 'clamp'
+
+// Moves the values below the pivot to the front, swapping each one there.
+function partition(a Words, pivot Word) returns Mix
+	var rng = Random.create(11)
+	var work = Words.create(0)
+	for _ in 0 upto elements 'zero'
+		work.push(0)
+	end 'zero'
+	var mix = 0 as Mix
+	for _ in 0 upto rounds 'rounds'
+		let salt = rng.next()
+		for i in 0 upto elements 'copy'
+			let x = (try a.get(i) otherwise panic("a")) xor salt
+			try work.set(i, value: x) otherwise panic("work")
+		end 'copy'
+		var kept = 0 as Word
+		for i in 0 upto work.count() 'each'
+			let v = work.get(i)
+			work.set(i, value: try work.get(kept as Count) otherwise panic("kept"))
+			try work.set(kept as Count, value: v) otherwise panic("kept")
+			if v < pivot then kept = try kept + 1 otherwise panic("kept")
+		end 'each'
+		let middle = try work.get((kept shr 1) as Count) otherwise panic("middle")
+		let last = try work.get(elements - 1) otherwise panic("last")
+		let round = (kept as Mix) + (middle as Mix) + (last as Mix)
+		mix = mix + round
+	end 'rounds'
+	return mix
+end 'partition'
+
+// Salts below `salts` keep the keys as they are when it is 1, so that sorted keys stay sorted.
+function search(table Words, keys Words, salts Word) returns Mix
+	var rng = Random.create(13)
+	var mix = 0 as Mix
+	for _ in 0 upto rounds / 16 'rounds'
+		let salt = try rng.next() mod salts otherwise panic("salts")
+		for i in 0 upto elements 'each'
+			let key = (try keys.get(i) otherwise panic("keys")) xor salt
+			var low = 0 as Word
+			var high = tableEntries
+			while low < high 'halve'
+				let middle = (low + high) shr 1
+				let v = try table.get(middle as Count) otherwise panic("table")
+				if v < key 'right'
+					low = middle + 1
+				end 'right' else 'left'
+					high = middle
+				end 'left'
+			end 'halve'
+			mix = mix + (low as Mix)
+		end 'each'
+	end 'rounds'
+	return mix
+end 'search'
+
+// One compare decides two updates.
+function twoUses(a Words, key Word) returns Mix
+	var rng = Random.create(15)
+	var first = 0 as Word
+	var second = 0 as Word
+	for _ in 0 upto rounds 'rounds'
+		let salt = rng.next()
+		for i in 0 upto elements 'each'
+			let x = (try a.get(i) otherwise panic("a")) xor salt
+			let less = x < key
+			if less then first = first xor x
+			if less then second = second xor (x shr 3)
+		end 'each'
+	end 'rounds'
+	return (first as Mix) + (second as Mix) * (span as Mix)
+end 'twoUses'
+
+// The loop carries the value, which an element changes by an amount that varies.
+function update(a Words, limit Word) returns Word
+	var rng = Random.create(17)
+	var sum = 1 as Word
+	for _ in 0 upto rounds 'rounds'
+		let salt = rng.next()
+		for i in 0 upto elements 'each'
+			let x = (try a.get(i) otherwise panic("a")) xor salt
+			if x < limit then sum = sum xor x
+		end 'each'
+	end 'rounds'
+	return sum
+end 'update'
+
+// As `update`, with two operations on the side that changes the value.
+function twoOperations(a Words, limit Word) returns Word
+	var rng = Random.create(19)
+	var sum = 1 as Word
+	for _ in 0 upto rounds 'rounds'
+		let salt = rng.next()
+		for i in 0 upto elements 'each'
+			let x = (try a.get(i) otherwise panic("a")) xor salt
+			if x < limit then sum = (sum shr 1) xor x
+		end 'each'
+	end 'rounds'
+	return sum
+end 'twoOperations'
+
+// The float kernels' values and sums are whole numbers that a double holds exactly.
+function floatMin(a Floats, limit FullRangeFloat) returns FullRangeFloat
+	var sum = 0.0 as FullRangeFloat
+	for _ in 0 upto rounds 'rounds'
+		for i in 0 upto elements 'each'
+			let x = try a.get(i) otherwise panic("a")
+			let low = x if x < limit else limit
+			sum = sum + low
+		end 'each'
+	end 'rounds'
+	return sum
+end 'floatMin'
+
+function floatClamp(a Floats, low FullRangeFloat, high FullRangeFloat) returns FullRangeFloat
+	var sum = 0.0 as FullRangeFloat
+	for _ in 0 upto rounds 'rounds'
+		for i in 0 upto elements 'each'
+			var x = try a.get(i) otherwise panic("a")
+			if x < low then x = low
+			if x > high then x = high
+			sum = sum + x
+		end 'each'
+	end 'rounds'
+	return sum
+end 'floatClamp'
+
+// The last value below the limit, carried round the loop.
+function floatCarry(a Floats, limit FullRangeFloat) returns FullRangeFloat
+	var last = 0.0 as FullRangeFloat
+	var sum = 0.0 as FullRangeFloat
+	for _ in 0 upto rounds 'rounds'
+		for i in 0 upto elements 'each'
+			let x = try a.get(i) otherwise panic("a")
+			if x < limit then last = x
+			sum = sum + last
+		end 'each'
+	end 'rounds'
+	return sum
+end 'floatCarry'
+
+function lap(phase String, mix String, since InstantNanos) returns InstantNanos
+	let elapsed = try (Clock.nowNanos() - since) otherwise panic("the clock went backwards")
+	print("{phase} ns {elapsed}\n")
+	print("{phase} {mix}\n")
+	return Clock.nowNanos()
+end 'lap'
+
+function work() returns ExitCode
+	var at = Clock.nowNanos()
+	let a = values()
+	let floats = floatsOf(a)
+	var randomPairs = Pairs.create()
+	var predictedPairs = Pairs.create()
+	fillPairs(randomPairs, predicted: predictedPairs)
+	let table = sortedTable()
+	let unsorted = randomKeys()
+	let sorted = sortedKeys()
+	at = lap("fill", mix: "{elements}", since: at)
+	at = lap("minmax-random", mix: "{minMax(randomPairs)}", since: at)
+	at = lap("minmax-predicted", mix: "{minMax(predictedPairs)}", since: at)
+	at = lap("clamp-random", mix: "{clamp(a, low: lowThird, high: highThird)}", since: at)
+	at = lap("clamp-predicted", mix: "{clamp(a, low: rare, high: common)}", since: at)
+	at = lap("partition-random", mix: "{partition(a, pivot: half)}", since: at)
+	at = lap("partition-predicted", mix: "{partition(a, pivot: common)}", since: at)
+	at = lap("search-random", mix: "{search(table, keys: unsorted, salts: tableEntries * 2)}", since: at)
+	at = lap("search-predicted", mix: "{search(table, keys: sorted, salts: 1)}", since: at)
+	at = lap("twouses-random", mix: "{twoUses(a, key: half)}", since: at)
+	at = lap("twouses-predicted", mix: "{twoUses(a, key: common)}", since: at)
+	at = lap("update-random", mix: "{update(a, limit: half)}", since: at)
+	at = lap("update-predicted", mix: "{update(a, limit: rare)}", since: at)
+	at = lap("twoops-random", mix: "{twoOperations(a, limit: half)}", since: at)
+	at = lap("twoops-predicted", mix: "{twoOperations(a, limit: rare)}", since: at)
+	at = lap("floatmin-random", mix: "{floatMin(floats, limit: half as FullRangeFloat)}", since: at)
+	at = lap("floatmin-predicted", mix: "{floatMin(floats, limit: rare as FullRangeFloat)}", since: at)
+	at = lap("floatclamp-random", mix: "{floatClamp(floats, low: lowThird as FullRangeFloat, high: highThird as FullRangeFloat)}", since: at)
+	at = lap("floatclamp-predicted", mix: "{floatClamp(floats, low: rare as FullRangeFloat, high: common as FullRangeFloat)}", since: at)
+	at = lap("floatcarry-random", mix: "{floatCarry(floats, limit: half as FullRangeFloat)}", since: at)
+	_ = lap("floatcarry-predicted", mix: "{floatCarry(floats, limit: rare as FullRangeFloat)}", since: at)
+	return 0
+end 'work'
+
+// main times the work, which benchrun reads from the line it prints after the results.
+function main() returns ExitCode
+	let started = Clock.nowNanos()
+	let code = work()
+	let elapsed = try Clock.nowNanos() - started otherwise panic("the clock went backwards")
+	print("work ns {elapsed}\n")
+	return code
+end 'main'
+
+//> fill 65536
+//> minmax-random 343571486002883
+//> minmax-predicted 422662538332160575
+//> clamp-random 103110927701308
+//> clamp-predicted 103106077592842
+//> partition-random 3253406312
+//> partition-predicted 4862103739
+//> search-random 12543749952
+//> search-predicted 12543229952
+//> twouses-random 50296380146
+//> twouses-predicted 25170210341
+//> update-random 265736
+//> update-predicted 9419
+//> twoops-random 307570
+//> twoops-predicted 4986
+//> floatmin-random 77184845070454.0
+//> floatmin-predicted 2051833354546.0
+//> floatclamp-random 103047254425929.0
+//> floatclamp-predicted 102851723982833.0
+//> floatcarry-random 51368694365391.0
+//> floatcarry-predicted 1030130902368.0

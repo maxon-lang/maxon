@@ -464,13 +464,22 @@ function goldenRest(code ByteArray, from Count) returns String
 	return Hex.encode(rest)
 end 'goldenRest'
 
+// maskTwinKind is the kind of a twin that names its mask, xmm0, in a byte after the rest, in the map 0F3A at an opcode of its own.
+let maskTwinKind = "mask"
+
+let map3A = 3 as Count
+
+let maskByteHex = "00"
+
+let opcodeHexDigits = 2 as Count
+
 // twinValues are the values of a twin's parameters for its legacy form's: the destination twice where the twin reads the old
 // one in vvvv, or another register as the result before them where the legacy form reads and writes its r/m register.
 function twinValues(kind String, vals GoldenValues, other FullRangeInt) returns GoldenValues
-	if kind != "dup" and kind != "other" then return vals.clone()
+	if kind != "dup" and kind != "other" and kind != maskTwinKind then return vals.clone()
 	var out = GoldenValues.create(0)
 	let first = goldenValue(vals, at: 0)
-	if kind == "dup" then out.push(first)
+	if kind != "other" then out.push(first)
 	if kind == "other" then out.push(other)
 	for v in vals 'vals'
 		out.push(v)
@@ -480,7 +489,7 @@ end 'twinValues'
 
 // twinVvvv is the register a twin's vvvv field names.
 function twinVvvv(kind String, vals GoldenValues, other FullRangeInt) returns Count
-	if kind == "dup" or kind == "merges" then return try goldenValue(vals, at: 0) as Count otherwise panic("golden: a register of no number")
+	if kind == "dup" or kind == "merges" or kind == maskTwinKind then return try goldenValue(vals, at: 0) as Count otherwise panic("golden: a register of no number")
 	if kind == "other" then return try other as Count otherwise panic("golden: a register of no number")
 	return 0
 end 'twinVvvv'
@@ -505,6 +514,11 @@ test 'the x64 VEX twins encode as their legacy forms'
 				let tv = twinValues(kind, vals: p.vals, other: other)
 				var expected = want.clone()
 				expected.vvvv = twinVvvv(kind, vals: p.vals, other: other)
+				if kind == maskTwinKind 'masked'
+					expected.map = map3A
+					let afterOpcode = want.rest.sliceBytes(opcodeHexDigits, endPos: want.rest.byteLength())
+					expected.rest = "{goldenLineWord(line, at: 3)}{afterOpcode}{maskByteHex}"
+				end 'masked'
 				let got = VexFields.vex(goldenBytes(ast.TargetArch.x64, name: twin, vals: tv))
 				if not got.same(expected) then panic("{legacy} {goldenText(p.vals)} and its twin {twin} {goldenText(tv)}: {expected.text()}, {got.text()}")
 				more = p.next()

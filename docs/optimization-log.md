@@ -4011,3 +4011,36 @@ Chains of records of 1, 2 and 4 words gain 24% to 52%.
 **Why so late, and on the compiled code alone.** A box or a frame area whose field's address goes to a call stays memory. Handed over in lowering, or in the form of a function that other modules copy, a call would undo what the optimizer gains after it has copied the function: a loop that reads one number of a record made by another module's function would allocate the record on every pass.
 
 **Not taken.** *The arms of a conditional, a match or `try f() otherwise value`* meet in one value and keep one copy. *A literal held in place inside another* is still made in an area of its own, though a call in it writes straight to that area. *`await`* gives a box that the promise owned, and *a foreign function* is given no area.
+
+### Result — 2027-01-01, a branch that only chooses a value is a conditional move (#602)
+
+Where the sides of a branch only choose a value, or update one, the code has no branch: `cmov` and a mask with `blendv` on x64, `csel` and `fcsel` on arm64, `select` on wasm32. On data that no predictor learns such loops run 3.6 to 10.8 times as fast on x64, a binary search of 4 MB apart (1.6). What converts and what stays a branch is in `docs/COMPILER.md`, "If-conversion".
+
+**x64**, a Xeon at 2.1 GHz (a virtual machine with 4 processors, little else running), one program in turn from the two compilers, pinned to one processor, median of 5, in milliseconds. "Before" is the seed of 2026-12-31 (1d229931), so a few other changes of that day are in the difference too. "Predicted" is a condition that holds 1% or 99% of the time, or sorted keys.
+
+| loop | random, before | after | | predicted, before | after | |
+|---|---:|---:|---:|---:|---:|---:|
+| smaller and larger of two words | 273.5 | 65.0 | 4.21 | 264.6 | 264.9 | 1.00 |
+| clamp | 256.3 | 53.2 | 4.81 | 240.2 | 238.3 | 1.01 |
+| partition that swaps | 796.4 | 191.5 | 4.16 | 309.4 | 318.0 | 0.97 |
+| binary search, 2,048 words | 320.3 | 74.6 | 4.29 | 325.7 | 361.6 | 0.90 |
+| binary search, 524,288 words | 252.6 | 160.4 | 1.57 | 260.7 | 166.7 | 1.56 |
+| one compare, two updates | 390.6 | 58.6 | 6.66 | 188.3 | 144.8 | 1.30 |
+| inlined function with two returns | 385.9 | 106.2 | 3.63 | 244.5 | 239.1 | 1.02 |
+| smaller of two floats | 198.3 | 24.6 | 8.08 | 28.6 | 24.5 | 1.17 |
+| clamp of floats | 263.8 | 24.4 | 10.79 | 44.5 | 24.4 | 1.82 |
+| float carried round the loop | 209.8 | 24.4 | 8.59 | 28.9 | 24.5 | 1.18 |
+| `sum = sum xor x`, carried | 245.4 | 31.0 | 7.93 | 34.0 | 30.7 | 1.11 |
+| `sum = (sum shr 1) xor x`, carried | 255.0 | 55.1 | 4.62 | 34.9 | 55.6 | **0.63** |
+
+**The price is the last row, and it is meant.** Where the processor predicts a branch well, it goes on past the value that the branch chose, and a conditional move waits for both. So a loop that does nothing else and carries a value through two operations and the choice takes up to 1.6 times as long on predicted data. It is 4.6 times as fast on random data, and the compiler cannot see which it will get. An update by an amount has no such price, since the amount is chosen and not the sum. A search of sorted keys loses up to a tenth here; the sequences in C lost up to 1.3 times on this processor and 1.6 on an Apple M3, for a table of 512 MB.
+
+**What stays a branch, and why.** A choice that would wait for itself through a load, as the next node of a list or a tree. In C, with an index walk through a table of 64 MB, the conditional move took 154 ns a step where the branch took 33 on random data, and 156 against 10 where the condition held 1% of the time; on the M3, 58 against 27 and 67 against 5. The branch lets the processor load ahead along the way it guesses. A search interval is such a cycle too and converts: there the conditional move won on random keys at every table from 2 KB to 512 MB, on both processors.
+
+**wasm32**, under Wasmtime 44 on the same machine, median of 3: 2.1 to 6.1 times as fast on random data and 1.06 to 3.7 times on predicted data, with no row slower, the last of the table above included (1.97). A branch there is a trip through the dispatcher of the function's blocks, which a `select` saves whatever the data.
+
+**arm64** was timed as C with each form forced, on an Apple M3, not as Maxon programs: a partition 2.9 against 0.6 ns a word at random and 0.42 against 0.54 at worst, arms of up to four operations 2.5 against 0.4 to 0.6.
+
+**The compiler's own build.** The pass first cost it 2.4% more instructions: a whole fold after each of its turns, and lists and loop facts made for functions that hold no branch to convert. It judges a branch from the terminators first now and folds once, and every fold tries only the rules of its own operator. Counted with callgrind, one thread, both compilers built by one seed, a build of `maxon-bin` takes 252.1 thousand million instructions against 254.0 without the pass. Against a compiler with the cheaper folds and no pass, the pass costs 1.03% on a build of `tools/convert`.
+
+The benchmark `tests/bench/conditional-choices.maxon` holds these loops.

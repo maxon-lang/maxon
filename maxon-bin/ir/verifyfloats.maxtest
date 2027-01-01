@@ -310,6 +310,36 @@ test 'the place of a float is moved in the bytes of its precision, and a float32
 	Expect.equal(accessFault(ast.FloatPrecision.double, bytes: 4, signed: false), expected: "moves 4 bytes of a double")
 end 'the place of a float is moved in the bytes of its precision, and a float32 with no sign'
 
+test 'the flip of the sign of a number that a double reaches later is a double'
+	var p = irProject()
+	var fn = BpFn.new(p)
+	let entry = fn.block()
+	let loop = fn.block()
+	let back = fn.block()
+	let exit = fn.block()
+	let start = fn.konst(entry, value: 5)
+	let held = fn.param(loop)
+	let mask = fn.konst(loop, value: doubleSign)
+	let flipped = fn.b.f.newReg(IrKind.kindScalar)
+	fn.b.emit(loop, i: newBin(flipped, op: BinOp.binXor, left: held, right: mask, unsigned: false, fail: noBlock, proven: false))
+	let read = fn.b.f.newReg(IrKind.kindScalar)
+	fn.b.emit(loop, i: newF32Unary(read, op: FUnaryOp.fUnarySqrt, src: flipped))
+	fn.jumpTo(entry, target: loop, args: regs1(start))
+	fn.jumpTo(loop, target: back, args: RegList.create(0))
+	let one = fn.konst(back, value: 1)
+	let made = fn.b.f.newReg(IrKind.kindScalar)
+	fn.b.emit(back, i: newIntToFloat(made, src: one, unsigned: false))
+	fn.branchWith(back, cond: one, ifTrue: loop, trueArgs: regs1(made), ifFalse: exit, falseArgs: RegList.create(0))
+	fn.returnsConstant(exit, value: 0)
+	var found = ast.StringList.create(0)
+	floatFaults(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, name: "main", f: fn.b.finish(), isStrict: false, problems: found)
+	if found.count() != 1 or not table.contains(found.get(0), fragment: "which is a double, for a float32") then panic("the verifier says {found.count()} faults of the flipped word, {found.joined(separator: "; ")}")
+end 'the flip of the sign of a number that a double reaches later is a double'
+
+test 'the reach of a shifted word does not depend on which way into its join is followed first'
+	expectRows([("a word of 40 or of 64 bits shifted down past a float32 by one way only", [PrecisionStep.constant(1 shl 39), PrecisionStep.constant(-1), PrecisionStep.joined, PrecisionStep.bin(BinOp.binShr, value: 20), readSingle], "")], optimized: true)
+end 'the reach of a shifted word does not depend on which way into its join is followed first'
+
 // halvesDouble is a function of p that takes a double and gives one, and its float signature.
 function halvesDouble(mutates p ast.Project) returns (ast.FuncID, FloatSignature)
 	var entry = interpEntry(p, name: "half", convs: convs0())

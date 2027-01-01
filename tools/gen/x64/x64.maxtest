@@ -96,7 +96,7 @@ test 'a form that narrows one register given twice leaves REX.W out of that alon
 end 'a form that narrows one register given twice leaves REX.W out of that alone, and takes REX.W and two registers'
 
 test 'a row the reader cannot read is refused at its line'
-	Expect.equal(tableProblem("{smallTable()}bogus\tx\n"), expected: "maxon-bin/backend/x64.tsv:42: \"bogus\" is none of its column's words: write const, cond, form, operand, twins, named, wide, choice, sequence or step")
+	Expect.equal(tableProblem("{smallTable()}bogus\tx\n"), expected: "maxon-bin/backend/x64.tsv:42: \"bogus\" is none of its column's words: write const, cond, form, operand, twins, named, maskTwin, wide, choice, sequence or step")
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\t83\t/0", new: "\t83\t/x")), expected: "maxon-bin/backend/x64.tsv:21: /x is no ModRM byte")
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\t0F 57\t", new: "\t0F 5\t")), expected: "maxon-bin/backend/x64.tsv:33: 5 is no byte")
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "operand\tMovRegReg\tdest\treg", new: "operand\tMovRegReg\tdest\tregister")), expected: "maxon-bin/backend/x64.tsv:19: \"register\" is none of its column's words: write reg, byteReg, xmm, mem, memIndex, rip, absolute, imm8, imm32, imm32U, imm64, rel32 or cond")
@@ -150,3 +150,17 @@ test 'a form says what it does with an address into the stack, and what its oper
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\twritesMemory\t-\t-\t-\tnone", new: "\twritesMemory\t-\t-\t-\tnone 8")), expected: "maxon-bin/backend/x64.tsv:28: PushReg says how many bytes it reaches exactly when it takes an address of memory from a register operand")
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\twritesMemory\t-\t-\t-\tnone", new: "\twritesMemory\t-\t-\t-\tnone rdi")), expected: "maxon-bin/backend/x64.tsv:28: PushReg reaches memory from rdi, which it does not read for that")
 end 'a form says what it does with an address into the stack, and what its operands and its effects bear out'
+
+// blendRows is a form that reads a mask in xmm0, whose twin stands at an opcode of its own.
+let blendRows = "form\tBlendvpdRegReg\tblendvpd\t66\t0F 38 15\t/r\t-\t-\t-\txmm0\t-\t-\tnone\noperand\tBlendvpdRegReg\tdest\txmm\treg\treadWrite\t-\noperand\tBlendvpdRegReg\tsrc\txmm\trm\tread\t-\nmaskTwin\tBlendvpdRegReg\t0F 3A 4B\n"
+
+test 'a form that reads a mask in xmm0 has a twin at the opcode its row says, which names the mask in a byte after the rest'
+	let outs = generatedFrom(withRows(blendRows))
+	let code = fixture.outputCode(outs, path: outputPath)
+	Expect.contains(code, needle: "// vblendvpd dest, left, src: VEX.128.66.0F3A.W0 4B /r /is4.\nfunction encodeVblendvpdRegRegReg(")
+	Expect.contains(code, needle: "\tcode.push(0x4B)\n\twriteModRmReg(code, regBits: regLow3(dest), rm: src)\n\tcode.push(0x00)\n")
+	Expect.contains(code, needle: "\tcode.push(0x15)\n\twriteModRmReg(code, regBits: regLow3(dest), rm: src)\nend 'encodeBlendvpdRegReg'\n")
+	Expect.contains(fixture.outputCode(outs, path: goldenPath), needle: "\tout.push(\"BlendvpdRegReg VblendvpdRegRegReg mask 4b\")\n")
+	let unmasked = fixture.replacedOnce(withRows(blendRows), old: "\txmm0\t-\t-\tnone", new: "\t-\t-\t-\tnone")
+	Expect.equal(tableProblem(unmasked), expected: "maxon-bin/backend/x64.tsv:36: BlendvpdRegReg has a maskTwin row, and is no legacy xmm form that reads xmm0")
+end 'a form that reads a mask in xmm0 has a twin at the opcode its row says, which names the mask in a byte after the rest'

@@ -367,7 +367,7 @@ Both find the shortest digits with `runtime/floatdigits.maxon`, one text that th
 arithmetic on words over a table of 128-bit powers of ten, which `tools/gen/floatpowers` computes, giving the fewest
 significant digits that read back as the double and, among those, the nearest. Natively a float is in an xmm register,
 computed with SSE2 (and SSE4.1's
-`roundsd`) on any of `xmm0` to `xmm15`, and passed to and returned from a call in one (see "Floats across calls" in COMPILER.md); it is
+`roundsd` and `blendvpd`) on any of `xmm0` to `xmm15`, and passed to and returned from a call in one (see "Floats across calls" in COMPILER.md); it is
 a word like any other in memory, and to the integer operations that read its bits (negation, `abs`), which `movq` moves
 it to (see "The machine IR" in COMPILER.md).
 

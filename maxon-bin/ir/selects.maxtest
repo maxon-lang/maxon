@@ -1,5 +1,5 @@
-// The rules of a select: it chooses, by a word, one of two words that own nothing and are no float, and an address into
-// the frame that it may choose stays one.
+// The rules of a select: it chooses, by a word, one of two words that own nothing and are both what its kind says, words that
+// are no float or floats of one precision, and an address into the frame that it may choose stays one.
 
 test 'a select evaluates to its first word where the condition is not 0 and to its second where it is'
 	Expect.equal(evalSelect(1, b: 3, c: 4), expected: 3)
@@ -15,6 +15,11 @@ enum Choice
 	doubleWord
 	singleWord
 	frameAddress
+	doubles
+	singles
+	doubleAndNumber
+	singleAmongDoubles
+	doubleAmongSingles
 end 'Choice'
 
 function choosing(mutates p ast.Project, choice Choice) returns IrFunction
@@ -24,17 +29,29 @@ function choosing(mutates p ast.Project, choice Choice) returns IrFunction
 	let one = b.konst(entry, value: 1)
 	let x = b.konst(entry, value: 3)
 	var cond = one
+	let double = selectedFloat(b, block: entry, src: x, single: false)
+	let single = selectedFloat(b, block: entry, src: x, single: true)
+	var kind = SelectKind.selectWord
 	var first = x
 	var second = one
 	match choice 'choice'
 		words then break 'choice'
 		managedCondition then cond = b.nothing(entry, form: RegForm.managed)
 		managedWord then first = b.nothing(entry, form: RegForm.managed)
-		doubleWord then first = selectedFloat(b, block: entry, src: x, single: false)
-		singleWord then second = selectedFloat(b, block: entry, src: x, single: true)
+		doubleWord then first = double
+		singleWord then second = single
 		frameAddress then first = slotAddress(b, block: entry)
+		doubles or
+		doubleAndNumber or
+		singleAmongDoubles then kind = SelectKind.selectDouble
+		singles or
+		doubleAmongSingles then kind = SelectKind.selectSingle
 	end 'choice'
-	let chosen = b.select(entry, cond: cond, ifTrue: first, ifFalse: second)
+	if choice == Choice.doubles or choice == Choice.doubleAndNumber or choice == Choice.doubleAmongSingles then first = double
+	if choice == Choice.singles or choice == Choice.singleAmongDoubles then first = single
+	if choice == Choice.doubles or choice == Choice.singleAmongDoubles then second = double
+	if choice == Choice.singles or choice == Choice.doubleAmongSingles then second = single
+	let chosen = b.select(entry, kind: kind, cond: cond, ifTrue: first, ifFalse: second)
 	b.b.terminate(entry, t: newRet(chosen))
 	return b.b.finish()
 end 'choosing'
@@ -72,11 +89,21 @@ test 'a select of two words by a word keeps the verifier\'s rules'
 	end 'kept'
 end 'a select of two words by a word keeps the verifier\'s rules'
 
-test 'a select of a managed word or of a float is refused'
+test 'a select of two floats of one precision keeps the verifier\'s rules'
+	for choice in [Choice.doubles, Choice.singles, Choice.doubleAndNumber] 'kept'
+		var p = irProject()
+		let f = choosing(p, choice: choice)
+		expectVerified(choice.name, p: p, f: f, optimized: false)
+	end 'kept'
+end 'a select of two floats of one precision keeps the verifier\'s rules'
+
+test 'a select of a managed word, of a float among words or of floats of two precisions is refused'
 	expectRefused(Choice.managedWord, want: "where a scalar is wanted")
-	expectRefused(Choice.doubleWord, want: "which is a double, and a select of floats is not one of words")
-	expectRefused(Choice.singleWord, want: "which is a float32, and a select of floats is not one of words")
-end 'a select of a managed word or of a float is refused'
+	expectRefused(Choice.doubleWord, want: "which is a double, in a select of words")
+	expectRefused(Choice.singleWord, want: "which is a float32, in a select of words")
+	expectRefused(Choice.singleAmongDoubles, want: "which is a float32, for a double")
+	expectRefused(Choice.doubleAmongSingles, want: "which is a double, for a float32")
+end 'a select of a managed word, of a float among words or of floats of two precisions is refused'
 
 test 'an address of the frame that a select may choose stays one'
 	expectRefused(Choice.frameAddress, want: "an address in the function's own frame")

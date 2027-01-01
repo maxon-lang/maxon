@@ -1,0 +1,33 @@
+// A branch made into a choice is a program that the IR verifier keeps: the kind of the choice and the verifier's rules of
+// floats read the same definitions.
+
+// flippedSignProgram negates a value that starts as a constant, whose xor is followed before any float reaches it, and
+// chooses it twice.
+let flippedSignProgram = "typealias Real = float(f64.min to f64.max)\ntypealias Reals = Array with Real\ntypealias Num = int(i64.min to i64.max)\n\nfunction turned(ds Reals) returns Num\n\tvar v = 0.5 as Real\n\tfor d in ds 'each'\n\t\tv = -v if d > 1.0 else d\n\tend 'each'\n\treturn 7 if v != v else Math.bitsOf(v as FullRangeFloat) as Num\nend 'turned'\n\nfunction main() returns ExitCode\n\tprint(\"\{turned([1.5, 0.5, 2.5])\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// mixedWordProgram chooses between the bits of a double and a number, and then chooses what that gave.
+let mixedWordProgram = "typealias Real = float(f64.min to f64.max)\ntypealias Reals = Array with Real\ntypealias Num = int(i64.min to i64.max)\n\nfunction picked(ds Reals, k Num) returns Num\n\tvar n = k\n\tvar z = 0 as Num\n\tfor d in ds 'each'\n\t\tn = Math.bitsOf(d as FullRangeFloat) as Num if d > 1.0 else k\n\t\tz = n if k > 3 else z\n\tend 'each'\n\treturn z\nend 'picked'\n\nfunction main() returns ExitCode\n\tprint(\"\{picked([0.5, 2.5], k: 7)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// flippedSingleProgram negates a float32 on one way of a branch and chooses it beside another float32.
+let flippedSingleProgram = "typealias Real = float(f32.min to f32.max)\ntypealias Reals = Array with Real\n\nfunction turned(ds Reals) returns Real\n\tvar v = 0.5 as Real\n\tvar w = 0.25 as Real\n\tfor d in ds 'each'\n\t\tif d > 1.0 then v = -v\n\t\tw = v if d < 2.0 else d\n\tend 'each'\n\treturn w\nend 'turned'\n\nfunction main() returns ExitCode\n\tprint(\"\{turned([1.5, 0.5, 2.5, 3.0, 1.25])\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// expectVerifiedRun builds source, the program named of, under --verify-ir, runs it and holds it to printing printed.
+function expectVerifiedRun(source String, of String, printed String)
+	var made = TestDirectory.make("choices", of: of)
+	var options = testOptions(made.process.options(project.findHome()))
+	options.verifyIr = true
+	table.assertEqStr(printedByBuild(made, name: of, source: source, options: options), expected: printed, label: "what {of} prints")
+	made.ended()
+end 'expectVerifiedRun'
+
+test 'a choice of the flip of a sign is of the kind that the verifier holds it to'
+	expectVerifiedRun(flippedSignProgram, of: "flipped", printed: "-4620693217682128896\n")
+end 'a choice of the flip of a sign is of the kind that the verifier holds it to'
+
+test 'a choice of the bits of a double and a number is one of words, and so is a choice of what it gives'
+	expectVerifiedRun(mixedWordProgram, of: "mixed", printed: "4612811918334230528\n")
+end 'a choice of the bits of a double and a number is one of words, and so is a choice of what it gives'
+
+test 'a float32 whose sign one way flips stays a float32 for the choices after it'
+	expectVerifiedRun(flippedSingleProgram, of: "turned-single", printed: "0.5\n")
+end 'a float32 whose sign one way flips stays a float32 for the choices after it'

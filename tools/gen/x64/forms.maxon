@@ -263,24 +263,20 @@ function vexTwin(f Form, long bool) returns Form throws insn.Problem
 	end 'escape'
 	var escape = VexEscape.escape0F
 	if opcode.count() == 2 'escape'
-		let escapeByte = opcode.get(0)
-		if escapeByte == escape0F38 'map38'
-			escape = VexEscape.escape0F38
-		end 'map38' else if escapeByte == escape0F3A 'map3a'
-			escape = VexEscape.escape0F3A
-		end 'map3a' else 'other'
-			throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} has the escape 0F {escapeByte:02X}, which no VEX map says")
-		end 'other'
+		escape = try escapeOf(opcode.get(0), f: f, line: f.core.line)
 		let last = opcode.get(1)
 		opcode = Bytes.create(0)
 		opcode.push(last)
 	end 'escape'
 	if opcode.count() != 1 then throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} has an opcode of {opcode.count()} bytes after its escape")
+	let (map, code) = f.twinPlace.of(escape, opcode: opcode.get(0))
+	opcode = Bytes.create(0)
+	opcode.push(code)
 	t.core.name = name
 	t.mnemonic = "v{f.mnemonic}"
 	t.prefix = Bytes.create(0)
 	t.opcode = opcode
-	t.vex = VexSaid.vex(Vex.make(prefix, escape: escape, long: long))
+	t.vex = VexSaid.vex(Vex.make(prefix, escape: map, long: long))
 	t.mergesDest = f.merges or doublesDest(f)
 	t.merges = false
 	t.commutes = false
@@ -288,6 +284,13 @@ function vexTwin(f Form, long bool) returns Form throws insn.Problem
 	t.setOperands(try twinOperands(f))
 	return t
 end 'vexTwin'
+
+// escapeOf is the VEX map of the second byte of a legacy form's three-byte escape.
+function escapeOf(escapeByte Count, f Form, line Count) returns VexEscape throws insn.Problem
+	if escapeByte == escape0F38 then return VexEscape.escape0F38
+	if escapeByte == escape0F3A then return VexEscape.escape0F3A
+	throw insn.Problem.at(arch, line: line, what: "{f.core.name} has the escape 0F {escapeByte:02X}, which no VEX map says")
+end 'escapeOf'
 
 // readWriteOperand is the place of the first operand of a form that is read and written.
 function readWriteOperand(f Form) returns Count throws Miss

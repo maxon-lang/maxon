@@ -1,18 +1,41 @@
-// A select of the IR: cmov on x64, csel on arm64. Where its condition is a comparison of words that only selects next to it and
-// the branch after them read, the flags that the comparison makes once serve them all, with no truth made in a register and
-// tested again.
+// A select of the IR: cmov on x64, csel on arm64 and fcsel where its two values are in vector registers. Where its condition
+// is a comparison that only selects next to it and the branch after them read, the flags that the comparison makes once serve
+// them all, with no truth made in a register and tested again. x64 has no conditional move of an xmm register: a select of two
+// makes a mask, all ones where the condition holds, in xmm0, and blends by it.
+
+// SelectMask is the mask that x64 made last for a select of xmm registers, and the block and the condition it made it for.
+// A narrow one holds all ones in its low 32 bits alone, as a comparison of float32s gives.
+union SelectMask
+	none
+	made(cond ir.Reg, block Count, mask MReg, narrow bool)
+
+	function isFor(cond ir.Reg, block Count) returns bool
+		return match self 'last'
+			none gives false
+			made(held, at, _, _) gives held == cond and at == block
+		end 'last'
+	end 'isFor'
+
+	// parts are the mask that was made and whether it is narrow, for a caller that found one.
+	function parts() returns (MReg, bool)
+		return match self 'last'
+			none panic("backend: no mask was made")
+			made(_, _, mask, narrow) gives (mask, narrow)
+		end 'last'
+	end 'parts'
+end 'SelectMask'
 
 extension Selector
-	// selectsByFlags is whether the readers of the register r go by the flags of the comparison of words that defines it,
-	// rather than by its value: a select follows the comparison, with only what a pairing passes over between
-	// (ir.passedOver), a second select may follow that one and then the block's branch, and nothing else reads r.
+	// selectsByFlags is whether the readers of the register r go by the flags of the comparison that defines it, rather than
+	// by its value: a select follows the comparison, with only what a pairing passes over between (ir.passedOver), a second
+	// select may follow that one and then the block's branch, and nothing else reads r.
 	function selectsByFlags(f ir.IrFunction, r ir.Reg) returns bool
 		let d = try defs.get(ir.regIndex(r)) otherwise panic("defs: index out of range")
 		if d == noDefAt then return false
 		let made = d as Count
 		let first = f.blockAt(irBlock).first
 		let endAt = f.blockAt(irBlock).endAt
-		if made < first or made >= endAt or f.instrAt(made).op != ir.Opcode.opCmp then return false
+		if made < first or made >= endAt or not self.comparesByFlags(f.instrAt(made).op) then return false
 		var k = self.pastPassedOver(f, at: table.successor(made))
 		var readers = 0 as Count
 		while k < endAt and readers < selectsOfOneCompare and self.selectsOn(f, k: k, cond: r) 'selects'
@@ -24,6 +47,12 @@ extension Selector
 		if k == endAt and term.kind == ir.TermKind.termBranch and ir.branchCond(term) == r then readers = table.successor(readers)
 		return (try readCount.get(ir.regIndex(r)) otherwise panic("readCount: index out of range")) == readers
 	end 'selectsByFlags'
+
+	// comparesByFlags is whether a select goes by the flags of a comparison of the operation: one of words, and on arm64, whose
+	// conditions after fcmp each hold of an unordered pair as the comparison does, one of floats.
+	function comparesByFlags(op ir.Opcode) returns bool
+		return op == ir.Opcode.opCmp or (arch == ast.TargetArch.arm64 and isFloatCompare(op))
+	end 'comparesByFlags'
 
 	function pastPassedOver(f ir.IrFunction, at Count) returns Count
 		var k = at
@@ -56,11 +85,31 @@ extension Selector
 			return MCond.notEqual
 		end 'tested'
 		let x = f.instrAt(self.defOf(r)).clone()
+		if x.op != ir.Opcode.opCmp then return self.floatFlags(f, r: r, x: x)
 		// An immediate is the right operand of a compare, so a constant on the left trades places with the other.
 		let swaps = self.definedBy(f, r: ir.cmpLeft(x), op: ir.Opcode.opConst) and not self.definedBy(f, r: ir.cmpRight(x), op: ir.Opcode.opConst)
 		if not self.flagsStand(f, cond: r) then self.writeCompare(f, x: x, swaps: swaps)
 		return swapped(cmpCondition(x)) if swaps else cmpCondition(x)
 	end 'readerFlags'
+
+	// floatFlags is readerFlags of the comparison x of floats, which arm64 alone goes by.
+	function floatFlags(mutates self, f ir.IrFunction, r ir.Reg, x ir.Instr) returns MCond
+		let single = x.op == ir.Opcode.opF32Cmp
+		if not self.flagsStand(f, cond: r) 'written'
+			let left = ir.f32CmpLeft(x) if single else ir.fCmpLeft(x)
+			let right = ir.f32CmpRight(x) if single else ir.fCmpRight(x)
+			let compare = Arm64Form.fcmpS if single else Arm64Form.fcmp
+			self.arm64Instr(compare, a: vregOf(left), b: vregOf(right), c: noMReg, aux: 0, imm: 0)
+		end 'written'
+		return match floatCompareOp(x) 'op'
+			cmpEq gives MCond.equal
+			cmpNe gives MCond.notEqual
+			cmpLt gives MCond.below
+			cmpLe gives MCond.belowEqual
+			cmpGt gives MCond.greater
+			cmpGe gives MCond.greaterEqual
+		end 'op'
+	end 'floatFlags'
 
 	// writeCompare writes the flags of the comparison x, its operands traded where swaps says.
 	function writeCompare(mutates self, f ir.IrFunction, x ir.Instr, swaps bool)
@@ -98,12 +147,122 @@ extension Selector
 			wasm32 then panic("backend: wasm32 has no testZero")
 		end 'arch'
 	end 'testZero'
+
+	// x64Blend selects the select ins of two xmm registers: the blend of the word of its condition not holding with the other,
+	// by the mask in xmm0. A lane of 32 bits serves two float32s, whose words hold 0 above them.
+	function x64Blend(mutates self, f ir.IrFunction, ins ir.Instr)
+		let single = ir.selectKind(ins) == ir.SelectKind.selectSingle
+		let mask = self.x64SelectMask(f, r: ir.selectCond(ins), wholeWord: not single)
+		self.copy(physOfCount(target.x64FirstVector), src: mask)
+		let blend = X64Form.blendvpsRegReg if single else X64Form.blendvpdRegReg
+		self.target(blend, a: self.resultOf(ins.dst), b: vregOf(ir.selectIfFalse(ins)), c: vregOf(ir.selectIfTrue(ins)), aux: 0, imm: 0)
+	end 'x64Blend'
+
+	// x64SelectMask is an xmm register that holds all ones where the register r is not 0 and zeros where it is, in its low 32
+	// bits, and where wholeWord in its low 64. A block makes one for the selects of a condition that follow each other.
+	function x64SelectMask(mutates self, f ir.IrFunction, r ir.Reg, wholeWord bool) returns MReg
+		// The reader after this one may go by the flags of the comparison, which are written whether the mask is or not.
+		let byFlags = self.selectsByFlags(f, r: r)
+		var holds = MCond.notEqual
+		if byFlags then holds = self.readerFlags(f, r: r)
+		var mask as MReg
+		var narrow as bool
+		if selectMask.isFor(r, block: irBlock) 'made'
+			let (held, short) = selectMask.parts()
+			return self.x64WholeMask(held, widens: short and wholeWord)
+		end 'made'
+		if self.comparesFloatsHere(f, r: r) 'compared'
+			let x = f.instrAt(self.defOf(r)).clone()
+			narrow = x.op == ir.Opcode.opF32Cmp
+			mask = self.x64CompareMask(x)
+		end 'compared' else 'tested'
+			if not byFlags then holds = self.readerFlags(f, r: r)
+			narrow = false
+			mask = self.x64FlagMask(holds)
+		end 'tested'
+		selectMask = SelectMask.made(r, block: irBlock, mask: mask, narrow: narrow)
+		return self.x64WholeMask(mask, widens: narrow and wholeWord)
+	end 'x64SelectMask'
+
+	// x64WholeMask is the mask, its low 32 bits copied to the 32 above them where widens.
+	function x64WholeMask(mutates self, mask MReg, widens bool) returns MReg
+		if not widens then return mask
+		let whole = self.newTempOf(RegClass.xmm)
+		self.target(X64Form.pshufdRegRegImm8, a: whole, b: mask, c: noMReg, aux: 0, imm: firstLaneEverywhere)
+		return whole
+	end 'x64WholeMask'
+
+	// comparesFloatsHere is whether a comparison of floats in this block defines r.
+	function comparesFloatsHere(f ir.IrFunction, r ir.Reg) returns bool
+		let d = try defs.get(ir.regIndex(r)) otherwise panic("defs: index out of range")
+		if d == noDefAt then return false
+		let made = d as Count
+		return made >= f.blockAt(irBlock).first and made < irAt and isFloatCompare(f.instrAt(made).op)
+	end 'comparesFloatsHere'
+
+	// x64CompareMask is the mask of the comparison x of floats, made from its operands. There is no predicate for greater, so
+	// that one is less with the operands traded, which holds of no unordered pair either.
+	function x64CompareMask(mutates self, x ir.Instr) returns MReg
+		let single = x.op == ir.Opcode.opF32Cmp
+		let left = ir.f32CmpLeft(x) if single else ir.fCmpLeft(x)
+		let right = ir.f32CmpRight(x) if single else ir.fCmpRight(x)
+		let op = floatCompareOp(x)
+		let predicate = match op 'op'
+			cmpEq gives sseEqual
+			cmpNe gives sseNotEqual
+			cmpLt or
+			cmpGt gives sseLess
+			cmpLe or
+			cmpGe gives sseLessEqual
+		end 'op'
+		let traded = op == ir.CmpOp.cmpGt or op == ir.CmpOp.cmpGe
+		let mask = self.newTempOf(RegClass.xmm)
+		let compare = X64Form.cmpssRegRegImm8 if single else X64Form.cmpsdRegRegImm8
+		self.target(compare, a: mask, b: vregOf(right if traded else left), c: vregOf(left if traded else right), aux: 0, imm: predicate)
+		return mask
+	end 'x64CompareMask'
+
+	// x64FlagMask is the mask of the flags meeting holds: 1 where they do not, less 1. setcc, movzx and lea write no flags, so
+	// a reader after goes by the ones that stand.
+	function x64FlagMask(mutates self, holds MCond) returns MReg
+		let flag = self.newTemp()
+		self.emit(newConditional(X64Form.setccReg, cond: negated(holds), a: flag, ref: MRef.none, aux: 0))
+		let failed = self.newTemp()
+		self.target(X64Form.movzxRegReg8, a: failed, b: flag, c: noMReg, aux: 0, imm: 0)
+		let bits = self.define(X64Form.leaRegBaseDisp, b: failed, c: noMReg, aux: -1, imm: 0)
+		return self.defineXmm(X64Form.movqXmmReg, b: bits, c: noMReg)
+	end 'x64FlagMask'
 end 'Selector'
+
+// The predicates of cmpsd and cmpss, by their immediate. Not equal alone holds of an unordered pair.
+let sseEqual = 0 as FullRangeInt
+
+let sseLess = 1 as FullRangeInt
+
+let sseLessEqual = 2 as FullRangeInt
+
+let sseNotEqual = 4 as FullRangeInt
 
 // selectsOfOneCompare is how many selects in a row go by the flags of one comparison.
 let selectsOfOneCompare = 2 as Count
 
+// firstLaneEverywhere is the order of pshufd that gives its first 32-bit lane in all four.
+let firstLaneEverywhere = 0 as FullRangeInt
+
+function isFloatCompare(op ir.Opcode) returns bool
+	return op == ir.Opcode.opFCmp or op == ir.Opcode.opF32Cmp
+end 'isFloatCompare'
+
+// floatCompareOp is the comparison that x, of two doubles or two float32s, makes.
+function floatCompareOp(x ir.Instr) returns ir.CmpOp
+	return ir.f32CmpOp(x) if x.op == ir.Opcode.opF32Cmp else ir.fCmpOp(x)
+end 'floatCompareOp'
+
 function emitSelect(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	if sel.arch == ast.TargetArch.x64 and sel.inXmm(ins.dst) 'blend'
+		sel.x64Blend(fn, ins: ins)
+		return
+	end 'blend'
 	let holds = sel.readerFlags(fn, r: ir.selectCond(ins))
 	let result = sel.resultOf(ins.dst)
 	sel.selectInto(result, cond: holds, chosen: vregOf(ir.selectIfTrue(ins)), other: vregOf(ir.selectIfFalse(ins)))

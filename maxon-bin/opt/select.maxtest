@@ -289,6 +289,17 @@ function spanned(consumes f ir.IrFunction) returns ir.IrFunction
 	return out
 end 'spanned'
 
+// expectAddedUnder holds the one operation op of block b of f, from instruction from on, to being code of the statement at span.
+function expectAddedUnder(span ir.Word, f ir.IrFunction, b Count, from Count, op ir.Opcode, label String)
+	var made = 0 as Count
+	for k in from upto f.blockAt(b).endAt 'instrs'
+		if f.instrAt(k).op != op then continue 'instrs'
+		made = table.successor(made)
+		if ir.spanAt(f, k: k) != span then panic("{label}: an operation made for the branch is code of another statement")
+	end 'instrs'
+	if made != 1 then panic("{label}: {made} operations made for the branch, not 1")
+end 'expectAddedUnder'
+
 // expectBranchCompares holds the one comparison that the conversion of f adds to block b to being
 // code of the branch's statement.
 function expectBranchCompares(consumes f ir.IrFunction, b Count, label String)
@@ -297,13 +308,7 @@ function expectBranchCompares(consumes f ir.IrFunction, b Count, label String)
 	let own = g.blockAt(b).endAt
 	var converter = Converter.new()
 	if not converter.convert(g, floats: Array.create(0)) then panic("{label}: not converted")
-	var made = 0 as Count
-	for k in own upto g.blockAt(b).endAt 'instrs'
-		if g.instrAt(k).op != ir.Opcode.opCmp then continue 'instrs'
-		made = table.successor(made)
-		if ir.spanAt(g, k: k) != branch then panic("{label}: a comparison made for the branch is code of another statement")
-	end 'instrs'
-	if made != 1 then panic("{label}: {made} comparisons made for the branch, not 1")
+	expectAddedUnder(branch, f: g, b: b, from: own, op: ir.Opcode.opCmp, label: label)
 end 'expectBranchCompares'
 
 // updatedWhereFails is a function whose entry branches on x < y, or on x itself, past its side, which adds 1 to y.
@@ -371,6 +376,81 @@ test 'a proof of an operation of a side is gone where it runs on both ways'
 		if f.instrAt(k).op == ir.Opcode.opBin and ir.binProven(f.instrAt(k)) then panic("select: a sum made on both ways is still proven")
 	end 'instrs'
 end 'a proof of an operation of a side is gone where it runs on both ways'
+
+// OtherWord is what the way past the side passes where the side passes a float of a precision.
+enum OtherWord
+	sameFloat
+	fittingConstant
+	wideConstant
+	untoldWord
+end 'OtherWord'
+
+// halfFitting is a float32's word, 1.0, and pastSingle a word with a bit above the 32 of a float32.
+let halfFitting = 0x3F800000 as ir.Word
+
+let pastSingle = 0x100000000 as ir.Word
+
+// madeFloat is a float of the precision that the entry of a makes of the number value.
+function madeFloat(mutates a Aside, value ir.Word, single bool) returns ir.Reg
+	let number = a.b.konst(a.entry, value: value)
+	let float = a.b.b.f.newReg(ir.IrKind.kindScalar)
+	a.b.b.emit(a.entry, i: ir.newIntToF32(float, src: number, unsigned: false))
+	if single then return float
+	let widened = a.b.b.f.newReg(ir.IrKind.kindScalar)
+	a.b.b.emit(a.entry, i: ir.newF32Widen(widened, src: float))
+	return widened
+end 'madeFloat'
+
+// floatChoice is a function whose side passes a float of the precision to the join, where the other way passes other.
+function floatChoice(mutates p ast.Project, single bool, other OtherWord) returns ir.IrFunction
+	var a = Aside.make(p)
+	let float = madeFloat(a, value: 1, single: single)
+	let passed = match other 'other'
+		sameFloat gives madeFloat(a, value: 2, single: single)
+		fittingConstant gives a.b.konst(a.entry, value: halfFitting)
+		wideConstant gives a.b.konst(a.entry, value: pastSingle)
+		untoldWord gives a.y
+	end 'other'
+	a.branch(a.join, passes: ir.regs1(passed))
+	return a.finish(float)
+end 'floatChoice'
+
+// chosenKind converts f, with what its definitions show of floats, and gives the kind of its one choice, or a miss where the
+// branch stays.
+function chosenKind(p ast.Project, mutates f ir.IrFunction) returns ir.SelectKind throws ir.Miss
+	var shown = Array.create(0) as Array with bool
+	ir.floatRegisters(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f, shown: shown)
+	var converter = Converter.new()
+	if not converter.convert(f, floats: shown) then throw ir.Miss.notFound
+	for x in f.instrs 'instrs'
+		if x.op == ir.Opcode.opSelect then return ir.selectKind(x)
+	end 'instrs'
+	panic("select: a converted branch holds no choice")
+end 'chosenKind'
+
+// A select.f32 moves the 32 bits of a float32, so the other word of one is a float32 or a constant that fits them.
+test 'a float32 is chosen beside a float32 or a constant that fits one, and beside no other word'
+	for (other, made) in [(OtherWord.sameFloat, true), (OtherWord.fittingConstant, true), (OtherWord.wideConstant, false), (OtherWord.untoldWord, false)] 'others'
+		var p = ir.irProject()
+		var f = floatChoice(p, single: true, other: other)
+		let kind = try chosenKind(p, f: f) otherwise 'stays'
+			if made then panic("select: a float32 beside {other.name} is not chosen")
+			continue 'others'
+		end 'stays'
+		if not made or kind != ir.SelectKind.selectSingle then panic("select: a float32 beside {other.name} is chosen as {kind.name}")
+	end 'others'
+end 'a float32 is chosen beside a float32 or a constant that fits one, and beside no other word'
+
+// A word that nothing shows to be a float may join a double in a register, and the choice of the two is one of words, whose
+// result says no more of them than the join did.
+test 'a double beside a word that nothing shows to be a float is chosen as a word'
+	for (other, wanted) in [(OtherWord.sameFloat, ir.SelectKind.selectDouble), (OtherWord.wideConstant, ir.SelectKind.selectDouble), (OtherWord.untoldWord, ir.SelectKind.selectWord)] 'others'
+		var p = ir.irProject()
+		var f = floatChoice(p, single: false, other: other)
+		let kind = try chosenKind(p, f: f) otherwise panic("select: a double beside {other.name} is not chosen")
+		if kind != wanted then panic("select: a double beside {other.name} is chosen as {kind.name}, not {wanted.name}")
+	end 'others'
+end 'a double beside a word that nothing shows to be a float is chosen as a word'
 
 // The index of an element's address is arithmetic, which no choice waits for, and its array is read to make the address.
 test 'a choice that is the index of an element address is made, and one that is its array stays a branch'

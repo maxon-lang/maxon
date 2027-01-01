@@ -356,3 +356,17 @@ test 'removing a temporary executable of a coverage build removes the counts tha
 	if File.exists(counts) then panic("coverage: {counts.path} is left beside a removed executable")
 	made.ended()
 end 'removing a temporary executable of a coverage build removes the counts that its run writes beside it'
+
+// overflowingUpdateProgram updates a value on one way of a branch, where the update fails its check.
+let overflowingUpdateProgram = "typealias Gauge = int(-4 to 9)\n\ntypealias Flags = Array with bool\n\nfunction addOne(flags Flags) returns Gauge\n\tvar k = 9 as Gauge\n\tfor on in flags 'each'\n\t\tif on 'on'\n\t\t\tk = try k + 1 otherwise 'over'\n\t\t\t\treturn k\n\t\t\tend 'over'\n\t\tend 'on'\n\tend 'each'\n\treturn k\nend 'addOne'\n\nfunction main() returns ExitCode\n\tprint(\"\{addOne([false, true])\}\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'a side whose update fails has counted that it ran'
+	var made = TestDirectory.make("counter-plant", of: "overflowed")
+	var options = testOptions(made.process.options(project.findHome()))
+	options.debugInfo = true
+	options.coverage = true
+	let exe = stagedExecutable(made.path, name: "overflowed", target: options.target)
+	table.assertEqStr(printedByBuild(made, name: "overflowed", source: overflowingUpdateProgram, options: options), expected: "9\n", label: "what overflowed prints")
+	table.assertEqStr(pointCounts(exe), expected: "6:statement=1 7:statement=1 8:statement=2 8:then=1 9:statement=1 10:statement=1 8:implicitElse=1 14:statement=0 18:statement=1 19:statement=1 ", label: "the counts of overflowed")
+	made.ended()
+end 'a side whose update fails has counted that it ran'

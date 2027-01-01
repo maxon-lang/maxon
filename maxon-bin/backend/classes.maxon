@@ -3,10 +3,10 @@
 // operation wants its operands and its result in xmm registers, a constant, a load and a store take either (movsd moves a
 // word as mov does), a call, a parameter and a return want the class their float signature passes each value in, and
 // every other operation wants general ones. The registers that edges join, a block's parameters and the arguments passed
-// to them, are one class, the one more of their reads and writes want; a tie is general. Where a value meets an operand
-// of the other class after all (a float's bits that an integer operation reads, a float that a runtime entry takes as a
-// word), legalizeClasses moves it there by movq, so the choice decides how many moves the code has and never what it
-// computes.
+// to them, and those that a select joins, its result and its two words, are one class, the one more of their reads and
+// writes want; a tie is general. Where a value meets an operand of the other class after all (a float's bits that an
+// integer operation reads, a float that a runtime entry takes as a word), legalizeClasses moves it there by movq, so the
+// choice decides how many moves the code has and never what it computes.
 
 // ClassChoice is the state of the class analysis, kept from one function to the next: a union-find forest over the
 // function's registers, and by root the weight of its set, the reads and writes that want an xmm register less those
@@ -157,6 +157,7 @@ type ClassChoice
 			opF32ToInt then self.weighConversion(ir.f32ToIntSrc(x), general: x.dst)
 			opF32Widen then self.weighFloat(x.dst, left: ir.f32WidenSrc(x), right: ir.noReg)
 			opF64Narrow then self.weighFloat(x.dst, left: ir.f64NarrowSrc(x), right: ir.noReg)
+			opSelect then self.weighSelect(x)
 			opConst or
 			opLoadSlot or
 			opStoreSlot then return
@@ -231,7 +232,6 @@ type ClassChoice
 			opBodyAddress or
 			opBin or
 			opCmp or
-			opSelect or
 			opNeg or
 			opComplement or
 			opNot or
@@ -286,6 +286,15 @@ type ClassChoice
 			opCopy then self.wantsGprAll(f, x: x)
 		end 'op'
 	end 'weigh'
+
+	// weighSelect joins the result of a select with its two words, as an edge joins what it passes with a parameter, so that
+	// what reads them decides. Floats among them want xmm registers.
+	function weighSelect(mutates self, x ir.Instr)
+		self.wantsGpr(ir.selectCond(x))
+		self.join(x.dst, b: ir.selectIfTrue(x))
+		self.join(x.dst, b: ir.selectIfFalse(x))
+		if ir.selectKind(x) != ir.SelectKind.selectWord then self.weighFloat(x.dst, left: ir.selectIfTrue(x), right: ir.selectIfFalse(x))
+	end 'weighSelect'
 
 	// weighTerm joins each edge of block b's terminator with its target's parameters, and has what else the terminator
 	// reads (a condition, a switch's value, a returned value) want a general register, but a float the function returns,

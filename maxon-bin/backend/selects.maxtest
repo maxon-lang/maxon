@@ -81,22 +81,22 @@ end 'returnsSum'
 
 function returnsOrdered(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.Reg, op ir.CmpOp, unsigned bool)
 	let holds = built.cmpUnsigned(entry, op: op, left: x, right: y) if unsigned else built.cmp(entry, op: op, left: x, right: y)
-	let result = built.select(entry, cond: holds, ifTrue: x, ifFalse: y)
+	let result = built.select(entry, kind: ir.SelectKind.selectWord, cond: holds, ifTrue: x, ifFalse: y)
 	returns(built, block: entry, value: result)
 end 'returnsOrdered'
 
 // returnsGiven chooses y or 7 by x, which is no comparison.
 function returnsGiven(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.Reg)
 	let seven = built.konst(entry, value: 7)
-	let result = built.select(entry, cond: x, ifTrue: y, ifFalse: seven)
+	let result = built.select(entry, kind: ir.SelectKind.selectWord, cond: x, ifTrue: y, ifFalse: seven)
 	returns(built, block: entry, value: result)
 end 'returnsGiven'
 
 // extremes is the comparison `x < y` and, by it, the minimum of the two and their maximum.
 function extremes(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.Reg) returns (ir.Reg, ir.Reg, ir.Reg)
 	let below = built.cmp(entry, op: ir.CmpOp.cmpLt, left: x, right: y)
-	let low = built.select(entry, cond: below, ifTrue: x, ifFalse: y)
-	return (below, low, built.select(entry, cond: below, ifTrue: y, ifFalse: x))
+	let low = built.select(entry, kind: ir.SelectKind.selectWord, cond: below, ifTrue: x, ifFalse: y)
+	return (below, low, built.select(entry, kind: ir.SelectKind.selectWord, cond: below, ifTrue: y, ifFalse: x))
 end 'extremes'
 
 // returnsSpread returns the maximum of x and y less their minimum.
@@ -111,9 +111,9 @@ end 'returnsSpread'
 function choosesAndBranches(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.Reg, choices Count, counter CounterPlace)
 	let below = built.cmp(entry, op: ir.CmpOp.cmpLt, left: x, right: y)
 	countAt(built, block: entry, counter: counter, place: CounterPlace.first)
-	let low = built.select(entry, cond: below, ifTrue: x, ifFalse: y)
+	let low = built.select(entry, kind: ir.SelectKind.selectWord, cond: below, ifTrue: x, ifFalse: y)
 	countAt(built, block: entry, counter: counter, place: CounterPlace.between)
-	let high = built.select(entry, cond: below, ifTrue: y, ifFalse: x) if choices > 1 else x
+	let high = built.select(entry, kind: ir.SelectKind.selectWord, cond: below, ifTrue: y, ifFalse: x) if choices > 1 else x
 	countAt(built, block: entry, counter: counter, place: CounterPlace.last)
 	let yes = built.block()
 	let no = built.block()
@@ -129,7 +129,7 @@ end 'countAt'
 function returnsThree(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.Reg)
 	let (below, low, high) = extremes(built, entry: entry, x: x, y: y)
 	let five = built.konst(entry, value: 5)
-	let third = built.select(entry, cond: below, ifTrue: five, ifFalse: x)
+	let third = built.select(entry, kind: ir.SelectKind.selectWord, cond: below, ifTrue: five, ifFalse: x)
 	let sum = built.bin(entry, op: ir.BinOp.binAdd, left: low, right: high, fail: ir.noBlock)
 	returnsSum(built, block: entry, left: sum, right: third)
 end 'returnsThree'
@@ -137,7 +137,7 @@ end 'returnsThree'
 // returnsChoiceAndOther reads y again after choosing it or x, which nothing else reads: the choice takes x's register.
 function returnsChoiceAndOther(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.Reg)
 	let below = built.cmpUnsigned(entry, op: ir.CmpOp.cmpLt, left: x, right: y)
-	let low = built.select(entry, cond: below, ifTrue: x, ifFalse: y)
+	let low = built.select(entry, kind: ir.SelectKind.selectWord, cond: below, ifTrue: x, ifFalse: y)
 	returnsSum(built, block: entry, left: low, right: y)
 end 'returnsChoiceAndOther'
 
@@ -145,7 +145,7 @@ end 'returnsChoiceAndOther'
 function returnsAgainst(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.Reg, number ir.Word, first bool)
 	let k = built.konst(entry, value: number)
 	let holds = built.cmp(entry, op: ir.CmpOp.cmpGt, left: k if first else x, right: x if first else k)
-	let result = built.select(entry, cond: holds, ifTrue: x, ifFalse: y)
+	let result = built.select(entry, kind: ir.SelectKind.selectWord, cond: holds, ifTrue: x, ifFalse: y)
 	returns(built, block: entry, value: result)
 end 'returnsAgainst'
 
@@ -153,7 +153,7 @@ end 'returnsAgainst'
 function returnsApart(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.Reg)
 	let below = built.cmp(entry, op: ir.CmpOp.cmpLt, left: x, right: y)
 	let sum = built.bin(entry, op: ir.BinOp.binAdd, left: x, right: y, fail: ir.noBlock)
-	let result = built.select(entry, cond: below, ifTrue: sum, ifFalse: y)
+	let result = built.select(entry, kind: ir.SelectKind.selectWord, cond: below, ifTrue: sum, ifFalse: y)
 	returns(built, block: entry, value: result)
 end 'returnsApart'
 
@@ -171,9 +171,9 @@ function returnsPressed(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.
 		sums.push(built.bin(entry, op: ir.BinOp.binAdd, left: x, right: k, fail: ir.noBlock))
 	end 'sums'
 	let below = built.cmp(entry, op: ir.CmpOp.cmpLt, left: x, right: y)
-	let low = built.select(entry, cond: below, ifTrue: x, ifFalse: y)
+	let low = built.select(entry, kind: ir.SelectKind.selectWord, cond: below, ifTrue: x, ifFalse: y)
 	let zero = built.konst(entry, value: 0)
-	var total = built.select(entry, cond: below, ifTrue: zero, ifFalse: try sums.get(0) otherwise panic("no sum"))
+	var total = built.select(entry, kind: ir.SelectKind.selectWord, cond: below, ifTrue: zero, ifFalse: try sums.get(0) otherwise panic("no sum"))
 	total = built.bin(entry, op: ir.BinOp.binAdd, left: total, right: low, fail: ir.noBlock)
 	for r in sums 'summed'
 		total = built.bin(entry, op: ir.BinOp.binAdd, left: total, right: r, fail: ir.noBlock)
@@ -372,10 +372,343 @@ test 'selects give the words that their branches would, run as wasm32'
 	let wasmtime = try project.vendoredTool("wasmtime") otherwise return
 	var p = wasmProject()
 	let fns = selectingProgram(p)
+	expectEndsWell(p, fns: fns, wasmtime: wasmtime, name: "selects")
+end 'selects give the words that their branches would, run as wasm32'
+
+// expectEndsWell runs the program of fns under wasmtime: a main of wasm32 ends the process with success whatever it
+// returns, so a wrong word is its trap alone.
+function expectEndsWell(mutates p ast.Project, fns ir.IrFunctionList, wasmtime String, name String)
 	let main = try fns.get(0) otherwise panic("no main")
 	let linked = linkIr(p, fns: fns, entry: main.decl, count: false)
-	let out = runUnderWasmtime(linked.image, runner: wasmtime, name: "selects")
-	// A main of wasm32 ends the process with success whatever it returns, so a wrong word is its trap alone.
+	let out = runUnderWasmtime(linked.image, runner: wasmtime, name: name)
 	let ended = target.endWords(out.status)
 	if ended != target.endWords(TerminationStatus.exited(0)) then panic("the program {ended}: {out.stderr}")
-end 'selects give the words that their branches would, run as wasm32'
+end 'expectEndsWell'
+
+typealias Places = Array with Count
+
+// Floated is a function that chooses between two floats, or by a comparison of floats.
+enum Floated
+	minimum
+	maximum
+	atLeast
+	unequal
+	equal
+	singleMinimum
+	byWords
+	oneCompare
+	oneWordCompare
+	singleCompareOfDoubles
+	wordsByFloats
+
+	// params is how many parameters the function takes: what it compares, and, where it does not choose between those, the
+	// two that it chooses between after them.
+	function params() returns Count
+		return match self 'shape'
+			minimum or
+			maximum or
+			atLeast or
+			unequal or
+			equal or
+			singleMinimum or
+			oneCompare gives 2
+			byWords or
+			oneWordCompare or
+			singleCompareOfDoubles or
+			wordsByFloats gives 4
+		end 'shape'
+	end 'params'
+
+	// floatPlaces are the parameters that are floats.
+	function floatPlaces() returns Places
+		return match self 'shape'
+			minimum or
+			maximum or
+			atLeast or
+			unequal or
+			equal or
+			singleMinimum or
+			oneCompare or
+			wordsByFloats gives [0, 1] as Places
+			byWords or
+			oneWordCompare gives [2, 3] as Places
+			singleCompareOfDoubles gives [0, 1, 2, 3] as Places
+		end 'shape'
+	end 'floatPlaces'
+end 'Floated'
+
+// Signature is how a Floated passes its floats: as floats, or as the words that hold their bits, which a caller of words gives.
+enum Signature
+	floats
+	words
+end 'Signature'
+
+function comparesFloats(mutates built ir.BpFn, block ir.BlockID, op ir.CmpOp, left ir.Reg, right ir.Reg, single bool) returns ir.Reg
+	let holds = built.b.f.newReg(ir.IrKind.kindScalar)
+	built.b.emit(block, i: ir.newF32Cmp(holds, op: op, left: left, right: right) if single else ir.newFCmp(holds, op: op, left: left, right: right))
+	return holds
+end 'comparesFloats'
+
+// swappedQuotient is y over x where cond holds and x over y where not, both chosen by cond.
+function swappedQuotient(mutates built ir.BpFn, entry ir.BlockID, cond ir.Reg, x ir.Reg, y ir.Reg) returns ir.Reg
+	let over = built.select(entry, kind: ir.SelectKind.selectDouble, cond: cond, ifTrue: y, ifFalse: x)
+	let under = built.select(entry, kind: ir.SelectKind.selectDouble, cond: cond, ifTrue: x, ifFalse: y)
+	let result = built.b.f.newReg(ir.IrKind.kindScalar)
+	built.b.emit(entry, i: ir.newFBin(result, op: ir.FBinOp.fBinDiv, left: over, right: under))
+	return result
+end 'swappedQuotient'
+
+// floatedResult is what the function of shape gives of its parameters: x and y, or, of four, a and b compared and x and y chosen.
+function floatedResult(mutates built ir.BpFn, shape Floated, entry ir.BlockID, params ir.RegList) returns ir.Reg
+	let a = try params.get(0) otherwise panic("no first parameter")
+	let b = try params.get(1) otherwise panic("no second parameter")
+	var x = a
+	var y = b
+	if shape.params() == 4 'apart'
+		x = try params.get(2) otherwise panic("no third parameter")
+		y = try params.get(3) otherwise panic("no fourth parameter")
+	end 'apart'
+	var op = ir.CmpOp.cmpLt
+	match shape 'test'
+		maximum then op = ir.CmpOp.cmpGt
+		atLeast or
+		singleCompareOfDoubles then op = ir.CmpOp.cmpGe
+		unequal then op = ir.CmpOp.cmpNe
+		equal then op = ir.CmpOp.cmpEq
+		minimum or
+		singleMinimum or
+		byWords or
+		oneCompare or
+		oneWordCompare or
+		wordsByFloats then break 'test'
+	end 'test'
+	var holds = a
+	if shape == Floated.byWords or shape == Floated.oneWordCompare 'words'
+		holds = built.cmp(entry, op: op, left: a, right: b)
+	end 'words' else 'floats'
+		holds = comparesFloats(built, block: entry, op: op, left: a, right: b, single: shape == Floated.singleMinimum or shape == Floated.singleCompareOfDoubles)
+	end 'floats'
+	if shape == Floated.oneCompare or shape == Floated.oneWordCompare then return swappedQuotient(built, entry: entry, cond: holds, x: x, y: y)
+	var kind = ir.SelectKind.selectDouble
+	if shape == Floated.singleMinimum then kind = ir.SelectKind.selectSingle
+	if shape == Floated.wordsByFloats then kind = ir.SelectKind.selectWord
+	return built.select(entry, kind: kind, cond: holds, ifTrue: x, ifFalse: y)
+end 'floatedResult'
+
+function declareFloated(mutates p ast.Project, name String, shape Floated) returns ast.FuncID
+	var convs = ir.ConvList.create(0)
+	for _ in 0 upto shape.params() 'params'
+		convs.push(ast.Convention.convLet)
+	end 'params'
+	return ir.interpFunction(p, name: name, convs: convs)
+end 'declareFloated'
+
+function floatedFunction(decl ast.FuncID, shape Floated, signature Signature, level ast.CpuLevel) returns ir.IrFunction
+	var b = ir.Builder.new()
+	b.start(decl, name: "", paramCount: shape.params())
+	var built = ir.BpFn.of(b, decl: decl)
+	let entry = built.block()
+	var params = ir.RegList.create(0)
+	for i in 0 upto shape.params() 'params'
+		params.push(built.loadedParam(entry, param: i))
+	end 'params'
+	if signature == Signature.floats 'signed'
+		for place in shape.floatPlaces() 'places'
+			built.b.f.floatParams = table.withArg(built.b.f.floatParams, place: place, places: shape.params(), wide: built.b.f.wideArgs)
+		end 'places'
+		built.b.f.floatResult = shape != Floated.wordsByFloats
+	end 'signed'
+	built.b.f.level = level
+	let result = floatedResult(built, shape: shape, entry: entry, params: params)
+	returns(built, block: entry, value: result)
+	return built.b.finish()
+end 'floatedFunction'
+
+function floatedCode(machine ast.Target, shape Floated, level ast.CpuLevel) returns String
+	var p = ir.irProject(target: machine.clone())
+	let decl = declareFloated(p, name: "main", shape: shape)
+	return Hex.encode(bodyCode(unitOf(p, f: floatedFunction(decl, shape: shape, signature: Signature.floats, level: level))))
+end 'floatedCode'
+
+// expectFloated holds the code of a Floated to the bytes of x64 at the baseline and of arm64.
+function expectFloated(shape Floated, x64 String, arm64 String)
+	let got64 = floatedCode(ast.Target.linuxX64(), shape: shape, level: ast.CpuLevel.baseline)
+	if got64 != x64 then panic("{shape.name} on x64-linux: the code is {got64}, and {x64} was expected")
+	let gotArm = floatedCode(ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux), shape: shape, level: ast.CpuLevel.baseline)
+	if gotArm != arm64 then panic("{shape.name} on arm64-linux: the code is {gotArm}, and {arm64} was expected")
+end 'expectFloated'
+
+test 'a select of two floats by a comparison of them is a mask and a blend on x64 and fcmp and fcsel on arm64'
+	// movaps xmm0, x; cmpltsd xmm0, y; blendvpd -- fcmp d0, d1; fcsel d0, d0, d1, lo
+	expectFloated(Floated.minimum, x64: "0f28d00f28c2f20fc2c101660f3815ca0f28c1c3", arm64: "0020611e003c611ec0035fd6")
+	// Greater is less with the operands traded: cmpltsd y, x -- fcsel gt
+	expectFloated(Floated.maximum, x64: "0f28d00f28c1f20fc2c201660f3815ca0f28c1c3", arm64: "0020611e00cc611ec0035fd6")
+	// cmplesd y, x -- fcsel ge
+	expectFloated(Floated.atLeast, x64: "0f28d00f28c1f20fc2c202660f3815ca0f28c1c3", arm64: "0020611e00ac611ec0035fd6")
+	// cmpneqsd, which holds of an unordered pair -- fcsel ne
+	expectFloated(Floated.unequal, x64: "0f28d00f28c2f20fc2c104660f3815ca0f28c1c3", arm64: "0020611e001c611ec0035fd6")
+	// cmpeqsd -- fcsel eq
+	expectFloated(Floated.equal, x64: "0f28d00f28c2f20fc2c100660f3815ca0f28c1c3", arm64: "0020611e000c611ec0035fd6")
+	// cmpltss; blendvps -- fcmp s0, s1; fcsel d0, d0, d1, lo
+	expectFloated(Floated.singleMinimum, x64: "0f28d00f28c2f30fc2c101660f3814ca0f28c1c3", arm64: "0020211e003c611ec0035fd6")
+end 'a select of two floats by a comparison of them is a mask and a blend on x64 and fcmp and fcsel on arm64'
+
+test 'a select of two floats by a comparison of words makes its mask of the flags on x64 and goes by them on arm64'
+	// cmp rcx, rdx; setge al; movzx; lea rax, [rax-1]; movq xmm0, rax; blendvpd -- cmp x0, x1; fcsel d0, d0, d1, lt
+	expectFloated(Floated.byWords, x64: "0f28d04839d10f9dc0480fb6c0488d40ff66480f6ec0660f3815ca0f28c1c3", arm64: "1f0001eb00bc611ec0035fd6")
+end 'a select of two floats by a comparison of words makes its mask of the flags on x64 and goes by them on arm64'
+
+test 'two selects of one comparison make one mask on x64 and go by one fcmp or cmp on arm64'
+	// one cmpltsd, its mask copied to xmm0 before each blendvpd -- one fcmp, two fcsel
+	expectFloated(Floated.oneCompare, x64: "0f28d00f28daf20fc2d9010f28c30f28e2660f3815e10f28c3660f3815caf20f5ee10f28c4c3", arm64: "0020611e223c601e003c611e4018601ec0035fd6")
+	// one cmp, setge, movzx, lea and movq, two blendvpd -- one cmp, two fcsel
+	expectFloated(Floated.oneWordCompare, x64: "0f28d04839d10f9dc0480fb6c0488d40ff66480f6ed80f28c30f28e2660f3815e10f28c3660f3815caf20f5ee10f28c4c3", arm64: "1f0001eb22bc601e00bc611e4018601ec0035fd6")
+end 'two selects of one comparison make one mask on x64 and go by one fcmp or cmp on arm64'
+
+test 'a comparison and the words it chooses between may be floats of different widths, or words'
+	// cmpless xmm1, xmm0; pshufd xmm0, xmm1, 0, the mask of 32 bits in all of 64; blendvpd -- fcmp s0, s1; fcsel d0, d2, d3, ge
+	expectFloated(Floated.singleCompareOfDoubles, x64: "f30fc2c802660f70c100660f3815da0f28c3c3", arm64: "0020211e40ac631ec0035fd6")
+	// Words chosen by floats: ucomisd; seta; movzx; test; cmovne -- fcmp d0, d1; csel x0, x0, x1, lo
+	expectFloated(Floated.wordsByFloats, x64: "660f2ec80f97c0480fb6c04885c0480f45d14989d0c3", arm64: "0020611e0030819ac0035fd6")
+end 'a comparison and the words it chooses between may be floats of different widths, or words'
+
+test 'wasm32 selects the first of two floats where their comparison holds'
+	// The words to locals; f64.lt of both read as doubles, then local.get x; local.get y; local.get c; i64.const 0; i64.ne; select
+	var p = wasmProject()
+	let decl = declareFloated(p, name: "main", shape: Floated.minimum)
+	expectHandSingleCode(p, f: floatedFunction(decl, shape: Floated.minimum, signature: Signature.floats, level: ast.CpuLevel.baseline), expected: "20002102200121032002bf2003bf63ad21042002200320044200521b2105200542000f", label: "a float minimum on wasm32")
+end 'wasm32 selects the first of two floats where their comparison holds'
+
+// expectFloatedAtAvx2 holds the code of a Floated in a function at level avx2, whose xmm instructions are their VEX twins.
+function expectFloatedAtAvx2(shape Floated, x64 String)
+	let got = floatedCode(ast.Target.linuxX64(), shape: shape, level: ast.CpuLevel.avx2)
+	if got != x64 then panic("{shape.name} on x64-linux at avx2: the code is {got}, and {x64} was expected")
+end 'expectFloatedAtAvx2'
+
+test 'a function at level avx2 blends in VEX, its mask still in xmm0'
+	// vcmpltsd xmm0, xmm2, xmm1; vblendvpd xmm0, xmm1, xmm2, xmm0
+	expectFloatedAtAvx2(Floated.minimum, x64: "c5f828d0c5ebc2c101c4e3714bc200c3")
+	expectFloatedAtAvx2(Floated.oneCompare, x64: "c5f828d0c5ebc2d901c5f828c3c4e3694be100c5f828c3c4e3714bc200c5db5ec0c3")
+end 'a function at level avx2 blends in VEX, its mask still in xmm0'
+
+// The bits of the doubles and the float32s that the runs pass.
+let bitsOfOne = 4607182418800017408 as ir.Word
+
+let bitsOfTwo = 4611686018427387904 as ir.Word
+
+let bitsOfFour = 4616189618054758400 as ir.Word
+
+let bitsOfZero = 0 as ir.Word
+
+let bitsOfNegativeZero = -9223372036854775808 as ir.Word
+
+let bitsOfNaN = 9221120237041090560 as ir.Word
+
+let bitsOfSingleOne = 1065353216 as ir.Word
+
+let bitsOfSingleTwo = 1073741824 as ir.Word
+
+let bitsOfSingleNaN = 2143289344 as ir.Word
+
+// FloatCall is one run of a Floated with the words of its parameters and the word it gives.
+type FloatCall
+	var shape as Floated
+	var args as ir.WordList
+	var want as ir.Word
+
+	static function of(shape Floated, consumes args ir.WordList, want ir.Word) returns FloatCall
+		return FloatCall{shape: shape, args: args, want: want}
+	end 'of'
+end 'FloatCall'
+
+typealias FloatCalls = Array with FloatCall
+
+// ofTwo adds the calls of a shape of two parameters: 1 and 2, 2 and 1, a NaN on each side and the two zeros each way.
+function ofTwo(mutates calls FloatCalls, shape Floated, wants ir.WordList)
+	let pairs = [(bitsOfOne, bitsOfTwo), (bitsOfTwo, bitsOfOne), (bitsOfNaN, bitsOfOne), (bitsOfOne, bitsOfNaN), (bitsOfNegativeZero, bitsOfZero), (bitsOfZero, bitsOfNegativeZero)]
+	var at = 0 as Count
+	for (x, y) in pairs 'pairs'
+		calls.push(FloatCall.of(shape, args: ir.WordList from [x, y], want: try wants.get(at) otherwise panic("a pair with no word wanted")))
+		at = table.successor(at)
+	end 'pairs'
+end 'ofTwo'
+
+// ofFour adds a call of a shape of four parameters.
+function ofFour(mutates calls FloatCalls, shape Floated, a ir.Word, b ir.Word, x ir.Word, y ir.Word, want ir.Word)
+	calls.push(FloatCall.of(shape, args: ir.WordList from [a, b, x, y], want: want))
+end 'ofFour'
+
+function floatCalls() returns FloatCalls
+	var calls = FloatCalls.create(0)
+	ofTwo(calls, shape: Floated.minimum, wants: ir.WordList from [bitsOfOne, bitsOfOne, bitsOfOne, bitsOfNaN, bitsOfZero, bitsOfNegativeZero])
+	ofTwo(calls, shape: Floated.maximum, wants: ir.WordList from [bitsOfTwo, bitsOfTwo, bitsOfOne, bitsOfNaN, bitsOfZero, bitsOfNegativeZero])
+	ofTwo(calls, shape: Floated.atLeast, wants: ir.WordList from [bitsOfTwo, bitsOfTwo, bitsOfOne, bitsOfNaN, bitsOfNegativeZero, bitsOfZero])
+	ofTwo(calls, shape: Floated.unequal, wants: ir.WordList from [bitsOfOne, bitsOfTwo, bitsOfNaN, bitsOfOne, bitsOfZero, bitsOfNegativeZero])
+	ofTwo(calls, shape: Floated.equal, wants: ir.WordList from [bitsOfTwo, bitsOfOne, bitsOfOne, bitsOfNaN, bitsOfNegativeZero, bitsOfZero])
+	ofFour(calls, shape: Floated.byWords, a: 3, b: 9, x: bitsOfNaN, y: bitsOfOne, want: bitsOfNaN)
+	ofFour(calls, shape: Floated.byWords, a: 9, b: 3, x: bitsOfNaN, y: bitsOfNegativeZero, want: bitsOfNegativeZero)
+	calls.push(FloatCall.of(Floated.singleMinimum, args: ir.WordList from [bitsOfSingleOne, bitsOfSingleTwo], want: bitsOfSingleOne))
+	calls.push(FloatCall.of(Floated.singleMinimum, args: ir.WordList from [bitsOfSingleNaN, bitsOfSingleOne], want: bitsOfSingleOne))
+	calls.push(FloatCall.of(Floated.singleMinimum, args: ir.WordList from [bitsOfSingleOne, bitsOfSingleNaN], want: bitsOfSingleNaN))
+	calls.push(FloatCall.of(Floated.oneCompare, args: ir.WordList from [bitsOfOne, bitsOfTwo], want: bitsOfTwo))
+	calls.push(FloatCall.of(Floated.oneCompare, args: ir.WordList from [bitsOfFour, bitsOfOne], want: bitsOfFour))
+	ofFour(calls, shape: Floated.oneWordCompare, a: 3, b: 9, x: bitsOfOne, y: bitsOfTwo, want: bitsOfTwo)
+	ofFour(calls, shape: Floated.oneWordCompare, a: 9, b: 3, x: bitsOfFour, y: bitsOfOne, want: bitsOfFour)
+	ofFour(calls, shape: Floated.singleCompareOfDoubles, a: bitsOfSingleTwo, b: bitsOfSingleOne, x: bitsOfNegativeZero, y: bitsOfNaN, want: bitsOfNegativeZero)
+	ofFour(calls, shape: Floated.singleCompareOfDoubles, a: bitsOfSingleNaN, b: bitsOfSingleOne, x: bitsOfNegativeZero, y: bitsOfNaN, want: bitsOfNaN)
+	ofFour(calls, shape: Floated.wordsByFloats, a: bitsOfOne, b: bitsOfTwo, x: 5, y: 7, want: 5)
+	ofFour(calls, shape: Floated.wordsByFloats, a: bitsOfNaN, b: bitsOfTwo, x: 5, y: 7, want: 7)
+	return calls
+end 'floatCalls'
+
+// floatedProgram is a main that runs every call of floatCalls of a function at level, and returns 42 where each gives its word.
+function floatedProgram(mutates p ast.Project, level ast.CpuLevel) returns ir.IrFunctionList
+	var fns = ir.IrFunctionList.create(0)
+	var callees = ast.FuncIDList.create(0)
+	for shape in Floated.allCases 'shapes'
+		let decl = declareFloated(p, name: shape.name, shape: shape)
+		callees.push(decl)
+		fns.push(floatedFunction(decl, shape: shape, signature: Signature.words, level: level))
+	end 'shapes'
+	let main = addFunction(p, name: "main", errTy: ast.noType)
+	let calls = floatCalls()
+	var b = ir.FnBuilder.new(main, name: "main", paramCount: 0)
+	let fail = ir.block(calls.count() + 1)
+	var at = 0 as Count
+	for call in calls 'calls'
+		var args = ir.RegList.create(0)
+		for word in call.args 'args'
+			args.push(b.constant(word))
+		end 'args'
+		let callee = try callees.get(call.shape.ordinal) otherwise panic("no function of the shape")
+		let given = b.call(callee, args: args, errReg: ir.noReg)
+		let wanted = b.constant(call.want)
+		let right = b.cmp(ir.CmpOp.cmpEq, left: given, right: wanted, unsigned: false)
+		at = table.successor(at)
+		b.finish(ir.newBranch(right, ifTrue: ir.block(at), ifFalse: fail))
+	end 'calls'
+	let answer = b.constant(42)
+	b.finish(ir.newRet(answer))
+	b.finish(ir.newTrap())
+	fns.insert(0, value: b.f)
+	return fns
+end 'floatedProgram'
+
+function runFloated(level ast.CpuLevel, name String)
+	var p = ir.irProject()
+	let fns = floatedProgram(p, level: level)
+	let main = try fns.get(0) otherwise panic("no main")
+	runIr(p, fns: fns, entry: main.decl, count: false, name: name, expectedCode: 42, expectedOutput: "")
+end 'runFloated'
+
+test 'selects of floats give the words that their branches would, run on the host'
+	runFloated(ast.CpuLevel.baseline, name: "maxon_float_selects.exe")
+	if hostHasAvx2() then runFloated(ast.CpuLevel.avx2, name: "maxon_float_selects_avx2.exe")
+end 'selects of floats give the words that their branches would, run on the host'
+
+test 'selects of floats give the words that their branches would, run as wasm32'
+	let wasmtime = try project.vendoredTool("wasmtime") otherwise return
+	var p = wasmProject()
+	let fns = floatedProgram(p, level: ast.CpuLevel.baseline)
+	expectEndsWell(p, fns: fns, wasmtime: wasmtime, name: "floatselects")
+end 'selects of floats give the words that their branches would, run as wasm32'

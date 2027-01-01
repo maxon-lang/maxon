@@ -266,6 +266,21 @@ typealias Operands = Array with Operand
 
 typealias Bytes = Array with Count
 
+// TwinPlace is where the VEX twin of a legacy form stands: in the map and at the opcode of the form, or where a maskTwin row
+// says, for a form that reads a mask in xmm0, which the twin names in the high bits of a byte after the rest.
+union TwinPlace
+	unmoved
+	moved(escape VexEscape, opcode Count)
+
+	// of is the map and the opcode of the twin of a form whose own map and opcode are these.
+	function of(escape VexEscape, opcode Count) returns (VexEscape, Count)
+		return match self 'place'
+			unmoved gives (escape, opcode)
+			moved(map, code) gives (map, code)
+		end 'place'
+	end 'of'
+end 'TwinPlace'
+
 // Form is one instruction with one shape of operands, and the line of its row, or of its legacy form for a twin.
 type Form
 	var core as insn.Form
@@ -283,9 +298,10 @@ type Form
 	var legacyOnly as bool
 	var commutes as bool
 	var narrowsSelf as bool
+	var twinPlace as TwinPlace
 
 	static function named(consumes name String, consumes mnemonic String, line Count) returns Form
-		return Form{core: insn.Form.named(name, line: line), mnemonic: mnemonic, operands: Operands.create(0), prefix: Bytes.create(0), rexW: false, vex: VexSaid.legacy, mergesDest: false, opcode: Bytes.create(0), modrm: ModRmSaid.unwritten, merges: false, legacyOnly: false, commutes: false, narrowsSelf: false}
+		return Form{core: insn.Form.named(name, line: line), mnemonic: mnemonic, operands: Operands.create(0), prefix: Bytes.create(0), rexW: false, vex: VexSaid.legacy, mergesDest: false, opcode: Bytes.create(0), modrm: ModRmSaid.unwritten, merges: false, legacyOnly: false, commutes: false, narrowsSelf: false, twinPlace: TwinPlace.unmoved}
 	end 'named'
 
 	// addOperand adds an operand, and the registers its encoder takes: a register, or a memory operand's base and index.
@@ -399,6 +415,7 @@ enum RowKind
 	operand = tsv.Shape.of(7)
 	twins = tsv.Shape.of(1)
 	named = tsv.Shape.of(3)
+	maskTwin = tsv.Shape.of(3)
 	wide = tsv.Shape.of(2)
 	choice = tsv.Shape.of(3)
 	sequence = tsv.Shape.of(2)
@@ -496,6 +513,19 @@ type Reading
 		throw insn.Problem.at(arch, line: row.line, what: "{owner} is not the form or sequence above")
 	end 'addOperand'
 
+	// setMaskTwin reads a maskTwin row into the form above it, which the row names.
+	function setMaskTwin(mutates self, row tsv.Row) throws insn.Problem
+		let owner = row.column(1)
+		if ownerForm and base.count() > 0 'form'
+			var last = base.pop()
+			let named = last.core.name == owner
+			if named then try readMaskTwin(last, cell: row.column(2), line: row.line)
+			base.push(last)
+			if named then return
+		end 'form'
+		throw insn.Problem.at(arch, line: row.line, what: "{owner} is not the form above")
+	end 'setMaskTwin'
+
 	function addTwins(mutates self, row tsv.Row) throws insn.Problem
 		if twinsAt.isSeen() then throw insn.Problem.at(arch, line: row.line, what: "a second twins row")
 		twinsAt = TwinsAt.before(base.count())
@@ -538,6 +568,7 @@ function readTable(src String, file target.RegisterFile) returns Table throws in
 			operand then try r.addOperand(t.sequences, row: row)
 			twins then try r.addTwins(row)
 			named then try insn.readNamed(arch, named: t.named, row: row)
+			maskTwin then try r.setMaskTwin(row)
 			wide then t.addWide(row)
 			choice then t.choices.push(Choice.make(row.column(1), alternatives: tsv.words(row.column(2)), line: row.line))
 			sequence then r.addSequence(t.sequences, row: row)
@@ -589,6 +620,14 @@ function readForm(row tsv.Row) returns Form throws insn.Problem
 	end 'flags'
 	return f
 end 'readForm'
+
+// readMaskTwin reads the opcode of a form's VEX twin, its three bytes with the escape of its map.
+function readMaskTwin(mutates f Form, cell String, line Count) throws insn.Problem
+	let bytes = try hexBytes(cell, line: line)
+	if bytes.count() != 3 or bytes.get(0) != opcodeHigh then throw insn.Problem.at(arch, line: line, what: "{cell} is no opcode with an escape of two bytes")
+	let escape = try escapeOf(bytes.get(1), f: f, line: line)
+	f.twinPlace = TwinPlace.moved(escape, opcode: bytes.get(2))
+end 'readMaskTwin'
 
 let wideWord = "256"
 

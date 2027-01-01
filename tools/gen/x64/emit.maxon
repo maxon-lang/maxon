@@ -104,7 +104,8 @@ function vexEncodingText(f Form) returns String
 	var w = "W0"
 	if f.rexW then w = "W1"
 	let op = try f.opcode.get(0) otherwise panic("x64: a VEX form with no opcode")
-	return "VEX.{length}{pp}.{escape}.{w} {op:02X}{modrmText(f)}"
+	let maskByte = " /is4" if namesMask(f) else ""
+	return "VEX.{length}{pp}.{escape}.{w} {op:02X}{modrmText(f)}{maskByte}"
 end 'vexEncodingText'
 
 // encoderName is the name of a form's encoder.
@@ -146,8 +147,20 @@ function emitForm(consumes b String, f Form) returns String throws insn.Problem
 			w = "{w}\twriteImm32(code, value: {o.name})\n"
 		end 'rel'
 	end 'ops'
+	if f.vex.isWritten() and namesMask(f) then w = "{w}\tcode.push(0x{maskInXmm0:02X})\n"
 	return endFunction(w, name: f.core.name)
 end 'emitForm'
+
+// maskInXmm0 is the byte after the rest of a VEX form that names xmm0 as its mask, in its high bits.
+let maskInXmm0 = 0 as Count
+
+// namesMask is whether the VEX twin of a form, which has the form's place, names a mask register in a byte after the rest.
+function namesMask(f Form) returns bool
+	return match f.twinPlace 'place'
+		unmoved gives false
+		moved gives true
+	end 'place'
+end 'namesMask'
 
 // FieldRegisters are the registers a form's operands put in the fields of a REX or a VEX prefix: those of the reg field,
 // the index and the r/m field of a memory operand, and the opcode's, each rax where the form has none.
