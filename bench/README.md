@@ -729,3 +729,15 @@ Known items not done, by their size a handshake:
 - The handshake allocates 5,762 times (276 KB) where Go's allocates 830 times (74 KB): of what is avoidable by ownership, the
   DER and X.509 readers clone the bytes they only read (466 a handshake), `TlsReader` clones its buffer for each sub-vector
   (161), and the records' constructors clone their parameters (about 100, with Map growth), about 8 µs; the rest is inherent.
+
+## ffi: what crossing to C costs
+
+`bench/ffi/ffi.maxon` times the ways across the safe FFI ([Foreign Libraries](../docs/LANGUAGE_REFERENCE.md#foreign-libraries))
+over the system's C library on Windows, Linux and macOS: a call of `abs`, a callback (a `qsort` of 10,000 numbers over its
+comparisons), and 8 MiB lent, lent and copied by C, lent with `mutates` and written into a block with `writeBlock`. It prints
+the time of one of each, the best of five batches. No `benchrun` verb drives it:
+
+```sh
+./maxon-bin/.maxon/maxon build bench/ffi/ffi.maxon --output=bin/ffi
+bin/ffi
+```

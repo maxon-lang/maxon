@@ -1,0 +1,46 @@
+// The worker of a foreign value pushes no autorelease pool, so nothing drains what a C function autoreleases: an object that was
+// retained and then autoreleased keeps both counts over later calls. A CFMutableData is an object of the heap, no tagged
+// pointer and no constant: its count is 1 where it is made, CFRetain moves it, and two of them have two addresses.
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// native-only: foreignLibrary
+//> made: 1, two of their own: true
+//> retained: 2
+//> autoreleased, some calls later: 2, length 3
+
+typealias Octet = int(0 to u8.max) implements CUint8
+
+typealias Octets = Array with Octet
+
+foreign type Core has library "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+	foreign function CFDataCreateMutable(allocator ForeignPointer, capacity CLong) returns ForeignPointer
+	foreign function CFDataAppendBytes(data ForeignPointer, bytes Octets, length CLong)
+	foreign function CFDataGetLength(data ForeignPointer) returns CLong
+	foreign function CFRetain(object ForeignPointer) returns ForeignPointer
+	foreign function CFRelease(object ForeignPointer)
+	foreign function CFAutorelease(object ForeignPointer) returns ForeignPointer
+	foreign function CFGetRetainCount(object ForeignPointer) returns CLong
+end 'Core'
+
+function show(mutates core Core) throws ForeignError
+	let data = try core.CFDataCreateMutable(ForeignPointer.none, capacity: 0)
+	let other = try core.CFDataCreateMutable(ForeignPointer.none, capacity: 0)
+	print("made: {try core.CFGetRetainCount(data)}, two of their own: {data != other}\n")
+	try core.CFRelease(other)
+	_ = try core.CFRetain(data)
+	print("retained: {try core.CFGetRetainCount(data)}\n")
+	_ = try core.CFAutorelease(data)
+	try core.CFDataAppendBytes(data, bytes: [1, 2, 3], length: 3)
+	let length = try core.CFDataGetLength(data)
+	let later = try core.CFDataCreateMutable(ForeignPointer.none, capacity: 0)
+	try core.CFRelease(later)
+	print("autoreleased, some calls later: {try core.CFGetRetainCount(data)}, length {length}\n")
+end 'show'
+
+function main() returns ExitCode
+	var core = try Core.open() otherwise panic("a worker did not start")
+	try show(core) otherwise (e) 'failed'
+		print("failed: {e}\n")
+	end 'failed'
+	core.close()
+	return 0
+end 'main'

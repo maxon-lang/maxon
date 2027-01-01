@@ -1,0 +1,60 @@
+// A program declares libobjc's push and pop of an autorelease pool like any other C functions, with a foreign pointer for the
+// pool, which the pop ends. What CFAutorelease took between the two is released at the pop and not before it, and the count
+// that the program holds itself stays, so the object is still read. A CFMutableData is an object of the heap, no tagged
+// pointer and no constant: its count is 1 where it is made, CFRetain moves it, and two of them have two addresses.
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// native-only: foreignLibrary
+//> made: 1, two of their own: true
+//> between the push and the pop: 2, after the pop: 1, length 3
+
+typealias Octet = int(0 to u8.max) implements CUint8
+
+typealias Octets = Array with Octet
+
+foreign pointer Pool
+
+let libraries = ["/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", "/usr/lib/libobjc.A.dylib"]
+
+foreign type Core has library libraries
+	foreign function objc_autoreleasePoolPush() returns Pool
+	foreign function objc_autoreleasePoolPop(consumes pool Pool)
+	foreign function CFDataCreateMutable(allocator ForeignPointer, capacity CLong) returns ForeignPointer
+	foreign function CFDataAppendBytes(data ForeignPointer, bytes Octets, length CLong)
+	foreign function CFDataGetLength(data ForeignPointer) returns CLong
+	foreign function CFRetain(object ForeignPointer) returns ForeignPointer
+	foreign function CFRelease(object ForeignPointer)
+	foreign function CFAutorelease(object ForeignPointer) returns ForeignPointer
+	foreign function CFGetRetainCount(object ForeignPointer) returns CLong
+end 'Core'
+
+// What runs while the pool is held, so that one handler pops the pool where any of it fails.
+function autoreleased(mutates core Core, data ForeignPointer) returns CLong throws ForeignError
+	_ = try core.CFAutorelease(data)
+	return try core.CFGetRetainCount(data)
+end 'autoreleased'
+
+function show(mutates core Core) throws ForeignError
+	let data = try core.CFDataCreateMutable(ForeignPointer.none, capacity: 0)
+	let other = try core.CFDataCreateMutable(ForeignPointer.none, capacity: 0)
+	print("made: {try core.CFGetRetainCount(data)}, two of their own: {data != other}\n")
+	try core.CFRelease(other)
+	try core.CFDataAppendBytes(data, bytes: [1, 2, 3], length: 3)
+	_ = try core.CFRetain(data)
+	let pool = try core.objc_autoreleasePoolPush()
+	let within = try autoreleased(core, data: data) otherwise (e) 'failed'
+		try core.objc_autoreleasePoolPop(pool) otherwise ignore
+		throw e
+	end 'failed'
+	try core.objc_autoreleasePoolPop(pool)
+	print("between the push and the pop: {within}, after the pop: {try core.CFGetRetainCount(data)}, length {try core.CFDataGetLength(data)}\n")
+	try core.CFRelease(data)
+end 'show'
+
+function main() returns ExitCode
+	var core = try Core.open() otherwise panic("a worker did not start")
+	try show(core) otherwise (e) 'failed'
+		print("failed: {e}\n")
+	end 'failed'
+	core.close()
+	return 0
+end 'main'

@@ -1,0 +1,189 @@
+// What crossing to C costs, over the system's C library: a call, a callback, and 8 MiB that go to C by each way. Prints the
+// time of one of each, the best of some batches.
+#if os(Windows)
+	let cLibrary = "ucrtbase.dll"
+#elseif os(macOS)
+	let cLibrary = "/usr/lib/libSystem.B.dylib"
+#else
+	let cLibrary = "libc.so.6"
+#endif
+
+#if os(Windows) or os(Linux) or os(macOS)
+	typealias Octet = int(0 to u8.max) implements CUint8
+
+	typealias Frame = Array with Octet
+
+	typealias Numbers = Array with CInt
+
+	typealias Compares = int(0 to u32.max)
+
+	let frameBytes = 8388608 as Count
+
+	typealias BatchSize = int(0 to 1000000)
+
+	let calls = 10000 as BatchSize
+
+	let copies = 20 as BatchSize
+
+	let sorted = 10000 as Count
+
+	let repeats = 5
+
+	type Cell
+		export let value as CInt
+	end 'Cell'
+
+	typealias Compare = function(mutates Libc, Cell, Cell) returns CInt
+
+	foreign type Libc has library cLibrary
+		export var compares as Compares
+		foreign function abs(n CInt) returns CInt
+		foreign function qsort(mutates values Numbers, count CSize, width CSize, compare Compare)
+		foreign function memchr(bytes Frame, value CInt, count CSize) returns ForeignPointer
+		foreign function memset(mutates bytes Frame, value CInt, count CSize) returns ForeignPointer
+		foreign function memcpy(to ForeignPointer, from Frame, count CSize) returns ForeignPointer
+	end 'Libc'
+
+	enum Crossing
+		call
+		callback
+		lend
+		lendAndCopy
+		lendMutates
+		writeBlock
+	end 'Crossing'
+
+	// What a crossing takes with it. The block is the worker's, where the others are the program's.
+	type Cargo
+		export var frame as Frame
+		export let bytes as ByteArray
+		export let shuffled as Numbers
+
+		static function create() returns Self
+			var shuffled = Numbers.create(0)
+			for i in 0 upto sorted 'numbers'
+				shuffled.push(((i * 7919) mod sorted) as CInt)
+			end 'numbers'
+			return Self{frame: Frame.create(frameBytes), bytes: ByteArray.create(frameBytes), shuffled: shuffled}
+		end 'create'
+	end 'Cargo'
+
+	function nameOf(crossing Crossing) returns String
+		return match crossing 'name'
+			call gives "a call"
+			callback gives "a callback"
+			lend gives "8 MiB lent"
+			lendAndCopy gives "8 MiB lent, which C copies"
+			lendMutates gives "8 MiB lent with mutates"
+			writeBlock gives "8 MiB written into a block"
+		end 'name'
+	end 'nameOf'
+
+	function ascending(mutates c Libc, a Cell, b Cell) returns CInt
+		c.compares = try c.compares + 1 otherwise panic("more comparisons than a sort makes")
+		if a.value < b.value then return -1
+		return 1 if a.value > b.value else 0
+	end 'ascending'
+
+	function perCall(mutates c Libc) returns DurationNanos throws ForeignError
+		let started = Clock.nowNanos()
+		for _ in 0 upto calls 'calls'
+			_ = try c.abs(-1)
+		end 'calls'
+		return Clock.elapsedNanos(started) / (calls as DurationNanos)
+	end 'perCall'
+
+	// A sort asks C to call back again at once, for each comparison.
+	function perCallback(mutates c Libc, shuffled Numbers) returns DurationNanos throws ForeignError
+		var values = shuffled.clone()
+		c.compares = 0
+		let started = Clock.nowNanos()
+		try c.qsort(values, count: sorted as CSize, width: 4, compare: ascending)
+		let took = Clock.elapsedNanos(started)
+		return try took / (c.compares as DurationNanos) otherwise panic("qsort compared nothing")
+	end 'perCallback'
+
+	function perLend(mutates c Libc, frame Frame) returns DurationNanos throws ForeignError
+		let started = Clock.nowNanos()
+		for _ in 0 upto copies 'lends'
+			_ = try c.memchr(frame, value: 0, count: 0)
+		end 'lends'
+		return Clock.elapsedNanos(started) / (copies as DurationNanos)
+	end 'perLend'
+
+	function perCopiedLend(mutates c Libc, frame Frame, block ForeignBlock) returns DurationNanos throws ForeignError
+		let started = Clock.nowNanos()
+		for _ in 0 upto copies 'lends'
+			_ = try c.memcpy(block.pointer(), from: frame, count: frameBytes as CSize)
+		end 'lends'
+		return Clock.elapsedNanos(started) / (copies as DurationNanos)
+	end 'perCopiedLend'
+
+	function perMutatedLend(mutates c Libc, mutates frame Frame) returns DurationNanos throws ForeignError
+		let started = Clock.nowNanos()
+		for _ in 0 upto copies 'lends'
+			_ = try c.memset(frame, value: 0, count: 0)
+		end 'lends'
+		return Clock.elapsedNanos(started) / (copies as DurationNanos)
+	end 'perMutatedLend'
+
+	function perWrite(mutates c Libc, bytes ByteArray, block ForeignBlock) returns DurationNanos throws ForeignError
+		let started = Clock.nowNanos()
+		for _ in 0 upto copies 'writes'
+			try c.writeBlock(block, at: 0, bytes: bytes)
+		end 'writes'
+		return Clock.elapsedNanos(started) / (copies as DurationNanos)
+	end 'perWrite'
+
+	// The time of one crossing, over a batch of them.
+	function batch(mutates c Libc, crossing Crossing, mutates cargo Cargo, block ForeignBlock) returns DurationNanos throws ForeignError
+		return match crossing 'crossing'
+			call gives try perCall(c)
+			callback gives try perCallback(c, shuffled: cargo.shuffled)
+			lend gives try perLend(c, frame: cargo.frame)
+			lendAndCopy gives try perCopiedLend(c, frame: cargo.frame, block: block)
+			lendMutates gives try perMutatedLend(c, frame: cargo.frame)
+			writeBlock gives try perWrite(c, bytes: cargo.bytes, block: block)
+		end 'crossing'
+	end 'batch'
+
+	function measure(mutates c Libc, mutates cargo Cargo, block ForeignBlock) throws ForeignError
+		for crossing in Crossing.allCases 'crossings'
+			var best = try batch(c, crossing: crossing, cargo: cargo, block: block)
+			for _ in 1 upto repeats 'again'
+				let took = try batch(c, crossing: crossing, cargo: cargo, block: block)
+				if took < best then best = took
+			end 'again'
+			print("{nameOf(crossing)}: {best} ns\n")
+		end 'crossings'
+	end 'measure'
+
+	function measureWithBlock(mutates c Libc) throws ForeignError
+		var cargo = Cargo.create()
+		let block = try c.allocate(frameBytes)
+		try measure(c, cargo: cargo, block: block) otherwise (e) 'failed'
+			try c.freeBlock(block)
+			throw e
+		end 'failed'
+		try c.freeBlock(block)
+	end 'measureWithBlock'
+#endif
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		var c = try Libc.open(0) otherwise (e) 'unopened'
+			print("not opened: {e}\n")
+			return 1
+		end 'unopened'
+		try measureWithBlock(c) otherwise (e) 'failed'
+			print("failed: {e}\n")
+			c.close()
+			return 1
+		end 'failed'
+		c.close()
+		return 0
+	#else
+		print("ffi: this target has no foreign calls\n")
+		return 1
+	#endif
+end 'main'

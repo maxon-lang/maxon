@@ -12166,6 +12166,12 @@ for, which are not looked for.
 | OpenMP, `-fopenmp` | `libomp.dylib` for clang, `libgomp.1.dylib` for GCC, by its path |
 | Objective-C's runtime, as `objc_msgSend` called from C | `/usr/lib/libobjc.A.dylib` |
 
+A file of Objective-C goes into no static library (**E3913**). Make it a dynamic one, as
+`clang -fobjc-arc -dynamiclib window.m -framework AppKit -o libwindow.dylib`, and name that
+([How a Library Is Found](#how-a-library-is-found)). Plain C that calls Objective-C through `objc_msgSend` does go into a
+static library, which is linked into the program: the array names `/usr/lib/libobjc.A.dylib` and the frameworks that the C
+uses.
+
 #### C++ in a Static Library
 
 A static library is for C, and C++ works in it where the type names C++'s runtime in its array, beside the library, as
@@ -12432,6 +12438,10 @@ The program's calls of one value run on the main thread of its worker, and a cal
 thread of C's runs on that thread. A foreign function changes its value, as a method with
 `mutates self` does, so the value takes one call at a time and must be a `var`.
 
+An event loop that the system runs on a process's main thread, as AppKit's on macOS, runs on the worker's, and moves only
+while a call of C turns it: not between two calls, and [`serve`](#serving-the-threads-of-c) does not turn it. So a program
+with such a loop calls a function of C's that turns it for a short time, again and again.
+
 Two values are two workers, two processes: what C holds in its variables in one is not in the other. Nothing is shared.
 
 A program that was started with the signal `SIGCHLD` ignored has the signal's default action from its first `open` on, on Linux
@@ -12470,6 +12480,75 @@ while other green threads, as those of services and parallel loops, run on. Whil
 calls](#functions-that-c-calls) runs, the green thread is not blocked, so when that function waits, the coroutines that the green
 thread started run, as at any wait. They cannot reach the library value, which is lent to the call. Each call crosses to another
 process and back, as does each call that C makes of the program, and `open` starts a process.
+
+### What a Crossing Costs
+
+An array that is lent to a call is copied once, into the memory that the program and the worker share, where C reads it. A
+library that keeps it past the call copies it again. A `mutates` array is copied there and back.
+[`writeBlock`](#memory-that-c-keeps) copies twice too, into the shared memory and from there into the block, so a block saves
+no copy of a large frame: it is for memory that C must keep.
+
+Measured, each the best of five batches:
+
+| Machine | A call | 8 MiB lent | 8 MiB lent, which C copies | 8 MiB lent with `mutates` | 8 MiB by `writeBlock` |
+|---------|--------|------------|----------------------------|---------------------------|-----------------------|
+| Apple M3, macOS | 5.6 µs | 0.16 ms | 0.32 ms | 0.30 ms | 0.36 ms |
+
+A call that C makes of the program costs less: [For One Call](#for-one-call).
+
+### Autorelease Pools on macOS
+
+The worker pushes no autorelease pool around a call. What a C function of Objective-C or Core Foundation autoreleases outside
+a pool of its own is never released while the worker lives, and stays good for later calls. It concerns a result that the
+caller does not own, as the string of Foundation's `NSHomeDirectory` or `NSUserName`, and what a C function gives through
+`CFAutorelease`.
+
+A C function of your own that uses Objective-C has an `@autoreleasepool` of its own, and retains there what it gives back. A
+program that calls the system's functions directly declares libobjc's push and pop, with a
+[foreign pointer](#foreign-pointers) for the pool, so a pool that is not popped is **E3919**, on a path that fails too. What is
+to live past the pop is retained before it, as by `CFRetain`, or copied into a value of the program's. A function that C calls
+pops only a pool that it pushed.
+
+```maxon
+#if os(macOS)
+	foreign pointer Pool
+
+	let systemLibraries = ["/System/Library/Frameworks/Foundation.framework/Foundation", "/usr/lib/libobjc.A.dylib"]
+
+	foreign type Foundation has library systemLibraries
+		foreign function objc_autoreleasePoolPush() returns Pool
+		foreign function objc_autoreleasePoolPop(consumes pool Pool)
+		foreign function NSHomeDirectory() returns ForeignPointer
+		foreign function CFStringGetLength(string ForeignPointer) returns CLong
+
+		function homeLength(mutates self) returns CLong throws ForeignError
+			let pool = try self.objc_autoreleasePoolPush()
+			let length = try self.lengthOfHome() otherwise (e) 'failed'
+				try self.objc_autoreleasePoolPop(pool) otherwise ignore
+				throw e
+			end 'failed'
+			try self.objc_autoreleasePoolPop(pool)
+			return length
+		end 'homeLength'
+
+		// Runs while the pool is held, whose pop releases the string.
+		function lengthOfHome(mutates self) returns CLong throws ForeignError
+			let home = try self.NSHomeDirectory()
+			return try self.CFStringGetLength(home)
+		end 'lengthOfHome'
+	end 'Foundation'
+#endif
+
+function main() returns ExitCode
+	#if os(macOS)
+		var foundation = try Foundation.open() otherwise return 1
+		let length = try foundation.homeLength() otherwise 0
+		print("{length > 0}\n") // true
+		foundation.close()
+	#endif
+	return 0
+end 'main'
+```
 
 ### Names That Collide
 
