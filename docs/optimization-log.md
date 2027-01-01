@@ -4176,3 +4176,54 @@ The second and third are `a-long-chain-of-closures-is-dropped-at-once` and `a-co
 **The code.** No component grows by more than 0.15%. Of the conversions of an `i64` to an `i32`, 36% to 60% are gone. Those that are left take a number that is no address, and the emitter refuses one of an address.
 
 **Not taken.** A `local.tee` where a `local.get` follows the `local.set` of the same local would save 3 to 4 KB in each of these components.
+
+### Result — 2026-12-31, what a `requires` clause proves takes checks away (#619)
+
+The checker proves each `requires` clause at every call, and the optimizer made nothing of it: a helper that checks its own index kept its
+check in a body whose clause rules the failure out. The ranges of values now learn what the clauses of a function say (`ir.ClauseFact`) where
+the body reads a side of one. A fact holds in its own function alone, so the ranges also run on a function that has one before the inliner
+judges or copies it, and its copies have lost the checks too.
+
+A program full of the shape, on x64 Windows (Ryzen 7 5800X): `heads` folds 16 bytes of a text that its clause says has 16, `total` and `four` sum
+one array and four up to a count that their clauses hold to each array's, all by a helper that panics outside. Each function calls itself, so that no
+caller holds a copy that its own test proves. Milliseconds for 60 million calls of `heads` and as many turns of the loops, the best and the median of 9
+interleaved runs; by hand is the same program with the unchecked reads written out. The instructions are those of a call up to its return, and
+those of a turn.
+
+| | Before | | | After | | | By hand | | |
+|---|---|---|---|---|---|---|---|---|---|
+| | best | median | instructions | best | median | instructions | best | median | instructions |
+| `heads` | 324.9 | 329.8 | 128 | 286.9 | 302.9 | 89 | 288.5 | 299.9 | 89 |
+| `four` | 53.2 | 55.7 | 22 | 51.6 | 53.1 | 14 | 50.9 | 52.6 | 11 |
+| `total` | 13.2 | 13.7 | 7 | 14.5 | 15.0 | 5 | 14.6 | 15.3 | 5 |
+
+`heads` has 16 bounds tests before and none after. The loop of `total`, now of 5
+instructions, which is the one written by hand, runs 8 to 9% longer than the one of 7 (a finding below says why). `four` keeps three reads of an array's
+buffer in the loop that the version by hand has before it: a bounds test goes after the motion out of loops, which moves no read past a test that can
+fail.
+
+Of the 58,689 functions of the compiler, its library and its runtime included, 255 have a clause that gives a fact, and two change: `strFindByteShort`
+loses both of its checked sums (352 bytes of code to 256) and `strFindByteWords` a checked sum and the test that its loop runs at all. Of the functions
+of 205 programs of the corpus, 121 with a fact, three more change: `firstByte` loses its bounds test, `longest` a comparison, and the caller that holds a copy of
+`firstByte` follows it. Every other function compiles to the same IR. 50 million calls of `findFirst` on a text of 13 bytes take 322 ms against 326.
+
+### Result — 2026-12-31, the unroller asks the ranges whether a sum can wrap (#619, #1247)
+
+A loop from `at` to `at + 3` runs three times where the sum cannot wrap. The unroller trusted a sum by a check of its own or by a passed one that
+covers it, and so left a loop whose sum the checker had proved, or whose check the ranges of values had taken off: that of a `for` in a body
+with the clause `at + 3 <= s.byteLength()`, one under `if at <= 1000`, and one around an unrolled loop that ends at a masked word and 2, which was
+unrolled until the ranges took checks off sums. It asks the ranges now, and they know that two reads of a parameter give one word.
+
+`sumThree`, the sum of 3 bytes of a text that its clause holds, goes from a loop with one compare to three reads with none, and 198 million calls of it
+from 855.4 ms to 489.8, the best of 11 interleaved runs on x64 Windows (medians 1388.9 and 650.2; Ryzen 7 5800X).
+
+A build of the compiler asks the ranges for no loop: it has none whose count rests on a sum with no check. Of its 58,686 functions one
+changes, `Poly1305Aead.writeTagAt`, which reads at `at` and a displacement of 8 in place of a sum.
+
+### Finding — 2026-12-31, a loop of 5 instructions runs slower than the same with a bounds test on Zen 3 (#619)
+
+The sum of one array by `xor`, 5 instructions a turn with its bounds test gone, takes 8 to 9% longer a turn than with the test (Ryzen 7 5800X, 15
+interleaved runs). It is the processor's: a bare `cmp` that nothing reads, put back in the same bytes, restores the speed, and a nop there does not. The
+loop's place, the branch and the addressing make no difference. The loop reaches one turn a cycle only with an arithmetic instruction in it that
+nothing waits for; that the processor's sharing out of operations to its queues is the reason is a guess. The code is right as it is, and a `cmp`
+for speed would be a trick for one processor.
