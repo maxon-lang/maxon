@@ -666,3 +666,100 @@ test 'a pure vector value stays in a loop that calls and is hoisted from one tha
 	expectVectorInLoop(true, stayed: 1)
 	expectVectorInLoop(false, stayed: 0)
 end 'a pure vector value stays in a loop that calls and is hoisted from one that does not'
+
+// DivisionProof is what proves the flags of a division of a loop: a branch that leads past it on its other side, a branch
+// whose other side only fails, or a guard before it.
+enum DivisionProof
+	branch
+	failingBranch
+	check
+end 'DivisionProof'
+
+// The blocks of a loop that divides below a proof of the divisor.
+let dividesEntry = 0 as Count
+
+let dividesHead = 1 as Count
+
+let dividesBody = 2 as Count
+
+let dividesLatch = 3 as Count
+
+let dividesExit = 4 as Count
+
+let dividesFailure = 5 as Count
+
+let dividesBlocks = 6 as Count
+
+// hoistedDivision is what the pass leaves of a loop that divides 1000 by its first parameter, a division of 32 bits by a
+// proof that the parameter is below 100 and not 0, which it stands under as proof says.
+function hoistedDivision(proof DivisionProof) returns ir.IrFunction
+	var p = ir.irProject()
+	var c = Counting.open(p, count: dividesBlocks)
+	let entry = c.block(dividesEntry)
+	let head = c.block(dividesHead)
+	let body = c.block(dividesBody)
+	let latch = c.block(dividesLatch)
+	let failure = c.block(dividesFailure)
+	let d = c.bp.loadedParam(entry, param: 0)
+	let place = c.bp.loadedParam(entry, param: 1, form: ir.RegForm.address)
+	let thousand = c.bp.konst(entry, value: 1000)
+	let hundred = c.bp.konst(entry, value: 100)
+	c.jump(dividesEntry, to: dividesHead, args: ir.regs1(c.zero))
+	let i = c.bp.param(head)
+	if proof == DivisionProof.check 'guards'
+		c.bp.b.emit(head, i: ir.newGuard(d, kind: ir.GuardKind.guardUnsignedAtMost, bound: 99, fail: failure))
+		c.bp.b.terminate(head, t: ir.newJump(body))
+	end 'guards' else 'branches'
+		let other = failure if proof == DivisionProof.failingBranch else latch
+		c.bp.branchOn(head, op: ir.CmpOp.cmpLt, left: d, right: hundred, ifTrue: body, ifFalse: other)
+	end 'branches'
+	let q = c.bp.b.f.newReg(ir.IrKind.kindScalar)
+	c.bp.b.emit(body, i: ir.newBin(q, op: ir.BinOp.binDiv, left: thousand, right: d, unsigned: true, fail: ir.noBlock, proven: true))
+	c.bp.b.emit(body, i: ir.newStoreRaw(place, src: q, width: ir.RawWidth.width64))
+	c.bp.b.terminate(body, t: ir.newJump(latch))
+	c.bp.b.terminate(failure, t: ir.newTrap())
+	let next = c.added(dividesLatch, left: i, right: c.one)
+	let more = c.bp.cmp(latch, op: ir.CmpOp.cmpLt, left: next, right: c.ten)
+	c.bp.branchWith(latch, cond: more, ifTrue: head, trueArgs: ir.regs1(next), ifFalse: c.block(dividesExit), falseArgs: ir.RegList.create(0))
+	var f = c.found(dividesExit, result: i)
+	_ = hoistVerified(p, f: f, c: c)
+	return f
+end 'hoistedDivision'
+
+// standsBelowProof is whether a guard passed, or a branch was taken on its true side, on the way to segment s from the entry.
+function standsBelowProof(f ir.IrFunction, s Count, analysis Analysis) returns bool
+	var at = s
+	while at != 0 'up'
+		if let check = try passedCheck(f, flow: analysis.flow, s: at) 'passed'
+			if f.instrAt(check).op == ir.Opcode.opGuard then return true
+		end 'passed'
+		if holdsOnEntry(f, s: at, analysis: analysis) then return true
+		at = analysis.flow.graph.idomAt(at)
+	end 'up'
+	return false
+end 'standsBelowProof'
+
+// holdsOnEntry is whether a branch on the divisor alone enters segment s, on the side where its comparison holds.
+function holdsOnEntry(f ir.IrFunction, s Count, analysis Analysis) returns bool
+	let (cond, holds) = try enteringBranch(f, flow: analysis.flow, s: s) otherwise return false
+	let x = f.instrAt(try analysis.flow.defs.instrAt(ir.regIndex(cond)) as Count otherwise return false)
+	return holds and f.instrAt(try analysis.flow.defs.instrAt(ir.regIndex(ir.cmpLeft(x))) as Count otherwise return false).op == ir.Opcode.opLoadParam
+end 'holdsOnEntry'
+
+test 'a division stays under the branch that proves its operands, and leaves its loop only behind a guard that does'
+	for proof in DivisionProof.allCases 'proofs'
+		let f = hoistedDivision(proof)
+		var analysis = Analysis.new()
+		analysis.dominance(f)
+		var facts = LoopFacts.new()
+		facts.find(f, flow: analysis.flow)
+		for s in 0 upto analysis.flow.segCount() 'segs'
+			for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
+				if f.instrAt(k).op != ir.Opcode.opBin or not ir.isProvenNarrowDivision(f.instrAt(k)) then continue 'instrs'
+				let looped = facts.loops.loopOfAt(s) != ir.noLoop
+				if looped != (proof == DivisionProof.branch) then panic("{proof.name}: the division is in the loop: {looped}")
+				if not standsBelowProof(f, s: s, analysis: analysis) then panic("{proof.name}: the division stands where nothing says what its divisor is")
+			end 'instrs'
+		end 'segs'
+	end 'proofs'
+end 'a division stays under the branch that proves its operands, and leaves its loop only behind a guard that does'

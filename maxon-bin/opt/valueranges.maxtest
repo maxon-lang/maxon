@@ -45,9 +45,14 @@ function wordRuns() returns WordRuns
 	return [[-3, -2, -1, 0, 1, 2, 3], [ir.minWord, ir.minWord + 1, ir.minWord + 2], [ir.maxWord - 2, ir.maxWord - 1, ir.maxWord], [62, 63, 64, 65]]
 end 'wordRuns'
 
-// sweptSets are every set of words of a run that follow one another, and the wide ones between every two of some ends, in
-// both readings.
-function sweptSets() returns SweptSets
+// wideEnds are ends of the wide sets of a sweep, and halfEnds those at which a word needs more than 32 bits, or one bit more.
+let wideEnds = [ir.minWord, -8, -1, 0, 1, 5, 64, 4294967296, ir.maxWord] as ir.WordList
+
+let halfEnds = [ir.minWord, -2147483649, -2147483648, -1, 0, 1, 2147483647, 2147483648, 4294967295, 4294967296, ir.maxWord] as ir.WordList
+
+// sweptSets are every set of words of a run that follow one another, and the wide ones between every two of ends, in both
+// readings.
+function sweptSets(ends ir.WordList = wideEnds) returns SweptSets
 	var sets = SweptSets.create(0)
 	var points = ir.WordList.create(0)
 	for words in wordRuns() 'runs'
@@ -58,7 +63,6 @@ function sweptSets() returns SweptSets
 			end 'last'
 		end 'first'
 	end 'runs'
-	let ends = [ir.minWord, -8, -1, 0, 1, 5, 64, 4294967296, ir.maxWord] as ir.WordList
 	for word in ends 'ends'
 		points.push(word)
 	end 'ends'
@@ -154,6 +158,138 @@ test 'a condition leaves every word that it holds of with a word of the other si
 	if not mixed.startsWith("cmpLt") then panic("an order of signed words taken for one of unsigned words passes: '{mixed}'")
 end 'a condition leaves every word that it holds of with a word of the other side'
 
+// AnswerRule is decidedByRanges, and DivisionRule dividedWithin, or a wrong rule in their place.
+typealias AnswerRule = function(ir.CmpOp, bool, ValueRange, ValueRange) returns Decided
+
+typealias DivisionRule = function(ir.Instr, ValueRange, ValueRange) returns ir.Instr
+
+// wrongAnswer names two words that a comparison gives another answer of than rule does of their sets, or is no text.
+function wrongAnswer(rule AnswerRule) returns String
+	let sets = sweptSets()
+	for op in ir.CmpOp.allCases 'ops'
+		for unsigned in [false, true] 'readings'
+			for left in sets 'left'
+				for right in sets 'right'
+					let said = rule(op, unsigned, left.range, right.range)
+					if said == Decided.unknown then continue 'right'
+					for x in left.words 'words'
+						for y in right.words 'others'
+							if ir.evalCmp(op, a: x, b: y, unsigned: unsigned) != (said == Decided.holds) then return "{op.name}, unsigned {unsigned}, of {x} and {y} is said to be {said.name} by {shown(left.range)} and {shown(right.range)}"
+						end 'others'
+					end 'words'
+				end 'right'
+			end 'left'
+		end 'readings'
+	end 'ops'
+	return ""
+end 'wrongAnswer'
+
+test 'a comparison that the ranges decide is decided so of each of their words'
+	let wrong = wrongAnswer(function(op ir.CmpOp, unsigned bool, a ValueRange, b ValueRange) returns Decided gives decidedByRanges(op, unsigned: unsigned, a: a, b: b))
+	if wrong.count() > 0 then panic("{wrong}")
+	let mixed = wrongAnswer(function(op ir.CmpOp, unsigned bool, a ValueRange, b ValueRange) returns Decided gives decidedByRanges(op, unsigned: true, a: a, b: b))
+	if not mixed.startsWith("cmpLt") then panic("a signed order decided as an unsigned one passes: '{mixed}'")
+end 'a comparison that the ranges decide is decided so of each of their words'
+
+test 'a check that the ranges of its operands pass fails for none of their words'
+	let sets = sweptSets()
+	for op in [ir.BinOp.binAdd, ir.BinOp.binSub, ir.BinOp.binMul, ir.BinOp.binShl] 'ops'
+		for unsigned in [false, true] 'readings'
+			for left in sets 'left'
+				for right in sets 'right'
+					if not neverFails(op, unsigned: unsigned, a: left.range, b: right.range) then continue 'right'
+					for x in left.words 'words'
+						for y in right.words 'others'
+							let passed = try ir.evalBin(op, a: x, b: y, unsigned: unsigned, checked: true) otherwise panic("{op.name}, unsigned {unsigned}, fails of {x} and {y}, of {shown(left.range)} and {shown(right.range)}")
+							let given = try ir.evalBin(op, a: x, b: y, unsigned: unsigned, checked: false) otherwise panic("{op.name} with no check fails")
+							if passed != given then panic("{op.name}, unsigned {unsigned}, gives {given} with no check and {passed} with one")
+						end 'others'
+					end 'words'
+				end 'right'
+			end 'left'
+		end 'readings'
+	end 'ops'
+end 'a check that the ranges of its operands pass fails for none of their words'
+
+// divisions are a quotient and a remainder in each form that a pass meets: unsigned, checked, proven not to overflow, and
+// neither, as a remainder may be.
+function divisions() returns ir.InstrList
+	var list = ir.InstrList.create(0)
+	for op in [ir.BinOp.binDiv, ir.BinOp.binMod] 'ops'
+		list.push(ir.newBin(2, op: op, left: 0, right: 1, unsigned: true, fail: ir.noBlock))
+		list.push(ir.newBin(2, op: op, left: 0, right: 1, unsigned: false, fail: ir.noBlock, fits: true))
+	end 'ops'
+	list.push(ir.newBin(2, op: ir.BinOp.binDiv, left: 0, right: 1, unsigned: false, fail: 1))
+	list.push(ir.newBin(2, op: ir.BinOp.binMod, left: 0, right: 1, unsigned: false, fail: ir.noBlock))
+	return list
+end 'divisions'
+
+// wrongDivision names two words that belie what rule says of a division of their sets, or is no text: another result, a
+// check gone that one of them fails, a word past 32 bits, or the least word of its width over -1.
+function wrongDivision(rule DivisionRule) returns String
+	let sets = sweptSets(halfEnds)
+	for division in divisions() 'forms'
+		for left in sets 'left'
+			for right in sets 'right'
+				let told = rule(division, left.range, right.range)
+				for x in left.words 'words'
+					for y in right.words 'others'
+						if y == 0 then continue 'others'
+						let overflows = not ir.binUnsigned(division) and x == ir.minWord and y == -1
+						if overflows and ir.binFits(division) then continue 'others'
+						if belies(told, x: x, y: y, given: division) then return "unsigned {ir.binUnsigned(told)}, proven {ir.binProven(told)}, fits {ir.binFits(told)}, checked {ir.binHasFail(told)} is told of {x} and {y}, of {shown(left.range)} and {shown(right.range)}"
+					end 'others'
+				end 'words'
+			end 'right'
+		end 'left'
+	end 'forms'
+	return ""
+end 'wrongDivision'
+
+// belies is whether the words x and y, y not 0, show that told is not what the division given is of them.
+function belies(told ir.Instr, x ir.Word, y ir.Word, given ir.Instr) returns bool
+	let overflows = not ir.binUnsigned(given) and x == ir.minWord and y == -1
+	if ir.binHasFail(given) and not ir.binHasFail(told) and overflows then return true
+	if ir.binProven(told) and not (isNarrow(x, unsigned: ir.binUnsigned(told)) and isNarrow(y, unsigned: ir.binUnsigned(told))) then return true
+	if ir.isProvenSignedOverflowFree(told) and x == ir.leastDividend(told) and y == -1 then return true
+	if overflows then return false
+	let one = try ir.evalBin(ir.binOp(given), a: x, b: y, unsigned: ir.binUnsigned(given), checked: true) otherwise panic("a division fails")
+	let other = try ir.evalBin(ir.binOp(told), a: x, b: y, unsigned: ir.binUnsigned(told), checked: true) otherwise panic("a division fails")
+	return one != other
+end 'belies'
+
+function isNarrow(x ir.Word, unsigned bool) returns bool
+	return x >= 0 and x <= 4294967295 if unsigned else x >= -2147483648 and x <= 2147483647
+end 'isNarrow'
+
+// WrongWidth is a wrong rule of the flags of a division.
+enum WrongWidth
+	// oneMore takes one more than 32 bits hold for a word of 32 bits.
+	oneMore
+	// wideFits says of a division of 32 bits that it fits where the least word of 64 is not divided by -1.
+	wideFits
+	// signedAsUnsigned makes a signed division unsigned where its divisor alone is never below 0.
+	signedAsUnsigned
+end 'WrongWidth'
+
+function plantedDivision(wrong WrongWidth, x ir.Instr, a ValueRange, b ValueRange) returns ir.Instr
+	let told = dividedWithin(x, a: a, b: b)
+	let unsigned = ir.binUnsigned(told) or (wrong == WrongWidth.signedAsUnsigned and b.low >= 0)
+	let proven = ir.binProven(told) or (wrong == WrongWidth.oneMore and unsigned and a.most <= 4294967296 and b.most <= 4294967296)
+	let fits = not unsigned and (ir.binFits(told) or (wrong == WrongWidth.wideFits and ir.binProven(told)))
+	if ir.binHasFail(told) and not unsigned then return told
+	return ir.newBin(x.dst, op: ir.binOp(x), left: ir.binLeft(x), right: ir.binRight(x), unsigned: unsigned, fail: ir.noBlock, proven: proven, fits: fits)
+end 'plantedDivision'
+
+test 'a division says of its operands only what each of their words is'
+	let wrong = wrongDivision(function(x ir.Instr, a ValueRange, b ValueRange) returns ir.Instr gives dividedWithin(x, a: a, b: b))
+	if wrong.count() > 0 then panic("{wrong}")
+	for planted in WrongWidth.allCases 'plants'
+		let found = wrongDivision(function(x ir.Instr, a ValueRange, b ValueRange) returns ir.Instr gives plantedDivision(planted, x: x, a: a, b: b))
+		if found.count() == 0 then panic("{planted.name} passes")
+	end 'plants'
+end 'a division says of its operands only what each of their words is'
+
 // isWithin is whether every word of small, by its ends, lies in large.
 function isWithin(small ValueRange, large ValueRange) returns bool
 	if small.never then return true
@@ -235,7 +371,7 @@ function provenIn(mutates f ir.IrFunction) returns ValueRanges
 	var analysis = Analysis.new()
 	analysis.dominators(f)
 	var ranges = ValueRanges.new()
-	_ = ranges.prove(f, analysis: analysis)
+	if ranges.asks(f) then _ = ranges.prove(f, analysis: analysis)
 	return ranges
 end 'provenIn'
 
@@ -930,3 +1066,214 @@ test 'the steps of the analysis grow as the reads of one register and as the dep
 	expectLinear("unproven reads", small: rangesOf(manyReads(500 as ReadCount, unproven: true)), large: rangesOf(manyReads(2000, unproven: true)), proven: 0)
 	expectLinear("nested loops", small: rangesOf(nestedReads(50)), large: rangesOf(nestedReads(200)), proven: 50)
 end 'the steps of the analysis grow as the reads of one register and as the depth of a nest of loops do'
+
+// settledBy is the function that shape makes, once the pass answered its questions.
+function settledBy(shape ProofShape) returns ir.IrFunction
+	var s = FitStart.start("settled")
+	shape(s)
+	var f = s.b.finish()
+	_ = provenIn(f)
+	return f
+end 'settledBy'
+
+// checksLeft is how many checks of the function that shape makes are left.
+function checksLeft(shape ProofShape) returns Count
+	let f = settledBy(shape)
+	var left = 0 as Count
+	for x in f.instrs 'instrs'
+		if ir.instrCanFail(x) then left = table.successor(left)
+	end 'instrs'
+	return left
+end 'checksLeft'
+
+function expectChecks(label String, left Count, shape ProofShape)
+	let got = checksLeft(shape)
+	if got != left then panic("{label}: {got} checks are left, not {left}")
+end 'expectChecks'
+
+// lowThree is the low three bits of the index.
+function lowThree(mutates s FitStart) returns ir.Reg
+	let seven = fitsKonst(s.b, block: s.entry, value: 7)
+	return fitsBin(s.b, block: s.entry, op: ir.BinOp.binAnd, left: s.index, right: seven)
+end 'lowThree'
+
+// guardedLow guards the index's low bits, and by more where that is not 0, by kind and bound.
+function guardedLow(mutates s FitStart, more ir.Word, kind ir.GuardKind, bound ir.Word)
+	let low = lowThree(s)
+	let value = plus(s, block: s.entry, value: low, by: more)
+	let failure = sumsFailure(s.b)
+	s.b.emit(s.entry, i: ir.newGuard(value, kind: kind, bound: bound, fail: failure))
+	returnFrom(s, block: s.entry)
+end 'guardedLow'
+
+test 'a guard goes where every word of its operand passes it'
+	expectChecks("at most the most", left: 0, shape: function(mutates s FitStart) gives guardedLow(s, more: 0, kind: ir.GuardKind.guardUnsignedAtMost, bound: 7))
+	expectChecks("at most one less", left: 1, shape: function(mutates s FitStart) gives guardedLow(s, more: 0, kind: ir.GuardKind.guardUnsignedAtMost, bound: 6))
+	expectChecks("a divisor of 1 to 8", left: 0, shape: function(mutates s FitStart) gives guardedLow(s, more: 1, kind: ir.GuardKind.guardNonZero, bound: 0))
+	expectChecks("a divisor of 0 to 7", left: 1, shape: function(mutates s FitStart) gives guardedLow(s, more: 0, kind: ir.GuardKind.guardNonZero, bound: 0))
+	expectChecks("a guard that always fails", left: 1, shape: function(mutates s FitStart) gives guardedLow(s, more: 1, kind: ir.GuardKind.guardUnsignedAtLeast, bound: 9))
+end 'a guard goes where every word of its operand passes it'
+
+// checkedLow makes a checked operation of the index's low bits and the number by, or of the index itself where whole says so.
+function checkedLow(mutates s FitStart, op ir.BinOp, unsigned bool, whole bool, by ir.Word)
+	let low = lowThree(s)
+	let right = fitsKonst(s.b, block: s.entry, value: by)
+	let failure = sumsFailure(s.b)
+	let r = s.b.f.newReg(ir.IrKind.kindScalar)
+	s.b.emit(s.entry, i: ir.newBin(r, op: op, left: s.index if whole else low, right: right, unsigned: unsigned, fail: failure))
+	s.b.terminate(s.entry, t: ir.newRet(r))
+end 'checkedLow'
+
+// checkedNegation negates the bits of the index that mask takes, under a check.
+function checkedNegation(mutates s FitStart, mask ir.Word)
+	let number = fitsKonst(s.b, block: s.entry, value: mask)
+	let bits = fitsBin(s.b, block: s.entry, op: ir.BinOp.binAnd, left: s.index, right: number)
+	let failure = sumsFailure(s.b)
+	let r = s.b.f.newReg(ir.IrKind.kindScalar)
+	s.b.emit(s.entry, i: ir.newNeg(r, src: bits, fail: failure))
+	s.b.terminate(s.entry, t: ir.newRet(r))
+end 'checkedNegation'
+
+// checkedBeside is a checked sum of the index and by, or where differs says so the difference of the length and the index or,
+// turned, of the index and the length, where the index is below the length.
+function checkedBeside(mutates s FitStart, differs bool, turned bool, by ir.Word)
+	let read = s.b.newBlock()
+	let exit = s.b.newBlock()
+	fitsBranch(s.b, block: s.entry, op: ir.CmpOp.cmpLt, left: s.index, right: s.length, ifTrue: read, ifFalse: exit)
+	let more = fitsKonst(s.b, block: read, value: by)
+	let failure = sumsFailure(s.b)
+	let r = s.b.f.newReg(ir.IrKind.kindScalar)
+	s.b.emit(read, i: ir.newBin(r, op: ir.BinOp.binSub if differs else ir.BinOp.binAdd, left: s.length if differs and not turned else s.index, right: more if not differs else s.length if turned else s.index, unsigned: true, fail: failure))
+	s.b.terminate(read, t: ir.newRet(r))
+	returnFrom(s, block: exit)
+end 'checkedBeside'
+
+test 'a checked operation loses its check where the ranges or a bound of its operands pass it'
+	for unsigned in [false, true] 'readings'
+		for op in [ir.BinOp.binAdd, ir.BinOp.binMul, ir.BinOp.binShl] 'ops'
+			expectChecks("{op.name} of low bits, unsigned {unsigned}", left: 0, shape: function(mutates s FitStart) gives checkedLow(s, op: op, unsigned: unsigned, whole: false, by: 3))
+			expectChecks("{op.name} of any word, unsigned {unsigned}", left: 1, shape: function(mutates s FitStart) gives checkedLow(s, op: op, unsigned: unsigned, whole: true, by: 3))
+		end 'ops'
+	end 'readings'
+	expectChecks("a signed difference of low bits", left: 0, shape: function(mutates s FitStart) gives checkedLow(s, op: ir.BinOp.binSub, unsigned: false, whole: false, by: 3))
+	expectChecks("an unsigned difference of low bits", left: 1, shape: function(mutates s FitStart) gives checkedLow(s, op: ir.BinOp.binSub, unsigned: true, whole: false, by: 3))
+	expectChecks("a product past the word", left: 1, shape: function(mutates s FitStart) gives checkedLow(s, op: ir.BinOp.binMul, unsigned: true, whole: false, by: 4611686018427387904))
+	expectChecks("a negation of low bits", left: 0, shape: function(mutates s FitStart) gives checkedNegation(s, mask: 7))
+	expectChecks("a negation of the highest bit", left: 1, shape: function(mutates s FitStart) gives checkedNegation(s, mask: ir.minWord))
+	expectChecks("one more than an index below a length", left: 0, shape: function(mutates s FitStart) gives checkedBeside(s, differs: false, turned: false, by: 1))
+	expectChecks("two more than an index below a length", left: 1, shape: function(mutates s FitStart) gives checkedBeside(s, differs: false, turned: false, by: 2))
+	expectChecks("a length less an index below it", left: 0, shape: function(mutates s FitStart) gives checkedBeside(s, differs: true, turned: false, by: 0))
+	expectChecks("an index less a length above it", left: 1, shape: function(mutates s FitStart) gives checkedBeside(s, differs: true, turned: true, by: 0))
+end 'a checked operation loses its check where the ranges or a bound of its operands pass it'
+
+// decidedIn is how many branches of the function that shape makes the pass decided, which a division of low bits calls for.
+function decidedIn(shape ProofShape) returns Count
+	var s = FitStart.start("decided")
+	let low = lowThree(s)
+	_ = fitsBin(s.b, block: s.entry, op: ir.BinOp.binDiv, left: low, right: low)
+	shape(s)
+	var f = s.b.finish()
+	return provenIn(f).decided
+end 'decidedIn'
+
+// testedAgain branches on op of the index and the length, or of the two turned round, where the index is below the length as
+// unsigned words, or where joined says so past the join of that arm with the other. The op reads them as unsigned says.
+function testedAgain(mutates s FitStart, op ir.CmpOp, turned bool, joined bool, unsigned bool)
+	let arm = s.b.newBlock()
+	let next = s.b.newBlock()
+	let exit = s.b.newBlock()
+	fitsBranch(s.b, block: s.entry, op: ir.CmpOp.cmpLt, left: s.index, right: s.length, ifTrue: arm, ifFalse: next if joined else exit)
+	s.b.terminate(arm, t: ir.newJump(next))
+	let again = fitsCmp(s.b, block: next, op: op, left: s.length if turned else s.index, right: s.index if turned else s.length, unsigned: unsigned)
+	s.b.terminate(next, t: ir.newBranch(again, ifTrue: exit, ifFalse: exit))
+	returnFrom(s, block: exit)
+end 'testedAgain'
+
+// testedRange branches on whether the index's low bits are op of the number of.
+function testedRange(mutates s FitStart, op ir.CmpOp, of ir.Word)
+	let low = lowThree(s)
+	let yes = s.b.newBlock()
+	let no = s.b.newBlock()
+	let number = fitsKonst(s.b, block: s.entry, value: of)
+	fitsBranch(s.b, block: s.entry, op: op, left: low, right: number, ifTrue: yes, ifFalse: no)
+	returnFrom(s, block: yes)
+	returnFrom(s, block: no)
+end 'testedRange'
+
+// testedBoth branches on whether the index is below the length and below 5, a select of the two comparisons, in the arm that
+// says the first.
+function testedBoth(mutates s FitStart)
+	let arm = s.b.newBlock()
+	let exit = s.b.newBlock()
+	fitsBranch(s.b, block: s.entry, op: ir.CmpOp.cmpLt, left: s.index, right: s.length, ifTrue: arm, ifFalse: exit)
+	let first = fitsCmp(s.b, block: arm, op: ir.CmpOp.cmpLt, left: s.index, right: s.length)
+	let five = fitsKonst(s.b, block: arm, value: 5)
+	let second = fitsCmp(s.b, block: arm, op: ir.CmpOp.cmpLt, left: s.index, right: five)
+	let zero = fitsKonst(s.b, block: arm, value: 0)
+	let both = choose(s, block: arm, cond: first, ifTrue: second, ifFalse: zero)
+	s.b.terminate(arm, t: ir.newBranch(both, ifTrue: exit, ifFalse: exit))
+	returnFrom(s, block: exit)
+end 'testedBoth'
+
+test 'a branch goes where the ranges or a bound decide its comparison'
+	for op in ir.CmpOp.allCases 'ops'
+		for turned in [false, true] 'turned'
+			if decidedIn(function(mutates s FitStart) gives testedAgain(s, op: op, turned: turned, joined: false, unsigned: true)) != 1 then panic("{op.name}, turned {turned}: a branch on an index below a length is not decided")
+			if decidedIn(function(mutates s FitStart) gives testedAgain(s, op: op, turned: turned, joined: true, unsigned: true)) != 0 then panic("{op.name}, turned {turned}: a branch past the join is decided")
+			let signed = decidedIn(function(mutates s FitStart) gives testedAgain(s, op: op, turned: turned, joined: false, unsigned: false))
+			if signed != (0 as Count if isOrder(op) else 1 as Count) then panic("{op.name}, turned {turned}, of words that may be below 0: {signed} branches are decided")
+		end 'turned'
+	end 'ops'
+	if decidedIn(function(mutates s FitStart) gives testedRange(s, op: ir.CmpOp.cmpEq, of: 8)) != 1 then panic("low bits may be 8")
+	if decidedIn(function(mutates s FitStart) gives testedRange(s, op: ir.CmpOp.cmpEq, of: 7)) != 0 then panic("low bits are never 7, or always")
+	if decidedIn(function(mutates s FitStart) gives testedRange(s, op: ir.CmpOp.cmpLe, of: 7)) != 1 then panic("low bits may pass 7")
+	if decidedIn(function(mutates s FitStart) gives testedBoth(s)) != 0 then panic("one of two comparisons decides the branch on both")
+end 'a branch goes where the ranges or a bound decide its comparison'
+
+// asksOf is whether the pass runs on the function that shape makes.
+function asksOf(shape ProofShape) returns bool
+	var s = FitStart.start("asked")
+	shape(s)
+	var ranges = ValueRanges.new()
+	return ranges.asks(s.b.finish())
+end 'asksOf'
+
+test 'the ranges are asked of a function that they may change, and of no other'
+	if asksOf(function(mutates s FitStart) gives returnFrom(s, block: s.entry)) then panic("a function with no question is asked of")
+	for whole in [false, true] 'operands'
+		if asksOf(function(mutates s FitStart) gives checkedLow(s, op: ir.BinOp.binAdd, unsigned: false, whole: whole, by: 3)) == whole then panic("a sum of any word, {whole}, is asked of, or one of low bits is not")
+	end 'operands'
+	if not asksOf(function(mutates s FitStart) gives checkedNegation(s, mask: 7)) then panic("a negation of low bits is not asked of")
+	if not asksOf(function(mutates s FitStart) gives testedRange(s, op: ir.CmpOp.cmpLt, of: 8)) then panic("an order of low bits is not asked of")
+	if asksOf(function(mutates s FitStart) gives testedRange(s, op: ir.CmpOp.cmpEq, of: 8)) then panic("an equality alone is asked of")
+	if asksOf(function(mutates s FitStart) gives testedAgain(s, op: ir.CmpOp.cmpLt, turned: false, joined: false, unsigned: true)) then panic("an order of two arguments alone is asked of")
+end 'the ranges are asked of a function that they may change, and of no other'
+
+// divideBelow divides the length by the index in an arm that says both are from 1 below 100, or where sibling says so in the
+// other arm.
+function divideBelow(mutates s FitStart, sibling bool)
+	let one = fitsKonst(s.b, block: s.entry, value: 1)
+	let less = fitsBin(s.b, block: s.entry, op: ir.BinOp.binSub, left: s.index, right: one)
+	let tested = s.b.newBlock()
+	let arm = s.b.newBlock()
+	let other = s.b.newBlock()
+	let exit = s.b.newBlock()
+	below(s, block: s.entry, value: s.length, limit: 100, yes: tested, no: exit)
+	below(s, block: tested, value: s.index, limit: 100, yes: arm, no: other)
+	let into = other if sibling else arm
+	let q = s.b.f.newReg(ir.IrKind.kindScalar)
+	s.b.emit(into, i: ir.newBin(q, op: ir.BinOp.binDiv, left: s.length, right: s.index, unsigned: false, fail: ir.noBlock, fits: true))
+	s.b.terminate(into, t: ir.newRet(q))
+	s.b.terminate(arm if sibling else other, t: ir.newRet(less))
+	returnFrom(s, block: exit)
+end 'divideBelow'
+
+test 'a division is one of 32 bits only where the branch that says so leads'
+	for sibling in [false, true] 'arms'
+		let f = settledBy(function(mutates s FitStart) gives divideBelow(s, sibling: sibling))
+		for x in f.instrs 'instrs'
+			if x.op != ir.Opcode.opBin or not ir.isDivisionOp(ir.binOp(x)) then continue 'instrs'
+			if ir.isProvenNarrowDivision(x) == sibling or ir.binUnsigned(x) == sibling then panic("in the other arm {sibling}: proven {ir.isProvenNarrowDivision(x)}, unsigned {ir.binUnsigned(x)}")
+		end 'instrs'
+	end 'arms'
+end 'a division is one of 32 bits only where the branch that says so leads'

@@ -17,8 +17,8 @@
 // the read of the array's buffer and the access at the index (buffers.maxon), loop rotation (rotate.maxon), the unrolling of
 // loops that run a constant number of times (unroll.maxon), loop-invariant code motion (licm.maxon), which finds a preheader
 // on the guard that rotation leaves, common subexpression elimination (cse.maxon), which merges what moved out of a loop with
-// what was computed before it, the removal of the bounds checks that the ranges of the values decide (valueranges.maxon),
-// which needs one register for each length, jump threading and the fold again where a join is left with an edge that gives
+// what was computed before it, the checks, branches and divisions that the ranges of the values settle
+// (valueranges.maxon), which need one register for each length, jump threading and the fold again where a join is left with an edge that gives
 // its branch a constant condition, the elements of arrays kept in slots across loops (elements.maxon), which needs the one
 // buffer and the addresses that the two before leave, switch lowering (switches.maxon), which needs the loads that the tests
 // of a chain make merged into one register, if-conversion (select.maxon), which makes choices of branches that every pass
@@ -63,7 +63,7 @@ export enum OptPhase
 	unrolling
 	licm
 	cse
-	// ranges is what the values can be, and the bounds checks that it removes (valueranges.maxon).
+	// ranges is what the values can be, and the checks and branches that it decides (valueranges.maxon).
 	ranges
 	// elements is the elements of arrays kept in slots across loops (elements.maxon), with the SSA construction and the fold
 	// it calls for.
@@ -378,29 +378,34 @@ function splitAccesses(mutates o Optimizer, mutates f ir.IrFunction)
 	end 'displaced'
 end 'splitAccesses'
 
-// removeProvenBounds removes the bounds checks of f that the ranges of its values decide (valueranges.maxon). It follows common
+// settleByRanges takes out of f, or tells it, what the ranges of its values decide (valueranges.maxon). It follows common
 // subexpression elimination, which leaves o.analysis as f was before it and makes one register of the lengths and the masks that
 // a proof compares.
-function removeProvenBounds(mutates o Optimizer, mutates f ir.IrFunction)
-	if holdsOp(f, op: ir.Opcode.opBounds) 'asked'
-		if o.cse.editor.changed then o.analysis.dominators(f)
+function settleByRanges(mutates o Optimizer, mutates f ir.IrFunction)
+	if o.ranges.asks(f) 'asked'
+		if not o.cse.editor.keepsShape 'reshaped'
+			o.analysis.dominators(f)
+		end 'reshaped' else if o.cse.editor.changed 'renumbered'
+			o.analysis.flow.renumber(f)
+			if o.verifies and not o.analysis.flow.isFlowOf(f, fresh: o.debugFlow) then panic("opt: the flow that elimination kept of '{o.ownership.nameOf(f)}' is not that of the function")
+		end 'renumbered'
 		if o.ranges.prove(f, analysis: o.analysis) then o.checked(f, phase: OptPhase.ranges)
 	end 'asked'
 	o.lap(OptPhase.ranges)
-end 'removeProvenBounds'
+end 'settleByRanges'
 
 // mergeCommon merges what f computes twice (cse.maxon), whose dominators and loop facts o.analysis and o.facts hold, and
-// removes the bounds checks that can then be proven never to fail.
+// takes the checks and the branches that the ranges of the values then decide.
 // writes says to write the numbers that known conditions are, which the measure of a copy leaves out: a constant counts
 // as an operation of the copy's size, and one written here lets a comparison fuse, which makes the code smaller. A run
 // that writes is refine's, ahead of the elements pass.
 function mergeCommon(mutates o Optimizer, mutates f ir.IrFunction, writes bool)
-	let decidedBefore = o.cse.decided
+	let decidedBefore = sum(o.cse.decided, b: o.ranges.decided)
 	o.cse.eliminate(f, analysis: o.analysis, facts: o.facts, writes: writes)
 	o.checked(f, phase: OptPhase.cse)
-	removeProvenBounds(o, f: f)
+	settleByRanges(o, f: f)
 	// A test that a proven index decided leaves a join of constants and a branch on it, which the fold removes.
-	if o.cse.decided != decidedBefore then threadAndFold(o, f: f, raises: true, keepsPreheaders: writes)
+	if sum(o.cse.decided, b: o.ranges.decided) != decidedBefore then threadAndFold(o, f: f, raises: true, keepsPreheaders: writes)
 end 'mergeCommon'
 
 // sourceOf is the source form of the function at place at of fns, a module's functions as lowerModule lowered them and

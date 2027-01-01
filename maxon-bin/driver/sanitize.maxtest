@@ -1,11 +1,17 @@
+// expectRunsAsPlain holds a sanitized build of source to running as the plain one (expectSanitizedRunsAsPlain), in a directory of
+// its own.
+function expectRunsAsPlain(label String, source String, debugInfo bool = false)
+	var made = TestDirectory.make("sanitize", of: label)
+	expectSanitizedRunsAsPlain(made, plain: runtimeSanitizing(made, sanitizes: false), sanitized: runtimeSanitizing(made, sanitizes: true), label: label, source: source, debugInfo: debugInfo)
+	made.ended()
+end 'expectRunsAsPlain'
+
 // liveFillSource clones and drops a String, a byte array, an array and a record whose first byte or word is the fill of a
 // freed box, so that their routines ask the read door, which returns, and go on with what they hold.
 let liveFillSource = "typealias Counts = Array with Count\n\ntype Marked\n\tvar mark as Count\n\tvar text as String\n\n\tstatic function make(mark Count, consumes text String) returns Marked\n\t\treturn Marked\{mark: mark, text: text\}\n\tend 'make'\nend 'Marked'\n\nfunction main() returns ExitCode\n\tlet text = \"????????????????????????????????????????\{1\}\"\n\tlet more = text.clone()\n\tvar bytes = text.toByteArray()\n\tbytes.push(63)\n\tlet kept = bytes.clone()\n\tvar counts = Counts.create(4)\n\tcounts.truncate(0)\n\tcounts.push(0x3F3F3F3F3F3F3F3F)\n\tcounts.push(7)\n\tlet copies = counts.clone()\n\tvar item = Marked.make(5, text: text.clone())\n\titem.mark = 0x3F3F3F3F3F3F3F3F\n\tlet other = item.clone()\n\tprint(\"\{more\}\\n\{kept.count()\} \{try kept.get(0) otherwise 0\}\\n\{try copies.get(0) otherwise 0\} \{try copies.get(1) otherwise 0\}\\n\{other.mark\} \{other.text\}\\n\")\n\treturn 0\nend 'main'\n"
 
 test 'a sanitized build clones and drops live values that hold the fill of a freed box as the plain build does'
-	var made = TestDirectory.make("sanitize", of: "livefill")
-	expectSanitizedRunsAsPlain(made, plain: runtimeSanitizing(made, sanitizes: false), sanitized: runtimeSanitizing(made, sanitizes: true), label: "live", source: liveFillSource)
-	made.ended()
+	expectRunsAsPlain("live", source: liveFillSource)
 end 'a sanitized build clones and drops live values that hold the fill of a freed box as the plain build does'
 
 // orderSource reads two Strings a byte at a time in one loop, which the checks of --sanitize give two cold blocks that
@@ -13,11 +19,7 @@ end 'a sanitized build clones and drops live values that hold the fill of a free
 let orderSource = "typealias Result = int(0 to 2)\n\nfunction order(ours String, other String) returns Result\n\tvar shorter = ours.byteLength()\n\tif other.byteLength() < shorter then shorter = other.byteLength()\n\tfor i in 0 upto shorter 'bytes'\n\t\tlet mine = ours.byteAt(i)\n\t\tlet theirByte = other.byteAt(i)\n\t\tif mine < theirByte then return 0\n\t\tif mine > theirByte then return 2\n\tend 'bytes'\n\tif ours.byteLength() < other.byteLength() then return 0\n\tif ours.byteLength() > other.byteLength() then return 2\n\treturn 1\nend 'order'\n\nfunction main() returns ExitCode\n\tlet ordered = order(\"a text with a ? in it\", other: \"a text with a ? in it, and more\")\n\tprint(\"\{ordered\}\\n\")\n\treturn 0\nend 'main'\n"
 
 test 'a sanitized build of a loop with two checks that call the door and come back runs as the plain build does'
-	var made = TestDirectory.make("sanitize", of: "coldchecks")
-	let plain = runtimeSanitizing(made, sanitizes: false)
-	let sanitized = runtimeSanitizing(made, sanitizes: true)
-	expectSanitizedRunsAsPlain(made, plain: plain, sanitized: sanitized, label: "order", source: orderSource)
-	made.ended()
+	expectRunsAsPlain("order", source: orderSource)
 end 'a sanitized build of a loop with two checks that call the door and come back runs as the plain build does'
 
 // claimedSource has the shapes that a wrong range analysis claims too much of: a limit that each turn of a loop makes anew, a
@@ -26,9 +28,7 @@ end 'a sanitized build of a loop with two checks that call the door and come bac
 let claimedSource = "typealias Word = bits(64)\ntypealias Depth = int(0 to 8)\ntypealias Flags = Array with bool\n\nfunction firstOf(flags Flags) returns Count\n\treturn 0 if try flags.get(0) otherwise false else 1\nend 'firstOf'\n\nfunction bump(mutates total Count, depth Depth)\n\tif depth > 0 then bump(total, depth: depth - 1)\n\ttotal = try total + 1 otherwise return\nend 'bump'\n\nfunction step(from Count, depth Depth, flags Flags) returns Count\n\tlet more = try flags.get(0) otherwise false\n\tvar total = from\n\tvar extra = 0 as Count\n\tbump(total, depth: depth)\n\tif more 'more'\n\t\textra = 100\n\tend 'more'\n\treturn try total + extra otherwise 0\nend 'step'\n\nfunction main() returns ExitCode\n\tvar flags = Flags.create(1)\n\tflags.push(true)\n\tlet salt = firstOf(flags)\n\tvar i = 0 as Count\n\tvar total = 0 as Count\n\twhile true 'turns'\n\t\tlet limit = ((try i * 5 + salt otherwise return 1) and 7) + 8\n\t\ttotal = try total + limit + i otherwise return 1\n\t\tlet next = try i + 1 otherwise return 1\n\t\tif next >= limit then break\n\t\ti = next\n\tend 'turns'\n\tvar wrapped = 0 as Word\n\tfor j in salt upto 100 'sums'\n\t\tlet top = (j as Word) or (18446744073709551600 as Word)\n\t\tlet either = (j and 5) or ((j shr 1) and 3)\n\t\twrapped = wrapped + top + (20 as Word) + (either as Word)\n\tend 'sums'\n\tlet first = step(1, depth: 2, flags: flags)\n\tflags.truncate(0)\n\tflags.push(false)\n\tprint(\"\{total\} \{i\} \{wrapped\} \{first\} \{step(2, depth: 3, flags: flags)\}\\n\")\n\treturn 0\nend 'main'\n"
 
 test 'a sanitized build whose claims of ranges hold runs as the plain build does, with its debug info'
-	var made = TestDirectory.make("sanitize", of: "claimed")
-	expectSanitizedRunsAsPlain(made, plain: runtimeSanitizing(made, sanitizes: false), sanitized: runtimeSanitizing(made, sanitizes: true), label: "claimed", source: claimedSource, debugInfo: true)
-	made.ended()
+	expectRunsAsPlain("claimed", source: claimedSource, debugInfo: true)
 end 'a sanitized build whose claims of ranges hold runs as the plain build does, with its debug info'
 
 // rawFloatSource finds the cases of enums by raw values that are floats of each format, whose bits it compares, so that the analysis
@@ -36,9 +36,7 @@ end 'a sanitized build whose claims of ranges hold runs as the plain build does,
 let rawFloatSource = "typealias Small = float32(0.0 to 1000.0)\ntypealias Smalls = Array with Small\ntypealias Wide = float(0.0 to 1000.0)\ntypealias Wides = Array with Wide\n\nenum Near\n\tzero = 0.0 as Small\n\thalf = 0.5 as Small\n\tmost = 340.5 as Small\nend 'Near'\n\nenum Far\n\tlow = 2.5\n\tzero = 0.0\n\tmost = 340.5\nend 'Far'\n\nfunction nearOf(x Small) returns String\n\tlet found = try Near.fromRawValue(x) otherwise return \"none\"\n\treturn \"\{found.name\} \{found.rawValue\}\"\nend 'nearOf'\n\nfunction farOf(x Wide) returns String\n\tlet found = try Far.fromRawValue(x) otherwise return \"none\"\n\treturn \"\{found.name\} \{found.rawValue\}\"\nend 'farOf'\n\nfunction main() returns ExitCode\n\tfor x in [0.0, 0.5, 1.5, 340.5] as Smalls 'near'\n\t\tprint(\"\{nearOf(x)\}\\n\")\n\tend 'near'\n\tfor x in [2.5, 0.0, 1.5, 340.5] as Wides 'far'\n\t\tprint(\"\{farOf(x)\}\\n\")\n\tend 'far'\n\treturn 0\nend 'main'\n"
 
 test 'a sanitized build of a program that compares the bits of floats is built and runs as the plain build does'
-	var made = TestDirectory.make("sanitize", of: "rawfloats")
-	expectSanitizedRunsAsPlain(made, plain: runtimeSanitizing(made, sanitizes: false), sanitized: runtimeSanitizing(made, sanitizes: true), label: "rawfloats", source: rawFloatSource)
-	made.ended()
+	expectRunsAsPlain("rawfloats", source: rawFloatSource)
 end 'a sanitized build of a program that compares the bits of floats is built and runs as the plain build does'
 
 // listenSource builds the library's choice of an address, in which the spiller splits values that it has also moved out

@@ -6656,19 +6656,28 @@ what a later pass such as reference counting or an optimization changes.
     branches it decided and the joins of constants they leave. A read of an ordered word that the library's fit test
     (`readOrderedWord`) has passed is then one load and a byte swap with no second test: SHA-2's block read goes from 31 to 21
     instructions a word.
-  - **Ranges of values** (`maxon-bin/opt/valueranges.maxon`) remove a `bounds` whose index is below its length for a reason that
-    only the inlined code shows: a mask or a remainder, a guard in an inlined helper, a counter. It runs right after common
+  - **Ranges of values** (`maxon-bin/opt/valueranges.maxon`) take out what cannot fail for a reason that only the inlined code
+    shows: a mask or a remainder, a guard in an inlined helper, a counter. They remove a `bounds` whose index is below its length
+    and a `guard` that every word of its operand passes; they take the check off a sum, a difference, a product, a left shift or
+    a negation that the ends of its operands' ranges pass (`ir.evalBin`), or, of unsigned words, that a bound leaves room for;
+    they write on a quotient or a remainder that it is unsigned, `proven` or `fits` where the ranges say so (`fits` is of the
+    width that the division runs at); and a branch on a comparison that the ranges or the bounds decide goes to its side, which
+    the threading and the fold that then run take. A guard or a check that always fails stays. They run right after common
     subexpression elimination, when the lengths and the masks that a proof compares are one register each, in the inliner's
-    measure of a leaf too, and is timed as the phase `ranges` of `--timings`. A function with no `bounds` left costs it one scan.
+    measure of a leaf too, and are timed as the phase `ranges` of `--timings`. Two scans choose the functions
+    (`ValueRanges.asks`): one whose checks and divisions read words that nothing tells from any word is left out, and so is one
+    whose only questions are equalities, comparisons of its arguments or loops' tests. The dominators and the loops that the
+    elimination worked with stay in use where it removed no block and no edge (`Editor.keepsShape`), with the segments and the
+    definitions found again (`ir.Flow.renumber`), and `--verify-ir` holds that flow against one made anew.
     What a value can be is a signed and an unsigned interval of the word, each narrowed by the other, and at most one symbolic
     bound, `value + slack <= other` for a register `other`, in unsigned words that do not wrap. A register has a value at its
     definition and another from each place on where a fact narrows it: the segments that a branch alone enters or that follow a
-    check, and the edge of a branch that passes an argument. The registers that the `bounds` reach backwards are solved from
+    check, and the edge of a branch that passes an argument. The registers that the questions reach backwards are solved from
     nothing upwards. An end of an interval that moves a second time goes to the next rung of a fixed ladder (the lower ones 1, 0,
     the least word; the upper ones the greatest signed word, the greatest word), and a bound that loses slack a second time goes,
     so the work is linear in the operands however the loops nest; two passes downwards then give a counter back the end that its
-    test puts to it. A question follows bounds from the index to the length for at most 8 steps (`i < n`, `n <= a.count()`) and
-    compares the intervals on the way. The ranges of an operation come from `ir.evalBin` at the ends of its operands'. A sum, a
+    test puts to it, over the nodes that climbed and those that read one that they lowered. A question follows bounds from
+    the index to the length for at most 8 steps (`i < n`, `n <= a.count()`) and compares the intervals on the way. The ranges of an operation come from `ir.evalBin` at the ends of its operands'. A sum, a
     difference or a product with no check may wrap, and has a range only where its operands' ranges leave no room for that; a
     missing check, `proven` and `fits` say nothing, since code motion lifts such an operation above the branch its proof rests on.
     A bound passes into a block's parameter only by a register whose definition dominates the block from above it, and never by one
@@ -10009,6 +10018,13 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   `exactreal.maxon`), and beside the text of a float its bits. It is written to be accepted and to end with no fault, and it is no
   program of the run's counts. What the machine's instructions round shows with `--native`. `--keep` holds that of a failed seed
   as `seed<N>-reals.maxon`.
+  One seed in four also has a program of tested ranges (`maxon-bin/dev/fuzz/ranged.maxon`), drawn from a stream of its own: four
+  functions that test their arguments and then divide, four that test or mask them and then add, subtract or multiply, and three
+  that mask or test an index and then read an array, each through helpers that the optimizer copies and that test again. A range
+  starts and ends at, one before or one past a number at which a division takes another form or a result leaves its type, and
+  each function is given the ends of its ranges, what lies beside them and the least and the greatest word, through a function
+  that is never copied. What "Ranges of values" takes out wrongly shows with `--native`. The program is written to be accepted and
+  to end with no fault, and it is no program of the run's counts. `--keep` holds that of a failed seed as `seed<N>-ranged.maxon`.
   One seed in four also has a program of its own (`maxon-bin/dev/fuzz/traded.maxon`), drawn from a stream of its own, of swaps
   of two places that are lent to a helper, which takes both `mutates`: fields of a record, an element of an array, locals, or
   two fields of a record that a closure captured, of a number type that lies in one, two, four or eight bytes. A function swaps
@@ -11772,8 +11788,9 @@ interpreter, which marks what lies in a frame freed as the frame returns, is wha
   signed range of the result of Bin: 6 is outside 0 to 5`. Left out are the whole word, a constant's own value, a fact that
   says what the node before it says, and a register that is not one word (a `String`, which no question of the analysis reads).
   No test stands between the links of a chain of carries, and a debug anchor at a block's end stays ahead of the tests
-  there, behind the call whose word it says. The interpreter has no part in these tests: it runs the IR from before the
-  optimizer, and the claims are of the optimizer's.
+  there, behind the call whose word it says. In a function that moves floats (`ir.movesFloats`) a test reads its registers off
+  a mask of every bit, since the verifier lets no order or difference take a float32 for a number. The interpreter has no part
+  in these tests: it runs the IR from before the optimizer, and the claims are of the optimizer's.
 - **Proven shifts.** A `proven` `shl` or `shr` has no test of its count, and a pass may run it above the test that proved the
   count, where the count says nothing of the proof. So its test is written before any pass: into the lowered functions of a
   module that `ast.sanitizesModule` accepts, `opt.testProvenShifts` puts before each such shift a `bounds` of its count below

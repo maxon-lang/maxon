@@ -90,6 +90,9 @@ export type Editor
 	// edges holds the edges of the terminator ir.visitBlock read, for storeEdges to write back.
 	export var edges as ir.SuccessorVisitor
 	export var changed as bool
+	// keepsShape is whether the edits that finish applied kept every block, under its number, and every instruction that can
+	// fail, so that the segments of the function and their edges are those it had (ir.Flow.renumber).
+	var keepsShape as bool
 	// lostEdge is whether a terminator or a check lost an edge, which may leave a block unreached.
 	var lostEdge as bool
 	var reached as Array with bool
@@ -105,7 +108,7 @@ export type Editor
 	var blocks as ir.BlockList
 
 	export static function new() returns Editor
-		return Editor{removed: Array.create(0), insteadHead: Array.create(0), insteadTail: Array.create(0), extras: ir.InstrList.create(0), extraNext: Array.create(0), extraSpans: ir.SpanList.create(0), laidSpans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), extraHead: Array.create(0), extraTail: Array.create(0), addedHead: Array.create(0), addedNext: Array.create(0), original: 0, edges: ir.SuccessorVisitor.new(), changed: false, lostEdge: false, reached: Array.create(0), work: Array.create(0), layout: Array.create(0), newID: ir.BlockIDList.create(0), order: Array.create(0), placeOf: Array.create(0), held: Array.create(0), blockParams: ir.RegList.create(0), blocks: ir.BlockList.create(0)}
+		return Editor{removed: Array.create(0), insteadHead: Array.create(0), insteadTail: Array.create(0), extras: ir.InstrList.create(0), extraNext: Array.create(0), extraSpans: ir.SpanList.create(0), laidSpans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), extraHead: Array.create(0), extraTail: Array.create(0), addedHead: Array.create(0), addedNext: Array.create(0), original: 0, edges: ir.SuccessorVisitor.new(), changed: false, keepsShape: true, lostEdge: false, reached: Array.create(0), work: Array.create(0), layout: Array.create(0), newID: ir.BlockIDList.create(0), order: Array.create(0), placeOf: Array.create(0), held: Array.create(0), blockParams: ir.RegList.create(0), blocks: ir.BlockList.create(0)}
 	end 'new'
 
 	// begin starts the edits of f.
@@ -122,6 +125,7 @@ export type Editor
 		table.resetCounts(addedHead, n: original)
 		table.resetCounts(addedNext, n: original)
 		changed = false
+		keepsShape = true
 		lostEdge = false
 	end 'begin'
 
@@ -134,11 +138,16 @@ export type Editor
 
 	// uncheck makes the checked arithmetic k, which cannot fail where it is, one with no check, in place.
 	export function uncheck(mutates self, mutates f ir.IrFunction, k Count)
-		let plain = ir.uncheckedBin(f.instrAt(k))
-		ir.putInstr(f, k: k, x: plain)
-		changed = true
-		lostEdge = true
+		let x = f.instrAt(k)
+		self.restate(f, k: k, x: ir.newNeg(x.dst, src: ir.negSrc(x), fail: ir.noBlock) if x.op == ir.Opcode.opNeg else ir.uncheckedBin(x))
 	end 'uncheck'
+
+	// restate puts x in place of instruction k, which gives the same where it runs: x may have no check where k has one.
+	function restate(mutates self, mutates f ir.IrFunction, k Count, consumes x ir.Instr)
+		if ir.failTarget(f.instrAt(k)) != ir.failTarget(x) then lostEdge = true
+		ir.putInstr(f, k: k, x: x)
+		changed = true
+	end 'restate'
 
 	// unprove makes the proven shift k one whose count is tested, in place, and in the copy that took its place where it was
 	// replaced.
@@ -497,13 +506,18 @@ export type Editor
 	// so the instructions that stay are moved down in place instead of copied (every copy of a record allocates).
 	export function finish(mutates self, mutates f ir.IrFunction)
 		if not changed then return
-		if extras.count() == 0 and f.blocks.count() == original and not lostEdge and inOrder(f) and not self.removesFailing(f) 'inPlace'
+		keepsShape = f.blocks.count() == original and not lostEdge and not self.removesFailing(f)
+		if keepsShape and extras.count() == 0 and inOrder(f) 'inPlace'
 			self.compact(f)
 			return
 		end 'inPlace'
+		for x in extras 'added'
+			if ir.instrCanFail(x) then keepsShape = false
+		end 'added'
 		self.reach(f)
 		self.lay(f)
 		self.write(f)
+		if f.blocks.count() != original then keepsShape = false
 	end 'finish'
 
 	// finishKeeping applies the edits to f as finish does, but keeps every block where it is, under its number, those that

@@ -1,7 +1,8 @@
 // What the values of the optimized IR can be: for each a signed and an unsigned interval of the word, each narrowed by the
 // other, and at most one symbolic bound, `value + slack <= other` of unsigned words with no wrap, where other is a
 // register. Inlining is what makes it worth asking again of code that the checker judged: a mask, a guard or a counter of
-// the caller reaches the index that a helper tests. The one reader is the removal of bounds checks (prove).
+// the caller reaches the index that a helper tests. Its readers are its questions (prove): a check that cannot fail goes, a
+// branch on a comparison that is decided becomes a jump, and a division is told what its operands are (dividedWithin).
 //
 // A node is the definition of a register, which has the register's number, or a fact about a register from a place on: a
 // branch taken, or a check that passed. A fact narrows the node that stood for its register before it. One walk of the
@@ -81,6 +82,10 @@ type ValueRange
 		self.meetUnsigned(first, last: last)
 	end 'setUnsigned'
 
+	function isAll() returns bool
+		return low == ir.minWord and high == ir.maxWord and least == 0 and most == ir.allBits
+	end 'isAll'
+
 	function copy(mutates self, other ValueRange)
 		low = other.low
 		high = other.high
@@ -113,8 +118,11 @@ type ValueRange
 
 	function meet(mutates self, other ValueRange)
 		if other.never then never = true
-		self.meetUnsigned(other.least, last: other.most)
-		self.meetSigned(other.low, last: other.high)
+		least = max(least, other.least)
+		most = min(most, other.most)
+		low = max(low, other.low)
+		high = min(high, other.high)
+		self.settle()
 	end 'meet'
 
 	// join makes this hold what other holds too.
@@ -180,7 +188,7 @@ function rangeOfBin(op ir.BinOp, unsigned bool, checked bool, a ValueRange, b Va
 		binShl then exactRange(op, unsigned: unsigned, checked: checked, a: a, b: b, out: out)
 		binShr or
 		binDiv or
-		binMulHi then rangeOfEnds(op, unsigned: unsigned, limits: true, a: a, b: b, out: out)
+		binMulHi then _ = rangeOfEnds(op, unsigned: unsigned, limits: true, a: a, b: b, out: out)
 		binMod then remainderRange(unsigned or (a.low >= 0 and b.low >= 0), a: a, b: b, out: out)
 		binAnd then out.setUnsigned(0, last: min(a.most, b.most))
 		binOr then out.setUnsigned(max(a.least, b.least), last: filled(a.most or b.most))
@@ -198,17 +206,20 @@ end 'hasEnds'
 // exactRange is rangeOfBin of an operation whose word is the low one of a longer result, read either way: a reading in
 // which no result is longer than the word says what its ends are, and so does the one in which a longer one fails.
 function exactRange(op ir.BinOp, unsigned bool, checked bool, a ValueRange, b ValueRange, mutates out ValueRange)
-	rangeOfEnds(op, unsigned: true, limits: checked and unsigned, a: a, b: b, out: out)
-	rangeOfEnds(op, unsigned: false, limits: checked and not unsigned, a: a, b: b, out: out)
+	_ = rangeOfEnds(op, unsigned: true, limits: checked and unsigned, a: a, b: b, out: out)
+	_ = rangeOfEnds(op, unsigned: false, limits: checked and not unsigned, a: a, b: b, out: out)
 end 'exactRange'
+
+// endPairs is how many pairs the ends of two ranges make.
+let endPairs = 4 as Count
 
 // rangeOfEnds narrows out to the results of op read as unsigned says, whose least and greatest are among those of the ends
 // of a and b. Where limits says that no result past the word is seen, one there counts as the end of the word on its side,
-// and otherwise it leaves out as it is.
-function rangeOfEnds(op ir.BinOp, unsigned bool, limits bool, a ValueRange, b ValueRange, mutates out ValueRange)
+// and otherwise it leaves out as it is and gives false.
+function rangeOfEnds(op ir.BinOp, unsigned bool, limits bool, a ValueRange, b ValueRange, mutates out ValueRange) returns bool
 	var first = 0 as ir.Word
 	var last = 0 as ir.Word
-	for corner in 0 upto 4 'corners'
+	for corner in 0 upto endPairs 'corners'
 		let x = a.endOf(unsigned, upper: corner mod 2 == 1)
 		var y = b.endOf(unsigned, upper: corner >= 2)
 		// A quotient by 0 gives nothing.
@@ -217,13 +228,14 @@ function rangeOfEnds(op ir.BinOp, unsigned bool, limits bool, a ValueRange, b Va
 		if let given = try ir.evalBin(op, a: x, b: y, unsigned: unsigned, checked: true) 'fits'
 			result = given
 		end 'fits' else 'longer'
-			if not limits then return
+			if not limits then return false
 			result = wordEnd(op, unsigned: unsigned, x: x, y: y)
 		end 'longer'
 		if corner == 0 or ir.evalCmp(ir.CmpOp.cmpLt, a: result, b: first, unsigned: unsigned) then first = result
 		if corner == 0 or ir.evalCmp(ir.CmpOp.cmpGt, a: result, b: last, unsigned: unsigned) then last = result
 	end 'corners'
 	out.meetRead(unsigned, first: first, last: last)
+	return true
 end 'rangeOfEnds'
 
 // wordEnd is the end of the word past which a sum, a difference, a product or a left shift of x and y lies that does not
@@ -304,6 +316,59 @@ function meetOtherThan(mutates r ValueRange, other ValueRange)
 	end 'readings'
 end 'meetOtherThan'
 
+// isLess is what the ranges a and b say of whether a word of a is less than one of b, both read as unsigned says, and isSame
+// of whether the two are one word.
+function isLess(unsigned bool, a ValueRange, b ValueRange) returns Decided
+	if ir.evalCmp(ir.CmpOp.cmpLt, a: a.endOf(unsigned, upper: true), b: b.endOf(unsigned, upper: false), unsigned: unsigned) then return Decided.holds
+	if ir.evalCmp(ir.CmpOp.cmpGe, a: a.endOf(unsigned, upper: false), b: b.endOf(unsigned, upper: true), unsigned: unsigned) then return Decided.fails
+	return Decided.unknown
+end 'isLess'
+
+function isSame(a ValueRange, b ValueRange) returns Decided
+	if a.least == a.most and b.least == b.most then return decidedBy(a.least == b.least)
+	let apart = a.most < b.least or b.most < a.least or a.high < b.low or b.high < a.low
+	return Decided.fails if apart else Decided.unknown
+end 'isSame'
+
+// decidedByRanges is what the ranges a and b say of the comparison op of their words, read as unsigned says.
+function decidedByRanges(op ir.CmpOp, unsigned bool, a ValueRange, b ValueRange) returns Decided
+	return match op 'op'
+		cmpEq gives isSame(a, b: b)
+		cmpNe gives opposite(isSame(a, b: b))
+		cmpLt gives isLess(unsigned, a: a, b: b)
+		cmpGe gives opposite(isLess(unsigned, a: a, b: b))
+		cmpGt gives isLess(unsigned, a: b, b: a)
+		cmpLe gives opposite(isLess(unsigned, a: b, b: a))
+	end 'op'
+end 'decidedByRanges'
+
+// neverFails is whether the checked operation op, which reads its operands as unsigned says, fails for no word of a and one
+// of b: a sum, a difference, a product or a left shift, whose exact results lie between those of the ends.
+function neverFails(op ir.BinOp, unsigned bool, a ValueRange, b ValueRange) returns bool
+	var ends = ValueRange.new()
+	return hasEnds(op, unsigned: unsigned, b: b) and rangeOfEnds(op, unsigned: unsigned, limits: false, a: a, b: b, out: ends)
+end 'neverFails'
+
+// dividedWithin is the quotient or the remainder x with what the ranges a and b of its operands say of it: a signed one of
+// words that are never below 0 is an unsigned one, and the proofs of its Bin (ir.isProvenNarrowDivision,
+// ir.isProvenOverflowFree) are those that hold of the ranges beside those it has. Fits speaks of the width that the
+// division runs at, so one of the word says nothing of one of 32 bits.
+function dividedWithin(x ir.Instr, a ValueRange, b ValueRange) returns ir.Instr
+	let unsigned = ir.binUnsigned(x) or (a.low >= 0 and b.low >= 0)
+	let halves = a.most <= ast.maxUnsigned32 and b.most <= ast.maxUnsigned32 if unsigned else isHalf(a) and isHalf(b)
+	let narrow = ir.binProven(x) or halves
+	let least = ast.minSigned32 as ir.Word if narrow else ir.minWord
+	let apart = a.low > least or b.low > -1 or b.high < -1
+	let fits = not unsigned and (apart or (ir.binFits(x) and narrow == ir.binProven(x)))
+	if ir.binHasFail(x) and not unsigned and not narrow and not fits then return x.clone()
+	return ir.newBin(x.dst, op: ir.binOp(x), left: ir.binLeft(x), right: ir.binRight(x), unsigned: unsigned, fail: ir.noBlock, proven: narrow, fits: fits)
+end 'dividedWithin'
+
+// isHalf is whether every word of r is one of 32 bits read as signed.
+function isHalf(r ValueRange) returns bool
+	return r.low >= ast.minSigned32 as ir.Word and r.high <= ast.maxSigned32 as ir.Word
+end 'isHalf'
+
 // UpperBound is a symbolic bound, or none: a value plus slack is at most other, as unsigned words that no sum wraps.
 type UpperBound
 	var stands as bool
@@ -350,6 +415,8 @@ end 'BoundState'
 type NodeStates
 	// reached is whether the node was given anything: nothing runs where one that was not is defined or read.
 	var reached as Array with bool
+	// climbed is whether an end of the node took a rung of the ladder, or its bound was loosened or lost, while it rose.
+	var climbed as Array with bool
 	var low as ir.WordList
 	var high as ir.WordList
 	var least as Array with Count
@@ -359,11 +426,12 @@ type NodeStates
 	var boundSlack as ir.WordList
 
 	static function new() returns NodeStates
-		return NodeStates{reached: Array.create(0), low: ir.WordList.create(0), high: ir.WordList.create(0), least: Array.create(0), most: Array.create(0), bounds: Array.create(0), boundOther: ir.RegList.create(0), boundSlack: ir.WordList.create(0)}
+		return NodeStates{reached: Array.create(0), climbed: Array.create(0), low: ir.WordList.create(0), high: ir.WordList.create(0), least: Array.create(0), most: Array.create(0), bounds: Array.create(0), boundOther: ir.RegList.create(0), boundSlack: ir.WordList.create(0)}
 	end 'new'
 
 	function reset(mutates self, nodes Count)
 		ir.resetFlags(reached, n: nodes)
+		ir.resetFlags(climbed, n: nodes)
 		ir.resetWords(low, n: nodes)
 		ir.resetWords(high, n: nodes)
 		table.resetCounts(least, n: nodes)
@@ -387,7 +455,8 @@ type NodeStates
 		into.high = table.itemAt(high, at: n)
 		into.least = table.itemAt(least, at: n)
 		into.most = table.itemAt(most, at: n)
-		into.settle()
+		// Every range is stored settled, and an end that took a rung alone may lie past what the other interval leaves.
+		if table.itemAt(climbed, at: n) then into.settle()
 	end 'load'
 
 	function store(mutates self, n Count, from ValueRange)
@@ -423,6 +492,7 @@ type NodeStates
 			table.setItemAt(most, at: n, value: highRung(from.most))
 			rose = true
 		end 'most'
+		if rose then table.setItemAt(climbed, at: n, value: true)
 		return rose
 	end 'raise'
 
@@ -454,33 +524,48 @@ type NodeStates
 		end 'first'
 		let same = from.stands and from.other == table.itemAt(boundOther, at: n)
 		if same and from.slack >= table.itemAt(boundSlack, at: n) then return false
+		table.setItemAt(climbed, at: n, value: true)
 		let loosens = same and state == BoundState.stands
 		if loosens then self.storeBound(n, from: from, state: BoundState.loosened)
 		if not loosens then table.setItemAt(bounds, at: n, value: BoundState.gone)
 		return true
 	end 'raiseBound'
 
-	// lowerBound gives node n the bound from where that says more than its own.
-	function lowerBound(mutates self, n Count, from UpperBound)
-		if not from.stands then return
-		if self.hasBound(n) and (from.other != table.itemAt(boundOther, at: n) or from.slack <= table.itemAt(boundSlack, at: n)) then return
+	// lowerBound gives node n the bound from where that says more than its own, and gives whether it does.
+	function lowerBound(mutates self, n Count, from UpperBound) returns bool
+		if not from.stands then return false
+		if self.hasBound(n) and (from.other != table.itemAt(boundOther, at: n) or from.slack <= table.itemAt(boundSlack, at: n)) then return false
 		self.storeBound(n, from: from, state: BoundState.stands)
+		return true
 	end 'lowerBound'
 end 'NodeStates'
 
 // ValueRanges is the analysis of one function and its reader, reused for the next so that its arrays keep their room. In its
 // lists of nodes, a node is the number of a register or the number of registers plus a place among the facts.
 type ValueRanges
-	// removed is how many bounds checks the pass removed, and steps how many nodes, edges and bounds it looked at to do so,
-	// over every function it was given.
+	// removed is how many bounds checks and guards the pass removed, decided how many branches it made jumps, and steps how
+	// many nodes, edges and bounds it looked at to do so, over every function it was given.
 	var removed as Count
+	var decided as Count
 	var steps as Count
 	var editor as Editor
+	// editing is whether an answer began the edits of the function (edit).
+	var editing as bool
 	var edges as ir.SuccessorVisitor
 	var regs as Count
-	// The bounds checks, each by its instruction and its segment.
+	// By register: how many conditions of the function test it, how many of them order it, the comparison plus 1 that gives it,
+	// whether what gives it can give any word, and whether neither an operation nor a join gives it (asks).
+	var tested as Array with Count
+	var orderings as Array with Count
+	var comparedAt as Array with Count
+	var isAny as Array with bool
+	var isGiven as Array with bool
+	// The questions, each by its instruction, or the comparison that a branch reads, the segment it is asked in, and the nodes of
+	// its operands there, the right one plus 1 or noNode where it has one operand.
 	var questions as Array with Count
 	var questionSegs as Array with Count
+	var questionLeft as Array with Count
+	var questionRight as Array with Count
 	// The places that facts hold from, numbered in the order of the walk (number): the segments, segs of them, and after them
 	// each edge that a branch passes arguments on and each side of a select, whose segment edgeFrom gives. entered is how many
 	// the walk came to.
@@ -551,38 +636,248 @@ type ValueRanges
 	var otherBound as UpperBound
 
 	static function new() returns ValueRanges
-		return ValueRanges{removed: 0, steps: 0, segs: 0, edgeFrom: Array.create(0), offSegment: Array.create(0), entered: 0, editor: Editor.new(), edges: ir.SuccessorVisitor.new(), regs: 0, questions: Array.create(0), questionSegs: Array.create(0), stack: Array.create(0), cursor: Array.create(0), marks: Array.create(0), number: Array.create(0), latest: Array.create(0), renewed: Array.create(0), renewedFrom: Array.create(0), order: Array.create(0), left: Array.create(0), right: Array.create(0), factReg: Array.create(0), factPlace: Array.create(0), factBefore: Array.create(0), factOp: Array.create(0), factUnsigned: Array.create(0), factOther: Array.create(0), factWord: ir.WordList.create(0), factsOf: table.Csr.new(), inputHead: Array.create(0), inputTail: Array.create(0), inputNext: Array.create(0), inputNode: Array.create(0), inputPlace: Array.create(0), watched: Array.create(0), wanted: Array.create(0), work: Array.create(0), useHead: Array.create(0), useNext: Array.create(0), useNode: Array.create(0), useInput: Array.create(0), states: NodeStates.new(), queue: Array.create(0), queued: Array.create(0), awaited: Array.create(0), first: false, pendingNode: Array.create(0), pendingNeed: ir.WordList.create(0), passedOver: Array.create(0), fact: Condition.new(), a: ValueRange.new(), b: ValueRange.new(), out: ValueRange.new(), bound: UpperBound.none(), otherBound: UpperBound.none()}
+		return ValueRanges{removed: 0, decided: 0, tested: Array.create(0), orderings: Array.create(0), comparedAt: Array.create(0), isAny: Array.create(0), isGiven: Array.create(0), questionLeft: Array.create(0), questionRight: Array.create(0), steps: 0, segs: 0, edgeFrom: Array.create(0), offSegment: Array.create(0), entered: 0, editor: Editor.new(), editing: false, edges: ir.SuccessorVisitor.new(), regs: 0, questions: Array.create(0), questionSegs: Array.create(0), stack: Array.create(0), cursor: Array.create(0), marks: Array.create(0), number: Array.create(0), latest: Array.create(0), renewed: Array.create(0), renewedFrom: Array.create(0), order: Array.create(0), left: Array.create(0), right: Array.create(0), factReg: Array.create(0), factPlace: Array.create(0), factBefore: Array.create(0), factOp: Array.create(0), factUnsigned: Array.create(0), factOther: Array.create(0), factWord: ir.WordList.create(0), factsOf: table.Csr.new(), inputHead: Array.create(0), inputTail: Array.create(0), inputNext: Array.create(0), inputNode: Array.create(0), inputPlace: Array.create(0), watched: Array.create(0), wanted: Array.create(0), work: Array.create(0), useHead: Array.create(0), useNext: Array.create(0), useNode: Array.create(0), useInput: Array.create(0), states: NodeStates.new(), queue: Array.create(0), queued: Array.create(0), awaited: Array.create(0), first: false, pendingNode: Array.create(0), pendingNeed: ir.WordList.create(0), passedOver: Array.create(0), fact: Condition.new(), a: ValueRange.new(), b: ValueRange.new(), out: ValueRange.new(), bound: UpperBound.none(), otherBound: UpperBound.none()}
 	end 'new'
 
-	// prove removes each bounds check of f whose index is below its length, with its failure block, and gives whether it
-	// removed any. f is in SSA form, and analysis describes it as it is.
+	// asks is whether f has a question that the ranges may answer, by scans of it that need no flow. An operand can be told from
+	// any word where what gives it has a range or takes one from its operands, or where another condition of f tests the same
+	// register, whose branch or check may lead to the question. A comparison alone calls for the ranges only where it orders what
+	// an operation or a join gives: others they rarely decide, and those of one pair of operands the elimination has decided.
+	function asks(mutates self, f ir.IrFunction) returns bool
+		if not holdsQuestion(f) then return false
+		table.resetCounts(tested, n: f.regs.count())
+		table.resetCounts(orderings, n: f.regs.count())
+		ir.resetFlags(isAny, n: f.regs.count())
+		ir.resetFlags(isGiven, n: f.regs.count())
+		table.resetCounts(comparedAt, n: f.regs.count())
+		for k in 0 upto f.instrs.count() 'tests'
+			let x = f.instrAt(k)
+			if not testsOperands(x) then continue 'tests'
+			self.countTest(x.a, orders: ordersOperands(x))
+			if x.op != ir.Opcode.opGuard then self.countTest(x.b, orders: ordersOperands(x))
+			if x.op == ir.Opcode.opCmp then table.setItemAt(comparedAt, at: ir.regIndex(x.dst), value: table.successor(k))
+		end 'tests'
+		for j in 0 upto f.blockAt(0).paramCount 'given'
+			table.setItemAt(isAny, at: ir.regIndex(f.blockParam(0, i: j)), value: true)
+			table.setItemAt(isGiven, at: ir.regIndex(f.blockParam(0, i: j)), value: true)
+		end 'given'
+		var asked = false
+		for k in 0 upto f.instrs.count() 'questions'
+			let x = f.instrAt(k)
+			if not asked and mayAsk(x) and self.mayAnswer(x) then asked = true
+			if x.dst == ir.noReg then continue 'questions'
+			if self.givesAny(x) then table.setItemAt(isAny, at: ir.regIndex(x.dst), value: true)
+			if x.op != ir.Opcode.opBin and x.op != ir.Opcode.opSelect then table.setItemAt(isGiven, at: ir.regIndex(x.dst), value: true)
+		end 'questions'
+		if asked then return true
+		for block in 0 upto f.blocks.count() 'branches'
+			let k = try self.askedOf(f, block: block) otherwise continue 'branches'
+			let x = f.instrAt(k)
+			let given = table.itemAt(isGiven, at: ir.regIndex(x.a)) and table.itemAt(isGiven, at: ir.regIndex(x.b))
+			if ordersWords(x) and not given then return true
+		end 'branches'
+		return false
+	end 'asks'
+
+	function countTest(mutates self, r ir.Reg, orders bool)
+		table.countUp(tested, at: ir.regIndex(r))
+		if orders then table.countUp(orderings, at: ir.regIndex(r))
+	end 'countTest'
+
+	// askedOf is the comparison that the branch which ends block b of f reads, where the ranges may decide it. They cannot that
+	// of a loop's test, or only of a loop that never ends or never runs again: one that a parameter of its own block is
+	// compared in, or that goes back to a block laid before it.
+	function askedOf(f ir.IrFunction, block Count) returns Count throws Miss
+		if f.blockAt(block).term.kind != ir.TermKind.termBranch then throw Miss.notFound
+		let at = table.itemAt(comparedAt, at: ir.regIndex(ir.branchCond(f.blockAt(block).term)))
+		if at == noNode or branchesBack(f.blockAt(block).term, block: block) then throw Miss.notFound
+		let k = table.predecessor(at)
+		let x = f.instrAt(k)
+		if not self.mayAnswer(x) then throw Miss.notFound
+		for j in 0 upto f.blockAt(block).paramCount 'params'
+			let param = f.blockParam(block, i: j)
+			if param == x.a or param == x.b then throw Miss.notFound
+		end 'params'
+		return k
+	end 'askedOf'
+
+	// givesAny is whether the instruction x can give any word whatever its operands are told to be.
+	function givesAny(mutates self, x ir.Instr) returns bool
+		if x.op == ir.Opcode.opSelect then return not self.isTold(ir.selectIfTrue(x), by: x) or not self.isTold(ir.selectIfFalse(x), by: x)
+		if x.op != ir.Opcode.opBin 'other'
+			out.setAll()
+			rangeOfResult(x, out: out)
+			return out.isAll()
+		end 'other'
+		return match ir.binOp(x) 'op'
+			binAnd or
+			binMod or
+			binDiv or
+			binShr gives not self.isTold(x.a, by: x) and not self.isTold(x.b, by: x)
+			binAdd or
+			binSub or
+			binMul or
+			binOr or
+			binXor or
+			binShl or
+			binMulHi gives not self.isTold(x.a, by: x) or not self.isTold(x.b, by: x)
+		end 'op'
+	end 'givesAny'
+
+	// isTold is whether the register r may be told from any word where x reads it: by what gives it, or by another test than x
+	// that orders it. That it is one word or is not says enough for a guard alone, which may be of that word.
+	function isTold(r ir.Reg, by ir.Instr) returns bool
+		if not table.itemAt(isAny, at: ir.regIndex(r)) then return true
+		let own = 1 as Count if testsOperands(by) and ordersOperands(by) else 0 as Count
+		if by.op == ir.Opcode.opGuard then return table.itemAt(tested, at: ir.regIndex(r)) > own
+		return table.itemAt(orderings, at: ir.regIndex(r)) > own
+	end 'isTold'
+
+	// mayAnswer is whether enough of the operands of x, which there is a question of, may be told from any word to answer it. A
+	// division takes what is known of either.
+	function mayAnswer(x ir.Instr) returns bool
+		if x.op == ir.Opcode.opGuard or x.op == ir.Opcode.opNeg then return self.isTold(x.a, by: x)
+		if x.op == ir.Opcode.opBin and ir.isDivisionOp(ir.binOp(x)) then return self.isTold(x.a, by: x) or self.isTold(x.b, by: x)
+		return self.isTold(x.a, by: x) and self.isTold(x.b, by: x)
+	end 'mayAnswer'
+
+	// prove answers the questions of f by the ranges of its values, and gives whether that changed f. f is in SSA form, and
+	// analysis describes it as it is, and asks said that it has one.
 	function prove(mutates self, mutates f ir.IrFunction, analysis Analysis) returns bool
 		if analysis.flow.defs.againReg.count() > 0 then panic("opt: the ranges of a function that defines a register twice")
-		self.walk(f, analysis: analysis)
+		self.walk(f, analysis: analysis, asking: true)
 		if questions.count() == 0 then return false
 		self.solve(f, analysis: analysis)
 		ir.resetFlags(passedOver, n: factReg.count())
-		editor.begin(f)
+		editing = false
 		for i in 0 upto questions.count() 'questions'
-			let k = table.itemAt(questions, at: i)
-			let length = ir.regIndex(ir.boundsLength(f.instrAt(k)))
-			if not self.isBelow(table.itemAt(left, at: k), length: length, lengthNode: table.itemAt(right, at: k), s: table.itemAt(questionSegs, at: i), analysis: analysis) then continue 'questions'
+			self.answer(f, i: i, analysis: analysis)
+		end 'questions'
+		if editing then editor.finish(f)
+		return editing
+	end 'prove'
+
+	// edit begins the edits of f, unless an answer did.
+	function edit(mutates self, f ir.IrFunction)
+		if editing then return
+		editor.begin(f)
+		editing = true
+	end 'edit'
+
+	// answer makes of f what question i calls for where the ranges decide it. Every answer is one that the function as it is
+	// gives each time, so none depends on what the others made of it.
+	function answer(mutates self, mutates f ir.IrFunction, i Count, analysis Analysis)
+		let k = table.itemAt(questions, at: i)
+		let s = table.itemAt(questionSegs, at: i)
+		let one = table.itemAt(questionLeft, at: i)
+		let other = table.itemAt(questionRight, at: i)
+		if not states.isReached(one) or (other != noNode and not states.isReached(table.predecessor(other))) then return
+		let op = f.instrAt(k).op
+		if op == ir.Opcode.opBounds 'bounds'
+			if not self.isAtMostBy(one, limit: table.predecessor(other), by: 1, s: s, analysis: analysis) then return
+			self.edit(f)
 			editor.remove(k)
 			removed = table.successor(removed)
-			self.passOver(ir.regIndex(ir.boundsIndex(f.instrAt(k))), s: table.successor(table.itemAt(questionSegs, at: i)), analysis: analysis)
-		end 'questions'
-		let changed = editor.changed
-		editor.finish(f)
-		return changed
-	end 'prove'
+			self.passOver(ir.regIndex(ir.boundsIndex(f.instrAt(k))), s: table.successor(s), analysis: analysis)
+		end 'bounds' else if op == ir.Opcode.opGuard 'guard'
+			if not self.holdsGuard(f.instrAt(k), one: one) then return
+			self.edit(f)
+			editor.remove(k)
+			removed = table.successor(removed)
+		end 'guard' else if op == ir.Opcode.opCmp 'branch'
+			let said = self.decideOrder(ir.cmpOp(f.instrAt(k)), unsigned: ir.cmpUnsigned(f.instrAt(k)), one: one, other: table.predecessor(other), s: s, analysis: analysis)
+			if said == Decided.unknown then return
+			let block = analysis.flow.segBlockAt(s)
+			let jump = takenSide(f.blockAt(block).term, holds: said == Decided.holds)
+			self.edit(f)
+			editor.retarget(f, b: block, t: jump)
+			decided = table.successor(decided)
+		end 'branch' else if op == ir.Opcode.opNeg 'negation'
+			states.load(one, into: a)
+			if a.low == ir.minWord then return
+			self.edit(f)
+			editor.uncheck(f, k: k)
+		end 'negation' else if ir.isDivisionOp(ir.binOp(f.instrAt(k))) 'division'
+			states.load(one, into: a)
+			states.load(table.predecessor(other), into: b)
+			let told = dividedWithin(f.instrAt(k), a: a, b: b)
+			if told.flags == f.instrAt(k).flags then return
+			self.edit(f)
+			editor.restate(f, k: k, x: told)
+		end 'division' else if self.passesCheck(f.instrAt(k), one: one, other: table.predecessor(other), s: s, analysis: analysis) 'exact'
+			self.edit(f)
+			editor.uncheck(f, k: k)
+		end 'exact'
+	end 'answer'
+
+	// holdsGuard is whether the guard x holds of every word that the node one can be. One that fails for each is left as it is:
+	// a guard that always fails ends what follows it, which the fold makes of one on a constant alone.
+	function holdsGuard(mutates self, x ir.Instr, one Count) returns bool
+		let (op, unsigned) = guardedOrder(ir.guardKind(x))
+		states.load(one, into: a)
+		b.setWord(ir.guardBound(x))
+		return decidedByRanges(op, unsigned: unsigned, a: a, b: b) == Decided.holds
+	end 'holdsGuard'
+
+	// passesCheck is whether the checked sum, difference, product or left shift x of the nodes one and other never fails in
+	// segment s: by their ranges, or, of unsigned words, because the one is as far below a register as the sum adds, or the
+	// right side of the difference at most its left one.
+	function passesCheck(mutates self, x ir.Instr, one Count, other Count, s Count, analysis Analysis) returns bool
+		let op = ir.binOp(x)
+		states.load(one, into: a)
+		states.load(other, into: b)
+		if neverFails(op, unsigned: ir.binUnsigned(x), a: a, b: b) then return true
+		if not ir.binUnsigned(x) then return false
+		if op == ir.BinOp.binSub then return self.isAtMostBy(other, limit: one, by: 0, s: s, analysis: analysis)
+		return op == ir.BinOp.binAdd and (self.hasRoom(one, more: b.most) or self.hasRoom(other, more: a.most))
+	end 'passesCheck'
+
+	// hasRoom is whether node n is at least more below a register.
+	function hasRoom(mutates self, n Count, more Count) returns bool
+		states.loadBound(n, into: bound)
+		return bound.stands and more <= ir.bitsOfWord(bound.slack)
+	end 'hasRoom'
+
+	// decideOrder is what the ranges and the bounds say, in segment s, of the comparison op of the nodes one and other, read as
+	// unsigned says: words that are not below 0 are in one order either way.
+	function decideOrder(mutates self, op ir.CmpOp, unsigned bool, one Count, other Count, s Count, analysis Analysis) returns Decided
+		states.load(one, into: a)
+		states.load(other, into: b)
+		let said = decidedByRanges(op, unsigned: unsigned, a: a, b: b)
+		if said != Decided.unknown then return said
+		let ordered = unsigned or (a.low >= 0 and b.low >= 0)
+		if isOrder(op) and not ordered then return Decided.unknown
+		return match op 'op'
+			cmpLt gives self.boundedLess(one, other: other, s: s, analysis: analysis)
+			cmpGt gives self.boundedLess(other, other: one, s: s, analysis: analysis)
+			cmpGe gives opposite(self.boundedLess(one, other: other, s: s, analysis: analysis))
+			cmpLe gives opposite(self.boundedLess(other, other: one, s: s, analysis: analysis))
+			cmpEq gives Decided.fails if self.isApart(one, other: other, s: s, analysis: analysis) else Decided.unknown
+			cmpNe gives Decided.holds if self.isApart(one, other: other, s: s, analysis: analysis) else Decided.unknown
+		end 'op'
+	end 'decideOrder'
+
+	// boundedLess is what the bounds say of whether the node one is less than other, as unsigned words.
+	function boundedLess(mutates self, one Count, other Count, s Count, analysis Analysis) returns Decided
+		if self.isAtMostBy(one, limit: other, by: 1, s: s, analysis: analysis) then return Decided.holds
+		if self.isAtMostBy(other, limit: one, by: 0, s: s, analysis: analysis) then return Decided.fails
+		return Decided.unknown
+	end 'boundedLess'
+
+	// isApart is whether a bound puts one of two nodes below the other.
+	function isApart(mutates self, one Count, other Count, s Count, analysis Analysis) returns bool
+		return self.isAtMostBy(one, limit: other, by: 1, s: s, analysis: analysis) or self.isAtMostBy(other, limit: one, by: 1, s: s, analysis: analysis)
+	end 'isApart'
 
 	// walk visits the segments the entry reaches in preorder of the dominator tree, whose children are in reverse postorder,
 	// so that it meets a segment after every one with an edge to it that is no back edge. It finds the nodes and the
 	// questions, and what each node reads.
-	function walk(mutates self, f ir.IrFunction, analysis Analysis)
+	function walk(mutates self, f ir.IrFunction, analysis Analysis, asking bool)
 		regs = f.regs.count()
 		questions.clear()
 		questionSegs.clear()
+		questionLeft.clear()
+		questionRight.clear()
 		renewed.clear()
 		renewedFrom.clear()
 		order.clear()
@@ -609,7 +904,7 @@ type ValueRanges
 		stack.clear()
 		cursor.clear()
 		marks.clear()
-		self.enter(f, s: 0, analysis: analysis)
+		self.enter(f, s: 0, analysis: analysis, asking: asking)
 		while stack.count() > 0 'pending'
 			let top = stack.count() - 1
 			let s = table.itemAt(stack, at: top)
@@ -617,7 +912,7 @@ type ValueRanges
 			if at < analysis.domChildren.rowEnd(s) 'child'
 				table.setItemAt(cursor, at: top, value: table.successor(at))
 				let child = analysis.domChildren.entryAt(at)
-				self.enter(f, s: child, analysis: analysis)
+				self.enter(f, s: child, analysis: analysis, asking: asking)
 			end 'child' else 'leave'
 				let mark = try marks.pop() otherwise panic("opt: an empty walk")
 				self.forgetTo(mark)
@@ -628,7 +923,7 @@ type ValueRanges
 		factsOf.buildIndexes(factReg, nodes: regs)
 	end 'walk'
 
-	function enter(mutates self, f ir.IrFunction, s Count, analysis Analysis)
+	function enter(mutates self, f ir.IrFunction, s Count, analysis Analysis, asking bool)
 		entered = table.successor(entered)
 		table.setItemAt(number, at: s, value: entered)
 		stack.push(s)
@@ -643,11 +938,7 @@ type ValueRanges
 		self.learnEntry(f, s: s, analysis: analysis)
 		for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
 			let op = f.instrAt(k).op
-			if op == ir.Opcode.opBounds 'question'
-				questions.push(k)
-				questionSegs.push(s)
-			end 'question'
-			if op == ir.Opcode.opBounds or op == ir.Opcode.opBin 'operands'
+			if op == ir.Opcode.opBin 'operands'
 				table.setItemAt(left, at: k, value: table.itemAt(latest, at: ir.regIndex(f.instrAt(k).a)))
 				table.setItemAt(right, at: k, value: table.itemAt(latest, at: ir.regIndex(f.instrAt(k).b)))
 			end 'operands'
@@ -656,11 +947,13 @@ type ValueRanges
 				self.passSide(f, x: x, given: ir.selectIfTrue(x), holds: true, s: s, analysis: analysis)
 				self.passSide(f, x: x, given: ir.selectIfFalse(x), holds: false, s: s, analysis: analysis)
 			end 'sides'
+			if asking and mayAsk(f.instrAt(k)) then self.askOf(f, k: k, s: s, analysis: analysis)
 			if f.instrAt(k).dst != ir.noReg then order.push(ir.regIndex(f.instrAt(k).dst))
 		end 'instrs'
 		if analysis.flow.endsInFailure(s) then return
 		let renewedHere = renewed.count()
 		let branches = f.blockAt(block).term.kind == ir.TermKind.termBranch
+		if asking and branches then self.askBranch(f, block: block, s: s)
 		ir.visitBlock(edges, f: f, b: block)
 		for e in 0 upto edges.out.count() 'edges'
 			if edges.argsCountAt(e) == 0 then continue 'edges'
@@ -673,6 +966,29 @@ type ValueRanges
 			self.forgetTo(renewedHere)
 		end 'edges'
 	end 'enter'
+
+	// askOf asks what may come of instruction k of segment s, which mayAsk says there is a question of.
+	function askOf(mutates self, f ir.IrFunction, k Count, s Count, analysis Analysis)
+		let x = f.instrAt(k)
+		if not self.mayAnswer(x) then return
+		if x.op == ir.Opcode.opBin and ir.isDivisionOp(ir.binOp(x)) and isConstantDef(f, defOf: analysis.flow.defs.instr, r: x.b) then return
+		self.ask(x, k: k, s: s)
+	end 'askOf'
+
+	// askBranch asks of the comparison that the branch which ends block, and segment s, reads, by the nodes of its operands
+	// there: what the way to the branch says of them counts, and where the comparison stands does not.
+	function askBranch(mutates self, f ir.IrFunction, block Count, s Count)
+		let k = try self.askedOf(f, block: block) otherwise return
+		self.ask(f.instrAt(k), k: k, s: s)
+	end 'askBranch'
+
+	function ask(mutates self, x ir.Instr, k Count, s Count)
+		let alone = x.op == ir.Opcode.opGuard or x.op == ir.Opcode.opNeg
+		questions.push(k)
+		questionSegs.push(s)
+		questionLeft.push(table.itemAt(latest, at: ir.regIndex(x.a)))
+		questionRight.push(noNode if alone else table.successor(table.itemAt(latest, at: ir.regIndex(x.b))))
+	end 'ask'
 
 	// placeOnEdge is a new place on an edge that segment s ends in a branch to, or on a side of a select in it, as side says.
 	function placeOnEdge(mutates self, s Count, consumes side OffSegment) returns Count
@@ -868,13 +1184,31 @@ type ValueRanges
 				end 'input'
 			end 'readers'
 		end 'again'
+		// A node that never climbed is just what it reads gives it, until one of those is lowered. With no edge back none climbs.
+		if analysis.flow.graph.retreatFrom.count() == 0 then return
+		for i in 0 upto order.count() 'climbed'
+			let n = table.itemAt(order, at: i)
+			table.setItemAt(queued, at: n, value: table.itemAt(states.climbed, at: n))
+		end 'climbed'
 		for _ in 0 upto loweringPasses 'passes'
 			for i in 0 upto order.count() 'lower'
 				let n = table.itemAt(order, at: i)
-				if table.itemAt(wanted, at: self.regOf(n)) then self.lower(f, n: n, analysis: analysis)
+				if not table.itemAt(queued, at: n) then continue 'lower'
+				table.setItemAt(queued, at: n, value: false)
+				if self.lower(f, n: n, analysis: analysis) then self.queueReaders(n)
 			end 'lower'
 		end 'passes'
 	end 'solve'
+
+	// queueReaders marks the readers of node n to be lowered: those after it in this pass and the others in the next.
+	function queueReaders(mutates self, n Count)
+		var link = table.itemAt(useHead, at: n)
+		while link != noChain 'readers'
+			let use = table.predecessor(link)
+			link = table.itemAt(useNext, at: use)
+			table.setItemAt(queued, at: table.itemAt(useNode, at: use), value: true)
+		end 'readers'
+	end 'queueReaders'
 
 	// reachBack finds the registers that the questions reach through definitions, facts and edges, and the readers of each
 	// node of theirs. A register that no rule reads the definition of, as the second result of a call is, can be any word.
@@ -887,9 +1221,9 @@ type ValueRanges
 			end 'registers'
 		end 'every'
 		for i in 0 upto questions.count() 'questions'
-			let k = table.itemAt(questions, at: i)
-			table.pushOnce(work, marked: wanted, at: ir.regIndex(ir.boundsIndex(f.instrAt(k))))
-			table.pushOnce(work, marked: wanted, at: ir.regIndex(ir.boundsLength(f.instrAt(k))))
+			table.pushOnce(work, marked: wanted, at: self.regOf(table.itemAt(questionLeft, at: i)))
+			let other = table.itemAt(questionRight, at: i)
+			if other != noNode then table.pushOnce(work, marked: wanted, at: self.regOf(table.predecessor(other)))
 		end 'questions'
 		while work.count() > 0 'reached'
 			let r = work.pop()
@@ -936,11 +1270,7 @@ type ValueRanges
 	// rise makes node n hold what it reads gives it.
 	function rise(mutates self, f ir.IrFunction, n Count, analysis Analysis)
 		if n < regs and self.isJoined(n, analysis: analysis) 'joined'
-			var link = table.itemAt(inputHead, at: n)
-			while link != noChain 'inputs'
-				self.riseAt(n, input: table.predecessor(link), analysis: analysis)
-				link = table.itemAt(inputNext, at: table.predecessor(link))
-			end 'inputs'
+			self.riseJoined(n, analysis: analysis)
 			return
 		end 'joined'
 		self.compute(f, n: n, analysis: analysis)
@@ -948,6 +1278,30 @@ type ValueRanges
 		let rose = states.raise(n, from: out)
 		if states.raiseBound(n, from: bound) or rose then self.noteRise(n)
 	end 'rise'
+
+	// riseJoined makes the parameter n hold what every input that is reached gives it, in one step, so that a join of a function
+	// with no loop never takes a rung of the ladder.
+	function riseJoined(mutates self, n Count, analysis Analysis)
+		out.never = true
+		var link = table.itemAt(inputHead, at: n)
+		while link != noChain 'inputs'
+			let input = table.predecessor(link)
+			link = table.itemAt(inputNext, at: input)
+			steps = table.successor(steps)
+			let given = table.itemAt(inputNode, at: input)
+			if not self.isReady(given) then continue 'inputs'
+			states.load(given, into: a)
+			out.join(a)
+		end 'inputs'
+		var rose = states.raise(n, from: out)
+		link = table.itemAt(inputHead, at: n)
+		while link != noChain 'bounds'
+			let input = table.predecessor(link)
+			link = table.itemAt(inputNext, at: input)
+			if states.isReached(table.itemAt(inputNode, at: input)) and self.riseBoundAt(n, input: input, analysis: analysis) then rose = true
+		end 'bounds'
+		if rose then self.noteRise(n)
+	end 'riseJoined'
 
 	function noteRise(mutates self, n Count)
 		if table.itemAt(queued, at: n) or (first and not table.itemAt(awaited, at: n)) then return
@@ -1057,9 +1411,9 @@ type ValueRanges
 		return ir.wordOfBits(min(b.least - a.most, ir.maxWordBits))
 	end 'slackAt'
 
-	// lower takes out of node n what the nodes it reads say it is not.
-	function lower(mutates self, f ir.IrFunction, n Count, analysis Analysis)
-		if not states.isReached(n) then return
+	// lower takes out of node n what the nodes it reads say it is not, and gives whether that left less of it.
+	function lower(mutates self, f ir.IrFunction, n Count, analysis Analysis) returns bool
+		if not states.isReached(n) then return false
 		if n < regs and self.isJoined(n, analysis: analysis) 'joined'
 			self.joinInputs(n, analysis: analysis)
 		end 'joined' else 'computed'
@@ -1067,8 +1421,9 @@ type ValueRanges
 		end 'computed'
 		states.load(n, into: a)
 		out.meet(a)
-		states.store(n, from: out)
-		states.lowerBound(n, from: bound)
+		let less = out.never or out.low > a.low or out.high < a.high or out.least > a.least or out.most < a.most
+		if less then states.store(n, from: out)
+		return states.lowerBound(n, from: bound) or less
 	end 'lower'
 
 	// joinInputs makes out and bound what the inputs of the join n give it.
@@ -1197,16 +1552,17 @@ type ValueRanges
 		states.loadBound(table.itemAt(left, at: k), into: bound)
 	end 'boundQuotient'
 
-	// isBelow is whether the index that the node index stands for is below length, whose node is lengthNode, at segment s: where
-	// the most it can be, or a register that it is at most by one bound after another, lies below the least that length can be
-	// or is length.
-	function isBelow(mutates self, index Count, length Count, lengthNode Count, s Count, analysis Analysis) returns bool
-		if not states.isReached(index) or not states.isReached(lengthNode) then return false
-		states.load(lengthNode, into: b)
+	// isAtMostBy is whether node one and by more are at most the node limit in segment s, as unsigned words that do not wrap:
+	// where the most that it can be, or a register that it is at most by one bound after another, leaves by below the least
+	// that limit can be or below its register.
+	function isAtMostBy(mutates self, one Count, limit Count, by ir.Word, s Count, analysis Analysis) returns bool
+		let register = self.regOf(limit)
+		if self.regOf(one) == register then return by <= 0
+		states.load(limit, into: b)
 		pendingNode.clear()
 		pendingNeed.clear()
-		pendingNode.push(index)
-		pendingNeed.push(1)
+		pendingNode.push(one)
+		pendingNeed.push(by)
 		var at = 0 as Count
 		while at < pendingNode.count() and at < maxBelowSteps 'steps'
 			steps = table.successor(steps)
@@ -1219,12 +1575,12 @@ type ValueRanges
 			states.loadBound(n, into: bound)
 			if not bound.stands then continue 'steps'
 			let rest = try need - bound.slack otherwise panic("opt: more slack than steps can add")
-			if ir.regIndex(bound.other) == length and rest <= 0 then return true
+			if ir.regIndex(bound.other) == register and rest <= 0 then return true
 			self.pend(self.telling(self.nodeAt(ir.regIndex(bound.other), place: s, analysis: analysis)), need: rest)
 			if n >= regs then self.pend(self.telling(table.itemAt(factBefore, at: n - regs)), need: need)
 		end 'steps'
 		return false
-	end 'isBelow'
+	end 'isAtMostBy'
 
 	// passOver has the questions pass over the fact that a check which went gave its index r in the segment s after it: they
 	// find what proved it by themselves, and a register that is read at against many lengths would show them those facts alone.
@@ -1254,7 +1610,7 @@ type ValueRanges
 	// a select's side, which holds at no point of the program: what it gives is claimed of what the select gives.
 	function claims(mutates self, f ir.IrFunction, analysis Analysis) returns Claims
 		if analysis.flow.defs.againReg.count() > 0 then panic("opt: the ranges of a function that defines a register twice")
-		self.walk(f, analysis: analysis)
+		self.walk(f, analysis: analysis, asking: false)
 		self.solve(f, analysis: analysis, everyRegister: true)
 		var found = Claims.create(0)
 		for i in 0 upto order.count() 'nodes'
@@ -1342,6 +1698,42 @@ function isAtMost(most Count, need ir.Word, limit Count) returns bool
 	let more = ir.bitsOfWord(need)
 	return more <= limit and most <= limit - more
 end 'isAtMost'
+
+// mayAsk is whether the ranges may change the instruction x: a check that they may show to hold, or a division they may prove
+// something of.
+function mayAsk(x ir.Instr) returns bool
+	if x.op == ir.Opcode.opBounds or x.op == ir.Opcode.opGuard then return true
+	if x.op == ir.Opcode.opNeg then return ir.negHasFail(x)
+	return x.op == ir.Opcode.opBin and (ir.binHasFail(x) or (ir.isDivisionOp(ir.binOp(x)) and not (ir.binUnsigned(x) and ir.binProven(x))))
+end 'mayAsk'
+
+// testsOperands is whether x is a comparison, or a check that says something of its operands where it passed.
+function testsOperands(x ir.Instr) returns bool
+	return x.op == ir.Opcode.opCmp or x.op == ir.Opcode.opBounds or x.op == ir.Opcode.opGuard or (x.op == ir.Opcode.opBin and ir.binHasFail(x))
+end 'testsOperands'
+
+// branchesBack is whether the branch t of block leads to a block laid no later than it.
+function branchesBack(t ir.Term, block Count) returns bool
+	return ir.blockIndex(ir.branchIfTrue(t)) <= block or ir.blockIndex(ir.branchIfFalse(t)) <= block
+end 'branchesBack'
+
+// ordersOperands is whether x, which testsOperands, says more of an operand than that it is one word or is not.
+function ordersOperands(x ir.Instr) returns bool
+	return x.op != ir.Opcode.opCmp or ordersWords(x)
+end 'ordersOperands'
+
+// ordersWords is whether x is a comparison that says which of its operands is the greater.
+function ordersWords(x ir.Instr) returns bool
+	return x.op == ir.Opcode.opCmp and isOrder(ir.cmpOp(x))
+end 'ordersWords'
+
+// holdsQuestion is whether f holds an instruction that the ranges may change, or a comparison that alone calls for them.
+function holdsQuestion(f ir.IrFunction) returns bool
+	for k in 0 upto f.instrs.count() 'instrs'
+		if ordersWords(f.instrAt(k)) or mayAsk(f.instrAt(k)) then return true
+	end 'instrs'
+	return false
+end 'holdsQuestion'
 
 // guardedOrder is the comparison with its bound that a guard of kind makes, 0 being the bound of one that has none, and
 // whether it reads them as unsigned.

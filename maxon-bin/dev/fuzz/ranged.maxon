@@ -1,0 +1,235 @@
+// The program of tested ranges, which stands beside a seed's main program and draws from a stream of its own. Each of its
+// functions tests or masks its arguments by helpers that the optimizer copies, and then calls a helper of wide parameters
+// that divides them, adds, subtracts or multiplies them, or reads an array at one. So the test that the helper makes again is
+// one that the optimizer may take out by what it knows of the values (valueranges.maxon in opt), and the checker, which
+// judges the helper alone, may not. Each range starts and ends at or beside a number at which a division takes another form or
+// a result leaves its type, and each function is given the ends of its ranges, what lies one past them, and the numbers that
+// a wrong form gives another result of. The numbers pass through a function that calls itself, which is never copied, so
+// that none is a constant where it is tested. The interpreter runs the program from before the optimizer, so it is the
+// executable that differs from it.
+
+let rangedSeedOffset = 472882027 as Count
+
+// rangedSeedsIn is how many seeds take one such program.
+let rangedSeedsIn = 4 as Count
+
+let rangedDivisions = 4 as Count
+
+let rangedReckonings = 4 as Count
+
+let rangedReads = 3 as Count
+
+let rangedLowest = -9223372036854775808 as RangedNumber
+
+let rangedHighest = 9223372036854775807 as RangedNumber
+
+let rangedHighestCount = 18446744073709551615 as Count
+
+let rangedWide = "RgWide"
+
+let rangedWides = "RgWides"
+
+let rangedCounts = "RgCounts"
+
+let rangedBits = "RgBits"
+
+typealias RangedNumber = int(i64.min to i64.max)
+
+// RangedBeside says whether an end lies where a result just fits, one before it or one past it.
+typealias RangedBeside = int(0 to 2)
+
+let rangedBesides = [0 as RangedBeside, 1 as RangedBeside, 2 as RangedBeside]
+
+typealias RangedNumbers = Array with RangedNumber
+
+// RangedSmall is a mask of a read, or how much a sum adds or a product multiplies by at the most.
+typealias RangedSmall = int(1 to 8)
+
+// rangedStarts and rangedEnds are the numbers that the ranges of a division start and end at: those at which an operand no
+// longer lies in 32 bits read either way, those about a divisor of 0 or -1, and the ends of the word.
+let rangedStarts = [rangedLowest, rangedLowest + 1, -2147483649, -2147483648, -2147483647, -7, -1, 0, 1] as RangedNumbers
+
+let rangedEnds = [-2, -1, 0, 1, 7, 2147483647, 2147483648, 4294967295, 4294967296, rangedHighest] as RangedNumbers
+
+// rangedAlways are the numbers that every division is given beside the ends of its ranges.
+let rangedAlways = [-2147483648, -1, 0, 1, 2147483648] as RangedNumbers
+
+// rangedMasks are the masks of a read, each one less than a length that it proves the index below.
+let rangedMasks = [1 as RangedSmall, 3 as RangedSmall, 7 as RangedSmall]
+
+// rangedFactors are how much a sum adds, or a product multiplies by, at the most.
+let rangedFactors = [1 as RangedSmall, 2 as RangedSmall, 3 as RangedSmall, 8 as RangedSmall]
+
+// rangedNumber is the number as a program writes it: no literal is the least of the word.
+function rangedNumber(n RangedNumber) returns String
+	return "i64.min" if n == rangedLowest else "{n}"
+end 'rangedNumber'
+
+// rangedPast is n and by more, kept in the word.
+function rangedPast(n RangedNumber, by RangedNumber) returns RangedNumber
+	return try n + by otherwise n
+end 'rangedPast'
+
+function rangedCountBeside(n Count, beside RangedBeside) returns Count
+	if beside == 0 then return n
+	if beside == 1 then return try n - 1 otherwise n
+	return try n + 1 otherwise n
+end 'rangedCountBeside'
+
+// rangedCountsAbout are the counts from one below n to one above it, of those that there are.
+function rangedCountsAbout(n Count) returns StringList
+	var out = ["{n}"] as StringList
+	if n > 0 then out.push("{n - 1}")
+	if n < rangedHighestCount then out.push("{n + 1}")
+	return out
+end 'rangedCountsAbout'
+
+// rangedAbout are the numbers of a range and one past each of its ends, and always.
+function rangedAbout(from RangedNumber, to RangedNumber, always RangedNumbers) returns RangedNumbers
+	var out = RangedNumbers.create(0)
+	for n in [rangedPast(from, by: -1), from, rangedPast(from, by: 1), rangedPast(to, by: -1), to, rangedPast(to, by: 1)] 'ends'
+		if not out.contains(n) then out.push(n)
+	end 'ends'
+	for n in always 'always'
+		if not out.contains(n) then out.push(n)
+	end 'always'
+	return out
+end 'rangedAbout'
+
+// drawnRange is a range of a division, from at most to.
+function drawnRange(mutates rng Rand) returns (RangedNumber, RangedNumber)
+	let from = chosen(rng, from: rangedStarts)
+	var to = chosen(rng, from: rangedEnds)
+	while to < from 'below'
+		to = chosen(rng, from: rangedEnds)
+	end 'below'
+	return (from, to)
+end 'drawnRange'
+
+// rangedWalk is the function that prints what called gives of each pair of the two lists of numbers, a line for each of the first.
+function rangedWalk(name String, called String, lists String, xs StringList, ys StringList) returns StringList
+	let given = "line = {quoted("{braced("line")} {braced("{called}(rgGiven{lists}(x), y: rgGiven{lists}(y))")}")}"
+	let inner = labelled("{kwFor} y {kwIn} [{ys.joined(separator: ", ")}] {kwAs} {lists}", label: "ys", body: [given])
+	let body = joined(["{kwVar} line = {quoted("{name}")}"], after: joined(inner, after: [printed("line")]))
+	let outer = labelled("{kwFor} x {kwIn} [{xs.joined(separator: ", ")}] {kwAs} {lists}", label: "xs", body: body)
+	return block("{kwFunction} {name}Walk()", label: "{name}Walk", body: outer)
+end 'rangedWalk'
+
+function rangedTexts(numbers RangedNumbers) returns StringList
+	var out = StringList.create(0)
+	for n in numbers 'numbers'
+		out.push(rangedNumber(n))
+	end 'numbers'
+	return out
+end 'rangedTexts'
+
+// rangedHelpers are what the functions call: the tests of a range and of the lengths of two arrays, and the operations, each of
+// parameters that its own code knows nothing of.
+function rangedHelpers() returns StringList
+	var out = StringList.create(0)
+	eitherDeclared(out, lines: [aliased(rangedWide, to: "int(i64.min {kwTo} i64.max)"), aliased(rangedBits, to: "bits(64)"), "{kwTypealias} {rangedWides} = Array {kwWith} {rangedWide}", "{kwTypealias} {rangedCounts} = Array {kwWith} Count"])
+	for (list, kind) in [(rangedWides, rangedWide), (rangedCounts, "Count")] 'given'
+		let name = "rgGiven{list}"
+		eitherDeclared(out, lines: block("{kwFunction} {name}(n {kind}) {kwReturns} {kind}", label: name, body: ["{kwIf} n == 77777 {kwThen} {kwReturn} {name}(5)", "{kwReturn} n"]))
+	end 'given'
+	eitherDeclared(out, lines: block("{kwFunction} rgWithin(n {rangedWide}, from {rangedWide}, upto {rangedWide}) {kwReturns} bool", label: "rgWithin", body: ["{kwReturn} n >= from {kwAnd} n <= upto"]))
+	let operations = [("rgQuotient", rangedWide, "/"), ("rgRemainder", rangedWide, "mod"), ("rgSum", rangedWide, "+"), ("rgDifference", rangedWide, "-"), ("rgProduct", rangedWide, "*"), ("rgCountSum", "Count", "+"), ("rgCountDifference", "Count", "-"), ("rgCountProduct", "Count", "*")]
+	for (name, kind, operator) in operations 'operations'
+		eitherDeclared(out, lines: block("{kwFunction} {name}(x {kind}, y {kind}) {kwReturns} {kind}", label: name, body: ["{kwReturn} {kwTry} x {operator} y {kwOtherwise} 77"]))
+	end 'operations'
+	eitherDeclared(out, lines: block("{kwFunction} rgRead(t {rangedCounts}, i Count) {kwReturns} Count", label: "rgRead", body: ["{kwReturn} {kwTry} t.get(i) {kwOtherwise} 77"]))
+	eitherDeclared(out, lines: block("{kwFunction} rgHold(a {rangedCounts}, b {rangedCounts}, n Count, more Count) {kwReturns} bool", label: "rgHold", body: ["{kwReturn} ({kwTry} a.count() + more {kwOtherwise} 0) >= n {kwAnd} b.count() >= n"]))
+	eitherDeclared(out, lines: block("{kwFunction} rgFilled(n Count) {kwReturns} {rangedCounts}", label: "rgFilled", body: joined(["{kwVar} t = {rangedCounts}.create(0)"], after: joined(labelled("{kwFor} i {kwIn} 0 {kwUpto} n", label: "fill", body: ["t.push(n - i)"]), after: ["{kwReturn} t"]))))
+	return out
+end 'rangedHelpers'
+
+// rangedDivision is a function that divides its arguments, each in a range that it tests, and its walk.
+function rangedDivision(mutates rng Rand, name String) returns StringList
+	let x = drawnRange(rng)
+	let y = drawnRange(rng)
+	return rangedPair(name, operation: "rgQuotient" if rng.chance(50) else "rgRemainder", x: x, y: y, always: rangedAlways)
+end 'rangedDivision'
+
+// rangedPair is the function name, which gives what operation does of its arguments where each lies in its range, and its walk
+// over what lies about the ends of the ranges and always.
+function rangedPair(name String, operation String, x (RangedNumber, RangedNumber), y (RangedNumber, RangedNumber), always RangedNumbers) returns StringList
+	let (xFrom, xTo) = x
+	let (yFrom, yTo) = y
+	let body = ["{kwIf} {kwNot} rgWithin(x, from: {rangedNumber(xFrom)}, upto: {rangedNumber(xTo)}) {kwThen} {kwReturn} -1111", "{kwIf} {kwNot} rgWithin(y, from: {rangedNumber(yFrom)}, upto: {rangedNumber(yTo)}) {kwThen} {kwReturn} -2222", "{kwReturn} {operation}(x, y: y)"] as StringList
+	var out = StringList.create(0)
+	eitherDeclared(out, lines: block("{kwFunction} {name}(x {rangedWide}, y {rangedWide}) {kwReturns} {rangedWide}", label: name, body: body))
+	eitherDeclared(out, lines: rangedWalk(name, called: name, lists: rangedWides, xs: rangedTexts(rangedAbout(xFrom, to: xTo, always: always)), ys: rangedTexts(rangedAbout(yFrom, to: yTo, always: always))))
+	return out
+end 'rangedPair'
+
+// rangedReckoning is a function that adds, subtracts or multiplies two arguments whose ranges end where the greatest result
+// just fits the word, one below that or one past it, and its walk: signed numbers, or where unsigned says so counts.
+function rangedReckoning(mutates rng Rand, name String, unsigned bool) returns StringList
+	let by = chosen(rng, from: rangedFactors)
+	let beside = chosen(rng, from: rangedBesides)
+	let turn = rng.pick(3)
+	if unsigned 'counts'
+		let room = rangedHighestCount - (by as Count) if turn == 0 else rangedHighestCount / (by as Count) if turn == 2 else by as Count
+		let least = rangedCountBeside(room, beside: beside)
+		let (operation, tests) = ("rgCountSum", "x > {least}") if turn == 0 else ("rgCountDifference", "x < {least}") if turn == 1 else ("rgCountProduct", "x > {least}")
+		var out = StringList.create(0)
+		let body = ["{kwIf} {tests} {kwThen} {kwReturn} 1111", "{kwIf} y > {by} {kwThen} {kwReturn} 2222", "{kwReturn} {operation}(x, y: y)"] as StringList
+		eitherDeclared(out, lines: block("{kwFunction} {name}(x Count, y Count) {kwReturns} Count", label: name, body: body))
+		let xs = joined(["0", "{rangedHighestCount}"], after: rangedCountsAbout(least))
+		eitherDeclared(out, lines: rangedWalk(name, called: name, lists: rangedCounts, xs: xs, ys: joined(["0"], after: rangedCountsAbout(by as Count))))
+		return out
+	end 'counts'
+	let more = by as RangedNumber
+	let limit = rangedHighest - more if turn == 0 else rangedLowest + more if turn == 1 else rangedHighest / more
+	let moved = rangedPast(limit, by: 1 - (beside as RangedNumber))
+	let operation = "rgSum" if turn == 0 else "rgDifference" if turn == 1 else "rgProduct"
+	let from = moved if turn == 1 else -5 as RangedNumber
+	let to = 5 as RangedNumber if turn == 1 else moved
+	return rangedPair(name, operation: operation, x: (from, to), y: (0, more), always: [0, 1])
+end 'rangedReckoning'
+
+// rangedRead is a function that reads an array under a mask past a test of its length, or two arrays below one count past a
+// test of both lengths, which one of them may be one short of, and its walk.
+function rangedRead(mutates rng Rand, name String, masked bool) returns StringList
+	var out = StringList.create(0)
+	if masked 'masked'
+		let mask = chosen(rng, from: rangedMasks)
+		let least = rangedCountBeside((mask as Count) + 1, beside: chosen(rng, from: rangedBesides))
+		let body = ["{kwLet} t = rgFilled(y)", "{kwIf} t.count() < {least} {kwThen} {kwReturn} 1111", "{kwReturn} rgRead(t, i: ((x {kwAs} {rangedBits}) {kwAnd} {mask}) {kwAs} Count)"] as StringList
+		eitherDeclared(out, lines: block("{kwFunction} {name}(x Count, y Count) {kwReturns} Count", label: name, body: body))
+		eitherDeclared(out, lines: rangedWalk(name, called: name, lists: rangedCounts, xs: joined(["0", "{rangedHighestCount}"], after: rangedCountsAbout(mask as Count)), ys: joined(["0"], after: rangedCountsAbout((mask as Count) + 1))))
+		return out
+	end 'masked'
+	let more = rng.pick(2)
+	let start = rng.pick(2)
+	let by = chosen(rng, from: rangedFactors)
+	let loop = labelled("{kwFor} i {kwIn} {start} {kwUpto} y", label: "each", body: ["total = total {kwXor} rgRead(a, i: i) {kwXor} rgCountProduct(rgRead(b, i: i), y: 7) {kwXor} rgCountProduct(i, y: {by})"])
+	let first = ["{kwLet} a = rgFilled(x)", "{kwLet} b = rgFilled(y)", "{kwIf} {kwNot} rgHold(a, b: b, n: y, more: {more}) {kwThen} {kwReturn} 1111", "{kwVar} total = 0 {kwAs} Count"] as StringList
+	eitherDeclared(out, lines: block("{kwFunction} {name}(x Count, y Count) {kwReturns} Count", label: name, body: joined(first, after: joined(loop, after: ["{kwReturn} total"]))))
+	let lengths = ["0", "1", "2", "4", "5"] as StringList
+	eitherDeclared(out, lines: rangedWalk(name, called: name, lists: rangedCounts, xs: lengths, ys: lengths))
+	return out
+end 'rangedRead'
+
+// generateRanged is the program of a seed, on the seeds that take one.
+export function generateRanged(seed Count) returns GeneratedProgram throws Miss
+	if seed mod rangedSeedsIn != 0 then throw Miss.notFound
+	var rng = Rand.new((seed mod maxWord) + rangedSeedOffset)
+	var out = rangedHelpers()
+	var calls = StringList.create(0)
+	for i in 0 upto rangedDivisions 'divisions'
+		out.append(rangedDivision(rng, name: "rgDivide{i}"))
+		calls.push("rgDivide{i}Walk()")
+	end 'divisions'
+	for i in 0 upto rangedReckonings 'reckonings'
+		out.append(rangedReckoning(rng, name: "rgReckon{i}", unsigned: i mod 2 == 1))
+		calls.push("rgReckon{i}Walk()")
+	end 'reckonings'
+	for i in 0 upto rangedReads 'reads'
+		out.append(rangedRead(rng, name: "rgRead{i}", masked: i == 0))
+		calls.push("rgRead{i}Walk()")
+	end 'reads'
+	calls.push("{kwReturn} 0")
+	eitherDeclared(out, lines: block("{kwFunction} main() {kwReturns} ExitCode", label: "main", body: calls))
+	return GeneratedProgram.oneFile("{out.joined(separator: "\n")}\n")
+end 'generateRanged'

@@ -1,5 +1,17 @@
 // Where the tests of what the range analysis says stand (sanitizeranges.maxon).
 
+// testsClaims writes the tests of what the analysis says into f, of which there has to be one, and holds f to the verifier before
+// and after.
+function testsClaims(label String, p ast.Project, mutates f ir.IrFunction)
+	ir.markOrigins(f)
+	ir.expectVerified("claimed: {label}", p: p, f: f, optimized: true)
+	var sanitizer = Sanitizer.new()
+	var ranges = ValueRanges.new()
+	var analysis = Analysis.new()
+	if not sanitizer.testClaims(f, p: p, ms: ast.ModuleState.ofProject(), ranges: ranges, analysis: analysis) then panic("claimed: nothing of {label} is tested")
+	ir.expectVerified("claimed: {label}, tested", p: p, f: f, optimized: true)
+end 'testsClaims'
+
 // claimedChain is a function of one block with two links of a chain of carries, whose outs the analysis claims are 0 or 1.
 function claimedChain(mutates f ir.IrFunction)
 	let zero = pairsZero(f)
@@ -18,12 +30,7 @@ test 'no test of a range stands between the links of a chain of carries'
 	var p = ir.irProject()
 	var f = ir.IrFunction.new(0 as ast.FuncID, name: "chain", paramCount: 4)
 	claimedChain(f)
-	ir.markOrigins(f)
-	var sanitizer = Sanitizer.new()
-	var ranges = ValueRanges.new()
-	var analysis = Analysis.new()
-	if not sanitizer.testClaims(f, p: p, ms: ast.ModuleState.ofProject(), ranges: ranges, analysis: analysis) then panic("claimed: nothing of the chain is tested")
-	ir.expectVerified("claimed chain", p: p, f: f, optimized: true)
+	testsClaims("chain", p: p, f: f)
 	var carries = 0 as Count
 	var tests = 0 as Count
 	for x in f.instrs 'instrs'
@@ -89,14 +96,7 @@ test 'every shape of claim is tested of a float of either format, by its bits as
 	for single in [true, false] 'formats'
 		for shape in FloatClaim.allCases 'shapes'
 			var f = claimedFloat(shape, single: single)
-			ir.markOrigins(f)
-			let label = "{shape.name}, a float32 {single}"
-			ir.expectVerified(label, p: p, f: f, optimized: true)
-			var sanitizer = Sanitizer.new()
-			var ranges = ValueRanges.new()
-			var analysis = Analysis.new()
-			if not sanitizer.testClaims(f, p: p, ms: ast.ModuleState.ofProject(), ranges: ranges, analysis: analysis) then panic("{label}: nothing is tested")
-			ir.expectVerified("{label}, tested", p: p, f: f, optimized: true)
+			testsClaims("{shape.name}, a float32 {single}", p: p, f: f)
 		end 'shapes'
 	end 'formats'
 end 'every shape of claim is tested of a float of either format, by its bits as a number'
@@ -117,12 +117,7 @@ type ClaimedSelect
 		let chosen = choose(s, block: s.entry, cond: below, ifTrue: s.index, ifFalse: seven)
 		s.b.terminate(s.entry, t: ir.newRet(chosen))
 		var f = s.b.finish()
-		ir.markOrigins(f)
-		var sanitizer = Sanitizer.new()
-		var ranges = ValueRanges.new()
-		var analysis = Analysis.new()
-		_ = sanitizer.testClaims(f, p: p, ms: ast.ModuleState.ofProject(), ranges: ranges, analysis: analysis)
-		ir.expectVerified("claimed select", p: p, f: f, optimized: true)
+		testsClaims("select", p: p, f: f)
 		var found = ClaimedSelect{readsSide: false, testsChosen: false}
 		var past = false
 		for x in f.instrs 'instrs'
