@@ -11,6 +11,13 @@ enum OwnShape
 	inLoop
 	// mustEnd has each local be one that must be ended, which both arms of its if do.
 	mustEnd
+	// Before the ifs, drained walks an array empty for each, viewed gives a view another value for each, and lent starts a
+	// coroutine for each that borrows a local until it is awaited after them.
+	drained
+	viewed
+	lent
+	// guarded ends each local of one that must be ended at once, and each if then returns.
+	guarded
 end 'OwnShape'
 
 typealias MovedCount = int(1 to 100000)
@@ -25,30 +32,69 @@ function movedLocals(shape OwnShape) returns MovedCounts
 		bothArms or
 		inLoop or
 		mustEnd gives [500, 1000, 2000, 4000] as MovedCounts
-		nested gives [250, 500, 1000] as MovedCounts
+		nested or
+		drained or
+		viewed or
+		lent or
+		guarded gives [250, 500, 1000] as MovedCounts
 	end 'shape'
 end 'movedLocals'
+
+// KeptLines are the lines by which a shape has its function hold something across its ifs, and those that let go of it.
+type KeptLines
+	export var before as String
+	export var after as String
+
+	static function make(consumes before String, consumes after String) returns KeptLines
+		return KeptLines{before: before, after: after}
+	end 'make'
+end 'KeptLines'
+
+function keptLines(shape OwnShape, i Count) returns KeptLines
+	return match shape 'shape'
+		drained gives KeptLines.make("var a{i} = Names.create(0)\n\tfor w{i} in a{i}.drain() 'd{i}'\n\t\tprint(w{i})\n\tend 'd{i}'", after: "")
+		viewed gives KeptLines.make("var r{i} = try list.get(flag as ElementIndex) otherwise \"first \{flag\}\"\n\tr{i} = try list.get(flag as ElementIndex) otherwise \"second \{flag\}\"", after: "")
+		lent gives KeptLines.make("let t{i} = \"w \{flag\}\"\n\tlet p{i} = async work(t{i})", after: "\tprint(\"\{await p{i}\}\")\n")
+		sequence or
+		bothArms or
+		nested or
+		inLoop or
+		mustEnd or
+		guarded gives KeptLines.make("", after: "")
+	end 'shape'
+end 'keptLines'
 
 // ownShapeSource is a function of count locals and as many ifs, as the shape places them.
 function ownShapeSource(shape OwnShape, moved MovedCount) returns String
 	let count = moved as Count
-	let mustEnd = shape == OwnShape.mustEnd
+	let mustEnd = shape == OwnShape.mustEnd or shape == OwnShape.guarded
 	var out = "export typealias Small = int(0 to 1000000)\n\n"
+	out = "{out}typealias Names = Array with String\n\nfunction work(s String) returns Small\n\treturn 1 if s.isEmpty() else 2\nend 'work'\n\n"
 	out = "{out}type Held\n\tvar id as Small\n\n\tstatic function begin() returns Held\n\t\treturn Held\{id: 1\}\n\tend 'begin'\n\n\tfunction done(destructs self)\n\t\tprint(\"done\")\n\tend 'done'\nend 'Held'\n\n" if mustEnd else "{out}function take(consumes s String)\n\tprint(s)\nend 'take'\n\n"
 	var first = StringArray.create(0)
 	if shape == OwnShape.inLoop then first.push("print(\"\{lap\}\")")
 	var conditions = StringArray.create(0)
 	var thens = StringArray.create(0)
 	var elses = StringArray.create(0)
+	var after = ""
+	if shape == OwnShape.viewed then first.push("var list = Names.create(0)\n\tlist.push(\"a \{flag\}\")")
 	for i in 0 upto count 'locals'
+		let kept = keptLines(shape, i: i)
+		if kept.before != "" then first.push(kept.before.clone())
+		after = "{after}{kept.after}"
 		first.push("let s{i} = Held.begin()" if mustEnd else "let s{i} = \"item \{flag\}\"")
 		let move = "s{i}.done()" if mustEnd else "take(s{i})"
 		conditions.push("flag > {i mod 7}")
+		if shape == OwnShape.guarded 'guard'
+			first.push(move)
+			thens.push("return")
+			continue 'locals'
+		end 'guard'
 		thens.push(move.clone())
 		if shape == OwnShape.bothArms or mustEnd then elses.push(move)
 	end 'locals'
 	let ifs = ifLadder(first, conditions: conditions, thens: thens, elses: elses, nested: shape == OwnShape.nested, looped: shape == OwnShape.inLoop)
-	return "{out}export function moving(flag Small)\n{ifs}end 'moving'\n"
+	return "{out}export function moving(flag Small)\n{ifs}{after}end 'moving'\n"
 end 'ownShapeSource'
 
 // movingSteps is what the ownership pass walked of the shape's function, for each rung.

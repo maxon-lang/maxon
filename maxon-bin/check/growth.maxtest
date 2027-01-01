@@ -116,13 +116,20 @@ function movedWith(mutates tree OwnFactTree, n GrowthSize, step GrowthStep) retu
 end 'movedWith'
 
 // ownWith is movedWith whose emptied arrays are those locals too.
-function ownWith(mutates tree OwnFactTree, n GrowthSize, step GrowthStep) returns OwnState
+function ownWith(mutates tree OwnFactTree, mutates stamped Count, n GrowthSize, step GrowthStep) returns OwnState
 	var s = movedWith(tree, n: n, step: step)
 	for l in 0 upto n 'locals'
-		if l mod (step as GrowthSize) == 0 then s = emptiedAt(s, path: AccessPath.at(l as ast.LocalID))
+		if l mod (step as GrowthSize) == 0 then s = emptiedAt(stamped, s: s, path: AccessPath.at(l as ast.LocalID))
 	end 'locals'
 	return s
 end 'ownWith'
+
+// mergedFrom are the two states that a merge is taken of: ownWith of the locals that two and three divide.
+function mergedFrom(mutates tree OwnFactTree, mutates stamped Count, n GrowthSize) returns (OwnState, OwnState)
+	let twos = ownWith(tree, stamped: stamped, n: n, step: 2 as GrowthStep)
+	let threes = ownWith(tree, stamped: stamped, n: n, step: 3 as GrowthStep)
+	return (twos, threes)
+end 'mergedFrom'
 
 // factLocals are the locals of the facts of the tree at node, in its order.
 function factLocals(tree OwnFactTree, node Count, mutates out ast.LocalIDList)
@@ -135,10 +142,10 @@ end 'factLocals'
 test 'a merge of ownership states keeps the facts of either and the emptied arrays of both, in order'
 	let n = 600 as GrowthSize
 	var steps = 0 as Count
+	var stamped = 0 as Count
 	var tree = OwnFactTree.new()
-	let twos = ownWith(tree, n: n, step: 2 as GrowthStep)
-	let threes = ownWith(tree, n: n, step: 3 as GrowthStep)
-	let merged = mergeOwn(tree, a: twos, b: threes, steps: steps)
+	let (twos, threes) = mergedFrom(tree, stamped: stamped, n: n)
+	let merged = mergeOwn(tree, stamped: stamped, a: twos, b: threes, steps: steps)
 	var facts = 0 as Count
 	var emptied = 0 as Count
 	for l in 0 upto n 'locals'
@@ -165,23 +172,24 @@ end 'touchedSince'
 // three divide: the facts and emptied arrays it walks, and the nodes of the tree of facts that it touches.
 function mergeWork(n GrowthSize) returns (Count, Count)
 	var steps = 0 as Count
+	var stamped = 0 as Count
 	var tree = OwnFactTree.new()
-	let twos = ownWith(tree, n: n, step: 2 as GrowthStep)
-	let threes = ownWith(tree, n: n, step: 3 as GrowthStep)
+	let (twos, threes) = mergedFrom(tree, stamped: stamped, n: n)
 	let built = tree.touched
-	_ = mergeOwn(tree, a: twos, b: threes, steps: steps)
+	_ = mergeOwn(tree, stamped: stamped, a: twos, b: threes, steps: steps)
 	return (steps, touchedSince(tree, built: built))
 end 'mergeWork'
 
 // branchWork is the steps of one branch and its join over a state with n facts, whose two sides change a fact each.
 function branchWork(n GrowthSize) returns Count
 	var steps = 0 as Count
+	var stamped = 0 as Count
 	var tree = OwnFactTree.new()
 	let entry = movedWith(tree, n: n, step: 1 as GrowthStep)
 	let built = tree.touched
-	let thenSide = without(tree, s: entry.clone(), l: 1 as ast.LocalID)
-	let elseSide = without(tree, s: entry.clone(), l: 2 as ast.LocalID)
-	let joined = mergeOwn(tree, a: thenSide, b: elseSide, steps: steps)
+	let thenSide = without(tree, stamped: stamped, s: entry.clone(), l: 1 as ast.LocalID)
+	let elseSide = without(tree, stamped: stamped, s: entry.clone(), l: 2 as ast.LocalID)
+	let joined = mergeOwn(tree, stamped: stamped, a: thenSide, b: elseSide, steps: steps)
 	if not joined.has(tree, l: 1 as ast.LocalID) or not joined.has(tree, l: 2 as ast.LocalID) then panic("growth: the join lost a fact of one side")
 	if not sameState(tree, a: joined, b: entry) then panic("growth: the join of two sides that drop a fact each is not the entry's state")
 	return touchedSince(tree, built: built)

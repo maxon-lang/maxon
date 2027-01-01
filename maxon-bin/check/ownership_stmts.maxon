@@ -80,7 +80,7 @@ function stmt(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st
 	o.arguing = arguing
 	let out = applyStale(o, p: p, ms: ms, mark: staleMark, args: ast.NodeIDList.create(0), s: visited)
 	land(o, mark: mark)
-	return endPending(out)
+	return endPending(o.listsStamped, s: out)
 end 'stmt'
 
 function visitStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, consumes s OwnState) returns OwnState
@@ -187,13 +187,19 @@ function letStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	bindBorrowHolder(o, p: p, ms: ms, local: sym, e: init)
 	bindPromised(o, p: p, ms: ms, local: sym, init: init)
 	oblige(o, p: p, ms: ms, l: sym, site: site)
-	return bindLends(afterTransfer(o, local: sym, e: init, s: out), holder: sym)
+	let transferred = afterTransfer(o, local: sym, e: init, s: out)
+	return bindLends(o.listsStamped, s: transferred, holder: sym)
 end 'letStmtOwn'
 
 // A refused move still counts as an assignment where paths meet.
 function afterTransfer(mutates o Ownership, local ast.LocalID, e ast.NodeID, consumes s OwnState) returns OwnState
-	var assigned = without(o.factTree, s: s, l: local)
-	if wasRefused(o, e: e) and isObliged(o, l: local) then assigned.refused.push(local)
+	var assigned = without(o.factTree, stamped: o.listsStamped, s: s, l: local)
+	if wasRefused(o, e: e) and isObliged(o, l: local) 'refused'
+		var refused = thaw(assigned.refused)
+		refused.push(local)
+		assigned.refused = freeze(refused)
+		restamp(o.listsStamped, s: assigned)
+	end 'refused'
 	return assigned
 end 'afterTransfer'
 
@@ -212,7 +218,8 @@ function lentLetOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	declareIn(o, local: sym)
 	if call != 0 then refuseTemporaryLender(o, p: p, ms: ms, name: name, e: init, call: call, t: ty, binding: binding)
 	refuseReadLender(o, p: p, ms: ms, name: name, e: init)
-	let out = expr(o, p: p, ms: ms, e: init, s: withHolds(s, holder: sym, held: ast.LocalIDList.create(0)))
+	let unheld = withHolds(o.listsStamped, s: s, holder: sym, held: ast.LocalIDList.create(0))
+	let out = expr(o, p: p, ms: ms, e: init, s: unheld)
 	let lent = boundPaths(o, p: p, ms: ms, e: init, s: out)
 	for i in 0 upto lent.count() 'each'
 		if call != 0 'result'
@@ -222,7 +229,7 @@ function lentLetOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 		end 'tuple'
 	end 'each'
 	bindHolder(o, p: p, ms: ms, local: sym, e: init)
-	let bound = without(o.factTree, s: out, l: sym)
+	let bound = without(o.factTree, stamped: o.listsStamped, s: out, l: sym)
 	return withRenewal(o, p: p, ms: ms, local: sym, e: init, s: bound)
 end 'lentLetOwn'
 
@@ -280,7 +287,7 @@ function viewAssignOwn(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	if call == 0 'owned'
 		let owned = expr(o, p: p, ms: ms, e: value, s: s)
 		failCopyAdvised(o, p: p, ms: ms, site: site, code: diag.errMoveOutOfField, lead: "'{name}' is bound to a borrowed result and owns nothing, so it can be given only another result lent from what it holds, not a value of its own", e: bound, t: ty, ifCopyable: "bind '{name}' to a copy with '.clone()' to give it values", fallback: "give the value a variable of its own")
-		return without(o.factTree, s: owned, l: local)
+		return without(o.factTree, stamped: o.listsStamped, s: owned, l: local)
 	end 'owned'
 	let binding = OwnBinding.make(local, at: st)
 	refuseTemporaryLender(o, p: p, ms: ms, name: name, e: value, call: call, t: ty, binding: binding)
@@ -305,9 +312,9 @@ function viewAssignOwn(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	end 'paths'
 	requireNotProjected(o, p: p, ms: ms, path: AccessPath.at(local), site: site)
 	requireUnlent(o, p: p, ms: ms, path: AccessPath.at(local), site: site, s: out)
-	let renewed = without(o.factTree, s: out, l: local)
+	let renewed = without(o.factTree, stamped: o.listsStamped, s: out, l: local)
 	let assigned = withRenewal(o, p: p, ms: ms, local: local, e: value, s: renewed)
-	return withHolds(assigned, holder: local, held: given)
+	return withHolds(o.listsStamped, s: assigned, holder: local, held: given)
 end 'viewAssignOwn'
 
 // endKept ends, where the statement of binding runs again, what it kept the time before (keepValue): lowering drops it
@@ -399,17 +406,19 @@ function keepFor(mutates o Ownership, kept ast.LocalID)
 end 'keepFor'
 
 // withHolds is s with what the var holder holds beyond its binding (OwnState.holds) made held alone.
-function withHolds(consumes s OwnState, holder ast.LocalID, held ast.LocalIDList) returns OwnState
+function withHolds(mutates stamped Count, consumes s OwnState, holder ast.LocalID, held ast.LocalIDList) returns OwnState
 	var out = s
 	var kept = OwnHolds.create(0)
 	for h in out.holds 'each'
 		if h.holder != holder then kept.push(OwnHold.make(h.holder, held: h.held))
 	end 'each'
+	// Where holder held nothing and is given nothing, the state says what it did.
+	if held.isEmpty() and kept.count() == out.holds.count() then return out
 	for local in held 'given'
-		let hold = OwnHold.make(holder, held: local)
-		if not hasHold(kept, hold: hold) then kept.push(hold)
+		if not kept.containsWhere(function(h) gives h.holder == holder and h.held == local) then kept.push(OwnHold.make(holder, held: local))
 	end 'given'
-	out.holds = kept
+	out.holds = freeze(kept)
+	restamp(stamped, s: out)
 	return out
 end 'withHolds'
 
@@ -612,7 +621,7 @@ function assignTo(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 			requireChangeable(o, p: p, ms: ms, site: site, path: AccessPath.at(name.local), call: CalledValue.noCall, change: ChangeKind.rebinding)
 			requireUnlent(o, p: p, ms: ms, path: AccessPath.at(name.local), site: site, s: out)
 			if not out.dead 'live'
-				requireHeld(o, p: p, ms: ms, site: site, ob: OwnObliged.make(name.local, site: 0 as diag.U32, destroys: false), s: out, kind: OwnDropKind.dropOverwrite)
+				_ = requireHeld(o, p: p, ms: ms, site: site, ob: OwnObliged.make(name.local, site: 0 as diag.U32, destroys: false), s: out, kind: OwnDropKind.dropOverwrite)
 				if o.errs.count() == said then refuseLentReassigned(o, p: p, ms: ms, local: name.local, site: site)
 			end 'live'
 			return afterTransfer(o, local: name.local, e: value, s: out)
@@ -658,10 +667,10 @@ end 'assignTo'
 function assignField(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, target ast.NodeID, holder ast.NodeID, path AccessPath, writeSite diag.U32, site diag.U32, consumes s OwnState) returns OwnState
 	requireWritableUnlent(o, p: p, ms: ms, writeSite: writeSite, site: site, place: target, path: path, change: ChangeKind.rebinding, s: s)
 	if let next = try assignPart(o, p: p, ms: ms, st: st, target: target, path: path, s: s) 'part'
-		return unemptied(next, path: path)
+		return unemptied(o.listsStamped, s: next, path: path)
 	end 'part'
 	requireOverwriteDroppable(o, p: p, ms: ms, st: st, target: target, s: s)
-	let assigned = unemptied(s, path: path)
+	let assigned = unemptied(o.listsStamped, s: s, path: path)
 	if holder == 0 then return readSelf(o, p: p, ms: ms, node: target, s: assigned)
 	// The assignment uses the field alone, which was judged as the change of it, and not the whole that holds it.
 	o.usedPart = holder
@@ -717,7 +726,7 @@ function runNested(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 	inner.lendable = exchange(o.lendable, value: BoolIntMap.new())
 	run(inner, p: p, ms: ms, fid: fid, body: body, paramSites: sites, holders: capturedHolders(o, captures: captures))
 	o.errs = exchange(inner.errs, value: diag.ErrorList.create(0))
-	o.mergeSteps = try o.mergeSteps + inner.spentSteps() otherwise panic("ownership: more steps than a count holds")
+	o.walkSteps = try o.walkSteps + inner.spentSteps() otherwise panic("ownership: more steps than a count holds")
 	o.borrowing = exchange(inner.borrowing, value: BoolIntMap.new())
 	o.lendable = exchange(inner.lendable, value: BoolIntMap.new())
 	o.c = exchange(inner.c, value: Checker.make(modID, typing: ast.Typing.new(modID)))
@@ -803,7 +812,7 @@ function walkHandler(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	let holders = o.holders.count()
 	// The name holds what the errors borrow for as long as the handler runs.
 	if holdsBorrowOf(o, p: p, ms: ms, t: o.c.typing.localAt(error as Count).ty) then bindBorrowSet(o, p: p, ms: ms, local: error, borrowed: caught.borrows.clone(), e: node)
-	let entry = without(o.factTree, s: caught.entry.clone(), l: error)
+	let entry = without(o.factTree, stamped: o.listsStamped, s: caught.entry.clone(), l: error)
 	let walked = walk(o, p: p, ms: ms, body: body, s: entry)
 	release(o, mark: held)
 	releaseHolders(o, mark: holders)
@@ -851,7 +860,8 @@ function ifTryStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 		let sym = ownLocalOf(o, node: st)
 		bindHolder(o, p: p, ms: ms, local: sym, e: call)
 		oblige(o, p: p, ms: ms, l: sym, site: offsetOfOwn(o, p: p, ms: ms, node: st))
-		after = bindLends(without(o.factTree, s: after, l: sym), holder: sym)
+		let received = without(o.factTree, stamped: o.listsStamped, s: after, l: sym)
+		after = bindLends(o.listsStamped, s: received, holder: sym)
 	end 'bound'
 	let walked = walk(o, p: p, ms: ms, body: ast.ifTryStmtThenRef(ms.tree(), id: st), s: after)
 	let succeeded = endBlockScope(o, p: p, ms: ms, mark: scope, s: walked, body: ast.ifTryStmtThenRef(ms.tree(), id: st))
@@ -1820,7 +1830,7 @@ function loopOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 	while walks < 2 or ending 'walks'
 		var pass = head.clone()
 		if let local = try given.local() 'given'
-			pass = without(o.factTree, s: pass, l: local)
+			pass = without(o.factTree, stamped: o.listsStamped, s: pass, l: local)
 		end 'given'
 		let passMark = o.obliged.count()
 		if let local = try given.ownedLocal() 'owned'
@@ -2086,7 +2096,7 @@ function drainOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 	if linear 'unwalk'
 		_ = try o.linearDrains.pop() otherwise panic("ownership: a walk of a drain ended that was never begun")
 	end 'unwalk'
-	if held and onlyFields(path) then return emptiedAt(out, path: path)
+	if held and onlyFields(path) then return emptiedAt(o.listsStamped, s: out, path: path)
 	return out
 end 'drainOwn'
 
@@ -2179,7 +2189,7 @@ function matchOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 		bindings.begin(arm)
 		while true 'bindings'
 			let local = try bindings.next(o, ms: ms) otherwise break 'bindings'
-			a = without(o.factTree, s: a, l: local)
+			a = without(o.factTree, stamped: o.listsStamped, s: a, l: local)
 			let bound = o.c.typing.localAt(local as Count).clone()
 			if not consuming and ast.isMutatesBinding(ms.tree(), v: bound) 'lent'
 				if lendAt == 0 then lendAt = bound.definedAt

@@ -80,7 +80,7 @@ function readRoot(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 	end 'stale'
 	let name = o.c.typing.localAt(l as Count).name.clone()
 	if fact.kind == OwnFactKind.factMoved and promiseUsedAgain(o, p: p, site: site, fact: fact) 'awaited'
-		return without(o.factTree, s: state, l: l)
+		return without(o.factTree, stamped: o.listsStamped, s: state, l: l)
 	end 'awaited'
 	if fact.kind == OwnFactKind.factMoved 'moved'
 		// Either way the fix copies the value where it moved, which then stays where it was for the use.
@@ -102,7 +102,7 @@ function readRoot(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 		fail(o, p: p, site: site, code: diag.errUseAfterMove, msg: partlyMovedText(o, p: p, ms: ms, name: name, root: l, fact: fact))
 		return state
 	end 'partly'
-	return without(o.factTree, s: state, l: l)
+	return without(o.factTree, stamped: o.listsStamped, s: state, l: l)
 end 'readRoot'
 
 // readSelf is a read of 'self' at node, which names it or a field of it.
@@ -456,7 +456,7 @@ function rereadConstant(mutates o Ownership, l ast.LocalID, consumes s OwnState)
 		taken = true
 	end 'takes'
 	if not taken then return s
-	return without(o.factTree, s: s, l: l)
+	return without(o.factTree, stamped: o.listsStamped, s: s, l: l)
 end 'rereadConstant'
 
 // rereadConstantPart is rereadConstant for a read of the field e, where a move took a part that the read overlaps.
@@ -1260,7 +1260,9 @@ function withRenewal(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	end 'others'
 	if past > 0 then renewed.push(OwnRenewal.make(local, past: past))
 	var out = s
-	out.renewed = renewed
+	if sameRenewals(out.renewed, b: renewed) then return out
+	out.renewed = freeze(renewed)
+	restamp(o.listsStamped, s: out)
 	return out
 end 'withRenewal'
 
@@ -1861,7 +1863,8 @@ function visitExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	let used = usedAt(o, p: p, ms: ms, e: e)
 	if not used.isPlace() then return visitKindOwn(o, p: p, ms: ms, e: e, k: k, s: s)
 	if refuses then requireReadable(o, p: p, ms: ms, path: used, e: e, s: s)
-	return visitKindOwn(o, p: p, ms: ms, e: e, k: k, s: unemptied(s, path: used))
+	let filled = unemptied(o.listsStamped, s: s, path: used)
+	return visitKindOwn(o, p: p, ms: ms, e: e, k: k, s: filled)
 end 'visitExprOwn'
 
 function visitKindOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, k ast.NodeKind, consumes s OwnState) returns OwnState
@@ -2577,7 +2580,7 @@ function closureCaptures(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 		if capture.conv == ast.Convention.convConsumes then continue 'apart'
 		if out.emptied.count() > 0 'emptied'
 			for place in reachedPlaces(o, p: p, ms: ms, closure: e, capture: capture) 'reached'
-				out = unemptied(out, path: place.path)
+				out = unemptied(o.listsStamped, s: out, path: place.path)
 			end 'reached'
 		end 'emptied'
 		if capturesToChange(capture) and not mayCaptureToChange(o, p: p, ms: ms, ref: capture.refNode, s: out) then continue 'apart'
@@ -2971,7 +2974,7 @@ function structLitOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 				if let hidden = try deferredLocalAt(o, node: part) 'hidden'
 					if out.has(o.factTree, l: hidden) 'unassigned'
 						unassigned = unassigned.with(name.clone())
-						out = without(o.factTree, s: out, l: hidden)
+						out = without(o.factTree, stamped: o.listsStamped, s: out, l: hidden)
 					end 'unassigned'
 				end 'hidden'
 			end 'deferrable'
