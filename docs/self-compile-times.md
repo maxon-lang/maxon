@@ -2488,6 +2488,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 23:54:19 | ac15cc8c | The build cache keeps what a build reads of a module's resolve, so a cached module is not resolved again | 493531 | 8584 | 9085 | 7769 | 21854848 | 1477.0 | 1512.1 | eric-pc x64-windows | Peak MB +3.9% since a7af4157, Lint +2.8% | 5212 | 127712 | 4.6 | 3.0 | 0.2 | 29888 | — | 231163537256 (index 88.692259, f9abec09) |
 | 2027-01-01 00:02:57 | a6b5fee2 | A debug file is known to be of its library, and dwz's supplementary files are read (#1251) | 494325 | 9219 | 8946 | 7629 | 21868992 | 1482.6 | 1518.5 | eric-pc x64-windows | Lint +1.3% since ac15cc8c | 5111 | 127801 | 1.9 | 1.1 | 0.2 | 29481 | — | 231682052479 (index 88.667215, f9abec09) |
 | 2027-01-01 00:17:54 | 1954db89 | safeffi check compares records with the library's own debug information (#1251) | 496663 | 8583 | 8112 | 6760 | 22187712 | 1492.5 | 1526.7 | eric-pc x64-windows | Instructions +1.02% | 4291 | 127801 | 5.8 | 2.0 | 0.9 | 28000 | — | 234144940137 (index 89.432538, f9abec09) |
+| 2027-01-01 00:26:24 | ffd49291 | `Rec.layoutInC` gives C's layout of a record that crosses to C (#1251) | 496820 | 8753 | 8110 | 7611 | 22194816 | 1501.8 | 1537.4 | eric-pc x64-windows | busy machine | 4219 | 127812 | 12.0 | 1.9 | 0.4 | 27500 | — | 234213833610 (index 89.434791, per 1000 lines) |
 
 ## Accepted rises
 
@@ -4168,6 +4169,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 23:54:19 | ac15cc8c | eric-pc x64-windows | 6 | 50747239 | 9177.5 | 64937 | 1009.5 | 1.994 | 6.01 | 4.35 | — | 31387204 | 2.001 |
 | 2027-01-01 00:02:57 | a6b5fee2 | eric-pc x64-windows | 6 | 50747239 | 9177.5 | 62796 | 1012.7 | 1.994 | 5.90 | 4.35 | — | 31387204 | 2.001 |
 | 2027-01-01 00:17:54 | 1954db89 | eric-pc x64-windows | 6 | 50785096 | 9181.2 | 63093 | 1007.5 | 1.994 | 5.80 | 4.28 | — | 31396890 | 2.001 |
+| 2027-01-01 00:26:24 | ffd49291 | eric-pc x64-windows | 6 | 50785133 | 9181.2 | 62640 | 1007.1 | 1.994 | 6.10 | 4.40 | — | 31396927 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
