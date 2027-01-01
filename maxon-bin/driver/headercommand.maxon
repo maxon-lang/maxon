@@ -359,11 +359,11 @@ end 'headerReport'
 // program are asked.
 function metadataReport(p ast.Project, types ast.TypeIDList, metadata String, target ast.Target, options Options, path String, kept KeptBare) returns HeaderReport
 	let program = ComparedProgram.of(p, types: types, defines: projectfile.Defines.create(0))
-	let declaring = declaredLibraryTypes(p, types: types)
+	let declaring = librariesBySymbol(declaredLibraryTypes(p, types: types))
 	var names = cheader.CMetadataNames.create(0)
 	for compared in program.types 'types'
 		for declared in compared.functions 'functions'
-			names.push(cheader.CMetadataName.make(declared.declared.symbol.clone(), libraries: librariesDeclaring(declared.declared.symbol, declaring: declaring)))
+			names.push(cheader.CMetadataName.make(declared.declared.symbol.clone(), libraries: declaring.getOr(declared.declared.symbol, fallback: StringArray.create(0)).clone()))
 		end 'functions'
 	end 'types'
 	for constant in program.constants 'constants'
@@ -382,17 +382,21 @@ function metadataReport(p ast.Project, types ast.TypeIDList, metadata String, ta
 	return report
 end 'metadataReport'
 
-// librariesDeclaring are the libraries of the types that declare a function of the symbol: where two functions have that name, the
-// one of these is meant.
-function librariesDeclaring(symbol String, declaring DeclaredLibraryTypes) returns StringArray
-	var libraries = StringArray.create(0)
+typealias LibrariesBySymbol = table.StringMap with StringArray
+
+// librariesBySymbol are, for each symbol of a function, the libraries of the types that declare one: where two functions have that
+// name, the one of these is meant.
+function librariesBySymbol(declaring DeclaredLibraryTypes) returns LibrariesBySymbol
+	var bySymbol = LibrariesBySymbol.new()
 	for each in declaring 'types'
 		for f in each.functions 'functions'
-			if f.symbol == symbol then addEachOnce(libraries, added: each.libraries)
+			var libraries = bySymbol.getOr(f.symbol, fallback: StringArray.create(0)).clone()
+			addEachOnce(libraries, added: each.libraries)
+			bySymbol.insert(f.symbol.clone(), value: libraries)
 		end 'functions'
 	end 'types'
-	return libraries
-end 'librariesDeclaring'
+	return bySymbol
+end 'librariesBySymbol'
 
 function unfoundMetadata(metadata String, why String, target ast.Target) returns HeaderReport
 	let error = "{commandline.safeffiCommandName} {commandline.safeffiCheckVerb}: {commandline.metadataFlag}{metadata}: {why}"

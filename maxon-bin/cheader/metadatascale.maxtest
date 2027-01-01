@@ -1,0 +1,155 @@
+// Reading metadata in proportion to its rows, whatever names and values repeat. Each shape is a file in which one thing
+// repeats as often as it has rows, and its steps are the bytes that the reading asks of the allocator: each row that a
+// lookup copies and each text that it makes again is a step, and they are the same in every run.
+
+// RepeatedShape is what a made file repeats.
+enum RepeatedShape
+	functionName
+	importedName
+	typeName
+	attributeValue
+end 'RepeatedShape'
+
+// The steps of twice the rows are about twice the steps, and about four times where they grow by the square.
+let mostStepsPerDoubling = 5 as HeapBytes
+
+let stepsPerDoublingDivisor = 2 as HeapBytes
+
+// RepeatedFile is a file of a shape, the ways that it is asked, and how many functions the last of them converts.
+type RepeatedFile
+	var bytes as ByteArray
+	var asked as CMetadataNames
+	var patterns as StringArray
+	var functions as Count
+
+	static function make(consumes bytes ByteArray, consumes asked CMetadataNames, consumes patterns StringArray, functions Count) returns RepeatedFile
+		return RepeatedFile{bytes: bytes, asked: asked, patterns: patterns, functions: functions}
+	end 'make'
+end 'RepeatedFile'
+
+// functionsOfOneName has functions that share their name and the name that their library has them by, which is asked once
+// for each. Where byImports, each is asked by a name of its own that a library has it by, and beside it stands one of the
+// name of its wide form, which only another processor has.
+function functionsOfOneName(count Count, byImports bool) returns RepeatedFile
+	var model = MetadataModel.start()
+	model.apis()
+	var names = StringArray.create(0)
+	for i in 0 upto count 'functions'
+		model.function_("TextA=entry{i}" if byImports else "Same=Shared", returns_: "void", params: StringArray.create(0))
+		if byImports then model.function_("TextW", returns_: "void", params: StringArray.create(0), marks: ["@SupportedArchitecture(4)"])
+		names.push("entry{i}" if byImports else "Same")
+	end 'functions'
+	// The pattern of imports' names matches no function's own name.
+	return RepeatedFile.make(model.file(), asked: namedOf(names), patterns: ["entry*" if byImports else "Same"], functions: 0 if byImports else 1)
+end 'functionsOfOneName'
+
+// typesOfOneName has enums of one name and structs of one name nested in one struct of as many fields, each of the three
+// named by as many functions.
+function typesOfOneName(count Count) returns RepeatedFile
+	var model = MetadataModel.start()
+	var fields = StringArray.create(0)
+	for i in 0 upto count 'fields'
+		_ = model.enumeration("Same", element: "i4", members: ["Held 1"])
+		fields.push("u4 field{i}")
+	end 'fields'
+	let outer = model.record("Outer", fields: fields)
+	for _ in 0 upto count 'nested'
+		let inner = model.record(":Inner", fields: ["u4 held"])
+		model.w.nest(inner, enclosing: outer)
+	end 'nested'
+	model.apis()
+	for i in 0 upto count 'functions'
+		model.function_("Take{i}", returns_: "void", params: ["in Same same", "in *Outer/Inner inner", "in Outer outer"])
+	end 'functions'
+	return RepeatedFile.make(model.file(), asked: namedOf(["Same", "Held", "Take0"]), patterns: ["*"], functions: count)
+end 'typesOfOneName'
+
+// oneAttributeValue has results that one value of an attribute says one function ends.
+function oneAttributeValue(count Count) returns RepeatedFile
+	var model = handleModel()
+	model.apis()
+	model.function_("CloseWidget", returns_: "void", params: ["in HWIDGET widget"])
+	var results = Array.create(0) as Array with Count
+	for i in 0 upto count 'functions'
+		model.function_("Open{i}", returns_: "HWIDGET", params: StringArray.create(0))
+		let result = model.w.param("", sequence: 0, flags: 0)
+		results.push(objects.cliwCoded("hasCustomAttribute", number: objects.cliwParam, row: result))
+	end 'functions'
+	let constructor = model.constructorOf("FreeWith", kinds: ["string"])
+	let ender = "CloseWidget"
+	var value = objects.cliBytes([1, 0, ender.byteLength()])
+	value.appendString(ender)
+	value.append(objects.cliBytes([0, 0]))
+	model.w.sharedAttribute(results, constructor: objects.cliwCoded("customAttributeType", number: objects.cliwMemberRef, row: constructor), value: value)
+	return RepeatedFile.make(model.file(), asked: namedOf(["CloseWidget"]), patterns: StringArray.create(0), functions: target.sum(count, b: 1))
+end 'oneAttributeValue'
+
+function namedOf(written StringArray) returns CMetadataNames
+	var names = CMetadataNames.create(0)
+	for name in written 'names'
+		names.push(CMetadataName.make(name.clone(), libraries: StringArray.create(0)))
+	end 'names'
+	return names
+end 'namedOf'
+
+// readingSteps are those of opening the file of a shape of so many rows and reading it both by names and by patterns.
+function readingSteps(shape RepeatedShape, rows Count) returns HeapBytes
+	let made = match shape 'shape'
+		functionName gives functionsOfOneName(rows, byImports: false)
+		importedName gives functionsOfOneName(rows, byImports: true)
+		typeName gives typesOfOneName(rows)
+		attributeValue gives oneAttributeValue(rows)
+	end 'shape'
+	let before = HeapStats.threadBytes()
+	let byName = try convertedOn(CTarget.x64Windows, file: made.bytes, asked: CMetadataAsked.names(made.asked.clone())) otherwise (refusal) 'named'
+		panic("{shape.name} by names: {refusal.describe()}")
+	end 'named'
+	let byPattern = try convertedOn(CTarget.x64Windows, file: made.bytes, asked: askedPatterns(made.patterns.clone())) otherwise (refusal) 'matched'
+		panic("{shape.name} by patterns: {refusal.describe()}")
+	end 'matched'
+	let steps = try HeapStats.threadBytes() - before otherwise panic("a count only rises")
+	if byName.declarations.functions.isEmpty() then panic("{shape.name}: nothing is converted by names")
+	if byPattern.declarations.functions.count() != made.functions then panic("{shape.name}: {byPattern.declarations.functions.count()} functions are converted by patterns, not {made.functions}")
+	return steps
+end 'readingSteps'
+
+// expectStepsInProportion holds the steps of twice and of four times the rows to about twice the steps of half as many.
+function expectStepsInProportion(shape RepeatedShape, rows Count)
+	var last = readingSteps(shape, rows: rows)
+	var size = rows
+	for _ in 0 upto 2 'doublings'
+		size = target.product(size, b: 2)
+		let steps = readingSteps(shape, rows: size)
+		let most = try last * mostStepsPerDoubling / stepsPerDoublingDivisor otherwise panic("steps past a count")
+		if steps > most then panic("{shape.name}: {steps} steps for {size} rows against {last} for half as many")
+		last = steps
+	end 'doublings'
+end 'expectStepsInProportion'
+
+let fewRows = 1000 as Count
+
+test 'functions of one name are read in steps that double with their number'
+	expectStepsInProportion(RepeatedShape.functionName, rows: fewRows)
+end 'functions of one name are read in steps that double with their number'
+
+test 'functions that are asked by their imports and share a name are read in steps that double with their number'
+	expectStepsInProportion(RepeatedShape.importedName, rows: fewRows)
+end 'functions that are asked by their imports and share a name are read in steps that double with their number'
+
+test 'types of one name are read in steps that double with their number'
+	expectStepsInProportion(RepeatedShape.typeName, rows: fewRows)
+end 'types of one name are read in steps that double with their number'
+
+test 'one attribute value that many rows share is read in steps that double with the rows'
+	expectStepsInProportion(RepeatedShape.attributeValue, rows: fewRows)
+end 'one attribute value that many rows share is read in steps that double with the rows'
+
+// Trying a pattern allocates nothing, so the steps above cannot tell how many are tried against each name: the split does.
+test 'only the patterns with a star are tried against each name'
+	let patterns = CMetadataPatterns.of(["Open", "Get*", "Open", "*W", "Get*", "Close"])
+	table.assertEqStr(patterns.whole.joined(separator: " "), expected: "Open Close", label: "the whole names")
+	table.assertEqStr(patterns.starred.joined(separator: " "), expected: "Get* *W", label: "the patterns that are tried")
+	for (name, isGiven) in [("Open", true), ("Close", true), ("GetA", true), ("TextW", true), ("Opening", false), ("open", false)] 'names'
+		if patterns.give(name) != isGiven then panic("{name}: given is {not isGiven}")
+	end 'names'
+end 'only the patterns with a star are tried against each name'

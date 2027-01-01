@@ -86,7 +86,8 @@ extension CMetadataReading
 		var undecided = CDecision.decided
 		if not why.isEmpty() then undecided = CDecision.undecided(types.note(CUndecidedKind.declaration, subject: "'{shownName(name)}'", why: why, place: place))
 		if not passing.faults.isEmpty() then undecided = self.faulted(passing, name: name, place: place)
-		var facts = CMetadataFacts.stated(imported.moduleName.clone(), setsLastError: imported.setsLastError(), wideForm: try self.wideFormOf(name))
+		let wideForm = try self.wideFormOf(name)
+		var facts = CMetadataFacts.stated(imported.moduleName.clone(), setsLastError: imported.setsLastError(), wideForm: wideForm)
 		if contested.has(row as Count) 'two'
 			let disputed = contested.expect(row as Count, what: "cheader: a contested function").clone()
 			undecided = CDecision.undecided(types.note(CUndecidedKind.declaration, subject: "'{shownName(name)}'", why: disputed.why, place: place))
@@ -99,11 +100,11 @@ extension CMetadataReading
 	end 'addFunction'
 
 	// wideFormOf is the function that takes in UTF-16 the text that the function of the name takes in the code page.
-	function wideFormOf(name String) returns CWideForm throws objects.CliFault
+	function wideFormOf(mutates self, name String) returns CWideForm throws objects.CliFault
 		let stem = try name.cutSuffix(codeSuffix) otherwise return CWideForm.unnamed
 		let wide = "{stem}{wideSuffix}"
-		let held = try self.takenFunctions(functionRows.of(wide))
-		return CWideForm.unnamed if held.isEmpty() else CWideForm.named(wide)
+		let isHeld = try self.hasTakenFunction(wide)
+		return CWideForm.named(wide) if isHeld else CWideForm.unnamed
 	end 'wideFormOf'
 
 	// noteHandles keeps the typedefs of handles that a function names, whose constants are written with it.
@@ -302,10 +303,14 @@ extension CMetadataReading
 		end 'variant'
 	end 'shapeNamed'
 
-	function shapeOfRow(row objects.CliTypeRow) returns CMetadataShape throws objects.CliFault
-		let isTypedef = try self.isTypedefStruct(row)
-		if not isTypedef then return CMetadataShape.other
-		return try self.typedefShape(row)
+	function shapeOfRow(mutates self, row objects.CliTypeRow) returns CMetadataShape throws objects.CliFault
+		if not shapes.has(row as Count) 'unmet'
+			let isTypedef = try self.isTypedefStruct(row)
+			var shape = CMetadataShape.other
+			if isTypedef then shape = try self.typedefShape(row)
+			shapes.insert(row as Count, value: shape)
+		end 'unmet'
+		return shapes.expect(row as Count, what: "cheader: the shape of a struct")
 	end 'shapeOfRow'
 
 	// reachesCodeText is whether a text in the code page is what the type is, or what it leads to.
@@ -386,25 +391,35 @@ extension CMetadataReading
 	// copy of Maxon's may be. Of a handle it is the one parameter of a type that a place names the function as ending, and
 	// nothing where it takes none or several of that type.
 	function holdEnders(mutates self) throws objects.CliFault
-		var enders = table.StringMap.new() as table.StringMap with Tallies
+		// The names that end something, and each typedef that a name is said to end, as endedKey has the two.
+		var enders = table.StringMap.new() as table.StringMap with bool
+		var ended = table.StringMap.new() as table.StringMap with bool
 		for ender in try endersOf(metadata) 'named'
-			var ended = enders.getOr(ender.name, fallback: Tallies.create(0)).clone()
-			try self.keepEndedType(ender.place, ended: ended)
-			enders.insert(ender.name.clone(), value: ended)
+			enders.insert(ender.name.clone(), value: true)
+			var rows = Tallies.create(0)
+			try self.keepEndedType(ender.place, ended: rows)
+			for row in rows 'types'
+				let id = try self.typedefOfRow(cliTypeRow(row)) otherwise continue 'types'
+				ended.insert(endedKey(id, name: ender.name), value: true)
+			end 'types'
 		end 'named'
 		for at in 0 upto functions.count() 'functions'
 			let f = table.itemAt(functions, at: at)
 			if not enders.has(f.name) then continue 'functions'
 			var annotations = f.parameterAnnotations.clone()
 			let parameters = types.signatureAt(f.signature).parameters.clone()
+			// How many parameters are of each typedef.
+			var taking = table.IntMap.new() as table.IntMap with Count
 			for (position, parameter) in parameters.enumerated() 'parameters'
-				if not self.isAtMemory(parameter.typeId) or saysWrittenAlone(table.itemAt(annotations, at: position as Count)) then continue 'parameters'
-				holdEnded(annotations, at: position as Count)
+				if self.isAtMemory(parameter.typeId) and not saysWrittenAlone(table.itemAt(annotations, at: position as Count)) then holdEnded(annotations, at: position as Count)
+				let id = try types.typedefOf(parameter.typeId) otherwise continue 'parameters'
+				let before = taking.getOr(id as Count, fallback: 0)
+				taking.insert(id as Count, value: table.successor(before))
 			end 'parameters'
-			for row in ascendingOnce(enders.getOr(f.name, fallback: Tallies.create(0))) 'types'
-				let id = try self.typedefOfRow(cliTypeRow(row)) otherwise continue 'types'
-				holdOnlyOfType(parameters, typedef: id, annotations: annotations, types: types)
-			end 'types'
+			for (position, parameter) in parameters.enumerated() 'alone'
+				let id = try types.typedefOf(parameter.typeId) otherwise continue 'alone'
+				if taking.getOr(id as Count, fallback: 0) == 1 and ended.has(endedKey(id, name: f.name)) then holdEnded(annotations, at: position as Count)
+			end 'alone'
 			var held = f.clone()
 			held.parameterAnnotations = annotations
 			table.setItemAt(functions, at: at, value: held)
@@ -516,15 +531,10 @@ function holdEnded(mutates annotations CParameterAnnotations, at Count)
 	table.setItemAt(annotations, at: at, value: words)
 end 'holdEnded'
 
-// holdOnlyOfType says `ends` of the one parameter of the typedef, and of none where there are several.
-function holdOnlyOfType(parameters CParameters, typedef CTypedefId, mutates annotations CParameterAnnotations, types CTypes)
-	var taking = Tallies.create(0)
-	for (at, parameter) in parameters.enumerated() 'parameters'
-		let id = try types.typedefOf(parameter.typeId) otherwise continue 'parameters'
-		if id == typedef then taking.push(at as Count)
-	end 'parameters'
-	if taking.count() == 1 then holdEnded(annotations, at: table.itemAt(taking, at: 0))
-end 'holdOnlyOfType'
+// endedKey is one for each typedef and name of a function.
+function endedKey(typedef CTypedefId, name String) returns String
+	return "{typedef as Count} {name}"
+end 'endedKey'
 
 // keepNullable says of an optional pointer at an unknown number of elements that it may be null.
 function keepNullable(isOptional bool, mutates words CAnnotations)

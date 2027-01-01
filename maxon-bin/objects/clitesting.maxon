@@ -237,6 +237,14 @@ export type CliwWriter
 		_ = self.row(cliwCustomAttribute, cells: [parent, constructor, self.blob(value)])
 	end 'attribute'
 
+	// sharedAttribute is attribute on each of the parents, with one value in the stream #Blob.
+	export function sharedAttribute(mutates self, parents Array with Count, constructor Count, value ByteArray)
+		let held = self.blob(value)
+		for parent in parents 'parents'
+			_ = self.row(cliwCustomAttribute, cells: [parent, constructor, held])
+		end 'parents'
+	end 'sharedAttribute'
+
 	export function nest(mutates self, nested Count, enclosing Count)
 		_ = self.row(cliwNestedClass, cells: [nested, enclosing])
 	end 'nest'
@@ -305,19 +313,14 @@ export type CliwWriter
 			let parts = sorted.split(" ")
 			if cliwNumber(table.itemAt(parts, at: 0)) != number then continue 'sorted'
 			let column = cliwNumber(table.itemAt(parts, at: 1))
-			for at in 1 upto places.count() 'rows'
-				var place = at
-				while place > 0 and self.keyAt(places, place: place - 1, column: column) > self.keyAt(places, place: place, column: column) 'back'
-					try places.managed.swap(place - 1, j: place) otherwise panic("cli writer: a row past the table")
-					place = place - 1
-				end 'back'
-			end 'rows'
+			var keys = CliwRow.create(0)
+			table.resetCounts(keys, n: added.count())
+			for place in places 'keys'
+				table.setItemAt(keys, at: place, value: table.itemAt(table.itemAt(added, at: place), at: column))
+			end 'keys'
+			places.sortBy(function(a Count, b Count) gives table.countOrder(table.itemAt(keys, at: a), b: table.itemAt(keys, at: b)))
 		end 'sorted'
 	end 'sortPlaces'
-
-	function keyAt(places CliwRow, place Count, column Count) returns Count
-		return table.itemAt(table.itemAt(added, at: table.itemAt(places, at: place)), at: column)
-	end 'keyAt'
 
 	// tablesStream is the stream #~, and adds the parts of its header and of each table, whose places start at 0.
 	function tablesStream(mutates parts CliwParts) returns ByteArray

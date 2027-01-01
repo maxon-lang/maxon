@@ -124,18 +124,67 @@ type CMetadataRows
 		return CMetadataRows{names: StringArray.create(0), rows: table.StringMap.new()}
 	end 'none'
 
+	// add appends a row to those of a name, unless it is the last of them already: an enum has one row for all the members
+	// that share a name.
 	function add(mutates self, name String, row Count)
-		var held = self.of(name)
-		if held.isEmpty() then names.push(name.clone())
-		held.push(row)
-		rows.insert(name.clone(), value: held)
+		if self.isLast(row, name: name) then return
+		if not rows.has(name) 'unmet'
+			rows.insert(name.clone(), value: Tallies.create(0))
+			names.push(name.clone())
+		end 'unmet'
+		(try rows.get(name) otherwise panic("cheader: a name with no rows")).push(row)
 	end 'add'
 
+	function isLast(row Count, name String) returns bool
+		let held = try rows.get(name) otherwise return false
+		return not held.isEmpty() and table.itemAt(held, at: table.predecessor(held.count())) == row
+	end 'isLast'
+
+	function has(name String) returns bool
+		return rows.has(name)
+	end 'has'
+
+	// of are the rows of a name, in a list of the caller's own.
 	function of(name String) returns Tallies
-		let slot = try rows.find(name) otherwise return Tallies.create(0)
-		return rows.valueAt(slot).clone()
+		let held = try rows.get(name) otherwise return Tallies.create(0)
+		return held.clone()
 	end 'of'
 end 'CMetadataRows'
+
+// CMetadataPatterns are the patterns of `--only=`. A name is asked for where it is one of them, or where one with a `*`
+// gives it, so that only those are tried against each name of the file.
+type CMetadataPatterns
+	var written as table.StringMap with bool
+	// whole are the patterns with no `*` and starred those with one, each once and in the order they are written.
+	var whole as StringArray
+	var starred as StringArray
+
+	static function of(patterns StringArray) returns CMetadataPatterns
+		var held = CMetadataPatterns{written: table.StringMap.new(), whole: StringArray.create(0), starred: StringArray.create(0)}
+		for pattern in patterns 'patterns'
+			held.take(pattern)
+		end 'patterns'
+		return held
+	end 'of'
+
+	function take(mutates self, pattern String)
+		if written.has(pattern) then return
+		written.insert(pattern.clone(), value: true)
+		if pattern.contains("*") 'starred'
+			starred.push(pattern.clone())
+		end 'starred' else 'whole'
+			whole.push(pattern.clone())
+		end 'whole'
+	end 'take'
+
+	function give(name String) returns bool
+		if written.has(name) then return true
+		for pattern in starred 'starred'
+			if table.matchesPattern(name, pattern: pattern) then return true
+		end 'starred'
+		return false
+	end 'give'
+end 'CMetadataPatterns'
 
 // CMetadataOutcome is whether what was asked was converted.
 union CMetadataOutcome
@@ -269,8 +318,8 @@ extension CMetadataReading
 			return CMetadataOutcome.read
 		end 'all'
 		try self.indexEnums()
-		for pattern in written 'exact'
-			if pattern.contains("*") then continue 'exact'
+		let patterns = CMetadataPatterns.of(written)
+		for pattern in patterns.whole 'exact'
 			let found = try self.requireNamed(pattern)
 			match found 'found'
 				refused(why) then return CMetadataOutcome.refused(why.clone())
@@ -278,39 +327,40 @@ extension CMetadataReading
 			end 'found'
 		end 'exact'
 		for name in functionRows.names.clone() 'functions'
-			if table.matchesAnyPattern(name, patterns: written) then try self.wantFunction(name, libraries: libraries, wanted: wanted)
+			if patterns.give(name) then try self.wantFunction(name, libraries: libraries, wanted: wanted)
 		end 'functions'
 		for name in constantRows.names 'constants'
-			if table.matchesAnyPattern(name, patterns: written) then try self.wantConstant(name, wanted: wanted)
+			if patterns.give(name) then try self.wantConstant(name, wanted: wanted)
 		end 'constants'
 		for name in enumRows.names 'enums'
-			if table.matchesAnyPattern(name, patterns: written) then try self.wantEnum(name, wanted: wanted)
+			if patterns.give(name) then try self.wantEnum(name, wanted: wanted)
 		end 'enums'
-		try self.keepUnmade(written)
+		try self.keepUnmade(patterns)
 		return CMetadataOutcome.read
 	end 'wantPatterns'
 
 	// keepUnmade says of each function that a pattern gives and that the target has none of why it is not made.
-	function keepUnmade(mutates self, written StringArray) throws objects.CliFault
+	function keepUnmade(mutates self, patterns CMetadataPatterns) throws objects.CliFault
 		for name in functionRows.names.clone() 'functions'
-			if not table.matchesAnyPattern(name, patterns: written) then continue 'functions'
-			let taken = try self.takenFunctions(functionRows.of(name))
-			if not taken.isEmpty() then continue 'functions'
-			var processors = 0 as Count
-			for row in functionRows.of(name) 'rows'
-				let has = try self.processorsOf(objects.CliOwner.method(cliMethodRow(row)))
-				processors = processors or has
-			end 'rows'
+			if not patterns.give(name) then continue 'functions'
+			let isHeld = try self.hasTakenFunction(name)
+			if isHeld then continue 'functions'
+			let processors = try self.functionProcessors(name)
 			unmade.push(CUnmade.make(name.clone(), why: "is only for {processorNames(processors)} in {fileName}, and the target is {types.cTarget.rawValue}"))
 		end 'functions'
 		for name in unimported 'methods'
-			if table.matchesAnyPattern(name, patterns: written) then unmade.push(CUnmade.make(name.clone(), why: "is a function that {fileName} names no library for"))
+			if patterns.give(name) then unmade.push(CUnmade.make(name.clone(), why: "is a function that {fileName} names no library for"))
 		end 'methods'
 	end 'keepUnmade'
 
 	function wantNames(mutates self, written CMetadataNames, mutates wanted CMetadataWanted) returns CMetadataOutcome throws objects.CliFault
 		try self.indexEnums()
+		// One name with the same libraries asks for the same, and is answered once however often it is asked.
+		var answered = table.StringMap.new() as table.StringMap with bool
 		for each in written 'names'
+			let question = "{each.name}\0{each.libraries.joined(separator: "\0")}"
+			if answered.has(question) then continue 'names'
+			answered.insert(question.clone(), value: true)
 			try self.wantFunction(each.name, libraries: each.libraries, wanted: wanted)
 			try self.wantConstant(each.name, wanted: wanted)
 			try self.wantEnum(each.name, wanted: wanted)
@@ -321,21 +371,21 @@ extension CMetadataReading
 	// wantFunction takes the function of the name that the target has, or else the one that a library has by it. Where two
 	// namespaces hold one, it is that of the libraries, and where those do not tell them apart the function is contested.
 	function wantFunction(mutates self, name String, libraries StringArray, mutates wanted CMetadataWanted) throws objects.CliFault
-		var held = try self.takenFunctions(functionRows.of(name))
-		if held.isEmpty() then held = try self.takenFunctions(importedRows.of(name))
+		var held = try self.takenFunctions(functionRows, name: name)
+		if held.isEmpty() then held = try self.takenFunctions(importedRows, name: name)
 		if held.isEmpty() then return
 		var chosen = table.itemAt(held, at: 0)
 		if held.count() > 1 'several'
 			var moduleNames = StringArray.create(0)
 			var moduleFiles = StringArray.create(0)
 			var meant = Tallies.create(0)
-			var keys = StringArray.create(0)
+			var keys = table.StringMap.new() as table.StringMap with bool
 			for library in libraries 'libraries'
-				keys.push(windowsLibraryKey(library))
+				keys.insert(windowsLibraryKey(library), value: true)
 			end 'libraries'
 			for row in held 'held'
 				let moduleName = (try metadata.importOf(cliMethodRow(row))).moduleName.clone()
-				if keys.contains(windowsLibraryKey(moduleName)) then meant.push(row)
+				if keys.has(windowsLibraryKey(moduleName)) then meant.push(row)
 				moduleNames.push("'{shownName(moduleName)}'")
 				moduleFiles.push(moduleName.clone())
 			end 'held'
@@ -345,14 +395,24 @@ extension CMetadataReading
 		wanted.functions.push(chosen)
 	end 'wantFunction'
 
-	function takenFunctions(rows Tallies) returns Tallies throws objects.CliFault
+	// takenFunctions are the rows of a name that the target has.
+	function takenFunctions(rows CMetadataRows, name String) returns Tallies throws objects.CliFault
 		var held = Tallies.create(0)
-		for row in rows 'rows'
+		for row in rows.of(name) 'rows'
 			let isTaken = try self.takes(objects.CliOwner.method(cliMethodRow(row)))
 			if isTaken then held.push(row)
 		end 'rows'
 		return held
 	end 'takenFunctions'
+
+	// hasTakenFunction is whether the target has a function of the name. It is kept, since many functions name one wide form.
+	function hasTakenFunction(mutates self, name String) returns bool throws objects.CliFault
+		if not takenNames.has(name) 'unmet'
+			let taken = try self.takenFunctions(functionRows, name: name)
+			takenNames.insert(name.clone(), value: not taken.isEmpty())
+		end 'unmet'
+		return takenNames.getOr(name, fallback: false)
+	end 'hasTakenFunction'
 
 	function wantConstant(name String, mutates wanted CMetadataWanted) throws objects.CliFault
 		for row in constantRows.of(name) 'constants'
@@ -370,13 +430,19 @@ extension CMetadataReading
 		end 'enums'
 	end 'wantEnum'
 
-	// processorsNamed are the processors that have a function, a constant or an enum of the name.
-	function processorsNamed(name String) returns Count throws objects.CliFault
+	// functionProcessors are the processors that have a function of the name.
+	function functionProcessors(name String) returns Count throws objects.CliFault
 		var processors = 0 as Count
 		for row in functionRows.of(name) 'functions'
 			let has = try self.processorsOf(objects.CliOwner.method(cliMethodRow(row)))
 			processors = processors or has
 		end 'functions'
+		return processors
+	end 'functionProcessors'
+
+	// processorsNamed are the processors that have a function, a constant or an enum of the name.
+	function processorsNamed(name String) returns Count throws objects.CliFault
+		var processors = try self.functionProcessors(name)
 		for row in constantRows.of(name) 'constants'
 			let has = try self.processorsOf(objects.CliOwner.field(cliFieldRow(row)))
 			processors = processors or has
@@ -390,17 +456,17 @@ extension CMetadataReading
 
 	// requireNamed refuses a name that only other processors have, and one that is no name of the file's while a function of it
 	// has a suffix of text. Any other is left to what finds that nothing was asked by it.
-	function requireNamed(name String) returns CMetadataOutcome throws objects.CliFault
+	function requireNamed(mutates self, name String) returns CMetadataOutcome throws objects.CliFault
 		let processors = try self.processorsNamed(name)
 		if (processors and processor) != 0 then return CMetadataOutcome.read
 		// A function of another processor is listed with why (`keepUnmade`).
-		if not functionRows.of(name).isEmpty() then return CMetadataOutcome.read
+		if functionRows.has(name) then return CMetadataOutcome.read
 		if processors != 0 then return CMetadataOutcome.refused("'{shownName(name)}' is only for {processorNames(processors)} in {fileName}, and the target is {types.cTarget.rawValue}")
 		var suffixed = StringArray.create(0)
 		for suffix in textSuffixes 'suffixes'
 			let longer = "{name}{suffix}"
-			let held = try self.takenFunctions(functionRows.of(longer))
-			if not held.isEmpty() then suffixed.push("'{shownName(longer)}'")
+			let isHeld = try self.hasTakenFunction(longer)
+			if isHeld then suffixed.push("'{shownName(longer)}'")
 		end 'suffixes'
 		if suffixed.isEmpty() then return CMetadataOutcome.read
 		return CMetadataOutcome.refused("'{shownName(name)}' is no function of {fileName}, which has {table.joinedWords(suffixed)}: name one of them")

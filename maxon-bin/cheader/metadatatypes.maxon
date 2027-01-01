@@ -74,7 +74,7 @@ union CMetadataWithin
 end 'CMetadataWithin'
 
 // CMetadataVariant is the type of a name that the target has, or the processors that have the name.
-union CMetadataVariant
+union CMetadataVariant implements Cloneable
 	taken(row objects.CliTypeRow)
 	elsewhere(processors Count)
 end 'CMetadataVariant'
@@ -138,9 +138,14 @@ type CMetadataReading
 	var givenNames as CGivenNames
 	var functionIds as CNameIds
 	var macros as COwnMacros
+	// What is answered once for what many rows ask: whether a name has a function that the target has, the type that the
+	// target has of each group of types of one name, and the shape of each struct that a signature spells by value.
+	var takenNames as table.StringMap with bool
+	var variants as table.IntMap with CMetadataVariant
+	var shapes as table.IntMap with CMetadataShape
 
 	static function start(consumes metadata objects.CliMetadata, consumes fileName String, cTarget CTarget, processor Count) returns CMetadataReading
-		return CMetadataReading{metadata: metadata, fileName: fileName, processor: processor, types: CTypes.new(cTarget), places: ByteArray.create(0), lineStarts: LineStarts.create(0), functionRows: CMetadataRows.none(), constantRows: CMetadataRows.none(), enumRows: CMetadataRows.none(), named: table.IntMap.new(), typedefs: table.IntMap.new(), fills: table.IntMap.new(), holders: table.StringMap.new(), pending: CMetadataPendings.create(0), nesting: 0, wideCharacter: CMetadataMade.unmade, guid: CMetadataMade.unmade, enumTypedefs: table.IntMap.new(), handles: table.IntMap.new(), importedRows: CMetadataRows.none(), contested: table.IntMap.new(), handleRecords: table.StringMap.new(), usable: CMetadataUsables.create(0), unimported: StringArray.create(0), unmade: CUnmadeFunctions.create(0), functions: CFunctions.create(0), givenNames: CGivenNames.new(), functionIds: CNameIds.new(), macros: COwnMacros.create(0)}
+		return CMetadataReading{metadata: metadata, fileName: fileName, processor: processor, types: CTypes.new(cTarget), places: ByteArray.create(0), lineStarts: LineStarts.create(0), functionRows: CMetadataRows.none(), constantRows: CMetadataRows.none(), enumRows: CMetadataRows.none(), named: table.IntMap.new(), typedefs: table.IntMap.new(), fills: table.IntMap.new(), holders: table.StringMap.new(), pending: CMetadataPendings.create(0), nesting: 0, wideCharacter: CMetadataMade.unmade, guid: CMetadataMade.unmade, enumTypedefs: table.IntMap.new(), handles: table.IntMap.new(), importedRows: CMetadataRows.none(), contested: table.IntMap.new(), handleRecords: table.StringMap.new(), usable: CMetadataUsables.create(0), unimported: StringArray.create(0), unmade: CUnmadeFunctions.create(0), functions: CFunctions.create(0), givenNames: CGivenNames.new(), functionIds: CNameIds.new(), macros: COwnMacros.create(0), takenNames: table.StringMap.new(), variants: table.IntMap.new(), shapes: table.IntMap.new()}
 	end 'start'
 
 	function finished(mutates self) returns HeaderWithMacros
@@ -237,7 +242,7 @@ extension CMetadataReading
 
 	function namedTypeOf(mutates self, token objects.CliTypeToken, within CMetadataWithin, place Place) returns CTypeId throws objects.CliFault
 		match token 'token'
-			typeDef(row) then return try self.chosenType(objects.CliTypeRows from [row], within: within, place: place)
+			typeDef(row) then return try self.chosenType(row, within: within, place: place)
 			typeRef(row) then return try self.referencedType(row, within: within, place: place)
 			typeSpec then return self.noMaxonType("a generic type", place: place)
 		end 'token'
@@ -246,7 +251,7 @@ extension CMetadataReading
 	function referencedType(mutates self, row objects.CliTypeRefRow, within CMetadataWithin, place Place) returns CTypeId throws objects.CliFault
 		let resolved = try metadata.resolveTypeRef(row)
 		match resolved 'resolved'
-			defined(rows) then return try self.chosenType(rows, within: within, place: place)
+			defined(path) then return try self.chosenType(try self.firstCandidate(path, within: within), within: within, place: place)
 			otherAssembly(assembly) then return try self.foreignType(row, holder: "the assembly {assembly}", place: place)
 			otherModule(moduleName) then return try self.foreignType(row, holder: "the module {moduleName}", place: place)
 			exported then return try self.foreignType(row, holder: "another file, which exports it", place: place)
@@ -262,25 +267,16 @@ extension CMetadataReading
 		return self.undecidedType(CUndecidedKind.contents, subject: subject, why: "is a type of {holder}, which the file does not define", place: place)
 	end 'foreignType'
 
-	// firstCandidate is the first type of a name, or the first one that the record being converted encloses.
-	function firstCandidate(candidates objects.CliTypeRows, within CMetadataWithin) returns objects.CliTypeRow
+	// firstCandidate is the first type of a path, or the first one that the record being converted encloses.
+	function firstCandidate(path objects.CliTypePath, within CMetadataWithin) returns objects.CliTypeRow throws objects.CliFault
 		match within 'within'
-			record(holder) then return self.nestedIn(holder, candidates: candidates)
-			file then return table.itemAt(candidates, at: 0)
+			record(holder) then return try metadata.typeAtWithin(path, holder: holder)
+			file then return metadata.firstTypeAt(path)
 		end 'within'
 	end 'firstCandidate'
 
-	function nestedIn(holder objects.CliTypeRow, candidates objects.CliTypeRows) returns objects.CliTypeRow
-		for candidate in candidates 'candidates'
-			let outer = try metadata.enclosingTypeOf(candidate) otherwise continue 'candidates'
-			if outer == holder then return candidate
-		end 'candidates'
-		return table.itemAt(candidates, at: 0)
-	end 'nestedIn'
-
-	// chosenType is the type of those of a name that the target has.
-	function chosenType(mutates self, candidates objects.CliTypeRows, within CMetadataWithin, place Place) returns CTypeId throws objects.CliFault
-		let first = self.firstCandidate(candidates, within: within)
+	// chosenType is the type of those of first's name that the target has.
+	function chosenType(mutates self, first objects.CliTypeRow, within CMetadataWithin, place Place) returns CTypeId throws objects.CliFault
 		let variant = try self.variantOf(first, within: within)
 		match variant 'variant'
 			taken(row) then return try self.rowType(row)
@@ -290,16 +286,25 @@ extension CMetadataReading
 
 	// variantOf is the type of the name of row that the target has.
 	function variantOf(mutates self, row objects.CliTypeRow, within CMetadataWithin) returns CMetadataVariant throws objects.CliFault
-		let definition = try metadata.typeAt(row)
-		var siblings = metadata.typesNamed(definition.namespace, name: definition.name)
+		var group = metadata.typeGroupOf(row)
 		if self.isNested(row) 'nested'
+			let definition = try metadata.typeAt(row)
 			let outer = try metadata.enclosingTypeOf(row) otherwise panic("cheader: a nested type that nothing encloses")
 			let holder = try self.holderOf(outer, within: within, name: definition.name)
 			match holder 'holder'
-				taken(chosen) then siblings = try self.nestedSiblings(chosen, definition: definition)
+				taken(chosen) then group = try metadata.nestedGroupOf(chosen, namespace: definition.namespace, name: definition.name) otherwise return CMetadataVariant.elsewhere(0)
 				elsewhere(processors) then return CMetadataVariant.elsewhere(processors)
 			end 'holder'
 		end 'nested'
+		if not variants.has(group as Count) 'unmet'
+			let found = try self.takenOf(metadata.typesInGroup(group))
+			variants.insert(group as Count, value: found)
+		end 'unmet'
+		return variants.expect(group as Count, what: "cheader: the variant of a group of types").clone()
+	end 'variantOf'
+
+	// takenOf is the first of the types that the target has, or the processors that have them.
+	function takenOf(siblings objects.CliTypeRows) returns CMetadataVariant throws objects.CliFault
 		var processors = 0 as Count
 		for sibling in siblings 'siblings'
 			let has = try self.processorsOf(objects.CliOwner.typeDef(sibling))
@@ -307,7 +312,7 @@ extension CMetadataReading
 			processors = processors or has
 		end 'siblings'
 		return CMetadataVariant.elsewhere(processors)
-	end 'variantOf'
+	end 'takenOf'
 
 	// variantNamed is the type of the file that the target has of what a token names: none for one of elsewhere or a generic one.
 	function variantNamed(mutates self, token objects.CliTypeToken) returns CMetadataVariant throws objects.CliFault
@@ -321,7 +326,7 @@ extension CMetadataReading
 	function variantReferenced(mutates self, row objects.CliTypeRefRow) returns CMetadataVariant throws objects.CliFault
 		let resolved = try metadata.resolveTypeRef(row)
 		match resolved 'resolved'
-			defined(found) then return try self.variantOf(table.itemAt(found, at: 0), within: CMetadataWithin.file)
+			defined(path) then return try self.variantOf(metadata.firstTypeAt(path), within: CMetadataWithin.file)
 			otherAssembly or
 			otherModule or
 			exported then return CMetadataVariant.elsewhere(0)
@@ -355,15 +360,6 @@ extension CMetadataReading
 		if not isAlike then return CMetadataWithin.file
 		return CMetadataWithin.record(converting)
 	end 'namedAlike'
-
-	function nestedSiblings(row objects.CliTypeRow, definition objects.CliTypeDef) returns objects.CliTypeRows throws objects.CliFault
-		var siblings = objects.CliTypeRows.create(0)
-		for nested in metadata.nestedTypesOf(row) 'nested'
-			let held = try metadata.typeAt(nested)
-			if held.name == definition.name and held.namespace == definition.namespace then siblings.push(nested)
-		end 'nested'
-		return siblings
-	end 'nestedSiblings'
 
 	function isSameName(row objects.CliTypeRow, other objects.CliTypeRow) returns bool throws objects.CliFault
 		let name = (try metadata.typeAt(row)).name.clone()

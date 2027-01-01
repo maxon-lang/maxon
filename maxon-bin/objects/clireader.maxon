@@ -54,10 +54,16 @@ export union CliTypeToken
 	typeSpec(row CliTypeSpecRow)
 end 'CliTypeToken'
 
+// The types of one enclosing type, or of none, that have one namespace and name.
+export typealias CliTypeGroup = int(0 to u32.max)
+
+// The types that are written alike: by the namespace and the name of each type from the outermost one inwards.
+export typealias CliTypePath = int(0 to u32.max)
+
 // CliResolved is where a type that is named is defined.
 export union CliResolved
-	// The types of this file by that name: one for each processor, where processors differ.
-	defined(types CliTypeRows)
+	// The types of this file that are written so: one for each processor, where processors differ.
+	defined(path CliTypePath)
 	otherAssembly(assembly String)
 	otherModule(moduleName String)
 	// The table of exported types says where.
@@ -167,7 +173,7 @@ export type CliLayout
 	end 'make'
 end 'CliLayout'
 
-// CliNameIndex is the rows of a table by a key of their names, each key's in the order of the table.
+// CliNameIndex is rows in groups by a key of their names, the groups numbered from 0 in the order of their first keys.
 type CliNameIndex
 	var groups as table.StringMap with Count
 	var rows as table.Csr
@@ -176,32 +182,35 @@ type CliNameIndex
 		return CliNameIndex{groups: table.StringMap.new(), rows: table.Csr.new()}
 	end 'empty'
 
-	// of is the index of a table whose row n has the key at n - 1.
-	static function of(keys ast.StringList) returns CliNameIndex
-		var index = CliNameIndex.empty()
-		var sources = Array.create(0) as Array with Count
-		var listed = Array.create(0) as Array with Count
-		var count = 0 as Count
-		for (at, key) in keys.enumerated() 'keys'
-			if let slot = try index.groups.find(key) 'met'
-				sources.push(index.groups.valueAt(slot))
-			end 'met' else 'new'
-				index.groups.insert(key.clone(), value: count)
-				sources.push(count)
-				count = table.successor(count)
-			end 'new'
-			listed.push(table.successor(at as Count))
-		end 'keys'
-		index.rows.build(sources, targets: listed, nodes: count)
-		return index
-	end 'of'
+	// groupFor is the group of a key, a new one for a key that is met first.
+	function groupFor(mutates self, key String) returns Count
+		if let slot = try groups.find(key) 'met'
+			return groups.valueAt(slot)
+		end 'met'
+		let made = groups.count()
+		groups.insert(key.clone(), value: made)
+		return made
+	end 'groupFor'
 
-	function named(key String) returns Array with Count
+	// fill lists each of listed in the group that stands at its place in grouped.
+	function fill(mutates self, grouped Array with Count, listed Array with Count)
+		rows.build(grouped, targets: listed, nodes: groups.count())
+	end 'fill'
+
+	function groupOf(key String) returns Count throws Miss
+		return try groups.get(key) otherwise throw Miss.notFound
+	end 'groupOf'
+
+	function rowsOf(group Count) returns Array with Count
 		var found = Array.create(0) as Array with Count
-		let slot = try groups.find(key) otherwise return found
-		rows.pushRow(groups.valueAt(slot), out: found)
+		rows.pushRow(group, out: found)
 		return found
-	end 'named'
+	end 'rowsOf'
+
+	// firstOf is the first row of a group, which every group that groupOf gives has.
+	function firstOf(group Count) returns Count
+		return rows.entryAt(rows.rowStart(group))
+	end 'firstOf'
 end 'CliNameIndex'
 
 // cliTypeKey is the key of a type by what encloses it, a top-level one by the row 0. No name holds a NUL.
@@ -214,7 +223,12 @@ export type CliMetadata
 	var file as ByteArray
 	var streams as CliStreams
 	var tables as CliTables
+	// The types by what encloses them, their namespaces and names, and the group of each type there by its row less 1.
 	var typeNames as CliNameIndex
+	var typeGroups as Array with Count
+	// The types as they are written, and the path of each type by its row less 1.
+	var typePaths as CliNameIndex
+	var pathOfType as Array with Count
 	// The types that NestedClass nests in each type, by the row of the type that encloses.
 	var nestings as table.Csr
 	// The first field that is no static one of each type that has one, which of an enum says its integer type.
@@ -231,7 +245,7 @@ export type CliMetadata
 		for order in cliOrders 'orders'
 			try cliCheckOrder(bytes, tables: tables, order: order)
 		end 'orders'
-		var metadata = CliMetadata{file: bytes, streams: streams, tables: tables, typeNames: CliNameIndex.empty(), nestings: table.Csr.new(), instanceFields: table.IntMap.new()}
+		var metadata = CliMetadata{file: bytes, streams: streams, tables: tables, typeNames: CliNameIndex.empty(), typeGroups: Array.create(0), typePaths: CliNameIndex.empty(), pathOfType: Array.create(0), nestings: table.Csr.new(), instanceFields: table.IntMap.new()}
 		try metadata.checkNesting()
 		metadata.indexNestings()
 		metadata.indexInstanceFields()
@@ -292,14 +306,54 @@ export type CliMetadata
 	end 'indexInstanceFields'
 
 	function indexTypes(mutates self) throws CliFault
-		var keys = ast.StringList.create(0)
+		var namespaces = ast.StringList.create(0)
+		var names = ast.StringList.create(0)
+		var byEnclosing = CliNameIndex.empty()
+		var grouped = Array.create(0) as Array with Count
+		var listed = Array.create(0) as Array with Count
+		// Each type after the one that encloses it, the nested ones of each in the order of their table.
+		var outwardsFirst = Array.create(0) as Array with Count
 		for row in 1 upto table.successor(tables.count(CliTable.typeDef)) 'rows'
 			let namespace = try self.textCell(CliTable.typeDef, row: row, column: cliTypeDefNamespaceColumn)
 			let name = try self.textCell(CliTable.typeDef, row: row, column: cliTypeDefNameColumn)
-			keys.push(cliTypeKey(self.enclosingRow(row), namespace: namespace, name: name))
+			let enclosing = self.enclosingRow(row)
+			grouped.push(byEnclosing.groupFor(cliTypeKey(enclosing, namespace: namespace, name: name)))
+			listed.push(row)
+			if enclosing == 0 then outwardsFirst.push(row)
+			namespaces.push(namespace)
+			names.push(name)
 		end 'rows'
-		typeNames = CliNameIndex.of(keys)
+		byEnclosing.fill(grouped, listed: listed)
+		typeNames = byEnclosing
+		typeGroups = grouped
+		self.indexPaths(outwardsFirst, namespaces: namespaces, names: names)
 	end 'indexTypes'
+
+	// indexPaths groups the types as they are written, where a nested type is keyed by the path of the one that encloses it,
+	// an outermost one by the path 0 and so a nested one by its outer path's number and one.
+	function indexPaths(mutates self, consumes outwardsFirst Array with Count, namespaces ast.StringList, names ast.StringList)
+		var ordered = outwardsFirst
+		var paths = CliNameIndex.empty()
+		var grouped = Array.create(0) as Array with Count
+		var found = Array.create(0) as Array with Count
+		table.resetCounts(found, n: tables.count(CliTable.typeDef))
+		var at = 0 as Count
+		while at < ordered.count() 'types'
+			let row = table.itemAt(ordered, at: at)
+			let enclosing = self.enclosingRow(row)
+			var outer = 0 as Count
+			if enclosing != 0 then outer = table.successor(table.itemAt(found, at: table.predecessor(enclosing)))
+			let index = table.predecessor(row)
+			let path = paths.groupFor(cliTypeKey(outer, namespace: table.itemAt(namespaces, at: index), name: table.itemAt(names, at: index)))
+			table.setItemAt(found, at: index, value: path)
+			grouped.push(path)
+			nestings.pushRow(row, out: ordered)
+			at = table.successor(at)
+		end 'types'
+		paths.fill(grouped, listed: ordered)
+		typePaths = paths
+		pathOfType = found
+	end 'indexPaths'
 
 	// runOf is the rows of a table that a row owns: from its column's row to the next owner's, or to the table's end.
 	function runOf(of CliTable, row Count, column Count, owned CliTable) returns (Count, Count)
@@ -318,21 +372,46 @@ export type CliMetadata
 		return tables.count(CliTable.typeDef)
 	end 'typeCount'
 
-	// typesNamed are the top-level types of a name, in the order of the table: none, or one for each processor.
-	export function typesNamed(namespace String, name String) returns CliTypeRows
-		return cliTypeRowsOf(typeNames.named(cliTypeKey(0, namespace: namespace, name: name)))
-	end 'typesNamed'
+	// typeGroupOf is the group that a type is in.
+	export function typeGroupOf(row CliTypeRow) returns CliTypeGroup
+		return try table.itemAt(typeGroups, at: table.predecessor(row as Count)) as CliTypeGroup otherwise panic("objects: more groups of types than types")
+	end 'typeGroupOf'
 
-	// nestedNamed are the types of a name that are nested in some types.
-	function nestedNamed(outer CliTypeRows, namespace String, name String) returns CliTypeRows
-		var inner = Array.create(0) as Array with Count
-		for enclosing in outer 'outer'
-			for nested in typeNames.named(cliTypeKey(enclosing as Count, namespace: namespace, name: name)) 'nested'
-				inner.push(nested)
-			end 'nested'
-		end 'outer'
-		return cliTypeRowsOf(inner)
-	end 'nestedNamed'
+	// nestedGroupOf is the group of the types of a namespace and name that holder encloses.
+	export function nestedGroupOf(holder CliTypeRow, namespace String, name String) returns CliTypeGroup throws Miss
+		let group = try typeNames.groupOf(cliTypeKey(holder as Count, namespace: namespace, name: name))
+		return try group as CliTypeGroup otherwise panic("objects: more groups of types than types")
+	end 'nestedGroupOf'
+
+	// typesInGroup are the types of a group, in the order of the table.
+	export function typesInGroup(group CliTypeGroup) returns CliTypeRows
+		return cliTypeRowsOf(typeNames.rowsOf(group as Count))
+	end 'typesInGroup'
+
+	// pathNamed is the path of the top-level types of a name.
+	function pathNamed(namespace String, name String) returns CliTypePath throws Miss
+		let path = try typePaths.groupOf(cliTypeKey(0, namespace: namespace, name: name))
+		return try path as CliTypePath otherwise panic("objects: more paths of types than types")
+	end 'pathNamed'
+
+	// nestedPath is the path of the types of a name that are nested in those of the path outer.
+	function nestedPath(outer CliTypePath, namespace String, name String) returns CliTypePath throws Miss
+		let path = try typePaths.groupOf(cliTypeKey(table.successor(outer as Count), namespace: namespace, name: name))
+		return try path as CliTypePath otherwise panic("objects: more paths of types than types")
+	end 'nestedPath'
+
+	export function firstTypeAt(path CliTypePath) returns CliTypeRow
+		return try typePaths.firstOf(path as Count) as CliTypeRow otherwise panic("objects: a row past a token's")
+	end 'firstTypeAt'
+
+	// typeAtWithin is the first type of a path that holder encloses, and the first of the path where it encloses none.
+	export function typeAtWithin(path CliTypePath, holder CliTypeRow) returns CliTypeRow throws CliFault
+		let first = self.firstTypeAt(path)
+		let definition = try self.typeAt(first)
+		let group = try self.nestedGroupOf(holder, namespace: definition.namespace, name: definition.name) otherwise return first
+		let inner = try typeNames.firstOf(group as Count) as CliTypeRow otherwise panic("objects: a row past a token's")
+		return inner if table.itemAt(pathOfType, at: table.predecessor(inner as Count)) == path as Count else first
+	end 'typeAtWithin'
 
 	export function typeAt(row CliTypeRow) returns CliTypeDef throws CliFault
 		let namespace = try self.textCell(CliTable.typeDef, row: row as Count, column: cliTypeDefNamespaceColumn)
@@ -352,12 +431,6 @@ export type CliMetadata
 		if enclosing == 0 then throw Miss.notFound
 		return try enclosing as CliTypeRow otherwise panic("objects: a row past a token's")
 	end 'enclosingTypeOf'
-
-	export function nestedTypesOf(row CliTypeRow) returns CliTypeRows
-		var found = Array.create(0) as Array with Count
-		nestings.pushRow(row as Count, out: found)
-		return cliTypeRowsOf(found)
-	end 'nestedTypesOf'
 
 	export function fieldsOf(row CliTypeRow) returns CliFieldRows
 		let (first, finish) = self.runOf(CliTable.typeDef, row: row as Count, column: cliTypeDefFieldsColumn, owned: CliTable.field)
@@ -443,16 +516,19 @@ export type CliMetadata
 		if scope.table == CliTable.assemblyRef then return CliResolved.otherAssembly(try self.textCell(CliTable.assemblyRef, row: scope.row, column: cliAssemblyRefNameColumn))
 		if scope.table != CliTable.module then panic("objects: a scope of the {scope.table.name} table")
 		let outermost = try self.typeRefAt(at)
-		var found = self.typesNamed(outermost.namespace, name: outermost.name)
+		var path = try self.pathNamed(outermost.namespace, name: outermost.name) otherwise throw self.undefinedType(row)
 		var left = enclosed.count()
-		while left > 0 and not found.isEmpty() 'inwards'
+		while left > 0 'inwards'
 			left = left - 1
 			let named = try self.typeRefAt(table.itemAt(enclosed, at: left))
-			found = self.nestedNamed(found, namespace: named.namespace, name: named.name)
+			path = try self.nestedPath(path, namespace: named.namespace, name: named.name) otherwise throw self.undefinedType(row)
 		end 'inwards'
-		if found.isEmpty() then throw tables.damagedAt(CliTable.typeRef, row: row as Count, column: cliTypeRefNameColumn, why: "a type of this file that it does not define")
-		return CliResolved.defined(found)
+		return CliResolved.defined(path)
 	end 'resolveTypeRef'
+
+	function undefinedType(row CliTypeRefRow) returns CliFault
+		return tables.damagedAt(CliTable.typeRef, row: row as Count, column: cliTypeRefNameColumn, why: "a type of this file that it does not define")
+	end 'undefinedType'
 
 	export function layoutOf(row CliTypeRow) returns CliLayout throws Miss
 		let found = try tables.rowOfKey(file, of: CliTable.classLayout, column: cliClassLayoutParentColumn, key: row as Count)

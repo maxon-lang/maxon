@@ -133,13 +133,22 @@ function cliRowsText(rows Array with Count) returns String
 	return out
 end 'cliRowsText'
 
-function cliTypeText(rows CliTypeRows) returns String
-	var held = Array.create(0) as Array with Count
-	for row in rows 'rows'
-		held.push(row as Count)
-	end 'rows'
-	return cliRowsText(held)
-end 'cliTypeText'
+// cliPathText, cliNamedText and cliNestedText list the types of a path, those of a top-level name and those that a type
+// encloses.
+function cliPathText(m CliMetadata, path CliTypePath) returns String
+	return cliRowsText(m.typePaths.rowsOf(path as Count))
+end 'cliPathText'
+
+function cliNamedText(m CliMetadata, namespace String, name String) returns String
+	let path = try m.pathNamed(namespace, name: name) otherwise return ""
+	return cliPathText(m, path: path)
+end 'cliNamedText'
+
+function cliNestedText(m CliMetadata, row CliTypeRow) returns String
+	var found = Array.create(0) as Array with Count
+	m.nestings.pushRow(row as Count, out: found)
+	return cliRowsText(found)
+end 'cliNestedText'
 
 function cliTypeRowOf(row Count) returns CliTypeRow
 	return try row as CliTypeRow otherwise panic("test: no row {row}")
@@ -185,7 +194,7 @@ function cliResolvedText(m CliMetadata, row Count) returns String
 		return fault.describe()
 	end 'refused'
 	return match found 'found'
-		defined(types) gives "defined {cliTypeText(types)}"
+		defined(path) gives "defined {cliPathText(m, path: path)}"
 		otherAssembly(assembly) gives "assembly {assembly}"
 		otherModule(moduleName) gives "module {moduleName}"
 		exported gives "exported"
@@ -210,10 +219,10 @@ end 'cliOffsetText'
 // cliExpectShapes holds every find of the reader to what cliShapesIn wrote.
 function cliExpectShapes(m CliMetadata, shapes CliShapes) throws TestFailure
 	try Expect.equal(m.typeCount(), expected: shapes.drawable)
-	try Expect.equal(cliTypeText(m.typesNamed("Example.Shapes", name: "Widget")), expected: "{shapes.widget} {shapes.otherWidget} ")
-	try Expect.equal(cliTypeText(m.typesNamed("Example.Shapes", name: "Color")), expected: "{shapes.color} ")
-	try Expect.equal(cliTypeText(m.typesNamed("", name: "Inner")), expected: "")
-	try Expect.equal(cliTypeText(m.typesNamed("Example", name: "Shapes.Widget")), expected: "")
+	try Expect.equal(cliNamedText(m, namespace: "Example.Shapes", name: "Widget"), expected: "{shapes.widget} {shapes.otherWidget} ")
+	try Expect.equal(cliNamedText(m, namespace: "Example.Shapes", name: "Color"), expected: "{shapes.color} ")
+	try Expect.equal(cliNamedText(m, namespace: "", name: "Inner"), expected: "")
+	try Expect.equal(cliNamedText(m, namespace: "Example", name: "Shapes.Widget"), expected: "")
 	let widget = cliTypeRowOf(shapes.widget)
 	let number = cliTypeRowOf(shapes.number)
 	let header = try m.typeAt(widget) otherwise panic("test: the widget")
@@ -256,9 +265,9 @@ function cliExpectShapes(m CliMetadata, shapes CliShapes) throws TestFailure
 	try Expect.isFalse(m.hasImport(cliMethodRowOf(shapes.count)))
 	let imported = try m.importOf(make) otherwise panic("test: an import")
 	try Expect.equal("{imported.moduleName} {imported.name} {imported.flags} {imported.setsLastError()}", expected: "SHAPES.dll MakeWidgetW 321 true")
-	try Expect.equal(cliTypeText(m.nestedTypesOf(widget)), expected: "{shapes.inner} ")
-	try Expect.equal(cliTypeText(m.nestedTypesOf(cliTypeRowOf(shapes.inner))), expected: "{shapes.deeper} ")
-	try Expect.equal(cliTypeText(m.nestedTypesOf(number)), expected: "")
+	try Expect.equal(cliNestedText(m, row: widget), expected: "{shapes.inner} ")
+	try Expect.equal(cliNestedText(m, row: cliTypeRowOf(shapes.inner)), expected: "{shapes.deeper} ")
+	try Expect.equal(cliNestedText(m, row: number), expected: "")
 	try Expect.equal(cliEnclosingText(m, row: cliTypeRowOf(shapes.deeper)), expected: "{shapes.inner}")
 	try Expect.equal(cliEnclosingText(m, row: widget), expected: "none")
 	try Expect.equal(cliLayoutText(m, row: widget), expected: "4 8")
@@ -378,7 +387,7 @@ test 'wide indexes into the tables of members are read'
 	let imported = try m.importOf(cliMethodRowOf(method)) otherwise panic("test: an import")
 	try Expect.equal(imported.name, expected: "Last")
 	try Expect.equal(cliValueText(cliConstantOf(m, owner: CliOwner.field(cliFieldRowOf(field)))), expected: "int4 7")
-	try Expect.equal(cliTypeText(m.typesNamed("Example.Shapes", name: "Color")), expected: "{shapes.color} ")
+	try Expect.equal(cliNamedText(m, namespace: "Example.Shapes", name: "Color"), expected: "{shapes.color} ")
 end 'wide indexes into the tables of members are read'
 
 test 'wide indexes into the table of types are read'
@@ -392,8 +401,8 @@ test 'wide indexes into the table of types are read'
 	w.classLayout(last, packing: 2, size: 6)
 	let m = cliOpened(w.written().bytes)
 	try Expect.equal(m.typeCount(), expected: inner)
-	try Expect.equal(cliTypeText(m.typesNamed("Example.Many", name: "T65536")), expected: "{last} ")
-	try Expect.equal(cliTypeText(m.nestedTypesOf(cliTypeRowOf(last))), expected: "{inner} ")
+	try Expect.equal(cliNamedText(m, namespace: "Example.Many", name: "T65536"), expected: "{last} ")
+	try Expect.equal(cliNestedText(m, row: cliTypeRowOf(last)), expected: "{inner} ")
 	let layout = try m.layoutOf(cliTypeRowOf(last)) otherwise panic("test: a layout")
 	try Expect.equal(layout.classSize, expected: 6)
 end 'wide indexes into the table of types are read'
