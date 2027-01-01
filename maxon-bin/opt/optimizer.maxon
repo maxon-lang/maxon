@@ -460,10 +460,41 @@ function unrollLoops(mutates o Optimizer, mutates f ir.IrFunction)
 		o.unroller.holdsCopies = false
 		hoistInvariants(o, f: f)
 		mergeCommon(o, f: f, writes: false)
+		// The constants of what left a loop stay in it until a fold, and would count in its size.
+		threadAndFold(o, f: f, raises: true)
 		reanalyze(o, f: f)
 	end 'rounds'
 	o.lap(OptPhase.unrolling)
 end 'unrollLoops'
+
+// unrollShared copies in full the loops of f, a function that other modules copy and that says itself how few times one of its loops
+// runs, and takes out what the copies share, as refine does: once here, for every function that f is copied into. The sizes that its copies
+// are judged by are then those of what stays of it.
+function unrollShared(mutates o Optimizer, mutates f ir.IrFunction)
+	o.analysis.dominators(f)
+	o.facts.find(f, flow: o.analysis.flow)
+	rotateAndUnroll(o, f: f)
+	hoistInvariants(o, f: f)
+	mergeCommon(o, f: f, writes: false)
+	threadAndFold(o, f: f, raises: true)
+	o.trim.trim(f)
+	o.layout.lay(f)
+	o.checked(f, phase: OptPhase.unrolling)
+end 'unrollShared'
+
+// rotateAndUnroll rotates the loops of f, which o.analysis and o.facts describe, and unrolls them, and leaves the two describing f.
+function rotateAndUnroll(mutates o Optimizer, mutates f ir.IrFunction)
+	let rotated = o.rotator.rotate(f, analysis: o.analysis, facts: o.facts)
+	o.lap(OptPhase.rotation)
+	if rotated 'rotated'
+		o.checked(f, phase: OptPhase.rotation)
+		// Fold the guard's parameters before the unroller looks for a constant start.
+		threadAndFold(o, f: f, raises: true, keepsPreheaders: true)
+		reanalyze(o, f: f)
+	end 'rotated'
+	o.unroller.beginFunction()
+	unrollLoops(o, f: f)
+end 'rotateAndUnroll'
 
 // unrollForm copies in full each loop of f, a function as refine left it for arch, that runs no more often than the unroller copies, and
 // says whether there was one. refine left such a loop only for its size, which turns on the code that the passes before made of it, so the
@@ -532,16 +563,7 @@ function refine(mutates o Optimizer, mutates f ir.IrFunction, p ast.Project, ms 
 	o.facts.find(f, flow: o.analysis.flow)
 	o.lap(OptPhase.analyses)
 	if o.analysis.flow.graph.retreatFrom.count() > 0 'loops'
-		let rotated = o.rotator.rotate(f, analysis: o.analysis, facts: o.facts)
-		o.lap(OptPhase.rotation)
-		if rotated 'rotated'
-			o.checked(f, phase: OptPhase.rotation)
-			// Fold the guard's parameters before the unroller looks for a constant start.
-			threadAndFold(o, f: f, raises: true, keepsPreheaders: true)
-			reanalyze(o, f: f)
-		end 'rotated'
-		o.unroller.beginFunction()
-		unrollLoops(o, f: f)
+		rotateAndUnroll(o, f: f)
 		// The motion tells a store from a read by the registers that their addresses come from, and until they are merged each access of a
 		// field has its own read of the word that says where the record is.
 		if o.facts.writesByStores() 'named'

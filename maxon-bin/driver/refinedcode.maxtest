@@ -1,12 +1,20 @@
 // What other modules copy of a module is the form that its own functions copy, ahead of the passes after inlining, which make the code that its
-// emit compiles (RefinedCode).
+// emit compiles (RefinedCode), but for its short loops, which are unrolled once, before the other modules copy them (opt.inlineModule).
 
 let trippedName = "tripped"
 
-// trippedSource is a module whose function holds a loop that the passes after inlining unroll.
-let trippedSource = "export typealias Num = int(0 to 1000)\n\nexport function tripped(n Num) returns Num\n\tvar s = n\n\tfor i in 0 upto 4 'trips'\n\t\ts = (s * 3 + i) mod 1000\n\tend 'trips'\n\treturn s\nend 'tripped'\n"
+let countedName = "counted"
 
-let trippingSource = "function main() returns ExitCode\n\tprint(\"\{lib.tripped(7)\}\\n\")\n\treturn 0\nend 'main'\n"
+let chosenName = "chosen"
+
+// trippedSource is a module of three functions: tripped says how few times its loop runs, a call of counted says it of that one's, and
+// chosen holds a branch that the passes after inlining make a choice.
+let trippedSource = "export typealias Num = int(0 to 1000)\n\nexport function tripped(n Num) returns Num\n\tvar s = n\n\tfor i in 0 upto 4 'trips'\n\t\ts = (s * 3 + i) mod 1000\n\tend 'trips'\n\treturn s\nend 'tripped'\n\nexport function counted(n Num, times Num) returns Num\n\tvar s = n\n\tfor i in 0 upto times 'trips'\n\t\ts = (s * 3 + i) mod 1000\n\tend 'trips'\n\treturn s\nend 'counted'\n\nexport function chosen(n Num) returns Num\n\tvar s = 7 as Num\n\tif n > 5 then s = n\n\treturn s\nend 'chosen'\n"
+
+let summedName = "summed"
+
+// trippingSource calls counted in a loop, which has the body of it copied, whose trips nothing says.
+let trippingSource = "function summed(n lib.Num) returns lib.Num\n\tvar sum = lib.tripped(lib.chosen(9))\n\tfor k in 0 upto n 'each'\n\t\tsum = (sum + lib.counted(k, times: 4)) mod 1000\n\tend 'each'\n\treturn sum\nend 'summed'\n\nfunction main() returns ExitCode\n\tprint(\"\{summed(3)\}\\n\")\n\treturn 0\nend 'main'\n"
 
 // branchesOf is how many blocks of f end in a branch.
 function branchesOf(f ir.IrFunction) returns Count
@@ -17,14 +25,39 @@ function branchesOf(f ir.IrFunction) returns Count
 	return branches
 end 'branchesOf'
 
-test 'the function that another module copies holds the loop that the code of its own module has unrolled'
+// expectBranches panics unless the function name of fns, which what says, of staged holds a branch where holds says so, and none elsewhere.
+function expectBranches(staged StagedProgram, fns ir.IrFunctionList, name String, what String, holds bool)
+	if (branchesOf(functionIn(staged, fns: fns, name: name)) > 0) != holds then panic("refined code: {what} of {name} holds {"no" if holds else "a"} branch:\n{moduleText(staged, fns: fns)}")
+end 'expectBranches'
+
+// trippedProgram is the program of trippingSource and trippedSource, staged in a directory of its own.
+function trippedProgram() returns StagedProgram
 	var made = TestDirectory.make("refined-code", of: "modules")
 	let staged = stagedProgram(compiledRuntime(testBuildOptions(made.process.options(project.findHome()))), made: made, name: "trips", caller: trippingSource, callee: trippedSource)
 	made.ended()
+	return staged
+end 'trippedProgram'
+
+test 'what other modules copy of a function stands ahead of the passes after inlining, but for a loop that it says the few trips of, which is unrolled'
+	let staged = trippedProgram()
 	let work = workOf(staged, name: trippedName)
-	let copied = functionIn(staged, fns: work.inlineSource, name: trippedName)
-	if not work.leaves.isCopied(copied.decl) then panic("refined code: no module may copy {trippedName}")
-	if branchesOf(copied) == 0 then panic("refined code: what other modules copy of {trippedName} holds no loop:\n{moduleText(staged, fns: work.inlineSource)}")
-	let emitted = functionIn(staged, fns: work.code, name: trippedName)
-	if branchesOf(emitted) != 0 then panic("refined code: the code of {trippedName} holds a loop:\n{moduleText(staged, fns: work.code)}")
-end 'the function that another module copies holds the loop that the code of its own module has unrolled'
+	for name in [trippedName, countedName, chosenName] 'copied'
+		if not work.leaves.isCopied(functionIn(staged, fns: work.inlineSource, name: name).decl) then panic("refined code: no module may copy {name}")
+	end 'copied'
+	expectBranches(staged, fns: work.inlineSource, name: trippedName, what: "what other modules copy", holds: false)
+	expectBranches(staged, fns: work.inlineSource, name: countedName, what: "what other modules copy", holds: true)
+	expectBranches(staged, fns: work.inlineSource, name: chosenName, what: "what other modules copy", holds: true)
+	expectBranches(staged, fns: work.code, name: trippedName, what: "the code", holds: false)
+	expectBranches(staged, fns: work.code, name: chosenName, what: "the code", holds: false)
+end 'what other modules copy of a function stands ahead of the passes after inlining, but for a loop that it says the few trips of, which is unrolled'
+
+test 'a loop whose few trips only the call says is unrolled in the copy'
+	let staged = trippedProgram()
+	let work = workOf(staged, name: summedName)
+	let code = functionIn(staged, fns: work.code, name: summedName)
+	for name in [countedName, trippedName] 'copied'
+		if moduleText(staged, fns: work.code).contains("call {name}(") then panic("refined code: {name} is not copied into {summedName}:\n{moduleText(staged, fns: work.code)}")
+	end 'copied'
+	// The guard of the loop of summed and the test at its end.
+	if branchesOf(code) != 2 then panic("refined code: the code of {summedName} holds {branchesOf(code)} branches, not the two of its own loop alone:\n{moduleText(staged, fns: work.code)}")
+end 'a loop whose few trips only the call says is unrolled in the copy'

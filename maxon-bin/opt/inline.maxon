@@ -1634,13 +1634,8 @@ end 'treeCost'
 // knownBase on, and that runs at most maxUnrolledTrips, adds none: the unroller copies it in full, so a call in it is
 // straight code. The loop forest is built only where loopsInside finds a cycle.
 function pushBlockDepths(mutates plan InlinePlan, g ir.IrFunction, knownBase Count) returns Count
-	let looped = loopsInside(plan, f: g)
-	if looped 'forest'
-		ir.addBlockEdges(plan.blockGraph, f: g, edges: plan.successors)
-		plan.blockGraph.build(g.blocks.count())
-		plan.blockLoops.find(plan.blockGraph)
-		findLoopLevels(plan, g: g, knownBase: knownBase)
-	end 'forest'
+	let looped = findLoops(plan, g: g)
+	if looped then findLoopLevels(plan, g: g, knownBase: knownBase)
 	var most = 0 as Count
 	for b in 0 upto g.blocks.count() 'blocks'
 		var blockDepth = 0 as Count
@@ -1653,6 +1648,33 @@ function pushBlockDepths(mutates plan InlinePlan, g ir.IrFunction, knownBase Cou
 	end 'blocks'
 	return most
 end 'pushBlockDepths'
+
+// findLoops makes plan.blockLoops the loops of g, and is whether there is one.
+function findLoops(mutates plan InlinePlan, g ir.IrFunction) returns bool
+	if not loopsInside(plan, f: g) then return false
+	ir.addBlockEdges(plan.blockGraph, f: g, edges: plan.successors)
+	plan.blockGraph.build(g.blocks.count())
+	plan.blockLoops.find(plan.blockGraph)
+	return true
+end 'findLoops'
+
+// hasShortLoop is whether f itself says that a loop of it runs at most maxUnrolledTrips times.
+function hasShortLoop(mutates plan InlinePlan, f ir.IrFunction) returns bool
+	if not findLoops(plan, g: f) then return false
+	findDefs(f, defOf: plan.defOf)
+	plan.args.truncate(0)
+	let knownBase = plan.treeKnown.open(f.regs.count())
+	seedKnown(f, args: plan.args, into: plan.treeKnown, base: knownBase)
+	var found = false
+	for l in 0 upto plan.blockLoops.loopCount() 'loops'
+		if runsShort(plan, g: f, l: l, knownBase: knownBase) 'short'
+			found = true
+			break 'loops'
+		end 'short'
+	end 'loops'
+	plan.treeKnown.truncate(knownBase)
+	return found
+end 'hasShortLoop'
 
 // findLoopLevels makes plan.loopLevels, for each loop of g that plan.blockLoops found, how many of the loops that hold it,
 // itself among them, add a level to the nest: those but the ones a copy runs a known number of times, at most
@@ -1940,7 +1962,8 @@ end 'inlineRound'
 // after (sourceOf), since each can make a loop need more registers. Every function is expanded, folded and classified before any is copied, so every copy of a leaf is the same
 // body. own, empty, becomes the module's leaves, and those that a function preemptible marks may
 // copy are classified apart; named are the modules it may read, and verdicts takes why each function is or is not a leaf
-// where it explains. The types and calls the functions name are read through p, the module's view of the project, and ms.
+// where it explains. Last, the short loops of the functions that other modules copy are unrolled (unrollShared), so that no caller there
+// does it again. The types and calls the functions name are read through p, the module's view of the project, and ms.
 //
 // The expansion and the copies, level by level (CopyLevels), each run in shares where processors are idle, and leave what they leave
 // in one. Under --verify-ir each is one share, as in onEachFunction.
@@ -1977,6 +2000,10 @@ export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList,
 		o.lap(OptPhase.inlining)
 		copyIntoEach(o, fns: fns, places: order, turnOf: turnOf, own: own, ownPreemptible: ownPreemptible, preemptible: preemptible, named: named, verdicts: verdicts, p: p, ms: ms)
 	end 'one'
+	// Once the module's own functions have copied them, and before those of another module do.
+	for i in 0 upto fns.count() 'shared'
+		if own.isCopied(fns.get(i).decl) and fns.get(i).refusals.count() == 0 and hasShortLoop(o.plan, f: fns.get(i)) then unrollShared(o, f: fns.get(i))
+	end 'shared'
 end 'inlineModule'
 
 // levelsOf are the levels to copy into fns by, where they may be split; it fails where one run of order is what there is to do.
