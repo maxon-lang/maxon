@@ -111,6 +111,9 @@ type PendingDrop
 	var keeps as bool
 	var leavesCall as bool
 	var ends as bool
+	// emptyRun is how many drops, this one and those just below it, are of kept groups that ended with nothing in them, which
+	// no exit has to make; 0 for any other drop.
+	var emptyRun = 0 as Count
 
 	static function ofSlot(slot Count, ty ast.TypeID) returns PendingDrop
 		return PendingDrop{inSlot: true, slot: slot, reg: noReg, ty: ty, lazy: false, shell: false, keeps: false, leavesCall: false, ends: false}
@@ -187,10 +190,6 @@ type KeptGroup
 	static function make(scope Count) returns KeptGroup
 		return KeptGroup{scope: scope, drops: PendingList.create(0), holes: KeptHoles.create(0), open: true}
 	end 'make'
-
-	function isOpenIn(at Count) returns bool
-		return open and scope == at
-	end 'isOpenIn'
 end 'KeptGroup'
 
 typealias KeptGroups = Array with KeptGroup
@@ -339,15 +338,89 @@ type Scope
 	// declaredThrough is how many of the debug info's locals were declared in it and in the scopes below it (declareLocal),
 	// so that an exit reads what it ends without reading every scope below.
 	var declaredThrough as Count
+	// sharing is how many of drops, from the first, share steps (PendingDrop.sharesSteps), and slotsThrough is how far the
+	// drops reach up to the last one of a slot, so that an exit learns both without reading the drops.
+	var sharing as Count
+	var slotsThrough as Count
+	var keptIn as KeptIn
 
 	static function make(block bool) returns Scope
-		return Scope{block: block, drops: PendingList.create(0), ladders: ScopeLadderList.create(0), declaredThrough: 0, rebinds: false, walk: ScopeWalk.undrained}
+		return Scope{block: block, drops: PendingList.create(0), ladders: ScopeLadderList.create(0), declaredThrough: 0, rebinds: false, walk: ScopeWalk.undrained, sharing: 0, slotsThrough: 0, keptIn: KeptIn.noGroup}
 	end 'make'
 
 	function dropAt(at Count) returns borrowed PendingDrop
 		return try drops.get(at) otherwise panic("Scope.drops: an index past the end")
 	end 'dropAt'
+
+	// holds is whether an exit or a loop has anything to do with the scope.
+	function holds() returns bool
+		return not drops.isEmpty() or walk.isDrain() or rebinds
+	end 'holds'
+
+	function add(mutates self, consumes drop PendingDrop)
+		let ofSlot = drop.inSlot
+		let shares = sharing == drops.count() and drop.sharesSteps()
+		drops.push(drop)
+		if ofSlot then slotsThrough = drops.count()
+		if shares then sharing = drops.count()
+	end 'add'
+
+	// removed brings the counts and the ladders, of the scope at depth, to its drops once those from from on have changed.
+	function removed(mutates self, from Count, depth Count)
+		if sharing > from then sharing = from
+		while sharing < drops.count() and dropAt(sharing).sharesSteps() 'shared'
+			sharing = table.successor(sharing)
+		end 'shared'
+		if slotsThrough > from 'slots'
+			slotsThrough = drops.count()
+			while slotsThrough > 0 and not dropAt(table.predecessor(slotsThrough)).inSlot 'down'
+				slotsThrough = table.predecessor(slotsThrough)
+			end 'down'
+		end 'slots'
+		for i in 0 upto ladders.count() 'ladders'
+			let base = ladders.get(i).dest.baseOf(depth)
+			let maxSteps = try from - base otherwise 0 as Count
+			while ladders.get(i).steps.count() > maxSteps 'trim'
+				_ = try ladders.get(i).steps.pop() otherwise panic("ScopeLadder.steps: empty")
+			end 'trim'
+		end 'ladders'
+	end 'removed'
+
+	// takeAll takes every drop out, and the ladders that made them.
+	function takeAll(mutates self) returns PendingList
+		let taken = exchange(drops, value: PendingList.create(0))
+		ladders.clear()
+		sharing = 0
+		slotsThrough = 0
+		return taken
+	end 'takeAll'
+
+	// emptied notes that the kept group whose drop the scope holds ended with nothing in it (PendingDrop.emptyRun).
+	function emptied(mutates self, group Count)
+		var at = drops.count()
+		while at > 0 'down'
+			at = table.predecessor(at)
+			if not dropAt(at).keeps or dropAt(at).slot != group then continue 'down'
+			let below = dropAt(table.predecessor(at)).emptyRun if at > 0 else 0 as Count
+			dropAt(at).emptyRun = table.successor(below)
+			return
+		end 'down'
+		panic("lower: a block holds no drop for a group that was opened in it")
+	end 'emptied'
 end 'Scope'
+
+// KeptIn is the KeptGroup that is open in a block scope, for a loop that the block is around, if one is.
+union KeptIn
+	noGroup
+	openGroup(group Count)
+
+	function isOpen() returns bool
+		return match self 'group'
+			noGroup gives false
+			openGroup(_) gives true
+		end 'group'
+	end 'isOpen'
+end 'KeptIn'
 
 // ScopeWalk is whether a scope is the walk of a drain (pushDrainScope).
 union ScopeWalk
@@ -393,6 +466,130 @@ end 'Wipe'
 typealias WipeList = Array with Wipe
 
 typealias ScopeList = Array with Scope
+
+typealias ScopeDepths = Array with Count
+
+// OpenScopes are the scopes that are open, the outermost first, each known by its depth. An exit or a loop goes over those
+// that hold something for it (Scope.holds) alone, which holding lists, so that it costs what they hold and not how deep the
+// nest is. What a scope holds changes through here alone, which keeps that list.
+type OpenScopes
+	var all as ScopeList
+	// The depths of the scopes that hold something, ascending.
+	var holding as ScopeDepths
+	// walked counts the scopes and drops that exits and loops went over, which a test holds to the growth of a function.
+	var walked as Count
+
+	static function none() returns OpenScopes
+		return OpenScopes{all: ScopeList.create(0), holding: ScopeDepths.create(0), walked: 0}
+	end 'none'
+
+	function count() returns Count
+		return all.count()
+	end 'count'
+
+	function scopeAt(depth Count) returns borrowed Scope
+		return try all.get(depth) otherwise panic("OpenScopes.all: a depth past the innermost scope")
+	end 'scopeAt'
+
+	// holdingFrom is the position among the holding scopes of the first at depth or inside it, their count where none is.
+	function holdingFrom(depth Count) returns Count
+		let (position, _) = holding.binarySearch(depth)
+		return position
+	end 'holdingFrom'
+
+	function holdingCount() returns Count
+		return holding.count()
+	end 'holdingCount'
+
+	// holdingAt is the depth of the holding scope at position, which a walk goes over.
+	function holdingAt(mutates self, position Count) returns Count
+		walked = table.successor(walked)
+		return table.itemAt(holding, at: position)
+	end 'holdingAt'
+
+	// firstUnsharing is the first drop, from base on, of the scope at depth that shares no steps.
+	function firstUnsharing(mutates self, depth Count, base Count) returns Count throws Miss
+		var at = max(base, scopeAt(depth).sharing)
+		while at < scopeAt(depth).drops.count() 'drops'
+			walked = table.successor(walked)
+			if not scopeAt(depth).dropAt(at).sharesSteps() then return at
+			at = table.successor(at)
+		end 'drops'
+		throw Miss.notFound
+	end 'firstUnsharing'
+
+	function open(mutates self, consumes scope Scope)
+		let holds = scope.holds()
+		all.push(scope)
+		if holds then holding.push(table.predecessor(all.count()))
+	end 'open'
+
+	// close takes the innermost scope off, and gives it.
+	function close(mutates self) returns Scope
+		let scope = try all.pop() otherwise panic("lower: no scope is open to be closed")
+		if not holding.isEmpty() and holding.last() == all.count() then _ = holding.pop()
+		return scope
+	end 'close'
+
+	function addDrop(mutates self, depth Count, consumes drop PendingDrop)
+		let held = scopeAt(depth).holds()
+		scopeAt(depth).add(drop)
+		list(depth, held: held)
+	end 'addDrop'
+
+	function removeDrop(mutates self, depth Count, index Count)
+		let held = scopeAt(depth).holds()
+		_ = try scopeAt(depth).drops.remove(index) otherwise panic("ir: a drop past its scope's")
+		scopeAt(depth).removed(index, depth: depth)
+		list(depth, held: held)
+	end 'removeDrop'
+
+	// cutDrops leaves the scope at depth its first keep drops.
+	function cutDrops(mutates self, depth Count, keep Count)
+		let held = scopeAt(depth).holds()
+		while scopeAt(depth).drops.count() > keep 'cut'
+			_ = try scopeAt(depth).drops.pop() otherwise panic("ir: a scope with no drop to cut")
+		end 'cut'
+		scopeAt(depth).removed(keep, depth: depth)
+		list(depth, held: held)
+	end 'cutDrops'
+
+	function takeDrops(mutates self, depth Count) returns PendingList
+		let held = scopeAt(depth).holds()
+		let taken = scopeAt(depth).takeAll()
+		list(depth, held: held)
+		return taken
+	end 'takeDrops'
+
+	function markRebinding(mutates self, depth Count)
+		let held = scopeAt(depth).holds()
+		scopeAt(depth).rebinds = true
+		list(depth, held: held)
+	end 'markRebinding'
+
+	// openGroup makes the block scope at depth drop what the KeptGroup at group holds, which is open in it until closeGroup.
+	function openGroup(mutates self, depth Count, group Count)
+		addDrop(depth, drop: PendingDrop.ofGroup(group))
+		scopeAt(depth).keptIn = KeptIn.openGroup(group)
+	end 'openGroup'
+
+	function closeGroup(mutates self, depth Count, group Count, empty bool)
+		scopeAt(depth).keptIn = KeptIn.noGroup
+		if empty then scopeAt(depth).emptied(group)
+	end 'closeGroup'
+
+	// list puts the scope at depth among the holding ones, or takes it from them, where held no longer says what it does.
+	function list(mutates self, depth Count, held bool)
+		let holds = scopeAt(depth).holds()
+		if holds == held then return
+		let position = holdingFrom(depth)
+		if holds 'joins'
+			holding.insert(position, value: depth)
+		end 'joins' else 'leaves'
+			_ = try holding.remove(position) otherwise panic("ir: a scope that held something is not listed")
+		end 'leaves'
+	end 'list'
+end 'OpenScopes'
 
 // TryHandler is a try being lowered: where the failures of what it covers go. A failure leaves the scopes and the values
 // in flight that the try did not start with, as a jump out of them would, and jumps to the handler, or for a try that
@@ -606,7 +803,7 @@ type Lowerer
 	var bindWitnesses as ast.WitnessList
 	var jumps as JumpFrameList
 	var cur as BlockID
-	var scopes as ScopeList
+	var scopes as OpenScopes
 	// ownerSlots are the slots that hold the consumes parameters the body names.
 	var ownerSlots as OwnerSlotList
 	// By parameter word, the address that one held in place and consumed came in with, or noReg (enterConsumed).
@@ -731,7 +928,7 @@ type Lowerer
 	// their bounds: the function's own when it is an instance of a generic function, and those of the function around it for
 	// a body inside that one.
 	static function new(consumes instances LoweringSet, consumes bindParams ast.TypeIDList, consumes bindArgs ast.TypeIDList, consumes bindWitnesses ast.WitnessList) returns Lowerer
-		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotLocals: ast.LocalIDList.create(0), slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), entered: RegList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), heldCopies: HeldCopies.create(0), startsOwed: table.IntMap.new(), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, placed: PlacedRuns.none(), slotSizes: PlacedSizes.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), madeAreas: table.IntMap.new(), areaRegs: table.IntMap.new(), slotScopes: table.IntMap.new(), keepScope: KeepScope.outsideBinding, keptSites: KeptSites.create(0), keptGroups: KeptGroups.create(0), keeping: DefaultKeeping.none(), writtenElsewhere: false, slotBindings: SlotNames.create(0), lentNames: SlotNames.create(0), resultSize: PlacedSize.none(), lentBytes: 0, captured: ast.GivenBox.none, chunk: ChunkState.none(), given: GivenCall.none(), wipes: WipeList.create(0), words: WordPlan.new(), firstWordSlot: 0 as Count, callWords: WordPlan.new(), elementBox: 0 as Count, retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new(), errorTables: table.IntMap.new(), constantRuns: ast.ConstantRuns.new(), inStored: false, taken: TakenExpr.untaken, crossingBoxes: CrossingBoxes.of(ExprRefList.create(0))}
+		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotLocals: ast.LocalIDList.create(0), slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: OpenScopes.none(), ownerSlots: OwnerSlotList.create(0), entered: RegList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), heldCopies: HeldCopies.create(0), startsOwed: table.IntMap.new(), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, placed: PlacedRuns.none(), slotSizes: PlacedSizes.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), madeAreas: table.IntMap.new(), areaRegs: table.IntMap.new(), slotScopes: table.IntMap.new(), keepScope: KeepScope.outsideBinding, keptSites: KeptSites.create(0), keptGroups: KeptGroups.create(0), keeping: DefaultKeeping.none(), writtenElsewhere: false, slotBindings: SlotNames.create(0), lentNames: SlotNames.create(0), resultSize: PlacedSize.none(), lentBytes: 0, captured: ast.GivenBox.none, chunk: ChunkState.none(), given: GivenCall.none(), wipes: WipeList.create(0), words: WordPlan.new(), firstWordSlot: 0 as Count, callWords: WordPlan.new(), elementBox: 0 as Count, retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new(), errorTables: table.IntMap.new(), constantRuns: ast.ConstantRuns.new(), inStored: false, taken: TakenExpr.untaken, crossingBoxes: CrossingBoxes.of(ExprRefList.create(0))}
 	end 'new'
 
 	// targetReads and callRecord are the parts of the module's set that lowering writes.
@@ -768,10 +965,6 @@ type Lowerer
 	function pendingAt(at Count) returns borrowed PendingDrop
 		return try pending.get(at) otherwise panic("Lowerer.pending: an index past the end")
 	end 'pendingAt'
-
-	function scopeAt(at Count) returns borrowed Scope
-		return try scopes.get(at) otherwise panic("Lowerer.scopes: an index past the end")
-	end 'scopeAt'
 
 	function keptGroupAt(at Count) returns borrowed KeptGroup
 		return try keptGroups.get(at) otherwise panic("Lowerer.keptGroups: an index past the end")

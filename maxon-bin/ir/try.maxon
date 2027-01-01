@@ -7,7 +7,7 @@ end 'enterTry'
 // (TryHandler.panics).
 function enterPanickingTry(mutates l Lowerer, target BlockID, binding Index, panics ast.NodeID) returns TryHandler
 	let depth = l.scopes.count()
-	let mark = l.scopeAt(table.predecessor(depth)).drops.count()
+	let mark = l.scopes.scopeAt(table.predecessor(depth)).drops.count()
 	var h = TryHandler.make(false, target: target, depth: depth, mark: mark, pending: l.pending.count(), binding: binding)
 	h.panics = panics
 	l.handlers.push(h.clone())
@@ -1054,13 +1054,6 @@ type TrySaved
 	end 'make'
 end 'TrySaved'
 
-function trimScopeDrops(mutates l Lowerer, scope Count, mark Count)
-	while l.scopeAt(scope).drops.count() > mark 'cut'
-		try l.scopeAt(scope).drops.pop() otherwise ignore
-	end 'cut'
-	truncateScopeLadders(l.scopeAt(scope), depth: scope, keepCount: mark)
-end 'trimScopeDrops'
-
 // atTryStartBegin starts lowering code that runs after a failure has left what the try covered. The values in flight from
 // before the try stay in flight, since the code may read what they lent, and a throw may go to a try around it that
 // leaves them to be taken: each way out drops those it leaves (dropAround, failureBiased), as the ownership pass has it
@@ -1072,19 +1065,19 @@ function atTryStartBegin(mutates l Lowerer, h TryHandler) returns TrySaved
 	popPending(l, n: h.pending)
 	let below = table.predecessor(h.depth)
 	var made = PendingList.create(0)
-	for i in h.mark upto l.scopeAt(below).drops.count() 'made'
-		made.push(l.scopeAt(below).dropAt(i).clone())
+	for i in h.mark upto l.scopes.scopeAt(below).drops.count() 'made'
+		made.push(l.scopes.scopeAt(below).dropAt(i).clone())
 	end 'made'
-	trimScopeDrops(l, scope: below, mark: h.mark)
+	l.scopes.cutDrops(below, keep: h.mark)
 	return TrySaved.make(inFlight, around: around, made: made)
 end 'atTryStartBegin'
 
 // atTryStartEnd puts back what atTryStartBegin set aside.
 function atTryStartEnd(mutates l Lowerer, h TryHandler, saved TrySaved)
 	let below = table.predecessor(h.depth)
-	trimScopeDrops(l, scope: below, mark: h.mark)
+	l.scopes.cutDrops(below, keep: h.mark)
 	for i in 0 upto saved.made.count() 'made'
-		l.scopeAt(below).drops.push(saved.made.get(i).clone())
+		l.scopes.addDrop(below, drop: saved.made.get(i).clone())
 	end 'made'
 	l.pending = saved.inFlight.clone()
 	l.around = saved.around

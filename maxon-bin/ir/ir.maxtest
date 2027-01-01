@@ -561,10 +561,58 @@ function endedScopeReads(arms Count) returns Count
 		let (_, below) = declaredBelow(l, scope: table.predecessor(l.scopes.count()))
 		let (_, through) = declaredBelow(l, scope: l.scopes.count())
 		read = try read + below + through otherwise panic("ir: a count past memory")
-		_ = l.scopes.pop()
+		_ = l.scopes.close()
 	end 'close'
 	return read
 end 'endedScopeReads'
+
+// ExitShape is what the scopes of exitWork hold: a drop in the outermost alone, with a return from each scope nested in it; a
+// drop of a slot more before each return, all in one scope; or a group for each of a run of loops that kept nothing.
+enum ExitShape
+	nest
+	locals
+	emptyGroups
+end 'ExitShape'
+
+// beforeReturn gives the function of shape what it holds before its next return.
+function beforeReturn(mutates l Lowerer, p ast.Project, shape ExitShape)
+	match shape 'shape'
+		nest then pushScope(l, block: true)
+		locals then l.scopes.addDrop(0 as Count, drop: PendingDrop.ofSlot(l.b.f.newSlot(IrKind.kindString), ty: p.builtins.stringTy))
+		emptyGroups then return
+	end 'shape'
+end 'beforeReturn'
+
+// exitWork is what the walks of exits go over in a function of shape with n returns.
+function exitWork(shape ExitShape, n Count) returns Count
+	var p = irProject()
+	let fn = irFunction(p, name: "exits", params: 0 as Count)
+	var ms = ast.lendProject(p)
+	var l = loweringOf(p, ms: ms, fn: fn)
+	l.scopes.addDrop(0 as Count, drop: PendingDrop.ofForeignCall(l.b.f.newSlot(IrKind.kindScalar)))
+	if shape == ExitShape.emptyGroups 'groups'
+		l.scopes.markRebinding(0 as Count)
+		for _ in 0 upto n 'loops'
+			let around = openKept(l)
+			closeKept(l, p: p, ms: ms, around: around)
+		end 'loops'
+	end 'groups'
+	for _ in 0 upto n 'returns'
+		beforeReturn(l, p: p, shape: shape)
+		leaveReturn(l, p: p, ms: ms, returned: Returned.bare, storeSlot: false)
+		l.cur = l.b.newBlock()
+	end 'returns'
+	return l.scopes.walked
+end 'exitWork'
+
+test 'an exit costs what the open scopes have to drop, not how many are open or how much their ladder already drops'
+	let n = 500 as Count
+	for shape in [ExitShape.nest, ExitShape.locals, ExitShape.emptyGroups] 'shapes'
+		let small = exitWork(shape, n: n)
+		let large = exitWork(shape, n: n * 2)
+		if large > small * 3 then panic("ir: {shape.name}: {n} returns went over {small} scopes and drops, and twice as many over {large}")
+	end 'shapes'
+end 'an exit costs what the open scopes have to drop, not how many are open or how much their ladder already drops'
 
 test 'the end of a scope does not read every scope around it'
 	let arms = 1000 as Count
