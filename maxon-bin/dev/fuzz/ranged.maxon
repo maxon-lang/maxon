@@ -2,7 +2,8 @@
 // functions tests or masks its arguments by helpers that the optimizer copies, and then calls a helper of wide parameters
 // that divides them, adds, subtracts or multiplies them, or reads an array at one. So the test that the helper makes again is
 // one that the optimizer may take out by what it knows of the values (valueranges.maxon in opt), and the checker, which
-// judges the helper alone, may not. Each range starts and ends at or beside a number at which a division takes another form or
+// judges the helper alone, may not. It may take the guard of a sum to hold by a guard that the number passed before
+// (implied.maxon in opt). Each range starts and ends at or beside a number at which a division takes another form or
 // a result leaves its type, and each function is given the ends of its ranges, what lies one past them, and the numbers that
 // a wrong form gives another result of. The numbers pass through a function that calls itself, which is never copied, so
 // that none is a constant where it is tested. The interpreter runs the program from before the optimizer, so it is the
@@ -18,6 +19,10 @@ let rangedDivisions = 4 as Count
 let rangedReckonings = 4 as Count
 
 let rangedReads = 3 as Count
+
+let rangedGuards = 2 as Count
+
+let rangedFault = "RgFault"
 
 let rangedLowest = -9223372036854775808 as RangedNumber
 
@@ -127,6 +132,7 @@ end 'rangedTexts'
 // parameters that its own code knows nothing of.
 function rangedHelpers() returns StringList
 	var out = StringList.create(0)
+	eitherDeclared(out, lines: block("{kwEnum} {rangedFault} {kwImplements} Error", label: rangedFault, body: ["past"]))
 	eitherDeclared(out, lines: [aliased(rangedWide, to: "int(i64.min {kwTo} i64.max)"), aliased(rangedBits, to: "bits(64)"), "{kwTypealias} {rangedWides} = Array {kwWith} {rangedWide}", "{kwTypealias} {rangedCounts} = Array {kwWith} Count"])
 	for (list, kind) in [(rangedWides, rangedWide), (rangedCounts, "Count")] 'given'
 		let name = "rgGiven{list}"
@@ -211,6 +217,31 @@ function rangedRead(mutates rng Rand, name String, masked bool) returns StringLi
 	return out
 end 'rangedRead'
 
+function rangedDrawn(mutates rng Rand, least Count, extra Count) returns RangedNumber
+	return try rng.atLeast(least, extra: extra) as RangedNumber otherwise panic("fuzz: a draw past a number")
+end 'rangedDrawn'
+
+// rangedGuard is a function that adds to its argument where it says to, and its walk. The argument has passed a guard whose
+// range is the sum's, or, where looser says so, a wider one, under which the sum's guard does not hold of an argument that
+// is not added to.
+function rangedGuard(mutates rng Rand, index Count, looser bool) returns StringList
+	let bound = rangedDrawn(rng, least: 4, extra: 200)
+	let by = rangedDrawn(rng, least: 1, extra: 3)
+	let more = rangedDrawn(rng, least: 1, extra: 3) if looser else 0 as RangedNumber
+	let held = rangedPast(bound, by: more)
+	let (sumType, heldType, step, name) = ("RgSum{index}", "RgHeld{index}", "rgStep{index}", "rgGuard{index}")
+	var out = StringList.create(0)
+	eitherDeclared(out, lines: [aliased(sumType, to: "int(0 {kwTo} {bound})"), aliased(heldType, to: "int(0 {kwTo} {held})")])
+	let add = labelled("{kwIf} up", label: "up", body: ["x = ({kwTry} (x + {by}) {kwAs} {sumType} {kwOtherwise} {kwThrow} {rangedFault}.past) {kwAs} {heldType}"])
+	let stepBody = joined(["{kwVar} x = {kwTry} raw {kwAs} {heldType} {kwOtherwise} 0"], after: joined(add, after: ["{kwReturn} x"]))
+	eitherDeclared(out, lines: block("{kwFunction} {step}(raw {rangedWide}, up bool) {kwReturns} {heldType} {kwThrows} {rangedFault}", label: step, body: stepBody))
+	let body = ["{kwLet} given = {kwTry} {step}(x, up: y == 1) {kwOtherwise} {kwReturn} -1111", "{kwReturn} given {kwAs} {rangedWide}"] as StringList
+	eitherDeclared(out, lines: block("{kwFunction} {name}(x {rangedWide}, y {rangedWide}) {kwReturns} {rangedWide}", label: name, body: body))
+	let xs = rangedAbout(try bound - by otherwise bound, to: bound, always: [0, held, rangedPast(held, by: 1)])
+	eitherDeclared(out, lines: rangedWalk(name, called: name, lists: rangedWides, xs: rangedTexts(xs), ys: ["0", "1"]))
+	return out
+end 'rangedGuard'
+
 // generateRanged is the program of a seed, on the seeds that take one.
 export function generateRanged(seed Count) returns GeneratedProgram throws Miss
 	if seed mod rangedSeedsIn != 0 then throw Miss.notFound
@@ -229,6 +260,10 @@ export function generateRanged(seed Count) returns GeneratedProgram throws Miss
 		out.append(rangedRead(rng, name: "rgRead{i}", masked: i == 0))
 		calls.push("rgRead{i}Walk()")
 	end 'reads'
+	for i in 0 upto rangedGuards 'guards'
+		out.append(rangedGuard(rng, index: i, looser: i != 0))
+		calls.push("rgGuard{i}Walk()")
+	end 'guards'
 	calls.push("{kwReturn} 0")
 	eitherDeclared(out, lines: block("{kwFunction} main() {kwReturns} ExitCode", label: "main", body: calls))
 	return GeneratedProgram.oneFile("{out.joined(separator: "\n")}\n")

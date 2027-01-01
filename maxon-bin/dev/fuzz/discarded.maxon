@@ -99,6 +99,9 @@ enum DiscardedCallee
 	comparesLoud
 	comparesQuiet
 	copiesRows
+	// looksUpQuiet and looksUpSaid read an enum by its raw value, which runs what computes the raw values.
+	looksUpQuiet
+	looksUpSaid
 	unreadNumber
 	genericOuter
 	genericInner
@@ -189,6 +192,8 @@ enum DiscardedPart
 	relayBound
 	genericCrate
 	genericSpending
+	quietKinds
+	saidKinds
 end 'DiscardedPart'
 
 typealias DiscardedParts = Array with DiscardedPart
@@ -231,6 +236,12 @@ type DiscardedProgram
 	end 'make'
 end 'DiscardedProgram'
 
+// DiscardedThrow is whether a call may throw, and what a statement that takes its value takes in place of a failure.
+union DiscardedThrow
+	never
+	falling(value String)
+end 'DiscardedThrow'
+
 // DiscardedCall is a call of a callee, or a value that a statement takes none of: the lines its statement stands between, in
 // a block of theirs where nested, the expression itself, whether only a `let` or a `var` may take it, and whether it may throw.
 type DiscardedCall
@@ -239,15 +250,15 @@ type DiscardedCall
 	var after as StringList
 	var nested as bool
 	var binds as bool
-	var throwing as bool
+	var throwing as DiscardedThrow
 
 	static function make(consumes call String) returns DiscardedCall
-		return DiscardedCall{before: StringList.create(0), call: call, after: StringList.create(0), nested: false, binds: false, throwing: false}
+		return DiscardedCall{before: StringList.create(0), call: call, after: StringList.create(0), nested: false, binds: false, throwing: DiscardedThrow.never}
 	end 'make'
 
-	static function thrown(consumes call String) returns DiscardedCall
+	static function thrown(consumes call String, consumes throwing DiscardedThrow) returns DiscardedCall
 		var made = DiscardedCall.make(call)
-		made.throwing = true
+		made.throwing = throwing
 		return made
 	end 'thrown'
 
@@ -295,7 +306,10 @@ type DiscardedWriter
 		var form = chosen(self.rng, from: DiscardedForm.allCases)
 		if made.binds then form = chosen(self.rng, from: [DiscardedForm.bound, DiscardedForm.variable])
 		self.statements.push(DiscardedStatement.make(callee, form: form))
-		var own = self.tried(made.call, form: form) if made.throwing else [self.formed(made.call, form: form)] as StringList
+		var own = match made.throwing 'throwing'
+			never gives [self.formed(made.call, form: form)] as StringList
+			falling(value) gives self.tried(made.call, form: form, fallback: value)
+		end 'throwing'
 		if made.nested then own = indented(own)
 		var lines = made.before.clone()
 		lines.append(own)
@@ -314,12 +328,9 @@ type DiscardedWriter
 
 	// tried is a statement of a call that throws, which takes a value where one is wanted and may only report its failure
 	// where the statement is the call alone.
-	function tried(mutates self, expression String, form DiscardedForm) returns StringList
+	function tried(mutates self, expression String, form DiscardedForm, fallback String) returns StringList
 		let call = "{kwTry} {expression}"
-		if form != DiscardedForm.bare 'valued'
-			let fallback = self.number()
-			return [self.formed("{call} {kwOtherwise} {fallback}", form: form)]
-		end 'valued'
+		if form != DiscardedForm.bare then return [self.formed("{call} {kwOtherwise} {fallback}", form: form)]
 		if self.coin() then return ["{call} {kwOtherwise} {kwIgnore}"]
 		let label = "caught{written}"
 		return block("{call} {kwOtherwise} (e) '{label}'", label: label, body: [printedText("caught {braced("e")}")])
@@ -343,7 +354,7 @@ type DiscardedWriter
 		let value = self.number()
 		return match callee 'callee'
 			pure gives DiscardedCall.make("dropPure({value})")
-			throwing gives DiscardedCall.thrown("dropThrow({value})")
+			throwing gives DiscardedCall.thrown("dropThrow({value})", throwing: DiscardedThrow.falling("{self.number()}"))
 			writesStraight gives self.wrote("dropAdd(log, n: {value})")
 			writesRelayed gives self.wrote("dropRelay(log, n: {value})")
 			writesField gives self.tallied("dropCount(tally)")
@@ -379,6 +390,8 @@ type DiscardedWriter
 			comparesLoud gives self.compared(DiscardedLocal.keys, list: "keys", key: "DropKey", value: value)
 			comparesQuiet gives self.compared(DiscardedLocal.plainKeys, list: "plain", key: "DropPlainKey", value: value)
 			copiesRows gives self.copied()
+			looksUpQuiet gives self.lookedUp("DropQuietKind")
+			looksUpSaid gives self.lookedUp("DropSaidKind")
 			unreadNumber gives DiscardedCall.bound("{value} {kwAs} DropNum")
 			genericOuter gives self.generic("dropRelayOuter", value: value)
 			genericInner gives self.generic("dropRelayInner", value: value)
@@ -546,6 +559,11 @@ type DiscardedWriter
 		return DiscardedCall.make("rows.clone()")
 	end 'copied'
 
+	function lookedUp(mutates self, kind String) returns DiscardedCall
+		let raw = 4 if self.coin() else 8
+		return DiscardedCall.thrown("{kind}.fromRawValue({raw})", throwing: DiscardedThrow.falling("{kind}.first"))
+	end 'lookedUp'
+
 	// generic is a call of a generic function of the other module at a type whose method prints, or at one whose does not.
 	function generic(mutates self, relay String, value Count) returns DiscardedCall
 		let at = "DropLoud" if self.coin() else "{discardedModule}.DropQuiet"
@@ -632,10 +650,10 @@ function discardedCrashes() returns DiscardedCrashes
 	return [DiscardedCrash.make(DiscardedCallee.crashes, message: "past {discardedCrashing}"), DiscardedCrash.make(DiscardedCallee.overflows, message: discardedTooBig.clone())]
 end 'discardedCrashes'
 
-// discardedDrawn are the callees of a program: the three that a rule that deletes too much would delete, and pure ones, which
+// discardedDrawn are the callees of a program: the four that a rule that deletes too much would delete, and pure ones, which
 // the fix does delete, in every program, and some of the others.
 function discardedDrawn(mutates rng Rand) returns DiscardedCallees
-	var drawn = [DiscardedCallee.pure, DiscardedCallee.throwing, chosen(rng, from: [DiscardedCallee.writesStraight, DiscardedCallee.writesRelayed, DiscardedCallee.writesField, DiscardedCallee.writesDeep]), DiscardedCallee.releases] as DiscardedCallees
+	var drawn = [DiscardedCallee.pure, DiscardedCallee.throwing, chosen(rng, from: [DiscardedCallee.writesStraight, DiscardedCallee.writesRelayed, DiscardedCallee.writesField, DiscardedCallee.writesDeep]), DiscardedCallee.releases, DiscardedCallee.looksUpSaid] as DiscardedCallees
 	var optional = DiscardedCallees.create(0)
 	for callee in DiscardedCallee.allCases 'callees'
 		if callee != DiscardedCallee.crashes and callee != DiscardedCallee.overflows then optional.push(callee)
@@ -687,6 +705,8 @@ function discardedParts(callee DiscardedCallee) returns DiscardedParts
 		comparesLoud gives [DiscardedPart.keys]
 		comparesQuiet gives [DiscardedPart.plainKeys]
 		copiesRows gives [DiscardedPart.rows]
+		looksUpQuiet gives [DiscardedPart.quietKinds]
+		looksUpSaid gives [DiscardedPart.saidKinds]
 		genericOuter gives [DiscardedPart.loudTold, DiscardedPart.genericQuiet, DiscardedPart.genericInner, DiscardedPart.genericOuter, DiscardedPart.relayOuter]
 		genericInner gives [DiscardedPart.loudTold, DiscardedPart.genericQuiet, DiscardedPart.genericInner, DiscardedPart.relayInner]
 		genericInert gives [DiscardedPart.loudTold, DiscardedPart.genericQuiet, DiscardedPart.genericSame, DiscardedPart.relayInert]
@@ -875,8 +895,19 @@ function discardedPartDeclared(mutates program StringList, mutates other StringL
 		relayBound then discardedRelay(other, warmed: warmed, name: "dropRelayBound", bound: "T {kwImplements} DropTold", body: ["{kwLet} unread = dropOuter(t, n: n)"])
 		genericCrate then discardedCrate(other, warmed: warmed)
 		genericSpending then discardedSpending(other, warmed: warmed)
+		quietKinds then discardedLookedUp(program, raw: "DropQuietRaw", kind: "DropQuietKind", mark: "dropPure")
+		saidKinds then discardedLookedUp(program, raw: "DropSaidRaw", kind: "DropSaidKind", mark: "dropSay")
 	end 'part'
 end 'discardedPartDeclared'
+
+// discardedLookedUp declares an enum whose raw values a factory of raw gives, where the default of its second parameter
+// calls mark.
+function discardedLookedUp(mutates out StringList, raw String, kind String, mark String)
+	var members = ["{kwExport} {kwVar} held {kwAs} DropNum", ""] as StringList
+	members.append(block("{kwStatic} {kwFunction} make(n DropNum, mark DropNum = {mark}(1)) {kwReturns} Self", label: "make", body: ["{kwReturn} Self{openBrace}held: n{closeBrace}"]))
+	eitherDeclared(out, lines: block("{kwType} {raw}", label: raw, body: members))
+	eitherDeclared(out, lines: block("{kwEnum} {kind}", label: kind, body: ["first = {raw}.make(4).held", "second = {raw}.make(8).held"]))
+end 'discardedLookedUp'
 
 // discardedDescents declares two functions that call each other until what is left is used up, and then print.
 function discardedDescents(mutates out StringList)
