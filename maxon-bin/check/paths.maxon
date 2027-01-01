@@ -12,35 +12,49 @@ enum StepKind
 	stepPayload
 end 'StepKind'
 
+// SteppedRecord is the record that a step selects a field from, none for a step that selects no field.
+union SteppedRecord
+	noRecord
+	ofType(ty ast.TypeID)
+end 'SteppedRecord'
+
 // PathStep is one selection from a value. A field is named by its index in the record it is selected from, which is
 // the field itself among the paths that share the steps before it; the record is kept for the field's name and whether
 // it is a var. A step to what a call lends names the expression that gave it, which a message writes for the path so far.
 type PathStep
 	var kind as StepKind
-	var owner as ast.TypeID
+	var selected as SteppedRecord
 	var field as Count
 	var lentBy as ast.NodeID
 
-	static function fieldOf(owner ast.TypeID, field Count) returns PathStep
-		return PathStep{kind: StepKind.stepField, owner: owner, field: field, lentBy: 0 as ast.NodeID}
+	static function fieldOf(record ast.TypeID, field Count) returns PathStep
+		return PathStep{kind: StepKind.stepField, selected: SteppedRecord.ofType(record), field: field, lentBy: 0 as ast.NodeID}
 	end 'fieldOf'
 
 	static function element() returns PathStep
-		return PathStep{kind: StepKind.stepElement, owner: ast.noType, field: 0 as Count, lentBy: 0 as ast.NodeID}
+		return PathStep{kind: StepKind.stepElement, selected: SteppedRecord.noRecord, field: 0 as Count, lentBy: 0 as ast.NodeID}
 	end 'element'
 
 	// payload is the payload at the position index of the case that a match arm has found its subject to be.
 	static function payload(index Count) returns PathStep
-		return PathStep{kind: StepKind.stepPayload, owner: ast.noType, field: index, lentBy: 0 as ast.NodeID}
+		return PathStep{kind: StepKind.stepPayload, selected: SteppedRecord.noRecord, field: index, lentBy: 0 as ast.NodeID}
 	end 'payload'
 
 	static function contents() returns PathStep
-		return PathStep{kind: StepKind.stepFrozen, owner: ast.noType, field: 0 as Count, lentBy: 0 as ast.NodeID}
+		return PathStep{kind: StepKind.stepFrozen, selected: SteppedRecord.noRecord, field: 0 as Count, lentBy: 0 as ast.NodeID}
 	end 'contents'
 
 	static function lent(by ast.NodeID) returns PathStep
-		return PathStep{kind: StepKind.stepLent, owner: ast.noType, field: 0 as Count, lentBy: by}
+		return PathStep{kind: StepKind.stepLent, selected: SteppedRecord.noRecord, field: 0 as Count, lentBy: by}
 	end 'lent'
+
+	// record is the record that a step of a field selects it from.
+	function record() returns ast.TypeID
+		return match selected 'selected'
+			noRecord gives panic("paths: the record of a step that selects no field")
+			ofType(ty) gives ty
+		end 'selected'
+	end 'record'
 
 	function isElement() returns bool
 		return kind == StepKind.stepElement
@@ -209,13 +223,13 @@ end 'LentPlaces'
 
 // fieldName is the name of the field a step selects.
 function fieldName(p ast.Project, ms ast.ModuleState, step PathStep) returns String
-	return ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: step.owner)).fieldAt(step.field).name.clone()
+	return ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: step.record())).fieldAt(step.field).name.clone()
 end 'fieldName'
 
 // isLetStep is whether step selects a let field: a place reached through one is read-only, however it is reached.
 function isLetStep(p ast.Project, ms ast.ModuleState, step PathStep) returns bool
 	if p.missesLetFields or step.kind != StepKind.stepField then return false
-	let owner = ast.originOf(ms.types, reads: p.types, t: step.owner)
+	let owner = ast.originOf(ms.types, reads: p.types, t: step.record())
 	return not ast.typeEntry(ms.types, reads: p.types, t: owner).fieldAt(step.field).isVar
 end 'isLetStep'
 
@@ -262,7 +276,7 @@ function fieldPathType(o Ownership, p ast.Project, mutates ms ast.ModuleState, p
 		return o.c.typing.localAt(path.rootLocal() as Count).ty
 	end 'whole'
 	let last = path.stepAt(table.predecessor(path.steps.count()))
-	return ast.fieldType(ms.types, reads: p.types, owner: last.owner, index: last.field)
+	return ast.fieldType(ms.types, reads: p.types, owner: last.record(), index: last.field)
 end 'fieldPathType'
 
 // unnamedPlace stands for an expression that is too long to repeat in a message.
