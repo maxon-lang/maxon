@@ -2514,6 +2514,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 03:51:36 | 4a75da2f | The case of a hot loop refused beside another is over x64's registers again (#1247) | 505242 | 8647 | 7906 | 6600 | 22220096 | 1546.2 | 1583.8 | eric-pc x64-windows | Peak MB +2.7% since 440f6b71, Lint +1.1%, Instructions +1.09% since 5f2a60dd | 4383 | 127895 | 1.4 | 0.5 | 0.1 | 27623 | — | 238876904622 (index 90.490825, 6b006e4d) |
 | 2027-01-01 04:08:29 | 92179ec8 | A read leaves a loop whose stores do not touch what it reads (#947) | 505669 | 8841 | 7940 | 6639 | 22246912 | 1549.9 | 1588.0 | eric-pc x64-windows | Peak MB +2.8% since 440f6b71, Lint +0.4% since 4a75da2f, Instructions +0.88% since 5f2a60dd | 4348 | 127895 | 4.2 | 1.4 | 0.1 | 27435 | — | 241703250940 (index 90.309067, 6b006e4d) |
 | 2027-01-01 04:13:41 | fc936279 | A large array of zeros is zeroed once, and an HTTPS answer is sealed without a copy of its body | 505766 | 8584 | 7802 | 6458 | 22127296 | 1549.7 | 1583.8 | eric-pc x64-windows | Peak MB +2.8% since 440f6b71, Lint +0.2% since 4a75da2f | 4359 | 127957 | 1.1 | 1.5 | 0.2 | 27413 | — | 240452885959 (index 89.819344, per 1000 lines) |
+| 2027-01-01 04:18:48 | 6c5ae126 | A method lends the place of a String field, and of a whole frozen value, as it lends any other | 505841 | 8683 | 7895 | 6559 | 22128000 | 1548.9 | 1585.4 | eric-pc x64-windows | Peak MB +2.7% since 440f6b71, Lint +0.9% since 4a75da2f, Instructions +0.95% | 4339 | 127957 | 1.5 | 1.6 | 0.7 | 27594 | — | 241504892284 (index 90.370581, fc936279) |
 
 ## Accepted rises
 
@@ -4225,6 +4226,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 03:51:36 | 4a75da2f | eric-pc x64-windows | 6 | 36615220 | 8687.3 | 65578 | 1007.5 | 1.996 | 5.66 | 4.33 | — | 25935220 | 2.001 |
 | 2027-01-01 04:08:29 | 92179ec8 | eric-pc x64-windows | 6 | 36394554 | 8723.7 | 65250 | 1006.4 | 1.996 | 5.99 | 4.38 | — | 24855563 | 2.001 |
 | 2027-01-01 04:13:41 | fc936279 | eric-pc x64-windows | 6 | 36395217 | 8723.1 | 64484 | 1008.4 | 1.996 | 5.73 | 4.28 | — | 24847377 | 2.001 |
+| 2027-01-01 04:18:48 | 6c5ae126 | eric-pc x64-windows | 6 | 36395229 | 8723.1 | 65765 | 1007.7 | 1.996 | 5.77 | 4.33 | — | 24847389 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
