@@ -51,7 +51,8 @@ Held by ir: `rawTypeOf`, `familyOfSelf`, `messageUnionOf`. Eight lines of opens,
 
 ## The last landing still owes
 
-1. The one review, over all commits above. None was made. Ask it above all:
+1. The one review, over all commits above. Its first half, the guards that 484dd0ce took out, is done and clean (at the end of this file).
+   The second half, every other commit, was under way when this was written; where no second half stands at the end of this file, make it. What it asks:
    - Section 8 took out some 30 guards against type 0 because the test behind each answers the same for type 0. Is that so for each, and does
      an ABSENT type (not a failed one) still reach any? Then that guard was hiding a place to fix.
    - May a function type with a failed parameter now join where it did not before? Its author could not reach it, and did not prove that
@@ -65,7 +66,7 @@ Held by ir: `rawTypeOf`, `familyOfSelf`, `messageUnionOf`. Eight lines of opens,
 ## Checks made
 
 `maxon test maxon-bin/check` passed (45) on each agent's final tip, and the error cases of the codes that the changed functions raise
-(up to 990 in one run). Before sections 1 and 2 and after them the compiler builds `maxon-bin` to the same bytes. No review, no fuzz, no cost.
+(up to 990 in one run). Before sections 1 and 2 and after them the compiler builds `maxon-bin` to the same bytes. No fuzz. The orchestrator measures the cost.
 
 ## Traced and left in sections 6, 7 and 8
 
