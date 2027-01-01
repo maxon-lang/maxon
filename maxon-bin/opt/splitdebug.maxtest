@@ -85,9 +85,10 @@ function emitLoadField(mutates b ir.BpFn, blk ir.BlockID, obj ir.Reg, offset Cou
 	return dst
 end 'emitLoadField'
 
-// boxesPromoted makes slots of the boxes of f that the pass chooses, and is whether it chose any.
-function boxesPromoted(mutates f ir.IrFunction, p ast.Project, mutates split SplitDebug, mutates ssa Ssa) returns bool
-	var boxes = BoxSlots.new()
+// boxesPromoted makes slots of the boxes of f that the pass chooses, the drops of registers ending the reads that reach says, and is
+// whether it chose any.
+function boxesPromoted(mutates f ir.IrFunction, p ast.Project, mutates split SplitDebug, mutates ssa Ssa, reach DropReach = DropReach.endsNone) returns bool
+	var boxes = BoxSlots.new(reach)
 	var joins = BoxJoins.new()
 	if not boxes.choose(f, joins: joins, p: p, tt: ast.TypeSlot.none()) then return false
 	boxes.promote(f, split: split, ssa: ssa, p: p, tt: ast.TypeSlot.none())
@@ -652,3 +653,75 @@ test 'a split piece s events precede the end of a scope that follows the store t
 		if e.anchored() and e.block == f.debugAt(ended).block and e.offset == f.debugAt(ended).offset then panic("entry {i}, of the binding {e.binding}, follows the end of the scopes at the place they share")
 	end 'after'
 end 'a split piece s events precede the end of a scope that follows the store they come from'
+
+// dropsInLoop is a function that makes a pair box, reads it and drops it in each turn of a loop, and reads it behind the drop where
+// readBehind says so.
+function dropsInLoop(mutates p ast.Project, readBehind bool) returns ir.IrFunction
+	let ty = splitRecordType(p, name: "DroppedPair", hasString: false)
+	var s = TwoWords.start(p)
+	let tyIdx = s.b.b.typed(ty)
+	let turn = entersTurn(s)
+	let box = allocInitPairBox(s.b, blk: turn, tyIdx: tyIdx, first: 1, second: 2)
+	var last = emitLoadField(s.b, blk: turn, obj: box, offset: 8)
+	s.b.b.emit(turn, i: ir.newDrop(box, ty: tyIdx, shell: false))
+	if readBehind then last = emitLoadField(s.b, blk: turn, obj: box, offset: 8)
+	turnsAgain(s, at: turn, turn: turn, cond: last)
+	return s.b.b.clone().finish()
+end 'dropsInLoop'
+
+// dropsCarried is a function whose loop carries a box or null in a parameter, makes a pair box on one arm of a turn, and drops what the
+// turn holds at its end. The next turn holds null, or the dropped box where passesOn says so.
+function dropsCarried(mutates p ast.Project, passesOn bool) returns ir.IrFunction
+	let ty = splitRecordType(p, name: "CarriedPair", hasString: false)
+	var s = TwoWords.start(p)
+	let tyIdx = s.b.b.typed(ty)
+	let entry = s.entry
+	let empty = s.b.b.f.newReg(ir.IrKind.kindManaged)
+	s.b.b.emit(entry, i: ir.newConst(empty, value: 0))
+	let turn = s.b.block()
+	let held = s.b.b.blockParam(turn, kind: ir.IrKind.kindManaged)
+	s.b.jumpTo(entry, target: turn, args: ir.regs1(empty))
+	let arm = s.b.block()
+	let last = s.b.block()
+	let gone = s.b.b.blockParam(last, kind: ir.IrKind.kindManaged)
+	let done = s.b.block()
+	s.b.branchWith(turn, cond: s.x, ifTrue: arm, trueArgs: ir.RegList.create(0), ifFalse: last, falseArgs: ir.regs1(held))
+	let box = allocInitPairBox(s.b, blk: arm, tyIdx: tyIdx, first: 1, second: 2)
+	s.b.jumpTo(arm, target: last, args: ir.regs1(box))
+	s.b.b.emit(last, i: ir.newDrop(gone, ty: tyIdx, shell: false))
+	s.b.branchWith(last, cond: s.y, ifTrue: turn, trueArgs: ir.regs1(gone if passesOn else empty), ifFalse: done, falseArgs: ir.RegList.create(0))
+	s.b.b.terminate(done, t: ir.newRet(s.y))
+	return s.b.b.clone().finish()
+end 'dropsCarried'
+
+// NamedBehind is how a function names a box behind its drop: it reads it, or the next turn of the loop is passed it.
+enum NamedBehind
+	read
+	passedOn
+end 'NamedBehind'
+
+// expectKeptBehind panics unless the box of by's function stays on the heap where drops end reads and the function does name it behind
+// its drop, and is made slots anywhere else.
+function expectKeptBehind(by NamedBehind)
+	for reach in DropReach.allCases 'reaches'
+		for named in [false, true] 'named'
+			var p = ir.irProject()
+			var f = match by 'makes'
+				read gives dropsInLoop(p, readBehind: named)
+				passedOn gives dropsCarried(p, passesOn: named)
+			end 'makes'
+			var split = SplitDebug.new()
+			var ssa = Ssa.new()
+			let stays = named and reach == DropReach.endsFreed
+			if boxesPromoted(f, p: p, split: split, ssa: ssa, reach: reach) == stays then panic("{reach.name}, named behind its drop {named}: the box is {"made slots" if stays else "kept"}")
+		end 'named'
+	end 'reaches'
+end 'expectKeptBehind'
+
+test 'a loop that carries null past the drop of a box leaves the box to be made slots, and one that carries the box past it does not'
+	expectKeptBehind(NamedBehind.passedOn)
+end 'a loop that carries null past the drop of a box leaves the box to be made slots, and one that carries the box past it does not'
+
+test 'a box that is read behind its drop, before a loop makes it again, stays on the heap where drops end reads'
+	expectKeptBehind(NamedBehind.read)
+end 'a box that is read behind its drop, before a loop makes it again, stays on the heap where drops end reads'

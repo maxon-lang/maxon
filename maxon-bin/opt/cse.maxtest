@@ -27,11 +27,11 @@ function fitsBranch(mutates b ir.Builder, block ir.BlockID, op ir.CmpOp, left ir
 	b.terminate(block, t: ir.newBranch(cond, ifTrue: ifTrue, ifFalse: ifFalse))
 end 'fitsBranch'
 
-// eliminated runs the pass on f and gives it, which counts what it did.
-function eliminated(mutates f ir.IrFunction) returns Cse
+// eliminated runs the pass on f, whose drops of registers end the reads that reach says, and gives it, which counts what it did.
+function eliminated(mutates f ir.IrFunction, reach DropReach = DropReach.endsNone) returns Cse
 	var analysis = Analysis.new()
 	analysis.dominance(f)
-	var facts = LoopFacts.new()
+	var facts = LoopFacts.new(reach)
 	facts.find(f, flow: analysis.flow)
 	var cse = Cse.new(ast.TargetArch.x64)
 	cse.eliminate(f, analysis: analysis, facts: facts, writes: true)
@@ -679,20 +679,20 @@ function returnsReads(mutates s TwoWords, block ir.BlockID, left ir.Reg, right i
 end 'returnsReads'
 
 // expectSumOf holds the function of s, once the pass ran on it, to adding wantLeft and wantRight in sum, and gives it.
-function expectSumOf(label String, consumes s TwoWords, sum ir.Reg, wantLeft ir.Reg, wantRight ir.Reg) returns ir.IrFunction
+function expectSumOf(label String, consumes s TwoWords, sum ir.Reg, wantLeft ir.Reg, wantRight ir.Reg, reach DropReach = DropReach.endsNone) returns ir.IrFunction
 	var ending = s
 	var f = ending.b.b.finish()
-	_ = eliminated(f)
+	_ = eliminated(f, reach: reach)
 	let total = instrOf(f, r: sum)
 	if ir.binLeft(total) != wantLeft or ir.binRight(total) != wantRight then panic("{label}: the reads are %{ir.binLeft(total)} and %{ir.binRight(total)}, not %{wantLeft} and %{wantRight}")
 	return f
 end 'expectSumOf'
 
 // expectReadAs holds the function of s, which reads first and second last, to reading them as wantFirst and wantSecond.
-function expectReadAs(label String, consumes s TwoWords, first ir.Reg, second ir.Reg, wantFirst ir.Reg, wantSecond ir.Reg)
+function expectReadAs(label String, consumes s TwoWords, first ir.Reg, second ir.Reg, wantFirst ir.Reg, wantSecond ir.Reg, reach DropReach = DropReach.endsNone)
 	var ending = s
 	let sum = returnsReads(ending, block: ending.entry, left: first, right: second)
-	_ = expectSumOf(label, s: ending, sum: sum, wantLeft: wantFirst, wantRight: wantSecond)
+	_ = expectSumOf(label, s: ending, sum: sum, wantLeft: wantFirst, wantRight: wantSecond, reach: reach)
 end 'expectReadAs'
 
 // expectStand holds the function of s to reading first and second last, as it was built.
@@ -1287,3 +1287,77 @@ test 'an access that says no number of bytes may touch whatever is on its root'
 	if not mayTouch(f, defs: analysis.flow.defs, own: SelfStores.new(), write: wide, read: field) then panic("a store of a value held in place leaves its second word")
 	if not mayTouch(f, defs: analysis.flow.defs, own: SelfStores.new(), write: field, read: wide) then panic("a value held in place is read as before the store of its second word")
 end 'an access that says no number of bytes may touch whatever is on its root'
+
+// KnownBy is what says what a box holds before its drop: a store of a field, a read of it, or a read of the box's length.
+enum KnownBy
+	store
+	read
+	length
+end 'KnownBy'
+
+function lengthRead(mutates s TwoWords) returns ir.Reg
+	let length = s.b.b.f.newReg(ir.IrKind.kindScalar)
+	s.b.b.emit(s.entry, i: ir.newLength(length, src: s.x, of: ir.Collection.collectionArray))
+	return length
+end 'lengthRead'
+
+test 'what a store or a read says of a box answers a read behind a drop of a register only where drops end no reads'
+	var p = ir.irProject()
+	for reach in DropReach.allCases 'reaches'
+		for by in KnownBy.allCases 'known'
+			var s = TwoWords.start(p)
+			var known = s.y
+			match by 'by'
+				store then fieldWrite(s, offset: 8, src: known)
+				read then known = fieldRead(s, offset: 8)
+				length then known = lengthRead(s)
+			end 'by'
+			let x = s.x
+			drops(s, r: x)
+			let behind = lengthRead(s) if by == KnownBy.length else fieldRead(s, offset: 8)
+			expectReadAs("{reach.name}, {by.name}", s: s, first: known, second: behind, wantFirst: known, wantSecond: behind if reach == DropReach.endsFreed else known, reach: reach)
+		end 'known'
+	end 'reaches'
+end 'what a store or a read says of a box answers a read behind a drop of a register only where drops end no reads'
+
+// NeverFreed is a place that no drop of a register frees, and what says what it holds: a slot that a call wrote, one that was stored
+// to, or the place that a parameter lends.
+enum NeverFreed
+	slotRead
+	slotStored
+	lentPlace
+end 'NeverFreed'
+
+test 'a read of a slot and of a place that a parameter lends takes the value from before a drop of a register, whatever drops end'
+	var p = ir.irProject()
+	for reach in DropReach.allCases 'reaches'
+		for place in NeverFreed.allCases 'places'
+			var s = TwoWords.start(p)
+			let (x, y) = (s.x, s.y)
+			let slot = match place 'slot'
+				slotRead gives lentSlot(s, by: Holder.words)
+				slotStored gives slotOf(s.b.b, block: s.entry, src: y)
+				lentPlace gives 0 as Count
+			end 'slot'
+			let isLent = place == NeverFreed.lentPlace
+			let known = y if place == NeverFreed.slotStored else readPlace(s, address: y) if isLent else loadsSlot(s, slot: slot)
+			drops(s, r: x)
+			let again = readPlace(s, address: y) if isLent else loadsSlot(s, slot: slot)
+			expectReadAs("{place.name}, {reach.name}", s: s, first: known, second: again, wantFirst: known, wantSecond: known, reach: reach)
+		end 'places'
+	end 'reaches'
+end 'a read of a slot and of a place that a parameter lends takes the value from before a drop of a register, whatever drops end'
+
+test 'a field read before a loop that drops a register is read again at the start of each turn only where drops end reads'
+	var p = ir.irProject()
+	for reach in DropReach.allCases 'reaches'
+		var s = TwoWords.start(p)
+		let first = fieldRead(s, offset: 8)
+		let turn = entersTurn(s)
+		let read = loadsField(s, block: turn, obj: s.x, offset: 8)
+		let sum = s.b.bin(turn, op: ir.BinOp.binAdd, left: first, right: read, fail: ir.noBlock)
+		s.b.b.emit(turn, i: ir.newDrop(s.x, ty: ir.indexOf(0), shell: false))
+		turnsAgain(s, at: turn, turn: turn, cond: sum)
+		_ = expectSumOf(reach.name, s: s, sum: sum, wantLeft: first, wantRight: read if reach == DropReach.endsFreed else first, reach: reach)
+	end 'reaches'
+end 'a field read before a loop that drops a register is read again at the start of each turn only where drops end reads'

@@ -1450,6 +1450,37 @@ test 'two builds that differ only in their target keep an entry each of every mo
 	if lowered < 3 then panic("the build for {other.target.name()} lowered {lowered} modules, fewer than the program's three: it took the host's")
 end 'two builds that differ only in their target keep an entry each of every module and the runtime, and one names index'
 
+// droppedBetween is the text of a module whose function reads a field of its parameter before and after a drop of a String: a plain
+// build reads the field once, and a sanitized one twice (opt.DropReach).
+let droppedBetween = "export type Held\n\texport var n as Count\n\n\texport static function make(n Count) returns Held\n\t\treturn Held\{n: n\}\n\tend 'make'\nend 'Held'\n\nexport function one(held Held) returns Count\n\tif held.n > 9 then return one(Held.make(1))\n\tvar text = \"text of its own \{held.n\}\"\n\tlet first = held.n\n\ttext = \"none\"\n\treturn first + held.n + text.byteLength()\nend 'one'\n"
+
+test 'a plain and a sanitized build of one program on one build cache, in either order, each write what they write on an empty one'
+	var made = TestDirectory.make("cache-sanitized", of: "layered")
+	let program = LayeredProgram.make(made)
+	program.write("base", text: droppedBetween)
+	program.write("top", text: layeredText("two", calls: "base.one(base.Held.make(2))"))
+	var cold = Array.create(0) as Array with ByteArray
+	for sanitizes in [false, true] 'cold'
+		var options = linkOnlyOptions(made, name: "cold-{sanitizes}")
+		options.runtimeSwitches.sanitizes = sanitizes
+		_ = program.lowered(options, what: "cold build, sanitized {sanitizes}")
+		cold.push(fileBytes(program.exe))
+	end 'cold'
+	let differs = not cold.get(0).equals(cold.get(1))
+	var faults = ast.StringList.create(0)
+	for first in [false, true] 'orders'
+		var options = linkOnlyOptions(made, name: "shared-{first}")
+		for sanitizes in [first, not first, first] 'builds'
+			options.runtimeSwitches.sanitizes = sanitizes
+			_ = program.lowered(options, what: "build on the shared cache, sanitized {sanitizes}")
+			if not fileBytes(program.exe).equals(cold.get(1 if sanitizes else 0)) then faults.push("where the first build is sanitized {first}, one that is {sanitizes} wrote another executable than on an empty cache")
+		end 'builds'
+	end 'orders'
+	made.ended()
+	if not differs then panic("the sanitized build writes what the plain one does")
+	if not faults.isEmpty() then panic("{faults.joined(separator: "\n")}")
+end 'a plain and a sanitized build of one program on one build cache, in either order, each write what they write on an empty one'
+
 // Every key of a compile holds the compiler that made it (CompileKeyInputs), so that no record of another is found even where the two
 // share a directory, which the caches of two compilers do not (takeIdentity).
 test 'a build by another compiler over the build cache of the first takes no record of it'

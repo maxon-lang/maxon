@@ -19,7 +19,9 @@
 //   only reads (ir.onlyReads), such as the comparison of two strings, is quiet instead.
 // - A drop of a register, an allocation, a copy, a box, a closure and a function value write only boxes that no other
 //   live register reaches: unique ownership gives a dropped value's boxes to the value alone (a borrow of it has ended
-//   before it is dropped), and a new box is new. They end no read.
+//   before it is dropped), and a new box is new. They end no read. That a dropped box is read no more is what --sanitize tests, so
+//   the code of a sanitized module is optimized without it: a drop of a register there ends each read of what it may free
+//   (DropReach, mayBeFreed), and the read stays behind the drop, where its check finds it (sanitizereads.maxon).
 // - A read of what another thread may write (a global of the runtime, a raw word, the thread's context) is never merged
 //   or moved, since a loop that waits on such a word would then wait forever. A global that the start writes once, before
 //   main, a second thread or any read of it (ir.rtFixedAtStart), is no such word: its load is a constant, which a pass may
@@ -117,6 +119,23 @@ enum Motion
 	// clobber may change what any read sees.
 	clobber
 end 'Motion'
+
+// DropReach is which reads the drops of registers end in the code of one module.
+export enum DropReach
+	// endsNone: a dropped box is read no more.
+	endsNone
+	// endsFreed: a drop ends the reads that mayBeFreed says.
+	endsFreed
+end 'DropReach'
+
+// changesReads is whether x may change what some read after it gives, or free what it reads, where the drops of registers reach as
+// far as reach.
+function changesReads(x ir.Instr, reach DropReach) returns bool
+	return match reach 'reach'
+		endsNone gives motionOf(x) == Motion.clobber
+		endsFreed gives x.op == ir.Opcode.opDrop or motionOf(x) == Motion.clobber
+	end 'reach'
+end 'changesReads'
 
 // motionOf is what may be done with the instruction x.
 function motionOf(x ir.Instr) returns Motion
@@ -445,10 +464,16 @@ function mayEndReread(x ir.Instr) returns bool
 	return x.op == ir.Opcode.opDrop or x.op == ir.Opcode.opStrBytes or motionOf(x) == Motion.clobber
 end 'mayEndReread'
 
+// mayBeFreed is whether a drop of a register may free the memory that read, a read of f at place, reads: no drop frees a slot, or a
+// place that a parameter lends.
+function mayBeFreed(f ir.IrFunction, defs ir.Defs, read ir.Instr, place Spot) returns bool
+	return not place.inSlot and not (readsLentPlace(f, defs: defs, x: read) and f.kindAt(place.root) == ir.IrKind.kindScalar)
+end 'mayBeFreed'
+
 // endsReread is whether read, a read of f at place, may give another value or fault where it is made again after x, for which
 // mayEndReread holds. own is the self stores of f.
 function endsReread(f ir.IrFunction, defs ir.Defs, own SelfStores, x ir.Instr, read ir.Instr, place Spot) returns bool
-	if x.op == ir.Opcode.opDrop then return not place.inSlot and not (readsLentPlace(f, defs: defs, x: read) and f.kindAt(place.root) == ir.IrKind.kindScalar)
+	if x.op == ir.Opcode.opDrop then return mayBeFreed(f, defs: defs, read: read, place: place)
 	if x.op == ir.Opcode.opStrBytes then return not place.inSlot and definedBy(f, defs: defs, r: place.root, op: ir.Opcode.opStrBytes)
 	if writesBeside(f, defs: defs, x: x, read: read, place: place) then return false
 	if not plainStore(x) then return true

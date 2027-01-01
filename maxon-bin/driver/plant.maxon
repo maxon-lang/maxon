@@ -53,7 +53,8 @@ end 'HeapPlant'
 
 // FreedReadPlant is a read of a box after its free, each made by moving what frees the box to before a read that the program
 // makes through a register loaded before it. textByte and element read the first byte and the first element of a box of
-// their own. field reads a field past a record's first word, and lentElement an element through an address lent into an
+// their own. field reads a field past a record's first word, which a store before says, and loadedField the field a second time, which
+// a read before says. lentElement reads an element through an address lent into an
 // array's own room before a push outgrows it. textCopy, elementsCopy, recordCopy, unionCopy and interfaceCopy free a
 // value right before the clone of it, which its copy routine reads. recordDrop and arrayDrop drop the last record or
 // array a second time, and bytesDrop does so to an array of bytes, which its drop routine reads. bufferCopy and
@@ -63,6 +64,7 @@ export enum FreedReadPlant
 	textByte
 	element
 	field
+	loadedField
 	lentElement
 	textCopy
 	elementsCopy
@@ -248,7 +250,8 @@ function freedReadPlantIn(p ast.Project, ms ast.ModuleState, mutates f ir.IrFunc
 	match plant 'plant'
 		textByte then droppedBeforeRead(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.primString, plant: plant)
 		element then droppedBeforeRead(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.builtinArray, plant: plant)
-		field then droppedBeforeRead(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.record, plant: plant)
+		field or
+		loadedField then droppedBeforeRead(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.record, plant: plant)
 		lentElement then grownBeforeRead(p, ms: ms, f: f, entry: entry, plant: plant)
 		textCopy then droppedBeforeCopy(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.primString)
 		elementsCopy then droppedBeforeCopy(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.builtinArray)
@@ -274,16 +277,18 @@ function grownBeforeRead(p ast.Project, ms ast.ModuleState, mutates f ir.IrFunct
 end 'grownBeforeRead'
 
 // freedReadSite is the read of f that plant makes a read of a freed box: the call that reads a byte of a String, the load
-// through the address of an element, or the load of a field past a record's first word. A plant of a copy or of a drop
+// through the address of an element, or the load of a field past a record's first word, the second of loadedField. A plant of a copy or of a drop
 // has none, the routine that reads the box being another function.
 function freedReadSite(p ast.Project, ms ast.ModuleState, f ir.IrFunction, entry String, plant FreedReadPlant) returns Count
+	var passes = plant == FreedReadPlant.loadedField
 	for k in 0 upto f.instrs.count() 'instrs'
 		let x = f.instrAt(k)
 		let reads = match plant 'plant'
 			textByte gives calls(x, symbol: ir.Rt.rtStrByteAt)
 			element or
 			lentElement gives x.op == ir.Opcode.opLoadAt and isElementAddress(f, r: ir.loadAtAddr(x), before: k)
-			field gives x.op == ir.Opcode.opLoadField and ir.loadFieldOffset(x) != 0
+			field or
+			loadedField gives x.op == ir.Opcode.opLoadField and ir.loadFieldOffset(x) != 0
 			byteStore gives calls(x, symbol: ir.Rt.rtBytesElem)
 			wordStore gives calls(x, symbol: ir.Rt.rtBytesWriteWord)
 			textCopy or
@@ -297,7 +302,8 @@ function freedReadSite(p ast.Project, ms ast.ModuleState, f ir.IrFunction, entry
 			bytesDrop or
 			bufferDrop gives panic("driver: the plant {plant.name} changes no read of {entry}")
 		end 'plant'
-		if reads then return k
+		if reads and not passes then return k
+		if reads then passes = false
 	end 'instrs'
 	panic("driver: {entry} has no read that the plant {plant.name} changes:\n{irOf(p, ms: ms, f: f)}")
 end 'freedReadSite'

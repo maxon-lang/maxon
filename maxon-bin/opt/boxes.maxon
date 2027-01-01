@@ -14,7 +14,8 @@
 //
 // A box is kept when its address goes anywhere else (a call, a store, a return), when a field is
 // written as a borrow, when a field is read or written in two ways, as a vector or across another (Parts), or when a drop of it
-// is of a type whose drop does more (a destructor, a promise to cancel). The slots start empty, as the frame zeroes them,
+// is of a type whose drop does more (a destructor, a promise to cancel), or where drops end reads and the function names it behind a
+// drop of it (behinddrops.maxon). The slots start empty, as the frame zeroes them,
 // and each drop of a field leaves its slot empty, so a box made again in a loop sees no value the last pass left. An
 // allocation writes every field before any read, so a class's next box never reads what its last one left.
 
@@ -22,6 +23,8 @@
 let noBox = 0 as Count
 
 type BoxSlots
+	// noSlots is empty: no slot holds a box here.
+	let noSlots as Array with Count
 	// By class of BoxJoins: whether its boxes are kept on the heap.
 	var kept as Array with bool
 	// By register: the class, plus 1, of the boxes whose address it is, or noBox.
@@ -38,9 +41,10 @@ type BoxSlots
 	var dropTypes as ast.TypeIDList
 	var scratch as ir.RegList
 	var editor as Editor
+	var behind as BehindDrops
 
-	static function new() returns BoxSlots
-		return BoxSlots{kept: Array.create(0), boxOfReg: Array.create(0), addrBox: Array.create(0), addrOffset: Array.create(0), edges: ir.SuccessorVisitor.new(), parts: Parts.new(), dropOffsets: Array.create(0), dropTypes: ast.TypeIDList.create(0), scratch: ir.RegList.create(0), editor: Editor.new()}
+	static function new(reach DropReach = DropReach.endsNone) returns BoxSlots
+		return BoxSlots{noSlots: Array.create(0), behind: BehindDrops.new(reach), kept: Array.create(0), boxOfReg: Array.create(0), addrBox: Array.create(0), addrOffset: Array.create(0), edges: ir.SuccessorVisitor.new(), parts: Parts.new(), dropOffsets: Array.create(0), dropTypes: ast.TypeIDList.create(0), scratch: ir.RegList.create(0), editor: Editor.new()}
 	end 'new'
 
 	// choose finds the classes of the boxes that f allocates to make slots of, whose fields and drops alone name them and which
@@ -49,6 +53,7 @@ type BoxSlots
 		if not self.findBoxes(f, joins: joins) then return false
 		self.findAddresses(f)
 		self.findUses(f, p: p, tt: tt)
+		behind.keepNamed(f, kept: kept, boxOf: boxOfReg, addressOf: addrBox, slotOf: noSlots)
 		var any = false
 		for c in 0 upto kept.count() 'classes'
 			if joins.allFresh(c) and joins.interferes(c) then table.setItemAt(kept, at: c, value: true)

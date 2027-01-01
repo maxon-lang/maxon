@@ -21,7 +21,8 @@
 // Each instruction that may write memory starts a new one, and the one that a plain store starts remembers the version it changed and
 // the store: memory there is memory at that version but for the bytes of the store, since every point that holds a version is dominated by
 // where it was made. So a read that finds nothing at its version looks back, past the stores that cannot touch what it reads
-// (motion.maxon, mayTouch; ownareas.maxon), but no further than farthestLook of them. Any other write, a join whose ways in disagree and the header
+// (motion.maxon, mayTouch; ownareas.maxon), but no further than farthestLook of them. So does the version that a drop of a register starts where drops
+// end reads (motion.maxon, DropReach), past which a read looks that the drop cannot free (mayBeFreed). Any other write, a join whose ways in disagree and the header
 // of a loop that writes start a version that nothing is looked for behind. Two points that share a version have no write between them on
 // any path from the one to the other: the version is new after a write, and is handed on only where every way in agrees,
 // so a path that passed a write carries another version until it reaches the point that made its own. With the earlier
@@ -59,13 +60,13 @@
 // instructions, so a probe stays short.
 let smallestCseTable = 64 as Count
 
-// noVersion is the version of what reads no memory, and the parent of a version that no plain store alone made.
+// noVersion is the version of what reads no memory, and the parent of a version that no plain store or drop of a register alone made.
 let noVersion = 0 as Count
 
 // noStore is the store of a version whose memory is its parent's.
 let noStore = 0 as Count
 
-// farthestLook is how many stores a read looks back past, which keeps the cost of a read in a long run of stores constant.
+// farthestLook is how many stores and drops a read looks back past, which keeps the cost of a read in a long run of them constant.
 let farthestLook = 8 as Count
 
 // Reading is what a keyed instruction is found by: what it computes, or, for a read or a plain store of one spot, the spot and the bits
@@ -99,7 +100,8 @@ export type Cse
 	var outsideEntry as Array with Count
 	var outsideExit as Array with Count
 	var versions as Count
-	// By version: the version that the plain store which made it changed, or noVersion; and that store plus 1, or noStore.
+	// By version: the version that the plain store, or the drop of a register, which made it changed, or noVersion; and that
+	// instruction plus 1, or noStore.
 	var parent as Array with Count
 	var madeBy as Array with Count
 	// The number of the stretch in which nothing allocates, waits or reads what another thread writes: that of the point the walk is at, and
@@ -393,16 +395,16 @@ export type Cse
 	end 'version'
 
 	// changed is the version of one view of memory after the instruction k, which changes it from the version v: settled, which its
-	// segment ends with, where k is the last that changes the view there, and else a new one. byStore is whether k is a plain store,
-	// or one that goes and leaves the memory as it is, which made says.
-	function changed(mutates self, v Count, settled Count, isLast bool, byStore bool, made Count) returns Count
+	// segment ends with, where k is the last that changes the view there, and else a new one. isLinked is whether a read may look past k
+	// (leaves): k is a drop of a register or a plain store, one that goes and leaves the memory as it is among them, which made says.
+	function changed(mutates self, v Count, settled Count, isLast bool, isLinked bool, made Count) returns Count
 		var now = settled
 		if not isLast 'new'
 			now = nextVersion(versions)
 			parent.push(noVersion)
 			madeBy.push(noStore)
 		end 'new'
-		if byStore 'linked'
+		if isLinked 'linked'
 			table.setItemAt(parent, at: now, value: v)
 			table.setItemAt(madeBy, at: now, value: made)
 		end 'linked'
@@ -522,7 +524,7 @@ export type Cse
 			end 'proven'
 			if opAt(f, k: k) == ir.Opcode.opCmp then self.decideCompare(f, x: f.instrAt(k), analysis: analysis)
 			let m = motionOf(f.instrAt(k))
-			if m == Motion.clobber 'clobber'
+			if changesReads(f.instrAt(k), reach: facts.reach) 'clobber'
 				let reading = self.readingOf(f, x: f.instrAt(k), analysis: analysis)
 				let (byStore, beyond) = match reading 'reading'
 					computation gives (false, false)
@@ -530,11 +532,12 @@ export type Cse
 				end 'reading'
 				let goes = byStore and self.storesBack(f, k: k, reading: reading, v: w if beyond else v, analysis: analysis)
 				let made = noStore if goes else table.successor(k)
+				let isLinked = byStore or opAt(f, k: k) == ir.Opcode.opDrop
 				let isLast = table.successor(k) == last
-				if isLast or not goes then v = self.changed(v, settled: table.itemAt(exit, at: s), isLast: isLast, byStore: byStore, made: made)
+				if isLast or not goes then v = self.changed(v, settled: table.itemAt(exit, at: s), isLast: isLast, isLinked: isLinked, made: made)
 				let isLastOutside = table.successor(k) == lastOutside
 				if isLastOutside or (not goes and not storesElement(f, defs: analysis.flow.defs, x: f.instrAt(k))) 'outside'
-					w = self.changed(w, settled: table.itemAt(outsideExit, at: s), isLast: isLastOutside, byStore: byStore, made: made)
+					w = self.changed(w, settled: table.itemAt(outsideExit, at: s), isLast: isLastOutside, isLinked: isLinked, made: made)
 				end 'outside'
 				if goes 'unchanged'
 					editor.remove(k)
@@ -1119,7 +1122,7 @@ export type Cse
 	end 'storesBack'
 
 	// lookup is the slot plus 1 of the table's instruction that gives what x, found by reading, gives of memory at version v, or noEntry:
-	// one that saw or made that version, or an earlier one that only stores which leave the spot alone lie between.
+	// one that saw or made that version, or an earlier one that only stores and drops which leave the spot alone lie between.
 	function lookup(f ir.IrFunction, x ir.Instr, reading Reading, v Count, analysis Analysis) returns Count
 		var at = v
 		for _ in 0 to farthestLook 'back'
@@ -1136,19 +1139,23 @@ export type Cse
 		let made = table.itemAt(madeBy, at: v)
 		return match reading 'reading'
 			computation gives self.leavesBox(f, x: x, made: made, analysis: analysis)
-			memory(spot, _) gives self.madeApart(f, made: made, spot: spot, analysis: analysis)
+			memory(spot, _) gives self.madeApart(f, made: made, x: x, spot: spot, analysis: analysis)
 		end 'reading'
 	end 'leaves'
 
-	// leavesBox is whether made, the store plus 1 that made a version, or noStore, leaves alone the box of the array that x reads.
+	// leavesBox is whether made, the store or the drop plus 1 that made a version, or noStore, leaves alone the box of the array that x
+	// reads.
 	function leavesBox(f ir.IrFunction, x ir.Instr, made Count, analysis Analysis) returns bool
 		let box = try arrayBoxRead(f, defs: analysis.flow.defs, x: x) otherwise return false
-		return made == noStore or apartInOwnArea(f, defs: analysis.flow.defs, write: self.writtenBy(f, made: made, analysis: analysis), read: box)
+		if made == noStore then return true
+		if isDrop(f, made: made) then return not mayBeFreed(f, defs: analysis.flow.defs, read: x, place: box)
+		return apartInOwnArea(f, defs: analysis.flow.defs, write: self.writtenBy(f, made: made, analysis: analysis), read: box)
 	end 'leavesBox'
 
-	// madeApart is whether made, the store plus 1 that made a version, or noStore, leaves spot alone.
-	function madeApart(f ir.IrFunction, made Count, spot Spot, analysis Analysis) returns bool
+	// madeApart is whether made, the store or the drop plus 1 that made a version, or noStore, leaves spot, which x reads or writes, alone.
+	function madeApart(f ir.IrFunction, made Count, x ir.Instr, spot Spot, analysis Analysis) returns bool
 		if made == noStore then return true
+		if isDrop(f, made: made) then return not mayBeFreed(f, defs: analysis.flow.defs, read: x, place: spot)
 		let written = self.writtenBy(f, made: made, analysis: analysis)
 		return not mayTouch(f, defs: analysis.flow.defs, own: own, write: written, read: spot) or apartInOwnArea(f, defs: analysis.flow.defs, write: written, read: spot)
 	end 'madeApart'
@@ -1199,6 +1206,11 @@ end 'foldSpot'
 function spotWord(x ir.Instr) returns ir.Reg
 	return storedValue(x) if plainStore(x) else x.dst
 end 'spotWord'
+
+// isDrop is whether made, the store or the drop plus 1 that made a version, is the drop of a register.
+function isDrop(f ir.IrFunction, made Count) returns bool
+	return f.instrAt(table.predecessor(made)).op == ir.Opcode.opDrop
+end 'isDrop'
 
 // standsAside is whether an operation of the motion m neither writes, calls, allocates nor waits, and reads only what no other thread
 // writes, so that a word read before it is still what its place has after it.

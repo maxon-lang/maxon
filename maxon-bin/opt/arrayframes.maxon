@@ -18,7 +18,8 @@
 // An array is kept on the heap when its address goes anywhere else (any other call that stays, a store, a block's argument, a
 // return), since a callee may free it, replace it through a place it was lent, or keep it, when a runtime entry that grows
 // or moves what it holds names it, when its elements have something to drop, when the reserve is not one constant or the
-// fill is more than the reserve, or when the elements take more than maxFrameArrayBytes.
+// fill is more than the reserve, when the elements take more than maxFrameArrayBytes, or where drops end reads and the function names
+// it behind a drop of it (behinddrops.maxon).
 
 // maxFrameArrayBytes is the most bytes of elements that an array held in a frame has: the frame is the stack of a thread,
 // and an array that is any larger is more likely to be the larger part of it than a scratch that a loop reuses.
@@ -51,9 +52,10 @@ type ArrayFrames
 	var scratch as ir.RegList
 	var editor as Editor
 	var calls as ir.CallUses
+	var behind as BehindDrops
 
-	static function new() returns ArrayFrames
-		return ArrayFrames{allocAt: Array.create(0), reserved: Array.create(0), filled: Array.create(0), elementBytes: Array.create(0), kept: Array.create(0), arrayOfReg: Array.create(0), placeOfReg: Array.create(0), viewOfReg: Array.create(0), isArea: Array.create(0), slotArray: Array.create(0), slotStores: Array.create(0), isConst: Array.create(0), constOf: Array.create(0), scratch: ir.RegList.create(0), editor: Editor.new(), calls: ir.CallUses.new()}
+	static function new(reach DropReach = DropReach.endsNone) returns ArrayFrames
+		return ArrayFrames{behind: BehindDrops.new(reach), allocAt: Array.create(0), reserved: Array.create(0), filled: Array.create(0), elementBytes: Array.create(0), kept: Array.create(0), arrayOfReg: Array.create(0), placeOfReg: Array.create(0), viewOfReg: Array.create(0), isArea: Array.create(0), slotArray: Array.create(0), slotStores: Array.create(0), isConst: Array.create(0), constOf: Array.create(0), scratch: ir.RegList.create(0), editor: Editor.new(), calls: ir.CallUses.new()}
 	end 'new'
 
 	// promote makes a frame area of each array that f makes and that nothing but the reads of its elements and length and
@@ -67,6 +69,7 @@ type ArrayFrames
 		self.findViews(f)
 		calls.prepare(f, tt: tt, reads: types, b: b, ft: ft, funcReads: funcReads)
 		self.findUses(f, tt: tt, types: types, own: own, named: named, looks: looks)
+		behind.keepNamed(f, kept: kept, boxOf: arrayOfReg, addressOf: placeOfReg, slotOf: slotArray)
 		var any = false
 		for a in 0 upto allocAt.count() 'arrays'
 			self.settle(a)

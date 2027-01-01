@@ -157,9 +157,10 @@ export type Optimizer
 	// shares splits a module's functions among passes of their own (onEachFunction).
 	export var shares as table.Shares
 
-	// new is the passes of a build for arch, which verifies what they leave where it says so.
-	export static function new(verifies bool, arch ast.TargetArch) returns Optimizer
-		return Optimizer{ssa: Ssa.new(), fold: Fold.new(arch), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), receivers: ReceiverPlaces.new(), boxes: BoxSlots.new(), splitDebug: SplitDebug.new(), joins: BoxJoins.new(), frames: ArrayFrames.new(), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(arch), cse: Cse.new(arch), ranges: ValueRanges.new(), elements: ElementSlots.new(), copies: Copies.new(), compares: CompareSinking.new(), carries: CarryPairs.new(), sanitizer: Sanitizer.new(), layout: FrameLayout.new(), rereads: Rereads.new(arch), trim: ir.BodyTrim.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), lone: ir.LoneJumps.new(), analysis: Analysis.new(), facts: LoopFacts.new(), verifies: verifies, ownership: OwnershipCheck.new(), debugFlow: ir.Flow.new(), readGuards: ReadGuards.new(), keptFailures: KeptFailures.new(), clock: table.PhaseClock.off(), shares: table.Shares.make(table.ForcedSharing.asWorthwhile), earlier: EarlierForms.none(), floats: Array.create(0)}
+	// new is the passes of a build for arch, which verifies what they leave where it says so, of a module whose drops of registers end
+	// the reads that reach says.
+	export static function new(verifies bool, arch ast.TargetArch, reach DropReach = DropReach.endsNone) returns Optimizer
+		return Optimizer{ssa: Ssa.new(), fold: Fold.new(arch), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), receivers: ReceiverPlaces.new(), boxes: BoxSlots.new(reach), splitDebug: SplitDebug.new(), joins: BoxJoins.new(), frames: ArrayFrames.new(reach), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(arch), cse: Cse.new(arch), ranges: ValueRanges.new(), elements: ElementSlots.new(), copies: Copies.new(reach), compares: CompareSinking.new(), carries: CarryPairs.new(), sanitizer: Sanitizer.new(), layout: FrameLayout.new(), rereads: Rereads.new(arch), trim: ir.BodyTrim.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), lone: ir.LoneJumps.new(), analysis: Analysis.new(), facts: LoopFacts.new(reach), verifies: verifies, ownership: OwnershipCheck.new(), debugFlow: ir.Flow.new(), readGuards: ReadGuards.new(), keptFailures: KeptFailures.new(), clock: table.PhaseClock.off(), shares: table.Shares.make(table.ForcedSharing.asWorthwhile), earlier: EarlierForms.none(), floats: Array.create(0)}
 	end 'new'
 
 	export function plantCounterFault(mutates self, fault CounterPlant)
@@ -278,11 +279,12 @@ function inShares(mutates o Optimizer, mutates fns ir.IrFunctionList, starts Arr
 	end 'deal'
 	let verifies = o.verifies
 	let arch = o.cse.arch
+	let reach = o.facts.reach
 	let threadingLoses = o.threader.losesCounters
 	let conversionLoses = o.converter.losesCounters
 	parallel share in shares 'shares'
 		// Made here and not with the share, so that there are no more of them at once than processors.
-		var own = Optimizer.new(verifies, arch: arch)
+		var own = Optimizer.new(verifies, arch: arch, reach: reach)
 		own.threader.losesCounters = threadingLoses
 		own.converter.losesCounters = conversionLoses
 		own.clock = exchange(share.clock, value: table.PhaseClock.off())
@@ -599,8 +601,7 @@ end 'testShiftsOf'
 
 // sanitizedCode is the code that the emit of a module ast.sanitizesModule accepts compiles: a copy of fns, the module's functions
 // as refine left them, with the checks of --sanitize in each function refine refined. fns stays what the inline of every
-// module reads and the build cache keeps, so no optimizer, the module's own or a caller's, sees a check, and a sanitized
-// build inlines what a plain one does.
+// module reads and the build cache keeps, so no optimizer, the module's own or a caller's, sees a check.
 export function sanitizedCode(mutates o Optimizer, p ast.Project, ms ast.ModuleState, fns ir.IrFunctionList) returns ir.IrFunctionList
 	var code = fns.clone()
 	for i in 0 upto code.count() 'functions'

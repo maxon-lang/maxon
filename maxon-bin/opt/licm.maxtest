@@ -639,9 +639,9 @@ function finishAndExpectInLoop(p ast.Project, mutates c Counting, i ir.Reg, resu
 end 'finishAndExpectInLoop'
 
 // loopOverParams opens a loop that counts from 0, and gives it with the function's parameters, one made as form and a reference to code, loaded
-// before it, and the count.
-function loopOverParams(mutates p ast.Project, form ir.RegForm) returns (Counting, ir.Reg, ir.Reg, ir.Reg)
-	var c = Counting.open(p, count: writesBlocks)
+// before it, and the count. The drops of its registers end the reads that reach says.
+function loopOverParams(mutates p ast.Project, form ir.RegForm, reach DropReach = DropReach.endsNone) returns (Counting, ir.Reg, ir.Reg, ir.Reg)
+	var c = Counting.open(p, count: writesBlocks, reach: reach)
 	let x = c.bp.loadedParam(c.block(writesEntry), param: 0, form: form)
 	let code = c.bp.loadedParam(c.block(writesEntry), param: 1, form: ir.RegForm.code)
 	c.jump(writesEntry, to: writesBody, args: ir.regs1(c.zero))
@@ -763,3 +763,16 @@ test 'a division stays under the branch that proves its operands, and leaves its
 		end 'segs'
 	end 'proofs'
 end 'a division stays under the branch that proves its operands, and leaves its loop only behind a guard that does'
+
+test 'a read of a box leaves a loop that drops the box only where drops end no reads'
+	for reach in DropReach.allCases 'reaches'
+		var p = ir.irProject()
+		var (c, box, _, i) = loopOverParams(p, form: ir.RegForm.managed, reach: reach)
+		let body = c.block(writesBody)
+		let read = c.bp.b.f.newReg(ir.IrKind.kindScalar)
+		c.bp.b.emit(body, i: ir.newLoadField(read, obj: box, offset: 8, place: ir.rawAccess()))
+		let ty = c.bp.b.typed(ir.partTypeNamed(p, name: "ref"))
+		c.bp.b.emit(body, i: ir.newDrop(box, ty: ty, shell: false))
+		_ = finishAndExpectInLoop(p, c: c, i: i, result: read, op: ir.Opcode.opLoadField, want: 1 if reach == DropReach.endsFreed else 0, label: reach.name)
+	end 'reaches'
+end 'a read of a box leaves a loop that drops the box only where drops end no reads'

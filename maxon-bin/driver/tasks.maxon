@@ -1999,7 +1999,7 @@ function lowerModule(c Compile, mutates work ModuleWork, known Known, reader Str
 	end 'interpreted'
 	if makesCode(c.goal) and found.count() == 0 'optimize'
 		if c.options.verifyIr then verifyFunctions(view, ms: ms, fns: lowered, optimized: false)
-		var optimizer = timedOptimizer(c, timing: timing)
+		var optimizer = timedOptimizer(c, p: view, m: work.home.module, timing: timing)
 		optimizer.lap(opt.OptPhase.lowering)
 		if ast.sanitizesModule(view, m: work.home.module) then opt.testProvenShifts(optimizer, p: view, ms: ms, fns: lowered)
 		opt.optimizeModule(optimizer, fns: lowered, p: view, ms: ms)
@@ -2016,10 +2016,12 @@ function keepsInterpreted(c Compile) returns bool
 	return runsLowered(c.goal) or c.options.keepsLowered
 end 'keepsInterpreted'
 
-// timedOptimizer is the passes of a task of c, which charge the task's clock and split their work by its shares until giveTiming
+// timedOptimizer is the passes of a task of c on the module m of p, whose drops of registers end reads where the module is sanitized
+// (opt.DropReach), which charge the task's clock and split their work by its shares until giveTiming
 // gives both back.
-function timedOptimizer(c Compile, mutates timing TaskTiming) returns opt.Optimizer
-	var optimizer = opt.Optimizer.new(c.options.verifyIr, arch: c.options.target.arch)
+function timedOptimizer(c Compile, p ast.Project, m diag.ModuleID, mutates timing TaskTiming) returns opt.Optimizer
+	let reach = opt.DropReach.endsFreed if ast.sanitizesModule(p, m: m) else opt.DropReach.endsNone
+	var optimizer = opt.Optimizer.new(c.options.verifyIr, arch: c.options.target.arch, reach: reach)
 	optimizer.clock = exchange(timing.lower, value: table.PhaseClock.off())
 	optimizer.shares = exchange(timing.shares, value: table.Shares.make(table.ForcedSharing.asWorthwhile))
 	match c.options.plant 'plant'
@@ -2054,7 +2056,7 @@ end 'dropUsesOnly'
 function inlineTask(c Compile, mutates work ModuleWork, m Count, known Known, reader String, mutates timing TaskTiming) returns frozen with Product
 	var (view, ms) = beginLowering(c, work: work, stage: Stage.inline, known: known, reader: reader, timing: timing)
 	var fns = exchange(work.lowered, value: ir.IrFunctionList.create(0))
-	var optimizer = timedOptimizer(c, timing: timing)
+	var optimizer = timedOptimizer(c, p: view, m: work.home.module, timing: timing)
 	inlineModule(c, work: work, p: view, ms: ms, m: m, known: known, fns: fns, optimizer: optimizer, timing: timing)
 	if c.cache.enabled() 'sites'
 		opt.nameSites(view, ms: ms, fns: fns, leaves: work.leaves)

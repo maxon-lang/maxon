@@ -2,7 +2,8 @@
 // segments of ir.Flow: the natural loops (ir.GraphLoops), the loop each segment heads, the members of each loop in
 // reverse postorder, where each segment's last instruction that may write memory is (motion.maxon), and whether each loop
 // holds one; and the same of the instructions that may write memory outside the elements of arrays, every one but a store
-// of an element (motion.maxon, storesElement). Every part is linear in the segments and the instructions, or in the sum of the loops' sizes for the members.
+// of an element (motion.maxon, storesElement). Where the drops of registers end reads (DropReach), such a drop counts as an instruction
+// that may write memory outside the elements of arrays. Every part is linear in the segments and the instructions, or in the sum of the loops' sizes for the members.
 
 // noClobber is a segment's lastClobber when no instruction of it may write memory.
 let noClobber = 0 as Count
@@ -19,6 +20,8 @@ let oneTaggedPlace = 2 as Count
 let otherWrites = 3 as Count
 
 export type LoopFacts
+	// reach is which reads the drops of the functions' registers end.
+	let reach as DropReach
 	export var loops as ir.GraphLoops
 	// headerOf is the loop each segment heads, or ir.noLoop.
 	export var headerOf as Array with ir.Index
@@ -42,8 +45,8 @@ export type LoopFacts
 	var pairFrom as Array with Count
 	var pairTo as Array with Count
 
-	export static function new() returns LoopFacts
-		return LoopFacts{loops: ir.GraphLoops.new(), headerOf: Array.create(0), clobbers: Array.create(0), lastClobber: Array.create(0), clobbersOutside: Array.create(0), lastOutside: Array.create(0), calls: Array.create(0), boxState: Array.create(0), boxPlace: ir.RegList.create(0), owns: Array.create(0), members: table.Csr.new(), pairFrom: Array.create(0), pairTo: Array.create(0)}
+	export static function new(reach DropReach = DropReach.endsNone) returns LoopFacts
+		return LoopFacts{reach: reach, loops: ir.GraphLoops.new(), headerOf: Array.create(0), clobbers: Array.create(0), lastClobber: Array.create(0), clobbersOutside: Array.create(0), lastOutside: Array.create(0), calls: Array.create(0), boxState: Array.create(0), boxPlace: ir.RegList.create(0), owns: Array.create(0), members: table.Csr.new(), pairFrom: Array.create(0), pairTo: Array.create(0)}
 	end 'new'
 
 	// find finds the facts of f, whose flow is built.
@@ -75,7 +78,7 @@ export type LoopFacts
 			var hasCall = false
 			for k in flow.segFirstAt(s) upto flow.segEndAt(s) 'instrs'
 				if (ir.opEffects(f.instrAt(k).op) and ir.effectCalls) != 0 then hasCall = true
-				if motionOf(f.instrAt(k)) == Motion.clobber 'clobber'
+				if changesReads(f.instrAt(k), reach: reach) 'clobber'
 					let isOwn = f.instrAt(k).op == ir.Opcode.opOwnAt
 					if isOwn then owned = true
 					// reached is the instruction that says how x reaches its array: itself, or what gave it its box.

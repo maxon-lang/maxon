@@ -6517,7 +6517,8 @@ what a later pass such as reference counting or an optimization changes.
   aside: any access on x64, a plain one alone on arm64, whose ordered and atomic accesses take a bare register, and none on wasm), a pure operation, a division (pure but faulting on 0), a check, a read of memory that only
   the function's own writes and calls change, a read of memory another thread may write (a runtime global, a raw word, the
   thread's context: never merged or moved), an operation that changes nothing a read sees (an allocation, a copy, a box, a
-  closure, a drop of a register, whose boxes unique ownership gives to the dropped value alone), a counter (`tally`, the class
+  closure, a drop of a register, whose boxes unique ownership gives to the dropped value alone; in a module that `--sanitize` checks
+  such a drop ends reads, `opt.DropReach`, "Accesses and places"), a counter (`tally`, the class
   `counts`: never merged, moved or lifted, no clobber, and passed over by every test of a block's or a branch's shape as a
   constant is, so that a build that counts decides as a build that does not; see "Coverage"), and a clobber (a store, a
   move out of a place, a `dropslot` or `dropat`, an atomic operation, a frame box, and every call but of a runtime entry that only
@@ -6622,7 +6623,8 @@ what a later pass such as reference counting or an optimization changes.
     elements of arrays has versions of its own, which a store of an element does not change, and a read of no element is
     keyed by those. The version that a plain store makes (a store of a field, a word, a byte or a slot, `opt.plainStore`) remembers the
     version before it and the store, so a read that finds nothing at its version looks back past the stores that cannot touch what it reads
-    (`opt.mayTouch` and `opt.apartInOwnArea`, below, "Accesses and places"), at most `farthestLook` of them, and any other clobber, a join whose ways in disagree and
+    (`opt.mayTouch` and `opt.apartInOwnArea`, below, "Accesses and places"), at most `farthestLook` of them (in a module that `--sanitize` checks, past the drops of
+    registers that cannot free it too, `opt.mayBeFreed`), and any other clobber, a join whose ways in disagree and
     the header of a loop that writes end the way back. A plain store says what it leaves: a read of the same bytes with the same extension takes the
     register stored, where that is a scalar, however the two spell the address, and a store of the number that its place already holds goes,
     as a call gives back a word that it did not change. A store back stays where a call, a point where the
@@ -7553,6 +7555,16 @@ function's own, a frame area that it makes or the one that its caller passes for
 another frame area or of a box that the function allocates gives, the length and the buffer of an array there among it, and the other way
 round. So the fields of a literal share their reads across the stores between them. The address that a call gave, that a word of memory held or that a
 `select` or an edge chose may be another name of the area, and a store there ends the read.
+
+**Whether a drop of a register ends a read** is `opt.DropReach`, which a module's optimizer is made with. In a plain build, and in the
+runtime's tier, a drop ends none (`endsNone`): unique ownership says that nothing reads the dropped box again, so a read behind the drop
+takes the value that a store or a read before it gave. That rule is what `--sanitize` is to test, so in a module that
+`ast.sanitizesModule` accepts a drop ends each read of what it may free (`endsFreed`, `opt.mayBeFreed`: all but a slot of the frame and a
+place that a parameter lends), and the read stays where its check finds it. Every pass that carries a read or its value over
+another instruction asks one question, `opt.changesReads`: the versions of memory of common subexpression elimination, the facts of
+the loops (`opt.LoopFacts`) that loop-invariant code motion reads, and the copy of a field that copy elision makes a move. A box made
+slots and an array made a frame area take the drop away with the box, so one that the function names behind its drop stays on the heap
+there (`maxon-bin/opt/behinddrops.maxon`). The choice is made before the module is optimized, once, and costs no second pass.
 
 A thread can be preempted between any two instructions, so a value kept in a register over such a point is what the function itself last
 read or stored. That is sound because a plain place has one owner (E3186): no other task writes it meanwhile. What tasks share is
@@ -11780,8 +11792,7 @@ It covers the boxes of the heap alone: a box has the record, the fill and the qu
 into a frame that has ended, whether the value lay there as a local or as a result in the area that a caller provides. The
 interpreter, which marks what lies in a frame freed as the frame returns, is what judges such a read.
 
-- **Where the checks are written.** The checks are no pass of the optimizer. `opt.refine` ends each module's code as it does in a plain
-  build, and that list, but for the functions that another module may copy and if-conversion changed, which stand as they were before it, is the
+- **Where the checks are written.** The checks are no pass of the optimizer. `opt.refine` ends each module's code, and that list, but for the functions that another module may copy and if-conversion changed, which stand as they were before it, is the
   module's inline source (`opt.InlineSource`): what the inline of every module reads, what the function table digests and the checked state holds,
   what the cache keeps. Then, in a module that `ast.sanitizesModule` accepts (under the switch, and outside the runtime's tier, which the
   report door is in), `opt.sanitizedCode` takes a copy of each function that `refine` refined, the bodies of its closures and behaviours
@@ -11789,7 +11800,9 @@ interpreter, which marks what lies in a frame freed as the frame returns, is wha
   backend's order again (`backendOrder`: `carries.arrange`, then `layout.lay`, the tail that ends `refine`, since a check may stand between
   the two words of a carry pair or between a frame box and its users). The copy is the code that the module's emit, `--emit-ir` and
   `--verify-ir` read. No optimizer, the module's own or a caller's, sees one of these checks, so a sanitized build inlines what a
-  plain one does and tests the IR that a plain build runs, but where a proven shift is tested (below); every module instruments what it emits, the functions inlined into it included, and the tier
+  plain one does and tests the IR that a plain build runs, but where a proven shift is tested (below) and where a read stands behind a
+  drop: such a read stays where a plain build answers it with a value from before the drop (`opt.DropReach`, "Accesses and places"),
+  and counts in the sizes that inlining judges; every module instruments what it emits, the functions inlined into it included, and the tier
   that decides is the emitted module's. No function of the runtime's source is copied into a program's (`opt.Preemptible`), so what the
   runtime reads for the program is tested by hooks of its own (below). A build without the switch has one list for both roles and makes no
   copy.
@@ -12009,8 +12022,8 @@ interpreter, which marks what lies in a frame freed as the frame returns, is wha
   others, whose frees or leaks it counts. The interpreter reports the same kind of each but `retypedDrop`, which it does not report: it
   drops a value by the kind of the object, not by the type the IR drops it as, so it releases the frozen value as it would have.
   The plants of a freed read (`FreedReadPlant`) move what frees a box, or grows an array out of its room, to before a read that the program
-  makes through a register loaded before it: a byte of a String, an element of an array, a field past a record's first word, and an element
-  through an address lent into an array's own room. Others free a value right before its clone (a `String`, an array, a record and a union),
+  makes through a register loaded before it: a byte of a String, an element of an array, a field past a record's first word, of which a
+  store or a read before the drop says the value, and an element through an address lent into an array's own room. Others free a value right before its clone (a `String`, an array, a record and a union),
   free an array's buffer before the clone of the array, or drop a record a second time, so that the read is a routine's. A plain build runs
   each silently, but that its count of allocations finds a box freed twice at its end, and the sanitized build reports `use after free`; so
   does the interpreter but for the one through the lent address, a `stale borrow` there, since the array's own room is no freed box, and the

@@ -280,6 +280,10 @@ let elementReadFreedSource = "typealias Counts = Array with Count\n\nfunction ma
 // lentReadSource an element of an array in its own room, which a push after the read outgrows.
 let fieldReadSource = "type Item\n\tvar text as String\n\tvar n as Count\n\n\tstatic function make(consumes text String, n Count) returns Item\n\t\treturn Item\{text: text, n: n\}\n\tend 'make'\nend 'Item'\n\nfunction main() returns ExitCode\n\tvar item = Item.make(\"text held in a box of its own \{1\}\", n: 5)\n\titem.n = 7\n\tprint(\"\{item.n\}\\n\")\n\treturn 0\nend 'main'\n"
 
+// loadedFieldSource reads a field twice of a record that a function no caller copies made, so that only the first read says what the
+// field holds.
+let loadedFieldSource = "type Item\n\tvar text as String\n\tvar n as Count\n\n\tstatic function make(consumes text String, n Count) returns Item\n\t\treturn Item\{text: text, n: n\}\n\tend 'make'\nend 'Item'\n\nfunction held(d Count) returns Item\n\tif d > 8 then return held(d - 1)\n\treturn Item.make(\"text held in a box of its own \{d\}\", n: 5)\nend 'held'\n\nfunction main() returns ExitCode\n\tlet item = held(1)\n\tlet a = item.n\n\tlet b = item.n\n\tprint(\"\{a\} \{b\}\\n\")\n\treturn 0\nend 'main'\n"
+
 let byteStoreSource = "function main() returns ExitCode\n\tvar bytes = ByteArray.create(64)\n\tbytes.truncate(0)\n\tbytes.push(7)\n\tif 0 < bytes.count() then bytes.set(0, value: 9)\n\treturn 0\nend 'main'\n"
 
 let wordStoreSource = "function main() returns ExitCode\n\tvar bytes = ByteArray.create(64)\n\tbytes.truncate(8)\n\tbytes.push(7)\n\tif 8 <= bytes.count() then bytes.writeWord64(0, value: 9 as Word64)\n\treturn 0\nend 'main'\n"
@@ -312,6 +316,7 @@ function freedReadProgram(plant driver.FreedReadPlant) returns String
 		textByte gives textReadSource
 		element gives elementReadFreedSource
 		field gives fieldReadSource
+		loadedField gives loadedFieldSource
 		lentElement gives lentReadSource
 		textCopy gives textCopySource
 		elementsCopy or
@@ -358,7 +363,8 @@ function freedReadSaid(plant driver.FreedReadPlant) returns FreedReadSaid
 	return match plant 'plant'
 		textByte or
 		element or
-		field gives FreedReadSaid.freedBox(driver.plantedFunction, detail: ": a read of a freed ", interpreted: InterpreterFinding.violation(ir.useAfterFreeViolation))
+		field or
+		loadedField gives FreedReadSaid.freedBox(driver.plantedFunction, detail: ": a read of a freed ", interpreted: InterpreterFinding.violation(ir.useAfterFreeViolation))
 		lentElement gives FreedReadSaid.of(driver.plantedFunction, detail: ": a read of the room that ", sections: ["allocated at: 0x"], interpreted: InterpreterFinding.violation(ir.staleBorrowViolation))
 		textCopy gives FreedReadSaid.freedBox("copy String", detail: ": a read of a freed string", interpreted: InterpreterFinding.violation(ir.useAfterFreeViolation))
 		elementsCopy gives FreedReadSaid.freedBox("copy stdlib::Array with Count=int(0 to 18446744073709551615)", detail: ": a read of a freed array", interpreted: InterpreterFinding.violation(ir.useAfterFreeViolation))
@@ -383,6 +389,7 @@ function plainFreedReadPlanted(made driver.TestDirectory, name String, plain dri
 		textByte or
 		element or
 		field or
+		loadedField or
 		lentElement or
 		textCopy or
 		elementsCopy or

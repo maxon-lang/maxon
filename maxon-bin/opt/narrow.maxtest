@@ -144,8 +144,9 @@ end 'a store of what was just read from its place goes only where it writes the 
 let fieldOffsetHere = 8 as Count
 
 // movesField is whether the copy of a String that a field holds, stored back once the field is dropped, is made a move out of the
-// field, where a word is stored at at in the box between and as stored says what stores the copy back.
-function movesField(at Count, back ir.Placed) returns bool
+// field, where a word is stored at at in the box between, another value is dropped there where dropsOther says so, and as back says what
+// stores the copy back.
+function movesField(at Count, back ir.Placed, dropsOther bool = false, reach DropReach = DropReach.endsNone) returns bool
 	var p = ir.irProject()
 	var fn = narrowFn(p)
 	let entry = ir.block(0)
@@ -156,11 +157,15 @@ function movesField(at Count, back ir.Placed) returns bool
 	emitIn(fn, x: ir.newCopy(copy, src: text, ty: ty))
 	let word = fn.konst(entry, value: 1)
 	emitIn(fn, x: ir.newStoreField(box, offset: at, src: word, borrow: false, place: ir.rawAccess()))
+	if dropsOther 'other'
+		let other = heldParam(fn)
+		emitIn(fn, x: ir.newDrop(other, ty: ty, shell: false))
+	end 'other'
 	let address = addressIn(fn, box: box, at: fieldOffsetHere)
 	emitIn(fn, x: ir.newDropAt(address, ty: ty))
 	emitIn(fn, x: ir.newStoreField(box, offset: fieldOffsetHere, src: copy if back == ir.rawAccess(ir.IrKind.kindString) else word, borrow: false, place: back))
 	var f = finishedIn(fn)
-	var copies = Copies.new()
+	var copies = Copies.new(reach)
 	_ = copies.elide(f, tt: ast.TypeSlot.none(), types: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs)
 	return countOps(f, op: ir.Opcode.opTakeAt) == 1
 end 'movesField'
@@ -273,8 +278,8 @@ test 'an element that is found by its bytes is read by a shift where a constant 
 end 'an element that is found by its bytes is read by a shift where a constant says 1, 2 or 4 of them, and through its address for any other number'
 
 // framedBytes is the bytes of the frame area of an array made with room for four elements of made bytes, and filled with as many of
-// filled, or stays where it stays on the heap.
-function framedBytes(made ir.Word, filled ir.Word) returns String
+// filled, or stays where it stays on the heap. readBehind is whether its length is read behind its drop.
+function framedBytes(made ir.Word, filled ir.Word, readBehind bool = false, reach DropReach = DropReach.endsNone) returns String
 	var p = ir.irProject()
 	let ty = ir.partTypeNamed(p, name: "ref")
 	var fn = narrowFn(p)
@@ -288,8 +293,10 @@ function framedBytes(made ir.Word, filled ir.Word) returns String
 	callIn(fn, block: entry, dst: ir.noReg, symbol: ir.Rt.rtArrayFillSized, args: [array, count, zero, each])
 	let at = fn.b.typed(ty)
 	emitIn(fn, x: ir.newDrop(array, ty: at, shell: false))
+	let length = fn.b.f.newReg(ir.IrKind.kindScalar)
+	if readBehind then emitIn(fn, x: ir.newLength(length, src: array, of: ir.Collection.collectionArray))
 	var f = finishedIn(fn)
-	var frames = ArrayFrames.new()
+	var frames = ArrayFrames.new(reach)
 	var looks = Looks.new()
 	let named = NamedModules.make(InlineSources.create(0), leaves: LeavesList.create(0), places: ast.ModulePlaces.new())
 	if not frames.promote(f, p: p, tt: ast.TypeSlot.none(), types: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs, own: Leaves.empty(), named: named, looks: looks) then return ir.staysHeld.clone()
@@ -425,3 +432,18 @@ test 'a read of fewer bytes than a word is compared with as many of the freed fi
 	if elementFreedAs(2, signed: false) != 0x3F3F3F3F then panic("an element of four bytes is compared with {elementFreedAs(2, signed: false)}")
 	if elementFreedAs(ir.wordElementShift, signed: false) != 0x3F3F3F3F3F3F3F3F then panic("an element of a word is compared with {elementFreedAs(ir.wordElementShift, signed: false)}")
 end 'a read of fewer bytes than a word is compared with as many of the freed fill'
+
+test 'a copy of a field is no move out of it past a drop of a register where drops end reads'
+	let whole = ir.rawAccess(ir.IrKind.kindString)
+	for reach in DropReach.allCases 'reaches'
+		if not movesField(24, back: whole, reach: reach) then panic("{reach.name}: the copy stays with no drop between")
+		if movesField(24, back: whole, dropsOther: true, reach: reach) != (reach == DropReach.endsNone) then panic("{reach.name}: the copy past a drop")
+	end 'reaches'
+end 'a copy of a field is no move out of it past a drop of a register where drops end reads'
+
+test 'an array that is read behind its drop stays on the heap where drops end reads'
+	for reach in DropReach.allCases 'reaches'
+		table.assertEqStr(framedBytes(8, filled: 8, reach: reach), expected: "56", label: "{reach.name}, read before its drop alone")
+		table.assertEqStr(framedBytes(8, filled: 8, readBehind: true, reach: reach), expected: ir.staysHeld if reach == DropReach.endsFreed else "56", label: "{reach.name}, read behind its drop")
+	end 'reaches'
+end 'an array that is read behind its drop stays on the heap where drops end reads'

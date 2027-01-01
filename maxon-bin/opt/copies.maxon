@@ -16,8 +16,8 @@
 // alone decide, across clobbers and loops.
 //
 // A copy of a field becomes the field's value where, later in the same block, the field is dropped and stored again, and
-// from the read of the field on nothing reads the field's value but to lend it and nothing changes memory but the stores
-// and drops of other fields of the same box, which own other values. The drop becomes a TakeAt, which gives the value
+// from the read of the field on nothing reads the field's value but to lend it and nothing changes what a read gives
+// (motion.maxon, changesReads) but the stores and drops of other fields of the same box, which own other values. The drop becomes a TakeAt, which gives the value
 // that the read of the field gave to a new register, right before the store that writes over the field, so the value has
 // one owner and nothing reads the word left in the field. Before the take the copy's reads are of the field's value, which
 // the field still owns, and from the take on they are of the value taken. So the copy stays a copy where it is dropped or
@@ -74,9 +74,11 @@ export type Copies
 	// derived is the registers that a copy's insides were projected into, which projectionsOnlyRead follows.
 	var derived as ir.RegList
 	var calls as ir.CallUses
+	// reach is which reads the drops of the functions' registers end.
+	let reach as DropReach
 
-	export static function new() returns Copies
-		return Copies{elided: 0, editor: Editor.new(), preds: Array.create(0), defAt: Array.create(0), involved: Array.create(0), repl: ir.RegList.create(0), replaced: false, paramBlock: Array.create(0), paramIndex: Array.create(0), readRegs: Array.create(0), readSites: Array.create(0), readOperands: Array.create(0), readers: table.Csr.new(), incoming: table.Csr.new(), edgeTargets: Array.create(0), edgeSources: Array.create(0), starts: Array.create(0), visited: Array.create(0), stamp: 0, pendingBlock: Array.create(0), pendingFrom: Array.create(0), drops: Array.create(0), made: ir.RegList.create(0), blockOf: Array.create(0), regs: ir.RegList.create(0), successors: ir.SuccessorVisitor.new(), data: Array.create(0), web: Array.create(0), inWeb: Array.create(0), webStamp: 0, derived: ir.RegList.create(0), calls: ir.CallUses.new()}
+	export static function new(reach DropReach = DropReach.endsNone) returns Copies
+		return Copies{reach: reach, elided: 0, editor: Editor.new(), preds: Array.create(0), defAt: Array.create(0), involved: Array.create(0), repl: ir.RegList.create(0), replaced: false, paramBlock: Array.create(0), paramIndex: Array.create(0), readRegs: Array.create(0), readSites: Array.create(0), readOperands: Array.create(0), readers: table.Csr.new(), incoming: table.Csr.new(), edgeTargets: Array.create(0), edgeSources: Array.create(0), starts: Array.create(0), visited: Array.create(0), stamp: 0, pendingBlock: Array.create(0), pendingFrom: Array.create(0), drops: Array.create(0), made: ir.RegList.create(0), blockOf: Array.create(0), regs: ir.RegList.create(0), successors: ir.SuccessorVisitor.new(), data: Array.create(0), web: Array.create(0), inWeb: Array.create(0), webStamp: 0, derived: ir.RegList.create(0), calls: ir.CallUses.new()}
 	end 'new'
 
 	// elide removes the copies of f that are of data, lent or moved, and the copies and drops of its static boxes, and gives
@@ -546,7 +548,7 @@ export type Copies
 				continue 'instrs'
 			end 'store'
 			if not self.lendsAll(f, x: f.instrAt(j), r: x) then return false
-			if motionOf(f.instrAt(j)) == Motion.clobber then return false
+			if changesReads(f.instrAt(j), reach: reach) then return false
 		end 'instrs'
 		return false
 	end 'moved'
