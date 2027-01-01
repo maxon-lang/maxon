@@ -14,7 +14,8 @@
 // it does at none after it.
 //
 // Of a thread that runs the system may tell late. So while it tells of nothing new, no tick is done with, and all of them take the periods that it then tells of at once. The
-// first such answer may still leave out a part, which the next one tells: a tick left out before the first is done with only then. An answer older than what the account knows is of no use, and takes nothing back.
+// first such answer may still leave out a part, which the next one tells: a tick left out before the first is done with only then. A tick in a call that
+// samples a period of an earlier tick, which the system has told of by then, has no period of its own yet: it costs one once the system tells. An answer older than what the account knows is of no use, and takes nothing back.
 //
 // The ticker counts the lost ones without the profile's spin word, whose holder may have no processor. Only the profile whose ticker it was takes them,
 // and once.
@@ -82,7 +83,14 @@
 //> nothing told and it waits: owed 3200, sampled 0, lost 128, no more
 //> 3000 more after the wait: owed 6200, sampled 0, lost 128, more
 //> told of less than the account knows: owed 6200, sampled 0, lost 128, no more
-//> the next profile takes 0, the ticker's own 128, and then 0
+//> met for a call that the system tells of late: owed 0, sampled 0, lost 128
+//> 800 told in it: owed 800, sampled 0, lost 128, more
+//> nothing told at the next tick: owed 800, sampled 0, lost 128, no more
+//> 1000 told, which were used by that tick: owed 1800, sampled 0, lost 128, more
+//> 1000 told, which were used by the tick before: owed 1800, sampled 0, lost 128, more
+//> 2600 told, all that it used: owed 2400, sampled 0, lost 129, more
+//> 1000 told at once: owed 2400, sampled 0, lost 129, more
+//> the next profile takes 0, the ticker's own 129, and then 0
 //> taken at once: a sample, sampled 1000
 //> taken late: no sample, sampled 1000
 //> not the ticker's: a sample, sampled 1000
@@ -171,6 +179,7 @@ end 'main'
 		testUsed("700 out of it, one such tick and two left out since the last tick", used: used, samples: 0, micros: 700, leftOut: 18, leftBefore: 16, late: 1)
 		testUsed("2000 more, the same two", used: used, samples: 0, micros: 2000, leftOut: 18, leftBefore: 18)
 		testLate(used)
+		testLateInCall(used)
 		// The mark of the test's ticker is of a profile before the first.
 		__Raw.storeWord(profile, offset: cpuProfileCountOffset, value: 1)
 		let next = ticksLostTaken(profile)
@@ -207,6 +216,21 @@ end 'main'
 		testUsed("told of less than the account knows", used: used, samples: 0, micros: 0, leftOut: 9, leftBefore: 9, runs: true)
 	end 'testLate'
 
+	// testLateInCall has the system tell at each tick of the time up to the one before, and then of all.
+	function testLateInCall(used Count)
+		let context = __Raw.threadContext()
+		ticksCounted(0)
+		_ = meetThread(context, mark: testMark)
+		print("met for a call that the system tells of late: {testDebts(context)}\n")
+		__Raw.storeWord(context, offset: contextUsedOffset, value: __Raw.loadWord(used, offset: 0))
+		testUsedInCall("800 told in it", used: used, micros: 800, leftOut: 0, leftBefore: 0, runs: true)
+		testUsedInCall("nothing told at the next tick", used: used, micros: 0, leftOut: 0, leftBefore: 0, runs: true)
+		testUsedInCall("1000 told, which were used by that tick", used: used, micros: 1000, leftOut: 0, leftBefore: 0, runs: true)
+		testUsedInCall("1000 told, which were used by the tick before", used: used, micros: 1000, leftOut: 0, leftBefore: 0, runs: true)
+		testUsedInCall("2600 told, all that it used", used: used, micros: 2600, leftOut: 0, leftBefore: 0, runs: true)
+		testUsedInCall("1000 told at once", used: used, micros: 1000, leftOut: 0, leftBefore: 0, runs: true)
+	end 'testLateInCall'
+
 	// testUsed has the test's own thread take so many samples outside a call and so many signals late, and then the system say that it used so much more, of
 	// a ticker that has left out so many ticks. runs is whether the system says that the thread runs, so that it may tell late.
 	function testUsed(name String, used Count, samples Count, micros Count, leftOut Count = 0, leftBefore Count = 0, spares Count = 0, dueSince Count = 0, late Count = 0, runs bool = false)
@@ -230,13 +254,17 @@ end 'main'
 		print("{name}: {testDebts(context)}, {"more" if more else "no more"}\n")
 	end 'testUsed'
 
-	// testUsedInCall is testUsed of a tick that finds the thread in a call, and samples it where it is owed a period.
-	function testUsedInCall(name String, used Count, micros Count, leftOut Count, leftBefore Count, samples Count = 0, late Count = 0)
-		testUsed(name, used: used, samples: samples, micros: micros, leftOut: leftOut, leftBefore: leftBefore, spares: 1, late: late)
+	// testUsedInCall is testUsed of a tick that finds the thread in a call, and samples it where it is owed a period, or else counts the tick where the thread runs.
+	function testUsedInCall(name String, used Count, micros Count, leftOut Count, leftBefore Count, samples Count = 0, late Count = 0, runs bool = false)
+		testUsed(name, used: used, samples: samples, micros: micros, leftOut: leftOut, leftBefore: leftBefore, spares: 1, late: late, runs: runs)
 		let context = __Raw.threadContext()
 		let period = tickPeriod(testMark) as Count
 		let owed = __Raw.loadWord(context, offset: contextOwedOffset)
-		if owed >= period then __Raw.storeWord(context, offset: contextOwedOffset, value: __Raw.wrappingSub(owed, right: period))
+		if owed >= period 'samples'
+			__Raw.storeWord(context, offset: contextOwedOffset, value: __Raw.wrappingSub(owed, right: period))
+		end 'samples' else if runs 'untaken'
+			tickUntaken(context)
+		end 'untaken'
 	end 'testUsedInCall'
 
 	// testLateSent is the ticker's word of a signal outside a call that the thread takes late now.

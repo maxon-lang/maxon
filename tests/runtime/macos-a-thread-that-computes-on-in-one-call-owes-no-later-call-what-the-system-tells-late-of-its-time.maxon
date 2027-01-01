@@ -5,6 +5,10 @@
 //
 // The test has a thread compute in one call for some milliseconds with no other way into the kernel. A sleep comes first, so that the thread is owed nearly nothing at the first
 // tick, which so sends no signal: that would have the system know. Another thread computes in a call with its signals blocked. Its calls are owed the part of a period that has gone by and less than one beside it.
+//
+// A third thread has the system know of its time right behind a tick, so that each tick finds what the thread had used by the one before. The first such tick gives no sample,
+// since the thread is owed less than a period as far as the system has told, and each later one samples the period of the tick before it, until the thread makes calls again and
+// the system tells at once of one period more than that tick samples. The thread tries until the machine lets it have that order, and holds the ticker so that it asks late in a period.
 // with: runtime/cpuprofiles
 // with: runtime/looks
 // with: runtime/lots
@@ -16,6 +20,7 @@
 //> told late, its calls are owed no more than a period: yes
 //> with a signal on its way, its calls are owed no more than a period: yes
 //> the periods whose ticks gave no sample are lost: yes
+//> told at each tick of the one before, its calls are owed no more than a period: yes
 
 let testPath = "computes.mxcpu"
 
@@ -27,6 +32,19 @@ let testNapNanos = 3000000 as Count
 let testComputesNanos = 15000000 as Count
 
 let testWork = 100 as Count
+
+// What the third thread is owed right behind a tick that samples it: less than a period, though a while passes until the system knows of it, and
+// with the part of a period by which the ticker asks late more than one.
+let testLeastNanos = 650000 as Count
+
+let testWantedNanos = 720000 as Count
+
+let testMostNanos = 800000 as Count
+
+// How long behind a tick that thread has the system know of its time.
+let testBehindNanos = 100000 as Count
+
+let testLateNanos = 600000 as Count
 
 let testCodeOffset = 0 as Count
 
@@ -41,6 +59,7 @@ function main() returns ExitCode
 		_ = testProfiled("told late", code: __Raw.codeAddress("testToldLate"))
 		let lost = testProfiled("with a signal on its way", code: __Raw.codeAddress("testSignalWaits"))
 		reportIs("the periods whose ticks gave no sample are lost", ok: lost != 0)
+		_ = testProfiled("told at each tick of the one before", code: __Raw.codeAddress("testToldOfLastTick"))
 	#endif
 	return 0
 end 'main'
@@ -88,6 +107,61 @@ end 'main'
 		end 'computes'
 		return 0
 	end 'testToldLate'
+
+	// testToldOfLastTick computes as far as a tick with calls, and has the system know of its time again only behind the next one.
+	function testToldOfLastTick(_ Count) returns Count
+		let period = tickPeriod(testRate) as Count
+		threadNap(testNapNanos)
+		while true 'tries'
+			testComputesUntil(__Raw.wrappingAdd(testTickDue(), right: testBehindNanos), calls: true)
+			let now = testOwedTruly()
+			let tick = testTickDue()
+			let left = __Raw.wrappingAdd(now, right: leftUntil(tick, now: monotonicNanos())) mod period
+			if left < testLeastNanos or left > testMostNanos 'naps'
+				threadNap(__Raw.wrappingSub(__Raw.wrappingAdd(left, right: period), right: testWantedNanos) mod period)
+				continue 'tries'
+			end 'naps'
+			testComputesUntil(__Raw.wrappingAdd(tick, right: testBehindNanos), calls: true)
+			let unsampled = __Raw.wrappingAdd(period, right: testLeastNanos)
+			let next = __Raw.wrappingAdd(tick, right: period)
+			testComputesUntil(__Raw.wrappingAdd(next, right: testBehindNanos), calls: false)
+			if testOwedTruly() < unsampled then continue 'tries'
+			testComputesUntil(__Raw.wrappingAdd(next, right: period + testBehindNanos), calls: false)
+			if testOwedTruly() >= unsampled then break 'tries'
+		end 'tries'
+		let scheduler = schedulerOfThread()
+		testHoldsChange(scheduler, clear: 0, add: testHoldTickAsk)
+		awaitTickerHeld(scheduler, mark: testTickAskHeld)
+		testComputesUntil(__Raw.wrappingAdd(testTickDue(), right: testLateNanos), calls: true)
+		return 0
+	end 'testToldOfLastTick'
+
+	// testTickDue is when the next tick is due, or the one that the ticker makes.
+	function testTickDue() returns Count
+		return __Raw.loadAcquire(tickRecordNow(__Raw.cpuProfileAddress()), offset: tickNextOffset)
+	end 'testTickDue'
+
+	// testComputesUntil looks at the clock alone, or has the system know of the thread's time over and over.
+	function testComputesUntil(until Count, calls bool)
+		while monotonicNanos() < until 'computes'
+			if calls then _ = threadCpuTime()
+			procyield(testWork)
+		end 'computes'
+	end 'testComputesUntil'
+
+	// testOwedTruly is what the running thread is owed by its own clock, once the ticker is not at its account. It has the system know of the thread's time.
+	function testOwedTruly() returns Count
+		let context = __Raw.threadContext()
+		while true 'reads'
+			let used = __Raw.loadAcquire(context, offset: contextUsedOffset)
+			let owed = __Raw.loadAcquire(context, offset: contextOwedOffset)
+			let now = threadCpuTime()
+			let free = __Raw.loadAcquire(context, offset: contextTickHoldOffset) == unset
+			if free and __Raw.loadAcquire(context, offset: contextUsedOffset) == used and __Raw.loadAcquire(context, offset: contextOwedOffset) == owed 'whole'
+				return __Raw.wrappingAdd(owed, right: __Raw.wrappingSub(now, right: used))
+			end 'whole'
+		end 'reads'
+	end 'testOwedTruly'
 
 	// testSignalWaits asks for its own time over and over, so that the system knows it at each tick.
 	function testSignalWaits(_ Count) returns Count
