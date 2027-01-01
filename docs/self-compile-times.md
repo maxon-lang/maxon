@@ -2559,6 +2559,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 12:07:20 | e410a5ce | A miss of the type of an owner or of a shadowing name is taken where it is met (#723) | 521303 | 9446 | 8035 | 6557 | 22664960 | 1489.2 | 1507.4 | eric-pc x64-windows | Lint +0.9% since 1a23d782, Instructions +0.81% since 316b8f5c | 4395 | 128759 | 1.9 | 1.5 | 2.5 | 28213 | — | 243255756634 (index 88.171058, e9dc14e9) |
 | 2027-01-01 12:10:22 | d650c47a | A branch's copy of the ownership state shares its lists, and an exit with nothing to drop is asked once | 521500 | 8854 | 7991 | 6639 | 22682432 | 1505.7 | 1524.3 | eric-pc x64-windows | Lint +1.6% since 1a23d782, Instructions +0.59% since 316b8f5c | 4431 | 128759 | 3.5 | 1.5 | 2.1 | 28395 | — | 244403382801 (index 87.981554, e9dc14e9) |
 | 2027-01-01 12:14:46 | 2a3f7832 | A bit pattern that a loop may step past its width keeps no bound of the loop | 521541 | 9208 | 8008 | 6620 | 22684224 | 1496.9 | 1516.3 | eric-pc x64-windows | Lint +1.9% since 1a23d782, Instructions +1.08% | 4415 | 128759 | 1.2 | 1.8 | 1.2 | 28481 | — | 247209043584 (index 88.410189, e9dc14e9) |
+| 2027-01-01 12:18:54 | 7fbe626b | The bodies of closures and behaviours get the promotions that follow inlining (#440) | 521641 | 10544 | 8450 | 6665 | 22705152 | 1497.9 | 1516.7 | eric-pc x64-windows | Lint +4.2%, Instructions +1.26% since 2a3f7832 | 4433 | 128759 | 8.8 | 1.8 | 0.2 | 29132 | — | 245373644012 (index 88.562641, e9dc14e9) |
 
 ## Accepted rises
 
@@ -4319,6 +4320,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 12:07:20 | e410a5ce | eric-pc x64-windows | 6 | 39899077 | 9216.7 | 15921 | 1090.3 | 1.996 | 2.29 | 1.80 | — | 25719813 | 2.001 |
 | 2027-01-01 12:10:22 | d650c47a | eric-pc x64-windows | 6 | 42544051 | 10395.3 | 17671 | 1264.7 | 1.994 | 2.24 | 1.83 | — | 27728724 | 1.998 |
 | 2027-01-01 12:14:46 | 2a3f7832 | eric-pc x64-windows | 6 | 42555252 | 10395.5 | 17687 | 1268.3 | 1.994 | 2.29 | 1.84 | — | 27733810 | 1.998 |
+| 2027-01-01 12:18:54 | 7fbe626b | eric-pc x64-windows | 6 | 42556028 | 10395.7 | 17953 | 1262.9 | 1.994 | 2.15 | 1.82 | — | 27733810 | 1.998 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
