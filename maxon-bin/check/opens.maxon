@@ -224,19 +224,39 @@ union IntegersMet
 	end 'with'
 end 'IntegersMet'
 
+// FloatsMet is the range that the floats which a join met among its bare numbers span, where it met one.
+union FloatsMet
+	noFloat
+	spanning(range ast.TypeID)
+
+	function isSpanning() returns bool
+		return match self 'met'
+			noFloat gives false
+			spanning(_) gives true
+		end 'met'
+	end 'isSpanning'
+
+	function range() returns ast.TypeID throws ast.Miss
+		return match self 'met'
+			noFloat throws ast.Miss.notFound
+			spanning(range) gives range
+		end 'met'
+	end 'range'
+end 'FloatsMet'
+
 // BareNumbers are the numbers among the parts of a join that no alias names: integers the hull of the integers, floats the
-// range of the floats, or noType, and isWhole whether one of the floats is a constant that is an argument by itself, which
+// range of the floats, and isWhole whether one of the floats is a constant that is an argument by itself, which
 // one of the values of a literal or of a branching expression (ofValues) is not. mixed is the first of the floats of another
-// precision than one before it, or noType, whose range is no part of floats.
+// precision than one before it, whose range is no part of floats.
 type BareNumbers
 	var integers as IntegersMet
-	var floats as ast.TypeID
+	var floats as FloatsMet
 	var isWhole as bool
 	var ofValues as bool
-	var mixed as ast.TypeID
+	var mixed as FloatsMet
 
 	static function new(ofValues bool) returns Self
-		return Self{integers: IntegersMet.noInteger, floats: ast.noType, isWhole: false, ofValues: ofValues, mixed: ast.noType}
+		return Self{integers: IntegersMet.noInteger, floats: FloatsMet.noFloat, isWhole: false, ofValues: ofValues, mixed: FloatsMet.noFloat}
 	end 'new'
 
 	function add(mutates self, t ast.TypeID, p ast.Project, mutates ms ast.ModuleState)
@@ -250,42 +270,57 @@ type BareNumbers
 			return
 		end 'constant'
 		let range = rangeOfNumber(p, ms: ms, t: t)
-		if floats != ast.noType and mixesPrecisions(p, ms: ms, a: floats, b: range) 'mixed'
-			if mixed == ast.noType then mixed = range
+		let met = try floats.range() otherwise 'first'
+			floats = FloatsMet.spanning(range)
+			return
+		end 'first'
+		if mixesPrecisions(p, ms: ms, a: met, b: range) 'mixed'
+			if not mixed.isSpanning() then mixed = FloatsMet.spanning(range)
 			return
 		end 'mixed'
-		floats = range if floats == ast.noType else spanningFloat(p, ms: ms, a: floats, b: range)
+		floats = FloatsMet.spanning(spanningFloat(p, ms: ms, a: met, b: range))
 	end 'add'
 
 	function isEmpty() returns bool
-		return not integers.isSpanning() and floats == ast.noType and not isWhole
+		return not integers.isSpanning() and not floats.isSpanning() and not isWhole
 	end 'isEmpty'
 
-	// joined is what the numbers join at beside a part of the type other, or noType: the range that the integers span, and the range of
-	// floats where one is a float, as which an integer in a literal is read there. It is noType where there is no number. An argument
-	// that is a constant is of the whole float of the precision of the others.
-	function joined(p ast.Project, mutates ms ast.ModuleState, other ast.TypeID = ast.noType) returns ast.TypeID
-		let isSingle = (floats != ast.noType and isSingleFloat(p, ms: ms, t: floats)) or (other != ast.noType and isSingleFloat(p, ms: ms, t: other))
-		let whole = p.builtins.anonFloat32Ty if isSingle else p.builtins.anonFloatTy
-		let bounds = try integers.span() otherwise return whole if isWhole else floats
-		if isWhole then return whole
-		var range = ast.noType
-		// A range that is a whole word is the word, so that a value of the word is a value of the join as it stands.
-		for word in ast.TypeIDList from [p.builtins.anon64Ty, p.builtins.anonU64Ty] 'words'
-			if spanOfBoth(p, ms: ms, a: word, b: word).same(bounds) then range = word
-		end 'words'
-		if range == ast.noType then range = ast.internIntRange(ms.types, reads: p.types, aliasName: "", range: ast.TargetRange.single(bounds.lo, hi: bounds.hi), inferred: true)
-		return range if floats == ast.noType else spanningFloat(p, ms: ms, a: range, b: floats)
+	// mixedFloats are two ranges of floats of two precisions, where the numbers have such.
+	function mixedFloats() returns ast.TypeIDList throws ast.Miss
+		let other = try mixed.range()
+		return ast.TypeIDList from [try floats.range(), other]
+	end 'mixedFloats'
+
+	// joined is what the numbers join at, beside a part that is a float of the single precision where besideSingle: the range that the
+	// integers span, and the range of floats where one is a float, as which an integer in a literal is read there. It misses where
+	// there is no number. An argument that is a constant is of the whole float of the precision of the others.
+	function joined(p ast.Project, mutates ms ast.ModuleState, besideSingle bool = false) returns ast.TypeID throws ast.Miss
+		if isWhole 'whole'
+			let isSingle = besideSingle or isSingleFloat(p, ms: ms, t: try floats.range() otherwise p.builtins.anonFloatTy)
+			return p.builtins.anonFloat32Ty if isSingle else p.builtins.anonFloatTy
+		end 'whole'
+		let bounds = try integers.span() otherwise return try floats.range()
+		let range = rangeSpanning(p, ms: ms, bounds: bounds)
+		return spanningFloat(p, ms: ms, a: range, b: try floats.range() otherwise return range)
 	end 'joined'
 
 	// isUnheld is whether no one type holds the numbers: the integers pass one word, or an argument that is a float constant stands
 	// beside one that is an integer, neither a part of a literal, which is read again.
 	function isUnheld() returns bool
-		if floats != ast.noType then return false
+		if floats.isSpanning() then return false
 		let bounds = try integers.span() otherwise return false
 		return isWhole or ast.noWordHolds(bounds.lo, high: bounds.hi)
 	end 'isUnheld'
 end 'BareNumbers'
+
+// rangeSpanning is the range of integers of bounds that no alias names: the whole word where it is one, so that a value of the
+// word is a value of the range as it stands.
+function rangeSpanning(p ast.Project, mutates ms ast.ModuleState, consumes bounds ast.IntBounds) returns ast.TypeID
+	for word in ast.TypeIDList from [p.builtins.anon64Ty, p.builtins.anonU64Ty] 'words'
+		if spanOfBoth(p, ms: ms, a: word, b: word).same(bounds) then return word
+	end 'words'
+	return ast.internIntRange(ms.types, reads: p.types, aliasName: "", range: ast.TargetRange.single(bounds.lo, hi: bounds.hi), inferred: true)
+end 'rangeSpanning'
 
 // isBareNumber is whether t is the type of a number or of a range of them that no alias names.
 function isBareNumber(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
@@ -567,18 +602,19 @@ function joinWritten(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeID
 		// A long literal gives one type at many of its elements.
 		if declared.isEmpty() or table.itemAt(declared, at: table.predecessor(declared.count())) != part then declared.push(part)
 	end 'parts'
-	if numbers.mixed != ast.noType then join.noteApart(ast.TypeIDList from [numbers.floats, numbers.mixed])
-	var bare = numbers.joined(p, ms: ms)
-	var at = bare
+	if let mixed = try numbers.mixedFloats() 'mixed'
+		join.noteApart(mixed)
+	end 'mixed'
+	var at = try numbers.joined(p, ms: ms) otherwise p.builtins.erasedTy
 	// Numbers that no word holds are refused only where nothing says what they are.
 	if declared.isEmpty() 'bare'
 		join.noteUnheld(numbers)
 	end 'bare' else 'declared'
 		at = joinParts(p, ms: ms, parts: declared, over: over, outer: outer, join: join, targetReads: targetReads)
-		bare = numbers.joined(p, ms: ms, other: at)
-		if bare != ast.noType then at = joinBeside(p, ms: ms, other: at, bare: bare, over: over, join: join, targetReads: targetReads)
+		if let bare = try numbers.joined(p, ms: ms, besideSingle: isSingleFloat(p, ms: ms, t: at)) 'beside'
+			at = joinBeside(p, ms: ms, other: at, bare: bare, over: over, join: join, targetReads: targetReads)
+		end 'beside'
 	end 'declared'
-	if at == ast.noType then at = p.builtins.erasedTy
 	if outer.isEmpty() then join.met.push(MetJoin.make(parts.clone(), over: over, at: JoinedAt.oneType(at)))
 	return at
 end 'joinWritten'
@@ -614,7 +650,7 @@ function joinBeside(p ast.Project, mutates ms ast.ModuleState, other ast.TypeID,
 	both.add(other, p: p, ms: ms)
 	both.add(bare, p: p, ms: ms)
 	join.noteUnheld(both)
-	return both.joined(p, ms: ms)
+	return try both.joined(p, ms: ms) otherwise panic("joinBeside: two numbers that are none")
 end 'joinBeside'
 
 // joinParts is joinWritten of types none of which is open or a bare number. A declared type argument of an instance other than
