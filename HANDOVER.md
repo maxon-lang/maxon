@@ -136,3 +136,55 @@ check/floats.maxon takesSingle keeps `t == ast.failedType`, which the tests afte
 
 #### Not covered
 Output of builds, cache and digest bytes, other targets, multi-file programs in the fuzz; not every caller of typeHasKind (too many) was traced for absent types.
+
+## The review, second half: every other commit
+
+No defect of this change shown. Parts were not read: see its list.
+
+### Review of half2.diff
+
+#### Defects of this change, shown by a run
+None.
+
+#### Crashes that base has too (not from this change; found by mutation, ran)
+Each source is beside its `.diff` in `p2/m1/`. Both compilers panic alike.
+- `004326.maxon`: panic `TypeEntry.typeArgs: an index past the end` (types.maxon:1292).
+- `008656.maxon`: panic `TypeEntry.typeParams: an index past the end` (types.maxon:1296).
+- `010350.maxon`: panic `ast: <invalid> is no scalar with a layout of its own` (storage.maxon:937, base 936).
+
+#### Suspected, not shown
+- `check/joins.maxon:joinCalls`, `joinArgs`, `joinPosition`: base took a joined part of type 0 for "does not join"; now two
+  function types or instances that both have a failed type at one position can join with it. 720 programs (`p2/a3.py`: a failed
+  parameter `Nope`, `Array with Nope`, a tuple, a function type, beside six pairs of a second parameter, in ten joins, as named
+  functions, closures and parameters) gave the same output in both. In none of them did either compiler report a clash, so the
+  difference seems hidden behind the first error. If it is to be as base: throw the miss where the joined type is `failedType`.
+- `opens.maxon:takeForms`: no longer interns the type beside a written argument that has no type. Only the numbering could differ.
+
+#### Intended changes, seen
+- Two constant arrays that no one type holds: one error and not two, for `==` and for `.equals` (`p2/m1/006703.diff`).
+  In the `.equals` case the dropped error is "Value 18446744073709551615 is outside the range", the kept one "no common integer type".
+- `maxon fix` of a returned match (`p2/f1`, `f2`, `f3`): right for an arm no path reaches, a conditional, a parenthesised value, a
+  `try` arm, an arm that is a cast to another type, a named type, arithmetic, `panic`, a literal, a nested match. Base left these
+  refused (E3005). What still fails after the fix was refused before it with an error that has no fix (arms of mixed aliases).
+  A parenthesised conditional comes out as `((n if m > 3 else n)) as Small`: it compiles, with a needless pair of parentheses.
+
+#### Run
+- `p2/fuzz.py plain`: 12800 of 23320 unmutated programs of specs/ and tests/ (time limit, in alphabetical order, so later specs and
+  most of tests/ did not run): same output and exit code in all.
+- `p2/fuzz.py mut 11`: 12400 mutated programs (unknown names and types, mixed literals), 11998 with an error: 4 reported, the three
+  crashes above and the intended change. How many stopped at a syntax error was not counted.
+
+#### Judged right by reading
+- args: FixedArg, fixArg, unifyBounds, infer, inferRest, restingArg. partsGiven gives no part of type 0 (addParts returns).
+- opens: BareNumbers.joined, joinNumbers, coveringPart, filledForm and erasedForm, the memo of joins, HeldBeside.
+- joined: joinedType, giveBranch, readBranch, joinedUnboxed. Want.known takes a failed type as nothing said, as Want.ofType(0) did.
+- joinedConstants: both callers stop after failedType. ownership: fieldPathType and its three readers.
+- Panics of joinedBesideWaiting, joinedForms, joinParts, clashingPair, metValues, joinBeside, openDefault, JoinedPart.ownType,
+  readWaiting, readsAgain: no path found by reading, and none hit by the runs.
+
+#### Not covered
+- The panics in check/context (owner of a message union), lacking, paths, tables (CallInfo.unionTy) and enumlookup: seen, their
+  callers not traced; only the runs speak for them.
+- Not read: the commits of changes, loops, extensions, closures self field, rawvalues, literals (in part), aliases and brands.
+- Question 4 (misnamed failedType, unions of more than two cases): only for what is listed as read; nothing found there.
+- A float arm of a returned match: my program for it was refused for another reason.

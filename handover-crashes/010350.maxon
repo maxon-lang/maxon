@@ -1,0 +1,323 @@
+// --- file: lib/lib.maxon
+export typealias Tag = int(0 to (1 if true else "s"))
+
+export service Peer has stopPolicy Drain
+	var n as Tag
+
+	export static function create() returns Self
+		return Self{n: 1}
+	end 'create'
+
+	export function value() returns Tag
+		return self.n
+	end 'value'
+end 'Peer'
+
+export type Wrap uses T
+	export var inner as T
+
+	export static function make(consumes inner T) returns Self
+		return Self{inner: inner}
+	end 'make'
+end 'Wrap'
+
+export function awaits() returns Tag
+	let peer = spawn Peer.create()
+	let n = try await peer.value() otherwise 0
+	peer.stop()
+	return n
+end 'awaits'
+
+export function stepCall(consumes x T) uses T returns Tag where T implements Droppable
+	return byCall(Wrap.make(Wrap.make(x)))
+end 'stepCall'
+
+export function byCall(consumes x T) uses T returns Tag where T implements Droppable
+	return awaits()
+end 'byCall'
+
+export function stepDefault(consumes x T) uses T returns Tag where T implements Droppable
+	return byDefault(Wrap.make(Wrap.make(x)))
+end 'stepDefault'
+
+export function byDefault(consumes x T, n Tag = awaits()) uses T returns Tag where T implements Droppable
+	return n
+end 'byDefault'
+
+export type Hold uses T
+	export var inner as T
+	export var n = awaits() as Tag
+
+	export static function make(consumes inner T) returns Self
+		return Self{inner: inner}
+	end 'make'
+end 'Hold'
+
+export function stepField(consumes x T) uses T returns Tag where T implements Droppable
+	return byField(Wrap.make(Wrap.make(x)))
+end 'stepField'
+
+export function byField(consumes x T) uses T returns Tag where T implements Droppable
+	return Hold.make(x).n
+end 'byField'
+
+export type Stamp
+	export var n = awaits() as Tag
+
+	export static let first = Self{}
+end 'Stamp'
+
+export function stepConstant(consumes x T) uses T returns Tag where T implements Droppable
+	return byConstant(Wrap.make(Wrap.make(x)))
+end 'stepConstant'
+
+export function byConstant(consumes x T) uses T returns Tag where T implements Droppable
+	return Stamp.first.n
+end 'byConstant'
+
+export function stepStart(consumes x T) uses T returns Tag where T implements Droppable
+	return byStart(Wrap.make(Wrap.make(x)))
+end 'stepStart'
+
+export function byStart(consumes x T) uses T returns Tag where T implements Droppable
+	let p = async awaits()
+	return await p
+end 'byStart'
+
+export function stepAny(consumes x T) uses T returns Tag where T implements Droppable
+	return byAny(Wrap.make(Wrap.make(x)))
+end 'stepAny'
+
+export function byAny(consumes x T) uses T returns Tag where T implements Droppable
+	var ps = [async awaits()]
+	let ready = ps.awaitAny()
+	let done = try ps.remove(ready) otherwise panic("no promise")
+	return await done
+end 'byAny'
+
+export enum Refusal
+	full
+end 'Refusal'
+
+export service Late has stopPolicy Drain
+	var n as Tag
+
+	export static function create(n Tag) returns Self throws Refusal
+		if n > 5 then throw Refusal.full
+		return Self{n: n}
+	end 'create'
+end 'Late'
+
+export function stepFactory(consumes x T) uses T returns Tag where T implements Droppable
+	return byFactory(Wrap.make(Wrap.make(x)))
+end 'stepFactory'
+
+export function byFactory(consumes x T) uses T returns Tag where T implements Droppable
+	let late = try spawn Late.create(nope()) otherwise return 0
+	late.stop()
+	return 1
+end 'byFactory'
+
+export type Cursor
+	var n as Tag
+
+	export static function make(n Tag) returns Self
+		return Self{n: n}
+	end 'make'
+
+	export function current() returns Tag
+		return self.n
+	end 'current'
+
+	export function advance(mutates self) throws IterationError
+		throw IterationError.exhausted
+	end 'advance'
+end 'Cursor'
+
+export type Bag uses T
+	var item as T
+
+	export static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	export function createIterator() returns Cursor throws IterationError
+		return Cursor.make(awaits())
+	end 'createIterator'
+end 'Bag'
+
+export function stepLoop(consumes x T) uses T returns Tag where T implements Droppable
+	return byLoop(Wrap.make(Wrap.make(x)))
+end 'stepLoop'
+
+export function byLoop(consumes x T) uses T returns Tag where T implements Droppable
+	var last = 0 as Tag
+	for i in Bag.make(x) 'each'
+		last = i
+	end 'each'
+	return last
+end 'byLoop'
+
+export function stepClosure(consumes x T) uses T returns Tag where T implements Droppable
+	return byClosure(Wrap.make(Wrap.make(x)))
+end 'stepClosure'
+
+export function byClosure(consumes x T) uses T returns Tag where T implements Droppable
+	var ks = [3 as Tag, 2, 1]
+	ks.sortBy(function(a Tag, b Tag) gives a.compare(b) if awaits() == 1 else b.compare(a))
+	return 1
+end 'byClosure'
+
+export typealias Work = function() returns Tag
+
+export type Job
+	export var work as Work
+
+	export static function make() returns Self
+		return Self{work: function() gives 1}
+	end 'make'
+end 'Job'
+
+export function stepValue(consumes x T) uses T returns Tag where T implements Droppable
+	return byValue(Wrap.make(Wrap.make(x)))
+end 'stepValue'
+
+export function byValue(consumes x T) uses T returns Tag where T implements Droppable
+	let job = Job.make()
+	return job.work()
+end 'byValue'
+
+export interface Tap
+	function tap() returns Tag
+end 'Tap'
+
+export type Calm implements Tap
+	var n as Tag
+
+	export static function make() returns Self
+		return Self{n: 2}
+	end 'make'
+
+	export function tap() returns Tag
+		return self.n
+	end 'tap'
+end 'Calm'
+
+export function stepInterface(consumes x T) uses T returns Tag where T implements Droppable
+	return byInterface(Wrap.make(Wrap.make(x)))
+end 'stepInterface'
+
+export function byInterface(consumes x T) uses T returns Tag where T implements Droppable
+	let t = Calm.make() as Tap
+	return t.tap()
+end 'byInterface'
+
+extension Wrap
+	export function reads() returns Tag
+		return awaits()
+	end 'reads'
+end 'Wrap'
+
+export function stepExtension(consumes x T) uses T returns Tag where T implements Droppable
+	return byExtension(Wrap.make(Wrap.make(x)))
+end 'stepExtension'
+
+export function byExtension(consumes x T) uses T returns Tag where T implements Droppable
+	return Wrap.make(x).reads()
+end 'byExtension'
+
+export type Sock is noncopyable uses T where T implements Droppable
+	var inner as T
+
+	export static function make(consumes inner T) returns Self
+		return Self{inner: inner}
+	end 'make'
+
+	export function close(destructs self)
+		_ = awaits()
+	end 'close'
+end 'Sock'
+
+export function stepClose(consumes x T) uses T returns Tag where T implements Droppable
+	return byClose(Wrap.make(Wrap.make(x)))
+end 'stepClose'
+
+export function byClose(consumes x T) uses T returns Tag where T implements Droppable
+	let s = Sock.make(x)
+	s.close()
+	return 1
+end 'byClose'
+
+// --- file: main.maxon
+service Holder uses T implements Ends where T implements Droppable has stopPolicy Drain
+	var n as lib.Tag
+
+	static function create(consumes v T) returns Self
+		return Self{n: lib.stepCall(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(v))))))))))))))))}
+	end 'create'
+
+	export function other() returns lib.Tag
+		return self.n
+	end 'other'
+
+	export function callWaits(consumes v T) returns lib.Tag
+		return lib.stepCall(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(v))))))))))))))))
+	end 'callWaits'
+
+	export function defaultWaits(consumes v T) returns lib.Tag
+		return lib.stepDefault(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(v))))))))))))))))
+	end 'defaultWaits'
+
+	export function fieldWaits(consumes v T) returns lib.Tag
+		return lib.stepField(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(v))))))))))))))))
+	end 'fieldWaits'
+
+	export function constantWaits(consumes v T) returns lib.Tag
+		return lib.stepConstant(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(v))))))))))))))))
+	end 'constantWaits'
+
+	export function startWaits(consumes v T) returns lib.Tag
+		return lib.stepStart(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(v))))))))))))))))
+	end 'startWaits'
+
+	export function anyWaits(consumes v T) returns lib.Tag
+		return lib.stepAny(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(v))))))))))))))))
+	end 'anyWaits'
+
+	export function factoryWaits(consumes v T) returns lib.Tag
+		return lib.stepFactory(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(v))))))))))))))))
+	end 'factoryWaits'
+
+	export function loopWaits(consumes v T) returns lib.Tag
+		return lib.stepLoop(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(v))))))))))))))))
+	end 'loopWaits'
+
+	export function closureWaits(consumes v T) returns lib.Tag
+		return lib.stepClosure(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(v))))))))))))))))
+	end 'closureWaits'
+
+	export function valueWaits(consumes v T) returns lib.Tag
+		return lib.stepValue(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(v))))))))))))))))
+	end 'valueWaits'
+
+	export function interfaceWaits(consumes v T) returns lib.Tag
+		return lib.stepInterface(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(v))))))))))))))))
+	end 'interfaceWaits'
+
+	export function extensionWaits(consumes v T) returns lib.Tag
+		return lib.stepExtension(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(v))))))))))))))))
+	end 'extensionWaits'
+
+	export function closeWaits(consumes v T) returns lib.Tag
+		return lib.stepClose(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(v))))))))))))))))
+	end 'closeWaits'
+
+	function finish(consumes self)
+		_ = lib.stepCall(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(self.n))))))))))))))))
+	end 'finish'
+end 'Holder'
+
+function main() returns ExitCode
+	print([[1], [300]])
+	return 0
+end 'main'
