@@ -450,6 +450,15 @@ function substitute(mutates defined LinkTargetList, symbols SymbolIds, substitut
 	return saved
 end 'substitute'
 
+// pendingOptions puts the substitutes of each option in place, and gives the options with what those stand in for.
+function pendingOptions(options LinkOptionList, symbols SymbolIds, mutates defined LinkTargetList) returns PendingOptionList
+	var pending = PendingOptionList.create(0)
+	for option in options 'options'
+		pending.push(PendingOption.make(option.witness.clone(), saved: substitute(defined, symbols: symbols, substitutes: option.substitutes)))
+	end 'options'
+	return pending
+end 'pendingOptions'
+
 // restore gives each symbol that substitute replaced its own definition back.
 function restore(mutates defined LinkTargetList, saved SavedTargetList)
 	for i in 0 upto saved.count() 'saved'
@@ -586,6 +595,19 @@ type LinkUnits
 	end 'arrange'
 end 'LinkUnits'
 
+// newLinkUnits are the units with the ids of their symbols, and the id past them. Ids count from 1, so that 0 is no definition.
+function newLinkUnits(units LinkUnits) returns (LinkUnitList, Count)
+	var links = LinkUnitList.create(0)
+	var next = 1 as Count
+	for i in 0 upto units.count() 'units'
+		var l = newLinkUnit(units.at(i))
+		l.firstID = next
+		next = try next + units.at(i).codeSymbols.count() + units.at(i).dataSymbols.count() otherwise panic("link: more symbols than memory")
+		links.push(l)
+	end 'units'
+	return (links, next)
+end 'newLinkUnits'
+
 // link is the executable of the units for the system, with the code reachable from the entry symbol, and the scheduler
 // only when the program needs it (choice). With mapsSymbols it also gives the map of the code's symbols (see
 // symbolMapText), with describesLines the lines of its code (describeLines), and with describes its parts (describeParts).
@@ -595,18 +617,10 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	if foreignParts.count() > 0 and not holdsParts then panic("link: a part of a static library in an image for {platform.name()}, which holds none")
 	var units = laid
 	var copies = InstanceCopies.make(countsCopies)
-	var links = LinkUnitList.create(0)
-	for i in 0 upto units.count() 'units'
-		links.push(newLinkUnit(units.at(i)))
-	end 'units'
-	// Ids count from 1, so that 0 is no definition, and end with the map of the code, the table of wait names, the
+	// The ids past the units' are of the map of the code, the table of wait names, the
 	// code's start and end, the record of the trace facts, the table of foreign functions, the words of the imports, the table of a
 	// foreign worker's stubs, that of the late functions, the tables of the parts, and the parts' start and end.
-	var next = 1 as Count
-	for i in 0 upto links.count() 'ids'
-		links.get(i).firstID = next
-		next = try next + units.at(i).codeSymbols.count() + units.at(i).dataSymbols.count() otherwise panic("link: more symbols than memory")
-	end 'ids'
+	var (links, next) = newLinkUnits(units)
 	let codeMap = next
 	let waitNames = table.successor(codeMap)
 	let codeStart = table.successor(waitNames)
@@ -620,10 +634,7 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	let partsStart = table.successor(partTables)
 	let partsEnd = table.successor(partsStart)
 	var symbols = SymbolIds.new()
-	var defined = LinkTargetList.filled(table.successor(partsEnd), value: LinkTarget.make(LinkTargetKind.linkUndefined, unit: 0, part: 0, offset: 0))
-	for i in 0 upto links.count() 'define'
-		defineSymbols(links, units: units, index: i, symbols: symbols, defined: defined, copies: copies)
-	end 'define'
+	var defined = unitDefinitions(links, units: units, lastID: partsEnd, symbols: symbols, copies: copies)
 	let format = ast.imageFormatOf(platform.system)
 	defineMade(symbols, defined: defined, id: codeMap, kind: LinkTargetKind.linkCodeMap, rt: ir.Rt.rtCodeMap)
 	defineMade(symbols, defined: defined, id: waitNames, kind: LinkTargetKind.linkWaitNames, rt: ir.Rt.rtWaitNames)
@@ -642,10 +653,7 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	let start = codeTarget(symbols, defined: defined, symbol: entry)
 	let settled = substitute(defined, symbols: symbols, substitutes: choice.settled)
 	let saved = substitute(defined, symbols: symbols, substitutes: choice.substitutes)
-	var pending = PendingOptionList.create(0)
-	for option in choice.options 'options'
-		pending.push(PendingOption.make(option.witness.clone(), saved: substitute(defined, symbols: symbols, substitutes: option.substitutes)))
-	end 'options'
+	var pending = pendingOptions(choice.options, symbols: symbols, defined: defined)
 	var refusals = MarkFindings.of(platform.system, ids: defined.count())
 	refusals.seek(symbols, witnesses: choice.witnesses, options: choice.options)
 	let scheduled = markChosen(links, units: units, symbols: symbols, defined: defined, start: start, witnesses: choice.witnesses, saved: saved, pending: pending, refusals: refusals)
@@ -1102,8 +1110,9 @@ end 'markLive'
 // markChosen marks what the entry, start, reaches once the program has the scheduler and the options that its live code needs, and gives
 // whether it has the scheduler. The first mark is of a program of one thread, and ends as soon as it meets a witness of the scheduler:
 // marking only ever adds, so the whole mark has the witness too. The marks of a program with the scheduler give each option its own
-// definitions back, for which the substitutes of pending stand in, as soon as they meet its witness, and only one that has read such a
-// definition is made again.
+// definitions back, for which the substitutes of pending stand in, as soon as they meet its witness, and go on: what the mark has read
+// by a substitute's place it then reaches by its own (reachOwn). Where a substitute may have led the mark to more than itself, another
+// mark begins.
 //
 // The choice does not hang on when a witness is met, since a substitute reaches no witness that what it stands for does not reach too.
 function markChosen(mutates links LinkUnitList, units LinkUnits, symbols SymbolIds, mutates defined LinkTargetList, start LinkTarget, witnesses ast.StringList, saved SavedTargetList, mutates pending PendingOptionList, mutates refusals MarkFindings) returns bool
@@ -1114,6 +1123,7 @@ function markChosen(mutates links LinkUnitList, units LinkUnits, symbols SymbolI
 		forgetLive(links)
 		refusals.begin()
 		var work = LiveSectionList.create(0)
+		var left = LinkTargetList.create(0)
 		reachCode(links, work: work, unit: start.unit, part: start.part)
 		var at = 0 as Count
 		while at < work.count() and not marking 'reach'
@@ -1130,30 +1140,82 @@ function markChosen(mutates links LinkUnitList, units LinkUnits, symbols SymbolI
 			end 'scheduler'
 			if not scheduled and not whole then continue 'reach'
 			let waited = pending.count()
-			let hasRead = takeReached(links, symbols: symbols, defined: defined, pending: pending, refusals: refusals)
-			if hasRead or whole and pending.count() < waited then marking = true
+			let swapped = takeReached(links, symbols: symbols, defined: defined, pending: pending, refusals: refusals)
+			if not scheduled and pending.count() < waited then marking = true
+			if not marking and not reachOwn(links, work: work, swapped: swapped, left: left) then marking = true
 		end 'reach'
+		// The refusals are in the order of a mark that had every definition from its start.
+		if not marking and left.count() > 0 and refusals.any() then marking = true
+		if not marking then forgetUnnamed(links, left: left, defined: defined, refusals: refusals)
 	end 'marks'
 	return scheduled
 end 'markChosen'
 
-// takeReached takes the options whose witness the mark found live out of pending, each symbol of theirs its own again, and gives whether the
-// mark has read one of those symbols.
-function takeReached(links LinkUnitList, symbols SymbolIds, mutates defined LinkTargetList, mutates pending PendingOptionList, refusals MarkFindings) returns bool
-	var hasRead = false
+// ReadSwap is a symbol whose definition a mark read while alone, a substitute's, stood there, and its own.
+type ReadSwap
+	var alone as LinkTarget
+	var own as LinkTarget
+
+	static function make(consumes alone LinkTarget, consumes own LinkTarget) returns ReadSwap
+		return ReadSwap{alone: alone, own: own}
+	end 'make'
+end 'ReadSwap'
+
+typealias ReadSwaps = Array with ReadSwap
+
+// takeReached takes the options whose witness the mark found live out of pending, each symbol of theirs its own again, and gives those
+// of the symbols that the mark has read.
+function takeReached(links LinkUnitList, symbols SymbolIds, mutates defined LinkTargetList, mutates pending PendingOptionList, refusals MarkFindings) returns ReadSwaps
+	var swapped = ReadSwaps.create(0)
 	var waiting = PendingOptionList.create(0)
 	while pending.count() > 0 'options'
 		let option = pending.pop()
 		if hasWitness(links, symbols: symbols, defined: defined, witness: option.witness) 'taken'
+			for one in option.saved 'saved'
+				if refusals.hasRead(one.id) then swapped.push(ReadSwap.make(targetOf(defined, id: one.id).clone(), own: one.target.clone()))
+			end 'saved'
 			restore(defined, saved: option.saved)
-			if refusals.readAny(option.saved) then hasRead = true
 		end 'taken' else 'waits'
 			waiting.push(option)
 		end 'waits'
 	end 'options'
 	pending = waiting
-	return hasRead
+	return swapped
 end 'takeReached'
+
+// reachOwn has a mark go on as if it had read the own definition of each symbol of swapped: it reaches that, and adds the substitute, which
+// another symbol may name too, to left. It gives whether it could, which it can where no substitute refers to anything.
+function reachOwn(mutates links LinkUnitList, mutates work LiveSectionList, swapped ReadSwaps, mutates left LinkTargetList) returns bool
+	for swap in swapped 'judged'
+		if swap.own.kind != LinkTargetKind.linkCode or not refersToNothing(links, t: swap.alone) then return false
+	end 'judged'
+	for swap in swapped 'swapped'
+		reachCode(links, work: work, unit: swap.own.unit, part: swap.own.part)
+		left.push(swap.alone.clone())
+	end 'swapped'
+	return true
+end 'reachOwn'
+
+// refersToNothing is whether t names a section whose code has no reference to another or to data.
+function refersToNothing(links LinkUnitList, t LinkTarget) returns bool
+	if t.kind != LinkTargetKind.linkCode then return false
+	let l = linkAt(links, i: t.unit)
+	let next = table.successor(t.part)
+	return l.sectionAt(t.part).symbolFixups == l.sectionAt(next).symbolFixups and l.sectionAt(t.part).dataFixups == l.sectionAt(next).dataFixups
+end 'refersToNothing'
+
+// forgetUnnamed makes dead each section of left that no symbol which the mark read is defined as any more.
+function forgetUnnamed(mutates links LinkUnitList, left LinkTargetList, defined LinkTargetList, refusals MarkFindings)
+	if left.count() == 0 then return
+	for t in left 'left'
+		try (try links.get(t.unit) otherwise panic("links: index out of range")).liveCode.set(t.part, value: false) otherwise panic("LinkUnit.liveCode: an index past the end")
+	end 'left'
+	for id in 0 upto defined.count() 'named'
+		let now = targetOf(defined, id: id)
+		if now.kind != LinkTargetKind.linkCode or not refusals.hasRead(id) then continue 'named'
+		try (try links.get(now.unit) otherwise panic("links: index out of range")).liveCode.set(now.part, value: true) otherwise panic("LinkUnit.liveCode: an index past the end")
+	end 'named'
+end 'forgetUnnamed'
 
 // markAgain marks what start and the roots reach now, and nothing else.
 function markAgain(mutates links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, start LinkTarget, roots ast.StringList, mutates refusals MarkFindings)
@@ -1236,13 +1298,10 @@ type MarkFindings
 		return exchange(met, value: false)
 	end 'takeMet'
 
-	// readAny is whether the mark read the definition of a symbol of saved.
-	function readAny(saved SavedTargetList) returns bool
-		for one in saved 'saved'
-			if (try read.get(one.id) otherwise panic("MarkFindings.read: an id past the end")) then return true
-		end 'saved'
-		return false
-	end 'readAny'
+	// hasRead is whether the mark read the definition of the symbol of id.
+	function hasRead(id Count) returns bool
+		return try read.get(id) otherwise panic("MarkFindings.read: an id past the end")
+	end 'hasRead'
 
 	function any() returns bool
 		return texts.count() > 0
@@ -1425,6 +1484,15 @@ function liveNamedCode(links LinkUnitList, units LinkUnits, defined LinkTargetLi
 	end 'units'
 	return named
 end 'liveNamedCode'
+
+// unitDefinitions are the definitions of the symbols of the units by their ids, and none of the ids past theirs up to lastID.
+function unitDefinitions(links LinkUnitList, units LinkUnits, lastID Count, mutates symbols SymbolIds, mutates copies InstanceCopies) returns LinkTargetList
+	var defined = LinkTargetList.filled(table.successor(lastID), value: LinkTarget.make(LinkTargetKind.linkUndefined, unit: 0, part: 0, offset: 0))
+	for i in 0 upto links.count() 'define'
+		defineSymbols(links, units: units, index: i, symbols: symbols, defined: defined, copies: copies)
+	end 'define'
+	return defined
+end 'unitDefinitions'
 
 // defineMade defines an entry of the runtime whose place the link itself makes, in no unit, where the image is one that has it.
 function defineMade(mutates symbols SymbolIds, mutates defined LinkTargetList, id Count, kind LinkTargetKind, rt ir.Rt, isMade bool = true)

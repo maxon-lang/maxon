@@ -21,16 +21,21 @@ function sleepingMapSource() returns String
 	return "function main() returns ExitCode\n\tsleep(1)\n\treturn 0 if __Raw.codeAddress(\"twice\") != 0 else 1\nend 'main'\n{twiceSource}"
 end 'sleepingMapSource'
 
+// compileStartFor is the start of a compile for machine with no cache, in process.
+function compileStartFor(machine ast.Target, process TestProcess, compilesRuntime bool, mutates errs diag.ErrorList) returns CompileStart
+	var options = testOptions(process.options(project.findHome(), cache: TestCache.cold))
+	options.target = machine.clone()
+	return CompileStart.alone(options, compilesRuntime: compilesRuntime, errs: errs)
+end 'compileStartFor'
+
 // linkedImageOf is the image of the test of the runtime that source is, linked in memory for machine.
 function linkedImageOf(source String, machine ast.Target, label String) returns backend.Linked
 	var made = TestDirectory.make("code-map", of: "{label}-{machine.name()}")
 	let file = FilePath.joinedSpelling(made.path, name: "mapped.maxon")
 	writeTestFile(file, text: source)
 	let process = TestProcess.start()
-	var options = testOptions(process.options(project.findHome(), cache: TestCache.cold))
-	options.target = machine.clone()
 	var errs = diag.ErrorList.create(0)
-	var start = CompileStart.alone(options, compilesRuntime: true, errs: errs)
+	var start = compileStartFor(machine, process: process, compilesRuntime: true, errs: errs)
 	let compiled = try start.image(ProgramSource.runtimeTest(file.clone()), errs: errs) otherwise 'unlinked'
 		process.ended()
 		panic("{label}, {machine.name()}: {joinErrors(errs)}")

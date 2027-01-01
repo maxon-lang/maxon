@@ -1,0 +1,22 @@
+// The substitutes that the link puts in place of the runtime's own code until a program needs it, held, with the runtime as each target
+// compiles it, to what the link's choice stands on (backend.markChosen): none reaches a witness that the code it stands for does not.
+
+test 'no substitute of the link reaches a witness that the code it stands for does not'
+	let machines = [ast.Target.linuxX64(), ast.Target.windowsX64(), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)] as Array with ast.Target
+	var nowhere = ast.StringList.create(0)
+	for (i, machine) in machines.enumerated() 'targets'
+		let process = TestProcess.start()
+		var errs = diag.ErrorList.create(0)
+		var start = compileStartFor(machine, process: process, compilesRuntime: false, errs: errs)
+		if errs.count() > 0 then panic("{machine.name()}: {joinErrors(errs)}")
+		let judged = backend.judgedSubstitutes(start.p, ready: start.ready.units)
+		process.ended()
+		if judged.alone.count() > 0 then panic("{judged.alone.joined(separator: "\n")}")
+		var missing = ast.StringList.create(0)
+		for symbol in judged.undefined 'undefined'
+			if i == 0 or nowhere.contains(symbol) then missing.push(symbol.clone())
+		end 'undefined'
+		nowhere = missing
+	end 'targets'
+	if nowhere.count() > 0 then panic("no target's runtime defines {nowhere.joined(separator: ", ")}, so nothing here judges the substitutes that they have or call for")
+end 'no substitute of the link reaches a witness that the code it stands for does not'

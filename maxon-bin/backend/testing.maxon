@@ -512,3 +512,123 @@ let inlineBitCount = 16
 // testLiveSymbol is the word in which the test's runtime counts its live boxes, as the real one counts them in each
 // thread's context.
 let testLiveSymbol = "test.live"
+
+// JudgedSubstitutes is what witnessesAlone says of a link's substitutes: alone are the witnesses that one reaches and the code it stands
+// for does not, each in a sentence, and undefined the witnesses, and the symbols with a substitute, that no unit defines, as what one
+// system's runtime alone has is on the others.
+export type JudgedSubstitutes
+	export var alone as ast.StringList
+	export var undefined as ast.StringList
+
+	static function new() returns JudgedSubstitutes
+		return JudgedSubstitutes{alone: ast.StringList.create(0), undefined: ast.StringList.create(0)}
+	end 'new'
+end 'JudgedSubstitutes'
+
+// judgedSubstitutes judges the substitutes of a link of p's target for a build that gives no flag (witnessesAlone), among the units of a
+// program whose main returns at once and ready, the runtime as that target compiles it.
+export function judgedSubstitutes(mutates p ast.Project, ready frozen with UnitList) returns JudgedSubstitutes
+	var unrecorded = ast.TargetReads.none()
+	let platform = p.targetReadBy(unrecorded).clone()
+	let main = "test.main"
+	var program = CodeUnit.new()
+	beginLeafRoutine(program, symbol: main)
+	RoutineOp.ret.emit(program, a: platform.arch)
+	var options = RuntimeOptions.make(false)
+	options.servesForeign = true
+	var shares = table.Shares.make(options.forcedSharing)
+	let linked = accepted(linkStamped(p, modules: [program] as UnitList, ready: ready, entry: main, options: options, stamp: ImageStamp.unnamed(), coverage: CoveragePlan.off, heapProfile: HeapProfiling.off, shares: shares, mapsSymbols: false, describes: false, foreignParts: ForeignParts.create(0)))
+	let work = try linked.leavings.works.get(0) otherwise panic("a link for {platform.name()} that kept nothing of its work")
+	return witnessesAlone(work.units, choice: schedulerChoice(false, countsBoundsTests: false, covers: false, forModel: false, keepsEntryChecks: false), platform: platform)
+end 'judgedSubstitutes'
+
+// witnessesAlone judges each substitute of the scheduler and of the options of choice: one that reaches a witness which the code it stands
+// for does not would have the choice hang on how far a mark has come (markChosen). Each is asked with the scheduler's substitutes in
+// place and with its own code there, and so with the options'.
+function witnessesAlone(units LinkUnits, choice SchedulerChoice, platform ast.Target) returns JudgedSubstitutes
+	var work = SwapWork.of(units, settled: choice.settled, platform: platform)
+	var judged = JudgedSubstitutes.new()
+	var sought = choice.witnesses.clone()
+	var swaps = choice.substitutes.clone()
+	for option in choice.options 'options'
+		swaps.append(option.substitutes.clone())
+		match option.witness 'witness'
+			entry(reached) then sought.push(ir.rtSymbol(reached))
+			standIn then continue 'options'
+		end 'witness'
+	end 'options'
+	for swap in swaps 'named'
+		sought.push(swap.symbol.clone())
+	end 'named'
+	for symbol in sought 'undefined'
+		if lookupSymbol(work.symbols, symbol: symbol) == 0 then judged.undefined.push(symbol.clone())
+	end 'undefined'
+	for schedulerStands in [true, false] as BoolList 'scheduler'
+		for optionsStand in [true, false] as BoolList 'optional'
+			var defined = work.own.clone()
+			if schedulerStands then _ = substitute(defined, symbols: work.symbols, substitutes: choice.substitutes)
+			for option in choice.options 'options'
+				if optionsStand then _ = substitute(defined, symbols: work.symbols, substitutes: option.substitutes)
+			end 'options'
+			for swap in swaps 'swaps'
+				if judged.undefined.contains(swap.symbol) then continue 'swaps'
+				let alone = work.witnessesFrom(swap.alone, units: units, defined: defined, choice: choice, schedulerStands: schedulerStands)
+				if alone.count() == 0 then continue 'swaps'
+				let own = work.witnessesFrom(swap.symbol, units: units, defined: defined, choice: choice, schedulerStands: schedulerStands)
+				for witness in alone 'witnesses'
+					let text = "{platform.name()}: {swap.alone} reaches the witness {witness}, and {swap.symbol}, for which it stands, does not"
+					if not own.contains(witness) and not judged.alone.contains(text) then judged.alone.push(text)
+				end 'witnesses'
+			end 'swaps'
+		end 'optional'
+	end 'scheduler'
+	return judged
+end 'witnessesAlone'
+
+// SwapWork is the tables of a link of units whose marks begin at any symbol: own are the definitions of the symbols, but for the settled
+// substitutes, which stand whatever a program reaches.
+type SwapWork
+	var links as LinkUnitList
+	var symbols as SymbolIds
+	var own as LinkTargetList
+	var system as ast.TargetSystem
+
+	static function of(units LinkUnits, settled SubstituteList, platform ast.Target) returns SwapWork
+		var (links, next) = newLinkUnits(units)
+		let traceFacts = next
+		let foreignFunctions = table.successor(traceFacts)
+		let foreignRoleStubs = table.successor(foreignFunctions)
+		var symbols = SymbolIds.new()
+		var copies = InstanceCopies.make(false)
+		var own = unitDefinitions(links, units: units, lastID: foreignRoleStubs, symbols: symbols, copies: copies)
+		// The places that the link makes from which a mark goes on.
+		defineMade(symbols, defined: own, id: traceFacts, kind: LinkTargetKind.linkTraceFacts, rt: ir.Rt.rtTraceFacts)
+		defineMade(symbols, defined: own, id: foreignFunctions, kind: LinkTargetKind.linkForeignFunctions, rt: ir.Rt.rtForeignFunctionsTable)
+		defineMade(symbols, defined: own, id: foreignRoleStubs, kind: LinkTargetKind.linkForeignRoleStubs, rt: ir.Rt.rtForeignRoleStubs)
+		_ = substitute(own, symbols: symbols, substitutes: settled)
+		return SwapWork{links: links, symbols: symbols, own: own, system: platform.system}
+	end 'of'
+
+	// witnessesFrom are the witnesses that the code of symbol itself reaches where every other symbol is as defined says: the options', and
+	// the scheduler's where its substitutes stand, since a program that has it looks for it no more.
+	function witnessesFrom(mutates self, symbol String, units LinkUnits, defined LinkTargetList, choice SchedulerChoice, schedulerStands bool) returns ast.StringList
+		var reached = ast.StringList.create(0)
+		var refusals = MarkFindings.of(system, ids: defined.count())
+		forgetLive(links)
+		markLive(links, units: units, symbols: symbols, defined: defined, start: codeTarget(symbols, defined: own, symbol: symbol), refusals: refusals)
+		for option in choice.options 'options'
+			if hasWitness(links, symbols: symbols, defined: defined, witness: option.witness) then reached.push(witnessText(option.witness))
+		end 'options'
+		for witness in choice.witnesses 'scheduler'
+			if schedulerStands and reaches(links, symbols: symbols, defined: defined, symbol: witness) then reached.push(witness.clone())
+		end 'scheduler'
+		return reached
+	end 'witnessesFrom'
+end 'SwapWork'
+
+function witnessText(witness ir.LinkWitness) returns String
+	return match witness 'witness'
+		entry(reached) gives ir.rtSymbol(reached)
+		standIn gives "of a function that stands for C"
+	end 'witness'
+end 'witnessText'

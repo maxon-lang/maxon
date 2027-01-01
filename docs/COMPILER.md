@@ -13963,8 +13963,11 @@ linked where a live section says `standsForC` (`LinkWitness.standIn`).
 whether a program runs the scheduler (`SchedulerChoice`): it marks the live code from the entry as for a program of one
 thread, with each of the scheduler's routines that code outside it names linked to its single-thread form, and the
 program uses the scheduler when that code reaches `rt.stackSwitch`. That first mark of the live code ends as soon as it
-meets such a witness (`markChosen`), and a second one marks the program with the scheduler, which takes each other part of the runtime
-as it meets the part's own witness. Running a green thread and leaving one are the only
+meets such a witness (`markChosen`), and another marks the program with the scheduler. Each other part of the runtime (`LinkOption`) whose witness
+is live where the first mark ends is taken there, and the rest as the mark with the scheduler meets theirs: it goes on with the
+part's own code, but where a substitute that it has read refers to anything, which makes it begin again. A program without the scheduler is marked
+whole, and again for the parts that it takes. The choice does not hang on when a witness is met, since no substitute reaches a witness that the
+code it stands for does not (`maxon-bin/driver/linksubstitutes.maxtest` holds each target's runtime to that). Running a green thread and leaving one are the only
 switches of a stack, so a send, an `async` call, an `await`, `sleep`, `Scheduler.yield()`, a run of a child process (its pipes and its exit are waited for on green threads) and whatever comes to start
 or park a green thread reach it, in whichever function or module they are, as does `Scheduler.processorCount()`, which reads the
 count from the scheduler's record and so makes the record, whose monitor hands processors to threads. Printing, files,
