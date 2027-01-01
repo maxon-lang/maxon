@@ -12,11 +12,11 @@ type RelatedStudied
 	export var slots as RelatedSeens
 	export var calls as RelatedSeens
 	export var loops as RelatedSeens
-	// dead are the statements whose test no run can meet.
-	var dead as project.CountList
+	// pruned are the changes that stand where no run comes and that nothing proves there.
+	var pruned as project.CountList
 
-	static function make(consumes drawn RelatedFunction, consumes removed RelatedFlags, consumes slots RelatedSeens, consumes calls RelatedSeens, consumes loops RelatedSeens, consumes dead project.CountList) returns RelatedStudied
-		return RelatedStudied{drawn: drawn, removed: removed, slots: slots, calls: calls, loops: loops, dead: dead}
+	static function make(consumes drawn RelatedFunction, consumes removed RelatedFlags, consumes slots RelatedSeens, consumes calls RelatedSeens, consumes loops RelatedSeens, consumes pruned project.CountList) returns RelatedStudied
+		return RelatedStudied{drawn: drawn, removed: removed, slots: slots, calls: calls, loops: loops, pruned: pruned}
 	end 'make'
 
 	function isRemoved(which Count) returns bool
@@ -27,13 +27,12 @@ type RelatedStudied
 		return not self.isRemoved(which) and isUsable(self.drawn.slotAt(which), seen: seenAt(self.slots, at: which))
 	end 'isWritten'
 
-	// prune puts a line that only prints where a test stands that no run can meet. What the checker knows past such a
-	// test follows rules of its own, which the walk does not, so none is written.
+	// prune puts a line that only prints where a pruned change stands.
 	function prune(mutates self) returns bool
-		for at in self.dead 'dead'
+		for at in self.pruned 'changes'
 			try self.drawn.nodes.set(at, value: RelatedNode.shown(reported("0"))) otherwise panic("fuzz: a node past the tree")
-		end 'dead'
-		return not self.dead.isEmpty()
+		end 'changes'
+		return not self.pruned.isEmpty()
 	end 'prune'
 
 	// remove takes out every slot with an effect that nothing can write, and says whether it took any.
@@ -65,6 +64,8 @@ end 'RelatedStudied'
 typealias RelatedStudies = Array with RelatedStudied
 
 function isUsable(slot RelatedSlot, seen RelatedSeen) returns bool
+	// No run refutes what stands where none comes, so only what is proven there is written.
+	if seen.dead then return seen.outerKnown
 	if not seen.reached then return false
 	if slot.inner.isOperation() and not seen.innerKnown and not seen.innerFailed then return false
 	return seen.outerKnown or seen.outerFailed
@@ -85,10 +86,10 @@ function walkedRelated(drawn RelatedFunction, held Count, removed RelatedFlags, 
 	var runner = RelatedRunner.make(drawn.clone(), removed: removed.clone(), slots: study.slots.clone(), calls: study.calls.clone(), loops: study.loops.clone())
 	var rng = Rand.new(seed)
 	runner.runAll(rng, held: held)
-	return RelatedStudied.make(drawn.clone(), removed: removed.clone(), slots: runner.slots.clone(), calls: runner.calls.clone(), loops: runner.loops.clone(), dead: study.dead.clone())
+	return RelatedStudied.make(drawn.clone(), removed: removed.clone(), slots: runner.slots.clone(), calls: runner.calls.clone(), loops: runner.loops.clone(), pruned: study.pruned.clone())
 end 'walkedRelated'
 
-// studied is the function with no test that cannot be met, and every slot that has an effect either written or removed:
+// studied is the function with nothing pruned left in it, and every slot that has an effect either written or removed:
 // taking either out changes what holds after it, so it is walked and run again until none is.
 function studied(drawn RelatedFunction, held Count, seed Count) returns RelatedStudied
 	var removed = RelatedFlags.create(0)
@@ -120,6 +121,8 @@ function countChances(fn RelatedStudied, among Count, mutates plantings RelatedP
 	for which in 0 upto fn.drawn.slots.count() 'slots'
 		if not fn.isWritten(which) then continue
 		let seen = seenAt(fn.slots, at: which)
+		// Where no run comes, neither rule has a run to show it broken.
+		if seen.dead then continue
 		// An inner operation loses its `try` only under a bare outer one: a `try` around both takes one type of failure, and
 		// where the inner one always fails it takes no other.
 		if fn.drawn.slotAt(which).inner.isOperation() and (seen.innerKnown or seen.outerKnown) 'inner'
@@ -310,7 +313,7 @@ type RelatedPage
 
 	function writeCall(mutates self, which Count, mutates out StringList)
 		let seen = seenAt(self.fn.calls, at: which)
-		if (seen.reached and seen.outerKnown) or self.breaksCall(which) then out.push(self.fn.drawn.callAt(which).text.clone())
+		if ((seen.reached or seen.dead) and seen.outerKnown) or self.breaksCall(which) then out.push(self.fn.drawn.callAt(which).text.clone())
 	end 'writeCall'
 
 	function noteAssigned(mutates self, action RelatedAction)
@@ -338,6 +341,7 @@ type RelatedPage
 			clearItems or
 			growItems or
 			elementOther or
+			replaceInner or
 			eachBox or
 			eachCleared or
 			eachGrown or

@@ -614,6 +614,7 @@ function guardSide(mutates st States, x Place, dx ast.I128, op String, y SidePla
 		placed(py) then relateShifted(st, x: x, dx: dx, op: op, y: py, dy: dy, exact: exact)
 		constant then break
 	end 'y'
+	if st.listAt(theState).past > 0 then return
 	let cur = spanOf(st, p: x)
 	refineGuarded(st, x: x, cur: cur, next: comparedSpan(cur, op: op, other: other, dx: dx, exact: exact))
 end 'guardSide'
@@ -626,7 +627,7 @@ end 'refineGuarded'
 
 function relateShifted(mutates st States, x Place, dx ast.I128, op String, y Place, dy ast.I128, exact bool)
 	if let gap = try comparedGap(op, dx: dx, dy: dy, exact: exact) 'gap'
-		st.record(theState, hi: x, lo: y, gap: gap)
+		st.relate(theState, hi: x, lo: y, gap: gap)
 	end 'gap'
 end 'relateShifted'
 
@@ -1500,6 +1501,69 @@ test 'states past a test that no value meets keep the groups of what it does not
 		end 'kept'
 	end 'ways'
 end 'states past a test that no value meets keep the groups of what it does not test, and hold new ones of what it does'
+
+// contradictionTop is past what any values need to keep every relation and test of the states below, whose gaps and offsets are small.
+let contradictionTop = 8 as Count
+
+// someValueMeets is whether some a, count(c) and n keep the facts of st and have 'x op y + dy'.
+function someValueMeets(st States, x Count, op String, y Count, dy FullRangeInt) returns bool
+	let bounds = Bounds.of(st, derive: false, places: quantityPlaces())
+	var v = Ints.create(quantities)
+	let lo = Ints.create(quantities)
+	var tops = Ints.create(quantities)
+	for q in sideQuantities() 'free'
+		try tops.set(q, value: contradictionTop) otherwise panic("rules: no element {q} in tops")
+	end 'free'
+	var more = true
+	while more 'each'
+		if bounds.broken(v) == "" 'kept'
+			let right = try signed(try v.get(y) otherwise panic("v: index out of range")) + dy otherwise panic("rules: a sum past the word")
+			if comparesSigned(signed(try v.get(x) otherwise panic("v: index out of range")), op: op, y: right) then return true
+		end 'kept'
+		more = nextValuation(v, lo: lo, hi: tops)
+	end 'each'
+	return false
+end 'someValueMeets'
+
+// contradictionStates are states of no known span: a chain of two relations through the three quantities in either order, or two of
+// them a constant apart with one relation to the third.
+function contradictionStates() returns Abstracts
+	let spans = spanChoices()
+	let pairs = relationPairs(sideQuantities())
+	var out = Abstracts.create(0)
+	appendTwoRelations(out, spans: spans, pairs: pairs, firstGap: gapBias - 1, pastGap: gapBias + 2)
+	for tied in pairs 'tied'
+		for by in 0 to 2 'by'
+			for related in pairs 'related'
+				var st = startState(spans, pick: Ints.create(quantities))
+				st.equate(theState, v: quantityPlace(tied / quantities), w: quantityPlace(tied mod quantities), by: ast.I128.fromCount(by))
+				relateChoice(st, pair: related, gap: gapBias)
+				out.push(st)
+			end 'related'
+		end 'by'
+	end 'tied'
+	return out
+end 'contradictionStates'
+
+test 'a test that no value meets, by how places compare, leaves a state that a path reaches with no path'
+	let qs = sideQuantities()
+	for start in contradictionStates() 'states'
+		// A state that no value meets before the test is none that a path reaches.
+		if not someValueMeets(start, x: 0 as Count, op: "==", y: 0 as Count, dy: 0) then continue 'states'
+		for x in qs 'x'
+			for y in qs 'y'
+				if x == y then continue 'y'
+				for op in ["<", "<=", ">", ">=", "=="] 'ops'
+					for dy in -1 to 1 'moved'
+						let after = applied(start, op: Op.shifted(x, dx: 0, op: op.clone(), y: y, dy: dy, wraps: false))
+						let dead = after.listAt(theState).past > 0
+						if dead == someValueMeets(start, x: x, op: op, y: y, dy: dy) then panic("rules: {quantityText(quantityPlace(x))} {op} {quantityText(quantityPlace(y))} + {dy} from {stateText(start)} gives {stateText(after)}, with no path: {dead}")
+					end 'moved'
+				end 'ops'
+			end 'y'
+		end 'x'
+	end 'states'
+end 'a test that no value meets, by how places compare, leaves a state that a path reaches with no path'
 
 function checkJoins(starts Abstracts, u Universe)
 	var v = Ints.create(quantities)

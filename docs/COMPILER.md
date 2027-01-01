@@ -801,7 +801,9 @@ them, facts that a group of names holds and relations between two names, what a 
 after a branch, loops whose bodies change what was known, returns and breaks in the middle, and calls of functions with
 clauses on their parameters. It knows a part of what the checker knows, never more, and runs each function over inputs of
 its own: it writes bare only an operation that it proves, writes a `try` only around one that a run made fail, and leaves out
-the rest. Its rules of refusal are those of `RelatedBreak` (`maxon-bin/dev/fuzz/compareranges.maxon`).
+the rest. It writes a test that no run can meet as any other. Where it knows that no run comes, it takes only the types and the
+last comparison of the test for known, writes bare what those prove, leaves out everything else and breaks no rule there. Its
+rules of refusal are those of `RelatedBreak` (`maxon-bin/dev/fuzz/compareranges.maxon`).
 
 To add a generator, add a member to `CompareGenerator`
 (`maxon-bin/dev/compare.maxon`) with its library file and the program it draws. A run of about 2,000 seeds takes some

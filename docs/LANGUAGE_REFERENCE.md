@@ -1250,8 +1250,10 @@ there is no run-time range panic for an operation a program wrote.
 - A count or a length that the library's collections give (`count()`, `byteLength()`) is proven below 2^62, so small
   arithmetic on it, such as `items.count() + 1`, needs no `try`.
 - A branch that can never run is checked like any other. Under `let level = 0 as Count`, the code of `if level > 2` is judged as if
-  the value of `level` were not known: what was tested before it still holds there, and arithmetic, a cast, an access of a collection
-  or a call with a `requires` clause that nothing proves needs a guard or a `try` as anywhere else.
+  the value of `level` were not known: what was tested before it still holds there unless the test contradicts it, and the test
+  itself holds. So after `if a > b then return 0`, the code of `if a > b` knows that `a > b`, and no longer that `a <= b`.
+  Arithmetic, a cast, an access of a collection or a call with a `requires` clause that nothing proves there needs a guard or a
+  `try` as anywhere else.
 - What follows, in its block, a call that never comes back, or an `if` with `else`, a `match` or a `try` block that ends on every
   path, is not compiled. Its names and types are checked, an assignment to a `let` and a `match` that misses a case among them, but
   not what only a run can meet: whether an index, a divisor, a range or a `requires` clause is proven, whether a failure has its

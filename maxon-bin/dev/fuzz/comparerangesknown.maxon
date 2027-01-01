@@ -16,8 +16,10 @@ type RelatedKnown
 	// related says that `x - y >= gaps` is known, at x * size + y.
 	var related as RelatedFlags
 	var gaps as RelatedNumbers
-	// impossible is whether two tests on the way here contradict each other, so no run comes this way.
+	// impossible is whether what was said here contradicts itself.
 	var impossible as bool
+	// dead is whether no run comes this way.
+	var dead as bool
 
 	static function new(places RelatedPlaces) returns RelatedKnown
 		var limits = RelatedFlags.create(0)
@@ -38,8 +40,19 @@ type RelatedKnown
 			ties.push(false)
 			least.push(0)
 		end 'pairs'
-		return RelatedKnown{size: places.count(), bounded: limits, narrows: narrows, relates: relates, low: lows, high: highs, related: ties, gaps: least, impossible: false}
+		return RelatedKnown{size: places.count(), bounded: limits, narrows: narrows, relates: relates, low: lows, high: highs, related: ties, gaps: least, impossible: false, dead: false}
 	end 'new'
+
+	// unreached is what is known where no run comes, before anything is said there: what the types say.
+	static function unreached(places RelatedPlaces) returns RelatedKnown
+		var known = RelatedKnown.new(places)
+		known.dead = true
+		return known
+	end 'unreached'
+
+	function isDead() returns bool
+		return self.dead
+	end 'isDead'
 
 	function pair(x Count, y Count) returns Count
 		return try x * self.size + y otherwise panic("fuzz: a pair past a Count")
@@ -81,7 +94,7 @@ type RelatedKnown
 	end 'setRelated'
 
 	function copied() returns RelatedKnown
-		return RelatedKnown{size: self.size, bounded: self.bounded.clone(), narrows: self.narrows.clone(), relates: self.relates.clone(), low: self.low.clone(), high: self.high.clone(), related: self.related.clone(), gaps: self.gaps.clone(), impossible: self.impossible}
+		return RelatedKnown{size: self.size, bounded: self.bounded.clone(), narrows: self.narrows.clone(), relates: self.relates.clone(), low: self.low.clone(), high: self.high.clone(), related: self.related.clone(), gaps: self.gaps.clone(), impossible: self.impossible, dead: self.dead}
 	end 'copied'
 
 	// forget drops all that is known of the place. What was known of two others through it stays, each chain being followed
@@ -100,8 +113,7 @@ type RelatedKnown
 		end 'places'
 	end 'forgetAll'
 
-	// forgetEverything is what is known where two tests contradict each other, which claims nothing there or after: the
-	// checker keeps by rules of its own what it knows of code that never runs.
+	// forgetEverything is what is known where what is said contradicts itself, which claims nothing (RelatedStudy.entered).
 	function forgetEverything(mutates self)
 		for at in 0 upto self.size 'places'
 			self.forget(at)
@@ -423,6 +435,28 @@ end 'RelatedKnown'
 
 typealias RelatedKnowns = Array with RelatedKnown
 
+// lastTested is the atom that holds where no run meets the condition given as truth: the checker narrows atom by atom, and
+// one that contradicts what is known displaces it, so the last one stays. A condition that failed or held as one of two
+// says no atom.
+function lastTested(condition RelatedCondition, truth bool) returns RelatedAtom throws Miss
+	match condition 'condition'
+		every(atoms) then return try lastOfEvery(atoms, truth: truth)
+		denied(atoms) then return try lastOfEvery(atoms, truth: not truth)
+		either(_, second) then return try lastOfEither(second, truth: truth)
+	end 'condition'
+end 'lastTested'
+
+function lastOfEither(second RelatedAtom, truth bool) returns RelatedAtom throws Miss
+	if truth then throw Miss.notFound
+	return second.denied()
+end 'lastOfEither'
+
+function lastOfEvery(atoms RelatedAtoms, truth bool) returns RelatedAtom throws Miss
+	if not truth and atoms.count() != 1 then throw Miss.notFound
+	let last = try atoms.last() otherwise panic("fuzz: a condition of no test")
+	return last.clone() if truth else last.denied()
+end 'lastOfEvery'
+
 // joinedKnown is what holds where the paths meet, of which there is at least one.
 function joinedKnown(paths RelatedKnowns) returns RelatedKnown
 	let first = try paths.get(0) otherwise panic("fuzz: no path meets")
@@ -525,5 +559,6 @@ function actionChange(action RelatedAction, places RelatedPlaces) returns Relate
 		eachBox or
 		eachCleared or
 		eachGrown then return RelatedChange.new()
+		replaceInner(_) then return RelatedChange.new()
 	end 'action'
 end 'actionChange'

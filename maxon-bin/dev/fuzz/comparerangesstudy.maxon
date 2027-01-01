@@ -20,11 +20,11 @@ type RelatedStudy
 	export var calls as RelatedSeens
 	export var loops as RelatedSeens
 	var frames as RelatedFrames
-	// dead are the statements whose test cannot be met where they stand.
-	export var dead as project.CountList
+	// pruned are the changes that stand where no run comes and that nothing proves there.
+	export var pruned as project.CountList
 
 	static function make(consumes removed RelatedFlags, consumes slots RelatedSeens, consumes calls RelatedSeens, consumes loops RelatedSeens) returns RelatedStudy
-		return RelatedStudy{removed: removed, slots: slots, calls: calls, loops: loops, frames: RelatedFrames.create(0), dead: project.CountList.create(0)}
+		return RelatedStudy{removed: removed, slots: slots, calls: calls, loops: loops, frames: RelatedFrames.create(0), pruned: project.CountList.create(0)}
 	end 'make'
 
 	function isRemoved(which Count) returns bool
@@ -69,11 +69,11 @@ type RelatedStudy
 		if not self.onlyReads(fn, node: node) then known.forgetAll(elementPlaces(fn.places))
 		match node 'node'
 			slot(which) then self.stepSlot(fn, which: which, known: known)
-			act(_, action) then self.stepAction(fn, action: action, known: known)
+			act(_, action) then self.stepAction(fn, at: at, action: action, known: known)
 			shown then return true
-			branch(condition, taken, other) then return self.stepBranch(fn, at: at, condition: condition, taken: taken, other: other, known: known)
-			guard(condition, exit) then self.stepGuard(at, condition: condition, exit: exit, known: known)
-			loop(which) then self.stepLoop(fn, at: at, which: which, known: known)
+			branch(condition, taken, other) then return self.stepBranch(fn, condition: condition, taken: taken, other: other, known: known)
+			guard(condition, exit) then self.stepGuard(fn, condition: condition, exit: exit, known: known)
+			loop(which) then self.stepLoop(fn, which: which, known: known)
 			cases(arms) then return self.stepCases(fn, arms: arms, known: known)
 			leave(exit) then return self.stepLeave(exit, known: known)
 			call(which) then self.stepCall(fn, which: which, known: known)
@@ -81,32 +81,52 @@ type RelatedStudy
 		return true
 	end 'step'
 
-	// split is what a run knows where the test holds and where it fails. Where a run that knows what `known` holds cannot
-	// come one of the two ways, the statement at `at` is marked and it throws.
-	function split(mutates self, at Count, condition RelatedCondition, known RelatedKnown) returns (RelatedKnown, RelatedKnown) throws Miss
+	// split is what is known where the test holds and where it fails.
+	function split(fn RelatedFunction, condition RelatedCondition, known RelatedKnown) returns (RelatedKnown, RelatedKnown)
 		var whenTrue = known.copied()
 		whenTrue.assume(condition, truth: true)
 		var whenFalse = known.copied()
 		whenFalse.assume(condition, truth: false)
-		if not known.impossible and (whenTrue.impossible or whenFalse.impossible) 'never'
-			self.dead.push(at)
-			throw Miss.notFound
-		end 'never'
-		return (whenTrue, whenFalse)
+		return (self.entered(fn, before: known, after: whenTrue, condition: condition, truth: true), self.entered(fn, before: known, after: whenFalse, condition: condition, truth: false))
 	end 'split'
 
-	function stepBranch(mutates self, fn RelatedFunction, at Count, condition RelatedCondition, taken project.CountList, other project.CountList, mutates known RelatedKnown) returns bool
-		var (whenTrue, whenFalse) = try self.split(at, condition: condition, known: known) otherwise return true
+	// entered is what is known past a test of the condition, which made after of before: after itself, or, where no run
+	// comes that way, what the types and the last atom of the test say. The checker keeps more there by rules of its own,
+	// which the walk does not follow.
+	function entered(fn RelatedFunction, before RelatedKnown, consumes after RelatedKnown, condition RelatedCondition, truth bool) returns RelatedKnown
+		if not before.isDead() and not after.impossible then return after
+		var told = RelatedKnown.unreached(fn.places)
+		if let atom = try lastTested(condition, truth: truth) 'one'
+			told.assumeAtom(atom)
+		end 'one'
+		return RelatedKnown.unreached(fn.places) if told.impossible else told
+	end 'entered'
+
+	// met is what is known where the paths of a statement meet, which began where before was known: a path that no run
+	// comes by tells nothing of one that a run does.
+	function met(fn RelatedFunction, before RelatedKnown, paths RelatedKnowns) returns RelatedKnown
+		var reached = RelatedKnowns.create(0)
+		if not before.isDead() 'live'
+			for path in paths 'paths'
+				if not path.isDead() then reached.push(path.copied())
+			end 'paths'
+		end 'live'
+		if reached.count() == 0 then return RelatedKnown.unreached(fn.places)
+		return joinedKnown(reached)
+	end 'met'
+
+	function stepBranch(mutates self, fn RelatedFunction, condition RelatedCondition, taken project.CountList, other project.CountList, mutates known RelatedKnown) returns bool
+		var (whenTrue, whenFalse) = self.split(fn, condition: condition, known: known)
 		var paths = RelatedKnowns.create(0)
 		if self.walk(fn, list: taken, known: whenTrue) then paths.push(whenTrue.copied())
 		if self.walk(fn, list: other, known: whenFalse) then paths.push(whenFalse.copied())
 		if paths.count() == 0 then return false
-		known = joinedKnown(paths)
+		known = self.met(fn, before: known, paths: paths)
 		return true
 	end 'stepBranch'
 
-	function stepGuard(mutates self, at Count, condition RelatedCondition, exit RelatedExit, mutates known RelatedKnown)
-		let (leaving, staying) = try self.split(at, condition: condition, known: known) otherwise return
+	function stepGuard(mutates self, fn RelatedFunction, condition RelatedCondition, exit RelatedExit, mutates known RelatedKnown)
+		let (leaving, staying) = self.split(fn, condition: condition, known: known)
 		self.leave(exit, known: leaving)
 		known = staying.copied()
 	end 'stepGuard'
@@ -118,7 +138,7 @@ type RelatedStudy
 			if self.walk(fn, list: [arm] as project.CountList, known: inside) then paths.push(inside.copied())
 		end 'arms'
 		if paths.count() == 0 then return false
-		known = joinedKnown(paths)
+		known = self.met(fn, before: known, paths: paths)
 		return true
 	end 'stepCases'
 
@@ -129,6 +149,7 @@ type RelatedStudy
 
 	function stepCall(mutates self, fn RelatedFunction, which Count, known RelatedKnown)
 		var seen = seenAt(self.calls, at: which)
+		seen.dead = known.isDead()
 		seen.outerKnown = known.knowsAtoms(fn.callAt(which).clause)
 		setSeen(self.calls, at: which, seen: seen)
 	end 'stepCall'
@@ -156,6 +177,7 @@ type RelatedStudy
 		if self.isRemoved(which) then return
 		let slot = fn.slotAt(which)
 		var seen = seenAt(self.slots, at: which)
+		seen.dead = known.isDead()
 		seen.innerKnown = match slot.inner 'inner'
 			none gives true
 			operation(inner) gives known.knowsAll(inner.facts)
@@ -165,7 +187,17 @@ type RelatedStudy
 		applySlot(fn, slot: slot, proven: seen.outerKnown, known: known)
 	end 'stepSlot'
 
-	function stepAction(mutates self, fn RelatedFunction, action RelatedAction, mutates known RelatedKnown)
+	function stepAction(mutates self, fn RelatedFunction, at Count, action RelatedAction, mutates known RelatedKnown)
+		// A change of an element reads it, which is proven where no run comes too.
+		if known.isDead() 'unreached'
+			if let index = try indexRead(action) 'element'
+				let size = try sizePlaces(fn.places, list: RelatedList.boxes.index()).get(0) otherwise panic("fuzz: a collection with no size")
+				if not known.knowsApart(RelatedOperand.place(size), right: RelatedOperand.place(index), gap: 1) 'unproven'
+					self.pruned.push(at)
+					return
+				end 'unproven'
+			end 'element'
+		end 'unreached'
 		let change = actionChange(action, places: fn.places)
 		for at in change.raised 'raised'
 			known.shift(at, offset: 1)
@@ -195,6 +227,7 @@ type RelatedStudy
 			clearItems or
 			growItems or
 			elementOther or
+			replaceInner or
 			eachBox or
 			eachCleared or
 			eachGrown or
@@ -245,21 +278,20 @@ type RelatedStudy
 	end 'writtenByLoop'
 
 	// stepLoop knows at the head of a loop what held before it, of what no statement of its body changes.
-	function stepLoop(mutates self, fn RelatedFunction, at Count, which Count, mutates known RelatedKnown)
+	function stepLoop(mutates self, fn RelatedFunction, which Count, mutates known RelatedKnown)
 		let loop = fn.loopAt(which)
 		let changed = self.written(fn, list: loop.body)
 		var head = known.copied()
 		head.forgetAll(changed)
 		match loop.form 'form'
-			guarded(condition) then self.stepGuarded(fn, at: at, which: which, condition: condition, head: head, known: known)
-			counted(index, first, past) then self.stepCounted(fn, at: at, loop: loop, index: index, first: first, past: past, changed: changed, head: head, known: known)
+			guarded(condition) then self.stepGuarded(fn, which: which, condition: condition, head: head, known: known)
+			counted(index, first, past) then self.stepCounted(fn, loop: loop, index: index, first: first, past: past, changed: changed, head: head, known: known)
 			elements(index, _) then self.stepElements(fn, loop: loop, index: index, head: head, known: known)
 			boxes then known = self.walkEach(fn, loop: loop, head: head, inside: head.copied())
 		end 'form'
 	end 'stepLoop'
 
-	function stepGuarded(mutates self, fn RelatedFunction, at Count, which Count, condition RelatedCondition, head RelatedKnown, mutates known RelatedKnown)
-		_ = try self.split(at, condition: condition, known: head) otherwise return
+	function stepGuarded(mutates self, fn RelatedFunction, which Count, condition RelatedCondition, head RelatedKnown, mutates known RelatedKnown)
 		let loop = fn.loopAt(which)
 		var holds = loop.invariant.count() > 0 and known.knowsAtoms(loop.invariant)
 		var walked = self.walkGuarded(fn, loop: loop, condition: condition, head: head, assumed: holds)
@@ -274,21 +306,21 @@ type RelatedStudy
 		if holds then after.assumeAll(loop.invariant)
 		after.assume(condition, truth: false)
 		var paths = walked.0.breaks.clone()
-		paths.push(after)
-		known = joinedKnown(paths)
+		paths.push(self.entered(fn, before: head, after: after, condition: condition, truth: false))
+		known = self.met(fn, before: head, paths: paths)
 	end 'stepGuarded'
 
-	function stepCounted(mutates self, fn RelatedFunction, at Count, loop RelatedLoop, index Count, first RelatedOperand, past RelatedOperand, changed project.CountList, head RelatedKnown, mutates known RelatedKnown)
+	function stepCounted(mutates self, fn RelatedFunction, loop RelatedLoop, index Count, first RelatedOperand, past RelatedOperand, changed project.CountList, head RelatedKnown, mutates known RelatedKnown)
 		var start = head.copied()
 		start.forget(index)
+		let bounded = not changed.contains(index) and isUnchanged(first, changed: changed) and isUnchanged(past, changed: changed)
 		var inside = start.copied()
-		if not changed.contains(index) and isUnchanged(first, changed: changed) and isUnchanged(past, changed: changed) 'bounded'
-			boundIndex(inside, index: index, first: first, past: past)
-			if inside.impossible and not start.impossible 'never'
-				self.dead.push(at)
-				return
-			end 'never'
-		end 'bounded'
+		if bounded then boundIndex(inside, index: index, first: first, past: past)
+		if start.isDead() or inside.impossible 'never'
+			inside = RelatedKnown.unreached(fn.places)
+			if bounded then boundIndex(inside, index: index, first: first, past: past)
+			if inside.impossible then inside = RelatedKnown.unreached(fn.places)
+		end 'never'
 		known = self.walkEach(fn, loop: loop, head: start, inside: inside)
 	end 'stepCounted'
 
@@ -309,9 +341,10 @@ type RelatedStudy
 	// walkGuarded walks the body of a while loop and says whether its invariant holds again wherever the body goes back
 	// to the test.
 	function walkGuarded(mutates self, fn RelatedFunction, loop RelatedLoop, condition RelatedCondition, head RelatedKnown, assumed bool) returns (RelatedFrame, bool)
-		var inside = head.copied()
-		if assumed then inside.assumeAll(loop.invariant)
-		inside.assume(condition, truth: true)
+		var holding = head.copied()
+		if assumed then holding.assumeAll(loop.invariant)
+		holding.assume(condition, truth: true)
+		var inside = self.entered(fn, before: head, after: holding, condition: condition, truth: true)
 		let (frame, falls) = self.walkBody(fn, loop: loop, inside: inside)
 		var again = not falls or inside.knowsAtoms(loop.invariant)
 		for state in frame.continues 'continues'
@@ -326,7 +359,7 @@ type RelatedStudy
 		let (frame, _) = self.walkBody(fn, loop: loop, inside: body)
 		var paths = frame.breaks.clone()
 		paths.push(head.copied())
-		return joinedKnown(paths)
+		return self.met(fn, before: head, paths: paths)
 	end 'walkEach'
 end 'RelatedStudy'
 
@@ -353,6 +386,40 @@ function boundIndex(mutates inside RelatedKnown, index Count, first RelatedOpera
 		inside.relate(stop, y: index, gap: 1)
 	end 'to'
 end 'boundIndex'
+
+// indexRead is the place that holds the index of the element that the action reads to change it.
+function indexRead(action RelatedAction) returns Count throws Miss
+	match action 'action'
+		zeroElement(index) then return index
+		clearItems(index) then return index
+		growItems(index) then return index
+		replaceInner(index) then return index
+		assign or
+		push or
+		insert or
+		clear or
+		resize or
+		grow or
+		cloneList or
+		createBox or
+		cloneBox or
+		createInner or
+		zeroBox or
+		resetBox or
+		bumpBox or
+		addBox or
+		stepPlace or
+		handZero or
+		handStep or
+		createBoxes or
+		pushBoxes or
+		elementOther or
+		eachBox or
+		eachCleared or
+		eachGrown or
+		pushClone then throw Miss.notFound
+	end 'action'
+end 'indexRead'
 
 // applySlot records what the slot leaves known, where its own operation is proven or is written with a `try`.
 function applySlot(fn RelatedFunction, slot RelatedSlot, proven bool, mutates known RelatedKnown)
