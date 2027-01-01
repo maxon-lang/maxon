@@ -2,6 +2,18 @@
 // time. Random changes, removals, drops, loop tops and joins of trees that share their nodes must leave each tree with the
 // model's facts, every tree made before as it was, and two trees of the same places in the same shape.
 
+// PlaceSpan is a fact of the model: a place and what is known of it.
+type PlaceSpan
+	export var at as Place
+	export var span as Span
+
+	static function make(consumes at Place, consumes span Span) returns PlaceSpan
+		return PlaceSpan{at: at, span: span}
+	end 'make'
+end 'PlaceSpan'
+
+typealias PlaceSpanList = Array with PlaceSpan
+
 // FactDraws is a seeded linear congruential sequence.
 type FactDraws
 	var state as Word64
@@ -80,20 +92,24 @@ function drawnGone(mutates d FactDraws, u FactUniverse) returns Gone
 	return Gone.sparing(p, tables: drawnTables(d, u: u))
 end 'drawnGone'
 
-// drawnScans is the scan of one loop whose body has a few effects.
-function drawnScans(mutates d FactDraws, u FactUniverse) returns LoopScans
+// drawnScans is the scan of one loop whose body has a few effects, many of them on the collections of the counts held, so
+// that one fact is often moved by several.
+function drawnScans(mutates d FactDraws, u FactUniverse, model PlaceSpanList) returns LoopScans
 	var scans = LoopScans.new()
 	_ = scans.enter(1 as ast.NodeID)
-	for _ in 0 upto table.successor(d.below(3)) 'effects'
-		let kind = d.below(8)
-		let place = drawnPlace(d, u: u)
+	for _ in 0 upto table.successor(d.below(5)) 'effects'
+		let kind = d.below(20)
+		var place = drawnOrHeld(d, u: u, model: model, heldIn: 2 as Count)
+		if d.below(2) == 0 then place.counted = false
 		if kind == 0 'opaque'
 			scans.opaque()
-		end 'opaque' else if kind == 1 'keeping'
+		end 'opaque' else if kind < 3 'keeping'
 			scans.changeKeeping(place, tables: drawnTables(d, u: u))
-		end 'keeping' else if kind == 2 'shrinks'
+		end 'keeping' else if kind < 5 'part'
+			scans.changeWithin(place, held: FactsHeld.make(d.below(2) == 0, counts: d.below(2) == 0))
+		end 'part' else if kind < 9 'shrinks'
 			scans.change(place, effect: ast.CountEffect.countShrinkOne)
-		end 'shrinks' else if kind < 5 'grows'
+		end 'shrinks' else if kind < 15 'grows'
 			scans.change(place, effect: ast.CountEffect.countGrow)
 		end 'grows' else 'changes'
 			scans.change(place, effect: ast.CountEffect.countChange)
@@ -167,7 +183,7 @@ end 'modelJoined'
 function factsIn(tree FactTree, node Count, mutates out PlaceSpanList)
 	if node == noFacts then return
 	factsIn(tree, node: tree.leftOf(node), out: out)
-	out.push(PlaceSpan.make(tree.placeOf(node).clone(), span: tree.spanOf(node).clone()))
+	out.push(PlaceSpan.make(tree.placeOf(node).clone(), span: tree.valueOf(node).clone()))
 	factsIn(tree, node: tree.rightOf(node), out: out)
 end 'factsIn'
 
@@ -194,7 +210,7 @@ end 'assertHolds'
 
 function sameTreeShape(a FactTree, x Count, b FactTree, y Count) returns bool
 	if x == noFacts or y == noFacts then return x == y
-	if not a.placeOf(x).same(b.placeOf(y)) or not a.spanOf(x).same(b.spanOf(y)) then return false
+	if not a.placeOf(x).same(b.placeOf(y)) or not a.valueOf(x).same(b.valueOf(y)) then return false
 	return sameTreeShape(a, x: a.leftOf(x), b: b, y: b.leftOf(y)) and sameTreeShape(a, x: a.rightOf(x), b: b, y: b.rightOf(y))
 end 'sameTreeShape'
 
@@ -206,7 +222,7 @@ function assertShape(mutates d FactDraws, tree FactTree, root Count, model Place
 	while not left.isEmpty() 'writes'
 		let at = d.below(left.count())
 		let fact = try left.remove(at) otherwise panic("facttree: no fact to write")
-		again = other.put(again, p: fact.at, v: fact.span)
+		again = factPut(other, root: again, p: fact.at, v: fact.span)
 	end 'writes'
 	if not sameTreeShape(tree, x: root, b: other, y: again) then panic("facttree: {what} has another shape than its facts written in another order")
 end 'assertShape'
@@ -235,6 +251,26 @@ function drawnOrHeld(mutates d FactDraws, u FactUniverse, model PlaceSpanList, h
 	if not model.isEmpty() and d.below(heldIn) == 0 then p = table.itemAt(model, at: d.below(model.count())).at.clone()
 	return p
 end 'drawnOrHeld'
+
+function listsPlace(places PlaceList, p Place) returns bool
+	for each in places 'each'
+		if each.same(p) then return true
+	end 'each'
+	return false
+end 'listsPlace'
+
+// assertGathers holds what the tree at root gathers for gone to the places of the model that gone says are gone.
+function assertGathers(mutates tree FactTree, root Count, model PlaceSpanList, gone Gone, what String)
+	var gathered = PlaceList.create(0)
+	tree.gather(root, gone: gone, out: gathered)
+	var expected = 0 as Count
+	for fact in model 'facts'
+		if not gone.isGone(fact.at) then continue 'facts'
+		expected = table.successor(expected)
+		if not listsPlace(gathered, p: fact.at) then panic("facttree: {what} does not gather a place that is gone")
+	end 'facts'
+	if gathered.count() != expected then panic("facttree: {what} gathers {gathered.count()} places, its model {expected}")
+end 'assertGathers'
 
 // checkedRun gives the most facts that a join of the run kept.
 function checkedRun(seed Word64, u FactUniverse) returns Count
@@ -266,7 +302,7 @@ function checkedRun(seed Word64, u FactUniverse) returns Count
 			// A quarter of the writes are of a place that is held, which is where a span alone changes.
 			let p = drawnOrHeld(d, u: u, model: model, heldIn: 4 as Count)
 			let v = drawnSpan(d)
-			made = tree.put(root, p: p, v: v)
+			made = factPut(tree, root: root, p: p, v: v)
 			expected = modelPut(model, p: p, v: v)
 		end 'put' else if kind < 34 'remove'
 			let p = drawnOrHeld(d, u: u, model: model, heldIn: 2 as Count)
@@ -274,24 +310,25 @@ function checkedRun(seed Word64, u FactUniverse) returns Count
 			expected = modelRemoved(model, p: p)
 		end 'remove' else if kind == 34 'drop'
 			let gone = drawnGone(d, u: u)
+			assertGathers(tree, root: root, model: model, gone: gone, what: what)
 			made = tree.dropped(root, gone: gone)
 			expected = modelDropped(model, gone: gone)
 		end 'drop' else if kind == 35 'loop'
-			let scans = drawnScans(d, u: u)
-			made = tree.keptThrough(root, scans: scans, loop: 0 as Count, mutable: mutable)
+			let scans = drawnScans(d, u: u, model: model)
+			made = factsKept(tree, root: root, scans: scans, loop: 0 as Count, mutable: mutable)
 			expected = modelKept(model, scans: scans, mutable: mutable)
 		end 'loop' else 'join'
 			var beside = table.itemAt(lines, at: d.below(lineCount))
 			if d.below(4) == 0 then beside = d.below(versions.count())
 			// A join keeps less than either side, so most are checked alone and grow no line.
 			if d.below(4) != 0 then into = lineCount
-			made = tree.joined(root, b: table.itemAt(versions, at: beside).root)
+			made = factsJoined(tree, a: root, b: table.itemAt(versions, at: beside).root)
 			expected = modelJoined(model, b: table.itemAt(versions, at: beside).model)
 			if expected.count() > joinedMost then joinedMost = expected.count()
 		end 'join'
 		assertHolds(tree, root: made, model: expected, what: what)
 		assertShape(d, tree: tree, root: made, model: expected, what: what)
-		if tree.joined(made, b: made) != made then panic("facttree: {what} is another tree joined with itself")
+		if factsJoined(tree, a: made, b: made) != made then panic("facttree: {what} is another tree joined with itself")
 		if into < lineCount then table.setItemAt(lines, at: into, value: versions.count())
 		versions.push(Version.make(made, model: expected))
 	end 'ops'
@@ -362,3 +399,52 @@ test 'a fact joined out of two branches outlasts the walks and the branches afte
 	if fieldFactsOf(states, s: joined).count() != 1 then panic("facttree: a walk that was released left facts in a state before its mark")
 	states.release(whole)
 end 'a fact joined out of two branches outlasts the walks and the branches after it'
+
+// relationsDrawn is how many relations the test of what a loop may move makes, and movedSeeds how many runs it does.
+let relationsDrawn = 8 as Count
+
+let movedSeeds = 2000 as Word64
+
+// What the comparisons of a state forget and loosen at the top of a loop is sought by the effects of the body, so every
+// place that effectOn moves must be among those found, and every local that it moves among those that mayMove sees.
+test 'a loop asks of every compared place and every index that its effects can move'
+	let u = FactUniverse.make(4 as Count, numbers: 3 as Count, steps: 0 as Count)
+	var moved = 0 as Count
+	for seed in 1 upto movedSeeds 'seeds'
+		var d = FactDraws.seeded(seed)
+		var states = States.new()
+		let s = states.state(u.roots)
+		for _ in 0 upto relationsDrawn 'relations'
+			let hi = drawnPlace(d, u: u)
+			let lo = drawnPlace(d, u: u)
+			if not hi.same(lo) then states.record(s, hi: hi, lo: lo, gap: ast.I128.zero())
+		end 'relations'
+		var mutable = ByteArray.create(0)
+		for _ in 0 upto u.roots 'roots'
+			mutable.push(1 if d.below(2) == 0 else 0)
+		end 'roots'
+		let scans = drawnScans(d, u: u, model: PlaceSpanList.create(0))
+		let compared = states.listAt(s).compared.clone()
+		let found = compared.mayBeMoved(scans, loop: 0 as Count, mutable: mutable, spots: states.spots)
+		for (i, p) in found.enumerated() 'found'
+			if not compared.isKnown(p, spots: states.spots) then panic("facttree: seed {seed} finds a place that is not compared")
+			for (j, other) in found.enumerated() 'others'
+				if i != j and other.same(p) then panic("facttree: seed {seed} finds a place twice")
+			end 'others'
+		end 'found'
+		for p in compared.places(states.spots) 'places'
+			if scans.effectOn(0 as Count, q: p, mutable: mutable) == ast.CountEffect.countKeep then continue 'places'
+			moved = table.successor(moved)
+			if not listsPlace(found, p: p) then panic("facttree: seed {seed} does not find a place the loop moves")
+		end 'places'
+		for root in 0 upto u.roots 'locals'
+			if scans.effectOn(0 as Count, q: Place.local(root), mutable: mutable) == ast.CountEffect.countKeep then continue 'locals'
+			var marked = ByteArray.create(0)
+			for other in 0 upto u.roots 'marks'
+				marked.push(1 if other == root else 0)
+			end 'marks'
+			if not scans.mayMove(0 as Count, slots: marked) then panic("facttree: seed {seed} sees no effect on a local the loop moves")
+		end 'locals'
+	end 'seeds'
+	if moved < movedSeeds as Count then panic("facttree: the loops of the runs move only {moved} places")
+end 'a loop asks of every compared place and every index that its effects can move'

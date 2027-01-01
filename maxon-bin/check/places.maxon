@@ -245,6 +245,9 @@ union Gone
 	// sparing are the places that overlap a place but the counts of the tables in it, which a call that keeps its tables
 	// leaves to grow (keepTables).
 	sparing(place Place, tables PlaceList)
+	// touched are the places that an effect of a loop's body may change in any way, which the count of the collection it is
+	// on is not among (LoopScans.effectOn).
+	touched(effect PlaceEffect)
 
 	// place is the place that changed.
 	function place() returns borrowed Place
@@ -254,6 +257,7 @@ union Gone
 			besides(q) gives q
 			apart(q) gives q
 			sparing(q, _) gives q
+			touched(effect) gives effect.at
 		end 'rule'
 	end 'place'
 
@@ -264,6 +268,7 @@ union Gone
 			besides(q) gives q.changes(p) and not p.isCountOf(q)
 			apart(q) gives q.changes(p) and not q.same(p)
 			sparing(q, tables) gives q.changes(p) and not isCountOfAny(p, tables: tables)
+			touched(effect) gives effect.touches(p) and not p.isCountOf(effect.at)
 		end 'rule'
 	end 'isGone'
 end 'Gone'
@@ -312,16 +317,16 @@ type RangeState
 		ended = false
 	end 'passNone'
 
-	// relate records that hi - lo >= gap.
-	function relate(mutates self, hi Place, lo Place, gap ast.I128)
-		compared.relate(hi, lo: lo, gap: gap)
+	// relate records that hi - lo >= gap, the spots of the places being in spots.
+	function relate(mutates self, hi Place, lo Place, gap ast.I128, mutates spots SpotTree)
+		compared.relate(hi, lo: lo, gap: gap, spots: spots)
 	end 'relate'
 
 	// relateMidpoint records what a place m that was just given a proven midpoint of low and high knows: m - low >= 0 and
 	// high - m >= 1, each only where m is not the place of the other side, which the write changed.
-	function relateMidpoint(mutates self, m Place, low Place, high Place)
-		if not m.changes(low) then self.relate(m, lo: low, gap: ast.I128.zero())
-		if not m.changes(high) then self.relate(high, lo: m, gap: ast.I128.one())
+	function relateMidpoint(mutates self, m Place, low Place, high Place, mutates spots SpotTree)
+		if not m.changes(low) then self.relate(m, lo: low, gap: ast.I128.zero(), spots: spots)
+		if not m.changes(high) then self.relate(high, lo: m, gap: ast.I128.one(), spots: spots)
 	end 'relateMidpoint'
 end 'RangeState'
 
@@ -370,6 +375,8 @@ typealias LoopScanList = Array with LoopScan
 
 typealias LoopIndexes = Array with Count
 
+typealias LoopsByNode = table.IntMap with Count
+
 // LoopScans are the effects of the bodies of the loops of a function, scanned once each. A loop nested in another is
 // scanned while the other is, its effects among the other's, so a nest is scanned once and not once per level.
 type LoopScans
@@ -377,23 +384,27 @@ type LoopScans
 	export var loops as LoopScanList
 	// open are the loops being scanned, innermost last.
 	export var open as LoopIndexes
+	// byNode is by node the loop of it among loops, and may name one that truncate has forgotten.
+	var byNode as LoopsByNode
 
 	static function new() returns LoopScans
-		return LoopScans{effects: PlaceEffectList.create(0), loops: LoopScanList.create(0), open: LoopIndexes.create(0)}
+		return LoopScans{effects: PlaceEffectList.create(0), loops: LoopScanList.create(0), open: LoopIndexes.create(0), byNode: LoopsByNode.new()}
 	end 'new'
 
 	// find is the loop of the node s, if it was scanned.
 	function find(s ast.NodeID) returns Count throws ast.Miss
-		for i in 0 upto loops.count() 'each'
-			if loops.get(i).node == s then return i
-		end 'each'
-		throw ast.Miss.notFound
+		let at = try byNode.find(s as Count) otherwise throw ast.Miss.notFound
+		let loop = byNode.valueAt(at)
+		let scan = try loops.get(loop) otherwise throw ast.Miss.notFound
+		if scan.node != s then throw ast.Miss.notFound
+		return loop
 	end 'find'
 
 	// enter begins the scan of the loop of the node s, inside the loops being scanned, and gives the loop.
 	function enter(mutates self, s ast.NodeID) returns Count
 		let loop = loops.count()
 		loops.push(LoopScan.make(s, first: effects.count()))
+		byNode.insert(s as Count, value: loop)
 		open.push(loop)
 		return loop
 	end 'enter'
@@ -470,6 +481,17 @@ type LoopScans
 		end 'effects'
 		return out
 	end 'effectOn'
+
+	// mayMove is whether the body of the loop may move any of the locals that slots marks: it runs code the scan cannot
+	// name, or an effect of it is on one of them.
+	function mayMove(loop Count, slots ByteArray) returns bool
+		let scan = try loops.get(loop) otherwise panic("ranges: the loop {loop} was never scanned")
+		for i in scan.first upto scan.past 'effects'
+			let effect = self.effectAt(i)
+			if effect.opaque or (try slots.get(effect.at.root) otherwise 0) == 1 then return true
+		end 'effects'
+		return false
+	end 'mayMove'
 
 	function effectAt(at Count) returns borrowed PlaceEffect
 		return try effects.get(at) otherwise panic("LoopScans.effects: an index past the end")
@@ -616,16 +638,18 @@ type ArenaMark
 	export var nodes as Count
 	export var facts as Count
 	export var factNodes as Count
+	export var spots as Count
+	export var spotNodes as Count
 
-	static function at(states Count, chunks Count, nodes Count, facts Count, factNodes Count) returns ArenaMark
-		return ArenaMark{states: states, chunks: chunks, nodes: nodes, facts: facts, factNodes: factNodes}
+	static function at(states Count, chunks Count, nodes Count, facts Count, factNodes Count, spots Count, spotNodes Count) returns ArenaMark
+		return ArenaMark{states: states, chunks: chunks, nodes: nodes, facts: facts, factNodes: factNodes, spots: spots, spotNodes: spotNodes}
 	end 'at'
 end 'ArenaMark'
 
 typealias ArenaMarks = Array with ArenaMark
 
 // States makes the states of the functions being analysed, and holds the spans of their locals in one SpanTrie and the
-// facts of their fields in one FactTree. Every state
+// facts of their fields in one FactTree and the spots of the other places they compare in one SpotTree. Every state
 // of a function is dropped when the function has been walked, and a function nested in one, the body of a behaviour, drops
 // its states before the one around it does, so the arenas are stacks that release cuts back to a mark. A state from before
 // the newest mark is not changed until that mark is released: what it made would be cut with the mark.
@@ -633,6 +657,7 @@ type States
 	export var list as RangeStateList
 	export var trie as SpanTrie
 	export var facts as FactTree
+	export var spots as SpotTree
 	export var marks as ArenaMarks
 	// forks is how many states were made, whose groups each have ids of their own (Comparisons.fork).
 	var forks as Count
@@ -646,12 +671,12 @@ type States
 		let root = trie.fresh(0 as Count)
 		var list = RangeStateList.create(0)
 		list.push(RangeState.make(root, slots: 0 as Count, chunkFloor: 0 as Count, nodeFloor: 0 as Count, past: ast.maxElementCount, typed: root, kept: true))
-		return States{list: list, trie: trie, facts: FactTree.new(), marks: ArenaMarks.create(0), forks: 0 as Count, tabling: ast.GapTabling.asCheaper, steps: 0 as Count}
+		return States{list: list, trie: trie, facts: FactTree.new(), spots: SpotTree.new(), marks: ArenaMarks.create(0), forks: 0 as Count, tabling: ast.GapTabling.asCheaper, steps: 0 as Count}
 	end 'new'
 
 	// mark is where the arena is, which release goes back to.
 	function mark(mutates self) returns Count
-		marks.push(ArenaMark.at(list.count(), chunks: trie.chunks.count(), nodes: trie.nodes.count(), facts: facts.facts.count(), factNodes: facts.nodes.count()))
+		marks.push(ArenaMark.at(list.count(), chunks: trie.chunks.count(), nodes: trie.nodes.count(), facts: facts.entryPlaces.count(), factNodes: facts.nodes.count(), spots: spots.entryPlaces.count(), spotNodes: spots.nodes.count()))
 		trie.chunkMark = trie.chunks.count()
 		trie.nodeMark = trie.nodes.count()
 		return list.count()
@@ -666,6 +691,7 @@ type States
 		end 'pop'
 		trie.cut(top.chunks, nodeCount: top.nodes)
 		facts.cut(top.facts, nodeCount: top.factNodes)
+		spots.cut(top.spots, nodeCount: top.spotNodes)
 		trie.chunkMark = 0 as Count
 		trie.nodeMark = 0 as Count
 		if marks.count() == 0 then return
@@ -725,7 +751,7 @@ type States
 	// forget takes out what the state s knows of the value of the place p beyond its type, and, but where compares, how it compares with
 	// other places.
 	function forget(mutates self, s Count, p Place, compares bool)
-		if not compares and self.listAt(s).compared.isKnown(p) then (try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.forget([p.clone()])
+		if not compares and self.listAt(s).compared.isKnown(p, spots: spots) then (try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.forget([p.clone()], spots: spots)
 		if not p.isLocal() 'field'
 			let fields = facts.removed(self.listAt(s).fields, p: p)
 			self.setFields(s, root: fields)
@@ -747,11 +773,11 @@ type States
 	function knownAt(s Count, place Place) returns Span throws ast.Miss
 		if place.isLocal() then return self.spanAt(s, slot: place.root).clone()
 		let node = try facts.find(self.listAt(s).fields, p: place)
-		return facts.spanOf(node).clone()
+		return facts.valueOf(node).clone()
 	end 'knownAt'
 
 	function leastAt(s Count, hi Place, lo Place) returns ast.I128 throws ast.Miss
-		return try self.listAt(s).compared.least(hi, lo: lo)
+		return try self.listAt(s).compared.least(hi, lo: lo, spots: spots)
 	end 'leastAt'
 
 	// spanAt is the span of the local at slot in the state s.
@@ -784,7 +810,7 @@ type States
 			self.setSpan(s, slot: p.root, v: v)
 			return
 		end 'local'
-		let fields = facts.put(self.listAt(s).fields, p: p, v: v)
+		let fields = factPut(facts, root: self.listAt(s).fields, p: p, v: v)
 		self.setFields(s, root: fields)
 	end 'refine'
 
@@ -800,14 +826,14 @@ type States
 	function drop(mutates self, s Count, gone Gone)
 		let fields = facts.dropped(self.listAt(s).fields, gone: gone)
 		self.setFields(s, root: fields)
-		(try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.drop(gone)
+		(try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.drop(gone, spots: spots)
 	end 'drop'
 
 	// shiftPlace moves what is known of how p compares with other places by exactly by, as 'p = p + by' does where the sum is
 	// exact; what names a place inside p or holding it goes. The caller gives p its new span.
 	function shiftPlace(mutates self, s Count, p Place, by ast.I128)
 		self.drop(s, gone: Gone.apart(p.clone()))
-		(try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.shift(p, by: by)
+		(try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.shift(p, by: by, spots: spots)
 	end 'shiftPlace'
 
 	// affect applies what a call that changes nothing else the state follows inside the collection at holder does to its
@@ -842,11 +868,11 @@ type States
 		self.drop(s, gone: Gone.besides(holder.clone()))
 		let measure = placeCount(holder)
 		if let node = try facts.find(self.listAt(s).fields, p: measure) 'count'
-			var moved = Span.make(ast.I128.zero(), hi: facts.spanOf(node).hi.clone())
-			if grows then moved = Span.make(facts.spanOf(node).lo.clone(), hi: ast.I128.fromCount(ast.maxElementCount))
+			var moved = Span.make(ast.I128.zero(), hi: facts.valueOf(node).hi.clone())
+			if grows then moved = Span.make(facts.valueOf(node).lo.clone(), hi: ast.I128.fromCount(ast.maxElementCount))
 			self.refine(s, p: measure, v: moved)
 		end 'count'
-		(try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.loosen(measure, rises: grows)
+		(try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.loosen(measure, rises: grows, spots: spots)
 	end 'widenCount'
 
 	// keepTables is a place that a call changes but for the tables in it, which it may only grow: a fact that has a table's
@@ -864,8 +890,8 @@ type States
 		let measure = placeCount(holder)
 		var never = false
 		if let node = try facts.find(self.listAt(s).fields, p: measure) 'count'
-			let lo = ast.maxI128(facts.spanOf(node).lo.add(by), b: ast.I128.zero())
-			let hi = ast.minI128(facts.spanOf(node).hi.add(by), b: ast.I128.fromCount(ast.maxElementCount))
+			let lo = ast.maxI128(facts.valueOf(node).lo.add(by), b: ast.I128.zero())
+			let hi = ast.minI128(facts.valueOf(node).hi.add(by), b: ast.I128.fromCount(ast.maxElementCount))
 			never = lo.gt(hi)
 			self.refine(s, p: measure, v: Span.make(lo, hi: hi))
 		end 'count'
@@ -874,7 +900,7 @@ type States
 			self.drop(s, gone: Gone.overlapping(measure))
 			return
 		end 'never'
-		(try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.shift(measure, by: by)
+		(try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.shift(measure, by: by, spots: spots)
 	end 'shiftCount'
 
 	// narrow refines p to v in the state s, where a v that holds no value means that no path passes, and p is forgotten. Where no path
@@ -896,8 +922,23 @@ type States
 			(try list.get(s) otherwise panic("ranges: a state past the arena's")).passNone()
 			return
 		end 'never'
-		(try list.get(s) otherwise panic("ranges: a state past the arena's")).relate(hi, lo: lo, gap: gap)
+		self.record(s, hi: hi, lo: lo, gap: gap)
 	end 'relate'
+
+	// record is relate without its test of a path that none passes.
+	function record(mutates self, s Count, hi Place, lo Place, gap ast.I128)
+		(try list.get(s) otherwise panic("ranges: a state past the arena's")).relate(hi, lo: lo, gap: gap, spots: spots)
+	end 'record'
+
+	// recordMidpoint is RangeState.relateMidpoint in the state s.
+	function recordMidpoint(mutates self, s Count, m Place, low Place, high Place)
+		(try list.get(s) otherwise panic("ranges: a state past the arena's")).relateMidpoint(m, low: low, high: high, spots: spots)
+	end 'recordMidpoint'
+
+	// equate is Comparisons.equate in the state s.
+	function equate(mutates self, s Count, v Place, w Place, by ast.I128)
+		(try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.equate(v, w: w, by: by, spots: spots)
+	end 'equate'
 
 	// liesApart is whether the relations of the state s put hi more than gap above lo.
 	function liesApart(s Count, hi Place, lo Place, gap ast.I128) returns bool
@@ -925,9 +966,9 @@ type States
 				if (try mutable.get(slot) otherwise panic("mutable: index out of range")) != 0 then self.setSpan(s, slot: slot, v: try wide.get(slot) otherwise panic("wide: index out of range"))
 			end 'slots'
 		end 'assignable'
-		let fields = facts.keptThrough(self.listAt(s).fields, scans: scans, loop: loop, mutable: mutable)
+		let fields = factsKept(facts, root: self.listAt(s).fields, scans: scans, loop: loop, mutable: mutable)
 		self.setFields(s, root: fields)
-		(try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.keepThrough(scans, loop: loop, mutable: mutable)
+		(try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.keepThrough(scans, loop: loop, mutable: mutable, spots: spots)
 	end 'keepThrough'
 
 	// knownSpan is what the state s knows of a place that a relation names, for bounding another through it: a local's span
@@ -943,7 +984,7 @@ type States
 	// tightened is the span cur of the place p in the state s, cut by each place whose span is known and that the relations compare with
 	// p, or that lies a constant apart from it: q - p >= g puts p at most q's highest less g, and p - q >= g at least q's lowest plus g.
 	function tightened(s Count, p Place, cur Span) returns Span
-		let spot = try self.listAt(s).compared.known(p) otherwise return cur.clone()
+		let spot = try self.listAt(s).compared.known(p, spots: spots) otherwise return cur.clone()
 		var out = cur.clone()
 		if self.listAt(s).compared.isRow(spot.group) 'tabled'
 			let above = self.listAt(s).compared.rowFrom(spot.group, down: false)
@@ -972,12 +1013,24 @@ type States
 				if (above.has(beside.group) or below.has(beside.group)) and not (own and p.root mod chunkSpots == i) then cutBeside(out, known: trie.chunkSpan(spans, i: i as Count), apart: spot.by.sub(beside.by), above: above, below: below, group: beside.group)
 			end 'locals'
 		end 'chunks'
-		for member in self.listAt(s).compared.others 'others'
-			if member.at.same(p) or not (above.has(member.spot.group) or below.has(member.spot.group)) then continue 'others'
-			let known = try self.knownSpan(s, p: member.at) otherwise continue 'others'
-			cutBeside(out, known: known, apart: spot.by.sub(member.spot.by), above: above, below: below, group: member.spot.group)
-		end 'others'
+		self.cutBySpots(out, s: s, node: self.listAt(s).compared.others, p: p, spot: spot, above: above, below: below)
 	end 'cutByOthers'
+
+	// cutBySpots is cutByOthers of the places of the spot tree at node.
+	function cutBySpots(mutates out Span, s Count, node Count, p Place, spot Spot, above GroupGaps, below GroupGaps)
+		if node == noFacts then return
+		self.cutBySpots(out, s: s, node: spots.leftOf(node), p: p, spot: spot, above: above, below: below)
+		self.cutBySpot(out, s: s, node: node, p: p, spot: spot, above: above, below: below)
+		self.cutBySpots(out, s: s, node: spots.rightOf(node), p: p, spot: spot, above: above, below: below)
+	end 'cutBySpots'
+
+	// cutBySpot is cutByOthers of the one place of the spot tree that node holds.
+	function cutBySpot(mutates out Span, s Count, node Count, p Place, spot Spot, above GroupGaps, below GroupGaps)
+		let group = spots.valueOf(node).group
+		if spots.placeOf(node).same(p) or not (above.has(group) or below.has(group)) then return
+		let known = try self.knownSpan(s, p: spots.placeOf(node)) otherwise return
+		cutBeside(out, known: known, apart: spot.by.sub(spots.valueOf(node).by), above: above, below: below, group: group)
+	end 'cutBySpot'
 
 	// sideSpan is the span of a side's place in the state s, cut by its relations, or the constant of a side with none.
 	function sideSpan(s Count, side CompareSide) returns Span
@@ -1079,10 +1132,12 @@ type States
 		let ended = self.listAt(a).ended and self.listAt(b).ended
 		var made = RangeState.make(root, slots: slots, chunkFloor: chunkFloor, nodeFloor: nodeFloor, past: past, typed: typed, kept: false)
 		made.ended = ended
-		made.fields = facts.joined(self.listAt(a).fields, b: self.listAt(b).fields)
+		made.fields = factsJoined(facts, a: self.listAt(a).fields, b: self.listAt(b).fields)
 		list.push(made)
 		let number = self.newFork()
-		let compared = Comparisons.joined(self.listAt(a).compared, b: self.listAt(b).compared, number: number, tabling: tabling)
+		let left = try list.get(a) otherwise panic("ranges: a state past the arena's")
+		let right = try list.get(b) otherwise panic("ranges: a state past the arena's")
+		let compared = Comparisons.joined(left.compared, b: right.compared, number: number, tabling: tabling, spots: spots)
 		(try list.get(out) otherwise panic("ranges: a state past the arena's")).compared = compared
 		return out
 	end 'joined'

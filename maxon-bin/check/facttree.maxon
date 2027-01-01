@@ -1,23 +1,12 @@
-// What a RangeState knows of the places that are not locals (RangeState.fields) is a search tree of facts ordered by place
-// (factOrder), which the states of a function share. A node never changes once made, so a copy of a state is the handle of
-// its root, a change makes only the nodes on the way to what it changes, and a join visits only what its two sides do not
-// share. The tree is a treap whose priorities come from the places alone (factRank), so two trees of the same places have
-// the same shape, whatever order they were written in.
+// What a RangeState knows of the places that are not locals is held in search trees ordered by place (factOrder), which the
+// states of a function share: the facts of the fields (RangeState.fields) and the spots of the places compared
+// (Comparisons.others). A node never changes once made, so a copy of a state is the handle of its root, a change makes only
+// the nodes on the way to what it changes, and a join of facts visits only what its two sides do not share. A tree is a treap
+// whose priorities come from the places alone (factRank), so two trees of the same places have the same shape, whatever order
+// they were written in.
 
-// PlaceSpan is what is known of a field.
-type PlaceSpan
-	export var at as Place
-	export var span as Span
-
-	static function make(consumes at Place, consumes span Span) returns PlaceSpan
-		return PlaceSpan{at: at, span: span}
-	end 'make'
-end 'PlaceSpan'
-
-typealias PlaceSpanList = Array with PlaceSpan
-
-// FactGroup is which of two runs of the order a fact is in: first those whose path takes an element at the index that a
-// local holds, which a write of that local falsifies whatever local the fact is of, then the rest.
+// FactGroup is which of two runs of the order a place is in: first those whose path takes an element at the index that a
+// local holds, which a write of that local falsifies whatever local the place is of, then the rest.
 enum FactGroup
 	byIndex
 	fixed
@@ -28,8 +17,8 @@ function factGroup(p Place) returns FactGroup
 	return FactGroup.byIndex if byIndex else FactGroup.fixed
 end 'factGroup'
 
-// HeadClass is what the first step of a place takes, which the facts of one local are sorted by: none, a field or an element.
-// A write reaches no fact of another first step, and any element may be any other (Place.holds).
+// HeadClass is what the first step of a place takes, which the places of one local are sorted by: none, a field or an element.
+// A write reaches no place of another first step, and any element may be any other (Place.holds).
 enum HeadClass
 	none
 	field
@@ -42,7 +31,7 @@ function headClass(p Place) returns HeadClass
 end 'headClass'
 
 // headOrder orders the place p against those of the group, the local, the class of the first step and its number given:
-// what factOrder orders first, so that the facts of each such run lie together.
+// what factOrder orders first, so that the places of each such run lie together.
 function headOrder(p Place, group FactGroup, root Count, head HeadClass, first Count) returns Ordering
 	var order = table.countOrder(factGroup(p).ordinal as Count, b: group.ordinal as Count)
 	order = table.countOrderAfter(order, a: p.root, b: root)
@@ -61,7 +50,7 @@ function factOrder(a Place, b Place) returns Ordering
 	return table.countOrderAfter(order, a: 1 if a.counted else 0, b: 1 if b.counted else 0)
 end 'factOrder'
 
-// runOrder is where the place p lies against the run of the group that holds every fact of it that a change of changed can
+// runOrder is where the place p lies against the run of the group that holds every place of it that a change of changed can
 // falsify: before the run, in it (equalTo) or past it.
 function runOrder(p Place, changed Place, group FactGroup) returns Ordering
 	// A write of a local reaches whatever takes an element at the index it holds.
@@ -69,7 +58,7 @@ function runOrder(p Place, changed Place, group FactGroup) returns Ordering
 	let head = headClass(changed)
 	let named = head == HeadClass.field
 	if headOrder(p, group: group, root: changed.root, head: head, first: changed.first if named else 0) == Ordering.lessThan then return Ordering.lessThan
-	// A field's run ends before that of the next field, and any other run with the local's facts.
+	// A field's run ends before that of the next field, and any other run with the local's places.
 	let pastRoot = changed.root if named else table.successor(changed.root)
 	let pastHead = head if named else HeadClass.none
 	let within = headOrder(p, group: group, root: pastRoot, head: pastHead, first: table.successor(changed.first) if named else 0) == Ordering.lessThan
@@ -97,7 +86,7 @@ function mixedWord(word Word64) returns Word64
 	return mixed xor (mixed shr lastShift)
 end 'mixedWord'
 
-// factRank is the priority of a place in the tree: a fixed mixing of what tells places apart, with no seed of the process,
+// factRank is the priority of a place in a tree: a fixed mixing of what tells places apart, with no seed of the process,
 // so that a tree has the same shape and costs the same steps in every run.
 function factRank(p Place) returns Word64
 	var rank = mixedWord(p.root as Word64)
@@ -119,11 +108,11 @@ end 'outranks'
 
 typealias FactHandles = Array with Count
 
-// noFacts is the empty tree: the handle of the arena's first node, which holds no fact and is never read.
+// noFacts is the empty tree: the handle of the arena's first node, which holds no place and is never read.
 let noFacts = 0 as Count
 
-// A node is the handle of its fact and those of its two children, and its own handle is the index of the first of these.
-let nodeFact = 0 as Count
+// A node is the handle of its entry and those of its two children, and its own handle is the index of the first of these.
+let nodeEntry = 0 as Count
 
 let nodeLeft = 1 as Count
 
@@ -131,32 +120,34 @@ let nodeRight = 2 as Count
 
 let nodeWidth = 3 as Count
 
-// FactTree is the arena of the trees of the states of one States, which cut drops back to a mark.
-type FactTree
-	export var facts as PlaceSpanList
+// PlaceTree is the arena of the trees of the states of one States, which cut drops back to a mark.
+type PlaceTree uses V where V implements Droppable
+	// entries are the place and the value of each entry, side by side.
+	export var entryPlaces as PlaceList
+	export var entryValues as Array with V
 	export var nodes as FactHandles
 	// touched counts the nodes that changes and joins have made and visited, which the tests hold to what changes.
 	export var touched as Count
 
-	static function new() returns FactTree
+	static function new() returns Self
 		var nodes = FactHandles.create(0)
 		for _ in 0 upto nodeWidth 'empty'
 			nodes.push(noFacts)
 		end 'empty'
-		return FactTree{facts: PlaceSpanList.create(0), nodes: nodes, touched: 0 as Count}
+		return Self{entryPlaces: PlaceList.create(0), entryValues: Array.create(0), nodes: nodes, touched: 0 as Count}
 	end 'new'
 
-	function factOf(node Count) returns borrowed PlaceSpan
-		return table.itemAt(facts, at: self.word(node, k: nodeFact))
-	end 'factOf'
-
 	function placeOf(node Count) returns borrowed Place
-		return self.factOf(node).at
+		return self.placeAt(self.word(node, k: nodeEntry))
 	end 'placeOf'
 
-	function spanOf(node Count) returns borrowed Span
-		return self.factOf(node).span
-	end 'spanOf'
+	function placeAt(entry Count) returns borrowed Place
+		return try entryPlaces.get(entry) otherwise panic("ranges: a tree entry past the arena")
+	end 'placeAt'
+
+	function valueOf(node Count) returns borrowed V
+		return try entryValues.get(self.word(node, k: nodeEntry)) otherwise panic("ranges: a tree entry past the arena")
+	end 'valueOf'
 
 	function leftOf(node Count) returns Count
 		return self.word(node, k: nodeLeft)
@@ -167,10 +158,10 @@ type FactTree
 	end 'rightOf'
 
 	function word(node Count, k Count) returns Count
-		return try nodes.get(try node + k otherwise panic("ranges: a fact node past the arena")) otherwise panic("ranges: a fact node past the arena")
+		return try nodes.get(try node + k otherwise panic("ranges: a tree node past the arena")) otherwise panic("ranges: a tree node past the arena")
 	end 'word'
 
-	// find is the node of the tree at root that holds the fact of the place p.
+	// find is the node of the tree at root that holds the place p.
 	function find(root Count, p Place) returns Count throws ast.Miss
 		var node = root
 		while node != noFacts 'down'
@@ -181,38 +172,32 @@ type FactTree
 		throw ast.Miss.notFound
 	end 'find'
 
-	// holds is whether the tree at root has a fact of the place p.
+	// holds is whether the tree at root has the place p.
 	function holds(root Count, p Place) returns bool
 		let node = try self.find(root, p: p) otherwise return false
 		return node != noFacts
 	end 'holds'
 
-	// put is the tree at root with the place p in v. Every span a tree holds is canonical, so that the union of a fact with
-	// itself, which a join of two trees that share it does not make, is the fact.
-	function put(mutates self, root Count, p Place, v Span) returns Count
-		var span = v.clone()
-		span.canonicalise()
-		return self.putBelow(root, p: p, span: span)
-	end 'put'
-
-	function putBelow(mutates self, node Count, p Place, span Span) returns Count
-		if node == noFacts or outranks(p, q: self.placeOf(node)) 'above'
-			let fact = self.newFact(p.clone(), span: span.clone())
-			let (less, _, greater) = self.split(node, fact: fact)
-			return self.made(fact, left: less, right: greater)
+	// set is the tree at root with the place p holding the value, in nodes of its own on the way to it: a caller whose value
+	// is the one held already keeps the root it has.
+	function set(mutates self, root Count, p Place, consumes value V) returns Count
+		if root == noFacts or outranks(p, q: self.placeOf(root)) 'above'
+			let entry = self.newEntry(p.clone(), value: value)
+			let (less, _, greater) = self.split(root, entry: entry)
+			return self.made(entry, left: less, right: greater)
 		end 'above'
 		self.touch()
-		let order = factOrder(p, b: self.placeOf(node))
-		if order == Ordering.equalTo then return self.respanned(node, span: span.clone(), left: self.leftOf(node), right: self.rightOf(node))
+		let order = factOrder(p, b: self.placeOf(root))
+		if order == Ordering.equalTo then return self.replaced(root, value: value, left: self.leftOf(root), right: self.rightOf(root))
 		if order == Ordering.lessThan 'less'
-			let left = self.putBelow(self.leftOf(node), p: p, span: span)
-			return self.rebuilt(node, left: left, right: self.rightOf(node))
+			let left = self.set(self.leftOf(root), p: p, value: value)
+			return self.rebuilt(root, left: left, right: self.rightOf(root))
 		end 'less'
-		let right = self.putBelow(self.rightOf(node), p: p, span: span)
-		return self.rebuilt(node, left: self.leftOf(node), right: right)
-	end 'putBelow'
+		let right = self.set(self.rightOf(root), p: p, value: value)
+		return self.rebuilt(root, left: self.leftOf(root), right: right)
+	end 'set'
 
-	// removed is the tree at root without the fact of the place p.
+	// removed is the tree at root without the place p.
 	function removed(mutates self, root Count, p Place) returns Count
 		if root == noFacts then return root
 		self.touch()
@@ -226,14 +211,14 @@ type FactTree
 		return self.rebuilt(root, left: self.leftOf(root), right: right)
 	end 'removed'
 
-	// dropped is the tree at root without the facts of the places that gone says are gone. Only a place that the changed one
-	// overlaps is, or, where that is a local, one whose path takes an element at the index it holds.
+	// dropped is the tree at root without the places that gone says are gone. Only a place that the changed one overlaps is,
+	// or, where that is a local, one whose path takes an element at the index it holds.
 	function dropped(mutates self, root Count, gone Gone) returns Count
 		let byIndex = self.droppedRun(root, gone: gone, group: FactGroup.byIndex)
 		return self.droppedRun(byIndex, gone: gone, group: FactGroup.fixed)
 	end 'dropped'
 
-	// droppedRun is dropped of the facts of one group, which visits their run and the ways to its ends alone.
+	// droppedRun is dropped of the places of one group, which visits their run and the ways to its ends alone.
 	function droppedRun(mutates self, node Count, gone Gone, group FactGroup) returns Count
 		if node == noFacts then return node
 		self.touch()
@@ -246,62 +231,57 @@ type FactTree
 		return self.rebuilt(node, left: left, right: right)
 	end 'droppedRun'
 
-	// keptThrough is the tree at node as the body of the loop leaves it (RangeState at the top of a loop): a fact that an
-	// effect can falsify goes, and one of a count that only moves one way keeps its bound on the other side.
-	function keptThrough(mutates self, node Count, scans LoopScans, loop Count, mutable ByteArray) returns Count
+	// gather adds to out the places of the tree at root that gone says are gone, which it keeps, visiting what dropped would.
+	function gather(mutates self, root Count, gone Gone, mutates out PlaceList)
+		self.gatherRun(root, gone: gone, group: FactGroup.byIndex, out: out)
+		self.gatherRun(root, gone: gone, group: FactGroup.fixed, out: out)
+	end 'gather'
+
+	function gatherRun(mutates self, node Count, gone Gone, group FactGroup, mutates out PlaceList)
+		if node == noFacts then return
+		self.touch()
+		let at = runOrder(self.placeOf(node), changed: gone.place(), group: group)
+		if at != Ordering.lessThan then self.gatherRun(self.leftOf(node), gone: gone, group: group, out: out)
+		if at == Ordering.equalTo and gone.isGone(self.placeOf(node)) then out.push(self.placeOf(node).clone())
+		if at != Ordering.greaterThan then self.gatherRun(self.rightOf(node), gone: gone, group: group, out: out)
+	end 'gatherRun'
+
+	// places adds to out the places of the tree at node, in their order.
+	function places(node Count, mutates out PlaceList)
+		if node == noFacts then return
+		self.places(self.leftOf(node), out: out)
+		out.push(self.placeOf(node).clone())
+		self.places(self.rightOf(node), out: out)
+	end 'places'
+
+	// droppedAssignable is the tree at node without the places that code may assign unseen.
+	function droppedAssignable(mutates self, node Count, mutable ByteArray) returns Count
 		if node == noFacts then return node
 		self.touch()
-		let left = self.keptThrough(self.leftOf(node), scans: scans, loop: loop, mutable: mutable)
-		let right = self.keptThrough(self.rightOf(node), scans: scans, loop: loop, mutable: mutable)
-		let moves = scans.effectOn(loop, q: self.placeOf(node), mutable: mutable)
-		if moves == ast.CountEffect.countChange then return self.merge(left, upper: right)
-		if moves == ast.CountEffect.countKeep then return self.rebuilt(node, left: left, right: right)
-		var span = match moves 'moves'
-			countGrow gives Span.make(self.spanOf(node).lo.clone(), hi: ast.I128.fromCount(ast.maxElementCount))
-			countShrink gives Span.make(ast.I128.zero(), hi: self.spanOf(node).hi.clone())
-			countKeep or
-			countChange or
-			countGrowOne or
-			countShrinkOne panic("ranges: a loop moves a count by exactly one step")
-		end 'moves'
-		span.canonicalise()
-		return self.respanned(node, span: span, left: left, right: right)
-	end 'keptThrough'
+		let left = self.droppedAssignable(self.leftOf(node), mutable: mutable)
+		let right = self.droppedAssignable(self.rightOf(node), mutable: mutable)
+		if self.placeOf(node).mayBeAssigned(mutable) then return self.merge(left, upper: right)
+		return self.rebuilt(node, left: left, right: right)
+	end 'droppedAssignable'
 
-	// joined is the tree of what the trees at a and b both know, each place in the union of what the two say of it. It goes
-	// by the roots of a, whose node it gives back wherever its children and its span stay its own, so that what is shared
-	// stays shared through a join.
-	function joined(mutates self, a Count, b Count) returns Count
-		if a == b then return a
-		if a == noFacts or b == noFacts then return noFacts
-		self.touch()
-		let (less, held, greater) = self.split(b, fact: self.word(a, k: nodeFact))
-		let left = self.joined(self.leftOf(a), b: less)
-		let right = self.joined(self.rightOf(a), b: greater)
-		if held == noFacts then return self.merge(left, upper: right)
-		if self.spanOf(a).holds(self.spanOf(held)) then return self.rebuilt(a, left: left, right: right)
-		let span = self.spanOf(a).unionWith(self.spanOf(held))
-		return self.respanned(a, span: span, left: left, right: right)
-	end 'joined'
-
-	// split gives the tree of the places of the tree at node that come before that of the fact, the node that holds that
+	// split gives the tree of the places of the tree at node that come before that of the entry, the node that holds that
 	// place, noFacts where none does, and the tree of those that come after it.
-	function split(mutates self, node Count, fact Count) returns (Count, Count, Count)
+	function split(mutates self, node Count, entry Count) returns (Count, Count, Count)
 		if node == noFacts then return (noFacts, noFacts, noFacts)
 		self.touch()
-		let order = factOrder(table.itemAt(facts, at: fact).at, b: self.placeOf(node))
+		let order = factOrder(self.placeAt(entry), b: self.placeOf(node))
 		if order == Ordering.equalTo then return (self.leftOf(node), node, self.rightOf(node))
 		if order == Ordering.lessThan 'less'
-			let (less, held, greater) = self.split(self.leftOf(node), fact: fact)
+			let (less, held, greater) = self.split(self.leftOf(node), entry: entry)
 			let above = self.rebuilt(node, left: greater, right: self.rightOf(node))
 			return (less, held, above)
 		end 'less'
-		let (less, held, greater) = self.split(self.rightOf(node), fact: fact)
+		let (less, held, greater) = self.split(self.rightOf(node), entry: entry)
 		let below = self.rebuilt(node, left: self.leftOf(node), right: less)
 		return (below, held, greater)
 	end 'split'
 
-	// merge is the tree of the facts of lower and of upper, every place of lower coming before every place of upper.
+	// merge is the tree of the places of lower and of upper, every place of lower coming before every place of upper.
 	function merge(mutates self, lower Count, upper Count) returns Count
 		if lower == noFacts then return upper
 		if upper == noFacts then return lower
@@ -317,26 +297,26 @@ type FactTree
 	// rebuilt is node with the children left and right: node itself where they are its own.
 	function rebuilt(mutates self, node Count, left Count, right Count) returns Count
 		if left == self.leftOf(node) and right == self.rightOf(node) then return node
-		return self.made(self.word(node, k: nodeFact), left: left, right: right)
+		return self.made(self.word(node, k: nodeEntry), left: left, right: right)
 	end 'rebuilt'
 
-	// respanned is node with the span, which is canonical, and the children given: node itself where all three are its own.
-	function respanned(mutates self, node Count, consumes span Span, left Count, right Count) returns Count
-		if self.spanOf(node).same(span) then return self.rebuilt(node, left: left, right: right)
+	// replaced is node with the value and the children given, in a node of its own.
+	function replaced(mutates self, node Count, consumes value V, left Count, right Count) returns Count
 		let place = self.placeOf(node).clone()
-		let fact = self.newFact(place, span: span)
-		return self.made(fact, left: left, right: right)
-	end 'respanned'
+		let entry = self.newEntry(place, value: value)
+		return self.made(entry, left: left, right: right)
+	end 'replaced'
 
-	function newFact(mutates self, consumes p Place, consumes span Span) returns Count
-		let fact = facts.count()
-		facts.push(PlaceSpan.make(p, span: span))
-		return fact
-	end 'newFact'
+	function newEntry(mutates self, consumes p Place, consumes value V) returns Count
+		let entry = entryPlaces.count()
+		entryPlaces.push(p)
+		entryValues.push(value)
+		return entry
+	end 'newEntry'
 
-	function made(mutates self, fact Count, left Count, right Count) returns Count
+	function made(mutates self, entry Count, left Count, right Count) returns Count
 		let node = nodes.count()
-		nodes.push(fact)
+		nodes.push(entry)
 		nodes.push(left)
 		nodes.push(right)
 		self.touch()
@@ -347,9 +327,84 @@ type FactTree
 		touched = table.successor(touched)
 	end 'touch'
 
-	// cut drops every fact past factCount and node word past nodeCount, which no state holds.
-	function cut(mutates self, factCount Count, nodeCount Count)
-		facts.truncate(factCount)
+	// cut drops every entry past entryCount and node word past nodeCount, which no state holds.
+	function cut(mutates self, entryCount Count, nodeCount Count)
+		entryPlaces.truncate(entryCount)
+		entryValues.truncate(entryCount)
 		nodes.truncate(nodeCount)
 	end 'cut'
-end 'FactTree'
+end 'PlaceTree'
+
+// FactTree is the arena of what the states know of the fields: by place, the span.
+typealias FactTree = PlaceTree with Span
+
+// factPut is the tree at root with the place p in v. Every span a tree holds is canonical, so that the union of a fact with
+// itself, which a join of two trees that share it does not make, is the fact.
+function factPut(mutates tree FactTree, root Count, p Place, v Span) returns Count
+	var span = v.clone()
+	span.canonicalise()
+	if let node = try tree.find(root, p: p) 'held'
+		if tree.valueOf(node).same(span) then return root
+	end 'held'
+	return tree.set(root, p: p, value: span)
+end 'factPut'
+
+// factsKept is the tree at root as the body of the loop leaves it (RangeState at the top of a loop): a fact that an effect
+// can falsify goes, and one of a count that only moves one way keeps its bound on the other side. It goes by the effects,
+// each to its own part of the tree, so it costs what the body changes and not what is known. Only a body that runs code
+// the scan cannot name visits every fact.
+function factsKept(mutates tree FactTree, root Count, scans LoopScans, loop Count, mutable ByteArray) returns Count
+	var node = root
+	var opaque = false
+	let scan = try scans.loops.get(loop) otherwise panic("ranges: the loop {loop} was never scanned")
+	for i in scan.first upto scan.past 'effects'
+		let effect = scans.effectAt(i)
+		if effect.opaque 'unnamed'
+			opaque = true
+			continue 'effects'
+		end 'unnamed'
+		if not effect.at.counted 'collection'
+			var count = effect.at.clone()
+			count.counted = true
+			node = factCountMoved(tree, root: node, count: count, scans: scans, loop: loop, mutable: mutable)
+		end 'collection'
+		node = tree.dropped(node, gone: Gone.touched(effect.clone()))
+	end 'effects'
+	if opaque then node = tree.droppedAssignable(node, mutable: mutable)
+	return node
+end 'factsKept'
+
+// factCountMoved is the tree at root with the fact of the count as every effect of the loop's body moves it together: two
+// that move it one way each leave nothing known of it.
+function factCountMoved(mutates tree FactTree, root Count, count Place, scans LoopScans, loop Count, mutable ByteArray) returns Count
+	let node = try tree.find(root, p: count) otherwise return root
+	let moves = scans.effectOn(loop, q: count, mutable: mutable)
+	if moves == ast.CountEffect.countKeep then return root
+	if moves == ast.CountEffect.countChange then return tree.removed(root, p: count)
+	let span = match moves 'moves'
+		countGrow gives Span.make(tree.valueOf(node).lo.clone(), hi: ast.I128.fromCount(ast.maxElementCount))
+		countShrink gives Span.make(ast.I128.zero(), hi: tree.valueOf(node).hi.clone())
+		countKeep or
+		countChange or
+		countGrowOne or
+		countShrinkOne panic("ranges: a loop moves a count by exactly one step")
+	end 'moves'
+	return factPut(tree, root: root, p: count, v: span)
+end 'factCountMoved'
+
+// factsJoined is the tree of what the trees at a and b both know, each place in the union of what the two say of it. It goes
+// by the roots of a, whose node it gives back wherever its children and its span stay its own, so that what is shared
+// stays shared through a join.
+function factsJoined(mutates tree FactTree, a Count, b Count) returns Count
+	if a == b then return a
+	if a == noFacts or b == noFacts then return noFacts
+	tree.touch()
+	let (less, held, greater) = tree.split(b, entry: tree.word(a, k: nodeEntry))
+	let left = factsJoined(tree, a: tree.leftOf(a), b: less)
+	let right = factsJoined(tree, a: tree.rightOf(a), b: greater)
+	if held == noFacts then return tree.merge(left, upper: right)
+	if tree.valueOf(a).holds(tree.valueOf(held)) then return tree.rebuilt(a, left: left, right: right)
+	let span = tree.valueOf(a).unionWith(tree.valueOf(held))
+	if tree.valueOf(a).same(span) then return tree.rebuilt(a, left: left, right: right)
+	return tree.replaced(a, value: span, left: left, right: right)
+end 'factsJoined'

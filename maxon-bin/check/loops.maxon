@@ -21,12 +21,17 @@ function rangeLoopTop(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast
 		let bounded = r.states.spanAt(st, slot: slot).clamp(r.bounds.get(i).span)
 		r.states.setSpan(st, slot: slot, v: bounded)
 	end 'bounds'
+	if not r.scans.mayMove(loop, slots: r.indexSlots) then return
 	for e in r.readOrder.clone() 'reads'
 		// A let bound to what a get lent before the loop is read inside it after the body moved the index.
 		let slot = try elementIndex(r, ms: ms, e: e) otherwise continue 'reads'
-		if elementMoved(r, e: e, slot: slot) then continue 'reads'
 		let index = Place.local(slot)
-		if r.scans.effectOn(loop, q: index, mutable: r.mutable) != ast.CountEffect.countKeep then rangeNoteWrite(r, place: index)
+		r.steps = table.successor(r.steps)
+		// Asked before elementMoved, which walks back over the writes since the get where none of them is of the index.
+		if r.scans.effectOn(loop, q: index, mutable: r.mutable) == ast.CountEffect.countKeep then continue 'reads'
+		let (moved, looked) = elementMoved(r, e: e, slot: slot)
+		r.steps = try r.steps + looked otherwise panic("ranges: more steps than a count holds")
+		if not moved then rangeNoteWrite(r, place: index)
 	end 'reads'
 end 'rangeLoopTop'
 

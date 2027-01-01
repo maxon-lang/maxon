@@ -297,6 +297,9 @@ type Ranges
 	// get lent (elementMoved).
 	export var elementReads as ElementReads
 	export var readOrder as ast.NodeIDList
+	// indexSlots marks by slot each local that has been the index of a get in readOrder, so that a loop that writes none of
+	// them reads none of the list.
+	export var indexSlots as ByteArray
 	// valueReads says by node how many places were written when the walk last had evaluated a push or a check of a table, and when
 	// it last began an end of a run of keys that a call names, or a part of a call, a literal or a conditional that others ran
 	// before (rangeNoteStart): what judges the value later reads the state after whatever ran since.
@@ -373,7 +376,7 @@ type Ranges
 			spare(made) gives made
 			unmade gives ast.DeclMembersByDecl.new()
 		end 'members'
-		return Ranges{modID: c.modID, modIdx: c.modIdx, reads: exchange(c.reads, value: readsStandIn), typing: exchange(c.typing, value: typingStandIn), found: Findings.none(), settled: Findings.none(), keyMatchSubjects: exchange(c.keyMatchSubjects, value: KeyMatches.new()), keyWalk: KeyWalk.original, failed: false, stopped: false, fn: ast.WithinFunction.outside, declared: ast.WithinFunction.outside, entryPoints: c.entryPoints.clone(), base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), waysOut: 0 as Count, behaviour: false, written: Writes.create(0), elementReads: ElementReads.new(), readOrder: ast.NodeIDList.create(0), valueReads: ElementReads.new(), copyReads: ElementReads.new(), grown: GrownTables.create(0), arguments: ast.NodeIDList.create(0), states: States.new(), bounds: AccBoundList.create(0), idle: false, probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), returning: false, returned: ReturnedNumberList.create(0), keyMentions: ast.TypeFlagMap.new(), hiddenOwners: KnownHiddenList.create(0), tables: c.tables, declMembers: exchange(c.declMembers, value: membersStandIn), needlessTries: ast.NodeBoolMap.new(), countedTries: ast.NodeBoolMap.new(), judgements: 0 as Count, storesReached: ast.NodeBoolMap.new(), sureStarts: ast.NodeBoolMap.new(), steps: 0 as Count, constantRuns: ast.ConstantRuns.new(), fixSites: KnownFixSites.create(0), constantUses: ConstantUses.new()}
+		return Ranges{modID: c.modID, modIdx: c.modIdx, reads: exchange(c.reads, value: readsStandIn), typing: exchange(c.typing, value: typingStandIn), found: Findings.none(), settled: Findings.none(), keyMatchSubjects: exchange(c.keyMatchSubjects, value: KeyMatches.new()), keyWalk: KeyWalk.original, failed: false, stopped: false, fn: ast.WithinFunction.outside, declared: ast.WithinFunction.outside, entryPoints: c.entryPoints.clone(), base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), waysOut: 0 as Count, behaviour: false, written: Writes.create(0), elementReads: ElementReads.new(), readOrder: ast.NodeIDList.create(0), indexSlots: ByteArray.create(0), valueReads: ElementReads.new(), copyReads: ElementReads.new(), grown: GrownTables.create(0), arguments: ast.NodeIDList.create(0), states: States.new(), bounds: AccBoundList.create(0), idle: false, probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), returning: false, returned: ReturnedNumberList.create(0), keyMentions: ast.TypeFlagMap.new(), hiddenOwners: KnownHiddenList.create(0), tables: c.tables, declMembers: exchange(c.declMembers, value: membersStandIn), needlessTries: ast.NodeBoolMap.new(), countedTries: ast.NodeBoolMap.new(), judgements: 0 as Count, storesReached: ast.NodeBoolMap.new(), sureStarts: ast.NodeBoolMap.new(), steps: 0 as Count, constantRuns: ast.ConstantRuns.new(), fixSites: KnownFixSites.create(0), constantUses: ConstantUses.new()}
 	end 'lentBy'
 
 	// An advisory walk returns the loan without publishing its judgements or adding to the module's step count.
@@ -387,7 +390,7 @@ type Ranges
 
 	// handBack gives c back what lentBy took, with what the walks found, and gives those findings.
 	function handBack(consumes self, mutates c Checker) returns Findings
-		let spent = try self.steps + self.states.steps + self.states.facts.touched + self.constantRuns.looked otherwise panic("ranges: more steps than a count holds")
+		let spent = try self.steps + self.states.steps + self.states.facts.touched + self.states.spots.touched + self.constantRuns.looked otherwise panic("ranges: more steps than a count holds")
 		let findings = self.restored(c)
 		c.typing.rangeSteps = try c.typing.rangeSteps + spent otherwise panic("ranges: more steps than a count holds")
 		findings.record(c.typing)
@@ -740,7 +743,8 @@ end 'goesOn'
 
 // forgetWalked takes off what a walk noted since from, where no path of it reaches what is walked next. Where one goes on it takes
 // off nothing: what a place was read as before may be asked of it where that path arrives. It judges the walk whole, since a path
-// that leaves from inside a loop has made the writes that stand after its way out too.
+// that leaves from inside a loop has made the writes that stand after its way out too. A get it forgets has no note, as
+// one not yet walked: its element may be asked for before it is walked again, which then names it by the index as it is.
 function forgetWalked(mutates r Ranges, from WalkedTo)
 	if goesOn(r, from: from) then return
 	while r.written.count() > from.written 'unwritten'
@@ -751,7 +755,7 @@ function forgetWalked(mutates r Ranges, from WalkedTo)
 		_ = r.grown.pop()
 	end 'ungrown'
 	while r.readOrder.count() > from.reads 'unread'
-		r.elementReads.insert(r.readOrder.pop() as Count, value: ast.maxElementCount)
+		_ = try r.elementReads.remove(r.readOrder.pop() as Count) otherwise 0 as Count
 	end 'unread'
 end 'forgetWalked'
 
@@ -1066,7 +1070,8 @@ end 'FollowedPlace'
 // long as neither the collection nor the local changes. A get evaluated before its local moved lends no place the code names.
 function rangeElementPlace(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Place throws ast.Miss
 	let slot = try elementIndex(r, ms: ms, e: e) otherwise throw ast.Miss.notFound
-	if elementMoved(r, e: e, slot: slot) then throw ast.Miss.notFound
+	let (moved, _) = elementMoved(r, e: e, slot: slot)
+	if moved then throw ast.Miss.notFound
 	let q = try rangeReceiverPlace(r, p: p, ms: ms, call: e)
 	return try placeElement(q, slot: slot)
 end 'rangeElementPlace'
@@ -1095,16 +1100,26 @@ function rangeNoteElement(mutates r Ranges, ms ast.ModuleState, e ast.NodeID)
 	if (try r.mutable.get(slot) otherwise 1) == 0 then return
 	r.elementReads.insert(e as Count, value: r.written.count())
 	r.readOrder.push(e)
+	while r.indexSlots.count() <= slot 'unmarked'
+		r.indexSlots.push(0)
+	end 'unmarked'
+	r.indexSlots.set(slot, value: 1)
 end 'rangeNoteElement'
 
-// elementMoved is whether the local at slot, the index of the get e, was written since the walk evaluated e.
-function elementMoved(r Ranges, e ast.NodeID, slot Count) returns bool
-	let at = try r.elementReads.find(e as Count) otherwise return false
+// elementMoved is whether the local at slot, the index of the get e, was written since the walk evaluated e, and how many
+// writes it looked at to tell.
+function elementMoved(r Ranges, e ast.NodeID, slot Count) returns (bool, Count)
+	let at = try r.elementReads.find(e as Count) otherwise return (false, 0 as Count)
 	let past = pastHere(r)
-	for i in r.elementReads.valueAt(at) upto r.written.count() 'each'
-		if r.written.get(i).past <= past and r.written.get(i).at.isLocal() and r.written.get(i).at.root == slot then return true
-	end 'each'
-	return false
+	// The newest write of a local is the one nearest the end, and a loop asks this of every get before it.
+	let since = r.elementReads.valueAt(at)
+	var i = r.written.count()
+	while i > since 'newest'
+		i = i - 1
+		let write = try r.written.get(i) otherwise panic("ranges: a write past the last")
+		if write.past <= past and write.at.isLocal() and write.at.root == slot then return (true, try r.written.count() - i otherwise panic("ranges: a write past the last"))
+	end 'newest'
+	return (false, try r.written.count() - since otherwise panic("ranges: a get after every write"))
 end 'elementMoved'
 
 // intrinsicOperands are the receiver and the first argument of the call e, where it is one of the intrinsic a or b that has
@@ -1340,7 +1355,7 @@ function rangeAssignKey(mutates r Ranges, p ast.Project, ms ast.ModuleState, pla
 	rangeWrite(r, p: p, ms: ms, place: place, s: v, t: t)
 	if place.changes(table) then return true
 	let st = r.st
-	r.states.listAt(st).relate(placeCount(table), lo: place, gap: ast.I128.one())
+	r.states.record(st, hi: placeCount(table), lo: place, gap: ast.I128.one())
 	return true
 end 'rangeAssignKey'
 
@@ -1372,7 +1387,7 @@ end 'rangeAssignComputed'
 
 function rangeRelateMidpoint(mutates r Ranges, place Place, m Midpoint)
 	let st = r.st
-	r.states.listAt(st).relateMidpoint(place, low: m.low.place(), high: m.high.place())
+	r.states.recordMidpoint(st, m: place, low: m.low.place(), high: m.high.place())
 end 'rangeRelateMidpoint'
 
 function rangeAssignOffset(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, o Offset, v Span, t ast.TypeID)
@@ -1390,7 +1405,7 @@ function rangeAssignOffset(mutates r Ranges, p ast.Project, ms ast.ModuleState, 
 	rangeWrite(r, p: p, ms: ms, place: place, s: v, t: t)
 	if not place.changes(o.at) 'related'
 		let st = r.st
-		r.states.listAt(st).compared.equate(place, w: o.at, by: o.by)
+		r.states.equate(st, v: place, w: o.at, by: o.by)
 	end 'related'
 end 'rangeAssignOffset'
 

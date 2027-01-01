@@ -60,16 +60,6 @@ end 'SpotSlot'
 
 typealias SlotList = Array with SpotSlot
 
-// Member is a place that is no local, and where it lies.
-type Member
-	export var at as Place
-	export var spot as Spot
-
-	static function make(consumes at Place, consumes spot Spot) returns Member
-		return Member{at: at, spot: spot}
-	end 'make'
-end 'Member'
-
 // chunkSpots is how many locals a chunk holds, those of a chunk of a SpanTrie: a write of one copies the chunk, and a state holds one
 // word for each.
 let chunkSpots = trieWidth
@@ -234,7 +224,11 @@ type Relation
 	end 'farther'
 end 'Relation'
 
-typealias MemberList = Array with Member
+// SpotTree is the arena of where the places that are no locals lie, by place.
+typealias SpotTree = PlaceTree with Spot
+
+// PlaceSet is a tree that holds places alone, each once.
+typealias PlaceSet = PlaceTree with Count
 
 typealias RelationList = Array with Relation
 
@@ -690,6 +684,15 @@ end 'liesFrom'
 // idsOfFork is how many groups and chunks a state may make before the numbers of the next fork begin.
 let idsOfFork = 4294967296 as Count
 
+// sameSpots is whether the spot trees at a and b hold the same places at the same spots: two of the same places have one
+// shape.
+function sameSpots(spots SpotTree, a Count, b Count) returns bool
+	if a == b then return true
+	if a == noFacts or b == noFacts then return false
+	if not spots.placeOf(a).same(spots.placeOf(b)) or not spots.valueOf(a).same(spots.valueOf(b)) then return false
+	return sameSpots(spots, a: spots.leftOf(a), b: spots.leftOf(b)) and sameSpots(spots, a: spots.rightOf(a), b: spots.rightOf(b))
+end 'sameSpots'
+
 // Comparisons is how the places of a state compare. It holds what the code proved and forgets a fact only where a place it names is
 // written, so what is known of two places never rests on how many others the code relates: a binding of a place moved by a constant
 // moves the place to that group, and adds no relation. What follows from several relations is found where it is asked for (gapsFrom), and
@@ -699,9 +702,10 @@ let idsOfFork = 4294967296 as Count
 // that made it, hold it at one index, and mean one value by it. So what both hold as they had it before they parted needs no proof where
 // they meet, and a join looks only at what the two paths changed.
 type Comparisons
-	// locals is where the locals lie, in runs of chunkSpots slots, and others where the other places do.
+	// locals is where the locals lie, in runs of chunkSpots slots, and others the root of the tree of where the other places
+	// do, in its States' SpotTree.
 	export var locals as SpotChunks
-	export var others as MemberList
+	export var others as Count
 	export var relations as RelationList
 	export var groups as GroupList
 	export var tables as GapTables
@@ -711,7 +715,7 @@ type Comparisons
 	export var steps as Count
 
 	static function none() returns Comparisons
-		return Comparisons{locals: SpotChunks.create(0), others: MemberList.create(0), relations: Array.create(0), groups: GroupList.create(0), tables: GapTables.create(0), next: 0 as Count, steps: 0 as Count}
+		return Comparisons{locals: SpotChunks.create(0), others: noFacts, relations: Array.create(0), groups: GroupList.create(0), tables: GapTables.create(0), next: 0 as Count, steps: 0 as Count}
 	end 'none'
 
 	// fork gives the state numbers of its own from here on, those of the fork number, and starts its count of steps.
@@ -721,57 +725,49 @@ type Comparisons
 	end 'fork'
 
 	// known is where the place p lies.
-	function known(p Place) returns Spot throws ast.Miss
+	function known(p Place, spots SpotTree) returns Spot throws ast.Miss
 		if p.isLocal() 'local'
 			let chunk = try locals.get(p.root / chunkSpots) otherwise throw ast.Miss.notFound
 			return try chunk.spotAt(p.root mod chunkSpots)
 		end 'local'
-		for member in others 'others'
-			if member.at.same(p) then return member.spot.clone()
-		end 'others'
-		throw ast.Miss.notFound
+		let node = try spots.find(others, p: p)
+		return spots.valueOf(node).clone()
 	end 'known'
 
-	function isKnown(p Place) returns bool
-		_ = try self.known(p) otherwise return false
+	function isKnown(p Place, spots SpotTree) returns bool
+		_ = try self.known(p, spots: spots) otherwise return false
 		return true
 	end 'isKnown'
 
 	// put says that the place p lies at the spot.
-	function put(mutates self, p Place, spot Spot)
-		self.leaves(p)
+	function put(mutates self, p Place, spot Spot, mutates spots SpotTree)
+		self.leaves(p, spots: spots)
 		self.addPlaces(spot.group, added: true)
 		if p.isLocal() 'local'
 			self.putLocal(p.root, held: SpotSlot.of(spot))
 			return
 		end 'local'
-		self.removeMember(p)
-		others.push(Member.make(p.clone(), spot: spot.clone()))
+		if let node = try spots.find(others, p: p) 'held'
+			if spots.valueOf(node).same(spot) then return
+		end 'held'
+		others = spots.set(others, p: p, value: spot.clone())
 	end 'put'
 
 	// unput says that nothing is known of the place p.
-	function unput(mutates self, p Place)
-		self.leaves(p)
+	function unput(mutates self, p Place, mutates spots SpotTree)
+		self.leaves(p, spots: spots)
 		if p.isLocal() 'local'
 			self.putLocal(p.root, held: SpotSlot.none())
 			return
 		end 'local'
-		self.removeMember(p)
+		others = spots.removed(others, p: p)
 	end 'unput'
 
 	// leaves has the group that the place p lies in, where it lies in one, hold one place less.
-	function leaves(mutates self, p Place)
-		let was = try self.known(p) otherwise return
+	function leaves(mutates self, p Place, spots SpotTree)
+		let was = try self.known(p, spots: spots) otherwise return
 		self.addPlaces(was.group, added: false)
 	end 'leaves'
-
-	function removeMember(mutates self, p Place)
-		var kept = MemberList.create(0)
-		for member in others 'others'
-			if not member.at.same(p) then kept.push(member.clone())
-		end 'others'
-		others = kept
-	end 'removeMember'
 
 	function putLocal(mutates self, slot Count, held SpotSlot)
 		let made = self.newId()
@@ -823,19 +819,19 @@ type Comparisons
 	end 'newGroup'
 
 	// grouped is where the place p lies, in a group of its own where nothing related it yet.
-	function grouped(mutates self, p Place) returns Spot
-		if let spot = try self.known(p) 'known'
+	function grouped(mutates self, p Place, mutates spots SpotTree) returns Spot
+		if let spot = try self.known(p, spots: spots) 'known'
 			return spot
 		end 'known'
 		let spot = Spot.make(self.newGroup(), by: ast.I128.zero())
-		self.put(p, spot: spot)
+		self.put(p, spot: spot, spots: spots)
 		return spot
 	end 'grouped'
 
 	// relate records that hi - lo >= gap.
-	function relate(mutates self, hi Place, lo Place, gap ast.I128)
-		let above = self.grouped(hi)
-		let below = self.grouped(lo)
+	function relate(mutates self, hi Place, lo Place, gap ast.I128, mutates spots SpotTree)
+		let above = self.grouped(hi, spots: spots)
+		let below = self.grouped(lo, spots: spots)
 		if above.group != below.group then self.widen(above.group, lo: below.group, gap: gap.sub(above.by).add(below.by))
 	end 'relate'
 
@@ -850,16 +846,16 @@ type Comparisons
 	end 'widen'
 
 	// equate records that v is w + by, as a binding or an assignment of 'w + by' leaves it, which nothing else known names yet.
-	function equate(mutates self, v Place, w Place, by ast.I128)
-		let from = self.grouped(w)
-		self.put(v, spot: Spot.make(from.group, by: from.by.add(by)))
+	function equate(mutates self, v Place, w Place, by ast.I128, mutates spots SpotTree)
+		let from = self.grouped(w, spots: spots)
+		self.put(v, spot: Spot.make(from.group, by: from.by.add(by)), spots: spots)
 	end 'equate'
 
 	// least is the least that hi - lo can be by what is known of the two, and 0 for one place.
-	function least(hi Place, lo Place) returns ast.I128 throws ast.Miss
+	function least(hi Place, lo Place, spots SpotTree) returns ast.I128 throws ast.Miss
 		if hi.same(lo) then return ast.I128.zero()
-		let above = try self.known(hi)
-		let below = try self.known(lo)
+		let above = try self.known(hi, spots: spots)
+		let below = try self.known(lo, spots: spots)
 		return (try self.groupsGap(above.group, lo: below.group)).add(above.by).sub(below.by)
 	end 'least'
 
@@ -1012,23 +1008,23 @@ type Comparisons
 	end 'countSteps'
 
 	// shift moves the place p by exactly by, and with it all that is known of how it compares.
-	function shift(mutates self, p Place, by ast.I128)
-		let spot = try self.known(p) otherwise return
-		self.put(p, spot: Spot.make(spot.group, by: spot.by.add(by)))
+	function shift(mutates self, p Place, by ast.I128, mutates spots SpotTree)
+		let spot = try self.known(p, spots: spots) otherwise return
+		self.put(p, spot: Spot.make(spot.group, by: spot.by.add(by)), spots: spots)
 	end 'shift'
 
 	// loosen moves the place p up, or down, by an amount not known. Its new value is still at least, or at most, all that the old one
 	// was, and what the old one said of others stays.
-	function loosen(mutates self, p Place, rises bool)
-		let spot = try self.known(p) otherwise return
+	function loosen(mutates self, p Place, rises bool, mutates spots SpotTree)
+		let spot = try self.known(p, spots: spots) otherwise return
 		let made = self.newGroup()
-		self.put(p, spot: Spot.make(made, by: ast.I128.zero()))
+		self.put(p, spot: Spot.make(made, by: ast.I128.zero()), spots: spots)
 		if rises 'above'
 			self.widen(made, lo: spot.group, gap: spot.by)
 		end 'above' else 'below'
 			self.widen(spot.group, lo: made, gap: spot.by.neg())
 		end 'below'
-		if table.itemAt(groups, at: spot.group).places == 0 then self.trim()
+		if table.itemAt(groups, at: spot.group).places == 0 then self.trim(spots)
 	end 'loosen'
 
 	// bridge keeps what two relations through the group say of the groups on either side of it, and takes out its relations: x - g >= a and
@@ -1097,30 +1093,28 @@ type Comparisons
 	end 'unrelate'
 
 	// drop takes out each place that gone says is gone. The one local that a change may tell of is the root of the place that changed.
-	function drop(mutates self, gone Gone)
+	function drop(mutates self, gone Gone, mutates spots SpotTree)
 		if groups.isEmpty() then return
 		var left = PlaceList.create(0)
 		let root = Place.local(gone.place().root)
-		if gone.isGone(root) and self.isKnown(root) then left.push(root)
-		for member in others 'others'
-			if gone.isGone(member.at) then left.push(member.at.clone())
-		end 'others'
-		self.forget(left)
+		if gone.isGone(root) and self.isKnown(root, spots: spots) then left.push(root)
+		spots.gather(others, gone: gone, out: left)
+		self.forget(left, spots: spots)
 	end 'drop'
 
 	// forget takes out the places.
-	function forget(mutates self, places PlaceList)
+	function forget(mutates self, places PlaceList, mutates spots SpotTree)
 		var bare = false
 		for p in places 'places'
-			let spot = try self.known(p) otherwise panic("comparisons: a place that is no longer known lies nowhere")
-			self.unput(p)
+			let spot = try self.known(p, spots: spots) otherwise panic("comparisons: a place that is no longer known lies nowhere")
+			self.unput(p, spots: spots)
 			bare = bare or table.itemAt(groups, at: spot.group).places < 2
 		end 'places'
-		if bare then self.trim()
+		if bare then self.trim(spots)
 	end 'forget'
 
 	// trim takes out the groups that no place is left of (bridge), and the places that nothing is known to compare with.
-	function trim(mutates self)
+	function trim(mutates self, mutates spots SpotTree)
 		// The table says nothing of a group once it is gone, so no bridge leads there.
 		let before = self.related()
 		for group in 0 upto groups.count() 'unrelated'
@@ -1140,8 +1134,8 @@ type Comparisons
 			any = any or lone
 		end 'alone'
 		if any 'lone'
-			for p in self.placesAt(alone) 'places'
-				self.unput(p)
+			for p in self.placesAt(alone, spots: spots) 'places'
+				self.unput(p, spots: spots)
 			end 'places'
 		end 'lone'
 		while not groups.isEmpty() and table.itemAt(groups, at: groups.count() - 1).places == 0 'gaps'
@@ -1164,12 +1158,12 @@ type Comparisons
 	end 'related'
 
 	// places are the places that the state compares with others.
-	function places() returns PlaceList
-		return self.placesAt(PlaceFlags.filled(groups.count(), value: true))
+	function places(spots SpotTree) returns PlaceList
+		return self.placesAt(PlaceFlags.filled(groups.count(), value: true), spots: spots)
 	end 'places'
 
 	// placesAt are the places that lie at the groups that at names.
-	function placesAt(at PlaceFlags) returns PlaceList
+	function placesAt(at PlaceFlags, spots SpotTree) returns PlaceList
 		var out = PlaceList.create(0)
 		for (c, chunk) in locals.enumerated() 'chunks'
 			for (i, slot) in chunk.spots.enumerated() 'spots'
@@ -1177,18 +1171,60 @@ type Comparisons
 				if table.itemAt(at, at: spot.group) then out.push(chunkedLocal(c as Count, at: i as Count))
 			end 'spots'
 		end 'chunks'
-		for member in others 'others'
-			if table.itemAt(at, at: member.spot.group) then out.push(member.at.clone())
-		end 'others'
+		self.spotsAt(others, at: at, spots: spots, out: out)
 		return out
 	end 'placesAt'
 
+	// spotsAt is placesAt of the places of the spot tree at node.
+	function spotsAt(node Count, at PlaceFlags, spots SpotTree, mutates out PlaceList)
+		if node == noFacts then return
+		self.spotsAt(spots.leftOf(node), at: at, spots: spots, out: out)
+		if table.itemAt(at, at: spots.valueOf(node).group) then out.push(spots.placeOf(node).clone())
+		self.spotsAt(spots.rightOf(node), at: at, spots: spots, out: out)
+	end 'spotsAt'
+
+	// mayBeMoved are the places compared that an effect of the loop's body may be on, each once: a superset of those that
+	// effectOn moves, found by the effects.
+	function mayBeMoved(scans LoopScans, loop Count, mutable ByteArray, mutates spots SpotTree) returns PlaceList
+		var found = PlaceList.create(0)
+		var opaque = false
+		let scan = try scans.loops.get(loop) otherwise panic("comparisons: the loop {loop} was never scanned")
+		for i in scan.first upto scan.past 'effects'
+			let effect = scans.effectAt(i)
+			if effect.opaque 'unnamed'
+				opaque = true
+				continue 'effects'
+			end 'unnamed'
+			let root = Place.local(effect.at.root)
+			if self.isKnown(root, spots: spots) then found.push(root)
+			spots.gather(others, gone: Gone.overlapping(effect.at.clone()), out: found)
+			var count = effect.at.clone()
+			count.counted = true
+			if spots.holds(others, p: count) then found.push(count)
+		end 'effects'
+		if opaque 'assignable'
+			for p in self.places(spots) 'places'
+				if p.mayBeAssigned(mutable) then found.push(p.clone())
+			end 'places'
+		end 'assignable'
+		if found.isEmpty() then return found
+		var seen = PlaceSet.new()
+		var root = noFacts
+		for p in found 'found'
+			if not seen.holds(root, p: p) then root = seen.set(root, p: p, value: 0 as Count)
+		end 'found'
+		var out = PlaceList.create(0)
+		seen.places(root, out: out)
+		return out
+	end 'mayBeMoved'
+
 	// keepThrough is keepThrough (States) on the comparisons of the state.
-	function keepThrough(mutates self, scans LoopScans, loop Count, mutable ByteArray)
+	function keepThrough(mutates self, scans LoopScans, loop Count, mutable ByteArray, mutates spots SpotTree)
+		if groups.isEmpty() then return
 		var gone = PlaceList.create(0)
 		var rising = PlaceList.create(0)
 		var falling = PlaceList.create(0)
-		for p in self.places() 'places'
+		for p in self.mayBeMoved(scans, loop: loop, mutable: mutable, spots: spots) 'places'
 			match scans.effectOn(loop, q: p, mutable: mutable) 'moves'
 				countChange then gone.push(p.clone())
 				countGrow then rising.push(p.clone())
@@ -1198,17 +1234,17 @@ type Comparisons
 				countShrinkOne then panic("comparisons: a loop moves a count by no exact step")
 			end 'moves'
 		end 'places'
-		self.forget(gone)
+		self.forget(gone, spots: spots)
 		for place in rising 'rising'
-			self.loosen(place, rises: true)
+			self.loosen(place, rises: true, spots: spots)
 		end 'rising'
 		for place in falling 'falling'
-			self.loosen(place, rises: false)
+			self.loosen(place, rises: false, spots: spots)
 		end 'falling'
 	end 'keepThrough'
 
-	function same(other Comparisons) returns bool
-		if locals.count() != other.locals.count() or others.count() != other.others.count() or relations.count() != other.relations.count() or groups.count() != other.groups.count() or not self.sharesTable(other) then return false
+	function same(other Comparisons, spots SpotTree) returns bool
+		if locals.count() != other.locals.count() or relations.count() != other.relations.count() or groups.count() != other.groups.count() or not self.sharesTable(other) or not sameSpots(spots, a: others, b: other.others) then return false
 		for (i, group) in groups.enumerated() 'groups'
 			let beside = table.itemAt(other.groups, at: i as Count)
 			if group.places != beside.places or (group.places > 0 and not group.id.same(beside.id)) then return false
@@ -1217,10 +1253,6 @@ type Comparisons
 			let beside = table.itemAt(other.relations, at: i as Count)
 			if relation.hi != beside.hi or relation.lo != beside.lo or not relation.gap.eq(beside.gap) then return false
 		end 'relations'
-		for (i, member) in others.enumerated() 'others'
-			let beside = table.itemAt(other.others, at: i as Count)
-			if not member.at.same(beside.at) or not member.spot.same(beside.spot) then return false
-		end 'others'
 		for (i, chunk) in locals.enumerated() 'locals'
 			if not chunk.same(try other.locals.get(i) otherwise panic("comparisons: no chunk {i}")) then return false
 		end 'locals'
@@ -1247,11 +1279,12 @@ type Comparisons
 	// apart at least on both paths, whether it holds that in a table or in relations that chains lead along. The groups that both hold, and
 	// the relations of those, stay as they are. Beside them are the groups of the places that lie in one group on one path and in another
 	// on the other. Which of the two it is never changes what is known.
-	static function joined(a Comparisons, b Comparisons, number Count, tabling ast.GapTabling) returns Comparisons
+	static function joined(a Comparisons, b Comparisons, number Count, tabling ast.GapTabling, mutates spots SpotTree) returns Comparisons
 		var out = Comparisons.none()
-		if a.same(b) then out = a.clone()
+		let same = a.same(b, spots: spots)
+		if same then out = a.clone()
 		out.fork(number)
-		if a.same(b) then return out
+		if same then return out
 		var met = JoinedGroups.between(a.groups, b: b.groups)
 		for (i, group) in a.groups.enumerated() 'groups'
 			let id = group.id.clone() if table.itemAt(met.held, at: i as Count) else GroupName.gap
@@ -1261,17 +1294,11 @@ type Comparisons
 			let beside = try b.locals.get(i) otherwise break 'locals'
 			out.joinChunk(met, a: chunk, b: beside)
 		end 'locals'
-		var from = 0 as Count
-		for member in a.others 'others'
-			let at = try b.otherAt(member.at, from: from) otherwise continue 'others'
-			from = table.successor(at)
-			let spot = out.met(met, a: member.spot, b: table.itemAt(b.others, at: at).spot)
-			out.addPlaces(spot.group, added: true)
-			out.others.push(Member.make(member.at.clone(), spot: spot))
-		end 'others'
+		let joinedSpots = out.joinSpots(met, node: a.others, b: b.others, spots: spots)
+		out.others = joinedSpots
 		if Comparisons.isTabling(a, b: b, met: met, tabling: tabling) 'table'
 			out.takeTable(met, a: a, b: b)
-			out.trim()
+			out.trim(spots)
 			return out
 		end 'table'
 		out.tables = a.tables.clone()
@@ -1280,7 +1307,7 @@ type Comparisons
 		var common = PlaceFlags.filled(b.relations.count(), value: false)
 		var startsOfA = PlaceFlags.filled(met.groups.count(), value: false)
 		var startsOfB = PlaceFlags.filled(met.groups.count(), value: false)
-		from = 0
+		var from = 0 as Count
 		for relation in a.relations 'ofA'
 			if not table.itemAt(met.held, at: relation.hi) then continue 'ofA'
 			if table.itemAt(met.held, at: relation.lo) 'held'
@@ -1330,7 +1357,7 @@ type Comparisons
 			out.countSteps(row.a)
 			out.countSteps(row.b)
 		end 'rest'
-		out.trim()
+		out.trim(spots)
 		return out
 	end 'joined'
 
@@ -1468,17 +1495,23 @@ type Comparisons
 		return Spot.make(at, by: a.by.clone())
 	end 'met'
 
-	// otherAt is where others holds the place p, sought as relationOf seeks a relation.
-	function otherAt(p Place, from Count) returns Count throws ast.Miss
-		for i in from upto others.count() 'after'
-			if others.get(i).at.same(p) then return i
-		end 'after'
-		for i in 0 upto others.count() 'before'
-			if i >= from then break 'before'
-			if others.get(i).at.same(p) then return i
-		end 'before'
-		throw ast.Miss.notFound
-	end 'otherAt'
+	// joinSpots is the tree of where the places lie that the spot tree at node and that at b both hold, met in their order. A
+	// place that lies where it did under node keeps its node.
+	function joinSpots(mutates self, mutates joining JoinedGroups, node Count, b Count, mutates spots SpotTree) returns Count
+		if node == noFacts or b == noFacts then return noFacts
+		let left = self.joinSpots(joining, node: spots.leftOf(node), b: b, spots: spots)
+		if let held = try spots.find(b, p: spots.placeOf(node)) 'both'
+			let mine = spots.valueOf(node).clone()
+			let theirs = spots.valueOf(held).clone()
+			let lies = self.met(joining, a: mine, b: theirs)
+			self.addPlaces(lies.group, added: true)
+			let right = self.joinSpots(joining, node: spots.rightOf(node), b: b, spots: spots)
+			if lies.same(mine) then return spots.rebuilt(node, left: left, right: right)
+			return spots.replaced(node, value: lies, left: left, right: right)
+		end 'both'
+		let right = self.joinSpots(joining, node: spots.rightOf(node), b: b, spots: spots)
+		return spots.merge(left, upper: right)
+	end 'joinSpots'
 
 	// relateBeside relates two groups of met that are one on the one path, of which hi lies higher on the other.
 	function relateBeside(mutates self, met JoinedGroups, mutates leads Leads, hi Count, lo Count)

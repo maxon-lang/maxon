@@ -100,9 +100,20 @@ function copiedState(mutates into States, from States, at Count) returns Count
 		into.refine(s, p: fact.at, v: fact.span)
 	end 'fields'
 	into.listAt(s).compared = from.listAt(at).compared.clone()
+	let others = copiedSpots(into, from: from, node: from.listAt(at).compared.others)
+	into.listAt(s).compared.others = others
 	into.listAt(s).past = from.listAt(at).past
 	return s
 end 'copiedState'
+
+// copiedSpots is the spot tree of from at node, made in into's arena.
+function copiedSpots(mutates into States, from States, node Count) returns Count
+	if node == noFacts then return noFacts
+	let left = copiedSpots(into, from: from, node: from.spots.leftOf(node))
+	let right = copiedSpots(into, from: from, node: from.spots.rightOf(node))
+	let entry = into.spots.newEntry(from.spots.placeOf(node).clone(), value: from.spots.valueOf(node).clone())
+	return into.spots.made(entry, left: left, right: right)
+end 'copiedSpots'
 
 // singleState is the state at of states alone, as theState.
 function singleState(at Count, of States) returns States
@@ -242,11 +253,23 @@ end 'KnownGap'
 
 typealias KnownGaps = Array with KnownGap
 
+// Member is a place that the state compares, and where it lies.
+type Member
+	export var at as Place
+	export var spot as Spot
+
+	static function make(consumes at Place, consumes spot Spot) returns Member
+		return Member{at: at, spot: spot}
+	end 'make'
+end 'Member'
+
+typealias Members = Array with Member
+
 // comparedMembers are the places that the state compares, and where each lies.
-function comparedMembers(st States) returns MemberList
-	var out = MemberList.create(0)
-	for p in st.listAt(theState).compared.places() 'places'
-		out.push(Member.make(p.clone(), spot: try st.listAt(theState).compared.known(p) otherwise panic("rules: a place that is compared lies nowhere")))
+function comparedMembers(st States) returns Members
+	var out = Members.create(0)
+	for p in st.listAt(theState).compared.places(st.spots) 'places'
+		out.push(Member.make(p.clone(), spot: try st.listAt(theState).compared.known(p, spots: st.spots) otherwise panic("rules: a place that is compared lies nowhere")))
 	end 'places'
 	return out
 end 'comparedMembers'
@@ -392,7 +415,7 @@ function startState(spans SpanList, pick Ints) returns States
 end 'startState'
 
 function relateChoice(mutates st States, pair Count, gap Count)
-	st.listAt(theState).relate(quantityPlace(pair / quantities), lo: quantityPlace(pair mod quantities), gap: gapOf(gap))
+	st.record(theState, hi: quantityPlace(pair / quantities), lo: quantityPlace(pair mod quantities), gap: gapOf(gap))
 end 'relateChoice'
 
 // startStates are every state over the universe with at most one relation, and every state with two relations and no
@@ -597,7 +620,7 @@ end 'refineGuarded'
 
 function relateShifted(mutates st States, x Place, dx ast.I128, op String, y Place, dy ast.I128, exact bool)
 	if let gap = try comparedGap(op, dx: dx, dy: dy, exact: exact) 'gap'
-		st.listAt(theState).relate(x, lo: y, gap: gap)
+		st.record(theState, hi: x, lo: y, gap: gap)
 	end 'gap'
 end 'relateShifted'
 
@@ -677,7 +700,7 @@ end 'provenAccess'
 // countAbove is the least that count lies above the place i, by their spans and by a chain of relations.
 function countAbove(st States, count Place, known Span, i Place) returns ast.I128
 	let bySpans = known.lo.sub(spanOf(st, p: i).hi)
-	let g = try st.listAt(theState).compared.least(count, lo: i) otherwise return bySpans
+	let g = try st.leastAt(theState, hi: count, lo: i) otherwise return bySpans
 	return ast.maxI128(bySpans, b: g)
 end 'countAbove'
 
@@ -731,7 +754,7 @@ function bindShifted(mutates st States, target Count, source Count, k FullRangeI
 	end 'moved'
 	st.drop(theState, gone: Gone.overlapping(pt.clone()))
 	st.refine(theState, p: pt, v: within)
-	if not ps.overlaps(pt) then st.listAt(theState).compared.equate(pt, w: ps, by: by)
+	if not ps.overlaps(pt) then st.equate(theState, v: pt, w: ps, by: by)
 end 'bindShifted'
 
 // bindMidpoint gives the local quantity target the value 'low + (high - low) / 2', as the walk's rangeOperate and
@@ -746,7 +769,7 @@ function bindMidpoint(mutates st States, target Count, low Count, high Count)
 	end 'unproven'
 	let v = st.midpointSpan(theState, low: l, high: h).clamp(countSpan())
 	assignLocal(st, target: target, v: v)
-	st.listAt(theState).relateMidpoint(quantityPlace(target), low: quantityPlace(low), high: quantityPlace(high))
+	st.recordMidpoint(theState, m: quantityPlace(target), low: quantityPlace(low), high: quantityPlace(high))
 end 'bindMidpoint'
 
 // quantitySide is the quantity q as a side of a comparison, with the span the state knows of it, as the walk's rangeSideOf
@@ -1041,7 +1064,7 @@ type Bounds
 		end 'gaps'
 		out.spanFacts = out.qs.count()
 		out.gapFacts = out.his.count()
-		if derive and st.listAt(theState).compared.places().count() > 0 then out.derive(st, places: places)
+		if derive and st.listAt(theState).compared.places(st.spots).count() > 0 then out.derive(st, places: places)
 		return out
 	end 'of'
 
@@ -1049,7 +1072,7 @@ type Bounds
 		for hi in 0 upto quantities 'hi'
 			for lo in 0 upto quantities 'lo'
 				if hi != lo 'apart'
-					if let found = try st.listAt(theState).compared.least(try places.get(hi) otherwise panic("places: index out of range"), lo: try places.get(lo) otherwise panic("places: index out of range")) 'found'
+					if let found = try st.leastAt(theState, hi: try places.get(hi) otherwise panic("places: index out of range"), lo: try places.get(lo) otherwise panic("places: index out of range")) 'found'
 						self.addGap(hi, lo: lo, gap: found)
 					end 'found'
 				end 'apart'
@@ -1393,7 +1416,7 @@ function groupedStates() returns Abstracts
 	for pair in relationPairs(qs) 'grouped'
 		for by in -1 to 1 'by'
 			var tied = startState(spans, pick: Ints.create(quantities))
-			if by >= 0 then tied.listAt(theState).compared.equate(quantityPlace(pair / quantities), w: quantityPlace(pair mod quantities), by: ast.I128.fromInt(by))
+			if by >= 0 then tied.equate(theState, v: quantityPlace(pair / quantities), w: quantityPlace(pair mod quantities), by: ast.I128.fromInt(by))
 			out.push(tied.clone())
 			for related in relationPairs(qs) 'related'
 				if by < 0 and related != pair then continue 'related'
@@ -1441,7 +1464,7 @@ end 'a join of two paths from one state keeps only what both know, whatever one 
 
 // groupAt is the group that the place p lies in in the state s of states, by its id.
 function groupAt(states States, s Count, p Place) returns Count
-	let spot = try states.listAt(s).compared.known(p) otherwise panic("rules: a place that was compared lies nowhere")
+	let spot = try states.listAt(s).compared.known(p, spots: states.spots) otherwise panic("rules: a place that was compared lies nowhere")
 	let group = (try states.listAt(s).compared.groups.get(spot.group) otherwise panic("rules: no group {spot.group}")).clone()
 	return try group.id.number() otherwise panic("rules: the group {spot.group} of a place is a gap")
 end 'groupAt'
@@ -1450,8 +1473,8 @@ test 'states past a test that no value meets keep the groups of what it does not
 	var states = freshAbstract()
 	let count = quantityPlace(1)
 	let gap = ast.I128.one()
-	states.listAt(theState).compared.relate(quantityPlace(0), lo: quantityPlace(2), gap: gap)
-	states.listAt(theState).compared.relate(quantityPlace(2), lo: count, gap: gap)
+	states.record(theState, hi: quantityPlace(0), lo: quantityPlace(2), gap: gap)
+	states.record(theState, hi: quantityPlace(2), lo: count, gap: gap)
 	var tested = [groupAt(states, s: theState, p: count)] as Ints
 	for way in 0 upto 4 'ways'
 		var s = theState
@@ -1461,8 +1484,8 @@ test 'states past a test that no value meets keep the groups of what it does not
 			s = states.copyOf(theState)
 			states.narrow(s, p: count, v: Span.make(ast.I128.one(), hi: ast.I128.zero()))
 		end 'narrowed'
-		if states.listAt(s).compared.isKnown(count) then panic("rules: a state past a test knows how the place tested compared")
-		states.listAt(s).compared.relate(count, lo: quantityPlace(0), gap: gap)
+		if states.listAt(s).compared.isKnown(count, spots: states.spots) then panic("rules: a state past a test knows how the place tested compared")
+		states.record(s, hi: count, lo: quantityPlace(0), gap: gap)
 		let group = groupAt(states, s: s, p: count)
 		if tested.contains(group) then panic("rules: the place tested lies in the group {group} of another state")
 		tested.push(group)

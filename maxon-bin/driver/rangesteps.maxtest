@@ -373,3 +373,103 @@ test 'the range analysis takes the ifs that each narrow a field of their own in 
 	end 'shapes'
 	if steep != "" then panic("rangesteps: narrowing a field in each of many ifs takes more than near linear steps:{steep}")
 end 'the range analysis takes the ifs that each narrow a field of their own in steps near linear in their count'
+
+// WalkShape is a function in which what one statement does could be sought among all that the statements before it left.
+enum WalkShape
+	// factsThenLoops narrows a field in each of many ifs and then runs as many loops, none of which writes a field.
+	factsThenLoops
+	// comparesThenWrites compares two fields in each of many ifs and then writes as many other fields.
+	comparesThenWrites
+	// comparesThenLoops compares two fields in each of many ifs and then runs as many loops.
+	comparesThenLoops
+	// readsThenLoops reads many elements at an index a local holds and then runs as many loops, none of which writes it.
+	readsThenLoops
+	// readsThenMoves is readsThenLoops whose loops write the index, so that each asks of every read whether it has moved.
+	readsThenMoves
+end 'WalkShape'
+
+// walkedCounts are the rungs of the ladder of the walk shapes.
+function walkedCounts() returns NarrowCounts
+	return [500, 1000, 2000, 4000] as NarrowCounts
+end 'walkedCounts'
+
+// stepsPerDoubling is the most that twice the shape may take, in times what half of it did. Loops that each ask something of
+// every read take four times as many steps; a walk that also went over the writes since each read would take eight.
+function stepsPerDoubling(shape WalkShape) returns Count
+	return match shape 'shape'
+		factsThenLoops or
+		comparesThenWrites or
+		comparesThenLoops or
+		readsThenLoops gives 3 as Count
+		readsThenMoves gives 5 as Count
+	end 'shape'
+end 'stepsPerDoubling'
+
+// walkedLoop is a loop of its own, whose body is what moves writes and then a write of acc.
+function walkedLoop(i Count, moves String) returns String
+	return "\tfor lap{i} in 0 upto 3 'l{i}'\n{moves}\t\tacc = lap{i}\n\tend 'l{i}'\n"
+end 'walkedLoop'
+
+// walkedRead is a read of an element at the index that the local 'at' holds.
+function walkedRead(i Count) returns String
+	return "\tlet x{i} = try xs.get(at) otherwise 0\n\tif x{i} > 1 then acc = x{i}\n"
+end 'walkedRead'
+
+// walkedPair is the statement that the shape's function has i statements into its first half, and that i into its second.
+function walkedPair(shape WalkShape, i Count) returns (String, String)
+	let narrows = "\tif r.a{i} > {i} 'c{i}'\n\t\tacc = {i}\n\tend 'c{i}'\n"
+	let compares = "\tif r.a{i} > r.b{i} then return 0\n"
+	return match shape 'shape'
+		factsThenLoops gives (narrows, walkedLoop(i, moves: ""))
+		comparesThenWrites gives (compares, "\tr.c{i} = {i}\n")
+		comparesThenLoops gives (compares, walkedLoop(i, moves: ""))
+		readsThenLoops gives (walkedRead(i), walkedLoop(i, moves: ""))
+		readsThenMoves gives (walkedRead(i), walkedLoop(i, moves: "\t\tat = 0\n"))
+	end 'shape'
+end 'walkedPair'
+
+// walkingSource is a function of count statements and then as many, as the shape places them.
+function walkingSource(shape WalkShape, sized NarrowCount) returns String
+	let count = sized as Count
+	let reads = shape == WalkShape.readsThenLoops or shape == WalkShape.readsThenMoves
+	var first = ""
+	var after = ""
+	var out = "export typealias Small = int(0 to 1000000)\n\nexport typealias Smalls = Array with Small\n\nexport type Rec\n"
+	for i in 0 upto count 'each'
+		let (early, late) = walkedPair(shape, i: i)
+		first = "{first}{early}"
+		after = "{after}{late}"
+		out = "{out}\texport var a{i} as Small\n\texport var b{i} as Small\n\texport var c{i} as Small\n"
+	end 'each'
+	var params = "mutates r Rec" if shape == WalkShape.comparesThenWrites else "r Rec"
+	if reads then params = "{params}, xs Smalls"
+	out = "{out}end 'Rec'\n\nexport function walked({params}) returns Small\n\tvar acc = 0 as Small\n"
+	if reads then out = "{out}\tvar at = 0 as ElementIndex\n\tif r.a0 > 0 then at = 1\n"
+	return "{out}{first}{after}\treturn acc\nend 'walked'\n"
+end 'walkingSource'
+
+// walkSteps is the steps of the shape's function, for each rung.
+function walkSteps(shape WalkShape) returns ShapeSteps
+	var files = nestHost()
+	var names = StringArray.create(0)
+	for count in walkedCounts() 'write'
+		names.push("walked{count}")
+		addNest(files, name: "walked{count}", source: walkingSource(shape, sized: count))
+	end 'write'
+	return moduleSteps(files, names: names)
+end 'walkSteps'
+
+test 'the range analysis seeks what a loop or a write drops among what it changes, not among all that is known'
+	var steep = ""
+	for shape in WalkShape.allCases 'shapes'
+		let steps = walkSteps(shape)
+		var before = noSteps
+		for (i, rung) in walkedCounts().enumerated() 'rungs'
+			let sized = rung as Count
+			let now = try steps.get(i) otherwise panic("rangesteps: no count {i}")
+			if now < sized or (before != noSteps and now > before * stepsPerDoubling(shape)) then steep = "{steep}\n{shape}: {now} steps for {sized}, after {before} for half as many"
+			before = now
+		end 'rungs'
+	end 'shapes'
+	if steep != "" then panic("rangesteps: a loop or a write takes more steps than what it changes:{steep}")
+end 'the range analysis seeks what a loop or a write drops among what it changes, not among all that is known'
