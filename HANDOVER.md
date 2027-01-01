@@ -6,7 +6,7 @@ Done on this branch, waiting for its review and the last landing (`gate land --s
 - `ast.lacks` and `ast.partIsLacking` answer yes or no without the advice on bounds; `lacksCap` and `partLacks` (the reasons) walk only for what is refused.
 - `maxon-bin/ast/reaches.maxon` answers a question once for each declaration (`answerOfParts`), for the capabilities, `holdsBorrow` and `holdsKind`.
 - A lint writes the advice for a local that nothing reads alone (`isNeverNamed`).
-- The knob `heldGenerics` of `gate scale`: growth of the allocations at the top pair 3.78 before, 1.99 now.
+- The knob `heldGenerics` of `gate scale`: growth of the allocations at the top pair 3.753 before, 1.993 now.
 
 Shapes: n generic types `G<i> uses T`, each with `var own as T`, four short methods (one drops, one copies, one moves its value) and
 - ring: `var h0 as Array with (G<i+1> with T)`, the last holding the first;
