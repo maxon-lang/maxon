@@ -4354,3 +4354,27 @@ Of two stores of one place with nothing between them that could see the first, t
 **Code placement moves the times.** The two forms of the boxed record and of the record in a frame area run the same loop at 4 pairs and measured 1.34 and 1.99. Single runs spread up to 1.4 times. A time ratio under about 1.3 is not to be trusted to a few percent, and the instruction counts have no such noise.
 
 **An array element with a cheap first value gains nothing in time at 2 and 4 pairs**, and there is no special case for it. The 0.73 of 2 pairs is placement: the two loops, assembled by hand at 8 offsets within 64 bytes, give 0.76 to 1.15 at 2 pairs with a geometric mean of 1.03, and 1.00 to 1.09 at 4 with a mean of 1.02. The code with both stores has the extra `mov`s to memory and `lea`s and nothing else.
+
+### Result — 2027-01-01, what the checker knows at a branch is shared, not copied (#1260)
+
+The ranges step and the ownership check each kept what they know at a point of a function in arrays. Each branch copied them, each join walked them, and the top of each loop asked about all of them, so a long function with N facts and N branches took N squared. Both keep it in persistent trees and shared runs now: a copy is a handle, a write makes what it changes, and a join passes over what its two sides share.
+
+`maxon check --timings` on arm64-macos, in milliseconds. The first four rows are the ranges step, the last three the verify stage, which holds the ownership check.
+
+| N of each | 1,000, before / after | 4,000 | 8,000 |
+|---|---:|---:|---:|
+| `if`s that narrow a field | 27.5 / 2.7 | 386 / 10.9 | 1,653 / 22.4 |
+| facts, then loops | 18 / 7 | 202 / 48 | |
+| element reads, then loops | 2,224 / 15 | 96,091 / 88 | |
+| comparisons, then narrowings | 159 / 44 | 4,015 / 569 | |
+| locals moved in an `if` | 24.9 / 6.3 | 527 / 25 | 1,780 / 50 |
+| locals that must be ended | 62.2 / 7.8 | 1,647 / 32 | 7,095 / 65 |
+| early returns after as many ended locals | | 798 / 23 | 3,443 / 52 |
+
+The row of comparisons is from before their groups and relations were shared as well. That took the instructions of the whole check at 4,000 from 7.81 G to 2.32 G, and what it allocates from 4,950 MB to 120 MB.
+
+**`gate scale` did not see most of this.** It counts allocations, and a copied array is one allocation whatever its length: the knob of the narrowing `if`s is green with the copies and without. The step counts of `rangesteps.maxtest` and `ownershipsteps.maxtest` are what holds these shapes.
+
+**A relation costs one hop more to read, and some shapes pay for it.** In the ranges step, a chain of 1,000 comparisons followed by 1,000 `if`s takes 154 ms in place of 143, a chain of 3,200 followed by as many reads 915 in place of 833, and 4,000 element reads with loops 91 in place of 84. In a check of `maxon-bin` the step takes 481 ms in place of 466, of 4.9 s. The first form of the change made the chain with `if`s six times slower, as taking one relation out moved each one after it. A review by random programs and by shapes of its own found that, where the tests were green.
+
+**Still by the square:** both chains, as each statement follows every chain of relations from its values; N element reads with N loops that each move the index; and N coroutines that borrow, as each await reads the list of what is lent.
